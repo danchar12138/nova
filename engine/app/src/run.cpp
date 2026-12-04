@@ -245,6 +245,19 @@ int runProject(const std::vector<std::string>& args) {
         while (queue.pop(packet)) {
             FrameStats stats;
             std::vector<std::filesystem::path> frameShots;
+            if (options.inject == "device-removed" && packet.frame == 3) {
+                // Done on the render thread: removing the device while another thread records commands is a data race.
+                log::info("inject", "removing the D3D12 device before frame {}", packet.frame);
+                device->removeDeviceForTest();
+            }
+            {
+                // NVRHI dereferences null command lists once the device is gone, so poll before recording each frame.
+                std::filesystem::path report;
+                if (device->checkDeviceRemoved(&report)) {
+                    fatal(err::GPU_3, "gpu", std::format("the GPU device was removed before frame {}; DRED report: {}",
+                                                         packet.frame, report.string()));
+                }
+            }
             auto r = renderer->render(packet, &stats, &frameShots);
             if (!r) {
                 std::filesystem::path report;
@@ -294,10 +307,6 @@ int runProject(const std::vector<std::string>& args) {
         if (options.autoshot != 0 && frame == options.autoshot) {
             packet.screenshot = true;
             packet.screenshotBase = options.novaDir() / "shots" / std::format("f{:04d}", frame);
-        }
-        if (options.inject == "device-removed" && frame == 3) {
-            log::info("inject", "removing the D3D12 device at frame {}", frame);
-            device->removeDeviceForTest();
         }
         queue.push(std::move(packet));
         if (lastFrame != 0 && frame >= lastFrame) {
