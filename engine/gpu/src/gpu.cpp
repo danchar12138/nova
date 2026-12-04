@@ -362,6 +362,7 @@ struct Gpu::Impl {
         out.framebufferInfo = fbInfo;
 
         nvrhi::RenderState rs;
+        rs.rasterState.frontCounterClockwise = true;  // front faces are counter-clockwise, like glTF and Three.js
         rs.rasterState.cullMode = g.cull == "front" ? nvrhi::RasterCullMode::Front : g.cull == "none" ? nvrhi::RasterCullMode::None : nvrhi::RasterCullMode::Back;
         rs.blendState = blendState(g.blend, fbInfo.colorFormats.size());
         rs.depthStencilState.depthTestEnable = g.depthTest;
@@ -974,6 +975,8 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 const nvrhi::FormatInfo& info = nvrhi::getFormatInfo(t->getDesc().format);
                 if (info.hasDepth) {
                     cmd->clearDepthStencilTexture(t, nvrhi::AllSubresources, true, c.depth, false, 0);
+                } else if (info.kind == nvrhi::FormatKind::Integer) {
+                    cmd->clearTextureUInt(t, nvrhi::AllSubresources, static_cast<uint32_t>(c.color[0]));
                 } else {
                     cmd->clearTextureFloat(t, nvrhi::AllSubresources, nvrhi::Color(c.color[0], c.color[1], c.color[2], c.color[3]));
                 }
@@ -1027,7 +1030,12 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             nvrhi::IFramebuffer* fb = d.framebufferFor(colors, depth);
             if (c.clearColor) {
                 for (nvrhi::ITexture* t : colors) {
-                    cmd->clearTextureFloat(t, nvrhi::AllSubresources, nvrhi::Color(c.clearValue[0], c.clearValue[1], c.clearValue[2], c.clearValue[3]));
+                    // Integer targets take the first component as an unsigned value (all channels get it).
+                    if (nvrhi::getFormatInfo(t->getDesc().format).kind == nvrhi::FormatKind::Integer) {
+                        cmd->clearTextureUInt(t, nvrhi::AllSubresources, static_cast<uint32_t>(c.clearValue[0]));
+                    } else {
+                        cmd->clearTextureFloat(t, nvrhi::AllSubresources, nvrhi::Color(c.clearValue[0], c.clearValue[1], c.clearValue[2], c.clearValue[3]));
+                    }
                 }
             }
             if (c.clearDepth && depth) cmd->clearDepthStencilTexture(depth, nvrhi::AllSubresources, true, c.depthValue, false, 0);

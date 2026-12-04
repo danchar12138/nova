@@ -30,6 +30,8 @@ struct HostConfig {
     int inspectPort = 0;                // V8 inspector port, 0 = off
     bool deterministic = false;         // seeded Math.random, deterministic Date.now (PLAN section 3.10)
     uint64_t seed = 0;                  // seed of nova.random / Math.random in deterministic mode
+    uint32_t windowWidth = 1280;        // initial render size in pixels (native.config.width / height)
+    uint32_t windowHeight = 720;
 };
 
 struct HostServices {

@@ -1,0 +1,353 @@
+// The built-in raster renderer (PLAN 4.6): visibility buffer -> material resolve -> HDR -> tone mapping -> present.
+// Everything here is public API of nova: the passes are ordinary RenderGraph passes and the shaders live in lib/shaders/nova.
+import {
+    BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createComputePipeline,
+    createGraphicsPipeline, createSampler, createTexture,
+} from "../gpu";
+import { native } from "nova-native";
+import { RenderGraph } from "../graph";
+import { Frustum, Matrix4, Vector3 } from "../math";
+import type { Camera } from "../scene/camera";
+import {
+    AmbientLight, DirectionalLight, HemisphereLight, Light, PointLight, SpotLight,
+} from "../scene/light";
+import { Material } from "../scene/material";
+import { Mesh } from "../scene/mesh";
+import { Scene } from "../scene/object3d";
+import { onFrame, time } from "../app";
+import {
+    FRAME_DATA_FLOATS, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, packInstance,
+} from "./gpuscene";
+
+// Three.js tone mapping constants (values match Three.js; modes nova does not have fall back to ACES).
+export const NoToneMapping = 0, LinearToneMapping = 1, ReinhardToneMapping = 2, CineonToneMapping = 3, ACESFilmicToneMapping = 4;
+export const CustomToneMapping = 5, AgXToneMapping = 6, NeutralToneMapping = 7;
+export type ToneMapping = number;
+
+const DEBUG_VIEWS = ["", "normal", "albedo", "material", "position", "uv", "instance", "triangle", "geometric-normal"];
+
+/** Constructor options of {@link Renderer}. */
+export interface RendererOptions {
+    /** Render size in pixels; defaults to the window size. */
+    width?: number;
+    height?: number;
+}
+
+/** Per-frame statistics, like Three.js `renderer.info.render`. */
+export interface RendererInfo {
+    frame: number;
+    drawCalls: number;
+    triangles: number;
+    instances: number;
+    culled: number;
+    lights: number;
+    materials: number;
+}
+
+/** A structured buffer of `stride`-byte elements that grows (with headroom) to hold `bytes`. */
+function growBuffer(current: GpuBuffer | null, bytes: number, name: string, stride: number): GpuBuffer {
+    if (current && current.size >= bytes) return current;
+    current?.dispose();
+    const elements = Math.max(4, Math.ceil((bytes * 1.5) / stride));
+    return createBuffer({ size: elements * stride, stride, usage: BufferUsage.Storage | BufferUsage.CopyDst, name });
+}
+
+/** Draws a Scene as seen by a Camera into an image that is presented in the window. */
+export class Renderer {
+    width: number;
+    height: number;
+    toneMapping: ToneMapping = ACESFilmicToneMapping;
+    /** Multiplier applied to scene radiance before tone mapping (Three.js `toneMappingExposure`). */
+    toneMappingExposure = 1;
+    /**
+     * Debug view (PLAN 4.10): "" (final image), "normal", "albedo", "material" (roughness, metalness, occlusion), "position",
+     * "uv", "instance", "triangle", "geometric-normal".
+     */
+    debugView = "";
+    /** Draws objects whose bounding sphere is outside the camera frustum? (always culled on the CPU in P4; GPU culling follows). */
+    frustumCulling = true;
+    readonly info: RendererInfo = { frame: 0, drawCalls: 0, triangles: 0, instances: 0, culled: 0, lights: 0, materials: 0 };
+
+    private readonly resources = new GpuSceneResources();
+    private readonly graph: RenderGraph;
+    private visibilityPipeline!: GraphicsPipeline;
+    private resolvePipeline!: ComputePipeline;
+    private tonemapPipeline!: ComputePipeline;
+    private dfgPipeline!: ComputePipeline;
+    private visibility!: GpuTexture;
+    private depth!: GpuTexture;
+    private hdr!: GpuTexture;
+    private canvas!: GpuTexture;
+    private dfg!: GpuTexture;
+    private linearClamp!: GpuSampler;
+    private frameBuffer: GpuBuffer | null = null;
+    private instanceBuffer: GpuBuffer | null = null;
+    private materialBuffer: GpuBuffer | null = null;
+    private lightBuffer: GpuBuffer | null = null;
+    private dfgBuilt = false;
+    private frameIndex = 0;
+    private prevViewProj = new Matrix4();
+    private hasPrev = false;
+    private readonly prevWorlds = new Map<number, number[]>();
+    private animationLoop: ((timeMs: number) => void) | null = null;
+    private stopLoop: (() => void) | null = null;
+
+    // Per-frame state shared between passes.
+    private drawList: Array<{ index: number; indexCount: number }> = [];
+    private frameFloats = new Float32Array(FRAME_DATA_FLOATS);
+    private frameUints = new Uint32Array(this.frameFloats.buffer);
+    private materialSignature = "";
+    private resolveParams: Record<string, unknown> | null = null;
+
+    constructor(options: RendererOptions = {}) {
+        const cfg = (native as unknown as { config?: { width: number; height: number } }).config;
+        this.width = options.width ?? cfg?.width ?? 1280;
+        this.height = options.height ?? cfg?.height ?? 720;
+        this.createPipelines();
+        this.createTargets();
+        this.graph = new RenderGraph()
+            .custom("visibility", () => this.runVisibility())
+            .custom("resolve", () => this.runResolve())
+            .custom("tonemap", () => this.runTonemap())
+            .present(this.canvas);
+    }
+
+    /** Resizes the render targets. */
+    setSize(width: number, height: number): void {
+        if (width === this.width && height === this.height) return;
+        this.width = width;
+        this.height = height;
+        this.visibility.dispose(); this.depth.dispose(); this.hdr.dispose(); this.canvas.dispose();
+        this.createTargets();
+        this.rebuildPresent();
+    }
+
+    /** Runs `callback(timeMs)` every frame (Three.js `setAnimationLoop`); pass null to stop. */
+    setAnimationLoop(callback: ((timeMs: number) => void) | null): void {
+        this.stopLoop?.();
+        this.stopLoop = null;
+        this.animationLoop = callback;
+        if (callback) this.stopLoop = onFrame(() => this.animationLoop?.(time.elapsed * 1000));
+    }
+
+    /** The image the renderer produces (rgba8, display encoded). */
+    get outputTexture(): GpuTexture { return this.canvas; }
+
+    /** Renders `scene` as seen by `camera` and presents the result. */
+    render(scene: Scene, camera: Camera): void {
+        this.prepare(scene, camera);
+        this.graph.execute();
+        this.frameIndex++;
+        this.info.frame = this.frameIndex;
+    }
+
+    dispose(): void {
+        this.setAnimationLoop(null);
+        for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer]) b?.dispose();
+        for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.dfg]) t.dispose();
+        this.linearClamp.dispose();
+        this.resources.dispose();
+    }
+
+    // ---- setup ----------------------------------------------------------------------------------------------------
+
+    private createPipelines(): void {
+        this.visibilityPipeline = createGraphicsPipeline({
+            file: "nova/visibility.slang", vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: ["rg32uint"], depthFormat: "depth32float",
+            cull: "none", depthTest: true, depthWrite: true, depthCompare: "greater", name: "nova visibility",
+        });
+        this.resolvePipeline = createComputePipeline({ file: "nova/resolve.slang", entry: "main", name: "nova resolve" });
+        this.tonemapPipeline = createComputePipeline({ file: "nova/tonemap.slang", entry: "main", name: "nova tonemap" });
+        this.dfgPipeline = createComputePipeline({ file: "nova/dfg.slang", entry: "main", name: "nova dfg" });
+        this.linearClamp = createSampler({ filter: "linear", address: "clamp", name: "nova linear clamp" });
+        this.dfg = createTexture({ width: 64, height: 64, format: "rgba16float", usage: TextureUsage.Sampled | TextureUsage.Storage, name: "nova dfg" });
+    }
+
+    private createTargets(): void {
+        const w = this.width, h = this.height;
+        this.visibility = createTexture({ width: w, height: h, format: "rg32uint", usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "nova visibility" });
+        this.depth = createTexture({ width: w, height: h, format: "depth32float", usage: TextureUsage.DepthStencil, name: "nova depth" });
+        this.hdr = createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova hdr" });
+        this.canvas = createTexture({ width: w, height: h, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova canvas" });
+    }
+
+    private rebuildPresent(): void {
+        // The graph holds the old canvas; rebuild it so present() shows the new one.
+        (this.graph as unknown as { passes: unknown[] }).passes.pop();
+        this.graph.present(this.canvas);
+    }
+
+    // ---- per frame ------------------------------------------------------------------------------------------------
+
+    private prepare(scene: Scene, camera: Camera): void {
+        scene.updateMatrixWorld();
+        if (!camera.parent) camera.updateMatrixWorld();
+        else camera.updateWorldMatrix(true, false);
+
+        const meshes: Mesh[] = [];
+        const lights: Light[] = [];
+        scene.traverseVisible((o) => {
+            if (o instanceof Mesh) meshes.push(o);
+            else if (o instanceof Light) lights.push(o);
+        });
+
+        const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        const frustum = new Frustum().setFromProjectionMatrix(viewProj);
+
+        // Visible opaque meshes.
+        const drawables: Mesh[] = [];
+        let culled = 0;
+        for (const mesh of meshes) {
+            const material = mesh.material;
+            if (!material.visible || mesh.geometry.vertexCount === 0) continue;
+            if (this.frustumCulling && !frustum.intersectsSphere(mesh.getWorldSphere())) { culled++; continue; }
+            drawables.push(mesh);
+        }
+
+        // Materials.
+        const materials: Material[] = [];
+        const slot = new Map<number, number>();
+        let signature = "";
+        for (const mesh of drawables) {
+            const m = mesh.material;
+            if (!slot.has(m.id)) { slot.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
+        }
+        const materialFloats = new Float32Array(Math.max(1, materials.length) * MATERIAL_FLOATS);
+        const materialUints = new Uint32Array(materialFloats.buffer);
+        if (signature !== this.materialSignature || !this.materialBuffer) {
+            materials.forEach((m, i) => this.resources.packMaterial(m, materialFloats, materialUints, i));
+            this.materialBuffer = growBuffer(this.materialBuffer, materialFloats.byteLength, "nova materials", MATERIAL_FLOATS * 4);
+            this.materialBuffer.write(materialFloats);
+            this.materialSignature = signature;
+        }
+
+        // Instances.
+        const instFloats = new Float32Array(Math.max(1, drawables.length) * INSTANCE_FLOATS);
+        const instUints = new Uint32Array(instFloats.buffer);
+        this.drawList = [];
+        let triangles = 0;
+        drawables.forEach((mesh, i) => {
+            const geo = this.resources.getGeometry(mesh.geometry);
+            const prev = this.prevWorlds.get(mesh.id) ?? mesh.matrixWorld.elements;
+            packInstance(mesh, prev, geo, slot.get(mesh.material.id)!, instFloats, instUints, i);
+            this.prevWorlds.set(mesh.id, mesh.matrixWorld.elements.slice());
+            this.drawList.push({ index: i, indexCount: geo.indexCount });
+            triangles += geo.indexCount / 3;
+        });
+        this.instanceBuffer = growBuffer(this.instanceBuffer, instFloats.byteLength, "nova instances", INSTANCE_FLOATS * 4);
+        this.instanceBuffer.write(instFloats);
+
+        // Lights.
+        const localLights = lights.filter((l) => l instanceof PointLight || l instanceof SpotLight || (l instanceof DirectionalLight));
+        let sun: DirectionalLight | null = null;
+        const lightFloats = new Float32Array(Math.max(1, localLights.length) * LIGHT_FLOATS);
+        const lightUints = new Uint32Array(lightFloats.buffer);
+        let lightCount = 0;
+        const ambient = new Vector3();
+        for (const light of lights) {
+            if (light instanceof AmbientLight) ambient.add(new Vector3(light.color.r, light.color.g, light.color.b).multiplyScalar(light.intensity));
+            else if (light instanceof HemisphereLight) {
+                ambient.add(new Vector3((light.color.r + light.groundColor.r) / 2, (light.color.g + light.groundColor.g) / 2, (light.color.b + light.groundColor.b) / 2).multiplyScalar(light.intensity));
+            } else if (light instanceof DirectionalLight && !sun) sun = light;
+            else if (light instanceof DirectionalLight || light instanceof PointLight || light instanceof SpotLight) {
+                const o = lightCount * LIGHT_FLOATS;
+                const pos = light.getWorldPosition();
+                const dir = light.getWorldDirection();
+                lightFloats[o] = pos.x; lightFloats[o + 1] = pos.y; lightFloats[o + 2] = pos.z;
+                lightFloats[o + 3] = light instanceof DirectionalLight ? 0 : light.distance;
+                lightFloats[o + 4] = light.color.r * light.intensity; lightFloats[o + 5] = light.color.g * light.intensity; lightFloats[o + 6] = light.color.b * light.intensity;
+                lightUints[o + 7] = light instanceof SpotLight ? 1 : light instanceof DirectionalLight ? 2 : 0;
+                if (light instanceof DirectionalLight) {
+                    // Directional light: the "direction" field is the direction toward the light, the shader treats type 2 specially.
+                    lightFloats[o + 8] = -dir.x; lightFloats[o + 9] = -dir.y; lightFloats[o + 10] = -dir.z;
+                } else {
+                    lightFloats[o + 8] = dir.x; lightFloats[o + 9] = dir.y; lightFloats[o + 10] = dir.z;
+                }
+                if (light instanceof SpotLight) {
+                    const inner = light.angle * (1 - light.penumbra);
+                    lightFloats[o + 11] = Math.cos(light.angle); lightFloats[o + 12] = Math.cos(inner);
+                }
+                lightFloats[o + 13] = "radius" in light ? (light as PointLight).radius : 0;
+                lightCount++;
+            }
+        }
+        this.lightBuffer = growBuffer(this.lightBuffer, lightFloats.byteLength, "nova lights", LIGHT_FLOATS * 4);
+        this.lightBuffer.write(lightFloats);
+
+        // Frame constants.
+        const f = this.frameFloats, u = this.frameUints;
+        f.set(camera.matrixWorldInverse.elements, 0);
+        f.set(camera.projectionMatrix.elements, 16);
+        f.set(viewProj.elements, 32);
+        f.set(new Matrix4().copy(viewProj).invert().elements, 48);
+        f.set(this.hasPrev ? this.prevViewProj.elements : viewProj.elements, 64);
+        const cam = new Vector3().setFromMatrixPosition(camera.matrixWorld);
+        f.set([cam.x, cam.y, cam.z, 0.1], 80);
+        f.set([this.width, this.height, 1 / this.width, 1 / this.height], 84);
+        f.set([0, 0, 0, 0], 88);
+        if (sun) {
+            const toSun = sun.getWorldDirection().negate();
+            f.set([toSun.x, toSun.y, toSun.z, sun.angularSize / 2], 92);
+            f.set([sun.color.r * sun.intensity, sun.color.g * sun.intensity, sun.color.b * sun.intensity, 1], 96);
+        } else {
+            f.set([0, 1, 0, 0], 92);
+            f.set([0, 0, 0, 0], 96);
+        }
+        f.set([ambient.x, ambient.y, ambient.z, 0], 100);
+        f.set([scene.environmentIntensity, 0, 0, this.toneMappingExposure], 104);
+        const bg = scene.background;
+        f.set(bg ? [bg.r, bg.g, bg.b, 1] : [0, 0, 0, 0], 108);
+        u[112] = lightCount;
+        u[113] = this.frameIndex;
+        u[114] = Math.max(0, DEBUG_VIEWS.indexOf(this.debugView));
+        u[115] = 0;
+        this.frameBuffer = growBuffer(this.frameBuffer, f.byteLength, "nova frame", FRAME_DATA_FLOATS * 4);
+        this.frameBuffer.write(f);
+        this.prevViewProj.copy(viewProj);
+        this.hasPrev = true;
+
+        this.info.drawCalls = drawables.length;
+        this.info.triangles = triangles;
+        this.info.instances = drawables.length;
+        this.info.culled = culled;
+        this.info.lights = lightCount + (sun ? 1 : 0);
+        this.info.materials = materials.length;
+    }
+
+    private runVisibility(): void {
+        const params = { frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer };
+        if (this.drawList.length === 0) {
+            this.visibility.clear([0, 0, 0, 0]);
+            this.depth.clear([0, 0, 0, 0], 0);
+            return;
+        }
+        let first = true;
+        for (const d of this.drawList) {
+            this.visibilityPipeline.draw({ ...params, instanceIndex: d.index }, {
+                targets: [this.visibility], depth: this.depth, vertexCount: d.indexCount,
+                ...(first ? { clearColor: [0, 0, 0, 0] as const, clearDepth: 0 } : {}),
+            });
+            first = false;
+        }
+    }
+
+    private runResolve(): void {
+        if (!this.dfgBuilt) {
+            this.dfgPipeline.dispatchThreads({ output: this.dfg.uav, size: 64 }, [64, 64]);
+            this.dfgBuilt = true;
+        }
+        this.resolvePipeline.dispatchThreads({
+            frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
+            visibility: this.visibility, output: this.hdr.uav, dfg: this.dfg, linearClamp: this.linearClamp,
+            size: [this.width, this.height],
+        }, [this.width, this.height]);
+    }
+
+    private runTonemap(): void {
+        const t = this.toneMapping;
+        const mode = t === NoToneMapping || t === LinearToneMapping ? 0 : t === AgXToneMapping ? 2 : t === NeutralToneMapping ? 3 : 1;
+        this.tonemapPipeline.dispatchThreads({
+            input: this.hdr, output: this.canvas.uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, frame: this.frameIndex,
+        }, [this.width, this.height]);
+    }
+}

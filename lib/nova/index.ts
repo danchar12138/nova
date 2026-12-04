@@ -8,3 +8,6 @@ export { Random, random } from "./random";
 export * from "./gpu";
 export * from "./graph";
 export { NovaError } from "./errors";
+export * from "./math";
+export * from "./scene";
+export * from "./render";

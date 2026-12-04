@@ -306,6 +306,8 @@ int runProject(const std::vector<std::string>& args) {
         hc.inspectPort = options.inspectPort;
         hc.deterministic = deterministic;
         hc.seed = seed;
+        hc.windowWidth = width;
+        hc.windowHeight = height;
 #if !defined(NOVA_CONFIG_SHIPPING)
         hc.exposeGc = true;
 #endif

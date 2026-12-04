@@ -36,8 +36,15 @@ export class Object3D {
     tags: string[] = [];
 
     constructor() {
-        this.rotation._onChange = () => this.quaternion.setFromEuler(this.rotation);
-        this.quaternion._onChange = () => this.rotation.setFromQuaternion(this.quaternion);
+        // Keep rotation and quaternion in sync; the flag stops the two callbacks from calling each other forever.
+        let syncing = false;
+        const sync = (apply: () => void) => () => {
+            if (syncing) return;
+            syncing = true;
+            try { apply(); } finally { syncing = false; }
+        };
+        this.rotation._onChange = sync(() => this.quaternion.setFromEuler(this.rotation));
+        this.quaternion._onChange = sync(() => this.rotation.setFromQuaternion(this.quaternion));
     }
 
     add(...objects: Object3D[]): this {

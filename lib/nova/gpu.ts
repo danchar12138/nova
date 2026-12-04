@@ -206,10 +206,13 @@ export class GpuTexture extends GpuObject {
         native.gpuWriteTexture(this.id, options.mip ?? 0, options.layer ?? 0, options.rowPitch ?? 0, data);
     }
 
-    /** Clears a color texture to the given color (components 0..1) at the start of the next frame's commands. */
-    clear(color: readonly [number, number, number, number] = [0, 0, 0, 1]): void {
+    /**
+     * Clears a color texture to the given color (components 0..1), or a depth texture to `depth` (1 = far for normal Z,
+     * 0 = far for the reverse-Z buffers of the built-in renderer), in recording order.
+     */
+    clear(color: readonly [number, number, number, number] = [0, 0, 0, 1], depth = 1): void {
         this.alive("clear");
-        native.gpuClearTexture(this.id, color[0], color[1], color[2], color[3], 1);
+        native.gpuClearTexture(this.id, color[0], color[1], color[2], color[3], depth);
     }
 
     /** Reads the texture back (about two frames later). */

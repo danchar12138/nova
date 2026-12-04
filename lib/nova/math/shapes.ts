@@ -105,23 +105,27 @@ export class Ray {
 export class Frustum {
     planes: Plane[] = Array.from({ length: 6 }, () => new Plane());
 
-    /** From a view-projection matrix (any clip convention: planes are extracted from clip x, y and w, z). */
+    /**
+     * From a view-projection matrix built with nova's projection (reverse Z, clip z in [0, w]; see Matrix4.makePerspectiveInfiniteReverseZ).
+     * With an infinite far plane the far plane is always satisfied.
+     */
     setFromProjectionMatrix(m: Matrix4): this {
         const e = m.elements;
         const row = (i: number) => [e[i], e[4 + i], e[8 + i], e[12 + i]];
         const r0 = row(0), r1 = row(1), r2 = row(2), r3 = row(3);
-        const make = (a: number[], b: number[], sign: number, plane: Plane) => {
-            const v = [0, 1, 2, 3].map((k) => b[k] + sign * a[k]);
-            plane.normal.set(v[0], v[1], v[2]);
-            plane.constant = v[3];
-            plane.normalize();
+        const set = (plane: Plane, v: number[]) => {
+            const l = Math.hypot(v[0], v[1], v[2]);
+            if (l < 1e-9) { plane.normal.set(0, 0, 0); plane.constant = 1; return; }
+            plane.normal.set(v[0] / l, v[1] / l, v[2] / l);
+            plane.constant = v[3] / l;
         };
-        make(r0, r3, 1, this.planes[0]);
-        make(r0, r3, -1, this.planes[1]);
-        make(r1, r3, 1, this.planes[2]);
-        make(r1, r3, -1, this.planes[3]);
-        make(r2, r3, 1, this.planes[4]);
-        make(r2, r3, -1, this.planes[5]);
+        const add = (a: number[], b: number[], sign: number) => [0, 1, 2, 3].map((k) => a[k] + sign * b[k]);
+        set(this.planes[0], add(r3, r0, 1)); // left:   w + x >= 0
+        set(this.planes[1], add(r3, r0, -1)); // right:  w - x >= 0
+        set(this.planes[2], add(r3, r1, 1)); // bottom: w + y >= 0
+        set(this.planes[3], add(r3, r1, -1)); // top:    w - y >= 0
+        set(this.planes[4], add(r3, r2, -1)); // near:   w - z >= 0 (z = w at the near plane)
+        set(this.planes[5], r2); // far:    z >= 0 (degenerate for an infinite far plane)
         return this;
     }
     intersectsSphere(s: Sphere): boolean {
