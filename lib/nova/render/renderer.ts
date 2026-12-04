@@ -61,6 +61,14 @@ export class Renderer {
     /** Multiplier applied to scene radiance before tone mapping (Three.js `toneMappingExposure`). */
     toneMappingExposure = 1;
     /**
+     * Adapts the exposure to the scene brightness (off by default, like Three.js). When on, `toneMappingExposure` becomes an
+     * exposure compensation and the scene's average luminance is moved toward mid grey over about 1 / `autoExposureSpeed` seconds.
+     */
+    autoExposure = false;
+    autoExposureSpeed = 2;
+    /** Limits of the automatic exposure multiplier. */
+    autoExposureRange: [number, number] = [1 / 64, 64];
+    /**
      * Debug view (PLAN 4.10): "" (final image), "normal", "albedo", "material" (roughness, metalness, occlusion), "position",
      * "uv", "instance", "triangle", "geometric-normal".
      */
@@ -75,6 +83,9 @@ export class Renderer {
     private resolvePipeline!: ComputePipeline;
     private tonemapPipeline!: ComputePipeline;
     private dfgPipeline!: ComputePipeline;
+    private exposurePipeline!: ComputePipeline;
+    private exposureState!: GpuBuffer;
+    private exposureReset = true;
     private visibility!: GpuTexture;
     private depth!: GpuTexture;
     private hdr!: GpuTexture;
@@ -114,6 +125,7 @@ export class Renderer {
         this.graph = new RenderGraph()
             .custom("visibility", () => this.runVisibility())
             .custom("resolve", () => this.runResolve())
+            .custom("exposure", () => this.runExposure())
             .custom("tonemap", () => this.runTonemap())
             .present(this.canvas);
     }
@@ -149,7 +161,7 @@ export class Renderer {
 
     dispose(): void {
         this.setAnimationLoop(null);
-        for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer]) b?.dispose();
+        for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState]) b?.dispose();
         this.environments.dispose();
         for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.dfg]) t.dispose();
         this.linearClamp.dispose();
@@ -166,6 +178,9 @@ export class Renderer {
         this.resolvePipeline = createComputePipeline({ file: "nova/resolve.slang", entry: "main", name: "nova resolve" });
         this.tonemapPipeline = createComputePipeline({ file: "nova/tonemap.slang", entry: "main", name: "nova tonemap" });
         this.dfgPipeline = createComputePipeline({ file: "nova/dfg.slang", entry: "main", name: "nova dfg" });
+        this.exposurePipeline = createComputePipeline({ file: "nova/exposure.slang", entry: "main", name: "nova exposure" });
+        this.exposureState = createBuffer({ size: 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova exposure state" });
+        this.exposureState.write(new Float32Array([1, 1, 1, 0]));
         this.linearClamp = createSampler({ filter: "linear", address: "clamp", name: "nova linear clamp" });
         this.dfg = createTexture({ width: 64, height: 64, format: "rgba16float", usage: TextureUsage.Sampled | TextureUsage.Storage, name: "nova dfg" });
     }
@@ -301,7 +316,7 @@ export class Renderer {
             f.set([0, 0, 0, 0], 96);
         }
         f.set([ambient.x, ambient.y, ambient.z, 0], 100);
-        f.set([scene.environmentIntensity, 0, 0, this.toneMappingExposure], 104);
+        f.set([scene.environmentIntensity, 0, this.autoExposure ? 1 : 0, this.toneMappingExposure], 104);
         const env = scene.environment ? this.environments.acquire(scene.environment) : null;
         EnvironmentCache.pack(env, this.environments.sampler, scene.environmentIntensity, scene.environmentRotation, this.envData, new Uint32Array(this.envData.buffer));
         this.envBuffer!.write(this.envData);
@@ -349,9 +364,22 @@ export class Renderer {
         this.environments.build();
         this.resolvePipeline.dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
-            visibility: this.visibility, output: this.hdr.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer,
+            visibility: this.visibility, output: this.hdr.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState,
             size: [this.width, this.height],
         }, [this.width, this.height]);
+    }
+
+    private runExposure(): void {
+        if (!this.autoExposure) {
+            this.exposureReset = true;
+            return;
+        }
+        this.exposurePipeline.dispatch({
+            hdr: this.hdr, state: this.exposureState, size: [this.width, this.height], deltaTime: Math.min(time.delta, 0.25), key: 0.18,
+            minExposure: this.autoExposureRange[0], maxExposure: this.autoExposureRange[1], speed: this.autoExposureSpeed,
+            reset: this.exposureReset ? 1 : 0,
+        }, [1, 1, 1]);
+        this.exposureReset = false;
     }
 
     private runTonemap(): void {

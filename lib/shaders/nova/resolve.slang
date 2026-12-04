@@ -15,6 +15,7 @@ struct Params
     DescriptorHandle<Texture2D<float4>> dfg;
     DescriptorHandle<SamplerState> linearClamp;
     DescriptorHandle<StructuredBuffer<EnvData>> env;
+    DescriptorHandle<StructuredBuffer<float4>> exposureState;
     uint2 size;
 };
 ConstantBuffer<Params> p : register(b0);
@@ -65,7 +66,7 @@ void main(uint3 id : SV_DispatchThreadID)
     if (id.x >= p.size.x || id.y >= p.size.y)
         return;
     FrameData f = p.frame[0];
-    float exposure = f.environment.w;
+    float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
     uint2 vis = p.visibility.Load(int3(id.xy, 0));
     float2 pixelNdc = (float2(id.xy) + 0.5) * f.screen.zw * float2(2, -2) + float2(-1, 1);
     float3 viewRay = normalize(mul(f.invViewProj, float4(pixelNdc, 0.001, 1.0)).xyz / mul(f.invViewProj, float4(pixelNdc, 0.001, 1.0)).w - f.cameraPosition.xyz);
