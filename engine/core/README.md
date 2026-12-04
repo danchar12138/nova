@@ -7,4 +7,4 @@
 - **对外头文件**：`include/nova/core/`
 - **状态**：P0 占位实现
 
-详细设计在该模块首次交付时补充到 `docs/architecture/core.md`。
+详细设计见 [docs/architecture/core.md](../../docs/architecture/core.md)。

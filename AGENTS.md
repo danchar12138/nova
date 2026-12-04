@@ -33,14 +33,15 @@
 
 | 命令 | 作用 |
 |---|---|
-| `nova fetch` | 初始化子模块并下载预编译依赖（P0 还没有需要下载的依赖） |
+| `nova fetch` | 初始化子模块并下载预编译依赖（P1 起下载 D3D12 Agility SDK） |
 | `nova build [--config debug\|dev\|profile\|shipping] [--target X]` | 编译（默认 dev），产物在 `build/<配置>/bin/`。引擎自有代码 `/W4 /WX` |
 | `nova lint` | 模块分层、错误码表同步、文本规范（编码、换行）、clang-format（已安装时） |
 | `nova doctor [--json]` | 系统、工具链版本、全部 GPU 的 D3D12 能力、HDR、存储自检 |
 | `nova docs` | 生成 `docs/errors.md`（来源：`engine/core/include/nova/core/error_codes.def`） |
-| `nova accept P0` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P00.md` |
+| `nova run [--config X] <项目> [key=value...]` | 运行引擎（见 `docs/architecture/app.md`），最后一行 stdout 是 JSON 摘要 |
+| `nova accept P1` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P01.md`（P0 同理） |
 
-其余命令（`run`、`ctl`、`test` 等）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
+其余命令（`ctl`、`test` 等）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
 
 构建环境：自动查找 MSVC（PATH、`NOVA_MSVC_SETUP`、`~/tools/msvc/msvc/setup_x64.bat`、vswhere）；CMake 和 Ninja 需要在 PATH 上。**不要设置 `_CL_=/WX-`。**
 

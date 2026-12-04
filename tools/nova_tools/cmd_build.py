@@ -23,7 +23,9 @@ def build(config="dev", target=None, root=None, quiet=False):
         if not quiet:
             log("> " + " ".join(step))
         rc, out = run(step, cwd=root, env=env)
-        warnings += len(WARNING_RE.findall(out))
+        # Only the engine's own warnings count; third-party code is built with its own flags.
+        warnings += sum(1 for line in out.splitlines()
+                        if WARNING_RE.search(line) and "third_party" not in line.replace("/", "\\").lower())
         if rc != 0:
             if not quiet:
                 log(out[-6000:])

@@ -1,0 +1,27 @@
+[submodule "third_party/sdl"]
+	path = third_party/sdl
+	url = https://github.com/libsdl-org/SDL.git
+[submodule "third_party/nvrhi"]
+	path = third_party/nvrhi
+	url = https://github.com/NVIDIA-RTX/nvrhi.git
+[submodule "third_party/enkits"]
+	path = third_party/enkits
+	url = https://github.com/dougbinks/enkiTS.git
+[submodule "third_party/efsw"]
+	path = third_party/efsw
+	url = https://github.com/SpartanJ/efsw.git
+[submodule "third_party/tracy"]
+	path = third_party/tracy
+	url = https://github.com/wolfpld/tracy.git
+[submodule "third_party/json"]
+	path = third_party/json
+	url = https://github.com/nlohmann/json.git
+[submodule "third_party/doctest"]
+	path = third_party/doctest
+	url = https://github.com/doctest/doctest.git
+[submodule "third_party/stb"]
+	path = third_party/stb
+	url = https://github.com/nothings/stb.git
+[submodule "third_party/directx-headers"]
+	path = third_party/directx-headers
+	url = https://github.com/microsoft/DirectX-Headers.git

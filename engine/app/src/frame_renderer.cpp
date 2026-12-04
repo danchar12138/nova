@@ -1,0 +1,184 @@
+#include "nova/app/frame_renderer.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <format>
+
+#include "nova/core/clock.h"
+#include "nova/core/image_io.h"
+#include "nova/core/log.h"
+#include "nova/core/profile.h"
+
+namespace nova::app {
+namespace {
+
+nvrhi::TextureDesc colorDesc(uint32_t w, uint32_t h, nvrhi::Format format, const char* name) {
+    return nvrhi::TextureDesc()
+        .setWidth(w)
+        .setHeight(h)
+        .setFormat(format)
+        .setIsRenderTarget(true)
+        .setInitialState(nvrhi::ResourceStates::RenderTarget)
+        .setKeepInitialState(true)
+        .setDebugName(name);
+}
+
+}  // namespace
+
+Result<std::unique_ptr<FrameRenderer>> FrameRenderer::create(rhi::Device& device, rhi::SwapChain* swapChain,
+                                                              uint32_t width, uint32_t height, const Desc& desc) {
+    std::unique_ptr<FrameRenderer> self(new FrameRenderer());
+    self->device_ = &device;
+    self->swapChain_ = swapChain;
+    self->desc_ = desc;
+    if (auto r = self->createTargets(width, height); !r) {
+        return r.error();
+    }
+    self->commandList_ = device.nvrhi()->createCommandList();
+    for (auto& timer : self->timers_) {
+        timer = device.nvrhi()->createTimerQuery();
+    }
+    return self;
+}
+
+FrameRenderer::~FrameRenderer() {
+    release();
+}
+
+void FrameRenderer::release() {
+    if (!device_) {
+        return;
+    }
+    device_->waitIdle();
+    commandList_ = nullptr;
+    for (auto& timer : timers_) timer = nullptr;
+    color_ = nullptr;
+    hdrColor_ = nullptr;
+    staging_ = nullptr;
+    stagingHdr_ = nullptr;
+    device_->nvrhi()->runGarbageCollection();
+}
+
+Result<void> FrameRenderer::createTargets(uint32_t width, uint32_t height) {
+    if (width == 0 || height == 0) {
+        return makeError(err::GPU_5, "render target size must be non-zero");
+    }
+    nvrhi::IDevice* nv = device_->nvrhi();
+    width_ = width;
+    height_ = height;
+    color_ = nv->createTexture(colorDesc(width, height, nvrhi::Format::RGBA8_UNORM, "scene color"));
+    staging_ = nv->createStagingTexture(colorDesc(width, height, nvrhi::Format::RGBA8_UNORM, "screenshot staging"),
+                                        nvrhi::CpuAccessMode::Read);
+    if (desc_.hdr) {
+        hdrColor_ = nv->createTexture(colorDesc(width, height, nvrhi::Format::RGBA16_FLOAT, "scene color hdr"));
+        stagingHdr_ = nv->createStagingTexture(colorDesc(width, height, nvrhi::Format::RGBA16_FLOAT, "hdr staging"),
+                                               nvrhi::CpuAccessMode::Read);
+    }
+    if (!color_ || !staging_ || (desc_.hdr && (!hdrColor_ || !stagingHdr_))) {
+        return makeError(err::GPU_5, std::format("cannot create {}x{} render targets", width, height));
+    }
+    return {};
+}
+
+Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats, std::vector<std::filesystem::path>* shots) {
+    NOVA_ZONE("FrameRenderer::render");
+    uint64_t cpuStart = nowNs();
+    nvrhi::IDevice* nv = device_->nvrhi();
+
+    // Never record frame N until frame N - kFramesInFlight has finished on the GPU.
+    int slot = static_cast<int>(packet.frame % kFramesInFlight);
+    device_->waitForFence(frameFence_[slot]);
+
+    // Resize both the swap chain and the targets together; the copy below needs identical sizes.
+    if (swapChain_ && packet.width != 0 && packet.height != 0 && (packet.width != width_ || packet.height != height_)) {
+        if (auto r = swapChain_->resize(packet.width, packet.height); !r) return r;
+        device_->waitIdle();
+        color_ = nullptr;
+        hdrColor_ = nullptr;
+        staging_ = nullptr;
+        stagingHdr_ = nullptr;
+        nv->runGarbageCollection();
+        if (auto r = createTargets(swapChain_->width(), swapChain_->height()); !r) return r;
+    }
+
+    // GPU time of the frame that last used this timer slot (it finished at least two frames ago).
+    int timerSlot = static_cast<int>(packet.frame % 3);
+    if (stats && timerFrame_[timerSlot] != 0 && nv->pollTimerQuery(timers_[timerSlot])) {
+        stats->gpuMs = static_cast<double>(nv->getTimerQueryTime(timers_[timerSlot])) * 1000.0;
+    }
+    nv->resetTimerQuery(timers_[timerSlot]);
+
+    nvrhi::ICommandList* cmd = commandList_.Get();
+    cmd->open();
+    cmd->beginTimerQuery(timers_[timerSlot]);
+    const nvrhi::Color clear(desc_.clearColor[0], desc_.clearColor[1], desc_.clearColor[2], desc_.clearColor[3]);
+    cmd->clearTextureFloat(color_, nvrhi::AllSubresources, clear);
+    if (desc_.hdr) {
+        cmd->clearTextureFloat(hdrColor_, nvrhi::AllSubresources, clear);
+    }
+    if (swapChain_) {
+        cmd->copyTexture(swapChain_->currentBackBuffer(), nvrhi::TextureSlice(), color_, nvrhi::TextureSlice());
+    }
+    if (packet.screenshot) {
+        cmd->copyTexture(staging_, nvrhi::TextureSlice(), color_, nvrhi::TextureSlice());
+        if (desc_.hdr) {
+            cmd->copyTexture(stagingHdr_, nvrhi::TextureSlice(), hdrColor_, nvrhi::TextureSlice());
+        }
+    }
+    cmd->endTimerQuery(timers_[timerSlot]);
+    cmd->close();
+    nv->executeCommandList(cmd);
+    timerFrame_[timerSlot] = packet.frame;
+
+    if (swapChain_) {
+        NOVA_ZONE("present");
+        if (auto r = swapChain_->present(desc_.vsync); !r) {
+            return r;
+        }
+    }
+    frameFence_[slot] = device_->signalFence();
+    nv->runGarbageCollection();
+
+    if (packet.screenshot) {
+        device_->waitForFence(frameFence_[slot]);
+        if (auto r = readback(false, packet.screenshotBase, shots); !r) return r;
+        if (desc_.hdr) {
+            if (auto r = readback(true, packet.screenshotBase, shots); !r) return r;
+        }
+    }
+    if (stats) {
+        stats->cpuMs = static_cast<double>(nowNs() - cpuStart) / 1.0e6;
+    }
+    return {};
+}
+
+Result<void> FrameRenderer::readback(bool half, const std::filesystem::path& base,
+                                     std::vector<std::filesystem::path>* shots) {
+    nvrhi::IStagingTexture* staging = half ? stagingHdr_.Get() : staging_.Get();
+    size_t pitch = 0;
+    void* mapped = device_->nvrhi()->mapStagingTexture(staging, nvrhi::TextureSlice().resolve(staging->getDesc()),
+                                                        nvrhi::CpuAccessMode::Read, &pitch);
+    if (!mapped) {
+        return makeError(err::GPU_5, "mapStagingTexture failed");
+    }
+    Result<void> result;
+    std::filesystem::path path = base;
+    if (half) {
+        path += ".exr";
+        result = writeExrHalf(path, width_, height_, static_cast<const uint16_t*>(mapped), static_cast<uint32_t>(pitch));
+    } else {
+        path += ".png";
+        result = writePng(path, width_, height_, static_cast<const uint8_t*>(mapped), static_cast<uint32_t>(pitch));
+    }
+    device_->nvrhi()->unmapStagingTexture(staging);
+    if (!result) {
+        return makeError(err::GPU_5, result.error().message);
+    }
+    std::error_code ec;
+    if (shots) shots->push_back(std::filesystem::absolute(path, ec));
+    log::info("gpu", "screenshot written: {}", std::filesystem::absolute(path, ec).string());
+    return {};
+}
+
+}  // namespace nova::app

@@ -1,0 +1,7 @@
+{
+  "name": "00-clear",
+  "version": "0.1.0",
+  "window": { "title": "00-clear", "width": 960, "height": 540, "mode": "windowed" },
+  "render": { "vsync": false, "hdr": "auto" },
+  "debug": { "clearColor": [0.2, 0.4, 0.8, 1.0] }
+}

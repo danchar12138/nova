@@ -61,6 +61,7 @@ class Context:
 
     def __init__(self, phase):
         self.phase = phase
+        self.number = int(phase[1:])
         self.head, self.branch, self.dirty = git_state()
         self.clone = REPO / "build" / "_accept" / "clone"
         self.cloned = False
@@ -86,11 +87,19 @@ class Context:
 def general_checks(ctx):
     yield ("G1", "干净克隆后 `nova fetch && nova build` 成功，引擎自有代码零警告",
            lambda: check_clean_build(ctx))
-    yield ("G2", "之前所有阶段的测试全部通过", lambda: (NA, "-", "P0 是第一个阶段，没有之前的阶段"))
+    if ctx.number >= 1:
+        from . import accept_p1
+        yield ("G2", "之前所有阶段的测试全部通过", lambda: accept_p1.check_prior_phases(ctx))
+    else:
+        yield ("G2", "之前所有阶段的测试全部通过", lambda: (NA, "-", "P0 是第一个阶段，没有之前的阶段"))
     yield ("G3", "`nova lint` 通过", lambda: check_lint(ctx))
-    yield ("G4", "Debug 配置下调试层零错误，退出时零存活 D3D12 对象",
-           lambda: (NA, "-", "P0 还没有创建 D3D12 设备的运行时代码（P1 开始）；探针工具只枚举适配器"))
-    yield ("G5", "新增公共 API 都有 JSDoc 和示例", lambda: (NA, "-", "P0 没有公共 API"))
+    if ctx.number >= 1:
+        from . import accept_p1
+        yield ("G4", "Debug 配置下调试层零错误，退出时零存活 D3D12 对象", lambda: accept_p1.check_clean_exit(ctx))
+    else:
+        yield ("G4", "Debug 配置下调试层零错误，退出时零存活 D3D12 对象",
+               lambda: (NA, "-", "P0 还没有创建 D3D12 设备的运行时代码（P1 开始）；探针工具只枚举适配器"))
+    yield ("G5", "新增公共 API 都有 JSDoc 和示例", lambda: (NA, "-", "本阶段没有 TypeScript 公共 API（V8 与 TS API 从 P2 开始）"))
     yield ("G6", "涉及模块的架构文档、AGENTS.md 已更新", lambda: check_docs_updated(ctx))
     yield ("G7", "设计决策有 ADR", lambda: check_adrs(ctx))
     yield ("G8", "AI 任务新增数量与通过率", lambda: (NA, "-", "§12.1 第 8 条自 P3 起生效"))
@@ -141,6 +150,11 @@ def check_lint(ctx):
 
 
 def check_docs_updated(ctx):
+    if ctx.number >= 1:
+        arch = [m for m in ("core", "platform", "rhi", "app") if not (REPO / "docs" / "architecture" / f"{m}.md").exists()]
+        text = (REPO / "AGENTS.md").read_text(encoding="utf-8")
+        if arch or f"当前阶段：P{ctx.number}" not in text and f"当前阶段：P{ctx.number + 1}" not in text:
+            return FAIL, f"缺少架构文档 {arch}，或 AGENTS.md 当前阶段未更新", ""
     agents = (REPO / "AGENTS.md").read_text(encoding="utf-8")
     missing = [cmd for cmd in ("nova fetch", "nova build", "nova lint", "nova doctor", "nova accept") if cmd not in agents]
     modules = json.loads((REPO / "engine" / "modules.json").read_text(encoding="utf-8"))["modules"]
@@ -262,7 +276,12 @@ def phase_info(phase):
     return number, f"P{number}", f"P{number:02d}"
 
 
-SUITES = {0: ("仓库与工具链", p0_checks)}
+def _p1_checks(ctx):
+    from . import accept_p1
+    return accept_p1.p1_checks(ctx)
+
+
+SUITES = {0: ("仓库与工具链", p0_checks), 1: ("运行时核心与图形设备", _p1_checks)}
 
 
 def machine_description(ctx):
@@ -315,7 +334,7 @@ def main(args):
              "| 项 | 内容 |", "|---|---|",
              f"| 阶段 | {short} |", f"| 生成时间 | {now} |",
              f"| 提交 | `{ctx.head}`（分支 {ctx.branch}） |",
-             "| 构建配置 | dev（验收构建在干净克隆中进行；P0-3 另构建 debug / profile / shipping） |",
+             "| 构建配置 | dev，另构建 debug（P0-3 还构建 profile / shipping）；验收构建在干净克隆中进行 |",
              f"| 机器 | {cell(machine)} |", "",
              "## 1. 通用验收标准（PLAN §12.1）", "",
              "| # | 标准 | 结果 | 测得 | 说明 |", "|---|---|---|---|---|"]
@@ -326,7 +345,7 @@ def main(args):
     for cid, name, standard, status, measured, detail in rows_specific:
         lines.append(f"| {cid} | {cell(name)} | {cell(standard)} | {ICON[status]} | {cell(measured)} | {cell(detail)} |")
     lines += ["", "> 图例：✅ 通过　❌ 未通过　➖ 本阶段不适用（原因见说明）", ""]
-    lines += ["## 3. 截图与产物", "", "本阶段没有渲染产物。", "",
+    lines += ["## 3. 截图与产物", "", "截图在干净克隆中生成并以逐像素读取验证（P1-1、P1-2），不入库。" if number >= 1 else "本阶段没有渲染产物。", "",
               "## 4. 未通过项与说明", ""]
     lines += ([f"- {cid}" for cid in failed] if failed else ["无。"])
     known = (REPO / "docs" / "acceptance" / f"{padded}-notes.md")
