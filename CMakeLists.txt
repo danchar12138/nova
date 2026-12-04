@@ -1,0 +1,53 @@
+cmake_minimum_required(VERSION 3.28)
+project(nova VERSION 0.0.0 LANGUAGES CXX)
+
+if(NOT WIN32 OR NOT MSVC)
+  message(FATAL_ERROR "nova supports Windows + MSVC only (PLAN section 2.1).")
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+# Static CRT so players need no VC++ redistributable (PLAN section 2.4).
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Build configurations (PLAN section 3.11). Single-config generator: CMAKE_BUILD_TYPE selects one.
+set(NOVA_CONFIGS Debug Dev Profile Shipping)
+if(NOT CMAKE_BUILD_TYPE IN_LIST NOVA_CONFIGS)
+  message(FATAL_ERROR "CMAKE_BUILD_TYPE must be one of ${NOVA_CONFIGS}; use `cmake --preset <debug|dev|profile|shipping>`.")
+endif()
+set(CMAKE_CXX_FLAGS_DEBUG     "/Od /Zi")
+set(CMAKE_CXX_FLAGS_DEV       "/O2 /Zi")
+set(CMAKE_CXX_FLAGS_PROFILE   "/O2 /Zi")
+set(CMAKE_CXX_FLAGS_SHIPPING  "/O2 /GL")
+set(CMAKE_EXE_LINKER_FLAGS_DEBUG     "/DEBUG")
+set(CMAKE_EXE_LINKER_FLAGS_DEV       "/DEBUG")
+set(CMAKE_EXE_LINKER_FLAGS_PROFILE   "/DEBUG")
+set(CMAKE_EXE_LINKER_FLAGS_SHIPPING  "/LTCG")
+
+string(TOUPPER "${CMAKE_BUILD_TYPE}" NOVA_CONFIG_UPPER)
+
+# Applies engine-owned compile settings. Third-party code must NOT use this: only nova targets get /W4 /WX (PLAN section 13.1).
+function(nova_configure_target target)
+  target_compile_options(${target} PRIVATE /W4 /WX /permissive- /Zc:__cplusplus /utf-8 /MP)
+  target_compile_definitions(${target} PRIVATE
+    NOVA_CONFIG_${NOVA_CONFIG_UPPER}
+    WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+  target_link_options(${target} PRIVATE /WX)
+endfunction()
+
+# Engine modules, in layer order, from the single source of truth engine/modules.json.
+file(READ "${CMAKE_SOURCE_DIR}/engine/modules.json" NOVA_MODULES_JSON)
+string(JSON NOVA_MODULE_COUNT LENGTH "${NOVA_MODULES_JSON}" modules)
+math(EXPR NOVA_LAST "${NOVA_MODULE_COUNT} - 1")
+foreach(i RANGE ${NOVA_LAST})
+  string(JSON NOVA_MODULE GET "${NOVA_MODULES_JSON}" modules ${i} name)
+  if(EXISTS "${CMAKE_SOURCE_DIR}/engine/${NOVA_MODULE}/CMakeLists.txt")
+    add_subdirectory(engine/${NOVA_MODULE})
+  endif()
+endforeach()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/engine/modules.json")
+
+add_subdirectory(tools/probe)

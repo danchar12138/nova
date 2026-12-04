@@ -3,7 +3,7 @@
 ## 先读这个
 
 - **定版计划书：[docs/PLAN.md](docs/PLAN.md)。** 它是最终目标和验收依据，正文冻结、不得修改（规则见 PLAN §1.6）。
-- **当前阶段：P0（仓库与工具链）尚未开始。** 每完成一个阶段，在这里更新当前阶段。
+- **当前阶段：P0（仓库与工具链）开发完成，等待验收签字**（报告 `docs/acceptance/P00.md`）。每完成一个阶段，在这里更新当前阶段。
 - 当前阶段的范围和验收项见 PLAN §12。不要提前实现后续阶段的功能，除非当前阶段依赖它。
 
 ## 规则
@@ -25,8 +25,23 @@
 
 ## 命令
 
-P0 完成后，这里会列出 `nova fetch / build / lint / doctor / accept` 等命令的用法。目前还没有可用命令。
+入口 `nova.cmd`（等价于 `python tools/nova.py`）。每个命令的最后一行 stdout 是 JSON 摘要，进度写在 stderr。退出码：0 成功，1 运行时错误，2 检查或测试失败，3 指标未达标，4 环境或硬件不满足，5 用法错误。
+
+| 命令 | 作用 |
+|---|---|
+| `nova fetch` | 初始化子模块并下载预编译依赖（P0 还没有需要下载的依赖） |
+| `nova build [--config debug\|dev\|profile\|shipping] [--target X]` | 编译（默认 dev），产物在 `build/<配置>/bin/`。引擎自有代码 `/W4 /WX` |
+| `nova lint` | 模块分层、错误码表同步、文本规范（编码、换行）、clang-format（已安装时） |
+| `nova doctor [--json]` | 系统、工具链版本、全部 GPU 的 D3D12 能力、HDR、存储自检 |
+| `nova docs` | 生成 `docs/errors.md`（来源：`engine/core/include/nova/core/error_codes.def`） |
+| `nova accept P0` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P00.md` |
+
+其余命令（`run`、`ctl`、`test` 等）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
+
+构建环境：自动查找 MSVC（PATH、`NOVA_MSVC_SETUP`、`~/tools/msvc/msvc/setup_x64.bat`、vswhere）；CMake 和 Ninja 需要在 PATH 上。**不要设置 `_CL_=/WX-`。**
+
+模块分层规则在 `engine/modules.json`，一个模块只能依赖层级更低的模块，`nova lint` 强制检查。
 
 ## 已知坑
 
-见 PLAN 附录 A。新发现的坑追加到 `docs/architecture/pitfalls.md`（P0 时创建）。
+见 PLAN 附录 A，以及本仓库开发中新发现的 [docs/architecture/pitfalls.md](docs/architecture/pitfalls.md)（新坑追加到那里）。

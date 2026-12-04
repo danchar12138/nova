@@ -1,0 +1,4 @@
+- **参考机的 AMD 核显不满足计划书 §2.2 的最低要求。** `nova doctor` 报告 AMD Radeon 610M 只有 Feature Level 12_1、不支持网格着色器（需要 12_2 和 Mesh Shader Tier 1）。引擎按 §2.2 会拒绝在它上面运行，所以计划书里要求"在核显上运行"的验收项 **P1-3（`adapter=integrated`）、P5-6（核显上验证 FSR 3.1 和 TAA 回退）、P9-4（核显上验证 NRD 路径）** 无法在这台机器上按原文验收。P0-2 要求的"核显上正确报告各项能力"已满足。这一点已作为勘误追加到计划书附录 B，处理办法需要你决定（见勘误中的选项）。
+- **同一块 NVIDIA 显卡会被 DXGI 枚举两次**（不同 LUID）。doctor 把第二个标记为重复；P1 选择适配器时必须按高性能偏好取第一个，不能遍历后取最后一个。
+- **MSVC 的 `_CL_=/WX-` 环境变量会让零警告规则失效**，stream-engine 时期的环境脚本会设置它。`nova build` 构建前会清除该变量。
+- 未安装 clang-format 和 TypeScript，`nova lint` 对应检查显示为"跳过"（不会静默通过）。TypeScript 在 P2 随 `nova fetch` 提供。

@@ -1,0 +1,4 @@
+{
+  "_comment": "Prebuilt dependencies fetched by `nova fetch`. Fields: name, url, sha256, dest (under third_party/_downloads), optional filename, optional bench:true. Entries are added when the phase that needs them starts (PLAN section 10.2).",
+  "downloads": []
+}

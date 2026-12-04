@@ -1,0 +1,9 @@
+// Central table of engine error codes (PLAN section 3.8). Format: NOVA_ERROR(CATEGORY, number, "message", "hint").
+// The code string is NV-<CATEGORY>-<number zero-padded to 4 digits>.
+// docs/errors.md is generated from this file by `nova docs`; `nova lint` fails when they differ.
+// Add new codes at the END of their category and never reuse a number.
+
+NOVA_ERROR(HANDLE, 1, "Invalid or stale object handle", "The object was disposed or never created. Check that dispose() is not called before the last use; the log entry names the object type, its name and where it was created.")
+NOVA_ERROR(LEAK, 1, "Object garbage-collected without dispose()", "Call dispose() on Geometry, Material, Texture and other GPU-backed objects when they are no longer needed. The log entry shows where the object was created.")
+NOVA_ERROR(SCRIPT, 3, "Uncaught script exception", "The script is paused and the engine keeps running. Fix the TS source at the reported file and line; hot reload resumes the script automatically.")
+NOVA_ERROR(ENV, 1, "Environment or hardware requirement not met", "Run `nova doctor` to see which requirement from PLAN section 2.2 or 2.4 is missing.")

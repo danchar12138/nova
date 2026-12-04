@@ -1,0 +1,144 @@
+"""nova lint: module layering, error table sync, text hygiene, and (when available) clang-format and tsc.
+
+Checks that depend on code arriving in later phases report "skipped" with the reason, never a silent pass.
+"""
+import json
+import re
+import shutil
+
+from .common import EXIT_CHECK_FAILED, EXIT_OK, REPO, log, repo_files, run, summary
+
+INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]nova/(\w+)/', re.MULTILINE)
+LINK_TARGET_RE = re.compile(r"\bnova_(\w+)\b")
+CPP_SUFFIXES = {".h", ".hpp", ".cpp", ".cc", ".cxx", ".inl"}
+
+
+def load_modules(root):
+    data = json.loads((root / "engine" / "modules.json").read_text(encoding="utf-8"))
+    return {m["name"]: m["layer"] for m in data["modules"]}
+
+
+def check_modules(root, layers, findings):
+    engine = root / "engine"
+    on_disk = {p.name for p in engine.iterdir() if p.is_dir()}
+    for name in sorted(on_disk - set(layers)):
+        findings.append(("module-table", f"engine/{name} is not listed in engine/modules.json"))
+    for name in sorted(set(layers) - on_disk):
+        findings.append(("module-table", f"engine/modules.json lists '{name}' but engine/{name}/ does not exist"))
+    for name in sorted(on_disk & set(layers)):
+        if not (engine / name / "README.md").exists():
+            findings.append(("module-readme", f"engine/{name}/README.md is missing"))
+
+
+def check_dependencies(root, layers, findings):
+    """A module may only use modules with a strictly lower layer (PLAN section 3.2)."""
+    engine = root / "engine"
+    for module in sorted(layers):
+        mod_dir = engine / module
+        if not mod_dir.is_dir():
+            continue
+        cmake = mod_dir / "CMakeLists.txt"
+        if cmake.exists():
+            for line_no, line in enumerate(cmake.read_text(encoding="utf-8").splitlines(), 1):
+                if "target_link_libraries" not in line:
+                    continue
+                for dep in LINK_TARGET_RE.findall(line):
+                    if dep in layers and dep != module and layers[dep] >= layers[module]:
+                        findings.append(("layering", f"{cmake.relative_to(root).as_posix()}:{line_no}: '{module}' "
+                                                     f"(layer {layers[module]}) links nova_{dep} (layer {layers[dep]})"))
+        for path in mod_dir.rglob("*"):
+            if path.suffix not in CPP_SUFFIXES or not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for match in INCLUDE_RE.finditer(text):
+                dep = match.group(1)
+                line_no = text.count("\n", 0, match.start()) + 1
+                where = f"{path.relative_to(root).as_posix()}:{line_no}"
+                if dep not in layers:
+                    findings.append(("layering", f"{where}: includes unknown module 'nova/{dep}/'"))
+                elif dep != module and layers[dep] >= layers[module]:
+                    findings.append(("layering", f"{where}: '{module}' (layer {layers[module]}) includes "
+                                                 f"nova/{dep}/ (layer {layers[dep]})"))
+
+
+def check_error_table(root, findings):
+    from .cmd_docs import render_errors_md
+    errors_md = root / "docs" / "errors.md"
+    if not errors_md.exists() or errors_md.read_text(encoding="utf-8") != render_errors_md(root):
+        findings.append(("errors-table", "docs/errors.md is out of date: run `nova docs`"))
+
+
+def check_hygiene(root, findings):
+    """UTF-8 without BOM; LF line endings except .cmd/.bat (PLAN section 13.1)."""
+    for path in repo_files(root):
+        if not path.is_file() or path.suffix.lower() in {".png", ".jpg", ".exr", ".ktx2", ".glb", ".wav", ".ogg",
+                                                       ".ttf", ".otf", ".ico", ".dll", ".exe"}:
+            continue
+        rel = path.relative_to(root).as_posix()
+        data = path.read_bytes()
+        if data.startswith(b"\xef\xbb\xbf"):
+            findings.append(("hygiene", f"{rel}: has a UTF-8 BOM"))
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            findings.append(("hygiene", f"{rel}: is not valid UTF-8"))
+            continue
+        crlf_expected = path.suffix.lower() in {".cmd", ".bat", ".ps1"}
+        has_crlf = b"\r\n" in data
+        if has_crlf and not crlf_expected:
+            findings.append(("hygiene", f"{rel}: uses CRLF line endings (expected LF)"))
+        if crlf_expected and re.search(rb"(?<!\r)\n", data):
+            findings.append(("hygiene", f"{rel}: expected CRLF line endings"))
+
+
+def check_clang_format(root, skipped):
+    exe = shutil.which("clang-format")
+    files = [p for p in (root / "engine").rglob("*") if p.suffix in CPP_SUFFIXES]
+    if not exe:
+        skipped.append("clang-format: not installed")
+        return []
+    if not files:
+        skipped.append("clang-format: no C++ files")
+        return []
+    rc, out = run([exe, "--dry-run", "--Werror", *map(str, files)], cwd=root)
+    return [] if rc == 0 else [("clang-format", out.strip()[-1500:])]
+
+
+def check_typescript(root, skipped):
+    ts_files = [p for p in (root / "lib").rglob("*.ts")] if (root / "lib").exists() else []
+    if not ts_files:
+        skipped.append("tsc: no TypeScript sources yet (lib/ is empty until P2)")
+    else:
+        skipped.append("tsc: type checking is wired in P2 together with the portable TypeScript download")
+    return []
+
+
+def check_bindings(skipped):
+    skipped.append("bindings: no generated bindings before P2")
+
+
+def lint(root=None):
+    """Returns (findings, skipped). findings is a list of (rule, message)."""
+    root = root or REPO
+    findings, skipped = [], []
+    layers = load_modules(root)
+    check_modules(root, layers, findings)
+    check_dependencies(root, layers, findings)
+    check_error_table(root, findings)
+    check_hygiene(root, findings)
+    findings.extend(check_clang_format(root, skipped))
+    findings.extend(check_typescript(root, skipped))
+    check_bindings(skipped)
+    return findings, skipped
+
+
+def main(args):
+    findings, skipped = lint()
+    for rule, message in findings:
+        log(f"[{rule}] {message}")
+    for item in skipped:
+        log(f"[skipped] {item}")
+    if findings:
+        return summary("lint", "failed", EXIT_CHECK_FAILED, findings=[{"rule": r, "message": m} for r, m in findings],
+                       skipped=skipped)
+    return summary("lint", "ok", EXIT_OK, findings=[], skipped=skipped)
