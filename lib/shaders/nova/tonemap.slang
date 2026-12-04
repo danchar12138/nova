@@ -12,6 +12,7 @@ struct Params
     uint outputMode;
     float paperWhiteNits;   // HDR: brightness of diffuse white
     uint frame;             // dither seed
+    float peakNits;         // HDR: display peak brightness; highlights above diffuse white roll off toward it
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -101,6 +102,16 @@ void main(uint3 id : SV_DispatchThreadID)
     else if (p.mode == 2) mapped = agx(hdr);
     else if (p.mode == 3) mapped = neutral(hdr);
     else mapped = saturate(hdr);
+
+    // HDR: keep the SDR look up to diffuse white, then let highlights extend toward the display's peak (hue preserving shoulder).
+    if (p.outputMode != 0)
+    {
+        float headroom = max(p.peakNits / p.paperWhiteNits - 1.0, 0.0);
+        float lum = dot(hdr, float3(0.2126, 0.7152, 0.0722));
+        float extra = max(lum - 1.0, 0.0);
+        float shoulder = headroom * (1.0 - exp(-extra / max(headroom, 1e-3)));
+        mapped = min(mapped + hdr / max(lum, 1e-3) * shoulder, 1.0 + headroom);
+    }
 
     float3 result;
     if (p.outputMode == 0)

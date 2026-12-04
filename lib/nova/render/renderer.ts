@@ -92,6 +92,13 @@ export class Renderer {
     private depth!: GpuTexture;
     private hdr!: GpuTexture;
     private canvas!: GpuTexture;
+    private canvasHdr: GpuTexture | null = null;
+    /** Hdr output: true when the engine runs the HDR path (`hdr=on`, or an HDR10 display with `hdr=auto`). */
+    readonly hdrOutput: boolean;
+    /** Diffuse white in nits for HDR output (ITU-R BT.2408 recommends 203). */
+    paperWhiteNits = 203;
+    /** Peak brightness in nits that HDR highlights roll off toward. */
+    peakNits = 1000;
     private dfg!: GpuTexture;
     private linearClamp!: GpuSampler;
     private frameBuffer: GpuBuffer | null = null;
@@ -124,6 +131,7 @@ export class Renderer {
         const cfg = (native as unknown as { config?: { width: number; height: number } }).config;
         this.width = options.width ?? cfg?.width ?? 1280;
         this.height = options.height ?? cfg?.height ?? 720;
+        this.hdrOutput = !!(native as unknown as { config?: { hdr?: boolean } }).config?.hdr;
         this.createPipelines();
         this.createTargets();
         this.environments = new EnvironmentCache();
@@ -137,6 +145,7 @@ export class Renderer {
             .custom("exposure", () => this.runExposure())
             .custom("tonemap", () => this.runTonemap())
             .present(this.canvas);
+        if (this.canvasHdr) this.graph.present(this.canvasHdr);
     }
 
     /** Resizes the render targets. */
@@ -144,7 +153,7 @@ export class Renderer {
         if (width === this.width && height === this.height) return;
         this.width = width;
         this.height = height;
-        this.visibility.dispose(); this.depth.dispose(); this.hdr.dispose(); this.canvas.dispose();
+        this.visibility.dispose(); this.depth.dispose(); this.hdr.dispose(); this.canvas.dispose(); this.canvasHdr?.dispose();
         this.createTargets();
         this.rebuildPresent();
     }
@@ -174,7 +183,7 @@ export class Renderer {
         this.environments.dispose();
         this.forwardPipelines.clear();
         this.shadows.dispose();
-        for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.dfg]) t.dispose();
+        for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.canvasHdr, this.dfg]) t?.dispose();
         this.linearClamp.dispose();
         this.resources.dispose();
     }
@@ -202,12 +211,16 @@ export class Renderer {
         this.depth = createTexture({ width: w, height: h, format: "depth32float", usage: TextureUsage.DepthStencil, name: "nova depth" });
         this.hdr = createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova hdr" });
         this.canvas = createTexture({ width: w, height: h, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova canvas" });
+        this.canvasHdr = this.hdrOutput ? createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova canvas hdr" }) : null;
     }
 
     private rebuildPresent(): void {
         // The graph holds the old canvas; rebuild it so present() shows the new one.
-        (this.graph as unknown as { passes: unknown[] }).passes.pop();
+        const passes = (this.graph as unknown as { passes: unknown[] }).passes;
+        passes.pop();
+        if (this.canvasHdr) passes.pop();
         this.graph.present(this.canvas);
+        if (this.canvasHdr) this.graph.present(this.canvasHdr);
     }
 
     // ---- per frame ------------------------------------------------------------------------------------------------
@@ -458,7 +471,13 @@ export class Renderer {
         const t = this.toneMapping;
         const mode = t === NoToneMapping || t === LinearToneMapping ? 0 : t === AgXToneMapping ? 2 : t === NeutralToneMapping ? 3 : 1;
         this.tonemapPipeline.dispatchThreads({
-            input: this.hdr, output: this.canvas.uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, frame: this.frameIndex,
+            input: this.hdr, output: this.canvas.uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, peakNits: 203, frame: this.frameIndex,
         }, [this.width, this.height]);
+        if (this.canvasHdr) {
+            // scRGB (linear Rec.709, 1.0 = 80 nits) for the HDR display path and the EXR screenshot.
+            this.tonemapPipeline.dispatchThreads({
+                input: this.hdr, output: this.canvasHdr.uav, size: [this.width, this.height], mode, outputMode: 1, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits, frame: this.frameIndex,
+            }, [this.width, this.height]);
+        }
     }
 }

@@ -233,8 +233,8 @@ public:
     void reloadAllShaders();
 
     // ---- render thread -----------------------------------------------------------------------------------------
-    /// Records every command of the frame into `cmd` (which is open). `colorTarget` receives CmdPresent.
-    void execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* colorTarget);
+    /// Records every command of the frame into `cmd` (which is open). `colorTarget` receives CmdPresent of 8-bit textures, `hdrTarget` (rgba16f, optional) that of rgba16float textures.
+    void execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* colorTarget, nvrhi::ITexture* hdrTarget = nullptr);
     /// Per-pass GPU timing: call beginFramePasses once per frame before the first passBegin; passBegin ends the
     /// previous pass and starts timing `name`; passEnd ends the last one. execute() also starts a pass per CmdPassBegin.
     void beginFramePasses(uint64_t frame);

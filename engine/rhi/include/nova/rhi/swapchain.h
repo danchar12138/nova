@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "nova/core/result.h"
@@ -15,6 +16,16 @@
 struct IDXGISwapChain4;
 
 namespace nova::rhi {
+
+/// What the output (monitor) the window is on reports (IDXGIOutput6::GetDesc1).
+struct DisplayInfo {
+    bool valid = false;
+    bool hdr10 = false;            // the output is in HDR10 (PQ, Rec.2020) mode
+    std::string colorSpace;        // DXGI color space name
+    uint32_t bitsPerColor = 0;
+    float minLuminance = 0, maxLuminance = 0, maxFullFrameLuminance = 0;  // nits
+    float red[2]{}, green[2]{}, blue[2]{}, white[2]{};                    // CIE xy primaries
+};
 
 struct SwapChainDesc {
     void* hwnd = nullptr;  // HWND
@@ -40,7 +51,11 @@ public:
 
     uint32_t width() const { return width_; }
     uint32_t height() const { return height_; }
-    nvrhi::Format format() const { return nvrhi::Format::RGBA8_UNORM; }
+    nvrhi::Format format() const { return hdr_ ? nvrhi::Format::RGBA16_FLOAT : nvrhi::Format::RGBA8_UNORM; }
+    /// Switches the buffers to scRGB (RGBA16F, linear Rec.709, 1.0 = 80 nits) so HDR content is composed by the OS. Waits for the GPU.
+    Result<void> enableHdr();
+    bool hdr() const { return hdr_; }
+    DisplayInfo displayInfo() const;
     bool tearingSupported() const { return tearing_; }
     /// True if the output the window is on currently displays HDR10 (PQ).
     bool displayIsHdr() const;
@@ -60,6 +75,7 @@ private:
     uint32_t height_ = 0;
     uint32_t bufferCount_ = 3;
     bool tearing_ = false;
+    bool hdr_ = false;
 };
 
 }  // namespace nova::rhi

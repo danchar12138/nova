@@ -183,6 +183,9 @@ struct Gpu::Impl {
 
     // Built-in present blit.
     nvrhi::GraphicsPipelineHandle blitPipeline;
+    nvrhi::GraphicsPipelineHandle blitPipelineHdr;
+    nvrhi::FramebufferHandle blitFramebufferHdr;
+    nvrhi::ITexture* blitFramebufferHdrTarget = nullptr;
     nvrhi::SamplerHandle blitSampler;
     uint32_t blitSamplerIndex = kInvalidIndex;
     nvrhi::FramebufferHandle blitFramebuffer;
@@ -479,6 +482,11 @@ Result<std::unique_ptr<Gpu>> Gpu::create(const GpuDesc& desc) {
         auto built = d.buildPipeline(blit);
         if (!built) return makeError(err::SHADER_1, "built-in blit shader failed: " + built.error().message);
         d.blitPipeline = blit.graphicsPipeline;
+        PipelineRes blitHdr = blit;
+        blitHdr.graphics.colorFormats = {"rgba16float"};
+        auto builtHdr = d.buildPipeline(blitHdr);
+        if (!builtHdr) return makeError(err::SHADER_1, "built-in HDR blit shader failed: " + builtHdr.error().message);
+        d.blitPipelineHdr = blitHdr.graphicsPipeline;
         auto sd = nvrhi::SamplerDesc().setAllFilters(true).setAllAddressModes(nvrhi::SamplerAddressMode::Clamp);
         d.blitSampler = d.device->createSampler(sd);
         auto slot = d.allocSamplerSlot();
@@ -500,6 +508,8 @@ void Gpu::shutdown() {
     d.framebuffers.clear();
     d.blitFramebuffer = nullptr;
     d.blitPipeline = nullptr;
+    d.blitPipelineHdr = nullptr;
+    d.blitFramebufferHdr = nullptr;
     d.blitSampler = nullptr;
     d.resourceTable = nullptr;
     d.samplerTable = nullptr;
@@ -930,7 +940,7 @@ static void setParams(nvrhi::ICommandList* cmd, const void* data, size_t size) {
     cmd->setPushConstants(words, kMaxParamBytes);
 }
 
-void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* colorTarget) {
+void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* sdrTarget, nvrhi::ITexture* hdrTarget) {
     Impl& d = *impl_;
     if (frame.list.empty()) return;
     nvrhi::IDevice* dev = d.device;
@@ -1131,10 +1141,15 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             d.pendingReadbacks.push_back(std::move(pr));
         } else if constexpr (std::is_same_v<T, CmdPresent>) {
             nvrhi::ITexture* src = textureOf(c.texture);
-            if (!src || !colorTarget) {
-                if (!src) missing("present", c.texture);
+            if (!src) {
+                missing("present", c.texture);
                 return;
             }
+            const bool toHdr = src->getDesc().format == nvrhi::Format::RGBA16_FLOAT;
+            nvrhi::ITexture* colorTarget = toHdr ? hdrTarget : sdrTarget;
+            if (!colorTarget) return;   // e.g. an HDR texture presented while the HDR path is off
+            nvrhi::FramebufferHandle& blitFb = toHdr ? d.blitFramebufferHdr : d.blitFramebuffer;
+            nvrhi::ITexture*& blitFbTarget = toHdr ? d.blitFramebufferHdrTarget : d.blitFramebufferTarget;
             cmd->setTextureState(src, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
             cmd->commitBarriers();
             uint32_t srvIndex = kInvalidIndex;
@@ -1146,15 +1161,15 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 log::warn(err::GPU_7, "gpu", "present(texture): the texture needs the Sampled usage bit");
                 return;
             }
-            if (d.blitFramebufferTarget != colorTarget) {
+            if (blitFbTarget != colorTarget) {
                 nvrhi::FramebufferDesc fd;
                 fd.addColorAttachment(colorTarget);
-                d.blitFramebuffer = dev->createFramebuffer(fd);
-                d.blitFramebufferTarget = colorTarget;
+                blitFb = dev->createFramebuffer(fd);
+                blitFbTarget = colorTarget;
             }
             nvrhi::GraphicsState state;
-            state.pipeline = d.blitPipeline;
-            state.framebuffer = d.blitFramebuffer;
+            state.pipeline = toHdr ? d.blitPipelineHdr : d.blitPipeline;
+            state.framebuffer = blitFb;
             const nvrhi::TextureDesc& ct = colorTarget->getDesc();
             state.viewport.addViewportAndScissorRect(nvrhi::Viewport(static_cast<float>(ct.width), static_cast<float>(ct.height)));
             state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};

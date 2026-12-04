@@ -262,6 +262,20 @@ int runProject(const std::vector<std::string>& args) {
     }
     bool hdr = options.hdr == HdrMode::On || (options.hdr == HdrMode::Auto && displayHdr);
     log::info("gpu", "display HDR10: {}, HDR render path: {}", displayHdr ? "yes" : "no", hdr ? "on" : "off");
+    if (swapChain) {
+        const rhi::DisplayInfo di = swapChain->displayInfo();
+        if (di.valid) {
+            log::info("gpu", "display color space: {}, {} bits per color, luminance min {:.4f} / max {:.0f} / full-frame {:.0f} nits, primaries R({:.3f},{:.3f}) G({:.3f},{:.3f}) B({:.3f},{:.3f}) white({:.4f},{:.4f})",
+                      di.colorSpace, di.bitsPerColor, di.minLuminance, di.maxLuminance, di.maxFullFrameLuminance, di.red[0], di.red[1], di.green[0],
+                      di.green[1], di.blue[0], di.blue[1], di.white[0], di.white[1]);
+        }
+        if (hdr) {
+            if (auto r = swapChain->enableHdr(); !r) {
+                log::warn(*r.error().code, "gpu", "HDR output unavailable, presenting SDR: {}", r.error().message);
+                hdr = options.hdr == HdrMode::On;   // keep the HDR render targets (EXR screenshots) when it was requested explicitly
+            }
+        }
+    }
 
     // ---- scripts and the GPU layer: only projects with an entry module get them -------------------------------------
     const std::filesystem::path engineRoot = findEngineRoot();
@@ -306,6 +320,7 @@ int runProject(const std::vector<std::string>& args) {
         hc.inspectPort = options.inspectPort;
         hc.deterministic = deterministic;
         hc.seed = seed;
+        hc.hdr = hdr;
         hc.windowWidth = width;
         hc.windowHeight = height;
 #if !defined(NOVA_CONFIG_SHIPPING)
