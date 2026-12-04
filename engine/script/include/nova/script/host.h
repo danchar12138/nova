@@ -36,6 +36,8 @@ struct HostConfig {
 
 struct HostServices {
     gpu::Gpu* gpu = nullptr;
+    std::filesystem::path projectDir;   // sandbox root for fs/asset calls
+    std::filesystem::path engineDir;    // engine repository root (read only)
     /// Called with the changed .slang / .slangh files so the GPU layer can recompile affected shaders.
     std::function<void(const std::vector<std::filesystem::path>&)> shadersChanged;
 };

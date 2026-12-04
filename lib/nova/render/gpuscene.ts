@@ -64,7 +64,8 @@ export class GpuSceneResources {
     getGeometry(g: BufferGeometry): GpuGeometry {
         let entry = this.geometries.get(g.id);
         if (entry && entry.version === g.version) return entry;
-        const packed = packGeometry(g);
+        const baked = g as unknown as { isBakedGeometry?: boolean; bakedVertices: Float32Array; bakedIndices: Uint32Array };
+        const packed = baked.isBakedGeometry ? { vertices: baked.bakedVertices, indices: baked.bakedIndices } : packGeometry(g);
         entry?.vertices.dispose();
         entry?.indices.dispose();
         const vertices = createBuffer({ size: Math.max(packed.vertices.byteLength, 16), usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `vertices ${g.type}#${g.id}` });

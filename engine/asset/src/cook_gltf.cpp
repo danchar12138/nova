@@ -1,0 +1,686 @@
+// glTF 2.0 importer and baker. See include/nova/asset/cook.h for the output format.
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <format>
+#include <fstream>
+#include <map>
+#include <nlohmann/json.hpp>
+#include <set>
+#include <sstream>
+
+#include "nova/asset/cook.h"
+#include "nova/asset/image.h"
+#include "nova/core/log.h"
+
+namespace nova::asset {
+namespace {
+
+namespace fs = std::filesystem;
+using json = nlohmann::json;
+
+fs::path pathFromUtf8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
+
+constexpr uint32_t kVertexFloats = 16;  // position 3, normal 3, uv0 2, tangent 4, uv1 2, pad 2
+
+// ---- file helpers ---------------------------------------------------------------------------------------------------
+
+bool readFileBytes(const fs::path& path, std::vector<uint8_t>& out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return true;
+}
+
+std::string percentDecode(const std::string& s) {
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size() + 0 && std::isxdigit(static_cast<unsigned char>(s[i + 1])) && std::isxdigit(static_cast<unsigned char>(s[i + 2]))) {
+            out.push_back(static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16)));
+            i += 2;
+        } else {
+            out.push_back(s[i]);
+        }
+    }
+    return out;
+}
+
+bool decodeBase64(const std::string& text, std::vector<uint8_t>& out) {
+    static const std::string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    uint32_t buffer = 0;
+    int bits = 0;
+    for (char c : text) {
+        if (c == '=') break;
+        const size_t v = chars.find(c);
+        if (v == std::string::npos) continue;
+        buffer = (buffer << 6) | static_cast<uint32_t>(v);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<uint8_t>((buffer >> bits) & 0xff));
+        }
+    }
+    return true;
+}
+
+// ---- glTF document ---------------------------------------------------------------------------------------------------
+
+struct Document {
+    json root;
+    fs::path dir;
+    std::vector<std::vector<uint8_t>> buffers;
+    std::vector<CookFinding>* findings = nullptr;
+
+    void warn(const std::string& code, const std::string& where, const std::string& message) {
+        findings->push_back({"warning", code, where, message});
+    }
+};
+
+Result<void> loadBuffers(Document& doc, const std::vector<uint8_t>& glbBinary) {
+    const json& buffers = doc.root.value("buffers", json::array());
+    for (size_t i = 0; i < buffers.size(); ++i) {
+        const json& b = buffers[i];
+        std::vector<uint8_t> data;
+        if (!b.contains("uri")) {
+            data = glbBinary;
+        } else {
+            const std::string uri = b["uri"].get<std::string>();
+            if (uri.rfind("data:", 0) == 0) {
+                const size_t comma = uri.find(',');
+                if (comma == std::string::npos) return makeError(err::ASSET_1, std::format("buffer {}: malformed data URI", i));
+                decodeBase64(uri.substr(comma + 1), data);
+            } else if (!readFileBytes(doc.dir / pathFromUtf8(percentDecode(uri)), data)) {
+                return makeError(err::ASSET_1, std::format("buffer {}: cannot read '{}'", i, uri));
+            }
+        }
+        doc.buffers.push_back(std::move(data));
+    }
+    return {};
+}
+
+struct BufferViewData {
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+    size_t stride = 0;
+};
+
+BufferViewData bufferView(Document& doc, int index) {
+    const json& v = doc.root["bufferViews"][static_cast<size_t>(index)];
+    const size_t buffer = v["buffer"].get<size_t>();
+    const size_t offset = v.value("byteOffset", size_t(0));
+    BufferViewData out;
+    if (buffer >= doc.buffers.size() || offset > doc.buffers[buffer].size()) return out;
+    out.data = doc.buffers[buffer].data() + offset;
+    out.size = std::min(v["byteLength"].get<size_t>(), doc.buffers[buffer].size() - offset);
+    out.stride = v.value("byteStride", size_t(0));
+    return out;
+}
+
+size_t componentSize(int type) {
+    switch (type) {
+        case 5120: case 5121: return 1;
+        case 5122: case 5123: return 2;
+        default: return 4;
+    }
+}
+
+size_t typeCount(const std::string& t) {
+    if (t == "SCALAR") return 1;
+    if (t == "VEC2") return 2;
+    if (t == "VEC3") return 3;
+    if (t == "VEC4") return 4;
+    if (t == "MAT2") return 4;
+    if (t == "MAT3") return 9;
+    return 16;
+}
+
+/// Reads an accessor as floats (components per element = typeCount); integer data is converted, normalized ones are scaled to 0..1 / -1..1.
+bool readAccessorFloats(Document& doc, int index, std::vector<float>& out, size_t& components) {
+    const json& a = doc.root["accessors"][static_cast<size_t>(index)];
+    const size_t count = a["count"].get<size_t>();
+    components = typeCount(a["type"].get<std::string>());
+    const int ctype = a["componentType"].get<int>();
+    const bool normalized = a.value("normalized", false);
+    out.assign(count * components, 0.0f);
+    if (a.contains("bufferView")) {
+        const BufferViewData v = bufferView(doc, a["bufferView"].get<int>());
+        const size_t csize = componentSize(ctype);
+        const size_t stride = v.stride ? v.stride : csize * components;
+        const size_t offset = a.value("byteOffset", size_t(0));
+        if (!v.data || offset + (count ? (count - 1) * stride + csize * components : 0) > v.size) return false;
+        for (size_t i = 0; i < count; ++i) {
+            const uint8_t* p = v.data + offset + i * stride;
+            for (size_t c = 0; c < components; ++c) {
+                const uint8_t* q = p + c * csize;
+                float f = 0;
+                switch (ctype) {
+                    case 5120: { int8_t x; std::memcpy(&x, q, 1); f = normalized ? std::max(x / 127.0f, -1.0f) : static_cast<float>(x); break; }
+                    case 5121: { uint8_t x = *q; f = normalized ? x / 255.0f : static_cast<float>(x); break; }
+                    case 5122: { int16_t x; std::memcpy(&x, q, 2); f = normalized ? std::max(x / 32767.0f, -1.0f) : static_cast<float>(x); break; }
+                    case 5123: { uint16_t x; std::memcpy(&x, q, 2); f = normalized ? x / 65535.0f : static_cast<float>(x); break; }
+                    case 5125: { uint32_t x; std::memcpy(&x, q, 4); f = static_cast<float>(x); break; }
+                    default: std::memcpy(&f, q, 4); break;
+                }
+                out[i * components + c] = f;
+            }
+        }
+    }
+    if (a.contains("sparse")) doc.warn("sparse-accessor", "accessor " + std::to_string(index), "sparse accessors are not supported; the base data is used");
+    return true;
+}
+
+bool readIndices(Document& doc, int index, std::vector<uint32_t>& out) {
+    const json& a = doc.root["accessors"][static_cast<size_t>(index)];
+    const size_t count = a["count"].get<size_t>();
+    const int ctype = a["componentType"].get<int>();
+    const BufferViewData v = bufferView(doc, a["bufferView"].get<int>());
+    const size_t csize = componentSize(ctype);
+    const size_t stride = v.stride ? v.stride : csize;
+    const size_t offset = a.value("byteOffset", size_t(0));
+    if (!v.data || offset + (count ? (count - 1) * stride + csize : 0) > v.size) return false;
+    out.resize(count);
+    for (size_t i = 0; i < count; ++i) {
+        const uint8_t* p = v.data + offset + i * stride;
+        if (ctype == 5121) out[i] = *p;
+        else if (ctype == 5123) { uint16_t x; std::memcpy(&x, p, 2); out[i] = x; }
+        else { uint32_t x; std::memcpy(&x, p, 4); out[i] = x; }
+    }
+    return true;
+}
+
+// ---- output blob --------------------------------------------------------------------------------------------------------
+
+struct Blob {
+    std::vector<uint8_t> data;
+    uint64_t append(const void* bytes, size_t size, size_t align = 16) {
+        while (data.size() % align) data.push_back(0);
+        const uint64_t offset = data.size();
+        const auto* p = static_cast<const uint8_t*>(bytes);
+        data.insert(data.end(), p, p + size);
+        return offset;
+    }
+};
+
+// ---- textures --------------------------------------------------------------------------------------------------------------
+
+struct BakedTexture {
+    std::string name;
+    uint32_t width = 0, height = 0, mips = 1;
+    bool srgb = false;
+    uint64_t offset = 0, size = 0;
+    std::string wrapS = "repeat", wrapT = "repeat", magFilter = "linear";
+};
+
+struct TextureBaker {
+    Document& doc;
+    Blob& blob;
+    std::vector<BakedTexture> baked;
+    std::map<std::tuple<int, bool, int>, int> cache;   // (image, srgb, sampler) -> baked index
+    std::map<int, DecodedImage> decoded;                // image index -> decoded RGBA8
+
+    // Returns the baked texture index for glTF texture `textureIndex`, or -1.
+    int get(int textureIndex, bool srgb) {
+        const json& textures = doc.root.value("textures", json::array());
+        if (textureIndex < 0 || static_cast<size_t>(textureIndex) >= textures.size()) return -1;
+        const json& t = textures[static_cast<size_t>(textureIndex)];
+        int source = t.value("source", -1);
+        if (source < 0 && t.contains("extensions")) {
+            for (const char* ext : {"KHR_texture_basisu", "EXT_texture_webp", "EXT_texture_avif"}) {
+                if (t["extensions"].contains(ext)) source = t["extensions"][ext].value("source", -1);
+            }
+        }
+        if (source < 0) return -1;
+        const int sampler = t.value("sampler", -1);
+        const auto key = std::make_tuple(source, srgb, sampler);
+        if (auto it = cache.find(key); it != cache.end()) return it->second;
+
+        auto img = decoded.find(source);
+        if (img == decoded.end()) {
+            const json& images = doc.root.value("images", json::array());
+            if (static_cast<size_t>(source) >= images.size()) return -1;
+            const json& im = images[static_cast<size_t>(source)];
+            std::vector<uint8_t> bytes;
+            std::string name = im.value("name", "image " + std::to_string(source));
+            if (im.contains("uri")) {
+                const std::string uri = im["uri"].get<std::string>();
+                if (uri.rfind("data:", 0) == 0) {
+                    const size_t comma = uri.find(',');
+                    if (comma != std::string::npos) decodeBase64(uri.substr(comma + 1), bytes);
+                } else {
+                    name = uri;
+                    if (!readFileBytes(doc.dir / pathFromUtf8(percentDecode(uri)), bytes)) {
+                        doc.warn("missing-texture", name, "texture file not found: " + uri);
+                        return -1;
+                    }
+                }
+            } else if (im.contains("bufferView")) {
+                const BufferViewData v = bufferView(doc, im["bufferView"].get<int>());
+                if (v.data) bytes.assign(v.data, v.data + v.size);
+            }
+            auto decodedImage = decodeImageMemory(bytes, name);
+            if (!decodedImage) {
+                doc.warn("bad-texture", name, decodedImage.error().message);
+                return -1;
+            }
+            img = decoded.emplace(source, decodedImage.takeValue()).first;
+        }
+        const DecodedImage& image = img->second;
+        BakedTexture bt;
+        bt.name = doc.root["images"][static_cast<size_t>(source)].value("name", doc.root["images"][static_cast<size_t>(source)].value("uri", "image " + std::to_string(source)));
+        bt.width = image.width;
+        bt.height = image.height;
+        bt.srgb = srgb;
+        uint32_t levels = 1;
+        std::vector<uint8_t> chain = buildMipChainRgba8(image.data.data(), image.width, image.height, srgb, &levels);
+        bt.mips = levels;
+        bt.offset = blob.append(chain.data(), chain.size());
+        bt.size = chain.size();
+        if (sampler >= 0 && doc.root.contains("samplers") && static_cast<size_t>(sampler) < doc.root["samplers"].size()) {
+            const json& s = doc.root["samplers"][static_cast<size_t>(sampler)];
+            auto wrap = [](int w) { return w == 33071 ? "clamp" : w == 33648 ? "mirror" : "repeat"; };
+            bt.wrapS = wrap(s.value("wrapS", 10497));
+            bt.wrapT = wrap(s.value("wrapT", 10497));
+            bt.magFilter = s.value("magFilter", 9729) == 9728 ? "nearest" : "linear";
+        }
+        baked.push_back(std::move(bt));
+        const int index = static_cast<int>(baked.size() - 1);
+        cache[key] = index;
+        return index;
+    }
+};
+
+// ---- materials ---------------------------------------------------------------------------------------------------------------
+
+json textureSlot(Document& doc, TextureBaker& baker, const json& info, bool srgb) {
+    if (!info.is_object() || !info.contains("index")) return nullptr;
+    const int baked = baker.get(info["index"].get<int>(), srgb);
+    if (baked < 0) return nullptr;
+    json slot = {{"texture", baked}, {"texCoord", info.value("texCoord", 0)}, {"uv", {1.0, 1.0, 0.0, 0.0}}};
+    if (info.contains("extensions") && info["extensions"].contains("KHR_texture_transform")) {
+        const json& tt = info["extensions"]["KHR_texture_transform"];
+        const json scale = tt.value("scale", json::array({1.0, 1.0}));
+        const json offset = tt.value("offset", json::array({0.0, 0.0}));
+        slot["uv"] = {scale[0], scale[1], offset[0], offset[1]};
+        if (tt.value("rotation", 0.0) != 0.0) doc.warn("texture-rotation", "texture " + std::to_string(baked), "KHR_texture_transform rotation is ignored");
+        if (tt.contains("texCoord")) slot["texCoord"] = tt["texCoord"];
+    }
+    return slot;
+}
+
+json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t index) {
+    const std::string name = m.value("name", "material " + std::to_string(index));
+    json out = {{"name", name}};
+    const json pbr = m.value("pbrMetallicRoughness", json::object());
+    out["baseColor"] = pbr.value("baseColorFactor", json::array({1.0, 1.0, 1.0, 1.0}));
+    out["metallic"] = pbr.value("metallicFactor", 1.0);
+    out["roughness"] = pbr.value("roughnessFactor", 1.0);
+    out["emissive"] = m.value("emissiveFactor", json::array({0.0, 0.0, 0.0}));
+    out["emissiveStrength"] = 1.0;
+    out["alphaMode"] = m.value("alphaMode", "OPAQUE");
+    out["alphaCutoff"] = m.value("alphaCutoff", 0.5);
+    out["doubleSided"] = m.value("doubleSided", false);
+    out["normalScale"] = m.value("normalTexture", json::object()).value("scale", 1.0);
+    out["occlusionStrength"] = m.value("occlusionTexture", json::object()).value("strength", 1.0);
+    out["ior"] = 1.5;
+    out["unlit"] = false;
+    out["coatWeight"] = 0.0;
+    out["coatRoughness"] = 0.0;
+    if (m.contains("extensions")) {
+        const json& ext = m["extensions"];
+        if (ext.contains("KHR_materials_emissive_strength")) out["emissiveStrength"] = ext["KHR_materials_emissive_strength"].value("emissiveStrength", 1.0);
+        if (ext.contains("KHR_materials_ior")) out["ior"] = ext["KHR_materials_ior"].value("ior", 1.5);
+        if (ext.contains("KHR_materials_unlit")) out["unlit"] = true;
+        if (ext.contains("KHR_materials_clearcoat")) {
+            out["coatWeight"] = ext["KHR_materials_clearcoat"].value("clearcoatFactor", 0.0);
+            out["coatRoughness"] = ext["KHR_materials_clearcoat"].value("clearcoatRoughnessFactor", 0.0);
+        }
+    }
+    json slots = json::object();
+    auto put = [&](const char* key, const json& info, bool srgb) {
+        json s = textureSlot(doc, baker, info, srgb);
+        if (!s.is_null()) slots[key] = s;
+    };
+    if (pbr.contains("baseColorTexture")) put("baseColor", pbr["baseColorTexture"], true);
+    if (pbr.contains("metallicRoughnessTexture")) put("metalRough", pbr["metallicRoughnessTexture"], false);
+    if (m.contains("normalTexture")) put("normal", m["normalTexture"], false);
+    if (m.contains("occlusionTexture")) put("occlusion", m["occlusionTexture"], false);
+    if (m.contains("emissiveTexture")) put("emissive", m["emissiveTexture"], true);
+    out["textures"] = slots;
+
+    // Validation (PLAN 7.2): values that are probably authoring mistakes.
+    const json bc = out["baseColor"];
+    const double lum = 0.2126 * bc[0].get<double>() + 0.7152 * bc[1].get<double>() + 0.0722 * bc[2].get<double>();
+    const bool hasBase = slots.contains("baseColor");
+    if (!hasBase && lum < 0.012) doc.warn("base-color-dark", name, std::format("base color is almost black ({:.3f}); real materials rarely reflect less than 2%", lum));
+    if (!hasBase && lum > 0.97) doc.warn("base-color-bright", name, std::format("base color is almost pure white ({:.3f}); real materials rarely reflect more than 95%", lum));
+    const double metal = out["metallic"].get<double>();
+    if (!slots.contains("metalRough") && metal > 0.15 && metal < 0.85) doc.warn("metalness-intermediate", name, std::format("metalness {:.2f} is neither 0 nor 1 and has no texture; physically a surface is metal or not", metal));
+    if (!slots.contains("metalRough") && out["roughness"].get<double>() < 0.02) doc.warn("roughness-zero", name, "roughness is 0: a perfect mirror produces aliasing; use at least 0.02");
+    const json em = out["emissive"];
+    if (std::max({em[0].get<double>(), em[1].get<double>(), em[2].get<double>()}) * out["emissiveStrength"].get<double>() > 50.0)
+        doc.warn("emissive-bright", name, "emissive strength is above 50; check the unit (nit)");
+    return out;
+}
+
+// ---- meshes -------------------------------------------------------------------------------------------------------------------
+
+struct Primitive {
+    uint64_t vertexOffset = 0, indexOffset = 0;
+    uint32_t vertexCount = 0, indexCount = 0;
+    int material = -1;
+    float bmin[3] = {1e30f, 1e30f, 1e30f}, bmax[3] = {-1e30f, -1e30f, -1e30f};
+};
+
+bool bakePrimitive(Document& doc, Blob& blob, const json& prim, float scale, Primitive& out, const std::string& where) {
+    const int mode = prim.value("mode", 4);
+    if (mode < 4 || mode > 6) {
+        doc.warn("primitive-mode", where, std::format("primitive mode {} (points/lines) is skipped", mode));
+        return false;
+    }
+    const json& attrs = prim["attributes"];
+    if (!attrs.contains("POSITION")) return false;
+    std::vector<float> pos, nrm, uv0, uv1, tan;
+    size_t cp = 0, cn = 0, cu = 0, cu1 = 0, ct = 0;
+    if (!readAccessorFloats(doc, attrs["POSITION"].get<int>(), pos, cp) || cp != 3) return false;
+    const size_t n = pos.size() / 3;
+    const bool hasNormal = attrs.contains("NORMAL") && readAccessorFloats(doc, attrs["NORMAL"].get<int>(), nrm, cn) && nrm.size() == n * 3;
+    const bool hasUv0 = attrs.contains("TEXCOORD_0") && readAccessorFloats(doc, attrs["TEXCOORD_0"].get<int>(), uv0, cu) && uv0.size() == n * 2;
+    const bool hasUv1 = attrs.contains("TEXCOORD_1") && readAccessorFloats(doc, attrs["TEXCOORD_1"].get<int>(), uv1, cu1) && uv1.size() == n * 2;
+    const bool hasTan = attrs.contains("TANGENT") && readAccessorFloats(doc, attrs["TANGENT"].get<int>(), tan, ct) && tan.size() == n * 4;
+
+    std::vector<uint32_t> indices;
+    if (prim.contains("indices")) {
+        if (!readIndices(doc, prim["indices"].get<int>(), indices)) return false;
+    } else {
+        indices.resize(n);
+        for (size_t i = 0; i < n; ++i) indices[i] = static_cast<uint32_t>(i);
+    }
+    if (mode == 5) {   // triangle strip
+        std::vector<uint32_t> tris;
+        for (size_t i = 2; i < indices.size(); ++i) {
+            if (i % 2 == 0) { tris.push_back(indices[i - 2]); tris.push_back(indices[i - 1]); tris.push_back(indices[i]); }
+            else { tris.push_back(indices[i - 1]); tris.push_back(indices[i - 2]); tris.push_back(indices[i]); }
+        }
+        indices = std::move(tris);
+    } else if (mode == 6) {  // triangle fan
+        std::vector<uint32_t> tris;
+        for (size_t i = 2; i < indices.size(); ++i) { tris.push_back(indices[0]); tris.push_back(indices[i - 1]); tris.push_back(indices[i]); }
+        indices = std::move(tris);
+    }
+    indices.resize(indices.size() - indices.size() % 3);
+    for (uint32_t& i : indices) {
+        if (i >= n) i = 0;
+    }
+
+    for (size_t i = 0; i < n; ++i) pos[i * 3] *= scale, pos[i * 3 + 1] *= scale, pos[i * 3 + 2] *= scale;
+
+    // Normals when missing: area-weighted smooth normals.
+    if (!hasNormal) {
+        nrm.assign(n * 3, 0.0f);
+        for (size_t t = 0; t + 2 < indices.size(); t += 3) {
+            const uint32_t a = indices[t], b = indices[t + 1], c = indices[t + 2];
+            const float e1[3] = {pos[c * 3] - pos[b * 3], pos[c * 3 + 1] - pos[b * 3 + 1], pos[c * 3 + 2] - pos[b * 3 + 2]};
+            const float e2[3] = {pos[a * 3] - pos[b * 3], pos[a * 3 + 1] - pos[b * 3 + 1], pos[a * 3 + 2] - pos[b * 3 + 2]};
+            const float cr[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+            for (uint32_t v : {a, b, c}) { nrm[v * 3] += cr[0]; nrm[v * 3 + 1] += cr[1]; nrm[v * 3 + 2] += cr[2]; }
+        }
+        for (size_t i = 0; i < n; ++i) {
+            const float l = std::sqrt(nrm[i * 3] * nrm[i * 3] + nrm[i * 3 + 1] * nrm[i * 3 + 1] + nrm[i * 3 + 2] * nrm[i * 3 + 2]);
+            if (l > 0) { nrm[i * 3] /= l; nrm[i * 3 + 1] /= l; nrm[i * 3 + 2] /= l; }
+        }
+    }
+    // Tangents when missing and UVs exist: per-vertex accumulation of the UV gradient.
+    if (!hasTan && hasUv0) {
+        std::vector<float> t3(n * 3, 0.0f), b3(n * 3, 0.0f);
+        for (size_t t = 0; t + 2 < indices.size(); t += 3) {
+            const uint32_t i0 = indices[t], i1 = indices[t + 1], i2 = indices[t + 2];
+            const float x1 = pos[i1 * 3] - pos[i0 * 3], y1 = pos[i1 * 3 + 1] - pos[i0 * 3 + 1], z1 = pos[i1 * 3 + 2] - pos[i0 * 3 + 2];
+            const float x2 = pos[i2 * 3] - pos[i0 * 3], y2 = pos[i2 * 3 + 1] - pos[i0 * 3 + 1], z2 = pos[i2 * 3 + 2] - pos[i0 * 3 + 2];
+            const float s1 = uv0[i1 * 2] - uv0[i0 * 2], tt1 = uv0[i1 * 2 + 1] - uv0[i0 * 2 + 1];
+            const float s2 = uv0[i2 * 2] - uv0[i0 * 2], tt2 = uv0[i2 * 2 + 1] - uv0[i0 * 2 + 1];
+            const float det = s1 * tt2 - s2 * tt1;
+            if (det == 0.0f) continue;
+            const float r = 1.0f / det;
+            const float tx = (tt2 * x1 - tt1 * x2) * r, ty = (tt2 * y1 - tt1 * y2) * r, tz = (tt2 * z1 - tt1 * z2) * r;
+            const float bx = (s1 * x2 - s2 * x1) * r, by = (s1 * y2 - s2 * y1) * r, bz = (s1 * z2 - s2 * z1) * r;
+            for (uint32_t v : {i0, i1, i2}) {
+                t3[v * 3] += tx; t3[v * 3 + 1] += ty; t3[v * 3 + 2] += tz;
+                b3[v * 3] += bx; b3[v * 3 + 1] += by; b3[v * 3 + 2] += bz;
+            }
+        }
+        tan.assign(n * 4, 0.0f);
+        for (size_t i = 0; i < n; ++i) {
+            const float nx = nrm[i * 3], ny = nrm[i * 3 + 1], nz = nrm[i * 3 + 2];
+            float tx = t3[i * 3], ty = t3[i * 3 + 1], tz = t3[i * 3 + 2];
+            const float d = nx * tx + ny * ty + nz * tz;
+            tx -= nx * d; ty -= ny * d; tz -= nz * d;
+            float l = std::sqrt(tx * tx + ty * ty + tz * tz);
+            if (l < 1e-12f) { tx = 1; ty = 0; tz = 0; tx -= nx * nx; ty -= nx * ny; tz -= nx * nz; l = std::sqrt(tx * tx + ty * ty + tz * tz); }
+            if (l > 0) { tx /= l; ty /= l; tz /= l; }
+            const float cx = ny * tz - nz * ty, cy = nz * tx - nx * tz, cz = nx * ty - ny * tx;
+            const float w = (cx * b3[i * 3] + cy * b3[i * 3 + 1] + cz * b3[i * 3 + 2]) < 0.0f ? -1.0f : 1.0f;
+            tan[i * 4] = tx; tan[i * 4 + 1] = ty; tan[i * 4 + 2] = tz; tan[i * 4 + 3] = w;
+        }
+    }
+    const bool haveTangents = tan.size() == n * 4;
+
+    std::vector<float> verts(n * kVertexFloats, 0.0f);
+    for (size_t i = 0; i < n; ++i) {
+        float* v = verts.data() + i * kVertexFloats;
+        v[0] = pos[i * 3]; v[1] = pos[i * 3 + 1]; v[2] = pos[i * 3 + 2];
+        v[3] = nrm[i * 3]; v[4] = nrm[i * 3 + 1]; v[5] = nrm[i * 3 + 2];
+        if (hasUv0) { v[6] = uv0[i * 2]; v[7] = uv0[i * 2 + 1]; }
+        if (haveTangents) { v[8] = tan[i * 4]; v[9] = tan[i * 4 + 1]; v[10] = tan[i * 4 + 2]; v[11] = tan[i * 4 + 3]; }
+        if (hasUv1) { v[12] = uv1[i * 2]; v[13] = uv1[i * 2 + 1]; }
+        for (int c = 0; c < 3; ++c) {
+            out.bmin[c] = std::min(out.bmin[c], v[c]);
+            out.bmax[c] = std::max(out.bmax[c], v[c]);
+        }
+    }
+    out.vertexCount = static_cast<uint32_t>(n);
+    out.indexCount = static_cast<uint32_t>(indices.size());
+    out.vertexOffset = blob.append(verts.data(), verts.size() * sizeof(float));
+    out.indexOffset = blob.append(indices.data(), indices.size() * sizeof(uint32_t));
+    out.material = prim.value("material", -1);
+    (void)where;
+    return true;
+}
+
+}  // namespace
+
+std::string hashSourceFiles(const fs::path& source, const CookOptions& options) {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](const uint8_t* p, size_t n) { for (size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ull; } };
+    std::vector<uint8_t> bytes;
+    if (readFileBytes(source, bytes)) mix(bytes.data(), bytes.size());
+    mix(reinterpret_cast<const uint8_t*>(&options.scale), sizeof(float));
+    const uint32_t formatVersion = 1;
+    mix(reinterpret_cast<const uint8_t*>(&formatVersion), sizeof(formatVersion));
+    // External files of a .gltf (buffers and images) are part of the content: hash name, size and modification time.
+    if (source.extension() == ".gltf" && !bytes.empty()) {
+        try {
+            const json root = json::parse(bytes.begin(), bytes.end());
+            std::vector<std::string> uris;
+            for (const char* key : {"buffers", "images"}) {
+                for (const json& e : root.value(key, json::array())) {
+                    if (e.contains("uri") && e["uri"].get<std::string>().rfind("data:", 0) != 0) uris.push_back(e["uri"].get<std::string>());
+                }
+            }
+            std::sort(uris.begin(), uris.end());
+            for (const std::string& uri : uris) {
+                const fs::path p = source.parent_path() / pathFromUtf8(percentDecode(uri));
+                std::error_code ec;
+                const auto size = fs::file_size(p, ec);
+                const auto time = fs::last_write_time(p, ec).time_since_epoch().count();
+                mix(reinterpret_cast<const uint8_t*>(uri.data()), uri.size());
+                mix(reinterpret_cast<const uint8_t*>(&size), sizeof(size));
+                mix(reinterpret_cast<const uint8_t*>(&time), sizeof(time));
+            }
+        } catch (const std::exception&) {
+        }
+    }
+    return std::format("{:016x}", h);
+}
+
+Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, const CookOptions& options) {
+    std::vector<uint8_t> file;
+    if (!readFileBytes(source, file)) return makeError(err::ASSET_1, "cannot read " + source.string());
+
+    CookReport report;
+    Document doc;
+    doc.dir = source.parent_path();
+    doc.findings = &report.findings;
+    std::vector<uint8_t> glbBinary;
+    try {
+        if (file.size() >= 12 && std::memcmp(file.data(), "glTF", 4) == 0) {
+            size_t pos = 12;
+            std::string jsonText;
+            while (pos + 8 <= file.size()) {
+                uint32_t length = 0, type = 0;
+                std::memcpy(&length, file.data() + pos, 4);
+                std::memcpy(&type, file.data() + pos + 4, 4);
+                pos += 8;
+                if (pos + length > file.size()) break;
+                if (type == 0x4E4F534A) jsonText.assign(reinterpret_cast<const char*>(file.data() + pos), length);
+                else if (type == 0x004E4942) glbBinary.assign(file.data() + pos, file.data() + pos + length);
+                pos += length;
+            }
+            doc.root = json::parse(jsonText);
+        } else {
+            doc.root = json::parse(file.begin(), file.end());
+        }
+    } catch (const std::exception& e) {
+        return makeError(err::ASSET_1, std::format("{}: invalid glTF JSON: {}", source.string(), e.what()));
+    }
+    if (!doc.root.contains("asset") || !doc.root["asset"].value("version", std::string()).starts_with("2")) {
+        return makeError(err::ASSET_1, source.string() + ": not a glTF 2.0 file (asset.version must be 2.x)");
+    }
+    if (auto r = loadBuffers(doc, glbBinary); !r) return r.error();
+
+    try {
+        Blob blob;
+        TextureBaker baker{doc, blob, {}, {}, {}};
+
+        // Materials first so their textures are baked once.
+        json materials = json::array();
+        for (size_t i = 0; i < doc.root.value("materials", json::array()).size(); ++i) {
+            materials.push_back(bakeMaterial(doc, baker, doc.root["materials"][i], i));
+        }
+
+        // Meshes.
+        json meshes = json::array();
+        float boundsMin[3] = {1e30f, 1e30f, 1e30f}, boundsMax[3] = {-1e30f, -1e30f, -1e30f};
+        for (size_t mi = 0; mi < doc.root.value("meshes", json::array()).size(); ++mi) {
+            const json& mesh = doc.root["meshes"][mi];
+            const std::string meshName = mesh.value("name", "mesh " + std::to_string(mi));
+            json prims = json::array();
+            for (const json& prim : mesh.value("primitives", json::array())) {
+                Primitive p;
+                if (!bakePrimitive(doc, blob, prim, options.scale, p, meshName)) continue;
+                prims.push_back({{"vertexCount", p.vertexCount}, {"indexCount", p.indexCount}, {"vertexOffset", p.vertexOffset},
+                                 {"indexOffset", p.indexOffset}, {"material", p.material},
+                                 {"min", {p.bmin[0], p.bmin[1], p.bmin[2]}}, {"max", {p.bmax[0], p.bmax[1], p.bmax[2]}}});
+                report.vertices += p.vertexCount;
+                report.triangles += p.indexCount / 3;
+                for (int c = 0; c < 3; ++c) { boundsMin[c] = std::min(boundsMin[c], p.bmin[c]); boundsMax[c] = std::max(boundsMax[c], p.bmax[c]); }
+            }
+            meshes.push_back({{"name", meshName}, {"primitives", prims}});
+        }
+
+        // Nodes (local transforms; the loader builds the hierarchy).
+        json nodes = json::array();
+        const json srcNodes = doc.root.value("nodes", json::array());
+        std::vector<int> parent(srcNodes.size(), -1);
+        for (size_t i = 0; i < srcNodes.size(); ++i) {
+            for (const json& c : srcNodes[i].value("children", json::array())) {
+                if (c.get<size_t>() < parent.size()) parent[c.get<size_t>()] = static_cast<int>(i);
+            }
+        }
+        for (size_t i = 0; i < srcNodes.size(); ++i) {
+            const json& n = srcNodes[i];
+            json out = {{"name", n.value("name", "node " + std::to_string(i))}, {"parent", parent[i]}, {"mesh", n.value("mesh", -1)}};
+            if (n.contains("matrix")) {
+                json m = n["matrix"];
+                m[12] = m[12].get<double>() * options.scale; m[13] = m[13].get<double>() * options.scale; m[14] = m[14].get<double>() * options.scale;
+                out["matrix"] = m;
+            }
+            if (n.contains("translation")) {
+                const json& t = n["translation"];
+                out["translation"] = {t[0].get<double>() * options.scale, t[1].get<double>() * options.scale, t[2].get<double>() * options.scale};
+            }
+            if (n.contains("rotation")) out["rotation"] = n["rotation"];
+            if (n.contains("scale")) out["scale"] = n["scale"];
+            if (n.contains("skin")) doc.warn("skin", out["name"], "skinned meshes are imported as static meshes (skeletal animation arrives in P6)");
+            if (n.contains("extensions") && n["extensions"].contains("KHR_lights_punctual")) out["light"] = n["extensions"]["KHR_lights_punctual"].value("light", -1);
+            nodes.push_back(out);
+        }
+        json scenes = json::array();
+        for (const json& s : doc.root.value("scenes", json::array())) scenes.push_back({{"nodes", s.value("nodes", json::array())}});
+        json lights = json::array();
+        if (doc.root.contains("extensions") && doc.root["extensions"].contains("KHR_lights_punctual")) {
+            lights = doc.root["extensions"]["KHR_lights_punctual"].value("lights", json::array());
+        }
+
+        // Textures.
+        json textures = json::array();
+        for (const BakedTexture& t : baker.baked) {
+            textures.push_back({{"name", t.name}, {"width", t.width}, {"height", t.height}, {"mips", t.mips}, {"srgb", t.srgb}, {"offset", t.offset},
+                                {"size", t.size}, {"wrapS", t.wrapS}, {"wrapT", t.wrapT}, {"magFilter", t.magFilter}, {"format", "rgba8"}});
+        }
+
+        // Scene-level validation: scale and size.
+        std::copy(boundsMin, boundsMin + 3, report.boundsMin);
+        std::copy(boundsMax, boundsMax + 3, report.boundsMax);
+        if (report.vertices > 0) {
+            const float ex = boundsMax[0] - boundsMin[0], ey = boundsMax[1] - boundsMin[1], ez = boundsMax[2] - boundsMin[2];
+            const float largest = std::max({ex, ey, ez});
+            if (largest > 2000.0f) report.findings.push_back({"warning", "scale-large", "scene", std::format("the model is {:.0f} m across; it is probably exported in centimeters or millimeters (use a scale override of 0.01 or 0.001)", largest)});
+            if (largest < 0.01f) report.findings.push_back({"warning", "scale-small", "scene", std::format("the model is {:.4f} m across; it is probably exported in kilometers or has a wrong scale", largest)});
+            if (ez > 0 && ey / std::max({ex, ez}) > 8.0f) report.findings.push_back({"warning", "axis", "scene", "the model is far taller than wide; check that Y is up (glTF is Y-up)"});
+        }
+        if (report.triangles > 20000000) report.findings.push_back({"warning", "triangles", "scene", std::format("{} triangles; consider simplifying (P8 virtualized geometry handles large counts)", report.triangles)});
+
+        report.meshes = static_cast<uint32_t>(meshes.size());
+        report.materials = static_cast<uint32_t>(materials.size());
+        report.textures = static_cast<uint32_t>(textures.size());
+        report.bytes = blob.data.size();
+
+        json findings = json::array();
+        for (const CookFinding& f : report.findings) findings.push_back({{"severity", f.severity}, {"code", f.code}, {"where", f.where}, {"message", f.message}});
+        json header = {{"version", 1}, {"source", source.filename().string()}, {"generator", "nova cook"}, {"scale", options.scale},
+                       {"meshes", meshes}, {"materials", materials}, {"textures", textures}, {"nodes", nodes}, {"scenes", scenes},
+                       {"scene", doc.root.value("scene", 0)}, {"lights", lights},
+                       {"report", {{"vertices", report.vertices}, {"triangles", report.triangles}, {"findings", findings},
+                                   {"min", {boundsMin[0], boundsMin[1], boundsMin[2]}}, {"max", {boundsMax[0], boundsMax[1], boundsMax[2]}}}}};
+        std::string text = header.dump();
+        while ((text.size() + 12) % 16) text.push_back(' ');
+        const uint32_t jsonBytes = static_cast<uint32_t>(text.size());
+        const uint32_t blobOffset = 12 + jsonBytes;
+
+        std::error_code ec;
+        fs::create_directories(output.parent_path(), ec);
+        const fs::path temp = output.string() + ".tmp";
+        {
+            std::ofstream out(temp, std::ios::binary);
+            if (!out) return makeError(err::IO_1, "cannot write " + temp.string());
+            out.write("NBK1", 4);
+            out.write(reinterpret_cast<const char*>(&jsonBytes), 4);
+            out.write(reinterpret_cast<const char*>(&blobOffset), 4);
+            out.write(text.data(), static_cast<std::streamsize>(text.size()));
+            out.write(reinterpret_cast<const char*>(blob.data.data()), static_cast<std::streamsize>(blob.data.size()));
+            if (!out) return makeError(err::IO_1, "write failed for " + temp.string());
+        }
+        fs::rename(temp, output, ec);
+        if (ec) {
+            fs::remove(output, ec);
+            fs::rename(temp, output, ec);
+            if (ec) return makeError(err::IO_1, "cannot move the baked file into place: " + ec.message());
+        }
+    } catch (const std::exception& e) {
+        return makeError(err::ASSET_1, std::format("{}: {}", source.string(), e.what()));
+    }
+    return report;
+}
+
+}  // namespace nova::asset

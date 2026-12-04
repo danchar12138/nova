@@ -11,3 +11,5 @@ export { NovaError } from "./errors";
 export * from "./math";
 export * from "./scene";
 export * from "./render";
+export * from "./assets";
+export * as fs from "./fs";

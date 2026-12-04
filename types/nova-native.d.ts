@@ -114,6 +114,16 @@ export interface DrawArgs {
   writes?: number[];
 }
 
+export interface ImageData {
+  /** texels */
+  width?: number;
+  /** texels */
+  height?: number;
+  /** true: RGBA32F, false: RGBA8 */
+  hdr?: boolean;
+  data?: ArrayBuffer;
+}
+
 export interface Native {
   /**
    * Creates a GPU buffer. Storage buffers get bindless descriptor indices in the result.
@@ -218,6 +228,34 @@ export interface Native {
   gpuPresent(texture: number): void;
   /** Starts a named pass: GPU time from here to the next pass (or the end of the frame) is reported under `name` by ctl perf. */
   gpuPassBegin(name: string): void;
+  /**
+   * Reads a whole file.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  fsRead(path: string): ArrayBuffer;
+  /** True when the path exists (and is inside the sandbox). */
+  fsExists(path: string): boolean;
+  /**
+   * Writes a file under <project>/.nova/ or <project>/saves/, creating directories.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  fsWrite(path: string, data: ArrayBufferView | ArrayBuffer): void;
+  /**
+   * Names of the entries of a directory (directories end with '/').
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  fsList(path: string): string[];
+  /**
+   * Decodes a PNG, JPG, TGA, BMP or HDR file to RGBA8 (HDR files to RGBA32F), without mips.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  imageDecode(path: string): ImageData;
+  /**
+   * Cooks a glTF/GLB file into the baked format (cached by content hash under <project>/.nova/cache) and returns the
+   * path of the baked file. `scale` multiplies the model (1 = as authored, meters).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  assetCook(path: string, scale: number): string;
   /** Writes a log record. level: 1 debug, 2 info, 3 warn, 4 error. */
   log(level: number, text: string): void;
   /** Monotonic milliseconds since the process started. */

@@ -313,6 +313,8 @@ int runProject(const std::vector<std::string>& args) {
 #endif
         script::HostServices services;
         services.gpu = gpuLayer.get();
+        services.projectDir = options.project;
+        services.engineDir = engineRoot;
         services.shadersChanged = [&](const std::vector<std::filesystem::path>& files) { gpuLayer->shadersChanged(files); };
         auto h = script::Host::create(hc, services);
         if (!h) {
