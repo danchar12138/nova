@@ -11,6 +11,18 @@
       "summary": "default colour (51, 102, 204), after param.set (255, 0, 0), param.get [1, 0, 0]",
       "date": "2026-12-04",
       "commit": "9e546e9"
+    },
+    "t03-lit-sphere": {
+      "passed": true,
+      "summary": "sphere (161, 0, 12), left (199, 34, 42) > right (88, 0, 2), sky (0, 0, 204), floor (74, 74, 74)",
+      "date": "2026-12-04",
+      "commit": "08d78ba"
+    },
+    "t04-striped-material": {
+      "passed": true,
+      "summary": "8 alternating bands on the centre line, background (0, 0, 0)",
+      "date": "2026-12-04",
+      "commit": "08d78ba"
     }
   }
 }
