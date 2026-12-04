@@ -1,0 +1,25 @@
+# Build outputs
+/build/
+/out/
+/dist/
+
+# Downloaded prebuilt dependencies and benchmark assets
+/third_party/_downloads/
+/bench/_assets/
+
+# Per-project runtime output (logs, shots, cache, bench history, crash dumps)
+.nova/
+
+# Tooling caches
+node_modules/
+__pycache__/
+*.pyc
+.vs/
+.vscode/*
+!.vscode/extensions.json
+*.user
+
+# Logs and temporary files
+*.log
+*.tmp
+*.dmp
