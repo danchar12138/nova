@@ -125,6 +125,10 @@ export class Renderer {
     private forwardList: Array<{ index: number; indexCount: number; material: Material; distance: number }> = [];
     private shadows!: CascadedShadows;
     private instanceCount = 0;
+    private instanceSignature = "";
+    private cachedCasters = new Float32Array(0);
+    private cachedTriangles = 0;
+    private forwardCache: Array<{ index: number; indexCount: number; material: Material; center: Vector3; radius: number }> = [];
     private cullCapacity = 0;
     private cullViews = 1;
     private cullPipeline!: ComputePipeline;
@@ -278,11 +282,24 @@ export class Renderer {
         const shadowsOn = !!sunLight && sunLight.castShadow && camera instanceof PerspectiveCamera;
         const drawables: Mesh[] = [];
         let total = 0;
+        // Everything that influences the packed instance data goes into a cheap hash; when it is unchanged the previous frame's
+        // instance buffer, caster list and forward candidates are reused (static scenes cost almost no CPU).
+        let h1 = shadowsOn ? 17 : 13, h2 = 5381;
         for (const mesh of meshes) {
-            if (!mesh.material.visible || mesh.geometry.vertexCount === 0) continue;
+            const material = mesh.material;
+            if (!material.visible || mesh.geometry.vertexCount === 0) continue;
             drawables.push(mesh);
-            total += mesh instanceof InstancedMesh ? mesh.count : 1;
+            const instanced = mesh instanceof InstancedMesh ? mesh : null;
+            total += instanced ? instanced.count : 1;
+            h1 = (Math.imul(h1, 31) + mesh.id) | 0;
+            h1 = (Math.imul(h1, 31) + mesh.worldVersion) | 0;
+            h1 = (Math.imul(h1, 31) + material.id * 7 + material.version) | 0;
+            h2 = (Math.imul(h2, 33) ^ (mesh.geometry.version * 131 + mesh.geometry.id)) | 0;
+            h2 = (Math.imul(h2, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0) | (instanced ? instanced.instanceVersion << 2 : 0))) | 0;
+            if (instanced) h2 = (Math.imul(h2, 33) ^ instanced.count) | 0;
         }
+        const signature0 = `${h1}:${h2}:${total}`;
+        const cached = signature0 === this.instanceSignature && !!this.instanceBuffer;
 
         // Materials.
         const materials: Material[] = [];
@@ -302,16 +319,16 @@ export class Renderer {
         }
 
         // Instances.
-        const instFloats = new Float32Array(Math.max(1, total) * INSTANCE_FLOATS);
-        const instUints = new Uint32Array(instFloats.buffer);
-        this.forwardList = [];
         const casters: number[] = [];
         const camPosition = new Vector3().setFromMatrixPosition(camera.matrixWorld);
         const sphereOut = { x: 0, y: 0, z: 0, r: 0 };
         const scratchLocal = new Matrix4(), scratchWorld = new Matrix4(), scratchCenter = new Vector3();
         let triangles = 0;
         let n = 0;
-        for (const mesh of drawables) {
+        const instFloats = cached ? new Float32Array(0) : new Float32Array(Math.max(1, total) * INSTANCE_FLOATS);
+        const instUints = new Uint32Array(instFloats.buffer);
+        if (!cached) this.forwardCache = [];
+        for (const mesh of cached ? [] : drawables) {
             const geo = this.resources.getGeometry(mesh.geometry);
             const materialIndex = slot.get(mesh.material.id)!;
             const forward = mesh.material instanceof SlangMaterial || mesh.material.transparent;
@@ -329,19 +346,29 @@ export class Renderer {
                 scratchCenter.copy(baseSphere.center).applyMatrix4(world);
                 sphereOut.x = scratchCenter.x; sphereOut.y = scratchCenter.y; sphereOut.z = scratchCenter.z; sphereOut.r = baseSphere.radius * world.getMaxScaleOnAxis();
                 packInstance(mesh, world, prev ?? world.elements, sphereOut, geo, materialIndex, flags, instFloats, instUints, n);
-                if (forward && frustum.intersectsSphere({ center: scratchCenter, radius: sphereOut.r } as never)) {
-                    this.forwardList.push({ index: n, indexCount: geo.indexCount, material: mesh.material, distance: scratchCenter.distanceToSquared(camPosition) });
-                }
+                if (forward) this.forwardCache.push({ index: n, indexCount: geo.indexCount, material: mesh.material, center: scratchCenter.clone(), radius: sphereOut.r });
                 if (flags & 16) casters.push(sphereOut.x, sphereOut.y, sphereOut.z, sphereOut.r);
                 triangles += geo.indexCount / 3;
                 n++;
             }
             if (!instanced) this.prevWorlds.set(mesh.id, mesh.matrixWorld.elements.slice());
         }
-        this.instanceCount = n;
-        this.instanceBuffer = growBuffer(this.instanceBuffer, instFloats.byteLength, "nova instances", INSTANCE_FLOATS * 4);
-        this.instanceBuffer.write(instFloats);
-        this.ensureCullBuffers(n);
+        if (!cached) {
+            this.instanceCount = n;
+            this.instanceBuffer = growBuffer(this.instanceBuffer, instFloats.byteLength, "nova instances", INSTANCE_FLOATS * 4);
+            this.instanceBuffer.write(instFloats);
+            this.ensureCullBuffers(n);
+            this.instanceSignature = signature0;
+            this.cachedCasters = new Float32Array(casters);
+            this.cachedTriangles = triangles;
+        }
+        triangles = this.cachedTriangles;
+        this.forwardList = [];
+        for (const e of this.forwardCache) {
+            if (e.material.visible && frustum.intersectsSphere({ center: e.center, radius: e.radius } as never)) {
+                this.forwardList.push({ index: e.index, indexCount: e.indexCount, material: e.material, distance: e.center.distanceToSquared(camPosition) });
+            }
+        }
 
         // Lights.
         const localLights = lights.filter((l) => l instanceof PointLight || l instanceof SpotLight || (l instanceof DirectionalLight));
@@ -380,7 +407,7 @@ export class Renderer {
         this.lightBuffer = growBuffer(this.lightBuffer, lightFloats.byteLength, "nova lights", LIGHT_FLOATS * 4);
         this.lightBuffer.write(lightFloats);
 
-        this.shadows.update(shadowsOn ? sunLight : null, shadowsOn ? (camera as PerspectiveCamera) : null, new Float32Array(casters));
+        this.shadows.update(shadowsOn ? sunLight : null, shadowsOn ? (camera as PerspectiveCamera) : null, this.cachedCasters);
         // Culling views: 0 = camera, 1..4 = shadow cascades.
         const planes = this.cullPlanes;
         frustum.planes.forEach((pl, i) => { planes.set([pl.normal.x, pl.normal.y, pl.normal.z, pl.constant], i * 4); });

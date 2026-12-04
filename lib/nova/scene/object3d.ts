@@ -2,6 +2,7 @@
 import { Euler, Matrix3, Matrix4, Quaternion, Vector3 } from "../math";
 
 let nextObjectId = 1;
+const scratchBefore = new Float64Array(16);
 
 /** Base class of everything in the scene graph: a node with a local transform, a parent and children. */
 export class Object3D {
@@ -32,6 +33,8 @@ export class Object3D {
     userData: Record<string, unknown> = {};
     /** Incremented whenever the world matrix is recomputed to a different value; used for GPU-scene updates. */
     worldVersion = 0;
+    /** Position, rotation and scale as of the last matrix compose (slot 9 = 1 once valid); used to skip recomposing static objects. */
+    private readonly composed = new Float64Array(11);
     /** Tags that `scene.query` can search for. */
     tags: string[] = [];
 
@@ -157,19 +160,24 @@ export class Object3D {
     }
 
     updateMatrix(): void {
-        this.matrix.compose(this.position, this.quaternion, this.scale);
+        // Static objects (position, rotation and scale unchanged since the last compose) keep their matrices: no recompose, no world update.
+        const p = this.position, q = this.quaternion, s = this.scale, c = this.composed;
+        if (c[9] === 1 && c[0] === p.x && c[1] === p.y && c[2] === p.z && c[3] === q.x && c[4] === q.y && c[5] === q.z && c[6] === q.w && c[7] === s.x && c[8] === s.y && c[10] === s.z) return;
+        c[0] = p.x; c[1] = p.y; c[2] = p.z; c[3] = q.x; c[4] = q.y; c[5] = q.z; c[6] = q.w; c[7] = s.x; c[8] = s.y; c[10] = s.z; c[9] = 1;
+        this.matrix.compose(p, q, s);
         this.matrixWorldNeedsUpdate = true;
     }
     /** Recomputes `matrixWorld` for this subtree; `force` recomputes even unchanged nodes. */
     updateMatrixWorld(force = false): void {
         if (this.matrixAutoUpdate) this.updateMatrix();
         if (this.matrixWorldNeedsUpdate || force) {
-            const before = this.matrixWorld.elements.slice();
+            const e = this.matrixWorld.elements;
+            for (let i = 0; i < 16; i++) scratchBefore[i] = e[i];
             if (this.parent) this.matrixWorld.multiplyMatrices(this.parent.matrixWorld, this.matrix);
             else this.matrixWorld.copy(this.matrix);
             this.matrixWorldNeedsUpdate = false;
             force = true;
-            if (before.some((v, i) => v !== this.matrixWorld.elements[i])) this.worldVersion++;
+            for (let i = 0; i < 16; i++) if (scratchBefore[i] !== e[i]) { this.worldVersion++; break; }
         }
         for (const child of this.children) child.updateMatrixWorld(force);
     }
