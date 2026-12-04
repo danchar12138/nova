@@ -1,6 +1,7 @@
-- **阻塞项：G4、P1-6、P1-6b 需要在参考机上安装 Windows 可选功能 Graphics Tools（需要管理员权限）。** D3D12 调试层的 `d3d12SDKLayers.dll` 运行时会加载系统的 `DXGIDebug.dll`，该文件只随 Graphics Tools 安装；参考机上没有，全盘也找不到。结果是 `D3D12GetDebugInterface` 返回 `0x887A002D`，调试层和 GPU-based validation 都无法启用，"零验证错误、零存活对象"无法被实测。AI 没有管理员权限，也不会用无调试层的运行结果冒充通过。安装命令（管理员 PowerShell）：`Add-WindowsCapability -Online -Name Tools.Graphics.DirectX~~~~0.0.1.0`，或"设置 → 系统 → 可选功能 → 添加 → 图形工具"。装好后重新运行 `nova accept P1`，三项预期转为通过；若仍有失败，说明代码里有真实的验证错误，需要修复。
-- 引擎在此环境下的行为已按"显式配置优于静默降级"处理：Debug 构建默认请求调试层，不可用时只警告（`NV-GPU-0006`）；命令行显式 `validation=1|gbv` 而不可用时以退出码 4 失败，摘要里的 `validation.enabled` 报告实际生效状态。
+- **环境前置**：Debug 配置的调试层和 GPU 验证需要 Windows 可选功能 Graphics Tools（提供 `DXGIDebug.dll`）。参考机上最初没有，已安装（`Add-WindowsCapability -Online -Name Tools.Graphics.DirectX~~~~0.0.1.0`），G4、P1-6、P1-6b 随后实测通过。新机器需要同样安装，否则显式 `validation=1|gbv` 会以退出码 4 失败（`NV-ENV-0001`），Debug 默认只警告（`NV-GPU-0006`）。
 - P1-3 的"核显渲染"部分按 ADR 0002 改为"核显不满足 §2.2 时拒绝启动（退出码 4，`NV-ENV-0001`）"；未在 AMD / Intel 满足 §2.2 的硬件上实测，P14 发布前补测。
 - P1-5 用 `ID3D12Device5::RemoveDevice` 在帧间注入设备移除，DRED 自动面包屑为空（没有在飞的命令）；真实 TDR 下的面包屑内容在 P1 范围内无法构造。报告包含 HRESULT 原因，并在存在 DRED 数据时输出面包屑和页错误信息。
 - 验收过程中发现并修复了一个真实缺陷：设备移除后 NVRHI 在 `createInternalCommandList` 里解引用空指针（访问违例）。现在每帧录制前先轮询设备状态，并把注入移到渲染线程。
+- 调试层实测：`d3d-error` 注入产生的 D3D12 验证消息被写入日志（`NV-GPU-0002`）；正常运行的存活对象审计已执行且为 0。
 - Aftermath 按 ADR 0003 推迟，P1 使用 DRED。
+- 取消人工签字（ADR 0004）：报告结论由 `nova accept` 自动判定。
