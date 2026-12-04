@@ -330,7 +330,7 @@ def main(args):
         return str(text).replace("|", "\\|").replace("\n", " ")
 
     lines = [f"# {padded} 验收报告：{title}", "",
-             "> 由 `nova accept " + short + "` 生成。签字栏由你填写。", "",
+             "> 由 `nova accept " + short + "` 生成。结论由全部验收项的结果自动给出，没有人工签字环节（ADR 0004）。", "",
              "| 项 | 内容 |", "|---|---|",
              f"| 阶段 | {short} |", f"| 生成时间 | {now} |",
              f"| 提交 | `{ctx.head}`（分支 {ctx.branch}） |",
@@ -351,8 +351,9 @@ def main(args):
     known = (REPO / "docs" / "acceptance" / f"{padded}-notes.md")
     lines += ["", "## 5. 已知事项（需要你知晓或决定）", ""]
     lines += [known.read_text(encoding="utf-8").strip()] if known.exists() else ["无。"]
-    lines += ["", "## 6. 签字", "",
-              "| 结论 | 签字 | 日期 |", "|---|---|---|", "| 通过 / 不通过 | | |", ""]
+    verdict = "不通过：" + "、".join(failed) if failed else "通过（全部验收项通过）"
+    lines += ["", "## 6. 结论", "",
+              "| 结论 | 判定方式 | 日期 |", "|---|---|---|", f"| {verdict} | `nova accept {short}` 自动判定 | {now[:10]} |", ""]
     report_path = REPO / "docs" / "acceptance" / f"{padded}.md"
     report_path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     log(f"report written: {report_path}")
