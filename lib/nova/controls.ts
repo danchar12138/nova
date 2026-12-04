@@ -5,6 +5,7 @@ import { Spherical, Vector3 } from "./math";
 import type { Camera } from "./scene/camera";
 import { input } from "./input";
 
+/** Orbit, pan and dolly a camera around `target` with the mouse (Three.js `OrbitControls`; angles in radians, distances in meters). Call `update()` once per frame. */
 export class OrbitControls {
     enabled = true;
     target = new Vector3();

@@ -1,0 +1,37 @@
+# render：内置渲染管线（lib/nova/render + lib/shaders/nova）
+
+内置管线完全用公共 API 写成（PLAN D4）：`Renderer` 是一个 TypeScript 类，用 `RenderGraph`、`ComputePipeline`、`GraphicsPipeline` 和纹理搭起来；着色器是 `lib/shaders/nova/*.slang`。`nova lint` 的 `open-pipeline` 规则保证 `lib/nova/render` 不引用 `nova-native`，引擎 C++ 不点名着色器文件。游戏代码能写出同样的管线（示例 16 在内置管线之后加了自己的后处理 pass）。
+
+## 约定
+
+右手系、+Y 向上、相机看向 −Z；矩阵列主序（Slang 里写 `mul(M, v)`）；深度用 reverse-Z、无限远（near = 1）；单位是米；光照用物理单位（方向光和环境光是勒克斯，点光源和聚光灯是坎德拉）；曝光倍数 1 时漫反射白 = 1.0。
+
+## 一帧的 pass 顺序（`nova ctl graph` 能看到，每个 pass 有 gpu_ms）
+
+| pass | 着色器 / 作用 |
+|---|---|
+| cull | `cull.slang`：GPU 视锥剔除。每个视图（0 = 相机，1–4 = 阴影级联）写一份 DrawIndirect 记录和可见实例列表。 |
+| shadows | `shadow.slang`：级联阴影贴图，每级联一次间接绘制。 |
+| visibility | `visibility.slang`：可见性缓冲（实例 id + 三角形 id，`rg32uint`）和深度；每个视图一次 `drawIndirect`。 |
+| resolve | `resolve.slang`：按像素重建重心坐标、采样材质贴图、计算 PBR（`lighting.slang`：GGX + 多重散射能量补偿、DFG LUT、点光/聚光/方向光、CSM、IBL）和运动向量。 |
+| forward | `forward.slang`：透明物体和 `SlangMaterial`，按距离从远到近；用户着色器 `import nova.forward` 实现 `IMaterial.evaluate`。 |
+| taa | `taa.slang`：抖动投影（Halton 16）、历史重投影、邻域夹取；默认开（`renderer.antialiasing = "taa"`）。 |
+| exposure | `exposure.slang`：可选自动曝光（默认关，显式配置优先）。 |
+| tonemap | `tonemap.slang`：ACES（Hill 拟合，不是真正的 ACES 2.0）/ AgX / Khronos Neutral / 线性；输出 SDR sRGB，或 scRGB（`hdr=on`）。 |
+| present | 把画布显示到窗口；`new Renderer({ present: false })` 时不加，由游戏自己的 `RenderGraph` 呈现。 |
+
+## 实例与剔除
+
+场景遍历后每个网格写一条 `InstanceData`（世界矩阵、上一帧矩阵、法线矩阵、包围球、顶点/索引缓冲的描述符下标、材质、标志位）。标志位：1 双面、2 镜像（负行列式）、4 仅背面、8 接收阴影、16 投射阴影、32 主视图（不透明）。静态场景用哈希签名（网格 id、世界版本、材质/几何版本、投射/接收标志、InstancedMesh 的版本和数量）复用上一帧的实例缓冲，CPU 几乎不花时间。
+
+## HDR
+
+`hdr=on`（或 `hdr=auto` 且显示器是 HDR10）时多一块 `rgba16float` 画布，线性 Rec.709（scRGB，1.0 = 80 nit）；漫反射白 203 nit，峰值 1000 nit 之上软压缩。`nova ctl screenshot hdr=true` 写 EXR（未压缩半精度）。着色器里有 HDR10 PQ（Rec.2020）输出路径，目前只验证了 scRGB。
+
+## 已知限制（记录在 ADR 0007）
+
+- 没有 HZB 遮挡剔除、分簇光照、网格着色器路径和 BC7 压缩（贴图是 RGBA8 + mip）。
+- InstancedMesh 的运动向量用当前世界矩阵当上一帧；透明物体不写运动向量。
+- HDR 呈现只在显示 `rgba16float` 纹理时走 HDR 交换链；自定义呈现者在 HDR 显示器上需要自己处理。
+- `renderer.info.culled` 在 GPU 剔除下恒为 0；任何改动都会让 CPU 重新打包全部实例。
+- 默认 ACES 是 Hill 拟合，不是官方 ACES 2.0。
