@@ -1,0 +1,1 @@
+{ "name": "slang-material", "entry": "src/main.ts", "window": { "width": 1280, "height": 720, "title": "09 SlangMaterial + transparency" } }

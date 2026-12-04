@@ -165,7 +165,7 @@ export class OpenPBRMaterial extends Material {
 
 /** Parameters of the shader entry points of a SlangMaterial. */
 export interface SlangMaterialOptions {
-    /** Path of the Slang file (project relative). It must define the entry points listed in docs/architecture/render.md. */
+    /** Path of the Slang file (relative to the project's shaders/ directory). It must define the entry points listed in docs/architecture/render.md. */
     file: string;
     /** Parameter values for the shader's `MaterialParams` block (up to 64 bytes), re-read every frame when a function. */
     params?: ParamValues | (() => ParamValues);

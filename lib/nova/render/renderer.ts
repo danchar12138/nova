@@ -11,7 +11,7 @@ import type { Camera } from "../scene/camera";
 import {
     AmbientLight, DirectionalLight, HemisphereLight, Light, PointLight, SpotLight,
 } from "../scene/light";
-import { Material } from "../scene/material";
+import { Material, SlangMaterial } from "../scene/material";
 import { Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
 import { onFrame, time } from "../app";
@@ -98,6 +98,8 @@ export class Renderer {
     private instanceBuffer: GpuBuffer | null = null;
     private materialBuffer: GpuBuffer | null = null;
     private lightBuffer: GpuBuffer | null = null;
+    private readonly forwardPipelines = new Map<string, GraphicsPipeline>();
+    private forwardList: Array<{ index: number; indexCount: number; material: Material; distance: number }> = [];
     private shadows!: CascadedShadows;
     private shadowList: Array<{ index: number; indexCount: number; center: Vector3; radius: number }> = [];
     private envBuffer: GpuBuffer | null = null;
@@ -131,6 +133,7 @@ export class Renderer {
             .custom("shadows", () => this.shadows.render(this.shadowList, this.instanceBuffer!, this.materialBuffer!))
             .custom("visibility", () => this.runVisibility())
             .custom("resolve", () => this.runResolve())
+            .custom("forward", () => this.runForward())
             .custom("exposure", () => this.runExposure())
             .custom("tonemap", () => this.runTonemap())
             .present(this.canvas);
@@ -169,6 +172,7 @@ export class Renderer {
         this.setAnimationLoop(null);
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState]) b?.dispose();
         this.environments.dispose();
+        this.forwardPipelines.clear();
         this.shadows.dispose();
         for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.dfg]) t.dispose();
         this.linearClamp.dispose();
@@ -196,7 +200,7 @@ export class Renderer {
         const w = this.width, h = this.height;
         this.visibility = createTexture({ width: w, height: h, format: "rg32uint", usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "nova visibility" });
         this.depth = createTexture({ width: w, height: h, format: "depth32float", usage: TextureUsage.DepthStencil, name: "nova depth" });
-        this.hdr = createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova hdr" });
+        this.hdr = createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova hdr" });
         this.canvas = createTexture({ width: w, height: h, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova canvas" });
     }
 
@@ -262,7 +266,9 @@ export class Renderer {
         const instFloats = new Float32Array(Math.max(1, drawables.length) * INSTANCE_FLOATS);
         const instUints = new Uint32Array(instFloats.buffer);
         this.drawList = [];
+        this.forwardList = [];
         this.shadowList = [];
+        const camPosition = new Vector3().setFromMatrixPosition(camera.matrixWorld);
         let triangles = 0;
         drawables.forEach((mesh, i) => {
             const geo = this.resources.getGeometry(mesh.geometry);
@@ -270,7 +276,12 @@ export class Renderer {
             packInstance(mesh, prev, geo, slot.get(mesh.material.id)!, instFloats, instUints, i);
             this.prevWorlds.set(mesh.id, mesh.matrixWorld.elements.slice());
             if (i < inView.length) {
-                this.drawList.push({ index: i, indexCount: geo.indexCount });
+                if (mesh.material instanceof SlangMaterial || mesh.material.transparent) {
+                    const c = mesh.getWorldSphere().center;
+                    this.forwardList.push({ index: i, indexCount: geo.indexCount, material: mesh.material, distance: c.distanceToSquared(camPosition) });
+                } else {
+                    this.drawList.push({ index: i, indexCount: geo.indexCount });
+                }
                 triangles += geo.indexCount / 3;
             }
             if (shadowsOn && mesh.castShadow) {
@@ -349,7 +360,7 @@ export class Renderer {
         u[112] = lightCount;
         u[113] = this.frameIndex;
         u[114] = Math.max(0, DEBUG_VIEWS.indexOf(this.debugView));
-        u[115] = 0;
+        f[115] = time.elapsed;
         this.frameBuffer = growBuffer(this.frameBuffer, f.byteLength, "nova frame", FRAME_DATA_FLOATS * 4);
         this.frameBuffer.write(f);
         this.prevViewProj.copy(viewProj);
@@ -391,6 +402,43 @@ export class Renderer {
             visibility: this.visibility, output: this.hdr.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
             size: [this.width, this.height],
         }, [this.width, this.height]);
+    }
+
+    private forwardPipeline(material: Material): GraphicsPipeline {
+        const slang = material instanceof SlangMaterial;
+        const file = slang ? material.file : "nova/forward_standard.slang";
+        const blend = material.transparent ? "alpha" : "none";
+        const depthWrite = slang ? material.depthWrite && !material.transparent : false;
+        const key = `${file}|${blend}|${depthWrite}`;
+        let p = this.forwardPipelines.get(key);
+        if (!p) {
+            p = createGraphicsPipeline({
+                file, vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: ["rgba16float"], depthFormat: "depth32float", cull: "none",
+                blend, depthTest: true, depthWrite, depthCompare: "greaterequal", name: `forward ${file}`,
+            });
+            this.forwardPipelines.set(key, p);
+        }
+        return p;
+    }
+
+    private runForward(): void {
+        if (this.forwardList.length === 0) return;
+        // Opaque SlangMaterial objects first (any order, depth write), then transparent ones far to near.
+        const list = this.forwardList.slice().sort((a, b) => Number(a.material.transparent) - Number(b.material.transparent) || (a.material.transparent ? b.distance - a.distance : a.distance - b.distance));
+        const engine = {
+            frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
+            shadow: this.shadows.dataBuffer, dfg: this.dfg, linearClamp: this.linearClamp, exposureState: this.exposureState,
+        };
+        for (const item of list) {
+            const m = item.material;
+            const pipeline = this.forwardPipeline(m);
+            const params: Record<string, unknown> = { engine: { ...engine, instanceIndex: item.index } };
+            if (m instanceof SlangMaterial) {
+                const mp = typeof m.params === "function" ? m.params() : m.params;
+                if (Object.keys(mp).length > 0) params.material = mp;
+            }
+            pipeline.draw(params, { targets: [this.hdr], depth: this.depth, vertexCount: item.indexCount });
+        }
     }
 
     private runExposure(): void {

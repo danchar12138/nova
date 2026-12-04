@@ -4,6 +4,7 @@ import nova.common;
 import nova.pbr;
 import nova.envlight;
 import nova.shadowdata;
+import nova.lighting;
 
 struct Params
 {
@@ -189,54 +190,8 @@ void main(uint3 id : SV_DispatchThreadID)
     s.ior = m.ior;
     s.opacity = base.a;
 
-    Texture2D<float4> dfgTable = p.dfg;
-    SamplerState dfgSampler = p.linearClamp;
-    BsdfInputs b = makeBsdf(s, viewDir, dfgTable, dfgSampler);
-
-    float3 color = float3(0, 0, 0);
-    // Sun.
-    if (f.sunRadiance.w > 0.0)
-    {
-        float visibility = 1.0;
-        if ((inst.flags & kInstanceReceiveShadow) != 0)
-            visibility = sunShadow(p.shadow[0], position, geometricNormal, -mul(f.view, float4(position, 1.0)).z, float2(id.xy), f.frameIndex);
-        color += evalDirect(b, f.sunDirection.xyz, f.sunRadiance.rgb) * visibility;
-    }
-    // Local lights.
-    for (uint i = 0; i < f.lightCount; i++)
-    {
-        LightData light = p.lights[i];
-        float3 l = light.direction;   // directional lights: direction toward the light
-        float atten = 1.0;
-        if (light.type != 2)
-        {
-            float3 toLight = light.position - position;
-            float dist2 = max(dot(toLight, toLight), 1e-4);
-            float dist = sqrt(dist2);
-            l = toLight / dist;
-            atten = rangeWindow(dist, light.range) / dist2;
-            if (light.type == 1)
-            {
-                float cd = dot(-l, light.direction);
-                atten *= smoothstep(light.spotCosOuter, light.spotCosInner, cd);
-            }
-        }
-        if (atten > 0.0)
-            color += evalDirect(b, l, light.color * atten);
-    }
-    // Uniform ambient / environment placeholder (radiance = illuminance / pi).
-    float3 ambientRadiance = f.ambient.rgb / kPi;
-    float3 fssEss = b.f0 * b.dfg.x + b.dfg.y;
-    color += ambientRadiance * (b.diffuse + fssEss + b.fmsEms) * occlusion;
-    EnvData env = p.env[0];
-    if (env.present != 0)
-    {
-        float3 irradiance = envIrradiance(env, n);
-        float3 reflected = reflect(-viewDir, n);
-        float3 specular = envSpecular(env, reflected, s.roughness);
-        float specOcc = specularOcclusion(b.nov, occlusion, s.roughness);
-        color += (irradiance * (b.diffuse + b.fmsEms) * occlusion) + specular * fssEss * specOcc;
-    }
-    color += emission;
+    LightingResources res;
+    res.lights = p.lights; res.env = p.env; res.shadow = p.shadow; res.dfg = p.dfg; res.linearClamp = p.linearClamp;
+    float3 color = shadeSurface(s, viewDir, position, (inst.flags & kInstanceReceiveShadow) != 0, id.xy, f, res);
     p.output[id.xy] = float4(color * exposure, 1.0);
 }

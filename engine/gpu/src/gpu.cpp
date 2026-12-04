@@ -369,6 +369,7 @@ struct Gpu::Impl {
         rs.depthStencilState.depthWriteEnable = g.depthWrite;
         rs.depthStencilState.depthFunc = g.depthCompare == "lessequal" ? nvrhi::ComparisonFunc::LessOrEqual
                                          : g.depthCompare == "greater" ? nvrhi::ComparisonFunc::Greater
+                                         : g.depthCompare == "greaterequal" ? nvrhi::ComparisonFunc::GreaterOrEqual
                                          : g.depthCompare == "always"  ? nvrhi::ComparisonFunc::Always
                                                                        : nvrhi::ComparisonFunc::Less;
 
