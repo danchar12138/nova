@@ -15,6 +15,7 @@ import { Material } from "../scene/material";
 import { Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
 import { onFrame, time } from "../app";
+import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
 import {
     FRAME_DATA_FLOATS, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, packInstance,
 } from "./gpuscene";
@@ -84,6 +85,9 @@ export class Renderer {
     private instanceBuffer: GpuBuffer | null = null;
     private materialBuffer: GpuBuffer | null = null;
     private lightBuffer: GpuBuffer | null = null;
+    private envBuffer: GpuBuffer | null = null;
+    private readonly envData = new Float32Array(ENV_DATA_BYTES / 4);
+    private environments!: EnvironmentCache;
     private dfgBuilt = false;
     private frameIndex = 0;
     private prevViewProj = new Matrix4();
@@ -105,6 +109,8 @@ export class Renderer {
         this.height = options.height ?? cfg?.height ?? 720;
         this.createPipelines();
         this.createTargets();
+        this.environments = new EnvironmentCache();
+        this.envBuffer = createBuffer({ size: ENV_DATA_BYTES, stride: ENV_DATA_BYTES, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova env" });
         this.graph = new RenderGraph()
             .custom("visibility", () => this.runVisibility())
             .custom("resolve", () => this.runResolve())
@@ -143,7 +149,8 @@ export class Renderer {
 
     dispose(): void {
         this.setAnimationLoop(null);
-        for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer]) b?.dispose();
+        for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer]) b?.dispose();
+        this.environments.dispose();
         for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.dfg]) t.dispose();
         this.linearClamp.dispose();
         this.resources.dispose();
@@ -295,8 +302,11 @@ export class Renderer {
         }
         f.set([ambient.x, ambient.y, ambient.z, 0], 100);
         f.set([scene.environmentIntensity, 0, 0, this.toneMappingExposure], 104);
+        const env = scene.environment ? this.environments.acquire(scene.environment) : null;
+        EnvironmentCache.pack(env, this.environments.sampler, scene.environmentIntensity, scene.environmentRotation, this.envData, new Uint32Array(this.envData.buffer));
+        this.envBuffer!.write(this.envData);
         const bg = scene.background;
-        f.set(bg ? [bg.r, bg.g, bg.b, 1] : [0, 0, 0, 0], 108);
+        f.set(env && scene.backgroundEnvironment ? [0, 0, 0, 2] : bg ? [bg.r, bg.g, bg.b, 1] : [0, 0, 0, 0], 108);
         u[112] = lightCount;
         u[113] = this.frameIndex;
         u[114] = Math.max(0, DEBUG_VIEWS.indexOf(this.debugView));
@@ -336,9 +346,10 @@ export class Renderer {
             this.dfgPipeline.dispatchThreads({ output: this.dfg.uav, size: 64 }, [64, 64]);
             this.dfgBuilt = true;
         }
+        this.environments.build();
         this.resolvePipeline.dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
-            visibility: this.visibility, output: this.hdr.uav, dfg: this.dfg, linearClamp: this.linearClamp,
+            visibility: this.visibility, output: this.hdr.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer,
             size: [this.width, this.height],
         }, [this.width, this.height]);
     }

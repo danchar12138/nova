@@ -2,6 +2,7 @@
 // and their screen-space derivatives analytically, evaluates the material and lights, and writes exposed HDR radiance.
 import nova.common;
 import nova.pbr;
+import nova.envlight;
 
 struct Params
 {
@@ -13,6 +14,7 @@ struct Params
     DescriptorHandle<RWTexture2D<float4>> output;
     DescriptorHandle<Texture2D<float4>> dfg;
     DescriptorHandle<SamplerState> linearClamp;
+    DescriptorHandle<StructuredBuffer<EnvData>> env;
     uint2 size;
 };
 ConstantBuffer<Params> p : register(b0);
@@ -71,7 +73,9 @@ void main(uint3 id : SV_DispatchThreadID)
     if (vis.x == 0)
     {
         // Sky: ambient radiance (the environment replaces this when one is set).
-        float3 sky = f.background.a > 0.0 ? f.background.rgb : f.ambient.rgb / kPi;
+        EnvData skyEnv = p.env[0];
+        float3 sky = f.background.a > 1.5 && skyEnv.present != 0 ? envSpecular(skyEnv, viewRay, 0.0)
+                   : f.background.a > 0.0 ? f.background.rgb : f.ambient.rgb / kPi;
         p.output[id.xy] = float4(sky * exposure, 1.0);
         return;
     }
@@ -216,6 +220,15 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 ambientRadiance = f.ambient.rgb / kPi;
     float3 fssEss = b.f0 * b.dfg.x + b.dfg.y;
     color += ambientRadiance * (b.diffuse + fssEss + b.fmsEms) * occlusion;
+    EnvData env = p.env[0];
+    if (env.present != 0)
+    {
+        float3 irradiance = envIrradiance(env, n);
+        float3 reflected = reflect(-viewDir, n);
+        float3 specular = envSpecular(env, reflected, s.roughness);
+        float specOcc = specularOcclusion(b.nov, occlusion, s.roughness);
+        color += (irradiance * (b.diffuse + b.fmsEms) * occlusion) + specular * fssEss * specOcc;
+    }
     color += emission;
     p.output[id.xy] = float4(color * exposure, 1.0);
 }

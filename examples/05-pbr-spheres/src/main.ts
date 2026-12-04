@@ -1,12 +1,13 @@
 // Example 05: a grid of spheres with metalness 0..1 (columns) and roughness 0.05..1 (rows), lit by a sun and a point light.
 // Uses the Three.js-style scene API: Scene, PerspectiveCamera, Mesh, MeshStandardMaterial, lights and Renderer.
 import {
-    AmbientLight, Color, DirectionalLight, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, PointLight, Renderer, Scene, SphereGeometry,
+    AmbientLight, Color, DirectionalLight, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, PointLight, Renderer, Scene, SphereGeometry, createSkyTexture,
 } from "nova";
 
 const renderer = new Renderer();
 const scene = new Scene();
-scene.background = new Color(0x0b0d12);
+scene.environment = createSkyTexture();
+scene.backgroundEnvironment = true;
 
 const camera = new PerspectiveCamera(35, renderer.width / renderer.height, 0.1, 100);
 camera.position.set(0, 0, 14);
@@ -29,7 +30,7 @@ scene.add(sun);
 const lamp = new PointLight(0x88aaff, 40);
 lamp.position.set(5, -2, 4);
 scene.add(lamp);
-scene.add(new AmbientLight(0xffffff, 0.4));
+
 
 (globalThis as any).renderer = renderer;
 renderer.setAnimationLoop(() => renderer.render(scene, camera));

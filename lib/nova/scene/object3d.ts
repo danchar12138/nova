@@ -220,6 +220,8 @@ export class Scene extends Object3D {
     environment: import("./texture").Texture | null = null;
     /** Intensity multiplier of `environment` lighting. */
     environmentIntensity = 1;
+    /** Rotation of the environment around +Y, radians. */
+    environmentRotation = 0;
     /** Show the environment map as the background. */
     backgroundEnvironment = false;
     constructor() {
