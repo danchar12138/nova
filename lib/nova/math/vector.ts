@@ -5,6 +5,12 @@ import type { Quaternion } from "./quaternion";
 /** A 2D vector. */
 export class Vector2 {
     constructor(public x = 0, public y = 0) {}
+    /** Alias of `x` (Three.js uses Vector2 for sizes). */
+    get width(): number { return this.x; }
+    set width(v: number) { this.x = v; }
+    /** Alias of `y`. */
+    get height(): number { return this.y; }
+    set height(v: number) { this.y = v; }
     set(x: number, y: number): this { this.x = x; this.y = y; return this; }
     setScalar(s: number): this { this.x = s; this.y = s; return this; }
     copy(v: Vector2): this { this.x = v.x; this.y = v.y; return this; }
@@ -94,7 +100,17 @@ export class Vector3 {
         this.z = (e[2] * x + e[6] * y + e[10] * z + e[14]) * w;
         return this;
     }
-    /** Transforms as a direction (w = 0), without normalizing. */
+    setFromSpherical(s: { radius: number; phi: number; theta: number }): this {
+        const sin = Math.sin(s.phi) * s.radius;
+        this.x = sin * Math.sin(s.theta); this.y = Math.cos(s.phi) * s.radius; this.z = sin * Math.cos(s.theta);
+        return this;
+    }
+    fromBufferAttribute(attribute: { array: ArrayLike<number>; itemSize: number }, index: number): this {
+        const o = index * attribute.itemSize;
+        this.x = attribute.array[o]; this.y = attribute.array[o + 1]; this.z = attribute.array[o + 2];
+        return this;
+    }
+    /** Transforms as a direction (w = 0) and normalizes (Three.js semantics). */
     transformDirection(m: Matrix4): this {
         const e = m.elements, x = this.x, y = this.y, z = this.z;
         this.x = e[0] * x + e[4] * y + e[8] * z;

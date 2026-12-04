@@ -84,10 +84,10 @@ void main(uint3 id : SV_DispatchThreadID)
 
     if (vis.x == 0)
     {
-        // Sky: ambient radiance (the environment replaces this when one is set).
+        // Sky: the scene background color, or the environment map; black when neither is set (as in Three.js).
         EnvData skyEnv = p.env[0];
         float3 sky = f.background.a > 1.5 && skyEnv.present != 0 ? envSpecular(skyEnv, viewRay, 0.0)
-                   : f.background.a > 0.0 ? f.background.rgb : f.ambient.rgb / kPi;
+                   : f.background.a > 0.0 ? f.background.rgb : float3(0.0, 0.0, 0.0);
         p.output[id.xy] = float4(sky * exposure, 1.0);
         p.motion[id.xy] = motionVector(f, pixelNdc, mul(f.prevViewProj, float4(viewRay, 0.0)));
         return;

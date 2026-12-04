@@ -41,6 +41,10 @@ export interface RendererOptions {
     /** Render size in pixels; defaults to the window size. */
     width?: number;
     height?: number;
+    /** Accepted for Three.js compatibility and ignored: the renderer always anti-aliases (TAA) and has no canvas element. */
+    antialias?: boolean;
+    alpha?: boolean;
+    powerPreference?: string;
 }
 
 /** Per-frame statistics, like Three.js `renderer.info.render`. */
@@ -178,8 +182,28 @@ export class Renderer {
         if (this.canvasHdr) this.graph.present(this.canvasHdr);
     }
 
+    // ---- Three.js compatibility (WebGLRenderer names; see docs/api/three-differences.md) ---------------------------------------------
+
+    /** Three.js `setPixelRatio`: accepted and ignored (nova renders at the window's pixel size). */
+    setPixelRatio(_ratio: number): void {}
+    getPixelRatio(): number { return 1; }
+    /** Three.js `setSize(width, height)`; nova ignores the `updateStyle` argument. */
+    setSize(width: number, height: number, _updateStyle?: boolean): void { this.resize(width, height); }
+    getSize(target = { x: 0, y: 0, width: 0, height: 0 }): { x: number; y: number; width: number; height: number } {
+        target.x = target.width = this.width; target.y = target.height = this.height;
+        return target;
+    }
+    /** Stand-in for the canvas element: scripts that pass it to controls or read its size keep working. */
+    readonly domElement = { width: 0, height: 0, style: {}, addEventListener(): void {}, removeEventListener(): void {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: this.width, height: this.height }) };
+    /** Shadow settings of Three.js: `enabled = false` turns every shadow off. The shadow type is ignored. */
+    shadowMap = { enabled: true, type: 0 };
+    /** Three.js `outputColorSpace`: nova always outputs sRGB (or HDR when the HDR path is on). */
+    outputColorSpace = "srgb";
+    setClearColor(): void {}
+    setClearAlpha(): void {}
+
     /** Resizes the render targets. */
-    setSize(width: number, height: number): void {
+    resize(width: number, height: number): void {
         if (width === this.width && height === this.height) return;
         this.width = width;
         this.height = height;
@@ -187,6 +211,8 @@ export class Renderer {
         this.createTargets();
         this.rebuildPresent();
     }
+
+    private disposed = false;
 
     /** Runs `callback(timeMs)` every frame (Three.js `setAnimationLoop`); pass null to stop. */
     setAnimationLoop(callback: ((timeMs: number) => void) | null): void {
@@ -201,6 +227,7 @@ export class Renderer {
 
     /** Renders `scene` as seen by `camera` and presents the result. */
     render(scene: Scene, camera: Camera): void {
+        if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
         this.prepare(scene, camera);
         this.graph.execute();
         this.frameIndex++;
@@ -208,6 +235,7 @@ export class Renderer {
     }
 
     dispose(): void {
+        this.disposed = true;
         this.setAnimationLoop(null);
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
         this.environments.dispose();
@@ -279,7 +307,7 @@ export class Renderer {
 
         // Every visible mesh becomes one or more instances in the GPU scene; culling happens on the GPU (nova/cull.slang).
         const sunLight = lights.find((l): l is DirectionalLight => l instanceof DirectionalLight) ?? null;
-        const shadowsOn = !!sunLight && sunLight.castShadow && camera instanceof PerspectiveCamera;
+        const shadowsOn = this.shadowMap.enabled && !!sunLight && sunLight.castShadow && camera instanceof PerspectiveCamera;
         const drawables: Mesh[] = [];
         let total = 0;
         // Everything that influences the packed instance data goes into a cheap hash; when it is unchanged the previous frame's
@@ -376,16 +404,20 @@ export class Renderer {
         const lightFloats = new Float32Array(Math.max(1, localLights.length) * LIGHT_FLOATS);
         const lightUints = new Uint32Array(lightFloats.buffer);
         let lightCount = 0;
-        const ambient = new Vector3();
+        const ambient = new Vector3(), ambientGround = new Vector3();
         for (const light of lights) {
-            if (light instanceof AmbientLight) ambient.add(new Vector3(light.color.r, light.color.g, light.color.b).multiplyScalar(light.intensity));
+            if (light instanceof AmbientLight) {
+                const a = new Vector3(light.color.r, light.color.g, light.color.b).multiplyScalar(light.intensity);
+                ambient.add(a); ambientGround.add(a);
+            }
             else if (light instanceof HemisphereLight) {
-                ambient.add(new Vector3((light.color.r + light.groundColor.r) / 2, (light.color.g + light.groundColor.g) / 2, (light.color.b + light.groundColor.b) / 2).multiplyScalar(light.intensity));
+                ambient.add(new Vector3(light.color.r, light.color.g, light.color.b).multiplyScalar(light.intensity));
+                ambientGround.add(new Vector3(light.groundColor.r, light.groundColor.g, light.groundColor.b).multiplyScalar(light.intensity));
             } else if (light instanceof DirectionalLight && !sun) sun = light;
             else if (light instanceof DirectionalLight || light instanceof PointLight || light instanceof SpotLight) {
                 const o = lightCount * LIGHT_FLOATS;
                 const pos = light.getWorldPosition();
-                const dir = light.getWorldDirection();
+                const dir = light.getLightDirection();
                 lightFloats[o] = pos.x; lightFloats[o + 1] = pos.y; lightFloats[o + 2] = pos.z;
                 lightFloats[o + 3] = light instanceof DirectionalLight ? 0 : light.distance;
                 lightFloats[o + 4] = light.color.r * light.intensity; lightFloats[o + 5] = light.color.g * light.intensity; lightFloats[o + 6] = light.color.b * light.intensity;
@@ -437,7 +469,7 @@ export class Renderer {
         f.set([this.width, this.height, 1 / this.width, 1 / this.height], 84);
         f.set([this.jitter[0], this.jitter[1], this.prevJitter[0], this.prevJitter[1]], 88);
         if (sun) {
-            const toSun = sun.getWorldDirection().negate();
+            const toSun = sun.getLightDirection().negate();
             f.set([toSun.x, toSun.y, toSun.z, sun.angularSize / 2], 92);
             f.set([sun.color.r * sun.intensity, sun.color.g * sun.intensity, sun.color.b * sun.intensity, 1], 96);
         } else {
@@ -445,6 +477,7 @@ export class Renderer {
             f.set([0, 0, 0, 0], 96);
         }
         f.set([ambient.x, ambient.y, ambient.z, 0], 100);
+        f.set([ambientGround.x, ambientGround.y, ambientGround.z, 0], 116);
         f.set([scene.environmentIntensity, 0, this.autoExposure ? 1 : 0, this.toneMappingExposure], 104);
         const env = scene.environment ? this.environments.acquire(scene.environment) : null;
         EnvironmentCache.pack(env, this.environments.sampler, scene.environmentIntensity, scene.environmentRotation, this.envData, new Uint32Array(this.envData.buffer));
@@ -483,7 +516,7 @@ export class Renderer {
         if (this.instanceCount === 0) return;
         const cap = this.cullCapacity, views = this.cullViews;
         const common = {
-            instances: this.instanceBuffer, planes: this.cullPlaneBuffer, args: this.cullArgs, visible: this.cullVisible, counters: this.cullCounters,
+            instances: this.instanceBuffer, planes: this.cullPlaneBuffer, args: this.cullArgs!.uav, visible: this.cullVisible!.uav, counters: this.cullCounters!.uav,
             instanceCount: this.instanceCount, capacity: cap, viewCount: views,
         };
         this.cullResetPipeline.dispatchThreads({ ...common, view: 0, flagMask: 0, frustumTest: 0 }, [cap * views]);
@@ -589,7 +622,7 @@ export class Renderer {
             return;
         }
         this.exposurePipeline.dispatch({
-            hdr: this.hdr, state: this.exposureState, size: [this.width, this.height], deltaTime: Math.min(time.delta, 0.25), key: 0.18,
+            hdr: this.hdr, state: this.exposureState!.uav, size: [this.width, this.height], deltaTime: Math.min(time.delta, 0.25), key: 0.18,
             minExposure: this.autoExposureRange[0], maxExposure: this.autoExposureRange[1], speed: this.autoExposureSpeed,
             reset: this.exposureReset ? 1 : 0,
         }, [1, 1, 1]);

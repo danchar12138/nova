@@ -23,11 +23,12 @@ struct FrameData
     float4 sunRadiance;     // rgb = illuminance (lux), w = shadow enabled
     float4 ambient;         // rgb = uniform ambient illuminance (lux)
     float4 environment;     // x = intensity, y = srv index of the prefiltered radiance cube-like map, z = max mip, w = exposure multiplier
-    float4 background;      // rgb = radiance shown where nothing is drawn, a = 1 when set (else the ambient radiance is shown)
+    float4 background;      // rgb = radiance shown where nothing is drawn, a = 1 when set (else black)
     uint lightCount;
     uint frameIndex;
     uint flags;
     uint pad0;
+    float4 ambientGround;   // rgb = ambient illuminance arriving from below (the ambient term blends ground -> sky by normal.y)
 };
 
 // ---- scene instances (StructuredBuffer<InstanceData>) ----------------------------------------------------------------

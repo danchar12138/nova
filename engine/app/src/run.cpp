@@ -1,5 +1,6 @@
 #include "nova/app/run.h"
 
+#include <map>
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -654,8 +655,30 @@ int runProject(const std::vector<std::string>& args) {
         } else if (m == "eval" || m == "scene.dump" || m == "scene.query" || m == "param.list" || m == "param.get" ||
                    m == "param.set" || m == "graph.get" || m == "state.hash") {
             auto r = scriptCtl(m, params.dump());
-            if (!r) req.fail(-32000, r.error().message, r.error().code ? r.error().code->str() : err::CTL_1.str());
-            else req.respond(r.takeValue());
+            if (!r) {
+                req.fail(-32000, r.error().message, r.error().code ? r.error().code->str() : err::CTL_1.str());
+            } else if (m == "graph.get") {
+                // The full graph JSON with the GPU time of every pass of the latest finished frame (PLAN P4-10).
+                std::string text = r.takeValue();
+                auto graphs = nlohmann::json::parse(text, nullptr, false);
+                auto perf = nlohmann::json::parse(perfJson(), nullptr, false);
+                if (graphs.is_array() && perf.is_object() && perf.contains("passes")) {
+                    std::map<std::string, double> ms;
+                    for (const auto& pass : perf["passes"]) ms[pass.value("name", "")] = pass.value("gpu_ms", 0.0);
+                    for (auto& g : graphs) {
+                        if (!g.contains("passes")) continue;
+                        for (auto& pass : g["passes"]) {
+                            auto it = ms.find(pass.value("name", ""));
+                            if (it != ms.end()) pass["gpu_ms"] = it->second;
+                        }
+                        g["gpu_ms_total"] = perf.value("gpu_ms", 0.0);
+                    }
+                    text = graphs.dump();
+                }
+                req.respond(text);
+            } else {
+                req.respond(r.takeValue());
+            }
         } else {
             req.fail(-32601, "unknown method '" + m + "'; see PLAN section 8.3 or `nova ctl list`", err::CTL_1.str());
         }

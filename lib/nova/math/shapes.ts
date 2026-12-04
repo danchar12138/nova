@@ -20,6 +20,11 @@ export class Box3 {
         for (let i = 0; i + 2 < positions.length; i += 3) this.expandByPoint(p.set(positions[i], positions[i + 1], positions[i + 2]));
         return this;
     }
+    setFromPoints(points: Vector3[]): this { this.makeEmpty(); for (const p of points) this.expandByPoint(p); return this; }
+    setFromCenterAndSize(center: Vector3, size: Vector3): this {
+        const h = size.clone().multiplyScalar(0.5);
+        return this.set(center.clone().sub(h), center.clone().add(h));
+    }
     getCenter(target = new Vector3()): Vector3 { return this.isEmpty() ? target.set(0, 0, 0) : target.addVectors(this.min, this.max).multiplyScalar(0.5); }
     getSize(target = new Vector3()): Vector3 { return this.isEmpty() ? target.set(0, 0, 0) : target.subVectors(this.max, this.min); }
     containsPoint(p: Vector3): boolean {

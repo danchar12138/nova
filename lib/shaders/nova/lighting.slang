@@ -54,7 +54,7 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
     }
     // Uniform ambient (radiance = illuminance / pi) and the environment map.
     float occlusion = s.occlusion;
-    float3 ambientRadiance = f.ambient.rgb / kPi;
+    float3 ambientRadiance = lerp(f.ambientGround.rgb, f.ambient.rgb, s.normal.y * 0.5 + 0.5) / kPi;
     float3 fssEss = b.f0 * b.dfg.x + b.dfg.y;
     color += ambientRadiance * (b.diffuse + fssEss + b.fmsEms) * occlusion;
     EnvData env = r.env[0];

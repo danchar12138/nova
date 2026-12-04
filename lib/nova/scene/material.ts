@@ -101,6 +101,34 @@ export class MeshStandardMaterial extends Material {
     }
 }
 
+/** Diffuse-only material (Three.js `MeshLambertMaterial`): a rough dielectric of the PBR model. */
+export class MeshLambertMaterial extends MeshStandardMaterial {
+    readonly isMeshLambertMaterial = true;
+    constructor(parameters?: MaterialParameters<MeshLambertMaterial>) {
+        super({ roughness: 1, metalness: 0 });
+        this.type = "MeshLambertMaterial";
+        this.setValues(parameters as Record<string, unknown>);
+    }
+}
+
+/**
+ * Blinn-Phong style material (Three.js `MeshPhongMaterial`) mapped onto the PBR model: `shininess` (default 30) sets the roughness
+ * (roughness = sqrt(2 / (shininess + 2))); `specular` is ignored. Look: close, not identical, see docs/api/three-differences.md.
+ */
+export class MeshPhongMaterial extends MeshStandardMaterial {
+    readonly isMeshPhongMaterial = true;
+    specular = new Color(0x111111);
+    private shininessValue = 30;
+    constructor(parameters?: MaterialParameters<MeshPhongMaterial>) {
+        super({ metalness: 0 });
+        this.type = "MeshPhongMaterial";
+        this.roughness = Math.sqrt(2 / (this.shininessValue + 2));
+        this.setValues(parameters as Record<string, unknown>);
+    }
+    get shininess(): number { return this.shininessValue; }
+    set shininess(v: number) { this.shininessValue = v; this.roughness = Math.sqrt(2 / (v + 2)); }
+}
+
 /** MeshStandardMaterial plus the extended layers (clear coat, sheen, transmission, iridescence, anisotropy). P4 renders clear coat; the rest are stored and used from P11. */
 export class MeshPhysicalMaterial extends MeshStandardMaterial {
     readonly isMeshPhysicalMaterial = true;

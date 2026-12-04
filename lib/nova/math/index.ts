@@ -3,6 +3,7 @@ export { Vector2, Vector3, Vector4 } from "./vector";
 export { Quaternion, Euler, type EulerOrder } from "./quaternion";
 export { Matrix3, Matrix4 } from "./matrix";
 export { Color } from "./color";
+export { Spherical } from "./spherical";
 export { Box3, Sphere, Plane, Ray, Frustum } from "./shapes";
 
 /** Scalar helpers (Three.js `MathUtils`). */

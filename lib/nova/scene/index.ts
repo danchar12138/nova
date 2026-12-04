@@ -5,8 +5,10 @@ export { Light, DirectionalLight, PointLight, SpotLight, AmbientLight, Hemispher
 export { BufferAttribute, BufferGeometry } from "./geometry";
 export { BoxGeometry, PlaneGeometry, SphereGeometry, CylinderGeometry, ConeGeometry, TorusGeometry, CapsuleGeometry, CircleGeometry, RingGeometry } from "./geometries";
 export {
-    Material, MeshBasicMaterial, MeshStandardMaterial, MeshPhysicalMaterial, OpenPBRMaterial, SlangMaterial, FrontSide, BackSide, DoubleSide,
+    Material, MeshBasicMaterial, MeshLambertMaterial, MeshPhongMaterial, MeshStandardMaterial, MeshPhysicalMaterial, OpenPBRMaterial, SlangMaterial, FrontSide, BackSide, DoubleSide,
     type SlangMaterialOptions, type Side,
 } from "./material";
 export { Texture, DataTexture, type ColorSpace, type WrapMode, type FilterMode, type TextureFormat } from "./texture";
 export { Mesh, InstancedMesh } from "./mesh";
+export { Clock } from "./clock";
+export { Raycaster, type Intersection } from "./raycaster";

@@ -1,6 +1,6 @@
 // Lights with physical units (PLAN 4.5): directional = illuminance in lux, point/spot = luminous intensity in candela
 // (`power` in lumens is an alternative), ambient/hemisphere = illuminance in lux of a uniform sky.
-import { Color } from "../math";
+import { Color, Vector2, Vector3 } from "../math";
 import { Object3D } from "./object3d";
 
 /** Base class of lights. A light faces its local -Z axis. */
@@ -16,6 +16,28 @@ export class Light extends Object3D {
         this.color = new Color(color);
         this.intensity = intensity;
     }
+
+    /**
+     * World direction the light travels. Directional and spot lights shine from their position toward `target` (as in Three.js,
+     * the default target sits at the origin); a light whose position equals its target, or that has no target, uses its -Z axis.
+     */
+    getLightDirection(out = new Vector3()): Vector3 {
+        const target = (this as unknown as { target?: Object3D }).target;
+        if (target) {
+            target.updateWorldMatrix(true, false);
+            this.getWorldPosition(out);
+            out.negate().add(target.getWorldPosition(new Vector3()));
+            if (out.lengthSq() > 1e-12) return out.normalize();
+        }
+        return this.getWorldDirection(out);
+    }
+
+    /** Aims the light at a world point: turns it and, for lights with a `target`, moves the target there. */
+    override lookAt(x: number | Vector3, y = 0, z = 0): this {
+        const target = (this as unknown as { target?: Object3D }).target;
+        if (target && !target.parent) { if (typeof x === "number") target.position.set(x, y, z); else target.position.copy(x); }
+        return super.lookAt(x, y, z);
+    }
 }
 
 /** Light from infinitely far away (the sun). `intensity` is illuminance in lux; direct sun is about 100000. Shines from its position toward `target`. */
@@ -25,7 +47,7 @@ export class DirectionalLight extends Light {
     /** Angular diameter of the light source in radians (sun: 0.0093); drives shadow softness. */
     angularSize = 0.0093;
     /** Shadow settings, used when `castShadow` is true: cascaded shadow maps for the camera view. */
-    shadow = { mapSize: 2048, normalBias: 1.5, bias: 1, distance: 150 };
+    shadow = { /** Resolution of each cascade in texels (x = y is used). */ mapSize: new Vector2(2048, 2048), normalBias: 1.5, bias: 1, distance: 150 };
     constructor(color: number | string | Color = 0xffffff, intensity = 3) {
         super(color, intensity);
         this.type = "DirectionalLight";

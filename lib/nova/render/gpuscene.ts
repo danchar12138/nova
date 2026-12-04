@@ -11,7 +11,7 @@ import {
 import type { Mesh } from "../scene/mesh";
 import type { Texture } from "../scene/texture";
 
-export const FRAME_DATA_FLOATS = 116;
+export const FRAME_DATA_FLOATS = 120;
 export const INSTANCE_FLOATS = 56;
 export const MATERIAL_FLOATS = 56;
 export const LIGHT_FLOATS = 16;

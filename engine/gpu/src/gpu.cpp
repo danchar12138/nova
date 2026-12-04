@@ -248,7 +248,9 @@ struct Gpu::Impl {
         Slot* s = find(id);
         if (!s) return;
         Retired r;
-        r.frame = currentFrame;
+        // Commands already recorded for the frame being built (frame currentFrame + 1) may still carry this resource's descriptor
+        // indices, so its slots are only reused once that frame has completed.
+        r.frame = currentFrame + 1;
         if (auto* b = std::get_if<BufferRes>(&s->value)) {
             if (b->srv != kInvalidIndex) r.resourceSlots.push_back(b->srv);
             if (b->uav != kInvalidIndex) r.resourceSlots.push_back(b->uav);
@@ -849,7 +851,7 @@ void Gpu::shadersChanged(const std::vector<fs::path>& files) {
             if (auto* p = d.findAs<PipelineRes>(id)) {
                 // The old pipeline stays alive in `retired` until the GPU is done with it.
                 Retired r;
-                r.frame = d.currentFrame;
+                r.frame = d.currentFrame + 1;
                 r.keep = std::make_shared<PipelineRes>(*p);
                 d.retired.push_back(std::move(r));
                 *p = std::move(fresh);

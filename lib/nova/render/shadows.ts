@@ -57,11 +57,11 @@ export class CascadedShadows {
             this.buffer.write(this.data);
             return;
         }
-        const size = sun.shadow.mapSize;
+        const size = sun.shadow.mapSize.x;
         this.ensureMaps(size);
         const d = this.data, u = this.dataU;
         d.fill(0);
-        const dir = sun.getWorldDirection().normalize();       // light travels along dir
+        const dir = sun.getLightDirection();       // light travels along dir
         const upRef = Math.abs(dir.y) > 0.99 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
         const right = new Vector3().crossVectors(dir, upRef).normalize();
         const up = new Vector3().crossVectors(right, dir).normalize();

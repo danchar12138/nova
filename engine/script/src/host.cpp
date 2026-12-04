@@ -375,7 +375,14 @@ Result<void> bundleProject(Host::Impl& impl) {
         entry.string(), "--bundle", "--format=esm", "--target=es2023", "--platform=neutral",
         "--main-fields=module,main", "--sourcemap=linked", "--sources-content=false",
         "--outfile=" + impl.bundlePath.string(), "--external:nova-native",
-        "--alias:nova=" + (cfg.libDir / "nova").string(), "--log-level=error", "--color=false", "--log-limit=0",
+        "--alias:nova=" + (cfg.libDir / "nova").string(),
+        // Three.js import paths resolve to nova so Three-style scripts run unmodified (docs/api/three-differences.md).
+        "--alias:three=" + (cfg.libDir / "nova").string(),
+        "--alias:three/addons/controls/OrbitControls.js=" + (cfg.libDir / "nova" / "controls").string(),
+        "--alias:three/examples/jsm/controls/OrbitControls.js=" + (cfg.libDir / "nova" / "controls").string(),
+        "--alias:three/addons/loaders/GLTFLoader.js=" + (cfg.libDir / "nova" / "assets").string(),
+        "--alias:three/examples/jsm/loaders/GLTFLoader.js=" + (cfg.libDir / "nova" / "assets").string(),
+        "--log-level=error", "--color=false", "--log-limit=0",
         "--tsconfig-raw={\"compilerOptions\":{\"useDefineForClassFields\":true}}"};
     platform::ProcessResult result = platform::runProcess(cfg.esbuildExe, args, cfg.projectDir, 30000);
     if (result.exitCode != 0) {
