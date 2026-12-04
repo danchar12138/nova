@@ -345,6 +345,7 @@ int runProject(const std::vector<std::string>& args) {
     uint64_t frame = 0;
     bool windowClosed = false;
     uint64_t lastTickNs = 0;
+    auto nextFrameAt = std::chrono::steady_clock::now();
     while (true) {
         ++frame;
         log::setFrame(frame);
@@ -377,6 +378,12 @@ int runProject(const std::vector<std::string>& args) {
             packet.commands = gpuLayer->takeFrame(frame);
         }
         queue.push(std::move(packet));
+        if (options.fps != 0) {
+            // Frame cap: sleep to the next frame boundary (also keeps headless runs in real time for hot reload tests).
+            const auto period = std::chrono::nanoseconds(1000000000ull / options.fps);
+            nextFrameAt = std::max(nextFrameAt + period, std::chrono::steady_clock::now());
+            std::this_thread::sleep_until(nextFrameAt);
+        }
         if (lastFrame != 0 && frame >= lastFrame) {
             break;
         }

@@ -403,6 +403,33 @@ void fn_gpuCreateGraphicsPipeline(const v8::FunctionCallbackInfo<v8::Value>& arg
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_gpuPipelineInfo(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "gpuPipelineInfo(id) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "gpuPipelineInfo(id)")) return;
+    auto r = api::gpuPipelineInfo(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_gpuPipelineVersion(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "gpuPipelineVersion(id) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "gpuPipelineVersion(id)")) return;
+    args.GetReturnValue().Set(toJs(c, api::gpuPipelineVersion(a0)));
+}
+
 void fn_gpuDestroy(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 1) {
@@ -685,6 +712,8 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "gpuCreateSampler"), v8::Function::New(context, fn_gpuCreateSampler).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuCreateComputePipeline"), v8::Function::New(context, fn_gpuCreateComputePipeline).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuCreateGraphicsPipeline"), v8::Function::New(context, fn_gpuCreateGraphicsPipeline).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "gpuPipelineInfo"), v8::Function::New(context, fn_gpuPipelineInfo).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "gpuPipelineVersion"), v8::Function::New(context, fn_gpuPipelineVersion).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuDestroy"), v8::Function::New(context, fn_gpuDestroy).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuValid"), v8::Function::New(context, fn_gpuValid).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuSetPersistent"), v8::Function::New(context, fn_gpuSetPersistent).ToLocalChecked()).Check();

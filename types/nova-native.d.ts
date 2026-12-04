@@ -141,6 +141,13 @@ export interface Native {
    */
   gpuCreateGraphicsPipeline(desc: GraphicsPipelineDesc): PipelineInfo;
   /**
+   * Current layout of a pipeline; differs from the creation result after a shader hot reload changed its parameters.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  gpuPipelineInfo(id: number): PipelineInfo;
+  /** Number of successful shader hot reloads of a pipeline (0 for a stale id); compare it to know when to re-read gpuPipelineInfo. */
+  gpuPipelineVersion(id: number): number;
+  /**
    * Releases a GPU object once the GPU has finished every frame that may still use it.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */

@@ -34,6 +34,7 @@ struct RunOptions {
     std::array<float, 4> clearColor = {0.1f, 0.1f, 0.12f, 1.0f};
     std::string entry = "src/main.ts";   // script entry module, relative to the project (nova.json "entry")
     int inspectPort = 0;                 // V8 inspector (Chrome DevTools protocol) port, 0 = off
+    uint32_t fps = 0;                    // frame rate cap, 0 = uncapped
     bool hotReload = true;               // watch the project and reload scripts and shaders when files change
 
     std::filesystem::path novaDir() const { return project / ".nova"; }

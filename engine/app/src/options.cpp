@@ -24,7 +24,7 @@ const std::map<std::string, std::string>& futureOptions() {
 }
 
 const char* kValidKeys =
-    "autoshot, frames, headless, adapter, res, window, validation, hdr, vsync, inject, clear, inspect, hot";
+    "autoshot, frames, headless, adapter, res, window, validation, hdr, vsync, inject, clear, inspect, hot, fps";
 
 Error usage(const std::string& message) {
     return makeError(err::APP_1, message + ". Valid options: " + kValidKeys);
@@ -198,6 +198,9 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
         } else if (key == "inspect") {
             if (!parseUint(value, number) || number < 1024 || number > 65535) return usage("inspect must be a TCP port between 1024 and 65535");
             options.inspectPort = static_cast<int>(number);
+        } else if (key == "fps") {
+            if (!parseUint(value, number) || number > 1000) return usage("fps must be a number between 0 (uncapped) and 1000");
+            options.fps = static_cast<uint32_t>(number);
         } else if (key == "hot") {
             if (!parseBool(value, flag)) return usage("hot must be 0 or 1");
             options.hotReload = flag;

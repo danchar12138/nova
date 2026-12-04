@@ -189,6 +189,10 @@ public:
     Result<PipelineInfo> createComputePipeline(const ComputePipelineDesc& desc);
     Result<PipelineInfo> createGraphicsPipeline(const GraphicsPipelineDesc& desc);
     /// Schedules destruction; the slot is reused only after the GPU finished every frame that could use it.
+    /// Current parameter layout and thread group size of a pipeline (they change when its shader is hot reloaded).
+    Result<PipelineInfo> pipelineInfo(Id id);
+    /// Counts successful shader hot reloads of the pipeline; 0 when the id is stale.
+    uint32_t pipelineVersion(Id id);
     Result<void> destroy(Id id);
     bool valid(Id id) const;
     /// Marks a resource as surviving script hot reloads (see beginGeneration).

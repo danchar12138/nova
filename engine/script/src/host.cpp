@@ -14,6 +14,7 @@
 #include "nova/core/log.h"
 #include "nova/platform/file_watch.h"
 #include "nova/platform/process.h"
+#include "inspector.h"
 #include "nova/script/sourcemap.h"
 
 namespace nova::script {
@@ -104,9 +105,13 @@ struct Host::Impl {
     std::chrono::steady_clock::time_point lastEvent;
     int64_t firstEventUnixMs = 0;
     std::string pendingFile;
+    std::unique_ptr<Inspector> inspector;
 };
 
 namespace {
+
+// Script names are file URLs so debuggers resolve the bundle's relative source map link.
+std::string scriptUrl(const fs::path& path) { return "file:///" + path.generic_string(); }
 
 Host::Impl* g_impl = nullptr;  // one host per process: V8 callbacks are plain function pointers
 
@@ -155,9 +160,15 @@ std::string reportException(Host::Impl& impl, v8::TryCatch& tryCatch, const Erro
     }
     if (!stack.empty()) {
         // The prepared stack already names TS positions; prefer its first frame, it is the throw site.
-        size_t open = stack.find('(');
-        size_t close = open == std::string::npos ? std::string::npos : stack.find(')', open);
-        if (open != std::string::npos && close != std::string::npos) src = stack.substr(open + 1, close - open - 1);
+        // Frames look like "    at fn (file:line:col)" or, for anonymous functions, "    at file:line:col".
+        size_t frameStart = stack.find("\n    at ");
+        if (frameStart != std::string::npos) {
+            size_t lineEnd = stack.find('\n', frameStart + 1);
+            std::string frameText = stack.substr(frameStart + 8, lineEnd == std::string::npos ? std::string::npos : lineEnd - frameStart - 8);
+            size_t open = frameText.rfind('(');
+            if (open != std::string::npos && frameText.back() == ')') src = frameText.substr(open + 1, frameText.size() - open - 2);
+            else src = frameText;
+        }
     }
     std::string full = label.empty() ? text : label + ": " + text;
     nlohmann::json data;
@@ -361,7 +372,7 @@ Result<void> bundleProject(Host::Impl& impl) {
     impl.bundlePath = (cfg.cacheDir / "main.js").lexically_normal();
     std::vector<std::string> args = {
         entry.string(), "--bundle", "--format=esm", "--target=es2023", "--platform=neutral",
-        "--main-fields=module,main", "--sourcemap=external", "--sources-content=false",
+        "--main-fields=module,main", "--sourcemap=linked", "--sources-content=false",
         "--outfile=" + impl.bundlePath.string(), "--external:nova-native",
         "--alias:nova=" + (cfg.libDir / "nova").string(), "--log-level=error", "--color=false", "--log-limit=0",
         "--tsconfig-raw={\"compilerOptions\":{\"useDefineForClassFields\":true}}"};
@@ -373,7 +384,7 @@ Result<void> bundleProject(Host::Impl& impl) {
     std::string mapText = readFile(impl.bundlePath.string() + ".map", &ok);
     SourceMap map;
     if (ok && map.parse(mapText, impl.bundlePath.parent_path())) {
-        impl.maps[impl.bundlePath.generic_string()] = std::move(map);
+        impl.maps[scriptUrl(impl.bundlePath)] = std::move(map);
     }
     log::info("script", "bundled {} in {:.0f} ms", cfg.entry, result.seconds * 1000.0);
     return {};
@@ -422,6 +433,7 @@ bool createContext(Host::Impl& impl) {
         runScript(impl, "globalThis.gc = globalThis.gc || (() => {});", "nova:gc", "gc");
     }
     impl.context.Reset(isolate, ctx);
+    if (impl.inspector) impl.inspector->contextCreated(ctx);
     return true;
 }
 
@@ -439,7 +451,7 @@ bool runBundle(Host::Impl& impl) {
         log::error(err::SCRIPT_2, "script", "cannot read bundle {}", impl.bundlePath.string());
         return false;
     }
-    std::string name = impl.bundlePath.generic_string();
+    std::string name = scriptUrl(impl.bundlePath);
     v8::ScriptOrigin origin(fromUtf8(isolate, name), 0, 0, false, -1, v8::Local<v8::Value>(), false, false, true);
     v8::ScriptCompiler::Source scriptSource(fromUtf8(isolate, source), origin);
     v8::Local<v8::Module> module;
@@ -518,6 +530,7 @@ void reloadScripts(Host::Impl& impl) {
             callGlobal(impl, "__novaRunDispose", {}, "hot dispose");
         }
     }
+    if (impl.inspector && !impl.context.IsEmpty()) impl.inspector->contextDestroyed(impl.context.Get(impl.isolate));
     impl.context.Reset();
     impl.nativeModule.Reset();
     impl.nativeObj.Reset();
@@ -544,6 +557,7 @@ Host::Host() = default;
 
 Host::~Host() {
     if (impl_) {
+        impl_->inspector.reset();
         impl_->context.Reset();
         impl_->nativeObj.Reset();
         impl_->nativeModule.Reset();
@@ -572,6 +586,10 @@ Result<std::unique_ptr<Host>> Host::create(const HostConfig& config, const HostS
     impl.isolate->SetCaptureStackTraceForUncaughtExceptions(true, 20);
     impl.isolate->SetHostInitializeImportMetaObjectCallback(importMetaCallback);
     impl.isolate->SetPromiseRejectCallback(promiseRejectCallback);
+    if (config.inspectPort != 0) {
+        impl.inspector = Inspector::create(impl.isolate, config.inspectPort, config.projectDir.filename().string(),
+                                           scriptUrl((config.cacheDir / "main.js").lexically_normal()));
+    }
     if (config.watch) {
         impl.watcher.watch(config.projectDir, true);
         if (fs::exists(config.libDir)) impl.watcher.watch(config.libDir, true);
@@ -607,6 +625,7 @@ void Host::tick(double dtSeconds, uint64_t frame) {
     Impl& impl = *impl_;
     v8::Isolate::Scope isolateScope(impl.isolate);
     v8::HandleScope handles(impl.isolate);
+    if (impl.inspector) impl.inspector->pump();
 
     // Collect file changes. Editors often write a file twice; wait until the burst is over.
     if (impl.cfg.watch) {
@@ -650,6 +669,9 @@ void Host::tick(double dtSeconds, uint64_t frame) {
         return;
     }
     impl.isolate->PerformMicrotaskCheckpoint();
+    // Foreground tasks V8 posted itself: FinalizationRegistry cleanups (leak reports), async compilation results.
+    while (v8::platform::PumpMessageLoop(g_platform.get(), impl.isolate)) {
+    }
 }
 
 bool Host::faulted() const { return impl_->faulted; }

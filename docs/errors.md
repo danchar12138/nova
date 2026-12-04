@@ -28,3 +28,5 @@
 | `NV-SHADER-0001` | Shader compilation failed | Slang reported errors; the log entry lists file, line and message of each. The previous working shader keeps running until the file compiles again. |
 | `NV-SHADER-0002` | Shader file or entry point not found | Check the path (relative to the project's shaders/ directory) and that the entry point name matches a [shader(...)] function in the file. |
 | `NV-GPU-0007` | Invalid argument to a GPU API call | The message names the parameter and the allowed values; check the JSDoc of the function for units and ranges. |
+| `NV-SCRIPT-0005` | Script warning (console.warn) | Raised by console.warn in script code; the log entry's src field points at the TS line that called it. |
+| `NV-SCRIPT-0006` | Script error (console.error) | Raised by console.error in script code; the log entry's src field points at the TS line that called it. |

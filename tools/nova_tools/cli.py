@@ -6,7 +6,7 @@ from .common import EXIT_ERROR, EXIT_USAGE, summary
 
 # Commands that exist in the plan but are delivered in a later phase.
 PLANNED = {
-    "new": "P6", "check": "P2", "cook": "P4", "record": "P3", "ctl": "P3", "test": "P3",
+    "new": "P6", "cook": "P4", "record": "P3", "ctl": "P3", "test": "P3",
     "sim": "P6", "bench": "P3", "package": "P14", "asset": "P13",
 }
 
@@ -31,6 +31,9 @@ def build_parser():
 
     p = sub.add_parser("accept", help="run a phase acceptance suite and write docs/acceptance/PNN.md")
     p.add_argument("phase", help="phase id such as P0 or P04")
+
+    p = sub.add_parser("check", help="type check a project (tsc) and validate nova.json: nova check <project>")
+    p.add_argument("rest", nargs=argparse.REMAINDER)
 
     p = sub.add_parser("run", help="run the engine on a project: nova run [--config X] <project> [key=value ...]")
     p.add_argument("rest", nargs=argparse.REMAINDER)
@@ -57,7 +60,7 @@ def main(argv):
     if args.command in PLANNED:
         print(f"nova {args.command} is delivered in {PLANNED[args.command]} (docs/PLAN.md section 12)", file=sys.stderr)
         return summary(args.command, "not-implemented", EXIT_ERROR, phase=PLANNED[args.command])
-    from . import cmd_accept, cmd_build, cmd_docs, cmd_doctor, cmd_fetch, cmd_lint, cmd_run
+    from . import cmd_accept, cmd_build, cmd_check, cmd_docs, cmd_doctor, cmd_fetch, cmd_lint, cmd_run
     handlers = {"fetch": cmd_fetch, "build": cmd_build, "lint": cmd_lint, "doctor": cmd_doctor,
-                "docs": cmd_docs, "accept": cmd_accept, "run": cmd_run}
+                "docs": cmd_docs, "accept": cmd_accept, "run": cmd_run, "check": cmd_check}
     return handlers[args.command].main(args)

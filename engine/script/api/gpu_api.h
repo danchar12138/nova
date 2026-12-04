@@ -36,6 +36,14 @@ Result<gpu::PipelineInfo> gpuCreateComputePipeline(const gpu::ComputePipelineDes
 Result<gpu::PipelineInfo> gpuCreateGraphicsPipeline(const gpu::GraphicsPipelineDesc& desc);
 
 // @fn
+/// Current layout of a pipeline; differs from the creation result after a shader hot reload changed its parameters.
+Result<gpu::PipelineInfo> gpuPipelineInfo(uint64_t id);
+
+// @fn
+/// Number of successful shader hot reloads of a pipeline (0 for a stale id); compare it to know when to re-read gpuPipelineInfo.
+uint32_t gpuPipelineVersion(uint64_t id);
+
+// @fn
 /// Releases a GPU object once the GPU has finished every frame that may still use it.
 Result<void> gpuDestroy(uint64_t id);
 

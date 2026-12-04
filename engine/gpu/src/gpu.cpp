@@ -70,6 +70,7 @@ struct PipelineRes {
     nvrhi::FramebufferInfo framebufferInfo;
     std::string layoutJson;
     uint32_t threadGroup[3] = {1, 1, 1};
+    uint32_t version = 1;  // bumped by every successful shader hot reload
 };
 
 struct Slot {
@@ -734,6 +735,25 @@ std::vector<ReadbackResult> Gpu::pollReadbacks() {
     return out;
 }
 
+Result<PipelineInfo> Gpu::pipelineInfo(Id id) {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    auto* p = d.findAs<PipelineRes>(id);
+    if (!p) return makeError(err::HANDLE_1, "pipelineInfo: the pipeline was disposed or never existed");
+    PipelineInfo info;
+    info.id = id;
+    info.layoutJson = p->layoutJson;
+    info.threadGroup = {p->threadGroup[0], p->threadGroup[1], p->threadGroup[2]};
+    return info;
+}
+
+uint32_t Gpu::pipelineVersion(Id id) {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    auto* p = d.findAs<PipelineRes>(id);
+    return p ? p->version : 0;
+}
+
 void Gpu::shadersChanged(const std::vector<fs::path>& files) {
     Impl& d = *impl_;
     std::vector<std::string> changed;
@@ -766,13 +786,14 @@ void Gpu::shadersChanged(const std::vector<fs::path>& files) {
         fresh.graphicsPipeline = nullptr;
         fresh.meshletPipeline = nullptr;
         auto built = d.buildPipeline(fresh);
-        const std::string& file = fresh.isGraphics ? fresh.graphics.file : fresh.compute.file;
+        const std::string file = fresh.isGraphics ? fresh.graphics.file : fresh.compute.file;  // copy: fresh is moved below
         if (!built) {
             log::write(log::Level::Error, "shader", &err::SHADER_1,
                        std::format("hot reload of '{}' failed, the previous version keeps running:\n{}", file, built.error().message),
                        err::SHADER_1.hint, diagnosticSource(built.error().message));
             continue;
         }
+        fresh.version = copy.version + 1;
         {
             std::lock_guard lock(d.mutex);
             if (auto* p = d.findAs<PipelineRes>(id)) {

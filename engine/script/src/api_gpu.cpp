@@ -52,6 +52,14 @@ Result<gpu::PipelineInfo> gpuCreateGraphicsPipeline(const gpu::GraphicsPipelineD
     NOVA_NEED_GPU();
     return g->createGraphicsPipeline(desc);
 }
+Result<gpu::PipelineInfo> gpuPipelineInfo(uint64_t id) {
+    NOVA_NEED_GPU();
+    return g->pipelineInfo(id);
+}
+uint32_t gpuPipelineVersion(uint64_t id) {
+    gpu::Gpu* g = gpuOrNull();
+    return g ? g->pipelineVersion(id) : 0;
+}
 Result<void> gpuDestroy(uint64_t id) {
     NOVA_NEED_GPU();
     return g->destroy(id);

@@ -5,6 +5,7 @@ Checks that depend on code arriving in later phases report "skipped" with the re
 import json
 import re
 import shutil
+import sys
 
 from .common import EXIT_CHECK_FAILED, EXIT_OK, REPO, log, repo_files, run, summary
 
@@ -105,16 +106,29 @@ def check_clang_format(root, skipped):
 
 
 def check_typescript(root, skipped):
-    ts_files = [p for p in (root / "lib").rglob("*.ts")] if (root / "lib").exists() else []
-    if not ts_files:
-        skipped.append("tsc: no TypeScript sources yet (lib/ is empty until P2)")
-    else:
-        skipped.append("tsc: type checking is wired in P2 together with the portable TypeScript download")
-    return []
+    """Type checks the engine's own TypeScript library (lib/nova) with the portable tsc."""
+    from .cmd_check import run_tsc
+    if not (root / "lib" / "tsconfig.json").exists():
+        skipped.append("tsc: lib/tsconfig.json does not exist")
+        return []
+    try:
+        rc, diagnostics, raw = run_tsc(root / "lib" / "tsconfig.json", root / "lib")
+    except RuntimeError as exc:
+        skipped.append(f"tsc: {exc}")
+        return []
+    findings = [("tsc", f"{d['file']}:{d['line']}:{d['column']}: {d['code']}: {d['message']}") for d in diagnostics]
+    if rc != 0 and not findings:
+        findings.append(("tsc", raw.strip()[-800:] or f"tsc exited with code {rc}"))
+    return findings
 
 
-def check_bindings(skipped):
-    skipped.append("bindings: no generated bindings before P2")
+def check_bindings(root):
+    """The generated bindings and nova-native.d.ts must match the annotated C++ headers (PLAN P2-9)."""
+    rc, out = run([sys.executable, str(root / "tools" / "bindgen" / "bindgen.py"), "--check"], cwd=root)
+    if rc == 0:
+        return []
+    stale = out.strip().splitlines()[-1] if out.strip() else ""
+    return [("bindings", f"generated bindings are out of date ({stale}): run `python tools/bindgen/bindgen.py`")]
 
 
 def lint(root=None):
@@ -128,7 +142,7 @@ def lint(root=None):
     check_hygiene(root, findings)
     findings.extend(check_clang_format(root, skipped))
     findings.extend(check_typescript(root, skipped))
-    check_bindings(skipped)
+    findings.extend(check_bindings(root))
     return findings, skipped
 
 

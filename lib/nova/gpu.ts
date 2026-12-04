@@ -470,17 +470,45 @@ export interface ComputePipelineDesc {
     name?: string;
 }
 
+/** Tracks a pipeline's parameter layout, which a shader hot reload may change. */
+class PipelineLayout {
+    private version: number;
+    private layout: LayoutNode;
+    threadGroup: readonly [number, number, number];
+
+    constructor(private readonly id: number, info: { layoutJson?: string; threadGroup?: number[] }) {
+        this.version = native.gpuPipelineVersion(id);
+        this.layout = JSON.parse(info.layoutJson ?? "{}") as LayoutNode;
+        const tg = info.threadGroup ?? [1, 1, 1];
+        this.threadGroup = [tg[0] ?? 1, tg[1] ?? 1, tg[2] ?? 1];
+    }
+
+    /** The current layout; re-reads it when the shader was hot reloaded since the last call. */
+    current(): LayoutNode {
+        const version = native.gpuPipelineVersion(this.id);
+        if (version !== this.version) {
+            const info = native.gpuPipelineInfo(this.id);
+            this.version = version;
+            this.layout = JSON.parse(info.layoutJson ?? "{}") as LayoutNode;
+            const tg = info.threadGroup ?? [1, 1, 1];
+            this.threadGroup = [tg[0] ?? 1, tg[1] ?? 1, tg[2] ?? 1];
+        }
+        return this.layout;
+    }
+}
+
 export class ComputePipeline extends GpuObject {
-    /** Threads per group declared by `[numthreads(x, y, z)]`. */
-    readonly threadGroup: readonly [number, number, number];
-    private readonly layout: LayoutNode;
+    private readonly tracked: PipelineLayout;
+
+    /** Threads per group declared by `[numthreads(x, y, z)]` (updated by shader hot reloads). */
+    get threadGroup(): readonly [number, number, number] {
+        return this.tracked.threadGroup;
+    }
 
     constructor(desc: ComputePipelineDesc) {
         const info = native.gpuCreateComputePipeline({ ...desc, name: desc.name ?? desc.file });
         super("ComputePipeline", info.id!, desc.name ?? desc.file);
-        this.layout = JSON.parse(info.layoutJson ?? "{}") as LayoutNode;
-        const tg = info.threadGroup ?? [1, 1, 1];
-        this.threadGroup = [tg[0], tg[1], tg[2]];
+        this.tracked = new PipelineLayout(info.id!, info);
     }
 
     /**
@@ -489,7 +517,7 @@ export class ComputePipeline extends GpuObject {
      */
     dispatch(params: ParamValues | undefined, groups: readonly [number, number?, number?]): void {
         this.alive("dispatch");
-        const packed = packParams(this.layout, params);
+        const packed = packParams(this.tracked.current(), params);
         native.gpuDispatch(this.id, packed.bytes, groups[0], groups[1] ?? 1, groups[2] ?? 1, packed.reads, packed.writes);
     }
 
@@ -538,17 +566,17 @@ export interface DrawOptions {
 }
 
 export class GraphicsPipeline extends GpuObject {
-    private readonly layout: LayoutNode;
+    private readonly tracked: PipelineLayout;
 
     constructor(desc: GraphicsPipelineDesc) {
         const info = native.gpuCreateGraphicsPipeline({ ...desc, name: desc.name ?? desc.file });
         super("GraphicsPipeline", info.id!, desc.name ?? desc.file);
-        this.layout = JSON.parse(info.layoutJson ?? "{}") as LayoutNode;
+        this.tracked = new PipelineLayout(info.id!, info);
     }
 
     draw(params: ParamValues | undefined, options: DrawOptions): void {
         this.alive("draw");
-        const packed = packParams(this.layout, params);
+        const packed = packParams(this.tracked.current(), params);
         for (const target of options.targets) target["alive"]("draw target");
         options.depth?.["alive"]("draw depth target");
         const groups = options.groups ?? [1, 1, 1];
