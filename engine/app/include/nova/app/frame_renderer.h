@@ -1,0 +1,73 @@
+#pragma once
+
+// P1 frame renderer: clears the scene color target, copies it to the swap chain, and reads it back for screenshots.
+// It runs on the render thread. P2 replaces it with the Render Graph (PLAN section 12.5).
+
+#include <nvrhi/nvrhi.h>
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "nova/core/result.h"
+#include "nova/rhi/device.h"
+#include "nova/rhi/swapchain.h"
+
+namespace nova::app {
+
+struct FramePacket {
+    uint64_t frame = 0;                       // 1-based
+    uint32_t width = 0;                       // requested target size (window client size or headless res)
+    uint32_t height = 0;
+    bool screenshot = false;
+    std::filesystem::path screenshotBase;     // path without extension; .png (and .exr when hdr) are appended
+};
+
+struct FrameStats {
+    double cpuMs = 0.0;                       // render-thread time to record and submit the frame
+    double gpuMs = -1.0;                      // GPU time of an earlier frame (timer queries lag), -1 if not ready
+};
+
+class FrameRenderer {
+public:
+    struct Desc {
+        std::array<float, 4> clearColor = {0, 0, 0, 1};
+        bool hdr = false;                     // also keep an RGBA16F target and write EXR screenshots
+        bool vsync = false;
+    };
+
+    /// `swapChain` may be null (headless).
+    static Result<std::unique_ptr<FrameRenderer>> create(rhi::Device& device, rhi::SwapChain* swapChain, uint32_t width,
+                                                          uint32_t height, const Desc& desc);
+    ~FrameRenderer();
+
+    Result<void> render(const FramePacket& packet, FrameStats* stats, std::vector<std::filesystem::path>* shots);
+
+    /// Releases GPU resources before the device is audited.
+    void release();
+
+private:
+    FrameRenderer() = default;
+    Result<void> createTargets(uint32_t width, uint32_t height);
+    Result<void> readback(bool half, const std::filesystem::path& base, std::vector<std::filesystem::path>* shots);
+
+    rhi::Device* device_ = nullptr;
+    rhi::SwapChain* swapChain_ = nullptr;
+    Desc desc_;
+    uint32_t width_ = 0;
+    uint32_t height_ = 0;
+    nvrhi::TextureHandle color_;       // RGBA8 display target (screenshots, copied to the swap chain)
+    nvrhi::TextureHandle hdrColor_;    // RGBA16F scene target when hdr
+    nvrhi::StagingTextureHandle staging_;
+    nvrhi::StagingTextureHandle stagingHdr_;
+    nvrhi::CommandListHandle commandList_;
+    static constexpr int kFramesInFlight = 2;
+    uint64_t frameFence_[kFramesInFlight] = {0, 0};
+    nvrhi::TimerQueryHandle timers_[3];
+    uint64_t timerFrame_[3] = {0, 0, 0};
+};
+
+}  // namespace nova::app

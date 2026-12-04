@@ -6,7 +6,7 @@ from .common import EXIT_ERROR, EXIT_USAGE, summary
 
 # Commands that exist in the plan but are delivered in a later phase.
 PLANNED = {
-    "new": "P6", "check": "P2", "cook": "P4", "run": "P1", "record": "P3", "ctl": "P3", "test": "P3",
+    "new": "P6", "check": "P2", "cook": "P4", "record": "P3", "ctl": "P3", "test": "P3",
     "sim": "P6", "bench": "P3", "package": "P14", "asset": "P13",
 }
 
@@ -32,6 +32,9 @@ def build_parser():
     p = sub.add_parser("accept", help="run a phase acceptance suite and write docs/acceptance/PNN.md")
     p.add_argument("phase", help="phase id such as P0 or P04")
 
+    p = sub.add_parser("run", help="run the engine on a project: nova run [--config X] <project> [key=value ...]")
+    p.add_argument("rest", nargs=argparse.REMAINDER)
+
     for name, phase in PLANNED.items():
         p = sub.add_parser(name, help=f"(not available until {phase})")
         p.add_argument("rest", nargs=argparse.REMAINDER)
@@ -42,6 +45,10 @@ def main(argv):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
+    if argv and argv[0] == "run":
+        # Everything after `run` belongs to the engine; argparse would reject options such as --config.
+        from . import cmd_run
+        return cmd_run.main(argparse.Namespace(command="run", rest=argv[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.command:
@@ -50,7 +57,7 @@ def main(argv):
     if args.command in PLANNED:
         print(f"nova {args.command} is delivered in {PLANNED[args.command]} (docs/PLAN.md section 12)", file=sys.stderr)
         return summary(args.command, "not-implemented", EXIT_ERROR, phase=PLANNED[args.command])
-    from . import cmd_accept, cmd_build, cmd_docs, cmd_doctor, cmd_fetch, cmd_lint
+    from . import cmd_accept, cmd_build, cmd_docs, cmd_doctor, cmd_fetch, cmd_lint, cmd_run
     handlers = {"fetch": cmd_fetch, "build": cmd_build, "lint": cmd_lint, "doctor": cmd_doctor,
-                "docs": cmd_docs, "accept": cmd_accept}
+                "docs": cmd_docs, "accept": cmd_accept, "run": cmd_run}
     return handlers[args.command].main(args)

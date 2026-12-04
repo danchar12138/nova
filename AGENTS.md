@@ -3,12 +3,12 @@
 ## 先读这个
 
 - **定版计划书：[docs/PLAN.md](docs/PLAN.md)。** 它是最终目标和验收依据，正文冻结、不得修改（规则见 PLAN §1.6）。
-- **当前阶段：P1（运行时核心与图形设备）。** P0 已验收（`docs/acceptance/P00.md`）。每完成一个阶段，在这里更新当前阶段。
+- **当前阶段：P2（脚本宿主与 L1 GPU API）。** P0、P1 已验收（`docs/acceptance/P00.md`、`P01.md`）。每完成一个阶段，在这里更新当前阶段。
 - 当前阶段的范围和验收项见 PLAN §12。不要提前实现后续阶段的功能，除非当前阶段依赖它。
 
-## 授权（ADR 0001）
+## 授权（ADR 0001、ADR 0004）
 
-用户授予 AI 最高的项目开发者角色：自行理解计划书、按最高质量标准实现、自主决策并写 ADR，验收由 AI 依据 `nova accept` 的全部通过结果代签。**不要为常规决定向用户请求确认。** 只有这几种情况才停下来报告：需要用户提供硬件、账号或付费资源；需要改变计划书的目标或验收标准；目标在技术上无法达成。
+用户授予 AI 最高的项目开发者角色：自行理解计划书、按最高质量标准实现、自主决策，**不需要确认任何事项，也不需要事先告知**。**没有阶段签字环节**：`nova accept` 全部通过即视为阶段通过，AI 直接合并到 `main`、打 `pNN-accepted` 标签并进入下一阶段。用户只接收进度汇报（已验证和未验证的内容都要如实说明）。需要管理员权限的系统配置，用户已授权 AI 执行；会话没有权限时给出一条具体命令请用户运行。验收标准不因此放宽。
 
 ## 规则
 
@@ -33,14 +33,15 @@
 
 | 命令 | 作用 |
 |---|---|
-| `nova fetch` | 初始化子模块并下载预编译依赖（P0 还没有需要下载的依赖） |
+| `nova fetch` | 初始化子模块并下载预编译依赖（P1 起下载 D3D12 Agility SDK） |
 | `nova build [--config debug\|dev\|profile\|shipping] [--target X]` | 编译（默认 dev），产物在 `build/<配置>/bin/`。引擎自有代码 `/W4 /WX` |
 | `nova lint` | 模块分层、错误码表同步、文本规范（编码、换行）、clang-format（已安装时） |
 | `nova doctor [--json]` | 系统、工具链版本、全部 GPU 的 D3D12 能力、HDR、存储自检 |
 | `nova docs` | 生成 `docs/errors.md`（来源：`engine/core/include/nova/core/error_codes.def`） |
-| `nova accept P0` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P00.md` |
+| `nova run [--config X] <项目> [key=value...]` | 运行引擎（见 `docs/architecture/app.md`），最后一行 stdout 是 JSON 摘要 |
+| `nova accept P1` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P01.md`（P0 同理） |
 
-其余命令（`run`、`ctl`、`test` 等）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
+其余命令（`ctl`、`test` 等）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
 
 构建环境：自动查找 MSVC（PATH、`NOVA_MSVC_SETUP`、`~/tools/msvc/msvc/setup_x64.bat`、vswhere）；CMake 和 Ninja 需要在 PATH 上。**不要设置 `_CL_=/WX-`。**
 

@@ -5,6 +5,6 @@
 - **允许依赖**：core
 - **首次交付阶段**：P1
 - **对外头文件**：`include/nova/platform/`
-- **状态**：占位
+- **状态**：P1 已实现
 
-详细设计在该模块首次交付时补充到 `docs/architecture/platform.md`。
+详细设计见 [docs/architecture/platform.md](../../docs/architecture/platform.md)。

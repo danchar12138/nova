@@ -7,4 +7,18 @@
 | `NV-HANDLE-0001` | Invalid or stale object handle | The object was disposed or never created. Check that dispose() is not called before the last use; the log entry names the object type, its name and where it was created. |
 | `NV-LEAK-0001` | Object garbage-collected without dispose() | Call dispose() on Geometry, Material, Texture and other GPU-backed objects when they are no longer needed. The log entry shows where the object was created. |
 | `NV-SCRIPT-0003` | Uncaught script exception | The script is paused and the engine keeps running. Fix the TS source at the reported file and line; hot reload resumes the script automatically. |
-| `NV-ENV-0001` | Environment or hardware requirement not met | Run `nova doctor` to see which requirement from PLAN section 2.2 or 2.4 is missing. |
+| `NV-ENV-0001` | Environment or hardware requirement not met | Run `nova doctor` to see which requirement from PLAN section 2.2 or 2.4 is missing. The log entry names the adapter and the missing capabilities. |
+| `NV-APP-0001` | Invalid command line | Run `nova run` with a project directory followed by key=value options; the error message lists the valid keys. |
+| `NV-APP-0002` | Project not found or nova.json invalid | Check that the project directory exists and that nova.json is valid JSON with the documented fields. |
+| `NV-ASSERT-0001` | Assertion failed | An engine invariant was violated. The crash report in .nova/crash/ contains the expression, location and call stack. |
+| `NV-CRASH-0001` | Unhandled native exception | The process hit an access violation or similar fault. The crash report in .nova/crash/ contains the exception code and call stack. |
+| `NV-PLATFORM-0001` | SDL or operating system call failed | The message contains the SDL or Win32 error text. Check display availability, or run with headless=1. |
+| `NV-PLATFORM-0002` | Window creation failed | Check the res= and window= options and that a display is available, or run with headless=1. |
+| `NV-IO-0001` | File operation failed | Check that the path exists and is writable. All engine output goes under <project>/.nova/. |
+| `NV-GPU-0001` | D3D12 device creation failed | Update the GPU driver, run `nova doctor`, or choose another adapter with adapter=. |
+| `NV-GPU-0002` | D3D12 validation error | The D3D12 debug layer reported an error. The log entry contains the message ID and text; fix the API usage it describes. |
+| `NV-GPU-0003` | GPU device removed | The GPU hung, crashed or was reset (TDR). A DRED report with the last GPU operations is written to .nova/crash/. |
+| `NV-GPU-0004` | Swap chain operation failed | Check the window state and display mode; the HRESULT is in the log entry. |
+| `NV-GPU-0005` | Screenshot or readback failed | Check that .nova/shots/ is writable and that the render target format is supported. |
+| `NV-GPU-0006` | D3D12 debug layer unavailable | Install the Windows optional feature 'Graphics Tools' (it provides DXGIDebug.dll, which d3d12SDKLayers.dll loads), or run with validation=0. The HRESULT is in the log entry. |
+| `NV-LOG-0001` | Log record written without an error code | Pass an ErrorCode from error_codes.def when logging at warn level or above. |

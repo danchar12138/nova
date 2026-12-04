@@ -5,6 +5,6 @@
 - **允许依赖**：core, platform
 - **首次交付阶段**：P1
 - **对外头文件**：`include/nova/rhi/`
-- **状态**：占位
+- **状态**：P1 已实现
 
-详细设计在该模块首次交付时补充到 `docs/architecture/rhi.md`。
+详细设计见 [docs/architecture/rhi.md](../../docs/architecture/rhi.md)。

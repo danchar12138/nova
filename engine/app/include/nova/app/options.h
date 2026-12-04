@@ -1,0 +1,47 @@
+#pragma once
+
+// `nova run <project> key=value ...` options (PLAN section 8.1) and the minimal P1 subset of nova.json.
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "nova/core/result.h"
+#include "nova/platform/window.h"
+#include "nova/rhi/device.h"
+
+namespace nova::app {
+
+enum class HdrMode { Auto, On, Off };
+
+struct RunOptions {
+    std::filesystem::path project;       // absolute project directory
+    std::string projectName = "nova";
+    uint64_t autoshot = 0;               // 0 = off; otherwise screenshot this frame (1-based) and exit
+    uint64_t frames = 0;                 // 0 = run until the window is closed
+    bool headless = false;
+    std::string adapter = "auto";
+    uint32_t width = 1280;
+    uint32_t height = 720;
+    platform::WindowMode window = platform::WindowMode::Windowed;
+    rhi::ValidationMode validation = rhi::ValidationMode::Off;
+    bool validationExplicit = false;  // set by validation=...; the build default silently degrades, an explicit request does not
+    HdrMode hdr = HdrMode::Auto;
+    bool vsync = false;
+    std::string inject;                  // failure injection for tests (Debug and Dev builds only)
+    std::array<float, 4> clearColor = {0.1f, 0.1f, 0.12f, 1.0f};
+
+    std::filesystem::path novaDir() const { return project / ".nova"; }
+};
+
+/// Parses the arguments after "run": a project directory followed by key=value options. Reads <project>/nova.json when it
+/// exists; command-line options override it. Unknown or not-yet-available options fail with NV-APP-0001 and a
+/// message that lists what is valid.
+Result<RunOptions> parseRunOptions(const std::vector<std::string>& args);
+
+/// Default validation mode of this build: the debug layer is on in Debug builds only.
+rhi::ValidationMode defaultValidation();
+
+}  // namespace nova::app

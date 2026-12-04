@@ -1,3 +1,21 @@
+add_library(nova_app_lib STATIC
+  src/frame_renderer.cpp
+  src/options.cpp
+  src/run.cpp)
+nova_configure_target(nova_app_lib)
+target_include_directories(nova_app_lib PUBLIC include)
+target_link_libraries(nova_app_lib PUBLIC nova_core nova_platform nova_rhi PRIVATE nova_json)
+
 add_executable(nova src/main.cpp)
 nova_configure_target(nova)
-target_link_libraries(nova PRIVATE nova_core)
+target_link_libraries(nova PRIVATE nova_app_lib)
+
+# Agility SDK runtime next to the executable (see D3D12SDKPath in main.cpp). The debug layer DLL is not shipped in
+# Shipping builds.
+add_custom_command(TARGET nova POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:nova>/D3D12"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NOVA_AGILITY_BIN_DIR}/D3D12Core.dll" "$<TARGET_FILE_DIR:nova>/D3D12/D3D12Core.dll"
+  COMMAND $<$<NOT:$<CONFIG:Shipping>>:${CMAKE_COMMAND}> $<$<NOT:$<CONFIG:Shipping>>:-E> $<$<NOT:$<CONFIG:Shipping>>:copy_if_different>
+          $<$<NOT:$<CONFIG:Shipping>>:${NOVA_AGILITY_BIN_DIR}/d3d12SDKLayers.dll>
+          $<$<NOT:$<CONFIG:Shipping>>:$<TARGET_FILE_DIR:nova>/D3D12/d3d12SDKLayers.dll>
+  COMMAND_EXPAND_LISTS)

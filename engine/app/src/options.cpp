@@ -1,0 +1,211 @@
+#include "nova/app/options.h"
+
+#include <nlohmann/json.hpp>
+
+#include <charconv>
+#include <fstream>
+#include <map>
+#include <sstream>
+
+#include "nova/platform/adapter.h"
+
+namespace nova::app {
+namespace {
+
+// Options that exist in PLAN section 8.1 but are delivered in a later phase.
+const std::map<std::string, std::string>& futureOptions() {
+    static const std::map<std::string, std::string> table = {
+        {"mode", "P4"},     {"upscaler", "P5"}, {"quality", "P5"},   {"framegen", "P5"}, {"reflex", "P5"},
+        {"shots", "P3"},    {"speed", "P3"},    {"seed", "P3"},      {"deterministic", "P3"}, {"input", "P3"},
+        {"record-input", "P3"}, {"scene", "P4"}, {"spp", "P7"},      {"inspect", "P2"},   {"debug", "P3"},
+        {"denoiser", "P9"}, {"gi", "P9"},
+    };
+    return table;
+}
+
+const char* kValidKeys =
+    "autoshot, frames, headless, adapter, res, window, validation, hdr, vsync, inject, clear";
+
+Error usage(const std::string& message) {
+    return makeError(err::APP_1, message + ". Valid options: " + kValidKeys);
+}
+
+bool parseUint(const std::string& text, uint64_t& out) {
+    auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), out);
+    return ec == std::errc() && end == text.data() + text.size() && !text.empty();
+}
+
+bool parseBool(const std::string& text, bool& out) {
+    if (text == "1" || text == "on" || text == "true") { out = true; return true; }
+    if (text == "0" || text == "off" || text == "false") { out = false; return true; }
+    return false;
+}
+
+Result<void> parseResolution(const std::string& text, uint32_t& w, uint32_t& h) {
+    size_t x = text.find('x');
+    uint64_t a = 0, b = 0;
+    if (x == std::string::npos || !parseUint(text.substr(0, x), a) || !parseUint(text.substr(x + 1), b) || a == 0 ||
+        b == 0 || a > 16384 || b > 16384) {
+        return usage("res must look like 1920x1080, got '" + text + "'");
+    }
+    w = static_cast<uint32_t>(a);
+    h = static_cast<uint32_t>(b);
+    return {};
+}
+
+Result<void> parseWindowMode(const std::string& text, platform::WindowMode& mode) {
+    if (text == "windowed") mode = platform::WindowMode::Windowed;
+    else if (text == "borderless") mode = platform::WindowMode::Borderless;
+    else if (text == "fullscreen") mode = platform::WindowMode::Fullscreen;
+    else return usage("window must be windowed, borderless or fullscreen, got '" + text + "'");
+    return {};
+}
+
+Result<void> parseClear(const std::string& text, std::array<float, 4>& color) {
+    // "r,g,b" or "r,g,b,a", each a float
+    std::stringstream stream(text);
+    std::string part;
+    std::array<float, 4> parsed = {0, 0, 0, 1};
+    int n = 0;
+    while (std::getline(stream, part, ',')) {
+        if (n >= 4) return usage("clear takes 3 or 4 comma-separated numbers");
+        try {
+            parsed[n++] = std::stof(part);
+        } catch (...) {  // std::stof throws; this is the boundary to the standard library
+            return usage("clear must be numbers like 0.2,0.4,0.8, got '" + text + "'");
+        }
+    }
+    if (n < 3) return usage("clear takes 3 or 4 comma-separated numbers");
+    color = parsed;
+    return {};
+}
+
+// nlohmann::json throws on type mismatches; this function is the only place that touches it, so exceptions stop here.
+Result<void> loadProjectFile(const std::filesystem::path& file, RunOptions& options) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) {
+        return makeError(err::APP_2, "cannot read " + file.string());
+    }
+    std::stringstream buffer;
+    buffer << in.rdbuf();
+    nlohmann::json doc = nlohmann::json::parse(buffer.str(), nullptr, /*allow_exceptions=*/false);
+    if (doc.is_discarded() || !doc.is_object()) {
+        return makeError(err::APP_2, file.string() + " is not a valid JSON object");
+    }
+    try {
+        options.projectName = doc.value("name", options.projectName);
+        if (doc.contains("window")) {
+            const auto& w = doc["window"];
+            options.width = w.value("width", options.width);
+            options.height = w.value("height", options.height);
+            if (w.contains("mode")) {
+                if (auto r = parseWindowMode(w["mode"].get<std::string>(), options.window); !r) return r;
+            }
+        }
+        if (doc.contains("render")) {
+            const auto& r = doc["render"];
+            options.vsync = r.value("vsync", options.vsync);
+            if (r.contains("hdr")) {
+                std::string hdr = r["hdr"].get<std::string>();
+                options.hdr = hdr == "on" ? HdrMode::On : hdr == "off" ? HdrMode::Off : HdrMode::Auto;
+            }
+        }
+        if (doc.contains("debug") && doc["debug"].contains("clearColor")) {
+            const auto& c = doc["debug"]["clearColor"];
+            if (!c.is_array() || c.size() < 3 || c.size() > 4) {
+                return makeError(err::APP_2, "debug.clearColor in nova.json must be an array of 3 or 4 numbers");
+            }
+            for (size_t i = 0; i < c.size(); ++i) options.clearColor[i] = c[i].get<float>();
+        }
+    } catch (const nlohmann::json::exception& e) {
+        return makeError(err::APP_2, file.string() + ": " + e.what());
+    }
+    return {};
+}
+
+}  // namespace
+
+rhi::ValidationMode defaultValidation() {
+#if defined(NOVA_CONFIG_DEBUG)
+    return rhi::ValidationMode::Layer;
+#else
+    return rhi::ValidationMode::Off;
+#endif
+}
+
+Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
+    RunOptions options;
+    options.validation = defaultValidation();
+    if (args.empty() || args[0].find('=') != std::string::npos) {
+        return usage("`nova run` needs a project directory as its first argument");
+    }
+    std::error_code ec;
+    options.project = std::filesystem::absolute(args[0], ec).lexically_normal();
+    if (!std::filesystem::is_directory(options.project, ec)) {
+        return makeError(err::APP_2, "project directory does not exist: " + options.project.string());
+    }
+    options.projectName = options.project.filename().string();
+    if (std::filesystem::exists(options.project / "nova.json")) {
+        if (auto r = loadProjectFile(options.project / "nova.json", options); !r) return r.error();
+    }
+
+    for (size_t i = 1; i < args.size(); ++i) {
+        const std::string& arg = args[i];
+        size_t eq = arg.find('=');
+        if (eq == std::string::npos) {
+            return usage("option '" + arg + "' is not in key=value form");
+        }
+        std::string key = arg.substr(0, eq), value = arg.substr(eq + 1);
+        uint64_t number = 0;
+        bool flag = false;
+        if (key == "autoshot") {
+            if (!parseUint(value, number) || number == 0) return usage("autoshot must be a frame number >= 1");
+            options.autoshot = number;
+        } else if (key == "frames") {
+            if (!parseUint(value, number) || number == 0) return usage("frames must be a number >= 1");
+            options.frames = number;
+        } else if (key == "headless") {
+            if (!parseBool(value, flag)) return usage("headless must be 0 or 1");
+            options.headless = flag;
+        } else if (key == "adapter") {
+            if (auto r = platform::parseAdapterRequest(value); !r) return r.error();
+            options.adapter = value;
+        } else if (key == "res") {
+            if (auto r = parseResolution(value, options.width, options.height); !r) return r.error();
+        } else if (key == "window") {
+            if (auto r = parseWindowMode(value, options.window); !r) return r.error();
+        } else if (key == "validation") {
+            options.validationExplicit = true;
+            if (value == "0" || value == "off") options.validation = rhi::ValidationMode::Off;
+            else if (value == "1" || value == "on") options.validation = rhi::ValidationMode::Layer;
+            else if (value == "gbv") options.validation = rhi::ValidationMode::GpuBased;
+            else return usage("validation must be 0, 1 or gbv");
+        } else if (key == "hdr") {
+            if (value == "auto") options.hdr = HdrMode::Auto;
+            else if (value == "on") options.hdr = HdrMode::On;
+            else if (value == "off") options.hdr = HdrMode::Off;
+            else return usage("hdr must be auto, on or off");
+        } else if (key == "vsync") {
+            if (!parseBool(value, flag)) return usage("vsync must be 0 or 1");
+            options.vsync = flag;
+        } else if (key == "inject") {
+#if defined(NOVA_CONFIG_DEBUG) || defined(NOVA_CONFIG_DEV)
+            options.inject = value;
+#else
+            return usage("inject is only available in Debug and Dev builds");
+#endif
+        } else if (key == "clear") {
+            if (auto r = parseClear(value, options.clearColor); !r) return r.error();
+        } else if (auto it = futureOptions().find(key); it != futureOptions().end()) {
+            return usage("option '" + key + "' is not available until " + it->second);
+        } else {
+            return usage("unknown option '" + key + "'");
+        }
+    }
+    if (options.autoshot != 0 && options.frames != 0 && options.frames < options.autoshot) {
+        return usage("frames must be >= autoshot");
+    }
+    return options;
+}
+
+}  // namespace nova::app

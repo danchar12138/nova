@@ -1,0 +1,85 @@
+#pragma once
+
+// D3D12 device on top of NVRHI (PLAN section 12.4): Agility SDK, debug layer / GPU-based validation routed into the
+// JSONL log, DRED device-removed reports, frame fence, and live-object accounting for the clean-exit check.
+
+#include <nvrhi/d3d12.h>
+#include <nvrhi/nvrhi.h>
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+
+#include "nova/core/result.h"
+#include "nova/platform/adapter.h"
+
+struct ID3D12Device;
+struct ID3D12CommandQueue;
+struct IDXGIFactory6;
+
+namespace nova::rhi {
+
+enum class ValidationMode {
+    Off,
+    Layer,      // D3D12 debug layer
+    GpuBased,   // debug layer + GPU-based validation (slow)
+};
+
+struct DeviceDesc {
+    platform::AdapterInfo adapter;
+    ValidationMode validation = ValidationMode::Off;
+    /// DRED reports and other GPU crash files are written here.
+    std::filesystem::path crashDir;
+};
+
+/// Result of the clean-shutdown audit.
+struct ShutdownReport {
+    bool audited = false;           // false if the debug layer was off, so nothing could be counted
+    uint32_t liveObjects = 0;       // D3D12 objects still alive after all engine resources were released
+    uint32_t validationErrors = 0;  // D3D12 error/corruption messages seen during the whole run
+};
+
+class Device {
+public:
+    static Result<std::unique_ptr<Device>> create(const DeviceDesc& desc);
+    ~Device();
+    Device(const Device&) = delete;
+    Device& operator=(const Device&) = delete;
+
+    nvrhi::IDevice* nvrhi() const;
+    ID3D12Device* native() const;
+    ID3D12CommandQueue* graphicsQueue() const;
+    IDXGIFactory6* factory() const;
+    const platform::AdapterInfo& adapter() const;
+    ValidationMode validation() const;
+
+    /// Signals the frame fence on the graphics queue and returns the value that marks "all work so far is done".
+    uint64_t signalFence();
+    /// Blocks until the fence reaches `value`.
+    void waitForFence(uint64_t value);
+    /// Blocks until the GPU is idle.
+    void waitIdle();
+
+    /// Video memory the process currently uses on this adapter, in MB (0 if the query fails).
+    uint64_t videoMemoryUsageMB() const;
+
+    /// Number of D3D12 error/corruption messages reported so far (debug layer only).
+    uint32_t validationErrorCount() const;
+
+    /// Returns true if the device was removed or reset. The first time, writes a DRED report to the crash directory.
+    /// `reportPath` receives the report location.
+    bool checkDeviceRemoved(std::filesystem::path* reportPath = nullptr);
+    /// Test hook: removes the device so the next present reports DXGI_ERROR_DEVICE_REMOVED.
+    void removeDeviceForTest();
+
+    /// Releases the NVRHI device, queue and fence, then audits what D3D12 still considers alive. Call after every
+    /// resource created from this device (swap chain, textures, command lists) has been released.
+    ShutdownReport shutdown();
+
+private:
+    Device();
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace nova::rhi

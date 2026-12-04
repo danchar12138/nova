@@ -34,9 +34,14 @@ function(nova_configure_target target)
   target_compile_options(${target} PRIVATE /W4 /WX /permissive- /Zc:__cplusplus /utf-8 /MP)
   target_compile_definitions(${target} PRIVATE
     NOVA_CONFIG_${NOVA_CONFIG_UPPER}
-    WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+    WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
   target_link_options(${target} PRIVATE /WX)
 endfunction()
+
+# Sources are UTF-8 everywhere (the machine's ANSI code page is not).
+add_compile_options(/utf-8)
+
+add_subdirectory(third_party)
 
 # Engine modules, in layer order, from the single source of truth engine/modules.json.
 file(READ "${CMAKE_SOURCE_DIR}/engine/modules.json" NOVA_MODULES_JSON)
@@ -51,3 +56,4 @@ endforeach()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/engine/modules.json")
 
 add_subdirectory(tools/probe)
+add_subdirectory(tests)
