@@ -216,6 +216,8 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   gpuPresent(texture: number): void;
+  /** Starts a named pass: GPU time from here to the next pass (or the end of the frame) is reported under `name` by ctl perf. */
+  gpuPassBegin(name: string): void;
   /** Writes a log record. level: 1 debug, 2 info, 3 warn, 4 error. */
   log(level: number, text: string): void;
   /** Monotonic milliseconds since the process started. */

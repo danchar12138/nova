@@ -1,5 +1,6 @@
 #include "nova/core/image_io.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstdio>
 #include <cstring>
@@ -7,6 +8,7 @@
 #include <vector>
 
 #include "nova/core/log.h"
+#include "stb_image.h"
 #include "stb_image_write.h"
 
 namespace nova {
@@ -153,6 +155,99 @@ Result<void> writeExrHalf(const std::filesystem::path& path, uint32_t width, uin
         return makeError(err::IO_1, "short write to " + path.string());
     }
     return {};
+}
+
+
+// ---- reading and contact sheets -------------------------------------------------------------------------------------
+
+Result<Image> readPng(const std::filesystem::path& path) {
+    int w = 0, h = 0, n = 0;
+    std::string utf8 = path.string();
+    uint8_t* data = stbi_load(utf8.c_str(), &w, &h, &n, 4);
+    if (!data) return makeError(err::IO_1, "cannot read PNG " + utf8 + ": " + stbi_failure_reason());
+    Image img;
+    img.width = static_cast<uint32_t>(w);
+    img.height = static_cast<uint32_t>(h);
+    img.rgba.assign(data, data + static_cast<size_t>(w) * h * 4);
+    stbi_image_free(data);
+    return img;
+}
+
+namespace {
+
+// 5x7 glyphs for the characters of frame labels (rows top to bottom, bit 4 = leftmost column).
+struct Glyph { char c; uint8_t rows[7]; };
+const Glyph kGlyphs[] = {
+    {'0', {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}}, {'1', {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}},
+    {'2', {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}}, {'3', {0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E}},
+    {'4', {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}}, {'5', {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}},
+    {'6', {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}}, {'7', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}},
+    {'8', {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}}, {'9', {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}},
+    {'F', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}}, {'T', {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
+    {'=', {0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00}}, {':', {0x00, 0x04, 0x00, 0x00, 0x04, 0x00, 0x00}},
+    {'.', {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C}}, {'s', {0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E}},
+    {' ', {0, 0, 0, 0, 0, 0, 0}},
+};
+
+void drawLabel(std::vector<uint8_t>& px, uint32_t stride, uint32_t x0, uint32_t y0, const std::string& text, uint32_t scale,
+               uint32_t maxX, uint32_t maxY) {
+    auto put = [&](uint32_t x, uint32_t y, uint8_t r, uint8_t g, uint8_t b) {
+        if (x >= maxX || y >= maxY) return;
+        uint8_t* p = &px[(static_cast<size_t>(y) * stride + x) * 4];
+        p[0] = r; p[1] = g; p[2] = b; p[3] = 255;
+    };
+    const uint32_t pad = scale;
+    const uint32_t width = static_cast<uint32_t>(text.size()) * 6 * scale + pad;
+    for (uint32_t y = 0; y < 7 * scale + 2 * pad; ++y)
+        for (uint32_t x = 0; x < width + pad; ++x) put(x0 + x, y0 + y, 0, 0, 0);
+    uint32_t cx = x0 + pad;
+    for (char ch : text) {
+        const Glyph* g = nullptr;
+        for (const Glyph& cand : kGlyphs) if (cand.c == ch) { g = &cand; break; }
+        if (g) {
+            for (uint32_t row = 0; row < 7; ++row)
+                for (uint32_t col = 0; col < 5; ++col)
+                    if (g->rows[row] & (0x10 >> col))
+                        for (uint32_t dy = 0; dy < scale; ++dy)
+                            for (uint32_t dx = 0; dx < scale; ++dx) put(cx + col * scale + dx, y0 + pad + row * scale + dy, 255, 255, 0);
+        }
+        cx += 6 * scale;
+    }
+}
+
+}  // namespace
+
+Result<void> writeContactSheet(const std::filesystem::path& out, const std::vector<ContactCell>& cells, uint32_t columns,
+                               uint32_t cellWidth) {
+    if (cells.empty()) return makeError(err::IO_1, "contact sheet has no frames");
+    columns = std::max(1u, std::min<uint32_t>(columns, static_cast<uint32_t>(cells.size())));
+    std::vector<Image> images;
+    images.reserve(cells.size());
+    for (const auto& c : cells) {
+        auto img = readPng(c.png);
+        if (!img) return img.error();
+        images.push_back(img.takeValue());
+    }
+    const uint32_t cellHeight = std::max(1u, static_cast<uint32_t>(static_cast<uint64_t>(cellWidth) * images[0].height / std::max(1u, images[0].width)));
+    const uint32_t rows = (static_cast<uint32_t>(cells.size()) + columns - 1) / columns;
+    const uint32_t gap = 4;
+    const uint32_t sheetW = columns * cellWidth + (columns + 1) * gap;
+    const uint32_t sheetH = rows * cellHeight + (rows + 1) * gap;
+    std::vector<uint8_t> sheet(static_cast<size_t>(sheetW) * sheetH * 4, 32);
+    for (size_t i = 0; i < cells.size(); ++i) {
+        const Image& src = images[i];
+        const uint32_t ox = gap + static_cast<uint32_t>(i % columns) * (cellWidth + gap);
+        const uint32_t oy = gap + static_cast<uint32_t>(i / columns) * (cellHeight + gap);
+        for (uint32_t y = 0; y < cellHeight; ++y) {
+            const uint32_t sy = std::min(src.height - 1, static_cast<uint32_t>(static_cast<uint64_t>(y) * src.height / cellHeight));
+            for (uint32_t x = 0; x < cellWidth; ++x) {
+                const uint32_t sx = std::min(src.width - 1, static_cast<uint32_t>(static_cast<uint64_t>(x) * src.width / cellWidth));
+                std::memcpy(&sheet[(static_cast<size_t>(oy + y) * sheetW + ox + x) * 4], &src.rgba[(static_cast<size_t>(sy) * src.width + sx) * 4], 4);
+            }
+        }
+        drawLabel(sheet, sheetW, ox, oy, cells[i].label, std::max(1u, cellWidth / 160), ox + cellWidth, oy + cellHeight);
+    }
+    return writePng(out, sheetW, sheetH, sheet.data(), sheetW * 4);
 }
 
 }  // namespace nova

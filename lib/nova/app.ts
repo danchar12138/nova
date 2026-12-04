@@ -4,23 +4,17 @@
 //   onFrame((dt) => { ... });   // dt in seconds
 //
 // The engine calls the callbacks on the game thread, once per frame, in the order: onStart (once), fixed updates,
-// frame callbacks. A callback that throws is logged with its TS source line; callbacks stay paused until the next
+// frame callbacks. While the game is paused (ctl time.pause) no callback runs. A callback that throws is logged with its TS source line; callbacks stay paused until the next
 // successful hot reload.
 
 import { native } from "nova-native";
+import { time } from "./clock";
+import "./debug";
+import { beginInputFrame } from "./input";
+import { deterministic } from "./random";
 import { pollReadbacks } from "./gpu";
 
-/** The game clock. Updated by the engine before the callbacks of a frame run. */
-export const time = {
-    /** Seconds the previous frame took. */
-    delta: 0,
-    /** Seconds since the script started (restarts at 0 after a hot reload). */
-    elapsed: 0,
-    /** Frames since the engine started (1 in the first frame; continues across hot reloads). */
-    frame: 0,
-    /** Step of onFixedUpdate callbacks in seconds. */
-    fixedDelta: 1 / 60,
-};
+export { time };
 
 /** Upper bound of fixed steps per frame; beyond it the simulation slows down instead of spiralling. */
 const maxFixedStepsPerFrame = 8;
@@ -75,15 +69,17 @@ export function onDispose(callback: () => void): void {
 }
 
 interface NovaHooks {
-    frame(dt: number, frame: number): void;
+    frame(dt: number, frame: number, inputJson: string): void;
 }
 
-(globalThis as unknown as { __nova: NovaHooks }).__nova = {
-    frame(dt: number, frame: number): void {
+const hooks = ((globalThis as unknown as { __nova?: Record<string, unknown> }).__nova ??= {});
+Object.assign(hooks, {
+    frame(dt: number, frame: number, inputJson: string): void {
         time.delta = dt;
         time.elapsed += dt;
         time.frame = frame;
         pollReadbacks();
+        beginInputFrame(inputJson);
 
         if (!started) {
             started = true;
@@ -106,4 +102,7 @@ interface NovaHooks {
             native.gpuReleaseBefore(generation);
         }
     },
-};
+} satisfies NovaHooks);
+
+/** True when the engine runs in deterministic mode (`seed=`, `deterministic=1` or an input replay). */
+export const isDeterministic: boolean = deterministic;

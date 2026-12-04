@@ -6,18 +6,28 @@
 #include <cstdio>
 #include <deque>
 #include <format>
+#include <fstream>
+#include <functional>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
+#include <unordered_map>
+
+#include <nlohmann/json.hpp>
 
 #include "nova/app/frame_renderer.h"
 #include "nova/app/options.h"
 #include "nova/core/clock.h"
+#include "nova/core/image_io.h"
 #include "nova/core/fatal.h"
 #include "nova/core/log.h"
 #include "nova/core/profile.h"
 #include "nova/core/tasks.h"
 #include "nova/core/version.h"
+#include "nova/ctl/server.h"
 #include "nova/gpu/gpu.h"
+#include "nova/input/replay.h"
 #include "nova/platform/adapter.h"
 #include "nova/platform/system.h"
 #include "nova/platform/window.h"
@@ -26,6 +36,7 @@
 #include "nova/script/host.h"
 
 #include <d3d12.h>
+#include <psapi.h>
 
 namespace nova::app {
 namespace {
@@ -149,6 +160,22 @@ int runProject(const std::vector<std::string>& args) {
     log::init(logConfig);
     log::info("app", "nova {} ({}) running '{}'{}", versionString(), buildConfigName(), options.projectName,
               options.headless ? " headless" : "");
+
+    input::Replay replay;
+    bool replayLoaded = false;
+    if (!options.inputFile.empty()) {
+        auto loaded = input::loadReplay(options.inputFile);
+        if (!loaded) {
+            log::error(*loaded.error().code, "app", "{}", loaded.error().message);
+            return printSummary("usage-error", 5, std::format("\"error\":\"{}\",\"message\":\"{}\"", loaded.error().code->str(),
+                                                              log::jsonEscape(loaded.error().message)));
+        }
+        replay = loaded.takeValue();
+        replayLoaded = true;
+    }
+    // seed= and input= both imply deterministic mode (PLAN 3.10): fixed 1/60 s steps and seeded randomness.
+    const bool deterministic = options.deterministic || options.seedSet || replayLoaded;
+    const uint64_t seed = options.seedSet ? options.seed : (replayLoaded && replay.hasSeed ? replay.seed : 0);
 
     auto summaryBase = [&](const std::string& adapterName) {
         return std::format("\"log\":\"{}\",\"adapter\":\"{}\"", log::jsonEscape(log::runLogPath().string()),
@@ -277,6 +304,8 @@ int runProject(const std::vector<std::string>& args) {
         hc.entry = options.entry;
         hc.watch = options.hotReload;
         hc.inspectPort = options.inspectPort;
+        hc.deterministic = deterministic;
+        hc.seed = seed;
 #if !defined(NOVA_CONFIG_SHIPPING)
         hc.exposeGc = true;
 #endif
@@ -292,6 +321,66 @@ int runProject(const std::vector<std::string>& args) {
         (void)scriptHost->load();
     }
 
+    // ---- control pipe, time control, input replay, shots -----------------------------------------------------------
+    std::unique_ptr<ctl::Server> ctlServer;
+#if !defined(NOVA_CONFIG_SHIPPING)
+    if (options.ctlEnabled) {
+        auto started = ctl::Server::start(options.novaDir());
+        if (started) ctlServer = started.takeValue();
+        else log::warn(*started.error().code, "ctl", "control pipe unavailable: {}", started.error().message);
+    }
+#endif
+#if defined(NOVA_CONFIG_PROFILE)
+    const bool ctlReadOnly = true;  // PLAN 8.3: Profile builds expose observation only
+#else
+    const bool ctlReadOnly = false;
+#endif
+
+    struct ShotCallback { std::function<void(bool, const std::vector<std::filesystem::path>&)> done; };
+    std::unordered_map<uint64_t, ShotCallback> shotCallbacks;
+    uint64_t nextShotTag = 1;
+    std::vector<std::pair<uint64_t, std::vector<std::filesystem::path>>> completedShots;  // render thread -> game thread
+
+    struct StepWait { uint64_t target; ctl::Request req; };
+    std::vector<StepWait> stepWaits;
+
+    // One contact-sheet capture: `shots=` on the command line or `capture` over ctl.
+    struct CaptureJob {
+        std::vector<std::pair<uint64_t, std::string>> frames;  // simulation frame to capture, label
+        size_t next = 0;
+        size_t outstanding = 0;
+        std::vector<ContactCell> cells;
+        std::filesystem::path sheet;
+        std::optional<ctl::Request> req;
+        bool done = false;
+    };
+    std::vector<std::unique_ptr<CaptureJob>> captures;
+    auto addCapture = [&](uint64_t start, uint64_t end, uint64_t every, const std::filesystem::path& sheet,
+                          std::optional<ctl::Request> req) {
+        auto job = std::make_unique<CaptureJob>();
+        for (uint64_t f = start; f <= end; f += every) job->frames.emplace_back(std::max<uint64_t>(f, 1), std::format("F{}", f));
+        job->sheet = sheet;
+        job->req = std::move(req);
+        captures.push_back(std::move(job));
+    };
+    if (options.hasShots) {
+        addCapture(options.shotsStart, options.shotsEnd, options.shotsEvery, options.novaDir() / "shots" / "contact.png", std::nullopt);
+    }
+
+    struct TimeState {
+        bool paused = false;
+        double scale = 1.0;
+        uint64_t stepRemaining = 0;
+    } timeState;
+
+    std::vector<platform::InputEvent> injectedInput;
+    input::Recorder recorder;
+    input::Replay* activeReplay = replayLoaded ? &replay : nullptr;
+    size_t replayEventIndex = 0, replayCheckIndex = 0;
+    uint64_t replayBase = 0;
+    struct CheckResult { uint64_t frame; std::string eval, expected, actual; bool ok; };
+    std::vector<CheckResult> checkResults;
+
     // ---- frame loop: game thread (this one) produces packets, the render thread consumes them -------------------
     PacketQueue queue;
     std::vector<std::filesystem::path> shots;
@@ -299,6 +388,7 @@ int runProject(const std::vector<std::string>& args) {
     std::mutex statsMutex;
     uint64_t framesRendered = 0;
     double firstFrameMs = 0.0;
+    double lastGpuMs = 0.0, lastRenderCpuMs = 0.0, lastScriptMs = 0.0;
 
     std::thread renderThread([&] {
         FramePacket packet;
@@ -329,6 +419,11 @@ int runProject(const std::vector<std::string>& args) {
                 fatal(*r.error().code, "gpu", r.error().message);
             }
             std::lock_guard lock(statsMutex);
+            if (packet.hold) {
+                if (stats.shotTag != 0) completedShots.emplace_back(stats.shotTag, frameShots);
+                shots.insert(shots.end(), frameShots.begin(), frameShots.end());
+                continue;
+            }
             ++framesRendered;
             if (framesRendered == 1) {
                 device->waitIdle();
@@ -336,64 +431,433 @@ int runProject(const std::vector<std::string>& args) {
                 log::info("app", "first frame rendered {:.0f} ms after process start", firstFrameMs);
             }
             cpuMs.push_back(stats.cpuMs);
-            if (stats.gpuMs >= 0) gpuMs.push_back(stats.gpuMs);
+            lastRenderCpuMs = stats.cpuMs;
+            if (stats.gpuMs >= 0) {
+                gpuMs.push_back(stats.gpuMs);
+                lastGpuMs = stats.gpuMs;
+            }
+            if (stats.shotTag != 0) completedShots.emplace_back(stats.shotTag, frameShots);
             shots.insert(shots.end(), frameShots.begin(), frameShots.end());
         }
     });
 
     uint64_t lastFrame = options.autoshot ? options.autoshot : options.frames;
-    uint64_t frame = 0;
+    if (lastFrame == 0 && activeReplay) lastFrame = std::max<uint64_t>(1, activeReplay->lastFrame());
+    if (lastFrame == 0 && options.hasShots) lastFrame = std::max<uint64_t>(1, options.shotsEnd);
+    uint64_t simFrame = 0;
+    uint64_t loopFrame = 0;
     bool windowClosed = false;
+    bool quitRequested = false;
     uint64_t lastTickNs = 0;
     auto nextFrameAt = std::chrono::steady_clock::now();
+
+    auto scriptCtl = [&](const std::string& method, const std::string& params) -> Result<std::string> {
+        if (!scriptHost) return makeError(err::CTL_1, "this project has no script, so '" + method + "' is not available");
+        std::string source = "JSON.stringify(__nova.ctl(" + nlohmann::json(method).dump() + "," + params + "))";
+        auto r = scriptHost->eval(source, "ctl");
+        if (!r) return r.error();
+        std::string text = r.takeValue();
+        return text == "undefined" ? std::string("null") : text;
+    };
+
+    auto timeJson = [&] {
+        return std::format("{{\"frame\":{},\"paused\":{},\"scale\":{},\"deterministic\":{}}}", simFrame,
+                           timeState.paused ? "true" : "false", timeState.scale, deterministic ? "true" : "false");
+    };
+
+    auto perfJson = [&] {
+        double renderCpu, gpuTotal, scriptMs;
+        {
+            std::lock_guard lock(statsMutex);
+            renderCpu = lastRenderCpuMs;
+            gpuTotal = lastGpuMs;
+            scriptMs = lastScriptMs;
+        }
+        nlohmann::json passes = nlohmann::json::array();
+        double sum = 0;
+        if (gpuLayer) {
+            for (const auto& p : gpuLayer->passTimings()) {
+                passes.push_back({{"name", p.name}, {"gpu_ms", p.ms}});
+                sum += p.ms;
+            }
+        }
+        PROCESS_MEMORY_COUNTERS pmc{};
+        pmc.cb = sizeof(pmc);
+        GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc));
+        nlohmann::json j = {
+            {"frame", simFrame},
+            {"cpu_ms", {{"script", scriptMs}, {"render_thread", renderCpu}}},
+            {"gpu_ms", gpuTotal},
+            {"passes", passes},
+            {"passes_gpu_ms_sum", sum},
+            {"vram_mb", device->videoMemoryUsageMB()},
+            {"memory_mb", static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0)},
+            {"gpu_objects", gpuLayer ? gpuLayer->debugInventory().size() : 0},
+        };
+        return j.dump();
+    };
+
+    auto logTail = [&](size_t n, const std::string& minLevel) {
+        static const char* order[] = {"trace", "debug", "info", "warn", "error", "fatal"};
+        size_t minIndex = 0;
+        for (size_t i = 0; i < 6; ++i) if (minLevel == order[i]) minIndex = i;
+        std::ifstream in(log::runLogPath(), std::ios::binary);
+        std::deque<std::string> lines;
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.empty()) continue;
+            nlohmann::json rec = nlohmann::json::parse(line, nullptr, false);
+            if (rec.is_discarded()) continue;
+            std::string lvl = rec.value("lvl", "info");
+            size_t idx = 0;
+            for (size_t i = 0; i < 6; ++i) if (lvl == order[i]) idx = i;
+            if (idx < minIndex) continue;
+            lines.push_back(line);
+            if (lines.size() > n) lines.pop_front();
+        }
+        std::string out = "[";
+        for (size_t i = 0; i < lines.size(); ++i) out += (i ? "," : "") + lines[i];
+        return out + "]";
+    };
+
+    auto requestShot = [&](FramePacket& packet, const std::filesystem::path& base, ShotCallback cb) {
+        packet.screenshot = true;
+        packet.screenshotBase = base;
+        packet.shotTag = nextShotTag++;
+        shotCallbacks[packet.shotTag] = std::move(cb);
+    };
+    // Screenshot requests that arrive while handling ctl requests: attached to the next packet.
+    struct PendingShot { std::filesystem::path base; ShotCallback cb; };
+    std::vector<PendingShot> pendingShots;
+
+    // Handles one control request on the game thread. Replies now, or later through the waiter lists above.
+    auto handleCtl = [&](ctl::Request req) {
+        const std::string& m = req.method;
+        auto params = nlohmann::json::parse(req.paramsJson, nullptr, false);
+        if (params.is_discarded() || params.is_null()) params = nlohmann::json::object();
+        auto bad = [&](const std::string& message) { req.fail(-32602, message, err::CTL_1.str()); };
+        static const char* readOnlyMethods[] = {"screenshot", "capture", "perf.get", "graph.get", "log.tail", "state.hash", "time.get",
+                                                "scene.dump", "scene.query", "param.list", "param.get"};
+        if (ctlReadOnly && std::none_of(std::begin(readOnlyMethods), std::end(readOnlyMethods), [&](const char* r) { return m == r; })) {
+            req.fail(-32000, "this build is read-only for ctl (Profile configuration); '" + m + "' needs a Dev or Debug build", err::CTL_1.str());
+            return;
+        }
+        if (m == "quit") {
+            quitRequested = true;
+            req.respond("{\"ok\":true}");
+        } else if (m == "time.pause") {
+            timeState.paused = true;
+            req.respond(timeJson());
+        } else if (m == "time.resume") {
+            timeState.paused = false;
+            timeState.stepRemaining = 0;
+            lastTickNs = 0;
+            req.respond(timeJson());
+        } else if (m == "time.get") {
+            req.respond(timeJson());
+        } else if (m == "time.scale") {
+            if (!params.contains("value") || !params["value"].is_number() || params["value"].get<double>() < 0 ||
+                params["value"].get<double>() > 100) {
+                return bad("time.scale needs {\"value\": number between 0 and 100}");
+            }
+            timeState.scale = params["value"].get<double>();
+            req.respond(timeJson());
+        } else if (m == "time.step") {
+            uint64_t n = params.value("frames", 1);
+            if (n == 0 || n > 100000) return bad("time.step needs {\"frames\": integer between 1 and 100000}");
+            timeState.paused = true;
+            timeState.stepRemaining += n;
+            stepWaits.push_back({simFrame + timeState.stepRemaining, std::move(req)});
+        } else if (m == "screenshot") {
+            std::filesystem::path base = params.contains("path") && params["path"].is_string()
+                                             ? std::filesystem::path(params["path"].get<std::string>())
+                                             : options.novaDir() / "shots" / std::format("ctl-{:04d}", nextShotTag);
+            if (base.extension() == ".png") base.replace_extension();
+            if (base.is_relative()) base = std::filesystem::absolute(options.project / base, ec).lexically_normal();
+            auto holder = std::make_shared<ctl::Request>(std::move(req));
+            pendingShots.push_back({base, {[holder](bool ok, const std::vector<std::filesystem::path>& files) {
+                if (!ok || files.empty()) {
+                    holder->fail(-32000, "the engine exited before the screenshot was taken", err::CTL_1.str());
+                    return;
+                }
+                nlohmann::json out = {{"path", files[0].string()}};
+                if (files.size() > 1) out["exr"] = files[1].string();
+                holder->respond(out.dump());
+            }}});
+        } else if (m == "capture") {
+            uint64_t frames = params.value("frames", 0), every = params.value("every", 1);
+            if (frames == 0 || every == 0) return bad("capture needs {\"frames\": N >= 1, \"every\": M >= 1}");
+            std::filesystem::path sheet = params.contains("path") && params["path"].is_string()
+                                              ? std::filesystem::path(params["path"].get<std::string>())
+                                              : options.novaDir() / "shots" / std::format("contact-{:04d}.png", nextShotTag);
+            if (sheet.is_relative()) sheet = std::filesystem::absolute(options.project / sheet, ec).lexically_normal();
+            addCapture(simFrame + 1, simFrame + 1 + frames, every, sheet, std::move(req));
+            // Labels count from the start of the capture.
+            auto& frameList = captures.back()->frames;
+            for (size_t i = 0; i < frameList.size(); ++i) frameList[i].second = std::format("F{}", i * every);
+        } else if (m == "input.send") {
+            auto events = input::parseEvents(params.contains("events") ? params["events"].dump() : "null");
+            if (!events) return bad(events.error().message);
+            for (auto& e : events.value()) injectedInput.push_back(e);
+            req.respond(std::format("{{\"queued\":{}}}", events.value().size()));
+        } else if (m == "input.replay") {
+            if (!params.contains("file") || !params["file"].is_string()) return bad("input.replay needs {\"file\": path}");
+            std::filesystem::path file = params["file"].get<std::string>();
+            if (file.is_relative()) file = std::filesystem::absolute(options.project / file, ec);
+            auto loaded = input::loadReplay(file);
+            if (!loaded) return bad(loaded.error().message);
+            replay = loaded.takeValue();
+            replayLoaded = true;
+            activeReplay = &replay;
+            replayEventIndex = replayCheckIndex = 0;
+            replayBase = simFrame;
+            req.respond(std::format("{{\"events\":{},\"checks\":{},\"last_frame\":{}}}", replay.events.size(), replay.checks.size(),
+                                    replay.lastFrame() + replayBase));
+        } else if (m == "perf.get") {
+            req.respond(perfJson());
+        } else if (m == "log.tail") {
+            req.respond(logTail(params.value("n", 20), params.value("level", "info")));
+        } else if (m == "reload") {
+            std::string what = params.value("what", "all");
+            nlohmann::json out = {{"reloaded", nlohmann::json::array()}, {"skipped", nlohmann::json::array()}};
+            if (what != "ts" && what != "shaders" && what != "assets" && what != "all") return bad("reload.what must be ts, shaders, assets or all");
+            if ((what == "ts" || what == "all") && scriptHost) { scriptHost->requestReload(); out["reloaded"].push_back("ts"); }
+            if ((what == "shaders" || what == "all") && gpuLayer) { gpuLayer->reloadAllShaders(); out["reloaded"].push_back("shaders"); }
+            if (what == "assets" || what == "all") out["skipped"].push_back("assets (no asset pipeline before P6)");
+            req.respond(out.dump());
+        } else if (m == "eval" || m == "scene.dump" || m == "scene.query" || m == "param.list" || m == "param.get" ||
+                   m == "param.set" || m == "graph.get" || m == "state.hash") {
+            auto r = scriptCtl(m, params.dump());
+            if (!r) req.fail(-32000, r.error().message, r.error().code ? r.error().code->str() : err::CTL_1.str());
+            else req.respond(r.takeValue());
+        } else {
+            req.fail(-32601, "unknown method '" + m + "'; see PLAN section 8.3 or `nova ctl list`", err::CTL_1.str());
+        }
+    };
+
+    auto finishContactSheet = [&](CaptureJob& job) {
+        const uint32_t n = static_cast<uint32_t>(job.cells.size());
+        uint32_t columns = 1;
+        while (columns * columns < n) ++columns;
+        auto written = writeContactSheet(job.sheet, job.cells, columns, 480);
+        if (!written) {
+            log::error(*written.error().code, "app", "contact sheet failed: {}", written.error().message);
+            if (job.req) job.req->fail(-32000, written.error().message, err::CTL_1.str());
+            return;
+        }
+        log::info("app", "contact sheet written: {} ({} frames)", job.sheet.string(), n);
+        if (job.req) {
+            nlohmann::json cells = nlohmann::json::array();
+            for (const auto& c : job.cells) cells.push_back({{"label", c.label}, {"path", c.png.string()}});
+            job.req->respond(nlohmann::json({{"contact", job.sheet.string()}, {"cells", cells}}).dump());
+        }
+    };
+
     while (true) {
-        ++frame;
-        log::setFrame(frame);
+        ++loopFrame;
         if (window) {
             if (!window->pumpEvents()) {
                 windowClosed = true;
-                --frame;
                 break;
             }
         }
+        if (ctlServer) {
+            for (ctl::Request& req : ctlServer->poll()) handleCtl(std::move(req));
+        }
+        if (quitRequested) break;
+        std::vector<std::pair<uint64_t, std::vector<std::filesystem::path>>> finishedShots;
+        {
+            std::lock_guard lock(statsMutex);
+            finishedShots.swap(completedShots);
+        }
+        for (auto& [tag, files] : finishedShots) {
+            auto it = shotCallbacks.find(tag);
+            if (it == shotCallbacks.end()) continue;
+            auto cb = std::move(it->second);
+            shotCallbacks.erase(it);
+            cb.done(true, files);
+        }
+
         FramePacket packet;
-        packet.frame = frame;
+        packet.frame = loopFrame;
         packet.width = window ? window->width() : options.width;
         packet.height = window ? window->height() : options.height;
         if (window && (packet.width == 0 || packet.height == 0)) {
             // Minimised: nothing to draw, but keep pumping events.
-            --frame;
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
             continue;
         }
-        if (options.autoshot != 0 && frame == options.autoshot) {
-            packet.screenshot = true;
-            packet.screenshotBase = options.novaDir() / "shots" / std::format("f{:04d}", frame);
+        std::vector<platform::InputEvent> liveInput = window ? window->drainInput() : std::vector<platform::InputEvent>{};
+
+        const bool advance = !timeState.paused || timeState.stepRemaining > 0;
+        if (advance) {
+            if (timeState.stepRemaining > 0) --timeState.stepRemaining;
+            ++simFrame;
+            log::setFrame(simFrame);
+            if (options.autoshot != 0 && simFrame == options.autoshot) {
+                requestShot(packet, options.novaDir() / "shots" / std::format("f{:04d}", simFrame), {[&](bool, const std::vector<std::filesystem::path>&) {}});
+            }
+            if (scriptHost) {
+                // Input of this frame: replayed events, events injected over ctl, and (when not replaying) live events.
+                std::vector<platform::InputEvent> frameInput;
+                if (activeReplay) {
+                    while (replayEventIndex < activeReplay->events.size() &&
+                           activeReplay->events[replayEventIndex].frame + replayBase <= simFrame) {
+                        frameInput.push_back(activeReplay->events[replayEventIndex++].event);
+                    }
+                } else {
+                    frameInput = std::move(liveInput);
+                }
+                frameInput.insert(frameInput.end(), injectedInput.begin(), injectedInput.end());
+                injectedInput.clear();
+                if (!options.recordInputFile.empty()) recorder.add(simFrame, frameInput);
+
+                double baseDt = 1.0 / 60.0;
+                uint64_t now = nowNs();
+                if (!deterministic && !options.speedMax && lastTickNs != 0) baseDt = static_cast<double>(now - lastTickNs) / 1.0e9;
+                lastTickNs = now;
+                double dt = std::min(baseDt * timeState.scale * (options.speedMax ? 1.0 : options.speed), 0.25);
+                uint64_t t0 = nowNs();
+                scriptHost->tick(dt, simFrame, input::toJson(frameInput));
+                packet.commands = gpuLayer->takeFrame(loopFrame);
+                {
+                    std::lock_guard lock(statsMutex);
+                    lastScriptMs = static_cast<double>(nowNs() - t0) / 1.0e6;
+                }
+                // Replay checks of this frame run after the script has seen the frame's input.
+                while (activeReplay && replayCheckIndex < activeReplay->checks.size() &&
+                       activeReplay->checks[replayCheckIndex].frame + replayBase <= simFrame) {
+                    const input::ReplayCheck& check = activeReplay->checks[replayCheckIndex++];
+                    CheckResult result{check.frame, check.eval, check.equalsJson, "null", false};
+                    auto r = scriptCtl("eval", nlohmann::json({{"code", check.eval}}).dump());
+                    if (r) {
+                        nlohmann::json actual = nlohmann::json::parse(r.value(), nullptr, false);
+                        nlohmann::json expected = nlohmann::json::parse(check.equalsJson, nullptr, false);
+                        result.actual = r.value();
+                        result.ok = !actual.is_discarded() && actual == expected;
+                    } else {
+                        result.actual = "error: " + r.error().message;
+                    }
+                    if (!result.ok) {
+                        log::error(err::CTL_2, "replay", "check failed at frame {}: `{}` is {} but the replay expects {}", check.frame,
+                                   check.eval, result.actual, check.equalsJson);
+                    }
+                    checkResults.push_back(std::move(result));
+                }
+            }
+            for (auto& job : captures) {
+                if (job->done || job->next >= job->frames.size() || simFrame < job->frames[job->next].first) continue;
+                if (packet.screenshot) continue;  // one screenshot per packet; the capture catches up on the next frame
+                auto [frameNo, label] = job->frames[job->next++];
+                (void)frameNo;
+                ++job->outstanding;
+                CaptureJob* jp = job.get();
+                std::filesystem::path base = job->sheet.parent_path() / (job->sheet.stem().string() + std::format("-{:04d}", job->next));
+                requestShot(packet, base, {[jp, label](bool ok, const std::vector<std::filesystem::path>& files) {
+                    --jp->outstanding;
+                    if (ok && !files.empty()) jp->cells.push_back({files[0], label});
+                }});
+            }
+        } else {
+            packet.hold = true;
+            log::setFrame(simFrame);
         }
-        if (scriptHost) {
-            uint64_t now = nowNs();
-            double dt = lastTickNs == 0 ? 1.0 / 60.0 : static_cast<double>(now - lastTickNs) / 1.0e9;
-            lastTickNs = now;
-            scriptHost->tick(std::min(dt, 0.25), frame);
-            packet.commands = gpuLayer->takeFrame(frame);
+        if (!pendingShots.empty() && !packet.screenshot) {
+            PendingShot shot = std::move(pendingShots.front());
+            pendingShots.erase(pendingShots.begin());
+            requestShot(packet, shot.base, std::move(shot.cb));
         }
+        if (!packet.hold) {
+            // Step requests complete once the last requested frame has been produced.
+            for (auto it = stepWaits.begin(); it != stepWaits.end();) {
+                if (simFrame >= it->target) {
+                    it->req.respond(timeJson());
+                    it = stepWaits.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        // Contact sheets are finished when every requested frame has been captured and written.
+        for (auto& job : captures) {
+            if (job->done || job->next < job->frames.size() || job->outstanding != 0) continue;
+            job->done = true;
+            finishContactSheet(*job);
+        }
+        const bool held = packet.hold;
         queue.push(std::move(packet));
-        if (options.fps != 0) {
+        if (held) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+        } else if (options.fps != 0 && !options.speedMax) {
             // Frame cap: sleep to the next frame boundary (also keeps headless runs in real time for hot reload tests).
             const auto period = std::chrono::nanoseconds(1000000000ull / options.fps);
             nextFrameAt = std::max(nextFrameAt + period, std::chrono::steady_clock::now());
             std::this_thread::sleep_until(nextFrameAt);
         }
-        if (lastFrame != 0 && frame >= lastFrame) {
+        if (lastFrame != 0 && simFrame >= lastFrame && advance && stepWaits.empty()) {
             break;
         }
     }
     queue.close();
     renderThread.join();
-    log::setFrame(frame);
+    log::setFrame(simFrame);
+    // Screenshots finished by the last packets.
+    for (auto& [tag, files] : completedShots) {
+        auto it = shotCallbacks.find(tag);
+        if (it == shotCallbacks.end()) continue;
+        auto cb = std::move(it->second);
+        shotCallbacks.erase(it);
+        cb.done(true, files);
+    }
+    completedShots.clear();
+    for (auto& job : captures) {
+        if (!job->done && job->outstanding == 0 && !job->cells.empty()) {
+            job->done = true;
+            finishContactSheet(*job);
+        }
+    }
+    // Requests still waiting when the engine leaves get an error instead of a hung client.
+    for (auto& [tag, cb] : shotCallbacks) cb.done(false, {});
+    shotCallbacks.clear();
+    for (auto& w : stepWaits) w.req.fail(-32000, "the engine exited before the requested frames ran", err::CTL_1.str());
+    stepWaits.clear();
+    for (auto& job : captures) {
+        if (!job->done && job->req) job->req->fail(-32000, "the engine exited before the capture finished", err::CTL_1.str());
+    }
+    std::string stateHash;
+    if (scriptHost && !scriptHost->faulted()) {
+        auto hash = scriptCtl("state.hash", "{}");
+        if (hash) {
+            auto j = nlohmann::json::parse(hash.value(), nullptr, false);
+            if (j.is_object() && j.contains("hash")) stateHash = j["hash"].get<std::string>();
+        }
+    }
+    if (!options.recordInputFile.empty()) {
+        if (auto saved = recorder.save(options.recordInputFile, deterministic, seed); !saved) {
+            log::error(*saved.error().code, "app", "{}", saved.error().message);
+        } else {
+            log::info("app", "input recording written: {} ({} events)", options.recordInputFile.string(), recorder.size());
+        }
+    }
+    uint64_t failedChecks = 0;
+    nlohmann::json checkArray = nlohmann::json::array();
+    for (const auto& c : checkResults) {
+        if (!c.ok) ++failedChecks;
+        checkArray.push_back({{"frame", c.frame}, {"eval", c.eval}, {"expected", nlohmann::json::parse(c.expected, nullptr, false)},
+                              {"actual", nlohmann::json::parse(c.actual, nullptr, false).is_discarded() ? nlohmann::json(c.actual) : nlohmann::json::parse(c.actual)},
+                              {"ok", c.ok}});
+    }
+    std::string contactPath;
+    for (auto& job : captures) if (job->done && !job->cells.empty()) contactPath = job->sheet.string();
 
     // ---- teardown and audit ------------------------------------------------------------------------------------
     uint64_t vramMB = device->videoMemoryUsageMB();
+    std::string finalPasses = "[]";
+    if (gpuLayer) {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& pt : gpuLayer->passTimings()) arr.push_back({{"name", pt.name}, {"gpu_ms", pt.ms}});
+        finalPasses = arr.dump();
+    }
     uint64_t scriptLoads = scriptHost ? scriptHost->loadCount() : 0;
     bool scriptFaulted = scriptHost ? scriptHost->faulted() : false;
     scriptHost.reset();
@@ -413,14 +877,19 @@ int runProject(const std::vector<std::string>& args) {
     bool failed = validationOn && (gpuErrors > 0 || audit.liveObjects > 0);
     log::info("app", "exit: {} frames, validation errors {}, live objects {}", framesRendered, gpuErrors, audit.liveObjects);
     std::string extra = std::format(
-        "\"frames\":{},\"shots\":{},{},\"startup_ms\":{:.0f},"
-        "\"perf\":{{\"cpu_ms_p50\":{:.3f},\"gpu_ms_p50\":{:.3f},\"vram_mb\":{}}},"
+        "\"frames\":{},\"sim_frames\":{},\"shots\":{},{},\"startup_ms\":{:.0f},"
+        "\"perf\":{{\"cpu_ms_p50\":{:.3f},\"cpu_ms_p95\":{:.3f},\"cpu_ms_p99\":{:.3f},\"gpu_ms_p50\":{:.3f},\"gpu_ms_p95\":{:.3f},"
+        "\"gpu_ms_p99\":{:.3f},\"vram_mb\":{},\"passes\":{}}},"
         "\"validation\":{{\"enabled\":{},\"errors\":{},\"live_objects\":{},\"audited\":{}}},\"window_closed\":{},"
-        "\"script\":{{\"loads\":{},\"faulted\":{}}}",
-        framesRendered, jsonPathArray(shots), summaryBase(adapter.name), firstFrameMs, percentile(cpuMs, 0.5),
-        percentile(gpuMs, 0.5), vramMB, validationOn ? "true" : "false", gpuErrors, audit.liveObjects,
-        audit.audited ? "true" : "false", windowClosed ? "true" : "false", scriptLoads, scriptFaulted ? "true" : "false");
+        "\"script\":{{\"loads\":{},\"faulted\":{}}},\"state_hash\":\"{}\",\"deterministic\":{},\"contact\":\"{}\","
+        "\"replay\":{{\"checks\":{},\"failed\":{},\"results\":{}}}",
+        framesRendered, simFrame, jsonPathArray(shots), summaryBase(adapter.name), firstFrameMs, percentile(cpuMs, 0.5),
+        percentile(cpuMs, 0.95), percentile(cpuMs, 0.99), percentile(gpuMs, 0.5), percentile(gpuMs, 0.95), percentile(gpuMs, 0.99), vramMB,
+        finalPasses, validationOn ? "true" : "false", gpuErrors, audit.liveObjects, audit.audited ? "true" : "false",
+        windowClosed ? "true" : "false", scriptLoads, scriptFaulted ? "true" : "false", stateHash, deterministic ? "true" : "false",
+        log::jsonEscape(contactPath), checkResults.size(), failedChecks, checkArray.dump());
     log::shutdown();
+    if (failedChecks > 0) return printSummary("replay-failed", 2, extra);
     return printSummary(failed ? "validation-errors" : "ok", failed ? 1 : 0, extra);
 }
 

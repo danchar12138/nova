@@ -704,6 +704,17 @@ void fn_gpuPresent(const v8::FunctionCallbackInfo<v8::Value>& args) {
     }
 }
 
+void fn_gpuPassBegin(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "gpuPassBegin(name) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "gpuPassBegin(name)")) return;
+    api::gpuPassBegin(a0);
+}
+
 }  // namespace
 
 void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> native) {
@@ -730,6 +741,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "gpuReadTexture"), v8::Function::New(context, fn_gpuReadTexture).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuPollReadbacks"), v8::Function::New(context, fn_gpuPollReadbacks).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuPresent"), v8::Function::New(context, fn_gpuPresent).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "gpuPassBegin"), v8::Function::New(context, fn_gpuPassBegin).ToLocalChecked()).Check();
 }
 
 }  // namespace nova::script

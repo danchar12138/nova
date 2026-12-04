@@ -167,6 +167,16 @@ struct Gpu::Impl {
     std::vector<PendingReadback> pendingReadbacks;
     std::vector<ReadbackResult> completedReadbacks;
 
+    // Per-pass GPU timing: three frame slots of timer queries, filled by execute and read by frameCompleted.
+    struct PassTimer {
+        std::string name;
+        nvrhi::TimerQueryHandle query;
+    };
+    std::vector<PassTimer> passTimers[3];
+    size_t passTimersUsed[3] = {0, 0, 0};
+    uint64_t passTimerFrame[3] = {0, 0, 0};
+    std::vector<PassTiming> latestTimings;
+
     // Built-in present blit.
     nvrhi::GraphicsPipelineHandle blitPipeline;
     nvrhi::SamplerHandle blitSampler;
@@ -477,6 +487,7 @@ void Gpu::shutdown() {
     Impl& d = *impl_;
     std::lock_guard lock(d.mutex);
     d.pendingReadbacks.clear();
+    for (auto& timers : d.passTimers) timers.clear();
     d.recording.clear();
     d.slots.clear();
     d.retired.clear();
@@ -754,6 +765,18 @@ uint32_t Gpu::pipelineVersion(Id id) {
     return p ? p->version : 0;
 }
 
+void Gpu::reloadAllShaders() {
+    std::vector<fs::path> all;
+    {
+        std::lock_guard lock(impl_->mutex);
+        for (Slot& s : impl_->slots) {
+            auto* p = s.alive ? std::get_if<PipelineRes>(&s.value) : nullptr;
+            if (p) all.insert(all.end(), p->deps.begin(), p->deps.end());
+        }
+    }
+    shadersChanged(all);
+}
+
 void Gpu::shadersChanged(const std::vector<fs::path>& files) {
     Impl& d = *impl_;
     std::vector<std::string> changed;
@@ -813,9 +836,25 @@ void Gpu::shadersChanged(const std::vector<fs::path>& files) {
 
 // ---- render thread ----------------------------------------------------------------------------------------------------
 
+std::vector<PassTiming> Gpu::passTimings() const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->latestTimings;
+}
+
 void Gpu::frameCompleted(uint64_t completedFrame) {
     Impl& d = *impl_;
     std::lock_guard lock(d.mutex);
+    {
+        const size_t slot = completedFrame % 3;
+        if (d.passTimerFrame[slot] == completedFrame && d.passTimersUsed[slot] > 0) {
+            std::vector<PassTiming> timings;
+            for (size_t i = 0; i < d.passTimersUsed[slot]; ++i) {
+                auto& t = d.passTimers[slot][i];
+                if (d.device->pollTimerQuery(t.query)) timings.push_back({t.name, d.device->getTimerQueryTime(t.query) * 1000.0});
+            }
+            d.latestTimings = std::move(timings);
+        }
+    }
     while (!d.retired.empty() && d.retired.front().frame <= completedFrame) {
         Retired& r = d.retired.front();
         d.freeResourceSlots.insert(d.freeResourceSlots.end(), r.resourceSlots.begin(), r.resourceSlots.end());
@@ -894,10 +933,28 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
         cmd->commitBarriers();
     };
 
+    const size_t timerSlot = frame.frame % 3;
+    size_t activePass = SIZE_MAX;
+    d.passTimersUsed[timerSlot] = 0;
+    d.passTimerFrame[timerSlot] = frame.frame;
+    auto endPass = [&] {
+        if (activePass != SIZE_MAX) cmd->endTimerQuery(d.passTimers[timerSlot][activePass].query);
+        activePass = SIZE_MAX;
+    };
+
     for (const Command& command : frame.list) {
       std::visit([&](const auto& c) {
         using T = std::decay_t<decltype(c)>;
-        if constexpr (std::is_same_v<T, CmdWriteBuffer>) {
+        if constexpr (std::is_same_v<T, CmdPassBegin>) {
+            endPass();
+            auto& timers = d.passTimers[timerSlot];
+            size_t n = d.passTimersUsed[timerSlot]++;
+            if (n == timers.size()) timers.push_back({{}, dev->createTimerQuery()});
+            timers[n].name = c.name;
+            dev->resetTimerQuery(timers[n].query);
+            cmd->beginTimerQuery(timers[n].query);
+            activePass = n;
+        } else if constexpr (std::is_same_v<T, CmdWriteBuffer>) {
             if (nvrhi::IBuffer* b = bufferOf(c.buffer)) cmd->writeBuffer(b, c.data.data(), c.data.size(), c.offset);
             else missing("writeBuffer", c.buffer);
         } else if constexpr (std::is_same_v<T, CmdWriteTexture>) {
@@ -1092,6 +1149,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
         }
       }, command);
     }
+    endPass();
 }
 
 }  // namespace nova::gpu

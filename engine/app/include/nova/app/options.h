@@ -35,6 +35,16 @@ struct RunOptions {
     std::string entry = "src/main.ts";   // script entry module, relative to the project (nova.json "entry")
     int inspectPort = 0;                 // V8 inspector (Chrome DevTools protocol) port, 0 = off
     uint32_t fps = 0;                    // frame rate cap, 0 = uncapped
+    bool ctlEnabled = true;              // the control pipe (ctl=0 turns it off)
+    bool deterministic = false;          // fixed 1/60 s steps and seeded randomness (implied by seed= and input=)
+    bool seedSet = false;
+    uint64_t seed = 0;
+    bool speedMax = false;               // speed=max: fixed steps, no frame cap
+    double speed = 1.0;                  // speed=N: simulated time passes N times faster than real time
+    std::filesystem::path inputFile;     // input=<replay.json>, relative paths resolve against the project
+    std::filesystem::path recordInputFile;  // record-input=<out.json>
+    bool hasShots = false;               // shots=start:end:every (simulation frames, inclusive; frame 0 means the first frame)
+    uint64_t shotsStart = 0, shotsEnd = 0, shotsEvery = 1;
     bool hotReload = true;               // watch the project and reload scripts and shaders when files change
 
     std::filesystem::path novaDir() const { return project / ".nova"; }

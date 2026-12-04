@@ -7,7 +7,9 @@
 //   onFrame(() => graph.execute());
 
 import { ComputePipeline, GraphicsPipeline, GpuTexture, present, type DrawOptions, type ParamValues } from "./gpu";
+import { registerGraph } from "./debug";
 import { NovaError } from "./errors";
+import { native } from "nova-native";
 
 interface ComputePass {
     kind: "compute";
@@ -31,11 +33,32 @@ interface PresentPass {
     texture: GpuTexture;
 }
 
-type Pass = ComputePass | RasterPass | PresentPass;
+interface CustomPass {
+    kind: "custom";
+    name: string;
+    run: () => void;
+}
+
+type Pass = ComputePass | RasterPass | PresentPass | CustomPass;
 
 /** An ordered list of compute, raster and present passes that is recorded every frame with execute(). */
 export class RenderGraph {
     private readonly passes: Pass[] = [];
+
+    constructor() {
+        registerGraph(this);
+    }
+
+    /** Engine internal: the graph as plain data for `ctl graph.get`. */
+    describe(): unknown {
+        return {
+            passes: this.passes.map((p) => ({
+                name: p.name,
+                kind: p.kind,
+                ...(p.kind === "present" ? { texture: p.texture.name } : p.kind === "custom" ? {} : { pipeline: p.pipeline.name }),
+            })),
+        };
+    }
 
     /**
      * Adds a compute pass. `params` may be a function so values (time, camera) are evaluated each frame.
@@ -60,6 +83,12 @@ export class RenderGraph {
         return this;
     }
 
+    /** Adds a pass that runs `run` in order; use it for code that records its own GPU work (for example DebugDraw.render). */
+    custom(name: string, run: () => void): this {
+        this.passes.push({ kind: "custom", name, run });
+        return this;
+    }
+
     /** Shows `texture` in the window at the end of the frame. */
     present(texture: GpuTexture, name = "present"): this {
         this.passes.push({ kind: "present", name, texture });
@@ -74,6 +103,7 @@ export class RenderGraph {
     /** Records every pass for this frame. */
     execute(): void {
         for (const pass of this.passes) {
+            native.gpuPassBegin(pass.name);
             switch (pass.kind) {
                 case "compute": {
                     const params = typeof pass.params === "function" ? pass.params() : pass.params;
@@ -88,6 +118,9 @@ export class RenderGraph {
                 }
                 case "present":
                     present(pass.texture);
+                    break;
+                case "custom":
+                    pass.run();
                     break;
             }
         }

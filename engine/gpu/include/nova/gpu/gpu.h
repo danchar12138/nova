@@ -131,9 +131,17 @@ struct CmdCopyTexture { Id src; Id dst; };
 struct CmdReadBuffer { Id buffer; uint64_t offset; uint64_t size; uint64_t ticket; };
 struct CmdReadTexture { Id texture; uint64_t ticket; };
 struct CmdPresent { Id texture; };
+/// Starts a named pass: the GPU time up to the next CmdPassBegin (or the end of the frame) is attributed to it.
+struct CmdPassBegin { std::string name; };
 
 using Command = std::variant<CmdWriteBuffer, CmdWriteTexture, CmdClearTexture, CmdDispatch, CmdDraw, CmdCopyBuffer, CmdCopyTexture,
-                             CmdReadBuffer, CmdReadTexture, CmdPresent>;
+                             CmdReadBuffer, CmdReadTexture, CmdPresent, CmdPassBegin>;
+
+/// GPU time of one named pass of a finished frame.
+struct PassTiming {
+    std::string name;
+    double ms = 0.0;
+};
 
 struct FrameCommands {
     std::vector<Command> list;
@@ -214,6 +222,8 @@ public:
 
     // ---- shader hot reload (game thread) -----------------------------------------------------------------------
     void shadersChanged(const std::vector<std::filesystem::path>& files);
+    /// Recompiles every pipeline (ctl reload shaders).
+    void reloadAllShaders();
 
     // ---- render thread -----------------------------------------------------------------------------------------
     /// Records every command of the frame into `cmd` (which is open). `colorTarget` receives CmdPresent.
@@ -222,6 +232,9 @@ public:
     void frameCompleted(uint64_t completedFrame);
     /// Waits for the GPU and releases everything (before the device shuts down).
     void shutdown();
+
+    /// Per-pass GPU times of the most recent frame that finished (updated by frameCompleted).
+    std::vector<PassTiming> passTimings() const;
 
     std::vector<std::string> debugInventory() const;
 
