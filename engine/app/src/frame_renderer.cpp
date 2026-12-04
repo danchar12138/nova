@@ -109,6 +109,7 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
     if (!hold) {
         if (stats && timerFrame_[timerSlot] != 0 && nv->pollTimerQuery(timers_[timerSlot])) {
             stats->gpuMs = static_cast<double>(nv->getTimerQueryTime(timers_[timerSlot])) * 1000.0;
+            if (desc_.gpu) desc_.gpu->recordFrameTime(timerFrame_[timerSlot], stats->gpuMs);
         }
         nv->resetTimerQuery(timers_[timerSlot]);
     }
@@ -117,6 +118,10 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
     cmd->open();
     if (!hold) {
         cmd->beginTimerQuery(timers_[timerSlot]);
+        if (desc_.gpu) {
+            desc_.gpu->beginFramePasses(packet.frame);
+            desc_.gpu->passBegin(cmd, "engine: clear");
+        }
         const nvrhi::Color clear(desc_.clearColor[0], desc_.clearColor[1], desc_.clearColor[2], desc_.clearColor[3]);
         cmd->clearTextureFloat(color_, nvrhi::AllSubresources, clear);
         if (desc_.hdr) {
@@ -126,6 +131,7 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
             desc_.gpu->execute(*packet.commands, cmd, color_);
         }
     }
+    if (!hold && desc_.gpu) desc_.gpu->passBegin(cmd, "engine: copy to swap chain");
     if (swapChain_) {
         cmd->copyTexture(swapChain_->currentBackBuffer(), nvrhi::TextureSlice(), color_, nvrhi::TextureSlice());
     }
@@ -135,6 +141,7 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
             cmd->copyTexture(stagingHdr_, nvrhi::TextureSlice(), hdrColor_, nvrhi::TextureSlice());
         }
     }
+    if (!hold && desc_.gpu) desc_.gpu->passEnd(cmd);
     if (!hold) cmd->endTimerQuery(timers_[timerSlot]);
     cmd->close();
     nv->executeCommandList(cmd);

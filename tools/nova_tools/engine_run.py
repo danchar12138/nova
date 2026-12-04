@@ -1,0 +1,113 @@
+"""Helpers for commands that run the engine (nova test, record, bench) and for the P3 acceptance checks."""
+import json
+import subprocess
+import time
+from pathlib import Path
+
+from .common import REPO
+
+
+def exe_path(root=REPO, config="dev"):
+    return Path(root) / "build" / config / "bin" / "nova.exe"
+
+
+def flip_path(root=REPO, config="dev"):
+    return Path(root) / "build" / config / "bin" / "nova_flip.exe"
+
+
+def last_json(text):
+    for line in reversed((text or "").strip().splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                return json.loads(line)
+            except ValueError:
+                continue
+    return None
+
+
+def run_engine(project, args, root=REPO, config="dev", timeout=300):
+    """Runs `nova run` to completion. Returns (exit code, summary dict or None, stderr text)."""
+    try:
+        proc = subprocess.run([str(exe_path(root, config)), "run", str(project), *args], capture_output=True,
+                              encoding="utf-8", errors="replace", timeout=timeout)
+        return proc.returncode, last_json(proc.stdout), proc.stderr
+    except subprocess.TimeoutExpired as exc:
+        return 124, None, f"timeout after {timeout}s\n{exc.stderr or ''}"
+
+
+def flip_compare(reference, test, heatmap=None, root=REPO, config="dev"):
+    """Mean and max FLIP error between two PNG files (dict), or {"result": "error", "message": ...}."""
+    cmd = [str(flip_path(root, config)), str(reference), str(test)]
+    if heatmap:
+        Path(heatmap).parent.mkdir(parents=True, exist_ok=True)
+        cmd.append(str(heatmap))
+    proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=120)
+    return last_json(proc.stdout) or {"result": "error", "message": proc.stderr.strip() or "nova_flip produced no output"}
+
+
+class RunningEngine:
+    """The engine started in the background with the control pipe open; use `.ctl` to talk to it."""
+
+    def __init__(self, project, args, root=REPO, config="dev"):
+        from .ctl_client import CtlClient
+        self.project = Path(project)
+        self.out = self.project / ".nova" / "run.stdout.txt"
+        self.err = self.project / ".nova" / "run.stderr.txt"
+        self.out.parent.mkdir(parents=True, exist_ok=True)
+        self._out = open(self.out, "wb")
+        self._err = open(self.err, "wb")
+        self.proc = subprocess.Popen([str(exe_path(root, config)), "run", str(project), *args], stdout=self._out,
+                                     stderr=self._err)
+        self.ctl = None
+        try:
+            self.ctl = CtlClient.connect_project(self.project, wait=30.0)
+        except Exception:
+            self.kill()
+            raise
+
+    def alive(self):
+        return self.proc.poll() is None
+
+    def finish(self, timeout=30):
+        """Asks the engine to quit and returns (exit code, summary dict)."""
+        try:
+            if self.ctl and self.alive():
+                self.ctl.call("quit")
+        except Exception:
+            pass
+        finally:
+            if self.ctl:
+                self.ctl.close()
+        try:
+            self.proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        self._out.close()
+        self._err.close()
+        text = self.out.read_text(encoding="utf-8", errors="replace")
+        return self.proc.returncode, last_json(text)
+
+    def kill(self):
+        if self.alive():
+            self.proc.kill()
+        try:
+            self.proc.wait(timeout=10)
+        except Exception:
+            pass
+        self._out.close()
+        self._err.close()
+
+    def stderr_text(self):
+        return self.err.read_text(encoding="utf-8", errors="replace") if self.err.exists() else ""
+
+
+def wait_for(predicate, timeout=30.0, interval=0.05):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(interval)
+    return None

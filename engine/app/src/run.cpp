@@ -384,7 +384,9 @@ int runProject(const std::vector<std::string>& args) {
     // ---- frame loop: game thread (this one) produces packets, the render thread consumes them -------------------
     PacketQueue queue;
     std::vector<std::filesystem::path> shots;
-    std::vector<double> cpuMs, gpuMs;
+    std::vector<double> cpuMs, gpuMs;          // after the first frames (shader compiles, first uploads)
+    std::vector<double> cpuAll, gpuAll;        // every frame, the fallback of very short runs
+    constexpr uint64_t kWarmupFrames = 8;
     std::mutex statsMutex;
     uint64_t framesRendered = 0;
     double firstFrameMs = 0.0;
@@ -430,10 +432,12 @@ int runProject(const std::vector<std::string>& args) {
                 firstFrameMs = millisecondsSinceStart();
                 log::info("app", "first frame rendered {:.0f} ms after process start", firstFrameMs);
             }
-            cpuMs.push_back(stats.cpuMs);
+            cpuAll.push_back(stats.cpuMs);
+            if (framesRendered > kWarmupFrames) cpuMs.push_back(stats.cpuMs);
             lastRenderCpuMs = stats.cpuMs;
             if (stats.gpuMs >= 0) {
-                gpuMs.push_back(stats.gpuMs);
+                gpuAll.push_back(stats.gpuMs);
+                if (framesRendered > kWarmupFrames) gpuMs.push_back(stats.gpuMs);
                 lastGpuMs = stats.gpuMs;
             }
             if (stats.shotTag != 0) completedShots.emplace_back(stats.shotTag, frameShots);
@@ -475,8 +479,11 @@ int runProject(const std::vector<std::string>& args) {
         }
         nlohmann::json passes = nlohmann::json::array();
         double sum = 0;
-        if (gpuLayer) {
-            for (const auto& p : gpuLayer->passTimings()) {
+        gpu::FrameTimings timings;
+        if (gpuLayer && gpuLayer->latestFrameTimings(timings)) {
+            // Pass times and frame time of the same frame, so they can be compared.
+            gpuTotal = timings.totalMs;
+            for (const auto& p : timings.passes) {
                 passes.push_back({{"name", p.name}, {"gpu_ms", p.ms}});
                 sum += p.ms;
             }
@@ -639,7 +646,7 @@ int runProject(const std::vector<std::string>& args) {
         const uint32_t n = static_cast<uint32_t>(job.cells.size());
         uint32_t columns = 1;
         while (columns * columns < n) ++columns;
-        auto written = writeContactSheet(job.sheet, job.cells, columns, 480);
+        auto written = writeContactSheet(job.sheet, job.cells, columns, std::clamp(1920u / columns, 96u, 480u));
         if (!written) {
             log::error(*written.error().code, "app", "contact sheet failed: {}", written.error().message);
             if (job.req) job.req->fail(-32000, written.error().message, err::CTL_1.str());
@@ -851,6 +858,8 @@ int runProject(const std::vector<std::string>& args) {
     for (auto& job : captures) if (job->done && !job->cells.empty()) contactPath = job->sheet.string();
 
     // ---- teardown and audit ------------------------------------------------------------------------------------
+    if (cpuMs.empty()) cpuMs = cpuAll;
+    if (gpuMs.empty()) gpuMs = gpuAll;
     uint64_t vramMB = device->videoMemoryUsageMB();
     std::string finalPasses = "[]";
     if (gpuLayer) {

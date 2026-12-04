@@ -1,0 +1,198 @@
+"""nova test: C++ unit tests, TypeScript tests (nova/test) and golden-image tests (PLAN section 8.5).
+
+    nova test                              C++ unit tests + the library's own TS tests (tests/projects/lib-tests)
+    nova test <project> [--filter text]    the project's tests/**/*.test.ts, run inside the engine (headless)
+    nova test <project> --golden           compare the project's golden screenshot with FLIP (exit 2 on a difference)
+    nova test --golden                     every example that declares "golden" in its nova.json
+    nova test <project> --update-golden    write the reference image
+    options: --config dev|debug|...  (default dev)
+
+Golden images: nova.json has  "golden": {"frame": 30, "flip_max": 0.01}  and the reference is <project>/golden/default.png.
+The run is deterministic (seed=1: fixed 1/60 s steps), headless, on the same machine and driver the reference came from.
+"""
+import json
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from .common import CONFIGS, EXIT_ENV, EXIT_USAGE, REPO, log, summary
+from .engine_run import RunningEngine, exe_path, flip_compare, flip_path, run_engine, wait_for
+
+EXIT_FAILED = 2
+LIB_TESTS = "tests/projects/lib-tests"
+
+
+def parse(rest):
+    opts = {"project": None, "filter": "", "golden": False, "update": False, "config": "dev"}
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--filter" and i + 1 < len(rest):
+            opts["filter"] = rest[i + 1]
+            i += 1
+        elif a == "--golden":
+            opts["golden"] = True
+        elif a == "--update-golden":
+            opts["update"] = True
+            opts["golden"] = True
+        elif a == "--config" and i + 1 < len(rest):
+            opts["config"] = rest[i + 1]
+            i += 1
+        elif a.startswith("--"):
+            raise ValueError(f"unknown option {a}")
+        elif opts["project"] is None:
+            opts["project"] = a
+        else:
+            raise ValueError(f"unexpected argument {a}")
+        i += 1
+    if opts["config"] not in CONFIGS:
+        raise ValueError(f"--config must be one of {', '.join(CONFIGS)}")
+    return opts
+
+
+def find_tests(project):
+    tests = Path(project) / "tests"
+    return sorted(tests.rglob("*.test.ts")) if tests.is_dir() else []
+
+
+def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=180):
+    """Runs the project's TS tests in the engine. Returns {"passed","failed","skipped","tests":[...]} or {"error": ...}."""
+    project = Path(project).resolve()
+    files = find_tests(project)
+    if not files:
+        return {"passed": 0, "failed": 0, "skipped": 0, "tests": [], "note": "no tests/**/*.test.ts"}
+    entry_dir = project / ".nova" / "test"
+    entry_dir.mkdir(parents=True, exist_ok=True)
+    lines = [f'import "{Path("../../") .as_posix()}/{f.relative_to(project).as_posix()}";' for f in files]
+    lines.append('import { runAll } from "nova/test";')
+    lines.append(f"(globalThis as unknown as {{ __novaTestFilter: string }}).__novaTestFilter = {json.dumps(text_filter)};")
+    lines.append("void runAll();")
+    (entry_dir / "entry.ts").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        engine = RunningEngine(project, ["entry=.nova/test/entry.ts", "headless=1", "hot=0", "seed=1"], root, config)
+    except Exception as e:
+        return {"error": f"the engine did not start: {e}"}
+    report = None
+    try:
+        def done():
+            if not engine.alive():
+                return "exited"
+            try:
+                return "done" if engine.ctl.call("eval", {"code": "globalThis.__novaTests && globalThis.__novaTests.done"}) else None
+            except Exception:
+                return None
+        state = wait_for(done, timeout=timeout, interval=0.1)
+        if state == "done":
+            report = engine.ctl.call("eval", {"code": "globalThis.__novaTests"})
+    finally:
+        code, final = engine.finish()
+    if report is None:
+        tail = engine.stderr_text()[-1500:]
+        return {"error": f"the engine did not finish the tests (exit {code}); last output:\n{tail}"}
+    return report
+
+
+def print_ts_report(report, label):
+    for t in report.get("tests", []):
+        mark = {"passed": "ok  ", "failed": "FAIL", "skipped": "skip"}[t["status"]]
+        extra = f"  {t.get('error', '')}  [{t.get('location', '')}]" if t["status"] == "failed" else ""
+        log(f"  {mark} {t['name']} ({t['ms']:.0f} ms){extra}")
+    log(f"{label}: {report.get('passed', 0)} passed, {report.get('failed', 0)} failed, {report.get('skipped', 0)} skipped")
+
+
+def golden_spec(project):
+    cfg = Path(project) / "nova.json"
+    if not cfg.exists():
+        return None
+    try:
+        return json.loads(cfg.read_text(encoding="utf-8")).get("golden")
+    except ValueError:
+        return None
+
+
+def run_golden(project, root=REPO, config="dev", update=False):
+    """One golden-image comparison. Returns a dict with "ok" and either "flip" numbers or an "error"."""
+    project = Path(project).resolve()
+    spec = golden_spec(project)
+    if not spec:
+        return {"project": project.name, "ok": False, "error": 'nova.json has no "golden" section'}
+    frame = int(spec.get("frame", 30))
+    limit = float(spec.get("flip_max", 0.01))
+    reference = project / "golden" / "default.png"
+    rc, result, err = run_engine(project, ["headless=1", "hot=0", "ctl=0", "seed=1", f"autoshot={frame}", *spec.get("args", [])], root, config)
+    if rc != 0 or not result or not result.get("shots"):
+        return {"project": project.name, "ok": False, "error": f"the engine run failed (exit {rc}): {err[-400:]}"}
+    shot = Path(next(s for s in result["shots"] if s.endswith(".png")))
+    if update:
+        reference.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(shot, reference)
+        return {"project": project.name, "ok": True, "updated": str(reference)}
+    if not reference.exists():
+        return {"project": project.name, "ok": False, "error": f"no reference image {reference}; create it with --update-golden"}
+    heat = project / ".nova" / "golden" / "diff.png"
+    flip = flip_compare(reference, shot, heat, root, config)
+    if flip.get("result") != "ok":
+        return {"project": project.name, "ok": False, "error": flip.get("message", "FLIP failed")}
+    ok = flip["mean"] <= limit
+    return {"project": project.name, "ok": ok, "flip_mean": flip["mean"], "flip_max_pixel": flip["max"], "limit": limit,
+            "screenshot": str(shot), "reference": str(reference), "heatmap": str(heat) if not ok else ""}
+
+
+def golden_projects():
+    return [p.parent for p in sorted((REPO / "examples").glob("*/nova.json")) if golden_spec(p.parent)]
+
+
+def main(args):
+    try:
+        opts = parse(list(args.rest))
+    except ValueError as e:
+        log(str(e))
+        return summary("test", "usage-error", EXIT_USAGE)
+    config = opts["config"]
+    if not exe_path(REPO, config).exists():
+        log(f"{exe_path(REPO, config)} does not exist; build it first: nova build --config {config}")
+        return summary("test", "not-built", EXIT_ENV, config=config)
+    failed = False
+    out = {}
+
+    if opts["golden"]:
+        projects = [Path(opts["project"])] if opts["project"] else golden_projects()
+        if not flip_path(REPO, config).exists():
+            log("nova_flip.exe is missing; run nova build")
+            return summary("test", "not-built", EXIT_ENV)
+        results = [run_golden(p, REPO, config, opts["update"]) for p in projects]
+        for r in results:
+            if r["ok"]:
+                detail = f"FLIP {r['flip_mean']:.5f} <= {r['limit']}" if "flip_mean" in r else f"updated {r.get('updated')}"
+                log(f"  ok   golden {r['project']}: {detail}")
+            else:
+                failed = True
+                detail = r.get("error") or f"FLIP {r['flip_mean']:.5f} > {r['limit']}; heat map {r['heatmap']}"
+                log(f"  FAIL golden {r['project']}: {detail}")
+        out["golden"] = results
+    elif opts["project"]:
+        report = run_ts_tests(opts["project"], REPO, config, opts["filter"])
+        if "error" in report:
+            log(report["error"])
+            return summary("test", "error", 1, error=report["error"])
+        print_ts_report(report, f"{Path(opts['project']).name}")
+        failed = report["failed"] > 0
+        out["ts"] = report
+    else:
+        tests_exe = REPO / "build" / config / "bin" / "nova_tests.exe"
+        if tests_exe.exists():
+            proc = subprocess.run([str(tests_exe)], capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+            tail = [ln for ln in proc.stdout.splitlines() if ln.startswith("[doctest]")]
+            log("C++ unit tests: " + (tail[0] if tail else "no summary") + (" (FAILED)" if proc.returncode else ""))
+            out["cpp"] = {"exit": proc.returncode}
+            failed = failed or proc.returncode != 0
+        report = run_ts_tests(REPO / LIB_TESTS, REPO, config, opts["filter"])
+        if "error" in report:
+            log(report["error"])
+            return summary("test", "error", 1, error=report["error"])
+        print_ts_report(report, "lib tests")
+        out["ts"] = report
+        failed = failed or report["failed"] > 0
+    return summary("test", "failed" if failed else "ok", EXIT_FAILED if failed else 0, **out)

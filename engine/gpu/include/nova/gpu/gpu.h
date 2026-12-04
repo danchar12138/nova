@@ -143,6 +143,13 @@ struct PassTiming {
     double ms = 0.0;
 };
 
+/// Pass times and the whole-frame GPU time of the same frame.
+struct FrameTimings {
+    uint64_t frame = 0;
+    double totalMs = 0.0;
+    std::vector<PassTiming> passes;
+};
+
 struct FrameCommands {
     std::vector<Command> list;
     uint64_t frame = 0;
@@ -228,6 +235,11 @@ public:
     // ---- render thread -----------------------------------------------------------------------------------------
     /// Records every command of the frame into `cmd` (which is open). `colorTarget` receives CmdPresent.
     void execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* colorTarget);
+    /// Per-pass GPU timing: call beginFramePasses once per frame before the first passBegin; passBegin ends the
+    /// previous pass and starts timing `name`; passEnd ends the last one. execute() also starts a pass per CmdPassBegin.
+    void beginFramePasses(uint64_t frame);
+    void passBegin(nvrhi::ICommandList* cmd, const std::string& name);
+    void passEnd(nvrhi::ICommandList* cmd, size_t next = SIZE_MAX);
     /// Call after waiting for the fence of frame `completedFrame`: frees retired resources and finishes readbacks.
     void frameCompleted(uint64_t completedFrame);
     /// Waits for the GPU and releases everything (before the device shuts down).
@@ -235,6 +247,10 @@ public:
 
     /// Per-pass GPU times of the most recent frame that finished (updated by frameCompleted).
     std::vector<PassTiming> passTimings() const;
+    /// The renderer reports the GPU time of a whole frame here (a few frames after it ran).
+    void recordFrameTime(uint64_t frame, double ms);
+    /// The newest frame for which both the pass times and the frame time are known.
+    bool latestFrameTimings(FrameTimings& out) const;
 
     std::vector<std::string> debugInventory() const;
 

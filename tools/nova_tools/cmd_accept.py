@@ -106,7 +106,11 @@ def general_checks(ctx):
         yield ("G5", "新增公共 API 都有 JSDoc 和示例", lambda: (NA, "-", "本阶段没有 TypeScript 公共 API（V8 与 TS API 从 P2 开始）"))
     yield ("G6", "涉及模块的架构文档、AGENTS.md 已更新", lambda: check_docs_updated(ctx))
     yield ("G7", "设计决策有 ADR", lambda: check_adrs(ctx))
-    yield ("G8", "AI 任务新增数量与通过率", lambda: (NA, "-", "§12.1 第 8 条自 P3 起生效"))
+    if ctx.number >= 3:
+        from . import accept_p3
+        yield ("G8", "AI 任务新增数量与通过率", lambda: accept_p3.check_ai_task_count(ctx))
+    else:
+        yield ("G8", "AI 任务新增数量与通过率", lambda: (NA, "-", "§12.1 第 8 条自 P3 起生效"))
     yield ("G9", "验收对象是已提交、干净的工作区", lambda: check_clean_tree(ctx))
 
 
@@ -155,7 +159,7 @@ def check_lint(ctx):
 
 def check_docs_updated(ctx):
     if ctx.number >= 1:
-        modules_needed = ("core", "platform", "rhi", "app") + (("script", "gpu") if ctx.number >= 2 else ())
+        modules_needed = ("core", "platform", "rhi", "app") + (("script", "gpu") if ctx.number >= 2 else ()) + (("ctl", "input") if ctx.number >= 3 else ())
         arch = [m for m in modules_needed if not (REPO / "docs" / "architecture" / f"{m}.md").exists()]
         text = (REPO / "AGENTS.md").read_text(encoding="utf-8")
         if arch or f"当前阶段：P{ctx.number}" not in text and f"当前阶段：P{ctx.number + 1}" not in text:
@@ -291,7 +295,13 @@ def _p2_checks(ctx):
     return accept_p2.p2_checks(ctx)
 
 
-SUITES = {0: ("仓库与工具链", p0_checks), 1: ("运行时核心与图形设备", _p1_checks), 2: ("脚本宿主与 L1 GPU API", _p2_checks)}
+def _p3_checks(ctx):
+    from . import accept_p3
+    return accept_p3.p3_checks(ctx)
+
+
+SUITES = {0: ("仓库与工具链", p0_checks), 1: ("运行时核心与图形设备", _p1_checks), 2: ("脚本宿主与 L1 GPU API", _p2_checks),
+          3: ("AI 观测与控制闭环", _p3_checks)}
 
 
 def machine_description(ctx):
@@ -355,7 +365,7 @@ def main(args):
     for cid, name, standard, status, measured, detail in rows_specific:
         lines.append(f"| {cid} | {cell(name)} | {cell(standard)} | {ICON[status]} | {cell(measured)} | {cell(detail)} |")
     lines += ["", "> 图例：✅ 通过　❌ 未通过　➖ 本阶段不适用（原因见说明）", ""]
-    lines += ["## 3. 截图与产物", "", "截图在干净克隆中生成并以逐像素读取验证（P1-1、P1-2、P2-1、P2-2），不入库。" if number >= 1 else "本阶段没有渲染产物。", "",
+    lines += ["## 3. 截图与产物", "", "截图在干净克隆中生成并以逐像素读取验证（P1-1、P1-2、P2-1、P2-2、P3-1、P3-3、P3-4、P3-7），不入库。" if number >= 1 else "本阶段没有渲染产物。", "",
               "## 4. 未通过项与说明", ""]
     lines += ([f"- {cid}" for cid in failed] if failed else ["无。"])
     known = (REPO / "docs" / "acceptance" / f"{padded}-notes.md")
