@@ -44,13 +44,16 @@
 | `nova test [<项目>] [--filter X] [--golden] [--update-golden]` | C++ 单元测试、项目的 TS 测试（`nova/test`）、FLIP 黄金图 |
 | `nova record <项目> frames=N` | PNG 序列 + 连续帧拼图（有 ffmpeg 时还有 mp4） |
 | `nova bench <项目> [runs=3] [frames=300]` | 帧时间分布、各 pass GPU 耗时、显存 |
-| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P3） |
+| `nova cook <项目> [资源...] [scale=x]` | 把项目里的 glTF（以及源码里写到的 `bench:` 资源）烘焙进 `.nova/cache`；按内容哈希增量，无改动时只做哈希（约 10 ms）；最后一行 JSON 含每个文件的状态和验证发现 |
+| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P3；P4 套件见 `tools/nova_tools/accept_p4.py`） |
 
-其余命令（`new`、`cook`、`sim`、`package`、`asset`）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
+其余命令（`new`、`sim`、`package`、`asset`）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
 
 **开发闭环（给 AI）**：`nova run <项目>`（后台运行）→ `nova ctl eval/param.set/input.send` 操作 → `nova ctl screenshot` 看画面 → `nova ctl perf.get`、`log.tail` 看数据；可复现的流程写成输入回放（`replays/*.json`，带断言）。参考 `examples/04-ctl-closed-loop`。
 
 **新建游戏项目**（`nova new` 在 P6 交付，之前手动创建，项目可以放在任何目录）：需要 `nova.json`（`name`、`entry`、`window`，参考 `examples/01-compute-pattern/nova.json`）、`tsconfig.json`（`{"extends": "<引擎仓库>/lib/tsconfig.base.json", "include": ["src"]}`，路径写绝对路径）、`src/main.ts`（`import { ... } from "nova"`）、`shaders/*.slang`（Slang，参数块规则见 `docs/architecture/gpu.md`）。示例在 `examples/`，每个示例开头有说明。`nova check <项目>` 做类型检查，`nova run <项目>` 运行。
+
+**三维场景（P4）**：`import { Scene, PerspectiveCamera, Renderer, Mesh, MeshStandardMaterial, DirectionalLight, ... } from "nova"`，写法与 Three.js 一致（也可以 `import * as THREE from "three"`，见示例 12）。起点：`examples/05-pbr-spheres`（材质、天空环境）、`07-shadows`（阴影）、`09-slang-material`（自己写 Slang 材质 `SlangMaterial`，含透明）、`16-custom-pass`（自己的后处理 pass）、`14-material-gallery`。渲染器每帧 `renderer.render(scene, camera)`（或 `renderer.setAnimationLoop`）。管线细节见 `docs/architecture/render.md`，与 Three.js 的差异见 `docs/api/three-differences.md`。光照用物理单位（方向光默认 3 勒克斯，点光和聚光灯是坎德拉）；没有 `scene.background` 时背景是黑色；方向光和聚光灯照向 `target`（默认在原点）。
 
 **测试原则**：只写能抓住真实故障的最少测试，开发中只验证改动的那条路径，完整的 `nova accept` 只在阶段末跑一次。
 
