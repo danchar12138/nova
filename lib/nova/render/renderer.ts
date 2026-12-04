@@ -27,6 +27,13 @@ export const NoToneMapping = 0, LinearToneMapping = 1, ReinhardToneMapping = 2, 
 export const CustomToneMapping = 5, AgXToneMapping = 6, NeutralToneMapping = 7;
 export type ToneMapping = number;
 
+/** Halton low-discrepancy sequence value of `index` in `base`. */
+function halton(index: number, base: number): number {
+    let f = 1, r = 0;
+    while (index > 0) { f /= base; r += f * (index % base); index = Math.floor(index / base); }
+    return r;
+}
+
 const DEBUG_VIEWS = ["", "normal", "albedo", "material", "position", "uv", "instance", "triangle", "geometric-normal"];
 
 /** Constructor options of {@link Renderer}. */
@@ -66,6 +73,8 @@ export class Renderer {
      * Adapts the exposure to the scene brightness (off by default, like Three.js). When on, `toneMappingExposure` becomes an
      * exposure compensation and the scene's average luminance is moved toward mid grey over about 1 / `autoExposureSpeed` seconds.
      */
+    /** Anti-aliasing: "taa" (temporal, with a sub-pixel jitter of the projection) or "none". */
+    antialiasing: "taa" | "none" = "taa";
     autoExposure = false;
     autoExposureSpeed = 2;
     /** Limits of the automatic exposure multiplier. */
@@ -93,6 +102,13 @@ export class Renderer {
     private hdr!: GpuTexture;
     private canvas!: GpuTexture;
     private canvasHdr: GpuTexture | null = null;
+    private motion!: GpuTexture;
+    private taaTextures: GpuTexture[] = [];
+    private taaPipeline!: ComputePipeline;
+    private taaIndex = 0;
+    private taaReset = true;
+    private jitter: [number, number] = [0, 0];
+    private prevJitter: [number, number] = [0, 0];
     /** Hdr output: true when the engine runs the HDR path (`hdr=on`, or an HDR10 display with `hdr=auto`). */
     readonly hdrOutput: boolean;
     /** Diffuse white in nits for HDR output (ITU-R BT.2408 recommends 203). */
@@ -142,6 +158,7 @@ export class Renderer {
             .custom("visibility", () => this.runVisibility())
             .custom("resolve", () => this.runResolve())
             .custom("forward", () => this.runForward())
+            .custom("taa", () => this.runTaa())
             .custom("exposure", () => this.runExposure())
             .custom("tonemap", () => this.runTonemap())
             .present(this.canvas);
@@ -153,7 +170,7 @@ export class Renderer {
         if (width === this.width && height === this.height) return;
         this.width = width;
         this.height = height;
-        this.visibility.dispose(); this.depth.dispose(); this.hdr.dispose(); this.canvas.dispose(); this.canvasHdr?.dispose();
+        this.visibility.dispose(); this.depth.dispose(); this.hdr.dispose(); this.canvas.dispose(); this.canvasHdr?.dispose(); this.motion.dispose(); this.taaTextures.forEach((t) => t.dispose());
         this.createTargets();
         this.rebuildPresent();
     }
@@ -183,7 +200,7 @@ export class Renderer {
         this.environments.dispose();
         this.forwardPipelines.clear();
         this.shadows.dispose();
-        for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.canvasHdr, this.dfg]) t?.dispose();
+        for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.canvasHdr, this.dfg, this.motion, ...this.taaTextures]) t?.dispose();
         this.linearClamp.dispose();
         this.resources.dispose();
     }
@@ -198,6 +215,7 @@ export class Renderer {
         this.resolvePipeline = createComputePipeline({ file: "nova/resolve.slang", entry: "main", name: "nova resolve" });
         this.tonemapPipeline = createComputePipeline({ file: "nova/tonemap.slang", entry: "main", name: "nova tonemap" });
         this.dfgPipeline = createComputePipeline({ file: "nova/dfg.slang", entry: "main", name: "nova dfg" });
+        this.taaPipeline = createComputePipeline({ file: "nova/taa.slang", entry: "main", name: "nova taa" });
         this.exposurePipeline = createComputePipeline({ file: "nova/exposure.slang", entry: "main", name: "nova exposure" });
         this.exposureState = createBuffer({ size: 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova exposure state" });
         this.exposureState.write(new Float32Array([1, 1, 1, 0]));
@@ -210,6 +228,9 @@ export class Renderer {
         this.visibility = createTexture({ width: w, height: h, format: "rg32uint", usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "nova visibility" });
         this.depth = createTexture({ width: w, height: h, format: "depth32float", usage: TextureUsage.DepthStencil, name: "nova depth" });
         this.hdr = createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova hdr" });
+        this.motion = createTexture({ width: w, height: h, format: "rg16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova motion" });
+        this.taaTextures = [0, 1].map((i) => createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: `nova taa ${i}` }));
+        this.taaReset = true;
         this.canvas = createTexture({ width: w, height: h, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova canvas" });
         this.canvasHdr = this.hdrOutput ? createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova canvas hdr" }) : null;
     }
@@ -347,14 +368,21 @@ export class Renderer {
         // Frame constants.
         const f = this.frameFloats, u = this.frameUints;
         f.set(camera.matrixWorldInverse.elements, 0);
-        f.set(camera.projectionMatrix.elements, 16);
-        f.set(viewProj.elements, 32);
-        f.set(new Matrix4().copy(viewProj).invert().elements, 48);
+        // The GPU projection carries the sub-pixel jitter; culling, shadows and the previous-frame matrix stay unjittered.
+        this.prevJitter = this.jitter;
+        this.jitter = this.antialiasing === "taa" ? [halton(this.frameIndex % 16 + 1, 2) - 0.5, halton(this.frameIndex % 16 + 1, 3) - 0.5] : [0, 0];
+        const proj = camera.projectionMatrix.clone();
+        const jx = (2 * this.jitter[0]) / this.width, jy = (-2 * this.jitter[1]) / this.height;
+        if (proj.elements[11] === -1) { proj.elements[8] -= jx; proj.elements[9] -= jy; } else { proj.elements[12] += jx; proj.elements[13] += jy; }
+        const viewProjJ = new Matrix4().multiplyMatrices(proj, camera.matrixWorldInverse);
+        f.set(proj.elements, 16);
+        f.set(viewProjJ.elements, 32);
+        f.set(new Matrix4().copy(viewProjJ).invert().elements, 48);
         f.set(this.hasPrev ? this.prevViewProj.elements : viewProj.elements, 64);
         const cam = new Vector3().setFromMatrixPosition(camera.matrixWorld);
         f.set([cam.x, cam.y, cam.z, 0.1], 80);
         f.set([this.width, this.height, 1 / this.width, 1 / this.height], 84);
-        f.set([0, 0, 0, 0], 88);
+        f.set([this.jitter[0], this.jitter[1], this.prevJitter[0], this.prevJitter[1]], 88);
         if (sun) {
             const toSun = sun.getWorldDirection().negate();
             f.set([toSun.x, toSun.y, toSun.z, sun.angularSize / 2], 92);
@@ -412,7 +440,7 @@ export class Renderer {
         this.environments.build();
         this.resolvePipeline.dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
-            visibility: this.visibility, output: this.hdr.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
+            visibility: this.visibility, output: this.hdr.uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
             size: [this.width, this.height],
         }, [this.width, this.height]);
     }
@@ -454,6 +482,27 @@ export class Renderer {
         }
     }
 
+    private runTaa(): void {
+        if (this.antialiasing !== "taa") {
+            this.taaReset = true;
+            return;
+        }
+        const out = this.taaTextures[this.taaIndex], history = this.taaTextures[1 - this.taaIndex];
+        this.taaPipeline.dispatchThreads({
+            current: this.hdr, history, motion: this.motion, output: out.uav, linearClamp: this.linearClamp, size: [this.width, this.height],
+            blend: 0.1, reset: this.taaReset || !this.hasPrev ? 1 : 0,
+        }, [this.width, this.height]);
+        this.taaReset = false;
+        this.taaIndex = 1 - this.taaIndex;
+    }
+
+    /** Discards the temporal history (TAA); call after a camera cut or teleport. */
+    resetTemporal(): void { this.taaReset = true; }
+
+    private get sceneColor(): GpuTexture {
+        return this.antialiasing === "taa" ? this.taaTextures[1 - this.taaIndex] : this.hdr;
+    }
+
     private runExposure(): void {
         if (!this.autoExposure) {
             this.exposureReset = true;
@@ -471,12 +520,12 @@ export class Renderer {
         const t = this.toneMapping;
         const mode = t === NoToneMapping || t === LinearToneMapping ? 0 : t === AgXToneMapping ? 2 : t === NeutralToneMapping ? 3 : 1;
         this.tonemapPipeline.dispatchThreads({
-            input: this.hdr, output: this.canvas.uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, peakNits: 203, frame: this.frameIndex,
+            input: this.sceneColor, output: this.canvas.uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, peakNits: 203, frame: this.frameIndex,
         }, [this.width, this.height]);
         if (this.canvasHdr) {
             // scRGB (linear Rec.709, 1.0 = 80 nits) for the HDR display path and the EXR screenshot.
             this.tonemapPipeline.dispatchThreads({
-                input: this.hdr, output: this.canvasHdr.uav, size: [this.width, this.height], mode, outputMode: 1, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits, frame: this.frameIndex,
+                input: this.sceneColor, output: this.canvasHdr.uav, size: [this.width, this.height], mode, outputMode: 1, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits, frame: this.frameIndex,
             }, [this.width, this.height]);
         }
     }

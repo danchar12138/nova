@@ -14,6 +14,7 @@ struct Params
     DescriptorHandle<StructuredBuffer<LightData>> lights;
     DescriptorHandle<Texture2D<uint2>> visibility;
     DescriptorHandle<RWTexture2D<float4>> output;
+    DescriptorHandle<RWTexture2D<float2>> motion;
     DescriptorHandle<Texture2D<float4>> dfg;
     DescriptorHandle<SamplerState> linearClamp;
     DescriptorHandle<StructuredBuffer<EnvData>> env;
@@ -62,6 +63,13 @@ float4 sampleSlot(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duv
     return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), uv * t.xy + t.zw, duvdx * t.xy, duvdy * t.xy);
 }
 
+// Motion in uv units (where this pixel was in the previous frame = uv + motion). Both frames are compared without jitter.
+float2 motionVector(FrameData f, float2 pixelNdc, float4 prevClip)
+{
+    float2 currentNdc = pixelNdc - f.jitter.xy * f.screen.zw * float2(2, -2);
+    return (prevClip.xy / prevClip.w - currentNdc) * float2(0.5, -0.5);
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -81,6 +89,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 sky = f.background.a > 1.5 && skyEnv.present != 0 ? envSpecular(skyEnv, viewRay, 0.0)
                    : f.background.a > 0.0 ? f.background.rgb : f.ambient.rgb / kPi;
         p.output[id.xy] = float4(sky * exposure, 1.0);
+        p.motion[id.xy] = motionVector(f, pixelNdc, mul(f.prevViewProj, float4(viewRay, 0.0)));
         return;
     }
 
@@ -101,6 +110,7 @@ void main(uint3 id : SV_DispatchThreadID)
     Barycentrics bary = computeBarycentrics(c0, c1, c2, pixelNdc, f.screen.zw * float2(2, -2));
 
     float3 position = interp3(w0, w1, w2, bary.lambda);
+    p.motion[id.xy] = motionVector(f, pixelNdc, mul(f.prevViewProj, mul(inst.prevWorld, float4(interp3(v0.position, v1.position, v2.position, bary.lambda), 1.0))));
     float3 dpdx = interp3(w0, w1, w2, bary.ddx);
     float3 dpdy = interp3(w0, w1, w2, bary.ddy);
     float2 uv = interp2(v0.uv0, v1.uv0, v2.uv0, bary.lambda);
