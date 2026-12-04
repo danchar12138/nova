@@ -111,6 +111,7 @@ export class UavRef {
     constructor(readonly resource: GpuBuffer | GpuTexture) {}
 }
 
+/** Creation parameters of a {@link GpuBuffer}. */
 export interface BufferDesc {
     /** Size in bytes. */
     size: number;
@@ -121,6 +122,7 @@ export interface BufferDesc {
     name?: string;
 }
 
+/** A GPU buffer. Storage buffers are reachable from shaders through bindless handles. Call dispose() when done. */
 export class GpuBuffer extends GpuObject {
     readonly size: number;
     readonly usage: number;
@@ -156,6 +158,7 @@ export class GpuBuffer extends GpuObject {
     }
 }
 
+/** Creation parameters of a {@link GpuTexture}. */
 export interface TextureDesc {
     /** Texels. */
     width: number;
@@ -172,6 +175,7 @@ export interface TextureDesc {
     name?: string;
 }
 
+/** A GPU texture (2D, array or 3D). Call dispose() when done. */
 export class GpuTexture extends GpuObject {
     readonly width: number;
     readonly height: number;
@@ -221,6 +225,7 @@ export class GpuTexture extends GpuObject {
     }
 }
 
+/** The result of {@link GpuTexture.read}: raw texels with their layout. */
 export interface TextureReadback {
     width: number;
     height: number;
@@ -230,6 +235,7 @@ export interface TextureReadback {
     data: ArrayBuffer;
 }
 
+/** Creation parameters of a {@link GpuSampler}. */
 export interface SamplerDesc {
     filter?: "nearest" | "linear";
     address?: "clamp" | "repeat" | "mirror" | "border";
@@ -237,6 +243,7 @@ export interface SamplerDesc {
     name?: string;
 }
 
+/** A texture sampler, bindless like textures. Call dispose() when done. */
 export class GpuSampler extends GpuObject {
     /** Index in the sampler heap. */
     readonly index: number;
@@ -462,6 +469,7 @@ function packParams(layout: LayoutNode, values: ParamValues | undefined): Packed
 
 // ---- pipelines ----------------------------------------------------------------------------------------------------
 
+/** Creation parameters of a {@link ComputePipeline}. */
 export interface ComputePipelineDesc {
     /** Slang file, relative to the project's `shaders/` directory. */
     file: string;
@@ -497,6 +505,7 @@ class PipelineLayout {
     }
 }
 
+/** A compiled Slang compute shader. Its shader file is watched: edits recompile it in place (hot reload). */
 export class ComputePipeline extends GpuObject {
     private readonly tracked: PipelineLayout;
 
@@ -532,6 +541,7 @@ export class ComputePipeline extends GpuObject {
     }
 }
 
+/** Creation parameters of a {@link GraphicsPipeline}. */
 export interface GraphicsPipelineDesc {
     file: string;
     /** Vertex path: `draw({ vertexCount })`. Exclusive with meshEntry. */
@@ -550,6 +560,7 @@ export interface GraphicsPipelineDesc {
     name?: string;
 }
 
+/** Where and how a {@link GraphicsPipeline.draw} call renders. */
 export interface DrawOptions {
     /** Render targets; must match the pipeline's colorFormats. */
     targets: readonly GpuTexture[];
@@ -565,6 +576,7 @@ export interface DrawOptions {
     clearDepth?: number;
 }
 
+/** A compiled Slang raster pipeline: vertex + pixel, or mesh (+ amplification) + pixel. Hot reloads like {@link ComputePipeline}. */
 export class GraphicsPipeline extends GpuObject {
     private readonly tracked: PipelineLayout;
 
@@ -629,8 +641,13 @@ export function present(texture: GpuTexture): void {
 
 // ---- convenience factories ----------------------------------------------------------------------------------------
 
+/** Creates a {@link GpuBuffer}. Shorthand for `new GpuBuffer(desc)`. */
 export const createBuffer = (desc: BufferDesc): GpuBuffer => new GpuBuffer(desc);
+/** Creates a {@link GpuTexture}. Shorthand for `new GpuTexture(desc)`. */
 export const createTexture = (desc: TextureDesc): GpuTexture => new GpuTexture(desc);
+/** Creates a {@link GpuSampler}. Shorthand for `new GpuSampler(desc)`. */
 export const createSampler = (desc?: SamplerDesc): GpuSampler => new GpuSampler(desc);
+/** Compiles a Slang compute shader. Shorthand for `new ComputePipeline(desc)`. */
 export const createComputePipeline = (desc: ComputePipelineDesc): ComputePipeline => new ComputePipeline(desc);
+/** Compiles a Slang raster pipeline. Shorthand for `new GraphicsPipeline(desc)`. */
 export const createGraphicsPipeline = (desc: GraphicsPipelineDesc): GraphicsPipeline => new GraphicsPipeline(desc);

@@ -1,6 +1,7 @@
 // Errors the script library raises itself. They carry a `code` property (see docs/errors.md), and their stack starts at
 // the caller's line instead of inside the library.
 
+/** An error raised by the nova library. `code` is an error code from docs/errors.md (for example `NV-HANDLE-0001`). */
 export class NovaError extends Error {
     readonly code: string;
     /** The prelude's stack formatter skips library frames for errors with this flag. */

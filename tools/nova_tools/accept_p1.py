@@ -260,15 +260,19 @@ def check_unit_tests(ctx):
 
 
 def check_prior_phases(ctx):
-    """G2: the P0 suite must still pass."""
+    """G2: the suites of every earlier phase must still pass."""
     failures = []
-    for cid, name, standard, fn in A.p0_checks(ctx):
-        status, measured, detail = fn()
-        if status == FAIL:
-            failures.append(f"{cid}: {measured}")
+    suites = [("P0", lambda: A.p0_checks(ctx))]
+    if ctx.number >= 2:
+        suites.append(("P1", lambda: p1_checks(ctx)))
+    for label, checks in suites:
+        for check in checks():
+            status, measured, detail = check[-1]()
+            if status == FAIL:
+                failures.append(f"{check[0]}: {measured}")
     if failures:
         return FAIL, "；".join(failures), ""
-    return PASS, "P0-1 至 P0-5 重新运行全部通过", ""
+    return PASS, "、".join(label for label, _ in suites) + " 的全部验收项重新运行通过", ""
 
 
 def p1_checks(ctx):

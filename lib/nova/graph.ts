@@ -33,6 +33,7 @@ interface PresentPass {
 
 type Pass = ComputePass | RasterPass | PresentPass;
 
+/** An ordered list of compute, raster and present passes that is recorded every frame with execute(). */
 export class RenderGraph {
     private readonly passes: Pass[] = [];
 

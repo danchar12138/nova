@@ -99,7 +99,11 @@ def general_checks(ctx):
     else:
         yield ("G4", "Debug 配置下调试层零错误，退出时零存活 D3D12 对象",
                lambda: (NA, "-", "P0 还没有创建 D3D12 设备的运行时代码（P1 开始）；探针工具只枚举适配器"))
-    yield ("G5", "新增公共 API 都有 JSDoc 和示例", lambda: (NA, "-", "本阶段没有 TypeScript 公共 API（V8 与 TS API 从 P2 开始）"))
+    if ctx.number >= 2:
+        from . import accept_p2
+        yield ("G5", "新增公共 API 都有 JSDoc 和示例", lambda: accept_p2.check_api_docs(ctx))
+    else:
+        yield ("G5", "新增公共 API 都有 JSDoc 和示例", lambda: (NA, "-", "本阶段没有 TypeScript 公共 API（V8 与 TS API 从 P2 开始）"))
     yield ("G6", "涉及模块的架构文档、AGENTS.md 已更新", lambda: check_docs_updated(ctx))
     yield ("G7", "设计决策有 ADR", lambda: check_adrs(ctx))
     yield ("G8", "AI 任务新增数量与通过率", lambda: (NA, "-", "§12.1 第 8 条自 P3 起生效"))
@@ -151,7 +155,8 @@ def check_lint(ctx):
 
 def check_docs_updated(ctx):
     if ctx.number >= 1:
-        arch = [m for m in ("core", "platform", "rhi", "app") if not (REPO / "docs" / "architecture" / f"{m}.md").exists()]
+        modules_needed = ("core", "platform", "rhi", "app") + (("script", "gpu") if ctx.number >= 2 else ())
+        arch = [m for m in modules_needed if not (REPO / "docs" / "architecture" / f"{m}.md").exists()]
         text = (REPO / "AGENTS.md").read_text(encoding="utf-8")
         if arch or f"当前阶段：P{ctx.number}" not in text and f"当前阶段：P{ctx.number + 1}" not in text:
             return FAIL, f"缺少架构文档 {arch}，或 AGENTS.md 当前阶段未更新", ""
@@ -281,7 +286,12 @@ def _p1_checks(ctx):
     return accept_p1.p1_checks(ctx)
 
 
-SUITES = {0: ("仓库与工具链", p0_checks), 1: ("运行时核心与图形设备", _p1_checks)}
+def _p2_checks(ctx):
+    from . import accept_p2
+    return accept_p2.p2_checks(ctx)
+
+
+SUITES = {0: ("仓库与工具链", p0_checks), 1: ("运行时核心与图形设备", _p1_checks), 2: ("脚本宿主与 L1 GPU API", _p2_checks)}
 
 
 def machine_description(ctx):
@@ -345,7 +355,7 @@ def main(args):
     for cid, name, standard, status, measured, detail in rows_specific:
         lines.append(f"| {cid} | {cell(name)} | {cell(standard)} | {ICON[status]} | {cell(measured)} | {cell(detail)} |")
     lines += ["", "> 图例：✅ 通过　❌ 未通过　➖ 本阶段不适用（原因见说明）", ""]
-    lines += ["## 3. 截图与产物", "", "截图在干净克隆中生成并以逐像素读取验证（P1-1、P1-2），不入库。" if number >= 1 else "本阶段没有渲染产物。", "",
+    lines += ["## 3. 截图与产物", "", "截图在干净克隆中生成并以逐像素读取验证（P1-1、P1-2、P2-1、P2-2），不入库。" if number >= 1 else "本阶段没有渲染产物。", "",
               "## 4. 未通过项与说明", ""]
     lines += ([f"- {cid}" for cid in failed] if failed else ["无。"])
     known = (REPO / "docs" / "acceptance" / f"{padded}-notes.md")

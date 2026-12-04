@@ -119,7 +119,7 @@ g.setTimeout = (fn, ms, ...args) => addTimer(fn, ms, false, args);
 g.setInterval = (fn, ms, ...args) => addTimer(fn, Math.max(1, Number(ms) || 1), true, args);
 g.clearTimeout = g.clearInterval = (id) => { timerList.delete(id); };
 g.queueMicrotask = (fn) => { Promise.resolve().then(fn); };
-g.performance = { now: () => native.nowMs(), timeOrigin: native.unixMs() };
+g.performance = { now: () => native.nowMs(), timeOrigin: native.unixMs() - native.nowMs() };
 
 // ---- text encoding ---------------------------------------------------------------------------------------------
 g.TextEncoder = class TextEncoder {

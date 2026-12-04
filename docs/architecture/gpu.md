@@ -1,0 +1,28 @@
+# gpu：L1 GPU 层
+
+层级 4，依赖 core、platform、rhi。代码在 `engine/gpu/`：`Gpu`（资源、管线、命令流）和 `ShaderCompiler`（Slang → DXIL）。
+
+## 资源模型
+
+- 所有对象用不透明 `Id`（`(代 << 32) | (槽 + 1)`，能装进 JS number）。销毁后槽复用但代数加一，过期 id 被拒绝。
+- **bindless**：缓冲和纹理在一张着色器可见描述符表（`MutableSrvUavCbv`，容量 32768）里各有槽位（`ResourceInfo.srvIndex/uavIndex` 是堆内绝对下标），采样器在另一张表（容量 512）。创建表后必须 `resizeDescriptorTable`，否则写描述符会静默失败（pitfalls 9）。
+- **参数块**：着色器的 `ConstantBuffer<Params> p : register(b0)` 作为 root constants（≤128 字节）传入，字段里的 `DescriptorHandle<T>` 被 Slang 降级成 `uint2 {堆下标, 0}`。更大的数据放缓冲里用句柄访问。管线的绑定布局是 [push, 资源表, 采样器表]，PSO 在创建时构建。
+- 纹理和缓冲创建时 `keepInitialState`；每次 dispatch/draw 声明 `reads/writes`，由 TS 库根据参数里的资源自动给出（`tex.uav` 表示读写视图），用于放屏障。
+
+## 参数打包（TypeScript）
+
+`lib/nova/gpu.ts` 按 Slang 反射给出的布局 JSON（`PipelineInfo.layoutJson`：`struct/array/vector/matrix/scalar/handle`，含偏移和大小）把 JS 值写进参数块：标量、向量（数组）、矩阵（按列优先的扁平数组，与 Three.js 一致）、数组、嵌套结构、资源句柄。未知字段名、长度不对、类型不对都抛 `NV-GPU-0007` 并说明字段路径。Slang 把句柄降级成 `uint2`，反射里看不出来，所以 `uint2` 字段接受资源对象。着色器热重载改变布局时，管线对象按 `gpuPipelineVersion` 重新读取布局。
+
+## 帧与线程
+
+游戏线程把命令追加到 `Gpu::recording`，帧末 `takeFrame(frame)` 取走并随 `FramePacket` 交给渲染线程；渲染线程在清屏之后、拷贝到交换链之前执行 `Gpu::execute`（`CmdPresent` 用内置 blit 管线 `lib/shaders/blit.slang` 把纹理画满场景目标）。等到 `frame - 2` 的围栏后调用 `frameCompleted`：释放已退休的槽位并完成回读（两帧延迟，`pollReadbacks` 取结果）。销毁是延迟的：槽位在 GPU 用完所有可能引用它的帧之后才复用。
+
+## 着色器
+
+`ShaderCompiler` 每次编译都重新读取文件。入口点按请求编译到 DXIL（`dxcompiler.dll` + `dxil.dll` 放在 exe 旁），Slang 诊断格式 `error[E30015]: …` 后跟 ` --> 文件:行:列`，原样放进日志。管线记录依赖集合（文件及其 import）；`Gpu::shadersChanged(files)` 只重建依赖命中的管线，成功才替换（旧管线随帧退休），失败记录 `NV-SHADER-0001`（含文件和行号）并继续用旧的。网格着色器管线：`meshEntry`（可选 `amplificationEntry`）+ `pixelEntry`。
+
+## 已知限制（后续阶段处理）
+
+- 没有顶点/索引缓冲的绘制 API（P4 的渲染层需要时加入）；`Vertex/Index/Indirect` 用途位已保留。
+- 回读每次新建暂存资源，适合调试和测试，不适合每帧大量使用。
+- 参数块上限 128 字节。
