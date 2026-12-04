@@ -444,6 +444,9 @@ Result<std::unique_ptr<Gpu>> Gpu::create(const GpuDesc& desc) {
     d.resourceTable = d.device->createDescriptorTable(d.resourceLayout);
     d.samplerTable = d.device->createDescriptorTable(d.samplerLayout);
     if (!d.resourceTable || !d.samplerTable) return makeError(err::GPU_1, "cannot create the bindless descriptor tables");
+    // A new table has no descriptors until it is resized; writeDescriptorTable fails silently on a table of capacity 0.
+    d.device->resizeDescriptorTable(d.resourceTable, kResourceCapacity, false);
+    d.device->resizeDescriptorTable(d.samplerTable, kSamplerCapacity, false);
     d.resourceBase = d.resourceTable->getFirstDescriptorIndexInHeap();
     d.samplerBase = d.samplerTable->getFirstDescriptorIndexInHeap();
 
@@ -833,6 +836,13 @@ void Gpu::frameCompleted(uint64_t completedFrame) {
     }
 }
 
+// NVRHI requires the push constant size to equal the root signature's; the layouts always declare kMaxParamBytes.
+static void setParams(nvrhi::ICommandList* cmd, const void* data, size_t size) {
+    uint32_t words[kMaxParamBytes / 4] = {};
+    std::memcpy(words, data, std::min<size_t>(size, kMaxParamBytes));
+    cmd->setPushConstants(words, kMaxParamBytes);
+}
+
 void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* colorTarget) {
     Impl& d = *impl_;
     if (frame.list.empty()) return;
@@ -898,7 +908,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             state.pipeline = pipeline;
             state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};
             cmd->setComputeState(state);
-            cmd->setPushConstants(c.params.data(), c.params.size());
+            setParams(cmd, c.params.data(), c.params.size());
             cmd->dispatch(c.x, c.y, c.z);
         } else if constexpr (std::is_same_v<T, CmdDraw>) {
             nvrhi::GraphicsPipelineHandle gp;
@@ -944,7 +954,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 state.viewport = vp;
                 state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};
                 cmd->setGraphicsState(state);
-                cmd->setPushConstants(c.params.data(), c.params.size());
+                setParams(cmd, c.params.data(), c.params.size());
                 nvrhi::DrawArguments args;
                 args.vertexCount = c.vertexCount;
                 args.instanceCount = std::max(1u, c.instanceCount);
@@ -956,7 +966,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 state.viewport = vp;
                 state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};
                 cmd->setMeshletState(state);
-                cmd->setPushConstants(c.params.data(), c.params.size());
+                setParams(cmd, c.params.data(), c.params.size());
                 cmd->dispatchMesh(c.groupsX, c.groupsY, c.groupsZ);
             }
         } else if constexpr (std::is_same_v<T, CmdCopyBuffer>) {
@@ -1054,7 +1064,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};
             cmd->setGraphicsState(state);
             uint32_t params[4] = {d.resourceBase + srvIndex, 0, d.samplerBase + d.blitSamplerIndex, 0};
-            cmd->setPushConstants(params, sizeof(params));
+            setParams(cmd, params, sizeof(params));
             nvrhi::DrawArguments args;
             args.vertexCount = 3;
             cmd->draw(args);

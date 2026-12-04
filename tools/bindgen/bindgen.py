@@ -185,7 +185,7 @@ def gen_dts(structs, functions):
     out.append("  /** Maps a position in the bundled JS to the original TS source, or null. */\n  mapPosition(file: string, line: number, column: number): [string, number, number, string] | null;\n")
     out.append("  /** Reports an object that was garbage collected without dispose() (NV-LEAK-0001). */\n  reportLeak(kind: string, name: string, created: string): void;\n")
     out.append("  utf8Encode(text: string): Uint8Array;\n  utf8Decode(bytes: Uint8Array): string;\n")
-    out.append("}\n")
+    out.append("}\n\n/** The native object; the `nova-native` module exports it. */\nexport declare const native: Native;\n")
     return "".join(out)
 
 

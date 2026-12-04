@@ -1,0 +1,109 @@
+// Application lifecycle (PLAN section 12.5): per-frame callbacks, a fixed-rate update and the game clock.
+//
+//   import { onStart, onFrame, onFixedUpdate, time } from "nova";
+//   onFrame((dt) => { ... });   // dt in seconds
+//
+// The engine calls the callbacks on the game thread, once per frame, in the order: onStart (once), fixed updates,
+// frame callbacks. A callback that throws is logged with its TS source line; callbacks stay paused until the next
+// successful hot reload.
+
+import { native } from "nova-native";
+import { pollReadbacks } from "./gpu";
+
+/** The game clock. Updated by the engine before the callbacks of a frame run. */
+export const time = {
+    /** Seconds the previous frame took. */
+    delta: 0,
+    /** Seconds since the script started (restarts at 0 after a hot reload). */
+    elapsed: 0,
+    /** Frames since the engine started (1 in the first frame; continues across hot reloads). */
+    frame: 0,
+    /** Step of onFixedUpdate callbacks in seconds. */
+    fixedDelta: 1 / 60,
+};
+
+/** Upper bound of fixed steps per frame; beyond it the simulation slows down instead of spiralling. */
+const maxFixedStepsPerFrame = 8;
+
+type FrameCallback = (dt: number) => void;
+
+const startCallbacks: Array<() => void> = [];
+const frameCallbacks = new Set<FrameCallback>();
+const fixedCallbacks = new Set<FrameCallback>();
+let fixedAccumulator = 0;
+let started = false;
+
+// Resources created by an earlier version of the script (before a hot reload) are released after the new version had its
+// first frame, so the picture never flickers; resources marked persist() survive.
+const generation = native.gpuBeginGeneration();
+let releasedOldGeneration = false;
+
+/** Registers a callback that runs once, right before the first frame of this script version. */
+export function onStart(callback: () => void): void {
+    if (started) queueMicrotask(callback);
+    else startCallbacks.push(callback);
+}
+
+/**
+ * Registers a per-frame callback. `dt` is the frame time in seconds.
+ * @returns a function that removes the callback.
+ */
+export function onFrame(callback: FrameCallback): () => void {
+    frameCallbacks.add(callback);
+    return () => void frameCallbacks.delete(callback);
+}
+
+/**
+ * Registers a fixed-rate callback (`time.fixedDelta`, 60 Hz by default). It runs zero or more times per frame so that
+ * simulated time matches game time.
+ * @returns a function that removes the callback.
+ */
+export function onFixedUpdate(callback: FrameCallback): () => void {
+    fixedCallbacks.add(callback);
+    return () => void fixedCallbacks.delete(callback);
+}
+
+/** Sets the fixed update rate in Hz (1..1000). */
+export function setFixedRate(hz: number): void {
+    if (!(hz >= 1 && hz <= 1000)) throw new RangeError(`setFixedRate: hz must be between 1 and 1000, got ${hz}`);
+    time.fixedDelta = 1 / hz;
+}
+
+/** Runs `callback` when this version of the script is replaced by a hot reload or the engine shuts down. */
+export function onDispose(callback: () => void): void {
+    import.meta.hot?.dispose(() => callback());
+}
+
+interface NovaHooks {
+    frame(dt: number, frame: number): void;
+}
+
+(globalThis as unknown as { __nova: NovaHooks }).__nova = {
+    frame(dt: number, frame: number): void {
+        time.delta = dt;
+        time.elapsed += dt;
+        time.frame = frame;
+        pollReadbacks();
+
+        if (!started) {
+            started = true;
+            for (const callback of startCallbacks.splice(0)) callback();
+        }
+
+        fixedAccumulator += dt;
+        let steps = 0;
+        while (fixedAccumulator >= time.fixedDelta && steps < maxFixedStepsPerFrame) {
+            for (const callback of [...fixedCallbacks]) callback(time.fixedDelta);
+            fixedAccumulator -= time.fixedDelta;
+            steps++;
+        }
+        if (steps === maxFixedStepsPerFrame) fixedAccumulator = 0;
+
+        for (const callback of [...frameCallbacks]) callback(dt);
+
+        if (!releasedOldGeneration) {
+            releasedOldGeneration = true;
+            native.gpuReleaseBefore(generation);
+        }
+    },
+};

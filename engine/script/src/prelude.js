@@ -98,6 +98,8 @@ Error.prepareStackTrace = (error, sites) => {
       const mapped = native.mapPosition(file, line, col);
       if (mapped) { where = `${mapped[0]}:${mapped[1]}:${mapped[2]}`; if (mapped[3] && !fn) fn = mapped[3]; }
     }
+    // Errors the engine library raises on behalf of the caller (error.userFrames = true) start at the caller's line.
+    if (error.userFrames && where.replace(/\\/g, "/").includes("/lib/nova/")) continue;
     out += fn ? `\n    at ${fn} (${where})` : `\n    at ${where}`;
   }
   return out;

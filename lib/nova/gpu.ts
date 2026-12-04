@@ -1,0 +1,608 @@
+// L1 GPU API (PLAN section 12.5): typed wrappers over the native GPU layer. Resources are bindless: a shader reaches a
+// texture, buffer or sampler through a `DescriptorHandle<T>` field of its parameter block, and `dispatch` / `draw` pack
+// plain JS values into that block using the layout the Slang compiler reported.
+//
+// Every wrapper has dispose(). Using an object after dispose() throws NV-HANDLE-0001 and names where it was created;
+// dropping one without dispose() is reported as NV-LEAK-0001 when it is garbage collected.
+
+import { native } from "nova-native";
+import type { ReadbackResult } from "nova-native";
+import { NovaError, callerLocation } from "./errors";
+
+// ---- usage flags --------------------------------------------------------------------------------------------------
+
+/** Buffer usage bits. Combine with `|`. */
+export const BufferUsage = {
+    /** Read and written by shaders through a bindless handle. */
+    Storage: 1,
+    Vertex: 2,
+    Index: 4,
+    Indirect: 8,
+    /** Can be the source of a copy or readback. */
+    CopySrc: 16,
+    /** Can be the destination of a copy or upload. */
+    CopyDst: 32,
+} as const;
+
+/** Texture usage bits. Combine with `|`. */
+export const TextureUsage = {
+    /** Sampled by shaders (SRV). */
+    Sampled: 1,
+    /** Written by compute shaders (UAV). */
+    Storage: 2,
+    RenderTarget: 4,
+    DepthStencil: 8,
+    CopySrc: 16,
+    CopyDst: 32,
+} as const;
+
+// ---- shared base: lifetime tracking -------------------------------------------------------------------------------
+
+interface LeakRecord {
+    kind: string;
+    name: string;
+    created: string;
+    id: number;
+    disposed: boolean;
+}
+
+const leakRegistry = new FinalizationRegistry<LeakRecord>((record) => {
+    if (record.disposed) return;
+    native.reportLeak(record.kind, record.name, record.created);
+    try {
+        native.gpuDestroy(record.id);
+    } catch {
+        // the object may already be gone because the engine shut down or reloaded; nothing left to do
+    }
+});
+
+/** Anything backed by a native GPU object. */
+export abstract class GpuObject {
+    /** Debug name shown in logs and captures. */
+    readonly name: string;
+    /** Opaque native id. Stale ids are rejected by the engine. */
+    readonly id: number;
+    /** `file:line:col` of the call that created this object. */
+    readonly createdAt: string;
+    private readonly record: LeakRecord;
+
+    protected constructor(kind: string, id: number, name: string) {
+        this.id = id;
+        this.name = name;
+        this.createdAt = callerLocation();
+        this.record = { kind, name, created: this.createdAt, id, disposed: false };
+        leakRegistry.register(this, this.record, this.record);
+    }
+
+    /** True after dispose(). */
+    get disposed(): boolean {
+        return this.record.disposed;
+    }
+
+    /** Releases the GPU object once the GPU has finished every frame that may still use it. Calling it twice is an error. */
+    dispose(): void {
+        this.alive("dispose");
+        this.record.disposed = true;
+        leakRegistry.unregister(this.record);
+        native.gpuDestroy(this.id);
+    }
+
+    /** Keeps this object alive across script hot reloads (otherwise it is released after the reload). */
+    persist(on = true): this {
+        this.alive("persist");
+        native.gpuSetPersistent(this.id, on);
+        return this;
+    }
+
+    protected alive(what: string): void {
+        if (this.record.disposed) {
+            throw new NovaError(
+                "NV-HANDLE-0001",
+                `${this.record.kind} '${this.name}' was used after dispose() (${what}). It was created at ${this.createdAt}.`,
+            );
+        }
+    }
+}
+
+// ---- resources ----------------------------------------------------------------------------------------------------
+
+/** Shader-visible view selection: pass `texture.uav` for a `RWTexture2D<...>` field, plain `texture` for `Texture2D<...>`. */
+export class UavRef {
+    constructor(readonly resource: GpuBuffer | GpuTexture) {}
+}
+
+export interface BufferDesc {
+    /** Size in bytes. */
+    size: number;
+    /** BufferUsage bits. */
+    usage: number;
+    /** Bytes per element for `StructuredBuffer<T>`; omit for a raw `ByteAddressBuffer`. */
+    stride?: number;
+    name?: string;
+}
+
+export class GpuBuffer extends GpuObject {
+    readonly size: number;
+    readonly usage: number;
+    /** Heap index of the read-only view. */
+    readonly srvIndex: number;
+    /** Heap index of the read-write view (storage buffers). */
+    readonly uavIndex: number;
+
+    constructor(desc: BufferDesc) {
+        const info = native.gpuCreateBuffer({ ...desc, name: desc.name ?? "buffer" });
+        super("GpuBuffer", info.id!, desc.name ?? "buffer");
+        this.size = desc.size;
+        this.usage = desc.usage;
+        this.srvIndex = info.srvIndex!;
+        this.uavIndex = info.uavIndex!;
+    }
+
+    /** Selects the read-write view for a shader parameter. */
+    get uav(): UavRef {
+        return new UavRef(this);
+    }
+
+    /** Queues an upload, executed at the start of the next frame. `offset` and sizes are in bytes. */
+    write(data: ArrayBufferView | ArrayBuffer, offset = 0): void {
+        this.alive("write");
+        native.gpuWriteBuffer(this.id, offset, data);
+    }
+
+    /** Reads `size` bytes back to the CPU. The promise resolves about two frames later. */
+    read(offset = 0, size = this.size - offset): Promise<ArrayBuffer> {
+        this.alive("read");
+        return waitReadback(native.gpuReadBuffer(this.id, offset, size)).then((r) => toArrayBuffer(r.data));
+    }
+}
+
+export interface TextureDesc {
+    /** Texels. */
+    width: number;
+    /** Texels. */
+    height: number;
+    /** Texels; more than 1 makes a 3D texture. */
+    depth?: number;
+    arrayLayers?: number;
+    mipLevels?: number;
+    /** For example "rgba8unorm", "rgba16float", "r32float", "d32float". */
+    format?: string;
+    /** TextureUsage bits; defaults to Sampled. */
+    usage?: number;
+    name?: string;
+}
+
+export class GpuTexture extends GpuObject {
+    readonly width: number;
+    readonly height: number;
+    readonly format: string;
+    /** Heap index of the sampled view. */
+    readonly srvIndex: number;
+    /** Heap index of the storage view (only when created with TextureUsage.Storage). */
+    readonly uavIndex: number;
+
+    constructor(desc: TextureDesc) {
+        const info = native.gpuCreateTexture({ ...desc, name: desc.name ?? "texture" });
+        super("GpuTexture", info.id!, desc.name ?? "texture");
+        this.width = desc.width;
+        this.height = desc.height;
+        this.format = desc.format ?? "rgba8unorm";
+        this.srvIndex = info.srvIndex!;
+        this.uavIndex = info.uavIndex!;
+    }
+
+    /** Selects the storage view for a shader parameter. */
+    get uav(): UavRef {
+        return new UavRef(this);
+    }
+
+    /** Queues an upload of one mip level of one layer. `rowPitch` is in bytes, 0 means tightly packed. */
+    write(data: ArrayBufferView | ArrayBuffer, options: { mip?: number; layer?: number; rowPitch?: number } = {}): void {
+        this.alive("write");
+        native.gpuWriteTexture(this.id, options.mip ?? 0, options.layer ?? 0, options.rowPitch ?? 0, data);
+    }
+
+    /** Clears a color texture to the given color (components 0..1) at the start of the next frame's commands. */
+    clear(color: readonly [number, number, number, number] = [0, 0, 0, 1]): void {
+        this.alive("clear");
+        native.gpuClearTexture(this.id, color[0], color[1], color[2], color[3], 1);
+    }
+
+    /** Reads the texture back (about two frames later). */
+    read(): Promise<TextureReadback> {
+        this.alive("read");
+        return waitReadback(native.gpuReadTexture(this.id)).then((r) => ({
+            width: r.width!,
+            height: r.height!,
+            rowPitch: r.rowPitch!,
+            format: r.format!,
+            data: toArrayBuffer(r.data),
+        }));
+    }
+}
+
+export interface TextureReadback {
+    width: number;
+    height: number;
+    /** Bytes between rows. */
+    rowPitch: number;
+    format: string;
+    data: ArrayBuffer;
+}
+
+export interface SamplerDesc {
+    filter?: "nearest" | "linear";
+    address?: "clamp" | "repeat" | "mirror" | "border";
+    maxAnisotropy?: number;
+    name?: string;
+}
+
+export class GpuSampler extends GpuObject {
+    /** Index in the sampler heap. */
+    readonly index: number;
+
+    constructor(desc: SamplerDesc = {}) {
+        const info = native.gpuCreateSampler({ ...desc, name: desc.name ?? "sampler" });
+        super("GpuSampler", info.id!, desc.name ?? "sampler");
+        this.index = info.srvIndex!;
+    }
+}
+
+// ---- readbacks ----------------------------------------------------------------------------------------------------
+
+const pendingReadbacks = new Map<number, { resolve: (r: ReadbackResult) => void; reject: (e: Error) => void }>();
+
+function waitReadback(ticket: number): Promise<ReadbackResult> {
+    return new Promise((resolve, reject) => pendingReadbacks.set(ticket, { resolve, reject }));
+}
+
+function toArrayBuffer(data: ArrayBuffer | ArrayBufferView | number[] | undefined): ArrayBuffer {
+    if (data instanceof ArrayBuffer) return data;
+    if (ArrayBuffer.isView(data)) return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+    return new ArrayBuffer(0);
+}
+
+/** Called once per frame by nova/app: delivers finished readbacks. */
+export function pollReadbacks(): void {
+    if (pendingReadbacks.size === 0) return;
+    for (const result of native.gpuPollReadbacks()) {
+        const waiter = pendingReadbacks.get(result.ticket!);
+        if (!waiter) continue;
+        pendingReadbacks.delete(result.ticket!);
+        if (result.failed) waiter.reject(new NovaError("NV-GPU-0007", "the GPU readback failed (see the log)"));
+        else waiter.resolve(result);
+    }
+}
+
+// ---- parameter blocks ---------------------------------------------------------------------------------------------
+
+interface LayoutNode {
+    kind: "struct" | "array" | "vector" | "matrix" | "scalar" | "handle";
+    size: number;
+    offset?: number;
+    name?: string;
+    scalar?: string;
+    count?: number;
+    stride?: number;
+    rows?: number;
+    cols?: number;
+    columnMajor?: boolean;
+    element?: LayoutNode;
+    fields?: LayoutNode[];
+}
+
+/** Values for a shader's parameter block, keyed by field name. */
+export type ParamValues = Record<string, unknown>;
+
+interface PackContext {
+    reads: Set<number>;
+    writes: Set<number>;
+}
+
+function isBindable(value: unknown): value is GpuBuffer | GpuTexture | GpuSampler | UavRef {
+    return value instanceof GpuBuffer || value instanceof GpuTexture || value instanceof GpuSampler || value instanceof UavRef;
+}
+
+function writeScalar(view: DataView, offset: number, scalar: string | undefined, value: number): void {
+    switch (scalar) {
+        case "float": view.setFloat32(offset, value, true); break;
+        case "int": view.setInt32(offset, value, true); break;
+        case "uint": view.setUint32(offset, value >>> 0, true); break;
+        case "bool": view.setUint32(offset, value ? 1 : 0, true); break;
+        case "half":
+        case "int16":
+        case "uint16":
+            view.setUint16(offset, value & 0xffff, true);
+            break;
+        default:
+            throw new NovaError("NV-GPU-0007", `parameter scalar type '${scalar}' is not supported in a parameter block`);
+    }
+}
+
+function scalarSize(scalar: string | undefined): number {
+    return scalar === "half" || scalar === "int16" || scalar === "uint16" ? 2 : 4;
+}
+
+function numbersOf(value: unknown, path: string): ArrayLike<number> {
+    if (Array.isArray(value) || ArrayBuffer.isView(value)) return value as ArrayLike<number>;
+    throw new NovaError("NV-GPU-0007", `parameter '${path}' must be an array of numbers, got ${describe(value)}`);
+}
+
+function describe(value: unknown): string {
+    if (value === undefined) return "undefined";
+    if (value === null) return "null";
+    if (Array.isArray(value)) return "an array";
+    return typeof value === "object" ? `an object (${(value as object).constructor?.name ?? "Object"})` : `a ${typeof value}`;
+}
+
+function packHandle(view: DataView, offset: number, value: unknown, path: string, ctx: PackContext): void {
+    if (!isBindable(value)) {
+        throw new NovaError(
+            "NV-GPU-0007",
+            `parameter '${path}' is a resource handle: pass a GpuTexture, GpuBuffer or GpuSampler (use \`.uav\` for read-write views), got ${describe(value)}`,
+        );
+    }
+    let index: number;
+    if (value instanceof GpuSampler) {
+        index = value.index;
+    } else if (value instanceof UavRef) {
+        value.resource["alive"]("bind as UAV");
+        index = value.resource.uavIndex;
+        if (index === 0xffffffff) {
+            throw new NovaError("NV-GPU-0007", `parameter '${path}': '${value.resource.name}' has no read-write view; create it with the Storage usage bit`);
+        }
+        ctx.writes.add(value.resource.id);
+    } else {
+        value["alive"]("bind as SRV");
+        index = value.srvIndex;
+        if (index === 0xffffffff) {
+            throw new NovaError("NV-GPU-0007", `parameter '${path}': '${value.name}' has no read-only view`);
+        }
+        ctx.reads.add(value.id);
+    }
+    view.setUint32(offset, index, true);
+    view.setUint32(offset + 4, 0, true);
+}
+
+function packNode(view: DataView, base: number, node: LayoutNode, value: unknown, path: string, ctx: PackContext): void {
+    switch (node.kind) {
+        case "struct": {
+            if (typeof value !== "object" || value === null || Array.isArray(value)) {
+                throw new NovaError("NV-GPU-0007", `parameter '${path}' must be an object, got ${describe(value)}`);
+            }
+            const fields = node.fields ?? [];
+            const known = new Set(fields.map((f) => f.name));
+            for (const key of Object.keys(value)) {
+                if (!known.has(key)) {
+                    throw new NovaError(
+                        "NV-GPU-0007",
+                        `parameter '${path ? path + "." : ""}${key}' does not exist in the shader. Fields: ${fields.map((f) => f.name).join(", ") || "(none)"}`,
+                    );
+                }
+            }
+            for (const field of fields) {
+                const fieldPath = path ? `${path}.${field.name}` : field.name!;
+                const fieldValue = (value as Record<string, unknown>)[field.name!];
+                // Omitted fields stay zero. Handles lower to a plain uint2, so a missing resource cannot be told from a
+                // missing vector here; the shader then reads heap slot 0.
+                if (fieldValue === undefined) continue;
+                packNode(view, base + (field.offset ?? 0), field, fieldValue, fieldPath, ctx);
+            }
+            return;
+        }
+        case "scalar":
+            if (typeof value === "boolean") value = value ? 1 : 0;
+            if (typeof value !== "number") throw new NovaError("NV-GPU-0007", `parameter '${path}' must be a number, got ${describe(value)}`);
+            writeScalar(view, base, node.scalar, value);
+            return;
+        case "vector": {
+            // A uint2 doubles as the lowering of DescriptorHandle<T>, so a resource is accepted wherever a uint2 is.
+            if (isBindable(value)) {
+                packHandle(view, base, value, path, ctx);
+                return;
+            }
+            const values = numbersOf(value, path);
+            if (values.length !== node.count) {
+                throw new NovaError("NV-GPU-0007", `parameter '${path}' needs ${node.count} numbers, got ${values.length}`);
+            }
+            const step = scalarSize(node.scalar);
+            for (let i = 0; i < values.length; i++) writeScalar(view, base + i * step, node.scalar, values[i]);
+            return;
+        }
+        case "matrix": {
+            // JS matrices are flat column-major (like Three.js); the shader layout decides the in-memory order.
+            const values = numbersOf(value, path);
+            const rows = node.rows!, cols = node.cols!;
+            if (values.length !== rows * cols) {
+                throw new NovaError("NV-GPU-0007", `parameter '${path}' needs ${rows * cols} numbers (column-major), got ${values.length}`);
+            }
+            const step = scalarSize(node.scalar);
+            for (let c = 0; c < cols; c++) {
+                for (let r = 0; r < rows; r++) {
+                    const v = values[c * rows + r];
+                    // Slang's default layout stores a matrix column after column; a row-major layout stores rows.
+                    const slot = node.columnMajor === false ? r * cols + c : c * rows + r;
+                    writeScalar(view, base + slot * step, node.scalar, v);
+                }
+            }
+            return;
+        }
+        case "array": {
+            if (!Array.isArray(value) && !ArrayBuffer.isView(value)) {
+                throw new NovaError("NV-GPU-0007", `parameter '${path}' must be an array, got ${describe(value)}`);
+            }
+            const items = value as ArrayLike<unknown>;
+            if (items.length > node.count!) {
+                throw new NovaError("NV-GPU-0007", `parameter '${path}' has ${items.length} elements, the shader array holds ${node.count}`);
+            }
+            for (let i = 0; i < items.length; i++) {
+                packNode(view, base + i * node.stride!, node.element!, items[i], `${path}[${i}]`, ctx);
+            }
+            return;
+        }
+        case "handle":
+            packHandle(view, base, value, path, ctx);
+            return;
+    }
+}
+
+interface Packed {
+    bytes: Uint8Array;
+    reads: number[];
+    writes: number[];
+}
+
+function packParams(layout: LayoutNode, values: ParamValues | undefined): Packed {
+    const size = (layout.size + 3) & ~3;
+    const buffer = new ArrayBuffer(size);
+    const ctx: PackContext = { reads: new Set(), writes: new Set() };
+    if (values !== undefined) packNode(new DataView(buffer), 0, layout, values, "", ctx);
+    return { bytes: new Uint8Array(buffer), reads: [...ctx.reads], writes: [...ctx.writes] };
+}
+
+// ---- pipelines ----------------------------------------------------------------------------------------------------
+
+export interface ComputePipelineDesc {
+    /** Slang file, relative to the project's `shaders/` directory. */
+    file: string;
+    /** Entry point name; defaults to "main". */
+    entry?: string;
+    name?: string;
+}
+
+export class ComputePipeline extends GpuObject {
+    /** Threads per group declared by `[numthreads(x, y, z)]`. */
+    readonly threadGroup: readonly [number, number, number];
+    private readonly layout: LayoutNode;
+
+    constructor(desc: ComputePipelineDesc) {
+        const info = native.gpuCreateComputePipeline({ ...desc, name: desc.name ?? desc.file });
+        super("ComputePipeline", info.id!, desc.name ?? desc.file);
+        this.layout = JSON.parse(info.layoutJson ?? "{}") as LayoutNode;
+        const tg = info.threadGroup ?? [1, 1, 1];
+        this.threadGroup = [tg[0], tg[1], tg[2]];
+    }
+
+    /**
+     * Records a dispatch of `groups` thread groups. `params` fills the shader's parameter block by field name.
+     * Resources passed through `.uav` count as written, all other resources as read (for barriers).
+     */
+    dispatch(params: ParamValues | undefined, groups: readonly [number, number?, number?]): void {
+        this.alive("dispatch");
+        const packed = packParams(this.layout, params);
+        native.gpuDispatch(this.id, packed.bytes, groups[0], groups[1] ?? 1, groups[2] ?? 1, packed.reads, packed.writes);
+    }
+
+    /** Like dispatch, but takes the number of threads (texels) to cover and rounds the group count up. */
+    dispatchThreads(params: ParamValues | undefined, threads: readonly [number, number?, number?]): void {
+        const [gx, gy, gz] = this.threadGroup;
+        this.dispatch(params, [
+            Math.ceil(threads[0] / gx),
+            Math.ceil((threads[1] ?? 1) / gy),
+            Math.ceil((threads[2] ?? 1) / gz),
+        ]);
+    }
+}
+
+export interface GraphicsPipelineDesc {
+    file: string;
+    /** Vertex path: `draw({ vertexCount })`. Exclusive with meshEntry. */
+    vertexEntry?: string;
+    /** Mesh path: `draw({ groups })`. Exclusive with vertexEntry. */
+    meshEntry?: string;
+    amplificationEntry?: string;
+    pixelEntry: string;
+    colorFormats?: string[];
+    depthFormat?: string;
+    cull?: "none" | "back" | "front";
+    blend?: "none" | "alpha" | "additive";
+    depthTest?: boolean;
+    depthWrite?: boolean;
+    depthCompare?: string;
+    name?: string;
+}
+
+export interface DrawOptions {
+    /** Render targets; must match the pipeline's colorFormats. */
+    targets: readonly GpuTexture[];
+    depth?: GpuTexture;
+    /** Vertex path. */
+    vertexCount?: number;
+    instanceCount?: number;
+    /** Mesh path: thread groups to launch. */
+    groups?: readonly [number, number?, number?];
+    /** Clear the targets to this color before drawing. */
+    clearColor?: readonly [number, number, number, number];
+    /** Clear the depth target to this value (1 = far) before drawing. */
+    clearDepth?: number;
+}
+
+export class GraphicsPipeline extends GpuObject {
+    private readonly layout: LayoutNode;
+
+    constructor(desc: GraphicsPipelineDesc) {
+        const info = native.gpuCreateGraphicsPipeline({ ...desc, name: desc.name ?? desc.file });
+        super("GraphicsPipeline", info.id!, desc.name ?? desc.file);
+        this.layout = JSON.parse(info.layoutJson ?? "{}") as LayoutNode;
+    }
+
+    draw(params: ParamValues | undefined, options: DrawOptions): void {
+        this.alive("draw");
+        const packed = packParams(this.layout, params);
+        for (const target of options.targets) target["alive"]("draw target");
+        options.depth?.["alive"]("draw depth target");
+        const groups = options.groups ?? [1, 1, 1];
+        native.gpuDraw(
+            {
+                pipeline: this.id,
+                colorTargets: options.targets.map((t) => t.id),
+                depthTarget: options.depth?.id ?? 0,
+                vertexCount: options.vertexCount ?? 0,
+                instanceCount: options.instanceCount ?? 1,
+                groupsX: groups[0],
+                groupsY: groups[1] ?? 1,
+                groupsZ: groups[2] ?? 1,
+                clearColor: options.clearColor !== undefined,
+                clearValue: options.clearColor ? [...options.clearColor] : [],
+                clearDepth: options.clearDepth !== undefined,
+                depthValue: options.clearDepth ?? 1,
+                reads: packed.reads,
+                writes: packed.writes,
+            },
+            packed.bytes,
+        );
+    }
+}
+
+// ---- commands -----------------------------------------------------------------------------------------------------
+
+/** Copies bytes between buffers (executed in recording order at the start of the next frame). */
+export function copyBuffer(src: GpuBuffer, dst: GpuBuffer, size: number, srcOffset = 0, dstOffset = 0): void {
+    src["alive"]("copyBuffer source");
+    dst["alive"]("copyBuffer destination");
+    native.gpuCopyBuffer(src.id, dst.id, srcOffset, dstOffset, size);
+}
+
+/** Copies a whole texture to another of the same size and format. */
+export function copyTexture(src: GpuTexture, dst: GpuTexture): void {
+    src["alive"]("copyTexture source");
+    dst["alive"]("copyTexture destination");
+    native.gpuCopyTexture(src.id, dst.id);
+}
+
+/**
+ * Shows a texture in the window: at the end of the frame it is drawn over the whole render target. The last present of a
+ * frame wins. In headless runs it is what screenshots capture.
+ */
+export function present(texture: GpuTexture): void {
+    texture["alive"]("present");
+    native.gpuPresent(texture.id);
+}
+
+// ---- convenience factories ----------------------------------------------------------------------------------------
+
+export const createBuffer = (desc: BufferDesc): GpuBuffer => new GpuBuffer(desc);
+export const createTexture = (desc: TextureDesc): GpuTexture => new GpuTexture(desc);
+export const createSampler = (desc?: SamplerDesc): GpuSampler => new GpuSampler(desc);
+export const createComputePipeline = (desc: ComputePipelineDesc): ComputePipeline => new ComputePipeline(desc);
+export const createGraphicsPipeline = (desc: GraphicsPipelineDesc): GraphicsPipeline => new GraphicsPipeline(desc);

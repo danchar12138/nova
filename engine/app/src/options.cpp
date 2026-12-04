@@ -17,14 +17,14 @@ const std::map<std::string, std::string>& futureOptions() {
     static const std::map<std::string, std::string> table = {
         {"mode", "P4"},     {"upscaler", "P5"}, {"quality", "P5"},   {"framegen", "P5"}, {"reflex", "P5"},
         {"shots", "P3"},    {"speed", "P3"},    {"seed", "P3"},      {"deterministic", "P3"}, {"input", "P3"},
-        {"record-input", "P3"}, {"scene", "P4"}, {"spp", "P7"},      {"inspect", "P2"},   {"debug", "P3"},
+        {"record-input", "P3"}, {"scene", "P4"}, {"spp", "P7"},      {"debug", "P3"},
         {"denoiser", "P9"}, {"gi", "P9"},
     };
     return table;
 }
 
 const char* kValidKeys =
-    "autoshot, frames, headless, adapter, res, window, validation, hdr, vsync, inject, clear";
+    "autoshot, frames, headless, adapter, res, window, validation, hdr, vsync, inject, clear, inspect, hot";
 
 Error usage(const std::string& message) {
     return makeError(err::APP_1, message + ". Valid options: " + kValidKeys);
@@ -94,6 +94,7 @@ Result<void> loadProjectFile(const std::filesystem::path& file, RunOptions& opti
     }
     try {
         options.projectName = doc.value("name", options.projectName);
+        options.entry = doc.value("entry", options.entry);
         if (doc.contains("window")) {
             const auto& w = doc["window"];
             options.width = w.value("width", options.width);
@@ -194,6 +195,12 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
 #else
             return usage("inject is only available in Debug and Dev builds");
 #endif
+        } else if (key == "inspect") {
+            if (!parseUint(value, number) || number < 1024 || number > 65535) return usage("inspect must be a TCP port between 1024 and 65535");
+            options.inspectPort = static_cast<int>(number);
+        } else if (key == "hot") {
+            if (!parseBool(value, flag)) return usage("hot must be 0 or 1");
+            options.hotReload = flag;
         } else if (key == "clear") {
             if (auto r = parseClear(value, options.clearColor); !r) return r.error();
         } else if (auto it = futureOptions().find(key); it != futureOptions().end()) {

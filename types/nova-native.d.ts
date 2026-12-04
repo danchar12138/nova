@@ -222,3 +222,6 @@ export interface Native {
   utf8Encode(text: string): Uint8Array;
   utf8Decode(bytes: Uint8Array): string;
 }
+
+/** The native object; the `nova-native` module exports it. */
+export declare const native: Native;

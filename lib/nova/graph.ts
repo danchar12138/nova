@@ -1,0 +1,94 @@
+// Minimal render graph (PLAN section 12.5): an ordered list of compute, raster and present passes recorded per frame.
+// Barriers come from the resources each pass binds; passes run in declaration order.
+//
+//   const graph = new RenderGraph();
+//   graph.compute("fill", pipeline, { out: texture.uav }, { threads: [w, h] });
+//   graph.present(texture);
+//   onFrame(() => graph.execute());
+
+import { ComputePipeline, GraphicsPipeline, GpuTexture, present, type DrawOptions, type ParamValues } from "./gpu";
+import { NovaError } from "./errors";
+
+interface ComputePass {
+    kind: "compute";
+    name: string;
+    pipeline: ComputePipeline;
+    params: ParamValues | (() => ParamValues);
+    size: { groups?: readonly [number, number?, number?]; threads?: readonly [number, number?, number?] };
+}
+
+interface RasterPass {
+    kind: "raster";
+    name: string;
+    pipeline: GraphicsPipeline;
+    params: ParamValues | (() => ParamValues);
+    draw: DrawOptions | (() => DrawOptions);
+}
+
+interface PresentPass {
+    kind: "present";
+    name: string;
+    texture: GpuTexture;
+}
+
+type Pass = ComputePass | RasterPass | PresentPass;
+
+export class RenderGraph {
+    private readonly passes: Pass[] = [];
+
+    /**
+     * Adds a compute pass. `params` may be a function so values (time, camera) are evaluated each frame.
+     * Give exactly one of `groups` (thread groups) or `threads` (threads to cover; rounded up to whole groups).
+     */
+    compute(
+        name: string,
+        pipeline: ComputePipeline,
+        params: ParamValues | (() => ParamValues),
+        size: ComputePass["size"],
+    ): this {
+        if ((size.groups === undefined) === (size.threads === undefined)) {
+            throw new NovaError("NV-GPU-0007", `compute pass '${name}': give exactly one of 'groups' or 'threads'`);
+        }
+        this.passes.push({ kind: "compute", name, pipeline, params, size });
+        return this;
+    }
+
+    /** Adds a raster pass (vertex or mesh path, depending on the pipeline) drawing into `draw.targets`. */
+    raster(name: string, pipeline: GraphicsPipeline, params: ParamValues | (() => ParamValues), draw: DrawOptions | (() => DrawOptions)): this {
+        this.passes.push({ kind: "raster", name, pipeline, params, draw });
+        return this;
+    }
+
+    /** Shows `texture` in the window at the end of the frame. */
+    present(texture: GpuTexture, name = "present"): this {
+        this.passes.push({ kind: "present", name, texture });
+        return this;
+    }
+
+    /** Names of the passes in execution order. */
+    get passNames(): readonly string[] {
+        return this.passes.map((p) => p.name);
+    }
+
+    /** Records every pass for this frame. */
+    execute(): void {
+        for (const pass of this.passes) {
+            switch (pass.kind) {
+                case "compute": {
+                    const params = typeof pass.params === "function" ? pass.params() : pass.params;
+                    if (pass.size.threads) pass.pipeline.dispatchThreads(params, pass.size.threads);
+                    else pass.pipeline.dispatch(params, pass.size.groups!);
+                    break;
+                }
+                case "raster": {
+                    const params = typeof pass.params === "function" ? pass.params() : pass.params;
+                    pass.pipeline.draw(params, typeof pass.draw === "function" ? pass.draw() : pass.draw);
+                    break;
+                }
+                case "present":
+                    present(pass.texture);
+                    break;
+            }
+        }
+    }
+}

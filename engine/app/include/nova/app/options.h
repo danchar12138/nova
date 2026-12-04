@@ -32,6 +32,9 @@ struct RunOptions {
     bool vsync = false;
     std::string inject;                  // failure injection for tests (Debug and Dev builds only)
     std::array<float, 4> clearColor = {0.1f, 0.1f, 0.12f, 1.0f};
+    std::string entry = "src/main.ts";   // script entry module, relative to the project (nova.json "entry")
+    int inspectPort = 0;                 // V8 inspector (Chrome DevTools protocol) port, 0 = off
+    bool hotReload = true;               // watch the project and reload scripts and shaders when files change
 
     std::filesystem::path novaDir() const { return project / ".nova"; }
 };

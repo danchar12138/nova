@@ -4,7 +4,7 @@ add_library(nova_app_lib STATIC
   src/run.cpp)
 nova_configure_target(nova_app_lib)
 target_include_directories(nova_app_lib PUBLIC include)
-target_link_libraries(nova_app_lib PUBLIC nova_core nova_platform nova_rhi PRIVATE nova_json)
+target_link_libraries(nova_app_lib PUBLIC nova_core nova_platform nova_rhi nova_gpu nova_script PRIVATE nova_json)
 
 add_executable(nova src/main.cpp)
 nova_configure_target(nova)
