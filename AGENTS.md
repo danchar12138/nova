@@ -50,6 +50,8 @@
 
 **开发闭环（给 AI）**：`nova run <项目>`（后台运行）→ `nova ctl eval/param.set/input.send` 操作 → `nova ctl screenshot` 看画面 → `nova ctl perf.get`、`log.tail` 看数据；可复现的流程写成输入回放（`replays/*.json`，带断言）。参考 `examples/04-ctl-closed-loop`。
 
+**新建游戏项目**（`nova new` 在 P6 交付，之前手动创建，项目可以放在任何目录）：需要 `nova.json`（`name`、`entry`、`window`，参考 `examples/01-compute-pattern/nova.json`）、`tsconfig.json`（`{"extends": "<引擎仓库>/lib/tsconfig.base.json", "include": ["src"]}`，路径写绝对路径）、`src/main.ts`（`import { ... } from "nova"`）、`shaders/*.slang`（Slang，参数块规则见 `docs/architecture/gpu.md`）。示例在 `examples/`，每个示例开头有说明。`nova check <项目>` 做类型检查，`nova run <项目>` 运行。
+
 **测试原则**：只写能抓住真实故障的最少测试，开发中只验证改动的那条路径，完整的 `nova accept` 只在阶段末跑一次。
 
 构建环境：自动查找 MSVC（PATH、`NOVA_MSVC_SETUP`、`~/tools/msvc/msvc/setup_x64.bat`、vswhere）；CMake 和 Ninja 需要在 PATH 上。**不要设置 `_CL_=/WX-`。**
