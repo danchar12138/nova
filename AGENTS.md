@@ -38,11 +38,19 @@
 | `nova lint` | 模块分层、错误码表同步、文本规范（编码、换行）、clang-format（已安装时） |
 | `nova doctor [--json]` | 系统、工具链版本、全部 GPU 的 D3D12 能力、HDR、存储自检 |
 | `nova docs` | 生成 `docs/errors.md`（来源：`engine/core/include/nova/core/error_codes.def`） |
-| `nova run [--config X] <项目> [key=value...]` | 运行引擎（含 `inspect=`、`hot=`、`fps=`；见 `docs/architecture/app.md`），最后一行 stdout 是 JSON 摘要 |
+| `nova run [--config X] <项目> [key=value...]` | 运行引擎（含 `inspect=`、`hot=`、`fps=`、`shots=`、`seed=`、`input=`、`record-input=`、`ctl=`；见 `docs/architecture/app.md`），最后一行 stdout 是 JSON 摘要 |
 | `nova check <项目>` | 用 tsc 类型检查项目（退出码 2 并给出 file:line） |
-| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P2） |
+| `nova ctl [--project <dir>] <方法> [key=value]` | 控制正在运行的游戏：eval、screenshot、capture、time.*、param.*、scene.*、perf.get、state.hash…（`nova ctl list`；详见 `docs/architecture/ctl.md`） |
+| `nova test [<项目>] [--filter X] [--golden] [--update-golden]` | C++ 单元测试、项目的 TS 测试（`nova/test`）、FLIP 黄金图 |
+| `nova record <项目> frames=N` | PNG 序列 + 连续帧拼图（有 ffmpeg 时还有 mp4） |
+| `nova bench <项目> [runs=3] [frames=300]` | 帧时间分布、各 pass GPU 耗时、显存 |
+| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P3） |
 
-其余命令（`ctl`、`test` 等）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
+其余命令（`new`、`cook`、`sim`、`package`、`asset`）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
+
+**开发闭环（给 AI）**：`nova run <项目>`（后台运行）→ `nova ctl eval/param.set/input.send` 操作 → `nova ctl screenshot` 看画面 → `nova ctl perf.get`、`log.tail` 看数据；可复现的流程写成输入回放（`replays/*.json`，带断言）。参考 `examples/04-ctl-closed-loop`。
+
+**测试原则**：只写能抓住真实故障的最少测试，开发中只验证改动的那条路径，完整的 `nova accept` 只在阶段末跑一次。
 
 构建环境：自动查找 MSVC（PATH、`NOVA_MSVC_SETUP`、`~/tools/msvc/msvc/setup_x64.bat`、vswhere）；CMake 和 Ninja 需要在 PATH 上。**不要设置 `_CL_=/WX-`。**
 

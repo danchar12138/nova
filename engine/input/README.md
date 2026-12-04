@@ -5,6 +5,6 @@
 - **允许依赖**：core, platform, rhi, gpu, graph, render, scene, asset
 - **首次交付阶段**：P3 / P6
 - **对外头文件**：`include/nova/input/`
-- **状态**：占位
+- **状态**：P3 已交付：输入事件 JSON、录制与回放。
 
-详细设计在该模块首次交付时补充到 `docs/architecture/input.md`。
+详细设计：docs/architecture/ctl.md

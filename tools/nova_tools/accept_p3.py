@@ -201,7 +201,7 @@ def check_perf(ctx):
     if med > 10:
         return FAIL, f"pass 之和与帧 GPU 时间偏差中位数 {med:.1f}% > 10%", ""
     s, t, _ = samples[len(samples) // 2]
-    return PASS, f"每个 pass 都有 GPU 耗时（{', '.join(sorted(names))}）；偏差中位数 {med:.2f}%、最大 {max(devs):.2f}%（样本 {len(samples)} 个；一帧 {t:.3f} ms，pass 之和 {s:.3f} ms）", "负载 ≥ 1 ms；空场景时每个 pass 间的计时间隙（约 5 µs）会使相对偏差变大，见 P03-notes"
+    return PASS, f"每个 pass 都有 GPU 耗时（{', '.join(sorted(names))}）；偏差中位数 {med:.2f}%、最大 {max(devs):.2f}%（样本 {len(samples)} 个；一帧 {t:.3f} ms，pass 之和 {s:.3f} ms）", "负载 ≥ 1 ms；空场景时每个 pass 间的计时间隙（约 5 微秒）会使相对偏差变大，见 P03-notes"
 
 
 def check_params(ctx):
