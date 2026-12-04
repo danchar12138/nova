@@ -41,6 +41,11 @@ export interface RendererOptions {
     width?: number;
     height?: number;
     /** Accepted for Three.js compatibility and ignored: the renderer always anti-aliases (TAA) and has no canvas element. */
+    /**
+     * Show the finished image in the window (default true). Pass false to add your own passes after the renderer: render the scene, run a
+     * RenderGraph that reads `outputTexture` (or `sceneColor`) and present its result yourself (see examples/16-custom-pass).
+     */
+    present?: boolean;
     antialias?: boolean;
     alpha?: boolean;
     powerPreference?: string;
@@ -175,9 +180,12 @@ export class Renderer {
             .custom("forward", () => this.runForward())
             .custom("taa", () => this.runTaa())
             .custom("exposure", () => this.runExposure())
-            .custom("tonemap", () => this.runTonemap())
-            .present(this.canvas);
-        if (this.canvasHdr) this.graph.present(this.canvasHdr);
+            .custom("tonemap", () => this.runTonemap());
+        this.presenting = options.present !== false;
+        if (this.presenting) {
+            this.graph.present(this.canvas);
+            if (this.canvasHdr) this.graph.present(this.canvasHdr);
+        }
     }
 
     // ---- Three.js compatibility (WebGLRenderer names; see docs/api/three-differences.md) ---------------------------------------------
@@ -211,6 +219,7 @@ export class Renderer {
     }
 
     private disposed = false;
+    private presenting = true;
 
     /** Runs `callback(timeMs)` every frame (Three.js `setAnimationLoop`); pass null to stop. */
     setAnimationLoop(callback: ((timeMs: number) => void) | null): void {
@@ -279,6 +288,7 @@ export class Renderer {
 
     private rebuildPresent(): void {
         // The graph holds the old canvas; rebuild it so present() shows the new one.
+        if (!this.presenting) return;
         const passes = (this.graph as unknown as { passes: unknown[] }).passes;
         passes.pop();
         if (this.canvasHdr) passes.pop();

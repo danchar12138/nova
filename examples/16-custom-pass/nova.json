@@ -1,0 +1,6 @@
+{
+  "name": "16-custom-pass",
+  "entry": "src/main.ts",
+  "window": { "width": 1280, "height": 720, "title": "16 Custom post pass" },
+  "golden": { "frame": 60, "flip_max": 0.02 }
+}
