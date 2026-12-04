@@ -89,6 +89,7 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
     // Never record frame N until frame N - kFramesInFlight has finished on the GPU.
     int slot = static_cast<int>(packet.frame % kFramesInFlight);
     device_->waitForFence(frameFence_[slot]);
+    if (desc_.gpu && packet.frame > kFramesInFlight) desc_.gpu->frameCompleted(packet.frame - kFramesInFlight);
 
     // Resize both the swap chain and the targets together; the copy below needs identical sizes.
     if (swapChain_ && packet.width != 0 && packet.height != 0 && (packet.width != width_ || packet.height != height_)) {
@@ -116,6 +117,9 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
     cmd->clearTextureFloat(color_, nvrhi::AllSubresources, clear);
     if (desc_.hdr) {
         cmd->clearTextureFloat(hdrColor_, nvrhi::AllSubresources, clear);
+    }
+    if (desc_.gpu && packet.commands) {
+        desc_.gpu->execute(*packet.commands, cmd, color_);
     }
     if (swapChain_) {
         cmd->copyTexture(swapChain_->currentBackBuffer(), nvrhi::TextureSlice(), color_, nvrhi::TextureSlice());

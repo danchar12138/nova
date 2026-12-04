@@ -24,4 +24,8 @@ namespace err {
 #undef NOVA_ERROR
 
 }  // namespace err
+
+/// Finds an entry of the table by its text form ("NV-GPU-0003"), or nullptr.
+const ErrorCode* findErrorCode(const std::string& text);
+
 }  // namespace nova

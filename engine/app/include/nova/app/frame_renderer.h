@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "nova/core/result.h"
+#include "nova/gpu/gpu.h"
 #include "nova/rhi/device.h"
 #include "nova/rhi/swapchain.h"
 
@@ -24,6 +25,7 @@ struct FramePacket {
     uint32_t height = 0;
     bool screenshot = false;
     std::filesystem::path screenshotBase;     // path without extension; .png (and .exr when hdr) are appended
+    std::shared_ptr<gpu::FrameCommands> commands;  // GPU commands the scripts recorded for this frame (may be null)
 };
 
 struct FrameStats {
@@ -37,6 +39,7 @@ public:
         std::array<float, 4> clearColor = {0, 0, 0, 1};
         bool hdr = false;                     // also keep an RGBA16F target and write EXR screenshots
         bool vsync = false;
+        gpu::Gpu* gpu = nullptr;              // executes the scripts' commands each frame; owned by the caller
     };
 
     /// `swapChain` may be null (headless).

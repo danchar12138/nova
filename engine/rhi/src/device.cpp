@@ -236,6 +236,10 @@ Result<std::unique_ptr<Device>> Device::create(const DeviceDesc& desc) {
     nd.errorCB = &d.nvrhiMessages;
     nd.pDevice = d.device.Get();
     nd.pGraphicsCommandQueue = d.queue.Get();
+    // Bindless: shaders index the descriptor heaps directly (SM 6.6 ResourceDescriptorHeap / SamplerDescriptorHeap).
+    nd.enableHeapDirectlyIndexed = true;
+    nd.shaderResourceViewHeapSize = 65536;
+    nd.samplerHeapSize = 2048;
     d.nvrhiDevice = nvrhi::d3d12::createDevice(nd);
     if (!d.nvrhiDevice) {
         return makeError(err::GPU_1, "nvrhi::d3d12::createDevice failed");

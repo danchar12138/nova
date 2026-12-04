@@ -10,3 +10,11 @@
 6. **D3D12 调试层依赖 Windows 可选功能 Graphics Tools。** 即使用 Agility SDK 自带的 `d3d12SDKLayers.dll`，它运行时仍会加载系统的 `DXGIDebug.dll`（只随 Graphics Tools 安装）。缺失时 `D3D12GetDebugInterface` 返回 `0x887A002D`（`DXGI_ERROR_SDK_COMPONENT_MISSING`），从导入表里看不出来（它是 LoadLibrary 动态加载）。安装需要管理员权限：`Add-WindowsCapability -Online -Name Tools.Graphics.DirectX~~~~0.0.1.0`。
 7. **测试里不要用"不存在的盘符"当失败路径**：参考机有 Z: 盘，测试曾在 `Z:\definitely\...` 真的创建了文件。要构造写入失败，用"普通文件当目录"。
 8. **验证摘要必须报告实际生效的模式**，不能回显请求的模式；显式请求验证而调试层不可用时要硬失败，否则会产出"零错误"的假报告。
+9. **创建描述符表后必须 `resizeDescriptorTable`。** NVRHI 的 `MutableSrvUavCbv`/`MutableSampler` 表创建时大小为 0，不调整就写描述符不会报错，但着色器读到未初始化的描述符（白图、GBV 报错）。
+10. **push constants 大小必须等于着色器声明的大小。** NVRHI 断言 `byteSize == pushConstantByteSize`；引擎统一把参数块补齐到 128 字节再提交。
+11. **Slang 的 `DescriptorHandle<T>` 在反射里是 `uint2`**，看不出具体资源类型；TS 侧用显式视图（如 `tex.uav`）表达读写意图。
+12. **`FinalizationRegistry` 的清理回调需要宿主泵送 V8 平台任务**（`PumpMessageLoop`），否则泄漏检测永远不触发。
+13. **`performance.timeOrigin` 必须固定为进程启动时刻**；每次热重载重算会让跨重载的耗时测量全部错误。
+14. **把字符串 move 之后不要再用指向它的引用**（着色器重载日志曾因此文件名为空），先复制再 move。
+15. **Python subprocess 里给 Windows 程序传带反斜杠的绝对路径**时，用原始字符串或 `pathlib`，避免转义被吞；bash heredoc 里的反斜杠和引号同理，复杂文本用编辑器工具写入。
+16. **模板转换函数的 ADL 查找**：`toJs<T>` 的特化要在使用它的模板之前声明，生成的 `bind_structs.h` 因此先给出前置声明再包含模板。

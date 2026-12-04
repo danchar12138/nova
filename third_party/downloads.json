@@ -8,6 +8,62 @@
       "dest": "agility",
       "phase": "P1",
       "license": "Microsoft redistributable (LICENSE.txt in package)"
+    },
+    {
+      "name": "v8",
+      "url": "https://api.nuget.org/v3-flatcontainer/v8-v143-x64/13.0.245.25/v8-v143-x64.13.0.245.25.nupkg",
+      "sha256": "ecc0c861324daa683dae32be3f6e517af9741b2174ce48a98999a5c3a1b902ed",
+      "dest": "v8",
+      "phase": "P2",
+      "license": "BSD-3-Clause (V8 13.0.245.25, MSVC v143 build, headers + import libs)"
+    },
+    {
+      "name": "v8-redist",
+      "url": "https://api.nuget.org/v3-flatcontainer/v8.redist-v143-x64/13.0.245.25/v8.redist-v143-x64.13.0.245.25.nupkg",
+      "sha256": "6ae157305deb3e0136fc66e0d72df4904117d8fb2b10a6b492150e306ee61055",
+      "dest": "v8-redist",
+      "phase": "P2",
+      "license": "BSD-3-Clause (V8 DLLs, ICU data)"
+    },
+    {
+      "name": "slang",
+      "url": "https://github.com/shader-slang/slang/releases/download/v2026.23.1/slang-2026.23.1-windows-x86_64.zip",
+      "sha256": "88957ecbd51e0c45f6eab1c884138dc8a8f77a7f6b8963c9f01931a12e2eca43",
+      "dest": "slang",
+      "phase": "P2",
+      "license": "Apache-2.0 with LLVM exception (Slang v2026.23.1)"
+    },
+    {
+      "name": "dxc",
+      "url": "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/dxc_2026_11_26.zip",
+      "sha256": "c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113",
+      "dest": "dxc",
+      "phase": "P2",
+      "license": "University of Illinois/NCSA (DirectXShaderCompiler v1.10.2611, used by Slang for DXIL)"
+    },
+    {
+      "name": "esbuild",
+      "url": "https://registry.npmjs.org/@esbuild/win32-x64/-/win32-x64-0.28.2.tgz",
+      "sha256": "7286c3611b6f1f4c4d9ec90adcbc478407ff0d28ead96567f361d53e67613e19",
+      "dest": "esbuild",
+      "phase": "P2",
+      "license": "MIT (esbuild 0.28.2)"
+    },
+    {
+      "name": "node",
+      "url": "https://nodejs.org/dist/v24.15.0/node-v24.15.0-win-x64.zip",
+      "sha256": "cc5149eabd53779ce1e7bdc5401643622d0c7e6800ade18928a767e940bb0e62",
+      "dest": "node",
+      "phase": "P2",
+      "license": "MIT (Node.js v24.15.0, portable, dev tooling only)"
+    },
+    {
+      "name": "typescript",
+      "url": "https://registry.npmjs.org/typescript/-/typescript-6.0.3.tgz",
+      "sha256": "33cd0ee1beaa8c9e9d15a9da836c62ddea4c34a42d7c2d349dbc80d94165d22a",
+      "dest": "typescript",
+      "phase": "P2",
+      "license": "Apache-2.0 (TypeScript 6.0.3)"
     }
   ]
 }

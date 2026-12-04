@@ -12,6 +12,18 @@ std::string ErrorCode::str() const {
     return std::format("NV-{}-{:04d}", category, number);
 }
 
+const ErrorCode* findErrorCode(const std::string& text) {
+    static const ErrorCode* const all[] = {
+#define NOVA_ERROR(cat, num, msg, hint) &err::cat##_##num,
+#include "nova/core/error_codes.def"
+#undef NOVA_ERROR
+    };
+    for (const ErrorCode* code : all) {
+        if (code->str() == text) return code;
+    }
+    return nullptr;
+}
+
 namespace log {
 namespace {
 

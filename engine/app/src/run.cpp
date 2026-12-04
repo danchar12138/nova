@@ -17,11 +17,13 @@
 #include "nova/core/profile.h"
 #include "nova/core/tasks.h"
 #include "nova/core/version.h"
+#include "nova/gpu/gpu.h"
 #include "nova/platform/adapter.h"
 #include "nova/platform/system.h"
 #include "nova/platform/window.h"
 #include "nova/rhi/device.h"
 #include "nova/rhi/swapchain.h"
+#include "nova/script/host.h"
 
 #include <d3d12.h>
 
@@ -73,6 +75,18 @@ std::string jsonPathArray(const std::vector<std::filesystem::path>& paths) {
         out += std::format("{}\"{}\"", i ? "," : "", log::jsonEscape(paths[i].string()));
     }
     return out + "]";
+}
+
+// The engine checkout (or install) that holds lib/nova and the downloaded tools: the nearest ancestor of the executable
+// directory that contains lib/nova/index.ts.
+std::filesystem::path findEngineRoot() {
+    std::error_code ec;
+    std::filesystem::path dir = platform::exeDir();
+    for (int i = 0; i < 6 && !dir.empty(); ++i) {
+        if (std::filesystem::exists(dir / "lib" / "nova" / "index.ts", ec)) return dir;
+        dir = dir.parent_path();
+    }
+    return {};
 }
 
 int printSummary(const std::string& result, int exitCode, const std::string& extra) {
@@ -222,7 +236,28 @@ int runProject(const std::vector<std::string>& args) {
     bool hdr = options.hdr == HdrMode::On || (options.hdr == HdrMode::Auto && displayHdr);
     log::info("gpu", "display HDR10: {}, HDR render path: {}", displayHdr ? "yes" : "no", hdr ? "on" : "off");
 
+    // ---- scripts and the GPU layer: only projects with an entry module get them -------------------------------------
+    const std::filesystem::path engineRoot = findEngineRoot();
+    const bool hasScript = std::filesystem::exists(options.project / options.entry, ec);
+    std::unique_ptr<gpu::Gpu> gpuLayer;
+    std::unique_ptr<script::Host> scriptHost;
+    if (hasScript) {
+        if (engineRoot.empty()) {
+            fatal(err::ENV_1, "app", "cannot find the engine's lib/nova next to the executable (looked in 6 parent directories)");
+        }
+        gpu::GpuDesc gd;
+        gd.device = device.get();
+        gd.shaderDir = options.project / "shaders";
+        gd.engineShaderDir = engineRoot / "lib" / "shaders";
+        auto g = gpu::Gpu::create(gd);
+        if (!g) {
+            fatal(*g.error().code, "gpu", g.error().message);
+        }
+        gpuLayer = g.takeValue();
+    }
+
     FrameRenderer::Desc rd;
+    rd.gpu = gpuLayer.get();
     rd.clearColor = options.clearColor;
     rd.hdr = hdr;
     rd.vsync = options.vsync;
@@ -231,6 +266,31 @@ int runProject(const std::vector<std::string>& args) {
         fatal(*rendererResult.error().code, "gpu", rendererResult.error().message);
     }
     std::unique_ptr<FrameRenderer> renderer = rendererResult.takeValue();
+
+    if (hasScript) {
+        script::HostConfig hc;
+        hc.projectDir = options.project;
+        hc.libDir = engineRoot / "lib";
+        hc.cacheDir = options.novaDir() / "cache";
+        hc.esbuildExe = engineRoot / "third_party" / "_downloads" / "esbuild" / "package" / "esbuild.exe";
+        hc.exeDir = platform::exeDir();
+        hc.entry = options.entry;
+        hc.watch = options.hotReload;
+        hc.inspectPort = options.inspectPort;
+#if !defined(NOVA_CONFIG_SHIPPING)
+        hc.exposeGc = true;
+#endif
+        script::HostServices services;
+        services.gpu = gpuLayer.get();
+        services.shadersChanged = [&](const std::vector<std::filesystem::path>& files) { gpuLayer->shadersChanged(files); };
+        auto h = script::Host::create(hc, services);
+        if (!h) {
+            fatal(*h.error().code, "script", h.error().message);
+        }
+        scriptHost = h.takeValue();
+        // A failing entry module is logged and leaves the engine running; the next successful hot reload resumes it.
+        (void)scriptHost->load();
+    }
 
     // ---- frame loop: game thread (this one) produces packets, the render thread consumes them -------------------
     PacketQueue queue;
@@ -284,6 +344,8 @@ int runProject(const std::vector<std::string>& args) {
     uint64_t lastFrame = options.autoshot ? options.autoshot : options.frames;
     uint64_t frame = 0;
     bool windowClosed = false;
+    uint64_t lastTickNs = 0;
+    auto nextFrameAt = std::chrono::steady_clock::now();
     while (true) {
         ++frame;
         log::setFrame(frame);
@@ -308,7 +370,20 @@ int runProject(const std::vector<std::string>& args) {
             packet.screenshot = true;
             packet.screenshotBase = options.novaDir() / "shots" / std::format("f{:04d}", frame);
         }
+        if (scriptHost) {
+            uint64_t now = nowNs();
+            double dt = lastTickNs == 0 ? 1.0 / 60.0 : static_cast<double>(now - lastTickNs) / 1.0e9;
+            lastTickNs = now;
+            scriptHost->tick(std::min(dt, 0.25), frame);
+            packet.commands = gpuLayer->takeFrame(frame);
+        }
         queue.push(std::move(packet));
+        if (options.fps != 0) {
+            // Frame cap: sleep to the next frame boundary (also keeps headless runs in real time for hot reload tests).
+            const auto period = std::chrono::nanoseconds(1000000000ull / options.fps);
+            nextFrameAt = std::max(nextFrameAt + period, std::chrono::steady_clock::now());
+            std::this_thread::sleep_until(nextFrameAt);
+        }
         if (lastFrame != 0 && frame >= lastFrame) {
             break;
         }
@@ -319,7 +394,14 @@ int runProject(const std::vector<std::string>& args) {
 
     // ---- teardown and audit ------------------------------------------------------------------------------------
     uint64_t vramMB = device->videoMemoryUsageMB();
+    uint64_t scriptLoads = scriptHost ? scriptHost->loadCount() : 0;
+    bool scriptFaulted = scriptHost ? scriptHost->faulted() : false;
+    scriptHost.reset();
     renderer.reset();
+    if (gpuLayer) {
+        gpuLayer->shutdown();
+        gpuLayer.reset();
+    }
     swapChain.reset();
     rhi::ShutdownReport audit = device->shutdown();
     uint64_t gpuErrors = std::max<uint64_t>(audit.validationErrors, device->validationErrorCount());
@@ -333,10 +415,11 @@ int runProject(const std::vector<std::string>& args) {
     std::string extra = std::format(
         "\"frames\":{},\"shots\":{},{},\"startup_ms\":{:.0f},"
         "\"perf\":{{\"cpu_ms_p50\":{:.3f},\"gpu_ms_p50\":{:.3f},\"vram_mb\":{}}},"
-        "\"validation\":{{\"enabled\":{},\"errors\":{},\"live_objects\":{},\"audited\":{}}},\"window_closed\":{}",
+        "\"validation\":{{\"enabled\":{},\"errors\":{},\"live_objects\":{},\"audited\":{}}},\"window_closed\":{},"
+        "\"script\":{{\"loads\":{},\"faulted\":{}}}",
         framesRendered, jsonPathArray(shots), summaryBase(adapter.name), firstFrameMs, percentile(cpuMs, 0.5),
         percentile(gpuMs, 0.5), vramMB, validationOn ? "true" : "false", gpuErrors, audit.liveObjects,
-        audit.audited ? "true" : "false", windowClosed ? "true" : "false");
+        audit.audited ? "true" : "false", windowClosed ? "true" : "false", scriptLoads, scriptFaulted ? "true" : "false");
     log::shutdown();
     return printSummary(failed ? "validation-errors" : "ok", failed ? 1 : 0, extra);
 }
