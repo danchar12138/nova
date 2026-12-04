@@ -960,7 +960,10 @@ int runCommandLine(const std::vector<std::string>& args) {
     if (args[0] == "run") {
         return runProject(std::vector<std::string>(args.begin() + 1, args.end()));
     }
-    std::printf("{\"nova\":\"%s\",\"result\":\"usage-error\",\"exit\":5,\"message\":\"unknown command; use run or version\"}\n",
+    if (args[0] == "cook") {
+        return runCook(std::vector<std::string>(args.begin() + 1, args.end()));
+    }
+    std::printf("{\"nova\":\"%s\",\"result\":\"usage-error\",\"exit\":5,\"message\":\"unknown command; use run, cook or version\"}\n",
                 log::jsonEscape(args[0]).c_str());
     return 5;
 }

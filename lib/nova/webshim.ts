@@ -1,8 +1,7 @@
 // A small slice of the browser environment so Three.js-style scripts run unmodified: window size and events, a `document` whose
 // DOM calls are no-ops, and `requestAnimationFrame` driven by nova's frame loop. Installed when "nova" is first imported; it only
 // fills in names that do not exist yet. Anything else a browser provides (fetch, canvas 2D, WebGL) is not available.
-import { native } from "nova-native";
-import { onFrame, time } from "./app";
+import { display, onFrame, time } from "./app";
 
 /* eslint-disable no-var */
 declare global {
@@ -37,7 +36,7 @@ function ensureLoop(): void {
     });
 }
 
-const config = (native as unknown as { config?: { width: number; height: number } }).config;
+const config = display;
 const g = globalThis as Record<string, unknown>;
 const noop = (): void => {};
 const element = (): Record<string, unknown> => ({

@@ -106,3 +106,12 @@ Object.assign(hooks, {
 
 /** True when the engine runs in deterministic mode (`seed=`, `deterministic=1` or an input replay). */
 export const isDeterministic: boolean = deterministic;
+
+const hostConfig = (native as unknown as { config?: { width?: number; height?: number; hdr?: boolean } }).config ?? {};
+
+/** The window the game runs in: client size in pixels, and whether the engine was asked to present HDR (`hdr=on`). Fixed at startup. */
+export const display: { readonly width: number; readonly height: number; readonly hdr: boolean } = {
+    width: hostConfig.width ?? 1280,
+    height: hostConfig.height ?? 720,
+    hdr: !!hostConfig.hdr,
+};

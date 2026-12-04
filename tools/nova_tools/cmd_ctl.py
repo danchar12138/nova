@@ -56,6 +56,7 @@ def main(args):
         log("usage: nova ctl [--project <dir>] <method> [key=value ...]   (nova ctl list shows the methods)")
         return summary("ctl", "usage-error", EXIT_USAGE)
     method = rest.pop(0)
+    method = {"graph": "graph.get"}.get(method, method)   # PLAN P4-10 spells it `nova ctl graph`
     if method == "list":
         for name, text in METHODS.items():
             print(f"{name:14} {text}", file=sys.stderr)

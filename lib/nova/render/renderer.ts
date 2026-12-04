@@ -4,7 +4,6 @@ import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createComputePipeline,
     createGraphicsPipeline, createSampler, createTexture,
 } from "../gpu";
-import { native } from "nova-native";
 import { RenderGraph } from "../graph";
 import { Frustum, Matrix4, Vector3 } from "../math";
 import type { Camera } from "../scene/camera";
@@ -14,7 +13,7 @@ import {
 import { Material, SlangMaterial } from "../scene/material";
 import { InstancedMesh, Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
-import { onFrame, time } from "../app";
+import { display, onFrame, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
 import { CASCADES, CascadedShadows } from "./shadows";
 import { PerspectiveCamera } from "../scene/camera";
@@ -160,10 +159,9 @@ export class Renderer {
     private resolveParams: Record<string, unknown> | null = null;
 
     constructor(options: RendererOptions = {}) {
-        const cfg = (native as unknown as { config?: { width: number; height: number } }).config;
-        this.width = options.width ?? cfg?.width ?? 1280;
-        this.height = options.height ?? cfg?.height ?? 720;
-        this.hdrOutput = !!(native as unknown as { config?: { hdr?: boolean } }).config?.hdr;
+        this.width = options.width ?? display.width;
+        this.height = options.height ?? display.height;
+        this.hdrOutput = display.hdr;
         this.createPipelines();
         this.createTargets();
         this.environments = new EnvironmentCache();
@@ -612,7 +610,8 @@ export class Renderer {
     /** Discards the temporal history (TAA); call after a camera cut or teleport. */
     resetTemporal(): void { this.taaReset = true; }
 
-    private get sceneColor(): GpuTexture {
+    /** Scene radiance after resolve, forward and anti-aliasing, before tone mapping: linear Rec.709, rgba16float (unit: 1.0 = diffuse white under exposure 1). */
+    get sceneColor(): GpuTexture {
         return this.antialiasing === "taa" ? this.taaTextures[1 - this.taaIndex] : this.hdr;
     }
 

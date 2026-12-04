@@ -9,4 +9,7 @@ namespace nova::app {
 /// prints the one-line JSON summary as the last line of stdout (PLAN section 8.2).
 int runCommandLine(const std::vector<std::string>& args);
 
+/// `nova cook <project> [asset ...]`: cooks glTF assets into <project>/.nova/cache. Prints the JSON summary line.
+int runCook(const std::vector<std::string>& args);
+
 }  // namespace nova::app

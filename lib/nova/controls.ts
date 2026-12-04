@@ -1,6 +1,6 @@
 // OrbitControls (Three.js API subset): orbit, pan and dolly a camera around a target with the mouse.
 //   left drag = rotate, right drag (or Shift + left drag) = pan, wheel = zoom. Call `controls.update()` once per frame.
-import { native } from "nova-native";
+import { display } from "./app";
 import { Spherical, Vector3 } from "./math";
 import type { Camera } from "./scene/camera";
 import { input } from "./input";
@@ -81,7 +81,7 @@ export class OrbitControls {
 
     private readInput(): void {
         const m = input.mouse;
-        const height = (native as unknown as { config?: { height: number } }).config?.height ?? 720;
+        const height = display.height;
         const left = input.isMouseDown(1), right = input.isMouseDown(3), shift = input.isDown("Left Shift") || input.isDown("Right Shift");
         if (this.enableRotate && left && !shift && (m.dx !== 0 || m.dy !== 0)) this.rotate((2 * Math.PI * m.dx * this.rotateSpeed) / height, (2 * Math.PI * m.dy * this.rotateSpeed) / height);
         if (this.enablePan && (right || (left && shift)) && (m.dx !== 0 || m.dy !== 0)) {
