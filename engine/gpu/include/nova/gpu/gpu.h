@@ -131,9 +131,24 @@ struct CmdCopyTexture { Id src; Id dst; };
 struct CmdReadBuffer { Id buffer; uint64_t offset; uint64_t size; uint64_t ticket; };
 struct CmdReadTexture { Id texture; uint64_t ticket; };
 struct CmdPresent { Id texture; };
+/// Starts a named pass: the GPU time up to the next CmdPassBegin (or the end of the frame) is attributed to it.
+struct CmdPassBegin { std::string name; };
 
 using Command = std::variant<CmdWriteBuffer, CmdWriteTexture, CmdClearTexture, CmdDispatch, CmdDraw, CmdCopyBuffer, CmdCopyTexture,
-                             CmdReadBuffer, CmdReadTexture, CmdPresent>;
+                             CmdReadBuffer, CmdReadTexture, CmdPresent, CmdPassBegin>;
+
+/// GPU time of one named pass of a finished frame.
+struct PassTiming {
+    std::string name;
+    double ms = 0.0;
+};
+
+/// Pass times and the whole-frame GPU time of the same frame.
+struct FrameTimings {
+    uint64_t frame = 0;
+    double totalMs = 0.0;
+    std::vector<PassTiming> passes;
+};
 
 struct FrameCommands {
     std::vector<Command> list;
@@ -214,14 +229,28 @@ public:
 
     // ---- shader hot reload (game thread) -----------------------------------------------------------------------
     void shadersChanged(const std::vector<std::filesystem::path>& files);
+    /// Recompiles every pipeline (ctl reload shaders).
+    void reloadAllShaders();
 
     // ---- render thread -----------------------------------------------------------------------------------------
     /// Records every command of the frame into `cmd` (which is open). `colorTarget` receives CmdPresent.
     void execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* colorTarget);
+    /// Per-pass GPU timing: call beginFramePasses once per frame before the first passBegin; passBegin ends the
+    /// previous pass and starts timing `name`; passEnd ends the last one. execute() also starts a pass per CmdPassBegin.
+    void beginFramePasses(uint64_t frame);
+    void passBegin(nvrhi::ICommandList* cmd, const std::string& name);
+    void passEnd(nvrhi::ICommandList* cmd, size_t next = SIZE_MAX);
     /// Call after waiting for the fence of frame `completedFrame`: frees retired resources and finishes readbacks.
     void frameCompleted(uint64_t completedFrame);
     /// Waits for the GPU and releases everything (before the device shuts down).
     void shutdown();
+
+    /// Per-pass GPU times of the most recent frame that finished (updated by frameCompleted).
+    std::vector<PassTiming> passTimings() const;
+    /// The renderer reports the GPU time of a whole frame here (a few frames after it ran).
+    void recordFrameTime(uint64_t frame, double ms);
+    /// The newest frame for which both the pass times and the frame time are known.
+    bool latestFrameTimings(FrameTimings& out) const;
 
     std::vector<std::string> debugInventory() const;
 

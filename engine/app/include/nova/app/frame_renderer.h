@@ -23,13 +23,16 @@ struct FramePacket {
     uint64_t frame = 0;                       // 1-based
     uint32_t width = 0;                       // requested target size (window client size or headless res)
     uint32_t height = 0;
+    bool hold = false;                        // paused: show the previous picture again without clearing or running commands
     bool screenshot = false;
+    uint64_t shotTag = 0;                     // identifies the screenshot request; reported back in FrameStats::shotTag
     std::filesystem::path screenshotBase;     // path without extension; .png (and .exr when hdr) are appended
     std::shared_ptr<gpu::FrameCommands> commands;  // GPU commands the scripts recorded for this frame (may be null)
 };
 
 struct FrameStats {
     double cpuMs = 0.0;                       // render-thread time to record and submit the frame
+    uint64_t shotTag = 0;                     // set when this frame wrote screenshot files (then `shots` lists them)
     double gpuMs = -1.0;                      // GPU time of an earlier frame (timer queries lag), -1 if not ready
 };
 

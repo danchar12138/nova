@@ -167,6 +167,20 @@ struct Gpu::Impl {
     std::vector<PendingReadback> pendingReadbacks;
     std::vector<ReadbackResult> completedReadbacks;
 
+    // Per-pass GPU timing: three frame slots of timer queries, filled by execute and read by frameCompleted.
+    struct PassTimer {
+        std::string name;
+        nvrhi::TimerQueryHandle query;
+    };
+    std::vector<PassTimer> passTimers[3];
+    size_t passTimersUsed[3] = {0, 0, 0};
+    uint64_t passTimerFrame[3] = {0, 0, 0};
+    size_t passTimerSlot = 0;                // slot of the frame being recorded
+    size_t activePass = SIZE_MAX;            // index in passTimers[passTimerSlot] of the pass being timed
+    std::vector<PassTiming> latestTimings;
+    std::map<uint64_t, std::vector<PassTiming>> timingHistory;  // by frame, the last 16
+    std::map<uint64_t, double> frameTimes;                       // by frame, the last 16
+
     // Built-in present blit.
     nvrhi::GraphicsPipelineHandle blitPipeline;
     nvrhi::SamplerHandle blitSampler;
@@ -477,6 +491,7 @@ void Gpu::shutdown() {
     Impl& d = *impl_;
     std::lock_guard lock(d.mutex);
     d.pendingReadbacks.clear();
+    for (auto& timers : d.passTimers) timers.clear();
     d.recording.clear();
     d.slots.clear();
     d.retired.clear();
@@ -754,6 +769,18 @@ uint32_t Gpu::pipelineVersion(Id id) {
     return p ? p->version : 0;
 }
 
+void Gpu::reloadAllShaders() {
+    std::vector<fs::path> all;
+    {
+        std::lock_guard lock(impl_->mutex);
+        for (Slot& s : impl_->slots) {
+            auto* p = s.alive ? std::get_if<PipelineRes>(&s.value) : nullptr;
+            if (p) all.insert(all.end(), p->deps.begin(), p->deps.end());
+        }
+    }
+    shadersChanged(all);
+}
+
 void Gpu::shadersChanged(const std::vector<fs::path>& files) {
     Impl& d = *impl_;
     std::vector<std::string> changed;
@@ -813,9 +840,46 @@ void Gpu::shadersChanged(const std::vector<fs::path>& files) {
 
 // ---- render thread ----------------------------------------------------------------------------------------------------
 
+std::vector<PassTiming> Gpu::passTimings() const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->latestTimings;
+}
+
+void Gpu::recordFrameTime(uint64_t frame, double ms) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->frameTimes[frame] = ms;
+    while (impl_->frameTimes.size() > 16) impl_->frameTimes.erase(impl_->frameTimes.begin());
+}
+
+bool Gpu::latestFrameTimings(FrameTimings& out) const {
+    std::lock_guard lock(impl_->mutex);
+    for (auto it = impl_->timingHistory.rbegin(); it != impl_->timingHistory.rend(); ++it) {
+        auto t = impl_->frameTimes.find(it->first);
+        if (t == impl_->frameTimes.end()) continue;
+        out.frame = it->first;
+        out.totalMs = t->second;
+        out.passes = it->second;
+        return true;
+    }
+    return false;
+}
+
 void Gpu::frameCompleted(uint64_t completedFrame) {
     Impl& d = *impl_;
     std::lock_guard lock(d.mutex);
+    {
+        const size_t slot = completedFrame % 3;
+        if (d.passTimerFrame[slot] == completedFrame && d.passTimersUsed[slot] > 0) {
+            std::vector<PassTiming> timings;
+            for (size_t i = 0; i < d.passTimersUsed[slot]; ++i) {
+                auto& t = d.passTimers[slot][i];
+                if (d.device->pollTimerQuery(t.query)) timings.push_back({t.name, d.device->getTimerQueryTime(t.query) * 1000.0});
+            }
+            d.timingHistory[completedFrame] = timings;
+            while (d.timingHistory.size() > 16) d.timingHistory.erase(d.timingHistory.begin());
+            d.latestTimings = std::move(timings);
+        }
+    }
     while (!d.retired.empty() && d.retired.front().frame <= completedFrame) {
         Retired& r = d.retired.front();
         d.freeResourceSlots.insert(d.freeResourceSlots.end(), r.resourceSlots.begin(), r.resourceSlots.end());
@@ -897,7 +961,9 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
     for (const Command& command : frame.list) {
       std::visit([&](const auto& c) {
         using T = std::decay_t<decltype(c)>;
-        if constexpr (std::is_same_v<T, CmdWriteBuffer>) {
+        if constexpr (std::is_same_v<T, CmdPassBegin>) {
+            passBegin(cmd, c.name);
+        } else if constexpr (std::is_same_v<T, CmdWriteBuffer>) {
             if (nvrhi::IBuffer* b = bufferOf(c.buffer)) cmd->writeBuffer(b, c.data.data(), c.data.size(), c.offset);
             else missing("writeBuffer", c.buffer);
         } else if constexpr (std::is_same_v<T, CmdWriteTexture>) {
@@ -1092,6 +1158,34 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
         }
       }, command);
     }
+}
+
+void Gpu::beginFramePasses(uint64_t frame) {
+    Impl& d = *impl_;
+    d.passTimerSlot = frame % 3;
+    d.passTimersUsed[d.passTimerSlot] = 0;
+    d.passTimerFrame[d.passTimerSlot] = frame;
+    d.activePass = SIZE_MAX;
+}
+
+void Gpu::passEnd(nvrhi::ICommandList* cmd, size_t next) {
+    Impl& d = *impl_;
+    if (d.activePass != SIZE_MAX && d.activePass != next) cmd->endTimerQuery(d.passTimers[d.passTimerSlot][d.activePass].query);
+    d.activePass = SIZE_MAX;
+}
+
+void Gpu::passBegin(nvrhi::ICommandList* cmd, const std::string& name) {
+    Impl& d = *impl_;
+    auto& timers = d.passTimers[d.passTimerSlot];
+    size_t n = d.passTimersUsed[d.passTimerSlot]++;
+    if (n == timers.size()) timers.push_back({{}, d.device->createTimerQuery()});
+    timers[n].name = name;
+    d.device->resetTimerQuery(timers[n].query);
+    // The new pass starts before the previous one ends: the two timestamps are back to back, so the pass times add up
+    // to the frame time instead of leaving the gap that two separate begin/end pairs would.
+    cmd->beginTimerQuery(timers[n].query);
+    passEnd(cmd, n);
+    d.activePass = n;
 }
 
 }  // namespace nova::gpu

@@ -30,3 +30,7 @@
 | `NV-GPU-0007` | Invalid argument to a GPU API call | The message names the parameter and the allowed values; check the JSDoc of the function for units and ranges. |
 | `NV-SCRIPT-0005` | Script warning (console.warn) | Raised by console.warn in script code; the log entry's src field points at the TS line that called it. |
 | `NV-SCRIPT-0006` | Script error (console.error) | Raised by console.error in script code; the log entry's src field points at the TS line that called it. |
+| `NV-CTL-0001` | Control request failed | The JSON-RPC error object names the method and the reason; `nova ctl` prints it. Check the method name and parameters against PLAN section 8.3. |
+| `NV-CTL-0002` | Input replay file invalid or a replay check failed | Check the replay JSON against docs/architecture/ctl.md: events need a frame and a type, checks need frame, eval and equals. The log entry shows the first failing check. |
+| `NV-TEST-0001` | Test failed | A nova/test assertion failed; the report names the test, the expectation and the TS line. |
+| `NV-TEST-0002` | Golden image differs from the reference | The FLIP score is above the limit. Open the heat map written next to the screenshot; if the change is intended, rerun with --update-golden. |

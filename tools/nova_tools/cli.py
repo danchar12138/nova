@@ -6,9 +6,11 @@ from .common import EXIT_ERROR, EXIT_USAGE, summary
 
 # Commands that exist in the plan but are delivered in a later phase.
 PLANNED = {
-    "new": "P6", "cook": "P4", "record": "P3", "ctl": "P3", "test": "P3",
-    "sim": "P6", "bench": "P3", "package": "P14", "asset": "P13",
+    "new": "P6", "cook": "P4", "sim": "P6", "package": "P14", "asset": "P13",
 }
+
+
+PASSTHROUGH = ("run", "ctl", "test", "record", "bench")
 
 
 def build_parser():
@@ -35,8 +37,13 @@ def build_parser():
     p = sub.add_parser("check", help="type check a project (tsc) and validate nova.json: nova check <project>")
     p.add_argument("rest", nargs=argparse.REMAINDER)
 
-    p = sub.add_parser("run", help="run the engine on a project: nova run [--config X] <project> [key=value ...]")
-    p.add_argument("rest", nargs=argparse.REMAINDER)
+    for name, text in (("run", "run the engine on a project: nova run [--config X] <project> [key=value ...]"),
+                       ("ctl", "control a running game: nova ctl [--project <dir>] <method> [key=value ...]"),
+                       ("test", "run TS tests and golden images: nova test [<project>] [--filter X] [--golden] [--update-golden]"),
+                       ("record", "record a PNG sequence and contact sheet: nova record <project> frames=N [fps=60]"),
+                       ("bench", "performance benchmark: nova bench <project> [runs=3] [frames=N]")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("rest", nargs=argparse.REMAINDER)
 
     for name, phase in PLANNED.items():
         p = sub.add_parser(name, help=f"(not available until {phase})")
@@ -48,10 +55,11 @@ def main(argv):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
-    if argv and argv[0] == "run":
-        # Everything after `run` belongs to the engine; argparse would reject options such as --config.
-        from . import cmd_run
-        return cmd_run.main(argparse.Namespace(command="run", rest=argv[1:]))
+    if argv and argv[0] in PASSTHROUGH:
+        # Everything after these commands is theirs; argparse would reject options such as --config.
+        import importlib
+        module = importlib.import_module(f".cmd_{argv[0]}", __package__)
+        return module.main(argparse.Namespace(command=argv[0], rest=argv[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.command:
@@ -60,7 +68,7 @@ def main(argv):
     if args.command in PLANNED:
         print(f"nova {args.command} is delivered in {PLANNED[args.command]} (docs/PLAN.md section 12)", file=sys.stderr)
         return summary(args.command, "not-implemented", EXIT_ERROR, phase=PLANNED[args.command])
-    from . import cmd_accept, cmd_build, cmd_check, cmd_docs, cmd_doctor, cmd_fetch, cmd_lint, cmd_run
+    from . import cmd_accept, cmd_build, cmd_check, cmd_docs, cmd_doctor, cmd_fetch, cmd_lint
     handlers = {"fetch": cmd_fetch, "build": cmd_build, "lint": cmd_lint, "doctor": cmd_doctor,
-                "docs": cmd_docs, "accept": cmd_accept, "run": cmd_run, "check": cmd_check}
+                "docs": cmd_docs, "accept": cmd_accept, "check": cmd_check}
     return handlers[args.command].main(args)

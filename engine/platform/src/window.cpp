@@ -43,11 +43,54 @@ bool Window::pumpEvents() {
             case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
                 resized_ = true;
                 break;
+            case SDL_EVENT_KEY_DOWN:
+            case SDL_EVENT_KEY_UP:
+                if (!event.key.repeat) {
+                    InputEvent e;
+                    e.type = InputEvent::Type::Key;
+                    e.key = SDL_GetKeyName(event.key.key);
+                    e.down = event.key.down;
+                    input_.push_back(std::move(e));
+                }
+                break;
+            case SDL_EVENT_MOUSE_MOTION: {
+                InputEvent e;
+                e.type = InputEvent::Type::MouseMove;
+                e.x = event.motion.x;
+                e.y = event.motion.y;
+                input_.push_back(std::move(e));
+                break;
+            }
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            case SDL_EVENT_MOUSE_BUTTON_UP: {
+                InputEvent e;
+                e.type = InputEvent::Type::MouseButton;
+                e.button = event.button.button;
+                e.down = event.button.down;
+                e.x = event.button.x;
+                e.y = event.button.y;
+                input_.push_back(std::move(e));
+                break;
+            }
+            case SDL_EVENT_MOUSE_WHEEL: {
+                InputEvent e;
+                e.type = InputEvent::Type::Wheel;
+                e.x = event.wheel.x;
+                e.y = event.wheel.y;
+                input_.push_back(std::move(e));
+                break;
+            }
             default:
                 break;
         }
     }
     return keepRunning;
+}
+
+std::vector<InputEvent> Window::drainInput() {
+    std::vector<InputEvent> out;
+    out.swap(input_);
+    return out;
 }
 
 void* Window::nativeHandle() const {

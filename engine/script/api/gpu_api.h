@@ -109,4 +109,8 @@ std::vector<gpu::ReadbackResult> gpuPollReadbacks();
 /// Shows a texture in the window: copies it over the whole render target at the end of the frame.
 Result<void> gpuPresent(uint64_t texture);
 
+// @fn
+/// Starts a named pass: GPU time from here to the next pass (or the end of the frame) is reported under `name` by ctl perf.
+void gpuPassBegin(std::string name);
+
 }  // namespace nova::script::api

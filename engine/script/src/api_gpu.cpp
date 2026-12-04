@@ -206,4 +206,8 @@ Result<void> gpuPresent(uint64_t texture) {
     return {};
 }
 
+void gpuPassBegin(std::string name) {
+    if (gpu::Gpu* g = gpuOrNull()) g->record(gpu::CmdPassBegin{std::move(name)});
+}
+
 }  // namespace nova::script::api

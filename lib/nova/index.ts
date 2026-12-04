@@ -1,6 +1,10 @@
 // The nova public script API. `import { ... } from "nova"`.
 /// <reference path="./env.d.ts" />
 export * from "./app";
+export * from "./debug";
+export * from "./debugdraw";
+export * from "./input";
+export { Random, random } from "./random";
 export * from "./gpu";
 export * from "./graph";
 export { NovaError } from "./errors";

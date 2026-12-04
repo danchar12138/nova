@@ -1,0 +1,296 @@
+// Debug and observation API (PLAN sections 8.3 and 12.6): registered parameters, a scene registry for ctl scene.*,
+// state hashes for determinism checks, and the dispatcher behind `nova ctl`.
+//
+//   import { param, debugScene, registerState } from "nova";
+//   const speed = param("player.speed", 4, { min: 0, max: 20, description: "metres per second" });
+//   debugScene.register({ name: "player", type: "Mesh", tags: ["hero"], state: () => ({ x: player.x, y: player.y }) });
+//   registerState("player", () => ({ x: player.x, y: player.y }));
+//   // then:  nova ctl param.set key=player.speed value=8     nova ctl scene.query name=player     nova ctl state.hash
+
+import { time } from "./clock";
+import { NovaError } from "./errors";
+import { random } from "./random";
+
+// ---- parameters ---------------------------------------------------------------------------------------------------
+
+/** Limits and documentation of a parameter. */
+export interface ParamOptions {
+    /** Smallest allowed value (numbers only). */
+    min?: number;
+    /** Largest allowed value (numbers only). */
+    max?: number;
+    /** Suggested step for UI sliders (numbers only). */
+    step?: number;
+    /** What the parameter does, with its unit. Shown by `ctl param.list`. */
+    description?: string;
+}
+
+/** A named value that `nova ctl param.set` can change while the game runs. */
+export class Param<T extends number | boolean | string> {
+    private current: T;
+    private readonly listeners = new Set<(value: T) => void>();
+
+    constructor(readonly name: string, initial: T, readonly options: ParamOptions = {}) {
+        this.current = initial;
+    }
+
+    /** The current value. Assigning validates type and range and notifies listeners. */
+    get value(): T {
+        return this.current;
+    }
+    set value(next: T) {
+        this.assign(next);
+    }
+
+    /** Calls `callback` after every change. @returns a function that unsubscribes. */
+    onChange(callback: (value: T) => void): () => void {
+        this.listeners.add(callback);
+        return () => void this.listeners.delete(callback);
+    }
+
+    /** Engine internal: sets the value from an untyped source (ctl). Throws NV-CTL-0001 on a wrong type or range. */
+    assign(next: unknown): void {
+        if (typeof next !== typeof this.current) {
+            throw new NovaError("NV-CTL-0001", `param '${this.name}' is a ${typeof this.current}, got ${typeof next}`);
+        }
+        if (typeof next === "number") {
+            if (!Number.isFinite(next)) throw new NovaError("NV-CTL-0001", `param '${this.name}' must be a finite number`);
+            const { min, max } = this.options;
+            if ((min !== undefined && next < min) || (max !== undefined && next > max)) {
+                throw new NovaError("NV-CTL-0001", `param '${this.name}' must be between ${min ?? "-inf"} and ${max ?? "inf"}, got ${next}`);
+            }
+        }
+        this.current = next as T;
+        for (const listener of [...this.listeners]) listener(this.current);
+    }
+}
+
+const params = new Map<string, Param<number | boolean | string>>();
+const savedParams = (import.meta.hot?.data["novaParams"] ?? {}) as Record<string, number | boolean | string>;
+import.meta.hot?.dispose((data) => {
+    data["novaParams"] = Object.fromEntries([...params].map(([name, p]) => [name, p.value]));
+});
+
+/**
+ * Registers a parameter that ctl (and later the editor UI) can read and write. Registering the same name again returns
+ * the existing parameter. Values survive hot reloads.
+ */
+export function param<T extends number | boolean | string>(name: string, initial: T, options: ParamOptions = {}): Param<T> {
+    const existing = params.get(name);
+    if (existing) return existing as unknown as Param<T>;
+    const created = new Param<T>(name, initial, options);
+    const saved = savedParams[name];
+    if (saved !== undefined && typeof saved === typeof initial) {
+        try {
+            created.assign(saved as T);
+        } catch {
+            // the new limits no longer allow the saved value: keep the initial one
+        }
+    }
+    params.set(name, created as unknown as Param<number | boolean | string>);
+    return created;
+}
+
+// ---- scene registry -----------------------------------------------------------------------------------------------
+
+/** An object the game makes visible to `ctl scene.dump` and `scene.query`. */
+export interface DebugObject {
+    /** Name; names should be unique among siblings. */
+    name: string;
+    /** Kind of object, for example "Mesh" or "Light". */
+    type?: string;
+    /** Free-form labels for scene.query. */
+    tags?: readonly string[];
+    /** Returns the current component state as plain data (positions in metres, angles in radians). */
+    state?: () => unknown;
+    children?: readonly DebugObject[];
+}
+
+const roots = new Set<DebugObject>();
+
+/** Registry of observable objects. P4 replaces the manual registration with the real scene graph. */
+export const debugScene = {
+    /** Adds a root object. @returns a function that removes it. */
+    register(object: DebugObject): () => void {
+        roots.add(object);
+        return () => void roots.delete(object);
+    },
+};
+
+/** Converts any value to plain JSON-compatible data; cycles and functions become strings. */
+export function toPlain(value: unknown, depth = 6, seen: Set<unknown> = new Set()): unknown {
+    if (value === undefined || value === null) return null;
+    const t = typeof value;
+    if (t === "number") return Number.isFinite(value as number) ? value : String(value);
+    if (t === "string" || t === "boolean") return value;
+    if (t === "bigint") return String(value);
+    if (t === "function" || t === "symbol") return `[${t}]`;
+    if (depth <= 0) return "[depth limit]";
+    if (seen.has(value)) return "[circular]";
+    seen.add(value);
+    let out: unknown;
+    if (ArrayBuffer.isView(value) && !(value instanceof DataView)) {
+        out = Array.from(value as unknown as ArrayLike<number>);
+    } else if (Array.isArray(value)) {
+        out = value.map((v) => toPlain(v, depth - 1, seen));
+    } else if (value instanceof Map) {
+        out = Object.fromEntries([...value].map(([k, v]) => [String(k), toPlain(v, depth - 1, seen)]));
+    } else if (value instanceof Set) {
+        out = [...value].map((v) => toPlain(v, depth - 1, seen));
+    } else {
+        const entries: Array<[string, unknown]> = [];
+        for (const key of Object.keys(value as object)) entries.push([key, toPlain((value as Record<string, unknown>)[key], depth - 1, seen)]);
+        out = Object.fromEntries(entries);
+    }
+    seen.delete(value);
+    return out;
+}
+
+function describeObject(object: DebugObject, depth: number): unknown {
+    const out: Record<string, unknown> = { name: object.name, type: object.type ?? "Object", tags: object.tags ?? [] };
+    if (object.state) {
+        try {
+            out["state"] = toPlain(object.state());
+        } catch (error) {
+            out["state"] = `[state() threw: ${String(error)}]`;
+        }
+    }
+    if (object.children && object.children.length > 0) {
+        out["children"] = depth > 0 ? object.children.map((c) => describeObject(c, depth - 1)) : `[${object.children.length} children]`;
+    }
+    return out;
+}
+
+function findByPath(path: string): DebugObject | undefined {
+    const parts = path.split("/").filter((p) => p.length > 0);
+    let level: readonly DebugObject[] = [...roots];
+    let found: DebugObject | undefined;
+    for (const part of parts) {
+        found = level.find((o) => o.name === part);
+        if (!found) return undefined;
+        level = found.children ?? [];
+    }
+    return found;
+}
+
+// ---- deterministic state hash -------------------------------------------------------------------------------------
+
+const states = new Map<string, () => unknown>();
+
+/**
+ * Registers the simulation state that `ctl state.hash` covers. Register everything that must repeat exactly in a replay
+ * (positions, health, scores); not timings or rendering data.
+ * @returns a function that unregisters it.
+ */
+export function registerState(name: string, getter: () => unknown): () => void {
+    states.set(name, getter);
+    return () => void states.delete(name);
+}
+
+function canonical(value: unknown): string {
+    if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+    if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+    const keys = Object.keys(value as object).sort();
+    return "{" + keys.map((k) => JSON.stringify(k) + ":" + canonical((value as Record<string, unknown>)[k])).join(",") + "}";
+}
+
+function fnv1a64(text: string): string {
+    let hash = 0xcbf29ce484222325n;
+    const prime = 0x100000001b3n;
+    const mask = 0xffffffffffffffffn;
+    for (let i = 0; i < text.length; i++) {
+        hash = ((hash ^ BigInt(text.charCodeAt(i))) * prime) & mask;
+    }
+    return hash.toString(16).padStart(16, "0");
+}
+
+/** Hash of the registered states, the frame number and the state of `nova.random` (same build, machine, seed and input: same hash). */
+export function stateHash(): { hash: string; frame: number; states: string[] } {
+    const snapshot: Record<string, unknown> = {};
+    for (const [name, getter] of [...states].sort(([a], [b]) => (a < b ? -1 : 1))) snapshot[name] = toPlain(getter());
+    const text = canonical({ frame: time.frame, random: random.state, states: snapshot });
+    return { hash: fnv1a64(text), frame: time.frame, states: [...states.keys()] };
+}
+
+// ---- graphs -------------------------------------------------------------------------------------------------------
+
+const graphs: Array<WeakRef<{ describe(): unknown }>> = [];
+
+/** Engine internal: lets `ctl graph.get` list a render graph. */
+export function registerGraph(graph: { describe(): unknown }): void {
+    graphs.push(new WeakRef(graph));
+}
+
+// ---- ctl dispatcher -----------------------------------------------------------------------------------------------
+
+function need<T>(params: Record<string, unknown>, key: string, type: string): T {
+    const v = params[key];
+    if (typeof v !== type) throw new NovaError("NV-CTL-0001", `missing or wrong '${key}': expected ${type}`);
+    return v as T;
+}
+
+function ctl(method: string, rawParams: unknown): unknown {
+    const params = (rawParams && typeof rawParams === "object" ? rawParams : {}) as Record<string, unknown>;
+    switch (method) {
+        case "eval": {
+            const code = need<string>(params, "code", "string");
+            // Indirect eval: runs in the global scope, so objects the game put on globalThis are reachable.
+            const result = (0, eval)(code);
+            return toPlain(result);
+        }
+        case "scene.dump": {
+            const depth = typeof params["depth"] === "number" ? (params["depth"] as number) : 4;
+            if (typeof params["root"] === "string") {
+                const found = findByPath(params["root"]);
+                if (!found) throw new NovaError("NV-CTL-0001", `scene.dump: no object at path '${params["root"]}'`);
+                return describeObject(found, depth);
+            }
+            return [...roots].map((o) => describeObject(o, depth));
+        }
+        case "scene.query": {
+            const name = params["name"], type = params["type"], tag = params["tag"];
+            if (name === undefined && type === undefined && tag === undefined) {
+                throw new NovaError("NV-CTL-0001", "scene.query needs one of name, type or tag");
+            }
+            const matches: unknown[] = [];
+            const visit = (o: DebugObject, path: string): void => {
+                const here = path ? `${path}/${o.name}` : o.name;
+                if ((name === undefined || o.name === name) && (type === undefined || o.type === type) &&
+                    (tag === undefined || (o.tags ?? []).includes(tag as string))) {
+                    matches.push({ path: here, ...(describeObject(o, 0) as object) });
+                }
+                for (const child of o.children ?? []) visit(child, here);
+            };
+            for (const root of roots) visit(root, "");
+            return matches;
+        }
+        case "param.list":
+            return [...params_()].map((p) => ({ name: p.name, value: p.value, type: typeof p.value, ...p.options }));
+        case "param.get": {
+            const key = need<string>(params, "key", "string");
+            const p = params_().find((x) => x.name === key);
+            if (!p) throw new NovaError("NV-CTL-0001", `param.get: no parameter '${key}'. Registered: ${params_().map((x) => x.name).join(", ") || "(none)"}`);
+            return p.value;
+        }
+        case "param.set": {
+            const key = need<string>(params, "key", "string");
+            const p = params_().find((x) => x.name === key);
+            if (!p) throw new NovaError("NV-CTL-0001", `param.set: no parameter '${key}'. Registered: ${params_().map((x) => x.name).join(", ") || "(none)"}`);
+            p.assign(params["value"]);
+            return p.value;
+        }
+        case "graph.get":
+            return graphs.map((g) => g.deref()?.describe()).filter((d) => d !== undefined);
+        case "state.hash":
+            return stateHash();
+        default:
+            throw new NovaError("NV-CTL-0001", `unknown script ctl method '${method}'`);
+    }
+}
+
+function params_(): Array<Param<number | boolean | string>> {
+    return [...params.values()];
+}
+
+(globalThis as unknown as { __nova: Record<string, unknown> }).__nova ??= {};
+(globalThis as unknown as { __nova: Record<string, unknown> }).__nova["ctl"] = ctl;

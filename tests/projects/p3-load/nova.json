@@ -1,0 +1,5 @@
+{
+  "name": "p3-load",
+  "entry": "src/main.ts",
+  "window": { "width": 1280, "height": 720 }
+}

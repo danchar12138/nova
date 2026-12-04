@@ -104,23 +104,34 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
     }
 
     // GPU time of the frame that last used this timer slot (it finished at least two frames ago).
+    const bool hold = packet.hold;
     int timerSlot = static_cast<int>(packet.frame % 3);
-    if (stats && timerFrame_[timerSlot] != 0 && nv->pollTimerQuery(timers_[timerSlot])) {
-        stats->gpuMs = static_cast<double>(nv->getTimerQueryTime(timers_[timerSlot])) * 1000.0;
+    if (!hold) {
+        if (stats && timerFrame_[timerSlot] != 0 && nv->pollTimerQuery(timers_[timerSlot])) {
+            stats->gpuMs = static_cast<double>(nv->getTimerQueryTime(timers_[timerSlot])) * 1000.0;
+            if (desc_.gpu) desc_.gpu->recordFrameTime(timerFrame_[timerSlot], stats->gpuMs);
+        }
+        nv->resetTimerQuery(timers_[timerSlot]);
     }
-    nv->resetTimerQuery(timers_[timerSlot]);
 
     nvrhi::ICommandList* cmd = commandList_.Get();
     cmd->open();
-    cmd->beginTimerQuery(timers_[timerSlot]);
-    const nvrhi::Color clear(desc_.clearColor[0], desc_.clearColor[1], desc_.clearColor[2], desc_.clearColor[3]);
-    cmd->clearTextureFloat(color_, nvrhi::AllSubresources, clear);
-    if (desc_.hdr) {
-        cmd->clearTextureFloat(hdrColor_, nvrhi::AllSubresources, clear);
+    if (!hold) {
+        cmd->beginTimerQuery(timers_[timerSlot]);
+        if (desc_.gpu) {
+            desc_.gpu->beginFramePasses(packet.frame);
+            desc_.gpu->passBegin(cmd, "engine: clear");
+        }
+        const nvrhi::Color clear(desc_.clearColor[0], desc_.clearColor[1], desc_.clearColor[2], desc_.clearColor[3]);
+        cmd->clearTextureFloat(color_, nvrhi::AllSubresources, clear);
+        if (desc_.hdr) {
+            cmd->clearTextureFloat(hdrColor_, nvrhi::AllSubresources, clear);
+        }
+        if (desc_.gpu && packet.commands) {
+            desc_.gpu->execute(*packet.commands, cmd, color_);
+        }
     }
-    if (desc_.gpu && packet.commands) {
-        desc_.gpu->execute(*packet.commands, cmd, color_);
-    }
+    if (!hold && desc_.gpu) desc_.gpu->passBegin(cmd, "engine: copy to swap chain");
     if (swapChain_) {
         cmd->copyTexture(swapChain_->currentBackBuffer(), nvrhi::TextureSlice(), color_, nvrhi::TextureSlice());
     }
@@ -130,10 +141,11 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
             cmd->copyTexture(stagingHdr_, nvrhi::TextureSlice(), hdrColor_, nvrhi::TextureSlice());
         }
     }
-    cmd->endTimerQuery(timers_[timerSlot]);
+    if (!hold && desc_.gpu) desc_.gpu->passEnd(cmd);
+    if (!hold) cmd->endTimerQuery(timers_[timerSlot]);
     cmd->close();
     nv->executeCommandList(cmd);
-    timerFrame_[timerSlot] = packet.frame;
+    if (!hold) timerFrame_[timerSlot] = packet.frame;
 
     if (swapChain_) {
         NOVA_ZONE("present");
@@ -150,6 +162,7 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
         if (desc_.hdr) {
             if (auto r = readback(true, packet.screenshotBase, shots); !r) return r;
         }
+        if (stats) stats->shotTag = packet.shotTag;
     }
     if (stats) {
         stats->cpuMs = static_cast<double>(nowNs() - cpuStart) / 1.0e6;

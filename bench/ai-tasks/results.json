@@ -1,0 +1,16 @@
+{
+  "tasks": {
+    "t01-move-with-keys": {
+      "passed": true,
+      "summary": "player moved 200.0 px, the drawn square followed ((299.5, 359.5) -> (499.5, 359.5)), width 100 px",
+      "date": "2026-12-04",
+      "commit": "9e546e9"
+    },
+    "t02-color-params": {
+      "passed": true,
+      "summary": "default colour (51, 102, 204), after param.set (255, 0, 0), param.get [1, 0, 0]",
+      "date": "2026-12-04",
+      "commit": "9e546e9"
+    }
+  }
+}

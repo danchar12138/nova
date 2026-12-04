@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "nova/core/result.h"
 
@@ -13,6 +14,16 @@ struct SDL_Window;
 namespace nova::platform {
 
 enum class WindowMode { Windowed, Borderless, Fullscreen };
+
+/// A keyboard or mouse event, in the form scripts, ctl and replay files use (PLAN section 8.3).
+struct InputEvent {
+    enum class Type { Key, MouseMove, MouseButton, Wheel };
+    Type type = Type::Key;
+    std::string key;     // Key: SDL key name ("W", "Space", "Left Shift", ...)
+    int button = 0;      // MouseButton: 1 left, 2 middle, 3 right
+    bool down = false;   // Key, MouseButton
+    float x = 0, y = 0;  // MouseMove: pixel position; Wheel: scroll amounts
+};
 
 struct WindowDesc {
     std::string title = "nova";
@@ -32,6 +43,9 @@ public:
     /// Processes pending OS events. Returns false once the user asked to close the window.
     bool pumpEvents();
 
+    /// Keyboard and mouse events collected by pumpEvents since the last call.
+    std::vector<InputEvent> drainInput();
+
     /// Native HWND as an opaque pointer (the rhi layer casts it).
     void* nativeHandle() const;
     /// Client size in pixels.
@@ -47,6 +61,7 @@ private:
     Window() = default;
     SDL_Window* window_ = nullptr;
     bool resized_ = false;
+    std::vector<InputEvent> input_;
 };
 
 }  // namespace nova::platform

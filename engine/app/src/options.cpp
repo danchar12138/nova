@@ -16,15 +16,14 @@ namespace {
 const std::map<std::string, std::string>& futureOptions() {
     static const std::map<std::string, std::string> table = {
         {"mode", "P4"},     {"upscaler", "P5"}, {"quality", "P5"},   {"framegen", "P5"}, {"reflex", "P5"},
-        {"shots", "P3"},    {"speed", "P3"},    {"seed", "P3"},      {"deterministic", "P3"}, {"input", "P3"},
-        {"record-input", "P3"}, {"scene", "P4"}, {"spp", "P7"},      {"debug", "P3"},
+        {"scene", "P4"},    {"spp", "P7"},      {"debug", "P4"},
         {"denoiser", "P9"}, {"gi", "P9"},
     };
     return table;
 }
 
 const char* kValidKeys =
-    "autoshot, frames, headless, adapter, res, window, validation, hdr, vsync, inject, clear, inspect, hot, fps";
+    "autoshot, frames, shots, entry, headless, adapter, res, window, validation, hdr, vsync, inject, clear, inspect, hot, fps, ctl, speed, seed, deterministic, input, record-input";
 
 Error usage(const std::string& message) {
     return makeError(err::APP_1, message + ". Valid options: " + kValidKeys);
@@ -201,6 +200,46 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
         } else if (key == "fps") {
             if (!parseUint(value, number) || number > 1000) return usage("fps must be a number between 0 (uncapped) and 1000");
             options.fps = static_cast<uint32_t>(number);
+        } else if (key == "entry") {
+            if (value.empty()) return usage("entry must be a script path relative to the project");
+            options.entry = value;
+        } else if (key == "ctl") {
+            if (!parseBool(value, flag)) return usage("ctl must be 0 or 1");
+            options.ctlEnabled = flag;
+        } else if (key == "deterministic") {
+            if (!parseBool(value, flag)) return usage("deterministic must be 0 or 1");
+            options.deterministic = flag;
+        } else if (key == "seed") {
+            if (!parseUint(value, number)) return usage("seed must be a non-negative integer");
+            options.seed = number;
+            options.seedSet = true;
+        } else if (key == "speed") {
+            if (value == "max") {
+                options.speedMax = true;
+            } else {
+                double v = 0;
+                auto [end, ec2] = std::from_chars(value.data(), value.data() + value.size(), v);
+                if (ec2 != std::errc() || end != value.data() + value.size() || v <= 0 || v > 1000) {
+                    return usage("speed must be max or a number between 0 and 1000");
+                }
+                options.speed = v;
+            }
+        } else if (key == "input") {
+            options.inputFile = value;
+        } else if (key == "record-input") {
+            options.recordInputFile = value;
+        } else if (key == "shots") {
+            // start:end:every, all simulation frames
+            uint64_t a = 0, b = 0, c = 0;
+            size_t p1 = value.find(':'), p2 = p1 == std::string::npos ? p1 : value.find(':', p1 + 1);
+            if (p2 == std::string::npos || !parseUint(value.substr(0, p1), a) || !parseUint(value.substr(p1 + 1, p2 - p1 - 1), b) ||
+                !parseUint(value.substr(p2 + 1), c) || c == 0 || b < a) {
+                return usage("shots must look like start:end:every (frames, every >= 1, end >= start), got '" + value + "'");
+            }
+            options.hasShots = true;
+            options.shotsStart = a;
+            options.shotsEnd = b;
+            options.shotsEvery = c;
         } else if (key == "hot") {
             if (!parseBool(value, flag)) return usage("hot must be 0 or 1");
             options.hotReload = flag;
@@ -211,6 +250,9 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
         } else {
             return usage("unknown option '" + key + "'");
         }
+    }
+    for (std::filesystem::path* f : {&options.inputFile, &options.recordInputFile}) {
+        if (!f->empty() && f->is_relative()) *f = std::filesystem::absolute(options.project / *f, ec).lexically_normal();
     }
     if (options.autoshot != 0 && options.frames != 0 && options.frames < options.autoshot) {
         return usage("frames must be >= autoshot");

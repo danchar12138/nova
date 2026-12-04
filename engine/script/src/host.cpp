@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <format>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <sstream>
@@ -407,6 +408,14 @@ bool createContext(Host::Impl& impl) {
     setFunction(isolate, ctx, native, "reportLeak", nativeReportLeak);
     installGeneratedBindings(isolate, ctx, native);
 
+    {
+        // Engine options the TS library reads once at startup (deterministic mode and its seed).
+        std::string configJson = std::format("{{\"deterministic\":{},\"seed\":{}}}", impl.cfg.deterministic ? "true" : "false", impl.cfg.seed);
+        v8::Local<v8::Value> config;
+        if (v8::JSON::Parse(ctx, fromUtf8(isolate, configJson)).ToLocal(&config)) {
+            native->Set(ctx, fromUtf8(isolate, "config"), config).Check();
+        }
+    }
     impl.nativeObj.Reset(isolate, native);
     v8::Local<v8::String> exportNames[] = {fromUtf8(isolate, "native")};
     v8::Local<v8::Module> nativeModule = v8::Module::CreateSyntheticModule(
@@ -621,7 +630,7 @@ Result<void> Host::load() {
     return {};
 }
 
-void Host::tick(double dtSeconds, uint64_t frame) {
+void Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson) {
     Impl& impl = *impl_;
     v8::Isolate::Scope isolateScope(impl.isolate);
     v8::HandleScope handles(impl.isolate);
@@ -662,8 +671,9 @@ void Host::tick(double dtSeconds, uint64_t frame) {
     v8::Context::Scope scope(ctx);
     v8::Local<v8::Value> dt = v8::Number::New(impl.isolate, dtSeconds);
     v8::Local<v8::Value> frameValue = v8::Number::New(impl.isolate, static_cast<double>(frame));
+    v8::Local<v8::Value> inputValue = fromUtf8(impl.isolate, inputJson.empty() ? std::string("[]") : inputJson);
     if (!callGlobal(impl, "__novaTick", {dt}, "timer callback") ||
-        !callGlobal(impl, "__nova.frame", {dt, frameValue}, "frame callback")) {
+        !callGlobal(impl, "__nova.frame", {dt, frameValue, inputValue}, "frame callback")) {
         impl.faulted = true;
         log::warn(err::SCRIPT_3, "script", "script callbacks are paused until the source is fixed and saved");
         return;
@@ -672,6 +682,12 @@ void Host::tick(double dtSeconds, uint64_t frame) {
     // Foreground tasks V8 posted itself: FinalizationRegistry cleanups (leak reports), async compilation results.
     while (v8::platform::PumpMessageLoop(g_platform.get(), impl.isolate)) {
     }
+}
+
+void Host::requestReload() {
+    impl_->pendingScript = true;
+    impl_->firstEventUnixMs = unixMillis();
+    impl_->lastEvent = std::chrono::steady_clock::now();
 }
 
 bool Host::faulted() const { return impl_->faulted; }

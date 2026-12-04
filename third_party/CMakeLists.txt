@@ -126,3 +126,7 @@ function(nova_copy_runtime_dlls target)
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${NOVA_SLANG_STD_MODULE_DIR}" "$<TARGET_FILE_DIR:${target}>/slang-standard-module-2026.23.1")
 endfunction()
+
+# --- NVIDIA FLIP (BSD-3, single header, vendored: see VERSIONS.md) -------------------------------------------------
+add_library(nova_flip_header INTERFACE)
+target_include_directories(nova_flip_header SYSTEM INTERFACE flip)

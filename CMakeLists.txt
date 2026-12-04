@@ -56,4 +56,5 @@ endforeach()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/engine/modules.json")
 
 add_subdirectory(tools/probe)
+add_subdirectory(tools/flip)
 add_subdirectory(tests)

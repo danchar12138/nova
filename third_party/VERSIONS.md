@@ -21,3 +21,4 @@
 | esbuild | 0.28.2 | sha256 见 `third_party/downloads.json` | MIT | `nova fetch` 下载（打包 TypeScript 的子进程） | P2 |
 | Node.js（便携） | 24.15.0 | sha256 见 `third_party/downloads.json` | MIT | `nova fetch` 下载，仅供 `nova check`/`nova lint` 运行 tsc | P2 |
 | TypeScript | 6.0.3 | sha256 见 `third_party/downloads.json` | Apache-2.0 | `nova fetch` 下载 npm 包 | P2 |
+| NVIDIA FLIP | 提交 d3ab02a4425eb167d8a4021b382a2bafc6e6c838 | 单头文件 FLIP.h（约 127 KB） | BSD-3-Clause | 复制到 `third_party/flip/FLIP.h`，由 `tools/flip` 编成 `nova_flip.exe`（ADR 0006） | P3 |

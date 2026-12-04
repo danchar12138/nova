@@ -28,6 +28,8 @@ struct HostConfig {
     bool exposeGc = false;              // adds a global gc() for leak tests (Debug and Dev only)
     bool watch = true;                  // hot reload
     int inspectPort = 0;                // V8 inspector port, 0 = off
+    bool deterministic = false;         // seeded Math.random, deterministic Date.now (PLAN section 3.10)
+    uint64_t seed = 0;                  // seed of nova.random / Math.random in deterministic mode
 };
 
 struct HostServices {
@@ -48,7 +50,11 @@ public:
     Result<void> load();
 
     /// Per-frame work on the game thread: hot reload, timers, microtasks and the script's frame callbacks.
-    void tick(double dtSeconds, uint64_t frame);
+    /// `inputJson` is a JSON array of the input events of this frame (see nova/input/replay.h), empty for none.
+    void tick(double dtSeconds, uint64_t frame, const std::string& inputJson = {});
+
+    /// Rebundles and reloads the entry module at the next tick, as if a source file had changed.
+    void requestReload();
 
     /// True when the last load or callback threw: script callbacks are paused until a reload succeeds.
     bool faulted() const;
