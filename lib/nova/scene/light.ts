@@ -24,6 +24,8 @@ export class DirectionalLight extends Light {
     target = new Object3D();
     /** Angular diameter of the light source in radians (sun: 0.0093); drives shadow softness. */
     angularSize = 0.0093;
+    /** Shadow settings, used when `castShadow` is true: cascaded shadow maps for the camera view. */
+    shadow = { mapSize: 2048, normalBias: 1.5, bias: 1, distance: 150 };
     constructor(color: number | string | Color = 0xffffff, intensity = 3) {
         super(color, intensity);
         this.type = "DirectionalLight";

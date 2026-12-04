@@ -232,6 +232,6 @@ export function packInstance(mesh: Mesh, prevWorld: ArrayLike<number>, geo: GpuG
     outU[f + 51] = geo.indexCount;
     const material = mesh.material;
     const det = world.determinant();
-    outU[f + 52] = (material.side === DoubleSide ? 1 : 0) | (det < 0 ? 2 : 0) | (material.side === BackSide ? 4 : 0);
+    outU[f + 52] = (material.side === DoubleSide ? 1 : 0) | (det < 0 ? 2 : 0) | (material.side === BackSide ? 4 : 0) | (mesh.receiveShadow ? 8 : 0);
     outU[f + 53] = 0; outU[f + 54] = 0; outU[f + 55] = 0;
 }

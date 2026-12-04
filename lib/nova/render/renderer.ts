@@ -16,6 +16,8 @@ import { Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
 import { onFrame, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
+import { CascadedShadows } from "./shadows";
+import { PerspectiveCamera } from "../scene/camera";
 import {
     FRAME_DATA_FLOATS, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, packInstance,
 } from "./gpuscene";
@@ -96,6 +98,8 @@ export class Renderer {
     private instanceBuffer: GpuBuffer | null = null;
     private materialBuffer: GpuBuffer | null = null;
     private lightBuffer: GpuBuffer | null = null;
+    private shadows!: CascadedShadows;
+    private shadowList: Array<{ index: number; indexCount: number; center: Vector3; radius: number }> = [];
     private envBuffer: GpuBuffer | null = null;
     private readonly envData = new Float32Array(ENV_DATA_BYTES / 4);
     private environments!: EnvironmentCache;
@@ -121,8 +125,10 @@ export class Renderer {
         this.createPipelines();
         this.createTargets();
         this.environments = new EnvironmentCache();
+        this.shadows = new CascadedShadows();
         this.envBuffer = createBuffer({ size: ENV_DATA_BYTES, stride: ENV_DATA_BYTES, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova env" });
         this.graph = new RenderGraph()
+            .custom("shadows", () => this.shadows.render(this.shadowList, this.instanceBuffer!, this.materialBuffer!))
             .custom("visibility", () => this.runVisibility())
             .custom("resolve", () => this.runResolve())
             .custom("exposure", () => this.runExposure())
@@ -163,6 +169,7 @@ export class Renderer {
         this.setAnimationLoop(null);
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState]) b?.dispose();
         this.environments.dispose();
+        this.shadows.dispose();
         for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.dfg]) t.dispose();
         this.linearClamp.dispose();
         this.resources.dispose();
@@ -216,15 +223,23 @@ export class Renderer {
         const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
         const frustum = new Frustum().setFromProjectionMatrix(viewProj);
 
-        // Visible opaque meshes.
-        const drawables: Mesh[] = [];
+        // Visible meshes, plus shadow casters outside the view (they only appear in the shadow pass).
+        const sunLight = lights.find((l): l is DirectionalLight => l instanceof DirectionalLight) ?? null;
+        const shadowsOn = !!sunLight && sunLight.castShadow && camera instanceof PerspectiveCamera;
+        const inView: Mesh[] = [];
+        const hidden: Mesh[] = [];
         let culled = 0;
         for (const mesh of meshes) {
             const material = mesh.material;
             if (!material.visible || mesh.geometry.vertexCount === 0) continue;
-            if (this.frustumCulling && !frustum.intersectsSphere(mesh.getWorldSphere())) { culled++; continue; }
-            drawables.push(mesh);
+            if (this.frustumCulling && !frustum.intersectsSphere(mesh.getWorldSphere())) {
+                culled++;
+                if (shadowsOn && mesh.castShadow) hidden.push(mesh);
+                continue;
+            }
+            inView.push(mesh);
         }
+        const drawables = inView.concat(hidden);
 
         // Materials.
         const materials: Material[] = [];
@@ -247,14 +262,21 @@ export class Renderer {
         const instFloats = new Float32Array(Math.max(1, drawables.length) * INSTANCE_FLOATS);
         const instUints = new Uint32Array(instFloats.buffer);
         this.drawList = [];
+        this.shadowList = [];
         let triangles = 0;
         drawables.forEach((mesh, i) => {
             const geo = this.resources.getGeometry(mesh.geometry);
             const prev = this.prevWorlds.get(mesh.id) ?? mesh.matrixWorld.elements;
             packInstance(mesh, prev, geo, slot.get(mesh.material.id)!, instFloats, instUints, i);
             this.prevWorlds.set(mesh.id, mesh.matrixWorld.elements.slice());
-            this.drawList.push({ index: i, indexCount: geo.indexCount });
-            triangles += geo.indexCount / 3;
+            if (i < inView.length) {
+                this.drawList.push({ index: i, indexCount: geo.indexCount });
+                triangles += geo.indexCount / 3;
+            }
+            if (shadowsOn && mesh.castShadow) {
+                const sphere = mesh.getWorldSphere();
+                this.shadowList.push({ index: i, indexCount: geo.indexCount, center: sphere.center.clone(), radius: sphere.radius });
+            }
         });
         this.instanceBuffer = growBuffer(this.instanceBuffer, instFloats.byteLength, "nova instances", INSTANCE_FLOATS * 4);
         this.instanceBuffer.write(instFloats);
@@ -296,6 +318,8 @@ export class Renderer {
         this.lightBuffer = growBuffer(this.lightBuffer, lightFloats.byteLength, "nova lights", LIGHT_FLOATS * 4);
         this.lightBuffer.write(lightFloats);
 
+        this.shadows.update(shadowsOn ? sunLight : null, shadowsOn ? (camera as PerspectiveCamera) : null, shadowsOn ? drawables.filter((m) => m.castShadow) : []);
+
         // Frame constants.
         const f = this.frameFloats, u = this.frameUints;
         f.set(camera.matrixWorldInverse.elements, 0);
@@ -331,9 +355,9 @@ export class Renderer {
         this.prevViewProj.copy(viewProj);
         this.hasPrev = true;
 
-        this.info.drawCalls = drawables.length;
+        this.info.drawCalls = inView.length;
         this.info.triangles = triangles;
-        this.info.instances = drawables.length;
+        this.info.instances = inView.length;
         this.info.culled = culled;
         this.info.lights = lightCount + (sun ? 1 : 0);
         this.info.materials = materials.length;
@@ -364,7 +388,7 @@ export class Renderer {
         this.environments.build();
         this.resolvePipeline.dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
-            visibility: this.visibility, output: this.hdr.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState,
+            visibility: this.visibility, output: this.hdr.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
             size: [this.width, this.height],
         }, [this.width, this.height]);
     }

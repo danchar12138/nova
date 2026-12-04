@@ -1,0 +1,159 @@
+// Cascaded shadow maps for the sun (a DirectionalLight with castShadow = true). The cascades split the camera frustum, each is
+// fitted with a stable bounding sphere and snapped to whole shadow texels so edges do not shimmer when the camera moves.
+// GPU layout of ShadowData: lib/shaders/nova/shadowdata.slang.
+import {
+    BufferUsage, GpuBuffer, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createGraphicsPipeline, createTexture,
+} from "../gpu";
+import { Vector3 } from "../math";
+import type { PerspectiveCamera } from "../scene/camera";
+import type { DirectionalLight } from "../scene/light";
+import type { Mesh } from "../scene/mesh";
+
+export const CASCADES = 4;
+const SHADOW_DATA_FLOATS = CASCADES * 16 + 4 * 5;
+
+export class CascadedShadows {
+    private maps: GpuTexture[] = [];
+    private size = 0;
+    private buffer: GpuBuffer;
+    private readonly pipeline: GraphicsPipeline;
+    private readonly data = new Float32Array(SHADOW_DATA_FLOATS);
+    private readonly dataU = new Uint32Array(this.data.buffer);
+    /** Per cascade: world-space sphere used to select casters. */
+    private readonly spheres: Array<{ center: Vector3; radius: number; dir: Vector3; min: number; max: number }> = [];
+    active = false;
+
+    constructor() {
+        this.buffer = createBuffer({ size: SHADOW_DATA_FLOATS * 4, stride: SHADOW_DATA_FLOATS * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova shadow data" });
+        this.pipeline = createGraphicsPipeline({
+            file: "nova/shadow.slang", vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: [], depthFormat: "depth32float",
+            cull: "none", depthTest: true, depthWrite: true, depthCompare: "less", name: "nova shadow",
+        });
+        this.buffer.write(this.data);
+    }
+
+    get dataBuffer(): GpuBuffer { return this.buffer; }
+
+    private ensureMaps(size: number): void {
+        if (this.size === size) return;
+        this.maps.forEach((m) => m.dispose());
+        this.maps = [];
+        for (let i = 0; i < CASCADES; i++) {
+            this.maps.push(createTexture({
+                width: size, height: size, format: "depth32float", usage: TextureUsage.DepthStencil | TextureUsage.Sampled, name: `nova shadow cascade ${i}`,
+            }));
+        }
+        this.size = size;
+    }
+
+    /**
+     * Fits the cascades for this frame and uploads the shadow constants. `casters` are the shadow-casting meshes (used to extend
+     * the near plane so tall casters behind the slice still shadow it).
+     */
+    update(sun: DirectionalLight | null, camera: PerspectiveCamera | null, casters: Mesh[]): void {
+        this.active = false;
+        if (!sun || !sun.castShadow || !camera) {
+            this.data.fill(0);
+            this.buffer.write(this.data);
+            return;
+        }
+        const size = sun.shadow.mapSize;
+        this.ensureMaps(size);
+        const d = this.data, u = this.dataU;
+        d.fill(0);
+        const dir = sun.getWorldDirection().normalize();       // light travels along dir
+        const upRef = Math.abs(dir.y) > 0.99 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
+        const right = new Vector3().crossVectors(dir, upRef).normalize();
+        const up = new Vector3().crossVectors(right, dir).normalize();
+        const camPos = new Vector3().setFromMatrixPosition(camera.matrixWorld);
+        const fwd = new Vector3(0, 0, -1).transformDirection(camera.matrixWorld);
+        const cright = new Vector3(1, 0, 0).transformDirection(camera.matrixWorld);
+        const cup = new Vector3(0, 1, 0).transformDirection(camera.matrixWorld);
+        const tanV = Math.tan((camera.fov * Math.PI) / 360), tanH = tanV * camera.aspect;
+        const near = camera.near, far = Math.max(near * 2, Math.min(sun.shadow.distance, camera.far));
+        const splits: number[] = [];
+        for (let i = 1; i <= CASCADES; i++) {
+            const uniform = near + ((far - near) * i) / CASCADES;
+            const log = near * Math.pow(far / near, i / CASCADES);
+            splits.push(0.35 * uniform + 0.65 * log);
+        }
+        const casterSpheres = casters.map((m) => m.getWorldSphere());
+        this.spheres.length = 0;
+        let sliceNear = near;
+        for (let c = 0; c < CASCADES; c++) {
+            const sliceFar = splits[c];
+            // Bounding sphere of the slice corners.
+            const corners: Vector3[] = [];
+            for (const dist of [sliceNear, sliceFar]) {
+                for (const sx of [-1, 1]) {
+                    for (const sy of [-1, 1]) {
+                        corners.push(camPos.clone().addScaledVector(fwd, dist).addScaledVector(cright, sx * dist * tanH).addScaledVector(cup, sy * dist * tanV));
+                    }
+                }
+            }
+            const center = new Vector3();
+            corners.forEach((p) => center.add(p));
+            center.multiplyScalar(1 / corners.length);
+            let radius = 0;
+            corners.forEach((p) => { radius = Math.max(radius, p.distanceTo(center)); });
+            radius = Math.ceil(radius * 16) / 16;
+            // Snap the centre to shadow texels in light space.
+            const texel = (2 * radius) / size;
+            const cx = Math.round(center.dot(right) / texel) * texel, cy = Math.round(center.dot(up) / texel) * texel, cz = center.dot(dir);
+            const snapped = new Vector3().addScaledVector(right, cx).addScaledVector(up, cy).addScaledVector(dir, cz);
+            // Depth range along the light: from the farthest relevant caster behind the slice to the slice's far side.
+            let tMin = -radius;
+            for (const s of casterSpheres) {
+                const t = s.center.clone().sub(snapped).dot(dir) - s.radius;
+                // Only casters that overlap the slice laterally can shadow it.
+                const lx = s.center.clone().sub(snapped).dot(right), ly = s.center.clone().sub(snapped).dot(up);
+                if (Math.abs(lx) < radius + s.radius && Math.abs(ly) < radius + s.radius) tMin = Math.min(tMin, Math.max(t, -5000));
+            }
+            const range = radius - tMin;
+            const o = c * 16;
+            // Column-major world -> clip: x = right . (p - c) / R, y = up . (p - c) / R, z = (dir . (p - c) - tMin) / range.
+            const row = (v: Vector3, scale: number, offset: number): number[] => [v.x * scale, v.y * scale, v.z * scale, offset];
+            const r0 = row(right, 1 / radius, -snapped.dot(right) / radius);
+            const r1 = row(up, 1 / radius, -snapped.dot(up) / radius);
+            const r2 = row(dir, 1 / range, -(snapped.dot(dir) + tMin) / range);
+            const r3 = [0, 0, 0, 1];
+            for (let col = 0; col < 4; col++) {
+                d[o + col * 4] = r0[col]; d[o + col * 4 + 1] = r1[col]; d[o + col * 4 + 2] = r2[col]; d[o + col * 4 + 3] = r3[col];
+            }
+            d[64 + c] = sliceFar;
+            d[68 + c] = texel;
+            d[72 + c] = range;
+            u[76 + c] = this.maps[c].srvIndex;
+            this.spheres.push({ center: snapped, radius, dir: dir.clone(), min: tMin, max: radius });
+            sliceNear = sliceFar;
+        }
+        d[80] = sun.shadow.normalBias; d[81] = sun.shadow.bias; d[82] = size; d[83] = CASCADES;
+        this.buffer.write(d);
+        this.active = true;
+    }
+
+    /** Draws the casters into the cascade maps. `instances` are the instance-buffer indices of the casters with their bounding spheres. */
+    render(instances: Array<{ index: number; indexCount: number; center: Vector3; radius: number }>, instanceBuffer: GpuBuffer, materialBuffer: GpuBuffer): void {
+        if (!this.active) return;
+        for (let c = 0; c < CASCADES; c++) {
+            const s = this.spheres[c];
+            const right = new Vector3().crossVectors(s.dir, Math.abs(s.dir.y) > 0.99 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0)).normalize();
+            const up = new Vector3().crossVectors(right, s.dir).normalize();
+            let first = true;
+            for (const inst of instances) {
+                const rel = inst.center.clone().sub(s.center);
+                if (Math.abs(rel.dot(right)) > s.radius + inst.radius || Math.abs(rel.dot(up)) > s.radius + inst.radius) continue;
+                this.pipeline.draw({ shadow: this.buffer, instances: instanceBuffer, materials: materialBuffer, instanceIndex: inst.index, cascade: c }, {
+                    targets: [], depth: this.maps[c], vertexCount: inst.indexCount, ...(first ? { clearDepth: 1 } : {}),
+                });
+                first = false;
+            }
+            if (first) this.maps[c].clear([1, 1, 1, 1], 1);
+        }
+    }
+
+    dispose(): void {
+        this.maps.forEach((m) => m.dispose());
+        this.buffer.dispose();
+    }
+}

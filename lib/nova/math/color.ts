@@ -34,6 +34,30 @@ export class Color {
     setHex(hex: number): this {
         return this.setRGB(srgbToLinear(((hex >> 16) & 255) / 255), srgbToLinear(((hex >> 8) & 255) / 255), srgbToLinear((hex & 255) / 255));
     }
+    /** From hue, saturation and lightness in 0..1 (interpreted as sRGB values, like Three.js). */
+    setHSL(h: number, s: number, l: number): this {
+        h = ((h % 1) + 1) % 1;
+        const q = l <= 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q;
+        const hue = (t: number): number => {
+            t = ((t % 1) + 1) % 1;
+            return t < 1 / 6 ? p + (q - p) * 6 * t : t < 1 / 2 ? q : t < 2 / 3 ? p + (q - p) * 6 * (2 / 3 - t) : p;
+        };
+        return this.setRGB(srgbToLinear(s === 0 ? l : hue(h + 1 / 3)), srgbToLinear(s === 0 ? l : hue(h)), srgbToLinear(s === 0 ? l : hue(h - 1 / 3)));
+    }
+    /** Hue, saturation and lightness (sRGB values) in 0..1. */
+    getHSL(target: { h: number; s: number; l: number } = { h: 0, s: 0, l: 0 }): { h: number; s: number; l: number } {
+        const r = linearToSrgb(this.r), g = linearToSrgb(this.g), b = linearToSrgb(this.b);
+        const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2;
+        let h = 0, s = 0;
+        if (max !== min) {
+            const d = max - min;
+            s = l <= 0.5 ? d / (max + min) : d / (2 - max - min);
+            h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+            h /= 6;
+        }
+        target.h = h; target.s = s; target.l = l;
+        return target;
+    }
     /** `#rgb`, `#rrggbb`, `rgb(r, g, b)` or a small set of named colors; sRGB. */
     setStyle(style: string): this {
         const s = style.trim().toLowerCase();

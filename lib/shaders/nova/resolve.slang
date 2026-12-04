@@ -3,6 +3,7 @@
 import nova.common;
 import nova.pbr;
 import nova.envlight;
+import nova.shadowdata;
 
 struct Params
 {
@@ -16,6 +17,7 @@ struct Params
     DescriptorHandle<SamplerState> linearClamp;
     DescriptorHandle<StructuredBuffer<EnvData>> env;
     DescriptorHandle<StructuredBuffer<float4>> exposureState;
+    DescriptorHandle<StructuredBuffer<ShadowData>> shadow;
     uint2 size;
 };
 ConstantBuffer<Params> p : register(b0);
@@ -194,7 +196,12 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 color = float3(0, 0, 0);
     // Sun.
     if (f.sunRadiance.w > 0.0)
-        color += evalDirect(b, f.sunDirection.xyz, f.sunRadiance.rgb);
+    {
+        float visibility = 1.0;
+        if ((inst.flags & kInstanceReceiveShadow) != 0)
+            visibility = sunShadow(p.shadow[0], position, geometricNormal, -mul(f.view, float4(position, 1.0)).z, float2(id.xy), f.frameIndex);
+        color += evalDirect(b, f.sunDirection.xyz, f.sunRadiance.rgb) * visibility;
+    }
     // Local lights.
     for (uint i = 0; i < f.lightCount; i++)
     {
