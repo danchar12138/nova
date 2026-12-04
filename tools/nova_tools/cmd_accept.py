@@ -44,7 +44,10 @@ def _last_json(out):
 
 
 def _nova(clone, *args, timeout=900):
-    rc, out = run([sys.executable, str(clone / "tools" / "nova.py"), *args], cwd=clone, env=msvc_env(), timeout=timeout)
+    env = dict(msvc_env() or os.environ)
+    # Submodules come from the local repository (see ensure_clone); git must be allowed to clone from a file path.
+    env.update({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.file.allow", "GIT_CONFIG_VALUE_0": "always"})
+    rc, out = run([sys.executable, str(clone / "tools" / "nova.py"), *args], cwd=clone, env=env, timeout=timeout)
     return rc, out, _last_json(out)
 
 
@@ -78,8 +81,27 @@ class Context:
             log(out)
             return False
         run(["git", "checkout", "-q", self.head], cwd=self.clone)
+        self._seed_from_local()
         self.cloned = True
         return True
+
+
+    def _seed_from_local(self):
+        """Avoid network traffic: reuse the main checkout's downloads and point submodules at its local copies.
+
+        The clone is still built from scratch; only the bytes of third-party archives and submodule history are
+        shared. `nova fetch` in the clone verifies every archive's sha256, so a stale or damaged copy is not trusted.
+        """
+        local = REPO / "third_party" / "_downloads"
+        if local.exists():
+            shutil.copytree(local, self.clone / "third_party" / "_downloads", dirs_exist_ok=True)
+        rc, out = run(["git", "config", "--file", ".gitmodules", "--get-regexp", r"submodule\..*\.path"], cwd=self.clone)
+        for line in out.splitlines():
+            key, _, path = line.partition(" ")
+            name = key[len("submodule."):-len(".path")]
+            source = REPO / path.strip()
+            if (source / ".git").exists():
+                run(["git", "config", f"submodule.{name}.url", str(source)], cwd=self.clone)
 
 
 # ---------------------------------------------------------------- general criteria (PLAN section 12.1)
