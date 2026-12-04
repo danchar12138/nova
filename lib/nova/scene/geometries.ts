@@ -258,3 +258,46 @@ export class RingGeometry extends BufferGeometry {
         b.apply(this);
     }
 }
+
+/** A (p, q) torus knot: the tube follows a curve that winds `p` times around its axis and `q` times through the hole (Three.js constructor). */
+export class TorusKnotGeometry extends BufferGeometry {
+    constructor(public radius = 1, public tube = 0.4, public tubularSegments = 64, public radialSegments = 8, public p = 2, public q = 3) {
+        super();
+        this.type = "TorusKnotGeometry";
+        const b = new Builder();
+        const curve = (u: number, out: number[]): void => {
+            const qu = (q / p) * u, cs = Math.cos(qu);
+            out[0] = radius * (2 + cs) * 0.5 * Math.cos(u);
+            out[1] = radius * (2 + cs) * 0.5 * Math.sin(u);
+            out[2] = radius * Math.sin(qu) * 0.5;
+        };
+        const p1 = [0, 0, 0], p2 = [0, 0, 0];
+        for (let i = 0; i <= tubularSegments; i++) {
+            const u = (i / tubularSegments) * p * Math.PI * 2;
+            curve(u, p1);
+            curve(u + 0.01, p2);
+            const t = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
+            let n = [p2[0] + p1[0], p2[1] + p1[1], p2[2] + p1[2]];
+            const cross = (a: number[], c: number[]): number[] => [a[1] * c[2] - a[2] * c[1], a[2] * c[0] - a[0] * c[2], a[0] * c[1] - a[1] * c[0]];
+            const norm = (a: number[]): number[] => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+            let bi = cross(t, n);
+            n = cross(bi, t);
+            bi = norm(bi);
+            n = norm(n);
+            for (let j = 0; j <= radialSegments; j++) {
+                const v = (j / radialSegments) * Math.PI * 2;
+                const cx = -tube * Math.cos(v), cy = tube * Math.sin(v);
+                const x = p1[0] + cx * n[0] + cy * bi[0], y = p1[1] + cx * n[1] + cy * bi[1], z = p1[2] + cx * n[2] + cy * bi[2];
+                const nn = norm([x - p1[0], y - p1[1], z - p1[2]]);
+                b.vertex(x, y, z, nn[0], nn[1], nn[2], i / tubularSegments, j / radialSegments);
+            }
+        }
+        for (let j = 1; j <= tubularSegments; j++) {
+            for (let i = 1; i <= radialSegments; i++) {
+                const a = (radialSegments + 1) * (j - 1) + (i - 1), bb = (radialSegments + 1) * j + (i - 1), c = (radialSegments + 1) * j + i, d = (radialSegments + 1) * (j - 1) + i;
+                b.indices.push(a, bb, d, bb, c, d);
+            }
+        }
+        b.apply(this);
+    }
+}

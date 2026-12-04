@@ -3,7 +3,7 @@ export { Object3D, Group, Scene } from "./object3d";
 export { Camera, PerspectiveCamera, OrthographicCamera } from "./camera";
 export { Light, DirectionalLight, PointLight, SpotLight, AmbientLight, HemisphereLight } from "./light";
 export { BufferAttribute, BufferGeometry } from "./geometry";
-export { BoxGeometry, PlaneGeometry, SphereGeometry, CylinderGeometry, ConeGeometry, TorusGeometry, CapsuleGeometry, CircleGeometry, RingGeometry } from "./geometries";
+export { BoxGeometry, PlaneGeometry, SphereGeometry, CylinderGeometry, ConeGeometry, TorusGeometry, TorusKnotGeometry, CapsuleGeometry, CircleGeometry, RingGeometry } from "./geometries";
 export {
     Material, MeshBasicMaterial, MeshLambertMaterial, MeshPhongMaterial, MeshStandardMaterial, MeshPhysicalMaterial, OpenPBRMaterial, SlangMaterial, FrontSide, BackSide, DoubleSide,
     type SlangMaterialOptions, type Side,

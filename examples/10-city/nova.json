@@ -1,5 +1,16 @@
 {
   "name": "city",
   "entry": "src/main.ts",
-  "window": { "width": 2560, "height": 1440, "title": "10 City (B2 stress scene)" }
+  "window": {
+    "width": 2560,
+    "height": 1440,
+    "title": "10 City (B2 stress scene)"
+  },
+  "golden": {
+    "frame": 60,
+    "flip_max": 0.02,
+    "args": [
+      "res=1280x720"
+    ]
+  }
 }

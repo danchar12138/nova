@@ -1,0 +1,13 @@
+{
+  "name": "11-instancing",
+  "entry": "src/main.ts",
+  "window": {
+    "width": 1280,
+    "height": 720,
+    "title": "11 Instancing"
+  },
+  "golden": {
+    "frame": 60,
+    "flip_max": 0.02
+  }
+}
