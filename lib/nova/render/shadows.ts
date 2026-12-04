@@ -20,14 +20,14 @@ export class CascadedShadows {
     private readonly data = new Float32Array(SHADOW_DATA_FLOATS);
     private readonly dataU = new Uint32Array(this.data.buffer);
     /** Per cascade: world-space sphere used to select casters. */
-    private readonly spheres: Array<{ center: Vector3; radius: number; dir: Vector3; min: number; max: number }> = [];
+    private readonly spheres: Array<{ center: Vector3; radius: number; dir: Vector3; min: number; max: number; right: Vector3; up: Vector3 }> = [];
     active = false;
 
     constructor() {
         this.buffer = createBuffer({ size: SHADOW_DATA_FLOATS * 4, stride: SHADOW_DATA_FLOATS * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova shadow data" });
         this.pipeline = createGraphicsPipeline({
             file: "nova/shadow.slang", vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: [], depthFormat: "depth32float",
-            cull: "none", depthTest: true, depthWrite: true, depthCompare: "less", name: "nova shadow",
+            cull: "none", depthTest: true, depthWrite: true, depthCompare: "less", instanceInput: true, name: "nova shadow",
         });
         this.buffer.write(this.data);
     }
@@ -50,7 +50,7 @@ export class CascadedShadows {
      * Fits the cascades for this frame and uploads the shadow constants. `casters` are the shadow-casting meshes (used to extend
      * the near plane so tall casters behind the slice still shadow it).
      */
-    update(sun: DirectionalLight | null, camera: PerspectiveCamera | null, casters: Mesh[]): void {
+    update(sun: DirectionalLight | null, camera: PerspectiveCamera | null, casters: Float32Array): void {
         this.active = false;
         if (!sun || !sun.castShadow || !camera) {
             this.data.fill(0);
@@ -77,7 +77,6 @@ export class CascadedShadows {
             const log = near * Math.pow(far / near, i / CASCADES);
             splits.push(0.35 * uniform + 0.65 * log);
         }
-        const casterSpheres = casters.map((m) => m.getWorldSphere());
         this.spheres.length = 0;
         let sliceNear = near;
         for (let c = 0; c < CASCADES; c++) {
@@ -103,11 +102,11 @@ export class CascadedShadows {
             const snapped = new Vector3().addScaledVector(right, cx).addScaledVector(up, cy).addScaledVector(dir, cz);
             // Depth range along the light: from the farthest relevant caster behind the slice to the slice's far side.
             let tMin = -radius;
-            for (const s of casterSpheres) {
-                const t = s.center.clone().sub(snapped).dot(dir) - s.radius;
+            for (let k = 0; k < casters.length; k += 4) {
+                const rx = casters[k] - snapped.x, ry = casters[k + 1] - snapped.y, rz = casters[k + 2] - snapped.z, cr = casters[k + 3];
+                const lx = rx * right.x + ry * right.y + rz * right.z, ly = rx * up.x + ry * up.y + rz * up.z;
                 // Only casters that overlap the slice laterally can shadow it.
-                const lx = s.center.clone().sub(snapped).dot(right), ly = s.center.clone().sub(snapped).dot(up);
-                if (Math.abs(lx) < radius + s.radius && Math.abs(ly) < radius + s.radius) tMin = Math.min(tMin, Math.max(t, -5000));
+                if (Math.abs(lx) < radius + cr && Math.abs(ly) < radius + cr) tMin = Math.min(tMin, Math.max(rx * dir.x + ry * dir.y + rz * dir.z - cr, -5000));
             }
             const range = radius - tMin;
             const o = c * 16;
@@ -124,7 +123,7 @@ export class CascadedShadows {
             d[68 + c] = texel;
             d[72 + c] = range;
             u[76 + c] = this.maps[c].srvIndex;
-            this.spheres.push({ center: snapped, radius, dir: dir.clone(), min: tMin, max: radius });
+            this.spheres.push({ center: snapped, radius, dir: dir.clone(), min: tMin, max: radius, right: right.clone(), up: up.clone() });
             sliceNear = sliceFar;
         }
         d[80] = sun.shadow.normalBias; d[81] = sun.shadow.bias; d[82] = size; d[83] = CASCADES;
@@ -132,24 +131,28 @@ export class CascadedShadows {
         this.active = true;
     }
 
-    /** Draws the casters into the cascade maps. `instances` are the instance-buffer indices of the casters with their bounding spheres. */
-    render(instances: Array<{ index: number; indexCount: number; center: Vector3; radius: number }>, instanceBuffer: GpuBuffer, materialBuffer: GpuBuffer): void {
+    /** The 6 inward-facing planes (xyz normal, w distance) of cascade `c`'s light box, for GPU culling of casters. */
+    planes(c: number, out: Float32Array, offset: number): void {
+        const s = this.spheres[c];
+        const sets: Array<[Vector3, number, number]> = [
+            [s.right, 1, s.radius], [s.right, -1, s.radius], [s.up, 1, s.radius], [s.up, -1, s.radius], [s.dir, 1, -s.min], [s.dir, -1, s.max],
+        ];
+        sets.forEach(([axis, sign, extent], i) => {
+            // sign * axis . (p - center) + extent >= 0
+            const o = offset + i * 4;
+            out[o] = axis.x * sign; out[o + 1] = axis.y * sign; out[o + 2] = axis.z * sign;
+            out[o + 3] = -sign * axis.dot(s.center) + extent;
+        });
+    }
+
+    /** Draws the casters of cascade `c` into its map from the GPU-culled list: `args`/`visible` are the indirect records and instance indices. */
+    render(c: number, instanceBuffer: GpuBuffer, materialBuffer: GpuBuffer, args: GpuBuffer, visible: GpuBuffer, capacity: number, count: number): void {
         if (!this.active) return;
-        for (let c = 0; c < CASCADES; c++) {
-            const s = this.spheres[c];
-            const right = new Vector3().crossVectors(s.dir, Math.abs(s.dir.y) > 0.99 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0)).normalize();
-            const up = new Vector3().crossVectors(right, s.dir).normalize();
-            let first = true;
-            for (const inst of instances) {
-                const rel = inst.center.clone().sub(s.center);
-                if (Math.abs(rel.dot(right)) > s.radius + inst.radius || Math.abs(rel.dot(up)) > s.radius + inst.radius) continue;
-                this.pipeline.draw({ shadow: this.buffer, instances: instanceBuffer, materials: materialBuffer, instanceIndex: inst.index, cascade: c }, {
-                    targets: [], depth: this.maps[c], vertexCount: inst.indexCount, ...(first ? { clearDepth: 1 } : {}),
-                });
-                first = false;
-            }
-            if (first) this.maps[c].clear([1, 1, 1, 1], 1);
-        }
+        this.pipeline.draw({ shadow: this.buffer, instances: instanceBuffer, materials: materialBuffer, cascade: c }, {
+            targets: [], depth: this.maps[c], clearDepth: 1,
+            instanceBuffer: visible, instanceBufferOffset: (1 + c) * capacity * 4,
+            indirect: { buffer: args, count, offset: (1 + c) * capacity * 16 },
+        });
     }
 
     dispose(): void {

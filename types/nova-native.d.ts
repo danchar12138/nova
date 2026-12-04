@@ -60,6 +60,8 @@ export interface GraphicsPipelineDesc {
   depthTest?: boolean;
   depthWrite?: boolean;
   depthCompare?: string;
+  /** vertex path: one per-instance uint32 input (`uint instance : INSTANCE`) read from DrawArgs.instanceBuffer */
+  instanceInput?: boolean;
   name?: string;
 }
 
@@ -106,6 +108,11 @@ export interface DrawArgs {
   groupsY?: number;
   /** mesh path */
   groupsZ?: number;
+  instanceBuffer?: number;
+  instanceBufferOffset?: number;
+  indirectBuffer?: number;
+  indirectOffset?: number;
+  indirectCount?: number;
   clearColor?: boolean;
   clearValue?: number[];
   clearDepth?: boolean;

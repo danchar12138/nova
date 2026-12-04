@@ -127,7 +127,7 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::GraphicsPipelineDesc& out, cons
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
     v8::Local<v8::Object> obj = v.As<v8::Object>();
-    static const char* const known[] = {"file", "vertexEntry", "meshEntry", "amplificationEntry", "pixelEntry", "colorFormats", "depthFormat", "cull", "blend", "depthTest", "depthWrite", "depthCompare", "name"};
+    static const char* const known[] = {"file", "vertexEntry", "meshEntry", "amplificationEntry", "pixelEntry", "colorFormats", "depthFormat", "cull", "blend", "depthTest", "depthWrite", "depthCompare", "instanceInput", "name"};
     if (!checkKnownFields(c, obj, known, what)) return false;
     v8::Local<v8::Value> f;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "file")).ToLocal(&f)) return false;
@@ -154,6 +154,8 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::GraphicsPipelineDesc& out, cons
     if (!f->IsUndefined() && !fromJs(c, f, out.depthWrite, what + ".depthWrite")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "depthCompare")).ToLocal(&f)) return false;
     if (!f->IsUndefined() && !fromJs(c, f, out.depthCompare, what + ".depthCompare")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "instanceInput")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.instanceInput, what + ".instanceInput")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "name")).ToLocal(&f)) return false;
     if (!f->IsUndefined() && !fromJs(c, f, out.name, what + ".name")) return false;
     return true;
@@ -173,6 +175,7 @@ v8::Local<v8::Value> toJs(Ctx& c, const gpu::GraphicsPipelineDesc& v) {
     setField(c, obj, "depthTest", toJs(c, v.depthTest));
     setField(c, obj, "depthWrite", toJs(c, v.depthWrite));
     setField(c, obj, "depthCompare", toJs(c, v.depthCompare));
+    setField(c, obj, "instanceInput", toJs(c, v.instanceInput));
     setField(c, obj, "name", toJs(c, v.name));
     return obj;
 }
@@ -265,7 +268,7 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::DrawArgs& out, const std::strin
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
     v8::Local<v8::Object> obj = v.As<v8::Object>();
-    static const char* const known[] = {"pipeline", "colorTargets", "depthTarget", "vertexCount", "instanceCount", "groupsX", "groupsY", "groupsZ", "clearColor", "clearValue", "clearDepth", "depthValue", "reads", "writes"};
+    static const char* const known[] = {"pipeline", "colorTargets", "depthTarget", "vertexCount", "instanceCount", "groupsX", "groupsY", "groupsZ", "instanceBuffer", "instanceBufferOffset", "indirectBuffer", "indirectOffset", "indirectCount", "clearColor", "clearValue", "clearDepth", "depthValue", "reads", "writes"};
     if (!checkKnownFields(c, obj, known, what)) return false;
     v8::Local<v8::Value> f;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "pipeline")).ToLocal(&f)) return false;
@@ -284,6 +287,16 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::DrawArgs& out, const std::strin
     if (!f->IsUndefined() && !fromJs(c, f, out.groupsY, what + ".groupsY")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "groupsZ")).ToLocal(&f)) return false;
     if (!f->IsUndefined() && !fromJs(c, f, out.groupsZ, what + ".groupsZ")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "instanceBuffer")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.instanceBuffer, what + ".instanceBuffer")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "instanceBufferOffset")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.instanceBufferOffset, what + ".instanceBufferOffset")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "indirectBuffer")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.indirectBuffer, what + ".indirectBuffer")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "indirectOffset")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.indirectOffset, what + ".indirectOffset")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "indirectCount")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.indirectCount, what + ".indirectCount")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "clearColor")).ToLocal(&f)) return false;
     if (!f->IsUndefined() && !fromJs(c, f, out.clearColor, what + ".clearColor")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "clearValue")).ToLocal(&f)) return false;
@@ -309,6 +322,11 @@ v8::Local<v8::Value> toJs(Ctx& c, const gpu::DrawArgs& v) {
     setField(c, obj, "groupsX", toJs(c, v.groupsX));
     setField(c, obj, "groupsY", toJs(c, v.groupsY));
     setField(c, obj, "groupsZ", toJs(c, v.groupsZ));
+    setField(c, obj, "instanceBuffer", toJs(c, v.instanceBuffer));
+    setField(c, obj, "instanceBufferOffset", toJs(c, v.instanceBufferOffset));
+    setField(c, obj, "indirectBuffer", toJs(c, v.indirectBuffer));
+    setField(c, obj, "indirectOffset", toJs(c, v.indirectOffset));
+    setField(c, obj, "indirectCount", toJs(c, v.indirectCount));
     setField(c, obj, "clearColor", toJs(c, v.clearColor));
     setField(c, obj, "clearValue", toJs(c, v.clearValue));
     setField(c, obj, "clearDepth", toJs(c, v.clearDepth));

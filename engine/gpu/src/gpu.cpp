@@ -385,6 +385,17 @@ struct Gpu::Impl {
             for (const CompiledEntryPoint& e : program.entryPoints) {
                 if (e.stage == ShaderStage::Vertex) pd.VS = makeShader(e, nvrhi::ShaderType::Vertex);
             }
+            if (g.instanceInput && pd.VS) {
+                nvrhi::VertexAttributeDesc attr;
+                attr.name = "INSTANCE";
+                attr.format = nvrhi::Format::R32_UINT;
+                attr.arraySize = 1;
+                attr.bufferIndex = 0;
+                attr.offset = 0;
+                attr.elementStride = 4;
+                attr.isInstanced = true;
+                pd.inputLayout = device->createInputLayout(&attr, 1);
+            }
             pd.PS = ps;
             pd.primType = nvrhi::PrimitiveType::TriangleList;
             pd.renderState = rs;
@@ -1059,12 +1070,20 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 state.framebuffer = fb;
                 state.viewport = vp;
                 state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};
+                nvrhi::IBuffer* instanceBuf = c.instanceBuffer ? bufferOf(c.instanceBuffer) : nullptr;
+                nvrhi::IBuffer* indirectBuf = c.indirectBuffer ? bufferOf(c.indirectBuffer) : nullptr;
+                if (instanceBuf) state.addVertexBuffer(nvrhi::VertexBufferBinding{instanceBuf, 0, c.instanceBufferOffset});
+                if (indirectBuf) state.indirectParams = indirectBuf;
                 cmd->setGraphicsState(state);
                 setParams(cmd, c.params.data(), c.params.size());
-                nvrhi::DrawArguments args;
-                args.vertexCount = c.vertexCount;
-                args.instanceCount = std::max(1u, c.instanceCount);
-                cmd->draw(args);
+                if (indirectBuf) {
+                    cmd->drawIndirect(static_cast<uint32_t>(c.indirectOffset), c.indirectCount);
+                } else {
+                    nvrhi::DrawArguments args;
+                    args.vertexCount = c.vertexCount;
+                    args.instanceCount = std::max(1u, c.instanceCount);
+                    cmd->draw(args);
+                }
             } else {
                 nvrhi::MeshletState state;
                 state.pipeline = mp;

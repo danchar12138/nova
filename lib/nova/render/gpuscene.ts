@@ -3,7 +3,7 @@
 import {
     BufferUsage, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createSampler, createTexture,
 } from "../gpu";
-import { Matrix3 } from "../math";
+import { Matrix3, Matrix4 } from "../math";
 import type { BufferGeometry } from "../scene/geometry";
 import {
     Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, OpenPBRMaterial, DoubleSide, BackSide,
@@ -215,23 +215,24 @@ export class GpuSceneResources {
 }
 
 /** Packs per-instance data for one mesh into `out`/`outU` at `index`. */
-export function packInstance(mesh: Mesh, prevWorld: ArrayLike<number>, geo: GpuGeometry, materialIndex: number, out: Float32Array, outU: Uint32Array, index: number): void {
+export function packInstance(
+    mesh: Mesh, world: Matrix4, prevWorld: ArrayLike<number>, sphere: { x: number; y: number; z: number; r: number }, geo: GpuGeometry, materialIndex: number,
+    extraFlags: number, out: Float32Array, outU: Uint32Array, index: number,
+): void {
     const f = index * INSTANCE_FLOATS;
-    const world = mesh.matrixWorld;
     out.set(world.elements, f);
     out.set(prevWorld, f + 16);
     const normal = new Matrix3().getNormalMatrix(world).elements;
     for (let r = 0; r < 3; r++) {
         out[f + 32 + r * 4] = normal[r]; out[f + 33 + r * 4] = normal[3 + r]; out[f + 34 + r * 4] = normal[6 + r]; out[f + 35 + r * 4] = 0;
     }
-    const sphere = mesh.getWorldSphere();
-    out[f + 44] = sphere.center.x; out[f + 45] = sphere.center.y; out[f + 46] = sphere.center.z; out[f + 47] = sphere.radius;
+    out[f + 44] = sphere.x; out[f + 45] = sphere.y; out[f + 46] = sphere.z; out[f + 47] = sphere.r;
     outU[f + 48] = geo.vertices.srvIndex;
     outU[f + 49] = geo.indices.srvIndex;
     outU[f + 50] = materialIndex;
     outU[f + 51] = geo.indexCount;
     const material = mesh.material;
     const det = world.determinant();
-    outU[f + 52] = (material.side === DoubleSide ? 1 : 0) | (det < 0 ? 2 : 0) | (material.side === BackSide ? 4 : 0) | (mesh.receiveShadow ? 8 : 0);
+    outU[f + 52] = (material.side === DoubleSide ? 1 : 0) | (det < 0 ? 2 : 0) | (material.side === BackSide ? 4 : 0) | (mesh.receiveShadow ? 8 : 0) | extraFlags;
     outU[f + 53] = 0; outU[f + 54] = 0; outU[f + 55] = 0;
 }

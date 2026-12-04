@@ -8,7 +8,6 @@ struct Params
     DescriptorHandle<StructuredBuffer<ShadowData>> shadow;
     DescriptorHandle<StructuredBuffer<InstanceData>> instances;
     DescriptorHandle<StructuredBuffer<MaterialData>> materials;
-    uint instanceIndex;
     uint cascade;
 };
 ConstantBuffer<Params> p : register(b0);
@@ -17,25 +16,27 @@ struct VsOut
 {
     float4 position : SV_Position;
     float2 uv : TEXCOORD0;
+    nointerpolation uint instance : TEXCOORD1;
 };
 
 [shader("vertex")]
-VsOut vsMain(uint vertexId : SV_VertexID)
+VsOut vsMain(uint vertexId : SV_VertexID, uint instance : INSTANCE)
 {
-    InstanceData inst = p.instances[p.instanceIndex];
+    InstanceData inst = p.instances[instance];
     uint vertexIndex = rawBuffer(inst.indexBuffer).Load(vertexId * 4);
     Vertex v = loadVertex(rawBuffer(inst.vertexBuffer), vertexIndex);
     ShadowData s = p.shadow[0];
     VsOut o;
     o.position = mul(s.viewProj[p.cascade], mul(inst.world, float4(v.position, 1.0)));
     o.uv = v.uv0;
+    o.instance = instance;
     return o;
 }
 
 [shader("pixel")]
 void psMain(VsOut i)
 {
-    InstanceData inst = p.instances[p.instanceIndex];
+    InstanceData inst = p.instances[i.instance];
     MaterialData m = p.materials[inst.material];
     if (m.alphaCutoff > 0.0)
     {

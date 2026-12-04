@@ -51,6 +51,8 @@ struct InstanceData
 static const uint kInstanceDoubleSided = 1u;
 static const uint kInstanceMirrored = 2u;
 static const uint kInstanceReceiveShadow = 8u;
+static const uint kInstanceCaster = 16u;   // draws into the shadow maps
+static const uint kInstanceMain = 32u;     // drawn by the visibility pass (opaque)
 static const uint kInstanceBackSide = 4u;
 
 // ---- vertices: 64 bytes, read with ByteAddressBuffer loads -----------------------------------------------------------

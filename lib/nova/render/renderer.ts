@@ -12,11 +12,11 @@ import {
     AmbientLight, DirectionalLight, HemisphereLight, Light, PointLight, SpotLight,
 } from "../scene/light";
 import { Material, SlangMaterial } from "../scene/material";
-import { Mesh } from "../scene/mesh";
+import { InstancedMesh, Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
 import { onFrame, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
-import { CascadedShadows } from "./shadows";
+import { CASCADES, CascadedShadows } from "./shadows";
 import { PerspectiveCamera } from "../scene/camera";
 import {
     FRAME_DATA_FLOATS, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, packInstance,
@@ -84,7 +84,7 @@ export class Renderer {
      * "uv", "instance", "triangle", "geometric-normal".
      */
     debugView = "";
-    /** Draws objects whose bounding sphere is outside the camera frustum? (always culled on the CPU in P4; GPU culling follows). */
+    /** Cull instances outside the camera frustum on the GPU (turn off to measure the cost of drawing everything). */
     frustumCulling = true;
     readonly info: RendererInfo = { frame: 0, drawCalls: 0, triangles: 0, instances: 0, culled: 0, lights: 0, materials: 0 };
 
@@ -124,7 +124,16 @@ export class Renderer {
     private readonly forwardPipelines = new Map<string, GraphicsPipeline>();
     private forwardList: Array<{ index: number; indexCount: number; material: Material; distance: number }> = [];
     private shadows!: CascadedShadows;
-    private shadowList: Array<{ index: number; indexCount: number; center: Vector3; radius: number }> = [];
+    private instanceCount = 0;
+    private cullCapacity = 0;
+    private cullViews = 1;
+    private cullPipeline!: ComputePipeline;
+    private cullResetPipeline!: ComputePipeline;
+    private cullArgs: GpuBuffer | null = null;
+    private cullVisible: GpuBuffer | null = null;
+    private cullCounters: GpuBuffer | null = null;
+    private cullPlaneBuffer: GpuBuffer | null = null;
+    private readonly cullPlanes = new Float32Array((1 + CASCADES) * 24);
     private envBuffer: GpuBuffer | null = null;
     private readonly envData = new Float32Array(ENV_DATA_BYTES / 4);
     private environments!: EnvironmentCache;
@@ -137,7 +146,6 @@ export class Renderer {
     private stopLoop: (() => void) | null = null;
 
     // Per-frame state shared between passes.
-    private drawList: Array<{ index: number; indexCount: number }> = [];
     private frameFloats = new Float32Array(FRAME_DATA_FLOATS);
     private frameUints = new Uint32Array(this.frameFloats.buffer);
     private materialSignature = "";
@@ -154,7 +162,8 @@ export class Renderer {
         this.shadows = new CascadedShadows();
         this.envBuffer = createBuffer({ size: ENV_DATA_BYTES, stride: ENV_DATA_BYTES, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova env" });
         this.graph = new RenderGraph()
-            .custom("shadows", () => this.shadows.render(this.shadowList, this.instanceBuffer!, this.materialBuffer!))
+            .custom("cull", () => this.runCull())
+            .custom("shadows", () => this.runShadows())
             .custom("visibility", () => this.runVisibility())
             .custom("resolve", () => this.runResolve())
             .custom("forward", () => this.runForward())
@@ -196,7 +205,7 @@ export class Renderer {
 
     dispose(): void {
         this.setAnimationLoop(null);
-        for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState]) b?.dispose();
+        for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
         this.environments.dispose();
         this.forwardPipelines.clear();
         this.shadows.dispose();
@@ -210,11 +219,14 @@ export class Renderer {
     private createPipelines(): void {
         this.visibilityPipeline = createGraphicsPipeline({
             file: "nova/visibility.slang", vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: ["rg32uint"], depthFormat: "depth32float",
-            cull: "none", depthTest: true, depthWrite: true, depthCompare: "greater", name: "nova visibility",
+            cull: "none", depthTest: true, depthWrite: true, depthCompare: "greater", instanceInput: true, name: "nova visibility",
         });
         this.resolvePipeline = createComputePipeline({ file: "nova/resolve.slang", entry: "main", name: "nova resolve" });
         this.tonemapPipeline = createComputePipeline({ file: "nova/tonemap.slang", entry: "main", name: "nova tonemap" });
         this.dfgPipeline = createComputePipeline({ file: "nova/dfg.slang", entry: "main", name: "nova dfg" });
+        this.cullPipeline = createComputePipeline({ file: "nova/cull.slang", entry: "cull", name: "nova cull" });
+        this.cullResetPipeline = createComputePipeline({ file: "nova/cull.slang", entry: "reset", name: "nova cull reset" });
+        this.cullPlaneBuffer = createBuffer({ size: this.cullPlanes.byteLength, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova cull planes" });
         this.taaPipeline = createComputePipeline({ file: "nova/taa.slang", entry: "main", name: "nova taa" });
         this.exposurePipeline = createComputePipeline({ file: "nova/exposure.slang", entry: "main", name: "nova exposure" });
         this.exposureState = createBuffer({ size: 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova exposure state" });
@@ -261,23 +273,16 @@ export class Renderer {
         const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
         const frustum = new Frustum().setFromProjectionMatrix(viewProj);
 
-        // Visible meshes, plus shadow casters outside the view (they only appear in the shadow pass).
+        // Every visible mesh becomes one or more instances in the GPU scene; culling happens on the GPU (nova/cull.slang).
         const sunLight = lights.find((l): l is DirectionalLight => l instanceof DirectionalLight) ?? null;
         const shadowsOn = !!sunLight && sunLight.castShadow && camera instanceof PerspectiveCamera;
-        const inView: Mesh[] = [];
-        const hidden: Mesh[] = [];
-        let culled = 0;
+        const drawables: Mesh[] = [];
+        let total = 0;
         for (const mesh of meshes) {
-            const material = mesh.material;
-            if (!material.visible || mesh.geometry.vertexCount === 0) continue;
-            if (this.frustumCulling && !frustum.intersectsSphere(mesh.getWorldSphere())) {
-                culled++;
-                if (shadowsOn && mesh.castShadow) hidden.push(mesh);
-                continue;
-            }
-            inView.push(mesh);
+            if (!mesh.material.visible || mesh.geometry.vertexCount === 0) continue;
+            drawables.push(mesh);
+            total += mesh instanceof InstancedMesh ? mesh.count : 1;
         }
-        const drawables = inView.concat(hidden);
 
         // Materials.
         const materials: Material[] = [];
@@ -297,34 +302,46 @@ export class Renderer {
         }
 
         // Instances.
-        const instFloats = new Float32Array(Math.max(1, drawables.length) * INSTANCE_FLOATS);
+        const instFloats = new Float32Array(Math.max(1, total) * INSTANCE_FLOATS);
         const instUints = new Uint32Array(instFloats.buffer);
-        this.drawList = [];
         this.forwardList = [];
-        this.shadowList = [];
+        const casters: number[] = [];
         const camPosition = new Vector3().setFromMatrixPosition(camera.matrixWorld);
+        const sphereOut = { x: 0, y: 0, z: 0, r: 0 };
+        const scratchLocal = new Matrix4(), scratchWorld = new Matrix4(), scratchCenter = new Vector3();
         let triangles = 0;
-        drawables.forEach((mesh, i) => {
+        let n = 0;
+        for (const mesh of drawables) {
             const geo = this.resources.getGeometry(mesh.geometry);
-            const prev = this.prevWorlds.get(mesh.id) ?? mesh.matrixWorld.elements;
-            packInstance(mesh, prev, geo, slot.get(mesh.material.id)!, instFloats, instUints, i);
-            this.prevWorlds.set(mesh.id, mesh.matrixWorld.elements.slice());
-            if (i < inView.length) {
-                if (mesh.material instanceof SlangMaterial || mesh.material.transparent) {
-                    const c = mesh.getWorldSphere().center;
-                    this.forwardList.push({ index: i, indexCount: geo.indexCount, material: mesh.material, distance: c.distanceToSquared(camPosition) });
-                } else {
-                    this.drawList.push({ index: i, indexCount: geo.indexCount });
+            const materialIndex = slot.get(mesh.material.id)!;
+            const forward = mesh.material instanceof SlangMaterial || mesh.material.transparent;
+            const flags = (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 : 0);
+            const baseSphere = mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere();
+            const instanced = mesh instanceof InstancedMesh ? mesh : null;
+            const count = instanced ? instanced.count : 1;
+            const prev = instanced ? null : (this.prevWorlds.get(mesh.id) ?? mesh.matrixWorld.elements);
+            for (let i = 0; i < count; i++) {
+                let world = mesh.matrixWorld;
+                if (instanced) {
+                    scratchLocal.fromArray(instanced.instanceMatrix, i * 16);
+                    world = scratchWorld.multiplyMatrices(mesh.matrixWorld, scratchLocal);
                 }
+                scratchCenter.copy(baseSphere.center).applyMatrix4(world);
+                sphereOut.x = scratchCenter.x; sphereOut.y = scratchCenter.y; sphereOut.z = scratchCenter.z; sphereOut.r = baseSphere.radius * world.getMaxScaleOnAxis();
+                packInstance(mesh, world, prev ?? world.elements, sphereOut, geo, materialIndex, flags, instFloats, instUints, n);
+                if (forward && frustum.intersectsSphere({ center: scratchCenter, radius: sphereOut.r } as never)) {
+                    this.forwardList.push({ index: n, indexCount: geo.indexCount, material: mesh.material, distance: scratchCenter.distanceToSquared(camPosition) });
+                }
+                if (flags & 16) casters.push(sphereOut.x, sphereOut.y, sphereOut.z, sphereOut.r);
                 triangles += geo.indexCount / 3;
+                n++;
             }
-            if (shadowsOn && mesh.castShadow) {
-                const sphere = mesh.getWorldSphere();
-                this.shadowList.push({ index: i, indexCount: geo.indexCount, center: sphere.center.clone(), radius: sphere.radius });
-            }
-        });
+            if (!instanced) this.prevWorlds.set(mesh.id, mesh.matrixWorld.elements.slice());
+        }
+        this.instanceCount = n;
         this.instanceBuffer = growBuffer(this.instanceBuffer, instFloats.byteLength, "nova instances", INSTANCE_FLOATS * 4);
         this.instanceBuffer.write(instFloats);
+        this.ensureCullBuffers(n);
 
         // Lights.
         const localLights = lights.filter((l) => l instanceof PointLight || l instanceof SpotLight || (l instanceof DirectionalLight));
@@ -363,7 +380,16 @@ export class Renderer {
         this.lightBuffer = growBuffer(this.lightBuffer, lightFloats.byteLength, "nova lights", LIGHT_FLOATS * 4);
         this.lightBuffer.write(lightFloats);
 
-        this.shadows.update(shadowsOn ? sunLight : null, shadowsOn ? (camera as PerspectiveCamera) : null, shadowsOn ? drawables.filter((m) => m.castShadow) : []);
+        this.shadows.update(shadowsOn ? sunLight : null, shadowsOn ? (camera as PerspectiveCamera) : null, new Float32Array(casters));
+        // Culling views: 0 = camera, 1..4 = shadow cascades.
+        const planes = this.cullPlanes;
+        frustum.planes.forEach((pl, i) => { planes.set([pl.normal.x, pl.normal.y, pl.normal.z, pl.constant], i * 4); });
+        this.cullViews = 1;
+        if (this.shadows.active) {
+            for (let c = 0; c < CASCADES; c++) this.shadows.planes(c, planes, (1 + c) * 24);
+            this.cullViews = 1 + CASCADES;
+        }
+        this.cullPlaneBuffer!.write(planes);
 
         // Frame constants.
         const f = this.frameFloats, u = this.frameUints;
@@ -407,29 +433,56 @@ export class Renderer {
         this.prevViewProj.copy(viewProj);
         this.hasPrev = true;
 
-        this.info.drawCalls = inView.length;
+        this.info.drawCalls = this.instanceCount;
         this.info.triangles = triangles;
-        this.info.instances = inView.length;
-        this.info.culled = culled;
+        this.info.instances = this.instanceCount;
+        this.info.culled = 0;
         this.info.lights = lightCount + (sun ? 1 : 0);
         this.info.materials = materials.length;
     }
 
+    /** (Re)creates the culling buffers for up to `count` instances: DrawIndirect records and instance index lists for every view. */
+    private ensureCullBuffers(count: number): void {
+        if (this.cullArgs && this.cullCapacity >= count) return;
+        for (const b of [this.cullArgs, this.cullVisible, this.cullCounters]) b?.dispose();
+        this.cullCapacity = Math.max(1024, Math.ceil(count * 1.5));
+        const views = 1 + CASCADES;
+        this.cullArgs = createBuffer({ size: views * this.cullCapacity * 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.Indirect, name: "nova cull args" });
+        this.cullVisible = createBuffer({ size: views * this.cullCapacity * 4, stride: 4, usage: BufferUsage.Storage | BufferUsage.Vertex, name: "nova cull visible" });
+        this.cullCounters = createBuffer({ size: views * 4, stride: 4, usage: BufferUsage.Storage, name: "nova cull counters" });
+    }
+
+    private runCull(): void {
+        if (this.instanceCount === 0) return;
+        const cap = this.cullCapacity, views = this.cullViews;
+        const common = {
+            instances: this.instanceBuffer, planes: this.cullPlaneBuffer, args: this.cullArgs, visible: this.cullVisible, counters: this.cullCounters,
+            instanceCount: this.instanceCount, capacity: cap, viewCount: views,
+        };
+        this.cullResetPipeline.dispatchThreads({ ...common, view: 0, flagMask: 0, frustumTest: 0 }, [cap * views]);
+        this.cullPipeline.dispatchThreads({ ...common, view: 0, flagMask: 32, frustumTest: this.frustumCulling ? 1 : 0 }, [this.instanceCount]);
+        for (let c = 0; this.shadows.active && c < CASCADES; c++) {
+            this.cullPipeline.dispatchThreads({ ...common, view: 1 + c, flagMask: 16, frustumTest: 1 }, [this.instanceCount]);
+        }
+    }
+
+    private runShadows(): void {
+        if (!this.shadows.active || this.instanceCount === 0) return;
+        for (let c = 0; c < CASCADES; c++) {
+            this.shadows.render(c, this.instanceBuffer!, this.materialBuffer!, this.cullArgs!, this.cullVisible!, this.cullCapacity, this.instanceCount);
+        }
+    }
+
     private runVisibility(): void {
-        const params = { frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer };
-        if (this.drawList.length === 0) {
+        if (this.instanceCount === 0) {
             this.visibility.clear([0, 0, 0, 0]);
             this.depth.clear([0, 0, 0, 0], 0);
             return;
         }
-        let first = true;
-        for (const d of this.drawList) {
-            this.visibilityPipeline.draw({ ...params, instanceIndex: d.index }, {
-                targets: [this.visibility], depth: this.depth, vertexCount: d.indexCount,
-                ...(first ? { clearColor: [0, 0, 0, 0] as const, clearDepth: 0 } : {}),
-            });
-            first = false;
-        }
+        this.visibilityPipeline.draw({ frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer }, {
+            targets: [this.visibility], depth: this.depth, clearColor: [0, 0, 0, 0], clearDepth: 0,
+            instanceBuffer: this.cullVisible!, indirect: { buffer: this.cullArgs!, count: this.instanceCount },
+        });
     }
 
     private runResolve(): void {

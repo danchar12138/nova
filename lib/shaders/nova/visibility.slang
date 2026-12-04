@@ -9,7 +9,6 @@ struct Params
     DescriptorHandle<StructuredBuffer<FrameData>> frame;
     DescriptorHandle<StructuredBuffer<InstanceData>> instances;
     DescriptorHandle<StructuredBuffer<MaterialData>> materials;
-    uint instanceIndex;
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -17,25 +16,27 @@ struct VsOut
 {
     float4 position : SV_Position;
     float2 uv : TEXCOORD0;
+    nointerpolation uint instance : TEXCOORD1;
 };
 
 [shader("vertex")]
-VsOut vsMain(uint vertexId : SV_VertexID)
+VsOut vsMain(uint vertexId : SV_VertexID, uint instance : INSTANCE)
 {
-    InstanceData inst = p.instances[p.instanceIndex];
+    InstanceData inst = p.instances[instance];
     uint vertexIndex = rawBuffer(inst.indexBuffer).Load(vertexId * 4);
     Vertex v = loadVertex(rawBuffer(inst.vertexBuffer), vertexIndex);
     FrameData f = p.frame[0];
     VsOut o;
     o.position = mul(f.viewProj, mul(inst.world, float4(v.position, 1.0)));
     o.uv = v.uv0;
+    o.instance = instance;
     return o;
 }
 
 [shader("pixel")]
 uint2 psMain(VsOut i, uint primitiveId : SV_PrimitiveID, bool frontFace : SV_IsFrontFace) : SV_Target
 {
-    InstanceData inst = p.instances[p.instanceIndex];
+    InstanceData inst = p.instances[i.instance];
     bool doubleSided = (inst.flags & kInstanceDoubleSided) != 0;
     bool mirrored = (inst.flags & kInstanceMirrored) != 0;
     bool backSide = (inst.flags & kInstanceBackSide) != 0;
@@ -54,5 +55,5 @@ uint2 psMain(VsOut i, uint primitiveId : SV_PrimitiveID, bool frontFace : SV_IsF
         if (alpha < m.alphaCutoff)
             discard;
     }
-    return uint2(p.instanceIndex + 1, primitiveId);
+    return uint2(i.instance + 1, primitiveId);
 }

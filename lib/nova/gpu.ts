@@ -560,6 +560,8 @@ export interface GraphicsPipelineDesc {
     depthTest?: boolean;
     depthWrite?: boolean;
     depthCompare?: string;
+    /** Vertex path: adds a per-instance input `uint instance : INSTANCE` that reads `DrawOptions.instanceBuffer` (use with `indirect` draws). */
+    instanceInput?: boolean;
     name?: string;
 }
 
@@ -573,6 +575,12 @@ export interface DrawOptions {
     instanceCount?: number;
     /** Mesh path: thread groups to launch. */
     groups?: readonly [number, number?, number?];
+    /** Per-instance uint32 values for pipelines created with `instanceInput` (a Vertex buffer); draw k reads element `startInstance` of its record. */
+    instanceBuffer?: GpuBuffer;
+    /** Byte offset into `instanceBuffer`. */
+    instanceBufferOffset?: number;
+    /** Executes `count` draws from 16-byte records {vertexCount, instanceCount, startVertex, startInstance} in an Indirect buffer (written by a compute shader). */
+    indirect?: { buffer: GpuBuffer; count: number; offset?: number };
     /** Clear the targets to this color before drawing. */
     clearColor?: readonly [number, number, number, number];
     /** Clear the depth target to this value (1 = far) before drawing. */
@@ -605,6 +613,11 @@ export class GraphicsPipeline extends GpuObject {
                 groupsX: groups[0],
                 groupsY: groups[1] ?? 1,
                 groupsZ: groups[2] ?? 1,
+                instanceBuffer: options.instanceBuffer?.id ?? 0,
+                instanceBufferOffset: options.instanceBufferOffset ?? 0,
+                indirectBuffer: options.indirect?.buffer.id ?? 0,
+                indirectOffset: options.indirect?.offset ?? 0,
+                indirectCount: options.indirect?.count ?? 0,
                 clearColor: options.clearColor !== undefined,
                 clearValue: options.clearColor ? [...options.clearColor] : [],
                 clearDepth: options.clearDepth !== undefined,
