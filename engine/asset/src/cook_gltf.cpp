@@ -1,5 +1,7 @@
 // glTF 2.0 importer and baker. See include/nova/asset/cook.h for the output format.
 
+#include <array>
+#include <functional>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -627,6 +629,63 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
         for (const BakedTexture& t : baker.baked) {
             textures.push_back({{"name", t.name}, {"width", t.width}, {"height", t.height}, {"mips", t.mips}, {"srgb", t.srgb}, {"offset", t.offset},
                                 {"size", t.size}, {"wrapS", t.wrapS}, {"wrapT", t.wrapT}, {"magFilter", t.magFilter}, {"format", "rgba8"}});
+        }
+
+        // World-space bounds: transform every primitive box by its node's world matrix (column-major, double precision).
+        {
+            using Mat = std::array<double, 16>;
+            auto mul = [](const Mat& a, const Mat& b) {
+                Mat r{};
+                for (int c = 0; c < 4; ++c)
+                    for (int rr = 0; rr < 4; ++rr)
+                        for (int k = 0; k < 4; ++k) r[c * 4 + rr] += a[k * 4 + rr] * b[c * 4 + k];
+                return r;
+            };
+            auto local = [](const json& n) {
+                Mat m{};
+                if (n.contains("matrix")) {
+                    for (int i = 0; i < 16; ++i) m[i] = n["matrix"][i].get<double>();
+                    return m;
+                }
+                double qx = 0, qy = 0, qz = 0, qw = 1, sx = 1, sy = 1, sz = 1, tx = 0, ty = 0, tz = 0;
+                if (n.contains("rotation")) { qx = n["rotation"][0]; qy = n["rotation"][1]; qz = n["rotation"][2]; qw = n["rotation"][3]; }
+                if (n.contains("scale")) { sx = n["scale"][0]; sy = n["scale"][1]; sz = n["scale"][2]; }
+                if (n.contains("translation")) { tx = n["translation"][0]; ty = n["translation"][1]; tz = n["translation"][2]; }
+                m[0] = (1 - 2 * (qy * qy + qz * qz)) * sx; m[1] = 2 * (qx * qy + qz * qw) * sx; m[2] = 2 * (qx * qz - qy * qw) * sx;
+                m[4] = 2 * (qx * qy - qz * qw) * sy; m[5] = (1 - 2 * (qx * qx + qz * qz)) * sy; m[6] = 2 * (qy * qz + qx * qw) * sy;
+                m[8] = 2 * (qx * qz + qy * qw) * sz; m[9] = 2 * (qy * qz - qx * qw) * sz; m[10] = (1 - 2 * (qx * qx + qy * qy)) * sz;
+                m[12] = tx; m[13] = ty; m[14] = tz; m[15] = 1;
+                return m;
+            };
+            std::vector<Mat> world(nodes.size());
+            std::vector<char> done(nodes.size(), 0);
+            std::function<const Mat&(size_t)> resolve = [&](size_t i) -> const Mat& {
+                if (done[i]) return world[i];
+                Mat l = local(nodes[i]);
+                const int par = nodes[i].value("parent", -1);
+                world[i] = par >= 0 ? mul(resolve(static_cast<size_t>(par)), l) : l;
+                done[i] = 1;
+                return world[i];
+            };
+            float wmin[3] = {1e30f, 1e30f, 1e30f}, wmax[3] = {-1e30f, -1e30f, -1e30f};
+            bool any = false;
+            for (size_t i = 0; i < nodes.size(); ++i) {
+                const int mi = nodes[i].value("mesh", -1);
+                if (mi < 0 || static_cast<size_t>(mi) >= meshes.size()) continue;
+                const Mat& w = resolve(i);
+                for (const json& pr : meshes[static_cast<size_t>(mi)]["primitives"]) {
+                    for (int corner = 0; corner < 8; ++corner) {
+                        double v[3];
+                        for (int c = 0; c < 3; ++c) v[c] = ((corner >> c) & 1) ? pr["max"][c].get<double>() : pr["min"][c].get<double>();
+                        for (int c = 0; c < 3; ++c) {
+                            const float x = static_cast<float>(w[0 + c] * v[0] + w[4 + c] * v[1] + w[8 + c] * v[2] + w[12 + c]);
+                            wmin[c] = std::min(wmin[c], x); wmax[c] = std::max(wmax[c], x);
+                        }
+                        any = true;
+                    }
+                }
+            }
+            if (any) { std::copy(wmin, wmin + 3, boundsMin); std::copy(wmax, wmax + 3, boundsMax); }
         }
 
         // Scene-level validation: scale and size.
