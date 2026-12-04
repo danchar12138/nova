@@ -1,0 +1,88 @@
+// Lights with physical units (PLAN 4.5): directional = illuminance in lux, point/spot = luminous intensity in candela
+// (`power` in lumens is an alternative), ambient/hemisphere = illuminance in lux of a uniform sky.
+import { Color } from "../math";
+import { Object3D } from "./object3d";
+
+/** Base class of lights. A light faces its local -Z axis. */
+export class Light extends Object3D {
+    readonly isLight = true;
+    color: Color;
+    /** Unit depends on the light type; see each subclass. */
+    intensity: number;
+
+    constructor(color: number | string | Color = 0xffffff, intensity = 1) {
+        super();
+        this.type = "Light";
+        this.color = new Color(color);
+        this.intensity = intensity;
+    }
+}
+
+/** Light from infinitely far away (the sun). `intensity` is illuminance in lux; direct sun is about 100000. Shines from its position toward `target`. */
+export class DirectionalLight extends Light {
+    readonly isDirectionalLight = true;
+    target = new Object3D();
+    /** Angular diameter of the light source in radians (sun: 0.0093); drives shadow softness. */
+    angularSize = 0.0093;
+    constructor(color: number | string | Color = 0xffffff, intensity = 3) {
+        super(color, intensity);
+        this.type = "DirectionalLight";
+        this.castShadow = false;
+    }
+}
+
+/** A point light. `intensity` is luminous intensity in candela; setting `power` converts from lumens (power = 4 pi * intensity). */
+export class PointLight extends Light {
+    readonly isPointLight = true;
+    /** Light is cut off beyond this distance in meters; 0 means no cutoff (physical inverse-square falloff only). */
+    distance: number;
+    /** Radius of the emitting sphere in meters (soft shadows and highlights). */
+    radius = 0;
+    constructor(color: number | string | Color = 0xffffff, intensity = 1, distance = 0) {
+        super(color, intensity);
+        this.type = "PointLight";
+        this.distance = distance;
+    }
+    get power(): number { return this.intensity * 4 * Math.PI; }
+    set power(lumens: number) { this.intensity = lumens / (4 * Math.PI); }
+}
+
+/** A spot light: `intensity` in candela, `angle` is the cone half-angle in radians. */
+export class SpotLight extends Light {
+    readonly isSpotLight = true;
+    target = new Object3D();
+    distance: number;
+    angle: number;
+    /** 0..1: fraction of the cone over which the light fades at the edge. */
+    penumbra: number;
+    radius = 0;
+    constructor(color: number | string | Color = 0xffffff, intensity = 1, distance = 0, angle = Math.PI / 3, penumbra = 0) {
+        super(color, intensity);
+        this.type = "SpotLight";
+        this.distance = distance;
+        this.angle = angle;
+        this.penumbra = penumbra;
+    }
+    get power(): number { return this.intensity * Math.PI * 4; }
+    set power(lumens: number) { this.intensity = lumens / (Math.PI * 4); }
+}
+
+/** Uniform ambient light; `intensity` is the illuminance in lux of a uniform sky (use an environment map for realistic ambient). */
+export class AmbientLight extends Light {
+    readonly isAmbientLight = true;
+    constructor(color: number | string | Color = 0xffffff, intensity = 1) {
+        super(color, intensity);
+        this.type = "AmbientLight";
+    }
+}
+
+/** Sky/ground ambient light: surfaces facing up receive `color`, facing down `groundColor`. */
+export class HemisphereLight extends Light {
+    readonly isHemisphereLight = true;
+    groundColor: Color;
+    constructor(skyColor: number | string | Color = 0xffffff, groundColor: number | string | Color = 0xffffff, intensity = 1) {
+        super(skyColor, intensity);
+        this.type = "HemisphereLight";
+        this.groundColor = new Color(groundColor);
+    }
+}

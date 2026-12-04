@@ -1,0 +1,73 @@
+// CPU-side texture descriptions. The Renderer creates the GPU texture (with mips) the first time a texture is used and
+// re-uploads it when `needsUpdate` is set.
+
+let nextTextureId = 1;
+
+export type WrapMode = "repeat" | "clamp" | "mirror";
+export type FilterMode = "nearest" | "linear";
+/** How the texel values are interpreted: "srgb" textures are decoded to linear on sampling (baseColor, emissive). */
+export type ColorSpace = "srgb" | "linear";
+/** Texel layout of the data. */
+export type TextureFormat = "rgba8" | "rgba16f" | "rgba32f" | "r8";
+
+/** A 2D image with sampling settings. Create one from raw data, or load one with `TextureLoader` / `GLTFLoader`. */
+export class Texture {
+    readonly isTexture = true;
+    readonly id = nextTextureId++;
+    name = "";
+    /** Texels; the data array holds mip 0 (and optionally the full chain, see `mipLevels`). */
+    width: number;
+    height: number;
+    format: TextureFormat;
+    /** Tightly packed rows, mip 0 first. */
+    data: ArrayBufferView | null;
+    /** Number of mip levels already present in `data`; 1 means the renderer generates the rest when `generateMipmaps` is set. */
+    mipLevels = 1;
+    colorSpace: ColorSpace = "linear";
+    wrapS: WrapMode = "repeat";
+    wrapT: WrapMode = "repeat";
+    magFilter: FilterMode = "linear";
+    minFilter: FilterMode = "linear";
+    generateMipmaps = true;
+    /** Maximum anisotropy, 1..16. */
+    anisotropy = 16;
+    /** Equirectangular environment maps: the HDR image is used as a spherical panorama. */
+    mapping: "uv" | "equirectangular" = "uv";
+    /** Incremented by setting `needsUpdate = true`; the renderer re-uploads when it changes. */
+    version = 0;
+    /** UV transform (glTF KHR_texture_transform): offset, rotation (radians), scale. */
+    offset: [number, number] = [0, 0];
+    rotation = 0;
+    repeat: [number, number] = [1, 1];
+    /** Which UV set to read (0 or 1). */
+    channel = 0;
+    /** Path of the source file when loaded from disk. */
+    source = "";
+
+    constructor(data: ArrayBufferView | null = null, width = 1, height = 1, format: TextureFormat = "rgba8") {
+        this.data = data;
+        this.width = width;
+        this.height = height;
+        this.format = format;
+    }
+    set needsUpdate(value: boolean) {
+        if (value) this.version++;
+    }
+    clone(): Texture {
+        const t = new Texture(this.data, this.width, this.height, this.format);
+        t.name = this.name; t.mipLevels = this.mipLevels; t.colorSpace = this.colorSpace;
+        t.wrapS = this.wrapS; t.wrapT = this.wrapT; t.magFilter = this.magFilter; t.minFilter = this.minFilter;
+        t.generateMipmaps = this.generateMipmaps; t.anisotropy = this.anisotropy; t.mapping = this.mapping;
+        t.offset = [...this.offset]; t.rotation = this.rotation; t.repeat = [...this.repeat]; t.channel = this.channel; t.source = this.source;
+        return t;
+    }
+}
+
+/** A texture made from raw texel data: `new DataTexture(new Uint8Array(w * h * 4), w, h)`. */
+export class DataTexture extends Texture {
+    readonly isDataTexture = true;
+    constructor(data: ArrayBufferView, width: number, height: number, format: TextureFormat = "rgba8") {
+        super(data, width, height, format);
+        this.needsUpdate = true;
+    }
+}

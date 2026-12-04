@@ -155,6 +155,16 @@ export class Matrix4 {
     makeRotationY(t: number): this { const c = Math.cos(t), s = Math.sin(t); return this.set(c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0, 0, 0, 0, 1); }
     makeRotationZ(t: number): this { const c = Math.cos(t), s = Math.sin(t); return this.set(c, -s, 0, 0, s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1); }
     makeRotationFromQuaternion(q: Quaternion): this { return this.compose(new Vector3(), q, new Vector3(1, 1, 1)); }
+    /** Copies the rotation of `m` with the scale removed. */
+    extractRotation(m: Matrix4): this {
+        const e = this.elements, f = m.elements;
+        const sx = 1 / Math.hypot(f[0], f[1], f[2]), sy = 1 / Math.hypot(f[4], f[5], f[6]), sz = 1 / Math.hypot(f[8], f[9], f[10]);
+        e[0] = f[0] * sx; e[1] = f[1] * sx; e[2] = f[2] * sx; e[3] = 0;
+        e[4] = f[4] * sy; e[5] = f[5] * sy; e[6] = f[6] * sy; e[7] = 0;
+        e[8] = f[8] * sz; e[9] = f[9] * sz; e[10] = f[10] * sz; e[11] = 0;
+        e[12] = 0; e[13] = 0; e[14] = 0; e[15] = 1;
+        return this;
+    }
     /** Builds T * R * S. */
     compose(position: Vector3, q: Quaternion, scale: Vector3): this {
         const e = this.elements;

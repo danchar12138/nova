@@ -1,0 +1,12 @@
+// nova/scene: the L3 scene API with Three.js names.
+export { Object3D, Group, Scene } from "./object3d";
+export { Camera, PerspectiveCamera, OrthographicCamera } from "./camera";
+export { Light, DirectionalLight, PointLight, SpotLight, AmbientLight, HemisphereLight } from "./light";
+export { BufferAttribute, BufferGeometry } from "./geometry";
+export { BoxGeometry, PlaneGeometry, SphereGeometry, CylinderGeometry, ConeGeometry, TorusGeometry, CapsuleGeometry, CircleGeometry, RingGeometry } from "./geometries";
+export {
+    Material, MeshBasicMaterial, MeshStandardMaterial, MeshPhysicalMaterial, OpenPBRMaterial, SlangMaterial, FrontSide, BackSide, DoubleSide,
+    type SlangMaterialOptions, type Side,
+} from "./material";
+export { Texture, DataTexture, type ColorSpace, type WrapMode, type FilterMode, type TextureFormat } from "./texture";
+export { Mesh, InstancedMesh } from "./mesh";
