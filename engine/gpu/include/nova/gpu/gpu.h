@@ -1,0 +1,233 @@
+#pragma once
+
+// L1 GPU layer (PLAN sections 3.5 and 12.5): resources, Slang pipelines, bindless descriptors and a per-frame command
+// stream. The game thread (scripts) creates resources and records commands; the render thread executes them.
+//
+// Bindless model: every buffer and texture gets descriptor slots in one shader-visible table, every sampler one in the
+// sampler table. Shaders reach them through `DescriptorHandle<T>` fields of a parameter block of at most 128 bytes,
+// which is passed as root constants. Anything larger lives in buffers addressed by handle.
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <deque>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <variant>
+#include <vector>
+
+#include <nvrhi/nvrhi.h>
+
+#include "nova/core/handle.h"
+#include "nova/core/result.h"
+#include "nova/gpu/shader_compiler.h"
+#include "nova/rhi/device.h"
+
+namespace nova::gpu {
+
+/// Opaque resource id handed to scripts: low 32 bits slot + 1, high 32 bits generation (fits a JS number).
+using Id = uint64_t;
+
+constexpr uint32_t kInvalidIndex = 0xffffffffu;
+constexpr uint32_t kMaxParamBytes = 128;
+
+namespace BufferUsage {
+enum : uint32_t { Storage = 1, Vertex = 2, Index = 4, Indirect = 8, CopySrc = 16, CopyDst = 32 };
+}
+namespace TextureUsage {
+enum : uint32_t { Sampled = 1, Storage = 2, RenderTarget = 4, DepthStencil = 8, CopySrc = 16, CopyDst = 32 };
+}
+
+// @struct
+struct BufferDesc {
+    uint64_t size = 0;      // bytes
+    uint32_t usage = 0;     // BufferUsage bits
+    uint32_t stride = 0;    // bytes per element for StructuredBuffer<T>; 0 = raw ByteAddressBuffer
+    std::string name;
+};
+
+// @struct
+struct TextureDesc {
+    uint32_t width = 1;       // texels
+    uint32_t height = 1;      // texels
+    uint32_t depth = 1;       // texels, > 1 makes a 3D texture
+    uint32_t arrayLayers = 1;
+    uint32_t mipLevels = 1;
+    std::string format = "rgba8unorm";
+    uint32_t usage = TextureUsage::Sampled;  // TextureUsage bits
+    std::string name;
+};
+
+// @struct
+struct SamplerDesc {
+    std::string filter = "linear";    // "nearest" | "linear"
+    std::string address = "clamp";    // "clamp" | "repeat" | "mirror" | "border"
+    float maxAnisotropy = 1.0f;
+    std::string name;
+};
+
+// @struct
+struct ComputePipelineDesc {
+    std::string file;               // path relative to the project's shaders/ directory (or absolute)
+    std::string entry = "main";
+    std::string name;
+};
+
+// @struct
+struct GraphicsPipelineDesc {
+    std::string file;
+    std::string vertexEntry;        // vertex path: draw(vertexCount)
+    std::string meshEntry;          // mesh path: dispatchMesh(x, y, z); exclusive with vertexEntry
+    std::string amplificationEntry;
+    std::string pixelEntry;
+    std::vector<std::string> colorFormats = {"rgba8unorm"};
+    std::string depthFormat;        // empty = no depth target
+    std::string cull = "back";      // "none" | "back" | "front"
+    std::string blend = "none";     // "none" | "alpha" | "additive"
+    bool depthTest = false;
+    bool depthWrite = false;
+    std::string depthCompare = "less";
+    std::string name;
+};
+
+// @struct
+struct ResourceInfo {
+    uint64_t id = 0;     // opaque object id; stale ids are rejected
+    uint32_t srvIndex = kInvalidIndex;  // heap index for ResourceDescriptorHeap
+    uint32_t uavIndex = kInvalidIndex;
+};
+
+// @struct
+struct PipelineInfo {
+    uint64_t id = 0;     // opaque object id; stale ids are rejected
+    std::string layoutJson;           // parameter block layout, see docs/architecture/gpu.md
+    std::array<uint32_t, 3> threadGroup = {1, 1, 1};  // compute only: threads per group
+};
+
+// ---- per-frame command stream ----------------------------------------------------------------------------------
+
+struct CmdWriteBuffer { Id buffer; uint64_t offset; std::vector<uint8_t> data; };
+struct CmdWriteTexture { Id texture; uint32_t mip; uint32_t layer; uint32_t rowPitch; std::vector<uint8_t> data; };
+struct CmdClearTexture { Id texture; float color[4]; float depth; };
+struct CmdDispatch {
+    Id pipeline; std::vector<uint8_t> params; uint32_t x, y, z;
+    std::vector<Id> reads, writes;  // resources the shader touches through bindless handles (for barriers)
+};
+struct CmdDraw {
+    Id pipeline; std::vector<uint8_t> params;
+    std::vector<Id> colorTargets; Id depthTarget;
+    uint32_t vertexCount; uint32_t instanceCount;
+    uint32_t groupsX, groupsY, groupsZ;  // mesh path
+    bool clearColor; float clearValue[4]; bool clearDepth; float depthValue;
+    std::vector<Id> reads, writes;
+};
+struct CmdCopyBuffer { Id src; Id dst; uint64_t srcOffset; uint64_t dstOffset; uint64_t size; };
+struct CmdCopyTexture { Id src; Id dst; };
+struct CmdReadBuffer { Id buffer; uint64_t offset; uint64_t size; uint64_t ticket; };
+struct CmdReadTexture { Id texture; uint64_t ticket; };
+struct CmdPresent { Id texture; };
+
+using Command = std::variant<CmdWriteBuffer, CmdWriteTexture, CmdClearTexture, CmdDispatch, CmdDraw, CmdCopyBuffer, CmdCopyTexture,
+                             CmdReadBuffer, CmdReadTexture, CmdPresent>;
+
+struct FrameCommands {
+    std::vector<Command> list;
+    uint64_t frame = 0;
+};
+
+// @struct
+struct ReadbackResult {
+    uint64_t ticket = 0;
+    std::vector<uint8_t> data;
+    uint32_t width = 0;      // textures only, texels
+    uint32_t height = 0;     // textures only, texels
+    uint32_t rowPitch = 0;   // textures only, bytes between rows
+    std::string format;      // textures only
+    bool failed = false;
+};
+
+// @struct
+struct DrawArgs {
+    uint64_t pipeline = 0;
+    std::vector<uint64_t> colorTargets;
+    uint64_t depthTarget = 0;
+    uint32_t vertexCount = 0;
+    uint32_t instanceCount = 1;
+    uint32_t groupsX = 1;     // mesh path
+    uint32_t groupsY = 1;     // mesh path
+    uint32_t groupsZ = 1;     // mesh path
+    bool clearColor = false;
+    std::vector<float> clearValue;
+    bool clearDepth = false;
+    float depthValue = 1.0f;
+    std::vector<uint64_t> reads;
+    std::vector<uint64_t> writes;
+};
+
+struct GpuDesc {
+    rhi::Device* device = nullptr;
+    std::filesystem::path shaderDir;     // project shaders/ directory (relative shader paths resolve here)
+    std::filesystem::path engineShaderDir;  // engine lib/shaders (Slang modules and the built-in blit)
+};
+
+class Gpu {
+public:
+    static Result<std::unique_ptr<Gpu>> create(const GpuDesc& desc);
+    ~Gpu();
+    Gpu(const Gpu&) = delete;
+    Gpu& operator=(const Gpu&) = delete;
+
+    // ---- game thread: resources -------------------------------------------------------------------------------
+    Result<ResourceInfo> createBuffer(const BufferDesc& desc);
+    Result<ResourceInfo> createTexture(const TextureDesc& desc);
+    Result<ResourceInfo> createSampler(const SamplerDesc& desc);
+    Result<PipelineInfo> createComputePipeline(const ComputePipelineDesc& desc);
+    Result<PipelineInfo> createGraphicsPipeline(const GraphicsPipelineDesc& desc);
+    /// Schedules destruction; the slot is reused only after the GPU finished every frame that could use it.
+    Result<void> destroy(Id id);
+    bool valid(Id id) const;
+    /// Marks a resource as surviving script hot reloads (see beginGeneration).
+    Result<void> setPersistent(Id id, bool persistent);
+
+    /// Hot reload support: resources created after this call belong to the new generation.
+    uint32_t beginGeneration();
+    /// Destroys every non-persistent resource created before `generation`.
+    void releaseBefore(uint32_t generation);
+    uint32_t generation() const { return generation_.load(); }
+
+    // ---- game thread: commands ---------------------------------------------------------------------------------
+    /// Appends a command to the frame being recorded. Returns the ticket for readback commands, 0 otherwise.
+    uint64_t record(Command command);
+    /// Takes everything recorded since the last call; the frame number tags retired resources.
+    std::shared_ptr<FrameCommands> takeFrame(uint64_t frame);
+    /// Readbacks that finished since the last call.
+    std::vector<ReadbackResult> pollReadbacks();
+
+    // ---- shader hot reload (game thread) -----------------------------------------------------------------------
+    void shadersChanged(const std::vector<std::filesystem::path>& files);
+
+    // ---- render thread -----------------------------------------------------------------------------------------
+    /// Records every command of the frame into `cmd` (which is open). `colorTarget` receives CmdPresent.
+    void execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* colorTarget);
+    /// Call after waiting for the fence of frame `completedFrame`: frees retired resources and finishes readbacks.
+    void frameCompleted(uint64_t completedFrame);
+    /// Waits for the GPU and releases everything (before the device shuts down).
+    void shutdown();
+
+    std::vector<std::string> debugInventory() const;
+
+private:
+    Gpu();
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+    std::atomic<uint32_t> generation_{1};
+};
+
+nvrhi::Format parseFormat(const std::string& name);
+
+}  // namespace nova::gpu

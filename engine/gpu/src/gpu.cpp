@@ -1,0 +1,1066 @@
+#include "nova/gpu/gpu.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <format>
+#include <nlohmann/json.hpp>
+#include <regex>
+
+#include "nova/core/log.h"
+
+namespace nova::gpu {
+namespace fs = std::filesystem;
+
+nvrhi::Format parseFormat(const std::string& name) {
+    static const std::unordered_map<std::string, nvrhi::Format> table = {
+        {"r8unorm", nvrhi::Format::R8_UNORM},           {"rg8unorm", nvrhi::Format::RG8_UNORM},
+        {"rgba8unorm", nvrhi::Format::RGBA8_UNORM},     {"rgba8srgb", nvrhi::Format::SRGBA8_UNORM},
+        {"bgra8unorm", nvrhi::Format::BGRA8_UNORM},     {"r16float", nvrhi::Format::R16_FLOAT},
+        {"rg16float", nvrhi::Format::RG16_FLOAT},       {"rgba16float", nvrhi::Format::RGBA16_FLOAT},
+        {"r32float", nvrhi::Format::R32_FLOAT},         {"rg32float", nvrhi::Format::RG32_FLOAT},
+        {"rgba32float", nvrhi::Format::RGBA32_FLOAT},   {"r32uint", nvrhi::Format::R32_UINT},
+        {"rg32uint", nvrhi::Format::RG32_UINT},         {"rgba32uint", nvrhi::Format::RGBA32_UINT},
+        {"r32sint", nvrhi::Format::R32_SINT},           {"r16uint", nvrhi::Format::R16_UINT},
+        {"rgb10a2unorm", nvrhi::Format::R10G10B10A2_UNORM}, {"rg11b10float", nvrhi::Format::R11G11B10_FLOAT},
+        {"depth32float", nvrhi::Format::D32},           {"depth24stencil8", nvrhi::Format::D24S8},
+        {"depth16", nvrhi::Format::D16},
+    };
+    auto it = table.find(name);
+    return it == table.end() ? nvrhi::Format::UNKNOWN : it->second;
+}
+
+namespace {
+
+constexpr uint32_t kResourceCapacity = 32768;
+constexpr uint32_t kSamplerCapacity = 512;
+
+struct BufferRes {
+    nvrhi::BufferHandle buffer;
+    uint64_t size = 0;
+    uint32_t usage = 0;
+    uint32_t stride = 0;
+    uint32_t srv = kInvalidIndex;
+    uint32_t uav = kInvalidIndex;
+    std::string name;
+};
+
+struct TextureRes {
+    nvrhi::TextureHandle texture;
+    TextureDesc desc;
+    nvrhi::Format format = nvrhi::Format::UNKNOWN;
+    uint32_t srv = kInvalidIndex;
+    uint32_t uav = kInvalidIndex;
+};
+
+struct SamplerRes {
+    nvrhi::SamplerHandle sampler;
+    uint32_t index = kInvalidIndex;
+};
+
+struct PipelineRes {
+    bool isGraphics = false;
+    bool isMesh = false;
+    ComputePipelineDesc compute;
+    GraphicsPipelineDesc graphics;
+    std::vector<fs::path> deps;
+    nvrhi::ComputePipelineHandle computePipeline;
+    nvrhi::GraphicsPipelineHandle graphicsPipeline;
+    nvrhi::MeshletPipelineHandle meshletPipeline;
+    nvrhi::FramebufferInfo framebufferInfo;
+    std::string layoutJson;
+    uint32_t threadGroup[3] = {1, 1, 1};
+};
+
+struct Slot {
+    std::variant<std::monostate, BufferRes, TextureRes, SamplerRes, PipelineRes> value;
+    uint32_t generation = 1;
+    uint32_t created = 0;  // script generation
+    bool persistent = false;
+    bool alive = false;
+};
+
+struct Retired {
+    uint64_t frame = 0;
+    std::shared_ptr<void> keep;
+    std::vector<uint32_t> resourceSlots;
+    std::vector<uint32_t> samplerSlots;
+};
+
+struct PendingReadback {
+    uint64_t ticket = 0;
+    uint64_t frame = 0;
+    nvrhi::BufferHandle buffer;
+    nvrhi::StagingTextureHandle texture;
+    uint64_t size = 0;
+    uint32_t width = 0, height = 0;
+    std::string format;
+};
+
+Id makeId(uint32_t slot, uint32_t generation) { return (static_cast<uint64_t>(generation) << 32) | (slot + 1); }
+
+nvrhi::ResourceStates initialStateFor(uint32_t usage, bool texture) {
+    if (texture) {
+        if (usage & TextureUsage::Sampled) return nvrhi::ResourceStates::ShaderResource;
+        if (usage & TextureUsage::Storage) return nvrhi::ResourceStates::UnorderedAccess;
+        if (usage & TextureUsage::RenderTarget) return nvrhi::ResourceStates::RenderTarget;
+        if (usage & TextureUsage::DepthStencil) return nvrhi::ResourceStates::DepthWrite;
+        return nvrhi::ResourceStates::CopyDest;
+    }
+    if (usage & BufferUsage::Storage) return nvrhi::ResourceStates::ShaderResource;
+    if (usage & BufferUsage::Vertex) return nvrhi::ResourceStates::VertexBuffer;
+    if (usage & BufferUsage::Index) return nvrhi::ResourceStates::IndexBuffer;
+    return nvrhi::ResourceStates::CopyDest;
+}
+
+// Pulls "--> file:line:col" out of Slang's diagnostic text for the log's src field.
+std::string diagnosticSource(const std::string& text) {
+    static const std::regex re(R"(-->\s*(.+?):(\d+):(\d+))");
+    std::smatch m;
+    if (std::regex_search(text, m, re)) return m[1].str() + ":" + m[2].str() + ":" + m[3].str();
+    return {};
+}
+
+std::string normalizeKey(const fs::path& p) {
+    std::string s = p.lexically_normal().generic_string();
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+int64_t unixMillis() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+nvrhi::SamplerAddressMode addressMode(const std::string& name) {
+    if (name == "repeat") return nvrhi::SamplerAddressMode::Wrap;
+    if (name == "mirror") return nvrhi::SamplerAddressMode::Mirror;
+    if (name == "border") return nvrhi::SamplerAddressMode::Border;
+    return nvrhi::SamplerAddressMode::Clamp;
+}
+
+}  // namespace
+
+struct Gpu::Impl {
+    GpuDesc desc;
+    nvrhi::IDevice* device = nullptr;
+    std::unique_ptr<ShaderCompiler> compiler;
+    mutable std::mutex mutex;
+
+    nvrhi::BindingLayoutHandle pushLayout;
+    nvrhi::BindingSetHandle pushSet;
+    nvrhi::BindingLayoutHandle resourceLayout;
+    nvrhi::BindingLayoutHandle samplerLayout;
+    nvrhi::DescriptorTableHandle resourceTable;
+    nvrhi::DescriptorTableHandle samplerTable;
+    uint32_t resourceBase = 0;
+    uint32_t samplerBase = 0;
+    std::vector<uint32_t> freeResourceSlots, freeSamplerSlots;
+    uint32_t nextResourceSlot = 0, nextSamplerSlot = 0;
+
+    std::vector<Slot> slots;
+    std::vector<uint32_t> freeSlots;
+    std::deque<Retired> retired;
+    std::vector<Command> recording;
+    uint64_t currentFrame = 0;
+    uint64_t nextTicket = 1;
+    std::vector<PendingReadback> pendingReadbacks;
+    std::vector<ReadbackResult> completedReadbacks;
+
+    // Built-in present blit.
+    nvrhi::GraphicsPipelineHandle blitPipeline;
+    nvrhi::SamplerHandle blitSampler;
+    uint32_t blitSamplerIndex = kInvalidIndex;
+    nvrhi::FramebufferHandle blitFramebuffer;
+    nvrhi::ITexture* blitFramebufferTarget = nullptr;
+    std::map<std::string, nvrhi::FramebufferHandle> framebuffers;
+
+    // ---- slot helpers (mutex held) -------------------------------------------------------------------------
+    Result<uint32_t> allocResourceSlot() {
+        if (!freeResourceSlots.empty()) {
+            uint32_t s = freeResourceSlots.back();
+            freeResourceSlots.pop_back();
+            return s;
+        }
+        if (nextResourceSlot >= kResourceCapacity) return makeError(err::GPU_7, "descriptor table is full (32768 resources alive)");
+        return nextResourceSlot++;
+    }
+    Result<uint32_t> allocSamplerSlot() {
+        if (!freeSamplerSlots.empty()) {
+            uint32_t s = freeSamplerSlots.back();
+            freeSamplerSlots.pop_back();
+            return s;
+        }
+        if (nextSamplerSlot >= kSamplerCapacity) return makeError(err::GPU_7, "sampler table is full (512 samplers alive)");
+        return nextSamplerSlot++;
+    }
+
+    Id allocate(Slot value, uint32_t scriptGeneration) {
+        uint32_t index;
+        if (!freeSlots.empty()) {
+            index = freeSlots.back();
+            freeSlots.pop_back();
+        } else {
+            index = static_cast<uint32_t>(slots.size());
+            slots.emplace_back();
+        }
+        Slot& s = slots[index];
+        uint32_t gen = s.generation;
+        s = std::move(value);
+        s.generation = gen;
+        s.alive = true;
+        s.created = scriptGeneration;
+        return makeId(index, gen);
+    }
+
+    Slot* find(Id id) {
+        uint32_t index = static_cast<uint32_t>(id & 0xffffffffu);
+        uint32_t gen = static_cast<uint32_t>(id >> 32);
+        if (index == 0 || index > slots.size()) return nullptr;
+        Slot& s = slots[index - 1];
+        return (s.alive && s.generation == gen) ? &s : nullptr;
+    }
+
+    template <class T>
+    T* findAs(Id id) {
+        Slot* s = find(id);
+        return s ? std::get_if<T>(&s->value) : nullptr;
+    }
+
+    void destroyLocked(Id id) {
+        Slot* s = find(id);
+        if (!s) return;
+        Retired r;
+        r.frame = currentFrame;
+        if (auto* b = std::get_if<BufferRes>(&s->value)) {
+            if (b->srv != kInvalidIndex) r.resourceSlots.push_back(b->srv);
+            if (b->uav != kInvalidIndex) r.resourceSlots.push_back(b->uav);
+            r.keep = std::make_shared<BufferRes>(std::move(*b));
+        } else if (auto* t = std::get_if<TextureRes>(&s->value)) {
+            if (t->srv != kInvalidIndex) r.resourceSlots.push_back(t->srv);
+            if (t->uav != kInvalidIndex) r.resourceSlots.push_back(t->uav);
+            r.keep = std::make_shared<TextureRes>(std::move(*t));
+        } else if (auto* sm = std::get_if<SamplerRes>(&s->value)) {
+            if (sm->index != kInvalidIndex) r.samplerSlots.push_back(sm->index);
+            r.keep = std::make_shared<SamplerRes>(std::move(*sm));
+        } else if (auto* p = std::get_if<PipelineRes>(&s->value)) {
+            r.keep = std::make_shared<PipelineRes>(std::move(*p));
+        }
+        retired.push_back(std::move(r));
+        s->value = std::monostate{};
+        s->alive = false;
+        s->persistent = false;
+        s->generation = (s->generation + 1) & 0x1fffff;
+        if (s->generation == 0) s->generation = 1;
+        freeSlots.push_back(static_cast<uint32_t>((id & 0xffffffffu) - 1));
+    }
+
+    // ---- shader compilation -------------------------------------------------------------------------------------
+    fs::path resolveShader(const std::string& file) const {
+        fs::path p(file);
+        if (p.is_absolute()) return p.lexically_normal();
+        fs::path inProject = (desc.shaderDir / p).lexically_normal();
+        if (fs::exists(inProject)) return inProject;
+        fs::path inEngine = (desc.engineShaderDir / p).lexically_normal();
+        if (fs::exists(inEngine)) return inEngine;
+        return inProject;
+    }
+
+    nvrhi::ShaderHandle makeShader(const CompiledEntryPoint& entry, nvrhi::ShaderType type) {
+        nvrhi::ShaderDesc sd;
+        sd.shaderType = type;
+        sd.entryName = entry.name.c_str();
+        sd.debugName = entry.name.c_str();
+        return device->createShader(sd, entry.dxil.data(), entry.dxil.size());
+    }
+
+    nvrhi::BindingLayoutVector bindingLayouts() const {
+        nvrhi::BindingLayoutVector v;
+        v.push_back(pushLayout);
+        v.push_back(resourceLayout);
+        v.push_back(samplerLayout);
+        return v;
+    }
+
+    nvrhi::BlendState blendState(const std::string& mode, size_t targets) const {
+        nvrhi::BlendState bs;
+        for (size_t i = 0; i < targets && i < 8; ++i) {
+            auto& rt = bs.targets[i];
+            if (mode == "alpha") {
+                rt.enableBlend().setSrcBlend(nvrhi::BlendFactor::SrcAlpha).setDestBlend(nvrhi::BlendFactor::InvSrcAlpha)
+                    .setSrcBlendAlpha(nvrhi::BlendFactor::One).setDestBlendAlpha(nvrhi::BlendFactor::InvSrcAlpha);
+            } else if (mode == "additive") {
+                rt.enableBlend().setSrcBlend(nvrhi::BlendFactor::One).setDestBlend(nvrhi::BlendFactor::One)
+                    .setSrcBlendAlpha(nvrhi::BlendFactor::One).setDestBlendAlpha(nvrhi::BlendFactor::One);
+            }
+        }
+        return bs;
+    }
+
+    // Compiles and creates the NVRHI objects of a pipeline description into `out`. No locks needed.
+    Result<void> buildPipeline(PipelineRes& out) {
+        fs::path file = resolveShader(out.isGraphics ? out.graphics.file : out.compute.file);
+        std::vector<EntryPointRequest> requests;
+        if (!out.isGraphics) {
+            requests.push_back({out.compute.entry, ShaderStage::Compute});
+        } else {
+            const GraphicsPipelineDesc& g = out.graphics;
+            if (g.vertexEntry.empty() == g.meshEntry.empty()) {
+                return makeError(err::GPU_7, "graphics pipeline needs exactly one of vertexEntry or meshEntry");
+            }
+            if (!g.vertexEntry.empty()) requests.push_back({g.vertexEntry, ShaderStage::Vertex});
+            if (!g.meshEntry.empty()) requests.push_back({g.meshEntry, ShaderStage::Mesh});
+            if (!g.amplificationEntry.empty()) requests.push_back({g.amplificationEntry, ShaderStage::Amplitude});
+            if (!g.pixelEntry.empty()) requests.push_back({g.pixelEntry, ShaderStage::Pixel});
+        }
+        auto compiled = compiler->compile(file, requests);
+        if (!compiled) return compiled.error();
+        CompiledProgram& program = compiled.value();
+        if (!program.diagnostics.empty()) {
+            log::write(log::Level::Warn, "shader", &err::SHADER_1, "Slang warnings in " + file.generic_string() + ":\n" + program.diagnostics,
+                       "Warnings do not stop the shader from working; fix them to keep the log clean.", diagnosticSource(program.diagnostics));
+        }
+        out.deps = program.dependencies;
+        out.layoutJson = program.layoutJson;
+        for (int i = 0; i < 3; ++i) out.threadGroup[i] = program.entryPoints[0].threadGroupSize[i];
+
+        if (!out.isGraphics) {
+            nvrhi::ComputePipelineDesc pd;
+            pd.CS = makeShader(program.entryPoints[0], nvrhi::ShaderType::Compute);
+            pd.bindingLayouts = bindingLayouts();
+            out.computePipeline = device->createComputePipeline(pd);
+            if (!out.computePipeline) return makeError(err::GPU_7, "NVRHI rejected the compute pipeline for " + file.generic_string());
+            return {};
+        }
+
+        const GraphicsPipelineDesc& g = out.graphics;
+        nvrhi::FramebufferInfo fbInfo;
+        for (const std::string& f : g.colorFormats) {
+            nvrhi::Format fmt = parseFormat(f);
+            if (fmt == nvrhi::Format::UNKNOWN) return makeError(err::GPU_7, "unknown color format '" + f + "'");
+            fbInfo.colorFormats.push_back(fmt);
+        }
+        if (!g.depthFormat.empty()) {
+            fbInfo.depthFormat = parseFormat(g.depthFormat);
+            if (fbInfo.depthFormat == nvrhi::Format::UNKNOWN) return makeError(err::GPU_7, "unknown depth format '" + g.depthFormat + "'");
+        }
+        fbInfo.sampleCount = 1;
+        out.framebufferInfo = fbInfo;
+
+        nvrhi::RenderState rs;
+        rs.rasterState.cullMode = g.cull == "front" ? nvrhi::RasterCullMode::Front : g.cull == "none" ? nvrhi::RasterCullMode::None : nvrhi::RasterCullMode::Back;
+        rs.blendState = blendState(g.blend, fbInfo.colorFormats.size());
+        rs.depthStencilState.depthTestEnable = g.depthTest;
+        rs.depthStencilState.depthWriteEnable = g.depthWrite;
+        rs.depthStencilState.depthFunc = g.depthCompare == "lessequal" ? nvrhi::ComparisonFunc::LessOrEqual
+                                         : g.depthCompare == "greater" ? nvrhi::ComparisonFunc::Greater
+                                         : g.depthCompare == "always"  ? nvrhi::ComparisonFunc::Always
+                                                                       : nvrhi::ComparisonFunc::Less;
+
+        nvrhi::ShaderHandle ps;
+        for (const CompiledEntryPoint& e : program.entryPoints) {
+            if (e.stage == ShaderStage::Pixel) ps = makeShader(e, nvrhi::ShaderType::Pixel);
+        }
+        if (g.meshEntry.empty()) {
+            nvrhi::GraphicsPipelineDesc pd;
+            for (const CompiledEntryPoint& e : program.entryPoints) {
+                if (e.stage == ShaderStage::Vertex) pd.VS = makeShader(e, nvrhi::ShaderType::Vertex);
+            }
+            pd.PS = ps;
+            pd.primType = nvrhi::PrimitiveType::TriangleList;
+            pd.renderState = rs;
+            pd.bindingLayouts = bindingLayouts();
+            out.graphicsPipeline = device->createGraphicsPipeline(pd, fbInfo);
+            if (!out.graphicsPipeline) return makeError(err::GPU_7, "NVRHI rejected the graphics pipeline for " + file.generic_string());
+        } else {
+            nvrhi::MeshletPipelineDesc pd;
+            for (const CompiledEntryPoint& e : program.entryPoints) {
+                if (e.stage == ShaderStage::Mesh) pd.MS = makeShader(e, nvrhi::ShaderType::Mesh);
+                if (e.stage == ShaderStage::Amplitude) pd.AS = makeShader(e, nvrhi::ShaderType::Amplification);
+            }
+            pd.PS = ps;
+            pd.primType = nvrhi::PrimitiveType::TriangleList;
+            pd.renderState = rs;
+            pd.bindingLayouts = bindingLayouts();
+            out.meshletPipeline = device->createMeshletPipeline(pd, fbInfo);
+            out.isMesh = true;
+            if (!out.meshletPipeline) return makeError(err::GPU_7, "NVRHI rejected the mesh pipeline for " + file.generic_string());
+        }
+        return {};
+    }
+
+    nvrhi::IFramebuffer* framebufferFor(const std::vector<nvrhi::ITexture*>& colors, nvrhi::ITexture* depth) {
+        std::string key;
+        for (nvrhi::ITexture* t : colors) key += std::format("{:p},", static_cast<void*>(t));
+        key += std::format("d{:p}", static_cast<void*>(depth));
+        auto it = framebuffers.find(key);
+        if (it != framebuffers.end()) return it->second.Get();
+        nvrhi::FramebufferDesc fd;
+        for (nvrhi::ITexture* t : colors) fd.addColorAttachment(t);
+        if (depth) fd.setDepthAttachment(depth);
+        nvrhi::FramebufferHandle fb = device->createFramebuffer(fd);
+        framebuffers[key] = fb;
+        return fb.Get();
+    }
+};
+
+Gpu::Gpu() = default;
+
+Gpu::~Gpu() { shutdown(); }
+
+Result<std::unique_ptr<Gpu>> Gpu::create(const GpuDesc& desc) {
+    std::unique_ptr<Gpu> self(new Gpu());
+    self->impl_ = std::make_unique<Impl>();
+    Impl& d = *self->impl_;
+    d.desc = desc;
+    d.device = desc.device->nvrhi();
+
+    std::vector<fs::path> search = {desc.engineShaderDir};
+    if (!desc.shaderDir.empty()) search.push_back(desc.shaderDir);
+    auto compiler = ShaderCompiler::create(search);
+    if (!compiler) return compiler.error();
+    d.compiler = compiler.takeValue();
+
+    nvrhi::BindingLayoutDesc pushDesc;
+    pushDesc.visibility = nvrhi::ShaderType::All;
+    pushDesc.addItem(nvrhi::BindingLayoutItem::PushConstants(0, kMaxParamBytes));
+    d.pushLayout = d.device->createBindingLayout(pushDesc);
+    nvrhi::BindingSetDesc pushSetDesc;
+    pushSetDesc.addItem(nvrhi::BindingSetItem::PushConstants(0, kMaxParamBytes));
+    d.pushSet = d.device->createBindingSet(pushSetDesc, d.pushLayout);
+
+    nvrhi::BindlessLayoutDesc resDesc;
+    resDesc.visibility = nvrhi::ShaderType::All;
+    resDesc.maxCapacity = kResourceCapacity;
+    resDesc.layoutType = nvrhi::BindlessLayoutDesc::LayoutType::MutableSrvUavCbv;
+    d.resourceLayout = d.device->createBindlessLayout(resDesc);
+    nvrhi::BindlessLayoutDesc sampDesc;
+    sampDesc.visibility = nvrhi::ShaderType::All;
+    sampDesc.maxCapacity = kSamplerCapacity;
+    sampDesc.layoutType = nvrhi::BindlessLayoutDesc::LayoutType::MutableSampler;
+    d.samplerLayout = d.device->createBindlessLayout(sampDesc);
+    if (!d.pushLayout || !d.pushSet || !d.resourceLayout || !d.samplerLayout) {
+        return makeError(err::GPU_1, "cannot create the bindless binding layouts");
+    }
+    d.resourceTable = d.device->createDescriptorTable(d.resourceLayout);
+    d.samplerTable = d.device->createDescriptorTable(d.samplerLayout);
+    if (!d.resourceTable || !d.samplerTable) return makeError(err::GPU_1, "cannot create the bindless descriptor tables");
+    d.resourceBase = d.resourceTable->getFirstDescriptorIndexInHeap();
+    d.samplerBase = d.samplerTable->getFirstDescriptorIndexInHeap();
+
+    // Built-in present blit (a fullscreen triangle sampling the presented texture).
+    {
+        PipelineRes blit;
+        blit.isGraphics = true;
+        blit.graphics.file = (desc.engineShaderDir / "blit.slang").string();
+        blit.graphics.vertexEntry = "vsMain";
+        blit.graphics.pixelEntry = "psMain";
+        blit.graphics.colorFormats = {"rgba8unorm"};
+        blit.graphics.cull = "none";
+        auto built = d.buildPipeline(blit);
+        if (!built) return makeError(err::SHADER_1, "built-in blit shader failed: " + built.error().message);
+        d.blitPipeline = blit.graphicsPipeline;
+        auto sd = nvrhi::SamplerDesc().setAllFilters(true).setAllAddressModes(nvrhi::SamplerAddressMode::Clamp);
+        d.blitSampler = d.device->createSampler(sd);
+        auto slot = d.allocSamplerSlot();
+        d.blitSamplerIndex = slot.value();
+        d.device->writeDescriptorTable(d.samplerTable, nvrhi::BindingSetItem::Sampler(d.blitSamplerIndex, d.blitSampler));
+    }
+    return self;
+}
+
+void Gpu::shutdown() {
+    if (!impl_ || !impl_->device) return;
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    d.pendingReadbacks.clear();
+    d.recording.clear();
+    d.slots.clear();
+    d.retired.clear();
+    d.framebuffers.clear();
+    d.blitFramebuffer = nullptr;
+    d.blitPipeline = nullptr;
+    d.blitSampler = nullptr;
+    d.resourceTable = nullptr;
+    d.samplerTable = nullptr;
+    d.pushSet = nullptr;
+    d.pushLayout = nullptr;
+    d.resourceLayout = nullptr;
+    d.samplerLayout = nullptr;
+    d.compiler.reset();
+    d.device->runGarbageCollection();
+    d.device = nullptr;
+}
+
+// ---- resources ---------------------------------------------------------------------------------------------------
+
+Result<ResourceInfo> Gpu::createBuffer(const BufferDesc& desc) {
+    Impl& d = *impl_;
+    if (desc.size == 0) return makeError(err::GPU_7, "buffer size must be greater than 0 bytes");
+    if (desc.stride != 0 && desc.size % desc.stride != 0) {
+        return makeError(err::GPU_7, std::format("buffer size {} is not a multiple of stride {}", desc.size, desc.stride));
+    }
+    std::lock_guard lock(d.mutex);
+    nvrhi::BufferDesc bd;
+    bd.byteSize = desc.size;
+    bd.debugName = desc.name.empty() ? "script buffer" : desc.name.c_str();
+    bd.canHaveUAVs = (desc.usage & BufferUsage::Storage) != 0;
+    bd.canHaveRawViews = desc.stride == 0 && (desc.usage & BufferUsage::Storage);
+    bd.structStride = desc.stride;
+    bd.isVertexBuffer = (desc.usage & BufferUsage::Vertex) != 0;
+    bd.isIndexBuffer = (desc.usage & BufferUsage::Index) != 0;
+    bd.isDrawIndirectArgs = (desc.usage & BufferUsage::Indirect) != 0;
+    bd.initialState = initialStateFor(desc.usage, false);
+    bd.keepInitialState = true;
+    nvrhi::BufferHandle buffer = d.device->createBuffer(bd);
+    if (!buffer) return makeError(err::GPU_7, std::format("cannot create a {} byte buffer (out of video memory?)", desc.size));
+
+    BufferRes res;
+    res.buffer = buffer;
+    res.size = desc.size;
+    res.usage = desc.usage;
+    res.stride = desc.stride;
+    res.name = desc.name;
+    ResourceInfo info;
+    if (desc.usage & BufferUsage::Storage) {
+        auto srv = d.allocResourceSlot();
+        auto uav = d.allocResourceSlot();
+        if (!srv || !uav) return makeError(err::GPU_7, "descriptor table is full");
+        res.srv = srv.value();
+        res.uav = uav.value();
+        nvrhi::BindingSetItem srvItem = desc.stride ? nvrhi::BindingSetItem::StructuredBuffer_SRV(res.srv, buffer) : nvrhi::BindingSetItem::RawBuffer_SRV(res.srv, buffer);
+        nvrhi::BindingSetItem uavItem = desc.stride ? nvrhi::BindingSetItem::StructuredBuffer_UAV(res.uav, buffer) : nvrhi::BindingSetItem::RawBuffer_UAV(res.uav, buffer);
+        d.device->writeDescriptorTable(d.resourceTable, srvItem);
+        d.device->writeDescriptorTable(d.resourceTable, uavItem);
+        info.srvIndex = d.resourceBase + res.srv;
+        info.uavIndex = d.resourceBase + res.uav;
+    }
+    Slot slot;
+    slot.value = std::move(res);
+    info.id = d.allocate(std::move(slot), generation_.load());
+    return info;
+}
+
+Result<ResourceInfo> Gpu::createTexture(const TextureDesc& desc) {
+    Impl& d = *impl_;
+    nvrhi::Format format = parseFormat(desc.format);
+    if (format == nvrhi::Format::UNKNOWN) return makeError(err::GPU_7, "unknown texture format '" + desc.format + "'");
+    if (desc.width == 0 || desc.height == 0 || desc.depth == 0 || desc.arrayLayers == 0 || desc.mipLevels == 0) {
+        return makeError(err::GPU_7, "texture width, height, depth, arrayLayers and mipLevels must all be at least 1");
+    }
+    if (desc.usage == 0) return makeError(err::GPU_7, "texture usage must include at least one bit (Sampled, Storage, RenderTarget, ...)");
+    std::lock_guard lock(d.mutex);
+    nvrhi::TextureDesc td;
+    td.width = desc.width;
+    td.height = desc.height;
+    td.depth = desc.depth;
+    td.arraySize = desc.arrayLayers;
+    td.mipLevels = desc.mipLevels;
+    td.format = format;
+    td.dimension = desc.depth > 1 ? nvrhi::TextureDimension::Texture3D
+                   : desc.arrayLayers > 1 ? nvrhi::TextureDimension::Texture2DArray
+                                          : nvrhi::TextureDimension::Texture2D;
+    td.isRenderTarget = (desc.usage & (TextureUsage::RenderTarget | TextureUsage::DepthStencil)) != 0;
+    td.isUAV = (desc.usage & TextureUsage::Storage) != 0;
+    td.initialState = initialStateFor(desc.usage, true);
+    td.keepInitialState = true;
+    td.debugName = desc.name.empty() ? "script texture" : desc.name.c_str();
+    nvrhi::TextureHandle texture = d.device->createTexture(td);
+    if (!texture) return makeError(err::GPU_7, "cannot create the texture (unsupported format/usage combination or out of video memory)");
+
+    TextureRes res;
+    res.texture = texture;
+    res.desc = desc;
+    res.format = format;
+    ResourceInfo info;
+    if (desc.usage & TextureUsage::Sampled) {
+        auto srv = d.allocResourceSlot();
+        if (!srv) return srv.error();
+        res.srv = srv.value();
+        d.device->writeDescriptorTable(d.resourceTable, nvrhi::BindingSetItem::Texture_SRV(res.srv, texture));
+        info.srvIndex = d.resourceBase + res.srv;
+    }
+    if (desc.usage & TextureUsage::Storage) {
+        auto uav = d.allocResourceSlot();
+        if (!uav) return uav.error();
+        res.uav = uav.value();
+        nvrhi::TextureSubresourceSet mip0(0, 1, 0, nvrhi::TextureSubresourceSet::AllArraySlices);
+        d.device->writeDescriptorTable(d.resourceTable, nvrhi::BindingSetItem::Texture_UAV(res.uav, texture, format, mip0));
+        info.uavIndex = d.resourceBase + res.uav;
+    }
+    Slot slot;
+    slot.value = std::move(res);
+    info.id = d.allocate(std::move(slot), generation_.load());
+    return info;
+}
+
+Result<ResourceInfo> Gpu::createSampler(const SamplerDesc& desc) {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    bool linear = desc.filter != "nearest";
+    auto sd = nvrhi::SamplerDesc().setAllFilters(linear).setAllAddressModes(addressMode(desc.address));
+    sd.maxAnisotropy = std::max(1.0f, desc.maxAnisotropy);
+    nvrhi::SamplerHandle sampler = d.device->createSampler(sd);
+    auto slot = d.allocSamplerSlot();
+    if (!sampler || !slot) return makeError(err::GPU_7, "cannot create the sampler");
+    SamplerRes res;
+    res.sampler = sampler;
+    res.index = slot.value();
+    d.device->writeDescriptorTable(d.samplerTable, nvrhi::BindingSetItem::Sampler(res.index, sampler));
+    ResourceInfo info;
+    info.srvIndex = d.samplerBase + res.index;
+    Slot s;
+    s.value = std::move(res);
+    info.id = d.allocate(std::move(s), generation_.load());
+    return info;
+}
+
+Result<PipelineInfo> Gpu::createComputePipeline(const ComputePipelineDesc& desc) {
+    Impl& d = *impl_;
+    PipelineRes res;
+    res.compute = desc;
+    if (auto built = d.buildPipeline(res); !built) {
+        log::write(log::Level::Error, "shader", &err::SHADER_1, built.error().message, err::SHADER_1.hint, diagnosticSource(built.error().message));
+        return built.error();
+    }
+    PipelineInfo info;
+    info.layoutJson = res.layoutJson;
+    for (int i = 0; i < 3; ++i) info.threadGroup[i] = res.threadGroup[i];
+    std::lock_guard lock(d.mutex);
+    Slot s;
+    s.value = std::move(res);
+    info.id = d.allocate(std::move(s), generation_.load());
+    return info;
+}
+
+Result<PipelineInfo> Gpu::createGraphicsPipeline(const GraphicsPipelineDesc& desc) {
+    Impl& d = *impl_;
+    PipelineRes res;
+    res.isGraphics = true;
+    res.graphics = desc;
+    if (auto built = d.buildPipeline(res); !built) {
+        log::write(log::Level::Error, "shader", &err::SHADER_1, built.error().message, err::SHADER_1.hint, diagnosticSource(built.error().message));
+        return built.error();
+    }
+    PipelineInfo info;
+    info.layoutJson = res.layoutJson;
+    std::lock_guard lock(d.mutex);
+    Slot s;
+    s.value = std::move(res);
+    info.id = d.allocate(std::move(s), generation_.load());
+    return info;
+}
+
+Result<void> Gpu::destroy(Id id) {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    if (!d.find(id)) return makeError(err::HANDLE_1, "the GPU object was already disposed or never existed");
+    d.destroyLocked(id);
+    return {};
+}
+
+bool Gpu::valid(Id id) const {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    return d.find(id) != nullptr;
+}
+
+Result<void> Gpu::setPersistent(Id id, bool persistent) {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    Slot* s = d.find(id);
+    if (!s) return makeError(err::HANDLE_1, "the GPU object was already disposed or never existed");
+    s->persistent = persistent;
+    return {};
+}
+
+uint32_t Gpu::beginGeneration() { return ++generation_; }
+
+void Gpu::releaseBefore(uint32_t generation) {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    for (size_t i = 0; i < d.slots.size(); ++i) {
+        Slot& s = d.slots[i];
+        if (s.alive && !s.persistent && s.created < generation) {
+            d.destroyLocked(makeId(static_cast<uint32_t>(i), s.generation));
+        }
+    }
+}
+
+std::vector<std::string> Gpu::debugInventory() const {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    std::vector<std::string> out;
+    for (const Slot& s : d.slots) {
+        if (!s.alive) continue;
+        if (auto* b = std::get_if<BufferRes>(&s.value)) out.push_back("buffer " + b->name);
+        else if (auto* t = std::get_if<TextureRes>(&s.value)) out.push_back("texture " + t->desc.name);
+        else if (std::holds_alternative<SamplerRes>(s.value)) out.push_back("sampler");
+        else out.push_back("pipeline");
+    }
+    return out;
+}
+
+// ---- commands -------------------------------------------------------------------------------------------------------
+
+uint64_t Gpu::record(Command command) {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    uint64_t ticket = 0;
+    if (auto* rb = std::get_if<CmdReadBuffer>(&command)) ticket = rb->ticket = d.nextTicket++;
+    else if (auto* rt = std::get_if<CmdReadTexture>(&command)) ticket = rt->ticket = d.nextTicket++;
+    d.recording.push_back(std::move(command));
+    return ticket;
+}
+
+std::shared_ptr<FrameCommands> Gpu::takeFrame(uint64_t frame) {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    d.currentFrame = frame;
+    auto out = std::make_shared<FrameCommands>();
+    out->list = std::move(d.recording);
+    d.recording.clear();
+    out->frame = frame;
+    return out;
+}
+
+std::vector<ReadbackResult> Gpu::pollReadbacks() {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    std::vector<ReadbackResult> out = std::move(d.completedReadbacks);
+    d.completedReadbacks.clear();
+    return out;
+}
+
+void Gpu::shadersChanged(const std::vector<fs::path>& files) {
+    Impl& d = *impl_;
+    std::vector<std::string> changed;
+    for (const fs::path& f : files) changed.push_back(normalizeKey(f));
+    std::vector<Id> affected;
+    {
+        std::lock_guard lock(d.mutex);
+        for (size_t i = 0; i < d.slots.size(); ++i) {
+            Slot& s = d.slots[i];
+            auto* p = s.alive ? std::get_if<PipelineRes>(&s.value) : nullptr;
+            if (!p) continue;
+            for (const fs::path& dep : p->deps) {
+                if (std::find(changed.begin(), changed.end(), normalizeKey(dep)) != changed.end()) {
+                    affected.push_back(makeId(static_cast<uint32_t>(i), s.generation));
+                    break;
+                }
+            }
+        }
+    }
+    for (Id id : affected) {
+        PipelineRes copy;
+        {
+            std::lock_guard lock(d.mutex);
+            if (auto* p = d.findAs<PipelineRes>(id)) copy = *p;
+            else continue;
+        }
+        auto started = std::chrono::steady_clock::now();
+        PipelineRes fresh = copy;
+        fresh.computePipeline = nullptr;
+        fresh.graphicsPipeline = nullptr;
+        fresh.meshletPipeline = nullptr;
+        auto built = d.buildPipeline(fresh);
+        const std::string& file = fresh.isGraphics ? fresh.graphics.file : fresh.compute.file;
+        if (!built) {
+            log::write(log::Level::Error, "shader", &err::SHADER_1,
+                       std::format("hot reload of '{}' failed, the previous version keeps running:\n{}", file, built.error().message),
+                       err::SHADER_1.hint, diagnosticSource(built.error().message));
+            continue;
+        }
+        {
+            std::lock_guard lock(d.mutex);
+            if (auto* p = d.findAs<PipelineRes>(id)) {
+                // The old pipeline stays alive in `retired` until the GPU is done with it.
+                Retired r;
+                r.frame = d.currentFrame;
+                r.keep = std::make_shared<PipelineRes>(*p);
+                d.retired.push_back(std::move(r));
+                *p = std::move(fresh);
+            }
+        }
+        double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+        nlohmann::json data = {{"unix_ms", unixMillis()}, {"file", file}, {"compile_ms", ms}};
+        log::write(log::Level::Info, "shader", nullptr, std::format("shader '{}' reloaded in {:.0f} ms", file, ms), {}, {}, data.dump());
+    }
+}
+
+// ---- render thread ----------------------------------------------------------------------------------------------------
+
+void Gpu::frameCompleted(uint64_t completedFrame) {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    while (!d.retired.empty() && d.retired.front().frame <= completedFrame) {
+        Retired& r = d.retired.front();
+        d.freeResourceSlots.insert(d.freeResourceSlots.end(), r.resourceSlots.begin(), r.resourceSlots.end());
+        d.freeSamplerSlots.insert(d.freeSamplerSlots.end(), r.samplerSlots.begin(), r.samplerSlots.end());
+        d.retired.pop_front();
+    }
+    auto it = d.pendingReadbacks.begin();
+    while (it != d.pendingReadbacks.end()) {
+        if (it->frame > completedFrame) {
+            ++it;
+            continue;
+        }
+        ReadbackResult result;
+        result.ticket = it->ticket;
+        if (it->buffer) {
+            void* mapped = d.device->mapBuffer(it->buffer, nvrhi::CpuAccessMode::Read);
+            if (mapped) {
+                result.data.assign(static_cast<uint8_t*>(mapped), static_cast<uint8_t*>(mapped) + it->size);
+                d.device->unmapBuffer(it->buffer);
+            } else {
+                result.failed = true;
+            }
+        } else if (it->texture) {
+            size_t rowPitch = 0;
+            void* mapped = d.device->mapStagingTexture(it->texture, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Read, &rowPitch);
+            if (mapped) {
+                result.data.assign(static_cast<uint8_t*>(mapped), static_cast<uint8_t*>(mapped) + rowPitch * it->height);
+                result.rowPitch = static_cast<uint32_t>(rowPitch);
+                result.width = it->width;
+                result.height = it->height;
+                result.format = it->format;
+                d.device->unmapStagingTexture(it->texture);
+            } else {
+                result.failed = true;
+            }
+        }
+        d.completedReadbacks.push_back(std::move(result));
+        it = d.pendingReadbacks.erase(it);
+    }
+}
+
+void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* colorTarget) {
+    Impl& d = *impl_;
+    if (frame.list.empty()) return;
+    nvrhi::IDevice* dev = d.device;
+
+    auto textureOf = [&](Id id) -> nvrhi::ITexture* {
+        std::lock_guard lock(d.mutex);
+        auto* t = d.findAs<TextureRes>(id);
+        return t ? t->texture.Get() : nullptr;
+    };
+    auto bufferOf = [&](Id id) -> nvrhi::IBuffer* {
+        std::lock_guard lock(d.mutex);
+        auto* b = d.findAs<BufferRes>(id);
+        return b ? b->buffer.Get() : nullptr;
+    };
+    auto missing = [&](const char* what, Id id) {
+        log::warn(err::HANDLE_1, "gpu", "frame {}: {} references a disposed or unknown GPU object (id {}), command skipped", frame.frame, what, id);
+    };
+    auto transition = [&](const std::vector<Id>& reads, const std::vector<Id>& writes) {
+        for (Id id : reads) {
+            if (nvrhi::ITexture* t = textureOf(id)) cmd->setTextureState(t, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
+            else if (nvrhi::IBuffer* b = bufferOf(id)) cmd->setBufferState(b, nvrhi::ResourceStates::ShaderResource);
+        }
+        for (Id id : writes) {
+            if (nvrhi::ITexture* t = textureOf(id)) cmd->setTextureState(t, nvrhi::AllSubresources, nvrhi::ResourceStates::UnorderedAccess);
+            else if (nvrhi::IBuffer* b = bufferOf(id)) cmd->setBufferState(b, nvrhi::ResourceStates::UnorderedAccess);
+        }
+        cmd->commitBarriers();
+    };
+
+    for (const Command& command : frame.list) {
+      std::visit([&](const auto& c) {
+        using T = std::decay_t<decltype(c)>;
+        if constexpr (std::is_same_v<T, CmdWriteBuffer>) {
+            if (nvrhi::IBuffer* b = bufferOf(c.buffer)) cmd->writeBuffer(b, c.data.data(), c.data.size(), c.offset);
+            else missing("writeBuffer", c.buffer);
+        } else if constexpr (std::is_same_v<T, CmdWriteTexture>) {
+            if (nvrhi::ITexture* t = textureOf(c.texture)) cmd->writeTexture(t, c.layer, c.mip, c.data.data(), c.rowPitch);
+            else missing("writeTexture", c.texture);
+        } else if constexpr (std::is_same_v<T, CmdClearTexture>) {
+            if (nvrhi::ITexture* t = textureOf(c.texture)) {
+                const nvrhi::FormatInfo& info = nvrhi::getFormatInfo(t->getDesc().format);
+                if (info.hasDepth) {
+                    cmd->clearDepthStencilTexture(t, nvrhi::AllSubresources, true, c.depth, false, 0);
+                } else {
+                    cmd->clearTextureFloat(t, nvrhi::AllSubresources, nvrhi::Color(c.color[0], c.color[1], c.color[2], c.color[3]));
+                }
+            } else {
+                missing("clearTexture", c.texture);
+            }
+        } else if constexpr (std::is_same_v<T, CmdDispatch>) {
+            nvrhi::ComputePipelineHandle pipeline;
+            {
+                std::lock_guard lock(d.mutex);
+                if (auto* p = d.findAs<PipelineRes>(c.pipeline)) pipeline = p->computePipeline;
+            }
+            if (!pipeline) {
+                missing("dispatch", c.pipeline);
+                return;
+            }
+            transition(c.reads, c.writes);
+            nvrhi::ComputeState state;
+            state.pipeline = pipeline;
+            state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};
+            cmd->setComputeState(state);
+            cmd->setPushConstants(c.params.data(), c.params.size());
+            cmd->dispatch(c.x, c.y, c.z);
+        } else if constexpr (std::is_same_v<T, CmdDraw>) {
+            nvrhi::GraphicsPipelineHandle gp;
+            nvrhi::MeshletPipelineHandle mp;
+            {
+                std::lock_guard lock(d.mutex);
+                if (auto* p = d.findAs<PipelineRes>(c.pipeline)) {
+                    gp = p->graphicsPipeline;
+                    mp = p->meshletPipeline;
+                }
+            }
+            if (!gp && !mp) {
+                missing("draw", c.pipeline);
+                return;
+            }
+            std::vector<nvrhi::ITexture*> colors;
+            for (Id id : c.colorTargets) {
+                nvrhi::ITexture* t = textureOf(id);
+                if (!t) {
+                    missing("draw target", id);
+                    colors.clear();
+                    break;
+                }
+                colors.push_back(t);
+            }
+            nvrhi::ITexture* depth = c.depthTarget ? textureOf(c.depthTarget) : nullptr;
+            if (colors.empty() && !depth) return;
+            transition(c.reads, c.writes);
+            nvrhi::IFramebuffer* fb = d.framebufferFor(colors, depth);
+            if (c.clearColor) {
+                for (nvrhi::ITexture* t : colors) {
+                    cmd->clearTextureFloat(t, nvrhi::AllSubresources, nvrhi::Color(c.clearValue[0], c.clearValue[1], c.clearValue[2], c.clearValue[3]));
+                }
+            }
+            if (c.clearDepth && depth) cmd->clearDepthStencilTexture(depth, nvrhi::AllSubresources, true, c.depthValue, false, 0);
+            const nvrhi::TextureDesc& td = (colors.empty() ? depth : colors[0])->getDesc();
+            nvrhi::ViewportState vp;
+            vp.addViewportAndScissorRect(nvrhi::Viewport(static_cast<float>(td.width), static_cast<float>(td.height)));
+            if (gp) {
+                nvrhi::GraphicsState state;
+                state.pipeline = gp;
+                state.framebuffer = fb;
+                state.viewport = vp;
+                state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};
+                cmd->setGraphicsState(state);
+                cmd->setPushConstants(c.params.data(), c.params.size());
+                nvrhi::DrawArguments args;
+                args.vertexCount = c.vertexCount;
+                args.instanceCount = std::max(1u, c.instanceCount);
+                cmd->draw(args);
+            } else {
+                nvrhi::MeshletState state;
+                state.pipeline = mp;
+                state.framebuffer = fb;
+                state.viewport = vp;
+                state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};
+                cmd->setMeshletState(state);
+                cmd->setPushConstants(c.params.data(), c.params.size());
+                cmd->dispatchMesh(c.groupsX, c.groupsY, c.groupsZ);
+            }
+        } else if constexpr (std::is_same_v<T, CmdCopyBuffer>) {
+            nvrhi::IBuffer* src = bufferOf(c.src);
+            nvrhi::IBuffer* dst = bufferOf(c.dst);
+            if (src && dst) cmd->copyBuffer(dst, c.dstOffset, src, c.srcOffset, c.size);
+            else missing("copyBuffer", src ? c.dst : c.src);
+        } else if constexpr (std::is_same_v<T, CmdCopyTexture>) {
+            nvrhi::ITexture* src = textureOf(c.src);
+            nvrhi::ITexture* dst = textureOf(c.dst);
+            if (src && dst) cmd->copyTexture(dst, nvrhi::TextureSlice(), src, nvrhi::TextureSlice());
+            else missing("copyTexture", src ? c.dst : c.src);
+        } else if constexpr (std::is_same_v<T, CmdReadBuffer>) {
+            nvrhi::IBuffer* src = bufferOf(c.buffer);
+            if (!src) {
+                missing("readBuffer", c.buffer);
+                std::lock_guard lock(d.mutex);
+                ReadbackResult failed;
+                failed.ticket = c.ticket;
+                failed.failed = true;
+                d.completedReadbacks.push_back(std::move(failed));
+                return;
+            }
+            nvrhi::BufferDesc bd;
+            bd.byteSize = c.size;
+            bd.cpuAccess = nvrhi::CpuAccessMode::Read;
+            bd.initialState = nvrhi::ResourceStates::CopyDest;
+            bd.keepInitialState = true;
+            bd.debugName = "readback";
+            nvrhi::BufferHandle staging = dev->createBuffer(bd);
+            cmd->copyBuffer(staging, 0, src, c.offset, c.size);
+            PendingReadback pr;
+            pr.ticket = c.ticket;
+            pr.frame = frame.frame;
+            pr.buffer = staging;
+            pr.size = c.size;
+            std::lock_guard lock(d.mutex);
+            d.pendingReadbacks.push_back(std::move(pr));
+        } else if constexpr (std::is_same_v<T, CmdReadTexture>) {
+            nvrhi::ITexture* src = textureOf(c.texture);
+            if (!src) {
+                missing("readTexture", c.texture);
+                std::lock_guard lock(d.mutex);
+                ReadbackResult failed;
+                failed.ticket = c.ticket;
+                failed.failed = true;
+                d.completedReadbacks.push_back(std::move(failed));
+                return;
+            }
+            const nvrhi::TextureDesc& td = src->getDesc();
+            nvrhi::TextureDesc sd = td;
+            sd.isRenderTarget = false;
+            sd.isUAV = false;
+            sd.initialState = nvrhi::ResourceStates::CopyDest;
+            sd.keepInitialState = true;
+            nvrhi::StagingTextureHandle staging = dev->createStagingTexture(sd, nvrhi::CpuAccessMode::Read);
+            cmd->copyTexture(staging, nvrhi::TextureSlice(), src, nvrhi::TextureSlice());
+            PendingReadback pr;
+            pr.ticket = c.ticket;
+            pr.frame = frame.frame;
+            pr.texture = staging;
+            pr.width = td.width;
+            pr.height = td.height;
+            pr.format = nvrhi::getFormatInfo(td.format).name;
+            std::lock_guard lock(d.mutex);
+            d.pendingReadbacks.push_back(std::move(pr));
+        } else if constexpr (std::is_same_v<T, CmdPresent>) {
+            nvrhi::ITexture* src = textureOf(c.texture);
+            if (!src || !colorTarget) {
+                if (!src) missing("present", c.texture);
+                return;
+            }
+            cmd->setTextureState(src, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
+            cmd->commitBarriers();
+            uint32_t srvIndex = kInvalidIndex;
+            {
+                std::lock_guard lock(d.mutex);
+                if (auto* t = d.findAs<TextureRes>(c.texture)) srvIndex = t->srv;
+            }
+            if (srvIndex == kInvalidIndex) {
+                log::warn(err::GPU_7, "gpu", "present(texture): the texture needs the Sampled usage bit");
+                return;
+            }
+            if (d.blitFramebufferTarget != colorTarget) {
+                nvrhi::FramebufferDesc fd;
+                fd.addColorAttachment(colorTarget);
+                d.blitFramebuffer = dev->createFramebuffer(fd);
+                d.blitFramebufferTarget = colorTarget;
+            }
+            nvrhi::GraphicsState state;
+            state.pipeline = d.blitPipeline;
+            state.framebuffer = d.blitFramebuffer;
+            const nvrhi::TextureDesc& ct = colorTarget->getDesc();
+            state.viewport.addViewportAndScissorRect(nvrhi::Viewport(static_cast<float>(ct.width), static_cast<float>(ct.height)));
+            state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};
+            cmd->setGraphicsState(state);
+            uint32_t params[4] = {d.resourceBase + srvIndex, 0, d.samplerBase + d.blitSamplerIndex, 0};
+            cmd->setPushConstants(params, sizeof(params));
+            nvrhi::DrawArguments args;
+            args.vertexCount = 3;
+            cmd->draw(args);
+        }
+      }, command);
+    }
+}
+
+}  // namespace nova::gpu

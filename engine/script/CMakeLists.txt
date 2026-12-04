@@ -17,9 +17,10 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_
 
 add_library(nova_script STATIC
   src/host.cpp
+  src/api_gpu.cpp
   src/sourcemap.cpp
   generated/bindings.cpp
   "${NOVA_PRELUDE_GEN}")
 nova_configure_target(nova_script)
 target_include_directories(nova_script PUBLIC include)
-target_link_libraries(nova_script PUBLIC nova_core nova_platform nova_v8 PRIVATE nova_json)
+target_link_libraries(nova_script PUBLIC nova_core nova_platform nova_gpu nova_v8 PRIVATE nova_json)
