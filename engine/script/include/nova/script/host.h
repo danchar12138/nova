@@ -1,0 +1,74 @@
+#pragma once
+
+// V8 script host (PLAN sections 5.1 and 12.5): one isolate on the game thread, ES modules bundled by esbuild, source
+// maps so errors name TS lines, console routed to the JSONL log, hot reload that never takes the engine down.
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "nova/core/result.h"
+
+namespace nova::gpu {
+class Gpu;
+}
+
+namespace nova::script {
+
+struct HostConfig {
+    std::filesystem::path projectDir;   // absolute project directory
+    std::filesystem::path libDir;       // engine lib/ directory containing nova/*.ts
+    std::filesystem::path cacheDir;     // bundle output, usually <project>/.nova/cache
+    std::filesystem::path esbuildExe;   // third_party/_downloads/esbuild/package/esbuild.exe
+    std::filesystem::path exeDir;       // directory with icudtl.dat
+    std::string entry = "src/main.ts";  // relative to projectDir
+    bool exposeGc = false;              // adds a global gc() for leak tests (Debug and Dev only)
+    bool watch = true;                  // hot reload
+    int inspectPort = 0;                // V8 inspector port, 0 = off
+};
+
+struct HostServices {
+    gpu::Gpu* gpu = nullptr;
+    /// Called with the changed .slang / .slangh files so the GPU layer can recompile affected shaders.
+    std::function<void(const std::vector<std::filesystem::path>&)> shadersChanged;
+};
+
+class Host {
+public:
+    static Result<std::unique_ptr<Host>> create(const HostConfig& config, const HostServices& services);
+    ~Host();
+    Host(const Host&) = delete;
+    Host& operator=(const Host&) = delete;
+
+    /// Bundles and runs the entry module. A failure is logged and leaves the host alive but paused; the next
+    /// successful hot reload resumes it.
+    Result<void> load();
+
+    /// Per-frame work on the game thread: hot reload, timers, microtasks and the script's frame callbacks.
+    void tick(double dtSeconds, uint64_t frame);
+
+    /// True when the last load or callback threw: script callbacks are paused until a reload succeeds.
+    bool faulted() const;
+    /// Number of successful (re)loads, including the first.
+    uint64_t loadCount() const;
+    /// Unix time in milliseconds when the most recent reload became active (0 before the first load).
+    int64_t lastLoadUnixMs() const;
+
+    /// Evaluates a script snippet in the current context and returns the result converted to a string (for tests and
+    /// `ctl eval`). Exceptions are returned as errors with the mapped TS position.
+    Result<std::string> eval(const std::string& source, const std::string& name = "eval");
+
+    /// Runs a garbage collection (requires exposeGc).
+    void collectGarbage();
+
+    struct Impl;  // defined in host.cpp
+
+private:
+    Host();
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace nova::script

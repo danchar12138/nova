@@ -1,6 +1,7 @@
 add_library(nova_platform STATIC
   src/adapter.cpp
   src/file_watch.cpp
+  src/process.cpp
   src/system.cpp
   src/window.cpp)
 nova_configure_target(nova_platform)

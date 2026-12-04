@@ -22,3 +22,9 @@
 | `NV-GPU-0005` | Screenshot or readback failed | Check that .nova/shots/ is writable and that the render target format is supported. |
 | `NV-GPU-0006` | D3D12 debug layer unavailable | Install the Windows optional feature 'Graphics Tools' (it provides DXGIDebug.dll, which d3d12SDKLayers.dll loads), or run with validation=0. The HRESULT is in the log entry. |
 | `NV-LOG-0001` | Log record written without an error code | Pass an ErrorCode from error_codes.def when logging at warn level or above. |
+| `NV-SCRIPT-0001` | TypeScript bundling failed | esbuild could not bundle the project. The log entry contains the esbuild output with file and line; fix the syntax or the import path and save: hot reload retries automatically. |
+| `NV-SCRIPT-0002` | Script module failed to load | A module threw while loading or an import could not be resolved. The log entry names the module and the TS source position. |
+| `NV-SCRIPT-0004` | Unhandled promise rejection | A promise was rejected and nobody handled it. Add a catch, or await the promise inside try/catch; the log entry has the TS stack. |
+| `NV-SHADER-0001` | Shader compilation failed | Slang reported errors; the log entry lists file, line and message of each. The previous working shader keeps running until the file compiles again. |
+| `NV-SHADER-0002` | Shader file or entry point not found | Check the path (relative to the project's shaders/ directory) and that the entry point name matches a [shader(...)] function in the file. |
+| `NV-GPU-0007` | Invalid argument to a GPU API call | The message names the parameter and the allowed values; check the JSDoc of the function for units and ranges. |

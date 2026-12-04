@@ -80,3 +80,49 @@ add_library(nova_agility INTERFACE)
 target_include_directories(nova_agility BEFORE INTERFACE "${NOVA_AGILITY_DIR}/include")
 set(NOVA_AGILITY_BIN_DIR "${NOVA_AGILITY_DIR}/bin/x64" CACHE INTERNAL "")
 set(NOVA_AGILITY_SDK_VERSION 621 CACHE INTERNAL "")
+
+# --- V8 (prebuilt MSVC v143 component build, downloaded by `nova fetch`) ----------------------------------------
+# The package is built with pointer compression and the V8 sandbox: the embedder must define the same macros.
+# The V8 DLLs use the dynamic CRT while the engine uses the static one; no CRT-owned object crosses the boundary
+# (see docs/architecture/script.md).
+set(NOVA_V8_DIR "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/v8")
+set(NOVA_V8_REDIST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/v8-redist/lib/Release")
+if(NOT EXISTS "${NOVA_V8_DIR}/include/v8.h")
+  message(FATAL_ERROR "V8 not found in third_party/_downloads: run `nova fetch` first.")
+endif()
+add_library(nova_v8 INTERFACE)
+target_include_directories(nova_v8 SYSTEM INTERFACE "${NOVA_V8_DIR}/include")
+target_compile_definitions(nova_v8 INTERFACE V8_31BIT_SMIS_ON_64BIT_ARCH V8_COMPRESS_POINTERS V8_ENABLE_SANDBOX)
+target_link_directories(nova_v8 INTERFACE "${NOVA_V8_DIR}/lib/Release")
+target_link_libraries(nova_v8 INTERFACE v8.dll.lib v8_libbase.dll.lib v8_libplatform.dll.lib dbghelp winmm shlwapi)
+
+# --- Slang (shader compiler, prebuilt) and DXC (DXIL backend used by Slang) -----------------------------------
+set(NOVA_SLANG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/slang")
+set(NOVA_DXC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/dxc/bin/x64")
+if(NOT EXISTS "${NOVA_SLANG_DIR}/include/slang.h" OR NOT EXISTS "${NOVA_DXC_DIR}/dxcompiler.dll")
+  message(FATAL_ERROR "Slang or DXC not found in third_party/_downloads: run `nova fetch` first.")
+endif()
+add_library(nova_slang INTERFACE)
+target_include_directories(nova_slang SYSTEM INTERFACE "${NOVA_SLANG_DIR}/include")
+target_link_directories(nova_slang INTERFACE "${NOVA_SLANG_DIR}/lib")
+target_link_libraries(nova_slang INTERFACE slang.lib)
+
+# Runtime DLLs that must sit next to nova.exe / test executables.
+set(NOVA_RUNTIME_DLLS_LIST
+  "${NOVA_V8_REDIST_DIR}/v8.dll" "${NOVA_V8_REDIST_DIR}/v8_libbase.dll" "${NOVA_V8_REDIST_DIR}/v8_libplatform.dll"
+  "${NOVA_V8_REDIST_DIR}/icuuc.dll" "${NOVA_V8_REDIST_DIR}/third_party_icu_icui18n.dll"
+  "${NOVA_V8_REDIST_DIR}/third_party_abseil-cpp_absl.dll" "${NOVA_V8_REDIST_DIR}/third_party_zlib.dll"
+  "${NOVA_V8_REDIST_DIR}/icudtl.dat"
+  "${NOVA_SLANG_DIR}/bin/slang-compiler.dll" "${NOVA_SLANG_DIR}/bin/slang-rt.dll" "${NOVA_SLANG_DIR}/bin/slang.dll"
+  "${NOVA_SLANG_DIR}/bin/slang-glsl-module.dll" "${NOVA_SLANG_DIR}/bin/slang-glslang.dll"
+  "${NOVA_DXC_DIR}/dxcompiler.dll" "${NOVA_DXC_DIR}/dxil.dll")
+set(NOVA_RUNTIME_DLLS "${NOVA_RUNTIME_DLLS_LIST}" CACHE INTERNAL "")
+set(NOVA_SLANG_STD_MODULE_DIR "${NOVA_SLANG_DIR}/bin/slang-standard-module-2026.23.1" CACHE INTERNAL "")
+function(nova_copy_runtime_dlls target)
+  foreach(file IN LISTS NOVA_RUNTIME_DLLS)
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${file}" "$<TARGET_FILE_DIR:${target}>")
+  endforeach()
+  add_custom_command(TARGET ${target} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${NOVA_SLANG_STD_MODULE_DIR}" "$<TARGET_FILE_DIR:${target}>/slang-standard-module-2026.23.1")
+endfunction()

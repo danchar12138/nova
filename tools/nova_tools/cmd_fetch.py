@@ -1,10 +1,11 @@
 """nova fetch: initialise source submodules and download prebuilt dependencies (PLAN sections 8.1 and 10).
 
 Prebuilt downloads are described in third_party/downloads.json (name, url, sha256, dest, phase) and go to
-third_party/_downloads/, which is not tracked by git. P0 has no downloads yet: V8 arrives in P2, Streamline in P5.
+third_party/_downloads/, which is not tracked by git. Archives (zip, nupkg, tgz) are extracted into their dest folder.
 """
 import hashlib
 import json
+import tarfile
 import urllib.request
 import zipfile
 
@@ -56,11 +57,15 @@ def main(args):
             with zipfile.ZipFile(archive) as bundle:
                 bundle.extractall(dest)
             archive.unlink()
+        elif tarfile.is_tarfile(archive):
+            with tarfile.open(archive) as bundle:
+                bundle.extractall(dest, filter="data")
+            archive.unlink()
         else:
             archive.replace(dest / entry.get("filename", entry["name"]))
         marker.write_text(entry["sha256"], encoding="utf-8")
         fetched.append(entry["name"])
 
     if not entries:
-        log("no prebuilt dependencies are required yet (the first one, V8, arrives in P2)")
+        log("no prebuilt dependencies are listed")
     return summary("fetch", "ok", EXIT_OK, fetched=fetched, up_to_date=up_to_date)
