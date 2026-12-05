@@ -13,6 +13,7 @@ struct Params
     DescriptorHandle<StructuredBuffer<uint2>> visible;
     DescriptorHandle<StructuredBuffer<uint>> pageTable;
     DescriptorHandle<StructuredBuffer<uint>> counters;
+    uint pass;   // 0: the clusters of the first traversal pass, 1: the ones the second pass added
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -32,14 +33,16 @@ struct VsOut
 [outputtopology("triangle")]
 void meshMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID, out vertices VsOut verts[128], out indices uint3 tris[128], out primitives PrimOut prims[128])
 {
-    uint index = gid.y * 65535u + gid.x;
-    uint count = p.counters[2];
+    uint split = p.counters[9];
+    uint base = p.pass == 0 ? 0u : split;
+    uint end = p.pass == 0 ? split : p.counters[2];
+    uint index = base + gid.y * 65535u + gid.x;
     uint vertexCount = 0;
     uint triangleCount = 0;
     uint2 entry = uint2(0, 0);
     VgCluster cl = (VgCluster)0;
     uint slot = kVgNoPage;
-    if (index < count)
+    if (index < end)
     {
         entry = p.visible[index];
         cl = p.clusters[entry.y];

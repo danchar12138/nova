@@ -1000,7 +1000,7 @@ export class Renderer {
             this.cullViews = 1 + CASCADES;
         }
         this.cullPlaneBuffer!.write(planes);
-        this.virtualGeometry.update(virtualMeshes, (m) => slotOfMaterial.get(m.id)!, planes, this.frameIndex);
+        this.virtualGeometry.update(virtualMeshes, (m) => slotOfMaterial.get(m.id)!, planes, this.frameIndex, viewProj.elements, this.hasPrev ? this.prevViewProj.elements : viewProj.elements);
 
         // Frame constants.
         const f = this.frameFloats, u = this.frameUints;
