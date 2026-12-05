@@ -56,6 +56,25 @@ block(SCOPE_FOR VARIABLES)
   add_subdirectory(nvrhi EXCLUDE_FROM_ALL)
 endblock()
 
+# --- Jolt Physics (static; ADR 0009) ------------------------------------------------------------------------------
+# Cross-platform deterministic floating point, no compute shaders, the debug renderer in every configuration (physics
+# visualization is a P6 deliverable), no object streams, no assert/profile build variants.
+block(SCOPE_FOR VARIABLES)
+  set(CROSS_PLATFORM_DETERMINISTIC ON CACHE BOOL "" FORCE)
+  set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
+  set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
+  set(ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+  set(ENABLE_OBJECT_STREAM OFF CACHE BOOL "" FORCE)
+  set(DEBUG_RENDERER_IN_DISTRIBUTION ON CACHE BOOL "" FORCE)
+  set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+  set(FLOATING_POINT_EXCEPTIONS_ENABLED OFF CACHE BOOL "" FORCE)
+  set(JPH_USE_DX12 OFF CACHE BOOL "" FORCE)
+  set(JPH_USE_VK OFF CACHE BOOL "" FORCE)
+  set(JPH_USE_MTL OFF CACHE BOOL "" FORCE)
+  set(JPH_USE_CPU_COMPUTE OFF CACHE BOOL "" FORCE)
+  add_subdirectory(jolt/Build EXCLUDE_FROM_ALL)
+endblock()
+
 # --- nlohmann/json (header only) ---------------------------------------------------------------------------------
 add_library(nova_json INTERFACE)
 target_include_directories(nova_json SYSTEM INTERFACE json/include)

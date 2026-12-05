@@ -12,6 +12,7 @@
 #include <unordered_map>
 
 #include "host_internal.h"
+#include "../api/physics_api.h"
 #include "nova/core/log.h"
 #include "nova/platform/file_watch.h"
 #include "nova/platform/process.h"
@@ -573,6 +574,7 @@ void reloadScripts(Host::Impl& impl) {
 Host::Host() = default;
 
 Host::~Host() {
+    api::physicsDestroy();   // Jolt objects must not outlive the script that created them
     if (impl_) {
         impl_->inspector.reset();
         impl_->context.Reset();

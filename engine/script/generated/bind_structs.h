@@ -6,6 +6,7 @@
 #include <string>
 
 #include "nova/gpu/gpu.h"
+#include "nova/physics/physics.h"
 #include "../api/asset_api.h"
 
 namespace nova::script::bind {
@@ -34,5 +35,27 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::NativeArgs& out, const std::str
 v8::Local<v8::Value> toJs(Ctx& c, const gpu::NativeArgs& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::ImageData& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::ImageData& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::WorldDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::WorldDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::BodyDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::BodyDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::BodyState& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::BodyState& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::RayHit& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::RayHit& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::ContactEvent& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::ContactEvent& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::ConstraintDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::ConstraintDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::CharacterDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::CharacterDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::CharacterInput& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::CharacterInput& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::CharacterState& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::CharacterState& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::DebugLines& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::DebugLines& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::WorldStats& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::WorldStats& v);
 
 }  // namespace nova::script::bind

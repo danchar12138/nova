@@ -137,6 +137,179 @@ export interface ImageData {
   data?: ArrayBuffer;
 }
 
+export interface WorldDesc {
+  /** m/s^2 */
+  gravity?: [number, number, number];
+  maxBodies?: number;
+  maxBodyPairs?: number;
+  maxContactConstraints?: number;
+  /** worker threads; 0 = hardware threads minus two. The result does not depend on it. */
+  threads?: number;
+  /** per-step scratch memory; 0 = derived from the limits above */
+  tempMemoryMb?: number;
+}
+
+export interface BodyDesc {
+  /** box | sphere | capsule | cylinder | hull | mesh (mesh is static only) */
+  shape?: string;
+  /** box, metres */
+  halfExtents?: [number, number, number];
+  /** sphere, capsule, cylinder; metres */
+  radius?: number;
+  /** capsule and cylinder: half the length of the straight part, metres */
+  halfHeight?: number;
+  /** hull: x y z per point, metres */
+  points?: number[];
+  /** mesh: x y z per vertex, metres */
+  vertices?: number[];
+  /** mesh: three vertex indices per triangle */
+  indices?: number[];
+  /** centre of the shape relative to the body origin, metres */
+  shapeOffset?: [number, number, number];
+  /** metres */
+  position?: [number, number, number];
+  /** quaternion x y z w */
+  rotation?: [number, number, number, number];
+  /** static | kinematic | dynamic */
+  motion?: string;
+  /** collision layer 0..15 (see Physics.setLayerCollision) */
+  layer?: number;
+  friction?: number;
+  restitution?: number;
+  /** kg/m^3, used when mass is 0 */
+  density?: number;
+  /** kg; 0 = from density and shape volume */
+  mass?: number;
+  /** 1/s */
+  linearDamping?: number;
+  /** 1/s */
+  angularDamping?: number;
+  gravityScale?: number;
+  /** reports overlaps but never pushes anything */
+  sensor?: boolean;
+  allowSleeping?: boolean;
+  /** continuous collision for fast small bodies */
+  continuous?: boolean;
+  /** report begin/end events for this body (sensors always report) */
+  contactEvents?: boolean;
+  /** returned in events and queries */
+  userData?: number;
+}
+
+export interface BodyState {
+  /** metres */
+  position?: [number, number, number];
+  /** quaternion x y z w */
+  rotation?: [number, number, number, number];
+  /** m/s */
+  linearVelocity?: [number, number, number];
+  /** rad/s */
+  angularVelocity?: [number, number, number];
+  /** false while asleep or static */
+  active?: boolean;
+  userData?: number;
+}
+
+export interface RayHit {
+  hit?: boolean;
+  /** handle of the body that was hit */
+  body?: number;
+  userData?: number;
+  /** metres from the origin */
+  distance?: number;
+  point?: [number, number, number];
+  /** surface normal facing the origin */
+  normal?: [number, number, number];
+}
+
+export interface ContactEvent {
+  /** begin | end | sensorBegin | sensorEnd */
+  kind?: string;
+  /** body handles (a < b) */
+  a?: number;
+  b?: number;
+  userDataA?: number;
+  userDataB?: number;
+  /** metres, world space (begin events) */
+  point?: [number, number, number];
+  /** from a to b */
+  normal?: [number, number, number];
+  /** relative speed along the normal at the start of contact, m/s */
+  speed?: number;
+}
+
+export interface ConstraintDesc {
+  /** fixed | point | hinge | distance | slider */
+  type?: string;
+  bodyA?: number;
+  /** 0 = the world */
+  bodyB?: number;
+  /** world-space anchor, metres */
+  anchor?: [number, number, number];
+  /** hinge and slider axis, world space */
+  axis?: [number, number, number];
+  /** hinge: radians, slider: metres, distance: minimum length; ignored when limitMax < limitMin */
+  limitMin?: number;
+  /** hinge: radians, slider: metres, distance: maximum length */
+  limitMax?: number;
+}
+
+export interface CharacterDesc {
+  /** feet position, metres */
+  position?: [number, number, number];
+  /** metres */
+  radius?: number;
+  /** total height in metres */
+  height?: number;
+  /** steeper ground is not walkable */
+  maxSlopeDegrees?: number;
+  /** metres the character walks up without jumping */
+  stepHeight?: number;
+  /** kg, used when pushing bodies */
+  mass?: number;
+  /** N, force limit when pushing dynamic bodies */
+  pushStrength?: number;
+  layer?: number;
+  userData?: number;
+}
+
+export interface CharacterInput {
+  /** wanted horizontal velocity in m/s (y is ignored) */
+  velocity?: [number, number, number];
+  /** upward speed when on the ground, m/s; 0 = no jump */
+  jumpSpeed?: number;
+  /** 0..1, share of the wanted velocity applied while airborne */
+  airControl?: number;
+}
+
+export interface CharacterState {
+  /** feet, metres */
+  position?: [number, number, number];
+  /** m/s */
+  velocity?: [number, number, number];
+  onGround?: boolean;
+  /** standing on ground that is too steep */
+  slipping?: boolean;
+  groundNormal?: [number, number, number];
+  groundBody?: number;
+}
+
+export interface DebugLines {
+  /** 6 floats per line: x0 y0 z0 x1 y1 z1, metres */
+  positions?: number[];
+  /** one 0xAABBGGRR per line */
+  colors?: number[];
+}
+
+export interface WorldStats {
+  bodies?: number;
+  activeBodies?: number;
+  constraints?: number;
+  characters?: number;
+  /** wall time of the last step() call */
+  lastStepMs?: number;
+}
+
 export interface Native {
   /**
    * Creates a GPU buffer. Storage buffers get bindless descriptor indices in the result.
@@ -280,6 +453,145 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   assetCook(path: string, scale: number): string;
+  /**
+   * Creates the physics world (replaces an existing one). Units are metres, kilograms and seconds.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsCreate(desc: WorldDesc): void;
+  /** Destroys the world and every body in it. */
+  physicsDestroy(): void;
+  /** True while a world exists. */
+  physicsAlive(): boolean;
+  /**
+   * Creates a body and returns its handle.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsCreateBody(desc: BodyDesc): number;
+  /**
+   * Creates one body per 28 bytes (7 float32: x y z qx qy qz qw) of `transforms`, all with the shape and material of `desc`
+   * (its position and rotation are ignored). Much faster than calling physicsCreateBody in a loop.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsCreateBodies(desc: BodyDesc, transforms: ArrayBufferView | ArrayBuffer): number[];
+  /**
+   * Removes a body.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsRemoveBody(id: number): void;
+  /** True while the handle refers to a live body. */
+  physicsBodyValid(id: number): boolean;
+  /**
+   * Teleports a body (metres, quaternion x y z w); wakes it up.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsSetTransform(id: number, position: [number, number, number], rotation: [number, number, number, number]): void;
+  /**
+   * Moves a kinematic body to a pose over `dt` seconds so that bodies it touches get the right velocity.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsMoveKinematic(id: number, position: [number, number, number], rotation: [number, number, number, number], dt: number): void;
+  /**
+   * Sets linear (m/s) and angular (rad/s) velocity.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsSetVelocity(id: number, linear: [number, number, number], angular: [number, number, number]): void;
+  /**
+   * Applies an impulse (N*s) at the centre of mass, or at `point` (world space, metres) when given 3 numbers.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsApplyImpulse(id: number, impulse: [number, number, number], point: number[]): void;
+  /**
+   * Applies a force (N) for the next step.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsApplyForce(id: number, force: [number, number, number]): void;
+  /**
+   * Pose, velocities and activity of one body.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsBodyState(id: number): BodyState;
+  /**
+   * Makes layers `a` and `b` (0..15) collide or not. Applies to all bodies; all pairs collide by default.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsSetLayerCollision(a: number, b: number, collide: boolean): void;
+  /**
+   * Advances the world by `dt` seconds (use a fixed step, at most 0.1 s) with `substeps` collision sub-steps.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsStep(dt: number, substeps: number): void;
+  /**
+   * Writes 32-byte records (u32 handle, f32 x y z, f32 qx qy qz qw) for every awake body into `out`; returns the record count
+   * (larger than out.byteLength / 32 means the buffer was too small and the rest was dropped).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsReadActive(out: ArrayBufferView | ArrayBuffer): number;
+  /**
+   * Returns and clears the contact and sensor events collected by the steps since the last call.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsDrainEvents(): ContactEvent[];
+  /**
+   * Closest hit of a ray (direction need not be normalized) against bodies on the layers in `layerMask` (bit n = layer n),
+   * ignoring sensors and the body `ignoreBody` (0 = none).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsRaycast(origin: [number, number, number], direction: [number, number, number], maxDistance: number, layerMask: number, ignoreBody: number): RayHit;
+  /**
+   * Closest hit of a sphere swept along `direction` (see physicsRaycast).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsSweepSphere(origin: [number, number, number], direction: [number, number, number], maxDistance: number, radius: number, layerMask: number, ignoreBody: number): RayHit;
+  /**
+   * Handles of the bodies overlapping a sphere (metres).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsOverlapSphere(center: [number, number, number], radius: number, layerMask: number): number[];
+  /**
+   * Creates a constraint between two bodies (or a body and the world).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsCreateConstraint(desc: ConstraintDesc): number;
+  /**
+   * Removes a constraint.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsRemoveConstraint(id: number): void;
+  /**
+   * Creates a kinematic character controller (capsule, walks stairs and slopes, pushes bodies).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsCreateCharacter(desc: CharacterDesc): number;
+  /**
+   * Removes a character.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsRemoveCharacter(id: number): void;
+  /**
+   * Moves a character for `dt` seconds with the given wishes; call it once per step, before physicsStep.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsUpdateCharacter(id: number, input: CharacterInput, dt: number): CharacterState;
+  /**
+   * Teleports a character (feet position, metres) and clears its velocity.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsTeleportCharacter(id: number, position: [number, number, number]): void;
+  /**
+   * Wireframe lines of the bodies within `radius` metres of `center`, and of all constraints.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsDebugLines(center: [number, number, number], radius: number, shapes: boolean): DebugLines;
+  /**
+   * Hash of the exact simulation state, as 16 hex digits. Equal hashes mean identical state.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsStateHash(): string;
+  /**
+   * Body, constraint and character counts and the wall time of the last step.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsStats(): WorldStats;
   /** Writes a log record. level: 1 debug, 2 info, 3 warn, 4 error. */
   log(level: number, text: string): void;
   /** Monotonic milliseconds since the process started. */

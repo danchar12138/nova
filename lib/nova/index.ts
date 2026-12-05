@@ -3,6 +3,7 @@
 export * from "./app";
 export * from "./debug";
 export * from "./debugdraw";
+export * from "./physics";
 export * from "./input";
 export { Random, random } from "./random";
 export * from "./gpu";
