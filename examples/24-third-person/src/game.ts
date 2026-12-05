@@ -28,6 +28,9 @@ export interface GameOptions {
 
 export type GameState = "playing" | "won" | "lost";
 
+/** The character is on its own physics layer, so that rays for sound, sight or shots can ignore it. */
+export const PLAYER_LAYER = 1;
+export const WORLD_MASK = 0xffff & ~(1 << PLAYER_LAYER);
 export const WALK_SPEED = 5;
 export const JUMP_SPEED = 6;
 const ATTACK_RANGE = 2.3;
@@ -66,7 +69,7 @@ export class Game {
                 position: [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2],
             });
         }
-        this.character = this.physics.addCharacter({ position: [0, 0.05, 0], radius: 0.35, height: 1.7 });
+        this.character = this.physics.addCharacter({ position: [0, 0.05, 0], radius: 0.35, height: 1.7, layer: PLAYER_LAYER });
         this.nav = NavMesh.build(levelTriangles(), { agentRadius: 0.4, agentHeight: 1.7, cellSize: 0.25 });
         this.crowd = new Crowd(this.nav, { maxAgents: 64 });
         this.enemyCount = options.enemies ?? 4;

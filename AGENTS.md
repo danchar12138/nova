@@ -45,17 +45,31 @@
 | `nova record <项目> frames=N` | PNG 序列 + 连续帧拼图（有 ffmpeg 时还有 mp4） |
 | `nova bench <项目> [runs=3] [frames=300] [windowed=1]` | 帧时间分布、各 pass GPU 耗时、显存；`windowed=1` 在真实窗口里运行并报告渲染帧率、显示帧率（帧生成）和 Reflex 延迟 |
 | `nova cook <项目> [资源...] [scale=x]` | 把项目里的 glTF（以及源码里写到的 `bench:` 资源）烘焙进 `.nova/cache`；按内容哈希增量，无改动时只做哈希（约 10 ms）；最后一行 JSON 含每个文件的状态和验证发现 |
-| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P5） |
+| `nova new <模板> <目录> [--name N]` | 从模板创建游戏项目：`third-person`、`fps`、`2d`、`sim`（都带测试和回放；用法见下面“玩法系统”） |
+| `nova sim <项目> [--runs=100] [--speed=max] [--frames=N] [--jobs=J] [--out=f.json]` | 无画面批量模拟：用种子 1..N 并行跑 N 局，最后一行 JSON 是游戏用 `sim.report({...})` 报告的各项指标的统计（均值、标准差、百分位；布尔的比率；字符串的计数） |
+| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P6） |
 
-其余命令（`new`、`sim`、`package`、`asset`）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
+其余命令（`package`、`asset`）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
 
 **开发闭环（给 AI）**：`nova run <项目>`（后台运行）→ `nova ctl eval/param.set/input.send` 操作 → `nova ctl screenshot` 看画面 → `nova ctl perf.get`、`log.tail` 看数据；可复现的流程写成输入回放（`replays/*.json`，带断言）。参考 `examples/04-ctl-closed-loop`。
 
-**新建游戏项目**（`nova new` 在 P6 交付，之前手动创建，项目可以放在任何目录）：需要 `nova.json`（`name`、`entry`、`window`，参考 `examples/01-compute-pattern/nova.json`）、`tsconfig.json`（`{"extends": "<引擎仓库>/lib/tsconfig.base.json", "include": ["src"]}`，路径写绝对路径）、`src/main.ts`（`import { ... } from "nova"`）、`shaders/*.slang`（Slang，参数块规则见 `docs/architecture/gpu.md`）。示例在 `examples/`，每个示例开头有说明。`nova check <项目>` 做类型检查，`nova run <项目>` 运行。
+**新建游戏项目**（最快的办法是 `nova new <模板> <目录>`；手动创建也可以，项目可以放在任何目录）：需要 `nova.json`（`name`、`entry`、`window`，参考 `examples/01-compute-pattern/nova.json`）、`tsconfig.json`（`{"extends": "<引擎仓库>/lib/tsconfig.base.json", "include": ["src"]}`，路径写绝对路径）、`src/main.ts`（`import { ... } from "nova"`）、`shaders/*.slang`（Slang，参数块规则见 `docs/architecture/gpu.md`）。示例在 `examples/`，每个示例开头有说明。`nova check <项目>` 做类型检查，`nova run <项目>` 运行。
 
 **三维场景（P4）**：`import { Scene, PerspectiveCamera, Renderer, Mesh, MeshStandardMaterial, DirectionalLight, ... } from "nova"`，写法与 Three.js 一致（也可以 `import * as THREE from "three"`，见示例 12）。起点：`examples/05-pbr-spheres`（材质、天空环境）、`07-shadows`（阴影）、`09-slang-material`（自己写 Slang 材质 `SlangMaterial`，含透明）、`16-custom-pass`（自己的后处理 pass）、`14-material-gallery`。渲染器每帧 `renderer.render(scene, camera)`（或 `renderer.setAnimationLoop`）。管线细节见 `docs/architecture/render.md`，与 Three.js 的差异见 `docs/api/three-differences.md`。光照用物理单位（方向光默认 3 勒克斯，点光和聚光灯是坎德拉）；没有 `scene.background` 时背景是黑色；方向光和聚光灯照向 `target`（默认在原点）。
 
 **超分、帧生成、低延迟（P5）**：`nova run <项目> upscaler=auto|dlss|fsr|taa|off quality=dlaa|quality|balanced|performance|ultra framegen=off|2x|3x|4x reflex=on|off`（也可以写在 nova.json 的 `render`）。默认是自研 TAA，不加载 Streamline。DLSS、帧生成、Reflex 只在窗口模式、NVIDIA 显卡上有；FSR 3.1 在任何 D3D12 显卡上。渲染器有 `renderer.ui`（界面层，帧生成会把它与场景分开处理）和 `renderer.frameBudget`（动态分辨率）。示例 `17-upscaling-hud`、`18-dynamic-resolution`；设计见 `docs/decisions/0008-p5-upscaling.md`。`nova doctor` 报告 Streamline 各功能。
+
+**玩法系统（P6）**：`import { Physics, Character, NavMesh, Crowd, Animator, GLTFLoader, UI, AudioSystem, SaveGames, DebugView, sim, random } from "nova"`。
+- **起点是模板**：`nova new third-person|fps|2d|sim <目录>`。规则写在 `src/game.ts`（不依赖渲染，测试、回放和 `nova sim` 都直接跑它），`src/main.ts` 只负责显示和输入，`tests/` 是 `nova test` 的测试，`replays/` 是带断言的输入回放（`nova run <项目> input=replays/x.json`）。完整的演示项目是 `examples/24-third-person`。
+- **物理**（Jolt）：`new Physics({ autoStep: false })`，`addBody({ shape, motion, ... })`，`addCharacter`，`raycast`，`step(dt)`；`stateHash()` 用于确定性检查。示例 `19-physics`。**角色是物理世界里的一个物体：射线会打到它，射击用 `layerMask` 排除它的图层**（见 fps 模板）。**费用随“醒着的刚体数”增长，不随总数**（见 `docs/architecture/physics.md`）。
+- **导航**（Recast/Detour）：`NavMesh.build(triangles, options)`，`findPath`，`new Crowd(nav)` 和 `addAgent/setTarget/update`。示例 `20-navigation`。
+- **动画**：`GLTFLoader` 加载带骨骼的 glTF 得到 `animator`：`play(name, {fade})`、`setLayer`（混合、遮罩覆盖、叠加）、两骨 IK；GPU 蒙皮。示例 `21-animation`，演示 `24-third-person`。
+- **界面**（RmlUi，HTML/CSS 风格的 `.rml`）：`new UI(renderer, { scale })`、`loadDefaultFonts()`、`loadFile("ui/hud.rml")`、`element(id).text = ...`、`ui.frame(dt)`；系统字体含中文，4 倍缩放仍然清晰。示例 `22-ui`。
+- **音频**：`new AudioSystem({ physics })`、`follow(camera)`、`createTone` 或加载 wav/mp3/flac、`play(sound, { position })`、每帧 `update()`；方位、衰减和遮挡自己计算，无声卡也能跑。示例 `23-audio`。
+- **存档**：`new SaveGames({ version })`，`write(slot, data)`、`read(slot)`。
+- **调试可视化**：`new DebugView(renderer)`，`physics(world, center, radius)`、`nav(navMesh)`、`skeleton(animator, matrix)`、`audio(...)` 画线，最后 `render(camera, ui.texture)`。
+- **批量模拟**：游戏在结束时 `sim.report({ ... })` 然后 `sim.finish()`（只在 `nova sim` 下才结束运行，所以可以无条件调用）；所有随机用 `random`（按局设种子）；`sim.active` 为真时跳过画面和声音。
+- **确定性**：固定 60 Hz 步长、带种子的随机数、物理和导航的状态哈希；`registerState("名字", () => 状态)` 把游戏状态纳入 `ctl state.hash`；`nova run ... state-log=<文件>` 每帧写一行状态哈希。性能：`nova bench` 报告 `game_ms`（游戏线程每帧耗时），基准场景 `bench/scenes/b5-object-stress`；`InstancedMesh` 只改了一部分实例时，对每个改过的实例调用 `addUpdateRange(i)`，渲染器就只重新读取这些实例。设计与取舍见 `docs/decisions/0009-p6-gameplay.md` 和 `docs/architecture/{physics,nav,anim,audio,ui}.md`。
 
 **测试原则**：只写能抓住真实故障的最少测试，开发中只验证改动的那条路径，完整的 `nova accept` 只在阶段末跑一次。
 

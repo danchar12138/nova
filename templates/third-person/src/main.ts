@@ -6,7 +6,7 @@ import {
     AmbientLight, AudioSystem, BoxGeometry, CylinderGeometry, DebugView, DirectionalLight, GLTFLoader, Group, Mesh, MeshStandardMaterial,
     PerspectiveCamera, Renderer, SaveGames, Scene, UI, createSkyTexture, input, onFixedUpdate, onFrame, registerState, sim, time,
 } from "nova";
-import { Game, type Controls } from "./game";
+import { Game, WORLD_MASK, type Controls } from "./game";
 import { BOXES } from "./level";
 
 const renderer = new Renderer();
@@ -54,7 +54,7 @@ const enemyMeshes = game.enemies.map(() => {
 const ui = new UI(renderer, { scale: renderer.height / 720 });
 ui.loadDefaultFonts();
 const hud = ui.loadFile("ui/hud.rml");
-const audio = new AudioSystem({ physics: game.physics });
+const audio = new AudioSystem({ physics: game.physics, occlusionMask: WORLD_MASK });
 audio.follow(camera);
 const sounds = {
     attack: audio.createTone(330, 0.12), hit: audio.createTone(180, 0.1), kill: audio.createTone(520, 0.25),
