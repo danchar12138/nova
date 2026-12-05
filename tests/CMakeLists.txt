@@ -3,6 +3,7 @@ add_executable(nova_tests
   unit/main.cpp
   unit/core_tests.cpp
   unit/asset_tests.cpp
+  unit/vgeo_tests.cpp
   unit/image_tests.cpp
   unit/app_tests.cpp
   unit/script_tests.cpp

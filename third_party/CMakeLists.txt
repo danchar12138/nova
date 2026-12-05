@@ -100,6 +100,14 @@ if(MSVC)
   target_compile_options(nova_rmlui PRIVATE /w)
 endif()
 
+# --- meshoptimizer (static; cluster LOD baking, P8) -------------------------------------------------------------------
+file(GLOB NOVA_MESHOPT_SRC CONFIGURE_DEPENDS meshoptimizer/src/*.cpp)
+add_library(nova_meshopt STATIC ${NOVA_MESHOPT_SRC})
+target_include_directories(nova_meshopt SYSTEM PUBLIC meshoptimizer/src)
+if(MSVC)
+  target_compile_options(nova_meshopt PRIVATE /w)
+endif()
+
 # --- miniaudio (single header; the implementation is compiled here without /WX) ---------------------------------------
 add_library(nova_miniaudio STATIC glue/miniaudio_impl.cpp)
 target_include_directories(nova_miniaudio SYSTEM PUBLIC miniaudio)
