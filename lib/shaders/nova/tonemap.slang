@@ -116,7 +116,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 result;
     if (p.outputMode == 0)
     {
-        float noise = hash(id.xy, p.frame) - 0.5;
+        float noise = hash(id.xy, 0u) - 0.5;
         result = saturate(linearToSrgb(mapped) + noise / 255.0);
     }
     else if (p.outputMode == 1)

@@ -1,0 +1,9 @@
+{
+  "name": "18-dynamic-resolution",
+  "entry": "src/main.ts",
+  "window": {
+    "width": 1920,
+    "height": 1080,
+    "title": "18 dynamic resolution"
+  }
+}

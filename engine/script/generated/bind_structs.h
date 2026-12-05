@@ -30,6 +30,8 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::ReadbackResult& out, const std:
 v8::Local<v8::Value> toJs(Ctx& c, const gpu::ReadbackResult& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::DrawArgs& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const gpu::DrawArgs& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::NativeArgs& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const gpu::NativeArgs& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::ImageData& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::ImageData& v);
 

@@ -2,7 +2,7 @@
 // Everything here is public API of nova: the passes are ordinary RenderGraph passes and the shaders live in lib/shaders/nova.
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createComputePipeline,
-    createGraphicsPipeline, createSampler, createTexture,
+    createGraphicsPipeline, createSampler, createTexture, nativePass, nativeService,
 } from "../gpu";
 import { RenderGraph } from "../graph";
 import { Frustum, Matrix4, Vector3 } from "../math";
@@ -13,7 +13,7 @@ import {
 import { Material, SlangMaterial } from "../scene/material";
 import { InstancedMesh, Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
-import { display, onFrame, time } from "../app";
+import { display, onFrame, renderConfig, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
 import { CASCADES, CascadedShadows } from "./shadows";
 import { PerspectiveCamera } from "../scene/camera";
@@ -35,8 +35,23 @@ function halton(index: number, base: number): number {
 
 const DEBUG_VIEWS = ["", "normal", "albedo", "material", "position", "uv", "instance", "triangle", "geometric-normal"];
 
+/** The upscaler that turns the render-resolution frame into the output image: DLSS (NVIDIA RTX), FSR (any GPU), the engine's own TAA, or none. */
+export type Upscaler = "dlss" | "fsr" | "taa" | "off";
+/** Quality preset of the upscaler: `dlaa` renders at the output resolution; the others render at a fraction of it (see {@link Renderer.renderScale}). */
+export type UpscalerQuality = "dlaa" | "quality" | "balanced" | "performance" | "ultra";
+
+/** Fraction of the output resolution each FSR quality preset renders at (FSR 3.1 ratios); DLSS reports its own through the driver. */
+const FSR_SCALE: Record<UpscalerQuality, number> = { dlaa: 1, quality: 1 / 1.5, balanced: 1 / 1.7, performance: 1 / 2, ultra: 1 / 3 };
+
 /** Constructor options of {@link Renderer}. */
 export interface RendererOptions {
+    /**
+     * Upscaler to use. The engine decides what is available at startup (`upscaler=` / nova.json "render", see {@link renderConfig});
+     * this can only pick a simpler one ("taa" or "off" for this renderer even when DLSS runs). Default: what the engine resolved.
+     */
+    upscaler?: Upscaler;
+    /** Quality preset when an upscaler runs. Default: `renderConfig.quality`. */
+    quality?: UpscalerQuality;
     /** Render size in pixels; defaults to the window size. */
     width?: number;
     height?: number;
@@ -72,8 +87,15 @@ function growBuffer(current: GpuBuffer | null, bytes: number, name: string, stri
 
 /** Draws a Scene as seen by a Camera into an image that is presented in the window. */
 export class Renderer {
+    /** Output (display) size in pixels. */
     width: number;
     height: number;
+    /** Size the scene is rendered at (equal to the output size at `renderScale` 1; smaller when upscaling). */
+    renderWidth: number;
+    renderHeight: number;
+    private scale = 1;
+    private upscalerName: Upscaler = "taa";
+    private qualityName: UpscalerQuality = "quality";
     toneMapping: ToneMapping = ACESFilmicToneMapping;
     /** Multiplier applied to scene radiance before tone mapping (Three.js `toneMappingExposure`). */
     toneMappingExposure = 1;
@@ -110,6 +132,10 @@ export class Renderer {
     private hdr!: GpuTexture;
     private canvas!: GpuTexture;
     private canvasHdr: GpuTexture | null = null;
+    private uiLayer: GpuTexture | null = null;
+    private hudless: GpuTexture | null = null;
+    private hudlessHdr: GpuTexture | null = null;
+    private uiPipeline: ComputePipeline | null = null;
     private motion!: GpuTexture;
     private taaTextures: GpuTexture[] = [];
     private taaPipeline!: ComputePipeline;
@@ -166,7 +192,16 @@ export class Renderer {
     constructor(options: RendererOptions = {}) {
         this.width = options.width ?? display.width;
         this.height = options.height ?? display.height;
+        this.renderWidth = this.width;
+        this.renderHeight = this.height;
         this.hdrOutput = display.hdr;
+        const requested = options.upscaler ?? renderConfig.upscaler;
+        // A renderer can use a simpler upscaler than the engine resolved, never a better one.
+        this.upscalerName = requested === renderConfig.upscaler || requested === "taa" || requested === "off" ? requested : renderConfig.upscaler;
+        if (this.upscalerName === "off") this.antialiasing = "none";
+        this.qualityName = options.quality ?? renderConfig.quality;
+        this.scale = this.computeScale();
+        this.updateRenderSize();
         this.createPipelines();
         this.createTargets();
         this.environments = new EnvironmentCache();
@@ -178,9 +213,10 @@ export class Renderer {
             .custom("visibility", () => this.runVisibility())
             .custom("resolve", () => this.runResolve())
             .custom("forward", () => this.runForward())
-            .custom("taa", () => this.runTaa())
+            .custom(this.upscalerName === "dlss" || this.upscalerName === "fsr" ? "upscale" : "taa", () => this.runTaa())
             .custom("exposure", () => this.runExposure())
-            .custom("tonemap", () => this.runTonemap());
+            .custom("tonemap", () => this.runTonemap())
+            .custom("ui", () => this.runUi());
         this.presenting = options.present !== false;
         if (this.presenting) {
             this.graph.present(this.canvas);
@@ -213,9 +249,145 @@ export class Renderer {
         if (width === this.width && height === this.height) return;
         this.width = width;
         this.height = height;
-        this.visibility.dispose(); this.depth.dispose(); this.hdr.dispose(); this.canvas.dispose(); this.canvasHdr?.dispose(); this.motion.dispose(); this.taaTextures.forEach((t) => t.dispose());
+        this.disposeRenderTargets();
+        this.canvas.dispose(); this.canvasHdr?.dispose(); this.hudless?.dispose(); this.hudlessHdr?.dispose(); this.hudless = this.hudlessHdr = null; this.taaTextures.forEach((t) => t.dispose());
+        this.scale = this.computeScale();
+        this.updateRenderSize();
         this.createTargets();
         this.rebuildPresent();
+    }
+
+    /**
+     * Fraction of the output resolution the scene is rendered at (0.25 to 1). Below 1 the temporal pass upsamples to the output size
+     * (TAAU) and textures are sampled with a matching mip bias. Changing it reallocates the render-resolution targets only.
+     */
+    get renderScale(): number { return this.scale; }
+    set renderScale(value: number) {
+        const v = Math.min(1, Math.max(0.25, value));
+        if (v === this.scale) return;
+        this.scale = v;
+        this.disposeRenderTargets();
+        this.updateRenderSize();
+        this.createRenderTargets();
+    }
+
+    /**
+     * Dynamic resolution: the GPU frame time (milliseconds) the renderer aims for. While it is above zero the renderer measures the GPU time of
+     * the frames it renders and moves {@link renderScale} (in steps of 1/64, between {@link minRenderScale} and 1) so that the frame stays at
+     * about 97.5% of the budget: below the budget it renders sharper, above it renders fewer pixels. The upscaler fills in the rest. 0 = off.
+     * Settles within about a dozen frames after the load changes; the render targets are reallocated at each step.
+     *
+     * @example
+     * renderer.frameBudget = 1000 / 60;   // 16.7 ms: hold 60 fps by trading resolution
+     */
+    get frameBudget(): number { return this.budgetMs; }
+    set frameBudget(milliseconds: number) {
+        this.budgetMs = Number.isFinite(milliseconds) && milliseconds > 0 ? milliseconds : 0;
+        this.dynEma = 0;
+        this.dynSkip = 2;
+    }
+
+    /** Lowest render scale dynamic resolution may choose (0.25 to 1). Default 0.5. */
+    get minRenderScale(): number { return this.minScale; }
+    set minRenderScale(value: number) { this.minScale = Math.min(1, Math.max(0.25, value)); }
+
+    private budgetMs = 0;
+    private minScale = 0.5;
+    private dynEma = 0;
+    private dynSkip = 0;
+    private dynLastFrame = 0;
+
+    private updateDynamicResolution(): void {
+        if (this.budgetMs <= 0 || (this.frameIndex & 1) !== 0) return;
+        const timing = nativeService("gpu.timing", {});
+        const frame = timing.frame as number, ms = timing.gpuMs as number;
+        if (!(ms > 0) || frame === this.dynLastFrame) return;
+        this.dynLastFrame = frame;
+        if (this.dynSkip > 0) { this.dynSkip--; return; }   // frames rendered at the old size are still draining
+        this.dynEma = this.dynEma === 0 ? ms : this.dynEma * 0.6 + ms * 0.4;
+        const target = this.budgetMs * 0.975;
+        const error = this.dynEma / target - 1;
+        if (Math.abs(error) < 0.03) return;
+        // Pixel cost grows with the square of the scale; the gain below 1 keeps the loop stable when part of the frame does not depend on resolution.
+        const desired = this.scale * Math.pow(target / this.dynEma, 0.4);
+        let steps = Math.round(Math.min(1, Math.max(this.minScale, desired)) * 64);
+        const current = Math.round(this.scale * 64);
+        if (steps === current) steps += error > 0 ? -1 : 1;
+        const next = Math.min(1, Math.max(this.minScale, steps / 64));
+        if (Math.abs(next - this.scale) < 1e-6) return;
+        this.setDynamicScale(next);
+        this.dynEma = 0;
+        this.dynSkip = 2;
+    }
+
+    /** Changes the render scale without restarting temporal accumulation (the history lives at output resolution). */
+    private setDynamicScale(value: number): void {
+        const reset = this.taaReset;
+        this.renderScale = value;
+        this.taaReset = reset;
+    }
+
+    /** The upscaler that runs for this renderer. */
+    get upscaler(): Upscaler { return this.upscalerName; }
+
+    /** Quality preset of the upscaler. Setting it changes the render resolution. */
+    get quality(): UpscalerQuality { return this.qualityName; }
+    set quality(value: UpscalerQuality) {
+        if (value === this.qualityName) return;
+        this.qualityName = value;
+        if (this.upscalerName === "dlss") nativeService("upscaler", { op: "set", quality: value });
+        this.renderScale = this.computeScale();
+    }
+
+    /**
+     * Frames the display shows per rendered frame with DLSS frame generation: 1 = off, 2 = 2x, up to 4 = multi frame generation (RTX 50).
+     * Values above what the GPU supports are lowered; the engine logs why.
+     */
+    get frameGeneration(): number { return renderConfig.frameGeneration; }
+    set frameGeneration(frames: number) {
+        const reply = nativeService("upscaler", { op: "set", frameGeneration: frames });
+        (renderConfig as { frameGeneration: number }).frameGeneration = (reply.frameGeneration as number) ?? 1;
+    }
+
+    /**
+     * User interface layer composed over the finished image: an `rgba8unorm` texture of the output size ({@link width} x {@link height}) with
+     * `Sampled` usage, sRGB encoded, straight (non-premultiplied) alpha. Draw the interface into it every frame before {@link render}.
+     * With a layer the scene is tone mapped into its own "HUD-less" image first, which frame generation interpolates separately from the
+     * interface, so text stays sharp and does not ghost while the camera moves. Set `null` to remove the layer.
+     */
+    get ui(): GpuTexture | null { return this.uiLayer; }
+    set ui(texture: GpuTexture | null) {
+        this.uiLayer = texture;
+        if (texture && !this.uiPipeline) this.uiPipeline = createComputePipeline({ file: "nova/uicomposite.slang", entry: "main", name: "nova ui composite" });
+    }
+
+    /** The tone mapped scene without the user interface (the image frame generation interpolates); null without a {@link ui} layer. */
+    get hudlessTexture(): GpuTexture | null { return this.uiLayer ? this.hudlessTarget(false) : null; }
+
+    private hudlessTarget(hdr: boolean): GpuTexture {
+        if (hdr) return this.hudlessHdr ??= createTexture({ width: this.width, height: this.height, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova hudless hdr" });
+        return this.hudless ??= createTexture({ width: this.width, height: this.height, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova hudless" });
+    }
+
+    /** Render scale the current upscaler and quality ask for at the current output size. */
+    private computeScale(): number {
+        if (this.upscalerName === "off" || this.upscalerName === "taa" || this.qualityName === "dlaa") return 1;
+        if (this.upscalerName === "fsr") return FSR_SCALE[this.qualityName];
+        const reply = nativeService("upscaler", { op: "optimal", quality: this.qualityName, width: this.width, height: this.height });
+        const w = reply.width as number | undefined;
+        return w && this.width > 0 ? Math.min(1, w / this.width) : 1;
+    }
+
+    /** True when the temporal pass produces an image larger than the one that was rendered. */
+    get upscaling(): boolean { return this.renderWidth !== this.width || this.renderHeight !== this.height; }
+
+    private updateRenderSize(): void {
+        this.renderWidth = Math.max(16, Math.min(this.width, Math.round(this.width * this.scale)));
+        this.renderHeight = Math.max(16, Math.min(this.height, Math.round(this.height * this.scale)));
+    }
+
+    private disposeRenderTargets(): void {
+        this.visibility.dispose(); this.depth.dispose(); this.hdr.dispose(); this.motion.dispose();
     }
 
     private disposed = false;
@@ -235,6 +407,7 @@ export class Renderer {
     /** Renders `scene` as seen by `camera` and presents the result. */
     render(scene: Scene, camera: Camera): void {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
+        this.updateDynamicResolution();   // before anything of this frame is recorded: reallocated targets must not be used by commands already recorded
         this.prepare(scene, camera);
         this.graph.execute();
         this.frameIndex++;
@@ -248,7 +421,7 @@ export class Renderer {
         this.environments.dispose();
         this.forwardPipelines.clear();
         this.shadows.dispose();
-        for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.canvasHdr, this.dfg, this.motion, ...this.taaTextures]) t?.dispose();
+        for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.canvasHdr, this.hudless, this.hudlessHdr, this.dfg, this.motion, ...this.taaTextures]) t?.dispose();
         this.linearClamp.dispose();
         this.resources.dispose();
     }
@@ -275,15 +448,21 @@ export class Renderer {
     }
 
     private createTargets(): void {
+        this.createRenderTargets();
         const w = this.width, h = this.height;
-        this.visibility = createTexture({ width: w, height: h, format: "rg32uint", usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "nova visibility" });
-        this.depth = createTexture({ width: w, height: h, format: "depth32float", usage: TextureUsage.DepthStencil, name: "nova depth" });
-        this.hdr = createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova hdr" });
-        this.motion = createTexture({ width: w, height: h, format: "rg16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova motion" });
         this.taaTextures = [0, 1].map((i) => createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: `nova taa ${i}` }));
         this.taaReset = true;
         this.canvas = createTexture({ width: w, height: h, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova canvas" });
         this.canvasHdr = this.hdrOutput ? createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova canvas hdr" }) : null;
+    }
+
+    private createRenderTargets(): void {
+        const w = this.renderWidth, h = this.renderHeight;
+        this.visibility = createTexture({ width: w, height: h, format: "rg32uint", usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "nova visibility" });
+        this.depth = createTexture({ width: w, height: h, format: "depth32float", usage: TextureUsage.DepthStencil, name: "nova depth" });
+        this.hdr = createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova hdr" });
+        this.motion = createTexture({ width: w, height: h, format: "rg16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova motion" });
+        this.taaReset = true;
     }
 
     private rebuildPresent(): void {
@@ -463,9 +642,10 @@ export class Renderer {
         f.set(camera.matrixWorldInverse.elements, 0);
         // The GPU projection carries the sub-pixel jitter; culling, shadows and the previous-frame matrix stay unjittered.
         this.prevJitter = this.jitter;
-        this.jitter = this.antialiasing === "taa" ? [halton(this.frameIndex % 16 + 1, 2) - 0.5, halton(this.frameIndex % 16 + 1, 3) - 0.5] : [0, 0];
+        const phases = this.jitterPhases;
+        this.jitter = this.temporal ? [halton(this.frameIndex % phases + 1, 2) - 0.5, halton(this.frameIndex % phases + 1, 3) - 0.5] : [0, 0];
         const proj = camera.projectionMatrix.clone();
-        const jx = (2 * this.jitter[0]) / this.width, jy = (-2 * this.jitter[1]) / this.height;
+        const jx = (2 * this.jitter[0]) / this.renderWidth, jy = (-2 * this.jitter[1]) / this.renderHeight;
         if (proj.elements[11] === -1) { proj.elements[8] -= jx; proj.elements[9] -= jy; } else { proj.elements[12] += jx; proj.elements[13] += jy; }
         const viewProjJ = new Matrix4().multiplyMatrices(proj, camera.matrixWorldInverse);
         f.set(proj.elements, 16);
@@ -474,7 +654,7 @@ export class Renderer {
         f.set(this.hasPrev ? this.prevViewProj.elements : viewProj.elements, 64);
         const cam = new Vector3().setFromMatrixPosition(camera.matrixWorld);
         f.set([cam.x, cam.y, cam.z, 0.1], 80);
-        f.set([this.width, this.height, 1 / this.width, 1 / this.height], 84);
+        f.set([this.renderWidth, this.renderHeight, 1 / this.renderWidth, 1 / this.renderHeight], 84);
         f.set([this.jitter[0], this.jitter[1], this.prevJitter[0], this.prevJitter[1]], 88);
         if (sun) {
             const toSun = sun.getLightDirection().negate();
@@ -485,7 +665,7 @@ export class Renderer {
             f.set([0, 0, 0, 0], 96);
         }
         f.set([ambient.x, ambient.y, ambient.z, 0], 100);
-        f.set([ambientGround.x, ambientGround.y, ambientGround.z, 0], 116);
+        f.set([ambientGround.x, ambientGround.y, ambientGround.z, this.renderWidth / this.width], 116);
         f.set([scene.environmentIntensity, 0, this.autoExposure ? 1 : 0, this.toneMappingExposure], 104);
         const env = scene.environment ? this.environments.acquire(scene.environment) : null;
         EnvironmentCache.pack(env, this.environments.sampler, scene.environmentIntensity, scene.environmentRotation, this.envData, new Uint32Array(this.envData.buffer));
@@ -498,6 +678,7 @@ export class Renderer {
         f[115] = time.elapsed;
         this.frameBuffer = growBuffer(this.frameBuffer, f.byteLength, "nova frame", FRAME_DATA_FLOATS * 4);
         this.frameBuffer.write(f);
+        if (this.upscalerName === "dlss" || this.upscalerName === "fsr" || renderConfig.frameGeneration > 1) this.packUpscalerConstants(camera, viewProj, cam);
         this.prevViewProj.copy(viewProj);
         this.hasPrev = true;
 
@@ -562,8 +743,8 @@ export class Renderer {
         this.resolvePipeline.dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             visibility: this.visibility, output: this.hdr.uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
-            size: [this.width, this.height],
-        }, [this.width, this.height]);
+            size: [this.renderWidth, this.renderHeight],
+        }, [this.renderWidth, this.renderHeight]);
     }
 
     private forwardPipeline(material: Material): GraphicsPipeline {
@@ -603,26 +784,82 @@ export class Renderer {
         }
     }
 
+    /** Camera constants of this frame in the layout of the native "streamline.frame" pass (see engine/app/include/nova/app/upscaling.h). */
+    private readonly upscalerValues = new Array<number>(88).fill(0);
+
+    private packUpscalerConstants(camera: Camera, viewProj: Matrix4, position: Vector3): void {
+        const v = this.upscalerValues;
+        const e = camera.matrixWorld.elements;
+        const pc = camera as PerspectiveCamera;
+        v[1] = this.renderWidth; v[2] = this.renderHeight; v[3] = this.width; v[4] = this.height;
+        v[5] = this.jitter[0]; v[6] = this.jitter[1];
+        v[7] = 1;   // radiance reaching the upscaler is already exposed
+        v[8] = pc.near ?? 0.1; v[9] = pc.far ?? 1000; v[10] = ((pc.fov ?? 60) * Math.PI) / 180; v[11] = this.width / this.height;
+        v[12] = position.x; v[13] = position.y; v[14] = position.z;
+        v[15] = e[4]; v[16] = e[5]; v[17] = e[6];       // up
+        v[18] = e[0]; v[19] = e[1]; v[20] = e[2];       // right
+        v[21] = -e[8]; v[22] = -e[9]; v[23] = -e[10];   // forward (the camera looks down -Z)
+        const prev = this.hasPrev ? this.prevViewProj : viewProj;
+        const inv = new Matrix4().copy(viewProj).invert();
+        const prevInv = new Matrix4().copy(prev).invert();
+        const clipToPrev = new Matrix4().multiplyMatrices(prev, inv);
+        const prevToClip = new Matrix4().multiplyMatrices(viewProj, prevInv);
+        const clipToView = new Matrix4().copy(camera.projectionMatrix).invert();
+        for (let i = 0; i < 16; i++) {
+            v[24 + i] = camera.projectionMatrix.elements[i];
+            v[40 + i] = clipToView.elements[i];
+            v[56 + i] = clipToPrev.elements[i];
+            v[72 + i] = prevToClip.elements[i];
+        }
+    }
+
+    private runUpscale(): void {
+        const out = this.taaTextures[this.taaIndex];
+        const [hudless, ui, uiFlag] = this.uiTags();
+        this.upscalerValues[0] = 1 | (this.taaReset || !this.hasPrev ? 2 : 0) | uiFlag;
+        nativePass(this.upscalerName === "fsr" ? "fsr.frame" : "streamline.frame", [this.hdr, this.depth, this.motion, out, hudless, ui], this.upscalerValues);
+        this.taaReset = false;
+        this.taaIndex = 1 - this.taaIndex;
+    }
+
     private runTaa(): void {
-        if (this.antialiasing !== "taa") {
+        if (this.upscalerName === "dlss" || this.upscalerName === "fsr") {
+            this.runUpscale();
+            return;
+        }
+        // Frame generation needs the camera constants and the depth / motion tags even when the engine's own TAA does the upscaling.
+        if (renderConfig.frameGeneration > 1) {
+            const [hudless, ui, uiFlag] = this.uiTags();
+            this.upscalerValues[0] = uiFlag;
+            nativePass("streamline.frame", [this.hdr, this.depth, this.motion, null, hudless, ui], this.upscalerValues);
+        }
+        if (!this.temporalPass) {
             this.taaReset = true;
             return;
         }
         const out = this.taaTextures[this.taaIndex], history = this.taaTextures[1 - this.taaIndex];
+        // Without temporal anti-aliasing the pass is a plain spatial upsample (no history).
         this.taaPipeline.dispatchThreads({
             current: this.hdr, history, motion: this.motion, output: out.uav, linearClamp: this.linearClamp, size: [this.width, this.height],
-            blend: 0.1, reset: this.taaReset || !this.hasPrev ? 1 : 0,
+            renderSize: [this.renderWidth, this.renderHeight], jitter: this.jitter,
+            blend: 0.1, reset: this.taaReset || !this.hasPrev || !this.temporal ? 1 : 0,
         }, [this.width, this.height]);
         this.taaReset = false;
         this.taaIndex = 1 - this.taaIndex;
     }
+
+    /** True when the scene is rendered with a sub-pixel jitter and accumulated over frames. */
+    private get temporal(): boolean { return this.antialiasing === "taa"; }
+    private get temporalPass(): boolean { return this.temporal || this.upscaling; }
+    /** Number of distinct jitter offsets: enough samples per output pixel for the upscale ratio (8 x ratio^2, at least 16). */
+    private get jitterPhases(): number { const r = this.width / this.renderWidth; return Math.max(16, Math.ceil(8 * r * r)); }
 
     /** Discards the temporal history (TAA); call after a camera cut or teleport. */
     resetTemporal(): void { this.taaReset = true; }
 
     /** Scene radiance after resolve, forward and anti-aliasing, before tone mapping: linear Rec.709, rgba16float (unit: 1.0 = diffuse white under exposure 1). */
     get sceneColor(): GpuTexture {
-        return this.antialiasing === "taa" ? this.taaTextures[1 - this.taaIndex] : this.hdr;
+        return this.temporalPass ? this.taaTextures[1 - this.taaIndex] : this.hdr;
     }
 
     private runExposure(): void {
@@ -631,23 +868,37 @@ export class Renderer {
             return;
         }
         this.exposurePipeline.dispatch({
-            hdr: this.hdr, state: this.exposureState!.uav, size: [this.width, this.height], deltaTime: Math.min(time.delta, 0.25), key: 0.18,
+            hdr: this.hdr, state: this.exposureState!.uav, size: [this.renderWidth, this.renderHeight], deltaTime: Math.min(time.delta, 0.25), key: 0.18,
             minExposure: this.autoExposureRange[0], maxExposure: this.autoExposureRange[1], speed: this.autoExposureSpeed,
             reset: this.exposureReset ? 1 : 0,
         }, [1, 1, 1]);
         this.exposureReset = false;
     }
 
+    private runUi(): void {
+        if (!this.uiLayer || !this.uiPipeline) return;
+        this.uiPipeline.dispatchThreads({ scene: this.hudlessTarget(false), ui: this.uiLayer, output: this.canvas.uav, size: [this.width, this.height], outputMode: 0, paperWhiteNits: 203 }, [this.width, this.height]);
+        if (this.canvasHdr) {
+            this.uiPipeline.dispatchThreads({ scene: this.hudlessTarget(true), ui: this.uiLayer, output: this.canvasHdr.uav, size: [this.width, this.height], outputMode: 1, paperWhiteNits: this.paperWhiteNits }, [this.width, this.height]);
+        }
+    }
+
+    /** Hudless and UI textures for the frame generation tags (the ones that are presented), and the matching flag bit. */
+    private uiTags(): [GpuTexture | null, GpuTexture | null, number] {
+        if (!this.uiLayer) return [null, null, 0];
+        return [this.hudlessTarget(this.canvasHdr !== null), this.uiLayer, 4];
+    }
+
     private runTonemap(): void {
         const t = this.toneMapping;
         const mode = t === NoToneMapping || t === LinearToneMapping ? 0 : t === AgXToneMapping ? 2 : t === NeutralToneMapping ? 3 : 1;
         this.tonemapPipeline.dispatchThreads({
-            input: this.sceneColor, output: this.canvas.uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, peakNits: 203, frame: this.frameIndex,
+            input: this.sceneColor, output: (this.uiLayer ? this.hudlessTarget(false) : this.canvas).uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, peakNits: 203, frame: this.frameIndex,
         }, [this.width, this.height]);
         if (this.canvasHdr) {
             // scRGB (linear Rec.709, 1.0 = 80 nits) for the HDR display path and the EXR screenshot.
             this.tonemapPipeline.dispatchThreads({
-                input: this.sceneColor, output: this.canvasHdr.uav, size: [this.width, this.height], mode, outputMode: 1, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits, frame: this.frameIndex,
+                input: this.sceneColor, output: (this.uiLayer ? this.hudlessTarget(true) : this.canvasHdr).uav, size: [this.width, this.height], mode, outputMode: 1, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits, frame: this.frameIndex,
             }, [this.width, this.height]);
         }
     }

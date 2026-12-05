@@ -83,6 +83,8 @@ struct Slot {
 
 struct Retired {
     uint64_t frame = 0;
+    uint64_t id = 0;                // the object's id: commands recorded before it was disposed still name it
+    int kind = 0;                   // 1 = buffer, 2 = texture
     std::shared_ptr<void> keep;
     std::vector<uint32_t> resourceSlots;
     std::vector<uint32_t> samplerSlots;
@@ -158,6 +160,8 @@ struct Gpu::Impl {
     std::vector<uint32_t> freeResourceSlots, freeSamplerSlots;
     uint32_t nextResourceSlot = 0, nextSamplerSlot = 0;
 
+    std::map<std::string, NativeHandler> natives;
+    std::map<std::string, ServiceHandler> services;
     std::vector<Slot> slots;
     std::vector<uint32_t> freeSlots;
     std::deque<Retired> retired;
@@ -244,6 +248,17 @@ struct Gpu::Impl {
         return s ? std::get_if<T>(&s->value) : nullptr;
     }
 
+    /// A buffer or texture that was disposed after commands naming it were recorded: it stays valid for those commands until the frame
+    /// that was being recorded at disposal has completed (see `retired`).
+    template <class T>
+    T* findRetired(Id id) {
+        constexpr int kind = std::is_same_v<T, BufferRes> ? 1 : 2;
+        for (Retired& r : retired) {
+            if (r.id == id && r.kind == kind) return static_cast<T*>(r.keep.get());
+        }
+        return nullptr;
+    }
+
     void destroyLocked(Id id) {
         Slot* s = find(id);
         if (!s) return;
@@ -251,11 +266,14 @@ struct Gpu::Impl {
         // Commands already recorded for the frame being built (frame currentFrame + 1) may still carry this resource's descriptor
         // indices, so its slots are only reused once that frame has completed.
         r.frame = currentFrame + 1;
+        r.id = id;
         if (auto* b = std::get_if<BufferRes>(&s->value)) {
+            r.kind = 1;
             if (b->srv != kInvalidIndex) r.resourceSlots.push_back(b->srv);
             if (b->uav != kInvalidIndex) r.resourceSlots.push_back(b->uav);
             r.keep = std::make_shared<BufferRes>(std::move(*b));
         } else if (auto* t = std::get_if<TextureRes>(&s->value)) {
+            r.kind = 2;
             if (t->srv != kInvalidIndex) r.resourceSlots.push_back(t->srv);
             if (t->uav != kInvalidIndex) r.resourceSlots.push_back(t->uav);
             r.keep = std::make_shared<TextureRes>(std::move(*t));
@@ -961,11 +979,13 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
     auto textureOf = [&](Id id) -> nvrhi::ITexture* {
         std::lock_guard lock(d.mutex);
         auto* t = d.findAs<TextureRes>(id);
+        if (!t) t = d.findRetired<TextureRes>(id);
         return t ? t->texture.Get() : nullptr;
     };
     auto bufferOf = [&](Id id) -> nvrhi::IBuffer* {
         std::lock_guard lock(d.mutex);
         auto* b = d.findAs<BufferRes>(id);
+        if (!b) b = d.findRetired<BufferRes>(id);
         return b ? b->buffer.Get() : nullptr;
     };
     auto missing = [&](const char* what, Id id) {
@@ -992,7 +1012,16 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             if (nvrhi::IBuffer* b = bufferOf(c.buffer)) cmd->writeBuffer(b, c.data.data(), c.data.size(), c.offset);
             else missing("writeBuffer", c.buffer);
         } else if constexpr (std::is_same_v<T, CmdWriteTexture>) {
-            if (nvrhi::ITexture* t = textureOf(c.texture)) cmd->writeTexture(t, c.layer, c.mip, c.data.data(), c.rowPitch);
+            if (nvrhi::ITexture* t = textureOf(c.texture)) {
+                size_t rowPitch = c.rowPitch;
+                if (rowPitch == 0) {   // 0 = tightly packed rows of this mip level
+                    const nvrhi::TextureDesc& td = t->getDesc();
+                    const nvrhi::FormatInfo& fi = nvrhi::getFormatInfo(td.format);
+                    const uint32_t mipWidth = std::max(1u, td.width >> c.mip);
+                    rowPitch = static_cast<size_t>((mipWidth + fi.blockSize - 1) / fi.blockSize) * fi.bytesPerBlock;
+                }
+                cmd->writeTexture(t, c.layer, c.mip, c.data.data(), rowPitch);
+            }
             else missing("writeTexture", c.texture);
         } else if constexpr (std::is_same_v<T, CmdClearTexture>) {
             if (nvrhi::ITexture* t = textureOf(c.texture)) {
@@ -1160,6 +1189,20 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             pr.format = nvrhi::getFormatInfo(td.format).name;
             std::lock_guard lock(d.mutex);
             d.pendingReadbacks.push_back(std::move(pr));
+        } else if constexpr (std::is_same_v<T, CmdNative>) {
+            auto it = d.natives.find(c.name);
+            if (it == d.natives.end()) {
+                log::warn(err::GPU_7, "gpu", "frame {}: no native handler named '{}' is registered, command skipped", frame.frame, c.name);
+                return;
+            }
+            NativeCall call;
+            call.cmd = cmd;
+            call.frame = frame.frame;
+            call.values = &c.values;
+            for (Id id : c.textures) call.textures.push_back(id ? textureOf(id) : nullptr);
+            it->second(call);
+            // The handler recorded raw D3D12 commands behind NVRHI's back: its cached state is no longer valid (PLAN appendix A.1).
+            cmd->clearState();
         } else if constexpr (std::is_same_v<T, CmdPresent>) {
             nvrhi::ITexture* src = textureOf(c.texture);
             if (!src) {
@@ -1203,6 +1246,33 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
         }
       }, command);
     }
+}
+
+void Gpu::registerNative(const std::string& name, NativeHandler handler) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->natives[name] = std::move(handler);
+}
+
+void Gpu::registerService(const std::string& name, ServiceHandler handler) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->services[name] = std::move(handler);
+}
+
+Result<std::string> Gpu::callService(const std::string& name, const std::string& requestJson) {
+    if (name == "gpu.timing") {
+        // Built in: the GPU time of the most recent frame that has finished (used by dynamic resolution).
+        FrameTimings timings;
+        if (!latestFrameTimings(timings)) return std::string("{\"frame\":0,\"gpuMs\":-1}");
+        return std::format("{{\"frame\":{},\"gpuMs\":{:.4f}}}", timings.frame, timings.totalMs);
+    }
+    ServiceHandler handler;
+    {
+        std::lock_guard lock(impl_->mutex);
+        auto it = impl_->services.find(name);
+        if (it == impl_->services.end()) return makeError(err::GPU_7, "no native service named '" + name + "' is registered");
+        handler = it->second;
+    }
+    return handler(requestJson);
 }
 
 void Gpu::beginFramePasses(uint64_t frame) {

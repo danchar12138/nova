@@ -1,4 +1,6 @@
-// Temporal anti-aliasing: reprojects the previous output with the motion vectors, clips it to the color range of the current
+// Temporal anti-aliasing and upsampling (TAAU): the current frame has renderSize pixels, the history and the output displaySize
+// (equal when no upscaling). Each output pixel gathers the 3x3 render pixels around it weighted by their distance to the output
+// pixel center (taking the projection jitter into account), then reprojects the previous output with the motion vectors, clips it to the color range of the current
 // frame's 3x3 neighbourhood (variance clipping in YCoCg) and blends. Operates on exposed linear HDR; colors are compressed
 // by 1 / (1 + luma) while blending so bright pixels do not cause fireflies.
 struct Params
@@ -8,7 +10,9 @@ struct Params
     DescriptorHandle<Texture2D<float2>> motion;    // uv-space motion: where this pixel was in the previous frame = uv + motion
     DescriptorHandle<RWTexture2D<float4>> output;
     DescriptorHandle<SamplerState> linearClamp;
-    uint2 size;
+    uint2 size;      // output (display) size
+    uint2 renderSize;
+    float2 jitter;   // this frame's projection jitter in render pixels: render pixel r sampled the scene at r + 0.5 - jitter
     float blend;     // weight of the current frame at rest, about 0.1
     uint reset;      // 1: no valid history
 };
@@ -51,34 +55,43 @@ void main(uint3 id : SV_DispatchThreadID)
     if (id.x >= p.size.x || id.y >= p.size.y)
         return;
     Texture2D<float4> cur = p.current;
-    int2 ip = int2(id.xy);
-    float3 c = cur.Load(int3(ip, 0)).rgb;
-    if (p.reset != 0)
-    {
-        p.output[id.xy] = float4(c, 1.0);
-        return;
-    }
-    // Neighbourhood statistics.
+    float2 uv = (float2(id.xy) + 0.5) / float2(p.size);
+    float2 q = uv * float2(p.renderSize);          // output pixel center in render pixels
+    int2 base = int2(floor(q));
+    // Neighbourhood statistics and the jitter-aware weighted current color.
     float3 m1 = float3(0, 0, 0), m2 = float3(0, 0, 0);
-    float3 centerY = toYCoCg(compress(c));
+    float3 acc = float3(0, 0, 0);
+    float wsum = 0.0;
     for (int y = -1; y <= 1; y++)
     {
         for (int x = -1; x <= 1; x++)
         {
-            int2 q = clamp(ip + int2(x, y), int2(0, 0), int2(p.size) - 1);
-            float3 s = toYCoCg(compress(cur.Load(int3(q, 0)).rgb));
+            int2 r = clamp(base + int2(x, y), int2(0, 0), int2(p.renderSize) - 1);
+            float3 c = compress(cur.Load(int3(r, 0)).rgb);
+            float3 s = toYCoCg(c);
             m1 += s;
             m2 += s * s;
+            float2 d = (float2(r) + 0.5 - p.jitter) - q;
+            float w = exp(-2.3 * dot(d, d));
+            acc += c * w;
+            wsum += w;
         }
+    }
+    float3 current = acc / max(wsum, 1e-4);
+    float3 centerY = toYCoCg(current);
+    if (p.reset != 0)
+    {
+        p.output[id.xy] = float4(decompress(current), 1.0);
+        return;
     }
     float3 mean = m1 / 9.0;
     float3 sigma = sqrt(max(m2 / 9.0 - mean * mean, 0.0));
-    float3 lo = mean - 1.25 * sigma, hi = mean + 1.25 * sigma;
+    float3 hi = mean + 1.25 * sigma;
 
-    float2 uv = (float2(id.xy) + 0.5) / float2(p.size);
-    float2 mv = p.motion.Load(int3(ip, 0));
+    int2 mp = clamp(base, int2(0, 0), int2(p.renderSize) - 1);
+    float2 mv = p.motion.Load(int3(mp, 0));
     float2 huv = uv + mv;
-    float3 result = c;
+    float3 result = centerY;
     if (all(huv > 0.0) && all(huv < 1.0))
     {
         float3 h = toYCoCg(compress(sampleHistory(huv)));
@@ -90,7 +103,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float speed = length(mv * float2(p.size));
         float alpha = saturate(p.blend + speed * 0.05);
         alpha = lerp(alpha, max(alpha, 0.5), 1.0 - t);   // history was far outside: trust the current frame
-        result = decompress(fromYCoCg(lerp(clipped, centerY, alpha)));
+        result = lerp(clipped, centerY, alpha);
     }
-    p.output[id.xy] = float4(result, 1.0);
+    p.output[id.xy] = float4(decompress(fromYCoCg(result)), 1.0);
 }

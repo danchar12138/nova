@@ -46,6 +46,9 @@ public:
     /// Presents. syncInterval 0 uses tearing when the system supports it. Reports device removal as an error with
     /// NV-GPU-0003, other failures as NV-GPU-0004.
     Result<void> present(bool vsync);
+    /// Number of presents the OS has seen on this swap chain (DXGI frame statistics); with frame generation it counts the generated
+    /// frames too. Returns false when the statistics are unavailable.
+    bool presentCount(uint32_t* count) const;
     /// Resizes the buffers (waits for the GPU). No-op if the size is unchanged.
     Result<void> resize(uint32_t width, uint32_t height);
 

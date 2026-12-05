@@ -14,6 +14,7 @@
 
 #include "nova/core/result.h"
 #include "nova/gpu/gpu.h"
+#include "nova/render/streamline.h"
 #include "nova/rhi/device.h"
 #include "nova/rhi/swapchain.h"
 
@@ -34,6 +35,8 @@ struct FrameStats {
     double cpuMs = 0.0;                       // render-thread time to record and submit the frame
     uint64_t shotTag = 0;                     // set when this frame wrote screenshot files (then `shots` lists them)
     double gpuMs = -1.0;                      // GPU time of an earlier frame (timer queries lag), -1 if not ready
+    uint32_t presentCount = 0;                // DXGI present statistics after this frame (0 = unavailable)
+    uint32_t framesShown = 1;                 // frames the display shows for this rendered frame (frame generation: 2..4)
 };
 
 class FrameRenderer {
@@ -43,6 +46,7 @@ public:
         bool hdr = false;                     // also keep an RGBA16F target and write EXR screenshots
         bool vsync = false;
         gpu::Gpu* gpu = nullptr;              // executes the scripts' commands each frame; owned by the caller
+        render::Streamline* streamline = nullptr;  // Reflex markers and frame generation state; owned by the caller
     };
 
     /// `swapChain` may be null (headless).

@@ -8,6 +8,15 @@
   },
   "golden": {
     "frame": 60,
-    "flip_max": 0.02
+    "flip_max": 0.02,
+    "variants": {
+      "fsr": {
+        "args": [
+          "upscaler=fsr",
+          "quality=quality"
+        ],
+        "flip_max": 0.03
+      }
+    }
   }
 }

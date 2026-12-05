@@ -107,6 +107,34 @@ target_include_directories(nova_slang SYSTEM INTERFACE "${NOVA_SLANG_DIR}/includ
 target_link_directories(nova_slang INTERFACE "${NOVA_SLANG_DIR}/lib")
 target_link_libraries(nova_slang INTERFACE slang.lib)
 
+# --- NVIDIA Streamline (DLSS, frame generation, Reflex): SDK subset copied into _downloads/streamline (ADR 0008) ------------
+# Headers for the typed API; the interposer DLL is loaded at run time (engine/render). The development DLL set is used for every
+# configuration except Shipping, which gets the signed production set.
+set(NOVA_STREAMLINE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/streamline" CACHE INTERNAL "")
+if(NOT EXISTS "${NOVA_STREAMLINE_DIR}/include/sl.h")
+  message(FATAL_ERROR "Streamline SDK not found in third_party/_downloads/streamline: run `nova fetch` (see docs/decisions/0008-p5-upscaling.md).")
+endif()
+add_library(nova_streamline INTERFACE)
+target_include_directories(nova_streamline SYSTEM INTERFACE "${NOVA_STREAMLINE_DIR}/include")
+function(nova_copy_streamline target)
+  add_custom_command(TARGET ${target} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${NOVA_STREAMLINE_DIR}/bin/$<IF:$<CONFIG:Shipping>,production,development>" "$<TARGET_FILE_DIR:${target}>"
+    # The development DLSS model draws a "do not distribute" watermark into the image: always use the production NGX DLLs.
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NOVA_STREAMLINE_DIR}/bin/production/nvngx_dlss.dll" "${NOVA_STREAMLINE_DIR}/bin/production/nvngx_dlssg.dll" "$<TARGET_FILE_DIR:${target}>")
+endfunction()
+
+# --- AMD FidelityFX ffx-api (FSR 3.1 super resolution for GPUs without DLSS): headers and the two signed DLLs in _downloads/fidelityfx (ADR 0008) ---
+set(NOVA_FIDELITYFX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/fidelityfx" CACHE INTERNAL "")
+if(NOT EXISTS "${NOVA_FIDELITYFX_DIR}/Kits/FidelityFX/api/include/ffx_api.h")
+  message(FATAL_ERROR "FidelityFX ffx-api not found in third_party/_downloads/fidelityfx: run `nova fetch` (see docs/decisions/0008-p5-upscaling.md).")
+endif()
+add_library(nova_fidelityfx INTERFACE)
+target_include_directories(nova_fidelityfx SYSTEM INTERFACE "${NOVA_FIDELITYFX_DIR}/Kits/FidelityFX/api/include" "${NOVA_FIDELITYFX_DIR}/Kits/FidelityFX/upscalers/include")
+function(nova_copy_fidelityfx target)
+  add_custom_command(TARGET ${target} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NOVA_FIDELITYFX_DIR}/bin/amd_fidelityfx_loader_dx12.dll" "${NOVA_FIDELITYFX_DIR}/bin/amd_fidelityfx_upscaler_dx12.dll" "$<TARGET_FILE_DIR:${target}>")
+endfunction()
+
 # Runtime DLLs that must sit next to nova.exe / test executables.
 set(NOVA_RUNTIME_DLLS_LIST
   "${NOVA_V8_REDIST_DIR}/v8.dll" "${NOVA_V8_REDIST_DIR}/v8_libbase.dll" "${NOVA_V8_REDIST_DIR}/v8_libplatform.dll"

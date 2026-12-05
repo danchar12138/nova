@@ -24,3 +24,12 @@
 20. **销毁资源后，描述符槽要等"正在录制的那一帧"完成才能复用。** 同一脚本帧里已录制的命令可能还带着旧索引；槽按 `currentFrame + 1` 退役，而不是 `currentFrame`。连续创建、销毁渲染器（测试套件）时，旧版本会偶发设备挂起。
 21. **灯光方向以 `target` 为准（与 Three.js 一致）**：方向光和聚光灯从自身位置照向 `target`（默认在原点），旋转只在两点重合时使用；`light.lookAt()` 同时设置 `target`。
 22. **没有 `scene.background` 时天空是黑色**（与 Three.js 一致）。以前显示环境光颜色，白色材质在纯环境光下会与背景融为一体。
+23. **Streamline 的调用顺序有硬性要求**：`slInit` 之前不能创建 D3D12 设备（接口代理要在设备之前加载）；设备创建后第一个调用必须是 `slSetD3DDevice`（`DeviceDesc::onDeviceCreated` 钩子），否则日志出现 "D3D or VK API hook activated without device"；`slDLSSGGetState` 要在呈现线程上调用（呈现之后），放在渲染线程的别处会有警告。
+24. **Streamline 和 FidelityFX 直接向命令列表写原生 D3D12 命令**，之后 NVRHI 的状态缓存失效：调用前用 `setTextureState` + `commitBarriers` 把资源放到给 Streamline/FFX 的状态，调用后 `clearState()`（GPU 层在原生命令之后做）。
+25. **开发版 DLSS 模型会在画面上画水印**（"do not distribute"）：开发版 Streamline DLL 可以用，但 `nvngx_dlss.dll` / `nvngx_dlssg.dll` 必须是生产版。
+26. **帧生成需要 Reflex 打点**，退出时要先关帧生成再多呈现几帧，再 `slShutdown`；Streamline 持有 `eValidUntilPresent` 标记资源的引用，所以交换链和设备必须在 `slShutdown` 之后释放，否则存活对象审计失败。
+27. **`DXGI_FRAME_STATISTICS.PresentCount` 是独立的显示帧率来源**：Streamline 报告的 `numFramesActuallyPresented` 需要用它核对，两者一致才说明帧生成真的在出帧。
+28. **着色器里的抖动噪声不能随帧变化**：逐帧不同的 ±0.5/255 噪声会让静态画面相邻帧的 FLIP 均值就达到 0.01。
+29. **重新分配渲染目标（动态分辨率）要在录制任何本帧命令之前**，并且 GPU 层要让"已释放、命令已录制"的对象在退役窗口内仍可解析（`findRetired`），否则排队中的帧会报 `NV-HANDLE-0001`。
+30. **`texture.write()` 的 `rowPitch: 0` 表示紧密排列**：GPU 层必须按 mip 的宽度换算，不能把 0 直接交给 NVRHI（调试层报 "rowPitch is 0 but dest has multiple rows"，一次 `validation=on` 的运行有 9 个错误）。
+31. **Bash 工具里带多种引号的长 heredoc 会整段不执行**（报 "unexpected EOF while looking for matching"）：含中文、反引号和单引号的文档文本用 Write 工具写入。

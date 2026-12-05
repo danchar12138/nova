@@ -336,6 +336,30 @@ v8::Local<v8::Value> toJs(Ctx& c, const gpu::DrawArgs& v) {
     return obj;
 }
 
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::NativeArgs& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"name", "textures", "values"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "name")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.name, what + ".name")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "textures")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.textures, what + ".textures")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "values")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.values, what + ".values")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const gpu::NativeArgs& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "name", toJs(c, v.name));
+    setField(c, obj, "textures", toJs(c, v.textures));
+    setField(c, obj, "values", toJs(c, v.values));
+    return obj;
+}
+
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::ImageData& out, const std::string& what) {
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
@@ -761,6 +785,39 @@ void fn_gpuPassBegin(const v8::FunctionCallbackInfo<v8::Value>& args) {
     api::gpuPassBegin(a0);
 }
 
+void fn_gpuNative(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "gpuNative(args) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    gpu::NativeArgs a0{};
+    if (!fromJs(c, args[0], a0, "gpuNative(args)")) return;
+    auto r = api::gpuNative(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_gpuService(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "gpuService(name, requestJson) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "gpuService(name)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "gpuService(requestJson)")) return;
+    auto r = api::gpuService(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 void fn_fsRead(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 1) {
@@ -882,6 +939,8 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "gpuPollReadbacks"), v8::Function::New(context, fn_gpuPollReadbacks).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuPresent"), v8::Function::New(context, fn_gpuPresent).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuPassBegin"), v8::Function::New(context, fn_gpuPassBegin).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "gpuNative"), v8::Function::New(context, fn_gpuNative).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "gpuService"), v8::Function::New(context, fn_gpuService).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "fsRead"), v8::Function::New(context, fn_fsRead).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "fsExists"), v8::Function::New(context, fn_fsExists).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "fsWrite"), v8::Function::New(context, fn_fsWrite).ToLocalChecked()).Check();

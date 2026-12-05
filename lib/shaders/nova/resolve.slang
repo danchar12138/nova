@@ -116,6 +116,8 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 uv = interp2(v0.uv0, v1.uv0, v2.uv0, bary.lambda);
     float2 duvdx = interp2(v0.uv0, v1.uv0, v2.uv0, bary.ddx);
     float2 duvdy = interp2(v0.uv0, v1.uv0, v2.uv0, bary.ddy);
+    // Upscalers want textures sampled as if rendering at display resolution (mip bias log2(render / display)).
+    float lodScale = f.ambientGround.w;
 
     float3x3 normalMatrix = float3x3(inst.normalRow0.xyz, inst.normalRow1.xyz, inst.normalRow2.xyz);
     float3 nObject = interp3(v0.normal, v1.normal, v2.normal, bary.lambda);
@@ -132,15 +134,15 @@ void main(uint3 id : SV_DispatchThreadID)
     }
 
     MaterialData m = p.materials[inst.material];
-    float4 baseSample = sampleSlot(m, kTexBaseColor, uv, duvdx, duvdy, float4(1, 1, 1, 1));
+    float4 baseSample = sampleSlot(m, kTexBaseColor, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
     float4 base = m.baseColor * baseSample;
-    float4 mr = sampleSlot(m, kTexMetalRough, uv, duvdx, duvdy, float4(1, 1, 1, 1));
-    float occlusion = lerp(1.0, sampleSlot(m, kTexOcclusion, uv, duvdx, duvdy, float4(1, 1, 1, 1)).r, m.occlusionStrength);
-    float3 emission = m.emission.rgb * sampleSlot(m, kTexEmissive, uv, duvdx, duvdy, float4(1, 1, 1, 1)).rgb;
+    float4 mr = sampleSlot(m, kTexMetalRough, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
+    float occlusion = lerp(1.0, sampleSlot(m, kTexOcclusion, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1)).r, m.occlusionStrength);
+    float3 emission = m.emission.rgb * sampleSlot(m, kTexEmissive, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1)).rgb;
 
     if (m.tex[kTexNormal] != kInvalid)
     {
-        float3 tn = sampleSlot(m, kTexNormal, uv, duvdx, duvdy, float4(0.5, 0.5, 1, 1)).xyz * 2.0 - 1.0;
+        float3 tn = sampleSlot(m, kTexNormal, uv, duvdx * lodScale, duvdy * lodScale, float4(0.5, 0.5, 1, 1)).xyz * 2.0 - 1.0;
         tn.xy *= m.normalScale;
         float3 t, b;
         float3 tangent = interp3(v0.tangent.xyz, v1.tangent.xyz, v2.tangent.xyz, bary.lambda);

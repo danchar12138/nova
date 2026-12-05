@@ -15,7 +15,7 @@ namespace {
 // Options that exist in PLAN section 8.1 but are delivered in a later phase.
 const std::map<std::string, std::string>& futureOptions() {
     static const std::map<std::string, std::string> table = {
-        {"mode", "P4"},     {"upscaler", "P5"}, {"quality", "P5"},   {"framegen", "P5"}, {"reflex", "P5"},
+        {"mode", "P4"},
         {"scene", "P4"},    {"spp", "P7"},      {"debug", "P4"},
         {"denoiser", "P9"}, {"gi", "P9"},
     };
@@ -23,7 +23,28 @@ const std::map<std::string, std::string>& futureOptions() {
 }
 
 const char* kValidKeys =
-    "autoshot, frames, shots, entry, headless, adapter, res, window, validation, hdr, vsync, inject, clear, inspect, hot, fps, ctl, speed, seed, deterministic, input, record-input";
+    "autoshot, frames, shots, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, quality, framegen, reflex, inject, clear, inspect, hot, fps, ctl, speed, seed, deterministic, input, record-input";
+
+bool parseUpscaler(const std::string& v, UpscalerMode& out) {
+    if (v == "auto") out = UpscalerMode::Auto;
+    else if (v == "dlss") out = UpscalerMode::Dlss;
+    else if (v == "fsr") out = UpscalerMode::Fsr;
+    else if (v == "taa") out = UpscalerMode::Taa;
+    else if (v == "off") out = UpscalerMode::Off;
+    else return false;
+    return true;
+}
+bool parseQuality(const std::string& v) {
+    return v == "dlaa" || v == "quality" || v == "balanced" || v == "performance" || v == "ultra";
+}
+bool parseFrameGeneration(const std::string& v, uint32_t& out) {
+    if (v == "off" || v == "1x") out = 1;
+    else if (v == "2x") out = 2;
+    else if (v == "3x") out = 3;
+    else if (v == "4x") out = 4;
+    else return false;
+    return true;
+}
 
 Error usage(const std::string& message) {
     return makeError(err::APP_1, message + ". Valid options: " + kValidKeys);
@@ -105,6 +126,17 @@ Result<void> loadProjectFile(const std::filesystem::path& file, RunOptions& opti
         if (doc.contains("render")) {
             const auto& r = doc["render"];
             options.vsync = r.value("vsync", options.vsync);
+            if (r.contains("upscaler") && !parseUpscaler(r["upscaler"].get<std::string>(), options.upscaler)) {
+                return makeError(err::APP_2, "render.upscaler in nova.json must be auto, dlss, fsr, taa or off");
+            }
+            if (r.contains("quality")) {
+                options.quality = r["quality"].get<std::string>();
+                if (!parseQuality(options.quality)) return makeError(err::APP_2, "render.quality in nova.json must be dlaa, quality, balanced, performance or ultra");
+            }
+            if (r.contains("frameGeneration") && !parseFrameGeneration(r["frameGeneration"].get<std::string>(), options.frameGeneration)) {
+                return makeError(err::APP_2, "render.frameGeneration in nova.json must be off, 2x, 3x or 4x");
+            }
+            if (r.contains("reflex")) options.reflex = r["reflex"].is_boolean() ? r["reflex"].get<bool>() : r["reflex"].get<std::string>() == "on";
             if (r.contains("hdr")) {
                 std::string hdr = r["hdr"].get<std::string>();
                 options.hdr = hdr == "on" ? HdrMode::On : hdr == "off" ? HdrMode::Off : HdrMode::Auto;
@@ -185,6 +217,16 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             else if (value == "on") options.hdr = HdrMode::On;
             else if (value == "off") options.hdr = HdrMode::Off;
             else return usage("hdr must be auto, on or off");
+        } else if (key == "upscaler") {
+            if (!parseUpscaler(value, options.upscaler)) return usage("upscaler must be auto, dlss, fsr, taa or off");
+        } else if (key == "quality") {
+            if (!parseQuality(value)) return usage("quality must be dlaa, quality, balanced, performance or ultra");
+            options.quality = value;
+        } else if (key == "framegen") {
+            if (!parseFrameGeneration(value, options.frameGeneration)) return usage("framegen must be off, 2x, 3x or 4x");
+        } else if (key == "reflex") {
+            if (value != "on" && value != "off") return usage("reflex must be on or off");
+            options.reflex = value == "on";
         } else if (key == "vsync") {
             if (!parseBool(value, flag)) return usage("vsync must be 0 or 1");
             options.vsync = flag;

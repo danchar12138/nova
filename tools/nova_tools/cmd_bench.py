@@ -2,7 +2,9 @@
 
 Each run is a headless, uncapped run of `frames` frames (the first 8 are warm-up and not counted). The result is the
 median over the runs; every result is appended to <project>/.nova/bench/history.jsonl. Extra key=value arguments are
-passed to `nova run` (res=, validation=, ...). Exit code 3 when a limit from nova.json "bench": {"gpu_ms_p95": X} is exceeded.
+passed to `nova run` (res=, validation=, upscaler=, quality=, framegen=, reflex=, ...). `windowed=1` runs in a real window instead
+of headless: only then there is a swap chain, so the result also reports the render rate, the display rate (frame generation) and
+the Reflex latency. Exit code 3 when a limit from nova.json "bench": {"gpu_ms_p95": X} is exceeded.
 """
 import json
 import statistics
@@ -21,12 +23,14 @@ def main(args):
         log("usage: nova bench <project> [runs=3] [frames=300] [key=value ...]")
         return summary("bench", "usage-error", EXIT_USAGE)
     project = Path(rest.pop(0)).resolve()
-    runs, frames, passthrough = 3, 300, []
+    runs, frames, passthrough, windowed = 3, 300, [], False
     for a in rest:
         if a.startswith("runs="):
             runs = int(a.split("=", 1)[1])
         elif a.startswith("frames="):
             frames = int(a.split("=", 1)[1])
+        elif a.startswith("windowed="):
+            windowed = a.split("=", 1)[1] not in ("0", "false", "off")
         else:
             passthrough.append(a)
     if not exe_path(REPO).exists():
@@ -34,12 +38,15 @@ def main(args):
         return summary("bench", "not-built", EXIT_ENV)
     results = []
     for i in range(runs):
-        rc, result, err = run_engine(project, ["headless=1", "hot=0", "ctl=0", "seed=1", f"frames={frames}", *passthrough])
+        rc, result, err = run_engine(project, [*([] if windowed else ["headless=1"]), "hot=0", "ctl=0", "seed=1", f"frames={frames}", *passthrough])
         if rc != 0 or not result:
             log(f"run {i + 1} failed (exit {rc}): {err[-400:]}")
             return summary("bench", "error", EXIT_ERROR, exit_code=rc)
         results.append(result)
         p = result["perf"]
+        if result.get("display"):
+            d = result["display"]
+            log(f"  render {d.get('render_fps', 0):.0f} fps, display {d.get('display_fps', 0):.0f} fps (OS present {d.get('os_present_fps', 0):.0f})")
         log(f"run {i + 1}/{runs}: cpu p50 {p['cpu_ms_p50']:.3f} ms, gpu p50 {p['gpu_ms_p50']:.3f} ms, gpu p95 {p['gpu_ms_p95']:.3f} ms")
 
     def med(key):
@@ -57,6 +64,21 @@ def main(args):
         "vram_mb": med("vram_mb"),
         "adapter": results[0].get("adapter", ""),
     }
+    displays = [r["display"] for r in results if r.get("display")]
+    if displays:
+        def dmed(key):
+            values = [d[key] for d in displays if d.get(key) is not None]
+            return statistics.median(values) if values else None
+        out["display"] = {"upscaler": displays[0].get("upscaler"), "frame_generation": displays[0].get("frame_generation"),
+                          "reflex": displays[0].get("reflex"), "render_fps": dmed("render_fps"), "display_fps": dmed("display_fps"),
+                          "os_present_fps": dmed("os_present_fps")}
+        latency = {}
+        for key in ("sim_to_gpu_end", "render_submit", "gpu_frame"):
+            values = [d["latency_ms"][key] for d in displays if d.get("latency_ms") and key in d["latency_ms"]]
+            if values:
+                latency[key] = statistics.median(values)
+        if latency:
+            out["latency_ms"] = latency
     history = project / ".nova" / "bench"
     history.mkdir(parents=True, exist_ok=True)
     with open(history / "history.jsonl", "a", encoding="utf-8") as f:

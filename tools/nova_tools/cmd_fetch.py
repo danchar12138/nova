@@ -1,7 +1,8 @@
 """nova fetch: initialise source submodules and download prebuilt dependencies (PLAN sections 8.1 and 10).
 
 Prebuilt downloads are described in third_party/downloads.json (name, url, sha256, dest, phase) and go to
-third_party/_downloads/, which is not tracked by git. Archives (zip, nupkg, tgz) are extracted into their dest folder.
+third_party/_downloads/, which is not tracked by git. Entries with "files" are sets of single files; "manual": true marks a set that
+cannot be downloaded and is only verified. Archives (zip, nupkg, tgz) are extracted into their dest folder.
 """
 import hashlib
 import json
@@ -24,7 +25,7 @@ def _sha256(path):
 
 
 def main(args):
-    fetched, up_to_date = [], []
+    fetched, up_to_date, manual_missing = [], [], []
 
     if (REPO / ".gitmodules").exists():
         log("> git submodule update --init --depth 1")
@@ -38,6 +39,15 @@ def main(args):
         if entry.get("bench") and not args.bench:
             continue
         dest = DEST_ROOT / entry["dest"]
+        if entry.get("manual"):
+            # Not downloadable (no public release): verified by sha256 only.
+            bad = [item["path"] for item in entry["files"] if not (dest / item["path"]).exists() or _sha256(dest / item["path"]) != item["sha256"]]
+            if bad:
+                log(f"! {entry['name']}: {len(bad)} file(s) missing or different (first: {bad[0]}). {entry.get('note', '')}")
+                manual_missing.append(entry["name"])
+            else:
+                up_to_date.append(entry["name"])
+            continue
         if "files" in entry:
             # A set of individual files (benchmark scenes): each is verified by sha256 and skipped when already present.
             missing = 0
@@ -87,4 +97,4 @@ def main(args):
 
     if not entries:
         log("no prebuilt dependencies are listed")
-    return summary("fetch", "ok", EXIT_OK, fetched=fetched, up_to_date=up_to_date)
+    return summary("fetch", "ok", EXIT_OK, fetched=fetched, up_to_date=up_to_date, manual_missing=manual_missing)
