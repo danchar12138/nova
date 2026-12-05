@@ -47,3 +47,34 @@ float4 traceReflection(RtScene sc, float3 position, float3 geometricNormal, floa
         radiance *= cap / lum;
     return float4(radiance, 1.0);
 }
+
+/// Visibility (0 or 1) of the first eight local lights that cast shadows (LightData.flags bit 1), by one shadow ray each toward a random
+/// point of the emitter (rectangle area or sphere), so penumbrae follow the light size. Lights that do not cast shadows stay at 1.
+void traceLocalShadows(RtScene sc, float3 position, float3 geometricNormal, uint2 pixel, FrameData f, out float4 visA, out float4 visB)
+{
+    float vis[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
+    Rng rng = makeRng(pixel, f.frameIndex * 7u + 13u);
+    float3 origin = offsetOrigin(position, geometricNormal);
+    uint count = min(f.lightCount, 8u);
+    for (uint i = 0; i < count; i++)
+    {
+        LightData light = sc.lights[i];
+        if (light.type == 2 || (light.flags & 2u) == 0u)
+            continue;
+        float3 target = light.position;
+        if (light.type == 3)
+            target += light.right * ((nextFloat(rng) * 2.0 - 1.0) * light.halfWidth) + light.up * ((nextFloat(rng) * 2.0 - 1.0) * light.halfHeight);
+        else if (light.radius > 0.0)
+        {
+            float3 d = float3(nextFloat(rng), nextFloat(rng), nextFloat(rng)) * 2.0 - 1.0;
+            target += (dot(d, d) > 1.0 ? normalize(d) : d) * light.radius;
+        }
+        float3 toLight = target - origin;
+        float dist = length(toLight);
+        float3 l = toLight / max(dist, 1e-4);
+        if (dot(l, geometricNormal) > 0.0 && occluded(sc, origin, l, dist - 2e-3, rng))
+            vis[i] = 0.0;
+    }
+    visA = float4(vis[0], vis[1], vis[2], vis[3]);
+    visB = float4(vis[4], vis[5], vis[6], vis[7]);
+}

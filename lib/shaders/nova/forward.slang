@@ -190,6 +190,6 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
         return float4(s.emission * exposure, s.opacity);
     LightingResources res;
     res.lights = fp.lights; res.env = fp.env; res.shadow = fp.shadow; res.dfg = fp.dfg; res.linearClamp = fp.linearClamp;
-    float3 color = shadeSurface(s, mi.viewDir, v.world, (inst.flags & kInstanceReceiveShadow) != 0, uint2(v.position.xy), f, res, float4(0, 0, 0, 0));
+    float3 color = shadeSurface(s, mi.viewDir, v.world, (inst.flags & kInstanceReceiveShadow) != 0, uint2(v.position.xy), f, res, float4(0, 0, 0, 0), float4(1, 1, 1, 1), float4(1, 1, 1, 1));
     return float4(color * exposure, s.opacity);
 }

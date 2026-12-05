@@ -354,7 +354,7 @@ float3 directLight(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rn
             float cosEmit = dot(-l, light.direction);
             if ((light.flags & 1u) != 0u)
                 cosEmit = abs(cosEmit);
-            if (cosEmit > 0.0 && dot(l, h.s.geometricNormal) > 0.0 && !occluded(sc, origin, l, dist - 2e-3, rng))
+            if (cosEmit > 0.0 && dot(l, h.s.geometricNormal) > 0.0 && ((light.flags & 2u) == 0u || !occluded(sc, origin, l, dist - 2e-3, rng)))
             {
                 float area = 4.0 * light.halfWidth * light.halfHeight;
                 color += evalDirect(b, l, light.color * (cosEmit * area / (dist * dist))) * lightProfile(light, -l, profileSampler) * scale;
@@ -389,7 +389,7 @@ float3 directLight(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rn
                 l = normalize(t * (sn * cos(ph)) + bt * (sn * sin(ph)) + l * cs);
             }
         }
-        if (atten > 0.0 && dot(l, h.s.geometricNormal) > 0.0 && !occluded(sc, origin, l, dist - 2e-3, rng))
+        if (atten > 0.0 && dot(l, h.s.geometricNormal) > 0.0 && (light.type == 2 || (light.flags & 2u) == 0u || !occluded(sc, origin, l, dist - 2e-3, rng)))
             color += evalDirect(b, l, light.color * atten * solid) * scale;
     }
     return color;

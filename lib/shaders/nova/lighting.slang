@@ -18,7 +18,7 @@ struct LightingResources
 
 /// Radiance (before exposure) leaving `position` toward the camera. `receiveShadow` enables the sun shadow lookup. `reflection` is the ray traced
 /// incoming radiance along the reflection direction (rgb) with its weight (a); weight 0 uses the environment, probes and ambient occlusion instead.
-float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection)
+float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection, float4 lightShadowA, float4 lightShadowB)
 {
     Texture2D<float4> dfgTable = r.dfg;
     SamplerState dfgSampler = r.linearClamp;
@@ -47,9 +47,12 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
     for (uint i = 0; i < f.lightCount; i++)
     {
         LightData light = r.lights[i];
+        float shadow = 1.0;
+        if (i < 8 && (light.flags & 2u) != 0u)
+            shadow = i < 4 ? lightShadowA[i] : lightShadowB[i - 4];
         if (light.type == 3)
         {
-            color += evalRectLight(b, position, light) * lightProfile(light, normalize(position - light.position), profileSampler);
+            color += evalRectLight(b, position, light) * lightProfile(light, normalize(position - light.position), profileSampler) * shadow;
             continue;
         }
         float3 l = light.direction;   // directional lights: direction toward the light
@@ -69,6 +72,7 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
             if (atten > 0.0 && (light.ies != kInvalid || light.cookie != kInvalid))
                 atten *= lightProfile(light, -l, profileSampler);
         }
+        atten *= shadow;
         if (atten > 0.0)
         {
             if (light.type != 2 && light.radius > 0.0)

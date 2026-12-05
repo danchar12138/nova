@@ -173,6 +173,7 @@ export class Renderer {
     private postResult: GpuTexture | null = null;
     private aoActive = false;
     private reflectionsActive = false;
+    private localShadowCasters = false;
     /**
      * Ray traced specular reflections of the opaque surfaces rougher than 0.65 are left to the environment; smoother ones trace one ray per
      * pixel (DXR 1.1 inline ray queries) and reflect the scene, the probes' light and the sky. Falls back to the environment map without ray
@@ -829,6 +830,7 @@ export class Renderer {
         const lightFloats = new Float32Array(Math.max(1, localLights.length) * LIGHT_FLOATS);
         const lightUints = new Uint32Array(lightFloats.buffer);
         let lightCount = 0;
+        let shadowCasters = false;
         const ambient = new Vector3(), ambientGround = new Vector3();
         for (const light of lights) {
             if (light instanceof AmbientLight) {
@@ -875,12 +877,15 @@ export class Renderer {
                     const rx = new Vector3().crossVectors(ref, axis).normalize(), ry = new Vector3().crossVectors(axis, rx);
                     lightFloats.set([rx.x, rx.y, rx.z, 0, ry.x, ry.y, ry.z, 0], o + 16);
                 }
+                lightUints[o + 14] = (lightUints[o + 14]! & 1) | (!(light instanceof DirectionalLight) && light.castShadow ? 2 : 0);
+                if (lightUints[o + 14]! & 2) shadowCasters = true;
                 lightUints[o + 24] = light.ies ? light.ies.texture.srvIndex : 0xffffffff;
                 lightUints[o + 25] = light.cookie && light instanceof SpotLight ? light.cookie.srvIndex : 0xffffffff;
                 lightFloats[o + 26] = light instanceof SpotLight ? 1 / Math.tan(Math.max(light.angle, 1e-3)) : 1;
                 lightCount++;
             }
         }
+        this.localShadowCasters = shadowCasters;
         this.lightBuffer = growBuffer(this.lightBuffer, lightFloats.byteLength, "nova lights", LIGHT_FLOATS * 4);
         this.lightBuffer.write(lightFloats);
 
@@ -1094,7 +1099,7 @@ export class Renderer {
         this.resolvePipeline.dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             visibility: this.visibility, output: this.hdr.uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
-            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0), aoPower: this.ao.intensity,
+            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.reflectionsActive && this.localShadowCasters ? 4 : 0), aoPower: this.ao.intensity,
             ...(this.reflectionsActive ? { tlas: this.accel.tlas } : {}),
             size: [this.renderWidth, this.renderHeight],
         }, [this.renderWidth, this.renderHeight]);

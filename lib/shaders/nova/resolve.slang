@@ -31,7 +31,7 @@ struct Params
 #else
     uint2 tlas;
 #endif
-    uint flags;   // bit 0: ambient occlusion on, bit 1: ray traced reflections on
+    uint flags;   // bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on
     float aoPower;
     uint2 size;
 };
@@ -235,7 +235,19 @@ void main(uint3 id : SV_DispatchThreadID)
         s.occlusion *= max(ao, ((ao * ga + gb) * ao + gc) * ao);
     }
     float4 reflection = float4(0, 0, 0, 0);
+    float4 lightShadowA = float4(1, 1, 1, 1), lightShadowB = float4(1, 1, 1, 1);
 #ifdef NOVA_RT
+    if ((p.flags & 4u) != 0)
+    {
+        RtScene shadowScene;
+        shadowScene.instances = p.instances;
+        shadowScene.materials = p.materials;
+        shadowScene.lights = p.lights;
+        shadowScene.env = p.env;
+        shadowScene.tlas = p.tlas;
+        shadowScene.linearClamp = p.linearClamp;
+        traceLocalShadows(shadowScene, position, geometricNormal, id.xy, f, lightShadowA, lightShadowB);
+    }
     if ((p.flags & 2u) != 0 && s.roughness < 0.65)
     {
         RtScene sc;
@@ -253,6 +265,6 @@ void main(uint3 id : SV_DispatchThreadID)
 #endif
     LightingResources res;
     res.lights = p.lights; res.env = p.env; res.shadow = p.shadow; res.dfg = p.dfg; res.linearClamp = p.linearClamp;
-    float3 color = shadeSurface(s, viewDir, position, (inst.flags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection);
+    float3 color = shadeSurface(s, viewDir, position, (inst.flags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadowA, lightShadowB);
     p.output[id.xy] = float4(color * exposure, 1.0);
 }

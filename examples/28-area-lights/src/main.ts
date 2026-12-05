@@ -34,12 +34,14 @@ scene.add(ball2);
 const softbox = new RectAreaLight(0xfff2e0, 12, 1.8, 0.9);
 softbox.position.set(0, 3.6, 1.5);
 softbox.rotation.x = -Math.PI / 2;
+softbox.castShadow = true;
 scene.add(softbox);
 
 // A spherical lamp: a point light with a radius gives a round highlight and soft specular.
 const lamp = new PointLight(0x66aaff, 14, 0);
 lamp.radius = 0.25;
 lamp.position.set(3.2, 2.2, 1.8);
+lamp.castShadow = true;
 scene.add(lamp);
 scene.add(Object.assign(new Mesh(new SphereGeometry(0.25, 24, 12), new MeshStandardMaterial({ color: 0x000000, emissive: new Color(0x66aaff), emissiveIntensity: 6 })), { position: lamp.position }));
 
@@ -54,6 +56,7 @@ const downlight = new SpotLight(0xfff0d0, 70, 0, Math.PI / 3, 0.3);
 downlight.ies = ies;
 downlight.position.set(-3.2, 4, 1.5);
 downlight.target.position.set(-3.2, 0, 0.5);
+downlight.castShadow = true;
 scene.add(downlight);
 scene.add(downlight.target);
 
