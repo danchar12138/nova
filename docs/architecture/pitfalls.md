@@ -33,3 +33,12 @@
 29. **重新分配渲染目标（动态分辨率）要在录制任何本帧命令之前**，并且 GPU 层要让"已释放、命令已录制"的对象在退役窗口内仍可解析（`findRetired`），否则排队中的帧会报 `NV-HANDLE-0001`。
 30. **`texture.write()` 的 `rowPitch: 0` 表示紧密排列**：GPU 层必须按 mip 的宽度换算，不能把 0 直接交给 NVRHI（调试层报 "rowPitch is 0 but dest has multiple rows"，一次 `validation=on` 的运行有 9 个错误）。
 31. **Bash 工具里带多种引号的长 heredoc 会整段不执行**（报 "unexpected EOF while looking for matching"）：含中文、反引号和单引号的文档文本用 Write 工具写入。
+32. **物理角色是世界里的刚体，射线会打中它**：射击、遮挡、视线都要用图层和 `layerMask`（角色放在自己的图层，射线掩码排除它），否则射线在距离 0 处命中射手自己。
+33. **物理代价随"醒着的刚体数"增长，不是总数**：1.5k 醒着约 1 ms，12.5k 约 10 ms，5 万个全醒 250 ms 以上；连在一起的堆叠是一个岛，不能并行。性能场景要让大部分刚体睡着。
+34. **测量性能必须带 `seed=1`**：不带种子的 `nova run` 用真实时间步长，一帧慢了下一帧的 dt 变大、模拟步数变多，越来越慢（死亡螺旋）；`nova bench` 总是带种子。
+35. **`nova sim` 并行运行不能共享脚本打包缓存**：每个运行用自己的 `run-dir=`，否则一个进程在写 `main.js` 时另一个在读。
+36. **`InstancedMesh.instanceMatrixNeedsUpdate = true` 而没有 `addUpdateRange` 表示整块重读**（5 万个实例每帧全部重打包）；只改了几个实例时用 `addUpdateRange(start, count)`。
+37. **回放的断言表达式要返回布尔值**（`equals` 是 JSON 相等比较）；`sim.finish()` 只在 `nova sim`（`sim=1`）下结束运行，所以游戏要提供重开一局的办法（模板的 `restart()` 和 R 键），长回放才不会提前结束。
+38. **导航群体的目标必须在网格 2 米以内**：玩家跳上物体或掉出边缘时 `setTarget` 抛异常；先 `nav.nearest(位置)` 再设目标。
+39. **`templates/*/tsconfig.json` 含 `{{engine}}` 占位符**：直接对模板目录运行 `nova check` 必然失败；用 `nova new` 生成实例后再检查。
+40. **测试里不要依赖墙钟时间（`performance.now`）**，也不要在热路径里 `console.log`；性能数字来自运行摘要的 `perf.game_ms_*`。

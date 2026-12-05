@@ -127,3 +127,6 @@ onFrame(() => {
     bodyMesh.instanceMatrixNeedsUpdate = true;
     renderer.render(scene, camera);
 });
+
+// Read by the acceptance replay (P6-4): the scene really holds 50,000 bodies and 10,000 script objects.
+(globalThis as { b5?: unknown }).b5 = { physics, objects };

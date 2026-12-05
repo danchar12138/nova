@@ -152,8 +152,9 @@ export class Game {
 
         // Enemies chase: every quarter second they pick the character's position as their target.
         if (this.frame % 15 === 1) {
-            const p = this.character.position;
-            for (const e of this.enemies) if (e.alive) this.crowd.setTarget(e.agent, [p[0], p[1], p[2]]);
+            // The character can be off the navigation mesh (on a crate, in the air, past the edge): chase the closest point on it.
+            const target = this.nav.nearest(this.character.position, [4, 8, 4]);
+            if (target) for (const e of this.enemies) if (e.alive) this.crowd.setTarget(e.agent, target);
         }
         this.crowd.update(dt);
 

@@ -23,10 +23,16 @@ def main(workdir):
     winner, rolls = metrics.get("winner"), metrics.get("rolls")
     if not winner or not rolls:
         return False, f"the statistics have no winner/rolls (metrics: {list(metrics)})"
-    counts = winner.get("counts", {})
-    won = {str(int(float(k))): v for k, v in counts.items()}
+    # winner is a number (1 or 2) so the statistics are numeric: mean = 1 + share of the games player 2 won (a category/string also works)
+    if winner.get("type") == "number":
+        if winner["min"] != 1 or winner["max"] != 2:
+            return False, f"winner statistics {winner}: winner must be 1 or 2"
+        two = round((winner["mean"] - 1) * winner["n"])
+        won = {"1": winner["n"] - two, "2": two}
+    else:
+        won = {str(int(float(k))): v for k, v in winner.get("counts", {}).items()}
     if set(won) != {"1", "2"} or min(won.values()) < 5:
-        return False, f"winner counts {counts}: both players should win some of 40 games"
+        return False, f"winner counts {won}: both players should win some of 40 games"
     if rolls.get("type") != "number" or not 4.5 <= rolls["mean"] <= 7.5 or rolls["min"] < 3:
         return False, f"rolls statistics {rolls}: the winner of a race to 20 needs about 6 rolls"
     if stats.get("distinct_final_states", 0) < 10:
