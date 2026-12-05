@@ -1,0 +1,104 @@
+// nova/vgeo: virtualized geometry data shared by the traversal, the raster pass and the material resolve (see docs/architecture/vgeo.md).
+// Layouts match engine/asset/include/nova/asset/vgeo.h (VgCluster 64 bytes, VgMesh 80 bytes).
+import nova.common;
+
+static const uint kVgPageBytes = 131072u;
+static const uint kVgVertexBytes = 20u;
+static const uint kVgFlagFirstOutput = 1u;
+static const uint kVgFlagLeaf = 2u;
+static const uint kVgNoPage = 0xffffffffu;
+static const uint kInstanceVirtual = 64u;   // an InstanceData record of a virtual mesh: vertexBuffer = mesh index, indexBuffer = root cluster, pad0 = max scale (float)
+
+struct VgCluster
+{
+    float4 bounds;       // sphere around the cluster's triangles
+    float4 lodSphere;    // sphere of the producer group
+    float lodError;      // object space error of this cluster against the finer clusters of its group
+    uint counts;         // triangles | vertices << 8 | flags << 16
+    uint offset;         // byte offset inside the page
+    uint page;
+    uint childStart;
+    uint childCount;
+    uint mesh;
+    uint reserved;
+};
+
+struct VgVertex
+{
+    float3 position;
+    float3 normal;
+    float2 uv;
+};
+
+float3 vgOctDecode(uint packed)
+{
+    float2 e = float2(float(int(packed << 16) >> 16), float(int(packed) >> 16)) / 32767.0;
+    float3 n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0)
+    {
+        float2 s = float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+        n.xy = (1.0 - abs(float2(n.y, n.x))) * s;
+    }
+    return normalize(n);
+}
+
+uint vgTriangleCount(VgCluster c) { return c.counts & 0xffu; }
+uint vgVertexCount(VgCluster c) { return (c.counts >> 8) & 0xffu; }
+uint vgFlags(VgCluster c) { return c.counts >> 16; }
+
+/// Byte address of a cluster's data in the page pool, given the pool slot of its page.
+uint vgClusterAddress(VgCluster c, uint slot) { return slot * kVgPageBytes + c.offset; }
+
+VgVertex vgLoadVertex(ByteAddressBuffer pool, uint address, uint index)
+{
+    uint a = address + index * kVgVertexBytes;
+    VgVertex v;
+    v.position = asfloat(pool.Load3(a));
+    v.normal = vgOctDecode(pool.Load(a + 12));
+    uint uv = pool.Load(a + 16);
+    v.uv = float2(f16tof32(uv & 0xffffu), f16tof32(uv >> 16));
+    return v;
+}
+
+uint3 vgLoadTriangle(ByteAddressBuffer pool, uint address, uint vertexCount, uint tri)
+{
+    uint a = address + vertexCount * kVgVertexBytes + tri * 3u;
+    uint2 w = pool.Load2(a & ~3u);
+    uint sh = (a & 3u) * 8u;
+    uint lo = (w.x >> sh) | (sh != 0u ? (w.y << (32u - sh)) : 0u);
+    return uint3(lo & 255u, (lo >> 8) & 255u, (lo >> 16) & 255u);
+}
+
+/// Words of the table the resolve pass reads virtual geometry through (EnvData.virtualGeometry).
+static const uint kVgTableClusters = 0u, kVgTablePageTable = 1u, kVgTablePool = 2u, kVgTableVisible = 3u, kVgTableInstances = 4u;
+
+Vertex vgToVertex(VgVertex v)
+{
+    Vertex o;
+    o.position = v.position;
+    o.normal = v.normal;
+    o.tangent = float4(0, 0, 0, 0);   // handed = 0: the resolve builds the tangent frame from screen space derivatives
+    o.uv0 = v.uv;
+    o.uv1 = float2(0, 0);
+    return o;
+}
+
+/// Reads the instance record and the three vertices of the triangle a virtual geometry visibility value (x has bit 31 set) points at.
+void vgFetchTriangle(uint tableIndex, uint visX, uint tri, out InstanceData inst, out Vertex v0, out Vertex v1, out Vertex v2)
+{
+    ByteAddressBuffer table = rawBuffer(tableIndex);
+    StructuredBuffer<VgCluster> clusters = DescriptorHandle<StructuredBuffer<VgCluster>>(uint2(table.Load(kVgTableClusters * 4), 0));
+    StructuredBuffer<uint> pageTable = DescriptorHandle<StructuredBuffer<uint>>(uint2(table.Load(kVgTablePageTable * 4), 0));
+    ByteAddressBuffer pool = rawBuffer(table.Load(kVgTablePool * 4));
+    StructuredBuffer<uint2> visible = DescriptorHandle<StructuredBuffer<uint2>>(uint2(table.Load(kVgTableVisible * 4), 0));
+    StructuredBuffer<InstanceData> instances = DescriptorHandle<StructuredBuffer<InstanceData>>(uint2(table.Load(kVgTableInstances * 4), 0));
+    uint2 entry = visible[(visX & 0x7fffffffu) - 1u];
+    inst = instances[entry.x];
+    VgCluster cl = clusters[entry.y];
+    uint address = vgClusterAddress(cl, pageTable[cl.page]);
+    uint vertexCount = vgVertexCount(cl);
+    uint3 idx = vgLoadTriangle(pool, address, vertexCount, tri);
+    v0 = vgToVertex(vgLoadVertex(pool, address, idx.x));
+    v1 = vgToVertex(vgLoadVertex(pool, address, idx.y));
+    v2 = vgToVertex(vgLoadVertex(pool, address, idx.z));
+}

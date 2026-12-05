@@ -14,8 +14,10 @@ import {
 import { Material, SlangMaterial } from "../scene/material";
 import { InstancedMesh, Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
+import { VirtualMesh } from "../scene/virtualmesh";
 import { display, onFrame, renderConfig, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
+import { VirtualGeometrySystem } from "./vgeo";
 import { CASCADES, CascadedShadows } from "./shadows";
 import { ReferenceTracer } from "./reference";
 import { SceneAccel, type ReferenceMesh } from "./accel";
@@ -287,6 +289,8 @@ export class Renderer {
     private cullCounters: GpuBuffer | null = null;
     private cullPlaneBuffer: GpuBuffer | null = null;
     private readonly cullPlanes = new Float32Array((1 + CASCADES) * 24);
+    /** Virtualized geometry (`VirtualMesh`): settings and statistics. */
+    readonly virtualGeometry = new VirtualGeometrySystem();
     private envBuffer: GpuBuffer | null = null;
     private readonly envData = new Float32Array(ENV_DATA_BYTES / 4);
     private environments!: EnvironmentCache;
@@ -659,8 +663,10 @@ export class Renderer {
         const meshes: Mesh[] = [];
         const lights: Light[] = [];
         const decals: Decal[] = [];
+        const virtualMeshes: VirtualMesh[] = [];
         scene.traverseVisible((o) => {
             if (o instanceof Mesh) meshes.push(o);
+            else if (o instanceof VirtualMesh) { if (o.material.visible && o.count > 0) virtualMeshes.push(o); }
             else if (o instanceof Light) lights.push(o);
             else if (o instanceof Decal) decals.push(o);
         });
@@ -706,6 +712,10 @@ export class Renderer {
         let signature = "";
         for (const mesh of drawables) {
             const m = mesh.material;
+            if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
+        }
+        for (const vm of virtualMeshes) {
+            const m = vm.material;
             if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
         }
         const materialFloats = new Float32Array(Math.max(1, materials.length) * MATERIAL_FLOATS);
@@ -953,6 +963,7 @@ export class Renderer {
             this.cullViews = 1 + CASCADES;
         }
         this.cullPlaneBuffer!.write(planes);
+        this.virtualGeometry.update(virtualMeshes, (m) => slotOfMaterial.get(m.id)!, planes, this.frameIndex);
 
         // Frame constants.
         const f = this.frameFloats, u = this.frameUints;
@@ -990,10 +1001,11 @@ export class Renderer {
         const env = (atmo ? atmo.update(this.environments, cam.y) : null) ?? (scene.environment ? this.environments.acquire(scene.environment) : null);
         EnvironmentCache.pack(env, this.environments.sampler, scene.environmentIntensity, scene.environmentRotation, this.envData, new Uint32Array(this.envData.buffer));
         new Uint32Array(this.envData.buffer)[14] = this.gi.dataIndex;
-        const contactOn = this.shadows.active && this.shadows.contactShadows && this.modeName === "raster" && this.perspective && this.instanceCount > 0;
+        const contactOn = this.shadows.active && this.shadows.contactShadows && this.modeName === "raster" && this.perspective && this.hasGeometry;
         new Uint32Array(this.envData.buffer)[15] = contactOn ? this.ao.prepare([this.renderWidth, this.renderHeight]) : 0xffffffff;
         new Uint32Array(this.envData.buffer)[16] = this.decalIndex;
         new Uint32Array(this.envData.buffer)[18] = this.ssr.tableIndex;
+        new Uint32Array(this.envData.buffer)[19] = this.virtualGeometry.tableIndex;
         new Uint32Array(this.envData.buffer)[17] = this.refractive ? this.refraction.ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         this.envBuffer!.write(this.envData);
         const bg = scene.background;
@@ -1045,6 +1057,9 @@ export class Renderer {
         this.cullCounters = createBuffer({ size: views * 4, stride: 4, usage: BufferUsage.Storage, name: "nova cull counters" });
     }
 
+    /** Something is drawn into the visibility buffer: scene meshes or virtual meshes. */
+    private get hasGeometry(): boolean { return this.instanceCount > 0 || this.virtualGeometry.active; }
+
     private runCull(): void {
         if (this.instanceCount === 0 || this.modeName === "reference") return;
         const cap = this.cullCapacity, views = this.cullViews;
@@ -1068,15 +1083,17 @@ export class Renderer {
 
     private runVisibility(): void {
         if (this.modeName === "reference") return;
+        const virtual = this.virtualGeometry.active;
         if (this.instanceCount === 0) {
             this.visibility.clear([0, 0, 0, 0]);
             this.depth.clear([0, 0, 0, 0], 0);
-            return;
+        } else {
+            this.visibilityPipeline.draw({ frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer }, {
+                targets: [this.visibility], depth: this.depth, clearColor: [0, 0, 0, 0], clearDepth: 0,
+                instanceBuffer: this.cullVisible!, indirect: { buffer: this.cullArgs!, count: this.instanceCount },
+            });
         }
-        this.visibilityPipeline.draw({ frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer }, {
-            targets: [this.visibility], depth: this.depth, clearColor: [0, 0, 0, 0], clearDepth: 0,
-            instanceBuffer: this.cullVisible!, indirect: { buffer: this.cullArgs!, count: this.instanceCount },
-        });
+        if (virtual) this.virtualGeometry.run(this.frameBuffer!, this.visibility, this.depth);
     }
 
     private ensureDfg(): void {
@@ -1134,7 +1151,7 @@ export class Renderer {
     private runAo(): void {
         this.aoActive = false;
         if (this.ssrActive && this.modeName !== "reference") this.ssr.build(this.depth, [this.renderWidth, this.renderHeight]);
-        if (this.modeName === "reference" || this.instanceCount === 0 || !this.perspective) return;
+        if (this.modeName === "reference" || !this.hasGeometry || !this.perspective) return;
         const contact = this.shadows.active && this.shadows.contactShadows;
         if (!this.ao.enabled && !contact) return;
         this.ao.run(this.depth, this.frameBuffer!, [this.renderWidth, this.renderHeight], this.projFocal, this.frameIndex, this.ao.enabled);
@@ -1150,7 +1167,7 @@ export class Renderer {
         this.reflectionsActive = this.rayTracedReflections && rt;
         this.sunRayActive = this.rtSun && rt;
         this.traceActive = this.reflectionsActive || this.sunRayActive || (rt && this.localShadowCasters);
-        this.ssrActive = this.ssr.enabled && !this.reflectionsActive && this.perspective && this.instanceCount > 0;
+        this.ssrActive = this.ssr.enabled && !this.reflectionsActive && this.perspective && this.hasGeometry;
         if (on || this.traceActive) {
             this.ensureDfg();
             this.environments.build();
@@ -1370,7 +1387,7 @@ export class Renderer {
     }
 
     private runEffects(): void {
-        if (this.modeName === "reference" || this.instanceCount === 0 || !this.effects.effects.some((e) => e.enabled)) return;
+        if (this.modeName === "reference" || !this.hasGeometry || !this.effects.effects.some((e) => e.enabled)) return;
         this.fogState?.bind({ shadow: this.shadows.dataBuffer, lights: this.lightBuffer!, env: this.envBuffer! });
         const result = this.effects.run(this.postContext(this.renderWidth, this.renderHeight), this.hdr);
         if (result !== this.hdr) {

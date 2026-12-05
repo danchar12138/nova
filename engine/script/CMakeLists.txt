@@ -19,6 +19,7 @@ add_library(nova_script STATIC
   src/host.cpp
   src/api_gpu.cpp
   src/api_asset.cpp
+  src/api_vgeo.cpp
   src/api_physics.cpp
   src/api_nav.cpp
   src/api_anim.cpp

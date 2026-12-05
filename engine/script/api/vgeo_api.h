@@ -1,0 +1,72 @@
+#pragma once
+
+// Native virtualized geometry API as seen by scripts (see gpu_api.h for the annotation rules). The container format is in
+// nova/asset/vgeo.h; lib/nova/render/vgeo.ts owns the GPU side (page pool, traversal, raster).
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "nova/core/result.h"
+
+namespace nova::script::api {
+
+// @struct
+struct VgContainerInfo {
+    uint32_t id = 0;
+    uint32_t meshCount = 0;
+    uint32_t clusterCount = 0;
+    uint32_t childCount = 0;
+    uint32_t pageCount = 0;
+    uint32_t pageBytes = 0;
+    double triangles = 0;    // finest level triangles of all meshes
+    double fileBytes = 0;
+};
+
+// @struct
+struct VgBakeResult {
+    std::string path;
+    uint32_t meshes = 0;
+    double triangles = 0;
+    double bytes = 0;
+    double seconds = 0;
+    bool cached = false;
+};
+
+// @struct
+struct VgPageLoad {
+    uint32_t page = 0;
+    uint32_t slot = 0;
+};
+
+// @fn
+/// Bakes procedural meshes (kind "rock" | "knot" | "terrain", see nova/asset/vgeo.h) into one container file under <project>/.nova/.
+/// The three arrays have one element per mesh. Skips the work when `path` already exists. `threads` 0 = all cores.
+Result<VgBakeResult> vgBakeProcedural(const std::string& path, const std::vector<std::string>& kinds, const std::vector<uint32_t>& seeds,
+                                      const std::vector<uint32_t>& triangles, bool compress, uint32_t threads);
+
+// @fn
+/// Opens a container; the tables are read into memory.
+Result<VgContainerInfo> vgOpen(const std::string& path);
+
+// @fn
+/// Raw bytes of a table: "meshes" (VgMesh, 80 bytes each), "clusters" (VgCluster, 64), "children" (uint32), "pages" (VgPageEntry, 24).
+Result<std::vector<uint8_t>> vgTable(uint32_t id, const std::string& name);
+
+// @fn
+/// Starts loading pages (asynchronously) into the slots of the page pool buffer (slot * pageBytes). Completed pages are reported by vgPoll.
+Result<void> vgLoadPages(uint32_t id, uint64_t poolBuffer, const std::vector<uint32_t>& pages, const std::vector<uint32_t>& slots);
+
+// @fn
+/// Pages whose data reached the pool since the last call (at most `maxPages`); the upload is recorded into the frame.
+Result<std::vector<VgPageLoad>> vgPoll(uint32_t id, uint32_t maxPages);
+
+// @fn
+/// Number of page loads that were requested and not yet reported by vgPoll.
+uint32_t vgPending(uint32_t id);
+
+// @fn
+/// Releases a container.
+Result<void> vgClose(uint32_t id);
+
+}  // namespace nova::script::api

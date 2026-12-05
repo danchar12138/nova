@@ -10,6 +10,7 @@ export {
 } from "./material";
 export { Texture, DataTexture, type ColorSpace, type WrapMode, type FilterMode, type TextureFormat } from "./texture";
 export { Mesh, InstancedMesh } from "./mesh";
+export { VirtualGeometry, VirtualMesh, type ProceduralMeshSource, type VirtualMeshInfo } from "./virtualmesh";
 export { Clock } from "./clock";
 export { Raycaster, type Intersection } from "./raycaster";
 export { Decal } from "./decal";

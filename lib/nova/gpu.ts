@@ -645,6 +645,17 @@ export class ComputePipeline extends GpuObject {
         native.gpuDispatch(this.id, packed.bytes, groups[0], groups[1] ?? 1, groups[2] ?? 1, packed.reads, packed.writes);
     }
 
+    /**
+     * Records a dispatch whose group counts are three uint32 values (x, y, z) read from `buffer` at byte `offset` when the GPU gets here; the
+     * buffer needs the Indirect usage and is typically written by an earlier compute pass.
+     */
+    dispatchIndirect(params: ParamValues | undefined, buffer: GpuBuffer, offset = 0): void {
+        this.alive("dispatchIndirect");
+        buffer["alive"]("dispatchIndirect buffer");
+        const packed = packParams(this.tracked.current(), params);
+        native.gpuDispatchIndirect(this.id, packed.bytes, buffer.id, offset, packed.reads, packed.writes);
+    }
+
     /** Like dispatch, but takes the number of threads (texels) to cover and rounds the group count up. */
     dispatchThreads(params: ParamValues | undefined, threads: readonly [number, number?, number?]): void {
         const [gx, gy, gz] = this.threadGroup;
@@ -687,11 +698,12 @@ export interface DrawOptions {
     instanceCount?: number;
     /** Mesh path: thread groups to launch. */
     groups?: readonly [number, number?, number?];
+    /** (Mesh path with `indirect`: `count` dispatches from 12-byte {x, y, z} records.) */
     /** Per-instance uint32 values for pipelines created with `instanceInput` (a Vertex buffer); draw k reads element `startInstance` of its record. */
     instanceBuffer?: GpuBuffer;
     /** Byte offset into `instanceBuffer`. */
     instanceBufferOffset?: number;
-    /** Executes `count` draws from 16-byte records {vertexCount, instanceCount, startVertex, startInstance} in an Indirect buffer (written by a compute shader). */
+    /** Executes `count` draws from 16-byte records {vertexCount, instanceCount, startVertex, startInstance} (mesh path: 12-byte {x, y, z} group counts) in an Indirect buffer (written by a compute shader). */
     indirect?: { buffer: GpuBuffer; count: number; offset?: number };
     /** Clear the targets to this color before drawing. */
     clearColor?: readonly [number, number, number, number];

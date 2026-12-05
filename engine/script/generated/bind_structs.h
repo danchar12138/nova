@@ -7,6 +7,7 @@
 
 #include "nova/gpu/gpu.h"
 #include "../api/asset_api.h"
+#include "../api/vgeo_api.h"
 #include "nova/physics/physics.h"
 #include "nova/nav/nav.h"
 #include "nova/anim/anim.h"
@@ -43,6 +44,12 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::NativeArgs& out, const std::str
 v8::Local<v8::Value> toJs(Ctx& c, const gpu::NativeArgs& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::ImageData& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::ImageData& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgContainerInfo& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgContainerInfo& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgBakeResult& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgBakeResult& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgPageLoad& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgPageLoad& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::WorldDesc& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const physics::WorldDesc& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::BodyDesc& out, const std::string& what);

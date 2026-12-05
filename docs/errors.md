@@ -51,3 +51,4 @@
 | `NV-SIM-0001` | Invalid simulation result | sim.report takes a plain object whose values are numbers, strings, booleans or nested objects of them; nova sim reads the statistics from these members. |
 | `NV-RENDER-0001` | Render mode or feature not supported on this GPU | renderer.mode = \"reference\" and the ray traced features need DXR 1.1 ray queries (run `nova doctor`); use mode=raster on other GPUs. The message names the missing capability. |
 | `NV-RENDER-0002` | Unsupported or malformed IES file | parseIes reads IESNA LM-63 photometric type C files with TILT=NONE; the message names the problem (missing header, short candela table, unsupported type). |
+| `NV-RENDER-0003` | Virtual geometry misuse | A `VirtualMesh` names a mesh index outside its container, or a scene uses virtual meshes of more than one `VirtualGeometry` (one container per renderer). |

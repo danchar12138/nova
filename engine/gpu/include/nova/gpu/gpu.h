@@ -148,6 +148,8 @@ struct CmdClearTexture { Id texture; float color[4]; float depth; };
 struct CmdDispatch {
     Id pipeline; std::vector<uint8_t> params; uint32_t x, y, z;
     std::vector<Id> reads, writes;  // resources the shader touches through bindless handles (for barriers)
+    Id indirectBuffer = 0;          // when set, the group counts are read (3 x uint32) from this buffer at indirectOffset
+    uint64_t indirectOffset = 0;
 };
 struct CmdDraw {
     Id pipeline; std::vector<uint8_t> params;

@@ -1,0 +1,421 @@
+// Virtualized geometry runtime (PLAN 12.11 P8, docs/architecture/vgeo.md): residency of the streamed cluster pages, the GPU traversal of the
+// cluster DAGs, the mesh shader raster pass that writes the renderer's visibility buffer, and the table the material resolve reads.
+import { native } from "nova-native";
+import { renderConfig } from "../app";
+import { NovaError } from "../errors";
+import { BufferUsage, ComputePipeline, GraphicsPipeline, GpuBuffer, GpuTexture, createBuffer, createComputePipeline, createGraphicsPipeline } from "../gpu";
+import { Matrix4 } from "../math";
+import type { Material } from "../scene/material";
+import type { Mesh } from "../scene/mesh";
+import { VirtualGeometry, VirtualMesh } from "../scene/virtualmesh";
+import { INSTANCE_FLOATS, type GpuGeometry, packInstance } from "./gpuscene";
+
+const NO_PAGE = 0xffffffff;
+const PAGE_BYTES = 131072;
+const QUEUE_CAPACITY = 1 << 21;
+const VISIBLE_CAPACITY = 1 << 21;
+const FLAG_VIRTUAL = 64;
+
+/** Settings and statistics of the virtualized geometry (`renderer.virtualGeometry`). nova.json: `"render": { "virtualGeometry": { "poolMB": 2048 } }` sets any setting. */
+export class VirtualGeometrySettings {
+    /** A cluster is drawn when its simplification error projects to at most this many pixels. */
+    errorPixels = 1;
+    /** Size of the GPU page pool in MB (the pool never holds more than the container has). */
+    poolMB = 3072;
+    /** Page loads started per frame. */
+    maxLoadsPerFrame = 128;
+    /** Page loads in flight at once. */
+    maxPending = 256;
+    /** Pages recorded into the pool per frame (CPU path). */
+    maxUploadsPerFrame = 96;
+    /** Frames a page must be unused before it can be evicted. */
+    evictAfterFrames = 8;
+    /** Wait for every requested page each frame (deterministic captures and tests; slow). */
+    blocking = false;
+    /** Turns the whole system off (virtual meshes are not drawn). */
+    enabled = true;
+}
+
+/** What the last completed frame did (read back about two frames late). */
+export interface VirtualGeometryStats {
+    instances: number;
+    /** Clusters drawn. */
+    clusters: number;
+    /** Triangles drawn. */
+    triangles: number;
+    /** Clusters the traversal looked at. */
+    visited: number;
+    frustumCulled: number;
+    /** Clusters that wanted a finer level (or their own page) that is not resident. */
+    blocked: number;
+    overflow: boolean;
+    residentPages: number;
+    poolPages: number;
+    poolBytes: number;
+    pendingLoads: number;
+    pagesLoaded: number;
+    pagesEvicted: number;
+    /** Frames since a page was last requested; 0 while the picture is still refining. */
+    stableFrames: number;
+}
+
+interface Residency {
+    geometry: VirtualGeometry;
+    pageSlot: Int32Array;
+    state: Uint8Array;        // 0 not resident, 1 loading, 2 resident
+    pinned: Uint8Array;
+    lastUsed: Int32Array;
+    slotPage: Int32Array;
+    freeSlots: number[];
+    table: Uint32Array;       // CPU copy of the page table
+    tableDirtyMin: number;
+    tableDirtyMax: number;
+}
+
+export class VirtualGeometrySystem {
+    readonly settings = new VirtualGeometrySettings();
+    readonly stats: VirtualGeometryStats = {
+        instances: 0, clusters: 0, triangles: 0, visited: 0, frustumCulled: 0, blocked: 0, overflow: false, residentPages: 0, poolPages: 0, poolBytes: 0,
+        pendingLoads: 0, pagesLoaded: 0, pagesEvicted: 0, stableFrames: 0,
+    };
+
+    private geometry: VirtualGeometry | null = null;
+    private res: Residency | null = null;
+    private pipelines: Record<"beginFrame" | "seed" | "prepare" | "traverse" | "finish", ComputePipeline> | null = null;
+    private raster: GraphicsPipeline | null = null;
+    private clusters: GpuBuffer | null = null;
+    private children: GpuBuffer | null = null;
+    private pageTable: GpuBuffer | null = null;
+    private pool: GpuBuffer | null = null;
+    private instances: GpuBuffer | null = null;
+    private queueA: GpuBuffer | null = null;
+    private queueB: GpuBuffer | null = null;
+    private counters: GpuBuffer | null = null;
+    private args: GpuBuffer | null = null;
+    private visible: GpuBuffer | null = null;
+    private feedback: GpuBuffer | null = null;
+    private planes: GpuBuffer | null = null;
+    private table: GpuBuffer | null = null;
+    private store = new Float32Array(INSTANCE_FLOATS * 64);
+    private storeU = new Uint32Array(this.store.buffer);
+    private signature = "";
+    private instanceCount = 0;
+    private maxLevels = 0;
+    private frameClock = 0;
+    private feedbackData: Float32Array | null = null;
+    private feedbackUints: Uint32Array | null = null;
+    private feedbackPending = false;
+    private countersPending = false;
+    private lastRequestClock = 0;
+    private readonly fakeMesh = { material: null as unknown as Material, receiveShadow: false };
+    private readonly fakeGeo = { vertices: { srvIndex: 0 }, indices: { srvIndex: 0 }, indexCount: 0 };
+    private readonly scratchWorld = new Matrix4();
+    private readonly scratchLocal = new Matrix4();
+    private readonly sphere = { x: 0, y: 0, z: 0, r: 0 };
+
+    constructor() {
+        // The settings of nova.json.
+        Object.assign(this.settings, renderConfig.extra.virtualGeometry ?? {});
+    }
+
+    /** True while virtual meshes are being drawn. */
+    get active(): boolean { return this.instanceCount > 0 && this.settings.enabled; }
+
+    /** Shader resource index of the table the resolve pass reads, 0xffffffff when nothing virtual is drawn. */
+    get tableIndex(): number { return this.active && this.table ? this.table.srvIndex : 0xffffffff; }
+
+    private ensure(geometry: VirtualGeometry): void {
+        if (this.geometry === geometry) return;
+        if (this.geometry) throw new NovaError("NV-RENDER-0003", "a scene can use virtual meshes of one VirtualGeometry only (this renderer already draws another container)");
+        this.geometry = geometry;
+        const stats = this.stats;
+        this.pipelines = {
+            beginFrame: createComputePipeline({ file: "nova/vg_cull.slang", entry: "beginFrame", name: "nova vg begin" }),
+            seed: createComputePipeline({ file: "nova/vg_cull.slang", entry: "seed", name: "nova vg seed" }),
+            prepare: createComputePipeline({ file: "nova/vg_cull.slang", entry: "prepare", name: "nova vg prepare" }),
+            traverse: createComputePipeline({ file: "nova/vg_cull.slang", entry: "traverse", name: "nova vg traverse" }),
+            finish: createComputePipeline({ file: "nova/vg_cull.slang", entry: "finish", name: "nova vg finish" }),
+        };
+        this.raster = createGraphicsPipeline({
+            file: "nova/vg_raster.slang", meshEntry: "meshMain", pixelEntry: "psMain", colorFormats: ["rg32uint"], depthFormat: "depth32float",
+            cull: "none", depthTest: true, depthWrite: true, depthCompare: "greater", name: "nova vg raster",
+        });
+        const upload = (name: string, data: ArrayBuffer, stride: number): GpuBuffer => {
+            const b = createBuffer({ size: Math.max(16, Math.ceil(data.byteLength / stride) * stride), stride, usage: BufferUsage.Storage | BufferUsage.CopyDst, name });
+            if (data.byteLength > 0) b.write(data);
+            return b;
+        };
+        this.clusters = upload("nova vg clusters", geometry.table("clusters"), 64);
+        this.children = upload("nova vg children", geometry.table("children"), 4);
+        const pages = geometry.pageCount;
+        const poolPages = Math.max(1, Math.min(pages, Math.floor(this.settings.poolMB * 1048576 / PAGE_BYTES), 32767));
+        this.pool = createBuffer({ size: poolPages * PAGE_BYTES, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova vg pool" });
+        this.pageTable = createBuffer({ size: Math.max(16, pages * 4), stride: 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova vg page table" });
+        const table = new Uint32Array(Math.max(4, pages)).fill(NO_PAGE);
+        this.pageTable.write(table);
+        this.queueA = createBuffer({ size: QUEUE_CAPACITY * 8, stride: 8, usage: BufferUsage.Storage, name: "nova vg queue A" });
+        this.queueB = createBuffer({ size: QUEUE_CAPACITY * 8, stride: 8, usage: BufferUsage.Storage, name: "nova vg queue B" });
+        this.counters = createBuffer({ size: 32, stride: 4, usage: BufferUsage.Storage | BufferUsage.CopySrc, name: "nova vg counters" });
+        this.args = createBuffer({ size: 32, stride: 4, usage: BufferUsage.Storage | BufferUsage.Indirect, name: "nova vg args" });
+        this.visible = createBuffer({ size: VISIBLE_CAPACITY * 8, stride: 8, usage: BufferUsage.Storage, name: "nova vg visible" });
+        this.feedback = createBuffer({ size: Math.max(16, pages * 8), stride: 4, usage: BufferUsage.Storage | BufferUsage.CopySrc | BufferUsage.CopyDst, name: "nova vg feedback" });
+        this.feedback.write(new Uint32Array(Math.max(4, pages * 2)));
+        this.planes = createBuffer({ size: 96, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova vg planes" });
+        this.table = createBuffer({ size: 32, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova vg table" });
+        this.res = {
+            geometry, pageSlot: new Int32Array(pages).fill(-1), state: new Uint8Array(pages), pinned: new Uint8Array(pages), lastUsed: new Int32Array(pages),
+            slotPage: new Int32Array(poolPages).fill(-1), freeSlots: Array.from({ length: poolPages }, (_, i) => poolPages - 1 - i), table,
+            tableDirtyMin: pages, tableDirtyMax: -1,
+        };
+        stats.poolPages = poolPages;
+        stats.poolBytes = poolPages * PAGE_BYTES;
+        const poolBytes = poolPages * PAGE_BYTES;
+        if (poolBytes < pages * PAGE_BYTES) console.log(`virtual geometry: ${(pages * PAGE_BYTES / 1048576).toFixed(0)} MB of pages stream through a ${(poolBytes / 1048576).toFixed(0)} MB pool`);
+    }
+
+    /**
+     * Packs the instances of the visible virtual meshes, advances the residency (reads the feedback of an earlier frame, starts and completes page loads)
+     * and publishes the table for the resolve pass. `materialSlot` maps a material to its record in the renderer's material buffer.
+     */
+    update(meshes: readonly VirtualMesh[], materialSlot: (material: Material) => number, planes: Float32Array, frameIndex: number): void {
+        this.frameClock = frameIndex + 1;
+        if (!this.settings.enabled || meshes.length === 0) {
+            this.instanceCount = 0;
+            this.stats.instances = 0;
+            return;
+        }
+        this.ensure(meshes[0]!.geometry);
+        for (const m of meshes) if (m.geometry !== this.geometry) throw new NovaError("NV-RENDER-0003", "a scene can use virtual meshes of one VirtualGeometry only");
+        this.planes!.write(planes.subarray(0, 24));
+        this.packInstances(meshes, materialSlot);
+        this.pinMeshes(meshes);
+        this.stream();
+        const res = this.res!;
+        if (res.tableDirtyMax >= res.tableDirtyMin) {
+            this.pageTable!.write(res.table.subarray(res.tableDirtyMin, res.tableDirtyMax + 1), res.tableDirtyMin * 4);
+            res.tableDirtyMin = res.table.length;
+            res.tableDirtyMax = -1;
+        }
+        this.table!.write(new Uint32Array([this.clusters!.srvIndex, this.pageTable!.srvIndex, this.pool!.srvIndex, this.visible!.srvIndex, this.instances!.srvIndex, 0, 0, 0]));
+    }
+
+    private packInstances(meshes: readonly VirtualMesh[], materialSlot: (material: Material) => number): void {
+        let total = 0;
+        let signature = "";
+        let levels = 0;
+        for (const m of meshes) {
+            total += m.count;
+            signature += `${m.id}.${m.worldVersion}.${m.instanceVersion}.${m.count}.${m.meshIndex}.${m.material.id}.${m.material.version}.${m.receiveShadow ? 1 : 0};`;
+            levels = Math.max(levels, m.geometry.meshes[m.meshIndex]!.levels);
+        }
+        this.maxLevels = levels + 1;
+        this.stats.instances = total;
+        if (signature === this.signature && this.instances) return;
+        this.signature = signature;
+        const need = Math.max(1, total) * INSTANCE_FLOATS;
+        if (this.store.length < need) {
+            this.store = new Float32Array(Math.ceil(need * 1.25));
+            this.storeU = new Uint32Array(this.store.buffer);
+        }
+        const store = this.store, storeU = this.storeU, sphere = this.sphere, local = this.scratchLocal, world = this.scratchWorld;
+        let n = 0;
+        for (const m of meshes) {
+            const info = m.geometry.meshes[m.meshIndex]!;
+            const cx = info.center[0], cy = info.center[1], cz = info.center[2];
+            this.fakeMesh.material = m.material;
+            this.fakeMesh.receiveShadow = m.receiveShadow;
+            const materialIndex = materialSlot(m.material);
+            for (let i = 0; i < m.count; i++, n++) {
+                local.fromArray(m.instanceMatrix, i * 16);
+                world.multiplyMatrices(m.matrixWorld, local);
+                const e = world.elements;
+                sphere.x = e[0]! * cx + e[4]! * cy + e[8]! * cz + e[12]!;
+                sphere.y = e[1]! * cx + e[5]! * cy + e[9]! * cz + e[13]!;
+                sphere.z = e[2]! * cx + e[6]! * cy + e[10]! * cz + e[14]!;
+                const scale = Math.sqrt(Math.max(e[0]! * e[0]! + e[1]! * e[1]! + e[2]! * e[2]!, e[4]! * e[4]! + e[5]! * e[5]! + e[6]! * e[6]!, e[8]! * e[8]! + e[9]! * e[9]! + e[10]! * e[10]!));
+                sphere.r = info.radius * scale;
+                packInstance(this.fakeMesh as unknown as Mesh, world, e, sphere, this.fakeGeo as unknown as GpuGeometry, materialIndex, FLAG_VIRTUAL, store, storeU, n);
+                const f = n * INSTANCE_FLOATS;
+                storeU[f + 48] = m.meshIndex;
+                storeU[f + 49] = info.rootCluster;
+                store[f + 53] = scale;
+            }
+        }
+        this.instanceCount = n;
+        const bytes = n * INSTANCE_FLOATS * 4;
+        if (!this.instances || this.instances.size < bytes) {
+            this.instances?.dispose();
+            this.instances = createBuffer({ size: Math.max(4, Math.ceil(bytes * 1.25 / (INSTANCE_FLOATS * 4))) * INSTANCE_FLOATS * 4, stride: INSTANCE_FLOATS * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova vg instances" });
+        }
+        this.instances.write(store.subarray(0, n * INSTANCE_FLOATS));
+    }
+
+    private pinned = new Set<number>();
+
+    /** The coarse pages of every mesh in use stay resident; they are loaded the first time a mesh shows up. */
+    private pinMeshes(meshes: readonly VirtualMesh[]): void {
+        const res = this.res!;
+        for (const m of meshes) {
+            if (this.pinned.has(m.meshIndex)) continue;
+            this.pinned.add(m.meshIndex);
+            const info = m.geometry.meshes[m.meshIndex]!;
+            const pages: number[] = [];
+            for (let p = info.pageStart; p < info.pageStart + Math.max(1, info.pinnedPages) && p < info.pageStart + info.pageCount; p++) {
+                res.pinned[p] = 1;
+                if (res.state[p] === 0) pages.push(p);
+            }
+            this.startLoads(pages);
+        }
+    }
+
+    private takeSlot(candidates: number[], cursor: { i: number }): number {
+        const res = this.res!;
+        const free = res.freeSlots.pop();
+        if (free !== undefined) return free;
+        while (cursor.i < candidates.length) {
+            const page = candidates[cursor.i++]!;
+            if (res.state[page] !== 2) continue;
+            const slot = res.pageSlot[page]!;
+            res.pageSlot[page] = -1;
+            res.state[page] = 0;
+            res.table[page] = NO_PAGE;
+            this.markTable(page);
+            this.stats.pagesEvicted++;
+            return slot;
+        }
+        return -1;
+    }
+
+    private markTable(page: number): void {
+        const res = this.res!;
+        if (page < res.tableDirtyMin) res.tableDirtyMin = page;
+        if (page > res.tableDirtyMax) res.tableDirtyMax = page;
+    }
+
+    private startLoads(pages: number[], candidates: number[] = [], cursor = { i: 0 }): number {
+        const res = this.res!;
+        const loadPages: number[] = [], slots: number[] = [];
+        for (const page of pages) {
+            const slot = this.takeSlot(candidates, cursor);
+            if (slot < 0) break;
+            res.state[page] = 1;
+            res.pageSlot[page] = slot;
+            res.slotPage[slot] = page;
+            res.lastUsed[page] = this.frameClock;
+            loadPages.push(page);
+            slots.push(slot);
+        }
+        if (loadPages.length > 0) native.vgLoadPages(this.geometry!.id, this.pool!.id, loadPages, slots);
+        return loadPages.length;
+    }
+
+    /** Residency step of a frame: take the feedback of an earlier frame, start loads for the pages it asked for, finish the loads that are done. */
+    private stream(): void {
+        const res = this.res!, settings = this.settings, stats = this.stats;
+        if (this.feedbackUints && this.feedbackData) {
+            const u = this.feedbackUints, f = this.feedbackData;
+            const pages = res.state.length;
+            const wanted: number[] = [];
+            for (let p = 0; p < pages; p++) {
+                const used = u[p * 2]!;
+                if (used > res.lastUsed[p]!) res.lastUsed[p] = used;
+                if (f[p * 2 + 1]! > 0 && res.state[p] === 0) wanted.push(p);
+            }
+            if (wanted.length > 0) {
+                this.lastRequestClock = this.frameClock;
+                wanted.sort((a, b) => f[b * 2 + 1]! - f[a * 2 + 1]!);
+                const budget = Math.min(settings.maxLoadsPerFrame, Math.max(0, settings.maxPending - native.vgPending(this.geometry!.id)), wanted.length);
+                if (budget > 0) {
+                    // Pages unused for a while are the victims, the oldest (and, among equals, the finest level = highest page) first.
+                    const candidates: number[] = [];
+                    if (res.freeSlots.length < budget) {
+                        for (let p = 0; p < pages; p++) {
+                            if (res.state[p] === 2 && !res.pinned[p] && this.frameClock - res.lastUsed[p]! > settings.evictAfterFrames) candidates.push(p);
+                        }
+                        candidates.sort((a, b) => res.lastUsed[a]! - res.lastUsed[b]! || b - a);
+                    }
+                    this.startLoads(wanted.slice(0, budget), candidates);
+                }
+            }
+            this.feedbackUints = null;
+            this.feedbackData = null;
+        }
+        const id = this.geometry!.id;
+        const finishLoads = (max: number): void => {
+            for (const done of native.vgPoll(id, max)) {
+                const page = done.page!, slot = done.slot!;
+                res.state[page] = 2;
+                res.table[page] = slot;
+                res.lastUsed[page] = this.frameClock;
+                this.markTable(page);
+                stats.pagesLoaded++;
+            }
+        };
+        if (settings.blocking) {
+            while (native.vgPending(id) > 0) finishLoads(1 << 20);
+        } else {
+            finishLoads(settings.maxUploadsPerFrame);
+        }
+        let resident = 0;
+        for (let i = 0; i < res.slotPage.length; i++) if (res.slotPage[i]! >= 0 && res.state[res.slotPage[i]!] === 2 && res.pageSlot[res.slotPage[i]!] === i) resident++;
+        stats.residentPages = resident;
+        stats.pendingLoads = native.vgPending(id);
+        stats.stableFrames = this.frameClock - this.lastRequestClock;
+    }
+
+    /** Records the traversal and the raster pass; call between the cull and the resolve passes. Draws into `visibility`/`depth` without clearing them. */
+    run(frameBuffer: GpuBuffer, visibility: GpuTexture, depth: GpuTexture): void {
+        if (!this.active) return;
+        const pl = this.pipelines!;
+        const base = {
+            clusters: this.clusters, children: this.children, pageTable: this.pageTable, instances: this.instances, frame: frameBuffer, planes: this.planes,
+            queueIn: this.queueA!.uav, queueOut: this.queueB!.uav, counters: this.counters!.uav, visible: this.visible!.uav, feedback: this.feedback!.uav, args: this.args!.uav,
+            instanceCount: this.instanceCount, queueCapacity: QUEUE_CAPACITY, visibleCapacity: VISIBLE_CAPACITY, src: 0, dst: 0, pageCount: this.res!.state.length,
+            errorPixels: this.settings.errorPixels,
+        };
+        pl.beginFrame.dispatchThreads(base, [Math.max(64, this.res!.state.length)]);
+        pl.seed.dispatchThreads({ ...base, dst: 0, queueOut: this.queueA!.uav }, [this.instanceCount]);
+        for (let level = 0; level < this.maxLevels; level++) {
+            const src = level & 1, dst = src ^ 1;
+            const p = { ...base, src, dst, queueIn: (src === 0 ? this.queueA : this.queueB)!.uav, queueOut: (src === 0 ? this.queueB : this.queueA)!.uav };
+            pl.prepare.dispatchThreads(p, [1]);
+            pl.traverse.dispatchIndirect(p, this.args!, 0);
+        }
+        pl.finish.dispatchThreads(base, [1]);
+        this.raster!.draw(
+            { frame: frameBuffer, instances: this.instances, clusters: this.clusters, pool: this.pool, visible: this.visible, pageTable: this.pageTable, counters: this.counters },
+            { targets: [visibility], depth, indirect: { buffer: this.args!, count: 1, offset: 16 } },
+        );
+        this.readbacks();
+    }
+
+    private readbacks(): void {
+        const stats = this.stats;
+        if (!this.feedbackPending) {
+            this.feedbackPending = true;
+            void this.feedback!.read().then((raw) => {
+                this.feedbackUints = new Uint32Array(raw);
+                this.feedbackData = new Float32Array(raw);
+                this.feedbackPending = false;
+            });
+        }
+        if (!this.countersPending) {
+            this.countersPending = true;
+            void this.counters!.read().then((raw) => {
+                const c = new Uint32Array(raw);
+                stats.clusters = Math.min(c[2]!, VISIBLE_CAPACITY);
+                stats.overflow = c[3] !== 0;
+                stats.visited = c[4]!;
+                stats.frustumCulled = c[5]!;
+                stats.blocked = c[6]!;
+                stats.triangles = c[7]!;
+                this.countersPending = false;
+            });
+        }
+    }
+
+    dispose(): void {
+        for (const b of [this.clusters, this.children, this.pageTable, this.pool, this.instances, this.queueA, this.queueB, this.counters, this.args, this.visible, this.feedback, this.planes, this.table]) b?.dispose();
+        this.geometry = null;
+    }
+}

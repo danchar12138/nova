@@ -1134,9 +1134,15 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             nvrhi::ComputeState state;
             state.pipeline = pipeline;
             state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};
+            nvrhi::IBuffer* indirectBuf = c.indirectBuffer ? bufferOf(c.indirectBuffer) : nullptr;
+            if (indirectBuf) state.indirectParams = indirectBuf;
             cmd->setComputeState(state);
             setParams(cmd, c.params.data(), c.params.size());
-            cmd->dispatch(c.x, c.y, c.z);
+            if (indirectBuf) {
+                cmd->dispatchIndirect(static_cast<uint32_t>(c.indirectOffset));
+            } else {
+                cmd->dispatch(c.x, c.y, c.z);
+            }
         } else if constexpr (std::is_same_v<T, CmdDraw>) {
             nvrhi::GraphicsPipelineHandle gp;
             nvrhi::MeshletPipelineHandle mp;
@@ -1205,9 +1211,15 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 state.framebuffer = fb;
                 state.viewport = vp;
                 state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};
+                nvrhi::IBuffer* indirectBuf = c.indirectBuffer ? bufferOf(c.indirectBuffer) : nullptr;
+                if (indirectBuf) state.indirectParams = indirectBuf;
                 cmd->setMeshletState(state);
                 setParams(cmd, c.params.data(), c.params.size());
-                cmd->dispatchMesh(c.groupsX, c.groupsY, c.groupsZ);
+                if (indirectBuf) {
+                    cmd->dispatchMeshIndirect(static_cast<uint32_t>(c.indirectOffset), std::max(1u, c.indirectCount));
+                } else {
+                    cmd->dispatchMesh(c.groupsX, c.groupsY, c.groupsZ);
+                }
             }
         } else if constexpr (std::is_same_v<T, CmdBuildAccel>) {
             AccelRes* a = accelOf(c.as);

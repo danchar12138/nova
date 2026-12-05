@@ -94,6 +94,12 @@ Result<void> gpuDispatch(uint64_t pipeline, std::span<const uint8_t> params, uin
                          const std::vector<uint64_t>& reads, const std::vector<uint64_t>& writes);
 
 // @fn
+/// Records a compute dispatch whose group counts (3 x uint32) are read from `indirectBuffer` at `indirectOffset` (a buffer with
+/// the Indirect usage that a shader wrote).
+Result<void> gpuDispatchIndirect(uint64_t pipeline, std::span<const uint8_t> params, uint64_t indirectBuffer, uint64_t indirectOffset,
+                                 const std::vector<uint64_t>& reads, const std::vector<uint64_t>& writes);
+
+// @fn
 /// Records a draw (vertex path: `vertexCount`; mesh path: `groupsX/Y/Z`).
 Result<void> gpuDraw(const gpu::DrawArgs& args, std::span<const uint8_t> params);
 

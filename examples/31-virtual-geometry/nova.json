@@ -1,0 +1,6 @@
+{
+  "name": "31-virtual-geometry",
+  "entry": "src/main.ts",
+  "window": { "width": 1280, "height": 720, "title": "31 Virtual geometry" },
+  "golden": { "frame": 120, "flip_max": 0.02 }
+}

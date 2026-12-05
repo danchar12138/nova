@@ -157,6 +157,33 @@ Result<void> gpuDispatch(uint64_t pipeline, std::span<const uint8_t> params, uin
     return {};
 }
 
+Result<void> gpuDispatchIndirect(uint64_t pipeline, std::span<const uint8_t> params, uint64_t indirectBuffer, uint64_t indirectOffset,
+                                 const std::vector<uint64_t>& reads, const std::vector<uint64_t>& writes) {
+    NOVA_NEED_GPU();
+    if (auto r = requireValid(*g, pipeline, "dispatchIndirect"); !r) return r;
+    if (auto r = requireValid(*g, indirectBuffer, "dispatchIndirect buffer"); !r) return r;
+    if (params.size() > gpu::kMaxParamBytes) {
+        return makeError(err::GPU_7, std::format("dispatch: the parameter block is {} bytes, the limit is {}; move large data into a buffer and pass its handle",
+                                                 params.size(), gpu::kMaxParamBytes));
+    }
+    for (uint64_t id : reads) {
+        if (auto r = requireValid(*g, id, "dispatch reads"); !r) return r;
+    }
+    for (uint64_t id : writes) {
+        if (auto r = requireValid(*g, id, "dispatch writes"); !r) return r;
+    }
+    gpu::CmdDispatch c;
+    c.pipeline = pipeline;
+    c.params = padParams(params);
+    c.x = c.y = c.z = 1;
+    c.reads = reads;
+    c.writes = writes;
+    c.indirectBuffer = indirectBuffer;
+    c.indirectOffset = indirectOffset;
+    g->record(std::move(c));
+    return {};
+}
+
 Result<void> gpuDraw(const gpu::DrawArgs& args, std::span<const uint8_t> params) {
     NOVA_NEED_GPU();
     if (auto r = requireValid(*g, args.pipeline, "draw"); !r) return r;
