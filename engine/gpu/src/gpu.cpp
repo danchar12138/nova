@@ -362,7 +362,7 @@ struct Gpu::Impl {
             if (!g.amplificationEntry.empty()) requests.push_back({g.amplificationEntry, ShaderStage::Amplitude});
             if (!g.pixelEntry.empty()) requests.push_back({g.pixelEntry, ShaderStage::Pixel});
         }
-        auto compiled = compiler->compile(file, requests);
+        auto compiled = compiler->compile(file, requests, out.isGraphics ? std::vector<std::string>{} : out.compute.defines);
         if (!compiled) return compiled.error();
         CompiledProgram& program = compiled.value();
         if (!program.diagnostics.empty()) {

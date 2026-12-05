@@ -2,21 +2,10 @@
 // lib/shaders/nova/pathtrace.slang. Public API of nova: `renderer.mode = "reference"` selects it, `renderer.reference` configures it.
 import { holdExit, renderConfig } from "../app";
 import {
-    BufferUsage, ComputePipeline, GpuAccelStruct, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createComputePipeline, createTexture,
-    nativeService, rayTracingSupported,
+    ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createComputePipeline, createTexture, nativeService, rayTracingSupported,
 } from "../gpu";
-import type { GpuGeometry } from "./gpuscene";
-import { INSTANCE_FLOATS } from "./gpuscene";
+import type { SceneAccel } from "./accel";
 import { NovaError } from "../errors";
-
-/** What the tracer needs to know about the packed instances of the raster renderer (one entry per mesh; instanced meshes span `count` records). */
-export interface ReferenceMesh {
-    start: number;
-    count: number;
-    geo: GpuGeometry;
-    /** False for alpha tested and transparent materials: their triangles are decided per ray (any hit). */
-    opaque: boolean;
-}
 
 /** GPU resources the path tracer reads (all owned by the renderer). */
 export interface ReferenceInputs {
@@ -41,15 +30,10 @@ export class ReferenceTracer {
     maxRadiance = 32;
     /** Samples per pixel accumulated for the current view. */
     samples = 0;
-    /** Number of meshes left out because they cannot be traced (GPU deformed meshes). */
-    skipped = 0;
 
     private pipeline: ComputePipeline | null = null;
     private accum: GpuTexture | null = null;
     private accumSize = "";
-    private tlas: GpuAccelStruct | null = null;
-    private readonly blas = new Map<GpuGeometry, GpuAccelStruct>();
-    private builtVersion = -1;
     private lastKey = Number.NaN;
     private spf = 1;
     private lastTimingFrame = 0;
@@ -67,12 +51,9 @@ export class ReferenceTracer {
 
     /**
      * Adds samples for this frame. `key` identifies everything that changes the image (camera, lights, scene): a different key restarts the
-     * accumulation. `version` changes whenever the instance transforms or the set of meshes changed (the TLAS is rebuilt).
+     * accumulation. `accel` is the up to date acceleration structure of the scene.
      */
-    render(
-        meshes: readonly ReferenceMesh[], store: Float32Array, total: number, version: number, key: number, inputs: ReferenceInputs, output: GpuTexture,
-        size: [number, number], frameIndex: number,
-    ): void {
+    render(accel: SceneAccel, key: number, inputs: ReferenceInputs, output: GpuTexture, size: [number, number], frameIndex: number): void {
         if (!ReferenceTracer.supported) {
             throw new NovaError("NV-RENDER-0001", "renderer.mode = \"reference\" needs a GPU with DXR 1.1 ray queries; this one has none (use mode=raster)");
         }
@@ -83,10 +64,6 @@ export class ReferenceTracer {
             this.accum = createTexture({ width: size[0], height: size[1], format: "rgba32float", usage: TextureUsage.Storage, name: "nova reference accumulation" });
             this.accumSize = sizeKey;
             this.lastKey = Number.NaN;
-        }
-        if (version !== this.builtVersion || !this.tlas) {
-            this.rebuild(meshes, store, total);
-            this.builtVersion = version;
         }
         if (key !== this.lastKey) {
             this.lastKey = key;
@@ -103,7 +80,7 @@ export class ReferenceTracer {
         n = Math.max(1, n);
         this.pipeline.dispatchThreads({
             frame: inputs.frame, instances: inputs.instances, materials: inputs.materials, lights: inputs.lights, env: inputs.env, dfg: inputs.dfg,
-            linearClamp: inputs.linearClamp, accum: this.accum.uav, output: output.uav, tlas: this.tlas!, size,
+            linearClamp: inputs.linearClamp, accum: this.accum.uav, output: output.uav, tlas: accel.tlas, size,
             firstSample: this.samples, sampleCount: n, maxBounces: this.maxBounces, maxRadiance: this.maxRadiance,
         }, [size[0], size[1]]);
         this.samples += n;
@@ -124,50 +101,9 @@ export class ReferenceTracer {
         return this.spf;
     }
 
-    private rebuild(meshes: readonly ReferenceMesh[], store: Float32Array, total: number): void {
-        const used = new Set<GpuGeometry>();
-        const instances: Array<{ blas: GpuAccelStruct; transform: Float32Array; id: number; flags: number }> = [];
-        this.skipped = 0;
-        for (const mesh of meshes) {
-            const geo = mesh.geo;
-            if (!(geo.vertices.usage & BufferUsage.AccelInput) || !(geo.indices.usage & BufferUsage.AccelInput)) {
-                this.skipped += mesh.count;
-                continue;
-            }
-            let blas = this.blas.get(geo);
-            if (!blas) {
-                blas = GpuAccelStruct.blas({
-                    vertexBuffer: geo.vertices, vertexCount: geo.vertexCount, vertexStride: 64, indexBuffer: geo.indices, indexCount: geo.indexCount,
-                    name: "nova blas",
-                });
-                blas.build();
-                this.blas.set(geo, blas);
-            }
-            used.add(geo);
-            const flags = 1 | (mesh.opaque ? 2 : 4);
-            for (let i = 0; i < mesh.count; i++) {
-                const record = mesh.start + i;
-                instances.push({ blas, transform: store.subarray(record * INSTANCE_FLOATS, record * INSTANCE_FLOATS + 16), id: record, flags });
-            }
-        }
-        for (const [geo, blas] of this.blas) {
-            if (!used.has(geo)) { blas.dispose(); this.blas.delete(geo); }
-        }
-        void total;
-        if (!this.tlas || this.tlas.maxInstances < instances.length) {
-            this.tlas?.dispose();
-            this.tlas = GpuAccelStruct.tlas(Math.max(1024, Math.ceil(instances.length * 1.5)), "nova tlas");
-        }
-        this.tlas.build(instances);
-    }
-
     dispose(): void {
         this.accum?.dispose();
-        this.tlas?.dispose();
-        for (const b of this.blas.values()) b.dispose();
-        this.blas.clear();
         this.accum = null;
-        this.tlas = null;
         holdExit(false);
     }
 }

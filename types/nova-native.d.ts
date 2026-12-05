@@ -40,6 +40,8 @@ export interface ComputePipelineDesc {
   file?: string;
   entry?: string;
   name?: string;
+  /** preprocessor macros: "NAME" or "NAME=value" */
+  defines?: string[];
 }
 
 export interface GraphicsPipelineDesc {

@@ -76,6 +76,7 @@ struct ComputePipelineDesc {
     std::string file;               // path relative to the project's shaders/ directory (or absolute)
     std::string entry = "main";
     std::string name;
+    std::vector<std::string> defines;  // preprocessor macros: "NAME" or "NAME=value"
 };
 
 // @struct

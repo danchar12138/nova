@@ -5,4 +5,9 @@ export {
 } from "./renderer";
 export { createSkyTexture, type SkyOptions } from "./environment";
 export { ReferenceTracer } from "./reference";
-export type { ReferenceInputs, ReferenceMesh } from "./reference";
+export type { ReferenceInputs } from "./reference";
+export { SceneAccel } from "./accel";
+export type { ReferenceMesh } from "./accel";
+export { GlobalIllumination } from "./ddgi";
+export type { DdgiInputs } from "./ddgi";
+export { AmbientOcclusion } from "./ao";

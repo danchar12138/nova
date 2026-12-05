@@ -17,7 +17,10 @@ import { Scene } from "../scene/object3d";
 import { display, onFrame, renderConfig, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
 import { CASCADES, CascadedShadows } from "./shadows";
-import { ReferenceTracer, type ReferenceMesh } from "./reference";
+import { ReferenceTracer } from "./reference";
+import { SceneAccel, type ReferenceMesh } from "./accel";
+import { GlobalIllumination } from "./ddgi";
+import { AmbientOcclusion } from "./ao";
 import { PerspectiveCamera } from "../scene/camera";
 import {
     FRAME_DATA_FLOATS, type GpuGeometry, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, packInstance,
@@ -35,7 +38,7 @@ function halton(index: number, base: number): number {
     return r;
 }
 
-const DEBUG_VIEWS = ["", "normal", "albedo", "material", "position", "uv", "instance", "triangle", "geometric-normal"];
+const DEBUG_VIEWS = ["", "normal", "albedo", "material", "position", "uv", "instance", "triangle", "geometric-normal", "gi", "gi-coverage", "ao"];
 
 /** The upscaler that turns the render-resolution frame into the output image: DLSS (NVIDIA RTX), FSR (any GPU), the engine's own TAA, or none. */
 export type Upscaler = "dlss" | "fsr" | "taa" | "off";
@@ -143,9 +146,9 @@ export class Renderer {
     autoExposureRange: [number, number] = [1 / 64, 64];
     /**
      * Debug view (PLAN 4.10): "" (final image), "normal", "albedo", "material" (roughness, metalness, occlusion), "position",
-     * "uv", "instance", "triangle", "geometric-normal".
+     * "uv", "instance", "triangle", "geometric-normal", "gi" (probe light), "gi-coverage", "ao".
      */
-    debugView = "";
+    debugView = (renderConfig.extra.debugView as string | undefined) ?? "";
     /** Cull instances outside the camera frustum on the GPU (turn off to measure the cost of drawing everything). */
     frustumCulling = true;
     readonly info: RendererInfo = { frame: 0, drawCalls: 0, triangles: 0, instances: 0, culled: 0, lights: 0, materials: 0 };
@@ -155,6 +158,22 @@ export class Renderer {
     /** Counts every change of the instance records or materials (the reference renderer rebuilds its acceleration structures when it moves). */
     private sceneChanges = 0;
     private referenceKey = 0;
+    private readonly accel = new SceneAccel();
+    private giState: GlobalIllumination | null = null;
+    private camPos: [number, number, number] = [0, 0, 0];
+    private aoState: AmbientOcclusion | null = null;
+    private aoActive = false;
+    private reflectionsActive = false;
+    /**
+     * Ray traced specular reflections of the opaque surfaces rougher than 0.65 are left to the environment; smoother ones trace one ray per
+     * pixel (DXR 1.1 inline ray queries) and reflect the scene, the probes' light and the sky. Falls back to the environment map without ray
+     * tracing hardware. Replaces screen space reflections for the opaque pass.
+     */
+    rayTracedReflections = true;
+    private projFocal: [number, number] = [1, 1];
+    private perspective = true;
+    private sceneY: [number, number] | null = null;
+    private sceneYStamp = -1;
     private refMeshes: ReferenceMesh[] = [];
     private refMeshesStamp = -1;
     private lightsStamp = 0;
@@ -259,7 +278,9 @@ export class Renderer {
         this.graph = new RenderGraph()
             .custom("cull", () => this.runCull())
             .custom("shadows", () => this.runShadows())
+            .custom("gi", () => this.runGi())
             .custom("visibility", () => this.runVisibility())
+            .custom("ao", () => this.runAo())
             .custom("resolve", () => this.runResolve())
             .custom("forward", () => this.runForward())
             .custom("reference", () => this.runReference())
@@ -397,6 +418,14 @@ export class Renderer {
         this.taaReset = true;
     }
 
+    /**
+     * Dynamic diffuse global illumination: a camera following grid of ray traced light probes that gives diffuse indirect light and sky
+     * visibility to every surface. On by default where the GPU has DXR 1.1; `renderer.gi.enabled = false` turns it off.
+     */
+    get gi(): GlobalIllumination {
+        return this.giState ??= new GlobalIllumination();
+    }
+
     /** Settings and progress of the reference path tracer (samples per pixel, bounces, convergence). Only in reference mode. */
     get reference(): ReferenceTracer {
         return this.refTracer ??= new ReferenceTracer();
@@ -495,6 +524,9 @@ export class Renderer {
         this.setAnimationLoop(null);
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
         this.refTracer?.dispose();
+        this.giState?.dispose();
+        this.aoState?.dispose();
+        this.accel.dispose();
         this.environments.dispose();
         this.forwardPipelines.clear();
         this.shadows.dispose();
@@ -510,7 +542,9 @@ export class Renderer {
             file: "nova/visibility.slang", vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: ["rg32uint"], depthFormat: "depth32float",
             cull: "none", depthTest: true, depthWrite: true, depthCompare: "greater", instanceInput: true, name: "nova visibility",
         });
-        this.resolvePipeline = createComputePipeline({ file: "nova/resolve.slang", entry: "main", name: "nova resolve" });
+        this.resolvePipeline = createComputePipeline({
+            file: "nova/resolve.slang", entry: "main", name: "nova resolve", defines: SceneAccel.supported ? ["NOVA_RT"] : [],
+        });
         this.tonemapPipeline = createComputePipeline({ file: "nova/tonemap.slang", entry: "main", name: "nova tonemap" });
         this.dfgPipeline = createComputePipeline({ file: "nova/dfg.slang", entry: "main", name: "nova dfg" });
         this.cullPipeline = createComputePipeline({ file: "nova/cull.slang", entry: "cull", name: "nova cull" });
@@ -536,7 +570,7 @@ export class Renderer {
     private createRenderTargets(): void {
         const w = this.renderWidth, h = this.renderHeight;
         this.visibility = createTexture({ width: w, height: h, format: "rg32uint", usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "nova visibility" });
-        this.depth = createTexture({ width: w, height: h, format: "depth32float", usage: TextureUsage.DepthStencil, name: "nova depth" });
+        this.depth = createTexture({ width: w, height: h, format: "depth32float", usage: TextureUsage.DepthStencil | TextureUsage.Sampled, name: "nova depth" });
         this.hdr = createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova hdr" });
         this.motion = createTexture({ width: w, height: h, format: "rg16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova motion" });
         this.taaReset = true;
@@ -626,6 +660,7 @@ export class Renderer {
         }
         const store = this.instStore, storeU = this.instStoreU;
         const camPosition = new Vector3().setFromMatrixPosition(camera.matrixWorld);
+        this.camPos = [camPosition.x, camPosition.y, camPosition.z];
         const sphereOut = { x: 0, y: 0, z: 0, r: 0 };
         const scratchLocal = new Matrix4(), scratchWorld = new Matrix4(), identity = new Matrix4();
         let triangles = 0;
@@ -834,6 +869,8 @@ export class Renderer {
         const phases = this.jitterPhases;
         this.jitter = this.temporal ? [halton(this.frameIndex % phases + 1, 2) - 0.5, halton(this.frameIndex % phases + 1, 3) - 0.5] : [0, 0];
         const proj = camera.projectionMatrix.clone();
+        this.projFocal = [proj.elements[0]!, proj.elements[5]!];
+        this.perspective = proj.elements[11] === -1;
         const jx = (2 * this.jitter[0]) / this.renderWidth, jy = (-2 * this.jitter[1]) / this.renderHeight;
         if (proj.elements[11] === -1) { proj.elements[8] -= jx; proj.elements[9] -= jy; } else { proj.elements[12] += jx; proj.elements[13] += jy; }
         const viewProjJ = new Matrix4().multiplyMatrices(proj, camera.matrixWorldInverse);
@@ -858,6 +895,7 @@ export class Renderer {
         f.set([scene.environmentIntensity, 0, this.autoExposure ? 1 : 0, this.toneMappingExposure], 104);
         const env = scene.environment ? this.environments.acquire(scene.environment) : null;
         EnvironmentCache.pack(env, this.environments.sampler, scene.environmentIntensity, scene.environmentRotation, this.envData, new Uint32Array(this.envData.buffer));
+        new Uint32Array(this.envData.buffer)[14] = this.gi.dataIndex;
         this.envBuffer!.write(this.envData);
         const bg = scene.background;
         f.set(env && scene.backgroundEnvironment ? [0, 0, 0, 2] : bg ? [bg.r, bg.g, bg.b, 1] : [0, 0, 0, 0], 108);
@@ -948,16 +986,64 @@ export class Renderer {
         this.dfgBuilt = true;
     }
 
+    /** Brings the ray tracing acceleration structures up to date with the packed instances. */
+    private updateAccel(): void {
+        if (this.refMeshesStamp !== this.sceneChanges) {
+            this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.geo, opaque: slot.opaque }));
+            this.refMeshesStamp = this.sceneChanges;
+        }
+        this.accel.update(this.refMeshes, this.instStore, this.sceneChanges);
+    }
+
+    /** Ambient occlusion with bent normals (GTAO) of the opaque surfaces; applied in the lighting pass. */
+    get ao(): AmbientOcclusion {
+        return this.aoState ??= new AmbientOcclusion();
+    }
+
+    private runAo(): void {
+        this.aoActive = false;
+        if (this.modeName === "reference" || this.instanceCount === 0 || !this.perspective || !this.ao.enabled) return;
+        this.ao.run(this.depth, this.frameBuffer!, [this.renderWidth, this.renderHeight], this.projFocal, this.frameIndex);
+        this.aoActive = true;
+    }
+
+    /** Probe update of the global illumination (before the lighting pass). */
+    private runGi(): void {
+        if (this.modeName === "reference") return;
+        const gi = this.gi;
+        const rt = SceneAccel.supported && this.instanceCount > 0;
+        const on = gi.enabled && rt;
+        this.reflectionsActive = this.rayTracedReflections && rt;
+        if (on || this.reflectionsActive) {
+            this.ensureDfg();
+            this.environments.build();
+            this.updateAccel();
+            if (this.sceneYStamp !== this.sceneChanges && (this.sceneY === null || (this.frameIndex & 15) === 0)) {
+                // Vertical extent of the scene from the instance bounding spheres (float 44..47 of every record).
+                let lo = Infinity, hi = -Infinity;
+                for (let i = 0; i < this.instanceCount; i++) {
+                    const o = i * INSTANCE_FLOATS + 44;
+                    const y = this.instStore[o + 1]!, r = this.instStore[o + 3]!;
+                    if (r > 250) continue;   // ground planes and skyboxes would stretch the extent
+                    lo = Math.min(lo, y - r); hi = Math.max(hi, y + r);
+                }
+                this.sceneY = lo <= hi ? [lo, hi] : null;
+                this.sceneYStamp = this.sceneChanges;
+            }
+        }
+        gi.update(on ? this.accel : null, this.camPos, this.frameIndex, {
+            frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
+            dfg: this.dfg, linearClamp: this.linearClamp,
+        }, this.sceneY);
+    }
+
     /** Reference mode: adds samples to the path traced image (which is written to `hdr`, ready for tone mapping). */
     private runReference(): void {
         if (this.modeName !== "reference") return;
         this.ensureDfg();
         this.environments.build();
-        if (this.refMeshesStamp !== this.sceneChanges) {
-            this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.geo, opaque: slot.opaque }));
-            this.refMeshesStamp = this.sceneChanges;
-        }
-        this.reference.render(this.refMeshes, this.instStore, this.instanceCount, this.sceneChanges, this.referenceKey, {
+        this.updateAccel();
+        this.reference.render(this.accel, this.referenceKey, {
             frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
             dfg: this.dfg, linearClamp: this.linearClamp,
         }, this.hdr, [this.renderWidth, this.renderHeight], this.frameIndex);
@@ -970,6 +1056,8 @@ export class Renderer {
         this.resolvePipeline.dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             visibility: this.visibility, output: this.hdr.uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
+            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0), aoPower: this.ao.intensity,
+            ...(this.reflectionsActive ? { tlas: this.accel.tlas } : {}),
             size: [this.renderWidth, this.renderHeight],
         }, [this.renderWidth, this.renderHeight]);
     }

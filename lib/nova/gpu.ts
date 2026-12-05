@@ -589,6 +589,8 @@ export interface ComputePipelineDesc {
     /** Entry point name; defaults to "main". */
     entry?: string;
     name?: string;
+    /** Preprocessor macros of the shader, "NAME" or "NAME=value" (variants of one shader file). */
+    defines?: string[];
 }
 
 /** Tracks a pipeline's parameter layout, which a shader hot reload may change. */

@@ -61,7 +61,7 @@ for (let i = 0; i < 40000; i++) {
     m4.makeTranslation((random() - 0.5) * 800, 0.4, (random() - 0.5) * 800);
     prop.setMatrixAt(i, m4);
 }
-prop.castShadow = true;
+prop.castShadow = prop.receiveShadow = true;
 scene.add(prop);
 
 const sun = new DirectionalLight(0xfff0dd, 5);

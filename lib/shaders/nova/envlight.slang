@@ -12,7 +12,8 @@ struct EnvData
     uint present;       // 0: no environment
     float intensity;
     float rotation;     // radians around +Y
-    float2 pad;
+    uint ddgi;          // srv index of the DDGI probe grid data buffer (nova/ddgidata)
+    float pad;
 };
 
 float2 envDirToUv(float3 d, float rotation)

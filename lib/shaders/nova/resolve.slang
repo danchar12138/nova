@@ -5,6 +5,11 @@ import nova.pbr;
 import nova.envlight;
 import nova.shadowdata;
 import nova.lighting;
+import nova.ddgidata;
+#ifdef NOVA_RT
+import nova.rtscene;
+import nova.rtreflect;
+#endif
 
 struct Params
 {
@@ -20,6 +25,14 @@ struct Params
     DescriptorHandle<StructuredBuffer<EnvData>> env;
     DescriptorHandle<StructuredBuffer<float4>> exposureState;
     DescriptorHandle<StructuredBuffer<ShadowData>> shadow;
+    DescriptorHandle<Texture2D<float4>> ao;   // GTAO result (x = visibility)
+#ifdef NOVA_RT
+    DescriptorHandle<RaytracingAccelerationStructure> tlas;
+#else
+    uint2 tlas;
+#endif
+    uint flags;   // bit 0: ambient occlusion on, bit 1: ray traced reflections on
+    float aoPower;
     uint2 size;
 };
 ConstantBuffer<Params> p : register(b0);
@@ -180,6 +193,16 @@ void main(uint3 id : SV_DispatchThreadID)
         else if (view == 6) c = float3(frac(sin(float(vis.x) * float3(12.9898, 78.233, 37.719)) * 43758.5453));
         else if (view == 7) c = float3(frac(sin(float(vis.y) * float3(12.9898, 78.233, 37.719)) * 43758.5453));
         else if (view == 8) c = geometricNormal * 0.5 + 0.5;
+        else if (view >= 9)
+        {
+            // 9: diffuse indirect light from the probes (white surface), 10: probe coverage, 11: ambient occlusion.
+            StructuredBuffer<DdgiData> ddgiBuffer = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(p.env[0].ddgi, 0));
+            DdgiData dd = ddgiBuffer[0];
+            float4 gi = dd.head.x != 0 ? ddgiIrradiance(dd, position, n, viewDir) : float4(0, 0, 0, 0);
+            Texture2D<float4> aoTex = p.ao;
+            float3 flat = (p.flags & 1u) != 0 ? aoTex.Load(int3(id.xy, 0)).xxx : float3(1, 1, 1);
+            c = view == 9 ? gi.rgb * 3.14159 : (view == 10 ? float3(gi.a, gi.a, gi.a) : flat) / max(exposure, 1e-9);
+        }
         p.output[id.xy] = float4(c * exposure, 1.0);
         return;
     }
@@ -202,8 +225,33 @@ void main(uint3 id : SV_DispatchThreadID)
     s.ior = m.ior;
     s.opacity = base.a;
 
+    if ((p.flags & 1u) != 0)
+    {
+        Texture2D<float4> aoTex = p.ao;
+        float ao = pow(max(aoTex.Load(int3(id.xy, 0)).x, 1e-3), p.aoPower);
+        // Multi bounce approximation (Jimenez et al.): bright surfaces receive light bounced between the occluders.
+        float albedo = luminance(s.baseColor);
+        float ga = 2.0404 * albedo - 0.3324, gb = -4.7951 * albedo + 0.6417, gc = 2.7552 * albedo + 0.6903;
+        s.occlusion *= max(ao, ((ao * ga + gb) * ao + gc) * ao);
+    }
+    float4 reflection = float4(0, 0, 0, 0);
+#ifdef NOVA_RT
+    if ((p.flags & 2u) != 0 && s.roughness < 0.65)
+    {
+        RtScene sc;
+        sc.instances = p.instances;
+        sc.materials = p.materials;
+        sc.lights = p.lights;
+        sc.env = p.env;
+        sc.tlas = p.tlas;
+        StructuredBuffer<DdgiData> rtDdgi = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(p.env[0].ddgi, 0));
+        Texture2D<float4> rtDfg = p.dfg;
+        SamplerState rtSampler = p.linearClamp;
+        reflection = traceReflection(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDdgi[0], rtDfg, rtSampler);
+    }
+#endif
     LightingResources res;
     res.lights = p.lights; res.env = p.env; res.shadow = p.shadow; res.dfg = p.dfg; res.linearClamp = p.linearClamp;
-    float3 color = shadeSurface(s, viewDir, position, (inst.flags & kInstanceReceiveShadow) != 0, id.xy, f, res);
+    float3 color = shadeSurface(s, viewDir, position, (inst.flags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection);
     p.output[id.xy] = float4(color * exposure, 1.0);
 }

@@ -132,5 +132,6 @@ float3 octDecode(float2 e)
 }
 
 float sq(float x) { return x * x; }
+float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 float3 srgbToLinear(float3 c) { return select(c <= 0.04045, c / 12.92, pow((c + 0.055) / 1.055, 2.4)); }
 float3 linearToSrgb(float3 c) { return select(c <= 0.0031308, c * 12.92, 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055); }
