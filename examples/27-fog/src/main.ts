@@ -10,13 +10,13 @@ import {
 const renderer = new Renderer();
 const scene = new Scene();
 const atmosphere = new Atmosphere();
-atmosphere.setSunElevation(13, 25);   // low sun, a little to the right of straight ahead
+atmosphere.setSunElevation(11, 38);   // low sun, to the right of straight ahead
 renderer.atmosphere = atmosphere;
-renderer.toneMappingExposure = 1.2;
+renderer.toneMappingExposure = 1;
 
 const fog = renderer.fog;
 fog.enabled = true;
-fog.density = 0.022;         // 1/m at the ground: about 45 m of visibility
+fog.density = 0.014;         // 1/m at the ground: about 70 m of visibility
 fog.heightFalloff = 0.12;    // thins out above the ground
 fog.anisotropy = 0.72;       // strong forward scattering: shafts when looking toward the sun
 fog.far = 140;

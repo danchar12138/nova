@@ -47,6 +47,30 @@
       "summary": "40 runs: winners {'1': 23, '2': 17}, rolls mean 5.45 (min 4, max 7)",
       "date": "2026-12-04",
       "commit": "d356c18"
+    },
+    "t09-area-light": {
+      "passed": true,
+      "summary": "sphere top (149, 149, 149), floor under light (103, 103, 103), floor far (4, 4, 4), background (0, 0, 0)",
+      "date": "2026-12-05",
+      "commit": "e89a5aa"
+    },
+    "t10-road-decal": {
+      "passed": true,
+      "summary": "decal centre (223, 0, 28), corner (223, 0, 28), floor outside (114, 118, 127)",
+      "date": "2026-12-05",
+      "commit": "e89a5aa"
+    },
+    "t11-bloom-lamp": {
+      "passed": true,
+      "summary": "lamp (255, 255, 255), halo luminance [225, 226, 184], background (0, 0, 0)",
+      "date": "2026-12-05",
+      "commit": "e89a5aa"
+    },
+    "t12-fog": {
+      "passed": true,
+      "summary": "contrast near 109.2 (body 54 vs 163), far 1.1 (body 89 vs 88)",
+      "date": "2026-12-05",
+      "commit": "e89a5aa"
     }
   }
 }

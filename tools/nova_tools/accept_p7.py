@@ -149,7 +149,7 @@ def sequence_flip(ctx, project, args, frames, label, name):
     rc, result, err = run_engine(ctx.clone / project, ["headless=1", "hot=0", "ctl=0", "seed=1", *args], ctx.clone, timeout=1800)
     if rc != 0 or not result or not result.get("shots"):
         return None, f"{project} 运行失败（退出码 {rc}）：{err[-300:]}"
-    pngs = sorted(s for s in result["shots"] if s.endswith(".png") and "contact" not in s)
+    pngs = sorted(s for s in result["shots"] if s.endswith(".png") and not s.endswith("contact.png"))
     if len(pngs) < frames:
         return None, f"{project} 只写出 {len(pngs)} 张截图，需要 {frames}"
     out = scratch(ctx, name)

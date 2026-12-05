@@ -64,9 +64,13 @@ int3 ddgiCellOf(DdgiData d, uint cascade, int3 slot, int3 base)
     return base + ddgiPosMod(slot - base, n);
 }
 
+/// The grid is shifted by a fraction of a cell on every axis: scenes are authored on round numbers, so probes on the integer grid would
+/// sit exactly in floors and walls (y = 0) and light them with their own rays.
+static const float3 kDdgiGridOffset = float3(0.31, 0.37, 0.43);
+
 float3 ddgiProbePosition(DdgiData d, uint cascade, int3 cell)
 {
-    return float3(cell) * d.spacing[cascade];
+    return (float3(cell) + kDdgiGridOffset) * d.spacing[cascade];
 }
 
 /// Tile of a probe in the atlases, in tiles.
@@ -104,7 +108,7 @@ DdgiResult ddgiSample(DdgiData d, float3 position, float3 normal, float3 viewDir
     {
         float s = d.spacing[c];
         float3 biased = position + (normal * d.tuning.y + viewDir * d.tuning.z) * s;
-        float3 g = biased / s - float3(d.base[c].xyz);
+        float3 g = biased / s - kDdgiGridOffset - float3(d.base[c].xyz);
         float3 hi = float3(n) - 1.0 - g;
         float edge = min(min(g.x, min(g.y, g.z)), min(hi.x, min(hi.y, hi.z)));
         if (edge < 0.0)

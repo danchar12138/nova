@@ -12,5 +12,11 @@
     "args": [
       "res=1280x720"
     ]
+  },
+  "accept": {
+    "sequence": [
+      "shots=1:1010:1"
+    ],
+    "frames": 1000
   }
 }
