@@ -76,13 +76,13 @@
       "passed": true,
       "summary": "rock centres luminance [101, 96, 77], background 0",
       "date": "2026-12-05",
-      "commit": "04b2de7"
+      "commit": "caae557"
     },
     "t14-world-cells": {
       "passed": true,
       "summary": "loaded cells redness [136, 136, 136, 152, 135], far cell 0",
       "date": "2026-12-05",
-      "commit": "04b2de7"
+      "commit": "caae557"
     }
   }
 }
