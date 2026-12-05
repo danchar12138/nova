@@ -131,6 +131,26 @@ def check_bindings(root):
     return [("bindings", f"generated bindings are out of date ({stale}): run `python tools/bindgen/bindgen.py`")]
 
 
+# Files that may use the private host interface: the public API modules wrap it, the render library never does (PLAN D4, P4-6).
+PIPELINE_DIRS = ("lib/nova/render/", "lib/shaders/nova/")
+SHADER_HOMES = ("lib/shaders/", "examples/", "tests/", "third_party/", "build/")
+
+
+def check_open_pipeline(root, findings):
+    """The built-in render pipeline is open: it lives in lib/nova/render and lib/shaders/nova, uses only the public API
+    (no `nova-native` import) and no shader exists in engine C++ code (PLAN P4-6, D4)."""
+    for path in repo_files(root):
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith("lib/nova/render/") and path.suffix == ".ts":
+            if re.search(r"from\s+[\"']nova-native[\"']", path.read_text(encoding="utf-8", errors="replace")):
+                findings.append(("open-pipeline", f"{rel} imports nova-native; render code must use the public API only"))
+        if path.suffix in (".slang", ".hlsl") and not rel.startswith(SHADER_HOMES):
+            findings.append(("open-pipeline", f"{rel}: shaders belong in lib/shaders (engine), the project's shaders/ or an example"))
+        if rel.startswith("engine/") and path.suffix in CPP_SUFFIXES and not rel.startswith(("engine/gpu/", "engine/script/")):
+            if re.search(r'"[\w/]+\.slang"', path.read_text(encoding="utf-8", errors="replace")):
+                findings.append(("open-pipeline", f"{rel} names a shader file; render passes are written in lib/nova/render, not in C++"))
+
+
 def lint(root=None):
     """Returns (findings, skipped). findings is a list of (rule, message)."""
     root = root or REPO
@@ -139,6 +159,7 @@ def lint(root=None):
     check_modules(root, layers, findings)
     check_dependencies(root, layers, findings)
     check_error_table(root, findings)
+    check_open_pipeline(root, findings)
     check_hygiene(root, findings)
     findings.extend(check_clang_format(root, skipped))
     findings.extend(check_typescript(root, skipped))

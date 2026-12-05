@@ -6,6 +6,7 @@
 #include <string>
 
 #include "nova/gpu/gpu.h"
+#include "../api/asset_api.h"
 
 namespace nova::script::bind {
 
@@ -29,5 +30,7 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::ReadbackResult& out, const std:
 v8::Local<v8::Value> toJs(Ctx& c, const gpu::ReadbackResult& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::DrawArgs& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const gpu::DrawArgs& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::ImageData& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::ImageData& v);
 
 }  // namespace nova::script::bind

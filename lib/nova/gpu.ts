@@ -206,10 +206,13 @@ export class GpuTexture extends GpuObject {
         native.gpuWriteTexture(this.id, options.mip ?? 0, options.layer ?? 0, options.rowPitch ?? 0, data);
     }
 
-    /** Clears a color texture to the given color (components 0..1) at the start of the next frame's commands. */
-    clear(color: readonly [number, number, number, number] = [0, 0, 0, 1]): void {
+    /**
+     * Clears a color texture to the given color (components 0..1), or a depth texture to `depth` (1 = far for normal Z,
+     * 0 = far for the reverse-Z buffers of the built-in renderer), in recording order.
+     */
+    clear(color: readonly [number, number, number, number] = [0, 0, 0, 1], depth = 1): void {
         this.alive("clear");
-        native.gpuClearTexture(this.id, color[0], color[1], color[2], color[3], 1);
+        native.gpuClearTexture(this.id, color[0], color[1], color[2], color[3], depth);
     }
 
     /** Reads the texture back (about two frames later). */
@@ -557,6 +560,8 @@ export interface GraphicsPipelineDesc {
     depthTest?: boolean;
     depthWrite?: boolean;
     depthCompare?: string;
+    /** Vertex path: adds a per-instance input `uint instance : INSTANCE` that reads `DrawOptions.instanceBuffer` (use with `indirect` draws). */
+    instanceInput?: boolean;
     name?: string;
 }
 
@@ -570,6 +575,12 @@ export interface DrawOptions {
     instanceCount?: number;
     /** Mesh path: thread groups to launch. */
     groups?: readonly [number, number?, number?];
+    /** Per-instance uint32 values for pipelines created with `instanceInput` (a Vertex buffer); draw k reads element `startInstance` of its record. */
+    instanceBuffer?: GpuBuffer;
+    /** Byte offset into `instanceBuffer`. */
+    instanceBufferOffset?: number;
+    /** Executes `count` draws from 16-byte records {vertexCount, instanceCount, startVertex, startInstance} in an Indirect buffer (written by a compute shader). */
+    indirect?: { buffer: GpuBuffer; count: number; offset?: number };
     /** Clear the targets to this color before drawing. */
     clearColor?: readonly [number, number, number, number];
     /** Clear the depth target to this value (1 = far) before drawing. */
@@ -602,6 +613,11 @@ export class GraphicsPipeline extends GpuObject {
                 groupsX: groups[0],
                 groupsY: groups[1] ?? 1,
                 groupsZ: groups[2] ?? 1,
+                instanceBuffer: options.instanceBuffer?.id ?? 0,
+                instanceBufferOffset: options.instanceBufferOffset ?? 0,
+                indirectBuffer: options.indirect?.buffer.id ?? 0,
+                indirectOffset: options.indirect?.offset ?? 0,
+                indirectCount: options.indirect?.count ?? 0,
                 clearColor: options.clearColor !== undefined,
                 clearValue: options.clearColor ? [...options.clearColor] : [],
                 clearDepth: options.clearDepth !== undefined,

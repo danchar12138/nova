@@ -183,6 +183,9 @@ struct Gpu::Impl {
 
     // Built-in present blit.
     nvrhi::GraphicsPipelineHandle blitPipeline;
+    nvrhi::GraphicsPipelineHandle blitPipelineHdr;
+    nvrhi::FramebufferHandle blitFramebufferHdr;
+    nvrhi::ITexture* blitFramebufferHdrTarget = nullptr;
     nvrhi::SamplerHandle blitSampler;
     uint32_t blitSamplerIndex = kInvalidIndex;
     nvrhi::FramebufferHandle blitFramebuffer;
@@ -245,7 +248,9 @@ struct Gpu::Impl {
         Slot* s = find(id);
         if (!s) return;
         Retired r;
-        r.frame = currentFrame;
+        // Commands already recorded for the frame being built (frame currentFrame + 1) may still carry this resource's descriptor
+        // indices, so its slots are only reused once that frame has completed.
+        r.frame = currentFrame + 1;
         if (auto* b = std::get_if<BufferRes>(&s->value)) {
             if (b->srv != kInvalidIndex) r.resourceSlots.push_back(b->srv);
             if (b->uav != kInvalidIndex) r.resourceSlots.push_back(b->uav);
@@ -362,12 +367,14 @@ struct Gpu::Impl {
         out.framebufferInfo = fbInfo;
 
         nvrhi::RenderState rs;
+        rs.rasterState.frontCounterClockwise = true;  // front faces are counter-clockwise, like glTF and Three.js
         rs.rasterState.cullMode = g.cull == "front" ? nvrhi::RasterCullMode::Front : g.cull == "none" ? nvrhi::RasterCullMode::None : nvrhi::RasterCullMode::Back;
         rs.blendState = blendState(g.blend, fbInfo.colorFormats.size());
         rs.depthStencilState.depthTestEnable = g.depthTest;
         rs.depthStencilState.depthWriteEnable = g.depthWrite;
         rs.depthStencilState.depthFunc = g.depthCompare == "lessequal" ? nvrhi::ComparisonFunc::LessOrEqual
                                          : g.depthCompare == "greater" ? nvrhi::ComparisonFunc::Greater
+                                         : g.depthCompare == "greaterequal" ? nvrhi::ComparisonFunc::GreaterOrEqual
                                          : g.depthCompare == "always"  ? nvrhi::ComparisonFunc::Always
                                                                        : nvrhi::ComparisonFunc::Less;
 
@@ -379,6 +386,17 @@ struct Gpu::Impl {
             nvrhi::GraphicsPipelineDesc pd;
             for (const CompiledEntryPoint& e : program.entryPoints) {
                 if (e.stage == ShaderStage::Vertex) pd.VS = makeShader(e, nvrhi::ShaderType::Vertex);
+            }
+            if (g.instanceInput && pd.VS) {
+                nvrhi::VertexAttributeDesc attr;
+                attr.name = "INSTANCE";
+                attr.format = nvrhi::Format::R32_UINT;
+                attr.arraySize = 1;
+                attr.bufferIndex = 0;
+                attr.offset = 0;
+                attr.elementStride = 4;
+                attr.isInstanced = true;
+                pd.inputLayout = device->createInputLayout(&attr, 1);
             }
             pd.PS = ps;
             pd.primType = nvrhi::PrimitiveType::TriangleList;
@@ -477,6 +495,11 @@ Result<std::unique_ptr<Gpu>> Gpu::create(const GpuDesc& desc) {
         auto built = d.buildPipeline(blit);
         if (!built) return makeError(err::SHADER_1, "built-in blit shader failed: " + built.error().message);
         d.blitPipeline = blit.graphicsPipeline;
+        PipelineRes blitHdr = blit;
+        blitHdr.graphics.colorFormats = {"rgba16float"};
+        auto builtHdr = d.buildPipeline(blitHdr);
+        if (!builtHdr) return makeError(err::SHADER_1, "built-in HDR blit shader failed: " + builtHdr.error().message);
+        d.blitPipelineHdr = blitHdr.graphicsPipeline;
         auto sd = nvrhi::SamplerDesc().setAllFilters(true).setAllAddressModes(nvrhi::SamplerAddressMode::Clamp);
         d.blitSampler = d.device->createSampler(sd);
         auto slot = d.allocSamplerSlot();
@@ -498,6 +521,8 @@ void Gpu::shutdown() {
     d.framebuffers.clear();
     d.blitFramebuffer = nullptr;
     d.blitPipeline = nullptr;
+    d.blitPipelineHdr = nullptr;
+    d.blitFramebufferHdr = nullptr;
     d.blitSampler = nullptr;
     d.resourceTable = nullptr;
     d.samplerTable = nullptr;
@@ -826,7 +851,7 @@ void Gpu::shadersChanged(const std::vector<fs::path>& files) {
             if (auto* p = d.findAs<PipelineRes>(id)) {
                 // The old pipeline stays alive in `retired` until the GPU is done with it.
                 Retired r;
-                r.frame = d.currentFrame;
+                r.frame = d.currentFrame + 1;
                 r.keep = std::make_shared<PipelineRes>(*p);
                 d.retired.push_back(std::move(r));
                 *p = std::move(fresh);
@@ -928,7 +953,7 @@ static void setParams(nvrhi::ICommandList* cmd, const void* data, size_t size) {
     cmd->setPushConstants(words, kMaxParamBytes);
 }
 
-void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* colorTarget) {
+void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* sdrTarget, nvrhi::ITexture* hdrTarget) {
     Impl& d = *impl_;
     if (frame.list.empty()) return;
     nvrhi::IDevice* dev = d.device;
@@ -974,6 +999,8 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 const nvrhi::FormatInfo& info = nvrhi::getFormatInfo(t->getDesc().format);
                 if (info.hasDepth) {
                     cmd->clearDepthStencilTexture(t, nvrhi::AllSubresources, true, c.depth, false, 0);
+                } else if (info.kind == nvrhi::FormatKind::Integer) {
+                    cmd->clearTextureUInt(t, nvrhi::AllSubresources, static_cast<uint32_t>(c.color[0]));
                 } else {
                     cmd->clearTextureFloat(t, nvrhi::AllSubresources, nvrhi::Color(c.color[0], c.color[1], c.color[2], c.color[3]));
                 }
@@ -1027,7 +1054,12 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             nvrhi::IFramebuffer* fb = d.framebufferFor(colors, depth);
             if (c.clearColor) {
                 for (nvrhi::ITexture* t : colors) {
-                    cmd->clearTextureFloat(t, nvrhi::AllSubresources, nvrhi::Color(c.clearValue[0], c.clearValue[1], c.clearValue[2], c.clearValue[3]));
+                    // Integer targets take the first component as an unsigned value (all channels get it).
+                    if (nvrhi::getFormatInfo(t->getDesc().format).kind == nvrhi::FormatKind::Integer) {
+                        cmd->clearTextureUInt(t, nvrhi::AllSubresources, static_cast<uint32_t>(c.clearValue[0]));
+                    } else {
+                        cmd->clearTextureFloat(t, nvrhi::AllSubresources, nvrhi::Color(c.clearValue[0], c.clearValue[1], c.clearValue[2], c.clearValue[3]));
+                    }
                 }
             }
             if (c.clearDepth && depth) cmd->clearDepthStencilTexture(depth, nvrhi::AllSubresources, true, c.depthValue, false, 0);
@@ -1040,12 +1072,20 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 state.framebuffer = fb;
                 state.viewport = vp;
                 state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};
+                nvrhi::IBuffer* instanceBuf = c.instanceBuffer ? bufferOf(c.instanceBuffer) : nullptr;
+                nvrhi::IBuffer* indirectBuf = c.indirectBuffer ? bufferOf(c.indirectBuffer) : nullptr;
+                if (instanceBuf) state.addVertexBuffer(nvrhi::VertexBufferBinding{instanceBuf, 0, c.instanceBufferOffset});
+                if (indirectBuf) state.indirectParams = indirectBuf;
                 cmd->setGraphicsState(state);
                 setParams(cmd, c.params.data(), c.params.size());
-                nvrhi::DrawArguments args;
-                args.vertexCount = c.vertexCount;
-                args.instanceCount = std::max(1u, c.instanceCount);
-                cmd->draw(args);
+                if (indirectBuf) {
+                    cmd->drawIndirect(static_cast<uint32_t>(c.indirectOffset), c.indirectCount);
+                } else {
+                    nvrhi::DrawArguments args;
+                    args.vertexCount = c.vertexCount;
+                    args.instanceCount = std::max(1u, c.instanceCount);
+                    cmd->draw(args);
+                }
             } else {
                 nvrhi::MeshletState state;
                 state.pipeline = mp;
@@ -1122,10 +1162,15 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             d.pendingReadbacks.push_back(std::move(pr));
         } else if constexpr (std::is_same_v<T, CmdPresent>) {
             nvrhi::ITexture* src = textureOf(c.texture);
-            if (!src || !colorTarget) {
-                if (!src) missing("present", c.texture);
+            if (!src) {
+                missing("present", c.texture);
                 return;
             }
+            const bool toHdr = src->getDesc().format == nvrhi::Format::RGBA16_FLOAT;
+            nvrhi::ITexture* colorTarget = toHdr ? hdrTarget : sdrTarget;
+            if (!colorTarget) return;   // e.g. an HDR texture presented while the HDR path is off
+            nvrhi::FramebufferHandle& blitFb = toHdr ? d.blitFramebufferHdr : d.blitFramebuffer;
+            nvrhi::ITexture*& blitFbTarget = toHdr ? d.blitFramebufferHdrTarget : d.blitFramebufferTarget;
             cmd->setTextureState(src, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
             cmd->commitBarriers();
             uint32_t srvIndex = kInvalidIndex;
@@ -1137,15 +1182,15 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 log::warn(err::GPU_7, "gpu", "present(texture): the texture needs the Sampled usage bit");
                 return;
             }
-            if (d.blitFramebufferTarget != colorTarget) {
+            if (blitFbTarget != colorTarget) {
                 nvrhi::FramebufferDesc fd;
                 fd.addColorAttachment(colorTarget);
-                d.blitFramebuffer = dev->createFramebuffer(fd);
-                d.blitFramebufferTarget = colorTarget;
+                blitFb = dev->createFramebuffer(fd);
+                blitFbTarget = colorTarget;
             }
             nvrhi::GraphicsState state;
-            state.pipeline = d.blitPipeline;
-            state.framebuffer = d.blitFramebuffer;
+            state.pipeline = toHdr ? d.blitPipelineHdr : d.blitPipeline;
+            state.framebuffer = blitFb;
             const nvrhi::TextureDesc& ct = colorTarget->getDesc();
             state.viewport.addViewportAndScissorRect(nvrhi::Viewport(static_cast<float>(ct.width), static_cast<float>(ct.height)));
             state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};

@@ -38,6 +38,25 @@ def main(args):
         if entry.get("bench") and not args.bench:
             continue
         dest = DEST_ROOT / entry["dest"]
+        if "files" in entry:
+            # A set of individual files (benchmark scenes): each is verified by sha256 and skipped when already present.
+            missing = 0
+            for item in entry["files"]:
+                target = dest / item["path"]
+                if target.exists() and _sha256(target) == item["sha256"]:
+                    continue
+                missing += 1
+                target.parent.mkdir(parents=True, exist_ok=True)
+                log(f"> download {entry['name']}/{item['path']}")
+                try:
+                    urllib.request.urlretrieve(item["url"], target)
+                except OSError as exc:
+                    return summary("fetch", "failed", EXIT_ERROR, error=f"download failed for {entry['name']}/{item['path']}: {exc}")
+                if _sha256(target) != item["sha256"]:
+                    target.unlink()
+                    return summary("fetch", "failed", EXIT_ERROR, error=f"sha256 mismatch for {entry['name']}/{item['path']}")
+            (fetched if missing else up_to_date).append(entry["name"])
+            continue
         marker = dest / ".nova-fetched"
         if marker.exists() and marker.read_text(encoding="utf-8").strip() == entry["sha256"]:
             up_to_date.append(entry["name"])

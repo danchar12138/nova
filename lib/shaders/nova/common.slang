@@ -1,0 +1,136 @@
+// nova/common: GPU scene data shared by every built-in pass (and available to user shaders: `import nova.common;`).
+// The CPU side is lib/nova/render/gpuscene.ts; keep the two in sync (sizes are asserted there).
+static const uint kInvalid = 0xffffffffu;
+
+// ---- bindless access by heap index -----------------------------------------------------------------------------------
+// Resources are reached through indices into the shader-visible descriptor heap (GpuBuffer.srvIndex, GpuTexture.srvIndex).
+ByteAddressBuffer rawBuffer(uint index) { return DescriptorHandle<ByteAddressBuffer>(uint2(NonUniformResourceIndex(index), 0)); }
+Texture2D<float4> texture2D(uint index) { return DescriptorHandle<Texture2D<float4>>(uint2(NonUniformResourceIndex(index), 0)); }
+SamplerState samplerState(uint index) { return DescriptorHandle<SamplerState>(uint2(NonUniformResourceIndex(index), 0)); }
+
+// ---- per-frame constants (StructuredBuffer<FrameData>[0]) ------------------------------------------------------------
+struct FrameData
+{
+    float4x4 view;
+    float4x4 proj;
+    float4x4 viewProj;
+    float4x4 invViewProj;
+    float4x4 prevViewProj;
+    float4 cameraPosition;  // xyz meters, w = near plane
+    float4 screen;          // width, height, 1/width, 1/height (pixels)
+    float4 jitter;          // xy = this frame's projection jitter in pixels, zw = previous
+    float4 sunDirection;    // xyz = direction TOWARD the sun (unit), w = angular radius (radians)
+    float4 sunRadiance;     // rgb = illuminance (lux), w = shadow enabled
+    float4 ambient;         // rgb = uniform ambient illuminance (lux)
+    float4 environment;     // x = intensity, y = srv index of the prefiltered radiance cube-like map, z = max mip, w = exposure multiplier
+    float4 background;      // rgb = radiance shown where nothing is drawn, a = 1 when set (else black)
+    uint lightCount;
+    uint frameIndex;
+    uint flags;
+    uint pad0;
+    float4 ambientGround;   // rgb = ambient illuminance arriving from below (the ambient term blends ground -> sky by normal.y)
+};
+
+// ---- scene instances (StructuredBuffer<InstanceData>) ----------------------------------------------------------------
+struct InstanceData
+{
+    float4x4 world;
+    float4x4 prevWorld;
+    float4 normalRow0;      // inverse-transpose of the upper-left 3x3 of `world`, row by row
+    float4 normalRow1;
+    float4 normalRow2;
+    float4 bounds;          // world-space bounding sphere: xyz center, w radius
+    uint vertexBuffer;      // srv index of the vertex ByteAddressBuffer
+    uint indexBuffer;       // srv index of the uint32 index ByteAddressBuffer
+    uint material;
+    uint indexCount;
+    uint flags;             // bit 0: double sided, bit 1: mirrored (negative determinant), bit 2: back side only
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+static const uint kInstanceDoubleSided = 1u;
+static const uint kInstanceMirrored = 2u;
+static const uint kInstanceReceiveShadow = 8u;
+static const uint kInstanceCaster = 16u;   // draws into the shadow maps
+static const uint kInstanceMain = 32u;     // drawn by the visibility pass (opaque)
+static const uint kInstanceBackSide = 4u;
+
+// ---- vertices: 64 bytes, read with ByteAddressBuffer loads -----------------------------------------------------------
+static const uint kVertexStride = 64u;
+struct Vertex
+{
+    float3 position;
+    float3 normal;
+    float4 tangent;
+    float2 uv0;
+    float2 uv1;
+};
+
+Vertex loadVertex(ByteAddressBuffer buf, uint index)
+{
+    uint o = index * kVertexStride;
+    float4 a = asfloat(buf.Load4(o));       // position.xyz, normal.x
+    float4 b = asfloat(buf.Load4(o + 16));  // normal.yz, uv0.xy
+    float4 c = asfloat(buf.Load4(o + 32));  // tangent
+    float4 d = asfloat(buf.Load4(o + 48));  // uv1.xy, pad
+    Vertex v;
+    v.position = a.xyz;
+    v.normal = float3(a.w, b.x, b.y);
+    v.uv0 = b.zw;
+    v.tangent = c;
+    v.uv1 = d.xy;
+    return v;
+}
+
+// ---- materials (StructuredBuffer<MaterialData>) ----------------------------------------------------------------------
+// Texture slots hold srv indices (kInvalid = none); `samplers` packs one sampler heap index per slot.
+struct MaterialData
+{
+    float4 baseColor;        // rgb linear, a = opacity
+    float4 emission;         // rgb = emitted radiance (nit), a unused
+    float roughness;
+    float metalness;
+    float normalScale;
+    float occlusionStrength;
+    float alphaCutoff;       // > 0: alpha test
+    float coatWeight;
+    float coatRoughness;
+    float ior;
+    uint flags;              // bit 0: alpha blend
+    uint pad0;
+    uint pad1;
+    uint pad2;
+    uint tex[6];             // baseColor, metalRoughness, normal, occlusion, emissive, coat
+    uint sampler[6];
+    float4 uvTransform[6];   // scale.xy, offset.xy per slot (rotation baked into the matrix below when needed)
+};
+static const uint kTexBaseColor = 0u, kTexMetalRough = 1u, kTexNormal = 2u, kTexOcclusion = 3u, kTexEmissive = 4u, kTexCoat = 5u;
+
+// ---- lights (StructuredBuffer<LightData>) ----------------------------------------------------------------------------
+struct LightData
+{
+    float3 position;
+    float range;             // meters; 0 = unlimited
+    float3 color;            // linear RGB times intensity: candela for point/spot
+    uint type;               // 0 point, 1 spot
+    float3 direction;        // spot axis (unit, the way the light shines)
+    float spotCosOuter;
+    float spotCosInner;
+    float radius;
+    uint pad0;
+    uint pad1;
+};
+
+// ---- helpers ---------------------------------------------------------------------------------------------------------
+float3 octDecode(float2 e)
+{
+    float3 n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+    float t = saturate(-n.z);
+    n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
+    return normalize(n);
+}
+
+float sq(float x) { return x * x; }
+float3 srgbToLinear(float3 c) { return select(c <= 0.04045, c / 12.92, pow((c + 0.055) / 1.055, 2.4)); }
+float3 linearToSrgb(float3 c) { return select(c <= 0.0031308, c * 12.92, 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055); }

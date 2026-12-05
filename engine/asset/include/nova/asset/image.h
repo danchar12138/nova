@@ -1,0 +1,31 @@
+#pragma once
+
+// Image decoding and mip generation for the asset pipeline (PNG, JPG, TGA, BMP, HDR).
+
+#include <cstdint>
+#include <filesystem>
+#include <span>
+#include <vector>
+
+#include "nova/core/result.h"
+
+namespace nova::asset {
+
+/// A decoded image: RGBA8 (`hdr` false) or RGBA32F (`hdr` true), tightly packed, mip 0 only.
+struct DecodedImage {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    bool hdr = false;
+    std::vector<uint8_t> data;
+};
+
+Result<DecodedImage> decodeImageFile(const std::filesystem::path& path);
+Result<DecodedImage> decodeImageMemory(std::span<const uint8_t> bytes, const std::string& debugName);
+
+/// Full mip chain of an RGBA8 image (level 0 first, tightly packed levels back to back). `srgb` filters in linear light.
+std::vector<uint8_t> buildMipChainRgba8(const uint8_t* rgba, uint32_t width, uint32_t height, bool srgb, uint32_t* levelCount);
+
+/// Number of levels of a full chain for the given size.
+uint32_t mipLevelCount(uint32_t width, uint32_t height);
+
+}  // namespace nova::asset

@@ -1,10 +1,11 @@
 add_library(nova_app_lib STATIC
+  src/cook_command.cpp
   src/frame_renderer.cpp
   src/options.cpp
   src/run.cpp)
 nova_configure_target(nova_app_lib)
 target_include_directories(nova_app_lib PUBLIC include)
-target_link_libraries(nova_app_lib PUBLIC nova_core nova_platform nova_rhi nova_gpu nova_script nova_input nova_ctl PRIVATE nova_json psapi)
+target_link_libraries(nova_app_lib PUBLIC nova_core nova_asset nova_platform nova_rhi nova_gpu nova_script nova_input nova_ctl PRIVATE nova_json psapi)
 
 add_executable(nova src/main.cpp)
 nova_configure_target(nova)

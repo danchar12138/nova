@@ -20,3 +20,7 @@
 16. **模板转换函数的 ADL 查找**：`toJs<T>` 的特化要在使用它的模板之前声明，生成的 `bind_structs.h` 因此先给出前置声明再包含模板。
 17. **GPU 时间戳查询：相邻独立的 begin/end 对之间有约 4–5 微秒的间隙**，轻载帧里会占 20–40%，pass 之和对不上帧总时间。改成首尾相接（新 pass 的开始先于旧 pass 的结束写入），并取同一帧的 pass 与总时间配对。
 18. **暂停时主循环仍要运行**：循环帧和模拟帧必须分开计数，暂停用 `hold` 包重新呈现上一幅画面；否则 GPU 围栏、截图等待、`time.step` 都会死锁或错帧。
+19. **读写缓冲在参数块里必须传 `.uav`。** `DescriptorHandle<RWStructuredBuffer<T>>` 收到普通 `GpuBuffer` 会拿到 SRV 索引，在 NVIDIA 上"碰巧能跑"，但图的屏障不把它当作写入（相邻 dispatch 之间缺 UAV 屏障），表现为偶发的 `DXGI_ERROR_DEVICE_HUNG`。排查用 `nova run ... validation=gbv`：它会报 "Descriptor type doesn't match shader register type"。
+20. **销毁资源后，描述符槽要等"正在录制的那一帧"完成才能复用。** 同一脚本帧里已录制的命令可能还带着旧索引；槽按 `currentFrame + 1` 退役，而不是 `currentFrame`。连续创建、销毁渲染器（测试套件）时，旧版本会偶发设备挂起。
+21. **灯光方向以 `target` 为准（与 Three.js 一致）**：方向光和聚光灯从自身位置照向 `target`（默认在原点），旋转只在两点重合时使用；`light.lookAt()` 同时设置 `target`。
+22. **没有 `scene.background` 时天空是黑色**（与 Three.js 一致）。以前显示环境光颜色，白色材质在纯环境光下会与背景融为一体。

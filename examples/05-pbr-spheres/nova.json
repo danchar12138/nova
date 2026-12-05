@@ -1,0 +1,13 @@
+{
+  "name": "pbr-spheres",
+  "entry": "src/main.ts",
+  "window": {
+    "width": 1280,
+    "height": 720,
+    "title": "05 PBR spheres"
+  },
+  "golden": {
+    "frame": 60,
+    "flip_max": 0.02
+  }
+}

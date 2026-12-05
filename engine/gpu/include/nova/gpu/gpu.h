@@ -92,6 +92,7 @@ struct GraphicsPipelineDesc {
     bool depthTest = false;
     bool depthWrite = false;
     std::string depthCompare = "less";
+    bool instanceInput = false;     // vertex path: one per-instance uint32 input (`uint instance : INSTANCE`) read from DrawArgs.instanceBuffer
     std::string name;
 };
 
@@ -123,6 +124,11 @@ struct CmdDraw {
     std::vector<Id> colorTargets; Id depthTarget;
     uint32_t vertexCount; uint32_t instanceCount;
     uint32_t groupsX, groupsY, groupsZ;  // mesh path
+    Id instanceBuffer = 0;               // per-instance uint32 input (pipelines with instanceInput)
+    uint64_t instanceBufferOffset = 0;
+    Id indirectBuffer = 0;               // DrawArguments records; when set, `indirectCount` draws are executed from it
+    uint64_t indirectOffset = 0;
+    uint32_t indirectCount = 0;
     bool clearColor; float clearValue[4]; bool clearDepth; float depthValue;
     std::vector<Id> reads, writes;
 };
@@ -176,6 +182,11 @@ struct DrawArgs {
     uint32_t groupsX = 1;     // mesh path
     uint32_t groupsY = 1;     // mesh path
     uint32_t groupsZ = 1;     // mesh path
+    uint64_t instanceBuffer = 0;
+    uint64_t instanceBufferOffset = 0;
+    uint64_t indirectBuffer = 0;
+    uint64_t indirectOffset = 0;
+    uint32_t indirectCount = 0;
     bool clearColor = false;
     std::vector<float> clearValue;
     bool clearDepth = false;
@@ -233,8 +244,8 @@ public:
     void reloadAllShaders();
 
     // ---- render thread -----------------------------------------------------------------------------------------
-    /// Records every command of the frame into `cmd` (which is open). `colorTarget` receives CmdPresent.
-    void execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* colorTarget);
+    /// Records every command of the frame into `cmd` (which is open). `colorTarget` receives CmdPresent of 8-bit textures, `hdrTarget` (rgba16f, optional) that of rgba16float textures.
+    void execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* colorTarget, nvrhi::ITexture* hdrTarget = nullptr);
     /// Per-pass GPU timing: call beginFramePasses once per frame before the first passBegin; passBegin ends the
     /// previous pass and starts timing `name`; passEnd ends the last one. execute() also starts a pass per CmdPassBegin.
     void beginFramePasses(uint64_t frame);

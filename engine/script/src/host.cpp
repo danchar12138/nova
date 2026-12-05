@@ -375,7 +375,14 @@ Result<void> bundleProject(Host::Impl& impl) {
         entry.string(), "--bundle", "--format=esm", "--target=es2023", "--platform=neutral",
         "--main-fields=module,main", "--sourcemap=linked", "--sources-content=false",
         "--outfile=" + impl.bundlePath.string(), "--external:nova-native",
-        "--alias:nova=" + (cfg.libDir / "nova").string(), "--log-level=error", "--color=false", "--log-limit=0",
+        "--alias:nova=" + (cfg.libDir / "nova").string(),
+        // Three.js import paths resolve to nova so Three-style scripts run unmodified (docs/api/three-differences.md).
+        "--alias:three=" + (cfg.libDir / "nova").string(),
+        "--alias:three/addons/controls/OrbitControls.js=" + (cfg.libDir / "nova" / "controls").string(),
+        "--alias:three/examples/jsm/controls/OrbitControls.js=" + (cfg.libDir / "nova" / "controls").string(),
+        "--alias:three/addons/loaders/GLTFLoader.js=" + (cfg.libDir / "nova" / "assets").string(),
+        "--alias:three/examples/jsm/loaders/GLTFLoader.js=" + (cfg.libDir / "nova" / "assets").string(),
+        "--log-level=error", "--color=false", "--log-limit=0",
         "--tsconfig-raw={\"compilerOptions\":{\"useDefineForClassFields\":true}}"};
     platform::ProcessResult result = platform::runProcess(cfg.esbuildExe, args, cfg.projectDir, 30000);
     if (result.exitCode != 0) {
@@ -410,7 +417,8 @@ bool createContext(Host::Impl& impl) {
 
     {
         // Engine options the TS library reads once at startup (deterministic mode and its seed).
-        std::string configJson = std::format("{{\"deterministic\":{},\"seed\":{}}}", impl.cfg.deterministic ? "true" : "false", impl.cfg.seed);
+        std::string configJson = std::format("{{\"deterministic\":{},\"seed\":{},\"hdr\":{},\"width\":{},\"height\":{}}}", impl.cfg.deterministic ? "true" : "false", impl.cfg.seed, impl.cfg.hdr ? "true" : "false",
+                                        impl.cfg.windowWidth, impl.cfg.windowHeight);
         v8::Local<v8::Value> config;
         if (v8::JSON::Parse(ctx, fromUtf8(isolate, configJson)).ToLocal(&config)) {
             native->Set(ctx, fromUtf8(isolate, "config"), config).Check();

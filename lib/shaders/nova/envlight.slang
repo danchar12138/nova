@@ -1,0 +1,44 @@
+// nova/envlight: image-based lighting lookups (the maps are built by nova/env.slang, see lib/nova/render/environment.ts).
+import nova.common;
+
+static const float kEnvPi = 3.14159265358979;
+
+struct EnvData
+{
+    uint spec[8];       // srv indices of the prefiltered radiance levels, roughness = level / (levelCount - 1)
+    uint irradiance;    // srv index of the cosine-convolved map (E / pi)
+    uint levelCount;
+    uint samp;          // sampler heap index (linear, repeat)
+    uint present;       // 0: no environment
+    float intensity;
+    float rotation;     // radians around +Y
+    float2 pad;
+};
+
+float2 envDirToUv(float3 d, float rotation)
+{
+    return float2(atan2(d.x, -d.z) / (2.0 * kEnvPi) + 0.5 - rotation / (2.0 * kEnvPi), acos(clamp(d.y, -1.0, 1.0)) / kEnvPi);
+}
+
+float3 envSpecular(EnvData e, float3 dir, float roughness)
+{
+    float lod = saturate(roughness) * float(e.levelCount - 1);
+    uint i0 = min((uint)floor(lod), e.levelCount - 1);
+    uint i1 = min(i0 + 1, e.levelCount - 1);
+    float2 uv = envDirToUv(dir, e.rotation);
+    SamplerState s = samplerState(e.samp);
+    float3 a = texture2D(e.spec[i0]).SampleLevel(s, uv, 0).rgb;
+    float3 b = texture2D(e.spec[i1]).SampleLevel(s, uv, 0).rgb;
+    return lerp(a, b, lod - float(i0)) * e.intensity;
+}
+
+float3 envIrradiance(EnvData e, float3 n)
+{
+    return texture2D(e.irradiance).SampleLevel(samplerState(e.samp), envDirToUv(n, e.rotation), 0).rgb * e.intensity;
+}
+
+// Lagarde & de Rousiers: occlusion of the specular lobe from ambient occlusion.
+float specularOcclusion(float nov, float ao, float roughness)
+{
+    return saturate(pow(nov + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
+}

@@ -30,10 +30,15 @@ struct HostConfig {
     int inspectPort = 0;                // V8 inspector port, 0 = off
     bool deterministic = false;         // seeded Math.random, deterministic Date.now (PLAN section 3.10)
     uint64_t seed = 0;                  // seed of nova.random / Math.random in deterministic mode
+    bool hdr = false;                   // the HDR render path is on (native.config.hdr)
+    uint32_t windowWidth = 1280;        // initial render size in pixels (native.config.width / height)
+    uint32_t windowHeight = 720;
 };
 
 struct HostServices {
     gpu::Gpu* gpu = nullptr;
+    std::filesystem::path projectDir;   // sandbox root for fs/asset calls
+    std::filesystem::path engineDir;    // engine repository root (read only)
     /// Called with the changed .slang / .slangh files so the GPU layer can recompile affected shaders.
     std::function<void(const std::vector<std::filesystem::path>&)> shadersChanged;
 };

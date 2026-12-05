@@ -155,6 +155,17 @@ Result<void> gpuDraw(const gpu::DrawArgs& args, std::span<const uint8_t> params)
     c.groupsX = args.groupsX;
     c.groupsY = args.groupsY;
     c.groupsZ = args.groupsZ;
+    if (args.instanceBuffer) {
+        if (auto r = requireValid(*g, args.instanceBuffer, "draw instanceBuffer"); !r) return r;
+    }
+    if (args.indirectBuffer) {
+        if (auto r = requireValid(*g, args.indirectBuffer, "draw indirectBuffer"); !r) return r;
+    }
+    c.instanceBuffer = args.instanceBuffer;
+    c.instanceBufferOffset = args.instanceBufferOffset;
+    c.indirectBuffer = args.indirectBuffer;
+    c.indirectOffset = args.indirectOffset;
+    c.indirectCount = args.indirectCount;
     c.clearColor = args.clearColor;
     for (size_t i = 0; i < 4; ++i) c.clearValue[i] = i < args.clearValue.size() ? args.clearValue[i] : (i == 3 ? 1.0f : 0.0f);
     c.clearDepth = args.clearDepth;

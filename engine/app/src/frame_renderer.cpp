@@ -128,12 +128,13 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
             cmd->clearTextureFloat(hdrColor_, nvrhi::AllSubresources, clear);
         }
         if (desc_.gpu && packet.commands) {
-            desc_.gpu->execute(*packet.commands, cmd, color_);
+            desc_.gpu->execute(*packet.commands, cmd, color_, hdrColor_);
         }
     }
     if (!hold && desc_.gpu) desc_.gpu->passBegin(cmd, "engine: copy to swap chain");
     if (swapChain_) {
-        cmd->copyTexture(swapChain_->currentBackBuffer(), nvrhi::TextureSlice(), color_, nvrhi::TextureSlice());
+        // An scRGB swap chain shows the HDR target; the 8-bit target is for PNG screenshots.
+        cmd->copyTexture(swapChain_->currentBackBuffer(), nvrhi::TextureSlice(), swapChain_->hdr() ? hdrColor_ : color_, nvrhi::TextureSlice());
     }
     if (packet.screenshot) {
         cmd->copyTexture(staging_, nvrhi::TextureSlice(), color_, nvrhi::TextureSlice());

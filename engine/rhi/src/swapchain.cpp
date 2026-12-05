@@ -119,7 +119,7 @@ Result<void> SwapChain::resize(uint32_t width, uint32_t height) {
     device_->waitIdle();
     buffers_.clear();
     device_->nvrhi()->runGarbageCollection();
-    HRESULT result = native_->swapChain->ResizeBuffers(bufferCount_, width, height, DXGI_FORMAT_R8G8B8A8_UNORM,
+    HRESULT result = native_->swapChain->ResizeBuffers(bufferCount_, width, height, hdr_ ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM,
                                                        tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
     if (FAILED(result)) {
         return makeError(err::GPU_4, "ResizeBuffers failed: " + hr(result));
@@ -138,6 +138,51 @@ bool SwapChain::displayIsHdr() const {
     DXGI_OUTPUT_DESC1 desc{};
     return SUCCEEDED(output.As(&output6)) && SUCCEEDED(output6->GetDesc1(&desc)) &&
            desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+}
+
+Result<void> SwapChain::enableHdr() {
+    if (hdr_) return {};
+    device_->waitIdle();
+    buffers_.clear();
+    device_->nvrhi()->runGarbageCollection();
+    HRESULT result = native_->swapChain->ResizeBuffers(bufferCount_, width_, height_, DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                                       tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
+    if (FAILED(result)) {
+        wrapBackBuffers();
+        return makeError(err::GPU_4, "ResizeBuffers to RGBA16F failed: " + hr(result));
+    }
+    result = native_->swapChain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709);
+    if (FAILED(result)) {
+        return makeError(err::GPU_4, "SetColorSpace1(scRGB) failed: " + hr(result));
+    }
+    hdr_ = true;
+    log::info("gpu", "swap chain switched to scRGB (RGBA16F, linear Rec.709, 1.0 = 80 nits)");
+    return wrapBackBuffers();
+}
+
+DisplayInfo SwapChain::displayInfo() const {
+    DisplayInfo info;
+    ComPtr<IDXGIOutput> output;
+    if (FAILED(native_->swapChain->GetContainingOutput(&output))) return info;
+    ComPtr<IDXGIOutput6> output6;
+    DXGI_OUTPUT_DESC1 desc{};
+    if (FAILED(output.As(&output6)) || FAILED(output6->GetDesc1(&desc))) return info;
+    info.valid = true;
+    info.hdr10 = desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+    switch (desc.ColorSpace) {
+        case DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709: info.colorSpace = "sRGB (G2.2, Rec.709, full range)"; break;
+        case DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709: info.colorSpace = "scRGB (linear, Rec.709)"; break;
+        case DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020: info.colorSpace = "HDR10 (PQ, Rec.2020, full range)"; break;
+        default: info.colorSpace = std::format("DXGI color space {}", static_cast<int>(desc.ColorSpace)); break;
+    }
+    info.bitsPerColor = desc.BitsPerColor;
+    info.minLuminance = desc.MinLuminance;
+    info.maxLuminance = desc.MaxLuminance;
+    info.maxFullFrameLuminance = desc.MaxFullFrameLuminance;
+    for (int i = 0; i < 2; ++i) {
+        info.red[i] = desc.RedPrimary[i]; info.green[i] = desc.GreenPrimary[i]; info.blue[i] = desc.BluePrimary[i]; info.white[i] = desc.WhitePoint[i];
+    }
+    return info;
 }
 
 void SwapChain::releaseBuffers() {

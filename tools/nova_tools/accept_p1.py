@@ -268,6 +268,9 @@ def check_prior_phases(ctx):
     if ctx.number >= 3:
         from . import accept_p2
         suites.append(("P2", lambda: accept_p2.p2_checks(ctx)))
+    if ctx.number >= 4:
+        from . import accept_p3
+        suites.append(("P3", lambda: accept_p3.p3_checks(ctx)))
     for label, checks in suites:
         for check in checks():
             status, measured, detail = check[-1]()

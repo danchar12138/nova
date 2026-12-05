@@ -6,11 +6,11 @@ from .common import EXIT_ERROR, EXIT_USAGE, summary
 
 # Commands that exist in the plan but are delivered in a later phase.
 PLANNED = {
-    "new": "P6", "cook": "P4", "sim": "P6", "package": "P14", "asset": "P13",
+    "new": "P6", "sim": "P6", "package": "P14", "asset": "P13",
 }
 
 
-PASSTHROUGH = ("run", "ctl", "test", "record", "bench")
+PASSTHROUGH = ("run", "ctl", "test", "record", "bench", "cook")
 
 
 def build_parser():

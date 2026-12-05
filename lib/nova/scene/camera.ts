@@ -1,0 +1,63 @@
+// Cameras. The projection is nova's: infinite far plane, reverse Z (PLAN 4.5). `far` exists for Three.js compatibility
+// and only limits culling.
+import { Matrix4, Vector3 } from "../math";
+import { Object3D } from "./object3d";
+
+/** Base class of cameras. A camera looks down its local -Z axis. */
+export class Camera extends Object3D {
+    readonly isCamera = true;
+    /** World -> view. Valid after `updateMatrixWorld()`. */
+    readonly matrixWorldInverse = new Matrix4();
+    readonly projectionMatrix = new Matrix4();
+    readonly projectionMatrixInverse = new Matrix4();
+
+    constructor() {
+        super();
+        this.type = "Camera";
+    }
+    updateMatrixWorld(force = false): void {
+        super.updateMatrixWorld(force);
+        this.matrixWorldInverse.copy(this.matrixWorld).invert();
+    }
+    updateWorldMatrix(updateParents: boolean, updateChildren: boolean): void {
+        super.updateWorldMatrix(updateParents, updateChildren);
+        this.matrixWorldInverse.copy(this.matrixWorld).invert();
+    }
+}
+
+/** A perspective camera. `fov` is the vertical field of view in degrees (like Three.js). */
+export class PerspectiveCamera extends Camera {
+    readonly isPerspectiveCamera = true;
+
+    /** @param fov vertical field of view, degrees. @param near near plane, meters. @param far culling distance, meters. */
+    constructor(public fov = 50, public aspect = 1, public near = 0.1, public far = 2000) {
+        super();
+        this.type = "PerspectiveCamera";
+        this.updateProjectionMatrix();
+    }
+    /** Call after changing fov, aspect or near. */
+    updateProjectionMatrix(): void {
+        this.projectionMatrix.makePerspectiveInfiniteReverseZ((this.fov * Math.PI) / 180, this.aspect, this.near);
+        this.projectionMatrixInverse.copy(this.projectionMatrix).invert();
+    }
+}
+
+/** An orthographic camera; `left/right/top/bottom` are view-space extents in meters. */
+export class OrthographicCamera extends Camera {
+    readonly isOrthographicCamera = true;
+
+    constructor(public left = -1, public right = 1, public top = 1, public bottom = -1, public near = 0.1, public far = 2000) {
+        super();
+        this.type = "OrthographicCamera";
+        this.updateProjectionMatrix();
+    }
+    updateProjectionMatrix(): void {
+        this.projectionMatrix.makeOrthographicReverseZ(this.left, this.right, this.top, this.bottom, this.near, this.far);
+        this.projectionMatrixInverse.copy(this.projectionMatrix).invert();
+    }
+}
+
+/** World-space position of a camera. */
+export function cameraPosition(camera: Camera, target = new Vector3()): Vector3 {
+    return target.setFromMatrixPosition(camera.matrixWorld);
+}

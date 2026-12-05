@@ -1,5 +1,6 @@
 #include "nova/app/run.h"
 
+#include <map>
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -262,6 +263,20 @@ int runProject(const std::vector<std::string>& args) {
     }
     bool hdr = options.hdr == HdrMode::On || (options.hdr == HdrMode::Auto && displayHdr);
     log::info("gpu", "display HDR10: {}, HDR render path: {}", displayHdr ? "yes" : "no", hdr ? "on" : "off");
+    if (swapChain) {
+        const rhi::DisplayInfo di = swapChain->displayInfo();
+        if (di.valid) {
+            log::info("gpu", "display color space: {}, {} bits per color, luminance min {:.4f} / max {:.0f} / full-frame {:.0f} nits, primaries R({:.3f},{:.3f}) G({:.3f},{:.3f}) B({:.3f},{:.3f}) white({:.4f},{:.4f})",
+                      di.colorSpace, di.bitsPerColor, di.minLuminance, di.maxLuminance, di.maxFullFrameLuminance, di.red[0], di.red[1], di.green[0],
+                      di.green[1], di.blue[0], di.blue[1], di.white[0], di.white[1]);
+        }
+        if (hdr) {
+            if (auto r = swapChain->enableHdr(); !r) {
+                log::warn(*r.error().code, "gpu", "HDR output unavailable, presenting SDR: {}", r.error().message);
+                hdr = options.hdr == HdrMode::On;   // keep the HDR render targets (EXR screenshots) when it was requested explicitly
+            }
+        }
+    }
 
     // ---- scripts and the GPU layer: only projects with an entry module get them -------------------------------------
     const std::filesystem::path engineRoot = findEngineRoot();
@@ -306,11 +321,16 @@ int runProject(const std::vector<std::string>& args) {
         hc.inspectPort = options.inspectPort;
         hc.deterministic = deterministic;
         hc.seed = seed;
+        hc.hdr = hdr;
+        hc.windowWidth = width;
+        hc.windowHeight = height;
 #if !defined(NOVA_CONFIG_SHIPPING)
         hc.exposeGc = true;
 #endif
         script::HostServices services;
         services.gpu = gpuLayer.get();
+        services.projectDir = options.project;
+        services.engineDir = engineRoot;
         services.shadersChanged = [&](const std::vector<std::filesystem::path>& files) { gpuLayer->shadersChanged(files); };
         auto h = script::Host::create(hc, services);
         if (!h) {
@@ -635,8 +655,30 @@ int runProject(const std::vector<std::string>& args) {
         } else if (m == "eval" || m == "scene.dump" || m == "scene.query" || m == "param.list" || m == "param.get" ||
                    m == "param.set" || m == "graph.get" || m == "state.hash") {
             auto r = scriptCtl(m, params.dump());
-            if (!r) req.fail(-32000, r.error().message, r.error().code ? r.error().code->str() : err::CTL_1.str());
-            else req.respond(r.takeValue());
+            if (!r) {
+                req.fail(-32000, r.error().message, r.error().code ? r.error().code->str() : err::CTL_1.str());
+            } else if (m == "graph.get") {
+                // The full graph JSON with the GPU time of every pass of the latest finished frame (PLAN P4-10).
+                std::string text = r.takeValue();
+                auto graphs = nlohmann::json::parse(text, nullptr, false);
+                auto perf = nlohmann::json::parse(perfJson(), nullptr, false);
+                if (graphs.is_array() && perf.is_object() && perf.contains("passes")) {
+                    std::map<std::string, double> ms;
+                    for (const auto& pass : perf["passes"]) ms[pass.value("name", "")] = pass.value("gpu_ms", 0.0);
+                    for (auto& g : graphs) {
+                        if (!g.contains("passes")) continue;
+                        for (auto& pass : g["passes"]) {
+                            auto it = ms.find(pass.value("name", ""));
+                            if (it != ms.end()) pass["gpu_ms"] = it->second;
+                        }
+                        g["gpu_ms_total"] = perf.value("gpu_ms", 0.0);
+                    }
+                    text = graphs.dump();
+                }
+                req.respond(text);
+            } else {
+                req.respond(r.takeValue());
+            }
         } else {
             req.fail(-32601, "unknown method '" + m + "'; see PLAN section 8.3 or `nova ctl list`", err::CTL_1.str());
         }
@@ -918,7 +960,10 @@ int runCommandLine(const std::vector<std::string>& args) {
     if (args[0] == "run") {
         return runProject(std::vector<std::string>(args.begin() + 1, args.end()));
     }
-    std::printf("{\"nova\":\"%s\",\"result\":\"usage-error\",\"exit\":5,\"message\":\"unknown command; use run or version\"}\n",
+    if (args[0] == "cook") {
+        return runCook(std::vector<std::string>(args.begin() + 1, args.end()));
+    }
+    std::printf("{\"nova\":\"%s\",\"result\":\"usage-error\",\"exit\":5,\"message\":\"unknown command; use run, cook or version\"}\n",
                 log::jsonEscape(args[0]).c_str());
     return 5;
 }

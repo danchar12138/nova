@@ -1,0 +1,13 @@
+{
+  "name": "shadows",
+  "entry": "src/main.ts",
+  "window": {
+    "width": 1280,
+    "height": 720,
+    "title": "07 Cascaded shadows"
+  },
+  "golden": {
+    "frame": 60,
+    "flip_max": 0.02
+  }
+}
