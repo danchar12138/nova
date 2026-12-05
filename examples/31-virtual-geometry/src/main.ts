@@ -2,11 +2,13 @@
 // cluster hierarchies once (cached under .nova/) and drawn through the cluster traversal + mesh shader raster path: every cluster is picked at the
 // level whose simplification error is below one pixel, and finer pages stream in as the camera approaches. The scene is a fixed fly-in, so the
 // golden image does not depend on timing: the capture waits until the streaming has settled.
-import { DirectionalLight, Matrix4, MeshStandardMaterial, PerspectiveCamera, Renderer, Scene, VirtualGeometry, VirtualMesh } from "nova";
+import { DirectionalLight, Matrix4, MeshStandardMaterial, PerspectiveCamera, Renderer, Scene, VirtualGeometry, VirtualMesh, createSkyTexture } from "nova";
 
 const renderer = new Renderer();
 renderer.virtualGeometry.settings.blocking = true;   // deterministic: every requested page is in memory a few frames later
 const scene = new Scene();
+scene.environment = createSkyTexture();
+scene.backgroundEnvironment = true;
 
 const geometry = VirtualGeometry.bake(".nova/vg/example31.nvg", [
     { kind: "terrain", seed: 3, triangles: 1_500_000 },

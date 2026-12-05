@@ -1,9 +1,8 @@
 // Virtualized geometry runtime (PLAN 12.11 P8, docs/architecture/vgeo.md): residency of the streamed cluster pages, the GPU traversal of the
 // cluster DAGs, the mesh shader raster pass that writes the renderer's visibility buffer, and the table the material resolve reads.
-import { native } from "nova-native";
 import { renderConfig } from "../app";
 import { NovaError } from "../errors";
-import { BufferUsage, ComputePipeline, GraphicsPipeline, GpuBuffer, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createGraphicsPipeline, createTexture } from "../gpu";
+import { BufferUsage, ComputePipeline, GraphicsPipeline, GpuBuffer, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createGraphicsPipeline, createTexture, videoMemory } from "../gpu";
 import { Matrix4 } from "../math";
 import type { Material } from "../scene/material";
 import type { Mesh } from "../scene/mesh";
@@ -25,9 +24,9 @@ export class VirtualGeometrySettings {
     /** Size of the GPU page pool in MB (never more than the container has or 4 GB). 0 = automatic: what is left of the video memory budget (`renderer.vramBudget`) after everything else and 1 GB of reserve. */
     poolMB = 0;
     /** Page loads started per frame. */
-    maxLoadsPerFrame = 128;
+    maxLoadsPerFrame = 32;
     /** Page loads in flight at once. */
-    maxPending = 256;
+    maxPending = 64;
     /** Pages recorded into the pool per frame (CPU path). */
     maxUploadsPerFrame = 96;
     /** Frames a page must be unused before it can be evicted. */
@@ -167,12 +166,12 @@ export class VirtualGeometrySystem {
         const pages = geometry.pageCount;
         let poolMB = this.settings.poolMB;
         if (poolMB <= 0) {
-            const used = native.gpuVideoMemory().usageMB!;
+            const used = videoMemory().usageMB;
             poolMB = Math.max(256, this.budgetMB - used - 1024);
         }
         const poolPages = Math.max(1, Math.min(pages, Math.floor(poolMB * 1048576 / PAGE_BYTES), 32767));
         this.pool = createBuffer({ size: poolPages * PAGE_BYTES, usage: BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.Streaming, name: "nova vg pool" });
-        stats.backend = native.vgSetBackend(geometry.id, this.settings.backend, this.pool.id);
+        stats.backend = geometry.setBackend(this.settings.backend, this.pool);
         this.pageTable = createBuffer({ size: Math.max(16, pages * 4), stride: 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova vg page table" });
         const table = new Uint32Array(Math.max(4, pages)).fill(NO_PAGE);
         this.pageTable.write(table);
@@ -211,10 +210,10 @@ export class VirtualGeometrySystem {
         if (target >= old) return 0;
         // Loads still in flight write into the old pool: let them land first.
         const id = this.geometry.id;
-        while (native.vgPending(id) > 0) native.vgPoll(id, 1 << 20);
+        while (this.geometry!.pending > 0) this.geometry.poll(1 << 20);
         this.pool.dispose();
         this.pool = createBuffer({ size: target * PAGE_BYTES, usage: BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.Streaming, name: "nova vg pool" });
-        this.stats.backend = native.vgSetBackend(id, this.settings.backend, this.pool.id);
+        this.stats.backend = this.geometry.setBackend(this.settings.backend, this.pool);
         res.pageSlot.fill(-1);
         res.state.fill(0);
         res.lastUsed.fill(0);
@@ -371,7 +370,7 @@ export class VirtualGeometrySystem {
             loadPages.push(page);
             slots.push(slot);
         }
-        if (loadPages.length > 0) native.vgLoadPages(this.geometry!.id, this.pool!.id, loadPages, slots);
+        if (loadPages.length > 0) this.geometry!.loadPages(this.pool!, loadPages, slots);
         return loadPages.length;
     }
 
@@ -390,7 +389,7 @@ export class VirtualGeometrySystem {
             if (wanted.length > 0) {
                 this.lastRequestClock = this.frameClock;
                 wanted.sort((a, b) => f[b * 2 + 1]! - f[a * 2 + 1]!);
-                const budget = Math.min(settings.maxLoadsPerFrame, Math.max(0, settings.maxPending - native.vgPending(this.geometry!.id)), wanted.length);
+                const budget = Math.min(settings.maxLoadsPerFrame, Math.max(0, settings.maxPending - this.geometry!.pending), wanted.length);
                 if (budget > 0) {
                     // Pages unused for a while are the victims, the oldest (and, among equals, the finest level = highest page) first.
                     const candidates: number[] = [];
@@ -408,7 +407,7 @@ export class VirtualGeometrySystem {
         }
         const id = this.geometry!.id;
         const finishLoads = (max: number): void => {
-            for (const done of native.vgPoll(id, max)) {
+            for (const done of this.geometry!.poll(max)) {
                 const page = done.page!, slot = done.slot!;
                 res.state[page] = 2;
                 res.table[page] = slot;
@@ -418,14 +417,14 @@ export class VirtualGeometrySystem {
             }
         };
         if (settings.blocking) {
-            while (native.vgPending(id) > 0) finishLoads(1 << 20);
+            while (this.geometry!.pending > 0) finishLoads(1 << 20);
         } else {
             finishLoads(settings.maxUploadsPerFrame);
         }
         let resident = 0;
         for (let i = 0; i < res.slotPage.length; i++) if (res.slotPage[i]! >= 0 && res.state[res.slotPage[i]!] === 2 && res.pageSlot[res.slotPage[i]!] === i) resident++;
         stats.residentPages = resident;
-        stats.pendingLoads = native.vgPending(id);
+        stats.pendingLoads = this.geometry!.pending;
         stats.stableFrames = this.frameClock - this.lastRequestClock;
     }
 

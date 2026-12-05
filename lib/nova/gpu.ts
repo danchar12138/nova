@@ -813,3 +813,9 @@ export function nativePass(name: string, textures: Array<GpuTexture | null>, val
 export function nativeService(name: string, request: Record<string, unknown>): Record<string, unknown> {
     return JSON.parse(native.gpuService(name, JSON.stringify(request))) as Record<string, unknown>;
 }
+
+/** Video memory of the primary adapter as the OS reports it: what this process uses, what it may use (the budget) and the adapter's total, in MB. */
+export function videoMemory(): { usageMB: number; budgetMB: number; totalMB: number } {
+    const info = native.gpuVideoMemory();
+    return { usageMB: info.usageMB!, budgetMB: info.budgetMB!, totalMB: info.totalMB! };
+}

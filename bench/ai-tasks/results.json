@@ -71,6 +71,18 @@
       "summary": "contrast near 109.2 (body 54 vs 163), far 1.1 (body 89 vs 88)",
       "date": "2026-12-05",
       "commit": "e89a5aa"
+    },
+    "t13-virtual-rocks": {
+      "passed": true,
+      "summary": "rock centres luminance [101, 96, 77], background 0",
+      "date": "2026-12-05",
+      "commit": "04b2de7"
+    },
+    "t14-world-cells": {
+      "passed": true,
+      "summary": "loaded cells redness [136, 136, 136, 152, 135], far cell 0",
+      "date": "2026-12-05",
+      "commit": "04b2de7"
     }
   }
 }

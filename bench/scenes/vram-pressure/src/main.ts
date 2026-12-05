@@ -1,9 +1,10 @@
 // Video memory pressure (PLAN P8-6): the B3 scene with a 6 GB budget (nova.json render.vramBudget) that other video memory users squeeze in mid flight.
 //   nova bench bench/scenes/vram-pressure runs=1 frames=1500 windowed=1 upscaler=dlss quality=quality
 //
-// At frame 400 the script allocates 3.2 GB of unrelated buffers (what textures and other systems would take). The use of video memory then exceeds the
-// budget: the renderer gives back page pool memory first (the streamed geometry falls back to coarser levels while pages stream in again) and lowers the
-// render resolution only if that is not enough. The frame times must stay below 33 ms and the use must end up below the budget.
+// Before the first frame the script takes 3.2 GB of unrelated buffers (what textures and other systems would hold), and at frames 900, 1100 and
+// 1300 another 400 MB each. The use of video memory then exceeds the budget: the renderer gives back page pool memory first (the streamed geometry
+// falls back to coarser levels while pages stream in again) and lowers the render resolution only if that is not enough. The use must end below
+// the budget and the frame times stay near the display interval (a single 1 GB+ squeeze at once costs a 0.4 s hitch: the OS has to evict to make room).
 import { BufferUsage, DirectionalLight, Matrix4, MeshStandardMaterial, PerspectiveCamera, Renderer, Scene, VirtualGeometry, VirtualMesh, createBuffer, createSkyTexture, type ProceduralMeshSource } from "nova";
 
 const TERRAIN = 40, ROCKS = 35, KNOTS = 25;

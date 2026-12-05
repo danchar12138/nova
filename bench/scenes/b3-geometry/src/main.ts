@@ -5,7 +5,7 @@
 // virtualized geometry container (about 3.5 GB under .nova/, a few minutes with all cores the first time) and instanced 1,100 times (400 terrain
 // tiles of a 600 m field, 400 rocks, 300 knots: 1.1e9 triangles in the scene). A fixed flythrough (a function of the frame number) tours the
 // field at 6 to 25 m height: the cluster traversal picks the pixel accurate level of every instance and the pages stream in and out of the pool.
-import { DirectionalLight, Matrix4, MeshStandardMaterial, PerspectiveCamera, Renderer, Scene, VirtualGeometry, VirtualMesh, createSkyTexture, type ProceduralMeshSource } from "nova";
+import { DirectionalLight, Matrix4, MeshStandardMaterial, PerspectiveCamera, Renderer, renderConfig, Scene, VirtualGeometry, VirtualMesh, createSkyTexture, type ProceduralMeshSource } from "nova";
 
 const TERRAIN = 40, ROCKS = 35, KNOTS = 25;
 const TRIANGLES = 1_000_000;
@@ -65,11 +65,17 @@ const sun = new DirectionalLight(0xfff2dd, 3.5);
 sun.position.set(80, 120, 60);
 scene.add(sun);
 
+// `view=lod` (acceptance P8-2): a slow flight with every requested page loaded a few frames later, so adjacent frames differ by little more than the
+// level-of-detail changes.
+const lodRun = renderConfig.view === "lod";
+if (lodRun) renderer.virtualGeometry.settings.blocking = true;
+const speed = lodRun ? 0.04 : 1;
+
 const camera = new PerspectiveCamera(60, renderer.width / renderer.height, 0.1, 2000);
 let frame = 0;
 renderer.setAnimationLoop(() => {
     // A loop over the field: radius 150 m, height between 6 and 25 m, looking along the path and slightly down.
-    const t = frame * 0.0035;
+    const t = frame * 0.0035 * speed;
     const r = 150 + 60 * Math.sin(t * 0.7);
     const y = 15 + 9.5 * Math.sin(t * 1.3);
     camera.position.set(Math.cos(t) * r, y, Math.sin(t) * r);

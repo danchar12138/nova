@@ -97,6 +97,20 @@ export class VirtualGeometry {
         return new VirtualGeometry(result.path!);
     }
 
+    /** @internal Pages requested and not yet in the pool. */
+    get pending(): number { return native.vgPending(this.id); }
+
+    /** @internal Starts loading `pages[i]` into slot `slots[i]` of the pool buffer. */
+    loadPages(pool: GpuBuffer, pages: readonly number[], slots: readonly number[]): void {
+        native.vgLoadPages(this.id, pool.id, pages as number[], slots as number[]);
+    }
+
+    /** @internal Finishes loads that landed (at most `max`); returns the page and slot of each. */
+    poll(max: number): ReturnType<typeof native.vgPoll> { return native.vgPoll(this.id, max); }
+
+    /** @internal Chooses the page loader for `pool` ("auto", "directstorage" or "cpu"); returns the one in use. */
+    setBackend(backend: "auto" | "directstorage" | "cpu", pool: GpuBuffer): string { return native.vgSetBackend(this.id, backend, pool.id); }
+
     /** @internal Raw table of the container: "clusters" (64 bytes each), "children" (uint32), "pages" (24 bytes each). */
     table(name: "clusters" | "children" | "pages"): ArrayBuffer {
         return native.vgTable(this.id, name);

@@ -1,9 +1,8 @@
 // The built-in raster renderer (PLAN 4.6): visibility buffer -> material resolve -> HDR -> tone mapping -> present.
-import { native } from "nova-native";
 // Everything here is public API of nova: the passes are ordinary RenderGraph passes and the shaders live in lib/shaders/nova.
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createComputePipeline,
-    createGraphicsPipeline, createSampler, createTexture, nativePass, nativeService,
+    createGraphicsPipeline, createSampler, createTexture, nativePass, nativeService, videoMemory,
 } from "../gpu";
 import { RenderGraph } from "../graph";
 import { Frustum, Matrix4, Vector3 } from "../math";
@@ -442,10 +441,10 @@ export class Renderer {
         if (this.frameIndex - this.vramChecked < 16) return;
         this.vramChecked = this.frameIndex;
         let info;
-        try { info = native.gpuVideoMemory(); } catch { return; }
-        const budget = this.vramBudgetMb > 0 ? this.vramBudgetMb : info.budgetMB! * 0.8;
+        try { info = videoMemory(); } catch { return; }
+        const budget = this.vramBudgetMb > 0 ? this.vramBudgetMb : info.budgetMB * 0.8;
         const vm = this.videoMemory;
-        vm.usageMB = info.usageMB!;
+        vm.usageMB = info.usageMB;
         vm.budgetMB = budget;
         this.virtualGeometry.budgetMB = budget;
         if (this.frameIndex < this.vramHold) return;   // memory freed a moment ago is not returned to the OS yet

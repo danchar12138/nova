@@ -75,6 +75,13 @@
 - **参考路径追踪器**：`nova run <项目> mode=reference spp=N frames=2 autoshot=2`（必须带 `frames`/`autoshot`，否则不退出）；B2 参考图在 `bench/reference/`，`python tools/make_reference.py` 重新生成。
 - **场景功能**：`RectAreaLight`、IES/cookie/光照函数（示例 28）、`Decal`（29）、`MeshPhysicalMaterial.transmission` 折射（30）、`Atmosphere` 物理天空与昼夜（26）、`renderer.fog` 体积雾（27）、`renderer.post` 模块化后处理（25）。设计、偏离与已知限制见 `docs/decisions/0010-p7-render.md`、`docs/architecture/{render,post,atmosphere}.md`。
 
+**虚拟化几何与流送（P8）**：`import { VirtualGeometry, VirtualMesh, WorldPartition } from "nova"`。
+- **容器**：`VirtualGeometry.bake(".nova/vg/x.nvg", [{ kind: "rock"|"knot"|"terrain", seed, triangles }])` 烘焙程序化网格（已有同数量的就跳过；路径必须在 `.nova/` 下）或 `VirtualGeometry.open(路径)`；`new VirtualMesh(几何, 网格序号, 材质, 实例数)`，`setMatrixAt(i, 矩阵)`；一个渲染器只能用一个容器。几何按屏幕误差（1 像素）选簇层级，页由 DirectStorage（没有则 CPU）按需流入页池；`renderer.virtualGeometry.settings`（`errorPixels`、`poolMB`、`backend`、`blocking`…）和 `.stats`。
+- **世界分区**：`new WorldPartition({ cellSize, loadRadius, load(cell) {…可以是 function*…} })`，加入场景后每帧 `world.update(camera.position)`；每帧只在 `budgetMs`（2 ms）内推进加载，卸载超出 `unloadRadius` 的单元格。
+- **显存预算**：`nova.json` 的 `render.vramBudget`（MB，默认 OS 允许的 80%）；超出时先缩小页池，再降分辨率；`renderer.videoMemory` 读数。
+- **限制**：虚拟网格不进光追加速结构/阴影贴图/DDGI（P9/P10 处理）；运动矢量只有相机运动。示例 `31-virtual-geometry`；基准 `bench/scenes/{b3-geometry,world-stream,stream-bench,vram-pressure}`；设计与偏离见 `docs/decisions/0011-p8-virtual-geometry.md`、`docs/architecture/vgeo.md`。
+- **`nova bench`** 现在报告 `frame_ms.p99/max`（墙钟帧间隔）。
+
 **测试原则**：只写能抓住真实故障的最少测试，开发中只验证改动的那条路径，完整的 `nova accept` 只在阶段末跑一次。
 
 构建环境：自动查找 MSVC（PATH、`NOVA_MSVC_SETUP`、`~/tools/msvc/msvc/setup_x64.bat`、vswhere）；CMake 和 Ninja 需要在 PATH 上。**不要设置 `_CL_=/WX-`。**
