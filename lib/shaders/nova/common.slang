@@ -113,13 +113,22 @@ struct LightData
     float3 position;
     float range;             // meters; 0 = unlimited
     float3 color;            // linear RGB times intensity: candela for point/spot
-    uint type;               // 0 point, 1 spot
+    uint type;               // 0 point, 1 spot, 2 directional, 3 rectangle area light
     float3 direction;        // spot axis (unit, the way the light shines)
     float spotCosOuter;
     float spotCosInner;
-    float radius;
-    uint pad0;
+    float radius;            // meters: spherical emitter (point and spot lights)
+    uint flags;              // bit 0: rectangle light emits from both sides
     uint pad1;
+    float3 right;            // light frame (unit): rectangle width axis, IES and cookie azimuth reference
+    float halfWidth;         // rectangle half extents, meters
+    float3 up;
+    float halfHeight;
+    uint ies;                // srv index of the IES profile (r = relative candela, u = azimuth, v = angle from the axis / pi), kInvalid: none
+    uint cookie;             // srv index of the projected cookie texture (spot lights), kInvalid: none
+    float cookieScale;       // 1 / tan(cone half angle)
+    uint pad2;
+    float4 pad3;
 };
 
 // ---- helpers ---------------------------------------------------------------------------------------------------------

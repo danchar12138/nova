@@ -5,6 +5,7 @@ import nova.pbr;
 import nova.envlight;
 import nova.shadowdata;
 import nova.ddgidata;
+import nova.lightfn;
 
 struct LightingResources
 {
@@ -42,9 +43,15 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
         color += evalDirect(b, f.sunDirection.xyz, f.sunRadiance.rgb) * visibility;
     }
     // Local lights.
+    SamplerState profileSampler = r.linearClamp;
     for (uint i = 0; i < f.lightCount; i++)
     {
         LightData light = r.lights[i];
+        if (light.type == 3)
+        {
+            color += evalRectLight(b, position, light) * lightProfile(light, normalize(position - light.position), profileSampler);
+            continue;
+        }
         float3 l = light.direction;   // directional lights: direction toward the light
         float atten = 1.0;
         if (light.type != 2)
@@ -59,9 +66,16 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
                 float cd = dot(-l, light.direction);
                 atten *= smoothstep(light.spotCosOuter, light.spotCosInner, cd);
             }
+            if (atten > 0.0 && (light.ies != kInvalid || light.cookie != kInvalid))
+                atten *= lightProfile(light, -l, profileSampler);
         }
         if (atten > 0.0)
-            color += evalDirect(b, l, light.color * atten);
+        {
+            if (light.type != 2 && light.radius > 0.0)
+                color += evalSphereLight(b, position, light.position, light.radius, light.color * atten);
+            else
+                color += evalDirect(b, l, light.color * atten);
+        }
     }
     // Uniform ambient (radiance = illuminance / pi) and the environment map; the DDGI probes (when on) replace their diffuse part with
     // light that is occluded by the scene, and darken the specular part the same way.

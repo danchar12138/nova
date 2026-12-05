@@ -1,6 +1,7 @@
 // Lights with physical units (PLAN 4.5): directional = illuminance in lux, point/spot = luminous intensity in candela
 // (`power` in lumens is an alternative), ambient/hemisphere = illuminance in lux of a uniform sky.
 import { Color, Vector2, Vector3 } from "../math";
+import type { GpuTexture } from "../gpu";
 import { Object3D } from "./object3d";
 
 /** Base class of lights. A light faces its local -Z axis. */
@@ -9,6 +10,24 @@ export class Light extends Object3D {
     color: Color;
     /** Unit depends on the light type; see each subclass. */
     intensity: number;
+    /**
+     * IES photometric profile (see `parseIes`): shapes the intensity by direction around the light's axis. The light's `intensity` is the
+     * peak intensity in candela. Point, spot and rectangle lights.
+     */
+    ies: { readonly texture: GpuTexture } | null = null;
+    /**
+     * Projected texture (cookie, gobo) of a spot light: the red channel multiplies the light inside the cone (clamp to edge, black outside).
+     * Animate it with `lightFunction` or by replacing the texture each frame.
+     */
+    cookie: GpuTexture | null = null;
+    /**
+     * Light function: called every frame with the time in seconds, returns a multiplier of the light's intensity (flicker, pulse, day
+     * cycles). The multiplier is applied on top of `intensity`.
+     *
+     * @example
+     * lamp.lightFunction = (t) => 0.8 + 0.2 * Math.sin(t * 20);
+     */
+    lightFunction: ((seconds: number) => number) | null = null;
 
     constructor(color: number | string | Color = 0xffffff, intensity = 1) {
         super();
@@ -126,4 +145,28 @@ export class HemisphereLight extends Light {
         this.type = "HemisphereLight";
         this.groundColor = new Color(groundColor);
     }
+}
+
+/**
+ * A rectangular area light that emits from one side (or both with `twoSided`): `intensity` is the luminance of the surface in nits
+ * (cd/m2, like Three.js RectAreaLight); `power` converts from lumens. The light faces its local -Z axis; `width` runs along local X,
+ * `height` along local Y. Shading is exact for diffuse and a representative point approximation for specular (docs/decisions/0010).
+ */
+export class RectAreaLight extends Light {
+    readonly isRectAreaLight = true;
+    /** Size along the local X axis, meters. */
+    width: number;
+    /** Size along the local Y axis, meters. */
+    height: number;
+    /** Emit from the back side as well. */
+    twoSided = false;
+    constructor(color: number | string | Color = 0xffffff, intensity = 1, width = 1, height = 1) {
+        super(color, intensity);
+        this.type = "RectAreaLight";
+        this.width = width;
+        this.height = height;
+    }
+    /** Luminous flux in lumens of a Lambertian emitter: pi * luminance * area (times 2 when two sided). */
+    get power(): number { return this.intensity * Math.PI * this.width * this.height * (this.twoSided ? 2 : 1); }
+    set power(lumens: number) { this.intensity = lumens / (Math.PI * this.width * this.height * (this.twoSided ? 2 : 1)); }
 }

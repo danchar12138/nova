@@ -44,6 +44,7 @@ void main(uint3 id : SV_DispatchThreadID)
     sc.lights = p.lights;
     sc.env = p.env;
     sc.tlas = p.tlas;
+    sc.linearClamp = p.linearClamp;
 
     int3 slot = ddgiSlotOf(d, probe % d.counts.w);
     float3 origin = ddgiProbePosition(d, cascade, ddgiCellOf(d, cascade, slot, d.base[cascade].xyz));

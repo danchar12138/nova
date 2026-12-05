@@ -3,6 +3,7 @@
 import nova.common;
 import nova.pbr;
 import nova.envlight;
+import nova.lightfn;
 
 /// Everything a ray needs: the scene buffers and the TLAS (all bindless handles of the caller's parameter block).
 struct RtScene
@@ -12,6 +13,7 @@ struct RtScene
     DescriptorHandle<StructuredBuffer<LightData>> lights;
     DescriptorHandle<StructuredBuffer<EnvData>> env;
     DescriptorHandle<RaytracingAccelerationStructure> tlas;
+    DescriptorHandle<SamplerState> linearClamp;
 };
 
 // ---- random numbers ----------------------------------------------------------------------------------------------------
@@ -338,12 +340,31 @@ float3 directLight(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rn
         last = first + 1;
         scale = float(count);
     }
+    SamplerState profileSampler = sc.linearClamp;
     for (uint i = first; i < last; i++)
     {
         LightData light = sc.lights[i];
+        if (light.type == 3)
+        {
+            // Rectangle: one point sampled uniformly on the emitting surface, shadow ray to it.
+            float3 pointOnLight = light.position + light.right * ((nextFloat(rng) * 2.0 - 1.0) * light.halfWidth) + light.up * ((nextFloat(rng) * 2.0 - 1.0) * light.halfHeight);
+            float3 toLight = pointOnLight - h.position;
+            float dist = max(length(toLight), 1e-3);
+            float3 l = toLight / dist;
+            float cosEmit = dot(-l, light.direction);
+            if ((light.flags & 1u) != 0u)
+                cosEmit = abs(cosEmit);
+            if (cosEmit > 0.0 && dot(l, h.s.geometricNormal) > 0.0 && !occluded(sc, origin, l, dist - 2e-3, rng))
+            {
+                float area = 4.0 * light.halfWidth * light.halfHeight;
+                color += evalDirect(b, l, light.color * (cosEmit * area / (dist * dist))) * lightProfile(light, -l, profileSampler) * scale;
+            }
+            continue;
+        }
         float3 l = light.direction;
         float atten = 1.0;
         float dist = 1e6;
+        float solid = 1.0;
         if (light.type != 2)
         {
             float3 toLight = light.position - h.position;
@@ -353,9 +374,23 @@ float3 directLight(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rn
             atten = rangeWindow(dist, light.range) / dist2;
             if (light.type == 1)
                 atten *= smoothstep(light.spotCosOuter, light.spotCosInner, dot(-l, light.direction));
+            if (atten > 0.0 && (light.ies != kInvalid || light.cookie != kInvalid))
+                atten *= lightProfile(light, -l, profileSampler);
+            if (light.radius > 0.0 && dist > light.radius)
+            {
+                // Spherical emitter: sample a direction inside the cone it subtends; the intensity stays the same (radiance = I / (pi r^2)).
+                float sinT = light.radius / dist;
+                float cosT = sqrt(max(0.0, 1.0 - sinT * sinT));
+                float3 t, bt;
+                orthonormalBasis(l, t, bt);
+                float cs = 1.0 - nextFloat(rng) * (1.0 - cosT);
+                float sn = sqrt(max(0.0, 1.0 - cs * cs));
+                float ph = 2.0 * kPi * nextFloat(rng);
+                l = normalize(t * (sn * cos(ph)) + bt * (sn * sin(ph)) + l * cs);
+            }
         }
         if (atten > 0.0 && dot(l, h.s.geometricNormal) > 0.0 && !occluded(sc, origin, l, dist - 2e-3, rng))
-            color += evalDirect(b, l, light.color * atten) * scale;
+            color += evalDirect(b, l, light.color * atten * solid) * scale;
     }
     return color;
 }

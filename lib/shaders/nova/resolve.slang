@@ -244,6 +244,7 @@ void main(uint3 id : SV_DispatchThreadID)
         sc.lights = p.lights;
         sc.env = p.env;
         sc.tlas = p.tlas;
+        sc.linearClamp = p.linearClamp;
         StructuredBuffer<DdgiData> rtDdgi = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(p.env[0].ddgi, 0));
         Texture2D<float4> rtDfg = p.dfg;
         SamplerState rtSampler = p.linearClamp;

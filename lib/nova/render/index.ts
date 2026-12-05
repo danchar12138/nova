@@ -13,3 +13,4 @@ export type { DdgiInputs } from "./ddgi";
 export { AmbientOcclusion } from "./ao";
 export { PostEffect, PostStack } from "./post";
 export type { PhysicalCameraSettings, PostContext } from "./post";
+export { IesProfile, parseIes } from "./ies";

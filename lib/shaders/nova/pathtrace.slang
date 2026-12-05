@@ -117,6 +117,7 @@ void main(uint3 id : SV_DispatchThreadID)
     sc.lights = p.lights;
     sc.env = p.env;
     sc.tlas = p.tlas;
+    sc.linearClamp = p.linearClamp;
     float exposure = f.environment.w;
     float3 sum = float3(0, 0, 0);
     for (uint s = 0; s < p.sampleCount; s++)

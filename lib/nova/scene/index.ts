@@ -1,7 +1,7 @@
 // nova/scene: the L3 scene API with Three.js names.
 export { Object3D, Group, Scene } from "./object3d";
 export { Camera, PerspectiveCamera, OrthographicCamera } from "./camera";
-export { Light, DirectionalLight, PointLight, SpotLight, AmbientLight, HemisphereLight } from "./light";
+export { Light, DirectionalLight, PointLight, SpotLight, AmbientLight, HemisphereLight, RectAreaLight } from "./light";
 export { BufferAttribute, BufferGeometry } from "./geometry";
 export { BoxGeometry, PlaneGeometry, SphereGeometry, CylinderGeometry, ConeGeometry, TorusGeometry, TorusKnotGeometry, CapsuleGeometry, CircleGeometry, RingGeometry } from "./geometries";
 export {

@@ -9,7 +9,7 @@ import { Frustum, Matrix4, Vector3 } from "../math";
 import { NovaError } from "../errors";
 import type { Camera } from "../scene/camera";
 import {
-    AmbientLight, DirectionalLight, HemisphereLight, Light, PointLight, SpotLight,
+    AmbientLight, RectAreaLight, DirectionalLight, HemisphereLight, Light, PointLight, SpotLight,
 } from "../scene/light";
 import { Material, SlangMaterial } from "../scene/material";
 import { InstancedMesh, Mesh } from "../scene/mesh";
@@ -824,7 +824,7 @@ export class Renderer {
         }
 
         // Lights.
-        const localLights = lights.filter((l) => l instanceof PointLight || l instanceof SpotLight || (l instanceof DirectionalLight));
+        const localLights = lights.filter((l) => l instanceof PointLight || l instanceof SpotLight || l instanceof RectAreaLight || (l instanceof DirectionalLight));
         let sun: DirectionalLight | null = null;
         const lightFloats = new Float32Array(Math.max(1, localLights.length) * LIGHT_FLOATS);
         const lightUints = new Uint32Array(lightFloats.buffer);
@@ -839,15 +839,25 @@ export class Renderer {
                 ambient.add(new Vector3(light.color.r, light.color.g, light.color.b).multiplyScalar(light.intensity));
                 ambientGround.add(new Vector3(light.groundColor.r, light.groundColor.g, light.groundColor.b).multiplyScalar(light.intensity));
             } else if (light instanceof DirectionalLight && !sun) sun = light;
-            else if (light instanceof DirectionalLight || light instanceof PointLight || light instanceof SpotLight) {
+            else if (light instanceof DirectionalLight || light instanceof PointLight || light instanceof SpotLight || light instanceof RectAreaLight) {
                 const o = lightCount * LIGHT_FLOATS;
                 const pos = light.getWorldPosition();
                 const dir = light.getLightDirection();
                 lightFloats[o] = pos.x; lightFloats[o + 1] = pos.y; lightFloats[o + 2] = pos.z;
-                lightFloats[o + 3] = light instanceof DirectionalLight ? 0 : light.distance;
-                lightFloats[o + 4] = light.color.r * light.intensity; lightFloats[o + 5] = light.color.g * light.intensity; lightFloats[o + 6] = light.color.b * light.intensity;
-                lightUints[o + 7] = light instanceof SpotLight ? 1 : light instanceof DirectionalLight ? 2 : 0;
-                if (light instanceof DirectionalLight) {
+                lightFloats[o + 3] = light instanceof DirectionalLight || light instanceof RectAreaLight ? 0 : light.distance;
+                const fn = light.lightFunction ? light.lightFunction(time.elapsed) : 1;
+                const gain = light.intensity * (Number.isFinite(fn) ? fn : 1);
+                lightFloats[o + 4] = light.color.r * gain; lightFloats[o + 5] = light.color.g * gain; lightFloats[o + 6] = light.color.b * gain;
+                lightUints[o + 7] = light instanceof RectAreaLight ? 3 : light instanceof SpotLight ? 1 : light instanceof DirectionalLight ? 2 : 0;
+                if (light instanceof RectAreaLight) {
+                    // The rectangle faces local -Z, its width runs along local X and its height along local Y.
+                    const facing = new Vector3(0, 0, -1).transformDirection(light.matrixWorld);
+                    lightFloats[o + 8] = facing.x; lightFloats[o + 9] = facing.y; lightFloats[o + 10] = facing.z;
+                    lightUints[o + 14] = light.twoSided ? 1 : 0;
+                    const rx = new Vector3(1, 0, 0).transformDirection(light.matrixWorld), ry = new Vector3(0, 1, 0).transformDirection(light.matrixWorld);
+                    lightFloats.set([rx.x, rx.y, rx.z, light.width / 2, ry.x, ry.y, ry.z, light.height / 2], o + 16);
+                    lightFloats[o + 3] = 0;
+                } else if (light instanceof DirectionalLight) {
                     // Directional light: the "direction" field is the direction toward the light, the shader treats type 2 specially.
                     lightFloats[o + 8] = -dir.x; lightFloats[o + 9] = -dir.y; lightFloats[o + 10] = -dir.z;
                 } else {
@@ -858,6 +868,16 @@ export class Renderer {
                     lightFloats[o + 11] = Math.cos(light.angle); lightFloats[o + 12] = Math.cos(inner);
                 }
                 lightFloats[o + 13] = "radius" in light ? (light as PointLight).radius : 0;
+                if (!(light instanceof RectAreaLight)) {
+                    // Frame for IES azimuth and cookie projection: any stable pair of axes around the light direction.
+                    const axis = new Vector3(lightFloats[o + 8]!, lightFloats[o + 9]!, lightFloats[o + 10]!).normalize();
+                    const ref = Math.abs(axis.y) > 0.99 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
+                    const rx = new Vector3().crossVectors(ref, axis).normalize(), ry = new Vector3().crossVectors(axis, rx);
+                    lightFloats.set([rx.x, rx.y, rx.z, 0, ry.x, ry.y, ry.z, 0], o + 16);
+                }
+                lightUints[o + 24] = light.ies ? light.ies.texture.srvIndex : 0xffffffff;
+                lightUints[o + 25] = light.cookie && light instanceof SpotLight ? light.cookie.srvIndex : 0xffffffff;
+                lightFloats[o + 26] = light instanceof SpotLight ? 1 / Math.tan(Math.max(light.angle, 1e-3)) : 1;
                 lightCount++;
             }
         }
