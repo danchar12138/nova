@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 
 #include "nova/core/result.h"
@@ -16,6 +17,7 @@
 struct ID3D12Device;
 struct ID3D12CommandQueue;
 struct IDXGIFactory6;
+struct IUnknown;
 
 namespace nova::rhi {
 
@@ -25,8 +27,17 @@ enum class ValidationMode {
     GpuBased,   // debug layer + GPU-based validation (slow)
 };
 
+/// Entry points that create the DXGI factory and the D3D12 device. A layer that proxies D3D12/DXGI (NVIDIA Streamline's
+/// interposer) passes its own exports here; null means the system's.
+using CreateFactoryFn = long(__stdcall*)(unsigned int flags, const void* riid, void** factory);
+using CreateDeviceFn = long(__stdcall*)(IUnknown* adapter, int featureLevel, const void* riid, void** device);
+
 struct DeviceDesc {
     platform::AdapterInfo adapter;
+    CreateFactoryFn createFactory = nullptr;
+    CreateDeviceFn createDevice = nullptr;
+    /// Called right after the D3D12 device exists, before any other call is made on it (Streamline's slSetD3DDevice must come first).
+    std::function<void(ID3D12Device*)> onDeviceCreated;
     ValidationMode validation = ValidationMode::Off;
     /// DRED reports and other GPU crash files are written here.
     std::filesystem::path crashDir;

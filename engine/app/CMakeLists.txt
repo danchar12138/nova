@@ -2,14 +2,16 @@ add_library(nova_app_lib STATIC
   src/cook_command.cpp
   src/frame_renderer.cpp
   src/options.cpp
+  src/upscaling.cpp
   src/run.cpp)
 nova_configure_target(nova_app_lib)
 target_include_directories(nova_app_lib PUBLIC include)
-target_link_libraries(nova_app_lib PUBLIC nova_core nova_asset nova_platform nova_rhi nova_gpu nova_script nova_input nova_ctl PRIVATE nova_json psapi)
+target_link_libraries(nova_app_lib PUBLIC nova_core nova_asset nova_platform nova_rhi nova_gpu nova_render nova_script nova_input nova_ctl PRIVATE nova_json psapi)
 
 add_executable(nova src/main.cpp)
 nova_configure_target(nova)
 target_link_libraries(nova PRIVATE nova_app_lib)
+nova_copy_streamline(nova)
 
 # Agility SDK runtime next to the executable (see D3D12SDKPath in main.cpp). The debug layer DLL is not shipped in
 # Shipping builds.

@@ -158,6 +158,8 @@ struct Gpu::Impl {
     std::vector<uint32_t> freeResourceSlots, freeSamplerSlots;
     uint32_t nextResourceSlot = 0, nextSamplerSlot = 0;
 
+    std::map<std::string, NativeHandler> natives;
+    std::map<std::string, ServiceHandler> services;
     std::vector<Slot> slots;
     std::vector<uint32_t> freeSlots;
     std::deque<Retired> retired;
@@ -1160,6 +1162,20 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             pr.format = nvrhi::getFormatInfo(td.format).name;
             std::lock_guard lock(d.mutex);
             d.pendingReadbacks.push_back(std::move(pr));
+        } else if constexpr (std::is_same_v<T, CmdNative>) {
+            auto it = d.natives.find(c.name);
+            if (it == d.natives.end()) {
+                log::warn(err::GPU_7, "gpu", "frame {}: no native handler named '{}' is registered, command skipped", frame.frame, c.name);
+                return;
+            }
+            NativeCall call;
+            call.cmd = cmd;
+            call.frame = frame.frame;
+            call.values = &c.values;
+            for (Id id : c.textures) call.textures.push_back(id ? textureOf(id) : nullptr);
+            it->second(call);
+            // The handler recorded raw D3D12 commands behind NVRHI's back: its cached state is no longer valid (PLAN appendix A.1).
+            cmd->clearState();
         } else if constexpr (std::is_same_v<T, CmdPresent>) {
             nvrhi::ITexture* src = textureOf(c.texture);
             if (!src) {
@@ -1203,6 +1219,27 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
         }
       }, command);
     }
+}
+
+void Gpu::registerNative(const std::string& name, NativeHandler handler) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->natives[name] = std::move(handler);
+}
+
+void Gpu::registerService(const std::string& name, ServiceHandler handler) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->services[name] = std::move(handler);
+}
+
+Result<std::string> Gpu::callService(const std::string& name, const std::string& requestJson) {
+    ServiceHandler handler;
+    {
+        std::lock_guard lock(impl_->mutex);
+        auto it = impl_->services.find(name);
+        if (it == impl_->services.end()) return makeError(err::GPU_7, "no native service named '" + name + "' is registered");
+        handler = it->second;
+    }
+    return handler(requestJson);
 }
 
 void Gpu::beginFramePasses(uint64_t frame) {

@@ -112,6 +112,13 @@ Result<void> SwapChain::present(bool vsync) {
     return {};
 }
 
+bool SwapChain::presentCount(uint32_t* count) const {
+    DXGI_FRAME_STATISTICS stats{};
+    if (FAILED(native_->swapChain->GetFrameStatistics(&stats))) return false;
+    *count = stats.PresentCount;
+    return true;
+}
+
 Result<void> SwapChain::resize(uint32_t width, uint32_t height) {
     if (width == 0 || height == 0 || (width == width_ && height == height_)) {
         return {};

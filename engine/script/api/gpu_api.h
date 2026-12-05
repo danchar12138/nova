@@ -113,4 +113,13 @@ Result<void> gpuPresent(uint64_t texture);
 /// Starts a named pass: GPU time from here to the next pass (or the end of the frame) is reported under `name` by ctl perf.
 void gpuPassBegin(std::string name);
 
+// @fn
+/// Runs a native handler (registered by the application, e.g. "streamline.frame") at this point of the frame. `textures` are passed
+/// through as NVRHI textures (0 = none); `values` is handler specific. See docs/architecture/render.md for the handlers.
+Result<void> gpuNative(const gpu::NativeArgs& args);
+
+// @fn
+/// Calls a synchronous native service (for example "upscaler") with a JSON request and returns its JSON reply. Services run on the game thread.
+Result<std::string> gpuService(const std::string& name, const std::string& requestJson);
+
 }  // namespace nova::script::api

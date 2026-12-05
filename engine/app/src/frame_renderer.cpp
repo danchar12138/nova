@@ -114,6 +114,8 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
         nv->resetTimerQuery(timers_[timerSlot]);
     }
 
+    render::Streamline* sl = desc_.streamline;
+    if (sl) sl->marker(render::Streamline::Marker::RenderSubmitStart, packet.frame);
     nvrhi::ICommandList* cmd = commandList_.Get();
     cmd->open();
     if (!hold) {
@@ -147,12 +149,25 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
     cmd->close();
     nv->executeCommandList(cmd);
     if (!hold) timerFrame_[timerSlot] = packet.frame;
+    if (sl) sl->marker(render::Streamline::Marker::RenderSubmitEnd, packet.frame);
 
     if (swapChain_) {
         NOVA_ZONE("present");
+        if (sl) sl->marker(render::Streamline::Marker::PresentStart, packet.frame);
         if (auto r = swapChain_->present(desc_.vsync); !r) {
             return r;
         }
+        if (sl) {
+            sl->marker(render::Streamline::Marker::PresentEnd, packet.frame);
+            if (sl->features().frameGeneration && (sl->frameGeneration() > 1 || packet.frame <= 3)) {
+                const render::FrameGenerationState state = sl->frameGenerationState();
+                if (stats && state.valid && state.framesPresented > 0) stats->framesShown = state.framesPresented;
+            }
+        }
+    }
+    if (swapChain_ && stats && !hold) {
+        uint32_t count = 0;
+        if (swapChain_->presentCount(&count)) stats->presentCount = count;
     }
     frameFence_[slot] = device_->signalFence();
     nv->runGarbageCollection();

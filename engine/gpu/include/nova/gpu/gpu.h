@@ -137,11 +137,14 @@ struct CmdCopyTexture { Id src; Id dst; };
 struct CmdReadBuffer { Id buffer; uint64_t offset; uint64_t size; uint64_t ticket; };
 struct CmdReadTexture { Id texture; uint64_t ticket; };
 struct CmdPresent { Id texture; };
+/// Runs a native handler registered by the application (Streamline, other vendor SDKs) at this point of the frame. `textures` are
+/// resolved to the NVRHI textures of the ids (null for 0 or stale ids); `values` is handler specific.
+struct CmdNative { std::string name; std::vector<Id> textures; std::vector<double> values; };
 /// Starts a named pass: the GPU time up to the next CmdPassBegin (or the end of the frame) is attributed to it.
 struct CmdPassBegin { std::string name; };
 
 using Command = std::variant<CmdWriteBuffer, CmdWriteTexture, CmdClearTexture, CmdDispatch, CmdDraw, CmdCopyBuffer, CmdCopyTexture,
-                             CmdReadBuffer, CmdReadTexture, CmdPresent, CmdPassBegin>;
+                             CmdReadBuffer, CmdReadTexture, CmdPresent, CmdPassBegin, CmdNative>;
 
 /// GPU time of one named pass of a finished frame.
 struct PassTiming {
@@ -195,6 +198,24 @@ struct DrawArgs {
     std::vector<uint64_t> writes;
 };
 
+/// Arguments of a native handler call (render thread).
+struct NativeCall {
+    nvrhi::ICommandList* cmd = nullptr;
+    uint64_t frame = 0;
+    std::vector<nvrhi::ITexture*> textures;
+    const std::vector<double>* values = nullptr;
+};
+using NativeHandler = std::function<void(const NativeCall&)>;
+/// Synchronous request from scripts (game thread): JSON in, JSON out.
+using ServiceHandler = std::function<std::string(const std::string& requestJson)>;
+
+// @struct
+struct NativeArgs {
+    std::string name;
+    std::vector<uint64_t> textures;
+    std::vector<double> values;
+};
+
 struct GpuDesc {
     rhi::Device* device = nullptr;
     std::filesystem::path shaderDir;     // project shaders/ directory (relative shader paths resolve here)
@@ -237,6 +258,14 @@ public:
     std::shared_ptr<FrameCommands> takeFrame(uint64_t frame);
     /// Readbacks that finished since the last call.
     std::vector<ReadbackResult> pollReadbacks();
+
+    // ---- native extensions (the application registers them before the first frame) ---------------------------------------------
+    /// Registers a handler that a script can call with CmdNative. The command list state is invalidated after every call.
+    void registerNative(const std::string& name, NativeHandler handler);
+    /// Registers a synchronous service scripts reach through native.gpuService.
+    void registerService(const std::string& name, ServiceHandler handler);
+    /// Calls a service; fails with GPU_7 when no service has that name.
+    Result<std::string> callService(const std::string& name, const std::string& requestJson);
 
     // ---- shader hot reload (game thread) -----------------------------------------------------------------------
     void shadersChanged(const std::vector<std::filesystem::path>& files);

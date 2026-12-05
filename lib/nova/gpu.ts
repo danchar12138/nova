@@ -667,3 +667,23 @@ export const createSampler = (desc?: SamplerDesc): GpuSampler => new GpuSampler(
 export const createComputePipeline = (desc: ComputePipelineDesc): ComputePipeline => new ComputePipeline(desc);
 /** Compiles a Slang raster pipeline. Shorthand for `new GraphicsPipeline(desc)`. */
 export const createGraphicsPipeline = (desc: GraphicsPipelineDesc): GraphicsPipeline => new GraphicsPipeline(desc);
+
+// ---- native extensions ----------------------------------------------------------------------------------------------
+
+/**
+ * Runs a native pass registered by the engine (for example "streamline.frame", which feeds DLSS and frame generation) at this
+ * point of the frame. `textures` are handed over as GPU textures; `values` is handler specific (units are the handler's).
+ */
+export function nativePass(name: string, textures: Array<GpuTexture | null>, values: number[]): void {
+    const ids = textures.map((t) => {
+        if (!t) return 0;
+        t["alive"](`nativePass ${name}`);
+        return t.id;
+    });
+    native.gpuNative({ name, textures: ids, values });
+}
+
+/** Calls a synchronous native service (for example "upscaler") with a JSON-compatible request and returns its reply. */
+export function nativeService(name: string, request: Record<string, unknown>): Record<string, unknown> {
+    return JSON.parse(native.gpuService(name, JSON.stringify(request))) as Record<string, unknown>;
+}

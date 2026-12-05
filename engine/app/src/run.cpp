@@ -19,6 +19,7 @@
 
 #include "nova/app/frame_renderer.h"
 #include "nova/app/options.h"
+#include "nova/app/upscaling.h"
 #include "nova/core/clock.h"
 #include "nova/core/image_io.h"
 #include "nova/core/fatal.h"
@@ -218,10 +219,13 @@ int runProject(const std::vector<std::string>& args) {
         injectAtStart(options, nullptr);
     }
 
+    // Streamline must load before the device: it proxies D3D12 and DXGI (PLAN section 4.7).
+    std::unique_ptr<Upscaling> upscaling = Upscaling::create(options, adapter, platform::exeDir());
     rhi::DeviceDesc dd;
     dd.adapter = adapter;
     dd.validation = options.validation;
     dd.crashDir = options.novaDir() / "crash";
+    upscaling->configureDevice(dd);
     auto created = rhi::Device::create(dd);
     if (!created) {
         fatal(*created.error().code, "gpu", created.error().message);
@@ -243,6 +247,7 @@ int runProject(const std::vector<std::string>& args) {
                                                           log::jsonEscape(message), summaryBase(adapter.name)));
     }
     const rhi::ValidationMode effectiveValidation = device->validation();
+    upscaling->attach(*device);
     injectAtStart(options, device.get());
 
     uint32_t width = window ? window->width() : options.width;
@@ -296,6 +301,7 @@ int runProject(const std::vector<std::string>& args) {
             fatal(*g.error().code, "gpu", g.error().message);
         }
         gpuLayer = g.takeValue();
+        upscaling->registerWith(*gpuLayer);
     }
 
     FrameRenderer::Desc rd;
@@ -303,6 +309,7 @@ int runProject(const std::vector<std::string>& args) {
     rd.clearColor = options.clearColor;
     rd.hdr = hdr;
     rd.vsync = options.vsync;
+    rd.streamline = upscaling->streamline();
     auto rendererResult = FrameRenderer::create(*device, swapChain.get(), width, height, rd);
     if (!rendererResult) {
         fatal(*rendererResult.error().code, "gpu", rendererResult.error().message);
@@ -322,6 +329,7 @@ int runProject(const std::vector<std::string>& args) {
         hc.deterministic = deterministic;
         hc.seed = seed;
         hc.hdr = hdr;
+        hc.renderConfigJson = upscaling->configJson();
         hc.windowWidth = width;
         hc.windowHeight = height;
 #if !defined(NOVA_CONFIG_SHIPPING)
@@ -411,6 +419,9 @@ int runProject(const std::vector<std::string>& args) {
     uint64_t framesRendered = 0;
     double firstFrameMs = 0.0;
     double lastGpuMs = 0.0, lastRenderCpuMs = 0.0, lastScriptMs = 0.0;
+    // Frame rate bookkeeping after warm-up: rendered frames, frames the display showed (frame generation), and the wall time between.
+    uint64_t rateStartNs = 0, rateLastNs = 0, rateFrames = 0, rateShown = 0;
+    uint32_t presentFirst = 0, presentLast = 0;   // DXGI present statistics at the start and end of the measured interval
 
     std::thread renderThread([&] {
         FramePacket packet;
@@ -455,6 +466,17 @@ int runProject(const std::vector<std::string>& args) {
             cpuAll.push_back(stats.cpuMs);
             if (framesRendered > kWarmupFrames) cpuMs.push_back(stats.cpuMs);
             lastRenderCpuMs = stats.cpuMs;
+            if (framesRendered > kWarmupFrames) {
+                const uint64_t now = nowNs();
+                if (rateStartNs == 0) rateStartNs = now;
+                rateLastNs = now;
+                ++rateFrames;
+                rateShown += stats.framesShown;
+                if (stats.presentCount != 0) {
+                    if (rateFrames == 1) presentFirst = stats.presentCount;
+                    presentLast = stats.presentCount;
+                }
+            }
             if (stats.gpuMs >= 0) {
                 gpuAll.push_back(stats.gpuMs);
                 if (framesRendered > kWarmupFrames) gpuMs.push_back(stats.gpuMs);
@@ -489,6 +511,33 @@ int runProject(const std::vector<std::string>& args) {
                            timeState.paused ? "true" : "false", timeState.scale, deterministic ? "true" : "false");
     };
 
+    auto displayRatesJson = [&]() -> nlohmann::json {
+        double renderFps = 0, displayFps = 0;
+        {
+            std::lock_guard lock(statsMutex);
+            if (rateFrames > 1 && rateLastNs > rateStartNs) {
+                const double seconds = static_cast<double>(rateLastNs - rateStartNs) / 1.0e9;
+                renderFps = static_cast<double>(rateFrames - 1) / seconds;
+                displayFps = renderFps * static_cast<double>(rateShown) / static_cast<double>(rateFrames);
+            }
+        }
+        nlohmann::json j = {{"render_fps", renderFps}, {"display_fps", displayFps}, {"upscaler", upscaling->effective()}};
+        {
+            std::lock_guard lock(statsMutex);
+            if (presentLast > presentFirst && rateLastNs > rateStartNs) {
+                // The OS's own count of presented frames: independent of what Streamline reports.
+                j["os_present_fps"] = static_cast<double>(presentLast - presentFirst) / (static_cast<double>(rateLastNs - rateStartNs) / 1.0e9);
+            }
+        }
+        if (render::Streamline* sl = upscaling->streamline()) {
+            const render::LatencyReport lat = sl->latency();
+            j["frame_generation"] = sl->frameGeneration();
+            j["reflex"] = sl->reflex();
+            if (lat.valid) j["latency_ms"] = {{"sim_to_gpu_end", lat.simToGpuEndMs}, {"render_submit", lat.renderSubmitMs}, {"gpu_frame", lat.gpuFrameMs}};
+        }
+        return j;
+    };
+
     auto perfJson = [&] {
         double renderCpu, gpuTotal, scriptMs;
         {
@@ -517,6 +566,7 @@ int runProject(const std::vector<std::string>& args) {
             {"gpu_ms", gpuTotal},
             {"passes", passes},
             {"passes_gpu_ms_sum", sum},
+            {"display", displayRatesJson()},
             {"vram_mb", device->videoMemoryUsageMB()},
             {"memory_mb", static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0)},
             {"gpu_objects", gpuLayer ? gpuLayer->debugInventory().size() : 0},
@@ -736,6 +786,9 @@ int runProject(const std::vector<std::string>& args) {
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
             continue;
         }
+        // Reflex (PLAN 3.5): sleep until the frame should start, then mark the simulation.
+        render::Streamline* sl = upscaling->streamline();
+        if (sl) sl->sleep(loopFrame);
         std::vector<platform::InputEvent> liveInput = window ? window->drainInput() : std::vector<platform::InputEvent>{};
 
         const bool advance = !timeState.paused || timeState.stepRemaining > 0;
@@ -767,8 +820,10 @@ int runProject(const std::vector<std::string>& args) {
                 lastTickNs = now;
                 double dt = std::min(baseDt * timeState.scale * (options.speedMax ? 1.0 : options.speed), 0.25);
                 uint64_t t0 = nowNs();
+                if (sl) sl->marker(render::Streamline::Marker::SimulationStart, loopFrame);
                 scriptHost->tick(dt, simFrame, input::toJson(frameInput));
                 packet.commands = gpuLayer->takeFrame(loopFrame);
+                if (sl) sl->marker(render::Streamline::Marker::SimulationEnd, loopFrame);
                 {
                     std::lock_guard lock(statsMutex);
                     lastScriptMs = static_cast<double>(nowNs() - t0) / 1.0e6;
@@ -849,6 +904,16 @@ int runProject(const std::vector<std::string>& args) {
     }
     queue.close();
     renderThread.join();
+    if (render::Streamline* sl = upscaling->streamline()) {
+        // PLAN appendix A.2: turn frame generation off, present a few more frames, then release Streamline.
+        sl->beginShutdown();
+        for (uint64_t i = 1; i <= 4; ++i) {
+            FramePacket idle;
+            idle.frame = loopFrame + i;
+            idle.hold = true;
+            (void)renderer->render(idle, nullptr, nullptr);
+        }
+    }
     log::setFrame(simFrame);
     // Screenshots finished by the last packets.
     for (auto& [tag, files] : completedShots) {
@@ -903,6 +968,8 @@ int runProject(const std::vector<std::string>& args) {
     if (cpuMs.empty()) cpuMs = cpuAll;
     if (gpuMs.empty()) gpuMs = gpuAll;
     uint64_t vramMB = device->videoMemoryUsageMB();
+    const std::string finalDisplay = displayRatesJson().dump();
+    const std::string finalUpscaling = upscaling->reportJson();
     std::string finalPasses = "[]";
     if (gpuLayer) {
         nlohmann::json arr = nlohmann::json::array();
@@ -917,6 +984,7 @@ int runProject(const std::vector<std::string>& args) {
         gpuLayer->shutdown();
         gpuLayer.reset();
     }
+    upscaling.reset();
     swapChain.reset();
     rhi::ShutdownReport audit = device->shutdown();
     uint64_t gpuErrors = std::max<uint64_t>(audit.validationErrors, device->validationErrorCount());
@@ -931,12 +999,13 @@ int runProject(const std::vector<std::string>& args) {
         "\"frames\":{},\"sim_frames\":{},\"shots\":{},{},\"startup_ms\":{:.0f},"
         "\"perf\":{{\"cpu_ms_p50\":{:.3f},\"cpu_ms_p95\":{:.3f},\"cpu_ms_p99\":{:.3f},\"gpu_ms_p50\":{:.3f},\"gpu_ms_p95\":{:.3f},"
         "\"gpu_ms_p99\":{:.3f},\"vram_mb\":{},\"passes\":{}}},"
+        "\"display\":{},\"upscaling\":{},"
         "\"validation\":{{\"enabled\":{},\"errors\":{},\"live_objects\":{},\"audited\":{}}},\"window_closed\":{},"
         "\"script\":{{\"loads\":{},\"faulted\":{}}},\"state_hash\":\"{}\",\"deterministic\":{},\"contact\":\"{}\","
         "\"replay\":{{\"checks\":{},\"failed\":{},\"results\":{}}}",
         framesRendered, simFrame, jsonPathArray(shots), summaryBase(adapter.name), firstFrameMs, percentile(cpuMs, 0.5),
         percentile(cpuMs, 0.95), percentile(cpuMs, 0.99), percentile(gpuMs, 0.5), percentile(gpuMs, 0.95), percentile(gpuMs, 0.99), vramMB,
-        finalPasses, validationOn ? "true" : "false", gpuErrors, audit.liveObjects, audit.audited ? "true" : "false",
+        finalPasses, finalDisplay, finalUpscaling, validationOn ? "true" : "false", gpuErrors, audit.liveObjects, audit.audited ? "true" : "false",
         windowClosed ? "true" : "false", scriptLoads, scriptFaulted ? "true" : "false", stateHash, deterministic ? "true" : "false",
         log::jsonEscape(contactPath), checkResults.size(), failedChecks, checkArray.dump());
     log::shutdown();

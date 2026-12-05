@@ -15,6 +15,8 @@
 namespace nova::app {
 
 enum class HdrMode { Auto, On, Off };
+/// `upscaler=`: who turns the (possibly lower resolution) frame into the output image. Taa = the engine's own temporal pass.
+enum class UpscalerMode { Auto, Dlss, Fsr, Taa, Off };
 
 struct RunOptions {
     std::filesystem::path project;       // absolute project directory
@@ -30,6 +32,10 @@ struct RunOptions {
     bool validationExplicit = false;  // set by validation=...; the build default silently degrades, an explicit request does not
     HdrMode hdr = HdrMode::Auto;
     bool vsync = false;
+    UpscalerMode upscaler = UpscalerMode::Taa;   // default keeps the native-resolution TAA; auto/dlss/fsr opt in (ADR 0008)
+    std::string quality = "quality";             // dlaa | quality | balanced | performance | ultra
+    uint32_t frameGeneration = 1;                // frames shown per rendered frame: 1 = off, 2..4
+    bool reflex = false;
     std::string inject;                  // failure injection for tests (Debug and Dev builds only)
     std::array<float, 4> clearColor = {0.1f, 0.1f, 0.12f, 1.0f};
     std::string entry = "src/main.ts";   // script entry module, relative to the project (nova.json "entry")

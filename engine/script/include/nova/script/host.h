@@ -31,6 +31,7 @@ struct HostConfig {
     bool deterministic = false;         // seeded Math.random, deterministic Date.now (PLAN section 3.10)
     uint64_t seed = 0;                  // seed of nova.random / Math.random in deterministic mode
     bool hdr = false;                   // the HDR render path is on (native.config.hdr)
+    std::string renderConfigJson = "{}";   // upscaler, quality, frame generation and Reflex settings (native.config.render)
     uint32_t windowWidth = 1280;        // initial render size in pixels (native.config.width / height)
     uint32_t windowHeight = 720;
 };

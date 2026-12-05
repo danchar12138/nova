@@ -121,6 +121,12 @@ export interface DrawArgs {
   writes?: number[];
 }
 
+export interface NativeArgs {
+  name?: string;
+  textures?: number[];
+  values?: number[];
+}
+
 export interface ImageData {
   /** texels */
   width?: number;
@@ -235,6 +241,17 @@ export interface Native {
   gpuPresent(texture: number): void;
   /** Starts a named pass: GPU time from here to the next pass (or the end of the frame) is reported under `name` by ctl perf. */
   gpuPassBegin(name: string): void;
+  /**
+   * Runs a native handler (registered by the application, e.g. "streamline.frame") at this point of the frame. `textures` are passed
+   * through as NVRHI textures (0 = none); `values` is handler specific. See docs/architecture/render.md for the handlers.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  gpuNative(args: NativeArgs): void;
+  /**
+   * Calls a synchronous native service (for example "upscaler") with a JSON request and returns its JSON reply. Services run on the game thread.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  gpuService(name: string, requestJson: string): string;
   /**
    * Reads a whole file.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.

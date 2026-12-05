@@ -217,6 +217,23 @@ Result<void> gpuPresent(uint64_t texture) {
     return {};
 }
 
+Result<void> gpuNative(const gpu::NativeArgs& args) {
+    NOVA_NEED_GPU();
+    for (uint64_t id : args.textures) {
+        if (id != 0) {
+            if (auto r = requireValid(*g, id, "native texture"); !r) return r;
+        }
+    }
+    g->record(gpu::CmdNative{args.name, args.textures, args.values});
+    return {};
+}
+
+Result<std::string> gpuService(const std::string& name, const std::string& requestJson) {
+    gpu::Gpu* g = gpuOrNull();
+    if (!g) return makeError(err::GPU_7, "native service '" + name + "' needs a GPU; this run has none");
+    return g->callService(name, requestJson);
+}
+
 void gpuPassBegin(std::string name) {
     if (gpu::Gpu* g = gpuOrNull()) g->record(gpu::CmdPassBegin{std::move(name)});
 }

@@ -2,7 +2,7 @@
 // Everything here is public API of nova: the passes are ordinary RenderGraph passes and the shaders live in lib/shaders/nova.
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createComputePipeline,
-    createGraphicsPipeline, createSampler, createTexture,
+    createGraphicsPipeline, createSampler, createTexture, nativePass, nativeService,
 } from "../gpu";
 import { RenderGraph } from "../graph";
 import { Frustum, Matrix4, Vector3 } from "../math";
@@ -13,7 +13,7 @@ import {
 import { Material, SlangMaterial } from "../scene/material";
 import { InstancedMesh, Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
-import { display, onFrame, time } from "../app";
+import { display, onFrame, renderConfig, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
 import { CASCADES, CascadedShadows } from "./shadows";
 import { PerspectiveCamera } from "../scene/camera";
@@ -35,8 +35,23 @@ function halton(index: number, base: number): number {
 
 const DEBUG_VIEWS = ["", "normal", "albedo", "material", "position", "uv", "instance", "triangle", "geometric-normal"];
 
+/** The upscaler that turns the render-resolution frame into the output image: DLSS (NVIDIA RTX), FSR (any GPU), the engine's own TAA, or none. */
+export type Upscaler = "dlss" | "fsr" | "taa" | "off";
+/** Quality preset of the upscaler: `dlaa` renders at the output resolution; the others render at a fraction of it (see {@link Renderer.renderScale}). */
+export type UpscalerQuality = "dlaa" | "quality" | "balanced" | "performance" | "ultra";
+
+/** Fraction of the output resolution each FSR quality preset renders at (FSR 3.1 ratios); DLSS reports its own through the driver. */
+const FSR_SCALE: Record<UpscalerQuality, number> = { dlaa: 1, quality: 1 / 1.5, balanced: 1 / 1.7, performance: 1 / 2, ultra: 1 / 3 };
+
 /** Constructor options of {@link Renderer}. */
 export interface RendererOptions {
+    /**
+     * Upscaler to use. The engine decides what is available at startup (`upscaler=` / nova.json "render", see {@link renderConfig});
+     * this can only pick a simpler one ("taa" or "off" for this renderer even when DLSS runs). Default: what the engine resolved.
+     */
+    upscaler?: Upscaler;
+    /** Quality preset when an upscaler runs. Default: `renderConfig.quality`. */
+    quality?: UpscalerQuality;
     /** Render size in pixels; defaults to the window size. */
     width?: number;
     height?: number;
@@ -79,6 +94,8 @@ export class Renderer {
     renderWidth: number;
     renderHeight: number;
     private scale = 1;
+    private upscalerName: Upscaler = "taa";
+    private qualityName: UpscalerQuality = "quality";
     toneMapping: ToneMapping = ACESFilmicToneMapping;
     /** Multiplier applied to scene radiance before tone mapping (Three.js `toneMappingExposure`). */
     toneMappingExposure = 1;
@@ -174,6 +191,13 @@ export class Renderer {
         this.renderWidth = this.width;
         this.renderHeight = this.height;
         this.hdrOutput = display.hdr;
+        const requested = options.upscaler ?? renderConfig.upscaler;
+        // A renderer can use a simpler upscaler than the engine resolved, never a better one.
+        this.upscalerName = requested === renderConfig.upscaler || requested === "taa" || requested === "off" ? requested : renderConfig.upscaler;
+        if (this.upscalerName === "off") this.antialiasing = "none";
+        this.qualityName = options.quality ?? renderConfig.quality;
+        this.scale = this.computeScale();
+        this.updateRenderSize();
         this.createPipelines();
         this.createTargets();
         this.environments = new EnvironmentCache();
@@ -185,7 +209,7 @@ export class Renderer {
             .custom("visibility", () => this.runVisibility())
             .custom("resolve", () => this.runResolve())
             .custom("forward", () => this.runForward())
-            .custom("taa", () => this.runTaa())
+            .custom(this.upscalerName === "dlss" ? "upscale" : "taa", () => this.runTaa())
             .custom("exposure", () => this.runExposure())
             .custom("tonemap", () => this.runTonemap());
         this.presenting = options.present !== false;
@@ -222,6 +246,7 @@ export class Renderer {
         this.height = height;
         this.disposeRenderTargets();
         this.canvas.dispose(); this.canvasHdr?.dispose(); this.taaTextures.forEach((t) => t.dispose());
+        this.scale = this.computeScale();
         this.updateRenderSize();
         this.createTargets();
         this.rebuildPresent();
@@ -239,6 +264,37 @@ export class Renderer {
         this.disposeRenderTargets();
         this.updateRenderSize();
         this.createRenderTargets();
+    }
+
+    /** The upscaler that runs for this renderer. */
+    get upscaler(): Upscaler { return this.upscalerName; }
+
+    /** Quality preset of the upscaler. Setting it changes the render resolution. */
+    get quality(): UpscalerQuality { return this.qualityName; }
+    set quality(value: UpscalerQuality) {
+        if (value === this.qualityName) return;
+        this.qualityName = value;
+        if (this.upscalerName === "dlss") nativeService("upscaler", { op: "set", quality: value });
+        this.renderScale = this.computeScale();
+    }
+
+    /**
+     * Frames the display shows per rendered frame with DLSS frame generation: 1 = off, 2 = 2x, up to 4 = multi frame generation (RTX 50).
+     * Values above what the GPU supports are lowered; the engine logs why.
+     */
+    get frameGeneration(): number { return renderConfig.frameGeneration; }
+    set frameGeneration(frames: number) {
+        const reply = nativeService("upscaler", { op: "set", frameGeneration: frames });
+        (renderConfig as { frameGeneration: number }).frameGeneration = (reply.frameGeneration as number) ?? 1;
+    }
+
+    /** Render scale the current upscaler and quality ask for at the current output size. */
+    private computeScale(): number {
+        if (this.upscalerName === "off" || this.upscalerName === "taa" || this.qualityName === "dlaa") return 1;
+        if (this.upscalerName === "fsr") return FSR_SCALE[this.qualityName];
+        const reply = nativeService("upscaler", { op: "optimal", quality: this.qualityName, width: this.width, height: this.height });
+        const w = reply.width as number | undefined;
+        return w && this.width > 0 ? Math.min(1, w / this.width) : 1;
     }
 
     /** True when the temporal pass produces an image larger than the one that was rendered. */
@@ -540,6 +596,7 @@ export class Renderer {
         f[115] = time.elapsed;
         this.frameBuffer = growBuffer(this.frameBuffer, f.byteLength, "nova frame", FRAME_DATA_FLOATS * 4);
         this.frameBuffer.write(f);
+        if (this.upscalerName === "dlss") this.packUpscalerConstants(camera, viewProj, cam);
         this.prevViewProj.copy(viewProj);
         this.hasPrev = true;
 
@@ -645,7 +702,48 @@ export class Renderer {
         }
     }
 
+    /** Camera constants of this frame in the layout of the native "streamline.frame" pass (see engine/app/include/nova/app/upscaling.h). */
+    private readonly upscalerValues = new Array<number>(88).fill(0);
+
+    private packUpscalerConstants(camera: Camera, viewProj: Matrix4, position: Vector3): void {
+        const v = this.upscalerValues;
+        const e = camera.matrixWorld.elements;
+        const pc = camera as PerspectiveCamera;
+        v[1] = this.renderWidth; v[2] = this.renderHeight; v[3] = this.width; v[4] = this.height;
+        v[5] = this.jitter[0]; v[6] = this.jitter[1];
+        v[7] = 1;   // radiance reaching the upscaler is already exposed
+        v[8] = pc.near ?? 0.1; v[9] = pc.far ?? 1000; v[10] = ((pc.fov ?? 60) * Math.PI) / 180; v[11] = this.width / this.height;
+        v[12] = position.x; v[13] = position.y; v[14] = position.z;
+        v[15] = e[4]; v[16] = e[5]; v[17] = e[6];       // up
+        v[18] = e[0]; v[19] = e[1]; v[20] = e[2];       // right
+        v[21] = -e[8]; v[22] = -e[9]; v[23] = -e[10];   // forward (the camera looks down -Z)
+        const prev = this.hasPrev ? this.prevViewProj : viewProj;
+        const inv = new Matrix4().copy(viewProj).invert();
+        const prevInv = new Matrix4().copy(prev).invert();
+        const clipToPrev = new Matrix4().multiplyMatrices(prev, inv);
+        const prevToClip = new Matrix4().multiplyMatrices(viewProj, prevInv);
+        const clipToView = new Matrix4().copy(camera.projectionMatrix).invert();
+        for (let i = 0; i < 16; i++) {
+            v[24 + i] = camera.projectionMatrix.elements[i];
+            v[40 + i] = clipToView.elements[i];
+            v[56 + i] = clipToPrev.elements[i];
+            v[72 + i] = prevToClip.elements[i];
+        }
+    }
+
+    private runUpscale(): void {
+        const out = this.taaTextures[this.taaIndex];
+        this.upscalerValues[0] = 1 | (this.taaReset || !this.hasPrev ? 2 : 0);
+        nativePass("streamline.frame", [this.hdr, this.depth, this.motion, out, null, null], this.upscalerValues);
+        this.taaReset = false;
+        this.taaIndex = 1 - this.taaIndex;
+    }
+
     private runTaa(): void {
+        if (this.upscalerName === "dlss") {
+            this.runUpscale();
+            return;
+        }
         if (!this.temporalPass) {
             this.taaReset = true;
             return;

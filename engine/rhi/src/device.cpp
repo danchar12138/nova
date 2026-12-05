@@ -166,7 +166,8 @@ Result<std::unique_ptr<Device>> Device::create(const DeviceDesc& desc) {
     d.desc = desc;
     d.nvrhiMessages.owner = &d;
 
-    HRESULT hr = CreateDXGIFactory2(0, IID_PPV_ARGS(&d.factory));
+    HRESULT hr = desc.createFactory ? desc.createFactory(0, &__uuidof(IDXGIFactory6), reinterpret_cast<void**>(d.factory.GetAddressOf()))
+                                    : CreateDXGIFactory2(0, IID_PPV_ARGS(&d.factory));
     if (FAILED(hr)) {
         return makeError(err::GPU_1, "CreateDXGIFactory2 failed: " + hresultText(hr));
     }
@@ -207,10 +208,13 @@ Result<std::unique_ptr<Device>> Device::create(const DeviceDesc& desc) {
         }
     }
 
-    hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&d.device));
+    hr = desc.createDevice ? desc.createDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, &__uuidof(ID3D12Device), reinterpret_cast<void**>(d.device.GetAddressOf()))
+                           : D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&d.device));
     if (FAILED(hr)) {
         return makeError(err::GPU_1, "D3D12CreateDevice failed: " + hresultText(hr));
     }
+
+    if (desc.onDeviceCreated) desc.onDeviceCreated(d.device.Get());
 
     if (d.effectiveValidation != ValidationMode::Off) {
         if (SUCCEEDED(d.device.As(&d.infoQueue))) {

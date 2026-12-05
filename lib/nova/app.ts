@@ -115,3 +115,18 @@ export const display: { readonly width: number; readonly height: number; readonl
     height: hostConfig.height ?? 720,
     hdr: !!hostConfig.hdr,
 };
+
+type UpscalerName = "dlss" | "fsr" | "taa" | "off";
+type UpscalerQuality = "dlaa" | "quality" | "balanced" | "performance" | "ultra";
+const renderHost = ((native as unknown as { config?: { render?: Record<string, unknown> } }).config ?? {}).render ?? {};
+
+/**
+ * What the engine resolved at startup from `upscaler=`, `quality=`, `framegen=`, `reflex=` (or nova.json "render") and from the GPU:
+ * `upscaler` is the one that actually runs (`dlss`, `fsr`, the engine's own `taa`, or `off` for no anti-aliasing).
+ */
+export const renderConfig: { readonly upscaler: UpscalerName; readonly quality: UpscalerQuality; readonly frameGeneration: number; readonly reflex: boolean } = {
+    upscaler: (renderHost.upscaler as UpscalerName | undefined) ?? "taa",
+    quality: (renderHost.quality as UpscalerQuality | undefined) ?? "quality",
+    frameGeneration: (renderHost.frameGeneration as number | undefined) ?? 1,
+    reflex: !!renderHost.reflex,
+};
