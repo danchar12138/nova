@@ -273,8 +273,8 @@ export class Renderer {
 
     /**
      * Dynamic resolution: the GPU frame time (milliseconds) the renderer aims for. While it is above zero the renderer measures the GPU time of
-     * the frames it renders and moves {@link renderScale} (in steps of 1/32, between {@link minRenderScale} and 1) so that the frame stays at
-     * about 96% of the budget: below the budget it renders sharper, above it renders fewer pixels. The upscaler fills in the rest. 0 = off.
+     * the frames it renders and moves {@link renderScale} (in steps of 1/64, between {@link minRenderScale} and 1) so that the frame stays at
+     * about 97.5% of the budget: below the budget it renders sharper, above it renders fewer pixels. The upscaler fills in the rest. 0 = off.
      * Settles within about a dozen frames after the load changes; the render targets are reallocated at each step.
      *
      * @example
@@ -305,15 +305,15 @@ export class Renderer {
         this.dynLastFrame = frame;
         if (this.dynSkip > 0) { this.dynSkip--; return; }   // frames rendered at the old size are still draining
         this.dynEma = this.dynEma === 0 ? ms : this.dynEma * 0.6 + ms * 0.4;
-        const target = this.budgetMs * 0.96;
+        const target = this.budgetMs * 0.975;
         const error = this.dynEma / target - 1;
         if (Math.abs(error) < 0.03) return;
         // Pixel cost grows with the square of the scale; the gain below 1 keeps the loop stable when part of the frame does not depend on resolution.
         const desired = this.scale * Math.pow(target / this.dynEma, 0.4);
-        let steps = Math.round(Math.min(1, Math.max(this.minScale, desired)) * 32);
-        const current = Math.round(this.scale * 32);
+        let steps = Math.round(Math.min(1, Math.max(this.minScale, desired)) * 64);
+        const current = Math.round(this.scale * 64);
         if (steps === current) steps += error > 0 ? -1 : 1;
-        const next = Math.min(1, Math.max(this.minScale, steps / 32));
+        const next = Math.min(1, Math.max(this.minScale, steps / 64));
         if (Math.abs(next - this.scale) < 1e-6) return;
         this.setDynamicScale(next);
         this.dynEma = 0;

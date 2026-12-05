@@ -35,3 +35,24 @@
 - HDR 呈现只在显示 `rgba16float` 纹理时走 HDR 交换链；自定义呈现者在 HDR 显示器上需要自己处理。
 - `renderer.info.culled` 在 GPU 剔除下恒为 0；任何改动都会让 CPU 重新打包全部实例。
 - 默认 ACES 是 Hill 拟合，不是官方 ACES 2.0。
+
+## 超分、帧生成与低延迟（P5，ADR 0008）
+
+渲染分辨率和显示分辨率分开：可见性、深度、HDR 颜色、运动矢量在 `renderScale` × 输出尺寸，TAA 历史、色调映射和画布在输出尺寸。`upscaler=` 选择升采样器：
+
+| 值 | 作用 |
+|---|---|
+| `taa`（默认） | 自研 TAA，原生分辨率；`renderScale < 1` 时同时升采样（TAAU，`taa.slang`） |
+| `dlss` | Streamline DLSS 超分，`quality=dlaa/quality/balanced/performance/ultra`，渲染分辨率由驱动给出 |
+| `fsr` | FidelityFX FSR 3.1 超分（任何 D3D12 显卡），比例 1/1.5、1/1.7、1/2、1/3 |
+| `auto` | NVIDIA RTX → DLSS，其他 → FSR，否则 TAA |
+| `off` | 不抗锯齿 |
+
+`framegen=2x/3x/4x` 需要 DLSS-G（RTX 40 起 2 倍，RTX 50 起最多 4 倍），`reflex=on` 打开 Reflex 打点和低延迟睡眠；帧生成自动要求 Reflex。配置面在 `nova run` 参数和 nova.json 的 `render`（`upscaler`、`quality`、`frameGeneration`、`reflex`），脚本里读 `renderConfig`，渲染器上有 `upscaler`、`quality`、`frameGeneration`、`renderScale` 属性。Streamline 只在非无头、NVIDIA、且请求了 dlss/auto/帧生成/Reflex 时加载。
+
+一帧里升采样器占的位置是原来的 `taa` pass（图里叫 `upscale`）。DLSS 和 FSR 由原生命令 `streamline.frame` / `fsr.frame` 执行（`engine/app/src/upscaling.cpp`，抖动、预曝光、相机矩阵和资源由渲染器在 `packUpscalerConstants` 里打包）；帧生成还需要深度和运动矢量的标记，不论升采样器是谁都会提交。
+
+- **UI**：`renderer.ui = texture` 在色调映射之后合成界面；有 UI 层时场景先写入 HUD-less 目标（`renderer.hudlessTexture`）。HUD-less 和 UI 在同一帧标记给 DLSS-G。示例 17。
+- **动态分辨率**：`renderer.frameBudget = 1000 / 60` 之类（毫秒，GPU 时间）；渲染器读 `gpu.timing`，调整 `renderScale`（1/64 步长，不低于 `minRenderScale`，默认 0.5）。示例 18。
+- **报告**：`nova bench <项目> windowed=1` 报告渲染帧率、显示帧率（Streamline 的实际呈现帧数，与 DXGI PresentCount 互相核对）和 Reflex 延迟；`nova doctor` 报告 Streamline 的 DLSS、帧生成、Reflex 是否可用以及 FSR。
+- **退出**：先关闭帧生成，再多呈现几帧，然后 `slShutdown`，最后释放交换链和设备（PLAN 附录 A.2）；调试层零错误、零存活对象。
