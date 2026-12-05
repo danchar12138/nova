@@ -271,6 +271,62 @@ export class Renderer {
         this.createRenderTargets();
     }
 
+    /**
+     * Dynamic resolution: the GPU frame time (milliseconds) the renderer aims for. While it is above zero the renderer measures the GPU time of
+     * the frames it renders and moves {@link renderScale} (in steps of 1/32, between {@link minRenderScale} and 1) so that the frame stays at
+     * about 96% of the budget: below the budget it renders sharper, above it renders fewer pixels. The upscaler fills in the rest. 0 = off.
+     * Settles within about a dozen frames after the load changes; the render targets are reallocated at each step.
+     *
+     * @example
+     * renderer.frameBudget = 1000 / 60;   // 16.7 ms: hold 60 fps by trading resolution
+     */
+    get frameBudget(): number { return this.budgetMs; }
+    set frameBudget(milliseconds: number) {
+        this.budgetMs = Number.isFinite(milliseconds) && milliseconds > 0 ? milliseconds : 0;
+        this.dynEma = 0;
+        this.dynSkip = 2;
+    }
+
+    /** Lowest render scale dynamic resolution may choose (0.25 to 1). Default 0.5. */
+    get minRenderScale(): number { return this.minScale; }
+    set minRenderScale(value: number) { this.minScale = Math.min(1, Math.max(0.25, value)); }
+
+    private budgetMs = 0;
+    private minScale = 0.5;
+    private dynEma = 0;
+    private dynSkip = 0;
+    private dynLastFrame = 0;
+
+    private updateDynamicResolution(): void {
+        if (this.budgetMs <= 0 || (this.frameIndex & 1) !== 0) return;
+        const timing = nativeService("gpu.timing", {});
+        const frame = timing.frame as number, ms = timing.gpuMs as number;
+        if (!(ms > 0) || frame === this.dynLastFrame) return;
+        this.dynLastFrame = frame;
+        if (this.dynSkip > 0) { this.dynSkip--; return; }   // frames rendered at the old size are still draining
+        this.dynEma = this.dynEma === 0 ? ms : this.dynEma * 0.6 + ms * 0.4;
+        const target = this.budgetMs * 0.96;
+        const error = this.dynEma / target - 1;
+        if (Math.abs(error) < 0.03) return;
+        // Pixel cost grows with the square of the scale; the gain below 1 keeps the loop stable when part of the frame does not depend on resolution.
+        const desired = this.scale * Math.pow(target / this.dynEma, 0.4);
+        let steps = Math.round(Math.min(1, Math.max(this.minScale, desired)) * 32);
+        const current = Math.round(this.scale * 32);
+        if (steps === current) steps += error > 0 ? -1 : 1;
+        const next = Math.min(1, Math.max(this.minScale, steps / 32));
+        if (Math.abs(next - this.scale) < 1e-6) return;
+        this.setDynamicScale(next);
+        this.dynEma = 0;
+        this.dynSkip = 2;
+    }
+
+    /** Changes the render scale without restarting temporal accumulation (the history lives at output resolution). */
+    private setDynamicScale(value: number): void {
+        const reset = this.taaReset;
+        this.renderScale = value;
+        this.taaReset = reset;
+    }
+
     /** The upscaler that runs for this renderer. */
     get upscaler(): Upscaler { return this.upscalerName; }
 
@@ -351,6 +407,7 @@ export class Renderer {
     /** Renders `scene` as seen by `camera` and presents the result. */
     render(scene: Scene, camera: Camera): void {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
+        this.updateDynamicResolution();   // before anything of this frame is recorded: reallocated targets must not be used by commands already recorded
         this.prepare(scene, camera);
         this.graph.execute();
         this.frameIndex++;

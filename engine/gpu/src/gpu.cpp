@@ -83,6 +83,8 @@ struct Slot {
 
 struct Retired {
     uint64_t frame = 0;
+    uint64_t id = 0;                // the object's id: commands recorded before it was disposed still name it
+    int kind = 0;                   // 1 = buffer, 2 = texture
     std::shared_ptr<void> keep;
     std::vector<uint32_t> resourceSlots;
     std::vector<uint32_t> samplerSlots;
@@ -246,6 +248,17 @@ struct Gpu::Impl {
         return s ? std::get_if<T>(&s->value) : nullptr;
     }
 
+    /// A buffer or texture that was disposed after commands naming it were recorded: it stays valid for those commands until the frame
+    /// that was being recorded at disposal has completed (see `retired`).
+    template <class T>
+    T* findRetired(Id id) {
+        constexpr int kind = std::is_same_v<T, BufferRes> ? 1 : 2;
+        for (Retired& r : retired) {
+            if (r.id == id && r.kind == kind) return static_cast<T*>(r.keep.get());
+        }
+        return nullptr;
+    }
+
     void destroyLocked(Id id) {
         Slot* s = find(id);
         if (!s) return;
@@ -253,11 +266,14 @@ struct Gpu::Impl {
         // Commands already recorded for the frame being built (frame currentFrame + 1) may still carry this resource's descriptor
         // indices, so its slots are only reused once that frame has completed.
         r.frame = currentFrame + 1;
+        r.id = id;
         if (auto* b = std::get_if<BufferRes>(&s->value)) {
+            r.kind = 1;
             if (b->srv != kInvalidIndex) r.resourceSlots.push_back(b->srv);
             if (b->uav != kInvalidIndex) r.resourceSlots.push_back(b->uav);
             r.keep = std::make_shared<BufferRes>(std::move(*b));
         } else if (auto* t = std::get_if<TextureRes>(&s->value)) {
+            r.kind = 2;
             if (t->srv != kInvalidIndex) r.resourceSlots.push_back(t->srv);
             if (t->uav != kInvalidIndex) r.resourceSlots.push_back(t->uav);
             r.keep = std::make_shared<TextureRes>(std::move(*t));
@@ -963,11 +979,13 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
     auto textureOf = [&](Id id) -> nvrhi::ITexture* {
         std::lock_guard lock(d.mutex);
         auto* t = d.findAs<TextureRes>(id);
+        if (!t) t = d.findRetired<TextureRes>(id);
         return t ? t->texture.Get() : nullptr;
     };
     auto bufferOf = [&](Id id) -> nvrhi::IBuffer* {
         std::lock_guard lock(d.mutex);
         auto* b = d.findAs<BufferRes>(id);
+        if (!b) b = d.findRetired<BufferRes>(id);
         return b ? b->buffer.Get() : nullptr;
     };
     auto missing = [&](const char* what, Id id) {
@@ -1232,6 +1250,12 @@ void Gpu::registerService(const std::string& name, ServiceHandler handler) {
 }
 
 Result<std::string> Gpu::callService(const std::string& name, const std::string& requestJson) {
+    if (name == "gpu.timing") {
+        // Built in: the GPU time of the most recent frame that has finished (used by dynamic resolution).
+        FrameTimings timings;
+        if (!latestFrameTimings(timings)) return std::string("{\"frame\":0,\"gpuMs\":-1}");
+        return std::format("{{\"frame\":{},\"gpuMs\":{:.4f}}}", timings.frame, timings.totalMs);
+    }
     ServiceHandler handler;
     {
         std::lock_guard lock(impl_->mutex);
