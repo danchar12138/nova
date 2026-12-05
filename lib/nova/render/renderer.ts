@@ -22,6 +22,7 @@ import { SceneAccel, type ReferenceMesh } from "./accel";
 import { GlobalIllumination } from "./ddgi";
 import { DecalSystem } from "./decals";
 import { RefractionSource } from "./refraction";
+import { ScreenSpaceReflections } from "./ssr";
 import { Decal } from "../scene/decal";
 import { AmbientOcclusion } from "./ao";
 import { Atmosphere } from "./atmosphere";
@@ -46,7 +47,7 @@ function halton(index: number, base: number): number {
     return r;
 }
 
-const DEBUG_VIEWS = ["", "normal", "albedo", "material", "position", "uv", "instance", "triangle", "geometric-normal", "gi", "gi-coverage", "ao"];
+const DEBUG_VIEWS = ["", "normal", "albedo", "material", "position", "uv", "instance", "triangle", "geometric-normal", "gi", "gi-coverage", "ao", "emission", "depth", "motion", "decals", "roughness", "metalness"];
 
 /** The upscaler that turns the render-resolution frame into the output image: DLSS (NVIDIA RTX), FSR (any GPU), the engine's own TAA, or none. */
 export type Upscaler = "dlss" | "fsr" | "taa" | "off";
@@ -224,6 +225,9 @@ export class Renderer {
     private readonly resources = new GpuSceneResources();
     private readonly decalSystem = new DecalSystem();
     private readonly refraction = new RefractionSource();
+    /** Screen space reflections: the fallback when the ray traced reflections are off or unavailable (Hi-Z march, previous frame color). */
+    readonly ssr = new ScreenSpaceReflections();
+    private ssrActive = false;
     private refractive = false;
     private decalIndex = 0xffffffff;
     private readonly graph: RenderGraph;
@@ -591,6 +595,7 @@ export class Renderer {
         this.linearClamp.dispose();
         this.decalSystem.dispose();
         this.refraction.dispose();
+        this.ssr.dispose();
         this.resources.dispose();
     }
 
@@ -988,6 +993,7 @@ export class Renderer {
         const contactOn = this.shadows.active && this.shadows.contactShadows && this.modeName === "raster" && this.perspective && this.instanceCount > 0;
         new Uint32Array(this.envData.buffer)[15] = contactOn ? this.ao.prepare([this.renderWidth, this.renderHeight]) : 0xffffffff;
         new Uint32Array(this.envData.buffer)[16] = this.decalIndex;
+        new Uint32Array(this.envData.buffer)[18] = this.ssr.tableIndex;
         new Uint32Array(this.envData.buffer)[17] = this.refractive ? this.refraction.ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         this.envBuffer!.write(this.envData);
         const bg = scene.background;
@@ -1127,6 +1133,7 @@ export class Renderer {
 
     private runAo(): void {
         this.aoActive = false;
+        if (this.ssrActive && this.modeName !== "reference") this.ssr.build(this.depth, [this.renderWidth, this.renderHeight]);
         if (this.modeName === "reference" || this.instanceCount === 0 || !this.perspective) return;
         const contact = this.shadows.active && this.shadows.contactShadows;
         if (!this.ao.enabled && !contact) return;
@@ -1143,6 +1150,7 @@ export class Renderer {
         this.reflectionsActive = this.rayTracedReflections && rt;
         this.sunRayActive = this.rtSun && rt;
         this.traceActive = this.reflectionsActive || this.sunRayActive || (rt && this.localShadowCasters);
+        this.ssrActive = this.ssr.enabled && !this.reflectionsActive && this.perspective && this.instanceCount > 0;
         if (on || this.traceActive) {
             this.ensureDfg();
             this.environments.build();
@@ -1185,7 +1193,7 @@ export class Renderer {
         this.resolvePipeline.dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             visibility: this.visibility, output: this.hdr.uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
-            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0), aoPower: this.ao.intensity,
+            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0), aoPower: this.ao.intensity,
             ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
             size: [this.renderWidth, this.renderHeight],
         }, [this.renderWidth, this.renderHeight]);
@@ -1209,6 +1217,11 @@ export class Renderer {
     }
 
     private runForward(): void {
+        this.drawForward();
+        if (this.ssrActive) this.ssr.capture(this.hdr, this.linearClamp);
+    }
+
+    private drawForward(): void {
         if (this.forwardList.length === 0 || this.modeName === "reference") return;
         // Opaque SlangMaterial objects first (any order, depth write), then transparent ones far to near.
         const blended = (m: Material): boolean => m.transparent || isRefractive(m);

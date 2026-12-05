@@ -7,6 +7,7 @@ import nova.shadowdata;
 import nova.lighting;
 import nova.ddgidata;
 import nova.decals;
+import nova.ssr;
 #ifdef NOVA_RT
 import nova.rtscene;
 import nova.rtreflect;
@@ -32,7 +33,7 @@ struct Params
 #else
     uint2 tlas;
 #endif
-    uint flags;   // bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on, bit 3: ray traced sun shadows on
+    uint flags;   // bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on, bit 3: ray traced sun shadows on, bit 4: screen space reflections on
     float aoPower;
     uint2 size;
 };
@@ -124,7 +125,8 @@ void main(uint3 id : SV_DispatchThreadID)
     Barycentrics bary = computeBarycentrics(c0, c1, c2, pixelNdc, f.screen.zw * float2(2, -2));
 
     float3 position = interp3(w0, w1, w2, bary.lambda);
-    p.motion[id.xy] = motionVector(f, pixelNdc, mul(f.prevViewProj, mul(inst.prevWorld, float4(interp3(v0.position, v1.position, v2.position, bary.lambda), 1.0))));
+    float2 motionUv = motionVector(f, pixelNdc, mul(f.prevViewProj, mul(inst.prevWorld, float4(interp3(v0.position, v1.position, v2.position, bary.lambda), 1.0))));
+    p.motion[id.xy] = motionUv;
     float3 dpdx = interp3(w0, w1, w2, bary.ddx);
     float3 dpdy = interp3(w0, w1, w2, bary.ddy);
     float2 uv = interp2(v0.uv0, v1.uv0, v2.uv0, bary.lambda);
@@ -192,7 +194,7 @@ void main(uint3 id : SV_DispatchThreadID)
     }
 
     // Debug views (Renderer.debugView): 1 normal, 2 base color, 3 roughness/metalness/occlusion, 4 world position, 5 uv, 6 instance, 7 triangle, 8 geometric normal.
-    uint view = f.flags & 15u;
+    uint view = f.flags & 63u;
     if (view != 0)
     {
         float3 c = float3(0, 0, 0);
@@ -204,7 +206,17 @@ void main(uint3 id : SV_DispatchThreadID)
         else if (view == 6) c = float3(frac(sin(float(vis.x) * float3(12.9898, 78.233, 37.719)) * 43758.5453));
         else if (view == 7) c = float3(frac(sin(float(vis.y) * float3(12.9898, 78.233, 37.719)) * 43758.5453));
         else if (view == 8) c = geometricNormal * 0.5 + 0.5;
-        else if (view >= 9)
+        else if (view == 12) c = emission;
+        else if (view == 13) c = float3(1.0 - exp(-length(f.cameraPosition.xyz - position) / 40.0), 0, 0) + float3(0, 0.5 * frac(length(f.cameraPosition.xyz - position)), 0);
+        else if (view == 14) c = float3(motionUv * float2(1, -1) * 60.0 + 0.5, 0.5);
+        else if (view == 15)
+        {
+            uint n = p.env[0].decals != kInvalid ? decalTileCount(p.env[0].decals, id.xy) : 0;
+            c = n == 0 ? float3(0, 0, 0) : lerp(float3(0, 0.3, 1), float3(1, 0.2, 0), saturate(float(n - 1) / 7.0));
+        }
+        else if (view == 16) c = roughness.xxx;
+        else if (view == 17) c = metalness.xxx;
+        else if (view >= 9 && view <= 11)
         {
             // 9: diffuse indirect light from the probes (white surface), 10: probe coverage, 11: ambient occlusion.
             StructuredBuffer<DdgiData> ddgiBuffer = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(p.env[0].ddgi, 0));
@@ -279,6 +291,13 @@ void main(uint3 id : SV_DispatchThreadID)
         reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);   // rough surfaces fade to the probes and the environment
     }
 #endif
+    if ((p.flags & 16u) != 0 && reflection.a == 0.0 && s.roughness < 0.65 && p.env[0].ssr != kInvalid)
+    {
+        SamplerState ssrSampler = p.linearClamp;
+        SsrResult hit = ssrReflection(p.env[0].ssr, f, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, ssrSampler);
+        reflection = float4(hit.color.rgb / max(exposure, 1e-9) * 1.0, hit.color.a);
+        reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);
+    }
     LightingResources res;
     res.lights = p.lights; res.env = p.env; res.shadow = p.shadow; res.dfg = p.dfg; res.linearClamp = p.linearClamp;
     float3 color = shadeSurface(s, viewDir, position, (inst.flags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadowA, lightShadowB, sunRay);

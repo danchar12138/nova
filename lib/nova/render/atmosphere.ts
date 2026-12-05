@@ -208,6 +208,36 @@ export class Atmosphere {
     }
 
     /**
+     * An exposure multiplier for `renderer.toneMappingExposure` that follows the daylight: 1 at noon, rising as the sun sets so the dusk stays
+     * visible (the way eyes and cameras adapt) but not fully, so night still looks dark. A smooth function of the sun elevation only (the
+     * measured fall of the horizontal illuminance from full sun to night), so a day/night cycle has no adaptation lag and no flicker; use it
+     * instead of `autoExposure` when the result must be deterministic.
+     *
+     * @param compensation Fraction of the light loss (in orders of magnitude) the exposure makes up: 0 keeps the exposure at 1, 1 keeps
+     *   the image equally bright all day. Default 0.75.
+     * @param maxExposure Largest multiplier. Default 48.
+     *
+     * @example
+     * renderer.toneMappingExposure = atmosphere.suggestedExposure();   // every frame, after moving the sun
+     */
+    suggestedExposure(compensation = 0.75, maxExposure = 48): number {
+        // Horizontal illuminance relative to the sun high in the sky (log10), after the CIE / Schlyter measurements of the sky by sun elevation.
+        const table: ReadonlyArray<readonly [number, number]> = [
+            [-18, -8], [-12, -6.9], [-9, -5.7], [-6, -4.5], [-3, -3.3], [0, -2.4], [3, -1.7], [6, -1.2], [10, -0.8], [20, -0.35], [35, -0.1], [60, 0], [90, 0],
+        ];
+        const e = this.sunElevation;
+        let log = table[0]![1];
+        if (e >= table[table.length - 1]![0]) log = 0;
+        else if (e > table[0]![0]) {
+            let i = 1;
+            while (table[i]![0] < e) i++;
+            const [e0, l0] = table[i - 1]!, [e1, l1] = table[i]!;
+            log = l0 + ((l1 - l0) * (e - e0)) / (e1 - e0);
+        }
+        return Math.min(maxExposure, Math.pow(10, -log * compensation));
+    }
+
+    /**
      * Points a directional light at the sun and sets its color and intensity to the sunlight the ground receives ({@link sunColor}); the light's
      * `color` is the normalized hue and `intensity` the illuminance. Done every frame automatically for {@link sun}.
      *

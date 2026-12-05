@@ -22,6 +22,8 @@ export interface ReferenceInputs {
 export class ReferenceTracer {
     /** Samples per pixel to converge to (the engine's `spp=` option; 0 = accumulate for as long as the camera and scene stand still). */
     spp = renderConfig.spp;
+    /** Index of the first sample (nova.json `render.sampleOffset`): another offset gives an independent estimate of the same image (convergence checks). */
+    sampleOffset = (renderConfig.extra.sampleOffset as number | undefined) ?? 0;
     /** Samples per pixel added per frame; 0 adapts it to the GPU time (about 12 ms per frame interactively, 150 ms when `spp` is set). */
     samplesPerFrame = renderConfig.spf;
     /** Longest path: number of bounces after the camera ray. */
@@ -81,7 +83,7 @@ export class ReferenceTracer {
         this.pipeline.dispatchThreads({
             frame: inputs.frame, instances: inputs.instances, materials: inputs.materials, lights: inputs.lights, env: inputs.env, dfg: inputs.dfg,
             linearClamp: inputs.linearClamp, accum: this.accum.uav, output: output.uav, tlas: accel.tlas, size,
-            firstSample: this.samples, sampleCount: n, maxBounces: this.maxBounces, maxRadiance: this.maxRadiance,
+            firstSample: this.sampleOffset + this.samples, sampleCount: n, maxBounces: this.maxBounces, maxRadiance: this.maxRadiance,
         }, [size[0], size[1]]);
         this.samples += n;
     }

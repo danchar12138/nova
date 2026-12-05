@@ -77,3 +77,14 @@ void applyDecals(uint bufferIndex, uint2 pixel, float3 position, float3 dpdx, fl
         }
     }
 }
+
+/// Number of decals binned into the screen tile of `pixel` (debug view "decals").
+uint decalTileCount(uint bufferIndex, uint2 pixel)
+{
+    ByteAddressBuffer buf = rawBuffer(bufferIndex);
+    uint4 head = buf.Load4(0);
+    if (head.x == 0)
+        return 0;
+    uint tileIndex = (pixel.y / head.w) * head.y + pixel.x / head.w;
+    return buf.Load(16 + head.x * 128 + tileIndex * 8 + 4);
+}
