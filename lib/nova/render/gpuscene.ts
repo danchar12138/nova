@@ -1,7 +1,7 @@
 // GPU scene: turns scene-graph objects into the bindless buffers the built-in shaders read (lib/shaders/nova/common.slang).
 // Sizes of the packed structs are asserted against the shader layout; change both together.
 import {
-    BufferUsage, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createSampler, createTexture,
+    BufferUsage, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createSampler, createTexture, rayTracingSupported,
 } from "../gpu";
 import { Matrix4 } from "../math";
 import type { BufferGeometry } from "../scene/geometry";
@@ -71,8 +71,9 @@ export class GpuSceneResources {
         const packed = baked.isBakedGeometry ? { vertices: baked.bakedVertices, indices: baked.bakedIndices } : packGeometry(g);
         entry?.vertices.dispose();
         entry?.indices.dispose();
-        const vertices = createBuffer({ size: Math.max(packed.vertices.byteLength, 16), usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `vertices ${g.type}#${g.id}` });
-        const indices = createBuffer({ size: Math.max(packed.indices.byteLength, 16), usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `indices ${g.type}#${g.id}` });
+        const accel = rayTracingSupported() ? BufferUsage.AccelInput : 0;
+        const vertices = createBuffer({ size: Math.max(packed.vertices.byteLength, 16), usage: BufferUsage.Storage | BufferUsage.CopyDst | accel, name: `vertices ${g.type}#${g.id}` });
+        const indices = createBuffer({ size: Math.max(packed.indices.byteLength, 16), usage: BufferUsage.Storage | BufferUsage.CopyDst | accel, name: `indices ${g.type}#${g.id}` });
         vertices.write(packed.vertices);
         indices.write(packed.indices);
         entry = { vertices, indices, indexCount: packed.indices.length, vertexCount: packed.vertices.length / VERTEX_FLOATS, version: g.version };

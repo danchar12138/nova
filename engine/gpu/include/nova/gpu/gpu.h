@@ -37,7 +37,7 @@ constexpr uint32_t kInvalidIndex = 0xffffffffu;
 constexpr uint32_t kMaxParamBytes = 128;
 
 namespace BufferUsage {
-enum : uint32_t { Storage = 1, Vertex = 2, Index = 4, Indirect = 8, CopySrc = 16, CopyDst = 32 };
+enum : uint32_t { Storage = 1, Vertex = 2, Index = 4, Indirect = 8, CopySrc = 16, CopyDst = 32, AccelInput = 64 };  // AccelInput: vertex/index data of a ray tracing BLAS
 }
 namespace TextureUsage {
 enum : uint32_t { Sampled = 1, Storage = 2, RenderTarget = 4, DepthStencil = 8, CopySrc = 16, CopyDst = 32 };
@@ -96,6 +96,35 @@ struct GraphicsPipelineDesc {
     std::string name;
 };
 
+/// Ray tracing acceleration structure (DXR 1.1 inline ray queries from compute shaders). A BLAS holds one triangle mesh read from a
+/// vertex buffer (float3 position first in every vertex) and a uint32 index buffer, both created with BufferUsage.AccelInput; a TLAS
+/// holds instances of BLASes. The shader reaches a TLAS through `srvIndex` (`RaytracingAccelerationStructure t = ResourceDescriptorHeap[i]`).
+// @struct
+struct AccelStructDesc {
+    std::string kind = "blas";   // "blas" | "tlas"
+    uint64_t vertexBuffer = 0;   // blas
+    uint64_t vertexOffset = 0;   // bytes
+    uint32_t vertexCount = 0;
+    uint32_t vertexStride = 0;   // bytes
+    uint64_t indexBuffer = 0;    // blas: uint32 indices
+    uint64_t indexOffset = 0;    // bytes
+    uint32_t indexCount = 0;
+    bool opaque = true;          // blas: any hit shading is never needed (alpha tested geometry sets this to false)
+    uint32_t maxInstances = 0;   // tlas
+    std::string name;
+};
+
+/// Instances of a TLAS build: `transforms` holds 12 floats per instance (3x4 row-major object to world), `blas` the BLAS ids; `ids`
+/// the value `CommittedInstanceID()` returns, `flags` bit 0 = no triangle culling and bit 1 = force opaque, bit 2 = force non-opaque.
+// @struct
+struct TlasBuildArgs {
+    uint64_t tlas = 0;
+    std::vector<float> transforms;
+    std::vector<uint64_t> blas;
+    std::vector<uint32_t> ids;
+    std::vector<uint32_t> flags;
+};
+
 // @struct
 struct ResourceInfo {
     uint64_t id = 0;     // opaque object id; stale ids are rejected
@@ -136,6 +165,7 @@ struct CmdCopyBuffer { Id src; Id dst; uint64_t srcOffset; uint64_t dstOffset; u
 struct CmdCopyTexture { Id src; Id dst; };
 struct CmdReadBuffer { Id buffer; uint64_t offset; uint64_t size; uint64_t ticket; };
 struct CmdReadTexture { Id texture; uint64_t ticket; };
+struct CmdBuildAccel { Id as; bool top = false; std::vector<float> transforms; std::vector<Id> blas; std::vector<uint32_t> ids, flags; };
 struct CmdPresent { Id texture; };
 /// Runs a native handler registered by the application (Streamline, other vendor SDKs) at this point of the frame. `textures` are
 /// resolved to the NVRHI textures of the ids (null for 0 or stale ids); `values` is handler specific.
@@ -144,7 +174,7 @@ struct CmdNative { std::string name; std::vector<Id> textures; std::vector<doubl
 struct CmdPassBegin { std::string name; };
 
 using Command = std::variant<CmdWriteBuffer, CmdWriteTexture, CmdClearTexture, CmdDispatch, CmdDraw, CmdCopyBuffer, CmdCopyTexture,
-                             CmdReadBuffer, CmdReadTexture, CmdPresent, CmdPassBegin, CmdNative>;
+                             CmdReadBuffer, CmdReadTexture, CmdPresent, CmdPassBegin, CmdNative, CmdBuildAccel>;
 
 /// GPU time of one named pass of a finished frame.
 struct PassTiming {
@@ -233,6 +263,10 @@ public:
     Result<ResourceInfo> createBuffer(const BufferDesc& desc);
     Result<ResourceInfo> createTexture(const TextureDesc& desc);
     Result<ResourceInfo> createSampler(const SamplerDesc& desc);
+    /// True when the device can build acceleration structures and run ray queries.
+    bool rayTracingSupported() const;
+    /// Creates a BLAS (built by the next buildAccelStruct) or a TLAS; `srvIndex` of the result is its descriptor heap index.
+    Result<ResourceInfo> createAccelStruct(const AccelStructDesc& desc);
     Result<PipelineInfo> createComputePipeline(const ComputePipelineDesc& desc);
     Result<PipelineInfo> createGraphicsPipeline(const GraphicsPipelineDesc& desc);
     /// Schedules destruction; the slot is reused only after the GPU finished every frame that could use it.

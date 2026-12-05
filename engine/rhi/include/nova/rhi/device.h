@@ -58,6 +58,10 @@ public:
     Device& operator=(const Device&) = delete;
 
     nvrhi::IDevice* nvrhi() const;
+    /// Writes the shader resource view of a top level acceleration structure into slot `heapIndex` of the bindless resource heap.
+    /// NVRHI's validation layer refuses acceleration structures in mutable bindless tables (the backend itself handles them), so the
+    /// view is created directly: both the CPU and the shader visible copy of the heap.
+    bool writeAccelStructDescriptor(uint32_t heapIndex, nvrhi::rt::IAccelStruct* accelStruct);
     ID3D12Device* native() const;
     ID3D12CommandQueue* graphicsQueue() const;
     IDXGIFactory6* factory() const;

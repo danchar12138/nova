@@ -710,6 +710,7 @@ bool Host::faulted() const { return impl_->faulted; }
 uint64_t Host::loadCount() const { return impl_->loads; }
 std::string Host::simResult() const { return api::simResultJson(); }
 bool Host::simFinished() const { return api::simFinished(); }
+bool Host::simHeld() const { return api::simHeld(); }
 int64_t Host::lastLoadUnixMs() const { return impl_->lastLoadMs; }
 
 Result<std::string> Host::eval(const std::string& source, const std::string& name) {

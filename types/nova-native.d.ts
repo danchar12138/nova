@@ -65,6 +65,45 @@ export interface GraphicsPipelineDesc {
   name?: string;
 }
 
+/**
+ * Ray tracing acceleration structure (DXR 1.1 inline ray queries from compute shaders). A BLAS holds one triangle mesh read from a
+ * vertex buffer (float3 position first in every vertex) and a uint32 index buffer, both created with BufferUsage.AccelInput; a TLAS
+ * holds instances of BLASes. The shader reaches a TLAS through `srvIndex` (`RaytracingAccelerationStructure t = ResourceDescriptorHeap[i]`).
+ */
+export interface AccelStructDesc {
+  /** "blas" | "tlas" */
+  kind?: string;
+  /** blas */
+  vertexBuffer?: number;
+  /** bytes */
+  vertexOffset?: number;
+  vertexCount?: number;
+  /** bytes */
+  vertexStride?: number;
+  /** blas: uint32 indices */
+  indexBuffer?: number;
+  /** bytes */
+  indexOffset?: number;
+  indexCount?: number;
+  /** blas: any hit shading is never needed (alpha tested geometry sets this to false) */
+  opaque?: boolean;
+  /** tlas */
+  maxInstances?: number;
+  name?: string;
+}
+
+/**
+ * Instances of a TLAS build: `transforms` holds 12 floats per instance (3x4 row-major object to world), `blas` the BLAS ids; `ids`
+ * the value `CommittedInstanceID()` returns, `flags` bit 0 = no triangle culling and bit 1 = force opaque, bit 2 = force non-opaque.
+ */
+export interface TlasBuildArgs {
+  tlas?: number;
+  transforms?: number[];
+  blas?: number[];
+  ids?: number[];
+  flags?: number[];
+}
+
 export interface ResourceInfo {
   /** opaque object id; stale ids are rejected */
   id?: number;
@@ -569,6 +608,18 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   gpuCreateSampler(desc: SamplerDesc): ResourceInfo;
+  /** True when the GPU supports DXR 1.1 (acceleration structures and inline ray queries). */
+  gpuRayTracingSupported(): boolean;
+  /**
+   * Creates a BLAS (from `AccelInput` vertex and index buffers) or a TLAS; `srvIndex` is the heap index shaders use.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  gpuCreateAccelStruct(desc: AccelStructDesc): ResourceInfo;
+  /**
+   * Records the build of a BLAS (`tlas` = the BLAS id, no instances) or the rebuild of a TLAS from instances.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  gpuBuildAccelStruct(as: number, instances: TlasBuildArgs): void;
   /**
    * Compiles a Slang compute entry point and creates the pipeline. `layoutJson` describes the parameter block.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
@@ -1225,6 +1276,12 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   simFinish(): void;
+  /**
+   * While held, the engine does not end the run at `frames=N` and does not take the `autoshot=N` screenshot: a renderer that is still
+   * converging (reference mode) holds until it has finished. Release it (false) when the image is ready.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  simHold(hold: boolean): void;
   /** Writes a log record. level: 1 debug, 2 info, 3 warn, 4 error. */
   log(level: number, text: string): void;
   /** Monotonic milliseconds since the process started. */

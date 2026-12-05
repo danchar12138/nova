@@ -330,7 +330,18 @@ int runProject(const std::vector<std::string>& args) {
         hc.seed = seed;
         hc.hdr = hdr;
         hc.simRun = options.simRun;
-        hc.renderConfigJson = upscaling->configJson();
+        {
+            // The renderer's own settings travel with the upscaler's: mode, spp, spf and the raw nova.json "render" section.
+            auto cfg = nlohmann::json::parse(upscaling->configJson(), nullptr, false);
+            if (!cfg.is_object()) cfg = nlohmann::json::object();
+            cfg["mode"] = options.renderMode;
+            cfg["spp"] = options.spp;
+            cfg["spf"] = options.spf;
+            cfg["view"] = options.view;
+            auto extra = nlohmann::json::parse(options.renderSection.empty() ? "{}" : options.renderSection, nullptr, false);
+            cfg["extra"] = extra.is_object() ? extra : nlohmann::json::object();
+            hc.renderConfigJson = cfg.dump();
+        }
         hc.windowWidth = width;
         hc.windowHeight = height;
 #if !defined(NOVA_CONFIG_SHIPPING)
@@ -499,6 +510,7 @@ int runProject(const std::vector<std::string>& args) {
     if (lastFrame == 0 && activeReplay) lastFrame = std::max<uint64_t>(1, activeReplay->lastFrame());
     if (lastFrame == 0 && options.hasShots) lastFrame = std::max<uint64_t>(1, options.shotsEnd);
     uint64_t simFrame = 0;
+    bool autoshotTaken = false;
     uint64_t loopFrame = 0;
     bool windowClosed = false;
     bool quitRequested = false;
@@ -804,7 +816,9 @@ int runProject(const std::vector<std::string>& args) {
             if (timeState.stepRemaining > 0) --timeState.stepRemaining;
             ++simFrame;
             log::setFrame(simFrame);
-            if (options.autoshot != 0 && simFrame == options.autoshot) {
+            const bool scriptHeld = scriptHost && scriptHost->simHeld();
+            if (options.autoshot != 0 && !autoshotTaken && simFrame >= options.autoshot && !scriptHeld) {
+                autoshotTaken = true;
                 requestShot(packet, options.novaDir() / "shots" / std::format("f{:04d}", simFrame), {[&](bool, const std::vector<std::filesystem::path>&) {}});
             }
             if (scriptHost) {
@@ -913,7 +927,8 @@ int runProject(const std::vector<std::string>& args) {
             nextFrameAt = std::max(nextFrameAt + period, std::chrono::steady_clock::now());
             std::this_thread::sleep_until(nextFrameAt);
         }
-        if (lastFrame != 0 && simFrame >= lastFrame && advance && stepWaits.empty()) {
+        if (lastFrame != 0 && simFrame >= lastFrame && advance && stepWaits.empty() && !(scriptHost && scriptHost->simHeld()) &&
+            (options.autoshot == 0 || autoshotTaken)) {
             break;
         }
     }

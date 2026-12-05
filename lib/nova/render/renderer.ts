@@ -6,6 +6,7 @@ import {
 } from "../gpu";
 import { RenderGraph } from "../graph";
 import { Frustum, Matrix4, Vector3 } from "../math";
+import { NovaError } from "../errors";
 import type { Camera } from "../scene/camera";
 import {
     AmbientLight, DirectionalLight, HemisphereLight, Light, PointLight, SpotLight,
@@ -16,6 +17,7 @@ import { Scene } from "../scene/object3d";
 import { display, onFrame, renderConfig, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
 import { CASCADES, CascadedShadows } from "./shadows";
+import { ReferenceTracer, type ReferenceMesh } from "./reference";
 import { PerspectiveCamera } from "../scene/camera";
 import {
     FRAME_DATA_FLOATS, type GpuGeometry, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, packInstance,
@@ -66,6 +68,12 @@ export interface RendererOptions {
     powerPreference?: string;
 }
 
+/**
+ * How the scene is rendered: "raster" (the real time pipeline), or "reference" (the accumulating path tracer that produces the converged
+ * ground truth image; needs DXR 1.1 ray queries). `mode=` on the command line selects it at startup.
+ */
+export type RenderMode = "raster" | "reference";
+
 /** Per-frame statistics, like Three.js `renderer.info.render`. */
 export interface RendererInfo {
     frame: number;
@@ -98,6 +106,8 @@ interface MeshSlot {
     moving: boolean;
     geo: GpuGeometry;
     forward: boolean;
+    /** The mesh's material needs no per-ray alpha decision (not transparent, no alpha test). */
+    opaque: boolean;
     materialIndex: number;
     flags: number;
     sphereCenter: { x: number; y: number; z: number };
@@ -139,6 +149,15 @@ export class Renderer {
     /** Cull instances outside the camera frustum on the GPU (turn off to measure the cost of drawing everything). */
     frustumCulling = true;
     readonly info: RendererInfo = { frame: 0, drawCalls: 0, triangles: 0, instances: 0, culled: 0, lights: 0, materials: 0 };
+
+    private modeName: RenderMode = "raster";
+    private refTracer: ReferenceTracer | null = null;
+    /** Counts every change of the instance records or materials (the reference renderer rebuilds its acceleration structures when it moves). */
+    private sceneChanges = 0;
+    private referenceKey = 0;
+    private refMeshes: ReferenceMesh[] = [];
+    private refMeshesStamp = -1;
+    private lightsStamp = 0;
 
     private readonly resources = new GpuSceneResources();
     private readonly graph: RenderGraph;
@@ -216,6 +235,10 @@ export class Renderer {
     private resolveParams: Record<string, unknown> | null = null;
 
     constructor(options: RendererOptions = {}) {
+        if (renderConfig.mode === "reference") {
+            if (ReferenceTracer.supported) this.modeName = "reference";
+            else console.error("NV-RENDER-0001: mode=reference needs a GPU with DXR 1.1 ray queries; this one has none, rendering in raster mode");
+        }
         this.width = options.width ?? display.width;
         this.height = options.height ?? display.height;
         this.renderWidth = this.width;
@@ -239,6 +262,7 @@ export class Renderer {
             .custom("visibility", () => this.runVisibility())
             .custom("resolve", () => this.runResolve())
             .custom("forward", () => this.runForward())
+            .custom("reference", () => this.runReference())
             .custom(this.upscalerName === "dlss" || this.upscalerName === "fsr" ? "upscale" : "taa", () => this.runTaa())
             .custom("exposure", () => this.runExposure())
             .custom("tonemap", () => this.runTonemap())
@@ -353,6 +377,31 @@ export class Renderer {
         this.taaReset = reset;
     }
 
+    /**
+     * Render mode: "raster" or "reference" (the path tracer that converges to the ground truth image; see {@link reference}). Switching to
+     * reference renders at the output resolution without upscaling or temporal anti-aliasing.
+     *
+     * @example
+     * renderer.mode = "reference";
+     * renderer.reference.spp = 1024;   // converge to 1024 samples per pixel, then hold the image
+     */
+    get mode(): RenderMode { return this.modeName; }
+    set mode(value: RenderMode) {
+        if (value === this.modeName) return;
+        if (value === "reference" && !ReferenceTracer.supported) {
+            throw new NovaError("NV-RENDER-0001", "renderer.mode = \"reference\" needs a GPU with DXR 1.1 ray queries; this one has none (run `nova doctor`)");
+        }
+        this.modeName = value;
+        if (value === "raster") { this.refTracer?.dispose(); this.refTracer = null; }
+        this.renderScale = this.computeScale();
+        this.taaReset = true;
+    }
+
+    /** Settings and progress of the reference path tracer (samples per pixel, bounces, convergence). Only in reference mode. */
+    get reference(): ReferenceTracer {
+        return this.refTracer ??= new ReferenceTracer();
+    }
+
     /** The upscaler that runs for this renderer. */
     get upscaler(): Upscaler { return this.upscalerName; }
 
@@ -397,6 +446,7 @@ export class Renderer {
 
     /** Render scale the current upscaler and quality ask for at the current output size. */
     private computeScale(): number {
+        if (this.modeName === "reference") return 1;
         if (this.upscalerName === "off" || this.upscalerName === "taa" || this.qualityName === "dlaa") return 1;
         if (this.upscalerName === "fsr") return FSR_SCALE[this.qualityName];
         const reply = nativeService("upscaler", { op: "optimal", quality: this.qualityName, width: this.width, height: this.height });
@@ -444,6 +494,7 @@ export class Renderer {
         this.disposed = true;
         this.setAnimationLoop(null);
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
+        this.refTracer?.dispose();
         this.environments.dispose();
         this.forwardPipelines.clear();
         this.shadows.dispose();
@@ -560,6 +611,7 @@ export class Renderer {
         const materialUints = new Uint32Array(materialFloats.buffer);
         if (signature !== this.materialSignature || !this.materialBuffer) {
             materials.forEach((m, i) => this.resources.packMaterial(m, materialFloats, materialUints, i));
+            this.sceneChanges++;
             this.materialBuffer = growBuffer(this.materialBuffer, materialFloats.byteLength, "nova materials", MATERIAL_FLOATS * 4);
             this.materialBuffer.write(materialFloats);
             this.materialSignature = signature;
@@ -616,7 +668,7 @@ export class Renderer {
                 let prev = this.prevWorlds.get(mesh.id);
                 if (!prev) { prev = mesh.matrixWorld.elements.slice(); this.prevWorlds.set(mesh.id, prev); }
                 const slot: MeshSlot = {
-                    start: n, count, version: mesh.worldVersion, moving: false, geo, forward, materialIndex: slotOfMaterial.get(mesh.material.id)!,
+                    start: n, count, version: mesh.worldVersion, moving: false, geo, forward, opaque: !forward && !(mesh.material.alphaTest > 0), materialIndex: slotOfMaterial.get(mesh.material.id)!,
                     flags: (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 : 0), sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
                     parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
                 };
@@ -633,6 +685,7 @@ export class Renderer {
             this.ensureCullBuffers(n);
             this.instanceSignature = layoutSignature;
             this.cachedTriangles = triangles;
+            this.sceneChanges++;
             casterChange = forwardChange = true;
         } else {
             for (let d = 0; d < drawables.length; d++) {
@@ -672,6 +725,7 @@ export class Renderer {
                     }
                 }
                 if (packed) {
+                    this.sceneChanges++;
                     if (slot.flags & 16) casterChange = true;
                     if (slot.forward) forwardChange = true;
                 }
@@ -816,6 +870,7 @@ export class Renderer {
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr" || renderConfig.frameGeneration > 1) this.packUpscalerConstants(camera, viewProj, cam);
         this.prevViewProj.copy(viewProj);
         this.hasPrev = true;
+        if (this.modeName === "reference") this.referenceKey = this.computeReferenceKey(lightFloats, lightCount);
 
         this.info.drawCalls = this.instanceCount;
         this.info.triangles = triangles;
@@ -823,6 +878,23 @@ export class Renderer {
         this.info.culled = 0;
         this.info.lights = lightCount + (sun ? 1 : 0);
         this.info.materials = materials.length;
+    }
+
+    /** Hash of everything that changes the converged image except the instance records: camera, lights, environment, exposure, materials. */
+    private computeReferenceKey(lightFloats: Float32Array, lightCount: number): number {
+        let h = 2166136261;
+        const mix = (v: number): void => { h = Math.imul(h ^ v, 16777619) >>> 0; };
+        const fu = this.frameUints;
+        for (let i = 0; i < FRAME_DATA_FLOATS; i++) {
+            if (i === 113 || i === 115 || (i >= 64 && i < 80)) continue;   // frame index, time, previous view-projection
+            mix(fu[i]!);
+        }
+        const lu = new Uint32Array(lightFloats.buffer, 0, Math.max(1, lightCount) * LIGHT_FLOATS);
+        for (let i = 0; i < lu.length; i++) mix(lu[i]!);
+        const eu = new Uint32Array(this.envData.buffer);
+        for (let i = 0; i < eu.length; i++) mix(eu[i]!);
+        mix(this.sceneChanges);
+        return h;
     }
 
     /** (Re)creates the culling buffers for up to `count` instances: DrawIndirect records and instance index lists for every view. */
@@ -837,7 +909,7 @@ export class Renderer {
     }
 
     private runCull(): void {
-        if (this.instanceCount === 0) return;
+        if (this.instanceCount === 0 || this.modeName === "reference") return;
         const cap = this.cullCapacity, views = this.cullViews;
         const common = {
             instances: this.instanceBuffer, planes: this.cullPlaneBuffer, args: this.cullArgs!.uav, visible: this.cullVisible!.uav, counters: this.cullCounters!.uav,
@@ -851,13 +923,14 @@ export class Renderer {
     }
 
     private runShadows(): void {
-        if (!this.shadows.active || this.instanceCount === 0) return;
+        if (!this.shadows.active || this.instanceCount === 0 || this.modeName === "reference") return;
         for (let c = 0; c < CASCADES; c++) {
             this.shadows.render(c, this.instanceBuffer!, this.materialBuffer!, this.cullArgs!, this.cullVisible!, this.cullCapacity, this.instanceCount);
         }
     }
 
     private runVisibility(): void {
+        if (this.modeName === "reference") return;
         if (this.instanceCount === 0) {
             this.visibility.clear([0, 0, 0, 0]);
             this.depth.clear([0, 0, 0, 0], 0);
@@ -869,11 +942,30 @@ export class Renderer {
         });
     }
 
-    private runResolve(): void {
-        if (!this.dfgBuilt) {
-            this.dfgPipeline.dispatchThreads({ output: this.dfg.uav, size: 64 }, [64, 64]);
-            this.dfgBuilt = true;
+    private ensureDfg(): void {
+        if (this.dfgBuilt) return;
+        this.dfgPipeline.dispatchThreads({ output: this.dfg.uav, size: 64 }, [64, 64]);
+        this.dfgBuilt = true;
+    }
+
+    /** Reference mode: adds samples to the path traced image (which is written to `hdr`, ready for tone mapping). */
+    private runReference(): void {
+        if (this.modeName !== "reference") return;
+        this.ensureDfg();
+        this.environments.build();
+        if (this.refMeshesStamp !== this.sceneChanges) {
+            this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.geo, opaque: slot.opaque }));
+            this.refMeshesStamp = this.sceneChanges;
         }
+        this.reference.render(this.refMeshes, this.instStore, this.instanceCount, this.sceneChanges, this.referenceKey, {
+            frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
+            dfg: this.dfg, linearClamp: this.linearClamp,
+        }, this.hdr, [this.renderWidth, this.renderHeight], this.frameIndex);
+    }
+
+    private runResolve(): void {
+        if (this.modeName === "reference") return;
+        this.ensureDfg();
         this.environments.build();
         this.resolvePipeline.dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
@@ -900,7 +992,7 @@ export class Renderer {
     }
 
     private runForward(): void {
-        if (this.forwardList.length === 0) return;
+        if (this.forwardList.length === 0 || this.modeName === "reference") return;
         // Opaque SlangMaterial objects first (any order, depth write), then transparent ones far to near.
         const list = this.forwardList.slice().sort((a, b) => Number(a.material.transparent) - Number(b.material.transparent) || (a.material.transparent ? b.distance - a.distance : a.distance - b.distance));
         const engine = {
@@ -958,6 +1050,7 @@ export class Renderer {
     }
 
     private runTaa(): void {
+        if (this.modeName === "reference") return;
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr") {
             this.runUpscale();
             return;
@@ -984,8 +1077,8 @@ export class Renderer {
     }
 
     /** True when the scene is rendered with a sub-pixel jitter and accumulated over frames. */
-    private get temporal(): boolean { return this.antialiasing === "taa"; }
-    private get temporalPass(): boolean { return this.temporal || this.upscaling; }
+    private get temporal(): boolean { return this.antialiasing === "taa" && this.modeName !== "reference"; }
+    private get temporalPass(): boolean { return this.modeName !== "reference" && (this.temporal || this.upscaling); }
     /** Number of distinct jitter offsets: enough samples per output pixel for the upscale ratio (8 x ratio^2, at least 16). */
     private get jitterPhases(): number { const r = this.width / this.renderWidth; return Math.max(16, Math.ceil(8 * r * r)); }
 

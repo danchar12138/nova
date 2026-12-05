@@ -15,15 +15,14 @@ namespace {
 // Options that exist in PLAN section 8.1 but are delivered in a later phase.
 const std::map<std::string, std::string>& futureOptions() {
     static const std::map<std::string, std::string> table = {
-        {"mode", "P4"},
-        {"scene", "P4"},    {"spp", "P7"},      {"debug", "P4"},
+        {"scene", "P4"},    {"debug", "P4"},
         {"denoiser", "P9"}, {"gi", "P9"},
     };
     return table;
 }
 
 const char* kValidKeys =
-    "autoshot, frames, shots, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, quality, framegen, reflex, inject, clear, inspect, hot, fps, ctl, speed, seed, deterministic, input, record-input, run-dir, state-log, sim";
+    "autoshot, frames, shots, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, quality, framegen, reflex, inject, clear, inspect, hot, fps, ctl, speed, seed, deterministic, input, record-input, run-dir, state-log, sim, mode, spp, spf, view";
 
 bool parseUpscaler(const std::string& v, UpscalerMode& out) {
     if (v == "auto") out = UpscalerMode::Auto;
@@ -136,6 +135,10 @@ Result<void> loadProjectFile(const std::filesystem::path& file, RunOptions& opti
             if (r.contains("frameGeneration") && !parseFrameGeneration(r["frameGeneration"].get<std::string>(), options.frameGeneration)) {
                 return makeError(err::APP_2, "render.frameGeneration in nova.json must be off, 2x, 3x or 4x");
             }
+            if (r.contains("mode")) options.renderMode = r["mode"].get<std::string>();
+            options.spp = r.value("spp", options.spp);
+            options.spf = r.value("spf", options.spf);
+            options.renderSection = r.dump();
             if (r.contains("reflex")) options.reflex = r["reflex"].is_boolean() ? r["reflex"].get<bool>() : r["reflex"].get<std::string>() == "on";
             if (r.contains("hdr")) {
                 std::string hdr = r["hdr"].get<std::string>();
@@ -224,6 +227,20 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             options.quality = value;
         } else if (key == "framegen") {
             if (!parseFrameGeneration(value, options.frameGeneration)) return usage("framegen must be off, 2x, 3x or 4x");
+        } else if (key == "view") {
+            if (value.empty()) return usage("view needs a name");
+            options.view = value;
+        } else if (key == "mode") {
+            if (value != "raster" && value != "reference" && value != "pt" && value != "hybrid") return usage("mode must be raster, reference, pt or hybrid");
+            options.renderMode = value;
+        } else if (key == "spp" || key == "spf") {
+            uint64_t n = 0;
+            for (char ch : value) {
+                if (ch < '0' || ch > '9' || n > 100000000ull) return usage(key + " must be a positive integer");
+                n = n * 10 + static_cast<uint64_t>(ch - '0');
+            }
+            if (value.empty() || n > 1000000ull) return usage(key + " must be a positive integer (at most 1000000)");
+            (key == "spp" ? options.spp : options.spf) = static_cast<uint32_t>(n);
         } else if (key == "reflex") {
             if (value != "on" && value != "off") return usage("reflex must be on or off");
             options.reflex = value == "on";

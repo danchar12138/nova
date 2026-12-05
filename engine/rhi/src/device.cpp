@@ -45,6 +45,7 @@ struct Device::Impl {
     HANDLE fenceEvent = nullptr;
     uint64_t fenceValue = 0;
     nvrhi::DeviceHandle nvrhiDevice;
+    nvrhi::d3d12::DeviceHandle rawDevice;   // the D3D12 backend without the validation wrapper
     ComPtr<ID3D12InfoQueue1> infoQueue;
     ComPtr<ID3D12DebugDevice> debugDevice;
     DWORD callbackCookie = 0;
@@ -244,7 +245,8 @@ Result<std::unique_ptr<Device>> Device::create(const DeviceDesc& desc) {
     nd.enableHeapDirectlyIndexed = true;
     nd.shaderResourceViewHeapSize = 65536;
     nd.samplerHeapSize = 2048;
-    d.nvrhiDevice = nvrhi::d3d12::createDevice(nd);
+    d.rawDevice = nvrhi::d3d12::createDevice(nd);
+    d.nvrhiDevice = d.rawDevice;
     if (!d.nvrhiDevice) {
         return makeError(err::GPU_1, "nvrhi::d3d12::createDevice failed");
     }
@@ -261,6 +263,25 @@ Result<std::unique_ptr<Device>> Device::create(const DeviceDesc& desc) {
 }
 
 nvrhi::IDevice* Device::nvrhi() const { return impl_->nvrhiDevice.Get(); }
+
+bool Device::writeAccelStructDescriptor(uint32_t heapIndex, nvrhi::rt::IAccelStruct* accelStruct) {
+    Impl& d = *impl_;
+    if (!d.rawDevice || !accelStruct) return false;
+    nvrhi::d3d12::IDescriptorHeap* heap = d.rawDevice->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView);
+    if (!heap) return false;
+    D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+    view.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
+    view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    view.RaytracingAccelerationStructure.Location = accelStruct->getDeviceAddress();
+    const UINT increment = d.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    for (ID3D12DescriptorHeap* h : {heap->getHeap(), heap->getShaderVisibleHeap()}) {
+        if (!h) continue;
+        D3D12_CPU_DESCRIPTOR_HANDLE cpu = h->GetCPUDescriptorHandleForHeapStart();
+        cpu.ptr += static_cast<SIZE_T>(heapIndex) * increment;
+        d.device->CreateShaderResourceView(nullptr, &view, cpu);
+    }
+    return true;
+}
 ID3D12Device* Device::native() const { return impl_->device.Get(); }
 ID3D12CommandQueue* Device::graphicsQueue() const { return impl_->queue.Get(); }
 IDXGIFactory6* Device::factory() const { return impl_->factory.Get(); }

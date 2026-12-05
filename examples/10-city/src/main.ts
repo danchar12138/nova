@@ -3,7 +3,7 @@
 // Everything is created from code, so it needs no downloads and is deterministic.
 import {
     BoxGeometry, CylinderGeometry, DirectionalLight, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene,
-    SphereGeometry, createSkyTexture,
+    SphereGeometry, createSkyTexture, renderConfig,
 } from "nova";
 
 const renderer = new Renderer();
@@ -74,9 +74,21 @@ scene.add(sun);
 console.log(`city: ${meshes} meshes`);
 const camera = new PerspectiveCamera(60, renderer.width / renderer.height, 0.2, 2000);
 (globalThis as any).renderer = renderer;
+// The three fixed camera positions of the quality benchmarks (PLAN 11.3): `view=a|b|c`. Without a view the camera orbits the city.
+const VIEWS: Record<string, { position: [number, number, number]; target: [number, number, number] }> = {
+    a: { position: [150, 38, 0], target: [0, 12, 0] },          // the orbit's start: the city from the east
+    b: { position: [22.5, 5, 85], target: [22.5, 14, 20] },       // street level along an avenue
+    c: { position: [20, 160, 130], target: [0, 0, -20] },       // aerial view
+};
+const view = VIEWS[renderConfig.view];
 renderer.setAnimationLoop((t) => {
-    const a = t / 8000;
-    camera.position.set(Math.cos(a) * 150, 38 + Math.sin(a * 2) * 6, Math.sin(a) * 150);
-    camera.lookAt(0, 12, 0);
+    if (view) {
+        camera.position.set(...view.position);
+        camera.lookAt(...view.target);
+    } else {
+        const a = t / 8000;
+        camera.position.set(Math.cos(a) * 150, 38 + Math.sin(a * 2) * 6, Math.sin(a) * 150);
+        camera.lookAt(0, 12, 0);
+    }
     renderer.render(scene, camera);
 });

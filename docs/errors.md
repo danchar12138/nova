@@ -49,3 +49,4 @@
 | `NV-UI-0001` | UI document or font could not be loaded | The message names the file; the markup is RML/RCSS (see docs/architecture/ui.md). Fonts are TTF/OTF/TTC files in the project or the system font directory. |
 | `NV-SAVE-0001` | Save game could not be read | The message names the slot. The file is damaged (fails its checksum or is not valid JSON), was written by a newer version of the game, or no migration covers its version. Delete the slot or add a migration to SaveGames. |
 | `NV-SIM-0001` | Invalid simulation result | sim.report takes a plain object whose values are numbers, strings, booleans or nested objects of them; nova sim reads the statistics from these members. |
+| `NV-RENDER-0001` | Render mode or feature not supported on this GPU | renderer.mode = \"reference\" and the ray traced features need DXR 1.1 ray queries (run `nova doctor`); use mode=raster on other GPUs. The message names the missing capability. |
