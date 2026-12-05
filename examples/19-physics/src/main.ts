@@ -1,7 +1,7 @@
 // Example 19: rigid-body physics. A pyramid of 21 boxes is hit by a ball at frame 60. The physics world steps itself at the fixed
 // rate (60 Hz) and the meshes follow their bodies. Press P to show the physics wireframe. `tests/physics.test.ts` checks the
 // resting heights, a ray, and that two runs end in the same state.
-import { AmbientLight, DirectionalLight, PerspectiveCamera, Renderer, Scene, DebugDraw, createSkyTexture, input, onFrame, time } from "nova";
+import { AmbientLight, DirectionalLight, PerspectiveCamera, Renderer, Scene, DebugView, createSkyTexture, input, onFrame, time } from "nova";
 import { buildDemo } from "./scene";
 
 const renderer = new Renderer();
@@ -17,7 +17,7 @@ sun.castShadow = true;
 scene.add(sun, new AmbientLight(0xffffff, 0.2));
 
 const demo = buildDemo(scene);
-const debug = new DebugDraw();
+const debug = new DebugView(renderer);
 let launched = false;
 
 onFrame(() => {
@@ -25,12 +25,9 @@ onFrame(() => {
         launched = true;
         demo.ball.setVelocity([22, 4, 0]);
     }
-    if (input.isDown("p")) {
-        const { positions, colors } = demo.physics.debugLines([0, 3, 0], 40);
-        for (let i = 0; i < colors.length; i++) {
-            const c = colors[i]!;
-            debug.line([positions[i * 6]!, positions[i * 6 + 1]!, positions[i * 6 + 2]!], [positions[i * 6 + 3]!, positions[i * 6 + 4]!, positions[i * 6 + 5]!], [(c & 255) / 255, ((c >> 8) & 255) / 255, ((c >> 16) & 255) / 255, 1]);
-        }
-    }
+    const showPhysics = input.isDown("p");
+    if (showPhysics) debug.physics(demo.physics, [0, 3, 0], 40);
     renderer.render(scene, camera);
+    if (showPhysics) debug.render(camera);
+    else renderer.ui = null;
 });

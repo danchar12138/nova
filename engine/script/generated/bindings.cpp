@@ -3,6 +3,7 @@
 #include "../api/gpu_api.h"
 #include "../api/asset_api.h"
 #include "../api/physics_api.h"
+#include "../api/nav_api.h"
 
 namespace nova::script {
 namespace bind {
@@ -796,6 +797,231 @@ v8::Local<v8::Value> toJs(Ctx& c, const physics::WorldStats& v) {
     setField(c, obj, "constraints", toJs(c, v.constraints));
     setField(c, obj, "characters", toJs(c, v.characters));
     setField(c, obj, "lastStepMs", toJs(c, v.lastStepMs));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavBuildDesc& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"vertices", "indices", "agentRadius", "agentHeight", "agentMaxClimb", "agentMaxSlope", "cellSize", "cellHeight", "tileSize", "offMeshLinks"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "vertices")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.vertices, what + ".vertices")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "indices")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.indices, what + ".indices")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "agentRadius")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.agentRadius, what + ".agentRadius")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "agentHeight")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.agentHeight, what + ".agentHeight")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "agentMaxClimb")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.agentMaxClimb, what + ".agentMaxClimb")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "agentMaxSlope")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.agentMaxSlope, what + ".agentMaxSlope")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "cellSize")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.cellSize, what + ".cellSize")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "cellHeight")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.cellHeight, what + ".cellHeight")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "tileSize")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.tileSize, what + ".tileSize")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "offMeshLinks")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.offMeshLinks, what + ".offMeshLinks")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavBuildDesc& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "vertices", toJs(c, v.vertices));
+    setField(c, obj, "indices", toJs(c, v.indices));
+    setField(c, obj, "agentRadius", toJs(c, v.agentRadius));
+    setField(c, obj, "agentHeight", toJs(c, v.agentHeight));
+    setField(c, obj, "agentMaxClimb", toJs(c, v.agentMaxClimb));
+    setField(c, obj, "agentMaxSlope", toJs(c, v.agentMaxSlope));
+    setField(c, obj, "cellSize", toJs(c, v.cellSize));
+    setField(c, obj, "cellHeight", toJs(c, v.cellHeight));
+    setField(c, obj, "tileSize", toJs(c, v.tileSize));
+    setField(c, obj, "offMeshLinks", toJs(c, v.offMeshLinks));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavBuildResult& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"id", "tiles", "polygons", "bakeMs"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "id")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.id, what + ".id")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "tiles")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.tiles, what + ".tiles")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "polygons")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.polygons, what + ".polygons")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "bakeMs")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.bakeMs, what + ".bakeMs")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavBuildResult& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "id", toJs(c, v.id));
+    setField(c, obj, "tiles", toJs(c, v.tiles));
+    setField(c, obj, "polygons", toJs(c, v.polygons));
+    setField(c, obj, "bakeMs", toJs(c, v.bakeMs));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavPath& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"found", "partial", "points", "length"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "found")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.found, what + ".found")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "partial")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.partial, what + ".partial")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "points")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.points, what + ".points")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "length")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.length, what + ".length")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavPath& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "found", toJs(c, v.found));
+    setField(c, obj, "partial", toJs(c, v.partial));
+    setField(c, obj, "points", toJs(c, v.points));
+    setField(c, obj, "length", toJs(c, v.length));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavPoint& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"found", "point"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "found")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.found, what + ".found")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "point")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.point, what + ".point")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavPoint& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "found", toJs(c, v.found));
+    setField(c, obj, "point", toJs(c, v.point));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavRaycast& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"hit", "point"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "hit")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.hit, what + ".hit")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "point")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.point, what + ".point")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavRaycast& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "hit", toJs(c, v.hit));
+    setField(c, obj, "point", toJs(c, v.point));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::CrowdAgentDesc& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"position", "radius", "height", "maxSpeed", "maxAcceleration", "separationWeight"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "position")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.position, what + ".position")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "radius")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.radius, what + ".radius")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "height")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.height, what + ".height")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "maxSpeed")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.maxSpeed, what + ".maxSpeed")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "maxAcceleration")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.maxAcceleration, what + ".maxAcceleration")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "separationWeight")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.separationWeight, what + ".separationWeight")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const nav::CrowdAgentDesc& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "position", toJs(c, v.position));
+    setField(c, obj, "radius", toJs(c, v.radius));
+    setField(c, obj, "height", toJs(c, v.height));
+    setField(c, obj, "maxSpeed", toJs(c, v.maxSpeed));
+    setField(c, obj, "maxAcceleration", toJs(c, v.maxAcceleration));
+    setField(c, obj, "separationWeight", toJs(c, v.separationWeight));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::CrowdAgentState& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"active", "position", "velocity", "state", "target"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "active")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.active, what + ".active")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "position")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.position, what + ".position")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "velocity")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.velocity, what + ".velocity")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "state")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.state, what + ".state")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "target")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.target, what + ".target")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const nav::CrowdAgentState& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "active", toJs(c, v.active));
+    setField(c, obj, "position", toJs(c, v.position));
+    setField(c, obj, "velocity", toJs(c, v.velocity));
+    setField(c, obj, "state", toJs(c, v.state));
+    setField(c, obj, "target", toJs(c, v.target));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavDebugLines& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"positions", "colors"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "positions")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.positions, what + ".positions")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "colors")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.colors, what + ".colors")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavDebugLines& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "positions", toJs(c, v.positions));
+    setField(c, obj, "colors", toJs(c, v.colors));
     return obj;
 }
 
@@ -1811,6 +2037,338 @@ void fn_physicsStats(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_navBuild(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "navBuild(desc) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    nav::NavBuildDesc a0{};
+    if (!fromJs(c, args[0], a0, "navBuild(desc)")) return;
+    auto r = api::navBuild(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_navDestroy(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "navDestroy(id) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navDestroy(id)")) return;
+    auto r = api::navDestroy(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_navRebuild(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 5) {
+        typeError(c, "navRebuild(id, vertices, indices, boundsMin, boundsMax) needs 5 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navRebuild(id)")) return;
+    std::vector<float> a1{};
+    if (!fromJs(c, args[1], a1, "navRebuild(vertices)")) return;
+    std::vector<uint32_t> a2{};
+    if (!fromJs(c, args[2], a2, "navRebuild(indices)")) return;
+    std::array<float, 3> a3{};
+    if (!fromJs(c, args[3], a3, "navRebuild(boundsMin)")) return;
+    std::array<float, 3> a4{};
+    if (!fromJs(c, args[4], a4, "navRebuild(boundsMax)")) return;
+    auto r = api::navRebuild(a0, a1, a2, a3, a4);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_navFindPath(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 4) {
+        typeError(c, "navFindPath(id, start, end, extents) needs 4 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navFindPath(id)")) return;
+    std::array<float, 3> a1{};
+    if (!fromJs(c, args[1], a1, "navFindPath(start)")) return;
+    std::array<float, 3> a2{};
+    if (!fromJs(c, args[2], a2, "navFindPath(end)")) return;
+    std::array<float, 3> a3{};
+    if (!fromJs(c, args[3], a3, "navFindPath(extents)")) return;
+    auto r = api::navFindPath(a0, a1, a2, a3);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_navNearestPoint(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "navNearestPoint(id, point, extents) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navNearestPoint(id)")) return;
+    std::array<float, 3> a1{};
+    if (!fromJs(c, args[1], a1, "navNearestPoint(point)")) return;
+    std::array<float, 3> a2{};
+    if (!fromJs(c, args[2], a2, "navNearestPoint(extents)")) return;
+    auto r = api::navNearestPoint(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_navRaycast(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 4) {
+        typeError(c, "navRaycast(id, start, end, extents) needs 4 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navRaycast(id)")) return;
+    std::array<float, 3> a1{};
+    if (!fromJs(c, args[1], a1, "navRaycast(start)")) return;
+    std::array<float, 3> a2{};
+    if (!fromJs(c, args[2], a2, "navRaycast(end)")) return;
+    std::array<float, 3> a3{};
+    if (!fromJs(c, args[3], a3, "navRaycast(extents)")) return;
+    auto r = api::navRaycast(a0, a1, a2, a3);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_navRandomPoint(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 4) {
+        typeError(c, "navRandomPoint(id, r0, r1, r2) needs 4 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navRandomPoint(id)")) return;
+    double a1{};
+    if (!fromJs(c, args[1], a1, "navRandomPoint(r0)")) return;
+    double a2{};
+    if (!fromJs(c, args[2], a2, "navRandomPoint(r1)")) return;
+    double a3{};
+    if (!fromJs(c, args[3], a3, "navRandomPoint(r2)")) return;
+    auto r = api::navRandomPoint(a0, a1, a2, a3);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_navDebugLines(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "navDebugLines(id) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navDebugLines(id)")) return;
+    auto r = api::navDebugLines(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_navCrowdCreate(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "navCrowdCreate(navId, maxAgents, maxAgentRadius) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navCrowdCreate(navId)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "navCrowdCreate(maxAgents)")) return;
+    double a2{};
+    if (!fromJs(c, args[2], a2, "navCrowdCreate(maxAgentRadius)")) return;
+    auto r = api::navCrowdCreate(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_navCrowdDestroy(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "navCrowdDestroy(crowd) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navCrowdDestroy(crowd)")) return;
+    auto r = api::navCrowdDestroy(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_navCrowdAddAgent(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "navCrowdAddAgent(crowd, desc) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navCrowdAddAgent(crowd)")) return;
+    nav::CrowdAgentDesc a1{};
+    if (!fromJs(c, args[1], a1, "navCrowdAddAgent(desc)")) return;
+    auto r = api::navCrowdAddAgent(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_navCrowdRemoveAgent(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "navCrowdRemoveAgent(crowd, agent) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navCrowdRemoveAgent(crowd)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "navCrowdRemoveAgent(agent)")) return;
+    auto r = api::navCrowdRemoveAgent(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_navCrowdSetTarget(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "navCrowdSetTarget(crowd, agent, target) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navCrowdSetTarget(crowd)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "navCrowdSetTarget(agent)")) return;
+    std::array<float, 3> a2{};
+    if (!fromJs(c, args[2], a2, "navCrowdSetTarget(target)")) return;
+    auto r = api::navCrowdSetTarget(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_navCrowdStop(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "navCrowdStop(crowd, agent) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navCrowdStop(crowd)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "navCrowdStop(agent)")) return;
+    auto r = api::navCrowdStop(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_navCrowdUpdate(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "navCrowdUpdate(crowd, dt) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navCrowdUpdate(crowd)")) return;
+    double a1{};
+    if (!fromJs(c, args[1], a1, "navCrowdUpdate(dt)")) return;
+    auto r = api::navCrowdUpdate(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_navCrowdAgent(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "navCrowdAgent(crowd, agent) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navCrowdAgent(crowd)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "navCrowdAgent(agent)")) return;
+    auto r = api::navCrowdAgent(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_navCrowdReadAgents(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "navCrowdReadAgents(crowd, out) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navCrowdReadAgents(crowd)")) return;
+    std::span<uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "navCrowdReadAgents(out)")) return;
+    auto r = api::navCrowdReadAgents(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_navCrowdHash(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "navCrowdHash(crowd) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navCrowdHash(crowd)")) return;
+    auto r = api::navCrowdHash(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 }  // namespace
 
 void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> native) {
@@ -1875,6 +2433,24 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "physicsDebugLines"), v8::Function::New(context, fn_physicsDebugLines).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "physicsStateHash"), v8::Function::New(context, fn_physicsStateHash).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "physicsStats"), v8::Function::New(context, fn_physicsStats).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navBuild"), v8::Function::New(context, fn_navBuild).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navDestroy"), v8::Function::New(context, fn_navDestroy).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navRebuild"), v8::Function::New(context, fn_navRebuild).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navFindPath"), v8::Function::New(context, fn_navFindPath).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navNearestPoint"), v8::Function::New(context, fn_navNearestPoint).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navRaycast"), v8::Function::New(context, fn_navRaycast).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navRandomPoint"), v8::Function::New(context, fn_navRandomPoint).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navDebugLines"), v8::Function::New(context, fn_navDebugLines).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navCrowdCreate"), v8::Function::New(context, fn_navCrowdCreate).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navCrowdDestroy"), v8::Function::New(context, fn_navCrowdDestroy).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navCrowdAddAgent"), v8::Function::New(context, fn_navCrowdAddAgent).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navCrowdRemoveAgent"), v8::Function::New(context, fn_navCrowdRemoveAgent).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navCrowdSetTarget"), v8::Function::New(context, fn_navCrowdSetTarget).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navCrowdStop"), v8::Function::New(context, fn_navCrowdStop).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navCrowdUpdate"), v8::Function::New(context, fn_navCrowdUpdate).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navCrowdAgent"), v8::Function::New(context, fn_navCrowdAgent).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navCrowdReadAgents"), v8::Function::New(context, fn_navCrowdReadAgents).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navCrowdHash"), v8::Function::New(context, fn_navCrowdHash).ToLocalChecked()).Check();
 }
 
 }  // namespace nova::script

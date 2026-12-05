@@ -75,6 +75,11 @@ block(SCOPE_FOR VARIABLES)
   add_subdirectory(jolt/Build EXCLUDE_FROM_ALL)
 endblock()
 
+# --- Recast / Detour / DetourCrowd (static, built from the sources; ADR 0009) ----------------------------------------
+file(GLOB NOVA_RECAST_SRC CONFIGURE_DEPENDS recast/Recast/Source/*.cpp recast/Detour/Source/*.cpp recast/DetourCrowd/Source/*.cpp)
+add_library(nova_recast STATIC ${NOVA_RECAST_SRC})
+target_include_directories(nova_recast SYSTEM PUBLIC recast/Recast/Include recast/Detour/Include recast/DetourCrowd/Include)
+
 # --- nlohmann/json (header only) ---------------------------------------------------------------------------------
 add_library(nova_json INTERFACE)
 target_include_directories(nova_json SYSTEM INTERFACE json/include)

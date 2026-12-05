@@ -1,0 +1,6 @@
+{
+  "name": "20-navigation",
+  "entry": "src/main.ts",
+  "window": { "width": 1280, "height": 720, "title": "20 Navigation" },
+  "golden": { "frame": 300, "flip_max": 0.02 }
+}

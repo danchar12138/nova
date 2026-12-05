@@ -310,6 +310,93 @@ export interface WorldStats {
   lastStepMs?: number;
 }
 
+export interface NavBuildDesc {
+  /** x y z per vertex, metres, world space */
+  vertices?: number[];
+  /** three vertex indices per triangle */
+  indices?: number[];
+  /** metres */
+  agentRadius?: number;
+  /** metres */
+  agentHeight?: number;
+  /** metres: highest step an agent walks up */
+  agentMaxClimb?: number;
+  /** degrees */
+  agentMaxSlope?: number;
+  /** voxel size in the xz plane, metres (smaller = more exact and slower) */
+  cellSize?: number;
+  /** voxel size in y, metres */
+  cellHeight?: number;
+  /** tile edge in voxels (re-baking works per tile) */
+  tileSize?: number;
+  /** 7 floats per link: start xyz, end xyz, radius (jumps, ladders); links work both ways */
+  offMeshLinks?: number[];
+}
+
+export interface NavBuildResult {
+  /** navmesh handle */
+  id?: number;
+  /** tiles that contain walkable area */
+  tiles?: number;
+  polygons?: number;
+  bakeMs?: number;
+}
+
+export interface NavPath {
+  /** false: no connection (or the start or end is off the mesh) */
+  found?: boolean;
+  /** true: the path ends at the closest reachable point to the target */
+  partial?: boolean;
+  /** x y z per corner, from the start to the end, metres */
+  points?: number[];
+  /** metres along the path */
+  length?: number;
+}
+
+export interface NavPoint {
+  found?: boolean;
+  point?: [number, number, number];
+}
+
+export interface NavRaycast {
+  /** true when the straight line leaves the walkable area */
+  hit?: boolean;
+  /** where the line stops (the end if nothing was hit) */
+  point?: [number, number, number];
+}
+
+export interface CrowdAgentDesc {
+  /** metres */
+  position?: [number, number, number];
+  /** metres */
+  radius?: number;
+  /** metres */
+  height?: number;
+  /** m/s */
+  maxSpeed?: number;
+  /** m/s^2 */
+  maxAcceleration?: number;
+  /** how strongly it keeps away from other agents */
+  separationWeight?: number;
+}
+
+export interface CrowdAgentState {
+  active?: boolean;
+  position?: [number, number, number];
+  velocity?: [number, number, number];
+  /** walking | offmesh | invalid */
+  state?: string;
+  /** none | moving | waiting | arrived | failed */
+  target?: string;
+}
+
+export interface NavDebugLines {
+  /** 6 floats per line: x0 y0 z0 x1 y1 z1, metres */
+  positions?: number[];
+  /** one 0xAABBGGRR per line */
+  colors?: number[];
+}
+
 export interface Native {
   /**
    * Creates a GPU buffer. Storage buffers get bindless descriptor indices in the result.
@@ -592,6 +679,96 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   physicsStats(): WorldStats;
+  /**
+   * Bakes a navigation mesh from triangles (metres, world space). Takes from milliseconds to seconds depending on the area and cell size.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navBuild(desc: NavBuildDesc): NavBuildResult;
+  /**
+   * Destroys a navigation mesh and the crowds that use it.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navDestroy(id: number): void;
+  /**
+   * Replaces the geometry and re-bakes the tiles that overlap the box (min and max corner, metres); returns the number of tiles baked.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navRebuild(id: number, vertices: number[], indices: number[], boundsMin: [number, number, number], boundsMax: [number, number, number]): number;
+  /**
+   * Shortest path between two points; each end is snapped to the mesh within `extents` (half size of the search box, metres).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navFindPath(id: number, start: [number, number, number], end: [number, number, number], extents: [number, number, number]): NavPath;
+  /**
+   * The closest point on the mesh within `extents` of `point`.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navNearestPoint(id: number, point: [number, number, number], extents: [number, number, number]): NavPoint;
+  /**
+   * Walks a straight line over the mesh and reports where it leaves the walkable area.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navRaycast(id: number, start: [number, number, number], end: [number, number, number], extents: [number, number, number]): NavRaycast;
+  /**
+   * A random point on the mesh; r0, r1 and r2 are numbers in [0, 1) from the caller's seeded generator.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navRandomPoint(id: number, r0: number, r1: number, r2: number): NavPoint;
+  /**
+   * Outline of every polygon (and off-mesh link) as lines.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navDebugLines(id: number): NavDebugLines;
+  /**
+   * Creates a crowd that moves agents over a navigation mesh with local avoidance.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdCreate(navId: number, maxAgents: number, maxAgentRadius: number): number;
+  /**
+   * Destroys a crowd.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdDestroy(crowd: number): void;
+  /**
+   * Adds an agent and returns its index.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdAddAgent(crowd: number, desc: CrowdAgentDesc): number;
+  /**
+   * Removes an agent.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdRemoveAgent(crowd: number, agent: number): void;
+  /**
+   * Sends an agent to a point (snapped to the mesh within 2 m).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdSetTarget(crowd: number, agent: number, target: [number, number, number]): void;
+  /**
+   * Stops an agent.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdStop(crowd: number, agent: number): void;
+  /**
+   * Advances all agents by `dt` seconds.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdUpdate(crowd: number, dt: number): void;
+  /**
+   * Position, velocity and movement state of one agent.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdAgent(crowd: number, agent: number): CrowdAgentState;
+  /**
+   * Writes 32-byte records (u32 agent, f32 position xyz, f32 velocity xyz, u32 flags) of all active agents into `out`; returns the count.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdReadAgents(crowd: number, out: ArrayBufferView | ArrayBuffer): number;
+  /**
+   * Hash of all agent positions and velocities, 16 hex digits.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdHash(crowd: number): string;
   /** Writes a log record. level: 1 debug, 2 info, 3 warn, 4 error. */
   log(level: number, text: string): void;
   /** Monotonic milliseconds since the process started. */

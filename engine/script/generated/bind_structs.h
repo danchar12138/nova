@@ -6,8 +6,9 @@
 #include <string>
 
 #include "nova/gpu/gpu.h"
-#include "nova/physics/physics.h"
 #include "../api/asset_api.h"
+#include "nova/physics/physics.h"
+#include "nova/nav/nav.h"
 
 namespace nova::script::bind {
 
@@ -57,5 +58,21 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::DebugLines& out, const std:
 v8::Local<v8::Value> toJs(Ctx& c, const physics::DebugLines& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::WorldStats& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const physics::WorldStats& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavBuildDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavBuildDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavBuildResult& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavBuildResult& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavPath& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavPath& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavPoint& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavPoint& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavRaycast& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavRaycast& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::CrowdAgentDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const nav::CrowdAgentDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::CrowdAgentState& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const nav::CrowdAgentState& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavDebugLines& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavDebugLines& v);
 
 }  // namespace nova::script::bind
