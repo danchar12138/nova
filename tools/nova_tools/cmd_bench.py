@@ -63,6 +63,7 @@ def main(args):
         "cpu_ms": {"p50": med("cpu_ms_p50"), "p95": med("cpu_ms_p95"), "p99": med("cpu_ms_p99")},
         "gpu_ms": {"p50": med("gpu_ms_p50"), "p95": med("gpu_ms_p95"), "p99": med("gpu_ms_p99")},
         "passes_gpu_ms": {name: statistics.median(v) for name, v in passes.items()},
+        "frame_ms": {"p99": med("frame_ms_p99"), "max": max(r["perf"].get("frame_ms_max", 0) for r in results)},
         "vram_mb": med("vram_mb"),
         "adapter": results[0].get("adapter", ""),
     }

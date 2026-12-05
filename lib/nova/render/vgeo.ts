@@ -196,6 +196,44 @@ export class VirtualGeometrySystem {
     }
 
     /**
+     * Frees about `bytes` of video memory by reallocating the page pool smaller (never below what the pinned pages and the pages in use need,
+     * and never below 128 MB). Residency restarts: the pinned pages come back first and the picture shows coarse levels for a few frames
+     * while the finer ones stream in again. Returns the bytes freed (0 when the pool is already as small as it can be).
+     */
+    shrinkPool(bytes: number): number {
+        const res = this.res;
+        if (!res || !this.pool || !this.geometry) return 0;
+        const old = res.slotPage.length;
+        let pinnedPages = 0;
+        for (let p = 0; p < res.pinned.length; p++) pinnedPages += res.pinned[p]!;
+        const floor = Math.max(1024, pinnedPages + Math.ceil(this.stats.residentPages * 0.6));
+        const target = Math.max(floor, old - Math.ceil(bytes / PAGE_BYTES));
+        if (target >= old) return 0;
+        // Loads still in flight write into the old pool: let them land first.
+        const id = this.geometry.id;
+        while (native.vgPending(id) > 0) native.vgPoll(id, 1 << 20);
+        this.pool.dispose();
+        this.pool = createBuffer({ size: target * PAGE_BYTES, usage: BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.Streaming, name: "nova vg pool" });
+        this.stats.backend = native.vgSetBackend(id, this.settings.backend, this.pool.id);
+        res.pageSlot.fill(-1);
+        res.state.fill(0);
+        res.lastUsed.fill(0);
+        res.slotPage = new Int32Array(target).fill(-1);
+        res.freeSlots = Array.from({ length: target }, (_, i) => target - 1 - i);
+        res.table.fill(NO_PAGE);
+        res.tableDirtyMin = 0;
+        res.tableDirtyMax = res.table.length - 1;
+        this.pinned.clear();
+        this.feedbackData = null;
+        this.feedbackUints = null;
+        this.stats.poolPages = target;
+        this.stats.poolBytes = target * PAGE_BYTES;
+        this.stats.residentPages = 0;
+        console.log(`virtual geometry: the page pool shrank from ${(old * PAGE_BYTES / 1048576).toFixed(0)} MB to ${(target * PAGE_BYTES / 1048576).toFixed(0)} MB (video memory budget)`);
+        return (old - target) * PAGE_BYTES;
+    }
+
+    /**
      * Packs the instances of the visible virtual meshes, advances the residency (reads the feedback of an earlier frame, starts and completes page loads)
      * and publishes the table for the resolve pass. `materialSlot` maps a material to its record in the renderer's material buffer.
      */
@@ -226,13 +264,15 @@ export class VirtualGeometrySystem {
 
     private packInstances(meshes: readonly VirtualMesh[], materialSlot: (material: Material) => number): void {
         let total = 0;
-        let signature = "";
+        let hash = 2166136261;
         let levels = 0;
+        const mix = (v: number): void => { hash = Math.imul(hash ^ v, 16777619); };
         for (const m of meshes) {
             total += m.count;
-            signature += `${m.id}.${m.worldVersion}.${m.instanceVersion}.${m.count}.${m.meshIndex}.${m.material.id}.${m.material.version}.${m.receiveShadow ? 1 : 0};`;
+            mix(m.id); mix(m.worldVersion); mix(m.instanceVersion); mix(m.count); mix(m.meshIndex); mix(m.material.id); mix(m.material.version); mix(m.receiveShadow ? 1 : 0);
             levels = Math.max(levels, m.geometry.meshes[m.meshIndex]!.levels);
         }
+        const signature = `${hash}:${total}:${meshes.length}`;
         this.maxLevels = levels + 1;
         this.stats.instances = total;
         if (signature === this.signature && this.instances) return;

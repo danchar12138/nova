@@ -306,10 +306,16 @@ Result<std::string> vgSetBackend(uint32_t id, const std::string& backend, uint64
     Loader* l = find(id);
     if (!l) return makeError(err::HANDLE_1, "virtual geometry container was closed or never opened");
     if (backend != "auto" && backend != "cpu" && backend != "directstorage") return makeError(err::ASSET_1, "vgSetBackend: backend is auto, cpu or directstorage");
+    gpu::Gpu* g = bindingContext().services ? bindingContext().services->gpu : nullptr;
+    if (backend != "cpu" && l->direct && l->pending == 0 && g && g->nativeBuffer(poolBuffer)) {
+        // Only the pool buffer changed (it was reallocated smaller): keep the queue and the staging memory.
+        l->directPool = g->nativeBuffer(poolBuffer);
+        l->poolId = poolBuffer;
+        return l->backend;
+    }
     l->direct.reset();
     l->backend = "cpu";
     if (backend == "cpu") return l->backend;
-    gpu::Gpu* g = bindingContext().services ? bindingContext().services->gpu : nullptr;
     if (g && g->rhiDevice()) {
         void* resource = g->nativeBuffer(poolBuffer);
         if (resource) {

@@ -423,8 +423,9 @@ export class Renderer {
     set minRenderScale(value: number) { this.minScale = Math.min(1, Math.max(0.25, value)); }
 
     private budgetMs = 0;
-    private vramBudgetMb = 0;
+    private vramBudgetMb = Number(renderConfig.extra.vramBudget ?? 0) || 0;
     private vramChecked = -100;
+    private vramHold = 0;
     private vramBase = 0;
     /** What the video memory manager saw at its last check (MB): use, budget in force, and whether the resolution was lowered to stay inside. */
     readonly videoMemory = { usageMB: 0, budgetMB: 0, degraded: false };
@@ -447,12 +448,17 @@ export class Renderer {
         vm.usageMB = info.usageMB!;
         vm.budgetMB = budget;
         this.virtualGeometry.budgetMB = budget;
-        if (this.budgetMs > 0) return;   // dynamic resolution owns the scale
+        if (this.frameIndex < this.vramHold) return;   // memory freed a moment ago is not returned to the OS yet
         if (vm.usageMB > budget) {
+            // First give back what streams anyway (the page pool), then lower the resolution.
+            const needMB = vm.usageMB - budget + 128;
+            const freedMB = this.virtualGeometry.shrinkPool(needMB * 1048576) / 1048576;
+            if (freedMB > 0) this.vramHold = this.frameIndex + 48;
+            if (freedMB >= needMB || this.budgetMs > 0) return;
             if (!vm.degraded) this.vramBase = this.scale;
             vm.degraded = true;
             this.setDynamicScale(Math.max(0.35, this.scale * 0.85));
-        } else if (vm.degraded && vm.usageMB < budget * 0.8) {
+        } else if (vm.degraded && vm.usageMB < budget * 0.8 && this.budgetMs <= 0) {
             const next = Math.min(this.vramBase, this.scale / 0.85);
             this.setDynamicScale(next);
             if (next >= this.vramBase) vm.degraded = false;
