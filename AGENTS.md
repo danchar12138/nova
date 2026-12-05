@@ -47,7 +47,7 @@
 | `nova cook <项目> [资源...] [scale=x]` | 把项目里的 glTF（以及源码里写到的 `bench:` 资源）烘焙进 `.nova/cache`；按内容哈希增量，无改动时只做哈希（约 10 ms）；最后一行 JSON 含每个文件的状态和验证发现 |
 | `nova new <模板> <目录> [--name N]` | 从模板创建游戏项目：`third-person`、`fps`、`2d`、`sim`（都带测试和回放；用法见下面“玩法系统”） |
 | `nova sim <项目> [--runs=100] [--speed=max] [--frames=N] [--jobs=J] [--out=f.json]` | 无画面批量模拟：用种子 1..N 并行跑 N 局，最后一行 JSON 是游戏用 `sim.report({...})` 报告的各项指标的统计（均值、标准差、百分位；布尔的比率；字符串的计数） |
-| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P6） |
+| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P7） |
 
 其余命令（`package`、`asset`）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
 
@@ -70,6 +70,10 @@
 - **调试可视化**：`new DebugView(renderer)`，`physics(world, center, radius)`、`nav(navMesh)`、`skeleton(animator, matrix)`、`audio(...)` 画线，最后 `render(camera, ui.texture)`。
 - **批量模拟**：游戏在结束时 `sim.report({ ... })` 然后 `sim.finish()`（只在 `nova sim` 下才结束运行，所以可以无条件调用）；所有随机用 `random`（按局设种子）；`sim.active` 为真时跳过画面和声音。
 - **确定性**：固定 60 Hz 步长、带种子的随机数、物理和导航的状态哈希；`registerState("名字", () => 状态)` 把游戏状态纳入 `ctl state.hash`；`nova run ... state-log=<文件>` 每帧写一行状态哈希。性能：`nova bench` 报告 `game_ms`（游戏线程每帧耗时），基准场景 `bench/scenes/b5-object-stress`；`InstancedMesh` 只改了一部分实例时，对每个改过的实例调用 `addUpdateRange(i)`，渲染器就只重新读取这些实例。设计与取舍见 `docs/decisions/0009-p6-gameplay.md` 和 `docs/architecture/{physics,nav,anim,audio,ui}.md`。
+
+**高端光栅（P7）**：渲染器默认带全局光照（DDGI 探针，`renderer.gi`）、GTAO（`renderer.ao`）、光追太阳/局部光阴影（`rayTracedShadows`，无光追时回退 CSM + PCSS）、光追反射加层级屏幕空间反射回退（`rayTracedReflections`、`renderer.ssr`）；`nova.json` 的 `render` 里可以覆盖这些开关做实验。`Renderer.debugView` 有 gi、ao、depth、motion、decals、roughness、metalness 等视图。
+- **参考路径追踪器**：`nova run <项目> mode=reference spp=N frames=2 autoshot=2`（必须带 `frames`/`autoshot`，否则不退出）；B2 参考图在 `bench/reference/`，`python tools/make_reference.py` 重新生成。
+- **场景功能**：`RectAreaLight`、IES/cookie/光照函数（示例 28）、`Decal`（29）、`MeshPhysicalMaterial.transmission` 折射（30）、`Atmosphere` 物理天空与昼夜（26）、`renderer.fog` 体积雾（27）、`renderer.post` 模块化后处理（25）。设计、偏离与已知限制见 `docs/decisions/0010-p7-render.md`、`docs/architecture/{render,post,atmosphere}.md`。
 
 **测试原则**：只写能抓住真实故障的最少测试，开发中只验证改动的那条路径，完整的 `nova accept` 只在阶段末跑一次。
 
