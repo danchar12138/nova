@@ -3,7 +3,7 @@
 ## 先读这个
 
 - **定版计划书：[docs/PLAN.md](docs/PLAN.md)。** 它是最终目标和验收依据，正文冻结、不得修改（规则见 PLAN §1.6）。
-- **当前阶段：P4（渲染基线与场景 API）。** P0–P3 已验收（`docs/acceptance/P00.md` … `P03.md`）。每完成一个阶段，在这里更新当前阶段。
+- **当前阶段：P5（超分、帧生成与低延迟）。** P0–P4 已验收（`docs/acceptance/P00.md` … `P04.md`）。每完成一个阶段，在这里更新当前阶段。
 - 当前阶段的范围和验收项见 PLAN §12。不要提前实现后续阶段的功能，除非当前阶段依赖它。
 
 ## 授权（ADR 0001、ADR 0004）
@@ -45,7 +45,7 @@
 | `nova record <项目> frames=N` | PNG 序列 + 连续帧拼图（有 ffmpeg 时还有 mp4） |
 | `nova bench <项目> [runs=3] [frames=300]` | 帧时间分布、各 pass GPU 耗时、显存 |
 | `nova cook <项目> [资源...] [scale=x]` | 把项目里的 glTF（以及源码里写到的 `bench:` 资源）烘焙进 `.nova/cache`；按内容哈希增量，无改动时只做哈希（约 10 ms）；最后一行 JSON 含每个文件的状态和验证发现 |
-| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P3；P4 套件见 `tools/nova_tools/accept_p4.py`） |
+| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P4） |
 
 其余命令（`new`、`sim`、`package`、`asset`）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
 
