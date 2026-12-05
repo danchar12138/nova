@@ -64,6 +64,7 @@ export class Skin {
     get jointCount(): number { return this.jointNodes.length; }
 }
 
+/** Options of `Animator.play`: looping, speed, crossfade time and start time. */
 export interface PlayOptions {
     /** Loop the clip (default true). */
     loop?: boolean;
@@ -75,6 +76,7 @@ export interface PlayOptions {
     time?: number;
 }
 
+/** Options of `Animator.setLayer`: blend mode (blend, override, additive), weight and the joint subtree the layer affects. */
 export interface LayerOptions extends PlayOptions {
     /** blend: weighted average with the other blend layers, override: replaces the pose by `weight`, additive: adds the clip's motion. */
     mode?: "blend" | "override" | "additive";
@@ -83,6 +85,7 @@ export interface LayerOptions extends PlayOptions {
     maskRoot?: string | number;
 }
 
+/** Two-bone IK for `Animator.setIk`: the chain (root, mid, end), the target and the pole point, in model space. */
 export interface IkOptions {
     root: string | number;
     mid: string | number;

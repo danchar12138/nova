@@ -18,7 +18,9 @@ export type Vec3 = [number, number, number];
 /** A quaternion as `[x, y, z, w]`. */
 export type Quat = [number, number, number, number];
 
+/** Collision shape kinds of a body. */
 export type BodyShape = "box" | "sphere" | "capsule" | "cylinder" | "hull" | "mesh";
+/** How a body moves: never (static), by script (kinematic) or by the simulation (dynamic). */
 export type MotionType = "static" | "kinematic" | "dynamic";
 
 /** Options of `Physics.addBody`. Defaults: 1 m box, dynamic, layer 0, friction 0.5, density 1000 kg/m^3. */

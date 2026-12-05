@@ -20,6 +20,7 @@ import {
 } from "./gpu";
 import type { Renderer } from "./render";
 
+/** Options of `UI`: render size, dp scale (pixels per dp) and input forwarding. */
 export interface UIOptions {
     /** Render target size in pixels; default the renderer's output size. */
     width?: number;
@@ -30,6 +31,7 @@ export interface UIOptions {
     forwardInput?: boolean;
 }
 
+/** Options of `UI.loadFont`: font family, fallback for missing glyphs, bold and italic. */
 export interface FontOptions {
     family: string;
     /** Used for characters the family lacks (for example CJK glyphs). */
@@ -38,6 +40,7 @@ export interface FontOptions {
     italic?: boolean;
 }
 
+/** An event raised by a UI document (click, change, submit, key, focus) for `on(...)` handlers. */
 export interface UIEvent {
     type: "click" | "dblclick" | "change" | "submit" | "keydown" | "focus" | "blur";
     /** Id of the element (or of its nearest ancestor with an id). */

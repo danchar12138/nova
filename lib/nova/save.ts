@@ -12,6 +12,7 @@ import { native } from "nova-native";
 import { NovaError } from "./errors";
 import * as fs from "./fs";
 
+/** Options of `SaveGames`: data version, migrations between versions and the save directory. */
 export interface SaveOptions {
     /** Current version of your save data (default 1). */
     version?: number;
@@ -37,6 +38,7 @@ function checksum(text: string): string {
     return h.toString(16).padStart(8, "0");
 }
 
+/** Save slots on disk (JSON with a version number and checksum); old versions are migrated on load. */
 export class SaveGames {
     private readonly version: number;
     private readonly migrations: Record<number, (data: any) => any>;

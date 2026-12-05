@@ -16,6 +16,7 @@ import { isDeterministic } from "./app";
 import type { Physics, Vec3 } from "./physics";
 import type { Camera } from "./scene";
 
+/** Options of `AudioSystem`: sound device, physics world used for occlusion, occluding layers. */
 export interface AudioOptions {
     /** Play through the default sound device (default: not in deterministic runs, which are silent). */
     device?: boolean;
@@ -25,6 +26,7 @@ export interface AudioOptions {
     occlusionMask?: number;
 }
 
+/** Options of `AudioSystem.play`: volume, pitch, looping, position (makes it spatial), distance range, rolloff and a name for the log. */
 export interface SoundPlayOptions {
     volume?: number;
     pitch?: number;
