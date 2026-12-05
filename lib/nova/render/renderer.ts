@@ -21,6 +21,7 @@ import { ReferenceTracer } from "./reference";
 import { SceneAccel, type ReferenceMesh } from "./accel";
 import { GlobalIllumination } from "./ddgi";
 import { AmbientOcclusion } from "./ao";
+import { PostResources, PostStack, type PhysicalCameraSettings, type PostContext } from "./post";
 import { PerspectiveCamera } from "../scene/camera";
 import {
     FRAME_DATA_FLOATS, type GpuGeometry, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, packInstance,
@@ -162,6 +163,14 @@ export class Renderer {
     private giState: GlobalIllumination | null = null;
     private camPos: [number, number, number] = [0, 0, 0];
     private aoState: AmbientOcclusion | null = null;
+    /** Effects on the HDR scene at render resolution, before anti-aliasing and upscaling (fog, aerial perspective, refraction). See post.ts. */
+    readonly effects = new PostStack();
+    /** Effects on the anti-aliased HDR image at output resolution, before tone mapping (bloom, depth of field, motion blur, grading). */
+    readonly post = new PostStack();
+    /** Lens and sensor numbers: exposure (when `physicalExposure` is on), depth of field and motion blur follow from them. */
+    readonly physicalCamera: PhysicalCameraSettings = { focalLength: 35, aperture: 8, shutter: 1 / 125, iso: 100, focusDistance: 10, sensorWidth: 36 };
+    private readonly postResources = new PostResources();
+    private postResult: GpuTexture | null = null;
     private aoActive = false;
     private reflectionsActive = false;
     /**
@@ -284,8 +293,10 @@ export class Renderer {
             .custom("resolve", () => this.runResolve())
             .custom("forward", () => this.runForward())
             .custom("reference", () => this.runReference())
+            .custom("effects", () => this.runEffects())
             .custom(this.upscalerName === "dlss" || this.upscalerName === "fsr" ? "upscale" : "taa", () => this.runTaa())
             .custom("exposure", () => this.runExposure())
+            .custom("post", () => this.runPost())
             .custom("tonemap", () => this.runTonemap())
             .custom("ui", () => this.runUi());
         this.presenting = options.present !== false;
@@ -525,6 +536,9 @@ export class Renderer {
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
         this.refTracer?.dispose();
         this.giState?.dispose();
+        this.effects.dispose();
+        this.post.dispose();
+        this.postResources.dispose();
         this.aoState?.dispose();
         this.accel.dispose();
         this.environments.dispose();
@@ -1205,17 +1219,53 @@ export class Renderer {
         return [this.hudlessTarget(this.canvasHdr !== null), this.uiLayer, 4];
     }
 
+    private postContext(width: number, height: number): PostContext {
+        const res = this.postResources;
+        const frame = this.frameIndex;
+        const self = this;
+        return {
+            width, height, renderWidth: this.renderWidth, renderHeight: this.renderHeight, frame, time: time.elapsed, deltaTime: time.delta,
+            frameBuffer: this.frameBuffer!, depth: this.depth, motion: this.motion, exposure: this.exposureState,
+            focal: this.projFocal, perspective: this.perspective, camera: this.physicalCamera,
+            acquire: (w = width, h = height) => res.acquire(w, h),
+            release: (t) => res.release(t),
+            linearDepth: () => res.linearDepth(frame, self.depth, self.frameBuffer!, self.renderWidth, self.renderHeight),
+        };
+    }
+
+    private runEffects(): void {
+        if (this.modeName === "reference" || this.instanceCount === 0 || !this.effects.effects.some((e) => e.enabled)) return;
+        const result = this.effects.run(this.postContext(this.renderWidth, this.renderHeight), this.hdr);
+        if (result !== this.hdr) {
+            this.postResources.copy(result, this.hdr);
+            this.postResources.release(result);
+        }
+    }
+
+    private runPost(): void {
+        this.postResult = null;
+        if (!this.post.effects.some((e) => e.enabled)) return;
+        const input = this.sceneColor;
+        const result = this.post.run(this.postContext(input.width, input.height), input);
+        this.postResult = result === input ? null : result;
+    }
+
     private runTonemap(): void {
         const t = this.toneMapping;
+        const source = this.postResult ?? this.sceneColor;
         const mode = t === NoToneMapping || t === LinearToneMapping ? 0 : t === AgXToneMapping ? 2 : t === NeutralToneMapping ? 3 : 1;
         this.tonemapPipeline.dispatchThreads({
-            input: this.sceneColor, output: (this.uiLayer ? this.hudlessTarget(false) : this.canvas).uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, peakNits: 203, frame: this.frameIndex,
+            input: source, output: (this.uiLayer ? this.hudlessTarget(false) : this.canvas).uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, peakNits: 203, frame: this.frameIndex,
         }, [this.width, this.height]);
         if (this.canvasHdr) {
             // scRGB (linear Rec.709, 1.0 = 80 nits) for the HDR display path and the EXR screenshot.
             this.tonemapPipeline.dispatchThreads({
-                input: this.sceneColor, output: (this.uiLayer ? this.hudlessTarget(true) : this.canvasHdr).uav, size: [this.width, this.height], mode, outputMode: 1, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits, frame: this.frameIndex,
+                input: source, output: (this.uiLayer ? this.hudlessTarget(true) : this.canvasHdr).uav, size: [this.width, this.height], mode, outputMode: 1, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits, frame: this.frameIndex,
             }, [this.width, this.height]);
+        }
+        if (this.postResult) {
+            this.postResources.release(this.postResult);
+            this.postResult = null;
         }
     }
 }
