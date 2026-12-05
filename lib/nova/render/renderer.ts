@@ -72,8 +72,13 @@ function growBuffer(current: GpuBuffer | null, bytes: number, name: string, stri
 
 /** Draws a Scene as seen by a Camera into an image that is presented in the window. */
 export class Renderer {
+    /** Output (display) size in pixels. */
     width: number;
     height: number;
+    /** Size the scene is rendered at (equal to the output size at `renderScale` 1; smaller when upscaling). */
+    renderWidth: number;
+    renderHeight: number;
+    private scale = 1;
     toneMapping: ToneMapping = ACESFilmicToneMapping;
     /** Multiplier applied to scene radiance before tone mapping (Three.js `toneMappingExposure`). */
     toneMappingExposure = 1;
@@ -166,6 +171,8 @@ export class Renderer {
     constructor(options: RendererOptions = {}) {
         this.width = options.width ?? display.width;
         this.height = options.height ?? display.height;
+        this.renderWidth = this.width;
+        this.renderHeight = this.height;
         this.hdrOutput = display.hdr;
         this.createPipelines();
         this.createTargets();
@@ -213,9 +220,37 @@ export class Renderer {
         if (width === this.width && height === this.height) return;
         this.width = width;
         this.height = height;
-        this.visibility.dispose(); this.depth.dispose(); this.hdr.dispose(); this.canvas.dispose(); this.canvasHdr?.dispose(); this.motion.dispose(); this.taaTextures.forEach((t) => t.dispose());
+        this.disposeRenderTargets();
+        this.canvas.dispose(); this.canvasHdr?.dispose(); this.taaTextures.forEach((t) => t.dispose());
+        this.updateRenderSize();
         this.createTargets();
         this.rebuildPresent();
+    }
+
+    /**
+     * Fraction of the output resolution the scene is rendered at (0.25 to 1). Below 1 the temporal pass upsamples to the output size
+     * (TAAU) and textures are sampled with a matching mip bias. Changing it reallocates the render-resolution targets only.
+     */
+    get renderScale(): number { return this.scale; }
+    set renderScale(value: number) {
+        const v = Math.min(1, Math.max(0.25, value));
+        if (v === this.scale) return;
+        this.scale = v;
+        this.disposeRenderTargets();
+        this.updateRenderSize();
+        this.createRenderTargets();
+    }
+
+    /** True when the temporal pass produces an image larger than the one that was rendered. */
+    get upscaling(): boolean { return this.renderWidth !== this.width || this.renderHeight !== this.height; }
+
+    private updateRenderSize(): void {
+        this.renderWidth = Math.max(16, Math.min(this.width, Math.round(this.width * this.scale)));
+        this.renderHeight = Math.max(16, Math.min(this.height, Math.round(this.height * this.scale)));
+    }
+
+    private disposeRenderTargets(): void {
+        this.visibility.dispose(); this.depth.dispose(); this.hdr.dispose(); this.motion.dispose();
     }
 
     private disposed = false;
@@ -275,15 +310,21 @@ export class Renderer {
     }
 
     private createTargets(): void {
+        this.createRenderTargets();
         const w = this.width, h = this.height;
-        this.visibility = createTexture({ width: w, height: h, format: "rg32uint", usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "nova visibility" });
-        this.depth = createTexture({ width: w, height: h, format: "depth32float", usage: TextureUsage.DepthStencil, name: "nova depth" });
-        this.hdr = createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova hdr" });
-        this.motion = createTexture({ width: w, height: h, format: "rg16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova motion" });
         this.taaTextures = [0, 1].map((i) => createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: `nova taa ${i}` }));
         this.taaReset = true;
         this.canvas = createTexture({ width: w, height: h, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova canvas" });
         this.canvasHdr = this.hdrOutput ? createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova canvas hdr" }) : null;
+    }
+
+    private createRenderTargets(): void {
+        const w = this.renderWidth, h = this.renderHeight;
+        this.visibility = createTexture({ width: w, height: h, format: "rg32uint", usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "nova visibility" });
+        this.depth = createTexture({ width: w, height: h, format: "depth32float", usage: TextureUsage.DepthStencil, name: "nova depth" });
+        this.hdr = createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova hdr" });
+        this.motion = createTexture({ width: w, height: h, format: "rg16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova motion" });
+        this.taaReset = true;
     }
 
     private rebuildPresent(): void {
@@ -463,9 +504,10 @@ export class Renderer {
         f.set(camera.matrixWorldInverse.elements, 0);
         // The GPU projection carries the sub-pixel jitter; culling, shadows and the previous-frame matrix stay unjittered.
         this.prevJitter = this.jitter;
-        this.jitter = this.antialiasing === "taa" ? [halton(this.frameIndex % 16 + 1, 2) - 0.5, halton(this.frameIndex % 16 + 1, 3) - 0.5] : [0, 0];
+        const phases = this.jitterPhases;
+        this.jitter = this.temporal ? [halton(this.frameIndex % phases + 1, 2) - 0.5, halton(this.frameIndex % phases + 1, 3) - 0.5] : [0, 0];
         const proj = camera.projectionMatrix.clone();
-        const jx = (2 * this.jitter[0]) / this.width, jy = (-2 * this.jitter[1]) / this.height;
+        const jx = (2 * this.jitter[0]) / this.renderWidth, jy = (-2 * this.jitter[1]) / this.renderHeight;
         if (proj.elements[11] === -1) { proj.elements[8] -= jx; proj.elements[9] -= jy; } else { proj.elements[12] += jx; proj.elements[13] += jy; }
         const viewProjJ = new Matrix4().multiplyMatrices(proj, camera.matrixWorldInverse);
         f.set(proj.elements, 16);
@@ -474,7 +516,7 @@ export class Renderer {
         f.set(this.hasPrev ? this.prevViewProj.elements : viewProj.elements, 64);
         const cam = new Vector3().setFromMatrixPosition(camera.matrixWorld);
         f.set([cam.x, cam.y, cam.z, 0.1], 80);
-        f.set([this.width, this.height, 1 / this.width, 1 / this.height], 84);
+        f.set([this.renderWidth, this.renderHeight, 1 / this.renderWidth, 1 / this.renderHeight], 84);
         f.set([this.jitter[0], this.jitter[1], this.prevJitter[0], this.prevJitter[1]], 88);
         if (sun) {
             const toSun = sun.getLightDirection().negate();
@@ -485,7 +527,7 @@ export class Renderer {
             f.set([0, 0, 0, 0], 96);
         }
         f.set([ambient.x, ambient.y, ambient.z, 0], 100);
-        f.set([ambientGround.x, ambientGround.y, ambientGround.z, 0], 116);
+        f.set([ambientGround.x, ambientGround.y, ambientGround.z, this.renderWidth / this.width], 116);
         f.set([scene.environmentIntensity, 0, this.autoExposure ? 1 : 0, this.toneMappingExposure], 104);
         const env = scene.environment ? this.environments.acquire(scene.environment) : null;
         EnvironmentCache.pack(env, this.environments.sampler, scene.environmentIntensity, scene.environmentRotation, this.envData, new Uint32Array(this.envData.buffer));
@@ -562,8 +604,8 @@ export class Renderer {
         this.resolvePipeline.dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             visibility: this.visibility, output: this.hdr.uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
-            size: [this.width, this.height],
-        }, [this.width, this.height]);
+            size: [this.renderWidth, this.renderHeight],
+        }, [this.renderWidth, this.renderHeight]);
     }
 
     private forwardPipeline(material: Material): GraphicsPipeline {
@@ -604,25 +646,33 @@ export class Renderer {
     }
 
     private runTaa(): void {
-        if (this.antialiasing !== "taa") {
+        if (!this.temporalPass) {
             this.taaReset = true;
             return;
         }
         const out = this.taaTextures[this.taaIndex], history = this.taaTextures[1 - this.taaIndex];
+        // Without temporal anti-aliasing the pass is a plain spatial upsample (no history).
         this.taaPipeline.dispatchThreads({
             current: this.hdr, history, motion: this.motion, output: out.uav, linearClamp: this.linearClamp, size: [this.width, this.height],
-            blend: 0.1, reset: this.taaReset || !this.hasPrev ? 1 : 0,
+            renderSize: [this.renderWidth, this.renderHeight], jitter: this.jitter,
+            blend: 0.1, reset: this.taaReset || !this.hasPrev || !this.temporal ? 1 : 0,
         }, [this.width, this.height]);
         this.taaReset = false;
         this.taaIndex = 1 - this.taaIndex;
     }
+
+    /** True when the scene is rendered with a sub-pixel jitter and accumulated over frames. */
+    private get temporal(): boolean { return this.antialiasing === "taa"; }
+    private get temporalPass(): boolean { return this.temporal || this.upscaling; }
+    /** Number of distinct jitter offsets: enough samples per output pixel for the upscale ratio (8 x ratio^2, at least 16). */
+    private get jitterPhases(): number { const r = this.width / this.renderWidth; return Math.max(16, Math.ceil(8 * r * r)); }
 
     /** Discards the temporal history (TAA); call after a camera cut or teleport. */
     resetTemporal(): void { this.taaReset = true; }
 
     /** Scene radiance after resolve, forward and anti-aliasing, before tone mapping: linear Rec.709, rgba16float (unit: 1.0 = diffuse white under exposure 1). */
     get sceneColor(): GpuTexture {
-        return this.antialiasing === "taa" ? this.taaTextures[1 - this.taaIndex] : this.hdr;
+        return this.temporalPass ? this.taaTextures[1 - this.taaIndex] : this.hdr;
     }
 
     private runExposure(): void {
@@ -631,7 +681,7 @@ export class Renderer {
             return;
         }
         this.exposurePipeline.dispatch({
-            hdr: this.hdr, state: this.exposureState!.uav, size: [this.width, this.height], deltaTime: Math.min(time.delta, 0.25), key: 0.18,
+            hdr: this.hdr, state: this.exposureState!.uav, size: [this.renderWidth, this.renderHeight], deltaTime: Math.min(time.delta, 0.25), key: 0.18,
             minExposure: this.autoExposureRange[0], maxExposure: this.autoExposureRange[1], speed: this.autoExposureSpeed,
             reset: this.exposureReset ? 1 : 0,
         }, [1, 1, 1]);
