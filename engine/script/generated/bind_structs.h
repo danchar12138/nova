@@ -11,6 +11,7 @@
 #include "nova/nav/nav.h"
 #include "nova/anim/anim.h"
 #include "nova/ui/ui.h"
+#include "nova/audio/audio.h"
 
 namespace nova::script::bind {
 
@@ -98,5 +99,13 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiEvent& out, const std::string&
 v8::Local<v8::Value> toJs(Ctx& c, const ui::UiEvent& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiBox& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const ui::UiBox& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::AudioDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const audio::AudioDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::ListenerDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const audio::ListenerDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::PlayDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const audio::PlayDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::SourceInfo& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const audio::SourceInfo& v);
 
 }  // namespace nova::script::bind

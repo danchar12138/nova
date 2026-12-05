@@ -12,6 +12,7 @@
 import { DebugDraw, type Rgba } from "./debugdraw";
 import { TextureUsage, createTexture, type GpuTexture } from "./gpu";
 import type { Animator } from "./anim";
+import type { AudioSystem } from "./audio";
 import type { NavMesh } from "./nav";
 import type { Physics, Vec3 } from "./physics";
 import type { Renderer } from "./render";
@@ -79,6 +80,20 @@ export class DebugView {
         for (let i = 0; i < names.length; i++) {
             if (parents[i]! >= 0) this.line(world[parents[i]!]!, world[i]!, color);
             this.marker(world[i]!, 0.03, [1, 0.9, 0.2, 1]);
+        }
+    }
+
+    /** Adds a marker at every playing spatial source (green clear, red occluded), a line to the listener and a marker at the listener. */
+    audio(system: AudioSystem): void {
+        const l = system.listenerPosition;
+        this.marker(l, 0.25, [0.4, 0.7, 1, 1]);
+        for (const s of system.playingSources) {
+            const p = s.position;
+            if (!p || !s.spatial) continue;
+            const i = s.info;
+            const color: Rgba = [i.occlusion, 1 - i.occlusion, 0.2, 1];
+            this.marker(p, 0.3, color);
+            this.line(l, p, [color[0], color[1], color[2], 0.6]);
         }
     }
 

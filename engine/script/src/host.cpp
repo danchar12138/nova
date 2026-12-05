@@ -14,6 +14,7 @@
 #include "host_internal.h"
 #include "../api/physics_api.h"
 #include "../api/ui_api.h"
+#include "../api/audio_api.h"
 #include "nova/core/log.h"
 #include "nova/platform/file_watch.h"
 #include "nova/platform/process.h"
@@ -577,6 +578,7 @@ Host::Host() = default;
 Host::~Host() {
     api::physicsDestroy();   // Jolt objects must not outlive the script that created them
     api::uiShutdown();
+    api::audioShutdown();
     if (impl_) {
         impl_->inspector.reset();
         impl_->context.Reset();

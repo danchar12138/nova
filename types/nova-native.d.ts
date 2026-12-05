@@ -504,6 +504,55 @@ export interface UiBox {
   found?: boolean;
 }
 
+export interface AudioDesc {
+  /** false: no sound card, the mix is only produced by `render` (tests, simulations) */
+  device?: boolean;
+  sampleRate?: number;
+}
+
+export interface ListenerDesc {
+  /** metres */
+  position?: [number, number, number];
+  forward?: [number, number, number];
+  up?: [number, number, number];
+}
+
+export interface PlayDesc {
+  sound?: number;
+  /** 0..1 (more amplifies) */
+  volume?: number;
+  /** playback speed factor */
+  pitch?: number;
+  loop?: boolean;
+  /** true: position, distance and occlusion shape the sound */
+  spatial?: boolean;
+  position?: [number, number, number];
+  /** metres: full volume inside */
+  minDistance?: number;
+  /** metres: silent beyond */
+  maxDistance?: number;
+  /** 1 = inverse distance */
+  rolloff?: number;
+}
+
+export interface SourceInfo {
+  playing?: boolean;
+  /** degrees: 0 straight ahead, +90 to the right, +-180 behind */
+  bearing?: number;
+  /** degrees: +90 straight up */
+  elevation?: number;
+  /** metres */
+  distance?: number;
+  /** 0..1 from distance */
+  attenuation?: number;
+  /** 0..1 as set by the caller */
+  occlusion?: number;
+  /** volume x attenuation x occlusion factor, what the mixer applies */
+  gain?: number;
+  /** -1 left .. +1 right */
+  pan?: number;
+}
+
 export interface Native {
   /**
    * Creates a GPU buffer. Storage buffers get bindless descriptor indices in the result.
@@ -1076,6 +1125,96 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   uiHovering(): boolean;
+  /**
+   * Starts the audio engine. `desc.device` false runs without a sound card (the mix is produced by audioRender only).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioInit(desc: AudioDesc): void;
+  /**
+   * True when sound reaches a real device (false when silent or without a device).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioHasDevice(): boolean;
+  /**
+   * Creates a sound from interleaved float samples (-1..1).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioCreateSound(samples: number[], sampleRate: number, channels: number, name: string): number;
+  /**
+   * Decodes a wav, mp3 or flac file given as bytes into a sound.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioLoadSound(bytes: ArrayBufferView | ArrayBuffer, name: string): number;
+  /**
+   * Releases a sound (sources already playing keep their own reference to the data until they end).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioDestroySound(sound: number): void;
+  /**
+   * Length of a sound in seconds.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSoundDuration(sound: number): number;
+  /**
+   * Starts playing a sound; returns the source handle.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioPlay(desc: PlayDesc): number;
+  /**
+   * Stops a source.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioStop(source: number): void;
+  /**
+   * Moves a spatial source (metres, world space).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSetPosition(source: number, position: [number, number, number]): void;
+  /**
+   * Sets how much geometry blocks a source: 0 clear, 1 fully blocked.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSetOcclusion(source: number, occlusion: number): void;
+  /**
+   * Changes a source's volume.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSetVolume(source: number, volume: number): void;
+  /**
+   * Changes a source's pitch (playback speed factor).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSetPitch(source: number, pitch: number): void;
+  /**
+   * The spatial values the mixer uses for a source: bearing, elevation, distance, attenuation, occlusion, gain, pan.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSourceInfo(source: number): SourceInfo;
+  /**
+   * Position and orientation of the listener.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSetListener(listener: ListenerDesc): void;
+  /**
+   * Master volume (1 = unchanged).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSetMasterVolume(volume: number): void;
+  /**
+   * Frees finished sources; call once per frame.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioUpdate(): void;
+  /**
+   * Number of sources that are playing.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioActive(): number;
+  /**
+   * Without a device: mixes `frames` stereo frames (float32, interleaved) into `out`; returns the frames written.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioRender(frames: number, out: ArrayBufferView | ArrayBuffer): number;
   /** Writes a log record. level: 1 debug, 2 info, 3 warn, 4 error. */
   log(level: number, text: string): void;
   /** Monotonic milliseconds since the process started. */

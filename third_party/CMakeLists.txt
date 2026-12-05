@@ -100,9 +100,9 @@ if(MSVC)
   target_compile_options(nova_rmlui PRIVATE /w)
 endif()
 
-# --- miniaudio (single header, implemented in engine/audio) ---------------------------------------------------------
-add_library(nova_miniaudio INTERFACE)
-target_include_directories(nova_miniaudio SYSTEM INTERFACE miniaudio)
+# --- miniaudio (single header; the implementation is compiled here without /WX) ---------------------------------------
+add_library(nova_miniaudio STATIC glue/miniaudio_impl.cpp)
+target_include_directories(nova_miniaudio SYSTEM PUBLIC miniaudio)
 
 # --- nlohmann/json (header only) ---------------------------------------------------------------------------------
 add_library(nova_json INTERFACE)
