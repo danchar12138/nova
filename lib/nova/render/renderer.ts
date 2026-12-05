@@ -910,6 +910,8 @@ export class Renderer {
         const env = scene.environment ? this.environments.acquire(scene.environment) : null;
         EnvironmentCache.pack(env, this.environments.sampler, scene.environmentIntensity, scene.environmentRotation, this.envData, new Uint32Array(this.envData.buffer));
         new Uint32Array(this.envData.buffer)[14] = this.gi.dataIndex;
+        const contactOn = this.shadows.active && this.shadows.contactShadows && this.modeName === "raster" && this.perspective && this.instanceCount > 0;
+        new Uint32Array(this.envData.buffer)[15] = contactOn ? this.ao.prepare([this.renderWidth, this.renderHeight]) : 0xffffffff;
         this.envBuffer!.write(this.envData);
         const bg = scene.background;
         f.set(env && scene.backgroundEnvironment ? [0, 0, 0, 2] : bg ? [bg.r, bg.g, bg.b, 1] : [0, 0, 0, 0], 108);
@@ -1016,9 +1018,11 @@ export class Renderer {
 
     private runAo(): void {
         this.aoActive = false;
-        if (this.modeName === "reference" || this.instanceCount === 0 || !this.perspective || !this.ao.enabled) return;
-        this.ao.run(this.depth, this.frameBuffer!, [this.renderWidth, this.renderHeight], this.projFocal, this.frameIndex);
-        this.aoActive = true;
+        if (this.modeName === "reference" || this.instanceCount === 0 || !this.perspective) return;
+        const contact = this.shadows.active && this.shadows.contactShadows;
+        if (!this.ao.enabled && !contact) return;
+        this.ao.run(this.depth, this.frameBuffer!, [this.renderWidth, this.renderHeight], this.projFocal, this.frameIndex, this.ao.enabled);
+        this.aoActive = this.ao.enabled;
     }
 
     /** Probe update of the global illumination (before the lighting pass). */

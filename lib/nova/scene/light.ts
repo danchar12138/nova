@@ -47,7 +47,24 @@ export class DirectionalLight extends Light {
     /** Angular diameter of the light source in radians (sun: 0.0093); drives shadow softness. */
     angularSize = 0.0093;
     /** Shadow settings, used when `castShadow` is true: cascaded shadow maps for the camera view. */
-    shadow = { /** Resolution of each cascade in texels (x = y is used). */ mapSize: new Vector2(2048, 2048), normalBias: 1.5, bias: 1, distance: 150 };
+    shadow = {
+        /** Resolution of each cascade in texels (x = y is used). */
+        mapSize: new Vector2(2048, 2048),
+        /** Receiver offset along the normal, in shadow texels. */
+        normalBias: 1.5,
+        /** Depth offset, in shadow texels. */
+        bias: 1,
+        /** Distance from the camera the shadows reach, meters. */
+        distance: 150,
+        /** Penumbra scale: 1 = physical (PCSS, blocker distance times the light's angular size), 0 = fixed 12 tap filter. */
+        softness: 1,
+        /** Widest penumbra the filter reaches, in shadow texels. */
+        maxPenumbra: 12,
+        /** Length of the screen space contact shadow ray toward the light, meters (0 = no contact shadows). */
+        contactLength: 0.6,
+        /** Occluders thicker than this along the view ray do not cast contact shadows, meters. */
+        contactThickness: 0.25,
+    };
     constructor(color: number | string | Color = 0xffffff, intensity = 3) {
         super(color, intensity);
         this.type = "DirectionalLight";

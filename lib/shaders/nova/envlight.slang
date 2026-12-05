@@ -13,7 +13,7 @@ struct EnvData
     float intensity;
     float rotation;     // radians around +Y
     uint ddgi;          // srv index of the DDGI probe grid data buffer (nova/ddgidata)
-    float pad;
+    uint linearDepth;   // srv index of the linear depth texture (contact shadows), kInvalid when there is none
 };
 
 float2 envDirToUv(float3 d, float rotation)

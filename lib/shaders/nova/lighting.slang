@@ -23,13 +23,22 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
     SamplerState dfgSampler = r.linearClamp;
     BsdfInputs b = makeBsdf(s, viewDir, dfgTable, dfgSampler);
 
+    EnvData env = r.env[0];
     float3 color = float3(0, 0, 0);
     // Sun.
     if (f.sunRadiance.w > 0.0)
     {
         float visibility = 1.0;
         if (receiveShadow)
-            visibility = sunShadow(r.shadow[0], position, s.geometricNormal, -mul(f.view, float4(position, 1.0)).z, float2(pixel), f.frameIndex);
+        {
+            ShadowData sd = r.shadow[0];
+            visibility = sunShadow(sd, position, s.geometricNormal, -mul(f.view, float4(position, 1.0)).z, float2(pixel), f.frameIndex, f.sunDirection.w);
+            if (visibility > 0.0 && sd.extra.x > 0.0 && env.linearDepth != kInvalid)
+            {
+                Texture2D<float> linearDepth = DescriptorHandle<Texture2D<float>>(uint2(env.linearDepth, 0));
+                visibility *= contactShadow(linearDepth, f, position, s.geometricNormal, f.sunDirection.xyz, sd.extra.x, sd.extra.y, float2(pixel));
+            }
+        }
         color += evalDirect(b, f.sunDirection.xyz, f.sunRadiance.rgb) * visibility;
     }
     // Local lights.
@@ -59,7 +68,6 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
     float occlusion = s.occlusion;
     float3 ambientRadiance = lerp(f.ambientGround.rgb, f.ambient.rgb, s.normal.y * 0.5 + 0.5) / kPi;
     float3 fssEss = b.f0 * b.dfg.x + b.dfg.y;
-    EnvData env = r.env[0];
     float3 skyIrradiance = ambientRadiance;
     if (env.present != 0)
         skyIrradiance += envIrradiance(env, s.normal);
