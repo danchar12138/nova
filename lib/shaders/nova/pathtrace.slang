@@ -24,6 +24,7 @@ struct Params
     uint sampleCount;
     uint maxBounces;
     float maxRadiance;     // clamp of one sample's luminance after exposure (fireflies); 0 = off
+    uint sampleOffset;     // added to the sample index of the random numbers only (another offset = an independent estimate)
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -122,7 +123,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 sum = float3(0, 0, 0);
     for (uint s = 0; s < p.sampleCount; s++)
     {
-        Rng rng = makeRng(id.xy, p.firstSample + s);
+        Rng rng = makeRng(id.xy, p.sampleOffset + p.firstSample + s);
         float2 jitter = float2(nextFloat(rng), nextFloat(rng));
         float2 pixelNdc = (float2(id.xy) + jitter) * f.screen.zw * float2(2, -2) + float2(-1, 1);
         float4 far = mul(f.invViewProj, float4(pixelNdc, 0.001, 1.0));

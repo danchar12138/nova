@@ -83,7 +83,7 @@ export class ReferenceTracer {
         this.pipeline.dispatchThreads({
             frame: inputs.frame, instances: inputs.instances, materials: inputs.materials, lights: inputs.lights, env: inputs.env, dfg: inputs.dfg,
             linearClamp: inputs.linearClamp, accum: this.accum.uav, output: output.uav, tlas: accel.tlas, size,
-            firstSample: this.sampleOffset + this.samples, sampleCount: n, maxBounces: this.maxBounces, maxRadiance: this.maxRadiance,
+            firstSample: this.samples, sampleCount: n, sampleOffset: this.sampleOffset, maxBounces: this.maxBounces, maxRadiance: this.maxRadiance,
         }, [size[0], size[1]]);
         this.samples += n;
     }
