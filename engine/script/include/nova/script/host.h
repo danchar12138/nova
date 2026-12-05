@@ -68,6 +68,8 @@ public:
     /// `nova sim`: the result the script reported with sim.report (JSON object text, empty when none) and whether it called sim.finish().
     std::string simResult() const;
     bool simFinished() const;
+    /// True while the script asked the engine to wait (sim.hold): the run neither ends at frames=N nor takes the autoshot yet.
+    bool simHeld() const;
     /// Number of successful (re)loads, including the first.
     uint64_t loadCount() const;
     /// Unix time in milliseconds when the most recent reload became active (0 before the first load).

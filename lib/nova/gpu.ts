@@ -22,6 +22,8 @@ export const BufferUsage = {
     CopySrc: 16,
     /** Can be the destination of a copy or upload. */
     CopyDst: 32,
+    /** Vertex or index data a ray tracing BLAS is built from ({@link GpuAccelStruct}). */
+    AccelInput: 64,
 } as const;
 
 /** Texture usage bits. Combine with `|`. */
@@ -309,8 +311,8 @@ interface PackContext {
     writes: Set<number>;
 }
 
-function isBindable(value: unknown): value is GpuBuffer | GpuTexture | GpuSampler | UavRef {
-    return value instanceof GpuBuffer || value instanceof GpuTexture || value instanceof GpuSampler || value instanceof UavRef;
+function isBindable(value: unknown): value is GpuBuffer | GpuTexture | GpuSampler | UavRef | GpuAccelStruct {
+    return value instanceof GpuBuffer || value instanceof GpuTexture || value instanceof GpuSampler || value instanceof UavRef || value instanceof GpuAccelStruct;
 }
 
 function writeScalar(view: DataView, offset: number, scalar: string | undefined, value: number): void {
@@ -362,6 +364,11 @@ function packHandle(view: DataView, offset: number, value: unknown, path: string
             throw new NovaError("NV-GPU-0007", `parameter '${path}': '${value.resource.name}' has no read-write view; create it with the Storage usage bit`);
         }
         ctx.writes.add(value.resource.id);
+    } else if (value instanceof GpuAccelStruct) {
+        value["alive"]("bind as acceleration structure");
+        index = value.srvIndex;
+        if (index === 0xffffffff) throw new NovaError("NV-GPU-0007", `parameter '${path}': a BLAS cannot be bound to a shader, bind the TLAS`);
+        ctx.reads.add(value.id);
     } else {
         value["alive"]("bind as SRV");
         index = value.srvIndex;
@@ -470,6 +477,109 @@ function packParams(layout: LayoutNode, values: ParamValues | undefined): Packed
     return { bytes: new Uint8Array(buffer), reads: [...ctx.reads], writes: [...ctx.writes] };
 }
 
+// ---- ray tracing --------------------------------------------------------------------------------------------------
+
+/** True when the GPU supports DXR 1.1 (acceleration structures and inline ray queries from compute shaders). */
+export function rayTracingSupported(): boolean {
+    return native.gpuRayTracingSupported();
+}
+
+/** Creation parameters of a bottom level {@link GpuAccelStruct}: one triangle mesh. */
+export interface BlasDesc {
+    /** Vertices: `float3` position first in every `vertexStride` bytes. Created with `BufferUsage.AccelInput`. */
+    vertexBuffer: GpuBuffer;
+    vertexCount: number;
+    vertexStride: number;
+    vertexOffset?: number;
+    /** `uint32` indices (`BufferUsage.AccelInput`). */
+    indexBuffer: GpuBuffer;
+    indexCount: number;
+    indexOffset?: number;
+    /** False when ray queries must see alpha tested triangles as candidates (`CANDIDATE_NON_OPAQUE_TRIANGLE`). Default true. */
+    opaque?: boolean;
+    name?: string;
+}
+
+/** One instance of a BLAS in a top level structure. */
+export interface TlasInstance {
+    blas: GpuAccelStruct;
+    /** 3x4 object to world matrix, row-major (12 numbers) or a column-major 4x4 (16 numbers, like `Matrix4.elements`). */
+    transform: ArrayLike<number>;
+    /** Returned by `RayQuery.CommittedInstanceID()`; at most 24 bits. */
+    id: number;
+    /** Bit 0: no triangle culling, bit 1: force opaque, bit 2: force non-opaque. */
+    flags?: number;
+}
+
+/**
+ * A ray tracing acceleration structure: a BLAS holds a triangle mesh, a TLAS holds instances of BLASes. Shaders trace rays with
+ * `RayQuery` against a TLAS passed as a parameter (`DescriptorHandle<RaytracingAccelerationStructure>`).
+ *
+ * @example
+ * const blas = GpuAccelStruct.blas({ vertexBuffer, vertexCount, vertexStride: 64, indexBuffer, indexCount });
+ * const tlas = GpuAccelStruct.tlas(1024);
+ * blas.build();
+ * tlas.build([{ blas, transform: matrix.elements, id: 0 }]);
+ */
+export class GpuAccelStruct extends GpuObject {
+    /** Heap index of a TLAS (0xffffffff for a BLAS). */
+    readonly srvIndex: number;
+    readonly top: boolean;
+    /** Largest number of instances a TLAS can hold. */
+    readonly maxInstances: number;
+
+    private constructor(desc: Record<string, unknown>, top: boolean, maxInstances: number) {
+        const info = native.gpuCreateAccelStruct(desc as never);
+        super("GpuAccelStruct", info.id!, (desc.name as string) ?? "accel struct");
+        this.srvIndex = info.srvIndex!;
+        this.top = top;
+        this.maxInstances = maxInstances;
+    }
+
+    /** Creates a BLAS; call {@link build} before it is used. */
+    static blas(desc: BlasDesc): GpuAccelStruct {
+        return new GpuAccelStruct({
+            kind: "blas", vertexBuffer: desc.vertexBuffer.id, vertexOffset: desc.vertexOffset ?? 0, vertexCount: desc.vertexCount,
+            vertexStride: desc.vertexStride, indexBuffer: desc.indexBuffer.id, indexOffset: desc.indexOffset ?? 0, indexCount: desc.indexCount,
+            opaque: desc.opaque ?? true, name: desc.name ?? "blas",
+        }, false, 0);
+    }
+
+    /** Creates a TLAS with room for `maxInstances` instances. */
+    static tlas(maxInstances: number, name = "tlas"): GpuAccelStruct {
+        return new GpuAccelStruct({ kind: "tlas", maxInstances, name }, true, maxInstances);
+    }
+
+    /** Records the build of a BLAS, or the rebuild of a TLAS from `instances` (executed in recording order, before later dispatches). */
+    build(instances: readonly TlasInstance[] = []): void {
+        this.alive("build");
+        if (!this.top) {
+            native.gpuBuildAccelStruct(this.id, { tlas: 0, transforms: [], blas: [], ids: [], flags: [] });
+            return;
+        }
+        if (instances.length > this.maxInstances) {
+            throw new NovaError("NV-GPU-0007", `TLAS '${this.name}' holds ${this.maxInstances} instances, ${instances.length} were given`);
+        }
+        const n = instances.length;
+        const transforms = new Float32Array(n * 12);
+        const blas = new Array<number>(n), ids = new Uint32Array(n), flags = new Uint32Array(n);
+        for (let i = 0; i < n; i++) {
+            const inst = instances[i]!, t = inst.transform;
+            inst.blas["alive"]("instance of a TLAS");
+            const o = i * 12;
+            if (t.length === 16) {   // column-major 4x4: element (row r, column c) is t[c * 4 + r]
+                for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) transforms[o + r * 4 + c] = t[c * 4 + r]!;
+            } else {
+                for (let k = 0; k < 12; k++) transforms[o + k] = t[k]!;
+            }
+            blas[i] = inst.blas.id;
+            ids[i] = inst.id;
+            flags[i] = inst.flags ?? 0;
+        }
+        native.gpuBuildAccelStruct(this.id, { tlas: this.id, transforms, blas, ids, flags } as never);
+    }
+}
+
 // ---- pipelines ----------------------------------------------------------------------------------------------------
 
 /** Creation parameters of a {@link ComputePipeline}. */
@@ -479,6 +589,8 @@ export interface ComputePipelineDesc {
     /** Entry point name; defaults to "main". */
     entry?: string;
     name?: string;
+    /** Preprocessor macros of the shader, "NAME" or "NAME=value" (variants of one shader file). */
+    defines?: string[];
 }
 
 /** Tracks a pipeline's parameter layout, which a shader hot reload may change. */

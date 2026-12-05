@@ -58,3 +58,27 @@
 - **动态分辨率**：`renderer.frameBudget = 1000 / 60` 之类（毫秒，GPU 时间）；渲染器读 `gpu.timing`，调整 `renderScale`（1/64 步长，不低于 `minRenderScale`，默认 0.5）。示例 18。
 - **报告**：`nova bench <项目> windowed=1` 报告渲染帧率、显示帧率（Streamline 的实际呈现帧数，与 DXGI PresentCount 互相核对）和 Reflex 延迟；`nova doctor` 报告 Streamline 的 DLSS、帧生成、Reflex 是否可用以及 FSR。
 - **退出**：先关闭帧生成，再多呈现几帧，然后 `slShutdown`，最后释放交换链和设备（PLAN 附录 A.2）；调试层零错误、零存活对象。
+
+## 高端光栅与参考路径追踪器（P7，ADR 0010）
+
+`renderer.mode = "raster" | "reference"`（运行选项 `mode=`、`spp=N`、`view=`、`res=WxH`）。光栅模式里每个功能都有名字和开关，设置面是渲染器上的属性，也可以写在 nova.json 的 `render` 里（`gi`、`ao`、`ssr` 是对象，`rtReflections`、`rtShadows` 是布尔值，`debugView` 是名字）。
+
+| 功能 | 在哪里 | 做什么 |
+|---|---|---|
+| 参考路径追踪器 | `reference.ts`、`pathtrace.slang`、`rtscene.slang` | 累积式路径追踪（DXR 1.1 内联光线查询），支持 P4 的材质子集、全部灯光类型、环境光和 IES；相机、灯光或场景变化会清零累积。`spp=N` 收敛后退出；`render.sampleOffset` 换一段采样序号，得到独立的估计（P7-3 用）。固定机位的场景（`view=`）才能收敛：轨道相机和随时间变化的光照函数永远不会收敛。蒙皮网格不进追踪（需要 GPU 变形后的顶点）。 |
+| DDGI | `ddgi.ts`、`ddgi_trace/blend.slang`、`ddgidata.slang` | 相机跟随的 3 级探针网格（间距 3 m、×4、×4；每级 24×12×24），每探针每帧 64 条光线，八面体编码的辐照度（8×8）和可见度（12×12）图集，滞后 0.97；环形寻址，探针格变化时重置；第 c 级每 2^c 帧更新一次。漫反射间接光、天空可见度（给镜面遮蔽）都读它。`renderer.gi`。 |
+| GTAO | `ao.ts`、`gtao*.slang` | 线性深度 → 切片地平线搜索（含弯曲法线）→ 5×5 深度感知模糊；多次反弹近似在 resolve 里。`renderer.ao`。 |
+| 反射 | `rtreflect.slang`（光追）、`ssr.ts` + `ssr.slang` + `hiz.slang`（回退） | 有光追硬件：每像素一条 GGX 可见法线采样的光线（粗糙度 < 0.65，0.5–0.65 渐隐到探针和环境光），命中点用直接光 + DDGI 着色。无光追或 `rayTracedReflections = false`：**分层 SSR**——深度的 Hi-Z 金字塔（保留最近值）上行进，空格子在粗层级跳过，到表面附近回到第 0 层；颜色取自上一帧（按世界位置重投影）。`renderer.rayTracedReflections`、`renderer.ssr`。 |
+| 阴影 | `rtreflect.slang`（光追）、`shadows.ts`、`shadowdata.slang`（回退） | 有光追硬件：太阳每像素一条射向日盘的光线（半影来自太阳角半径，TAA 平均）、`castShadow` 的前 8 盏局部灯每盏一条射向发光体随机点的光线；TLAS 实例掩码第 1 位 = 投射阴影，所以 `castShadow = false` 的网格不遮挡。场景里有透明物体（前向 pass 需要阴影贴图）、没有光追或 `rayTracedShadows = false` 时回退到 4 级 CSM + PCSS（`sun.shadow.softness`）+ 屏幕空间接触阴影。 |
+| 灯光 | `lightfn.slang`、`ies.ts` | `RectAreaLight`（漫反射用精确的多边形形状因子，镜面用代表点）、`PointLight.radius`（球形灯）、IES（`parseIes`，LM-63 C 类 → r32float 纹理）、聚光灯 `cookie`、`light.lightFunction(t)`（每帧乘数）。 |
+| 贴花 | `decals.ts`、`decals.slang`、`scene/decal.ts` | `Decal` 是一个盒子，把贴图投到盒内的不透明表面（改基色、法线、粗糙度、金属度、自发光）；CPU 把盒子按 16×16 像素分块，resolve 只读自己分块的列表；上限 256 个。 |
+| 屏幕空间折射 | `refraction.ts`、`refract_chain.slang`、`forward.slang` | `MeshPhysicalMaterial.transmission > 0` 的物体走前向 pass，先把不透明场景拷成 6 级逐级模糊的链，按折射后的屏幕位置和粗糙度查找；厚度偏移出射点，`attenuationColor/Distance` 做 Beer-Lambert 吸收。透明物体后面看不到别的透明物体。 |
+| 后处理 | `post.ts`、`post/`（P7-6） | 见 [post.md](post.md)。 |
+| 大气、体积雾 | `atmosphere.ts`、`fog.ts` | 见本节末尾的说明。 |
+| 调试视图 | `renderer.debugView` | `normal`、`albedo`、`material`、`position`、`uv`、`instance`、`triangle`、`geometric-normal`、`gi`、`gi-coverage`、`ao`、`emission`、`depth`、`motion`、`decals`（贴花分块的数量热力图）、`roughness`、`metalness`。 |
+
+**一帧里的位置**：cull → visibility → ao（含 Hi-Z）→ gi（探针追踪与混合）→ resolve（材质、光照、光追阴影与反射、贴花）→ forward（折射在这里拷贝不透明场景）→ 效果栈 → TAA/超分 → exposure → post → tonemap。
+
+**EnvData**（`envlight.slang`，80 字节，resolve 和 forward 都读）：槽 14 DDGI 数据、15 线性深度、16 贴花缓冲、17 折射表、18 SSR 表、19 保留。resolve 的参数块已满（128 字节），新增的缓冲都经 EnvData 的下标传递。
+
+**已知限制**：贴花和折射只在光栅模式；参考追踪器没有贴花、折射和蒙皮网格；DDGI 在比最粗级探针间距还窄的峡谷里会漏光（B2 机位 c 的主要误差来源）；光追阴影不看 `castShadow = false` 的网格，但 DDGI 和参考追踪器看所有网格。

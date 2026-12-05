@@ -44,6 +44,36 @@ Result<gpu::ResourceInfo> gpuCreateSampler(const gpu::SamplerDesc& desc) {
     NOVA_NEED_GPU();
     return g->createSampler(desc);
 }
+bool gpuRayTracingSupported() {
+    gpu::Gpu* g = gpuOrNull();
+    return g && g->rayTracingSupported();
+}
+Result<gpu::ResourceInfo> gpuCreateAccelStruct(const gpu::AccelStructDesc& desc) {
+    NOVA_NEED_GPU();
+    return g->createAccelStruct(desc);
+}
+Result<void> gpuBuildAccelStruct(uint64_t as, const gpu::TlasBuildArgs& instances) {
+    NOVA_NEED_GPU();
+    if (auto r = requireValid(*g, as, "buildAccelStruct"); !r) return r;
+    gpu::CmdBuildAccel c;
+    c.as = as;
+    c.top = instances.tlas != 0;
+    if (c.top) {
+        const size_t n = instances.ids.size();
+        if (instances.transforms.size() != n * 12 || instances.blas.size() != n || instances.flags.size() != n) {
+            return makeError(err::GPU_7, "buildAccelStruct: transforms (12 floats), blas, ids and flags must describe the same number of instances");
+        }
+        for (uint64_t b : instances.blas) {
+            if (auto r = requireValid(*g, b, "buildAccelStruct instance"); !r) return r;
+        }
+        c.transforms = instances.transforms;
+        c.blas = instances.blas;
+        c.ids = instances.ids;
+        c.flags = instances.flags;
+    }
+    g->record(std::move(c));
+    return {};
+}
 Result<gpu::PipelineInfo> gpuCreateComputePipeline(const gpu::ComputePipelineDesc& desc) {
     NOVA_NEED_GPU();
     return g->createComputePipeline(desc);

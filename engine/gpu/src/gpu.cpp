@@ -53,6 +53,14 @@ struct TextureRes {
     uint32_t uav = kInvalidIndex;
 };
 
+struct AccelRes {
+    nvrhi::rt::AccelStructHandle as;
+    bool top = false;
+    uint32_t srv = kInvalidIndex;
+    nvrhi::rt::GeometryDesc geometry;  // BLAS: keeps the vertex and index buffers alive until the structure is destroyed
+    std::string name;
+};
+
 struct SamplerRes {
     nvrhi::SamplerHandle sampler;
     uint32_t index = kInvalidIndex;
@@ -74,7 +82,7 @@ struct PipelineRes {
 };
 
 struct Slot {
-    std::variant<std::monostate, BufferRes, TextureRes, SamplerRes, PipelineRes> value;
+    std::variant<std::monostate, BufferRes, TextureRes, SamplerRes, PipelineRes, AccelRes> value;
     uint32_t generation = 1;
     uint32_t created = 0;  // script generation
     bool persistent = false;
@@ -84,7 +92,7 @@ struct Slot {
 struct Retired {
     uint64_t frame = 0;
     uint64_t id = 0;                // the object's id: commands recorded before it was disposed still name it
-    int kind = 0;                   // 1 = buffer, 2 = texture
+    int kind = 0;                   // 1 = buffer, 2 = texture, 3 = acceleration structure
     std::shared_ptr<void> keep;
     std::vector<uint32_t> resourceSlots;
     std::vector<uint32_t> samplerSlots;
@@ -252,7 +260,7 @@ struct Gpu::Impl {
     /// that was being recorded at disposal has completed (see `retired`).
     template <class T>
     T* findRetired(Id id) {
-        constexpr int kind = std::is_same_v<T, BufferRes> ? 1 : 2;
+        constexpr int kind = std::is_same_v<T, BufferRes> ? 1 : std::is_same_v<T, TextureRes> ? 2 : 3;
         for (Retired& r : retired) {
             if (r.id == id && r.kind == kind) return static_cast<T*>(r.keep.get());
         }
@@ -277,6 +285,10 @@ struct Gpu::Impl {
             if (t->srv != kInvalidIndex) r.resourceSlots.push_back(t->srv);
             if (t->uav != kInvalidIndex) r.resourceSlots.push_back(t->uav);
             r.keep = std::make_shared<TextureRes>(std::move(*t));
+        } else if (auto* a = std::get_if<AccelRes>(&s->value)) {
+            r.kind = 3;
+            if (a->srv != kInvalidIndex) r.resourceSlots.push_back(a->srv);
+            r.keep = std::make_shared<AccelRes>(std::move(*a));
         } else if (auto* sm = std::get_if<SamplerRes>(&s->value)) {
             if (sm->index != kInvalidIndex) r.samplerSlots.push_back(sm->index);
             r.keep = std::make_shared<SamplerRes>(std::move(*sm));
@@ -350,7 +362,7 @@ struct Gpu::Impl {
             if (!g.amplificationEntry.empty()) requests.push_back({g.amplificationEntry, ShaderStage::Amplitude});
             if (!g.pixelEntry.empty()) requests.push_back({g.pixelEntry, ShaderStage::Pixel});
         }
-        auto compiled = compiler->compile(file, requests);
+        auto compiled = compiler->compile(file, requests, out.isGraphics ? std::vector<std::string>{} : out.compute.defines);
         if (!compiled) return compiled.error();
         CompiledProgram& program = compiled.value();
         if (!program.diagnostics.empty()) {
@@ -571,6 +583,7 @@ Result<ResourceInfo> Gpu::createBuffer(const BufferDesc& desc) {
     bd.isVertexBuffer = (desc.usage & BufferUsage::Vertex) != 0;
     bd.isIndexBuffer = (desc.usage & BufferUsage::Index) != 0;
     bd.isDrawIndirectArgs = (desc.usage & BufferUsage::Indirect) != 0;
+    bd.isAccelStructBuildInput = (desc.usage & BufferUsage::AccelInput) != 0;
     bd.initialState = initialStateFor(desc.usage, false);
     bd.keepInitialState = true;
     nvrhi::BufferHandle buffer = d.device->createBuffer(bd);
@@ -676,6 +689,69 @@ Result<ResourceInfo> Gpu::createSampler(const SamplerDesc& desc) {
     return info;
 }
 
+bool Gpu::rayTracingSupported() const {
+    Impl& d = *impl_;
+    return d.device && d.device->queryFeatureSupport(nvrhi::Feature::RayTracingAccelStruct) && d.device->queryFeatureSupport(nvrhi::Feature::RayQuery);
+}
+
+Result<ResourceInfo> Gpu::createAccelStruct(const AccelStructDesc& desc) {
+    Impl& d = *impl_;
+    if (!rayTracingSupported()) return makeError(err::GPU_7, "this GPU does not support DXR 1.1 ray tracing (acceleration structures and ray queries)");
+    std::lock_guard lock(d.mutex);
+    AccelRes res;
+    res.name = desc.name;
+    nvrhi::rt::AccelStructDesc ad;
+    ad.debugName = desc.name.empty() ? "script accel struct" : desc.name;
+    ad.buildFlags = nvrhi::rt::AccelStructBuildFlags::PreferFastTrace;
+    if (desc.kind == "tlas") {
+        if (desc.maxInstances == 0) return makeError(err::GPU_7, "a TLAS needs maxInstances > 0");
+        res.top = true;
+        ad.isTopLevel = true;
+        ad.topLevelMaxInstances = desc.maxInstances;
+    } else if (desc.kind == "blas") {
+        auto* vb = d.findAs<BufferRes>(desc.vertexBuffer);
+        auto* ib = d.findAs<BufferRes>(desc.indexBuffer);
+        if (!vb || !ib) return makeError(err::GPU_7, "a BLAS needs live vertex and index buffers (BufferUsage.AccelInput)");
+        if (desc.vertexCount == 0 || desc.indexCount == 0 || desc.indexCount % 3 != 0 || desc.vertexStride < 12) {
+            return makeError(err::GPU_7, "a BLAS needs vertexCount > 0, vertexStride >= 12 and a multiple of 3 indices");
+        }
+        if (!(vb->usage & BufferUsage::AccelInput) || !(ib->usage & BufferUsage::AccelInput)) {
+            return makeError(err::GPU_7, "the vertex and index buffers of a BLAS must be created with BufferUsage.AccelInput");
+        }
+        nvrhi::rt::GeometryDesc g;
+        g.geometryType = nvrhi::rt::GeometryType::Triangles;
+        g.flags = desc.opaque ? nvrhi::rt::GeometryFlags::Opaque : nvrhi::rt::GeometryFlags::None;
+        auto& t = g.geometryData.triangles;
+        t.indexBuffer = ib->buffer;
+        t.indexOffset = desc.indexOffset;
+        t.indexFormat = nvrhi::Format::R32_UINT;
+        t.indexCount = desc.indexCount;
+        t.vertexBuffer = vb->buffer;
+        t.vertexOffset = desc.vertexOffset;
+        t.vertexFormat = nvrhi::Format::RGB32_FLOAT;
+        t.vertexStride = desc.vertexStride;
+        t.vertexCount = desc.vertexCount;
+        ad.bottomLevelGeometries.push_back(g);
+        res.geometry = g;
+    } else {
+        return makeError(err::GPU_7, "AccelStructDesc.kind must be \"blas\" or \"tlas\"");
+    }
+    res.as = d.device->createAccelStruct(ad);
+    if (!res.as) return makeError(err::GPU_7, "cannot create the acceleration structure (out of video memory?)");
+    ResourceInfo info;
+    if (res.top) {
+        auto srv = d.allocResourceSlot();
+        if (!srv) return srv.error();
+        res.srv = srv.value();
+        if (!d.desc.device->writeAccelStructDescriptor(d.resourceBase + res.srv, res.as)) return makeError(err::GPU_7, "cannot write the acceleration structure descriptor");
+        info.srvIndex = d.resourceBase + res.srv;
+    }
+    Slot slot;
+    slot.value = std::move(res);
+    info.id = d.allocate(std::move(slot), generation_.load());
+    return info;
+}
+
 Result<PipelineInfo> Gpu::createComputePipeline(const ComputePipelineDesc& desc) {
     Impl& d = *impl_;
     PipelineRes res;
@@ -756,6 +832,7 @@ std::vector<std::string> Gpu::debugInventory() const {
         if (!s.alive) continue;
         if (auto* b = std::get_if<BufferRes>(&s.value)) out.push_back("buffer " + b->name);
         else if (auto* t = std::get_if<TextureRes>(&s.value)) out.push_back("texture " + t->desc.name);
+        else if (auto* a = std::get_if<AccelRes>(&s.value)) out.push_back("accel " + a->name);
         else if (std::holds_alternative<SamplerRes>(s.value)) out.push_back("sampler");
         else out.push_back("pipeline");
     }
@@ -988,6 +1065,12 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
         if (!b) b = d.findRetired<BufferRes>(id);
         return b ? b->buffer.Get() : nullptr;
     };
+    auto accelOf = [&](Id id) -> AccelRes* {
+        std::lock_guard lock(d.mutex);
+        auto* a = d.findAs<AccelRes>(id);
+        if (!a) a = d.findRetired<AccelRes>(id);
+        return a;
+    };
     auto missing = [&](const char* what, Id id) {
         log::warn(err::HANDLE_1, "gpu", "frame {}: {} references a disposed or unknown GPU object (id {}), command skipped", frame.frame, what, id);
     };
@@ -995,6 +1078,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
         for (Id id : reads) {
             if (nvrhi::ITexture* t = textureOf(id)) cmd->setTextureState(t, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
             else if (nvrhi::IBuffer* b = bufferOf(id)) cmd->setBufferState(b, nvrhi::ResourceStates::ShaderResource);
+            else if (AccelRes* a = accelOf(id)) cmd->setAccelStructState(a->as, nvrhi::ResourceStates::AccelStructRead);
         }
         for (Id id : writes) {
             if (nvrhi::ITexture* t = textureOf(id)) cmd->setTextureState(t, nvrhi::AllSubresources, nvrhi::ResourceStates::UnorderedAccess);
@@ -1124,6 +1208,38 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 cmd->setMeshletState(state);
                 setParams(cmd, c.params.data(), c.params.size());
                 cmd->dispatchMesh(c.groupsX, c.groupsY, c.groupsZ);
+            }
+        } else if constexpr (std::is_same_v<T, CmdBuildAccel>) {
+            AccelRes* a = accelOf(c.as);
+            if (!a) {
+                missing("buildAccelStruct", c.as);
+                return;
+            }
+            if (!c.top) {
+                const auto& tri = a->geometry.geometryData.triangles;
+                cmd->setBufferState(tri.vertexBuffer, nvrhi::ResourceStates::AccelStructBuildInput);
+                cmd->setBufferState(tri.indexBuffer, nvrhi::ResourceStates::AccelStructBuildInput);
+                cmd->commitBarriers();
+                cmd->buildBottomLevelAccelStruct(a->as, &a->geometry, 1, nvrhi::rt::AccelStructBuildFlags::PreferFastTrace);
+            } else {
+                std::vector<nvrhi::rt::InstanceDesc> instances;
+                instances.reserve(c.ids.size());
+                for (size_t i = 0; i < c.ids.size(); ++i) {
+                    AccelRes* b = accelOf(c.blas[i]);
+                    if (!b) continue;
+                    nvrhi::rt::InstanceDesc inst;
+                    std::memcpy(inst.transform, &c.transforms[i * 12], sizeof(float) * 12);
+                    inst.instanceID = c.ids[i] & 0xffffffu;
+                    inst.instanceMask = (c.flags[i] & 8u) ? 0x01 : 0x03;   // bit 0: every instance, bit 1: instances that cast shadows
+                    inst.instanceContributionToHitGroupIndex = 0;
+                    inst.flags = nvrhi::rt::InstanceFlags::None;
+                    if (c.flags[i] & 1u) inst.flags = inst.flags | nvrhi::rt::InstanceFlags::TriangleCullDisable;
+                    if (c.flags[i] & 2u) inst.flags = inst.flags | nvrhi::rt::InstanceFlags::ForceOpaque;
+                    if (c.flags[i] & 4u) inst.flags = inst.flags | nvrhi::rt::InstanceFlags::ForceNonOpaque;
+                    inst.bottomLevelAS = b->as;
+                    instances.push_back(inst);
+                }
+                cmd->buildTopLevelAccelStruct(a->as, instances.data(), instances.size(), nvrhi::rt::AccelStructBuildFlags::PreferFastTrace);
             }
         } else if constexpr (std::is_same_v<T, CmdCopyBuffer>) {
             nvrhi::IBuffer* src = bufferOf(c.src);

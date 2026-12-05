@@ -109,7 +109,7 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::ComputePipelineDesc& out, const
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
     v8::Local<v8::Object> obj = v.As<v8::Object>();
-    static const char* const known[] = {"file", "entry", "name"};
+    static const char* const known[] = {"file", "entry", "name", "defines"};
     if (!checkKnownFields(c, obj, known, what)) return false;
     v8::Local<v8::Value> f;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "file")).ToLocal(&f)) return false;
@@ -118,6 +118,8 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::ComputePipelineDesc& out, const
     if (!f->IsUndefined() && !fromJs(c, f, out.entry, what + ".entry")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "name")).ToLocal(&f)) return false;
     if (!f->IsUndefined() && !fromJs(c, f, out.name, what + ".name")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "defines")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.defines, what + ".defines")) return false;
     return true;
 }
 
@@ -126,6 +128,7 @@ v8::Local<v8::Value> toJs(Ctx& c, const gpu::ComputePipelineDesc& v) {
     setField(c, obj, "file", toJs(c, v.file));
     setField(c, obj, "entry", toJs(c, v.entry));
     setField(c, obj, "name", toJs(c, v.name));
+    setField(c, obj, "defines", toJs(c, v.defines));
     return obj;
 }
 
@@ -183,6 +186,84 @@ v8::Local<v8::Value> toJs(Ctx& c, const gpu::GraphicsPipelineDesc& v) {
     setField(c, obj, "depthCompare", toJs(c, v.depthCompare));
     setField(c, obj, "instanceInput", toJs(c, v.instanceInput));
     setField(c, obj, "name", toJs(c, v.name));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::AccelStructDesc& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"kind", "vertexBuffer", "vertexOffset", "vertexCount", "vertexStride", "indexBuffer", "indexOffset", "indexCount", "opaque", "maxInstances", "name"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "kind")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.kind, what + ".kind")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "vertexBuffer")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.vertexBuffer, what + ".vertexBuffer")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "vertexOffset")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.vertexOffset, what + ".vertexOffset")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "vertexCount")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.vertexCount, what + ".vertexCount")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "vertexStride")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.vertexStride, what + ".vertexStride")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "indexBuffer")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.indexBuffer, what + ".indexBuffer")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "indexOffset")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.indexOffset, what + ".indexOffset")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "indexCount")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.indexCount, what + ".indexCount")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "opaque")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.opaque, what + ".opaque")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "maxInstances")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.maxInstances, what + ".maxInstances")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "name")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.name, what + ".name")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const gpu::AccelStructDesc& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "kind", toJs(c, v.kind));
+    setField(c, obj, "vertexBuffer", toJs(c, v.vertexBuffer));
+    setField(c, obj, "vertexOffset", toJs(c, v.vertexOffset));
+    setField(c, obj, "vertexCount", toJs(c, v.vertexCount));
+    setField(c, obj, "vertexStride", toJs(c, v.vertexStride));
+    setField(c, obj, "indexBuffer", toJs(c, v.indexBuffer));
+    setField(c, obj, "indexOffset", toJs(c, v.indexOffset));
+    setField(c, obj, "indexCount", toJs(c, v.indexCount));
+    setField(c, obj, "opaque", toJs(c, v.opaque));
+    setField(c, obj, "maxInstances", toJs(c, v.maxInstances));
+    setField(c, obj, "name", toJs(c, v.name));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::TlasBuildArgs& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"tlas", "transforms", "blas", "ids", "flags"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "tlas")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.tlas, what + ".tlas")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "transforms")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.transforms, what + ".transforms")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "blas")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.blas, what + ".blas")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "ids")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.ids, what + ".ids")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "flags")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.flags, what + ".flags")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const gpu::TlasBuildArgs& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "tlas", toJs(c, v.tlas));
+    setField(c, obj, "transforms", toJs(c, v.transforms));
+    setField(c, obj, "blas", toJs(c, v.blas));
+    setField(c, obj, "ids", toJs(c, v.ids));
+    setField(c, obj, "flags", toJs(c, v.flags));
     return obj;
 }
 
@@ -1516,6 +1597,48 @@ void fn_gpuCreateSampler(const v8::FunctionCallbackInfo<v8::Value>& args) {
         return;
     }
     args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_gpuRayTracingSupported(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 0) {
+        typeError(c, "gpuRayTracingSupported() needs 0 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, api::gpuRayTracingSupported()));
+}
+
+void fn_gpuCreateAccelStruct(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "gpuCreateAccelStruct(desc) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    gpu::AccelStructDesc a0{};
+    if (!fromJs(c, args[0], a0, "gpuCreateAccelStruct(desc)")) return;
+    auto r = api::gpuCreateAccelStruct(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_gpuBuildAccelStruct(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "gpuBuildAccelStruct(as, instances) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "gpuBuildAccelStruct(as)")) return;
+    gpu::TlasBuildArgs a1{};
+    if (!fromJs(c, args[1], a1, "gpuBuildAccelStruct(instances)")) return;
+    auto r = api::gpuBuildAccelStruct(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
 }
 
 void fn_gpuCreateComputePipeline(const v8::FunctionCallbackInfo<v8::Value>& args) {
@@ -3809,12 +3932,30 @@ void fn_simFinish(const v8::FunctionCallbackInfo<v8::Value>& args) {
     }
 }
 
+void fn_simHold(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "simHold(hold) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    bool a0{};
+    if (!fromJs(c, args[0], a0, "simHold(hold)")) return;
+    auto r = api::simHold(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
 }  // namespace
 
 void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> native) {
     native->Set(context, fromUtf8(isolate, "gpuCreateBuffer"), v8::Function::New(context, fn_gpuCreateBuffer).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuCreateTexture"), v8::Function::New(context, fn_gpuCreateTexture).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuCreateSampler"), v8::Function::New(context, fn_gpuCreateSampler).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "gpuRayTracingSupported"), v8::Function::New(context, fn_gpuRayTracingSupported).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "gpuCreateAccelStruct"), v8::Function::New(context, fn_gpuCreateAccelStruct).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "gpuBuildAccelStruct"), v8::Function::New(context, fn_gpuBuildAccelStruct).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuCreateComputePipeline"), v8::Function::New(context, fn_gpuCreateComputePipeline).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuCreateGraphicsPipeline"), v8::Function::New(context, fn_gpuCreateGraphicsPipeline).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuPipelineInfo"), v8::Function::New(context, fn_gpuPipelineInfo).ToLocalChecked()).Check();
@@ -3951,6 +4092,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "audioRender"), v8::Function::New(context, fn_audioRender).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "simReport"), v8::Function::New(context, fn_simReport).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "simFinish"), v8::Function::New(context, fn_simFinish).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "simHold"), v8::Function::New(context, fn_simHold).ToLocalChecked()).Check();
 }
 
 }  // namespace nova::script

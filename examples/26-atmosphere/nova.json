@@ -1,0 +1,22 @@
+{
+  "name": "atmosphere",
+  "entry": "src/main.ts",
+  "window": {
+    "width": 1280,
+    "height": 720,
+    "title": "26 Atmosphere"
+  },
+  "golden": {
+    "frame": 60,
+    "flip_max": 0.02,
+    "args": [
+      "res=1280x720"
+    ]
+  },
+  "accept": {
+    "sequence": [
+      "shots=1:1010:1"
+    ],
+    "frames": 1000
+  }
+}

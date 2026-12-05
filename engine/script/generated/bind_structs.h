@@ -27,6 +27,10 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::ComputePipelineDesc& out, const
 v8::Local<v8::Value> toJs(Ctx& c, const gpu::ComputePipelineDesc& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::GraphicsPipelineDesc& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const gpu::GraphicsPipelineDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::AccelStructDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const gpu::AccelStructDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::TlasBuildArgs& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const gpu::TlasBuildArgs& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::ResourceInfo& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const gpu::ResourceInfo& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::PipelineInfo& out, const std::string& what);

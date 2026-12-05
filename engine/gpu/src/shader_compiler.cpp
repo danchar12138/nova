@@ -157,7 +157,8 @@ Result<std::unique_ptr<ShaderCompiler>> ShaderCompiler::create(const std::vector
     return self;
 }
 
-Result<CompiledProgram> ShaderCompiler::compile(const fs::path& file, const std::vector<EntryPointRequest>& entries) {
+Result<CompiledProgram> ShaderCompiler::compile(const fs::path& file, const std::vector<EntryPointRequest>& entries,
+                                                const std::vector<std::string>& defines) {
     Impl& impl = *impl_;
     std::ifstream in(file, std::ios::binary);
     if (!in) return makeError(err::SHADER_2, "shader file not found: " + file.string());
@@ -176,7 +177,19 @@ Result<CompiledProgram> ShaderCompiler::compile(const fs::path& file, const std:
     const std::string ownDir = file.parent_path().generic_string();
     searchPaths.push_back(ownDir.c_str());
 
+    std::vector<std::string> macroStrings;   // name, value pairs; the descriptors point into this
+    macroStrings.reserve(defines.size() * 2);
+    std::vector<slang::PreprocessorMacroDesc> macros;
+    for (const std::string& define : defines) {
+        const size_t eq = define.find('=');
+        macroStrings.push_back(define.substr(0, eq));
+        macroStrings.push_back(eq == std::string::npos ? "1" : define.substr(eq + 1));
+    }
+    for (size_t i = 0; i < defines.size(); ++i) macros.push_back({macroStrings[i * 2].c_str(), macroStrings[i * 2 + 1].c_str()});
+
     slang::SessionDesc desc{};
+    desc.preprocessorMacros = macros.data();
+    desc.preprocessorMacroCount = static_cast<SlangInt>(macros.size());
     desc.targets = &target;
     desc.targetCount = 1;
     desc.searchPaths = searchPaths.data();

@@ -42,3 +42,10 @@
 38. **导航群体的目标必须在网格 2 米以内**：玩家跳上物体或掉出边缘时 `setTarget` 抛异常；先 `nav.nearest(位置)` 再设目标。
 39. **`templates/*/tsconfig.json` 含 `{{engine}}` 占位符**：直接对模板目录运行 `nova check` 必然失败；用 `nova new` 生成实例后再检查。
 40. **测试里不要依赖墙钟时间（`performance.now`）**，也不要在热路径里 `console.log`；性能数字来自运行摘要的 `perf.game_ms_*`。
+41. **DDGI 探针网格不能落在整数坐标上**：场景按整数搭建，y = 0 的地面会穿过探针，探针用自己的射线照亮地面，留下规则的星形亮斑。网格偏移 (0.31, 0.37, 0.43) 个格子（`kDdgiGridOffset`）。
+42. **参考模式必须带 `frames=2 autoshot=2`**（例如 `mode=reference spp=N frames=2 autoshot=2`），否则引擎一直累积不退出；两次互相独立的估计用 `render.sampleOffset`（nova.json），不要把偏移加进 `firstSample`（会破坏累积平均）。
+43. **EnvData 现在 80 字节、参数块已满**：新的绑定资源索引放进 EnvData 的保留字（`reserved2`），不要往根常量里加（≤128 字节）；改了 `// @struct` 后跑 `python tools/bindgen/bindgen.py`。
+44. **轨道相机和会动的灯永远不会收敛**：DDGI 滞后、TAA 和光追反射都是时间累积；要测"静态画面稳定"（P7-5）必须让相机和光静止，并关闭会抖动的东西或用固定种子。
+45. **纹理尺寸上限 16384**：参考图或截图的分辨率超过它会创建失败。
+46. **读取 bindless 资源要在参数里绑定它**：只通过堆索引读的纹理或缓冲，GPU 层不知道它被用到，不会做状态转换（"touch" 技巧：把它作为一个不使用的参数绑定），否则调试层报资源状态错误。
+47. **`active` 之类的变量名在 TS 里被遮蔽时不会报错，渲染只是静默地什么都不画**（P7 里 DDGI 的局部变量与成员重名）：新加的渲染 pass 要在 `nova bench` 之前先看一眼截图。

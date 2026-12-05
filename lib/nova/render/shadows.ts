@@ -10,7 +10,7 @@ import type { DirectionalLight } from "../scene/light";
 import type { Mesh } from "../scene/mesh";
 
 export const CASCADES = 4;
-const SHADOW_DATA_FLOATS = CASCADES * 16 + 4 * 5;
+const SHADOW_DATA_FLOATS = CASCADES * 16 + 4 * 6;
 
 export class CascadedShadows {
     private maps: GpuTexture[] = [];
@@ -22,6 +22,8 @@ export class CascadedShadows {
     /** Per cascade: world-space sphere used to select casters. */
     private readonly spheres: Array<{ center: Vector3; radius: number; dir: Vector3; min: number; max: number; right: Vector3; up: Vector3 }> = [];
     active = false;
+    /** True when the sun of this frame asks for contact shadows. */
+    contactShadows = false;
 
     constructor() {
         this.buffer = createBuffer({ size: SHADOW_DATA_FLOATS * 4, stride: SHADOW_DATA_FLOATS * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova shadow data" });
@@ -127,8 +129,10 @@ export class CascadedShadows {
             sliceNear = sliceFar;
         }
         d[80] = sun.shadow.normalBias; d[81] = sun.shadow.bias; d[82] = size; d[83] = CASCADES;
+        d[84] = sun.shadow.contactLength; d[85] = sun.shadow.contactThickness; d[86] = sun.shadow.softness; d[87] = sun.shadow.maxPenumbra;
         this.buffer.write(d);
         this.active = true;
+        this.contactShadows = sun.shadow.contactLength > 0;
     }
 
     /** The 6 inward-facing planes (xyz normal, w distance) of cascade `c`'s light box, for GPU culling of casters. */

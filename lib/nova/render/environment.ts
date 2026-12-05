@@ -8,7 +8,7 @@ import { Texture } from "../scene/texture";
 /** Number of roughness levels; level i holds roughness i / (LEVELS - 1). */
 export const ENV_LEVELS = 8;
 /** Bytes of one EnvData element (shaders/nova/envlight.slang). */
-export const ENV_DATA_BYTES = 64;
+export const ENV_DATA_BYTES = 80;
 const LEVEL_WIDTHS = [512, 256, 128, 128, 64, 64, 64, 64];
 const IRRADIANCE_WIDTH = 64;
 
@@ -97,6 +97,32 @@ export class EnvironmentCache {
         };
         this.entries.set(texture.id, e);
         return e;
+    }
+
+    /**
+     * An environment whose equirectangular source is rendered by the GPU (the atmosphere's sky) instead of coming from a `Texture`. `key` names
+     * it (use a negative number: texture ids are positive). The returned `source` (rgba16float, Storage and Sampled, one mip level) is for the
+     * caller to fill with a compute pass; call {@link invalidate} after every change so the next `build` prefilters it again.
+     */
+    acquireGenerated(key: number, width: number, height: number): EnvironmentGpu {
+        let e = this.entries.get(key);
+        if (e && e.sourceWidth === width && e.sourceHeight === height) return e;
+        if (e) this.free(e);
+        const make = (w: number, name: string): GpuTexture => createTexture({
+            width: w, height: Math.max(1, w >> 1), format: "rgba16float", usage: TextureUsage.Sampled | TextureUsage.Storage, name,
+        });
+        e = {
+            source: createTexture({ width, height, format: "rgba16float", usage: TextureUsage.Sampled | TextureUsage.Storage, name: `env generated ${key}` }),
+            levels: LEVEL_WIDTHS.map((w, i) => make(w, `env level ${i}`)), irradiance: make(IRRADIANCE_WIDTH, "env irradiance"),
+            version: 0, built: false, sourceWidth: width, sourceHeight: height,
+        };
+        this.entries.set(key, e);
+        return e;
+    }
+
+    /** Marks an environment as changed: the next `build` prefilters it again. */
+    invalidate(e: EnvironmentGpu): void {
+        e.built = false;
     }
 
     /** Runs the prefilter passes for every environment that was acquired but not built yet. */

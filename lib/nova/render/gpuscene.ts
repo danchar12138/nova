@@ -1,7 +1,7 @@
 // GPU scene: turns scene-graph objects into the bindless buffers the built-in shaders read (lib/shaders/nova/common.slang).
 // Sizes of the packed structs are asserted against the shader layout; change both together.
 import {
-    BufferUsage, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createSampler, createTexture,
+    BufferUsage, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createSampler, createTexture, rayTracingSupported,
 } from "../gpu";
 import { Matrix4 } from "../math";
 import type { BufferGeometry } from "../scene/geometry";
@@ -13,8 +13,13 @@ import type { Texture } from "../scene/texture";
 
 export const FRAME_DATA_FLOATS = 120;
 export const INSTANCE_FLOATS = 56;
-export const MATERIAL_FLOATS = 56;
-export const LIGHT_FLOATS = 16;
+/** True for materials that need the forward pass because they refract the opaque scene (MeshPhysicalMaterial with transmission). */
+export function isRefractive(material: Material): boolean {
+    return material instanceof MeshPhysicalMaterial && material.transmission > 0;
+}
+
+export const MATERIAL_FLOATS = 64;
+export const LIGHT_FLOATS = 32;
 export const VERTEX_FLOATS = 16;
 const INVALID = 0xffffffff;
 
@@ -71,8 +76,9 @@ export class GpuSceneResources {
         const packed = baked.isBakedGeometry ? { vertices: baked.bakedVertices, indices: baked.bakedIndices } : packGeometry(g);
         entry?.vertices.dispose();
         entry?.indices.dispose();
-        const vertices = createBuffer({ size: Math.max(packed.vertices.byteLength, 16), usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `vertices ${g.type}#${g.id}` });
-        const indices = createBuffer({ size: Math.max(packed.indices.byteLength, 16), usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `indices ${g.type}#${g.id}` });
+        const accel = rayTracingSupported() ? BufferUsage.AccelInput : 0;
+        const vertices = createBuffer({ size: Math.max(packed.vertices.byteLength, 16), usage: BufferUsage.Storage | BufferUsage.CopyDst | accel, name: `vertices ${g.type}#${g.id}` });
+        const indices = createBuffer({ size: Math.max(packed.indices.byteLength, 16), usage: BufferUsage.Storage | BufferUsage.CopyDst | accel, name: `indices ${g.type}#${g.id}` });
         vertices.write(packed.vertices);
         indices.write(packed.indices);
         entry = { vertices, indices, indexCount: packed.indices.length, vertexCount: packed.vertices.length / VERTEX_FLOATS, version: g.version };
@@ -166,6 +172,9 @@ export class GpuSceneResources {
             slots[TEX_EMISSIVE] = material.emissiveMap;
             if (material instanceof MeshPhysicalMaterial) {
                 coatWeight = material.clearcoat; coatRoughness = material.clearcoatRoughness; ior = material.ior;
+                out[f + 56] = material.transmission; out[f + 57] = material.thickness;
+                out[f + 58] = Number.isFinite(material.attenuationDistance) ? material.attenuationDistance : 0;
+                out.set([material.attenuationColor.r, material.attenuationColor.g, material.attenuationColor.b, 0], f + 60);
             }
         } else if (material instanceof OpenPBRMaterial) {
             base = [material.baseColor.r * material.baseWeight, material.baseColor.g * material.baseWeight, material.baseColor.b * material.baseWeight, material.geometryOpacity];

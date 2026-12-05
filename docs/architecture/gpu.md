@@ -21,6 +21,12 @@
 
 `ShaderCompiler` 每次编译都重新读取文件。入口点按请求编译到 DXIL（`dxcompiler.dll` + `dxil.dll` 放在 exe 旁），Slang 诊断格式 `error[E30015]: …` 后跟 ` --> 文件:行:列`，原样放进日志。管线记录依赖集合（文件及其 import）；`Gpu::shadersChanged(files)` 只重建依赖命中的管线，成功才替换（旧管线随帧退休），失败记录 `NV-SHADER-0001`（含文件和行号）并继续用旧的。网格着色器管线：`meshEntry`（可选 `amplificationEntry`）+ `pixelEntry`。
 
+## 光线追踪与着色器宏（P7）
+
+- `ComputePipelineDesc.defines`（字符串数组，如 `["NOVA_RT"]`）作为 `-D` 传给 Slang，同一个 `.slang` 文件可以编译出有/无光追的两个变体；`SceneAccel.supported` 为真（DXR 1.1）时渲染器才定义 `NOVA_RT`。
+- 加速结构（`lib/nova/render/accel.ts`）：每个几何一个 BLAS，场景一个 TLAS；实例掩码 bit0 = 全部实例、bit1 = 投射阴影（阴影射线用掩码 2，GI/反射/参考射线用 0xff）；着色器里用 `RayQuery`（内联光线查询），没有着色器表和光追管线。
+- 着色器只通过堆索引读取的资源（探针图集、Hi-Z 层级、折射模糊链）也要作为一个不使用的参数绑定一次，GPU 层才会为它做状态转换（pitfalls 46）。
+
 ## 已知限制（后续阶段处理）
 
 - 没有顶点/索引缓冲的绘制 API（P4 的渲染层需要时加入）；`Vertex/Index/Indirect` 用途位已保留。

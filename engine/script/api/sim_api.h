@@ -16,9 +16,15 @@ Result<void> simReport(const std::string& json);
 /// Ends the run after the current frame (the summary carries the last reported result).
 Result<void> simFinish();
 
+// @fn
+/// While held, the engine does not end the run at `frames=N` and does not take the `autoshot=N` screenshot: a renderer that is still
+/// converging (reference mode) holds until it has finished. Release it (false) when the image is ready.
+Result<void> simHold(bool hold);
+
 /// The last reported result ("" when none) and whether the script asked to finish. Read by the app.
 std::string simResultJson();
 bool simFinished();
+bool simHeld();
 void simReset();
 
 }  // namespace nova::script::api

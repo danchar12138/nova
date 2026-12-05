@@ -104,6 +104,8 @@ struct MaterialData
     uint tex[6];             // baseColor, metalRoughness, normal, occlusion, emissive, coat
     uint sampler[6];
     float4 uvTransform[6];   // scale.xy, offset.xy per slot (rotation baked into the matrix below when needed)
+    float4 transmission;     // x: transmission weight, y: thickness (m), z: attenuation distance (m, 0 = none)
+    float4 attenuationColor; // rgb: color the light takes on after the attenuation distance
 };
 static const uint kTexBaseColor = 0u, kTexMetalRough = 1u, kTexNormal = 2u, kTexOcclusion = 3u, kTexEmissive = 4u, kTexCoat = 5u;
 
@@ -113,13 +115,22 @@ struct LightData
     float3 position;
     float range;             // meters; 0 = unlimited
     float3 color;            // linear RGB times intensity: candela for point/spot
-    uint type;               // 0 point, 1 spot
+    uint type;               // 0 point, 1 spot, 2 directional, 3 rectangle area light
     float3 direction;        // spot axis (unit, the way the light shines)
     float spotCosOuter;
     float spotCosInner;
-    float radius;
-    uint pad0;
+    float radius;            // meters: spherical emitter (point and spot lights)
+    uint flags;              // bit 0: rectangle light emits from both sides
     uint pad1;
+    float3 right;            // light frame (unit): rectangle width axis, IES and cookie azimuth reference
+    float halfWidth;         // rectangle half extents, meters
+    float3 up;
+    float halfHeight;
+    uint ies;                // srv index of the IES profile (r = relative candela, u = azimuth, v = angle from the axis / pi), kInvalid: none
+    uint cookie;             // srv index of the projected cookie texture (spot lights), kInvalid: none
+    float cookieScale;       // 1 / tan(cone half angle)
+    uint pad2;
+    float4 pad3;
 };
 
 // ---- helpers ---------------------------------------------------------------------------------------------------------
@@ -132,5 +143,6 @@ float3 octDecode(float2 e)
 }
 
 float sq(float x) { return x * x; }
+float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 float3 srgbToLinear(float3 c) { return select(c <= 0.04045, c / 12.92, pow((c + 0.055) / 1.055, 2.4)); }
 float3 linearToSrgb(float3 c) { return select(c <= 0.0031308, c * 12.92, 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055); }

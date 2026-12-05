@@ -6,9 +6,10 @@ import {
 } from "../gpu";
 import { RenderGraph } from "../graph";
 import { Frustum, Matrix4, Vector3 } from "../math";
+import { NovaError } from "../errors";
 import type { Camera } from "../scene/camera";
 import {
-    AmbientLight, DirectionalLight, HemisphereLight, Light, PointLight, SpotLight,
+    AmbientLight, RectAreaLight, DirectionalLight, HemisphereLight, Light, PointLight, SpotLight,
 } from "../scene/light";
 import { Material, SlangMaterial } from "../scene/material";
 import { InstancedMesh, Mesh } from "../scene/mesh";
@@ -16,9 +17,22 @@ import { Scene } from "../scene/object3d";
 import { display, onFrame, renderConfig, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
 import { CASCADES, CascadedShadows } from "./shadows";
+import { ReferenceTracer } from "./reference";
+import { SceneAccel, type ReferenceMesh } from "./accel";
+import { GlobalIllumination } from "./ddgi";
+import { DecalSystem } from "./decals";
+import { RefractionSource } from "./refraction";
+import { ScreenSpaceReflections } from "./ssr";
+import { Decal } from "../scene/decal";
+import { AmbientOcclusion } from "./ao";
+import { Atmosphere } from "./atmosphere";
+import { VolumetricFog } from "./fog";
+import { PostResources, PostStack, type PhysicalCameraSettings, type PostContext } from "./post";
+import { installDefaultPostEffects } from "./post/index";
+import { HistogramExposure } from "./exposure";
 import { PerspectiveCamera } from "../scene/camera";
 import {
-    FRAME_DATA_FLOATS, type GpuGeometry, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, packInstance,
+    FRAME_DATA_FLOATS, type GpuGeometry, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, isRefractive, packInstance,
 } from "./gpuscene";
 
 // Three.js tone mapping constants (values match Three.js; modes nova does not have fall back to ACES).
@@ -33,7 +47,7 @@ function halton(index: number, base: number): number {
     return r;
 }
 
-const DEBUG_VIEWS = ["", "normal", "albedo", "material", "position", "uv", "instance", "triangle", "geometric-normal"];
+const DEBUG_VIEWS = ["", "normal", "albedo", "material", "position", "uv", "instance", "triangle", "geometric-normal", "gi", "gi-coverage", "ao", "emission", "depth", "motion", "decals", "roughness", "metalness"];
 
 /** The upscaler that turns the render-resolution frame into the output image: DLSS (NVIDIA RTX), FSR (any GPU), the engine's own TAA, or none. */
 export type Upscaler = "dlss" | "fsr" | "taa" | "off";
@@ -65,6 +79,12 @@ export interface RendererOptions {
     alpha?: boolean;
     powerPreference?: string;
 }
+
+/**
+ * How the scene is rendered: "raster" (the real time pipeline), or "reference" (the accumulating path tracer that produces the converged
+ * ground truth image; needs DXR 1.1 ray queries). `mode=` on the command line selects it at startup.
+ */
+export type RenderMode = "raster" | "reference";
 
 /** Per-frame statistics, like Three.js `renderer.info.render`. */
 export interface RendererInfo {
@@ -98,6 +118,10 @@ interface MeshSlot {
     moving: boolean;
     geo: GpuGeometry;
     forward: boolean;
+    /** The mesh's material needs no per-ray alpha decision (not transparent, no alpha test). */
+    opaque: boolean;
+    /** `mesh.castShadow` when packed. */
+    caster: boolean;
     materialIndex: number;
     flags: number;
     sphereCenter: { x: number; y: number; z: number };
@@ -132,21 +156,86 @@ export class Renderer {
     /** Limits of the automatic exposure multiplier. */
     autoExposureRange: [number, number] = [1 / 64, 64];
     /**
-     * Debug view (PLAN 4.10): "" (final image), "normal", "albedo", "material" (roughness, metalness, occlusion), "position",
-     * "uv", "instance", "triangle", "geometric-normal".
+     * Derives the exposure from `physicalCamera` (aperture N, shutter t in seconds, ISO S) instead of a fixed multiplier of 1:
+     * `EV100 = log2(N^2 / t * 100 / S)` and the multiplier is `2^(13 - EV100)` (13 is the reference EV: the default camera, f/8 at 1/125 s
+     * and ISO 100, gives EV100 = 12.97 and a multiplier of 1.0; every stop less light, such as closing the aperture by one stop, halves it).
+     * It is combined with `toneMappingExposure` (product) and with `autoExposure` (as compensation). Off by default.
      */
-    debugView = "";
+    physicalExposure = false;
+    /** The fixed exposure multiplier of the frame: `toneMappingExposure`, times the physical camera factor when `physicalExposure` is on. */
+    get exposureScale(): number {
+        if (!this.physicalExposure) return this.toneMappingExposure;
+        const cam = this.physicalCamera;
+        const ev100 = Math.log2((cam.aperture * cam.aperture) / Math.max(cam.shutter, 1e-6) * 100 / Math.max(cam.iso, 1e-3));
+        return this.toneMappingExposure * 2 ** (13 - ev100);
+    }
+    /**
+     * Debug view (PLAN 4.10): "" (final image), "normal", "albedo", "material" (roughness, metalness, occlusion), "position",
+     * "uv", "instance", "triangle", "geometric-normal", "gi" (probe light), "gi-coverage", "ao".
+     */
+    debugView = (renderConfig.extra.debugView as string | undefined) ?? "";
     /** Cull instances outside the camera frustum on the GPU (turn off to measure the cost of drawing everything). */
     frustumCulling = true;
     readonly info: RendererInfo = { frame: 0, drawCalls: 0, triangles: 0, instances: 0, culled: 0, lights: 0, materials: 0 };
 
+    private modeName: RenderMode = "raster";
+    private refTracer: ReferenceTracer | null = null;
+    /** Counts every change of the instance records or materials (the reference renderer rebuilds its acceleration structures when it moves). */
+    private sceneChanges = 0;
+    private referenceKey = 0;
+    private readonly accel = new SceneAccel();
+    private giState: GlobalIllumination | null = null;
+    private camPos: [number, number, number] = [0, 0, 0];
+    private aoState: AmbientOcclusion | null = null;
+    /** Effects on the HDR scene at render resolution, before anti-aliasing and upscaling (fog, aerial perspective, refraction). See post.ts. */
+    readonly effects = new PostStack();
+    /** Effects on the anti-aliased HDR image at output resolution, before tone mapping (bloom, depth of field, motion blur, grading). */
+    readonly post = new PostStack();
+    /** Lens and sensor numbers: exposure (when `physicalExposure` is on), depth of field and motion blur follow from them. */
+    readonly physicalCamera: PhysicalCameraSettings = { focalLength: 35, aperture: 8, shutter: 1 / 125, iso: 100, focusDistance: 10, sensorWidth: 36 };
+    private readonly postResources = new PostResources();
+    private postResult: GpuTexture | null = null;
+    private aoActive = false;
+    private reflectionsActive = false;
+    /** Sun shadows come from rays in the resolve pass instead of the shadow maps (set in prepare, needs ray tracing hardware). */
+    private rtSun = false;
+    private sunRayActive = false;
+    private traceActive = false;
+    private localShadowCasters = false;
+    /**
+     * Ray traced specular reflections of the opaque surfaces rougher than 0.65 are left to the environment; smoother ones trace one ray per
+     * pixel (DXR 1.1 inline ray queries) and reflect the scene, the probes' light and the sky. Falls back to the environment map without ray
+     * tracing hardware. Replaces screen space reflections for the opaque pass.
+     */
+    rayTracedReflections = (renderConfig.extra.rtReflections as boolean | undefined) ?? true;
+    /**
+     * The sun's shadows are traced with one ray per pixel toward the solar disc (soft penumbrae from the sun's angular size, no shadow map,
+     * no cascades, exact at any distance) when the GPU can trace rays. Meshes with `castShadow = false` do not block it. Transparent
+     * objects in the scene (forward pass) need the shadow maps, so scenes that have some keep them. Off: cascaded shadow maps with PCSS.
+     */
+    rayTracedShadows = (renderConfig.extra.rtShadows as boolean | undefined) ?? true;
+    private projFocal: [number, number] = [1, 1];
+    private perspective = true;
+    private sceneY: [number, number] | null = null;
+    private sceneYStamp = -1;
+    private refMeshes: ReferenceMesh[] = [];
+    private refMeshesStamp = -1;
+    private lightsStamp = 0;
+
     private readonly resources = new GpuSceneResources();
+    private readonly decalSystem = new DecalSystem();
+    private readonly refraction = new RefractionSource();
+    /** Screen space reflections: the fallback when the ray traced reflections are off or unavailable (Hi-Z march, previous frame color). */
+    readonly ssr = new ScreenSpaceReflections();
+    private ssrActive = false;
+    private refractive = false;
+    private decalIndex = 0xffffffff;
     private readonly graph: RenderGraph;
     private visibilityPipeline!: GraphicsPipeline;
     private resolvePipeline!: ComputePipeline;
     private tonemapPipeline!: ComputePipeline;
     private dfgPipeline!: ComputePipeline;
-    private exposurePipeline!: ComputePipeline;
+    private readonly exposureHistogram = new HistogramExposure();
     private exposureState!: GpuBuffer;
     private exposureReset = true;
     private visibility!: GpuTexture;
@@ -216,6 +305,10 @@ export class Renderer {
     private resolveParams: Record<string, unknown> | null = null;
 
     constructor(options: RendererOptions = {}) {
+        if (renderConfig.mode === "reference") {
+            if (ReferenceTracer.supported) this.modeName = "reference";
+            else console.error("NV-RENDER-0001: mode=reference needs a GPU with DXR 1.1 ray queries; this one has none, rendering in raster mode");
+        }
         this.width = options.width ?? display.width;
         this.height = options.height ?? display.height;
         this.renderWidth = this.width;
@@ -236,13 +329,20 @@ export class Renderer {
         this.graph = new RenderGraph()
             .custom("cull", () => this.runCull())
             .custom("shadows", () => this.runShadows())
+            .custom("gi", () => this.runGi())
             .custom("visibility", () => this.runVisibility())
+            .custom("ao", () => this.runAo())
             .custom("resolve", () => this.runResolve())
+            .custom("sky", () => this.runSky())
             .custom("forward", () => this.runForward())
+            .custom("reference", () => this.runReference())
+            .custom("effects", () => this.runEffects())
             .custom(this.upscalerName === "dlss" || this.upscalerName === "fsr" ? "upscale" : "taa", () => this.runTaa())
             .custom("exposure", () => this.runExposure())
+            .custom("post", () => this.runPost())
             .custom("tonemap", () => this.runTonemap())
             .custom("ui", () => this.runUi());
+        installDefaultPostEffects(this);
         this.presenting = options.present !== false;
         if (this.presenting) {
             this.graph.present(this.canvas);
@@ -353,6 +453,39 @@ export class Renderer {
         this.taaReset = reset;
     }
 
+    /**
+     * Render mode: "raster" or "reference" (the path tracer that converges to the ground truth image; see {@link reference}). Switching to
+     * reference renders at the output resolution without upscaling or temporal anti-aliasing.
+     *
+     * @example
+     * renderer.mode = "reference";
+     * renderer.reference.spp = 1024;   // converge to 1024 samples per pixel, then hold the image
+     */
+    get mode(): RenderMode { return this.modeName; }
+    set mode(value: RenderMode) {
+        if (value === this.modeName) return;
+        if (value === "reference" && !ReferenceTracer.supported) {
+            throw new NovaError("NV-RENDER-0001", "renderer.mode = \"reference\" needs a GPU with DXR 1.1 ray queries; this one has none (run `nova doctor`)");
+        }
+        this.modeName = value;
+        if (value === "raster") { this.refTracer?.dispose(); this.refTracer = null; }
+        this.renderScale = this.computeScale();
+        this.taaReset = true;
+    }
+
+    /**
+     * Dynamic diffuse global illumination: a camera following grid of ray traced light probes that gives diffuse indirect light and sky
+     * visibility to every surface. On by default where the GPU has DXR 1.1; `renderer.gi.enabled = false` turns it off.
+     */
+    get gi(): GlobalIllumination {
+        return this.giState ??= new GlobalIllumination();
+    }
+
+    /** Settings and progress of the reference path tracer (samples per pixel, bounces, convergence). Only in reference mode. */
+    get reference(): ReferenceTracer {
+        return this.refTracer ??= new ReferenceTracer();
+    }
+
     /** The upscaler that runs for this renderer. */
     get upscaler(): Upscaler { return this.upscalerName; }
 
@@ -397,6 +530,7 @@ export class Renderer {
 
     /** Render scale the current upscaler and quality ask for at the current output size. */
     private computeScale(): number {
+        if (this.modeName === "reference") return 1;
         if (this.upscalerName === "off" || this.upscalerName === "taa" || this.qualityName === "dlaa") return 1;
         if (this.upscalerName === "fsr") return FSR_SCALE[this.qualityName];
         const reply = nativeService("upscaler", { op: "optimal", quality: this.qualityName, width: this.width, height: this.height });
@@ -434,6 +568,7 @@ export class Renderer {
     render(scene: Scene, camera: Camera): void {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
         this.updateDynamicResolution();   // before anything of this frame is recorded: reallocated targets must not be used by commands already recorded
+        this.atmosphereState?.beforeRender();
         this.prepare(scene, camera);
         this.graph.execute();
         this.frameIndex++;
@@ -444,11 +579,23 @@ export class Renderer {
         this.disposed = true;
         this.setAnimationLoop(null);
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
+        this.refTracer?.dispose();
+        this.giState?.dispose();
+        this.effects.dispose();
+        this.post.dispose();
+        this.exposureHistogram.dispose();
+        this.postResources.dispose();
+        this.aoState?.dispose();
+        this.atmosphereState?.dispose();
+        this.accel.dispose();
         this.environments.dispose();
         this.forwardPipelines.clear();
         this.shadows.dispose();
         for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.canvasHdr, this.hudless, this.hudlessHdr, this.dfg, this.motion, ...this.taaTextures]) t?.dispose();
         this.linearClamp.dispose();
+        this.decalSystem.dispose();
+        this.refraction.dispose();
+        this.ssr.dispose();
         this.resources.dispose();
     }
 
@@ -459,14 +606,15 @@ export class Renderer {
             file: "nova/visibility.slang", vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: ["rg32uint"], depthFormat: "depth32float",
             cull: "none", depthTest: true, depthWrite: true, depthCompare: "greater", instanceInput: true, name: "nova visibility",
         });
-        this.resolvePipeline = createComputePipeline({ file: "nova/resolve.slang", entry: "main", name: "nova resolve" });
+        this.resolvePipeline = createComputePipeline({
+            file: "nova/resolve.slang", entry: "main", name: "nova resolve", defines: SceneAccel.supported ? ["NOVA_RT"] : [],
+        });
         this.tonemapPipeline = createComputePipeline({ file: "nova/tonemap.slang", entry: "main", name: "nova tonemap" });
         this.dfgPipeline = createComputePipeline({ file: "nova/dfg.slang", entry: "main", name: "nova dfg" });
         this.cullPipeline = createComputePipeline({ file: "nova/cull.slang", entry: "cull", name: "nova cull" });
         this.cullResetPipeline = createComputePipeline({ file: "nova/cull.slang", entry: "reset", name: "nova cull reset" });
         this.cullPlaneBuffer = createBuffer({ size: this.cullPlanes.byteLength, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova cull planes" });
         this.taaPipeline = createComputePipeline({ file: "nova/taa.slang", entry: "main", name: "nova taa" });
-        this.exposurePipeline = createComputePipeline({ file: "nova/exposure.slang", entry: "main", name: "nova exposure" });
         this.exposureState = createBuffer({ size: 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova exposure state" });
         this.exposureState.write(new Float32Array([1, 1, 1, 0]));
         this.linearClamp = createSampler({ filter: "linear", address: "clamp", name: "nova linear clamp" });
@@ -485,7 +633,7 @@ export class Renderer {
     private createRenderTargets(): void {
         const w = this.renderWidth, h = this.renderHeight;
         this.visibility = createTexture({ width: w, height: h, format: "rg32uint", usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "nova visibility" });
-        this.depth = createTexture({ width: w, height: h, format: "depth32float", usage: TextureUsage.DepthStencil, name: "nova depth" });
+        this.depth = createTexture({ width: w, height: h, format: "depth32float", usage: TextureUsage.DepthStencil | TextureUsage.Sampled, name: "nova depth" });
         this.hdr = createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova hdr" });
         this.motion = createTexture({ width: w, height: h, format: "rg16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova motion" });
         this.taaReset = true;
@@ -510,13 +658,17 @@ export class Renderer {
 
         const meshes: Mesh[] = [];
         const lights: Light[] = [];
+        const decals: Decal[] = [];
         scene.traverseVisible((o) => {
             if (o instanceof Mesh) meshes.push(o);
             else if (o instanceof Light) lights.push(o);
+            else if (o instanceof Decal) decals.push(o);
         });
 
         const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
         const frustum = new Frustum().setFromProjectionMatrix(viewProj);
+        this.refractive = meshes.some((m) => m.material.visible && isRefractive(m.material));
+        this.decalIndex = this.modeName === "raster" ? this.decalSystem.update(decals, viewProj, this.renderWidth, this.renderHeight, this.resources) : 0xffffffff;
 
         // Skinned and morphed meshes are deformed by a compute pass before anything reads their vertices.
         for (const mesh of meshes) {
@@ -560,6 +712,7 @@ export class Renderer {
         const materialUints = new Uint32Array(materialFloats.buffer);
         if (signature !== this.materialSignature || !this.materialBuffer) {
             materials.forEach((m, i) => this.resources.packMaterial(m, materialFloats, materialUints, i));
+            this.sceneChanges++;
             this.materialBuffer = growBuffer(this.materialBuffer, materialFloats.byteLength, "nova materials", MATERIAL_FLOATS * 4);
             this.materialBuffer.write(materialFloats);
             this.materialSignature = signature;
@@ -574,6 +727,7 @@ export class Renderer {
         }
         const store = this.instStore, storeU = this.instStoreU;
         const camPosition = new Vector3().setFromMatrixPosition(camera.matrixWorld);
+        this.camPos = [camPosition.x, camPosition.y, camPosition.z];
         const sphereOut = { x: 0, y: 0, z: 0, r: 0 };
         const scratchLocal = new Matrix4(), scratchWorld = new Matrix4(), identity = new Matrix4();
         let triangles = 0;
@@ -609,14 +763,14 @@ export class Renderer {
             let n = 0;
             for (const mesh of drawables) {
                 const geo = this.resources.getGeometry(mesh.geometry);
-                const forward = mesh.material instanceof SlangMaterial || mesh.material.transparent;
+                const forward = mesh.material instanceof SlangMaterial || mesh.material.transparent || isRefractive(mesh.material);
                 const baseSphere = mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere();
                 const instanced = mesh instanceof InstancedMesh ? mesh : null;
                 const count = instanced ? instanced.count : 1;
                 let prev = this.prevWorlds.get(mesh.id);
                 if (!prev) { prev = mesh.matrixWorld.elements.slice(); this.prevWorlds.set(mesh.id, prev); }
                 const slot: MeshSlot = {
-                    start: n, count, version: mesh.worldVersion, moving: false, geo, forward, materialIndex: slotOfMaterial.get(mesh.material.id)!,
+                    start: n, count, version: mesh.worldVersion, moving: false, geo, forward, opaque: !forward && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, materialIndex: slotOfMaterial.get(mesh.material.id)!,
                     flags: (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 : 0), sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
                     parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
                 };
@@ -633,6 +787,7 @@ export class Renderer {
             this.ensureCullBuffers(n);
             this.instanceSignature = layoutSignature;
             this.cachedTriangles = triangles;
+            this.sceneChanges++;
             casterChange = forwardChange = true;
         } else {
             for (let d = 0; d < drawables.length; d++) {
@@ -672,6 +827,7 @@ export class Renderer {
                     }
                 }
                 if (packed) {
+                    this.sceneChanges++;
                     if (slot.flags & 16) casterChange = true;
                     if (slot.forward) forwardChange = true;
                 }
@@ -721,11 +877,12 @@ export class Renderer {
         }
 
         // Lights.
-        const localLights = lights.filter((l) => l instanceof PointLight || l instanceof SpotLight || (l instanceof DirectionalLight));
+        const localLights = lights.filter((l) => l instanceof PointLight || l instanceof SpotLight || l instanceof RectAreaLight || (l instanceof DirectionalLight));
         let sun: DirectionalLight | null = null;
         const lightFloats = new Float32Array(Math.max(1, localLights.length) * LIGHT_FLOATS);
         const lightUints = new Uint32Array(lightFloats.buffer);
         let lightCount = 0;
+        let shadowCasters = false;
         const ambient = new Vector3(), ambientGround = new Vector3();
         for (const light of lights) {
             if (light instanceof AmbientLight) {
@@ -736,15 +893,25 @@ export class Renderer {
                 ambient.add(new Vector3(light.color.r, light.color.g, light.color.b).multiplyScalar(light.intensity));
                 ambientGround.add(new Vector3(light.groundColor.r, light.groundColor.g, light.groundColor.b).multiplyScalar(light.intensity));
             } else if (light instanceof DirectionalLight && !sun) sun = light;
-            else if (light instanceof DirectionalLight || light instanceof PointLight || light instanceof SpotLight) {
+            else if (light instanceof DirectionalLight || light instanceof PointLight || light instanceof SpotLight || light instanceof RectAreaLight) {
                 const o = lightCount * LIGHT_FLOATS;
                 const pos = light.getWorldPosition();
                 const dir = light.getLightDirection();
                 lightFloats[o] = pos.x; lightFloats[o + 1] = pos.y; lightFloats[o + 2] = pos.z;
-                lightFloats[o + 3] = light instanceof DirectionalLight ? 0 : light.distance;
-                lightFloats[o + 4] = light.color.r * light.intensity; lightFloats[o + 5] = light.color.g * light.intensity; lightFloats[o + 6] = light.color.b * light.intensity;
-                lightUints[o + 7] = light instanceof SpotLight ? 1 : light instanceof DirectionalLight ? 2 : 0;
-                if (light instanceof DirectionalLight) {
+                lightFloats[o + 3] = light instanceof DirectionalLight || light instanceof RectAreaLight ? 0 : light.distance;
+                const fn = light.lightFunction ? light.lightFunction(time.elapsed) : 1;
+                const gain = light.intensity * (Number.isFinite(fn) ? fn : 1);
+                lightFloats[o + 4] = light.color.r * gain; lightFloats[o + 5] = light.color.g * gain; lightFloats[o + 6] = light.color.b * gain;
+                lightUints[o + 7] = light instanceof RectAreaLight ? 3 : light instanceof SpotLight ? 1 : light instanceof DirectionalLight ? 2 : 0;
+                if (light instanceof RectAreaLight) {
+                    // The rectangle faces local -Z, its width runs along local X and its height along local Y.
+                    const facing = new Vector3(0, 0, -1).transformDirection(light.matrixWorld);
+                    lightFloats[o + 8] = facing.x; lightFloats[o + 9] = facing.y; lightFloats[o + 10] = facing.z;
+                    lightUints[o + 14] = light.twoSided ? 1 : 0;
+                    const rx = new Vector3(1, 0, 0).transformDirection(light.matrixWorld), ry = new Vector3(0, 1, 0).transformDirection(light.matrixWorld);
+                    lightFloats.set([rx.x, rx.y, rx.z, light.width / 2, ry.x, ry.y, ry.z, light.height / 2], o + 16);
+                    lightFloats[o + 3] = 0;
+                } else if (light instanceof DirectionalLight) {
                     // Directional light: the "direction" field is the direction toward the light, the shader treats type 2 specially.
                     lightFloats[o + 8] = -dir.x; lightFloats[o + 9] = -dir.y; lightFloats[o + 10] = -dir.z;
                 } else {
@@ -755,13 +922,28 @@ export class Renderer {
                     lightFloats[o + 11] = Math.cos(light.angle); lightFloats[o + 12] = Math.cos(inner);
                 }
                 lightFloats[o + 13] = "radius" in light ? (light as PointLight).radius : 0;
+                if (!(light instanceof RectAreaLight)) {
+                    // Frame for IES azimuth and cookie projection: any stable pair of axes around the light direction.
+                    const axis = new Vector3(lightFloats[o + 8]!, lightFloats[o + 9]!, lightFloats[o + 10]!).normalize();
+                    const ref = Math.abs(axis.y) > 0.99 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
+                    const rx = new Vector3().crossVectors(ref, axis).normalize(), ry = new Vector3().crossVectors(axis, rx);
+                    lightFloats.set([rx.x, rx.y, rx.z, 0, ry.x, ry.y, ry.z, 0], o + 16);
+                }
+                lightUints[o + 14] = (lightUints[o + 14]! & 1) | (!(light instanceof DirectionalLight) && light.castShadow ? 2 : 0);
+                if (lightUints[o + 14]! & 2) shadowCasters = true;
+                lightUints[o + 24] = light.ies ? light.ies.texture.srvIndex : 0xffffffff;
+                lightUints[o + 25] = light.cookie && light instanceof SpotLight ? light.cookie.srvIndex : 0xffffffff;
+                lightFloats[o + 26] = light instanceof SpotLight ? 1 / Math.tan(Math.max(light.angle, 1e-3)) : 1;
                 lightCount++;
             }
         }
+        this.localShadowCasters = shadowCasters;
         this.lightBuffer = growBuffer(this.lightBuffer, lightFloats.byteLength, "nova lights", LIGHT_FLOATS * 4);
         this.lightBuffer.write(lightFloats);
 
-        this.shadows.update(shadowsOn ? sunLight : null, shadowsOn ? (camera as PerspectiveCamera) : null, this.cachedCasters);
+        this.rtSun = shadowsOn && this.rayTracedShadows && SceneAccel.supported && this.modeName === "raster" && this.forwardList.length === 0;
+        const maps = shadowsOn && !this.rtSun;
+        this.shadows.update(maps ? sunLight : null, maps ? (camera as PerspectiveCamera) : null, this.cachedCasters);
         // Culling views: 0 = camera, 1..4 = shadow cascades.
         const planes = this.cullPlanes;
         frustum.planes.forEach((pl, i) => { planes.set([pl.normal.x, pl.normal.y, pl.normal.z, pl.constant], i * 4); });
@@ -780,6 +962,8 @@ export class Renderer {
         const phases = this.jitterPhases;
         this.jitter = this.temporal ? [halton(this.frameIndex % phases + 1, 2) - 0.5, halton(this.frameIndex % phases + 1, 3) - 0.5] : [0, 0];
         const proj = camera.projectionMatrix.clone();
+        this.projFocal = [proj.elements[0]!, proj.elements[5]!];
+        this.perspective = proj.elements[11] === -1;
         const jx = (2 * this.jitter[0]) / this.renderWidth, jy = (-2 * this.jitter[1]) / this.renderHeight;
         if (proj.elements[11] === -1) { proj.elements[8] -= jx; proj.elements[9] -= jy; } else { proj.elements[12] += jx; proj.elements[13] += jy; }
         const viewProjJ = new Matrix4().multiplyMatrices(proj, camera.matrixWorldInverse);
@@ -801,9 +985,16 @@ export class Renderer {
         }
         f.set([ambient.x, ambient.y, ambient.z, 0], 100);
         f.set([ambientGround.x, ambientGround.y, ambientGround.z, this.renderWidth / this.width], 116);
-        f.set([scene.environmentIntensity, 0, this.autoExposure ? 1 : 0, this.toneMappingExposure], 104);
-        const env = scene.environment ? this.environments.acquire(scene.environment) : null;
+        f.set([scene.environmentIntensity, 0, this.autoExposure ? 1 : 0, this.exposureScale], 104);
+        const atmo = this.atmosphereState?.enabled ? this.atmosphereState : null;
+        const env = (atmo ? atmo.update(this.environments, cam.y) : null) ?? (scene.environment ? this.environments.acquire(scene.environment) : null);
         EnvironmentCache.pack(env, this.environments.sampler, scene.environmentIntensity, scene.environmentRotation, this.envData, new Uint32Array(this.envData.buffer));
+        new Uint32Array(this.envData.buffer)[14] = this.gi.dataIndex;
+        const contactOn = this.shadows.active && this.shadows.contactShadows && this.modeName === "raster" && this.perspective && this.instanceCount > 0;
+        new Uint32Array(this.envData.buffer)[15] = contactOn ? this.ao.prepare([this.renderWidth, this.renderHeight]) : 0xffffffff;
+        new Uint32Array(this.envData.buffer)[16] = this.decalIndex;
+        new Uint32Array(this.envData.buffer)[18] = this.ssr.tableIndex;
+        new Uint32Array(this.envData.buffer)[17] = this.refractive ? this.refraction.ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         this.envBuffer!.write(this.envData);
         const bg = scene.background;
         f.set(env && scene.backgroundEnvironment ? [0, 0, 0, 2] : bg ? [bg.r, bg.g, bg.b, 1] : [0, 0, 0, 0], 108);
@@ -816,6 +1007,7 @@ export class Renderer {
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr" || renderConfig.frameGeneration > 1) this.packUpscalerConstants(camera, viewProj, cam);
         this.prevViewProj.copy(viewProj);
         this.hasPrev = true;
+        if (this.modeName === "reference") this.referenceKey = this.computeReferenceKey(lightFloats, lightCount);
 
         this.info.drawCalls = this.instanceCount;
         this.info.triangles = triangles;
@@ -823,6 +1015,23 @@ export class Renderer {
         this.info.culled = 0;
         this.info.lights = lightCount + (sun ? 1 : 0);
         this.info.materials = materials.length;
+    }
+
+    /** Hash of everything that changes the converged image except the instance records: camera, lights, environment, exposure, materials. */
+    private computeReferenceKey(lightFloats: Float32Array, lightCount: number): number {
+        let h = 2166136261;
+        const mix = (v: number): void => { h = Math.imul(h ^ v, 16777619) >>> 0; };
+        const fu = this.frameUints;
+        for (let i = 0; i < FRAME_DATA_FLOATS; i++) {
+            if (i === 113 || i === 115 || (i >= 64 && i < 80)) continue;   // frame index, time, previous view-projection
+            mix(fu[i]!);
+        }
+        const lu = new Uint32Array(lightFloats.buffer, 0, Math.max(1, lightCount) * LIGHT_FLOATS);
+        for (let i = 0; i < lu.length; i++) mix(lu[i]!);
+        const eu = new Uint32Array(this.envData.buffer);
+        for (let i = 0; i < eu.length; i++) mix(eu[i]!);
+        mix(this.sceneChanges);
+        return h;
     }
 
     /** (Re)creates the culling buffers for up to `count` instances: DrawIndirect records and instance index lists for every view. */
@@ -837,7 +1046,7 @@ export class Renderer {
     }
 
     private runCull(): void {
-        if (this.instanceCount === 0) return;
+        if (this.instanceCount === 0 || this.modeName === "reference") return;
         const cap = this.cullCapacity, views = this.cullViews;
         const common = {
             instances: this.instanceBuffer, planes: this.cullPlaneBuffer, args: this.cullArgs!.uav, visible: this.cullVisible!.uav, counters: this.cullCounters!.uav,
@@ -851,13 +1060,14 @@ export class Renderer {
     }
 
     private runShadows(): void {
-        if (!this.shadows.active || this.instanceCount === 0) return;
+        if (!this.shadows.active || this.instanceCount === 0 || this.modeName === "reference") return;
         for (let c = 0; c < CASCADES; c++) {
             this.shadows.render(c, this.instanceBuffer!, this.materialBuffer!, this.cullArgs!, this.cullVisible!, this.cullCapacity, this.instanceCount);
         }
     }
 
     private runVisibility(): void {
+        if (this.modeName === "reference") return;
         if (this.instanceCount === 0) {
             this.visibility.clear([0, 0, 0, 0]);
             this.depth.clear([0, 0, 0, 0], 0);
@@ -869,15 +1079,122 @@ export class Renderer {
         });
     }
 
-    private runResolve(): void {
-        if (!this.dfgBuilt) {
-            this.dfgPipeline.dispatchThreads({ output: this.dfg.uav, size: 64 }, [64, 64]);
-            this.dfgBuilt = true;
+    private ensureDfg(): void {
+        if (this.dfgBuilt) return;
+        this.dfgPipeline.dispatchThreads({ output: this.dfg.uav, size: 64 }, [64, 64]);
+        this.dfgBuilt = true;
+    }
+
+    /** Brings the ray tracing acceleration structures up to date with the packed instances. */
+    private updateAccel(): void {
+        if (this.refMeshesStamp !== this.sceneChanges) {
+            this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.geo, opaque: slot.opaque, caster: slot.caster }));
+            this.refMeshesStamp = this.sceneChanges;
         }
+        this.accel.update(this.refMeshes, this.instStore, this.sceneChanges);
+    }
+
+    /** Ambient occlusion with bent normals (GTAO) of the opaque surfaces; applied in the lighting pass. */
+    get ao(): AmbientOcclusion {
+        return this.aoState ??= new AmbientOcclusion();
+    }
+
+    private atmosphereState: Atmosphere | null = null;
+    private fogState: VolumetricFog | null = null;
+
+    /**
+     * Physical sky: when set, the sky is drawn where nothing is drawn, the opaque scene gets aerial perspective (in `effects`), and the
+     * environment map that lights the scene is rendered from the sky (it replaces `scene.environment`). Set null to remove it.
+     *
+     * @example
+     * renderer.atmosphere = new Atmosphere();
+     */
+    get atmosphere(): Atmosphere | null { return this.atmosphereState; }
+    set atmosphere(value: Atmosphere | null) {
+        if (value === this.atmosphereState) return;
+        this.effects.remove("aerial-perspective");
+        this.atmosphereState = value;
+        value?.attach(this.effects, "fog");
+    }
+
+    /** Volumetric fog and light shafts (off until `renderer.fog.enabled = true`); runs in `effects` after the aerial perspective. */
+    get fog(): VolumetricFog {
+        if (!this.fogState) {
+            this.fogState = this.effects.add(new VolumetricFog());
+        }
+        return this.fogState;
+    }
+
+    private runSky(): void {
+        const atmosphere = this.atmosphereState;
+        if (!atmosphere?.enabled || this.modeName === "reference") return;
+        atmosphere.drawSky({ target: this.hdr, depth: this.depth, frame: this.frameBuffer!, exposure: this.exposureState, size: [this.renderWidth, this.renderHeight] });
+    }
+
+    private runAo(): void {
+        this.aoActive = false;
+        if (this.ssrActive && this.modeName !== "reference") this.ssr.build(this.depth, [this.renderWidth, this.renderHeight]);
+        if (this.modeName === "reference" || this.instanceCount === 0 || !this.perspective) return;
+        const contact = this.shadows.active && this.shadows.contactShadows;
+        if (!this.ao.enabled && !contact) return;
+        this.ao.run(this.depth, this.frameBuffer!, [this.renderWidth, this.renderHeight], this.projFocal, this.frameIndex, this.ao.enabled);
+        this.aoActive = this.ao.enabled;
+    }
+
+    /** Probe update of the global illumination (before the lighting pass). */
+    private runGi(): void {
+        if (this.modeName === "reference") return;
+        const gi = this.gi;
+        const rt = SceneAccel.supported && this.instanceCount > 0;
+        const on = gi.enabled && rt;
+        this.reflectionsActive = this.rayTracedReflections && rt;
+        this.sunRayActive = this.rtSun && rt;
+        this.traceActive = this.reflectionsActive || this.sunRayActive || (rt && this.localShadowCasters);
+        this.ssrActive = this.ssr.enabled && !this.reflectionsActive && this.perspective && this.instanceCount > 0;
+        if (on || this.traceActive) {
+            this.ensureDfg();
+            this.environments.build();
+            this.updateAccel();
+            if (this.sceneYStamp !== this.sceneChanges && (this.sceneY === null || (this.frameIndex & 15) === 0)) {
+                // Vertical extent of the scene from the instance bounding spheres (float 44..47 of every record).
+                let lo = Infinity, hi = -Infinity;
+                for (let i = 0; i < this.instanceCount; i++) {
+                    const o = i * INSTANCE_FLOATS + 44;
+                    const y = this.instStore[o + 1]!, r = this.instStore[o + 3]!;
+                    if (r > 250) continue;   // ground planes and skyboxes would stretch the extent
+                    lo = Math.min(lo, y - r); hi = Math.max(hi, y + r);
+                }
+                this.sceneY = lo <= hi ? [lo, hi] : null;
+                this.sceneYStamp = this.sceneChanges;
+            }
+        }
+        gi.update(on ? this.accel : null, this.camPos, this.frameIndex, {
+            frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
+            dfg: this.dfg, linearClamp: this.linearClamp,
+        }, this.sceneY);
+    }
+
+    /** Reference mode: adds samples to the path traced image (which is written to `hdr`, ready for tone mapping). */
+    private runReference(): void {
+        if (this.modeName !== "reference") return;
+        this.ensureDfg();
+        this.environments.build();
+        this.updateAccel();
+        this.reference.render(this.accel, this.referenceKey, {
+            frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
+            dfg: this.dfg, linearClamp: this.linearClamp,
+        }, this.hdr, [this.renderWidth, this.renderHeight], this.frameIndex);
+    }
+
+    private runResolve(): void {
+        if (this.modeName === "reference") return;
+        this.ensureDfg();
         this.environments.build();
         this.resolvePipeline.dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             visibility: this.visibility, output: this.hdr.uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
+            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0), aoPower: this.ao.intensity,
+            ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
             size: [this.renderWidth, this.renderHeight],
         }, [this.renderWidth, this.renderHeight]);
     }
@@ -885,7 +1202,7 @@ export class Renderer {
     private forwardPipeline(material: Material): GraphicsPipeline {
         const slang = material instanceof SlangMaterial;
         const file = slang ? material.file : "nova/forward_standard.slang";
-        const blend = material.transparent ? "alpha" : "none";
+        const blend = material.transparent || isRefractive(material) ? "alpha" : "none";
         const depthWrite = slang ? material.depthWrite && !material.transparent : false;
         const key = `${file}|${blend}|${depthWrite}`;
         let p = this.forwardPipelines.get(key);
@@ -900,15 +1217,27 @@ export class Renderer {
     }
 
     private runForward(): void {
-        if (this.forwardList.length === 0) return;
+        this.drawForward();
+        if (this.ssrActive) this.ssr.capture(this.hdr, this.linearClamp);
+    }
+
+    private drawForward(): void {
+        if (this.forwardList.length === 0 || this.modeName === "reference") return;
         // Opaque SlangMaterial objects first (any order, depth write), then transparent ones far to near.
-        const list = this.forwardList.slice().sort((a, b) => Number(a.material.transparent) - Number(b.material.transparent) || (a.material.transparent ? b.distance - a.distance : a.distance - b.distance));
+        const blended = (m: Material): boolean => m.transparent || isRefractive(m);
+        const list = this.forwardList.slice().sort((a, b) => Number(blended(a.material)) - Number(blended(b.material)) || (blended(a.material) ? b.distance - a.distance : a.distance - b.distance));
+        let captured = false;
         const engine = {
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
             shadow: this.shadows.dataBuffer, dfg: this.dfg, linearClamp: this.linearClamp, exposureState: this.exposureState,
         };
         for (const item of list) {
             const m = item.material;
+            if (!captured && isRefractive(m)) {
+                // Everything drawn so far (the opaque scene) is what the refractive objects see through themselves.
+                this.refraction.capture(this.hdr, this.linearClamp);
+                captured = true;
+            }
             const pipeline = this.forwardPipeline(m);
             const params: Record<string, unknown> = { engine: { ...engine, instanceIndex: item.index } };
             if (m instanceof SlangMaterial) {
@@ -958,6 +1287,7 @@ export class Renderer {
     }
 
     private runTaa(): void {
+        if (this.modeName === "reference") return;
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr") {
             this.runUpscale();
             return;
@@ -984,8 +1314,8 @@ export class Renderer {
     }
 
     /** True when the scene is rendered with a sub-pixel jitter and accumulated over frames. */
-    private get temporal(): boolean { return this.antialiasing === "taa"; }
-    private get temporalPass(): boolean { return this.temporal || this.upscaling; }
+    private get temporal(): boolean { return this.antialiasing === "taa" && this.modeName !== "reference"; }
+    private get temporalPass(): boolean { return this.modeName !== "reference" && (this.temporal || this.upscaling); }
     /** Number of distinct jitter offsets: enough samples per output pixel for the upscale ratio (8 x ratio^2, at least 16). */
     private get jitterPhases(): number { const r = this.width / this.renderWidth; return Math.max(16, Math.ceil(8 * r * r)); }
 
@@ -1002,11 +1332,12 @@ export class Renderer {
             this.exposureReset = true;
             return;
         }
-        this.exposurePipeline.dispatch({
-            hdr: this.hdr, state: this.exposureState!.uav, size: [this.renderWidth, this.renderHeight], deltaTime: Math.min(time.delta, 0.25), key: 0.18,
-            minExposure: this.autoExposureRange[0], maxExposure: this.autoExposureRange[1], speed: this.autoExposureSpeed,
-            reset: this.exposureReset ? 1 : 0,
-        }, [1, 1, 1]);
+        // Histogram metering (40th to 90th percentile). The key includes the compensation, so `toneMappingExposure` (and the physical camera
+        // when `physicalExposure` is on) shifts the exposure the auto exposure settles at.
+        this.exposureHistogram.run({
+            hdr: this.hdr, state: this.exposureState!, size: [this.renderWidth, this.renderHeight], deltaTime: Math.min(time.delta, 0.25), key: 0.18 * this.exposureScale,
+            range: this.autoExposureRange, speed: this.autoExposureSpeed, reset: this.exposureReset,
+        });
         this.exposureReset = false;
     }
 
@@ -1024,17 +1355,54 @@ export class Renderer {
         return [this.hudlessTarget(this.canvasHdr !== null), this.uiLayer, 4];
     }
 
+    private postContext(width: number, height: number): PostContext {
+        const res = this.postResources;
+        const frame = this.frameIndex;
+        const self = this;
+        return {
+            width, height, renderWidth: this.renderWidth, renderHeight: this.renderHeight, frame, time: time.elapsed, deltaTime: time.delta,
+            frameBuffer: this.frameBuffer!, depth: this.depth, motion: this.motion, exposure: this.exposureState,
+            focal: this.projFocal, perspective: this.perspective, camera: this.physicalCamera,
+            acquire: (w = width, h = height) => res.acquire(w, h),
+            release: (t) => res.release(t),
+            linearDepth: () => res.linearDepth(frame, self.depth, self.frameBuffer!, self.renderWidth, self.renderHeight),
+        };
+    }
+
+    private runEffects(): void {
+        if (this.modeName === "reference" || this.instanceCount === 0 || !this.effects.effects.some((e) => e.enabled)) return;
+        this.fogState?.bind({ shadow: this.shadows.dataBuffer, lights: this.lightBuffer!, env: this.envBuffer! });
+        const result = this.effects.run(this.postContext(this.renderWidth, this.renderHeight), this.hdr);
+        if (result !== this.hdr) {
+            this.postResources.copy(result, this.hdr);
+            this.postResources.release(result);
+        }
+    }
+
+    private runPost(): void {
+        this.postResult = null;
+        if (!this.post.effects.some((e) => e.enabled)) return;
+        const input = this.sceneColor;
+        const result = this.post.run(this.postContext(input.width, input.height), input);
+        this.postResult = result === input ? null : result;
+    }
+
     private runTonemap(): void {
         const t = this.toneMapping;
+        const source = this.postResult ?? this.sceneColor;
         const mode = t === NoToneMapping || t === LinearToneMapping ? 0 : t === AgXToneMapping ? 2 : t === NeutralToneMapping ? 3 : 1;
         this.tonemapPipeline.dispatchThreads({
-            input: this.sceneColor, output: (this.uiLayer ? this.hudlessTarget(false) : this.canvas).uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, peakNits: 203, frame: this.frameIndex,
+            input: source, output: (this.uiLayer ? this.hudlessTarget(false) : this.canvas).uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, peakNits: 203, frame: this.modeName === "reference" ? 0 : this.frameIndex,
         }, [this.width, this.height]);
         if (this.canvasHdr) {
             // scRGB (linear Rec.709, 1.0 = 80 nits) for the HDR display path and the EXR screenshot.
             this.tonemapPipeline.dispatchThreads({
-                input: this.sceneColor, output: (this.uiLayer ? this.hudlessTarget(true) : this.canvasHdr).uav, size: [this.width, this.height], mode, outputMode: 1, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits, frame: this.frameIndex,
+                input: source, output: (this.uiLayer ? this.hudlessTarget(true) : this.canvasHdr).uav, size: [this.width, this.height], mode, outputMode: 1, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits, frame: this.modeName === "reference" ? 0 : this.frameIndex,
             }, [this.width, this.height]);
+        }
+        if (this.postResult) {
+            this.postResources.release(this.postResult);
+            this.postResult = null;
         }
     }
 }

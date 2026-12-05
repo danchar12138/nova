@@ -1,6 +1,25 @@
 // nova/render: the built-in raster renderer.
 export {
-    Renderer, Renderer as WebGLRenderer, type RendererOptions, type RendererInfo, type ToneMapping,
+    Renderer, Renderer as WebGLRenderer, type RendererOptions, type RendererInfo, type ToneMapping, type RenderMode,
     NoToneMapping, LinearToneMapping, ReinhardToneMapping, CineonToneMapping, ACESFilmicToneMapping, CustomToneMapping, AgXToneMapping, NeutralToneMapping,
 } from "./renderer";
 export { createSkyTexture, type SkyOptions } from "./environment";
+export { ReferenceTracer } from "./reference";
+export type { ReferenceInputs } from "./reference";
+export { SceneAccel } from "./accel";
+export type { ReferenceMesh } from "./accel";
+export { GlobalIllumination } from "./ddgi";
+export type { DdgiInputs } from "./ddgi";
+export { AmbientOcclusion } from "./ao";
+export { PostEffect, PostStack } from "./post";
+export type { PhysicalCameraSettings, PostContext } from "./post";
+export {
+    MotionBlur, DepthOfField, Bloom, LensFlare, ChromaticAberration, Vignette, FilmGrain, ColorGrade, installDefaultPostEffects,
+    parseCube, parseOcio, applyColorChain, shaperEncode, shaperDecode,
+} from "./post/index";
+export type { ColorOp, CubeLut, OcioChain } from "./post/index";
+export { HistogramExposure } from "./exposure";
+export type { ExposureUpdate } from "./exposure";
+export { IesProfile, parseIes } from "./ies";
+export { Atmosphere, AerialPerspective, type TimeOfDayOptions, type SkyInputs } from "./atmosphere";
+export { VolumetricFog, FogVolume, MAX_FOG_VOLUMES, type FogVolumeOptions, type FogInputs } from "./fog";

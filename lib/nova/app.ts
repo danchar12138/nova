@@ -124,9 +124,28 @@ const renderHost = ((native as unknown as { config?: { render?: Record<string, u
  * What the engine resolved at startup from `upscaler=`, `quality=`, `framegen=`, `reflex=` (or nova.json "render") and from the GPU:
  * `upscaler` is the one that actually runs (`dlss`, `fsr`, the engine's own `taa`, or `off` for no anti-aliasing).
  */
-export const renderConfig: { readonly upscaler: UpscalerName; readonly quality: UpscalerQuality; readonly frameGeneration: number; readonly reflex: boolean } = {
+export const renderConfig: {
+    readonly upscaler: UpscalerName; readonly quality: UpscalerQuality; readonly frameGeneration: number; readonly reflex: boolean;
+    /** `mode=` (raster, reference, pt, hybrid), `spp=` and `spf=` of the run, and nova.json's "render" section as written (`extra`). */
+    readonly mode: string; readonly spp: number; readonly spf: number;
+    /** `view=` of the run: the name of a camera position the project defines (benchmark scenes: "a", "b", "c"); empty when not given. */
+    readonly view: string; readonly extra: Readonly<Record<string, unknown>>;
+} = {
     upscaler: (renderHost.upscaler as UpscalerName | undefined) ?? "taa",
     quality: (renderHost.quality as UpscalerQuality | undefined) ?? "quality",
     frameGeneration: (renderHost.frameGeneration as number | undefined) ?? 1,
     reflex: !!renderHost.reflex,
+    mode: (renderHost.mode as string | undefined) ?? "raster",
+    spp: (renderHost.spp as number | undefined) ?? 0,
+    spf: (renderHost.spf as number | undefined) ?? 0,
+    view: (renderHost.view as string | undefined) ?? "",
+    extra: (renderHost.extra as Record<string, unknown> | undefined) ?? {},
 };
+
+/**
+ * Asks the engine to wait: while held, the run does not end at `frames=N` and does not take the `autoshot=N` screenshot. A renderer that
+ * is still converging (reference mode) holds until the image is ready, so screenshots always show the finished picture.
+ */
+export function holdExit(hold: boolean): void {
+    native.simHold(hold);
+}

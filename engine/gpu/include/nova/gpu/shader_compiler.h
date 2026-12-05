@@ -46,7 +46,8 @@ public:
 
     /// Compiles `file` with the listed entry points. On failure the message holds the compiler diagnostics
     /// (Slang diagnostics: `error[E30015]: text` followed by ` --> file:line:col`).
-    Result<CompiledProgram> compile(const std::filesystem::path& file, const std::vector<EntryPointRequest>& entries);
+    Result<CompiledProgram> compile(const std::filesystem::path& file, const std::vector<EntryPointRequest>& entries,
+                                    const std::vector<std::string>& defines = {});
 
 private:
     ShaderCompiler();

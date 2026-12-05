@@ -1,0 +1,338 @@
+// nova/rtscene: ray tracing access to the scene instances, shared by the reference path tracer (pathtrace.slang) and the DDGI probe
+// tracer (ddgi.slang): random numbers, BSDF sampling helpers, triangle and material fetch at a hit, ray queries, sky and direct light.
+import nova.common;
+import nova.pbr;
+import nova.envlight;
+import nova.lightfn;
+
+/// Everything a ray needs: the scene buffers and the TLAS (all bindless handles of the caller's parameter block).
+struct RtScene
+{
+    DescriptorHandle<StructuredBuffer<InstanceData>> instances;
+    DescriptorHandle<StructuredBuffer<MaterialData>> materials;
+    DescriptorHandle<StructuredBuffer<LightData>> lights;
+    DescriptorHandle<StructuredBuffer<EnvData>> env;
+    DescriptorHandle<RaytracingAccelerationStructure> tlas;
+    DescriptorHandle<SamplerState> linearClamp;
+};
+
+__exported import nova.sampling;
+
+// ---- scene access -----------------------------------------------------------------------------------------------------
+struct Triangle
+{
+    Vertex v0;
+    Vertex v1;
+    Vertex v2;
+    float3 w0;
+    float3 w1;
+    float3 w2;
+};
+
+Triangle loadTriangle(InstanceData inst, uint prim)
+{
+    ByteAddressBuffer vbuf = rawBuffer(inst.vertexBuffer);
+    ByteAddressBuffer ibuf = rawBuffer(inst.indexBuffer);
+    uint3 idx = ibuf.Load3(prim * 12);
+    Triangle t;
+    t.v0 = loadVertex(vbuf, idx.x);
+    t.v1 = loadVertex(vbuf, idx.y);
+    t.v2 = loadVertex(vbuf, idx.z);
+    t.w0 = mul(inst.world, float4(t.v0.position, 1)).xyz;
+    t.w1 = mul(inst.world, float4(t.v1.position, 1)).xyz;
+    t.w2 = mul(inst.world, float4(t.v2.position, 1)).xyz;
+    return t;
+}
+
+float4 sampleSlot0(MaterialData m, uint slot, float2 uv, float4 fallback)
+{
+    if (m.tex[slot] == kInvalid)
+        return fallback;
+    float4 t = m.uvTransform[slot];
+    return texture2D(m.tex[slot]).SampleLevel(samplerState(m.sampler[slot]), uv * t.xy + t.zw, 0.0);
+}
+
+float hitOpacity(RtScene sc, uint instance, uint prim, float2 b12)
+{
+    InstanceData inst = sc.instances[instance];
+    MaterialData m = sc.materials[inst.material];
+    if (m.tex[kTexBaseColor] == kInvalid)
+        return m.baseColor.a;
+    Triangle t = loadTriangle(inst, prim);
+    float3 lambda = float3(1.0 - b12.x - b12.y, b12.x, b12.y);
+    float2 uv = t.v0.uv0 * lambda.x + t.v1.uv0 * lambda.y + t.v2.uv0 * lambda.z;
+    return m.baseColor.a * sampleSlot0(m, kTexBaseColor, uv, float4(1, 1, 1, 1)).a;
+}
+
+// Alpha tested and blended candidates: decide whether the candidate triangle counts as a hit.
+bool acceptCandidate(RtScene sc, uint instance, uint prim, float2 b12, inout Rng rng)
+{
+    InstanceData inst = sc.instances[instance];
+    MaterialData m = sc.materials[inst.material];
+    float a = hitOpacity(sc, instance, prim, b12);
+    if (m.alphaCutoff > 0.0)
+        return a >= m.alphaCutoff;
+    return nextFloat(rng) < a;
+}
+
+struct HitInfo
+{
+    uint instance;
+    uint prim;
+    float2 b12;
+    float t;
+};
+
+bool traceClosest(RtScene sc, float3 origin, float3 dir, float tMax, inout Rng rng, out HitInfo hit)
+{
+    RaytracingAccelerationStructure tlas = sc.tlas;
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.Direction = dir;
+    ray.TMin = 0.0;
+    ray.TMax = tMax;
+    RayQuery<RAY_FLAG_NONE> q;
+    q.TraceRayInline(tlas, RAY_FLAG_NONE, 0xff, ray);
+    while (q.Proceed())
+    {
+        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+        {
+            if (acceptCandidate(sc, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), rng))
+                q.CommitNonOpaqueTriangleHit();
+        }
+    }
+    hit = (HitInfo)0;
+    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+        return false;
+    hit.instance = q.CommittedInstanceID();
+    hit.prim = q.CommittedPrimitiveIndex();
+    hit.b12 = q.CommittedTriangleBarycentrics();
+    hit.t = q.CommittedRayT();
+    return true;
+}
+
+/// True when a ray from `origin` hits an instance whose mask bit is in `mask` before `tMax` (bit 0: every instance, bit 1: instances that cast shadows).
+bool occludedMask(RtScene sc, float3 origin, float3 dir, float tMax, uint mask, inout Rng rng)
+{
+    RaytracingAccelerationStructure tlas = sc.tlas;
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.Direction = dir;
+    ray.TMin = 0.0;
+    ray.TMax = tMax;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    q.TraceRayInline(tlas, RAY_FLAG_NONE, mask, ray);
+    while (q.Proceed())
+    {
+        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+        {
+            if (acceptCandidate(sc, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), rng))
+                q.CommitNonOpaqueTriangleHit();
+        }
+    }
+    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+
+bool occluded(RtScene sc, float3 origin, float3 dir, float tMax, inout Rng rng)
+{
+    return occludedMask(sc, origin, dir, tMax, 0xffu, rng);
+}
+
+// ---- surface at a hit -------------------------------------------------------------------------------------------------
+struct SurfaceHit
+{
+    Surface s;
+    float3 position;
+    bool unlit;
+    bool backface;   // the ray hit the back of a single sided surface
+};
+
+SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
+{
+    InstanceData inst = sc.instances[hit.instance];
+    MaterialData m = sc.materials[inst.material];
+    Triangle t = loadTriangle(inst, hit.prim);
+    float3 lambda = float3(1.0 - hit.b12.x - hit.b12.y, hit.b12.x, hit.b12.y);
+
+    SurfaceHit h;
+    h.position = t.w0 * lambda.x + t.w1 * lambda.y + t.w2 * lambda.z;
+    float2 uv = t.v0.uv0 * lambda.x + t.v1.uv0 * lambda.y + t.v2.uv0 * lambda.z;
+    float3x3 normalMatrix = float3x3(inst.normalRow0.xyz, inst.normalRow1.xyz, inst.normalRow2.xyz);
+    float3 nObject = t.v0.normal * lambda.x + t.v1.normal * lambda.y + t.v2.normal * lambda.z;
+    float3 geometric = normalize(cross(t.w1 - t.w0, t.w2 - t.w0));
+    if ((inst.flags & kInstanceMirrored) != 0)
+        geometric = -geometric;
+    float3 n = all(nObject == 0.0) ? geometric : normalize(mul(normalMatrix, nObject));
+    // Surfaces are two sided in the path tracer: the normals always face the ray origin.
+    h.backface = false;
+    if (dot(geometric, rayDir) > 0.0)
+    {
+        geometric = -geometric;
+        n = -n;
+        h.backface = (inst.flags & kInstanceDoubleSided) == 0;
+    }
+
+    float4 base = m.baseColor * sampleSlot0(m, kTexBaseColor, uv, float4(1, 1, 1, 1));
+    float4 mr = sampleSlot0(m, kTexMetalRough, uv, float4(1, 1, 1, 1));
+    float occlusion = lerp(1.0, sampleSlot0(m, kTexOcclusion, uv, float4(1, 1, 1, 1)).r, m.occlusionStrength);
+    float3 emission = m.emission.rgb * sampleSlot0(m, kTexEmissive, uv, float4(1, 1, 1, 1)).rgb;
+
+    if (m.tex[kTexNormal] != kInvalid)
+    {
+        float3 tn = sampleSlot0(m, kTexNormal, uv, float4(0.5, 0.5, 1, 1)).xyz * 2.0 - 1.0;
+        tn.xy *= m.normalScale;
+        float3 tangent, bitangent;
+        float handed = t.v0.tangent.w;
+        if (handed != 0.0)
+        {
+            float3 tw = mul((float3x3)inst.world, t.v0.tangent.xyz * lambda.x + t.v1.tangent.xyz * lambda.y + t.v2.tangent.xyz * lambda.z);
+            tangent = normalize(tw - n * dot(n, tw));
+            bitangent = cross(n, tangent) * handed * (((inst.flags & kInstanceMirrored) != 0) ? -1.0 : 1.0);
+        }
+        else
+        {
+            // Tangent frame from the triangle's uv mapping.
+            float3 e1 = t.w1 - t.w0, e2 = t.w2 - t.w0;
+            float2 d1 = t.v1.uv0 - t.v0.uv0, d2 = t.v2.uv0 - t.v0.uv0;
+            float det = d1.x * d2.y - d2.x * d1.y;
+            float r = abs(det) > 1e-12 ? 1.0 / det : 0.0;
+            float3 tr = (e1 * d2.y - e2 * d1.y) * r;
+            float3 br = (e2 * d1.x - e1 * d2.x) * r;
+            tangent = normalize(tr - n * dot(n, tr));
+            bitangent = normalize(br - n * dot(n, br) - tangent * dot(tangent, br));
+            if (!all(isfinite(tangent)) || !all(isfinite(bitangent)))
+            {
+                orthonormalBasis(n, tangent, bitangent);
+            }
+        }
+        n = normalize(tangent * tn.x + bitangent * tn.y + n * tn.z);
+    }
+
+    h.unlit = (m.flags & 2u) != 0;
+    h.s.baseColor = base.rgb;
+    h.s.metalness = saturate(m.metalness * mr.b);
+    h.s.roughness = saturate(m.roughness * mr.g);
+    h.s.normal = n;
+    h.s.geometricNormal = geometric;
+    h.s.occlusion = occlusion;
+    h.s.emission = emission;
+    h.s.coatWeight = m.coatWeight;
+    h.s.coatRoughness = m.coatRoughness;
+    h.s.ior = m.ior;
+    h.s.opacity = base.a;
+    return h;
+}
+
+float3 offsetOrigin(float3 position, float3 geometricNormal)
+{
+    return position + geometricNormal * (1e-3 + 2e-5 * max(abs(position.x), max(abs(position.y), abs(position.z))));
+}
+
+// ---- lights -----------------------------------------------------------------------------------------------------------
+float3 ambientRadiance(FrameData f, float3 dir)
+{
+    return lerp(f.ambientGround.rgb, f.ambient.rgb, dir.y * 0.5 + 0.5) / kPi;
+}
+
+float3 skyLight(RtScene sc, FrameData f, float3 dir)
+{
+    float3 sky = ambientRadiance(f, dir);
+    EnvData env = sc.env[0];
+    if (env.present != 0)
+        sky += envSpecular(env, dir, 0.0);
+    return sky;
+}
+
+float3 backgroundColor(RtScene sc, FrameData f, float3 dir)
+{
+    EnvData env = sc.env[0];
+    if (f.background.a > 1.5 && env.present != 0)
+        return envSpecular(env, dir, 0.0);
+    return f.background.a > 0.0 ? f.background.rgb : float3(0.0, 0.0, 0.0);
+}
+
+// Light arriving at the surface from the sun and the local lights, with shadow rays. `b` is the BSDF at the surface.
+float3 directLight(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rng rng)
+{
+    float3 color = float3(0, 0, 0);
+    float3 origin = offsetOrigin(h.position, h.s.geometricNormal);
+    if (f.sunRadiance.w > 0.0)
+    {
+        float cosMax = cos(max(f.sunDirection.w, 1e-4));
+        float3 axis = f.sunDirection.xyz;
+        float3 t, bt;
+        orthonormalBasis(axis, t, bt);
+        float cosT = 1.0 - nextFloat(rng) * (1.0 - cosMax);
+        float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+        float phi = 2.0 * kPi * nextFloat(rng);
+        float3 l = normalize(t * (sinT * cos(phi)) + bt * (sinT * sin(phi)) + axis * cosT);
+        if (dot(l, h.s.geometricNormal) > 0.0 && !occluded(sc, origin, l, 1e6, rng))
+            color += evalDirect(b, l, f.sunRadiance.rgb);
+    }
+    uint count = f.lightCount;
+    if (count == 0)
+        return color;
+    bool sampleOne = count > 8;
+    uint first = 0, last = count;
+    float scale = 1.0;
+    if (sampleOne)
+    {
+        first = min(count - 1, (uint)(nextFloat(rng) * float(count)));
+        last = first + 1;
+        scale = float(count);
+    }
+    SamplerState profileSampler = sc.linearClamp;
+    for (uint i = first; i < last; i++)
+    {
+        LightData light = sc.lights[i];
+        if (light.type == 3)
+        {
+            // Rectangle: one point sampled uniformly on the emitting surface, shadow ray to it.
+            float3 pointOnLight = light.position + light.right * ((nextFloat(rng) * 2.0 - 1.0) * light.halfWidth) + light.up * ((nextFloat(rng) * 2.0 - 1.0) * light.halfHeight);
+            float3 toLight = pointOnLight - h.position;
+            float dist = max(length(toLight), 1e-3);
+            float3 l = toLight / dist;
+            float cosEmit = dot(-l, light.direction);
+            if ((light.flags & 1u) != 0u)
+                cosEmit = abs(cosEmit);
+            if (cosEmit > 0.0 && dot(l, h.s.geometricNormal) > 0.0 && ((light.flags & 2u) == 0u || !occluded(sc, origin, l, dist - 2e-3, rng)))
+            {
+                float area = 4.0 * light.halfWidth * light.halfHeight;
+                color += evalDirect(b, l, light.color * (cosEmit * area / (dist * dist))) * lightProfile(light, -l, profileSampler) * scale;
+            }
+            continue;
+        }
+        float3 l = light.direction;
+        float atten = 1.0;
+        float dist = 1e6;
+        float solid = 1.0;
+        if (light.type != 2)
+        {
+            float3 toLight = light.position - h.position;
+            float dist2 = max(dot(toLight, toLight), 1e-4);
+            dist = sqrt(dist2);
+            l = toLight / dist;
+            atten = rangeWindow(dist, light.range) / dist2;
+            if (light.type == 1)
+                atten *= smoothstep(light.spotCosOuter, light.spotCosInner, dot(-l, light.direction));
+            if (atten > 0.0 && (light.ies != kInvalid || light.cookie != kInvalid))
+                atten *= lightProfile(light, -l, profileSampler);
+            if (light.radius > 0.0 && dist > light.radius)
+            {
+                // Spherical emitter: sample a direction inside the cone it subtends; the intensity stays the same (radiance = I / (pi r^2)).
+                float sinT = light.radius / dist;
+                float cosT = sqrt(max(0.0, 1.0 - sinT * sinT));
+                float3 t, bt;
+                orthonormalBasis(l, t, bt);
+                float cs = 1.0 - nextFloat(rng) * (1.0 - cosT);
+                float sn = sqrt(max(0.0, 1.0 - cs * cs));
+                float ph = 2.0 * kPi * nextFloat(rng);
+                l = normalize(t * (sn * cos(ph)) + bt * (sn * sin(ph)) + l * cs);
+            }
+        }
+        if (atten > 0.0 && dot(l, h.s.geometricNormal) > 0.0 && (light.type == 2 || (light.flags & 2u) == 0u || !occluded(sc, origin, l, dist - 2e-3, rng)))
+            color += evalDirect(b, l, light.color * atten * solid) * scale;
+    }
+    return color;
+}
+

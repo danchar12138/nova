@@ -12,7 +12,12 @@ struct EnvData
     uint present;       // 0: no environment
     float intensity;
     float rotation;     // radians around +Y
-    float2 pad;
+    uint ddgi;          // srv index of the DDGI probe grid data buffer (nova/ddgidata)
+    uint linearDepth;   // srv index of the linear depth texture (contact shadows), kInvalid when there is none
+    uint decals;        // srv index of the decal buffer (nova/decals), kInvalid when the scene has none
+    uint sceneColor;    // srv index of the table of refraction levels (blurred copies of the opaque scene), kInvalid when unused
+    uint ssr;           // srv index of the screen space reflection table (nova/ssr), kInvalid when unused
+    uint reserved2;
 };
 
 float2 envDirToUv(float3 d, float rotation)

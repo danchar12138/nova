@@ -28,6 +28,18 @@ Result<gpu::ResourceInfo> gpuCreateTexture(const gpu::TextureDesc& desc);
 Result<gpu::ResourceInfo> gpuCreateSampler(const gpu::SamplerDesc& desc);
 
 // @fn
+/// True when the GPU supports DXR 1.1 (acceleration structures and inline ray queries).
+bool gpuRayTracingSupported();
+
+// @fn
+/// Creates a BLAS (from `AccelInput` vertex and index buffers) or a TLAS; `srvIndex` is the heap index shaders use.
+Result<gpu::ResourceInfo> gpuCreateAccelStruct(const gpu::AccelStructDesc& desc);
+
+// @fn
+/// Records the build of a BLAS (`tlas` = the BLAS id, no instances) or the rebuild of a TLAS from instances.
+Result<void> gpuBuildAccelStruct(uint64_t as, const gpu::TlasBuildArgs& instances);
+
+// @fn
 /// Compiles a Slang compute entry point and creates the pipeline. `layoutJson` describes the parameter block.
 Result<gpu::PipelineInfo> gpuCreateComputePipeline(const gpu::ComputePipelineDesc& desc);
 

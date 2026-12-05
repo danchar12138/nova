@@ -36,6 +36,11 @@ struct RunOptions {
     std::string quality = "quality";             // dlaa | quality | balanced | performance | ultra
     uint32_t frameGeneration = 1;                // frames shown per rendered frame: 1 = off, 2..4
     bool reflex = false;
+    std::string renderMode = "raster";   // raster | reference | pt | hybrid (mode=); the renderer in lib/nova/render decides what it supports
+    uint32_t spp = 0;                    // spp=N: samples per pixel the reference renderer converges to (0 = keep accumulating)
+    std::string view;                    // view=<name>: a camera position defined by the project (renderConfig.view); benchmark scenes define a, b, c
+    uint32_t spf = 0;                    // spf=N: samples per frame of the reference renderer (0 = adaptive)
+    std::string renderSection;           // raw JSON text of nova.json "render" (scripts read their own keys from renderConfig.extra)
     std::string inject;                  // failure injection for tests (Debug and Dev builds only)
     std::array<float, 4> clearColor = {0.1f, 0.1f, 0.12f, 1.0f};
     std::string entry = "src/main.ts";   // script entry module, relative to the project (nova.json "entry")
