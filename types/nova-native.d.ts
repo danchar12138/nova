@@ -397,6 +397,58 @@ export interface NavDebugLines {
   colors?: number[];
 }
 
+export interface SkeletonDesc {
+  /** one per node */
+  names?: string[];
+  /** parent node index, -1 for roots; any order */
+  parents?: number[];
+  /** 10 floats per node: translation xyz, rotation xyzw, scale xyz (local rest pose) */
+  rest?: number[];
+}
+
+export interface ClipChannel {
+  node?: number;
+  /** translation | rotation | scale | weights */
+  path?: string;
+  /** hold the value until the next key instead of interpolating */
+  step?: boolean;
+  /** seconds, ascending */
+  times?: number[];
+  /** 3 (translation, scale), 4 (rotation) or the target count (weights) floats per key */
+  values?: number[];
+}
+
+export interface ClipDesc {
+  name?: string;
+  /** seconds */
+  duration?: number;
+  channels?: ClipChannel[];
+}
+
+export interface AnimLayer {
+  clip?: number;
+  /** seconds into the clip (the caller handles looping) */
+  time?: number;
+  weight?: number;
+  /** blend (weighted average with the other blend layers) | override | additive */
+  mode?: string;
+  /** override and additive: apply only to this node and its descendants; -1 = all */
+  maskRoot?: number;
+}
+
+export interface TwoBoneIk {
+  /** node indices of the three joints (shoulder, elbow, wrist; hip, knee, ankle) */
+  root?: number;
+  mid?: number;
+  end?: number;
+  /** where the end joint should be, model space, metres */
+  target?: [number, number, number];
+  /** the elbow or knee bends toward this point (model space) */
+  pole?: [number, number, number];
+  /** 0..1 */
+  weight?: number;
+}
+
 export interface Native {
   /**
    * Creates a GPU buffer. Storage buffers get bindless descriptor indices in the result.
@@ -769,6 +821,66 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   navCrowdHash(crowd: number): string;
+  /**
+   * Creates a skeleton (the node hierarchy of a model with its rest pose) and returns its handle.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animCreateSkeleton(desc: SkeletonDesc): number;
+  /**
+   * Creates a clip for a skeleton from keyframe channels.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animCreateClip(skeleton: number, desc: ClipDesc): number;
+  /**
+   * Defines a skin: the node index of each joint and the inverse bind matrices (16 floats per joint, column-major).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animCreateSkin(skeleton: number, jointNodes: number[], inverseBind: number[]): number;
+  /**
+   * Creates an animation instance (the current pose of one character) of a skeleton.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animCreateInstance(skeleton: number): number;
+  /**
+   * Destroys an instance.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animDestroyInstance(instance: number): void;
+  /**
+   * Destroys a skeleton with its clips, skins and instances.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animDestroy(skeleton: number): void;
+  /**
+   * Poses an instance: applies the layers in order, then the IK constraints, then computes the model matrices.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animEvaluate(instance: number, layers: AnimLayer[], ik: TwoBoneIk[]): void;
+  /**
+   * Writes the skin matrices of `skin` (16 float32 per joint) into `out`; returns the joint count.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animReadSkin(instance: number, skin: number, out: ArrayBufferView | ArrayBuffer): number;
+  /**
+   * Writes the model-space matrices of all nodes (16 float32 each) into `out`; returns the node count.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animReadModel(instance: number, out: ArrayBufferView | ArrayBuffer): number;
+  /**
+   * Morph target weights of a node after the last evaluation (empty when no clip animates them).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animMorphWeights(instance: number, node: number): number[];
+  /**
+   * Index of the node called `name` in the skeleton, or 4294967295 when there is none.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animNodeIndex(skeleton: number, name: string): number;
+  /**
+   * Length of a clip in seconds.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animClipDuration(clip: number): number;
   /** Writes a log record. level: 1 debug, 2 info, 3 warn, 4 error. */
   log(level: number, text: string): void;
   /** Monotonic milliseconds since the process started. */

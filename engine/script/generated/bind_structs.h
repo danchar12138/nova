@@ -9,6 +9,7 @@
 #include "../api/asset_api.h"
 #include "nova/physics/physics.h"
 #include "nova/nav/nav.h"
+#include "nova/anim/anim.h"
 
 namespace nova::script::bind {
 
@@ -74,5 +75,15 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::CrowdAgentState& out, const std
 v8::Local<v8::Value> toJs(Ctx& c, const nav::CrowdAgentState& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavDebugLines& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const nav::NavDebugLines& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::SkeletonDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const anim::SkeletonDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::ClipChannel& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const anim::ClipChannel& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::ClipDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const anim::ClipDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::AnimLayer& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const anim::AnimLayer& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::TwoBoneIk& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const anim::TwoBoneIk& v);
 
 }  // namespace nova::script::bind

@@ -492,6 +492,12 @@ export class Renderer {
         const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
         const frustum = new Frustum().setFromProjectionMatrix(viewProj);
 
+        // Skinned and morphed meshes are deformed by a compute pass before anything reads their vertices.
+        for (const mesh of meshes) {
+            const skinned = mesh as unknown as { isSkinnedMesh?: boolean; updateSkin?: (r: GpuSceneResources) => void };
+            if (skinned.isSkinnedMesh && mesh.material.visible) skinned.updateSkin!(this.resources);
+        }
+
         // Every visible mesh becomes one or more instances in the GPU scene; culling happens on the GPU (nova/cull.slang).
         const sunLight = lights.find((l): l is DirectionalLight => l instanceof DirectionalLight) ?? null;
         const shadowsOn = this.shadowMap.enabled && !!sunLight && sunLight.castShadow && camera instanceof PerspectiveCamera;

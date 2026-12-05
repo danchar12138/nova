@@ -11,9 +11,11 @@
 
 import { DebugDraw, type Rgba } from "./debugdraw";
 import { TextureUsage, createTexture, type GpuTexture } from "./gpu";
+import type { Animator } from "./anim";
 import type { NavMesh } from "./nav";
 import type { Physics, Vec3 } from "./physics";
 import type { Renderer } from "./render";
+import { Matrix4, Vector3 } from "./math";
 import type { Camera } from "./scene";
 
 /** Draws debug lines in world space into the renderer's UI layer. */
@@ -60,6 +62,24 @@ export class DebugView {
     /** Adds the polygon outlines of a navigation mesh. */
     nav(mesh: NavMesh): void {
         this.lines(mesh.debugLines());
+    }
+
+    /** Adds the bones of an animated character: a line from every node to its parent and a marker at each joint. `root` is the character's world matrix (elements, column-major). */
+    skeleton(animator: Animator, root?: ArrayLike<number>, color: Rgba = [0.2, 1, 0.4, 1]): void {
+        const names = animator.skeleton.names;
+        const parents = animator.skeleton.parents;
+        const world: Vec3[] = [];
+        const m = new Matrix4(), r = root ? new Matrix4().fromArray(root) : new Matrix4();
+        const p = new Vector3();
+        for (let i = 0; i < names.length; i++) {
+            animator.boneMatrix(i, m);
+            p.setFromMatrixPosition(m).applyMatrix4(r);
+            world.push([p.x, p.y, p.z]);
+        }
+        for (let i = 0; i < names.length; i++) {
+            if (parents[i]! >= 0) this.line(world[parents[i]!]!, world[i]!, color);
+            this.marker(world[i]!, 0.03, [1, 0.9, 0.2, 1]);
+        }
     }
 
     /** Adds a cross at a point: use it for audio sources, targets, waypoints. */

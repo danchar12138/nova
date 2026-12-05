@@ -6,6 +6,7 @@ export * from "./debugdraw";
 export * from "./debugview";
 export * from "./physics";
 export * from "./nav";
+export * from "./anim";
 export * from "./input";
 export { Random, random } from "./random";
 export * from "./gpu";

@@ -62,6 +62,9 @@ export class GpuSceneResources {
     private readonly materialIndex = new Map<number, number>();
 
     getGeometry(g: BufferGeometry): GpuGeometry {
+        // Geometries deformed on the GPU (SkinnedMesh) own their vertex buffer.
+        const own = (g as unknown as { gpuGeometry?: (r: GpuSceneResources) => GpuGeometry }).gpuGeometry;
+        if (own) return own.call(g, this);
         let entry = this.geometries.get(g.id);
         if (entry && entry.version === g.version) return entry;
         const baked = g as unknown as { isBakedGeometry?: boolean; bakedVertices: Float32Array; bakedIndices: Uint32Array };

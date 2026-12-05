@@ -371,6 +371,9 @@ struct Primitive {
     uint64_t vertexOffset = 0, indexOffset = 0;
     uint32_t vertexCount = 0, indexCount = 0;
     int material = -1;
+    bool skinned = false;
+    uint32_t morphCount = 0;
+    uint64_t morphOffset = 0;
     float bmin[3] = {1e30f, 1e30f, 1e30f}, bmax[3] = {-1e30f, -1e30f, -1e30f};
 };
 
@@ -480,6 +483,56 @@ bool bakePrimitive(Document& doc, Blob& blob, const json& prim, float scale, Pri
             out.bmax[c] = std::max(out.bmax[c], v[c]);
         }
     }
+    // Skinning: four joint indices (u8 each) in float slot 14 and four weights (unorm8, summing to 255) in slot 15, as raw bits.
+    if (attrs.contains("JOINTS_0") && attrs.contains("WEIGHTS_0")) {
+        std::vector<float> joints, weights;
+        size_t cj = 0, cw = 0;
+        if (readAccessorFloats(doc, attrs["JOINTS_0"].get<int>(), joints, cj) && readAccessorFloats(doc, attrs["WEIGHTS_0"].get<int>(), weights, cw) && cj == 4 && cw == 4 && joints.size() == n * 4 && weights.size() == n * 4) {
+            bool tooMany = false;
+            for (size_t i = 0; i < n; ++i) {
+                uint32_t packedJoints = 0, packedWeights = 0;
+                float sum = weights[i * 4] + weights[i * 4 + 1] + weights[i * 4 + 2] + weights[i * 4 + 3];
+                if (sum <= 0.0f) { weights[i * 4] = 1.0f; sum = 1.0f; }
+                int q[4];
+                int total = 0, biggest = 0;
+                for (int k = 0; k < 4; ++k) {
+                    q[k] = static_cast<int>(std::lround(weights[i * 4 + k] / sum * 255.0f));
+                    total += q[k];
+                    if (q[k] > q[biggest]) biggest = k;
+                    if (joints[i * 4 + k] > 255.0f) tooMany = true;
+                }
+                q[biggest] += 255 - total;   // exact sum so that the shader needs no renormalisation
+                for (int k = 0; k < 4; ++k) {
+                    packedJoints |= (static_cast<uint32_t>(std::min(joints[i * 4 + k], 255.0f)) & 0xFFu) << (8 * k);
+                    packedWeights |= (static_cast<uint32_t>(std::max(q[k], 0)) & 0xFFu) << (8 * k);
+                }
+                std::memcpy(&verts[i * kVertexFloats + 14], &packedJoints, 4);
+                std::memcpy(&verts[i * kVertexFloats + 15], &packedWeights, 4);
+            }
+            if (tooMany) doc.warn("joints", where, "a skin with more than 256 joints is not supported by GPU skinning; joint indices are clamped");
+            out.skinned = true;
+        }
+    }
+    // Morph targets: per target and vertex a float4 position delta and a float4 normal delta (xyz, 0), scaled like the positions.
+    if (prim.contains("targets") && !prim["targets"].empty()) {
+        const json& targets = prim["targets"];
+        std::vector<float> deltas;
+        deltas.reserve(targets.size() * n * 8);
+        for (const json& t : targets) {
+            std::vector<float> dp, dn;
+            size_t c1 = 0, c2 = 0;
+            const bool hasP = t.contains("POSITION") && readAccessorFloats(doc, t["POSITION"].get<int>(), dp, c1) && dp.size() == n * 3;
+            const bool hasN = t.contains("NORMAL") && readAccessorFloats(doc, t["NORMAL"].get<int>(), dn, c2) && dn.size() == n * 3;
+            for (size_t i = 0; i < n; ++i) {
+                for (int c = 0; c < 3; ++c) deltas.push_back(hasP ? dp[i * 3 + c] * scale : 0.0f);
+                deltas.push_back(0.0f);
+                for (int c = 0; c < 3; ++c) deltas.push_back(hasN ? dn[i * 3 + c] : 0.0f);
+                deltas.push_back(0.0f);
+            }
+        }
+        out.morphCount = static_cast<uint32_t>(targets.size());
+        out.morphOffset = blob.append(deltas.data(), deltas.size() * sizeof(float));
+    }
     out.vertexCount = static_cast<uint32_t>(n);
     out.indexCount = static_cast<uint32_t>(indices.size());
     out.vertexOffset = blob.append(verts.data(), verts.size() * sizeof(float));
@@ -497,7 +550,7 @@ std::string hashSourceFiles(const fs::path& source, const CookOptions& options) 
     std::vector<uint8_t> bytes;
     if (readFileBytes(source, bytes)) mix(bytes.data(), bytes.size());
     mix(reinterpret_cast<const uint8_t*>(&options.scale), sizeof(float));
-    const uint32_t formatVersion = 1;
+    const uint32_t formatVersion = 2;   // 2: skins, animations, morph targets, joint data in vertex slots 14 and 15
     mix(reinterpret_cast<const uint8_t*>(&formatVersion), sizeof(formatVersion));
     // External files of a .gltf (buffers and images) are part of the content: hash name, size and modification time.
     if (source.extension() == ".gltf" && !bytes.empty()) {
@@ -581,13 +634,17 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
                 Primitive p;
                 if (!bakePrimitive(doc, blob, prim, options.scale, p, meshName)) continue;
                 prims.push_back({{"vertexCount", p.vertexCount}, {"indexCount", p.indexCount}, {"vertexOffset", p.vertexOffset},
-                                 {"indexOffset", p.indexOffset}, {"material", p.material},
+                                 {"indexOffset", p.indexOffset}, {"material", p.material}, {"skinned", p.skinned},
+                                 {"morphCount", p.morphCount}, {"morphOffset", p.morphOffset},
                                  {"min", {p.bmin[0], p.bmin[1], p.bmin[2]}}, {"max", {p.bmax[0], p.bmax[1], p.bmax[2]}}});
                 report.vertices += p.vertexCount;
                 report.triangles += p.indexCount / 3;
                 for (int c = 0; c < 3; ++c) { boundsMin[c] = std::min(boundsMin[c], p.bmin[c]); boundsMax[c] = std::max(boundsMax[c], p.bmax[c]); }
             }
-            meshes.push_back({{"name", meshName}, {"primitives", prims}});
+            json meshJson = {{"name", meshName}, {"primitives", prims}};
+            if (mesh.contains("weights")) meshJson["weights"] = mesh["weights"];
+            if (mesh.contains("extras") && mesh["extras"].contains("targetNames")) meshJson["targetNames"] = mesh["extras"]["targetNames"];
+            meshes.push_back(meshJson);
         }
 
         // Nodes (local transforms; the loader builds the hierarchy).
@@ -613,7 +670,7 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
             }
             if (n.contains("rotation")) out["rotation"] = n["rotation"];
             if (n.contains("scale")) out["scale"] = n["scale"];
-            if (n.contains("skin")) doc.warn("skin", out["name"], "skinned meshes are imported as static meshes (skeletal animation arrives in P6)");
+            if (n.contains("skin")) out["skin"] = n["skin"];
             if (n.contains("extensions") && n["extensions"].contains("KHR_lights_punctual")) out["light"] = n["extensions"]["KHR_lights_punctual"].value("light", -1);
             nodes.push_back(out);
         }
@@ -622,6 +679,83 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
         json lights = json::array();
         if (doc.root.contains("extensions") && doc.root["extensions"].contains("KHR_lights_punctual")) {
             lights = doc.root["extensions"]["KHR_lights_punctual"].value("lights", json::array());
+        }
+
+        // Skins: joint node indices and inverse bind matrices (column-major, translations scaled like the geometry).
+        json skins = json::array();
+        for (const json& sk : doc.root.value("skins", json::array())) {
+            json joints = sk.value("joints", json::array());
+            std::vector<float> ibm(joints.size() * 16, 0.0f);
+            for (size_t j = 0; j < joints.size(); ++j) { ibm[j * 16] = ibm[j * 16 + 5] = ibm[j * 16 + 10] = ibm[j * 16 + 15] = 1.0f; }
+            if (sk.contains("inverseBindMatrices")) {
+                std::vector<float> m;
+                size_t comps = 0;
+                if (readAccessorFloats(doc, sk["inverseBindMatrices"].get<int>(), m, comps) && comps == 16 && m.size() >= joints.size() * 16) {
+                    for (size_t j = 0; j < joints.size(); ++j) {
+                        for (int k = 0; k < 16; ++k) ibm[j * 16 + k] = m[j * 16 + k];
+                        for (int k = 12; k < 15; ++k) ibm[j * 16 + k] *= options.scale;
+                    }
+                }
+            }
+            const uint64_t off = blob.append(ibm.data(), ibm.size() * sizeof(float));
+            skins.push_back({{"name", sk.value("name", std::string())}, {"joints", joints}, {"inverseBindOffset", off}, {"skeleton", sk.value("skeleton", -1)}});
+        }
+
+        // Animations: per channel the key times and values (translations scaled; cubic splines resampled to linear at 30 Hz).
+        json animations = json::array();
+        for (const json& an : doc.root.value("animations", json::array())) {
+            json channels = json::array();
+            double duration = 0.0;
+            for (const json& ch : an.value("channels", json::array())) {
+                if (!ch.contains("target") || !ch["target"].contains("node")) continue;
+                const int sampler = ch.value("sampler", -1);
+                const json samplers = an.value("samplers", json::array());
+                if (sampler < 0 || static_cast<size_t>(sampler) >= samplers.size()) continue;
+                const json& sm = samplers[static_cast<size_t>(sampler)];
+                const std::string path = ch["target"].value("path", std::string());
+                if (path != "translation" && path != "rotation" && path != "scale" && path != "weights") continue;
+                std::vector<float> times, values;
+                size_t c1 = 0, c2 = 0;
+                if (!readAccessorFloats(doc, sm["input"].get<int>(), times, c1) || !readAccessorFloats(doc, sm["output"].get<int>(), values, c2) || times.empty()) continue;
+                const std::string interp = sm.value("interpolation", std::string("LINEAR"));
+                size_t comps = path == "rotation" ? 4 : path == "weights" ? 0 : 3;
+                const size_t perKey = interp == "CUBICSPLINE" ? 3 : 1;
+                if (comps == 0) comps = values.size() / (times.size() * perKey);
+                if (comps == 0 || values.size() < times.size() * perKey * comps) continue;
+                if (interp == "CUBICSPLINE") {
+                    // Resample: Hermite evaluation of (in-tangent, value, out-tangent) triplets at 30 Hz.
+                    const double t0 = times.front(), t1 = times.back();
+                    const size_t n = std::max<size_t>(2, static_cast<size_t>(std::ceil((t1 - t0) * 30.0)) + 1);
+                    std::vector<float> rt(n), rv(n * comps);
+                    for (size_t i = 0; i < n; ++i) {
+                        const double t = std::min(t1, t0 + static_cast<double>(i) / 30.0);
+                        rt[i] = static_cast<float>(t);
+                        size_t k = 0;
+                        while (k + 2 < times.size() && t > times[k + 1]) ++k;
+                        const size_t k1 = std::min(k + 1, times.size() - 1);
+                        const double dt = std::max(1e-9, static_cast<double>(times[k1]) - times[k]);
+                        const double u = std::clamp((t - times[k]) / dt, 0.0, 1.0);
+                        const double h00 = 2 * u * u * u - 3 * u * u + 1, h10 = u * u * u - 2 * u * u + u, h01 = -2 * u * u * u + 3 * u * u, h11 = u * u * u - u * u;
+                        for (size_t c = 0; c < comps; ++c) {
+                            const double p0 = values[(k * 3 + 1) * comps + c], m0 = values[(k * 3 + 2) * comps + c] * dt;
+                            const double p1 = values[(k1 * 3 + 1) * comps + c], m1 = values[(k1 * 3) * comps + c] * dt;
+                            rv[i * comps + c] = static_cast<float>(h00 * p0 + h10 * m0 + h01 * p1 + h11 * m1);
+                        }
+                    }
+                    times = std::move(rt);
+                    values = std::move(rv);
+                } else {
+                    values.resize(times.size() * comps);
+                }
+                if (path == "translation") for (float& v : values) v *= options.scale;
+                const std::string mode = interp == "STEP" ? "step" : "linear";
+                duration = std::max(duration, static_cast<double>(times.back()));
+                const uint64_t tOff = blob.append(times.data(), times.size() * sizeof(float));
+                const uint64_t vOff = blob.append(values.data(), values.size() * sizeof(float));
+                channels.push_back({{"node", ch["target"]["node"]}, {"path", path}, {"interpolation", mode}, {"keys", times.size()}, {"components", comps},
+                                    {"timesOffset", tOff}, {"valuesOffset", vOff}});
+            }
+            animations.push_back({{"name", an.value("name", std::string("animation"))}, {"duration", duration}, {"channels", channels}});
         }
 
         // Textures.
@@ -709,6 +843,7 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
         for (const CookFinding& f : report.findings) findings.push_back({{"severity", f.severity}, {"code", f.code}, {"where", f.where}, {"message", f.message}});
         json header = {{"version", 1}, {"source", source.filename().string()}, {"generator", "nova cook"}, {"scale", options.scale},
                        {"meshes", meshes}, {"materials", materials}, {"textures", textures}, {"nodes", nodes}, {"scenes", scenes},
+                       {"skins", skins}, {"animations", animations},
                        {"scene", doc.root.value("scene", 0)}, {"lights", lights},
                        {"report", {{"vertices", report.vertices}, {"triangles", report.triangles}, {"findings", findings},
                                    {"min", {boundsMin[0], boundsMin[1], boundsMin[2]}}, {"max", {boundsMax[0], boundsMax[1], boundsMax[2]}}}}};

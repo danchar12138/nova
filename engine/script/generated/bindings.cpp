@@ -4,6 +4,7 @@
 #include "../api/asset_api.h"
 #include "../api/physics_api.h"
 #include "../api/nav_api.h"
+#include "../api/anim_api.h"
 
 namespace nova::script {
 namespace bind {
@@ -1022,6 +1023,147 @@ v8::Local<v8::Value> toJs(Ctx& c, const nav::NavDebugLines& v) {
     v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
     setField(c, obj, "positions", toJs(c, v.positions));
     setField(c, obj, "colors", toJs(c, v.colors));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::SkeletonDesc& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"names", "parents", "rest"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "names")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.names, what + ".names")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "parents")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.parents, what + ".parents")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "rest")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.rest, what + ".rest")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const anim::SkeletonDesc& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "names", toJs(c, v.names));
+    setField(c, obj, "parents", toJs(c, v.parents));
+    setField(c, obj, "rest", toJs(c, v.rest));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::ClipChannel& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"node", "path", "step", "times", "values"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "node")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.node, what + ".node")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "path")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.path, what + ".path")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "step")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.step, what + ".step")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "times")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.times, what + ".times")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "values")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.values, what + ".values")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const anim::ClipChannel& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "node", toJs(c, v.node));
+    setField(c, obj, "path", toJs(c, v.path));
+    setField(c, obj, "step", toJs(c, v.step));
+    setField(c, obj, "times", toJs(c, v.times));
+    setField(c, obj, "values", toJs(c, v.values));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::ClipDesc& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"name", "duration", "channels"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "name")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.name, what + ".name")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "duration")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.duration, what + ".duration")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "channels")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.channels, what + ".channels")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const anim::ClipDesc& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "name", toJs(c, v.name));
+    setField(c, obj, "duration", toJs(c, v.duration));
+    setField(c, obj, "channels", toJs(c, v.channels));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::AnimLayer& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"clip", "time", "weight", "mode", "maskRoot"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "clip")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.clip, what + ".clip")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "time")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.time, what + ".time")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "weight")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.weight, what + ".weight")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "mode")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.mode, what + ".mode")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "maskRoot")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.maskRoot, what + ".maskRoot")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const anim::AnimLayer& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "clip", toJs(c, v.clip));
+    setField(c, obj, "time", toJs(c, v.time));
+    setField(c, obj, "weight", toJs(c, v.weight));
+    setField(c, obj, "mode", toJs(c, v.mode));
+    setField(c, obj, "maskRoot", toJs(c, v.maskRoot));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::TwoBoneIk& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"root", "mid", "end", "target", "pole", "weight"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "root")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.root, what + ".root")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "mid")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.mid, what + ".mid")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "end")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.end, what + ".end")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "target")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.target, what + ".target")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "pole")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.pole, what + ".pole")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "weight")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.weight, what + ".weight")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const anim::TwoBoneIk& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "root", toJs(c, v.root));
+    setField(c, obj, "mid", toJs(c, v.mid));
+    setField(c, obj, "end", toJs(c, v.end));
+    setField(c, obj, "target", toJs(c, v.target));
+    setField(c, obj, "pole", toJs(c, v.pole));
+    setField(c, obj, "weight", toJs(c, v.weight));
     return obj;
 }
 
@@ -2369,6 +2511,215 @@ void fn_navCrowdHash(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_animCreateSkeleton(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "animCreateSkeleton(desc) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    anim::SkeletonDesc a0{};
+    if (!fromJs(c, args[0], a0, "animCreateSkeleton(desc)")) return;
+    auto r = api::animCreateSkeleton(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_animCreateClip(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "animCreateClip(skeleton, desc) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "animCreateClip(skeleton)")) return;
+    anim::ClipDesc a1{};
+    if (!fromJs(c, args[1], a1, "animCreateClip(desc)")) return;
+    auto r = api::animCreateClip(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_animCreateSkin(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "animCreateSkin(skeleton, jointNodes, inverseBind) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "animCreateSkin(skeleton)")) return;
+    std::vector<uint32_t> a1{};
+    if (!fromJs(c, args[1], a1, "animCreateSkin(jointNodes)")) return;
+    std::vector<float> a2{};
+    if (!fromJs(c, args[2], a2, "animCreateSkin(inverseBind)")) return;
+    auto r = api::animCreateSkin(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_animCreateInstance(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "animCreateInstance(skeleton) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "animCreateInstance(skeleton)")) return;
+    auto r = api::animCreateInstance(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_animDestroyInstance(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "animDestroyInstance(instance) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "animDestroyInstance(instance)")) return;
+    auto r = api::animDestroyInstance(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_animDestroy(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "animDestroy(skeleton) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "animDestroy(skeleton)")) return;
+    auto r = api::animDestroy(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_animEvaluate(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "animEvaluate(instance, layers, ik) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "animEvaluate(instance)")) return;
+    std::vector<anim::AnimLayer> a1{};
+    if (!fromJs(c, args[1], a1, "animEvaluate(layers)")) return;
+    std::vector<anim::TwoBoneIk> a2{};
+    if (!fromJs(c, args[2], a2, "animEvaluate(ik)")) return;
+    auto r = api::animEvaluate(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_animReadSkin(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "animReadSkin(instance, skin, out) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "animReadSkin(instance)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "animReadSkin(skin)")) return;
+    std::span<uint8_t> a2{};
+    if (!fromJs(c, args[2], a2, "animReadSkin(out)")) return;
+    auto r = api::animReadSkin(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_animReadModel(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "animReadModel(instance, out) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "animReadModel(instance)")) return;
+    std::span<uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "animReadModel(out)")) return;
+    auto r = api::animReadModel(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_animMorphWeights(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "animMorphWeights(instance, node) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "animMorphWeights(instance)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "animMorphWeights(node)")) return;
+    auto r = api::animMorphWeights(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_animNodeIndex(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "animNodeIndex(skeleton, name) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "animNodeIndex(skeleton)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "animNodeIndex(name)")) return;
+    auto r = api::animNodeIndex(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_animClipDuration(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "animClipDuration(clip) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "animClipDuration(clip)")) return;
+    auto r = api::animClipDuration(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 }  // namespace
 
 void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> native) {
@@ -2451,6 +2802,18 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "navCrowdAgent"), v8::Function::New(context, fn_navCrowdAgent).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navCrowdReadAgents"), v8::Function::New(context, fn_navCrowdReadAgents).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navCrowdHash"), v8::Function::New(context, fn_navCrowdHash).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "animCreateSkeleton"), v8::Function::New(context, fn_animCreateSkeleton).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "animCreateClip"), v8::Function::New(context, fn_animCreateClip).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "animCreateSkin"), v8::Function::New(context, fn_animCreateSkin).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "animCreateInstance"), v8::Function::New(context, fn_animCreateInstance).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "animDestroyInstance"), v8::Function::New(context, fn_animDestroyInstance).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "animDestroy"), v8::Function::New(context, fn_animDestroy).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "animEvaluate"), v8::Function::New(context, fn_animEvaluate).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "animReadSkin"), v8::Function::New(context, fn_animReadSkin).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "animReadModel"), v8::Function::New(context, fn_animReadModel).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "animMorphWeights"), v8::Function::New(context, fn_animMorphWeights).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "animNodeIndex"), v8::Function::New(context, fn_animNodeIndex).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "animClipDuration"), v8::Function::New(context, fn_animClipDuration).ToLocalChecked()).Check();
 }
 
 }  // namespace nova::script
