@@ -36,12 +36,15 @@ def run_engine(project, args, root=REPO, config="dev", timeout=300):
         return 124, None, f"timeout after {timeout}s\n{exc.stderr or ''}"
 
 
-def flip_compare(reference, test, heatmap=None, root=REPO, config="dev"):
-    """Mean and max FLIP error between two PNG files (dict), or {"result": "error", "message": ...}."""
+def flip_compare(reference, test, heatmap=None, root=REPO, config="dev", ref_scale=1):
+    """Mean and max FLIP error between two PNG files (dict), or {"result": "error", "message": ...}. With `ref_scale` N the
+    reference is a supersampled render N times larger in each dimension, box filtered down to the test size first."""
     cmd = [str(flip_path(root, config)), str(reference), str(test)]
     if heatmap:
         Path(heatmap).parent.mkdir(parents=True, exist_ok=True)
         cmd.append(str(heatmap))
+    if ref_scale != 1:
+        cmd += ["--ref-scale", str(ref_scale)]
     proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=120)
     return last_json(proc.stdout) or {"result": "error", "message": proc.stderr.strip() or "nova_flip produced no output"}
 

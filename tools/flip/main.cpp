@@ -1,8 +1,11 @@
 // nova_flip: compares two PNG images with NVIDIA FLIP (LDR) and prints one JSON line.
-//   nova_flip <reference.png> <test.png> [heatmap.png]
+//   nova_flip <reference.png> <test.png> [heatmap.png] [--ref-scale N]
 // Both inputs are sRGB. The summary has the mean and maximum FLIP error in [0, 1]; the optional heat map shows the
-// per-pixel error with the magma colour map. Exit code 0 when the comparison ran, 1 on errors (sizes differ, unreadable).
+// per-pixel error with the magma colour map. With --ref-scale N the reference is N times larger in each dimension (a supersampled
+// render): it is box filtered down to the size of the test image in linear light before the comparison. Exit code 0 when the comparison ran, 1 on errors (sizes differ, unreadable).
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -23,6 +26,28 @@ FLIP::image<FLIP::color3> toLinear(const nova::Image& img) {
     return out;
 }
 
+FLIP::image<FLIP::color3> toLinearDownsampled(const nova::Image& img, int n) {
+    const int w = static_cast<int>(img.width) / n, h = static_cast<int>(img.height) / n;
+    FLIP::image<FLIP::color3> out(w, h);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            float r = 0, g = 0, b = 0;
+            for (int dy = 0; dy < n; ++dy) {
+                for (int dx = 0; dx < n; ++dx) {
+                    const uint8_t* p = &img.rgba[(static_cast<size_t>(y * n + dy) * img.width + (x * n + dx)) * 4];
+                    FLIP::color3 lin = FLIP::color3::sRGBToLinearRGB(FLIP::color3(p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f));
+                    r += lin.x;
+                    g += lin.y;
+                    b += lin.z;
+                }
+            }
+            const float k = 1.0f / static_cast<float>(n * n);
+            out.set(x, y, FLIP::color3(r * k, g * k, b * k));
+        }
+    }
+    return out;
+}
+
 int fail(const std::string& message) {
     std::printf("{\"result\":\"error\",\"message\":\"%s\"}\n", message.c_str());
     return 1;
@@ -31,17 +56,24 @@ int fail(const std::string& message) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 3) return fail("usage: nova_flip reference.png test.png [heatmap.png]");
-    auto ref = nova::readPng(argv[1]);
-    auto test = nova::readPng(argv[2]);
+    std::vector<std::string> positional;
+    int refScale = 1;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--ref-scale" && i + 1 < argc) refScale = std::max(1, std::atoi(argv[++i]));
+        else positional.push_back(arg);
+    }
+    if (positional.size() < 2) return fail("usage: nova_flip reference.png test.png [heatmap.png] [--ref-scale N]");
+    auto ref = nova::readPng(positional[0]);
+    auto test = nova::readPng(positional[1]);
     if (!ref) return fail("cannot read reference: " + ref.error().message);
     if (!test) return fail("cannot read test image: " + test.error().message);
-    if (ref.value().width != test.value().width || ref.value().height != test.value().height) {
+    if (ref.value().width != test.value().width * static_cast<uint32_t>(refScale) || ref.value().height != test.value().height * static_cast<uint32_t>(refScale)) {
         return fail("image sizes differ: " + std::to_string(ref.value().width) + "x" + std::to_string(ref.value().height) + " vs " +
-                    std::to_string(test.value().width) + "x" + std::to_string(test.value().height));
+                    std::to_string(test.value().width) + "x" + std::to_string(test.value().height) + " (reference scale " + std::to_string(refScale) + ")");
     }
-    const int w = static_cast<int>(ref.value().width), h = static_cast<int>(ref.value().height);
-    FLIP::image<FLIP::color3> a = toLinear(ref.value());
+    const int w = static_cast<int>(test.value().width), h = static_cast<int>(test.value().height);
+    FLIP::image<FLIP::color3> a = toLinearDownsampled(ref.value(), refScale);
     FLIP::image<FLIP::color3> b = toLinear(test.value());
     FLIP::Parameters parameters;  // default viewing conditions: 0.7 m from a 0.7 m wide 3840 px monitor (67 PPD)
     FLIP::image<float> error(w, h, 0.0f);
@@ -57,7 +89,7 @@ int main(int argc, char** argv) {
         }
     }
     const double mean = sum / (static_cast<double>(w) * h);
-    if (argc > 3) {
+    if (positional.size() > 2) {
         FLIP::image<FLIP::color3> heat(w, h);
         heat.colorMap(error, FLIP::magmaMap);
         std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4);
@@ -71,7 +103,7 @@ int main(int argc, char** argv) {
                 p[3] = 255;
             }
         }
-        if (auto r = nova::writePng(argv[3], static_cast<uint32_t>(w), static_cast<uint32_t>(h), rgba.data(), static_cast<uint32_t>(w) * 4); !r) {
+        if (auto r = nova::writePng(positional[2], static_cast<uint32_t>(w), static_cast<uint32_t>(h), rgba.data(), static_cast<uint32_t>(w) * 4); !r) {
             return fail("cannot write heat map: " + r.error().message);
         }
     }

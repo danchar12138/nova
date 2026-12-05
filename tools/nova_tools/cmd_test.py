@@ -8,6 +8,8 @@
     options: --config dev|debug|...  (default dev)
 
 Golden images: nova.json has  "golden": {"frame": 30, "flip_max": 0.01}  and the reference is <project>/golden/default.png.
+"variants": {"fsr": {"args": ["upscaler=fsr"], "flip_max": 0.02}} adds more images of the same scene (<project>/golden/fsr.png) rendered
+with extra engine arguments, for example another upscaler.
 The run is deterministic (seed=1: fixed 1/60 s steps), headless, on the same machine and driver the reference came from.
 """
 import json
@@ -112,31 +114,43 @@ def golden_spec(project):
         return None
 
 
-def run_golden(project, root=REPO, config="dev", update=False):
+def golden_variants(project):
+    """Names of the golden images of a project: None for default.png, then the declared variants."""
+    spec = golden_spec(project) or {}
+    return [None, *spec.get("variants", {})]
+
+
+def run_golden(project, root=REPO, config="dev", update=False, variant=None):
     """One golden-image comparison. Returns a dict with "ok" and either "flip" numbers or an "error"."""
     project = Path(project).resolve()
     spec = golden_spec(project)
+    label = project.name + (f"[{variant}]" if variant else "")
     if not spec:
-        return {"project": project.name, "ok": False, "error": 'nova.json has no "golden" section'}
+        return {"project": label, "ok": False, "error": 'nova.json has no "golden" section'}
     frame = int(spec.get("frame", 30))
     limit = float(spec.get("flip_max", 0.01))
-    reference = project / "golden" / "default.png"
-    rc, result, err = run_engine(project, ["headless=1", "hot=0", "ctl=0", "seed=1", f"autoshot={frame}", *spec.get("args", [])], root, config)
+    args = list(spec.get("args", []))
+    if variant:
+        extra = spec["variants"][variant]
+        args += extra.get("args", [])
+        limit = float(extra.get("flip_max", limit))
+    reference = project / "golden" / f"{variant or 'default'}.png"
+    rc, result, err = run_engine(project, ["headless=1", "hot=0", "ctl=0", "seed=1", f"autoshot={frame}", *args], root, config)
     if rc != 0 or not result or not result.get("shots"):
-        return {"project": project.name, "ok": False, "error": f"the engine run failed (exit {rc}): {err[-400:]}"}
+        return {"project": label, "ok": False, "error": f"the engine run failed (exit {rc}): {err[-400:]}"}
     shot = Path(next(s for s in result["shots"] if s.endswith(".png")))
     if update:
         reference.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(shot, reference)
-        return {"project": project.name, "ok": True, "updated": str(reference)}
+        return {"project": label, "ok": True, "updated": str(reference)}
     if not reference.exists():
-        return {"project": project.name, "ok": False, "error": f"no reference image {reference}; create it with --update-golden"}
+        return {"project": label, "ok": False, "error": f"no reference image {reference}; create it with --update-golden"}
     heat = project / ".nova" / "golden" / "diff.png"
     flip = flip_compare(reference, shot, heat, root, config)
     if flip.get("result") != "ok":
-        return {"project": project.name, "ok": False, "error": flip.get("message", "FLIP failed")}
+        return {"project": label, "ok": False, "error": flip.get("message", "FLIP failed")}
     ok = flip["mean"] <= limit
-    return {"project": project.name, "ok": ok, "flip_mean": flip["mean"], "flip_max_pixel": flip["max"], "limit": limit,
+    return {"project": label, "ok": ok, "flip_mean": flip["mean"], "flip_max_pixel": flip["max"], "limit": limit,
             "screenshot": str(shot), "reference": str(reference), "heatmap": str(heat) if not ok else ""}
 
 
@@ -162,7 +176,7 @@ def main(args):
         if not flip_path(REPO, config).exists():
             log("nova_flip.exe is missing; run nova build")
             return summary("test", "not-built", EXIT_ENV)
-        results = [run_golden(p, REPO, config, opts["update"]) for p in projects]
+        results = [run_golden(p, REPO, config, opts["update"], v) for p in projects for v in golden_variants(p)]
         for r in results:
             if r["ok"]:
                 detail = f"FLIP {r['flip_mean']:.5f} <= {r['limit']}" if "flip_mean" in r else f"updated {r.get('updated')}"

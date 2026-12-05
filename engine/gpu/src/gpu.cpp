@@ -1012,7 +1012,16 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             if (nvrhi::IBuffer* b = bufferOf(c.buffer)) cmd->writeBuffer(b, c.data.data(), c.data.size(), c.offset);
             else missing("writeBuffer", c.buffer);
         } else if constexpr (std::is_same_v<T, CmdWriteTexture>) {
-            if (nvrhi::ITexture* t = textureOf(c.texture)) cmd->writeTexture(t, c.layer, c.mip, c.data.data(), c.rowPitch);
+            if (nvrhi::ITexture* t = textureOf(c.texture)) {
+                size_t rowPitch = c.rowPitch;
+                if (rowPitch == 0) {   // 0 = tightly packed rows of this mip level
+                    const nvrhi::TextureDesc& td = t->getDesc();
+                    const nvrhi::FormatInfo& fi = nvrhi::getFormatInfo(td.format);
+                    const uint32_t mipWidth = std::max(1u, td.width >> c.mip);
+                    rowPitch = static_cast<size_t>((mipWidth + fi.blockSize - 1) / fi.blockSize) * fi.bytesPerBlock;
+                }
+                cmd->writeTexture(t, c.layer, c.mip, c.data.data(), rowPitch);
+            }
             else missing("writeTexture", c.texture);
         } else if constexpr (std::is_same_v<T, CmdClearTexture>) {
             if (nvrhi::ITexture* t = textureOf(c.texture)) {
