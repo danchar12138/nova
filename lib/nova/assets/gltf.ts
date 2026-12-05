@@ -7,6 +7,7 @@ import {
     DoubleSide, Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial,
 } from "../scene/material";
 import { Mesh } from "../scene/mesh";
+import { AnimationClip, Animator, DeformedGeometry, Skeleton, Skin, SkinnedMesh, type MorphData } from "../anim";
 import { Group, Object3D } from "../scene/object3d";
 import { DirectionalLight, PointLight, SpotLight } from "../scene/light";
 import { Texture } from "../scene/texture";
@@ -17,6 +18,12 @@ import { NovaError } from "../errors";
 interface BakedPrimitive {
     vertexCount: number; indexCount: number; vertexOffset: number; indexOffset: number; material: number;
     min: [number, number, number]; max: [number, number, number];
+    skinned?: boolean; morphCount?: number; morphOffset?: number;
+}
+interface BakedSkin { name: string; joints: number[]; inverseBindOffset: number; skeleton: number }
+interface BakedAnimation {
+    name: string; duration: number;
+    channels: Array<{ node: number; path: string; interpolation: string; keys: number; components: number; timesOffset: number; valuesOffset: number }>;
 }
 interface BakedSlot { texture: number; texCoord: number; uv: [number, number, number, number] }
 interface BakedMaterial {
@@ -30,11 +37,12 @@ interface BakedTexture {
     wrapS: "repeat" | "clamp" | "mirror"; wrapT: "repeat" | "clamp" | "mirror"; magFilter: "nearest" | "linear";
 }
 interface BakedNode {
-    name: string; parent: number; mesh: number; matrix?: number[]; translation?: number[]; rotation?: number[]; scale?: number[]; light?: number;
+    name: string; parent: number; mesh: number; matrix?: number[]; translation?: number[]; rotation?: number[]; scale?: number[]; light?: number; skin?: number;
 }
 interface BakedHeader {
     version: number; source: string;
-    meshes: Array<{ name: string; primitives: BakedPrimitive[] }>;
+    meshes: Array<{ name: string; primitives: BakedPrimitive[]; weights?: number[] }>;
+    skins?: BakedSkin[]; animations?: BakedAnimation[];
     materials: BakedMaterial[]; textures: BakedTexture[]; nodes: BakedNode[]; scenes: Array<{ nodes: number[] }>; scene: number;
     lights: Array<{ type: string; color?: number[]; intensity?: number; range?: number; spot?: { innerConeAngle?: number; outerConeAngle?: number } }>;
     report: { vertices: number; triangles: number; findings: Array<{ severity: string; code: string; where: string; message: string }>; min: number[]; max: number[] };
@@ -93,6 +101,14 @@ export interface GLTF {
     /** Findings of the import validation (scale, PBR values, missing textures), also written to the log. */
     validation: BakedHeader["report"]["findings"];
     userData: Record<string, unknown>;
+    /** The node hierarchy, present when the file has skins, animations or morph targets. */
+    skeleton: Skeleton | null;
+    /** Animation clips of the file (also reachable by name through `animator.play(name)`). */
+    animations: AnimationClip[];
+    /** Drives the skinned and morphed meshes of `scene`. Call `animator.update(dt)` every frame. */
+    animator: Animator | null;
+    /** Builds another copy of the scene with its own animator (several characters from one file). */
+    instantiate(): { scene: Group; animator: Animator | null };
 }
 
 function readBaked(buffer: ArrayBuffer): { header: BakedHeader; blob: ArrayBuffer; blobOffset: number } {
@@ -190,8 +206,49 @@ export class GLTFLoader {
             }),
         );
 
+        // Skeleton, clips and skins (only when the file animates or deforms something).
+        const hasMorph = header.meshes.some((m) => m.primitives.some((p) => (p.morphCount ?? 0) > 0));
+        let skeleton: Skeleton | null = null;
+        const clips: AnimationClip[] = [];
+        const skins: Skin[] = [];
+        if ((header.animations?.length ?? 0) > 0 || (header.skins?.length ?? 0) > 0 || hasMorph) {
+            const rest: number[] = [];
+            const tmpP = new Vector3(), tmpQ = new Quaternion(), tmpS = new Vector3();
+            for (const n of header.nodes) {
+                if (n.matrix) {
+                    new Matrix4().fromArray(n.matrix).decompose(tmpP, tmpQ, tmpS);
+                    rest.push(tmpP.x, tmpP.y, tmpP.z, tmpQ.x, tmpQ.y, tmpQ.z, tmpQ.w, tmpS.x, tmpS.y, tmpS.z);
+                } else {
+                    const t = n.translation ?? [0, 0, 0], r = n.rotation ?? [0, 0, 0, 1], sc = n.scale ?? [1, 1, 1];
+                    rest.push(t[0], t[1], t[2], r[0], r[1], r[2], r[3], sc[0], sc[1], sc[2]);
+                }
+            }
+            skeleton = new Skeleton(header.nodes.map((n, i) => n.name || `node${i}`), header.nodes.map((n) => n.parent), rest);
+            for (const a of header.animations ?? []) {
+                const channels = a.channels.map((c) => ({
+                    node: c.node, path: c.path, step: c.interpolation === "step",
+                    times: Array.from(new Float32Array(blob, blobOffset + c.timesOffset, c.keys)),
+                    values: Array.from(new Float32Array(blob, blobOffset + c.valuesOffset, c.keys * c.components)),
+                }));
+                clips.push(new AnimationClip(skeleton, a.name, a.duration, channels));
+            }
+            for (const sk of header.skins ?? []) {
+                skins.push(new Skin(skeleton, sk.joints, new Float32Array(blob.slice(blobOffset + sk.inverseBindOffset, blobOffset + sk.inverseBindOffset + sk.joints.length * 64))));
+            }
+        }
+        const morphOf = (meshIndex: number, p: BakedPrimitive, nodeIndex: number): MorphData | null => {
+            if (!p.morphCount) return null;
+            return {
+                deltas: new Float32Array(blob, blobOffset + p.morphOffset!, p.morphCount * p.vertexCount * 8), count: p.morphCount,
+                weights: header.meshes[meshIndex].weights ?? [], node: nodeIndex,
+            };
+        };
+
+        const build = (): { scene: Group; scenes: Group[]; animator: Animator | null } => {
+        const animator = skeleton ? new Animator(skeleton, clips) : null;
+        const skinnedMeshes: SkinnedMesh[] = [];
         // Hierarchy.
-        const objects: Object3D[] = header.nodes.map((n) => {
+        const objects: Object3D[] = header.nodes.map((n, nodeIndex) => {
             const o = new Group();
             o.name = n.name;
             if (n.matrix) {
@@ -202,11 +259,20 @@ export class GLTFLoader {
                 if (n.scale) o.scale.fromArray(n.scale);
             }
             if (n.mesh >= 0) {
-                for (const prim of primitives[n.mesh]) {
+                primitives[n.mesh].forEach((prim, pi) => {
+                    const bp = header.meshes[n.mesh].primitives[pi];
+                    const skin = n.skin !== undefined && bp.skinned ? skins[n.skin] ?? null : null;
+                    if (animator && (skin || bp.morphCount)) {
+                        const g = new DeformedGeometry(prim.geometry, morphOf(n.mesh, bp, nodeIndex), skin ? 0.35 : 0.15);
+                        const m = new SkinnedMesh(g, prim.material, animator, skin);
+                        m.name = prim.name;
+                        if (skin) skinnedMeshes.push(m); else o.add(m);   // skinned vertices are in model space: the mesh node's own transform is ignored
+                        return;
+                    }
                     const m = new Mesh(prim.geometry, prim.material);
                     m.name = prim.name;
                     o.add(m);
-                }
+                });
             }
             if (n.light !== undefined && n.light >= 0) {
                 const l = header.lights[n.light];
@@ -227,11 +293,20 @@ export class GLTFLoader {
             for (const i of s.nodes) g.add(objects[i]);
             return g;
         });
+        if (scenes.length === 0) scenes.push(new Group().add(...objects.filter((_, i) => header.nodes[i].parent < 0)));
+        const root = scenes[header.scene] ?? scenes[0];
+        for (const m of skinnedMeshes) root.add(m);
+        return { scene: root, scenes, animator };
+        };
+
         for (const f of header.report.findings) {
             console.warn(`[NV-ASSET-0004] ${header.source} [${f.code}] ${f.where}: ${f.message}`);
         }
-        if (scenes.length === 0) scenes.push(new Group().add(...objects.filter((_, i) => header.nodes[i].parent < 0)));
-        return { scene: scenes[header.scene] ?? scenes[0], scenes, validation: header.report.findings, userData: { source: header.source, triangles: header.report.triangles } };
+        const first = build();
+        return {
+            scene: first.scene, scenes: first.scenes, validation: header.report.findings, userData: { source: header.source, triangles: header.report.triangles },
+            skeleton, animations: clips, animator: first.animator, instantiate: () => { const b = build(); return { scene: b.scene, animator: b.animator }; },
+        };
     }
 }
 

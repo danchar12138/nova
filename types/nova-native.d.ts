@@ -137,6 +137,422 @@ export interface ImageData {
   data?: ArrayBuffer;
 }
 
+export interface WorldDesc {
+  /** m/s^2 */
+  gravity?: [number, number, number];
+  maxBodies?: number;
+  maxBodyPairs?: number;
+  maxContactConstraints?: number;
+  /** worker threads; 0 = hardware threads minus two. The result does not depend on it. */
+  threads?: number;
+  /** per-step scratch memory; 0 = derived from the limits above */
+  tempMemoryMb?: number;
+}
+
+export interface BodyDesc {
+  /** box | sphere | capsule | cylinder | hull | mesh (mesh is static only) */
+  shape?: string;
+  /** box, metres */
+  halfExtents?: [number, number, number];
+  /** sphere, capsule, cylinder; metres */
+  radius?: number;
+  /** capsule and cylinder: half the length of the straight part, metres */
+  halfHeight?: number;
+  /** hull: x y z per point, metres */
+  points?: number[];
+  /** mesh: x y z per vertex, metres */
+  vertices?: number[];
+  /** mesh: three vertex indices per triangle */
+  indices?: number[];
+  /** centre of the shape relative to the body origin, metres */
+  shapeOffset?: [number, number, number];
+  /** metres */
+  position?: [number, number, number];
+  /** quaternion x y z w */
+  rotation?: [number, number, number, number];
+  /** static | kinematic | dynamic */
+  motion?: string;
+  /** collision layer 0..15 (see Physics.setLayerCollision) */
+  layer?: number;
+  friction?: number;
+  restitution?: number;
+  /** kg/m^3, used when mass is 0 */
+  density?: number;
+  /** kg; 0 = from density and shape volume */
+  mass?: number;
+  /** 1/s */
+  linearDamping?: number;
+  /** 1/s */
+  angularDamping?: number;
+  gravityScale?: number;
+  /** reports overlaps but never pushes anything */
+  sensor?: boolean;
+  allowSleeping?: boolean;
+  /** continuous collision for fast small bodies */
+  continuous?: boolean;
+  /** report begin/end events for this body (sensors always report) */
+  contactEvents?: boolean;
+  /** returned in events and queries */
+  userData?: number;
+}
+
+export interface BodyState {
+  /** metres */
+  position?: [number, number, number];
+  /** quaternion x y z w */
+  rotation?: [number, number, number, number];
+  /** m/s */
+  linearVelocity?: [number, number, number];
+  /** rad/s */
+  angularVelocity?: [number, number, number];
+  /** false while asleep or static */
+  active?: boolean;
+  userData?: number;
+}
+
+export interface RayHit {
+  hit?: boolean;
+  /** handle of the body that was hit */
+  body?: number;
+  userData?: number;
+  /** metres from the origin */
+  distance?: number;
+  point?: [number, number, number];
+  /** surface normal facing the origin */
+  normal?: [number, number, number];
+}
+
+export interface ContactEvent {
+  /** begin | end | sensorBegin | sensorEnd */
+  kind?: string;
+  /** body handles (a < b) */
+  a?: number;
+  b?: number;
+  userDataA?: number;
+  userDataB?: number;
+  /** metres, world space (begin events) */
+  point?: [number, number, number];
+  /** from a to b */
+  normal?: [number, number, number];
+  /** relative speed along the normal at the start of contact, m/s */
+  speed?: number;
+}
+
+export interface ConstraintDesc {
+  /** fixed | point | hinge | distance | slider */
+  type?: string;
+  bodyA?: number;
+  /** 0 = the world */
+  bodyB?: number;
+  /** world-space anchor, metres */
+  anchor?: [number, number, number];
+  /** hinge and slider axis, world space */
+  axis?: [number, number, number];
+  /** hinge: radians, slider: metres, distance: minimum length; ignored when limitMax < limitMin */
+  limitMin?: number;
+  /** hinge: radians, slider: metres, distance: maximum length */
+  limitMax?: number;
+}
+
+export interface CharacterDesc {
+  /** feet position, metres */
+  position?: [number, number, number];
+  /** metres */
+  radius?: number;
+  /** total height in metres */
+  height?: number;
+  /** steeper ground is not walkable */
+  maxSlopeDegrees?: number;
+  /** metres the character walks up without jumping */
+  stepHeight?: number;
+  /** kg, used when pushing bodies */
+  mass?: number;
+  /** N, force limit when pushing dynamic bodies */
+  pushStrength?: number;
+  layer?: number;
+  userData?: number;
+}
+
+export interface CharacterInput {
+  /** wanted horizontal velocity in m/s (y is ignored) */
+  velocity?: [number, number, number];
+  /** upward speed when on the ground, m/s; 0 = no jump */
+  jumpSpeed?: number;
+  /** 0..1, share of the wanted velocity applied while airborne */
+  airControl?: number;
+}
+
+export interface CharacterState {
+  /** feet, metres */
+  position?: [number, number, number];
+  /** m/s */
+  velocity?: [number, number, number];
+  onGround?: boolean;
+  /** standing on ground that is too steep */
+  slipping?: boolean;
+  groundNormal?: [number, number, number];
+  groundBody?: number;
+}
+
+export interface DebugLines {
+  /** 6 floats per line: x0 y0 z0 x1 y1 z1, metres */
+  positions?: number[];
+  /** one 0xAABBGGRR per line */
+  colors?: number[];
+}
+
+export interface WorldStats {
+  bodies?: number;
+  activeBodies?: number;
+  constraints?: number;
+  characters?: number;
+  /** wall time of the last step() call */
+  lastStepMs?: number;
+}
+
+export interface NavBuildDesc {
+  /** x y z per vertex, metres, world space */
+  vertices?: number[];
+  /** three vertex indices per triangle */
+  indices?: number[];
+  /** metres */
+  agentRadius?: number;
+  /** metres */
+  agentHeight?: number;
+  /** metres: highest step an agent walks up */
+  agentMaxClimb?: number;
+  /** degrees */
+  agentMaxSlope?: number;
+  /** voxel size in the xz plane, metres (smaller = more exact and slower) */
+  cellSize?: number;
+  /** voxel size in y, metres */
+  cellHeight?: number;
+  /** tile edge in voxels (re-baking works per tile) */
+  tileSize?: number;
+  /** 7 floats per link: start xyz, end xyz, radius (jumps, ladders); links work both ways */
+  offMeshLinks?: number[];
+}
+
+export interface NavBuildResult {
+  /** navmesh handle */
+  id?: number;
+  /** tiles that contain walkable area */
+  tiles?: number;
+  polygons?: number;
+  bakeMs?: number;
+}
+
+export interface NavPath {
+  /** false: no connection (or the start or end is off the mesh) */
+  found?: boolean;
+  /** true: the path ends at the closest reachable point to the target */
+  partial?: boolean;
+  /** x y z per corner, from the start to the end, metres */
+  points?: number[];
+  /** metres along the path */
+  length?: number;
+}
+
+export interface NavPoint {
+  found?: boolean;
+  point?: [number, number, number];
+}
+
+export interface NavRaycast {
+  /** true when the straight line leaves the walkable area */
+  hit?: boolean;
+  /** where the line stops (the end if nothing was hit) */
+  point?: [number, number, number];
+}
+
+export interface CrowdAgentDesc {
+  /** metres */
+  position?: [number, number, number];
+  /** metres */
+  radius?: number;
+  /** metres */
+  height?: number;
+  /** m/s */
+  maxSpeed?: number;
+  /** m/s^2 */
+  maxAcceleration?: number;
+  /** how strongly it keeps away from other agents */
+  separationWeight?: number;
+}
+
+export interface CrowdAgentState {
+  active?: boolean;
+  position?: [number, number, number];
+  velocity?: [number, number, number];
+  /** walking | offmesh | invalid */
+  state?: string;
+  /** none | moving | waiting | arrived | failed */
+  target?: string;
+}
+
+export interface NavDebugLines {
+  /** 6 floats per line: x0 y0 z0 x1 y1 z1, metres */
+  positions?: number[];
+  /** one 0xAABBGGRR per line */
+  colors?: number[];
+}
+
+export interface SkeletonDesc {
+  /** one per node */
+  names?: string[];
+  /** parent node index, -1 for roots; any order */
+  parents?: number[];
+  /** 10 floats per node: translation xyz, rotation xyzw, scale xyz (local rest pose) */
+  rest?: number[];
+}
+
+export interface ClipChannel {
+  node?: number;
+  /** translation | rotation | scale | weights */
+  path?: string;
+  /** hold the value until the next key instead of interpolating */
+  step?: boolean;
+  /** seconds, ascending */
+  times?: number[];
+  /** 3 (translation, scale), 4 (rotation) or the target count (weights) floats per key */
+  values?: number[];
+}
+
+export interface ClipDesc {
+  name?: string;
+  /** seconds */
+  duration?: number;
+  channels?: ClipChannel[];
+}
+
+export interface AnimLayer {
+  clip?: number;
+  /** seconds into the clip (the caller handles looping) */
+  time?: number;
+  weight?: number;
+  /** blend (weighted average with the other blend layers) | override | additive */
+  mode?: string;
+  /** override and additive: apply only to this node and its descendants; -1 = all */
+  maskRoot?: number;
+}
+
+export interface TwoBoneIk {
+  /** node indices of the three joints (shoulder, elbow, wrist; hip, knee, ankle) */
+  root?: number;
+  mid?: number;
+  end?: number;
+  /** where the end joint should be, model space, metres */
+  target?: [number, number, number];
+  /** the elbow or knee bends toward this point (model space) */
+  pole?: [number, number, number];
+  /** 0..1 */
+  weight?: number;
+}
+
+export interface UiDesc {
+  /** render target size in pixels */
+  width?: number;
+  height?: number;
+  /** density-independent pixels to pixels: 4 draws everything four times as large and re-rasterizes text */
+  dpRatio?: number;
+}
+
+export interface UiBatch {
+  /** 0: untextured */
+  texture?: number;
+  indexStart?: number;
+  indexCount?: number;
+  scissor?: boolean;
+  /** scissor rectangle in pixels */
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface UiFrame {
+  /** 20 bytes each: x, y, u, v (float32), colour (rgba8, premultiplied alpha) */
+  vertexCount?: number;
+  /** uint32 */
+  indexCount?: number;
+  batches?: UiBatch[];
+}
+
+export interface UiTexture {
+  id?: number;
+  width?: number;
+  /** rgba8, premultiplied alpha */
+  height?: number;
+}
+
+export interface UiEvent {
+  /** click | dblclick | change | submit | keydown | focus | blur */
+  type?: string;
+  /** id of the element (or of its nearest ancestor with an id) */
+  element?: string;
+  /** change: the new value; keydown: the key */
+  value?: string;
+  document?: number;
+}
+
+export interface UiBox {
+  /** border box in density-independent pixels */
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  found?: boolean;
+}
+
+export interface AudioDesc {
+  /** false: no sound card, the mix is only produced by `render` (tests, simulations) */
+  device?: boolean;
+  sampleRate?: number;
+}
+
+export interface ListenerDesc {
+  /** metres */
+  position?: [number, number, number];
+  forward?: [number, number, number];
+  up?: [number, number, number];
+}
+
+export interface PlayDesc {
+  sound?: number;
+  /** 0..1 (more amplifies) */
+  volume?: number;
+  /** playback speed factor */
+  pitch?: number;
+  loop?: boolean;
+  /** true: position, distance and occlusion shape the sound */
+  spatial?: boolean;
+  position?: [number, number, number];
+  /** metres: full volume inside */
+  minDistance?: number;
+  /** metres: silent beyond */
+  maxDistance?: number;
+  /** 1 = inverse distance */
+  rolloff?: number;
+}
+
+export interface SourceInfo {
+  playing?: boolean;
+  /** degrees: 0 straight ahead, +90 to the right, +-180 behind */
+  bearing?: number;
+  /** degrees: +90 straight up */
+  elevation?: number;
+  /** metres */
+  distance?: number;
+  /** 0..1 from distance */
+  attenuation?: number;
+  /** 0..1 as set by the caller */
+  occlusion?: number;
+  /** volume x attenuation x occlusion factor, what the mixer applies */
+  gain?: number;
+  /** -1 left .. +1 right */
+  pan?: number;
+}
+
 export interface Native {
   /**
    * Creates a GPU buffer. Storage buffers get bindless descriptor indices in the result.
@@ -280,6 +696,535 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   assetCook(path: string, scale: number): string;
+  /**
+   * Creates the physics world (replaces an existing one). Units are metres, kilograms and seconds.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsCreate(desc: WorldDesc): void;
+  /** Destroys the world and every body in it. */
+  physicsDestroy(): void;
+  /** True while a world exists. */
+  physicsAlive(): boolean;
+  /**
+   * Creates a body and returns its handle.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsCreateBody(desc: BodyDesc): number;
+  /**
+   * Creates one body per 28 bytes (7 float32: x y z qx qy qz qw) of `transforms`, all with the shape and material of `desc`
+   * (its position and rotation are ignored). Much faster than calling physicsCreateBody in a loop.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsCreateBodies(desc: BodyDesc, transforms: ArrayBufferView | ArrayBuffer): number[];
+  /**
+   * Removes a body.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsRemoveBody(id: number): void;
+  /** True while the handle refers to a live body. */
+  physicsBodyValid(id: number): boolean;
+  /**
+   * Teleports a body (metres, quaternion x y z w); wakes it up.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsSetTransform(id: number, position: [number, number, number], rotation: [number, number, number, number]): void;
+  /**
+   * Moves a kinematic body to a pose over `dt` seconds so that bodies it touches get the right velocity.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsMoveKinematic(id: number, position: [number, number, number], rotation: [number, number, number, number], dt: number): void;
+  /**
+   * Sets linear (m/s) and angular (rad/s) velocity.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsSetVelocity(id: number, linear: [number, number, number], angular: [number, number, number]): void;
+  /**
+   * Applies an impulse (N*s) at the centre of mass, or at `point` (world space, metres) when given 3 numbers.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsApplyImpulse(id: number, impulse: [number, number, number], point: number[]): void;
+  /**
+   * Applies a force (N) for the next step.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsApplyForce(id: number, force: [number, number, number]): void;
+  /**
+   * Pose, velocities and activity of one body.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsBodyState(id: number): BodyState;
+  /**
+   * Makes layers `a` and `b` (0..15) collide or not. Applies to all bodies; all pairs collide by default.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsSetLayerCollision(a: number, b: number, collide: boolean): void;
+  /**
+   * Advances the world by `dt` seconds (use a fixed step, at most 0.1 s) with `substeps` collision sub-steps.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsStep(dt: number, substeps: number): void;
+  /**
+   * Writes 32-byte records (u32 handle, f32 x y z, f32 qx qy qz qw) for every awake body into `out`; returns the record count
+   * (larger than out.byteLength / 32 means the buffer was too small and the rest was dropped).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsReadActive(out: ArrayBufferView | ArrayBuffer): number;
+  /**
+   * Returns and clears the contact and sensor events collected by the steps since the last call.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsDrainEvents(): ContactEvent[];
+  /**
+   * Closest hit of a ray (direction need not be normalized) against bodies on the layers in `layerMask` (bit n = layer n),
+   * ignoring sensors and the body `ignoreBody` (0 = none).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsRaycast(origin: [number, number, number], direction: [number, number, number], maxDistance: number, layerMask: number, ignoreBody: number): RayHit;
+  /**
+   * Closest hit of a sphere swept along `direction` (see physicsRaycast).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsSweepSphere(origin: [number, number, number], direction: [number, number, number], maxDistance: number, radius: number, layerMask: number, ignoreBody: number): RayHit;
+  /**
+   * Handles of the bodies overlapping a sphere (metres).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsOverlapSphere(center: [number, number, number], radius: number, layerMask: number): number[];
+  /**
+   * Creates a constraint between two bodies (or a body and the world).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsCreateConstraint(desc: ConstraintDesc): number;
+  /**
+   * Removes a constraint.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsRemoveConstraint(id: number): void;
+  /**
+   * Creates a kinematic character controller (capsule, walks stairs and slopes, pushes bodies).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsCreateCharacter(desc: CharacterDesc): number;
+  /**
+   * Removes a character.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsRemoveCharacter(id: number): void;
+  /**
+   * Moves a character for `dt` seconds with the given wishes; call it once per step, before physicsStep.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsUpdateCharacter(id: number, input: CharacterInput, dt: number): CharacterState;
+  /**
+   * Teleports a character (feet position, metres) and clears its velocity.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsTeleportCharacter(id: number, position: [number, number, number]): void;
+  /**
+   * Wireframe lines of the bodies within `radius` metres of `center`, and of all constraints.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsDebugLines(center: [number, number, number], radius: number, shapes: boolean): DebugLines;
+  /**
+   * Hash of the exact simulation state, as 16 hex digits. Equal hashes mean identical state.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsStateHash(): string;
+  /**
+   * Body, constraint and character counts and the wall time of the last step.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsStats(): WorldStats;
+  /**
+   * Bakes a navigation mesh from triangles (metres, world space). Takes from milliseconds to seconds depending on the area and cell size.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navBuild(desc: NavBuildDesc): NavBuildResult;
+  /**
+   * Destroys a navigation mesh and the crowds that use it.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navDestroy(id: number): void;
+  /**
+   * Replaces the geometry and re-bakes the tiles that overlap the box (min and max corner, metres); returns the number of tiles baked.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navRebuild(id: number, vertices: number[], indices: number[], boundsMin: [number, number, number], boundsMax: [number, number, number]): number;
+  /**
+   * Shortest path between two points; each end is snapped to the mesh within `extents` (half size of the search box, metres).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navFindPath(id: number, start: [number, number, number], end: [number, number, number], extents: [number, number, number]): NavPath;
+  /**
+   * The closest point on the mesh within `extents` of `point`.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navNearestPoint(id: number, point: [number, number, number], extents: [number, number, number]): NavPoint;
+  /**
+   * Walks a straight line over the mesh and reports where it leaves the walkable area.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navRaycast(id: number, start: [number, number, number], end: [number, number, number], extents: [number, number, number]): NavRaycast;
+  /**
+   * A random point on the mesh; r0, r1 and r2 are numbers in [0, 1) from the caller's seeded generator.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navRandomPoint(id: number, r0: number, r1: number, r2: number): NavPoint;
+  /**
+   * Outline of every polygon (and off-mesh link) as lines.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navDebugLines(id: number): NavDebugLines;
+  /**
+   * Creates a crowd that moves agents over a navigation mesh with local avoidance.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdCreate(navId: number, maxAgents: number, maxAgentRadius: number): number;
+  /**
+   * Destroys a crowd.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdDestroy(crowd: number): void;
+  /**
+   * Adds an agent and returns its index.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdAddAgent(crowd: number, desc: CrowdAgentDesc): number;
+  /**
+   * Removes an agent.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdRemoveAgent(crowd: number, agent: number): void;
+  /**
+   * Sends an agent to a point (snapped to the mesh within 2 m).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdSetTarget(crowd: number, agent: number, target: [number, number, number]): void;
+  /**
+   * Stops an agent.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdStop(crowd: number, agent: number): void;
+  /**
+   * Advances all agents by `dt` seconds.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdUpdate(crowd: number, dt: number): void;
+  /**
+   * Position, velocity and movement state of one agent.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdAgent(crowd: number, agent: number): CrowdAgentState;
+  /**
+   * Writes 32-byte records (u32 agent, f32 position xyz, f32 velocity xyz, u32 flags) of all active agents into `out`; returns the count.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdReadAgents(crowd: number, out: ArrayBufferView | ArrayBuffer): number;
+  /**
+   * Hash of all agent positions and velocities, 16 hex digits.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdHash(crowd: number): string;
+  /**
+   * Creates a skeleton (the node hierarchy of a model with its rest pose) and returns its handle.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animCreateSkeleton(desc: SkeletonDesc): number;
+  /**
+   * Creates a clip for a skeleton from keyframe channels.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animCreateClip(skeleton: number, desc: ClipDesc): number;
+  /**
+   * Defines a skin: the node index of each joint and the inverse bind matrices (16 floats per joint, column-major).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animCreateSkin(skeleton: number, jointNodes: number[], inverseBind: number[]): number;
+  /**
+   * Creates an animation instance (the current pose of one character) of a skeleton.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animCreateInstance(skeleton: number): number;
+  /**
+   * Destroys an instance.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animDestroyInstance(instance: number): void;
+  /**
+   * Destroys a skeleton with its clips, skins and instances.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animDestroy(skeleton: number): void;
+  /**
+   * Poses an instance: applies the layers in order, then the IK constraints, then computes the model matrices.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animEvaluate(instance: number, layers: AnimLayer[], ik: TwoBoneIk[]): void;
+  /**
+   * Writes the skin matrices of `skin` (16 float32 per joint) into `out`; returns the joint count.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animReadSkin(instance: number, skin: number, out: ArrayBufferView | ArrayBuffer): number;
+  /**
+   * Writes the model-space matrices of all nodes (16 float32 each) into `out`; returns the node count.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animReadModel(instance: number, out: ArrayBufferView | ArrayBuffer): number;
+  /**
+   * Morph target weights of a node after the last evaluation (empty when no clip animates them).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animMorphWeights(instance: number, node: number): number[];
+  /**
+   * Index of the node called `name` in the skeleton, or 4294967295 when there is none.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animNodeIndex(skeleton: number, name: string): number;
+  /**
+   * Length of a clip in seconds.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animClipDuration(clip: number): number;
+  /**
+   * Creates the UI context for a render target of `desc.width` x `desc.height` pixels.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiInit(desc: UiDesc): void;
+  /**
+   * Changes the render target size and the density-independent pixel ratio (layout and text are redone at the new size).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiResize(desc: UiDesc): void;
+  /**
+   * Loads a font file (ttf, otf, ttc). A path starting with "system:" names a file of the Windows font folder (for example "system:msyh.ttc").
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiLoadFont(path: string, family: string, fallback: boolean, bold: boolean, italic: boolean): void;
+  /**
+   * Loads an RML document from text, or from a project path when `isPath`, and shows it. Returns the document id.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiLoadDocument(source: string, isPath: boolean): number;
+  /**
+   * Shows or hides a document.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiShowDocument(doc: number, show: boolean): void;
+  /**
+   * Closes a document.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiCloseDocument(doc: number): void;
+  /**
+   * Advances UI time (animations, transitions) by `dt` seconds and lays the documents out.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiUpdate(dt: number): void;
+  /**
+   * Collects the draw data of this frame (counts and batches); read the vertices and indices with uiReadVertices / uiReadIndices.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiRender(): UiFrame;
+  /**
+   * Copies the frame's vertices (20 bytes each) into `out`; returns the number of vertices written.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiReadVertices(out: ArrayBufferView | ArrayBuffer): number;
+  /**
+   * Copies the frame's uint32 indices into `out`; returns the number of indices written.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiReadIndices(out: ArrayBufferView | ArrayBuffer): number;
+  /**
+   * Textures created since the last call (font atlases, images): rgba8, premultiplied alpha; fetch the pixels with uiReadTexture.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiNewTextures(): UiTexture[];
+  /**
+   * Ids of the textures that are no longer used.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiReleasedTextures(): number[];
+  /**
+   * Copies the pixels of texture `id` into `out`; returns the byte count.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiReadTexture(id: number, out: ArrayBufferView | ArrayBuffer): number;
+  /**
+   * Mouse position in pixels of the render target.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiMouseMove(x: number, y: number): void;
+  /**
+   * Mouse button 0 (left), 1 (right), 2 (middle) pressed or released.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiMouseButton(button: number, down: boolean): void;
+  /**
+   * Mouse wheel, positive scrolls down.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiMouseWheel(dy: number): void;
+  /**
+   * Key pressed or released, by SDL key name ("A", "Return", "Escape", "Left", ...).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiKey(name: string, down: boolean): void;
+  /**
+   * Typed text (UTF-8) for the focused input element.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiText(utf8: string): void;
+  /**
+   * Events since the last call: click, dblclick, change, submit, keydown, focus, blur on elements that have an id.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiPollEvents(): UiEvent[];
+  /**
+   * Replaces the content of an element with RML (an empty id means the document itself).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiSetInnerRml(doc: number, id: string, rml: string): void;
+  /**
+   * The RML content of an element.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiGetInnerRml(doc: number, id: string): string;
+  /**
+   * Sets an inline style property (for example "width", "300dp"); an empty value removes it.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiSetProperty(doc: number, id: string, name: string, value: string): void;
+  /**
+   * Sets an attribute of an element.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiSetAttribute(doc: number, id: string, name: string, value: string): void;
+  /**
+   * Adds or removes a class of an element.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiSetClass(doc: number, id: string, cls: string, on: boolean): void;
+  /**
+   * The value of a form control (input, select, textarea).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiGetValue(doc: number, id: string): string;
+  /**
+   * Sets the value of a form control.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiSetValue(doc: number, id: string, value: string): void;
+  /**
+   * The border box of an element in density-independent pixels (`found` is false when there is no such element).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiBox(doc: number, id: string): UiBox;
+  /**
+   * True while the mouse is over an element of the UI (the game should then ignore the click).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiHovering(): boolean;
+  /**
+   * Starts the audio engine. `desc.device` false runs without a sound card (the mix is produced by audioRender only).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioInit(desc: AudioDesc): void;
+  /**
+   * True when sound reaches a real device (false when silent or without a device).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioHasDevice(): boolean;
+  /**
+   * Creates a sound from interleaved float samples (-1..1).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioCreateSound(samples: number[], sampleRate: number, channels: number, name: string): number;
+  /**
+   * Decodes a wav, mp3 or flac file given as bytes into a sound.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioLoadSound(bytes: ArrayBufferView | ArrayBuffer, name: string): number;
+  /**
+   * Releases a sound (sources already playing keep their own reference to the data until they end).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioDestroySound(sound: number): void;
+  /**
+   * Length of a sound in seconds.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSoundDuration(sound: number): number;
+  /**
+   * Starts playing a sound; returns the source handle.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioPlay(desc: PlayDesc): number;
+  /**
+   * Stops a source.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioStop(source: number): void;
+  /**
+   * Moves a spatial source (metres, world space).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSetPosition(source: number, position: [number, number, number]): void;
+  /**
+   * Sets how much geometry blocks a source: 0 clear, 1 fully blocked.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSetOcclusion(source: number, occlusion: number): void;
+  /**
+   * Changes a source's volume.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSetVolume(source: number, volume: number): void;
+  /**
+   * Changes a source's pitch (playback speed factor).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSetPitch(source: number, pitch: number): void;
+  /**
+   * The spatial values the mixer uses for a source: bearing, elevation, distance, attenuation, occlusion, gain, pan.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSourceInfo(source: number): SourceInfo;
+  /**
+   * Position and orientation of the listener.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSetListener(listener: ListenerDesc): void;
+  /**
+   * Master volume (1 = unchanged).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSetMasterVolume(volume: number): void;
+  /**
+   * Frees finished sources; call once per frame.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioUpdate(): void;
+  /**
+   * Number of sources that are playing.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioActive(): number;
+  /**
+   * Without a device: mixes `frames` stereo frames (float32, interleaved) into `out`; returns the frames written.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioRender(frames: number, out: ArrayBufferView | ArrayBuffer): number;
+  /**
+   * Stores the result of this run (a JSON object text); the engine prints it in the run summary under "sim".
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  simReport(json: string): void;
+  /**
+   * Ends the run after the current frame (the summary carries the last reported result).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  simFinish(): void;
   /** Writes a log record. level: 1 debug, 2 info, 3 warn, 4 error. */
   log(level: number, text: string): void;
   /** Monotonic milliseconds since the process started. */

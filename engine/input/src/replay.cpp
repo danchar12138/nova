@@ -18,6 +18,7 @@ const char* typeName(Type t) {
         case Type::MouseMove: return "mouse_move";
         case Type::MouseButton: return "mouse_button";
         case Type::Wheel: return "wheel";
+        case Type::Text: return "text";
     }
     return "key";
 }
@@ -29,6 +30,7 @@ json toJsonValue(const platform::InputEvent& e) {
         case Type::MouseMove: j["x"] = e.x; j["y"] = e.y; break;
         case Type::MouseButton: j["button"] = e.button; j["down"] = e.down; j["x"] = e.x; j["y"] = e.y; break;
         case Type::Wheel: j["x"] = e.x; j["y"] = e.y; break;
+        case Type::Text: j["text"] = e.key; break;
     }
     return j;
 }
@@ -59,8 +61,11 @@ Result<platform::InputEvent> eventFromValue(const json& j, const std::string& wh
         e.type = Type::Wheel;
         e.x = j.value("x", 0.0f);
         e.y = j.value("y", 0.0f);
+    } else if (type == "text") {
+        e.type = Type::Text;
+        e.key = j.value("text", std::string());
     } else {
-        return makeError(err::CTL_2, where + ": unknown event type '" + type + "' (key, mouse_move, mouse_button, wheel)");
+        return makeError(err::CTL_2, where + ": unknown event type '" + type + "' (key, mouse_move, mouse_button, wheel, text)");
     }
     return e;
 }

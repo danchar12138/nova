@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "seed": 7,
+  "events": [
+    { "frame": 5, "type": "key", "key": "W", "down": true },
+    { "frame": 70, "type": "key", "key": "W", "down": false },
+    { "frame": 80, "type": "key", "key": "Space", "down": true },
+    { "frame": 82, "type": "key", "key": "Space", "down": false },
+    { "frame": 180, "type": "key", "key": "J", "down": true },
+    { "frame": 182, "type": "key", "key": "J", "down": false }
+  ],
+  "checks": [
+    { "frame": 75, "eval": "game.position[2] < -3", "equals": true },
+    { "frame": 90, "eval": "game.position[1] > 0.3", "equals": true },
+    { "frame": 170, "eval": "game.position[1] < 0.1", "equals": true },
+    { "frame": 190, "eval": "game.sinceAttack < 0.45", "equals": true },
+    { "frame": 190, "eval": "game.state", "equals": "playing" }
+  ]
+}

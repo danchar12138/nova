@@ -1,0 +1,286 @@
+// User interface (PLAN section 12.9): HTML/CSS-like documents (RML, RmlUi) with FreeType text, drawn into the renderer's UI layer.
+// Chinese, English and digits mix freely; `scale` multiplies every size and re-rasterizes the glyphs, so text stays sharp at 4x.
+//
+//   const ui = new UI(renderer, { scale: 1 });
+//   ui.loadDefaultFonts();                                   // Segoe UI + Microsoft YaHei from the Windows font folder
+//   const hud = ui.load(`<rml><head><style>body { font-family: "Segoe UI"; color: white; } #hp { font-size: 20dp; }</style></head>
+//                        <body><div id="hp">HP 100 生命值</div><button id="start">开始游戏</button></body></rml>`);
+//   hud.on("click", "start", () => startGame());
+//   onFrame(() => { hud.element("hp").text = `HP ${player.hp}`; ui.frame(time.delta); renderer.render(scene, camera); });
+//
+// `ui.frame(dt)` forwards the mouse and keyboard, advances animations, draws, and installs the result as `renderer.ui`
+// (so the upscaler and frame generation see it as a separate layer). Call it before `renderer.render`.
+
+import { native } from "nova-native";
+import type { UiBatch } from "nova-native";
+import { input, type InputEvent } from "./input";
+import {
+    BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createComputePipeline,
+    createSampler, createTexture,
+} from "./gpu";
+import type { Renderer } from "./render";
+
+/** Options of `UI`: render size, dp scale (pixels per dp) and input forwarding. */
+export interface UIOptions {
+    /** Render target size in pixels; default the renderer's output size. */
+    width?: number;
+    height?: number;
+    /** Density-independent pixel ratio: 1 dp is `scale` pixels. Use 2 or 4 for high-resolution output. Default 1. */
+    scale?: number;
+    /** Forward the engine's mouse and keyboard to the UI each frame (default true). */
+    forwardInput?: boolean;
+}
+
+/** Options of `UI.loadFont`: font family, fallback for missing glyphs, bold and italic. */
+export interface FontOptions {
+    family: string;
+    /** Used for characters the family lacks (for example CJK glyphs). */
+    fallback?: boolean;
+    bold?: boolean;
+    italic?: boolean;
+}
+
+/** An event raised by a UI document (click, change, submit, key, focus) for `on(...)` handlers. */
+export interface UIEvent {
+    type: "click" | "dblclick" | "change" | "submit" | "keydown" | "focus" | "blur";
+    /** Id of the element (or of its nearest ancestor with an id). */
+    element: string;
+    /** change: the new value. */
+    value: string;
+    document: UIDocument;
+}
+
+/** An element of a document, addressed by id. */
+export class UIElement {
+    constructor(readonly document: UIDocument, readonly id: string) {}
+    /** The RML content (set it to replace the content; plain text works, `<`, `&` need escaping). */
+    get html(): string { return native.uiGetInnerRml(this.document.id, this.id); }
+    set html(rml: string) { native.uiSetInnerRml(this.document.id, this.id, rml); }
+    /** Plain text content (escaped for you). */
+    set text(value: string | number) {
+        native.uiSetInnerRml(this.document.id, this.id, String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"));
+    }
+    get text(): string { return this.html.replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"); }
+    /** Value of an input, select or textarea. */
+    get value(): string { return native.uiGetValue(this.document.id, this.id); }
+    set value(v: string) { native.uiSetValue(this.document.id, this.id, v); }
+    /** Sets an inline style (`el.style("width", "300dp")`); an empty value removes it. */
+    style(name: string, value: string): this { native.uiSetProperty(this.document.id, this.id, name, value); return this; }
+    attr(name: string, value: string): this { native.uiSetAttribute(this.document.id, this.id, name, value); return this; }
+    class(name: string, on = true): this { native.uiSetClass(this.document.id, this.id, name, on); return this; }
+    /** Border box in density-independent pixels; `found` is false when the element does not exist. */
+    get box(): { x: number; y: number; width: number; height: number; found: boolean } {
+        const b = native.uiBox(this.document.id, this.id);
+        return { x: b.x ?? 0, y: b.y ?? 0, width: b.width ?? 0, height: b.height ?? 0, found: !!b.found };
+    }
+}
+
+/** A loaded RML document. */
+export class UIDocument {
+    private readonly handlers: Array<{ type: string; element: string | null; callback: (event: UIEvent) => void }> = [];
+    constructor(readonly ui: UI, readonly id: number) {}
+    element(id: string): UIElement { return new UIElement(this, id); }
+    /** Calls `callback` for events of `type` on the element with this id (null: every element of the document). */
+    on(type: UIEvent["type"], element: string | null, callback: (event: UIEvent) => void): this {
+        this.handlers.push({ type, element, callback });
+        return this;
+    }
+    show(): void { native.uiShowDocument(this.id, true); }
+    hide(): void { native.uiShowDocument(this.id, false); }
+    close(): void { native.uiCloseDocument(this.id); this.ui["documents"].delete(this.id); }
+    /** @internal */
+    dispatch(e: UIEvent): void {
+        for (const h of this.handlers) if (h.type === e.type && (h.element === null || h.element === e.element)) h.callback(e);
+    }
+}
+
+/** The user interface of an application: one per process. */
+export class UI {
+    readonly width: number;
+    readonly height: number;
+    readonly scale: number;
+    private readonly renderer: Renderer;
+    private readonly documents = new Map<number, UIDocument>();
+    private readonly textures = new Map<number, GpuTexture>();
+    private readonly texturePixelCounts = new Map<number, number>();
+    private readonly sampler: GpuSampler;
+    private pipeline: GraphicsPipeline | null = null;
+    private resolve: ComputePipeline | null = null;
+    private premult: GpuTexture;
+    private layer: GpuTexture;
+    private vertexBuffer: GpuBuffer | null = null;
+    private indexBuffer: GpuBuffer | null = null;
+    private vertexBytes = new Uint8Array(0);
+    private indexBytes = new Uint8Array(0);
+    private whiteTexture: GpuTexture;
+    private unsubscribe: (() => void) | null = null;
+    private disposed = false;
+    private forward: boolean;
+    /** Batches and vertices of the last frame (for tests and statistics). */
+    lastFrame = { vertices: 0, indices: 0, batches: 0 };
+
+    constructor(renderer: Renderer, options: UIOptions = {}) {
+        this.renderer = renderer;
+        this.width = options.width ?? renderer.width;
+        this.height = options.height ?? renderer.height;
+        this.scale = options.scale ?? 1;
+        this.forward = options.forwardInput ?? true;
+        native.uiInit({ width: this.width, height: this.height, dpRatio: this.scale });
+        this.sampler = createSampler({ filter: "linear", address: "clamp", name: "ui sampler" });
+        this.premult = createTexture({ width: this.width, height: this.height, format: "rgba8unorm", usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "ui premultiplied" });
+        this.layer = createTexture({ width: this.width, height: this.height, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "ui layer" });
+        this.whiteTexture = createTexture({ width: 1, height: 1, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst, name: "ui white" });
+        this.whiteTexture.write(new Uint8Array([255, 255, 255, 255]));
+        if (this.forward) this.unsubscribe = input.onEvent((e) => this.onInput(e));
+    }
+
+    /** The finished UI image (rgba8, sRGB encoded, straight alpha): what `renderer.ui` shows. */
+    get texture(): GpuTexture { return this.layer; }
+
+    /** Total number of texels of the glyph atlases and images the UI holds (grows with the scale: glyphs are re-rasterized). */
+    get texturePixels(): number {
+        let n = 0;
+        for (const v of this.texturePixelCounts.values()) n += v;
+        return n;
+    }
+
+    /** Loads a font. `path` is a project file, or `system:<file>` for a file of the Windows font folder. */
+    loadFont(path: string, options: FontOptions): void {
+        native.uiLoadFont(path, options.family, options.fallback ?? false, options.bold ?? false, options.italic ?? false);
+    }
+    /** Loads "Segoe UI" (regular, bold, italic) for Latin text and digits and Microsoft YaHei as the fallback for Chinese. */
+    loadDefaultFonts(): void {
+        this.loadFont("system:segoeui.ttf", { family: "Segoe UI" });
+        this.loadFont("system:segoeuib.ttf", { family: "Segoe UI", bold: true });
+        this.loadFont("system:segoeuii.ttf", { family: "Segoe UI", italic: true });
+        this.loadFont("system:msyh.ttc", { family: "Microsoft YaHei", fallback: true });
+        this.loadFont("system:msyhbd.ttc", { family: "Microsoft YaHei", fallback: true, bold: true });
+    }
+
+    /** Loads a document from RML text. */
+    load(rml: string): UIDocument {
+        return this.register(native.uiLoadDocument(rml, false));
+    }
+    /** Loads a document from a project file. */
+    loadFile(path: string): UIDocument {
+        return this.register(native.uiLoadDocument(path, true));
+    }
+    private register(id: number): UIDocument {
+        const doc = new UIDocument(this, id);
+        this.documents.set(id, doc);
+        return doc;
+    }
+
+    /** Changes the density-independent pixel ratio (layout and glyphs are redone). */
+    setScale(scale: number): void {
+        (this as { scale: number }).scale = scale;
+        native.uiResize({ width: this.width, height: this.height, dpRatio: scale });
+    }
+
+    /** True while the mouse is over an element of the UI: the game should not also react to the click. */
+    get hovering(): boolean { return native.uiHovering(); }
+
+    private onInput(e: InputEvent): void {
+        switch (e.type) {
+            case "mouse_move": native.uiMouseMove(Math.round(e.x), Math.round(e.y)); break;
+            case "mouse_button":
+                if (e.x !== undefined && e.y !== undefined) native.uiMouseMove(Math.round(e.x), Math.round(e.y));
+                native.uiMouseButton(e.button === 1 ? 0 : e.button === 3 ? 1 : 2, e.down);
+                break;
+            case "wheel": native.uiMouseWheel(-e.y); break;
+            case "key": native.uiKey(e.key, e.down); break;
+            case "text": native.uiText(e.text); break;
+        }
+    }
+
+    /** Advances the UI by `dt` seconds, delivers events to the `on` handlers, draws, and installs the result as `renderer.ui`. */
+    frame(dt: number): void {
+        this.update(dt);
+        this.draw();
+        this.renderer.ui = this.layer;
+    }
+
+    /** Advances animations and layout, and delivers the events of the elements. */
+    update(dt: number): void {
+        native.uiUpdate(dt);
+        for (const e of native.uiPollEvents()) {
+            const doc = this.documents.get(e.document ?? 0);
+            if (!doc) continue;
+            doc.dispatch({ type: e.type as UIEvent["type"], element: e.element ?? "", value: e.value ?? "", document: doc });
+        }
+    }
+
+    private uploadTextures(): void {
+        for (const id of native.uiReleasedTextures()) {
+            this.textures.get(id)?.dispose();
+            this.textures.delete(id);
+            this.texturePixelCounts.delete(id);
+        }
+        for (const t of native.uiNewTextures()) {
+            const w = t.width!, h = t.height!;
+            const bytes = new Uint8Array(w * h * 4);
+            native.uiReadTexture(t.id!, bytes);
+            const tex = createTexture({ width: w, height: h, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst, name: `ui texture ${t.id}` });
+            tex.write(bytes);
+            this.textures.set(t.id!, tex);
+            this.texturePixelCounts.set(t.id!, w * h);
+        }
+    }
+
+    /** Draws the documents into the UI layer (called by `frame`). */
+    draw(): void {
+        const frame = native.uiRender();
+        this.uploadTextures();
+        const vertexCount = frame.vertexCount ?? 0, indexCount = frame.indexCount ?? 0;
+        const batches = (frame.batches ?? []) as UiBatch[];
+        this.lastFrame = { vertices: vertexCount, indices: indexCount, batches: batches.length };
+        this.pipeline ??= new GraphicsPipeline({ file: "nova/ui.slang", vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: ["rgba8unorm"], blend: "alpha", cull: "none", name: "nova ui" });
+        this.resolve ??= createComputePipeline({ file: "nova/uiresolve.slang", entry: "main", name: "nova ui resolve" });
+        if (vertexCount === 0) {
+            this.premult.clear([0, 0, 0, 0]);
+        } else {
+            if (this.vertexBytes.length < vertexCount * 20) this.vertexBytes = new Uint8Array(Math.max(vertexCount * 20, this.vertexBytes.length * 2));
+            if (this.indexBytes.length < indexCount * 4) this.indexBytes = new Uint8Array(Math.max(indexCount * 4, this.indexBytes.length * 2));
+            native.uiReadVertices(this.vertexBytes);
+            native.uiReadIndices(this.indexBytes);
+            if (!this.vertexBuffer || this.vertexBuffer.size < this.vertexBytes.length) {
+                this.vertexBuffer?.dispose();
+                this.vertexBuffer = createBuffer({ size: this.vertexBytes.length, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "ui vertices" });
+            }
+            if (!this.indexBuffer || this.indexBuffer.size < this.indexBytes.length) {
+                this.indexBuffer?.dispose();
+                this.indexBuffer = createBuffer({ size: this.indexBytes.length, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "ui indices" });
+            }
+            this.vertexBuffer.write(this.vertexBytes.subarray(0, vertexCount * 20));
+            this.indexBuffer.write(this.indexBytes.subarray(0, indexCount * 4));
+            let first = true;
+            for (const b of batches) {
+                const tex = b.texture ? this.textures.get(b.texture) : undefined;
+                this.pipeline.draw({
+                    vertices: this.vertexBuffer, indices: this.indexBuffer, tex: tex ?? this.whiteTexture, samp: this.sampler,
+                    indexStart: b.indexStart ?? 0, textured: tex ? 1 : 0, hasScissor: b.scissor ? 1 : 0, pad: 0,
+                    viewport: [this.width, this.height], pad2: [0, 0], scissor: [b.x ?? 0, b.y ?? 0, b.width ?? 0, b.height ?? 0],
+                }, { targets: [this.premult], vertexCount: b.indexCount ?? 0, ...(first ? { clearColor: [0, 0, 0, 0] as const } : {}) });
+                first = false;
+            }
+        }
+        this.resolve.dispatchThreads({ source: this.premult, output: this.layer.uav, size: [this.width, this.height] }, [this.width, this.height]);
+    }
+
+    dispose(): void {
+        if (this.disposed) return;
+        this.disposed = true;
+        this.unsubscribe?.();
+        for (const t of this.textures.values()) t.dispose();
+        this.textures.clear();
+        this.texturePixelCounts.clear();
+        this.vertexBuffer?.dispose();
+        this.indexBuffer?.dispose();
+        this.premult.dispose();
+        this.layer.dispose();
+        this.whiteTexture.dispose();
+        this.sampler.dispose();
+        this.pipeline?.dispose();
+        this.resolve?.dispose();
+    }
+}

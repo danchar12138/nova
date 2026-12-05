@@ -22,3 +22,8 @@
 | Node.js（便携） | 24.15.0 | sha256 见 `third_party/downloads.json` | MIT | `nova fetch` 下载，仅供 `nova check`/`nova lint` 运行 tsc | P2 |
 | TypeScript | 6.0.3 | sha256 见 `third_party/downloads.json` | Apache-2.0 | `nova fetch` 下载 npm 包 | P2 |
 | NVIDIA FLIP | 提交 d3ab02a4425eb167d8a4021b382a2bafc6e6c838 | 单头文件 FLIP.h（约 127 KB） | BSD-3-Clause | 复制到 `third_party/flip/FLIP.h`，由 `tools/flip` 编成 `nova_flip.exe`（ADR 0006） | P3 |
+| Jolt Physics | v5.7.0 (cf16769bb0ede9c45d57d06068ff0689e9702f5c) | git 子模块 `third_party/jolt` | MIT | 静态库；开启 CROSS_PLATFORM_DETERMINISTIC（`engine/physics`） | P6 |
+| Recast & Detour | v1.6.0 (6dc1667f580357e8a2154c28b7867bea7e8ad3a7) | git 子模块 `third_party/recast` | zlib | 静态库；Recast（烘焙）、Detour（查询）、DetourCrowd（群体）（`engine/nav`） | P6 |
+| FreeType | VER-2-14-3 (0a0221a1347e2f1e07c395263540026e9a0aa7c7) | git 子模块 `third_party/freetype` | FTL（可选 GPL） | 静态库，只用它栅格化字形（`engine/ui`） | P6 |
+| RmlUi | 6.3 (ba95ffe8bfb6370efb2cdcca927eaad4710c5413) | git 子模块 `third_party/rmlui` | MIT | 静态库，只做版面和命令合并，没有 GPU 代码（`engine/ui`） | P6 |
+| miniaudio | 0.11.26 (877ea4a7c2601c7b0f2a44e83dfac42e6470fea6) | git 子模块 `third_party/miniaudio` | 公有领域 / MIT-0 | 单头文件，解码和设备输出（`engine/audio`） | P6 |

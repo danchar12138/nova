@@ -3,6 +3,14 @@
 export * from "./app";
 export * from "./debug";
 export * from "./debugdraw";
+export * from "./debugview";
+export * from "./physics";
+export * from "./nav";
+export * from "./anim";
+export * from "./ui";
+export * from "./audio";
+export * from "./save";
+export { sim } from "./sim";
 export * from "./input";
 export { Random, random } from "./random";
 export * from "./gpu";

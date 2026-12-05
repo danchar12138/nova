@@ -30,6 +30,7 @@ struct HostConfig {
     int inspectPort = 0;                // V8 inspector port, 0 = off
     bool deterministic = false;         // seeded Math.random, deterministic Date.now (PLAN section 3.10)
     uint64_t seed = 0;                  // seed of nova.random / Math.random in deterministic mode
+    bool simRun = false;                // started by `nova sim` (native.config.sim)
     bool hdr = false;                   // the HDR render path is on (native.config.hdr)
     std::string renderConfigJson = "{}";   // upscaler, quality, frame generation and Reflex settings (native.config.render)
     uint32_t windowWidth = 1280;        // initial render size in pixels (native.config.width / height)
@@ -64,6 +65,9 @@ public:
 
     /// True when the last load or callback threw: script callbacks are paused until a reload succeeds.
     bool faulted() const;
+    /// `nova sim`: the result the script reported with sim.report (JSON object text, empty when none) and whether it called sim.finish().
+    std::string simResult() const;
+    bool simFinished() const;
     /// Number of successful (re)loads, including the first.
     uint64_t loadCount() const;
     /// Unix time in milliseconds when the most recent reload became active (0 before the first load).

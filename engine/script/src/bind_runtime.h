@@ -140,6 +140,22 @@ inline bool fromJs(Ctx& c, v8::Local<v8::Value> v, std::span<const uint8_t>& out
     return typeError(c, what + " must be an ArrayBuffer or typed array, got " + describe(v));
 }
 
+/// A writable view of an ArrayBuffer or typed array: the native function fills the script's memory directly.
+inline bool fromJs(Ctx& c, v8::Local<v8::Value> v, std::span<uint8_t>& out, const std::string& what) {
+    if (v->IsArrayBufferView()) {
+        v8::Local<v8::ArrayBufferView> view = v.As<v8::ArrayBufferView>();
+        auto* base = static_cast<uint8_t*>(view->Buffer()->Data());
+        out = std::span<uint8_t>(base ? base + view->ByteOffset() : nullptr, view->ByteLength());
+        return true;
+    }
+    if (v->IsArrayBuffer()) {
+        v8::Local<v8::ArrayBuffer> buffer = v.As<v8::ArrayBuffer>();
+        out = std::span<uint8_t>(static_cast<uint8_t*>(buffer->Data()), buffer->ByteLength());
+        return true;
+    }
+    return typeError(c, what + " must be an ArrayBuffer or typed array, got " + describe(v));
+}
+
 // Rejects properties the struct does not have, so a typo like `usge` fails loudly instead of being ignored.
 inline bool checkKnownFields(Ctx& c, v8::Local<v8::Object> obj, std::span<const char* const> known, const std::string& what) {
     v8::Local<v8::Array> names;

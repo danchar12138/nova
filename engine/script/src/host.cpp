@@ -12,6 +12,10 @@
 #include <unordered_map>
 
 #include "host_internal.h"
+#include "../api/physics_api.h"
+#include "../api/ui_api.h"
+#include "../api/audio_api.h"
+#include "../api/sim_api.h"
 #include "nova/core/log.h"
 #include "nova/platform/file_watch.h"
 #include "nova/platform/process.h"
@@ -417,7 +421,7 @@ bool createContext(Host::Impl& impl) {
 
     {
         // Engine options the TS library reads once at startup (deterministic mode and its seed).
-        std::string configJson = std::format("{{\"deterministic\":{},\"seed\":{},\"hdr\":{},\"width\":{},\"height\":{},\"render\":{}}}", impl.cfg.deterministic ? "true" : "false", impl.cfg.seed, impl.cfg.hdr ? "true" : "false",
+        std::string configJson = std::format("{{\"deterministic\":{},\"sim\":{},\"seed\":{},\"hdr\":{},\"width\":{},\"height\":{},\"render\":{}}}", impl.cfg.deterministic ? "true" : "false", impl.cfg.simRun ? "true" : "false", impl.cfg.seed, impl.cfg.hdr ? "true" : "false",
                                         impl.cfg.windowWidth, impl.cfg.windowHeight, impl.cfg.renderConfigJson);
         v8::Local<v8::Value> config;
         if (v8::JSON::Parse(ctx, fromUtf8(isolate, configJson)).ToLocal(&config)) {
@@ -573,6 +577,10 @@ void reloadScripts(Host::Impl& impl) {
 Host::Host() = default;
 
 Host::~Host() {
+    api::physicsDestroy();   // Jolt objects must not outlive the script that created them
+    api::uiShutdown();
+    api::audioShutdown();
+    api::simReset();
     if (impl_) {
         impl_->inspector.reset();
         impl_->context.Reset();
@@ -700,6 +708,8 @@ void Host::requestReload() {
 
 bool Host::faulted() const { return impl_->faulted; }
 uint64_t Host::loadCount() const { return impl_->loads; }
+std::string Host::simResult() const { return api::simResultJson(); }
+bool Host::simFinished() const { return api::simFinished(); }
 int64_t Host::lastLoadUnixMs() const { return impl_->lastLoadMs; }
 
 Result<std::string> Host::eval(const std::string& source, const std::string& name) {

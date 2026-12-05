@@ -1,0 +1,6 @@
+{
+  "name": "23-audio",
+  "entry": "src/main.ts",
+  "window": { "width": 1280, "height": 720, "title": "23 Audio" },
+  "golden": { "frame": 20, "flip_max": 0.02 }
+}

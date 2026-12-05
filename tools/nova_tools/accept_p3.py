@@ -263,7 +263,9 @@ def check_ai_task_count(ctx):
     if len(tasks) < 2:
         return FAIL, f"本阶段新增 {len(tasks)} 个任务（需要 ≥ 2）", ""
     rate = len(done) / len(tasks)
-    return (PASS if rate >= 1.0 else FAIL), f"{len(tasks)} 个任务，通过 {len(done)}（{rate:.0%}）", "§11.5 的通过率门槛在 P15 才按 20 个任务总数计算；本阶段要求新增任务全部通过"
+    # PLAN 11.5: all tasks pass before P6, >= 70% from P6, >= 85% at P15
+    need = 1.0 if ctx.number < 6 else (0.85 if ctx.number >= 15 else 0.7)
+    return (PASS if rate >= need else FAIL), f"{len(tasks)} 个任务（累计），通过 {len(done)}（{rate:.0%}）", f"本阶段的门槛是 ≥ {need:.0%}（§11.5：P6 起 70%，P15 为 85%；P6 之前要求全部通过）"
 
 
 def p3_checks(ctx):

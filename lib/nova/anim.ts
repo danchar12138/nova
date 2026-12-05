@@ -1,0 +1,426 @@
+// Skeletal animation (PLAN section 12.9): skeletons, clips, an Animator that blends clips with crossfades, additive and masked
+// override layers and two-bone IK, and GPU skinning with morph targets (SkinnedMesh). Units are metres and seconds.
+//
+//   const gltf = await new GLTFLoader().loadAsync("assets/hero.glb");
+//   scene.add(gltf.scene);
+//   const anim = gltf.animator!;                       // drives the skinned meshes of gltf.scene
+//   anim.play("idle");
+//   onFixedUpdate((dt) => { anim.play(moving ? "walk" : "idle", { fade: 0.2 }); anim.update(dt); });
+//   anim.setLayer("aim", "aim_pose", { mode: "additive", weight: 0.5 });
+//   anim.setIk("leftFoot", { root: "thigh.L", mid: "shin.L", end: "foot.L", target: [0.1, 0, 0.3], pole: [0, 0.5, 1] });
+//
+// The pose is computed natively (engine/anim); the skin matrices go to a compute shader (nova/skin.slang) that writes the deformed
+// vertices into a per-mesh buffer, so skinned meshes cull, shadow and shade like any other mesh.
+
+import { native } from "nova-native";
+import type { AnimLayer, ClipChannel, TwoBoneIk } from "nova-native";
+import {
+    BufferUsage, ComputePipeline, GpuBuffer, createBuffer, createComputePipeline,
+} from "./gpu";
+import { Box3, Matrix4, Sphere, Vector3 } from "./math";
+import type { GpuGeometry, GpuSceneResources } from "./render/gpuscene";
+import { BufferGeometry } from "./scene/geometry";
+import type { Material } from "./scene/material";
+import { Mesh } from "./scene/mesh";
+
+/** The node hierarchy of a model with its rest pose. One per loaded file. */
+export class Skeleton {
+    readonly handle: number;
+    private readonly index = new Map<string, number>();
+    private disposed = false;
+    constructor(readonly names: string[], readonly parents: number[], rest: number[]) {
+        this.handle = native.animCreateSkeleton({ names, parents, rest });
+        names.forEach((n, i) => { if (!this.index.has(n)) this.index.set(n, i); });
+    }
+    /** Index of the node called `name`; throws when there is none. */
+    nodeIndex(name: string | number): number {
+        if (typeof name === "number") return name;
+        const i = this.index.get(name);
+        if (i === undefined) throw new Error(`skeleton has no node '${name}'. Nodes: ${this.names.slice(0, 20).join(", ")}${this.names.length > 20 ? ", ..." : ""}`);
+        return i;
+    }
+    has(name: string): boolean { return this.index.has(name); }
+    dispose(): void {
+        if (this.disposed) return;
+        this.disposed = true;
+        native.animDestroy(this.handle);
+    }
+}
+
+/** A sampled animation of a skeleton. */
+export class AnimationClip {
+    readonly handle: number;
+    constructor(readonly skeleton: Skeleton, readonly name: string, readonly duration: number, channels: ClipChannel[]) {
+        this.handle = native.animCreateClip(skeleton.handle, { name, duration, channels });
+    }
+}
+
+/** A skin: which nodes are the joints of a mesh and their inverse bind matrices. */
+export class Skin {
+    readonly handle: number;
+    constructor(readonly skeleton: Skeleton, readonly jointNodes: number[], inverseBind: Float32Array) {
+        this.handle = native.animCreateSkin(skeleton.handle, jointNodes, Array.from(inverseBind));
+    }
+    get jointCount(): number { return this.jointNodes.length; }
+}
+
+/** Options of `Animator.play`: looping, speed, crossfade time and start time. */
+export interface PlayOptions {
+    /** Loop the clip (default true). */
+    loop?: boolean;
+    /** Playback speed multiplier (default 1). */
+    speed?: number;
+    /** Crossfade duration in seconds (default 0.2 when something else is playing, else 0). */
+    fade?: number;
+    /** Start time in seconds (default 0). */
+    time?: number;
+}
+
+/** Options of `Animator.setLayer`: blend mode (blend, override, additive), weight and the joint subtree the layer affects. */
+export interface LayerOptions extends PlayOptions {
+    /** blend: weighted average with the other blend layers, override: replaces the pose by `weight`, additive: adds the clip's motion. */
+    mode?: "blend" | "override" | "additive";
+    weight?: number;
+    /** Node (name or index) whose subtree the layer affects; default the whole skeleton. */
+    maskRoot?: string | number;
+}
+
+/** Two-bone IK for `Animator.setIk`: the chain (root, mid, end), the target and the pole point, in model space. */
+export interface IkOptions {
+    root: string | number;
+    mid: string | number;
+    end: string | number;
+    /** Where the end joint should be, model space, metres. */
+    target: [number, number, number];
+    /** The elbow or knee bends toward this model-space point. */
+    pole?: [number, number, number];
+    /** 0..1 (default 1). */
+    weight?: number;
+}
+
+interface LayerState {
+    name: string;
+    clip: AnimationClip;
+    time: number;
+    speed: number;
+    loop: boolean;
+    weight: number;
+    targetWeight: number;
+    fadeRate: number;
+    mode: "blend" | "override" | "additive";
+    maskRoot: number;
+    base: boolean;
+    finished: boolean;
+}
+
+/** Plays and blends clips of one skeleton and exposes the resulting pose. Call `update(dt)` once per frame or fixed step. */
+export class Animator {
+    readonly instance: number;
+    private readonly layers: LayerState[] = [];
+    private readonly ik = new Map<string, IkOptions>();
+    private readonly clips = new Map<string, AnimationClip>();
+    private modelMatrices: Float32Array;
+    private modelDirty = true;
+    private readonly skinCache = new Map<number, { frame: number; data: Float32Array }>();
+    private frame = 0;
+    private disposed = false;
+    /** Called with the clip name when a non-looping clip reaches its end. */
+    onFinished: ((clip: string) => void) | null = null;
+    /** Playback speed of the whole animator (default 1). */
+    speed = 1;
+
+    constructor(readonly skeleton: Skeleton, clips: AnimationClip[] = []) {
+        this.instance = native.animCreateInstance(skeleton.handle);
+        for (const c of clips) this.clips.set(c.name, c);
+        this.modelMatrices = new Float32Array(skeleton.names.length * 16);
+    }
+
+    get clipNames(): string[] { return [...this.clips.keys()]; }
+    /** Name of the base clip that is (fading) in at the moment. */
+    get current(): string | null {
+        let best: LayerState | null = null;
+        for (const l of this.layers) if (l.base && l.targetWeight > 0) best = l;
+        return best?.name ?? null;
+    }
+    /** Normalised time (0..1) of the current base clip. */
+    get progress(): number {
+        let best: LayerState | null = null;
+        for (const l of this.layers) if (l.base && l.targetWeight > 0) best = l;
+        return best ? best.time / Math.max(1e-6, best.clip.duration) : 0;
+    }
+
+    private clipOf(clip: string | AnimationClip): AnimationClip {
+        if (typeof clip !== "string") return clip;
+        const c = this.clips.get(clip);
+        if (!c) throw new Error(`no animation clip '${clip}'. Clips: ${this.clipNames.join(", ") || "(none)"}`);
+        return c;
+    }
+
+    /** Plays a clip on the base layer, crossfading from whatever played before. Playing the same clip again does nothing. */
+    play(clip: string | AnimationClip, options: PlayOptions = {}): this {
+        const c = this.clipOf(clip);
+        const active = this.layers.find((l) => l.base && l.targetWeight > 0);
+        if (active && active.clip === c && !active.finished) {
+            if (options.speed !== undefined) active.speed = options.speed;
+            return this;
+        }
+        const fade = options.fade ?? (active ? 0.2 : 0);
+        for (const l of this.layers) {
+            if (!l.base) continue;
+            l.targetWeight = 0;
+            l.fadeRate = fade > 0 ? 1 / fade : Infinity;
+            if (fade <= 0) l.weight = 0;
+        }
+        this.layers.push({
+            name: c.name, clip: c, time: options.time ?? 0, speed: options.speed ?? 1, loop: options.loop ?? true,
+            weight: fade > 0 ? 0 : 1, targetWeight: 1, fadeRate: fade > 0 ? 1 / fade : Infinity, mode: "blend", maskRoot: -1, base: true, finished: false,
+        });
+        this.prune();
+        return this;
+    }
+
+    /** Sets (or replaces) a named extra layer: an additive or masked override animation on top of the base layer. */
+    setLayer(name: string, clip: string | AnimationClip, options: LayerOptions = {}): this {
+        const c = this.clipOf(clip);
+        const mode = options.mode ?? "override";
+        const maskRoot = options.maskRoot === undefined ? -1 : this.skeleton.nodeIndex(options.maskRoot);
+        const existing = this.layers.find((l) => !l.base && l.name === name);
+        const weight = options.weight ?? 1;
+        if (existing && existing.clip === c) {
+            existing.targetWeight = weight;
+            existing.mode = mode; existing.maskRoot = maskRoot;
+            if (options.speed !== undefined) existing.speed = options.speed;
+            if (options.fade !== undefined) existing.fadeRate = options.fade > 0 ? 1 / options.fade : Infinity;
+            return this;
+        }
+        if (existing) this.layers.splice(this.layers.indexOf(existing), 1);
+        const fade = options.fade ?? 0;
+        this.layers.push({
+            name, clip: c, time: options.time ?? 0, speed: options.speed ?? 1, loop: options.loop ?? true, weight: fade > 0 ? 0 : weight, targetWeight: weight,
+            fadeRate: fade > 0 ? 1 / fade : Infinity, mode, maskRoot, base: false, finished: false,
+        });
+        return this;
+    }
+
+    /** Fades a named layer out and removes it. */
+    clearLayer(name: string, fade = 0.15): this {
+        const l = this.layers.find((x) => !x.base && x.name === name);
+        if (!l) return this;
+        l.targetWeight = 0;
+        l.fadeRate = fade > 0 ? 1 / fade : Infinity;
+        if (fade <= 0) l.weight = 0;
+        return this;
+    }
+
+    /** Adds, updates or (with null) removes a two-bone IK constraint applied after the clips. */
+    setIk(name: string, ik: IkOptions | null): this {
+        if (ik) this.ik.set(name, ik); else this.ik.delete(name);
+        return this;
+    }
+
+    private prune(): void {
+        for (let i = this.layers.length - 1; i >= 0; i--) {
+            const l = this.layers[i];
+            if (l.targetWeight === 0 && l.weight <= 0) this.layers.splice(i, 1);
+        }
+    }
+
+    /** Advances the layers by `dt` seconds and poses the skeleton. */
+    update(dt: number): void {
+        const step = dt * this.speed;
+        for (const l of this.layers) {
+            if (!l.finished) {
+                l.time += step * l.speed;
+                const d = l.clip.duration;
+                if (d > 0) {
+                    if (l.loop) { l.time %= d; if (l.time < 0) l.time += d; }
+                    else if (l.time >= d) { l.time = d; l.finished = true; this.onFinished?.(l.name); }
+                }
+            }
+            if (l.weight !== l.targetWeight) {
+                const delta = l.fadeRate * dt;
+                l.weight = l.weight < l.targetWeight ? Math.min(l.targetWeight, l.weight + delta) : Math.max(l.targetWeight, l.weight - delta);
+            }
+        }
+        this.prune();
+        const layers: AnimLayer[] = this.layers.filter((l) => l.weight > 0).map((l) => ({ clip: l.clip.handle, time: l.time, weight: l.weight, mode: l.mode, maskRoot: l.maskRoot }));
+        const ik: TwoBoneIk[] = [];
+        for (const k of this.ik.values()) {
+            ik.push({
+                root: this.skeleton.nodeIndex(k.root), mid: this.skeleton.nodeIndex(k.mid), end: this.skeleton.nodeIndex(k.end),
+                target: k.target, pole: k.pole ?? [0, 0, 1], weight: k.weight ?? 1,
+            });
+        }
+        native.animEvaluate(this.instance, layers, ik);
+        this.frame++;
+        this.modelDirty = true;
+    }
+
+    /** Skin matrices (joint model matrix x inverse bind, 16 floats per joint, column-major) of the last `update`. */
+    skinMatrices(skin: Skin): Float32Array {
+        let entry = this.skinCache.get(skin.handle);
+        if (!entry) { entry = { frame: -1, data: new Float32Array(skin.jointCount * 16) }; this.skinCache.set(skin.handle, entry); }
+        if (entry.frame !== this.frame) {
+            native.animReadSkin(this.instance, skin.handle, entry.data);
+            entry.frame = this.frame;
+        }
+        return entry.data;
+    }
+
+    /** Model-space matrix of a node after the last `update` (relative to the model root, metres). */
+    boneMatrix(node: string | number, target = new Matrix4()): Matrix4 {
+        if (this.modelDirty) { native.animReadModel(this.instance, this.modelMatrices); this.modelDirty = false; }
+        return target.fromArray(this.modelMatrices, this.skeleton.nodeIndex(node) * 16);
+    }
+    /** Model-space position of a node after the last `update`. */
+    bonePosition(node: string | number, target = new Vector3()): Vector3 {
+        return target.setFromMatrixPosition(this.boneMatrix(node, scratchMatrix));
+    }
+
+    /** Morph target weights of a node after the last `update` (empty when no clip animates them). */
+    morphWeights(node: number): number[] { return native.animMorphWeights(this.instance, node); }
+
+    dispose(): void {
+        if (this.disposed) return;
+        this.disposed = true;
+        native.animDestroyInstance(this.instance);
+    }
+}
+const scratchMatrix = new Matrix4();
+
+// ---- GPU skinning -------------------------------------------------------------------------------------------------------
+
+let skinPipeline: ComputePipeline | null = null;
+let touchPipeline: ComputePipeline | null = null;
+const bindPoseBuffers = new WeakMap<object, GpuBuffer>();
+
+/** What a SkinnedMesh needs from the baked file besides the bind-pose geometry. */
+export interface MorphData {
+    /** Float4 position delta and float4 normal delta per target and vertex (8 floats), `morphCount * vertexCount` entries. */
+    deltas: Float32Array;
+    count: number;
+    /** Default weights from the mesh. */
+    weights: number[];
+    /** Skeleton node of the mesh, whose animated weights drive the targets. */
+    node: number;
+    names?: string[];
+}
+
+/**
+ * The geometry of a SkinnedMesh: the bind pose lives in `source`, the deformed result in a GPU buffer of its own that the renderer
+ * draws. It has no CPU vertex data of its own.
+ */
+export class DeformedGeometry extends BufferGeometry {
+    readonly isDeformedGeometry = true;
+    deformed: GpuBuffer | null = null;
+    bindPose: GpuBuffer | null = null;
+    morphBuffer: GpuBuffer | null = null;
+    private gpu: GpuGeometry | null = null;
+    private readonly vertices: number;
+
+    constructor(readonly source: BufferGeometry & { bakedVertices: Float32Array; bakedIndices: Uint32Array }, readonly morph: MorphData | null, inflate: number) {
+        super();
+        this.type = "DeformedGeometry";
+        this.name = source.name;
+        this.vertices = source.bakedVertices.length / 16;
+        const box = (source.boundingBox ?? source.computeBoundingBox()).clone();
+        // Animation moves vertices away from the bind pose; culling uses a generously inflated bound of it.
+        const sphere = new Sphere().setFromBox(box);
+        sphere.radius = sphere.radius * (1 + inflate) + inflate;
+        this.boundingSphere = sphere;
+        this.boundingBox = new Box3().setFromCenterAndSize(sphere.center, new Vector3(sphere.radius * 2, sphere.radius * 2, sphere.radius * 2));
+    }
+    get vertexCount(): number { return this.vertices; }
+    get indexCount(): number { return this.source.bakedIndices.length; }
+    computeBoundingBox(): Box3 { return this.boundingBox!; }
+    computeBoundingSphere(): Sphere { return this.boundingSphere!; }
+    clone(): BufferGeometry { return new DeformedGeometry(this.source, this.morph, 0); }
+
+    /** Called by the GPU scene: the deformed vertices and the shared indices. */
+    gpuGeometry(resources: GpuSceneResources): GpuGeometry {
+        if (this.gpu) return this.gpu;
+        const shared = resources.getGeometry(this.source);
+        this.deformed = createBuffer({
+            size: Math.max(16, this.vertices * 64), usage: BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc, name: `deformed ${this.name || "mesh"}#${this.id}`,
+        });
+        let bind = bindPoseBuffers.get(this.source);
+        if (!bind) {
+            bind = createBuffer({ size: Math.max(16, this.vertices * 64), usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `bind pose ${this.name || "mesh"}` });
+            bind.write(this.source.bakedVertices);
+            bindPoseBuffers.set(this.source, bind);
+        }
+        this.bindPose = bind;
+        if (this.morph && this.morph.count > 0) {
+            this.morphBuffer = createBuffer({ size: Math.max(16, this.morph.deltas.byteLength), stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `morph ${this.name || "mesh"}#${this.id}` });
+            this.morphBuffer.write(this.morph.deltas);
+        }
+        this.gpu = { vertices: this.deformed, indices: shared.indices, indexCount: shared.indexCount, vertexCount: this.vertices, version: this.version };
+        return this.gpu;
+    }
+    dispose(): void {
+        this.deformed?.dispose();
+        this.morphBuffer?.dispose();
+        this.deformed = this.morphBuffer = null;
+        this.gpu = null;
+    }
+}
+
+/** A mesh deformed on the GPU by the pose of an Animator (skin) and/or by morph targets. */
+export class SkinnedMesh extends Mesh {
+    readonly isSkinnedMesh = true;
+    private jointBuffer: GpuBuffer | null = null;
+
+    constructor(readonly deformedGeometry: DeformedGeometry, material: Material, public animator: Animator | null, readonly skin: Skin | null) {
+        super(deformedGeometry, material);
+        this.type = "SkinnedMesh";
+    }
+
+    /** Morph target weights currently applied (animated weights win over the mesh defaults). */
+    get morphWeights(): number[] {
+        const m = this.deformedGeometry.morph;
+        if (!m || m.count === 0) return [];
+        const animated = this.animator && m.node >= 0 ? this.animator.morphWeights(m.node) : [];
+        return animated.length === m.count ? animated : m.weights.length === m.count ? m.weights : new Array<number>(m.count).fill(0);
+    }
+
+    /** Runs the skinning compute shader for this frame (called by the renderer before it collects draws). */
+    updateSkin(resources: GpuSceneResources): void {
+        const g = this.deformedGeometry;
+        g.gpuGeometry(resources);
+        skinPipeline ??= createComputePipeline({ file: "nova/skin.slang", entry: "main", name: "nova skin" });
+        touchPipeline ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova touch" });
+        const skinned = !!(this.skin && this.animator);
+        const morph = g.morph;
+        const weights = this.morphWeights;
+        // Pick the (at most 8) strongest targets.
+        const active: Array<[number, number]> = [];
+        weights.forEach((w, i) => { if (Math.abs(w) > 1e-4) active.push([i, w]); });
+        active.sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+        active.length = Math.min(active.length, 8);
+
+        let joints: GpuBuffer;
+        if (skinned) {
+            const matrices = this.animator!.skinMatrices(this.skin!);
+            if (!this.jointBuffer || this.jointBuffer.size < matrices.byteLength) {
+                this.jointBuffer?.dispose();
+                this.jointBuffer = createBuffer({ size: Math.max(64, matrices.byteLength), stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `joints ${this.name}` });
+            }
+            this.jointBuffer.write(matrices);
+            joints = this.jointBuffer;
+        } else {
+            this.jointBuffer ??= createBuffer({ size: 64, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `joints ${this.name}` });
+            joints = this.jointBuffer;
+        }
+        const idx = [0, 0, 0, 0, 0, 0, 0, 0], wt = [0, 0, 0, 0, 0, 0, 0, 0];
+        active.forEach(([i, w], k) => { idx[k] = i; wt[k] = w; });
+        skinPipeline.dispatchThreads({
+            src: g.bindPose!, dst: g.deformed!.uav, joints, morph: g.morphBuffer ?? g.bindPose!,
+            vertexCount: g.vertexCount, skinned: skinned ? 1 : 0, morphCount: morph ? active.length : 0, pad: 0,
+            morphIndex0: idx.slice(0, 4), morphIndex1: idx.slice(4), morphWeight0: wt.slice(0, 4), morphWeight1: wt.slice(4),
+        }, [g.vertexCount]);
+        touchPipeline.dispatch({ buffer: g.deformed! }, [1]);
+    }
+}
+
+/** Linear blend of two floats; handy for blend-tree style code (`anim.setLayer("lean", clip, { weight: lerp(a, b, t) })`). */
+export const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;

@@ -6,6 +6,8 @@ import { time } from "./clock";
 
 interface EngineConfig {
     deterministic: boolean;
+    /** True when the run belongs to `nova sim`. */
+    sim?: boolean;
     seed: number;
 }
 
@@ -13,6 +15,8 @@ const config = (native as unknown as { config?: EngineConfig }).config ?? { dete
 
 /** True when the engine runs in deterministic mode: fixed 1/60 s steps and seeded randomness. */
 export const deterministic: boolean = config.deterministic;
+/** True under `nova sim`. */
+export const simulating: boolean = config.sim === true;
 
 /** A xoshiro128** generator. Same seed, same sequence. */
 export class Random {

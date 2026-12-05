@@ -23,6 +23,30 @@
       "summary": "8 alternating bands on the centre line, background (0, 0, 0)",
       "date": "2026-12-04",
       "commit": "08d78ba"
+    },
+    "t05-physics-bounce": {
+      "passed": true,
+      "summary": "4 checks of ball.y passed (fall, first bounce, rest)",
+      "date": "2026-12-04",
+      "commit": "d356c18"
+    },
+    "t06-nav-around-wall": {
+      "passed": true,
+      "summary": "71 checks passed: never inside the wall, arrived at (-8, 8)",
+      "date": "2026-12-04",
+      "commit": "d356c18"
+    },
+    "t07-template-2d-tweak": {
+      "passed": true,
+      "summary": "constants changed, 8 tests pass, replay run 4.5 m in 0.5 s and the jump reaches 4.4 m+",
+      "date": "2026-12-04",
+      "commit": "d356c18"
+    },
+    "t08-sim-dice": {
+      "passed": true,
+      "summary": "40 runs: winners {'1': 23, '2': 17}, rolls mean 5.45 (min 4, max 7)",
+      "date": "2026-12-04",
+      "commit": "d356c18"
     }
   }
 }

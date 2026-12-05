@@ -7,6 +7,11 @@
 
 #include "nova/gpu/gpu.h"
 #include "../api/asset_api.h"
+#include "nova/physics/physics.h"
+#include "nova/nav/nav.h"
+#include "nova/anim/anim.h"
+#include "nova/ui/ui.h"
+#include "nova/audio/audio.h"
 
 namespace nova::script::bind {
 
@@ -34,5 +39,73 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::NativeArgs& out, const std::str
 v8::Local<v8::Value> toJs(Ctx& c, const gpu::NativeArgs& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::ImageData& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::ImageData& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::WorldDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::WorldDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::BodyDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::BodyDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::BodyState& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::BodyState& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::RayHit& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::RayHit& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::ContactEvent& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::ContactEvent& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::ConstraintDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::ConstraintDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::CharacterDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::CharacterDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::CharacterInput& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::CharacterInput& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::CharacterState& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::CharacterState& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::DebugLines& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::DebugLines& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::WorldStats& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::WorldStats& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavBuildDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavBuildDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavBuildResult& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavBuildResult& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavPath& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavPath& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavPoint& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavPoint& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavRaycast& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavRaycast& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::CrowdAgentDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const nav::CrowdAgentDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::CrowdAgentState& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const nav::CrowdAgentState& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, nav::NavDebugLines& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const nav::NavDebugLines& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::SkeletonDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const anim::SkeletonDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::ClipChannel& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const anim::ClipChannel& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::ClipDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const anim::ClipDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::AnimLayer& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const anim::AnimLayer& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::TwoBoneIk& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const anim::TwoBoneIk& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiBatch& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiBatch& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiFrame& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiFrame& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiTexture& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiTexture& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiEvent& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiEvent& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiBox& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiBox& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::AudioDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const audio::AudioDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::ListenerDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const audio::ListenerDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::PlayDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const audio::PlayDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::SourceInfo& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const audio::SourceInfo& v);
 
 }  // namespace nova::script::bind

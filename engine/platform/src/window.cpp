@@ -72,6 +72,13 @@ bool Window::pumpEvents() {
                 input_.push_back(std::move(e));
                 break;
             }
+            case SDL_EVENT_TEXT_INPUT: {
+                InputEvent e;
+                e.type = InputEvent::Type::Text;
+                e.key = event.text.text ? event.text.text : "";
+                input_.push_back(std::move(e));
+                break;
+            }
             case SDL_EVENT_MOUSE_WHEEL: {
                 InputEvent e;
                 e.type = InputEvent::Type::Wheel;

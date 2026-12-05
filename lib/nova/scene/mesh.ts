@@ -53,5 +53,36 @@ export class InstancedMesh extends Mesh {
     }
     setMatrixAt(index: number, matrix: Matrix4): void { this.instanceMatrix.set(matrix.elements, index * 16); }
     getMatrixAt(index: number, target = new Matrix4()): Matrix4 { return target.fromArray(this.instanceMatrix, index * 16); }
-    set instanceMatrixNeedsUpdate(v: boolean) { if (v) this.instanceVersion++; }
+
+    /** @internal Per-instance "changed" flags (see `addUpdateRange`); null until the first range is added. */
+    updated: Uint8Array | null = null;
+    /** @internal Number of flagged instances; 0 together with `allUpdated` means every instance counts as changed. */
+    updatedCount = 0;
+    /** @internal True when the whole matrix array has to be read again. */
+    allUpdated = true;
+
+    /**
+     * Tells the renderer that only instances `start .. start + count - 1` changed since the last frame (as in Three.js). Call it
+     * for every instance you wrote, then set `instanceMatrixNeedsUpdate = true`. Without any range the renderer reads all the
+     * matrices again, which for 50,000 instances costs several milliseconds per frame; with ranges it reads only the changed ones.
+     */
+    addUpdateRange(start: number, count = 1): void {
+        if (!this.updated || this.updated.length < this.instanceMatrix.length / 16) this.updated = new Uint8Array(this.instanceMatrix.length / 16);
+        const end = Math.min(start + count, this.updated.length);
+        for (let i = Math.max(0, start); i < end; i++) {
+            if (!this.updated[i]) { this.updated[i] = 1; this.updatedCount++; }
+        }
+    }
+
+    /** @internal Called by the renderer after it has read the changes. */
+    clearUpdates(): void {
+        if (this.updatedCount > 0) this.updated!.fill(0);
+        this.updatedCount = 0;
+        this.allUpdated = false;
+    }
+    set instanceMatrixNeedsUpdate(v: boolean) {
+        if (!v) return;
+        this.instanceVersion++;
+        if (this.updatedCount === 0) this.allUpdated = true;
+    }
 }

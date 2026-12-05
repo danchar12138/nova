@@ -56,6 +56,54 @@ block(SCOPE_FOR VARIABLES)
   add_subdirectory(nvrhi EXCLUDE_FROM_ALL)
 endblock()
 
+# --- Jolt Physics (static; ADR 0009) ------------------------------------------------------------------------------
+# Cross-platform deterministic floating point, no compute shaders, the debug renderer in every configuration (physics
+# visualization is a P6 deliverable), no object streams, no assert/profile build variants.
+block(SCOPE_FOR VARIABLES)
+  set(CROSS_PLATFORM_DETERMINISTIC ON CACHE BOOL "" FORCE)
+  set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
+  set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
+  set(ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+  set(ENABLE_OBJECT_STREAM OFF CACHE BOOL "" FORCE)
+  set(DEBUG_RENDERER_IN_DISTRIBUTION ON CACHE BOOL "" FORCE)
+  set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+  set(FLOATING_POINT_EXCEPTIONS_ENABLED OFF CACHE BOOL "" FORCE)
+  set(JPH_USE_DX12 OFF CACHE BOOL "" FORCE)
+  set(JPH_USE_VK OFF CACHE BOOL "" FORCE)
+  set(JPH_USE_MTL OFF CACHE BOOL "" FORCE)
+  set(JPH_USE_CPU_COMPUTE OFF CACHE BOOL "" FORCE)
+  add_subdirectory(jolt/Build EXCLUDE_FROM_ALL)
+endblock()
+
+# --- Recast / Detour / DetourCrowd (static, built from the sources; ADR 0009) ----------------------------------------
+file(GLOB NOVA_RECAST_SRC CONFIGURE_DEPENDS recast/Recast/Source/*.cpp recast/Detour/Source/*.cpp recast/DetourCrowd/Source/*.cpp)
+add_library(nova_recast STATIC ${NOVA_RECAST_SRC})
+target_include_directories(nova_recast SYSTEM PUBLIC recast/Recast/Include recast/Detour/Include recast/DetourCrowd/Include)
+
+# --- FreeType (static, no optional codecs) and RmlUi core with its default FreeType font engine (ADR 0009) ------------------
+block(SCOPE_FOR VARIABLES)
+  set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
+  set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
+  set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
+  set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
+  set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
+  set(BUILD_SHARED_LIBS OFF)
+  add_subdirectory(freetype EXCLUDE_FROM_ALL)
+endblock()
+file(GLOB NOVA_RMLUI_SRC CONFIGURE_DEPENDS rmlui/Source/Core/*.cpp rmlui/Source/Core/Elements/*.cpp rmlui/Source/Core/Layout/*.cpp rmlui/Source/Core/FontEngineDefault/*.cpp)
+add_library(nova_rmlui STATIC ${NOVA_RMLUI_SRC})
+target_include_directories(nova_rmlui SYSTEM PUBLIC rmlui/Include)
+target_include_directories(nova_rmlui PRIVATE rmlui/Source/Core)
+target_compile_definitions(nova_rmlui PUBLIC RMLUI_STATIC_LIB PRIVATE RMLUI_FONT_ENGINE_FREETYPE)
+target_link_libraries(nova_rmlui PRIVATE freetype)
+if(MSVC)
+  target_compile_options(nova_rmlui PRIVATE /w)
+endif()
+
+# --- miniaudio (single header; the implementation is compiled here without /WX) ---------------------------------------
+add_library(nova_miniaudio STATIC glue/miniaudio_impl.cpp)
+target_include_directories(nova_miniaudio SYSTEM PUBLIC miniaudio)
+
 # --- nlohmann/json (header only) ---------------------------------------------------------------------------------
 add_library(nova_json INTERFACE)
 target_include_directories(nova_json SYSTEM INTERFACE json/include)

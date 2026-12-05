@@ -1,0 +1,359 @@
+// Rigid-body physics (PLAN section 12.9), on Jolt. Units are metres, kilograms and seconds; rotations are quaternions.
+//
+//   const physics = new Physics({ gravity: [0, -9.81, 0] });                       // steps at the fixed rate automatically
+//   physics.addBody({ shape: "box", halfExtents: [20, 0.5, 20], motion: "static", position: [0, -0.5, 0] });
+//   const ball = physics.addBody({ shape: "sphere", radius: 0.5, position: [0, 5, 0], object: mesh });   // `mesh` follows the body
+//   physics.onContact((e) => { if (e.kind === "begin" && e.speed > 3) playThud(); });
+//
+// The world is deterministic: the same bodies, the same inputs and the same fixed step give the same state hash on every run,
+// whatever the number of threads. Use `physics.stateHash()` to compare runs.
+
+import { native } from "nova-native";
+import type { BodyDesc, CharacterDesc, CharacterInput, CharacterState, ContactEvent, RayHit, WorldDesc, WorldStats } from "nova-native";
+import { onDispose, onFixedUpdate, onFrame, time } from "./app";
+import { Object3D } from "./scene";
+
+/** A 3-vector as `[x, y, z]`. */
+export type Vec3 = [number, number, number];
+/** A quaternion as `[x, y, z, w]`. */
+export type Quat = [number, number, number, number];
+
+/** Collision shape kinds of a body. */
+export type BodyShape = "box" | "sphere" | "capsule" | "cylinder" | "hull" | "mesh";
+/** How a body moves: never (static), by script (kinematic) or by the simulation (dynamic). */
+export type MotionType = "static" | "kinematic" | "dynamic";
+
+/** Options of `Physics.addBody`. Defaults: 1 m box, dynamic, layer 0, friction 0.5, density 1000 kg/m^3. */
+export interface BodyOptions extends BodyDesc {
+    shape?: BodyShape;
+    motion?: MotionType;
+    /** The object that follows this body (position and rotation are copied each frame; the object must have no parent transform). */
+    object?: Object3D;
+}
+
+/** What `Physics.onContact` listeners receive. */
+export interface Contact {
+    kind: "begin" | "end" | "sensorBegin" | "sensorEnd";
+    a: RigidBody | undefined;
+    b: RigidBody | undefined;
+    /** World-space contact point in metres (begin events). */
+    point: Vec3;
+    /** Contact normal, from a to b. */
+    normal: Vec3;
+    /** Approach speed along the normal when the contact began, in m/s. */
+    speed: number;
+}
+
+/** Result of a ray or sweep: the body that was hit (if any) and where. */
+export interface Hit {
+    body: RigidBody | undefined;
+    /** Distance from the origin in metres. */
+    distance: number;
+    point: Vec3;
+    /** Surface normal, facing the origin. */
+    normal: Vec3;
+}
+
+/** A body in the world. Created by `Physics.addBody`. */
+export class RigidBody {
+    /** @internal */
+    constructor(readonly world: Physics, readonly id: number, readonly motion: MotionType, readonly userData: number, public object: Object3D | undefined) {}
+
+    /** False after `remove()` or when the world was disposed. */
+    get alive(): boolean {
+        return native.physicsBodyValid(this.id);
+    }
+
+    /** Current pose, velocities and whether the body is awake. */
+    get state(): ReturnType<typeof native.physicsBodyState> {
+        return native.physicsBodyState(this.id);
+    }
+
+    /** Teleports the body (metres, quaternion x y z w). */
+    setTransform(position: Vec3, rotation: Quat = [0, 0, 0, 1]): void {
+        native.physicsSetTransform(this.id, position, rotation);
+        if (this.object) {
+            this.object.position.set(position[0], position[1], position[2]);
+            this.object.quaternion.set(rotation[0], rotation[1], rotation[2], rotation[3]);
+        }
+    }
+
+    /** Drives a kinematic body to a pose over `dt` seconds (default: one fixed step). */
+    moveTo(position: Vec3, rotation: Quat = [0, 0, 0, 1], dt: number = time.fixedDelta): void {
+        native.physicsMoveKinematic(this.id, position, rotation, dt);
+    }
+
+    /** Sets linear (m/s) and angular (rad/s) velocity. */
+    setVelocity(linear: Vec3, angular: Vec3 = [0, 0, 0]): void {
+        native.physicsSetVelocity(this.id, linear, angular);
+    }
+
+    /** Applies an impulse in N*s at the centre of mass, or at a world-space point. */
+    applyImpulse(impulse: Vec3, point?: Vec3): void {
+        native.physicsApplyImpulse(this.id, impulse, point ?? []);
+    }
+
+    /** Applies a force in N for the next step. */
+    applyForce(force: Vec3): void {
+        native.physicsApplyForce(this.id, force);
+    }
+
+    /** Removes the body from the world. */
+    remove(): void {
+        this.world.removeBody(this);
+    }
+}
+
+/** A character controller (capsule). Created by `Physics.addCharacter`. */
+export class Character {
+    /** Position of the feet in metres after the last `move`. */
+    readonly position: Vec3;
+    /** State after the last `move`. */
+    state: CharacterState;
+
+    /** @internal */
+    constructor(readonly world: Physics, readonly id: number, position: Vec3, public object: Object3D | undefined) {
+        this.position = position;
+        this.state = { position, velocity: [0, 0, 0], onGround: false, slipping: false, groundNormal: [0, 1, 0], groundBody: 0 };
+    }
+
+    /**
+     * Moves the character for `dt` seconds (default: one fixed step) and returns its new state. Call it once per fixed step.
+     * `input.velocity` is the wanted horizontal velocity in m/s; `input.jumpSpeed` makes it jump when it stands on ground.
+     */
+    move(input: CharacterInput, dt: number = time.fixedDelta): CharacterState {
+        const s = native.physicsUpdateCharacter(this.id, input, dt);
+        this.state = s;
+        const p = s.position as Vec3;
+        this.position[0] = p[0];
+        this.position[1] = p[1];
+        this.position[2] = p[2];
+        if (this.object) this.object.position.set(p[0], p[1], p[2]);
+        return s;
+    }
+
+    /** Teleports the character (feet position, metres) and clears its velocity. */
+    teleport(position: Vec3): void {
+        native.physicsTeleportCharacter(this.id, position);
+        this.position[0] = position[0];
+        this.position[1] = position[1];
+        this.position[2] = position[2];
+        if (this.object) this.object.position.set(position[0], position[1], position[2]);
+    }
+
+    /** Removes the character from the world. */
+    remove(): void {
+        native.physicsRemoveCharacter(this.id);
+    }
+}
+
+/** Options of the `Physics` constructor. */
+export interface PhysicsOptions extends WorldDesc {
+    /**
+     * When true (default) the world steps itself in `onFixedUpdate` (at `time.fixedDelta`, usually 1/60 s) and copies the poses
+     * into the linked objects once per frame. Set false to call `step()` and `sync()` yourself.
+     */
+    autoStep?: boolean;
+    /** Collision sub-steps per step (default 1). */
+    substeps?: number;
+}
+
+/** The physics world. One per game; creating a new one replaces the previous one. */
+export class Physics {
+    private readonly bodies = new Map<number, RigidBody>();
+    private readonly contactListeners = new Set<(contact: Contact) => void>();
+    private readonly unsubscribe: Array<() => void> = [];
+    private readonly substeps: number;
+    private recordBuffer: Uint8Array;
+    private disposed = false;
+    private static current: Physics | undefined;
+
+    constructor(options: PhysicsOptions = {}) {
+        const { autoStep = true, substeps = 1, ...desc } = options;
+        native.physicsCreate(desc);
+        Physics.current = this;
+        this.substeps = substeps;
+        this.recordBuffer = new Uint8Array(32 * 1024);
+        if (autoStep) {
+            this.unsubscribe.push(onFixedUpdate(() => this.step()));
+            this.unsubscribe.push(onFrame(() => this.sync()));
+        }
+        onDispose(() => this.dispose());
+    }
+
+    /** Creates a body and returns it. */
+    addBody(options: BodyOptions = {}): RigidBody {
+        const { object, ...desc } = options;
+        if (object && !options.position) desc.position = [object.position.x, object.position.y, object.position.z];
+        if (object && !options.rotation) desc.rotation = [object.quaternion.x, object.quaternion.y, object.quaternion.z, object.quaternion.w];
+        const id = native.physicsCreateBody(desc);
+        const body = new RigidBody(this, id, (desc.motion ?? "dynamic") as MotionType, desc.userData ?? 0, object);
+        this.bodies.set(id, body);
+        return body;
+    }
+
+    /**
+     * Creates many bodies that share one shape and material. `transforms` holds 7 numbers per body (x y z qx qy qz qw).
+     * Returns the handles in the same order; use `physics.bulkRead` to read poses back. Bodies created this way have no
+     * `RigidBody` object (use `body(id)` when you need one).
+     */
+    addBodies(options: BodyOptions, transforms: Float32Array): Uint32Array {
+        const { object: _object, ...desc } = options;
+        void _object;
+        const ids = native.physicsCreateBodies(desc, transforms);
+        return Uint32Array.from(ids);
+    }
+
+    /** The `RigidBody` for a handle returned by `addBodies` or an event (wraps it on first use). */
+    body(id: number, motion: MotionType = "dynamic"): RigidBody {
+        let b = this.bodies.get(id);
+        if (!b) {
+            b = new RigidBody(this, id, motion, 0, undefined);
+            this.bodies.set(id, b);
+        }
+        return b;
+    }
+
+    /** Removes a body. */
+    removeBody(body: RigidBody): void {
+        native.physicsRemoveBody(body.id);
+        this.bodies.delete(body.id);
+    }
+
+    /** Creates a character controller. */
+    addCharacter(options: CharacterDesc & { object?: Object3D } = {}): Character {
+        const { object, ...desc } = options;
+        if (object && !options.position) desc.position = [object.position.x, object.position.y, object.position.z];
+        const id = native.physicsCreateCharacter(desc);
+        return new Character(this, id, [...(desc.position ?? [0, 0, 0])] as Vec3, object);
+    }
+
+    /** Creates a constraint (fixed, point, hinge, distance, slider) between two bodies, or a body and the world (bodyB = null). */
+    addConstraint(options: { type: "fixed" | "point" | "hinge" | "distance" | "slider"; bodyA: RigidBody; bodyB?: RigidBody | null; anchor?: Vec3; axis?: Vec3; limitMin?: number; limitMax?: number }): { remove(): void } {
+        const id = native.physicsCreateConstraint({
+            type: options.type,
+            bodyA: options.bodyA.id,
+            bodyB: options.bodyB?.id ?? 0,
+            anchor: options.anchor,
+            axis: options.axis,
+            limitMin: options.limitMin,
+            limitMax: options.limitMax,
+        });
+        return { remove: () => native.physicsRemoveConstraint(id) };
+    }
+
+    /** Makes two collision layers (0..15) collide or not (all pairs collide by default). */
+    setLayerCollision(a: number, b: number, collide: boolean): void {
+        native.physicsSetLayerCollision(a, b, collide);
+    }
+
+    /** Advances the world by `dt` seconds (default: one fixed step) and collects the contact events. */
+    step(dt: number = time.fixedDelta): void {
+        native.physicsStep(dt, this.substeps);
+        if (this.contactListeners.size > 0) {
+            for (const e of native.physicsDrainEvents()) this.dispatch(e);
+        } else {
+            native.physicsDrainEvents();
+        }
+    }
+
+    private dispatch(e: ContactEvent): void {
+        const contact: Contact = {
+            kind: e.kind as Contact["kind"],
+            a: this.bodies.get(e.a ?? 0),
+            b: this.bodies.get(e.b ?? 0),
+            point: (e.point ?? [0, 0, 0]) as Vec3,
+            normal: (e.normal ?? [0, 0, 0]) as Vec3,
+            speed: e.speed ?? 0,
+        };
+        for (const listener of [...this.contactListeners]) listener(contact);
+    }
+
+    /** Calls `listener` for contacts of bodies created with `contactEvents: true`, and for every sensor overlap. @returns an unsubscribe function. */
+    onContact(listener: (contact: Contact) => void): () => void {
+        this.contactListeners.add(listener);
+        return () => void this.contactListeners.delete(listener);
+    }
+
+    /**
+     * Reads the poses of all awake bodies (and of bodies that fell asleep since the last read) into `callback(id, x, y, z, qx, qy, qz, qw)`.
+     * `sync()` uses it to move linked objects; call it yourself for bodies created with `addBodies`.
+     */
+    bulkRead(callback: (id: number, x: number, y: number, z: number, qx: number, qy: number, qz: number, qw: number) => void): number {
+        let count = native.physicsReadActive(this.recordBuffer);
+        if (count * 32 > this.recordBuffer.byteLength) {
+            this.recordBuffer = new Uint8Array(Math.ceil((count * 1.5) / 1024) * 1024 * 32);
+            count = native.physicsReadActive(this.recordBuffer);
+        }
+        const u32 = new Uint32Array(this.recordBuffer.buffer, 0, count * 8);
+        const f32 = new Float32Array(this.recordBuffer.buffer, 0, count * 8);
+        for (let i = 0; i < count; i++) {
+            const o = i * 8;
+            callback(u32[o]!, f32[o + 1]!, f32[o + 2]!, f32[o + 3]!, f32[o + 4]!, f32[o + 5]!, f32[o + 6]!, f32[o + 7]!);
+        }
+        return count;
+    }
+
+    /** Copies the poses of moving bodies into their linked objects. Called every frame when `autoStep` is on. */
+    sync(): void {
+        this.bulkRead((id, x, y, z, qx, qy, qz, qw) => {
+            const object = this.bodies.get(id)?.object;
+            if (!object) return;
+            object.position.set(x, y, z);
+            object.quaternion.set(qx, qy, qz, qw);
+        });
+    }
+
+    private toHit(h: RayHit): Hit | null {
+        if (!h.hit) return null;
+        return { body: this.bodies.get(h.body ?? 0), distance: h.distance ?? 0, point: (h.point ?? [0, 0, 0]) as Vec3, normal: (h.normal ?? [0, 1, 0]) as Vec3 };
+    }
+
+    /** Closest hit of a ray; `layerMask` has bit n set for layer n (default: all layers). Sensors are ignored. */
+    raycast(origin: Vec3, direction: Vec3, maxDistance = 1000, options: { layerMask?: number; ignore?: RigidBody } = {}): Hit | null {
+        return this.toHit(native.physicsRaycast(origin, direction, maxDistance, options.layerMask ?? 0xffff, options.ignore?.id ?? 0));
+    }
+
+    /** Closest hit of a sphere swept along `direction` (use it for cameras and thick rays). */
+    sweepSphere(origin: Vec3, direction: Vec3, maxDistance: number, radius: number, options: { layerMask?: number; ignore?: RigidBody } = {}): Hit | null {
+        return this.toHit(native.physicsSweepSphere(origin, direction, maxDistance, radius, options.layerMask ?? 0xffff, options.ignore?.id ?? 0));
+    }
+
+    /** The bodies that overlap a sphere. */
+    overlapSphere(center: Vec3, radius: number, layerMask = 0xffff): RigidBody[] {
+        const out: RigidBody[] = [];
+        for (const id of native.physicsOverlapSphere(center, radius, layerMask)) {
+            const b = this.bodies.get(id);
+            if (b) out.push(b);
+        }
+        return out;
+    }
+
+    /** Wireframe lines of bodies near `center` (default: everything within 50 m) and all constraints. */
+    debugLines(center: Vec3 = [0, 0, 0], radius = 50, shapes = true): { positions: Float32Array; colors: Uint32Array } {
+        const d = native.physicsDebugLines(center, radius, shapes);
+        return { positions: Float32Array.from(d.positions ?? []), colors: Uint32Array.from(d.colors ?? []) };
+    }
+
+    /** 16 hex digits identifying the exact simulation state (positions, rotations, velocities). */
+    stateHash(): string {
+        return native.physicsStateHash();
+    }
+
+    /** Body, constraint and character counts and the wall time of the last step in milliseconds. */
+    stats(): WorldStats {
+        return native.physicsStats();
+    }
+
+    /** Destroys the world. Called automatically on hot reload. */
+    dispose(): void {
+        if (this.disposed) return;
+        this.disposed = true;
+        for (const u of this.unsubscribe.splice(0)) u();
+        this.bodies.clear();
+        if (Physics.current === this) {
+            Physics.current = undefined;
+            native.physicsDestroy();
+        }
+    }
+}
