@@ -13,6 +13,7 @@ import sys
 
 from .cmd_build import build
 from .common import EXIT_ENV, EXIT_OK, REPO, log, msvc_env, run, summary, tool_version, version_tuple
+from .engine_run import exe_path
 
 # (name, minimum version, required, version arguments)
 TOOLS = [
@@ -126,8 +127,29 @@ def vendor_sdks():
     downloads = REPO / "third_party" / "_downloads"
     return {"streamline": {"status": "installed" if (downloads / "streamline").exists() else "not-installed",
                            "needed_from": "P5"},
+            "fidelityfx": {"status": "installed" if (downloads / "fidelityfx" / "bin" / "amd_fidelityfx_loader_dx12.dll").exists() else "not-installed",
+                           "needed_from": "P5"},
             "agility_sdk": {"status": "installed" if (downloads / "agility").exists() else "not-installed",
                             "needed_from": "P1"}}
+
+
+def upscaling_info(primary):
+    """Which upscalers, frame generation and Reflex the primary adapter supports: asks the engine (`nova.exe streamline`), which
+    creates a headless device through Streamline. FSR 3.1 runs on any adapter that meets the engine requirements."""
+    exe = exe_path(REPO)
+    info = {"fsr": {"supported": bool(primary and primary["meets_requirements"]),
+                    "note": "FSR 3.1 super resolution; frame generation is not used (ADR 0008)"}}
+    if not exe.exists():
+        info["streamline"] = {"streamline": False, "reason": "the engine is not built (run nova build), Streamline was not probed"}
+        return info
+    try:
+        proc = subprocess.run([str(exe), "streamline", f"adapter={primary['index']}"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              encoding="utf-8", errors="replace", timeout=60)
+        line = [x for x in proc.stdout.splitlines() if x.startswith("{")][-1]
+        info["streamline"] = json.loads(line).get("features", {})
+    except (OSError, subprocess.TimeoutExpired, IndexError, ValueError):
+        info["streamline"] = {"streamline": False, "reason": "the Streamline probe failed"}
+    return info
 
 
 def collect():
@@ -146,6 +168,8 @@ def collect():
             seen.setdefault(key, adapter["index"])
     primary = next((a for a in report["adapters"] if not a.get("software") and a.get("duplicate_of") is None), None)
     report["primary_adapter"] = primary["index"] if primary else None
+    if primary:
+        report["upscaling"] = upscaling_info(primary)
     problems = []
     if not report["os"]["ok"]:
         problems.append("Windows 10 22H2 (build 19045) or newer is required")
@@ -182,6 +206,17 @@ def print_human(report):
             log(f"    optional  {entry['label']:<42} {'yes' if entry['ok'] else 'no'}  (value {entry['value']})")
         for display in adapter.get("hdr", []):
             log(f"    display {display['name']}: HDR10 {'on' if display['hdr10'] else 'off'}, peak {display['max_luminance_nits']} nits")
+    upscaling = report.get("upscaling")
+    if upscaling:
+        sl = upscaling.get("streamline", {})
+        if sl.get("streamline"):
+            def feature(name):
+                f = sl.get(name, {})
+                return "yes" if f.get("supported") else f"no ({f.get('reason') or 'unsupported'})"
+            log(f"Streamline {sl.get('version')}: DLSS {feature('dlss')}, frame generation {feature('frame_generation')}, Reflex {feature('reflex')}")
+        else:
+            log(f"Streamline: off ({sl.get('reason', 'unknown')})")
+        log(f"FSR 3.1 super resolution: {'yes' if upscaling['fsr']['supported'] else 'no'}")
     for problem in report["problems"]:
         log(f"PROBLEM: {problem}")
 
