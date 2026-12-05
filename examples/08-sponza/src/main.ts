@@ -6,6 +6,7 @@ const renderer = new Renderer();
 const scene = new Scene();
 scene.environment = createSkyTexture({ sunDirection: [0.3, 0.8, 0.2] });
 scene.environmentIntensity = 0.8;
+renderer.toneMappingExposure = 3;   // the interior is lit by indirect light only (DDGI), which is dim next to the sun
 scene.backgroundEnvironment = true;
 
 const gltf = await new GLTFLoader().loadAsync("bench:sponza/Sponza.gltf");
