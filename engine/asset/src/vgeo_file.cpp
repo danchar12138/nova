@@ -99,6 +99,12 @@ Result<uint32_t> VgWriter::add(VgBuiltMesh&& mesh) {
     }
     for (uint32_t c : mesh.children) impl_->children.push_back(c + clusterBase);
     for (const Stored& s : stored) {
+        // Pages start on 4 KB boundaries: DirectStorage reads whole sectors, so aligned pages are read without waste.
+        if (const uint64_t pad = (4096 - impl_->position % 4096) % 4096; pad != 0) {
+            static const std::vector<char> zeros(4096, 0);
+            impl_->out.write(zeros.data(), static_cast<std::streamsize>(pad));
+            impl_->position += pad;
+        }
         VgPageEntry e{};
         e.fileOffset = impl_->position;
         e.storedBytes = static_cast<uint32_t>(s.bytes.size());

@@ -34,6 +34,8 @@ export class VirtualGeometrySettings {
     evictAfterFrames = 8;
     /** Wait for every requested page each frame (deterministic captures and tests; slow). */
     blocking = false;
+    /** How pages reach the pool: "auto" (DirectStorage when it is available, else the CPU), "directstorage" or "cpu". */
+    backend: "auto" | "directstorage" | "cpu" = "auto";
     /** Turns the whole system off (virtual meshes are not drawn). */
     enabled = true;
     /** Hierarchical occlusion culling of clusters (two passes against a depth pyramid). */
@@ -59,6 +61,8 @@ export interface VirtualGeometryStats {
     poolPages: number;
     poolBytes: number;
     pendingLoads: number;
+    /** "directstorage" or "cpu". */
+    backend: string;
     pagesLoaded: number;
     pagesEvicted: number;
     /** Frames since a page was last requested; 0 while the picture is still refining. */
@@ -82,7 +86,7 @@ export class VirtualGeometrySystem {
     readonly settings = new VirtualGeometrySettings();
     readonly stats: VirtualGeometryStats = {
         instances: 0, clusters: 0, triangles: 0, visited: 0, frustumCulled: 0, occluded: 0, blocked: 0, overflow: false, residentPages: 0, poolPages: 0, poolBytes: 0,
-        pendingLoads: 0, pagesLoaded: 0, pagesEvicted: 0, stableFrames: 0,
+        pendingLoads: 0, backend: "cpu", pagesLoaded: 0, pagesEvicted: 0, stableFrames: 0,
     };
 
     /** Video memory budget in MB (set by the renderer); the automatic pool size is derived from it. */
@@ -167,7 +171,8 @@ export class VirtualGeometrySystem {
             poolMB = Math.max(256, this.budgetMB - used - 1024);
         }
         const poolPages = Math.max(1, Math.min(pages, Math.floor(poolMB * 1048576 / PAGE_BYTES), 32767));
-        this.pool = createBuffer({ size: poolPages * PAGE_BYTES, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova vg pool" });
+        this.pool = createBuffer({ size: poolPages * PAGE_BYTES, usage: BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.Streaming, name: "nova vg pool" });
+        stats.backend = native.vgSetBackend(geometry.id, this.settings.backend, this.pool.id);
         this.pageTable = createBuffer({ size: Math.max(16, pages * 4), stride: 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova vg page table" });
         const table = new Uint32Array(Math.max(4, pages)).fill(NO_PAGE);
         this.pageTable.write(table);

@@ -39,6 +39,26 @@ struct VgPageLoad {
     uint32_t slot = 0;
 };
 
+// @struct
+struct VgBenchResult {
+    std::string backend;     // "directstorage" or "cpu"
+    uint32_t pages = 0;
+    double rawBytes = 0;     // bytes delivered into the pool (after decompression)
+    double storedBytes = 0;  // bytes read from the file
+    double seconds = 0;
+    double gbPerSecond = 0;  // rawBytes / seconds
+};
+
+// @fn
+/// Picks how pages reach the pool: "auto" (DirectStorage when dstorage.dll and the pool buffer allow it, else the CPU path), "directstorage" or
+/// "cpu". Returns the backend in use. Call before the first vgLoadPages.
+Result<std::string> vgSetBackend(uint32_t id, const std::string& backend, uint64_t poolBuffer);
+
+// @fn
+/// Loads `count` pages (round robin over the container, into pool slots 0..poolSlots-1) as fast as possible with the given backend, waits for them
+/// and reports the throughput. A measurement tool: the pool contents are not meaningful afterwards.
+Result<VgBenchResult> vgBenchLoad(uint32_t id, uint64_t poolBuffer, uint32_t count, uint32_t poolSlots, const std::string& backend);
+
 // @fn
 /// Bakes procedural meshes (kind "rock" | "knot" | "terrain", see nova/asset/vgeo.h) into one container file under <project>/.nova/.
 /// The three arrays have one element per mesh. Skips the work when `path` already exists. `threads` 0 = all cores.

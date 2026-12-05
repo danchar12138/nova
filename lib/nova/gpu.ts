@@ -24,6 +24,8 @@ export const BufferUsage = {
     CopyDst: 32,
     /** Vertex or index data a ray tracing BLAS is built from ({@link GpuAccelStruct}). */
     AccelInput: 64,
+    /** A large buffer that DirectStorage writes into (the virtualized geometry page pool). */
+    Streaming: 128,
 } as const;
 
 /** Texture usage bits. Combine with `|`. */

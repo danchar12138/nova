@@ -1,5 +1,7 @@
 // Virtualized geometry in the scene (PLAN 12.11 P8): a container of cluster DAGs (`VirtualGeometry`) and instances of its meshes (`VirtualMesh`).
 import { native } from "nova-native";
+import type { VgBenchResult } from "nova-native";
+import type { GpuBuffer } from "../gpu";
 import { NovaError } from "../errors";
 import { Matrix4, Sphere, Vector3 } from "../math";
 import { Material, MeshStandardMaterial } from "./material";
@@ -89,7 +91,7 @@ export class VirtualGeometry {
      */
     static bake(path: string, sources: readonly ProceduralMeshSource[], options: { compress?: boolean; threads?: number } = {}): VirtualGeometry {
         const result = native.vgBakeProcedural(
-            path, sources.map((s) => s.kind), sources.map((s) => s.seed), sources.map((s) => s.triangles), options.compress ?? false, options.threads ?? 0,
+            path, sources.map((s) => s.kind), sources.map((s) => s.seed), sources.map((s) => s.triangles), options.compress ?? true, options.threads ?? 0,
         );
         if (!result.cached) console.log(`virtual geometry: baked ${result.meshes} meshes, ${(result.triangles! / 1e6).toFixed(1)}M triangles, ${(result.bytes! / 1e6).toFixed(0)} MB in ${result.seconds!.toFixed(1)} s`);
         return new VirtualGeometry(result.path!);
@@ -98,6 +100,15 @@ export class VirtualGeometry {
     /** @internal Raw table of the container: "clusters" (64 bytes each), "children" (uint32), "pages" (24 bytes each). */
     table(name: "clusters" | "children" | "pages"): ArrayBuffer {
         return native.vgTable(this.id, name);
+    }
+
+    /**
+     * Measures how fast pages reach a buffer: loads `count` pages (round robin over the container) into the first `slots` page slots of `pool` with
+     * "directstorage" (read + GDeflate decompression by the DirectStorage runtime straight into the buffer) or "cpu" (read + decompress on 4 threads,
+     * no GPU upload) and waits for them. `gbPerSecond` is the effective throughput: decompressed bytes per second.
+     */
+    benchmarkLoad(pool: GpuBuffer, count: number, slots: number, backend: "directstorage" | "cpu"): VgBenchResult {
+        return native.vgBenchLoad(this.id, pool.id, count, slots, backend);
     }
 
     dispose(): void {

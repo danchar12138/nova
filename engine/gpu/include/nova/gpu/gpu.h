@@ -37,7 +37,7 @@ constexpr uint32_t kInvalidIndex = 0xffffffffu;
 constexpr uint32_t kMaxParamBytes = 128;
 
 namespace BufferUsage {
-enum : uint32_t { Storage = 1, Vertex = 2, Index = 4, Indirect = 8, CopySrc = 16, CopyDst = 32, AccelInput = 64 };  // AccelInput: vertex/index data of a ray tracing BLAS
+enum : uint32_t { Storage = 1, Vertex = 2, Index = 4, Indirect = 8, CopySrc = 16, CopyDst = 32, AccelInput = 64, Streaming = 128 };  // AccelInput: vertex/index data of a ray tracing BLAS
 }
 namespace TextureUsage {
 enum : uint32_t { Sampled = 1, Storage = 2, RenderTarget = 4, DepthStencil = 8, CopySrc = 16, CopyDst = 32 };
@@ -288,6 +288,9 @@ public:
     bool valid(Id id) const;
     /// The RHI device the layer was created with (adapter queries).
     rhi::Device* rhiDevice() const;
+    /// The ID3D12Resource of a buffer (nullptr when the id is unknown). Buffers created with BufferUsage::Streaming rest in the COMMON state between
+    /// command lists, so DirectStorage can write them.
+    void* nativeBuffer(Id id) const;
     /// Marks a resource as surviving script hot reloads (see beginGeneration).
     Result<void> setPersistent(Id id, bool persistent);
 

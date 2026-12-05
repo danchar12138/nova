@@ -592,6 +592,39 @@ v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgPageLoad& v) {
     return obj;
 }
 
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgBenchResult& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"backend", "pages", "rawBytes", "storedBytes", "seconds", "gbPerSecond"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "backend")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.backend, what + ".backend")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "pages")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.pages, what + ".pages")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "rawBytes")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.rawBytes, what + ".rawBytes")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "storedBytes")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.storedBytes, what + ".storedBytes")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "seconds")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.seconds, what + ".seconds")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "gbPerSecond")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.gbPerSecond, what + ".gbPerSecond")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgBenchResult& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "backend", toJs(c, v.backend));
+    setField(c, obj, "pages", toJs(c, v.pages));
+    setField(c, obj, "rawBytes", toJs(c, v.rawBytes));
+    setField(c, obj, "storedBytes", toJs(c, v.storedBytes));
+    setField(c, obj, "seconds", toJs(c, v.seconds));
+    setField(c, obj, "gbPerSecond", toJs(c, v.gbPerSecond));
+    return obj;
+}
+
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::WorldDesc& out, const std::string& what) {
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
@@ -2262,6 +2295,50 @@ void fn_assetCook(const v8::FunctionCallbackInfo<v8::Value>& args) {
     double a1{};
     if (!fromJs(c, args[1], a1, "assetCook(scale)")) return;
     auto r = api::assetCook(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_vgSetBackend(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "vgSetBackend(id, backend, poolBuffer) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "vgSetBackend(id)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "vgSetBackend(backend)")) return;
+    uint64_t a2{};
+    if (!fromJs(c, args[2], a2, "vgSetBackend(poolBuffer)")) return;
+    auto r = api::vgSetBackend(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_vgBenchLoad(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 5) {
+        typeError(c, "vgBenchLoad(id, poolBuffer, count, poolSlots, backend) needs 5 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "vgBenchLoad(id)")) return;
+    uint64_t a1{};
+    if (!fromJs(c, args[1], a1, "vgBenchLoad(poolBuffer)")) return;
+    uint32_t a2{};
+    if (!fromJs(c, args[2], a2, "vgBenchLoad(count)")) return;
+    uint32_t a3{};
+    if (!fromJs(c, args[3], a3, "vgBenchLoad(poolSlots)")) return;
+    std::string a4{};
+    if (!fromJs(c, args[4], a4, "vgBenchLoad(backend)")) return;
+    auto r = api::vgBenchLoad(a0, a1, a2, a3, a4);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4269,6 +4346,8 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "fsList"), v8::Function::New(context, fn_fsList).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "imageDecode"), v8::Function::New(context, fn_imageDecode).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "assetCook"), v8::Function::New(context, fn_assetCook).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgSetBackend"), v8::Function::New(context, fn_vgSetBackend).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgBenchLoad"), v8::Function::New(context, fn_vgBenchLoad).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgBakeProcedural"), v8::Function::New(context, fn_vgBakeProcedural).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgOpen"), v8::Function::New(context, fn_vgOpen).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgTable"), v8::Function::New(context, fn_vgTable).ToLocalChecked()).Check();

@@ -52,6 +52,8 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgBakeResult& out, cons
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgBakeResult& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgPageLoad& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgPageLoad& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgBenchResult& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgBenchResult& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::WorldDesc& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const physics::WorldDesc& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::BodyDesc& out, const std::string& what);

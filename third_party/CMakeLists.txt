@@ -137,6 +137,16 @@ target_include_directories(nova_agility BEFORE INTERFACE "${NOVA_AGILITY_DIR}/in
 set(NOVA_AGILITY_BIN_DIR "${NOVA_AGILITY_DIR}/bin/x64" CACHE INTERNAL "")
 set(NOVA_AGILITY_SDK_VERSION 621 CACHE INTERNAL "")
 
+# --- DirectStorage (downloaded by `nova fetch`): headers only; dstorage.dll is loaded at run time and optional ----------------
+set(NOVA_DSTORAGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/directstorage/native")
+if(NOT EXISTS "${NOVA_DSTORAGE_DIR}/include/dstorage.h")
+  message(FATAL_ERROR "DirectStorage not found in third_party/_downloads: run `nova fetch` first.")
+endif()
+add_library(nova_dstorage INTERFACE)
+target_include_directories(nova_dstorage SYSTEM INTERFACE "${NOVA_DSTORAGE_DIR}/include")
+target_link_libraries(nova_dstorage INTERFACE nova_agility)
+set(NOVA_DSTORAGE_BIN_DIR "${NOVA_DSTORAGE_DIR}/bin/x64" CACHE INTERNAL "")
+
 # --- V8 (prebuilt MSVC v143 component build, downloaded by `nova fetch`) ----------------------------------------
 # The package is built with pointer compression and the V8 sandbox: the embedder must define the same macros.
 # The V8 DLLs use the dynamic CRT while the engine uses the static one; no CRT-owned object crosses the boundary

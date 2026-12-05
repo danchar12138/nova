@@ -213,6 +213,19 @@ export interface VgPageLoad {
   slot?: number;
 }
 
+export interface VgBenchResult {
+  /** "directstorage" or "cpu" */
+  backend?: string;
+  pages?: number;
+  /** bytes delivered into the pool (after decompression) */
+  rawBytes?: number;
+  /** bytes read from the file */
+  storedBytes?: number;
+  seconds?: number;
+  /** rawBytes / seconds */
+  gbPerSecond?: number;
+}
+
 export interface WorldDesc {
   /** m/s^2 */
   gravity?: [number, number, number];
@@ -795,6 +808,18 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   assetCook(path: string, scale: number): string;
+  /**
+   * Picks how pages reach the pool: "auto" (DirectStorage when dstorage.dll and the pool buffer allow it, else the CPU path), "directstorage" or
+   * "cpu". Returns the backend in use. Call before the first vgLoadPages.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgSetBackend(id: number, backend: string, poolBuffer: number): string;
+  /**
+   * Loads `count` pages (round robin over the container, into pool slots 0..poolSlots-1) as fast as possible with the given backend, waits for them
+   * and reports the throughput. A measurement tool: the pool contents are not meaningful afterwards.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgBenchLoad(id: number, poolBuffer: number, count: number, poolSlots: number, backend: string): VgBenchResult;
   /**
    * Bakes procedural meshes (kind "rock" | "knot" | "terrain", see nova/asset/vgeo.h) into one container file under <project>/.nova/.
    * The three arrays have one element per mesh. Skips the work when `path` already exists. `threads` 0 = all cores.

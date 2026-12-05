@@ -118,6 +118,7 @@ nvrhi::ResourceStates initialStateFor(uint32_t usage, bool texture) {
         if (usage & TextureUsage::DepthStencil) return nvrhi::ResourceStates::DepthWrite;
         return nvrhi::ResourceStates::CopyDest;
     }
+    if (usage & BufferUsage::Streaming) return nvrhi::ResourceStates::Common;
     if (usage & BufferUsage::Storage) return nvrhi::ResourceStates::ShaderResource;
     if (usage & BufferUsage::Vertex) return nvrhi::ResourceStates::VertexBuffer;
     if (usage & BufferUsage::Index) return nvrhi::ResourceStates::IndexBuffer;
@@ -794,6 +795,14 @@ Result<void> Gpu::destroy(Id id) {
     if (!d.find(id)) return makeError(err::HANDLE_1, "the GPU object was already disposed or never existed");
     d.destroyLocked(id);
     return {};
+}
+
+void* Gpu::nativeBuffer(Id id) const {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    auto* b = d.findAs<BufferRes>(id);
+    if (!b || !b->buffer) return nullptr;
+    return b->buffer->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource).pointer;
 }
 
 rhi::Device* Gpu::rhiDevice() const { return impl_->desc.device; }

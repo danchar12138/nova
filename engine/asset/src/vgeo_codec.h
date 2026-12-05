@@ -8,6 +8,8 @@
 
 namespace nova::asset {
 
+/// True when dstorage.dll could be loaded.
+bool vgCodecAvailable();
 /// Compresses one page; false when the codec is not available (the caller stores the page raw).
 bool vgCompressPage(const std::vector<uint8_t>& raw, std::vector<uint8_t>& out);
 /// Decompresses a page into `dst` (rawBytes bytes).
