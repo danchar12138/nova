@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import time
 import stat
 import sys
 
@@ -26,10 +27,20 @@ def _rmtree(path):
         func(target)
     if not path.exists():
         return
-    if sys.version_info >= (3, 12):
-        shutil.rmtree(path, onexc=make_writable_and_retry)
-    else:
-        shutil.rmtree(path, onerror=make_writable_and_retry)
+    # A just-exited engine or a virus scanner can hold a file for a moment: retry, and give up quietly after ~10 s (the next
+    # acceptance run removes the folder first; a failure here must never lose the report).
+    for attempt in range(10):
+        try:
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=make_writable_and_retry)
+            else:
+                shutil.rmtree(path, onerror=make_writable_and_retry)
+            return
+        except OSError:
+            if attempt == 9:
+                log(f"warning: could not remove {path} (a process still holds a file); it is removed by the next run")
+                return
+            time.sleep(1)
 
 
 def _last_json(out):
@@ -373,7 +384,6 @@ def main(args):
         status, measured, detail = fn()
         rows_specific.append((cid, name, standard, status, measured, detail))
     machine = machine_description(ctx)
-    _rmtree(REPO / "build" / "_accept")
 
     failed = [r[0] for r in rows_general if r[2] == FAIL] + [r[0] for r in rows_specific if r[3] == FAIL]
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -409,6 +419,7 @@ def main(args):
     report_path = REPO / "docs" / "acceptance" / f"{padded}.md"
     report_path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     log(f"report written: {report_path}")
+    _rmtree(REPO / "build" / "_accept")
     if failed:
         return summary("accept", "failed", EXIT_CHECK_FAILED, phase=short, failed=failed, report=str(report_path))
     return summary("accept", "ok", EXIT_OK, phase=short, report=str(report_path))
