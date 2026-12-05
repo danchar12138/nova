@@ -7,6 +7,7 @@
 #include "../api/anim_api.h"
 #include "../api/ui_api.h"
 #include "../api/audio_api.h"
+#include "../api/sim_api.h"
 
 namespace nova::script {
 namespace bind {
@@ -3780,6 +3781,34 @@ void fn_audioRender(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_simReport(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "simReport(json) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "simReport(json)")) return;
+    auto r = api::simReport(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_simFinish(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 0) {
+        typeError(c, "simFinish() needs 0 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    auto r = api::simFinish();
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
 }  // namespace
 
 void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> native) {
@@ -3920,6 +3949,8 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "audioUpdate"), v8::Function::New(context, fn_audioUpdate).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "audioActive"), v8::Function::New(context, fn_audioActive).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "audioRender"), v8::Function::New(context, fn_audioRender).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "simReport"), v8::Function::New(context, fn_simReport).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "simFinish"), v8::Function::New(context, fn_simFinish).ToLocalChecked()).Check();
 }
 
 }  // namespace nova::script

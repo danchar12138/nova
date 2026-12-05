@@ -1215,6 +1215,16 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   audioRender(frames: number, out: ArrayBufferView | ArrayBuffer): number;
+  /**
+   * Stores the result of this run (a JSON object text); the engine prints it in the run summary under "sim".
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  simReport(json: string): void;
+  /**
+   * Ends the run after the current frame (the summary carries the last reported result).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  simFinish(): void;
   /** Writes a log record. level: 1 debug, 2 info, 3 warn, 4 error. */
   log(level: number, text: string): void;
   /** Monotonic milliseconds since the process started. */

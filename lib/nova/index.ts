@@ -9,6 +9,8 @@ export * from "./nav";
 export * from "./anim";
 export * from "./ui";
 export * from "./audio";
+export * from "./save";
+export { sim } from "./sim";
 export * from "./input";
 export { Random, random } from "./random";
 export * from "./gpu";

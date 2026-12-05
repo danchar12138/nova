@@ -15,6 +15,7 @@
 #include "../api/physics_api.h"
 #include "../api/ui_api.h"
 #include "../api/audio_api.h"
+#include "../api/sim_api.h"
 #include "nova/core/log.h"
 #include "nova/platform/file_watch.h"
 #include "nova/platform/process.h"
@@ -579,6 +580,7 @@ Host::~Host() {
     api::physicsDestroy();   // Jolt objects must not outlive the script that created them
     api::uiShutdown();
     api::audioShutdown();
+    api::simReset();
     if (impl_) {
         impl_->inspector.reset();
         impl_->context.Reset();
@@ -706,6 +708,8 @@ void Host::requestReload() {
 
 bool Host::faulted() const { return impl_->faulted; }
 uint64_t Host::loadCount() const { return impl_->loads; }
+std::string Host::simResult() const { return api::simResultJson(); }
+bool Host::simFinished() const { return api::simFinished(); }
 int64_t Host::lastLoadUnixMs() const { return impl_->lastLoadMs; }
 
 Result<std::string> Host::eval(const std::string& source, const std::string& name) {

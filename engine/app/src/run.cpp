@@ -822,6 +822,7 @@ int runProject(const std::vector<std::string>& args) {
                 uint64_t t0 = nowNs();
                 if (sl) sl->marker(render::Streamline::Marker::SimulationStart, loopFrame);
                 scriptHost->tick(dt, simFrame, input::toJson(frameInput));
+                if (scriptHost->simFinished()) quitRequested = true;   // nova sim: the game decided the run is over
                 packet.commands = gpuLayer->takeFrame(loopFrame);
                 if (sl) sl->marker(render::Streamline::Marker::SimulationEnd, loopFrame);
                 {
@@ -946,6 +947,7 @@ int runProject(const std::vector<std::string>& args) {
             if (j.is_object() && j.contains("hash")) stateHash = j["hash"].get<std::string>();
         }
     }
+    std::string simJson = scriptHost ? scriptHost->simResult() : std::string();
     if (!options.recordInputFile.empty()) {
         if (auto saved = recorder.save(options.recordInputFile, deterministic, seed); !saved) {
             log::error(*saved.error().code, "app", "{}", saved.error().message);
@@ -1002,12 +1004,12 @@ int runProject(const std::vector<std::string>& args) {
         "\"display\":{},\"upscaling\":{},"
         "\"validation\":{{\"enabled\":{},\"errors\":{},\"live_objects\":{},\"audited\":{}}},\"window_closed\":{},"
         "\"script\":{{\"loads\":{},\"faulted\":{}}},\"state_hash\":\"{}\",\"deterministic\":{},\"contact\":\"{}\","
-        "\"replay\":{{\"checks\":{},\"failed\":{},\"results\":{}}}",
+        "\"replay\":{{\"checks\":{},\"failed\":{},\"results\":{}}},\"sim\":{}",
         framesRendered, simFrame, jsonPathArray(shots), summaryBase(adapter.name), firstFrameMs, percentile(cpuMs, 0.5),
         percentile(cpuMs, 0.95), percentile(cpuMs, 0.99), percentile(gpuMs, 0.5), percentile(gpuMs, 0.95), percentile(gpuMs, 0.99), vramMB,
         finalPasses, finalDisplay, finalUpscaling, validationOn ? "true" : "false", gpuErrors, audit.liveObjects, audit.audited ? "true" : "false",
         windowClosed ? "true" : "false", scriptLoads, scriptFaulted ? "true" : "false", stateHash, deterministic ? "true" : "false",
-        log::jsonEscape(contactPath), checkResults.size(), failedChecks, checkArray.dump());
+        log::jsonEscape(contactPath), checkResults.size(), failedChecks, checkArray.dump(), simJson.empty() ? std::string("null") : simJson);
     log::shutdown();
     if (failedChecks > 0) return printSummary("replay-failed", 2, extra);
     return printSummary(failed ? "validation-errors" : "ok", failed ? 1 : 0, extra);

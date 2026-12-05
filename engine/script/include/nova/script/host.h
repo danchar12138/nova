@@ -64,6 +64,9 @@ public:
 
     /// True when the last load or callback threw: script callbacks are paused until a reload succeeds.
     bool faulted() const;
+    /// `nova sim`: the result the script reported with sim.report (JSON object text, empty when none) and whether it called sim.finish().
+    std::string simResult() const;
+    bool simFinished() const;
     /// Number of successful (re)loads, including the first.
     uint64_t loadCount() const;
     /// Unix time in milliseconds when the most recent reload became active (0 before the first load).

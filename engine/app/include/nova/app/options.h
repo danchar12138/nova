@@ -53,7 +53,9 @@ struct RunOptions {
     uint64_t shotsStart = 0, shotsEnd = 0, shotsEvery = 1;
     bool hotReload = true;               // watch the project and reload scripts and shaders when files change
 
-    std::filesystem::path novaDir() const { return project / ".nova"; }
+    std::filesystem::path runDir;        // run-dir=<path>: logs, crash dumps, screenshots and the control pipe go here (parallel runs of one project)
+
+    std::filesystem::path novaDir() const { return runDir.empty() ? project / ".nova" : runDir; }
 };
 
 /// Parses the arguments after "run": a project directory followed by key=value options. Reads <project>/nova.json when it
