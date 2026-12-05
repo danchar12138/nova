@@ -53,6 +53,8 @@ export class Game {
     hurtTime = 0;
     elapsed = 0;
     private frame = 0;
+    private readonly enemyCount: number;
+    private readonly enemyHp: number;
     /** Set for one step after an attack, a hit or a kill (the game's audio and effects read these). */
     events: Array<"attack" | "hit" | "kill" | "hurt" | "jump"> = [];
 
@@ -67,14 +69,32 @@ export class Game {
         this.character = this.physics.addCharacter({ position: [0, 0.05, 0], radius: 0.35, height: 1.7 });
         this.nav = NavMesh.build(levelTriangles(), { agentRadius: 0.4, agentHeight: 1.7, cellSize: 0.25 });
         this.crowd = new Crowd(this.nav, { maxAgents: 64 });
-        const count = options.enemies ?? 4;
+        this.enemyCount = options.enemies ?? 4;
+        this.enemyHp = options.enemyHp ?? 3;
+        this.spawnEnemies();
+    }
+
+    private spawnEnemies(): void {
         const corners: Vec3[] = [[-16, 0, -16], [16, 0, -16], [-16, 0, 16], [16, 0, 16]];
-        for (let i = 0; i < count; i++) {
+        for (let i = 0; i < this.enemyCount; i++) {
             const c = corners[i % corners.length]!;
             const p: Vec3 = [c[0] + random.range(-2, 2), 0, c[2] + random.range(-2, 2)];
             const agent = this.crowd.addAgent({ position: p, maxSpeed: ENEMY_SPEED, radius: 0.4 });
-            this.enemies.push({ agent, hp: options.enemyHp ?? 3, alive: true });
+            this.enemies.push({ agent, hp: this.enemyHp, alive: true });
         }
+    }
+
+    /** Starts the round again: full health, no score, the character at the start and a new set of enemies. */
+    restart(): void {
+        for (const e of this.enemies) if (e.alive) this.crowd.removeAgent(e.agent);
+        this.enemies.length = 0;
+        this.hp = 100;
+        this.score = 0;
+        this.state = "playing";
+        this.elapsed = 0;
+        this.sinceAttack = 10;
+        this.character.teleport([0, 0.05, 0]);
+        this.spawnEnemies();
     }
 
     get position(): Vec3 { return this.character.position; }

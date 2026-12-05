@@ -23,7 +23,7 @@ const std::map<std::string, std::string>& futureOptions() {
 }
 
 const char* kValidKeys =
-    "autoshot, frames, shots, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, quality, framegen, reflex, inject, clear, inspect, hot, fps, ctl, speed, seed, deterministic, input, record-input, run-dir";
+    "autoshot, frames, shots, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, quality, framegen, reflex, inject, clear, inspect, hot, fps, ctl, speed, seed, deterministic, input, record-input, run-dir, state-log, sim";
 
 bool parseUpscaler(const std::string& v, UpscalerMode& out) {
     if (v == "auto") out = UpscalerMode::Auto;
@@ -270,6 +270,11 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             options.inputFile = value;
         } else if (key == "run-dir") {
             options.runDir = std::filesystem::absolute(value);
+        } else if (key == "sim") {
+            if (!parseBool(value, flag)) return usage("sim must be 0 or 1");
+            options.simRun = flag;
+        } else if (key == "state-log") {
+            options.stateLogFile = std::filesystem::absolute(value);
         } else if (key == "record-input") {
             options.recordInputFile = value;
         } else if (key == "shots") {

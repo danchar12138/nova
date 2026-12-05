@@ -4,7 +4,8 @@ Each run is a headless, uncapped run of `frames` frames (the first 8 are warm-up
 median over the runs; every result is appended to <project>/.nova/bench/history.jsonl. Extra key=value arguments are
 passed to `nova run` (res=, validation=, upscaler=, quality=, framegen=, reflex=, ...). `windowed=1` runs in a real window instead
 of headless: only then there is a swap chain, so the result also reports the render rate, the display rate (frame generation) and
-the Reflex latency. Exit code 3 when a limit from nova.json "bench": {"gpu_ms_p95": X} is exceeded.
+the Reflex latency. Exit code 3 when a limit from nova.json "bench": {"gpu_ms_p95": X, "game_ms_p50": Y} is exceeded (game_ms = the game thread's
+time per frame: script, physics and building the command list).
 """
 import json
 import statistics
@@ -47,7 +48,7 @@ def main(args):
         if result.get("display"):
             d = result["display"]
             log(f"  render {d.get('render_fps', 0):.0f} fps, display {d.get('display_fps', 0):.0f} fps (OS present {d.get('os_present_fps', 0):.0f})")
-        log(f"run {i + 1}/{runs}: cpu p50 {p['cpu_ms_p50']:.3f} ms, gpu p50 {p['gpu_ms_p50']:.3f} ms, gpu p95 {p['gpu_ms_p95']:.3f} ms")
+        log(f"run {i + 1}/{runs}: game thread p50 {p.get('game_ms_p50', 0):.3f} ms, render thread cpu p50 {p['cpu_ms_p50']:.3f} ms, gpu p50 {p['gpu_ms_p50']:.3f} ms, gpu p95 {p['gpu_ms_p95']:.3f} ms")
 
     def med(key):
         return statistics.median(r["perf"][key] for r in results)
@@ -58,6 +59,7 @@ def main(args):
             passes.setdefault(p["name"], []).append(p["gpu_ms"])
     out = {
         "project": project.name, "runs": runs, "frames": frames,
+        "game_ms": {"p50": med("game_ms_p50"), "p95": med("game_ms_p95"), "p99": med("game_ms_p99")},
         "cpu_ms": {"p50": med("cpu_ms_p50"), "p95": med("cpu_ms_p95"), "p99": med("cpu_ms_p99")},
         "gpu_ms": {"p50": med("gpu_ms_p50"), "p95": med("gpu_ms_p95"), "p99": med("gpu_ms_p99")},
         "passes_gpu_ms": {name: statistics.median(v) for name, v in passes.items()},
@@ -89,6 +91,7 @@ def main(args):
     except (OSError, ValueError):
         pass
     exceeded = [k for k, v in limits.items() if k.startswith("gpu_ms_") and out["gpu_ms"].get(k[len("gpu_ms_"):], 0) > v]
+    exceeded += [k for k, v in limits.items() if k.startswith("game_ms_") and out["game_ms"].get(k[len("game_ms_"):], 0) > v]
     if exceeded:
         log("limits exceeded: " + ", ".join(exceeded))
         return summary("bench", "over-budget", EXIT_BENCH, **out, exceeded=exceeded)

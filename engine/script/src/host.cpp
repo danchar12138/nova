@@ -421,7 +421,7 @@ bool createContext(Host::Impl& impl) {
 
     {
         // Engine options the TS library reads once at startup (deterministic mode and its seed).
-        std::string configJson = std::format("{{\"deterministic\":{},\"seed\":{},\"hdr\":{},\"width\":{},\"height\":{},\"render\":{}}}", impl.cfg.deterministic ? "true" : "false", impl.cfg.seed, impl.cfg.hdr ? "true" : "false",
+        std::string configJson = std::format("{{\"deterministic\":{},\"sim\":{},\"seed\":{},\"hdr\":{},\"width\":{},\"height\":{},\"render\":{}}}", impl.cfg.deterministic ? "true" : "false", impl.cfg.simRun ? "true" : "false", impl.cfg.seed, impl.cfg.hdr ? "true" : "false",
                                         impl.cfg.windowWidth, impl.cfg.windowHeight, impl.cfg.renderConfigJson);
         v8::Local<v8::Value> config;
         if (v8::JSON::Parse(ctx, fromUtf8(isolate, configJson)).ToLocal(&config)) {

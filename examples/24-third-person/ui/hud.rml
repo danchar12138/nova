@@ -1,0 +1,20 @@
+<rml>
+<head>
+<style>
+body { font-family: "Segoe UI"; font-size: 16dp; color: #f2f5f8; }
+#stats { position: absolute; left: 16dp; top: 16dp; padding: 8dp 12dp; background-color: #101820b0; border-radius: 6dp; }
+#hpbar { width: 180dp; height: 10dp; margin-top: 6dp; background-color: #402020; border-radius: 5dp; }
+#hpfill { width: 100%; height: 10dp; background-color: #58d27a; border-radius: 5dp; }
+#help { position: absolute; left: 16dp; bottom: 16dp; font-size: 13dp; color: #b8c4d0; }
+#banner { position: absolute; left: 0; right: 0; top: 40%; text-align: center; font-size: 44dp; font-weight: bold; color: #ffd86b; }
+</style>
+</head>
+<body>
+<div id="stats">
+  <div>生命 HP <span id="hp">100</span> · 分数 Score <span id="score">0</span> · 敌人 Enemies <span id="enemies">4</span></div>
+  <div id="hpbar"><div id="hpfill"></div></div>
+</div>
+<div id="help">WASD 移动 move · Space 跳跃 jump · J 攻击 attack · ←/→ 转动镜头 camera · F5 存档 save · F9 读档 load</div>
+<div id="banner"></div>
+</body>
+</rml>

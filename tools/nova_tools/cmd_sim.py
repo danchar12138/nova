@@ -110,7 +110,7 @@ def main(args):
         nonlocal done
         seed = seed0 + i
         run_dir = work / f"run{i}"
-        rc, result, err = run_engine(project, ["headless=1", "hot=0", "ctl=0", f"seed={seed}", f"speed={speed}", f"frames={frames}",
+        rc, result, err = run_engine(project, ["headless=1", "hot=0", "ctl=0", "sim=1", f"seed={seed}", f"speed={speed}", f"frames={frames}",
                                                f"run-dir={run_dir}", *passthrough], timeout=1800)
         entry = {"seed": seed, "exit": rc}
         if rc != 0 or not result:

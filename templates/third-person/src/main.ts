@@ -1,7 +1,7 @@
 // Third-person action starter: a character with idle / walk animation, jump and a sword swing, enemies that chase it over a
 // navigation mesh, a HUD (RML), sound effects and save games. The rules live in game.ts (no rendering, so tests and `nova sim` can
 // run them); this file only shows them.
-//   WASD move · Space jump · J attack · Left/Right turn the camera · F5 save · F9 load · B debug view (physics, nav, skeleton)
+//   WASD move · Space jump · J attack · Left/Right turn the camera · F5 save · F9 load · R restart after the round · B debug view (physics, nav, skeleton)
 import {
     AmbientLight, AudioSystem, BoxGeometry, CylinderGeometry, DebugView, DirectionalLight, GLTFLoader, Group, Mesh, MeshStandardMaterial,
     PerspectiveCamera, Renderer, SaveGames, Scene, UI, createSkyTexture, input, onFixedUpdate, onFrame, registerState, sim, time,
@@ -74,13 +74,14 @@ onFixedUpdate((dt) => {
         jump: input.isDown("Space"),
         attack: input.isDown("J") || input.isMouseDown(1),
     };
+    if (game.state !== "playing" && input.wasPressed("R")) game.restart();
     game.step(dt, controls, cameraYaw);
     for (const e of game.events) {
         const at = game.position;
         audio.play(sounds[e], { position: [at[0], at[1] + 1, at[2]], volume: 0.5 });
     }
     if (game.state !== "playing") sim.report({ state: game.state, score: game.score, hp: Math.round(game.hp), time: Math.round(game.elapsed * 10) / 10 });
-    if (game.state !== "playing" && sim.seeded) sim.finish();
+    if (game.state !== "playing") sim.finish();   // ends a `nova sim` run; does nothing otherwise
 });
 
 onFrame(() => {

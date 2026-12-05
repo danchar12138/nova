@@ -14,14 +14,14 @@ const world = new World({ follow: follow.value, ants: ants.value });
 onFixedUpdate(() => {
     if (world.finished) return;
     // Under `nova sim` several steps per frame make the runs short.
-    for (let i = 0; i < (sim.seeded ? 4 : 1); i++) world.step();
+    for (let i = 0; i < (sim.active ? 4 : 1); i++) world.step();
     if (world.finished) {
         sim.report(world.result());
-        if (sim.seeded) sim.finish();
+        sim.finish();
     }
 });
 
-if (!sim.seeded) {
+if (!sim.active) {
     const renderer = new Renderer();
     const scene = new Scene();
     const camera = new OrthographicCamera(0, SIZE, SIZE, 0, -10, 10);

@@ -18,7 +18,7 @@ import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
 import { CASCADES, CascadedShadows } from "./shadows";
 import { PerspectiveCamera } from "../scene/camera";
 import {
-    FRAME_DATA_FLOATS, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, packInstance,
+    FRAME_DATA_FLOATS, type GpuGeometry, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, packInstance,
 } from "./gpuscene";
 
 // Three.js tone mapping constants (values match Three.js; modes nova does not have fall back to ACES).
@@ -83,6 +83,28 @@ function growBuffer(current: GpuBuffer | null, bytes: number, name: string, stri
     current?.dispose();
     const elements = Math.max(4, Math.ceil((bytes * 1.5) / stride));
     return createBuffer({ size: elements * stride, stride, usage: BufferUsage.Storage | BufferUsage.CopyDst, name });
+}
+
+/** Number of instance records uploaded together when part of the instance array changed. */
+const INSTANCE_CHUNK = 32;
+
+/** Where a mesh's instances live in the packed instance array and what was true about it when they were packed. */
+interface MeshSlot {
+    start: number;
+    count: number;
+    /** `mesh.worldVersion` at the last packing; a different value means the transform changed. */
+    version: number;
+    /** True while the last packing still described a movement (the next frame must pack it again with prev = current). */
+    moving: boolean;
+    geo: GpuGeometry;
+    forward: boolean;
+    materialIndex: number;
+    flags: number;
+    sphereCenter: { x: number; y: number; z: number };
+    sphereRadius: number;
+    /** Last frame's world matrix (motion vectors); shared with `Renderer.prevWorlds`. */
+    prev: number[];
+    parentIdentity: boolean;
 }
 
 /** Draws a Scene as seen by a Camera into an image that is presented in the window. */
@@ -160,6 +182,10 @@ export class Renderer {
     private shadows!: CascadedShadows;
     private instanceCount = 0;
     private instanceSignature = "";
+    private instStore = new Float32Array(INSTANCE_FLOATS * 64);
+    private instStoreU = new Uint32Array(this.instStore.buffer);
+    private slots: MeshSlot[] = [];
+    private touchedChunks = new Uint8Array(0);
     private cachedCasters = new Float32Array(0);
     private cachedTriangles = 0;
     private forwardCache: Array<{ index: number; indexCount: number; material: Material; center: Vector3; radius: number }> = [];
@@ -503,32 +529,32 @@ export class Renderer {
         const shadowsOn = this.shadowMap.enabled && !!sunLight && sunLight.castShadow && camera instanceof PerspectiveCamera;
         const drawables: Mesh[] = [];
         let total = 0;
-        // Everything that influences the packed instance data goes into a cheap hash; when it is unchanged the previous frame's
-        // instance buffer, caster list and forward candidates are reused (static scenes cost almost no CPU).
-        let h1 = shadowsOn ? 17 : 13, h2 = 5381;
+        // The packed per-instance records live in one persistent array. While the list of drawn meshes and everything static about
+        // them is unchanged, only the instances whose transform changed are packed again and only the changed parts are uploaded:
+        // a scene that does not move costs almost nothing, and when a few thousand of 60,000 instances move the cost follows them.
+        let layoutHash = shadowsOn ? 17 : 13;
         for (const mesh of meshes) {
             const material = mesh.material;
             if (!material.visible || mesh.geometry.vertexCount === 0) continue;
             drawables.push(mesh);
             const instanced = mesh instanceof InstancedMesh ? mesh : null;
             total += instanced ? instanced.count : 1;
-            h1 = (Math.imul(h1, 31) + mesh.id) | 0;
-            h1 = (Math.imul(h1, 31) + mesh.worldVersion) | 0;
-            h1 = (Math.imul(h1, 31) + material.id * 7 + material.version) | 0;
-            h2 = (Math.imul(h2, 33) ^ (mesh.geometry.version * 131 + mesh.geometry.id)) | 0;
-            h2 = (Math.imul(h2, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0) | (instanced ? instanced.instanceVersion << 2 : 0))) | 0;
-            if (instanced) h2 = (Math.imul(h2, 33) ^ instanced.count) | 0;
+            layoutHash = (Math.imul(layoutHash, 31) + mesh.id) | 0;
+            layoutHash = (Math.imul(layoutHash, 31) + material.id * 7 + material.version) | 0;
+            layoutHash = (Math.imul(layoutHash, 33) ^ (mesh.geometry.version * 131 + mesh.geometry.id)) | 0;
+            layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0))) | 0;
+            if (instanced) layoutHash = (Math.imul(layoutHash, 33) ^ instanced.count) | 0;
         }
-        const signature0 = `${h1}:${h2}:${total}`;
-        const cached = signature0 === this.instanceSignature && !!this.instanceBuffer;
+        const layoutSignature = `${layoutHash}:${total}:${drawables.length}`;
+        let incremental = layoutSignature === this.instanceSignature && !!this.instanceBuffer;
 
         // Materials.
         const materials: Material[] = [];
-        const slot = new Map<number, number>();
+        const slotOfMaterial = new Map<number, number>();
         let signature = "";
         for (const mesh of drawables) {
             const m = mesh.material;
-            if (!slot.has(m.id)) { slot.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
+            if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
         }
         const materialFloats = new Float32Array(Math.max(1, materials.length) * MATERIAL_FLOATS);
         const materialUints = new Uint32Array(materialFloats.buffer);
@@ -540,48 +566,151 @@ export class Renderer {
         }
 
         // Instances.
-        const casters: number[] = [];
+        const needFloats = Math.max(1, total) * INSTANCE_FLOATS;
+        if (this.instStore.length < needFloats) {
+            this.instStore = new Float32Array(Math.ceil(needFloats * 1.25));
+            this.instStoreU = new Uint32Array(this.instStore.buffer);
+            incremental = false;
+        }
+        const store = this.instStore, storeU = this.instStoreU;
         const camPosition = new Vector3().setFromMatrixPosition(camera.matrixWorld);
         const sphereOut = { x: 0, y: 0, z: 0, r: 0 };
-        const scratchLocal = new Matrix4(), scratchWorld = new Matrix4(), scratchCenter = new Vector3();
+        const scratchLocal = new Matrix4(), scratchWorld = new Matrix4(), identity = new Matrix4();
         let triangles = 0;
-        let n = 0;
-        const instFloats = cached ? new Float32Array(0) : new Float32Array(Math.max(1, total) * INSTANCE_FLOATS);
-        const instUints = new Uint32Array(instFloats.buffer);
-        if (!cached) this.forwardCache = [];
-        for (const mesh of cached ? [] : drawables) {
-            const geo = this.resources.getGeometry(mesh.geometry);
-            const materialIndex = slot.get(mesh.material.id)!;
-            const forward = mesh.material instanceof SlangMaterial || mesh.material.transparent;
-            const flags = (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 : 0);
-            const baseSphere = mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere();
+
+        // Packs instance `i` of the mesh of `slot` into the record it owns.
+        const packOne = (mesh: Mesh, slot: MeshSlot, i: number): void => {
             const instanced = mesh instanceof InstancedMesh ? mesh : null;
-            const count = instanced ? instanced.count : 1;
-            const prev = instanced ? null : (this.prevWorlds.get(mesh.id) ?? mesh.matrixWorld.elements);
-            for (let i = 0; i < count; i++) {
-                let world = mesh.matrixWorld;
-                if (instanced) {
-                    scratchLocal.fromArray(instanced.instanceMatrix, i * 16);
-                    world = scratchWorld.multiplyMatrices(mesh.matrixWorld, scratchLocal);
-                }
-                scratchCenter.copy(baseSphere.center).applyMatrix4(world);
-                sphereOut.x = scratchCenter.x; sphereOut.y = scratchCenter.y; sphereOut.z = scratchCenter.z; sphereOut.r = baseSphere.radius * world.getMaxScaleOnAxis();
-                packInstance(mesh, world, prev ?? world.elements, sphereOut, geo, materialIndex, flags, instFloats, instUints, n);
-                if (forward) this.forwardCache.push({ index: n, indexCount: geo.indexCount, material: mesh.material, center: scratchCenter.clone(), radius: sphereOut.r });
-                if (flags & 16) casters.push(sphereOut.x, sphereOut.y, sphereOut.z, sphereOut.r);
-                triangles += geo.indexCount / 3;
-                n++;
+            let world = mesh.matrixWorld;
+            if (instanced) {
+                scratchLocal.fromArray(instanced.instanceMatrix, i * 16);
+                world = slot.parentIdentity ? scratchLocal : scratchWorld.multiplyMatrices(mesh.matrixWorld, scratchLocal);
             }
-            if (!instanced) this.prevWorlds.set(mesh.id, mesh.matrixWorld.elements.slice());
-        }
-        if (!cached) {
+            // The sphere in world space: its centre through the (affine) matrix, its radius times the largest axis scale.
+            const e = world.elements, bc = slot.sphereCenter;
+            sphereOut.x = e[0]! * bc.x + e[4]! * bc.y + e[8]! * bc.z + e[12]!;
+            sphereOut.y = e[1]! * bc.x + e[5]! * bc.y + e[9]! * bc.z + e[13]!;
+            sphereOut.z = e[2]! * bc.x + e[6]! * bc.y + e[10]! * bc.z + e[14]!;
+            sphereOut.r = slot.sphereRadius * Math.sqrt(Math.max(e[0]! * e[0]! + e[1]! * e[1]! + e[2]! * e[2]!, e[4]! * e[4]! + e[5]! * e[5]! + e[6]! * e[6]!, e[8]! * e[8]! + e[9]! * e[9]! + e[10]! * e[10]!));
+            packInstance(mesh, world, instanced ? e : slot.prev, sphereOut, slot.geo, slot.materialIndex, slot.flags, store, storeU, slot.start + i);
+        };
+        const chunkCount = Math.ceil(total / INSTANCE_CHUNK) + 1;
+        if (this.touchedChunks.length < chunkCount) this.touchedChunks = new Uint8Array(chunkCount + 16);
+        const touchedChunks = this.touchedChunks;
+        touchedChunks.fill(0);
+        const touchChunks = (start: number, count: number): void => {
+            for (let c = (start / INSTANCE_CHUNK) | 0, last = ((start + count - 1) / INSTANCE_CHUNK) | 0; c <= last; c++) touchedChunks[c] = 1;
+        };
+        let casterChange = false, forwardChange = false;
+
+        if (!incremental) {
+            // The layout changed: pack everything.
+            this.slots = [];
+            let n = 0;
+            for (const mesh of drawables) {
+                const geo = this.resources.getGeometry(mesh.geometry);
+                const forward = mesh.material instanceof SlangMaterial || mesh.material.transparent;
+                const baseSphere = mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere();
+                const instanced = mesh instanceof InstancedMesh ? mesh : null;
+                const count = instanced ? instanced.count : 1;
+                let prev = this.prevWorlds.get(mesh.id);
+                if (!prev) { prev = mesh.matrixWorld.elements.slice(); this.prevWorlds.set(mesh.id, prev); }
+                const slot: MeshSlot = {
+                    start: n, count, version: mesh.worldVersion, moving: false, geo, forward, materialIndex: slotOfMaterial.get(mesh.material.id)!,
+                    flags: (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 : 0), sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
+                    parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
+                };
+                this.slots.push(slot);
+                for (let i = 0; i < count; i++) packOne(mesh, slot, i);
+                if (instanced) instanced.clearUpdates();
+                else { const me = mesh.matrixWorld.elements; for (let k = 0; k < 16; k++) prev[k] = me[k]!; }
+                triangles += (geo.indexCount / 3) * count;
+                n += count;
+            }
             this.instanceCount = n;
-            this.instanceBuffer = growBuffer(this.instanceBuffer, instFloats.byteLength, "nova instances", INSTANCE_FLOATS * 4);
-            this.instanceBuffer.write(instFloats);
+            this.instanceBuffer = growBuffer(this.instanceBuffer, n * INSTANCE_FLOATS * 4, "nova instances", INSTANCE_FLOATS * 4);
+            this.instanceBuffer.write(store.subarray(0, n * INSTANCE_FLOATS));
             this.ensureCullBuffers(n);
-            this.instanceSignature = signature0;
-            this.cachedCasters = new Float32Array(casters);
+            this.instanceSignature = layoutSignature;
             this.cachedTriangles = triangles;
+            casterChange = forwardChange = true;
+        } else {
+            for (let d = 0; d < drawables.length; d++) {
+                const mesh = drawables[d]!, slot = this.slots[d]!;
+                let packed = false;
+                if (mesh instanceof InstancedMesh) {
+                    if (mesh.worldVersion !== slot.version) {
+                        slot.parentIdentity = mesh.matrixWorld.equals(identity);
+                        slot.version = mesh.worldVersion;
+                        for (let i = 0; i < slot.count; i++) packOne(mesh, slot, i);
+                        packed = true;
+                        touchChunks(slot.start, slot.count);
+                    } else if (mesh.allUpdated) {
+                        for (let i = 0; i < slot.count; i++) packOne(mesh, slot, i);
+                        packed = true;
+                        touchChunks(slot.start, slot.count);
+                    } else if (mesh.updatedCount > 0) {
+                        const flagged = mesh.updated!;
+                        for (let i = 0; i < slot.count; i++) {
+                            if (!flagged[i]) continue;
+                            packOne(mesh, slot, i);
+                            touchedChunks[((slot.start + i) / INSTANCE_CHUNK) | 0] = 1;
+                            packed = true;
+                        }
+                    }
+                    mesh.clearUpdates();
+                } else {
+                    const changed = mesh.worldVersion !== slot.version;
+                    if (changed || slot.moving) {
+                        packOne(mesh, slot, 0);
+                        const me = mesh.matrixWorld.elements, prev = slot.prev;
+                        for (let k = 0; k < 16; k++) prev[k] = me[k]!;
+                        slot.moving = changed;
+                        slot.version = mesh.worldVersion;
+                        touchedChunks[(slot.start / INSTANCE_CHUNK) | 0] = 1;
+                        packed = true;
+                    }
+                }
+                if (packed) {
+                    if (slot.flags & 16) casterChange = true;
+                    if (slot.forward) forwardChange = true;
+                }
+            }
+            // Upload the runs of chunks that changed.
+            const chunks = Math.ceil(this.instanceCount / INSTANCE_CHUNK);
+            for (let c = 0; c < chunks;) {
+                if (!touchedChunks[c]) { c++; continue; }
+                let end = c;
+                while (end < chunks && touchedChunks[end]) end++;
+                const from = c * INSTANCE_CHUNK, to = Math.min(end * INSTANCE_CHUNK, this.instanceCount);
+                this.instanceBuffer!.write(store.subarray(from * INSTANCE_FLOATS, to * INSTANCE_FLOATS), from * INSTANCE_FLOATS * 4);
+                c = end;
+            }
+        }
+        if (casterChange) {
+            let count = 0;
+            for (const slot of this.slots) if (slot.flags & 16) count += slot.count;
+            const list = new Float32Array(count * 4);
+            let o = 0;
+            for (const slot of this.slots) {
+                if (!(slot.flags & 16)) continue;
+                for (let i = 0; i < slot.count; i++, o += 4) {
+                    const f = (slot.start + i) * INSTANCE_FLOATS + 44;
+                    list[o] = store[f]!; list[o + 1] = store[f + 1]!; list[o + 2] = store[f + 2]!; list[o + 3] = store[f + 3]!;
+                }
+            }
+            this.cachedCasters = list;
+        }
+        if (forwardChange) {
+            this.forwardCache = [];
+            for (let d = 0; d < drawables.length; d++) {
+                const slot = this.slots[d]!;
+                if (!slot.forward) continue;
+                for (let i = 0; i < slot.count; i++) {
+                    const f = (slot.start + i) * INSTANCE_FLOATS + 44;
+                    this.forwardCache.push({ index: slot.start + i, indexCount: slot.geo.indexCount, material: drawables[d]!.material, center: new Vector3(store[f], store[f + 1], store[f + 2]), radius: store[f + 3]! });
+                }
+            }
         }
         triangles = this.cachedTriangles;
         this.forwardList = [];

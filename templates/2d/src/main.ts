@@ -65,7 +65,7 @@ onFixedUpdate((dt) => {
     for (const e of game.events) { const s = sounds[e]; if (s) audio.play(s, { volume: 0.4 }); }
     if (game.state !== "playing") {
         sim.report({ state: game.state, score: game.score, time: Math.round(game.elapsed * 10) / 10 });
-        if (sim.seeded) sim.finish();
+        sim.finish();   // ends a `nova sim` run; does nothing otherwise
     }
 });
 

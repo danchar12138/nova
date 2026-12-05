@@ -329,6 +329,7 @@ int runProject(const std::vector<std::string>& args) {
         hc.deterministic = deterministic;
         hc.seed = seed;
         hc.hdr = hdr;
+        hc.simRun = options.simRun;
         hc.renderConfigJson = upscaling->configJson();
         hc.windowWidth = width;
         hc.windowHeight = height;
@@ -413,6 +414,13 @@ int runProject(const std::vector<std::string>& args) {
     PacketQueue queue;
     std::vector<std::filesystem::path> shots;
     std::vector<double> cpuMs, gpuMs;          // after the first frames (shader compiles, first uploads)
+    std::vector<double> gameMs;                // game thread time per frame: script tick plus building the command list
+    std::ofstream stateLog;
+    if (!options.stateLogFile.empty()) {
+        std::error_code stateEc;
+        std::filesystem::create_directories(options.stateLogFile.parent_path(), stateEc);
+        stateLog.open(options.stateLogFile, std::ios::trunc);
+    }
     std::vector<double> cpuAll, gpuAll;        // every frame, the fallback of very short runs
     constexpr uint64_t kWarmupFrames = 8;
     std::mutex statsMutex;
@@ -822,12 +830,18 @@ int runProject(const std::vector<std::string>& args) {
                 uint64_t t0 = nowNs();
                 if (sl) sl->marker(render::Streamline::Marker::SimulationStart, loopFrame);
                 scriptHost->tick(dt, simFrame, input::toJson(frameInput));
-                if (scriptHost->simFinished()) quitRequested = true;   // nova sim: the game decided the run is over
+                if (options.simRun && scriptHost->simFinished()) quitRequested = true;   // nova sim: the game decided the run is over
+                if (stateLog.is_open()) {
+                    auto hash = scriptCtl("state.hash", "{}");
+                    auto j = hash ? nlohmann::json::parse(hash.value(), nullptr, false) : nlohmann::json();
+                    stateLog << simFrame << ' ' << (j.is_object() && j.contains("hash") ? j["hash"].get<std::string>() : std::string("-")) << '\n';
+                }
                 packet.commands = gpuLayer->takeFrame(loopFrame);
                 if (sl) sl->marker(render::Streamline::Marker::SimulationEnd, loopFrame);
                 {
                     std::lock_guard lock(statsMutex);
                     lastScriptMs = static_cast<double>(nowNs() - t0) / 1.0e6;
+                    if (simFrame > kWarmupFrames) gameMs.push_back(lastScriptMs);
                 }
                 // Replay checks of this frame run after the script has seen the frame's input.
                 while (activeReplay && replayCheckIndex < activeReplay->checks.size() &&
@@ -999,13 +1013,13 @@ int runProject(const std::vector<std::string>& args) {
     log::info("app", "exit: {} frames, validation errors {}, live objects {}", framesRendered, gpuErrors, audit.liveObjects);
     std::string extra = std::format(
         "\"frames\":{},\"sim_frames\":{},\"shots\":{},{},\"startup_ms\":{:.0f},"
-        "\"perf\":{{\"cpu_ms_p50\":{:.3f},\"cpu_ms_p95\":{:.3f},\"cpu_ms_p99\":{:.3f},\"gpu_ms_p50\":{:.3f},\"gpu_ms_p95\":{:.3f},"
+        "\"perf\":{{\"game_ms_p50\":{:.3f},\"game_ms_p95\":{:.3f},\"game_ms_p99\":{:.3f},\"cpu_ms_p50\":{:.3f},\"cpu_ms_p95\":{:.3f},\"cpu_ms_p99\":{:.3f},\"gpu_ms_p50\":{:.3f},\"gpu_ms_p95\":{:.3f},"
         "\"gpu_ms_p99\":{:.3f},\"vram_mb\":{},\"passes\":{}}},"
         "\"display\":{},\"upscaling\":{},"
         "\"validation\":{{\"enabled\":{},\"errors\":{},\"live_objects\":{},\"audited\":{}}},\"window_closed\":{},"
         "\"script\":{{\"loads\":{},\"faulted\":{}}},\"state_hash\":\"{}\",\"deterministic\":{},\"contact\":\"{}\","
         "\"replay\":{{\"checks\":{},\"failed\":{},\"results\":{}}},\"sim\":{}",
-        framesRendered, simFrame, jsonPathArray(shots), summaryBase(adapter.name), firstFrameMs, percentile(cpuMs, 0.5),
+        framesRendered, simFrame, jsonPathArray(shots), summaryBase(adapter.name), firstFrameMs, percentile(gameMs, 0.5), percentile(gameMs, 0.95), percentile(gameMs, 0.99), percentile(cpuMs, 0.5),
         percentile(cpuMs, 0.95), percentile(cpuMs, 0.99), percentile(gpuMs, 0.5), percentile(gpuMs, 0.95), percentile(gpuMs, 0.99), vramMB,
         finalPasses, finalDisplay, finalUpscaling, validationOn ? "true" : "false", gpuErrors, audit.liveObjects, audit.audited ? "true" : "false",
         windowClosed ? "true" : "false", scriptLoads, scriptFaulted ? "true" : "false", stateHash, deterministic ? "true" : "false",

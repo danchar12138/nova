@@ -11,17 +11,22 @@
 
 import { native } from "nova-native";
 import { isDeterministic } from "./app";
+import { simulating } from "./random";
 
 export const sim = {
     /** The run's result so far. Call it as often as you like; the last call counts. */
     report(result: Record<string, unknown>): void {
         native.simReport(JSON.stringify(result));
     },
-    /** Ends the run after the current frame. */
+    /** Ends the run after the current frame. Does nothing unless the run was started by `nova sim`, so a game can call it unconditionally. */
     finish(): void {
         native.simFinish();
     },
-    /** True under `nova sim` and other seeded runs. */
+    /** True when `nova sim` started this run (the game should skip drawing and sound). */
+    get active(): boolean {
+        return simulating;
+    },
+    /** True under `nova sim` and other seeded runs (replays, `seed=`). */
     get seeded(): boolean {
         return isDeterministic;
     },

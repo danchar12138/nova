@@ -73,7 +73,7 @@ onFixedUpdate((dt) => {
     for (const e of game.events) audio.play(sounds[e], { position: game.lastShot?.to ?? game.eye, volume: 0.5 });
     if (game.state !== "playing") {
         sim.report({ state: game.state, kills: game.kills, shots: game.shots, accuracy: game.shots ? Math.round((game.hits / game.shots) * 100) / 100 : 0 });
-        if (sim.seeded) sim.finish();
+        sim.finish();   // ends a `nova sim` run; does nothing otherwise
     }
 });
 

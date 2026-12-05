@@ -3,7 +3,7 @@
 import {
     BufferUsage, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createSampler, createTexture,
 } from "../gpu";
-import { Matrix3, Matrix4 } from "../math";
+import { Matrix4 } from "../math";
 import type { BufferGeometry } from "../scene/geometry";
 import {
     Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, OpenPBRMaterial, DoubleSide, BackSide,
@@ -217,25 +217,33 @@ export class GpuSceneResources {
     }
 }
 
-/** Packs per-instance data for one mesh into `out`/`outU` at `index`. */
+/** Packs per-instance data for one mesh into `out`/`outU` at `index`. Called for every instance of every frame: plain loops, no allocation. */
 export function packInstance(
     mesh: Mesh, world: Matrix4, prevWorld: ArrayLike<number>, sphere: { x: number; y: number; z: number; r: number }, geo: GpuGeometry, materialIndex: number,
     extraFlags: number, out: Float32Array, outU: Uint32Array, index: number,
 ): void {
     const f = index * INSTANCE_FLOATS;
-    out.set(world.elements, f);
-    out.set(prevWorld, f + 16);
-    const normal = new Matrix3().getNormalMatrix(world).elements;
-    for (let r = 0; r < 3; r++) {
-        out[f + 32 + r * 4] = normal[r]; out[f + 33 + r * 4] = normal[3 + r]; out[f + 34 + r * 4] = normal[6 + r]; out[f + 35 + r * 4] = 0;
+    const e = world.elements;
+    for (let i = 0; i < 16; i++) { out[f + i] = e[i]!; out[f + 16 + i] = prevWorld[i]!; }
+    // Normal matrix: the inverse transpose of the upper-left 3x3 (stored as its inverse's rows, which is the same thing).
+    const n11 = e[0]!, n21 = e[1]!, n31 = e[2]!, n12 = e[4]!, n22 = e[5]!, n32 = e[6]!, n13 = e[8]!, n23 = e[9]!, n33 = e[10]!;
+    const t11 = n33 * n22 - n32 * n23, t12 = n32 * n13 - n33 * n12, t13 = n23 * n12 - n22 * n13;
+    const det = n11 * t11 + n21 * t12 + n31 * t13;   // the world matrix of a scene object is affine: its sign is the one of the 4x4 determinant
+    if (det === 0) {
+        out[f + 32] = out[f + 33] = out[f + 34] = out[f + 36] = out[f + 37] = out[f + 38] = out[f + 40] = out[f + 41] = out[f + 42] = 0;
+    } else {
+        const d = 1 / det;
+        out[f + 32] = t11 * d; out[f + 33] = (n31 * n23 - n33 * n21) * d; out[f + 34] = (n32 * n21 - n31 * n22) * d;
+        out[f + 36] = t12 * d; out[f + 37] = (n33 * n11 - n31 * n13) * d; out[f + 38] = (n31 * n12 - n32 * n11) * d;
+        out[f + 40] = t13 * d; out[f + 41] = (n21 * n13 - n23 * n11) * d; out[f + 42] = (n22 * n11 - n21 * n12) * d;
     }
+    out[f + 35] = 0; out[f + 39] = 0; out[f + 43] = 0;
     out[f + 44] = sphere.x; out[f + 45] = sphere.y; out[f + 46] = sphere.z; out[f + 47] = sphere.r;
     outU[f + 48] = geo.vertices.srvIndex;
     outU[f + 49] = geo.indices.srvIndex;
     outU[f + 50] = materialIndex;
     outU[f + 51] = geo.indexCount;
     const material = mesh.material;
-    const det = world.determinant();
     outU[f + 52] = (material.side === DoubleSide ? 1 : 0) | (det < 0 ? 2 : 0) | (material.side === BackSide ? 4 : 0) | (mesh.receiveShadow ? 8 : 0) | extraFlags;
     outU[f + 53] = 0; outU[f + 54] = 0; outU[f + 55] = 0;
 }
