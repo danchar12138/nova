@@ -7,10 +7,12 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "nova/app/options.h"
 #include "nova/gpu/gpu.h"
 #include "nova/platform/adapter.h"
+#include "nova/render/fsr.h"
 #include "nova/render/streamline.h"
 #include "nova/rhi/device.h"
 
@@ -31,6 +33,10 @@ enum : size_t {
 /// Texture slots of the same command.
 namespace frame_textures { enum : size_t { Color = 0, Depth = 1, Motion = 2, Output = 3, Hudless = 4, Ui = 5, Count = 6 }; }
 
+/// `nova streamline [adapter=...]`: creates a headless device through Streamline and prints which features the GPU supports as JSON
+/// (used by `nova doctor`).
+int runStreamlineProbe(const std::vector<std::string>& args);
+
 class Upscaling {
 public:
     /// Before the D3D12 device exists: loads Streamline when the options need it (an NVIDIA adapter and dlss/auto, frame
@@ -41,7 +47,7 @@ public:
     void configureDevice(rhi::DeviceDesc& desc) const;
     /// After the device exists: queries the features and resolves the effective upscaler, frame generation and Reflex settings.
     void attach(rhi::Device& device);
-    /// Registers the "streamline.frame" native command and the "upscaler" service.
+    /// Registers the "streamline.frame" and "fsr.frame" native commands and the "upscaler" service.
     void registerWith(gpu::Gpu& gpu);
 
     render::Streamline* streamline() const { return streamline_.get(); }
@@ -58,7 +64,9 @@ private:
 
     RunOptions options_;
     platform::AdapterInfo adapter_;
+    std::filesystem::path pluginDir_;
     std::unique_ptr<render::Streamline> streamline_;
+    std::unique_ptr<render::Fsr> fsr_;
     std::string effective_ = "taa";
     std::string quality_ = "quality";
     uint32_t frameGeneration_ = 1;

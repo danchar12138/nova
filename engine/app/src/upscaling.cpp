@@ -6,6 +6,7 @@
 #include <format>
 
 #include "nova/core/log.h"
+#include "nova/platform/system.h"
 
 namespace nova::app {
 namespace {
@@ -30,6 +31,45 @@ const char* upscalerName(UpscalerMode mode) {
 
 constexpr uint32_t kNvidia = 0x10DE;
 
+/// Decodes the values and textures of a "streamline.frame" / "fsr.frame" native command.
+bool parseFrame(const gpu::NativeCall& call, render::FrameInputs& in) {
+    if (!call.values || call.values->size() < frame_values::Count) return false;
+    const std::vector<double>& v = *call.values;
+    in = render::FrameInputs{};
+    in.frame = call.frame;
+    auto tex = [&](size_t slot) { return slot < call.textures.size() ? call.textures[slot] : nullptr; };
+    in.color = tex(frame_textures::Color);
+    in.depth = tex(frame_textures::Depth);
+    in.motion = tex(frame_textures::Motion);
+    in.output = tex(frame_textures::Output);
+    in.hudless = tex(frame_textures::Hudless);
+    in.ui = tex(frame_textures::Ui);
+    const uint32_t flags = static_cast<uint32_t>(v[frame_values::Flags]);
+    in.upscale = (flags & 1u) != 0;
+    in.reset = (flags & 2u) != 0;
+    in.renderWidth = static_cast<uint32_t>(v[frame_values::RenderWidth]);
+    in.renderHeight = static_cast<uint32_t>(v[frame_values::RenderHeight]);
+    in.outputWidth = static_cast<uint32_t>(v[frame_values::OutputWidth]);
+    in.outputHeight = static_cast<uint32_t>(v[frame_values::OutputHeight]);
+    in.jitter[0] = static_cast<float>(v[frame_values::JitterX]);
+    in.jitter[1] = static_cast<float>(v[frame_values::JitterY]);
+    in.preExposure = static_cast<float>(v[frame_values::PreExposure]);
+    in.nearZ = static_cast<float>(v[frame_values::Near]);
+    in.farZ = static_cast<float>(v[frame_values::Far]);
+    in.fovY = static_cast<float>(v[frame_values::FovY]);
+    in.aspect = static_cast<float>(v[frame_values::Aspect]);
+    auto copy = [&](float* dst, size_t at, size_t n) { for (size_t i = 0; i < n; ++i) dst[i] = static_cast<float>(v[at + i]); };
+    copy(in.cameraPos, frame_values::CameraPos, 3);
+    copy(in.cameraUp, frame_values::CameraUp, 3);
+    copy(in.cameraRight, frame_values::CameraRight, 3);
+    copy(in.cameraFwd, frame_values::CameraFwd, 3);
+    copy(in.viewToClip, frame_values::ViewToClip, 16);
+    copy(in.clipToView, frame_values::ClipToView, 16);
+    copy(in.clipToPrevClip, frame_values::ClipToPrevClip, 16);
+    copy(in.prevClipToClip, frame_values::PrevClipToClip, 16);
+    return true;
+}
+
 }  // namespace
 
 Upscaling::~Upscaling() = default;
@@ -37,6 +77,7 @@ Upscaling::~Upscaling() = default;
 std::unique_ptr<Upscaling> Upscaling::create(const RunOptions& options, const platform::AdapterInfo& adapter, const std::filesystem::path& pluginDir) {
     std::unique_ptr<Upscaling> self(new Upscaling());
     self->options_ = options;
+    self->pluginDir_ = pluginDir;
     self->adapter_ = adapter;
     const bool wantsDlss = options.upscaler == UpscalerMode::Auto || options.upscaler == UpscalerMode::Dlss;
     const bool needsStreamline = !options.headless && (wantsDlss || options.frameGeneration > 1 || options.reflex);
@@ -89,6 +130,16 @@ void Upscaling::attach(rhi::Device& device) {
             log::warn(err::UPSCALE_3, "streamline", "upscaler=dlss is not available ({}); using the engine's TAA", why(f ? f->dlssReason : ""));
         }
     }
+    const bool wantsFsr = options_.upscaler == UpscalerMode::Auto || options_.upscaler == UpscalerMode::Fsr;
+    if (wantsFsr && effective_ != "dlss") {
+        auto created = render::Fsr::create(pluginDir_, device);
+        if (created) {
+            fsr_ = created.takeValue();
+            effective_ = "fsr";
+        } else if (options_.upscaler == UpscalerMode::Fsr) {
+            log::warn(err::UPSCALE_3, "fsr", "upscaler=fsr is not available ({}); using the engine's TAA", created.error().message);
+        }
+    }
     quality_ = options_.quality;
     frameGeneration_ = options_.frameGeneration;
     reflex_ = options_.reflex;
@@ -123,6 +174,7 @@ std::string Upscaling::reportJson() const {
     nlohmann::json j = nlohmann::json::parse(configJson());
     j["requested"] = upscalerName(options_.upscaler);
     j["streamline"] = streamline_ != nullptr;
+    j["fsr"] = fsr_ ? fsr_->version() : std::string();
     if (!streamlineError_.empty()) j["streamline_error"] = streamlineError_;
     if (streamline_) {
         const auto& f = streamline_->features();
@@ -166,48 +218,101 @@ std::string Upscaling::serviceReply(const std::string& request) {
 
 void Upscaling::registerWith(gpu::Gpu& gpu) {
     gpu.registerService("upscaler", [this](const std::string& request) { return serviceReply(request); });
-    gpu.registerNative("streamline.frame", [this](const gpu::NativeCall& call) {
-        if (!streamline_ || !call.values || call.values->size() < frame_values::Count) return;
-        const std::vector<double>& v = *call.values;
+    auto report = [this](const char* what, uint64_t frame, const Error& error) {
+        // The same failure repeats every frame: report the first few, then every 300th.
+        if (errorCount_++ < 5 || errorCount_ % 300 == 0) log::warn(*error.code, what, "frame {}: {}", frame, error.message);
+    };
+    gpu.registerNative("streamline.frame", [this, report](const gpu::NativeCall& call) {
         render::FrameInputs in;
-        in.frame = call.frame;
-        auto tex = [&](size_t slot) { return slot < call.textures.size() ? call.textures[slot] : nullptr; };
-        in.color = tex(frame_textures::Color);
-        in.depth = tex(frame_textures::Depth);
-        in.motion = tex(frame_textures::Motion);
-        in.output = tex(frame_textures::Output);
-        in.hudless = tex(frame_textures::Hudless);
-        in.ui = tex(frame_textures::Ui);
-        const uint32_t flags = static_cast<uint32_t>(v[frame_values::Flags]);
-        in.upscale = (flags & 1u) != 0;
-        in.reset = (flags & 2u) != 0;
-        in.renderWidth = static_cast<uint32_t>(v[frame_values::RenderWidth]);
-        in.renderHeight = static_cast<uint32_t>(v[frame_values::RenderHeight]);
-        in.outputWidth = static_cast<uint32_t>(v[frame_values::OutputWidth]);
-        in.outputHeight = static_cast<uint32_t>(v[frame_values::OutputHeight]);
-        in.jitter[0] = static_cast<float>(v[frame_values::JitterX]);
-        in.jitter[1] = static_cast<float>(v[frame_values::JitterY]);
-        in.preExposure = static_cast<float>(v[frame_values::PreExposure]);
-        in.nearZ = static_cast<float>(v[frame_values::Near]);
-        in.farZ = static_cast<float>(v[frame_values::Far]);
-        in.fovY = static_cast<float>(v[frame_values::FovY]);
-        in.aspect = static_cast<float>(v[frame_values::Aspect]);
-        auto copy = [&](float* dst, size_t at, size_t n) { for (size_t i = 0; i < n; ++i) dst[i] = static_cast<float>(v[at + i]); };
-        copy(in.cameraPos, frame_values::CameraPos, 3);
-        copy(in.cameraUp, frame_values::CameraUp, 3);
-        copy(in.cameraRight, frame_values::CameraRight, 3);
-        copy(in.cameraFwd, frame_values::CameraFwd, 3);
-        copy(in.viewToClip, frame_values::ViewToClip, 16);
-        copy(in.clipToView, frame_values::ClipToView, 16);
-        copy(in.clipToPrevClip, frame_values::ClipToPrevClip, 16);
-        copy(in.prevClipToClip, frame_values::PrevClipToClip, 16);
-        if (auto r = streamline_->record(call.cmd, in); !r) {
-            // The same failure repeats every frame: report the first few, then every 300th.
-            if (errorCount_++ < 5 || errorCount_ % 300 == 0) {
-                log::warn(*r.error().code, "streamline", "frame {}: {}", call.frame, r.error().message);
-            }
+        if (!streamline_ || !parseFrame(call, in)) return;
+        if (auto r = streamline_->record(call.cmd, in); !r) report("streamline", call.frame, r.error());
+    });
+    gpu.registerNative("fsr.frame", [this, report](const gpu::NativeCall& call) {
+        render::FrameInputs in;
+        if (!parseFrame(call, in)) return;
+        if (fsr_) {
+            if (auto r = fsr_->dispatch(call.cmd, in); !r) report("fsr", call.frame, r.error());
+        }
+        // Frame generation (DLSS-G) still needs the camera constants and tags of this frame.
+        if (streamline_ && frameGeneration_ > 1) {
+            in.upscale = false;
+            if (auto r = streamline_->record(call.cmd, in); !r) report("streamline", call.frame, r.error());
         }
     });
+}
+
+int runStreamlineProbe(const std::vector<std::string>& args) {
+    std::string adapterArg = "auto";
+    for (const std::string& a : args) {
+        if (a.rfind("adapter=", 0) == 0) adapterArg = a.substr(8);
+    }
+    auto request = platform::parseAdapterRequest(adapterArg);
+    std::vector<platform::AdapterInfo> adapters = platform::enumerateAdapters();
+    auto selected = platform::selectAdapter(adapters, request.value());
+    nlohmann::json out = {{"nova", "streamline"}};
+    if (!selected) {
+        out["result"] = "environment";
+        out["exit"] = 4;
+        out["message"] = selected.error().message;
+        std::printf("%s\n", out.dump().c_str());
+        return 4;
+    }
+    const platform::AdapterInfo adapter = selected.takeValue();
+    out["adapter"] = adapter.name;
+    out["vendor_id"] = adapter.vendorId;
+    nlohmann::json features = {{"streamline", false}};
+    if (adapter.vendorId != kNvidia) {
+        features["reason"] = "not an NVIDIA GPU: DLSS, frame generation and Reflex need one (FSR runs on any GPU)";
+    } else {
+        render::StreamlineDesc sd;
+        sd.pluginDir = platform::exeDir();
+        sd.logDir = std::filesystem::temp_directory_path() / "nova-streamline-probe";
+        auto created = render::Streamline::create(sd);
+        if (!created) {
+            features["reason"] = created.error().message;
+        } else {
+            std::unique_ptr<render::Streamline> sl = created.takeValue();
+            rhi::DeviceDesc dd;
+            dd.adapter = adapter;
+            dd.createFactory = sl->createFactory();
+            dd.createDevice = sl->createDevice();
+            render::Streamline* raw = sl.get();
+            dd.onDeviceCreated = [raw](ID3D12Device* device) { raw->setDevice(device); };
+            auto device = rhi::Device::create(dd);
+            if (!device) {
+                features["reason"] = device.error().message;
+            } else {
+                std::unique_ptr<rhi::Device> dev = device.takeValue();
+                if (auto r = sl->attach(*dev); !r) {
+                    features["reason"] = r.error().message;
+                } else {
+                    const render::StreamlineFeatures& f = sl->features();
+                    features = {{"streamline", true}, {"version", f.version},
+                                {"dlss", {{"supported", f.dlss}, {"reason", f.dlssReason}}},
+                                {"frame_generation", {{"supported", f.frameGeneration}, {"reason", f.frameGenerationReason}}},
+                                {"reflex", {{"supported", f.reflex}, {"reason", f.reflexReason}}}};
+                    if (f.dlss) {
+                        nlohmann::json modes = nlohmann::json::object();
+                        const std::pair<const char*, render::UpscaleQuality> table[] = {
+                            {"dlaa", render::UpscaleQuality::Dlaa}, {"quality", render::UpscaleQuality::Quality}, {"balanced", render::UpscaleQuality::Balanced},
+                            {"performance", render::UpscaleQuality::Performance}, {"ultra", render::UpscaleQuality::UltraPerformance}};
+                        for (const auto& [name, quality] : table) {
+                            uint32_t w = 0, h = 0;
+                            if (sl->optimalRenderSize(quality, 3840, 2160, &w, &h)) modes[name] = std::format("{}x{}", w, h);
+                        }
+                        features["dlss"]["render_size_for_3840x2160"] = modes;
+                    }
+                }
+                sl.reset();
+                dev->shutdown();
+            }
+        }
+    }
+    out["features"] = features;
+    out["result"] = "ok";
+    out["exit"] = 0;
+    std::printf("%s\n", out.dump().c_str());
+    return 0;
 }
 
 }  // namespace nova::app

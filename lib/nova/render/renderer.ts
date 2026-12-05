@@ -209,7 +209,7 @@ export class Renderer {
             .custom("visibility", () => this.runVisibility())
             .custom("resolve", () => this.runResolve())
             .custom("forward", () => this.runForward())
-            .custom(this.upscalerName === "dlss" ? "upscale" : "taa", () => this.runTaa())
+            .custom(this.upscalerName === "dlss" || this.upscalerName === "fsr" ? "upscale" : "taa", () => this.runTaa())
             .custom("exposure", () => this.runExposure())
             .custom("tonemap", () => this.runTonemap());
         this.presenting = options.present !== false;
@@ -596,7 +596,7 @@ export class Renderer {
         f[115] = time.elapsed;
         this.frameBuffer = growBuffer(this.frameBuffer, f.byteLength, "nova frame", FRAME_DATA_FLOATS * 4);
         this.frameBuffer.write(f);
-        if (this.upscalerName === "dlss") this.packUpscalerConstants(camera, viewProj, cam);
+        if (this.upscalerName === "dlss" || this.upscalerName === "fsr" || renderConfig.frameGeneration > 1) this.packUpscalerConstants(camera, viewProj, cam);
         this.prevViewProj.copy(viewProj);
         this.hasPrev = true;
 
@@ -734,15 +734,20 @@ export class Renderer {
     private runUpscale(): void {
         const out = this.taaTextures[this.taaIndex];
         this.upscalerValues[0] = 1 | (this.taaReset || !this.hasPrev ? 2 : 0);
-        nativePass("streamline.frame", [this.hdr, this.depth, this.motion, out, null, null], this.upscalerValues);
+        nativePass(this.upscalerName === "fsr" ? "fsr.frame" : "streamline.frame", [this.hdr, this.depth, this.motion, out, null, null], this.upscalerValues);
         this.taaReset = false;
         this.taaIndex = 1 - this.taaIndex;
     }
 
     private runTaa(): void {
-        if (this.upscalerName === "dlss") {
+        if (this.upscalerName === "dlss" || this.upscalerName === "fsr") {
             this.runUpscale();
             return;
+        }
+        // Frame generation needs the camera constants and the depth / motion tags even when the engine's own TAA does the upscaling.
+        if (renderConfig.frameGeneration > 1) {
+            this.upscalerValues[0] = 0;
+            nativePass("streamline.frame", [this.hdr, this.depth, this.motion, null, null, null], this.upscalerValues);
         }
         if (!this.temporalPass) {
             this.taaReset = true;

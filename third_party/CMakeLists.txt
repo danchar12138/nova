@@ -123,6 +123,18 @@ function(nova_copy_streamline target)
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NOVA_STREAMLINE_DIR}/bin/production/nvngx_dlss.dll" "${NOVA_STREAMLINE_DIR}/bin/production/nvngx_dlssg.dll" "$<TARGET_FILE_DIR:${target}>")
 endfunction()
 
+# --- AMD FidelityFX ffx-api (FSR 3.1 super resolution for GPUs without DLSS): headers and the two signed DLLs in _downloads/fidelityfx (ADR 0008) ---
+set(NOVA_FIDELITYFX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/fidelityfx" CACHE INTERNAL "")
+if(NOT EXISTS "${NOVA_FIDELITYFX_DIR}/Kits/FidelityFX/api/include/ffx_api.h")
+  message(FATAL_ERROR "FidelityFX ffx-api not found in third_party/_downloads/fidelityfx: run `nova fetch` (see docs/decisions/0008-p5-upscaling.md).")
+endif()
+add_library(nova_fidelityfx INTERFACE)
+target_include_directories(nova_fidelityfx SYSTEM INTERFACE "${NOVA_FIDELITYFX_DIR}/Kits/FidelityFX/api/include" "${NOVA_FIDELITYFX_DIR}/Kits/FidelityFX/upscalers/include")
+function(nova_copy_fidelityfx target)
+  add_custom_command(TARGET ${target} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NOVA_FIDELITYFX_DIR}/bin/amd_fidelityfx_loader_dx12.dll" "${NOVA_FIDELITYFX_DIR}/bin/amd_fidelityfx_upscaler_dx12.dll" "$<TARGET_FILE_DIR:${target}>")
+endfunction()
+
 # Runtime DLLs that must sit next to nova.exe / test executables.
 set(NOVA_RUNTIME_DLLS_LIST
   "${NOVA_V8_REDIST_DIR}/v8.dll" "${NOVA_V8_REDIST_DIR}/v8_libbase.dll" "${NOVA_V8_REDIST_DIR}/v8_libplatform.dll"

@@ -12,6 +12,7 @@ add_executable(nova src/main.cpp)
 nova_configure_target(nova)
 target_link_libraries(nova PRIVATE nova_app_lib)
 nova_copy_streamline(nova)
+nova_copy_fidelityfx(nova)
 
 # Agility SDK runtime next to the executable (see D3D12SDKPath in main.cpp). The debug layer DLL is not shipped in
 # Shipping builds.
