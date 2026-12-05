@@ -10,6 +10,7 @@
 #include "nova/physics/physics.h"
 #include "nova/nav/nav.h"
 #include "nova/anim/anim.h"
+#include "nova/ui/ui.h"
 
 namespace nova::script::bind {
 
@@ -85,5 +86,17 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::AnimLayer& out, const std::str
 v8::Local<v8::Value> toJs(Ctx& c, const anim::AnimLayer& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, anim::TwoBoneIk& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const anim::TwoBoneIk& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiBatch& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiBatch& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiFrame& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiFrame& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiTexture& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiTexture& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiEvent& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiEvent& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiBox& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiBox& v);
 
 }  // namespace nova::script::bind

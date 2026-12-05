@@ -17,10 +17,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 
-STRUCT_HEADERS = [REPO / "engine/gpu/include/nova/gpu/gpu.h", REPO / "engine/script/api/asset_api.h", REPO / "engine/physics/include/nova/physics/physics.h", REPO / "engine/nav/include/nova/nav/nav.h", REPO / "engine/anim/include/nova/anim/anim.h"]
-STRUCT_INCLUDES = ["nova/gpu/gpu.h", "../api/asset_api.h", "nova/physics/physics.h", "nova/nav/nav.h", "nova/anim/anim.h"]
+STRUCT_HEADERS = [REPO / "engine/gpu/include/nova/gpu/gpu.h", REPO / "engine/script/api/asset_api.h", REPO / "engine/physics/include/nova/physics/physics.h", REPO / "engine/nav/include/nova/nav/nav.h", REPO / "engine/anim/include/nova/anim/anim.h", REPO / "engine/ui/include/nova/ui/ui.h"]
+STRUCT_INCLUDES = ["nova/gpu/gpu.h", "../api/asset_api.h", "nova/physics/physics.h", "nova/nav/nav.h", "nova/anim/anim.h", "nova/ui/ui.h"]
 CPP_OUT = REPO / "engine/script/generated/bindings.cpp"
-FN_HEADERS = [REPO / "engine/script/api/gpu_api.h", REPO / "engine/script/api/asset_api.h", REPO / "engine/script/api/physics_api.h", REPO / "engine/script/api/nav_api.h", REPO / "engine/script/api/anim_api.h"]
+FN_HEADERS = [REPO / "engine/script/api/gpu_api.h", REPO / "engine/script/api/asset_api.h", REPO / "engine/script/api/physics_api.h", REPO / "engine/script/api/nav_api.h", REPO / "engine/script/api/anim_api.h", REPO / "engine/script/api/ui_api.h"]
 DTS_OUT = REPO / "types/nova-native.d.ts"
 HDR_OUT = REPO / "engine/script/generated/bind_structs.h"
 

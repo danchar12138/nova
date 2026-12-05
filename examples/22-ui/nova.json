@@ -1,0 +1,21 @@
+{
+  "name": "22-ui",
+  "entry": "src/main.ts",
+  "window": {
+    "width": 1280,
+    "height": 720,
+    "title": "22 UI"
+  },
+  "golden": {
+    "frame": 10,
+    "flip_max": 0.02,
+    "variants": {
+      "4x": {
+        "args": [
+          "res=2560x1440"
+        ],
+        "flip_max": 0.02
+      }
+    }
+  }
+}

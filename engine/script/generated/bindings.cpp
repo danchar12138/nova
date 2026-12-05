@@ -5,6 +5,7 @@
 #include "../api/physics_api.h"
 #include "../api/nav_api.h"
 #include "../api/anim_api.h"
+#include "../api/ui_api.h"
 
 namespace nova::script {
 namespace bind {
@@ -1164,6 +1165,174 @@ v8::Local<v8::Value> toJs(Ctx& c, const anim::TwoBoneIk& v) {
     setField(c, obj, "target", toJs(c, v.target));
     setField(c, obj, "pole", toJs(c, v.pole));
     setField(c, obj, "weight", toJs(c, v.weight));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiDesc& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"width", "height", "dpRatio"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "width")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.width, what + ".width")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "height")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.height, what + ".height")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "dpRatio")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.dpRatio, what + ".dpRatio")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiDesc& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "width", toJs(c, v.width));
+    setField(c, obj, "height", toJs(c, v.height));
+    setField(c, obj, "dpRatio", toJs(c, v.dpRatio));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiBatch& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"texture", "indexStart", "indexCount", "scissor", "x", "y", "width", "height"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "texture")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.texture, what + ".texture")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "indexStart")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.indexStart, what + ".indexStart")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "indexCount")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.indexCount, what + ".indexCount")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "scissor")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.scissor, what + ".scissor")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "x")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.x, what + ".x")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "y")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.y, what + ".y")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "width")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.width, what + ".width")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "height")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.height, what + ".height")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiBatch& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "texture", toJs(c, v.texture));
+    setField(c, obj, "indexStart", toJs(c, v.indexStart));
+    setField(c, obj, "indexCount", toJs(c, v.indexCount));
+    setField(c, obj, "scissor", toJs(c, v.scissor));
+    setField(c, obj, "x", toJs(c, v.x));
+    setField(c, obj, "y", toJs(c, v.y));
+    setField(c, obj, "width", toJs(c, v.width));
+    setField(c, obj, "height", toJs(c, v.height));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiFrame& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"vertexCount", "indexCount", "batches"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "vertexCount")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.vertexCount, what + ".vertexCount")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "indexCount")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.indexCount, what + ".indexCount")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "batches")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.batches, what + ".batches")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiFrame& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "vertexCount", toJs(c, v.vertexCount));
+    setField(c, obj, "indexCount", toJs(c, v.indexCount));
+    setField(c, obj, "batches", toJs(c, v.batches));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiTexture& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"id", "width", "height"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "id")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.id, what + ".id")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "width")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.width, what + ".width")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "height")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.height, what + ".height")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiTexture& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "id", toJs(c, v.id));
+    setField(c, obj, "width", toJs(c, v.width));
+    setField(c, obj, "height", toJs(c, v.height));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiEvent& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"type", "element", "value", "document"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "type")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.type, what + ".type")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "element")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.element, what + ".element")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "value")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.value, what + ".value")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "document")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.document, what + ".document")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiEvent& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "type", toJs(c, v.type));
+    setField(c, obj, "element", toJs(c, v.element));
+    setField(c, obj, "value", toJs(c, v.value));
+    setField(c, obj, "document", toJs(c, v.document));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, ui::UiBox& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"x", "y", "width", "height", "found"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "x")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.x, what + ".x")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "y")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.y, what + ".y")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "width")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.width, what + ".width")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "height")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.height, what + ".height")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "found")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.found, what + ".found")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const ui::UiBox& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "x", toJs(c, v.x));
+    setField(c, obj, "y", toJs(c, v.y));
+    setField(c, obj, "width", toJs(c, v.width));
+    setField(c, obj, "height", toJs(c, v.height));
+    setField(c, obj, "found", toJs(c, v.found));
     return obj;
 }
 
@@ -2720,6 +2889,480 @@ void fn_animClipDuration(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_uiInit(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "uiInit(desc) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    ui::UiDesc a0{};
+    if (!fromJs(c, args[0], a0, "uiInit(desc)")) return;
+    auto r = api::uiInit(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_uiResize(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "uiResize(desc) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    ui::UiDesc a0{};
+    if (!fromJs(c, args[0], a0, "uiResize(desc)")) return;
+    auto r = api::uiResize(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_uiLoadFont(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 5) {
+        typeError(c, "uiLoadFont(path, family, fallback, bold, italic) needs 5 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "uiLoadFont(path)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "uiLoadFont(family)")) return;
+    bool a2{};
+    if (!fromJs(c, args[2], a2, "uiLoadFont(fallback)")) return;
+    bool a3{};
+    if (!fromJs(c, args[3], a3, "uiLoadFont(bold)")) return;
+    bool a4{};
+    if (!fromJs(c, args[4], a4, "uiLoadFont(italic)")) return;
+    auto r = api::uiLoadFont(a0, a1, a2, a3, a4);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_uiLoadDocument(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "uiLoadDocument(source, isPath) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "uiLoadDocument(source)")) return;
+    bool a1{};
+    if (!fromJs(c, args[1], a1, "uiLoadDocument(isPath)")) return;
+    auto r = api::uiLoadDocument(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_uiShowDocument(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "uiShowDocument(doc, show) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "uiShowDocument(doc)")) return;
+    bool a1{};
+    if (!fromJs(c, args[1], a1, "uiShowDocument(show)")) return;
+    auto r = api::uiShowDocument(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_uiCloseDocument(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "uiCloseDocument(doc) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "uiCloseDocument(doc)")) return;
+    auto r = api::uiCloseDocument(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_uiUpdate(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "uiUpdate(dt) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    double a0{};
+    if (!fromJs(c, args[0], a0, "uiUpdate(dt)")) return;
+    auto r = api::uiUpdate(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_uiRender(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 0) {
+        typeError(c, "uiRender() needs 0 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    auto r = api::uiRender();
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_uiReadVertices(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "uiReadVertices(out) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::span<uint8_t> a0{};
+    if (!fromJs(c, args[0], a0, "uiReadVertices(out)")) return;
+    auto r = api::uiReadVertices(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_uiReadIndices(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "uiReadIndices(out) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::span<uint8_t> a0{};
+    if (!fromJs(c, args[0], a0, "uiReadIndices(out)")) return;
+    auto r = api::uiReadIndices(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_uiNewTextures(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 0) {
+        typeError(c, "uiNewTextures() needs 0 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    auto r = api::uiNewTextures();
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_uiReleasedTextures(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 0) {
+        typeError(c, "uiReleasedTextures() needs 0 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    auto r = api::uiReleasedTextures();
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_uiReadTexture(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "uiReadTexture(id, out) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "uiReadTexture(id)")) return;
+    std::span<uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "uiReadTexture(out)")) return;
+    auto r = api::uiReadTexture(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_uiMouseMove(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "uiMouseMove(x, y) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    int32_t a0{};
+    if (!fromJs(c, args[0], a0, "uiMouseMove(x)")) return;
+    int32_t a1{};
+    if (!fromJs(c, args[1], a1, "uiMouseMove(y)")) return;
+    auto r = api::uiMouseMove(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_uiMouseButton(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "uiMouseButton(button, down) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    int32_t a0{};
+    if (!fromJs(c, args[0], a0, "uiMouseButton(button)")) return;
+    bool a1{};
+    if (!fromJs(c, args[1], a1, "uiMouseButton(down)")) return;
+    auto r = api::uiMouseButton(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_uiMouseWheel(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "uiMouseWheel(dy) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    double a0{};
+    if (!fromJs(c, args[0], a0, "uiMouseWheel(dy)")) return;
+    auto r = api::uiMouseWheel(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_uiKey(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "uiKey(name, down) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "uiKey(name)")) return;
+    bool a1{};
+    if (!fromJs(c, args[1], a1, "uiKey(down)")) return;
+    auto r = api::uiKey(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_uiText(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "uiText(utf8) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "uiText(utf8)")) return;
+    auto r = api::uiText(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_uiPollEvents(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 0) {
+        typeError(c, "uiPollEvents() needs 0 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    auto r = api::uiPollEvents();
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_uiSetInnerRml(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "uiSetInnerRml(doc, id, rml) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "uiSetInnerRml(doc)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "uiSetInnerRml(id)")) return;
+    std::string a2{};
+    if (!fromJs(c, args[2], a2, "uiSetInnerRml(rml)")) return;
+    auto r = api::uiSetInnerRml(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_uiGetInnerRml(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "uiGetInnerRml(doc, id) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "uiGetInnerRml(doc)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "uiGetInnerRml(id)")) return;
+    auto r = api::uiGetInnerRml(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_uiSetProperty(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 4) {
+        typeError(c, "uiSetProperty(doc, id, name, value) needs 4 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "uiSetProperty(doc)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "uiSetProperty(id)")) return;
+    std::string a2{};
+    if (!fromJs(c, args[2], a2, "uiSetProperty(name)")) return;
+    std::string a3{};
+    if (!fromJs(c, args[3], a3, "uiSetProperty(value)")) return;
+    auto r = api::uiSetProperty(a0, a1, a2, a3);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_uiSetAttribute(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 4) {
+        typeError(c, "uiSetAttribute(doc, id, name, value) needs 4 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "uiSetAttribute(doc)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "uiSetAttribute(id)")) return;
+    std::string a2{};
+    if (!fromJs(c, args[2], a2, "uiSetAttribute(name)")) return;
+    std::string a3{};
+    if (!fromJs(c, args[3], a3, "uiSetAttribute(value)")) return;
+    auto r = api::uiSetAttribute(a0, a1, a2, a3);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_uiSetClass(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 4) {
+        typeError(c, "uiSetClass(doc, id, cls, on) needs 4 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "uiSetClass(doc)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "uiSetClass(id)")) return;
+    std::string a2{};
+    if (!fromJs(c, args[2], a2, "uiSetClass(cls)")) return;
+    bool a3{};
+    if (!fromJs(c, args[3], a3, "uiSetClass(on)")) return;
+    auto r = api::uiSetClass(a0, a1, a2, a3);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_uiGetValue(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "uiGetValue(doc, id) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "uiGetValue(doc)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "uiGetValue(id)")) return;
+    auto r = api::uiGetValue(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_uiSetValue(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "uiSetValue(doc, id, value) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "uiSetValue(doc)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "uiSetValue(id)")) return;
+    std::string a2{};
+    if (!fromJs(c, args[2], a2, "uiSetValue(value)")) return;
+    auto r = api::uiSetValue(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_uiBox(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "uiBox(doc, id) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "uiBox(doc)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "uiBox(id)")) return;
+    auto r = api::uiBox(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_uiHovering(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 0) {
+        typeError(c, "uiHovering() needs 0 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    auto r = api::uiHovering();
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 }  // namespace
 
 void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> native) {
@@ -2814,6 +3457,34 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "animMorphWeights"), v8::Function::New(context, fn_animMorphWeights).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "animNodeIndex"), v8::Function::New(context, fn_animNodeIndex).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "animClipDuration"), v8::Function::New(context, fn_animClipDuration).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiInit"), v8::Function::New(context, fn_uiInit).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiResize"), v8::Function::New(context, fn_uiResize).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiLoadFont"), v8::Function::New(context, fn_uiLoadFont).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiLoadDocument"), v8::Function::New(context, fn_uiLoadDocument).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiShowDocument"), v8::Function::New(context, fn_uiShowDocument).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiCloseDocument"), v8::Function::New(context, fn_uiCloseDocument).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiUpdate"), v8::Function::New(context, fn_uiUpdate).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiRender"), v8::Function::New(context, fn_uiRender).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiReadVertices"), v8::Function::New(context, fn_uiReadVertices).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiReadIndices"), v8::Function::New(context, fn_uiReadIndices).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiNewTextures"), v8::Function::New(context, fn_uiNewTextures).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiReleasedTextures"), v8::Function::New(context, fn_uiReleasedTextures).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiReadTexture"), v8::Function::New(context, fn_uiReadTexture).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiMouseMove"), v8::Function::New(context, fn_uiMouseMove).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiMouseButton"), v8::Function::New(context, fn_uiMouseButton).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiMouseWheel"), v8::Function::New(context, fn_uiMouseWheel).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiKey"), v8::Function::New(context, fn_uiKey).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiText"), v8::Function::New(context, fn_uiText).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiPollEvents"), v8::Function::New(context, fn_uiPollEvents).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiSetInnerRml"), v8::Function::New(context, fn_uiSetInnerRml).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiGetInnerRml"), v8::Function::New(context, fn_uiGetInnerRml).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiSetProperty"), v8::Function::New(context, fn_uiSetProperty).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiSetAttribute"), v8::Function::New(context, fn_uiSetAttribute).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiSetClass"), v8::Function::New(context, fn_uiSetClass).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiGetValue"), v8::Function::New(context, fn_uiGetValue).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiSetValue"), v8::Function::New(context, fn_uiSetValue).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiBox"), v8::Function::New(context, fn_uiBox).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiHovering"), v8::Function::New(context, fn_uiHovering).ToLocalChecked()).Check();
 }
 
 }  // namespace nova::script

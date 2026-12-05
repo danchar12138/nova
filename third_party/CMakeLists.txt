@@ -80,6 +80,30 @@ file(GLOB NOVA_RECAST_SRC CONFIGURE_DEPENDS recast/Recast/Source/*.cpp recast/De
 add_library(nova_recast STATIC ${NOVA_RECAST_SRC})
 target_include_directories(nova_recast SYSTEM PUBLIC recast/Recast/Include recast/Detour/Include recast/DetourCrowd/Include)
 
+# --- FreeType (static, no optional codecs) and RmlUi core with its default FreeType font engine (ADR 0009) ------------------
+block(SCOPE_FOR VARIABLES)
+  set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
+  set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
+  set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
+  set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
+  set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
+  set(BUILD_SHARED_LIBS OFF)
+  add_subdirectory(freetype EXCLUDE_FROM_ALL)
+endblock()
+file(GLOB NOVA_RMLUI_SRC CONFIGURE_DEPENDS rmlui/Source/Core/*.cpp rmlui/Source/Core/Elements/*.cpp rmlui/Source/Core/Layout/*.cpp rmlui/Source/Core/FontEngineDefault/*.cpp)
+add_library(nova_rmlui STATIC ${NOVA_RMLUI_SRC})
+target_include_directories(nova_rmlui SYSTEM PUBLIC rmlui/Include)
+target_include_directories(nova_rmlui PRIVATE rmlui/Source/Core)
+target_compile_definitions(nova_rmlui PUBLIC RMLUI_STATIC_LIB PRIVATE RMLUI_FONT_ENGINE_FREETYPE)
+target_link_libraries(nova_rmlui PRIVATE freetype)
+if(MSVC)
+  target_compile_options(nova_rmlui PRIVATE /w)
+endif()
+
+# --- miniaudio (single header, implemented in engine/audio) ---------------------------------------------------------
+add_library(nova_miniaudio INTERFACE)
+target_include_directories(nova_miniaudio SYSTEM INTERFACE miniaudio)
+
 # --- nlohmann/json (header only) ---------------------------------------------------------------------------------
 add_library(nova_json INTERFACE)
 target_include_directories(nova_json SYSTEM INTERFACE json/include)

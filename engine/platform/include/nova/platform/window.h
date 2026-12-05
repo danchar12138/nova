@@ -17,9 +17,9 @@ enum class WindowMode { Windowed, Borderless, Fullscreen };
 
 /// A keyboard or mouse event, in the form scripts, ctl and replay files use (PLAN section 8.3).
 struct InputEvent {
-    enum class Type { Key, MouseMove, MouseButton, Wheel };
+    enum class Type { Key, MouseMove, MouseButton, Wheel, Text };
     Type type = Type::Key;
-    std::string key;     // Key: SDL key name ("W", "Space", "Left Shift", ...)
+    std::string key;     // Key: SDL key name ("W", "Space", "Left Shift", ...); Text: the typed UTF-8 text
     int button = 0;      // MouseButton: 1 left, 2 middle, 3 right
     bool down = false;   // Key, MouseButton
     float x = 0, y = 0;  // MouseMove: pixel position; Wheel: scroll amounts

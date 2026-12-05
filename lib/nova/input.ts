@@ -11,7 +11,8 @@ export type InputEvent =
     | { type: "key"; key: string; down: boolean }
     | { type: "mouse_move"; x: number; y: number }
     | { type: "mouse_button"; button: number; down: boolean; x?: number; y?: number }
-    | { type: "wheel"; x: number; y: number };
+    | { type: "wheel"; x: number; y: number }
+    | { type: "text"; text: string };
 
 const down = new Set<string>();
 const pressed = new Set<string>();
