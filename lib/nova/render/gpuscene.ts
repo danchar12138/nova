@@ -13,7 +13,12 @@ import type { Texture } from "../scene/texture";
 
 export const FRAME_DATA_FLOATS = 120;
 export const INSTANCE_FLOATS = 56;
-export const MATERIAL_FLOATS = 56;
+/** True for materials that need the forward pass because they refract the opaque scene (MeshPhysicalMaterial with transmission). */
+export function isRefractive(material: Material): boolean {
+    return material instanceof MeshPhysicalMaterial && material.transmission > 0;
+}
+
+export const MATERIAL_FLOATS = 64;
 export const LIGHT_FLOATS = 32;
 export const VERTEX_FLOATS = 16;
 const INVALID = 0xffffffff;
@@ -167,6 +172,9 @@ export class GpuSceneResources {
             slots[TEX_EMISSIVE] = material.emissiveMap;
             if (material instanceof MeshPhysicalMaterial) {
                 coatWeight = material.clearcoat; coatRoughness = material.clearcoatRoughness; ior = material.ior;
+                out[f + 56] = material.transmission; out[f + 57] = material.thickness;
+                out[f + 58] = Number.isFinite(material.attenuationDistance) ? material.attenuationDistance : 0;
+                out.set([material.attenuationColor.r, material.attenuationColor.g, material.attenuationColor.b, 0], f + 60);
             }
         } else if (material instanceof OpenPBRMaterial) {
             base = [material.baseColor.r * material.baseWeight, material.baseColor.g * material.baseWeight, material.baseColor.b * material.baseWeight, material.geometryOpacity];

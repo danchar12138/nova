@@ -72,9 +72,27 @@ void traceLocalShadows(RtScene sc, float3 position, float3 geometricNormal, uint
         float3 toLight = target - origin;
         float dist = length(toLight);
         float3 l = toLight / max(dist, 1e-4);
-        if (dot(l, geometricNormal) > 0.0 && occluded(sc, origin, l, dist - 2e-3, rng))
+        if (dot(l, geometricNormal) > 0.0 && occludedMask(sc, origin, l, dist - 2e-3, 2u, rng))
             vis[i] = 0.0;
     }
     visA = float4(vis[0], vis[1], vis[2], vis[3]);
     visB = float4(vis[4], vis[5], vis[6], vis[7]);
+}
+
+/// Visibility (0 or 1) of the sun from a surface point by one shadow ray toward a random point of the solar disc: the penumbra follows the
+/// sun's angular size (the TAA or the upscaler averages the samples). Only instances that cast shadows block it.
+float traceSunShadow(RtScene sc, float3 position, float3 geometricNormal, uint2 pixel, FrameData f)
+{
+    Rng rng = makeRng(pixel, f.frameIndex * 5u + 3u);
+    float3 axis = f.sunDirection.xyz;
+    float cosMax = cos(max(f.sunDirection.w, 1e-4));
+    float3 t, bt;
+    orthonormalBasis(axis, t, bt);
+    float cosT = 1.0 - nextFloat(rng) * (1.0 - cosMax);
+    float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+    float phi = 2.0 * kPi * nextFloat(rng);
+    float3 l = normalize(t * (sinT * cos(phi)) + bt * (sinT * sin(phi)) + axis * cosT);
+    if (dot(l, geometricNormal) <= 0.0)
+        return 0.0;
+    return occludedMask(sc, offsetOrigin(position, geometricNormal), l, 1e6, 2u, rng) ? 0.0 : 1.0;
 }

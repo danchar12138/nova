@@ -152,6 +152,42 @@ struct StandardMaterial : IMaterial
     }
 };
 
+/// Light that reaches the camera through a transmissive surface (screen space refraction): the opaque scene sampled where the refracted
+/// ray leaves the object, blurred by roughness, tinted by the base color and the volume attenuation, minus what the surface reflects.
+/// Already scaled by the exposure (the scene copy is).
+float3 refractedLight(ForwardParams fp, EnvData env, FrameData f, MaterialData md, Surface s, float3 tint, float3 viewDir, float3 position)
+{
+    float eta = 1.0 / max(s.ior, 1.0);
+    float3 refracted = refract(-viewDir, s.normal, eta);
+    if (all(refracted == 0.0))
+        refracted = reflect(-viewDir, s.normal);   // total internal reflection cannot happen entering from air; guards NaNs
+    float thickness = md.transmission.y;
+    // Thin surfaces (thickness 0) do not bend the ray; thick ones move the exit point along the refracted direction.
+    float3 exitPoint = position + refracted * thickness;
+    float4 clip = mul(f.viewProj, float4(exitPoint, 1.0));
+    float2 uv = clip.xy / max(clip.w, 1e-4) * float2(0.5, -0.5) + 0.5;
+    uv = clamp(uv, 0.002, 0.998);
+    ByteAddressBuffer table = rawBuffer(env.sceneColor);
+    float lod = s.roughness * saturate(s.ior * 2.0 - 2.0) * 5.0;
+    uint l0 = (uint)floor(lod);
+    uint l1 = min(l0 + 1, 5u);
+    SamplerState samp = fp.linearClamp;
+    float3 a = texture2D(table.Load(l0 * 4)).SampleLevel(samp, uv, 0).rgb;
+    float3 b = texture2D(table.Load(l1 * 4)).SampleLevel(samp, uv, 0).rgb;
+    float3 background = lerp(a, b, lod - (float)l0);
+    float3 transmitted = background * tint;
+    // Beer-Lambert absorption over the path through the volume.
+    if (md.transmission.z > 0.0 && thickness > 0.0)
+    {
+        float3 sigma = -log(max(md.attenuationColor.rgb, 1e-4)) / md.transmission.z;
+        transmitted *= exp(-sigma * thickness);
+    }
+    float nov = saturate(dot(s.normal, viewDir));
+    float f0 = pow((s.ior - 1.0) / (s.ior + 1.0), 2.0);
+    float fresnel = f0 + (1.0 - f0) * pow(1.0 - nov, 5.0);
+    return transmitted * (1.0 - fresnel);
+}
+
 float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool frontFace)
 {
     InstanceData inst = fp.instances[fp.instanceIndex];
@@ -190,6 +226,16 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
         return float4(s.emission * exposure, s.opacity);
     LightingResources res;
     res.lights = fp.lights; res.env = fp.env; res.shadow = fp.shadow; res.dfg = fp.dfg; res.linearClamp = fp.linearClamp;
-    float3 color = shadeSurface(s, mi.viewDir, v.world, (inst.flags & kInstanceReceiveShadow) != 0, uint2(v.position.xy), f, res, float4(0, 0, 0, 0), float4(1, 1, 1, 1), float4(1, 1, 1, 1));
-    return float4(color * exposure, s.opacity);
+    float transmission = md.transmission.x;
+    EnvData env = fp.env[0];
+    float3 tint = s.baseColor;
+    if (transmission > 0.0 && env.sceneColor != kInvalid)
+        s.baseColor *= 1.0 - transmission;   // the transmitted share replaces the diffuse reflection
+    else
+        transmission = 0.0;
+    float3 color = shadeSurface(s, mi.viewDir, v.world, (inst.flags & kInstanceReceiveShadow) != 0, uint2(v.position.xy), f, res, float4(0, 0, 0, 0), float4(1, 1, 1, 1), float4(1, 1, 1, 1), -1.0);
+    float3 result = color * exposure;
+    if (transmission > 0.0)
+        result += transmission * refractedLight(fp, env, f, md, s, tint, mi.viewDir, v.world);
+    return float4(result, s.opacity);
 }

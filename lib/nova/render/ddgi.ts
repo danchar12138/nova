@@ -7,7 +7,7 @@ import {
 import { renderConfig } from "../app";
 import type { SceneAccel } from "./accel";
 
-const DDGI_STRIDE = 256;
+const DDGI_STRIDE = 224;
 const IRR_TILE = 10;   // 8 interior texels + border
 const VIS_TILE = 14;   // 12 + border
 const MAX_CASCADES = 3;
@@ -132,6 +132,10 @@ export class GlobalIllumination {
         u[4] = inputs.linearClamp.index; u[5] = this.raysPerProbe; u[6] = nx * ny; u[7] = created || this.frames === 0 ? 1 : 0;
         u[8] = nx; u[9] = ny; u[10] = nz; u[11] = perCascade;
         f[12] = this.hysteresis; f[13] = this.normalBias; f[14] = this.viewBias; f[15] = 4;
+        // Coarser cascades change slowly: cascade c is updated every 2^c frames (the first frame updates all of them). The updated ones are
+        // always a prefix of the cascades, so one dispatch covers them; the others keep their window until their turn.
+        let updated = 1;
+        for (let c = 1; c < this.cascades; c++) if (this.frames === 0 || created || this.frames % (1 << c) === 0) updated = c + 1;
         const newBase: number[][] = [];
         for (let c = 0; c < this.cascades; c++) {
             const s = this.spacing * Math.pow(this.cascadeScale, c);
@@ -141,7 +145,8 @@ export class GlobalIllumination {
                 const lo = sceneY[0] - s, hi = sceneY[1] + s, height = (ny - 1) * s;
                 centerY = height >= hi - lo ? (lo + hi) / 2 : Math.min(hi - height / 2, Math.max(lo + height / 2, camera[1]));
             }
-            const b = [Math.floor(camera[0] / s) - (nx >> 1), Math.floor(centerY / s) - (ny >> 1), Math.floor(camera[2] / s) - (nz >> 1)];
+            const wanted = [Math.floor(camera[0] / s) - (nx >> 1), Math.floor(centerY / s) - (ny >> 1), Math.floor(camera[2] / s) - (nz >> 1)];
+            const b = c < updated ? wanted : (this.base[c] ?? wanted);
             newBase.push(b);
             const prev = this.base[c] ?? b;
             i.set([b[0]!, b[1]!, b[2]!, 0], 16 + c * 4);
@@ -154,16 +159,17 @@ export class GlobalIllumination {
         f.set(rot.slice(0, 4), 44); f.set(rot.slice(4, 8), 48); f.set(rot.slice(8, 12), 52);
         this.data.write(new Uint8Array(this.store.slice(0)));
 
-        const probes = perCascade * this.cascades;
+        const probes = perCascade * updated;
         this.trace.dispatch({
             instances: inputs.instances, materials: inputs.materials, lights: inputs.lights, env: inputs.env, tlas: accel!.tlas,
             frame: inputs.frame, ddgi: this.data, rays: this.rays!.uav, dfg: inputs.dfg, linearClamp: inputs.linearClamp,
             irradiance: this.irradiance, visibility: this.visibility,
         }, [this.raysPerProbe / 32, probes]);
         const blendOne = (target: GpuTexture, mode: number): void => {
+            const rows = Math.ceil((target.height * updated) / this.cascades);   // the atlas stacks the cascades along y
             this.blend!.dispatchThreads({
                 ddgi: this.data, rays: this.rays, output: target.uav, mode, size: [target.width, target.height],
-            }, [target.width, target.height]);
+            }, [target.width, rows]);
         };
         blendOne(this.irradiance!, 0);
         blendOne(this.visibility!, 1);

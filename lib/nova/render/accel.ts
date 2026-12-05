@@ -11,6 +11,8 @@ export interface ReferenceMesh {
     geo: GpuGeometry;
     /** False for alpha tested and transparent materials: their triangles are decided per ray (any hit). */
     opaque: boolean;
+    /** Whether the mesh casts shadows (`mesh.castShadow`); shadow rays of the raster renderer skip the others. Default true. */
+    caster?: boolean;
 }
 
 /** The BLASes and the TLAS of the scene, shared by every ray traced feature of one renderer. */
@@ -54,7 +56,7 @@ export class SceneAccel {
                 this.blas.set(geo, blas);
             }
             used.add(geo);
-            const flags = 1 | (mesh.opaque ? 2 : 4);
+            const flags = 1 | (mesh.opaque ? 2 : 4) | (mesh.caster === false ? 8 : 0);
             for (let i = 0; i < mesh.count; i++) {
                 const record = mesh.start + i;
                 instances.push({ blas, transform: store.subarray(record * INSTANCE_FLOATS, record * INSTANCE_FLOATS + 16), id: record, flags });

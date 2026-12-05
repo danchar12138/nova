@@ -1230,7 +1230,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                     nvrhi::rt::InstanceDesc inst;
                     std::memcpy(inst.transform, &c.transforms[i * 12], sizeof(float) * 12);
                     inst.instanceID = c.ids[i] & 0xffffffu;
-                    inst.instanceMask = 0xff;
+                    inst.instanceMask = (c.flags[i] & 8u) ? 0x01 : 0x03;   // bit 0: every instance, bit 1: instances that cast shadows
                     inst.instanceContributionToHitGroupIndex = 0;
                     inst.flags = nvrhi::rt::InstanceFlags::None;
                     if (c.flags[i] & 1u) inst.flags = inst.flags | nvrhi::rt::InstanceFlags::TriangleCullDisable;

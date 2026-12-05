@@ -6,6 +6,7 @@ import nova.envlight;
 import nova.shadowdata;
 import nova.lighting;
 import nova.ddgidata;
+import nova.decals;
 #ifdef NOVA_RT
 import nova.rtscene;
 import nova.rtreflect;
@@ -31,7 +32,7 @@ struct Params
 #else
     uint2 tlas;
 #endif
-    uint flags;   // bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on
+    uint flags;   // bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on, bit 3: ray traced sun shadows on
     float aoPower;
     uint2 size;
 };
@@ -180,6 +181,16 @@ void main(uint3 id : SV_DispatchThreadID)
         n = normalize(t * tn.x + b * tn.y + n * tn.z);
     }
 
+    float roughness = saturate(m.roughness * mr.g);
+    float metalness = saturate(m.metalness * mr.b);
+    if ((m.flags & 2u) == 0 && p.env[0].decals != kInvalid)
+    {
+        DecalSurface ds;
+        ds.baseColor = base.rgb; ds.normal = n; ds.roughness = roughness; ds.metalness = metalness; ds.emission = emission;
+        applyDecals(p.env[0].decals, id.xy, position, dpdx, dpdy, geometricNormal, ds);
+        base.rgb = ds.baseColor; n = ds.normal; roughness = ds.roughness; metalness = ds.metalness; emission = ds.emission;
+    }
+
     // Debug views (Renderer.debugView): 1 normal, 2 base color, 3 roughness/metalness/occlusion, 4 world position, 5 uv, 6 instance, 7 triangle, 8 geometric normal.
     uint view = f.flags & 15u;
     if (view != 0)
@@ -187,7 +198,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 c = float3(0, 0, 0);
         if (view == 1) c = n * 0.5 + 0.5;
         else if (view == 2) c = base.rgb;
-        else if (view == 3) c = float3(m.roughness * mr.g, m.metalness * mr.b, occlusion);
+        else if (view == 3) c = float3(roughness, metalness, occlusion);
         else if (view == 4) c = frac(position);
         else if (view == 5) c = float3(frac(uv), 0);
         else if (view == 6) c = float3(frac(sin(float(vis.x) * float3(12.9898, 78.233, 37.719)) * 43758.5453));
@@ -214,8 +225,8 @@ void main(uint3 id : SV_DispatchThreadID)
 
     Surface s;
     s.baseColor = base.rgb;
-    s.metalness = saturate(m.metalness * mr.b);
-    s.roughness = saturate(m.roughness * mr.g);
+    s.metalness = metalness;
+    s.roughness = roughness;
     s.normal = n;
     s.geometricNormal = geometricNormal;
     s.occlusion = occlusion;
@@ -236,8 +247,9 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     float4 reflection = float4(0, 0, 0, 0);
     float4 lightShadowA = float4(1, 1, 1, 1), lightShadowB = float4(1, 1, 1, 1);
+    float sunRay = -1.0;
 #ifdef NOVA_RT
-    if ((p.flags & 4u) != 0)
+    if ((p.flags & 12u) != 0)
     {
         RtScene shadowScene;
         shadowScene.instances = p.instances;
@@ -246,7 +258,10 @@ void main(uint3 id : SV_DispatchThreadID)
         shadowScene.env = p.env;
         shadowScene.tlas = p.tlas;
         shadowScene.linearClamp = p.linearClamp;
-        traceLocalShadows(shadowScene, position, geometricNormal, id.xy, f, lightShadowA, lightShadowB);
+        if ((p.flags & 4u) != 0)
+            traceLocalShadows(shadowScene, position, geometricNormal, id.xy, f, lightShadowA, lightShadowB);
+        if ((p.flags & 8u) != 0 && f.sunRadiance.w > 0.0 && (inst.flags & kInstanceReceiveShadow) != 0)
+            sunRay = traceSunShadow(shadowScene, position, geometricNormal, id.xy, f);
     }
     if ((p.flags & 2u) != 0 && s.roughness < 0.65)
     {
@@ -261,10 +276,11 @@ void main(uint3 id : SV_DispatchThreadID)
         Texture2D<float4> rtDfg = p.dfg;
         SamplerState rtSampler = p.linearClamp;
         reflection = traceReflection(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDdgi[0], rtDfg, rtSampler);
+        reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);   // rough surfaces fade to the probes and the environment
     }
 #endif
     LightingResources res;
     res.lights = p.lights; res.env = p.env; res.shadow = p.shadow; res.dfg = p.dfg; res.linearClamp = p.linearClamp;
-    float3 color = shadeSurface(s, viewDir, position, (inst.flags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadowA, lightShadowB);
+    float3 color = shadeSurface(s, viewDir, position, (inst.flags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadowA, lightShadowB, sunRay);
     p.output[id.xy] = float4(color * exposure, 1.0);
 }

@@ -33,7 +33,7 @@ export class LensFlare extends PostEffect {
     /** Strength of the halo relative to the ghosts. */
     haloIntensity = 0.5;
     /** Color separation of the ghosts as a fraction of the image width (0 = none). */
-    chromaticAberration = 0.01;
+    chromaticAberration = 0.005;
     /** Linear RGB color the last ghost fades to (white = no tint). */
     tint: [number, number, number] = [0.55, 0.7, 1];
 

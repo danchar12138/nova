@@ -29,7 +29,7 @@ export class DepthOfField extends PostEffect {
     /** Largest blur radius as a fraction of the image height (0.02 = 2 percent, 22 px at 1080p). */
     maxBlur = 0.02;
     /** Upper limit of gather samples per pixel (8 to 96); fewer samples are used where the blur is small. */
-    taps = 48;
+    taps = 32;
     /** Number of aperture blades (3 to 12); 0 = round aperture. */
     blades = 0;
     /** Rotation of the polygonal aperture, degrees. */

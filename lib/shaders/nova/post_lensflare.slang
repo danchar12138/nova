@@ -1,5 +1,5 @@
 // Screen space lens flare (ghosts and halo, after John Chapman's "Pseudo Lens Flare"). Entry points:
-//   extract:   quarter resolution copy of the image where only radiance above `threshold` is kept (4x4 box through four bilinear taps).
+//   extract:   quarter resolution copy of the image where only radiance above `threshold` is kept (8x8 footprint through 16 bilinear taps).
 //   flare:     ghosts (copies of the bright areas mirrored through the image center, with chromatic dispersion) and a halo ring.
 //   composite: adds the flare, `intensity` times, to the scene.
 import nova.post_common;
@@ -33,18 +33,19 @@ void extract(uint3 id : SV_DispatchThreadID)
     SamplerState smp = p.linearClamp;
     float2 uv = (float2(id.xy) + 0.5) / float2(p.size);
     float3 c = float3(0.0, 0.0, 0.0);
+    // 4x4 bilinear taps (an 8x8 pixel footprint): a soft, slightly enlarged copy of the bright areas, so ghosts are discs, not points.
     // Each bright sample is thresholded on its own before averaging so a small, very bright point survives the downsample.
-    for (int j = 0; j < 2; j++)
+    for (int j = 0; j < 4; j++)
     {
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < 4; i++)
         {
-            float3 s = postSanitize(input.SampleLevel(smp, uv + p.texel * (float2(i, j) * 2.0 - 1.0), 0).rgb);
+            float3 s = postSanitize(input.SampleLevel(smp, uv + p.texel * (float2(i, j) * 2.0 - 3.0), 0).rgb);
             float l = postLuma(s);
             c += s * (max(l - p.threshold, 0.0) / max(l, 1.0e-4));
         }
     }
     RWTexture2D<float4> output = p.output;
-    output[id.xy] = float4(c * 0.25, 1.0);
+    output[id.xy] = float4(c / 16.0, 1.0);
 }
 
 float3 sampleBright(float2 uv, float2 dir)

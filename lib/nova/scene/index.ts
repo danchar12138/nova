@@ -12,3 +12,4 @@ export { Texture, DataTexture, type ColorSpace, type WrapMode, type FilterMode, 
 export { Mesh, InstancedMesh } from "./mesh";
 export { Clock } from "./clock";
 export { Raycaster, type Intersection } from "./raycaster";
+export { Decal } from "./decal";

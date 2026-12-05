@@ -104,6 +104,8 @@ struct MaterialData
     uint tex[6];             // baseColor, metalRoughness, normal, occlusion, emissive, coat
     uint sampler[6];
     float4 uvTransform[6];   // scale.xy, offset.xy per slot (rotation baked into the matrix below when needed)
+    float4 transmission;     // x: transmission weight, y: thickness (m), z: attenuation distance (m, 0 = none)
+    float4 attenuationColor; // rgb: color the light takes on after the attenuation distance
 };
 static const uint kTexBaseColor = 0u, kTexMetalRough = 1u, kTexNormal = 2u, kTexOcclusion = 3u, kTexEmissive = 4u, kTexCoat = 5u;
 

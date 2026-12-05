@@ -116,7 +116,7 @@ void gather(uint3 id : SV_DispatchThreadID)
         return;
     }
     float cocP = self.a;
-    int n = clamp(int(ceil(radius * 2.5)), 8, p.taps);
+    int n = clamp(int(ceil(radius * 1.6)), 8, p.taps);
     float rotation = postGradientNoise(float2(id.xy)) * 2.0 * kPostPi;
     // Each tap stands for the area R^2 / n (in units of pixels / pi); the weight of a sample is its coverage / its own circle area.
     float tapArea = radius * radius / float(n);

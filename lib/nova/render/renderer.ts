@@ -20,11 +20,18 @@ import { CASCADES, CascadedShadows } from "./shadows";
 import { ReferenceTracer } from "./reference";
 import { SceneAccel, type ReferenceMesh } from "./accel";
 import { GlobalIllumination } from "./ddgi";
+import { DecalSystem } from "./decals";
+import { RefractionSource } from "./refraction";
+import { Decal } from "../scene/decal";
 import { AmbientOcclusion } from "./ao";
+import { Atmosphere } from "./atmosphere";
+import { VolumetricFog } from "./fog";
 import { PostResources, PostStack, type PhysicalCameraSettings, type PostContext } from "./post";
+import { installDefaultPostEffects } from "./post/index";
+import { HistogramExposure } from "./exposure";
 import { PerspectiveCamera } from "../scene/camera";
 import {
-    FRAME_DATA_FLOATS, type GpuGeometry, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, packInstance,
+    FRAME_DATA_FLOATS, type GpuGeometry, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, isRefractive, packInstance,
 } from "./gpuscene";
 
 // Three.js tone mapping constants (values match Three.js; modes nova does not have fall back to ACES).
@@ -112,6 +119,8 @@ interface MeshSlot {
     forward: boolean;
     /** The mesh's material needs no per-ray alpha decision (not transparent, no alpha test). */
     opaque: boolean;
+    /** `mesh.castShadow` when packed. */
+    caster: boolean;
     materialIndex: number;
     flags: number;
     sphereCenter: { x: number; y: number; z: number };
@@ -146,6 +155,20 @@ export class Renderer {
     /** Limits of the automatic exposure multiplier. */
     autoExposureRange: [number, number] = [1 / 64, 64];
     /**
+     * Derives the exposure from `physicalCamera` (aperture N, shutter t in seconds, ISO S) instead of a fixed multiplier of 1:
+     * `EV100 = log2(N^2 / t * 100 / S)` and the multiplier is `2^(13 - EV100)` (13 is the reference EV: the default camera, f/8 at 1/125 s
+     * and ISO 100, gives EV100 = 12.97 and a multiplier of 1.0; every stop less light, such as closing the aperture by one stop, halves it).
+     * It is combined with `toneMappingExposure` (product) and with `autoExposure` (as compensation). Off by default.
+     */
+    physicalExposure = false;
+    /** The fixed exposure multiplier of the frame: `toneMappingExposure`, times the physical camera factor when `physicalExposure` is on. */
+    get exposureScale(): number {
+        if (!this.physicalExposure) return this.toneMappingExposure;
+        const cam = this.physicalCamera;
+        const ev100 = Math.log2((cam.aperture * cam.aperture) / Math.max(cam.shutter, 1e-6) * 100 / Math.max(cam.iso, 1e-3));
+        return this.toneMappingExposure * 2 ** (13 - ev100);
+    }
+    /**
      * Debug view (PLAN 4.10): "" (final image), "normal", "albedo", "material" (roughness, metalness, occlusion), "position",
      * "uv", "instance", "triangle", "geometric-normal", "gi" (probe light), "gi-coverage", "ao".
      */
@@ -173,13 +196,23 @@ export class Renderer {
     private postResult: GpuTexture | null = null;
     private aoActive = false;
     private reflectionsActive = false;
+    /** Sun shadows come from rays in the resolve pass instead of the shadow maps (set in prepare, needs ray tracing hardware). */
+    private rtSun = false;
+    private sunRayActive = false;
+    private traceActive = false;
     private localShadowCasters = false;
     /**
      * Ray traced specular reflections of the opaque surfaces rougher than 0.65 are left to the environment; smoother ones trace one ray per
      * pixel (DXR 1.1 inline ray queries) and reflect the scene, the probes' light and the sky. Falls back to the environment map without ray
      * tracing hardware. Replaces screen space reflections for the opaque pass.
      */
-    rayTracedReflections = true;
+    rayTracedReflections = (renderConfig.extra.rtReflections as boolean | undefined) ?? true;
+    /**
+     * The sun's shadows are traced with one ray per pixel toward the solar disc (soft penumbrae from the sun's angular size, no shadow map,
+     * no cascades, exact at any distance) when the GPU can trace rays. Meshes with `castShadow = false` do not block it. Transparent
+     * objects in the scene (forward pass) need the shadow maps, so scenes that have some keep them. Off: cascaded shadow maps with PCSS.
+     */
+    rayTracedShadows = (renderConfig.extra.rtShadows as boolean | undefined) ?? true;
     private projFocal: [number, number] = [1, 1];
     private perspective = true;
     private sceneY: [number, number] | null = null;
@@ -189,12 +222,16 @@ export class Renderer {
     private lightsStamp = 0;
 
     private readonly resources = new GpuSceneResources();
+    private readonly decalSystem = new DecalSystem();
+    private readonly refraction = new RefractionSource();
+    private refractive = false;
+    private decalIndex = 0xffffffff;
     private readonly graph: RenderGraph;
     private visibilityPipeline!: GraphicsPipeline;
     private resolvePipeline!: ComputePipeline;
     private tonemapPipeline!: ComputePipeline;
     private dfgPipeline!: ComputePipeline;
-    private exposurePipeline!: ComputePipeline;
+    private readonly exposureHistogram = new HistogramExposure();
     private exposureState!: GpuBuffer;
     private exposureReset = true;
     private visibility!: GpuTexture;
@@ -292,6 +329,7 @@ export class Renderer {
             .custom("visibility", () => this.runVisibility())
             .custom("ao", () => this.runAo())
             .custom("resolve", () => this.runResolve())
+            .custom("sky", () => this.runSky())
             .custom("forward", () => this.runForward())
             .custom("reference", () => this.runReference())
             .custom("effects", () => this.runEffects())
@@ -300,6 +338,7 @@ export class Renderer {
             .custom("post", () => this.runPost())
             .custom("tonemap", () => this.runTonemap())
             .custom("ui", () => this.runUi());
+        installDefaultPostEffects(this);
         this.presenting = options.present !== false;
         if (this.presenting) {
             this.graph.present(this.canvas);
@@ -525,6 +564,7 @@ export class Renderer {
     render(scene: Scene, camera: Camera): void {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
         this.updateDynamicResolution();   // before anything of this frame is recorded: reallocated targets must not be used by commands already recorded
+        this.atmosphereState?.beforeRender();
         this.prepare(scene, camera);
         this.graph.execute();
         this.frameIndex++;
@@ -539,14 +579,18 @@ export class Renderer {
         this.giState?.dispose();
         this.effects.dispose();
         this.post.dispose();
+        this.exposureHistogram.dispose();
         this.postResources.dispose();
         this.aoState?.dispose();
+        this.atmosphereState?.dispose();
         this.accel.dispose();
         this.environments.dispose();
         this.forwardPipelines.clear();
         this.shadows.dispose();
         for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.canvasHdr, this.hudless, this.hudlessHdr, this.dfg, this.motion, ...this.taaTextures]) t?.dispose();
         this.linearClamp.dispose();
+        this.decalSystem.dispose();
+        this.refraction.dispose();
         this.resources.dispose();
     }
 
@@ -566,7 +610,6 @@ export class Renderer {
         this.cullResetPipeline = createComputePipeline({ file: "nova/cull.slang", entry: "reset", name: "nova cull reset" });
         this.cullPlaneBuffer = createBuffer({ size: this.cullPlanes.byteLength, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova cull planes" });
         this.taaPipeline = createComputePipeline({ file: "nova/taa.slang", entry: "main", name: "nova taa" });
-        this.exposurePipeline = createComputePipeline({ file: "nova/exposure.slang", entry: "main", name: "nova exposure" });
         this.exposureState = createBuffer({ size: 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova exposure state" });
         this.exposureState.write(new Float32Array([1, 1, 1, 0]));
         this.linearClamp = createSampler({ filter: "linear", address: "clamp", name: "nova linear clamp" });
@@ -610,13 +653,17 @@ export class Renderer {
 
         const meshes: Mesh[] = [];
         const lights: Light[] = [];
+        const decals: Decal[] = [];
         scene.traverseVisible((o) => {
             if (o instanceof Mesh) meshes.push(o);
             else if (o instanceof Light) lights.push(o);
+            else if (o instanceof Decal) decals.push(o);
         });
 
         const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
         const frustum = new Frustum().setFromProjectionMatrix(viewProj);
+        this.refractive = meshes.some((m) => m.material.visible && isRefractive(m.material));
+        this.decalIndex = this.modeName === "raster" ? this.decalSystem.update(decals, viewProj, this.renderWidth, this.renderHeight, this.resources) : 0xffffffff;
 
         // Skinned and morphed meshes are deformed by a compute pass before anything reads their vertices.
         for (const mesh of meshes) {
@@ -711,14 +758,14 @@ export class Renderer {
             let n = 0;
             for (const mesh of drawables) {
                 const geo = this.resources.getGeometry(mesh.geometry);
-                const forward = mesh.material instanceof SlangMaterial || mesh.material.transparent;
+                const forward = mesh.material instanceof SlangMaterial || mesh.material.transparent || isRefractive(mesh.material);
                 const baseSphere = mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere();
                 const instanced = mesh instanceof InstancedMesh ? mesh : null;
                 const count = instanced ? instanced.count : 1;
                 let prev = this.prevWorlds.get(mesh.id);
                 if (!prev) { prev = mesh.matrixWorld.elements.slice(); this.prevWorlds.set(mesh.id, prev); }
                 const slot: MeshSlot = {
-                    start: n, count, version: mesh.worldVersion, moving: false, geo, forward, opaque: !forward && !(mesh.material.alphaTest > 0), materialIndex: slotOfMaterial.get(mesh.material.id)!,
+                    start: n, count, version: mesh.worldVersion, moving: false, geo, forward, opaque: !forward && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, materialIndex: slotOfMaterial.get(mesh.material.id)!,
                     flags: (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 : 0), sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
                     parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
                 };
@@ -889,7 +936,9 @@ export class Renderer {
         this.lightBuffer = growBuffer(this.lightBuffer, lightFloats.byteLength, "nova lights", LIGHT_FLOATS * 4);
         this.lightBuffer.write(lightFloats);
 
-        this.shadows.update(shadowsOn ? sunLight : null, shadowsOn ? (camera as PerspectiveCamera) : null, this.cachedCasters);
+        this.rtSun = shadowsOn && this.rayTracedShadows && SceneAccel.supported && this.modeName === "raster" && this.forwardList.length === 0;
+        const maps = shadowsOn && !this.rtSun;
+        this.shadows.update(maps ? sunLight : null, maps ? (camera as PerspectiveCamera) : null, this.cachedCasters);
         // Culling views: 0 = camera, 1..4 = shadow cascades.
         const planes = this.cullPlanes;
         frustum.planes.forEach((pl, i) => { planes.set([pl.normal.x, pl.normal.y, pl.normal.z, pl.constant], i * 4); });
@@ -931,12 +980,15 @@ export class Renderer {
         }
         f.set([ambient.x, ambient.y, ambient.z, 0], 100);
         f.set([ambientGround.x, ambientGround.y, ambientGround.z, this.renderWidth / this.width], 116);
-        f.set([scene.environmentIntensity, 0, this.autoExposure ? 1 : 0, this.toneMappingExposure], 104);
-        const env = scene.environment ? this.environments.acquire(scene.environment) : null;
+        f.set([scene.environmentIntensity, 0, this.autoExposure ? 1 : 0, this.exposureScale], 104);
+        const atmo = this.atmosphereState?.enabled ? this.atmosphereState : null;
+        const env = (atmo ? atmo.update(this.environments, cam.y) : null) ?? (scene.environment ? this.environments.acquire(scene.environment) : null);
         EnvironmentCache.pack(env, this.environments.sampler, scene.environmentIntensity, scene.environmentRotation, this.envData, new Uint32Array(this.envData.buffer));
         new Uint32Array(this.envData.buffer)[14] = this.gi.dataIndex;
         const contactOn = this.shadows.active && this.shadows.contactShadows && this.modeName === "raster" && this.perspective && this.instanceCount > 0;
         new Uint32Array(this.envData.buffer)[15] = contactOn ? this.ao.prepare([this.renderWidth, this.renderHeight]) : 0xffffffff;
+        new Uint32Array(this.envData.buffer)[16] = this.decalIndex;
+        new Uint32Array(this.envData.buffer)[17] = this.refractive ? this.refraction.ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         this.envBuffer!.write(this.envData);
         const bg = scene.background;
         f.set(env && scene.backgroundEnvironment ? [0, 0, 0, 2] : bg ? [bg.r, bg.g, bg.b, 1] : [0, 0, 0, 0], 108);
@@ -1030,7 +1082,7 @@ export class Renderer {
     /** Brings the ray tracing acceleration structures up to date with the packed instances. */
     private updateAccel(): void {
         if (this.refMeshesStamp !== this.sceneChanges) {
-            this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.geo, opaque: slot.opaque }));
+            this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.geo, opaque: slot.opaque, caster: slot.caster }));
             this.refMeshesStamp = this.sceneChanges;
         }
         this.accel.update(this.refMeshes, this.instStore, this.sceneChanges);
@@ -1039,6 +1091,38 @@ export class Renderer {
     /** Ambient occlusion with bent normals (GTAO) of the opaque surfaces; applied in the lighting pass. */
     get ao(): AmbientOcclusion {
         return this.aoState ??= new AmbientOcclusion();
+    }
+
+    private atmosphereState: Atmosphere | null = null;
+    private fogState: VolumetricFog | null = null;
+
+    /**
+     * Physical sky: when set, the sky is drawn where nothing is drawn, the opaque scene gets aerial perspective (in `effects`), and the
+     * environment map that lights the scene is rendered from the sky (it replaces `scene.environment`). Set null to remove it.
+     *
+     * @example
+     * renderer.atmosphere = new Atmosphere();
+     */
+    get atmosphere(): Atmosphere | null { return this.atmosphereState; }
+    set atmosphere(value: Atmosphere | null) {
+        if (value === this.atmosphereState) return;
+        this.effects.remove("aerial-perspective");
+        this.atmosphereState = value;
+        value?.attach(this.effects, "fog");
+    }
+
+    /** Volumetric fog and light shafts (off until `renderer.fog.enabled = true`); runs in `effects` after the aerial perspective. */
+    get fog(): VolumetricFog {
+        if (!this.fogState) {
+            this.fogState = this.effects.add(new VolumetricFog());
+        }
+        return this.fogState;
+    }
+
+    private runSky(): void {
+        const atmosphere = this.atmosphereState;
+        if (!atmosphere?.enabled || this.modeName === "reference") return;
+        atmosphere.drawSky({ target: this.hdr, depth: this.depth, frame: this.frameBuffer!, exposure: this.exposureState, size: [this.renderWidth, this.renderHeight] });
     }
 
     private runAo(): void {
@@ -1057,7 +1141,9 @@ export class Renderer {
         const rt = SceneAccel.supported && this.instanceCount > 0;
         const on = gi.enabled && rt;
         this.reflectionsActive = this.rayTracedReflections && rt;
-        if (on || this.reflectionsActive) {
+        this.sunRayActive = this.rtSun && rt;
+        this.traceActive = this.reflectionsActive || this.sunRayActive || (rt && this.localShadowCasters);
+        if (on || this.traceActive) {
             this.ensureDfg();
             this.environments.build();
             this.updateAccel();
@@ -1099,8 +1185,8 @@ export class Renderer {
         this.resolvePipeline.dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             visibility: this.visibility, output: this.hdr.uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
-            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.reflectionsActive && this.localShadowCasters ? 4 : 0), aoPower: this.ao.intensity,
-            ...(this.reflectionsActive ? { tlas: this.accel.tlas } : {}),
+            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0), aoPower: this.ao.intensity,
+            ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
             size: [this.renderWidth, this.renderHeight],
         }, [this.renderWidth, this.renderHeight]);
     }
@@ -1108,7 +1194,7 @@ export class Renderer {
     private forwardPipeline(material: Material): GraphicsPipeline {
         const slang = material instanceof SlangMaterial;
         const file = slang ? material.file : "nova/forward_standard.slang";
-        const blend = material.transparent ? "alpha" : "none";
+        const blend = material.transparent || isRefractive(material) ? "alpha" : "none";
         const depthWrite = slang ? material.depthWrite && !material.transparent : false;
         const key = `${file}|${blend}|${depthWrite}`;
         let p = this.forwardPipelines.get(key);
@@ -1125,13 +1211,20 @@ export class Renderer {
     private runForward(): void {
         if (this.forwardList.length === 0 || this.modeName === "reference") return;
         // Opaque SlangMaterial objects first (any order, depth write), then transparent ones far to near.
-        const list = this.forwardList.slice().sort((a, b) => Number(a.material.transparent) - Number(b.material.transparent) || (a.material.transparent ? b.distance - a.distance : a.distance - b.distance));
+        const blended = (m: Material): boolean => m.transparent || isRefractive(m);
+        const list = this.forwardList.slice().sort((a, b) => Number(blended(a.material)) - Number(blended(b.material)) || (blended(a.material) ? b.distance - a.distance : a.distance - b.distance));
+        let captured = false;
         const engine = {
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
             shadow: this.shadows.dataBuffer, dfg: this.dfg, linearClamp: this.linearClamp, exposureState: this.exposureState,
         };
         for (const item of list) {
             const m = item.material;
+            if (!captured && isRefractive(m)) {
+                // Everything drawn so far (the opaque scene) is what the refractive objects see through themselves.
+                this.refraction.capture(this.hdr, this.linearClamp);
+                captured = true;
+            }
             const pipeline = this.forwardPipeline(m);
             const params: Record<string, unknown> = { engine: { ...engine, instanceIndex: item.index } };
             if (m instanceof SlangMaterial) {
@@ -1226,11 +1319,12 @@ export class Renderer {
             this.exposureReset = true;
             return;
         }
-        this.exposurePipeline.dispatch({
-            hdr: this.hdr, state: this.exposureState!.uav, size: [this.renderWidth, this.renderHeight], deltaTime: Math.min(time.delta, 0.25), key: 0.18,
-            minExposure: this.autoExposureRange[0], maxExposure: this.autoExposureRange[1], speed: this.autoExposureSpeed,
-            reset: this.exposureReset ? 1 : 0,
-        }, [1, 1, 1]);
+        // Histogram metering (40th to 90th percentile). The key includes the compensation, so `toneMappingExposure` (and the physical camera
+        // when `physicalExposure` is on) shifts the exposure the auto exposure settles at.
+        this.exposureHistogram.run({
+            hdr: this.hdr, state: this.exposureState!, size: [this.renderWidth, this.renderHeight], deltaTime: Math.min(time.delta, 0.25), key: 0.18 * this.exposureScale,
+            range: this.autoExposureRange, speed: this.autoExposureSpeed, reset: this.exposureReset,
+        });
         this.exposureReset = false;
     }
 
@@ -1264,6 +1358,7 @@ export class Renderer {
 
     private runEffects(): void {
         if (this.modeName === "reference" || this.instanceCount === 0 || !this.effects.effects.some((e) => e.enabled)) return;
+        this.fogState?.bind({ shadow: this.shadows.dataBuffer, lights: this.lightBuffer!, env: this.envBuffer! });
         const result = this.effects.run(this.postContext(this.renderWidth, this.renderHeight), this.hdr);
         if (result !== this.hdr) {
             this.postResources.copy(result, this.hdr);

@@ -18,7 +18,7 @@ struct LightingResources
 
 /// Radiance (before exposure) leaving `position` toward the camera. `receiveShadow` enables the sun shadow lookup. `reflection` is the ray traced
 /// incoming radiance along the reflection direction (rgb) with its weight (a); weight 0 uses the environment, probes and ambient occlusion instead.
-float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection, float4 lightShadowA, float4 lightShadowB)
+float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection, float4 lightShadowA, float4 lightShadowB, float sunRay)
 {
     Texture2D<float4> dfgTable = r.dfg;
     SamplerState dfgSampler = r.linearClamp;
@@ -30,7 +30,9 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
     if (f.sunRadiance.w > 0.0)
     {
         float visibility = 1.0;
-        if (receiveShadow)
+        if (receiveShadow && sunRay >= 0.0)
+            visibility = sunRay;   // ray traced sun shadow (resolve pass)
+        else if (receiveShadow)
         {
             ShadowData sd = r.shadow[0];
             visibility = sunShadow(sd, position, s.geometricNormal, -mul(f.view, float4(position, 1.0)).z, float2(pixel), f.frameIndex, f.sunDirection.w);

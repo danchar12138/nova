@@ -300,8 +300,6 @@ float3 viewToWorldDir(FrameData f, float3 v)
     return mul(v, (float3x3)f.view);
 }
 
-float3 stableDirection(float3 v) { return normalize(v); }
-
 // Cheap hash for stars.
 float3 hash33(float3 p)
 {
