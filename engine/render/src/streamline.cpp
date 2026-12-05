@@ -118,6 +118,7 @@ struct Streamline::Impl {
     uint32_t dlssQuality = 0xffffffffu, dlssOutW = 0, dlssOutH = 0;
     float dlssExposure = -1.0f;
     uint32_t frameGenApplied = 0xffffffffu, frameGenW = 0, frameGenH = 0;
+    bool frameGenUi = false;
     uint64_t constantsFrame = ~0ull;
     bool shuttingDown = false;
 
@@ -385,7 +386,7 @@ Result<void> Streamline::record(nvrhi::ICommandList* cmd, const FrameInputs& in)
         d.dlssOutH = in.outputHeight;
         d.dlssExposure = in.preExposure;
     }
-    if (d.features.frameGeneration && (d.frameGenApplied != framesShown || d.frameGenW != in.outputWidth || d.frameGenH != in.outputHeight)) {
+    if (d.features.frameGeneration && (d.frameGenApplied != framesShown || d.frameGenW != in.outputWidth || d.frameGenH != in.outputHeight || d.frameGenUi != in.userInterface)) {
         sl::DLSSGOptions options{};
         options.mode = framesShown > 1 ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
         options.numFramesToGenerate = framesShown > 1 ? framesShown - 1 : 1;
@@ -403,11 +404,12 @@ Result<void> Streamline::record(nvrhi::ICommandList* cmd, const FrameInputs& in)
         options.depthBufferFormat = format(in.depth);
         options.hudLessBufferFormat = format(in.hudless);
         options.uiBufferFormat = format(in.ui);
-        options.enableUserInterfaceRecomposition = sl::Boolean::eFalse;
+        options.enableUserInterfaceRecomposition = in.userInterface ? sl::Boolean::eTrue : sl::Boolean::eFalse;
         if (auto r = check(d.slDLSSGSetOptions(d.viewport, options), "slDLSSGSetOptions"); !r) return r;
         d.frameGenApplied = framesShown;
         d.frameGenW = in.outputWidth;
         d.frameGenH = in.outputHeight;
+        d.frameGenUi = in.userInterface;
     }
 
     // Constants: once per frame (the second call of a frame only adds tags).
@@ -471,8 +473,8 @@ Result<void> Streamline::record(nvrhi::ICommandList* cmd, const FrameInputs& in)
         tags[count++] = sl::ResourceTag(&colorOut, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &outputExtent);
     }
     if (framesShown > 1) {
-        if (in.hudless) tags[count++] = sl::ResourceTag(&hudless, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent, &outputExtent);
-        if (in.ui) tags[count++] = sl::ResourceTag(&ui, sl::kBufferTypeUIColorAndAlpha, sl::ResourceLifecycle::eValidUntilPresent, &outputExtent);
+        if (in.userInterface && in.hudless) tags[count++] = sl::ResourceTag(&hudless, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent, &outputExtent);
+        if (in.userInterface && in.ui) tags[count++] = sl::ResourceTag(&ui, sl::kBufferTypeUIColorAndAlpha, sl::ResourceLifecycle::eValidUntilPresent, &outputExtent);
     }
     if (auto r = check(d.slSetTagForFrame(*token, d.viewport, tags, count, list), "slSetTagForFrame"); !r) return r;
 

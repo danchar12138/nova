@@ -21,7 +21,7 @@ namespace nova::app {
 /// Layout of the `values` array of the "streamline.frame" native command (kept in sync with lib/nova/render/upscale.ts).
 namespace frame_values {
 enum : size_t {
-    Flags = 0,              // bit 0: run the upscaler, bit 1: reset temporal history
+    Flags = 0,              // bit 0: run the upscaler, bit 1: reset temporal history, bit 2: a UI layer is composed (Hudless and Ui textures valid)
     RenderWidth = 1, RenderHeight = 2, OutputWidth = 3, OutputHeight = 4,
     JitterX = 5, JitterY = 6, PreExposure = 7,
     Near = 8, Far = 9, FovY = 10, Aspect = 11,

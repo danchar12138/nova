@@ -47,6 +47,7 @@ bool parseFrame(const gpu::NativeCall& call, render::FrameInputs& in) {
     const uint32_t flags = static_cast<uint32_t>(v[frame_values::Flags]);
     in.upscale = (flags & 1u) != 0;
     in.reset = (flags & 2u) != 0;
+    in.userInterface = (flags & 4u) != 0;
     in.renderWidth = static_cast<uint32_t>(v[frame_values::RenderWidth]);
     in.renderHeight = static_cast<uint32_t>(v[frame_values::RenderHeight]);
     in.outputWidth = static_cast<uint32_t>(v[frame_values::OutputWidth]);

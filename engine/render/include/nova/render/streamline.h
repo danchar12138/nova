@@ -49,6 +49,7 @@ struct FrameInputs {
     nvrhi::ITexture* output = nullptr;   // upscaled image at display resolution (needs unordered access)
     nvrhi::ITexture* hudless = nullptr;  // final image without the user interface (frame generation)
     nvrhi::ITexture* ui = nullptr;       // user interface color + alpha (frame generation)
+    bool userInterface = false;          // the application composes a UI layer: hudless and ui are valid for the whole frame
     uint32_t renderWidth = 0, renderHeight = 0, outputWidth = 0, outputHeight = 0;
     float jitter[2] = {0, 0};            // render pixels
     float preExposure = 1.0f;

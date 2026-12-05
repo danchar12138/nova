@@ -132,6 +132,10 @@ export class Renderer {
     private hdr!: GpuTexture;
     private canvas!: GpuTexture;
     private canvasHdr: GpuTexture | null = null;
+    private uiLayer: GpuTexture | null = null;
+    private hudless: GpuTexture | null = null;
+    private hudlessHdr: GpuTexture | null = null;
+    private uiPipeline: ComputePipeline | null = null;
     private motion!: GpuTexture;
     private taaTextures: GpuTexture[] = [];
     private taaPipeline!: ComputePipeline;
@@ -211,7 +215,8 @@ export class Renderer {
             .custom("forward", () => this.runForward())
             .custom(this.upscalerName === "dlss" || this.upscalerName === "fsr" ? "upscale" : "taa", () => this.runTaa())
             .custom("exposure", () => this.runExposure())
-            .custom("tonemap", () => this.runTonemap());
+            .custom("tonemap", () => this.runTonemap())
+            .custom("ui", () => this.runUi());
         this.presenting = options.present !== false;
         if (this.presenting) {
             this.graph.present(this.canvas);
@@ -245,7 +250,7 @@ export class Renderer {
         this.width = width;
         this.height = height;
         this.disposeRenderTargets();
-        this.canvas.dispose(); this.canvasHdr?.dispose(); this.taaTextures.forEach((t) => t.dispose());
+        this.canvas.dispose(); this.canvasHdr?.dispose(); this.hudless?.dispose(); this.hudlessHdr?.dispose(); this.hudless = this.hudlessHdr = null; this.taaTextures.forEach((t) => t.dispose());
         this.scale = this.computeScale();
         this.updateRenderSize();
         this.createTargets();
@@ -286,6 +291,26 @@ export class Renderer {
     set frameGeneration(frames: number) {
         const reply = nativeService("upscaler", { op: "set", frameGeneration: frames });
         (renderConfig as { frameGeneration: number }).frameGeneration = (reply.frameGeneration as number) ?? 1;
+    }
+
+    /**
+     * User interface layer composed over the finished image: an `rgba8unorm` texture of the output size ({@link width} x {@link height}) with
+     * `Sampled` usage, sRGB encoded, straight (non-premultiplied) alpha. Draw the interface into it every frame before {@link render}.
+     * With a layer the scene is tone mapped into its own "HUD-less" image first, which frame generation interpolates separately from the
+     * interface, so text stays sharp and does not ghost while the camera moves. Set `null` to remove the layer.
+     */
+    get ui(): GpuTexture | null { return this.uiLayer; }
+    set ui(texture: GpuTexture | null) {
+        this.uiLayer = texture;
+        if (texture && !this.uiPipeline) this.uiPipeline = createComputePipeline({ file: "nova/uicomposite.slang", entry: "main", name: "nova ui composite" });
+    }
+
+    /** The tone mapped scene without the user interface (the image frame generation interpolates); null without a {@link ui} layer. */
+    get hudlessTexture(): GpuTexture | null { return this.uiLayer ? this.hudlessTarget(false) : null; }
+
+    private hudlessTarget(hdr: boolean): GpuTexture {
+        if (hdr) return this.hudlessHdr ??= createTexture({ width: this.width, height: this.height, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova hudless hdr" });
+        return this.hudless ??= createTexture({ width: this.width, height: this.height, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova hudless" });
     }
 
     /** Render scale the current upscaler and quality ask for at the current output size. */
@@ -339,7 +364,7 @@ export class Renderer {
         this.environments.dispose();
         this.forwardPipelines.clear();
         this.shadows.dispose();
-        for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.canvasHdr, this.dfg, this.motion, ...this.taaTextures]) t?.dispose();
+        for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.canvasHdr, this.hudless, this.hudlessHdr, this.dfg, this.motion, ...this.taaTextures]) t?.dispose();
         this.linearClamp.dispose();
         this.resources.dispose();
     }
@@ -733,8 +758,9 @@ export class Renderer {
 
     private runUpscale(): void {
         const out = this.taaTextures[this.taaIndex];
-        this.upscalerValues[0] = 1 | (this.taaReset || !this.hasPrev ? 2 : 0);
-        nativePass(this.upscalerName === "fsr" ? "fsr.frame" : "streamline.frame", [this.hdr, this.depth, this.motion, out, null, null], this.upscalerValues);
+        const [hudless, ui, uiFlag] = this.uiTags();
+        this.upscalerValues[0] = 1 | (this.taaReset || !this.hasPrev ? 2 : 0) | uiFlag;
+        nativePass(this.upscalerName === "fsr" ? "fsr.frame" : "streamline.frame", [this.hdr, this.depth, this.motion, out, hudless, ui], this.upscalerValues);
         this.taaReset = false;
         this.taaIndex = 1 - this.taaIndex;
     }
@@ -746,8 +772,9 @@ export class Renderer {
         }
         // Frame generation needs the camera constants and the depth / motion tags even when the engine's own TAA does the upscaling.
         if (renderConfig.frameGeneration > 1) {
-            this.upscalerValues[0] = 0;
-            nativePass("streamline.frame", [this.hdr, this.depth, this.motion, null, null, null], this.upscalerValues);
+            const [hudless, ui, uiFlag] = this.uiTags();
+            this.upscalerValues[0] = uiFlag;
+            nativePass("streamline.frame", [this.hdr, this.depth, this.motion, null, hudless, ui], this.upscalerValues);
         }
         if (!this.temporalPass) {
             this.taaReset = true;
@@ -791,16 +818,30 @@ export class Renderer {
         this.exposureReset = false;
     }
 
+    private runUi(): void {
+        if (!this.uiLayer || !this.uiPipeline) return;
+        this.uiPipeline.dispatchThreads({ scene: this.hudlessTarget(false), ui: this.uiLayer, output: this.canvas.uav, size: [this.width, this.height], outputMode: 0, paperWhiteNits: 203 }, [this.width, this.height]);
+        if (this.canvasHdr) {
+            this.uiPipeline.dispatchThreads({ scene: this.hudlessTarget(true), ui: this.uiLayer, output: this.canvasHdr.uav, size: [this.width, this.height], outputMode: 1, paperWhiteNits: this.paperWhiteNits }, [this.width, this.height]);
+        }
+    }
+
+    /** Hudless and UI textures for the frame generation tags (the ones that are presented), and the matching flag bit. */
+    private uiTags(): [GpuTexture | null, GpuTexture | null, number] {
+        if (!this.uiLayer) return [null, null, 0];
+        return [this.hudlessTarget(this.canvasHdr !== null), this.uiLayer, 4];
+    }
+
     private runTonemap(): void {
         const t = this.toneMapping;
         const mode = t === NoToneMapping || t === LinearToneMapping ? 0 : t === AgXToneMapping ? 2 : t === NeutralToneMapping ? 3 : 1;
         this.tonemapPipeline.dispatchThreads({
-            input: this.sceneColor, output: this.canvas.uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, peakNits: 203, frame: this.frameIndex,
+            input: this.sceneColor, output: (this.uiLayer ? this.hudlessTarget(false) : this.canvas).uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, peakNits: 203, frame: this.frameIndex,
         }, [this.width, this.height]);
         if (this.canvasHdr) {
             // scRGB (linear Rec.709, 1.0 = 80 nits) for the HDR display path and the EXR screenshot.
             this.tonemapPipeline.dispatchThreads({
-                input: this.sceneColor, output: this.canvasHdr.uav, size: [this.width, this.height], mode, outputMode: 1, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits, frame: this.frameIndex,
+                input: this.sceneColor, output: (this.uiLayer ? this.hudlessTarget(true) : this.canvasHdr).uav, size: [this.width, this.height], mode, outputMode: 1, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits, frame: this.frameIndex,
             }, [this.width, this.height]);
         }
     }
