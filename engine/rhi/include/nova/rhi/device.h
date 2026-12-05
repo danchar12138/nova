@@ -77,6 +77,8 @@ public:
 
     /// Video memory the process currently uses on this adapter, in MB (0 if the query fails).
     uint64_t videoMemoryUsageMB() const;
+    /// Video memory the OS lets this process use right now, in MB (DXGI budget; 0 if the query fails). It shrinks when other programs need memory.
+    uint64_t videoMemoryBudgetMB() const;
 
     /// Number of D3D12 error/corruption messages reported so far (debug layer only).
     uint32_t validationErrorCount() const;

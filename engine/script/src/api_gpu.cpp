@@ -32,6 +32,17 @@ std::vector<uint8_t> padParams(std::span<const uint8_t> params) {
 
 }  // namespace
 
+Result<gpu::VideoMemory> gpuVideoMemory() {
+    NOVA_NEED_GPU();
+    gpu::VideoMemory m;
+    if (rhi::Device* d = g->rhiDevice()) {
+        m.usageMB = static_cast<double>(d->videoMemoryUsageMB());
+        m.budgetMB = static_cast<double>(d->videoMemoryBudgetMB());
+        m.totalMB = static_cast<double>(d->adapter().dedicatedVramMB);
+    }
+    return m;
+}
+
 Result<gpu::ResourceInfo> gpuCreateBuffer(const gpu::BufferDesc& desc) {
     NOVA_NEED_GPU();
     return g->createBuffer(desc);

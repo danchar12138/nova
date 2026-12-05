@@ -322,6 +322,21 @@ uint64_t Device::videoMemoryUsageMB() const {
     return info.CurrentUsage / (1024 * 1024);
 }
 
+uint64_t Device::videoMemoryBudgetMB() const {
+    ComPtr<IDXGIAdapter1> adapter;
+    LUID luid{impl_->desc.adapter.luidLow, static_cast<LONG>(impl_->desc.adapter.luidHigh)};
+    if (FAILED(impl_->factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter)))) {
+        return 0;
+    }
+    ComPtr<IDXGIAdapter3> adapter3;
+    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+    if (FAILED(adapter.As(&adapter3)) ||
+        FAILED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
+        return 0;
+    }
+    return info.Budget / (1024 * 1024);
+}
+
 uint32_t Device::validationErrorCount() const { return impl_->errors.load(); }
 
 bool Device::checkDeviceRemoved(std::filesystem::path* reportPath) {

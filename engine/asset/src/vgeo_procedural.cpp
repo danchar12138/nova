@@ -142,7 +142,10 @@ VgSource terrain(uint32_t seed, uint32_t triangles) {
     for (uint32_t z = 0; z < n; ++z)
         for (uint32_t x = 0; x < n; ++x) {
             const float fx = static_cast<float>(x) / static_cast<float>(n - 1), fz = static_cast<float>(z) / static_cast<float>(n - 1);
-            const float h = fbm(fx * 3.0f, 0.0f, fz * 3.0f, seed, 8) * 0.9f + (1.0f - std::fabs(fbm(fx * 5.0f + 9.0f, 1.0f, fz * 5.0f, seed + 3, 5) * 2.0f)) * 0.12f;
+            // The height fades to zero at the border of the patch so that copies of different patches meet without cracks.
+            const float edge = std::min(std::min(fx, 1.0f - fx), std::min(fz, 1.0f - fz));
+            const float t = std::clamp(edge / 0.06f, 0.0f, 1.0f);
+            const float h = (fbm(fx * 3.0f, 0.0f, fz * 3.0f, seed, 8) * 0.9f + (1.0f - std::fabs(fbm(fx * 5.0f + 9.0f, 1.0f, fz * 5.0f, seed + 3, 5) * 2.0f)) * 0.12f) * (t * t * (3.0f - 2.0f * t));
             push(s, fx * 2.0f - 1.0f, h, fz * 2.0f - 1.0f, fx, fz);
         }
     for (uint32_t z = 0; z + 1 < n; ++z)

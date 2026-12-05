@@ -796,6 +796,8 @@ Result<void> Gpu::destroy(Id id) {
     return {};
 }
 
+rhi::Device* Gpu::rhiDevice() const { return impl_->desc.device; }
+
 bool Gpu::valid(Id id) const {
     Impl& d = *impl_;
     std::lock_guard lock(d.mutex);

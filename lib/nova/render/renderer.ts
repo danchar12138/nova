@@ -1,4 +1,5 @@
 // The built-in raster renderer (PLAN 4.6): visibility buffer -> material resolve -> HDR -> tone mapping -> present.
+import { native } from "nova-native";
 // Everything here is public API of nova: the passes are ordinary RenderGraph passes and the shaders live in lib/shaders/nova.
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createComputePipeline,
@@ -422,6 +423,41 @@ export class Renderer {
     set minRenderScale(value: number) { this.minScale = Math.min(1, Math.max(0.25, value)); }
 
     private budgetMs = 0;
+    private vramBudgetMb = 0;
+    private vramChecked = -100;
+    private vramBase = 0;
+    /** What the video memory manager saw at its last check (MB): use, budget in force, and whether the resolution was lowered to stay inside. */
+    readonly videoMemory = { usageMB: 0, budgetMB: 0, degraded: false };
+
+    /**
+     * Video memory the renderer may use in MB; 0 (the default) = 80% of what the OS currently lets the process use. The virtualized geometry pool is
+     * sized from it, and when the use of video memory is still above it the render resolution is lowered step by step (never below 35%);
+     * it returns when memory is free again. Nothing else changes: no frame is skipped and nothing is unloaded.
+     */
+    get vramBudget(): number { return this.vramBudgetMb; }
+    set vramBudget(megabytes: number) { this.vramBudgetMb = Number.isFinite(megabytes) && megabytes > 0 ? megabytes : 0; }
+
+    private updateVideoMemory(): void {
+        if (this.frameIndex - this.vramChecked < 16) return;
+        this.vramChecked = this.frameIndex;
+        let info;
+        try { info = native.gpuVideoMemory(); } catch { return; }
+        const budget = this.vramBudgetMb > 0 ? this.vramBudgetMb : info.budgetMB! * 0.8;
+        const vm = this.videoMemory;
+        vm.usageMB = info.usageMB!;
+        vm.budgetMB = budget;
+        this.virtualGeometry.budgetMB = budget;
+        if (this.budgetMs > 0) return;   // dynamic resolution owns the scale
+        if (vm.usageMB > budget) {
+            if (!vm.degraded) this.vramBase = this.scale;
+            vm.degraded = true;
+            this.setDynamicScale(Math.max(0.35, this.scale * 0.85));
+        } else if (vm.degraded && vm.usageMB < budget * 0.8) {
+            const next = Math.min(this.vramBase, this.scale / 0.85);
+            this.setDynamicScale(next);
+            if (next >= this.vramBase) vm.degraded = false;
+        }
+    }
     private minScale = 0.5;
     private dynEma = 0;
     private dynSkip = 0;
@@ -664,6 +700,7 @@ export class Renderer {
         const lights: Light[] = [];
         const decals: Decal[] = [];
         const virtualMeshes: VirtualMesh[] = [];
+        this.updateVideoMemory();
         scene.traverseVisible((o) => {
             if (o instanceof Mesh) meshes.push(o);
             else if (o instanceof VirtualMesh) { if (o.material.visible && o.count > 0) virtualMeshes.push(o); }

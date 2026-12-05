@@ -68,6 +68,10 @@ bool gpuValid(uint64_t id);
 Result<void> gpuSetPersistent(uint64_t id, bool persistent);
 
 // @fn
+/// Video memory use and budget of the adapter (what the OS currently lets this process use).
+Result<gpu::VideoMemory> gpuVideoMemory();
+
+// @fn
 /// Starts a new hot-reload generation and returns its number.
 uint32_t gpuBeginGeneration();
 

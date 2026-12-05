@@ -249,6 +249,13 @@ struct NativeArgs {
     std::vector<double> values;
 };
 
+// @struct
+struct VideoMemory {
+    double usageMB = 0;    // video memory this process uses
+    double budgetMB = 0;   // video memory the OS currently allows this process to use
+    double totalMB = 0;    // dedicated memory of the adapter
+};
+
 struct GpuDesc {
     rhi::Device* device = nullptr;
     std::filesystem::path shaderDir;     // project shaders/ directory (relative shader paths resolve here)
@@ -279,6 +286,8 @@ public:
     uint32_t pipelineVersion(Id id);
     Result<void> destroy(Id id);
     bool valid(Id id) const;
+    /// The RHI device the layer was created with (adapter queries).
+    rhi::Device* rhiDevice() const;
     /// Marks a resource as surviving script hot reloads (see beginGeneration).
     Result<void> setPersistent(Id id, bool persistent);
 

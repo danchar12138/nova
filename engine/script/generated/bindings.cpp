@@ -448,6 +448,30 @@ v8::Local<v8::Value> toJs(Ctx& c, const gpu::NativeArgs& v) {
     return obj;
 }
 
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::VideoMemory& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"usageMB", "budgetMB", "totalMB"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "usageMB")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.usageMB, what + ".usageMB")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "budgetMB")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.budgetMB, what + ".budgetMB")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "totalMB")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.totalMB, what + ".totalMB")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const gpu::VideoMemory& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "usageMB", toJs(c, v.usageMB));
+    setField(c, obj, "budgetMB", toJs(c, v.budgetMB));
+    setField(c, obj, "totalMB", toJs(c, v.totalMB));
+    return obj;
+}
+
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::ImageData& out, const std::string& what) {
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
@@ -1835,6 +1859,20 @@ void fn_gpuSetPersistent(const v8::FunctionCallbackInfo<v8::Value>& args) {
         throwResultError(c, r.error());
         return;
     }
+}
+
+void fn_gpuVideoMemory(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 0) {
+        typeError(c, "gpuVideoMemory() needs 0 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    auto r = api::gpuVideoMemory();
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
 void fn_gpuBeginGeneration(const v8::FunctionCallbackInfo<v8::Value>& args) {
@@ -4207,6 +4245,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "gpuDestroy"), v8::Function::New(context, fn_gpuDestroy).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuValid"), v8::Function::New(context, fn_gpuValid).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuSetPersistent"), v8::Function::New(context, fn_gpuSetPersistent).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "gpuVideoMemory"), v8::Function::New(context, fn_gpuVideoMemory).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuBeginGeneration"), v8::Function::New(context, fn_gpuBeginGeneration).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuReleaseBefore"), v8::Function::New(context, fn_gpuReleaseBefore).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuWriteBuffer"), v8::Function::New(context, fn_gpuWriteBuffer).ToLocalChecked()).Check();

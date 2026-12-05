@@ -20,8 +20,8 @@ const FLAG_VIRTUAL = 64;
 export class VirtualGeometrySettings {
     /** A cluster is drawn when its simplification error projects to at most this many pixels. */
     errorPixels = 1;
-    /** Size of the GPU page pool in MB (the pool never holds more than the container has). */
-    poolMB = 3072;
+    /** Size of the GPU page pool in MB (never more than the container has or 4 GB). 0 = automatic: what is left of the video memory budget (`renderer.vramBudget`) after everything else and 1 GB of reserve. */
+    poolMB = 0;
     /** Page loads started per frame. */
     maxLoadsPerFrame = 128;
     /** Page loads in flight at once. */
@@ -79,6 +79,8 @@ export class VirtualGeometrySystem {
         pendingLoads: 0, pagesLoaded: 0, pagesEvicted: 0, stableFrames: 0,
     };
 
+    /** Video memory budget in MB (set by the renderer); the automatic pool size is derived from it. */
+    budgetMB = 8192;
     private geometry: VirtualGeometry | null = null;
     private res: Residency | null = null;
     private pipelines: Record<"beginFrame" | "seed" | "prepare" | "traverse" | "finish", ComputePipeline> | null = null;
@@ -148,7 +150,12 @@ export class VirtualGeometrySystem {
         this.clusters = upload("nova vg clusters", geometry.table("clusters"), 64);
         this.children = upload("nova vg children", geometry.table("children"), 4);
         const pages = geometry.pageCount;
-        const poolPages = Math.max(1, Math.min(pages, Math.floor(this.settings.poolMB * 1048576 / PAGE_BYTES), 32767));
+        let poolMB = this.settings.poolMB;
+        if (poolMB <= 0) {
+            const used = native.gpuVideoMemory().usageMB!;
+            poolMB = Math.max(256, this.budgetMB - used - 1024);
+        }
+        const poolPages = Math.max(1, Math.min(pages, Math.floor(poolMB * 1048576 / PAGE_BYTES), 32767));
         this.pool = createBuffer({ size: poolPages * PAGE_BYTES, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova vg pool" });
         this.pageTable = createBuffer({ size: Math.max(16, pages * 4), stride: 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova vg page table" });
         const table = new Uint32Array(Math.max(4, pages)).fill(NO_PAGE);

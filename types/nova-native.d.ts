@@ -168,6 +168,15 @@ export interface NativeArgs {
   values?: number[];
 }
 
+export interface VideoMemory {
+  /** video memory this process uses */
+  usageMB?: number;
+  /** video memory the OS currently allows this process to use */
+  budgetMB?: number;
+  /** dedicated memory of the adapter */
+  totalMB?: number;
+}
+
 export interface ImageData {
   /** texels */
   width?: number;
@@ -677,6 +686,11 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   gpuSetPersistent(id: number, persistent: boolean): void;
+  /**
+   * Video memory use and budget of the adapter (what the OS currently lets this process use).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  gpuVideoMemory(): VideoMemory;
   /** Starts a new hot-reload generation and returns its number. */
   gpuBeginGeneration(): number;
   /** Destroys every non-persistent resource created before the given generation. */
