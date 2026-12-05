@@ -1,6 +1,6 @@
 // Example 26: physically based atmosphere (Rayleigh + Mie + ozone, multiple scattering, aerial perspective) and a day/night cycle.
-// The sun position is a function of the frame counter, so `nova record examples/26-atmosphere frames=592` renders the same contact sheet
-// every time: 592 frames cover 04:30 to 20:00 (sunrise, noon, sunset, dusk, night). The sky lights the scene (the environment map is rendered
+// The sun position is a function of the frame counter, so `nova record examples/26-atmosphere frames=517` renders the same contact sheet
+// every time: 517 frames cover 04:30 to 20:00 (sunrise, noon, sunset, dusk, night). The sky lights the scene (the environment map is rendered
 // from the atmosphere whenever the sun moves) and tints the sun light; mountains up to 40 km away show the aerial perspective.
 import {
     BoxGeometry, ConeGeometry, DirectionalLight, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SphereGeometry, Atmosphere,
@@ -57,29 +57,26 @@ sun.shadow.distance = 80;
 scene.add(sun);
 atmosphere.sun = sun;   // the light follows the sun and takes the sunlight color of the atmosphere
 
-// The sky changes a hundredfold within minutes at sunrise and sunset, so the clock is paced by how much the picture changes: every frame
-// advances the displayed brightness by about EV_STEP stops (plus a base pace of 12 frames per hour for the slow parts of the day), which
-// puts most of the frames into the two twilights. FRAMES frames cover 04:30 to 20:00 and loop.
-const FIRST_HOUR = 4.5, LAST_HOUR = 20.0, EV_STEP = 0.02, BASE_FRAMES_PER_HOUR = 10, DT = 0.005;
+// The sky changes a hundredfold within minutes at sunrise and sunset, so the clock is paced: this table gives frames per hour of sun time at
+// every quarter hour from 04:30 (measured so that two adjacent frames differ by FLIP <= 0.02): few frames at noon, hundreds at sunset.
+// The exposure follows the light by a smooth function of the sun elevation (no adaptation lag: the sequence is deterministic).
+const FIRST_HOUR = 4.5, TABLE_STEP = 0.25;
+const FRAMES_PER_HOUR = [
+    98, 86, 65, 64, 41, 40, 39, 38, 22, 22, 22, 21, 21, 18, 18, 15,
+    14, 14, 11, 10, 10, 9, 7, 11, 11, 10, 9, 10, 7, 7, 7, 7,
+    9, 10, 10, 11, 12, 14, 14, 16, 15, 16, 18, 19, 19, 21, 28, 32,
+    32, 32, 32, 31, 52, 50, 44, 41, 71, 69, 91, 119, 141, 215,
+];
 const COMPENSATION = 0.55, MAX_EXPOSURE = 24;   // exposure makes up 55% of the light loss, up to 24x
-const clock: number[] = [0];
-let lastEv = 0;
-for (let h = FIRST_HOUR; h <= LAST_HOUR; h += DT) {
-    atmosphere.setTimeOfDay(h, { latitude: 45, dayOfYear: 172 });
-    // Displayed brightness (stops): the light that is left after the exposure made up for part of the loss.
-    const ev = Math.log2(atmosphere.suggestedExposure(COMPENSATION, MAX_EXPOSURE)) - Math.log2(atmosphere.suggestedExposure(1, 1e12));
-    clock.push(clock[clock.length - 1]! + (h === FIRST_HOUR ? 0 : Math.abs(ev - lastEv) / EV_STEP) + BASE_FRAMES_PER_HOUR * DT);
-    lastEv = ev;
-}
-const FRAMES = Math.ceil(clock[clock.length - 1]!);
+const clock: number[] = [0];   // frame (fractional) at the start of every table step
+for (const rate of FRAMES_PER_HOUR) clock.push(clock[clock.length - 1]! + rate * TABLE_STEP);
+const FRAMES = Math.round(clock[clock.length - 1]!);
 function hourAt(frame: number): number {
     const target = Math.min(frame % FRAMES, clock[clock.length - 1]!);
     let i = 1;
     while (i < clock.length - 1 && clock[i]! < target) i++;
-    const f = (target - clock[i - 1]!) / Math.max(clock[i]! - clock[i - 1]!, 1e-9);
-    return FIRST_HOUR + (i - 1 + f) * DT;
+    return FIRST_HOUR + (i - 1 + (target - clock[i - 1]!) / (clock[i]! - clock[i - 1]!)) * TABLE_STEP;
 }
-console.log(`atmosphere example: ${FRAMES} frames per day`);
 
 let frame = 0;
 (globalThis as any).renderer = renderer;
