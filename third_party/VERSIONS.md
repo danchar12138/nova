@@ -27,3 +27,5 @@
 | FreeType | VER-2-14-3 (0a0221a1347e2f1e07c395263540026e9a0aa7c7) | git 子模块 `third_party/freetype` | FTL（可选 GPL） | 静态库，只用它栅格化字形（`engine/ui`） | P6 |
 | RmlUi | 6.3 (ba95ffe8bfb6370efb2cdcca927eaad4710c5413) | git 子模块 `third_party/rmlui` | MIT | 静态库，只做版面和命令合并，没有 GPU 代码（`engine/ui`） | P6 |
 | miniaudio | 0.11.26 (877ea4a7c2601c7b0f2a44e83dfac42e6470fea6) | git 子模块 `third_party/miniaudio` | 公有领域 / MIT-0 | 单头文件，解码和设备输出（`engine/audio`） | P6 |
+| meshoptimizer | v1.3 (a225a577) | git 子模块 `third_party/meshoptimizer` | MIT | 静态库；簇划分（`meshopt_buildMeshletsSpatial`）、簇分组、简化（`engine/asset` 的 `vgeo_*`） | P8 |
+| DirectStorage | 1.4.0 | `third_party/downloads.json`（nupkg，sha256 校验）| 微软可再分发许可 | 运行时加载 `dstorage.dll`（exe 旁），GDeflate 烘焙与流送（`engine/script` 的 `vg_directstorage`，`engine/asset` 的 `vgeo_codec`） | P8 |

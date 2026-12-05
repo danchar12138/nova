@@ -2,7 +2,7 @@
 // Everything here is public API of nova: the passes are ordinary RenderGraph passes and the shaders live in lib/shaders/nova.
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createComputePipeline,
-    createGraphicsPipeline, createSampler, createTexture, nativePass, nativeService,
+    createGraphicsPipeline, createSampler, createTexture, nativePass, nativeService, videoMemory,
 } from "../gpu";
 import { RenderGraph } from "../graph";
 import { Frustum, Matrix4, Vector3 } from "../math";
@@ -14,8 +14,10 @@ import {
 import { Material, SlangMaterial } from "../scene/material";
 import { InstancedMesh, Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
+import { VirtualMesh } from "../scene/virtualmesh";
 import { display, onFrame, renderConfig, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
+import { VirtualGeometrySystem } from "./vgeo";
 import { CASCADES, CascadedShadows } from "./shadows";
 import { ReferenceTracer } from "./reference";
 import { SceneAccel, type ReferenceMesh } from "./accel";
@@ -287,6 +289,8 @@ export class Renderer {
     private cullCounters: GpuBuffer | null = null;
     private cullPlaneBuffer: GpuBuffer | null = null;
     private readonly cullPlanes = new Float32Array((1 + CASCADES) * 24);
+    /** Virtualized geometry (`VirtualMesh`): settings and statistics. */
+    readonly virtualGeometry = new VirtualGeometrySystem();
     private envBuffer: GpuBuffer | null = null;
     private readonly envData = new Float32Array(ENV_DATA_BYTES / 4);
     private environments!: EnvironmentCache;
@@ -418,6 +422,47 @@ export class Renderer {
     set minRenderScale(value: number) { this.minScale = Math.min(1, Math.max(0.25, value)); }
 
     private budgetMs = 0;
+    private vramBudgetMb = Number(renderConfig.extra.vramBudget ?? 0) || 0;
+    private vramChecked = -100;
+    private vramHold = 0;
+    private vramBase = 0;
+    /** What the video memory manager saw at its last check (MB): use, budget in force, and whether the resolution was lowered to stay inside. */
+    readonly videoMemory = { usageMB: 0, budgetMB: 0, degraded: false };
+
+    /**
+     * Video memory the renderer may use in MB; 0 (the default) = 80% of what the OS currently lets the process use. The virtualized geometry pool is
+     * sized from it, and when the use of video memory is still above it the render resolution is lowered step by step (never below 35%);
+     * it returns when memory is free again. Nothing else changes: no frame is skipped and nothing is unloaded.
+     */
+    get vramBudget(): number { return this.vramBudgetMb; }
+    set vramBudget(megabytes: number) { this.vramBudgetMb = Number.isFinite(megabytes) && megabytes > 0 ? megabytes : 0; }
+
+    private updateVideoMemory(): void {
+        if (this.frameIndex - this.vramChecked < 16) return;
+        this.vramChecked = this.frameIndex;
+        let info;
+        try { info = videoMemory(); } catch { return; }
+        const budget = this.vramBudgetMb > 0 ? this.vramBudgetMb : info.budgetMB * 0.8;
+        const vm = this.videoMemory;
+        vm.usageMB = info.usageMB;
+        vm.budgetMB = budget;
+        this.virtualGeometry.budgetMB = budget;
+        if (this.frameIndex < this.vramHold) return;   // memory freed a moment ago is not returned to the OS yet
+        if (vm.usageMB > budget) {
+            // First give back what streams anyway (the page pool), then lower the resolution.
+            const needMB = vm.usageMB - budget + 128;
+            const freedMB = this.virtualGeometry.shrinkPool(needMB * 1048576) / 1048576;
+            if (freedMB > 0) this.vramHold = this.frameIndex + 48;
+            if (freedMB >= needMB || this.budgetMs > 0) return;
+            if (!vm.degraded) this.vramBase = this.scale;
+            vm.degraded = true;
+            this.setDynamicScale(Math.max(0.35, this.scale * 0.85));
+        } else if (vm.degraded && vm.usageMB < budget * 0.8 && this.budgetMs <= 0) {
+            const next = Math.min(this.vramBase, this.scale / 0.85);
+            this.setDynamicScale(next);
+            if (next >= this.vramBase) vm.degraded = false;
+        }
+    }
     private minScale = 0.5;
     private dynEma = 0;
     private dynSkip = 0;
@@ -659,8 +704,11 @@ export class Renderer {
         const meshes: Mesh[] = [];
         const lights: Light[] = [];
         const decals: Decal[] = [];
+        const virtualMeshes: VirtualMesh[] = [];
+        this.updateVideoMemory();
         scene.traverseVisible((o) => {
             if (o instanceof Mesh) meshes.push(o);
+            else if (o instanceof VirtualMesh) { if (o.material.visible && o.count > 0) virtualMeshes.push(o); }
             else if (o instanceof Light) lights.push(o);
             else if (o instanceof Decal) decals.push(o);
         });
@@ -706,6 +754,10 @@ export class Renderer {
         let signature = "";
         for (const mesh of drawables) {
             const m = mesh.material;
+            if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
+        }
+        for (const vm of virtualMeshes) {
+            const m = vm.material;
             if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
         }
         const materialFloats = new Float32Array(Math.max(1, materials.length) * MATERIAL_FLOATS);
@@ -953,6 +1005,7 @@ export class Renderer {
             this.cullViews = 1 + CASCADES;
         }
         this.cullPlaneBuffer!.write(planes);
+        this.virtualGeometry.update(virtualMeshes, (m) => slotOfMaterial.get(m.id)!, planes, this.frameIndex, viewProj.elements, this.hasPrev ? this.prevViewProj.elements : viewProj.elements);
 
         // Frame constants.
         const f = this.frameFloats, u = this.frameUints;
@@ -990,10 +1043,11 @@ export class Renderer {
         const env = (atmo ? atmo.update(this.environments, cam.y) : null) ?? (scene.environment ? this.environments.acquire(scene.environment) : null);
         EnvironmentCache.pack(env, this.environments.sampler, scene.environmentIntensity, scene.environmentRotation, this.envData, new Uint32Array(this.envData.buffer));
         new Uint32Array(this.envData.buffer)[14] = this.gi.dataIndex;
-        const contactOn = this.shadows.active && this.shadows.contactShadows && this.modeName === "raster" && this.perspective && this.instanceCount > 0;
+        const contactOn = this.shadows.active && this.shadows.contactShadows && this.modeName === "raster" && this.perspective && this.hasGeometry;
         new Uint32Array(this.envData.buffer)[15] = contactOn ? this.ao.prepare([this.renderWidth, this.renderHeight]) : 0xffffffff;
         new Uint32Array(this.envData.buffer)[16] = this.decalIndex;
         new Uint32Array(this.envData.buffer)[18] = this.ssr.tableIndex;
+        new Uint32Array(this.envData.buffer)[19] = this.virtualGeometry.tableIndex;
         new Uint32Array(this.envData.buffer)[17] = this.refractive ? this.refraction.ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         this.envBuffer!.write(this.envData);
         const bg = scene.background;
@@ -1045,6 +1099,9 @@ export class Renderer {
         this.cullCounters = createBuffer({ size: views * 4, stride: 4, usage: BufferUsage.Storage, name: "nova cull counters" });
     }
 
+    /** Something is drawn into the visibility buffer: scene meshes or virtual meshes. */
+    private get hasGeometry(): boolean { return this.instanceCount > 0 || this.virtualGeometry.active; }
+
     private runCull(): void {
         if (this.instanceCount === 0 || this.modeName === "reference") return;
         const cap = this.cullCapacity, views = this.cullViews;
@@ -1068,15 +1125,17 @@ export class Renderer {
 
     private runVisibility(): void {
         if (this.modeName === "reference") return;
+        const virtual = this.virtualGeometry.active;
         if (this.instanceCount === 0) {
             this.visibility.clear([0, 0, 0, 0]);
             this.depth.clear([0, 0, 0, 0], 0);
-            return;
+        } else {
+            this.visibilityPipeline.draw({ frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer }, {
+                targets: [this.visibility], depth: this.depth, clearColor: [0, 0, 0, 0], clearDepth: 0,
+                instanceBuffer: this.cullVisible!, indirect: { buffer: this.cullArgs!, count: this.instanceCount },
+            });
         }
-        this.visibilityPipeline.draw({ frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer }, {
-            targets: [this.visibility], depth: this.depth, clearColor: [0, 0, 0, 0], clearDepth: 0,
-            instanceBuffer: this.cullVisible!, indirect: { buffer: this.cullArgs!, count: this.instanceCount },
-        });
+        if (virtual) this.virtualGeometry.run(this.frameBuffer!, this.visibility, this.depth);
     }
 
     private ensureDfg(): void {
@@ -1134,7 +1193,7 @@ export class Renderer {
     private runAo(): void {
         this.aoActive = false;
         if (this.ssrActive && this.modeName !== "reference") this.ssr.build(this.depth, [this.renderWidth, this.renderHeight]);
-        if (this.modeName === "reference" || this.instanceCount === 0 || !this.perspective) return;
+        if (this.modeName === "reference" || !this.hasGeometry || !this.perspective) return;
         const contact = this.shadows.active && this.shadows.contactShadows;
         if (!this.ao.enabled && !contact) return;
         this.ao.run(this.depth, this.frameBuffer!, [this.renderWidth, this.renderHeight], this.projFocal, this.frameIndex, this.ao.enabled);
@@ -1150,7 +1209,7 @@ export class Renderer {
         this.reflectionsActive = this.rayTracedReflections && rt;
         this.sunRayActive = this.rtSun && rt;
         this.traceActive = this.reflectionsActive || this.sunRayActive || (rt && this.localShadowCasters);
-        this.ssrActive = this.ssr.enabled && !this.reflectionsActive && this.perspective && this.instanceCount > 0;
+        this.ssrActive = this.ssr.enabled && !this.reflectionsActive && this.perspective && this.hasGeometry;
         if (on || this.traceActive) {
             this.ensureDfg();
             this.environments.build();
@@ -1370,7 +1429,7 @@ export class Renderer {
     }
 
     private runEffects(): void {
-        if (this.modeName === "reference" || this.instanceCount === 0 || !this.effects.effects.some((e) => e.enabled)) return;
+        if (this.modeName === "reference" || !this.hasGeometry || !this.effects.effects.some((e) => e.enabled)) return;
         this.fogState?.bind({ shadow: this.shadows.dataBuffer, lights: this.lightBuffer!, env: this.envBuffer! });
         const result = this.effects.run(this.postContext(this.renderWidth, this.renderHeight), this.hdr);
         if (result !== this.hdr) {

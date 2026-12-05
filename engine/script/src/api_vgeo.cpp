@@ -1,0 +1,418 @@
+// Virtualized geometry natives declared in api/vgeo_api.h: baking, container tables and asynchronous page loading.
+
+#include "../api/vgeo_api.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <filesystem>
+#include <format>
+#include <map>
+#include <mutex>
+#include <thread>
+
+#include "host_internal.h"
+#include "nova/asset/vgeo.h"
+#include "nova/gpu/gpu.h"
+#include "nova/rhi/device.h"
+#include "vg_directstorage.h"
+
+namespace nova::script::api {
+namespace {
+
+namespace fs = std::filesystem;
+
+struct ReadyPage {
+    uint32_t page, slot;
+    uint64_t pool;
+    std::vector<uint8_t> data;
+};
+
+struct Loader {
+    std::shared_ptr<asset::VgContainer> container;
+    std::mutex mutex;
+    std::condition_variable wake;
+    struct Request {
+        uint32_t page, slot;
+        uint64_t pool;
+    };
+    std::deque<Request> queue;
+    std::deque<ReadyPage> ready;
+    std::vector<std::thread> workers;
+    std::atomic<uint32_t> pending{0};
+    bool stop = false;
+
+    // DirectStorage path (script thread only): requests go to the DirectStorage queue, which writes into the pool itself.
+    std::unique_ptr<VgDirect> direct;
+    void* directPool = nullptr;   // ID3D12Resource* of the pool buffer
+    uint64_t poolId = 0;
+    struct DirectTag {
+        uint32_t page, slot;
+    };
+    std::vector<DirectTag> tags;
+    std::vector<uint32_t> freeTags;
+    std::deque<Request> backlog;   // waiting for room in the DirectStorage queue
+    std::string backend = "cpu";
+
+    explicit Loader(std::shared_ptr<asset::VgContainer> c) : container(std::move(c)) {
+        for (unsigned i = 0; i < 2; ++i) workers.emplace_back([this] { run(); });
+    }
+    ~Loader() {
+        {
+            std::lock_guard lock(mutex);
+            stop = true;
+        }
+        wake.notify_all();
+        for (auto& t : workers) t.join();
+    }
+    void run() {
+        for (;;) {
+            Request r;
+            {
+                std::unique_lock lock(mutex);
+                wake.wait(lock, [&] { return stop || (!queue.empty() && ready.size() < 512); });
+                if (stop) return;
+                r = queue.front();
+                queue.pop_front();
+            }
+            ReadyPage p{r.page, r.slot, r.pool, std::vector<uint8_t>(asset::kVgPageBytes)};
+            auto ok = container->readPage(r.page, p.data.data());
+            if (!ok) std::fill(p.data.begin(), p.data.end(), uint8_t(0));
+            std::lock_guard lock(mutex);
+            ready.push_back(std::move(p));
+        }
+    }
+};
+
+std::mutex g_mutex;
+std::map<uint32_t, std::unique_ptr<Loader>> g_loaders;
+uint32_t g_nextId = 1;
+
+Loader* find(uint32_t id) {
+    std::lock_guard lock(g_mutex);
+    auto it = g_loaders.find(id);
+    return it == g_loaders.end() ? nullptr : it->second.get();
+}
+
+// Moves backlogged requests into the DirectStorage queue and starts them.
+void feedDirect(Loader& l) {
+    bool any = false;
+    while (!l.backlog.empty()) {
+        const bool reuse = !l.freeTags.empty();
+        const uint32_t tag = reuse ? l.freeTags.back() : static_cast<uint32_t>(l.tags.size());
+        const Loader::Request& r = l.backlog.front();
+        const asset::VgPageEntry& entry = l.container->pages()[r.page];
+        if (!l.direct->enqueue(entry, static_cast<ID3D12Resource*>(l.directPool), static_cast<uint64_t>(r.slot) * asset::kVgPageBytes, tag)) break;
+        if (reuse) {
+            l.freeTags.pop_back();
+            l.tags[tag] = {r.page, r.slot};
+        } else {
+            l.tags.push_back({r.page, r.slot});
+        }
+        l.backlog.pop_front();
+        any = true;
+    }
+    if (any) l.direct->submit();
+}
+
+fs::path projectPath(const std::string& path) {
+    const HostServices* s = bindingContext().services;
+    fs::path p = fs::path(std::u8string(path.begin(), path.end()));
+    if (p.is_relative() && s) p = s->projectDir / p;
+    return p;
+}
+
+template <class T>
+std::vector<uint8_t> bytesOf(const std::vector<T>& v) {
+    std::vector<uint8_t> out(v.size() * sizeof(T));
+    if (!out.empty()) std::memcpy(out.data(), v.data(), out.size());
+    return out;
+}
+
+}  // namespace
+
+Result<VgBakeResult> vgBakeProcedural(const std::string& path, const std::vector<std::string>& kinds, const std::vector<uint32_t>& seeds,
+                                      const std::vector<uint32_t>& triangles, bool compress, uint32_t threads) {
+    const HostServices* s = bindingContext().services;
+    const fs::path out = projectPath(path);
+    if (!s || out.generic_string().find("/.nova/") == std::string::npos)
+        return makeError(err::ASSET_2, "virtual geometry containers are written under <project>/.nova/ (got '" + path + "')");
+    if (kinds.size() != seeds.size() || kinds.size() != triangles.size())
+        return makeError(err::ASSET_1, "vgBakeProcedural: kinds, seeds and triangles need one element per mesh");
+    VgBakeResult result;
+    result.path = out.generic_string();
+    std::error_code ec;
+    if (fs::exists(out, ec)) {
+        auto c = asset::VgContainer::open(out);
+        if (c && c.value()->meshes().size() == kinds.size()) {
+            result.meshes = static_cast<uint32_t>(c.value()->meshes().size());
+            result.triangles = static_cast<double>(c.value()->triangles());
+            result.bytes = static_cast<double>(fs::file_size(out, ec));
+            result.cached = true;
+            return result;
+        }
+    }
+    const auto begin = std::chrono::steady_clock::now();
+    const fs::path tmp = out.string() + ".tmp";
+    asset::VgWriter writer(tmp, compress);
+    const uint32_t n = static_cast<uint32_t>(kinds.size());
+    const uint32_t workers = std::max(1u, threads ? threads : std::thread::hardware_concurrency());
+    std::atomic<uint32_t> next{0};
+    // Meshes are appended in request order (mesh index i of the container is request i): a worker that finished early waits for its turn.
+    std::mutex turnMutex;
+    std::condition_variable turnWake;
+    uint32_t turn = 0;
+    bool aborted = false;
+    std::mutex errorMutex;
+    std::string firstError;
+    std::vector<std::thread> pool;
+    for (uint32_t w = 0; w < workers; ++w) {
+        pool.emplace_back([&] {
+            auto fail = [&](const std::string& message) {
+                std::lock_guard lock(errorMutex);
+                if (firstError.empty()) firstError = message;
+                std::lock_guard turnLock(turnMutex);
+                aborted = true;
+                turnWake.notify_all();
+            };
+            for (;;) {
+                const uint32_t i = next.fetch_add(1);
+                if (i >= n) return;
+                auto src = asset::makeProceduralMesh(kinds[i], seeds[i], triangles[i]);
+                if (!src) return fail(src.error().describe());
+                auto built = asset::buildVgMesh(src.value());
+                if (!built) return fail(built.error().describe());
+                std::unique_lock turnLock(turnMutex);
+                turnWake.wait(turnLock, [&] { return turn == i || aborted; });
+                if (aborted) return;
+                auto added = writer.add(built.takeValue());
+                if (!added) {
+                    turnLock.unlock();
+                    return fail(added.error().describe());
+                }
+                ++turn;
+                turnWake.notify_all();
+            }
+        });
+    }
+    for (auto& t : pool) t.join();
+    if (!firstError.empty()) {
+        fs::remove(tmp, ec);
+        return makeError(err::ASSET_1, firstError);
+    }
+    if (auto f = writer.finish(); !f) return f.error();
+    fs::rename(tmp, out, ec);
+    if (ec) return makeError(err::IO_1, "cannot move " + tmp.string() + " to " + out.string() + ": " + ec.message());
+    auto c = asset::VgContainer::open(out);
+    if (!c) return c.error();
+    result.meshes = static_cast<uint32_t>(c.value()->meshes().size());
+    result.triangles = static_cast<double>(c.value()->triangles());
+    result.bytes = static_cast<double>(fs::file_size(out, ec));
+    result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+    return result;
+}
+
+Result<VgContainerInfo> vgOpen(const std::string& path) {
+    auto c = asset::VgContainer::open(projectPath(path));
+    if (!c) return c.error();
+    VgContainerInfo info;
+    {
+        std::lock_guard lock(g_mutex);
+        info.id = g_nextId++;
+        g_loaders[info.id] = std::make_unique<Loader>(c.value());
+    }
+    info.meshCount = static_cast<uint32_t>(c.value()->meshes().size());
+    info.clusterCount = static_cast<uint32_t>(c.value()->clusters().size());
+    info.childCount = static_cast<uint32_t>(c.value()->children().size());
+    info.pageCount = static_cast<uint32_t>(c.value()->pages().size());
+    info.pageBytes = asset::kVgPageBytes;
+    info.triangles = static_cast<double>(c.value()->triangles());
+    std::error_code ec;
+    info.fileBytes = static_cast<double>(fs::file_size(c.value()->path(), ec));
+    return info;
+}
+
+Result<std::vector<uint8_t>> vgTable(uint32_t id, const std::string& name) {
+    Loader* l = find(id);
+    if (!l) return makeError(err::HANDLE_1, "virtual geometry container was closed or never opened");
+    if (name == "meshes") return bytesOf(l->container->meshes());
+    if (name == "clusters") return bytesOf(l->container->clusters());
+    if (name == "children") return bytesOf(l->container->children());
+    if (name == "pages") return bytesOf(l->container->pages());
+    return makeError(err::ASSET_1, "unknown virtual geometry table '" + name + "'");
+}
+
+Result<void> vgLoadPages(uint32_t id, uint64_t poolBuffer, const std::vector<uint32_t>& pages, const std::vector<uint32_t>& slots) {
+    Loader* l = find(id);
+    if (!l) return makeError(err::HANDLE_1, "virtual geometry container was closed or never opened");
+    if (pages.size() != slots.size()) return makeError(err::ASSET_1, "vgLoadPages: pages and slots need the same length");
+    l->pending += static_cast<uint32_t>(pages.size());
+    if (l->direct && l->poolId == poolBuffer) {
+        for (size_t i = 0; i < pages.size(); ++i) l->backlog.push_back({pages[i], slots[i], poolBuffer});
+        feedDirect(*l);
+        return {};
+    }
+    {
+        std::lock_guard lock(l->mutex);
+        for (size_t i = 0; i < pages.size(); ++i) l->queue.push_back({pages[i], slots[i], poolBuffer});
+    }
+    l->wake.notify_all();
+    return {};
+}
+
+Result<std::vector<VgPageLoad>> vgPoll(uint32_t id, uint32_t maxPages) {
+    Loader* l = find(id);
+    if (!l) return makeError(err::HANDLE_1, "virtual geometry container was closed or never opened");
+    gpu::Gpu* g = bindingContext().services ? bindingContext().services->gpu : nullptr;
+    std::vector<VgPageLoad> done;
+    std::vector<ReadyPage> take;
+    {
+        std::lock_guard lock(l->mutex);
+        while (!l->ready.empty() && take.size() < maxPages) {
+            take.push_back(std::move(l->ready.front()));
+            l->ready.pop_front();
+        }
+    }
+    if (l->direct) {
+        std::vector<VgDirect::Done> finished;
+        l->direct->poll(finished);
+        for (const VgDirect::Done& f : finished) {
+            const Loader::DirectTag t = l->tags[f.tag];
+            l->freeTags.push_back(f.tag);
+            if (f.ok) {
+                done.push_back({t.page, t.slot});
+            } else {
+                // The read failed: take the CPU path for this page.
+                std::lock_guard lock(l->mutex);
+                l->queue.push_back({t.page, t.slot, l->poolId});
+                l->wake.notify_all();
+            }
+        }
+        feedDirect(*l);
+    }
+    if (!take.empty()) l->wake.notify_all();
+    for (ReadyPage& p : take) {
+        done.push_back({p.page, p.slot});
+        if (g) g->record(gpu::CmdWriteBuffer{p.pool, static_cast<uint64_t>(p.slot) * asset::kVgPageBytes, std::move(p.data)});
+    }
+    l->pending -= static_cast<uint32_t>(done.size());
+    return done;
+}
+
+Result<std::string> vgSetBackend(uint32_t id, const std::string& backend, uint64_t poolBuffer) {
+    Loader* l = find(id);
+    if (!l) return makeError(err::HANDLE_1, "virtual geometry container was closed or never opened");
+    if (backend != "auto" && backend != "cpu" && backend != "directstorage") return makeError(err::ASSET_1, "vgSetBackend: backend is auto, cpu or directstorage");
+    gpu::Gpu* g = bindingContext().services ? bindingContext().services->gpu : nullptr;
+    if (backend != "cpu" && l->direct && l->pending == 0 && g && g->nativeBuffer(poolBuffer)) {
+        // Only the pool buffer changed (it was reallocated smaller): keep the queue and the staging memory.
+        l->directPool = g->nativeBuffer(poolBuffer);
+        l->poolId = poolBuffer;
+        return l->backend;
+    }
+    l->direct.reset();
+    l->backend = "cpu";
+    if (backend == "cpu") return l->backend;
+    if (g && g->rhiDevice()) {
+        void* resource = g->nativeBuffer(poolBuffer);
+        if (resource) {
+            l->direct = VgDirect::create(g->rhiDevice()->native(), l->container->path());
+            if (l->direct) {
+                l->directPool = resource;
+                l->poolId = poolBuffer;
+                l->backend = "directstorage";
+            }
+        }
+    }
+    if (backend == "directstorage" && l->backend != "directstorage") return makeError(err::ASSET_1, "DirectStorage is not available (dstorage.dll missing or no GPU device)");
+    return l->backend;
+}
+
+Result<VgBenchResult> vgBenchLoad(uint32_t id, uint64_t poolBuffer, uint32_t count, uint32_t poolSlots, const std::string& backend) {
+    Loader* l = find(id);
+    if (!l) return makeError(err::HANDLE_1, "virtual geometry container was closed or never opened");
+    const auto& pages = l->container->pages();
+    if (pages.empty() || poolSlots == 0) return makeError(err::ASSET_1, "vgBenchLoad: the container has no pages or poolSlots is 0");
+    VgBenchResult r;
+    r.backend = backend;
+    r.pages = count;
+    const auto begin = std::chrono::steady_clock::now();
+    if (backend == "directstorage") {
+        gpu::Gpu* g = bindingContext().services ? bindingContext().services->gpu : nullptr;
+        void* resource = g ? g->nativeBuffer(poolBuffer) : nullptr;
+        auto direct = (g && g->rhiDevice() && resource) ? VgDirect::create(g->rhiDevice()->native(), l->container->path()) : nullptr;
+        if (!direct) return makeError(err::ASSET_1, "DirectStorage is not available (dstorage.dll missing or no GPU device)");
+        uint32_t queued = 0, finished = 0;
+        std::vector<VgDirect::Done> done;
+        while (finished < count) {
+            uint32_t batch = 0;
+            while (queued < count && batch < 256) {
+                const uint32_t page = queued % static_cast<uint32_t>(pages.size());
+                if (!direct->enqueue(pages[page], static_cast<ID3D12Resource*>(resource), static_cast<uint64_t>(queued % poolSlots) * asset::kVgPageBytes, queued)) break;
+                r.rawBytes += pages[page].codec == 1 ? pages[page].rawBytes : pages[page].storedBytes;
+                r.storedBytes += pages[page].storedBytes;
+                ++queued;
+                ++batch;
+            }
+            if (batch > 0) direct->submit();
+            done.clear();
+            direct->poll(done);
+            for (const auto& d : done) {
+                if (!d.ok) return makeError(err::IO_1, "a DirectStorage request failed during the benchmark");
+            }
+            finished += static_cast<uint32_t>(done.size());
+            if (done.empty() && batch == 0) std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+    } else {
+        std::atomic<uint32_t> next{0};
+        std::mutex m;
+        std::vector<std::thread> threads;
+        std::string failure;
+        for (unsigned t = 0; t < 4; ++t) {
+            threads.emplace_back([&] {
+                std::vector<uint8_t> buffer(asset::kVgPageBytes);
+                for (;;) {
+                    const uint32_t i = next.fetch_add(1);
+                    if (i >= count) return;
+                    const uint32_t page = i % static_cast<uint32_t>(pages.size());
+                    if (auto ok = l->container->readPage(page, buffer.data()); !ok) {
+                        std::lock_guard lock(m);
+                        failure = ok.error().describe();
+                    }
+                }
+            });
+        }
+        for (auto& t : threads) t.join();
+        if (!failure.empty()) return makeError(err::IO_1, failure);
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto& e = pages[i % static_cast<uint32_t>(pages.size())];
+            r.rawBytes += e.codec == 1 ? e.rawBytes : e.storedBytes;
+            r.storedBytes += e.storedBytes;
+        }
+    }
+    r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+    r.gbPerSecond = r.rawBytes / std::max(r.seconds, 1e-9) / 1e9;
+    return r;
+}
+
+uint32_t vgPending(uint32_t id) {
+    Loader* l = find(id);
+    return l ? l->pending.load() : 0;
+}
+
+Result<void> vgClose(uint32_t id) {
+    std::unique_ptr<Loader> dead;
+    {
+        std::lock_guard lock(g_mutex);
+        auto it = g_loaders.find(id);
+        if (it == g_loaders.end()) return {};
+        dead = std::move(it->second);
+        g_loaders.erase(it);
+    }
+    return {};
+}
+
+}  // namespace nova::script::api

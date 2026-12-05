@@ -17,7 +17,7 @@ struct EnvData
     uint decals;        // srv index of the decal buffer (nova/decals), kInvalid when the scene has none
     uint sceneColor;    // srv index of the table of refraction levels (blurred copies of the opaque scene), kInvalid when unused
     uint ssr;           // srv index of the screen space reflection table (nova/ssr), kInvalid when unused
-    uint reserved2;
+    uint virtualGeometry;   // srv index of the table the resolve pass reads virtual geometry through (nova/vgeo), kInvalid when unused
 };
 
 float2 envDirToUv(float3 d, float rotation)

@@ -68,6 +68,10 @@ bool gpuValid(uint64_t id);
 Result<void> gpuSetPersistent(uint64_t id, bool persistent);
 
 // @fn
+/// Video memory use and budget of the adapter (what the OS currently lets this process use).
+Result<gpu::VideoMemory> gpuVideoMemory();
+
+// @fn
 /// Starts a new hot-reload generation and returns its number.
 uint32_t gpuBeginGeneration();
 
@@ -92,6 +96,12 @@ Result<void> gpuClearTexture(uint64_t texture, float r, float g, float b, float 
 /// resources the shader reaches through bindless handles so barriers can be placed.
 Result<void> gpuDispatch(uint64_t pipeline, std::span<const uint8_t> params, uint32_t x, uint32_t y, uint32_t z,
                          const std::vector<uint64_t>& reads, const std::vector<uint64_t>& writes);
+
+// @fn
+/// Records a compute dispatch whose group counts (3 x uint32) are read from `indirectBuffer` at `indirectOffset` (a buffer with
+/// the Indirect usage that a shader wrote).
+Result<void> gpuDispatchIndirect(uint64_t pipeline, std::span<const uint8_t> params, uint64_t indirectBuffer, uint64_t indirectOffset,
+                                 const std::vector<uint64_t>& reads, const std::vector<uint64_t>& writes);
 
 // @fn
 /// Records a draw (vertex path: `vertexCount`; mesh path: `groupsX/Y/Z`).

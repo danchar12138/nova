@@ -8,6 +8,7 @@ import nova.lighting;
 import nova.ddgidata;
 import nova.decals;
 import nova.ssr;
+import nova.vgeo;
 #ifdef NOVA_RT
 import nova.rtscene;
 import nova.rtreflect;
@@ -108,13 +109,23 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    InstanceData inst = p.instances[vis.x - 1];
-    ByteAddressBuffer vbuf = rawBuffer(inst.vertexBuffer);
-    ByteAddressBuffer ibuf = rawBuffer(inst.indexBuffer);
-    uint3 idx = ibuf.Load3(vis.y * 12);
-    Vertex v0 = loadVertex(vbuf, idx.x);
-    Vertex v1 = loadVertex(vbuf, idx.y);
-    Vertex v2 = loadVertex(vbuf, idx.z);
+    InstanceData inst;
+    Vertex v0, v1, v2;
+    if ((vis.x & 0x80000000u) != 0)
+    {
+        // Virtual geometry: the triangle lives in a streamed page of the cluster pool.
+        vgFetchTriangle(p.env[0].virtualGeometry, vis.x, vis.y, inst, v0, v1, v2);
+    }
+    else
+    {
+        inst = p.instances[vis.x - 1];
+        ByteAddressBuffer vbuf = rawBuffer(inst.vertexBuffer);
+        ByteAddressBuffer ibuf = rawBuffer(inst.indexBuffer);
+        uint3 idx = ibuf.Load3(vis.y * 12);
+        v0 = loadVertex(vbuf, idx.x);
+        v1 = loadVertex(vbuf, idx.y);
+        v2 = loadVertex(vbuf, idx.z);
+    }
 
     float3 w0 = mul(inst.world, float4(v0.position, 1)).xyz;
     float3 w1 = mul(inst.world, float4(v1.position, 1)).xyz;

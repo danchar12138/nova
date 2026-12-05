@@ -2,6 +2,7 @@
 #include "../src/bind_runtime.h"
 #include "../api/gpu_api.h"
 #include "../api/asset_api.h"
+#include "../api/vgeo_api.h"
 #include "../api/physics_api.h"
 #include "../api/nav_api.h"
 #include "../api/anim_api.h"
@@ -447,6 +448,30 @@ v8::Local<v8::Value> toJs(Ctx& c, const gpu::NativeArgs& v) {
     return obj;
 }
 
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::VideoMemory& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"usageMB", "budgetMB", "totalMB"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "usageMB")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.usageMB, what + ".usageMB")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "budgetMB")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.budgetMB, what + ".budgetMB")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "totalMB")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.totalMB, what + ".totalMB")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const gpu::VideoMemory& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "usageMB", toJs(c, v.usageMB));
+    setField(c, obj, "budgetMB", toJs(c, v.budgetMB));
+    setField(c, obj, "totalMB", toJs(c, v.totalMB));
+    return obj;
+}
+
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::ImageData& out, const std::string& what) {
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
@@ -471,6 +496,132 @@ v8::Local<v8::Value> toJs(Ctx& c, const script::api::ImageData& v) {
     setField(c, obj, "height", toJs(c, v.height));
     setField(c, obj, "hdr", toJs(c, v.hdr));
     setField(c, obj, "data", toJs(c, v.data));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgContainerInfo& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"id", "meshCount", "clusterCount", "childCount", "pageCount", "pageBytes", "triangles", "fileBytes"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "id")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.id, what + ".id")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "meshCount")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.meshCount, what + ".meshCount")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "clusterCount")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.clusterCount, what + ".clusterCount")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "childCount")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.childCount, what + ".childCount")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "pageCount")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.pageCount, what + ".pageCount")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "pageBytes")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.pageBytes, what + ".pageBytes")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "triangles")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.triangles, what + ".triangles")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "fileBytes")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.fileBytes, what + ".fileBytes")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgContainerInfo& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "id", toJs(c, v.id));
+    setField(c, obj, "meshCount", toJs(c, v.meshCount));
+    setField(c, obj, "clusterCount", toJs(c, v.clusterCount));
+    setField(c, obj, "childCount", toJs(c, v.childCount));
+    setField(c, obj, "pageCount", toJs(c, v.pageCount));
+    setField(c, obj, "pageBytes", toJs(c, v.pageBytes));
+    setField(c, obj, "triangles", toJs(c, v.triangles));
+    setField(c, obj, "fileBytes", toJs(c, v.fileBytes));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgBakeResult& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"path", "meshes", "triangles", "bytes", "seconds", "cached"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "path")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.path, what + ".path")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "meshes")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.meshes, what + ".meshes")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "triangles")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.triangles, what + ".triangles")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "bytes")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.bytes, what + ".bytes")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "seconds")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.seconds, what + ".seconds")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "cached")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.cached, what + ".cached")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgBakeResult& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "path", toJs(c, v.path));
+    setField(c, obj, "meshes", toJs(c, v.meshes));
+    setField(c, obj, "triangles", toJs(c, v.triangles));
+    setField(c, obj, "bytes", toJs(c, v.bytes));
+    setField(c, obj, "seconds", toJs(c, v.seconds));
+    setField(c, obj, "cached", toJs(c, v.cached));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgPageLoad& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"page", "slot"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "page")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.page, what + ".page")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "slot")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.slot, what + ".slot")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgPageLoad& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "page", toJs(c, v.page));
+    setField(c, obj, "slot", toJs(c, v.slot));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgBenchResult& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"backend", "pages", "rawBytes", "storedBytes", "seconds", "gbPerSecond"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "backend")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.backend, what + ".backend")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "pages")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.pages, what + ".pages")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "rawBytes")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.rawBytes, what + ".rawBytes")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "storedBytes")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.storedBytes, what + ".storedBytes")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "seconds")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.seconds, what + ".seconds")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "gbPerSecond")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.gbPerSecond, what + ".gbPerSecond")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgBenchResult& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "backend", toJs(c, v.backend));
+    setField(c, obj, "pages", toJs(c, v.pages));
+    setField(c, obj, "rawBytes", toJs(c, v.rawBytes));
+    setField(c, obj, "storedBytes", toJs(c, v.storedBytes));
+    setField(c, obj, "seconds", toJs(c, v.seconds));
+    setField(c, obj, "gbPerSecond", toJs(c, v.gbPerSecond));
     return obj;
 }
 
@@ -1743,6 +1894,20 @@ void fn_gpuSetPersistent(const v8::FunctionCallbackInfo<v8::Value>& args) {
     }
 }
 
+void fn_gpuVideoMemory(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 0) {
+        typeError(c, "gpuVideoMemory() needs 0 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    auto r = api::gpuVideoMemory();
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 void fn_gpuBeginGeneration(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 0) {
@@ -1851,6 +2016,31 @@ void fn_gpuDispatch(const v8::FunctionCallbackInfo<v8::Value>& args) {
     std::vector<uint64_t> a6{};
     if (!fromJs(c, args[6], a6, "gpuDispatch(writes)")) return;
     auto r = api::gpuDispatch(a0, a1, a2, a3, a4, a5, a6);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_gpuDispatchIndirect(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 6) {
+        typeError(c, "gpuDispatchIndirect(pipeline, params, indirectBuffer, indirectOffset, reads, writes) needs 6 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "gpuDispatchIndirect(pipeline)")) return;
+    std::span<const uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "gpuDispatchIndirect(params)")) return;
+    uint64_t a2{};
+    if (!fromJs(c, args[2], a2, "gpuDispatchIndirect(indirectBuffer)")) return;
+    uint64_t a3{};
+    if (!fromJs(c, args[3], a3, "gpuDispatchIndirect(indirectOffset)")) return;
+    std::vector<uint64_t> a4{};
+    if (!fromJs(c, args[4], a4, "gpuDispatchIndirect(reads)")) return;
+    std::vector<uint64_t> a5{};
+    if (!fromJs(c, args[5], a5, "gpuDispatchIndirect(writes)")) return;
+    auto r = api::gpuDispatchIndirect(a0, a1, a2, a3, a4, a5);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -2110,6 +2300,175 @@ void fn_assetCook(const v8::FunctionCallbackInfo<v8::Value>& args) {
         return;
     }
     args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_vgSetBackend(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "vgSetBackend(id, backend, poolBuffer) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "vgSetBackend(id)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "vgSetBackend(backend)")) return;
+    uint64_t a2{};
+    if (!fromJs(c, args[2], a2, "vgSetBackend(poolBuffer)")) return;
+    auto r = api::vgSetBackend(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_vgBenchLoad(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 5) {
+        typeError(c, "vgBenchLoad(id, poolBuffer, count, poolSlots, backend) needs 5 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "vgBenchLoad(id)")) return;
+    uint64_t a1{};
+    if (!fromJs(c, args[1], a1, "vgBenchLoad(poolBuffer)")) return;
+    uint32_t a2{};
+    if (!fromJs(c, args[2], a2, "vgBenchLoad(count)")) return;
+    uint32_t a3{};
+    if (!fromJs(c, args[3], a3, "vgBenchLoad(poolSlots)")) return;
+    std::string a4{};
+    if (!fromJs(c, args[4], a4, "vgBenchLoad(backend)")) return;
+    auto r = api::vgBenchLoad(a0, a1, a2, a3, a4);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_vgBakeProcedural(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 6) {
+        typeError(c, "vgBakeProcedural(path, kinds, seeds, triangles, compress, threads) needs 6 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "vgBakeProcedural(path)")) return;
+    std::vector<std::string> a1{};
+    if (!fromJs(c, args[1], a1, "vgBakeProcedural(kinds)")) return;
+    std::vector<uint32_t> a2{};
+    if (!fromJs(c, args[2], a2, "vgBakeProcedural(seeds)")) return;
+    std::vector<uint32_t> a3{};
+    if (!fromJs(c, args[3], a3, "vgBakeProcedural(triangles)")) return;
+    bool a4{};
+    if (!fromJs(c, args[4], a4, "vgBakeProcedural(compress)")) return;
+    uint32_t a5{};
+    if (!fromJs(c, args[5], a5, "vgBakeProcedural(threads)")) return;
+    auto r = api::vgBakeProcedural(a0, a1, a2, a3, a4, a5);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_vgOpen(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "vgOpen(path) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "vgOpen(path)")) return;
+    auto r = api::vgOpen(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_vgTable(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "vgTable(id, name) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "vgTable(id)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "vgTable(name)")) return;
+    auto r = api::vgTable(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_vgLoadPages(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 4) {
+        typeError(c, "vgLoadPages(id, poolBuffer, pages, slots) needs 4 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "vgLoadPages(id)")) return;
+    uint64_t a1{};
+    if (!fromJs(c, args[1], a1, "vgLoadPages(poolBuffer)")) return;
+    std::vector<uint32_t> a2{};
+    if (!fromJs(c, args[2], a2, "vgLoadPages(pages)")) return;
+    std::vector<uint32_t> a3{};
+    if (!fromJs(c, args[3], a3, "vgLoadPages(slots)")) return;
+    auto r = api::vgLoadPages(a0, a1, a2, a3);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_vgPoll(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "vgPoll(id, maxPages) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "vgPoll(id)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "vgPoll(maxPages)")) return;
+    auto r = api::vgPoll(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_vgPending(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "vgPending(id) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "vgPending(id)")) return;
+    args.GetReturnValue().Set(toJs(c, api::vgPending(a0)));
+}
+
+void fn_vgClose(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "vgClose(id) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "vgClose(id)")) return;
+    auto r = api::vgClose(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
 }
 
 void fn_physicsCreate(const v8::FunctionCallbackInfo<v8::Value>& args) {
@@ -3963,12 +4322,14 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "gpuDestroy"), v8::Function::New(context, fn_gpuDestroy).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuValid"), v8::Function::New(context, fn_gpuValid).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuSetPersistent"), v8::Function::New(context, fn_gpuSetPersistent).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "gpuVideoMemory"), v8::Function::New(context, fn_gpuVideoMemory).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuBeginGeneration"), v8::Function::New(context, fn_gpuBeginGeneration).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuReleaseBefore"), v8::Function::New(context, fn_gpuReleaseBefore).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuWriteBuffer"), v8::Function::New(context, fn_gpuWriteBuffer).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuWriteTexture"), v8::Function::New(context, fn_gpuWriteTexture).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuClearTexture"), v8::Function::New(context, fn_gpuClearTexture).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuDispatch"), v8::Function::New(context, fn_gpuDispatch).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "gpuDispatchIndirect"), v8::Function::New(context, fn_gpuDispatchIndirect).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuDraw"), v8::Function::New(context, fn_gpuDraw).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuCopyBuffer"), v8::Function::New(context, fn_gpuCopyBuffer).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuCopyTexture"), v8::Function::New(context, fn_gpuCopyTexture).ToLocalChecked()).Check();
@@ -3985,6 +4346,15 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "fsList"), v8::Function::New(context, fn_fsList).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "imageDecode"), v8::Function::New(context, fn_imageDecode).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "assetCook"), v8::Function::New(context, fn_assetCook).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgSetBackend"), v8::Function::New(context, fn_vgSetBackend).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgBenchLoad"), v8::Function::New(context, fn_vgBenchLoad).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgBakeProcedural"), v8::Function::New(context, fn_vgBakeProcedural).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgOpen"), v8::Function::New(context, fn_vgOpen).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgTable"), v8::Function::New(context, fn_vgTable).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgLoadPages"), v8::Function::New(context, fn_vgLoadPages).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgPoll"), v8::Function::New(context, fn_vgPoll).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgPending"), v8::Function::New(context, fn_vgPending).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgClose"), v8::Function::New(context, fn_vgClose).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "physicsCreate"), v8::Function::New(context, fn_physicsCreate).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "physicsDestroy"), v8::Function::New(context, fn_physicsDestroy).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "physicsAlive"), v8::Function::New(context, fn_physicsAlive).ToLocalChecked()).Check();

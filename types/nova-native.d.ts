@@ -168,6 +168,15 @@ export interface NativeArgs {
   values?: number[];
 }
 
+export interface VideoMemory {
+  /** video memory this process uses */
+  usageMB?: number;
+  /** video memory the OS currently allows this process to use */
+  budgetMB?: number;
+  /** dedicated memory of the adapter */
+  totalMB?: number;
+}
+
 export interface ImageData {
   /** texels */
   width?: number;
@@ -176,6 +185,45 @@ export interface ImageData {
   /** true: RGBA32F, false: RGBA8 */
   hdr?: boolean;
   data?: ArrayBuffer;
+}
+
+export interface VgContainerInfo {
+  id?: number;
+  meshCount?: number;
+  clusterCount?: number;
+  childCount?: number;
+  pageCount?: number;
+  pageBytes?: number;
+  /** finest level triangles of all meshes */
+  triangles?: number;
+  fileBytes?: number;
+}
+
+export interface VgBakeResult {
+  path?: string;
+  meshes?: number;
+  triangles?: number;
+  bytes?: number;
+  seconds?: number;
+  cached?: boolean;
+}
+
+export interface VgPageLoad {
+  page?: number;
+  slot?: number;
+}
+
+export interface VgBenchResult {
+  /** "directstorage" or "cpu" */
+  backend?: string;
+  pages?: number;
+  /** bytes delivered into the pool (after decompression) */
+  rawBytes?: number;
+  /** bytes read from the file */
+  storedBytes?: number;
+  seconds?: number;
+  /** rawBytes / seconds */
+  gbPerSecond?: number;
 }
 
 export interface WorldDesc {
@@ -651,6 +699,11 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   gpuSetPersistent(id: number, persistent: boolean): void;
+  /**
+   * Video memory use and budget of the adapter (what the OS currently lets this process use).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  gpuVideoMemory(): VideoMemory;
   /** Starts a new hot-reload generation and returns its number. */
   gpuBeginGeneration(): number;
   /** Destroys every non-persistent resource created before the given generation. */
@@ -676,6 +729,12 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   gpuDispatch(pipeline: number, params: ArrayBufferView | ArrayBuffer, x: number, y: number, z: number, reads: number[], writes: number[]): void;
+  /**
+   * Records a compute dispatch whose group counts (3 x uint32) are read from `indirectBuffer` at `indirectOffset` (a buffer with
+   * the Indirect usage that a shader wrote).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  gpuDispatchIndirect(pipeline: number, params: ArrayBufferView | ArrayBuffer, indirectBuffer: number, indirectOffset: number, reads: number[], writes: number[]): void;
   /**
    * Records a draw (vertex path: `vertexCount`; mesh path: `groupsX/Y/Z`).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
@@ -749,6 +808,51 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   assetCook(path: string, scale: number): string;
+  /**
+   * Picks how pages reach the pool: "auto" (DirectStorage when dstorage.dll and the pool buffer allow it, else the CPU path), "directstorage" or
+   * "cpu". Returns the backend in use. Call before the first vgLoadPages.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgSetBackend(id: number, backend: string, poolBuffer: number): string;
+  /**
+   * Loads `count` pages (round robin over the container, into pool slots 0..poolSlots-1) as fast as possible with the given backend, waits for them
+   * and reports the throughput. A measurement tool: the pool contents are not meaningful afterwards.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgBenchLoad(id: number, poolBuffer: number, count: number, poolSlots: number, backend: string): VgBenchResult;
+  /**
+   * Bakes procedural meshes (kind "rock" | "knot" | "terrain", see nova/asset/vgeo.h) into one container file under <project>/.nova/.
+   * The three arrays have one element per mesh. Skips the work when `path` already exists. `threads` 0 = all cores.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgBakeProcedural(path: string, kinds: string[], seeds: number[], triangles: number[], compress: boolean, threads: number): VgBakeResult;
+  /**
+   * Opens a container; the tables are read into memory.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgOpen(path: string): VgContainerInfo;
+  /**
+   * Raw bytes of a table: "meshes" (VgMesh, 80 bytes each), "clusters" (VgCluster, 64), "children" (uint32), "pages" (VgPageEntry, 24).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgTable(id: number, name: string): ArrayBuffer;
+  /**
+   * Starts loading pages (asynchronously) into the slots of the page pool buffer (slot * pageBytes). Completed pages are reported by vgPoll.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgLoadPages(id: number, poolBuffer: number, pages: number[], slots: number[]): void;
+  /**
+   * Pages whose data reached the pool since the last call (at most `maxPages`); the upload is recorded into the frame.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgPoll(id: number, maxPages: number): VgPageLoad[];
+  /** Number of page loads that were requested and not yet reported by vgPoll. */
+  vgPending(id: number): number;
+  /**
+   * Releases a container.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgClose(id: number): void;
   /**
    * Creates the physics world (replaces an existing one). Units are metres, kilograms and seconds.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.

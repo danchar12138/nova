@@ -19,6 +19,8 @@ add_library(nova_script STATIC
   src/host.cpp
   src/api_gpu.cpp
   src/api_asset.cpp
+  src/api_vgeo.cpp
+  src/vg_directstorage.cpp
   src/api_physics.cpp
   src/api_nav.cpp
   src/api_anim.cpp
@@ -31,5 +33,5 @@ add_library(nova_script STATIC
   "${NOVA_PRELUDE_GEN}")
 nova_configure_target(nova_script)
 target_include_directories(nova_script PUBLIC include)
-target_link_libraries(nova_script PUBLIC nova_core nova_platform nova_gpu nova_v8 PRIVATE nova_json nova_asset nova_physics nova_nav nova_anim nova_ui nova_audio)
+target_link_libraries(nova_script PUBLIC nova_core nova_platform nova_gpu nova_v8 PRIVATE nova_json nova_dstorage nova_asset nova_physics nova_nav nova_anim nova_ui nova_audio)
 target_link_libraries(nova_script PRIVATE ws2_32 bcrypt)

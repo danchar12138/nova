@@ -100,6 +100,14 @@ if(MSVC)
   target_compile_options(nova_rmlui PRIVATE /w)
 endif()
 
+# --- meshoptimizer (static; cluster LOD baking, P8) -------------------------------------------------------------------
+file(GLOB NOVA_MESHOPT_SRC CONFIGURE_DEPENDS meshoptimizer/src/*.cpp)
+add_library(nova_meshopt STATIC ${NOVA_MESHOPT_SRC})
+target_include_directories(nova_meshopt SYSTEM PUBLIC meshoptimizer/src)
+if(MSVC)
+  target_compile_options(nova_meshopt PRIVATE /w)
+endif()
+
 # --- miniaudio (single header; the implementation is compiled here without /WX) ---------------------------------------
 add_library(nova_miniaudio STATIC glue/miniaudio_impl.cpp)
 target_include_directories(nova_miniaudio SYSTEM PUBLIC miniaudio)
@@ -128,6 +136,16 @@ add_library(nova_agility INTERFACE)
 target_include_directories(nova_agility BEFORE INTERFACE "${NOVA_AGILITY_DIR}/include")
 set(NOVA_AGILITY_BIN_DIR "${NOVA_AGILITY_DIR}/bin/x64" CACHE INTERNAL "")
 set(NOVA_AGILITY_SDK_VERSION 621 CACHE INTERNAL "")
+
+# --- DirectStorage (downloaded by `nova fetch`): headers only; dstorage.dll is loaded at run time and optional ----------------
+set(NOVA_DSTORAGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/directstorage/native")
+if(NOT EXISTS "${NOVA_DSTORAGE_DIR}/include/dstorage.h")
+  message(FATAL_ERROR "DirectStorage not found in third_party/_downloads: run `nova fetch` first.")
+endif()
+add_library(nova_dstorage INTERFACE)
+target_include_directories(nova_dstorage SYSTEM INTERFACE "${NOVA_DSTORAGE_DIR}/include")
+target_link_libraries(nova_dstorage INTERFACE nova_agility)
+set(NOVA_DSTORAGE_BIN_DIR "${NOVA_DSTORAGE_DIR}/bin/x64" CACHE INTERNAL "")
 
 # --- V8 (prebuilt MSVC v143 component build, downloaded by `nova fetch`) ----------------------------------------
 # The package is built with pointer compression and the V8 sandbox: the embedder must define the same macros.

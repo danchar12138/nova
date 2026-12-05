@@ -682,6 +682,14 @@
       ],
       "license": "NVIDIA Streamline SDK 2.14.16 (MIT for the SDK, NVIDIA license for the DLLs: _downloads/streamline/license.txt)",
       "note": "Streamline 2.14.16 is not published as a tag on GitHub. The subset (include/ and the development and production DLL sets from bin/x64) is copied from an SDK package; `nova fetch` verifies it by sha256 and tells what is missing. See docs/decisions/0008-p5-upscaling.md."
+    },
+    {
+      "name": "directstorage",
+      "url": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.directstorage/1.4.0/microsoft.direct3d.directstorage.1.4.0.nupkg",
+      "sha256": "0838e7f71b14acfbd1ac7ecc5e943f6c95e4f4e679e8a67f8ff6e7c102414321",
+      "dest": "directstorage",
+      "phase": "P8",
+      "license": "MIT (DirectStorage 1.4.0 runtime and headers; GDeflate codec)"
     }
   ]
 }

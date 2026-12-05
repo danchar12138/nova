@@ -3,7 +3,7 @@
 ## 先读这个
 
 - **定版计划书：[docs/PLAN.md](docs/PLAN.md)。** 它是最终目标和验收依据，正文冻结、不得修改（规则见 PLAN §1.6）。
-- **当前阶段：P8（见 PLAN §12.11）。** P0–P7 已验收（`docs/acceptance/P00.md` … `P07.md`）。每完成一个阶段，在这里更新当前阶段。
+- **当前阶段：P9（见 PLAN §12.12）。** P0–P8 已验收（`docs/acceptance/P00.md` … `P08.md`）。每完成一个阶段，在这里更新当前阶段。
 - 当前阶段的范围和验收项见 PLAN §12。不要提前实现后续阶段的功能，除非当前阶段依赖它。
 
 ## 授权（ADR 0001、ADR 0004）
@@ -47,7 +47,7 @@
 | `nova cook <项目> [资源...] [scale=x]` | 把项目里的 glTF（以及源码里写到的 `bench:` 资源）烘焙进 `.nova/cache`；按内容哈希增量，无改动时只做哈希（约 10 ms）；最后一行 JSON 含每个文件的状态和验证发现 |
 | `nova new <模板> <目录> [--name N]` | 从模板创建游戏项目：`third-person`、`fps`、`2d`、`sim`（都带测试和回放；用法见下面“玩法系统”） |
 | `nova sim <项目> [--runs=100] [--speed=max] [--frames=N] [--jobs=J] [--out=f.json]` | 无画面批量模拟：用种子 1..N 并行跑 N 局，最后一行 JSON 是游戏用 `sim.report({...})` 报告的各项指标的统计（均值、标准差、百分位；布尔的比率；字符串的计数） |
-| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P7） |
+| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P8） |
 
 其余命令（`package`、`asset`）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
 
@@ -74,6 +74,13 @@
 **高端光栅（P7）**：渲染器默认带全局光照（DDGI 探针，`renderer.gi`）、GTAO（`renderer.ao`）、光追太阳/局部光阴影（`rayTracedShadows`，无光追时回退 CSM + PCSS）、光追反射加层级屏幕空间反射回退（`rayTracedReflections`、`renderer.ssr`）；`nova.json` 的 `render` 里可以覆盖这些开关做实验。`Renderer.debugView` 有 gi、ao、depth、motion、decals、roughness、metalness 等视图。
 - **参考路径追踪器**：`nova run <项目> mode=reference spp=N frames=2 autoshot=2`（必须带 `frames`/`autoshot`，否则不退出）；B2 参考图在 `bench/reference/`，`python tools/make_reference.py` 重新生成。
 - **场景功能**：`RectAreaLight`、IES/cookie/光照函数（示例 28）、`Decal`（29）、`MeshPhysicalMaterial.transmission` 折射（30）、`Atmosphere` 物理天空与昼夜（26）、`renderer.fog` 体积雾（27）、`renderer.post` 模块化后处理（25）。设计、偏离与已知限制见 `docs/decisions/0010-p7-render.md`、`docs/architecture/{render,post,atmosphere}.md`。
+
+**虚拟化几何与流送（P8）**：`import { VirtualGeometry, VirtualMesh, WorldPartition } from "nova"`。
+- **容器**：`VirtualGeometry.bake(".nova/vg/x.nvg", [{ kind: "rock"|"knot"|"terrain", seed, triangles }])` 烘焙程序化网格（已有同数量的就跳过；路径必须在 `.nova/` 下）或 `VirtualGeometry.open(路径)`；`new VirtualMesh(几何, 网格序号, 材质, 实例数)`，`setMatrixAt(i, 矩阵)`；一个渲染器只能用一个容器。几何按屏幕误差（1 像素）选簇层级，页由 DirectStorage（没有则 CPU）按需流入页池；`renderer.virtualGeometry.settings`（`errorPixels`、`poolMB`、`backend`、`blocking`…）和 `.stats`。
+- **世界分区**：`new WorldPartition({ cellSize, loadRadius, load(cell) {…可以是 function*…} })`，加入场景后每帧 `world.update(camera.position)`；每帧只在 `budgetMs`（2 ms）内推进加载，卸载超出 `unloadRadius` 的单元格。
+- **显存预算**：`nova.json` 的 `render.vramBudget`（MB，默认 OS 允许的 80%）；超出时先缩小页池，再降分辨率；`renderer.videoMemory` 读数。
+- **限制**：虚拟网格不进光追加速结构/阴影贴图/DDGI（P9/P10 处理）；运动矢量只有相机运动。示例 `31-virtual-geometry`；基准 `bench/scenes/{b3-geometry,world-stream,stream-bench,vram-pressure}`；设计与偏离见 `docs/decisions/0011-p8-virtual-geometry.md`、`docs/architecture/vgeo.md`。
+- **`nova bench`** 现在报告 `frame_ms.p99/max`（墙钟帧间隔）。
 
 **测试原则**：只写能抓住真实故障的最少测试，开发中只验证改动的那条路径，完整的 `nova accept` 只在阶段末跑一次。
 

@@ -49,3 +49,10 @@
 45. **纹理尺寸上限 16384**：参考图或截图的分辨率超过它会创建失败。
 46. **读取 bindless 资源要在参数里绑定它**：只通过堆索引读的纹理或缓冲，GPU 层不知道它被用到，不会做状态转换（"touch" 技巧：把它作为一个不使用的参数绑定），否则调试层报资源状态错误。
 47. **`active` 之类的变量名在 TS 里被遮蔽时不会报错，渲染只是静默地什么都不画**（P7 里 DDGI 的局部变量与成员重名）：新加的渲染 pass 要在 `nova bench` 之前先看一眼截图。
+48. **mesh shader 管线没有隐式的 `SV_PrimitiveID`**：像素着色器要读它，mesh shader 必须把它当作图元属性写出（`out primitives PrimOut prims[]`，`prims[t].id = t`）；否则管线状态对象创建失败（"Failed to create a meshlet pipeline state object"）。`SetMeshOutputCounts` 只能调用一次，按算好的数量一次设置。
+49. **DirectStorage 写入的缓冲要带 `BufferUsage.Streaming`**：它让缓冲在两个命令列表之间停在 COMMON 状态；否则 DirectStorage 写到处于其他状态的资源上，调试层报错或画面撕裂。
+50. **虚拟几何的页池 ≤ 4 GB − 128 KB**（32767 页）：着色器里用 32 位地址。页池缩小时必须等在途加载写完再释放旧缓冲（`shrinkPool` 已处理）；一次性被其他进程挤掉 1 GB 以上显存时，重新分配约 0.4 秒的卡顿是系统换页造成的，分几次逐步施压则不会（见 vram-pressure）。
+51. **按线程完成顺序写出的烘焙结果会把网格顺序打乱**：`vgBakeProcedural` 用顺序门（turnstile）按请求顺序写文件；在门里出错时先解锁再 `fail()`，否则死锁。
+52. **`nova run` 不带 `headless=1` 会开窗口，管道输出时挂起**：脚本和验收里用 `headless=1`，或者 `nova bench`/`nova record`。
+53. **bash 里写含引号的多行补丁会失败**：长补丁写成 `.py` 文件再运行，或者直接用编辑工具。
+54. **DirectStorage 的 GDeflate 在 GPU 上解压，会和渲染抢 GPU**：每帧开始的页加载太多（128 页/帧、256 页在途）时，原生 1440p 无头运行在页池重建后帧时间从 8 ms 涨到 200 ms，最终设备超时（0x887a0006）；`maxLoadsPerFrame` 32、`maxPending` 64 是目前验证过的安全值。窗口 + DLSS 的帧更短，没有触发。

@@ -16,6 +16,11 @@ nova_copy_fidelityfx(nova)
 
 # Agility SDK runtime next to the executable (see D3D12SDKPath in main.cpp). The debug layer DLL is not shipped in
 # Shipping builds.
+# DirectStorage runtime (optional at run time: without it virtual geometry pages are read through the CPU).
+add_custom_command(TARGET nova POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NOVA_DSTORAGE_BIN_DIR}/dstorage.dll" "$<TARGET_FILE_DIR:nova>/dstorage.dll"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NOVA_DSTORAGE_BIN_DIR}/dstoragecore.dll" "$<TARGET_FILE_DIR:nova>/dstoragecore.dll")
+
 add_custom_command(TARGET nova POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:nova>/D3D12"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NOVA_AGILITY_BIN_DIR}/D3D12Core.dll" "$<TARGET_FILE_DIR:nova>/D3D12/D3D12Core.dll"

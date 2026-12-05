@@ -1,0 +1,52 @@
+# vgeo：虚拟化几何与流送（lib/nova/render/vgeo.ts、lib/nova/scene/virtualmesh.ts、engine/asset/src/vgeo_*.cpp）
+
+`VirtualGeometry` 是一个 `.nvg` 容器（一批网格，每个网格是一个簇 LOD 的 DAG），`VirtualMesh` 是它的实例（和 `InstancedMesh` 一样可以带多个矩阵）。渲染器把虚拟网格画进和普通网格同一张可见度缓冲（`rg32uint`，x 的最高位为 1 表示虚拟几何），材质解算（`resolve.slang`）读回三角形的三个顶点，所以光照、后处理、DLSS 与普通网格一致。示例：`examples/31-virtual-geometry`；基准：`bench/scenes/b3-geometry`、`world-stream`、`vram-pressure`、`stream-bench`。
+
+```ts
+const geometry = VirtualGeometry.bake(".nova/vg/rocks.nvg", [{ kind: "rock", seed: 1, triangles: 1_000_000 }]);   // 程序化；已有同样数量的网格就跳过
+scene.add(new VirtualMesh(geometry, 0, new MeshStandardMaterial(), 100));                                          // 100 个实例
+```
+
+## 容器（NVG1）
+
+`header(256 B) | 页数据（每页从 4 KB 边界开始）| 表`。表：`VgMesh`（80 B）、`VgCluster`（64 B）、`children`（uint32）、`VgPageEntry`（24 B：文件偏移、存储字节、原始字节、编码 0 原样/1 GDeflate）。页 128 KB，同一个簇组的输入簇一定在同一页（流送单位和遍历单位一致），粗的层级在前，每个网格最前面的 2 页常驻（`pinnedPages`）。顶点 20 B（float3 位置、snorm16×2 八面体法线、half2 uv），三角形索引每个 3 B，簇 ≤ 128 三角形 / ≤ 128 顶点。约 27–36 B/三角形（含所有 LOD 层级，GDeflate 后约 1.5 倍压缩）。
+
+## 烘焙（ADR 0011：自己的 DAG 构建器）
+
+1. `meshopt_buildMeshletsSpatial` 把网格切成簇（最少 64 三角形）。
+2. 每一层：`meshopt_partitionClusters` 把相邻的约 4 个簇分成一组；合并组内三角形，`meshopt_simplifyWithAttributes`（Sparse | ErrorAbsolute | LockBorder）简化到 50%，再切成簇。组的误差 = max(简化误差, 子簇误差)，保证沿 DAG 向上单调；组的包围球 = 输入簇球的合并，同样单调。简化卡住（边界锁死）时退到 `meshopt_simplifySloppy`，仍卡住就合并成一个不锁边界的组（强制）。
+3. 每个簇记录**产生它的组**的 `lodError`/`lodSphere` 和 `children`（这个组消耗的输入簇）；组的第一个输出簇带 `FirstOutput` 标志（只有它负责展开）。叶子簇误差为 0。
+4. 页按层级从粗到细装填，输入簇同页。多线程（每个网格一个任务，按请求顺序写入文件）；约 4 M 三角形/秒（8 线程，含 GDeflate 压缩）。
+
+## 运行时每帧
+
+```
+update（CPU）  打包实例 → 读上一次的反馈 → 开始/完成页加载 → 写页表
+beginFrame → seed（视锥测试，根簇入队） → 逐层 { prepare, traverse(indirect) } → finish
+第 1 遍：用上一帧的深度金字塔测试遮挡，被挡的节点进 deferred 队列；mesh shader 光栅（每个 group 一个簇）
+→ 用刚画出的深度重建金字塔
+第 2 遍：从 deferred 队列重新遍历，对新金字塔测试，之前误判的画出来；mesh shader 光栅
+→ 再建一次金字塔（给下一帧）
+```
+
+- **遍历**：到达的簇 C，按产生它的组的屏幕误差判断：`lodError × scale × proj[1][1] × 高/2 ÷ 到球最近点的距离` ≤ `errorPixels`（默认 1 像素）就画 C，否则把组的输入簇入队（只经第一个输出簇，每个组只展开一次）。输入簇所在页不在内存里时不细分，画当前的粗簇，并把"想要这一页"和误差写进反馈缓冲。
+- **反馈**：每页 2 个 uint（最近绘制帧、想要它的最大像素误差），约 2 帧后读回；JS 按误差排序开始加载（每帧 ≤ 32 页、同时在途 ≤ 64 页（再多时 DirectStorage 的 GPU 解压会抢走渲染的时间，原生 1440p 下页池重建后曾造成设备超时；见踩坑 54）），空闲槽不够时淘汰 `evictAfterFrames`（8）帧没用过的页（最老的、同龄取更细的），先清页表项再覆盖。
+- **队列**：三段 uint2（A、B、deferred），容量各 2²¹；`visible` 2²¹ 个簇；溢出只置 `stats.overflow`。
+- **光栅**：mesh shader 128 线程，一个 group 一个簇，顶点/三角形直接从页池读；背面剔除在像素着色器里（和普通可见度 pass 一致）；mesh shader 管线没有隐式的 `SV_PrimitiveID`，要由 mesh shader 作为图元属性写出。
+- **深度金字塔**（`vg_hzb.slang`）：半分辨率起，每个纹素是 2×2 里**最远**的深度（反向 z 取最小）；簇组球投影成屏幕矩形，选能用 ≤ 2×2 纹素覆盖的层级，球最近点比这些纹素都远就是被遮挡。
+- **解算**：`EnvData.virtualGeometry`（第 19 个字）指向 5 个字的表（簇、页表、页池、可见表、实例），`resolve.slang` 里 `vgFetchTriangle` 取三角形。切线用屏幕空间导数构造（`handed = 0`）。
+
+## 页流送与显存
+
+- 默认后端 **DirectStorage**（`dstorage.dll` 在 exe 旁，运行时加载；没有就退回 CPU）：每个请求直接把一页（GDeflate 由 DirectStorage 在 GPU 上解压）写进页池缓冲，批次用围栏完成。页池缓冲带 `BufferUsage.Streaming`：它在两个命令列表之间停在 COMMON 状态，DirectStorage 才能写。CPU 后端：两个工作线程读文件解压，`vgPoll` 在脚本线程把页录成 `CmdWriteBuffer`。`settings.backend` 可选 `"auto" | "directstorage" | "cpu"`；DirectStorage 请求失败的页自动走 CPU。
+- 吞吐（`bench/scenes/stream-bench`）：GDeflate 容器，1.5 GB 解压数据，DirectStorage 约 9 GB/s，CPU 路径（4 线程）约 0.7 GB/s。
+- **页池大小**：`settings.poolMB`，0（默认）= 显存预算 − 当前使用 − 1 GB 余量，最多 4 GB − 128 KB（32767 页，着色器里用 32 位地址）和容器大小。
+- **显存预算管理器**（`renderer.vramBudget`，nova.json `render.vramBudget`，0 = OS 允许的 80%）：每 16 帧查询 DXGI；超出预算时先让页池缩小（`shrinkPool`：重新分配，钉住的页先回来，画面短暂退回粗的层级），不够再把渲染分辨率每步降 15%（最低 35%），余量回来后恢复。`renderer.videoMemory` 是最近一次的读数。
+
+## 限制（ADR 0011）
+
+- 虚拟网格**不进 TLAS 和阴影贴图**：光追阴影/反射/DDGI 看不到它们（P9/P10 处理），B3 因此只用直接光和环境光。
+- 一个渲染器只能用一个 `VirtualGeometry` 容器（`NV-RENDER-0003`）。
+- 运动矢量用的上一帧世界矩阵等于当前矩阵：运动的虚拟实例只有相机运动的重投影。
+- 实例每次变化整体重新打包（几千个实例可以忽略；`WorldPartition` 每帧最多加载一个步骤）。
+- 没有软光栅：一个簇的三角形 ≥ 约 8 像素时 mesh shader 足够，B3 在 1440p DLSS 上超目标很多，没有必要（见 ADR 0011）。

@@ -82,3 +82,7 @@
 **EnvData**（`envlight.slang`，80 字节，resolve 和 forward 都读）：槽 14 DDGI 数据、15 线性深度、16 贴花缓冲、17 折射表、18 SSR 表、19 保留。resolve 的参数块已满（128 字节），新增的缓冲都经 EnvData 的下标传递。
 
 **已知限制**：贴花和折射只在光栅模式；参考追踪器没有贴花、折射和蒙皮网格；DDGI 在比最粗级探针间距还窄的峡谷里会漏光（B2 机位 c 的主要误差来源）；光追阴影不看 `castShadow = false` 的网格，但 DDGI 和参考追踪器看所有网格。
+
+## 虚拟化几何（P8，ADR 0011）
+
+虚拟网格（`VirtualMesh`）和普通网格画进同一张可见度缓冲（`rg32uint`，x 最高位为 1 表示虚拟几何），解算 pass 读回三角形，所以光照、后处理、DLSS 与普通网格一致；完整设计见 [vgeo.md](vgeo.md)。一帧里的位置：普通 cull/visibility 之后，簇遍历 + 两遍遮挡 + mesh shader 光栅写进同一张可见度和深度缓冲，随后 resolve。`EnvData` 槽 19 是虚拟几何表（簇、页表、页池、可见表、实例）。已知限制：虚拟网格不进光追阴影/反射/DDGI。

@@ -425,6 +425,8 @@ int runProject(const std::vector<std::string>& args) {
     PacketQueue queue;
     std::vector<std::filesystem::path> shots;
     std::vector<double> cpuMs, gpuMs;          // after the first frames (shader compiles, first uploads)
+    std::vector<double> frameMs;               // wall clock time between two rendered frames (what the player sees as hitches)
+    uint64_t lastFrameNs = 0;
     std::vector<double> gameMs;                // game thread time per frame: script tick plus building the command list
     std::ofstream stateLog;
     if (!options.stateLogFile.empty()) {
@@ -487,6 +489,8 @@ int runProject(const std::vector<std::string>& args) {
             lastRenderCpuMs = stats.cpuMs;
             if (framesRendered > kWarmupFrames) {
                 const uint64_t now = nowNs();
+                if (lastFrameNs != 0) frameMs.push_back(static_cast<double>(now - lastFrameNs) / 1e6);
+                lastFrameNs = now;
                 if (rateStartNs == 0) rateStartNs = now;
                 rateLastNs = now;
                 ++rateFrames;
@@ -1029,13 +1033,13 @@ int runProject(const std::vector<std::string>& args) {
     std::string extra = std::format(
         "\"frames\":{},\"sim_frames\":{},\"shots\":{},{},\"startup_ms\":{:.0f},"
         "\"perf\":{{\"game_ms_p50\":{:.3f},\"game_ms_p95\":{:.3f},\"game_ms_p99\":{:.3f},\"cpu_ms_p50\":{:.3f},\"cpu_ms_p95\":{:.3f},\"cpu_ms_p99\":{:.3f},\"gpu_ms_p50\":{:.3f},\"gpu_ms_p95\":{:.3f},"
-        "\"gpu_ms_p99\":{:.3f},\"vram_mb\":{},\"passes\":{}}},"
+        "\"gpu_ms_p99\":{:.3f},\"frame_ms_p99\":{:.3f},\"frame_ms_max\":{:.3f},\"vram_mb\":{},\"passes\":{}}},"
         "\"display\":{},\"upscaling\":{},"
         "\"validation\":{{\"enabled\":{},\"errors\":{},\"live_objects\":{},\"audited\":{}}},\"window_closed\":{},"
         "\"script\":{{\"loads\":{},\"faulted\":{}}},\"state_hash\":\"{}\",\"deterministic\":{},\"contact\":\"{}\","
         "\"replay\":{{\"checks\":{},\"failed\":{},\"results\":{}}},\"sim\":{}",
         framesRendered, simFrame, jsonPathArray(shots), summaryBase(adapter.name), firstFrameMs, percentile(gameMs, 0.5), percentile(gameMs, 0.95), percentile(gameMs, 0.99), percentile(cpuMs, 0.5),
-        percentile(cpuMs, 0.95), percentile(cpuMs, 0.99), percentile(gpuMs, 0.5), percentile(gpuMs, 0.95), percentile(gpuMs, 0.99), vramMB,
+        percentile(cpuMs, 0.95), percentile(cpuMs, 0.99), percentile(gpuMs, 0.5), percentile(gpuMs, 0.95), percentile(gpuMs, 0.99), percentile(frameMs, 0.99), frameMs.empty() ? 0.0 : *std::max_element(frameMs.begin(), frameMs.end()), vramMB,
         finalPasses, finalDisplay, finalUpscaling, validationOn ? "true" : "false", gpuErrors, audit.liveObjects, audit.audited ? "true" : "false",
         windowClosed ? "true" : "false", scriptLoads, scriptFaulted ? "true" : "false", stateHash, deterministic ? "true" : "false",
         log::jsonEscape(contactPath), checkResults.size(), failedChecks, checkArray.dump(), simJson.empty() ? std::string("null") : simJson);
