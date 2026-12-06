@@ -25,8 +25,8 @@ renderer.effects.add(new VolumetricClouds());
 renderer.setAnimationLoop(() => {
     const t = time.elapsed;
     const x = -300 + t * 12, z = 600 - t * 20;
-    camera.position.set(x, terrain.heightAt(x, z) + 6, z);
-    camera.lookAt(x + 300, terrain.heightAt(x, z) + 4, z - 800);
+    camera.position.set(x, terrain.heightAt(x, z) + 30, z);
+    camera.lookAt(x + 300, terrain.heightAt(x, z) + 8, z - 800);
     terrain.update(camera);
     vegetation.update(camera, t);
     renderer.render(scene, camera);

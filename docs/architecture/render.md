@@ -134,3 +134,5 @@
 | CPU 参考 | `tools/nova_tools/openpbr_ref.py` | B8 用：均匀天空 L = 1 下的球 + 可选太阳；天空项用方向反照率表，太阳项闭式，玻璃用解析的折射树；与参考路径追踪器比较（`flip_compare`）。 |
 
 **B8**（`bench/scenes/b8-materials`）：九个球（漫反射、电介质、金属、各向异性、清漆、绒面、薄膜、透射、次表面），`nova.json` 的 `render` 里 `material` 选序号、`mtlx` 指向目录（每个材质一个 `.mtlx`）。**变形网格的 BLAS**：只有这一帧被蒙皮的网格才 refit（`GpuGeometry.skinStamp`），`SkinnedMesh.updateInterval` 让远处的群众隔帧蒙皮。
+
+P12 的环境与特效（粒子、云、天气、海洋、地形、植被、气体、破坏）是 `renderer.effects` 里的屏幕空间效果和场景对象，见 [environment.md](environment.md)。

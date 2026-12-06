@@ -2,7 +2,7 @@
 // surface. The scene is deterministic (frame counter clock): frames 0-120 sunny, then a 12 s transition to rain, then a transition to snow.
 import {
     Atmosphere, BoxGeometry, CylinderGeometry, DirectionalLight, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SphereGeometry, Weather,
-    time,
+    fs, time,
 } from "nova";
 
 const renderer = new Renderer();
@@ -60,8 +60,18 @@ scene.add(ball);
 (globalThis as any).renderer = renderer;
 (globalThis as any).weather = weather;
 let started = false;
+// Curves of the transition for the acceptance (P12-4): one sample per frame until frame 840, written once.
+const curve: Record<string, number[]> = { coverage: [], sunlight: [], rain: [], fog: [], wetness: [], exposure: [] };
 renderer.setAnimationLoop(() => {
     const frame = Math.round(time.elapsed * 60);
+    if (frame >= 100 && frame < 840) {
+        curve.coverage!.push(weather.state.coverage);
+        curve.sunlight!.push(weather.state.sunlight);
+        curve.rain!.push(weather.state.rain);
+        curve.fog!.push(weather.state.fog);
+        curve.wetness!.push(renderer.surfaceWeather.wetness);
+        curve.exposure!.push(renderer.toneMappingExposure);
+    } else if (frame === 840) fs.writeFile(".nova/p124.json", JSON.stringify({ first: 100, curve }));
     if (frame === 120 && !started) { started = true; weather.transitionTo("rain", 12); }
     if (frame === 1000) weather.transitionTo("snow", 12);
     weather.update(time.delta, camera);

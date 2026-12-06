@@ -3,7 +3,7 @@
 // emit / update / render stages are Slang shaders sharing one parameter block (lib/shaders/nova/particledata.slang), and each can be swapped.
 import {
     Atmosphere, BoxGeometry, DirectionalLight, Mesh, MeshStandardMaterial, ParticleSystem, PerspectiveCamera, PlaneGeometry, PointLight, Renderer, Scene,
-    SphereGeometry, time,
+    SphereGeometry, fs, time,
 } from "nova";
 
 const renderer = new Renderer();
@@ -71,11 +71,38 @@ const swarm = new ParticleSystem({
     lifetime: [8, 10], sizeStart: 0.05, sizeEnd: 0.03, colorStart: [0.2, 1.4, 2.4, 0.8], colorEnd: [0.2, 1.4, 2.4, 0.8], softDistance: 0.05,
     shaders: { update: "swirl_update.slang" }, user: [[-3.5, 2.6, -1.5, 2.2], [1.8, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
 });
-for (const system of [flames, smoke, sparks, fountain, swarm]) renderer.effects.add(system);
+// A ring of dots: all three stages are project shaders (custom emit on a ring, the built-in update with no forces, custom dot renderer).
+const ring = new ParticleSystem({
+    name: "ring", capacity: 20000, rate: 3000, position: [0, 4.6, -2], gravity: [0, 0, 0], lifetime: [4, 5], colorStart: [0.4, 1.8, 0.6, 1], colorEnd: [2.4, 0.4, 0.2, 1],
+    shaders: { emit: "ring_emit.slang", render: "dot_render.slang" }, user: [[3.0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], softDistance: 0.05,
+});
+for (const system of [flames, smoke, sparks, fountain, swarm, ring]) renderer.effects.add(system);
 
 (globalThis as any).renderer = renderer;
-(globalThis as any).particles = { flames, smoke, sparks, fountain, swarm };
+(globalThis as any).particles = { flames, smoke, sparks, fountain, swarm, ring };
+// Self check for the acceptance (P12-5): the pools of the two systems with project stages are read back and summarized.
+async function report(): Promise<void> {
+    const stats = async (name: string, cx: number, cz: number) => {
+        const sys: ParticleSystem = (particles as any)[name];
+        const data: Float32Array = await sys.readback();
+        let n = 0, r = 0, y = 0, y2 = 0;
+        for (let i = 0; i < sys.capacity; i++) {
+            const o = i * 12;
+            if (data[o + 3]! >= data[o + 7]!) continue;
+            n++;
+            r += Math.hypot(data[o]! - cx, data[o + 2]! - cz);
+            y += data[o + 1]!;
+            y2 += data[o + 1]! * data[o + 1]!;
+        }
+        return { alive: n, meanRadius: r / Math.max(n, 1), meanY: y / Math.max(n, 1), stdY: Math.sqrt(Math.max(0, y2 / Math.max(n, 1) - (y / Math.max(n, 1)) ** 2)) };
+    };
+    const out = { swarm: await stats("swarm", -3.5, -1.5), ring: await stats("ring", 0, -2), sparks: await stats("sparks", 0, 0) };
+    fs.writeFile(".nova/p125.json", JSON.stringify(out));
+}
+const particles = (globalThis as any).particles;
+let reported = false;
 renderer.setAnimationLoop(() => {
+    if (!reported && time.elapsed * 60 >= 150) { reported = true; void report(); }
     glow.intensity = 40 * (0.85 + 0.15 * Math.sin(time.elapsed * 13) * Math.sin(time.elapsed * 7.1));
     renderer.render(scene, camera);
 });

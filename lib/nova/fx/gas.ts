@@ -70,14 +70,14 @@ export class GasSimulation extends PostEffect {
     /** Pressure solver iterations. */
     iterations = 18;
     /** Extinction of smoke at density 1 (1/m), color of the smoke (albedo), brightness of fire at temperature 1 (scene radiance). */
-    extinction = 4.5;
-    smokeColor: [number, number, number] = [0.75, 0.74, 0.72];
-    fireBrightness = 14;
+    extinction = 2.5;
+    smokeColor: [number, number, number] = [0.28, 0.27, 0.26];
+    fireBrightness = 10;
     /** Opacity of the burning gas and of unburned fuel. */
     fireExtinction = 3;
     fuelOpacity = 0.4;
     /** Temperature below which the gas does not glow. */
-    glowThreshold = 0.35;
+    glowThreshold = 0.25;
     /** Multipliers of the sun light and ambient light the smoke scatters, and of the self shadow strength. */
     sunScale = 1;
     ambientScale = 1;

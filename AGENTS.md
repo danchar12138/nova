@@ -104,6 +104,13 @@
 - **自己写骨骼代码**：`animator.readLocal()` / `writeLocal(data)`（每节点 10 个 float：平移、四元数、缩放）；`animator.play(clip, { restart: true, time })` 重新开始同一个片段；`SkinnedMesh.updateInterval = 2` 让远处角色隔帧蒙皮。
 - **限制**：程序化人形是人偶（脸只有变形目标和眼球）；脚锁定的腿 IK 按 `createHumanoid` 的比例写死；物理动画混合是弹簧偏移，不是 Jolt 布娃娃；布料是 CPU 的位置动力学；光栅模式的透射是屏幕空间折射（与参考差距最大）；没有 RTX NTC 和神经材质（可选项，没做）。设计与偏离见 `docs/decisions/0014-p11-materials-characters.md`。
 
+**环境与特效（P12）**：`import { ParticleSystem, VolumetricClouds, Weather, WEATHER_PRESETS, Ocean, Terrain, Vegetation, createSpecies, WindField, GasSimulation, Destructible, voronoiFracture } from "nova"`。除地形/植被/破坏外都是 `renderer.effects.add(...)` 的屏幕空间效果（运行在 HDR 场景上，四种模式一致，不进光追和参考渲染器）。
+- **天气与昼夜**：`const weather = new Weather(renderer, { atmosphere, sun, timeOfDay: 9, dayDuration: 240 }); weather.setWeather("clear"); weather.transitionTo("rain", 12); onFrame(() => weather.update(time.delta, camera))`。预设 clear/partly/overcast/rain/storm/snow/fog；它驱动大气、云、雾、雨雪粒子、地面湿润与积雪（`renderer.surfaceWeather`，在光栅/混合/光追命中处的表面上生效）和曝光。示例 `38-weather`。
+- **粒子**：`renderer.effects.add(new ParticleSystem({ capacity, rate, shape, position, direction, speed, lifetime, colorStart, colorEnd, gravity, turbulence, wind, collision: { ground, depth, spheres }, streak, lit, shaders: { emit, update, render }, user }))`。发射/更新/渲染是三个 Slang 阶段（`lib/shaders/nova/particle_*.slang`，参数块在 `particledata.slang`），`shaders` 选项用项目 `shaders/` 里的文件替换任意一个；`readback()` 回读池。百万粒子约 1 ms GPU。示例 `37-particles`（含三个自定义阶段）。
+- **海洋 / 地形 / 植被 / 云**：`renderer.effects.add(new Ocean())`；`const terrain = new Terrain({ size: 4096, seed: 3 }); scene.add(terrain); const vegetation = new Vegetation({ terrain }); scene.add(vegetation);` 每帧 `terrain.update(camera); vegetation.update(camera, time.elapsed);`；`renderer.effects.add(new VolumetricClouds())`（用了 `Weather` 就不必）。`terrain.heightAt(x, z)` 取地面高度。示例 `39-ocean`、`40-terrain`，基准 `bench/scenes/b7-world`。
+- **烟火与破坏**：`new GasSimulation({ position, size, resolution })` + `addEmitter` / `explode`（`renderer.effects.add`）；`new Destructible(...)`（盒体 Voronoi 碎块 + Jolt）。示例 `41-volumes`、`42-destruction`。
+- **性能要点**：大量会变化的实例（植被）用 `mesh.traced = false` 留出光追结构（`Vegetation` 默认如此），否则每次实例数变化都整个重建 TLAS；地形着色有每帧时间预算。设计与偏离（无 NanoVDB、无 impostor/OMM、无网格粒子/粒子光源、地形不是 GPU RVT）见 `docs/decisions/0015-p12-environment-fx.md`、`docs/architecture/environment.md`。
+
 **测试原则**：只写能抓住真实故障的最少测试，开发中只验证改动的那条路径，完整的 `nova accept` 只在阶段末跑一次。
 
 构建环境：自动查找 MSVC（PATH、`NOVA_MSVC_SETUP`、`~/tools/msvc/msvc/setup_x64.bat`、vswhere）；CMake 和 Ninja 需要在 PATH 上。**不要设置 `_CL_=/WX-`。**

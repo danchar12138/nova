@@ -157,7 +157,8 @@ export class ParticleSystem extends PostEffect {
     maxStep = 0.05;
     readonly capacity: number;
     private readonly seed: number;
-    private readonly shaderFiles: { emit: string; update: string; render: string };
+    /** The Slang files of the three stages (the built-in ones start with "nova/"). */
+    readonly shaderFiles: { emit: string; update: string; render: string };
     private pool: GpuBuffer | null = null;
     private readonly settingsBuffer: GpuBuffer;
     private readonly store = new Float32Array(SETTINGS_FLOATS);
@@ -226,6 +227,15 @@ export class ParticleSystem extends PostEffect {
     /** Emits `count` particles at once (an explosion, a hit spark) at the next frame. */
     burst(count: number): void {
         this.pendingBurst += Math.max(0, Math.floor(count));
+    }
+
+    /**
+     * Reads the particle pool back (about two frames later): 12 floats per slot, `position.xyz, age, velocity.xyz, lifetime, size scale, spin, seed, user`.
+     * A slot is alive while age < lifetime. For tests and tools; it stalls nothing but copies the whole pool.
+     */
+    async readback(): Promise<Float32Array> {
+        if (!this.pool) return new Float32Array(0);
+        return new Float32Array(await this.pool.read());
     }
 
     /** Kills every particle (the pool is cleared at the next frame). */

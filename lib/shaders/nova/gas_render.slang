@@ -113,10 +113,11 @@ void main(uint3 id : SV_DispatchThreadID)
             }
             float shadow = exp(-tau * extinction * shadowStep * g.light.z);
             float3 Ls = g.smoke.rgb * (sunRad * (shadow * 0.25) + sky * g.light.y * 0.9);
-            float3 emission = fireColor(heat) * g.smoke.w * (sigmaFire / max(sigma, 1e-4));
-            float3 L = lerp(Ls, emission + Ls * 0.1, saturate(sigmaFire / max(sigma, 1e-4)));
             float stepT = exp(-sigma * dt);
-            radiance += transmittance * L * (1.0 - stepT);
+            // Scattered light of the smoke weighted by its share of the extinction; the fire emits on its own (independent of the opacity).
+            float smokeShare = sigmaSmoke / max(sigma, 1e-4);
+            radiance += transmittance * (Ls * smokeShare + fireColor(heat) * 0.1 * (1.0 - smokeShare)) * (1.0 - stepT);
+            radiance += transmittance * fireColor(heat) * g.smoke.w * dt * heat;
             transmittance *= stepT;
             if (transmittance < 0.01)
                 break;

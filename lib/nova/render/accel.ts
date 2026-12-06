@@ -14,6 +14,8 @@ export interface ReferenceMesh {
     opaque: boolean;
     /** Whether the mesh casts shadows (`mesh.castShadow`); shadow rays of the raster renderer skip the others. Default true. */
     caster?: boolean;
+    /** False: not part of the TLAS (`mesh.traced`). Default true. */
+    traced?: boolean;
 }
 
 /** The BLASes and the TLAS of the scene, shared by every ray traced feature of one renderer. */
@@ -58,6 +60,7 @@ export class SceneAccel {
         const instances: Array<{ blas: GpuAccelStruct; transform: Float32Array; id: number; flags: number }> = [];
         this.skipped = 0;
         for (const mesh of meshes) {
+            if (mesh.traced === false) { this.skipped += mesh.count; continue; }
             const geo = mesh.geo;
             if (!(geo.vertices.usage & BufferUsage.AccelInput) || !(geo.indices.usage & BufferUsage.AccelInput)) {
                 this.skipped += mesh.count;

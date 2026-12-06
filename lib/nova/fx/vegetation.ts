@@ -216,10 +216,10 @@ function leafTexture(a: [number, number, number], b: [number, number, number]): 
 
 /** Ready made species: "conifer", "broadleaf", "grass", "rock", "bush". */
 export function createSpecies(kind: "conifer" | "broadleaf" | "grass" | "rock" | "bush", overrides: Partial<VegetationSpecies> = {}): VegetationSpecies {
-    const bark = new MeshStandardMaterial({ color: 0x4a3626, roughness: 0.95 });
+    const bark = new MeshStandardMaterial({ color: 0x6b4e35, roughness: 0.95 });
     let s: VegetationSpecies;
     if (kind === "conifer") {
-        const foliage = new MeshStandardMaterial({ color: 0x315f32, roughness: 0.85 });
+        const foliage = new MeshStandardMaterial({ color: 0x4f8f45, roughness: 0.85 });
         foliage.side = DoubleSide;
         const trunk = new MeshBuilder();
         trunk.cone(0, 0, 0, 3.2, 0.28, 0.18, 8);
@@ -233,7 +233,7 @@ export function createSpecies(kind: "conifer" | "broadleaf" | "grass" | "rock" |
             lodDistance: 140, maxDistance: 900, castShadow: true, windLean: 0.012, capacity: 20000, sink: 0.1,
         };
     } else if (kind === "broadleaf") {
-        const leaves = new MeshStandardMaterial({ color: 0x3f6b2a, roughness: 0.8 });
+        const leaves = new MeshStandardMaterial({ color: 0x5f9a3c, roughness: 0.8 });
         const trunk = new MeshBuilder();
         trunk.cone(0, 0, 0, 3.6, 0.32, 0.2, 8);
         const crown = new MeshBuilder();
@@ -248,7 +248,7 @@ export function createSpecies(kind: "conifer" | "broadleaf" | "grass" | "rock" |
             lodDistance: 120, maxDistance: 800, castShadow: true, windLean: 0.01, capacity: 12000, sink: 0.1,
         };
     } else if (kind === "bush") {
-        const leaves = new MeshStandardMaterial({ color: 0x35582a, roughness: 0.85 });
+        const leaves = new MeshStandardMaterial({ color: 0x4a7a3a, roughness: 0.85 });
         const b = new MeshBuilder();
         for (let i = 0; i < 4; i++) b.blob(Math.cos(i * 1.7) * 0.45, 0.55, Math.sin(i * 1.7) * 0.45, 0.7, 0.55, 0.7, 60 + i, 0.25, 8, 6);
         const far = new MeshBuilder();
@@ -316,6 +316,8 @@ export interface VegetationOptions {
     range?: number;
     /** Water level: nothing grows below this height + a margin. Default 0. */
     seaLevel?: number;
+    /** Whether rays (hybrid shadows, reflections, GI) see the plants. Off by default: tens of thousands of instances that change with the camera make a ray tracing structure rebuild every few frames. Plants still cast shadow map shadows. */
+    traced?: boolean;
 }
 
 /**
@@ -336,7 +338,9 @@ export class Vegetation extends Object3D {
     private readonly states: SpeciesState[] = [];
     private readonly range: number;
     private readonly seaLevel: number;
+    private readonly traced: boolean;
     private readonly scratch: [number, number] = [0, 0];
+    private turn = 0;
 
     constructor(options: VegetationOptions) {
         super();
@@ -345,6 +349,7 @@ export class Vegetation extends Object3D {
         this.wind = options.wind ?? new WindField();
         this.range = options.range ?? 1;
         this.seaLevel = options.seaLevel ?? 0;
+        this.traced = options.traced ?? false;
         const seed = options.seed ?? 1;
         const species = options.species ?? [createSpecies("conifer"), createSpecies("broadleaf"), createSpecies("bush"), createSpecies("grass"), createSpecies("rock")];
         species.forEach((sp, i) => this.addSpecies(sp, seed * 100 + i));
@@ -356,6 +361,7 @@ export class Vegetation extends Object3D {
             m.count = 0;
             m.castShadow = sp.castShadow;
             m.receiveShadow = true;
+            m.traced = this.traced;
             this.add(m);
             return m;
         });
@@ -363,6 +369,7 @@ export class Vegetation extends Object3D {
         farMesh.count = 0;
         farMesh.castShadow = false;
         farMesh.receiveShadow = true;
+        farMesh.traced = this.traced;
         this.add(farMesh);
         const tile = Math.max(16, sp.spacing * 8);
         this.states.push({
@@ -503,11 +510,16 @@ export class Vegetation extends Object3D {
     /** Places plants around the camera and animates the nearest in the wind. Call once per frame. */
     update(camera: Camera, time: number): void {
         const p = camera.position;
-        for (const st of this.states) {
+        // At most one species is placed anew per frame (each placement changes the instance count, which makes the renderer pack the layout again).
+        let rebuilt = false;
+        for (let k = 0; k < this.states.length; k++) {
+            const st = this.states[(k + this.turn) % this.states.length]!;
             const moved = Math.hypot(p.x - st.lastCenter[0], p.z - st.lastCenter[1]);
-            const threshold = Math.max(st.tile / 4, 4);
-            if (moved > threshold || st.lastCenter[0] > 1e8) {
+            const threshold = Math.max(st.tile / 3, 6);
+            if (!rebuilt && (moved > threshold || st.lastCenter[0] > 1e8)) {
                 if (this.rebuild(st, p.x, p.z, time)) st.lastCenter = [p.x, p.z];
+                rebuilt = true;
+                this.turn = (this.turn + k + 1) % this.states.length;
             } else if (st.windCount > 0 && st.species.windLean > 0) this.sway(st, time, false);
         }
     }

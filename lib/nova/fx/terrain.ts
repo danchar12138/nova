@@ -198,7 +198,9 @@ export class Terrain extends Object3D {
     /** A chunk is split into 4 finer ones while the camera is closer than `splitFactor` times its size. */
     splitFactor = 1.7;
     /** Chunks that get their albedo texture per frame (the geometry itself is built at once). */
-    texturesPerFrame = 2;
+    texturesPerFrame = 4;
+    /** After the first chunk of a frame, further chunks are textured only while this many milliseconds are not used up (keeps frames even). */
+    textureBudgetMs = 1.5;
     /** Normal map added by the detail normal tiling (meters per tile). */
     detailTile = 2.5;
     /** The albedo texture of a chunk this many texels per side for the finest chunks (coarser chunks use half). */
@@ -358,7 +360,7 @@ export class Terrain extends Object3D {
     private texturize(chunk: Chunk): void {
         const [x0, z0, x1] = this.chunkBounds(chunk.level, chunk.ix, chunk.iz);
         const s = x1 - x0;
-        const res = chunk.level <= 2 ? this.textureSize : Math.max(32, this.textureSize >> 1);
+        const res = chunk.level === 0 ? this.textureSize : chunk.level <= 2 ? Math.max(32, this.textureSize >> 1) : Math.max(32, this.textureSize >> 2);
         const data = new Uint8Array(res * res * 4);
         const step = Math.min(s / res, 1);
         for (let j = 0; j < res; j++) {
@@ -404,9 +406,10 @@ export class Terrain extends Object3D {
         }
         // Textures: nearest chunks first.
         let budget = this.texturesPerFrame;
+        const start = performance.now();
         const pending = wanted.filter(([l, i, j]) => !this.chunks.get(`${l}:${i}:${j}`)!.textured).sort((a, b) => a[0] - b[0]);
         for (const [l, i, j] of pending) {
-            if (budget-- <= 0) break;
+            if (budget-- <= 0 || (budget < this.texturesPerFrame - 1 && performance.now() - start > this.textureBudgetMs)) break;
             this.texturize(this.chunks.get(`${l}:${i}:${j}`)!);
         }
         let visible = 0;

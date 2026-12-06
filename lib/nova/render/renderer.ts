@@ -129,6 +129,7 @@ interface MeshSlot {
     opaque: boolean;
     /** `mesh.castShadow` when packed. */
     caster: boolean;
+    traced: boolean;
     materialIndex: number;
     flags: number;
     sphereCenter: { x: number; y: number; z: number };
@@ -811,7 +812,7 @@ export class Renderer {
             layoutHash = (Math.imul(layoutHash, 31) + mesh.id) | 0;
             layoutHash = (Math.imul(layoutHash, 31) + material.id * 7 + material.version) | 0;
             layoutHash = (Math.imul(layoutHash, 33) ^ (mesh.geometry.version * 131 + mesh.geometry.id)) | 0;
-            layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0) | (mesh.rayOnly ? 4 : 0))) | 0;
+            layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0) | (mesh.rayOnly ? 4 : 0) | (mesh.traced ? 0 : 8))) | 0;
             if (instanced) layoutHash = (Math.imul(layoutHash, 33) ^ instanced.count) | 0;
         }
         const layoutSignature = `${layoutHash}:${total}:${drawables.length}`;
@@ -891,7 +892,7 @@ export class Renderer {
                 let prev = this.prevWorlds.get(mesh.id);
                 if (!prev) { prev = mesh.matrixWorld.elements.slice(); this.prevWorlds.set(mesh.id, prev); }
                 const slot: MeshSlot = {
-                    start: n, count, version: mesh.worldVersion, moving: false, geo, forward, opaque: !forward && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, materialIndex: slotOfMaterial.get(mesh.material.id)!,
+                    start: n, count, version: mesh.worldVersion, moving: false, geo, forward, opaque: !forward && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, traced: mesh.traced, materialIndex: slotOfMaterial.get(mesh.material.id)!,
                     flags: mesh.rayOnly ? 0 : (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 : 0), sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
                     parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
                 };
@@ -1267,7 +1268,7 @@ export class Renderer {
 
     private updateAccel(): void {
         if (this.refMeshesStamp !== this.sceneChanges) {
-            this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.geo, opaque: slot.opaque, caster: slot.caster }));
+            this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.geo, opaque: slot.opaque, caster: slot.caster, traced: slot.traced }));
             this.refMeshesStamp = this.sceneChanges;
         }
         // Deforming meshes (skinned, morphed) rewrite their vertices every frame: the BLASes of those are refitted.

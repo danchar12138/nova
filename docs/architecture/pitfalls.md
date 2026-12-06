@@ -74,3 +74,8 @@
 69. **Windows 上新文件要保存成 LF**：Python 的 `open(p, "w")`、某些编辑器写出 CRLF，`nova lint` 的文本规范会拒绝；脚本里写 `open(p, "w", encoding="utf-8", newline="\n")`，已经写出的用 `sed -i 's/\r$//'` 转换。
 70. **脚锁定要在 `animator.update` 之后、写局部姿态之前读骨骼位置**：`readLocal`/`writeLocal` 会让蒙皮矩阵和模型矩阵失效重算，但 `boneMatrix` 读的是上一次写入之后的姿态；IK、物理混合、脚锁定按"动画 → 脚锁定 → 全身 IK → 物理混合 → 眼睛/头发/披风"的顺序叠加。
 71. **MaterialX 的 `thin_film_thickness` 单位是微米，引擎的 `thinFilmThickness` 是纳米**；导入器已换算，手写 `.mtlx` 时别再乘。
+72. **会变化的大批实例不要进光追结构**：`SceneAccel` 在实例数变化时整个重建 TLAS，35 000 个实例要 50 ms 以上（JS 桥上逐个实例传参）。植被、粒子网格这类每隔几帧就改变数量的实例集设 `mesh.traced = false`（只栅格化、投阴影贴图）。判断办法：`renderer.render` 耗时远大于 GPU 耗时时，先看 `renderer.accelStats.tlas` 是不是每帧都是 `build`。
+73. **效果里的"自发光"不要按不透明度加权**：气体渲染最初把火的发光乘以 `sigmaFire / sigma`，烟一浓火就消失，画面是一团白烟；发光项独立于消光（`radiance += T · 发光 · dt`），散射项才按消光份额加权。
+74. **`nova run` 与 `nova test` 的时间步长不同**：`run` 无头时每帧的 `time.delta` 是真实时间（几百 fps 时极小），`test`（黄金图）和验收用固定 60 Hz。按 `time.elapsed * 60` 触发事件的示例，在 `run` 里看到的和黄金图里的状态不一样；调画面时用 `nova test <示例> --update-golden` 再看 golden/default.png。
+75. **缓冲/纹理在同一次 dispatch 里不能同时做 SRV 和 UAV**：气体模拟的 `spareR/spareW` 就是为了避免这个（D3D12 会静默地读到旧数据）。多遍的 ping-pong 要明确分出读和写的纹理。
+76. **不要对同一个 `ParticleSystem` 以外的东西假设"池满"**：环形池满了之后最老的粒子被覆盖；`readback()` 里存活的判据是 `age < life`（每槽 12 个 float：posAge、velLife、attr）。

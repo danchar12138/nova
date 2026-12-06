@@ -7,7 +7,7 @@
     "title": "40 Terrain"
   },
   "golden": {
-    "frame": 120,
+    "frame": 150,
     "flip_max": 0.03,
     "args": [
       "res=1280x720"

@@ -11,6 +11,8 @@ export class Mesh extends Object3D {
     material: Material;
     /** The mesh is traced by the ray tracing modes (hybrid, pt) but not drawn by the raster passes and not in shadow maps. */
     rayOnly = false;
+    /** False keeps the mesh out of the ray tracing structures: it is drawn and casts shadow maps but rays pass through it. Big, constantly changing sets (foliage) use this: the TLAS then does not need a rebuild whenever their count changes. Default true. */
+    traced = true;
 
     constructor(geometry: BufferGeometry = new BufferGeometry(), material: Material = new MeshStandardMaterial()) {
         super();
