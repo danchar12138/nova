@@ -1,0 +1,202 @@
+"""nova asset gen|validate: AI and procedural asset generation through generator plugins, and the asset validation report (PLAN 7.2, 7.5).
+
+    nova asset gen <generator> <request.json> [--project <dir>] [--out <dir>] [--timeout S]
+    nova asset validate <file|dir> ... [--report out.json]
+
+`gen` runs a generator (a path to a script/executable, or a name found in tools/asset_gen/: `mock`, `comfyui`, `image3d`) with the request JSON on stdin,
+reads the JSON manifest on the last stdout line, checks that every listed file stays inside the output directory, imports the files into
+<project>/assets/generated/<id>/ with a provenance file, cooks glTF models when the engine is built, and validates everything. The exit code is
+2 when the validation report has errors. `validate` only reports. The last stdout line is a JSON summary; the full report is printed to stderr
+as text and written with --report.
+"""
+import json
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from .asset_validate import collect, validate
+from .common import EXIT_CHECK_FAILED, EXIT_ERROR, EXIT_OK, EXIT_USAGE, REPO, log, summary
+
+GEN_DIR = REPO / "tools" / "asset_gen"
+KINDS = ("texture", "model", "audio")
+
+
+def find_generator(name):
+    p = Path(name)
+    if p.exists():
+        return p
+    for candidate in (GEN_DIR / f"{name}.py", GEN_DIR / f"{name}_generator.py", GEN_DIR / f"{name}_adapter.py", GEN_DIR / f"{name.replace('image3d', 'image_to_3d')}_adapter.py"):
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def check_request(req):
+    problems = []
+    if not isinstance(req, dict):
+        return ["the request must be a JSON object"]
+    if not isinstance(req.get("id"), str) or not req["id"].replace("_", "").replace("-", "").isalnum():
+        problems.append("'id' must be a name made of letters, digits, '-' and '_'")
+    if req.get("type") not in KINDS:
+        problems.append(f"'type' must be one of {', '.join(KINDS)}")
+    if not isinstance(req.get("prompt"), str) or not req["prompt"].strip():
+        problems.append("'prompt' must be a non empty string")
+    return problems
+
+
+def parse_manifest(text):
+    for line in reversed((text or "").strip().splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                return json.loads(line)
+            except ValueError:
+                continue
+    return None
+
+
+def print_report(reports):
+    for r in reports:
+        rep = r.to_json()
+        log(f"{r.path}: {rep['counts']['error']} errors, {rep['counts']['warning']} warnings, {rep['counts']['info']} notes")
+        for f in r.findings:
+            log(f"  [{f['severity']}] {f['code']} @ {f['where']}: {f['message']}")
+
+
+def cmd_validate(rest):
+    report_path = None
+    paths = []
+    it = iter(rest)
+    for a in it:
+        if a == "--report":
+            report_path = next(it, None)
+        else:
+            paths.append(a)
+    if not paths:
+        log("usage: nova asset validate <file|dir> ... [--report out.json]")
+        return summary("asset", "usage-error", EXIT_USAGE)
+    files = collect(paths)
+    if not files:
+        log("no glTF, PNG, JPEG or WAV files found")
+        return summary("asset", "no-files", EXIT_ERROR)
+    reports = [validate(f) for f in files]
+    print_report(reports)
+    out = {"files": [r.to_json() for r in reports]}
+    out["errors"] = sum(len(r.errors) for r in reports)
+    out["warnings"] = sum(1 for r in reports for f in r.findings if f["severity"] == "warning")
+    if report_path:
+        Path(report_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(report_path).write_text(json.dumps(out, indent=1), encoding="utf-8")
+    code = EXIT_CHECK_FAILED if out["errors"] else EXIT_OK
+    return summary("asset validate", "failed" if out["errors"] else "ok", code, files=len(files), errors=out["errors"], warnings=out["warnings"])
+
+
+def cmd_gen(rest):
+    project, out_dir, timeout = None, None, 600.0
+    positional = []
+    it = iter(rest)
+    for a in it:
+        if a == "--project":
+            project = next(it, None)
+        elif a == "--out":
+            out_dir = next(it, None)
+        elif a == "--timeout":
+            timeout = float(next(it, "600"))
+        else:
+            positional.append(a)
+    if len(positional) != 2:
+        log("usage: nova asset gen <generator> <request.json> [--project <dir>] [--out <dir>] [--timeout S]")
+        return summary("asset", "usage-error", EXIT_USAGE)
+    generator = find_generator(positional[0])
+    if generator is None:
+        log(f"generator '{positional[0]}' not found (a path, or a name in tools/asset_gen/)")
+        return summary("asset gen", "no-generator", EXIT_ERROR)
+    try:
+        req = json.loads(Path(positional[1]).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        log(f"cannot read the request: {e}")
+        return summary("asset gen", "bad-request", EXIT_ERROR)
+    problems = check_request(req)
+    if problems:
+        for p in problems:
+            log(f"request: {p}")
+        return summary("asset gen", "bad-request", EXIT_ERROR, problems=problems)
+    project_dir = Path(project) if project else Path(positional[1]).resolve().parent
+    work = Path(out_dir) if out_dir else project_dir / ".nova" / "generated" / req["id"]
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    send = dict(req)
+    send["output_dir"] = str(work.resolve())
+    cmd = [sys.executable, str(generator)] if generator.suffix == ".py" else [str(generator)]
+    t0 = time.time()
+    try:
+        proc = subprocess.run(cmd, input=json.dumps(send), capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        log(f"the generator did not finish within {timeout:.0f} s")
+        return summary("asset gen", "timeout", EXIT_ERROR)
+    manifest = parse_manifest(proc.stdout)
+    if proc.stderr.strip():
+        log(proc.stderr.strip()[-600:])
+    if manifest is None:
+        log("the generator printed no JSON manifest on its last stdout line")
+        return summary("asset gen", "no-manifest", EXIT_ERROR, generator_exit=proc.returncode)
+    if not manifest.get("ok"):
+        log(f"the generator failed: {manifest.get('error', 'no reason given')}")
+        return summary("asset gen", "generator-failed", EXIT_ERROR, error=manifest.get("error", ""))
+    files = manifest.get("files") or []
+    if not files:
+        log("the manifest lists no files")
+        return summary("asset gen", "empty-manifest", EXIT_ERROR)
+    root = work.resolve()
+    for f in files:
+        target = (root / f.get("path", "")).resolve()
+        if root not in target.parents or not target.is_file():
+            log(f"the manifest names '{f.get('path')}' which is not a file inside the output directory")
+            return summary("asset gen", "bad-manifest", EXIT_ERROR, path=f.get("path"))
+    dest = project_dir / "assets" / "generated" / req["id"]
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    imported = []
+    for f in files:
+        src = root / f["path"]
+        target = dest / f["path"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, target)
+        imported.append(target)
+    meta = {"request": {k: v for k, v in req.items() if k != "output_dir"}, "generator": manifest.get("generator", generator.stem),
+            "meta": manifest.get("meta", {}), "files": files, "seconds": round(time.time() - t0, 2), "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    (dest / f"{req['id']}.meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    cooked = None
+    models = [p for p in imported if p.suffix.lower() in (".glb", ".gltf")]
+    if models:
+        from .engine_run import exe_path
+        exe = exe_path(REPO)
+        if exe.exists() and (project_dir / "nova.json").exists():
+            rels = [str(m.relative_to(project_dir)).replace("\\", "/") for m in models]
+            cp = subprocess.run([str(exe), "cook", str(project_dir), *rels], capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+            cooked = cp.returncode == 0
+            if not cooked:
+                log("cook failed: " + (cp.stdout.strip().splitlines() or cp.stderr.strip().splitlines() or [""])[-1])
+    reports = [validate(p) for p in imported]
+    print_report(reports)
+    full = {"request": req["id"], "files": [r.to_json() for r in reports]}
+    (dest / f"{req['id']}.validation.json").write_text(json.dumps(full, indent=1), encoding="utf-8")
+    errors = sum(len(r.errors) for r in reports)
+    warnings = sum(1 for r in reports for f in r.findings if f["severity"] == "warning")
+    code = EXIT_CHECK_FAILED if errors else EXIT_OK
+    return summary("asset gen", "failed-validation" if errors else "ok", code, id=req["id"], imported=str(dest), files=len(imported),
+                   errors=errors, warnings=warnings, cooked=cooked)
+
+
+def main(args):
+    rest = list(args.rest)
+    if rest and rest[0] == "gen":
+        return cmd_gen(rest[1:])
+    if rest and rest[0] == "validate":
+        return cmd_validate(rest[1:])
+    log("usage: nova asset gen <generator> <request.json> [...] | nova asset validate <file|dir> ...")
+    return summary("asset", "usage-error", EXIT_USAGE)

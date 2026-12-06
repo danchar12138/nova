@@ -6,11 +6,11 @@ from .common import EXIT_ERROR, EXIT_USAGE, summary
 
 # Commands that exist in the plan but are delivered in a later phase.
 PLANNED = {
-    "package": "P14", "asset": "P13",
+    "package": "P14",
 }
 
 
-PASSTHROUGH = ("run", "ctl", "test", "record", "bench", "cook", "sim", "new")
+PASSTHROUGH = ("run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset")
 
 
 def build_parser():
@@ -43,6 +43,7 @@ def build_parser():
                        ("record", "record a PNG sequence and contact sheet: nova record <project> frames=N [fps=60]"),
                        ("bench", "performance benchmark: nova bench <project> [runs=3] [frames=N]"),
                        ("sim", "headless simulations with statistics: nova sim <project> [--runs=N] [--speed=max] [--frames=N]"),
+                       ("asset", "generate and validate assets: nova asset gen <generator> <request.json> | nova asset validate <file|dir>"),
                        ("new", "create a project from a template: nova new <third-person|fps|2d|sim> <dir> [--name N]")):
         p = sub.add_parser(name, help=text)
         p.add_argument("rest", nargs=argparse.REMAINDER)

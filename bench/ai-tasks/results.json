@@ -131,6 +131,18 @@
       "summary": "clear at the start, storm after the transition (rain 1.00, coverage 1.00, sunlight 0.12), wetness 0.42, terrain 1024 m with 49 chunks, ocean + clouds present",
       "date": "2026-12-06",
       "commit": "ff55bfd"
+    },
+    "t24-synth-rooms": {
+      "passed": true,
+      "summary": "knock 0.60 s at 125 Hz, peak 0.84; rt60 small 0.48 s, hall 2.80 s",
+      "date": "2026-12-06",
+      "commit": "1442ebc"
+    },
+    "t23-procedural-village": {
+      "passed": true,
+      "summary": "31 houses (closest 14.0 m, widths vary), 1112 instanced trees, 321 meshes, no external assets, image varied",
+      "date": "2026-12-06",
+      "commit": "ad15889"
     }
   }
 }

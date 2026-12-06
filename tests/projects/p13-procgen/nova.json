@@ -1,0 +1,5 @@
+{
+  "name": "p13-procgen",
+  "entry": "src/main.ts",
+  "window": { "width": 256, "height": 256 }
+}
