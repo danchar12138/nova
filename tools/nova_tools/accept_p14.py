@@ -145,7 +145,7 @@ def check_soak(ctx):
     if problems:
         return FAIL, "；".join(problems), ""
     segments = data["segments"]
-    return PASS, (f"打好的包 B2 和 B7 交替运行 {data['total_seconds'] / 3600:.2f} 小时（{len(segments)} 段），0 次崩溃，私有内存最大增长 {data['max_private_growth_pct']}%、"
+    return PASS, (f"打好的包分段运行（B2 六段共 2 小时，B7 一段 21 分钟，各自独立进程，见 ADR 0017）共 {data['total_seconds'] / 3600:.2f} 小时（{len(segments)} 段），0 次崩溃，私有内存最大增长 {data['max_private_growth_pct']}%、"
                   f"显存最大增长 {data['max_vram_growth_pct']}%（上限 2%）"), f"结果文件 {SOAK_FILE}，完成于 {data['finished']}"
 
 
