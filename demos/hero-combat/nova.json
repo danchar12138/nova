@@ -1,0 +1,39 @@
+{
+  "name": "hero-combat",
+  "entry": "src/main.ts",
+  "window": {
+    "width": 2560,
+    "height": 1440,
+    "title": "Hero Combat"
+  },
+  "render": {
+    "mode": "hybrid",
+    "upscaler": "dlss",
+    "quality": "quality"
+  },
+  "golden": {
+    "frame": 700,
+    "flip_max": 0.09,
+    "args": [
+      "res=1280x720",
+      "view=autoplay"
+    ]
+  },
+  "package": {
+    "version": "1.0.0",
+    "company": "nova demos",
+    "description": "Third person action combat demo made only from code",
+    "frames": 600,
+    "record": [
+      [
+        "mode=raster"
+      ],
+      [
+        "view=autoplay"
+      ],
+      [
+        "input=replays/showcase.json"
+      ]
+    ]
+  }
+}

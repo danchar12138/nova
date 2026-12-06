@@ -63,7 +63,7 @@ export const PROPS: PropSpec[] = [
     wall(0, 3, 13), wall(-9, -8, 14), wall(9, -7, 15), wall(-14.5, -11, 16, true),
 ];
 
-export const HERO_START: V3 = [0, 0, 12];
+export const HERO_START: V3 = [0, 0, 10];
 
 /** Spawn points of the enemies (index = enemy id), by kind. */
 export interface EnemySpawn { kind: "grunt" | "brute" | "drone"; position: V3 }
