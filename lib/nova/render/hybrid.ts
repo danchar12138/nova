@@ -33,6 +33,8 @@ export class HybridTargets {
     private touchUav: ComputePipeline | null = null;
     private composite: ComputePipeline | null = null;
     private values = new Array<number>(73).fill(0);
+    private tableData = new Uint32Array(16).fill(0xffffffff);
+    private lightsKey = "";
 
     /** Creates (or resizes) the targets and returns the heap index of the table the resolve pass reads them through. */
     ensure(width: number, height: number): number {
@@ -51,13 +53,25 @@ export class HybridTargets {
             this.diffuseOut = make("rgba16float", "diffuse denoised");
             this.specularOut = make("rgba16float", "specular denoised");
             this.table ??= createBuffer({ size: 64, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova hybrid table" });
-            const t = new Uint32Array(16).fill(0xffffffff);
+            const t = this.tableData;
+            t.fill(0xffffffff);
+            this.lightsKey = "";
             [this.diffuseSignal, this.specularSignal, this.normalRoughness, this.viewZ, this.diffuseFactor, this.specularFactor, this.emission]
                 .forEach((tex, i) => { t[i] = tex.uavIndex; });
             this.table.write(t);
             this.size = key;
         }
         return this.table!.srvIndex;
+    }
+
+    /** Publishes the ReSTIR DI results (heap indices of the diffuse and specular light textures) to the resolve pass; null: none this frame. */
+    publishLights(indices: readonly [number, number] | null): void {
+        const key = indices ? `${indices[0]},${indices[1]}` : "";
+        if (key === this.lightsKey || !this.table) return;
+        this.lightsKey = key;
+        this.tableData[7] = indices ? indices[0] : 0xffffffff;
+        this.tableData[8] = indices ? indices[1] : 0xffffffff;
+        this.table.write(this.tableData);
     }
 
     /** Puts the signal targets in the read-write state the resolve pass needs (it reaches them through the table). Call right before it. */

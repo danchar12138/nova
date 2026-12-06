@@ -1,0 +1,7 @@
+{
+  "name": "b4-lights",
+  "entry": "src/main.ts",
+  "window": { "width": 2560, "height": 1440, "title": "B4 light stress" },
+  "render": { "mode": "hybrid" },
+  "bench": { "gpu_ms_p95": 16.6 }
+}

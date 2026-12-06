@@ -19,6 +19,8 @@ import { display, onFrame, renderConfig, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
 import { VirtualGeometrySystem } from "./vgeo";
 import { HybridTargets } from "./hybrid";
+import { RestirDI, type RestirSettings } from "./restir";
+import { LightCloud } from "../scene/lightcloud";
 import { CASCADES, CascadedShadows } from "./shadows";
 import { ReferenceTracer } from "./reference";
 import { SceneAccel, type ReferenceMesh } from "./accel";
@@ -301,6 +303,8 @@ export class Renderer {
     private prevViewProj = new Matrix4();
     private hybridTargets: HybridTargets | null = null;
     private hybridReset = true;
+    private rtaoActive = false;
+    private readonly restirDI = new RestirDI();
     private hybridView = new Float32Array(16);
     private hybridViewPrev = new Float32Array(16);
     private hybridProj = new Float32Array(16);
@@ -347,6 +351,7 @@ export class Renderer {
             .custom("gi", () => this.runGi())
             .custom("visibility", () => this.runVisibility())
             .custom("ao", () => this.runAo())
+            .custom("restir", () => this.runRestir())
             .custom("resolve", () => this.runResolve())
             .custom("hybrid", () => this.runHybrid())
             .custom("sky", () => this.runSky())
@@ -721,6 +726,7 @@ export class Renderer {
         const meshes: Mesh[] = [];
         const lights: Light[] = [];
         const decals: Decal[] = [];
+        const lightClouds: LightCloud[] = [];
         const virtualMeshes: VirtualMesh[] = [];
         this.updateVideoMemory();
         scene.traverseVisible((o) => {
@@ -728,6 +734,7 @@ export class Renderer {
             else if (o instanceof VirtualMesh) { if (o.material.visible && o.count > 0) virtualMeshes.push(o); }
             else if (o instanceof Light) lights.push(o);
             else if (o instanceof Decal) decals.push(o);
+            else if (o instanceof LightCloud) lightClouds.push(o);
         });
 
         const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -1007,6 +1014,14 @@ export class Renderer {
             }
         }
         this.localShadowCasters = shadowCasters;
+        if (this.modeName === "hybrid") {
+            this.restirDI.update(lightClouds, drawables.filter((m) => {
+                const e = m.material.emissive;
+                return m.material.emissiveIntensity > 0 && e.r + e.g + e.b > 0;
+            }));
+        } else {
+            this.restirDI.update([], []);
+        }
         this.lightBuffer = growBuffer(this.lightBuffer, lightFloats.byteLength, "nova lights", LIGHT_FLOATS * 4);
         this.lightBuffer.write(lightFloats);
 
@@ -1073,6 +1088,7 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[16] = this.decalIndex;
         new Uint32Array(this.envData.buffer)[18] = this.ssr.tableIndex;
         new Uint32Array(this.envData.buffer)[19] = this.virtualGeometry.tableIndex;
+        new Uint32Array(this.envData.buffer)[21] = this.ao.radius;
         new Uint32Array(this.envData.buffer)[20] = this.modeName === "hybrid" && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         new Uint32Array(this.envData.buffer)[17] = this.refractive ? this.refraction.ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         this.envBuffer!.write(this.envData);
@@ -1222,8 +1238,9 @@ export class Renderer {
         if (this.modeName === "reference" || !this.hasGeometry || !this.perspective) return;
         const contact = this.shadows.active && this.shadows.contactShadows;
         if (!this.ao.enabled && !contact) return;
-        this.ao.run(this.depth, this.frameBuffer!, [this.renderWidth, this.renderHeight], this.projFocal, this.frameIndex, this.ao.enabled);
-        this.aoActive = this.ao.enabled;
+        // Hybrid mode traces its occlusion (the resolve pass); the screen space version then only serves the contact shadows.
+        this.ao.run(this.depth, this.frameBuffer!, [this.renderWidth, this.renderHeight], this.projFocal, this.frameIndex, this.ao.enabled && !this.rtaoActive);
+        this.aoActive = this.ao.enabled && !this.rtaoActive;
     }
 
     /** Probe update of the global illumination (before the lighting pass). */
@@ -1234,7 +1251,8 @@ export class Renderer {
         const on = gi.enabled && rt;
         this.reflectionsActive = this.rayTracedReflections && rt;
         this.sunRayActive = this.rtSun && rt;
-        this.traceActive = this.reflectionsActive || this.sunRayActive || (rt && this.localShadowCasters);
+        this.rtaoActive = this.modeName === "hybrid" && this.ao.enabled && rt;
+        this.traceActive = this.reflectionsActive || this.sunRayActive || this.rtaoActive || (this.modeName === "hybrid" && rt && this.restirDI.active) || (rt && this.localShadowCasters);
         this.ssrActive = this.ssr.enabled && !this.reflectionsActive && this.perspective && this.hasGeometry;
         if (on || this.traceActive) {
             this.ensureDfg();
@@ -1271,15 +1289,31 @@ export class Renderer {
         }, this.hdr, [this.renderWidth, this.renderHeight], this.frameIndex);
     }
 
+    /** Hybrid mode: ReSTIR DI over the light cloud and the emissive meshes (before the resolve pass reads the result). */
+    private runRestir(): void {
+        if (this.modeName !== "hybrid" || !this.hasGeometry || !this.traceActive || !this.restirDI.active) { this.restirDI.ran = false; return; }
+        if (this.taaReset) this.restirDI.reset();
+        this.restirDI.run({
+            frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
+            visibility: this.visibility, dfg: this.dfg, linearClamp: this.linearClamp, tlas: this.accel.tlas,
+        }, [this.renderWidth, this.renderHeight], this.camPos as [number, number, number]);
+    }
+
+    /** Settings of ReSTIR DI (hybrid mode): candidates per pixel, light grid, emissive meshes as lights. */
+    get restir(): RestirSettings { return this.restirDI.settings; }
+
     private runResolve(): void {
         if (this.modeName === "reference") return;
         this.ensureDfg();
         this.environments.build();
-        if (this.modeName === "hybrid" && this.hasGeometry) this.hybridTargets?.touch();
+        if (this.modeName === "hybrid" && this.hasGeometry) {
+            this.hybridTargets?.publishLights(this.restirDI.ran ? this.restirDI.outputs : null);
+            this.hybridTargets?.touch();
+        }
         this.resolvePipeline.dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             visibility: this.visibility, output: this.hdr.uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
-            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0), aoPower: this.ao.intensity,
+            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0), aoPower: this.ao.intensity,
             ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
             size: [this.renderWidth, this.renderHeight],
         }, [this.renderWidth, this.renderHeight]);

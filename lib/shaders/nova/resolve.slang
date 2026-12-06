@@ -36,7 +36,7 @@ struct Params
 #else
     uint2 tlas;
 #endif
-    uint flags;   // bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on, bit 3: ray traced sun shadows on, bit 4: screen space reflections on
+    uint flags;   // bit 5: ray traced ambient occlusion on (hybrid), bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on, bit 3: ray traced sun shadows on, bit 4: screen space reflections on
     float aoPower;
     uint2 size;
 };
@@ -142,10 +142,30 @@ void main(uint3 id : SV_DispatchThreadID)
 
     Surface s = ss.s;
 
+    float aoValue = 2.0;   // above 1: no occlusion term yet
     if ((p.flags & 1u) != 0)
     {
         Texture2D<float4> aoTex = p.ao;
-        float ao = pow(max(aoTex.Load(int3(id.xy, 0)).x, 1e-3), p.aoPower);
+        aoValue = aoTex.Load(int3(id.xy, 0)).x;
+    }
+#ifdef NOVA_RT
+    if ((p.flags & 32u) != 0)
+    {
+        // Ray traced ambient occlusion: one cosine weighted ray per pixel (the denoiser resolves the noise).
+        RtScene aoScene;
+        aoScene.instances = p.instances; aoScene.materials = p.materials; aoScene.lights = p.lights; aoScene.env = p.env; aoScene.tlas = p.tlas; aoScene.linearClamp = p.linearClamp;
+        Rng aoRng = makeRng(id.xy, f.frameIndex * 11u + 5u);
+        float3 at, ab;
+        orthonormalBasis(s.normal, at, ab);
+        float3 ch = cosineHemisphere(float2(nextFloat(aoRng), nextFloat(aoRng)));
+        float3 adir = at * ch.x + ab * ch.y + s.normal * ch.z;
+        bool blocked = dot(adir, geometricNormal) > 0.0 && occludedMask(aoScene, offsetOrigin(position, geometricNormal), adir, max(p.env[0].aoRadius, 0.1), 2u, aoRng);
+        aoValue = blocked ? 0.0 : 1.0;
+    }
+#endif
+    if (aoValue <= 1.0)
+    {
+        float ao = pow(max(aoValue, 1e-3), p.aoPower);
         // Multi bounce approximation (Jimenez et al.): bright surfaces receive light bounced between the occluders.
         float albedo = luminance(s.baseColor);
         float ga = 2.0404 * albedo - 0.3324, gb = -4.7951 * albedo + 0.6417, gc = 2.7552 * albedo + 0.6903;
@@ -199,8 +219,14 @@ void main(uint3 id : SV_DispatchThreadID)
     {
         // Hybrid renderer: the lighting comes out as a diffuse and a specular signal, divided by the material factors so the denoiser sees
         // (mostly) lighting only; the composite pass multiplies the denoised result with the same factors and adds the emission.
+        float3 restirDiffuse = float3(0, 0, 0), restirSpecular = float3(0, 0, 0);
+        if (hybridSlot(hy, kHybridLights) != kInvalid)
+        {
+            restirDiffuse = hybridSrv(hy, kHybridLights).Load(int3(id.xy, 0)).rgb;
+            restirSpecular = hybridSrv(hy, kHybridLightsSpecular).Load(int3(id.xy, 0)).rgb;
+        }
         HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadowA, lightShadowB,
-                                              sunRay, true, float3(0, 0, 0), float3(0, 0, 0));
+                                              sunRay, true, restirDiffuse, restirSpecular);
         float3 diffuseFactor = hybridFactor(hs.diffuseAlbedo);
         float3 specularFactor = hybridFactor(hs.specularAlbedo);
         float viewZ = mul(f.view, float4(position, 1.0)).z;

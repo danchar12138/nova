@@ -126,7 +126,7 @@ struct HybridShading
 };
 
 /// Like shadeSurface, with the diffuse and specular lobes kept apart. `restirDiffuse` / `restirSpecular` are the radiance of the local lights chosen by
-/// ReSTIR DI (when `localLights` is false the light loop is skipped and these are used instead).
+/// ReSTIR DI (the light cloud and emissive meshes); `localLights` false skips the scene's light list.
 HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection,
                                  float4 lightShadowA, float4 lightShadowB, float sunRay, bool localLights, float3 restirDiffuse, float3 restirSpecular)
 {
@@ -211,11 +211,8 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
             o.diffuse += total - spec;
         }
     }
-    else
-    {
-        o.diffuse += restirDiffuse;
-        o.specular += restirSpecular;
-    }
+    o.diffuse += restirDiffuse;
+    o.specular += restirSpecular;
     float occlusion = s.occlusion;
     float3 ambientRadiance = lerp(f.ambientGround.rgb, f.ambient.rgb, s.normal.y * 0.5 + 0.5) / kPi;
     float3 skyIrradiance = ambientRadiance;

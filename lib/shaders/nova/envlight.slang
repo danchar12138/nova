@@ -19,7 +19,7 @@ struct EnvData
     uint ssr;           // srv index of the screen space reflection table (nova/ssr), kInvalid when unused
     uint virtualGeometry;   // srv index of the table the resolve pass reads virtual geometry through (nova/vgeo), kInvalid when unused
     uint hybrid;            // srv index of the table of hybrid renderer targets (nova/hybrid), kInvalid in raster mode
-    uint pad0;
+    float aoRadius;         // ray traced ambient occlusion: ray length in meters (hybrid mode)
     uint pad1;
     uint pad2;
 };
