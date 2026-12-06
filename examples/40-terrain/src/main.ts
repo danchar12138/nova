@@ -1,3 +1,5 @@
+// Example 40: terrain and vegetation. A 4 km island (level of detail chunks with runtime albedo, wind-swept forest, grass and rocks), the FFT ocean and
+// volumetric clouds; the camera flies over the canopy. Frame counter driven, so the same frames render every time.
 import { Atmosphere, DirectionalLight, Ocean, PerspectiveCamera, Renderer, Scene, Terrain, Vegetation, VolumetricClouds, time } from "nova";
 
 const renderer = new Renderer();
