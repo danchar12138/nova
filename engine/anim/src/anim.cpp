@@ -460,6 +460,33 @@ Result<uint32_t> Animator::readSkin(uint32_t instance, uint32_t skin, float* out
     return static_cast<uint32_t>(count);
 }
 
+Result<uint32_t> Animator::readLocal(uint32_t instance, float* out, size_t capacityFloats) const {
+    auto ii = impl_->instances.find(instance);
+    if (ii == impl_->instances.end()) return makeError(err::HANDLE_1, std::format("animation instance {} does not exist", instance));
+    const size_t count = ii->second.local.size();
+    for (size_t i = 0; i < count && (i + 1) * 10 <= capacityFloats; ++i) {
+        const Pose& p = ii->second.local[i];
+        const float v[10] = {p.t.x, p.t.y, p.t.z, p.r.x, p.r.y, p.r.z, p.r.w, p.s.x, p.s.y, p.s.z};
+        std::memcpy(out + i * 10, v, sizeof v);
+    }
+    return static_cast<uint32_t>(count);
+}
+
+Result<void> Animator::writeLocal(uint32_t instance, const float* in, size_t floats) {
+    auto ii = impl_->instances.find(instance);
+    if (ii == impl_->instances.end()) return makeError(err::HANDLE_1, std::format("animation instance {} does not exist", instance));
+    Impl::Instance& inst = ii->second;
+    if (floats < inst.local.size() * 10) return makeError(err::ANIM_1, std::format("writeLocal needs {} floats (10 per node), got {}", inst.local.size() * 10, floats));
+    for (size_t i = 0; i < inst.local.size(); ++i) {
+        const float* v = in + i * 10;
+        inst.local[i].t = {v[0], v[1], v[2]};
+        inst.local[i].r = qnorm({v[3], v[4], v[5], v[6]});
+        inst.local[i].s = {v[7], v[8], v[9]};
+    }
+    Impl::computeModel(impl_->skeletons.at(inst.skeleton), inst);
+    return {};
+}
+
 Result<uint32_t> Animator::readModel(uint32_t instance, float* out, size_t capacityFloats) const {
     auto ii = impl_->instances.find(instance);
     if (ii == impl_->instances.end()) return makeError(err::HANDLE_1, std::format("animation instance {} does not exist", instance));

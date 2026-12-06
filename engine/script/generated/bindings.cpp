@@ -3475,6 +3475,41 @@ void fn_animReadModel(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_animReadLocal(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "animReadLocal(instance, out) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "animReadLocal(instance)")) return;
+    std::span<uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "animReadLocal(out)")) return;
+    auto r = api::animReadLocal(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_animWriteLocal(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "animWriteLocal(instance, data) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "animWriteLocal(instance)")) return;
+    std::span<const uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "animWriteLocal(data)")) return;
+    auto r = api::animWriteLocal(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
 void fn_animMorphWeights(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 2) {
@@ -4440,6 +4475,8 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "animEvaluate"), v8::Function::New(context, fn_animEvaluate).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "animReadSkin"), v8::Function::New(context, fn_animReadSkin).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "animReadModel"), v8::Function::New(context, fn_animReadModel).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "animReadLocal"), v8::Function::New(context, fn_animReadLocal).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "animWriteLocal"), v8::Function::New(context, fn_animWriteLocal).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "animMorphWeights"), v8::Function::New(context, fn_animMorphWeights).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "animNodeIndex"), v8::Function::New(context, fn_animNodeIndex).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "animClipDuration"), v8::Function::New(context, fn_animClipDuration).ToLocalChecked()).Check();

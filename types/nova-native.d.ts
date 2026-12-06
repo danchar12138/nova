@@ -1138,6 +1138,16 @@ export interface Native {
    */
   animReadModel(instance: number, out: ArrayBufferView | ArrayBuffer): number;
   /**
+   * Writes the local pose of all nodes (10 float32 each: translation xyz, rotation xyzw, scale xyz) into `out`; returns the node count.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animReadLocal(instance: number, out: ArrayBufferView | ArrayBuffer): number;
+  /**
+   * Replaces the local pose of all nodes (10 float32 each, see animReadLocal) and recomputes the model matrices.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  animWriteLocal(instance: number, data: ArrayBufferView | ArrayBuffer): void;
+  /**
    * Morph target weights of a node after the last evaluation (empty when no clip animates them).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */

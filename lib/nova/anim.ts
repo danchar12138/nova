@@ -74,6 +74,8 @@ export interface PlayOptions {
     fade?: number;
     /** Start time in seconds (default 0). */
     time?: number;
+    /** Start the clip again (at `time`) even when it is already the current one, crossfading from the running copy. Default false. */
+    restart?: boolean;
 }
 
 /** Options of `Animator.setLayer`: blend mode (blend, override, additive), weight and the joint subtree the layer affects. */
@@ -136,6 +138,8 @@ export class Animator {
     }
 
     get clipNames(): string[] { return [...this.clips.keys()]; }
+    /** The clip called `name` that this animator was created with. */
+    clipByName(name: string): AnimationClip { return this.clipOf(name); }
     /** Name of the base clip that is (fading) in at the moment. */
     get current(): string | null {
         let best: LayerState | null = null;
@@ -160,7 +164,7 @@ export class Animator {
     play(clip: string | AnimationClip, options: PlayOptions = {}): this {
         const c = this.clipOf(clip);
         const active = this.layers.find((l) => l.base && l.targetWeight > 0);
-        if (active && active.clip === c && !active.finished) {
+        if (active && active.clip === c && !active.finished && !options.restart) {
             if (options.speed !== undefined) active.speed = options.speed;
             return this;
         }
@@ -277,6 +281,21 @@ export class Animator {
         return target.setFromMatrixPosition(this.boneMatrix(node, scratchMatrix));
     }
 
+    /**
+     * The local pose after the last `update`: 10 floats per node (translation xyz, rotation quaternion xyzw, scale xyz). Edit it and hand it to
+     * `writeLocal` to add code-driven motion (IK, inertialization, physics blend) after the clips and before skinning.
+     */
+    readLocal(out = new Float32Array(this.skeleton.names.length * 10)): Float32Array {
+        native.animReadLocal(this.instance, out);
+        return out;
+    }
+    /** Replaces the local pose (layout of `readLocal`) and recomputes the model matrices and skin matrices. */
+    writeLocal(data: Float32Array): void {
+        native.animWriteLocal(this.instance, data);
+        this.frame++;
+        this.modelDirty = true;
+    }
+
     /** Morph target weights of a node after the last `update` (empty when no clip animates them). */
     morphWeights(node: number): number[] { return native.animMorphWeights(this.instance, node); }
 
@@ -357,6 +376,8 @@ export class DeformedGeometry extends BufferGeometry {
         this.gpu = { vertices: this.deformed, indices: shared.indices, indexCount: shared.indexCount, vertexCount: this.vertices, version: this.version, deformed: true };
         return this.gpu;
     }
+    /** Records the frame (`frameIndex + 1`) that rewrote the vertices (see GpuGeometry.skinStamp). */
+    gpuGeometryStamp(frame: number): void { if (this.gpu) this.gpu.skinStamp = frame; }
     dispose(): void {
         this.deformed?.dispose();
         this.morphBuffer?.dispose();
@@ -369,6 +390,12 @@ export class DeformedGeometry extends BufferGeometry {
 export class SkinnedMesh extends Mesh {
     readonly isSkinnedMesh = true;
     private jointBuffer: GpuBuffer | null = null;
+    /**
+     * Deform only every `updateInterval`-th frame (default 1: every frame). A crowd character far away can animate at half rate: the skinning pass and
+     * the ray tracing BLAS refit of the frames in between are saved. `updatePhase` spreads the meshes over the frames.
+     */
+    updateInterval = 1;
+    updatePhase = 0;
 
     constructor(readonly deformedGeometry: DeformedGeometry, material: Material, public animator: Animator | null, readonly skin: Skin | null) {
         super(deformedGeometry, material);
@@ -384,9 +411,12 @@ export class SkinnedMesh extends Mesh {
     }
 
     /** Runs the skinning compute shader for this frame (called by the renderer before it collects draws). */
-    updateSkin(resources: GpuSceneResources): void {
+    updateSkin(resources: GpuSceneResources, frame = 0): boolean {
         const g = this.deformedGeometry;
+        const first = !g.deformed;
         g.gpuGeometry(resources);
+        if (!first && this.updateInterval > 1 && (frame + this.updatePhase) % this.updateInterval !== 0) return false;
+        g.gpuGeometryStamp(frame);
         skinPipeline ??= createComputePipeline({ file: "nova/skin.slang", entry: "main", name: "nova skin" });
         touchPipeline ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova touch" });
         const skinned = !!(this.skin && this.animator);
@@ -419,6 +449,7 @@ export class SkinnedMesh extends Mesh {
             morphIndex0: idx.slice(0, 4), morphIndex1: idx.slice(4), morphWeight0: wt.slice(0, 4), morphWeight1: wt.slice(4),
         }, [g.vertexCount]);
         touchPipeline.dispatch({ buffer: g.deformed! }, [1]);
+        return true;
     }
 }
 

@@ -107,6 +107,18 @@
       "summary": "walls red/green, panel 255, bleeding 8.9, mode pt",
       "date": "2026-12-05",
       "commit": "aba822b"
+    },
+    "t20-materials-mtlx": {
+      "passed": true,
+      "summary": "four spheres: clear coat red, fuzz purple, transmissive glass, MaterialX gold, hybrid mode",
+      "date": "2026-12-05",
+      "commit": "31a1da1"
+    },
+    "t19-character-controller": {
+      "passed": true,
+      "summary": "WASD walk the motion matched humanoid in the right directions and it stops: W 2.04 m (dir 0.99), D 2.24 m (dir 1.0), S 2.29 m (dir 1.0), A 2.32 m (dir 1.0)",
+      "date": "2026-12-05",
+      "commit": "31a1da1"
     }
   }
 }

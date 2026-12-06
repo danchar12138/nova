@@ -3,7 +3,7 @@
 ## 先读这个
 
 - **定版计划书：[docs/PLAN.md](docs/PLAN.md)。** 它是最终目标和验收依据，正文冻结、不得修改（规则见 PLAN §1.6）。
-- **当前阶段：P11（见 PLAN §12.14）。** P0–P10 已验收（`docs/acceptance/P00.md` … `P10.md`）。每完成一个阶段，在这里更新当前阶段。
+- **当前阶段：P12（见 PLAN §12.15）。** P0–P11 已验收（`docs/acceptance/P00.md` … `P11.md`）。每完成一个阶段，在这里更新当前阶段。
 - 当前阶段的范围和验收项见 PLAN §12。不要提前实现后续阶段的功能，除非当前阶段依赖它。
 
 ## 授权（ADR 0001、ADR 0004）
@@ -47,7 +47,7 @@
 | `nova cook <项目> [资源...] [scale=x]` | 把项目里的 glTF（以及源码里写到的 `bench:` 资源）烘焙进 `.nova/cache`；按内容哈希增量，无改动时只做哈希（约 10 ms）；最后一行 JSON 含每个文件的状态和验证发现 |
 | `nova new <模板> <目录> [--name N]` | 从模板创建游戏项目：`third-person`、`fps`、`2d`、`sim`（都带测试和回放；用法见下面“玩法系统”） |
 | `nova sim <项目> [--runs=100] [--speed=max] [--frames=N] [--jobs=J] [--out=f.json]` | 无画面批量模拟：用种子 1..N 并行跑 N 局，最后一行 JSON 是游戏用 `sim.report({...})` 报告的各项指标的统计（均值、标准差、百分位；布尔的比率；字符串的计数） |
-| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P10） |
+| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P11） |
 
 其余命令（`package`、`asset`）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
 
@@ -96,7 +96,13 @@
 - **设置**：`renderer.pt.bounces`（默认 3：第一个表面之后的路径顶点数）、`renderer.pt.accumulate`（默认开）、`accumulateAfter`（48 帧）、`spp`（运行选项 `spp=N`：累积够 N 帧才允许退出，要配合 `frames`/`autoshot`）。nova.json：`ptBounces`、`ptAccumulate`、`ptAccumulateAfter`。
 - **静止累积**：视图不变（相机、灯、场景、材质都没变）时把带噪的帧加起来，满 `accumulateAfter` 帧后用平均值代替降噪图像，画面收敛到参考渲染器的结果（B2 三个机位 256 帧后 FLIP 0.046/0.047/0.060，对参考）。相机一动就回到降噪图像（`denoiser=auto|rr|nrd`，同混合模式）。
 - **虚拟网格进光追**：混合和路径追踪模式下，`VirtualMesh` 通过一个粗糙的代理网格（`VirtualMesh.rayProxy()`，约 8192 个三角形，`Mesh.rayOnly = true`：只被光线看到、不光栅化、不进阴影贴图）进入加速结构；只有用 `VirtualGeometry.bake` 烘焙的容器有代理（`open` 打开的没有）。
-- **限制**：二次顶点上只对太阳和局部灯做下一事件估计，发光网格和 `LightCloud` 只在第一个表面由 ReSTIR DI 直接采样（间接光里的发光面靠路径撞上，面板大时噪声大）；没有 ReSTIR GI/PT 的空间时间复用；没有 NRC、Mega Geometry、OMM、SER、光源 BVH（见 ADR 0013）；路径没有透射/折射。示例 `34-path-tracing`。设计与偏离见 `docs/decisions/0013-p10-path-tracing.md`、`docs/architecture/render.md`。
+- **限制**：二次顶点上只对太阳和局部灯做下一事件估计，发光网格和 `LightCloud` 只在第一个表面由 ReSTIR DI 直接采样（间接光里的发光面靠路径撞上，面板大时噪声大）；没有 ReSTIR GI/PT 的空间时间复用；没有 NRC、Mega Geometry、OMM、SER、光源 BVH（见 ADR 0013）；路径的透射/折射和次表面在 P11 加入（见下）。示例 `34-path-tracing`。设计与偏离见 `docs/decisions/0013-p10-path-tracing.md`、`docs/architecture/render.md`。
+
+**材质与角色（P11）**：`import { OpenPBRMaterial, SkinMaterial, HairMaterial, EyeMaterial, ClothMaterial, MaterialXLoader, mixMaterials, layerMaterials, createHumanoid, CharacterController, humanoidMotionDatabase, FullBodyIK, FaceRig, Hair, createCape, PhysicalAnimation } from "nova"`。
+- **材质**：四种渲染模式共用一个 BSDF（基底 + 次表面 + GGX 各向异性 + 薄膜 + 清漆 + 绒面 + 透射；头发另有 Marschner 式模型）。`OpenPBRMaterial` 的参数用 OpenPBR 的名字（`coatWeight`、`fuzzWeight`、`thinFilmWeight`、`subsurfaceWeight`、`transmissionWeight`、`specularRoughnessAnisotropy`…）；视差遮蔽用 `heightMap` + `heightScale`，细节法线用 `detailNormalMap`。`new MaterialXLoader().load("assets/x.mtlx").materials.get("名字")` 导入 MaterialX（子集，节点图里不认识的节点给警告，不生成 Slang）；`mixMaterials(a, b, t)` / `layerMaterials(base, [{ material, coverage }])` 混合与分层。示例 `35-materials`；B8 基准 `bench/scenes/b8-materials`（对 CPU 参考的 FLIP）。
+- **角色**（`docs/architecture/character.md`）：`createHumanoid()` 给一个程序化人形（骨架 + 蒙皮网格 + 面部变形目标 + 眼球 + 走/跑/停/站片段，不需要任何素材）；**运动匹配控制器**：`const ctl = new CharacterController(hero, humanoidMotionDatabase(hero)); ctl.setInput([vx, vz]); ctl.update(dt);`（世界速度，米/秒；内部搜索、移动根、脚锁定、同步 `hero.root`；`ctl.position`、`ctl.speed`、`ctl.clipName`）。要用自己的片段：`new MotionDatabase(skeleton, [{ clip, loop, speed(t) }])`。`FullBodyIK`（`reach("hand.R", target)`、`look(target)`，`animator.update` 之后 `solve()`）、`FaceRig`（`setExpression`、`say(viseme)`、自动眨眼）、`Hair`（发丝 + 引导线模拟 + LOD，`update(dt, camera)`）、`createCape`（布料披风）、`PhysicalAnimation`（受击弹簧偏移，`hit(joint, dir, strength)`）。示例 `36-character`；基准 `bench/scenes/b6-characters`（5 个英雄 + 50 个群众）。
+- **自己写骨骼代码**：`animator.readLocal()` / `writeLocal(data)`（每节点 10 个 float：平移、四元数、缩放）；`animator.play(clip, { restart: true, time })` 重新开始同一个片段；`SkinnedMesh.updateInterval = 2` 让远处角色隔帧蒙皮。
+- **限制**：程序化人形是人偶（脸只有变形目标和眼球）；脚锁定的腿 IK 按 `createHumanoid` 的比例写死；物理动画混合是弹簧偏移，不是 Jolt 布娃娃；布料是 CPU 的位置动力学；光栅模式的透射是屏幕空间折射（与参考差距最大）；没有 RTX NTC 和神经材质（可选项，没做）。设计与偏离见 `docs/decisions/0014-p11-materials-characters.md`。
 
 **测试原则**：只写能抓住真实故障的最少测试，开发中只验证改动的那条路径，完整的 `nova accept` 只在阶段末跑一次。
 

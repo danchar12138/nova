@@ -97,17 +97,27 @@ struct MaterialData
     float coatWeight;
     float coatRoughness;
     float ior;
-    uint flags;              // bit 0: alpha blend
-    uint pad0;
+    uint flags;              // bit 0: alpha blend, bit 1: unlit
+    uint model;              // shading model: 0 standard, 1 skin, 2 hair, 3 eye, 4 cloth (see kModel*)
     uint pad1;
     uint pad2;
-    uint tex[6];             // baseColor, metalRoughness, normal, occlusion, emissive, coat
-    uint sampler[6];
-    float4 uvTransform[6];   // scale.xy, offset.xy per slot (rotation baked into the matrix below when needed)
+    uint tex[10];            // baseColor, metalRoughness, normal, occlusion, emissive, coat, height, detail normal, subsurface mask, spare
+    uint sampler[10];
+    float4 uvTransform[10];  // scale.xy, offset.xy per slot (rotation baked into the matrix below when needed)
     float4 transmission;     // x: transmission weight, y: thickness (m), z: attenuation distance (m, 0 = none)
     float4 attenuationColor; // rgb: color the light takes on after the attenuation distance
+    float4 sheen;            // rgb: fuzz (sheen) color, w: weight
+    float4 layerA;           // x: sheen roughness, y: specular anisotropy (0..1), z: anisotropy direction (radians in the uv plane), w: thin film weight
+    float4 layerB;           // x: thin film ior, y: thin film thickness min (nm), z: max (nm), w: specular weight
+    float4 specColorSss;     // rgb: specular color, w: subsurface weight
+    float4 sssColor;         // rgb: subsurface (multiple scattering) color, w: subsurface radius (m, mean free path)
+    float4 detail;           // x: height scale (uv units at full height), y: detail normal scale, z: detail uv tiling, w: coat ior
+    float4 modelParams;      // shading model specific (hair: x shift, y azimuthal roughness; eye: x iris depth, y iris radius, z cornea ior)
+    float4 modelParams2;
+    float4 reserved[2];
 };
-static const uint kTexBaseColor = 0u, kTexMetalRough = 1u, kTexNormal = 2u, kTexOcclusion = 3u, kTexEmissive = 4u, kTexCoat = 5u;
+static const uint kTexBaseColor = 0u, kTexMetalRough = 1u, kTexNormal = 2u, kTexOcclusion = 3u, kTexEmissive = 4u, kTexCoat = 5u, kTexHeight = 6u, kTexDetailNormal = 7u, kTexSubsurface = 8u;
+static const uint kModelStandard = 0u, kModelSkin = 1u, kModelHair = 2u, kModelEye = 3u, kModelCloth = 4u;
 
 // ---- lights (StructuredBuffer<LightData>) ----------------------------------------------------------------------------
 struct LightData

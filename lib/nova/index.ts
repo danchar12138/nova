@@ -7,6 +7,7 @@ export * from "./debugview";
 export * from "./physics";
 export * from "./nav";
 export * from "./anim";
+export * from "./character";
 export * from "./ui";
 export * from "./audio";
 export * from "./save";

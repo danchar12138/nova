@@ -5,6 +5,7 @@ import nova.pbr;
 import nova.envlight;
 import nova.decals;
 import nova.vgeo;
+import nova.matfx;
 
 struct Barycentrics
 {
@@ -125,24 +126,18 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     }
 
     MaterialData m = materials[inst.material];
-    float4 baseSample = sampleSlot(m, kTexBaseColor, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
-    float4 base = m.baseColor * baseSample;
-    float4 mr = sampleSlot(m, kTexMetalRough, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
-    float occlusion = lerp(1.0, sampleSlot(m, kTexOcclusion, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1)).r, m.occlusionStrength);
-    float3 emission = m.emission.rgb * sampleSlot(m, kTexEmissive, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1)).rgb;
-
-    if (m.tex[kTexNormal] != kInvalid)
+    // The tangent frame, when a normal map, a height map, anisotropy or a shading model needs it.
+    float3 t = float3(1, 0, 0), bt = float3(0, 0, 1);
+    bool needFrame = m.tex[kTexNormal] != kInvalid || m.tex[kTexHeight] != kInvalid || m.tex[kTexDetailNormal] != kInvalid || m.layerA.y > 0.0 || m.model != 0u;
+    if (needFrame)
     {
-        float3 tn = sampleSlot(m, kTexNormal, uv, duvdx * lodScale, duvdy * lodScale, float4(0.5, 0.5, 1, 1)).xyz * 2.0 - 1.0;
-        tn.xy *= m.normalScale;
-        float3 t, b;
         float3 tangent = interp3(v0.tangent.xyz, v1.tangent.xyz, v2.tangent.xyz, bary.lambda);
         float handed = v0.tangent.w;
         if (handed != 0.0)
         {
             t = normalize(mul((float3x3)inst.world, tangent));
             t = normalize(t - n * dot(n, t));
-            b = cross(n, t) * handed * (((inst.flags & kInstanceMirrored) != 0) ? -1.0 : 1.0);
+            bt = cross(n, t) * handed * (((inst.flags & kInstanceMirrored) != 0) ? -1.0 : 1.0);
         }
         else
         {
@@ -150,12 +145,34 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
             float3 dp2perp = cross(dpdy, n);
             float3 dp1perp = cross(n, dpdx);
             t = dp2perp * duvdx.x + dp1perp * duvdy.x;
-            b = dp2perp * duvdx.y + dp1perp * duvdy.y;
-            float invmax = rsqrt(max(dot(t, t), dot(b, b)));
+            bt = dp2perp * duvdx.y + dp1perp * duvdy.y;
+            float invmax = rsqrt(max(max(dot(t, t), dot(bt, bt)), 1e-20));
             t *= invmax;
-            b *= invmax;
+            bt *= invmax;
         }
-        n = normalize(t * tn.x + b * tn.y + n * tn.z);
+        float3 viewTS = float3(dot(viewDir, t), dot(viewDir, bt), dot(viewDir, n));
+        if (m.tex[kTexHeight] != kInvalid && m.detail.x != 0.0)
+            uv = matParallaxUv(m, uv, duvdx * lodScale, duvdy * lodScale, viewTS);
+        if (m.model == kModelEye)
+            uv = matEyeUv(m, uv, viewTS);
+    }
+    float4 baseSample = sampleSlot(m, kTexBaseColor, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
+    float4 base = m.baseColor * baseSample;
+    float4 mr = sampleSlot(m, kTexMetalRough, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
+    float occlusion = lerp(1.0, sampleSlot(m, kTexOcclusion, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1)).r, m.occlusionStrength);
+    float3 emission = m.emission.rgb * sampleSlot(m, kTexEmissive, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1)).rgb;
+
+    if (m.tex[kTexNormal] != kInvalid || m.tex[kTexDetailNormal] != kInvalid)
+    {
+        float3 tn = float3(0, 0, 1);
+        if (m.tex[kTexNormal] != kInvalid)
+        {
+            tn = sampleSlot(m, kTexNormal, uv, duvdx * lodScale, duvdy * lodScale, float4(0.5, 0.5, 1, 1)).xyz * 2.0 - 1.0;
+            tn.xy *= m.normalScale;
+        }
+        if (m.tex[kTexDetailNormal] != kInvalid)
+            tn = matDetailNormal(m, uv, duvdx * lodScale, duvdy * lodScale, normalize(tn));
+        n = normalize(t * tn.x + bt * tn.y + n * tn.z);
     }
 
     float roughness = saturate(m.roughness * mr.g);
@@ -168,6 +185,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
         base.rgb = ds.baseColor; n = ds.normal; roughness = ds.roughness; metalness = ds.metalness; emission = ds.emission;
     }
 
+    o.s = surfaceDefaults();
     o.s.baseColor = base.rgb;
     o.s.metalness = metalness;
     o.s.roughness = roughness;
@@ -179,6 +197,8 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     o.s.coatRoughness = m.coatRoughness;
     o.s.ior = m.ior;
     o.s.opacity = base.a;
+    applyMaterialExt(m, t, bt, o.s);
+    o.s.transmission = m.transmission.x;
     o.position = position;
     o.viewDir = viewDir;
     o.instanceFlags = inst.flags;

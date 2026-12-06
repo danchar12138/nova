@@ -12,6 +12,9 @@ export type Side = 0 | 1 | 2;
 /** Constructor parameters: any public property of the material class. */
 export type MaterialParameters<T> = { [K in keyof T]?: T[K] extends (...a: never[]) => unknown ? never : T[K] extends Color ? Color | number | string : T[K] };
 
+/** The shading models of the engine (MaterialData.model): `standard` is OpenPBR; the others add what a body part needs. */
+export type ShadingModel = "standard" | "skin" | "hair" | "eye" | "cloth";
+
 /** Base class of materials. */
 export class Material {
     readonly isMaterial = true;
@@ -94,6 +97,13 @@ export class MeshStandardMaterial extends Material {
     alphaMap: Texture | null = null;
     envMapIntensity = 1;
     flatShading = false;
+    /** Height map for parallax occlusion mapping (r = height, 1 = the top); `heightScale` is the depth in uv units (0.05 is a deep relief). */
+    heightMap: Texture | null = null;
+    heightScale = 0.04;
+    /** Tiled normal map added on top of `normalMap` (fine detail such as skin pores); `detailNormalTiling` repeats it over the uv range. */
+    detailNormalMap: Texture | null = null;
+    detailNormalScale = 1;
+    detailNormalTiling = 8;
     constructor(parameters?: MaterialParameters<MeshStandardMaterial>) {
         super();
         this.type = "MeshStandardMaterial";
@@ -129,7 +139,7 @@ export class MeshPhongMaterial extends MeshStandardMaterial {
     set shininess(v: number) { this.shininessValue = v; this.roughness = Math.sqrt(2 / (v + 2)); }
 }
 
-/** MeshStandardMaterial plus the extended layers (clear coat, sheen, transmission, iridescence, anisotropy). P4 renders clear coat; the rest are stored and used from P11. */
+/** MeshStandardMaterial plus the extended layers (clear coat, sheen, transmission, iridescence, anisotropy); all of them are rendered (OpenPBR coat, fuzz, transmission, thin film, anisotropy). */
 export class MeshPhysicalMaterial extends MeshStandardMaterial {
     readonly isMeshPhysicalMaterial = true;
     clearcoat = 0;
@@ -159,7 +169,11 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     }
 }
 
-/** The OpenPBR subset (names follow the OpenPBR 1.1 specification, camelCased). */
+/**
+ * OpenPBR (names follow the OpenPBR 1.1 specification, camelCased): base (diffuse + metal), specular with anisotropy, coat, fuzz, thin film,
+ * subsurface, transmission and emission, rendered identically by the four render modes (subsurface and transmission are paths in the path tracing
+ * modes; the rasterizer approximates them, see docs/architecture/render.md). Not implemented: dispersion, thin walled geometry, coat darkening.
+ */
 export class OpenPBRMaterial extends Material {
     readonly isOpenPBRMaterial = true;
     baseWeight = 1;
@@ -170,24 +184,119 @@ export class OpenPBRMaterial extends Material {
     specularColor = new Color(1, 1, 1);
     specularRoughness = 0.3;
     specularIor = 1.5;
+    /** 0..1: stretches the highlight along `anisotropyAngle` (OpenPBR specular_roughness_anisotropy). */
+    specularRoughnessAnisotropy = 0;
+    /** Direction of the stretch, radians in the uv plane (0 = along the u axis / the tangent). */
+    anisotropyAngle = 0;
     /** glTF-style metallic-roughness texture: roughness in G, metalness in B. */
     metalRoughnessMap: Texture | null = null;
     normalMap: Texture | null = null;
     normalScale = 1;
     occlusionMap: Texture | null = null;
+    /** Height map (r = height) for parallax occlusion mapping, `heightScale` deep in uv units. */
+    heightMap: Texture | null = null;
+    heightScale = 0.04;
+    /** Tiled detail normal map blended onto the normal map (UDN), repeated `detailNormalTiling` times over the uv range. */
+    detailNormalMap: Texture | null = null;
+    detailNormalScale = 1;
+    detailNormalTiling = 8;
     coatWeight = 0;
     coatColor = new Color(1, 1, 1);
     coatRoughness = 0;
     coatIor = 1.6;
+    /** Fuzz: the sheen of cloth and velvet (OpenPBR fuzz_*). */
+    fuzzWeight = 0;
+    fuzzColor = new Color(1, 1, 1);
+    fuzzRoughness = 0.5;
+    /** Thin film interference (soap bubbles, oil, beetle shells): thickness in nm. */
+    thinFilmWeight = 0;
+    thinFilmThickness = 400;
+    thinFilmIor = 1.4;
+    /** Subsurface scattering: `subsurfaceColor` is the albedo of the medium, `subsurfaceRadius` the mean free path in metres. */
+    subsurfaceWeight = 0;
+    subsurfaceColor = new Color(0.8, 0.8, 0.8);
+    subsurfaceRadius = 0.01;
+    /** Transmission through a closed object: `transmissionColor` is the color the light takes on after `transmissionDepth` metres of travel. */
+    transmissionWeight = 0;
+    transmissionColor = new Color(1, 1, 1);
+    transmissionDepth = 0;
+    /** Depth of the object in metres for the rasterizer's screen space refraction (the exit point of the refracted ray and the absorption path); the path tracers trace the real object. */
+    transmissionThickness = 0.3;
     /** Emitted luminance in nit (cd/m^2) = `emissionLuminance` * `emissionColor`. */
     emissionColor = new Color(1, 1, 1);
     emissionLuminance = 0;
     emissionMap: Texture | null = null;
     geometryOpacity = 1;
+    /** Shading model: `standard`, `skin`, `hair`, `eye` or `cloth` (the characters' models; see SkinMaterial, HairMaterial, EyeMaterial, ClothMaterial). */
+    shadingModel: ShadingModel = "standard";
+    /** Parameters of the shading model: hair: [cuticle tilt (rad), azimuthal width]; eye: [iris depth (uv), iris radius (uv), cornea ior]. */
+    modelParams: [number, number, number, number] = [0, 0, 0, 0];
     constructor(parameters?: MaterialParameters<OpenPBRMaterial>) {
         super();
         this.type = "OpenPBRMaterial";
         this.setValues(parameters as Record<string, unknown>);
+    }
+}
+
+/** Human skin: subsurface scattering (red scatters farthest), a second, glossier specular lobe through a thin oily coat, and pore-sized detail normals. */
+export class SkinMaterial extends OpenPBRMaterial {
+    readonly isSkinMaterial = true;
+    constructor(parameters?: MaterialParameters<SkinMaterial>) {
+        super({
+            baseColor: new Color(0.78, 0.55, 0.45), specularRoughness: 0.45, specularIor: 1.4,
+            subsurfaceWeight: 0.8, subsurfaceColor: new Color(0.9, 0.45, 0.3), subsurfaceRadius: 0.004,
+            coatWeight: 0.35, coatRoughness: 0.25, coatIor: 1.4,
+        });
+        this.type = "SkinMaterial";
+        this.shadingModel = "skin";
+        this.setValues(parameters as Record<string, unknown>);
+    }
+}
+
+/**
+ * Hair fibre (shading model hair): Marschner style R, TT and TRT lobes. `baseColor` is the hair color (absorption), `specularRoughness` the width of
+ * the highlights, `cuticleTilt` the tilt of the scales in radians (shifts the highlights along the strand). Use it on HairStrands.
+ */
+export class HairMaterial extends OpenPBRMaterial {
+    readonly isHairMaterial = true;
+    constructor(parameters?: MaterialParameters<HairMaterial> & { cuticleTilt?: number }) {
+        const { cuticleTilt, ...rest } = (parameters ?? {}) as Record<string, unknown> & { cuticleTilt?: number };
+        super({ baseColor: new Color(0.32, 0.18, 0.1), specularRoughness: 0.35, specularIor: 1.55 });
+        this.type = "HairMaterial";
+        this.shadingModel = "hair";
+        this.side = DoubleSide;
+        this.modelParams = [cuticleTilt ?? 0.05, 0.3, 0, 0];
+        this.setValues(rest);
+    }
+}
+
+/**
+ * Eye (shading model eye) for the mesh of `createEyeball`: planar uv with the iris at the center of the texture; the iris is seen refracted through
+ * the cornea (parallax by `irisDepth`, a smooth cornea coat with the index 1.376).
+ */
+export class EyeMaterial extends OpenPBRMaterial {
+    readonly isEyeMaterial = true;
+    constructor(parameters?: MaterialParameters<EyeMaterial> & { irisDepth?: number; irisRadius?: number }) {
+        const { irisDepth, irisRadius, ...rest } = (parameters ?? {}) as Record<string, unknown> & { irisDepth?: number; irisRadius?: number };
+        super({ baseColor: new Color(1, 1, 1), specularRoughness: 0.35, coatWeight: 1, coatRoughness: 0.02, coatIor: 1.376 });
+        this.type = "EyeMaterial";
+        this.shadingModel = "eye";
+        this.modelParams = [irisDepth ?? 0.06, irisRadius ?? 0.22, 1.376, 0];
+        this.setValues(rest);
+    }
+}
+
+/** Cloth: a fuzz layer (velvet, cotton, wool) on a rough dielectric base. Without `fuzzColor` the fuzz is a lighter tone of the base color. */
+export class ClothMaterial extends OpenPBRMaterial {
+    readonly isClothMaterial = true;
+    constructor(parameters?: MaterialParameters<ClothMaterial>) {
+        super({ specularRoughness: 0.85, specularWeight: 0.3, fuzzWeight: 1, fuzzRoughness: 0.55 });
+        this.type = "ClothMaterial";
+        this.shadingModel = "cloth";
+        this.setValues(parameters as Record<string, unknown>);
+        if (!parameters || !("fuzzColor" in parameters)) {
+            this.fuzzColor.copy(this.baseColor).lerp(new Color(1, 1, 1), 0.5);
+        }
     }
 }
 

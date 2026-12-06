@@ -187,6 +187,8 @@ export class Renderer {
 
     private modeName: RenderMode = "raster";
     /** Hybrid and path tracing mode share the visibility buffer + ray traced lighting + denoiser pipeline. */
+    /** Transmissive materials refract the opaque scene in the forward pass (screen space); in the modes with ray tracing the resolve pass path traces the camera ray through them instead. */
+    private refractsInForward(material: Material): boolean { return isRefractive(material) && !(this.hybridLike && SceneAccel.supported); }
     private get hybridLike(): boolean { return this.modeName === "hybrid" || this.modeName === "pt"; }
     /** Settings of the real-time path tracer (`mode=pt`): bounces per path and the static accumulation. */
     readonly pt = new PtSettings();
@@ -775,14 +777,14 @@ export class Renderer {
         }
         const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
         const frustum = new Frustum().setFromProjectionMatrix(viewProj);
-        this.refractive = meshes.some((m) => m.material.visible && isRefractive(m.material));
+        this.refractive = meshes.some((m) => m.material.visible && this.refractsInForward(m.material));
         this.decalIndex = this.modeName !== "reference" ? this.decalSystem.update(decals, viewProj, this.renderWidth, this.renderHeight, this.resources) : 0xffffffff;
 
         // Skinned and morphed meshes are deformed by a compute pass before anything reads their vertices.
         let deformedNow = false;
         for (const mesh of meshes) {
-            const skinned = mesh as unknown as { isSkinnedMesh?: boolean; updateSkin?: (r: GpuSceneResources) => void };
-            if (skinned.isSkinnedMesh && mesh.material.visible) { skinned.updateSkin!(this.resources); deformedNow = true; }
+            const skinned = mesh as unknown as { isSkinnedMesh?: boolean; updateSkin?: (r: GpuSceneResources, frame: number) => boolean };
+            if (skinned.isSkinnedMesh && mesh.material.visible && skinned.updateSkin!(this.resources, this.frameIndex + 1)) deformedNow = true;
         }
 
         this.hasDeformed = deformedNow;
@@ -877,7 +879,7 @@ export class Renderer {
             let n = 0;
             for (const mesh of drawables) {
                 const geo = this.resources.getGeometry(mesh.geometry);
-                const forward = !mesh.rayOnly && (mesh.material instanceof SlangMaterial || mesh.material.transparent || isRefractive(mesh.material));
+                const forward = !mesh.rayOnly && (mesh.material instanceof SlangMaterial || mesh.material.transparent || this.refractsInForward(mesh.material));
                 const baseSphere = mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere();
                 const instanced = mesh instanceof InstancedMesh ? mesh : null;
                 const count = instanced ? instanced.count : 1;
@@ -1425,7 +1427,7 @@ export class Renderer {
     private forwardPipeline(material: Material): GraphicsPipeline {
         const slang = material instanceof SlangMaterial;
         const file = slang ? material.file : "nova/forward_standard.slang";
-        const blend = material.transparent || isRefractive(material) ? "alpha" : "none";
+        const blend = material.transparent || this.refractsInForward(material) ? "alpha" : "none";
         const depthWrite = slang ? material.depthWrite && !material.transparent : false;
         const key = `${file}|${blend}|${depthWrite}`;
         let p = this.forwardPipelines.get(key);
@@ -1447,7 +1449,7 @@ export class Renderer {
     private drawForward(): void {
         if (this.forwardList.length === 0 || this.modeName === "reference") return;
         // Opaque SlangMaterial objects first (any order, depth write), then transparent ones far to near.
-        const blended = (m: Material): boolean => m.transparent || isRefractive(m);
+        const blended = (m: Material): boolean => m.transparent || this.refractsInForward(m);
         const list = this.forwardList.slice().sort((a, b) => Number(blended(a.material)) - Number(blended(b.material)) || (blended(a.material) ? b.distance - a.distance : a.distance - b.distance));
         let captured = false;
         const engine = {
@@ -1456,7 +1458,7 @@ export class Renderer {
         };
         for (const item of list) {
             const m = item.material;
-            if (!captured && isRefractive(m)) {
+            if (!captured && this.refractsInForward(m)) {
                 // Everything drawn so far (the opaque scene) is what the refractive objects see through themselves.
                 this.refraction.capture(this.hdr, this.linearClamp);
                 captured = true;

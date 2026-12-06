@@ -52,7 +52,7 @@ void main(uint3 id : SV_DispatchThreadID)
 
     float3 P = g.position;
     float4 mat = geomB.Load(int3(id.xy, 0));
-    Surface sf;
+    Surface sf = surfaceDefaults();
     sf.baseColor = mat.rgb;
     sf.metalness = mat.a;
     sf.roughness = g.roughness;

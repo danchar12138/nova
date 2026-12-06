@@ -15,15 +15,17 @@ export const FRAME_DATA_FLOATS = 120;
 export const INSTANCE_FLOATS = 56;
 /** True for materials that need the forward pass because they refract the opaque scene (MeshPhysicalMaterial with transmission). */
 export function isRefractive(material: Material): boolean {
-    return material instanceof MeshPhysicalMaterial && material.transmission > 0;
+    return (material instanceof MeshPhysicalMaterial && material.transmission > 0) || (material instanceof OpenPBRMaterial && material.transmissionWeight > 0);
 }
 
-export const MATERIAL_FLOATS = 64;
+export const MATERIAL_FLOATS = 128;
 export const LIGHT_FLOATS = 32;
 export const VERTEX_FLOATS = 16;
 const INVALID = 0xffffffff;
 
-export const TEX_BASE_COLOR = 0, TEX_METAL_ROUGH = 1, TEX_NORMAL = 2, TEX_OCCLUSION = 3, TEX_EMISSIVE = 4, TEX_COAT = 5;
+export const TEX_BASE_COLOR = 0, TEX_METAL_ROUGH = 1, TEX_NORMAL = 2, TEX_OCCLUSION = 3, TEX_EMISSIVE = 4, TEX_COAT = 5, TEX_HEIGHT = 6, TEX_DETAIL_NORMAL = 7;
+const TEX_SLOTS = 10;
+const SHADING_MODELS: Record<string, number> = { standard: 0, skin: 1, hair: 2, eye: 3, cloth: 4 };
 
 /** GPU copy of a BufferGeometry. */
 export interface GpuGeometry {
@@ -34,6 +36,8 @@ export interface GpuGeometry {
     version: number;
     /** True when a compute pass rewrites the vertices every frame (skinned / morphed meshes): the BLAS is refitted instead of built once. */
     deformed?: boolean;
+    /** `frameIndex + 1` of the last frame that rewrote the vertices (deforming meshes): the BLAS is only refitted when it equals the current frame. */
+    skinStamp?: number;
 }
 
 /** Builds the 64-byte-per-vertex layout of common.slang and a uint32 index list. */
@@ -152,10 +156,17 @@ export class GpuSceneResources {
     packMaterial(material: Material, out: Float32Array, outU: Uint32Array, index: number): void {
         const f = index * MATERIAL_FLOATS;
         out.fill(0, f, f + MATERIAL_FLOATS);
-        const slots = new Array<Texture | null>(6).fill(null);
+        const slots = new Array<Texture | null>(TEX_SLOTS).fill(null);
         let base: [number, number, number, number] = [1, 1, 1, 1];
         let emission: [number, number, number] = [0, 0, 0];
-        let roughness = 1, metalness = 0, normalScale = 1, occlusion = 1, coatWeight = 0, coatRoughness = 0, ior = 1.5, flags = 0;
+        let roughness = 1, metalness = 0, normalScale = 1, occlusion = 1, coatWeight = 0, coatRoughness = 0, ior = 1.5, flags = 0, model = 0;
+        // The OpenPBR layers beyond the P4 subset.
+        let sheen: [number, number, number, number] = [0, 0, 0, 0], sheenRoughness = 0.3, anisotropy = 0, anisotropyAngle = 0;
+        let thinFilm = 0, thinFilmIor = 1.4, thinMin = 400, thinMax = 400, specularWeight = 1;
+        let specularColor: [number, number, number] = [1, 1, 1], subsurface = 0, subsurfaceColor: [number, number, number] = [1, 1, 1], subsurfaceRadius = 0.01;
+        let heightScale = 0, detailScale = 1, detailTiling = 1, coatIor = 1.6;
+        let modelParams: [number, number, number, number] = [0, 0, 0, 0];
+        let transmission = 0, thickness = 0, attenuationDistance = 0, attenuationColor: [number, number, number] = [1, 1, 1];
         if (material instanceof MeshBasicMaterial) {
             base = [0, 0, 0, material.opacity];
             emission = [material.color.r, material.color.g, material.color.b];
@@ -172,16 +183,27 @@ export class GpuSceneResources {
             slots[TEX_NORMAL] = material.normalMap;
             slots[TEX_OCCLUSION] = material.aoMap;
             slots[TEX_EMISSIVE] = material.emissiveMap;
+            slots[TEX_HEIGHT] = material.heightMap;
+            slots[TEX_DETAIL_NORMAL] = material.detailNormalMap;
+            heightScale = material.heightMap ? material.heightScale : 0;
+            detailScale = material.detailNormalScale; detailTiling = material.detailNormalTiling;
             if (material instanceof MeshPhysicalMaterial) {
-                coatWeight = material.clearcoat; coatRoughness = material.clearcoatRoughness; ior = material.ior;
-                out[f + 56] = material.transmission; out[f + 57] = material.thickness;
-                out[f + 58] = Number.isFinite(material.attenuationDistance) ? material.attenuationDistance : 0;
-                out.set([material.attenuationColor.r, material.attenuationColor.g, material.attenuationColor.b, 0], f + 60);
+                coatWeight = material.clearcoat; coatRoughness = material.clearcoatRoughness; ior = material.ior; coatIor = 1.5;
+                transmission = material.transmission; thickness = material.thickness;
+                attenuationDistance = Number.isFinite(material.attenuationDistance) ? material.attenuationDistance : 0;
+                attenuationColor = [material.attenuationColor.r, material.attenuationColor.g, material.attenuationColor.b];
+                sheen = [material.sheenColor.r, material.sheenColor.g, material.sheenColor.b, material.sheen];
+                sheenRoughness = material.sheenRoughness;
+                anisotropy = Math.min(1, Math.max(0, material.anisotropy)); anisotropyAngle = material.anisotropyRotation;
+                thinFilm = material.iridescence; thinFilmIor = material.iridescenceIOR;
+                thinMin = material.iridescenceThicknessRange[0]; thinMax = material.iridescenceThicknessRange[1];
+                specularWeight = material.specularIntensity;
+                specularColor = [material.specularColor.r, material.specularColor.g, material.specularColor.b];
             }
         } else if (material instanceof OpenPBRMaterial) {
             base = [material.baseColor.r * material.baseWeight, material.baseColor.g * material.baseWeight, material.baseColor.b * material.baseWeight, material.geometryOpacity];
             roughness = material.specularRoughness; metalness = material.baseMetalness; ior = material.specularIor;
-            coatWeight = material.coatWeight; coatRoughness = material.coatRoughness;
+            coatWeight = material.coatWeight; coatRoughness = material.coatRoughness; coatIor = material.coatIor;
             emission = [material.emissionColor.r * material.emissionLuminance, material.emissionColor.g * material.emissionLuminance, material.emissionColor.b * material.emissionLuminance];
             normalScale = material.normalScale;
             occlusion = material.occlusionMap ? 1 : 0;
@@ -190,28 +212,52 @@ export class GpuSceneResources {
             slots[TEX_NORMAL] = material.normalMap;
             slots[TEX_OCCLUSION] = material.occlusionMap;
             slots[TEX_EMISSIVE] = material.emissionMap;
+            slots[TEX_HEIGHT] = material.heightMap;
+            slots[TEX_DETAIL_NORMAL] = material.detailNormalMap;
+            heightScale = material.heightMap ? material.heightScale : 0;
+            detailScale = material.detailNormalScale; detailTiling = material.detailNormalTiling;
+            sheen = [material.fuzzColor.r, material.fuzzColor.g, material.fuzzColor.b, material.fuzzWeight]; sheenRoughness = material.fuzzRoughness;
+            anisotropy = Math.min(1, Math.max(0, material.specularRoughnessAnisotropy)); anisotropyAngle = material.anisotropyAngle;
+            thinFilm = material.thinFilmWeight; thinFilmIor = material.thinFilmIor; thinMin = thinMax = material.thinFilmThickness;
+            specularWeight = material.specularWeight;
+            specularColor = [material.specularColor.r, material.specularColor.g, material.specularColor.b];
+            subsurface = material.subsurfaceWeight;
+            subsurfaceColor = [material.subsurfaceColor.r, material.subsurfaceColor.g, material.subsurfaceColor.b];
+            subsurfaceRadius = material.subsurfaceRadius;
+            transmission = material.transmissionWeight; thickness = material.transmissionThickness;
+            attenuationDistance = material.transmissionDepth;
+            attenuationColor = [material.transmissionColor.r, material.transmissionColor.g, material.transmissionColor.b];
+            model = SHADING_MODELS[material.shadingModel] ?? 0;
+            modelParams = material.modelParams;
         }
         if (material.transparent) flags |= 1;
         out.set(base, f);
         out.set([...emission, 0], f + 4);
         out[f + 8] = roughness; out[f + 9] = metalness; out[f + 10] = normalScale; out[f + 11] = occlusion;
         out[f + 12] = material.alphaTest; out[f + 13] = coatWeight; out[f + 14] = coatRoughness; out[f + 15] = ior;
-        outU[f + 16] = flags;
-        for (let slot = 0; slot < 6; slot++) {
+        outU[f + 16] = flags; outU[f + 17] = model;
+        for (let slot = 0; slot < TEX_SLOTS; slot++) {
             const tex = slots[slot];
             const gpu = tex ? this.getTexture(tex) : null;
             outU[f + 20 + slot] = gpu ? gpu.srvIndex : INVALID;
-            outU[f + 26 + slot] = tex && gpu ? this.getSampler(tex).index : 0;
-            const o = f + 32 + slot * 4;
+            outU[f + 30 + slot] = tex && gpu ? this.getSampler(tex).index : 0;
+            const o = f + 40 + slot * 4;
             if (tex && gpu) {
-                const c = Math.cos(tex.rotation), s = Math.sin(tex.rotation);
-                // Rotation is not representable in the scale+offset transform; only axis-aligned UV transforms are supported in P4.
-                void c; void s;
+                // Rotation is not representable in the scale+offset transform; only axis-aligned UV transforms are supported.
                 out[o] = tex.repeat[0]; out[o + 1] = tex.repeat[1]; out[o + 2] = tex.offset[0]; out[o + 3] = tex.offset[1];
             } else {
                 out[o] = 1; out[o + 1] = 1;
             }
         }
+        out[f + 80] = transmission; out[f + 81] = thickness; out[f + 82] = attenuationDistance;
+        out.set([...attenuationColor, 0], f + 84);
+        out.set(sheen, f + 88);
+        out.set([sheenRoughness, anisotropy, anisotropyAngle, thinFilm], f + 92);
+        out.set([thinFilmIor, thinMin, thinMax, specularWeight], f + 96);
+        out.set([...specularColor, subsurface], f + 100);
+        out.set([...subsurfaceColor, subsurfaceRadius], f + 104);
+        out.set([heightScale, detailScale, detailTiling, coatIor], f + 108);
+        out.set(modelParams, f + 112);
     }
 
     materialSlot(material: Material): number | undefined {

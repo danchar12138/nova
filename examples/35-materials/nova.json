@@ -1,0 +1,7 @@
+{
+  "name": "35-materials",
+  "entry": "src/main.ts",
+  "window": { "width": 1280, "height": 720, "title": "35 Materials" },
+  "render": { "mode": "pt", "denoiser": "nrd" },
+  "golden": { "frame": 150, "flip_max": 0.05 }
+}

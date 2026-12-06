@@ -72,7 +72,7 @@ export class SceneAccel {
                 blas.build();
                 this.blas.set(geo, blas);
                 this.lastBlasBuilds++;
-            } else if (geo.deformed && dynamic !== 0) {
+            } else if (geo.deformed && dynamic !== 0 && (geo.skinStamp === undefined || geo.skinStamp === dynamic)) {
                 blas.build([], true);   // the skinning pass moved the vertices: refit
                 this.lastBlasRefits++;
             }
