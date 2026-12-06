@@ -358,6 +358,9 @@ def main(args):
             if not exe.exists():
                 log(f"{exe} does not exist: run nova package {project} first")
                 return summary("package", "error", EXIT_ERROR, message=f"{exe} is missing")
+            if not (exe.parent / "data" / "game.pak").exists():
+                log(f"{exe.parent} is not a complete package (no data\game.pak): run nova package {project} again")
+                return summary("package", "error", EXIT_ERROR, message=f"{exe.parent} is incomplete")
             exes.append(exe)
         result = package_soak.soak(exes, opts["soak"], opts["segment"], opts["result"] or REPO / "docs" / "acceptance" / "P14-soak.json", clean_env())
         ok = result["crashes"] == 0 and (result["max_private_growth_pct"] or 0) < 2 and (result["max_vram_growth_pct"] or 0) < 2
