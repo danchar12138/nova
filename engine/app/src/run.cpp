@@ -798,8 +798,9 @@ int runProject(const std::vector<std::string>& args) {
             PROCESS_MEMORY_COUNTERS_EX usage{};
             usage.cb = sizeof(usage);
             GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&usage), sizeof(usage));
-            log::info("app", "stats: frame {} private_mb {:.1f} working_set_mb {:.1f} vram_mb {:.1f}", simFrame, static_cast<double>(usage.PrivateUsage) / (1024.0 * 1024.0),
-                      static_cast<double>(usage.WorkingSetSize) / (1024.0 * 1024.0), static_cast<double>(device->videoMemoryUsageMB()));
+            log::info("app", "stats: frame {} private_mb {:.1f} working_set_mb {:.1f} vram_mb {:.1f} v8_mb {:.1f} gpu_objects {}", simFrame, static_cast<double>(usage.PrivateUsage) / (1024.0 * 1024.0),
+                      static_cast<double>(usage.WorkingSetSize) / (1024.0 * 1024.0), static_cast<double>(device->videoMemoryUsageMB()), scriptHost ? scriptHost->heapUsedMB() : 0.0,
+                      gpuLayer ? gpuLayer->debugInventory().size() : size_t{0});
         }
         if (window) {
             if (!window->pumpEvents()) {

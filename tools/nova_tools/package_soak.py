@@ -18,7 +18,9 @@ from pathlib import Path
 from .common import log
 from .engine_run import last_json
 
-STATS_RE = re.compile(r"stats: frame (\d+) private_mb ([\d.]+) working_set_mb ([\d.]+) vram_mb ([\d.]+)")
+STATS_RE = re.compile(r"stats: frame (\d+) private_mb ([\d.]+) working_set_mb ([\d.]+) vram_mb ([\d.]+)(?: v8_mb ([\d.]+) gpu_objects (\d+))?")
+# The first minutes fill the caches (terrain, vegetation, pipelines, streaming pools): growth is measured after this many seconds of a segment.
+WARMUP_SECONDS = 600
 
 
 def close_windows(pid):
@@ -69,18 +71,21 @@ def segment(exe, seconds, run_dir, env, extra_args):
             continue
         m = STATS_RE.search(record.get("msg", ""))
         if m:
-            samples.append({"t": record["t"], "frame": int(m[1]), "private_mb": float(m[2]), "working_set_mb": float(m[3]), "vram_mb": float(m[4])})
+            samples.append({"t": record["t"], "frame": int(m[1]), "private_mb": float(m[2]), "working_set_mb": float(m[3]), "vram_mb": float(m[4]),
+                            "v8_mb": float(m[5]) if m[5] else 0.0, "gpu_objects": int(m[6]) if m[6] else 0})
     crash_dir = run_dir / "crash"
     return {"exe": Path(exe).name, "seconds": round(time.time() - started), "exit": proc.returncode, "ended_early": ended_early,
             "crash_report": crash_dir.exists() and any(crash_dir.glob("*.txt")), "samples": samples, "summary": last_json(out)}
 
 
 def growth_percent(samples, key):
-    """Growth of a counter between the second and the last quarter of a run, in percent (None when there are too few samples)."""
+    """Growth of a counter after the warm-up: the median of the last quarter of the samples against the median of the first quarter, in percent
+    (None when there are too few samples)."""
+    samples = [x for x in samples if x["t"] >= WARMUP_SECONDS]
     n = len(samples)
     if n < 8:
         return None
-    early = sorted(x[key] for x in samples[n // 4: n // 2])
+    early = sorted(x[key] for x in samples[: n // 4])
     late = sorted(x[key] for x in samples[3 * n // 4:])
     a, b = early[len(early) // 2], late[len(late) // 2]
     return round((b - a) / a * 100.0, 3) if a > 0 else None
@@ -100,7 +105,7 @@ def soak(exes, total_seconds, segment_seconds, result_file, env):
                 break
             exe = exes[index % len(exes)]
             log(f"soak segment {index + 1}: {Path(exe).name} for {seconds:.0f} s")
-            segments.append(segment(exe, seconds, scratch / f"run{index}", env, ["res=1920x1080"]))
+            segments.append(segment(exe, seconds, scratch / f"run{index}", env, ["res=1920x1080", "fps=60"]))
             index += 1
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -110,7 +115,9 @@ def soak(exes, total_seconds, segment_seconds, result_file, env):
                      "ended_early": s.get("ended_early", False), "private_growth_pct": growth_percent(s["samples"], "private_mb"),
                      "vram_growth_pct": growth_percent(s["samples"], "vram_mb"),
                      "private_mb_last": s["samples"][-1]["private_mb"] if s["samples"] else None,
-                     "vram_mb_last": s["samples"][-1]["vram_mb"] if s["samples"] else None})
+                     "vram_mb_last": s["samples"][-1]["vram_mb"] if s["samples"] else None,
+                     "v8_mb_last": s["samples"][-1]["v8_mb"] if s["samples"] else None, "gpu_objects_last": s["samples"][-1]["gpu_objects"] if s["samples"] else None,
+                     "gpu_objects_growth_pct": growth_percent(s["samples"], "gpu_objects")})
     private = [r["private_growth_pct"] for r in rows if r["private_growth_pct"] is not None]
     vram = [r["vram_growth_pct"] for r in rows if r["vram_growth_pct"] is not None]
     result = {"total_seconds": round(time.time() - started), "segments": rows,

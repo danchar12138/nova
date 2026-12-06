@@ -1,0 +1,85 @@
+{
+  "total_seconds": 7219,
+  "segments": [
+    {
+      "exe": "city.exe",
+      "seconds": 1201,
+      "exit": 0,
+      "samples": 39,
+      "crash_report": false,
+      "ended_early": false,
+      "private_growth_pct": 1.862,
+      "vram_growth_pct": 0.0,
+      "private_mb_last": 720.7,
+      "vram_mb_last": 391.0
+    },
+    {
+      "exe": "b7-world.exe",
+      "seconds": 1206,
+      "exit": 0,
+      "samples": 39,
+      "crash_report": false,
+      "ended_early": false,
+      "private_growth_pct": 4.057,
+      "vram_growth_pct": 0.0,
+      "private_mb_last": 6781.6,
+      "vram_mb_last": 5347.0
+    },
+    {
+      "exe": "city.exe",
+      "seconds": 1201,
+      "exit": 0,
+      "samples": 39,
+      "crash_report": false,
+      "ended_early": false,
+      "private_growth_pct": 1.076,
+      "vram_growth_pct": 0.0,
+      "private_mb_last": 719.5,
+      "vram_mb_last": 391.0
+    },
+    {
+      "exe": "b7-world.exe",
+      "seconds": 1205,
+      "exit": 0,
+      "samples": 39,
+      "crash_report": false,
+      "ended_early": false,
+      "private_growth_pct": 4.413,
+      "vram_growth_pct": 0.0,
+      "private_mb_last": 6632.3,
+      "vram_mb_last": 5412.0
+    },
+    {
+      "exe": "city.exe",
+      "seconds": 1201,
+      "exit": 0,
+      "samples": 39,
+      "crash_report": false,
+      "ended_early": false,
+      "private_growth_pct": 1.023,
+      "vram_growth_pct": 0.0,
+      "private_mb_last": 715.0,
+      "vram_mb_last": 391.0
+    },
+    {
+      "exe": "b7-world.exe",
+      "seconds": 1206,
+      "exit": 0,
+      "samples": 39,
+      "crash_report": false,
+      "ended_early": false,
+      "private_growth_pct": 4.082,
+      "vram_growth_pct": 0.0,
+      "private_mb_last": 6745.8,
+      "vram_mb_last": 5352.0
+    }
+  ],
+  "crashes": 0,
+  "max_private_growth_pct": 4.413,
+  "max_vram_growth_pct": 0.0,
+  "games": [
+    "b7-world.exe",
+    "city.exe"
+  ],
+  "finished": "2026-12-06 06:05:28"
+}

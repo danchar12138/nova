@@ -81,6 +81,9 @@ public:
     /// `ctl eval`). Exceptions are returned as errors with the mapped TS position.
     Result<std::string> eval(const std::string& source, const std::string& name = "eval");
 
+    /// Megabytes of the V8 heap in use (the soak test of nova package logs it to tell script garbage from native growth).
+    double heapUsedMB() const;
+
     /// Runs a garbage collection (requires exposeGc).
     void collectGarbage();
 

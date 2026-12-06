@@ -740,6 +740,13 @@ bool Host::simFinished() const { return api::simFinished(); }
 bool Host::simHeld() const { return api::simHeld(); }
 int64_t Host::lastLoadUnixMs() const { return impl_->lastLoadMs; }
 
+double Host::heapUsedMB() const {
+    if (!impl_ || !impl_->isolate) return 0;
+    v8::HeapStatistics stats;
+    impl_->isolate->GetHeapStatistics(&stats);
+    return static_cast<double>(stats.used_heap_size()) / (1024.0 * 1024.0);
+}
+
 Result<std::string> Host::eval(const std::string& source, const std::string& name) {
     Impl& impl = *impl_;
     v8::Isolate::Scope isolateScope(impl.isolate);
