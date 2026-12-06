@@ -23,7 +23,13 @@ import { BufferGeometry } from "./scene/geometry";
 import type { Material } from "./scene/material";
 import { Mesh } from "./scene/mesh";
 
-/** The node hierarchy of a model with its rest pose. One per loaded file. */
+/**
+ * The node hierarchy of a model with its rest pose. One per loaded file.
+ *
+ * @example
+ * const skeleton = new Skeleton(["root", "hips"], [-1, 0], [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0.95, 0, 0, 0, 0, 1, 1, 1, 1]);
+ * const hips = skeleton.nodeIndex("hips");   // 1
+ */
 export class Skeleton {
     readonly handle: number;
     private readonly index = new Map<string, number>();
@@ -47,7 +53,13 @@ export class Skeleton {
     }
 }
 
-/** A sampled animation of a skeleton. */
+/**
+ * A sampled animation of a skeleton.
+ *
+ * @example
+ * const clip = new AnimationClip(skeleton, "lift", 1, [{ node: 1, path: "translation", times: [0, 1], values: [0, 0.95, 0, 0, 1.2, 0] }]);
+ * animator.play(clip);   // or give it to `new Animator(skeleton, [clip])` and play it by name
+ */
 export class AnimationClip {
     readonly handle: number;
     constructor(readonly skeleton: Skeleton, readonly name: string, readonly duration: number, channels: ClipChannel[]) {
@@ -55,7 +67,13 @@ export class AnimationClip {
     }
 }
 
-/** A skin: which nodes are the joints of a mesh and their inverse bind matrices. */
+/**
+ * A skin: which nodes are the joints of a mesh and their inverse bind matrices.
+ *
+ * @example
+ * const skin = new Skin(skeleton, [0, 1], new Float32Array(32));   // joint nodes and one 4x4 inverse bind matrix (16 floats) per joint
+ * console.log(skin.jointCount);   // 2
+ */
 export class Skin {
     readonly handle: number;
     constructor(readonly skeleton: Skeleton, readonly jointNodes: number[], inverseBind: Float32Array) {
@@ -328,6 +346,10 @@ export interface MorphData {
 /**
  * The geometry of a SkinnedMesh: the bind pose lives in `source`, the deformed result in a GPU buffer of its own that the renderer
  * draws. It has no CPU vertex data of its own.
+ *
+ * @example
+ * const geometry = new DeformedGeometry(baked, null, 0);   // `baked`: a BakedGeometry from the loader; no morph targets, no inflate
+ * const mesh = new SkinnedMesh(geometry, material, animator, skin);
  */
 export class DeformedGeometry extends BufferGeometry {
     readonly isDeformedGeometry = true;
@@ -386,7 +408,14 @@ export class DeformedGeometry extends BufferGeometry {
     }
 }
 
-/** A mesh deformed on the GPU by the pose of an Animator (skin) and/or by morph targets. */
+/**
+ * A mesh deformed on the GPU by the pose of an Animator (skin) and/or by morph targets.
+ *
+ * @example
+ * const mesh = new SkinnedMesh(new DeformedGeometry(baked, null, 0), material, animator, skin);
+ * mesh.updateInterval = 2;   // a far away character deforms every other frame
+ * scene.add(mesh);
+ */
 export class SkinnedMesh extends Mesh {
     readonly isSkinnedMesh = true;
     private jointBuffer: GpuBuffer | null = null;
@@ -453,5 +482,11 @@ export class SkinnedMesh extends Mesh {
     }
 }
 
-/** Linear blend of two floats; handy for blend-tree style code (`anim.setLayer("lean", clip, { weight: lerp(a, b, t) })`). */
+/**
+ * Linear blend of two floats; handy for blend-tree style code (`anim.setLayer("lean", clip, { weight: lerp(a, b, t) })`).
+ *
+ * @example
+ * const weight = lerp(0, 1, 0.25);   // 0.25
+ * animator.setLayer("lean", leanClip, { weight });
+ */
 export const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;

@@ -41,7 +41,13 @@ const STD_FLOOR = 0.08;
 
 interface DbFrame { clip: number; time: number; contact: [boolean, boolean] }
 
-/** The pose features of every frame of a set of clips. */
+/**
+ * The pose features of every frame of a set of clips.
+ *
+ * @example
+ * const db = new MotionDatabase(hero.skeleton, [{ clip: walk, loop: true, speed: () => 1.4 }]);
+ * const own = humanoidMotionDatabase(hero);   // or the database of the humanoid's own clips
+ */
 export class MotionDatabase {
     readonly frames: DbFrame[] = [];
     readonly features: Float32Array;
@@ -148,7 +154,14 @@ export interface MatchQuery {
 /** Result of `MotionMatcher.search`: the best database `frame` with its `cost`, and the cost of staying on the running clip (`stayCost`, Infinity when there is none). */
 export interface MatchResult { frame: number; cost: number; stayCost: number }
 
-/** Searches a MotionDatabase for the frame that best continues the current pose toward the wanted motion. */
+/**
+ * Searches a MotionDatabase for the frame that best continues the current pose toward the wanted motion.
+ *
+ * @example
+ * const matcher = new MotionMatcher(db);
+ * const best = matcher.search({ speed: 1.2, desiredSpeed: 3, current: -1 }, -1);
+ * console.log(db.frames[best.frame]!.clip, best.cost);
+ */
 export class MotionMatcher {
     /** Time constant (s) of the speed change the query assumes. */
     responsiveness = 0.25;
@@ -205,6 +218,11 @@ const LEG_THIGH = 0.45, LEG_SHIN = 0.43;
  * Pins the feet that stand on the ground at the place they touched down, so crossfades, speed changes and curves do not slide them: the pelvis drops
  * when a pinned foot would be out of reach and the legs are solved with two-bone IK on the local pose (readLocal / writeLocal of the Animator).
  * Made for the proportions of `createHumanoid` (thigh.X, shin.X, foot.X; the leg bones point down in the rest pose).
+ *
+ * @example
+ * const lock = new FootLock(hero);
+ * hero.animator.update(dt);
+ * lock.apply(root.x, root.z, heading, [true, false], dt);   // the left foot is on the ground, the right one swings
  */
 export class FootLock {
     readonly feet: FootState[] = [{ pinned: false, pin: [0, 0], weight: 0 }, { pinned: false, pin: [0, 0], weight: 0 }];

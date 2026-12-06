@@ -6,7 +6,13 @@ import type { Texture } from "./texture";
 
 let nextMaterialId = 1;
 
-/** Face culling sides (Three.js values): 0 draws the front faces, 1 the back faces, 2 both. */
+/**
+ * Face culling sides (Three.js values): 0 draws the front faces, 1 the back faces, 2 both.
+ *
+ * @example
+ * const leaf = new MeshStandardMaterial({ color: 0x4a8a3a, side: DoubleSide });   // BackSide draws the back faces only
+ * leaf.side = FrontSide;
+ */
 export const FrontSide = 0, BackSide = 1, DoubleSide = 2;
 /** A face side: {@link FrontSide} (0), {@link BackSide} (1) or {@link DoubleSide} (2). */
 export type Side = 0 | 1 | 2;
@@ -258,6 +264,9 @@ export class SkinMaterial extends OpenPBRMaterial {
 /**
  * Hair fibre (shading model hair): Marschner style R, TT and TRT lobes. `baseColor` is the hair color (absorption), `specularRoughness` the width of
  * the highlights, `cuticleTilt` the tilt of the scales in radians (shifts the highlights along the strand). Use it on HairStrands.
+ *
+ * @example
+ * const hair = new HairMaterial({ baseColor: new Color(0x3a2418), specularRoughness: 0.35, cuticleTilt: 0.07 });
  */
 export class HairMaterial extends OpenPBRMaterial {
     readonly isHairMaterial = true;

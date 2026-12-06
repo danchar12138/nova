@@ -23,7 +23,13 @@ export interface DdgiInputs {
     linearClamp: GpuSampler;
 }
 
-/** Settings of the probe grid (`renderer.gi`). Changing the counts, cascades or ray count recreates the grid. */
+/**
+ * Settings of the probe grid (`renderer.gi`). Changing the counts, cascades or ray count recreates the grid.
+ *
+ * @example
+ * renderer.gi.raysPerProbe = 96;
+ * renderer.gi.enabled = false;   // fall back to the uniform ambient and the environment light
+ */
 export class GlobalIllumination {
     /** Probes are traced and used for lighting; off = the uniform ambient and the environment light the surfaces without occlusion. */
     enabled = true;

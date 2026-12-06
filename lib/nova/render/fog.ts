@@ -10,7 +10,12 @@ import { PostEffect, type PostContext } from "./post";
 
 const PARAM_FLOATS = 24;
 const VOLUME_FLOATS = 20;
-/** Largest number of local fog volumes. */
+/**
+ * Largest number of local fog volumes.
+ *
+ * @example
+ * if (volumes.length < MAX_FOG_VOLUMES) renderer.fog.add(volume);
+ */
 export const MAX_FOG_VOLUMES = 64;
 
 /** Options of a {@link FogVolume}. */

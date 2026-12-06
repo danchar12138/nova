@@ -14,7 +14,12 @@ export type EmissiveMaterial = { emissive: { r: number; g: number; b: number }; 
 const GRID_X = 64, GRID_Y = 32, GRID_Z = 64;
 const MAX_TRIANGLES = 262144;
 
-/** Settings of ReSTIR DI (`renderer.restir`). */
+/**
+ * Settings of ReSTIR DI (`renderer.restir`).
+ *
+ * @example
+ * renderer.restir.candidates = 16;   // more candidates per pixel: less noise, more cost
+ */
 export class RestirSettings {
     /** Whether the light cloud and emissive meshes light the scene. */
     enabled = true;
@@ -51,7 +56,14 @@ interface RestirInputs {
     tlas: unknown;
 }
 
-/** ReSTIR direct lighting for very many small lights: `update` gathers the lights, `run` resamples them with ray traced shadows and `outputs` gives the diffuse and specular results. */
+/**
+ * ReSTIR direct lighting for very many small lights: `update` gathers the lights, `run` resamples them with ray traced shadows and `outputs` gives the diffuse and specular results.
+ *
+ * @example
+ * const restir = new RestirDI();
+ * restir.update(lightClouds, emissiveMeshes);   // gathers the lights
+ * if (restir.active) console.log(restir.lightCount);
+ */
 export class RestirDI {
     readonly settings = new RestirSettings();
     private params: GpuBuffer | null = null;

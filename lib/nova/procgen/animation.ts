@@ -14,7 +14,12 @@ export interface SpringOptions {
     damping?: number;
 }
 
-/** Advances a damped harmonic oscillator exactly: returns [position, velocity] after `dt` toward `target`. */
+/**
+ * Advances a damped harmonic oscillator exactly: returns [position, velocity] after `dt` toward `target`.
+ *
+ * @example
+ * [x, v] = springStep(x, v, target, dt, 3, 1);   // 3 Hz, critically damped; exact for any dt
+ */
 export function springStep(value: number, velocity: number, target: number, dt: number, frequency: number, damping: number): [number, number] {
     const w = 2 * Math.PI * Math.max(frequency, 1e-4), z = Math.max(damping, 0);
     const x = value - target;
@@ -34,7 +39,13 @@ export function springStep(value: number, velocity: number, target: number, dt: 
     return [target + c1 * e1 + c2 * e2, c1 * l1 * e1 + c2 * l2 * e2];
 }
 
-/** A scalar spring. */
+/**
+ * A scalar spring.
+ *
+ * @example
+ * const follow = new Spring(0, { frequency: 4, damping: 0.8 });
+ * onFrame(() => { mesh.position.x = follow.update(time.delta, target); });
+ */
 export class Spring {
     value: number;
     velocity = 0;
@@ -52,7 +63,13 @@ export class Spring {
     }
 }
 
-/** A spring on three numbers (a position, a color ...). */
+/**
+ * A spring on three numbers (a position, a color ...).
+ *
+ * @example
+ * const aim = new SpringVec3([0, 0, 0], { frequency: 6 });
+ * const [x, y, z] = aim.update(time.delta, [1, 2, 3]);
+ */
 export class SpringVec3 {
     value: [number, number, number];
     velocity: [number, number, number] = [0, 0, 0];
@@ -97,6 +114,11 @@ export interface Foot {
 /**
  * A procedural gait: feet stay where they land; when the body leaves a foot's rest position by more than `stepDistance` and the neighbouring leg is
  * planted, the foot swings (smooth arc) to a spot ahead of the body. Legs alternate by always asking whether diagonal legs are planted.
+ *
+ * @example
+ * const gait = new ProceduralGait({ legs: [{ x: -0.3, z: 0.4 }, { x: 0.3, z: 0.4 }, { x: -0.3, z: -0.4 }, { x: 0.3, z: -0.4 }] });
+ * gait.update(time.delta, [body.x, body.y, body.z], yaw);
+ * const [fx, fy, fz] = gait.feet[0]!.position;   // where to put the first foot
  */
 export class ProceduralGait {
     readonly feet: Foot[];

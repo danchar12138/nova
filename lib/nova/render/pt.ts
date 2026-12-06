@@ -5,7 +5,14 @@
 import { holdExit, renderConfig } from "../app";
 import { ComputePipeline, GpuTexture, TextureUsage, createComputePipeline, createTexture } from "../gpu";
 
-/** Settings of the real-time path tracer (`renderer.pt`). */
+/**
+ * Settings of the real-time path tracer (`renderer.pt`).
+ *
+ * @example
+ * renderer.mode = "pt";
+ * renderer.pt.bounces = 4;
+ * renderer.pt.accumulate = true;   // converge toward the reference while the view stands still
+ */
 export class PtSettings {
     /** Path vertices after the first surface: 1 = one bounce (like hybrid mode's GI), each further one adds a scattering event. Default 3. */
     bounces = (renderConfig.extra.ptBounces as number | undefined) ?? 3;
@@ -17,7 +24,14 @@ export class PtSettings {
     spp = renderConfig.spp;
 }
 
-/** Static accumulation of the real-time path tracer. */
+/**
+ * Static accumulation of the real-time path tracer.
+ *
+ * @example
+ * const accumulator = new PtAccumulator();
+ * accumulator.begin(viewKey, [width, height], renderer.pt);   // restarts the sum when `viewKey` changed
+ * accumulator.add(hdr, [width, height]);
+ */
 export class PtAccumulator {
     /** Frames in the sum for the current view. */
     frames = 0;

@@ -16,23 +16,53 @@ export const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * 
 export const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 /** Length of a vector. */
 export const len = (a: V3): number => Math.hypot(a[0], a[1], a[2]);
-/** Unit vector in the direction of `a` ([0, 1, 0] when `a` is too short). */
+/**
+ * Unit vector in the direction of `a` ([0, 1, 0] when `a` is too short).
+ *
+ * @example
+ * const up = norm([0, 3, 0]);   // [0, 1, 0]
+ */
 export const norm = (a: V3): V3 => { const l = len(a); return l > 1e-12 ? mul(a, 1 / l) : [0, 1, 0]; };
-/** Quaternion product `a * b`: applies `b` first, then `a`. */
+/**
+ * Quaternion product `a * b`: applies `b` first, then `a`.
+ *
+ * @example
+ * const q = qmul(a, b);   // rotate by b, then a
+ */
 export const qmul = (a: Q4, b: Q4): Q4 => [
     a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
     a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
-/** Inverse of a unit quaternion (its conjugate). */
+/**
+ * Inverse of a unit quaternion (its conjugate).
+ *
+ * @example
+ * const identity = qmul(qinv(q), q);   // [0, 0, 0, 1]
+ */
 export const qinv = (q: Q4): Q4 => [-q[0], -q[1], -q[2], q[3]];
-/** Quaternion for a rotation of `angle` radians about the unit vector `axis`. */
+/**
+ * Quaternion for a rotation of `angle` radians about the unit vector `axis`.
+ *
+ * @example
+ * const quarterTurn = qaxis([0, 1, 0], Math.PI / 2);   // 90 degrees about +Y
+ */
 export const qaxis = (axis: V3, angle: number): Q4 => { const s = Math.sin(angle / 2); return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(angle / 2)]; };
-/** Rotates the vector `v` by the quaternion `q`. */
+/**
+ * Rotates the vector `v` by the quaternion `q`.
+ *
+ * @example
+ * const v = qrot(qaxis([0, 1, 0], Math.PI / 2), [0, 0, 1]);   // about [1, 0, 0]
+ */
 export const qrot = (q: Q4, v: V3): V3 => {
     const u: V3 = [q[0], q[1], q[2]];
     const t = mul(cross(u, v), 2);
     return add(add(v, mul(t, q[3])), cross(u, t));
 };
-/** Shortest rotation that turns the direction `a` into the direction `b` (inputs are normalized; for opposite directions a half turn about x). */
+/**
+ * Shortest rotation that turns the direction `a` into the direction `b` (inputs are normalized; for opposite directions a half turn about x).
+ *
+ * @example
+ * const q = qfromTo([0, 0, 1], [1, 0, 0]);   // turns +Z onto +X
+ */
 export const qfromTo = (a: V3, b: V3): Q4 => {
     a = norm(a); b = norm(b);
     const d = dot(a, b);

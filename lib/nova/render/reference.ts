@@ -18,7 +18,14 @@ export interface ReferenceInputs {
     linearClamp: GpuSampler;
 }
 
-/** Settings and state of the reference path tracer (`renderer.reference`). */
+/**
+ * Settings and state of the reference path tracer (`renderer.reference`).
+ *
+ * @example
+ * renderer.mode = "reference";
+ * renderer.reference.spp = 256;           // converge to 256 samples per pixel
+ * renderer.reference.maxBounces = 6;
+ */
 export class ReferenceTracer {
     /** Samples per pixel to converge to (the engine's `spp=` option; 0 = accumulate for as long as the camera and scene stand still). */
     spp = renderConfig.spp;

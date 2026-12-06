@@ -43,7 +43,13 @@ import {
 
 /** Three.js tone mapping constants 0 to 4 (values match Three.js; modes nova does not have fall back to ACES); assign one to `Renderer.toneMapping`. */
 export const NoToneMapping = 0, LinearToneMapping = 1, ReinhardToneMapping = 2, CineonToneMapping = 3, ACESFilmicToneMapping = 4;
-/** Three.js tone mapping constants 5 to 7 (Custom, AgX, Neutral); Custom is not implemented and renders as ACES. */
+/**
+ * Three.js tone mapping constants 5 to 7 (Custom, AgX, Neutral); Custom is not implemented and renders as ACES.
+ *
+ * @example
+ * renderer.toneMapping = AgXToneMapping;
+ * renderer.toneMapping = CustomToneMapping;   // accepted, but renders as ACES
+ */
 export const CustomToneMapping = 5, AgXToneMapping = 6, NeutralToneMapping = 7;
 /** A tone mapping mode: one of the Three.js constants such as {@link ACESFilmicToneMapping}, assigned to `Renderer.toneMapping`. */
 export type ToneMapping = number;

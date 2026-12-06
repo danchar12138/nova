@@ -18,7 +18,12 @@ export interface ReferenceMesh {
     traced?: boolean;
 }
 
-/** The BLASes and the TLAS of the scene, shared by every ray traced feature of one renderer. */
+/**
+ * The BLASes and the TLAS of the scene, shared by every ray traced feature of one renderer.
+ *
+ * @example
+ * if (SceneAccel.supported) console.log(renderer.accelStats.tlas);   // what the renderer's SceneAccel did to the TLAS last frame
+ */
 export class SceneAccel {
     /** Number of instance records left out because they cannot be traced. */
     skipped = 0;

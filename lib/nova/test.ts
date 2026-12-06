@@ -52,11 +52,25 @@ it.skip = (name: string, fn: TestFn): void => {
 /** Alias of {@link it}. */
 export const test = it;
 
-/** Runs `fn` before every test of the enclosing describe. */
+/**
+ * Runs `fn` before every test of the enclosing describe.
+ *
+ * @example
+ * describe("scene", () => {
+ *     let scene: Scene;
+ *     beforeEach(() => { scene = new Scene(); });
+ *     it("starts empty", () => { expect(scene.children.length).toBe(0); });
+ * });
+ */
 export function beforeEach(fn: TestFn): void {
     currentSuite().before.push(fn);
 }
-/** Runs `fn` after every test of the enclosing describe. */
+/**
+ * Runs `fn` after every test of the enclosing describe.
+ *
+ * @example
+ * afterEach(() => { buffer.dispose(); });
+ */
 export function afterEach(fn: TestFn): void {
     currentSuite().after.push(fn);
 }
@@ -200,7 +214,13 @@ function firstFrame(error: unknown): string | undefined {
     return undefined;
 }
 
-/** Runs every registered test in order (engine internal: `nova test` calls it from the generated entry module). */
+/**
+ * Runs every registered test in order (engine internal: `nova test` calls it from the generated entry module).
+ *
+ * @example
+ * const report = await runAll();
+ * console.log(report.passed, report.failed, report.skipped);
+ */
 export async function runAll(): Promise<TestReport> {
     const filter = String((globalThis as unknown as { __novaTestFilter?: string }).__novaTestFilter ?? "");
     for (const suite of suites) {

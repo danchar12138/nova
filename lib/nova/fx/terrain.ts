@@ -67,6 +67,10 @@ export interface TerrainOptions {
 /**
  * The height of the terrain as a function of x and z: a heightmap of continents and mountains sampled at 4 m (computed once, bilinear) plus fine
  * detail noise (2 m to 0.25 m) evaluated on the fly.
+ *
+ * @example
+ * const terrain = new TerrainHeight({ seed: 7, size: 2048 });
+ * const y = terrain.heightAt(120, -40);   // metres above sea level
  */
 export class TerrainHeight {
     readonly size: number;
@@ -149,7 +153,12 @@ const SNOW: [number, number, number] = [0.93, 0.94, 0.97];
 
 const mix3 = (a: readonly number[], b: readonly number[], t: number): [number, number, number] => [a[0]! + (b[0]! - a[0]!) * t, a[1]! + (b[1]! - a[1]!) * t, a[2]! + (b[2]! - a[2]!) * t];
 
-/** The terrain layer blend (height, slope = 1 - normal.y, position): returns an sRGB color. Exported so vegetation can match the ground. */
+/**
+ * The terrain layer blend (height, slope = 1 - normal.y, position): returns an sRGB color. Exported so vegetation can match the ground.
+ *
+ * @example
+ * const rgb = terrainColor(terrain, x, z, terrain.heightAt(x, z), 1, 7);   // flat ground (normal.y = 1), sRGB 0..1
+ */
 export function terrainColor(height: HeightLike, x: number, z: number, h: number, ny: number, seed: number): [number, number, number] {
     void height;
     const patch = fbm(x * 0.02, z * 0.02, 3, seed + 1);

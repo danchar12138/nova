@@ -27,7 +27,15 @@ export interface ClothOptions {
     origin?: [number, number, number];
 }
 
-/** A position based dynamics cloth on a `columns` x `rows` particle grid; add `mesh` to the scene, pin some particles and call `update(dt)` every frame. */
+/**
+ * A position based dynamics cloth on a `columns` x `rows` particle grid; add `mesh` to the scene, pin some particles and call `update(dt)` every frame.
+ *
+ * @example
+ * const flag = new Cloth({ width: 2, height: 1.2, columns: 24, rows: 16, origin: [0, 3, 0] });
+ * flag.pinTopRow((i) => [(i / 23) * 2, 3, 0]);   // hang it from its top edge
+ * scene.add(flag.mesh);
+ * onFrame(() => flag.update(time.delta));
+ */
 export class Cloth {
     readonly mesh: Mesh;
     readonly geometry: BufferGeometry;

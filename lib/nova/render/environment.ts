@@ -5,9 +5,19 @@ import {
 } from "../gpu";
 import { Texture } from "../scene/texture";
 
-/** Number of roughness levels; level i holds roughness i / (LEVELS - 1). */
+/**
+ * Number of roughness levels; level i holds roughness i / (LEVELS - 1).
+ *
+ * @example
+ * const roughness = level / (ENV_LEVELS - 1);   // roughness of prefiltered level `level`
+ */
 export const ENV_LEVELS = 8;
-/** Bytes of one EnvData element (shaders/nova/envlight.slang). */
+/**
+ * Bytes of one EnvData element (shaders/nova/envlight.slang).
+ *
+ * @example
+ * const data = new Float32Array(ENV_DATA_BYTES / 4);   // one EnvData element
+ */
 export const ENV_DATA_BYTES = 96;
 const LEVEL_WIDTHS = [512, 256, 128, 128, 64, 64, 64, 64];
 const IRRADIANCE_WIDTH = 64;
@@ -61,7 +71,14 @@ function buildFloatMips(t: Texture): Float32Array[] {
     return mips;
 }
 
-/** Owns the environment GPU resources of a Renderer. */
+/**
+ * Owns the environment GPU resources of a Renderer.
+ *
+ * @example
+ * const cache = new EnvironmentCache();
+ * const env = cache.acquire(skyTexture);   // queues the prefilter of a new environment map
+ * cache.build();                           // runs the queued passes
+ */
 export class EnvironmentCache {
     private readonly entries = new Map<number, EnvironmentGpu>();
     private readonly prefilter: ComputePipeline;

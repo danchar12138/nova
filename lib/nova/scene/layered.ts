@@ -42,7 +42,12 @@ export function mixMaterials(a: OpenPBRMaterial, b: OpenPBRMaterial, t: number, 
     return out;
 }
 
-/** Stacks `layers` over `base`: each layer replaces the material below it by its `coverage` (0..1), applied from the first to the last. */
+/**
+ * Stacks `layers` over `base`: each layer replaces the material below it by its `coverage` (0..1), applied from the first to the last.
+ *
+ * @example
+ * const car = layerMaterials(paintedMetal, [{ material: dirt, coverage: 0.3 }]);   // 30 % dirt over the paint
+ */
 export function layerMaterials(base: OpenPBRMaterial, layers: Array<{ material: OpenPBRMaterial; coverage: number }>): OpenPBRMaterial {
     let result = base;
     for (const l of layers) result = mixMaterials(result, l.material, Math.max(0, Math.min(1, l.coverage)));

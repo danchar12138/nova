@@ -50,7 +50,14 @@ export interface UIEvent {
     document: UIDocument;
 }
 
-/** An element of a document, addressed by id. */
+/**
+ * An element of a document, addressed by id.
+ *
+ * @example
+ * const gold = hud.element("gold");   // hud: a UIDocument
+ * gold.text = 120;
+ * gold.class("low", true).style("color", "#f55");
+ */
 export class UIElement {
     constructor(readonly document: UIDocument, readonly id: string) {}
     /** The RML content (set it to replace the content; plain text works, `<`, `&` need escaping). */

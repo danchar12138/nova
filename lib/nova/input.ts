@@ -49,7 +49,13 @@ export const input = {
     },
 };
 
-/** Engine internal: applies the events of a new frame (JSON array text) and resets the per-frame state. */
+/**
+ * Engine internal: applies the events of a new frame (JSON array text) and resets the per-frame state.
+ *
+ * @example
+ * beginInputFrame(JSON.stringify([{ type: "key", key: "w", down: true }]));   // a test feeds the events of one frame
+ * console.log(input.isDown("w"));   // true
+ */
 export function beginInputFrame(eventsJson: string): void {
     pressed.clear();
     released.clear();

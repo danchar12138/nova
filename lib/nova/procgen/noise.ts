@@ -8,7 +8,13 @@
 
 const U32 = 0xffffffff;
 
-/** PCG3D hash (Jarzynski and Olano): three unsigned 32-bit lattice coordinates in, three hashed values out. */
+/**
+ * PCG3D hash (Jarzynski and Olano): three unsigned 32-bit lattice coordinates in, three hashed values out.
+ *
+ * @example
+ * const [h] = pcg3d(ix, iy, iz);
+ * const unit = h / 4294967296;   // 0..1
+ */
 export function pcg3d(x: number, y: number, z: number): [number, number, number] {
     let vx = x >>> 0, vy = y >>> 0, vz = z >>> 0;
     vx = (Math.imul(vx, 1664525) + 1013904223) >>> 0;
@@ -45,7 +51,12 @@ const GRAD: readonly (readonly [number, number, number])[] = [
     [0, 1, 1], [0, -1, 1], [0, 1, -1], [0, -1, -1], [1, 1, 0], [-1, 1, 0], [0, -1, 1], [0, -1, -1],
 ];
 
-/** Value noise: hashed values on the lattice, smoothly interpolated. Range -1..1. */
+/**
+ * Value noise: hashed values on the lattice, smoothly interpolated. Range -1..1.
+ *
+ * @example
+ * const n = value3(p.x * 0.1, p.y * 0.1, p.z * 0.1, 7);   // -1..1
+ */
 export function value3(x: number, y: number, z: number, seed = 0): number {
     const fx = Math.floor(x), fy = Math.floor(y), fz = Math.floor(z);
     const tx = fade(x - fx), ty = fade(y - fy), tz = fade(z - fz);

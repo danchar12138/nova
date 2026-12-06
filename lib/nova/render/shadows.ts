@@ -9,11 +9,24 @@ import type { PerspectiveCamera } from "../scene/camera";
 import type { DirectionalLight } from "../scene/light";
 import type { Mesh } from "../scene/mesh";
 
-/** Number of shadow cascades of the sun. */
+/**
+ * Number of shadow cascades of the sun.
+ *
+ * @example
+ * const planes = new Float32Array(CASCADES * 6 * 4);
+ * for (let c = 0; c < CASCADES; c++) shadows.planes(c, planes, c * 24);
+ */
 export const CASCADES = 4;
 const SHADOW_DATA_FLOATS = CASCADES * 16 + 4 * 6;
 
-/** Cascaded shadow maps of the sun: `update` fits the cascades to the camera frustum, `render` draws the casters of one cascade and `dataBuffer` is what the shaders read. */
+/**
+ * Cascaded shadow maps of the sun: `update` fits the cascades to the camera frustum, `render` draws the casters of one cascade and `dataBuffer` is what the shaders read.
+ *
+ * @example
+ * const shadows = new CascadedShadows();
+ * shadows.update(sun, camera, casters);   // fits the cascades to the camera frustum
+ * const data = shadows.dataBuffer;        // what the shaders read
+ */
 export class CascadedShadows {
     private maps: GpuTexture[] = [];
     private size = 0;

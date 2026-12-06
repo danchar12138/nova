@@ -70,7 +70,13 @@ export class Sphere {
     applyMatrix4(m: Matrix4): this { this.center.applyMatrix4(m); this.radius *= m.getMaxScaleOnAxis(); return this; }
 }
 
-/** A plane `normal . p + constant = 0`. */
+/**
+ * A plane `normal . p + constant = 0`.
+ *
+ * @example
+ * const ground = new Plane(new Vector3(0, 1, 0), 0);             // y = 0
+ * const height = ground.distanceToPoint(new Vector3(2, 3, 1));   // 3
+ */
 export class Plane {
     constructor(public normal = new Vector3(0, 1, 0), public constant = 0) {}
     set(normal: Vector3, constant: number): this { this.normal.copy(normal); this.constant = constant; return this; }
