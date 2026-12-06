@@ -358,8 +358,13 @@ def _p8_checks(ctx):
     return accept_p8.p8_checks(ctx)
 
 
+def _p9_checks(ctx):
+    from . import accept_p9
+    return accept_p9.p9_checks(ctx)
+
+
 SUITES = {0: ("仓库与工具链", p0_checks), 1: ("运行时核心与图形设备", _p1_checks), 2: ("脚本宿主与 L1 GPU API", _p2_checks),
-          3: ("AI 观测与控制闭环", _p3_checks), 4: ("渲染基线与场景 API", _p4_checks), 5: ("超分、帧生成与低延迟", _p5_checks), 6: ("玩法系统", _p6_checks), 7: ("高端光栅与参考路径追踪器", _p7_checks), 8: ("虚拟化几何与流送", _p8_checks)}
+          3: ("AI 观测与控制闭环", _p3_checks), 4: ("渲染基线与场景 API", _p4_checks), 5: ("超分、帧生成与低延迟", _p5_checks), 6: ("玩法系统", _p6_checks), 7: ("高端光栅与参考路径追踪器", _p7_checks), 8: ("虚拟化几何与流送", _p8_checks), 9: ("混合光追", _p9_checks)}
 
 
 def machine_description(ctx):

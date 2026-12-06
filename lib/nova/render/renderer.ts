@@ -339,6 +339,8 @@ export class Renderer {
     private resolveParams: Record<string, unknown> | null = null;
 
     constructor(options: RendererOptions = {}) {
+        // The first renderer is reachable from `nova ctl eval` and the acceptance checks as `__novaRenderer` (diagnostics only).
+        (globalThis as { __novaRenderer?: Renderer }).__novaRenderer ??= this;
         if (renderConfig.mode === "reference") {
             if (ReferenceTracer.supported) this.modeName = "reference";
             else console.error("NV-RENDER-0001: mode=reference needs a GPU with DXR 1.1 ray queries; this one has none, rendering in raster mode");
