@@ -119,6 +119,18 @@
       "summary": "WASD walk the motion matched humanoid in the right directions and it stops: W 2.04 m (dir 0.99), D 2.24 m (dir 1.0), S 2.29 m (dir 1.0), A 2.32 m (dir 1.0)",
       "date": "2026-12-05",
       "commit": "31a1da1"
+    },
+    "t21-particle-swirl": {
+      "passed": true,
+      "summary": "82738 particles alive, project update shader spin_update.slang, median swirl 1.98 rad/s counterclockwise about y, fountain reaches 2.6 m",
+      "date": "2026-12-06",
+      "commit": "ff55bfd"
+    },
+    "t22-storm-coast": {
+      "passed": true,
+      "summary": "clear at the start, storm after the transition (rain 1.00, coverage 1.00, sunlight 0.12), wetness 0.42, terrain 1024 m with 49 chunks, ocean + clouds present",
+      "date": "2026-12-06",
+      "commit": "ff55bfd"
     }
   }
 }

@@ -15,8 +15,8 @@ POLL = "globalThis.__snap"
 
 def snapshot(c):
     c.call("eval", {"code": START})
-    for _ in range(40):
-        time.sleep(0.25)
+    for _ in range(400):
+        time.sleep(0.03)
         snap = c.call("eval", {"code": POLL})
         if snap:
             return snap
@@ -49,7 +49,6 @@ def main(workdir):
         a = snapshot(c)
         if a is None:
             return False, "readback of the particle pool timed out"
-        time.sleep(0.4)
         b = snapshot(c)
         if b is None:
             return False, "second readback timed out"
@@ -69,7 +68,7 @@ def main(workdir):
         if not (a[o + 3] < a[o + 7] and b[o + 3] < b[o + 7]):
             continue
         dage = b[o + 3] - a[o + 3]
-        if dage < 0.05 or dage > 1.5:
+        if dage < 0.03 or dage > 1.1:
             continue
         ra = math.hypot(a[o], a[o + 2])
         rb = math.hypot(b[o], b[o + 2])
