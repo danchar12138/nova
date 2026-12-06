@@ -29,6 +29,7 @@ struct FrameData
     uint flags;
     uint pad0;
     float4 ambientGround;   // rgb = ambient illuminance arriving from below (the ambient term blends ground -> sky by normal.y); w = texture LOD scale (render / display width)
+    float4 weather;         // x = surface wetness 0..1, y = snow cover 0..1, z = rain intensity 0..1 (renderer.weather; see nova/weatherfx.slang)
 };
 
 // ---- scene instances (StructuredBuffer<InstanceData>) ----------------------------------------------------------------

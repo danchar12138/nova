@@ -1,0 +1,16 @@
+{
+  "name": "weather",
+  "entry": "src/main.ts",
+  "window": {
+    "width": 1280,
+    "height": 720,
+    "title": "38 Weather"
+  },
+  "golden": {
+    "frame": 600,
+    "flip_max": 0.03,
+    "args": [
+      "res=1280x720"
+    ]
+  }
+}

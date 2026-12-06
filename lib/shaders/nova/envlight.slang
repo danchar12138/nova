@@ -21,7 +21,7 @@ struct EnvData
     uint hybrid;            // srv index of the table of hybrid renderer targets (nova/hybrid), kInvalid in raster mode
     float aoRadius;         // ray traced ambient occlusion: ray length in meters (hybrid mode)
     uint ptBounces;         // mode=pt: scattering events per path after the first hit (>= 1)
-    uint pad2;
+    uint weather;           // wetness (low 16 bits) and snow cover (high 16 bits), each 0..65535 = 0..1: the surfaces of ray traced hits (nova/weatherfx)
 };
 
 float2 envDirToUv(float3 d, float rotation)

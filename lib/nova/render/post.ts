@@ -21,6 +21,8 @@ export interface PostContext {
     readonly deltaTime: number;
     /** `FrameData` of this frame (camera matrices, sun, exposure): lib/shaders/nova/common.slang. */
     readonly frameBuffer: GpuBuffer;
+    /** Environment description of this frame (`EnvData`: lib/shaders/nova/envlight.slang): sky lighting and the weather of the surfaces. */
+    readonly env: GpuBuffer;
     /** Reversed z depth of the opaque scene (render size). */
     readonly depth: GpuTexture;
     /** Motion vectors in uv units (render size): where a pixel was in the previous frame is uv + motion. */

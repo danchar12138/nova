@@ -1,0 +1,33 @@
+# 环境与特效（P12）
+
+代码在 `lib/nova/fx/`，着色器在 `lib/shaders/nova/`。除地形、植被、破坏（场景对象，进入光栅和光追）外，所有效果都是 `renderer.effects` 里的 `PostEffect`（见 [post.md](post.md)）：在渲染分辨率的 HDR 场景颜色上叠加辐射、乘以透射率，用线性深度做遮挡，在升采样/AA 之前运行。`PostContext` 为此多了 `env`（`EnvData`，天空环境）。
+
+## 模块
+
+| 模块 | 文件 | 说明 |
+|---|---|---|
+| 粒子 | `fx/particles.ts`、`particledata.slang`、`particle_emit/update/render.slang` | `ParticleSystem`：环形池（容量任意，百万级实测），每帧：更新（积分、力、阻力、湍流、风、地面/球/深度碰撞）→ 发射 → 原子累加到 `uint` 累加缓冲（带软深度测试，`streak` 拉成线）→ 解析（`color·exp(−T) + 辐射·(1−T)/深度`）。三个阶段各是一个 Slang 入口，共用 `particledata.slang` 里的参数块和 `Particle`（48 字节）。选项 `shaders: { emit, update, render }` 用项目 `shaders/` 里的文件替换任意阶段，`user: [4 个 float4]` 给自定义阶段传参。`readback()` 回读池（每槽 12 个 float）。 |
+| 体积云 | `fx/clouds.ts`、`cloud_noise.slang`、`clouds.slang` | 云层（默认 1500–4200 m）：128³ 形状噪声 + 32³ 细节噪声 + 256² 天气图（首次使用时生成），射线步进（40 步）、5 个光线采样、多重散射倍频、双瓣 HG、粉糖项、按距离淡出。 |
+| 天气 | `fx/weather.ts`、`weatherfx.slang` | `Weather(renderer, { atmosphere, sun, … })`：`setWeather / transitionTo(name, seconds) / update(dt, camera)`；预设 clear、partly、overcast、rain、storm、snow、fog。驱动昼夜（太阳时刻、纬度、浑浊度、日照强度）、云、雾、雨/溅水/雪粒子、`renderer.surfaceWeather`（湿润、积雪、雨量，带速率）、曝光（`suggestedExposure × 日照^-0.75`）。表面效果在 `surface.slang`（光栅/混合）和 `rtscene.slang`（光追命中）里调用 `applyWeather`：积雪（朝上的面）、湿润变暗 + 粗糙度下降、水坑（法线压平）。 |
+| 海洋 | `fx/ocean.ts`、`ocean_fft.slang`、`ocean_render.slang` | 256² Tessendorf FFT（h0、频谱演化、行/列 IFFT、泡沫累积），两级 patch（默认 260 m / 37 m）；渲染见 ADR 0015 第 8 条。 |
+| 地形 | `fx/terrain.ts` | `TerrainHeight`（4 m 高度图一次算出 + 细节噪声）、`Terrain`（四叉树分块，`update(camera)`，`stats`，`ready`）；`terrainColor` 是反照率规则。 |
+| 植被 | `fx/vegetation.ts` | `createSpecies("conifer"|"broadleaf"|"grass"|"rock"|"bush")`；`Vegetation({ terrain })`：按瓦片确定性摆放（缓存），近/远两级 LOD 的 `InstancedMesh`，最近的实例用矩阵剪切做风摆；`update(camera, time)`。每帧最多重新摆放一个物种。 |
+| 气体 | `fx/gas.ts`、`gas_sim.slang`、`gas_render.slang` | `GasSimulation`（稠密 3D 网格，Stam 稳定流体 + 燃烧）+ 盒内射线步进（火按温度发光，烟被太阳与天空照亮）。 |
+| 破坏 | `fx/destruction.ts` | `voronoiFracture`、`Destructible`（`shatter`、`breakSpeed`）。 |
+
+## 性能经验（B7 与百万粒子）
+
+- **游戏线程 80 ms 的来源是 TLAS 重建**：约 4 万个植被实例随相机移动变化（每次重新摆放实例数就变），`SceneAccel.update` 每帧都把全部实例递给原生层整个重建。修复是 `Mesh.traced = false`（`Vegetation` 默认）：这些网格不进 TLAS，场景改变时 TLAS 只包含地形块。
+- **地形分块的开销是尖峰**：相机以 40 m/s 移动，每帧有几个新块要建、要着色。着色按时间预算（`textureBudgetMs`，第一块之后 1.5 ms）和上限（`texturesPerFrame`）摊开，远处的块纹理更小（level 0 为 128²，level ≤ 2 为 64²，更远 32²）。
+- **植被每帧最多重新摆放一个物种**：每次摆放都改变实例数，渲染器要重新打包整个布局。
+- 粒子百万级的 GPU 开销只有约 1 ms（`effects`），因为一个粒子就是一次原子加法；瓶颈是发射/更新的带宽。
+
+## 与引擎其它部分的接口
+
+- `FrameData.weather`（`float4`：湿润、积雪、雨量）；`FRAME_DATA_FLOATS` = 124；`EnvData.weather` 把前两项打包给光线命中处使用。
+- `Mesh.traced`（新）：false 时只栅格化、不进加速结构。
+- `ParticleSystem.shaderFiles`：三个阶段当前使用的 Slang 文件（内置的以 `nova/` 开头）。
+
+## 示例
+
+37 粒子（篝火、喷泉 + 深度碰撞、自定义更新的粒子群、自定义发射/渲染的圆环）、38 天气（晴→雨→雪）、39 海洋（漂移后潜入水下）、40 地形 + 植被 + 海 + 云的飞行、41 烟火与爆炸、42 破坏。基准：`bench/scenes/b7-world`、`bench/scenes/p12-particles`。

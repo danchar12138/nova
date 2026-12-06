@@ -5,6 +5,7 @@ import nova.pbr;
 import nova.envlight;
 import nova.lightfn;
 import nova.matfx;
+import nova.weatherfx;
 
 /// Everything a ray needs: the scene buffers and the TLAS (all bindless handles of the caller's parameter block).
 struct RtScene
@@ -243,6 +244,8 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     h.s.ior = m.ior;
     h.s.opacity = base.a;
     applyMaterialExt(m, tangent, bitangent, h.s);
+    if (!h.unlit)
+        applyWeather(float4(float(sc.env[0].weather & 0xffffu) / 65535.0, float(sc.env[0].weather >> 16) / 65535.0, 0, 0), h.position, h.s);
     h.s.transmission = m.transmission.x;
     h.s.transmissionColor = m.attenuationColor.rgb;
     h.s.transmissionDepth = m.transmission.z;

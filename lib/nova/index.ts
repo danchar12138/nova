@@ -21,6 +21,7 @@ export * from "./math";
 export { OrbitControls } from "./controls";
 export * from "./scene";
 export * from "./render";
+export * from "./fx";
 export * from "./assets";
 export * as fs from "./fs";
 import "./webshim";
