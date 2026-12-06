@@ -17,5 +17,5 @@ export const B8: B8Material[] = [
     { name: "fuzz", params: { baseColor: 0x40206a, specularRoughness: 0.9, specularWeight: 0.3, fuzzWeight: 1, fuzzColor: 0xe0c0ff, fuzzRoughness: 0.5 }, sun: true },
     { name: "thinfilm", params: { baseColor: 0x202020, specularRoughness: 0.3, thinFilmWeight: 1, thinFilmThickness: 520, thinFilmIor: 1.45 }, sun: true },
     { name: "transmission", params: { baseColor: 0xffffff, specularRoughness: 0.02, transmissionWeight: 1, transmissionColor: 0x80c0ff, transmissionDepth: 1.2, transmissionThickness: 1.2 }, sun: false },
-    { name: "subsurface", params: { baseColor: 0xe8b8a0, specularRoughness: 0.5, subsurfaceWeight: 1, subsurfaceColor: 0xe07050, subsurfaceRadius: 0.03 }, sun: true },
+    { name: "subsurface", params: { baseColor: 0xe8b8a0, specularRoughness: 0.5, subsurfaceWeight: 1, subsurfaceColor: 0xe07050, subsurfaceRadius: 0.006 }, sun: true },
 ];

@@ -189,13 +189,13 @@ bool ptSubsurfaceWalk(RtScene sc, SurfaceHit h, inout Rng rng, out float3 exitPo
     // (Chiang et al. 2016, after van de Hulst).
     float3 rd = saturate(h.s.subsurfaceColor);
     float3 albedo = 1.0 - sq3(4.09712 + 4.20863 * rd - sqrt(9.59217 + 41.6808 * rd + 17.7126 * rd * rd));
-    float3 origin = offsetOrigin(h.position, -h.s.geometricNormal);
+    float3 origin = h.position - h.s.geometricNormal * min(1e-3, 0.02 / sigmaT);   // a small step in: the mean free path may be a few millimetres
     float3 inward = -h.s.geometricNormal;
     float3 tn, tb;
     orthonormalBasis(inward, tn, tb);
     float3 c = cosineHemisphere(float2(nextFloat(rng), nextFloat(rng)));
     float3 dir = tn * c.x + tb * c.y + inward * c.z;
-    for (uint step = 0; step < 32; step++)
+    for (uint step = 0; step < 512; step++)
     {
         float t = -log(max(1.0 - nextFloat(rng), 1e-6)) / sigmaT;
         HitInfo hit;
@@ -212,8 +212,14 @@ bool ptSubsurfaceWalk(RtScene sc, SurfaceHit h, inout Rng rng, out float3 exitPo
         float cz = 1.0 - 2.0 * iso.x;
         float sz = sqrt(max(0.0, 1.0 - cz * cz));
         dir = float3(sz * cos(2.0 * kPi * iso.y), sz * sin(2.0 * kPi * iso.y), cz);
-        if (max(weight.x, max(weight.y, weight.z)) < 1e-3)
-            return false;
+        // Russian roulette keeps the walks of bright media (albedo near 1, hundreds of scatters) unbiased and short.
+        float maxWeight = max(weight.x, max(weight.y, weight.z));
+        if (maxWeight < 0.1)
+        {
+            if (nextFloat(rng) > 0.5)
+                return false;
+            weight *= 2.0;
+        }
     }
     return false;
 }

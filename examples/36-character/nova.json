@@ -1,0 +1,6 @@
+{
+  "name": "36-character",
+  "entry": "src/main.ts",
+  "window": { "width": 1280, "height": 720, "title": "36 Character" },
+  "golden": { "frame": 90, "flip_max": 0.03 }
+}

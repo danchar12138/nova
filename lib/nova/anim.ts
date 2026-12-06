@@ -74,6 +74,8 @@ export interface PlayOptions {
     fade?: number;
     /** Start time in seconds (default 0). */
     time?: number;
+    /** Start the clip again (at `time`) even when it is already the current one, crossfading from the running copy. Default false. */
+    restart?: boolean;
 }
 
 /** Options of `Animator.setLayer`: blend mode (blend, override, additive), weight and the joint subtree the layer affects. */
@@ -136,6 +138,8 @@ export class Animator {
     }
 
     get clipNames(): string[] { return [...this.clips.keys()]; }
+    /** The clip called `name` that this animator was created with. */
+    clipByName(name: string): AnimationClip { return this.clipOf(name); }
     /** Name of the base clip that is (fading) in at the moment. */
     get current(): string | null {
         let best: LayerState | null = null;
@@ -160,7 +164,7 @@ export class Animator {
     play(clip: string | AnimationClip, options: PlayOptions = {}): this {
         const c = this.clipOf(clip);
         const active = this.layers.find((l) => l.base && l.targetWeight > 0);
-        if (active && active.clip === c && !active.finished) {
+        if (active && active.clip === c && !active.finished && !options.restart) {
             if (options.speed !== undefined) active.speed = options.speed;
             return this;
         }
@@ -275,6 +279,21 @@ export class Animator {
     /** Model-space position of a node after the last `update`. */
     bonePosition(node: string | number, target = new Vector3()): Vector3 {
         return target.setFromMatrixPosition(this.boneMatrix(node, scratchMatrix));
+    }
+
+    /**
+     * The local pose after the last `update`: 10 floats per node (translation xyz, rotation quaternion xyzw, scale xyz). Edit it and hand it to
+     * `writeLocal` to add code-driven motion (IK, inertialization, physics blend) after the clips and before skinning.
+     */
+    readLocal(out = new Float32Array(this.skeleton.names.length * 10)): Float32Array {
+        native.animReadLocal(this.instance, out);
+        return out;
+    }
+    /** Replaces the local pose (layout of `readLocal`) and recomputes the model matrices and skin matrices. */
+    writeLocal(data: Float32Array): void {
+        native.animWriteLocal(this.instance, data);
+        this.frame++;
+        this.modelDirty = true;
     }
 
     /** Morph target weights of a node after the last `update` (empty when no clip animates them). */
