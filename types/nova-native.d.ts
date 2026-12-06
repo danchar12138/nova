@@ -831,6 +831,12 @@ export interface Native {
    */
   vgBakeProcedural(path: string, kinds: string[], seeds: number[], triangles: number[], compress: boolean, threads: number): VgBakeResult;
   /**
+   * One part ("positions" float3, "normals" float3 or empty, "indices" uint32) of a procedural mesh of about `triangles` triangles: the stand-in the
+   * ray tracer uses for a virtual mesh (a coarse version of the same shape; see VirtualMesh.rayProxy).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgProxyMesh(kind: string, seed: number, triangles: number, part: string): ArrayBuffer;
+  /**
    * Opens a container; the tables are read into memory.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */

@@ -235,6 +235,15 @@ Result<VgContainerInfo> vgOpen(const std::string& path) {
     return info;
 }
 
+Result<std::vector<uint8_t>> vgProxyMesh(const std::string& kind, uint32_t seed, uint32_t triangles, const std::string& part) {
+    auto src = asset::makeProceduralMesh(kind, seed, triangles);
+    if (!src) return src.error();
+    if (part == "positions") return bytesOf(src.value().positions);
+    if (part == "normals") return bytesOf(src.value().normals);
+    if (part == "indices") return bytesOf(src.value().indices);
+    return makeError(err::ASSET_1, "vgProxyMesh: part is positions, normals or indices");
+}
+
 Result<std::vector<uint8_t>> vgTable(uint32_t id, const std::string& name) {
     Loader* l = find(id);
     if (!l) return makeError(err::HANDLE_1, "virtual geometry container was closed or never opened");

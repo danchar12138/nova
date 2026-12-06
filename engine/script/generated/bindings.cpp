@@ -2378,6 +2378,28 @@ void fn_vgBakeProcedural(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_vgProxyMesh(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 4) {
+        typeError(c, "vgProxyMesh(kind, seed, triangles, part) needs 4 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "vgProxyMesh(kind)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "vgProxyMesh(seed)")) return;
+    uint32_t a2{};
+    if (!fromJs(c, args[2], a2, "vgProxyMesh(triangles)")) return;
+    std::string a3{};
+    if (!fromJs(c, args[3], a3, "vgProxyMesh(part)")) return;
+    auto r = api::vgProxyMesh(a0, a1, a2, a3);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 void fn_vgOpen(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 1) {
@@ -4355,6 +4377,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "vgSetBackend"), v8::Function::New(context, fn_vgSetBackend).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgBenchLoad"), v8::Function::New(context, fn_vgBenchLoad).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgBakeProcedural"), v8::Function::New(context, fn_vgBakeProcedural).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgProxyMesh"), v8::Function::New(context, fn_vgProxyMesh).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgOpen"), v8::Function::New(context, fn_vgOpen).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgTable"), v8::Function::New(context, fn_vgTable).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgLoadPages"), v8::Function::New(context, fn_vgLoadPages).ToLocalChecked()).Check();

@@ -766,6 +766,13 @@ export class Renderer {
             else if (o instanceof LightCloud) lightClouds.push(o);
         });
 
+        // Virtual meshes are traced through coarse stand-ins (VirtualMesh.rayProxy) in the ray tracing modes.
+        if (this.hybridLike && SceneAccel.supported) {
+            for (const vm of virtualMeshes) {
+                const proxy = vm.rayProxy();
+                if (proxy) meshes.push(proxy);
+            }
+        }
         const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
         const frustum = new Frustum().setFromProjectionMatrix(viewProj);
         this.refractive = meshes.some((m) => m.material.visible && isRefractive(m.material));
@@ -797,7 +804,7 @@ export class Renderer {
             layoutHash = (Math.imul(layoutHash, 31) + mesh.id) | 0;
             layoutHash = (Math.imul(layoutHash, 31) + material.id * 7 + material.version) | 0;
             layoutHash = (Math.imul(layoutHash, 33) ^ (mesh.geometry.version * 131 + mesh.geometry.id)) | 0;
-            layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0))) | 0;
+            layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0) | (mesh.rayOnly ? 4 : 0))) | 0;
             if (instanced) layoutHash = (Math.imul(layoutHash, 33) ^ instanced.count) | 0;
         }
         const layoutSignature = `${layoutHash}:${total}:${drawables.length}`;
@@ -870,7 +877,7 @@ export class Renderer {
             let n = 0;
             for (const mesh of drawables) {
                 const geo = this.resources.getGeometry(mesh.geometry);
-                const forward = mesh.material instanceof SlangMaterial || mesh.material.transparent || isRefractive(mesh.material);
+                const forward = !mesh.rayOnly && (mesh.material instanceof SlangMaterial || mesh.material.transparent || isRefractive(mesh.material));
                 const baseSphere = mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere();
                 const instanced = mesh instanceof InstancedMesh ? mesh : null;
                 const count = instanced ? instanced.count : 1;
@@ -878,14 +885,14 @@ export class Renderer {
                 if (!prev) { prev = mesh.matrixWorld.elements.slice(); this.prevWorlds.set(mesh.id, prev); }
                 const slot: MeshSlot = {
                     start: n, count, version: mesh.worldVersion, moving: false, geo, forward, opaque: !forward && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, materialIndex: slotOfMaterial.get(mesh.material.id)!,
-                    flags: (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 : 0), sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
+                    flags: mesh.rayOnly ? 0 : (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 : 0), sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
                     parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
                 };
                 this.slots.push(slot);
                 for (let i = 0; i < count; i++) packOne(mesh, slot, i);
                 if (instanced) instanced.clearUpdates();
                 else { const me = mesh.matrixWorld.elements; for (let k = 0; k < 16; k++) prev[k] = me[k]!; }
-                triangles += (geo.indexCount / 3) * count;
+                if (!mesh.rayOnly) triangles += (geo.indexCount / 3) * count;
                 n += count;
             }
             this.instanceCount = n;

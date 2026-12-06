@@ -6,6 +6,8 @@ import { NovaError } from "../errors";
 import { Matrix4, Sphere, Vector3 } from "../math";
 import { Material, MeshStandardMaterial } from "./material";
 import { Object3D } from "./object3d";
+import { BufferAttribute, BufferGeometry } from "./geometry";
+import { InstancedMesh } from "./mesh";
 
 /** Description of a procedural mesh baked by {@link VirtualGeometry.bake}. */
 export interface ProceduralMeshSource {
@@ -54,6 +56,8 @@ export class VirtualGeometry {
     readonly triangles: number;
     readonly fileBytes: number;
     readonly meshes: VirtualMeshInfo[];
+    /** The procedural meshes this container was baked from by {@link bake} in this session (the ray tracer's proxies are built from them); empty after {@link open}. */
+    sources: readonly ProceduralMeshSource[] = [];
     private open = true;
 
     private constructor(path: string) {
@@ -94,7 +98,9 @@ export class VirtualGeometry {
             path, sources.map((s) => s.kind), sources.map((s) => s.seed), sources.map((s) => s.triangles), options.compress ?? true, options.threads ?? 0,
         );
         if (!result.cached) console.log(`virtual geometry: baked ${result.meshes} meshes, ${(result.triangles! / 1e6).toFixed(1)}M triangles, ${(result.bytes! / 1e6).toFixed(0)} MB in ${result.seconds!.toFixed(1)} s`);
-        return new VirtualGeometry(result.path!);
+        const geometry = new VirtualGeometry(result.path!);
+        geometry.sources = sources.map((x) => ({ ...x }));
+        return geometry;
     }
 
     /** @internal Pages requested and not yet in the pool. */
@@ -134,7 +140,8 @@ export class VirtualGeometry {
 
 /**
  * Instances of one mesh of a {@link VirtualGeometry}. With `count` > 1 every instance has its own matrix (`setMatrixAt`) relative to this object.
- * Drawn by the raster path only; virtual meshes do not appear in ray traced effects or shadow maps yet.
+ * The raster path draws the full cluster hierarchy. Ray tracing (hybrid and path tracing modes) sees a coarser stand-in, {@link rayProxy}, for
+ * meshes baked from procedural sources; shadow maps do not see virtual meshes.
  */
 export class VirtualMesh extends Object3D {
     readonly isVirtualMesh = true;
@@ -166,6 +173,43 @@ export class VirtualMesh extends Object3D {
         this.instanceVersion++;
     }
     getMatrixAt(index: number, target = new Matrix4()): Matrix4 { return target.fromArray(this.instanceMatrix, index * 16); }
+
+    private proxy: InstancedMesh | null = null;
+    private proxySynced = 0;
+
+    /**
+     * The mesh the ray tracer traces for this one (hybrid and path tracing modes): a coarse version of the same shape (about `maxTriangles`
+     * triangles, built from the procedural source the container was baked from), instanced like this object, never rasterized. Null when the
+     * container was opened from a file (the source is unknown). The renderer calls this each frame; it keeps the instances in step.
+     */
+    rayProxy(maxTriangles = 8192): InstancedMesh | null {
+        const source = this.geometry.sources[this.meshIndex];
+        if (!source) return null;
+        if (!this.proxy) {
+            const positions = new Float32Array(native.vgProxyMesh(source.kind, source.seed, Math.min(source.triangles, maxTriangles), "positions").slice(0));
+            const indices = new Uint32Array(native.vgProxyMesh(source.kind, source.seed, Math.min(source.triangles, maxTriangles), "indices").slice(0));
+            const geometry = new BufferGeometry();
+            geometry.setAttribute("position", new BufferAttribute(positions, 3));
+            geometry.setIndex(new BufferAttribute(indices, 1));
+            const normals = native.vgProxyMesh(source.kind, source.seed, Math.min(source.triangles, maxTriangles), "normals");
+            if (normals.byteLength === positions.byteLength) geometry.setAttribute("normal", new BufferAttribute(new Float32Array(normals.slice(0)), 3));
+            else geometry.computeVertexNormals();
+            const proxy = new InstancedMesh(geometry, this.material, this.count);
+            proxy.rayOnly = true;
+            proxy.instanceMatrix = this.instanceMatrix;
+            this.proxy = proxy;
+            this.proxySynced = this.instanceVersion;
+        }
+        const proxy = this.proxy;
+        proxy.material = this.material;
+        proxy.count = this.count;
+        proxy.castShadow = this.castShadow;
+        proxy.receiveShadow = this.receiveShadow;
+        proxy.matrixWorld.copy(this.matrixWorld);
+        proxy.worldVersion = this.worldVersion;
+        if (this.proxySynced !== this.instanceVersion) { proxy.allUpdated = true; this.proxySynced = this.instanceVersion; }
+        return proxy;
+    }
 
     /** Bounding sphere of the mesh in its own space. */
     get boundingSphere(): Sphere {
