@@ -95,3 +95,6 @@
 90. **浸泡测试要用打好的包并且不要同时重新打包**：`--soak` 直接运行 `.nova/package/<name>/` 里的 exe；两小时里重新打包同一个项目会覆盖正在运行的文件。
 
 91. **开发时往项目目录里写 `.json` 会触发热重载**：热重载监视项目里的文件，`saves/…` 下的存档写入会让游戏每次保存都重新加载脚本；开发时用 `.nova/saves/…`（不监视，打包版本同样映射到用户数据目录），或运行时加 `hot=0`。
+92. **`dispose()` 要释放自己创建的计算管线**：`Atmosphere` 和 `HybridTargets` 曾经只释放纹理和缓冲，管线留给垃圾回收，切换渲染模式或销毁对象时日志里出现 `NV-LEAK-0001 ComputePipeline ... was garbage-collected without dispose()`。管线在第一次使用时懒创建，`dispose()` 要释放并置空，下次使用再创建。
+93. **ASan 构建要用动态运行库 DLL**：`cmake --preset asan` 加 `/fsanitize=address`，可执行文件启动时需要 cl.exe 旁边的 `clang_rt.asan_dynamic-x86_64.dll`；`tests/CMakeLists.txt` 在构建后复制它，直接运行别的目标要自己把它放到 PATH。Windows 的 ASan 没有泄漏检测（`ASAN_OPTIONS=detect_leaks=0`）。
+94. **子会话写的文件可能是 CRLF**：`nova lint` 对 CRLF 报错；演示项目由别的会话创建，提交前用脚本把 `.ts/.json/.rml/.md` 统一成 LF。
