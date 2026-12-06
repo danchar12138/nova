@@ -1,4 +1,4 @@
-import { Atmosphere, DirectionalLight, Ocean, PerspectiveCamera, Renderer, Scene, Terrain, VolumetricClouds, time } from "nova";
+import { Atmosphere, DirectionalLight, Ocean, PerspectiveCamera, Renderer, Scene, Terrain, Vegetation, VolumetricClouds, time } from "nova";
 
 const renderer = new Renderer();
 const scene = new Scene();
@@ -15,15 +15,19 @@ scene.add(sun);
 atmosphere.sun = sun;
 const terrain = new Terrain({ size: 4096, seed: 3 });
 scene.add(terrain);
+const vegetation = new Vegetation({ terrain });
+scene.add(vegetation);
 renderer.effects.add(new Ocean());
 renderer.effects.add(new VolumetricClouds());
 (globalThis as any).terrain = terrain;
+(globalThis as any).vegetation = vegetation;
 (globalThis as any).renderer = renderer;
 renderer.setAnimationLoop(() => {
     const t = time.elapsed;
     const x = -300 + t * 12, z = 600 - t * 20;
-    camera.position.set(x, terrain.heightAt(x, z) + 40, z);
-    camera.lookAt(x + 300, terrain.heightAt(x + 300, z - 800) + 20, z - 800);
+    camera.position.set(x, terrain.heightAt(x, z) + 6, z);
+    camera.lookAt(x + 300, terrain.heightAt(x, z) + 4, z - 800);
     terrain.update(camera);
+    vegetation.update(camera, t);
     renderer.render(scene, camera);
 });
