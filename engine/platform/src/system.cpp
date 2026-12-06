@@ -29,6 +29,7 @@ std::filesystem::path g_crashDir;
 std::filesystem::path g_lastReport;
 bool g_symbolsReady = false;
 volatile LONG g_crashing = 0;
+EXCEPTION_POINTERS* g_exceptionInfo = nullptr;
 
 void ensureSymbols() {
     if (!g_symbolsReady) {
@@ -47,6 +48,16 @@ std::string describeAddress(DWORD64 address) {
     char hex[32];
     std::snprintf(hex, sizeof(hex), "0x%016llx", static_cast<unsigned long long>(address));
     std::string text = hex;
+    // module+offset is what offline symbolization (nova crash symbolize) needs when the executable has no PDB next to it
+    IMAGEHLP_MODULE64 module{};
+    module.SizeOfStruct = sizeof(module);
+    if (SymGetModuleInfo64(GetCurrentProcess(), address, &module)) {
+        text += std::string("  ") + module.ModuleName + "+0x" + [&] {
+            char off[32];
+            std::snprintf(off, sizeof(off), "%llx", static_cast<unsigned long long>(address - module.BaseOfImage));
+            return std::string(off);
+        }();
+    }
     if (SymFromAddr(GetCurrentProcess(), address, &displacement, symbol)) {
         text += std::string("  ") + symbol->Name + "+0x" + std::to_string(displacement);
         IMAGEHLP_LINE64 line{};
@@ -106,12 +117,37 @@ std::string timestamp() {
         std::filesystem::create_directories(g_crashDir, ec);
         report = std::filesystem::absolute(g_crashDir / ("crash-" + timestamp() + ".txt"), ec);
         if (std::FILE* f = std::fopen(report.string().c_str(), "wb")) {
-            std::fprintf(f, "nova crash report\ncode: %s\nmessage: %s\nlog: %s\n\ncall stack:\n%s", code.c_str(),
-                         message.c_str(), log::runLogPath().string().c_str(), stack.c_str());
+            std::fprintf(f, "nova crash report\ncode: %s\nmessage: %s\nlog: %s\n", code.c_str(), message.c_str(), log::runLogPath().string().c_str());
+            // The identity of the executable: nova crash symbolize picks the matching PDB by GUID and age.
+            ensureSymbols();
+            IMAGEHLP_MODULE64 module{};
+            module.SizeOfStruct = sizeof(module);
+            if (SymGetModuleInfo64(GetCurrentProcess(), reinterpret_cast<DWORD64>(GetModuleHandleW(nullptr)), &module)) {
+                const GUID& g = module.PdbSig70;
+                std::fprintf(f, "module: %s base=0x%llx pdb-guid=%08lX%04X%04X%02X%02X%02X%02X%02X%02X%02X%02X age=%lu\n", module.ModuleName,
+                             static_cast<unsigned long long>(module.BaseOfImage), g.Data1, g.Data2, g.Data3, g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3], g.Data4[4],
+                             g.Data4[5], g.Data4[6], g.Data4[7], module.PdbAge);
+            }
+            std::fprintf(f, "\ncall stack:\n%s", stack.c_str());
             std::fclose(f);
             g_lastReport = report;
         } else {
             report.clear();
+        }
+        // A minidump next to the report (open it in Visual Studio or WinDbg with the PDB of the build).
+        if (!report.empty()) {
+            std::filesystem::path dump = report;
+            dump.replace_extension(".dmp");
+            HANDLE file = CreateFileW(dump.wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file != INVALID_HANDLE_VALUE) {
+                MINIDUMP_EXCEPTION_INFORMATION mei{};
+                mei.ThreadId = GetCurrentThreadId();
+                mei.ExceptionPointers = g_exceptionInfo;
+                mei.ClientPointers = FALSE;
+                MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo | MiniDumpWithIndirectlyReferencedMemory),
+                                  g_exceptionInfo ? &mei : nullptr, nullptr, nullptr);
+                CloseHandle(file);
+            }
         }
     }
     std::fprintf(stderr, "fatal %s: %s\n%s", code.c_str(), message.c_str(), stack.c_str());
@@ -138,6 +174,7 @@ LONG WINAPI unhandledExceptionFilter(EXCEPTION_POINTERS* info) {
                   static_cast<unsigned long>(info->ExceptionRecord->ExceptionCode),
                   static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress)));
     std::string message = buf;
+    g_exceptionInfo = info;
     log::write(log::Level::Fatal, "crash", &err::CRASH_1, message);
     terminateWithReport(err::CRASH_1.str(), message, captureStack(info->ContextRecord));
 }

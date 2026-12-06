@@ -63,6 +63,9 @@ struct RunOptions {
     std::filesystem::path stateLogFile;  // state-log=<file>: one line "<frame> <state hash>" per frame (determinism checks)
     std::filesystem::path runDir;        // run-dir=<path>: logs, crash dumps, screenshots and the control pipe go here (parallel runs of one project)
 
+    std::string crashTest;               // crash-test=<kind>: crashes on purpose after the first frame (access-violation, abort, terminate, fatal), in every build: it checks the crash report of a packaged game
+    bool packaged = false;               // a packaged game: files come from data/game.pak, writes go to run-dir (the user's data directory)
+
     std::filesystem::path novaDir() const { return runDir.empty() ? project / ".nova" : runDir; }
 };
 

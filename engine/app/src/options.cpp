@@ -3,10 +3,12 @@
 #include <nlohmann/json.hpp>
 
 #include <charconv>
+#include <cstdlib>
 #include <fstream>
 #include <map>
 #include <sstream>
 
+#include "nova/core/pak.h"
 #include "nova/platform/adapter.h"
 
 namespace nova::app {
@@ -101,13 +103,22 @@ Result<void> parseClear(const std::string& text, std::array<float, 4>& color) {
 
 // nlohmann::json throws on type mismatches; this function is the only place that touches it, so exceptions stop here.
 Result<void> loadProjectFile(const std::filesystem::path& file, RunOptions& options) {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) {
-        return makeError(err::APP_2, "cannot read " + file.string());
+    std::string text;
+    if (pak::Pak* archive = pak::mounted()) {
+        // A packaged game reads its nova.json from the archive.
+        auto bytes = archive->read("nova.json");
+        if (!bytes) return makeError(err::APP_2, "the game archive has no nova.json");
+        text.assign(bytes.value().begin(), bytes.value().end());
+    } else {
+        std::ifstream in(file, std::ios::binary);
+        if (!in) {
+            return makeError(err::APP_2, "cannot read " + file.string());
+        }
+        std::stringstream buffer;
+        buffer << in.rdbuf();
+        text = buffer.str();
     }
-    std::stringstream buffer;
-    buffer << in.rdbuf();
-    nlohmann::json doc = nlohmann::json::parse(buffer.str(), nullptr, /*allow_exceptions=*/false);
+    nlohmann::json doc = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
     if (doc.is_discarded() || !doc.is_object()) {
         return makeError(err::APP_2, file.string() + " is not a valid JSON object");
     }
@@ -180,8 +191,15 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
         return makeError(err::APP_2, "project directory does not exist: " + options.project.string());
     }
     options.projectName = options.project.filename().string();
-    if (std::filesystem::exists(options.project / "nova.json")) {
+    if (pak::mounted() || std::filesystem::exists(options.project / "nova.json")) {
         if (auto r = loadProjectFile(options.project / "nova.json", options); !r) return r.error();
+    }
+    if (pak::mounted()) {
+        // A packaged game writes logs, caches, crash reports and saves to the user's data directory, never next to the executable.
+        options.packaged = true;
+        const char* local = std::getenv("LOCALAPPDATA");
+        options.runDir = (local && *local ? std::filesystem::path(local) : std::filesystem::temp_directory_path()) / options.projectName;
+        options.hotReload = false;
     }
 
     for (size_t i = 1; i < args.size(); ++i) {
@@ -256,7 +274,13 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
 #else
             return usage("inject is only available in Debug and Dev builds");
 #endif
+        } else if (key == "crash-test") {
+            if (value != "access-violation" && value != "abort" && value != "terminate" && value != "assert" && value != "fatal") return usage("crash-test must be access-violation, abort, terminate, assert or fatal");
+            options.crashTest = value;
         } else if (key == "inspect") {
+#if defined(NOVA_CONFIG_SHIPPING)
+            return usage("inspect is not available in Shipping builds");
+#endif
             if (!parseUint(value, number) || number < 1024 || number > 65535) return usage("inspect must be a TCP port between 1024 and 65535");
             options.inspectPort = static_cast<int>(number);
         } else if (key == "fps") {
@@ -266,6 +290,9 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             if (value.empty()) return usage("entry must be a script path relative to the project");
             options.entry = value;
         } else if (key == "ctl") {
+#if defined(NOVA_CONFIG_SHIPPING)
+            return usage("ctl is not available in Shipping builds");
+#endif
             if (!parseBool(value, flag)) return usage("ctl must be 0 or 1");
             options.ctlEnabled = flag;
         } else if (key == "deterministic") {

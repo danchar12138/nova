@@ -19,6 +19,11 @@ struct BindingContext {
 
 BindingContext& bindingContext();
 
+/// Packaged games keep `<project>/.nova/...` and `<project>/saves/...` in the user data directory; returns `p` unchanged otherwise.
+namespace api {
+std::filesystem::path mapUserPath(const std::filesystem::path& p);
+}
+
 /// Converts a V8 string to UTF-8.
 std::string toUtf8(v8::Isolate* isolate, v8::Local<v8::Value> value);
 v8::Local<v8::String> fromUtf8(v8::Isolate* isolate, const std::string& text);

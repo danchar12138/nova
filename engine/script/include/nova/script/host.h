@@ -41,6 +41,8 @@ struct HostServices {
     gpu::Gpu* gpu = nullptr;
     std::filesystem::path projectDir;   // sandbox root for fs/asset calls
     std::filesystem::path engineDir;    // engine repository root (read only)
+    /// Packaged game (PLAN P14): files are read from the mounted game archive first, and `.nova/` and `saves/` live in this writable user directory instead of next to the executable.
+    std::filesystem::path userDir;
     /// Called with the changed .slang / .slangh files so the GPU layer can recompile affected shaders.
     std::function<void(const std::vector<std::filesystem::path>&)> shadersChanged;
 };

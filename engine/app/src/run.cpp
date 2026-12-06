@@ -24,6 +24,7 @@
 #include "nova/core/image_io.h"
 #include "nova/core/fatal.h"
 #include "nova/core/log.h"
+#include "nova/core/pak.h"
 #include "nova/core/profile.h"
 #include "nova/core/tasks.h"
 #include "nova/core/version.h"
@@ -94,6 +95,8 @@ std::string jsonPathArray(const std::vector<std::filesystem::path>& paths) {
 // directory that contains lib/nova/index.ts.
 std::filesystem::path findEngineRoot() {
     std::error_code ec;
+    // A packaged game has no engine checkout: scripts and shaders come from the archive and the shader cache.
+    if (pak::mounted()) return platform::exeDir();
     std::filesystem::path dir = platform::exeDir();
     for (int i = 0; i < 6 && !dir.empty(); ++i) {
         if (std::filesystem::exists(dir / "lib" / "nova" / "index.ts", ec)) return dir;
@@ -285,7 +288,7 @@ int runProject(const std::vector<std::string>& args) {
 
     // ---- scripts and the GPU layer: only projects with an entry module get them -------------------------------------
     const std::filesystem::path engineRoot = findEngineRoot();
-    const bool hasScript = std::filesystem::exists(options.project / options.entry, ec);
+    const bool hasScript = options.packaged ? pak::mounted()->exists("main.js") : std::filesystem::exists(options.project / options.entry, ec);
     std::unique_ptr<gpu::Gpu> gpuLayer;
     std::unique_ptr<script::Host> scriptHost;
     if (hasScript) {
@@ -296,6 +299,8 @@ int runProject(const std::vector<std::string>& args) {
         gd.device = device.get();
         gd.shaderDir = options.project / "shaders";
         gd.engineShaderDir = engineRoot / "lib" / "shaders";
+        gd.packagedShaders = options.packaged;
+        if (!options.packaged) gd.shaderCacheDir = options.novaDir() / "shadercache";
         auto g = gpu::Gpu::create(gd);
         if (!g) {
             fatal(*g.error().code, "gpu", g.error().message);
@@ -324,7 +329,7 @@ int runProject(const std::vector<std::string>& args) {
         hc.esbuildExe = engineRoot / "third_party" / "_downloads" / "esbuild" / "package" / "esbuild.exe";
         hc.exeDir = platform::exeDir();
         hc.entry = options.entry;
-        hc.watch = options.hotReload;
+        hc.watch = options.hotReload && !options.packaged;
         hc.inspectPort = options.inspectPort;
         hc.deterministic = deterministic;
         hc.seed = seed;
@@ -351,7 +356,8 @@ int runProject(const std::vector<std::string>& args) {
         script::HostServices services;
         services.gpu = gpuLayer.get();
         services.projectDir = options.project;
-        services.engineDir = engineRoot;
+        services.engineDir = options.packaged ? std::filesystem::path() : engineRoot;
+        if (options.packaged) services.userDir = options.novaDir();
         services.shadersChanged = [&](const std::vector<std::filesystem::path>& files) { gpuLayer->shadersChanged(files); };
         auto h = script::Host::create(hc, services);
         if (!h) {
@@ -364,6 +370,10 @@ int runProject(const std::vector<std::string>& args) {
 
     // ---- control pipe, time control, input replay, shots -----------------------------------------------------------
     std::unique_ptr<ctl::Server> ctlServer;
+    if (!options.crashTest.empty()) {
+        log::info("app", "crash-test={}: crashing on purpose", options.crashTest);
+        platform::injectCrash(options.crashTest);
+    }
 #if !defined(NOVA_CONFIG_SHIPPING)
     if (options.ctlEnabled) {
         auto started = ctl::Server::start(options.novaDir());
@@ -1056,6 +1066,19 @@ int runCommandLine(const std::vector<std::string>& args) {
     platform::ProcessConfig pc;
     pc.command = args.empty() ? "nova" : args[0];
     platform::initProcess(pc);
+
+    // A packaged game: data/game.pak next to the executable makes the program run that game; every argument is a key=value option.
+    if (const auto archive = platform::exeDir() / "data" / "game.pak"; std::filesystem::exists(archive)) {
+        auto opened = pak::Pak::open(archive);
+        if (!opened) {
+            std::printf("{\"nova\":\"run\",\"result\":\"error\",\"exit\":1,\"message\":\"%s\"}\n", log::jsonEscape(opened.error().message).c_str());
+            return 1;
+        }
+        pak::mount(opened.takeValue());
+        std::vector<std::string> packagedArgs = {platform::exeDir().string()};
+        packagedArgs.insert(packagedArgs.end(), args.begin(), args.end());
+        return runProject(packagedArgs);
+    }
 
     if (args.empty() || args[0] == "version") {
         std::printf("{\"nova\":\"version\",\"result\":\"ok\",\"exit\":0,\"version\":\"%s\",\"config\":\"%s\"}\n",

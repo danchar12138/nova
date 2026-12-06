@@ -262,6 +262,11 @@ struct GpuDesc {
     rhi::Device* device = nullptr;
     std::filesystem::path shaderDir;     // project shaders/ directory (relative shader paths resolve here)
     std::filesystem::path engineShaderDir;  // engine lib/shaders (Slang modules and the built-in blit)
+    /// Compiled shaders and the list of created pipelines are cached here (usually <project>/.nova/shadercache); empty disables the cache.
+    std::filesystem::path shaderCacheDir;
+    /// A packaged game: shaders and the pipeline list come from the game archive (`shadercache/`), no Slang compiler is loaded, and the pipelines of the
+    /// list are built on a background thread at start.
+    bool packagedShaders = false;
 };
 
 class Gpu {

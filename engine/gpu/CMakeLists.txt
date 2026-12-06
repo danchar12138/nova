@@ -1,5 +1,6 @@
 add_library(nova_gpu STATIC
   src/gpu.cpp
+  src/shader_cache.cpp
   src/shader_compiler.cpp)
 nova_configure_target(nova_gpu)
 target_include_directories(nova_gpu PUBLIC include)
