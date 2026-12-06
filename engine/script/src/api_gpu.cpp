@@ -69,6 +69,7 @@ Result<void> gpuBuildAccelStruct(uint64_t as, const gpu::TlasBuildArgs& instance
     gpu::CmdBuildAccel c;
     c.as = as;
     c.top = instances.tlas != 0;
+    c.update = instances.update;
     if (c.top) {
         const size_t n = instances.ids.size();
         if (instances.transforms.size() != n * 12 || instances.blas.size() != n || instances.flags.size() != n) {

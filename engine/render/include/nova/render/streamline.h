@@ -34,8 +34,9 @@ struct StreamlineFeatures {
     bool loaded = false;
     std::string version;               // "2.14.16"
     bool dlss = false, frameGeneration = false, reflex = false;
+    bool dlssRr = false;               // DLSS ray reconstruction (denoiser + upscaler in one)
     uint32_t maxGeneratedFrames = 0;   // frame generation: 1 = 2x, 3 = 4x multi frame generation; known after the first rendered frame (0 before)
-    std::string dlssReason, frameGenerationReason, reflexReason;  // why a feature is unavailable ("" when it works)
+    std::string dlssReason, frameGenerationReason, reflexReason, dlssRrReason;  // why a feature is unavailable ("" when it works)
     std::string driver;
 };
 
@@ -54,6 +55,11 @@ struct FrameInputs {
     float jitter[2] = {0, 0};            // render pixels
     float preExposure = 1.0f;
     bool reset = false;
+    bool denoise = false;                // run DLSS ray reconstruction instead of super resolution: `color` is noisy, the guides below are required
+    nvrhi::ITexture* diffuseAlbedo = nullptr;    // guides of ray reconstruction at render resolution
+    nvrhi::ITexture* specularAlbedo = nullptr;
+    nvrhi::ITexture* normals = nullptr;          // world space normal in xyz, perceptual roughness in w
+    float worldToView[16] = {}, viewToWorld[16] = {};
     bool upscale = false;                // run DLSS (otherwise only the constants and tags for frame generation are set)
     float nearZ = 0.1f, farZ = 1000.0f, fovY = 1.0f, aspect = 1.0f;
     float cameraPos[3] = {0, 0, 0}, cameraUp[3] = {0, 1, 0}, cameraRight[3] = {1, 0, 0}, cameraFwd[3] = {0, 0, -1};

@@ -340,6 +340,7 @@ int runProject(const std::vector<std::string>& args) {
             cfg["view"] = options.view;
             auto extra = nlohmann::json::parse(options.renderSection.empty() ? "{}" : options.renderSection, nullptr, false);
             cfg["extra"] = extra.is_object() ? extra : nlohmann::json::object();
+            if (!options.denoiser.empty()) cfg["extra"]["denoiser"] = options.denoiser;
             hc.renderConfigJson = cfg.dump();
         }
         hc.windowWidth = width;

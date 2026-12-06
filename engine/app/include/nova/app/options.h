@@ -36,6 +36,7 @@ struct RunOptions {
     std::string quality = "quality";             // dlaa | quality | balanced | performance | ultra
     uint32_t frameGeneration = 1;                // frames shown per rendered frame: 1 = off, 2..4
     bool reflex = false;
+    std::string denoiser;                // denoiser= (auto | rr | nrd) overrides nova.json render.denoiser; empty: not set
     std::string renderMode = "raster";   // raster | reference | pt | hybrid (mode=); the renderer in lib/nova/render decides what it supports
     uint32_t spp = 0;                    // spp=N: samples per pixel the reference renderer converges to (0 = keep accumulating)
     std::string view;                    // view=<name>: a camera position defined by the project (renderConfig.view); benchmark scenes define a, b, c

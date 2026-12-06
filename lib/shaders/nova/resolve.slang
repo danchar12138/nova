@@ -9,6 +9,8 @@ import nova.ddgidata;
 import nova.decals;
 import nova.ssr;
 import nova.vgeo;
+import nova.surface;
+import nova.hybrid;
 #ifdef NOVA_RT
 import nova.rtscene;
 import nova.rtreflect;
@@ -34,56 +36,23 @@ struct Params
 #else
     uint2 tlas;
 #endif
-    uint flags;   // bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on, bit 3: ray traced sun shadows on, bit 4: screen space reflections on
+    uint flags;   // bit 6: ray traced diffuse global illumination on (hybrid), bit 5: ray traced ambient occlusion on (hybrid), bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on, bit 3: ray traced sun shadows on, bit 4: screen space reflections on
     float aoPower;
     uint2 size;
 };
 ConstantBuffer<Params> p : register(b0);
 
-struct Barycentrics
+/// Pixels the denoiser must leave alone (sky, unlit, debug views): no signal, nothing to reproject, view z at infinity.
+void hybridWriteEmpty(uint table, uint2 id)
 {
-    float3 lambda;
-    float3 ddx;   // d lambda / d pixel x
-    float3 ddy;   // d lambda / d pixel y
-};
-
-Barycentrics computeBarycentrics(float4 c0, float4 c1, float4 c2, float2 pixelNdc, float2 pixelSizeNdc)
-{
-    float3 invW = rcp(float3(c0.w, c1.w, c2.w));
-    float2 n0 = c0.xy * invW.x;
-    float2 n1 = c1.xy * invW.y;
-    float2 n2 = c2.xy * invW.z;
-    float invDet = rcp(determinant(float3x3(float3(n0, 1), float3(n1, 1), float3(n2, 1))));
-    float3 ddx = float3(n1.y - n2.y, n2.y - n0.y, n0.y - n1.y) * invDet * invW;
-    float3 ddy = float3(n2.x - n1.x, n0.x - n2.x, n1.x - n0.x) * invDet * invW;
-    float sx = ddx.x + ddx.y + ddx.z;
-    float sy = ddy.x + ddy.y + ddy.z;
-    float2 d = pixelNdc - n0;
-    float interpInvW = invW.x + d.x * sx + d.y * sy;
-    float interpW = rcp(interpInvW);
-    Barycentrics b;
-    b.lambda = interpW * (float3(invW.x, 0, 0) + d.x * ddx + d.y * ddy);
-    b.ddx = interpW * (ddx - b.lambda * sx) * pixelSizeNdc.x;
-    b.ddy = interpW * (ddy - b.lambda * sy) * pixelSizeNdc.y;
-    return b;
-}
-
-float3 interp3(float3 a, float3 b, float3 c, float3 lambda) { return a * lambda.x + b * lambda.y + c * lambda.z; }
-float2 interp2(float2 a, float2 b, float2 c, float3 lambda) { return a * lambda.x + b * lambda.y + c * lambda.z; }
-
-float4 sampleSlot(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)
-{
-    if (m.tex[slot] == kInvalid)
-        return fallback;
-    float4 t = m.uvTransform[slot];
-    return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), uv * t.xy + t.zw, duvdx * t.xy, duvdy * t.xy);
-}
-
-// Motion in uv units (where this pixel was in the previous frame = uv + motion). Both frames are compared without jitter.
-float2 motionVector(FrameData f, float2 pixelNdc, float4 prevClip)
-{
-    float2 currentNdc = pixelNdc - f.jitter.xy * f.screen.zw * float2(2, -2);
-    return (prevClip.xy / prevClip.w - currentNdc) * float2(0.5, -0.5);
+    hybridUav(table, kHybridDiffuseSignal)[id] = float4(0, 0, 0, 1);
+    hybridUav(table, kHybridSpecularSignal)[id] = float4(0, 0, 0, 1);
+    hybridUav(table, kHybridNormalRoughness)[id] = nrdPackNormalRoughness(float3(0, 0, 1), 1.0);
+    hybridUav(table, kHybridViewZ)[id] = float4(1e30, 0, 0, 0);
+    hybridUav(table, kHybridDiffuseFactor)[id] = float4(0, 0, 0, 0);
+    hybridUav(table, kHybridSpecularFactor)[id] = float4(0, 0, 0, 0);
+    hybridUav(table, kHybridEmission)[id] = float4(0, 0, 0, 0);
+    hybridUav(table, kHybridGuideNormal)[id] = float4(0, 0, 1, 1);
 }
 
 [shader("compute")]
@@ -93,6 +62,7 @@ void main(uint3 id : SV_DispatchThreadID)
     if (id.x >= p.size.x || id.y >= p.size.y)
         return;
     FrameData f = p.frame[0];
+    uint hy = p.env[0].hybrid;
     float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
     uint2 vis = p.visibility.Load(int3(id.xy, 0));
     float2 pixelNdc = (float2(id.xy) + 0.5) * f.screen.zw * float2(2, -2) + float2(-1, 1);
@@ -106,103 +76,24 @@ void main(uint3 id : SV_DispatchThreadID)
                    : f.background.a > 0.0 ? f.background.rgb : float3(0.0, 0.0, 0.0);
         p.output[id.xy] = float4(sky * exposure, 1.0);
         p.motion[id.xy] = motionVector(f, pixelNdc, mul(f.prevViewProj, float4(viewRay, 0.0)));
+        if (hy != kInvalid)
+            hybridWriteEmpty(hy, id.xy);
         return;
     }
 
-    InstanceData inst;
-    Vertex v0, v1, v2;
-    if ((vis.x & 0x80000000u) != 0)
-    {
-        // Virtual geometry: the triangle lives in a streamed page of the cluster pool.
-        vgFetchTriangle(p.env[0].virtualGeometry, vis.x, vis.y, inst, v0, v1, v2);
-    }
-    else
-    {
-        inst = p.instances[vis.x - 1];
-        ByteAddressBuffer vbuf = rawBuffer(inst.vertexBuffer);
-        ByteAddressBuffer ibuf = rawBuffer(inst.indexBuffer);
-        uint3 idx = ibuf.Load3(vis.y * 12);
-        v0 = loadVertex(vbuf, idx.x);
-        v1 = loadVertex(vbuf, idx.y);
-        v2 = loadVertex(vbuf, idx.z);
-    }
-
-    float3 w0 = mul(inst.world, float4(v0.position, 1)).xyz;
-    float3 w1 = mul(inst.world, float4(v1.position, 1)).xyz;
-    float3 w2 = mul(inst.world, float4(v2.position, 1)).xyz;
-    float4 c0 = mul(f.viewProj, float4(w0, 1));
-    float4 c1 = mul(f.viewProj, float4(w1, 1));
-    float4 c2 = mul(f.viewProj, float4(w2, 1));
-    Barycentrics bary = computeBarycentrics(c0, c1, c2, pixelNdc, f.screen.zw * float2(2, -2));
-
-    float3 position = interp3(w0, w1, w2, bary.lambda);
-    float2 motionUv = motionVector(f, pixelNdc, mul(f.prevViewProj, mul(inst.prevWorld, float4(interp3(v0.position, v1.position, v2.position, bary.lambda), 1.0))));
+    SurfaceSample ss = evalSurface(vis, id.xy, f, pixelNdc, p.instances, p.materials, p.env[0].virtualGeometry, p.env[0].decals);
+    float3 position = ss.position;
+    float3 viewDir = ss.viewDir;
+    float3 n = ss.s.normal;
+    float3 geometricNormal = ss.s.geometricNormal;
+    float3 emission = ss.s.emission;
+    float roughness = ss.s.roughness;
+    float metalness = ss.s.metalness;
+    float occlusion = ss.s.occlusion;
+    float2 uv = ss.uv;
+    float4 base = float4(ss.s.baseColor, ss.s.opacity);
+    float2 motionUv = ss.motion;
     p.motion[id.xy] = motionUv;
-    float3 dpdx = interp3(w0, w1, w2, bary.ddx);
-    float3 dpdy = interp3(w0, w1, w2, bary.ddy);
-    float2 uv = interp2(v0.uv0, v1.uv0, v2.uv0, bary.lambda);
-    float2 duvdx = interp2(v0.uv0, v1.uv0, v2.uv0, bary.ddx);
-    float2 duvdy = interp2(v0.uv0, v1.uv0, v2.uv0, bary.ddy);
-    // Upscalers want textures sampled as if rendering at display resolution (mip bias log2(render / display)).
-    float lodScale = f.ambientGround.w;
-
-    float3x3 normalMatrix = float3x3(inst.normalRow0.xyz, inst.normalRow1.xyz, inst.normalRow2.xyz);
-    float3 nObject = interp3(v0.normal, v1.normal, v2.normal, bary.lambda);
-    float3 geometricNormal = normalize(cross(w1 - w0, w2 - w0));
-    if ((inst.flags & kInstanceMirrored) != 0)
-        geometricNormal = -geometricNormal;
-    float3 n = all(nObject == 0.0) ? geometricNormal : normalize(mul(normalMatrix, nObject));
-    float3 viewDir = normalize(f.cameraPosition.xyz - position);
-    bool twoSided = (inst.flags & (kInstanceDoubleSided | kInstanceBackSide)) != 0;
-    if (twoSided && dot(geometricNormal, viewDir) < 0.0)
-    {
-        n = -n;
-        geometricNormal = -geometricNormal;
-    }
-
-    MaterialData m = p.materials[inst.material];
-    float4 baseSample = sampleSlot(m, kTexBaseColor, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
-    float4 base = m.baseColor * baseSample;
-    float4 mr = sampleSlot(m, kTexMetalRough, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
-    float occlusion = lerp(1.0, sampleSlot(m, kTexOcclusion, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1)).r, m.occlusionStrength);
-    float3 emission = m.emission.rgb * sampleSlot(m, kTexEmissive, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1)).rgb;
-
-    if (m.tex[kTexNormal] != kInvalid)
-    {
-        float3 tn = sampleSlot(m, kTexNormal, uv, duvdx * lodScale, duvdy * lodScale, float4(0.5, 0.5, 1, 1)).xyz * 2.0 - 1.0;
-        tn.xy *= m.normalScale;
-        float3 t, b;
-        float3 tangent = interp3(v0.tangent.xyz, v1.tangent.xyz, v2.tangent.xyz, bary.lambda);
-        float handed = v0.tangent.w;
-        if (handed != 0.0)
-        {
-            t = normalize(mul((float3x3)inst.world, tangent));
-            t = normalize(t - n * dot(n, t));
-            b = cross(n, t) * handed * (((inst.flags & kInstanceMirrored) != 0) ? -1.0 : 1.0);
-        }
-        else
-        {
-            // Cotangent frame from screen-space derivatives (Schueler).
-            float3 dp2perp = cross(dpdy, n);
-            float3 dp1perp = cross(n, dpdx);
-            t = dp2perp * duvdx.x + dp1perp * duvdy.x;
-            b = dp2perp * duvdx.y + dp1perp * duvdy.y;
-            float invmax = rsqrt(max(dot(t, t), dot(b, b)));
-            t *= invmax;
-            b *= invmax;
-        }
-        n = normalize(t * tn.x + b * tn.y + n * tn.z);
-    }
-
-    float roughness = saturate(m.roughness * mr.g);
-    float metalness = saturate(m.metalness * mr.b);
-    if ((m.flags & 2u) == 0 && p.env[0].decals != kInvalid)
-    {
-        DecalSurface ds;
-        ds.baseColor = base.rgb; ds.normal = n; ds.roughness = roughness; ds.metalness = metalness; ds.emission = emission;
-        applyDecals(p.env[0].decals, id.xy, position, dpdx, dpdy, geometricNormal, ds);
-        base.rgb = ds.baseColor; n = ds.normal; roughness = ds.roughness; metalness = ds.metalness; emission = ds.emission;
-    }
 
     // Debug views (Renderer.debugView): 1 normal, 2 base color, 3 roughness/metalness/occlusion, 4 world position, 5 uv, 6 instance, 7 triangle, 8 geometric normal.
     uint view = f.flags & 63u;
@@ -238,31 +129,44 @@ void main(uint3 id : SV_DispatchThreadID)
             c = view == 9 ? gi.rgb * 3.14159 : (view == 10 ? float3(gi.a, gi.a, gi.a) : flat) / max(exposure, 1e-9);
         }
         p.output[id.xy] = float4(c * exposure, 1.0);
+        if (hy != kInvalid)
+            hybridWriteEmpty(hy, id.xy);
         return;
     }
-    if ((m.flags & 2u) != 0)
+    if ((ss.materialFlags & 2u) != 0)
     {
         p.output[id.xy] = float4(emission * exposure, 1.0);
+        if (hy != kInvalid)
+            hybridWriteEmpty(hy, id.xy);
         return;
     }
 
-    Surface s;
-    s.baseColor = base.rgb;
-    s.metalness = metalness;
-    s.roughness = roughness;
-    s.normal = n;
-    s.geometricNormal = geometricNormal;
-    s.occlusion = occlusion;
-    s.emission = emission;
-    s.coatWeight = m.coatWeight;
-    s.coatRoughness = m.coatRoughness;
-    s.ior = m.ior;
-    s.opacity = base.a;
+    Surface s = ss.s;
 
+    float aoValue = 2.0;   // above 1: no occlusion term yet
     if ((p.flags & 1u) != 0)
     {
         Texture2D<float4> aoTex = p.ao;
-        float ao = pow(max(aoTex.Load(int3(id.xy, 0)).x, 1e-3), p.aoPower);
+        aoValue = aoTex.Load(int3(id.xy, 0)).x;
+    }
+#ifdef NOVA_RT
+    if ((p.flags & 32u) != 0)
+    {
+        // Ray traced ambient occlusion: one cosine weighted ray per pixel (the denoiser resolves the noise).
+        RtScene aoScene;
+        aoScene.instances = p.instances; aoScene.materials = p.materials; aoScene.lights = p.lights; aoScene.env = p.env; aoScene.tlas = p.tlas; aoScene.linearClamp = p.linearClamp;
+        Rng aoRng = makeRng(id.xy, f.frameIndex * 11u + 5u);
+        float3 at, ab;
+        orthonormalBasis(s.normal, at, ab);
+        float3 ch = cosineHemisphere(float2(nextFloat(aoRng), nextFloat(aoRng)));
+        float3 adir = at * ch.x + ab * ch.y + s.normal * ch.z;
+        bool blocked = dot(adir, geometricNormal) > 0.0 && occludedMask(aoScene, offsetOrigin(position, geometricNormal), adir, max(p.env[0].aoRadius, 0.1), 2u, aoRng);
+        aoValue = blocked ? 0.0 : 1.0;
+    }
+#endif
+    if (aoValue <= 1.0)
+    {
+        float ao = pow(max(aoValue, 1e-3), p.aoPower);
         // Multi bounce approximation (Jimenez et al.): bright surfaces receive light bounced between the occluders.
         float albedo = luminance(s.baseColor);
         float ga = 2.0404 * albedo - 0.3324, gb = -4.7951 * albedo + 0.6417, gc = 2.7552 * albedo + 0.6903;
@@ -271,6 +175,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float4 reflection = float4(0, 0, 0, 0);
     float4 lightShadowA = float4(1, 1, 1, 1), lightShadowB = float4(1, 1, 1, 1);
     float sunRay = -1.0;
+    float reflectionDistance = 1e4;
 #ifdef NOVA_RT
     if ((p.flags & 12u) != 0)
     {
@@ -283,10 +188,11 @@ void main(uint3 id : SV_DispatchThreadID)
         shadowScene.linearClamp = p.linearClamp;
         if ((p.flags & 4u) != 0)
             traceLocalShadows(shadowScene, position, geometricNormal, id.xy, f, lightShadowA, lightShadowB);
-        if ((p.flags & 8u) != 0 && f.sunRadiance.w > 0.0 && (inst.flags & kInstanceReceiveShadow) != 0)
+        if ((p.flags & 8u) != 0 && f.sunRadiance.w > 0.0 && (ss.instanceFlags & kInstanceReceiveShadow) != 0)
             sunRay = traceSunShadow(shadowScene, position, geometricNormal, id.xy, f);
     }
-    if ((p.flags & 2u) != 0 && s.roughness < 0.65)
+    // The raster renderer traces reflections of smooth surfaces only; the hybrid renderer has a denoiser for the noisy rough ones too.
+    if ((p.flags & 2u) != 0 && s.roughness < (hy != kInvalid ? 1.01 : 0.65))
     {
         RtScene sc;
         sc.instances = p.instances;
@@ -298,8 +204,9 @@ void main(uint3 id : SV_DispatchThreadID)
         StructuredBuffer<DdgiData> rtDdgi = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(p.env[0].ddgi, 0));
         Texture2D<float4> rtDfg = p.dfg;
         SamplerState rtSampler = p.linearClamp;
-        reflection = traceReflection(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDdgi[0], rtDfg, rtSampler);
-        reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);   // rough surfaces fade to the probes and the environment
+        reflection = traceReflectionEx(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDdgi[0], rtDfg, rtSampler, reflectionDistance);
+        if (hy == kInvalid)
+            reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);   // rough surfaces fade to the probes and the environment
     }
 #endif
     if ((p.flags & 16u) != 0 && reflection.a == 0.0 && s.roughness < 0.65 && p.env[0].ssr != kInvalid)
@@ -311,6 +218,46 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     LightingResources res;
     res.lights = p.lights; res.env = p.env; res.shadow = p.shadow; res.dfg = p.dfg; res.linearClamp = p.linearClamp;
-    float3 color = shadeSurface(s, viewDir, position, (inst.flags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadowA, lightShadowB, sunRay);
+    if (hy != kInvalid)
+    {
+        // Hybrid renderer: the lighting comes out as a diffuse and a specular signal, divided by the material factors so the denoiser sees
+        // (mostly) lighting only; the composite pass multiplies the denoised result with the same factors and adds the emission.
+        float3 restirDiffuse = float3(0, 0, 0), restirSpecular = float3(0, 0, 0);
+        if (hybridSlot(hy, kHybridLights) != kInvalid)
+        {
+            restirDiffuse = hybridSrv(hy, kHybridLights).Load(int3(id.xy, 0)).rgb;
+            restirSpecular = hybridSrv(hy, kHybridLightsSpecular).Load(int3(id.xy, 0)).rgb;
+        }
+        float4 giSample = float4(0, 0, 0, 0);
+        float giDistance = 1e4;
+#ifdef NOVA_RT
+        if ((p.flags & 64u) != 0)
+        {
+            RtScene gs;
+            gs.instances = p.instances; gs.materials = p.materials; gs.lights = p.lights; gs.env = p.env; gs.tlas = p.tlas; gs.linearClamp = p.linearClamp;
+            StructuredBuffer<DdgiData> giDdgi = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(p.env[0].ddgi, 0));
+            Texture2D<float4> giDfg = p.dfg;
+            SamplerState giSampler = p.linearClamp;
+            giSample = traceDiffuseGi(gs, position, geometricNormal, s.normal, id.xy, f, giDdgi[0], giDfg, giSampler, 0u, giDistance);
+        }
+#endif
+        HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadowA, lightShadowB,
+                                              sunRay, true, restirDiffuse, restirSpecular, giSample);
+        float3 diffuseFactor = hybridFactor(hs.diffuseAlbedo);
+        float3 specularFactor = hybridFactor(hs.specularAlbedo);
+        float viewZ = mul(f.view, float4(position, 1.0)).z;
+        float3 diffuse = hs.diffuse * exposure, specular = hs.specular * exposure;
+        hybridUav(hy, kHybridDiffuseSignal)[id.xy] = nrdPackSignal(diffuse / diffuseFactor, giSample.a > 0.0 ? nrdNormHitDist(giDistance, viewZ, 1.0) : 0.05);
+        hybridUav(hy, kHybridSpecularSignal)[id.xy] = nrdPackSignal(specular / specularFactor, nrdNormHitDist(reflectionDistance, viewZ, s.roughness));
+        hybridUav(hy, kHybridNormalRoughness)[id.xy] = nrdPackNormalRoughness(s.normal, s.roughness);
+        hybridUav(hy, kHybridViewZ)[id.xy] = float4(viewZ, 0, 0, 0);
+        hybridUav(hy, kHybridDiffuseFactor)[id.xy] = float4(diffuseFactor, 0);
+        hybridUav(hy, kHybridSpecularFactor)[id.xy] = float4(specularFactor, 0);
+        hybridUav(hy, kHybridEmission)[id.xy] = float4(hs.emission * exposure, 0);
+        hybridUav(hy, kHybridGuideNormal)[id.xy] = float4(s.normal, s.roughness);
+        p.output[id.xy] = float4((diffuse + specular + hs.emission * exposure), 1.0);
+        return;
+    }
+    float3 color = shadeSurface(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadowA, lightShadowB, sunRay);
     p.output[id.xy] = float4(color * exposure, 1.0);
 }

@@ -12,6 +12,7 @@
 #include <sl.h>
 #include <sl_consts.h>
 #include <sl_dlss.h>
+#include <sl_dlss_d.h>
 #include <sl_dlss_g.h>
 #include <sl_pcl.h>
 #include <sl_reflex.h>
@@ -91,6 +92,7 @@ struct Streamline::Impl {
     PFun_slGetFeatureVersion* slGetFeatureVersion = nullptr;
     // Feature API.
     PFun_slDLSSSetOptions* slDLSSSetOptions = nullptr;
+    PFun_slDLSSDSetOptions* slDLSSDSetOptions = nullptr;
     PFun_slDLSSGetOptimalSettings* slDLSSGetOptimalSettings = nullptr;
     PFun_slDLSSGSetOptions* slDLSSGSetOptions = nullptr;
     PFun_slDLSSGGetState* slDLSSGGetState = nullptr;
@@ -199,7 +201,7 @@ Result<std::unique_ptr<Streamline>> Streamline::create(const StreamlineDesc& des
     if (!d.createFactory || !d.createDevice) return fail("sl.interposer.dll does not export CreateDXGIFactory2 / D3D12CreateDevice");
 
     d.pluginPaths[0] = d.pluginDir.c_str();
-    static const sl::Feature features[] = {sl::kFeatureDLSS, sl::kFeatureReflex, sl::kFeaturePCL, sl::kFeatureDLSS_G};
+    static const sl::Feature features[] = {sl::kFeatureDLSS, sl::kFeatureDLSS_RR, sl::kFeatureReflex, sl::kFeaturePCL, sl::kFeatureDLSS_G};
     sl::Preferences pref{};
     pref.showConsole = false;
     pref.logLevel = desc.verbose ? sl::LogLevel::eVerbose : sl::LogLevel::eDefault;
@@ -257,6 +259,7 @@ Result<void> Streamline::attach(rhi::Device& device) {
         if (!supported) reason = streamlineResultName(static_cast<int>(result));
     };
     probe(sl::kFeatureDLSS, d.features.dlss, d.features.dlssReason);
+    probe(sl::kFeatureDLSS_RR, d.features.dlssRr, d.features.dlssRrReason);
     probe(sl::kFeatureDLSS_G, d.features.frameGeneration, d.features.frameGenerationReason);
     probe(sl::kFeatureReflex, d.features.reflex, d.features.reflexReason);
     bool pcl = false;
@@ -277,6 +280,13 @@ Result<void> Streamline::attach(rhi::Device& device) {
         if (!d.slDLSSSetOptions || !d.slDLSSGetOptimalSettings) {
             d.features.dlss = false;
             d.features.dlssReason = "missing slDLSS* functions";
+        }
+    }
+    if (d.features.dlssRr) {
+        fn(sl::kFeatureDLSS_RR, "slDLSSDSetOptions", d.slDLSSDSetOptions);
+        if (!d.slDLSSDSetOptions) {
+            d.features.dlssRr = false;
+            d.features.dlssRrReason = "missing slDLSSD* functions";
         }
     }
     if (d.features.frameGeneration) {
@@ -356,7 +366,8 @@ Result<void> Streamline::record(nvrhi::ICommandList* cmd, const FrameInputs& in)
     if (!token) return makeError(err::UPSCALE_2, "slGetNewFrameToken failed");
 
     const UpscaleQuality quality = static_cast<UpscaleQuality>(d.quality.load());
-    const bool dlss = in.upscale && d.features.dlss && quality != UpscaleQuality::Off;
+    const bool rr = in.upscale && in.denoise && d.features.dlssRr && quality != UpscaleQuality::Off;
+    const bool dlss = in.upscale && d.features.dlss && quality != UpscaleQuality::Off && !rr;
     uint32_t framesShown = d.features.frameGeneration ? d.framesShown.load() : 1;
     if (d.maxFrames.load() != 0 && framesShown > d.maxFrames.load() + 1) {
         log::warn(err::UPSCALE_3, "streamline", "this GPU generates at most {} extra frame(s); {}x lowered to {}x", d.maxFrames.load(), framesShown, d.maxFrames.load() + 1);
@@ -385,6 +396,20 @@ Result<void> Streamline::record(nvrhi::ICommandList* cmd, const FrameInputs& in)
         d.dlssOutW = in.outputWidth;
         d.dlssOutH = in.outputHeight;
         d.dlssExposure = in.preExposure;
+    }
+    if (rr) {
+        // Ray reconstruction takes the camera matrices with its options, so they are set every frame.
+        sl::DLSSDOptions options{};
+        options.mode = toSl(quality);
+        options.outputWidth = in.outputWidth;
+        options.outputHeight = in.outputHeight;
+        options.preExposure = in.preExposure;
+        options.exposureScale = 1.0f;
+        options.colorBuffersHDR = sl::Boolean::eTrue;
+        options.normalRoughnessMode = sl::DLSSDNormalRoughnessMode::ePacked;
+        setMatrix(options.worldToCameraView, in.worldToView);
+        setMatrix(options.cameraViewToWorld, in.viewToWorld);
+        if (auto r = check(d.slDLSSDSetOptions(d.viewport, options), "slDLSSDSetOptions"); !r) return r;
     }
     if (d.features.frameGeneration && (d.frameGenApplied != framesShown || d.frameGenW != in.outputWidth || d.frameGenH != in.outputHeight || d.frameGenUi != in.userInterface)) {
         sl::DLSSGOptions options{};
@@ -447,7 +472,11 @@ Result<void> Streamline::record(nvrhi::ICommandList* cmd, const FrameInputs& in)
     if (in.color) cmd->setTextureState(in.color, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
     if (in.depth) cmd->setTextureState(in.depth, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
     if (in.motion) cmd->setTextureState(in.motion, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
-    if (in.output && dlss) cmd->setTextureState(in.output, nvrhi::AllSubresources, nvrhi::ResourceStates::UnorderedAccess);
+    if (rr) {
+        for (nvrhi::ITexture* t : {in.diffuseAlbedo, in.specularAlbedo, in.normals})
+            if (t) cmd->setTextureState(t, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
+    }
+    if (in.output && (dlss || rr)) cmd->setTextureState(in.output, nvrhi::AllSubresources, nvrhi::ResourceStates::UnorderedAccess);
     if (in.hudless) cmd->setTextureState(in.hudless, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
     if (in.ui) cmd->setTextureState(in.ui, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
     cmd->commitBarriers();
@@ -463,11 +492,21 @@ Result<void> Streamline::record(nvrhi::ICommandList* cmd, const FrameInputs& in)
     const sl::Extent renderExtent{0, 0, in.renderWidth, in.renderHeight};
     const sl::Extent outputExtent{0, 0, in.outputWidth, in.outputHeight};
 
-    sl::ResourceTag tags[6] = {
+    sl::Resource diffuseAlbedo(sl::ResourceType::eTex2d, native(in.diffuseAlbedo), kStateInput);
+    sl::Resource specularAlbedo(sl::ResourceType::eTex2d, native(in.specularAlbedo), kStateInput);
+    sl::Resource normals(sl::ResourceType::eTex2d, native(in.normals), kStateInput);
+    sl::ResourceTag tags[10] = {
         sl::ResourceTag(&depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent, &renderExtent),
         sl::ResourceTag(&motion, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent, &renderExtent),
     };
     uint32_t count = 2;
+    if (rr) {
+        tags[count++] = sl::ResourceTag(&colorIn, sl::kBufferTypeScalingInputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &renderExtent);
+        tags[count++] = sl::ResourceTag(&colorOut, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &outputExtent);
+        tags[count++] = sl::ResourceTag(&diffuseAlbedo, sl::kBufferTypeAlbedo, sl::ResourceLifecycle::eValidUntilEvaluate, &renderExtent);
+        tags[count++] = sl::ResourceTag(&specularAlbedo, sl::kBufferTypeSpecularAlbedo, sl::ResourceLifecycle::eValidUntilEvaluate, &renderExtent);
+        tags[count++] = sl::ResourceTag(&normals, sl::kBufferTypeNormalRoughness, sl::ResourceLifecycle::eValidUntilEvaluate, &renderExtent);
+    }
     if (dlss) {
         tags[count++] = sl::ResourceTag(&colorIn, sl::kBufferTypeScalingInputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &renderExtent);
         tags[count++] = sl::ResourceTag(&colorOut, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &outputExtent);
@@ -478,6 +517,10 @@ Result<void> Streamline::record(nvrhi::ICommandList* cmd, const FrameInputs& in)
     }
     if (auto r = check(d.slSetTagForFrame(*token, d.viewport, tags, count, list), "slSetTagForFrame"); !r) return r;
 
+    if (rr) {
+        const sl::BaseStructure* inputs[] = {&d.viewport};
+        if (auto r = check(d.slEvaluateFeature(sl::kFeatureDLSS_RR, *token, inputs, 1, list), "slEvaluateFeature(DLSS-RR)"); !r) return r;
+    }
     if (dlss) {
         const sl::BaseStructure* inputs[] = {&d.viewport};
         if (auto r = check(d.slEvaluateFeature(sl::kFeatureDLSS, *token, inputs, 1, list), "slEvaluateFeature(DLSS)"); !r) return r;

@@ -110,6 +110,24 @@ float3 evalDirect(BsdfInputs b, float3 l, float3 lightColor)
     return (diffuse + specular) * lightColor * nol;
 }
 
+// The two lobes of evalDirect separately (hybrid renderer: the diffuse and specular signals are denoised apart).
+void evalDirectSplit(BsdfInputs b, float3 l, float3 lightColor, out float3 diffuse, out float3 specular)
+{
+    diffuse = float3(0, 0, 0);
+    specular = float3(0, 0, 0);
+    float nol = saturate(dot(b.n, l));
+    if (nol <= 0.0)
+        return;
+    float3 h = normalize(b.v + l);
+    float noh = saturate(dot(b.n, h));
+    float voh = saturate(dot(b.v, h));
+    float d = D_GGX(noh, b.alpha);
+    float vis = V_SmithGGXCorrelated(b.nov, nol, b.alpha);
+    float3 f = F_Schlick(b.f0, voh);
+    specular = d * vis * f * b.energy * lightColor * nol;
+    diffuse = b.diffuse / kPi * lightColor * nol;
+}
+
 // Clear coat: a second GGX lobe on top (fixed IOR 1.5 F0 = 0.04) attenuating the base.
 float3 evalCoatDirect(float3 n, float3 v, float3 l, float3 lightColor, float coatRoughness, float weight, out float attenuation)
 {

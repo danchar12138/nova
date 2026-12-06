@@ -113,3 +113,133 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
     color += lerp(specularIbl, reflection.rgb * fssEss, reflection.a);
     return color + s.emission;
 }
+
+/// The result of shading one surface point for the hybrid renderer: lighting split into the signals NRD denoises (diffuse and specular, not yet
+/// multiplied with the material) and the light that stays as it is (emission).
+struct HybridShading
+{
+    float3 diffuse;       // radiance leaving through the diffuse lobe (before exposure)
+    float3 specular;      // radiance leaving through the specular lobe
+    float3 emission;
+    float3 diffuseAlbedo; // b.diffuse + multi scatter energy: what the diffuse lobe multiplies the arriving light with
+    float3 specularAlbedo;// F0 * A + B
+};
+
+/// Like shadeSurface, with the diffuse and specular lobes kept apart. `restirDiffuse` / `restirSpecular` are the radiance of the local lights chosen by
+/// ReSTIR DI (the light cloud and emissive meshes); `localLights` false skips the scene's light list.
+HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection,
+                                 float4 lightShadowA, float4 lightShadowB, float sunRay, bool localLights, float3 restirDiffuse, float3 restirSpecular, float4 giSample)
+{
+    Texture2D<float4> dfgTable = r.dfg;
+    SamplerState dfgSampler = r.linearClamp;
+    BsdfInputs b = makeBsdf(s, viewDir, dfgTable, dfgSampler);
+    BsdfInputs bSpec = b;
+    bSpec.diffuse = float3(0, 0, 0);
+
+    EnvData env = r.env[0];
+    HybridShading o;
+    o.diffuse = float3(0, 0, 0);
+    o.specular = float3(0, 0, 0);
+    float3 fssEss = b.f0 * b.dfg.x + b.dfg.y;
+    o.diffuseAlbedo = b.diffuse + b.fmsEms;
+    o.specularAlbedo = fssEss;
+    if (f.sunRadiance.w > 0.0)
+    {
+        float visibility = 1.0;
+        if (receiveShadow && sunRay >= 0.0)
+            visibility = sunRay;
+        else if (receiveShadow)
+        {
+            ShadowData sd = r.shadow[0];
+            visibility = sunShadow(sd, position, s.geometricNormal, -mul(f.view, float4(position, 1.0)).z, float2(pixel), f.frameIndex, f.sunDirection.w);
+        }
+        float3 d, sp;
+        evalDirectSplit(b, f.sunDirection.xyz, f.sunRadiance.rgb, d, sp);
+        o.diffuse += d * visibility;
+        o.specular += sp * visibility;
+    }
+    if (localLights)
+    {
+        SamplerState profileSampler = r.linearClamp;
+        for (uint i = 0; i < f.lightCount; i++)
+        {
+            LightData light = r.lights[i];
+            float shadow = 1.0;
+            if (i < 8 && (light.flags & 2u) != 0u)
+                shadow = i < 4 ? lightShadowA[i] : lightShadowB[i - 4];
+            float3 total = float3(0, 0, 0), spec = float3(0, 0, 0);
+            if (light.type == 3)
+            {
+                float3 prof = lightProfile(light, normalize(position - light.position), profileSampler) * shadow;
+                total = evalRectLight(b, position, light) * prof;
+                spec = evalRectLight(bSpec, position, light) * prof;
+            }
+            else
+            {
+                float3 l = light.direction;
+                float atten = 1.0;
+                if (light.type != 2)
+                {
+                    float3 toLight = light.position - position;
+                    float dist2 = max(dot(toLight, toLight), 1e-4);
+                    float dist = sqrt(dist2);
+                    l = toLight / dist;
+                    atten = rangeWindow(dist, light.range) / dist2;
+                    if (light.type == 1)
+                        atten *= smoothstep(light.spotCosOuter, light.spotCosInner, dot(-l, light.direction));
+                    if (atten > 0.0 && (light.ies != kInvalid || light.cookie != kInvalid))
+                        atten *= lightProfile(light, -l, profileSampler);
+                }
+                atten *= shadow;
+                if (atten > 0.0)
+                {
+                    if (light.type != 2 && light.radius > 0.0)
+                    {
+                        total = evalSphereLight(b, position, light.position, light.radius, light.color * atten);
+                        spec = evalSphereLight(bSpec, position, light.position, light.radius, light.color * atten);
+                    }
+                    else
+                    {
+                        float3 d, sp;
+                        evalDirectSplit(b, l, light.color * atten, d, sp);
+                        total = d + sp;
+                        spec = sp;
+                    }
+                }
+            }
+            o.specular += spec;
+            o.diffuse += total - spec;
+        }
+    }
+    o.diffuse += restirDiffuse;
+    o.specular += restirSpecular;
+    float occlusion = s.occlusion;
+    float3 ambientRadiance = lerp(f.ambientGround.rgb, f.ambient.rgb, s.normal.y * 0.5 + 0.5) / kPi;
+    float3 skyIrradiance = ambientRadiance;
+    if (env.present != 0)
+        skyIrradiance += envIrradiance(env, s.normal);
+    float3 diffuseIrradiance = skyIrradiance;
+    float giOcclusion = 1.0;
+    StructuredBuffer<DdgiData> ddgiBuffer = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(env.ddgi, 0));
+    DdgiData dd = ddgiBuffer[0];
+    if (dd.head.x != 0)
+    {
+        DdgiResult gi = ddgiSample(dd, position, s.normal, viewDir, reflect(-viewDir, s.normal));
+        diffuseIrradiance = gi.irradiance + skyIrradiance * (1.0 - gi.coverage);
+        giOcclusion = lerp(1.0, saturate(gi.skyVisibility), gi.coverage);
+    }
+    if (giSample.a > 0.0)
+        diffuseIrradiance = giSample.rgb;   // one traced bounce replaces the probes (they still light the surfaces that bounce hits)
+    o.diffuse += diffuseIrradiance * (b.diffuse + b.fmsEms) * occlusion;
+    float3 specularIbl = ambientRadiance * fssEss * occlusion * giOcclusion;
+    if (env.present != 0)
+    {
+        float3 reflected = reflect(-viewDir, s.normal);
+        float3 specular = envSpecular(env, reflected, s.roughness);
+        float specOcc = specularOcclusion(b.nov, occlusion, s.roughness) * giOcclusion;
+        specularIbl += specular * fssEss * specOcc;
+    }
+    o.specular += lerp(specularIbl, reflection.rgb * fssEss, reflection.a);
+    o.emission = s.emission;
+    return o;
+}

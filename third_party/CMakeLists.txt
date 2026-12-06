@@ -186,7 +186,7 @@ function(nova_copy_streamline target)
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${NOVA_STREAMLINE_DIR}/bin/$<IF:$<CONFIG:Shipping>,production,development>" "$<TARGET_FILE_DIR:${target}>"
     # The development DLSS model draws a "do not distribute" watermark into the image: always use the production NGX DLLs.
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NOVA_STREAMLINE_DIR}/bin/production/nvngx_dlss.dll" "${NOVA_STREAMLINE_DIR}/bin/production/nvngx_dlssg.dll" "$<TARGET_FILE_DIR:${target}>")
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NOVA_STREAMLINE_DIR}/bin/production/nvngx_dlss.dll" "${NOVA_STREAMLINE_DIR}/bin/production/nvngx_dlssg.dll" "${NOVA_STREAMLINE_DIR}/bin/production/nvngx_dlssd.dll" "$<TARGET_FILE_DIR:${target}>")
 endfunction()
 
 # --- AMD FidelityFX ffx-api (FSR 3.1 super resolution for GPUs without DLSS): headers and the two signed DLLs in _downloads/fidelityfx (ADR 0008) ---
@@ -224,3 +224,25 @@ endfunction()
 # --- NVIDIA FLIP (BSD-3, single header, vendored: see VERSIONS.md) -------------------------------------------------
 add_library(nova_flip_header INTERFACE)
 target_include_directories(nova_flip_header SYSTEM INTERFACE flip)
+
+# --- NRD (static, DXIL shaders only; ADR 0012) --------------------------------------------------------------------------
+# NRD compiles its HLSL with ShaderMake (a submodule here, no downloads at configure time) using the DXC of the engine's own downloads.
+block(SCOPE_FOR VARIABLES)
+  set(SHADERMAKE_FIND_COMPILERS OFF CACHE BOOL "" FORCE)
+  set(SHADERMAKE_FIND_DXC OFF CACHE BOOL "" FORCE)
+  set(SHADERMAKE_FIND_DXC_VK OFF CACHE BOOL "" FORCE)
+  set(SHADERMAKE_FIND_FXC OFF CACHE BOOL "" FORCE)
+  set(SHADERMAKE_TOOL ON CACHE BOOL "" FORCE)
+  add_subdirectory(shadermake EXCLUDE_FROM_ALL)
+  add_subdirectory(mathlib EXCLUDE_FROM_ALL)
+  set(DXC_PATH "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/dxc/bin/x64/dxc.exe" CACHE FILEPATH "" FORCE)
+  set(SHADERMAKE_DXC_PATH "${DXC_PATH}" CACHE INTERNAL "" FORCE)
+  set(NRD_STATIC_LIBRARY ON CACHE BOOL "" FORCE)
+  set(NRD_NORMAL_ENCODING "2" CACHE STRING "" FORCE)      # R10_G10_B10_A2: octahedral normal + roughness (nova/hybrid.slang packs it)
+  set(NRD_ROUGHNESS_ENCODING "1" CACHE STRING "" FORCE)   # linear (perceptual) roughness
+  set(NRD_EMBEDS_SPIRV_SHADERS OFF CACHE BOOL "" FORCE)
+  set(NRD_EMBEDS_DXBC_SHADERS OFF CACHE BOOL "" FORCE)
+  set(NRD_EMBEDS_DXIL_SHADERS ON CACHE BOOL "" FORCE)
+  set(NRD_SHADERS_PATH "${CMAKE_CURRENT_BINARY_DIR}/nrd_shaders" CACHE STRING "" FORCE)
+  add_subdirectory(nrd EXCLUDE_FROM_ALL)
+endblock()

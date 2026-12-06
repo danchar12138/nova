@@ -44,10 +44,14 @@ bool parseFrame(const gpu::NativeCall& call, render::FrameInputs& in) {
     in.output = tex(frame_textures::Output);
     in.hudless = tex(frame_textures::Hudless);
     in.ui = tex(frame_textures::Ui);
+    in.diffuseAlbedo = tex(frame_textures::DiffuseAlbedo);
+    in.specularAlbedo = tex(frame_textures::SpecularAlbedo);
+    in.normals = tex(frame_textures::Normals);
     const uint32_t flags = static_cast<uint32_t>(v[frame_values::Flags]);
     in.upscale = (flags & 1u) != 0;
     in.reset = (flags & 2u) != 0;
     in.userInterface = (flags & 4u) != 0;
+    in.denoise = (flags & 8u) != 0 && in.diffuseAlbedo && in.specularAlbedo && in.normals;
     in.renderWidth = static_cast<uint32_t>(v[frame_values::RenderWidth]);
     in.renderHeight = static_cast<uint32_t>(v[frame_values::RenderHeight]);
     in.outputWidth = static_cast<uint32_t>(v[frame_values::OutputWidth]);
@@ -68,6 +72,8 @@ bool parseFrame(const gpu::NativeCall& call, render::FrameInputs& in) {
     copy(in.clipToView, frame_values::ClipToView, 16);
     copy(in.clipToPrevClip, frame_values::ClipToPrevClip, 16);
     copy(in.prevClipToClip, frame_values::PrevClipToClip, 16);
+    copy(in.worldToView, frame_values::WorldToView, 16);
+    copy(in.viewToWorld, frame_values::ViewToWorld, 16);
     return true;
 }
 
@@ -168,6 +174,7 @@ void Upscaling::attach(rhi::Device& device) {
 
 std::string Upscaling::configJson() const {
     nlohmann::json j = {{"upscaler", effective_}, {"quality", quality_}, {"frameGeneration", frameGeneration_}, {"reflex", reflex_}};
+    j["rr"] = streamline_ && effective_ == "dlss" && streamline_->features().dlssRr;
     return j.dump();
 }
 
@@ -179,7 +186,7 @@ std::string Upscaling::reportJson() const {
     if (!streamlineError_.empty()) j["streamline_error"] = streamlineError_;
     if (streamline_) {
         const auto& f = streamline_->features();
-        j["features"] = {{"version", f.version}, {"dlss", f.dlss}, {"frame_generation", f.frameGeneration}, {"reflex", f.reflex},
+        j["features"] = {{"version", f.version}, {"dlss", f.dlss}, {"dlss_rr", f.dlssRr}, {"frame_generation", f.frameGeneration}, {"reflex", f.reflex},
                          {"max_generated_frames", f.maxGeneratedFrames}};
     }
     return j.dump();
@@ -227,6 +234,45 @@ void Upscaling::registerWith(gpu::Gpu& gpu) {
         render::FrameInputs in;
         if (!streamline_ || !parseFrame(call, in)) return;
         if (auto r = streamline_->record(call.cmd, in); !r) report("streamline", call.frame, r.error());
+    });
+    gpu.registerNative("nrd.denoise", [this, report, &gpu](const gpu::NativeCall& call) {
+        // textures: motion, normal+roughness, view z, diffuse in, specular in, diffuse out, specular out.
+        // values: width, height, frame index, reset, frame ms, jitter (2), previous jitter (2), world->view, previous world->view, view->clip, previous view->clip.
+        if (!call.values || call.values->size() < 73 || call.textures.size() < 7) return;
+        if (!nrd_) {
+            if (!gpu.rhiDevice()) return;
+            auto created = render::Nrd::create(*gpu.rhiDevice());
+            if (!created) {
+                report("nrd", call.frame, created.error());
+                return;
+            }
+            nrd_ = created.takeValue();
+        }
+        const std::vector<double>& v = *call.values;
+        render::NrdFrame in;
+        in.motion = call.textures[0];
+        in.normalRoughness = call.textures[1];
+        in.viewZ = call.textures[2];
+        in.diffuseIn = call.textures[3];
+        in.specularIn = call.textures[4];
+        in.diffuseOut = call.textures[5];
+        in.specularOut = call.textures[6];
+        in.width = static_cast<uint32_t>(v[0]);
+        in.height = static_cast<uint32_t>(v[1]);
+        in.frameIndex = static_cast<uint32_t>(v[2]);
+        in.reset = v[3] != 0.0;
+        in.frameMs = static_cast<float>(v[4]);
+        for (int i = 0; i < 2; ++i) {
+            in.jitter[i] = static_cast<float>(v[5 + i]);
+            in.jitterPrev[i] = static_cast<float>(v[7 + i]);
+        }
+        for (int i = 0; i < 16; ++i) {
+            in.worldToView[i] = static_cast<float>(v[9 + i]);
+            in.worldToViewPrev[i] = static_cast<float>(v[25 + i]);
+            in.viewToClip[i] = static_cast<float>(v[41 + i]);
+            in.viewToClipPrev[i] = static_cast<float>(v[57 + i]);
+        }
+        if (auto r = nrd_->denoise(call.cmd, in); !r) report("nrd", call.frame, r.error());
     });
     gpu.registerNative("fsr.frame", [this, report](const gpu::NativeCall& call) {
         render::FrameInputs in;

@@ -194,7 +194,7 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::AccelStructDesc& out, const std
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
     v8::Local<v8::Object> obj = v.As<v8::Object>();
-    static const char* const known[] = {"kind", "vertexBuffer", "vertexOffset", "vertexCount", "vertexStride", "indexBuffer", "indexOffset", "indexCount", "opaque", "maxInstances", "name"};
+    static const char* const known[] = {"kind", "vertexBuffer", "vertexOffset", "vertexCount", "vertexStride", "indexBuffer", "indexOffset", "indexCount", "opaque", "maxInstances", "allowUpdate", "name"};
     if (!checkKnownFields(c, obj, known, what)) return false;
     v8::Local<v8::Value> f;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "kind")).ToLocal(&f)) return false;
@@ -217,6 +217,8 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::AccelStructDesc& out, const std
     if (!f->IsUndefined() && !fromJs(c, f, out.opaque, what + ".opaque")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "maxInstances")).ToLocal(&f)) return false;
     if (!f->IsUndefined() && !fromJs(c, f, out.maxInstances, what + ".maxInstances")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "allowUpdate")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.allowUpdate, what + ".allowUpdate")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "name")).ToLocal(&f)) return false;
     if (!f->IsUndefined() && !fromJs(c, f, out.name, what + ".name")) return false;
     return true;
@@ -234,6 +236,7 @@ v8::Local<v8::Value> toJs(Ctx& c, const gpu::AccelStructDesc& v) {
     setField(c, obj, "indexCount", toJs(c, v.indexCount));
     setField(c, obj, "opaque", toJs(c, v.opaque));
     setField(c, obj, "maxInstances", toJs(c, v.maxInstances));
+    setField(c, obj, "allowUpdate", toJs(c, v.allowUpdate));
     setField(c, obj, "name", toJs(c, v.name));
     return obj;
 }
@@ -242,7 +245,7 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::TlasBuildArgs& out, const std::
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
     v8::Local<v8::Object> obj = v.As<v8::Object>();
-    static const char* const known[] = {"tlas", "transforms", "blas", "ids", "flags"};
+    static const char* const known[] = {"tlas", "transforms", "blas", "ids", "flags", "update"};
     if (!checkKnownFields(c, obj, known, what)) return false;
     v8::Local<v8::Value> f;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "tlas")).ToLocal(&f)) return false;
@@ -255,6 +258,8 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::TlasBuildArgs& out, const std::
     if (!f->IsUndefined() && !fromJs(c, f, out.ids, what + ".ids")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "flags")).ToLocal(&f)) return false;
     if (!f->IsUndefined() && !fromJs(c, f, out.flags, what + ".flags")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "update")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.update, what + ".update")) return false;
     return true;
 }
 
@@ -265,6 +270,7 @@ v8::Local<v8::Value> toJs(Ctx& c, const gpu::TlasBuildArgs& v) {
     setField(c, obj, "blas", toJs(c, v.blas));
     setField(c, obj, "ids", toJs(c, v.ids));
     setField(c, obj, "flags", toJs(c, v.flags));
+    setField(c, obj, "update", toJs(c, v.update));
     return obj;
 }
 

@@ -704,6 +704,7 @@ Result<ResourceInfo> Gpu::createAccelStruct(const AccelStructDesc& desc) {
     nvrhi::rt::AccelStructDesc ad;
     ad.debugName = desc.name.empty() ? "script accel struct" : desc.name;
     ad.buildFlags = nvrhi::rt::AccelStructBuildFlags::PreferFastTrace;
+    if (desc.allowUpdate) ad.buildFlags = ad.buildFlags | nvrhi::rt::AccelStructBuildFlags::AllowUpdate;
     if (desc.kind == "tlas") {
         if (desc.maxInstances == 0) return makeError(err::GPU_7, "a TLAS needs maxInstances > 0");
         res.top = true;
@@ -1238,12 +1239,14 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 missing("buildAccelStruct", c.as);
                 return;
             }
+            nvrhi::rt::AccelStructBuildFlags buildFlags = nvrhi::rt::AccelStructBuildFlags::PreferFastTrace;
+            if (c.update) buildFlags = buildFlags | nvrhi::rt::AccelStructBuildFlags::PerformUpdate;
             if (!c.top) {
                 const auto& tri = a->geometry.geometryData.triangles;
                 cmd->setBufferState(tri.vertexBuffer, nvrhi::ResourceStates::AccelStructBuildInput);
                 cmd->setBufferState(tri.indexBuffer, nvrhi::ResourceStates::AccelStructBuildInput);
                 cmd->commitBarriers();
-                cmd->buildBottomLevelAccelStruct(a->as, &a->geometry, 1, nvrhi::rt::AccelStructBuildFlags::PreferFastTrace);
+                cmd->buildBottomLevelAccelStruct(a->as, &a->geometry, 1, buildFlags);
             } else {
                 std::vector<nvrhi::rt::InstanceDesc> instances;
                 instances.reserve(c.ids.size());
@@ -1262,7 +1265,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                     inst.bottomLevelAS = b->as;
                     instances.push_back(inst);
                 }
-                cmd->buildTopLevelAccelStruct(a->as, instances.data(), instances.size(), nvrhi::rt::AccelStructBuildFlags::PreferFastTrace);
+                cmd->buildTopLevelAccelStruct(a->as, instances.data(), instances.size(), buildFlags);
             }
         } else if constexpr (std::is_same_v<T, CmdCopyBuffer>) {
             nvrhi::IBuffer* src = bufferOf(c.src);

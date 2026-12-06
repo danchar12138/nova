@@ -13,6 +13,7 @@
 #include "nova/gpu/gpu.h"
 #include "nova/platform/adapter.h"
 #include "nova/render/fsr.h"
+#include "nova/render/nrd.h"
 #include "nova/render/streamline.h"
 #include "nova/rhi/device.h"
 
@@ -21,17 +22,18 @@ namespace nova::app {
 /// Layout of the `values` array of the "streamline.frame" native command (kept in sync with lib/nova/render/upscale.ts).
 namespace frame_values {
 enum : size_t {
-    Flags = 0,              // bit 0: run the upscaler, bit 1: reset temporal history, bit 2: a UI layer is composed (Hudless and Ui textures valid)
+    Flags = 0,              // bit 0: run the upscaler, bit 1: reset temporal history, bit 2: a UI layer is composed (Hudless and Ui textures valid), bit 3: ray reconstruction (guides valid)
     RenderWidth = 1, RenderHeight = 2, OutputWidth = 3, OutputHeight = 4,
     JitterX = 5, JitterY = 6, PreExposure = 7,
     Near = 8, Far = 9, FovY = 10, Aspect = 11,
     CameraPos = 12, CameraUp = 15, CameraRight = 18, CameraFwd = 21,
     ViewToClip = 24, ClipToView = 40, ClipToPrevClip = 56, PrevClipToClip = 72,
-    Count = 88,
+    WorldToView = 88, ViewToWorld = 104,   // ray reconstruction only
+    Count = 120,
 };
 }  // namespace frame_values
 /// Texture slots of the same command.
-namespace frame_textures { enum : size_t { Color = 0, Depth = 1, Motion = 2, Output = 3, Hudless = 4, Ui = 5, Count = 6 }; }
+namespace frame_textures { enum : size_t { Color = 0, Depth = 1, Motion = 2, Output = 3, Hudless = 4, Ui = 5, DiffuseAlbedo = 6, SpecularAlbedo = 7, Normals = 8, Count = 9 }; }
 
 /// `nova streamline [adapter=...]`: creates a headless device through Streamline and prints which features the GPU supports as JSON
 /// (used by `nova doctor`).
@@ -67,6 +69,7 @@ private:
     std::filesystem::path pluginDir_;
     std::unique_ptr<render::Streamline> streamline_;
     std::unique_ptr<render::Fsr> fsr_;
+    std::unique_ptr<render::Nrd> nrd_;   // created at the first "nrd.denoise" call
     std::string effective_ = "taa";
     std::string quality_ = "quality";
     uint32_t frameGeneration_ = 1;

@@ -1,0 +1,193 @@
+// nova/surface: the material surface of a visibility buffer pixel (instance, triangle) rebuilt with perspective-correct barycentrics. Shared by
+// the resolve pass (shading) and the hybrid G-buffer pass (guides for ray traced lighting and denoisers), so both see the same normals, albedo and roughness.
+import nova.common;
+import nova.pbr;
+import nova.envlight;
+import nova.decals;
+import nova.vgeo;
+
+struct Barycentrics
+{
+    float3 lambda;
+    float3 ddx;   // d lambda / d pixel x
+    float3 ddy;   // d lambda / d pixel y
+};
+
+Barycentrics computeBarycentrics(float4 c0, float4 c1, float4 c2, float2 pixelNdc, float2 pixelSizeNdc)
+{
+    float3 invW = rcp(float3(c0.w, c1.w, c2.w));
+    float2 n0 = c0.xy * invW.x;
+    float2 n1 = c1.xy * invW.y;
+    float2 n2 = c2.xy * invW.z;
+    float invDet = rcp(determinant(float3x3(float3(n0, 1), float3(n1, 1), float3(n2, 1))));
+    float3 ddx = float3(n1.y - n2.y, n2.y - n0.y, n0.y - n1.y) * invDet * invW;
+    float3 ddy = float3(n2.x - n1.x, n0.x - n2.x, n1.x - n0.x) * invDet * invW;
+    float sx = ddx.x + ddx.y + ddx.z;
+    float sy = ddy.x + ddy.y + ddy.z;
+    float2 d = pixelNdc - n0;
+    float interpInvW = invW.x + d.x * sx + d.y * sy;
+    float interpW = rcp(interpInvW);
+    Barycentrics b;
+    b.lambda = interpW * (float3(invW.x, 0, 0) + d.x * ddx + d.y * ddy);
+    b.ddx = interpW * (ddx - b.lambda * sx) * pixelSizeNdc.x;
+    b.ddy = interpW * (ddy - b.lambda * sy) * pixelSizeNdc.y;
+    return b;
+}
+
+float3 interp3(float3 a, float3 b, float3 c, float3 lambda) { return a * lambda.x + b * lambda.y + c * lambda.z; }
+float2 interp2(float2 a, float2 b, float2 c, float3 lambda) { return a * lambda.x + b * lambda.y + c * lambda.z; }
+
+float4 sampleSlot(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)
+{
+    if (m.tex[slot] == kInvalid)
+        return fallback;
+    float4 t = m.uvTransform[slot];
+    return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), uv * t.xy + t.zw, duvdx * t.xy, duvdy * t.xy);
+}
+
+// Motion in uv units (where this pixel was in the previous frame = uv + motion). Both frames are compared without jitter.
+float2 motionVector(FrameData f, float2 pixelNdc, float4 prevClip)
+{
+    float2 currentNdc = pixelNdc - f.jitter.xy * f.screen.zw * float2(2, -2);
+    return (prevClip.xy / prevClip.w - currentNdc) * float2(0.5, -0.5);
+}
+
+/// Everything the passes need to know about the surface of one pixel.
+struct SurfaceSample
+{
+    Surface s;             // base color (decals applied), metalness, roughness, normal (normal mapped), emission, occlusion, ...
+    float3 position;       // world space
+    float3 viewDir;        // unit, from the surface toward the camera
+    float2 motion;         // uv units, previous = current + motion
+    uint instanceFlags;
+    uint materialFlags;    // MaterialData.flags (bit 1: unlit)
+    uint instanceId;       // visibility x
+    uint triangle;         // visibility y
+    float2 uv;
+    float3 dpdx;
+    float3 dpdy;
+    float4 baseSample;     // base color with alpha, before decals
+};
+
+/// Rebuilds the surface of pixel `id` from its visibility value `vis` (non-zero). `decalTable` is EnvData.decals (kInvalid: none).
+SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, StructuredBuffer<InstanceData> instances, StructuredBuffer<MaterialData> materials,
+                          uint virtualGeometryTable, uint decalTable)
+{
+    SurfaceSample o;
+    InstanceData inst;
+    Vertex v0, v1, v2;
+    if ((vis.x & 0x80000000u) != 0)
+    {
+        // Virtual geometry: the triangle lives in a streamed page of the cluster pool.
+        vgFetchTriangle(virtualGeometryTable, vis.x, vis.y, inst, v0, v1, v2);
+    }
+    else
+    {
+        inst = instances[vis.x - 1];
+        ByteAddressBuffer vbuf = rawBuffer(inst.vertexBuffer);
+        ByteAddressBuffer ibuf = rawBuffer(inst.indexBuffer);
+        uint3 idx = ibuf.Load3(vis.y * 12);
+        v0 = loadVertex(vbuf, idx.x);
+        v1 = loadVertex(vbuf, idx.y);
+        v2 = loadVertex(vbuf, idx.z);
+    }
+
+    float3 w0 = mul(inst.world, float4(v0.position, 1)).xyz;
+    float3 w1 = mul(inst.world, float4(v1.position, 1)).xyz;
+    float3 w2 = mul(inst.world, float4(v2.position, 1)).xyz;
+    float4 c0 = mul(f.viewProj, float4(w0, 1));
+    float4 c1 = mul(f.viewProj, float4(w1, 1));
+    float4 c2 = mul(f.viewProj, float4(w2, 1));
+    Barycentrics bary = computeBarycentrics(c0, c1, c2, pixelNdc, f.screen.zw * float2(2, -2));
+
+    float3 position = interp3(w0, w1, w2, bary.lambda);
+    o.motion = motionVector(f, pixelNdc, mul(f.prevViewProj, mul(inst.prevWorld, float4(interp3(v0.position, v1.position, v2.position, bary.lambda), 1.0))));
+    float3 dpdx = interp3(w0, w1, w2, bary.ddx);
+    float3 dpdy = interp3(w0, w1, w2, bary.ddy);
+    float2 uv = interp2(v0.uv0, v1.uv0, v2.uv0, bary.lambda);
+    float2 duvdx = interp2(v0.uv0, v1.uv0, v2.uv0, bary.ddx);
+    float2 duvdy = interp2(v0.uv0, v1.uv0, v2.uv0, bary.ddy);
+    // Upscalers want textures sampled as if rendering at display resolution (mip bias log2(render / display)).
+    float lodScale = f.ambientGround.w;
+
+    float3x3 normalMatrix = float3x3(inst.normalRow0.xyz, inst.normalRow1.xyz, inst.normalRow2.xyz);
+    float3 nObject = interp3(v0.normal, v1.normal, v2.normal, bary.lambda);
+    float3 geometricNormal = normalize(cross(w1 - w0, w2 - w0));
+    if ((inst.flags & kInstanceMirrored) != 0)
+        geometricNormal = -geometricNormal;
+    float3 n = all(nObject == 0.0) ? geometricNormal : normalize(mul(normalMatrix, nObject));
+    float3 viewDir = normalize(f.cameraPosition.xyz - position);
+    bool twoSided = (inst.flags & (kInstanceDoubleSided | kInstanceBackSide)) != 0;
+    if (twoSided && dot(geometricNormal, viewDir) < 0.0)
+    {
+        n = -n;
+        geometricNormal = -geometricNormal;
+    }
+
+    MaterialData m = materials[inst.material];
+    float4 baseSample = sampleSlot(m, kTexBaseColor, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
+    float4 base = m.baseColor * baseSample;
+    float4 mr = sampleSlot(m, kTexMetalRough, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
+    float occlusion = lerp(1.0, sampleSlot(m, kTexOcclusion, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1)).r, m.occlusionStrength);
+    float3 emission = m.emission.rgb * sampleSlot(m, kTexEmissive, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1)).rgb;
+
+    if (m.tex[kTexNormal] != kInvalid)
+    {
+        float3 tn = sampleSlot(m, kTexNormal, uv, duvdx * lodScale, duvdy * lodScale, float4(0.5, 0.5, 1, 1)).xyz * 2.0 - 1.0;
+        tn.xy *= m.normalScale;
+        float3 t, b;
+        float3 tangent = interp3(v0.tangent.xyz, v1.tangent.xyz, v2.tangent.xyz, bary.lambda);
+        float handed = v0.tangent.w;
+        if (handed != 0.0)
+        {
+            t = normalize(mul((float3x3)inst.world, tangent));
+            t = normalize(t - n * dot(n, t));
+            b = cross(n, t) * handed * (((inst.flags & kInstanceMirrored) != 0) ? -1.0 : 1.0);
+        }
+        else
+        {
+            // Cotangent frame from screen-space derivatives (Schueler).
+            float3 dp2perp = cross(dpdy, n);
+            float3 dp1perp = cross(n, dpdx);
+            t = dp2perp * duvdx.x + dp1perp * duvdy.x;
+            b = dp2perp * duvdx.y + dp1perp * duvdy.y;
+            float invmax = rsqrt(max(dot(t, t), dot(b, b)));
+            t *= invmax;
+            b *= invmax;
+        }
+        n = normalize(t * tn.x + b * tn.y + n * tn.z);
+    }
+
+    float roughness = saturate(m.roughness * mr.g);
+    float metalness = saturate(m.metalness * mr.b);
+    if ((m.flags & 2u) == 0 && decalTable != kInvalid)
+    {
+        DecalSurface ds;
+        ds.baseColor = base.rgb; ds.normal = n; ds.roughness = roughness; ds.metalness = metalness; ds.emission = emission;
+        applyDecals(decalTable, id, position, dpdx, dpdy, geometricNormal, ds);
+        base.rgb = ds.baseColor; n = ds.normal; roughness = ds.roughness; metalness = ds.metalness; emission = ds.emission;
+    }
+
+    o.s.baseColor = base.rgb;
+    o.s.metalness = metalness;
+    o.s.roughness = roughness;
+    o.s.normal = n;
+    o.s.geometricNormal = geometricNormal;
+    o.s.occlusion = occlusion;
+    o.s.emission = emission;
+    o.s.coatWeight = m.coatWeight;
+    o.s.coatRoughness = m.coatRoughness;
+    o.s.ior = m.ior;
+    o.s.opacity = base.a;
+    o.position = position;
+    o.viewDir = viewDir;
+    o.instanceFlags = inst.flags;
+    o.materialFlags = m.flags;
+    o.instanceId = vis.x;
+    o.triangle = vis.y;
+    o.uv = uv;
+    o.dpdx = dpdx;
+    o.dpdy = dpdy;
+    o.baseSample = base;
+    return o;
+}

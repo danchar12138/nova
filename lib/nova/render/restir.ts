@@ -1,0 +1,295 @@
+// ReSTIR DI for the hybrid renderer (PLAN 12.12 P9): direct light from very many small lights (a LightCloud of point lights) and from the
+// triangles of emissive meshes, sampled with spatiotemporal reservoir resampling and ray traced shadows. Shaders: restir_grid, restir_a, restir_b
+// (design notes at the top of nova/restirdata.slang). Own implementation of the algorithm (Bitterli et al. 2020); no RTXDI SDK.
+import { renderConfig } from "../app";
+import {
+    BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createTexture,
+} from "../gpu";
+import type { LightCloud } from "../scene/lightcloud";
+import { InstancedMesh, type Mesh } from "../scene/mesh";
+
+/** The emissive part of the standard / physical materials (the base `Material` has none). */
+export type EmissiveMaterial = { emissive: { r: number; g: number; b: number }; emissiveIntensity: number };
+
+const GRID_X = 64, GRID_Y = 32, GRID_Z = 64;
+const MAX_TRIANGLES = 262144;
+
+/** Settings of ReSTIR DI (`renderer.restir`). */
+export class RestirSettings {
+    /** Whether the light cloud and emissive meshes light the scene. */
+    enabled = true;
+    /** Candidates drawn per pixel and frame. */
+    candidates = 8;
+    /** Edge of a grid cell in meters; keep it at least as large as the largest light range. */
+    cellSize = 4;
+    /** Lights one cell remembers; further lights in a crowded cell are ignored. */
+    lightsPerCell = 96;
+    /** Radius in pixels of the spatial reuse. */
+    spatialRadius = 14;
+    /** The temporal history counts at most this many samples. */
+    maxHistory = 96;
+    /** Whether emissive meshes act as light sources. */
+    emissiveMeshes = true;
+    /** Range in meters of an emissive triangle's light. */
+    emissiveRange = 8;
+
+    constructor() {
+        // nova.json: "render": { "restir": { "candidates": 16, ... } } sets any of the settings above.
+        Object.assign(this, renderConfig.extra.restir ?? {});
+    }
+}
+
+interface RestirInputs {
+    frame: GpuBuffer;
+    instances: GpuBuffer;
+    materials: GpuBuffer;
+    lights: GpuBuffer;
+    env: GpuBuffer;
+    visibility: GpuTexture;
+    dfg: GpuTexture;
+    linearClamp: GpuSampler;
+    tlas: unknown;
+}
+
+export class RestirDI {
+    readonly settings = new RestirSettings();
+    private params: GpuBuffer | null = null;
+    private cloudPos: GpuBuffer | null = null;
+    private cloudCol: GpuBuffer | null = null;
+    private tris: GpuBuffer | null = null;
+    private cellCount: GpuBuffer | null = null;
+    private cellLights: GpuBuffer | null = null;
+    private table: GpuBuffer | null = null;
+    private reservoirA: GpuBuffer | null = null;
+    private reservoirs: [GpuBuffer | null, GpuBuffer | null] = [null, null];
+    private geom: [GpuTexture | null, GpuTexture | null] = [null, null];
+    private geomB: GpuTexture | null = null;
+    private diffuse: GpuTexture | null = null;
+    private specular: GpuTexture | null = null;
+    private sizeKey = "";
+    private cellsKey = "";
+    private parity = 0;
+    private fresh = true;
+    private cloudCount = 0;
+    private triCount = 0;
+    private cloudVersions = "";
+    private triKey = "";
+    private triData = new Float32Array(0);
+    private pipelines: { clear: ComputePipeline; insert: ComputePipeline; a: ComputePipeline; b: ComputePipeline; touch: ComputePipeline } | null = null;
+
+    /** Number of lights (cloud points and emissive triangles) in the current frame. */
+    get lightCount(): number { return this.cloudCount + this.triCount; }
+    /** True when this frame has lights for ReSTIR to sample. */
+    get active(): boolean { return this.settings.enabled && this.lightCount > 0; }
+    /** Heap indices of the diffuse and specular light results (read by the resolve pass), or null when inactive. */
+    get outputs(): [number, number] | null { return this.active && this.diffuse && this.specular ? [this.diffuse.srvIndex, this.specular.srvIndex] : null; }
+
+    /** Gathers the lights of the frame: uploads the clouds (when they changed) and the emissive triangles. */
+    update(clouds: LightCloud[], emissive: Mesh[]): void {
+        const s = this.settings;
+        this.cloudPos ??= this.ensureBuffer(null, 16, 16, "nova restir cloud positions");
+        this.cloudCol ??= this.ensureBuffer(null, 16, 16, "nova restir cloud colors");
+        this.tris ??= this.ensureBuffer(null, 64, 16, "nova restir triangles");
+        let total = 0;
+        for (const c of clouds) total += c.count;
+        const versions = clouds.map((c) => `${c.id}:${c.version}:${c.count}`).join(",");
+        if (total !== this.cloudCount || versions !== this.cloudVersions) {
+            this.cloudPos = this.ensureBuffer(this.cloudPos, Math.max(1, total) * 16, 16, "nova restir cloud positions");
+            this.cloudCol = this.ensureBuffer(this.cloudCol, Math.max(1, total) * 16, 16, "nova restir cloud colors");
+            if (clouds.length === 1) {
+                this.cloudPos.write(clouds[0]!.positions);
+                this.cloudCol.write(clouds[0]!.colors);
+            } else if (total > 0) {
+                const p = new Float32Array(total * 4), c = new Float32Array(total * 4);
+                let o = 0;
+                for (const cloud of clouds) { p.set(cloud.positions, o); c.set(cloud.colors, o); o += cloud.count * 4; }
+                this.cloudPos.write(p);
+                this.cloudCol.write(c);
+            }
+            this.cloudCount = total;
+            this.cloudVersions = versions;
+        } else if (total === 0) {
+            this.cloudCount = 0;
+        }
+        // Emissive meshes: re-gathered only when a mesh, its transform, geometry or material changed.
+        const list = s.emissiveMeshes ? emissive : [];
+        const key = list.map((m) => `${m.id}:${m.worldVersion}:${m.geometry.version}:${m.material.version}:${m instanceof InstancedMesh ? m.instanceVersion + "/" + m.count : 0}`).join(",");
+        if (key !== this.triKey) {
+            this.triKey = key;
+            this.triCount = this.gatherTriangles(list);
+            this.tris = this.ensureBuffer(this.tris, Math.max(1, this.triCount) * 64, 16, "nova restir triangles");
+            if (this.triCount > 0) this.tris.write(this.triData.subarray(0, this.triCount * 16));
+        }
+    }
+
+    private gatherTriangles(meshes: Mesh[]): number {
+        const range = this.settings.emissiveRange;
+        let out = this.triData;
+        let n = 0;
+        for (const mesh of meshes) {
+            const g = mesh.geometry, pos = g.getAttribute("position");
+            if (!pos) continue;
+            const m = mesh.material as unknown as EmissiveMaterial;
+            const er = m.emissive.r * m.emissiveIntensity, eg = m.emissive.g * m.emissiveIntensity, eb = m.emissive.b * m.emissiveIntensity;
+            const idx = g.index;
+            const count = idx ? idx.count : pos.count;
+            const triangles = Math.floor(count / 3);
+            const instanced = mesh instanceof InstancedMesh ? mesh : null;
+            const copies = instanced ? instanced.count : 1;
+            if (n + triangles * copies > MAX_TRIANGLES) continue;
+            if ((n + triangles * copies) * 16 > out.length) {
+                const bigger = new Float32Array(Math.max((n + triangles * copies) * 16, out.length * 2));
+                bigger.set(out);
+                out = bigger;
+            }
+            const pa = pos.array, stride = pos.itemSize;
+            const base = mesh.matrixWorld.elements;
+            const e = new Array<number>(16).fill(0);
+            const a = [0, 0, 0], b = [0, 0, 0], c = [0, 0, 0];
+            for (let k = 0; k < copies; k++) {
+                if (instanced) {
+                    // world * instance (column-major)
+                    const im = instanced.instanceMatrix, o = k * 16;
+                    for (let col = 0; col < 4; col++) for (let row = 0; row < 4; row++) {
+                        let sum = 0;
+                        for (let j = 0; j < 4; j++) sum += base[j * 4 + row]! * im[o + col * 4 + j]!;
+                        e[col * 4 + row] = sum;
+                    }
+                } else for (let q = 0; q < 16; q++) e[q] = base[q]!;
+                const world = (v: number, out3: number[]): void => {
+                    const x = pa[v * stride]!, y = pa[v * stride + 1]!, z = pa[v * stride + 2]!;
+                    out3[0] = e[0]! * x + e[4]! * y + e[8]! * z + e[12]!;
+                    out3[1] = e[1]! * x + e[5]! * y + e[9]! * z + e[13]!;
+                    out3[2] = e[2]! * x + e[6]! * y + e[10]! * z + e[14]!;
+                };
+                for (let t = 0; t < triangles; t++) {
+                    const i0 = idx ? idx.array[t * 3]! : t * 3, i1 = idx ? idx.array[t * 3 + 1]! : t * 3 + 1, i2 = idx ? idx.array[t * 3 + 2]! : t * 3 + 2;
+                    world(i0, a); world(i1, b); world(i2, c);
+                    const o = n * 16;
+                    out[o] = a[0]!; out[o + 1] = a[1]!; out[o + 2] = a[2]!; out[o + 3] = range;
+                    out[o + 4] = er; out[o + 5] = eg; out[o + 6] = eb; out[o + 7] = 0;
+                    out[o + 8] = b[0]! - a[0]!; out[o + 9] = b[1]! - a[1]!; out[o + 10] = b[2]! - a[2]!; out[o + 11] = 0;
+                    out[o + 12] = c[0]! - a[0]!; out[o + 13] = c[1]! - a[1]!; out[o + 14] = c[2]! - a[2]!; out[o + 15] = 0;
+                    n++;
+                }
+            }
+        }
+        this.triData = out;
+        return n;
+    }
+
+    private ensureBuffer(buf: GpuBuffer | null, bytes: number, stride: number, name: string): GpuBuffer {
+        if (buf && buf.size >= bytes) return buf;
+        buf?.dispose();
+        const elements = Math.max(4, Math.ceil((bytes * 1.25) / stride));
+        return createBuffer({ size: elements * stride, stride, usage: BufferUsage.Storage | BufferUsage.CopyDst, name });
+    }
+
+    private ensureTargets(width: number, height: number): void {
+        const s = this.settings;
+        const key = `${width}x${height}`;
+        if (key !== this.sizeKey) {
+            for (const r of [this.reservoirs[0], this.reservoirs[1], this.reservoirA]) r?.dispose();
+            for (const t of [this.geom[0], this.geom[1], this.geomB, this.diffuse, this.specular]) t?.dispose();
+            const bytes = width * height * 32;
+            const make = (name: string): GpuBuffer => createBuffer({ size: bytes, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name });
+            this.reservoirA = make("nova restir reservoir A");
+            this.reservoirs = [make("nova restir reservoir 0"), make("nova restir reservoir 1")];
+            const tex = (format: string, name: string): GpuTexture => createTexture({ width, height, format, usage: TextureUsage.Sampled | TextureUsage.Storage, name });
+            this.geom = [tex("rgba32uint", "nova restir geometry 0"), tex("rgba32uint", "nova restir geometry 1")];
+            this.geomB = tex("rgba8unorm", "nova restir material");
+            this.diffuse = tex("rgba16float", "nova restir diffuse");
+            this.specular = tex("rgba16float", "nova restir specular");
+            this.sizeKey = key;
+            this.fresh = true;
+        }
+        const cellsKey = `${s.lightsPerCell}`;
+        if (cellsKey !== this.cellsKey || !this.cellCount) {
+            this.cellCount?.dispose();
+            this.cellLights?.dispose();
+            const cells = GRID_X * GRID_Y * GRID_Z;
+            this.cellCount = createBuffer({ size: cells * 4, stride: 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova restir cell counts" });
+            this.cellLights = createBuffer({ size: cells * s.lightsPerCell * 4, stride: 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova restir cell lights" });
+            this.params ??= createBuffer({ size: 64, stride: 64, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova restir params" });
+            this.table ??= createBuffer({ size: 64, stride: 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova restir table" });
+            this.cellsKey = cellsKey;
+        }
+    }
+
+    /** Builds the light grid and runs the two ReSTIR passes; the results are read through {@link outputs}. */
+    run(inputs: RestirInputs, size: readonly [number, number], camera: readonly [number, number, number]): void {
+        this.ran = false;
+        if (!this.active) return;
+        const s = this.settings;
+        const [width, height] = size;
+        this.ensureTargets(width, height);
+        this.pipelines ??= {
+            clear: createComputePipeline({ file: "nova/restir_grid.slang", entry: "clearGrid", name: "nova restir clear" }),
+            insert: createComputePipeline({ file: "nova/restir_grid.slang", entry: "insertLights", name: "nova restir insert" }),
+            a: createComputePipeline({ file: "nova/restir_a.slang", entry: "main", name: "nova restir A" }),
+            b: createComputePipeline({ file: "nova/restir_b.slang", entry: "main", name: "nova restir B" }),
+            touch: createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova touch" }),
+        };
+        const pl = this.pipelines;
+        const cur = this.parity, prev = 1 - this.parity;
+        // Grid: camera centered, snapped to whole cells.
+        const cell = s.cellSize;
+        const origin = [
+            Math.floor((camera[0] - (GRID_X * cell) / 2) / cell) * cell,
+            Math.floor((camera[1] - (GRID_Y * cell) / 2) / cell) * cell,
+            Math.floor((camera[2] - (GRID_Z * cell) / 2) / cell) * cell,
+        ];
+        const pf = new Float32Array(16), pu = new Uint32Array(pf.buffer);
+        pf.set([origin[0]!, origin[1]!, origin[2]!, cell]);
+        pu.set([GRID_X, GRID_Y, GRID_Z, s.lightsPerCell, this.cloudCount, this.triCount, Math.max(1, Math.round(s.candidates)), this.fresh ? 1 : 0], 4);
+        pf.set([s.spatialRadius, s.maxHistory, 60000, 0], 12);
+        this.params!.write(pf);
+        const t = new Uint32Array(16).fill(0xffffffff);
+        t[0] = this.params!.srvIndex; t[1] = this.cloudPos!.srvIndex; t[2] = this.cloudCol!.srvIndex; t[3] = this.tris!.srvIndex;
+        t[4] = this.cellCount!.srvIndex; t[5] = this.cellLights!.srvIndex;
+        t[6] = this.reservoirs[prev]!.srvIndex; t[7] = this.geom[prev]!.srvIndex;
+        t[8] = this.reservoirA!.srvIndex; t[9] = this.geom[cur]!.srvIndex; t[10] = this.geomB!.srvIndex;
+        this.table!.write(t);
+
+        const touch = (r: GpuBuffer | GpuTexture): void => pl.touch.dispatch({ buffer: r }, [1]);
+        for (const r of [this.params!, this.cloudPos!, this.cloudCol!, this.tris!]) touch(r);
+        const cells = GRID_X * GRID_Y * GRID_Z;
+        const gridParams = { params: this.params, cloudPos: this.cloudPos, tris: this.tris, cellCount: this.cellCount!.uav, cellLights: this.cellLights!.uav };
+        pl.clear.dispatchThreads(gridParams, [cells]);
+        pl.insert.dispatchThreads(gridParams, [this.lightCount]);
+        for (const r of [this.cellCount!, this.cellLights!, this.reservoirs[prev]!, this.geom[prev]!]) touch(r);
+        pl.a.dispatchThreads({
+            frame: inputs.frame, instances: inputs.instances, materials: inputs.materials, lights: inputs.lights, env: inputs.env, visibility: inputs.visibility,
+            dfg: inputs.dfg, linearClamp: inputs.linearClamp, tlas: inputs.tlas, table: this.table,
+            reservoirOut: this.reservoirA!.uav, geomOut: this.geom[cur]!.uav, geomB: this.geomB!.uav,
+        }, [width, height]);
+        for (const r of [this.reservoirA!, this.geom[cur]!, this.geomB!]) touch(r);
+        pl.b.dispatchThreads({
+            frame: inputs.frame, instances: inputs.instances, materials: inputs.materials, lights: inputs.lights, env: inputs.env,
+            dfg: inputs.dfg, linearClamp: inputs.linearClamp, tlas: inputs.tlas, table: this.table,
+            outDiffuse: this.diffuse!.uav, outSpecular: this.specular!.uav, reservoirOut: this.reservoirs[cur]!.uav,
+        }, [width, height]);
+        // The resolve pass reads the results as shader resources.
+        touch(this.diffuse!);
+        touch(this.specular!);
+        this.parity = prev;
+        this.fresh = false;
+        this.ran = true;
+    }
+
+    /** True when {@link run} produced this frame's results. */
+    ran = false;
+
+    /** Forget the temporal history (after a camera cut). */
+    reset(): void { this.fresh = true; }
+
+    dispose(): void {
+        for (const b of [this.params, this.cloudPos, this.cloudCol, this.tris, this.cellCount, this.cellLights, this.table, this.reservoirA, this.reservoirs[0], this.reservoirs[1]]) b?.dispose();
+        for (const t of [this.geom[0], this.geom[1], this.geomB, this.diffuse, this.specular]) t?.dispose();
+        this.params = this.cloudPos = this.cloudCol = this.tris = this.cellCount = this.cellLights = this.table = this.reservoirA = null;
+        this.reservoirs = [null, null];
+        this.geom = [null, null];
+        this.geomB = this.diffuse = this.specular = null;
+        this.sizeKey = this.cellsKey = "";
+    }
+}

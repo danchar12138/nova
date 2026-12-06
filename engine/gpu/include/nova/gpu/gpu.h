@@ -112,6 +112,7 @@ struct AccelStructDesc {
     uint32_t indexCount = 0;
     bool opaque = true;          // blas: any hit shading is never needed (alpha tested geometry sets this to false)
     uint32_t maxInstances = 0;   // tlas
+    bool allowUpdate = false;    // the structure can be refitted in place by a later build with `update` (deforming meshes, moving instances)
     std::string name;
 };
 
@@ -124,6 +125,7 @@ struct TlasBuildArgs {
     std::vector<uint64_t> blas;
     std::vector<uint32_t> ids;
     std::vector<uint32_t> flags;
+    bool update = false;         // refit the structure built before instead of building it from scratch (needs allowUpdate; a TLAS keeps its instance count)
 };
 
 // @struct
@@ -168,7 +170,7 @@ struct CmdCopyBuffer { Id src; Id dst; uint64_t srcOffset; uint64_t dstOffset; u
 struct CmdCopyTexture { Id src; Id dst; };
 struct CmdReadBuffer { Id buffer; uint64_t offset; uint64_t size; uint64_t ticket; };
 struct CmdReadTexture { Id texture; uint64_t ticket; };
-struct CmdBuildAccel { Id as; bool top = false; std::vector<float> transforms; std::vector<Id> blas; std::vector<uint32_t> ids, flags; };
+struct CmdBuildAccel { Id as; bool top = false; bool update = false; std::vector<float> transforms; std::vector<Id> blas; std::vector<uint32_t> ids, flags; };
 struct CmdPresent { Id texture; };
 /// Runs a native handler registered by the application (Streamline, other vendor SDKs) at this point of the frame. `textures` are
 /// resolved to the NVRHI textures of the ids (null for 0 or stale ids); `values` is handler specific.
