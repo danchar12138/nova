@@ -6,7 +6,7 @@ export { LightCloud, type LightCloudOptions } from "./lightcloud";
 export { BufferAttribute, BufferGeometry } from "./geometry";
 export { BoxGeometry, PlaneGeometry, SphereGeometry, CylinderGeometry, ConeGeometry, TorusGeometry, TorusKnotGeometry, CapsuleGeometry, CircleGeometry, RingGeometry } from "./geometries";
 export {
-    Material, MeshBasicMaterial, MeshLambertMaterial, MeshPhongMaterial, MeshStandardMaterial, MeshPhysicalMaterial, OpenPBRMaterial, SlangMaterial, FrontSide, BackSide, DoubleSide,
+    Material, MeshBasicMaterial, MeshLambertMaterial, MeshPhongMaterial, MeshStandardMaterial, MeshPhysicalMaterial, OpenPBRMaterial, SkinMaterial, HairMaterial, EyeMaterial, ClothMaterial, SlangMaterial, FrontSide, BackSide, DoubleSide,
     type SlangMaterialOptions, type Side,
 } from "./material";
 export { Texture, DataTexture, type ColorSpace, type WrapMode, type FilterMode, type TextureFormat } from "./texture";

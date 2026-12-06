@@ -64,19 +64,7 @@ interface IMaterial
 /// A Surface with neutral values: grey dielectric, rough 0.5, opaque.
 Surface defaultSurface()
 {
-    Surface s;
-    s.baseColor = float3(0.8, 0.8, 0.8);
-    s.metalness = 0.0;
-    s.roughness = 0.5;
-    s.normal = float3(0, 1, 0);
-    s.geometricNormal = float3(0, 1, 0);
-    s.occlusion = 1.0;
-    s.emission = float3(0, 0, 0);
-    s.coatWeight = 0.0;
-    s.coatRoughness = 0.0;
-    s.ior = 1.5;
-    s.opacity = 1.0;
-    return s;
+    return surfaceDefaults();
 }
 
 VsOut forwardVertex(ForwardParams fp, uint vertexId)
@@ -148,6 +136,18 @@ struct StandardMaterial : IMaterial
         s.coatRoughness = m.coatRoughness;
         s.ior = m.ior;
         s.opacity = base.a;
+        float3 tt = float3(1, 0, 0), bb = float3(0, 0, 1);
+        if (i.tangent.w != 0.0)
+        {
+            tt = normalize(i.tangent.xyz - i.normal * dot(i.normal, i.tangent.xyz));
+            bb = cross(i.normal, tt) * i.tangent.w;
+        }
+        else
+        {
+            tt = normalize(abs(i.normal.y) < 0.99 ? cross(float3(0, 1, 0), i.normal) : cross(float3(1, 0, 0), i.normal));
+            bb = cross(i.normal, tt);
+        }
+        applyMaterialExt(m, tt, bb, s);
         return s;
     }
 };

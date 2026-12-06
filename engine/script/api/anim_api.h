@@ -49,6 +49,14 @@ Result<uint32_t> animReadSkin(uint32_t instance, uint32_t skin, std::span<uint8_
 Result<uint32_t> animReadModel(uint32_t instance, std::span<uint8_t> out);
 
 // @fn
+/// Writes the local pose of all nodes (10 float32 each: translation xyz, rotation xyzw, scale xyz) into `out`; returns the node count.
+Result<uint32_t> animReadLocal(uint32_t instance, std::span<uint8_t> out);
+
+// @fn
+/// Replaces the local pose of all nodes (10 float32 each, see animReadLocal) and recomputes the model matrices.
+Result<void> animWriteLocal(uint32_t instance, std::span<const uint8_t> data);
+
+// @fn
 /// Morph target weights of a node after the last evaluation (empty when no clip animates them).
 Result<std::vector<float>> animMorphWeights(uint32_t instance, uint32_t node);
 

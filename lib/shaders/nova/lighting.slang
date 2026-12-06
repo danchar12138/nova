@@ -87,7 +87,7 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
     // light that is occluded by the scene, and darken the specular part the same way.
     float occlusion = s.occlusion;
     float3 ambientRadiance = lerp(f.ambientGround.rgb, f.ambient.rgb, s.normal.y * 0.5 + 0.5) / kPi;
-    float3 fssEss = b.f0 * b.dfg.x + b.dfg.y;
+    float3 fssEss = b.specAlbedo;
     float3 skyIrradiance = ambientRadiance;
     if (env.present != 0)
         skyIrradiance += envIrradiance(env, s.normal);
@@ -105,12 +105,21 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
     float3 specularIbl = ambientRadiance * fssEss * occlusion * giOcclusion;
     if (env.present != 0)
     {
-        float3 reflected = reflect(-viewDir, s.normal);
+        float3 reflected = iblReflectionDir(b, s.roughness);
         float3 specular = envSpecular(env, reflected, s.roughness);
         float specOcc = specularOcclusion(b.nov, occlusion, s.roughness) * giOcclusion;
         specularIbl += specular * fssEss * specOcc;
     }
     color += lerp(specularIbl, reflection.rgb * fssEss, reflection.a);
+    // Coat (a smooth dielectric layer on top) and fuzz (sheen).
+    if (b.coat > 0.0)
+    {
+        float3 coatIbl = ambientRadiance * occlusion * giOcclusion;
+        if (env.present != 0)
+            coatIbl = envSpecular(env, reflect(-viewDir, s.normal), s.coatRoughness) * specularOcclusion(b.nov, occlusion, s.coatRoughness) * giOcclusion + ambientRadiance * occlusion * giOcclusion;
+        color += coatIbl * b.coatAlbedo;
+    }
+    color += skyIrradiance * b.sheenAlbedo * occlusion;
     return color + s.emission;
 }
 
@@ -140,9 +149,9 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
     HybridShading o;
     o.diffuse = float3(0, 0, 0);
     o.specular = float3(0, 0, 0);
-    float3 fssEss = b.f0 * b.dfg.x + b.dfg.y;
+    float3 fssEss = b.specAlbedo;
     o.diffuseAlbedo = b.diffuse + b.fmsEms;
-    o.specularAlbedo = fssEss;
+    o.specularAlbedo = fssEss + float3(b.coatAlbedo, b.coatAlbedo, b.coatAlbedo) + b.sheenAlbedo;
     if (f.sunRadiance.w > 0.0)
     {
         float visibility = 1.0;
@@ -234,12 +243,20 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
     float3 specularIbl = ambientRadiance * fssEss * occlusion * giOcclusion;
     if (env.present != 0)
     {
-        float3 reflected = reflect(-viewDir, s.normal);
+        float3 reflected = iblReflectionDir(b, s.roughness);
         float3 specular = envSpecular(env, reflected, s.roughness);
         float specOcc = specularOcclusion(b.nov, occlusion, s.roughness) * giOcclusion;
         specularIbl += specular * fssEss * specOcc;
     }
     o.specular += lerp(specularIbl, reflection.rgb * fssEss, reflection.a);
+    if (b.coat > 0.0)
+    {
+        float3 coatIbl = ambientRadiance * occlusion * giOcclusion;
+        if (env.present != 0)
+            coatIbl = envSpecular(env, reflect(-viewDir, s.normal), s.coatRoughness) * specularOcclusion(b.nov, occlusion, s.coatRoughness) * giOcclusion + ambientRadiance * occlusion * giOcclusion;
+        o.specular += coatIbl * b.coatAlbedo;
+    }
+    o.specular += skyIrradiance * b.sheenAlbedo * occlusion;
     o.emission = s.emission;
     return o;
 }

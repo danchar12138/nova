@@ -55,5 +55,22 @@ void main(uint3 id : SV_DispatchThreadID)
             B += fc * visPdf;
         }
     }
-    p.output[id.xy] = float4(A / float(kSamples), B / float(kSamples), 0, 1);
+    // z: directional albedo of the Charlie fuzz lobe (nova/pbr D_Charlie, V_Neubelt) with cosine weighted samples; its alpha is the table's
+    // roughness axis (clamped to 0.1..1 like sheenAlphaOf).
+    float sheenAlpha = clamp(roughness, 0.1, 1.0);
+    float invA = 1.0 / sheenAlpha;
+    float es = 0.0;
+    for (uint j = 0; j < kSamples; j++)
+    {
+        float2 xi = float2((float(j) + 0.5) / float(kSamples), radicalInverse(j));
+        float r = sqrt(xi.x);
+        float phi = 2.0 * kPi * xi.y;
+        float3 l = float3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - xi.x)));
+        float3 hv = normalize(v + l);
+        float sin2h = max(1.0 - hv.z * hv.z, 0.0078125);
+        float d = (2.0 + invA) * pow(sin2h, invA * 0.5) / (2.0 * kPi);
+        float vis = 1.0 / (4.0 * (l.z + nov - l.z * nov));
+        es += d * vis * kPi;
+    }
+    p.output[id.xy] = float4(A / float(kSamples), B / float(kSamples), min(es / float(kSamples), 1.0), 1);
 }

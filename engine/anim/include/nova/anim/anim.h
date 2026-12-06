@@ -77,6 +77,11 @@ public:
     Result<uint32_t> readSkin(uint32_t instance, uint32_t skin, float* out, size_t capacityFloats) const;
     /// Model matrices of all nodes (16 floats each, column-major) into `out`.
     Result<uint32_t> readModel(uint32_t instance, float* out, size_t capacityFloats) const;
+    /// Local pose of every node (10 floats: translation xyz, rotation xyzw, scale xyz) into `out`.
+    Result<uint32_t> readLocal(uint32_t instance, float* out, size_t capacityFloats) const;
+    /// Replaces the local pose of every node (10 floats each, rotations are normalised) and recomputes the model matrices: the way scripts apply
+    /// full-body IK, inertialisation or physics blending on top of the pose `evaluate` made.
+    Result<void> writeLocal(uint32_t instance, const float* in, size_t floats);
     /// Morph target weights of node `node` after the last evaluate (empty when no clip animates it).
     Result<std::vector<float>> morphWeights(uint32_t instance, uint32_t node) const;
     Result<uint32_t> nodeIndex(uint32_t skeleton, const std::string& name) const;   // UINT32_MAX when there is no such node

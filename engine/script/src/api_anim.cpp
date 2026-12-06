@@ -40,6 +40,20 @@ Result<uint32_t> animReadModel(uint32_t instance, std::span<uint8_t> out) {
     return r;
 }
 
+Result<uint32_t> animReadLocal(uint32_t instance, std::span<uint8_t> out) {
+    std::vector<float> scratch(out.size() / 4);
+    auto r = animator().readLocal(instance, scratch.data(), scratch.size());
+    if (!r) return r;
+    std::memcpy(out.data(), scratch.data(), std::min<size_t>(out.size(), static_cast<size_t>(r.value()) * 40));
+    return r;
+}
+
+Result<void> animWriteLocal(uint32_t instance, std::span<const uint8_t> data) {
+    std::vector<float> scratch(data.size() / 4);
+    std::memcpy(scratch.data(), data.data(), scratch.size() * 4);
+    return animator().writeLocal(instance, scratch.data(), scratch.size());
+}
+
 Result<std::vector<float>> animMorphWeights(uint32_t instance, uint32_t node) { return animator().morphWeights(instance, node); }
 Result<uint32_t> animNodeIndex(uint32_t skeleton, const std::string& name) { return animator().nodeIndex(skeleton, name); }
 Result<double> animClipDuration(uint32_t clip) { return animator().clipDuration(clip); }

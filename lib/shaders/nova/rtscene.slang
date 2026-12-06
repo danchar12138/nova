@@ -4,6 +4,7 @@ import nova.common;
 import nova.pbr;
 import nova.envlight;
 import nova.lightfn;
+import nova.matfx;
 
 /// Everything a ray needs: the scene buffers and the TLAS (all bindless handles of the caller's parameter block).
 struct RtScene
@@ -145,6 +146,7 @@ struct SurfaceHit
     float3 position;
     bool unlit;
     bool backface;   // the ray hit the back of a single sided surface
+    bool fromInside; // the ray hit the surface from behind (inside a closed object)
 };
 
 SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
@@ -165,23 +167,20 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     float3 n = all(nObject == 0.0) ? geometric : normalize(mul(normalMatrix, nObject));
     // Surfaces are two sided in the path tracer: the normals always face the ray origin.
     h.backface = false;
+    bool fromInside = false;
     if (dot(geometric, rayDir) > 0.0)
     {
+        fromInside = true;
         geometric = -geometric;
         n = -n;
         h.backface = (inst.flags & kInstanceDoubleSided) == 0;
     }
 
-    float4 base = m.baseColor * sampleSlot0(m, kTexBaseColor, uv, float4(1, 1, 1, 1));
-    float4 mr = sampleSlot0(m, kTexMetalRough, uv, float4(1, 1, 1, 1));
-    float occlusion = lerp(1.0, sampleSlot0(m, kTexOcclusion, uv, float4(1, 1, 1, 1)).r, m.occlusionStrength);
-    float3 emission = m.emission.rgb * sampleSlot0(m, kTexEmissive, uv, float4(1, 1, 1, 1)).rgb;
-
-    if (m.tex[kTexNormal] != kInvalid)
+    // Tangent frame (normal map, height map, anisotropy, shading models).
+    float3 tangent = float3(1, 0, 0), bitangent = float3(0, 0, 1);
+    bool needFrame = m.tex[kTexNormal] != kInvalid || m.tex[kTexHeight] != kInvalid || m.tex[kTexDetailNormal] != kInvalid || m.layerA.y > 0.0 || m.model != 0u;
+    if (needFrame)
     {
-        float3 tn = sampleSlot0(m, kTexNormal, uv, float4(0.5, 0.5, 1, 1)).xyz * 2.0 - 1.0;
-        tn.xy *= m.normalScale;
-        float3 tangent, bitangent;
         float handed = t.v0.tangent.w;
         if (handed != 0.0)
         {
@@ -205,10 +204,33 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
                 orthonormalBasis(n, tangent, bitangent);
             }
         }
+        float3 viewTS = float3(dot(-rayDir, tangent), dot(-rayDir, bitangent), dot(-rayDir, n));
+        if (m.tex[kTexHeight] != kInvalid && m.detail.x != 0.0)
+            uv = matParallaxUv(m, uv, float2(0, 0), float2(0, 0), viewTS);
+        if (m.model == kModelEye)
+            uv = matEyeUv(m, uv, viewTS);
+    }
+
+    float4 base = m.baseColor * sampleSlot0(m, kTexBaseColor, uv, float4(1, 1, 1, 1));
+    float4 mr = sampleSlot0(m, kTexMetalRough, uv, float4(1, 1, 1, 1));
+    float occlusion = lerp(1.0, sampleSlot0(m, kTexOcclusion, uv, float4(1, 1, 1, 1)).r, m.occlusionStrength);
+    float3 emission = m.emission.rgb * sampleSlot0(m, kTexEmissive, uv, float4(1, 1, 1, 1)).rgb;
+
+    if (m.tex[kTexNormal] != kInvalid || m.tex[kTexDetailNormal] != kInvalid)
+    {
+        float3 tn = float3(0, 0, 1);
+        if (m.tex[kTexNormal] != kInvalid)
+        {
+            tn = sampleSlot0(m, kTexNormal, uv, float4(0.5, 0.5, 1, 1)).xyz * 2.0 - 1.0;
+            tn.xy *= m.normalScale;
+        }
+        if (m.tex[kTexDetailNormal] != kInvalid)
+            tn = matDetailNormal(m, uv, float2(0, 0), float2(0, 0), normalize(tn));
         n = normalize(tangent * tn.x + bitangent * tn.y + n * tn.z);
     }
 
     h.unlit = (m.flags & 2u) != 0;
+    h.s = surfaceDefaults();
     h.s.baseColor = base.rgb;
     h.s.metalness = saturate(m.metalness * mr.b);
     h.s.roughness = saturate(m.roughness * mr.g);
@@ -220,6 +242,11 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     h.s.coatRoughness = m.coatRoughness;
     h.s.ior = m.ior;
     h.s.opacity = base.a;
+    applyMaterialExt(m, tangent, bitangent, h.s);
+    h.s.transmission = m.transmission.x;
+    h.s.transmissionColor = m.attenuationColor.rgb;
+    h.s.transmissionDepth = m.transmission.z;
+    h.fromInside = fromInside;
     return h;
 }
 

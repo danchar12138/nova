@@ -248,20 +248,53 @@ void main(uint3 id : SV_DispatchThreadID)
                 giSample = traceDiffuseGi(gs, position, geometricNormal, s.normal, id.xy, f, giDdgi[0], giDfg, giSampler, 0u, giDistance);
         }
 #endif
+        float3 glassRadiance = float3(0, 0, 0);
+        bool glass = false;
+#ifdef NOVA_RT
+        if (s.transmission > 0.0)
+        {
+            // Modes hybrid and pt: a transmissive surface is not shaded as a surface, the path tracer follows the camera ray through it.
+            RtScene ts;
+            ts.instances = p.instances; ts.materials = p.materials; ts.lights = p.lights; ts.env = p.env; ts.tlas = p.tlas; ts.linearClamp = p.linearClamp;
+            Texture2D<float4> tsDfg = p.dfg;
+            SamplerState tsSampler = p.linearClamp;
+            Rng tsRng = makeRng(id.xy, f.frameIndex * 29u + 3u);
+            float tsFirst;
+            glassRadiance = ptClampFireflies(ptPath(ts, f.cameraPosition.xyz, -viewDir, tsRng, f, p.env[0].ptBounces + 3u, true, tsDfg, tsSampler, tsFirst), f);
+            glass = true;
+        }
+#endif
         HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadowA, lightShadowB,
                                               sunRay, true, restirDiffuse, restirSpecular, giSample);
+        if (glass)
+        {
+            hs.diffuse = float3(0, 0, 0);
+            hs.specular = glassRadiance;
+            hs.emission = float3(0, 0, 0);
+            hs.diffuseAlbedo = float3(1, 1, 1);
+            hs.specularAlbedo = float3(1, 1, 1);
+        }
+        // The denoiser knows one roughness: anisotropic highlights are as sharp as their narrow axis.
+        float guideRoughness = s.roughness;
+        if (s.anisotropy > 0.0)
+        {
+            float a = clamp(s.anisotropy, 0.0, 0.99);
+            float alpha = max(s.roughness, kMinRoughness);
+            alpha *= alpha;
+            guideRoughness = sqrt((1.0 - a) * alpha * sqrt(2.0 / (1.0 + (1.0 - a) * (1.0 - a))));
+        }
         float3 diffuseFactor = hybridFactor(hs.diffuseAlbedo);
         float3 specularFactor = hybridFactor(hs.specularAlbedo);
         float viewZ = mul(f.view, float4(position, 1.0)).z;
         float3 diffuse = hs.diffuse * exposure, specular = hs.specular * exposure;
         hybridUav(hy, kHybridDiffuseSignal)[id.xy] = nrdPackSignal(diffuse / diffuseFactor, giSample.a > 0.0 ? nrdNormHitDist(giDistance, viewZ, 1.0) : 0.05);
         hybridUav(hy, kHybridSpecularSignal)[id.xy] = nrdPackSignal(specular / specularFactor, nrdNormHitDist(reflectionDistance, viewZ, s.roughness));
-        hybridUav(hy, kHybridNormalRoughness)[id.xy] = nrdPackNormalRoughness(s.normal, s.roughness);
+        hybridUav(hy, kHybridNormalRoughness)[id.xy] = nrdPackNormalRoughness(s.normal, guideRoughness);
         hybridUav(hy, kHybridViewZ)[id.xy] = float4(viewZ, 0, 0, 0);
         hybridUav(hy, kHybridDiffuseFactor)[id.xy] = float4(diffuseFactor, 0);
         hybridUav(hy, kHybridSpecularFactor)[id.xy] = float4(specularFactor, 0);
         hybridUav(hy, kHybridEmission)[id.xy] = float4(hs.emission * exposure, 0);
-        hybridUav(hy, kHybridGuideNormal)[id.xy] = float4(s.normal, s.roughness);
+        hybridUav(hy, kHybridGuideNormal)[id.xy] = float4(s.normal, guideRoughness);
         p.output[id.xy] = float4((diffuse + specular + hs.emission * exposure), 1.0);
         return;
     }

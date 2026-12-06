@@ -1,0 +1,6 @@
+{
+  "name": "b8-materials",
+  "entry": "src/main.ts",
+  "window": { "width": 1280, "height": 720, "title": "B8 materials" },
+  "render": { "material": -1 }
+}
