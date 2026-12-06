@@ -19,7 +19,7 @@ import { display, onFrame, renderConfig, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
 import { VirtualGeometrySystem } from "./vgeo";
 import { HybridTargets } from "./hybrid";
-import { RestirDI, type RestirSettings } from "./restir";
+import { RestirDI, type EmissiveMaterial, type RestirSettings } from "./restir";
 import { LightCloud } from "../scene/lightcloud";
 import { CASCADES, CascadedShadows } from "./shadows";
 import { ReferenceTracer } from "./reference";
@@ -1038,8 +1038,9 @@ export class Renderer {
         this.localShadowCasters = shadowCasters;
         if (this.modeName === "hybrid") {
             this.restirDI.update(lightClouds, drawables.filter((m) => {
-                const e = m.material.emissive;
-                return m.material.emissiveIntensity > 0 && e.r + e.g + e.b > 0;
+                const mat = m.material as unknown as EmissiveMaterial;
+                const e = mat.emissive;
+                return !!e && mat.emissiveIntensity > 0 && e.r + e.g + e.b > 0;
             }));
         } else {
             this.restirDI.update([], []);

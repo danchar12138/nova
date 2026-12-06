@@ -83,6 +83,12 @@
       "summary": "loaded cells redness [136, 136, 136, 152, 135], far cell 0",
       "date": "2026-12-05",
       "commit": "caae557"
+    },
+    "t16-rt-reflection-floor": {
+      "passed": true,
+      "summary": "box redness 81, reflection redness 195; state {'mode': 'raster', 'refl': True, 'shadows': False, 'ssr': False, 'gi': False}",
+      "date": "2026-12-05",
+      "commit": "d880655"
     }
   }
 }

@@ -8,6 +8,9 @@ import {
 import type { LightCloud } from "../scene/lightcloud";
 import { InstancedMesh, type Mesh } from "../scene/mesh";
 
+/** The emissive part of the standard / physical materials (the base `Material` has none). */
+export type EmissiveMaterial = { emissive: { r: number; g: number; b: number }; emissiveIntensity: number };
+
 const GRID_X = 64, GRID_Y = 32, GRID_Z = 64;
 const MAX_TRIANGLES = 262144;
 
@@ -126,7 +129,7 @@ export class RestirDI {
         for (const mesh of meshes) {
             const g = mesh.geometry, pos = g.getAttribute("position");
             if (!pos) continue;
-            const m = mesh.material;
+            const m = mesh.material as unknown as EmissiveMaterial;
             const er = m.emissive.r * m.emissiveIntensity, eg = m.emissive.g * m.emissiveIntensity, eb = m.emissive.b * m.emissiveIntensity;
             const idx = g.index;
             const count = idx ? idx.count : pos.count;
