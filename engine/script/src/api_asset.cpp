@@ -41,6 +41,21 @@ std::string pakName(const fs::path& p) {
     return pak::normalize(rel.generic_string());
 }
 
+// The key of a source model in bakes.json: its path relative to the project, or "@engine/<path>" for a file of the engine repository.
+std::string bakeKey(const fs::path& p, float scale) {
+    const HostServices* s = bindingContext().services;
+    std::error_code ec;
+    fs::path rel = fs::relative(p, s->projectDir, ec);
+    std::string name;
+    if (!ec && !rel.empty() && *rel.begin() != "..") {
+        name = rel.generic_string();
+    } else {
+        rel = fs::relative(p, s->engineDir, ec);
+        name = "@engine/" + rel.generic_string();
+    }
+    return pak::normalize(name) + "|" + std::format("{}", scale);
+}
+
 fs::path resolve(const std::string& path) {
     const HostServices* s = bindingContext().services;
     // "bench:<path>" is a downloaded benchmark/sample asset (nova fetch --bench), "engine:<path>" a file of the engine repository.
@@ -158,24 +173,34 @@ Result<std::string> assetCook(const std::string& path, double scale) {
     const fs::path cacheDir = (s->userDir.empty() ? s->projectDir / ".nova" : s->userDir) / "cache";
     if (pak::mounted()) {
         // A packaged game ships its models already baked: bakes.json maps "<source path>|<scale>" to the baked file inside the archive.
-        const std::string name = pakName(p);
         auto text = pak::mounted()->read("bakes.json");
-        if (!name.empty() && text) {
+        if (text) {
             const std::string body(text.value().begin(), text.value().end());
-            const std::string key = "\"" + name + "|" + std::format("{}", options.scale) + "\":\"";
+            const std::string key = "\"" + bakeKey(p, options.scale) + "\":\"";
             const size_t at = body.find(key);
             if (at != std::string::npos) {
                 const size_t from = at + key.size();
                 return (s->projectDir / body.substr(from, body.find('"', from) - from)).generic_string();
             }
         }
-        return makeError(err::ASSET_1, "the packaged game has no baked version of " + path + " (scale " + std::format("{}", options.scale) + ")");
+        return makeError(err::ASSET_1, "the packaged game has no baked version of " + path + " (archive key \"" + bakeKey(p, options.scale) + "\"; nova package bakes the models the recording run loads)");
     }
     const fs::path out = cacheDir / (p.stem().string() + "-" + asset::hashSourceFiles(p, options) + ".nbake");
     std::error_code ec;
-    if (fs::exists(out, ec)) return out.generic_string();
+    // nova package runs the game once with NOVA_RECORD_BAKES set: every model the game cooks is listed there and shipped baked.
+    auto record = [&] {
+        if (const char* file = std::getenv("NOVA_RECORD_BAKES"); file && *file) {
+            std::ofstream list(file, std::ios::app);
+            list << bakeKey(p, options.scale) << "\t" << out.generic_string() << "\n";
+        }
+    };
+    if (fs::exists(out, ec)) {
+        record();
+        return out.generic_string();
+    }
     auto report = asset::cookGltf(p, out, options);
     if (!report) return report.error();
+    record();
     for (const asset::CookFinding& f : report.value().findings) {
         log::write(log::Level::Warn, "asset", &err::ASSET_4, std::format("{} [{}] {}: {}", p.filename().string(), f.code, f.where, f.message));
     }

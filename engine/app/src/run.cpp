@@ -356,7 +356,7 @@ int runProject(const std::vector<std::string>& args) {
         script::HostServices services;
         services.gpu = gpuLayer.get();
         services.projectDir = options.project;
-        services.engineDir = options.packaged ? std::filesystem::path() : engineRoot;
+        services.engineDir = engineRoot;  // packaged: the executable directory (models of the engine repository are baked into the archive under "@engine/")
         if (options.packaged) services.userDir = options.novaDir();
         services.shadersChanged = [&](const std::vector<std::filesystem::path>& files) { gpuLayer->shadersChanged(files); };
         auto h = script::Host::create(hc, services);

@@ -13,6 +13,10 @@ nova_configure_target(nova)
 target_link_libraries(nova PRIVATE nova_app_lib)
 nova_copy_streamline(nova)
 nova_copy_fidelityfx(nova)
+nova_copy_runtime_dlls(nova)
+# The Slang compiler is only needed when shaders are compiled: a packaged game reads precompiled shaders from its archive and ships without slang*.dll.
+target_link_options(nova PRIVATE /DELAYLOAD:slang.dll)
+target_link_libraries(nova PRIVATE delayimp)
 
 # Agility SDK runtime next to the executable (see D3D12SDKPath in main.cpp). The debug layer DLL is not shipped in
 # Shipping builds.
