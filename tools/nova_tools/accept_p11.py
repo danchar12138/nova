@@ -74,7 +74,8 @@ def check_correctness(ctx):
     sys.path.insert(0, str(ctx.clone / "tools"))
     from nova_tools import b8_mtlx
     out = scratch(ctx, "p11mat")
-    mtlx_dir = b8_mtlx.write_all(ctx.clone / B8 / "src" / "materials.ts", out / "mtlx")
+    # the files must be inside the clone: the script file system only reads below the repository
+    mtlx_dir = b8_mtlx.write_all(ctx.clone / B8 / "src" / "materials.ts", ctx.clone / "build" / "_b8" / "mtlx")
     rows, worst = [], 0.0
     names = [m[0] for m in b8_materials(ctx.clone)]
     for i, _ in enumerate(names):
