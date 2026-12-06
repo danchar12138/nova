@@ -27,6 +27,7 @@ export class HybridTargets {
     private diffuseFactor: GpuTexture | null = null;
     private specularFactor: GpuTexture | null = null;
     private emission: GpuTexture | null = null;
+    private guideNormals: GpuTexture | null = null;
     private diffuseOut: GpuTexture | null = null;
     private specularOut: GpuTexture | null = null;
     private table: GpuBuffer | null = null;
@@ -50,6 +51,7 @@ export class HybridTargets {
             this.diffuseFactor = make("rgba16float", "diffuse factor");
             this.specularFactor = make("rgba16float", "specular factor");
             this.emission = make("rgba16float", "emission");
+            this.guideNormals = make("rgba16float", "guide normals");
             this.diffuseOut = make("rgba16float", "diffuse denoised");
             this.specularOut = make("rgba16float", "specular denoised");
             this.table ??= createBuffer({ size: 64, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova hybrid table" });
@@ -58,6 +60,7 @@ export class HybridTargets {
             this.lightsKey = "";
             [this.diffuseSignal, this.specularSignal, this.normalRoughness, this.viewZ, this.diffuseFactor, this.specularFactor, this.emission]
                 .forEach((tex, i) => { t[i] = tex.uavIndex; });
+            t[12] = this.guideNormals.uavIndex;
             this.table.write(t);
             this.size = key;
         }
@@ -79,8 +82,13 @@ export class HybridTargets {
         this.touchUav ??= createComputePipeline({ file: "nova/hybrid_touch.slang", entry: "main", name: "nova hybrid touch" });
         this.touchUav.dispatch({
             t0: this.diffuseSignal!.uav, t1: this.specularSignal!.uav, t2: this.normalRoughness!.uav, t3: this.viewZ!.uav,
-            t4: this.diffuseFactor!.uav, t5: this.specularFactor!.uav, t6: this.emission!.uav,
+            t4: this.diffuseFactor!.uav, t5: this.specularFactor!.uav, t6: this.emission!.uav, t7: this.guideNormals!.uav,
         }, [1]);
+    }
+
+    /** The guides DLSS ray reconstruction takes besides the noisy color: diffuse and specular albedo, world normal with roughness in w. */
+    get guides(): [GpuTexture, GpuTexture, GpuTexture] {
+        return [this.diffuseFactor!, this.specularFactor!, this.guideNormals!];
     }
 
     /** Runs NRD over the signals the resolve pass wrote. */
@@ -108,9 +116,9 @@ export class HybridTargets {
 
     private release(): void {
         for (const t of [this.diffuseSignal, this.specularSignal, this.normalRoughness, this.viewZ, this.diffuseFactor, this.specularFactor,
-            this.emission, this.diffuseOut, this.specularOut]) t?.dispose();
+            this.emission, this.guideNormals, this.diffuseOut, this.specularOut]) t?.dispose();
         this.diffuseSignal = this.specularSignal = this.normalRoughness = this.viewZ = this.diffuseFactor = this.specularFactor = null;
-        this.emission = this.diffuseOut = this.specularOut = null;
+        this.emission = this.guideNormals = this.diffuseOut = this.specularOut = null;
         this.size = "";
     }
 

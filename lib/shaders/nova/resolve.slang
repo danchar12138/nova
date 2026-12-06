@@ -52,6 +52,7 @@ void hybridWriteEmpty(uint table, uint2 id)
     hybridUav(table, kHybridDiffuseFactor)[id] = float4(0, 0, 0, 0);
     hybridUav(table, kHybridSpecularFactor)[id] = float4(0, 0, 0, 0);
     hybridUav(table, kHybridEmission)[id] = float4(0, 0, 0, 0);
+    hybridUav(table, kHybridGuideNormal)[id] = float4(0, 0, 1, 1);
 }
 
 [shader("compute")]
@@ -238,6 +239,7 @@ void main(uint3 id : SV_DispatchThreadID)
         hybridUav(hy, kHybridDiffuseFactor)[id.xy] = float4(diffuseFactor, 0);
         hybridUav(hy, kHybridSpecularFactor)[id.xy] = float4(specularFactor, 0);
         hybridUav(hy, kHybridEmission)[id.xy] = float4(hs.emission * exposure, 0);
+        hybridUav(hy, kHybridGuideNormal)[id.xy] = float4(s.normal, s.roughness);
         p.output[id.xy] = float4((diffuse + specular + hs.emission * exposure), 1.0);
         return;
     }

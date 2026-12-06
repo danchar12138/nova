@@ -17,6 +17,7 @@ static const uint kHybridLightsSpecular = 8;    // srv rgba16f: specular radianc
 static const uint kHybridAo = 9;                // srv r16f: ray traced ambient occlusion (x) and hit distance (y), kInvalid: none
 static const uint kHybridDiffuseDenoised = 10;  // srv rgba16f: NRD output, diffuse
 static const uint kHybridSpecularDenoised = 11; // srv rgba16f: NRD output, specular
+static const uint kHybridGuideNormal = 12;      // uav rgba16f: world normal and roughness (DLSS ray reconstruction)
 
 uint hybridSlot(uint table, uint slot)
 {

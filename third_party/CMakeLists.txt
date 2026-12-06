@@ -186,7 +186,7 @@ function(nova_copy_streamline target)
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${NOVA_STREAMLINE_DIR}/bin/$<IF:$<CONFIG:Shipping>,production,development>" "$<TARGET_FILE_DIR:${target}>"
     # The development DLSS model draws a "do not distribute" watermark into the image: always use the production NGX DLLs.
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NOVA_STREAMLINE_DIR}/bin/production/nvngx_dlss.dll" "${NOVA_STREAMLINE_DIR}/bin/production/nvngx_dlssg.dll" "$<TARGET_FILE_DIR:${target}>")
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NOVA_STREAMLINE_DIR}/bin/production/nvngx_dlss.dll" "${NOVA_STREAMLINE_DIR}/bin/production/nvngx_dlssg.dll" "${NOVA_STREAMLINE_DIR}/bin/production/nvngx_dlssd.dll" "$<TARGET_FILE_DIR:${target}>")
 endfunction()
 
 # --- AMD FidelityFX ffx-api (FSR 3.1 super resolution for GPUs without DLSS): headers and the two signed DLLs in _downloads/fidelityfx (ADR 0008) ---

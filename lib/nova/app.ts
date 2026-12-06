@@ -126,6 +126,8 @@ const renderHost = ((native as unknown as { config?: { render?: Record<string, u
  */
 export const renderConfig: {
     readonly upscaler: UpscalerName; readonly quality: UpscalerQuality; readonly frameGeneration: number; readonly reflex: boolean;
+    /** True when DLSS ray reconstruction can run (an RTX GPU with DLSS running): the hybrid renderer then lets it denoise instead of NRD. */
+    readonly rayReconstruction: boolean;
     /** `mode=` (raster, reference, pt, hybrid), `spp=` and `spf=` of the run, and nova.json's "render" section as written (`extra`). */
     readonly mode: string; readonly spp: number; readonly spf: number;
     /** `view=` of the run: the name of a camera position the project defines (benchmark scenes: "a", "b", "c"); empty when not given. */
@@ -135,6 +137,7 @@ export const renderConfig: {
     quality: (renderHost.quality as UpscalerQuality | undefined) ?? "quality",
     frameGeneration: (renderHost.frameGeneration as number | undefined) ?? 1,
     reflex: !!renderHost.reflex,
+    rayReconstruction: !!renderHost.rr,
     mode: (renderHost.mode as string | undefined) ?? "raster",
     spp: (renderHost.spp as number | undefined) ?? 0,
     spf: (renderHost.spf as number | undefined) ?? 0,

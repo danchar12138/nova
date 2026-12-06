@@ -44,10 +44,14 @@ bool parseFrame(const gpu::NativeCall& call, render::FrameInputs& in) {
     in.output = tex(frame_textures::Output);
     in.hudless = tex(frame_textures::Hudless);
     in.ui = tex(frame_textures::Ui);
+    in.diffuseAlbedo = tex(frame_textures::DiffuseAlbedo);
+    in.specularAlbedo = tex(frame_textures::SpecularAlbedo);
+    in.normals = tex(frame_textures::Normals);
     const uint32_t flags = static_cast<uint32_t>(v[frame_values::Flags]);
     in.upscale = (flags & 1u) != 0;
     in.reset = (flags & 2u) != 0;
     in.userInterface = (flags & 4u) != 0;
+    in.denoise = (flags & 8u) != 0 && in.diffuseAlbedo && in.specularAlbedo && in.normals;
     in.renderWidth = static_cast<uint32_t>(v[frame_values::RenderWidth]);
     in.renderHeight = static_cast<uint32_t>(v[frame_values::RenderHeight]);
     in.outputWidth = static_cast<uint32_t>(v[frame_values::OutputWidth]);
@@ -68,6 +72,8 @@ bool parseFrame(const gpu::NativeCall& call, render::FrameInputs& in) {
     copy(in.clipToView, frame_values::ClipToView, 16);
     copy(in.clipToPrevClip, frame_values::ClipToPrevClip, 16);
     copy(in.prevClipToClip, frame_values::PrevClipToClip, 16);
+    copy(in.worldToView, frame_values::WorldToView, 16);
+    copy(in.viewToWorld, frame_values::ViewToWorld, 16);
     return true;
 }
 
@@ -168,6 +174,7 @@ void Upscaling::attach(rhi::Device& device) {
 
 std::string Upscaling::configJson() const {
     nlohmann::json j = {{"upscaler", effective_}, {"quality", quality_}, {"frameGeneration", frameGeneration_}, {"reflex", reflex_}};
+    j["rr"] = streamline_ && effective_ == "dlss" && streamline_->features().dlssRr;
     return j.dump();
 }
 
@@ -179,7 +186,7 @@ std::string Upscaling::reportJson() const {
     if (!streamlineError_.empty()) j["streamline_error"] = streamlineError_;
     if (streamline_) {
         const auto& f = streamline_->features();
-        j["features"] = {{"version", f.version}, {"dlss", f.dlss}, {"frame_generation", f.frameGeneration}, {"reflex", f.reflex},
+        j["features"] = {{"version", f.version}, {"dlss", f.dlss}, {"dlss_rr", f.dlssRr}, {"frame_generation", f.frameGeneration}, {"reflex", f.reflex},
                          {"max_generated_frames", f.maxGeneratedFrames}};
     }
     return j.dump();

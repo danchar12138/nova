@@ -303,6 +303,20 @@ export class Renderer {
     private prevViewProj = new Matrix4();
     private hybridTargets: HybridTargets | null = null;
     private hybridReset = true;
+    private hybridViewInv = new Float32Array(16);
+    private rrWarned = false;
+    /**
+     * Which denoiser the hybrid renderer uses: "auto" (DLSS ray reconstruction when DLSS runs on an RTX GPU, else NVIDIA NRD), "rr" or "nrd".
+     * nova.json: "render": { "denoiser": "nrd" }.
+     */
+    denoiser: "auto" | "rr" | "nrd" = (renderConfig.extra.denoiser as "auto" | "rr" | "nrd" | undefined) ?? "auto";
+    /** True when this frame's noisy lighting goes to DLSS ray reconstruction (the upscale pass) instead of NRD. */
+    private get rayReconstruction(): boolean {
+        if (this.modeName !== "hybrid" || this.denoiser === "nrd") return false;
+        const ok = this.upscalerName === "dlss" && renderConfig.rayReconstruction;
+        if (!ok && this.denoiser === "rr" && !this.rrWarned) { this.rrWarned = true; console.error("NV-RENDER-0004: denoiser=rr needs DLSS on an RTX GPU; using NRD"); }
+        return ok;
+    }
     private rtaoActive = false;
     private readonly restirDI = new RestirDI();
     private hybridView = new Float32Array(16);
@@ -1048,6 +1062,7 @@ export class Renderer {
             this.hybridProjPrev = this.hasPrev ? this.hybridProj : Float32Array.from(camera.projectionMatrix.elements);
             this.hybridView = wasView; this.hybridProj = wasProj;
             this.hybridView.set(camera.matrixWorldInverse.elements);
+            this.hybridViewInv.set(camera.matrixWorld.elements);
             this.hybridProj.set(camera.projectionMatrix.elements);
         }
         // The GPU projection carries the sub-pixel jitter; culling, shadows and the previous-frame matrix stay unjittered.
@@ -1322,6 +1337,7 @@ export class Renderer {
     /** Hybrid mode: denoises the diffuse and specular signals of the resolve pass and puts the recombined, clean lighting into `hdr`. */
     private runHybrid(): void {
         if (this.modeName !== "hybrid" || !this.hasGeometry || !this.hybridTargets) return;
+        if (this.rayReconstruction) { this.hybridReset = false; return; }   // the upscale pass denoises
         const w = this.renderWidth, h = this.renderHeight;
         this.hybridTargets.denoise(this.motion, {
             worldToView: this.hybridView, worldToViewPrev: this.hybridViewPrev, viewToClip: this.hybridProj, viewToClipPrev: this.hybridProjPrev,
@@ -1381,7 +1397,7 @@ export class Renderer {
     }
 
     /** Camera constants of this frame in the layout of the native "streamline.frame" pass (see engine/app/include/nova/app/upscaling.h). */
-    private readonly upscalerValues = new Array<number>(88).fill(0);
+    private readonly upscalerValues = new Array<number>(120).fill(0);
 
     private packUpscalerConstants(camera: Camera, viewProj: Matrix4, position: Vector3): void {
         const v = this.upscalerValues;
@@ -1412,8 +1428,11 @@ export class Renderer {
     private runUpscale(): void {
         const out = this.taaTextures[this.taaIndex];
         const [hudless, ui, uiFlag] = this.uiTags();
-        this.upscalerValues[0] = 1 | (this.taaReset || !this.hasPrev ? 2 : 0) | uiFlag;
-        nativePass(this.upscalerName === "fsr" ? "fsr.frame" : "streamline.frame", [this.hdr, this.depth, this.motion, out, hudless, ui], this.upscalerValues);
+        const rr = this.rayReconstruction && this.hasGeometry && !!this.hybridTargets;
+        this.upscalerValues[0] = 1 | (this.taaReset || !this.hasPrev ? 2 : 0) | uiFlag | (rr ? 8 : 0);
+        const guides = rr ? this.hybridTargets!.guides : [];
+        if (rr) { this.upscalerValues.splice(88, 16, ...this.hybridView); this.upscalerValues.splice(104, 16, ...this.hybridViewInv); }
+        nativePass(this.upscalerName === "fsr" ? "fsr.frame" : "streamline.frame", [this.hdr, this.depth, this.motion, out, hudless, ui, ...guides], this.upscalerValues);
         this.taaReset = false;
         this.taaIndex = 1 - this.taaIndex;
     }
