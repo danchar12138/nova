@@ -13,3 +13,10 @@ target_include_directories(nova_tests PRIVATE ${CMAKE_SOURCE_DIR}/third_party/do
 target_link_libraries(nova_tests PRIVATE nova_core nova_asset nova_platform nova_app_lib nova_script nova_gpu nova_json)
 target_compile_definitions(nova_tests PRIVATE NOVA_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 nova_copy_runtime_dlls(nova_tests)
+
+# The AddressSanitizer runtime DLL sits next to cl.exe; the Asan configuration copies it beside the test executable.
+if(CMAKE_BUILD_TYPE STREQUAL "Asan")
+  get_filename_component(NOVA_CL_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+  add_custom_command(TARGET nova_tests POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NOVA_CL_DIR}/clang_rt.asan_dynamic-x86_64.dll" "$<TARGET_FILE_DIR:nova_tests>")
+endif()

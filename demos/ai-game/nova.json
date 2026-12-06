@@ -1,0 +1,7 @@
+{
+  "name": "ai-game",
+  "entry": "src/main.ts",
+  "window": { "width": 1920, "height": 1080, "title": "Lumen Scavenger / 拾光者" },
+  "golden": { "frame": 90, "flip_max": 0.03 },
+  "sim": { "frames": 36000 }
+}

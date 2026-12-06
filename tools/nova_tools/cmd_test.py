@@ -19,7 +19,7 @@ import sys
 import time
 from pathlib import Path
 
-from .common import CONFIGS, EXIT_ENV, EXIT_USAGE, REPO, log, summary
+from .common import ALL_CONFIGS as CONFIGS, EXIT_ENV, EXIT_USAGE, REPO, log, summary
 from .engine_run import RunningEngine, exe_path, flip_compare, flip_path, run_engine, wait_for
 
 EXIT_FAILED = 2

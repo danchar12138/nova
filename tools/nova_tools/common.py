@@ -11,6 +11,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 EXIT_OK, EXIT_ERROR, EXIT_CHECK_FAILED, EXIT_TARGET_MISSED, EXIT_ENV, EXIT_USAGE = 0, 1, 2, 3, 4, 5
 CONFIGS = ("debug", "dev", "profile", "shipping")
+ALL_CONFIGS = CONFIGS + ("asan",)  # asan: Dev instrumented with AddressSanitizer, only for nova test
 
 
 def log(msg=""):
