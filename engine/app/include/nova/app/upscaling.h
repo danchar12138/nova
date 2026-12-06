@@ -13,6 +13,7 @@
 #include "nova/gpu/gpu.h"
 #include "nova/platform/adapter.h"
 #include "nova/render/fsr.h"
+#include "nova/render/nrd.h"
 #include "nova/render/streamline.h"
 #include "nova/rhi/device.h"
 
@@ -67,6 +68,7 @@ private:
     std::filesystem::path pluginDir_;
     std::unique_ptr<render::Streamline> streamline_;
     std::unique_ptr<render::Fsr> fsr_;
+    std::unique_ptr<render::Nrd> nrd_;   // created at the first "nrd.denoise" call
     std::string effective_ = "taa";
     std::string quality_ = "quality";
     uint32_t frameGeneration_ = 1;

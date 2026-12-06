@@ -18,6 +18,10 @@ struct EnvData
     uint sceneColor;    // srv index of the table of refraction levels (blurred copies of the opaque scene), kInvalid when unused
     uint ssr;           // srv index of the screen space reflection table (nova/ssr), kInvalid when unused
     uint virtualGeometry;   // srv index of the table the resolve pass reads virtual geometry through (nova/vgeo), kInvalid when unused
+    uint hybrid;            // srv index of the table of hybrid renderer targets (nova/hybrid), kInvalid in raster mode
+    uint pad0;
+    uint pad1;
+    uint pad2;
 };
 
 float2 envDirToUv(float3 d, float rotation)

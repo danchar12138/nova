@@ -678,10 +678,26 @@
         {
           "path": "license.txt",
           "sha256": "7b6f23e7d6f3ad6292f9308d2b42cdc3d82ae4e9b2abb55f230279d83bedd43d"
+        },
+        {
+          "path": "bin/production/nvngx_dlssd.dll",
+          "sha256": "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee"
+        },
+        {
+          "path": "bin/development/nvngx_dlssd.dll",
+          "sha256": "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee"
+        },
+        {
+          "path": "bin/production/sl.dlss_d.dll",
+          "sha256": "8dff36fd063094eb1f659e8d4dcd52c7423859a9c4a3df3796084c48412d60ac"
+        },
+        {
+          "path": "bin/development/sl.dlss_d.dll",
+          "sha256": "4097d001b6e4cc653d7ad95d82a62700b0ccd82e9ff7c0f4e55ee299a8fc2283"
         }
       ],
       "license": "NVIDIA Streamline SDK 2.14.16 (MIT for the SDK, NVIDIA license for the DLLs: _downloads/streamline/license.txt)",
-      "note": "Streamline 2.14.16 is not published as a tag on GitHub. The subset (include/ and the development and production DLL sets from bin/x64) is copied from an SDK package; `nova fetch` verifies it by sha256 and tells what is missing. See docs/decisions/0008-p5-upscaling.md."
+      "note": "Streamline 2.14.16 is not published as a tag on GitHub. The subset (include/ and the development and production DLL sets from bin/x64) is copied from an SDK package; `nova fetch` verifies it by sha256 and tells what is missing. See docs/decisions/0008-p5-upscaling.md. The DLSS Ray Reconstruction files (sl.dlss_d.dll, nvngx_dlssd.dll, sl_dlss_d.h) come from the v2.14.16 release zip: `python tools/fetch_streamline_rr.py` downloads just those members (22 MB of 276 MB)."
     },
     {
       "name": "directstorage",

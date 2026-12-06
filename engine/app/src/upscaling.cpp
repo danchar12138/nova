@@ -228,6 +228,45 @@ void Upscaling::registerWith(gpu::Gpu& gpu) {
         if (!streamline_ || !parseFrame(call, in)) return;
         if (auto r = streamline_->record(call.cmd, in); !r) report("streamline", call.frame, r.error());
     });
+    gpu.registerNative("nrd.denoise", [this, report, &gpu](const gpu::NativeCall& call) {
+        // textures: motion, normal+roughness, view z, diffuse in, specular in, diffuse out, specular out.
+        // values: width, height, frame index, reset, frame ms, jitter (2), previous jitter (2), world->view, previous world->view, view->clip, previous view->clip.
+        if (!call.values || call.values->size() < 73 || call.textures.size() < 7) return;
+        if (!nrd_) {
+            if (!gpu.rhiDevice()) return;
+            auto created = render::Nrd::create(*gpu.rhiDevice());
+            if (!created) {
+                report("nrd", call.frame, created.error());
+                return;
+            }
+            nrd_ = created.takeValue();
+        }
+        const std::vector<double>& v = *call.values;
+        render::NrdFrame in;
+        in.motion = call.textures[0];
+        in.normalRoughness = call.textures[1];
+        in.viewZ = call.textures[2];
+        in.diffuseIn = call.textures[3];
+        in.specularIn = call.textures[4];
+        in.diffuseOut = call.textures[5];
+        in.specularOut = call.textures[6];
+        in.width = static_cast<uint32_t>(v[0]);
+        in.height = static_cast<uint32_t>(v[1]);
+        in.frameIndex = static_cast<uint32_t>(v[2]);
+        in.reset = v[3] != 0.0;
+        in.frameMs = static_cast<float>(v[4]);
+        for (int i = 0; i < 2; ++i) {
+            in.jitter[i] = static_cast<float>(v[5 + i]);
+            in.jitterPrev[i] = static_cast<float>(v[7 + i]);
+        }
+        for (int i = 0; i < 16; ++i) {
+            in.worldToView[i] = static_cast<float>(v[9 + i]);
+            in.worldToViewPrev[i] = static_cast<float>(v[25 + i]);
+            in.viewToClip[i] = static_cast<float>(v[41 + i]);
+            in.viewToClipPrev[i] = static_cast<float>(v[57 + i]);
+        }
+        if (auto r = nrd_->denoise(call.cmd, in); !r) report("nrd", call.frame, r.error());
+    });
     gpu.registerNative("fsr.frame", [this, report](const gpu::NativeCall& call) {
         render::FrameInputs in;
         if (!parseFrame(call, in)) return;

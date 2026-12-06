@@ -8,7 +8,7 @@ import { Texture } from "../scene/texture";
 /** Number of roughness levels; level i holds roughness i / (LEVELS - 1). */
 export const ENV_LEVELS = 8;
 /** Bytes of one EnvData element (shaders/nova/envlight.slang). */
-export const ENV_DATA_BYTES = 80;
+export const ENV_DATA_BYTES = 96;
 const LEVEL_WIDTHS = [512, 256, 128, 128, 64, 64, 64, 64];
 const IRRADIANCE_WIDTH = 64;
 

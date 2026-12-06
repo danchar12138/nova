@@ -29,3 +29,7 @@
 | miniaudio | 0.11.26 (877ea4a7c2601c7b0f2a44e83dfac42e6470fea6) | git 子模块 `third_party/miniaudio` | 公有领域 / MIT-0 | 单头文件，解码和设备输出（`engine/audio`） | P6 |
 | meshoptimizer | v1.3 (a225a577) | git 子模块 `third_party/meshoptimizer` | MIT | 静态库；簇划分（`meshopt_buildMeshletsSpatial`）、簇分组、简化（`engine/asset` 的 `vgeo_*`） | P8 |
 | DirectStorage | 1.4.0 | `third_party/downloads.json`（nupkg，sha256 校验）| 微软可再分发许可 | 运行时加载 `dstorage.dll`（exe 旁），GDeflate 烘焙与流送（`engine/script` 的 `vg_directstorage`，`engine/asset` 的 `vgeo_codec`） | P8 |
+| NRD | v4.18.0 | git 子模块 `third_party/nrd` | NVIDIA RTX SDK 许可（源码可见） | 静态库，DXIL 着色器内嵌；集成层自己写（`engine/render/src/nrd.cpp`），不用 NRI | P9 |
+| ShaderMake | 3f01623a (NRD 4.18 所用) | git 子模块 `third_party/shadermake` | MIT | 只用来编译 NRD 的着色器（用引擎自带的 DXC，不下载） | P9 |
+| MathLib | v11 | git 子模块 `third_party/mathlib` | MIT | NRD 着色器的依赖 | P9 |
+| Streamline DLSS-RR 文件 | 2.14.16 | `tools/fetch_streamline_rr.py`（从 SDK zip 中按范围取 22 MB） | NVIDIA 许可 | sl.dlss_d.dll、nvngx_dlssd.dll | P9 |

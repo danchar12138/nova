@@ -8,9 +8,10 @@ import nova.rtshade;
 import nova.ddgidata;
 
 /// Incoming radiance from the reflection direction (rgb) and the weight of the result (a: 0 when no usable ray exists).
-float4 traceReflection(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, uint2 pixel, FrameData f,
-                       DdgiData dd, Texture2D<float4> dfg, SamplerState samp)
+float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, uint2 pixel, FrameData f,
+                         DdgiData dd, Texture2D<float4> dfg, SamplerState samp, out float hitDistance)
 {
+    hitDistance = 1e4;
     Rng rng = makeRng(pixel, f.frameIndex);
     float3 dir = reflect(-viewDir, normal);
     if (roughness > 0.04)
@@ -35,6 +36,7 @@ float4 traceReflection(RtScene sc, float3 position, float3 geometricNormal, floa
     }
     else
     {
+        hitDistance = hit.t;
         SurfaceHit h = shadeAt(sc, hit, dir);
         radiance = hitRadiance(sc, h, dir, f, dd, rng, dfg, samp);
     }
@@ -46,6 +48,13 @@ float4 traceReflection(RtScene sc, float3 position, float3 geometricNormal, floa
     if (lum > cap)
         radiance *= cap / lum;
     return float4(radiance, 1.0);
+}
+
+float4 traceReflection(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, uint2 pixel, FrameData f,
+                       DdgiData dd, Texture2D<float4> dfg, SamplerState samp)
+{
+    float hitDistance;
+    return traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, pixel, f, dd, dfg, samp, hitDistance);
 }
 
 /// Visibility (0 or 1) of the first eight local lights that cast shadows (LightData.flags bit 1), by one shadow ray each toward a random
