@@ -3,7 +3,7 @@
 ## 先读这个
 
 - **定版计划书：[docs/PLAN.md](docs/PLAN.md)。** 它是最终目标和验收依据，正文冻结、不得修改（规则见 PLAN §1.6）。
-- **当前阶段：P13（见 PLAN §12.16）。** P0–P12 已验收（`docs/acceptance/P00.md` … `P12.md`）。每完成一个阶段，在这里更新当前阶段。
+- **当前阶段：P14（见 PLAN §12.17）。** P0–P13 已验收（`docs/acceptance/P00.md` … `P13.md`）。每完成一个阶段，在这里更新当前阶段。
 - 当前阶段的范围和验收项见 PLAN §12。不要提前实现后续阶段的功能，除非当前阶段依赖它。
 
 ## 授权（ADR 0001、ADR 0004）
@@ -48,7 +48,7 @@
 | `nova asset gen <生成器> <request.json>` / `nova asset validate <文件\|目录>` | 素材生成（插件协议）与验证报告，见 `docs/architecture/procgen.md` |
 | `nova new <模板> <目录> [--name N]` | 从模板创建游戏项目：`third-person`、`fps`、`2d`、`sim`（都带测试和回放；用法见下面“玩法系统”） |
 | `nova sim <项目> [--runs=100] [--speed=max] [--frames=N] [--jobs=J] [--out=f.json]` | 无画面批量模拟：用种子 1..N 并行跑 N 局，最后一行 JSON 是游戏用 `sim.report({...})` 报告的各项指标的统计（均值、标准差、百分位；布尔的比率；字符串的计数） |
-| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P12） |
+| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P13） |
 
 其余命令（`package`）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
 
