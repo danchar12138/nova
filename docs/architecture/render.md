@@ -86,3 +86,20 @@
 ## 虚拟化几何（P8，ADR 0011）
 
 虚拟网格（`VirtualMesh`）和普通网格画进同一张可见度缓冲（`rg32uint`，x 最高位为 1 表示虚拟几何），解算 pass 读回三角形，所以光照、后处理、DLSS 与普通网格一致；完整设计见 [vgeo.md](vgeo.md)。一帧里的位置：普通 cull/visibility 之后，簇遍历 + 两遍遮挡 + mesh shader 光栅写进同一张可见度和深度缓冲，随后 resolve。`EnvData` 槽 19 是虚拟几何表（簇、页表、页池、可见表、实例）。已知限制：虚拟网格不进光追阴影/反射/DDGI。
+
+## 混合光追（P9，ADR 0012）
+
+`mode=hybrid`：光栅的可见度缓冲（visibility buffer）负责可见性，光线追踪负责光照，降噪后再合成。一帧里的位置：cull → visibility → restir（光源网格 + 两遍重采样）→ ao/gi 更新 → resolve（混合分支）→ 降噪 → 合成 → forward → …
+
+| 部分 | 文件 | 做什么 |
+|---|---|---|
+| 信号与表 | `hybrid.slang`、`hybrid.ts` | resolve 写出 5 张图：漫反射信号、镜面信号（YCoCg，归一化命中距离）、法线+粗糙度、viewZ、漫反射/镜面因子（反照率与菲涅尔近似）、自发光；贴图都经一张堆索引表（`EnvData.hybrid`，槽 20）传递，槽位见 `hybrid.slang`。信号乘了曝光。 |
+| 光追光照 | `resolve.slang`、`rtreflect.slang` | 太阳/局部灯阴影射线；GGX 可见法线采样的反射（粗糙度 < 1.01，命中点用直接光 + DDGI）；`traceDiffuseGi` 一条余弦射线（半径 `aoRadius`）得到一次反弹，替换 DDGI 的漫反射辐照；RTAO 是同一条射线只取遮挡。 |
+| ReSTIR DI | `restir.ts`、`restirdata.slang`、`restir_grid/a/b.slang` | 光源 = `LightCloud` 的点灯 + 自发光网格的三角形。相机居中的 64×32×64 格网（格 4 m，每格最多 96 盏灯）由原子操作填充；pass A：格内均匀抽候选、1 条阴影射线、与上一帧的 reservoir 做时间复用（解析运动矢量）；pass B：3 个空间邻居、最终阴影射线、着色成漫反射/镜面两张光照图。自己写而不是 RTXDI：格网把 10 万盏近程灯的候选成本限制在每格数十盏。 |
+| NRD | `nrd.cpp`、`nrd.h`、`hybrid.ts` | REBLUR_DIFFUSE_SPECULAR，DXIL 静态库经 NVRHI 运行（没有 NRI）；`nativePass "nrd.denoise"` 73 个值（尺寸、帧号、重置、抖动、W2V/V2C 矩阵及上一帧）。viewZ 向前为负，天空 1e30。 |
+| DLSS 光线重建 | `streamline.cpp`、`upscaling.cpp` | 把带噪的合成结果加引导（漫反射/镜面反照率、法线+粗糙度）交给 DLSS RR，跳过 NRD 与合成；窗口 + DLSS 时默认。 |
+| 加速结构 | `accel.ts`、`gpu.ts` | TLAS `allowUpdate`；实例布局不变时原地更新；形变（蒙皮/变形）网格的 BLAS 允许更新、每帧 refit；新网格才建 BLAS。没有 BLAS 压缩（nvrhi 的压缩依赖 RTXMU）。 |
+
+**bindless UAV 规则**：只通过堆索引使用的资源要有一次"touch"派发（`touch.slang` 管 SRV 状态，`hybrid_touch.slang` 用具名 RW 参数管 UAV 状态），否则 GPU 层不知道它们被用到。
+
+**已知限制**：NRD 路径没有 SIGMA，太阳阴影半影比 RR 路径软；光源网格由原子操作填充，列表顺序每次不同，所以混合模式的两次运行不逐像素一致（示例 32 的黄金图容差 0.09）；ReSTIR 只做直接光，间接光来自 DDGI + 一条漫反射射线；虚拟网格不进光追。

@@ -47,7 +47,7 @@
 | `nova cook <项目> [资源...] [scale=x]` | 把项目里的 glTF（以及源码里写到的 `bench:` 资源）烘焙进 `.nova/cache`；按内容哈希增量，无改动时只做哈希（约 10 ms）；最后一行 JSON 含每个文件的状态和验证发现 |
 | `nova new <模板> <目录> [--name N]` | 从模板创建游戏项目：`third-person`、`fps`、`2d`、`sim`（都带测试和回放；用法见下面“玩法系统”） |
 | `nova sim <项目> [--runs=100] [--speed=max] [--frames=N] [--jobs=J] [--out=f.json]` | 无画面批量模拟：用种子 1..N 并行跑 N 局，最后一行 JSON 是游戏用 `sim.report({...})` 报告的各项指标的统计（均值、标准差、百分位；布尔的比率；字符串的计数） |
-| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P8） |
+| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P9） |
 
 其余命令（`package`、`asset`）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
 
@@ -81,6 +81,15 @@
 - **显存预算**：`nova.json` 的 `render.vramBudget`（MB，默认 OS 允许的 80%）；超出时先缩小页池，再降分辨率；`renderer.videoMemory` 读数。
 - **限制**：虚拟网格不进光追加速结构/阴影贴图/DDGI（P9/P10 处理）；运动矢量只有相机运动。示例 `31-virtual-geometry`；基准 `bench/scenes/{b3-geometry,world-stream,stream-bench,vram-pressure}`；设计与偏离见 `docs/decisions/0011-p8-virtual-geometry.md`、`docs/architecture/vgeo.md`。
 - **`nova bench`** 现在报告 `frame_ms.p99/max`（墙钟帧间隔）。
+
+**混合光追（P9）**：`nova run <项目> mode=hybrid [denoiser=auto|rr|nrd]`，或 nova.json 的 `"render": { "mode": "hybrid", "denoiser": "nrd" }`。需要 DXR 1.1（没有则回退光栅并报 NV-RENDER-0001）。
+- **管线**：可见度缓冲 → resolve 把漫反射/镜面信号和引导缓冲写出 → 降噪 → 合成（`漫反射×反照率 + 镜面×F + 自发光`）→ 前向。光追做：太阳和局部灯阴影、光泽反射（粗糙度 < 1）、一次漫反射反弹（`renderer.rayTracedGi`，默认开）、RTAO（`renderer.ao.enabled` 且关闭光追 GI 时）、ReSTIR DI。
+- **降噪**：`renderer.denoiser`：`"auto"`（默认：窗口 + DLSS + RTX 时用 **DLSS 光线重建**，否则 **NRD** REBLUR）、`"rr"`、`"nrd"`。无头运行没有 DLSS，只有 NRD 路径。
+- **大量小灯**：`new LightCloud(count, { range, radius })`，`set(i, x, y, z, r, g, b)`（颜色已乘以强度）后 `markDirty()`，`scene.add(cloud)`；10 万盏、范围 3 m 能跑 60 fps。**自发光网格**（`emissive` 非零、`emissiveIntensity`）的三角形自动成为 ReSTIR 的光源。设置面 `renderer.restir`（候选数、空间半径、时间历史上限…）。
+- **光栅模式可以单开光追功能**：`renderer.rayTracedReflections`（默认开）、`renderer.rayTracedShadows`、`renderer.gi.enabled`、`renderer.ssr.enabled` 各自独立。示例 `33-rt-reflections`。
+- **加速结构**：TLAS 实例布局不变时原地更新，蒙皮/形变网格每帧 refit，静态场景稳态零开销；`renderer.accelStats` 读取最近一帧的工作量。
+- **诊断**：ctl `eval` 里可以用 `__novaRenderer`（第一个渲染器）；`nova bench` 的 pass 表里有 `restir`、`hybrid`。示例 `32-hybrid`；基准 `bench/scenes/b4-lights`（10 万灯 + 1200 个自发光面板）。
+- **限制**：虚拟网格仍不进光追；SIGMA 没有集成，NRD 路径的阴影半影比 RR 路径软；SHaRC 推迟到 P10（现用 DDGI + 一次追踪的反弹）；BLAS 不压缩。设计、偏离和测量见 `docs/decisions/0012-p9-hybrid-rt.md`、`docs/architecture/render.md`。
 
 **测试原则**：只写能抓住真实故障的最少测试，开发中只验证改动的那条路径，完整的 `nova accept` 只在阶段末跑一次。
 
