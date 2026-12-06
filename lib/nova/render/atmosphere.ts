@@ -418,6 +418,7 @@ export class Atmosphere {
         for (const t of [this.transmittance, this.multiScatter, this.skyView, this.aerialScatter, this.aerialTransmittance]) t?.dispose();
         this.data.dispose();
         this.sampler.dispose();
+        for (const p of this.pipelines.values()) p.dispose();
         this.pipelines.clear();
     }
 }

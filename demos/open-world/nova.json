@@ -1,0 +1,66 @@
+{
+  "name": "open-world",
+  "entry": "src/main.ts",
+  "window": {
+    "width": 2560,
+    "height": 1440,
+    "title": "Open World - nova"
+  },
+  "render": {
+    "mode": "hybrid",
+    "upscaler": "dlss",
+    "quality": "quality"
+  },
+  "bench": {
+    "gpu_ms_p95": 16.6
+  },
+  "golden": {
+    "frame": 200,
+    "flip_max": 0.04,
+    "args": [
+      "view=golden",
+      "res=1280x720"
+    ],
+    "variants": {
+      "raster": {
+        "args": [
+          "mode=raster"
+        ],
+        "flip_max": 0.03
+      },
+      "hybrid": {
+        "args": [
+          "mode=hybrid"
+        ],
+        "flip_max": 0.04
+      },
+      "pt": {
+        "args": [
+          "mode=pt"
+        ],
+        "flip_max": 0.05
+      }
+    }
+  },
+  "package": {
+    "version": "1.0.0",
+    "company": "nova engine",
+    "description": "Open World: a procedural island with day and night, weather, water and vegetation in raster, hybrid ray traced and path traced modes",
+    "frames": 600,
+    "record": [
+      [
+        "mode=raster"
+      ],
+      [
+        "mode=pt"
+      ],
+      [
+        "view=cycle"
+      ],
+      [
+        "view=cycle",
+        "mode=pt"
+      ]
+    ]
+  }
+}

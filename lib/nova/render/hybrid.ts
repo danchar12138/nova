@@ -134,5 +134,9 @@ export class HybridTargets {
         this.release();
         this.table?.dispose();
         this.table = null;
+        this.touchUav?.dispose();
+        this.touchUav = null;
+        this.composite?.dispose();
+        this.composite = null;
     }
 }
