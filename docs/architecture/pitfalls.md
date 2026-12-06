@@ -79,3 +79,10 @@
 74. **`nova run` 与 `nova test` 的时间步长不同**：`run` 无头时每帧的 `time.delta` 是真实时间（几百 fps 时极小），`test`（黄金图）和验收用固定 60 Hz。按 `time.elapsed * 60` 触发事件的示例，在 `run` 里看到的和黄金图里的状态不一样；调画面时用 `nova test <示例> --update-golden` 再看 golden/default.png。
 75. **缓冲/纹理在同一次 dispatch 里不能同时做 SRV 和 UAV**：气体模拟的 `spareR/spareW` 就是为了避免这个（D3D12 会静默地读到旧数据）。多遍的 ping-pong 要明确分出读和写的纹理。
 76. **不要对同一个 `ParticleSystem` 以外的东西假设"池满"**：环形池满了之后最老的粒子被覆盖；`readback()` 里存活的判据是 `age < life`（每槽 12 个 float：posAge、velLife、attr）。
+77. **房间声学要依次建、依次释放物理世界**：Jolt 的世界是单例，连续两次 `new Physics()` 会让两个房间的墙重叠在同一个世界里，`roomImpulse` 会同时碰到两个房间的几何。每个房间量完调用 `physics.dispose()` 再建下一个。
+78. **`rt60` 要跳过直达声**：直达声的能量常常比整个混响尾还大，不跳过的话 Schroeder 曲线一开始就掉光，得到的混响时间只有几毫秒。`rt60` 从第一个非零样本之后 4 ms 开始积分。
+79. **`lathe` 的剖面点必须由下到上**：绕轴旋转的三角形绕序由点序决定，从上到下写会得到面朝内的网格（光照全黑或反）。`extrude` 对轮廓方向不敏感（内部会统一成逆时针）。
+80. **`sdfToGeometry` 只有在形状完全在采样盒内时才是封闭的**：盒边界切到形状时表面在边界处断开；盒要比形状大至少一个格子。多个 SDF 部件要先用 `union`/`smoothUnion` 合成一个场再提取，不要分别提取再合并（交叠处会穿插）。
+81. **CPU 与 GPU 噪声一致的前提是整数运算一致**：JS 里的 32 位无符号运算要用 `Math.imul` 和 `>>> 0`，GPU 里是 `uint`；种子混入格点（`iz + seed*747796405`）两边必须同样做。改噪声算法时同时改 `noise.ts` 和 `noise.slang`，并跑 `compareNoise`。
+82. **生成器清单的路径必须在输出目录里，且要是最后一行 stdout**：`nova asset gen` 拒绝越界路径（`bad-manifest`）并只读 stdout 最后一个以 `{` 开头的行；生成器的日志写 stderr，别在清单后面再打印东西。
+83. **验证里的 PNG 内容检查只解码 8 位 RGB/RGBA、非交错、≤ 1024²**：其他布局只检查尺寸和压缩流是否完整（调色板和灰度图不会被误报成 `bad-texture`，但也不做空白和法线图检查）。
