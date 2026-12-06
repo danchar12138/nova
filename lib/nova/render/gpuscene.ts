@@ -36,6 +36,8 @@ export interface GpuGeometry {
     version: number;
     /** True when a compute pass rewrites the vertices every frame (skinned / morphed meshes): the BLAS is refitted instead of built once. */
     deformed?: boolean;
+    /** `frameIndex + 1` of the last frame that rewrote the vertices (deforming meshes): the BLAS is only refitted when it equals the current frame. */
+    skinStamp?: number;
 }
 
 /** Builds the 64-byte-per-vertex layout of common.slang and a uint32 index list. */

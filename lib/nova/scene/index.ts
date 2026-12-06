@@ -16,3 +16,4 @@ export { VirtualGeometry, VirtualMesh, type ProceduralMeshSource, type VirtualMe
 export { Clock } from "./clock";
 export { Raycaster, type Intersection } from "./raycaster";
 export { Decal } from "./decal";
+export { mixMaterials, layerMaterials, type MixOptions } from "./layered";

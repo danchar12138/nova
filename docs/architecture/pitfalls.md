@@ -67,3 +67,10 @@
 63. **ptcore 的 `bounces` 是“第一个表面之后的顶点数”**：传给 `ptPath` 的 `maxBounces` 是它减 1；`ptBounces` 必须 ≥ 1（无符号减法会下溢成 4294967295 次反弹）。
 64. **`nova accept` 同时只能有一个实例**：它每次删除并重建 `build/_accept` 的克隆；用 `( … &)` 启动会被孤立，再开第二个就会互相破坏（P9 验收时发生过）。把它作为 `run_in_background` 的前台命令运行。
 
+65. **`Animator.play` 对"已经在播的同一个片段"什么也不做**（只更新速度）；要从另一个时间点重新开始同一个片段，传 `{ restart: true, time }`（交叉淡化自正在播的那份）。运动匹配在同一片段内跳时间靠它。
+66. **蒙皮顶点的关节序号只有 8 位**：一个 `Skin` 最多 256 个关节（权重也是 4 × 8 位，和为 255）。发丝的引导线骨架因此 ≤ 40 根 × 7 个关节；更大的骨架要拆成几个 Skin。
+67. **脚的着地标注必须来自动画，不能来自 IK 之后的姿态**：脚锁定把脚钉在落点之后，IK 后的脚永远"不动"，用它判断着地会让脚永远不松开。`MotionDatabase` 在建库时从片段本身标注（脚高 + 地面速度）。交叉淡化期间要求两个片段都标注着地。
+68. **蒙皮网格的 BLAS 只在这一帧蒙皮过时才 refit**：`GpuGeometry.skinStamp = frameIndex + 1`，`accel.ts` 比较它；新写的"隔帧更新"逻辑（`SkinnedMesh.updateInterval`）靠这一点省钱。`updateSkin` 现在返回是否真的写了顶点。
+69. **Windows 上新文件要保存成 LF**：Python 的 `open(p, "w")`、某些编辑器写出 CRLF，`nova lint` 的文本规范会拒绝；脚本里写 `open(p, "w", encoding="utf-8", newline="\n")`，已经写出的用 `sed -i 's/\r$//'` 转换。
+70. **脚锁定要在 `animator.update` 之后、写局部姿态之前读骨骼位置**：`readLocal`/`writeLocal` 会让蒙皮矩阵和模型矩阵失效重算，但 `boneMatrix` 读的是上一次写入之后的姿态；IK、物理混合、脚锁定按"动画 → 脚锁定 → 全身 IK → 物理混合 → 眼睛/头发/披风"的顺序叠加。
+71. **MaterialX 的 `thin_film_thickness` 单位是微米，引擎的 `thinFilmThickness` 是纳米**；导入器已换算，手写 `.mtlx` 时别再乘。

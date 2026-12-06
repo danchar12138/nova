@@ -118,3 +118,19 @@
 
 **白炉测试**（`bench/scenes/furnace`）：均匀天空 L = 1 里的白色粗糙/光滑电介质与金属球，能量守恒时和背景一样亮；两种模式在四个球上都等于背景（206/206，容差 ±1）。**已知限制**：路径在最大反弹处截断，不补 DDGI，所以 `bounces` 小时间接光偏暗；二次顶点对发光网格没有 NEE。
 
+
+## 完整 OpenPBR 与材质（P11，ADR 0014）
+
+所有光栅、混合、PT、参考模式共用一个 BSDF：`pbr.slang` 的 `evalLobes` = 基底漫反射（可带次表面的"包裹"项）+ GGX 镜面（各向同性/各向异性）+ 薄膜干涉 Fresnel + 清漆（电介质 GGX 瓣，对下层有能量衰减）+ 绒面（Charlie 分布 + Neubelt 可见性，DFG 表补偿）+ 头发（Marschner 式 R/TT/TRT + Kajiya-Kay 漫反射，着色模型 2）。`MaterialData` 是 128 个 float（512 字节）、10 个贴图槽；着色模型 `standard/skin/hair/eye/cloth`（`SkinMaterial`、`HairMaterial`、`EyeMaterial`、`ClothMaterial` 是预设）。
+
+| 部分 | 文件 | 做什么 |
+|---|---|---|
+| 透射与次表面（路径追踪） | `ptcore.slang` | 电介质折射/反射（按 Fresnel 随机选）、Beer–Lambert 介质吸收（`transmissionColor` + `transmissionDepth`）；次表面 = 随机游走（每步按 `subsurfaceRadius` 和 `subsurfaceColor` 的体积系数，Chiang 反照率映射，最多 512 步，Russian roulette）。参考和实时 PT 共用。 |
+| 透射（光栅） | `forward.slang` | 前向屏幕空间折射，厚度取 `transmissionThickness`（米）；混合/PT 模式在 resolve 里让相机光线穿过玻璃追踪。光栅模式的透射与参考相差最大（ADR 0014）。 |
+| 视差与细节 | `matfx.slang` | 视差遮蔽映射（高度图 `heightMap` + `heightScale`，线性步进 + 二分）、细节法线（UDN 叠加 `detailNormalMap`，`detailNormalTiling`）、眼睛的虹膜视差（`EyeMaterial.irisDepth`，角膜 ior 1.376）。 |
+| 皮肤（光栅） | `lighting.slang` | 次表面的包裹漫反射，宽度随 `subsurfaceRadius`；皮肤有第二个更光滑的镜面瓣（涂层）。 |
+| MaterialX 导入 | `assets/materialx.ts` | `MaterialXLoader.load/parse` → `OpenPBRMaterial`：open_pbr_surface、standard_surface、gltf_pbr、UsdPreviewSurface，常量、image/tiledimage、normalmap、multiply；节点图里的噪声和数学节点跳过并给警告（**不生成 Slang**，ADR 0014）。 |
+| 分层与混合 | `scene/layered.ts` | `mixMaterials(a, b, t, { map })`、`layerMaterials(base, [{ material, coverage }])`：在参数上插值，结果是一个 OpenPBRMaterial（四种模式都能渲染）。 |
+| CPU 参考 | `tools/nova_tools/openpbr_ref.py` | B8 用：均匀天空 L = 1 下的球 + 可选太阳；天空项用方向反照率表，太阳项闭式，玻璃用解析的折射树；与参考路径追踪器比较（`flip_compare`）。 |
+
+**B8**（`bench/scenes/b8-materials`）：九个球（漫反射、电介质、金属、各向异性、清漆、绒面、薄膜、透射、次表面），`nova.json` 的 `render` 里 `material` 选序号、`mtlx` 指向目录（每个材质一个 `.mtlx`）。**变形网格的 BLAS**：只有这一帧被蒙皮的网格才 refit（`GpuGeometry.skinStamp`），`SkinnedMesh.updateInterval` 让远处的群众隔帧蒙皮。

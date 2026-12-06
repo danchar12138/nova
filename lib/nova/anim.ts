@@ -376,6 +376,8 @@ export class DeformedGeometry extends BufferGeometry {
         this.gpu = { vertices: this.deformed, indices: shared.indices, indexCount: shared.indexCount, vertexCount: this.vertices, version: this.version, deformed: true };
         return this.gpu;
     }
+    /** Records the frame (`frameIndex + 1`) that rewrote the vertices (see GpuGeometry.skinStamp). */
+    gpuGeometryStamp(frame: number): void { if (this.gpu) this.gpu.skinStamp = frame; }
     dispose(): void {
         this.deformed?.dispose();
         this.morphBuffer?.dispose();
@@ -388,6 +390,12 @@ export class DeformedGeometry extends BufferGeometry {
 export class SkinnedMesh extends Mesh {
     readonly isSkinnedMesh = true;
     private jointBuffer: GpuBuffer | null = null;
+    /**
+     * Deform only every `updateInterval`-th frame (default 1: every frame). A crowd character far away can animate at half rate: the skinning pass and
+     * the ray tracing BLAS refit of the frames in between are saved. `updatePhase` spreads the meshes over the frames.
+     */
+    updateInterval = 1;
+    updatePhase = 0;
 
     constructor(readonly deformedGeometry: DeformedGeometry, material: Material, public animator: Animator | null, readonly skin: Skin | null) {
         super(deformedGeometry, material);
@@ -403,9 +411,12 @@ export class SkinnedMesh extends Mesh {
     }
 
     /** Runs the skinning compute shader for this frame (called by the renderer before it collects draws). */
-    updateSkin(resources: GpuSceneResources): void {
+    updateSkin(resources: GpuSceneResources, frame = 0): boolean {
         const g = this.deformedGeometry;
+        const first = !g.deformed;
         g.gpuGeometry(resources);
+        if (!first && this.updateInterval > 1 && (frame + this.updatePhase) % this.updateInterval !== 0) return false;
+        g.gpuGeometryStamp(frame);
         skinPipeline ??= createComputePipeline({ file: "nova/skin.slang", entry: "main", name: "nova skin" });
         touchPipeline ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova touch" });
         const skinned = !!(this.skin && this.animator);
@@ -438,6 +449,7 @@ export class SkinnedMesh extends Mesh {
             morphIndex0: idx.slice(0, 4), morphIndex1: idx.slice(4), morphWeight0: wt.slice(0, 4), morphWeight1: wt.slice(4),
         }, [g.vertexCount]);
         touchPipeline.dispatch({ buffer: g.deformed! }, [1]);
+        return true;
     }
 }
 

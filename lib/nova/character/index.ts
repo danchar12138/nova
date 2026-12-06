@@ -3,3 +3,8 @@ export * from "./humanoid";
 export * from "./proctex";
 export * from "./motionmatching";
 export * from "./qmath";
+export * from "./ik";
+export * from "./face";
+export * from "./physical";
+export * from "./hair";
+export * from "./cloth";

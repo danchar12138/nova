@@ -144,8 +144,8 @@ function addEllipsoid(mb: MeshBuilder, scratch: DataView, joint: string, center:
 export const FACE_SHAPES = ["jawOpen", "smile", "frown", "browUp", "browDown", "cheekPuff", "lipPucker", "eyeSquint"] as const;
 export type FaceShape = (typeof FACE_SHAPES)[number];
 
-const HEAD_CENTER: V3 = [0, REST_POS[idx.head!]![1] + 0.09, 0.01];
-const HEAD_RADII: V3 = [0.085, 0.11, 0.1];
+export const HEAD_CENTER: V3 = [0, REST_POS[idx.head!]![1] + 0.09, 0.01];
+export const HEAD_RADII: V3 = [0.085, 0.11, 0.1];
 
 function buildPart(part: Part | "all", radial: number, rings: number, headDetail: number): { builder: MeshBuilder; headRange: [number, number] } {
     const mb: MeshBuilder = { vertices: [], indices: [] };
@@ -559,3 +559,16 @@ export function createHumanoid(options: HumanoidOptions = {}): Humanoid {
     };
     return humanoid;
 }
+
+/** Local rest translations of the joints (parents precede children) and their parent indices: the data of the humanoid skeleton. */
+export const HUMANOID_LOCAL: readonly V3[] = J.map((j) => j.t);
+export const HUMANOID_PARENT: readonly number[] = J.map((j) => j.parent);
+/** Index of a joint of the humanoid by name. */
+export function humanoidJoint(name: string): number {
+    const i = idx[name];
+    if (i === undefined) throw new Error(`humanoid has no joint '${name}'`);
+    return i;
+}
+
+/** Rest (bind) position of the head joint, model space. */
+export const HUMANOID_REST_HEAD: V3 = REST_POS[idx.head!]!;

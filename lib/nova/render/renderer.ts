@@ -783,8 +783,8 @@ export class Renderer {
         // Skinned and morphed meshes are deformed by a compute pass before anything reads their vertices.
         let deformedNow = false;
         for (const mesh of meshes) {
-            const skinned = mesh as unknown as { isSkinnedMesh?: boolean; updateSkin?: (r: GpuSceneResources) => void };
-            if (skinned.isSkinnedMesh && mesh.material.visible) { skinned.updateSkin!(this.resources); deformedNow = true; }
+            const skinned = mesh as unknown as { isSkinnedMesh?: boolean; updateSkin?: (r: GpuSceneResources, frame: number) => boolean };
+            if (skinned.isSkinnedMesh && mesh.material.visible && skinned.updateSkin!(this.resources, this.frameIndex + 1)) deformedNow = true;
         }
 
         this.hasDeformed = deformedNow;
