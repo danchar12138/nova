@@ -19,6 +19,7 @@ import { display, onFrame, renderConfig, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
 import { VirtualGeometrySystem } from "./vgeo";
 import { HybridTargets } from "./hybrid";
+import { PtAccumulator, PtSettings } from "./pt";
 import { RestirDI, type EmissiveMaterial, type RestirSettings } from "./restir";
 import { LightCloud } from "../scene/lightcloud";
 import { CASCADES, CascadedShadows } from "./shadows";
@@ -90,7 +91,7 @@ export interface RendererOptions {
  * denoised with NVIDIA NRD; needs DXR 1.1 ray queries), or "reference" (the accumulating path tracer that produces the converged
  * ground truth image; needs DXR 1.1 ray queries). `mode=` on the command line selects it at startup.
  */
-export type RenderMode = "raster" | "hybrid" | "reference";
+export type RenderMode = "raster" | "hybrid" | "pt" | "reference";
 
 /** Per-frame statistics, like Three.js `renderer.info.render`. */
 export interface RendererInfo {
@@ -185,6 +186,11 @@ export class Renderer {
     readonly info: RendererInfo = { frame: 0, drawCalls: 0, triangles: 0, instances: 0, culled: 0, lights: 0, materials: 0 };
 
     private modeName: RenderMode = "raster";
+    /** Hybrid and path tracing mode share the visibility buffer + ray traced lighting + denoiser pipeline. */
+    private get hybridLike(): boolean { return this.modeName === "hybrid" || this.modeName === "pt"; }
+    /** Settings of the real-time path tracer (`mode=pt`): bounces per path and the static accumulation. */
+    readonly pt = new PtSettings();
+    private readonly ptAccum = new PtAccumulator();
     private refTracer: ReferenceTracer | null = null;
     /** Counts every change of the instance records or materials (the reference renderer rebuilds its acceleration structures when it moves). */
     private sceneChanges = 0;
@@ -312,7 +318,7 @@ export class Renderer {
     denoiser: "auto" | "rr" | "nrd" = (renderConfig.extra.denoiser as "auto" | "rr" | "nrd" | undefined) ?? "auto";
     /** True when this frame's noisy lighting goes to DLSS ray reconstruction (the upscale pass) instead of NRD. */
     private get rayReconstruction(): boolean {
-        if (this.modeName !== "hybrid" || this.denoiser === "nrd") return false;
+        if (!this.hybridLike || this.denoiser === "nrd") return false;
         const ok = this.upscalerName === "dlss" && renderConfig.rayReconstruction;
         if (!ok && this.denoiser === "rr" && !this.rrWarned) { this.rrWarned = true; console.error("NV-RENDER-0004: denoiser=rr needs DLSS on an RTX GPU; using NRD"); }
         return ok;
@@ -344,9 +350,9 @@ export class Renderer {
         if (renderConfig.mode === "reference") {
             if (ReferenceTracer.supported) this.modeName = "reference";
             else console.error("NV-RENDER-0001: mode=reference needs a GPU with DXR 1.1 ray queries; this one has none, rendering in raster mode");
-        } else if (renderConfig.mode === "hybrid") {
-            if (SceneAccel.supported) this.modeName = "hybrid";
-            else console.error("NV-RENDER-0001: mode=hybrid needs a GPU with DXR 1.1 ray queries; this one has none, rendering in raster mode");
+        } else if (renderConfig.mode === "hybrid" || renderConfig.mode === "pt") {
+            if (SceneAccel.supported) this.modeName = renderConfig.mode;
+            else console.error(`NV-RENDER-0001: mode=${renderConfig.mode} needs a GPU with DXR 1.1 ray queries; this one has none, rendering in raster mode`);
         }
         this.width = options.width ?? display.width;
         this.height = options.height ?? display.height;
@@ -373,7 +379,9 @@ export class Renderer {
             .custom("ao", () => this.runAo())
             .custom("restir", () => this.runRestir())
             .custom("resolve", () => this.runResolve())
+            .custom("ptaccum", () => this.runPtAccumulate())
             .custom("hybrid", () => this.runHybrid())
+            .custom("ptshow", () => this.runPtShow())
             .custom("sky", () => this.runSky())
             .custom("forward", () => this.runForward())
             .custom("reference", () => this.runReference())
@@ -546,15 +554,16 @@ export class Renderer {
     get mode(): RenderMode { return this.modeName; }
     set mode(value: RenderMode) {
         if (value === this.modeName) return;
-        if (value === "hybrid" && !SceneAccel.supported) {
-            throw new NovaError("NV-RENDER-0001", "renderer.mode = \"hybrid\" needs a GPU with DXR 1.1 ray queries; this one has none (run `nova doctor`)");
+        if ((value === "hybrid" || value === "pt") && !SceneAccel.supported) {
+            throw new NovaError("NV-RENDER-0001", `renderer.mode = "${value}" needs a GPU with DXR 1.1 ray queries; this one has none (run nova doctor)`);
         }
         if (value === "reference" && !ReferenceTracer.supported) {
             throw new NovaError("NV-RENDER-0001", "renderer.mode = \"reference\" needs a GPU with DXR 1.1 ray queries; this one has none (run `nova doctor`)");
         }
         this.modeName = value;
         if (value !== "reference") { this.refTracer?.dispose(); this.refTracer = null; }
-        if (value !== "hybrid") { this.hybridTargets?.dispose(); this.hybridTargets = null; }
+        if (value !== "hybrid" && value !== "pt") { this.hybridTargets?.dispose(); this.hybridTargets = null; }
+        if (value !== "pt") this.ptAccum.dispose();
         this.hybridReset = true;
         this.renderScale = this.computeScale();
         this.taaReset = true;
@@ -757,6 +766,13 @@ export class Renderer {
             else if (o instanceof LightCloud) lightClouds.push(o);
         });
 
+        // Virtual meshes are traced through coarse stand-ins (VirtualMesh.rayProxy) in the ray tracing modes.
+        if (this.hybridLike && SceneAccel.supported) {
+            for (const vm of virtualMeshes) {
+                const proxy = vm.rayProxy();
+                if (proxy) meshes.push(proxy);
+            }
+        }
         const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
         const frustum = new Frustum().setFromProjectionMatrix(viewProj);
         this.refractive = meshes.some((m) => m.material.visible && isRefractive(m.material));
@@ -788,7 +804,7 @@ export class Renderer {
             layoutHash = (Math.imul(layoutHash, 31) + mesh.id) | 0;
             layoutHash = (Math.imul(layoutHash, 31) + material.id * 7 + material.version) | 0;
             layoutHash = (Math.imul(layoutHash, 33) ^ (mesh.geometry.version * 131 + mesh.geometry.id)) | 0;
-            layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0))) | 0;
+            layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0) | (mesh.rayOnly ? 4 : 0))) | 0;
             if (instanced) layoutHash = (Math.imul(layoutHash, 33) ^ instanced.count) | 0;
         }
         const layoutSignature = `${layoutHash}:${total}:${drawables.length}`;
@@ -861,7 +877,7 @@ export class Renderer {
             let n = 0;
             for (const mesh of drawables) {
                 const geo = this.resources.getGeometry(mesh.geometry);
-                const forward = mesh.material instanceof SlangMaterial || mesh.material.transparent || isRefractive(mesh.material);
+                const forward = !mesh.rayOnly && (mesh.material instanceof SlangMaterial || mesh.material.transparent || isRefractive(mesh.material));
                 const baseSphere = mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere();
                 const instanced = mesh instanceof InstancedMesh ? mesh : null;
                 const count = instanced ? instanced.count : 1;
@@ -869,14 +885,14 @@ export class Renderer {
                 if (!prev) { prev = mesh.matrixWorld.elements.slice(); this.prevWorlds.set(mesh.id, prev); }
                 const slot: MeshSlot = {
                     start: n, count, version: mesh.worldVersion, moving: false, geo, forward, opaque: !forward && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, materialIndex: slotOfMaterial.get(mesh.material.id)!,
-                    flags: (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 : 0), sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
+                    flags: mesh.rayOnly ? 0 : (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 : 0), sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
                     parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
                 };
                 this.slots.push(slot);
                 for (let i = 0; i < count; i++) packOne(mesh, slot, i);
                 if (instanced) instanced.clearUpdates();
                 else { const me = mesh.matrixWorld.elements; for (let k = 0; k < 16; k++) prev[k] = me[k]!; }
-                triangles += (geo.indexCount / 3) * count;
+                if (!mesh.rayOnly) triangles += (geo.indexCount / 3) * count;
                 n += count;
             }
             this.instanceCount = n;
@@ -1036,7 +1052,7 @@ export class Renderer {
             }
         }
         this.localShadowCasters = shadowCasters;
-        if (this.modeName === "hybrid") {
+        if (this.hybridLike) {
             this.restirDI.update(lightClouds, drawables.filter((m) => {
                 const mat = m.material as unknown as EmissiveMaterial;
                 const e = mat.emissive;
@@ -1065,7 +1081,7 @@ export class Renderer {
         // Frame constants.
         const f = this.frameFloats, u = this.frameUints;
         f.set(camera.matrixWorldInverse.elements, 0);
-        if (this.modeName === "hybrid") {
+        if (this.hybridLike) {
             const wasView = this.hybridViewPrev, wasProj = this.hybridProjPrev;
             this.hybridViewPrev = this.hasPrev ? this.hybridView : Float32Array.from(camera.matrixWorldInverse.elements);
             this.hybridProjPrev = this.hasPrev ? this.hybridProj : Float32Array.from(camera.projectionMatrix.elements);
@@ -1113,7 +1129,8 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[18] = this.ssr.tableIndex;
         new Uint32Array(this.envData.buffer)[19] = this.virtualGeometry.tableIndex;
         new Uint32Array(this.envData.buffer)[21] = this.ao.radius;
-        new Uint32Array(this.envData.buffer)[20] = this.modeName === "hybrid" && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
+        new Uint32Array(this.envData.buffer)[22] = Math.max(1, Math.floor(this.pt.bounces));
+        new Uint32Array(this.envData.buffer)[20] = this.hybridLike && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         new Uint32Array(this.envData.buffer)[17] = this.refractive ? this.refraction.ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         this.envBuffer!.write(this.envData);
         const bg = scene.background;
@@ -1128,6 +1145,7 @@ export class Renderer {
         this.prevViewProj.copy(viewProj);
         this.hasPrev = true;
         if (this.modeName === "reference") this.referenceKey = this.computeReferenceKey(lightFloats, lightCount);
+        else if (this.modeName === "pt") this.referenceKey = this.computePtKey(lightFloats, lightCount);
 
         this.info.drawCalls = this.instanceCount;
         this.info.triangles = triangles;
@@ -1151,6 +1169,28 @@ export class Renderer {
         const eu = new Uint32Array(this.envData.buffer);
         for (let i = 0; i < eu.length; i++) mix(eu[i]!);
         mix(this.sceneChanges);
+        return h;
+    }
+
+    /** Like {@link computeReferenceKey} for the path tracing mode: the jitter and the matrices that carry it are left out, the camera's own matrices go in. */
+    private computePtKey(lightFloats: Float32Array, lightCount: number): number {
+        let h = 2166136261;
+        const mix = (v: number): void => { h = Math.imul(h ^ v, 16777619) >>> 0; };
+        const fu = this.frameUints;
+        for (let i = 0; i < FRAME_DATA_FLOATS; i++) {
+            if (i === 113 || i === 115 || (i >= 16 && i < 80) || (i >= 88 && i < 92)) continue;   // frame index, time, projections, jitter
+            mix(fu[i]!);
+        }
+        for (const m of [this.hybridView, this.hybridProj]) {
+            const mu = new Uint32Array(m.buffer, m.byteOffset, 16);
+            for (let i = 0; i < 16; i++) mix(mu[i]!);
+        }
+        const lu = new Uint32Array(lightFloats.buffer, 0, Math.max(1, lightCount) * LIGHT_FLOATS);
+        for (let i = 0; i < lu.length; i++) mix(lu[i]!);
+        const eu = new Uint32Array(this.envData.buffer);
+        for (let i = 0; i < eu.length; i++) mix(eu[i]!);
+        mix(this.sceneChanges);
+        mix(this.pt.bounces);
         return h;
     }
 
@@ -1279,11 +1319,11 @@ export class Renderer {
         const gi = this.gi;
         const rt = SceneAccel.supported && this.instanceCount > 0;
         const on = gi.enabled && rt;
-        this.reflectionsActive = this.rayTracedReflections && rt;
+        this.reflectionsActive = (this.rayTracedReflections || this.modeName === "pt") && rt;
         this.sunRayActive = this.rtSun && rt;
-        this.rtGiActive = this.modeName === "hybrid" && this.rayTracedGi && rt;
-        this.rtaoActive = this.modeName === "hybrid" && this.ao.enabled && rt && !this.rtGiActive;
-        this.traceActive = this.reflectionsActive || this.sunRayActive || this.rtaoActive || this.rtGiActive || (this.modeName === "hybrid" && rt && this.restirDI.active) || (rt && this.localShadowCasters);
+        this.rtGiActive = this.hybridLike && (this.rayTracedGi || this.modeName === "pt") && rt;
+        this.rtaoActive = this.hybridLike && this.ao.enabled && rt && !this.rtGiActive;
+        this.traceActive = this.reflectionsActive || this.sunRayActive || this.rtaoActive || this.rtGiActive || (this.hybridLike && rt && this.restirDI.active) || (rt && this.localShadowCasters);
         this.ssrActive = this.ssr.enabled && !this.reflectionsActive && this.perspective && this.hasGeometry;
         if (on || this.traceActive) {
             this.ensureDfg();
@@ -1322,7 +1362,7 @@ export class Renderer {
 
     /** Hybrid mode: ReSTIR DI over the light cloud and the emissive meshes (before the resolve pass reads the result). */
     private runRestir(): void {
-        if (this.modeName !== "hybrid" || !this.hasGeometry || !this.traceActive || !this.restirDI.active) { this.restirDI.ran = false; return; }
+        if (!this.hybridLike || !this.hasGeometry || !this.traceActive || !this.restirDI.active) { this.restirDI.ran = false; return; }
         if (this.taaReset) this.restirDI.reset();
         this.restirDI.run({
             frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
@@ -1337,22 +1377,41 @@ export class Renderer {
         if (this.modeName === "reference") return;
         this.ensureDfg();
         this.environments.build();
-        if (this.modeName === "hybrid" && this.hasGeometry) {
+        if (this.modeName === "pt" && this.hasGeometry && this.pt.accumulate) this.ptAccum.begin(this.referenceKey, [this.renderWidth, this.renderHeight], this.pt);
+        if (this.hybridLike && this.hasGeometry) {
             this.hybridTargets?.publishLights(this.restirDI.ran ? this.restirDI.outputs : null);
             this.hybridTargets?.touch();
         }
         this.resolvePipeline.dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             visibility: this.visibility, output: this.hdr.uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
-            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0), aoPower: this.ao.intensity,
+            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0), aoPower: this.ao.intensity,
             ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
             size: [this.renderWidth, this.renderHeight],
         }, [this.renderWidth, this.renderHeight]);
     }
 
+    /** Path tracing mode: the view stood still long enough that the average of the accumulated frames is what is shown. */
+    private get ptShowing(): boolean {
+        return this.modeName === "pt" && this.pt.accumulate && this.hasGeometry && this.ptAccum.frames >= Math.max(1, this.pt.accumulateAfter);
+    }
+
+    /** Path tracing mode: adds the raw noisy frame the resolve pass wrote to the running sum (while the view stands still). */
+    private runPtAccumulate(): void {
+        if (this.modeName !== "pt" || !this.pt.accumulate || !this.hasGeometry) return;
+        this.ptAccum.add(this.hdr, [this.renderWidth, this.renderHeight]);
+    }
+
+    /** Path tracing mode: shows the average once enough frames are in the sum. */
+    private runPtShow(): void {
+        if (!this.ptShowing) return;
+        this.ptAccum.show(this.hdr, [this.renderWidth, this.renderHeight]);
+    }
+
     /** Hybrid mode: denoises the diffuse and specular signals of the resolve pass and puts the recombined, clean lighting into `hdr`. */
     private runHybrid(): void {
-        if (this.modeName !== "hybrid" || !this.hasGeometry || !this.hybridTargets) return;
+        if (!this.hybridLike || !this.hasGeometry || !this.hybridTargets) return;
+        if (this.ptShowing) { this.hybridReset = true; return; }   // the average of the accumulated frames needs no denoiser
         if (this.rayReconstruction) { this.hybridReset = false; return; }   // the upscale pass denoises
         const w = this.renderWidth, h = this.renderHeight;
         this.hybridTargets.denoise(this.motion, {

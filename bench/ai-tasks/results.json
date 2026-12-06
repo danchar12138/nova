@@ -95,6 +95,18 @@
       "summary": "lit floor colour [123, 82, 33], luminance 87; right half 0; mode hybrid",
       "date": "2026-12-05",
       "commit": "b9544ed"
+    },
+    "t18-mode-switch-keys": {
+      "passed": true,
+      "summary": "R/H/P/F switch raster/hybrid/pt/reference at run time: P->pt, H->hybrid, F->reference, R->raster, P->pt",
+      "date": "2026-12-05",
+      "commit": "aba822b"
+    },
+    "t17-pt-cornell-box": {
+      "passed": true,
+      "summary": "walls red/green, panel 255, bleeding 8.9, mode pt",
+      "date": "2026-12-05",
+      "commit": "aba822b"
     }
   }
 }

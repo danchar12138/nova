@@ -6,6 +6,7 @@ import nova.common;
 import nova.pbr;
 import nova.envlight;
 import nova.rtscene;
+import nova.ptcore;
 
 struct Params
 {
@@ -28,81 +29,13 @@ struct Params
 };
 ConstantBuffer<Params> p : register(b0);
 
-// ---- the path ---------------------------------------------------------------------------------------------------------
+// ---- the path: nova/ptcore, shared with the real-time path tracer ------------------------------------------------------
 float3 tracePath(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData f)
 {
-    float3 radiance = float3(0, 0, 0);
-    float3 throughput = float3(1, 1, 1);
     Texture2D<float4> dfgTable = p.dfg;
     SamplerState dfgSampler = p.linearClamp;
-    for (uint bounce = 0; bounce <= p.maxBounces; bounce++)
-    {
-        HitInfo hit;
-        if (!traceClosest(sc, origin, dir, 1e30, rng, hit))
-        {
-            radiance += throughput * (bounce == 0 ? backgroundColor(sc, f, dir) : skyLight(sc, f, dir));
-            break;
-        }
-        SurfaceHit h = shadeAt(sc, hit, dir);
-        radiance += throughput * h.s.emission;
-        if (h.unlit)
-            break;
-
-        float3 v = -dir;
-        BsdfInputs b = makeBsdf(h.s, v, dfgTable, dfgSampler);
-        // Direct light first (shadow rays), then the indirect bounce.
-        radiance += throughput * directLight(sc, b, h, f, rng) * h.s.occlusion;
-
-        // Lobe selection: specular with probability proportional to its albedo.
-        float3 specAlbedo = b.f0 * b.dfg.x + b.dfg.y + b.fmsEms;
-        float wSpec = luminance(specAlbedo);
-        float wDiff = luminance(b.diffuse);
-        float pSpec = wDiff < 1e-4 ? 1.0 : clamp(wSpec / (wSpec + wDiff), 0.05, 0.95);
-        float3 tn, tb;
-        orthonormalBasis(h.s.normal, tn, tb);
-        float3 l;
-        float u0 = nextFloat(rng);
-        float2 u = float2(nextFloat(rng), nextFloat(rng));
-        if (u0 < pSpec)
-        {
-            float3 ve = float3(dot(v, tn), dot(v, tb), dot(v, h.s.normal));
-            float3 hl = sampleGgxVndf(ve, b.alpha, u);
-            float3 hw = tn * hl.x + tb * hl.y + h.s.normal * hl.z;
-            l = reflect(-v, hw);
-        }
-        else
-        {
-            float3 c = cosineHemisphere(u);
-            l = tn * c.x + tb * c.y + h.s.normal * c.z;
-        }
-        float nol = dot(h.s.normal, l);
-        if (nol <= 1e-4 || dot(h.s.geometricNormal, l) <= 0.0)
-            break;
-        float3 hv = normalize(v + l);
-        float noh = saturate(dot(h.s.normal, hv));
-        float voh = saturate(dot(v, hv));
-        float dTerm = D_GGX(noh, b.alpha);
-        float pdfSpec = smithG1(b.nov, b.alpha) * dTerm / (4.0 * b.nov);
-        float pdfDiff = nol / kPi;
-        float pdf = pSpec * pdfSpec + (1.0 - pSpec) * pdfDiff;
-        float3 fSpec = dTerm * V_SmithGGXCorrelated(b.nov, nol, b.alpha) * F_Schlick(b.f0, voh) * b.energy;
-        float3 f = b.diffuse / kPi + fSpec;
-        throughput *= f * nol / max(pdf, 1e-6);
-        if (!all(isfinite(throughput)))
-            break;
-        origin = offsetOrigin(h.position, h.s.geometricNormal);
-        dir = l;
-
-        // Russian roulette after a few bounces.
-        if (bounce >= 3)
-        {
-            float q = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.05, 0.95);
-            if (nextFloat(rng) > q)
-                break;
-            throughput /= q;
-        }
-    }
-    return radiance;
+    float firstHit;
+    return ptPath(sc, origin, dir, rng, f, p.maxBounces, true, dfgTable, dfgSampler, firstHit);
 }
 
 [shader("compute")]

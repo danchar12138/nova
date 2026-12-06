@@ -9,6 +9,8 @@ export class Mesh extends Object3D {
     readonly isMesh = true;
     geometry: BufferGeometry;
     material: Material;
+    /** The mesh is traced by the ray tracing modes (hybrid, pt) but not drawn by the raster passes and not in shadow maps. */
+    rayOnly = false;
 
     constructor(geometry: BufferGeometry = new BufferGeometry(), material: Material = new MeshStandardMaterial()) {
         super();

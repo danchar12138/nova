@@ -62,4 +62,8 @@
 58. **ReSTIR 的结果不逐像素确定**：光源格网由 `InterlockedAdd` 填充，格内列表顺序随线程调度变化；混合模式的黄金图要留容差（FLIP 0.09），降噪稳定性用相邻帧测量。
 59. **TLAS 原地更新要求实例布局不变**：实例数、网格、掩码变化就退回重建；蒙皮网格的 BLAS 必须以 allowUpdate 建立才能 refit，所以形变网格不能被"静态网格去重"。
 60. **`renderer` 不是全局变量**：ctl `eval` 里用 `__novaRenderer`，或者像示例 05 那样自己写 `globalThis.renderer = renderer`。
+61. **`mode=pt` 的累积键不能包含抖动**：TAA/DLSS 的抖动在帧常量的投影矩阵和 `jitter` 字段里，`computeReferenceKey` 会把它们混进去导致永远不收敛；路径追踪模式用 `computePtKey`（相机自己的视图/投影矩阵）。
+62. **`rayOnly` 网格的实例标志是 0**：可见度缓冲的剔除看标志位 32、阴影级联看 16、前向 pass 看 `forward`；光追代理不能被任何光栅 pass 画到，但必须在 `slots` 里（TLAS 从 `slots` 来）。新加光栅 pass 时记得它们不是 `drawables` 的全部。
+63. **ptcore 的 `bounces` 是“第一个表面之后的顶点数”**：传给 `ptPath` 的 `maxBounces` 是它减 1；`ptBounces` 必须 ≥ 1（无符号减法会下溢成 4294967295 次反弹）。
+64. **`nova accept` 同时只能有一个实例**：它每次删除并重建 `build/_accept` 的克隆；用 `( … &)` 启动会被孤立，再开第二个就会互相破坏（P9 验收时发生过）。把它作为 `run_in_background` 的前台命令运行。
 

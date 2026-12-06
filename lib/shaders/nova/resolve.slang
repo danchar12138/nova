@@ -14,6 +14,7 @@ import nova.hybrid;
 #ifdef NOVA_RT
 import nova.rtscene;
 import nova.rtreflect;
+import nova.ptcore;
 #endif
 
 struct Params
@@ -36,7 +37,7 @@ struct Params
 #else
     uint2 tlas;
 #endif
-    uint flags;   // bit 6: ray traced diffuse global illumination on (hybrid), bit 5: ray traced ambient occlusion on (hybrid), bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on, bit 3: ray traced sun shadows on, bit 4: screen space reflections on
+    uint flags;   // bit 7: path tracing (mode=pt: the indirect light and the reflections are multi bounce paths, nova/ptcore), bit 6: ray traced diffuse global illumination on (hybrid), bit 5: ray traced ambient occlusion on (hybrid), bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on, bit 3: ray traced sun shadows on, bit 4: screen space reflections on
     float aoPower;
     uint2 size;
 };
@@ -204,7 +205,10 @@ void main(uint3 id : SV_DispatchThreadID)
         StructuredBuffer<DdgiData> rtDdgi = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(p.env[0].ddgi, 0));
         Texture2D<float4> rtDfg = p.dfg;
         SamplerState rtSampler = p.linearClamp;
-        reflection = traceReflectionEx(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDdgi[0], rtDfg, rtSampler, reflectionDistance);
+        if ((p.flags & 128u) != 0)
+            reflection = ptSpecular(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, reflectionDistance);
+        else
+            reflection = traceReflectionEx(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDdgi[0], rtDfg, rtSampler, reflectionDistance);
         if (hy == kInvalid)
             reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);   // rough surfaces fade to the probes and the environment
     }
@@ -238,7 +242,10 @@ void main(uint3 id : SV_DispatchThreadID)
             StructuredBuffer<DdgiData> giDdgi = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(p.env[0].ddgi, 0));
             Texture2D<float4> giDfg = p.dfg;
             SamplerState giSampler = p.linearClamp;
-            giSample = traceDiffuseGi(gs, position, geometricNormal, s.normal, id.xy, f, giDdgi[0], giDfg, giSampler, 0u, giDistance);
+            if ((p.flags & 128u) != 0)
+                giSample = ptDiffuse(gs, position, geometricNormal, s.normal, id.xy, f, giDfg, giSampler, p.env[0].ptBounces - 1u, giDistance);
+            else
+                giSample = traceDiffuseGi(gs, position, geometricNormal, s.normal, id.xy, f, giDdgi[0], giDfg, giSampler, 0u, giDistance);
         }
 #endif
         HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadowA, lightShadowB,

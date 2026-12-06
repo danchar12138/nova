@@ -3,7 +3,7 @@
 ## 先读这个
 
 - **定版计划书：[docs/PLAN.md](docs/PLAN.md)。** 它是最终目标和验收依据，正文冻结、不得修改（规则见 PLAN §1.6）。
-- **当前阶段：P10（见 PLAN §12.13）。** P0–P9 已验收（`docs/acceptance/P00.md` … `P09.md`）。每完成一个阶段，在这里更新当前阶段。
+- **当前阶段：P11（见 PLAN §12.14）。** P0–P10 已验收（`docs/acceptance/P00.md` … `P10.md`）。每完成一个阶段，在这里更新当前阶段。
 - 当前阶段的范围和验收项见 PLAN §12。不要提前实现后续阶段的功能，除非当前阶段依赖它。
 
 ## 授权（ADR 0001、ADR 0004）
@@ -47,7 +47,7 @@
 | `nova cook <项目> [资源...] [scale=x]` | 把项目里的 glTF（以及源码里写到的 `bench:` 资源）烘焙进 `.nova/cache`；按内容哈希增量，无改动时只做哈希（约 10 ms）；最后一行 JSON 含每个文件的状态和验证发现 |
 | `nova new <模板> <目录> [--name N]` | 从模板创建游戏项目：`third-person`、`fps`、`2d`、`sim`（都带测试和回放；用法见下面“玩法系统”） |
 | `nova sim <项目> [--runs=100] [--speed=max] [--frames=N] [--jobs=J] [--out=f.json]` | 无画面批量模拟：用种子 1..N 并行跑 N 局，最后一行 JSON 是游戏用 `sim.report({...})` 报告的各项指标的统计（均值、标准差、百分位；布尔的比率；字符串的计数） |
-| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P9） |
+| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P10） |
 
 其余命令（`package`、`asset`）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
 
@@ -90,6 +90,13 @@
 - **加速结构**：TLAS 实例布局不变时原地更新，蒙皮/形变网格每帧 refit，静态场景稳态零开销；`renderer.accelStats` 读取最近一帧的工作量。
 - **诊断**：ctl `eval` 里可以用 `__novaRenderer`（第一个渲染器）；`nova bench` 的 pass 表里有 `restir`、`hybrid`。示例 `32-hybrid`；基准 `bench/scenes/b4-lights`（10 万灯 + 1200 个自发光面板）。
 - **限制**：虚拟网格仍不进光追；SIGMA 没有集成，NRD 路径的阴影半影比 RR 路径软；SHaRC 推迟到 P10（现用 DDGI + 一次追踪的反弹）；BLAS 不压缩。设计、偏离和测量见 `docs/decisions/0012-p9-hybrid-rt.md`、`docs/architecture/render.md`。
+
+**实时路径追踪（P10）**：`nova run <项目> mode=pt`，或 nova.json 的 `"render": { "mode": "pt" }`；运行中可以随时 `renderer.mode = "raster" | "hybrid" | "pt" | "reference"` 切换（四种模式之间切换不泄漏资源）。
+- **是什么**：混合管线（可见度缓冲、ReSTIR DI 处理 `LightCloud` 和自发光网格、降噪）加上多次反弹的路径：每个像素对漫反射瓣和镜面瓣各追踪一条路径（每个路径顶点有太阳/局部灯的下一事件估计和 Russian roulette），代替混合模式的单次反弹。路径代码在 `lib/shaders/nova/ptcore.slang`，**参考路径追踪器（`mode=reference`）调用同一份**：BSDF 采样、吞吐量、直接光完全一致（白炉测试 `bench/scenes/furnace`：两种模式下球都和天空一样亮）。
+- **设置**：`renderer.pt.bounces`（默认 3：第一个表面之后的路径顶点数）、`renderer.pt.accumulate`（默认开）、`accumulateAfter`（48 帧）、`spp`（运行选项 `spp=N`：累积够 N 帧才允许退出，要配合 `frames`/`autoshot`）。nova.json：`ptBounces`、`ptAccumulate`、`ptAccumulateAfter`。
+- **静止累积**：视图不变（相机、灯、场景、材质都没变）时把带噪的帧加起来，满 `accumulateAfter` 帧后用平均值代替降噪图像，画面收敛到参考渲染器的结果（B2 三个机位 256 帧后 FLIP 0.046/0.047/0.060，对参考）。相机一动就回到降噪图像（`denoiser=auto|rr|nrd`，同混合模式）。
+- **虚拟网格进光追**：混合和路径追踪模式下，`VirtualMesh` 通过一个粗糙的代理网格（`VirtualMesh.rayProxy()`，约 8192 个三角形，`Mesh.rayOnly = true`：只被光线看到、不光栅化、不进阴影贴图）进入加速结构；只有用 `VirtualGeometry.bake` 烘焙的容器有代理（`open` 打开的没有）。
+- **限制**：二次顶点上只对太阳和局部灯做下一事件估计，发光网格和 `LightCloud` 只在第一个表面由 ReSTIR DI 直接采样（间接光里的发光面靠路径撞上，面板大时噪声大）；没有 ReSTIR GI/PT 的空间时间复用；没有 NRC、Mega Geometry、OMM、SER、光源 BVH（见 ADR 0013）；路径没有透射/折射。示例 `34-path-tracing`。设计与偏离见 `docs/decisions/0013-p10-path-tracing.md`、`docs/architecture/render.md`。
 
 **测试原则**：只写能抓住真实故障的最少测试，开发中只验证改动的那条路径，完整的 `nova accept` 只在阶段末跑一次。
 

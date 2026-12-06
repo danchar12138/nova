@@ -1,0 +1,7 @@
+{
+  "name": "34-path-tracing",
+  "entry": "src/main.ts",
+  "window": { "width": 1280, "height": 720, "title": "34 Real-time path tracing" },
+  "render": { "mode": "pt", "denoiser": "nrd" },
+  "golden": { "frame": 150, "flip_max": 0.05 }
+}

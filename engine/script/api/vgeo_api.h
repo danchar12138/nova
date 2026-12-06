@@ -66,6 +66,11 @@ Result<VgBakeResult> vgBakeProcedural(const std::string& path, const std::vector
                                       const std::vector<uint32_t>& triangles, bool compress, uint32_t threads);
 
 // @fn
+/// One part ("positions" float3, "normals" float3 or empty, "indices" uint32) of a procedural mesh of about `triangles` triangles: the stand-in the
+/// ray tracer uses for a virtual mesh (a coarse version of the same shape; see VirtualMesh.rayProxy).
+Result<std::vector<uint8_t>> vgProxyMesh(const std::string& kind, uint32_t seed, uint32_t triangles, const std::string& part);
+
+// @fn
 /// Opens a container; the tables are read into memory.
 Result<VgContainerInfo> vgOpen(const std::string& path);
 
