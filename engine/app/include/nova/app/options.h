@@ -33,6 +33,7 @@ struct RunOptions {
     HdrMode hdr = HdrMode::Auto;
     bool vsync = false;
     UpscalerMode upscaler = UpscalerMode::Taa;   // default keeps the native-resolution TAA; auto/dlss/fsr opt in (ADR 0008)
+    std::string preset;                  // preset=<auto|low|medium|high|ultra>: graphics quality preset (lib/nova/quality.ts); empty = the game's choice, "auto" by default
     std::string quality = "quality";             // dlaa | quality | balanced | performance | ultra
     uint32_t frameGeneration = 1;                // frames shown per rendered frame: 1 = off, 2..4
     bool reflex = false;

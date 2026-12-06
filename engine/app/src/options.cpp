@@ -24,7 +24,7 @@ const std::map<std::string, std::string>& futureOptions() {
 }
 
 const char* kValidKeys =
-    "autoshot, frames, shots, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, quality, framegen, reflex, inject, clear, inspect, hot, fps, ctl, speed, seed, deterministic, input, record-input, run-dir, state-log, sim, mode, spp, spf, view, denoiser";
+    "autoshot, frames, preset, shots, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, quality, framegen, reflex, inject, clear, inspect, hot, fps, ctl, speed, seed, deterministic, input, record-input, run-dir, state-log, sim, mode, spp, spf, view, denoiser";
 
 bool parseUpscaler(const std::string& v, UpscalerMode& out) {
     if (v == "auto") out = UpscalerMode::Auto;
@@ -139,6 +139,12 @@ Result<void> loadProjectFile(const std::filesystem::path& file, RunOptions& opti
             if (r.contains("upscaler") && !parseUpscaler(r["upscaler"].get<std::string>(), options.upscaler)) {
                 return makeError(err::APP_2, "render.upscaler in nova.json must be auto, dlss, fsr, taa or off");
             }
+            if (r.contains("preset")) {
+                options.preset = r["preset"].get<std::string>();
+                if (options.preset != "auto" && options.preset != "low" && options.preset != "medium" && options.preset != "high" && options.preset != "ultra") {
+                    return makeError(err::APP_2, "render.preset in nova.json must be auto, low, medium, high or ultra");
+                }
+            }
             if (r.contains("quality")) {
                 options.quality = r["quality"].get<std::string>();
                 if (!parseQuality(options.quality)) return makeError(err::APP_2, "render.quality in nova.json must be dlaa, quality, balanced, performance or ultra");
@@ -240,6 +246,9 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             else return usage("hdr must be auto, on or off");
         } else if (key == "upscaler") {
             if (!parseUpscaler(value, options.upscaler)) return usage("upscaler must be auto, dlss, fsr, taa or off");
+        } else if (key == "preset") {
+            if (value != "auto" && value != "low" && value != "medium" && value != "high" && value != "ultra") return usage("preset must be auto, low, medium, high or ultra");
+            options.preset = value;
         } else if (key == "quality") {
             if (!parseQuality(value)) return usage("quality must be dlaa, quality, balanced, performance or ultra");
             options.quality = value;

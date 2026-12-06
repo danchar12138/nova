@@ -343,6 +343,8 @@ int runProject(const std::vector<std::string>& args) {
             cfg["spp"] = options.spp;
             cfg["spf"] = options.spf;
             cfg["view"] = options.view;
+            cfg["preset"] = options.preset.empty() ? "auto" : options.preset;
+            cfg["adapter"] = {{"name", adapter.name}, {"vendorId", adapter.vendorId}, {"vramMB", adapter.dedicatedVramMB}, {"integrated", adapter.integrated}, {"software", adapter.software}};
             auto extra = nlohmann::json::parse(options.renderSection.empty() ? "{}" : options.renderSection, nullptr, false);
             cfg["extra"] = extra.is_object() ? extra : nlohmann::json::object();
             if (!options.denoiser.empty()) cfg["extra"]["denoiser"] = options.denoiser;

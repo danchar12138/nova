@@ -132,6 +132,10 @@ export const renderConfig: {
     readonly mode: string; readonly spp: number; readonly spf: number;
     /** `view=` of the run: the name of a camera position the project defines (benchmark scenes: "a", "b", "c"); empty when not given. */
     readonly view: string; readonly extra: Readonly<Record<string, unknown>>;
+    /** `preset=` of the run (or nova.json "render.preset"): "auto", "low", "medium", "high" or "ultra" (see `quality.ts`). */
+    readonly preset: string;
+    /** The graphics adapter the engine runs on. */
+    readonly adapter: { readonly name: string; readonly vendorId: number; readonly vramMB: number; readonly integrated: boolean; readonly software: boolean };
 } = {
     upscaler: (renderHost.upscaler as UpscalerName | undefined) ?? "taa",
     quality: (renderHost.quality as UpscalerQuality | undefined) ?? "quality",
@@ -143,6 +147,9 @@ export const renderConfig: {
     spf: (renderHost.spf as number | undefined) ?? 0,
     view: (renderHost.view as string | undefined) ?? "",
     extra: (renderHost.extra as Record<string, unknown> | undefined) ?? {},
+    preset: (renderHost.preset as string | undefined) ?? "auto",
+    adapter: (renderHost.adapter as { name: string; vendorId: number; vramMB: number; integrated: boolean; software: boolean } | undefined)
+        ?? { name: "unknown", vendorId: 0, vramMB: 0, integrated: false, software: false },
 };
 
 /**
