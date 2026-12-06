@@ -318,6 +318,10 @@ export class Renderer {
         return ok;
     }
     private rtaoActive = false;
+    private rtGiActive = false;
+    /** Hybrid mode: one ray traced diffuse bounce per pixel and frame (denoised) instead of the probe grid alone. Default on. */
+    rayTracedGi = (renderConfig.extra.rtGi as boolean | undefined) ?? true;
+    private hasDeformed = false;
     private readonly restirDI = new RestirDI();
     private hybridView = new Float32Array(16);
     private hybridViewPrev = new Float32Array(16);
@@ -757,11 +761,13 @@ export class Renderer {
         this.decalIndex = this.modeName !== "reference" ? this.decalSystem.update(decals, viewProj, this.renderWidth, this.renderHeight, this.resources) : 0xffffffff;
 
         // Skinned and morphed meshes are deformed by a compute pass before anything reads their vertices.
+        let deformedNow = false;
         for (const mesh of meshes) {
             const skinned = mesh as unknown as { isSkinnedMesh?: boolean; updateSkin?: (r: GpuSceneResources) => void };
-            if (skinned.isSkinnedMesh && mesh.material.visible) skinned.updateSkin!(this.resources);
+            if (skinned.isSkinnedMesh && mesh.material.visible) { skinned.updateSkin!(this.resources); deformedNow = true; }
         }
 
+        this.hasDeformed = deformedNow;
         // Every visible mesh becomes one or more instances in the GPU scene; culling happens on the GPU (nova/cull.slang).
         const sunLight = lights.find((l): l is DirectionalLight => l instanceof DirectionalLight) ?? null;
         const shadowsOn = this.shadowMap.enabled && !!sunLight && sunLight.castShadow && camera instanceof PerspectiveCamera;
@@ -1202,12 +1208,18 @@ export class Renderer {
     }
 
     /** Brings the ray tracing acceleration structures up to date with the packed instances. */
+    /** What the acceleration structures did in the last frame that updated them (diagnostics, `nova bench`, tests). */
+    get accelStats(): { tlas: "none" | "update" | "build"; blasBuilds: number; blasRefits: number; skipped: number } {
+        return { tlas: this.accel.lastTlas, blasBuilds: this.accel.lastBlasBuilds, blasRefits: this.accel.lastBlasRefits, skipped: this.accel.skipped };
+    }
+
     private updateAccel(): void {
         if (this.refMeshesStamp !== this.sceneChanges) {
             this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.geo, opaque: slot.opaque, caster: slot.caster }));
             this.refMeshesStamp = this.sceneChanges;
         }
-        this.accel.update(this.refMeshes, this.instStore, this.sceneChanges);
+        // Deforming meshes (skinned, morphed) rewrite their vertices every frame: the BLASes of those are refitted.
+        this.accel.update(this.refMeshes, this.instStore, this.sceneChanges, this.hasDeformed ? this.frameIndex + 1 : 0);
     }
 
     /** Ambient occlusion with bent normals (GTAO) of the opaque surfaces; applied in the lighting pass. */
@@ -1266,8 +1278,9 @@ export class Renderer {
         const on = gi.enabled && rt;
         this.reflectionsActive = this.rayTracedReflections && rt;
         this.sunRayActive = this.rtSun && rt;
-        this.rtaoActive = this.modeName === "hybrid" && this.ao.enabled && rt;
-        this.traceActive = this.reflectionsActive || this.sunRayActive || this.rtaoActive || (this.modeName === "hybrid" && rt && this.restirDI.active) || (rt && this.localShadowCasters);
+        this.rtGiActive = this.modeName === "hybrid" && this.rayTracedGi && rt;
+        this.rtaoActive = this.modeName === "hybrid" && this.ao.enabled && rt && !this.rtGiActive;
+        this.traceActive = this.reflectionsActive || this.sunRayActive || this.rtaoActive || this.rtGiActive || (this.modeName === "hybrid" && rt && this.restirDI.active) || (rt && this.localShadowCasters);
         this.ssrActive = this.ssr.enabled && !this.reflectionsActive && this.perspective && this.hasGeometry;
         if (on || this.traceActive) {
             this.ensureDfg();
@@ -1328,7 +1341,7 @@ export class Renderer {
         this.resolvePipeline.dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             visibility: this.visibility, output: this.hdr.uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
-            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0), aoPower: this.ao.intensity,
+            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0), aoPower: this.ao.intensity,
             ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
             size: [this.renderWidth, this.renderHeight],
         }, [this.renderWidth, this.renderHeight]);

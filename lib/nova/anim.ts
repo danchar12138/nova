@@ -15,7 +15,7 @@
 import { native } from "nova-native";
 import type { AnimLayer, ClipChannel, TwoBoneIk } from "nova-native";
 import {
-    BufferUsage, ComputePipeline, GpuBuffer, createBuffer, createComputePipeline,
+    BufferUsage, ComputePipeline, GpuBuffer, createBuffer, createComputePipeline, rayTracingSupported,
 } from "./gpu";
 import { Box3, Matrix4, Sphere, Vector3 } from "./math";
 import type { GpuGeometry, GpuSceneResources } from "./render/gpuscene";
@@ -341,7 +341,7 @@ export class DeformedGeometry extends BufferGeometry {
         if (this.gpu) return this.gpu;
         const shared = resources.getGeometry(this.source);
         this.deformed = createBuffer({
-            size: Math.max(16, this.vertices * 64), usage: BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc, name: `deformed ${this.name || "mesh"}#${this.id}`,
+            size: Math.max(16, this.vertices * 64), usage: BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc | (rayTracingSupported() ? BufferUsage.AccelInput : 0), name: `deformed ${this.name || "mesh"}#${this.id}`,
         });
         let bind = bindPoseBuffers.get(this.source);
         if (!bind) {
@@ -354,7 +354,7 @@ export class DeformedGeometry extends BufferGeometry {
             this.morphBuffer = createBuffer({ size: Math.max(16, this.morph.deltas.byteLength), stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `morph ${this.name || "mesh"}#${this.id}` });
             this.morphBuffer.write(this.morph.deltas);
         }
-        this.gpu = { vertices: this.deformed, indices: shared.indices, indexCount: shared.indexCount, vertexCount: this.vertices, version: this.version };
+        this.gpu = { vertices: this.deformed, indices: shared.indices, indexCount: shared.indexCount, vertexCount: this.vertices, version: this.version, deformed: true };
         return this.gpu;
     }
     dispose(): void {

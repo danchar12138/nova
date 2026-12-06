@@ -36,7 +36,7 @@ struct Params
 #else
     uint2 tlas;
 #endif
-    uint flags;   // bit 5: ray traced ambient occlusion on (hybrid), bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on, bit 3: ray traced sun shadows on, bit 4: screen space reflections on
+    uint flags;   // bit 6: ray traced diffuse global illumination on (hybrid), bit 5: ray traced ambient occlusion on (hybrid), bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on, bit 3: ray traced sun shadows on, bit 4: screen space reflections on
     float aoPower;
     uint2 size;
 };
@@ -191,7 +191,8 @@ void main(uint3 id : SV_DispatchThreadID)
         if ((p.flags & 8u) != 0 && f.sunRadiance.w > 0.0 && (ss.instanceFlags & kInstanceReceiveShadow) != 0)
             sunRay = traceSunShadow(shadowScene, position, geometricNormal, id.xy, f);
     }
-    if ((p.flags & 2u) != 0 && s.roughness < 0.65)
+    // The raster renderer traces reflections of smooth surfaces only; the hybrid renderer has a denoiser for the noisy rough ones too.
+    if ((p.flags & 2u) != 0 && s.roughness < (hy != kInvalid ? 1.01 : 0.65))
     {
         RtScene sc;
         sc.instances = p.instances;
@@ -204,7 +205,8 @@ void main(uint3 id : SV_DispatchThreadID)
         Texture2D<float4> rtDfg = p.dfg;
         SamplerState rtSampler = p.linearClamp;
         reflection = traceReflectionEx(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDdgi[0], rtDfg, rtSampler, reflectionDistance);
-        reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);   // rough surfaces fade to the probes and the environment
+        if (hy == kInvalid)
+            reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);   // rough surfaces fade to the probes and the environment
     }
 #endif
     if ((p.flags & 16u) != 0 && reflection.a == 0.0 && s.roughness < 0.65 && p.env[0].ssr != kInvalid)
@@ -226,13 +228,26 @@ void main(uint3 id : SV_DispatchThreadID)
             restirDiffuse = hybridSrv(hy, kHybridLights).Load(int3(id.xy, 0)).rgb;
             restirSpecular = hybridSrv(hy, kHybridLightsSpecular).Load(int3(id.xy, 0)).rgb;
         }
+        float4 giSample = float4(0, 0, 0, 0);
+        float giDistance = 1e4;
+#ifdef NOVA_RT
+        if ((p.flags & 64u) != 0)
+        {
+            RtScene gs;
+            gs.instances = p.instances; gs.materials = p.materials; gs.lights = p.lights; gs.env = p.env; gs.tlas = p.tlas; gs.linearClamp = p.linearClamp;
+            StructuredBuffer<DdgiData> giDdgi = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(p.env[0].ddgi, 0));
+            Texture2D<float4> giDfg = p.dfg;
+            SamplerState giSampler = p.linearClamp;
+            giSample = traceDiffuseGi(gs, position, geometricNormal, s.normal, id.xy, f, giDdgi[0], giDfg, giSampler, 0u, giDistance);
+        }
+#endif
         HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadowA, lightShadowB,
-                                              sunRay, true, restirDiffuse, restirSpecular);
+                                              sunRay, true, restirDiffuse, restirSpecular, giSample);
         float3 diffuseFactor = hybridFactor(hs.diffuseAlbedo);
         float3 specularFactor = hybridFactor(hs.specularAlbedo);
         float viewZ = mul(f.view, float4(position, 1.0)).z;
         float3 diffuse = hs.diffuse * exposure, specular = hs.specular * exposure;
-        hybridUav(hy, kHybridDiffuseSignal)[id.xy] = nrdPackSignal(diffuse / diffuseFactor, 0.05);
+        hybridUav(hy, kHybridDiffuseSignal)[id.xy] = nrdPackSignal(diffuse / diffuseFactor, giSample.a > 0.0 ? nrdNormHitDist(giDistance, viewZ, 1.0) : 0.05);
         hybridUav(hy, kHybridSpecularSignal)[id.xy] = nrdPackSignal(specular / specularFactor, nrdNormHitDist(reflectionDistance, viewZ, s.roughness));
         hybridUav(hy, kHybridNormalRoughness)[id.xy] = nrdPackNormalRoughness(s.normal, s.roughness);
         hybridUav(hy, kHybridViewZ)[id.xy] = float4(viewZ, 0, 0, 0);

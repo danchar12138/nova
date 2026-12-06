@@ -128,7 +128,7 @@ struct HybridShading
 /// Like shadeSurface, with the diffuse and specular lobes kept apart. `restirDiffuse` / `restirSpecular` are the radiance of the local lights chosen by
 /// ReSTIR DI (the light cloud and emissive meshes); `localLights` false skips the scene's light list.
 HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection,
-                                 float4 lightShadowA, float4 lightShadowB, float sunRay, bool localLights, float3 restirDiffuse, float3 restirSpecular)
+                                 float4 lightShadowA, float4 lightShadowB, float sunRay, bool localLights, float3 restirDiffuse, float3 restirSpecular, float4 giSample)
 {
     Texture2D<float4> dfgTable = r.dfg;
     SamplerState dfgSampler = r.linearClamp;
@@ -228,6 +228,8 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
         diffuseIrradiance = gi.irradiance + skyIrradiance * (1.0 - gi.coverage);
         giOcclusion = lerp(1.0, saturate(gi.skyVisibility), gi.coverage);
     }
+    if (giSample.a > 0.0)
+        diffuseIrradiance = giSample.rgb;   // one traced bounce replaces the probes (they still light the surfaces that bounce hits)
     o.diffuse += diffuseIrradiance * (b.diffuse + b.fmsEms) * occlusion;
     float3 specularIbl = ambientRadiance * fssEss * occlusion * giOcclusion;
     if (env.present != 0)

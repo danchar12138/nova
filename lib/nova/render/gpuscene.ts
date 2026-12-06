@@ -32,6 +32,8 @@ export interface GpuGeometry {
     indexCount: number;
     vertexCount: number;
     version: number;
+    /** True when a compute pass rewrites the vertices every frame (skinned / morphed meshes): the BLAS is refitted instead of built once. */
+    deformed?: boolean;
 }
 
 /** Builds the 64-byte-per-vertex layout of common.slang and a uint32 index list. */

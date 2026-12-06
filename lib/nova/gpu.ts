@@ -499,6 +499,8 @@ export interface BlasDesc {
     indexOffset?: number;
     /** False when ray queries must see alpha tested triangles as candidates (`CANDIDATE_NON_OPAQUE_TRIANGLE`). Default true. */
     opaque?: boolean;
+    /** Allows {@link GpuAccelStruct.build} with `update = true` (a refit in place, for vertices that move). Slightly slower to trace. */
+    allowUpdate?: boolean;
     name?: string;
 }
 
@@ -543,20 +545,24 @@ export class GpuAccelStruct extends GpuObject {
         return new GpuAccelStruct({
             kind: "blas", vertexBuffer: desc.vertexBuffer.id, vertexOffset: desc.vertexOffset ?? 0, vertexCount: desc.vertexCount,
             vertexStride: desc.vertexStride, indexBuffer: desc.indexBuffer.id, indexOffset: desc.indexOffset ?? 0, indexCount: desc.indexCount,
-            opaque: desc.opaque ?? true, name: desc.name ?? "blas",
+            opaque: desc.opaque ?? true, allowUpdate: desc.allowUpdate ?? false, name: desc.name ?? "blas",
         }, false, 0);
     }
 
     /** Creates a TLAS with room for `maxInstances` instances. */
-    static tlas(maxInstances: number, name = "tlas"): GpuAccelStruct {
-        return new GpuAccelStruct({ kind: "tlas", maxInstances, name }, true, maxInstances);
+    static tlas(maxInstances: number, name = "tlas", allowUpdate = false): GpuAccelStruct {
+        return new GpuAccelStruct({ kind: "tlas", maxInstances, allowUpdate, name }, true, maxInstances);
     }
 
-    /** Records the build of a BLAS, or the rebuild of a TLAS from `instances` (executed in recording order, before later dispatches). */
-    build(instances: readonly TlasInstance[] = []): void {
+    /**
+     * Records the build of a BLAS, or the rebuild of a TLAS from `instances` (executed in recording order, before later dispatches).
+     * `update` refits the structure built before in place (created with `allowUpdate`): a BLAS after its vertices moved, a TLAS after
+     * instance transforms changed (same instances in the same order).
+     */
+    build(instances: readonly TlasInstance[] = [], update = false): void {
         this.alive("build");
         if (!this.top) {
-            native.gpuBuildAccelStruct(this.id, { tlas: 0, transforms: [], blas: [], ids: [], flags: [] });
+            native.gpuBuildAccelStruct(this.id, { tlas: 0, transforms: [], blas: [], ids: [], flags: [], update } as never);
             return;
         }
         if (instances.length > this.maxInstances) {
@@ -578,7 +584,7 @@ export class GpuAccelStruct extends GpuObject {
             ids[i] = inst.id;
             flags[i] = inst.flags ?? 0;
         }
-        native.gpuBuildAccelStruct(this.id, { tlas: this.id, transforms, blas, ids, flags } as never);
+        native.gpuBuildAccelStruct(this.id, { tlas: this.id, transforms, blas, ids, flags, update } as never);
     }
 }
 

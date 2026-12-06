@@ -57,6 +57,44 @@ float4 traceReflection(RtScene sc, float3 position, float3 geometricNormal, floa
     return traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, pixel, f, dd, dfg, samp, hitDistance);
 }
 
+/// One bounce of diffuse global illumination: the radiance arriving along one cosine weighted ray (the estimate of irradiance / pi that the
+/// lighting multiplies with the diffuse albedo). The hit is shaded like a reflection hit (direct light, sun shadow, probes for further bounces).
+/// rgb = radiance, a = 1 when valid; `hitDistance` is the ray length (1e4 for the sky).
+float4 traceDiffuseGi(RtScene sc, float3 position, float3 geometricNormal, float3 normal, uint2 pixel, FrameData f, DdgiData dd, Texture2D<float4> dfg,
+                      SamplerState samp, uint rayIndex, out float hitDistance)
+{
+    hitDistance = 1e4;
+    Rng rng = makeRng(pixel, f.frameIndex * 23u + 11u + rayIndex * 7919u);
+    float3 tn, tb;
+    orthonormalBasis(normal, tn, tb);
+    float3 c = cosineHemisphere(float2(nextFloat(rng), nextFloat(rng)));
+    float3 dir = tn * c.x + tb * c.y + normal * c.z;
+    if (dot(dir, geometricNormal) <= 0.0)
+        return float4(0, 0, 0, 0);
+    EnvData env = sc.env[0];
+    float3 radiance;
+    HitInfo hit;
+    if (!traceClosest(sc, offsetOrigin(position, geometricNormal), dir, 1e30, rng, hit))
+    {
+        radiance = ambientRadiance(f, dir);
+        if (env.present != 0)
+            radiance += envSpecular(env, dir, 0.6);
+    }
+    else
+    {
+        hitDistance = hit.t;
+        SurfaceHit h = shadeAt(sc, hit, dir);
+        radiance = hitRadiance(sc, h, dir, f, dd, rng, dfg, samp);
+    }
+    if (!all(isfinite(radiance)))
+        return float4(0, 0, 0, 0);
+    float lum = luminance(radiance);
+    float cap = 40.0 * max(luminance(ambientRadiance(f, float3(0, 1, 0))) + 0.5, 0.1);
+    if (lum > cap)
+        radiance *= cap / lum;
+    return float4(radiance, 1.0);
+}
+
 /// Visibility (0 or 1) of the first eight local lights that cast shadows (LightData.flags bit 1), by one shadow ray each toward a random
 /// point of the emitter (rectangle area or sphere), so penumbrae follow the light size. Lights that do not cast shadows stay at 1.
 void traceLocalShadows(RtScene sc, float3 position, float3 geometricNormal, uint2 pixel, FrameData f, out float4 visA, out float4 visB)

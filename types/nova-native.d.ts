@@ -91,6 +91,8 @@ export interface AccelStructDesc {
   opaque?: boolean;
   /** tlas */
   maxInstances?: number;
+  /** the structure can be refitted in place by a later build with `update` (deforming meshes, moving instances) */
+  allowUpdate?: boolean;
   name?: string;
 }
 
@@ -104,6 +106,8 @@ export interface TlasBuildArgs {
   blas?: number[];
   ids?: number[];
   flags?: number[];
+  /** refit the structure built before instead of building it from scratch (needs allowUpdate; a TLAS keeps its instance count) */
+  update?: boolean;
 }
 
 export interface ResourceInfo {
