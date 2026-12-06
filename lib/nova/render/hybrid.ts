@@ -18,6 +18,7 @@ export interface HybridCamera {
     frameMs: number;
 }
 
+/** The textures and compute passes of the hybrid renderer: the diffuse and specular signals, their guide buffers, the NRD denoise and the recombination; `ensure` allocates them for a render size. */
 export class HybridTargets {
     private size = "";
     private diffuseSignal: GpuTexture | null = null;

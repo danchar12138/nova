@@ -51,6 +51,7 @@ interface RestirInputs {
     tlas: unknown;
 }
 
+/** ReSTIR direct lighting for very many small lights: `update` gathers the lights, `run` resamples them with ray traced shadows and `outputs` gives the diffuse and specular results. */
 export class RestirDI {
     readonly settings = new RestirSettings();
     private params: GpuBuffer | null = null;

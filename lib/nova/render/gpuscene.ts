@@ -11,18 +11,24 @@ import {
 import type { Mesh } from "../scene/mesh";
 import type { Texture } from "../scene/texture";
 
+/** Size in floats of the per-frame constants (FrameData in nova/common.slang). */
 export const FRAME_DATA_FLOATS = 124;
+/** Size in floats of one packed instance (InstanceData in nova/common.slang). */
 export const INSTANCE_FLOATS = 56;
 /** True for materials that need the forward pass because they refract the opaque scene (MeshPhysicalMaterial with transmission). */
 export function isRefractive(material: Material): boolean {
     return (material instanceof MeshPhysicalMaterial && material.transmission > 0) || (material instanceof OpenPBRMaterial && material.transmissionWeight > 0);
 }
 
+/** Size in floats of one packed material (MaterialData in nova/common.slang). */
 export const MATERIAL_FLOATS = 128;
+/** Size in floats of one packed light (LightData in nova/common.slang). */
 export const LIGHT_FLOATS = 32;
+/** Size in floats of one packed vertex (Vertex in nova/common.slang). */
 export const VERTEX_FLOATS = 16;
 const INVALID = 0xffffffff;
 
+/** Texture slot numbers of a material (the order of its texture table); the table has 10 slots. */
 export const TEX_BASE_COLOR = 0, TEX_METAL_ROUGH = 1, TEX_NORMAL = 2, TEX_OCCLUSION = 3, TEX_EMISSIVE = 4, TEX_COAT = 5, TEX_HEIGHT = 6, TEX_DETAIL_NORMAL = 7;
 const TEX_SLOTS = 10;
 const SHADING_MODELS: Record<string, number> = { standard: 0, skin: 1, hair: 2, eye: 3, cloth: 4 };

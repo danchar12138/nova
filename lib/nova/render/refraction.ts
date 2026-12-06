@@ -6,6 +6,7 @@ import { BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, Textur
 /** Number of blur levels (level 0 is the sharp copy). */
 export const REFRACTION_LEVELS = 6;
 
+/** The chain of progressively blurred copies of the opaque scene color that refractive materials sample; `ensure` allocates it and `capture` fills it each frame. */
 export class RefractionSource {
     private levels: GpuTexture[] = [];
     private indices: GpuBuffer | null = null;

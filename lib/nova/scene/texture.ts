@@ -3,7 +3,9 @@
 
 let nextTextureId = 1;
 
+/** How texture coordinates outside 0..1 are handled. */
 export type WrapMode = "repeat" | "clamp" | "mirror";
+/** How texels are interpolated when a texture is sampled. */
 export type FilterMode = "nearest" | "linear";
 /** How the texel values are interpreted: "srgb" textures are decoded to linear on sampling (baseColor, emissive). */
 export type ColorSpace = "srgb" | "linear";

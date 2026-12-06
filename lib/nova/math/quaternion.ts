@@ -2,6 +2,7 @@
 import type { Matrix4 } from "./matrix";
 import type { Vector3 } from "./vector";
 
+/** Order in which the three Euler rotations are applied (Three.js naming); "XYZ" is the default. */
 export type EulerOrder = "XYZ" | "YXZ" | "ZXY" | "ZYX" | "YZX" | "XZY";
 
 /** A unit quaternion (x, y, z, w). */

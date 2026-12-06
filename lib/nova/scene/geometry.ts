@@ -4,6 +4,7 @@ import { Box3, Sphere, Vector3 } from "../math";
 
 let nextGeometryId = 1;
 
+/** The array types a BufferAttribute can hold. */
 export type TypedArray = Float32Array | Uint32Array | Uint16Array | Uint8Array | Int32Array;
 
 /** A typed array interpreted as items of `itemSize` numbers. */

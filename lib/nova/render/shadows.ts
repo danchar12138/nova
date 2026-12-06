@@ -9,9 +9,11 @@ import type { PerspectiveCamera } from "../scene/camera";
 import type { DirectionalLight } from "../scene/light";
 import type { Mesh } from "../scene/mesh";
 
+/** Number of shadow cascades of the sun. */
 export const CASCADES = 4;
 const SHADOW_DATA_FLOATS = CASCADES * 16 + 4 * 6;
 
+/** Cascaded shadow maps of the sun: `update` fits the cascades to the camera frustum, `render` draws the casters of one cascade and `dataBuffer` is what the shaders read. */
 export class CascadedShadows {
     private maps: GpuTexture[] = [];
     private size = 0;

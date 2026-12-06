@@ -25,6 +25,7 @@ export interface MotionClipSource {
     turn?: (t: number) => number;
 }
 
+/** Options of a {@link MotionDatabase}: foot joint names, sampling rate and trajectory horizon. */
 export interface MotionDatabaseOptions {
     /** Names of the two foot (ankle) joints (default `foot.L`, `foot.R`). */
     feet?: [string, string];
@@ -144,6 +145,7 @@ export interface MatchQuery {
     current: number;
 }
 
+/** Result of `MotionMatcher.search`: the best database `frame` with its `cost`, and the cost of staying on the running clip (`stayCost`, Infinity when there is none). */
 export interface MatchResult { frame: number; cost: number; stayCost: number }
 
 /** Searches a MotionDatabase for the frame that best continues the current pose toward the wanted motion. */
@@ -313,6 +315,7 @@ function modelRotation(an: Humanoid["animator"], node: number): Q4 {
 }
 
 // ---- controller ------------------------------------------------------------------------------------------------------------------------
+/** Options of a {@link CharacterController}: steering, search and crossfade timing, speed scaling, foot lock and start pose. */
 export interface CharacterControllerOptions {
     /** Maximum yaw rate (rad/s) while steering toward the input direction (default 3.5, less at speed). */
     turnRate?: number;

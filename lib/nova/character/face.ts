@@ -7,7 +7,9 @@
 import type { FaceShape, Humanoid } from "./humanoid";
 import { FACE_SHAPES } from "./humanoid";
 
+/** Named facial expressions for `FaceRig.setExpression`. */
 export type Expression = "neutral" | "happy" | "sad" | "angry" | "surprised";
+/** Mouth shapes of speech sounds for `FaceRig.say`; `rest` is the closed neutral mouth. */
 export type Viseme = "rest" | "aa" | "ee" | "oh" | "mm";
 
 type Weights = Partial<Record<FaceShape, number>>;

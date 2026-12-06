@@ -142,9 +142,12 @@ function addEllipsoid(mb: MeshBuilder, scratch: DataView, joint: string, center:
 
 /** The face: morph target names of the head (see FaceRig). */
 export const FACE_SHAPES = ["jawOpen", "smile", "frown", "browUp", "browDown", "cheekPuff", "lipPucker", "eyeSquint"] as const;
+/** Name of one face morph target of the humanoid head, weight 0..1 (see FaceRig). */
 export type FaceShape = (typeof FACE_SHAPES)[number];
 
+/** Center of the head ellipsoid in the humanoid's rest pose, model space (m). */
 export const HEAD_CENTER: V3 = [0, REST_POS[idx.head!]![1] + 0.09, 0.01];
+/** Semi-axes (x, y, z) in m of the head ellipsoid centered at {@link HEAD_CENTER}. */
 export const HEAD_RADII: V3 = [0.085, 0.11, 0.1];
 
 function buildPart(part: Part | "all", radial: number, rings: number, headDetail: number): { builder: MeshBuilder; headRange: [number, number] } {
@@ -425,6 +428,7 @@ export function createLocomotionClips(skeleton: Skeleton): { clips: AnimationCli
 }
 
 // ---- the character --------------------------------------------------------------------------------------------------------------------
+/** Options of {@link createHumanoid}: body materials, crowd mode, clips and eyes. */
 export interface HumanoidOptions {
     /** Materials of the body parts. Defaults: skin, a blue shirt, dark trousers, black shoes. */
     skin?: Material;
@@ -465,6 +469,7 @@ export interface Humanoid {
 let eyeGeometry: ReturnType<typeof createEyeballGeometry> | null = null;
 const geometryCache = new Map<string, { geometries: Map<string, BakedGeometry>; morph: MorphData | null; skinBounds: number }>();
 
+/** Rest pose of the humanoid skeleton as 10 numbers per joint (translation xyz, rotation quaternion xyzw, scale xyz), joints in skeleton order. */
 export function humanoidRest(): number[] {
     const rest: number[] = [];
     for (const j of J) rest.push(j.t[0], j.t[1], j.t[2], 0, 0, 0, 1, 1, 1, 1);
@@ -562,6 +567,7 @@ export function createHumanoid(options: HumanoidOptions = {}): Humanoid {
 
 /** Local rest translations of the joints (parents precede children) and their parent indices: the data of the humanoid skeleton. */
 export const HUMANOID_LOCAL: readonly V3[] = J.map((j) => j.t);
+/** Parent joint index of every humanoid joint (-1 for the root); parents precede their children. */
 export const HUMANOID_PARENT: readonly number[] = J.map((j) => j.parent);
 /** Index of a joint of the humanoid by name. */
 export function humanoidJoint(name: string): number {

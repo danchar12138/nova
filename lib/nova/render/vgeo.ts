@@ -81,6 +81,7 @@ interface Residency {
     tableDirtyMax: number;
 }
 
+/** Runtime of virtualized geometry: streams cluster pages into a GPU pool, culls and selects clusters on the GPU and rasterizes them into the visibility buffer; tune it through `settings`, read `stats`. */
 export class VirtualGeometrySystem {
     readonly settings = new VirtualGeometrySettings();
     readonly stats: VirtualGeometryStats = {

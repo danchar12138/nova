@@ -40,6 +40,7 @@ export const WEATHER_PRESETS = {
     fog: { coverage: 0.6, cloudType: 0.2, darkening: 0.1, rain: 0, snow: 0, wind: 2, sunlight: 0.55, turbidity: 2, fog: 0.008 },
 } as const satisfies Record<string, WeatherState>;
 
+/** Name of a built-in weather in {@link WEATHER_PRESETS}. */
 export type WeatherName = keyof typeof WEATHER_PRESETS;
 
 const KEYS = Object.keys(WEATHER_PRESETS.clear) as (keyof WeatherState)[];

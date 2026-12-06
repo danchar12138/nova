@@ -19,6 +19,7 @@ const DEFAULT: Array<[string, number, number, number]> = [
     ["thigh.L", 120, 0.2, 0.3], ["thigh.R", 120, 0.2, 0.3],
 ];
 
+/** Spring driven reactions laid over the animation: `hit` kicks a joint chain, `setRootAcceleration` feeds in the body's motion and `update(dt)` applies the offsets. */
 export class PhysicalAnimation {
     private readonly joints: Driven[] = [];
     private accel: V3 = [0, 0, 0];

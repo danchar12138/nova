@@ -11,6 +11,7 @@ import { Color } from "../math";
 import { OpenPBRMaterial } from "./material";
 import { DataTexture, Texture } from "./texture";
 
+/** Options of {@link mixMaterials}: an optional mask image for a coverage that varies over the surface. */
 export interface MixOptions {
     /** Mask image (r channel, 0 = `a`, 1 = `b`) used for the base color maps; both materials need a base color map of the same size. */
     map?: Texture;

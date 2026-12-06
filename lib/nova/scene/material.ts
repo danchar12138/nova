@@ -6,7 +6,9 @@ import type { Texture } from "./texture";
 
 let nextMaterialId = 1;
 
+/** Face culling sides (Three.js values): 0 draws the front faces, 1 the back faces, 2 both. */
 export const FrontSide = 0, BackSide = 1, DoubleSide = 2;
+/** A face side: {@link FrontSide} (0), {@link BackSide} (1) or {@link DoubleSide} (2). */
 export type Side = 0 | 1 | 2;
 
 /** Constructor parameters: any public property of the material class. */
