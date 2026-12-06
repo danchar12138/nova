@@ -789,8 +789,18 @@ int runProject(const std::vector<std::string>& args) {
         }
     };
 
+    // One line every 30 seconds with the memory the process and the GPU use: the soak test of nova package reads the trend from the log.
+    auto nextStatsAt = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (true) {
         ++loopFrame;
+        if (std::chrono::steady_clock::now() >= nextStatsAt) {
+            nextStatsAt += std::chrono::seconds(30);
+            PROCESS_MEMORY_COUNTERS_EX usage{};
+            usage.cb = sizeof(usage);
+            GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&usage), sizeof(usage));
+            log::info("app", "stats: frame {} private_mb {:.1f} working_set_mb {:.1f} vram_mb {:.1f}", simFrame, static_cast<double>(usage.PrivateUsage) / (1024.0 * 1024.0),
+                      static_cast<double>(usage.WorkingSetSize) / (1024.0 * 1024.0), static_cast<double>(device->videoMemoryUsageMB()));
+        }
         if (window) {
             if (!window->pumpEvents()) {
                 windowClosed = true;

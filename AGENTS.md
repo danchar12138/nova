@@ -45,6 +45,8 @@
 | `nova record <项目> frames=N` | PNG 序列 + 连续帧拼图（有 ffmpeg 时还有 mp4） |
 | `nova bench <项目> [runs=3] [frames=300] [windowed=1]` | 帧时间分布、各 pass GPU 耗时、显存；`windowed=1` 在真实窗口里运行并报告渲染帧率、显示帧率（帧生成）和 Reflex 延迟 |
 | `nova cook <项目> [资源...] [scale=x]` | 把项目里的 glTF（以及源码里写到的 `bench:` 资源）烘焙进 `.nova/cache`；按内容哈希增量，无改动时只做哈希（约 10 ms）；最后一行 JSON 含每个文件的状态和验证发现 |
+| `nova package <项目> [--verify] [--soak 秒]` | 打包成可发行的文件夹（`data/game.pak`、预编译着色器、V8 代码缓存、图标版本信息、许可声明）；`--verify` 在干净环境里自检；`--soak` 浸泡测试。见 `docs/architecture/package.md` |
+| `nova crash symbolize <crash-*.txt> --pdb <文件或目录>` | 把打包版本的崩溃报告（模块+偏移）用 PDB 还原成函数名和源码行 |
 | `nova asset gen <生成器> <request.json>` / `nova asset validate <文件\|目录>` | 素材生成（插件协议）与验证报告，见 `docs/architecture/procgen.md` |
 | `nova new <模板> <目录> [--name N]` | 从模板创建游戏项目：`third-person`、`fps`、`2d`、`sim`（都带测试和回放；用法见下面“玩法系统”） |
 | `nova sim <项目> [--runs=100] [--speed=max] [--frames=N] [--jobs=J] [--out=f.json]` | 无画面批量模拟：用种子 1..N 并行跑 N 局，最后一行 JSON 是游戏用 `sim.report({...})` 报告的各项指标的统计（均值、标准差、百分位；布尔的比率；字符串的计数） |
@@ -111,6 +113,8 @@
 - **海洋 / 地形 / 植被 / 云**：`renderer.effects.add(new Ocean())`；`const terrain = new Terrain({ size: 4096, seed: 3 }); scene.add(terrain); const vegetation = new Vegetation({ terrain }); scene.add(vegetation);` 每帧 `terrain.update(camera); vegetation.update(camera, time.elapsed);`；`renderer.effects.add(new VolumetricClouds())`（用了 `Weather` 就不必）。`terrain.heightAt(x, z)` 取地面高度。示例 `39-ocean`、`40-terrain`，基准 `bench/scenes/b7-world`。
 - **烟火与破坏**：`new GasSimulation({ position, size, resolution })` + `addEmitter` / `explode`（`renderer.effects.add`）；`new Destructible(...)`（盒体 Voronoi 碎块 + Jolt）。示例 `41-volumes`、`42-destruction`。
 - **性能要点**：大量会变化的实例（植被）用 `mesh.traced = false` 留出光追结构（`Vegetation` 默认如此），否则每次实例数变化都整个重建 TLAS；地形着色有每帧时间预算。设计与偏离（无 NanoVDB、无 impostor/OMM、无网格粒子/粒子光源、地形不是 GPU RVT）见 `docs/decisions/0015-p12-environment-fx.md`、`docs/architecture/environment.md`。
+
+**打包与画质（P14）**：`nova package <项目> --verify` 做出 `.nova/package/<name>/`（可发给别人的文件夹；包里没有 `.ts`/`.slang`/`.pdb`，没有编译器）。打包版本 `data/game.pak` 存在即进入打包模式：写入只能到用户数据目录，着色器从档案预编译、后台预热。`nova.json` 的 `package` 段（版本、公司、图标、`record` 参数组）。`import { applyQuality, detectQuality, qualityPresets } from "nova"`：`applyQuality(renderer, "auto", scene)`，四档 low/medium/high/ultra，`preset=` 命令行或 `render.preset` 覆盖。`crash-test=<kind>` 选项故意崩溃。完整说明、与计划的偏离（zlib 档案、无加密、可选模块未交付）见 `docs/architecture/package.md` 和 `docs/decisions/0017-p14-packaging.md`；示例 `46-quality`。
 
 **程序化与 AI 素材管线（P13）**：`import { noise, sdf, sdfToGeometry, extrude, lathe, lsystem, lsystemGeometry, mergeGeometries, scatter, poissonDisk, bakeTexture, patterns, Synth, synthPresets, roomImpulse, rt60, convolve, compareNoise, ProceduralGait, Spring } from "nova"`。完整说明 `docs/architecture/procgen.md`。
 - **只用代码做内容**：噪声 CPU 和 GPU 结果一致（`import nova.noise;`，`compareNoise` 自检）；SDF 建模再 `sdfToGeometry` 提取网格；`extrude`/`lathe`/`lsystemGeometry` 造网格；`scatter({ area, spacing, seed, height, rules, exclude })` 按规则放置；`bakeTexture` + `patterns` 烘焙程序化贴图。示例 `43-village`（整个村庄只靠代码）、`44-procgen`（工具箱）。大量实例用 `InstancedMesh`（树、岩石）。

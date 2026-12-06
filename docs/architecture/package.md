@@ -1,0 +1,96 @@
+# 打包发布、PSO 缓存、崩溃报告与画质预设（P14）
+
+`nova package <项目>` 把项目做成一个**可以直接发给别人的文件夹**：在没有开发工具（编译器、Node、Slang、DXC、调试层）的电脑上双击就能运行。
+
+```
+python tools\nova.py package <项目> [--out 目录] [--name 名字] [--frames N] [--no-record] [--verify]
+python tools\nova.py package <项目> --soak 7300 [--also <另一个项目>] [--segment 1200]   # 浸泡测试
+python tools\nova.py crash symbolize <crash-*.txt> --pdb <PDB 文件或目录>               # 崩溃报告符号化
+```
+
+默认输出 `<项目>\.nova\package\<name>\`（`name` 取自 nova.json），同级还有 `<name>.symbols\<name>.pdb`（**不在包里**，只用来符号化崩溃报告）和 `<name>.package.json`（打包报告）。
+
+## 包里有什么
+
+```
+<name>.exe                      改名后的 Shipping 引擎（图标、版本信息、公司、描述来自 nova.json 的 package 段）
+data\game.pak                   游戏档案（见下）
+v8.dll、icudtl.dat 等            运行库（没有 slang*、dxcompiler、dxil、d3d12SDKLayers、*.pdb）
+D3D12\D3D12Core.dll             Agility SDK（引擎启动时按 SDKVersion 找这个目录）
+sl.*.dll、nvngx_dlss*.dll、amd_fidelityfx_*.dll、dstorage*.dll   超分/帧生成/流送（Shipping 用 Streamline 正式版文件）
+licenses\THIRD_PARTY.txt        第三方许可声明（名称、版本、许可证原文；DLSS/Reflex 许可文件也在里面）
+```
+
+Shipping 配置：`ctl` 服务器、`inspect=`（V8 Inspector）和 `ctl=` 选项在编译期就不存在（给了这两个选项会报错）；`/O2 /GL`，链接 `/LTCG`，PDB 单独生成。
+
+## nova.json 的 `package` 段（全部可选）
+
+```json
+"package": {
+  "version": "0.3.0", "company": "Orbit Studio", "description": "A tiny collecting game", "copyright": "...",
+  "icon": "assets/icon.ico",          // 不写则按项目名生成一个默认图标
+  "frames": 120,                      // 记录运行的帧数（默认 90）；游戏里较晚才出现的东西要更长
+  "record": [["mode=hybrid"], ["upscaler=dlss"]],   // 额外的记录运行参数组（见“着色器缓存”）
+  "include": ["data/**"], "exclude": ["notes/**"]   // 额外加入/排除的文件（fnmatch，相对项目目录）
+}
+```
+
+## 打包步骤
+
+1. 没有 Shipping 构建就先构建。
+2. **脚本**：esbuild 打成一个压缩的 `main.js`（同开发时的参数，加 `--minify`，无 source map）。
+3. **记录运行**：用 Shipping 引擎从源码运行游戏若干次（默认参数；`package.record` 的每一组；nova.json 里 `golden` 的参数与各变体，无头）。每次运行：
+   - 引擎把用到的每个管线（着色器程序 + 状态）编译一次，写进 `shadercache/<哈希>.nsc` 和 `pipelines.txt`（每行一个管线描述）；
+   - 引擎把游戏烘焙的每个 glTF 模型记在 `NOVA_RECORD_BAKES` 指向的文件里。
+4. **档案**：项目数据文件（除 `.ts`/`.slang`/`.md`/`tsconfig.json`/`golden`/`tests`/`.nova`）、`main.js`、`bakes.json`（`源文件|缩放` 到 `baked/<名>.nbake` 的映射）、已烘焙模型、着色器缓存、`nova.json`，写成 `data\game.pak`。
+5. **V8 代码缓存**：运行一次打好的包（`NOVA_CODE_CACHE_OUT`），把 V8 编译缓存 `main.jscache` 放回档案（启动时不再解析编译脚本）。
+6. 复制运行库、写许可声明、写图标和版本信息（`UpdateResource`），复制 PDB 到包外。
+
+`--verify`：把包复制到临时目录，**PATH 只含系统目录**，运行 nova.json 的 `golden` 参数、截取黄金帧：要求退出码 0、预热完成、没有编译任何管线（日志里没有 `(compiled)`）、没有 error/fatal 日志、画面与 `golden/default.png` 的 FLIP 误差在限值内。
+
+## 档案格式 NPK1（`engine/core/src/pak.cpp`，`tools/nova_tools/pak_writer.py`）
+
+32 字节文件头（`NPK1`、版本、索引偏移与大小、条目数）+ 数据 + 索引（路径、偏移、原始大小、存储大小、标志位、CRC-32）。已压缩的格式（png/ogg/nbake…）原样存储，其余 zlib 压缩（`stb` 的解压）；每次读取校验 CRC。路径用 `/`，`normalize` 去掉 `.` `..`，**查找不区分大小写**（和开发机的文件系统一致，开发时大小写写错能跑的游戏打包后也能跑）。
+
+引擎在 `data\game.pak` 存在时进入“打包模式”：档案挂载成虚拟项目目录和引擎目录；`fs.read/exists/list`、图片解码、`assetCook` 都先查档案；**写入只能写到用户数据目录**（`%LOCALAPPDATA%\<name>`，`run-dir=` 可改）——脚本里写 `.nova/…` 和 `saves/…` 自动映射过去；热重载关闭；脚本和着色器不从磁盘读。
+
+与计划文字的偏离（ADR 0017）：没有 DirectStorage + GDeflate 的 `.pak`（档案是 zlib，用 CPU 解压；DirectStorage 仍用于虚拟几何流送）、没有加密（档案本来就不是秘密保护，见 ADR）、没有混淆（只压缩；V8 代码缓存代替快照）。
+
+## 着色器/PSO 缓存与预热
+
+- 开发时也有缓存：`<项目>\.nova\shadercache\<哈希>.nsc`，键是着色器文件（相对项目 `shaders/` 或 `engine:` 相对 `lib/shaders`）+ 入口 + 宏；有效性由依赖文件内容哈希保证，改着色器自动重编。第二次启动明显更快（B2 城市首帧 4.7 s → 1.0 s）。
+- 打包版本启动时**不加载 Slang**：直接读档案里的 DXIL；**后台线程**按 `pipelines.txt` 预先创建全部管线（日志：`shader warm-up finished: N of M pipelines built in X ms`，每个管线 `pipeline <名> ready in X ms (prebuilt|cache|compiled)`）；脚本创建管线时拿到预建好的（`prebuilt`，0 ms）。
+- **完整性取决于记录运行**：记录运行没有走到的管线在打包版本里会报错（脚本可见的错误，不会静默卡顿）。游戏里有“模式/画质”开关时，把各种组合加进 `package.record`。
+- 第一次在一台新机器上，显卡驱动自己还要把 DXIL 编成机器码（可能几秒，驱动有自己的磁盘缓存，之后很快）；引擎的缓存省掉的是 Slang 编译和反射。
+
+## 崩溃报告
+
+任何崩溃（访问违例、`abort`、未捕获异常、`NOVA_ASSERT`、致命日志）写 `<run-dir>\crash\crash-<时间>.txt` 和同名 `.dmp`（minidump，用 Visual Studio / WinDbg 配 PDB 打开）。文字报告头：
+
+```
+module: <name> base=0x… pdb-guid=<GUID> age=N
+call stack:
+  #0 0x…  <name>+0x4d02c7  [符号  (文件:行) —— 有 PDB 时]
+```
+
+打包版本没有 PDB，帧只有 `模块+偏移`；用 `nova crash symbolize 报告 --pdb <name>.symbols` 加载 PDB（核对 GUID 和 age，不匹配就拒绝）输出带函数名和源码行的报告。`crash-test=<access-violation|abort|terminate|assert|fatal>` 选项（所有配置）让游戏在第一帧后故意崩溃，用来检查这条流程。
+
+## 浸泡测试
+
+`nova package <B2> --also <B7> --soak 7300 --segment 1200`：打好的包交替运行（每段 20 分钟，关窗口结束，进程必须以 0 退出），引擎每 30 秒在日志里写 `stats:` 行（私有内存、工作集、显存）；每段的增长 = 最后四分之一的中位数相对第二个四分之一的中位数。结果写 `docs/acceptance/P14-soak.json`（总时长、段数、崩溃数、内存/显存最大增长百分比）；通过标准：总时长 ≥ 2 小时、无崩溃、增长 < 2%。
+
+## 画质预设与按显卡自动检测（`lib/nova/quality.ts`）
+
+```ts
+import { applyQuality, detectQuality, qualityPresets } from "nova";
+const preset = applyQuality(renderer, "auto", scene);   // "low" | "medium" | "high" | "ultra" | "auto"
+```
+
+- 四档预设表 `qualityPresets`：动态分辨率下限与帧时间预算、阴影贴图大小与距离、AO 切片与步数、GI 级联/探针/光线、屏幕空间反射步数、是否光追阴影/反射。`high` 等于引擎默认。
+- `detectQuality()` 看适配器：软件/集成/显存 < 3.5 GB/入门级显卡名 → `low`；显存 < 6.5 GB 或没有光追 → `medium`；6.5–10 GB → `high`；≥ 10 GB 且有光追 → `ultra`。返回档位和原因。
+- `"auto"` 先看命令行 `preset=<名>` 或 nova.json `render.preset`，没有就用 `detectQuality()`。玩家的选择由游戏自己用 `nova/save` 保存。
+- 示例 `examples/46-quality`（`preset=low|medium|high|ultra` 看区别）。
+
+## 没有交付的可选模块（ADR 0017）
+
+XeSS、dav1d 视频播放、GameNetworkingSockets、OpenUSD 导入是计划里的**可选**模块；P14 没有交付，原因和重启办法见 ADR 0017。

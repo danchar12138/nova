@@ -36,6 +36,7 @@ private:
     struct Entry {
         uint64_t offset = 0, size = 0, stored = 0;
         uint32_t flags = 0, crc = 0;
+        std::string name;   // as written in the archive (lookups ignore case, like the file system of the development machine)
     };
     std::filesystem::path file_;
     std::unordered_map<std::string, Entry> entries_;

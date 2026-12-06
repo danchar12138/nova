@@ -86,3 +86,11 @@
 81. **CPU 与 GPU 噪声一致的前提是整数运算一致**：JS 里的 32 位无符号运算要用 `Math.imul` 和 `>>> 0`，GPU 里是 `uint`；种子混入格点（`iz + seed*747796405`）两边必须同样做。改噪声算法时同时改 `noise.ts` 和 `noise.slang`，并跑 `compareNoise`。
 82. **生成器清单的路径必须在输出目录里，且要是最后一行 stdout**：`nova asset gen` 拒绝越界路径（`bad-manifest`）并只读 stdout 最后一个以 `{` 开头的行；生成器的日志写 stderr，别在清单后面再打印东西。
 83. **验证里的 PNG 内容检查只解码 8 位 RGB/RGBA、非交错、≤ 1024²**：其他布局只检查尺寸和压缩流是否完整（调色板和灰度图不会被误报成 `bad-texture`，但也不做空白和法线图检查）。
+84. **打包版本里 `.nova/…` 和 `saves/…` 的写入被映射到用户数据目录**：`fs.write(".nova/x")` 在包里写到 `%LOCALAPPDATA%\<name>\x`，读取同样映射；所以档案里**不能**把要读的文件放在 `.nova/` 下（烘焙模型因此放在 `baked/`）。游戏自己的存档用 `saves/…`。
+85. **着色器缓存的完整性取决于记录运行**：打包时只有记录运行里创建过的管线才在包里；游戏里“要按某个键才出现”的管线（切换渲染模式、画质、升采样器）必须靠 `package.record` 的参数组或更长的 `package.frames` 覆盖，否则包里运行到那里会得到一个脚本可见的错误（`is not in the packaged shader cache`），而不是卡顿。`nova package --verify` 只验证黄金帧用到的那些。
+86. **打包版本的项目目录和引擎目录是同一个文件夹**：`engine:`/`bench:` 前缀的路径在包里解析到 exe 目录，档案按相对路径查；所以 `bakes.json` 的键去掉了 `@engine/`。想在包里读引擎仓库的文件（不是烘焙过的模型），要自己把它放进项目的数据目录。
+87. **改完 Slang 着色器要重新记录**：开发缓存按依赖文件的内容哈希自动失效，打包缓存不会——`nova package` 每次默认重新记录（`--no-record` 只在确知着色器没变时用）。
+88. **`nova.exe` 对 `slang.dll` 是延迟加载**：包里没有 slang*.dll，任何会创建 Slang 编译器的路径（缓存缺失时的回退）在包里都会失败；所有走 `Gpu::create` 的代码必须在 `packagedShaders` 时不创建编译器。新增依赖 Slang 的功能要先看 `engine/gpu/src/gpu.cpp` 的 `buildPipeline`。
+89. **崩溃报告的符号化靠 PDB 的 GUID 和 age**：Shipping 的 PDB 每次链接都变；`nova package` 在打包时把当时的 PDB 复制到 `<name>.symbols/`，之后重新构建 Shipping 不会改动它。发布给玩家的每个版本都要留下对应的 `.symbols`，否则崩溃报告只能看到 `模块+偏移`。
+90. **浸泡测试要用打好的包并且不要同时重新打包**：`--soak` 直接运行 `.nova/package/<name>/` 里的 exe；两小时里重新打包同一个项目会覆盖正在运行的文件。
+

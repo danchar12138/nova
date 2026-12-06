@@ -41,17 +41,20 @@ LICENSE_DIRS = {"SDL3": "sdl", "NVRHI": "nvrhi", "enkiTS": "enkits", "efsw": "ef
 
 
 def parse(argv):
-    opts = {"project": None, "out": None, "name": None, "frames": None, "record": True, "verify": False, "soak": 0, "config": "shipping"}
+    opts = {"also": [], "segment": 600, "result": None, "project": None, "out": None, "name": None, "frames": None, "record": True, "verify": False, "soak": 0, "config": "shipping"}
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a in ("--out", "--name", "--frames", "--soak", "--config"):
+        if a in ("--out", "--name", "--frames", "--soak", "--config", "--also", "--segment", "--result"):
             if i + 1 >= len(argv):
                 raise ValueError(f"{a} needs a value")
             value = argv[i + 1]
             i += 1
             key = a[2:]
-            opts[key] = int(value) if key in ("frames", "soak") else value
+            if key == "also":
+                opts["also"].append(value)
+            else:
+                opts[key] = int(value) if key in ("frames", "soak", "segment") else value
         elif a == "--no-record":
             opts["record"] = False
         elif a == "--verify":
@@ -345,6 +348,20 @@ def main(args):
     if not (opts["project"] / "nova.json").exists():
         log(f"{opts['project']} has no nova.json")
         return summary("package", "usage-error", EXIT_USAGE)
+    if opts["soak"]:
+        from . import package_soak
+        exes = []
+        for project in [opts["project"]] + [Path(p).resolve() for p in opts["also"]]:
+            spec = json.loads((project / "nova.json").read_text(encoding="utf-8"))
+            name = spec.get("name") or project.name
+            exe = project / ".nova" / "package" / name / f"{name}.exe"
+            if not exe.exists():
+                log(f"{exe} does not exist: run nova package {project} first")
+                return summary("package", "error", EXIT_ERROR, message=f"{exe} is missing")
+            exes.append(exe)
+        result = package_soak.soak(exes, opts["soak"], opts["segment"], opts["result"] or REPO / "docs" / "acceptance" / "P14-soak.json", clean_env())
+        ok = result["crashes"] == 0 and (result["max_private_growth_pct"] or 0) < 2 and (result["max_vram_growth_pct"] or 0) < 2
+        return summary("package", "soak-ok" if ok else "soak-failed", 0 if ok else 2, **{k: v for k, v in result.items() if k != "segments"})
     try:
         report, spec = package(opts)
     except (RuntimeError, OSError, ValueError) as exc:

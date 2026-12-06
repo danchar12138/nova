@@ -40,6 +40,14 @@ T take(const uint8_t*& p) {
 
 }  // namespace
 
+namespace {
+std::string fold(const std::string& s) {
+    std::string out = s;
+    for (char& c : out) c = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    return out;
+}
+}  // namespace
+
 std::string normalize(const std::string& path) {
     std::vector<std::string> parts;
     std::string current;
@@ -92,16 +100,17 @@ Result<std::unique_ptr<Pak>> Pak::open(const std::filesystem::path& file) {
         e.stored = take<uint64_t>(q);
         e.flags = take<uint32_t>(q);
         e.crc = take<uint32_t>(q);
-        pak->entries_[name] = e;
+        e.name = name;
+        pak->entries_[fold(name)] = e;
     }
     return pak;
 }
 
-bool Pak::exists(const std::string& path) const { return entries_.contains(normalize(path)); }
+bool Pak::exists(const std::string& path) const { return entries_.contains(fold(normalize(path))); }
 
 Result<std::vector<uint8_t>> Pak::read(const std::string& path) const {
     const std::string key = normalize(path);
-    auto it = entries_.find(key);
+    auto it = entries_.find(fold(key));
     if (it == entries_.end()) return makeError(err::IO_1, "\"" + key + "\" is not in the game archive");
     const Entry& e = it->second;
     std::vector<uint8_t> stored(e.stored);
@@ -126,12 +135,12 @@ Result<std::vector<uint8_t>> Pak::read(const std::string& path) const {
 }
 
 std::vector<std::string> Pak::list(const std::string& directory) const {
-    std::string prefix = normalize(directory);
+    std::string prefix = fold(normalize(directory));
     if (!prefix.empty()) prefix += "/";
     std::set<std::string> names;
-    for (const auto& [name, entry] : entries_) {
-        if (name.rfind(prefix, 0) != 0) continue;
-        const std::string rest = name.substr(prefix.size());
+    for (const auto& [folded, entry] : entries_) {
+        if (folded.rfind(prefix, 0) != 0) continue;
+        const std::string rest = entry.name.substr(prefix.size());
         const size_t slash = rest.find('/');
         names.insert(slash == std::string::npos ? rest : rest.substr(0, slash + 1));
     }
@@ -140,7 +149,7 @@ std::vector<std::string> Pak::list(const std::string& directory) const {
 
 std::vector<std::string> Pak::paths() const {
     std::vector<std::string> out;
-    for (const auto& [name, entry] : entries_) out.push_back(name);
+    for (const auto& [folded, entry] : entries_) out.push_back(entry.name);
     std::sort(out.begin(), out.end());
     return out;
 }
