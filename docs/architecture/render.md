@@ -103,3 +103,18 @@
 **bindless UAV 规则**：只通过堆索引使用的资源要有一次"touch"派发（`touch.slang` 管 SRV 状态，`hybrid_touch.slang` 用具名 RW 参数管 UAV 状态），否则 GPU 层不知道它们被用到。
 
 **已知限制**：NRD 路径没有 SIGMA，太阳阴影半影比 RR 路径软；光源网格由原子操作填充，列表顺序每次不同，所以混合模式的两次运行不逐像素一致（示例 32 的黄金图容差 0.09）；ReSTIR 只做直接光，间接光来自 DDGI + 一条漫反射射线；虚拟网格不进光追。
+
+## 实时路径追踪（P10，ADR 0013）
+
+`mode=pt` 在混合管线上换掉间接光：resolve pass 的标志位 128 让 `ptDiffuse`（余弦采样的一条路径）和 `ptSpecular`（GGX 可见法线采样的一条路径）代替混合模式的 `traceDiffuseGi` 和单次反射；路径顶点数由 EnvData 的 `ptBounces`（第 22 个字）传入。降噪、合成、DLSS 光线重建、ReSTIR DI 与混合模式完全相同（`hybridLike`）。
+
+| 部分 | 文件 | 做什么 |
+|---|---|---|
+| 共用的路径代码 | `ptcore.slang` | `ptSampleBsdf`（瓣选择 + GGX VNDF/余弦混合采样 + 吞吐量更新）、`ptPath`（发射 + 每个顶点的 `directLight` + 反弹 + Russian roulette）、`ptDiffuse`/`ptSpecular`（实时用的入口）。`pathtrace.slang`（参考）和 `resolve.slang`（实时）都只调这里，不再有自己的采样代码。 |
+| 静止累积 | `pt.ts`、`pt_accum.slang` | 视图键（相机视图/投影、灯、环境、场景版本、反弹数；去掉了抖动）不变时，resolve 写出的带噪帧加进 rgba32f 求和图（pass `ptaccum`，在降噪之前）；满 `accumulateAfter` 帧后 pass `ptshow` 把平均值写回 `hdr`（降噪被跳过，RR 路径仍走 upscale）。 |
+| 虚拟网格代理 | `scene/virtualmesh.ts`、`api_vgeo.cpp` | `rayProxy()` 用容器烘焙时的程序化来源（种类、种子）重新生成约 8192 个三角形的同形状网格，作为 `rayOnly` 的实例化网格进场景收集；renderer 对 `rayOnly` 的槽位不设光栅标志（不进可见度缓冲、前向列表、阴影级联），但在 TLAS 里。 |
+
+**一帧里的位置**：… → resolve → ptaccum → hybrid（降噪）→ ptshow → sky → forward → …
+
+**白炉测试**（`bench/scenes/furnace`）：均匀天空 L = 1 里的白色粗糙/光滑电介质与金属球，能量守恒时和背景一样亮；两种模式在四个球上都等于背景（206/206，容差 ±1）。**已知限制**：路径在最大反弹处截断，不补 DDGI，所以 `bounces` 小时间接光偏暗；二次顶点对发光网格没有 NEE。
+
