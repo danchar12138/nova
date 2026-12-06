@@ -22,7 +22,7 @@ set(CMAKE_CXX_FLAGS_DEBUG     "/Od /Zi")
 set(CMAKE_CXX_FLAGS_DEV       "/O2 /Zi")
 set(CMAKE_CXX_FLAGS_PROFILE   "/O2 /Zi")
 set(CMAKE_CXX_FLAGS_SHIPPING  "/O2 /GL /Zi")
-# Asan: a Dev build instrumented with AddressSanitizer (PLAN section 11.4); it builds the same code, nova_tests runs under it (nova test --config asan).
+# Asan: a Dev build instrumented with AddressSanitizer (PLAN section 11.4); it builds the same code, nova_tests runs under it (build/asan/bin/nova_tests.exe).
 set(CMAKE_CXX_FLAGS_ASAN      "/O1 /Zi /fsanitize=address")
 set(CMAKE_C_FLAGS_ASAN        "/O1 /Zi /fsanitize=address")
 set(CMAKE_EXE_LINKER_FLAGS_DEBUG     "/DEBUG")
