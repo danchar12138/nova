@@ -149,6 +149,12 @@
       "summary": "presets differ in ['ao', 'shadow']; shadow maps 1024 to 4096; key 1 selects low; auto resolves to ultra",
       "date": "2026-12-06",
       "commit": "6b87242"
+    },
+    "t25-package-game": {
+      "passed": true,
+      "summary": "10 pickups; package with version information, no sources or symbols, runs in a clean environment",
+      "date": "2026-12-06",
+      "commit": "70cebd1"
     }
   }
 }
