@@ -1,4 +1,6 @@
+#include "shader_cache.h"
 #include "nova/gpu/gpu.h"
+#include "nova/core/pak.h"
 
 #include <algorithm>
 #include <chrono>
@@ -6,6 +8,8 @@
 #include <format>
 #include <nlohmann/json.hpp>
 #include <regex>
+#include <set>
+#include <thread>
 
 #include "nova/core/log.h"
 
@@ -79,6 +83,7 @@ struct PipelineRes {
     std::string layoutJson;
     uint32_t threadGroup[3] = {1, 1, 1};
     uint32_t version = 1;  // bumped by every successful shader hot reload
+    const char* origin = "compiled";  // "compiled", "cache" or "prebuilt" (log only)
 };
 
 struct Slot {
@@ -150,13 +155,83 @@ nvrhi::SamplerAddressMode addressMode(const std::string& name) {
     return nvrhi::SamplerAddressMode::Clamp;
 }
 
+
+std::string joinStrings(const std::vector<std::string>& v, char sep) {
+    std::string out;
+    for (size_t i = 0; i < v.size(); ++i) out += (i ? std::string(1, sep) : std::string()) + v[i];
+    return out;
+}
+
+std::vector<std::string> splitString(const std::string& s, char sep) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (true) {
+        size_t at = s.find(sep, start);
+        out.push_back(s.substr(start, at == std::string::npos ? std::string::npos : at - start));
+        if (at == std::string::npos) break;
+        start = at + 1;
+    }
+    return out;
+}
+
+// One line of the pipeline manifest per pipeline description (tab separated).
+std::string descLine(const ComputePipelineDesc& c) {
+    return "C\t" + c.file + "\t" + c.entry + "\t" + c.name + "\t" + joinStrings(c.defines, '\x1f');
+}
+
+std::string descLine(const GraphicsPipelineDesc& g) {
+    return "G\t" + g.file + "\t" + g.vertexEntry + "\t" + g.meshEntry + "\t" + g.amplificationEntry + "\t" + g.pixelEntry + "\t" + joinStrings(g.colorFormats, ',') + "\t" +
+           g.depthFormat + "\t" + g.cull + "\t" + g.blend + "\t" + (g.depthTest ? "1" : "0") + "\t" + (g.depthWrite ? "1" : "0") + "\t" + g.depthCompare + "\t" +
+           (g.instanceInput ? "1" : "0") + "\t" + g.name;
+}
+
+bool parseDescLine(const std::string& line, ComputePipelineDesc& c, GraphicsPipelineDesc& g, bool& isGraphics) {
+    const std::vector<std::string> f = splitString(line, '\t');
+    if (f.size() == 5 && f[0] == "C") {
+        isGraphics = false;
+        c.file = f[1];
+        c.entry = f[2];
+        c.name = f[3];
+        c.defines = f[4].empty() ? std::vector<std::string>{} : splitString(f[4], '\x1f');
+        return true;
+    }
+    if (f.size() == 15 && f[0] == "G") {
+        isGraphics = true;
+        g.file = f[1];
+        g.vertexEntry = f[2];
+        g.meshEntry = f[3];
+        g.amplificationEntry = f[4];
+        g.pixelEntry = f[5];
+        g.colorFormats = f[6].empty() ? std::vector<std::string>{} : splitString(f[6], ',');
+        g.depthFormat = f[7];
+        g.cull = f[8];
+        g.blend = f[9];
+        g.depthTest = f[10] == "1";
+        g.depthWrite = f[11] == "1";
+        g.depthCompare = f[12];
+        g.instanceInput = f[13] == "1";
+        g.name = f[14];
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 struct Gpu::Impl {
     GpuDesc desc;
     nvrhi::IDevice* device = nullptr;
     std::unique_ptr<ShaderCompiler> compiler;
+    std::unique_ptr<ShaderCache> shaderCache;
     mutable std::mutex mutex;
+    // Serializes the NVRHI calls that create shaders and pipelines (the game thread and the warm-up thread both make them).
+    std::mutex createMutex;
+    // Pipelines built ahead by the warm-up thread (packaged games), by manifest line; each is handed out once.
+    std::mutex prebuiltMutex;
+    std::unordered_map<std::string, PipelineRes> prebuilt;
+    std::set<std::string> createdLines;
+    std::thread warmThread;
+    std::atomic<bool> stopWarm{false};
 
     nvrhi::BindingLayoutHandle pushLayout;
     nvrhi::BindingSetHandle pushSet;
@@ -363,7 +438,24 @@ struct Gpu::Impl {
             if (!g.amplificationEntry.empty()) requests.push_back({g.amplificationEntry, ShaderStage::Amplitude});
             if (!g.pixelEntry.empty()) requests.push_back({g.pixelEntry, ShaderStage::Pixel});
         }
-        auto compiled = compiler->compile(file, requests, out.isGraphics ? std::vector<std::string>{} : out.compute.defines);
+        const std::vector<std::string> defines = out.isGraphics ? std::vector<std::string>{} : out.compute.defines;
+        std::string cacheKey = portableShaderId(out.isGraphics ? out.graphics.file : out.compute.file) + "|";
+        for (const EntryPointRequest& rq : requests) cacheKey += rq.name + ":" + std::to_string(static_cast<int>(rq.stage)) + ",";
+        cacheKey += "|" + joinStrings(defines, ',');
+        Result<CompiledProgram> compiled = makeError(err::GPU_7, "no shader compiler");
+        if (shaderCache) {
+            if (auto hit = shaderCache->load(cacheKey)) {
+                compiled = std::move(*hit);
+                out.origin = "cache";
+            }
+        }
+        if (!compiled) {
+            if (!compiler) {
+                return makeError(err::GPU_7, "the shader " + file.generic_string() + " (" + cacheKey + ") is not in the packaged shader cache; run the game's recording pass again with `nova package`");
+            }
+            compiled = compiler->compile(file, requests, defines);
+            if (compiled && shaderCache) shaderCache->store(cacheKey, compiled.value());
+        }
         if (!compiled) return compiled.error();
         CompiledProgram& program = compiled.value();
         if (!program.diagnostics.empty()) {
@@ -373,6 +465,7 @@ struct Gpu::Impl {
         out.deps = program.dependencies;
         out.layoutJson = program.layoutJson;
         for (int i = 0; i < 3; ++i) out.threadGroup[i] = program.entryPoints[0].threadGroupSize[i];
+        std::lock_guard createLock(createMutex);
 
         if (!out.isGraphics) {
             nvrhi::ComputePipelineDesc pd;
@@ -452,6 +545,62 @@ struct Gpu::Impl {
         return {};
     }
 
+    // The shader file as the cache key names it: relative to the project's shaders/ or the engine's lib/shaders, so a package made on one machine finds its entries on another.
+    std::string portableShaderId(const std::string& file) const {
+        fs::path p(file);
+        if (!p.is_absolute()) return p.generic_string();
+        std::error_code ec;
+        for (auto [root, prefix] : {std::pair{desc.engineShaderDir, std::string("engine:")}, std::pair{desc.shaderDir, std::string()}}) {
+            if (root.empty()) continue;
+            fs::path rel = fs::relative(p, root, ec);
+            if (!ec && !rel.empty() && *rel.begin() != "..") return prefix + rel.generic_string();
+        }
+        return p.generic_string();
+    }
+
+    // ---- pipeline cache and warm-up (PLAN P14) ----------------------------------------------------------------------
+    bool takePrebuilt(const std::string& line, PipelineRes& out) {
+        std::lock_guard lock(prebuiltMutex);
+        auto it = prebuilt.find(line);
+        if (it == prebuilt.end()) return false;
+        out = std::move(it->second);
+        out.origin = "prebuilt";
+        prebuilt.erase(it);
+        return true;
+    }
+
+    void noteCreated(const std::string& line, const std::string& name, const char* origin, double ms) {
+        {
+            std::lock_guard lock(prebuiltMutex);
+            createdLines.insert(line);
+        }
+        if (shaderCache) shaderCache->record(line);
+        log::info("shader", "pipeline {} ready in {:.2f} ms ({})", name, ms, origin);
+    }
+
+    void warmUp() {
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::vector<std::string> lines = shaderCache->manifest();
+        size_t built = 0;
+        for (const std::string& line : lines) {
+            if (stopWarm.load()) return;
+            {
+                std::lock_guard lock(prebuiltMutex);
+                if (createdLines.contains(line) || prebuilt.contains(line)) continue;
+            }
+            PipelineRes res;
+            if (!parseDescLine(line, res.compute, res.graphics, res.isGraphics)) continue;
+            if (!buildPipeline(res)) continue;
+            std::lock_guard lock(prebuiltMutex);
+            if (!createdLines.contains(line)) {
+                prebuilt[line] = std::move(res);
+                ++built;
+            }
+        }
+        log::info("shader", "shader warm-up finished: {} of {} pipelines built in {:.0f} ms", built, lines.size(),
+                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+
     nvrhi::IFramebuffer* framebufferFor(const std::vector<nvrhi::ITexture*>& colors, nvrhi::ITexture* depth) {
         std::string key;
         for (nvrhi::ITexture* t : colors) key += std::format("{:p},", static_cast<void*>(t));
@@ -480,9 +629,14 @@ Result<std::unique_ptr<Gpu>> Gpu::create(const GpuDesc& desc) {
 
     std::vector<fs::path> search = {desc.engineShaderDir};
     if (!desc.shaderDir.empty()) search.push_back(desc.shaderDir);
-    auto compiler = ShaderCompiler::create(search);
-    if (!compiler) return compiler.error();
-    d.compiler = compiler.takeValue();
+    if (desc.packagedShaders || !desc.shaderCacheDir.empty()) {
+        d.shaderCache = std::make_unique<ShaderCache>(desc.packagedShaders ? std::filesystem::path() : desc.shaderCacheDir, desc.packagedShaders ? pak::mounted() : nullptr);
+    }
+    if (!desc.packagedShaders) {
+        auto compiler = ShaderCompiler::create(search);
+        if (!compiler) return compiler.error();
+        d.compiler = compiler.takeValue();
+    }
 
     nvrhi::BindingLayoutDesc pushDesc;
     pushDesc.visibility = nvrhi::ShaderType::All;
@@ -537,12 +691,18 @@ Result<std::unique_ptr<Gpu>> Gpu::create(const GpuDesc& desc) {
         d.blitSamplerIndex = slot.value();
         d.device->writeDescriptorTable(d.samplerTable, nvrhi::BindingSetItem::Sampler(d.blitSamplerIndex, d.blitSampler));
     }
+    if (desc.packagedShaders) {
+        Impl* impl = &d;
+        d.warmThread = std::thread([impl] { impl->warmUp(); });
+    }
     return self;
 }
 
 void Gpu::shutdown() {
     if (!impl_ || !impl_->device) return;
     Impl& d = *impl_;
+    d.stopWarm = true;
+    if (d.warmThread.joinable()) d.warmThread.join();
     std::lock_guard lock(d.mutex);
     d.pendingReadbacks.clear();
     for (auto& timers : d.passTimers) timers.clear();
@@ -756,12 +916,17 @@ Result<ResourceInfo> Gpu::createAccelStruct(const AccelStructDesc& desc) {
 
 Result<PipelineInfo> Gpu::createComputePipeline(const ComputePipelineDesc& desc) {
     Impl& d = *impl_;
+    const auto t0 = std::chrono::steady_clock::now();
     PipelineRes res;
-    res.compute = desc;
-    if (auto built = d.buildPipeline(res); !built) {
-        log::write(log::Level::Error, "shader", &err::SHADER_1, built.error().message, err::SHADER_1.hint, diagnosticSource(built.error().message));
-        return built.error();
+    const std::string line = descLine(desc);
+    if (!d.takePrebuilt(line, res)) {
+        res.compute = desc;
+        if (auto built = d.buildPipeline(res); !built) {
+            log::write(log::Level::Error, "shader", &err::SHADER_1, built.error().message, err::SHADER_1.hint, diagnosticSource(built.error().message));
+            return built.error();
+        }
     }
+    d.noteCreated(line, desc.name.empty() ? desc.file : desc.name, res.origin, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     PipelineInfo info;
     info.layoutJson = res.layoutJson;
     for (int i = 0; i < 3; ++i) info.threadGroup[i] = res.threadGroup[i];
@@ -774,13 +939,18 @@ Result<PipelineInfo> Gpu::createComputePipeline(const ComputePipelineDesc& desc)
 
 Result<PipelineInfo> Gpu::createGraphicsPipeline(const GraphicsPipelineDesc& desc) {
     Impl& d = *impl_;
+    const auto t0 = std::chrono::steady_clock::now();
     PipelineRes res;
-    res.isGraphics = true;
-    res.graphics = desc;
-    if (auto built = d.buildPipeline(res); !built) {
-        log::write(log::Level::Error, "shader", &err::SHADER_1, built.error().message, err::SHADER_1.hint, diagnosticSource(built.error().message));
-        return built.error();
+    const std::string line = descLine(desc);
+    if (!d.takePrebuilt(line, res)) {
+        res.isGraphics = true;
+        res.graphics = desc;
+        if (auto built = d.buildPipeline(res); !built) {
+            log::write(log::Level::Error, "shader", &err::SHADER_1, built.error().message, err::SHADER_1.hint, diagnosticSource(built.error().message));
+            return built.error();
+        }
     }
+    d.noteCreated(line, desc.name.empty() ? desc.file : desc.name, res.origin, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     PipelineInfo info;
     info.layoutJson = res.layoutJson;
     std::lock_guard lock(d.mutex);

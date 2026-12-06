@@ -1,0 +1,202 @@
+#include "shader_cache.h"
+
+#include <cstring>
+#include <format>
+#include <fstream>
+#include <sstream>
+
+namespace nova::gpu {
+
+namespace {
+
+constexpr char kMagic[4] = {'N', 'S', 'C', '1'};
+// Bump when the serialized layout or the compiler options change.
+constexpr const char* kCacheVersion = "nova-shader-cache-1";
+
+uint64_t fnv1a(const void* data, size_t size, uint64_t h = 1469598103934665603ull) {
+    const auto* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < size; ++i) {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+bool fileHash(const std::filesystem::path& file, uint64_t& out) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return false;
+    std::stringstream ss;
+    ss << in.rdbuf();
+    const std::string text = ss.str();
+    out = fnv1a(text.data(), text.size());
+    return true;
+}
+
+struct Writer {
+    std::vector<uint8_t> bytes;
+    void raw(const void* data, size_t size) {
+        const auto* p = static_cast<const uint8_t*>(data);
+        bytes.insert(bytes.end(), p, p + size);
+    }
+    template <typename T>
+    void put(T v) { raw(&v, sizeof v); }
+    void str(const std::string& s) {
+        put<uint32_t>(static_cast<uint32_t>(s.size()));
+        raw(s.data(), s.size());
+    }
+};
+
+struct Reader {
+    const uint8_t* p;
+    const uint8_t* end;
+    bool ok = true;
+    template <typename T>
+    T get() {
+        T v{};
+        if (p + sizeof(T) > end) { ok = false; return v; }
+        std::memcpy(&v, p, sizeof v);
+        p += sizeof v;
+        return v;
+    }
+    std::string str() {
+        const uint32_t n = get<uint32_t>();
+        if (!ok || p + n > end) { ok = false; return {}; }
+        std::string s(reinterpret_cast<const char*>(p), n);
+        p += n;
+        return s;
+    }
+    std::vector<uint8_t> bytes() {
+        const uint32_t n = get<uint32_t>();
+        if (!ok || p + n > end) { ok = false; return {}; }
+        std::vector<uint8_t> v(p, p + n);
+        p += n;
+        return v;
+    }
+};
+
+}  // namespace
+
+std::string ShaderCache::entryName(const std::string& key) const {
+    const std::string full = std::string(kCacheVersion) + "|" + key;
+    const uint64_t a = fnv1a(full.data(), full.size());
+    const uint64_t b = fnv1a(full.data(), full.size(), 0x9E3779B97F4A7C15ull);
+    return std::format("{:016x}{:016x}.nsc", a, b);
+}
+
+std::optional<CompiledProgram> ShaderCache::load(const std::string& key) const {
+    std::vector<uint8_t> blob;
+    const std::string name = entryName(key);
+    if (archive_) {
+        auto bytes = archive_->read("shadercache/" + name);
+        if (!bytes) return std::nullopt;
+        blob = std::move(bytes.value());
+    } else {
+        if (dir_.empty()) return std::nullopt;
+        std::ifstream in(dir_ / name, std::ios::binary);
+        if (!in) return std::nullopt;
+        blob.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    Reader r{blob.data(), blob.data() + blob.size()};
+    char magic[4];
+    for (char& c : magic) c = static_cast<char>(r.get<uint8_t>());
+    if (!r.ok || std::memcmp(magic, kMagic, 4) != 0) return std::nullopt;
+    if (r.str() != key) return std::nullopt;
+    CompiledProgram program;
+    const uint32_t entries = r.get<uint32_t>();
+    for (uint32_t i = 0; i < entries && r.ok; ++i) {
+        CompiledEntryPoint e;
+        e.name = r.str();
+        e.stage = static_cast<ShaderStage>(r.get<uint32_t>());
+        for (uint32_t& g : e.threadGroupSize) g = r.get<uint32_t>();
+        e.dxil = r.bytes();
+        program.entryPoints.push_back(std::move(e));
+    }
+    program.layoutJson = r.str();
+    const uint32_t deps = r.get<uint32_t>();
+    for (uint32_t i = 0; i < deps && r.ok; ++i) {
+        const std::string path = r.str();
+        const uint64_t hash = r.get<uint64_t>();
+        if (archive_) continue;  // a packaged game has no sources to compare with
+        uint64_t now = 0;
+        if (!fileHash(std::filesystem::path(std::u8string(path.begin(), path.end())), now) || now != hash) return std::nullopt;
+        program.dependencies.push_back(std::filesystem::path(std::u8string(path.begin(), path.end())));
+    }
+    if (!r.ok) return std::nullopt;
+    return program;
+}
+
+void ShaderCache::store(const std::string& key, const CompiledProgram& program) const {
+    if (archive_ || dir_.empty()) return;
+    Writer w;
+    w.raw(kMagic, 4);
+    w.str(key);
+    w.put<uint32_t>(static_cast<uint32_t>(program.entryPoints.size()));
+    for (const CompiledEntryPoint& e : program.entryPoints) {
+        w.str(e.name);
+        w.put<uint32_t>(static_cast<uint32_t>(e.stage));
+        for (uint32_t g : e.threadGroupSize) w.put<uint32_t>(g);
+        w.put<uint32_t>(static_cast<uint32_t>(e.dxil.size()));
+        w.raw(e.dxil.data(), e.dxil.size());
+    }
+    w.str(program.layoutJson);
+    w.put<uint32_t>(static_cast<uint32_t>(program.dependencies.size()));
+    for (const auto& dep : program.dependencies) {
+        const std::u8string u8 = dep.u8string();
+        uint64_t hash = 0;
+        fileHash(dep, hash);
+        w.str(std::string(u8.begin(), u8.end()));
+        w.put<uint64_t>(hash);
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dir_, ec);
+    const std::filesystem::path tmp = dir_ / (entryName(key) + ".tmp");
+    {
+        std::ofstream out(tmp, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(w.bytes.data()), static_cast<std::streamsize>(w.bytes.size()));
+    }
+    std::filesystem::rename(tmp, dir_ / entryName(key), ec);
+    if (ec) std::filesystem::remove(tmp, ec);
+}
+
+void ShaderCache::record(const std::string& line) {
+    if (archive_ || dir_.empty()) return;
+    std::lock_guard lock(mutex_);
+    if (!manifestRead_) {
+        manifestRead_ = true;
+        std::ifstream in(dir_ / "pipelines.txt");
+        for (std::string l; std::getline(in, l);) recorded_.push_back(l);
+    }
+    for (const std::string& l : recorded_) {
+        if (l == line) return;
+    }
+    recorded_.push_back(line);
+    std::error_code ec;
+    std::filesystem::create_directories(dir_, ec);
+    std::ofstream out(dir_ / "pipelines.txt", std::ios::app);
+    out << line << "\n";
+}
+
+std::vector<std::string> ShaderCache::manifest() const {
+    std::vector<std::string> lines;
+    std::string text;
+    if (archive_) {
+        auto bytes = archive_->read("shadercache/pipelines.txt");
+        if (!bytes) return lines;
+        text.assign(bytes.value().begin(), bytes.value().end());
+    } else {
+        if (dir_.empty()) return lines;
+        std::ifstream in(dir_ / "pipelines.txt");
+        if (!in) return lines;
+        std::stringstream ss;
+        ss << in.rdbuf();
+        text = ss.str();
+    }
+    std::stringstream ss(text);
+    for (std::string l; std::getline(ss, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        if (!l.empty()) lines.push_back(l);
+    }
+    return lines;
+}
+
+}  // namespace nova::gpu

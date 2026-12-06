@@ -21,11 +21,12 @@ endif()
 set(CMAKE_CXX_FLAGS_DEBUG     "/Od /Zi")
 set(CMAKE_CXX_FLAGS_DEV       "/O2 /Zi")
 set(CMAKE_CXX_FLAGS_PROFILE   "/O2 /Zi")
-set(CMAKE_CXX_FLAGS_SHIPPING  "/O2 /GL")
+set(CMAKE_CXX_FLAGS_SHIPPING  "/O2 /GL /Zi")
 set(CMAKE_EXE_LINKER_FLAGS_DEBUG     "/DEBUG")
 set(CMAKE_EXE_LINKER_FLAGS_DEV       "/DEBUG")
 set(CMAKE_EXE_LINKER_FLAGS_PROFILE   "/DEBUG")
-set(CMAKE_EXE_LINKER_FLAGS_SHIPPING  "/LTCG")
+# The PDB is written for offline symbolization of crash reports (nova crash symbolize) and is never part of a package.
+set(CMAKE_EXE_LINKER_FLAGS_SHIPPING  "/LTCG /DEBUG /OPT:REF /OPT:ICF")
 
 string(TOUPPER "${CMAKE_BUILD_TYPE}" NOVA_CONFIG_UPPER)
 

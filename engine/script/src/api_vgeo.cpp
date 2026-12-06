@@ -122,7 +122,7 @@ fs::path projectPath(const std::string& path) {
     const HostServices* s = bindingContext().services;
     fs::path p = fs::path(std::u8string(path.begin(), path.end()));
     if (p.is_relative() && s) p = s->projectDir / p;
-    return p;
+    return mapUserPath(p);
 }
 
 template <class T>
@@ -138,7 +138,8 @@ Result<VgBakeResult> vgBakeProcedural(const std::string& path, const std::vector
                                       const std::vector<uint32_t>& triangles, bool compress, uint32_t threads) {
     const HostServices* s = bindingContext().services;
     const fs::path out = projectPath(path);
-    if (!s || out.generic_string().find("/.nova/") == std::string::npos)
+    const bool inUserDir = s && !s->userDir.empty() && out.generic_string().rfind(s->userDir.generic_string(), 0) == 0;
+    if (!s || (!inUserDir && out.generic_string().find("/.nova/") == std::string::npos))
         return makeError(err::ASSET_2, "virtual geometry containers are written under <project>/.nova/ (got '" + path + "')");
     if (kinds.size() != seeds.size() || kinds.size() != triangles.size())
         return makeError(err::ASSET_1, "vgBakeProcedural: kinds, seeds and triangles need one element per mesh");

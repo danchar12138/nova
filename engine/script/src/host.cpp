@@ -17,6 +17,7 @@
 #include "../api/audio_api.h"
 #include "../api/sim_api.h"
 #include "nova/core/log.h"
+#include "nova/core/pak.h"
 #include "nova/platform/file_watch.h"
 #include "nova/platform/process.h"
 #include "inspector.h"
@@ -369,6 +370,11 @@ v8::MaybeLocal<v8::Value> runScript(Host::Impl& impl, const std::string& source,
 Result<void> bundleProject(Host::Impl& impl) {
     const HostConfig& cfg = impl.cfg;
     std::error_code ec;
+    impl.bundlePath = (cfg.cacheDir / "main.js").lexically_normal();
+    if (pak::mounted() && pak::mounted()->exists("main.js")) {
+        log::info("script", "using the packaged script bundle");
+        return {};
+    }
     fs::create_directories(cfg.cacheDir, ec);
     fs::path entry = cfg.projectDir / cfg.entry;
     if (!fs::exists(entry)) {
@@ -467,16 +473,28 @@ bool runBundle(Host::Impl& impl) {
     v8::TryCatch tryCatch(isolate);
 
     bool ok = false;
-    std::string source = readFile(impl.bundlePath, &ok);
+    std::string source;
+    std::vector<uint8_t> codeCache;
+    if (pak::mounted() && pak::mounted()->exists("main.js")) {
+        auto bytes = pak::mounted()->read("main.js");
+        ok = bool(bytes);
+        if (ok) source.assign(bytes.value().begin(), bytes.value().end());
+        if (auto cached = pak::mounted()->read("main.jscache")) codeCache = std::move(cached.value());
+    } else {
+        source = readFile(impl.bundlePath, &ok);
+    }
     if (!ok) {
         log::error(err::SCRIPT_2, "script", "cannot read bundle {}", impl.bundlePath.string());
         return false;
     }
     std::string name = scriptUrl(impl.bundlePath);
     v8::ScriptOrigin origin(fromUtf8(isolate, name), 0, 0, false, -1, v8::Local<v8::Value>(), false, false, true);
-    v8::ScriptCompiler::Source scriptSource(fromUtf8(isolate, source), origin);
+    // The V8 code cache of a packaged game (PLAN P14): compiled once while packaging (NOVA_CODE_CACHE_OUT), consumed at start.
+    v8::ScriptCompiler::CachedData* cachedData =
+        codeCache.empty() ? nullptr : new v8::ScriptCompiler::CachedData(codeCache.data(), static_cast<int>(codeCache.size()), v8::ScriptCompiler::CachedData::BufferNotOwned);
+    v8::ScriptCompiler::Source scriptSource(fromUtf8(isolate, source), origin, cachedData);
     v8::Local<v8::Module> module;
-    if (!v8::ScriptCompiler::CompileModule(isolate, &scriptSource).ToLocal(&module)) {
+    if (!v8::ScriptCompiler::CompileModule(isolate, &scriptSource, cachedData ? v8::ScriptCompiler::kConsumeCodeCache : v8::ScriptCompiler::kNoCompileOptions).ToLocal(&module)) {
         reportException(impl, tryCatch, err::SCRIPT_2, "compiling the bundle");
         return false;
     }
@@ -498,6 +516,15 @@ bool runBundle(Host::Impl& impl) {
             reportException(impl, tryCatch, err::SCRIPT_3, "running the bundle");
             promise->MarkAsHandled();
             return false;
+        }
+    }
+    if (cachedData && cachedData->rejected) log::warn(err::SCRIPT_2, "script", "the V8 code cache of the packaged bundle was rejected (different V8 build?); compiled from source");
+    if (const char* out = std::getenv("NOVA_CODE_CACHE_OUT"); out && *out) {
+        std::unique_ptr<v8::ScriptCompiler::CachedData> cache(v8::ScriptCompiler::CreateCodeCache(module->GetUnboundModuleScript()));
+        if (cache) {
+            std::ofstream file(out, std::ios::binary);
+            file.write(reinterpret_cast<const char*>(cache->data), cache->length);
+            log::info("script", "wrote the V8 code cache ({} bytes) to {}", cache->length, out);
         }
     }
     return true;
@@ -712,6 +739,13 @@ std::string Host::simResult() const { return api::simResultJson(); }
 bool Host::simFinished() const { return api::simFinished(); }
 bool Host::simHeld() const { return api::simHeld(); }
 int64_t Host::lastLoadUnixMs() const { return impl_->lastLoadMs; }
+
+double Host::heapUsedMB() const {
+    if (!impl_ || !impl_->isolate) return 0;
+    v8::HeapStatistics stats;
+    impl_->isolate->GetHeapStatistics(&stats);
+    return static_cast<double>(stats.used_heap_size()) / (1024.0 * 1024.0);
+}
 
 Result<std::string> Host::eval(const std::string& source, const std::string& name) {
     Impl& impl = *impl_;

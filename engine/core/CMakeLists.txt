@@ -3,6 +3,7 @@ add_library(nova_core STATIC
   src/fatal.cpp
   src/image_io.cpp
   src/log.cpp
+  src/pak.cpp
   src/tasks.cpp
   src/version.cpp)
 nova_configure_target(nova_core)

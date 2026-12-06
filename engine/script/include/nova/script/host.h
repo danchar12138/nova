@@ -41,6 +41,8 @@ struct HostServices {
     gpu::Gpu* gpu = nullptr;
     std::filesystem::path projectDir;   // sandbox root for fs/asset calls
     std::filesystem::path engineDir;    // engine repository root (read only)
+    /// Packaged game (PLAN P14): files are read from the mounted game archive first, and `.nova/` and `saves/` live in this writable user directory instead of next to the executable.
+    std::filesystem::path userDir;
     /// Called with the changed .slang / .slangh files so the GPU layer can recompile affected shaders.
     std::function<void(const std::vector<std::filesystem::path>&)> shadersChanged;
 };
@@ -78,6 +80,9 @@ public:
     /// Evaluates a script snippet in the current context and returns the result converted to a string (for tests and
     /// `ctl eval`). Exceptions are returned as errors with the mapped TS position.
     Result<std::string> eval(const std::string& source, const std::string& name = "eval");
+
+    /// Megabytes of the V8 heap in use (the soak test of nova package logs it to tell script garbage from native growth).
+    double heapUsedMB() const;
 
     /// Runs a garbage collection (requires exposeGc).
     void collectGarbage();
