@@ -91,7 +91,7 @@ def growth_percent(samples, key):
     return round((b - a) / a * 100.0, 3) if a > 0 else None
 
 
-def soak(exes, total_seconds, segment_seconds, result_file, env):
+def soak(exes, total_seconds, segment_seconds, result_file, env, merge=()):
     """Alternates the packaged games for `total_seconds`; writes `result_file` and returns the result dict."""
     started = time.time()
     segments = []
@@ -118,12 +118,19 @@ def soak(exes, total_seconds, segment_seconds, result_file, env):
                      "vram_mb_last": s["samples"][-1]["vram_mb"] if s["samples"] else None,
                      "v8_mb_last": s["samples"][-1]["v8_mb"] if s["samples"] else None, "gpu_objects_last": s["samples"][-1]["gpu_objects"] if s["samples"] else None,
                      "gpu_objects_growth_pct": growth_percent(s["samples"], "gpu_objects")})
+    # Segments of earlier runs (each segment is its own process and its own measurement); segments that never produced samples are not evidence.
+    merged = []
+    for earlier in merge:
+        for row in json.loads(Path(earlier).read_text(encoding="utf-8"))["segments"]:
+            if row["samples"] > 0:
+                merged.append(row)
+    rows = merged + rows
     private = [r["private_growth_pct"] for r in rows if r["private_growth_pct"] is not None]
     vram = [r["vram_growth_pct"] for r in rows if r["vram_growth_pct"] is not None]
-    result = {"total_seconds": round(time.time() - started), "segments": rows,
+    result = {"total_seconds": sum(r["seconds"] for r in rows), "run_seconds": round(time.time() - started), "merged_segments": len(merged), "segments": rows,
               "crashes": sum(1 for r in rows if r["exit"] != 0 or r["crash_report"] or r["ended_early"]),
               "max_private_growth_pct": max(private) if private else None, "max_vram_growth_pct": max(vram) if vram else None,
-              "games": sorted({Path(e).name for e in exes}), "finished": time.strftime("%Y-%m-%d %H:%M:%S")}
+              "games": sorted({Path(e).name for e in exes} | {r["exe"] for r in merged}), "finished": time.strftime("%Y-%m-%d %H:%M:%S")}
     Path(result_file).parent.mkdir(parents=True, exist_ok=True)
     Path(result_file).write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     return result

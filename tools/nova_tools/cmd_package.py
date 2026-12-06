@@ -41,18 +41,18 @@ LICENSE_DIRS = {"SDL3": "sdl", "NVRHI": "nvrhi", "enkiTS": "enkits", "efsw": "ef
 
 
 def parse(argv):
-    opts = {"also": [], "segment": 600, "result": None, "project": None, "out": None, "name": None, "frames": None, "record": True, "verify": False, "soak": 0, "config": "shipping"}
+    opts = {"merge": [], "also": [], "segment": 600, "result": None, "project": None, "out": None, "name": None, "frames": None, "record": True, "verify": False, "soak": 0, "config": "shipping"}
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a in ("--out", "--name", "--frames", "--soak", "--config", "--also", "--segment", "--result"):
+        if a in ("--out", "--name", "--frames", "--soak", "--config", "--also", "--segment", "--result", "--merge"):
             if i + 1 >= len(argv):
                 raise ValueError(f"{a} needs a value")
             value = argv[i + 1]
             i += 1
             key = a[2:]
-            if key == "also":
-                opts["also"].append(value)
+            if key in ("also", "merge"):
+                opts[key].append(value)
             else:
                 opts[key] = int(value) if key in ("frames", "soak", "segment") else value
         elif a == "--no-record":
@@ -362,7 +362,7 @@ def main(args):
                 log(f"{exe.parent} is not a complete package (no data\game.pak): run nova package {project} again")
                 return summary("package", "error", EXIT_ERROR, message=f"{exe.parent} is incomplete")
             exes.append(exe)
-        result = package_soak.soak(exes, opts["soak"], opts["segment"], opts["result"] or REPO / "docs" / "acceptance" / "P14-soak.json", clean_env())
+        result = package_soak.soak(exes, opts["soak"], opts["segment"], opts["result"] or REPO / "docs" / "acceptance" / "P14-soak.json", clean_env(), opts["merge"])
         ok = result["crashes"] == 0 and (result["max_private_growth_pct"] or 0) < 2 and (result["max_vram_growth_pct"] or 0) < 2
         return summary("package", "soak-ok" if ok else "soak-failed", 0 if ok else 2, **{k: v for k, v in result.items() if k != "segments"})
     try:

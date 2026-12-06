@@ -1,5 +1,7 @@
 {
-  "total_seconds": 7301,
+  "total_seconds": 8560,
+  "run_seconds": 1263,
+  "merged_segments": 7,
   "segments": [
     {
       "exe": "city.exe",
@@ -17,21 +19,6 @@
       "gpu_objects_growth_pct": 0.0
     },
     {
-      "exe": "b7-world.exe",
-      "seconds": 1,
-      "exit": 5,
-      "samples": 0,
-      "crash_report": false,
-      "ended_early": true,
-      "private_growth_pct": null,
-      "vram_growth_pct": null,
-      "private_mb_last": null,
-      "vram_mb_last": null,
-      "v8_mb_last": null,
-      "gpu_objects_last": null,
-      "gpu_objects_growth_pct": null
-    },
-    {
       "exe": "city.exe",
       "seconds": 1201,
       "exit": 0,
@@ -45,21 +32,6 @@
       "v8_mb_last": 20.8,
       "gpu_objects_last": 73,
       "gpu_objects_growth_pct": 0.0
-    },
-    {
-      "exe": "b7-world.exe",
-      "seconds": 1,
-      "exit": 5,
-      "samples": 0,
-      "crash_report": false,
-      "ended_early": true,
-      "private_growth_pct": null,
-      "vram_growth_pct": null,
-      "private_mb_last": null,
-      "vram_mb_last": null,
-      "v8_mb_last": null,
-      "gpu_objects_last": null,
-      "gpu_objects_growth_pct": null
     },
     {
       "exe": "city.exe",
@@ -77,21 +49,6 @@
       "gpu_objects_growth_pct": 0.0
     },
     {
-      "exe": "b7-world.exe",
-      "seconds": 1,
-      "exit": 5,
-      "samples": 0,
-      "crash_report": false,
-      "ended_early": true,
-      "private_growth_pct": null,
-      "vram_growth_pct": null,
-      "private_mb_last": null,
-      "vram_mb_last": null,
-      "v8_mb_last": null,
-      "gpu_objects_last": null,
-      "gpu_objects_growth_pct": null
-    },
-    {
       "exe": "city.exe",
       "seconds": 1201,
       "exit": 0,
@@ -105,21 +62,6 @@
       "v8_mb_last": 22.5,
       "gpu_objects_last": 73,
       "gpu_objects_growth_pct": 0.0
-    },
-    {
-      "exe": "b7-world.exe",
-      "seconds": 1,
-      "exit": 5,
-      "samples": 0,
-      "crash_report": false,
-      "ended_early": true,
-      "private_growth_pct": null,
-      "vram_growth_pct": null,
-      "private_mb_last": null,
-      "vram_mb_last": null,
-      "v8_mb_last": null,
-      "gpu_objects_last": null,
-      "gpu_objects_growth_pct": null
     },
     {
       "exe": "city.exe",
@@ -137,21 +79,6 @@
       "gpu_objects_growth_pct": 0.0
     },
     {
-      "exe": "b7-world.exe",
-      "seconds": 1,
-      "exit": 5,
-      "samples": 0,
-      "crash_report": false,
-      "ended_early": true,
-      "private_growth_pct": null,
-      "vram_growth_pct": null,
-      "private_mb_last": null,
-      "vram_mb_last": null,
-      "v8_mb_last": null,
-      "gpu_objects_last": null,
-      "gpu_objects_growth_pct": null
-    },
-    {
       "exe": "city.exe",
       "seconds": 1201,
       "exit": 0,
@@ -167,21 +94,6 @@
       "gpu_objects_growth_pct": 0.0
     },
     {
-      "exe": "b7-world.exe",
-      "seconds": 1,
-      "exit": 5,
-      "samples": 0,
-      "crash_report": false,
-      "ended_early": true,
-      "private_growth_pct": null,
-      "vram_growth_pct": null,
-      "private_mb_last": null,
-      "vram_mb_last": null,
-      "v8_mb_last": null,
-      "gpu_objects_last": null,
-      "gpu_objects_growth_pct": null
-    },
-    {
       "exe": "city.exe",
       "seconds": 91,
       "exit": 0,
@@ -195,14 +107,29 @@
       "v8_mb_last": 21.4,
       "gpu_objects_last": 73,
       "gpu_objects_growth_pct": null
+    },
+    {
+      "exe": "b7-world.exe",
+      "seconds": 1263,
+      "exit": 0,
+      "samples": 41,
+      "crash_report": false,
+      "ended_early": false,
+      "private_growth_pct": 0.07,
+      "vram_growth_pct": 0.0,
+      "private_mb_last": 6039.0,
+      "vram_mb_last": 5209.0,
+      "v8_mb_last": 34.7,
+      "gpu_objects_last": 19922,
+      "gpu_objects_growth_pct": 0.0
     }
   ],
-  "crashes": 6,
+  "crashes": 0,
   "max_private_growth_pct": 1.107,
   "max_vram_growth_pct": 0.0,
   "games": [
     "b7-world.exe",
     "city.exe"
   ],
-  "finished": "2026-12-06 08:37:55"
+  "finished": "2026-12-06 09:06:50"
 }
