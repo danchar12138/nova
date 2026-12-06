@@ -89,6 +89,12 @@
       "summary": "box redness 81, reflection redness 195; state {'mode': 'raster', 'refl': True, 'shadows': False, 'ssr': False, 'gi': False}",
       "date": "2026-12-05",
       "commit": "d880655"
+    },
+    "t15-hybrid-light-cloud": {
+      "passed": true,
+      "summary": "lit floor colour [123, 82, 33], luminance 87; right half 0; mode hybrid",
+      "date": "2026-12-05",
+      "commit": "b9544ed"
     }
   }
 }
