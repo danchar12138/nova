@@ -11,7 +11,7 @@ import {
 import type { Mesh } from "../scene/mesh";
 import type { Texture } from "../scene/texture";
 
-export const FRAME_DATA_FLOATS = 120;
+export const FRAME_DATA_FLOATS = 124;
 export const INSTANCE_FLOATS = 56;
 /** True for materials that need the forward pass because they refract the opaque scene (MeshPhysicalMaterial with transmission). */
 export function isRefractive(material: Material): boolean {

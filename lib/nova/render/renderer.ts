@@ -205,6 +205,11 @@ export class Renderer {
     readonly effects = new PostStack();
     /** Effects on the anti-aliased HDR image at output resolution, before tone mapping (bloom, depth of field, motion blur, grading). */
     readonly post = new PostStack();
+    /**
+     * Surface weather of the whole scene: `wetness` darkens and glosses surfaces (puddles on flat ground), `snow` covers upward facing
+     * surfaces, `rain` is only for effects that read it. Usually driven by a {@link Weather} controller. All 0..1.
+     */
+    readonly surfaceWeather = { wetness: 0, snow: 0, rain: 0 };
     /** Lens and sensor numbers: exposure (when `physicalExposure` is on), depth of field and motion blur follow from them. */
     readonly physicalCamera: PhysicalCameraSettings = { focalLength: 35, aperture: 8, shutter: 1 / 125, iso: 100, focusDistance: 10, sensorWidth: 36 };
     private readonly postResources = new PostResources();
@@ -1134,6 +1139,7 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[22] = Math.max(1, Math.floor(this.pt.bounces));
         new Uint32Array(this.envData.buffer)[20] = this.hybridLike && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         new Uint32Array(this.envData.buffer)[17] = this.refractive ? this.refraction.ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
+        new Uint32Array(this.envData.buffer)[23] = (Math.round(Math.min(1, Math.max(0, this.surfaceWeather.wetness)) * 65535) | (Math.round(Math.min(1, Math.max(0, this.surfaceWeather.snow)) * 65535) << 16)) >>> 0;
         this.envBuffer!.write(this.envData);
         const bg = scene.background;
         f.set(env && scene.backgroundEnvironment ? [0, 0, 0, 2] : bg ? [bg.r, bg.g, bg.b, 1] : [0, 0, 0, 0], 108);
@@ -1141,6 +1147,7 @@ export class Renderer {
         u[113] = this.frameIndex;
         u[114] = Math.max(0, DEBUG_VIEWS.indexOf(this.debugView));
         f[115] = time.elapsed;
+        f.set([this.surfaceWeather.wetness, this.surfaceWeather.snow, this.surfaceWeather.rain, 0], 120);
         this.frameBuffer = growBuffer(this.frameBuffer, f.byteLength, "nova frame", FRAME_DATA_FLOATS * 4);
         this.frameBuffer.write(f);
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr" || renderConfig.frameGeneration > 1) this.packUpscalerConstants(camera, viewProj, cam);
@@ -1589,7 +1596,7 @@ export class Renderer {
         const self = this;
         return {
             width, height, renderWidth: this.renderWidth, renderHeight: this.renderHeight, frame, time: time.elapsed, deltaTime: time.delta,
-            frameBuffer: this.frameBuffer!, depth: this.depth, motion: this.motion, exposure: this.exposureState,
+            frameBuffer: this.frameBuffer!, env: this.envBuffer!, depth: this.depth, motion: this.motion, exposure: this.exposureState,
             focal: this.projFocal, perspective: this.perspective, camera: this.physicalCamera,
             acquire: (w = width, h = height) => res.acquire(w, h),
             release: (t) => res.release(t),

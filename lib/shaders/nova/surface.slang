@@ -6,6 +6,7 @@ import nova.envlight;
 import nova.decals;
 import nova.vgeo;
 import nova.matfx;
+import nova.weatherfx;
 
 struct Barycentrics
 {
@@ -198,6 +199,8 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     o.s.ior = m.ior;
     o.s.opacity = base.a;
     applyMaterialExt(m, t, bt, o.s);
+    if ((m.flags & 2u) == 0)
+        applyWeather(f.weather, position, o.s);
     o.s.transmission = m.transmission.x;
     o.position = position;
     o.viewDir = viewDir;
