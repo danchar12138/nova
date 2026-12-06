@@ -15,7 +15,7 @@ class Field {
         for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
             const x = (i - HALF + 0.5) * CELL, z = (j - HALF + 0.5) * CELL;
             let ok = Math.hypot(x, z) < WORLD_RADIUS - 2.5;
-            if (ok) g.world.near(x, z, 3, (o) => { if (Math.hypot(x - o.x, z - o.z) < o.r + 0.95) ok = false; });
+            if (ok) g.world.near(x, z, 3, (o) => { if (Math.hypot(x - o.x, z - o.z) < o.r + 0.7) ok = false; });
             free[j * N + i] = ok ? 1 : 0;
         }
         const queue: number[] = [];
@@ -61,7 +61,10 @@ export class Bot {
     private field: Field | null = null;
     private fieldKey = "";
     /** `skill` 0..1 scales how far it shoots and whether it dashes away. */
-    constructor(private readonly g: Game, private readonly skill = 1) {}
+    constructor(private g: Game, readonly skill = 1) {}
+
+    /** Plays another game (a new round). */
+    reset(g: Game): void { this.g = g; this.field = null; this.fieldKey = ""; }
 
     controls(): Controls {
         const g = this.g;
@@ -81,10 +84,19 @@ export class Bot {
             this.field = new Field(g, goal.x, goal.z, g.nearestShard() >= 0 ? 2.2 : 1.8);
         }
         const gd = Math.hypot(goal.x - g.x, goal.z - g.z);
-        const holding = g.extractionOpen && g.nearestShard() < 0 && gd < 1.8;
+        const attuning = g.attuning >= 0;
+        const holding = (g.extractionOpen && g.nearestShard() < 0 && gd < 1.8) || (attuning && gd < 3.2);
+        if (attuning && gd < 3.2 && this.skill > 0.5) {
+            // circle the shard while it attunes, and move away from the closest enemy
+            const t = g.time * 1.3;
+            c.moveX = Math.cos(t);
+            c.moveZ = Math.sin(t);
+            if (gd > 2.6) { c.moveX += ((goal.x - g.x) / gd) * 0.8; c.moveZ += ((goal.z - g.z) / gd) * 0.8; }
+        }
         if (!holding) {
             const dir = this.field!.direction(g.x, g.z);
             if (dir) { c.moveX = dir[0]; c.moveZ = dir[1]; }
+            else if (gd > 0.1) { c.moveX = (goal.x - g.x) / gd; c.moveZ = (goal.z - g.z) / gd; }
         }
         if (target) {
             c.aim = Math.atan2(target.x - g.x, target.z - g.z);
@@ -95,7 +107,7 @@ export class Bot {
         if (close >= 3 || (g.hp < 40 && close >= 1)) c.nova = true;
         if (veryClose > 0 && this.skill > 0.3) c.dash = true;
         // while enemies press right on top of us, step away from the closest one
-        if (target && target.d < 3.0 && !holding) {
+        if (target && target.d < 3.0 && !attuning) {
             const bx = g.x - target.x, bz = g.z - target.z, bl = Math.hypot(bx, bz) || 1;
             c.moveX = c.moveX * 0.6 + (bx / bl) * 0.6;
             c.moveZ = c.moveZ * 0.6 + (bz / bl) * 0.6;

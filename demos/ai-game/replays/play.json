@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "seed": 1,
+  "events": [
+    { "frame": 5, "type": "key", "key": "Return", "down": true },
+    { "frame": 6, "type": "key", "key": "Return", "down": false },
+    { "frame": 20, "type": "mouse_move", "x": 1300, "y": 380 },
+    { "frame": 30, "type": "key", "key": "W", "down": true },
+    { "frame": 240, "type": "key", "key": "W", "down": false },
+    { "frame": 250, "type": "mouse_button", "button": 1, "down": true, "x": 1300, "y": 380 }
+  ],
+  "checks": [
+    { "frame": 25, "eval": "appMode", "equals": "playing" }
+  ]
+}

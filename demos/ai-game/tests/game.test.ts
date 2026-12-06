@@ -62,21 +62,33 @@ describe("movement and interaction", () => {
         expect(h.dashCd).toBeGreaterThan(0);
     });
 
-    it("taking a shard scores, heals and restores the nova blast", () => {
+    it("standing next to a shard attunes it; taking it scores, heals and restores the nova blast", () => {
         const g = new Game({ seed: 9, spawns: false });
         const s = g.world.shards[0]!;
-        g.x = s.x + 1.5;
-        g.z = s.z + 1.5;
+        g.x = s.x + 2.2;
+        g.z = s.z + 2.2;
         g.hp = 50;
         g.novaCd = 7;
-        g.step(DT, NO_CONTROLS);
+        run(g, 60 * 4);
+        expect(g.shardsCollected).toBe(0);
+        expect(g.attune[0]!).toBeGreaterThan(0.3);
+        expect(g.events.some((e) => e.type === "attune")).toBe(true);
+        // walking away lets the attunement fade
+        g.x = s.x + 12;
+        g.z = s.z;
+        const before = g.attune[0]!;
+        run(g, 60);
+        expect(g.attune[0]!).toBeLessThan(before);
+        g.x = s.x + 2.2;
+        g.z = s.z + 2.2;
+        run(g, 60 * 12);
         expect(g.shardsCollected).toBe(1);
         expect(g.score).toBe(1000);
-        expect(g.hp).toBe(65);
+        expect(g.hp).toBeGreaterThanOrEqual(65);
         expect(g.novaCd).toBe(0);
         expect(g.events.some((e) => e.type === "shard")).toBe(true);
         // the same shard cannot be taken twice
-        run(g, 30);
+        run(g, 60 * 12);
         expect(g.shardsCollected).toBe(1);
     });
 });
@@ -140,7 +152,7 @@ describe("win and lose", () => {
         expect(g.bonus).toBeGreaterThan(3000);
         expect(g.finalScore).toBeGreaterThan(SHARD_COUNT * 1000);
         // a round without enemies takes a few minutes of walking, not seconds
-        expect(g.time).toBeGreaterThan(60);
+        expect(g.time).toBeGreaterThan(150);
         expect(g.time).toBeLessThan(400);
     });
 
@@ -156,9 +168,9 @@ describe("win and lose", () => {
         g.x = g.world.extraction.x;
         g.z = g.world.extraction.z + 2;
         run(g, 120);
-        expect(g.charge).toBeGreaterThan(0.25);
+        expect(g.charge).toBeGreaterThan(0.2);
         expect(g.state).toBe("playing");
-        run(g, 60 * 7);
+        run(g, 60 * 9);
         expect(g.state).toBe("won");
     });
 });

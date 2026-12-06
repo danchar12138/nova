@@ -154,7 +154,7 @@ export function generateWorld(seed: number): World {
     // the gate the player must reach: two big pillars and the pedestal ring
     for (const side of [-1, 1]) {
         const gx = extraction.x + Math.cos(a0 + Math.PI / 2) * 4.6 * side, gz = extraction.z + Math.sin(a0 + Math.PI / 2) * 4.6 * side;
-        pillars.push({ x: gx, y: height(gx, gz), z: gz, yaw: 0, scale: 7, variant: 3 });
+        pillars.push({ x: gx, y: height(gx, gz), z: gz, yaw: 0, scale: 3.8, variant: 3 });
         obstacles.push({ x: gx, z: gz, r: 1.0, tall: true, kind: "gate" });
     }
     // a small ruin at the start so the first view is not empty

@@ -14,8 +14,9 @@ export const PLAYER_SPEED = 7;
 export const MAX_HP = 100;
 export const NOVA_RADIUS = 7.5;
 export const EXTRACTION_RADIUS = 4.6;
-export const EXTRACTION_TIME = 6;
-export const SHARD_PICKUP = 2.5;
+export const EXTRACTION_TIME = 8;
+/** A shard is attuned by standing within this distance (m) of it for several seconds. */
+export const ATTUNE_RADIUS = 4.5;
 
 export type EnemyKind = "wisp" | "brute" | "spitter";
 export type GameState = "playing" | "won" | "lost";
@@ -43,7 +44,7 @@ export interface Bolt { id: number; x: number; z: number; vx: number; vz: number
 export interface Pickup { id: number; kind: "heart" | "power"; x: number; z: number; age: number }
 
 export type EventType =
-    | "shot" | "enemyShot" | "hit" | "kill" | "hurt" | "dash" | "nova" | "shard" | "pickup" | "impact" | "explode" | "spawn" | "open" | "win" | "lose" | "drop" | "ready";
+    | "shot" | "enemyShot" | "hit" | "kill" | "hurt" | "dash" | "nova" | "attune" | "shard" | "pickup" | "impact" | "explode" | "spawn" | "open" | "win" | "lose" | "drop" | "ready";
 export interface GameEvent { type: EventType; x: number; z: number; kind?: string; n?: number }
 
 const ENEMY_STATS: Record<EnemyKind, { hp: number; r: number; speed: number; score: number }> = {
@@ -78,6 +79,8 @@ export class Game {
 
     // progress
     shardsTaken: boolean[] = [];
+    /** Attunement progress 0..1 of every shard. */
+    attune: number[] = [];
     shardsCollected = 0;
     extractionOpen = false;
     /** 0..1 while the player stands in the gate. */
@@ -94,7 +97,8 @@ export class Game {
     events: GameEvent[] = [];
 
     private nextId = 1;
-    private spawnT = 7;
+    private sinceHurt = 0;
+    spawnT = 7;
     private extractionOpenedAt = 0;
 
     constructor(options: GameOptions) {
@@ -107,13 +111,27 @@ export class Game {
         // look toward the middle of the island
         this.aim = Math.atan2(-this.x, -this.z);
         this.shardsTaken = this.world.shards.map(() => false);
+        this.attune = this.world.shards.map(() => 0);
+    }
+
+    /** Seconds the next shard needs to be attuned: a little longer with every shard taken. */
+    get attuneTime(): number { return 12 + 1.2 * this.shardsCollected; }
+    /** Index of the shard being attuned now (the one the hunter stands next to), or -1. */
+    get attuning(): number {
+        let best = -1, bd = ATTUNE_RADIUS;
+        this.world.shards.forEach((s, i) => {
+            if (this.shardsTaken[i]) return;
+            const d = Math.hypot(s.x - this.x, s.z - this.z);
+            if (d < bd) { bd = d; best = i; }
+        });
+        return best;
     }
 
     // ---- derived values ------------------------------------------------------------------------------------------------------
 
     /** Pressure of the island: rises with time and with every shard taken. Drives spawn rate, enemy mix, speed and toughness. */
     get threat(): number {
-        return this.time / 75 + this.shardsCollected * 0.7 + (this.extractionOpen ? 1.5 : 0) + (this.charge > 0 ? 2 : 0);
+        return this.time / 100 + this.shardsCollected * 0.5 + (this.extractionOpen ? 1.5 : 0) + (this.charge > 0 ? 2 : 0) + (this.attuning >= 0 ? 0.8 : 0);
     }
     get multiplier(): number { return Math.min(5, 1 + Math.floor(this.combo / 5) * 0.5); }
     get timeLeft(): number { return Math.max(0, TIME_LIMIT - this.time); }
@@ -212,8 +230,8 @@ export class Game {
         if (this.spawnT > 0) return;
         const th = this.threat;
         this.spawnT = Math.max(0.8, 3.4 - 0.3 * th);
-        const cap = Math.min(46, Math.floor(10 + 3.2 * th));
-        const group = Math.min(7, 1 + Math.floor(th / 2.2));
+        const cap = Math.min(40, Math.floor(8 + 2.6 * th));
+        const group = Math.min(6, 1 + Math.floor(th / 2.5));
         for (let i = 0; i < group && this.enemies.length < cap; i++) {
             const p = this.spawnPosition(22, 32);
             if (p) this.spawnEnemy(this.pickKind(), p.x, p.z);
@@ -221,9 +239,9 @@ export class Game {
     }
 
     /** The ambush when a shard is taken: a ring of creatures closes in around the player. */
-    private ambush(): void {
-        const n = 3 + this.shardsCollected;
-        const brutes = this.shardsCollected >= 7 ? 2 : this.shardsCollected >= 4 ? 1 : 0;
+    private ambush(scale: number): void {
+        const n = Math.round((3 + this.shardsCollected) * scale);
+        const brutes = scale < 1 ? 0 : this.shardsCollected >= 7 ? 2 : this.shardsCollected >= 4 ? 1 : 0;
         for (let i = 0; i < n + brutes; i++) {
             const a = (i / (n + brutes)) * Math.PI * 2 + this.rng.next() * 0.4;
             const d = 15 + this.rng.next() * 4;
@@ -241,6 +259,7 @@ export class Game {
         if (this.invuln > 0 || this.dashT > 0 || this.state !== "playing") return;
         this.hp = Math.max(0, this.hp - dmg);
         this.invuln = 0.5;
+        this.sinceHurt = 0;
         this.hurtFlash = 0.35;
         this.combo = 0;
         this.comboT = 0;
@@ -305,6 +324,8 @@ export class Game {
         this.novaCd = Math.max(0, this.novaCd - dt);
         this.fireCd = Math.max(0, this.fireCd - dt);
         this.comboT = Math.max(0, this.comboT - dt);
+        this.sinceHurt += dt;
+        if (this.sinceHurt > 5) this.hp = Math.min(MAX_HP, this.hp + 2 * dt);
         if (this.comboT === 0) this.combo = 0;
 
         this.stepPlayer(dt, c);
@@ -392,7 +413,7 @@ export class Game {
                 if (e.cd === 0 && d < 24) {
                     // lead the target a little so that standing still is punished and moving is rewarded
                     const lx = this.x + this.vx * 0.3 - e.x, lz = this.z + this.vz * 0.3 - e.z, ll = Math.hypot(lx, lz) || 1;
-                    this.bolts.push({ id: this.nextId++, x: e.x, z: e.z, vx: (lx / ll) * 14, vz: (lz / ll) * 14, life: 2.4, dmg: 9, friendly: false, r: 0.3 });
+                    this.bolts.push({ id: this.nextId++, x: e.x, z: e.z, vx: (lx / ll) * 14, vz: (lz / ll) * 14, life: 2.4, dmg: 8, friendly: false, r: 0.3 });
                     e.cd = Math.max(1.5, 2.8 - 0.05 * th);
                     this.emit("enemyShot", e.x, e.z);
                 }
@@ -420,11 +441,11 @@ export class Game {
             // touch the player
             if (d < e.r + PLAYER_RADIUS + 0.15) {
                 if (e.kind === "wisp") {
-                    this.hurt(12, e.x, e.z);
+                    this.hurt(10, e.x, e.z);
                     this.enemies.splice(this.enemies.indexOf(e), 1);
                     this.emit("explode", e.x, e.z, "wisp");
                 } else if (e.kind === "brute" && e.cd === 0) {
-                    this.hurt(24, e.x, e.z);
+                    this.hurt(20, e.x, e.z);
                     e.cd = 1.0;
                     this.emit("explode", e.x, e.z, "brute");
                 }
@@ -490,21 +511,32 @@ export class Game {
     }
 
     private stepObjectives(dt: number): void {
+        const current = this.attuning;
         this.world.shards.forEach((s, i) => {
             if (this.shardsTaken[i]) return;
-            if (Math.hypot(s.x - this.x, s.z - this.z) > SHARD_PICKUP) return;
-            this.shardsTaken[i] = true;
-            this.shardsCollected++;
-            this.score += 1000;
-            this.hp = Math.min(MAX_HP, this.hp + 15);
-            this.novaCd = 0;
-            this.emit("shard", s.x, s.z, undefined, this.shardsCollected);
-            if (this.shardsCollected === SHARD_COUNT) {
-                this.extractionOpen = true;
-                this.extractionOpenedAt = this.time;
-                this.emit("open", this.world.extraction.x, this.world.extraction.z);
+            const before = this.attune[i]!;
+            if (i === current) {
+                const after = Math.min(1, before + dt / this.attuneTime);
+                this.attune[i] = after;
+                if (before === 0) {
+                    this.emit("attune", s.x, s.z);
+                    if (this.spawns) this.ambush(1);
+                } else if (before < 0.5 && after >= 0.5 && this.spawns) this.ambush(0.7);
+                if (after < 1) return;
+                this.shardsTaken[i] = true;
+                this.shardsCollected++;
+                this.score += 1000;
+                this.hp = Math.min(MAX_HP, this.hp + 15);
+                this.novaCd = 0;
+                this.emit("shard", s.x, s.z, undefined, this.shardsCollected);
+                if (this.shardsCollected === SHARD_COUNT) {
+                    this.extractionOpen = true;
+                    this.extractionOpenedAt = this.time;
+                    this.emit("open", this.world.extraction.x, this.world.extraction.z);
+                }
+            } else if (before > 0) {
+                this.attune[i] = Math.max(0, before - (dt / this.attuneTime) * 0.5);
             }
-            if (this.spawns) this.ambush();
         });
         if (this.extractionOpen) {
             const g = this.world.extraction;
@@ -521,7 +553,7 @@ export class Game {
         const r = (n: number): number => Math.round(n * 1000) / 1000;
         return {
             state: this.state, time: r(this.time), hp: r(this.hp), score: this.score, kills: this.kills, shards: this.shardsCollected,
-            x: r(this.x), z: r(this.z), enemies: this.enemies.length, bolts: this.bolts.length, combo: this.combo, charge: r(this.charge),
+            x: r(this.x), z: r(this.z), attune: r(this.attune.reduce((a, b) => a + b, 0)), enemies: this.enemies.length, bolts: this.bolts.length, combo: this.combo, charge: r(this.charge),
             shots: this.shots, hits: this.hits,
         };
     }
