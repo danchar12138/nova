@@ -17,7 +17,13 @@ const FLAG_VIRTUAL = 64;
 const HZB_MAX_LEVELS = 12;
 const CULL_DATA_BYTES = 224;   // 6 planes + the view-projection of the previous and of this frame
 
-/** Settings and statistics of the virtualized geometry (`renderer.virtualGeometry`). nova.json: `"render": { "virtualGeometry": { "poolMB": 2048 } }` sets any setting. */
+/**
+ * Settings and statistics of the virtualized geometry (`renderer.virtualGeometry`). nova.json: `"render": { "virtualGeometry": { "poolMB": 2048 } }` sets any setting.
+ *
+ * @example
+ * renderer.virtualGeometry.settings.errorPixels = 2;   // coarser clusters, faster
+ * renderer.virtualGeometry.settings.poolMB = 1024;
+ */
 export class VirtualGeometrySettings {
     /** A cluster is drawn when its simplification error projects to at most this many pixels. */
     errorPixels = 1;
@@ -81,6 +87,14 @@ interface Residency {
     tableDirtyMax: number;
 }
 
+/**
+ * Runtime of virtualized geometry: streams cluster pages into a GPU pool, culls and selects clusters on the GPU and rasterizes them into the visibility buffer; tune it through `settings`, read `stats`.
+ *
+ * @example
+ * const vg = renderer.virtualGeometry;
+ * vg.settings.blocking = true;
+ * console.log(vg.stats.clusters, vg.stats.residentPages);
+ */
 export class VirtualGeometrySystem {
     readonly settings = new VirtualGeometrySettings();
     readonly stats: VirtualGeometryStats = {

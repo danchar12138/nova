@@ -42,7 +42,7 @@ def main(args):
         rc, result, err = run_engine(project, [*([] if windowed else ["headless=1"]), "hot=0", "ctl=0", "seed=1", f"frames={frames}", *passthrough])
         if rc != 0 or not result:
             log(f"run {i + 1} failed (exit {rc}): {err[-400:]}")
-            return summary("bench", "error", EXIT_ERROR, exit_code=rc)
+            return summary("bench", "error", EXIT_ERROR, engine_exit=rc)
         results.append(result)
         p = result["perf"]
         if result.get("display"):

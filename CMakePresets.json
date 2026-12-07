@@ -16,12 +16,14 @@
     { "name": "debug",    "inherits": "base", "displayName": "Debug",    "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" } },
     { "name": "dev",      "inherits": "base", "displayName": "Dev (default)", "cacheVariables": { "CMAKE_BUILD_TYPE": "Dev" } },
     { "name": "profile",  "inherits": "base", "displayName": "Profile",  "cacheVariables": { "CMAKE_BUILD_TYPE": "Profile" } },
-    { "name": "shipping", "inherits": "base", "displayName": "Shipping", "cacheVariables": { "CMAKE_BUILD_TYPE": "Shipping" } }
+    { "name": "shipping", "inherits": "base", "displayName": "Shipping", "cacheVariables": { "CMAKE_BUILD_TYPE": "Shipping" } },
+    { "name": "asan",     "inherits": "base", "displayName": "Asan (Dev + AddressSanitizer)", "cacheVariables": { "CMAKE_BUILD_TYPE": "Asan" } }
   ],
   "buildPresets": [
     { "name": "debug",    "configurePreset": "debug" },
     { "name": "dev",      "configurePreset": "dev" },
     { "name": "profile",  "configurePreset": "profile" },
-    { "name": "shipping", "configurePreset": "shipping" }
+    { "name": "shipping", "configurePreset": "shipping" },
+    { "name": "asan",     "configurePreset": "asan" }
   ]
 }

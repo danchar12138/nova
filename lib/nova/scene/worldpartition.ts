@@ -16,6 +16,7 @@ export interface WorldCell {
 /** Builds a cell: either a plain function or a generator function (`function*`) that yields wherever the work can be split between frames. */
 export type CellLoader = (cell: WorldCell) => void | Iterator<void>;
 
+/** Options of a {@link WorldPartition}: cell size, load and unload radii in m, the per-frame time budget and the cell loader. */
 export interface WorldPartitionOptions {
     /** Edge length of a cell in meters. */
     cellSize: number;

@@ -75,7 +75,13 @@ export abstract class PostEffect {
     dispose(): void {}
 }
 
-/** An ordered list of effects. */
+/**
+ * An ordered list of effects.
+ *
+ * @example
+ * renderer.post.get("bloom");        // the effects of `renderer.post` in execution order are renderer.post.effects
+ * renderer.post.remove("vignette");
+ */
 export class PostStack {
     private readonly list: PostEffect[] = [];
 
@@ -133,7 +139,14 @@ export class PostStack {
     }
 }
 
-/** Pool of scratch textures and the per-frame helper textures of a stack. */
+/**
+ * Pool of scratch textures and the per-frame helper textures of a stack.
+ *
+ * @example
+ * const pool = new PostResources();
+ * const scratch = pool.acquire(1280, 720);   // rgba16float, recycled
+ * pool.release(scratch);
+ */
 export class PostResources {
     private readonly free: GpuTexture[] = [];
     private readonly all: GpuTexture[] = [];

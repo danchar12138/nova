@@ -2,7 +2,12 @@
 import { Quaternion } from "./quaternion";
 import { Vector3 } from "./vector";
 
-/** A 3x3 matrix (normal matrices, UV transforms). `set` takes arguments in row-major order, like Three.js. */
+/**
+ * A 3x3 matrix (normal matrices, UV transforms). `set` takes arguments in row-major order, like Three.js.
+ *
+ * @example
+ * const normalMatrix = new Matrix3().setFromMatrix4(mesh.matrixWorld).invert();   // upper-left 3x3, inverted
+ */
 export class Matrix3 {
     elements: number[] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 

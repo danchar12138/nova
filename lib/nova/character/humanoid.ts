@@ -51,7 +51,12 @@ const REST_POS: V3[] = [];
 for (const j of J) REST_POS.push(j.parent < 0 ? j.t : add(REST_POS[j.parent]!, j.t));
 const THIGH_LEN = 0.45, SHIN_LEN = 0.43, ANKLE_HEIGHT = 0.03;
 
-/** Names of the joints (the order of the skeleton nodes). */
+/**
+ * Names of the joints (the order of the skeleton nodes).
+ *
+ * @example
+ * const head = HUMANOID_JOINTS.indexOf("head");   // the same index as humanoidJoint("head")
+ */
 export const HUMANOID_JOINTS: readonly string[] = J.map((j) => j.name);
 
 // ---- mesh ---------------------------------------------------------------------------------------------------------------------------
@@ -140,11 +145,30 @@ function addEllipsoid(mb: MeshBuilder, scratch: DataView, joint: string, center:
     }
 }
 
-/** The face: morph target names of the head (see FaceRig). */
+/**
+ * The face: morph target names of the head (see FaceRig).
+ *
+ * @example
+ * for (const shape of FACE_SHAPES) console.log(shape, face.weights[shape]);   // `face` is a FaceRig
+ */
 export const FACE_SHAPES = ["jawOpen", "smile", "frown", "browUp", "browDown", "cheekPuff", "lipPucker", "eyeSquint"] as const;
+/** Name of one face morph target of the humanoid head, weight 0..1 (see FaceRig). */
 export type FaceShape = (typeof FACE_SHAPES)[number];
 
+/**
+ * Center of the head ellipsoid in the humanoid's rest pose, model space (m).
+ *
+ * @example
+ * const [cx, cy, cz] = HEAD_CENTER;   // model space, metres, rest pose
+ */
 export const HEAD_CENTER: V3 = [0, REST_POS[idx.head!]![1] + 0.09, 0.01];
+/**
+ * Semi-axes (x, y, z) in m of the head ellipsoid centered at {@link HEAD_CENTER}.
+ *
+ * @example
+ * const [rx, ry, rz] = HEAD_RADII;
+ * const headVolume = (4 / 3) * Math.PI * rx * ry * rz;   // m^3 of the head ellipsoid
+ */
 export const HEAD_RADII: V3 = [0.085, 0.11, 0.1];
 
 function buildPart(part: Part | "all", radial: number, rings: number, headDetail: number): { builder: MeshBuilder; headRange: [number, number] } {
@@ -411,7 +435,14 @@ function registerPlans(): void {
     make(sr, (t) => Math.max(0, 3.4 * (1 - t / sr.duration)));
 }
 
-/** The locomotion clips (and their speed profiles) built for `skeleton`. */
+/**
+ * The locomotion clips (and their speed profiles) built for `skeleton`.
+ *
+ * @example
+ * const { clips, info } = createLocomotionClips(skeleton);
+ * const animator = new Animator(skeleton, clips);
+ * animator.play("idle");
+ */
 export function createLocomotionClips(skeleton: Skeleton): { clips: AnimationClip[]; info: Map<string, ClipInfo> } {
     registerPlans();
     const clips: AnimationClip[] = [];
@@ -425,6 +456,7 @@ export function createLocomotionClips(skeleton: Skeleton): { clips: AnimationCli
 }
 
 // ---- the character --------------------------------------------------------------------------------------------------------------------
+/** Options of {@link createHumanoid}: body materials, crowd mode, clips and eyes. */
 export interface HumanoidOptions {
     /** Materials of the body parts. Defaults: skin, a blue shirt, dark trousers, black shoes. */
     skin?: Material;
@@ -465,6 +497,12 @@ export interface Humanoid {
 let eyeGeometry: ReturnType<typeof createEyeballGeometry> | null = null;
 const geometryCache = new Map<string, { geometries: Map<string, BakedGeometry>; morph: MorphData | null; skinBounds: number }>();
 
+/**
+ * Rest pose of the humanoid skeleton as 10 numbers per joint (translation xyz, rotation quaternion xyzw, scale xyz), joints in skeleton order.
+ *
+ * @example
+ * const skeleton = new Skeleton([...HUMANOID_JOINTS], [...HUMANOID_PARENT], humanoidRest());
+ */
 export function humanoidRest(): number[] {
     const rest: number[] = [];
     for (const j of J) rest.push(j.t[0], j.t[1], j.t[2], 0, 0, 0, 1, 1, 1, 1);
@@ -560,15 +598,37 @@ export function createHumanoid(options: HumanoidOptions = {}): Humanoid {
     return humanoid;
 }
 
-/** Local rest translations of the joints (parents precede children) and their parent indices: the data of the humanoid skeleton. */
+/**
+ * Local rest translations of the joints (parents precede children) and their parent indices: the data of the humanoid skeleton.
+ *
+ * @example
+ * const [x, y, z] = HUMANOID_LOCAL[humanoidJoint("head")]!;   // rest translation relative to the parent joint (the neck)
+ */
 export const HUMANOID_LOCAL: readonly V3[] = J.map((j) => j.t);
+/**
+ * Parent joint index of every humanoid joint (-1 for the root); parents precede their children.
+ *
+ * @example
+ * const neck = HUMANOID_PARENT[humanoidJoint("head")]!;   // index of the neck joint
+ */
 export const HUMANOID_PARENT: readonly number[] = J.map((j) => j.parent);
-/** Index of a joint of the humanoid by name. */
+/**
+ * Index of a joint of the humanoid by name.
+ *
+ * @example
+ * const head = humanoidJoint("head");
+ * const headPosition = hero.animator.bonePosition(head);   // after hero.animator.update(dt)
+ */
 export function humanoidJoint(name: string): number {
     const i = idx[name];
     if (i === undefined) throw new Error(`humanoid has no joint '${name}'`);
     return i;
 }
 
-/** Rest (bind) position of the head joint, model space. */
+/**
+ * Rest (bind) position of the head joint, model space.
+ *
+ * @example
+ * const [x, y, z] = HUMANOID_REST_HEAD;   // metres above the root: where the head joint sits in the bind pose
+ */
 export const HUMANOID_REST_HEAD: V3 = REST_POS[idx.head!]!;

@@ -134,7 +134,12 @@ export class Vector3 {
     fromArray(a: ArrayLike<number>, offset = 0): this { this.x = a[offset]; this.y = a[offset + 1]; this.z = a[offset + 2]; return this; }
 }
 
-/** A 4D vector. */
+/**
+ * A 4D vector.
+ *
+ * @example
+ * const clip = new Vector4(p.x, p.y, p.z, 1).applyMatrix4(viewProjection);   // homogeneous clip space position
+ */
 export class Vector4 {
     constructor(public x = 0, public y = 0, public z = 0, public w = 1) {}
     set(x: number, y: number, z: number, w: number): this { this.x = x; this.y = y; this.z = z; this.w = w; return this; }

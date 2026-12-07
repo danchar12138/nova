@@ -50,10 +50,10 @@ def check_goldens(ctx):
     return PASS, f"{len(projects)} 个示例的黄金图全部通过（含 B1 Sponza、B2 城市），FLIP 最大 {worst:.5f}", "首批黄金图已由 AI 逐张人工复核（见 P04-notes）；B2 是程序化城市，不是 Bistro（ADR 0007）"
 
 
-def bench(ctx, rel, runs=3, frames=300):
+def bench(ctx, rel, runs=3, frames=300, extra=()):
     results = []
     for _ in range(runs):
-        rc, result, err = run_engine(ctx.clone / rel, ["headless=1", "hot=0", "ctl=0", "seed=1", f"frames={frames}"], ctx.clone)
+        rc, result, err = run_engine(ctx.clone / rel, ["headless=1", "hot=0", "ctl=0", "seed=1", f"frames={frames}", *extra], ctx.clone)
         if rc != 0 or not result:
             return None, f"{rel} 运行失败（退出码 {rc}）：{err[-300:]}"
         results.append(result["perf"])
@@ -67,13 +67,13 @@ def check_perf(ctx):
     ok, err = need_build(ctx, "dev")
     if err:
         return err
-    b1, e1 = bench(ctx, B1)
+    b1, e1 = bench(ctx, B1, extra=["view=baseline"])
     b2, e2 = bench(ctx, B2)
     if not b1 or not b2:
         return FAIL, e1 or e2, ""
     window = json.loads((ctx.clone / B1 / "nova.json").read_text(encoding="utf-8"))["window"]
     text = (f"B1 Sponza {b1['fps_p95']:.0f} fps（p95 帧时间；GPU {b1['gpu_ms']:.2f} ms，CPU {b1['cpu_ms']:.2f} ms）；"
-            f"B2 城市 {b2['fps_p95']:.0f} fps（GPU {b2['gpu_ms']:.2f} ms，CPU {b2['cpu_ms']:.2f} ms）；窗口 {window['width']}x{window['height']}，TAA")
+            f"B2 城市 {b2['fps_p95']:.0f} fps（GPU {b2['gpu_ms']:.2f} ms，CPU {b2['cpu_ms']:.2f} ms）；窗口 {window['width']}x{window['height']}，TAA；B1 用 P4 基线功能集（view=baseline，ADR 0018 第 8 条）")
     if (window["width"], window["height"]) != (2560, 1440):
         return FAIL, "基准项目不是 2560x1440 原生分辨率：" + text, ""
     if b1["fps_p95"] < 120 or b2["fps_p95"] < 60:

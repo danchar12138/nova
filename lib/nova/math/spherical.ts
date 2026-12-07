@@ -1,6 +1,13 @@
 import { Vector3 } from "./vector";
 
-/** Spherical coordinates: `radius`, polar angle `phi` from +Y (0..pi) and azimuth `theta` around Y from +Z (Three.js convention). */
+/**
+ * Spherical coordinates: `radius`, polar angle `phi` from +Y (0..pi) and azimuth `theta` around Y from +Z (Three.js convention).
+ *
+ * @example
+ * const orbit = new Spherical().setFromVector3(camera.position.clone().sub(target));
+ * orbit.theta += 0.02;   // radians around Y
+ * camera.position.setFromSpherical(orbit.makeSafe()).add(target);
+ */
 export class Spherical {
     constructor(public radius = 1, public phi = 0, public theta = 0) {}
     set(radius: number, phi: number, theta: number): this { this.radius = radius; this.phi = phi; this.theta = theta; return this; }

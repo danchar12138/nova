@@ -20,6 +20,7 @@ export interface Intersection {
     instanceId?: number;
 }
 
+/** Casts a ray (from `origin` and `direction`, or from a camera through a point) and returns the meshes it hits, nearest first, between `near` and `far`. */
 export class Raycaster {
     ray: Ray;
     near: number;

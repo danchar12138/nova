@@ -129,7 +129,14 @@ function hash(i: number, j: number, seed: number): number {
 
 // ---- wind ---------------------------------------------------------------------------------------------------------------------------------------
 
-/** A wind field: a steady wind plus travelling gusts. `sample()` returns the horizontal wind vector (m/s) at a position and time. */
+/**
+ * A wind field: a steady wind plus travelling gusts. `sample()` returns the horizontal wind vector (m/s) at a position and time.
+ *
+ * @example
+ * const wind = new WindField();
+ * wind.speed = 8;
+ * const [wx, wz] = wind.sample(x, z, time.elapsed);   // m/s
+ */
 export class WindField {
     /** Mean wind speed, m/s, and direction (x, z; need not be unit). */
     speed = 5;

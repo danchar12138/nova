@@ -25,7 +25,14 @@ export interface ParamOptions {
     description?: string;
 }
 
-/** A named value that `nova ctl param.set` can change while the game runs. */
+/**
+ * A named value that `nova ctl param.set` can change while the game runs.
+ *
+ * @example
+ * const speed = param("player.speed", 5, { min: 0, max: 20 });   // `nova ctl param.set` can change it
+ * const stop = speed.onChange((v) => console.log("speed is now", v));
+ * speed.value = 8;
+ */
 export class Param<T extends number | boolean | string> {
     private current: T;
     private readonly listeners = new Set<(value: T) => void>();
@@ -216,7 +223,12 @@ export function stateHash(): { hash: string; frame: number; states: string[] } {
 
 const graphs: Array<WeakRef<{ describe(): unknown }>> = [];
 
-/** Engine internal: lets `ctl graph.get` list a render graph. */
+/**
+ * Engine internal: lets `ctl graph.get` list a render graph.
+ *
+ * @example
+ * registerGraph(graph);   // `graph.describe()` is what `nova ctl graph.get` returns
+ */
 export function registerGraph(graph: { describe(): unknown }): void {
     graphs.push(new WeakRef(graph));
 }

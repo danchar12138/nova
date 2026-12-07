@@ -5,7 +5,14 @@ import {
     ComputePipeline, GpuBuffer, GpuTexture, TextureUsage, createComputePipeline, createTexture,
 } from "../gpu";
 
-/** Settings of the ambient occlusion (`renderer.ao`). */
+/**
+ * Settings of the ambient occlusion (`renderer.ao`).
+ *
+ * @example
+ * renderer.ao.radius = 2;       // metres
+ * renderer.ao.intensity = 1.2;
+ * renderer.ao.enabled = true;
+ */
 export class AmbientOcclusion {
     /** Whether the occlusion is computed and applied. */
     enabled = true;

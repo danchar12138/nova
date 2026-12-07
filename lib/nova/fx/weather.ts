@@ -29,7 +29,13 @@ export interface WeatherState {
     fog: number;
 }
 
-/** Built-in weather types for {@link Weather.setWeather} and {@link Weather.transitionTo}. */
+/**
+ * Built-in weather types for {@link Weather.setWeather} and {@link Weather.transitionTo}.
+ *
+ * @example
+ * const names = Object.keys(WEATHER_PRESETS);                 // clear, partly, overcast, rain, storm, snow, fog
+ * weather.setWeather({ ...WEATHER_PRESETS.rain, rain: 1 });   // a preset with one number changed
+ */
 export const WEATHER_PRESETS = {
     clear: { coverage: 0.18, cloudType: 0.85, darkening: 0, rain: 0, snow: 0, wind: 4, sunlight: 1, turbidity: 1, fog: 0.00005 },
     partly: { coverage: 0.5, cloudType: 0.8, darkening: 0.05, rain: 0, snow: 0, wind: 7, sunlight: 0.9, turbidity: 1.3, fog: 0.00008 },
@@ -40,6 +46,7 @@ export const WEATHER_PRESETS = {
     fog: { coverage: 0.6, cloudType: 0.2, darkening: 0.1, rain: 0, snow: 0, wind: 2, sunlight: 0.55, turbidity: 2, fog: 0.008 },
 } as const satisfies Record<string, WeatherState>;
 
+/** Name of a built-in weather in {@link WEATHER_PRESETS}. */
 export type WeatherName = keyof typeof WEATHER_PRESETS;
 
 const KEYS = Object.keys(WEATHER_PRESETS.clear) as (keyof WeatherState)[];

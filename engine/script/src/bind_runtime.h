@@ -86,10 +86,62 @@ inline bool fromJs<uint8_t>(Ctx& c, v8::Local<v8::Value> v, std::vector<uint8_t>
     return typeError(c, what + " must be an ArrayBuffer or typed array, got " + describe(v));
 }
 
+// Copies the contents of a typed array of element type E into a vector of T (a plain memcpy when the types are the same).
+template <class E, class T>
+inline void copyTyped(v8::Local<v8::TypedArray> ta, std::vector<T>& out) {
+    const size_t n = ta->Length();
+    if constexpr (std::is_same_v<E, T>) {
+        // one pass: assign from the array's memory (resize + copy would zero the vector first)
+        if (n) {
+            const E* data = reinterpret_cast<const E*>(static_cast<const uint8_t*>(ta->Buffer()->Data()) + ta->ByteOffset());
+            out.assign(data, data + n);
+        } else {
+            out.clear();
+        }
+    } else {
+        out.resize(n);
+        std::vector<E> tmp(n);
+        if (n) ta->CopyContents(tmp.data(), n * sizeof(E));
+        for (size_t i = 0; i < n; ++i) out[i] = static_cast<T>(tmp[i]);
+    }
+}
+
 template <class T>
 inline bool fromJs(Ctx& c, v8::Local<v8::Value> v, std::vector<T>& out, const std::string& what) {
+    constexpr bool numeric = std::is_arithmetic_v<T> && !std::is_same_v<T, bool>;
+    if constexpr (numeric) {
+        // typed arrays are accepted wherever a numeric array is; this path matters (tens of thousands of elements per call)
+        // (same element type, a floating point target or a lossless widening of integers: conversions that cannot fail; the rest takes the checked path)
+        if (v->IsFloat32Array() && (std::is_same_v<T, float> || std::is_floating_point_v<T>)) { copyTyped<float>(v.As<v8::TypedArray>(), out); return true; }
+        if (v->IsUint32Array() && (std::is_same_v<T, uint32_t> || std::is_floating_point_v<T> || (std::is_integral_v<T> && std::is_unsigned_v<T> && sizeof(T) >= 4))) {
+            copyTyped<uint32_t>(v.As<v8::TypedArray>(), out);
+            return true;
+        }
+        if (v->IsInt32Array() && (std::is_same_v<T, int32_t> || std::is_floating_point_v<T> || (std::is_integral_v<T> && std::is_signed_v<T> && sizeof(T) >= 4))) {
+            copyTyped<int32_t>(v.As<v8::TypedArray>(), out);
+            return true;
+        }
+    }
+    if constexpr (numeric) {
+        if (v->IsFloat64Array()) {
+            // doubles (object ids above 2^32 travel this way): copied in one go, integer targets are checked per element
+            v8::Local<v8::TypedArray> ta = v.As<v8::TypedArray>();
+            std::vector<double> tmp(ta->Length());
+            if (!tmp.empty()) ta->CopyContents(tmp.data(), tmp.size() * sizeof(double));
+            out.resize(tmp.size());
+            for (size_t i = 0; i < tmp.size(); ++i) {
+                const double d = tmp[i];
+                if constexpr (std::is_integral_v<T>) {
+                    if (!std::isfinite(d) || d != std::floor(d) || d < static_cast<double>(std::numeric_limits<T>::lowest()) || d > static_cast<double>(std::numeric_limits<T>::max())) {
+                        return typeError(c, what + "[" + std::to_string(i) + "] must be an integer in range, got " + std::to_string(d));
+                    }
+                }
+                out[i] = static_cast<T>(d);
+            }
+            return true;
+        }
+    }
     if (v->IsFloat32Array() || v->IsUint32Array() || v->IsInt32Array()) {
-        // typed arrays are accepted wherever a numeric array is
         v8::Local<v8::TypedArray> ta = v.As<v8::TypedArray>();
         out.resize(ta->Length());
         for (uint32_t i = 0; i < ta->Length(); ++i) {
@@ -104,7 +156,20 @@ inline bool fromJs(Ctx& c, v8::Local<v8::Value> v, std::vector<T>& out, const st
     out.resize(array->Length());
     for (uint32_t i = 0; i < array->Length(); ++i) {
         v8::Local<v8::Value> e;
-        if (!array->Get(c.context, i).ToLocal(&e) || !fromJs(c, e, out[i], what + "[" + std::to_string(i) + "]")) return false;
+        if (!array->Get(c.context, i).ToLocal(&e)) return false;
+        if constexpr (numeric) {
+            // the index is only formatted when the element is wrong (a message per element would dominate the cost)
+            if (!e->IsNumber()) return typeError(c, what + "[" + std::to_string(i) + "] must be a number, got " + describe(e));
+            const double d = e.As<v8::Number>()->Value();
+            if constexpr (std::is_integral_v<T>) {
+                if (!std::isfinite(d) || d != std::floor(d) || d < static_cast<double>(std::numeric_limits<T>::lowest()) || d > static_cast<double>(std::numeric_limits<T>::max())) {
+                    return typeError(c, what + "[" + std::to_string(i) + "] must be an integer in range, got " + std::to_string(d));
+                }
+            }
+            out[i] = static_cast<T>(d);
+        } else if (!fromJs(c, e, out[i], what + "[" + std::to_string(i) + "]")) {
+            return false;
+        }
     }
     return true;
 }

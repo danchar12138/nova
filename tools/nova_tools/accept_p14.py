@@ -100,7 +100,7 @@ def pipeline_lines(log):
 
 
 def check_hitches(ctx):
-    report, err = packaged(ctx, B7, "--frames", "900")
+    report, err = packaged(ctx, B7, "--frames", "2400")
     if err:
         return err
     rc, result, log, _ = run_packaged(report, ["frames=1800", "hot=0", "seed=1"], timeout=900)

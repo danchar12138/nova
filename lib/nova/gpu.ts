@@ -60,7 +60,14 @@ const leakRegistry = new FinalizationRegistry<LeakRecord>((record) => {
     }
 });
 
-/** Anything backed by a native GPU object. */
+/**
+ * Anything backed by a native GPU object.
+ *
+ * @example
+ * const buffer = createBuffer({ size: 256, usage: BufferUsage.Storage, name: "counts" });   // every GPU resource is a GpuObject
+ * console.log(buffer.name, buffer.createdAt);
+ * buffer.dispose();
+ */
 export abstract class GpuObject {
     /** Debug name shown in logs and captures. */
     readonly name: string;
@@ -110,7 +117,13 @@ export abstract class GpuObject {
 
 // ---- resources ----------------------------------------------------------------------------------------------------
 
-/** Shader-visible view selection: pass `texture.uav` for a `RWTexture2D<...>` field, plain `texture` for `Texture2D<...>`. */
+/**
+ * Shader-visible view selection: pass `texture.uav` for a `RWTexture2D<...>` field, plain `texture` for `Texture2D<...>`.
+ *
+ * @example
+ * const hud = createTexture({ width: 512, height: 512, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled });
+ * pipeline.dispatchThreads({ output: hud.uav, size: [512, 512] }, [512, 512]);   // `hud.uav` is a UavRef: the shader writes it
+ */
 export class UavRef {
     constructor(readonly resource: GpuBuffer | GpuTexture) {}
 }
@@ -126,7 +139,13 @@ export interface BufferDesc {
     name?: string;
 }
 
-/** A GPU buffer. Storage buffers are reachable from shaders through bindless handles. Call dispose() when done. */
+/**
+ * A GPU buffer. Storage buffers are reachable from shaders through bindless handles. Call dispose() when done.
+ *
+ * @example
+ * const counts = createBuffer({ size: 4 * 256, usage: BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc, stride: 4, name: "counts" });
+ * counts.write(new Uint32Array(256));
+ */
 export class GpuBuffer extends GpuObject {
     readonly size: number;
     readonly usage: number;
@@ -250,7 +269,13 @@ export interface SamplerDesc {
     name?: string;
 }
 
-/** A texture sampler, bindless like textures. Call dispose() when done. */
+/**
+ * A texture sampler, bindless like textures. Call dispose() when done.
+ *
+ * @example
+ * const sampler = new GpuSampler({ filter: "linear", address: "repeat" });
+ * pipeline.dispatchThreads({ samp: sampler, size: [w, h] }, [w, h]);   // samplers are passed like any shader parameter
+ */
 export class GpuSampler extends GpuObject {
     /** Index in the sampler heap. */
     readonly index: number;
@@ -276,7 +301,13 @@ function toArrayBuffer(data: ArrayBuffer | ArrayBufferView | number[] | undefine
     return new ArrayBuffer(0);
 }
 
-/** Called once per frame by nova/app: delivers finished readbacks. */
+/**
+ * Called once per frame by nova/app: delivers finished readbacks.
+ *
+ * @example
+ * const pending = counts.read();   // resolves once the copy is finished
+ * pollReadbacks();                 // nova/app calls this every frame; it hands finished readbacks to their promises
+ */
 export function pollReadbacks(): void {
     if (pendingReadbacks.size === 0) return;
     for (const result of native.gpuPollReadbacks()) {
@@ -481,7 +512,12 @@ function packParams(layout: LayoutNode, values: ParamValues | undefined): Packed
 
 // ---- ray tracing --------------------------------------------------------------------------------------------------
 
-/** True when the GPU supports DXR 1.1 (acceleration structures and inline ray queries from compute shaders). */
+/**
+ * True when the GPU supports DXR 1.1 (acceleration structures and inline ray queries from compute shaders).
+ *
+ * @example
+ * renderer.mode = rayTracingSupported() ? "hybrid" : "raster";
+ */
 export function rayTracingSupported(): boolean {
     return native.gpuRayTracingSupported();
 }
@@ -584,7 +620,30 @@ export class GpuAccelStruct extends GpuObject {
             ids[i] = inst.id;
             flags[i] = inst.flags ?? 0;
         }
-        native.gpuBuildAccelStruct(this.id, { tlas: this.id, transforms, blas, ids, flags, update } as never);
+        this.buildPacked({ transforms, blas, ids, flags }, update);
+    }
+
+    /**
+     * Like {@link build} for a TLAS, from instances already packed into arrays (no per-instance objects: the way to feed tens of thousands of
+     * instances every frame). `transforms` holds 12 numbers per instance (row-major 3x4), `blas` the `id` of each instance's BLAS.
+     * `sameInstances` (with `update`): the instances are the ones of the last full call, only `transforms` is read and the other arrays are not sent.
+     *
+     * @example
+     * tlas.buildPacked({ transforms, blas, ids, flags });                  // full build
+     * tlas.buildPacked({ transforms, blas, ids, flags }, true, true);      // later frames: the objects moved, nothing else changed
+     */
+    buildPacked(packed: { transforms: Float32Array; blas: ArrayLike<number>; ids: Uint32Array; flags: Uint32Array }, update = false, sameInstances = false): void {
+        this.alive("build");
+        if (!this.top) throw new NovaError("NV-GPU-0007", `'${this.name}' is a BLAS: buildPacked is for a TLAS`);
+        if (packed.ids.length > this.maxInstances) {
+            throw new NovaError("NV-GPU-0007", `TLAS '${this.name}' holds ${this.maxInstances} instances, ${packed.ids.length} were given`);
+        }
+        if (sameInstances && update) {
+            // only the transforms travel: the engine keeps the BLAS ids, instance ids and flags of the last full build
+            native.gpuBuildAccelStruct(this.id, { tlas: this.id, transforms: packed.transforms, blas: [], ids: new Uint32Array(0), flags: new Uint32Array(0), update } as never);
+            return;
+        }
+        native.gpuBuildAccelStruct(this.id, { tlas: this.id, transforms: packed.transforms, blas: packed.blas, ids: packed.ids, flags: packed.flags, update } as never);
     }
 }
 
@@ -719,7 +778,13 @@ export interface DrawOptions {
     clearDepth?: number;
 }
 
-/** A compiled Slang raster pipeline: vertex + pixel, or mesh (+ amplification) + pixel. Hot reloads like {@link ComputePipeline}. */
+/**
+ * A compiled Slang raster pipeline: vertex + pixel, or mesh (+ amplification) + pixel. Hot reloads like {@link ComputePipeline}.
+ *
+ * @example
+ * const triangle = new GraphicsPipeline({ file: "triangle.slang", meshEntry: "meshMain", pixelEntry: "pixelMain", colorFormats: ["rgba8unorm"], cull: "none" });
+ * // draw it from a render graph: new RenderGraph().raster("triangle", triangle, () => ({ time: time.elapsed }), { ... })
+ */
 export class GraphicsPipeline extends GpuObject {
     private readonly tracked: PipelineLayout;
 
@@ -764,14 +829,24 @@ export class GraphicsPipeline extends GpuObject {
 
 // ---- commands -----------------------------------------------------------------------------------------------------
 
-/** Copies bytes between buffers (executed in recording order at the start of the next frame). */
+/**
+ * Copies bytes between buffers (executed in recording order at the start of the next frame).
+ *
+ * @example
+ * copyBuffer(staging, storage, 256);   // the first 256 bytes of `staging` to the start of `storage`
+ */
 export function copyBuffer(src: GpuBuffer, dst: GpuBuffer, size: number, srcOffset = 0, dstOffset = 0): void {
     src["alive"]("copyBuffer source");
     dst["alive"]("copyBuffer destination");
     native.gpuCopyBuffer(src.id, dst.id, srcOffset, dstOffset, size);
 }
 
-/** Copies a whole texture to another of the same size and format. */
+/**
+ * Copies a whole texture to another of the same size and format.
+ *
+ * @example
+ * copyTexture(current, history);   // same size and format; runs in recording order
+ */
 export function copyTexture(src: GpuTexture, dst: GpuTexture): void {
     src["alive"]("copyTexture source");
     dst["alive"]("copyTexture destination");
@@ -793,7 +868,12 @@ export function present(texture: GpuTexture): void {
 export const createBuffer = (desc: BufferDesc): GpuBuffer => new GpuBuffer(desc);
 /** Creates a {@link GpuTexture}. Shorthand for `new GpuTexture(desc)`. */
 export const createTexture = (desc: TextureDesc): GpuTexture => new GpuTexture(desc);
-/** Creates a {@link GpuSampler}. Shorthand for `new GpuSampler(desc)`. */
+/**
+ * Creates a {@link GpuSampler}. Shorthand for `new GpuSampler(desc)`.
+ *
+ * @example
+ * const sampler = createSampler({ filter: "nearest", address: "clamp" });
+ */
 export const createSampler = (desc?: SamplerDesc): GpuSampler => new GpuSampler(desc);
 /** Compiles a Slang compute shader. Shorthand for `new ComputePipeline(desc)`. */
 export const createComputePipeline = (desc: ComputePipelineDesc): ComputePipeline => new ComputePipeline(desc);
@@ -805,6 +885,9 @@ export const createGraphicsPipeline = (desc: GraphicsPipelineDesc): GraphicsPipe
 /**
  * Runs a native pass registered by the engine (for example "streamline.frame", which feeds DLSS and frame generation) at this
  * point of the frame. `textures` are handed over as GPU textures; `values` is handler specific (units are the handler's).
+ *
+ * @example
+ * nativePass("streamline.frame", [hdr, depth, motion, output, null, null], values);   // `values`: the numbers that handler expects
  */
 export function nativePass(name: string, textures: Array<GpuTexture | null>, values: number[]): void {
     const ids = textures.map((t) => {

@@ -11,6 +11,7 @@ import { Color } from "../math";
 import { OpenPBRMaterial } from "./material";
 import { DataTexture, Texture } from "./texture";
 
+/** Options of {@link mixMaterials}: an optional mask image for a coverage that varies over the surface. */
 export interface MixOptions {
     /** Mask image (r channel, 0 = `a`, 1 = `b`) used for the base color maps; both materials need a base color map of the same size. */
     map?: Texture;
@@ -41,7 +42,12 @@ export function mixMaterials(a: OpenPBRMaterial, b: OpenPBRMaterial, t: number, 
     return out;
 }
 
-/** Stacks `layers` over `base`: each layer replaces the material below it by its `coverage` (0..1), applied from the first to the last. */
+/**
+ * Stacks `layers` over `base`: each layer replaces the material below it by its `coverage` (0..1), applied from the first to the last.
+ *
+ * @example
+ * const car = layerMaterials(paintedMetal, [{ material: dirt, coverage: 0.3 }]);   // 30 % dirt over the paint
+ */
 export function layerMaterials(base: OpenPBRMaterial, layers: Array<{ material: OpenPBRMaterial; coverage: number }>): OpenPBRMaterial {
     let result = base;
     for (const l of layers) result = mixMaterials(result, l.material, Math.max(0, Math.min(1, l.coverage)));

@@ -2,7 +2,15 @@
 import { native } from "nova-native";
 import { Texture } from "../scene/texture";
 
-/** Loads an 8-bit image file as a Texture (sRGB by default, like Three.js `colorSpace = SRGBColorSpace` for color maps). */
+/**
+ * Loads an 8-bit image file as a Texture (sRGB by default, like Three.js `colorSpace = SRGBColorSpace` for color maps).
+ *
+ * @example
+ * const loader = new TextureLoader();
+ * const albedo = loader.load("textures/brick.png");
+ * loader.srgb = false;                                  // data textures are linear
+ * const normal = loader.load("textures/brick_normal.png");
+ */
 export class TextureLoader {
     /** Interpret loaded images as sRGB color data (true) or linear data such as normal maps (false). */
     srgb = true;
@@ -23,7 +31,12 @@ export class TextureLoader {
     }
 }
 
-/** Loads a Radiance `.hdr` image as an equirectangular environment map (RGBA32F, linear). */
+/**
+ * Loads a Radiance `.hdr` image as an equirectangular environment map (RGBA32F, linear).
+ *
+ * @example
+ * scene.environment = new HDRLoader().load("env/studio.hdr");
+ */
 export class HDRLoader {
     load(url: string, onLoad?: (t: Texture) => void): Texture {
         const image = native.imageDecode(url);
@@ -44,5 +57,10 @@ export class HDRLoader {
     }
 }
 
-/** Three.js name of {@link HDRLoader}. */
+/**
+ * Three.js name of {@link HDRLoader}.
+ *
+ * @example
+ * scene.environment = new RGBELoader().load("env/studio.hdr");   // the same as HDRLoader
+ */
 export const RGBELoader = HDRLoader;

@@ -12,8 +12,10 @@ import type { Material } from "../scene";
 import { Color, Vector3 } from "../math";
 import type { Humanoid } from "./humanoid";
 
+/** A sphere the cloth is pushed out of: `center` in world space and `radius`, both in m. */
 export interface SphereCollider { center: [number, number, number]; radius: number }
 
+/** Options of a {@link Cloth}: size, grid resolution, material and where it hangs. */
 export interface ClothOptions {
     /** Cloth size in m (width along x, height along -y at rest) and grid resolution. */
     width: number;
@@ -25,6 +27,15 @@ export interface ClothOptions {
     origin?: [number, number, number];
 }
 
+/**
+ * A position based dynamics cloth on a `columns` x `rows` particle grid; add `mesh` to the scene, pin some particles and call `update(dt)` every frame.
+ *
+ * @example
+ * const flag = new Cloth({ width: 2, height: 1.2, columns: 24, rows: 16, origin: [0, 3, 0] });
+ * flag.pinTopRow((i) => [(i / 23) * 2, 3, 0]);   // hang it from its top edge
+ * scene.add(flag.mesh);
+ * onFrame(() => flag.update(time.delta));
+ */
 export class Cloth {
     readonly mesh: Mesh;
     readonly geometry: BufferGeometry;

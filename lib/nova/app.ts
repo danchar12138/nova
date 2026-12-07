@@ -32,7 +32,12 @@ let started = false;
 const generation = native.gpuBeginGeneration();
 let releasedOldGeneration = false;
 
-/** Registers a callback that runs once, right before the first frame of this script version. */
+/**
+ * Registers a callback that runs once, right before the first frame of this script version.
+ *
+ * @example
+ * onStart(() => console.log("the first frame of this script version is about to run"));
+ */
 export function onStart(callback: () => void): void {
     if (started) queueMicrotask(callback);
     else startCallbacks.push(callback);
@@ -57,7 +62,12 @@ export function onFixedUpdate(callback: FrameCallback): () => void {
     return () => void fixedCallbacks.delete(callback);
 }
 
-/** Sets the fixed update rate in Hz (1..1000). */
+/**
+ * Sets the fixed update rate in Hz (1..1000).
+ *
+ * @example
+ * setFixedRate(120);   // onFixedUpdate callbacks now run 120 times per second (time.fixedDelta = 1 / 120)
+ */
 export function setFixedRate(hz: number): void {
     if (!(hz >= 1 && hz <= 1000)) throw new RangeError(`setFixedRate: hz must be between 1 and 1000, got ${hz}`);
     time.fixedDelta = 1 / hz;
@@ -104,7 +114,12 @@ Object.assign(hooks, {
     },
 } satisfies NovaHooks);
 
-/** True when the engine runs in deterministic mode (`seed=`, `deterministic=1` or an input replay). */
+/**
+ * True when the engine runs in deterministic mode (`seed=`, `deterministic=1` or an input replay).
+ *
+ * @example
+ * const rng = new Random(isDeterministic ? 1 : Date.now());   // a fixed seed under `seed=`, replays and `deterministic=1`
+ */
 export const isDeterministic: boolean = deterministic;
 
 const hostConfig = (native as unknown as { config?: { width?: number; height?: number; hdr?: boolean } }).config ?? {};
@@ -155,6 +170,10 @@ export const renderConfig: {
 /**
  * Asks the engine to wait: while held, the run does not end at `frames=N` and does not take the `autoshot=N` screenshot. A renderer that
  * is still converging (reference mode) holds until the image is ready, so screenshots always show the finished picture.
+ *
+ * @example
+ * holdExit(true);    // a still converging image: do not end the run or take the autoshot yet
+ * holdExit(false);   // converged
  */
 export function holdExit(hold: boolean): void {
     native.simHold(hold);

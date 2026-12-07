@@ -418,11 +418,19 @@ export class Atmosphere {
         for (const t of [this.transmittance, this.multiScatter, this.skyView, this.aerialScatter, this.aerialTransmittance]) t?.dispose();
         this.data.dispose();
         this.sampler.dispose();
+        for (const p of this.pipelines.values()) p.dispose();
         this.pipelines.clear();
     }
 }
 
-/** The post effect that applies the aerial perspective of an {@link Atmosphere} (named "aerial-perspective" in `renderer.effects`). */
+/**
+ * The post effect that applies the aerial perspective of an {@link Atmosphere} (named "aerial-perspective" in `renderer.effects`).
+ *
+ * @example
+ * renderer.atmosphere = new Atmosphere();                         // adds the effect to `renderer.effects`
+ * const haze = renderer.effects.get("aerial-perspective");
+ * if (haze) haze.enabled = false;
+ */
 export class AerialPerspective extends PostEffect {
     readonly name = "aerial-perspective";
 

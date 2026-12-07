@@ -1,0 +1,37 @@
+<rml>
+<head>
+<style>
+body { font-family: "Segoe UI"; font-size: 16dp; color: #f4efe6; }
+#dim { position: absolute; left: 0; top: 0; right: 0; bottom: 0; background-color: #05060ad0; }
+#panel { position: absolute; left: 50%; top: 50%; width: 520dp; margin-left: -260dp; margin-top: -230dp; padding: 28dp 34dp; background-color: #1b1714f0; border-width: 2dp; border-color: #6b5a3c; border-radius: 8dp; }
+h1 { font-size: 40dp; text-align: center; color: #ffe29a; letter-spacing: 6dp; margin: 0 0 4dp 0; }
+#subtitle { text-align: center; font-size: 14dp; color: #b9a98a; margin-bottom: 18dp; }
+.btn { display: block; text-align: center; padding: 10dp 0; margin: 8dp 40dp; background-color: #3a2f22; border-width: 1dp; border-color: #7a6644; border-radius: 5dp; font-size: 19dp; }
+.btn:hover { background-color: #6a4f2a; color: #ffffff; }
+.btn:active { background-color: #86622d; }
+table { width: 100%; margin-top: 16dp; font-size: 14dp; color: #d8cbb0; }
+td { padding: 2dp 4dp; }
+.k { color: #ffcf5a; width: 130dp; }
+#foot { text-align: center; font-size: 12dp; color: #8d806a; margin-top: 14dp; }
+</style>
+</head>
+<body>
+<div id="dim"></div>
+<div id="panel">
+  <h1>暂停</h1>
+  <div id="subtitle">PAUSED · 灰烬竞技场 Ashen Arena</div>
+  <div class="btn" id="resume">继续 Resume (Esc)</div>
+  <div class="btn" id="restart">重新开始 Restart (R)</div>
+  <table>
+    <tr><td class="k">WASD</td><td>移动 Move (相对镜头 camera relative)</td></tr>
+    <tr><td class="k">Shift</td><td>奔跑 Run</td></tr>
+    <tr><td class="k">鼠标左键 LMB</td><td>轻击 Light attack (3 连击 combo)</td></tr>
+    <tr><td class="k">鼠标右键 RMB</td><td>重击 Heavy attack (击碎箱子与墙 breaks props)</td></tr>
+    <tr><td class="k">Space</td><td>翻滚 Dodge roll (无敌帧 i-frames)</td></tr>
+    <tr><td class="k">Tab</td><td>锁定最近的敌人 Lock on</td></tr>
+    <tr><td class="k">鼠标 / 方向键</td><td>转动镜头 Orbit camera</td></tr>
+  </table>
+  <div id="foot">关闭窗口即可退出 · Close the window to quit</div>
+</div>
+</body>
+</rml>

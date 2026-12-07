@@ -1,8 +1,10 @@
 // Implementations of the native GPU API declared in api/gpu_api.h. Thin: validate, then forward to nova::gpu::Gpu.
 
+#include <algorithm>
 #include "../api/gpu_api.h"
 
 #include <format>
+#include <unordered_map>
 
 #include "host_internal.h"
 
@@ -63,6 +65,20 @@ Result<gpu::ResourceInfo> gpuCreateAccelStruct(const gpu::AccelStructDesc& desc)
     NOVA_NEED_GPU();
     return g->createAccelStruct(desc);
 }
+namespace {
+// The per-instance data of the last full build of each TLAS (BLAS ids, instance ids, flags). A refit that only moves instances sends the
+// transforms alone and takes the rest from here: the arrays are tens of thousands of entries long and unchanged from frame to frame.
+struct TlasStatic {
+    std::vector<uint64_t> blas;
+    std::vector<uint32_t> ids;
+    std::vector<uint32_t> flags;
+};
+std::unordered_map<uint64_t, TlasStatic>& tlasStatic() {
+    static std::unordered_map<uint64_t, TlasStatic> cache;
+    return cache;
+}
+}  // namespace
+
 Result<void> gpuBuildAccelStruct(uint64_t as, const gpu::TlasBuildArgs& instances) {
     NOVA_NEED_GPU();
     if (auto r = requireValid(*g, as, "buildAccelStruct"); !r) return r;
@@ -71,17 +87,41 @@ Result<void> gpuBuildAccelStruct(uint64_t as, const gpu::TlasBuildArgs& instance
     c.top = instances.tlas != 0;
     c.update = instances.update;
     if (c.top) {
-        const size_t n = instances.ids.size();
-        if (instances.transforms.size() != n * 12 || instances.blas.size() != n || instances.flags.size() != n) {
+        // The binding layer built `instances` from the script's arrays for this call only (a non-const object): its vectors are moved, not copied.
+        auto& owned = const_cast<gpu::TlasBuildArgs&>(instances);
+        if (owned.update && owned.ids.empty() && !owned.transforms.empty()) {
+            // Transforms only: the instances are the ones of the last full build.
+            auto it = tlasStatic().find(as);
+            if (it == tlasStatic().end() || owned.transforms.size() != it->second.ids.size() * 12) {
+                return makeError(err::GPU_7, "buildAccelStruct: a refit without ids, blas and flags needs the transforms of the instances of the last full build of this TLAS");
+            }
+            c.blas = it->second.blas;
+            c.ids = it->second.ids;
+            c.flags = it->second.flags;
+            c.transforms = std::move(owned.transforms);
+            g->record(std::move(c));
+            return {};
+        }
+        const size_t n = owned.ids.size();
+        if (owned.transforms.size() != n * 12 || owned.blas.size() != n || owned.flags.size() != n) {
             return makeError(err::GPU_7, "buildAccelStruct: transforms (12 floats), blas, ids and flags must describe the same number of instances");
         }
-        for (uint64_t b : instances.blas) {
-            if (auto r = requireValid(*g, b, "buildAccelStruct instance"); !r) return r;
+        // Tens of thousands of instances share a few BLASes: each distinct id is validated once (the lookup takes the device lock).
+        uint64_t lastChecked = 0;
+        std::vector<uint64_t> checked;
+        for (uint64_t b : owned.blas) {
+            if (b == lastChecked) continue;
+            if (std::find(checked.begin(), checked.end(), b) == checked.end()) {
+                if (auto r = requireValid(*g, b, "buildAccelStruct instance"); !r) return r;
+                if (checked.size() < 64) checked.push_back(b);
+            }
+            lastChecked = b;
         }
-        c.transforms = instances.transforms;
-        c.blas = instances.blas;
-        c.ids = instances.ids;
-        c.flags = instances.flags;
+        tlasStatic()[as] = TlasStatic{owned.blas, owned.ids, owned.flags};
+        c.transforms = std::move(owned.transforms);
+        c.blas = std::move(owned.blas);
+        c.ids = std::move(owned.ids);
+        c.flags = std::move(owned.flags);
     }
     g->record(std::move(c));
     return {};
@@ -104,6 +144,7 @@ uint32_t gpuPipelineVersion(uint64_t id) {
 }
 Result<void> gpuDestroy(uint64_t id) {
     NOVA_NEED_GPU();
+    tlasStatic().erase(id);
     return g->destroy(id);
 }
 bool gpuValid(uint64_t id) {

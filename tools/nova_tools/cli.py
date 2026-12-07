@@ -8,7 +8,7 @@ from .common import EXIT_ERROR, EXIT_USAGE, summary
 PLANNED = {}
 
 
-PASSTHROUGH = ("run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash")
+PASSTHROUGH = ("run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit")
 
 
 def build_parser():
@@ -41,6 +41,7 @@ def build_parser():
                        ("record", "record a PNG sequence and contact sheet: nova record <project> frames=N [fps=60]"),
                        ("bench", "performance benchmark: nova bench <project> [runs=3] [frames=N]"),
                        ("sim", "headless simulations with statistics: nova sim <project> [--runs=N] [--speed=max] [--frames=N]"),
+                       ("audit", "dependency and transparency audit of a package: nova audit --package <dir> [--out FILE]"),
                        ("crash", "symbolize a crash report of a packaged game: nova crash symbolize <report.txt> --pdb <file.pdb|dir>"),
                        ("package", "make a distributable game folder: nova package <project> [--out DIR] [--verify] [--soak SECONDS]"),
                        ("asset", "generate and validate assets: nova asset gen <generator> <request.json> | nova asset validate <file|dir>"),

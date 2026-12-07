@@ -5,7 +5,7 @@ process output unchanged and returns its exit code.
 """
 import subprocess
 
-from .common import CONFIGS, EXIT_ENV, EXIT_USAGE, REPO, log, summary
+from .common import ALL_CONFIGS as CONFIGS, EXIT_ENV, EXIT_USAGE, REPO, log, summary
 
 
 def main(args):

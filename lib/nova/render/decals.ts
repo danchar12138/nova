@@ -6,13 +6,24 @@ import { BufferUsage, GpuBuffer, createBuffer } from "../gpu";
 import type { Decal } from "../scene/decal";
 import type { GpuSceneResources } from "./gpuscene";
 
-/** Decals the renderer draws per frame (the nearest ones in `order` are kept). */
+/**
+ * Decals the renderer draws per frame (the nearest ones in `order` are kept).
+ *
+ * @example
+ * if (decals.length >= MAX_DECALS) console.warn(`only the nearest ${MAX_DECALS} decals are drawn`);
+ */
 export const MAX_DECALS = 256;
 const TILE = 16;
 const DECAL_BYTES = 128;
 const NONE = 0xffffffff;
 
-/** Packs the decals of the scene for the resolve pass. */
+/**
+ * Packs the decals of the scene for the resolve pass.
+ *
+ * @example
+ * // The Renderer owns one and packs the decals of the scene every frame:
+ * scene.add(new Decal({ map: bulletTexture, width: 0.3, height: 0.3, depth: 0.4 }));
+ */
 export class DecalSystem {
     private buffer: GpuBuffer | null = null;
     private readonly scratch = new Matrix4();

@@ -29,7 +29,12 @@ function area(poly: readonly Vec2[]): number {
     return a / 2;
 }
 
-/** Ear clipping triangulation of a simple polygon (counter-clockwise); returns index triples into `poly`. */
+/**
+ * Ear clipping triangulation of a simple polygon (counter-clockwise); returns index triples into `poly`.
+ *
+ * @example
+ * const triangles = triangulate([[0, 0], [2, 0], [2, 1], [0, 1]]);   // two index triples into the polygon
+ */
 export function triangulate(poly: readonly Vec2[]): number[] {
     const n = poly.length;
     const idx = Array.from({ length: n }, (_v, i) => i);
@@ -119,6 +124,10 @@ export function lathe(profile: readonly Vec2[], segments = 24, options: { phiSta
 /**
  * Lofts a surface through rings of the same number of points (each ring is a list of 3D points around the cross section, all in the same direction).
  * `closed` joins the last point of every ring to its first.
+ *
+ * @example
+ * const ring = (y: number, r: number): [number, number, number][] => Array.from({ length: 8 }, (_, i) => [Math.cos(i * Math.PI / 4) * r, y, Math.sin(i * Math.PI / 4) * r]);
+ * const vase = loft([ring(0, 0.5), ring(1, 0.3), ring(2, 0.45)]);
  */
 export function loft(rings: readonly (readonly Vec3[])[], options: { closed?: boolean; caps?: boolean } = {}): BufferGeometry {
     const closed = options.closed ?? true;
@@ -215,7 +224,12 @@ export interface TurtleResult {
     leaves: { position: Vec3; direction: Vec3 }[];
 }
 
-/** Interprets an L-system string with a 3D turtle: F draws, f moves, + - turn (yaw), & ^ pitch, \ / roll, [ ] push and pop, L marks a leaf. */
+/**
+ * Interprets an L-system string with a 3D turtle: F draws, f moves, + - turn (yaw), & ^ pitch, \ / roll, [ ] push and pop, L marks a leaf.
+ *
+ * @example
+ * const { segments, leaves } = turtle(lsystem("F", { F: "F[+F]F[-F]F" }, 2), { angle: 25, length: 0.5 });
+ */
 export function turtle(program: string, options: TurtleOptions = {}): TurtleResult {
     const angle = ((options.angle ?? 25) * Math.PI) / 180, taper = options.taper ?? 0.75, shrink = options.shrink ?? 0.9, jitter = options.jitter ?? 0;
     let seed = (options.seed ?? 1) >>> 0 || 1;

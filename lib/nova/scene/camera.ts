@@ -57,7 +57,12 @@ export class OrthographicCamera extends Camera {
     }
 }
 
-/** World-space position of a camera. */
+/**
+ * World-space position of a camera.
+ *
+ * @example
+ * const eye = cameraPosition(camera);   // from camera.matrixWorld
+ */
 export function cameraPosition(camera: Camera, target = new Vector3()): Vector3 {
     return target.setFromMatrixPosition(camera.matrixWorld);
 }

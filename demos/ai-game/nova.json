@@ -1,0 +1,15 @@
+{
+  "name": "ai-game",
+  "entry": "src/main.ts",
+  "window": { "width": 1920, "height": 1080, "title": "Lumen Scavenger / 拾光者" },
+  "golden": { "frame": 600, "flip_max": 0.05, "args": ["view=golden", "seed=1"] },
+  "sim": { "frames": 36000 },
+  "package": {
+    "version": "1.0.0",
+    "company": "Nova Demos",
+    "description": "Lumen Scavenger - a procedural 3D arena survival game",
+    "copyright": "Nova Demos",
+    "frames": 1200,
+    "record": [["view=tour", "seed=1"], ["view=tour", "seed=7", "preset=low"]]
+  }
+}

@@ -5,6 +5,6 @@
 - **允许依赖**：无（仅第三方库）
 - **首次交付阶段**：P1
 - **对外头文件**：`include/nova/core/`
-- **状态**：P0 占位实现
+- **状态**：已实现（日志、任务系统、致命错误、图像读写、游戏归档 pak、版本信息）
 
 详细设计见 [docs/architecture/core.md](../../docs/architecture/core.md)。

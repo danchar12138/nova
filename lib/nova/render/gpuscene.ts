@@ -11,18 +11,61 @@ import {
 import type { Mesh } from "../scene/mesh";
 import type { Texture } from "../scene/texture";
 
+/**
+ * Size in floats of the per-frame constants (FrameData in nova/common.slang).
+ *
+ * @example
+ * const frame = new Float32Array(FRAME_DATA_FLOATS);   // FrameData of nova/common.slang
+ */
 export const FRAME_DATA_FLOATS = 124;
+/**
+ * Size in floats of one packed instance (InstanceData in nova/common.slang).
+ *
+ * @example
+ * const instances = new Float32Array(meshCount * INSTANCE_FLOATS);
+ */
 export const INSTANCE_FLOATS = 56;
-/** True for materials that need the forward pass because they refract the opaque scene (MeshPhysicalMaterial with transmission). */
+/**
+ * True for materials that need the forward pass because they refract the opaque scene (MeshPhysicalMaterial with transmission).
+ *
+ * @example
+ * isRefractive(new MeshPhysicalMaterial({ transmission: 1 }));   // true: glass needs the forward pass
+ * isRefractive(new MeshStandardMaterial());                      // false
+ */
 export function isRefractive(material: Material): boolean {
     return (material instanceof MeshPhysicalMaterial && material.transmission > 0) || (material instanceof OpenPBRMaterial && material.transmissionWeight > 0);
 }
 
+/**
+ * Size in floats of one packed material (MaterialData in nova/common.slang).
+ *
+ * @example
+ * const materials = new Float32Array(materialCount * MATERIAL_FLOATS);
+ */
 export const MATERIAL_FLOATS = 128;
+/**
+ * Size in floats of one packed light (LightData in nova/common.slang).
+ *
+ * @example
+ * const lights = new Float32Array(lightCount * LIGHT_FLOATS);
+ */
 export const LIGHT_FLOATS = 32;
+/**
+ * Size in floats of one packed vertex (Vertex in nova/common.slang).
+ *
+ * @example
+ * const vertexBytes = vertexCount * VERTEX_FLOATS * 4;
+ */
 export const VERTEX_FLOATS = 16;
 const INVALID = 0xffffffff;
 
+/**
+ * Texture slot numbers of a material (the order of its texture table); the table has 10 slots.
+ *
+ * @example
+ * const table = new Array<number>(10).fill(0xffffffff);
+ * table[TEX_BASE_COLOR] = baseColorHeapIndex;   // the other slots: TEX_METAL_ROUGH, TEX_NORMAL, TEX_OCCLUSION, TEX_EMISSIVE, ...
+ */
 export const TEX_BASE_COLOR = 0, TEX_METAL_ROUGH = 1, TEX_NORMAL = 2, TEX_OCCLUSION = 3, TEX_EMISSIVE = 4, TEX_COAT = 5, TEX_HEIGHT = 6, TEX_DETAIL_NORMAL = 7;
 const TEX_SLOTS = 10;
 const SHADING_MODELS: Record<string, number> = { standard: 0, skin: 1, hair: 2, eye: 3, cloth: 4 };
@@ -65,7 +108,14 @@ function packGeometry(g: BufferGeometry): { vertices: Float32Array; indices: Uin
     return { vertices: out, indices };
 }
 
-/** Per-frame cache of GPU geometry, textures, samplers and materials. */
+/**
+ * Per-frame cache of GPU geometry, textures, samplers and materials.
+ *
+ * @example
+ * const resources = new GpuSceneResources();
+ * const geometry = resources.getGeometry(mesh.geometry);   // uploaded on first use, cached afterwards
+ * resources.dispose();
+ */
 export class GpuSceneResources {
     private readonly geometries = new Map<number, GpuGeometry>();
     private readonly textures = new Map<number, { gpu: GpuTexture; version: number }>();
@@ -274,7 +324,13 @@ export class GpuSceneResources {
     }
 }
 
-/** Packs per-instance data for one mesh into `out`/`outU` at `index`. Called for every instance of every frame: plain loops, no allocation. */
+/**
+ * Packs per-instance data for one mesh into `out`/`outU` at `index`. Called for every instance of every frame: plain loops, no allocation.
+ *
+ * @example
+ * const out = new Float32Array(meshCount * INSTANCE_FLOATS), outU = new Uint32Array(out.buffer);
+ * packInstance(mesh, mesh.matrixWorld, previousWorld.elements, sphere, geometry, materialIndex, 0, out, outU, i);
+ */
 export function packInstance(
     mesh: Mesh, world: Matrix4, prevWorld: ArrayLike<number>, sphere: { x: number; y: number; z: number; r: number }, geo: GpuGeometry, materialIndex: number,
     extraFlags: number, out: Float32Array, outU: Uint32Array, index: number,

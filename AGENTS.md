@@ -3,7 +3,7 @@
 ## 先读这个
 
 - **定版计划书：[docs/PLAN.md](docs/PLAN.md)。** 它是最终目标和验收依据，正文冻结、不得修改（规则见 PLAN §1.6）。
-- **当前阶段：P15（见 PLAN §12.18）。** P0–P14 已验收（`docs/acceptance/P00.md` … `P14.md`）。每完成一个阶段，在这里更新当前阶段。
+- **当前阶段：P15（见 PLAN §12.18），发布版本 v1.0.0。** P0–P15 已验收（`docs/acceptance/P00.md` … `P15.md`）。所有阶段完成；之后的工作是维护和按用户需求扩展。
 - 当前阶段的范围和验收项见 PLAN §12。不要提前实现后续阶段的功能，除非当前阶段依赖它。
 
 ## 授权（ADR 0001、ADR 0004）
@@ -50,9 +50,11 @@
 | `nova asset gen <生成器> <request.json>` / `nova asset validate <文件\|目录>` | 素材生成（插件协议）与验证报告，见 `docs/architecture/procgen.md` |
 | `nova new <模板> <目录> [--name N]` | 从模板创建游戏项目：`third-person`、`fps`、`2d`、`sim`（都带测试和回放；用法见下面“玩法系统”） |
 | `nova sim <项目> [--runs=100] [--speed=max] [--frames=N] [--jobs=J] [--out=f.json]` | 无画面批量模拟：用种子 1..N 并行跑 N 局，最后一行 JSON 是游戏用 `sim.report({...})` 报告的各项指标的统计（均值、标准差、百分位；布尔的比率；字符串的计数） |
-| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P14） |
+| `nova audit --package <包目录> [--out FILE]` | 依赖与透明度审计：包里每个文件归类（编译自本仓库/开源预编译/§10.3 闭源/数据），检查子模块源码都在；报告默认写 `docs/acceptance/P15-audit.md` |
+| `nova build --config asan --target nova_tests` | AddressSanitizer 构建（Dev 优化 + `/fsanitize=address`）；然后运行 `build/asan/bin/nova_tests.exe`（§11.4 的 ASan 单元测试） |
+| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P15） |
 
-其余命令（`package`）按 PLAN §12 在对应阶段交付，目前会返回 `not-implemented`。
+全部命令都已交付（没有 `not-implemented` 的命令）。
 
 **开发闭环（给 AI）**：`nova run <项目>`（后台运行）→ `nova ctl eval/param.set/input.send` 操作 → `nova ctl screenshot` 看画面 → `nova ctl perf.get`、`log.tail` 看数据；可复现的流程写成输入回放（`replays/*.json`，带断言）。参考 `examples/04-ctl-closed-loop`。
 
@@ -131,3 +133,5 @@
 ## 已知坑
 
 见 PLAN 附录 A，以及本仓库开发中新发现的 [docs/architecture/pitfalls.md](docs/architecture/pitfalls.md)（新坑追加到那里）。
+
+**1.0 总验收与旗舰演示（P15）**：三个演示在 `demos/`，每个都有 README、测试、黄金图、回放，可 `nova package --verify`：`open-world`（B7 的环境演示：昼夜、天气、水体、植被，按 1/2/3 切换光栅、混合、路径追踪）、`hero-combat`（第三人称战斗：英雄级角色、运动匹配、特效、可破坏物、空间音频；`view=autoplay` 由机器人打斗）、`ai-game`（《拾光者》，一个没有先前上下文的 AI 会话从零写成的小游戏）。P15 的验收套件 `tools/nova_tools/accept_p15.py` 重新运行 §11.2/§11.3/§11.4 的每一项指标；公共 API 文档规则见 `tools/nova_tools/api_coverage.py`（每个导出有 JSDoc，每个函数/类/常量有示例）；所有模块都有 `docs/architecture/<模块>.md`（`graph`、`scene`、`test` 是保留的接缝，文档说明功能在哪里）。与计划的偏离见 `docs/decisions/0018-p15-release.md`；报告 `docs/acceptance/P15.md`、`P15-demos.md`、`P15-audit.md`。

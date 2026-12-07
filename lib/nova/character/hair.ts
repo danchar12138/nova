@@ -19,8 +19,10 @@ import { HEAD_CENTER, HEAD_RADII, HUMANOID_REST_HEAD, humanoidJoint } from "./hu
 import { add, cross, len, mul, norm, qfromTo, qinv, qmul, qrot, sub } from "./qmath";
 import type { Q4, V3 } from "./qmath";
 
+/** Hairstyle presets of {@link Hair}; they differ in strand length (about 0.07, 0.17 and 0.3 m). */
 export type HairStyle = "short" | "bob" | "long";
 
+/** Options of a {@link Hair}: style, color and the strand, guide and segment counts. */
 export interface HairOptions {
     style?: HairStyle;
     /** Hair color (sRGB 0xRRGGBB). */

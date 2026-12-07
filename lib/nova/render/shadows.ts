@@ -9,9 +9,24 @@ import type { PerspectiveCamera } from "../scene/camera";
 import type { DirectionalLight } from "../scene/light";
 import type { Mesh } from "../scene/mesh";
 
+/**
+ * Number of shadow cascades of the sun.
+ *
+ * @example
+ * const planes = new Float32Array(CASCADES * 6 * 4);
+ * for (let c = 0; c < CASCADES; c++) shadows.planes(c, planes, c * 24);
+ */
 export const CASCADES = 4;
 const SHADOW_DATA_FLOATS = CASCADES * 16 + 4 * 6;
 
+/**
+ * Cascaded shadow maps of the sun: `update` fits the cascades to the camera frustum, `render` draws the casters of one cascade and `dataBuffer` is what the shaders read.
+ *
+ * @example
+ * const shadows = new CascadedShadows();
+ * shadows.update(sun, camera, casters);   // fits the cascades to the camera frustum
+ * const data = shadows.dataBuffer;        // what the shaders read
+ */
 export class CascadedShadows {
     private maps: GpuTexture[] = [];
     private size = 0;
@@ -104,11 +119,19 @@ export class CascadedShadows {
             const snapped = new Vector3().addScaledVector(right, cx).addScaledVector(up, cy).addScaledVector(dir, cz);
             // Depth range along the light: from the farthest relevant caster behind the slice to the slice's far side.
             let tMin = -radius;
+            // Light space coordinates of a caster centre: its dot products with the axes minus those of the cascade centre (hoisted out of the loop).
+            const rxx = right.x, rxy = right.y, rxz = right.z, uxx = up.x, uxy = up.y, uxz = up.z, dxx = dir.x, dxy = dir.y, dxz = dir.z;
+            const sr = snapped.dot(right), su = snapped.dot(up), sd = snapped.dot(dir);
             for (let k = 0; k < casters.length; k += 4) {
-                const rx = casters[k] - snapped.x, ry = casters[k + 1] - snapped.y, rz = casters[k + 2] - snapped.z, cr = casters[k + 3];
-                const lx = rx * right.x + ry * right.y + rz * right.z, ly = rx * up.x + ry * up.y + rz * up.z;
+                const x = casters[k]!, y = casters[k + 1]!, z = casters[k + 2]!, cr = casters[k + 3]!;
+                const reach = radius + cr;
                 // Only casters that overlap the slice laterally can shadow it.
-                if (Math.abs(lx) < radius + cr && Math.abs(ly) < radius + cr) tMin = Math.min(tMin, Math.max(rx * dir.x + ry * dir.y + rz * dir.z - cr, -5000));
+                const lx = x * rxx + y * rxy + z * rxz - sr;
+                if (lx >= reach || lx <= -reach) continue;
+                const ly = x * uxx + y * uxy + z * uxz - su;
+                if (ly >= reach || ly <= -reach) continue;
+                const t = x * dxx + y * dxy + z * dxz - sd - cr;
+                if (t < tMin) tMin = Math.max(t, -5000) < tMin ? Math.max(t, -5000) : tMin;
             }
             const range = radius - tMin;
             const o = c * 16;

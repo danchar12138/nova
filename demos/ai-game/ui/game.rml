@@ -1,0 +1,170 @@
+<rml>
+<head>
+<style>
+body { font-family: "Segoe UI"; font-size: 16dp; color: #eef3f8; }
+.panel { background-color: #0a1220b8; border-radius: 8dp; padding: 8dp 14dp; }
+.gold { color: #ffd86b; }
+.cyan { color: #6ff2ff; }
+.dim { color: #aab8c8; }
+.hidden { display: none; }
+
+/* ---- HUD ---- */
+#hud { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
+#score-box { position: absolute; left: 20dp; top: 16dp; width: 250dp; }
+#score-label { font-size: 12dp; color: #8fa6bd; letter-spacing: 2dp; }
+#score { font-size: 34dp; font-weight: bold; color: #ffd86b; }
+#mult { font-size: 20dp; font-weight: bold; color: #ff9d4a; margin-left: 8dp; }
+#combo-track { height: 5dp; background-color: #ffffff22; border-radius: 3dp; margin-top: 6dp; }
+#combo-fill { height: 5dp; width: 0%; background-color: #ff9d4a; border-radius: 3dp; }
+#combo-text { font-size: 13dp; color: #ffb878; height: 16dp; margin-top: 3dp; }
+
+#top-center { position: absolute; left: 50%; top: 14dp; width: 420dp; margin-left: -210dp; text-align: center; }
+#time { font-size: 30dp; font-weight: bold; }
+#time.warn { color: #ff6a5a; }
+#pips { margin-top: 4dp; height: 18dp; }
+.pip { display: inline-block; width: 22dp; height: 10dp; margin: 0 2dp; background-color: #ffffff26; border-radius: 3dp; }
+.pip.on { background-color: #6ff2ff; }
+.pip.part { background-color: #3a7d90; }
+#shard-text { font-size: 13dp; color: #9fd4e0; }
+
+#objective { position: absolute; left: 50%; top: 128dp; width: 1000dp; margin-left: -500dp; text-align: center; font-size: 17dp; color: #ffe9a8; }
+#toast { position: absolute; left: 50%; top: 24%; width: 800dp; margin-left: -400dp; text-align: center; font-size: 34dp; font-weight: bold; color: #ffffff; }
+
+#bottom-left { position: absolute; left: 20dp; bottom: 18dp; width: 330dp; }
+#hp-label { font-size: 12dp; color: #8fa6bd; letter-spacing: 2dp; }
+#hp-track { height: 16dp; background-color: #ffffff22; border-radius: 5dp; margin-top: 3dp; }
+#hp-fill { height: 16dp; width: 100%; background-color: #55e08a; border-radius: 5dp; }
+#hp-text { font-size: 13dp; margin-top: 2dp; }
+.ability { display: inline-block; width: 150dp; margin-top: 10dp; margin-right: 10dp; }
+.ab-name { font-size: 12dp; color: #cfd8e3; }
+.ab-track { height: 8dp; background-color: #ffffff22; border-radius: 3dp; margin-top: 3dp; }
+#dash-fill { height: 8dp; width: 100%; background-color: #8fd8ff; border-radius: 3dp; }
+#nova-fill { height: 8dp; width: 100%; background-color: #ffe27a; border-radius: 3dp; }
+#power { font-size: 14dp; color: #ffd24a; height: 18dp; margin-top: 6dp; }
+
+#compass { position: absolute; right: 24dp; bottom: 24dp; width: 90dp; height: 90dp; border-radius: 45dp; background-color: #0a1220b0; text-align: center; }
+#compass-arrow { position: absolute; left: 0; top: 14dp; width: 90dp; font-size: 40dp; color: #6ff2ff; text-align: center; height: 50dp; }
+#compass-dist { position: absolute; left: 0; bottom: 12dp; width: 90dp; font-size: 13dp; text-align: center; color: #cfeaf2; }
+
+#progress-box { position: absolute; left: 50%; bottom: 60dp; width: 420dp; margin-left: -210dp; text-align: center; }
+#progress-label { font-size: 15dp; color: #ffe9a8; }
+#progress-track { height: 12dp; background-color: #ffffff22; border-radius: 6dp; margin-top: 4dp; }
+#progress-fill { height: 12dp; width: 0%; background-color: #6ff2ff; border-radius: 6dp; }
+#help { position: absolute; left: 0; right: 0; bottom: 6dp; text-align: center; font-size: 12dp; color: #ffffff88; }
+#reticle { position: absolute; left: 0; top: 0; width: 26dp; height: 26dp; margin-left: -13dp; margin-top: -13dp; border: 2dp #ffffffd0; border-radius: 13dp; }
+#reticle-dot { position: absolute; left: 10dp; top: 10dp; width: 4dp; height: 4dp; background-color: #ff6a5a; border-radius: 2dp; }
+#hurt { position: absolute; left: 0; top: 0; right: 0; bottom: 0; background-color: #ff000000; }
+
+/* ---- screens ---- */
+.screen { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
+.shade { background-color: #04080fc0; }
+.card { position: absolute; left: 50%; width: 620dp; margin-left: -310dp; background-color: #0b1424ee; border-radius: 14dp; padding: 26dp 34dp; text-align: center; border: 2dp #3b567a; }
+h1 { font-size: 64dp; font-weight: bold; color: #ffd86b; margin: 0; }
+h2 { font-size: 26dp; font-weight: bold; margin: 0; letter-spacing: 6dp; color: #6ff2ff; }
+h3 { font-size: 40dp; font-weight: bold; margin: 0; }
+.tag { font-size: 15dp; color: #9db2c8; margin-top: 10dp; }
+button { display: block; width: 330dp; margin: 12dp auto 0 auto; padding: 11dp; font-size: 20dp; color: #ffffff; background-color: #2d5b86; text-align: center; border-radius: 8dp; border: 2dp #4f87b8; }
+button:hover { background-color: #3f78ac; border-color: #8fd0ff; }
+button:active { background-color: #234a6e; }
+button.main { background-color: #b8801f; border-color: #ffd86b; font-weight: bold; }
+button.main:hover { background-color: #d99a2c; }
+.row { margin-top: 6dp; font-size: 18dp; }
+.seedrow { margin-top: 16dp; font-size: 20dp; }
+.seedrow span { color: #6ff2ff; font-weight: bold; }
+.small { font-size: 14dp; color: #aab8c8; }
+.keys { margin-top: 16dp; text-align: left; font-size: 15dp; color: #cfd8e3; padding: 10dp 14dp; background-color: #ffffff10; border-radius: 8dp; }
+.keys b { color: #ffd86b; }
+.stat { text-align: left; font-size: 19dp; margin-top: 4dp; }
+.stat span { float: right; color: #ffd86b; font-weight: bold; }
+</style>
+</head>
+<body>
+<div id="hud" class="hidden">
+    <div id="score-box" class="panel">
+        <div id="score-label">分数 SCORE</div>
+        <div><span id="score">0</span><span id="mult">x1.0</span></div>
+        <div id="combo-track"><div id="combo-fill"></div></div>
+        <div id="combo-text"></div>
+    </div>
+    <div id="top-center" class="panel">
+        <div id="time">10:00</div>
+        <div id="pips">
+            <div class="pip" id="pip0"></div><div class="pip" id="pip1"></div><div class="pip" id="pip2"></div><div class="pip" id="pip3"></div><div class="pip" id="pip4"></div><div class="pip" id="pip5"></div><div class="pip" id="pip6"></div><div class="pip" id="pip7"></div><div class="pip" id="pip8"></div><div class="pip" id="pip9"></div>
+        </div>
+        <div id="shard-text">光之碎片 Shards 0 / 10</div>
+    </div>
+    <div id="objective"></div>
+    <div id="toast"></div>
+    <div id="bottom-left" class="panel">
+        <div id="hp-label">生命 HEALTH</div>
+        <div id="hp-track"><div id="hp-fill"></div></div>
+        <div id="hp-text">100 / 100</div>
+        <div>
+            <div class="ability"><div class="ab-name">冲刺 Dash [Shift]</div><div class="ab-track"><div id="dash-fill"></div></div></div>
+            <div class="ability"><div class="ab-name">新星 Nova [Space / RMB]</div><div class="ab-track"><div id="nova-fill"></div></div></div>
+        </div>
+        <div id="power"></div>
+    </div>
+    <div id="compass"><div id="compass-arrow">▲</div><div id="compass-dist">0 m</div></div>
+    <div id="progress-box" class="hidden"><div id="progress-label"></div><div id="progress-track"><div id="progress-fill"></div></div></div>
+    <div id="help">WASD 移动 move · 鼠标 瞄准 aim · 左键 射击 fire · Shift 冲刺 dash · 空格/右键 新星 nova · Q/E 转镜头 camera · Esc 暂停 pause</div>
+    <div id="hurt"></div>
+    <div id="reticle"><div id="reticle-dot"></div></div>
+</div>
+
+<div id="title" class="screen shade">
+    <div class="card" style="top: 7%;">
+        <h1>拾光者</h1>
+        <h2>LUMEN SCAVENGER</h2>
+        <div class="tag">暮色降临，黑暗生物涌向孤岛。收集十枚光之碎片，然后从传送门撤离。<br/>Dusk falls and shadow creatures swarm the island. Gather ten light shards, then escape through the gate.</div>
+        <div class="seedrow">关卡种子 Seed: <span id="seed">1</span></div>
+        <div class="small">[←][→] 调整 change · [R] 随机 random · 同一种子，同一座岛 same seed, same island</div>
+        <button id="btn-start" class="main">开始游戏 Start [Enter]</button>
+        <button id="btn-seed">随机种子 New seed [R]</button>
+        <div class="keys">
+            <b>WASD</b> 移动 move &nbsp; <b>鼠标</b> 瞄准 aim &nbsp; <b>左键</b> 射击 fire &nbsp; <b>Shift</b> 冲刺 dash (无敌 invulnerable)<br/>
+            <b>空格 / 右键</b> 新星冲击 nova blast &nbsp; <b>Q / E</b> 转动镜头 camera &nbsp; <b>Esc</b> 暂停 pause<br/>
+            站在碎片旁边保持几秒来唤醒它 · Stand next to a shard to attune it.
+        </div>
+        <div class="small" style="margin-top: 12dp;">最高分 Best: <span id="best" class="gold">0</span></div>
+    </div>
+</div>
+
+<div id="pause" class="screen shade hidden">
+    <div class="card" style="top: 18%;">
+        <h3>已暂停 PAUSED</h3>
+        <button id="btn-resume" class="main">继续 Resume [Esc]</button>
+        <button id="btn-restart">重新开始 Restart [R]</button>
+        <button id="btn-title">回到标题 Title [T]</button>
+        <div class="small" style="margin-top: 14dp;">种子 Seed <span id="pause-seed" class="cyan">1</span></div>
+    </div>
+</div>
+
+<div id="result" class="screen shade hidden">
+    <div class="card" style="top: 9%;">
+        <h3 id="res-title">胜利 VICTORY</h3>
+        <div class="tag" id="res-sub"></div>
+        <div style="margin-top: 16dp;">
+            <div class="stat">得分 Score <span id="res-score">0</span></div>
+            <div class="stat">用时 Time <span id="res-time">0:00</span></div>
+            <div class="stat">光之碎片 Shards <span id="res-shards">0 / 10</span></div>
+            <div class="stat">击败 Kills <span id="res-kills">0</span></div>
+            <div class="stat">最高连击 Best combo <span id="res-combo">0</span></div>
+            <div class="stat">命中率 Accuracy <span id="res-acc">0%</span></div>
+            <div class="stat">种子 Seed <span id="res-seed">0</span></div>
+        </div>
+        <div class="tag" id="res-best"></div>
+        <button id="btn-again" class="main">再来一局 Play again [Enter]</button>
+        <button id="btn-newseed">换一座岛 New island [N]</button>
+        <button id="btn-title2">回到标题 Title [T]</button>
+    </div>
+</div>
+
+<div id="loading" class="screen shade hidden">
+    <div class="card" style="top: 40%;">
+        <h3>生成世界中…</h3>
+        <div class="tag">Generating the island…</div>
+    </div>
+</div>
+</body>
+</rml>

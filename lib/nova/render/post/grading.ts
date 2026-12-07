@@ -2,20 +2,45 @@
 // 3D LUT texture layout. Used by ColorGrade (colorgrade.ts); pure functions, no GPU access.
 import { NovaError } from "../../errors";
 
-/** Mid grey of the shaper (scene linear 0.18). */
+/**
+ * Mid grey of the shaper (scene linear 0.18).
+ *
+ * @example
+ * const encoded = shaperEncode(SHAPER_MID_GREY);   // about 0.6
+ */
 export const SHAPER_MID_GREY = 0.18;
-/** Bottom of the shaper range in stops relative to mid grey. */
+/**
+ * Bottom of the shaper range in stops relative to mid grey.
+ *
+ * @example
+ * const black = shaperDecode(0);   // SHAPER_MID_GREY * 2 ** SHAPER_MIN_EV
+ */
 export const SHAPER_MIN_EV = -10;
-/** Top of the shaper range in stops relative to mid grey. */
+/**
+ * Top of the shaper range in stops relative to mid grey.
+ *
+ * @example
+ * const white = shaperDecode(1);   // SHAPER_MID_GREY * 2 ** SHAPER_MAX_EV
+ */
 export const SHAPER_MAX_EV = 6.5;
 const SHAPER_RANGE = SHAPER_MAX_EV - SHAPER_MIN_EV;
 
-/** Log2 shaper: scene linear (0.18 = mid grey) to 0..1 over -10 .. +6.5 stops. Unbounded outside the range. */
+/**
+ * Log2 shaper: scene linear (0.18 = mid grey) to 0..1 over -10 .. +6.5 stops. Unbounded outside the range.
+ *
+ * @example
+ * const u = shaperEncode(0.18);   // mid grey, about 0.6
+ */
 export function shaperEncode(linear: number): number {
     return (Math.log2(Math.max(linear, 1e-8) / SHAPER_MID_GREY) - SHAPER_MIN_EV) / SHAPER_RANGE;
 }
 
-/** Inverse of {@link shaperEncode}. */
+/**
+ * Inverse of {@link shaperEncode}.
+ *
+ * @example
+ * const linear = shaperDecode(shaperEncode(0.5));   // 0.5
+ */
 export function shaperDecode(u: number): number {
     return SHAPER_MID_GREY * 2 ** (u * SHAPER_RANGE + SHAPER_MIN_EV);
 }
@@ -124,7 +149,13 @@ function sampleLut(lut: CubeLut, u: [number, number, number], out: [number, numb
 const scratchU: [number, number, number] = [0, 0, 0];
 const scratchOut: [number, number, number] = [0, 0, 0];
 
-/** Applies one operation to `rgb` (scene linear), in place. */
+/**
+ * Applies one operation to `rgb` (scene linear), in place.
+ *
+ * @example
+ * const rgb: [number, number, number] = [0.18, 0.18, 0.18];
+ * applyColorOp({ type: "exposureContrast", exposure: 1, contrast: 1, gamma: 1, pivot: 0.18 }, rgb);   // one stop brighter, in place
+ */
 export function applyColorOp(op: ColorOp, rgb: [number, number, number]): void {
     switch (op.type) {
         case "matrix": {
@@ -161,14 +192,25 @@ export function applyColorOp(op: ColorOp, rgb: [number, number, number]): void {
     }
 }
 
-/** Applies a chain of operations in order to one linear RGB value and returns it. */
+/**
+ * Applies a chain of operations in order to one linear RGB value and returns it.
+ *
+ * @example
+ * const graded = applyColorChain([{ type: "exponent", value: [0.9, 0.9, 0.9] }], [0.5, 0.4, 0.3]);
+ */
 export function applyColorChain(ops: readonly ColorOp[], rgb: readonly [number, number, number]): [number, number, number] {
     const v: [number, number, number] = [rgb[0], rgb[1], rgb[2]];
     for (const op of ops) applyColorOp(op, v);
     return v;
 }
 
-/** Converts float32 values to IEEE half floats (round to nearest even is not needed for a LUT; values are rounded to nearest). */
+/**
+ * Converts float32 values to IEEE half floats (round to nearest even is not needed for a LUT; values are rounded to nearest).
+ *
+ * @example
+ * const half = new Uint16Array(values.length);
+ * floatToHalf(values, half);   // `values`: a Float32Array
+ */
 export function floatToHalf(values: Float32Array, out: Uint16Array): void {
     const f32 = new Float32Array(1);
     const u32 = new Uint32Array(f32.buffer);
@@ -190,6 +232,9 @@ export function floatToHalf(values: Float32Array, out: Uint16Array): void {
  * Bakes a chain into the strip layout the grading shader reads: `size` slices of `size` x `size` texels (x = blue * size + red,
  * y = green), RGBA half floats holding the shaper encoded result of the chain for the (shaper decoded) lattice point.
  * Returns `size^3 * 4` half floats, `size * size` texels per row.
+ *
+ * @example
+ * const lattice = bakeColorChain([{ type: "exponent", value: [1, 1, 1] }], 32);   // 32^3 * 4 half floats
  */
 export function bakeColorChain(ops: readonly ColorOp[], size: number): Uint16Array {
     const texels = new Float32Array(size * size * size * 4);

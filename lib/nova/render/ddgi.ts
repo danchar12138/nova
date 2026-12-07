@@ -23,7 +23,13 @@ export interface DdgiInputs {
     linearClamp: GpuSampler;
 }
 
-/** Settings of the probe grid (`renderer.gi`). Changing the counts, cascades or ray count recreates the grid. */
+/**
+ * Settings of the probe grid (`renderer.gi`). Changing the counts, cascades or ray count recreates the grid.
+ *
+ * @example
+ * renderer.gi.raysPerProbe = 96;
+ * renderer.gi.enabled = false;   // fall back to the uniform ambient and the environment light
+ */
 export class GlobalIllumination {
     /** Probes are traced and used for lighting; off = the uniform ambient and the environment light the surfaces without occlusion. */
     enabled = true;
@@ -37,6 +43,13 @@ export class GlobalIllumination {
     counts: [number, number, number] = [24, 12, 24];
     /** Rays per probe per frame (a multiple of 32). */
     raysPerProbe = 64;
+    /**
+     * Rays per probe per frame while the hybrid renderer traces its own diffuse bounce for every pixel (`traced`): the probes then only supply the
+     * light of the further bounces, which is smooth, so fewer rays do (a multiple of 32; never more than `raysPerProbe`).
+     */
+    tracedRaysPerProbe = 32;
+    /** Set by the renderer each frame: true when a per-pixel traced diffuse bounce is on (hybrid and path tracing modes). */
+    traced = false;
     /** How much of the previous result stays each frame (0 to 1); higher is smoother and reacts slower to lighting changes. */
     hysteresis = 0.97;
     /** Receiver offset along the surface normal, as a fraction of the probe spacing (fights light leaking). */
@@ -50,6 +63,7 @@ export class GlobalIllumination {
     private blend: ComputePipeline | null = null;
     private touch: ComputePipeline | null = null;
     private rays: GpuBuffer | null = null;
+    private activeRays = 64;
     private irradiance: GpuTexture | null = null;
     private visibility: GpuTexture | null = null;
     private readonly data: GpuBuffer;
@@ -81,11 +95,12 @@ export class GlobalIllumination {
     private ensure(sampler: GpuSampler): boolean {
         const [nx, ny, nz] = this.counts;
         const cascades = Math.max(1, Math.min(MAX_CASCADES, Math.round(this.cascades)));
-        const rays = Math.max(32, Math.round(this.raysPerProbe / 32) * 32);
+        this.raysPerProbe = Math.max(32, Math.round(this.raysPerProbe / 32) * 32);
+        const rays = this.traced ? Math.min(this.raysPerProbe, Math.max(32, Math.round(this.tracedRaysPerProbe / 32) * 32)) : this.raysPerProbe;
+        this.activeRays = rays;
         const signature = `${nx}x${ny}x${nz}x${cascades}x${rays}`;
         if (signature === this.signature && this.rays) return false;
         this.cascades = cascades;
-        this.raysPerProbe = rays;
         this.dispose(false);
         const probes = nx * ny * nz * cascades;
         this.rays = createBuffer({ size: rays * probes * 16, stride: 16, usage: BufferUsage.Storage, name: "nova ddgi rays" });
@@ -129,7 +144,7 @@ export class GlobalIllumination {
         const u = this.u32, i = this.i32, f = this.f32;
         u.fill(0);
         u[0] = 1; u[1] = this.cascades; u[2] = this.irradiance!.srvIndex; u[3] = this.visibility!.srvIndex;
-        u[4] = inputs.linearClamp.index; u[5] = this.raysPerProbe; u[6] = nx * ny; u[7] = created || this.frames === 0 ? 1 : 0;
+        u[4] = inputs.linearClamp.index; u[5] = this.activeRays; u[6] = nx * ny; u[7] = created || this.frames === 0 ? 1 : 0;
         u[8] = nx; u[9] = ny; u[10] = nz; u[11] = perCascade;
         f[12] = this.hysteresis; f[13] = this.normalBias; f[14] = this.viewBias; f[15] = 4;
         // Coarser cascades change slowly: cascade c is updated every 2^c frames (the first frame updates all of them). The updated ones are
@@ -164,7 +179,7 @@ export class GlobalIllumination {
             instances: inputs.instances, materials: inputs.materials, lights: inputs.lights, env: inputs.env, tlas: accel!.tlas,
             frame: inputs.frame, ddgi: this.data, rays: this.rays!.uav, dfg: inputs.dfg, linearClamp: inputs.linearClamp,
             irradiance: this.irradiance, visibility: this.visibility,
-        }, [this.raysPerProbe / 32, probes]);
+        }, [this.activeRays / 32, probes]);
         const blendOne = (target: GpuTexture, mode: number): void => {
             const rows = Math.ceil((target.height * updated) / this.cascades);   // the atlas stacks the cascades along y
             this.blend!.dispatchThreads({

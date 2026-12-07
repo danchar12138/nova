@@ -26,6 +26,10 @@ export type NavOptions = Omit<NavBuildDesc, "vertices" | "indices">;
 
 /**
  * Collects the triangles of every Mesh under `objects` in world space. Objects whose `userData.navigable === false` are skipped.
+ *
+ * @example
+ * const soup = collectTriangles([ground, walls]);   // world space vertices and indices of every mesh below
+ * const nav = NavMesh.build(soup);
  */
 export function collectTriangles(objects: Object3D[]): TriangleSoup {
     const vertices: number[] = [];

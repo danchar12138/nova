@@ -48,7 +48,12 @@ interface BakedHeader {
     report: { vertices: number; triangles: number; findings: Array<{ severity: string; code: string; where: string; message: string }>; min: number[]; max: number[] };
 }
 
-/** A geometry whose interleaved vertex data (64 bytes per vertex) and indices come straight from a baked file. */
+/**
+ * A geometry whose interleaved vertex data (64 bytes per vertex) and indices come straight from a baked file.
+ *
+ * @example
+ * const gltf = new GLTFLoader().load("models/helmet.glb");   // the loader makes a BakedGeometry for each mesh of the file
+ */
 export class BakedGeometry extends BufferGeometry {
     readonly isBakedGeometry = true;
     private materialized = false;

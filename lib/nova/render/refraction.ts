@@ -3,9 +3,22 @@
 // position, picking the level by its roughness (nova/forward.slang). Objects behind it that are themselves transparent are not seen.
 import { BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createTexture } from "../gpu";
 
-/** Number of blur levels (level 0 is the sharp copy). */
+/**
+ * Number of blur levels (level 0 is the sharp copy).
+ *
+ * @example
+ * const blurriest = REFRACTION_LEVELS - 1;   // level 0 is the sharp copy
+ */
 export const REFRACTION_LEVELS = 6;
 
+/**
+ * The chain of progressively blurred copies of the opaque scene color that refractive materials sample; `ensure` allocates it and `capture` fills it each frame.
+ *
+ * @example
+ * const source = new RefractionSource();
+ * source.ensure(1920, 1080);                      // allocates the chain for the render size
+ * source.capture(sceneColor, linearClampSampler);
+ */
 export class RefractionSource {
     private levels: GpuTexture[] = [];
     private indices: GpuBuffer | null = null;

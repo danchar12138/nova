@@ -1247,11 +1247,13 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
         if (!b) b = d.findRetired<BufferRes>(id);
         return b ? b->buffer.Get() : nullptr;
     };
-    auto accelOf = [&](Id id) -> AccelRes* {
+    // A copy, taken under the lock: the game thread may dispose the structure while this thread records commands, and disposal moves the
+    // AccelRes out of its slot (a pointer into the slot would then see a null `as`).
+    auto accelOf = [&](Id id) -> std::shared_ptr<const AccelRes> {
         std::lock_guard lock(d.mutex);
         auto* a = d.findAs<AccelRes>(id);
         if (!a) a = d.findRetired<AccelRes>(id);
-        return a;
+        return a ? std::make_shared<const AccelRes>(*a) : nullptr;
     };
     auto missing = [&](const char* what, Id id) {
         log::warn(err::HANDLE_1, "gpu", "frame {}: {} references a disposed or unknown GPU object (id {}), command skipped", frame.frame, what, id);
@@ -1260,7 +1262,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
         for (Id id : reads) {
             if (nvrhi::ITexture* t = textureOf(id)) cmd->setTextureState(t, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
             else if (nvrhi::IBuffer* b = bufferOf(id)) cmd->setBufferState(b, nvrhi::ResourceStates::ShaderResource);
-            else if (AccelRes* a = accelOf(id)) cmd->setAccelStructState(a->as, nvrhi::ResourceStates::AccelStructRead);
+            else if (auto a = accelOf(id)) cmd->setAccelStructState(a->as, nvrhi::ResourceStates::AccelStructRead);
         }
         for (Id id : writes) {
             if (nvrhi::ITexture* t = textureOf(id)) cmd->setTextureState(t, nvrhi::AllSubresources, nvrhi::ResourceStates::UnorderedAccess);
@@ -1404,7 +1406,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 }
             }
         } else if constexpr (std::is_same_v<T, CmdBuildAccel>) {
-            AccelRes* a = accelOf(c.as);
+            auto a = accelOf(c.as);
             if (!a) {
                 missing("buildAccelStruct", c.as);
                 return;
@@ -1421,7 +1423,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 std::vector<nvrhi::rt::InstanceDesc> instances;
                 instances.reserve(c.ids.size());
                 for (size_t i = 0; i < c.ids.size(); ++i) {
-                    AccelRes* b = accelOf(c.blas[i]);
+                    auto b = accelOf(c.blas[i]);
                     if (!b) continue;
                     nvrhi::rt::InstanceDesc inst;
                     std::memcpy(inst.transform, &c.transforms[i * 12], sizeof(float) * 12);

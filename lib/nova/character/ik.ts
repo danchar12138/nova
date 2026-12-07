@@ -13,6 +13,7 @@ import { HUMANOID_LOCAL } from "./humanoid";
 import { add, dot, len, mul, norm, qfromTo, qinv, qmul, qrot, sub } from "./qmath";
 import type { Q4, V3 } from "./qmath";
 
+/** The end effectors of {@link FullBodyIK}: the hands and feet, named after the joints they move. */
 export type EffectorName = "hand.L" | "hand.R" | "foot.L" | "foot.R";
 
 interface Limb { root: number; mid: number; end: number; a: number; b: number; dirA: V3; dirB: V3; parent: number }
@@ -26,6 +27,7 @@ function qscale(q: Q4, t: number): Q4 {
     return [x / l, y / l, z / l, w / l];
 }
 
+/** Full-body IK for a humanoid: `reach` sets hand and foot targets, `look` sets a head target and `solve()` poses the limbs, pelvis and spine. */
 export class FullBodyIK {
     private readonly limbs = new Map<EffectorName, Limb>();
     private readonly reaches = new Map<EffectorName, Reach>();

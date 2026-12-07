@@ -15,7 +15,12 @@ const config = (native as unknown as { config?: EngineConfig }).config ?? { dete
 
 /** True when the engine runs in deterministic mode: fixed 1/60 s steps and seeded randomness. */
 export const deterministic: boolean = config.deterministic;
-/** True under `nova sim`. */
+/**
+ * True under `nova sim`.
+ *
+ * @example
+ * if (simulating) console.log("running under `nova sim`");
+ */
 export const simulating: boolean = config.sim === true;
 
 /** A xoshiro128** generator. Same seed, same sequence. */

@@ -11,7 +11,14 @@ import type { Physics, Vec3 } from "./physics";
 /** A value that is constant (a number) or comes from another node. */
 export type SynthInput = number | SynthNode;
 
-/** One node of the synthesis graph. Create nodes with the {@link Synth} methods. */
+/**
+ * One node of the synthesis graph. Create nodes with the {@link Synth} methods.
+ *
+ * @example
+ * const s = new Synth();
+ * const tone: SynthNode = s.mul(s.osc("sine", 440), s.decay(0.2));
+ * const samples = s.render(tone, 0.5);
+ */
 export abstract class SynthNode {
     private lastSample = -1;
     private lastValue = 0;

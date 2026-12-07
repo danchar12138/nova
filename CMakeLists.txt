@@ -14,17 +14,21 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # Build configurations (PLAN section 3.11). Single-config generator: CMAKE_BUILD_TYPE selects one.
-set(NOVA_CONFIGS Debug Dev Profile Shipping)
+set(NOVA_CONFIGS Debug Dev Profile Shipping Asan)
 if(NOT CMAKE_BUILD_TYPE IN_LIST NOVA_CONFIGS)
-  message(FATAL_ERROR "CMAKE_BUILD_TYPE must be one of ${NOVA_CONFIGS}; use `cmake --preset <debug|dev|profile|shipping>`.")
+  message(FATAL_ERROR "CMAKE_BUILD_TYPE must be one of ${NOVA_CONFIGS}; use `cmake --preset <debug|dev|profile|shipping|asan>`.")
 endif()
 set(CMAKE_CXX_FLAGS_DEBUG     "/Od /Zi")
 set(CMAKE_CXX_FLAGS_DEV       "/O2 /Zi")
 set(CMAKE_CXX_FLAGS_PROFILE   "/O2 /Zi")
 set(CMAKE_CXX_FLAGS_SHIPPING  "/O2 /GL /Zi")
+# Asan: a Dev build instrumented with AddressSanitizer (PLAN section 11.4); it builds the same code, nova_tests runs under it (build/asan/bin/nova_tests.exe).
+set(CMAKE_CXX_FLAGS_ASAN      "/O1 /Zi /fsanitize=address")
+set(CMAKE_C_FLAGS_ASAN        "/O1 /Zi /fsanitize=address")
 set(CMAKE_EXE_LINKER_FLAGS_DEBUG     "/DEBUG")
 set(CMAKE_EXE_LINKER_FLAGS_DEV       "/DEBUG")
 set(CMAKE_EXE_LINKER_FLAGS_PROFILE   "/DEBUG")
+set(CMAKE_EXE_LINKER_FLAGS_ASAN      "/DEBUG /INCREMENTAL:NO")
 # The PDB is written for offline symbolization of crash reports (nova crash symbolize) and is never part of a package.
 set(CMAKE_EXE_LINKER_FLAGS_SHIPPING  "/LTCG /DEBUG /OPT:REF /OPT:ICF")
 
@@ -35,6 +39,7 @@ function(nova_configure_target target)
   target_compile_options(${target} PRIVATE /W4 /WX /permissive- /Zc:__cplusplus /utf-8 /MP)
   target_compile_definitions(${target} PRIVATE
     NOVA_CONFIG_${NOVA_CONFIG_UPPER}
+    $<$<CONFIG:Asan>:NOVA_CONFIG_DEV>
     WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
   target_link_options(${target} PRIVATE /WX)
 endfunction()

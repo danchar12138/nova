@@ -5,7 +5,13 @@ import { BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, Textur
 
 const MAX_LEVELS = 8;
 
-/** Settings of the screen space reflections (`renderer.ssr`). */
+/**
+ * Settings of the screen space reflections (`renderer.ssr`).
+ *
+ * @example
+ * renderer.ssr.maxDistance = 30;   // metres
+ * renderer.ssr.enabled = true;
+ */
 export class ScreenSpaceReflections {
     /** Used when the ray traced reflections are off or the GPU cannot trace rays. */
     enabled = true;

@@ -50,7 +50,12 @@ const mix = (a: RGB, b: RGB, t: number): [number, number, number] => [a[0] + (b[
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 const smoothstep = (a: number, b: number, x: number): number => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
 
-/** Wear mask 0..1: high on edges-like noise ridges, for scuffed paint and worn stone. `amount` 0..1 sets how much is worn. */
+/**
+ * Wear mask 0..1: high on edges-like noise ridges, for scuffed paint and worn stone. `amount` 0..1 sets how much is worn.
+ *
+ * @example
+ * const wear = wearMask(u, v, 0.4, 3);   // 0..1: mix in the worn color where it is high
+ */
 export function wearMask(u: number, v: number, amount: number, seed = 0): number {
     const n = tileable((x, y) => fbm3(x * 6, y * 6, 0, { seed, octaves: 4 }), u, v, 1) * 0.5 + 0.5;
     const grain = value3(u * 64, v * 64, 0, seed + 5) * 0.5 + 0.5;

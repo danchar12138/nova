@@ -5,7 +5,14 @@ import { NovaError } from "../errors";
 const WIDTH = 64;    // azimuth samples around the axis (0..360 degrees)
 const HEIGHT = 128;  // samples from the axis (0) to the opposite direction (180 degrees)
 
-/** A parsed IES profile; assign it to `light.ies`. The red channel of `texture` holds the intensity relative to the peak. */
+/**
+ * A parsed IES profile; assign it to `light.ies`. The red channel of `texture` holds the intensity relative to the peak.
+ *
+ * @example
+ * const profile = parseIes(readText("lamps/spot.ies"));
+ * lamp.ies = profile;
+ * lamp.intensity = 800;   // the peak candela of the light replaces the file's
+ */
 export class IesProfile {
     /** Intensity by direction relative to the peak: u = azimuth / 360 degrees, v = angle from the light axis / 180 degrees. */
     readonly texture: GpuTexture;
