@@ -1,7 +1,7 @@
-"""nova record <project> frames=N [fps=60] [key=value ...]: a PNG sequence, a contact sheet and (with ffmpeg) an mp4.
+"""nova record <project> frames=N [fps=60] [key=value ...]: a PNG sequence, a contact sheet (for AI reviewers) and an H.264 mp4 (for people).
 
 Runs the engine headless and deterministic (seed=1, fixed 1/60 s steps) so a recording is repeatable. Output goes to
-<project>/.nova/record/: frame-0001.png ..., contact.png (every frame as a labelled grid) and video.mp4 when ffmpeg is on PATH.
+<project>/.nova/record/: frame-0001.png ..., contact.png (every frame as a labelled grid) and video.mp4 (encoded by nova_mp4.exe with the Windows Media Foundation H.264 encoder; ffmpeg is used instead when it is on PATH).
 Extra key=value arguments are passed to `nova run` (for example input=replays/move-right.json).
 """
 import shutil
@@ -50,15 +50,21 @@ def main(args):
     if contact.exists():
         shutil.copyfile(contact, out / "contact.png")
     video = ""
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg and frames_written:
+    if frames_written:
         target = out / "video.mp4"
-        proc = subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-framerate", str(fps), "-i", str(out / "frame-%04d.png"),
-                               "-c:v", "libx264", "-pix_fmt", "yuv420p", str(target)], capture_output=True, text=True)
-        if proc.returncode == 0:
+        ffmpeg = shutil.which("ffmpeg")
+        mp4 = exe_path(REPO).with_name("nova_mp4.exe")
+        if ffmpeg:
+            proc = subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-framerate", str(fps), "-i", str(out / "frame-%04d.png"),
+                                   "-c:v", "libx264", "-pix_fmt", "yuv420p", str(target)], capture_output=True, text=True)
+            ok, why = proc.returncode == 0, proc.stderr.strip()[:300]
+        elif mp4.exists():
+            proc = subprocess.run([str(mp4), str(out), str(target), "--fps", str(fps)], capture_output=True, text=True)
+            ok, why = proc.returncode == 0, (proc.stdout.strip() or proc.stderr.strip())[:300]
+        else:
+            ok, why = False, "nova_mp4.exe is missing; run nova build"
+        if ok:
             video = str(target)
         else:
-            log(f"ffmpeg failed: {proc.stderr.strip()[:300]}")
-    else:
-        log("ffmpeg is not on PATH: skipping the mp4 (PNG sequence and contact sheet are written)")
+            log(f"the mp4 was not written: {why}")
     return summary("record", "ok", 0, frames=len(frames_written), dir=str(out), contact=str(out / "contact.png"), video=video)

@@ -63,4 +63,5 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_D
 
 add_subdirectory(tools/probe)
 add_subdirectory(tools/flip)
+add_subdirectory(tools/mp4)
 add_subdirectory(tests)

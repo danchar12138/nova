@@ -212,15 +212,22 @@ def record_demo(ctx, project):
             target = OUT_DIR / f"{name}-{mode}.png"
             shutil.copyfile(sheet, target)
             made.append(target.name)
+            video = Path((data or {}).get("video") or "")
+            if video.is_file():
+                # The decoder of Media Foundation reads the file back: every recorded frame must come out.
+                check = subprocess.run([str(ctx.clone / "build" / "dev" / "bin" / "nova_mp4.exe"), "--verify", str(video)], capture_output=True, text=True)
+                if check.returncode == 0 and '"frames":240' in check.stdout.replace(" ", ""):
+                    shutil.copyfile(video, OUT_DIR / f"{name}-{mode}.mp4")
+                    made.append(f"{name}-{mode}.mp4")
     return "、".join(made) or "无"
 
 
 def write_demo_report():
     lines = ["# 旗舰演示验收报告（P15-5）", "", "每个演示：`nova check`、三种实时模式（光栅、混合、实时路径追踪；AI 游戏为光栅与混合）带调试层与 GPU 验证运行、`nova test`、`nova package --verify`、"
-             "确定性录像（`nova record`，240 帧拼图，没有 ffmpeg 所以不出 mp4，PNG 序列在运行时生成）。", ""]
+             "确定性录像（`nova record`，240 帧：拼图给 AI 看，H.264 mp4 给人看，由 Windows Media Foundation 编码，不需要 ffmpeg）。", ""]
     for project, r in _demo_report.items():
         lines += [f"## {r['title']}（`{project}`）", "", f"- 模式：{'、'.join(r['modes'])}", f"- 包：{r['size_mb']} MB，{r['files']} 个文件，自检 FLIP {r['flip']}",
-                  f"- 录像拼图：{r['recording']}（`docs/acceptance/P15-demos/`）", f"- 说明：[`{project}/README.md`](../../{project}/README.md)", ""]
+                  f"- 录像（拼图与 mp4）：{r['recording']}（`docs/acceptance/P15-demos/`）", f"- 说明：[`{project}/README.md`](../../{project}/README.md)", ""]
     (REPO / "docs" / "acceptance" / "P15-demos.md").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
