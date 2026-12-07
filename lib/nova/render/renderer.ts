@@ -1383,6 +1383,7 @@ export class Renderer {
                 this.sceneYStamp = this.sceneChanges;
             }
         }
+        gi.traced = this.rtGiActive;
         gi.update(on ? this.accel : null, this.camPos, this.frameIndex, {
             frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
             dfg: this.dfg, linearClamp: this.linearClamp,

@@ -25,6 +25,7 @@ PLAN §12.18 的 P15：三个旗舰演示（开放世界环境、第三人称战
    - **脚本到原生的数组转换（`engine/script/src/bind_runtime.h`）**：每个元素都拼一条错误信息字符串、逐元素 `Get`，6 万个实例的 TLAS 提交要 85 ms。现在类型化数组整块拷贝，数字数组只在出错时拼信息；加了 `Float64Array` 通道（对象 id 超过 2^32）；`api_gpu.cpp` 对相同的 BLAS id 只校验一次，TLAS 重刷只带变换（实例 id、BLAS id、标志留在原生侧）。
    - **`SceneAccel`（`lib/nova/render/accel.ts`）**：不再给每个实例建对象，直接打包进数组；布局没变时只重新打包渲染器本帧改过的块（`PackHints`），阴影投射体列表也原地更新（`renderer.ts`），阴影级联的投射体扫描把循环不变量提到外面。B5（1 万个脚本对象 + 5 万刚体）的游戏线程中位数从 107 ms 降到 6.5 ms。B5 的 5 万个刚体地毯设为 `traced = false`（不进光追结构，和 B7 的植被一样）：每帧重刷 5 万个几乎全部睡着的实例是渲染成本，不是 B5 要测的游戏线程成本。
    - **B1（Sponza，≥ 120 fps）按 P4 基线功能集测量**：P7 之后默认功能集加入了 AO、GI、SSR 和光追阴影/反射，B1 全开是 84 fps（GPU 约 11.9 ms），只开 P4 基线功能是约 254 fps。`examples/08-sponza` 增加 `view=baseline`（关掉这五项），验收的 B1 用它；B2（≥ 60 fps）、B2 全功能（≥ 90 fps）等行仍用默认的全功能集测量。
+   - **混合模式（B2/B4，≥ 60 fps）的余量**：P10 起混合模式每个像素多追一条漫反射 GI 光线（`rtGi`，默认开），resolve 从 P9 验收时的 3.5 ms 涨到约 5.2 ms，B2 的 p95 帧率在 60 上下抖动（第二次完整验收 59.85）。GI 光线管每个像素的一次弹射，探针网格（DDGI）此时只提供更远的弹射，是平滑信号，所以这种情况下探针每帧的光线数从 64 降到 32（`GlobalIllumination.tracedRaysPerProbe`，渲染器在 `rtGiActive` 时设置 `traced`；光栅模式和用户设置的 `raysPerProbe` 不变）。GI pass 约省 0.6 ms，B2 为 67 fps、B4 为 69 fps；混合对参考的 FLIP 三机位平均仍是 0.098（改前 0.098），黄金图全部通过。
 
 ## 已知问题（1.0 带着发布，演示开发时发现）
 
