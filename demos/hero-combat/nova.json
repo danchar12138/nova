@@ -29,7 +29,14 @@
         "mode=raster"
       ],
       [
+        "mode=pt"
+      ],
+      [
         "view=autoplay"
+      ],
+      [
+        "view=autoplay",
+        "mode=pt"
       ],
       [
         "input=replays/showcase.json"
