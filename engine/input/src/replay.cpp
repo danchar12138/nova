@@ -19,6 +19,8 @@ const char* typeName(Type t) {
         case Type::MouseButton: return "mouse_button";
         case Type::Wheel: return "wheel";
         case Type::Text: return "text";
+        case Type::GamepadButton: return "gamepad_button";
+        case Type::GamepadAxis: return "gamepad_axis";
     }
     return "key";
 }
@@ -27,10 +29,19 @@ json toJsonValue(const platform::InputEvent& e) {
     json j = {{"type", typeName(e.type)}};
     switch (e.type) {
         case Type::Key: j["key"] = e.key; j["down"] = e.down; break;
-        case Type::MouseMove: j["x"] = e.x; j["y"] = e.y; break;
+        case Type::MouseMove:
+            j["x"] = e.x;
+            j["y"] = e.y;
+            if (e.dx != 0 || e.dy != 0) {
+                j["dx"] = e.dx;
+                j["dy"] = e.dy;
+            }
+            break;
         case Type::MouseButton: j["button"] = e.button; j["down"] = e.down; j["x"] = e.x; j["y"] = e.y; break;
         case Type::Wheel: j["x"] = e.x; j["y"] = e.y; break;
         case Type::Text: j["text"] = e.key; break;
+        case Type::GamepadButton: j["pad"] = e.pad; j["button"] = e.key; j["down"] = e.down; break;
+        case Type::GamepadAxis: j["pad"] = e.pad; j["axis"] = e.key; j["value"] = e.x; break;
     }
     return j;
 }
@@ -51,6 +62,8 @@ Result<platform::InputEvent> eventFromValue(const json& j, const std::string& wh
         e.type = Type::MouseMove;
         e.x = j.value("x", 0.0f);
         e.y = j.value("y", 0.0f);
+        e.dx = j.value("dx", 0.0f);
+        e.dy = j.value("dy", 0.0f);
     } else if (type == "mouse_button") {
         e.type = Type::MouseButton;
         e.button = j.value("button", 1);
@@ -61,11 +74,21 @@ Result<platform::InputEvent> eventFromValue(const json& j, const std::string& wh
         e.type = Type::Wheel;
         e.x = j.value("x", 0.0f);
         e.y = j.value("y", 0.0f);
+    } else if (type == "gamepad_button") {
+        e.type = Type::GamepadButton;
+        e.pad = j.value("pad", 0);
+        e.key = j.value("button", std::string());
+        e.down = j.value("down", true);
+    } else if (type == "gamepad_axis") {
+        e.type = Type::GamepadAxis;
+        e.pad = j.value("pad", 0);
+        e.key = j.value("axis", std::string());
+        e.x = j.value("value", 0.0f);
     } else if (type == "text") {
         e.type = Type::Text;
         e.key = j.value("text", std::string());
     } else {
-        return makeError(err::CTL_2, where + ": unknown event type '" + type + "' (key, mouse_move, mouse_button, wheel, text)");
+        return makeError(err::CTL_2, where + ": unknown event type '" + type + "' (key, mouse_move, mouse_button, wheel, text, gamepad_button, gamepad_axis)");
     }
     return e;
 }

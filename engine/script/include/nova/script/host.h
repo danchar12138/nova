@@ -72,6 +72,10 @@ public:
     bool simFinished() const;
     /// True while the script asked the engine to wait (sim.hold): the run neither ends at frames=N nor takes the autoshot yet.
     bool simHeld() const;
+    /// True once the script called quit().
+    bool quitRequested() const;
+    /// True once after the script called setMouse(): the requested mouse mode of the window.
+    bool takeMouseRequest(bool& relative, bool& visible) const;
     /// Number of successful (re)loads, including the first.
     uint64_t loadCount() const;
     /// Unix time in milliseconds when the most recent reload became active (0 before the first load).

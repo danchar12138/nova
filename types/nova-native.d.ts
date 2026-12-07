@@ -1408,6 +1408,17 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   simHold(hold: boolean): void;
+  /**
+   * Asks the engine to end the run after the current frame (the exit code is 0). Does nothing in a headless run that has no `frames=` limit besides ending it.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  appQuit(): void;
+  /**
+   * Sets the mouse mode of the window: `relative` captures the mouse (it is hidden, never leaves the window, and the movement arrives as `dx`/`dy` of mouse_move events);
+   * `visible` shows or hides the cursor when it is not captured. Ignored without a window.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  windowSetMouse(relative: boolean, visible: boolean): void;
   /** Writes a log record. level: 1 debug, 2 info, 3 warn, 4 error. */
   log(level: number, text: string): void;
   /** Monotonic milliseconds since the process started. */

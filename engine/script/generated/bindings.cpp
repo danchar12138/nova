@@ -9,6 +9,7 @@
 #include "../api/ui_api.h"
 #include "../api/audio_api.h"
 #include "../api/sim_api.h"
+#include "../api/app_api.h"
 
 namespace nova::script {
 namespace bind {
@@ -4369,6 +4370,36 @@ void fn_simHold(const v8::FunctionCallbackInfo<v8::Value>& args) {
     }
 }
 
+void fn_appQuit(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 0) {
+        typeError(c, "appQuit() needs 0 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    auto r = api::appQuit();
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_windowSetMouse(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "windowSetMouse(relative, visible) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    bool a0{};
+    if (!fromJs(c, args[0], a0, "windowSetMouse(relative)")) return;
+    bool a1{};
+    if (!fromJs(c, args[1], a1, "windowSetMouse(visible)")) return;
+    auto r = api::windowSetMouse(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
 }  // namespace
 
 void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> native) {
@@ -4529,6 +4560,8 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "simReport"), v8::Function::New(context, fn_simReport).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "simFinish"), v8::Function::New(context, fn_simFinish).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "simHold"), v8::Function::New(context, fn_simHold).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "appQuit"), v8::Function::New(context, fn_appQuit).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "windowSetMouse"), v8::Function::New(context, fn_windowSetMouse).ToLocalChecked()).Check();
 }
 
 }  // namespace nova::script

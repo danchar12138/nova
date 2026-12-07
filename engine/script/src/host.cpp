@@ -16,6 +16,7 @@
 #include "../api/ui_api.h"
 #include "../api/audio_api.h"
 #include "../api/sim_api.h"
+#include "../api/app_api.h"
 #include "nova/core/log.h"
 #include "nova/core/pak.h"
 #include "nova/platform/file_watch.h"
@@ -608,6 +609,7 @@ Host::~Host() {
     api::uiShutdown();
     api::audioShutdown();
     api::simReset();
+    api::appReset();
     if (impl_) {
         impl_->inspector.reset();
         impl_->context.Reset();
@@ -738,6 +740,8 @@ uint64_t Host::loadCount() const { return impl_->loads; }
 std::string Host::simResult() const { return api::simResultJson(); }
 bool Host::simFinished() const { return api::simFinished(); }
 bool Host::simHeld() const { return api::simHeld(); }
+bool Host::quitRequested() const { return api::appQuitRequested(); }
+bool Host::takeMouseRequest(bool& relative, bool& visible) const { return api::takeMouseRequest(relative, visible); }
 int64_t Host::lastLoadUnixMs() const { return impl_->lastLoadMs; }
 
 double Host::heapUsedMB() const {

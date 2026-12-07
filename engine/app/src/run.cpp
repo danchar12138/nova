@@ -812,6 +812,11 @@ int runProject(const std::vector<std::string>& args) {
         if (ctlServer) {
             for (ctl::Request& req : ctlServer->poll()) handleCtl(std::move(req));
         }
+        if (scriptHost) {
+            bool relative = false, visible = true;
+            if (window && scriptHost->takeMouseRequest(relative, visible)) window->setMouseMode(relative, visible);
+            if (scriptHost->quitRequested()) quitRequested = true;   // the game called quit()
+        }
         if (quitRequested) break;
         std::vector<std::pair<uint64_t, std::vector<std::filesystem::path>>> finishedShots;
         {
