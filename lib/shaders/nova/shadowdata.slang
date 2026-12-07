@@ -81,6 +81,40 @@ float sunShadow(ShadowData s, float3 position, float3 normal, float viewDepth, f
     return lit / float(kTaps);
 }
 
+// Cheap version of sunShadow for the maps that only hold the casters outside the ray tracing structure (vegetation), which the ray traced
+// sun shadow is multiplied with: a fixed 1.5 texel filter of 4 rotated taps (the TAA / denoiser averages the dither), no PCSS search.
+float sunShadowLite(ShadowData s, float3 position, float3 normal, float viewDepth, float2 pixel, uint frame)
+{
+    if (s.params.w < 0.5)
+        return 1.0;
+    uint c = 0;
+    while (c < 3 && viewDepth > s.splits[c])
+        c++;
+    if (viewDepth > s.splits[c])
+        return 1.0;
+    float texel = s.texelWorld[c];
+    float3 p = position + normal * (s.params.x * texel);
+    float4 clip = mul(s.viewProj[c], float4(p, 1.0));
+    float2 uv = float2(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
+    float depth = clip.z - s.params.y * texel / s.depthRange[c];
+    if (any(uv < 0.0) || any(uv > 1.0) || depth > 1.0)
+        return 1.0;
+    Texture2D<float> map = DescriptorHandle<Texture2D<float>>(uint2(NonUniformResourceIndex(s.maps[c]), 0));
+    float size = s.params.z;
+    float angle = interleavedGradientNoise(pixel, frame) * 6.2831853;
+    float2 rot = float2(cos(angle), sin(angle));
+    float lit = 0.0;
+    for (int i = 0; i < 4; i++)
+    {
+        float r = sqrt((float(i) + 0.5) / 4.0) * 1.5;
+        float a = float(i) * 2.39996323;
+        float2 o = float2(cos(a), sin(a)) * r;
+        o = float2(o.x * rot.x - o.y * rot.y, o.x * rot.y + o.y * rot.x);
+        lit += map.Load(int3(int2(clamp(uv * size + o, 0.0, size - 1.0)), 0)) >= depth ? 1.0 : 0.0;
+    }
+    return lit * 0.25;
+}
+
 // Screen space contact shadow: marches from `position` toward the light through the linear depth buffer (meters along the view axis).
 // Returns 0 when something thin enough sits in the way within `length` meters.
 float contactShadow(Texture2D<float> linearDepth, FrameData f, float3 position, float3 normal, float3 toLight, float length, float thickness, float2 pixel)

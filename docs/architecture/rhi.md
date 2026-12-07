@@ -12,6 +12,7 @@
 - **审计**：调试层的信息队列回调统计 error/corruption 条数；`shutdown()` 调用 `ReportLiveDeviceObjects` 并统计存活对象，返回 `ShutdownReport{validationErrors, liveObjects, audited}`。
 - **设备移除**：`checkDeviceRemoved()` 发现 `DXGI_ERROR_DEVICE_REMOVED` 时写 `<crashDir>/dred-<时间戳>.txt`（DRED 自动面包屑与页错误信息，ADR 0003 用 DRED 代替 Aftermath），并返回 `NV-GPU-0003`。`removeDeviceForTest()` 供验收注入。
 - 围栏辅助、`videoMemoryUsageMB()`（DXGI 显存预算查询）。
+- **块压缩纹理格式**：GPU 层（`engine/gpu`，经 NVRHI）的格式名 `bc1unorm/bc1srgb`、`bc3unorm/bc3srgb`、`bc4unorm`、`bc5unorm`、`bc7unorm/bc7srgb`。只能 `Sampled | CopyDst`（带 Storage/RenderTarget 的创建报 `NV-GPU-0007`）。上传走 `writeTexture`，行距按块行算（`ceil(宽/4) × 每块字节`，传 0 即可），D3D12 的 `GetCopyableFootprints` 处理对齐；各级大小 `ceil(w/4)×ceil(h/4)×块字节`，1×1、2×2 的小 mip 也占一个块。`writeTexture` 的数据短于该级所需字节时跳过并记 `NV-GPU-0007`，不再越界读。调试层和 GPU-based validation 下跑 06/08/14 示例是干净的（见 ADR 0024）。
 
 ## 交换链（`swapchain.h`）
 

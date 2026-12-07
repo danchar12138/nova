@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -9,7 +10,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include "nova/asset/bcn.h"
 #include "nova/asset/cook.h"
+#include "nova/asset/image.h"
+#include "nova/asset/texture_cook.h"
 
 using namespace nova;
 namespace fs = std::filesystem;
@@ -94,5 +98,230 @@ TEST_CASE("cook validation stays quiet for a sane asset") {
     REQUIRE(report.ok());
     CHECK(report.value().findings.empty());
     CHECK(asset::hashSourceFiles(source, {}) == asset::hashSourceFiles(source, {}));
+    fs::remove_all(dir);
+}
+
+// ---- block compression (BC7 / BC5 / BC4) ------------------------------------------------------------------------------------
+
+namespace {
+// A smooth colour field with an edge, a little noise and (optionally) varying alpha: stands in for an albedo map. Deterministic.
+std::vector<uint8_t> testImage(uint32_t w, uint32_t h, bool alpha) {
+    std::vector<uint8_t> px(size_t(w) * h * 4);
+    uint32_t seed = 12345;
+    auto noise = [&] { seed = seed * 1664525u + 1013904223u; return static_cast<int>((seed >> 24) % 7) - 3; };
+    for (uint32_t y = 0; y < h; ++y) {
+        for (uint32_t x = 0; x < w; ++x) {
+            uint8_t* p = &px[(size_t(y) * w + x) * 4];
+            const bool edge = (x * 3 + y * 2) % 41 < 17;
+            const int r = 40 + int(x * 160 / std::max(1u, w)) + (edge ? 30 : 0);
+            const int g = 200 - int(y * 140 / std::max(1u, h)) - (edge ? 50 : 0);
+            const int b = 90 + int((x + y) * 80 / std::max(1u, w + h)) + (edge ? 60 : 0);
+            p[0] = uint8_t(std::clamp(r + noise(), 0, 255));
+            p[1] = uint8_t(std::clamp(g + noise(), 0, 255));
+            p[2] = uint8_t(std::clamp(b + noise(), 0, 255));
+            p[3] = alpha ? uint8_t(std::clamp(128 + int(x * 100 / std::max(1u, w)) - int(y * 60 / std::max(1u, h)), 0, 255)) : 255;
+        }
+    }
+    return px;
+}
+
+double psnr(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int channels) {
+    double se = 0;
+    for (size_t i = 0; i < a.size(); i += 4)
+        for (int c = 0; c < channels; ++c) {
+            const double d = double(a[i + size_t(c)]) - b[i + size_t(c)];
+            se += d * d;
+        }
+    const double mse = se / (double(a.size() / 4) * channels);
+    return mse < 1e-9 ? 99.0 : 10.0 * std::log10(255.0 * 255.0 / mse);
+}
+}  // namespace
+
+TEST_CASE("BC7 round trip keeps the image within a PSNR floor, opaque and with alpha") {
+    for (bool alpha : {false, true}) {
+        const uint32_t w = 128, h = 64;
+        const auto src = testImage(w, h, alpha);
+        std::vector<uint8_t> blocks(asset::bcLevelBytes(asset::BcFormat::Bc7, w, h));
+        asset::bcEncodeLevel(asset::BcFormat::Bc7, src.data(), w, h, blocks.data());
+        std::vector<uint8_t> back(src.size());
+        CHECK(asset::bcDecodeLevel(asset::BcFormat::Bc7, blocks.data(), w, h, back.data()));
+        CHECK(psnr(src, back, 4) > 40.0);
+        if (!alpha) {
+            for (size_t i = 3; i < back.size(); i += 4) REQUIRE(back[i] == 255);   // opaque stays exactly opaque
+        }
+    }
+}
+
+TEST_CASE("BC7 encodes two-colour blocks and uncorrelated channels well (modes 1 and 5)") {
+    const uint32_t w = 64, h = 64;
+    std::vector<uint8_t> edges(size_t(w) * h * 4, 255), packed(size_t(w) * h * 4, 255);
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+            uint8_t* e = &edges[(size_t(y) * w + x) * 4];
+            const bool on = ((x + y / 2) % 9) < 4;   // diagonal stripes, two flat colours
+            e[0] = on ? 220 : 20; e[1] = on ? 40 : 180; e[2] = on ? 60 : 200;
+            uint8_t* p = &packed[(size_t(y) * w + x) * 4];   // occlusion / roughness / metalness style: three independent smooth channels
+            p[0] = uint8_t(128 + 100 * std::sin(x * 0.2)); p[1] = uint8_t(128 + 100 * std::sin(y * 0.3 + 1)); p[2] = uint8_t(128 + 100 * std::cos(x * 0.1 + y * 0.15));
+        }
+    // two flat colours per block (mode 1) are near exact; three independent gradients per block are the hard case for BC7's single index line
+    const double floors[2] = {45.0, 33.0};
+    int k = 0;
+    for (const auto* img : {&edges, &packed}) {
+        std::vector<uint8_t> blocks(asset::bcLevelBytes(asset::BcFormat::Bc7, w, h)), back(img->size());
+        asset::bcEncodeLevel(asset::BcFormat::Bc7, img->data(), w, h, blocks.data());
+        asset::bcDecodeLevel(asset::BcFormat::Bc7, blocks.data(), w, h, back.data());
+        CHECK(psnr(*img, back, 3) > floors[k++]);
+    }
+}
+
+TEST_CASE("BC encoders are deterministic: the thread count does not change a byte") {
+    const auto src = testImage(96, 80, true);
+    for (auto format : {asset::BcFormat::Bc7, asset::BcFormat::Bc5, asset::BcFormat::Bc4}) {
+        std::vector<uint8_t> a(asset::bcLevelBytes(format, 96, 80)), b(a.size()), c(a.size());
+        asset::BcOptions one, many, again;
+        one.threads = 1;
+        many.threads = 7;
+        asset::bcEncodeLevel(format, src.data(), 96, 80, a.data(), one);
+        asset::bcEncodeLevel(format, src.data(), 96, 80, b.data(), many);
+        asset::bcEncodeLevel(format, src.data(), 96, 80, c.data(), again);
+        CHECK(a == b);
+        CHECK(a == c);
+    }
+}
+
+TEST_CASE("BC encoders handle 1x1, 4x4 and sizes that are not multiples of 4") {
+    for (auto format : {asset::BcFormat::Bc7, asset::BcFormat::Bc5, asset::BcFormat::Bc4}) {
+        for (auto [w, h] : {std::pair<uint32_t, uint32_t>{1, 1}, {4, 4}, {2, 7}, {5, 3}, {13, 6}}) {
+            std::vector<uint8_t> src(size_t(w) * h * 4);
+            for (size_t i = 0; i < src.size(); i += 4) {
+                const uint8_t v = uint8_t(30 + (i / 4) * 2);
+                src[i] = v; src[i + 1] = uint8_t(200 - v / 2); src[i + 2] = 90; src[i + 3] = 255;
+            }
+            std::vector<uint8_t> blocks(asset::bcLevelBytes(format, w, h), 0xcd), back(src.size());
+            CHECK(blocks.size() == size_t((w + 3) / 4) * ((h + 3) / 4) * asset::bcBlockBytes(format));
+            asset::bcEncodeLevel(format, src.data(), w, h, blocks.data());
+            CHECK(asset::bcDecodeLevel(format, blocks.data(), w, h, back.data()));
+            const int channels = format == asset::BcFormat::Bc7 ? 4 : format == asset::BcFormat::Bc5 ? 2 : 1;
+            CHECK(psnr(src, back, channels) > 38.0);
+        }
+    }
+}
+
+TEST_CASE("BC4 and BC5 reproduce flat blocks exactly and gradients closely") {
+    const uint32_t w = 64, h = 32;
+    std::vector<uint8_t> flat(size_t(w) * h * 4, 77), grad(size_t(w) * h * 4, 255);
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+            uint8_t* p = &grad[(size_t(y) * w + x) * 4];
+            p[0] = uint8_t(x * 255 / (w - 1)); p[1] = uint8_t(255 - y * 255 / (h - 1)); p[2] = 0;
+        }
+    for (auto format : {asset::BcFormat::Bc4, asset::BcFormat::Bc5}) {
+        std::vector<uint8_t> blocks(asset::bcLevelBytes(format, w, h)), back(flat.size());
+        asset::bcEncodeLevel(format, flat.data(), w, h, blocks.data());
+        asset::bcDecodeLevel(format, blocks.data(), w, h, back.data());
+        for (size_t i = 0; i < back.size(); i += 4) {
+            REQUIRE(back[i] == 77);
+            if (format == asset::BcFormat::Bc5) REQUIRE(back[i + 1] == 77);
+        }
+        asset::bcEncodeLevel(format, grad.data(), w, h, blocks.data());
+        asset::bcDecodeLevel(format, blocks.data(), w, h, back.data());
+        CHECK(psnr(grad, back, format == asset::BcFormat::Bc5 ? 2 : 1) > 48.0);
+    }
+}
+
+TEST_CASE("the mip chain encoder lays levels out back to back, the normal-map chain renormalises") {
+    const uint32_t w = 100, h = 60;
+    const auto src = testImage(w, h, false);
+    uint32_t levels = 0;
+    const auto chain = asset::buildMipChainRgba8(src.data(), w, h, true, &levels);
+    const auto encoded = asset::bcEncodeChain(asset::BcFormat::Bc7, chain.data(), w, h, levels);
+    CHECK(encoded.size() == asset::bcChainBytes(asset::BcFormat::Bc7, w, h, levels));
+    CHECK(levels == asset::mipLevelCount(w, h));
+
+    // a map of normals tilted in opposite directions: the averaged level has a short vector that must come back to unit length
+    std::vector<uint8_t> normals(8 * 8 * 4, 255);
+    for (int i = 0; i < 64; ++i) {
+        const bool left = (i % 2) == 0;
+        normals[size_t(i) * 4 + 0] = left ? 40 : 215;   // x about -0.69 / +0.69
+        normals[size_t(i) * 4 + 1] = 128;
+        normals[size_t(i) * 4 + 2] = 180;
+    }
+    uint32_t nl = 0;
+    const auto nchain = asset::buildMipChainNormalRgba8(normals.data(), 8, 8, &nl);
+    const uint8_t* mip1 = nchain.data() + 8 * 8 * 4;   // level 1 is 4x4
+    float v[3];
+    for (int c = 0; c < 3; ++c) v[c] = mip1[c] / 255.0f * 2.0f - 1.0f;
+    CHECK(std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) == doctest::Approx(1.0f).epsilon(0.02));
+}
+
+TEST_CASE("texture cook policy: size, alignment and use pick the format") {
+    auto image = [](uint32_t w, uint32_t h) { asset::DecodedImage i; i.width = w; i.height = h; i.data.assign(size_t(w) * h * 4, 200); return i; };
+    asset::TextureCookRequest color, normal, mask, off;
+    normal.use = asset::TextureUse::Normal; normal.srgb = false;
+    mask.use = asset::TextureUse::Mask; mask.srgb = false;
+    off.format = "rgba8";
+    CHECK(asset::chooseTextureFormat(image(512, 512), color) == "bc7");
+    CHECK(asset::chooseTextureFormat(image(512, 256), normal) == "bc5");
+    CHECK(asset::chooseTextureFormat(image(256, 256), mask) == "bc4");
+    CHECK(asset::chooseTextureFormat(image(128, 512), color) == "rgba8");   // too small
+    CHECK(asset::chooseTextureFormat(image(510, 512), color) == "rgba8");   // not a multiple of 4
+    CHECK(asset::chooseTextureFormat(image(512, 512), off) == "rgba8");
+    asset::TextureCookRequest forced;
+    forced.format = "bc7";
+    CHECK(asset::chooseTextureFormat(image(64, 64), forced) == "bc7");      // an explicit format ignores the size policy
+    CHECK(asset::chooseTextureFormat(image(62, 64), forced) == "rgba8");    // but not the alignment
+    auto cooked = asset::cookTexture(image(256, 256), color);
+    REQUIRE(cooked.ok());
+    CHECK(cooked.value().levels == 9);
+    CHECK(cooked.value().data.size() == asset::bcChainBytes(asset::BcFormat::Bc7, 256, 256, 9));
+}
+
+TEST_CASE("cooking a glTF compresses its large textures and the cook key follows the switch") {
+    const fs::path dir = fs::temp_directory_path() / "nova-asset-tests-bc";
+    fs::remove_all(dir);
+    // 256x256 24-bit BMP texture next to a one-triangle model
+    {
+        fs::create_directories(dir);
+        const uint32_t w = 256, h = 256, rowBytes = w * 3, size = 54 + rowBytes * h;
+        std::vector<uint8_t> bmp(size, 0);
+        bmp[0] = 'B'; bmp[1] = 'M';
+        auto put32 = [&](size_t at, uint32_t v) { std::memcpy(&bmp[at], &v, 4); };
+        put32(2, size); put32(10, 54); put32(14, 40); put32(18, w); put32(22, h);
+        bmp[26] = 1; bmp[28] = 24;
+        for (uint32_t y = 0; y < h; ++y)
+            for (uint32_t x = 0; x < w; ++x) { bmp[54 + y * rowBytes + x * 3] = uint8_t(x); bmp[54 + y * rowBytes + x * 3 + 1] = uint8_t(y); bmp[54 + y * rowBytes + x * 3 + 2] = 99; }
+        std::ofstream(dir / "t.bmp", std::ios::binary).write(reinterpret_cast<const char*>(bmp.data()), std::streamsize(bmp.size()));
+    }
+    const fs::path source = writeTriangle(
+        dir, 2.0f,
+        R"("materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicFactor":0,"roughnessFactor":0.6},"normalTexture":{"index":0}}],)"
+        R"("textures":[{"source":0}],"images":[{"uri":"t.bmp"}])");
+    auto cookedFormats = [&](bool compress) {
+        asset::CookOptions options;
+        options.compressTextures = compress;
+        const fs::path out = dir / (compress ? "c.nbake" : "r.nbake");
+        auto report = asset::cookGltf(source, out, options);
+        REQUIRE(report.ok());
+        std::string bytes;
+        {
+            std::ifstream in(out, std::ios::binary);
+            bytes.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        }
+        uint32_t jsonBytes = 0;
+        std::memcpy(&jsonBytes, bytes.data() + 4, 4);
+        const auto header = nlohmann::json::parse(bytes.substr(12, jsonBytes));
+        std::vector<std::string> formats;
+        for (const auto& t : header["textures"]) formats.push_back(t["format"].get<std::string>());
+        return formats;
+    };
+    // the same image is read as colour and as a normal map, so there is one BC7 texture per use (no BC5: the colour slot needs the blue channel)
+    const auto on = cookedFormats(true), off = cookedFormats(false);
+    REQUIRE(on.size() == 2);
+    for (const auto& f : on) CHECK(f == "bc7");
+    REQUIRE(off.size() == 2);
+    for (const auto& f : off) CHECK(f == "rgba8");
+    asset::CookOptions a, b;
+    b.compressTextures = false;
+    CHECK(asset::hashSourceFiles(source, a) != asset::hashSourceFiles(source, b));
     fs::remove_all(dir);
 }

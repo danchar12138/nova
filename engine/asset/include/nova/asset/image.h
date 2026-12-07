@@ -25,6 +25,10 @@ Result<DecodedImage> decodeImageMemory(std::span<const uint8_t> bytes, const std
 /// Full mip chain of an RGBA8 image (level 0 first, tightly packed levels back to back). `srgb` filters in linear light.
 std::vector<uint8_t> buildMipChainRgba8(const uint8_t* rgba, uint32_t width, uint32_t height, bool srgb, uint32_t* levelCount);
 
+/// Full mip chain of a tangent-space normal map: each level averages the decoded vectors and renormalises them, so that a map that drops the
+/// z channel (BC5, z rebuilt as sqrt(1 - x^2 - y^2)) still gives the direction the shader would normalise to. Level 0 is copied unchanged.
+std::vector<uint8_t> buildMipChainNormalRgba8(const uint8_t* rgba, uint32_t width, uint32_t height, uint32_t* levelCount);
+
 /// Number of levels of a full chain for the given size.
 uint32_t mipLevelCount(uint32_t width, uint32_t height);
 

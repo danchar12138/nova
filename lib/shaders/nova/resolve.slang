@@ -192,7 +192,14 @@ void main(uint3 id : SV_DispatchThreadID)
         if ((p.flags & 4u) != 0)
             traceLocalShadows(shadowScene, position, geometricNormal, id.xy, f, lightShadowA, lightShadowB);
         if ((p.flags & 8u) != 0 && f.sunRadiance.w > 0.0 && (ss.instanceFlags & kInstanceReceiveShadow) != 0)
+        {
             sunRay = traceSunShadow(shadowScene, position, geometricNormal, id.xy, f);
+            // Casters outside the acceleration structure (Mesh.traced = false: vegetation) are only in the cascaded shadow maps, which then
+            // hold nothing else (ShadowData is empty when the maps are off): the sun is visible when both agree.
+            ShadowData sd = p.shadow[0];
+            if (sunRay > 0.0 && sd.params.w > 0.5)
+                sunRay *= sunShadowLite(sd, position, geometricNormal, -mul(f.view, float4(position, 1.0)).z, float2(id.xy), f.frameIndex);
+        }
     }
     // The raster renderer traces reflections of smooth surfaces only; the hybrid renderer has a denoiser for the noisy rough ones too.
     if ((p.flags & 2u) != 0 && s.roughness < (hy != kInvalid ? 1.01 : 0.65))

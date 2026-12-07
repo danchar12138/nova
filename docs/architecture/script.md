@@ -18,6 +18,8 @@
 
 重载前创建的 GPU 对象在**新脚本第一帧之后**才释放（`gpuReleaseBefore`），所以画面不闪；`persist()` 标记的对象不释放。
 
+资源文件（图片、glTF、声音）的变化不重载脚本，交给 `__nova.assetsChanged` 原地重载（见 asset.md“资产热重载”）。
+
 日志：`hot reload complete in N ms`，`data` 含 `changed_unix_ms`（首个文件事件）和 `unix_ms`（完成）；着色器重载记录 `shader … reloaded in N ms`，`data` 含 `unix_ms`。
 
 ## 错误与堆栈

@@ -38,6 +38,15 @@ struct PlayDesc {
     float minDistance = 1.0f;               // metres: full volume inside
     float maxDistance = 50.0f;              // metres: silent beyond
     float rolloff = 1.0f;                   // 1 = inverse distance
+    uint32_t bus = 2;                       // mixer bus the source plays on (0 master, 1 music, 2 sfx, 3 voice, or a handle from `bus()`)
+};
+
+// @struct
+struct ReverbDesc {
+    float wet = 0.0f;                       // 0..1: reverberated signal added on top of the dry signal (0 = off)
+    float room = 0.5f;                      // 0..1: room size (decay time)
+    float damping = 0.5f;                   // 0..1: how fast high frequencies die in the tail
+    float rampSeconds = 0.25f;              // time to move to a new `wet` (zones fade in and out)
 };
 
 // @struct
@@ -66,6 +75,8 @@ public:
     Result<uint32_t> createSound(const std::vector<float>& samples, uint32_t sampleRate, uint32_t channels, const std::string& name);
     /// Sound from the bytes of a wav, mp3 or flac file.
     Result<uint32_t> loadSound(const uint8_t* data, size_t size, const std::string& name);
+    /// Decodes new file bytes into an existing sound (hot reload): the handle stays valid, sources that are playing finish with the old samples. Returns the new duration in seconds.
+    Result<double> replaceSound(uint32_t sound, const uint8_t* data, size_t size, const std::string& name);
     Result<void> destroySound(uint32_t sound);
     Result<double> soundDuration(uint32_t sound) const;
 
@@ -78,6 +89,16 @@ public:
     Result<SourceInfo> info(uint32_t source) const;
     void setListener(const ListenerDesc& listener);
     void setMasterVolume(float volume);
+
+    /// Mixer buses: a bus is a group that sources play on; its gain, mute and reverb apply to everything on it (and on its child buses).
+    /// 0 master, 1 music, 2 sfx, 3 voice exist from the start. Returns the handle of the bus with this name, creating it under `parent` when new.
+    Result<uint32_t> bus(const std::string& name, uint32_t parent);
+    /// Linear gain of a bus (volume x mute x ducking, computed by the caller), reached linearly over `rampSeconds` (no clicks).
+    Result<void> setBusGain(uint32_t bus, float gain, float rampSeconds);
+    /// Inserts a reverb on the bus (created on first use, deterministic) and sets its parameters.
+    Result<void> setBusReverb(uint32_t bus, const ReverbDesc& reverb);
+    /// Number of sources playing on the bus or its child buses.
+    Result<uint32_t> busActive(uint32_t bus) const;
     /// Applies the spatial values to the mixer and frees finished sources. Call once per frame.
     void update();
     uint32_t activeSources() const;

@@ -191,6 +191,20 @@ export interface ImageData {
   data?: ArrayBuffer;
 }
 
+export interface CookedImage {
+  /** texels */
+  width?: number;
+  /** texels */
+  height?: number;
+  /** mip levels in `data` */
+  levels?: number;
+  /** "bc7", "bc5", "bc4", or "rgba8" (then `data` is empty: nothing was cooked, decode the image normally) */
+  format?: string;
+  srgb?: boolean;
+  /** the whole mip chain, level 0 first (BC blocks) */
+  data?: ArrayBuffer;
+}
+
 export interface VgContainerInfo {
   id?: number;
   meshCount?: number;
@@ -626,6 +640,19 @@ export interface PlayDesc {
   maxDistance?: number;
   /** 1 = inverse distance */
   rolloff?: number;
+  /** mixer bus the source plays on (0 master, 1 music, 2 sfx, 3 voice, or a handle from `bus()`) */
+  bus?: number;
+}
+
+export interface ReverbDesc {
+  /** 0..1: reverberated signal added on top of the dry signal (0 = off) */
+  wet?: number;
+  /** 0..1: room size (decay time) */
+  room?: number;
+  /** 0..1: how fast high frequencies die in the tail */
+  damping?: number;
+  /** time to move to a new `wet` (zones fade in and out) */
+  rampSeconds?: number;
 }
 
 export interface SourceInfo {
@@ -807,11 +834,25 @@ export interface Native {
    */
   imageDecode(path: string): ImageData;
   /**
-   * Cooks a glTF/GLB file into the baked format (cached by content hash under <project>/.nova/cache) and returns the
-   * path of the baked file. `scale` multiplies the model (1 = as authored, meters).
+   * Decodes an image file and cooks it for the GPU: a full mip chain in a block-compressed format (BC7 colour and data, BC5 normals,
+   * BC4 masks) when the image qualifies, cached under <project>/.nova/cache by content hash. `use` is "color", "data", "normal" or
+   * "mask"; `format` is "auto" (policy: both sides at least 256 and multiples of 4), "rgba8" (no compression) or "bc7"/"bc5"/"bc4".
+   * A result with format "rgba8" and no data means the image is not compressed: load it with imageDecode.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  assetCook(path: string, scale: number): string;
+  imageCook(path: string, use: string, srgb: boolean, format: string): CookedImage;
+  /**
+   * Cooks RGBA8 pixels from memory (no mips, tightly packed) like imageCook does for a file; not cached.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  imageCompress(rgba: ArrayBufferView | ArrayBuffer, width: number, height: number, use: string, srgb: boolean, format: string): CookedImage;
+  /**
+   * Cooks a glTF/GLB file into the baked format (cached by content hash under <project>/.nova/cache) and returns the
+   * path of the baked file. `scale` multiplies the model (1 = as authored, meters). `compress` false keeps the textures RGBA8
+   * (otherwise they are block-compressed when they qualify, unless nova.json sets `assets.compressTextures` to false).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  assetCook(path: string, scale: number, compress: boolean): string;
   /**
    * Picks how pages reach the pool: "auto" (DirectStorage when dstorage.dll and the pool buffer allow it, else the CPU path), "directstorage" or
    * "cpu". Returns the backend in use. Call before the first vgLoadPages.
@@ -1320,6 +1361,11 @@ export interface Native {
    */
   uiHovering(): boolean;
   /**
+   * True while a text field (input of a text type, textarea) of the UI has the focus: typed text will go there, so the game should not also act on letter keys.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiWantsText(): boolean;
+  /**
    * Starts the audio engine. `desc.device` false runs without a sound card (the mix is produced by audioRender only).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
@@ -1339,6 +1385,11 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   audioLoadSound(bytes: ArrayBufferView | ArrayBuffer, name: string): number;
+  /**
+   * Decodes new file bytes into an existing sound (asset hot reload); the sound handle stays valid and playing sources finish with the old samples. Returns the new length in seconds.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioReplaceSound(sound: number, bytes: ArrayBufferView | ArrayBuffer, name: string): number;
   /**
    * Releases a sound (sources already playing keep their own reference to the data until they end).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
@@ -1395,6 +1446,26 @@ export interface Native {
    */
   audioSetMasterVolume(volume: number): void;
   /**
+   * Handle of the mixer bus with this name, created under bus `parent` when new. Buses 0 "master", 1 "music", 2 "sfx" and 3 "voice" exist from the start.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioBus(name: string, parent: number): number;
+  /**
+   * Sets the linear gain of a bus (the caller combines volume, mute and ducking); it moves there linearly over `rampSeconds` so there are no clicks.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSetBusGain(bus: number, gain: number, rampSeconds: number): void;
+  /**
+   * Inserts a deterministic Freeverb reverb at the output of a bus (on first use with `wet` above 0) and sets `wet`, `room`, `damping`.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioSetBusReverb(bus: number, reverb: ReverbDesc): void;
+  /**
+   * Number of sources playing on a bus and its child buses.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  audioBusActive(bus: number): number;
+  /**
    * Frees finished sources; call once per frame.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
@@ -1436,6 +1507,12 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   windowSetMouse(relative: boolean, visible: boolean): void;
+  /**
+   * Turns text input of the window on or off. SDL3 sends no typed text (and no IME composition) until it is on; key events arrive either way. `UI` does this
+   * by itself while a text field has the focus, so a script only needs it for its own text entry. Ignored without a window.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  windowSetTextInput(on: boolean): void;
   /** Writes a log record. level: 1 debug, 2 info, 3 warn, 4 error. */
   log(level: number, text: string): void;
   /** Monotonic milliseconds since the process started. */

@@ -4,11 +4,33 @@
 
 ## 格式
 
-`"NBK1" | u32 jsonBytes | u32 blobOffset | json（UTF-8，补齐到 16）| blob`。JSON 描述网格（图元的顶点/索引偏移和包围盒）、材质、纹理、节点、场景、灯光和验证报告；blob 里是可直接上传的顶点（64 字节一个，布局见 `lib/shaders/nova/common.slang`）、uint32 索引、RGBA8 纹理的完整 mip 链。自己写 glTF 解析器，没有用 fastgltf；顶点和索引的顺序用 meshoptimizer 优化（见下）。
+`"NBK1" | u32 jsonBytes | u32 blobOffset | json（UTF-8，补齐到 16）| blob`。JSON 描述网格（图元的顶点/索引偏移和包围盒）、材质、纹理、节点、场景、灯光和验证报告；blob 里是可直接上传的顶点（64 字节一个，布局见 `lib/shaders/nova/common.slang`）、uint32 索引、纹理的完整 mip 链（RGBA8，或块压缩的 BC7/BC5/BC4，见下面「纹理压缩」；每张纹理在 JSON 里有 `format` 字段）。自己写 glTF 解析器，没有用 fastgltf；顶点和索引的顺序用 meshoptimizer 优化（见下）。
 
 ## 缓存与增量
 
-缓存文件在 `<项目>/.nova/cache/<名字>-<内容哈希>.nbake`，键是源文件内容的 FNV-1a 哈希加缩放、格式版本、`.gltf` 引用的外部缓冲/图片的名称、大小和修改时间；**不含引擎版本**（烘焙结果变化时才提高格式版本，旧缓存因此被重新烘焙；当前是 3：材质层扩展、纹理 180° 旋转、meshoptimizer 重排）。有缓存就直接返回，所以第二次 `nova cook` 只做哈希（Sponza 约 6 ms，P4-8 要求 ≤ 1 s）。`nova cook <项目> [资源...] [scale=<倍数>]` 烘焙命令行给出的资源，没给时烘焙项目里所有 glTF 加上 TS 源码里写到的 `bench:` / `engine:` 资源；最后一行 JSON 汇总包含每个文件的 `cooked`/`cached` 状态和验证发现。
+缓存文件在 `<项目>/.nova/cache/<名字>-<内容哈希>.nbake`，键是源文件内容的 FNV-1a 哈希加缩放、格式版本、`.gltf` 引用的外部缓冲/图片的名称、大小和修改时间；**不含引擎版本**（烘焙结果变化时才提高格式版本，旧缓存因此被重新烘焙；当前是 4：块压缩纹理；3 是材质层扩展、纹理 180° 旋转、meshoptimizer 重排；键里还混入 `kTextureCookVersion`（编码器或格式策略变了就加一）和 `compressTextures` 开关，所以开关或编码器改动都会干净地让旧缓存失效）。有缓存就直接返回，所以第二次 `nova cook` 只做哈希（Sponza 约 6 ms，P4-8 要求 ≤ 1 s）。`nova cook <项目> [资源...] [scale=<倍数>]` 烘焙命令行给出的资源，没给时烘焙项目里所有 glTF 加上 TS 源码里写到的 `bench:` / `engine:` 资源；最后一行 JSON 汇总包含每个文件的 `cooked`/`cached` 状态和验证发现。
+
+## 纹理压缩（BC7 / BC5 / BC4）
+
+自研编码器，不依赖第三方（`engine/asset/src/bcn.cpp`，接口 `bcn.h`；策略 `texture_cook.cpp`）。烘焙时先生成完整 mip 链（颜色贴图在线性光里滤波，法线贴图每级平均后重新归一化），再逐级压缩，输出 GPU 直接可用的块数据（每级 `ceil(w/4)×ceil(h/4)` 块，行紧密排列，各级首尾相接）。输出是确定性的：块行之间互相独立，线程数和调度不影响任何一个字节（单元测试断言 1 线程与 7 线程逐字节相同），所以按内容哈希缓存是安全的。
+
+**格式策略**（`chooseTextureFormat`）：
+
+| 贴图用途 | 格式 | 说明 |
+|---|---|---|
+| baseColor、emissive | BC7 `UNORM_SRGB` | 在 sRGB 编码值上做误差度量；GPU 采样时再转线性 |
+| metalRough、与别的槽共用的贴图 | BC7 `UNORM` | 四个通道一起编码 |
+| 只被 `normalTexture` 用的贴图 | BC5 `UNORM` | 只存 x、y，着色器重建 z（见下） |
+| 只被 `occlusionTexture` 用、且逐像素 r=g=b 的灰度图 | BC4 `UNORM` | 一个通道（着色器读 `.r`） |
+| 小于 256×256，或任一边不是 4 的倍数，或 HDR | RGBA8 + mip（原路径） | 小贴图省不了多少；不对齐的贴图不压缩（不填充，不改 UV） |
+
+glTF 里**同一张图被多个槽读**时（常见的 ORM 打包、同一张图当颜色又当法线）按最保守的用途处理：BC5/BC4 只在所有读它的槽都能用时才选，否则 BC7（选择由烘焙前扫描材质决定）。
+
+**编码器**：BC7 用三个模式。模式 6（一条 RGBA 线，4 位索引，主力）；模式 5（RGB 一条线 + 单独的 alpha 线，带通道旋转，处理 ORM 这类互不相关的通道）；模式 1（64 种分区里按子集紧致度挑 4 个，两个 RGB 子集，用于两种颜色之间的边缘，只用于不透明块）。模式 6 的块误差超过门限（64，四通道平方误差和）才尝试 5 和 1，平滑内容保持便宜。每个模式：主轴（幂迭代）定线 → 最小二乘细化 → 端点量化（含 p-bit 四种组合）→ 重新分配索引，重复 3 轮。BC4 在 8 值和 6 值（含 0、255）两种模式里选误差小的，端点用最小二乘迭代；BC5 是两个 BC4。编码结果用独立实现的解码器（Pillow 的 BC7 解码）逐像素核对过：模式 1/5/6 的位布局一致；64 个分区和锚点表是从那个解码器读回来的，不是手抄（ADR 0024）。`bc7DecodeBlock`/`bcDecodeLevel` 只解码编码器会写的模式（用于测试和度量）。
+
+**BC5 法线**：材质标志位 8（`kMatNormalRG`，`lib/shaders/nova/common.slang` 的 `matNormalFromSample`）告诉着色器 z 要用 `sqrt(1 - x² - y²)` 重建，在乘 `normalScale` 之前。只有材质的 `normalMap` 槽支持 BC5（贴花和细节法线贴图读的是 RGB，不支持）。法线 mip 每级重新归一化，所以 BC5 路径得到的方向与 RGBA8 路径在着色器里归一化后的方向一致。
+
+**开关**：`nova.json` 的 `assets.compressTextures: false` 关闭整个项目；`new GLTFLoader().compress = false` 或 `nova cook <项目> compress=0` 只关一次。`TextureLoader.compress` 默认 true（同样的策略；`"bc7"`/`"bc5"`/`"bc4"` 强制格式，边长不是 4 的倍数时仍回到 RGBA8）；自己做的 `DataTexture` 调 `compressTexture(tex)`（不缓存，CPU 多线程编码）。独立图片的烘焙结果缓存在 `.nova/cache/<名>-<哈希>.nbtex`（`NTX1`，键含文件内容、用途、格式、`kTextureCookVersion`），`nova package` 的录制运行把它们记进 `bakes.json` 一并打包。
 
 ## 支持的 glTF 扩展
 
@@ -42,4 +64,15 @@
 
 ## 限制
 
-纹理只有 RGBA8 + mip，BC7 压缩推迟（ADR 0007）；KHR_texture_basisu/webp/avif 不支持；蒙皮网格按静态网格导入（骨骼动画在 P6）。
+KHR_texture_basisu/webp/avif 不支持（BCn 用自带编码器压缩，见上；不读已压缩的 KTX2/DDS）；蒙皮网格按静态网格导入（骨骼动画在 P6）。
+
+## 资产热重载（lib/nova/assets/hot.ts，post-1.0）
+
+项目目录里的图片（png/jpg/tga/bmp/hdr）、glTF（gltf/glb 及其 `.bin`、贴图）和声音（wav/mp3/flac/ogg）在运行中被改写时，引擎的文件监视器（efsw，同脚本热重载那一个，`hot=1` 时）等写入者安静 100 ms 后，用 `__nova.assetsChanged(json)` 把相对路径交给脚本运行时，脚本**原地**重新加载，游戏手里的句柄不失效：
+
+- `TextureLoader`/`HDRLoader` 的 `Texture`：换像素和尺寸、`needsUpdate`，并给用到它的材质升版本（渲染器按材质版本重新打包纹理槽；`liveMaterials()` 在 `scene/material.ts`，弱引用）。
+- `GLTFLoader` 的 `GLTF`：节点树形状（名字、顺序）不变时，已有的 `Mesh`、`BakedGeometry`（`replaceWith`）和 `Material`（同类时复制参数）原地更新，非根节点的变换跟文件；形状变了或有蒙皮网格时，替换场景 `Group` 的子节点（`Group` 本身和它在场景里的位置、你对它的变换保留）。`animator`/`skeleton`/`animations` 是新对象，要重新读；`instantiate()` 出来的副本不更新。
+- `AudioSystem.load` 的 `Sound`：`audioReplaceSound` 重新解码，句柄不变，正在播放的声源用旧采样播完。
+- 写到一半或损坏的文件：保留旧内容，记 `[assets] could not reload` 警告并回调 `ok: false`，最多每 300 ms 重试 5 次；之后再保存会再试。
+- `onAssetReload(cb)` 通知游戏；`reloadAsset(path)` 手动触发（测试、游戏自己写文件后；`"*"` 全部）；`nova ctl reload what=assets` 现在是原地重载全部已加载资产（不再重跑脚本）。
+- 限制：`.nova/` 下的文件不被监视（测试用 `reloadAsset`）；glTF 先改 `.gltf` 再改 `.bin` 会连续重载两次；材质上被游戏换过的贴图/网格不保留。示例 `examples/48-asset-reload`（改 `assets/paint.bmp`、`quad.gltf`/`quad.bin`），已用运行中的窗口和截图验证贴图与模型都变；测试 `tests/projects/lib-tests/tests/asset-reload.test.ts`。

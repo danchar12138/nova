@@ -2,6 +2,13 @@
 
 后处理效果是互相独立的 pass 对象（`PostEffect` 子类），按顺序放在渲染器的两个栈里，全部只用公共 API 写成（示例 16 是用户自己的 pass，示例 25 开启所有内置效果）。
 
+## 色调映射
+
+`renderer.toneMapping`（Three.js 常量，数值与 Three.js 一致）：`ACESFilmicToneMapping`（**默认**，Hill 拟合，黄金图都用它）、`AgXToneMapping`、`NeutralToneMapping`、`LinearToneMapping`（截断）、**`ACES2ToneMapping`**（nova 自己的常量 8）。也可以在 nova.json 写 `"render": { "toneMapping": "aces2" }`（`aces`、`aces2`、`agx`、`neutral`、`linear`），运行中 `nova ctl set render.toneMapping=aces2`。
+
+**ACES 2.0 输出变换**（`tonemap.slang` 的 `aces2`，模式 4）：Hellwig 2022 JMh 外观模型（ACES 观看条件 L_A = 100、Y_b = 20、dim 周边）→ 在明度 J 上做 Daniele 色调曲线（参数同官方：g 1.15、c_d 10.013、t_1 0.04；中灰 0.18 映射到 0.10，即 10 尼特）→ 色度压缩（toe 函数、按色相的归一化、reach 色域上限）→ 对 Rec.709 的色域压缩（双曲线滚降，边界用二分法求）→ sRGB。特点：色相保持，中性灰逐位保持中性，高亮度的饱和色朝白色去饱和（不像 Hill 拟合那样偏色），曲线单调。输入是曝光后的线性 Rec.709（1.0 = 漫反射白），输出 0..1。**没有大 LUT**：只有一个 72 项的 reach 表和几个 3x3 矩阵，都在着色器里；`tools/aces2_reference.py` 是同一算法的 numpy 参考（`--tables` 打印着色器常量），GPU 输出与它在 64 个色块上逐像素相差 ≤ 0.2/255。偏离官方：没有读到官方 CTL（离线），是按公开的结构和常数重写的；输入输出都是 Rec.709（没有 AP0/AP1 一步，白点 D65）；色域边界用二分法代替尖点表；只有 SDR 100 尼特一档。和 Hill 拟合比：漫反射白 1.0 更暗（显示线性值 0.46，Hill 约 0.62），所以要同样的亮度就加曝光；饱和色更含蓄。开销：2560x1440 比 Hill 拟合多约 0.3 ms（每像素约 70 次 `pow`），所以不是默认。
+- **HDR 输出（scRGB / PQ）**：和其它模式一样，先得到 0..1 的 SDR 画面，再由 HDR 肩部把超过漫反射白的亮度推向显示器峰值（`peakNits`，保持色相）；`aces2` 不随显示器峰值换曲线（官方 ACES 2.0 有 1000 尼特等档位，这里没有做）。HDR 路径已运行验证（无校验错误），没有在真实 HDR 显示器上看过。
+
 ## 栈的概念
 
 | 栈 | 输入 | 位置 | 用途 |

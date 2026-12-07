@@ -127,4 +127,8 @@ Result<ui::UiBox> uiBox(uint32_t doc, const std::string& id);
 /// True while the mouse is over an element of the UI (the game should then ignore the click).
 Result<bool> uiHovering();
 
+// @fn
+/// True while a text field (input of a text type, textarea) of the UI has the focus: typed text will go there, so the game should not also act on letter keys.
+Result<bool> uiWantsText();
+
 }  // namespace nova::script::api

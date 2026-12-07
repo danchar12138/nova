@@ -53,6 +53,9 @@
 | `examples/44-procgen` | the procedural toolbox on one table. From left to right: a mug modelled as a signed distance field (a cylinder minus a smaller one, a torus |
 | `examples/45-procedural-audio` | procedural audio. A bell is synthesized from a graph of oscillators and envelopes (no sound file), then heard in two rooms: the room impulse |
 | `examples/46-quality` | graphics quality presets. applyQuality() sets the renderer's quality settings from a preset: "low", "medium", "high" or |
+| `examples/47-trails` | ribbon trails and mesh particles. A sword swing leaves an additive ribbon behind its tip (the trail follows an offset in the blade's space), |
+| `examples/48-asset-reload` | asset hot reload. A texture (assets/paint.bmp) and a glTF model (assets/quad.gltf + quad.bin) are loaded from files. While the example runs, replace |
+| `examples/49-ui-input` | typing into a UI text field. An `<input>` of an RML document gets the keyboard focus when it is clicked; while it has the focus the window |
 
 ## 演示（`demos/`）
 
@@ -67,7 +70,7 @@
 | 项目 | 内容 |
 |---|---|
 | `templates/2d` | 2D platformer starter: tiles, a running and jumping player, coins, enemies you can stomp, a flag. Orthographic camera, flat colours. |
-| `templates/3d` | 3D starter: a lit scene with a ground, a spinning cube and an orbiting camera. The rules are in scene.ts (no rendering, so tests can run them). |
+| `templates/3d` | 3D starter: a sunlit stage with PBR materials, a spinning cube and an orbiting camera. It is set up for the best image the GPU can carry: |
 | `templates/blank` | Blank starter: an empty scene that renders a background colour, and one parameter you can change while it runs. |
 | `templates/fps` | First-person shooter starter: walk, jump, shoot boxes that get knocked about, reload, a HUD and spatial sound. |
 | `templates/sim` | Simulation starter. Run it as a picture:      nova run <project> |

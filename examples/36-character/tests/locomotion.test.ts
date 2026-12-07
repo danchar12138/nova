@@ -24,7 +24,7 @@ function run(script: Array<[number, [number, number]]>): { slide: number; clips:
                 const p = hero.animator.bonePosition(n);
                 const wx = ctl.position[0] + c * p.x + s * p.z, wz = ctl.position[1] - s * p.x + c * p.z;
                 const f = ctl.footLock!.feet[k]!;
-                if (ctl.contact[k] && f.weight >= 0.999) {
+                if (ctl.contact[k] && f.weight >= 0.999 && !f.stepping) {
                     if (!seg[k]) seg[k] = { x: wx, z: wz };
                     slide = Math.max(slide, Math.hypot(wx - seg[k]!.x, wz - seg[k]!.z));
                 } else seg[k] = null;
@@ -42,6 +42,29 @@ describe("motion matching", () => {
         expect(r.maxSpeed).toBeGreaterThan(3);
         expect(r.clips.some((c) => c.startsWith("stop"))).toBe(true);
         expect(r.clips.includes("run")).toBe(true);
+    });
+    it("a standing turn steps around instead of twisting the legs", () => {
+        const hero = createHumanoid({ eyes: false });
+        const ctl = new CharacterController(hero, humanoidMotionDatabase(hero));
+        const dt = 1 / 60;
+        for (let i = 0; i < 30; i++) { ctl.setInput([0, 0]); ctl.update(dt); }
+        let steps = 0, maxTwist = 0, wasStepping = [false, false], maxLift = 0;
+        // the input points backward and is tiny: the character turns on the spot by 180 degrees
+        for (let i = 0; i < 150; i++) {
+            ctl.setInput([0, -0.06]);
+            ctl.update(dt);
+            ctl.footLock!.feet.forEach((f, k) => {
+                if (f.stepping && !wasStepping[k]) steps++;
+                wasStepping[k] = f.stepping;
+                if (!f.stepping) maxTwist = Math.max(maxTwist, Math.abs(Math.atan2(Math.sin(ctl.heading - f.pinHeading), Math.cos(ctl.heading - f.pinHeading))));
+                maxLift = Math.max(maxLift, hero.animator.bonePosition(k === 0 ? "foot.L" : "foot.R").y);
+            });
+        }
+        fs.writeFile(".nova/standing-turn.json", JSON.stringify({ steps, maxTwist, maxLift, heading: ctl.heading, speed: ctl.speed }));
+        expect(Math.abs(Math.abs(ctl.heading) - Math.PI)).toBeLessThan(0.2);
+        expect(steps).toBeGreaterThanOrEqual(2);
+        expect(maxTwist).toBeLessThan(1.15);   // a planted foot is twisted by at most this (rad); without steps by the whole turn (3.1 rad)
+        expect(ctl.speed).toBeLessThan(0.3);
     });
     it("comes to rest after the input stops", () => {
         const r = run([[2, [0, 2]], [2.5, [0, 0]]]);

@@ -8,6 +8,8 @@
 //
 // The mixer values of every source (bearing, elevation, distance, attenuation, occlusion, gain, pan) are available as `source.info`
 // and can be written to the log with `audio.logSources()`, so a test or an AI can check that the sound agrees with the scene.
+// Buses: every source plays on a bus ("music", "sfx" (default), "voice" or your own). `audio.bus("music").volume = 0.5` scales everything on it, `muted`, `fade()`,
+// `audio.duck(...)` lowers one bus while another plays, and `bus.reverb`/`audio.reverbZone(...)` add a (deterministic) room reverb to a bus.
 // Without a sound card (`device: false`, the default in deterministic runs) nothing is audible; `audio.render(frames)` returns the mix.
 
 import { native } from "nova-native";
@@ -15,6 +17,7 @@ import type { SourceInfo } from "nova-native";
 import { isDeterministic } from "./app";
 import type { Physics, Vec3 } from "./physics";
 import type { Camera } from "./scene";
+import { trackAsset } from "./assets/hot";
 
 /** Options of `AudioSystem`: sound device, physics world used for occlusion, occluding layers. */
 export interface AudioOptions {
@@ -41,11 +44,140 @@ export interface SoundPlayOptions {
     rolloff?: number;
     /** Name used in logs. */
     name?: string;
+    /** The mixer bus the source plays on (name or `AudioBus`; default "sfx"). Built in: "master", "music", "sfx", "voice". */
+    bus?: string | AudioBus;
+}
+
+/** Reverb settings of a bus or zone. */
+export interface ReverbSettings {
+    /** 0..1: how much reverberated signal is added to the dry sound (0 = none, 0.3 = a medium room). */
+    wet: number;
+    /** 0..1: room size, i.e. decay time (default 0.5, about 1.5 s; 0.9 a cathedral). */
+    room?: number;
+    /** 0..1: how fast high frequencies die in the tail (default 0.5). */
+    damping?: number;
+}
+
+/** Options of `AudioSystem.duck`: which bus is lowered, which bus triggers it and how fast. */
+export interface DuckOptions {
+    /** The bus that is lowered (name or bus), for example "music". */
+    bus: string | AudioBus;
+    /** The bus whose sources trigger the ducking, for example "voice": while anything plays on it the target is lowered. */
+    when: string | AudioBus;
+    /** Linear gain of the lowered bus while ducking (default 0.3). */
+    gain?: number;
+    /** Seconds to go down (default 0.05). */
+    attack?: number;
+    /** Seconds to come back up (default 0.5). */
+    release?: number;
+}
+
+/** Options of `AudioSystem.reverbZone`: a sphere (`radius`) or box (`size`) around `center` in which the listener hears the reverb on `bus`. */
+export interface ReverbZoneOptions extends ReverbSettings {
+    /** Centre of the zone in metres. */
+    center: Vec3;
+    /** Sphere radius in metres (default 5 when `size` is not given). */
+    radius?: number;
+    /** Box extents (width, height, depth) in metres, axis aligned. */
+    size?: Vec3;
+    /** Width in metres of the soft edge inside the zone border: the reverb fades in over it (default 1). */
+    blend?: number;
+    /** The bus that gets the reverb (default "sfx"). */
+    bus?: string | AudioBus;
+    /** Seconds the reverb takes to fade in and out when the listener crosses the border (default 0.3). */
+    fade?: number;
+}
+
+/**
+ * A mixer bus: a group of sources with a shared volume, mute and reverb. Get one with `audio.bus(name)`.
+ *
+ * @example
+ * const music = audio.bus("music");
+ * music.volume = 0.5;          // everything on the music bus at half level
+ * music.muted = true;          // silent; the volume is kept for later
+ * audio.bus("sfx").reverb = { wet: 0.25, room: 0.6 };   // a fixed room reverb on the effects bus
+ */
+export class AudioBus {
+    private vol = 1;
+    private mute = false;
+    private duckGain = 1;
+    private rev: ReverbSettings | null = null;
+    private zoneRev: ReverbSettings | null = null;
+    private sent = { wet: 0, room: -1, damping: -1 };
+    constructor(readonly system: AudioSystem, readonly name: string, readonly handle: number, readonly parent: AudioBus | null) {}
+
+    /** Linear volume (1 = unchanged, 0 = silent); changes ramp over 20 ms so they do not click. */
+    get volume(): number { return this.vol; }
+    set volume(v: number) { this.fade(v, 0.02); }
+    /** Silences the bus without losing its volume. */
+    get muted(): boolean { return this.mute; }
+    set muted(m: boolean) { this.mute = m; this.apply(0.02); }
+    /** Moves the volume to `volume` linearly over `seconds`. */
+    fade(volume: number, seconds: number): void {
+        this.vol = Math.max(0, volume);
+        this.apply(seconds);
+    }
+    /** The gain the mixer is moving to: volume x mute x ducking (the parent buses multiply on top). */
+    get gain(): number { return this.mute ? 0 : this.vol * this.duckGain; }
+    /** Number of sources playing on this bus and its child buses. */
+    get active(): number { return native.audioBusActive(this.handle); }
+    /** A fixed reverb on the bus (null removes it). Reverb zones add to it while the listener is inside them. */
+    get reverb(): ReverbSettings | null { return this.rev; }
+    set reverb(r: ReverbSettings | null) { this.rev = r; this.applyReverb(0.25); }
+
+    /** @internal */
+    apply(rampSeconds: number): void { native.audioSetBusGain(this.handle, this.gain, rampSeconds); }
+    /** @internal */
+    setDuck(gain: number, rampSeconds: number): void { this.duckGain = gain; this.apply(rampSeconds); }
+    /** @internal: the reverb of the zone the listener is in (null outside every zone). */
+    setZoneReverb(r: ReverbSettings | null, fadeSeconds: number): void { this.zoneRev = r; this.applyReverb(fadeSeconds); }
+    private applyReverb(rampSeconds: number): void {
+        const base = this.rev ?? { wet: 0 };
+        const z = this.zoneRev;
+        // The louder of the fixed reverb and the zone reverb sets the room character.
+        const r = z && z.wet > base.wet ? z : base;
+        const wet = Math.max(base.wet, z?.wet ?? 0);
+        const room = r.room ?? 0.5, damping = r.damping ?? 0.5;
+        if (wet === this.sent.wet && (wet === 0 || (room === this.sent.room && damping === this.sent.damping))) return;
+        this.sent = { wet, room, damping };
+        native.audioSetBusReverb(this.handle, { wet, room, damping, rampSeconds });
+    }
+}
+
+/**
+ * A reverb zone created by `AudioSystem.reverbZone`.
+ *
+ * @example
+ * const zone = audio.reverbZone({ center: [0, 0, 0], size: [10, 4, 10], wet: 0.4 });
+ * console.log(zone.weightAt([0, 1, 0]));   // 1 inside
+ * zone.remove();
+ */
+export class ReverbZone {
+    constructor(readonly options: ReverbZoneOptions, readonly bus: AudioBus, private readonly system: AudioSystem) {}
+    /** How much of the zone's reverb applies at `p` (0 outside, 1 deeper than `blend` metres inside). */
+    weightAt(p: Vec3): number {
+        const o = this.options;
+        const blend = Math.max(1e-3, o.blend ?? 1);
+        let depth: number;   // distance inside the border in metres (negative outside)
+        if (o.size) {
+            const size = o.size;
+            depth = Math.min(...[0, 1, 2].map((i) => size[i]! / 2 - Math.abs(p[i]! - o.center[i]!)));
+        } else {
+            depth = (o.radius ?? 5) - Math.hypot(p[0] - o.center[0], p[1] - o.center[1], p[2] - o.center[2]);
+        }
+        return Math.max(0, Math.min(1, depth / blend));
+    }
+    /** Deletes the zone; the bus reverb fades out at the next `update()`. */
+    remove(): void { this.system["zones"].delete(this); }
 }
 
 /** A decoded or synthesized sound. */
 export class Sound {
-    constructor(readonly id: number, readonly name: string, readonly duration: number) {}
+    /** Length in seconds (changes when the file the sound was loaded from is replaced on disk). */
+    duration: number;
+    constructor(readonly id: number, readonly name: string, duration: number) {
+        this.duration = duration;
+    }
 }
 
 /** A playing sound. */
@@ -91,11 +223,90 @@ export class AudioSystem {
     private readonly sources = new Set<AudioSource>();
     private listenerPos: Vec3 = [0, 0, 0];
     private camera: Camera | null = null;
+    private readonly buses = new Map<string, AudioBus>();
+    private readonly zones = new Set<ReverbZone>();
+    private readonly zoneBuses = new Set<AudioBus>();
+    private readonly ducks: Array<{ target: AudioBus; trigger: AudioBus; gain: number; attack: number; release: number; ducking: boolean }> = [];
 
     constructor(options: AudioOptions = {}) {
         this.physics = options.physics;
         this.occlusionMask = options.occlusionMask;
         native.audioInit({ device: options.device ?? !isDeterministic, sampleRate: this.sampleRate });
+        const master = new AudioBus(this, "master", 0, null);
+        this.buses.set("master", master);
+        for (const [i, name] of ["music", "sfx", "voice"].entries()) this.buses.set(name, new AudioBus(this, name, i + 1, master));
+    }
+
+    /**
+     * The mixer bus with this name; a new name creates a bus under `options.parent` (default "master"). Built in: "master", "music", "sfx" (what `play` uses
+     * by default), "voice". `volume`, `muted`, `fade()`, `reverb` of a bus apply to every source on it and on its child buses.
+     *
+     * @example
+     * audio.bus("music").volume = 0.5;
+     * const steps = audio.bus("footsteps", { parent: "sfx" });   // a sub-bus: follows the sfx volume as well
+     * audio.play(step, { bus: steps });
+     */
+    bus(name: string, options: { parent?: string | AudioBus } = {}): AudioBus {
+        let b = this.buses.get(name);
+        if (b) return b;
+        const parent = options.parent !== undefined ? this.resolveBus(options.parent) : this.buses.get("master")!;
+        b = new AudioBus(this, name, native.audioBus(name, parent.handle), parent);
+        this.buses.set(name, b);
+        return b;
+    }
+    private resolveBus(bus: string | AudioBus): AudioBus { return typeof bus === "string" ? this.bus(bus) : bus; }
+
+    /**
+     * Ducking: while any source plays on bus `when`, bus `bus` is lowered to `gain` (`attack` seconds down, `release` seconds back up). Evaluated in `update()`.
+     * @returns a function that removes the rule.
+     *
+     * @example
+     * audio.duck({ bus: "music", when: "voice", gain: 0.3, attack: 0.05, release: 0.6 });   // music dips under dialogue
+     */
+    duck(options: DuckOptions): () => void {
+        const rule = {
+            target: this.resolveBus(options.bus), trigger: this.resolveBus(options.when), gain: options.gain ?? 0.3,
+            attack: options.attack ?? 0.05, release: options.release ?? 0.5, ducking: false,
+        };
+        this.ducks.push(rule);
+        return () => {
+            const i = this.ducks.indexOf(rule);
+            if (i >= 0) this.ducks.splice(i, 1);
+            if (rule.ducking) this.applyDuck(rule.target, rule.release);
+        };
+    }
+    private applyDuck(target: AudioBus, ramp: number): void {
+        let g = 1;
+        for (const d of this.ducks) if (d.target === target && d.ducking) g = Math.min(g, d.gain);
+        target.setDuck(g, ramp);
+    }
+
+    /**
+     * A reverb zone: while the listener is inside the sphere (`radius`) or box (`size`) around `center`, the bus (default "sfx") gets a reverb of `wet`/`room`/`damping`
+     * that fades in over `blend` metres at the border. Evaluated in `update()` from the listener position. A cave, a hall or a tunnel is one zone.
+     *
+     * @example
+     * const cave = audio.reverbZone({ center: [0, 0, 0], radius: 8, wet: 0.35, room: 0.8, bus: "sfx" });
+     * // ...later: cave.remove();
+     */
+    reverbZone(options: ReverbZoneOptions): ReverbZone {
+        const zone = new ReverbZone(options, this.resolveBus(options.bus ?? "sfx"), this);
+        this.zones.add(zone);
+        this.zoneBuses.add(zone.bus);
+        return zone;
+    }
+    private updateZones(): void {
+        const best = new Map<AudioBus, { wet: number; zone: ReverbZone }>();
+        for (const z of this.zones) {
+            const wet = z.options.wet * z.weightAt(this.listenerPos);
+            const cur = best.get(z.bus);
+            if (!cur || wet > cur.wet) best.set(z.bus, { wet, zone: z });
+        }
+        for (const b of this.zoneBuses) {
+            const c = best.get(b);
+            if (c && c.wet > 0) b.setZoneReverb({ wet: c.wet, room: c.zone.options.room, damping: c.zone.options.damping }, c.zone.options.fade ?? 0.3);
+            else b.setZoneReverb(null, c?.zone.options.fade ?? 0.3);
+        }
     }
 
     /** True when sound reaches a sound card. */
@@ -125,7 +336,10 @@ export class AudioSystem {
     /** Loads a wav, mp3, flac or ogg file of the project. */
     load(path: string): Sound {
         const id = native.audioLoadSound(native.fsRead(path), path);
-        return new Sound(id, path, native.audioSoundDuration(id));
+        const sound = new Sound(id, path, native.audioSoundDuration(id));
+        // Asset hot reload: when the file changes on disk the same sound handle gets the new samples (sources that are playing finish with the old ones).
+        trackAsset("audio", path, [], sound, (s) => { s.duration = native.audioReplaceSound(s.id, native.fsRead(path), path); });
+        return sound;
     }
 
     /** Starts a sound. With `position` the source is spatial (pan, distance, occlusion); without it plays flat. */
@@ -134,6 +348,7 @@ export class AudioSystem {
         const handle = native.audioPlay({
             sound: sound.id, volume: options.volume ?? 1, pitch: options.pitch ?? 1, loop: options.loop ?? false, spatial,
             position: options.position ?? [0, 0, 0], minDistance: options.minDistance ?? 1, maxDistance: options.maxDistance ?? 50, rolloff: options.rolloff ?? 1,
+            bus: this.resolveBus(options.bus ?? "sfx").handle,
         });
         const source = new AudioSource(this, handle, options.name ?? sound.name, options.position ?? null, spatial);
         this.sources.add(source);
@@ -183,6 +398,13 @@ export class AudioSystem {
             if (!s.playing) { this.sources.delete(s); continue; }
             if (s.spatial) this.updateOcclusion(s);
         }
+        for (const d of this.ducks) {
+            const on = d.trigger.active > 0;
+            if (on === d.ducking) continue;
+            d.ducking = on;
+            this.applyDuck(d.target, on ? d.attack : d.release);
+        }
+        if (this.zoneBuses.size > 0) this.updateZones();
         native.audioUpdate();
     }
 

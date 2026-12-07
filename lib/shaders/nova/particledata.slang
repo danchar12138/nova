@@ -33,6 +33,7 @@ struct ParticleSettings
     float4 renderA;      // x soft fade distance (m), y brightness, z max radius (px), w fade in fraction of the life
     float4 camera;       // x focal x, y focal y, z 1 when the camera is perspective, w exposure multiplier when there is no auto exposure
     float4 user[4];      // free for custom stages
+    float4 meshInfo;     // mesh particles (particle_mesh.slang): x triangle count of the particle mesh (0 = sprites), y 1 when the mesh is drawn lit
 };
 
 struct ParticleParams
@@ -42,6 +43,9 @@ struct ParticleParams
     DescriptorHandle<RWStructuredBuffer<Particle>> particles;
     DescriptorHandle<Texture2D<float>> linearDepth;       // distance along the view axis in meters, 0 = sky
     DescriptorHandle<RWStructuredBuffer<uint>> accum;     // splat accumulation: 4 uint per pixel (r, g, b, optical depth) in 1/1024 units
+    DescriptorHandle<RWStructuredBuffer<int>> motionAccum;   // motion of the splats: 3 int per pixel (weighted motion x, y, weight), see nova/particlesplat
+    DescriptorHandle<RWTexture2D<float2>> motion;         // motion vectors of the frame (uv units), resolve stage
+    DescriptorHandle<StructuredBuffer<float4>> mesh;      // mesh particles: per triangle 6 float4 (position, normal of each vertex), unit radius
     DescriptorHandle<Texture2D<float4>> input;            // scene color (resolve stage)
     DescriptorHandle<RWTexture2D<float4>> output;         // scene color with the particles (resolve stage)
     DescriptorHandle<StructuredBuffer<float4>> exposureState;

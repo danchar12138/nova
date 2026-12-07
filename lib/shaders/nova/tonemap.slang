@@ -1,5 +1,5 @@
 // Tone mapping and output encoding: exposed linear Rec.709 HDR -> display-referred image.
-// mode 0: clamp, 1: ACES (Hill fit of RRT+ODT), 2: AgX, 3: Khronos PBR Neutral.
+// mode 0: clamp, 1: ACES (Hill fit of RRT+ODT), 2: AgX, 3: Khronos PBR Neutral, 4: ACES 2.0 style output transform (Hellwig JMh, see aces2 below).
 // output 0: SDR sRGB (written to an rgba8unorm target), 1: scRGB linear (rgba16f, 1.0 = 80 nit), 2: HDR10 PQ Rec.2020 (rgb10a2 / rgba16f).
 import nova.common;
 
@@ -68,6 +68,134 @@ float3 neutral(float3 color)
     return lerp(color, newPeak * float3(1, 1, 1), g);
 }
 
+// ---- ACES 2.0 output transform (mode 4) -------------------------------------------------------------------------------------------------
+// Follows the structure and constants of the Academy's ACES 2.0 output transform (Hellwig & Fairchild 2022 "JMh" colour appearance model with
+// the ACES viewing conditions L_A = 100, Y_b = 20, dim surround; Daniele-style tone scale with the published parameters g = 1.15, c_d = 10.013,
+// w_g = 0.14, t_1 = 0.04, r_hit 128; chroma compression with the toe function and the hue dependent norm; gamut mapping to the display).
+// Written from the published description, not by running the reference CTL, and compact on purpose: the reach gamut is a 72 entry table (generated
+// by tools/aces2_reference.py, which is also the numpy reference of this whole function), and the display gamut boundary is found by bisection
+// instead of the reference's cusp tables. SDR only: peak 100 nit, input Rec.709 linear where 1.0 is diffuse white, output Rec.709 linear in 0..1
+// (1.0 = display peak). Mid grey 0.18 maps to 0.10 (10 nit) like the reference; neutral colours stay neutral; hue is preserved except inside the
+// gamut compression. For the HDR outputs the SDR rendition is used up to diffuse white and the shoulder below extends it (docs/architecture/post.md).
+static const float3x3 kAcesCone = float3x3(0.31033153, 0.61743835, 0.07221231, 0.15129194, 0.76473838, 0.08398343, 0.02579023, 0.13631775, 0.83809220);
+static const float3x3 kAcesConeInv = float3x3(5.31386371, -4.28526469, -0.02843974, -1.05210296, 2.17986766, -0.12778783, 0.00760600, -0.22269230, 1.21484631);
+static const float3x3 kAcesOpponentInv = float3x3(0.32786885, 0.32145403, 0.20527441, 0.32786885, -0.63506771, -0.18602994, 0.32786885, -0.15680684, -4.49037776);
+static const float kAcesFL = 0.79370053;       // luminance level adaptation, L_A = 100
+static const float kAcesNbb = 1.00030400;      // background induction, Y_b / Y_w = 0.2
+static const float kAcesAw = 39.50099686;      // achromatic response of the white
+static const float kAcesGamma = 1.13705602;    // surround c * z = 0.59 * (1.48 + sqrt(0.2))
+static const float kAcesNc43 = 38.7000;          // 43 * N_c (N_c = 0.9)
+static const float kAcesNl1 = 12.947211;        // post adaptation response of the white (kAcesAw / (3.05 * kAcesNbb))
+static const float kAcesReach[72] = {
+    190.29, 191.17, 192.39, 193.46, 194.62, 195.48, 164.37, 146.10, 128.97, 116.78, 108.12, 101.49, 94.81, 90.95, 88.05, 86.18, 84.03, 82.98,
+    83.21, 83.71, 85.80, 87.57, 91.00, 94.57, 99.81, 105.58, 115.61, 127.89, 140.86, 151.08, 139.34, 126.46, 114.99, 106.66, 100.26, 95.72,
+    91.92, 88.64, 87.24, 85.68, 85.06, 85.42, 86.67, 88.53, 91.02, 95.15, 99.39, 105.91, 113.51, 123.59, 137.61, 154.54, 179.45, 215.47,
+    218.10, 206.79, 199.31, 192.43, 187.23, 182.82, 180.03, 177.98, 176.86, 176.66, 177.49, 178.69, 180.57, 182.35, 184.34, 185.88, 187.88, 189.31 };
+
+float3 acesNl(float3 x)
+{
+    float3 f = pow(kAcesFL * abs(x), 0.42);
+    return sign(x) * 400.0 * f / (27.13 + f);
+}
+
+float3 acesNlInv(float3 r)
+{
+    float3 a = min(abs(r), 399.0);
+    float3 f = 27.13 * a / (400.0 - a);
+    return sign(r) * pow(f, 1.0 / 0.42) / kAcesFL;
+}
+
+float3 acesToJmh(float3 rgb)
+{
+    float3 ra = acesNl(mul(kAcesCone, rgb));
+    float A = kAcesNbb * (2.0 * ra.x + ra.y + 0.05 * ra.z);
+    float a = ra.x - 12.0 / 11.0 * ra.y + ra.z / 11.0;
+    float b = (ra.x + ra.y - 2.0 * ra.z) / 9.0;
+    return float3(100.0 * pow(max(A, 0.0) / kAcesAw, kAcesGamma), kAcesNc43 * sqrt(a * a + b * b), atan2(b, a));
+}
+
+float3 acesFromJmh(float3 jmh)
+{
+    float A = kAcesAw * pow(max(jmh.x, 0.0) / 100.0, 1.0 / kAcesGamma);
+    float t = jmh.y / kAcesNc43;
+    float3 ra = mul(kAcesOpponentInv, float3(A / kAcesNbb, t * cos(jmh.z), t * sin(jmh.z)));
+    return mul(kAcesConeInv, acesNlInv(ra));
+}
+
+float acesToneScale(float y)
+{
+    // Daniele tone scale of ACES 2.0 for a 100 nit display: scene linear (0.18 = mid grey) -> fraction of the peak.
+    float f = 1.0471038 * pow(max(y, 0.0) / (max(y, 0.0) + 0.91985825), 1.15);
+    return f * f / (f + 0.04);
+}
+
+float acesToe(float x, float limit, float k1In, float k2In)
+{
+    if (x > limit)
+        return x;
+    float k2 = max(k2In, 0.001);
+    float k1 = sqrt(k1In * k1In + k2 * k2);
+    float k3 = (limit + k1) / (limit + k2);
+    float u = k3 * x - k1;
+    return 0.5 * (u + sqrt(max(u * u + 4.0 * k2 * k3 * x, 0.0)));
+}
+
+bool acesInGamut(float3 c)
+{
+    return min(c.x, min(c.y, c.z)) >= -1e-4 && max(c.x, max(c.y, c.z)) <= 1.0001;
+}
+
+float3 aces2(float3 rgbIn)
+{
+    float3 rgb = clamp(rgbIn, 0.0, 1e4);
+    float3 jmh = acesToJmh(rgb);
+    float J = jmh.x, M = jmh.y, h = jmh.z;
+    if (J < 1e-5)
+        return float3(0, 0, 0);
+    // Tone scale on J: the lightness is turned into the luminance of the matching neutral, tone mapped, and turned back.
+    float yIn = acesNlInv(float3(kAcesNl1 * pow(J / 100.0, 1.0 / kAcesGamma), 0, 0)).x;
+    float yOut = min(acesToneScale(yIn), 1.0);
+    float Jts = min(100.0 * pow(acesNl(float3(yOut, 0, 0)).x / kAcesNl1, kAcesGamma), 100.0);
+    // Chroma compression: colourfulness follows the lightness change, then is squeezed toward the reach gamut limit.
+    float nJ = Jts / 100.0, snJ = max(0.0, 1.0 - nJ);
+    float ch = cos(h), sh = sin(h), c2 = ch * ch - sh * sh, s2 = 2.0 * ch * sh;
+    float norm = 11.34072 * ch + 16.46899 * c2 + 7.88380 * (ch * c2 - sh * s2) + 14.66441 * sh - 6.37224 * s2 + 9.19364 * (sh * c2 + ch * s2) + 77.12896;
+    float turn = frac(h / 6.2831853);
+    float rf = turn * 72.0;
+    int i0 = int(floor(rf)) % 72;
+    float reach = lerp(kAcesReach[i0], kAcesReach[(i0 + 1) % 72], rf - floor(rf));
+    float limit = pow(nJ, kAcesGamma) * reach / norm;
+    float Mc = M * pow(Jts / J, kAcesGamma) / norm;
+    Mc = limit - acesToe(limit - Mc, limit - 0.001, snJ * 1.3, sqrt(nJ * nJ + 0.005));
+    Mc = acesToe(Mc, limit, nJ * 2.4, snJ) * norm;
+    float limitM = limit * norm;
+    // Gamut compression to Rec.709: the display boundary at this lightness and hue by bisection, then a smooth hyperbolic roll-off from
+    // 75% of it so that colours up to the reach limit end up inside.
+    float lo = 0.0, hi = 110.0;
+    for (int k = 0; k < 12; k++)
+    {
+        float mid = 0.5 * (lo + hi);
+        if (acesInGamut(acesFromJmh(float3(Jts, mid, h))))
+            lo = mid;
+        else
+            hi = mid;
+    }
+    float Mf = 0.0;
+    if (lo > 1e-4)
+    {
+        const float thr = 0.75;
+        float d = Mc / lo, lim = max(limitM / lo, 1.0001);
+        if (d >= thr)
+        {
+            float s = (lim - thr) * (1.0 - thr) / (lim - 1.0);
+            float nd = (d - thr) / s;
+            d = thr + s * nd / (1.0 + nd);
+        }
+        Mf = min(d, 1.0) * lo;
+    }
+    return saturate(acesFromJmh(float3(Jts, Mf, h)));
+}
+
 float3 rec709ToRec2020(float3 c)
 {
     const float3x3 m = float3x3(0.627404, 0.329283, 0.043313, 0.069097, 0.919540, 0.011362, 0.016391, 0.088013, 0.895595);
@@ -101,6 +229,7 @@ void main(uint3 id : SV_DispatchThreadID)
     if (p.mode == 1) mapped = acesHill(hdr);
     else if (p.mode == 2) mapped = agx(hdr);
     else if (p.mode == 3) mapped = neutral(hdr);
+    else if (p.mode == 4) mapped = aces2(hdr);
     else mapped = saturate(hdr);
 
     // HDR: keep the SDR look up to diffuse white, then let highlights extend toward the display's peak (hue preserving shoulder).

@@ -73,7 +73,7 @@ def check_hygiene(root, findings):
     """UTF-8 without BOM; LF line endings except .cmd/.bat (PLAN section 13.1)."""
     for path in repo_files(root):
         if not path.is_file() or path.suffix.lower() in {".png", ".jpg", ".exr", ".ktx2", ".glb", ".wav", ".ogg",
-                                                       ".ttf", ".otf", ".ico", ".dll", ".exe", ".mp4"}:
+                                                       ".ttf", ".otf", ".ico", ".dll", ".exe", ".mp4", ".bmp", ".bin"}:
             continue
         rel = path.relative_to(root).as_posix()
         if rel.startswith("third_party/vendor/"):

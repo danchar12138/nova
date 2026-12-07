@@ -1,5 +1,7 @@
 add_library(nova_asset STATIC
   src/image.cpp
+  src/bcn.cpp
+  src/texture_cook.cpp
   src/cook_gltf.cpp
   src/vgeo_build.cpp
   src/vgeo_file.cpp

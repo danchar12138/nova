@@ -33,6 +33,10 @@ Result<uint32_t> audioCreateSound(const std::vector<float>& samples, uint32_t sa
 Result<uint32_t> audioLoadSound(std::span<const uint8_t> bytes, const std::string& name);
 
 // @fn
+/// Decodes new file bytes into an existing sound (asset hot reload); the sound handle stays valid and playing sources finish with the old samples. Returns the new length in seconds.
+Result<double> audioReplaceSound(uint32_t sound, std::span<const uint8_t> bytes, const std::string& name);
+
+// @fn
 /// Releases a sound (sources already playing keep their own reference to the data until they end).
 Result<void> audioDestroySound(uint32_t sound);
 
@@ -75,6 +79,22 @@ Result<void> audioSetListener(const audio::ListenerDesc& listener);
 // @fn
 /// Master volume (1 = unchanged).
 Result<void> audioSetMasterVolume(double volume);
+
+// @fn
+/// Handle of the mixer bus with this name, created under bus `parent` when new. Buses 0 "master", 1 "music", 2 "sfx" and 3 "voice" exist from the start.
+Result<uint32_t> audioBus(const std::string& name, uint32_t parent);
+
+// @fn
+/// Sets the linear gain of a bus (the caller combines volume, mute and ducking); it moves there linearly over `rampSeconds` so there are no clicks.
+Result<void> audioSetBusGain(uint32_t bus, double gain, double rampSeconds);
+
+// @fn
+/// Inserts a deterministic Freeverb reverb at the output of a bus (on first use with `wet` above 0) and sets `wet`, `room`, `damping`.
+Result<void> audioSetBusReverb(uint32_t bus, const audio::ReverbDesc& reverb);
+
+// @fn
+/// Number of sources playing on a bus and its child buses.
+Result<uint32_t> audioBusActive(uint32_t bus);
 
 // @fn
 /// Frees finished sources; call once per frame.

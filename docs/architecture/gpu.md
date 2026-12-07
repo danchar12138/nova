@@ -7,6 +7,7 @@
 - 所有对象用不透明 `Id`（`(代 << 32) | (槽 + 1)`，能装进 JS number）。销毁后槽复用但代数加一，过期 id 被拒绝。
 - **bindless**：缓冲和纹理在一张着色器可见描述符表（`MutableSrvUavCbv`，容量 32768）里各有槽位（`ResourceInfo.srvIndex/uavIndex` 是堆内绝对下标），采样器在另一张表（容量 512）。创建表后必须 `resizeDescriptorTable`，否则写描述符会静默失败（pitfalls 9）。
 - **参数块**：着色器的 `ConstantBuffer<Params> p : register(b0)` 作为 root constants（≤128 字节）传入，字段里的 `DescriptorHandle<T>` 被 Slang 降级成 `uint2 {堆下标, 0}`。更大的数据放缓冲里用句柄访问。管线的绑定布局是 [push, 资源表, 采样器表]，PSO 在创建时构建。
+- 纹理格式包括块压缩的 `bc4unorm`、`bc5unorm`、`bc7unorm`、`bc7srgb`（以及 bc1/bc3）：只读，`write(数据, {mip})` 按块行距上传，`lib/nova/render/gpuscene.ts` 的 `uploadCompressed` 是用法范例（细节见 rhi.md、asset.md）。
 - 纹理和缓冲创建时 `keepInitialState`；每次 dispatch/draw 声明 `reads/writes`，由 TS 库根据参数里的资源自动给出（`tex.uav` 表示读写视图），用于放屏障。
 
 ## 参数打包（TypeScript）

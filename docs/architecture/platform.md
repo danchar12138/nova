@@ -12,7 +12,7 @@
 
 ## 窗口（`window.h`）
 
-SDL3 窗口，模式：窗口 / 无边框 / 全屏。窗口和 OS 消息循环在窗口自己的线程里（`Window::create` 启动它，等窗口建好才返回）：驻留在进程里的第三方软件（音频增强、覆盖层、录屏）会挂钩窗口消息，让消息循环卡 100 ms 以上，放在游戏线程就是一次卡顿（P15 在装了 Nahimic 的参考机上遇到，见 ADR 0018）。游戏线程只读窗口线程收集的结果：`pumpEvents()` 返回“没有收到关闭请求”，`drainInput()` 取输入事件，`width()/height()` 是缓存的像素尺寸，`consumeResized()` 取尺寸变化， 取尺寸变化，`nativeHandle()` 返回 HWND 给交换链。无头模式不创建窗口。`provokeSdlError()` 用于验收注入。
+SDL3 窗口，模式：窗口 / 无边框 / 全屏。窗口和 OS 消息循环在窗口自己的线程里（`Window::create` 启动它，等窗口建好才返回）：驻留在进程里的第三方软件（音频增强、覆盖层、录屏）会挂钩窗口消息，让消息循环卡 100 ms 以上，放在游戏线程就是一次卡顿（P15 在装了 Nahimic 的参考机上遇到，见 ADR 0018）。游戏线程只读窗口线程收集的结果：`pumpEvents()` 返回“没有收到关闭请求”，`drainInput()` 取输入事件，`width()/height()` 是缓存的像素尺寸，`consumeResized()` 取尺寸变化， 取尺寸变化，`nativeHandle()` 返回 HWND 给交换链。无头模式不创建窗口。`setTextInput(bool)` 在窗口线程开关 `SDL_StartTextInput/StopTextInput`（默认关）。`provokeSdlError()` 用于验收注入。
 
 ## 适配器（`adapter.h`）
 

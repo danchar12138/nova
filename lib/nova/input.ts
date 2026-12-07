@@ -100,6 +100,29 @@ function sourceHeld(source: string, edge: boolean): boolean {
 const isHeld = (source: string): boolean => sourceHeld(source, false);
 const isPressed = (source: string): boolean => sourceHeld(source, true);
 
+// Text input of the window (SDL delivers typed text and IME composition only while it is on): on while the script asked for it (`input.textInput`) or a UI text field has the focus.
+let manualText = false;
+let uiText = false;
+let appliedText = false;
+function applyTextInput(): void {
+    const on = manualText || uiText;
+    if (on === appliedText) return;
+    appliedText = on;
+    native.windowSetTextInput(on);
+}
+
+/**
+ * Engine internal: `UI` reports whether one of its text fields has the focus; text input of the window follows (together with `input.textInput`).
+ *
+ * @example
+ * setUiTextFocus(true);   // the window now delivers typed text as "text" events
+ * setUiTextFocus(false);
+ */
+export function setUiTextFocus(focused: boolean): void {
+    uiText = focused;
+    applyTextInput();
+}
+
 /** Input state of the current frame. */
 export const input = {
     /** True while the key is held. */
@@ -130,6 +153,21 @@ export const input = {
     /** Shows or hides the cursor without capturing it. */
     showCursor(visible: boolean): void {
         native.windowSetMouse(false, visible);
+    },
+    /**
+     * Turns typed text on or off for your own text entry (a chat line, a name prompt): while on, the window delivers `{ type: "text", text }` events to `onEvent`.
+     * `UI` text fields (`<input>`, `<textarea>`) switch it on by themselves while they have the focus, so a UI-only game never needs this.
+     * Key events arrive either way; with an input method (Chinese, Japanese...) the keys of a composition are taken by the method. Off by default; ignored without a window.
+     *
+     * @example
+     * input.textInput(true);
+     * const off = input.onEvent((e) => { if (e.type === "text") console.log("typed", e.text); });
+     * input.textInput(false);
+     * off();
+     */
+    textInput(on: boolean): void {
+        manualText = on;
+        applyTextInput();
     },
     /** The game controller with this index (in the order they were connected); `connected` is false until it sent its first event. */
     gamepad(index = 0): Gamepad {

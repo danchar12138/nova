@@ -28,15 +28,17 @@ struct ForwardParams
     DescriptorHandle<Texture2D<float4>> dfg;
     DescriptorHandle<SamplerState> linearClamp;
     DescriptorHandle<StructuredBuffer<float4>> exposureState;
-    uint instanceIndex;   // the top bit (kHazeFlag) is set by the engine on blended draws that apply fog and aerial perspective; read it with forwardInstance()
+    uint instanceIndex;   // the top bit (kHazeFlag) is set by the engine on blended draws that apply fog and aerial perspective, the next one (kMotionFlag) on the draws of the motion vector pass; read the index with forwardInstance()
 };
 
 static const uint kHazeFlag = 0x80000000u;
+/// Set by the engine on the second draw of every forward object, which writes its motion vector (see forwardPixel) into the motion target instead of shading.
+static const uint kMotionFlag = 0x40000000u;
 
 /// Index of the drawn instance in `ForwardParams.instances`.
 uint forwardInstance(ForwardParams fp)
 {
-    return fp.instanceIndex & ~kHazeFlag;
+    return fp.instanceIndex & ~(kHazeFlag | kMotionFlag);
 }
 
 Texture3D<float4> texture3D(uint index) { return DescriptorHandle<Texture3D<float4>>(uint2(NonUniformResourceIndex(index), 0)); }
@@ -91,6 +93,7 @@ struct VsOut
     float2 uv0 : TEXCOORD3;
     float2 uv1 : TEXCOORD4;
     float3 color : TEXCOORD5;
+    float4 prevClip : TEXCOORD6;   // the point's clip position in the previous frame (unjittered): the motion vector
 };
 
 /// What a material sees at the shaded pixel.
@@ -136,6 +139,11 @@ VsOut forwardVertex(ForwardParams fp, uint vertexId)
     o.uv0 = v.uv0;
     o.uv1 = v.uv1;
     o.color = v.color.rgb;
+    // Where this point was last frame: deformed (skinned / morphed) meshes keep last frame's deformed positions, the others only have the world matrix moving.
+    float3 prevObject = v.position;
+    if (inst.prevVertexBuffer != kInvalid)
+        prevObject = asfloat(rawBuffer(inst.prevVertexBuffer).Load3(vertexIndex * 16));
+    o.prevClip = mul(f.prevViewProj, mul(inst.prevWorld, float4(prevObject, 1.0)));
     return o;
 }
 
@@ -159,7 +167,7 @@ struct StandardMaterial : IMaterial
         float3 n = i.normal;
         if (m.tex[kTexNormal] != kInvalid)
         {
-            float3 tn = sampleSlotPs(m, kTexNormal, i.uv0, i.duvdx, i.duvdy, float4(0.5, 0.5, 1, 1)).xyz * 2.0 - 1.0;
+            float3 tn = matNormalFromSample(m, sampleSlotPs(m, kTexNormal, i.uv0, i.duvdx, i.duvdy, float4(0.5, 0.5, 1, 1)).xyz);
             tn.xy *= m.normalScale;
             float3 t, b;
             if (i.tangent.w != 0.0)
@@ -283,6 +291,18 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
     s.geometricNormal = n;
     if (md.alphaCutoff > 0.0 && s.opacity < md.alphaCutoff)
         discard;
+    if ((fp.instanceIndex & kMotionFlag) != 0)
+    {
+        // Motion vector pass (renderer.ts drawForward): the same visibility rules as the shading draw, but the output is the surface's motion in uv
+        // units and how much of the pixel's light the surface is: partly transparent surfaces only take the motion over where they dominate (> 50 %),
+        // so a moving glass pane drags its own pixels and leaves the opaque scene behind it alone (TAA and DLSS reproject each pixel by this).
+        float2 pixelNdc = v.position.xy * f.screen.zw * float2(2, -2) + float2(-1, 1);
+        float2 motion = v.prevClip.w > 1e-4 ? motionVector(f, pixelNdc, v.prevClip) : float2(0, 0);
+        float share = s.opacity;
+        if (md.transmission.x > 0.0 && fp.env[0].sceneColor != kInvalid)
+            share *= 1.0 - md.transmission.x;   // the transmitted share is the scene behind the glass
+        return float4(motion, 0.0, smoothstep(0.4, 0.6, share));
+    }
     float exposure = f.environment.z > 0.5 ? fp.exposureState[0].x * f.environment.w : f.environment.w;
     bool haze = (fp.instanceIndex & kHazeFlag) != 0;
     if ((md.flags & 2u) != 0)

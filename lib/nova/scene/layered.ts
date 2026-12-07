@@ -58,7 +58,7 @@ export function layerMaterials(base: OpenPBRMaterial, layers: Array<{ material: 
 function blendTextures(a: Texture, b: Texture, mask: Texture): Texture {
     const da = a.data as Uint8Array | null, db = b.data as Uint8Array | null, dm = mask.data as Uint8Array | null;
     if (!da || !db || !dm || a.format !== "rgba8" || b.format !== "rgba8" || mask.format !== "rgba8" || a.width !== b.width || a.width !== mask.width || a.height !== b.height || a.height !== mask.height) {
-        throw new Error("mixMaterials: the base color maps and the mask must be rgba8 textures of the same size with CPU data");
+        throw new Error("mixMaterials: the base color maps and the mask must be rgba8 textures of the same size with CPU data (block-compressed textures cannot be blended: load them with `compress = false`)");
     }
     const out = new Uint8Array(da.length);
     for (let i = 0; i < da.length; i += 4) {

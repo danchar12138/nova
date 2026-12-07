@@ -27,6 +27,6 @@
 ## 限制
 
 - 程序化人形是人偶，不是写实人：脸只有眼球、面部变形（嘴、眉、颊、眯眼）和一个头椭球；没有眼睑几何，眨眼用 `eyeSquint` 近似。真实角色用 glTF（`GLTFLoader`）加同样的 `Animator`/`Hair`/`FaceRig`（`FaceRig` 需要 `Humanoid.faceMesh`；glTF 的变形目标走 `SkinnedMesh.morphWeights`）。
-- 运动匹配的数据库片段里根不动；`MotionClipSource.speed/turn` 是调用者给的。人形自带片段没有转弯片段，转向靠控制器旋转根 + 脚锁定（站立转身时脚钉在原地，身体转 > 60° 时腿会拧）。
+- 运动匹配的数据库片段里根不动；`MotionClipSource.speed/turn` 是调用者给的。人形自带片段没有转弯片段，转向靠控制器旋转根 + 脚锁定。**站立转身踏步**（ADR 0021 第 6 条）：两脚都着地时，脚记下落地时的朝向 `pinHeading`；身体朝向离某只脚的 `pinHeading` 超过 `FootLock.stepAngle`（0.45 rad）时，扭得最多的那只脚在 `stepTime`（0.22 s）里抬起（`stepHeight` 9 cm）、从原位摆到当前动画脚的位置再钉住，两脚轮流；站立时控制器把转身速度限制在 `standingTurnRate`（2.2 rad/s）让脚跟得上。原地转 180°，着地脚的扭转最大 0.95 rad（以前是整个 3.1 rad），6 步；行走中的转弯不走这条路径（只在两脚都着地时触发）。
 - 脚锁定的腿 IK 按 `createHumanoid` 的比例（大腿 0.45、小腿 0.43，骨骼静止时朝下）写死；别的骨架需要自己的解法。
 - 头发没有发丝间碰撞和自阴影的特殊处理；动态网格（头发的蒙皮、布料的重建）在光追里每帧 refit / 重建 BLAS。

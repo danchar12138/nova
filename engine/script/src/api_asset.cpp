@@ -2,6 +2,8 @@
 
 #include "../api/asset_api.h"
 
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -9,6 +11,7 @@
 #include "host_internal.h"
 #include "nova/asset/cook.h"
 #include "nova/asset/image.h"
+#include "nova/asset/texture_cook.h"
 #include "nova/core/log.h"
 #include "nova/core/pak.h"
 
@@ -42,7 +45,7 @@ std::string pakName(const fs::path& p) {
 }
 
 // The key of a source model in bakes.json: its path relative to the project, or "@engine/<path>" for a file of the engine repository.
-std::string bakeKey(const fs::path& p, float scale) {
+std::string bakeKey(const fs::path& p, float scale, bool compress) {
     const HostServices* s = bindingContext().services;
     std::error_code ec;
     fs::path rel = fs::relative(p, s->projectDir, ec);
@@ -53,7 +56,7 @@ std::string bakeKey(const fs::path& p, float scale) {
         rel = fs::relative(p, s->engineDir, ec);
         name = "@engine/" + rel.generic_string();
     }
-    return pak::normalize(name) + "|" + std::format("{}", scale);
+    return pak::normalize(name) + "|" + std::format("{}", scale) + (compress ? "" : "|raw");
 }
 
 fs::path resolve(const std::string& path) {
@@ -80,6 +83,62 @@ bool canWrite(const fs::path& p) {
 
 Error denied(const std::string& path, const char* what) {
     return makeError(err::ASSET_2, std::format("{} '{}' is outside the sandbox (allowed: the project directory, the engine library; writes: .nova/ and saves/)", what, path));
+}
+
+
+// ---- cooked standalone textures (imageCook) ---------------------------------------------------------------------------------
+
+bool parseUse(const std::string& use, asset::TextureUse& out) {
+    if (use == "color") out = asset::TextureUse::Color;
+    else if (use == "data") out = asset::TextureUse::Data;
+    else if (use == "normal") out = asset::TextureUse::Normal;
+    else if (use == "mask") out = asset::TextureUse::Mask;
+    else return false;
+    return true;
+}
+
+bool validFormat(const std::string& f) { return f == "auto" || f == "rgba8" || f == "bc7" || f == "bc5" || f == "bc4"; }
+
+uint32_t formatId(const std::string& f) { return f == "bc7" ? 1 : f == "bc5" ? 2 : f == "bc4" ? 3 : 0; }
+const char* formatName(uint32_t id) { return id == 1 ? "bc7" : id == 2 ? "bc5" : id == 3 ? "bc4" : "rgba8"; }
+
+// Cache file "NTX1" | u32 width | u32 height | u32 levels | u32 srgb | u32 format id | u32 data bytes | data.
+std::vector<uint8_t> serializeCooked(const CookedImage& c) {
+    std::vector<uint8_t> out = {'N', 'T', 'X', '1'};
+    auto put = [&](uint32_t v) { for (int i = 0; i < 4; ++i) out.push_back(static_cast<uint8_t>(v >> (8 * i))); };
+    put(c.width);
+    put(c.height);
+    put(c.levels);
+    put(c.srgb ? 1u : 0u);
+    put(formatId(c.format));
+    put(static_cast<uint32_t>(c.data.size()));
+    out.insert(out.end(), c.data.begin(), c.data.end());
+    return out;
+}
+
+bool parseCooked(const std::vector<uint8_t>& bytes, CookedImage& c) {
+    if (bytes.size() < 28 || std::memcmp(bytes.data(), "NTX1", 4) != 0) return false;
+    auto get = [&](size_t at) { uint32_t v = 0; for (size_t i = 0; i < 4; ++i) v |= static_cast<uint32_t>(bytes[at + i]) << (8 * i); return v; };
+    c.width = get(4);
+    c.height = get(8);
+    c.levels = get(12);
+    c.srgb = get(16) != 0;
+    c.format = formatName(get(20));
+    const uint32_t size = get(24);
+    if (bytes.size() != 28 + static_cast<size_t>(size)) return false;
+    c.data.assign(bytes.begin() + 28, bytes.end());
+    return true;
+}
+
+CookedImage toCookedImage(asset::CookedTexture&& t) {
+    CookedImage out;
+    out.width = t.width;
+    out.height = t.height;
+    out.levels = t.levels;
+    out.format = t.format;
+    out.srgb = t.srgb;
+    if (t.format != "rgba8") out.data = std::move(t.data);   // an RGBA8 result is the old path (decode + mips on upload): no data
+    return out;
 }
 
 }  // namespace
@@ -164,26 +223,27 @@ Result<ImageData> imageDecode(const std::string& path) {
     return out;
 }
 
-Result<std::string> assetCook(const std::string& path, double scale) {
+Result<std::string> assetCook(const std::string& path, double scale, bool compress) {
     const HostServices* s = bindingContext().services;
     const fs::path p = resolve(path);
     if (!s || !canRead(p)) return denied(path, "reading");
     asset::CookOptions options;
     options.scale = static_cast<float>(scale);
+    options.compressTextures = compress && asset::projectCompressTextures(s->projectDir);
     const fs::path cacheDir = (s->userDir.empty() ? s->projectDir / ".nova" : s->userDir) / "cache";
     if (pak::mounted()) {
         // A packaged game ships its models already baked: bakes.json maps "<source path>|<scale>" to the baked file inside the archive.
         auto text = pak::mounted()->read("bakes.json");
         if (text) {
             const std::string body(text.value().begin(), text.value().end());
-            const std::string key = "\"" + bakeKey(p, options.scale) + "\":\"";
+            const std::string key = "\"" + bakeKey(p, options.scale, compress) + "\":\"";
             const size_t at = body.find(key);
             if (at != std::string::npos) {
                 const size_t from = at + key.size();
                 return (s->projectDir / body.substr(from, body.find('"', from) - from)).generic_string();
             }
         }
-        return makeError(err::ASSET_1, "the packaged game has no baked version of " + path + " (archive key \"" + bakeKey(p, options.scale) + "\"; nova package bakes the models the recording run loads)");
+        return makeError(err::ASSET_1, "the packaged game has no baked version of " + path + " (archive key \"" + bakeKey(p, options.scale, compress) + "\"; nova package bakes the models the recording run loads)");
     }
     const fs::path out = cacheDir / (p.stem().string() + "-" + asset::hashSourceFiles(p, options) + ".nbake");
     std::error_code ec;
@@ -191,7 +251,7 @@ Result<std::string> assetCook(const std::string& path, double scale) {
     auto record = [&] {
         if (const char* file = std::getenv("NOVA_RECORD_BAKES"); file && *file) {
             std::ofstream list(file, std::ios::app);
-            list << bakeKey(p, options.scale) << "\t" << out.generic_string() << "\n";
+            list << bakeKey(p, options.scale, compress) << "\t" << out.generic_string() << "\n";
         }
     };
     if (fs::exists(out, ec)) {
@@ -205,6 +265,115 @@ Result<std::string> assetCook(const std::string& path, double scale) {
         log::write(log::Level::Warn, "asset", &err::ASSET_4, std::format("{} [{}] {}: {}", p.filename().string(), f.code, f.where, f.message));
     }
     return out.generic_string();
+}
+
+Result<CookedImage> imageCook(const std::string& path, const std::string& use, bool srgb, const std::string& format) {
+    const HostServices* s = bindingContext().services;
+    const fs::path p = resolve(path);
+    if (!s || !canRead(p)) return denied(path, "reading");
+    asset::TextureCookRequest request;
+    if (!parseUse(use, request.use)) return makeError(err::ASSET_1, "imageCook: use must be \"color\", \"data\", \"normal\" or \"mask\"");
+    if (!validFormat(format)) return makeError(err::ASSET_1, "imageCook: format must be \"auto\", \"rgba8\", \"bc7\", \"bc5\" or \"bc4\"");
+    request.srgb = srgb;
+    request.format = format;
+    std::error_code ec;
+    const std::string key = [&] {
+        const fs::path rel = fs::relative(p, s->projectDir, ec);
+        const std::string name = (ec || rel.empty() || *rel.begin() == "..") ? "@engine/" + fs::relative(p, s->engineDir, ec).generic_string() : rel.generic_string();
+        return pak::normalize(name) + "|tex:" + use + ":" + (srgb ? "s" : "l") + ":" + format;
+    }();
+    if (pak::mounted()) {
+        // A packaged game ships its cooked textures: bakes.json maps the key to the cooked file inside the archive.
+        if (auto text = pak::mounted()->read("bakes.json"); text) {
+            const std::string body(text.value().begin(), text.value().end());
+            const std::string needle = "\"" + key + "\":\"";
+            if (const size_t at = body.find(needle); at != std::string::npos) {
+                const size_t from = at + needle.size();
+                if (auto file = pak::mounted()->read(body.substr(from, body.find('"', from) - from)); file) {
+                    CookedImage cached;
+                    if (parseCooked(file.value(), cached)) return cached;
+                }
+            }
+        }
+    }
+    // The content hash covers the file, the request and the cook version (encoder and policy).
+    std::vector<uint8_t> bytes;
+    if (const std::string name = pakName(p); !name.empty() && pak::mounted()->exists(name)) {
+        auto r = pak::mounted()->read(name);
+        if (!r) return r.error();
+        bytes = std::move(r.value());
+    } else {
+        std::ifstream in(p, std::ios::binary);
+        if (!in) return makeError(err::IO_1, "cannot open " + p.string());
+        bytes.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](const void* data, size_t n) {
+        for (size_t i = 0; i < n; ++i) {
+            h ^= static_cast<const uint8_t*>(data)[i];
+            h *= 1099511628211ull;
+        }
+    };
+    mix(bytes.data(), bytes.size());
+    mix(key.data(), key.size());
+    const uint32_t version = asset::kTextureCookVersion;
+    mix(&version, sizeof(version));
+    const fs::path cacheDir = (s->userDir.empty() ? s->projectDir / ".nova" : s->userDir) / "cache";
+    const fs::path out = cacheDir / (p.stem().string() + "-" + std::format("{:016x}", h) + ".nbtex");
+    auto record = [&] {
+        if (const char* file = std::getenv("NOVA_RECORD_BAKES"); file && *file) {
+            std::ofstream list(file, std::ios::app);
+            list << key << "\t" << out.generic_string() << "\n";
+        }
+    };
+    if (fs::exists(out, ec)) {
+        std::ifstream in(out, std::ios::binary);
+        const std::vector<uint8_t> cachedBytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CookedImage c;
+        if (parseCooked(cachedBytes, c)) {
+            record();
+            return c;
+        }
+    }
+    auto decoded = asset::decodeImageMemory(bytes, p.filename().string());
+    if (!decoded) return decoded.error();
+    if (decoded.value().hdr) {
+        CookedImage c;
+        c.width = decoded.value().width;
+        c.height = decoded.value().height;
+        c.format = "rgba8";
+        return c;
+    }
+    auto cooked = asset::cookTexture(decoded.value(), request);
+    if (!cooked) return cooked.error();
+    CookedImage result = toCookedImage(cooked.takeValue());
+    fs::create_directories(cacheDir, ec);
+    const std::vector<uint8_t> file = serializeCooked(result);
+    {
+        std::ofstream o(out, std::ios::binary);
+        if (o) o.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+    }
+    record();
+    return result;
+}
+
+Result<CookedImage> imageCompress(std::span<const uint8_t> rgba, uint32_t width, uint32_t height, const std::string& use, bool srgb, const std::string& format) {
+    asset::TextureCookRequest request;
+    if (!parseUse(use, request.use)) return makeError(err::ASSET_1, "imageCompress: use must be \"color\", \"data\", \"normal\" or \"mask\"");
+    if (!validFormat(format)) return makeError(err::ASSET_1, "imageCompress: format must be \"auto\", \"rgba8\", \"bc7\", \"bc5\" or \"bc4\"");
+    const size_t needed = static_cast<size_t>(width) * height * 4;
+    if (width == 0 || height == 0 || rgba.size() < needed) {
+        return makeError(err::ASSET_1, std::format("imageCompress: {}x{} RGBA8 needs {} bytes, got {}", width, height, needed, rgba.size()));
+    }
+    request.srgb = srgb;
+    request.format = format;
+    asset::DecodedImage image;
+    image.width = width;
+    image.height = height;
+    image.data.assign(rgba.begin(), rgba.begin() + static_cast<std::ptrdiff_t>(needed));
+    auto cooked = asset::cookTexture(image, request);
+    if (!cooked) return cooked.error();
+    return toCookedImage(cooked.takeValue());
 }
 
 }  // namespace nova::script::api

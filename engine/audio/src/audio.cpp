@@ -3,6 +3,7 @@
 #include "nova/audio/audio.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -34,14 +35,97 @@ Vec normalized(const Vec& a) {
 }
 
 struct Sound {
-    std::vector<float> pcm;   // interleaved
+    std::shared_ptr<const std::vector<float>> pcm;   // interleaved; sources that play it share the data, so a reload or destroy never pulls it out from under them
     uint32_t channels = 1;
     uint32_t sampleRate = 48000;
     uint64_t frames = 0;
     std::string name;
 };
 
+// Freeverb (Schroeder-Moorer): eight damped feedback combs and four allpasses per channel, in the node graph as an insert effect. No randomness, per-sample
+// parameter ramps and state that is owned by the mixing thread, so the same calls give the same samples.
+struct ReverbNode {
+    ma_node_base base{};   // first member: miniaudio hands the node back as a ma_node*
+    std::atomic<float> targetWet{0.0f}, room{0.5f}, damping{0.5f}, rampFrames{12000.0f};
+    float curWet = 0.0f;
+    bool active = false;
+    struct Comb { std::vector<float> buf; size_t pos = 0; float store = 0.0f; };
+    struct Allpass { std::vector<float> buf; size_t pos = 0; };
+    std::array<std::array<Comb, 8>, 2> combs;
+    std::array<std::array<Allpass, 4>, 2> allpasses;
+
+    void init(uint32_t rate) {
+        static constexpr int kComb[8] = {1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617};
+        static constexpr int kAllpass[4] = {556, 441, 341, 225};
+        const double scale = static_cast<double>(rate) / 44100.0;
+        for (int ch = 0; ch < 2; ++ch) {
+            for (int i = 0; i < 8; ++i) combs[ch][i].buf.assign(static_cast<size_t>((kComb[i] + ch * 23) * scale), 0.0f);
+            for (int i = 0; i < 4; ++i) allpasses[ch][i].buf.assign(static_cast<size_t>((kAllpass[i] + ch * 23) * scale), 0.0f);
+        }
+    }
+    void clear() {
+        for (auto& chn : combs) for (auto& c : chn) { std::fill(c.buf.begin(), c.buf.end(), 0.0f); c.pos = 0; c.store = 0.0f; }
+        for (auto& chn : allpasses) for (auto& a : chn) { std::fill(a.buf.begin(), a.buf.end(), 0.0f); a.pos = 0; }
+    }
+    static float undenormal(float v) { return std::fabs(v) < 1e-20f ? 0.0f : v; }
+
+    static void process(ma_node* pNode, const float** ppIn, ma_uint32* pCountIn, float** ppOut, ma_uint32* pCountOut) {
+        auto* self = reinterpret_cast<ReverbNode*>(pNode);
+        const float* in = ppIn[0];
+        float* out = ppOut[0];
+        const ma_uint32 n = *pCountOut < *pCountIn ? *pCountOut : *pCountIn;
+        const float target = self->targetWet.load();
+        if (!self->active && target <= 0.0f && self->curWet <= 0.0f) {   // idle: pass through without touching the tail
+            std::memcpy(out, in, static_cast<size_t>(n) * 2 * sizeof(float));
+            *pCountIn = *pCountOut = n;
+            return;
+        }
+        if (!self->active) { self->clear(); self->active = true; }
+        const float room = std::clamp(self->room.load(), 0.0f, 1.0f), damping = std::clamp(self->damping.load(), 0.0f, 1.0f);
+        const float feedback = 0.7f + 0.28f * room, damp = damping * 0.4f;
+        const float step = 1.0f / std::max(1.0f, self->rampFrames.load());
+        for (ma_uint32 i = 0; i < n; ++i) {
+            if (self->curWet < target) self->curWet = std::min(target, self->curWet + step);
+            else if (self->curWet > target) self->curWet = std::max(target, self->curWet - step);
+            const float l = in[i * 2], r = in[i * 2 + 1];
+            const float feed = (l + r) * 0.015f;
+            float wet[2];
+            for (int ch = 0; ch < 2; ++ch) {
+                float sum = 0.0f;
+                for (auto& c : self->combs[ch]) {
+                    const float o = undenormal(c.buf[c.pos]);
+                    c.store = undenormal(o * (1.0f - damp) + c.store * damp);
+                    c.buf[c.pos] = feed + c.store * feedback;
+                    if (++c.pos >= c.buf.size()) c.pos = 0;
+                    sum += o;
+                }
+                for (auto& a : self->allpasses[ch]) {
+                    const float b = undenormal(a.buf[a.pos]);
+                    a.buf[a.pos] = sum + b * 0.5f;
+                    if (++a.pos >= a.buf.size()) a.pos = 0;
+                    sum = b - sum;
+                }
+                wet[ch] = sum;
+            }
+            out[i * 2] = l + wet[0] * self->curWet * 3.0f;
+            out[i * 2 + 1] = r + wet[1] * self->curWet * 3.0f;
+        }
+        *pCountIn = *pCountOut = n;
+        if (self->curWet <= 0.0f && target <= 0.0f) self->active = false;   // the tail is cut when the wet level reaches zero
+    }
+};
+
+ma_node_vtable g_reverbVtable = {ReverbNode::process, nullptr, 1, 1, MA_NODE_FLAG_CONTINUOUS_PROCESSING};
+
+struct Bus {
+    std::string name;
+    uint32_t parent = 0;
+    std::unique_ptr<ma_sound_group> group;
+    std::unique_ptr<ReverbNode> reverb;
+};
+
 struct Source {
+    std::shared_ptr<const std::vector<float>> data;   // keeps the samples `buffer` points at alive
     ma_audio_buffer buffer{};
     ma_sound sound{};
     bool initialised = false;
@@ -49,6 +133,7 @@ struct Source {
     float occlusion = 0.0f;
     SourceInfo info;
     uint32_t generation = 0;
+    uint32_t bus = 2;
 };
 
 uint32_t makeHandle(uint32_t generation, uint32_t index) { return (generation << 24) | (index & 0xFFFFFFu); }
@@ -65,6 +150,23 @@ struct Audio::Impl {
     uint32_t nextSound = 1;
     std::vector<std::unique_ptr<Source>> sources;   // slot = handle index - 1; null = free
     std::vector<uint32_t> generations;
+    std::vector<std::unique_ptr<Bus>> buses;   // index = bus handle; 0 master, 1 music, 2 sfx, 3 voice
+
+    ma_node* busInput(uint32_t index) { return index < buses.size() ? static_cast<ma_node*>(buses[index]->group.get()) : ma_engine_get_endpoint(&engine); }
+    // Where the output of the bus goes: its parent's input (the parent's reverb is in front of the parent's group output, not behind it).
+    ma_node* busParentInput(uint32_t index) { return index == 0 ? ma_engine_get_endpoint(&engine) : busInput(buses[index]->parent); }
+
+    Result<uint32_t> addBus(const std::string& name, uint32_t parent) {
+        auto b = std::make_unique<Bus>();
+        b->name = name;
+        b->parent = parent;
+        b->group = std::make_unique<ma_sound_group>();
+        ma_sound_group* parentGroup = name == "master" ? nullptr : buses[parent]->group.get();
+        const ma_result r = ma_sound_group_init(&engine, MA_SOUND_FLAG_NO_SPATIALIZATION, parentGroup, b->group.get());
+        if (r != MA_SUCCESS) return makeError(err::AUDIO_1, std::format("cannot create the audio bus '{}': {}", name, ma_result_description(r)));
+        buses.push_back(std::move(b));
+        return static_cast<uint32_t>(buses.size() - 1);
+    }
 
     Source* find(uint32_t handle) const {
         const uint32_t index = (handle & 0xFFFFFFu);
@@ -137,33 +239,43 @@ Audio::Audio(const AudioDesc& desc) : impl_(std::make_unique<Impl>()) {
     }
     d.engineReady = r == MA_SUCCESS;
     d.device = d.engineReady && !cfg.noDevice;
-    if (!d.engineReady) log::error(err::AUDIO_1, "audio", "the audio engine failed to start: {}", ma_result_description(r));
+    if (!d.engineReady) {
+        log::error(err::AUDIO_1, "audio", "the audio engine failed to start: {}", ma_result_description(r));
+        return;
+    }
+    d.addBus("master", 0);
+    for (const char* name : {"music", "sfx", "voice"}) d.addBus(name, 0);
 }
 
 Audio::~Audio() {
     Impl& d = *impl_;
     for (size_t i = 0; i < d.sources.size(); ++i) d.release(static_cast<uint32_t>(i));
+    for (size_t i = d.buses.size(); i-- > 0;) {   // children before parents
+        if (d.buses[i]->reverb) ma_node_uninit(&d.buses[i]->reverb->base, nullptr);
+        ma_sound_group_uninit(d.buses[i]->group.get());
+    }
     if (d.engineReady) ma_engine_uninit(&d.engine);
 }
 
 bool Audio::hasDevice() const { return impl_->device; }
 uint32_t Audio::sampleRate() const { return impl_->rate; }
 
-Result<uint32_t> Audio::createSound(const std::vector<float>& samples, uint32_t sampleRate, uint32_t channels, const std::string& name) {
+namespace {
+
+Result<std::unique_ptr<Sound>> makeSound(std::vector<float> samples, uint32_t sampleRate, uint32_t channels, const std::string& name) {
     if (channels == 0 || channels > 8 || sampleRate < 8000 || sampleRate > 384000) return makeError(err::AUDIO_1, std::format("sound '{}': {} channels at {} Hz is not supported", name, channels, sampleRate));
     if (samples.empty() || samples.size() % channels != 0) return makeError(err::AUDIO_1, std::format("sound '{}': {} samples do not fit {} channels", name, samples.size(), channels));
     auto s = std::make_unique<Sound>();
-    s->pcm = samples;
+    s->frames = samples.size() / channels;
+    s->pcm = std::make_shared<const std::vector<float>>(std::move(samples));
     s->channels = channels;
     s->sampleRate = sampleRate;
-    s->frames = samples.size() / channels;
     s->name = name;
-    const uint32_t id = impl_->nextSound++;
-    impl_->sounds[id] = std::move(s);
-    return id;
+    return s;
 }
 
-Result<uint32_t> Audio::loadSound(const uint8_t* data, size_t size, const std::string& name) {
+// wav, mp3, flac (miniaudio) and ogg (stb_vorbis) bytes to a sound.
+Result<std::unique_ptr<Sound>> decodeSound(const uint8_t* data, size_t size, const std::string& name) {
     if (size > 4 && std::memcmp(data, "OggS", 4) == 0) {
         // OGG Vorbis: decoded by stb_vorbis (miniaudio's own Vorbis path needs libvorbis).
         int channels = 0, rate = 0;
@@ -176,23 +288,43 @@ Result<uint32_t> Audio::loadSound(const uint8_t* data, size_t size, const std::s
         std::vector<float> pcm(static_cast<size_t>(frames) * channels);
         for (size_t i = 0; i < pcm.size(); ++i) pcm[i] = static_cast<float>(decoded[i]) / 32768.0f;
         std::free(decoded);
-        return createSound(pcm, static_cast<uint32_t>(rate), static_cast<uint32_t>(channels), name);
+        return makeSound(std::move(pcm), static_cast<uint32_t>(rate), static_cast<uint32_t>(channels), name);
     }
     ma_decoder_config dc = ma_decoder_config_init(ma_format_f32, 0, 0);
     ma_uint64 frames = 0;
     void* pcm = nullptr;
     const ma_result r = ma_decode_memory(data, size, &dc, &frames, &pcm);
     if (r != MA_SUCCESS || !pcm || frames == 0) return makeError(err::AUDIO_1, std::format("cannot decode sound '{}' ({}); wav, mp3, flac and ogg are supported", name, ma_result_description(r)));
-    auto s = std::make_unique<Sound>();
-    s->channels = dc.channels;
-    s->sampleRate = dc.sampleRate;
-    s->frames = frames;
-    s->pcm.assign(static_cast<const float*>(pcm), static_cast<const float*>(pcm) + frames * dc.channels);
-    s->name = name;
+    std::vector<float> samples(static_cast<const float*>(pcm), static_cast<const float*>(pcm) + frames * dc.channels);
     ma_free(pcm, nullptr);
+    return makeSound(std::move(samples), dc.sampleRate, dc.channels, name);
+}
+
+}  // namespace
+
+Result<uint32_t> Audio::createSound(const std::vector<float>& samples, uint32_t sampleRate, uint32_t channels, const std::string& name) {
+    auto s = makeSound(samples, sampleRate, channels, name);
+    if (!s) return s.error();
     const uint32_t id = impl_->nextSound++;
-    impl_->sounds[id] = std::move(s);
+    impl_->sounds[id] = std::move(s.value());
     return id;
+}
+
+Result<uint32_t> Audio::loadSound(const uint8_t* data, size_t size, const std::string& name) {
+    auto s = decodeSound(data, size, name);
+    if (!s) return s.error();
+    const uint32_t id = impl_->nextSound++;
+    impl_->sounds[id] = std::move(s.value());
+    return id;
+}
+
+Result<double> Audio::replaceSound(uint32_t sound, const uint8_t* data, size_t size, const std::string& name) {
+    auto it = impl_->sounds.find(sound);
+    if (it == impl_->sounds.end()) return makeError(err::HANDLE_1, std::format("sound {} does not exist", sound));
+    auto s = decodeSound(data, size, name);
+    if (!s) return s.error();
+    it->second = std::move(s.value());   // sources that are playing keep the old samples until they end
+    return static_cast<double>(it->second->frames) / it->second->sampleRate;
 }
 
 Result<void> Audio::destroySound(uint32_t sound) {
@@ -225,11 +357,13 @@ Result<uint32_t> Audio::play(const PlayDesc& desc) {
     }
     auto src = std::make_unique<Source>();
     src->desc = desc;
-    ma_audio_buffer_config bc = ma_audio_buffer_config_init(ma_format_f32, snd.channels, snd.frames, snd.pcm.data(), nullptr);
+    src->data = snd.pcm;
+    ma_audio_buffer_config bc = ma_audio_buffer_config_init(ma_format_f32, snd.channels, snd.frames, snd.pcm->data(), nullptr);
     bc.sampleRate = snd.sampleRate;
     ma_result r = ma_audio_buffer_init(&bc, &src->buffer);
     if (r != MA_SUCCESS) return makeError(err::AUDIO_1, std::format("cannot start sound '{}': {}", snd.name, ma_result_description(r)));
-    r = ma_sound_init_from_data_source(&d.engine, &src->buffer, MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr, &src->sound);
+    src->bus = desc.bus < d.buses.size() ? desc.bus : 2;
+    r = ma_sound_init_from_data_source(&d.engine, &src->buffer, MA_SOUND_FLAG_NO_SPATIALIZATION, d.buses[src->bus]->group.get(), &src->sound);
     if (r != MA_SUCCESS) {
         ma_audio_buffer_uninit(&src->buffer);
         return makeError(err::AUDIO_1, std::format("cannot start sound '{}': {}", snd.name, ma_result_description(r)));
@@ -313,6 +447,66 @@ uint32_t Audio::activeSources() const {
     uint32_t n = 0;
     for (const auto& s : impl_->sources) {
         if (s && s->initialised && !ma_sound_at_end(&s->sound)) ++n;
+    }
+    return n;
+}
+
+Result<uint32_t> Audio::bus(const std::string& name, uint32_t parent) {
+    Impl& d = *impl_;
+    if (!d.engineReady) return makeError(err::AUDIO_1, "the audio engine is not running");
+    if (name.empty()) return makeError(err::AUDIO_1, "an audio bus needs a name");
+    for (size_t i = 0; i < d.buses.size(); ++i) {
+        if (d.buses[i]->name == name) return static_cast<uint32_t>(i);
+    }
+    if (parent >= d.buses.size()) return makeError(err::HANDLE_1, std::format("audio bus {} does not exist", parent));
+    return d.addBus(name, parent);
+}
+
+Result<void> Audio::setBusGain(uint32_t bus, float gain, float rampSeconds) {
+    Impl& d = *impl_;
+    if (bus >= d.buses.size()) return makeError(err::HANDLE_1, std::format("audio bus {} does not exist", bus));
+    const ma_uint64 frames = static_cast<ma_uint64>(std::max(rampSeconds, 0.0f) * static_cast<float>(d.rate));
+    ma_sound_set_fade_in_pcm_frames(d.buses[bus]->group.get(), -1.0f, std::max(gain, 0.0f), std::max<ma_uint64>(frames, 1));
+    return {};
+}
+
+Result<void> Audio::setBusReverb(uint32_t bus, const ReverbDesc& reverb) {
+    Impl& d = *impl_;
+    if (bus >= d.buses.size()) return makeError(err::HANDLE_1, std::format("audio bus {} does not exist", bus));
+    Bus& b = *d.buses[bus];
+    if (!b.reverb) {
+        if (reverb.wet <= 0.0f) return {};   // nothing to insert yet
+        auto node = std::make_unique<ReverbNode>();
+        node->init(d.rate);
+        ma_node_config nc = ma_node_config_init();
+        nc.vtable = &g_reverbVtable;
+        const ma_uint32 channels = 2;
+        nc.pInputChannels = &channels;
+        nc.pOutputChannels = &channels;
+        const ma_result r = ma_node_init(ma_engine_get_node_graph(&d.engine), &nc, nullptr, &node->base);
+        if (r != MA_SUCCESS) return makeError(err::AUDIO_1, std::format("cannot create the reverb of bus '{}': {}", b.name, ma_result_description(r)));
+        ma_node_attach_output_bus(&node->base, 0, d.busParentInput(bus), 0);
+        ma_node_attach_output_bus(b.group.get(), 0, &node->base, 0);
+        b.reverb = std::move(node);
+    }
+    ReverbNode& n = *b.reverb;
+    n.room = reverb.room;
+    n.damping = reverb.damping;
+    n.rampFrames = std::max(1.0f, reverb.rampSeconds * static_cast<float>(d.rate));
+    n.targetWet = std::clamp(reverb.wet, 0.0f, 1.0f);
+    return {};
+}
+
+Result<uint32_t> Audio::busActive(uint32_t bus) const {
+    const Impl& d = *impl_;
+    if (bus >= d.buses.size()) return makeError(err::HANDLE_1, std::format("audio bus {} does not exist", bus));
+    uint32_t n = 0;
+    for (const auto& s : d.sources) {
+        if (!s || !s->initialised || ma_sound_at_end(&s->sound)) continue;
+        for (uint32_t b = s->bus;; b = d.buses[b]->parent) {   // the bus and its ancestors
+            if (b == bus) { ++n; break; }
+            if (b == 0) break;
+        }
     }
     return n;
 }

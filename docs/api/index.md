@@ -1,6 +1,6 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 461 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 491 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
 
 ## `anim.ts`
 
@@ -41,6 +41,19 @@
 | `GLTF` | interface | What GLTFLoader returns (Three.js-compatible subset). |
 | `GLTFLoader` | class | Loads glTF 2.0 files (`.gltf` and `.glb`). |
 
+## `assets/hot.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `AssetKind` | type | What changed: a "texture", a glTF "model" or an "audio" clip. |
+| `AssetReloadEvent` | interface | Result of one reload, for `onAssetReload`. |
+| `trackAsset` | function | Engine internal: registers an asset that was loaded from `path` (and the extra files it depends on, `deps`) so that a change of any of those files ca… |
+| `onAssetReload` | function | Calls `callback` after every reload of a texture, model or sound (also failed ones). |
+| `reloadAsset` | function | Reloads every loaded asset that was read from `path` (or `"*"` for all of them), in place. |
+| `assetsChanged` | function | Engine internal: called with the JSON list of changed project files. |
+| `touchMaterialsUsing` | function | Engine internal: the materials that use `texture` get a new version, so the renderer packs their texture slots again (the texture's GPU copy is new). |
+| `copyMaterialInto` | function | Engine internal: copies the parameters of `src` into `dst` (same class) so references to `dst` stay valid. |
+
 ## `assets/materialx.ts`
 
 | 名字 | 种类 | 说明 |
@@ -52,7 +65,10 @@
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
+| `CompressOption` | type | Block compression request of a loader: true = by policy (BC7 for images of at least 256 x 256 texels with sides that are multiples of 4), false = nev… |
 | `TextureLoader` | class | Loads an 8-bit image file as a Texture (sRGB by default, like Three.js `colorSpace = SRGBColorSpace` for color maps). |
+| `CompressTextureOptions` | interface | Options of {@link compressTexture}. |
+| `compressTexture` | function | Block-compresses an rgba8 texture you made yourself (`DataTexture`, `bakeTexture`, a canvas readback) in place: the texture gets its whole mip chain… |
 | `HDRLoader` | class | Loads a Radiance `.hdr` image as an equirectangular environment map (RGBA32F, linear). |
 | `RGBELoader` | const | Three.js name of {@link HDRLoader}. |
 
@@ -62,6 +78,11 @@
 |---|---|---|
 | `AudioOptions` | interface | Options of `AudioSystem`: sound device, physics world used for occlusion, occluding layers. |
 | `SoundPlayOptions` | interface | Options of `AudioSystem.play`: volume, pitch, looping, position (makes it spatial), distance range, rolloff and a name for the log. |
+| `ReverbSettings` | interface | Reverb settings of a bus or zone. |
+| `DuckOptions` | interface | Options of `AudioSystem.duck`: which bus is lowered, which bus triggers it and how fast. |
+| `ReverbZoneOptions` | interface | Options of `AudioSystem.reverbZone`: a sphere (`radius`) or box (`size`) around `center` in which the listener hears the reverb on `bus`. |
+| `AudioBus` | class | A mixer bus: a group of sources with a shared volume, mute and reverb. |
+| `ReverbZone` | class | A reverb zone created by `AudioSystem.reverbZone`. |
 | `Sound` | class | A decoded or synthesized sound. |
 | `AudioSource` | class | A playing sound. |
 | `AudioSystem` | class | The audio engine of an application: one per process. |
@@ -259,7 +280,11 @@
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
+| `SETTINGS_FLOATS` | const |  |
 | `ParticleOptions` | interface | Options of a {@link ParticleSystem}. |
+| `dummyMeshBuffer` | function |  |
+| `acquireAccum` | function |  |
+| `releaseAccum` | function |  |
 | `ParticleSystem` | class | A GPU particle system. |
 
 ## `fx/terrain.ts`
@@ -270,6 +295,14 @@
 | `TerrainHeight` | class | The height of the terrain as a function of x and z: a heightmap of continents and mountains sampled at 4 m (computed once, bilinear) plus fine detail… |
 | `terrainColor` | function | The terrain layer blend (height, slope = 1 - normal.y, position): returns an sRGB color. |
 | `Terrain` | class | The terrain object. |
+
+## `fx/trails.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `TrailOptions` | interface | Options of a {@link RibbonTrails} set. |
+| `RibbonTrail` | class | One ribbon of a {@link RibbonTrails}: call `setPosition` every frame (or give it a `target` object to follow) and the ribbon grows behind it. |
+| `RibbonTrails` | class | A set of ribbon trails sharing one look. |
 
 ## `fx/vegetation.ts`
 
@@ -342,6 +375,7 @@
 |---|---|---|
 | `InputEvent` | type | One input event, as recorded in replay files and sent with ctl `input.send`. |
 | `Gamepad` | class | State of one game controller (see `input.gamepad`). |
+| `setUiTextFocus` | function | Engine internal: `UI` reports whether one of its text fields has the focus; text input of the window follows (together with `input.textInput`). |
 | `input` | const | Input state of the current frame. |
 | `beginInputFrame` | function | Engine internal: applies the events of a new frame (JSON array text) and resets the per-frame state. |
 
@@ -544,6 +578,7 @@
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `TimeOfDayOptions` | interface | Options of {@link Atmosphere.setTimeOfDay}. |
+| `MoonLightOptions` | interface | Moonlight of an {@link Atmosphere} (`atmosphere.moon = {...}`). |
 | `SkyInputs` | interface | What the renderer gives the atmosphere for drawing the sky. |
 | `Atmosphere` | class | Physically based atmosphere: sky, sun disc, stars, moon, aerial perspective and sky lighting. |
 | `AerialPerspective` | class | The post effect that applies the aerial perspective of an {@link Atmosphere} (named "aerial-perspective" in `renderer.effects`). |
@@ -624,6 +659,14 @@
 |---|---|---|
 | `IesProfile` | class | A parsed IES profile; assign it to `light.ies`. |
 | `parseIes` | function | Parses the text of an IES file (LM-63-1995/2002, photometric type C, TILT=NONE) into a texture. |
+
+## `render/lights.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `MAX_CULLED_LIGHTS` | const | Most lights the culling pass handles (its group shared bit mask); more lights fall back to the plain loop. |
+| `LightCullingMode` | type | How the lighting loops find the local lights of a pixel. |
+| `LightGrid` | class | The clustered light lists of one renderer: the buffer the culling pass fills and the lighting shaders read (EnvData.lightGrid). |
 
 ## `render/post.ts`
 
@@ -735,6 +778,7 @@
 |---|---|---|
 | `NoToneMapping` | const | Three.js tone mapping constants 0 to 4 (values match Three.js; modes nova does not have fall back to ACES); assign one to `Renderer.toneMapping`. |
 | `CustomToneMapping` | const | Three.js tone mapping constants 5 to 7 (Custom, AgX, Neutral); Custom is not implemented and renders as ACES. |
+| `ACES2ToneMapping` | const | nova's own tone mapping constant 8: the ACES 2.0 output transform (Hellwig JMh appearance model, tone scale on lightness, chroma compression and gamu… |
 | `ToneMapping` | type | A tone mapping mode: one of the Three.js constants such as {@link ACESFilmicToneMapping}, assigned to `Renderer.toneMapping`. |
 | `Upscaler` | type | The upscaler that turns the render-resolution frame into the output image: DLSS (NVIDIA RTX), FSR (any GPU), the engine's own TAA, or none. |
 | `UpscalerQuality` | type | Quality preset of the upscaler: `dlaa` renders at the output resolution; the others render at a fraction of it (see {@link Renderer.renderScale}). |
@@ -866,6 +910,7 @@
 | `MaterialParameters` | type | Constructor parameters: any public property of the material class. |
 | `ShadingModel` | type | The shading models of the engine (MaterialData.model): `standard` is OpenPBR; the others add what a body part needs. |
 | `Material` | class | Base class of materials. |
+| `liveMaterials` | function | Engine internal: the materials that are alive right now (asset hot reload uses it to find the users of a texture). |
 | `MeshBasicMaterial` | class | Unlit color (and optional texture). |
 | `MeshStandardMaterial` | class | Metallic-roughness PBR material (Three.js names). |
 | `MeshLambertMaterial` | class | Diffuse-only material (Three.js `MeshLambertMaterial`): a rough dielectric of the PBR model. |

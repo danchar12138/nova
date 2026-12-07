@@ -2,6 +2,12 @@
 
 每篇是一个任务的最短可用做法：目标、前置、步骤（命令可直接复制）、怎么确认成功、失败时看哪里。命令、选项和 API 名都对照过代码；文中标"未验证"的是没有实际确认过的。设计原因看 `docs/architecture/` 和 `docs/decisions/`；依赖库本身的行为看 [docs/third-party/](../third-party/README.md)。
 
+## 先读这个
+
+| 指南 | 什么时候看 |
+|---|---|
+| **[top-quality-and-performance.md](top-quality-and-performance.md)** | **做任何游戏之前**：默认做出顶级画质和良好性能的清单（`render` 设置、`applyQuality`、天空和阴影、帧预算、`nova review`、怎么验证） |
+
 ## 开发流程
 
 | 指南 | 什么时候看 |

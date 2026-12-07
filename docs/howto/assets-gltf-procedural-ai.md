@@ -22,8 +22,8 @@ const gltf = await new GLTFLoader().loadAsync("assets/crate.glb");   // 带骨�
 scene.add(gltf.scene);
 ```
 
-1. **导入 glTF 2.0**（`.gltf`/`.glb`）。`GLTFLoader.loadAsync(路径)` 会按需烘焙；`loader.scale = 0.01`（厘米转米，烘焙缩放，默认 1）。贴图只有 RGBA8 + mip，没有 BC7。
-2. **预烘焙与检查**：`nova cook <项目> [资源...] [scale=x]`。结果缓存在 `<项目>/.nova/cache/<名>-<内容哈希>.nbake`（`NBK1` 格式，**当前格式版本 3**；无改动时只做哈希，几毫秒，状态 `cached`，首次是 `cooked`）。烘焙时的验证发现（`NV-ASSET-0004` 警告，如 `scale-large`、`axis`、`missing-texture`、`unsupported-extension`）在摘要 `findings` 和日志里。
+1. **导入 glTF 2.0**（`.gltf`/`.glb`）。`GLTFLoader.loadAsync(路径)` 会按需烘焙；`loader.scale = 0.01`（厘米转米，烘焙缩放，默认 1）。**贴图默认块压缩**：不小于 256×256 且边长是 4 的倍数的贴图烘焙成 BC7（颜色/数据）、BC5（只被法线槽用的法线图）、BC4（只被遮挡槽用的灰度图），带完整 mip 链，显存约为 RGBA8 的 1/4；更小或不对齐的仍是 RGBA8 + mip。要关：`loader.compress = false`（单个模型）、`nova cook <项目> compress=0`、nova.json `"assets": { "compressTextures": false }`（整个项目）。需要在 CPU 上读/混合 `texture.data`（`mixMaterials`）时先关掉。自己的图片：`new TextureLoader()` 默认同样压缩（`loader.compress = "bc5"` 给法线图），`DataTexture`/`bakeTexture` 的结果调 `compressTexture(tex)`。
+2. **预烘焙与检查**：`nova cook <项目> [资源...] [scale=x]`。结果缓存在 `<项目>/.nova/cache/<名>-<内容哈希>.nbake`（`NBK1` 格式，**当前格式版本 4**；无改动时只做哈希，几毫秒，状态 `cached`，首次是 `cooked`）。烘焙时的验证发现（`NV-ASSET-0004` 警告，如 `scale-large`、`axis`、`missing-texture`、`unsupported-extension`）在摘要 `findings` 和日志里。
 3. **当前支持的 glTF 扩展**：`KHR_materials_clearcoat`、`_ior`、`_emissive_strength`、`_unlit`、`_transmission`、`_volume`、`_sheen`、`_specular`、`_anisotropy`、`_iridescence`、`KHR_texture_transform`、`KHR_lights_punctual`、`KHR_mesh_quantization`。**扩展自带的贴图**（`transmissionTexture`、`thicknessTexture`、`sheenColorTexture` 等）只导入因子，并有警告。`KHR_texture_transform` 的旋转只支持 0° 和 180°。**不支持**（给 `unsupported-extension` 警告，不会静默丢）：`KHR_materials_dispersion`、`_diffuse_transmission`、`_volume_scatter`、`_pbrSpecularGlossiness`、`_variants`、`KHR_draco_mesh_compression`、`EXT_meshopt_compression`、`KHR_texture_basisu`/webp/avif。导出时关掉 Draco/meshopt 压缩。
 4. **只验证不烘焙**：`nova asset validate <文件|目录> [--report out.json]`。每个文件一行 `N errors, M warnings, K notes`，下面是 `[error|warning] 规则码 @ 位置: 消息`（带实测数字）。有 error 退出码 2。规则表在 `tools/nova_tools/asset_validate.py` 的 `RULES`（尺度、朝向、NaN、越界索引、缺法线/UV/切线、贴图空白/非 2 的幂/假法线图、声音静音/削波/直流偏移…）；PNG/JPEG/WAV/glTF 都能验证。
 5. **程序化生成（零外部文件）**，全部 `import { ... } from "nova"`，写法取自 `examples/44-procgen/src/main.ts`、`examples/43-village/src/main.ts`：
@@ -58,6 +58,7 @@ scene.add(gltf.scene);
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
+| 贴图在远处/暗处有块状色带、法线图高光发散 | BC7/BC5 是有损的（PSNR 约 40–50 dB，噪声很大的数据贴图更低） | 对比 `compress = false` 确认；个别贴图关压缩，或在 DCC 里改成更平滑的内容 |
 | `unsupported-extension` 警告，材质缺效果 | 用了不支持的扩展（Draco、色散…） | 导出时去掉；或在代码里用 `OpenPBRMaterial` 手工补 |
 | 模型巨大/极小、倒着 | `scale-large`/`scale-small`/`axis`：单位是厘米，或 Z 向上 | `loader.scale`/`nova cook scale=0.01`；DCC 里改 Y 向上 |
 | 模型黑/白，贴图缺 | `missing-texture`/`bad-texture`，外部贴图路径错 | 用 `.glb`（内嵌）或保证 `.gltf` 旁的贴图在 |
@@ -71,7 +72,7 @@ scene.add(gltf.scene);
 
 ## 相关文档
 
-- [docs/architecture/asset.md](../architecture/asset.md)（格式、扩展表、验证报告）、[procgen.md](../architecture/procgen.md)（程序化库、插件协议、验证规则全表）、[audio.md](../architecture/audio.md)、[pitfalls.md](../architecture/pitfalls.md)（72、79–83）
-- [docs/decisions/0016-p13-procedural-assets.md](../decisions/0016-p13-procedural-assets.md)、[0019-post-1.0-fixes.md](../decisions/0019-post-1.0-fixes.md)（OGG、glTF 扩展）
+- [docs/architecture/asset.md](../architecture/asset.md)（格式、纹理压缩策略、扩展表、验证报告）、[procgen.md](../architecture/procgen.md)（程序化库、插件协议、验证规则全表）、[audio.md](../architecture/audio.md)、[pitfalls.md](../architecture/pitfalls.md)（72、79–83）
+- [docs/decisions/0016-p13-procedural-assets.md](../decisions/0016-p13-procedural-assets.md)、[0019-post-1.0-fixes.md](../decisions/0019-post-1.0-fixes.md)（OGG、glTF 扩展）、[0024-block-compressed-textures.md](../decisions/0024-block-compressed-textures.md)（BC7/BC5/BC4）
 - 示例：`examples/06-gltf-helmet`、`43-village`、`44-procgen`、`45-procedural-audio`、`tools/asset_gen/mock_generator.py`（协议参考实现）
 - 第三方：[meshoptimizer](../third-party/meshoptimizer.md)、[audio-libs](../third-party/audio-libs.md)、[small-libs](../third-party/small-libs.md)、[js-toolchain](../third-party/js-toolchain.md)

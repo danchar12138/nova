@@ -1,18 +1,8 @@
 // Particle render stage. Entry `main` splats every live particle into the accumulation buffer (additive, order independent: radiance and optical
 // depth, depth tested against the scene with a soft fade); entry `resolve` applies it to the scene color (color * exp(-depth) + radiance) and clears
 // the buffer for the next system. Replace this file (both entries) to draw particles differently, e.g. as another shape.
-import nova.particledata;
+import nova.particlesplat;
 ConstantBuffer<ParticleParams> p : register(b0);
-
-void splat(uint2 pix, float3 color, float opticalDepth)
-{
-    RWStructuredBuffer<uint> accum = p.accum;
-    uint o = (pix.y * p.size.x + pix.x) * 4u;
-    InterlockedAdd(accum[o + 0], uint(color.r * kAccumScale + 0.5));
-    InterlockedAdd(accum[o + 1], uint(color.g * kAccumScale + 0.5));
-    InterlockedAdd(accum[o + 2], uint(color.b * kAccumScale + 0.5));
-    InterlockedAdd(accum[o + 3], uint(opticalDepth * kAccumScale + 0.5));
-}
 
 /// Sprites whose radius (pixels) is above this are splatted by `splatBig` (a 64 thread group per particle) instead of by one thread of `main`; the CPU side
 /// (particles.ts, BIG_SPLAT_RADIUS) only dispatches `splatBig` when `maxRadius` is above it. Keep both in step.
@@ -26,6 +16,7 @@ struct Splat
     float exposure;
     float2 center;     // pixels
     float2 stepVec;    // pixels between the sprites of a streak
+    float2 motion;     // motion vector of the particle (uv units, previous = current + motion)
     float clipW;       // view depth, meters
     float soft;        // soft fade distance, meters
     float effective;   // footprint radius, pixels
@@ -84,6 +75,8 @@ bool prepareSplat(uint index, bool bigPass, out Splat o)
             energy /= float(max(1, steps / max(1, int(effective * 2.0))));
         }
     }
+    // Where the particle was last frame: this frame's velocity walked back one step (a particle that has just been born is taken as already moving).
+    o.motion = particleMotion(f, clip, q.posAge.xyz - q.velLife.xyz * s.timing.x);
     o.color = color;
     o.opacity = opacity;
     o.exposure = exposure;
@@ -113,7 +106,8 @@ void splatPixel(Splat sp, Texture2D<float> depthTex, float2 cpos, int2 pix)
     float w = falloff * visible * sp.energy;
     if (w <= 0.0)
         return;
-    splat(uint2(pix), sp.color * (sp.opacity * w * sp.exposure), sp.opacity * w);
+    particleSplat(p, uint2(pix), sp.color * (sp.opacity * w * sp.exposure), sp.opacity * w);
+    particleSplatMotion(p, uint2(pix), sp.motion, sp.opacity * w);
 }
 
 [shader("compute")]
@@ -172,22 +166,5 @@ void resolve(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= p.size.x || id.y >= p.size.y)
         return;
-    Texture2D<float4> inputTex = p.input;
-    float4 color = inputTex.Load(int3(id.xy, 0));
-    RWStructuredBuffer<uint> accum = p.accum;
-    uint o = (id.y * p.size.x + id.x) * 4u;
-    uint4 a = uint4(accum[o], accum[o + 1], accum[o + 2], accum[o + 3]);
-    if (any(a != 0u))
-    {
-        float3 radiance = float3(a.rgb) / kAccumScale;
-        float depth = float(a.w) / kAccumScale;
-        // A medium of optical depth T lit by sources L_i: radiance = sum(L_i tau_i) / T * (1 - exp(-T)); for small T that is the plain sum (emissive particles).
-        float t = exp(-depth);
-        color.rgb = color.rgb * t + radiance * ((1.0 - t) / max(depth, 1e-6));
-        accum[o] = 0u;
-        accum[o + 1] = 0u;
-        accum[o + 2] = 0u;
-        accum[o + 3] = 0u;
-    }
-    p.output[id.xy] = color;
+    p.output[id.xy] = particleResolve(p, id.xy);
 }

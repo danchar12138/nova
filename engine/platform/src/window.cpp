@@ -64,6 +64,10 @@ void Window::threadMain(const WindowDesc& desc) {
             if (mouseVisible_.load() || mouseRelative_.load()) SDL_ShowCursor();
             else SDL_HideCursor();
         }
+        if (textDirty_.exchange(false)) {
+            if (textWanted_.load()) SDL_StartTextInput(handle);
+            else SDL_StopTextInput(handle);
+        }
         if (!SDL_WaitEventTimeout(&event, 5)) continue;
         do {
             handleEvent(&event);
@@ -203,6 +207,11 @@ void Window::setMouseMode(bool relative, bool visible) {
     mouseRelative_ = relative;
     mouseVisible_ = visible;
     mouseDirty_ = true;
+}
+
+void Window::setTextInput(bool on) {
+    textWanted_ = on;
+    textDirty_ = true;
 }
 
 std::vector<InputEvent> Window::drainInput() {

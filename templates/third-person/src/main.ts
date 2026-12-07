@@ -3,25 +3,40 @@
 // run them); this file only shows them.
 //   WASD move · Space jump · J attack · Left/Right turn the camera · F5 save · F9 load · R restart after the round · B debug view (physics, nav, skeleton)
 import {
-    AmbientLight, AudioSystem, BoxGeometry, CylinderGeometry, DebugView, DirectionalLight, GLTFLoader, Group, Mesh, MeshStandardMaterial,
-    PerspectiveCamera, Renderer, SaveGames, Scene, UI, createSkyTexture, input, onFixedUpdate, onFrame, registerState, sim, time,
+    Atmosphere, AudioSystem, BoxGeometry, CylinderGeometry, DebugView, DirectionalLight, GLTFLoader, Group, Mesh, MeshPhysicalMaterial,
+    MeshStandardMaterial, PerspectiveCamera, Renderer, SaveGames, Scene, UI, applyQuality, bakeTexture, input, onFixedUpdate, onFrame, patterns,
+    registerState, sim, time,
 } from "nova";
 import { Game, WORLD_MASK, type Controls } from "./game";
 import { BOXES } from "./level";
 
 const renderer = new Renderer();
 const scene = new Scene();
-scene.environment = createSkyTexture();
-scene.backgroundEnvironment = true;
-const camera = new PerspectiveCamera(55, renderer.width / renderer.height, 0.1, 200);
+const camera = new PerspectiveCamera(55, renderer.width / renderer.height, 0.1, 2000);
+// Sky and sun: a physical atmosphere lights the scene; bloom and vignette finish the picture. applyQuality (below) picks shadows, GI, AO,
+// reflections, ray tracing and dynamic resolution for this graphics card; nova.json "render" has the best upscaler.
+const atmosphere = new Atmosphere();
+atmosphere.setSunElevation(38, 200);   // degrees above the horizon, compass azimuth (180 = from the south, +Z)
+atmosphere.groundAlbedo = [0.09, 0.14, 0.045];
+renderer.atmosphere = atmosphere;
 const sun = new DirectionalLight(0xffffff, 3);
-sun.position.set(-12, 25, 10);
 sun.castShadow = true;
-scene.add(sun, new AmbientLight(0xffffff, 0.25));
+sun.shadow.distance = 80;
+scene.add(sun);
+atmosphere.sun = sun;
+renderer.toneMappingExposure = atmosphere.suggestedExposure();
+renderer.post.get("bloom")!.enabled = true;
+renderer.post.get("vignette")!.enabled = true;
 
-for (const b of BOXES) {
+const lawn = bakeTexture(256, 256, (u, v) => patterns.grass(u, v, { seed: 2 }));
+lawn.repeat = [5, 5];   // the floor's top face is 40 m wide: one tile = 8 m
+const stone = bakeTexture(256, 256, (u, v) => patterns.stone(u, v, { seed: 3 }));
+for (const [i, b] of BOXES.entries()) {
     const size: [number, number, number] = [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]];
-    const m = new Mesh(new BoxGeometry(...size), new MeshStandardMaterial({ color: b.color, roughness: 0.85 }));
+    const material = i === 0
+        ? new MeshStandardMaterial({ map: lawn, roughness: 0.95 })
+        : new MeshStandardMaterial({ map: stone, color: 0xe6dccb, roughness: 0.8 });
+    const m = new Mesh(new BoxGeometry(...size), material);
     m.position.set((b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2);
     m.castShadow = true;
     m.receiveShadow = true;
@@ -42,7 +57,7 @@ scene.add(hero);
 const animator = gltf.animator!;
 animator.play("idle");
 
-const enemyMaterial = new MeshStandardMaterial({ color: 0xc04040, roughness: 0.5 });
+const enemyMaterial = new MeshPhysicalMaterial({ color: 0xc04040, roughness: 0.5, clearcoat: 0.8, clearcoatRoughness: 0.1 });
 const enemyMeshes = game.enemies.map(() => {
     const m = new Mesh(new CylinderGeometry(0.4, 0.4, 1.7, 16), enemyMaterial);
     m.castShadow = true;
@@ -61,6 +76,8 @@ const sounds = {
     hurt: audio.createTone(120, 0.15), jump: audio.createTone(440, 0.08),
 };
 const saves = new SaveGames({ version: 1 });
+
+applyQuality(renderer, "auto", scene);   // after the scene has its sun
 
 let cameraYaw = 0;
 const debug = new DebugView(renderer);

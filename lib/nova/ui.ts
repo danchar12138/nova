@@ -13,7 +13,7 @@
 
 import { native } from "nova-native";
 import type { UiBatch } from "nova-native";
-import { input, type InputEvent } from "./input";
+import { input, setUiTextFocus, type InputEvent } from "./input";
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createComputePipeline,
     createSampler, createTexture,
@@ -184,6 +184,12 @@ export class UI {
         native.uiResize({ width: this.width, height: this.height, dpRatio: scale });
     }
 
+    /**
+     * True while a text field (`<input type="text|password|number">`, `<textarea>`) has the focus. The window then delivers typed text to it automatically;
+     * a game should ignore letter keys (WASD, shortcuts) while this is true, because the key events arrive as well.
+     */
+    get wantsTextInput(): boolean { return native.uiWantsText(); }
+
     /** True while the mouse is over an element of the UI: the game should not also react to the click. */
     get hovering(): boolean { return native.uiHovering(); }
 
@@ -215,6 +221,7 @@ export class UI {
             if (!doc) continue;
             doc.dispatch({ type: e.type as UIEvent["type"], element: e.element ?? "", value: e.value ?? "", document: doc });
         }
+        if (this.forward) setUiTextFocus(native.uiWantsText());
     }
 
     private uploadTextures(): void {
@@ -278,6 +285,7 @@ export class UI {
         if (this.disposed) return;
         this.disposed = true;
         this.unsubscribe?.();
+        if (this.forward) setUiTextFocus(false);
         for (const t of this.textures.values()) t.dispose();
         this.textures.clear();
         this.texturePixelCounts.clear();

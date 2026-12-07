@@ -17,10 +17,17 @@ Result<void> appQuit();
 /// `visible` shows or hides the cursor when it is not captured. Ignored without a window.
 Result<void> windowSetMouse(bool relative, bool visible);
 
+// @fn
+/// Turns text input of the window on or off. SDL3 sends no typed text (and no IME composition) until it is on; key events arrive either way. `UI` does this
+/// by itself while a text field has the focus, so a script only needs it for its own text entry. Ignored without a window.
+Result<void> windowSetTextInput(bool on);
+
 /// Read by the app each frame.
 bool appQuitRequested();
 /// True once after windowSetMouse was called; `relative` and `visible` receive the requested mode.
 bool takeMouseRequest(bool& relative, bool& visible);
+/// True once after windowSetTextInput was called; `on` receives the requested state.
+bool takeTextInputRequest(bool& on);
 void appReset();
 
 }  // namespace nova::script::api

@@ -498,4 +498,16 @@ bool Ui::hovering() const {
     return hover->GetParentNode() != nullptr && hover->GetTagName() != "body";
 }
 
+bool Ui::wantsTextInput() const {
+    Rml::Element* f = impl_->context->GetFocusElement();
+    if (!f) return false;
+    if (auto* c = dynamic_cast<Rml::ElementFormControl*>(f); c && c->IsDisabled()) return false;
+    if (f->HasAttribute("readonly")) return false;
+    const Rml::String& tag = f->GetTagName();
+    if (tag == "textarea") return true;
+    if (tag != "input") return false;
+    const Rml::String type = f->GetAttribute<Rml::String>("type", "text");
+    return type.empty() || type == "text" || type == "password" || type == "number" || type == "search" || type == "email" || type == "tel" || type == "url";
+}
+
 }  // namespace nova::ui

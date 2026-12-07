@@ -57,6 +57,10 @@ public:
     /// Captures the mouse (`relative`: hidden, confined, movement as dx/dy) or shows/hides the cursor. Applied by the window thread within a few milliseconds.
     void setMouseMode(bool relative, bool visible);
 
+    /// Turns text input on or off (SDL_StartTextInput / SDL_StopTextInput on the window thread, applied within a few milliseconds). SDL3 sends no text events
+    /// (and no IME composition) until it is on; key events keep arriving either way. Off by default.
+    void setTextInput(bool on);
+
     /// Native HWND as an opaque pointer (the rhi layer casts it).
     void* nativeHandle() const;
     /// Client size in pixels.
@@ -81,6 +85,7 @@ private:
     std::atomic<bool> closeRequested_{false};
     std::atomic<bool> resized_{false};
     std::atomic<bool> mouseDirty_{false}, mouseRelative_{false}, mouseVisible_{true};
+    std::atomic<bool> textDirty_{false}, textWanted_{false};
     std::vector<void*> gamepads_;   // SDL_Gamepad* in connection order (window thread only)
     std::atomic<uint32_t> width_{0}, height_{0};
     std::mutex mutex_;

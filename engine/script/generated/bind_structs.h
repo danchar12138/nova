@@ -46,6 +46,8 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::VideoMemory& out, const std::st
 v8::Local<v8::Value> toJs(Ctx& c, const gpu::VideoMemory& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::ImageData& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::ImageData& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::CookedImage& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::CookedImage& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgContainerInfo& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgContainerInfo& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgBakeResult& out, const std::string& what);
@@ -120,6 +122,8 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::ListenerDesc& out, const std:
 v8::Local<v8::Value> toJs(Ctx& c, const audio::ListenerDesc& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::PlayDesc& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const audio::PlayDesc& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::ReverbDesc& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const audio::ReverbDesc& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::SourceInfo& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const audio::SourceInfo& v);
 

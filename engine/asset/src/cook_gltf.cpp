@@ -15,6 +15,7 @@
 
 #include "nova/asset/cook.h"
 #include "nova/asset/image.h"
+#include "nova/asset/texture_cook.h"
 #include "nova/core/log.h"
 
 namespace nova::asset {
@@ -213,6 +214,7 @@ struct BakedTexture {
     uint32_t width = 0, height = 0, mips = 1;
     bool srgb = false;
     uint64_t offset = 0, size = 0;
+    std::string format = "rgba8";   // "rgba8", "bc7", "bc5" or "bc4": the blob holds the whole mip chain in that format
     std::string wrapS = "repeat", wrapT = "repeat", magFilter = "linear";
 };
 
@@ -220,11 +222,42 @@ struct TextureBaker {
     Document& doc;
     Blob& blob;
     std::vector<BakedTexture> baked;
-    std::map<std::tuple<int, bool, int>, int> cache;   // (image, srgb, sampler) -> baked index
+    std::map<std::tuple<int, bool, int, int>, int> cache;   // (image, srgb, sampler, use) -> baked index
     std::map<int, DecodedImage> decoded;                // image index -> decoded RGBA8
+    bool compress = true;                                // CookOptions::compressTextures
+    std::map<int, uint32_t> usage;                       // image index -> bit set of the TextureUse values its slots need
+
+    int sourceOf(int textureIndex) const {
+        const json& textures = doc.root.value("textures", json::array());
+        if (textureIndex < 0 || static_cast<size_t>(textureIndex) >= textures.size()) return -1;
+        const json& t = textures[static_cast<size_t>(textureIndex)];
+        int source = t.value("source", -1);
+        if (source < 0 && t.contains("extensions")) {
+            for (const char* ext : {"KHR_texture_basisu", "EXT_texture_webp", "EXT_texture_avif"}) {
+                if (t["extensions"].contains(ext)) source = t["extensions"][ext].value("source", -1);
+            }
+        }
+        return source;
+    }
+
+    /// Records which kinds of slot read each image, so that an image only becomes BC5 (normals) or BC4 (masks) when every slot that reads it can use it.
+    void scanUsage() {
+        for (const json& m : doc.root.value("materials", json::array())) {
+            auto note = [&](const json& info, TextureUse use) {
+                if (!info.is_object() || !info.contains("index")) return;
+                if (const int source = sourceOf(info["index"].get<int>()); source >= 0) usage[source] |= 1u << static_cast<unsigned>(use);
+            };
+            const json pbr = m.value("pbrMetallicRoughness", json::object());
+            if (pbr.contains("baseColorTexture")) note(pbr["baseColorTexture"], TextureUse::Color);
+            if (pbr.contains("metallicRoughnessTexture")) note(pbr["metallicRoughnessTexture"], TextureUse::Data);
+            if (m.contains("normalTexture")) note(m["normalTexture"], TextureUse::Normal);
+            if (m.contains("occlusionTexture")) note(m["occlusionTexture"], TextureUse::Mask);
+            if (m.contains("emissiveTexture")) note(m["emissiveTexture"], TextureUse::Color);
+        }
+    }
 
     // Returns the baked texture index for glTF texture `textureIndex`, or -1.
-    int get(int textureIndex, bool srgb) {
+    int get(int textureIndex, bool srgb, TextureUse use = TextureUse::Data) {
         const json& textures = doc.root.value("textures", json::array());
         if (textureIndex < 0 || static_cast<size_t>(textureIndex) >= textures.size()) return -1;
         const json& t = textures[static_cast<size_t>(textureIndex)];
@@ -236,7 +269,9 @@ struct TextureBaker {
         }
         if (source < 0) return -1;
         const int sampler = t.value("sampler", -1);
-        const auto key = std::make_tuple(source, srgb, sampler);
+        // Normal maps and masks only get their single-purpose format when no other slot reads the same image.
+        if ((use == TextureUse::Normal || use == TextureUse::Mask) && usage[source] != (1u << static_cast<unsigned>(use))) use = TextureUse::Data;
+        const auto key = std::make_tuple(source, srgb, sampler, static_cast<int>(use));
         if (auto it = cache.find(key); it != cache.end()) return it->second;
 
         auto img = decoded.find(source);
@@ -275,11 +310,19 @@ struct TextureBaker {
         bt.width = image.width;
         bt.height = image.height;
         bt.srgb = srgb;
-        uint32_t levels = 1;
-        std::vector<uint8_t> chain = buildMipChainRgba8(image.data.data(), image.width, image.height, srgb, &levels);
-        bt.mips = levels;
-        bt.offset = blob.append(chain.data(), chain.size());
-        bt.size = chain.size();
+        TextureCookRequest request;
+        request.use = (use == TextureUse::Mask && !imageIsGray(image)) ? TextureUse::Data : use;
+        request.srgb = srgb;
+        request.format = compress ? "auto" : "rgba8";
+        auto cooked = cookTexture(image, request);
+        if (!cooked) {
+            doc.warn("bad-texture", bt.name, cooked.error().message);
+            return -1;
+        }
+        bt.mips = cooked.value().levels;
+        bt.format = cooked.value().format;
+        bt.offset = blob.append(cooked.value().data.data(), cooked.value().data.size());
+        bt.size = cooked.value().data.size();
         if (sampler >= 0 && doc.root.contains("samplers") && static_cast<size_t>(sampler) < doc.root["samplers"].size()) {
             const json& s = doc.root["samplers"][static_cast<size_t>(sampler)];
             auto wrap = [](int w) { return w == 33071 ? "clamp" : w == 33648 ? "mirror" : "repeat"; };
@@ -296,9 +339,9 @@ struct TextureBaker {
 
 // ---- materials ---------------------------------------------------------------------------------------------------------------
 
-json textureSlot(Document& doc, TextureBaker& baker, const json& info, bool srgb) {
+json textureSlot(Document& doc, TextureBaker& baker, const json& info, bool srgb, TextureUse use) {
     if (!info.is_object() || !info.contains("index")) return nullptr;
-    const int baked = baker.get(info["index"].get<int>(), srgb);
+    const int baked = baker.get(info["index"].get<int>(), srgb, use);
     if (baked < 0) return nullptr;
     json slot = {{"texture", baked}, {"texCoord", info.value("texCoord", 0)}, {"uv", {1.0, 1.0, 0.0, 0.0}}};
     if (info.contains("extensions") && info["extensions"].contains("KHR_texture_transform")) {
@@ -417,15 +460,15 @@ json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t inde
         }
     }
     json slots = json::object();
-    auto put = [&](const char* key, const json& info, bool srgb) {
-        json s = textureSlot(doc, baker, info, srgb);
+    auto put = [&](const char* key, const json& info, bool srgb, TextureUse use) {
+        json s = textureSlot(doc, baker, info, srgb, use);
         if (!s.is_null()) slots[key] = s;
     };
-    if (pbr.contains("baseColorTexture")) put("baseColor", pbr["baseColorTexture"], true);
-    if (pbr.contains("metallicRoughnessTexture")) put("metalRough", pbr["metallicRoughnessTexture"], false);
-    if (m.contains("normalTexture")) put("normal", m["normalTexture"], false);
-    if (m.contains("occlusionTexture")) put("occlusion", m["occlusionTexture"], false);
-    if (m.contains("emissiveTexture")) put("emissive", m["emissiveTexture"], true);
+    if (pbr.contains("baseColorTexture")) put("baseColor", pbr["baseColorTexture"], true, TextureUse::Color);
+    if (pbr.contains("metallicRoughnessTexture")) put("metalRough", pbr["metallicRoughnessTexture"], false, TextureUse::Data);
+    if (m.contains("normalTexture")) put("normal", m["normalTexture"], false, TextureUse::Normal);
+    if (m.contains("occlusionTexture")) put("occlusion", m["occlusionTexture"], false, TextureUse::Mask);
+    if (m.contains("emissiveTexture")) put("emissive", m["emissiveTexture"], true, TextureUse::Color);
     out["textures"] = slots;
 
     // Validation (PLAN 7.2): values that are probably authoring mistakes.
@@ -650,6 +693,17 @@ bool bakePrimitive(Document& doc, Blob& blob, const json& prim, float scale, Pri
 
 }  // namespace
 
+bool projectCompressTextures(const fs::path& projectDir) {
+    std::vector<uint8_t> bytes;
+    if (!readFileBytes(projectDir / "nova.json", bytes)) return true;
+    try {
+        const json root = json::parse(bytes.begin(), bytes.end());
+        if (root.contains("assets") && root["assets"].is_object()) return root["assets"].value("compressTextures", true);
+    } catch (const std::exception&) {
+    }
+    return true;
+}
+
 std::string hashSourceFiles(const fs::path& source, const CookOptions& options) {
     uint64_t h = 1469598103934665603ull;
     auto mix = [&](const uint8_t* p, size_t n) { for (size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ull; } };
@@ -658,8 +712,11 @@ std::string hashSourceFiles(const fs::path& source, const CookOptions& options) 
     mix(reinterpret_cast<const uint8_t*>(&options.scale), sizeof(float));
     // 2: skins, animations, morph targets, joint data in vertex slots 14 and 15
     // 3: material layer extensions (transmission, volume, sheen, specular, anisotropy, iridescence), texture rotation by pi, meshoptimizer reordering
-    const uint32_t formatVersion = 3;
+    // 4: block-compressed textures (BC7 colour/data, BC5 normals, BC4 masks); the texture policy and encoder version and the compress switch are part of the key
+    const uint32_t formatVersion = 4;
     mix(reinterpret_cast<const uint8_t*>(&formatVersion), sizeof(formatVersion));
+    const uint32_t textureKey = kTextureCookVersion * 2 + (options.compressTextures ? 1u : 0u);
+    mix(reinterpret_cast<const uint8_t*>(&textureKey), sizeof(textureKey));
     // External files of a .gltf (buffers and images) are part of the content: hash name, size and modification time.
     if (source.extension() == ".gltf" && !bytes.empty()) {
         try {
@@ -724,6 +781,8 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
     try {
         Blob blob;
         TextureBaker baker{doc, blob, {}, {}, {}};
+        baker.compress = options.compressTextures;
+        baker.scanUsage();
 
         // Materials first so their textures are baked once.
         json materials = json::array();
@@ -874,7 +933,7 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
         json textures = json::array();
         for (const BakedTexture& t : baker.baked) {
             textures.push_back({{"name", t.name}, {"width", t.width}, {"height", t.height}, {"mips", t.mips}, {"srgb", t.srgb}, {"offset", t.offset},
-                                {"size", t.size}, {"wrapS", t.wrapS}, {"wrapT", t.wrapT}, {"magFilter", t.magFilter}, {"format", "rgba8"}});
+                                {"size", t.size}, {"wrapS", t.wrapS}, {"wrapT", t.wrapT}, {"magFilter", t.magFilter}, {"format", t.format}});
         }
 
         // World-space bounds: transform every primitive box by its node's world matrix (column-major, double precision).

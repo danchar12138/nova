@@ -2,8 +2,9 @@
 
 ## 先读这个
 
+- **要用本引擎做一个游戏（只有仓库路径和一句点子）？** 三步：① `nova new 3d|third-person|fps|2d|sim <目录>` 起步（三维模板第一次运行就是物理天空、阴影、GI、AO、反射、泛光，DLSS/混合光追按显卡自动选）；② 读 **[docs/howto/top-quality-and-performance.md](docs/howto/top-quality-and-performance.md)**（默认就做出顶级画质和良好性能的清单：设置、模式选择、帧预算、验证办法）；③ 迭代时 `nova check` → `nova run` → `nova ctl screenshot` 看图，交付前 `nova review <项目>`（找慢和丑，给出修法）。新项目里的 `AGENTS.md` 是同样内容的项目版。
 - **定版计划书：[docs/PLAN.md](docs/PLAN.md)。** 它是最终目标和验收依据，正文冻结、不得修改（规则见 PLAN §1.6）。
-- **当前阶段：P15（见 PLAN §12.18），发布版本 v1.0.0。** P0–P15 已验收（`docs/acceptance/P00.md` … `P15.md`）。所有阶段完成；之后的工作是维护和按用户需求扩展。
+- **当前阶段：P15（见 PLAN §12.18），发布版本 v1.0.0，维护版 v1.0.1。** P0–P15 已验收（`docs/acceptance/P00.md` … `P15.md`）。所有阶段完成；之后的工作是维护和按用户需求扩展。
 - **要做某件事时先查任务指南：[docs/howto/](docs/howto/README.md)**（新建与迭代、黄金图、录像、打包、素材、玩法配方；超分与帧生成、渲染模式、Slang、虚拟几何体、性能、设备被移除怎么查）。**用到第三方组件（V8、Slang、Streamline/DLSS、FidelityFX、NRD、DirectStorage、Jolt 等）出问题时先查 [docs/third-party/](docs/third-party/README.md)**：每篇对应 `third_party/VERSIONS.md` 锁定的版本，`nova lint` 保证二者同步；升级依赖必须同步改文档。**还没做到的功能和 ADR 推迟项的现状见 [docs/known-gaps.md](docs/known-gaps.md)。**
 - 当前阶段的范围和验收项见 PLAN §12。不要提前实现后续阶段的功能，除非当前阶段依赖它。
 
@@ -30,7 +31,7 @@
 
 ## 命令
 
-入口 `nova.cmd`（等价于 `python tools/nova.py`）。每个命令的最后一行 stdout 是 JSON 摘要，进度写在 stderr。退出码：0 成功，1 运行时错误，2 检查或测试失败，3 指标未达标，4 环境或硬件不满足，5 用法错误。
+入口 `nova.cmd`（等价于 `python tools/nova.py`）。每个命令的最后一行 stdout 是 JSON 摘要，进度写在 stderr。退出码：0 成功，1 运行时错误（`nova check` 有类型错误时也是 1），2 测试、回放或黄金图失败，3 指标未达标（`nova bench` 超红线、`nova review --strict` 有发现），4 环境或硬件不满足，5 用法错误。
 
 | 命令 | 作用 |
 |---|---|
@@ -45,6 +46,7 @@
 | `nova test [<项目>] [--filter X] [--golden] [--update-golden]` | C++ 单元测试、项目的 TS 测试（`nova/test`）、FLIP 黄金图 |
 | `nova record <项目> frames=N` | PNG 序列 + 连续帧拼图 + H.264 `video.mp4`（`build/<配置>/bin/nova_mp4.exe`，Windows Media Foundation 编码，源码 `tools/mp4`，不需要 ffmpeg；PATH 上有 ffmpeg 时改用它） |
 | `nova bench <项目> [runs=3] [frames=300] [windowed=1]` | 帧时间分布、各 pass GPU 耗时、显存；`windowed=1` 在真实窗口里运行并报告渲染帧率、显示帧率（帧生成）和 Reflex 延迟 |
+| `nova review <项目> [frames=120] [--strict] [--no-run]` | 评审：静态扫描 TS 和 nova.json，再无头运行 N 帧，读帧时间、各 pass 耗时、`accelStats`、显存、验证错误、日志警告和场景统计，报告慢和丑的地方：每条有 id、严重度（error/warn/info）、原因、可抄的修法和文档链接（上千个独立 Mesh、会变化的实例集没设 `traced = false`、没调 `applyQuality`/没有帧预算、4K 不用超分、没有天空和阴影、`Math.random`、每帧 `new Vector3`、大贴图、缺测试/黄金图/回放……）。退出码恒为 0，`--strict` 时有 error 或 warn 为 3；最后一行 JSON。见 `docs/howto/top-quality-and-performance.md` |
 | `nova cook <项目> [资源...] [scale=x]` | 把项目里的 glTF（以及源码里写到的 `bench:` 资源）烘焙进 `.nova/cache`；按内容哈希增量，无改动时只做哈希（约 10 ms）；最后一行 JSON 含每个文件的状态和验证发现 |
 | `nova package <项目> [--verify] [--soak 秒]` | 打包成可发行的文件夹（`data/game.pak`、预编译着色器、V8 代码缓存、图标版本信息、许可声明）；`--verify` 在干净环境里自检；`--soak` 浸泡测试。见 `docs/architecture/package.md` |
 | `nova crash symbolize <crash-*.txt> --pdb <文件或目录>` | 把打包版本的崩溃报告（模块+偏移）用 PDB 还原成函数名和源码行 |
@@ -63,21 +65,21 @@
 
 **三维场景（P4）**：`import { Scene, PerspectiveCamera, Renderer, Mesh, MeshStandardMaterial, DirectionalLight, ... } from "nova"`，写法与 Three.js 一致（也可以 `import * as THREE from "three"`，见示例 12）。起点：`examples/05-pbr-spheres`（材质、天空环境）、`07-shadows`（阴影）、`09-slang-material`（自己写 Slang 材质 `SlangMaterial`，含透明）、`16-custom-pass`（自己的后处理 pass）、`14-material-gallery`。渲染器每帧 `renderer.render(scene, camera)`（或 `renderer.setAnimationLoop`）。管线细节见 `docs/architecture/render.md`，与 Three.js 的差异见 `docs/api/three-differences.md`。光照用物理单位（方向光默认 3 勒克斯，点光和聚光灯是坎德拉）；没有 `scene.background` 时背景是黑色；方向光和聚光灯照向 `target`（默认在原点）。
 
-**超分、帧生成、低延迟（P5）**：`nova run <项目> upscaler=auto|dlss|fsr|taa|off quality=dlaa|quality|balanced|performance|ultra framegen=off|2x|3x|4x reflex=on|off`（也可以写在 nova.json 的 `render`）。默认是自研 TAA，不加载 Streamline。DLSS、帧生成、Reflex 只在窗口模式、NVIDIA 显卡上有；FSR 3.1 在任何 D3D12 显卡上。渲染器有 `renderer.ui`（界面层，帧生成会把它与场景分开处理）和 `renderer.frameBudget`（动态分辨率）。示例 `17-upscaling-hud`、`18-dynamic-resolution`；设计见 `docs/decisions/0008-p5-upscaling.md`。`nova doctor` 报告 Streamline 各功能。
+**超分、帧生成、低延迟（P5）**：`nova run <项目> upscaler=auto|dlss|fsr|taa|off quality=dlaa|quality|balanced|performance|ultra framegen=off|2x|3x|4x reflex=on|off`（也可以写在 nova.json 的 `render`）。引擎默认是自研 TAA，不加载 Streamline（`nova new` 的三维模板在 nova.json 里写了 `"upscaler": "auto"`：窗口 + RTX 用 DLSS，其他显卡和无头用 FSR）。DLSS、帧生成、Reflex 只在窗口模式、NVIDIA 显卡上有；FSR 3.1 在任何 D3D12 显卡上。渲染器有 `renderer.ui`（界面层，帧生成会把它与场景分开处理）和 `renderer.frameBudget`（动态分辨率）。示例 `17-upscaling-hud`、`18-dynamic-resolution`；设计见 `docs/decisions/0008-p5-upscaling.md`。`nova doctor` 报告 Streamline 各功能。
 
 **玩法系统（P6）**：`import { Physics, Character, NavMesh, Crowd, Animator, GLTFLoader, UI, AudioSystem, SaveGames, DebugView, sim, random } from "nova"`。
 - **起点是模板**：`nova new third-person|fps|2d|sim <目录>`。规则写在 `src/game.ts`（不依赖渲染，测试、回放和 `nova sim` 都直接跑它），`src/main.ts` 只负责显示和输入，`tests/` 是 `nova test` 的测试，`replays/` 是带断言的输入回放（`nova run <项目> input=replays/x.json`）。完整的演示项目是 `examples/24-third-person`。
 - **物理**（Jolt）：`new Physics({ autoStep: false })`，`addBody({ shape, motion, ... })`，`addCharacter`，`raycast`，`step(dt)`；`stateHash()` 用于确定性检查。示例 `19-physics`。**角色是物理世界里的一个物体：射线会打到它，射击用 `layerMask` 排除它的图层**（见 fps 模板）。**费用随“醒着的刚体数”增长，不随总数**（见 `docs/architecture/physics.md`）。
 - **导航**（Recast/Detour）：`NavMesh.build(triangles, options)`，`findPath`，`new Crowd(nav)` 和 `addAgent/setTarget/update`。示例 `20-navigation`。
 - **动画**：`GLTFLoader` 加载带骨骼的 glTF 得到 `animator`：`play(name, {fade})`、`setLayer`（混合、遮罩覆盖、叠加）、两骨 IK；GPU 蒙皮。示例 `21-animation`，演示 `24-third-person`。
-- **界面**（RmlUi，HTML/CSS 风格的 `.rml`）：`new UI(renderer, { scale })`、`loadDefaultFonts()`、`loadFile("ui/hud.rml")`、`element(id).text = ...`、`ui.frame(dt)`；系统字体含中文，4 倍缩放仍然清晰。示例 `22-ui`。
-- **音频**：`new AudioSystem({ physics })`、`follow(camera)`、`createTone` 或加载 wav/mp3/flac/ogg、`play(sound, { position })`、每帧 `update()`；方位、衰减和遮挡自己计算，无声卡也能跑。示例 `23-audio`。
+- **界面**（RmlUi，HTML/CSS 风格的 `.rml`）：`new UI(renderer, { scale })`、`loadDefaultFonts()`、`loadFile("ui/hud.rml")`、`element(id).text = ...`、`ui.frame(dt)`；系统字体含中文，4 倍缩放仍然清晰。文本框（`<input>`、`<textarea>`）有焦点时自动打开窗口的文字输入，`ui.wantsTextInput` 告诉游戏别处理字母键；自己的文字输入用 `input.textInput(true)`。示例 `22-ui`、`49-ui-input`。
+- **音频**：`new AudioSystem({ physics })`、`follow(camera)`、`createTone` 或加载 wav/mp3/flac/ogg、`play(sound, { position })`、每帧 `update()`；方位、衰减和遮挡自己计算，无声卡也能跑。**混音总线**：`audio.bus("music").volume = 0.5`、`muted`、`play(s, { bus: "voice" })`、`audio.duck({ bus, when, gain })`、`bus.reverb = { wet }`、`audio.reverbZone({ center, radius, wet })`（自写确定性 Freeverb，离线 `audio.render` 可复现）。**资产热重载**：运行中改写贴图、glTF（含 .bin）、声音文件，对象原地更新（`onAssetReload`、`reloadAsset`、示例 `48-asset-reload`）。示例 `23-audio`。
 - **存档**：`new SaveGames({ version })`，`write(slot, data)`、`read(slot)`。
 - **调试可视化**：`new DebugView(renderer)`，`physics(world, center, radius)`、`nav(navMesh)`、`skeleton(animator, matrix)`、`audio(...)` 画线，最后 `render(camera, ui.texture)`。
 - **批量模拟**：游戏在结束时 `sim.report({ ... })` 然后 `sim.finish()`（只在 `nova sim` 下才结束运行，所以可以无条件调用）；所有随机用 `random`（按局设种子）；`sim.active` 为真时跳过画面和声音。
 - **确定性**：固定 60 Hz 步长、带种子的随机数、物理和导航的状态哈希；`registerState("名字", () => 状态)` 把游戏状态纳入 `ctl state.hash`；`nova run ... state-log=<文件>` 每帧写一行状态哈希。性能：`nova bench` 报告 `game_ms`（游戏线程每帧耗时），基准场景 `bench/scenes/b5-object-stress`；`InstancedMesh` 只改了一部分实例时，对每个改过的实例调用 `addUpdateRange(i)`，渲染器就只重新读取这些实例。设计与取舍见 `docs/decisions/0009-p6-gameplay.md` 和 `docs/architecture/{physics,nav,anim,audio,ui}.md`。
 
-**高端光栅（P7）**：渲染器默认带全局光照（DDGI 探针，`renderer.gi`）、GTAO（`renderer.ao`）、光追太阳/局部光阴影（`rayTracedShadows`，无光追时回退 CSM + PCSS）、光追反射加层级屏幕空间反射回退（`rayTracedReflections`、`renderer.ssr`）；`nova.json` 的 `render` 里可以覆盖这些开关做实验。`Renderer.debugView` 有 gi、ao、depth、motion、decals、roughness、metalness 等视图。
+**高端光栅（P7）**：渲染器默认带全局光照（DDGI 探针，`renderer.gi`）、GTAO（`renderer.ao`）、光追太阳/局部光阴影（`rayTracedShadows`，无光追时回退 CSM + PCSS；`traced = false` 的投射体如植被用补充阴影图）、光追反射加层级屏幕空间反射回退（`rayTracedReflections`、`renderer.ssr`）；`nova.json` 的 `render` 里可以覆盖这些开关做实验。局部灯 ≥16 盏时自动分簇（`renderer.lightCulling`，`bench/scenes/b9-clustered-lights`，ADR 0023）；透明/折射物体写运动矢量。`Renderer.debugView` 有 gi、ao、depth、motion、decals、roughness、metalness 等视图。色调映射默认 ACES（Hill 拟合），`renderer.toneMapping = ACES2ToneMapping` 或 nova.json `"render": { "toneMapping": "aces2" }` 换成 ACES 2.0 输出变换（`docs/architecture/post.md`）。
 - **参考路径追踪器**：`nova run <项目> mode=reference spp=N frames=2 autoshot=2`（必须带 `frames`/`autoshot`，否则不退出）；B2 参考图在 `bench/reference/`，`python tools/make_reference.py` 重新生成。
 - **场景功能**：`RectAreaLight`、IES/cookie/光照函数（示例 28）、`Decal`（29）、`MeshPhysicalMaterial.transmission` 折射（30）、`Atmosphere` 物理天空与昼夜（26）、`renderer.fog` 体积雾（27）、`renderer.post` 模块化后处理（25）。设计、偏离与已知限制见 `docs/decisions/0010-p7-render.md`、`docs/architecture/{render,post,atmosphere}.md`。
 
@@ -85,7 +87,7 @@
 - **容器**：`VirtualGeometry.bake(".nova/vg/x.nvg", [{ kind: "rock"|"knot"|"terrain", seed, triangles }])` 烘焙程序化网格（已有同数量的就跳过；路径必须在 `.nova/` 下）或 `VirtualGeometry.open(路径)`；`new VirtualMesh(几何, 网格序号, 材质, 实例数)`，`setMatrixAt(i, 矩阵)`；一个渲染器只能用一个容器。几何按屏幕误差（1 像素）选簇层级，页由 DirectStorage（没有则 CPU）按需流入页池；`renderer.virtualGeometry.settings`（`errorPixels`、`poolMB`、`backend`、`blocking`…）和 `.stats`。
 - **世界分区**：`new WorldPartition({ cellSize, loadRadius, load(cell) {…可以是 function*…} })`，加入场景后每帧 `world.update(camera.position)`；每帧只在 `budgetMs`（2 ms）内推进加载，卸载超出 `unloadRadius` 的单元格。
 - **显存预算**：`nova.json` 的 `render.vramBudget`（MB，默认 OS 允许的 80%）；超出时先缩小页池，再降分辨率；`renderer.videoMemory` 读数。
-- **限制**：虚拟网格在光栅里画完整簇层级；光追模式只看到粗代理（见下文「虚拟网格进光追」，`bake` 和 `bakeMeshes` 的容器都有代理）；运动矢量只有相机运动。示例 `31-virtual-geometry`；基准 `bench/scenes/{b3-geometry,world-stream,stream-bench,vram-pressure}`；设计与偏离见 `docs/decisions/0011-p8-virtual-geometry.md`、`docs/architecture/vgeo.md`。
+- **限制**：虚拟网格在光栅里画完整簇层级；光追模式只看到粗代理（见下文「虚拟网格进光追」，`bake` 和 `bakeMeshes` 的容器都有代理）；运动的实例有自己的运动矢量（保留上一次打包的矩阵）。示例 `31-virtual-geometry`；基准 `bench/scenes/{b3-geometry,world-stream,stream-bench,vram-pressure}`；设计与偏离见 `docs/decisions/0011-p8-virtual-geometry.md`、`docs/architecture/vgeo.md`。
 - **`nova bench`** 现在报告 `frame_ms.p99/max`（墙钟帧间隔）。
 
 **混合光追（P9）**：`nova run <项目> mode=hybrid [denoiser=auto|rr|nrd]`，或 nova.json 的 `"render": { "mode": "hybrid", "denoiser": "nrd" }`。需要 DXR 1.1（没有则回退光栅并报 NV-RENDER-0001）。
@@ -108,22 +110,24 @@
 - **材质**：四种渲染模式共用一个 BSDF（基底 + 次表面 + GGX 各向异性 + 薄膜 + 清漆 + 绒面 + 透射；头发另有 Marschner 式模型）。`OpenPBRMaterial` 的参数用 OpenPBR 的名字（`coatWeight`、`fuzzWeight`、`thinFilmWeight`、`subsurfaceWeight`、`transmissionWeight`、`specularRoughnessAnisotropy`…）；视差遮蔽用 `heightMap` + `heightScale`，细节法线用 `detailNormalMap`。`new MaterialXLoader().load("assets/x.mtlx").materials.get("名字")` 导入 MaterialX（子集，节点图里不认识的节点给警告，不生成 Slang）；`mixMaterials(a, b, t)` / `layerMaterials(base, [{ material, coverage }])` 混合与分层。示例 `35-materials`；B8 基准 `bench/scenes/b8-materials`（对 CPU 参考的 FLIP）。
 - **角色**（`docs/architecture/character.md`）：`createHumanoid()` 给一个程序化人形（骨架 + 蒙皮网格 + 面部变形目标 + 眼球 + 走/跑/停/站片段，不需要任何素材）；**运动匹配控制器**：`const ctl = new CharacterController(hero, humanoidMotionDatabase(hero)); ctl.setInput([vx, vz]); ctl.update(dt);`（世界速度，米/秒；内部搜索、移动根、脚锁定、同步 `hero.root`；`ctl.position`、`ctl.speed`、`ctl.clipName`）。要用自己的片段：`new MotionDatabase(skeleton, [{ clip, loop, speed(t) }])`。`FullBodyIK`（`reach("hand.R", target)`、`look(target)`，`animator.update` 之后 `solve()`）、`FaceRig`（`setExpression`、`say(viseme)`、自动眨眼）、`Hair`（发丝 + 引导线模拟 + LOD，`update(dt, camera)`）、`createCape`（布料披风）、`PhysicalAnimation`（受击弹簧偏移，`hit(joint, dir, strength)`）。示例 `36-character`；基准 `bench/scenes/b6-characters`（5 个英雄 + 50 个群众）。
 - **自己写骨骼代码**：`animator.readLocal()` / `writeLocal(data)`（每节点 10 个 float：平移、四元数、缩放）；`animator.play(clip, { restart: true, time })` 重新开始同一个片段；`SkinnedMesh.updateInterval = 2` 让远处角色隔帧蒙皮。
-- **限制**：程序化人形是人偶（脸只有变形目标和眼球）；脚锁定的腿 IK 按 `createHumanoid` 的比例写死；物理动画混合是弹簧偏移，不是 Jolt 布娃娃；布料是 CPU 的位置动力学；光栅模式的透射是屏幕空间折射（与参考差距最大）；没有 RTX NTC 和神经材质（可选项，没做）。设计与偏离见 `docs/decisions/0014-p11-materials-characters.md`。
+- **站立转身**：两脚着地时身体朝向偏离落脚朝向 > 0.45 rad，最扭的脚抬起重新落脚（`FootLock.stepAngle/stepTime/stepHeight`，控制器选项 `standingTurnRate`），ADR 0021。**限制**：程序化人形是人偶（脸只有变形目标和眼球）；脚锁定的腿 IK 按 `createHumanoid` 的比例写死；物理动画混合是弹簧偏移，不是 Jolt 布娃娃；布料是 CPU 的位置动力学；光栅模式的透射是屏幕空间折射（与参考差距最大）；没有 RTX NTC 和神经材质（可选项，没做）。设计与偏离见 `docs/decisions/0014-p11-materials-characters.md`。
 
 **环境与特效（P12）**：`import { ParticleSystem, VolumetricClouds, Weather, WEATHER_PRESETS, Ocean, Terrain, Vegetation, createSpecies, WindField, GasSimulation, Destructible, voronoiFracture } from "nova"`。除地形/植被/破坏外都是 `renderer.effects.add(...)` 的屏幕空间效果（运行在 HDR 场景上，四种模式一致，不进光追和参考渲染器）。
 - **天气与昼夜**：`const weather = new Weather(renderer, { atmosphere, sun, timeOfDay: 9, dayDuration: 240 }); weather.setWeather("clear"); weather.transitionTo("rain", 12); onFrame(() => weather.update(time.delta, camera))`。预设 clear/partly/overcast/rain/storm/snow/fog；它驱动大气、云、雾、雨雪粒子、地面湿润与积雪（`renderer.surfaceWeather`，在光栅/混合/光追命中处的表面上生效）和曝光。示例 `38-weather`。
-- **粒子**：`renderer.effects.add(new ParticleSystem({ capacity, rate, shape, position, direction, speed, lifetime, colorStart, colorEnd, gravity, turbulence, wind, collision: { ground, depth, spheres }, streak, lit, shaders: { emit, update, render }, user }))`。发射/更新/渲染是三个 Slang 阶段（`lib/shaders/nova/particle_*.slang`，参数块在 `particledata.slang`），`shaders` 选项用项目 `shaders/` 里的文件替换任意一个；`readback()` 回读池。百万粒子约 1 ms GPU。示例 `37-particles`（含三个自定义阶段）。
+- **粒子**：`renderer.effects.add(new ParticleSystem({ capacity, rate, shape, position, direction, speed, lifetime, colorStart, colorEnd, gravity, turbulence, wind, collision: { ground, depth, spheres }, streak, lit, shaders: { emit, update, render }, user }))`。发射/更新/渲染是三个 Slang 阶段（`lib/shaders/nova/particle_*.slang`，参数块在 `particledata.slang`），`shaders` 选项用项目 `shaders/` 里的文件替换任意一个；`readback()` 回读池。百万粒子约 1 ms GPU。示例 `37-particles`（含三个自定义阶段）。粒子和拖尾把自己的运动写进运动矢量（DLSS/TAA 不拖影）；`mesh: "cube"|"icosphere"|"shard"|BufferGeometry` 让粒子变成实心小网格（逐粒子颜色、自转、受光）；`renderer.effects.add(new RibbonTrails({ lifetime, width, colorStart, colorEnd, blend }))` 加 `trails.create()` 得到一条带（`setPosition(x,y,z)` 每帧调用，或 `target` + `offset` 跟随物体）：剑光、弹道、速度线。示例 `47-trails`，设计见 `docs/decisions/0021-motion-vectors-trails-mesh-particles.md`。
 - **海洋 / 地形 / 植被 / 云**：`renderer.effects.add(new Ocean())`；`const terrain = new Terrain({ size: 4096, seed: 3 }); scene.add(terrain); const vegetation = new Vegetation({ terrain }); scene.add(vegetation);` 每帧 `terrain.update(camera); vegetation.update(camera, time.elapsed);`；`renderer.effects.add(new VolumetricClouds())`（用了 `Weather` 就不必）。`terrain.heightAt(x, z)` 取地面高度。示例 `39-ocean`、`40-terrain`，基准 `bench/scenes/b7-world`。
 - **烟火与破坏**：`new GasSimulation({ position, size, resolution })` + `addEmitter` / `explode`（`renderer.effects.add`）；`new Destructible(...)`（盒体 Voronoi 碎块 + Jolt）。示例 `41-volumes`、`42-destruction`。
 - **性能要点**：大量会变化的实例（植被）用 `mesh.traced = false` 留出光追结构（`Vegetation` 默认如此），否则每次实例数变化都整个重建 TLAS；地形着色有每帧时间预算。设计与偏离（无 NanoVDB、无 impostor/OMM、无网格粒子/粒子光源、地形不是 GPU RVT）见 `docs/decisions/0015-p12-environment-fx.md`、`docs/architecture/environment.md`。
 
-**打包与画质（P14）**：`nova package <项目> --verify` 做出 `.nova/package/<name>/`（可发给别人的文件夹；包里没有 `.ts`/`.slang`/`.pdb`，没有编译器）。打包版本 `data/game.pak` 存在即进入打包模式：写入只能到用户数据目录，着色器从档案预编译、后台预热。`nova.json` 的 `package` 段（版本、公司、图标、`record` 参数组）。`import { applyQuality, detectQuality, qualityPresets } from "nova"`：`applyQuality(renderer, "auto", scene)`，四档 low/medium/high/ultra，`preset=` 命令行或 `render.preset` 覆盖。`crash-test=<kind>` 选项故意崩溃。完整说明、与计划的偏离（zlib 档案、无加密、可选模块未交付）见 `docs/architecture/package.md` 和 `docs/decisions/0017-p14-packaging.md`；示例 `46-quality`。
+**打包与画质（P14）**：`nova package <项目> --verify` 做出 `.nova/package/<name>/`（可发给别人的文件夹；包里没有 `.ts`/`.slang`/`.pdb`，没有编译器）。打包版本 `data/game.pak` 存在即进入打包模式：写入只能到用户数据目录，着色器从档案预编译、后台预热。`nova.json` 的 `package` 段（版本、公司、图标、`record` 参数组）。`import { applyQuality, detectQuality, qualityPresets } from "nova"`：`applyQuality(renderer, "auto", scene)`，四档 low/medium/high/ultra，`preset=` 命令行或 `render.preset` 覆盖。nova.json 的 `"render": { "mode": "auto" }`（`nova new` 的三维模板就是这样）让 `applyQuality` 同时选渲染模式：`high`/`ultra` 且有 DXR 1.1 用混合光追，否则光栅；显式 `mode=` 总是优先。`crash-test=<kind>` 选项故意崩溃。完整说明、与计划的偏离（zlib 档案、无加密、可选模块未交付）见 `docs/architecture/package.md` 和 `docs/decisions/0017-p14-packaging.md`；示例 `46-quality`。
 
 **程序化与 AI 素材管线（P13）**：`import { noise, sdf, sdfToGeometry, extrude, lathe, lsystem, lsystemGeometry, mergeGeometries, scatter, poissonDisk, bakeTexture, patterns, Synth, synthPresets, roomImpulse, rt60, convolve, compareNoise, ProceduralGait, Spring } from "nova"`。完整说明 `docs/architecture/procgen.md`。
 - **只用代码做内容**：噪声 CPU 和 GPU 结果一致（`import nova.noise;`，`compareNoise` 自检）；SDF 建模再 `sdfToGeometry` 提取网格；`extrude`/`lathe`/`lsystemGeometry` 造网格；`scatter({ area, spacing, seed, height, rules, exclude })` 按规则放置；`bakeTexture` + `patterns` 烘焙程序化贴图。示例 `43-village`（整个村庄只靠代码）、`44-procgen`（工具箱）。大量实例用 `InstancedMesh`（树、岩石）。
 - **程序化音频**：`Synth` 节点图 `render(节点, 秒)` 出采样，`AudioSystem.createSound` 播放；`roomImpulse(physics, 声源, 听者)` 是光线追踪的房间脉冲响应（离线），`convolve` 加混响，`rt60` 求混响时间。示例 `45-procedural-audio`。物理世界是单例，多个房间要依次建、`dispose()`。
 - **素材生成与验证**：`nova asset gen <mock|comfyui|image3d|路径> <request.json> [--project 目录]` 走插件协议（stdin 请求 JSON → 生成器写文件 → stdout 最后一行 JSON 清单 → 导入 `assets/generated/<id>/` + 验证）；`nova asset validate <文件|目录>` 只验证（glTF/PNG/WAV 的规则清单见 procgen.md）。验证有错误时退出码 2。
 - **偏离**：没有 Steam Audio（自己的光线追踪声学，离线）；SDF 提取在 CPU；ComfyUI 和图生 3D 适配器需要外部服务，不在自动验收里。见 `docs/decisions/0016-p13-procedural-assets.md`。
+
+**纹理压缩**：glTF 和 `TextureLoader` 加载的贴图默认烘焙成块压缩（颜色/数据 BC7，只被法线槽用的法线图 BC5，z 在着色器里重建），不小于 256×256 且边长是 4 的倍数才压；`new GLTFLoader().compress = false`、`TextureLoader.compress = false`、nova.json `"assets": { "compressTextures": false }` 或 `nova cook <项目> compress=0` 关闭；自己做的 `DataTexture` 用 `compressTexture(tex)`。自研编码器在 `engine/asset/src/bcn.cpp`，策略和测量见 `docs/architecture/asset.md`、`docs/decisions/0024-block-compressed-textures.md`。
 
 **输入与平台**（`lib/nova/input.ts`、`lib/nova/app.ts`，见 `docs/architecture/input.md`）：
 - **手柄**：`input.gamepad(i)`（`isDown/wasPressed/wasReleased("a")`、`axis("leftx")`，摇杆带死区，扳机 0..1；`connected` 在收到第一个事件后为真）。

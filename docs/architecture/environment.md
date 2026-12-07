@@ -6,7 +6,8 @@
 
 | 模块 | 文件 | 说明 |
 |---|---|---|
-| 粒子 | `fx/particles.ts`、`particledata.slang`、`particle_emit/update/render.slang` | `ParticleSystem`：环形池（容量任意，百万级实测），每帧：更新（积分、力、阻力、湍流、风、地面/球/深度碰撞）→ 发射 → 原子累加到 `uint` 累加缓冲（带软深度测试，`streak` 拉成线）→ 解析（`color·exp(−T) + 辐射·(1−T)/深度`）。三个阶段各是一个 Slang 入口，共用 `particledata.slang` 里的参数块和 `Particle`（48 字节）。选项 `shaders: { emit, update, render }` 用项目 `shaders/` 里的文件替换任意阶段，`user: [4 个 float4]` 给自定义阶段传参。`readback()` 回读池（每槽 12 个 float）。**大粒子**（半径超过 12 像素、`maxRadius > 12` 且不是 `streak`）由入口 `splatBig` 画：每个粒子槽一个 64 线程的组一起扫它的屏幕范围（并按屏幕裁剪），小粒子仍是一个线程一个粒子的 `main`；整数累加与顺序无关，所以两条路径的结果逐位相同。以前一个线程独自扫完整个范围，400 个半径 400 像素的粒子要 118 ms，现在 3.6 ms（`lit` 与否没有差别：光照每个粒子只算一次，开销来自覆盖的像素数）。替换了 `shaders.render` 的系统不用 `splatBig`。 |
+| 粒子 | `fx/particles.ts`、`particledata.slang`、`particle_emit/update/render.slang` | `ParticleSystem`：环形池（容量任意，百万级实测），每帧：更新（积分、力、阻力、湍流、风、地面/球/深度碰撞）→ 发射 → 原子累加到 `uint` 累加缓冲（带软深度测试，`streak` 拉成线）→ 解析（`color·exp(−T) + 辐射·(1−T)/深度`）。三个阶段各是一个 Slang 入口，共用 `particledata.slang` 里的参数块和 `Particle`（48 字节）。选项 `shaders: { emit, update, render }` 用项目 `shaders/` 里的文件替换任意阶段，`user: [4 个 float4]` 给自定义阶段传参。`readback()` 回读池（每槽 12 个 float）。**大粒子**（半径超过 12 像素、`maxRadius > 12` 且不是 `streak`）由入口 `splatBig` 画：每个粒子槽一个 64 线程的组一起扫它的屏幕范围（并按屏幕裁剪），小粒子仍是一个线程一个粒子的 `main`；整数累加与顺序无关，所以两条路径的结果逐位相同。以前一个线程独自扫完整个范围，400 个半径 400 像素的粒子要 118 ms，现在 3.6 ms（`lit` 与否没有差别：光照每个粒子只算一次，开销来自覆盖的像素数）。替换了 `shaders.render` 的系统不用 `splatBig`。 **运动矢量**：每个粒子把"上一帧的位置"（这一帧的速度退一步，经 `prevViewProj` 投影）累加进 `motionAccum`（每像素 3 个 int：按光学深度加权的运动 x、y 和权重，`particlesplat.slang`），解析时按"粒子占像素的份额"（`max(1 − exp(−T)，粒子光亮占总亮度的比例)`）把像素的运动矢量 `ctx.motion` 向粒子的运动混合——快速粒子（火花、雨）不再带着背景的运动矢量，DLSS/FSR/TAA 的历史跟着粒子走，不拖影。自定义的 `shaders.render` 阶段不写 `motionAccum` 就保持原样（权重为 0 不改运动矢量）。**网格粒子**：选项 `mesh: "cube" \| "icosphere" \| "shard" \| BufferGeometry`（≤ 512 个三角形，单位半径）让每个粒子变成实心小网格，发射/力/碰撞和精灵粒子完全一样（`particle_mesh.slang`：每个粒子槽一个 64 线程的组、每线程若干三角形的软件光栅；`depthPass` 用 `InterlockedMax` 写每像素最近的 1/视深度键，`shadePass` 让赢得键的表面写颜色和自己的运动矢量，`resolve` 覆盖到场景色；不透明，对场景深度测试，`lit` 默认开：太阳 + 天空 + 环境光的漫反射，没有阴影；`lit: false` 时颜色是辐射量；朝向是每个粒子自己的随机轴 × `spin`，所以没有状态，上一帧的朝向可以直接算）。 |
+| 拖尾 | `fx/trails.ts`、`particlesplat.slang`、`trail_render.slang` | `RibbonTrails`（一个 `PostEffect`，同一外观的多条带）和 `RibbonTrail`（一条带：`setPosition(x, y, z)` 每帧调用，或 `target` + `offset` 跟随对象，`restart()` 断开，`release()`）。点保存在 CPU（头部点每帧加、移动超过 `minDistance` 才提交一个点，超过 `lifetime` 或 `maxPoints` 丢弃），GPU 每个线段一个 64 线程的组：线段两端投影到屏幕，像素到线段的距离除以插值半宽得到横向轮廓（`edgeSoftness`），相邻线段的分界面是过接头、垂直于平均切线的平面，所以不重叠不留缝（加性混合下重叠会在每个接头处出现亮珠）；宽度和颜色从头到尾（`width`、`colorStart` → `colorEnd`，按点的年龄/`lifetime`）渐变。`blend: "additive"`（只加光，几乎不加光学深度）或 `"alpha"`（也遮挡背后的东西）。和粒子共用同一个累加缓冲与解析（对场景深度做软淡出，写运动矢量），所以和粒子一样不拖影。头部是平头；两点式（剑身两边各一个点）的带状拖尾没有做。 |
 | 体积云 | `fx/clouds.ts`、`cloud_noise.slang`、`clouds.slang` | 云层（默认 1500–4200 m）：128³ 形状噪声 + 32³ 细节噪声 + 256² 天气图（首次使用时生成），射线步进（40 步）、5 个光线采样、多重散射倍频、双瓣 HG、粉糖项、按距离淡出。 |
 | 天气 | `fx/weather.ts`、`weatherfx.slang` | `Weather(renderer, { atmosphere, sun, … })`：`setWeather / transitionTo(name, seconds) / update(dt, camera)`；预设 clear、partly、overcast、rain、storm、snow、fog。驱动昼夜（太阳时刻、纬度、浑浊度、日照强度）、云、雾、雨/溅水/雪粒子、`renderer.surfaceWeather`（湿润、积雪、雨量，带速率）、曝光（`suggestedExposure × 日照^-0.75`）。表面效果在 `surface.slang`（光栅/混合）和 `rtscene.slang`（光追命中）里调用 `applyWeather`：积雪（朝上的面）、湿润变暗 + 粗糙度下降、水坑（法线压平）。 |
 | 海洋 | `fx/ocean.ts`、`ocean_fft.slang`、`ocean_render.slang` | 256² Tessendorf FFT（h0、频谱演化、行/列 IFFT、泡沫累积），两级 patch（默认 260 m / 37 m）；渲染见 ADR 0015 第 8 条。 |
@@ -18,6 +19,7 @@
 ## 性能经验（B7 与百万粒子）
 
 - **游戏线程 80 ms 的来源是 TLAS 重建**：约 4 万个植被实例随相机移动变化（每次重新摆放实例数就变），`SceneAccel.update` 每帧都把全部实例递给原生层整个重建。修复是 `Mesh.traced = false`（`Vegetation` 默认）：这些网格不进 TLAS，场景改变时 TLAS 只包含地形块。
+- **未追踪不等于没有阴影**：`traced = false` 的实例仍投太阳阴影——光追太阳阴影开着时，只把这些实例画进 CSM 作为补充（阴影遍多约 0.3 ms，resolve 多约 0.15 ms，B7 合计约 +0.4 ms），resolve 把光追射线和阴影图相乘（见 render.md 的“阴影”）。没有未追踪的投射体时不画。
 - **地形分块的开销是尖峰**：相机以 40 m/s 移动，每帧有几个新块要建、要着色。着色按时间预算（`textureBudgetMs`，第一块之后 1.5 ms）和上限（`texturesPerFrame`）摊开，远处的块纹理更小（level 0 为 128²，level ≤ 2 为 64²，更远 32²）。
 - **植被每帧最多重新摆放一个物种**：每次摆放都改变实例数，渲染器要重新打包整个布局。
 - 粒子百万级的 GPU 开销只有约 1 ms（`effects`），因为一个粒子就是一次原子加法；瓶颈是发射/更新的带宽。
@@ -25,9 +27,9 @@
 ## 与引擎其它部分的接口
 
 - `FrameData.weather`（`float4`：湿润、积雪、雨量）；`FRAME_DATA_FLOATS` = 124；`EnvData.weather` 把前两项打包给光线命中处使用。
-- `Mesh.traced`（新）：false 时只栅格化、不进加速结构。
-- `ParticleSystem.shaderFiles`：三个阶段当前使用的 Slang 文件（内置的以 `nova/` 开头）。
+- `Mesh.traced`（新）：false 时只栅格化、不进加速结构；它仍然投太阳阴影（补充阴影图），不出现在局部灯阴影、反射、GI 里。
+- `ParticleSystem.shaderFiles`：三个阶段当前使用的 Slang 文件（内置的以 `nova/` 开头）。`ParticleParams` 新增 `motionAccum`、`motion`、`mesh` 三个句柄，`ParticleSettings` 新增 `meshInfo`（共 100 个 float）；自定义阶段不用它们也能继续工作。
 
 ## 示例
 
-37 粒子（篝火、喷泉 + 深度碰撞、自定义更新的粒子群、自定义发射/渲染的圆环）、38 天气（晴→雨→雪）、39 海洋（漂移后潜入水下）、40 地形 + 植被 + 海 + 云的飞行、41 烟火与爆炸、42 破坏。基准：`bench/scenes/b7-world`、`bench/scenes/p12-particles`。
+37 粒子（篝火、喷泉 + 深度碰撞、自定义更新的粒子群、自定义发射/渲染的圆环）、38 天气（晴→雨→雪）、39 海洋（漂移后潜入水下）、40 地形 + 植被 + 海 + 云的飞行、41 烟火与爆炸、42 破坏、47 拖尾与网格粒子（剑的拖尾、弹道的加性带与烟带、碎石/碎块/火星网格粒子）。基准：`bench/scenes/b7-world`、`bench/scenes/p12-particles`。

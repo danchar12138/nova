@@ -10,6 +10,8 @@ std::atomic<bool> g_quit{false};
 std::atomic<bool> g_mouseDirty{false};
 std::atomic<bool> g_relative{false};
 std::atomic<bool> g_visible{true};
+std::atomic<bool> g_textDirty{false};
+std::atomic<bool> g_textOn{false};
 }  // namespace
 
 Result<void> appQuit() {
@@ -21,6 +23,16 @@ Result<void> windowSetMouse(bool relative, bool visible) {
     g_visible = visible;
     g_mouseDirty = true;
     return {};
+}
+Result<void> windowSetTextInput(bool on) {
+    g_textOn = on;
+    g_textDirty = true;
+    return {};
+}
+bool takeTextInputRequest(bool& on) {
+    if (!g_textDirty.exchange(false)) return false;
+    on = g_textOn.load();
+    return true;
 }
 bool appQuitRequested() { return g_quit.load(); }
 bool takeMouseRequest(bool& relative, bool& visible) {
@@ -34,6 +46,8 @@ void appReset() {
     g_mouseDirty = false;
     g_relative = false;
     g_visible = true;
+    g_textDirty = true;   // a reloaded script starts with text input off: tell the window
+    g_textOn = false;
 }
 
 }  // namespace nova::script::api

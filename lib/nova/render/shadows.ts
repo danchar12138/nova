@@ -39,6 +39,11 @@ export class CascadedShadows {
     active = false;
     /** True when the sun of this frame asks for contact shadows. */
     contactShadows = false;
+    /**
+     * True when the maps only hold the casters that are not in the ray tracing structure (`Mesh.traced = false`, e.g. `Vegetation`) and the
+     * sun's visibility is the product of the traced shadow ray and this map (the resolve pass multiplies them). False: the maps hold every caster.
+     */
+    supplement = false;
 
     constructor() {
         this.buffer = createBuffer({ size: SHADOW_DATA_FLOATS * 4, stride: SHADOW_DATA_FLOATS * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova shadow data" });
@@ -65,10 +70,12 @@ export class CascadedShadows {
 
     /**
      * Fits the cascades for this frame and uploads the shadow constants. `casters` are the shadow-casting meshes (used to extend
-     * the near plane so tall casters behind the slice still shadow it).
+     * the near plane so tall casters behind the slice still shadow it). `supplement`: the ray traced sun shadow is on and only the untraced
+     * casters go into the maps (no contact shadows then: the traced shadow and the maps are combined per pixel in the resolve pass).
      */
-    update(sun: DirectionalLight | null, camera: PerspectiveCamera | null, casters: Float32Array): void {
+    update(sun: DirectionalLight | null, camera: PerspectiveCamera | null, casters: Float32Array, supplement = false): void {
         this.active = false;
+        this.supplement = false;
         if (!sun || !sun.castShadow || !camera) {
             this.data.fill(0);
             this.buffer.write(this.data);
@@ -155,7 +162,8 @@ export class CascadedShadows {
         d[84] = sun.shadow.contactLength; d[85] = sun.shadow.contactThickness; d[86] = sun.shadow.softness; d[87] = sun.shadow.maxPenumbra;
         this.buffer.write(d);
         this.active = true;
-        this.contactShadows = sun.shadow.contactLength > 0;
+        this.supplement = supplement;
+        this.contactShadows = !supplement && sun.shadow.contactLength > 0;
     }
 
     /** The 6 inward-facing planes (xyz normal, w distance) of cascade `c`'s light box, for GPU culling of casters. */

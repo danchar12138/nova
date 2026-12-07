@@ -107,6 +107,8 @@ public:
     UiBox box(uint32_t doc, const std::string& id) const;
     /// True while the mouse pointer is over any interactive element of the UI (so the game can ignore the click).
     bool hovering() const;
+    /// True while a text field (input of a text type, textarea; not disabled) has the focus: the window should deliver typed text.
+    bool wantsTextInput() const;
 
 private:
     struct Impl;

@@ -506,6 +506,39 @@ v8::Local<v8::Value> toJs(Ctx& c, const script::api::ImageData& v) {
     return obj;
 }
 
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::CookedImage& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"width", "height", "levels", "format", "srgb", "data"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "width")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.width, what + ".width")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "height")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.height, what + ".height")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "levels")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.levels, what + ".levels")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "format")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.format, what + ".format")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "srgb")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.srgb, what + ".srgb")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "data")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.data, what + ".data")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::CookedImage& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "width", toJs(c, v.width));
+    setField(c, obj, "height", toJs(c, v.height));
+    setField(c, obj, "levels", toJs(c, v.levels));
+    setField(c, obj, "format", toJs(c, v.format));
+    setField(c, obj, "srgb", toJs(c, v.srgb));
+    setField(c, obj, "data", toJs(c, v.data));
+    return obj;
+}
+
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgContainerInfo& out, const std::string& what) {
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
@@ -1626,7 +1659,7 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::PlayDesc& out, const std::str
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
     v8::Local<v8::Object> obj = v.As<v8::Object>();
-    static const char* const known[] = {"sound", "volume", "pitch", "loop", "spatial", "position", "minDistance", "maxDistance", "rolloff"};
+    static const char* const known[] = {"sound", "volume", "pitch", "loop", "spatial", "position", "minDistance", "maxDistance", "rolloff", "bus"};
     if (!checkKnownFields(c, obj, known, what)) return false;
     v8::Local<v8::Value> f;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "sound")).ToLocal(&f)) return false;
@@ -1647,6 +1680,8 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::PlayDesc& out, const std::str
     if (!f->IsUndefined() && !fromJs(c, f, out.maxDistance, what + ".maxDistance")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "rolloff")).ToLocal(&f)) return false;
     if (!f->IsUndefined() && !fromJs(c, f, out.rolloff, what + ".rolloff")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "bus")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.bus, what + ".bus")) return false;
     return true;
 }
 
@@ -1661,6 +1696,34 @@ v8::Local<v8::Value> toJs(Ctx& c, const audio::PlayDesc& v) {
     setField(c, obj, "minDistance", toJs(c, v.minDistance));
     setField(c, obj, "maxDistance", toJs(c, v.maxDistance));
     setField(c, obj, "rolloff", toJs(c, v.rolloff));
+    setField(c, obj, "bus", toJs(c, v.bus));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, audio::ReverbDesc& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"wet", "room", "damping", "rampSeconds"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "wet")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.wet, what + ".wet")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "room")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.room, what + ".room")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "damping")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.damping, what + ".damping")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "rampSeconds")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.rampSeconds, what + ".rampSeconds")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const audio::ReverbDesc& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "wet", toJs(c, v.wet));
+    setField(c, obj, "room", toJs(c, v.room));
+    setField(c, obj, "damping", toJs(c, v.damping));
+    setField(c, obj, "rampSeconds", toJs(c, v.rampSeconds));
     return obj;
 }
 
@@ -2291,17 +2354,67 @@ void fn_imageDecode(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_imageCook(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 4) {
+        typeError(c, "imageCook(path, use, srgb, format) needs 4 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "imageCook(path)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "imageCook(use)")) return;
+    bool a2{};
+    if (!fromJs(c, args[2], a2, "imageCook(srgb)")) return;
+    std::string a3{};
+    if (!fromJs(c, args[3], a3, "imageCook(format)")) return;
+    auto r = api::imageCook(a0, a1, a2, a3);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_imageCompress(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 6) {
+        typeError(c, "imageCompress(rgba, width, height, use, srgb, format) needs 6 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::span<const uint8_t> a0{};
+    if (!fromJs(c, args[0], a0, "imageCompress(rgba)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "imageCompress(width)")) return;
+    uint32_t a2{};
+    if (!fromJs(c, args[2], a2, "imageCompress(height)")) return;
+    std::string a3{};
+    if (!fromJs(c, args[3], a3, "imageCompress(use)")) return;
+    bool a4{};
+    if (!fromJs(c, args[4], a4, "imageCompress(srgb)")) return;
+    std::string a5{};
+    if (!fromJs(c, args[5], a5, "imageCompress(format)")) return;
+    auto r = api::imageCompress(a0, a1, a2, a3, a4, a5);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 void fn_assetCook(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 2) {
-        typeError(c, "assetCook(path, scale) needs 2 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 3) {
+        typeError(c, "assetCook(path, scale, compress) needs 3 argument(s), got " + std::to_string(args.Length()));
         return;
     }
     std::string a0{};
     if (!fromJs(c, args[0], a0, "assetCook(path)")) return;
     double a1{};
     if (!fromJs(c, args[1], a1, "assetCook(scale)")) return;
-    auto r = api::assetCook(a0, a1);
+    bool a2{};
+    if (!fromJs(c, args[2], a2, "assetCook(compress)")) return;
+    auto r = api::assetCook(a0, a1, a2);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4112,6 +4225,20 @@ void fn_uiHovering(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_uiWantsText(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 0) {
+        typeError(c, "uiWantsText() needs 0 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    auto r = api::uiWantsText();
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 void fn_audioInit(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 1) {
@@ -4174,6 +4301,26 @@ void fn_audioLoadSound(const v8::FunctionCallbackInfo<v8::Value>& args) {
     std::string a1{};
     if (!fromJs(c, args[1], a1, "audioLoadSound(name)")) return;
     auto r = api::audioLoadSound(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_audioReplaceSound(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "audioReplaceSound(sound, bytes, name) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "audioReplaceSound(sound)")) return;
+    std::span<const uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "audioReplaceSound(bytes)")) return;
+    std::string a2{};
+    if (!fromJs(c, args[2], a2, "audioReplaceSound(name)")) return;
+    auto r = api::audioReplaceSound(a0, a1, a2);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4357,6 +4504,76 @@ void fn_audioSetMasterVolume(const v8::FunctionCallbackInfo<v8::Value>& args) {
     }
 }
 
+void fn_audioBus(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "audioBus(name, parent) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "audioBus(name)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "audioBus(parent)")) return;
+    auto r = api::audioBus(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_audioSetBusGain(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "audioSetBusGain(bus, gain, rampSeconds) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "audioSetBusGain(bus)")) return;
+    double a1{};
+    if (!fromJs(c, args[1], a1, "audioSetBusGain(gain)")) return;
+    double a2{};
+    if (!fromJs(c, args[2], a2, "audioSetBusGain(rampSeconds)")) return;
+    auto r = api::audioSetBusGain(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_audioSetBusReverb(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "audioSetBusReverb(bus, reverb) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "audioSetBusReverb(bus)")) return;
+    audio::ReverbDesc a1{};
+    if (!fromJs(c, args[1], a1, "audioSetBusReverb(reverb)")) return;
+    auto r = api::audioSetBusReverb(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_audioBusActive(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "audioBusActive(bus) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "audioBusActive(bus)")) return;
+    auto r = api::audioBusActive(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 void fn_audioUpdate(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 0) {
@@ -4475,6 +4692,21 @@ void fn_windowSetMouse(const v8::FunctionCallbackInfo<v8::Value>& args) {
     }
 }
 
+void fn_windowSetTextInput(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "windowSetTextInput(on) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    bool a0{};
+    if (!fromJs(c, args[0], a0, "windowSetTextInput(on)")) return;
+    auto r = api::windowSetTextInput(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
 }  // namespace
 
 void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> native) {
@@ -4514,6 +4746,8 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "fsWrite"), v8::Function::New(context, fn_fsWrite).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "fsList"), v8::Function::New(context, fn_fsList).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "imageDecode"), v8::Function::New(context, fn_imageDecode).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "imageCook"), v8::Function::New(context, fn_imageCook).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "imageCompress"), v8::Function::New(context, fn_imageCompress).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "assetCook"), v8::Function::New(context, fn_assetCook).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgSetBackend"), v8::Function::New(context, fn_vgSetBackend).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgBenchLoad"), v8::Function::New(context, fn_vgBenchLoad).ToLocalChecked()).Check();
@@ -4617,10 +4851,12 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "uiSetValue"), v8::Function::New(context, fn_uiSetValue).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "uiBox"), v8::Function::New(context, fn_uiBox).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "uiHovering"), v8::Function::New(context, fn_uiHovering).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiWantsText"), v8::Function::New(context, fn_uiWantsText).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "audioInit"), v8::Function::New(context, fn_audioInit).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "audioHasDevice"), v8::Function::New(context, fn_audioHasDevice).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "audioCreateSound"), v8::Function::New(context, fn_audioCreateSound).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "audioLoadSound"), v8::Function::New(context, fn_audioLoadSound).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "audioReplaceSound"), v8::Function::New(context, fn_audioReplaceSound).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "audioDestroySound"), v8::Function::New(context, fn_audioDestroySound).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "audioSoundDuration"), v8::Function::New(context, fn_audioSoundDuration).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "audioPlay"), v8::Function::New(context, fn_audioPlay).ToLocalChecked()).Check();
@@ -4632,6 +4868,10 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "audioSourceInfo"), v8::Function::New(context, fn_audioSourceInfo).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "audioSetListener"), v8::Function::New(context, fn_audioSetListener).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "audioSetMasterVolume"), v8::Function::New(context, fn_audioSetMasterVolume).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "audioBus"), v8::Function::New(context, fn_audioBus).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "audioSetBusGain"), v8::Function::New(context, fn_audioSetBusGain).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "audioSetBusReverb"), v8::Function::New(context, fn_audioSetBusReverb).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "audioBusActive"), v8::Function::New(context, fn_audioBusActive).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "audioUpdate"), v8::Function::New(context, fn_audioUpdate).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "audioActive"), v8::Function::New(context, fn_audioActive).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "audioRender"), v8::Function::New(context, fn_audioRender).ToLocalChecked()).Check();
@@ -4640,6 +4880,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "simHold"), v8::Function::New(context, fn_simHold).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "appQuit"), v8::Function::New(context, fn_appQuit).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "windowSetMouse"), v8::Function::New(context, fn_windowSetMouse).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "windowSetTextInput"), v8::Function::New(context, fn_windowSetTextInput).ToLocalChecked()).Check();
 }
 
 }  // namespace nova::script

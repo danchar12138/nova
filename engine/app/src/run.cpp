@@ -750,10 +750,14 @@ int runProject(const std::vector<std::string>& args) {
             std::string what = params.value("what", "all");
             nlohmann::json out = {{"reloaded", nlohmann::json::array()}, {"skipped", nlohmann::json::array()}};
             if (what != "ts" && what != "shaders" && what != "assets" && what != "all") return bad("reload.what must be ts, shaders, assets or all");
-            // Assets are loaded by the script (through the cook cache), so reloading the script re-reads every asset that changed on disk.
-            if ((what == "ts" || what == "all" || what == "assets") && scriptHost) {
+            // Assets are reloaded in place by the script runtime (lib/nova/assets/hot.ts); the file watcher does the same for every changed file by itself.
+            if ((what == "ts" || what == "all") && scriptHost) {
                 scriptHost->requestReload();
-                out["reloaded"].push_back(what == "assets" ? "assets (the script re-runs and loads changed files again)" : "ts");
+                out["reloaded"].push_back("ts");
+            }
+            if ((what == "assets" || what == "all") && scriptHost) {
+                scriptHost->requestAssetReload();
+                out["reloaded"].push_back("assets (textures, models and sounds are reloaded in place)");
             }
             if ((what == "shaders" || what == "all") && gpuLayer) { gpuLayer->reloadAllShaders(); out["reloaded"].push_back("shaders"); }
             req.respond(out.dump());
@@ -833,6 +837,8 @@ int runProject(const std::vector<std::string>& args) {
         if (scriptHost) {
             bool relative = false, visible = true;
             if (window && scriptHost->takeMouseRequest(relative, visible)) window->setMouseMode(relative, visible);
+            bool textOn = false;
+            if (window && scriptHost->takeTextInputRequest(textOn)) window->setTextInput(textOn);
             if (scriptHost->quitRequested()) quitRequested = true;   // the game called quit()
         }
         if (quitRequested) break;

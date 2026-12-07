@@ -122,6 +122,15 @@ struct MaterialData
 };
 static const uint kTexBaseColor = 0u, kTexMetalRough = 1u, kTexNormal = 2u, kTexOcclusion = 3u, kTexEmissive = 4u, kTexCoat = 5u, kTexHeight = 6u, kTexDetailNormal = 7u, kTexSubsurface = 8u;
 static const uint kMatVertexColors = 4u;
+static const uint kMatNormalRG = 8u;   // the normal map is BC5: only x and y are stored, z is rebuilt
+/// Tangent-space normal of a normal-map sample (rgb as read). BC5 maps (kMatNormalRG) have no blue channel: z = sqrt(1 - x^2 - y^2).
+float3 matNormalFromSample(MaterialData m, float3 texel)
+{
+    float3 tn = texel * 2.0 - 1.0;
+    if ((m.flags & kMatNormalRG) != 0u)
+        tn.z = sqrt(saturate(1.0 - dot(tn.xy, tn.xy)));
+    return tn;
+}
 static const uint kModelStandard = 0u, kModelSkin = 1u, kModelHair = 2u, kModelEye = 3u, kModelCloth = 4u;
 
 // ---- lights (StructuredBuffer<LightData>) ----------------------------------------------------------------------------
@@ -147,6 +156,13 @@ struct LightData
     uint pad2;
     float4 pad3;
 };
+
+// Motion in uv units (shared by the resolve pass and the forward pass) (where this pixel was in the previous frame = uv + motion). Both frames are compared without jitter.
+float2 motionVector(FrameData f, float2 pixelNdc, float4 prevClip)
+{
+    float2 currentNdc = pixelNdc - f.jitter.xy * f.screen.zw * float2(2, -2);
+    return (prevClip.xy / prevClip.w - currentNdc) * float2(0.5, -0.5);
+}
 
 // ---- helpers ---------------------------------------------------------------------------------------------------------
 float3 octDecode(float2 e)

@@ -35,6 +35,7 @@ import { Atmosphere } from "./atmosphere";
 import { VolumetricFog } from "./fog";
 import { PostResources, PostStack, type PhysicalCameraSettings, type PostContext, type PostEffect } from "./post";
 import { ForwardHaze } from "./haze";
+import { LightGrid, MAX_CULLED_LIGHTS, type LightCullingMode } from "./lights";
 import { installDefaultPostEffects } from "./post/index";
 import { HistogramExposure } from "./exposure";
 import { registerRenderParams, type RenderParamBinding } from "./renderparams";
@@ -53,8 +54,24 @@ export const NoToneMapping = 0, LinearToneMapping = 1, ReinhardToneMapping = 2, 
  * renderer.toneMapping = CustomToneMapping;   // accepted, but renders as ACES
  */
 export const CustomToneMapping = 5, AgXToneMapping = 6, NeutralToneMapping = 7;
+/**
+ * nova's own tone mapping constant 8: the ACES 2.0 output transform (Hellwig JMh appearance model, tone scale on lightness, chroma compression and
+ * gamut mapping; SDR, see docs/architecture/post.md). Not the default (that stays the Hill fit {@link ACESFilmicToneMapping}); a little costlier.
+ * `nova.json` `"render": { "toneMapping": "aces2" }` and `nova ctl set render.toneMapping=aces2` select it too (names: aces, aces2, agx, neutral, linear).
+ *
+ * @example
+ * renderer.toneMapping = ACES2ToneMapping;
+ */
+export const ACES2ToneMapping = 8;
+/** The tone mapping names of `nova.json` and the `render.toneMapping` parameter, with their constants. */
+const TONE_MAPPING_NAMES: Record<string, number> = {
+    aces: ACESFilmicToneMapping, aces2: ACES2ToneMapping, agx: AgXToneMapping, neutral: NeutralToneMapping, linear: LinearToneMapping, none: NoToneMapping,
+};
 /** A tone mapping mode: one of the Three.js constants such as {@link ACESFilmicToneMapping}, assigned to `Renderer.toneMapping`. */
 export type ToneMapping = number;
+
+/** Instance flag (render-side only): casts a shadow but is not in the ray tracing structure (`Mesh.traced = false`); the shadow maps of the ray traced sun only draw these. */
+const INSTANCE_UNTRACED_CASTER = 128;
 
 /** Halton low-discrepancy sequence value of `index` in `base`. */
 function halton(index: number, base: number): number {
@@ -126,6 +143,8 @@ function growBuffer(current: GpuBuffer | null, bytes: number, name: string, stri
 const INSTANCE_CHUNK = 32;
 /** Top bit of the forward draw's instance index: the draw is a blended one that applies fog and aerial perspective itself (nova/forward `kHazeFlag`). */
 const HAZE_FLAG = 0x80000000;
+/** Second-from-top bit of the forward draw's instance index: the draw writes the object's motion vector instead of shading (nova/forward `kMotionFlag`). */
+const MOTION_FLAG = 0x40000000;
 
 /** Where a mesh's instances live in the packed instance array and what was true about it when they were packed. */
 interface MeshSlot {
@@ -162,7 +181,7 @@ export class Renderer {
     private scale = 1;
     private upscalerName: Upscaler = "taa";
     private qualityName: UpscalerQuality = "quality";
-    toneMapping: ToneMapping = ACESFilmicToneMapping;
+    toneMapping: ToneMapping = TONE_MAPPING_NAMES[String(renderConfig.extra.toneMapping ?? renderConfig.extra.tonemapping ?? "aces").toLowerCase()] ?? ACESFilmicToneMapping;
     /** Multiplier applied to scene radiance before tone mapping (Three.js `toneMappingExposure`). */
     toneMappingExposure = 1;
     /**
@@ -251,6 +270,24 @@ export class Renderer {
      * objects in the scene (forward pass) need the shadow maps, so scenes that have some keep them. Off: cascaded shadow maps with PCSS.
      */
     rayTracedShadows = (renderConfig.extra.rtShadows as boolean | undefined) ?? true;
+    /**
+     * How the lighting finds the local lights (point, spot, rectangle) of a pixel in the raster and hybrid modes: "clustered" bins the lights
+     * into a screen tile by depth slice grid (compute pass `lightcull`) and every pixel visits only the lights that reach its cluster, which
+     * gives the same image as the loop over all lights; "off" loops over every light; "auto" (default) clusters when the scene has at least
+     * `lightCullingMinLights` lights (small scenes pay nothing). Orthographic cameras and more than 16384 lights use the plain loop.
+     *
+     * @example
+     * renderer.lightCulling = "clustered";   // force the grid (tests); "off" for the plain loop
+     */
+    lightCulling: LightCullingMode = ((renderConfig.extra.lightCulling as LightCullingMode | undefined) ?? "auto");
+    /** Light count from which `lightCulling = "auto"` clusters the lights. */
+    lightCullingMinLights = 16;
+    private readonly lightGrid = new LightGrid();
+    private lightGridActive = false;
+    private lightGridLights = 0;
+    private lightGridProjection = new Float32Array(16);
+    private lightGridNear = 0.1;
+    private lightGridFar = 1000;
     private projFocal: [number, number] = [1, 1];
     private perspective = true;
     private sceneY: [number, number] | null = null;
@@ -318,6 +355,8 @@ export class Renderer {
     private cachedCasters = new Float32Array(0);
     /** Position in `cachedCasters` (in records of 4 floats) of every instance record that casts shadows, -1 for the others. */
     private casterPos = new Int32Array(0);
+    /** Instances that cast shadows but are not traced (see `INSTANCE_UNTRACED_CASTER`). */
+    private untracedCasters = 0;
     private cachedTriangles = 0;
     private forwardCache: Array<{ index: number; indexCount: number; material: Material; center: Vector3; radius: number }> = [];
     private cullCapacity = 0;
@@ -408,6 +447,7 @@ export class Renderer {
             .custom("visibility", () => this.runVisibility())
             .custom("ao", () => this.runAo())
             .custom("restir", () => this.runRestir())
+            .custom("lightcull", () => this.runLightCull())
             .custom("resolve", () => this.runResolve())
             .custom("ptaccum", () => this.runPtAccumulate())
             .custom("hybrid", () => this.runHybrid())
@@ -450,8 +490,17 @@ export class Renderer {
                 this.denoiser = v;
             }, options: { description: "hybrid/pt denoiser: auto | rr | nrd" } },
             { name: "render.scale", get: () => this.renderScale, set: (v: number) => { this.renderScale = v; }, options: { min: 0.25, max: 1, step: 0.05, description: "fraction of the output resolution the scene renders at" } },
+            { name: "render.toneMapping", get: () => Object.keys(TONE_MAPPING_NAMES).find((k) => TONE_MAPPING_NAMES[k] === this.toneMapping) ?? "aces", set: (v: string) => {
+                const t = TONE_MAPPING_NAMES[String(v).toLowerCase()];
+                if (t === undefined) throw new NovaError("NV-CTL-0001", `render.toneMapping: expected ${Object.keys(TONE_MAPPING_NAMES).join(", ")}, got '${v}'`);
+                this.toneMapping = t;
+            }, options: { description: "tone mapping: aces (default, Hill fit) | aces2 (ACES 2.0 output transform) | agx | neutral | linear" } },
             { name: "render.exposure", get: () => this.toneMappingExposure, set: (v: number) => { this.toneMappingExposure = v; }, options: { min: 0, max: 64, step: 0.1, description: "exposure multiplier before tone mapping" } },
             { name: "render.pt.bounces", get: () => this.pt.bounces, set: (v: number) => { this.pt.bounces = Math.round(v); }, options: { min: 1, max: 16, step: 1, description: "path tracer bounces after the first surface" } },
+            { name: "render.lightCulling", get: () => this.lightCulling, set: (v: string) => {
+                if (v !== "auto" && v !== "clustered" && v !== "off") throw new NovaError("NV-CTL-0001", `render.lightCulling: expected auto, clustered or off, got '${v}'`);
+                this.lightCulling = v;
+            }, options: { description: "local light lookup: auto | clustered | off (plain loop over every light)" } },
             flag("render.autoExposure", () => this.autoExposure, (v) => { this.autoExposure = v; }, "automatic exposure"),
             flag("render.gi", () => this.giState?.enabled ?? extra["gi"]?.enabled ?? true, (v) => { this.gi.enabled = v; }, "DDGI probe global illumination"),
             flag("render.ao", () => this.aoState?.enabled ?? extra["ao"]?.enabled ?? true, (v) => { this.ao.enabled = v; }, "ambient occlusion (GTAO)"),
@@ -761,6 +810,7 @@ export class Renderer {
         this.environments.dispose();
         this.forwardPipelines.clear();
         this.haze?.dispose();
+        this.lightGrid.dispose();
         this.shadows.dispose();
         for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.canvasHdr, this.hudless, this.hudlessHdr, this.dfg, this.motion, ...this.taaTextures]) t?.dispose();
         this.linearClamp.dispose();
@@ -806,7 +856,7 @@ export class Renderer {
         this.visibility = createTexture({ width: w, height: h, format: "rg32uint", usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "nova visibility" });
         this.depth = createTexture({ width: w, height: h, format: "depth32float", usage: TextureUsage.DepthStencil | TextureUsage.Sampled, name: "nova depth" });
         this.hdr = createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova hdr" });
-        this.motion = createTexture({ width: w, height: h, format: "rg16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova motion" });
+        this.motion = createTexture({ width: w, height: h, format: "rg16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova motion" });
         this.taaReset = true;
     }
 
@@ -962,7 +1012,7 @@ export class Renderer {
                 if (!prev) { prev = mesh.matrixWorld.elements.slice(); this.prevWorlds.set(mesh.id, prev); }
                 const slot: MeshSlot = {
                     start: n, count, version: mesh.worldVersion, moving: false, geo, forward, opaque: !forward && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, traced: mesh.traced, materialIndex: slotOfMaterial.get(mesh.material.id)!,
-                    flags: mesh.rayOnly ? 0 : (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 : 0), sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
+                    flags: mesh.rayOnly ? 0 : (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 | (mesh.traced ? 0 : INSTANCE_UNTRACED_CASTER) : 0), sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
                     parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
                 };
                 this.slots.push(slot);
@@ -1050,6 +1100,8 @@ export class Renderer {
             }
             this.cachedCasters = list;
             this.casterPos = positions;
+            this.untracedCasters = 0;
+            for (const slot of this.slots) if (slot.flags & INSTANCE_UNTRACED_CASTER) this.untracedCasters += slot.count;
         } else if (incremental) {
             // Same layout: the casters keep their places in the list, the ones whose record was packed again get their sphere updated.
             const list = this.cachedCasters, positions = this.casterPos;
@@ -1157,8 +1209,10 @@ export class Renderer {
         this.lightBuffer.write(lightFloats);
 
         this.rtSun = shadowsOn && this.rayTracedShadows && SceneAccel.supported && this.modeName !== "reference" && this.forwardList.length === 0;
-        const maps = shadowsOn && !this.rtSun;
-        this.shadows.update(maps ? sunLight : null, maps ? (camera as PerspectiveCamera) : null, this.cachedCasters);
+        // Ray traced sun: the maps only add the casters the structure does not hold (vegetation); everything else is traced.
+        const supplement = this.rtSun && this.untracedCasters > 0;
+        const maps = shadowsOn && (!this.rtSun || supplement);
+        this.shadows.update(maps ? sunLight : null, maps ? (camera as PerspectiveCamera) : null, this.cachedCasters, supplement);
         // Culling views: 0 = camera, 1..4 = shadow cascades.
         const planes = this.cullPlanes;
         frustum.planes.forEach((pl, i) => { planes.set([pl.normal.x, pl.normal.y, pl.normal.z, pl.constant], i * 4); });
@@ -1225,6 +1279,16 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[20] = this.hybridLike && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         new Uint32Array(this.envData.buffer)[17] = this.refractive ? this.refraction.ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         new Uint32Array(this.envData.buffer)[23] = (Math.round(Math.min(1, Math.max(0, this.surfaceWeather.wetness)) * 65535) | (Math.round(Math.min(1, Math.max(0, this.surfaceWeather.snow)) * 65535) << 16)) >>> 0;
+        // Clustered light culling (raster and hybrid lighting): the grid is filled by the `lightcull` pass before resolve.
+        this.lightGridActive = this.lightCulling !== "off" && this.perspective && this.modeName !== "reference" && lightCount <= MAX_CULLED_LIGHTS
+            && lightCount >= (this.lightCulling === "clustered" ? 1 : Math.max(1, this.lightCullingMinLights)) && (this.instanceCount > 0 || this.forwardList.length > 0 || this.virtualGeometry.active);
+        if (this.lightGridActive) {
+            this.lightGridLights = lightCount;
+            this.lightGridProjection.set(proj.elements);
+            this.lightGridNear = (camera as PerspectiveCamera).near ?? 0.1;
+            this.lightGridFar = (camera as PerspectiveCamera).far ?? 1000;
+        }
+        new Uint32Array(this.envData.buffer)[25] = this.lightGridActive ? this.lightGrid.reserve([this.renderWidth, this.renderHeight], lightCount) : 0xffffffff;
         this.hazePrefix = this.hazeEffects();
         new Uint32Array(this.envData.buffer)[24] = this.hazePrefix ? (this.haze ??= new ForwardHaze()).tableIndex : 0xffffffff;
         this.envBuffer!.write(this.envData);
@@ -1314,7 +1378,7 @@ export class Renderer {
         this.cullResetPipeline.dispatchThreads({ ...common, view: 0, flagMask: 0, frustumTest: 0 }, [cap * views]);
         this.cullPipeline.dispatchThreads({ ...common, view: 0, flagMask: 32, frustumTest: this.frustumCulling ? 1 : 0 }, [this.instanceCount]);
         for (let c = 0; this.shadows.active && c < CASCADES; c++) {
-            this.cullPipeline.dispatchThreads({ ...common, view: 1 + c, flagMask: 16, frustumTest: 1 }, [this.instanceCount]);
+            this.cullPipeline.dispatchThreads({ ...common, view: 1 + c, flagMask: this.shadows.supplement ? INSTANCE_UNTRACED_CASTER : 16, frustumTest: 1 }, [this.instanceCount]);
         }
     }
 
@@ -1471,6 +1535,12 @@ export class Renderer {
     /** Settings of ReSTIR DI (hybrid mode): candidates per pixel, light grid, emissive meshes as lights. */
     get restir(): RestirSettings { return this.restirDI.settings; }
 
+    /** Bins the local lights into the cluster grid the resolve and forward lighting read (see {@link lightCulling}). */
+    private runLightCull(): void {
+        if (!this.lightGridActive) return;
+        this.lightGrid.build(this.frameBuffer!, this.lightBuffer!, this.lightGridLights, [this.renderWidth, this.renderHeight], this.lightGridProjection, this.lightGridNear, this.lightGridFar);
+    }
+
     private runResolve(): void {
         if (this.modeName === "reference") return;
         this.ensureDfg();
@@ -1523,17 +1593,18 @@ export class Renderer {
         this.hybridReset = false;
     }
 
-    private forwardPipeline(material: Material): GraphicsPipeline {
+    /** The pipeline of a forward object: shading into the HDR target, or (`motion`) writing its motion vector into the motion target (same shader, `kMotionFlag`). */
+    private forwardPipeline(material: Material, motion = false): GraphicsPipeline {
         const slang = material instanceof SlangMaterial;
         const file = slang ? material.file : "nova/forward_standard.slang";
         const blend = material.transparent || this.refractsInForward(material) ? "alpha" : "none";
         const depthWrite = slang ? material.depthWrite && !material.transparent : false;
-        const key = `${file}|${blend}|${depthWrite}`;
+        const key = `${file}|${blend}|${depthWrite}|${motion}`;
         let p = this.forwardPipelines.get(key);
         if (!p) {
             p = createGraphicsPipeline({
-                file, vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: ["rgba16float"], depthFormat: "depth32float", cull: "none",
-                blend, depthTest: true, depthWrite, depthCompare: "greaterequal", name: `forward ${file}`,
+                file, vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: [motion ? "rg16float" : "rgba16float"], depthFormat: "depth32float", cull: "none",
+                blend, depthTest: true, depthWrite: motion ? false : depthWrite, depthCompare: "greaterequal", name: `forward ${motion ? "motion " : ""}${file}`,
             });
             this.forwardPipelines.set(key, p);
         }
@@ -1551,6 +1622,14 @@ export class Renderer {
         const blended = (m: Material): boolean => m.transparent || this.refractsInForward(m);
         const list = this.forwardList.slice().sort((a, b) => Number(blended(a.material)) - Number(blended(b.material)) || (blended(a.material) ? b.distance - a.distance : a.distance - b.distance));
         let captured = false, hazed = false;
+        const paramsOf = (item: { index: number; material: Material }, instanceIndex: number): Record<string, unknown> => {
+            const params: Record<string, unknown> = { engine: { ...engine, instanceIndex: instanceIndex >>> 0 } };
+            if (item.material instanceof SlangMaterial) {
+                const mp = typeof item.material.params === "function" ? item.material.params() : item.material.params;
+                if (Object.keys(mp).length > 0) params.material = mp;
+            }
+            return params;
+        };
         const engine = {
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
             shadow: this.shadows.dataBuffer, dfg: this.dfg, linearClamp: this.linearClamp, exposureState: this.exposureState,
@@ -1568,14 +1647,11 @@ export class Renderer {
                 this.refraction.capture(this.hdr, this.linearClamp);
                 captured = true;
             }
-            const pipeline = this.forwardPipeline(m);
-            const params: Record<string, unknown> = { engine: { ...engine, instanceIndex: (item.index | hazeBit) >>> 0 } };
-            if (m instanceof SlangMaterial) {
-                const mp = typeof m.params === "function" ? m.params() : m.params;
-                if (Object.keys(mp).length > 0) params.material = mp;
-            }
-            pipeline.draw(params, { targets: [this.hdr], depth: this.depth, vertexCount: item.indexCount });
+            this.forwardPipeline(m).draw(paramsOf(item, item.index | hazeBit), { targets: [this.hdr], depth: this.depth, vertexCount: item.indexCount });
         }
+        // Motion vectors of the forward objects (TAA, DLSS, FSR and the denoiser reproject by them): the same draws in the same order into the
+        // motion target, where a blended surface takes the vector over in proportion to how much of the pixel it covers (see nova/forward).
+        for (const item of list) this.forwardPipeline(item.material, true).draw(paramsOf(item, item.index | MOTION_FLAG), { targets: [this.motion], depth: this.depth, vertexCount: item.indexCount });
     }
 
     /** Camera constants of this frame in the layout of the native "streamline.frame" pass (see engine/app/include/nova/app/upscaling.h). */
@@ -1751,7 +1827,7 @@ export class Renderer {
     private runTonemap(): void {
         const t = this.toneMapping;
         const source = this.postResult ?? this.sceneColor;
-        const mode = t === NoToneMapping || t === LinearToneMapping ? 0 : t === AgXToneMapping ? 2 : t === NeutralToneMapping ? 3 : 1;
+        const mode = t === NoToneMapping || t === LinearToneMapping ? 0 : t === AgXToneMapping ? 2 : t === NeutralToneMapping ? 3 : t === ACES2ToneMapping ? 4 : 1;
         this.tonemapPipeline.dispatchThreads({
             input: source, output: (this.uiLayer ? this.hudlessTarget(false) : this.canvas).uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, peakNits: 203, frame: this.modeName === "reference" ? 0 : this.frameIndex,
         }, [this.width, this.height]);

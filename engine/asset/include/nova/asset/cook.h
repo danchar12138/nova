@@ -37,7 +37,13 @@ struct CookReport {
 struct CookOptions {
     /// Uniform scale applied to the whole model (cooked meshes are in meters).
     float scale = 1.0f;
+    /// Cook the textures of the model block-compressed (BC7 colour and data, BC5 normals, BC4 occlusion masks) when they qualify
+    /// (docs/architecture/asset.md); false keeps RGBA8 + mips. nova.json: `assets.compressTextures`.
+    bool compressTextures = true;
 };
+
+/// `assets.compressTextures` of `<projectDir>/nova.json` (true when the file or the key is absent).
+bool projectCompressTextures(const std::filesystem::path& projectDir);
 
 /// Cooks `source` (.gltf or .glb) into `output`. The report is also embedded in the baked file.
 Result<CookReport> cookGltf(const std::filesystem::path& source, const std::filesystem::path& output, const CookOptions& options = {});

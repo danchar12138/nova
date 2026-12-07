@@ -5,6 +5,9 @@ import type { ParamValues } from "../gpu";
 import type { Texture } from "./texture";
 
 let nextMaterialId = 1;
+// Every material that is still alive (weakly): asset hot reload finds the materials that use a reloaded texture and bumps their version.
+let liveRefs: WeakRef<Material>[] = [];
+let livePruneAt = 256;
 
 /**
  * Face culling sides (Three.js values): 0 draws the front faces, 1 the back faces, 2 both.
@@ -60,6 +63,14 @@ export class Material {
 
     set needsUpdate(v: boolean) { if (v) this.version++; }
 
+    constructor() {
+        liveRefs.push(new WeakRef(this));
+        if (liveRefs.length >= livePruneAt) {
+            liveRefs = liveRefs.filter((r) => r.deref() !== undefined);
+            livePruneAt = Math.max(256, liveRefs.length * 2);
+        }
+    }
+
     /** Sets several properties at once (used by constructors). Unknown names throw, so typos are caught. */
     setValues(values: Record<string, unknown> | undefined): void {
         if (!values) return;
@@ -83,6 +94,21 @@ export class Material {
         return m;
     }
     dispose(): void { this.version++; }
+}
+
+/**
+ * Engine internal: the materials that are alive right now (asset hot reload uses it to find the users of a texture).
+ *
+ * @example
+ * const users = liveMaterials().filter((m) => (m as MeshStandardMaterial).map === texture);
+ */
+export function liveMaterials(): Material[] {
+    const out: Material[] = [];
+    for (const r of liveRefs) {
+        const m = r.deref();
+        if (m) out.push(m);
+    }
+    return out;
 }
 
 /** Unlit color (and optional texture). Useful for debug visuals; ignores lights. */

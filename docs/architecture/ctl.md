@@ -24,7 +24,7 @@
 | `perf.get` | | CPU 分段、每个 pass 的 GPU 耗时（和同一帧的 `gpu_ms` 总时间）、显存、内存、GPU 对象数 |
 | `graph.get` | | 所有 `RenderGraph` 及其 pass |
 | `log.tail` | `n?, level?` | 最近的日志记录 |
-| `reload` | `what: ts\|shaders\|assets\|all` | 手动热重载 |
+| `reload` | `what: ts\|shaders\|assets\|all` | 手动热重载（`assets`：原地重载已加载的贴图、模型、声音，不重跑脚本） |
 | `state.hash` | | `{hash, frame, states}`：`registerState` 登记的状态 + 帧号 + `nova.random` 状态的 FNV-1a 64 位哈希 |
 | `quit` | | 正常退出 |
 

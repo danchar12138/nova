@@ -12,6 +12,7 @@ import { Group, Object3D } from "../scene/object3d";
 import { DirectionalLight, PointLight, SpotLight } from "../scene/light";
 import { Texture } from "../scene/texture";
 import { NovaError } from "../errors";
+import { copyMaterialInto, trackAsset } from "./hot";
 
 // ---- baked file --------------------------------------------------------------------------------------------------------
 
@@ -41,7 +42,7 @@ interface BakedMaterial {
     textures: { baseColor?: BakedSlot; metalRough?: BakedSlot; normal?: BakedSlot; occlusion?: BakedSlot; emissive?: BakedSlot };
 }
 interface BakedTexture {
-    name: string; width: number; height: number; mips: number; srgb: boolean; offset: number; size: number;
+    name: string; width: number; height: number; mips: number; srgb: boolean; offset: number; size: number; format?: "rgba8" | "bc7" | "bc5" | "bc4";
     wrapS: "repeat" | "clamp" | "mirror"; wrapT: "repeat" | "clamp" | "mirror"; magFilter: "nearest" | "linear";
 }
 interface BakedNode {
@@ -66,7 +67,7 @@ export class BakedGeometry extends BufferGeometry {
     readonly isBakedGeometry = true;
     private materialized = false;
 
-    constructor(readonly bakedVertices: Float32Array, readonly bakedIndices: Uint32Array, min: number[], max: number[]) {
+    constructor(public bakedVertices: Float32Array, public bakedIndices: Uint32Array, min: number[], max: number[]) {
         super();
         this.type = "BakedGeometry";
         this.boundingBox = new Box3(new Vector3(...min), new Vector3(...max));
@@ -95,6 +96,17 @@ export class BakedGeometry extends BufferGeometry {
         this.attributes.tangent = new BufferAttribute(tan, 4);
         this.attributes.uv1 = new BufferAttribute(uv1, 2);
         this.index = new BufferAttribute(this.bakedIndices, 1);
+    }
+    /** Takes the vertex data and bounds of `other` (asset hot reload): this geometry object stays valid for every mesh that uses it, and the renderer uploads the new data. */
+    replaceWith(other: BakedGeometry): void {
+        this.bakedVertices = other.bakedVertices;
+        this.bakedIndices = other.bakedIndices;
+        this.boundingBox = other.boundingBox!.clone();
+        this.boundingSphere = other.boundingSphere!.clone();
+        this.attributes = {};
+        this.index = null;
+        this.materialized = false;
+        this.version++;
     }
     getAttribute(name: string): BufferAttribute | undefined { this.materialize(); return this.attributes[name]; }
     hasAttribute(name: string): boolean { this.materialize(); return name in this.attributes; }
@@ -138,6 +150,8 @@ function readBaked(buffer: ArrayBuffer): { header: BakedHeader; blob: ArrayBuffe
 export class GLTFLoader {
     /** Uniform scale applied while cooking (cooked meshes are in meters; 1 keeps the file's units). */
     scale = 1;
+    /** Block-compress the textures (BC7 colour and data, BC5 normals, BC4 occlusion; images of at least 256 x 256 texels with sides that are multiples of 4). `false` keeps rgba8 with mips, for example when you blend or read `texture.data` on the CPU. nova.json `assets.compressTextures: false` turns it off for the whole project. */
+    compress = true;
 
     async loadAsync(url: string): Promise<GLTF> {
         return this.parse(url);
@@ -152,12 +166,12 @@ export class GLTFLoader {
         }
     }
 
-    private parse(url: string): GLTF {
-        const bakedPath = native.assetCook(url, this.scale);
+    private parse(url: string, track = true): GLTF {
+        const bakedPath = native.assetCook(url, this.scale, this.compress);
         const { header, blob, blobOffset } = readBaked(native.fsRead(bakedPath));
 
         const textures = header.textures.map((t) => {
-            const tex = new Texture(new Uint8Array(blob, blobOffset + t.offset, t.size), t.width, t.height, "rgba8");
+            const tex = new Texture(new Uint8Array(blob, blobOffset + t.offset, t.size), t.width, t.height, t.format ?? "rgba8");
             tex.name = t.name;
             tex.mipLevels = t.mips;
             tex.colorSpace = t.srgb ? "srgb" : "linear";
@@ -341,11 +355,90 @@ export class GLTFLoader {
             console.warn(`[NV-ASSET-0004] ${header.source} [${f.code}] ${f.where}: ${f.message}`);
         }
         const first = build();
-        return {
+        const result: GLTF = {
             scene: first.scene, scenes: first.scenes, validation: header.report.findings, userData: { source: header.source, triangles: header.report.triangles },
             skeleton, animations: clips, animator: first.animator, instantiate: () => { const b = build(); return { scene: b.scene, animator: b.animator }; },
         };
+        if (track) {
+            const scale = this.scale, compress = this.compress;
+            trackAsset("model", url, externalFiles(url), result, (gltf) => {
+                const loader = new GLTFLoader();
+                loader.scale = scale;
+                loader.compress = compress;
+                reloadModel(gltf, loader.parse(url, false));
+            });
+        }
+        return result;
     }
+}
+
+/** The buffers and images a `.gltf` file refers to (project paths): when one of them changes the model is reloaded as well. */
+function externalFiles(url: string): string[] {
+    if (!/\.gltf$/i.test(url)) return [];
+    try {
+        const doc = JSON.parse(new TextDecoder().decode(native.fsRead(url))) as { buffers?: Array<{ uri?: string }>; images?: Array<{ uri?: string }> };
+        const dir = url.includes("/") ? url.slice(0, url.lastIndexOf("/") + 1) : "";
+        const uris = [...(doc.buffers ?? []), ...(doc.images ?? [])].map((x) => x.uri).filter((u): u is string => !!u && !u.startsWith("data:"));
+        return uris.map((u) => dir + decodeURIComponent(u));
+    } catch {
+        return [];
+    }
+}
+
+const hasSkinnedMesh = (root: Object3D): boolean => {
+    let found = false;
+    root.traverse((o) => { if (o instanceof SkinnedMesh) found = true; });
+    return found;
+};
+const structureOf = (root: Object3D): string => {
+    const out: string[] = [];
+    const walk = (o: Object3D): void => { out.push(`${o.constructor.name}:${o.name}:${o.children.length}`); o.children.forEach(walk); };
+    walk(root);
+    return out.join("|");
+};
+
+/**
+ * Moves the content of a freshly loaded model into the model the game holds (asset hot reload). When the node tree has the same shape (names, meshes, order) the
+ * existing `Mesh`, `BakedGeometry` and `Material` objects are updated in place, so references to them stay valid; otherwise (nodes added or removed, skinned
+ * meshes) the children of the scene `Group` are replaced, and the `Group` itself, with its place in your scene and your changes to its transform, stays.
+ * `animator`, `skeleton` and `animations` are new objects after a reload: read them again from the `GLTF` (or from `onAssetReload`).
+ */
+function reloadModel(old: GLTF, fresh: GLTF): void {
+    const same = !hasSkinnedMesh(old.scene) && !hasSkinnedMesh(fresh.scene) && structureOf(old.scene) === structureOf(fresh.scene);
+    const keepScene = same ? old.scene : null;
+    if (keepScene) {
+        const a: Object3D[] = [], b: Object3D[] = [];
+        old.scene.traverse((o) => a.push(o));
+        fresh.scene.traverse((o) => b.push(o));
+        a.forEach((o, i) => {
+            const f = b[i]!;
+            if (i > 0) {   // the root keeps what the game did to it; the nodes below follow the file
+                o.position.copy(f.position);
+                o.quaternion.copy(f.quaternion);
+                o.scale.copy(f.scale);
+            }
+            if (o instanceof Mesh && f instanceof Mesh) {
+                if (o.geometry instanceof BakedGeometry && f.geometry instanceof BakedGeometry) o.geometry.replaceWith(f.geometry);
+                else o.geometry = f.geometry;
+                if (o.material.constructor === f.material.constructor) copyMaterialInto(o.material, f.material);
+                else o.material = f.material;
+            }
+        });
+    }
+    fresh.scenes.forEach((s, i) => {
+        const target = old.scenes[i];
+        if (!target) { old.scenes.push(s); return; }
+        if (target === keepScene) return;
+        target.clear();
+        target.add(...[...s.children]);
+    });
+    old.scenes.length = Math.max(fresh.scenes.length, 1);
+    old.validation = fresh.validation;
+    old.userData = fresh.userData;
+    old.skeleton = fresh.skeleton;
+    old.animations = fresh.animations;
+    old.animator = fresh.animator;
+    old.instantiate = fresh.instantiate;
 }
 
 /** Quaternion helper re-exported for loaders of other formats. */

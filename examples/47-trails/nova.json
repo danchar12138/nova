@@ -1,0 +1,16 @@
+{
+  "name": "trails",
+  "entry": "src/main.ts",
+  "window": {
+    "width": 1280,
+    "height": 720,
+    "title": "47 Trails and mesh particles"
+  },
+  "golden": {
+    "frame": 56,
+    "flip_max": 0.03,
+    "args": [
+      "res=1280x720"
+    ]
+  }
+}

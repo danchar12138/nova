@@ -21,6 +21,16 @@ struct ImageData {
     std::vector<uint8_t> data;
 };
 
+// @struct
+struct CookedImage {
+    uint32_t width = 0;     // texels
+    uint32_t height = 0;    // texels
+    uint32_t levels = 1;    // mip levels in `data`
+    std::string format;     // "bc7", "bc5", "bc4", or "rgba8" (then `data` is empty: nothing was cooked, decode the image normally)
+    bool srgb = false;
+    std::vector<uint8_t> data;   // the whole mip chain, level 0 first (BC blocks)
+};
+
 // @fn
 /// Reads a whole file.
 Result<std::vector<uint8_t>> fsRead(const std::string& path);
@@ -42,8 +52,20 @@ Result<std::vector<std::string>> fsList(const std::string& path);
 Result<ImageData> imageDecode(const std::string& path);
 
 // @fn
+/// Decodes an image file and cooks it for the GPU: a full mip chain in a block-compressed format (BC7 colour and data, BC5 normals,
+/// BC4 masks) when the image qualifies, cached under <project>/.nova/cache by content hash. `use` is "color", "data", "normal" or
+/// "mask"; `format` is "auto" (policy: both sides at least 256 and multiples of 4), "rgba8" (no compression) or "bc7"/"bc5"/"bc4".
+/// A result with format "rgba8" and no data means the image is not compressed: load it with imageDecode.
+Result<CookedImage> imageCook(const std::string& path, const std::string& use, bool srgb, const std::string& format);
+
+// @fn
+/// Cooks RGBA8 pixels from memory (no mips, tightly packed) like imageCook does for a file; not cached.
+Result<CookedImage> imageCompress(std::span<const uint8_t> rgba, uint32_t width, uint32_t height, const std::string& use, bool srgb, const std::string& format);
+
+// @fn
 /// Cooks a glTF/GLB file into the baked format (cached by content hash under <project>/.nova/cache) and returns the
-/// path of the baked file. `scale` multiplies the model (1 = as authored, meters).
-Result<std::string> assetCook(const std::string& path, double scale);
+/// path of the baked file. `scale` multiplies the model (1 = as authored, meters). `compress` false keeps the textures RGBA8
+/// (otherwise they are block-compressed when they qualify, unless nova.json sets `assets.compressTextures` to false).
+Result<std::string> assetCook(const std::string& path, double scale, bool compress);
 
 }  // namespace nova::script::api

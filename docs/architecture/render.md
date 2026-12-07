@@ -14,13 +14,16 @@
 | shadows | `shadow.slang`：级联阴影贴图，每级联一次间接绘制。 |
 | visibility | `visibility.slang`：可见性缓冲（实例 id + 三角形 id，`rg32uint`）和深度；每个视图一次 `drawIndirect`。 |
 | resolve | `resolve.slang`：按像素重建重心坐标、采样材质贴图、计算 PBR（`lighting.slang`：GGX + 多重散射能量补偿、DFG LUT、点光/聚光/方向光、CSM、IBL）和运动向量。 |
-| forward | `forward.slang`：透明物体和 `SlangMaterial`，按距离从远到近；用户着色器 `import nova.forward` 实现 `IMaterial.evaluate`。 |
+| lightcull | `lightcull.slang`：局部灯分簇（见下节「分簇灯光」）；灯少于 16 盏时不运行。 |
+| forward | `forward.slang`：透明物体和 `SlangMaterial`，按距离从远到近；用户着色器 `import nova.forward` 实现 `IMaterial.evaluate`。之后再画一遍同样的物体写运动向量。 |
 | taa | `taa.slang`：抖动投影（Halton 16）、历史重投影、邻域夹取；默认开（`renderer.antialiasing = "taa"`）。 |
 | exposure | `exposure.slang`：可选自动曝光（默认关，显式配置优先）。 |
-| tonemap | `tonemap.slang`：ACES（Hill 拟合，不是真正的 ACES 2.0）/ AgX / Khronos Neutral / 线性；输出 SDR sRGB，或 scRGB（`hdr=on`）。 |
+| tonemap | `tonemap.slang`：ACES（Hill 拟合，**默认**）/ ACES 2.0（可选，`ACES2ToneMapping`，见 [post.md](post.md#色调映射)）/ AgX / Khronos Neutral / 线性；输出 SDR sRGB，或 scRGB（`hdr=on`）。 |
 | present | 把画布显示到窗口；`new Renderer({ present: false })` 时不加，由游戏自己的 `RenderGraph` 呈现。 |
 
 ## 实例与剔除
+
+**纹理格式与法线贴图**：材质的贴图可以是 rgba8，也可以是块压缩的 `bc7`（颜色/数据，sRGB 用 `bc7srgb` 视图）、`bc5`（法线）、`bc4`（单通道）；`GpuResources.getTexture` 对压缩纹理直接上传整条 mip 链，不在 JS 里生成 mip。BC5 法线贴图只有 x、y：`packMaterial` 在法线槽的纹理是 `bc5` 时给材质标志位 8（`kMatNormalRG`），`surface.slang`、`forward.slang`、`rtscene.slang` 读法线时通过 `common.slang` 的 `matNormalFromSample` 用 `sqrt(1 - x² - y²)` 重建 z（在乘 `normalScale` 之前）。其它读法线的路径（贴花、细节法线）不支持 BC5。glTF 贴图默认压缩，见 asset.md。
 
 场景遍历后每个网格写一条 `InstanceData`（世界矩阵、上一帧矩阵、法线矩阵、包围球、顶点/索引缓冲的描述符下标、材质、标志位）。标志位：1 双面、2 镜像（负行列式）、4 仅背面、8 接收阴影、16 投射阴影、32 主视图（不透明）。静态场景用哈希签名（网格 id、世界版本、材质/几何版本、投射/接收标志、InstancedMesh 的版本和数量）复用上一帧的实例缓冲，CPU 几乎不花时间。
 
@@ -33,10 +36,10 @@
 ## 已知限制（记录在 ADR 0007）
 
 - 没有 HZB 遮挡剔除、分簇光照、网格着色器路径和 BC7 压缩（贴图是 RGBA8 + mip）。
-- InstancedMesh 的运动向量用当前世界矩阵当上一帧；透明物体不写运动向量。蒙皮/变形网格的运动向量包含形变（上一帧的变形位置，见 [anim.md](anim.md)）。
+- InstancedMesh 的运动向量用当前世界矩阵当上一帧（`VirtualMesh` 例外：保留上一次打包的矩阵，见 vgeo.md；粒子和拖尾把自己的运动写进运动矢量，见 environment.md）；透明物体不写运动向量。蒙皮/变形网格的运动向量包含形变（上一帧的变形位置，见 [anim.md](anim.md)）。
 - HDR 呈现只在显示 `rgba16float` 纹理时走 HDR 交换链；自定义呈现者在 HDR 显示器上需要自己处理。
 - `renderer.info.culled` 在 GPU 剔除下恒为 0；任何改动都会让 CPU 重新打包全部实例。
-- 默认 ACES 是 Hill 拟合，不是官方 ACES 2.0。
+- 默认 ACES 是 Hill 拟合；`renderer.toneMapping = ACES2ToneMapping`（或 nova.json `"render": { "toneMapping": "aces2" }`）换成 ACES 2.0 输出变换（post.md）。
 
 ## 超分、帧生成与低延迟（P5，ADR 0008）
 
@@ -69,7 +72,7 @@
 | DDGI | `ddgi.ts`、`ddgi_trace/blend.slang`、`ddgidata.slang` | 相机跟随的 3 级探针网格（间距 3 m、×4、×4；每级 24×12×24），每探针每帧 64 条光线，八面体编码的辐照度（8×8）和可见度（12×12）图集，滞后 0.97；环形寻址，探针格变化时重置；第 c 级每 2^c 帧更新一次。漫反射间接光、天空可见度（给镜面遮蔽）都读它。`renderer.gi`。 |
 | GTAO | `ao.ts`、`gtao*.slang` | 线性深度 → 切片地平线搜索（含弯曲法线）→ 5×5 深度感知模糊；多次反弹近似在 resolve 里。`renderer.ao`。 |
 | 反射 | `rtreflect.slang`（光追）、`ssr.ts` + `ssr.slang` + `hiz.slang`（回退） | 有光追硬件：每像素一条 GGX 可见法线采样的光线（粗糙度 < 0.65，0.5–0.65 渐隐到探针和环境光），命中点用直接光 + DDGI 着色。无光追或 `rayTracedReflections = false`：**分层 SSR**——深度的 Hi-Z 金字塔（保留最近值）上行进，空格子在粗层级跳过，到表面附近回到第 0 层；颜色取自上一帧（按世界位置重投影）。`renderer.rayTracedReflections`、`renderer.ssr`。 |
-| 阴影 | `rtreflect.slang`（光追）、`shadows.ts`、`shadowdata.slang`（回退） | 有光追硬件：太阳每像素一条射向日盘的光线（半影来自太阳角半径，TAA 平均）、`castShadow` 的前 8 盏局部灯每盏一条射向发光体随机点的光线；TLAS 实例掩码第 1 位 = 投射阴影，所以 `castShadow = false` 的网格不遮挡。场景里有透明物体（前向 pass 需要阴影贴图）、没有光追或 `rayTracedShadows = false` 时回退到 4 级 CSM + PCSS（`sun.shadow.softness`）+ 屏幕空间接触阴影。 |
+| 阴影 | `rtreflect.slang`（光追）、`shadows.ts`、`shadowdata.slang`（回退） | 有光追硬件：太阳每像素一条射向日盘的光线（半影来自太阳角半径，TAA 平均）、`castShadow` 的前 8 盏局部灯每盏一条射向发光体随机点的光线；TLAS 实例掩码第 1 位 = 投射阴影，所以 `castShadow = false` 的网格不遮挡。场景里有透明物体（前向 pass 需要阴影贴图）、没有光追或 `rayTracedShadows = false` 时回退到 4 级 CSM + PCSS（`sun.shadow.softness`）+ 屏幕空间接触阴影。**未追踪的投射体**（`Mesh.traced = false`，`Vegetation` 默认如此，不在 TLAS 里）在光追太阳阴影下用**补充阴影图**：只有这些实例（实例标志 128）画进 4 级 CSM（`CascadedShadows.supplement`），resolve 里太阳可见度 = 光追射线 × `sunShadowLite`（4 次旋转抖动采样、固定 1.5 texel 滤波，无 PCSS、无接触阴影）；场景里没有未追踪投射体时不画阴影图，零开销。B7 约 +0.4 ms（阴影遍 0.3、resolve 0.15）。 |
 | 灯光 | `lightfn.slang`、`ies.ts` | `RectAreaLight`（漫反射用精确的多边形形状因子，镜面用代表点）、`PointLight.radius`（球形灯）、IES（`parseIes`，LM-63 C 类 → r32float 纹理）、聚光灯 `cookie`、`light.lightFunction(t)`（每帧乘数）。 |
 | 贴花 | `decals.ts`、`decals.slang`、`scene/decal.ts` | `Decal` 是一个盒子，把贴图投到盒内的不透明表面（改基色、法线、粗糙度、金属度、自发光）；CPU 把盒子按 16×16 像素分块，resolve 只读自己分块的列表；上限 256 个。 |
 | 屏幕空间折射 | `refraction.ts`、`refract_chain.slang`、`forward.slang` | `MeshPhysicalMaterial.transmission > 0` 的物体走前向 pass，先把不透明场景拷成 6 级逐级模糊的链，按折射后的屏幕位置和粗糙度查找；厚度偏移出射点，`attenuationColor/Distance` 做 Beer-Lambert 吸收。透明物体后面看不到别的透明物体。 |
@@ -81,7 +84,7 @@
 
 **EnvData**（`envlight.slang`，112 字节，resolve 和 forward 都读；字段顺序以 `envlight.slang` 为准）：槽 14 DDGI 数据、15 线性深度、16 贴花缓冲、17 折射表、18 SSR 表、19 虚拟几何表、20 混合模式目标表、24 雾/空气透视表（`haze`，混合物体的前向着色用，没有时为 0xffffffff）。resolve 的参数块已满（128 字节），新增的缓冲都经 EnvData 的下标传递。
 
-**已知限制**：贴花和折射只在光栅模式；参考追踪器没有贴花、折射和蒙皮网格；DDGI 在比最粗级探针间距还窄的峡谷里会漏光（B2 机位 c 的主要误差来源）；光追阴影不看 `castShadow = false` 的网格，但 DDGI 和参考追踪器看所有网格。
+**已知限制**：贴花和折射只在光栅模式；参考追踪器没有贴花、折射和蒙皮网格；DDGI 在比最粗级探针间距还窄的峡谷里会漏光（B2 机位 c 的主要误差来源）；光追阴影不看 `castShadow = false` 的网格，但 DDGI 和参考追踪器看所有网格；未追踪的网格（植被）只在太阳阴影里出现（补充阴影图），不在局部灯阴影、反射、GI 里，也不在 `mode=pt` 的二次顶点上。
 
 ## 虚拟化几何（P8，ADR 0011）
 
@@ -136,3 +139,11 @@
 **B8**（`bench/scenes/b8-materials`）：九个球（漫反射、电介质、金属、各向异性、清漆、绒面、薄膜、透射、次表面），`nova.json` 的 `render` 里 `material` 选序号、`mtlx` 指向目录（每个材质一个 `.mtlx`）。**变形网格的 BLAS**：只有这一帧被蒙皮的网格才 refit（`GpuGeometry.skinStamp`），`SkinnedMesh.updateInterval` 让远处的群众隔帧蒙皮。
 
 P12 的环境与特效（粒子、云、天气、海洋、地形、植被、气体、破坏）是 `renderer.effects` 里的屏幕空间效果和场景对象，见 [environment.md](environment.md)。
+
+## 分簇灯光、前向运动向量与自定义材质（ADR 0023）
+
+**分簇灯光**（`lights.ts`、`lightcull.slang`、`lightgrid.slang`、`lighting.slang`）：光栅和混合模式里 resolve 与 forward 的局部灯循环原来对每个像素遍历全部灯。现在 `lightcull` pass 把视锥切成 32 像素的屏幕块 × 32 个指数深度片（近平面到 `max(64×near, min(far, 250))` m，最后一片到无穷），每个簇按灯的编号升序列出射程够得着它的灯（无射程的方向光/矩形光/`range=0` 的灯进每个簇）；像素按自己的簇读列表，丢掉的灯贡献恰好为零，所以**结果与逐灯循环逐位相同**（B9 场景关闭/开启的 FLIP 均值 0.0、最大 0.0；示例 13、05、14、09、30、32 强制分簇后黄金图 FLIP 不变）。设置：`renderer.lightCulling = "auto" | "clustered" | "off"`（参数 `render.lightCulling`，nova.json `render.lightCulling`），`auto` 在灯数 ≥ `lightCullingMinLights`（16）时开启；正交相机或超过 16384 盏灯用普通循环。列表放不下的簇（容量约 `簇数×24` 条，至少 26 万条）标记为“用全部灯”，仍然正确只是慢。资源经 `EnvData.lightGrid`（槽 25）传递。**测量（RTX 5070 Ti Laptop，2560x1440，`bench/scenes/b9-clustered-lights`，4 m 射程的点灯）**：500 灯 GPU 32.7 → 6.9 ms，1500 灯 82.0 → 8.1 ms（resolve 79.1 → 4.9，lightcull 0.24），2000 灯 116.2 → 8.5 ms（lightcull 0.34）。光追阴影的局部灯仍只给前 8 盏；雾注入、ReSTIR、光追命中点的着色仍遍历全部灯。
+
+**前向物体的运动向量**：`forward.slang` 的 `forwardPixel` 在 `kMotionFlag` 下只输出运动（uv 单位）和权重；渲染器在颜色绘制之后，按同样的顺序用 rg16float 的运动目标（alpha 混合，深度只测不写）再画一遍。权重 = `smoothstep(0.4, 0.6, 不透明度 × (1 − transmission))`：表面占像素亮度超过一半的地方接管运动向量，否则保留背后不透明物体的（混合两个向量对两边都不对，取占优者再让 TAA/DLSS 夹取）。`SlangMaterial` 不用改写，因为同一个 `psMain` 在另一条管线里换了输出。折射玻璃（transmission 1）不写运动，保留背景的。**验证**：TAA 下移动的半透明板，运动缓冲只在板的范围内非零（703..937 × 255..467，约 5 万像素），画面条纹清晰；DLSS 下没有在窗口里验证。Streamline 2.14.16 的 `sl_core_types.h` 有 `kBufferTypeTransparencyHint`、`kBufferTypeBiasCurrentColorHint` 等标记，但 `sl_dlss.h` 没有说明超分是否使用，当前 `streamline.cpp` 也不传，所以没有走提示路线（与 ADR 0021 一致）。
+
+**自定义 `SlangMaterial` 为什么仍只走前向遍（没有做）**：可见性缓冲路径里材质由 `resolve.slang` 里写死的 `evalSurface`/`StandardMaterial` 数据驱动（读 `MaterialData` 和 10 个贴图槽，没有每材质的着色器入口）。让用户着色器进来需要：每个自定义材质一个 resolve 变体（按材质分桶的间接派发或把 `IMaterial.evaluate` 编进 resolve 的一个大 switch）、材质输入要从重心坐标重建（用户的 `evaluate` 现在拿插值后的顶点数据和屏幕导数）、混合/PT 模式的 G-buffer 与光追命中点着色也要认识它（路径追踪和参考追踪器用 `rtscene.slang` 自己的材质读取）。收益只有不透明自定义材质少一次前向绘制，而这类材质常有程序化动画（`i.time`、顶点相关的 alpha），本来就不能进光追。改动面大、风险高、收益小，所以不做。

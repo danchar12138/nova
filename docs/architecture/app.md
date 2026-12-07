@@ -24,7 +24,7 @@
 
 未知选项在选项解析里被拒绝并报错，不会被悄悄忽略（`mode=`、`seed=` 等阶段选项已在对应阶段接受，完整列表见 `engine/app/src/options.cpp`）。
 
-`nova.json` 解析 `name`、`entry`、`window.width/height`、`debug.clearColor`、`render`（渲染设置，同名的命令行选项覆盖它）以及 `package`、`bench` 等工具段；命令行覆盖 `nova.json`。
+`nova.json` 解析 `name`、`entry`、`window.width/height`、`debug.clearColor`、`render`（渲染设置，同名的命令行选项覆盖它）以及 `package`、`bench` 等工具段，以及 `assets.compressTextures`（默认 true；false 时 glTF 和 `TextureLoader` 一律不做块压缩，见 asset.md「纹理压缩」）；命令行覆盖 `nova.json`。
 
 ## 线程模型
 

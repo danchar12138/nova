@@ -13,6 +13,7 @@
 
 ## 步骤
 
+0. **先跑 `nova review <项目>`**：它做静态扫描、无头运行并读下面这些数据，直接指出最慢的 pass、上千个独立 Mesh、会变化的实例集等常见问题和修法（见 [top-quality-and-performance.md](top-quality-and-performance.md)）；下面是手工逐项测量。
 1. 跑基准（前 8 帧预热不计，多次运行取中位数，结果追加到 `<项目>/.nova/bench/history.jsonl`）：
 
    ```
@@ -45,8 +46,9 @@
    `perf.get` 返回 `cpu_ms{script,render_thread}`、`gpu_ms`、`passes[{name,gpu_ms}]`、`passes_gpu_ms_sum`、`vram_mb`、`memory_mb`、`gpu_objects`、`display`。`graph`（`graph.get`）列出每个 `RenderGraph` 的 pass，带 `gpu_ms` 和 `gpu_ms_total`；pass 之和等于帧总时间（pitfalls 17 的修复）。脚本里 `renderer.info` 有 `drawCalls`、`triangles`、`instances`、`lights`。`nova run` 结束时最后一行 JSON 的 `perf` 也有 `game_ms_p50/p95/p99`、`gpu_ms_p50/p95/p99`、`frame_ms_p99`、`frame_ms_max`。
 5. 渲染端两个常见陷阱：
    - **`InstancedMesh` 只改了一部分实例**：对每个改过的实例 `mesh.addUpdateRange(i)`（或 `(start, count)`），再 `mesh.instanceMatrixNeedsUpdate = true`。不写范围就整块重读，5 万个实例每帧要几毫秒（pitfalls 36；`bench/scenes/b5-object-stress/src/main.ts`）。
-   - **每隔几帧数量就变的大批实例**（植被、粒子网格）：设 `mesh.traced = false`，它仍被光栅化并投阴影贴图，但不进光追结构，否则实例数一变就整个重建 TLAS，3.5 万实例要 50 ms 以上（pitfalls 72）。判断办法：`renderer.render` 耗时远大于 GPU 耗时时，`nova ctl eval code="__novaRenderer.accelStats"` 看 `tlas` 是不是每帧都是 `"build"`。`Vegetation` 默认已是 `traced = false`。代价：未追踪的网格在默认光追阴影路径下投不出太阳阴影（ADR 0019"没做的"）。
+   - **每隔几帧数量就变的大批实例**（植被、粒子网格）：设 `mesh.traced = false`，它仍被光栅化并投阴影贴图，但不进光追结构，否则实例数一变就整个重建 TLAS，3.5 万实例要 50 ms 以上（pitfalls 72）。判断办法：`renderer.render` 耗时远大于 GPU 耗时时，`nova ctl eval code="__novaRenderer.accelStats"` 看 `tlas` 是不是每帧都是 `"build"`。`Vegetation` 默认已是 `traced = false`。代价：未追踪的网格不出现在反射、GI 和局部灯阴影里；太阳阴影靠补充阴影图（只画 `castShadow` 的未追踪实例，B7 约 +0.4 ms GPU，ADR 0019 的 post-1.0 更新），不想要这笔开销就把这些网格的 `castShadow` 设成 false。
 6. 想看 CPU 函数级细节：`python tools/nova.py build --config profile`，再 `python tools/nova.py run --config profile <项目>`。Profile 配置才启用 Tracy（`TRACY_ENABLE`）；ctl 在 Profile 下只读（`perf.get`、`graph.get`、`log.tail` 等可用，`param.set` 不可用）。当前只埋了 6 个 `NOVA_ZONE`（`FrameRenderer::render`、`present`、`parallelFor`、`Streamline::create/record`、`Device::create`），没有 `FrameMark`；Tracy 查看器不在仓库里，连接方式未验证。
+7. 贴图显存：glTF 和 `TextureLoader` 的贴图默认是 BC7/BC5 块压缩（约 RGBA8 的 1/4，含 mip）；`vram_mb` 异常大时先看是不是被 `compress = false` 或 nova.json `assets.compressTextures: false` 关掉了，或贴图不是 4 的倍数 / 小于 256（不压缩）。
 7. 显存：`renderer.vramBudget`（nova.json `render.vramBudget`，MB，0 = OS 允许的 80%）。每 16 帧查 DXGI；超预算时先缩虚拟几何页池，再把渲染分辨率每步乘 0.85（最低 0.35），余量回到预算 80% 以下后恢复。`renderer.frameBudget > 0` 时只缩页池、不降分辨率。读数 `renderer.videoMemory`（`usageMB`、`budgetMB`、`degraded`）；运行结束日志有一行 `video memory (this process): local (VRAM): usage X MB, budget Y MB; ...`。
 
 ## 怎么确认成功

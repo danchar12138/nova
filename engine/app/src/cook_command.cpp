@@ -81,7 +81,7 @@ int runCook(const std::vector<std::string>& args) {
         std::fflush(stdout);
         return exitCode;
     };
-    if (args.empty()) return finish("usage-error", 5, "\"message\":\"usage: nova cook <project> [asset ...] [scale=<factor>]\"");
+    if (args.empty()) return finish("usage-error", 5, "\"message\":\"usage: nova cook <project> [asset ...] [scale=<factor>] [compress=0]\"");
 
     const fs::path project = fs::absolute(pathFromUtf8(args[0]));
     std::error_code ec;
@@ -89,9 +89,11 @@ int runCook(const std::vector<std::string>& args) {
     const fs::path engineRoot = engineRootOf();
 
     asset::CookOptions options;
+    options.compressTextures = asset::projectCompressTextures(project);
     std::vector<std::string> specs;
     for (size_t i = 1; i < args.size(); ++i) {
         if (args[i].rfind("scale=", 0) == 0) options.scale = std::stof(args[i].substr(6));
+        else if (args[i].rfind("compress=", 0) == 0) options.compressTextures = args[i].substr(9) != "0" && args[i].substr(9) != "off" && args[i].substr(9) != "false";
         else specs.push_back(args[i]);
     }
     if (specs.empty()) collectProjectAssets(project, specs);

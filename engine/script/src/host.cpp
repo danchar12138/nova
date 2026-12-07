@@ -8,7 +8,9 @@
 #include <format>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <set>
 #include <sstream>
+#include <system_error>
 #include <unordered_map>
 
 #include "host_internal.h"
@@ -112,6 +114,9 @@ struct Host::Impl {
     std::chrono::steady_clock::time_point lastEvent;
     int64_t firstEventUnixMs = 0;
     std::string pendingFile;
+    // Changed asset files (images, glTF and its buffers, sounds) as project-relative paths; "*" means every tracked asset (ctl reload what=assets).
+    std::set<std::string> pendingAssets;
+    std::chrono::steady_clock::time_point lastAssetEvent;
     std::unique_ptr<Inspector> inspector;
 };
 
@@ -694,6 +699,14 @@ void Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson) 
                 impl.pendingScript = true;
                 impl.pendingFile = generic;
                 impl.lastEvent = std::chrono::steady_clock::now();
+            } else if (hasExtension(change.path, {".png", ".jpg", ".jpeg", ".tga", ".bmp", ".hdr", ".gltf", ".glb", ".bin", ".wav", ".mp3", ".flac", ".ogg"})) {
+                std::error_code ec;
+                const fs::path rel = fs::relative(change.path, impl.cfg.projectDir, ec);
+                const std::string relText = rel.generic_string();
+                if (!ec && !relText.empty() && relText.rfind("..", 0) != 0 && change.kind != platform::FileChange::Kind::Removed) {
+                    impl.pendingAssets.insert(relText);
+                    impl.lastAssetEvent = std::chrono::steady_clock::now();
+                }
             } else if (hasExtension(change.path, {".slang", ".slangh", ".hlsl"})) {
                 if (!impl.pendingScript && impl.pendingShaders.empty()) impl.firstEventUnixMs = unixMillis();
                 impl.pendingShaders.push_back(change.path);
@@ -714,6 +727,14 @@ void Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson) 
     if (impl.faulted || impl.context.IsEmpty()) return;
     v8::Local<v8::Context> ctx = impl.context.Get(impl.isolate);
     v8::Context::Scope scope(ctx);
+    // Changed asset files: let the script reload the textures, models and sounds it loaded from them, in place. Waits for the writer to finish (100 ms quiet).
+    if (!impl.pendingAssets.empty() && std::chrono::steady_clock::now() - impl.lastAssetEvent > std::chrono::milliseconds(100)) {
+        nlohmann::json list = nlohmann::json::array();
+        for (const std::string& path : impl.pendingAssets) list.push_back(path);
+        impl.pendingAssets.clear();
+        log::info("script", "asset reload: {}", list.dump());
+        callGlobal(impl, "__nova.assetsChanged", {fromUtf8(impl.isolate, list.dump())}, "asset reload");
+    }
     v8::Local<v8::Value> dt = v8::Number::New(impl.isolate, dtSeconds);
     v8::Local<v8::Value> frameValue = v8::Number::New(impl.isolate, static_cast<double>(frame));
     v8::Local<v8::Value> inputValue = fromUtf8(impl.isolate, inputJson.empty() ? std::string("[]") : inputJson);
@@ -729,6 +750,11 @@ void Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson) 
     }
 }
 
+void Host::requestAssetReload() {
+    impl_->pendingAssets.insert("*");
+    impl_->lastAssetEvent = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+}
+
 void Host::requestReload() {
     impl_->pendingScript = true;
     impl_->firstEventUnixMs = unixMillis();
@@ -742,6 +768,7 @@ bool Host::simFinished() const { return api::simFinished(); }
 bool Host::simHeld() const { return api::simHeld(); }
 bool Host::quitRequested() const { return api::appQuitRequested(); }
 bool Host::takeMouseRequest(bool& relative, bool& visible) const { return api::takeMouseRequest(relative, visible); }
+bool Host::takeTextInputRequest(bool& on) const { return api::takeTextInputRequest(on); }
 int64_t Host::lastLoadUnixMs() const { return impl_->lastLoadMs; }
 
 double Host::heapUsedMB() const {

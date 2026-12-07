@@ -6,6 +6,7 @@ import nova.envlight;
 import nova.shadowdata;
 import nova.ddgidata;
 import nova.lightfn;
+import nova.lightgrid;
 
 struct LightingResources
 {
@@ -46,8 +47,11 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
     }
     // Local lights.
     SamplerState profileSampler = r.linearClamp;
-    for (uint i = 0; i < f.lightCount; i++)
+    uint listWord;
+    uint visited = lightListLookup(env.lightGrid, f, pixel, position, f.lightCount, listWord);   // clustered: only the lights that reach this pixel's cluster
+    for (uint k = 0; k < visited; k++)
     {
+        uint i = lightListIndex(env.lightGrid, listWord, k);
         LightData light = r.lights[i];
         float shadow = 1.0;
         if (i < 8 && (light.flags & 2u) != 0u)
@@ -170,8 +174,11 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
     if (localLights)
     {
         SamplerState profileSampler = r.linearClamp;
-        for (uint i = 0; i < f.lightCount; i++)
+        uint listWord;
+        uint visited = lightListLookup(env.lightGrid, f, pixel, position, f.lightCount, listWord);
+        for (uint k = 0; k < visited; k++)
         {
+            uint i = lightListIndex(env.lightGrid, listWord, k);
             LightData light = r.lights[i];
             float shadow = 1.0;
             if (i < 8 && (light.flags & 2u) != 0u)

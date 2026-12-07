@@ -47,13 +47,6 @@ float4 sampleSlot(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duv
     return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), uv * t.xy + t.zw, duvdx * t.xy, duvdy * t.xy);
 }
 
-// Motion in uv units (where this pixel was in the previous frame = uv + motion). Both frames are compared without jitter.
-float2 motionVector(FrameData f, float2 pixelNdc, float4 prevClip)
-{
-    float2 currentNdc = pixelNdc - f.jitter.xy * f.screen.zw * float2(2, -2);
-    return (prevClip.xy / prevClip.w - currentNdc) * float2(0.5, -0.5);
-}
-
 /// Everything the passes need to know about the surface of one pixel.
 struct SurfaceSample
 {
@@ -186,7 +179,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
         float3 tn = float3(0, 0, 1);
         if (m.tex[kTexNormal] != kInvalid)
         {
-            tn = sampleSlot(m, kTexNormal, uv, duvdx * lodScale, duvdy * lodScale, float4(0.5, 0.5, 1, 1)).xyz * 2.0 - 1.0;
+            tn = matNormalFromSample(m, sampleSlot(m, kTexNormal, uv, duvdx * lodScale, duvdy * lodScale, float4(0.5, 0.5, 1, 1)).xyz);
             tn.xy *= m.normalScale;
         }
         if (m.tex[kTexDetailNormal] != kInvalid)

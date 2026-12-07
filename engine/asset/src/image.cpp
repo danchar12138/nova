@@ -116,4 +116,46 @@ std::vector<uint8_t> buildMipChainRgba8(const uint8_t* rgba, uint32_t width, uin
     return out;
 }
 
+std::vector<uint8_t> buildMipChainNormalRgba8(const uint8_t* rgba, uint32_t width, uint32_t height, uint32_t* levelCount) {
+    const uint32_t levels = mipLevelCount(width, height);
+    if (levelCount) *levelCount = levels;
+    size_t total = 0;
+    for (uint32_t w = width, h = height, i = 0; i < levels; ++i, w = std::max(1u, w >> 1), h = std::max(1u, h >> 1)) total += size_t(w) * h * 4;
+    std::vector<uint8_t> out(total);
+    std::copy(rgba, rgba + size_t(width) * height * 4, out.begin());
+    size_t srcOffset = 0;
+    uint32_t sw = width, sh = height;
+    for (uint32_t level = 1; level < levels; ++level) {
+        const uint32_t dw = std::max(1u, sw >> 1), dh = std::max(1u, sh >> 1);
+        const size_t dstOffset = srcOffset + size_t(sw) * sh * 4;
+        const uint8_t* src = out.data() + srcOffset;
+        uint8_t* dst = out.data() + dstOffset;
+        for (uint32_t y = 0; y < dh; ++y) {
+            const uint32_t y0 = std::min(sh - 1, y * 2), y1 = std::min(sh - 1, y * 2 + 1);
+            for (uint32_t x = 0; x < dw; ++x) {
+                const uint32_t x0 = std::min(sw - 1, x * 2), x1 = std::min(sw - 1, x * 2 + 1);
+                const uint8_t* p[4] = {src + (size_t(y0) * sw + x0) * 4, src + (size_t(y0) * sw + x1) * 4, src + (size_t(y1) * sw + x0) * 4,
+                                       src + (size_t(y1) * sw + x1) * 4};
+                float v[3] = {0, 0, 0};
+                for (const uint8_t* q : p)
+                    for (int c = 0; c < 3; ++c) v[c] += static_cast<float>(q[c]) / 255.0f * 2.0f - 1.0f;
+                const float length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                if (length > 1e-6f) {
+                    for (float& c : v) c /= length;
+                } else {
+                    v[0] = v[1] = 0.0f;
+                    v[2] = 1.0f;
+                }
+                uint8_t* d = dst + (size_t(y) * dw + x) * 4;
+                for (int c = 0; c < 3; ++c) d[c] = static_cast<uint8_t>(std::lround(std::clamp((v[c] * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f)));
+                d[3] = 255;
+            }
+        }
+        srcOffset = dstOffset;
+        sw = dw;
+        sh = dh;
+    }
+    return out;
+}
+
 }  // namespace nova::asset

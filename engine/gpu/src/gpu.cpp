@@ -29,6 +29,11 @@ nvrhi::Format parseFormat(const std::string& name) {
         {"rgb10a2unorm", nvrhi::Format::R10G10B10A2_UNORM}, {"rg11b10float", nvrhi::Format::R11G11B10_FLOAT},
         {"depth32float", nvrhi::Format::D32},           {"depth24stencil8", nvrhi::Format::D24S8},
         {"depth16", nvrhi::Format::D16},
+        // Block-compressed (sampled only): 4x4 blocks, 8 bytes (bc1, bc4) or 16 bytes (bc3, bc5, bc7) each.
+        {"bc1unorm", nvrhi::Format::BC1_UNORM},         {"bc1srgb", nvrhi::Format::BC1_UNORM_SRGB},
+        {"bc3unorm", nvrhi::Format::BC3_UNORM},         {"bc3srgb", nvrhi::Format::BC3_UNORM_SRGB},
+        {"bc4unorm", nvrhi::Format::BC4_UNORM},         {"bc5unorm", nvrhi::Format::BC5_UNORM},
+        {"bc7unorm", nvrhi::Format::BC7_UNORM},         {"bc7srgb", nvrhi::Format::BC7_UNORM_SRGB},
     };
     auto it = table.find(name);
     return it == table.end() ? nvrhi::Format::UNKNOWN : it->second;
@@ -784,6 +789,9 @@ Result<ResourceInfo> Gpu::createTexture(const TextureDesc& desc) {
         return makeError(err::GPU_7, "texture width, height, depth, arrayLayers and mipLevels must all be at least 1");
     }
     if (desc.usage == 0) return makeError(err::GPU_7, "texture usage must include at least one bit (Sampled, Storage, RenderTarget, ...)");
+    if (nvrhi::getFormatInfo(format).blockSize > 1 && (desc.usage & (TextureUsage::Storage | TextureUsage::RenderTarget | TextureUsage::DepthStencil)) != 0) {
+        return makeError(err::GPU_7, "block-compressed formats (bc1..bc7) can only be sampled and copied to: drop Storage/RenderTarget from the usage");
+    }
     std::lock_guard lock(d.mutex);
     nvrhi::TextureDesc td;
     td.width = desc.width;
@@ -1288,7 +1296,16 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                     const uint32_t mipWidth = std::max(1u, td.width >> c.mip);
                     rowPitch = static_cast<size_t>((mipWidth + fi.blockSize - 1) / fi.blockSize) * fi.bytesPerBlock;
                 }
-                cmd->writeTexture(t, c.layer, c.mip, c.data.data(), rowPitch);
+                const nvrhi::TextureDesc& td = t->getDesc();
+                const nvrhi::FormatInfo& fi = nvrhi::getFormatInfo(td.format);
+                const size_t rows = (std::max(1u, td.height >> c.mip) + fi.blockSize - 1) / fi.blockSize;
+                const size_t rowBytes = static_cast<size_t>((std::max(1u, td.width >> c.mip) + fi.blockSize - 1) / fi.blockSize) * fi.bytesPerBlock;
+                if (c.data.size() < (rows - 1) * rowPitch + rowBytes) {
+                    log::warn(err::GPU_7, "gpu", "frame {}: writeTexture of mip {} needs {} bytes but got {}, upload skipped", frame.frame, c.mip,
+                              (rows - 1) * rowPitch + rowBytes, c.data.size());
+                } else {
+                    cmd->writeTexture(t, c.layer, c.mip, c.data.data(), rowPitch);
+                }
             }
             else missing("writeTexture", c.texture);
         } else if constexpr (std::is_same_v<T, CmdClearTexture>) {

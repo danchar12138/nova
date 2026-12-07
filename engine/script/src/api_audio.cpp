@@ -32,6 +32,9 @@ Result<uint32_t> audioCreateSound(const std::vector<float>& samples, uint32_t sa
 Result<uint32_t> audioLoadSound(std::span<const uint8_t> bytes, const std::string& name) {
     return withAudio([&](audio::Audio& a) { return a.loadSound(bytes.data(), bytes.size(), name); });
 }
+Result<double> audioReplaceSound(uint32_t sound, std::span<const uint8_t> bytes, const std::string& name) {
+    return withAudio([&](audio::Audio& a) { return a.replaceSound(sound, bytes.data(), bytes.size(), name); });
+}
 Result<void> audioDestroySound(uint32_t sound) { return withAudio([&](audio::Audio& a) { return a.destroySound(sound); }); }
 Result<double> audioSoundDuration(uint32_t sound) { return withAudio([&](audio::Audio& a) { return a.soundDuration(sound); }); }
 Result<uint32_t> audioPlay(const audio::PlayDesc& desc) { return withAudio([&](audio::Audio& a) { return a.play(desc); }); }
@@ -45,6 +48,12 @@ Result<void> audioSetListener(const audio::ListenerDesc& listener) { return with
 Result<void> audioSetMasterVolume(double volume) { return withAudio([&](audio::Audio& a) -> Result<void> { a.setMasterVolume(static_cast<float>(volume)); return {}; }); }
 Result<void> audioUpdate() { return withAudio([&](audio::Audio& a) -> Result<void> { a.update(); return {}; }); }
 Result<uint32_t> audioActive() { return withAudio([&](audio::Audio& a) -> Result<uint32_t> { return a.activeSources(); }); }
+Result<uint32_t> audioBus(const std::string& name, uint32_t parent) { return withAudio([&](audio::Audio& a) { return a.bus(name, parent); }); }
+Result<void> audioSetBusGain(uint32_t bus, double gain, double rampSeconds) {
+    return withAudio([&](audio::Audio& a) { return a.setBusGain(bus, static_cast<float>(gain), static_cast<float>(rampSeconds)); });
+}
+Result<void> audioSetBusReverb(uint32_t bus, const audio::ReverbDesc& reverb) { return withAudio([&](audio::Audio& a) { return a.setBusReverb(bus, reverb); }); }
+Result<uint32_t> audioBusActive(uint32_t bus) { return withAudio([&](audio::Audio& a) { return a.busActive(bus); }); }
 Result<uint32_t> audioRender(uint32_t frames, std::span<uint8_t> out) {
     return withAudio([&](audio::Audio& a) -> Result<uint32_t> {
         std::vector<float> scratch(out.size() / 4);   // the span may be unaligned

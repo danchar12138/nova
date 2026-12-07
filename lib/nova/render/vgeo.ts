@@ -133,6 +133,10 @@ export class VirtualGeometrySystem {
     private store = new Float32Array(INSTANCE_FLOATS * 64);
     private storeU = new Uint32Array(this.store.buffer);
     private signature = "";
+    /** World matrices (16 floats per instance) each mesh had when it was last packed: next pack's "previous frame" for the motion vectors. */
+    private lastWorlds = new Map<number, Float32Array>();
+    /** The last pack had instances whose previous matrix differs from the current one. */
+    private moving = false;
     private instanceCount = 0;
     private maxLevels = 0;
     private frameClock = 0;
@@ -292,8 +296,11 @@ export class VirtualGeometrySystem {
         const signature = `${hash}:${total}:${meshes.length}`;
         this.maxLevels = levels + 1;
         this.stats.instances = total;
-        if (signature === this.signature && this.instances) return;
+        // Unchanged since the last pack: nothing to do, unless the last pack moved instances (its previous matrices differ from the current ones, so
+        // the motion vectors would keep reporting that motion): pack once more with previous = current.
+        if (signature === this.signature && this.instances && !this.moving) return;
         this.signature = signature;
+        this.moving = false;
         const need = Math.max(1, total) * INSTANCE_FLOATS;
         if (this.store.length < need) {
             this.store = new Float32Array(Math.ceil(need * 1.25));
@@ -307,21 +314,32 @@ export class VirtualGeometrySystem {
             this.fakeMesh.material = m.material;
             this.fakeMesh.receiveShadow = m.receiveShadow;
             const materialIndex = materialSlot(m.material);
+            let last = this.lastWorlds.get(m.id);
+            const fresh = !last || last.length !== m.count * 16;   // first time (or a different count): no history, previous = current
+            if (!last || fresh) { last = new Float32Array(m.count * 16); this.lastWorlds.set(m.id, last); }
             for (let i = 0; i < m.count; i++, n++) {
                 local.fromArray(m.instanceMatrix, i * 16);
                 world.multiplyMatrices(m.matrixWorld, local);
                 const e = world.elements;
+                const o = i * 16;
+                if (fresh) for (let k = 0; k < 16; k++) last[o + k] = e[k]!;
+                else for (let k = 0; k < 16; k++) if (last[o + k] !== e[k]) { this.moving = true; break; }
                 sphere.x = e[0]! * cx + e[4]! * cy + e[8]! * cz + e[12]!;
                 sphere.y = e[1]! * cx + e[5]! * cy + e[9]! * cz + e[13]!;
                 sphere.z = e[2]! * cx + e[6]! * cy + e[10]! * cz + e[14]!;
                 const scale = Math.sqrt(Math.max(e[0]! * e[0]! + e[1]! * e[1]! + e[2]! * e[2]!, e[4]! * e[4]! + e[5]! * e[5]! + e[6]! * e[6]!, e[8]! * e[8]! + e[9]! * e[9]! + e[10]! * e[10]!));
                 sphere.r = info.radius * scale;
-                packInstance(this.fakeMesh as unknown as Mesh, world, e, sphere, this.fakeGeo as unknown as GpuGeometry, materialIndex, FLAG_VIRTUAL, store, storeU, n);
+                packInstance(this.fakeMesh as unknown as Mesh, world, last.subarray(o, o + 16), sphere, this.fakeGeo as unknown as GpuGeometry, materialIndex, FLAG_VIRTUAL, store, storeU, n);
+                for (let k = 0; k < 16; k++) last[o + k] = e[k]!;   // after the pack: the next one sees this frame's matrix as "previous"
                 const f = n * INSTANCE_FLOATS;
                 storeU[f + 48] = m.meshIndex;
                 storeU[f + 49] = info.rootCluster;
                 store[f + 53] = scale;
             }
+        }
+        if (this.lastWorlds.size > meshes.length) {
+            const alive = new Set(meshes.map((m) => m.id));
+            for (const id of this.lastWorlds.keys()) if (!alive.has(id)) this.lastWorlds.delete(id);
         }
         this.instanceCount = n;
         const bytes = n * INSTANCE_FLOATS * 4;

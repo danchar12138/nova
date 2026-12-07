@@ -211,7 +211,17 @@ export class MotionMatcher {
 }
 
 // ---- foot locking ----------------------------------------------------------------------------------------------------------------------
-interface FootState { pinned: boolean; pin: [number, number]; weight: number }
+interface FootState {
+    pinned: boolean;
+    pin: [number, number];
+    weight: number;
+    /** Heading of the character when the foot was pinned (the foot is twisted by the heading change since). */
+    pinHeading: number;
+    /** A standing turn step is in progress: the pin moves from `from` to the animated foot. */
+    stepping: boolean;
+    stepT: number;
+    from: [number, number];
+}
 const LEG_THIGH = 0.45, LEG_SHIN = 0.43;
 
 /**
@@ -225,7 +235,13 @@ const LEG_THIGH = 0.45, LEG_SHIN = 0.43;
  * lock.apply(root.x, root.z, heading, [true, false], dt);   // the left foot is on the ground, the right one swings
  */
 export class FootLock {
-    readonly feet: FootState[] = [{ pinned: false, pin: [0, 0], weight: 0 }, { pinned: false, pin: [0, 0], weight: 0 }];
+    readonly feet: FootState[] = [0, 1].map(() => ({ pinned: false, pin: [0, 0] as [number, number], weight: 0, pinHeading: 0, stepping: false, stepT: 0, from: [0, 0] as [number, number] }));
+    /** Standing turns: when the character stands on both feet and its heading has turned this far (rad) away from the heading a foot was planted with, that foot steps to the new heading instead of twisting the leg. */
+    stepAngle = 0.45;
+    /** Seconds one turn step takes. */
+    stepTime = 0.22;
+    /** Height (m) the stepping foot is lifted at the middle of a step. */
+    stepHeight = 0.09;
     /** Largest distance (m) the pin may be away from the animated foot before it is moved. */
     maxDrift = 0.25;
     /** Seconds to fade the lock in and out. */
@@ -248,25 +264,40 @@ export class FootLock {
         const c = Math.cos(heading), s = Math.sin(heading);
         const targets: Array<V3 | null> = [null, null];
         let any = false;
+        // A standing turn: both feet planted and the heading has moved away from the one a foot was planted with: the most twisted foot steps (one at a time).
+        if (contact[0] && contact[1] && this.feet.every((f) => f.pinned && !f.stepping)) {
+            const twist = this.feet.map((f) => Math.abs(Math.atan2(Math.sin(heading - f.pinHeading), Math.cos(heading - f.pinHeading))));
+            const i = twist[0]! >= twist[1]! ? 0 : 1;
+            if (twist[i]! > this.stepAngle) { const f = this.feet[i]!; f.stepping = true; f.stepT = 0; f.from = [f.pin[0], f.pin[1]]; }
+        }
         for (let i = 0; i < 2; i++) {
             const f = this.feet[i]!, n = this.nodes[i]!;
             const p = an.bonePosition(n.foot);
             const wx = x + c * p.x + s * p.z, wz = z - s * p.x + c * p.z;     // model -> world: yaw about y, +z forward
+            let lift = 0;
             if (contact[i]) {
-                if (!f.pinned) { f.pinned = true; f.pin = [wx, wz]; }
-                else {
+                if (!f.pinned) { f.pinned = true; f.pin = [wx, wz]; f.pinHeading = heading; f.stepping = false; }
+                else if (f.stepping) {
+                    // the foot swings from where it stood to where the animated foot is now (it follows the turning body); it lands there
+                    f.stepT = Math.min(1, f.stepT + dt / this.stepTime);
+                    const e = f.stepT * f.stepT * (3 - 2 * f.stepT);
+                    f.pin = [f.from[0] + (wx - f.from[0]) * e, f.from[1] + (wz - f.from[1]) * e];
+                    lift = this.stepHeight * Math.sin(Math.PI * f.stepT);
+                    if (f.stepT >= 1) { f.stepping = false; f.pinHeading = heading; }
+                } else {
                     const dx = wx - f.pin[0], dz = wz - f.pin[1], d = Math.hypot(dx, dz);
                     if (d > this.maxDrift) { f.pin[0] = wx - dx / d * this.maxDrift; f.pin[1] = wz - dz / d * this.maxDrift; }
                 }
                 f.weight = Math.min(1, f.weight + dt / this.fade);
             } else {
                 f.pinned = false;
+                f.stepping = false;
                 f.weight = Math.max(0, f.weight - dt / this.fade);
             }
             if (f.weight <= 0) continue;
             any = true;
             const rx = f.pin[0] - x, rz = f.pin[1] - z;
-            targets[i] = [c * rx - s * rz, p.y, s * rx + c * rz];             // world -> model
+            targets[i] = [c * rx - s * rz, p.y + lift, s * rx + c * rz];      // world -> model
         }
         if (!any) return;
         // pelvis: low enough that both pinned feet are within reach
@@ -337,6 +368,8 @@ function modelRotation(an: Humanoid["animator"], node: number): Q4 {
 export interface CharacterControllerOptions {
     /** Maximum yaw rate (rad/s) while steering toward the input direction (default 3.5, less at speed). */
     turnRate?: number;
+    /** Maximum yaw rate (rad/s) while standing (slower than the walk speed) with the foot lock on: the feet re-plant in turn steps (see `FootLock.stepAngle`) and need time to keep up (default 2.2). */
+    standingTurnRate?: number;
     /** Seconds between searches (default 0.1). */
     searchInterval?: number;
     /** Crossfade time (s) of a transition (default 0.18). */
@@ -367,11 +400,11 @@ export class CharacterController {
     private prev: { clip: number; time: number; scale: number } | null = null;
     private fadeT = 1;
     private searchT = 0;
-    private readonly opts: Required<Pick<CharacterControllerOptions, "turnRate" | "searchInterval" | "fade">> & { speedScale: [number, number] };
+    private readonly opts: Required<Pick<CharacterControllerOptions, "turnRate" | "standingTurnRate" | "searchInterval" | "fade">> & { speedScale: [number, number] };
 
     constructor(readonly humanoid: Humanoid, readonly db: MotionDatabase, options: CharacterControllerOptions = {}) {
         this.matcher = new MotionMatcher(db);
-        this.opts = { turnRate: options.turnRate ?? 3.5, searchInterval: options.searchInterval ?? 0.1, fade: options.fade ?? 0.18, speedScale: options.speedScale ?? [0.8, 1.3] };
+        this.opts = { turnRate: options.turnRate ?? 3.5, standingTurnRate: options.standingTurnRate ?? 2.2, searchInterval: options.searchInterval ?? 0.1, fade: options.fade ?? 0.18, speedScale: options.speedScale ?? [0.8, 1.3] };
         this.position = [...(options.position ?? [0, 0])] as [number, number];
         this.heading = options.heading ?? 0;
         const idle = Math.max(0, db.sources.findIndex((s) => s.speed(0) === 0 && s.loop));
@@ -419,7 +452,8 @@ export class CharacterController {
             const target = Math.atan2(this.desired[0], this.desired[1]);
             let diff = target - this.heading;
             diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-            const rate = Math.max(1.2, this.opts.turnRate - 0.5 * this.speed);   // a fast character turns more slowly
+            let rate = Math.max(1.2, this.opts.turnRate - 0.5 * this.speed);   // a fast character turns more slowly
+            if (this.footLock && this.speed < 0.3) rate = Math.min(rate, this.opts.standingTurnRate);   // standing: the feet step around, slower
             const step = Math.max(-rate * dt, Math.min(rate * dt, diff));
             this.heading += step;
             desiredSpeed = Math.abs(diff - step) > 1.9 ? dl * 0.3 : dl;   // walk on while turning; nearly turn on the spot when the input points backward

@@ -2,20 +2,28 @@
 // The rules are in game.ts (no rendering, so tests and `nova sim` run them).
 //   WASD move · Space jump · left mouse fire · R reload · hold right mouse (or arrow keys) to look · B debug view
 import {
-    AmbientLight, AudioSystem, BoxGeometry, DebugView, DirectionalLight, Mesh, MeshStandardMaterial, PerspectiveCamera, Renderer, Scene, UI,
-    createSkyTexture, input, onFixedUpdate, onFrame, registerState, sim, time,
+    Atmosphere, AudioSystem, BoxGeometry, DebugView, DirectionalLight, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, PerspectiveCamera, Renderer,
+    Scene, UI, applyQuality, bakeTexture, input, onFixedUpdate, onFrame, patterns, registerState, sim, time,
 } from "nova";
 import { Game, type Controls } from "./game";
 
 const renderer = new Renderer();
 const scene = new Scene();
-scene.environment = createSkyTexture();
-scene.backgroundEnvironment = true;
-const camera = new PerspectiveCamera(75, renderer.width / renderer.height, 0.05, 200);
+const camera = new PerspectiveCamera(75, renderer.width / renderer.height, 0.05, 2000);
+// Sky and sun: a physical atmosphere lights the scene; bloom and vignette finish the picture. applyQuality (below) picks shadows, GI, AO,
+// reflections, ray tracing and dynamic resolution for this graphics card; nova.json "render" has the best upscaler.
+const atmosphere = new Atmosphere();
+atmosphere.setSunElevation(38, 200);   // degrees above the horizon, compass azimuth (180 = from the south, +Z)
+atmosphere.groundAlbedo = [0.09, 0.14, 0.045];
+renderer.atmosphere = atmosphere;
 const sun = new DirectionalLight(0xffffff, 3);
-sun.position.set(-10, 30, 15);
 sun.castShadow = true;
-scene.add(sun, new AmbientLight(0xffffff, 0.25));
+sun.shadow.distance = 80;
+scene.add(sun);
+atmosphere.sun = sun;
+renderer.toneMappingExposure = atmosphere.suggestedExposure();
+renderer.post.get("bloom")!.enabled = true;
+renderer.post.get("vignette")!.enabled = true;
 
 const game = new Game({ targets: 6 });
 (globalThis as unknown as { game: Game }).game = game;   // reachable from `nova ctl eval` and replay checks
@@ -23,8 +31,11 @@ registerState("game", () => game.snapshot());
 registerState("physics", () => game.physics.stateHash());
 
 // Static scenery: one mesh per static body is enough here.
-const grey = new MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.9 });
-const floor = new Mesh(new BoxGeometry(50, 1, 50), new MeshStandardMaterial({ color: 0x6f7f6f, roughness: 0.9 }));
+const concrete = bakeTexture(256, 256, (u, v) => patterns.plaster(u, v, { seed: 5, color: [0.62, 0.63, 0.65] }));
+const grey = new MeshStandardMaterial({ map: concrete, roughness: 0.85 });
+const lawn = bakeTexture(256, 256, (u, v) => patterns.grass(u, v, { seed: 2 }));
+lawn.repeat = [6, 6];   // the floor's top face is 50 m wide: one tile = 8 m
+const floor = new Mesh(new BoxGeometry(50, 1, 50), new MeshStandardMaterial({ map: lawn, roughness: 0.95 }));
 floor.position.set(0, -0.5, 0);
 floor.receiveShadow = true;
 scene.add(floor);
@@ -38,7 +49,7 @@ addBlock(0, 2, -25.5, 50, 4, 1); addBlock(0, 2, 25.5, 50, 4, 1); addBlock(-25.5,
 addBlock(0, 1, -8, 6, 2, 1); addBlock(-9, 1, 4, 1, 2, 6); addBlock(9, 1, 4, 1, 2, 6);
 
 // Targets follow their physics body.
-const targetMaterial = new MeshStandardMaterial({ color: 0xd05a3c, roughness: 0.5 });
+const targetMaterial = new MeshPhysicalMaterial({ color: 0xd05a3c, roughness: 0.5, clearcoat: 0.8, clearcoatRoughness: 0.1 });
 const targetMeshes = new Map<number, Mesh>();
 
 const ui = new UI(renderer, { scale: renderer.height / 720 });
@@ -51,6 +62,7 @@ const sounds = {
     reload: audio.createTone(250, 0.15), jump: audio.createTone(300, 0.05),
 };
 const debug = new DebugView(renderer);
+applyQuality(renderer, "auto", scene);   // after the scene has its sun
 
 let yaw = 0, pitch = 0;
 let fireHeld = false;

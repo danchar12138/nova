@@ -81,6 +81,7 @@ Result<void> uiSetClass(uint32_t doc, const std::string& id, const std::string& 
 Result<std::string> uiGetValue(uint32_t doc, const std::string& id) { return withUi([&](ui::Ui& u) { return u.getValue(doc, id); }); }
 Result<void> uiSetValue(uint32_t doc, const std::string& id, const std::string& value) { return withUi([&](ui::Ui& u) { return u.setValue(doc, id, value); }); }
 Result<ui::UiBox> uiBox(uint32_t doc, const std::string& id) { return withUi([&](ui::Ui& u) -> Result<ui::UiBox> { return u.box(doc, id); }); }
+Result<bool> uiWantsText() { return withUi([&](ui::Ui& u) -> Result<bool> { return u.wantsTextInput(); }); }
 Result<bool> uiHovering() { return withUi([&](ui::Ui& u) -> Result<bool> { return u.hovering(); }); }
 
 }  // namespace nova::script::api

@@ -31,7 +31,7 @@ SDL3 只负责三件事：创建窗口并给出 HWND（交换链用）、把键�
 | `inject=sdl-error`（仅 Debug/Dev） | 无 | 调用 `Window::provokeSdlError`（`SDL_SetWindowFullscreen(nullptr, true)`），验收 P1-4 用它检查“SDL 错误写日志、非零退出、不弹窗” |
 | CMake `SDL_SHARED=OFF`、`SDL_STATIC=ON`、`SDL_TESTS=OFF`、`SDL_INSTALL=OFF` | 强制 | 静态链接 `SDL3::SDL3-static`（`engine/platform`，PRIVATE）；其余 SDL 选项保持默认（含 HIDAPI、XInput，Windows 手柄走 SDL 默认驱动选择） |
 | SDL hint | 全部不设 | `grep SDL_SetHint` 在引擎里无结果；可用的相关 hint：`SDL_HINT_WINDOWS_ENABLE_MESSAGELOOP`（默认 1，在 `SDL_PumpEvents` 里跑消息循环）、`SDL_HINT_MOUSE_RELATIVE_MODE_CENTER`（默认 1：相对模式把鼠标锁在窗口中心）、`SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS`（默认关：窗口在后台时不给手柄事件）。是否需要改：未验证 |
-| 文本输入 | 未启用 | 引擎没有调用 `SDL_StartTextInput`（见版本相关事实） |
+| 文本输入 | 按需开启 | `Window::setTextInput` → 窗口线程 `SDL_StartTextInput/StopTextInput`；`UI` 文本框有焦点时自动开，`input.textInput()` 手动开。已在 Windows 真实窗口验证（窗口线程调用有效，虽然头文件称“主线程”） |
 
 ## 关键 API 速查
 
@@ -51,7 +51,7 @@ SDL3 只负责三件事：创建窗口并给出 HWND（交换链用）、把键�
 | `NV-PLATFORM-0001/0002` | SDL 初始化或建窗口失败（无显示器、远程会话） | 日志里有 SDL 错误文本；脚本/验收里用 `headless=1` |
 | 手柄 `connected` 一直是 false | `pad.connected` 在收到第一个事件后才为真；Windows 上手柄可能在启动之后才出现（`SDL_gamepad.h` 文档） | 按一次键；游戏要支持热插拔；`input.gamepad(i)` 按连接顺序编号，拔掉的位置保留（`pad = nullptr`），不重新排号 |
 | 鼠标捕获后 `dx/dy` 不动或光标仍可见 | 无窗口运行（`headless`）时忽略；或请求还没被窗口线程应用（最多几毫秒） | 窗口模式下 `input.lockMouse(true)`；`showCursor(bool)` 只显隐不捕获 |
-| `ctl input.send` 能输入文字，真键盘却没有文字事件 | 引擎没有调用 `SDL_StartTextInput`，SDL3 默认不发 `SDL_EVENT_TEXT_INPUT`（`SDL_keyboard.h`：“Text input events are not received by default”）（ADR 0009 第 5 条） | 需要输入框时在窗口线程调用 `SDL_StartTextInput(window)`（头文件称应在主线程调用，窗口线程是否合适：未验证），并在 `input.ts` 里处理 `text` 事件 |
+| `ctl input.send` 能输入文字，真键盘却没有文字事件 | 引擎没有调用 `SDL_StartTextInput`，SDL3 默认不发 `SDL_EVENT_TEXT_INPUT`（`SDL_keyboard.h`：“Text input events are not received by default”）（ADR 0009 第 5 条） | 已修复：现在按需调用 `SDL_StartTextInput(window)`。若仍没有文字：确认文本框有焦点（`ui.wantsTextInput`）或调用了 `input.textInput(true)`；用 `PostMessage(WM_CHAR)` 伪造的字符不会被 SDL3 接受，测试要用 `SendInput` 的 Unicode 按键 |
 | 按键名在不同键盘布局上不一样 | 用的是 `SDL_GetKeyName(key)`（按键码），不是扫描码 | 游戏里用动作映射（`input.actions.bind`），不要硬编码字母；默认 WASD 在 AZERTY 上会变位置 |
 | 窗口缩放后画面一帧黑或尺寸错 | `SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED` 更新缓存尺寸并置 `resized_`，游戏线程在下一次 `consumeResized()` 才重建交换链 | 保持游戏线程每帧检查 `consumeResized()`；`width()/height()` 是像素尺寸（`HIGH_PIXEL_DENSITY`） |
 

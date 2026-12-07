@@ -64,6 +64,8 @@ public:
 
     /// Rebundles and reloads the entry module at the next tick, as if a source file had changed.
     void requestReload();
+    /// Asks the script to reload every asset (texture, glTF model, sound) it loaded from a file, in place (`ctl reload what=assets`). Changed files are found by the watcher on their own.
+    void requestAssetReload();
 
     /// True when the last load or callback threw: script callbacks are paused until a reload succeeds.
     bool faulted() const;
@@ -76,6 +78,8 @@ public:
     bool quitRequested() const;
     /// True once after the script called setMouse(): the requested mouse mode of the window.
     bool takeMouseRequest(bool& relative, bool& visible) const;
+    /// True once after the script called windowSetTextInput(): whether the window should deliver typed text.
+    bool takeTextInputRequest(bool& on) const;
     /// Number of successful (re)loads, including the first.
     uint64_t loadCount() const;
     /// Unix time in milliseconds when the most recent reload became active (0 before the first load).

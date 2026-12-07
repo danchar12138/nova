@@ -38,4 +38,5 @@ onFrame(() => { if (input.actions.pressed("quit")) quit(); });  // quit()：当�
 ```
 
 - 摇杆有 0.15 的死区（其外重新缩放，仍能到 1）；扳机 0..1 没有死区；上方向的值是负的（SDL 的习惯）。
+- **文字输入**：SDL3 在 `SDL_StartTextInput(window)` 之前不发文本事件（也没有输入法组合）。`UI` 的文本框获得焦点时自动开关；自己的文字输入（聊天、起名）用 `input.textInput(true|false)`，之后 `input.onEvent` 收到 `{ type: "text", text }`。引擎在窗口线程调用 SDL（`Window::setTextInput`，几毫秒内生效）；脚本重载后文本输入回到关闭。关闭时键盘事件不受影响，打开时输入法组合期间的按键被输入法接管。
 - 动作读的是脚本看到的事件，所以回放和 `ctl input.send` 对动作同样有效，游戏逻辑不必区分设备。

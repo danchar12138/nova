@@ -1,0 +1,6 @@
+{
+  "name": "b9-clustered-lights",
+  "entry": "src/main.ts",
+  "window": { "width": 2560, "height": 1440, "title": "B9 clustered local lights" },
+  "render": { "lights": 1500 }
+}

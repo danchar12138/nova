@@ -2,6 +2,7 @@
   "name": "{{name}}",
   "entry": "src/main.ts",
   "window": { "width": 1280, "height": 720, "title": "{{name}}" },
+  "render": { "gi": { "enabled": false }, "ao": { "enabled": false }, "rtShadows": false, "rtReflections": false },
   "golden": { "frame": 30, "flip_max": 0.03 },
   "sim": { "frames": 3000 }
 }

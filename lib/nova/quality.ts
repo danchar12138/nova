@@ -5,6 +5,10 @@
 //
 // A game offers the four presets in its settings menu and keeps the player's choice with `save`. `preset=<name>` on the command line and
 // nova.json "render": { "preset": "..." } select one for a run; without either, the game's own choice ("auto" by default) applies.
+//
+// Best by default: a project whose nova.json says `"render": { "mode": "auto", "upscaler": "auto" }` (what `nova new` writes) lets the engine
+// pick the best upscaler (DLSS on RTX, FSR elsewhere) and lets applyQuality pick the render mode: hybrid ray tracing for `high` and `ultra`
+// on a GPU with DXR 1.1, the raster pipeline otherwise. An explicit `mode=` (command line or nova.json) always wins.
 import { renderConfig } from "./app";
 import { rayTracingSupported } from "./gpu";
 import type { Renderer } from "./render/renderer";
@@ -85,7 +89,9 @@ export function detectQuality(): QualityDetection {
 
 /**
  * Applies a preset to a renderer (and, when `scene` is given, to the shadow settings of its sun lights). `"auto"` (the default) first
- * looks at `preset=` / nova.json and then at {@link detectQuality}. Returns the preset that was applied.
+ * looks at `preset=` / nova.json and then at {@link detectQuality}. Returns the preset that was applied. When the project's render mode is
+ * `"auto"` (nova.json `"render": { "mode": "auto" }`), it also sets {@link Renderer.mode}: `"hybrid"` if the preset uses ray tracing and the
+ * GPU supports it, else `"raster"`.
  */
 export function applyQuality(renderer: Renderer, preset: QualityPreset | "auto" = "auto", scene?: Object3D): QualityPreset {
     let name: QualityPreset;
@@ -111,6 +117,7 @@ export function applyQuality(renderer: Renderer, preset: QualityPreset | "auto" 
     }
     renderer.ssr.enabled = q.ssrSteps > 0;
     if (q.ssrSteps > 0) renderer.ssr.maxSteps = q.ssrSteps;
+    if (renderConfig.mode === "auto") renderer.mode = q.rayTracing && rayTracingSupported() ? "hybrid" : "raster";
     renderer.rayTracedShadows = q.rayTracing;
     renderer.rayTracedReflections = q.rayTracing;
     scene?.traverse((object) => {

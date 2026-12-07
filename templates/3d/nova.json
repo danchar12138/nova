@@ -1,6 +1,8 @@
 {
   "name": "{{name}}",
   "entry": "src/main.ts",
-  "window": { "width": 1280, "height": 720, "title": "{{name}}" },
+  "window": { "width": 1920, "height": 1080, "title": "{{name}}" },
+  "render": { "mode": "auto", "upscaler": "auto", "quality": "quality", "preset": "auto" },
+  "bench": { "gpu_ms_p95": 16.6 },
   "sim": { "frames": 600 }
 }

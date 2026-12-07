@@ -183,6 +183,7 @@ export class GpuSceneResources {
         const existing = this.textures.get(t.id);
         if (existing && existing.version === t.version) return existing.gpu;
         existing?.gpu.dispose();
+        if (t.format === "bc7" || t.format === "bc5" || t.format === "bc4") return this.uploadCompressed(t);
         const format = t.format === "rgba16f" ? "rgba16float" : t.format === "rgba32f" ? "rgba32float" : t.format === "r8" ? "r8unorm" : t.colorSpace === "srgb" ? "rgba8srgb" : "rgba8unorm";
         const bytesPerTexel = t.format === "rgba16f" ? 8 : t.format === "rgba32f" ? 16 : t.format === "r8" ? 1 : 4;
         const levels = t.mipLevels > 1 ? t.mipLevels : t.generateMipmaps && t.format === "rgba8" ? Math.floor(Math.log2(Math.max(t.width, t.height))) + 1 : 1;
@@ -220,6 +221,28 @@ export class GpuSceneResources {
                     src = dst; w = nw; h = nh;
                 }
             }
+        }
+        this.textures.set(t.id, { gpu, version: t.version });
+        return gpu;
+    }
+
+    /** Block-compressed texture (BC7, BC5, BC4): `t.data` is the whole encoded mip chain; each level is 4x4 blocks, rows of blocks back to back. */
+    private uploadCompressed(t: Texture): GpuTexture {
+        const format = t.format === "bc7" ? (t.colorSpace === "srgb" ? "bc7srgb" : "bc7unorm") : t.format === "bc5" ? "bc5unorm" : "bc4unorm";
+        const blockBytes = t.format === "bc4" ? 8 : 16;
+        const levels = Math.max(1, t.mipLevels);
+        const gpu = createTexture({
+            width: t.width, height: t.height, format, mipLevels: levels, usage: TextureUsage.Sampled | TextureUsage.CopyDst,
+            name: t.name || t.source || `texture#${t.id}`,
+        });
+        const bytes = new Uint8Array(t.data!.buffer, t.data!.byteOffset, t.data!.byteLength);
+        let offset = 0, w = t.width, h = t.height;
+        for (let level = 0; level < levels; level++) {
+            const size = Math.ceil(w / 4) * Math.ceil(h / 4) * blockBytes;
+            gpu.write(bytes.subarray(offset, offset + size), { mip: level });
+            offset += size;
+            w = Math.max(1, w >> 1);
+            h = Math.max(1, h >> 1);
         }
         this.textures.set(t.id, { gpu, version: t.version });
         return gpu;
@@ -305,6 +328,7 @@ export class GpuSceneResources {
         }
         if (material.transparent) flags |= 1;
         if (material.vertexColors) flags |= 4;
+        if (slots[TEX_NORMAL]?.format === "bc5") flags |= 8;   // kMatNormalRG: the shader rebuilds z of the two-channel normal map
         out.set(base, f);
         out.set([...emission, 0], f + 4);
         out[f + 8] = roughness; out[f + 9] = metalness; out[f + 10] = normalScale; out[f + 11] = occlusion;
