@@ -25,11 +25,19 @@ interface BakedAnimation {
     name: string; duration: number;
     channels: Array<{ node: number; path: string; interpolation: string; keys: number; components: number; timesOffset: number; valuesOffset: number }>;
 }
-interface BakedSlot { texture: number; texCoord: number; uv: [number, number, number, number] }
+/** `uv` is scale.xy, offset.xy of KHR_texture_transform (a rotation by pi is already folded into negated scales); `rotation` (radians) is only present for other angles, which the renderer cannot apply. */
+interface BakedSlot { texture: number; texCoord: number; uv: [number, number, number, number]; rotation?: number }
 interface BakedMaterial {
     name: string; baseColor: [number, number, number, number]; metallic: number; roughness: number; emissive: [number, number, number];
     emissiveStrength: number; alphaMode: "OPAQUE" | "MASK" | "BLEND"; alphaCutoff: number; doubleSided: boolean; normalScale: number;
     occlusionStrength: number; ior: number; unlit: boolean; coatWeight: number; coatRoughness: number;
+    /** Layer extensions, present only when the glTF material has them (factors only; lengths are in meters). `attenuationDistance` 0 means infinite. */
+    transmission?: { factor: number };
+    volume?: { thickness: number; attenuationDistance: number; attenuationColor: [number, number, number] };
+    sheen?: { color: [number, number, number]; roughness: number };
+    specular?: { factor: number; color: [number, number, number] };
+    anisotropy?: { strength: number; rotation: number };
+    iridescence?: { factor: number; ior: number; thicknessMin: number; thicknessMax: number };
     textures: { baseColor?: BakedSlot; metalRough?: BakedSlot; normal?: BakedSlot; occlusion?: BakedSlot; emissive?: BakedSlot };
 }
 interface BakedTexture {
@@ -162,9 +170,10 @@ export class GLTFLoader {
             if (!slot) return null;
             const base = textures[slot.texture];
             const [sx, sy, ox, oy] = slot.uv;
-            if (sx === 1 && sy === 1 && ox === 0 && oy === 0) return base;
+            if (sx === 1 && sy === 1 && ox === 0 && oy === 0 && !slot.rotation) return base;
             const t = base.clone();
             t.repeat = [sx, sy]; t.offset = [ox, oy];
+            if (slot.rotation) t.rotation = slot.rotation;   // recorded for user code; the renderer applies scale and offset only
             return t;
         };
         const materials: Material[] = header.materials.map((m) => {
@@ -173,7 +182,8 @@ export class GLTFLoader {
                 mat = new MeshBasicMaterial({ map: withTransform(m.textures.baseColor) });
                 (mat as MeshBasicMaterial).color.setRGB(m.baseColor[0], m.baseColor[1], m.baseColor[2]);
             } else {
-                const std = m.coatWeight > 0 ? new MeshPhysicalMaterial() : new MeshStandardMaterial();
+                const layered = m.coatWeight > 0 || !!(m.transmission || m.volume || m.sheen || m.specular || m.anisotropy || m.iridescence);
+                const std = layered ? new MeshPhysicalMaterial() : new MeshStandardMaterial();
                 std.color.setRGB(m.baseColor[0], m.baseColor[1], m.baseColor[2]);
                 std.roughness = m.roughness;
                 std.metalness = m.metallic;
@@ -187,7 +197,30 @@ export class GLTFLoader {
                 std.normalMap = withTransform(m.textures.normal);
                 std.aoMap = withTransform(m.textures.occlusion);
                 std.emissiveMap = withTransform(m.textures.emissive);
-                if (std instanceof MeshPhysicalMaterial) { std.clearcoat = m.coatWeight; std.clearcoatRoughness = m.coatRoughness; std.ior = m.ior; }
+                if (std instanceof MeshPhysicalMaterial) {
+                    std.clearcoat = m.coatWeight; std.clearcoatRoughness = m.coatRoughness; std.ior = m.ior;
+                    if (m.transmission) std.transmission = m.transmission.factor;
+                    if (m.volume) {
+                        std.thickness = m.volume.thickness;
+                        std.attenuationDistance = m.volume.attenuationDistance > 0 ? m.volume.attenuationDistance : Infinity;
+                        std.attenuationColor.setRGB(...m.volume.attenuationColor);
+                    }
+                    if (m.sheen) {   // glTF sheen has no weight: present means 1 (like Three.js GLTFLoader)
+                        std.sheen = 1;
+                        std.sheenColor.setRGB(...m.sheen.color);
+                        std.sheenRoughness = m.sheen.roughness;
+                    }
+                    if (m.specular) {
+                        std.specularIntensity = m.specular.factor;
+                        std.specularColor.setRGB(...m.specular.color);
+                    }
+                    if (m.anisotropy) { std.anisotropy = m.anisotropy.strength; std.anisotropyRotation = m.anisotropy.rotation; }
+                    if (m.iridescence) {
+                        std.iridescence = m.iridescence.factor;
+                        std.iridescenceIOR = m.iridescence.ior;
+                        std.iridescenceThicknessRange = [m.iridescence.thicknessMin, m.iridescence.thicknessMax];
+                    }
+                }
                 mat = std;
             }
             mat.name = m.name;

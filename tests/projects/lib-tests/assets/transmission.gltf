@@ -1,0 +1,129 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "hand written (lib-tests)"
+ },
+ "extensionsUsed": [
+  "KHR_materials_transmission",
+  "KHR_materials_volume",
+  "KHR_materials_sheen",
+  "KHR_materials_specular",
+  "KHR_materials_anisotropy",
+  "KHR_materials_iridescence",
+  "KHR_materials_dispersion"
+ ],
+ "scene": 0,
+ "scenes": [
+  {
+   "nodes": [
+    0
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "mesh": 0,
+   "name": "glass"
+  }
+ ],
+ "meshes": [
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0
+     },
+     "material": 0
+    }
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "name": "glass",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.9,
+     0.95,
+     1.0,
+     1.0
+    ],
+    "metallicFactor": 0.0,
+    "roughnessFactor": 0.1
+   },
+   "extensions": {
+    "KHR_materials_transmission": {
+     "transmissionFactor": 0.85
+    },
+    "KHR_materials_volume": {
+     "thicknessFactor": 0.2,
+     "attenuationDistance": 1.5,
+     "attenuationColor": [
+      0.2,
+      0.8,
+      0.4
+     ]
+    },
+    "KHR_materials_sheen": {
+     "sheenColorFactor": [
+      0.9,
+      0.3,
+      0.1
+     ],
+     "sheenRoughnessFactor": 0.4
+    },
+    "KHR_materials_specular": {
+     "specularFactor": 0.6,
+     "specularColorFactor": [
+      1.0,
+      0.9,
+      0.8
+     ]
+    },
+    "KHR_materials_anisotropy": {
+     "anisotropyStrength": 0.5,
+     "anisotropyRotation": 0.7
+    },
+    "KHR_materials_iridescence": {
+     "iridescenceFactor": 0.8,
+     "iridescenceIor": 1.4,
+     "iridescenceThicknessMinimum": 150,
+     "iridescenceThicknessMaximum": 350
+    },
+    "KHR_materials_dispersion": {
+     "dispersion": 0.3
+    }
+   }
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC3",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    0
+   ]
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteLength": 36
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA",
+   "byteLength": 36
+  }
+ ]
+}
