@@ -27,6 +27,7 @@ Result<void> navCrowdDestroy(uint32_t crowd) { return nav().destroyCrowd(crowd);
 Result<uint32_t> navCrowdAddAgent(uint32_t crowd, const nav::CrowdAgentDesc& desc) { return nav().addAgent(crowd, desc); }
 Result<void> navCrowdRemoveAgent(uint32_t crowd, uint32_t agent) { return nav().removeAgent(crowd, agent); }
 Result<void> navCrowdSetTarget(uint32_t crowd, uint32_t agent, const std::array<float, 3>& target) { return nav().setAgentTarget(crowd, agent, target); }
+Result<void> navCrowdSetVelocity(uint32_t crowd, uint32_t agent, const std::array<float, 3>& velocity) { return nav().setAgentVelocity(crowd, agent, velocity); }
 Result<void> navCrowdStop(uint32_t crowd, uint32_t agent) { return nav().stopAgent(crowd, agent); }
 Result<void> navCrowdUpdate(uint32_t crowd, double dt) { return nav().updateCrowd(crowd, static_cast<float>(dt)); }
 Result<nav::CrowdAgentState> navCrowdAgent(uint32_t crowd, uint32_t agent) { return nav().agentState(crowd, agent); }

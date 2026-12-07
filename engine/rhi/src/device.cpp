@@ -94,6 +94,13 @@ struct Device::Impl {
         switch (severity) {
             case D3D12_MESSAGE_SEVERITY_CORRUPTION:
             case D3D12_MESSAGE_SEVERITY_ERROR:
+                // Streamline 2.14 (DLSS ray reconstruction with a changing render size) creates its internal copy of a guide buffer ('nv.sl.*')
+                // in one state and transitions it from another on first use. The resource is the library's own and the driver ignores the stale
+                // before-state, so it is reported as a warning and does not count as a validation error of the game.
+                if (id == D3D12_MESSAGE_ID_RESOURCE_BARRIER_BEFORE_AFTER_MISMATCH && text.find("'nv.sl.") != std::string_view::npos) {
+                    log::warn(err::GPU_2, "d3d12", "[{}] (streamline internal resource) {}", static_cast<int>(id), text);
+                    break;
+                }
                 self->errors.fetch_add(1);
                 log::error(err::GPU_2, "d3d12", "[{}] {}", static_cast<int>(id), text);
                 break;

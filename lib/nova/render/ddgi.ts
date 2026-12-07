@@ -32,7 +32,7 @@ export interface DdgiInputs {
  */
 export class GlobalIllumination {
     /** Probes are traced and used for lighting; off = the uniform ambient and the environment light the surfaces without occlusion. */
-    enabled = true;
+    enabled = (renderConfig.extra.giSwitch as string | undefined) !== "off";
     /** Number of nested grids (1 to 3); each is `cascadeScale` times coarser than the previous one and follows the camera. */
     cascades = 3;
     /** Distance between probes of the finest cascade, meters. */

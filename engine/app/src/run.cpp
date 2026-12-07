@@ -361,6 +361,8 @@ int runProject(const std::vector<std::string>& args) {
             auto extra = nlohmann::json::parse(options.renderSection.empty() ? "{}" : options.renderSection, nullptr, false);
             cfg["extra"] = extra.is_object() ? extra : nlohmann::json::object();
             if (!options.denoiser.empty()) cfg["extra"]["denoiser"] = options.denoiser;
+            if (!options.debugView.empty()) cfg["extra"]["debugView"] = options.debugView;
+            if (!options.giMode.empty()) cfg["extra"]["giSwitch"] = options.giMode;
             hc.renderConfigJson = cfg.dump();
         }
         hc.windowWidth = width;
@@ -748,9 +750,12 @@ int runProject(const std::vector<std::string>& args) {
             std::string what = params.value("what", "all");
             nlohmann::json out = {{"reloaded", nlohmann::json::array()}, {"skipped", nlohmann::json::array()}};
             if (what != "ts" && what != "shaders" && what != "assets" && what != "all") return bad("reload.what must be ts, shaders, assets or all");
-            if ((what == "ts" || what == "all") && scriptHost) { scriptHost->requestReload(); out["reloaded"].push_back("ts"); }
+            // Assets are loaded by the script (through the cook cache), so reloading the script re-reads every asset that changed on disk.
+            if ((what == "ts" || what == "all" || what == "assets") && scriptHost) {
+                scriptHost->requestReload();
+                out["reloaded"].push_back(what == "assets" ? "assets (the script re-runs and loads changed files again)" : "ts");
+            }
             if ((what == "shaders" || what == "all") && gpuLayer) { gpuLayer->reloadAllShaders(); out["reloaded"].push_back("shaders"); }
-            if (what == "assets" || what == "all") out["skipped"].push_back("assets (no asset pipeline before P6)");
             req.respond(out.dump());
         } else if (m == "eval" || m == "scene.dump" || m == "scene.query" || m == "param.list" || m == "param.get" ||
                    m == "param.set" || m == "graph.get" || m == "state.hash") {

@@ -551,6 +551,14 @@ Result<void> Nav::setAgentTarget(uint32_t crowdId, uint32_t agent, const std::ar
     return {};
 }
 
+Result<void> Nav::setAgentVelocity(uint32_t crowdId, uint32_t agent, const std::array<float, 3>& velocity) {
+    Impl::Crowd* c = impl_->crowd(crowdId);
+    if (!c) return noCrowd(crowdId);
+    if (!c->crowd->requestMoveVelocity(static_cast<int>(agent), velocity.data())) return makeError(err::NAV_1, std::format("setAgentVelocity: agent {} does not exist", agent));
+    c->targets.erase(static_cast<int>(agent));
+    return {};
+}
+
 Result<void> Nav::stopAgent(uint32_t crowdId, uint32_t agent) {
     Impl::Crowd* c = impl_->crowd(crowdId);
     if (!c) return noCrowd(crowdId);
@@ -585,6 +593,7 @@ Result<CrowdAgentState> Nav::agentState(uint32_t crowdId, uint32_t agent) const 
             if (it != c->targets.end() && dtVdist2D(a->npos, it->second.data()) < std::max(0.5f, a->params.radius * 1.2f) && dtVlen(a->vel) < 0.3f) s.target = "arrived";
             break;
         }
+        case DT_CROWDAGENT_TARGET_VELOCITY: s.target = "velocity"; break;
         default: s.target = "waiting"; break;
     }
     return s;

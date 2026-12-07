@@ -17,14 +17,13 @@ namespace {
 // Options that exist in PLAN section 8.1 but are delivered in a later phase.
 const std::map<std::string, std::string>& futureOptions() {
     static const std::map<std::string, std::string> table = {
-        {"scene", "P4"},    {"debug", "P4"},
-        {"gi", "P10"},
+        {"scene", "the scene format ships"},
     };
     return table;
 }
 
 const char* kValidKeys =
-    "autoshot, frames, preset, shots, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, quality, framegen, reflex, inject, clear, inspect, hot, fps, ctl, speed, seed, deterministic, input, record-input, run-dir, state-log, sim, mode, spp, spf, view, denoiser";
+    "autoshot, frames, preset, shots, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, quality, framegen, reflex, inject, clear, inspect, hot, fps, ctl, speed, seed, deterministic, input, record-input, run-dir, state-log, sim, mode, spp, spf, view, denoiser, debug, gi";
 
 bool parseUpscaler(const std::string& v, UpscalerMode& out) {
     if (v == "auto") out = UpscalerMode::Auto;
@@ -260,6 +259,11 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
         } else if (key == "mode") {
             if (value != "raster" && value != "reference" && value != "pt" && value != "hybrid") return usage("mode must be raster, reference, pt or hybrid");
             options.renderMode = value;
+        } else if (key == "debug") {
+            options.debugView = value;
+        } else if (key == "gi") {
+            if (value != "on" && value != "off") return usage("gi must be on or off");
+            options.giMode = value;
         } else if (key == "denoiser") {
             if (value != "auto" && value != "rr" && value != "nrd") return usage("denoiser must be auto, rr or nrd");
             options.denoiser = value;

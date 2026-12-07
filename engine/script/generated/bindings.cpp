@@ -3233,6 +3233,25 @@ void fn_navCrowdSetTarget(const v8::FunctionCallbackInfo<v8::Value>& args) {
     }
 }
 
+void fn_navCrowdSetVelocity(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "navCrowdSetVelocity(crowd, agent, velocity) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navCrowdSetVelocity(crowd)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "navCrowdSetVelocity(agent)")) return;
+    std::array<float, 3> a2{};
+    if (!fromJs(c, args[2], a2, "navCrowdSetVelocity(velocity)")) return;
+    auto r = api::navCrowdSetVelocity(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
 void fn_navCrowdStop(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 2) {
@@ -4492,6 +4511,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "navCrowdAddAgent"), v8::Function::New(context, fn_navCrowdAddAgent).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navCrowdRemoveAgent"), v8::Function::New(context, fn_navCrowdRemoveAgent).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navCrowdSetTarget"), v8::Function::New(context, fn_navCrowdSetTarget).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navCrowdSetVelocity"), v8::Function::New(context, fn_navCrowdSetVelocity).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navCrowdStop"), v8::Function::New(context, fn_navCrowdStop).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navCrowdUpdate"), v8::Function::New(context, fn_navCrowdUpdate).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navCrowdAgent"), v8::Function::New(context, fn_navCrowdAgent).ToLocalChecked()).Check();

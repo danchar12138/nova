@@ -179,6 +179,17 @@ export class Crowd {
         native.navCrowdSetTarget(this.id, agent, target);
     }
 
+    /**
+     * Moves an agent with a velocity (m/s) until the next `setTarget` or `stop`: knockback, pushes, scripted dashes.
+     * Call it every step to ramp the velocity down. Avoidance still applies and the agent stays on the navigation mesh.
+     *
+     * @example
+     * crowd.setVelocity(enemy, [dir.x * 6, 0, dir.z * 6]);   // shove the enemy away
+     */
+    setVelocity(agent: number, velocity: Vec3): void {
+        native.navCrowdSetVelocity(this.id, agent, velocity);
+    }
+
     /** Stops an agent where it is. */
     stop(agent: number): void {
         native.navCrowdStop(this.id, agent);
@@ -189,7 +200,7 @@ export class Crowd {
         native.navCrowdUpdate(this.id, dt);
     }
 
-    /** Position, velocity and movement state (`target` is none, moving, waiting, arrived or failed). */
+    /** Position, velocity and movement state (`target` is none, moving, waiting, arrived, failed or velocity). */
     agent(agent: number): AgentState {
         return native.navCrowdAgent(this.id, agent);
     }

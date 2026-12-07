@@ -1068,6 +1068,11 @@ export interface Native {
    */
   navCrowdSetTarget(crowd: number, agent: number, target: [number, number, number]): void;
   /**
+   * Moves an agent with a velocity in m/s (knockback, pushes) until the next target or stop; the navigation mesh still bounds it.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdSetVelocity(crowd: number, agent: number, velocity: [number, number, number]): void;
+  /**
    * Stops an agent.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
