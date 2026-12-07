@@ -1,6 +1,6 @@
 # 音频（engine/audio，lib/nova/audio.ts）
 
-miniaudio 0.11.26（解码 wav / mp3 / flac，混音，设备输出）。3D 空间化自己计算，不用 Steam Audio（见 ADR 0009）。示例 `examples/23-audio`，演示 `examples/24-third-person`。
+miniaudio 0.11.26（解码 wav / mp3 / flac，OGG Vorbis 用 stb_vorbis 解码，混音，设备输出）。3D 空间化自己计算，不用 Steam Audio（见 ADR 0009）。示例 `examples/23-audio`，演示 `examples/24-third-person`。
 
 ```ts
 const audio = new AudioSystem({ physics });                   // 传入物理世界后，声音被墙挡住会衰减

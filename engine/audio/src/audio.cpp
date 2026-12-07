@@ -4,12 +4,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <format>
 #include <unordered_map>
 
 #include <miniaudio.h>
 
 #include "nova/core/log.h"
+
+// Defined in third_party/glue/stb_vorbis_impl.cpp (stb_vorbis built as C++).
+extern "C" int stb_vorbis_decode_memory(const unsigned char* mem, int len, int* channels, int* sample_rate, short** output);
 
 namespace nova::audio {
 namespace {
@@ -159,11 +164,25 @@ Result<uint32_t> Audio::createSound(const std::vector<float>& samples, uint32_t 
 }
 
 Result<uint32_t> Audio::loadSound(const uint8_t* data, size_t size, const std::string& name) {
+    if (size > 4 && std::memcmp(data, "OggS", 4) == 0) {
+        // OGG Vorbis: decoded by stb_vorbis (miniaudio's own Vorbis path needs libvorbis).
+        int channels = 0, rate = 0;
+        short* decoded = nullptr;
+        const int frames = stb_vorbis_decode_memory(data, static_cast<int>(size), &channels, &rate, &decoded);
+        if (frames <= 0 || !decoded || channels <= 0) {
+            std::free(decoded);
+            return makeError(err::AUDIO_1, std::format("cannot decode sound '{}' (not a valid OGG Vorbis file)", name));
+        }
+        std::vector<float> pcm(static_cast<size_t>(frames) * channels);
+        for (size_t i = 0; i < pcm.size(); ++i) pcm[i] = static_cast<float>(decoded[i]) / 32768.0f;
+        std::free(decoded);
+        return createSound(pcm, static_cast<uint32_t>(rate), static_cast<uint32_t>(channels), name);
+    }
     ma_decoder_config dc = ma_decoder_config_init(ma_format_f32, 0, 0);
     ma_uint64 frames = 0;
     void* pcm = nullptr;
     const ma_result r = ma_decode_memory(data, size, &dc, &frames, &pcm);
-    if (r != MA_SUCCESS || !pcm || frames == 0) return makeError(err::AUDIO_1, std::format("cannot decode sound '{}' ({}); wav, mp3 and flac are supported", name, ma_result_description(r)));
+    if (r != MA_SUCCESS || !pcm || frames == 0) return makeError(err::AUDIO_1, std::format("cannot decode sound '{}' ({}); wav, mp3, flac and ogg are supported", name, ma_result_description(r)));
     auto s = std::make_unique<Sound>();
     s->channels = dc.channels;
     s->sampleRate = dc.sampleRate;
