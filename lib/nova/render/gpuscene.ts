@@ -93,6 +93,8 @@ export interface GpuGeometry {
     deformed?: boolean;
     /** `frameIndex + 1` of the last frame that rewrote the vertices (deforming meshes): the BLAS is only refitted when it equals the current frame. */
     skinStamp?: number;
+    /** Deforming meshes: last frame's deformed positions (float4 per vertex), read by the surface pass for the motion vectors. */
+    prevVertices?: GpuBuffer;
 }
 
 /** Builds the 64-byte-per-vertex layout of common.slang and a uint32 index list. */
@@ -380,5 +382,5 @@ export function packInstance(
     outU[f + 51] = geo.indexCount;
     const material = mesh.material;
     outU[f + 52] = (material.side === DoubleSide ? 1 : 0) | (det < 0 ? 2 : 0) | (material.side === BackSide ? 4 : 0) | (mesh.receiveShadow ? 8 : 0) | extraFlags;
-    outU[f + 53] = 0; outU[f + 54] = 0; outU[f + 55] = 0;
+    outU[f + 53] = 0; outU[f + 54] = geo.prevVertices ? geo.prevVertices.srvIndex : 0xffffffff; outU[f + 55] = 0;
 }

@@ -33,7 +33,7 @@
 ## 已知限制（记录在 ADR 0007）
 
 - 没有 HZB 遮挡剔除、分簇光照、网格着色器路径和 BC7 压缩（贴图是 RGBA8 + mip）。
-- InstancedMesh 的运动向量用当前世界矩阵当上一帧；透明物体不写运动向量。
+- InstancedMesh 的运动向量用当前世界矩阵当上一帧；透明物体不写运动向量。蒙皮/变形网格的运动向量包含形变（上一帧的变形位置，见 [anim.md](anim.md)）。
 - HDR 呈现只在显示 `rgba16float` 纹理时走 HDR 交换链；自定义呈现者在 HDR 显示器上需要自己处理。
 - `renderer.info.culled` 在 GPU 剔除下恒为 0；任何改动都会让 CPU 重新打包全部实例。
 - 默认 ACES 是 Hill 拟合，不是官方 ACES 2.0。

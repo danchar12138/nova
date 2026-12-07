@@ -78,6 +78,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     SurfaceSample o;
     InstanceData inst;
     Vertex v0, v1, v2;
+    uint3 idx = uint3(0, 0, 0);
     if ((vis.x & 0x80000000u) != 0)
     {
         // Virtual geometry: the triangle lives in a streamed page of the cluster pool.
@@ -88,7 +89,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
         inst = instances[vis.x - 1];
         ByteAddressBuffer vbuf = rawBuffer(inst.vertexBuffer);
         ByteAddressBuffer ibuf = rawBuffer(inst.indexBuffer);
-        uint3 idx = ibuf.Load3(vis.y * 12);
+        idx = ibuf.Load3(vis.y * 12);
         v0 = loadVertex(vbuf, idx.x);
         v1 = loadVertex(vbuf, idx.y);
         v2 = loadVertex(vbuf, idx.z);
@@ -103,7 +104,15 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     Barycentrics bary = computeBarycentrics(c0, c1, c2, pixelNdc, f.screen.zw * float2(2, -2));
 
     float3 position = interp3(w0, w1, w2, bary.lambda);
-    o.motion = motionVector(f, pixelNdc, mul(f.prevViewProj, mul(inst.prevWorld, float4(interp3(v0.position, v1.position, v2.position, bary.lambda), 1.0))));
+    // Where this surface point was last frame, in object space. Deformed (skinned / morphed) meshes keep last frame's deformed positions
+    // (nova/skin.slang), so the deformation itself moves the point; everything else only has the world matrix moving.
+    float3 prevObject = interp3(v0.position, v1.position, v2.position, bary.lambda);
+    if (inst.prevVertexBuffer != kInvalid)
+    {
+        ByteAddressBuffer pbuf = rawBuffer(inst.prevVertexBuffer);
+        prevObject = interp3(asfloat(pbuf.Load3(idx.x * 16)), asfloat(pbuf.Load3(idx.y * 16)), asfloat(pbuf.Load3(idx.z * 16)), bary.lambda);
+    }
+    o.motion = motionVector(f, pixelNdc, mul(f.prevViewProj, mul(inst.prevWorld, float4(prevObject, 1.0))));
     float3 dpdx = interp3(w0, w1, w2, bary.ddx);
     float3 dpdy = interp3(w0, w1, w2, bary.ddy);
     float2 uv = interp2(v0.uv0, v1.uv0, v2.uv0, bary.lambda);
