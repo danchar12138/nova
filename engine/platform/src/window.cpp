@@ -7,8 +7,34 @@
 namespace nova::platform {
 
 Result<std::unique_ptr<Window>> Window::create(const WindowDesc& desc) {
+    auto window = std::unique_ptr<Window>(new Window());
+    Window* self = window.get();
+    self->thread_ = std::thread([self, desc] { self->threadMain(desc); });
+    {
+        std::unique_lock lock(self->startMutex_);
+        self->startCv_.wait(lock, [self] { return self->started_; });
+    }
+    if (self->startFailure_ != 0) {
+        const int failure = self->startFailure_;
+        const std::string reason = self->startError_;
+        self->thread_.join();
+        if (failure == 1) return makeError(err::PLATFORM_1, std::format("SDL_Init(video) failed: {}", reason));
+        return makeError(err::PLATFORM_2, std::format("SDL_CreateWindow failed: {}", reason));
+    }
+    return window;
+}
+
+void Window::threadMain(const WindowDesc& desc) {
+    auto report = [this](int failure, std::string reason) {
+        std::lock_guard lock(startMutex_);
+        startFailure_ = failure;
+        startError_ = std::move(reason);
+        started_ = true;
+        startCv_.notify_all();
+    };
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
-        return makeError(err::PLATFORM_1, std::format("SDL_Init(video) failed: {}", SDL_GetError()));
+        report(1, SDL_GetError());
+        return;
     }
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (desc.mode == WindowMode::Borderless) flags |= SDL_WINDOW_BORDERLESS;
@@ -17,110 +43,129 @@ Result<std::unique_ptr<Window>> Window::create(const WindowDesc& desc) {
     if (!handle) {
         std::string reason = SDL_GetError();
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
-        return makeError(err::PLATFORM_2, std::format("SDL_CreateWindow failed: {}", reason));
+        report(2, std::move(reason));
+        return;
     }
-    auto window = std::unique_ptr<Window>(new Window());
-    window->window_ = handle;
-    return window;
+    window_ = handle;
+    SDL_PropertiesID props = SDL_GetWindowProperties(handle);
+    hwnd_ = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(handle, &w, &h);
+    width_ = static_cast<uint32_t>(w);
+    height_ = static_cast<uint32_t>(h);
+    report(0, {});
+
+    // The message loop: wakes on every event, and every few milliseconds to see whether the window is being destroyed.
+    SDL_Event event;
+    while (!stop_.load()) {
+        if (!SDL_WaitEventTimeout(&event, 5)) continue;
+        do {
+            handleEvent(&event);
+        } while (SDL_PollEvent(&event));
+    }
+    SDL_DestroyWindow(handle);
+    window_ = nullptr;
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 
 Window::~Window() {
-    if (window_) {
-        SDL_DestroyWindow(window_);
-        SDL_QuitSubSystem(SDL_INIT_VIDEO);
-    }
+    stop_ = true;
+    if (thread_.joinable()) thread_.join();
 }
 
 bool Window::pumpEvents() {
-    bool keepRunning = true;
-    SDL_Event event;
-    while (SDL_PollEvent(&event)) {
-        switch (event.type) {
-            case SDL_EVENT_QUIT:
-            case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-                keepRunning = false;
-                break;
-            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-                resized_ = true;
-                break;
-            case SDL_EVENT_KEY_DOWN:
-            case SDL_EVENT_KEY_UP:
-                if (!event.key.repeat) {
-                    InputEvent e;
-                    e.type = InputEvent::Type::Key;
-                    e.key = SDL_GetKeyName(event.key.key);
-                    e.down = event.key.down;
-                    input_.push_back(std::move(e));
-                }
-                break;
-            case SDL_EVENT_MOUSE_MOTION: {
-                InputEvent e;
-                e.type = InputEvent::Type::MouseMove;
-                e.x = event.motion.x;
-                e.y = event.motion.y;
-                input_.push_back(std::move(e));
-                break;
-            }
-            case SDL_EVENT_MOUSE_BUTTON_DOWN:
-            case SDL_EVENT_MOUSE_BUTTON_UP: {
-                InputEvent e;
-                e.type = InputEvent::Type::MouseButton;
-                e.button = event.button.button;
-                e.down = event.button.down;
-                e.x = event.button.x;
-                e.y = event.button.y;
-                input_.push_back(std::move(e));
-                break;
-            }
-            case SDL_EVENT_TEXT_INPUT: {
-                InputEvent e;
-                e.type = InputEvent::Type::Text;
-                e.key = event.text.text ? event.text.text : "";
-                input_.push_back(std::move(e));
-                break;
-            }
-            case SDL_EVENT_MOUSE_WHEEL: {
-                InputEvent e;
-                e.type = InputEvent::Type::Wheel;
-                e.x = event.wheel.x;
-                e.y = event.wheel.y;
-                input_.push_back(std::move(e));
-                break;
-            }
-            default:
-                break;
+    return !closeRequested_.load();
+}
+
+void Window::handleEvent(const void* raw) {
+    const SDL_Event& event = *static_cast<const SDL_Event*>(raw);
+    auto push = [this](InputEvent&& e) {
+        std::lock_guard lock(mutex_);
+        input_.push_back(std::move(e));
+    };
+    switch (event.type) {
+        case SDL_EVENT_QUIT:
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+            closeRequested_ = true;
+            break;
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
+            int w = 0, h = 0;
+            SDL_GetWindowSizeInPixels(window_, &w, &h);
+            width_ = static_cast<uint32_t>(w);
+            height_ = static_cast<uint32_t>(h);
+            resized_ = true;
+            break;
         }
+        case SDL_EVENT_KEY_DOWN:
+        case SDL_EVENT_KEY_UP:
+            if (!event.key.repeat) {
+                InputEvent e;
+                e.type = InputEvent::Type::Key;
+                e.key = SDL_GetKeyName(event.key.key);
+                e.down = event.key.down;
+                push(std::move(e));
+            }
+            break;
+        case SDL_EVENT_MOUSE_MOTION: {
+            InputEvent e;
+            e.type = InputEvent::Type::MouseMove;
+            e.x = event.motion.x;
+            e.y = event.motion.y;
+            push(std::move(e));
+            break;
+        }
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP: {
+            InputEvent e;
+            e.type = InputEvent::Type::MouseButton;
+            e.button = event.button.button;
+            e.down = event.button.down;
+            e.x = event.button.x;
+            e.y = event.button.y;
+            push(std::move(e));
+            break;
+        }
+        case SDL_EVENT_TEXT_INPUT: {
+            InputEvent e;
+            e.type = InputEvent::Type::Text;
+            e.key = event.text.text ? event.text.text : "";
+            push(std::move(e));
+            break;
+        }
+        case SDL_EVENT_MOUSE_WHEEL: {
+            InputEvent e;
+            e.type = InputEvent::Type::Wheel;
+            e.x = event.wheel.x;
+            e.y = event.wheel.y;
+            push(std::move(e));
+            break;
+        }
+        default:
+            break;
     }
-    return keepRunning;
 }
 
 std::vector<InputEvent> Window::drainInput() {
     std::vector<InputEvent> out;
+    std::lock_guard lock(mutex_);
     out.swap(input_);
     return out;
 }
 
 void* Window::nativeHandle() const {
-    SDL_PropertiesID props = SDL_GetWindowProperties(window_);
-    return SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+    return hwnd_;
 }
 
 uint32_t Window::width() const {
-    int w = 0, h = 0;
-    SDL_GetWindowSizeInPixels(window_, &w, &h);
-    return static_cast<uint32_t>(w);
+    return width_.load();
 }
 
 uint32_t Window::height() const {
-    int w = 0, h = 0;
-    SDL_GetWindowSizeInPixels(window_, &w, &h);
-    return static_cast<uint32_t>(h);
+    return height_.load();
 }
 
 bool Window::consumeResized() {
-    bool r = resized_;
-    resized_ = false;
-    return r;
+    return resized_.exchange(false);
 }
 
 Result<void> Window::provokeSdlError() {

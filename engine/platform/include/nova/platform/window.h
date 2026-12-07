@@ -1,10 +1,16 @@
 #pragma once
 
-// SDL3 window (PLAN section 12.4). Created and pumped on the game (main) thread. Headless runs never create one.
+// SDL3 window (PLAN section 12.4). The window lives on its own thread, which creates it and runs the OS message loop: third-party software that hooks
+// window messages (audio enhancers, overlays, capture tools) can stall a message pump for 100 ms or more (found in P15 with Nahimic), and a stalled
+// pump on the game thread is a hitch for the player. The game thread only reads what the window thread collected. Headless runs never create one.
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <condition_variable>
+#include <thread>
 #include <vector>
 
 #include "nova/core/result.h"
@@ -40,7 +46,7 @@ public:
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;
 
-    /// Processes pending OS events. Returns false once the user asked to close the window.
+    /// Returns false once the user asked to close the window. (The OS events are processed by the window's own thread.)
     bool pumpEvents();
 
     /// Keyboard and mouse events collected by pumpEvents since the last call.
@@ -59,9 +65,24 @@ public:
 
 private:
     Window() = default;
+    void threadMain(const WindowDesc& desc);
+    void handleEvent(const void* event);
+
     SDL_Window* window_ = nullptr;
-    bool resized_ = false;
+    void* hwnd_ = nullptr;
+    std::thread thread_;
+    std::atomic<bool> stop_{false};
+    std::atomic<bool> closeRequested_{false};
+    std::atomic<bool> resized_{false};
+    std::atomic<uint32_t> width_{0}, height_{0};
+    std::mutex mutex_;
     std::vector<InputEvent> input_;
+    // Hand-over of the creation result from the window thread.
+    std::mutex startMutex_;
+    std::condition_variable startCv_;
+    bool started_ = false;
+    std::string startError_;
+    int startFailure_ = 0;   // 0 started, 1 SDL_Init failed (PLATFORM_1), 2 SDL_CreateWindow failed (PLATFORM_2)
 };
 
 }  // namespace nova::platform
