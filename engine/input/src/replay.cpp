@@ -131,8 +131,13 @@ Result<Replay> loadReplay(const std::filesystem::path& file) {
     if (!in) return makeError(err::CTL_2, "cannot read replay file " + file.string());
     std::stringstream buffer;
     buffer << in.rdbuf();
-    json doc = json::parse(buffer.str(), nullptr, false);
-    if (doc.is_discarded() || !doc.is_object()) return makeError(err::CTL_2, file.string() + " is not a JSON object");
+    return parseReplay(buffer.str(), file.string());
+}
+
+Result<Replay> parseReplay(const std::string& text, const std::string& name) {
+    const std::filesystem::path file = name;
+    json doc = json::parse(text, nullptr, false);
+    if (doc.is_discarded() || !doc.is_object()) return makeError(err::CTL_2, name + " is not a JSON object");
     Replay replay;
     try {
         if (doc.contains("seed")) {

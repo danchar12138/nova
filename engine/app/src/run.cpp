@@ -166,10 +166,23 @@ int runProject(const std::vector<std::string>& args) {
     log::info("app", "nova {} ({}) running '{}'{}", versionString(), buildConfigName(), options.projectName,
               options.headless ? " headless" : "");
 
+    // A replay is read from the disk, or from the game archive of a packaged game (the path relative to the project folder names the entry).
+    auto loadReplayAny = [&](const std::filesystem::path& file) -> Result<input::Replay> {
+        std::error_code replayEc;
+        if (pak::mounted() && !std::filesystem::exists(file, replayEc)) {
+            const std::string entry = file.lexically_relative(options.project).generic_string();
+            if (!entry.empty() && pak::mounted()->exists(entry)) {
+                auto bytes = pak::mounted()->read(entry);
+                if (!bytes) return bytes.error();
+                return input::parseReplay(std::string(bytes.value().begin(), bytes.value().end()), entry);
+            }
+        }
+        return input::loadReplay(file);
+    };
     input::Replay replay;
     bool replayLoaded = false;
     if (!options.inputFile.empty()) {
-        auto loaded = input::loadReplay(options.inputFile);
+        auto loaded = loadReplayAny(options.inputFile);
         if (!loaded) {
             log::error(*loaded.error().code, "app", "{}", loaded.error().message);
             return printSummary("usage-error", 5, std::format("\"error\":\"{}\",\"message\":\"{}\"", loaded.error().code->str(),
@@ -718,7 +731,7 @@ int runProject(const std::vector<std::string>& args) {
             if (!params.contains("file") || !params["file"].is_string()) return bad("input.replay needs {\"file\": path}");
             std::filesystem::path file = params["file"].get<std::string>();
             if (file.is_relative()) file = std::filesystem::absolute(options.project / file, ec);
-            auto loaded = input::loadReplay(file);
+            auto loaded = loadReplayAny(file);
             if (!loaded) return bad(loaded.error().message);
             replay = loaded.takeValue();
             replayLoaded = true;
