@@ -9,6 +9,7 @@ import type { Material } from "../scene/material";
 import { Mesh } from "../scene/mesh";
 import type { Object3D } from "../scene/object3d";
 import type { Contact, Physics, RigidBody, Vec3 } from "../physics";
+import { Random } from "../random";
 
 /** One convex piece of a fractured box, in coordinates relative to its own center. */
 export interface FracturePiece {
@@ -157,6 +158,10 @@ export interface DestructibleOptions {
     rotation?: [number, number, number, number];
     /** Approximate number of pieces. Default 32. */
     pieces?: number;
+    /**
+     * Seed of the fracture pattern and of the spin the pieces get in `shatter()`; same seed, same pieces and same motion (no `Math.random`). Default 1.
+     * Give each object its own seed if neighbors should not break the same way.
+     */
     seed?: number;
     /** Point (world space) around which pieces are smaller. */
     focus?: Vec3;
@@ -190,6 +195,7 @@ export class Destructible {
     private readonly unsubscribe: (() => void) | null = null;
     private readonly position: Vec3;
     private readonly rotation: [number, number, number, number];
+    private readonly rng: Random;
 
     constructor(private readonly options: DestructibleOptions) {
         const half = options.halfExtents ?? [1, 1, 1];
@@ -201,6 +207,7 @@ export class Destructible {
             const f = new Vector3(options.focus[0] - this.position[0], options.focus[1] - this.position[1], options.focus[2] - this.position[2]).applyQuaternion(q.clone().invert());
             focus = [f.x, f.y, f.z];
         }
+        this.rng = new Random(Math.imul((options.seed ?? 1) | 0, 0x9e3779b1) ^ 0x5bd1e995);
         this.pieces = voronoiFracture(half, options.pieces ?? 32, options.seed ?? 1, focus);
         this.intact = new Mesh(new BoxGeometry(half[0] * 2, half[1] * 2, half[2] * 2), options.material);
         this.intact.position.set(...this.position);
@@ -221,7 +228,7 @@ export class Destructible {
         }
     }
 
-    /** Replaces the intact object by its pieces; they fly away from `point` (world space) with up to `speed` m/s. */
+    /** Replaces the intact object by its pieces; they fly away from `point` (world space) with up to `speed` m/s. The spin comes from the seeded generator, so the result is reproducible. */
     shatter(point?: Vec3, speed = 6): void {
         if (this.broken) return;
         this.broken = true;
@@ -252,7 +259,7 @@ export class Destructible {
             const dist = d.length();
             d.normalize();
             const k = speed / (1 + dist * 0.6);
-            body.setVelocity([velocity[0]! + d.x * k, velocity[1]! + d.y * k + 0.3 * k, velocity[2]! + d.z * k], [(Math.random() - 0.5) * k, (Math.random() - 0.5) * k, (Math.random() - 0.5) * k]);
+            body.setVelocity([velocity[0]! + d.x * k, velocity[1]! + d.y * k + 0.3 * k, velocity[2]! + d.z * k], [(this.rng.next() - 0.5) * k, (this.rng.next() - 0.5) * k, (this.rng.next() - 0.5) * k]);
             this.meshes.push(mesh);
             this.bodies.push(body);
         }

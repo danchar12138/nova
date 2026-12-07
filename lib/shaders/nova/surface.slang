@@ -162,6 +162,15 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     float4 mr = sampleSlot(m, kTexMetalRough, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
     float occlusion = lerp(1.0, sampleSlot(m, kTexOcclusion, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1)).r, m.occlusionStrength);
     float3 emission = m.emission.rgb * sampleSlot(m, kTexEmissive, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1)).rgb;
+    if ((m.flags & kMatVertexColors) != 0u)
+    {
+        // Vertex colors (Material.vertexColors) multiply the base color; unlit materials carry their color in the emission.
+        float3 vc = interp3(v0.color.rgb, v1.color.rgb, v2.color.rgb, bary.lambda);
+        if ((m.flags & 2u) != 0u)
+            emission *= vc;
+        else
+            base.rgb *= vc;
+    }
 
     if (m.tex[kTexNormal] != kInvalid || m.tex[kTexDetailNormal] != kInvalid)
     {

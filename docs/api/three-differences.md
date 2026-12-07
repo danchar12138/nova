@@ -31,6 +31,8 @@ nova 的场景 API 沿用 Three.js 的名字和写法（PLAN §4.5）：`import 
 - 浏览器环境：`fetch`、Canvas 2D、WebGL 上下文、事件对象（`addEventListener` 是空操作；输入请用 `nova` 的 `input`）。
 - `ShaderMaterial`/`RawShaderMaterial` → 用 `SlangMaterial`（`import nova.forward`，示例 09）。后处理 `EffectComposer` → 用自己的 `RenderGraph`（示例 16）。
 - 变形目标、骨骼动画（P6）、`Points`、`Line*`、`Sprite`、文字几何、`CSS2DRenderer`、`WebXR`。
+- 没有的 Three.js 类（读演示时 AI 会找）：`InstancedMesh.setColorAt` / 实例颜色、`MeshDepthMaterial`、`MeshNormalMaterial`、`MeshToonMaterial`、`MeshMatcapMaterial`、`ShadowMaterial`、`scene.overrideMaterial`、`scene.fog`（用 `renderer.fog` 体积雾）、`Object3D.renderOrder`、`Layers`、`CanvasTexture`、`CubeTexture`、`EdgesGeometry`/`WireframeGeometry`、`Icosahedron/Octahedron/Tetrahedron/Dodecahedron/Extrude/Lathe/Tube/ShapeGeometry`（`lathe`、`extrude` 在 `nova` 的程序化工具箱里）、各种 `*Helper`、`AnimationMixer`（用 `Animator`）。（演示 README 里写的“没有手柄 / 鼠标锁定 / 退出接口”已经过时：`input.gamepad`、`input.lockMouse`、`quit()` 都有。）
+- 已补上：`Material.vertexColors`（`color` 顶点属性，四种渲染模式一致）、`BufferGeometry.rotateX/Y/Z`、`applyMatrix4`、`applyQuaternion`、`toNonIndexed`、`Box3.setFromObject`、`Object3D.getObjectByProperty`。
 - 点光源和聚光灯阴影、`LightProbe`、`RectAreaLight`。
 - `OrbitControls`：旋转、平移、缩放、阻尼、距离限制；没有触摸输入。
 

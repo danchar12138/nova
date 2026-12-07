@@ -1,6 +1,6 @@
 // BufferGeometry and BufferAttribute (Three.js names). Attributes: "position" (3), "normal" (3), "uv" (2), "uv1" (2),
 // "tangent" (4), "color" (4 or 3). The index is a Uint16Array or Uint32Array.
-import { Box3, Sphere, Vector3 } from "../math";
+import { Box3, Matrix3, Matrix4, Quaternion, Sphere, Vector3 } from "../math";
 
 let nextGeometryId = 1;
 
@@ -140,19 +140,117 @@ export class BufferGeometry {
         const box = this.computeBoundingBox(), c = box.getCenter();
         return this.translate(-c.x, -c.y, -c.z);
     }
+    /**
+     * A copy without an index buffer: every triangle gets its own three vertices (all attributes are expanded). Returns this geometry when it has no index.
+     *
+     * @example
+     * const flat = new SphereGeometry(1, 8, 6).toNonIndexed();   // then computeVertexNormals() gives flat shaded facets
+     */
+    toNonIndexed(): BufferGeometry {
+        if (!this.index) return this;
+        const index = this.index.array;
+        const g = new BufferGeometry();
+        for (const [name, a] of Object.entries(this.attributes)) {
+            const out = new (a.array.constructor as new (n: number) => TypedArray)(index.length * a.itemSize);
+            for (let i = 0; i < index.length; i++) for (let k = 0; k < a.itemSize; k++) out[i * a.itemSize + k] = a.array[index[i]! * a.itemSize + k]!;
+            g.setAttribute(name, new BufferAttribute(out, a.itemSize, a.normalized));
+        }
+        g.name = this.name;
+        return g;
+    }
+    /**
+     * Moves every vertex by (x, y, z) meters, in place.
+     *
+     * @example
+     * new BoxGeometry(1, 1, 1).translate(0, 0.5, 0);   // pivot at the bottom face
+     */
     translate(x: number, y: number, z: number): this {
         const p = this.attributes.position;
         for (let i = 0; i < p.count; i++) p.setXYZ(i, p.getX(i) + x, p.getY(i) + y, p.getZ(i) + z);
-        this.boundingBox = this.boundingSphere = null;
-        this.version++;
+        this.invalidateBounds();
         return this;
     }
+    /**
+     * Multiplies the vertex positions by (x, y, z), in place. Normals are corrected for non-uniform scale.
+     *
+     * @example
+     * new SphereGeometry(1).scale(2, 1, 1);   // an ellipsoid
+     */
     scale(x: number, y: number, z: number): this {
+        if (x === y && y === z && x > 0) {
+            const p = this.attributes.position;
+            for (let i = 0; i < p.count; i++) p.setXYZ(i, p.getX(i) * x, p.getY(i) * y, p.getZ(i) * z);
+            this.invalidateBounds();
+            return this;
+        }
+        return this.applyMatrix4(new Matrix4().makeScale(x, y, z));
+    }
+    /**
+     * Transforms the geometry in place: positions as points, normals with the inverse transpose (renormalized), tangent directions as directions.
+     * Triangle winding is not changed (a mirroring matrix flips the faces; flip the index yourself if you need that).
+     *
+     * @param matrix Any affine matrix.
+     * @example
+     * geometry.applyMatrix4(new Matrix4().makeRotationY(Math.PI / 2).setPosition(1, 0, 0));
+     */
+    applyMatrix4(matrix: Matrix4): this {
         const p = this.attributes.position;
-        for (let i = 0; i < p.count; i++) p.setXYZ(i, p.getX(i) * x, p.getY(i) * y, p.getZ(i) * z);
+        const v = new Vector3();
+        if (p) for (let i = 0; i < p.count; i++) { v.set(p.getX(i), p.getY(i), p.getZ(i)).applyMatrix4(matrix); p.setXYZ(i, v.x, v.y, v.z); }
+        const n = this.attributes.normal;
+        if (n) {
+            const e = new Matrix3().getNormalMatrix(matrix).elements;
+            for (let i = 0; i < n.count; i++) {
+                const x = n.getX(i), y = n.getY(i), z = n.getZ(i);
+                const nx = e[0]! * x + e[3]! * y + e[6]! * z, ny = e[1]! * x + e[4]! * y + e[7]! * z, nz = e[2]! * x + e[5]! * y + e[8]! * z;
+                const l = Math.hypot(nx, ny, nz) || 1;
+                n.setXYZ(i, nx / l, ny / l, nz / l);
+            }
+        }
+        const t = this.attributes.tangent;
+        if (t) {
+            const e = matrix.elements;
+            for (let i = 0; i < t.count; i++) {
+                const x = t.getX(i), y = t.getY(i), z = t.getZ(i);
+                const nx = e[0]! * x + e[4]! * y + e[8]! * z, ny = e[1]! * x + e[5]! * y + e[9]! * z, nz = e[2]! * x + e[6]! * y + e[10]! * z;
+                const l = Math.hypot(nx, ny, nz) || 1;
+                t.setXYZ(i, nx / l, ny / l, nz / l);
+            }
+        }
+        this.invalidateBounds();
+        return this;
+    }
+    /**
+     * Rotates the geometry by a quaternion, in place (positions, normals and tangents).
+     *
+     * @example
+     * geometry.applyQuaternion(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), 0.5));
+     */
+    applyQuaternion(q: Quaternion): this { return this.applyMatrix4(new Matrix4().makeRotationFromQuaternion(q)); }
+    /**
+     * Rotates the geometry about the x axis by `angle` radians, in place (positions, normals and tangents).
+     *
+     * @example
+     * new CylinderGeometry(0.5, 0.5, 2).rotateX(Math.PI / 2);   // a cylinder lying along z
+     */
+    rotateX(angle: number): this { return this.applyMatrix4(new Matrix4().makeRotationX(angle)); }
+    /**
+     * Rotates the geometry about the y axis by `angle` radians, in place (positions, normals and tangents).
+     *
+     * @example
+     * new PlaneGeometry(2, 2).rotateY(Math.PI);
+     */
+    rotateY(angle: number): this { return this.applyMatrix4(new Matrix4().makeRotationY(angle)); }
+    /**
+     * Rotates the geometry about the z axis by `angle` radians, in place (positions, normals and tangents).
+     *
+     * @example
+     * new BoxGeometry(2, 0.2, 0.2).rotateZ(Math.PI / 4);
+     */
+    rotateZ(angle: number): this { return this.applyMatrix4(new Matrix4().makeRotationZ(angle)); }
+    private invalidateBounds(): void {
         this.boundingBox = this.boundingSphere = null;
         this.version++;
-        return this;
     }
     clone(): BufferGeometry {
         const g = new (this.constructor as new () => BufferGeometry)();

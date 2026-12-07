@@ -39,6 +39,7 @@ struct VsOut
     float4 tangent : TEXCOORD2;
     float2 uv0 : TEXCOORD3;
     float2 uv1 : TEXCOORD4;
+    float3 color : TEXCOORD5;
 };
 
 /// What a material sees at the shaded pixel.
@@ -50,6 +51,7 @@ struct MaterialInput
     float4 tangent;        // world-space tangent (xyz) and handedness (w, 0 = none)
     float2 uv0;
     float2 uv1;
+    float3 color;          // interpolated vertex color (linear rgb, white without a `color` attribute); the engine's materials apply it when MaterialData.flags has kMatVertexColors
     float2 duvdx;          // screen-space derivatives of uv0
     float2 duvdy;
     float time;            // seconds since the application started
@@ -82,6 +84,7 @@ VsOut forwardVertex(ForwardParams fp, uint vertexId)
     o.tangent = float4(normalize(mul((float3x3)inst.world, v.tangent.xyz)), v.tangent.w);
     o.uv0 = v.uv0;
     o.uv1 = v.uv1;
+    o.color = v.color.rgb;
     return o;
 }
 
@@ -132,6 +135,13 @@ struct StandardMaterial : IMaterial
         s.normal = n;
         s.occlusion = lerp(1.0, sampleSlotPs(m, kTexOcclusion, i.uv0, i.duvdx, i.duvdy, float4(1, 1, 1, 1)).r, m.occlusionStrength);
         s.emission = m.emission.rgb * sampleSlotPs(m, kTexEmissive, i.uv0, i.duvdx, i.duvdy, float4(1, 1, 1, 1)).rgb;
+        if ((m.flags & kMatVertexColors) != 0u)
+        {
+            if ((m.flags & 2u) != 0u)
+                s.emission *= i.color;
+            else
+                s.baseColor *= i.color;
+        }
         s.coatWeight = m.coatWeight;
         s.coatRoughness = m.coatRoughness;
         s.ior = m.ior;
@@ -212,6 +222,7 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
     mi.tangent = v.tangent;
     mi.uv0 = v.uv0;
     mi.uv1 = v.uv1;
+    mi.color = v.color;
     mi.duvdx = ddx(v.uv0);
     mi.duvdy = ddy(v.uv0);
     mi.time = asfloat(f.pad0);

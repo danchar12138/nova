@@ -1,5 +1,5 @@
 // CPU side of the P12 environment systems: Voronoi fracture, terrain height and chunk selection, vegetation placement.
-import { PerspectiveCamera, Terrain, Vegetation, Mesh, voronoiFracture } from "nova";
+import { Destructible, MeshStandardMaterial, Object3D, PerspectiveCamera, Physics, Terrain, Vegetation, Mesh, voronoiFracture } from "nova";
 import { describe, expect, it } from "nova/test";
 
 describe("fx", () => {
@@ -37,5 +37,21 @@ describe("fx", () => {
         const traced = (v: Vegetation): boolean[] => { const out: boolean[] = []; v.traverse((o) => { if (o instanceof Mesh) out.push(o.traced); }); return out; };
         expect(traced(new Vegetation({ terrain })).every((t) => !t)).toBe(true);
         expect(traced(new Vegetation({ terrain, traced: true })).every((t) => t)).toBe(true);
+    });
+
+    it("a destructible breaks the same way for the same seed (no Math.random)", () => {
+        const physics = new Physics({ gravity: [0, -9.81, 0], autoStep: false });
+        const spin = (seed: number): string => {
+            const wall = new Destructible({ physics, parent: new Object3D(), halfExtents: [1, 1, 0.2], pieces: 8, seed, material: new MeshStandardMaterial() });
+            wall.shatter([0, 1, 1], 6);
+            const out = JSON.stringify(wall.bodies.map((b) => b.state.angularVelocity));
+            wall.dispose();
+            return out;
+        };
+        const a = spin(5);
+        Math.random();   // consuming the global generator in between must not matter
+        expect(spin(5)).toBe(a);
+        expect(spin(6)).not.toBe(a);
+        physics.dispose();
     });
 });
