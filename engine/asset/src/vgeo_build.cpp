@@ -391,4 +391,37 @@ Result<VgBuiltMesh> buildVgMesh(const VgSource& input) {
     return out;
 }
 
+VgSource simplifyForProxy(const VgSource& mesh, uint32_t targetTriangles) {
+    const size_t vertexCount = mesh.positions.size() / 3;
+    std::vector<uint32_t> simplified(mesh.indices.size());
+    size_t count = mesh.indices.size();
+    if (mesh.indices.size() / 3 > targetTriangles) {
+        float err = 0;
+        count = meshopt_simplify(simplified.data(), mesh.indices.data(), mesh.indices.size(), mesh.positions.data(), vertexCount, sizeof(float) * 3,
+                                 static_cast<size_t>(targetTriangles) * 3, FLT_MAX, meshopt_SimplifySparse, &err);
+        if (count < 3) {
+            // The simplifier gave up (isolated pieces): the sloppy one always reaches the target.
+            count = meshopt_simplifySloppy(simplified.data(), mesh.indices.data(), mesh.indices.size(), mesh.positions.data(), vertexCount,
+                                           sizeof(float) * 3, static_cast<size_t>(targetTriangles) * 3, FLT_MAX, &err);
+        }
+        simplified.resize(count);
+    } else {
+        simplified = mesh.indices;
+    }
+    // Keep only the vertices the coarse triangles use.
+    std::vector<uint32_t> remap(vertexCount, ~0u);
+    VgSource out;
+    out.indices.reserve(simplified.size());
+    const bool hasNormals = mesh.normals.size() == mesh.positions.size();
+    for (uint32_t i : simplified) {
+        if (remap[i] == ~0u) {
+            remap[i] = static_cast<uint32_t>(out.positions.size() / 3);
+            out.positions.insert(out.positions.end(), mesh.positions.begin() + i * 3, mesh.positions.begin() + i * 3 + 3);
+            if (hasNormals) out.normals.insert(out.normals.end(), mesh.normals.begin() + i * 3, mesh.normals.begin() + i * 3 + 3);
+        }
+        out.indices.push_back(remap[i]);
+    }
+    return out;
+}
+
 }  // namespace nova::asset

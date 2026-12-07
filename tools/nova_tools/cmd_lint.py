@@ -76,6 +76,8 @@ def check_hygiene(root, findings):
                                                        ".ttf", ".otf", ".ico", ".dll", ".exe"}:
             continue
         rel = path.relative_to(root).as_posix()
+        if rel.startswith("third_party/vendor/"):
+            continue   # vendored binary archives (zip and .partNNN pieces)
         data = path.read_bytes()
         if data.startswith(b"\xef\xbb\xbf"):
             findings.append(("hygiene", f"{rel}: has a UTF-8 BOM"))
@@ -141,6 +143,8 @@ def check_open_pipeline(root, findings):
     (no `nova-native` import) and no shader exists in engine C++ code (PLAN P4-6, D4)."""
     for path in repo_files(root):
         rel = path.relative_to(root).as_posix()
+        if rel.startswith("third_party/vendor/"):
+            continue   # vendored binary archives (zip and .partNNN pieces)
         if rel.startswith("lib/nova/render/") and path.suffix == ".ts":
             if re.search(r"from\s+[\"']nova-native[\"']", path.read_text(encoding="utf-8", errors="replace")):
                 findings.append(("open-pipeline", f"{rel} imports nova-native; render code must use the public API only"))

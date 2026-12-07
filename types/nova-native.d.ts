@@ -831,6 +831,18 @@ export interface Native {
    */
   vgBakeProcedural(path: string, kinds: string[], seeds: number[], triangles: number[], compress: boolean, threads: number): VgBakeResult;
   /**
+   * Bakes authored meshes into one container under <project>/.nova/. `positions` (float3), `normals` (float3, or empty for none), `uvs` (float2, or empty)
+   * and `indices` (uint32) hold all meshes one after the other; `vertexCounts` and `indexCounts` cut them. The container name gets a hash of the
+   * content appended, so changed meshes are baked again; the real path is in the result. Skips the work when that file exists. `threads` 0 = all cores.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgBakeMeshes(path: string, positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, uvs: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, vertexCounts: number[], indexCounts: number[], compress: boolean, threads: number): VgBakeResult;
+  /**
+   * A coarse version of an authored mesh (about `targetTriangles` triangles) for the ray tracer: `part` is "positions", "normals" or "indices".
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgSimplifyMesh(positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, targetTriangles: number, part: string): ArrayBuffer;
+  /**
    * One part ("positions" float3, "normals" float3 or empty, "indices" uint32) of a procedural mesh of about `triangles` triangles: the stand-in the
    * ray tracer uses for a virtual mesh (a coarse version of the same shape; see VirtualMesh.rayProxy).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.

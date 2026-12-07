@@ -4,6 +4,7 @@
 // nova/asset/vgeo.h; lib/nova/render/vgeo.ts owns the GPU side (page pool, traversal, raster).
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -64,6 +65,19 @@ Result<VgBenchResult> vgBenchLoad(uint32_t id, uint64_t poolBuffer, uint32_t cou
 /// The three arrays have one element per mesh. Skips the work when `path` already exists. `threads` 0 = all cores.
 Result<VgBakeResult> vgBakeProcedural(const std::string& path, const std::vector<std::string>& kinds, const std::vector<uint32_t>& seeds,
                                       const std::vector<uint32_t>& triangles, bool compress, uint32_t threads);
+
+// @fn
+/// Bakes authored meshes into one container under <project>/.nova/. `positions` (float3), `normals` (float3, or empty for none), `uvs` (float2, or empty)
+/// and `indices` (uint32) hold all meshes one after the other; `vertexCounts` and `indexCounts` cut them. The container name gets a hash of the
+/// content appended, so changed meshes are baked again; the real path is in the result. Skips the work when that file exists. `threads` 0 = all cores.
+Result<VgBakeResult> vgBakeMeshes(const std::string& path, std::span<const uint8_t> positions, std::span<const uint8_t> normals, std::span<const uint8_t> uvs,
+                                  std::span<const uint8_t> indices, const std::vector<uint32_t>& vertexCounts, const std::vector<uint32_t>& indexCounts,
+                                  bool compress, uint32_t threads);
+
+// @fn
+/// A coarse version of an authored mesh (about `targetTriangles` triangles) for the ray tracer: `part` is "positions", "normals" or "indices".
+Result<std::vector<uint8_t>> vgSimplifyMesh(std::span<const uint8_t> positions, std::span<const uint8_t> normals, std::span<const uint8_t> indices,
+                                            uint32_t targetTriangles, const std::string& part);
 
 // @fn
 /// One part ("positions" float3, "normals" float3 or empty, "indices" uint32) of a procedural mesh of about `triangles` triangles: the stand-in the

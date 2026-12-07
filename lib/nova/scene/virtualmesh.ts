@@ -9,6 +9,23 @@ import { Object3D } from "./object3d";
 import { BufferAttribute, BufferGeometry } from "./geometry";
 import { InstancedMesh } from "./mesh";
 
+function attributeFloats(attribute: BufferAttribute, items: number): Float32Array {
+    const out = new Float32Array(attribute.count * items);
+    for (let i = 0; i < attribute.count; i++) {
+        out[i * items] = attribute.getX(i);
+        out[i * items + 1] = attribute.getY(i);
+        if (items > 2) out[i * items + 2] = attribute.getZ(i);
+    }
+    return out;
+}
+
+function concatFloats(parts: readonly Float32Array[]): Float32Array {
+    const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of parts) { out.set(p, at); at += p.length; }
+    return out;
+}
+
 /** Description of a procedural mesh baked by {@link VirtualGeometry.bake}. */
 export interface ProceduralMeshSource {
     /** "rock" (noisy sphere), "knot" (torus knot) or "terrain" (height field patch). */
@@ -58,6 +75,8 @@ export class VirtualGeometry {
     readonly meshes: VirtualMeshInfo[];
     /** The procedural meshes this container was baked from by {@link bake} in this session (the ray tracer's proxies are built from them); empty after {@link open}. */
     sources: readonly ProceduralMeshSource[] = [];
+    /** @internal The authored meshes this container was baked from by {@link bakeMeshes} in this session (the ray tracer's proxies are simplified from them). */
+    authored: readonly ({ positions: Float32Array; indices: Uint32Array; normals: Float32Array | null } | undefined)[] = [];
     private open = true;
 
     private constructor(path: string) {
@@ -100,6 +119,46 @@ export class VirtualGeometry {
         if (!result.cached) console.log(`virtual geometry: baked ${result.meshes} meshes, ${(result.triangles! / 1e6).toFixed(1)}M triangles, ${(result.bytes! / 1e6).toFixed(0)} MB in ${result.seconds!.toFixed(1)} s`);
         const geometry = new VirtualGeometry(result.path!);
         geometry.sources = sources.map((x) => ({ ...x }));
+        return geometry;
+    }
+
+    /**
+     * Builds the meshes you already have (an imported glTF, generated geometry) into a container and opens it; this is how authored content gets
+     * the cluster hierarchy, the streaming and the culling of virtual geometry. Each geometry needs `position` (float3) and an index; `normal` and `uv`
+     * are used when every geometry has them (normals are computed otherwise). Mesh `i` of the container is `geometries[i]`.
+     * The file name gets a hash of the content, so editing a mesh bakes a new container (the old file stays; delete `.nova/vg` to clean up).
+     * `path` must be under `<project>/.nova/`. The ray tracer gets a coarse copy of every mesh.
+     *
+     * @example
+     * const geo = VirtualGeometry.bakeMeshes(".nova/vg/torus.nvg", [new TorusKnotGeometry(1, 0.3, 400, 64)]);
+     * scene.add(new VirtualMesh(geo, 0, new MeshStandardMaterial()));
+     */
+    static bakeMeshes(path: string, geometries: readonly BufferGeometry[], options: { compress?: boolean; threads?: number } = {}): VirtualGeometry {
+        if (geometries.length === 0) throw new NovaError("NV-ASSET-0001", "VirtualGeometry.bakeMeshes needs at least one geometry");
+        const parts = geometries.map((g, i) => {
+            const position = g.getAttribute("position");
+            if (!position || position.itemSize !== 3) throw new NovaError("NV-ASSET-0001", `VirtualGeometry.bakeMeshes: geometry ${i} has no position attribute`);
+            const count = position.count;
+            const index = g.index ? Uint32Array.from(g.index.array as ArrayLike<number>) : Uint32Array.from({ length: count }, (_, k) => k);
+            return { g, count, index, positions: attributeFloats(position, 3) };
+        });
+        const withNormals = parts.every((p) => p.g.getAttribute("normal"));
+        const withUvs = parts.every((p) => p.g.getAttribute("uv"));
+        const positions = concatFloats(parts.map((p) => p.positions));
+        const normals = withNormals ? concatFloats(parts.map((p) => attributeFloats(p.g.getAttribute("normal")!, 3))) : new Float32Array(0);
+        const uvs = withUvs ? concatFloats(parts.map((p) => attributeFloats(p.g.getAttribute("uv")!, 2))) : new Float32Array(0);
+        const indices = new Uint32Array(parts.reduce((n, p) => n + p.index.length, 0));
+        let at = 0;
+        for (const p of parts) { indices.set(p.index, at); at += p.index.length; }
+        const result = native.vgBakeMeshes(
+            path, positions, normals, uvs, indices, parts.map((p) => p.count), parts.map((p) => p.index.length), options.compress ?? true, options.threads ?? 0,
+        );
+        if (!result.cached) console.log(`virtual geometry: baked ${result.meshes} meshes, ${(result.triangles! / 1e6).toFixed(2)}M triangles, ${(result.bytes! / 1e6).toFixed(1)} MB in ${result.seconds!.toFixed(1)} s`);
+        const geometry = new VirtualGeometry(result.path!);
+        geometry.authored = parts.map((p, i) => ({
+            positions: p.positions, indices: p.index,
+            normals: withNormals ? attributeFloats(geometries[i]!.getAttribute("normal")!, 3) : null,
+        }));
         return geometry;
     }
 
@@ -184,8 +243,24 @@ export class VirtualMesh extends Object3D {
      */
     rayProxy(maxTriangles = 8192): InstancedMesh | null {
         const source = this.geometry.sources[this.meshIndex];
-        if (!source) return null;
-        if (!this.proxy) {
+        const authored = this.geometry.authored[this.meshIndex];
+        if (!source && !authored) return null;
+        if (!this.proxy && !source && authored) {
+            const part = (name: "positions" | "normals" | "indices") =>
+                native.vgSimplifyMesh(authored.positions, authored.normals ?? new Float32Array(0), authored.indices, maxTriangles, name).slice(0);
+            const geometry = new BufferGeometry();
+            geometry.setAttribute("position", new BufferAttribute(new Float32Array(part("positions")), 3));
+            geometry.setIndex(new BufferAttribute(new Uint32Array(part("indices")), 1));
+            const normals = part("normals");
+            if (normals.byteLength > 0) geometry.setAttribute("normal", new BufferAttribute(new Float32Array(normals), 3));
+            else geometry.computeVertexNormals();
+            const proxy = new InstancedMesh(geometry, this.material, this.count);
+            proxy.rayOnly = true;
+            proxy.instanceMatrix = this.instanceMatrix;
+            this.proxy = proxy;
+            this.proxySynced = this.instanceVersion;
+        }
+        if (!this.proxy && source) {
             const positions = new Float32Array(native.vgProxyMesh(source.kind, source.seed, Math.min(source.triangles, maxTriangles), "positions").slice(0));
             const indices = new Uint32Array(native.vgProxyMesh(source.kind, source.seed, Math.min(source.triangles, maxTriangles), "indices").slice(0));
             const geometry = new BufferGeometry();
@@ -200,7 +275,7 @@ export class VirtualMesh extends Object3D {
             this.proxy = proxy;
             this.proxySynced = this.instanceVersion;
         }
-        const proxy = this.proxy;
+        const proxy = this.proxy!;
         proxy.material = this.material;
         proxy.count = this.count;
         proxy.castShadow = this.castShadow;
