@@ -21,5 +21,5 @@ export type { ColorOp, CubeLut, OcioChain } from "./post/index";
 export { HistogramExposure } from "./exposure";
 export type { ExposureUpdate } from "./exposure";
 export { IesProfile, parseIes } from "./ies";
-export { Atmosphere, AerialPerspective, type TimeOfDayOptions, type SkyInputs } from "./atmosphere";
+export { Atmosphere, AerialPerspective, type TimeOfDayOptions, type MoonLightOptions, type SkyInputs } from "./atmosphere";
 export { VolumetricFog, FogVolume, MAX_FOG_VOLUMES, type FogVolumeOptions, type FogInputs } from "./fog";

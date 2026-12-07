@@ -58,6 +58,23 @@ export class DebugDraw {
         for (const [i, j] of edges) this.line(c[i]!, c[j]!, color);
     }
 
+    /**
+     * Adds a wireframe sphere: three great circles (in the xy, yz and xz planes) of `segments` lines each.
+     * @param center centre in world space (metres) or `[x, y]` in pixels.
+     * @param radius metres (pixels without a camera).
+     */
+    sphere(center: Point, radius: number, color: Rgba = [1, 1, 1, 1], segments = 24): void {
+        const [cx, cy, cz] = [center[0], center[1], center[2] ?? 0];
+        const n = Math.max(3, Math.floor(segments));
+        for (let i = 0; i < n; i++) {
+            const a0 = (i / n) * Math.PI * 2, a1 = ((i + 1) / n) * Math.PI * 2;
+            const [c0, s0, c1, s1] = [Math.cos(a0) * radius, Math.sin(a0) * radius, Math.cos(a1) * radius, Math.sin(a1) * radius];
+            this.line([cx + c0, cy + s0, cz], [cx + c1, cy + s1, cz], color);
+            this.line([cx, cy + c0, cz + s0], [cx, cy + c1, cz + s1], color);
+            this.line([cx + c0, cy, cz + s0], [cx + c1, cy, cz + s1], color);
+        }
+    }
+
     /** Adds three lines of length `size` from `origin` along +x (red), +y (green) and +z (blue). */
     axes(origin: Point, size = 1): void {
         const [x, y, z] = [origin[0], origin[1], origin[2] ?? 0];

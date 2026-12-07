@@ -192,6 +192,15 @@ export class VolumetricFog extends PostEffect {
         this.inputs = inputs;
     }
 
+    /**
+     * The integrated volume and its depth range of the last frame this fog ran, for the forward pass (it fogs blended surfaces itself at their
+     * own depth). Null while the fog is off or has not run yet.
+     */
+    hazeSource(): { volume: GpuTexture; near: number; far: number; slices: number } | null {
+        if (!this.enabled || !this.integrated || this.lastFrame < 0) return null;
+        return { volume: this.integrated, near: Math.max(this.near, 0.01), far: Math.max(this.far, Math.max(this.near, 0.01) * 2), slices: Math.max(1, Math.round(this.resolution[2])) };
+    }
+
     /** Drops the temporal history (the next frame starts from the new sample alone). */
     reset(): void {
         this.lastFrame = -10;

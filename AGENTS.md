@@ -33,22 +33,22 @@
 
 | 命令 | 作用 |
 |---|---|
-| `nova fetch` | 初始化子模块并下载预编译依赖（P1 起下载 D3D12 Agility SDK） |
+| `nova fetch [--vendor]` | 初始化子模块并取得预编译依赖：先从仓库里的 `third_party/vendor/<名>.zip`（超过 90 MB 的拆成 `.partNNN`，哈希写在清单的 `vendor_sha256`）解压，没有或哈希不符才下载；`--vendor` 用 `third_party/_downloads` 里现有的内容重写这些归档（不下载） |
 | `nova build [--config debug\|dev\|profile\|shipping] [--target X]` | 编译（默认 dev），产物在 `build/<配置>/bin/`。引擎自有代码 `/W4 /WX` |
 | `nova lint` | 模块分层、错误码表同步、文本规范（编码、换行）、clang-format（已安装时） |
 | `nova doctor [--json]` | 系统、工具链版本、全部 GPU 的 D3D12 能力、HDR、存储自检 |
-| `nova docs` | 生成 `docs/errors.md`（来源：`engine/core/include/nova/core/error_codes.def`） |
+| `nova docs` | 生成 `docs/errors.md`（来源：`engine/core/include/nova/core/error_codes.def`）、`docs/api/index.md`（`lib/nova` 每个模块的导出和各自 JSDoc 的第一句）和 `docs/api/examples.md`（示例与演示的索引） |
 | `nova run [--config X] <项目> [key=value...]` | 运行引擎（含 `inspect=`、`hot=`、`fps=`、`shots=`、`seed=`、`input=`、`record-input=`、`ctl=`；见 `docs/architecture/app.md`），最后一行 stdout 是 JSON 摘要 |
 | `nova check <项目>` | 用 tsc 类型检查项目（退出码 2 并给出 file:line） |
-| `nova ctl [--project <dir>] <方法> [key=value]` | 控制正在运行的游戏：eval、screenshot、capture、time.*、param.*、scene.*、perf.get、state.hash…（`nova ctl list`；详见 `docs/architecture/ctl.md`） |
+| `nova ctl [--project <dir>] <方法> [key=value]` | 控制正在运行的游戏：eval、screenshot、capture、time.*、param.*、scene.*、perf.get、state.hash…（`nova ctl list`；详见 `docs/architecture/ctl.md`）。`nova ctl set <名>=<值> ...` 是 `param.set` 的简写；渲染器的设置是参数 `render.*`（`render.mode=pt`、`render.debug=normal`、`render.gi/ao/ssr/fog/rtShadows/...`，`nova ctl param.list` 列出全部） |
 | `nova test [<项目>] [--filter X] [--golden] [--update-golden]` | C++ 单元测试、项目的 TS 测试（`nova/test`）、FLIP 黄金图 |
-| `nova record <项目> frames=N` | PNG 序列 + 连续帧拼图（有 ffmpeg 时还有 mp4） |
+| `nova record <项目> frames=N` | PNG 序列 + 连续帧拼图 + H.264 `video.mp4`（`build/<配置>/bin/nova_mp4.exe`，Windows Media Foundation 编码，源码 `tools/mp4`，不需要 ffmpeg；PATH 上有 ffmpeg 时改用它） |
 | `nova bench <项目> [runs=3] [frames=300] [windowed=1]` | 帧时间分布、各 pass GPU 耗时、显存；`windowed=1` 在真实窗口里运行并报告渲染帧率、显示帧率（帧生成）和 Reflex 延迟 |
 | `nova cook <项目> [资源...] [scale=x]` | 把项目里的 glTF（以及源码里写到的 `bench:` 资源）烘焙进 `.nova/cache`；按内容哈希增量，无改动时只做哈希（约 10 ms）；最后一行 JSON 含每个文件的状态和验证发现 |
 | `nova package <项目> [--verify] [--soak 秒]` | 打包成可发行的文件夹（`data/game.pak`、预编译着色器、V8 代码缓存、图标版本信息、许可声明）；`--verify` 在干净环境里自检；`--soak` 浸泡测试。见 `docs/architecture/package.md` |
 | `nova crash symbolize <crash-*.txt> --pdb <文件或目录>` | 把打包版本的崩溃报告（模块+偏移）用 PDB 还原成函数名和源码行 |
 | `nova asset gen <生成器> <request.json>` / `nova asset validate <文件\|目录>` | 素材生成（插件协议）与验证报告，见 `docs/architecture/procgen.md` |
-| `nova new <模板> <目录> [--name N]` | 从模板创建游戏项目：`third-person`、`fps`、`2d`、`sim`（都带测试和回放；用法见下面“玩法系统”） |
+| `nova new <模板> <目录> [--name N]` | 从模板创建游戏项目：`blank`（最小）、`3d`（场景 + 相机 + 参数）、`third-person`、`fps`、`2d`、`sim`（后四个带测试和回放；用法见下面“玩法系统”）。每个新项目都带一份 `AGENTS.md`（项目布局、命令、查 API 的办法） |
 | `nova sim <项目> [--runs=100] [--speed=max] [--frames=N] [--jobs=J] [--out=f.json]` | 无画面批量模拟：用种子 1..N 并行跑 N 局，最后一行 JSON 是游戏用 `sim.report({...})` 报告的各项指标的统计（均值、标准差、百分位；布尔的比率；字符串的计数） |
 | `nova audit --package <包目录> [--out FILE]` | 依赖与透明度审计：包里每个文件归类（编译自本仓库/开源预编译/§10.3 闭源/数据），检查子模块源码都在；报告默认写 `docs/acceptance/P15-audit.md` |
 | `nova build --config asan --target nova_tests` | AddressSanitizer 构建（Dev 优化 + `/fsanitize=address`）；然后运行 `build/asan/bin/nova_tests.exe`（§11.4 的 ASan 单元测试） |
@@ -70,7 +70,7 @@
 - **导航**（Recast/Detour）：`NavMesh.build(triangles, options)`，`findPath`，`new Crowd(nav)` 和 `addAgent/setTarget/update`。示例 `20-navigation`。
 - **动画**：`GLTFLoader` 加载带骨骼的 glTF 得到 `animator`：`play(name, {fade})`、`setLayer`（混合、遮罩覆盖、叠加）、两骨 IK；GPU 蒙皮。示例 `21-animation`，演示 `24-third-person`。
 - **界面**（RmlUi，HTML/CSS 风格的 `.rml`）：`new UI(renderer, { scale })`、`loadDefaultFonts()`、`loadFile("ui/hud.rml")`、`element(id).text = ...`、`ui.frame(dt)`；系统字体含中文，4 倍缩放仍然清晰。示例 `22-ui`。
-- **音频**：`new AudioSystem({ physics })`、`follow(camera)`、`createTone` 或加载 wav/mp3/flac、`play(sound, { position })`、每帧 `update()`；方位、衰减和遮挡自己计算，无声卡也能跑。示例 `23-audio`。
+- **音频**：`new AudioSystem({ physics })`、`follow(camera)`、`createTone` 或加载 wav/mp3/flac/ogg、`play(sound, { position })`、每帧 `update()`；方位、衰减和遮挡自己计算，无声卡也能跑。示例 `23-audio`。
 - **存档**：`new SaveGames({ version })`，`write(slot, data)`、`read(slot)`。
 - **调试可视化**：`new DebugView(renderer)`，`physics(world, center, radius)`、`nav(navMesh)`、`skeleton(animator, matrix)`、`audio(...)` 画线，最后 `render(camera, ui.texture)`。
 - **批量模拟**：游戏在结束时 `sim.report({ ... })` 然后 `sim.finish()`（只在 `nova sim` 下才结束运行，所以可以无条件调用）；所有随机用 `random`（按局设种子）；`sim.active` 为真时跳过画面和声音。
@@ -123,6 +123,14 @@
 - **程序化音频**：`Synth` 节点图 `render(节点, 秒)` 出采样，`AudioSystem.createSound` 播放；`roomImpulse(physics, 声源, 听者)` 是光线追踪的房间脉冲响应（离线），`convolve` 加混响，`rt60` 求混响时间。示例 `45-procedural-audio`。物理世界是单例，多个房间要依次建、`dispose()`。
 - **素材生成与验证**：`nova asset gen <mock|comfyui|image3d|路径> <request.json> [--project 目录]` 走插件协议（stdin 请求 JSON → 生成器写文件 → stdout 最后一行 JSON 清单 → 导入 `assets/generated/<id>/` + 验证）；`nova asset validate <文件|目录>` 只验证（glTF/PNG/WAV 的规则清单见 procgen.md）。验证有错误时退出码 2。
 - **偏离**：没有 Steam Audio（自己的光线追踪声学，离线）；SDF 提取在 CPU；ComfyUI 和图生 3D 适配器需要外部服务，不在自动验收里。见 `docs/decisions/0016-p13-procedural-assets.md`。
+
+**输入与平台**（`lib/nova/input.ts`、`lib/nova/app.ts`，见 `docs/architecture/input.md`）：
+- **手柄**：`input.gamepad(i)`（`isDown/wasPressed/wasReleased("a")`、`axis("leftx")`，摇杆带死区，扳机 0..1；`connected` 在收到第一个事件后为真）。
+- **动作映射**：`input.actions.bind("jump", ["Space", "pad:a", "mouse:1"])`、`bindAxis("move.x", { negative: ["A"], positive: ["D"], pad: "leftx" })`，再读 `down/pressed/axis`；游戏读动作名，与设备无关。
+- **鼠标**：`input.lockMouse(true)` 捕获鼠标（隐藏光标、不出窗口，`input.mouse.dx/dy` 照常给相对移动），`input.showCursor(bool)` 只显示或隐藏。无窗口运行时忽略。
+- **退出**：`quit()`（`import { quit } from "nova"`）在当前帧结束后以退出码 0 结束进程，用于“退出”菜单项。
+- 手柄和鼠标事件和键盘一样可录进回放（`gamepad_button`、`gamepad_axis`）、由 `ctl input.send` 注入。
+- **打包版本接受 `input=`**：游戏发行文件夹里的 exe 的每个参数都是 `key=value` 选项，所以 `game.exe input=replays/x.json seed=1` 从 `game.pak` 里读回放并重放（打包时 `replays/` 一并进档案）。
 
 **测试原则**：只写能抓住真实故障的最少测试，开发中只验证改动的那条路径，完整的 `nova accept` 只在阶段末跑一次。
 

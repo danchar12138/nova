@@ -35,7 +35,14 @@ const mouseState = { x: 0, y: 0, dx: 0, dy: 0, wheelX: 0, wheelY: 0 };
 /** Sticks inside this radius read as zero; the rest is rescaled so the output still reaches 1. */
 const STICK_DEAD_ZONE = 0.15;
 
-/** State of one game controller (see `input.gamepad`). */
+/**
+ * State of one game controller (see `input.gamepad`).
+ *
+ * @example
+ * const pad = input.gamepad(0);
+ * if (pad.wasPressed("a")) jump();
+ * const move = pad.axis("leftx");   // -1..1, dead zone applied
+ */
 export class Gamepad {
     private readonly buttons = new Set<string>();
     private readonly justPressed = new Set<string>();

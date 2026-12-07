@@ -3,6 +3,7 @@
     nova ctl [--project <dir>] <method> [key=value ...]
     nova ctl --project examples/04-ctl-closed-loop eval code="obj.x = 400"
     nova ctl time.step frames=10
+    nova ctl set render.mode=pt render.debug=normal     (shorthand for param.set; `nova ctl param.list` shows the names)
     nova ctl list
 
 The project directory is where the game was started (the pipe name is in <project>/.nova/ctl.json); it defaults to the
@@ -29,7 +30,7 @@ METHODS = {
     "scene.query": "name=<n> | type=<t> | tag=<t>  find registered objects",
     "param.list": "all registered parameters",
     "param.get": "key=<name>",
-    "param.set": "key=<name> value=<v>",
+    "param.set": "key=<name> value=<v>   (shorthand: nova ctl set <name>=<v> ...)",
     "perf.get": "CPU segments, GPU time per pass, memory",
     "graph.get": "render graphs and their passes",
     "log.tail": "[n=20] [level=info]  recent log records",
@@ -73,7 +74,13 @@ def main(args):
         else:
             client = CtlClient.connect_project(project, wait=3.0)
         with client:
-            value = client.call(method, params or None)
+            if method == "set":   # `nova ctl set a=1 b=x`: one param.set per pair; the value maps each name to its new value
+                if not params:
+                    log("usage: nova ctl set <name>=<value> [...]")
+                    return summary("ctl", "usage-error", EXIT_USAGE)
+                value = {key: client.call("param.set", {"key": key, "value": v}) for key, v in params.items()}
+            else:
+                value = client.call(method, params or None)
     except CtlError as e:
         log(f"{method} failed: {e}")
         if e.code == -1:

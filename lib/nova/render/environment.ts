@@ -18,7 +18,7 @@ export const ENV_LEVELS = 8;
  * @example
  * const data = new Float32Array(ENV_DATA_BYTES / 4);   // one EnvData element
  */
-export const ENV_DATA_BYTES = 96;
+export const ENV_DATA_BYTES = 112;
 const LEVEL_WIDTHS = [512, 256, 128, 128, 64, 64, 64, 64];
 const IRRADIANCE_WIDTH = 64;
 

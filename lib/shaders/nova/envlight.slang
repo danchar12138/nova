@@ -22,6 +22,10 @@ struct EnvData
     float aoRadius;         // ray traced ambient occlusion: ray length in meters (hybrid mode)
     uint ptBounces;         // mode=pt: scattering events per path after the first hit (>= 1)
     uint weather;           // wetness (low 16 bits) and snow cover (high 16 bits), each 0..65535 = 0..1: the surfaces of ray traced hits (nova/weatherfx)
+    uint haze;              // srv index of the haze table (aerial perspective + fog volumes the forward pass applies to blended surfaces, see nova/forward), kInvalid when unused
+    uint reserved0;         // pads the element to 112 bytes (16 byte multiple)
+    uint reserved1;
+    uint reserved2;
 };
 
 float2 envDirToUv(float3 d, float rotation)

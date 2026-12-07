@@ -1,8 +1,9 @@
 """nova new <template> <dir> [--name NAME]: creates a game project from a template (PLAN section 8.1).
 
-Templates live in templates/<name>/ of the engine repository: third-person, fps, 2d, sim. The new project can be anywhere; its
-tsconfig.json points back at this repository's lib/tsconfig.base.json. `{{name}}` and `{{engine}}` in text files are replaced.
-Then: nova check <dir>, nova test <dir>, nova run <dir>.
+Templates live in templates/<name>/ of the engine repository: blank, 3d, third-person, fps, 2d, sim. The new project can be anywhere;
+its tsconfig.json points back at this repository's lib/tsconfig.base.json. `{{name}}`, `{{engine}}` and `{{template}}` in text files are
+replaced. Every project also gets an AGENTS.md (layout, commands, how to look up the API) from templates/AGENTS.md unless the template
+has its own. Then: nova check <dir>, nova test <dir>, nova run <dir>.
 """
 import re
 import shutil
@@ -16,6 +17,10 @@ TEXT_SUFFIXES = {".json", ".ts", ".md", ".rml", ".rcss", ".slang", ".txt"}
 
 def available():
     return sorted(p.name for p in TEMPLATES.iterdir() if p.is_dir()) if TEMPLATES.exists() else []
+
+
+def fill(text, name, engine, template):
+    return text.replace("{{name}}", name).replace("{{engine}}", engine).replace("{{template}}", template)
 
 
 def instantiate(template, target, name=None):
@@ -34,11 +39,14 @@ def instantiate(template, target, name=None):
         out = target / rel
         out.parent.mkdir(parents=True, exist_ok=True)
         if path.suffix.lower() in TEXT_SUFFIXES:
-            text = path.read_text(encoding="utf-8").replace("{{name}}", name).replace("{{engine}}", engine)
-            out.write_text(text, encoding="utf-8", newline="\n")
+            out.write_text(fill(path.read_text(encoding="utf-8"), name, engine, template), encoding="utf-8", newline="\n")
         else:
             shutil.copyfile(path, out)
         created.append(rel.as_posix())
+    guide = TEMPLATES / "AGENTS.md"
+    if "AGENTS.md" not in created and guide.exists():
+        (target / "AGENTS.md").write_text(fill(guide.read_text(encoding="utf-8"), name, engine, template), encoding="utf-8", newline="\n")
+        created.append("AGENTS.md")
     return created
 
 

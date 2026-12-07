@@ -63,6 +63,10 @@ Shipping 配置：`ctl` 服务器、`inspect=`（V8 Inspector）和 `ctl=` 选�
 - **完整性取决于记录运行**：记录运行没有走到的管线在打包版本里会报错（脚本可见的错误，不会静默卡顿）。游戏里有“模式/画质”开关时，把各种组合加进 `package.record`。
 - 第一次在一台新机器上，显卡驱动自己还要把 DXIL 编成机器码（可能几秒，驱动有自己的磁盘缓存，之后很快）；引擎的缓存省掉的是 Slang 编译和反射。
 
+## 命令行与回放
+
+打包版本的 exe 把每个参数都当作 `key=value` 运行选项，所以和开发时一样可以重放输入：`<游戏>.exe input=replays/x.json seed=1 frames=600`（回放从 `game.pak` 里读，路径相对项目文件夹；`replays/*.json` 不在打包排除之列）。手柄和鼠标事件也能录进回放，见 [input.md](input.md)。
+
 ## 崩溃报告
 
 任何崩溃（访问违例、`abort`、未捕获异常、`NOVA_ASSERT`、致命日志）写 `<run-dir>\crash\crash-<时间>.txt` 和同名 `.dmp`（minidump，用 Visual Studio / WinDbg 配 PDB 打开）。文字报告头：
