@@ -36,6 +36,7 @@ std::string timestamp() {
 }  // namespace
 
 struct Device::Impl {
+    std::string memoryText;   // video memory per segment at the moment the device was removed (the DRED report starts with it)
     DeviceDesc desc;
     ValidationMode effectiveValidation = ValidationMode::Off;
     ComPtr<IDXGIFactory6> factory;
@@ -105,8 +106,15 @@ struct Device::Impl {
         }
     }
 
+    static std::string narrow(const wchar_t* text) {
+        std::string out;
+        for (; *text; ++text) out += *text < 0x80 ? static_cast<char>(*text) : '?';
+        return out;
+    }
+
     void writeDredReport(const std::filesystem::path& path, HRESULT reason) {
         std::string out = std::format("nova GPU device removed report\nreason: {}\n", hresultText(reason));
+        if (!memoryText.empty()) out += memoryText + std::string(1, (char)10);
         ComPtr<ID3D12DeviceRemovedExtendedData1> dred;
         if (SUCCEEDED(device.As(&dred))) {
             D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 breadcrumbs{};
@@ -120,8 +128,17 @@ struct Device::Impl {
                                        nodeIndex, node->pCommandListDebugNameA ? node->pCommandListDebugNameA : "(unnamed)",
                                        node->pCommandQueueDebugNameA ? node->pCommandQueueDebugNameA : "(unnamed)",
                                        node->BreadcrumbCount, last);
-                    for (UINT i = 0; i < node->BreadcrumbCount && node->pCommandHistory && i < 64; ++i) {
-                        out += std::format("    op {:>3}: type {}{}\n", i, static_cast<int>(node->pCommandHistory[i]),
+                    // Every operation of a short list; for a long one the first 16 and a window around the first operation that did not complete
+                    // (the pass that was running when the GPU hung), with the marker strings the command list recorded.
+                    const bool incomplete = last < node->BreadcrumbCount;
+                    for (UINT i = 0; i < node->BreadcrumbCount && node->pCommandHistory; ++i) {
+                        const bool inWindow = incomplete && i + 12 >= last && i <= last + 12;
+                        if (node->BreadcrumbCount > 64 && i >= 16 && !inWindow) continue;
+                        std::string context;
+                        for (UINT c = 0; c < node->BreadcrumbContextsCount && node->pBreadcrumbContexts; ++c)
+                            if (node->pBreadcrumbContexts[c].BreadcrumbIndex == i && node->pBreadcrumbContexts[c].pContextString)
+                                context += "  \"" + narrow(node->pBreadcrumbContexts[c].pContextString) + "\"";
+                        out += std::format("    op {:>3}: type {}{}{}\n", i, static_cast<int>(node->pCommandHistory[i]), context,
                                            i == last ? "   <-- first operation that did NOT complete" : "");
                     }
                 }
@@ -307,6 +324,20 @@ void Device::waitIdle() {
     waitForFence(signalFence());
 }
 
+std::string Device::videoMemoryReport() const {
+    ComPtr<IDXGIAdapter1> adapter;
+    LUID luid{impl_->desc.adapter.luidLow, static_cast<LONG>(impl_->desc.adapter.luidHigh)};
+    ComPtr<IDXGIAdapter3> adapter3;
+    if (FAILED(impl_->factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter))) || FAILED(adapter.As(&adapter3))) return "video memory: unavailable";
+    std::string out = "video memory (this process):";
+    for (auto [group, name] : {std::pair{DXGI_MEMORY_SEGMENT_GROUP_LOCAL, "local (VRAM)"}, std::pair{DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, "non-local (system memory)"}}) {
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        if (SUCCEEDED(adapter3->QueryVideoMemoryInfo(0, group, &info)))
+            out += std::format(" {}: usage {} MB, budget {} MB;", name, info.CurrentUsage >> 20, info.Budget >> 20);
+    }
+    return out;
+}
+
 uint64_t Device::videoMemoryUsageMB() const {
     ComPtr<IDXGIAdapter1> adapter;
     LUID luid{impl_->desc.adapter.luidLow, static_cast<LONG>(impl_->desc.adapter.luidHigh)};
@@ -347,6 +378,7 @@ bool Device::checkDeviceRemoved(std::filesystem::path* reportPath) {
     if (!impl_->removedReported) {
         impl_->removedReported = true;
         std::filesystem::path path = impl_->desc.crashDir / ("dred-" + timestamp() + ".txt");
+        impl_->memoryText = videoMemoryReport();
         impl_->writeDredReport(path, reason);
         std::error_code ec;
         path = std::filesystem::absolute(path, ec);
