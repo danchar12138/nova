@@ -33,6 +33,16 @@ const generation = native.gpuBeginGeneration();
 let releasedOldGeneration = false;
 
 /**
+ * Ends the game after the current frame (the process exits with code 0). Use it for a Quit menu entry.
+ *
+ * @example
+ * onFrame(() => { if (input.wasPressed("Escape")) quit(); });
+ */
+export function quit(): void {
+    native.appQuit();
+}
+
+/**
  * Registers a callback that runs once, right before the first frame of this script version.
  *
  * @example

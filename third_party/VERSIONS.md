@@ -3,6 +3,9 @@
 每个依赖在引入它的阶段开始时锁定到当时的最新稳定版本，并记录在这里（PLAN §10.2）。
 升级依赖必须写 ADR，并通过全部已验收阶段的测试。选型理由见 `docs/decisions/0003-p1-dependency-choices.md`。
 
+**预编译二进制的压缩包放在仓库里**：`third_party/vendor/*.zip`（超过 90 MB 的拆成 `.partNNN`），由 `third_party/downloads.json` 的 `vendor_sha256` 锁定；`python tools/nova.py fetch` 优先用它们，没有网络也能从零构建（`nova fetch --vendor` 把 `_downloads` 里已下载的压缩包收进来）。其中 DLSS 模型、D3D12 Agility SDK、DirectStorage 是闭源再分发件（PLAN §10.3），**仓库公开发布前必须先核对这些许可**。
+- STB 的 `stb_vorbis.c`（OGG Vorbis 解码，公有领域/MIT）随 `third_party/stb` 提供，由 `third_party/glue/stb_vorbis_impl.cpp` 编译。
+
 | 名称 | 版本 | 提交哈希 | 许可 | 来源 | 引入阶段 |
 |---|---|---|---|---|---|
 | SDL3 | release-3.4.22 | 4efb4a0d95e8187a77f2574d197e6843e483c5bf | zlib | submodule `third_party/sdl` | P1 |

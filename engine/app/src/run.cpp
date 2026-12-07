@@ -166,10 +166,23 @@ int runProject(const std::vector<std::string>& args) {
     log::info("app", "nova {} ({}) running '{}'{}", versionString(), buildConfigName(), options.projectName,
               options.headless ? " headless" : "");
 
+    // A replay is read from the disk, or from the game archive of a packaged game (the path relative to the project folder names the entry).
+    auto loadReplayAny = [&](const std::filesystem::path& file) -> Result<input::Replay> {
+        std::error_code replayEc;
+        if (pak::mounted() && !std::filesystem::exists(file, replayEc)) {
+            const std::string entry = file.lexically_relative(options.project).generic_string();
+            if (!entry.empty() && pak::mounted()->exists(entry)) {
+                auto bytes = pak::mounted()->read(entry);
+                if (!bytes) return bytes.error();
+                return input::parseReplay(std::string(bytes.value().begin(), bytes.value().end()), entry);
+            }
+        }
+        return input::loadReplay(file);
+    };
     input::Replay replay;
     bool replayLoaded = false;
     if (!options.inputFile.empty()) {
-        auto loaded = input::loadReplay(options.inputFile);
+        auto loaded = loadReplayAny(options.inputFile);
         if (!loaded) {
             log::error(*loaded.error().code, "app", "{}", loaded.error().message);
             return printSummary("usage-error", 5, std::format("\"error\":\"{}\",\"message\":\"{}\"", loaded.error().code->str(),
@@ -348,6 +361,8 @@ int runProject(const std::vector<std::string>& args) {
             auto extra = nlohmann::json::parse(options.renderSection.empty() ? "{}" : options.renderSection, nullptr, false);
             cfg["extra"] = extra.is_object() ? extra : nlohmann::json::object();
             if (!options.denoiser.empty()) cfg["extra"]["denoiser"] = options.denoiser;
+            if (!options.debugView.empty()) cfg["extra"]["debugView"] = options.debugView;
+            if (!options.giMode.empty()) cfg["extra"]["giSwitch"] = options.giMode;
             hc.renderConfigJson = cfg.dump();
         }
         hc.windowWidth = width;
@@ -718,7 +733,7 @@ int runProject(const std::vector<std::string>& args) {
             if (!params.contains("file") || !params["file"].is_string()) return bad("input.replay needs {\"file\": path}");
             std::filesystem::path file = params["file"].get<std::string>();
             if (file.is_relative()) file = std::filesystem::absolute(options.project / file, ec);
-            auto loaded = input::loadReplay(file);
+            auto loaded = loadReplayAny(file);
             if (!loaded) return bad(loaded.error().message);
             replay = loaded.takeValue();
             replayLoaded = true;
@@ -735,9 +750,12 @@ int runProject(const std::vector<std::string>& args) {
             std::string what = params.value("what", "all");
             nlohmann::json out = {{"reloaded", nlohmann::json::array()}, {"skipped", nlohmann::json::array()}};
             if (what != "ts" && what != "shaders" && what != "assets" && what != "all") return bad("reload.what must be ts, shaders, assets or all");
-            if ((what == "ts" || what == "all") && scriptHost) { scriptHost->requestReload(); out["reloaded"].push_back("ts"); }
+            // Assets are loaded by the script (through the cook cache), so reloading the script re-reads every asset that changed on disk.
+            if ((what == "ts" || what == "all" || what == "assets") && scriptHost) {
+                scriptHost->requestReload();
+                out["reloaded"].push_back(what == "assets" ? "assets (the script re-runs and loads changed files again)" : "ts");
+            }
             if ((what == "shaders" || what == "all") && gpuLayer) { gpuLayer->reloadAllShaders(); out["reloaded"].push_back("shaders"); }
-            if (what == "assets" || what == "all") out["skipped"].push_back("assets (no asset pipeline before P6)");
             req.respond(out.dump());
         } else if (m == "eval" || m == "scene.dump" || m == "scene.query" || m == "param.list" || m == "param.get" ||
                    m == "param.set" || m == "graph.get" || m == "state.hash") {
@@ -801,6 +819,7 @@ int runProject(const std::vector<std::string>& args) {
             log::info("app", "stats: frame {} private_mb {:.1f} working_set_mb {:.1f} vram_mb {:.1f} v8_mb {:.1f} gpu_objects {}", simFrame, static_cast<double>(usage.PrivateUsage) / (1024.0 * 1024.0),
                       static_cast<double>(usage.WorkingSetSize) / (1024.0 * 1024.0), static_cast<double>(device->videoMemoryUsageMB()), scriptHost ? scriptHost->heapUsedMB() : 0.0,
                       gpuLayer ? gpuLayer->debugInventory().size() : size_t{0});
+            log::info("app", "{}", device->videoMemoryReport());
         }
         if (window) {
             if (!window->pumpEvents()) {
@@ -810,6 +829,11 @@ int runProject(const std::vector<std::string>& args) {
         }
         if (ctlServer) {
             for (ctl::Request& req : ctlServer->poll()) handleCtl(std::move(req));
+        }
+        if (scriptHost) {
+            bool relative = false, visible = true;
+            if (window && scriptHost->takeMouseRequest(relative, visible)) window->setMouseMode(relative, visible);
+            if (scriptHost->quitRequested()) quitRequested = true;   // the game called quit()
         }
         if (quitRequested) break;
         std::vector<std::pair<uint64_t, std::vector<std::filesystem::path>>> finishedShots;

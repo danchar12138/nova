@@ -11,6 +11,8 @@ import { PostEffect, type PostContext } from "../render/post";
 
 const PARTICLE_BYTES = 48;
 const SETTINGS_FLOATS = 96;
+/** Mirror of kBigSplatRadius in particle_render.slang: sprites above this radius (pixels) are splatted by `splatBig`. */
+const BIG_SPLAT_RADIUS = 12;
 
 type Vec3 = readonly [number, number, number];
 type Vec4 = readonly [number, number, number, number];
@@ -166,6 +168,7 @@ export class ParticleSystem extends PostEffect {
     private updatePipeline: ComputePipeline | null = null;
     private renderPipeline: ComputePipeline | null = null;
     private resolvePipeline: ComputePipeline | null = null;
+    private bigSplatPipeline: ComputePipeline | null = null;
     private clearPipeline: ComputePipeline | null = null;
     private accum: GpuBuffer | null = null;
     private accumKey = "";
@@ -309,6 +312,9 @@ export class ParticleSystem extends PostEffect {
         this.renderPipeline ??= createComputePipeline({ file: this.shaderFiles.render, entry: "main", name: `nova particle splat ${this.name}` });
         this.resolvePipeline ??= createComputePipeline({ file: this.shaderFiles.render, entry: "resolve", name: `nova particle resolve ${this.name}` });
         const cap = this.capacity;
+        // Sprites above BIG_SPLAT_RADIUS pixels are splatted by a thread group each (the built-in render stage only; a replacement stage draws everything itself).
+        const splitBig = this.shaderFiles.render === "nova/particle_render.slang" && this.maxRadius > BIG_SPLAT_RADIUS && this.streak <= 0;
+        if (splitBig) this.bigSplatPipeline ??= createComputePipeline({ file: this.shaderFiles.render, entry: "splatBig", name: `nova particle splat big ${this.name}` });
         const base = {
             frame: ctx.frameBuffer, settings: this.settingsBuffer, linearDepth: ctx.linearDepth(), accum: this.accum!.uav, input, exposureState: ctx.exposure, env: ctx.env,
             size: [w, h],
@@ -332,6 +338,11 @@ export class ParticleSystem extends PostEffect {
             this.emitted += emitCount;
         }
         this.renderPipeline.dispatchThreads({ ...common, count: cap }, [cap]);
+        if (splitBig) {
+            // Slots are filled from 0 upward until the ring wraps, so only the first `emitted` slots can be alive; groups are 4096 wide (the 65535 limit per dimension).
+            const slots = Math.min(cap, this.emitted);
+            if (slots > 0) this.bigSplatPipeline!.dispatch({ ...common, count: cap }, [Math.min(slots, 4096), Math.ceil(slots / 4096)]);
+        }
         this.resolvePipeline.dispatchThreads({ ...common, count: cap }, [w, h]);
         return output;
     }

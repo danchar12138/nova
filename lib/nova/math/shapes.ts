@@ -21,6 +21,24 @@ export class Box3 {
         return this;
     }
     setFromPoints(points: Vector3[]): this { this.makeEmpty(); for (const p of points) this.expandByPoint(p); return this; }
+    /**
+     * World space bounds of an object and its descendants (every Mesh geometry's bounding box, transformed by its world matrix), like Three.js.
+     *
+     * @example
+     * const size = new Box3().setFromObject(character.root).getSize();
+     */
+    setFromObject(object: { updateWorldMatrix(updateParents: boolean, updateChildren: boolean): void; traverse(callback: (o: never) => void): void }): this {
+        this.makeEmpty();
+        object.updateWorldMatrix(true, true);
+        const box = new Box3();
+        object.traverse(((o: { geometry?: { boundingBox: Box3 | null; computeBoundingBox(): Box3 }; matrixWorld: Matrix4 }) => {
+            const g = o.geometry;
+            if (!g || typeof g.computeBoundingBox !== "function") return;
+            box.copy(g.boundingBox ?? g.computeBoundingBox());
+            if (!box.isEmpty()) this.union(box.applyMatrix4(o.matrixWorld));
+        }) as (o: never) => void);
+        return this;
+    }
     setFromCenterAndSize(center: Vector3, size: Vector3): this {
         const h = size.clone().multiplyScalar(0.5);
         return this.set(center.clone().sub(h), center.clone().add(h));

@@ -39,8 +39,12 @@ export class VirtualGeometrySettings {
     evictAfterFrames = 8;
     /** Wait for every requested page each frame (deterministic captures and tests; slow). */
     blocking = false;
-    /** How pages reach the pool: "auto" (DirectStorage when it is available, else the CPU), "directstorage" or "cpu". */
-    backend: "auto" | "directstorage" | "cpu" = "auto";
+    /**
+     * How pages reach the pool: "auto" (DirectStorage when it is available, else the CPU), "directstorage" or "cpu".
+     * nova.json: `"render": { "vgBackend": "cpu" }`. "cpu" avoids the GPU decompression meta command, a workaround for the rare device removal
+     * seen under VRAM pressure (ADR 0018, known issues) at a lower page throughput.
+     */
+    backend: "auto" | "directstorage" | "cpu" = (renderConfig.extra.vgBackend as "auto" | "directstorage" | "cpu" | undefined) ?? "auto";
     /** Turns the whole system off (virtual meshes are not drawn). */
     enabled = true;
     /** Hierarchical occlusion culling of clusters (two passes against a depth pyramid). */

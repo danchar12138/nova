@@ -20,7 +20,7 @@
 | `input.replay` | `file` | 从当前帧开始播放回放文件 |
 | `time.pause/resume/step/scale/get` | `frames` / `value` | `{frame, paused, scale, deterministic}`；`step` 自动暂停并在跑完指定帧数后返回 |
 | `scene.dump` / `scene.query` | `root?, depth?` / `name\|type\|tag` | 通过 `debugScene.register` 登记的对象；P4 起改为真实场景图 |
-| `param.list/get/set` | `key, value` | 通过 `param()` 注册的参数（带类型和范围检查） |
+| `param.list/get/set` | `key, value` | 通过 `param()` 注册的参数（带类型和范围检查）。命令行简写 `nova ctl set <名>=<值> ...`。第一个 `Renderer` 自动登记 `render.*`：`render.mode`（raster/hybrid/pt/reference）、`render.debug`（调试视图名，`off` 关闭）、`render.denoiser`、`render.scale`、`render.exposure`、`render.gi/ao/ssr/fog/rtShadows/rtReflections/rtGi/taa/autoExposure/frustumCulling`、`render.pt.bounces/accumulate`、`render.post.<效果名>`；脚本直接改 `renderer.*` 后，参数在下一帧跟上（`param.list` 最多晚一帧） |
 | `perf.get` | | CPU 分段、每个 pass 的 GPU 耗时（和同一帧的 `gpu_ms` 总时间）、显存、内存、GPU 对象数 |
 | `graph.get` | | 所有 `RenderGraph` 及其 pass |
 | `log.tail` | `n?, level?` | 最近的日志记录 |
@@ -53,7 +53,7 @@
 
 ## 截图与拼图
 
-`shots=起始:结束:间隔`（模拟帧，含两端；0 表示第一帧）按间隔截图，结束时在 `.nova/shots/contact.png` 生成拼图：4×4 这样的网格（列数 = ⌈√张数⌉，格宽 1920/列数，限制在 96–480 px），每格左上角用内置 5×7 点阵字体标注 `F<帧号>`。`nova record <项目> frames=N` 在其基础上把每一帧复制到 `.nova/record/frame-NNNN.png`，装有 ffmpeg 时再生成 mp4。
+`shots=起始:结束:间隔`（模拟帧，含两端；0 表示第一帧）按间隔截图，结束时在 `.nova/shots/contact.png` 生成拼图：4×4 这样的网格（列数 = ⌈√张数⌉，格宽 1920/列数，限制在 96–480 px），每格左上角用内置 5×7 点阵字体标注 `F<帧号>`。`nova record <项目> frames=N` 在其基础上把每一帧复制到 `.nova/record/frame-NNNN.png`，再生成 `video.mp4`（H.264，由 `nova_mp4.exe` 用 Windows Media Foundation 编码，源码 `tools/mp4`；PATH 上有 ffmpeg 时改用它）。
 
 ## 性能数据
 
@@ -68,11 +68,11 @@
 
 ## 调试绘制
 
-`DebugDraw`（`lib/nova/debugdraw.ts`）收集线段，`render(target, viewProj?)` 用一个计算着色器（`lib/shaders/debugdraw.slang`）画进纹理；不给矩阵时坐标是像素。在 `RenderGraph` 里用 `.custom("debug lines", () => debug.render(canvas))` 放在 present 之前。
+`DebugDraw`（`lib/nova/debugdraw.ts`）收集线段（`line`、`box`、`sphere`、`axes`），`render(target, viewProj?)` 用一个计算着色器（`lib/shaders/debugdraw.slang`）画进纹理；不给矩阵时坐标是像素。在 `RenderGraph` 里用 `.custom("debug lines", () => debug.render(canvas))` 放在 present 之前。
 
 ## 已知限制
 
-- 键盘鼠标之外的输入（手柄、动作映射）在 P6 加入。
+- 手柄、动作映射、鼠标锁定、`quit()` 已有，见 [input.md](input.md)。
 - `screenshot` 的 `debug` 参数（调试视图）在 P4 的渲染层加入后才有意义；`hdr` 只在 `hdr=on` 运行时额外输出 EXR。
 - `scene.*` 目前基于手动登记的对象；P4 起读取真实场景图。
 - 暂停期间调用 `capture` 会一直等到模拟继续（它按模拟帧计）。

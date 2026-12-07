@@ -47,6 +47,7 @@ void Window::threadMain(const WindowDesc& desc) {
         return;
     }
     window_ = handle;
+    SDL_InitSubSystem(SDL_INIT_GAMEPAD);   // no controller support is not an error
     SDL_PropertiesID props = SDL_GetWindowProperties(handle);
     hwnd_ = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
     int w = 0, h = 0;
@@ -58,11 +59,21 @@ void Window::threadMain(const WindowDesc& desc) {
     // The message loop: wakes on every event, and every few milliseconds to see whether the window is being destroyed.
     SDL_Event event;
     while (!stop_.load()) {
+        if (mouseDirty_.exchange(false)) {
+            SDL_SetWindowRelativeMouseMode(handle, mouseRelative_.load());
+            if (mouseVisible_.load() || mouseRelative_.load()) SDL_ShowCursor();
+            else SDL_HideCursor();
+        }
         if (!SDL_WaitEventTimeout(&event, 5)) continue;
         do {
             handleEvent(&event);
         } while (SDL_PollEvent(&event));
     }
+    for (void* pad : gamepads_) {
+        if (pad) SDL_CloseGamepad(static_cast<SDL_Gamepad*>(pad));
+    }
+    gamepads_.clear();
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
     SDL_DestroyWindow(handle);
     window_ = nullptr;
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
@@ -111,6 +122,8 @@ void Window::handleEvent(const void* raw) {
             e.type = InputEvent::Type::MouseMove;
             e.x = event.motion.x;
             e.y = event.motion.y;
+            e.dx = event.motion.xrel;
+            e.dy = event.motion.yrel;
             push(std::move(e));
             break;
         }
@@ -140,9 +153,56 @@ void Window::handleEvent(const void* raw) {
             push(std::move(e));
             break;
         }
+        case SDL_EVENT_GAMEPAD_ADDED: {
+            if (SDL_Gamepad* pad = SDL_OpenGamepad(event.gdevice.which)) gamepads_.push_back(pad);
+            break;
+        }
+        case SDL_EVENT_GAMEPAD_REMOVED: {
+            for (auto& pad : gamepads_) {
+                if (pad && SDL_GetGamepadID(static_cast<SDL_Gamepad*>(pad)) == event.gdevice.which) {
+                    SDL_CloseGamepad(static_cast<SDL_Gamepad*>(pad));
+                    pad = nullptr;   // the index of the others stays
+                }
+            }
+            break;
+        }
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+            InputEvent e;
+            e.type = InputEvent::Type::GamepadButton;
+            const char* name = SDL_GetGamepadStringForButton(static_cast<SDL_GamepadButton>(event.gbutton.button));
+            e.key = name ? name : "";
+            e.down = event.gbutton.down;
+            e.pad = padIndex(event.gbutton.which);
+            push(std::move(e));
+            break;
+        }
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+            InputEvent e;
+            e.type = InputEvent::Type::GamepadAxis;
+            const char* name = SDL_GetGamepadStringForAxis(static_cast<SDL_GamepadAxis>(event.gaxis.axis));
+            e.key = name ? name : "";
+            e.x = event.gaxis.value < 0 ? static_cast<float>(event.gaxis.value) / 32768.0f : static_cast<float>(event.gaxis.value) / 32767.0f;
+            e.pad = padIndex(event.gaxis.which);
+            push(std::move(e));
+            break;
+        }
         default:
             break;
     }
+}
+
+int Window::padIndex(uint32_t joystickId) const {
+    for (size_t i = 0; i < gamepads_.size(); ++i) {
+        if (gamepads_[i] && SDL_GetGamepadID(static_cast<SDL_Gamepad*>(gamepads_[i])) == joystickId) return static_cast<int>(i);
+    }
+    return 0;
+}
+
+void Window::setMouseMode(bool relative, bool visible) {
+    mouseRelative_ = relative;
+    mouseVisible_ = visible;
+    mouseDirty_ = true;
 }
 
 std::vector<InputEvent> Window::drainInput() {

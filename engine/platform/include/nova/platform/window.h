@@ -23,12 +23,14 @@ enum class WindowMode { Windowed, Borderless, Fullscreen };
 
 /// A keyboard or mouse event, in the form scripts, ctl and replay files use (PLAN section 8.3).
 struct InputEvent {
-    enum class Type { Key, MouseMove, MouseButton, Wheel, Text };
+    enum class Type { Key, MouseMove, MouseButton, Wheel, Text, GamepadButton, GamepadAxis };
     Type type = Type::Key;
-    std::string key;     // Key: SDL key name ("W", "Space", "Left Shift", ...); Text: the typed UTF-8 text
+    std::string key;     // Key: SDL key name ("W", "Space", "Left Shift", ...); Text: the typed UTF-8 text; GamepadButton/GamepadAxis: SDL's name ("a", "dpad_up", "leftx", ...)
     int button = 0;      // MouseButton: 1 left, 2 middle, 3 right
     bool down = false;   // Key, MouseButton
-    float x = 0, y = 0;  // MouseMove: pixel position; Wheel: scroll amounts
+    float x = 0, y = 0;  // MouseMove: pixel position; Wheel: scroll amounts; GamepadAxis: x is the value (sticks -1..1, triggers 0..1)
+    float dx = 0, dy = 0;  // MouseMove: movement since the previous event (what a captured mouse reports)
+    int pad = 0;         // GamepadButton, GamepadAxis: index of the controller (in the order they were connected)
 };
 
 struct WindowDesc {
@@ -52,6 +54,9 @@ public:
     /// Keyboard and mouse events collected by pumpEvents since the last call.
     std::vector<InputEvent> drainInput();
 
+    /// Captures the mouse (`relative`: hidden, confined, movement as dx/dy) or shows/hides the cursor. Applied by the window thread within a few milliseconds.
+    void setMouseMode(bool relative, bool visible);
+
     /// Native HWND as an opaque pointer (the rhi layer casts it).
     void* nativeHandle() const;
     /// Client size in pixels.
@@ -67,6 +72,7 @@ private:
     Window() = default;
     void threadMain(const WindowDesc& desc);
     void handleEvent(const void* event);
+    int padIndex(uint32_t joystickId) const;
 
     SDL_Window* window_ = nullptr;
     void* hwnd_ = nullptr;
@@ -74,6 +80,8 @@ private:
     std::atomic<bool> stop_{false};
     std::atomic<bool> closeRequested_{false};
     std::atomic<bool> resized_{false};
+    std::atomic<bool> mouseDirty_{false}, mouseRelative_{false}, mouseVisible_{true};
+    std::vector<void*> gamepads_;   // SDL_Gamepad* in connection order (window thread only)
     std::atomic<uint32_t> width_{0}, height_{0};
     std::mutex mutex_;
     std::vector<InputEvent> input_;

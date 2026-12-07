@@ -87,6 +87,20 @@ export class Object3D {
         }
         return undefined;
     }
+    /**
+     * First object (this one included, depth first) whose property `name` equals `value`.
+     *
+     * @example
+     * const boss = scene.getObjectByProperty("userData", bossData);
+     */
+    getObjectByProperty(name: string, value: unknown): Object3D | undefined {
+        if ((this as unknown as Record<string, unknown>)[name] === value) return this;
+        for (const child of this.children) {
+            const found = child.getObjectByProperty(name, value);
+            if (found) return found;
+        }
+        return undefined;
+    }
     getObjectById(id: number): Object3D | undefined {
         if (this.id === id) return this;
         for (const child of this.children) {

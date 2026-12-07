@@ -1,7 +1,7 @@
 // Audio (PLAN section 12.9): sounds, sources with 3D position, distance attenuation, panning and occlusion by geometry.
 //
 //   const audio = new AudioSystem({ physics });                  // physics: walls between source and listener muffle the sound
-//   const step = audio.load("sounds/step.wav");                  // wav, mp3 or flac (project path)
+//   const step = audio.load("sounds/step.wav");                  // wav, mp3, flac or ogg (project path)
 //   const boom = audio.createTone(110, 0.5);                     // or synthesize one
 //   audio.play(step, { position: enemy.position.toArray() });    // 3D: pan, attenuation and occlusion follow the geometry
 //   onFrame(() => { audio.follow(camera); audio.update(); });    // listener = camera
@@ -122,7 +122,7 @@ export class AudioSystem {
         return new Sound(id, name, samples.length / channels / sampleRate);
     }
 
-    /** Loads a wav, mp3 or flac file of the project. */
+    /** Loads a wav, mp3, flac or ogg file of the project. */
     load(path: string): Sound {
         const id = native.audioLoadSound(native.fsRead(path), path);
         return new Sound(id, path, native.audioSoundDuration(id));

@@ -11,17 +11,26 @@
 | 天空视图 LUT 192×108 | 相对太阳的方位、纬度 → 天空亮度（单次散射 + 多重散射 + 地面反照） | 每帧（相机高度、太阳方向） |
 | 空气透视体 32³ | 屏幕截锥内的 (inscatter RGB, 透射率 RGB)，切片距离按 `d = max * ((k + 0.5) / 32)^2` | 每帧 |
 | `sky` pass | depth == 0 的像素：天空视图 LUT + 太阳盘 + 月亮 + 星空；在 resolve 之后、forward 之前，所以透明物体混合在天空上 | 每帧 |
-| 空气透视 | 不透明物体 `color * T + inscatter`（用线性深度），不处理透明物体 | 每帧 |
+| 空气透视 | 不透明物体 `color * T + inscatter`（用线性深度）；透明/折射物体见下面“前向物体的雾和空气透视” | 每帧 |
 | 环境贴图 | 256×128 等距柱状天空（不含太阳盘，太阳由方向光负责）经 `EnvironmentCache.acquireGenerated` 进入现有 IBL（8 级镜面 + 辐照度），`scene.environment` 被替换 | 太阳移动超过 `environmentUpdateAngle`（默认 0.1°）、参数变化、相机高度跨过 100 米档 |
 
 太阳光：`atmosphere.sunColor(高度)` 是直射阳光的照度（大气顶照度乘透射率，日落时变橙并在太阳盘落下的半度内渐隐），`atmosphere.applyTo(light)` 设置方向光的位置、颜色（归一化色调）和强度；`atmosphere.sun = light` 让渲染器每帧自动做。`atmosphere.suggestedExposure()` 给出随太阳高度平滑变化的曝光倍数（正午为 1），没有自动曝光的适应延迟，昼夜序列因此可复现。
+
+## 月光（可选，默认关闭）
+
+`atmosphere.moon = { intensity, color, phase }`（`MoonLightOptions`，三项都可省略）加上 `atmosphere.moonDirection`（月亮方向，自己给）和 `atmosphere.sun = light`（与太阳共用的那盏方向光）打开月光。**不新增灯**：渲染器只把第一盏方向光当作带级联阴影的主光，所以 `applyTo` 在夜里把这盏光转向月亮，换成月光的颜色和照度，月光因此有阴影、也走光追太阳阴影；白天仍是太阳。`moon = null`（默认）或没有 `moonDirection` 时行为与以前完全一致（现有示例的黄金图不变）。
+
+- `moonColor()` 给出地面上的月光照度（线性 RGB，场景单位）：`intensity`（默认 0.03，满月、月亮在高处；物理上月光只有日光的约十万分之一，这里取便于曝光补偿的夜间数值，配合 `suggestedExposure()`）× 相位因子 × 夜晚渐变 × 地平渐变。`color` 只取色调（归一化），默认偏蓝 (0.75, 0.85, 1)。
+- 相位因子：`phase` 是朔望周期的比例（0 = 新月，0.5 = 满月，1 = 回到新月），亮面比例 `k = (1 − cos 2π·phase) / 2` 同时乘在月光照度和月亮圆盘亮度上（圆盘最低保留 0.02）。简化模型：没有计算月相的形状，也不由日期推算月亮位置。
+- 夜晚渐变：太阳仰角从 0° 降到 −6° 时月光平滑升到全值（太阳在地平线以上时为 0）；月亮仰角从 0° 升到 9° 时平滑升到全值（低处被大气削弱）。主光取太阳和月光中较亮的一个，所以日落时方向切换发生在两者照度都接近 0 的时刻。
+- 天空光（环境贴图）不含月光散射；夜里的间接光仍由 `nightSky` 辉光提供。
 
 ## 参数与单位
 
 - 太阳：`sunDirection`（指向太阳的单位向量）、`setTimeOfDay(小时, {latitude, dayOfYear, northAngle})`、`setSunElevation(仰角°, 方位角°)`；东 = +X，北 = −Z，上 = +Y。`sunIntensity` 是大气顶的照度，场景单位（默认 4.5，正午地面约 3.6，与 `createSkyTexture` 配 3 勒克斯的方向光时亮度相近）。
 - 大气：`planetRadius`（km，6360）、`atmosphereHeight`（km，100）、`rayleigh`（倍数）、`turbidity`（米氏密度倍数，1 = 晴朗）、`mieAnisotropy`（0.8）、`ozone`、`rayleighScaleHeight` / `mieScaleHeight`（km）、`multipleScattering`、`groundAlbedo`、`groundHeight`（世界 y = 0 的海拔，米）。
 - 空气透视：`aerialPerspective`、`aerialScale`（距离夸张倍数；物理值 1 时几百米的场景几乎看不到，几公里外的山才明显）、`aerialDistance`（最后一个切片，km，默认 64，更远处沿用最后一个切片）。
-- 夜晚：`nightSky`（夜空辉光 RGB）、`starBrightness`、`moonDirection` / `moonRadiance` / `moonAngularDiameter`（月亮只画圆盘，不照亮场景，需要月光请自己加方向光）。
+- 夜晚：`nightSky`（夜空辉光 RGB）、`starBrightness`、`moonDirection` / `moonRadiance` / `moonAngularDiameter`（只设这些时月亮只画圆盘，不照亮场景）。月光见下面“月光”。
 - 辐射亮度单位与引擎一致：曝光前、漫反射白在照度 E 下为 E / π；天空和雾的亮度在 `sky` pass 和后处理里乘曝光倍数（自动曝光或 `toneMappingExposure`）。太阳盘在曝光后被限制在 `sunDiscLimit`（默认 3000），避免半精度溢出。
 
 ## 体积雾
@@ -34,12 +43,24 @@ froxel 体积 160×90×64（`resolution` 可改），深度按指数切片，从
 
 默认关闭（`enabled = false`），关闭时没有任何开销。
 
+## 前向物体的雾和空气透视
+
+空气透视和雾是 `renderer.effects` 里按深度缓冲工作的后处理。不透明的 `SlangMaterial`（写深度）因此和普通不透明物体一样正确；但**混合的物体**（`transparent` 材质、折射的 `transmission` 材质）不写深度，旧行为是按它们身后物体的距离上雾，所以玻璃罩在远处物体前面时被雾得太厉害，挂在天空前的透明球被当成无穷远。
+
+现在一帧里有混合物体、并且雾或空气透视开着时（实现在 `lib/nova/render/haze.ts` 和 `renderer.ts` 的 `hazeEffects`/`runHaze`）：
+
+1. forward pass 先画完不透明物体，然后把 `renderer.effects` 里**从头到最后一个开着的 `aerial-perspective`/`fog` 为止**的效果提前运行（顺序不变，云等在雾之前的效果也在其中），再画混合物体；效果栈在后面只运行剩下的效果，每个效果每帧仍只运行一次。折射用的场景拷贝因此也是已经上过雾的。
+2. 空气透视体和雾的积分体通过 `ForwardHaze` 的表（`EnvData.haze`，slot 24，resolve 和 forward 共用的 EnvData 因此变成 112 字节）交给着色器；`forward.slang` 的 `applyHaze` 用与 `atmo_apply`/`fog_apply` 相同的公式，在混合表面自己的深度上先做空气透视、再做雾。混合物体的 draw 用 `instanceIndex` 最高位（`kHazeFlag`，用 `forwardInstance()` 读下标）标记；不透明的前向物体不带这一位，仍由后处理处理。折射透射部分（背景拷贝）已经带雾，不再重复。
+3. 没有混合物体、或雾和空气透视都关闭时，`EnvData.haze` 为 `kInvalid`，一切路径与以前相同（没有额外的拷贝、dispatch 或采样）。有混合物体和雾时多一次整屏拷贝（提前运行的结果拷回 HDR）。
+
+限制：每个混合表面按自己的深度上一次雾，它身后的混合物体不再被它的雾重复处理（后画的叠在前面的结果上，近似正确）；提前运行的效果看不到混合物体（它们不写深度），粒子等排在雾之前的效果会先于混合物体画出；参考模式（`mode=reference`）里没有雾，也没有这一步。
+
 ## 性能与限制
 
 - 2560×1440、RTX 5070 Ti Laptop：大气（LUT、天空、空气透视、环境贴图重建）约 0.5 ms，雾约 0.2 ms，合计约 0.8 ms（测量方法：同一场景开关对比的 `gpu_ms_p50`，见验收报告）。
 - 行星是以相机正下方为中心的球，大气只随高度变化，水平移动不改变天空（相机在几十公里的范围内移动是正确的）。
-- 空气透视按深度缓冲应用，所以透明物体和 `SlangMaterial` 前向物体没有空气透视；雾同样不作用于它们。
-- 云、体积云、闪电、月相和月光散射没有实现；星空是程序化的点，只在太阳低于地平线约 3° 以下时出现。
+- 空气透视和雾按深度缓冲应用；混合物体（透明、折射）在前向 pass 里按自己的深度上雾，见上面“前向物体的雾和空气透视”。
+- 月相只有亮面比例（影响月光和圆盘亮度），没有月牙形状；月光散射（月光进大气、云）没有实现；星空是程序化的点，只在太阳低于地平线约 3° 以下时出现。
 - 局部光在雾里没有阴影；太阳阴影只覆盖级联阴影距离（`sun.shadow.distance`），更远处没有光柱。
 - 参考路径追踪模式（`mode=reference`）里天空来自 256×128 的环境贴图（没有太阳盘、星空和空气透视），雾和空气透视不运行。
 - `Atmosphere` 改变光照靠重建环境贴图，DDGI 探针按自己的滞后（`gi.hysteresis`）跟随，快速的昼夜动画里间接光比天空滞后几十帧。

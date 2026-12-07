@@ -28,8 +28,59 @@ struct ForwardParams
     DescriptorHandle<Texture2D<float4>> dfg;
     DescriptorHandle<SamplerState> linearClamp;
     DescriptorHandle<StructuredBuffer<float4>> exposureState;
-    uint instanceIndex;
+    uint instanceIndex;   // the top bit (kHazeFlag) is set by the engine on blended draws that apply fog and aerial perspective; read it with forwardInstance()
 };
+
+static const uint kHazeFlag = 0x80000000u;
+
+/// Index of the drawn instance in `ForwardParams.instances`.
+uint forwardInstance(ForwardParams fp)
+{
+    return fp.instanceIndex & ~kHazeFlag;
+}
+
+Texture3D<float4> texture3D(uint index) { return DescriptorHandle<Texture3D<float4>>(uint2(NonUniformResourceIndex(index), 0)); }
+
+/// Fog and aerial perspective at a blended surface (opaque ones get them from the post effects, which read the depth buffer; blended surfaces
+/// write no depth). The same volumes and formulas as nova/atmo_apply and nova/fog_apply, evaluated at the surface's own depth. `color` is the
+/// exposed radiance of the surface, the result too. The table is written by lib/nova/render/haze.ts.
+float3 applyHaze(EnvData env, FrameData f, SamplerState samp, float3 color, float3 world, float2 pixel, float exposure)
+{
+    if (env.haze == kInvalid)
+        return color;
+    ByteAddressBuffer table = rawBuffer(env.haze);
+    float d = -mul(f.view, float4(world, 1.0)).z;   // distance along the view axis, like the linear depth the post effects read
+    float2 uv = pixel * f.screen.zw;
+    uint scatterIndex = table.Load(4);
+    uint transIndex = table.Load(8);
+    if (scatterIndex != kInvalid && transIndex != kInvalid)
+    {
+        float4 aerial = asfloat(table.Load4(32));   // km per meter, last slice km, focal x, focal y
+        float3 ray = float3((uv.x * 2.0 - 1.0) / aerial.z, (1.0 - uv.y * 2.0) / aerial.w, -1.0);
+        float tKm = d * length(ray) * aerial.x;
+        float w = sqrt(saturate(tKm / aerial.y));
+        float w0 = 0.5 / 32.0;   // kAerialSize
+        float fade = saturate(w / w0);
+        float3 coord = float3(uv, max(w, w0));
+        float3 inscatter = texture3D(scatterIndex).SampleLevel(samp, coord, 0).rgb * fade;
+        float3 t = lerp(float3(1, 1, 1), texture3D(transIndex).SampleLevel(samp, coord, 0).rgb, fade);
+        color = color * t + inscatter * exposure;
+    }
+    uint fogIndex = table.Load(0);
+    if (fogIndex != kInvalid)
+    {
+        float3 range = asfloat(table.Load3(16));   // near, far, slices
+        float w = saturate(log(max(d, range.x) / range.x) / log(range.y / range.x));
+        Texture3D<float4> volume = texture3D(fogIndex);
+        float4 fogSample;
+        if (w * range.z < 1.0)
+            fogSample = lerp(float4(0, 0, 0, 1), volume.SampleLevel(samp, float3(uv, 0.5 / range.z), 0), w * range.z);
+        else
+            fogSample = volume.SampleLevel(samp, float3(uv, w - 0.5 / range.z), 0);
+        color = color * fogSample.a + fogSample.rgb * exposure;
+    }
+    return color;
+}
 
 struct VsOut
 {
@@ -39,6 +90,7 @@ struct VsOut
     float4 tangent : TEXCOORD2;
     float2 uv0 : TEXCOORD3;
     float2 uv1 : TEXCOORD4;
+    float3 color : TEXCOORD5;
 };
 
 /// What a material sees at the shaded pixel.
@@ -50,6 +102,7 @@ struct MaterialInput
     float4 tangent;        // world-space tangent (xyz) and handedness (w, 0 = none)
     float2 uv0;
     float2 uv1;
+    float3 color;          // interpolated vertex color (linear rgb, white without a `color` attribute); the engine's materials apply it when MaterialData.flags has kMatVertexColors
     float2 duvdx;          // screen-space derivatives of uv0
     float2 duvdy;
     float time;            // seconds since the application started
@@ -69,7 +122,7 @@ Surface defaultSurface()
 
 VsOut forwardVertex(ForwardParams fp, uint vertexId)
 {
-    InstanceData inst = fp.instances[fp.instanceIndex];
+    InstanceData inst = fp.instances[forwardInstance(fp)];
     uint vertexIndex = rawBuffer(inst.indexBuffer).Load(vertexId * 4);
     Vertex v = loadVertex(rawBuffer(inst.vertexBuffer), vertexIndex);
     FrameData f = fp.frame[0];
@@ -82,6 +135,7 @@ VsOut forwardVertex(ForwardParams fp, uint vertexId)
     o.tangent = float4(normalize(mul((float3x3)inst.world, v.tangent.xyz)), v.tangent.w);
     o.uv0 = v.uv0;
     o.uv1 = v.uv1;
+    o.color = v.color.rgb;
     return o;
 }
 
@@ -132,6 +186,13 @@ struct StandardMaterial : IMaterial
         s.normal = n;
         s.occlusion = lerp(1.0, sampleSlotPs(m, kTexOcclusion, i.uv0, i.duvdx, i.duvdy, float4(1, 1, 1, 1)).r, m.occlusionStrength);
         s.emission = m.emission.rgb * sampleSlotPs(m, kTexEmissive, i.uv0, i.duvdx, i.duvdy, float4(1, 1, 1, 1)).rgb;
+        if ((m.flags & kMatVertexColors) != 0u)
+        {
+            if ((m.flags & 2u) != 0u)
+                s.emission *= i.color;
+            else
+                s.baseColor *= i.color;
+        }
         s.coatWeight = m.coatWeight;
         s.coatRoughness = m.coatRoughness;
         s.ior = m.ior;
@@ -190,7 +251,7 @@ float3 refractedLight(ForwardParams fp, EnvData env, FrameData f, MaterialData m
 
 float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool frontFace)
 {
-    InstanceData inst = fp.instances[fp.instanceIndex];
+    InstanceData inst = fp.instances[forwardInstance(fp)];
     bool doubleSided = (inst.flags & kInstanceDoubleSided) != 0;
     bool mirrored = (inst.flags & kInstanceMirrored) != 0;
     bool backSide = (inst.flags & kInstanceBackSide) != 0;
@@ -212,6 +273,7 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
     mi.tangent = v.tangent;
     mi.uv0 = v.uv0;
     mi.uv1 = v.uv1;
+    mi.color = v.color;
     mi.duvdx = ddx(v.uv0);
     mi.duvdy = ddy(v.uv0);
     mi.time = asfloat(f.pad0);
@@ -222,8 +284,14 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
     if (md.alphaCutoff > 0.0 && s.opacity < md.alphaCutoff)
         discard;
     float exposure = f.environment.z > 0.5 ? fp.exposureState[0].x * f.environment.w : f.environment.w;
+    bool haze = (fp.instanceIndex & kHazeFlag) != 0;
     if ((md.flags & 2u) != 0)
-        return float4(s.emission * exposure, s.opacity);
+    {
+        float3 unlit = s.emission * exposure;
+        if (haze)
+            unlit = applyHaze(fp.env[0], f, fp.linearClamp, unlit, v.world, v.position.xy, exposure);
+        return float4(unlit, s.opacity);
+    }
     LightingResources res;
     res.lights = fp.lights; res.env = fp.env; res.shadow = fp.shadow; res.dfg = fp.dfg; res.linearClamp = fp.linearClamp;
     float transmission = md.transmission.x;
@@ -235,6 +303,9 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
         transmission = 0.0;
     float3 color = shadeSurface(s, mi.viewDir, v.world, (inst.flags & kInstanceReceiveShadow) != 0, uint2(v.position.xy), f, res, float4(0, 0, 0, 0), float4(1, 1, 1, 1), float4(1, 1, 1, 1), -1.0);
     float3 result = color * exposure;
+    // The refracted background below comes from the copy of the scene that is already fogged at its own depth: only the surface's own light is hazed.
+    if (haze)
+        result = applyHaze(env, f, fp.linearClamp, result, v.world, v.position.xy, exposure);
     if (transmission > 0.0)
         result += transmission * refractedLight(fp, env, f, md, s, tint, mi.viewDir, v.world);
     return float4(result, s.opacity);

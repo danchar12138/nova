@@ -106,6 +106,8 @@ public:
     Result<uint32_t> addAgent(uint32_t crowd, const CrowdAgentDesc& desc);
     Result<void> removeAgent(uint32_t crowd, uint32_t agent);
     Result<void> setAgentTarget(uint32_t crowd, uint32_t agent, const std::array<float, 3>& target);
+    /// Moves the agent with this velocity (m/s) until the next target or stop; avoidance still applies, the navmesh bounds it.
+    Result<void> setAgentVelocity(uint32_t crowd, uint32_t agent, const std::array<float, 3>& velocity);
     Result<void> stopAgent(uint32_t crowd, uint32_t agent);
     Result<void> updateCrowd(uint32_t crowd, float dt);
     Result<CrowdAgentState> agentState(uint32_t crowd, uint32_t agent) const;

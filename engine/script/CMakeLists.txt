@@ -27,6 +27,7 @@ add_library(nova_script STATIC
   src/api_ui.cpp
   src/api_audio.cpp
   src/api_sim.cpp
+  src/api_app.cpp
   src/inspector.cpp
   src/sourcemap.cpp
   generated/bindings.cpp

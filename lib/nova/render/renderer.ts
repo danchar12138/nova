@@ -33,9 +33,11 @@ import { Decal } from "../scene/decal";
 import { AmbientOcclusion } from "./ao";
 import { Atmosphere } from "./atmosphere";
 import { VolumetricFog } from "./fog";
-import { PostResources, PostStack, type PhysicalCameraSettings, type PostContext } from "./post";
+import { PostResources, PostStack, type PhysicalCameraSettings, type PostContext, type PostEffect } from "./post";
+import { ForwardHaze } from "./haze";
 import { installDefaultPostEffects } from "./post/index";
 import { HistogramExposure } from "./exposure";
+import { registerRenderParams, type RenderParamBinding } from "./renderparams";
 import { PerspectiveCamera } from "../scene/camera";
 import {
     FRAME_DATA_FLOATS, type GpuGeometry, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, isRefractive, packInstance,
@@ -61,7 +63,7 @@ function halton(index: number, base: number): number {
     return r;
 }
 
-const DEBUG_VIEWS = ["", "normal", "albedo", "material", "position", "uv", "instance", "triangle", "geometric-normal", "gi", "gi-coverage", "ao", "emission", "depth", "motion", "decals", "roughness", "metalness"];
+const DEBUG_VIEWS = ["", "normal", "albedo", "material", "position", "uv", "instance", "triangle", "geometric-normal", "gi", "gi-coverage", "ao", "emission", "depth", "motion", "decals", "roughness", "metalness", "occlusion", "opacity"];
 
 /** The upscaler that turns the render-resolution frame into the output image: DLSS (NVIDIA RTX), FSR (any GPU), the engine's own TAA, or none. */
 export type Upscaler = "dlss" | "fsr" | "taa" | "off";
@@ -122,6 +124,8 @@ function growBuffer(current: GpuBuffer | null, bytes: number, name: string, stri
 
 /** Number of instance records uploaded together when part of the instance array changed. */
 const INSTANCE_CHUNK = 32;
+/** Top bit of the forward draw's instance index: the draw is a blended one that applies fog and aerial perspective itself (nova/forward `kHazeFlag`). */
+const HAZE_FLAG = 0x80000000;
 
 /** Where a mesh's instances live in the packed instance array and what was true about it when they were packed. */
 interface MeshSlot {
@@ -187,7 +191,9 @@ export class Renderer {
     }
     /**
      * Debug view (PLAN 4.10): "" (final image), "normal", "albedo", "material" (roughness, metalness, occlusion), "position",
-     * "uv", "instance", "triangle", "geometric-normal", "gi" (probe light), "gi-coverage", "ao".
+     * "uv", "instance", "triangle", "geometric-normal", "gi" (probe light), "gi-coverage", "ao", "emission", "depth", "motion", "decals",
+     * "roughness", "metalness", "occlusion" (material occlusion), "opacity" (base color alpha). The first renderer also exposes it as the
+     * parameter `render.debug` (`nova ctl set render.debug=normal`; `off` clears it).
      */
     debugView = (renderConfig.extra.debugView as string | undefined) ?? "";
     /** Cull instances outside the camera frustum on the GPU (turn off to measure the cost of drawing everything). */
@@ -298,6 +304,9 @@ export class Renderer {
     private materialBuffer: GpuBuffer | null = null;
     private lightBuffer: GpuBuffer | null = null;
     private readonly forwardPipelines = new Map<string, GraphicsPipeline>();
+    /** Fog and aerial perspective for blended surfaces (see haze.ts): the effects that run before them this frame, null when the frame has none. */
+    private hazePrefix: Set<PostEffect> | null = null;
+    private haze: ForwardHaze | null = null;
     private forwardList: Array<{ index: number; indexCount: number; material: Material; distance: number }> = [];
     private shadows!: CascadedShadows;
     private instanceCount = 0;
@@ -418,6 +427,48 @@ export class Renderer {
             this.graph.present(this.canvas);
             if (this.canvasHdr) this.graph.present(this.canvasHdr);
         }
+        // The first renderer (the one `nova ctl` reaches as `__novaRenderer`) exposes its settings as parameters: `nova ctl set render.mode=pt`.
+        if ((globalThis as { __novaRenderer?: Renderer }).__novaRenderer === this) this.stopParams = registerRenderParams(this.paramBindings());
+    }
+
+    private stopParams: (() => void) | null = null;
+
+    /** The settings `nova ctl param.set` can change (names `render.*`); reading never creates lazily built subsystems. */
+    private paramBindings(): RenderParamBinding[] {
+        const extra = renderConfig.extra as Record<string, { enabled?: boolean } | undefined>;
+        const flag = (name: string, get: () => boolean, set: (v: boolean) => void, description: string): RenderParamBinding => ({ name, get, set, options: { description } });
+        const bindings: RenderParamBinding[] = [
+            { name: "render.mode", get: () => this.mode, set: (v: string) => { this.mode = v as RenderMode; },
+                options: { description: "raster | hybrid | pt | reference (hybrid, pt and reference need DXR 1.1)" } },
+            { name: "render.debug", get: () => this.debugView || "off", set: (v: string) => {
+                const view = v === "off" || v === "none" ? "" : v;
+                if (view !== "" && !DEBUG_VIEWS.includes(view)) throw new NovaError("NV-CTL-0001", `render.debug: unknown view '${v}'. Views: off, ${DEBUG_VIEWS.filter(Boolean).join(", ")}`);
+                this.debugView = view;
+            }, options: { description: `debug view: off, ${DEBUG_VIEWS.filter(Boolean).join(", ")}` } },
+            { name: "render.denoiser", get: () => this.denoiser, set: (v: string) => {
+                if (v !== "auto" && v !== "rr" && v !== "nrd") throw new NovaError("NV-CTL-0001", `render.denoiser: expected auto, rr or nrd, got '${v}'`);
+                this.denoiser = v;
+            }, options: { description: "hybrid/pt denoiser: auto | rr | nrd" } },
+            { name: "render.scale", get: () => this.renderScale, set: (v: number) => { this.renderScale = v; }, options: { min: 0.25, max: 1, step: 0.05, description: "fraction of the output resolution the scene renders at" } },
+            { name: "render.exposure", get: () => this.toneMappingExposure, set: (v: number) => { this.toneMappingExposure = v; }, options: { min: 0, max: 64, step: 0.1, description: "exposure multiplier before tone mapping" } },
+            { name: "render.pt.bounces", get: () => this.pt.bounces, set: (v: number) => { this.pt.bounces = Math.round(v); }, options: { min: 1, max: 16, step: 1, description: "path tracer bounces after the first surface" } },
+            flag("render.autoExposure", () => this.autoExposure, (v) => { this.autoExposure = v; }, "automatic exposure"),
+            flag("render.gi", () => this.giState?.enabled ?? extra["gi"]?.enabled ?? true, (v) => { this.gi.enabled = v; }, "DDGI probe global illumination"),
+            flag("render.ao", () => this.aoState?.enabled ?? extra["ao"]?.enabled ?? true, (v) => { this.ao.enabled = v; }, "ambient occlusion (GTAO)"),
+            flag("render.ssr", () => this.ssr.enabled, (v) => { this.ssr.enabled = v; }, "screen space reflections (fallback)"),
+            flag("render.fog", () => this.fogState?.enabled ?? false, (v) => { this.fog.enabled = v; }, "volumetric fog"),
+            flag("render.rtShadows", () => this.rayTracedShadows, (v) => { this.rayTracedShadows = v; }, "ray traced sun and local shadows"),
+            flag("render.rtReflections", () => this.rayTracedReflections, (v) => { this.rayTracedReflections = v; }, "ray traced reflections"),
+            flag("render.rtGi", () => this.rayTracedGi, (v) => { this.rayTracedGi = v; }, "ray traced diffuse bounce (hybrid mode)"),
+            flag("render.pt.accumulate", () => this.pt.accumulate, (v) => { this.pt.accumulate = v; }, "path tracer static accumulation"),
+            flag("render.frustumCulling", () => this.frustumCulling, (v) => { this.frustumCulling = v; }, "GPU frustum culling"),
+            flag("render.taa", () => this.antialiasing === "taa", (v) => { this.antialiasing = v ? "taa" : "none"; }, "temporal anti-aliasing"),
+        ];
+        for (const effect of this.post.effects) {
+            const name = effect.name;
+            bindings.push(flag(`render.post.${name}`, () => this.post.get(name)?.enabled ?? false, (v) => { const e = this.post.get(name); if (e) e.enabled = v; }, `post effect ${name}`));
+        }
+        return bindings;
     }
 
     // ---- Three.js compatibility (WebGLRenderer names; see docs/api/three-differences.md) ---------------------------------------------
@@ -694,6 +745,8 @@ export class Renderer {
 
     dispose(): void {
         this.disposed = true;
+        this.stopParams?.();
+        this.stopParams = null;
         this.setAnimationLoop(null);
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
         this.refTracer?.dispose();
@@ -707,6 +760,7 @@ export class Renderer {
         this.accel.dispose();
         this.environments.dispose();
         this.forwardPipelines.clear();
+        this.haze?.dispose();
         this.shadows.dispose();
         for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.canvasHdr, this.hudless, this.hudlessHdr, this.dfg, this.motion, ...this.taaTextures]) t?.dispose();
         this.linearClamp.dispose();
@@ -1171,6 +1225,8 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[20] = this.hybridLike && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         new Uint32Array(this.envData.buffer)[17] = this.refractive ? this.refraction.ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         new Uint32Array(this.envData.buffer)[23] = (Math.round(Math.min(1, Math.max(0, this.surfaceWeather.wetness)) * 65535) | (Math.round(Math.min(1, Math.max(0, this.surfaceWeather.snow)) * 65535) << 16)) >>> 0;
+        this.hazePrefix = this.hazeEffects();
+        new Uint32Array(this.envData.buffer)[24] = this.hazePrefix ? (this.haze ??= new ForwardHaze()).tableIndex : 0xffffffff;
         this.envBuffer!.write(this.envData);
         const bg = scene.background;
         f.set(env && scene.backgroundEnvironment ? [0, 0, 0, 2] : bg ? [bg.r, bg.g, bg.b, 1] : [0, 0, 0, 0], 108);
@@ -1438,6 +1494,9 @@ export class Renderer {
         return this.modeName === "pt" && this.pt.accumulate && this.hasGeometry && this.ptAccum.frames >= Math.max(1, this.pt.accumulateAfter);
     }
 
+    /** Path tracing mode: frames in the running sum of the static accumulation (0 after the view changed; read it with `ctl eval "__novaRenderer.ptSamples"`). */
+    get ptSamples(): number { return this.ptAccum.frames; }
+
     /** Path tracing mode: adds the raw noisy frame the resolve pass wrote to the running sum (while the view stands still). */
     private runPtAccumulate(): void {
         if (this.modeName !== "pt" || !this.pt.accumulate || !this.hasGeometry) return;
@@ -1491,20 +1550,26 @@ export class Renderer {
         // Opaque SlangMaterial objects first (any order, depth write), then transparent ones far to near.
         const blended = (m: Material): boolean => m.transparent || this.refractsInForward(m);
         const list = this.forwardList.slice().sort((a, b) => Number(blended(a.material)) - Number(blended(b.material)) || (blended(a.material) ? b.distance - a.distance : a.distance - b.distance));
-        let captured = false;
+        let captured = false, hazed = false;
         const engine = {
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
             shadow: this.shadows.dataBuffer, dfg: this.dfg, linearClamp: this.linearClamp, exposureState: this.exposureState,
         };
         for (const item of list) {
             const m = item.material;
+            let hazeBit = 0;
+            if (this.hazePrefix && blended(m)) {
+                // The opaque scene is complete: fog and haze it, then the blended surfaces apply their own at their own depth (haze.ts).
+                if (!hazed) { this.runHaze(); hazed = true; }
+                hazeBit = HAZE_FLAG;
+            }
             if (!captured && this.refractsInForward(m)) {
                 // Everything drawn so far (the opaque scene) is what the refractive objects see through themselves.
                 this.refraction.capture(this.hdr, this.linearClamp);
                 captured = true;
             }
             const pipeline = this.forwardPipeline(m);
-            const params: Record<string, unknown> = { engine: { ...engine, instanceIndex: item.index } };
+            const params: Record<string, unknown> = { engine: { ...engine, instanceIndex: (item.index | hazeBit) >>> 0 } };
             if (m instanceof SlangMaterial) {
                 const mp = typeof m.params === "function" ? m.params() : m.params;
                 if (Object.keys(mp).length > 0) params.material = mp;
@@ -1640,11 +1705,39 @@ export class Renderer {
     private runEffects(): void {
         if (this.modeName === "reference" || !this.hasGeometry || !this.effects.effects.some((e) => e.enabled)) return;
         this.fogState?.bind({ shadow: this.shadows.dataBuffer, lights: this.lightBuffer!, env: this.envBuffer! });
-        const result = this.effects.run(this.postContext(this.renderWidth, this.renderHeight), this.hdr);
+        const early = this.hazePrefix;   // already ran, in the forward pass, when the frame has blended objects
+        this.hazePrefix = null;
+        const result = this.effects.run(this.postContext(this.renderWidth, this.renderHeight), this.hdr, early ? (e) => !early.has(e) : undefined);
         if (result !== this.hdr) {
             this.postResources.copy(result, this.hdr);
             this.postResources.release(result);
         }
+    }
+
+    /**
+     * The effects of `renderer.effects` up to and including the last fog or aerial perspective pass, when this frame draws blended objects
+     * and one of the two is on (they then run before the blended objects, see haze.ts); null otherwise.
+     */
+    private hazeEffects(): Set<PostEffect> | null {
+        if (this.modeName === "reference" || !this.perspective || !this.hasGeometry) return null;
+        if (!this.forwardList.some((item) => item.material.transparent || this.refractsInForward(item.material))) return null;
+        const list = this.effects.effects;
+        let last = -1;
+        list.forEach((e, i) => { if (e.enabled && (e.name === "fog" || e.name === "aerial-perspective")) last = i; });
+        return last < 0 ? null : new Set(list.slice(0, last + 1));
+    }
+
+    /** Runs the fog part of the effect stack on the opaque scene and hands its volumes to the forward shader (before the first blended draw). */
+    private runHaze(): void {
+        const prefix = this.hazePrefix!;
+        this.fogState?.bind({ shadow: this.shadows.dataBuffer, lights: this.lightBuffer!, env: this.envBuffer! });
+        const ctx = this.postContext(this.renderWidth, this.renderHeight);
+        const result = this.effects.run(ctx, this.hdr, (e) => prefix.has(e));
+        if (result !== this.hdr) {
+            this.postResources.copy(result, this.hdr);
+            this.postResources.release(result);
+        }
+        (this.haze ??= new ForwardHaze()).update(this.fogState, this.atmosphereState, this.projFocal);
     }
 
     private runPost(): void {

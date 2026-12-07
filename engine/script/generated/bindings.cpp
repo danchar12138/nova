@@ -9,6 +9,7 @@
 #include "../api/ui_api.h"
 #include "../api/audio_api.h"
 #include "../api/sim_api.h"
+#include "../api/app_api.h"
 
 namespace nova::script {
 namespace bind {
@@ -2378,6 +2379,62 @@ void fn_vgBakeProcedural(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_vgBakeMeshes(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 9) {
+        typeError(c, "vgBakeMeshes(path, positions, normals, uvs, indices, vertexCounts, indexCounts, compress, threads) needs 9 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "vgBakeMeshes(path)")) return;
+    std::span<const uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "vgBakeMeshes(positions)")) return;
+    std::span<const uint8_t> a2{};
+    if (!fromJs(c, args[2], a2, "vgBakeMeshes(normals)")) return;
+    std::span<const uint8_t> a3{};
+    if (!fromJs(c, args[3], a3, "vgBakeMeshes(uvs)")) return;
+    std::span<const uint8_t> a4{};
+    if (!fromJs(c, args[4], a4, "vgBakeMeshes(indices)")) return;
+    std::vector<uint32_t> a5{};
+    if (!fromJs(c, args[5], a5, "vgBakeMeshes(vertexCounts)")) return;
+    std::vector<uint32_t> a6{};
+    if (!fromJs(c, args[6], a6, "vgBakeMeshes(indexCounts)")) return;
+    bool a7{};
+    if (!fromJs(c, args[7], a7, "vgBakeMeshes(compress)")) return;
+    uint32_t a8{};
+    if (!fromJs(c, args[8], a8, "vgBakeMeshes(threads)")) return;
+    auto r = api::vgBakeMeshes(a0, a1, a2, a3, a4, a5, a6, a7, a8);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_vgSimplifyMesh(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 5) {
+        typeError(c, "vgSimplifyMesh(positions, normals, indices, targetTriangles, part) needs 5 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::span<const uint8_t> a0{};
+    if (!fromJs(c, args[0], a0, "vgSimplifyMesh(positions)")) return;
+    std::span<const uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "vgSimplifyMesh(normals)")) return;
+    std::span<const uint8_t> a2{};
+    if (!fromJs(c, args[2], a2, "vgSimplifyMesh(indices)")) return;
+    uint32_t a3{};
+    if (!fromJs(c, args[3], a3, "vgSimplifyMesh(targetTriangles)")) return;
+    std::string a4{};
+    if (!fromJs(c, args[4], a4, "vgSimplifyMesh(part)")) return;
+    auto r = api::vgSimplifyMesh(a0, a1, a2, a3, a4);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 void fn_vgProxyMesh(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 4) {
@@ -3226,6 +3283,25 @@ void fn_navCrowdSetTarget(const v8::FunctionCallbackInfo<v8::Value>& args) {
     std::array<float, 3> a2{};
     if (!fromJs(c, args[2], a2, "navCrowdSetTarget(target)")) return;
     auto r = api::navCrowdSetTarget(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_navCrowdSetVelocity(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "navCrowdSetVelocity(crowd, agent, velocity) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navCrowdSetVelocity(crowd)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "navCrowdSetVelocity(agent)")) return;
+    std::array<float, 3> a2{};
+    if (!fromJs(c, args[2], a2, "navCrowdSetVelocity(velocity)")) return;
+    auto r = api::navCrowdSetVelocity(a0, a1, a2);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4369,6 +4445,36 @@ void fn_simHold(const v8::FunctionCallbackInfo<v8::Value>& args) {
     }
 }
 
+void fn_appQuit(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 0) {
+        typeError(c, "appQuit() needs 0 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    auto r = api::appQuit();
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_windowSetMouse(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "windowSetMouse(relative, visible) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    bool a0{};
+    if (!fromJs(c, args[0], a0, "windowSetMouse(relative)")) return;
+    bool a1{};
+    if (!fromJs(c, args[1], a1, "windowSetMouse(visible)")) return;
+    auto r = api::windowSetMouse(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
 }  // namespace
 
 void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> native) {
@@ -4412,6 +4518,8 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "vgSetBackend"), v8::Function::New(context, fn_vgSetBackend).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgBenchLoad"), v8::Function::New(context, fn_vgBenchLoad).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgBakeProcedural"), v8::Function::New(context, fn_vgBakeProcedural).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgBakeMeshes"), v8::Function::New(context, fn_vgBakeMeshes).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgSimplifyMesh"), v8::Function::New(context, fn_vgSimplifyMesh).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgProxyMesh"), v8::Function::New(context, fn_vgProxyMesh).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgOpen"), v8::Function::New(context, fn_vgOpen).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgTable"), v8::Function::New(context, fn_vgTable).ToLocalChecked()).Check();
@@ -4461,6 +4569,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "navCrowdAddAgent"), v8::Function::New(context, fn_navCrowdAddAgent).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navCrowdRemoveAgent"), v8::Function::New(context, fn_navCrowdRemoveAgent).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navCrowdSetTarget"), v8::Function::New(context, fn_navCrowdSetTarget).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navCrowdSetVelocity"), v8::Function::New(context, fn_navCrowdSetVelocity).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navCrowdStop"), v8::Function::New(context, fn_navCrowdStop).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navCrowdUpdate"), v8::Function::New(context, fn_navCrowdUpdate).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navCrowdAgent"), v8::Function::New(context, fn_navCrowdAgent).ToLocalChecked()).Check();
@@ -4529,6 +4638,8 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "simReport"), v8::Function::New(context, fn_simReport).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "simFinish"), v8::Function::New(context, fn_simFinish).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "simHold"), v8::Function::New(context, fn_simHold).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "appQuit"), v8::Function::New(context, fn_appQuit).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "windowSetMouse"), v8::Function::New(context, fn_windowSetMouse).ToLocalChecked()).Check();
 }
 
 }  // namespace nova::script

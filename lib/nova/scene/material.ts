@@ -37,6 +37,20 @@ export class Material {
     opacity = 1;
     /** Pixels with alpha below this are discarded (0 = off). */
     alphaTest = 0;
+    /**
+     * Multiply the color by the geometry's `color` attribute (Three.js `vertexColors`): the base color of lit materials, the color of unlit ones.
+     * The attribute holds linear rgb (3 or 4 items per vertex, a Float32Array; the alpha item is ignored; a Uint8Array with `normalized` is read as 0..1).
+     * Works in every render mode (raster, hybrid, path tracing, reference) and in the forward pass. Skinned and virtual geometry meshes have no vertex colors (they read as white).
+     * Set it in the constructor, or set `needsUpdate = true` after changing it.
+     *
+     * @example
+     * const geometry = new PlaneGeometry(2, 2);
+     * const colors = new Float32Array(geometry.vertexCount * 3).fill(1);
+     * colors.set([1, 0, 0], 0);   // first vertex red
+     * geometry.setAttribute("color", new BufferAttribute(colors, 3));
+     * const mesh = new Mesh(geometry, new MeshStandardMaterial({ vertexColors: true }));
+     */
+    vertexColors = false;
     visible = true;
     depthTest = true;
     depthWrite = true;

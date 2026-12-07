@@ -47,7 +47,7 @@ struct InstanceData
     uint indexCount;
     uint flags;             // bit 0: double sided, bit 1: mirrored (negative determinant), bit 2: back side only
     uint pad0;
-    uint pad1;
+    uint prevVertexBuffer;  // srv index of the previous frame's deformed positions (float4 per vertex) of a skinned / morphed mesh; kInvalid: none (motion = prevWorld x current position)
     uint pad2;
 };
 static const uint kInstanceDoubleSided = 1u;
@@ -66,6 +66,7 @@ struct Vertex
     float4 tangent;
     float2 uv0;
     float2 uv1;
+    float4 color;   // vertex color (linear rgb + alpha); white when the geometry has no `color` attribute
 };
 
 Vertex loadVertex(ByteAddressBuffer buf, uint index)
@@ -74,13 +75,15 @@ Vertex loadVertex(ByteAddressBuffer buf, uint index)
     float4 a = asfloat(buf.Load4(o));       // position.xyz, normal.x
     float4 b = asfloat(buf.Load4(o + 16));  // normal.yz, uv0.xy
     float4 c = asfloat(buf.Load4(o + 32));  // tangent
-    float4 d = asfloat(buf.Load4(o + 48));  // uv1.xy, pad
+    float4 d = asfloat(buf.Load4(o + 48));  // uv1.xy, vertex color (rg and ba as half2; all zero = none)
     Vertex v;
     v.position = a.xyz;
     v.normal = float3(a.w, b.x, b.y);
     v.uv0 = b.zw;
     v.tangent = c;
     v.uv1 = d.xy;
+    uint2 cw = asuint(d.zw);
+    v.color = (cw.x | cw.y) == 0u ? float4(1, 1, 1, 1) : float4(f16tof32(cw.x & 0xffffu), f16tof32(cw.x >> 16), f16tof32(cw.y & 0xffffu), f16tof32(cw.y >> 16));
     return v;
 }
 
@@ -98,7 +101,7 @@ struct MaterialData
     float coatWeight;
     float coatRoughness;
     float ior;
-    uint flags;              // bit 0: alpha blend, bit 1: unlit
+    uint flags;              // bit 0: alpha blend, bit 1: unlit, bit 2: multiply by the vertex color (kMatVertexColors)
     uint model;              // shading model: 0 standard, 1 skin, 2 hair, 3 eye, 4 cloth (see kModel*)
     uint pad1;
     uint pad2;
@@ -118,6 +121,7 @@ struct MaterialData
     float4 reserved[2];
 };
 static const uint kTexBaseColor = 0u, kTexMetalRough = 1u, kTexNormal = 2u, kTexOcclusion = 3u, kTexEmissive = 4u, kTexCoat = 5u, kTexHeight = 6u, kTexDetailNormal = 7u, kTexSubsurface = 8u;
+static const uint kMatVertexColors = 4u;
 static const uint kModelStandard = 0u, kModelSkin = 1u, kModelHair = 2u, kModelEye = 3u, kModelCloth = 4u;
 
 // ---- lights (StructuredBuffer<LightData>) ----------------------------------------------------------------------------

@@ -17,7 +17,8 @@ nova 的场景 API 沿用 Three.js 的名字和写法（PLAN §4.5）：`import 
 | 抗锯齿 | `antialias` 选项 | 选项被接受并忽略；默认 TAA（`renderer.antialiasing = "none"` 关闭）|
 | 阴影 | 每个灯光都可以投射 | 只有方向光（级联阴影）；`renderer.shadowMap.enabled = true`、`light.castShadow = true`、`mesh.castShadow/receiveShadow`；`light.shadow.mapSize` 是 `Vector2`，用 `x`（每级联的分辨率）|
 | 材质 | 各自独立的着色模型 | 全部映射到同一个 PBR 模型：`MeshLambertMaterial` = 粗糙度 1 的电介质；`MeshPhongMaterial` 的 `shininess` 换算成粗糙度（`sqrt(2 / (shininess + 2))`），`specular` 被忽略 → 外观相近但不一致 |
-| `MeshPhysicalMaterial` | 全部层 | 渲染清漆（clearcoat）；sheen、transmission、iridescence、anisotropy 只存储，P11 起使用 |
+| `MeshPhysicalMaterial` | 全部层 | 渲染清漆、sheen、transmission（含 thickness/attenuation）、iridescence、anisotropy、specularIntensity/specularColor（映射到 OpenPBR 的 coat、fuzz、transmission、thin film、specular）；各层的贴图（`clearcoatMap` 等）不读取，只有因子；没有 dispersion |
+| `GLTFLoader` 的材质扩展 | 全部 `KHR_materials_*` | 导入 clearcoat、transmission、volume、sheen、specular、anisotropy、iridescence、ior、emissive_strength、unlit，以及 `KHR_texture_transform` 的缩放、偏移和 180° 旋转（折成负缩放）；这些扩展自带的纹理只导入因子，其余旋转角度不渲染，`KHR_materials_dispersion` 等不认识的扩展在烘焙时给 `unsupported-extension` 警告 |
 | 环境贴图 | `scene.environment` 用 PMREM 处理 | `scene.environment` 接受 `DataTexture`（`mapping = "equirectangular"`，RGBA32F/16F）；引擎预过滤（`createSkyTexture()` 生成程序化天空）|
 | 透明 | 逐物体排序 | 逐物体按距离从远到近、在不透明之后画；同一物体内部不排序；透明物体不写运动向量（TAA 会有轻微拖影）|
 | `renderer.domElement` | `<canvas>` | 占位对象（`appendChild` 什么也不做）；窗口由引擎创建 |
@@ -31,6 +32,8 @@ nova 的场景 API 沿用 Three.js 的名字和写法（PLAN §4.5）：`import 
 - 浏览器环境：`fetch`、Canvas 2D、WebGL 上下文、事件对象（`addEventListener` 是空操作；输入请用 `nova` 的 `input`）。
 - `ShaderMaterial`/`RawShaderMaterial` → 用 `SlangMaterial`（`import nova.forward`，示例 09）。后处理 `EffectComposer` → 用自己的 `RenderGraph`（示例 16）。
 - 变形目标、骨骼动画（P6）、`Points`、`Line*`、`Sprite`、文字几何、`CSS2DRenderer`、`WebXR`。
+- 没有的 Three.js 类（读演示时 AI 会找）：`InstancedMesh.setColorAt` / 实例颜色、`MeshDepthMaterial`、`MeshNormalMaterial`、`MeshToonMaterial`、`MeshMatcapMaterial`、`ShadowMaterial`、`scene.overrideMaterial`、`scene.fog`（用 `renderer.fog` 体积雾）、`Object3D.renderOrder`、`Layers`、`CanvasTexture`、`CubeTexture`、`EdgesGeometry`/`WireframeGeometry`、`Icosahedron/Octahedron/Tetrahedron/Dodecahedron/Extrude/Lathe/Tube/ShapeGeometry`（`lathe`、`extrude` 在 `nova` 的程序化工具箱里）、各种 `*Helper`、`AnimationMixer`（用 `Animator`）。（输入侧不是 Three.js 的范围，nova 自己有：`input.gamepad(i)`、`input.actions`、`input.lockMouse(bool)`、`input.showCursor(bool)`、`quit()`，见 `docs/architecture/input.md`。）
+- 已补上：`Material.vertexColors`（`color` 顶点属性，四种渲染模式一致）、`BufferGeometry.rotateX/Y/Z`、`applyMatrix4`、`applyQuaternion`、`toNonIndexed`、`Box3.setFromObject`、`Object3D.getObjectByProperty`。
 - 点光源和聚光灯阴影、`LightProbe`、`RectAreaLight`。
 - `OrbitControls`：旋转、平移、缩放、阻尼、距离限制；没有触摸输入。
 

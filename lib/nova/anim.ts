@@ -354,6 +354,10 @@ export interface MorphData {
 export class DeformedGeometry extends BufferGeometry {
     readonly isDeformedGeometry = true;
     deformed: GpuBuffer | null = null;
+    /** Last frame's deformed positions (float4 per vertex, a quarter of `deformed`): the skin pass keeps them for the motion vectors. */
+    prevPositions: GpuBuffer | null = null;
+    /** Frame (`frameIndex + 1`) of the last skin pass; 0 before the first. */
+    lastSkinFrame = 0;
     bindPose: GpuBuffer | null = null;
     morphBuffer: GpuBuffer | null = null;
     private gpu: GpuGeometry | null = null;
@@ -384,6 +388,7 @@ export class DeformedGeometry extends BufferGeometry {
         this.deformed = createBuffer({
             size: Math.max(16, this.vertices * 64), usage: BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc | (rayTracingSupported() ? BufferUsage.AccelInput : 0), name: `deformed ${this.name || "mesh"}#${this.id}`,
         });
+        this.prevPositions = createBuffer({ size: Math.max(16, this.vertices * 16), usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `prev positions ${this.name || "mesh"}#${this.id}` });
         let bind = bindPoseBuffers.get(this.source);
         if (!bind) {
             bind = createBuffer({ size: Math.max(16, this.vertices * 64), usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `bind pose ${this.name || "mesh"}` });
@@ -395,15 +400,17 @@ export class DeformedGeometry extends BufferGeometry {
             this.morphBuffer = createBuffer({ size: Math.max(16, this.morph.deltas.byteLength), stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `morph ${this.name || "mesh"}#${this.id}` });
             this.morphBuffer.write(this.morph.deltas);
         }
-        this.gpu = { vertices: this.deformed, indices: shared.indices, indexCount: shared.indexCount, vertexCount: this.vertices, version: this.version, deformed: true };
+        this.gpu = { vertices: this.deformed, indices: shared.indices, indexCount: shared.indexCount, vertexCount: this.vertices, version: this.version, deformed: true, prevVertices: this.prevPositions };
         return this.gpu;
     }
     /** Records the frame (`frameIndex + 1`) that rewrote the vertices (see GpuGeometry.skinStamp). */
     gpuGeometryStamp(frame: number): void { if (this.gpu) this.gpu.skinStamp = frame; }
     dispose(): void {
         this.deformed?.dispose();
+        this.prevPositions?.dispose();
         this.morphBuffer?.dispose();
-        this.deformed = this.morphBuffer = null;
+        this.deformed = this.prevPositions = this.morphBuffer = null;
+        this.lastSkinFrame = 0;
         this.gpu = null;
     }
 }
@@ -472,12 +479,19 @@ export class SkinnedMesh extends Mesh {
         }
         const idx = [0, 0, 0, 0, 0, 0, 0, 0], wt = [0, 0, 0, 0, 0, 0, 0, 0];
         active.forEach(([i, w], k) => { idx[k] = i; wt[k] = w; });
+        // Previous positions for the motion vectors: the pose of the frame before is what `deformed` still holds. Without one (first pass, a gap of
+        // frames, or a mesh deformed every n-th frame: its buffers hold the same pose between passes) the previous position is this one.
+        const consecutive = frame !== 0 && g.lastSkinFrame === frame - 1 && this.updateInterval <= 1;
+        const sameFrame = frame !== 0 && g.lastSkinFrame === frame;
+        const prevMode = sameFrame ? 2 : consecutive ? 1 : 0;
+        g.lastSkinFrame = frame;
         skinPipeline.dispatchThreads({
-            src: g.bindPose!, dst: g.deformed!.uav, joints, morph: g.morphBuffer ?? g.bindPose!,
-            vertexCount: g.vertexCount, skinned: skinned ? 1 : 0, morphCount: morph ? active.length : 0, pad: 0,
+            src: g.bindPose!, dst: g.deformed!.uav, prev: g.prevPositions!.uav, joints, morph: g.morphBuffer ?? g.bindPose!,
+            vertexCount: g.vertexCount, skinned: skinned ? 1 : 0, morphCount: morph ? active.length : 0, prevMode,
             morphIndex0: idx.slice(0, 4), morphIndex1: idx.slice(4), morphWeight0: wt.slice(0, 4), morphWeight1: wt.slice(4),
         }, [g.vertexCount]);
         touchPipeline.dispatch({ buffer: g.deformed! }, [1]);
+        touchPipeline.dispatch({ buffer: g.prevPositions! }, [1]);
         return true;
     }
 }

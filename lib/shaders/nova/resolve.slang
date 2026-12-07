@@ -96,7 +96,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 motionUv = ss.motion;
     p.motion[id.xy] = motionUv;
 
-    // Debug views (Renderer.debugView): 1 normal, 2 base color, 3 roughness/metalness/occlusion, 4 world position, 5 uv, 6 instance, 7 triangle, 8 geometric normal.
+    // Debug views (Renderer.debugView): 1 normal, 2 base color, 3 roughness/metalness/occlusion, 4 world position, 5 uv, 6 instance, 7 triangle, 8 geometric normal, 9-11 gi / gi coverage / ao, 12 emission, 13 depth, 14 motion, 15 decals, 16 roughness, 17 metalness, 18 occlusion, 19 opacity (indices of DEBUG_VIEWS in renderer.ts).
     uint view = f.flags & 63u;
     if (view != 0)
     {
@@ -119,6 +119,8 @@ void main(uint3 id : SV_DispatchThreadID)
         }
         else if (view == 16) c = roughness.xxx;
         else if (view == 17) c = metalness.xxx;
+        else if (view == 18) c = occlusion.xxx;
+        else if (view == 19) c = base.a.xxx;
         else if (view >= 9 && view <= 11)
         {
             // 9: diffuse indirect light from the probes (white surface), 10: probe coverage, 11: ambient occlusion.

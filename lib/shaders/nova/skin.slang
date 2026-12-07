@@ -5,12 +5,13 @@ struct Params
 {
     DescriptorHandle<ByteAddressBuffer> src;              // bind pose, 64 bytes per vertex
     DescriptorHandle<RWByteAddressBuffer> dst;            // deformed, 64 bytes per vertex
+    DescriptorHandle<RWByteAddressBuffer> prev;           // previous frame's deformed position, 16 bytes per vertex (xyz, w unused)
     DescriptorHandle<StructuredBuffer<float4>> joints;    // 4 float4 (matrix columns) per joint
     DescriptorHandle<StructuredBuffer<float4>> morph;     // per target and vertex: float4 position delta, float4 normal delta
     uint vertexCount;
     uint skinned;                                         // 0: only morph targets
     uint morphCount;                                      // number of active targets in morphIndex / morphWeight (at most 8)
-    uint pad;
+    uint prevMode;                                        // previous positions (motion vectors): 0 = write this frame's position, 1 = write what `dst` held (last frame's), 2 = leave
     uint4 morphIndex0;
     uint4 morphIndex1;
     float4 morphWeight0;
@@ -71,6 +72,11 @@ void main(uint3 id : SV_DispatchThreadID)
         nrm = normalize(nrm);
     }
 
+    // Keep last frame's position for the motion vectors (the same thread owns this vertex in both buffers: no hazard).
+    if (p.prevMode == 1)
+        p.prev.Store4(v * 16, p.dst.Load4(v * 64 + 0) & uint4(0xffffffffu, 0xffffffffu, 0xffffffffu, 0u));
+    else if (p.prevMode == 0)
+        p.prev.Store4(v * 16, asuint(float4(pos, 0)));
     p.dst.Store4(v * 64 + 0, asuint(float4(pos, nrm.x)));
     p.dst.Store4(v * 64 + 16, asuint(float4(nrm.y, nrm.z, q1.z, q1.w)));
     p.dst.Store4(v * 64 + 32, asuint(float4(tan, q2.w)));

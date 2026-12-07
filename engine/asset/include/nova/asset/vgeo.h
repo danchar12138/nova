@@ -148,4 +148,7 @@ private:
 /// ridges). The mesh has about `triangles` triangles, is watertight where the kind is closed, and is fully determined by `seed`.
 Result<VgSource> makeProceduralMesh(const std::string& kind, uint32_t seed, uint32_t triangles);
 
+/// A coarse version of a mesh for the ray tracer: about `targetTriangles` triangles (the simplifier decides), vertices compacted. Normals are kept when given.
+VgSource simplifyForProxy(const VgSource& mesh, uint32_t targetTriangles);
+
 }  // namespace nova::asset

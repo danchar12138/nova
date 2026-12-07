@@ -121,11 +121,14 @@ export class PostStack {
         return effect;
     }
 
-    /** Runs every enabled effect in order and returns the final image (`input` when there was nothing to do). */
-    run(ctx: PostContext, input: GpuTexture): GpuTexture {
+    /**
+     * Runs every enabled effect in order and returns the final image (`input` when there was nothing to do). With `filter`, only the effects it
+     * accepts run (the renderer runs the fog part of the stack before blended objects and the rest after them).
+     */
+    run(ctx: PostContext, input: GpuTexture, filter?: (effect: PostEffect) => boolean): GpuTexture {
         let current = input;
         for (const effect of this.list) {
-            if (!effect.enabled) continue;
+            if (!effect.enabled || (filter && !filter(effect))) continue;
             const next = effect.apply(ctx, current);
             if (next !== current && current !== input) ctx.release(current);
             current = next;

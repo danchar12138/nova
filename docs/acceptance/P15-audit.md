@@ -7,7 +7,7 @@
 | 类别 | 含义 | 文件数 |
 |---|---|---|
 | built | 由本仓库源码编译（engine/） | 1 |
-| prebuilt | 开源上游的预编译二进制，版本与哈希锁定，上游源码公开但没有放进仓库（偏离，见 ADR 0018） | 17 |
+| prebuilt | 开源上游的预编译二进制，版本与哈希锁定，上游源码公开，二进制压缩包放在仓库的 third_party/vendor（见 ADR 0019） | 17 |
 | closed | 闭源，且正好是 PLAN §10.3 列出的（DLSS 模型、D3D12 Agility SDK、DirectStorage） | 6 |
 | data | 游戏数据与许可声明 | 2 |
 
@@ -18,7 +18,7 @@
 | `amd_fidelityfx_loader_dx12.dll` | 0.04 MB | prebuilt | AMD FidelityFX ffx-api (FSR 3.1) | MIT; pinned by commit and sha256 (ADR 0008) |
 | `amd_fidelityfx_upscaler_dx12.dll` | 57.66 MB | prebuilt | AMD FidelityFX ffx-api (FSR 3.1) | MIT; pinned by commit and sha256 (ADR 0008) |
 | `D3D12/D3D12Core.dll` | 4.95 MB | closed | D3D12 Agility SDK 1.621.0 | Microsoft redistributable terms; PLAN 10.3 platform layer |
-| `data/game.pak` | 0.72 MB | data | the game's archive (project data, baked models, shader cache, bundled script) | the project's own |
+| `data/game.pak` | 0.74 MB | data | the game's archive (project data, baked models, shader cache, bundled script) | the project's own |
 | `dstorage.dll` | 0.21 MB | closed | DirectStorage 1.4.0 | Microsoft redistributable terms; PLAN 10.3 platform layer |
 | `dstoragecore.dll` | 2.84 MB | closed | DirectStorage 1.4.0 | Microsoft redistributable terms; PLAN 10.3 platform layer |
 | `icudtl.dat` | 10.47 MB | prebuilt | ICU data (V8 redistributable) | Unicode license; part of the V8 package |
@@ -27,7 +27,7 @@
 | `nvngx_dlss.dll` | 58.96 MB | closed | NVIDIA DLSS models (super resolution, ray reconstruction, frame generation) | NVIDIA license; PLAN 10.3 closed list; fallback: own TAA, FSR 3.1, NRD |
 | `nvngx_dlssd.dll` | 48.34 MB | closed | NVIDIA DLSS models (super resolution, ray reconstruction, frame generation) | NVIDIA license; PLAN 10.3 closed list; fallback: own TAA, FSR 3.1, NRD |
 | `nvngx_dlssg.dll` | 7.51 MB | closed | NVIDIA DLSS models (super resolution, ray reconstruction, frame generation) | NVIDIA license; PLAN 10.3 closed list; fallback: own TAA, FSR 3.1, NRD |
-| `open-world.exe` | 14.79 MB | built | the engine executable (engine/, this repository) | this repository |
+| `open-world.exe` | 14.89 MB | built | the engine executable (engine/, this repository) | this repository |
 | `sl.common.dll` | 0.84 MB | prebuilt | NVIDIA Streamline 2.14.16 | MIT (source public); pinned by sha256 (ADR 0008) |
 | `sl.dlss.dll` | 0.42 MB | prebuilt | NVIDIA Streamline 2.14.16 | MIT (source public); pinned by sha256 (ADR 0008) |
 | `sl.dlss_d.dll` | 0.44 MB | prebuilt | NVIDIA Streamline 2.14.16 | MIT (source public); pinned by sha256 (ADR 0008) |

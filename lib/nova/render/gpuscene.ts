@@ -59,6 +59,18 @@ export const LIGHT_FLOATS = 32;
 export const VERTEX_FLOATS = 16;
 const INVALID = 0xffffffff;
 
+const halfScratch = new Float32Array(1), halfBits = new Uint32Array(halfScratch.buffer);
+/** float32 -> float16 bits (round toward zero, flush denormals, clamp to the largest finite half). */
+function toHalf(v: number): number {
+    halfScratch[0] = v;
+    const x = halfBits[0]!;
+    const sign = (x >>> 16) & 0x8000;
+    const exp = ((x >>> 23) & 0xff) - 127 + 15;
+    if (exp <= 0) return sign;
+    if (exp >= 31) return sign | 0x7bff;
+    return sign | (exp << 10) | ((x >>> 13) & 0x3ff);
+}
+
 /**
  * Texture slot numbers of a material (the order of its texture table); the table has 10 slots.
  *
@@ -81,6 +93,8 @@ export interface GpuGeometry {
     deformed?: boolean;
     /** `frameIndex + 1` of the last frame that rewrote the vertices (deforming meshes): the BLAS is only refitted when it equals the current frame. */
     skinStamp?: number;
+    /** Deforming meshes: last frame's deformed positions (float4 per vertex), read by the surface pass for the motion vectors. */
+    prevVertices?: GpuBuffer;
 }
 
 /** Builds the 64-byte-per-vertex layout of common.slang and a uint32 index list. */
@@ -89,7 +103,10 @@ function packGeometry(g: BufferGeometry): { vertices: Float32Array; indices: Uin
     if (!pos) throw new Error(`geometry '${g.name || g.type}' has no position attribute`);
     const n = pos.count;
     const nrm = g.getAttribute("normal"), uv0 = g.getAttribute("uv"), uv1 = g.getAttribute("uv1"), tan = g.getAttribute("tangent");
+    const col = g.getAttribute("color");
     const out = new Float32Array(n * VERTEX_FLOATS);
+    const outBits = new Uint32Array(out.buffer);
+    const colScale = col && col.array instanceof Uint8Array ? 1 / 255 : col && col.array instanceof Uint16Array ? 1 / 65535 : 1;
     for (let i = 0; i < n; i++) {
         const o = i * VERTEX_FLOATS;
         out[o] = pos.getX(i); out[o + 1] = pos.getY(i); out[o + 2] = pos.getZ(i);
@@ -101,6 +118,12 @@ function packGeometry(g: BufferGeometry): { vertices: Float32Array; indices: Uin
             out[o + 11] = t === 4 ? tan.array[i * t + 3] : 1;
         }
         if (uv1) { out[o + 12] = uv1.array[i * 2]; out[o + 13] = uv1.array[i * 2 + 1]; }
+        if (col) {
+            // Vertex color: rg and ba as two half2 words (all zero means "no color" = white in the shader). Alpha is stored but not used.
+            const c = col.itemSize;
+            outBits[o + 14] = toHalf(col.array[i * c]! * colScale) | (toHalf(col.array[i * c + 1]! * colScale) << 16);
+            outBits[o + 15] = toHalf(col.array[i * c + 2]! * colScale) | (toHalf(c === 4 ? col.array[i * c + 3]! * colScale : 1) << 16);
+        }
     }
     let indices: Uint32Array;
     if (g.index) indices = g.index.array instanceof Uint32Array ? g.index.array : Uint32Array.from(g.index.array);
@@ -281,6 +304,7 @@ export class GpuSceneResources {
             modelParams = material.modelParams;
         }
         if (material.transparent) flags |= 1;
+        if (material.vertexColors) flags |= 4;
         out.set(base, f);
         out.set([...emission, 0], f + 4);
         out[f + 8] = roughness; out[f + 9] = metalness; out[f + 10] = normalScale; out[f + 11] = occlusion;
@@ -358,5 +382,5 @@ export function packInstance(
     outU[f + 51] = geo.indexCount;
     const material = mesh.material;
     outU[f + 52] = (material.side === DoubleSide ? 1 : 0) | (det < 0 ? 2 : 0) | (material.side === BackSide ? 4 : 0) | (mesh.receiveShadow ? 8 : 0) | extraFlags;
-    outU[f + 53] = 0; outU[f + 54] = 0; outU[f + 55] = 0;
+    outU[f + 53] = 0; outU[f + 54] = geo.prevVertices ? geo.prevVertices.srvIndex : 0xffffffff; outU[f + 55] = 0;
 }

@@ -33,7 +33,7 @@
 ## 已知限制（记录在 ADR 0007）
 
 - 没有 HZB 遮挡剔除、分簇光照、网格着色器路径和 BC7 压缩（贴图是 RGBA8 + mip）。
-- InstancedMesh 的运动向量用当前世界矩阵当上一帧；透明物体不写运动向量。
+- InstancedMesh 的运动向量用当前世界矩阵当上一帧；透明物体不写运动向量。蒙皮/变形网格的运动向量包含形变（上一帧的变形位置，见 [anim.md](anim.md)）。
 - HDR 呈现只在显示 `rgba16float` 纹理时走 HDR 交换链；自定义呈现者在 HDR 显示器上需要自己处理。
 - `renderer.info.culled` 在 GPU 剔除下恒为 0；任何改动都会让 CPU 重新打包全部实例。
 - 默认 ACES 是 Hill 拟合，不是官方 ACES 2.0。
@@ -75,11 +75,11 @@
 | 屏幕空间折射 | `refraction.ts`、`refract_chain.slang`、`forward.slang` | `MeshPhysicalMaterial.transmission > 0` 的物体走前向 pass，先把不透明场景拷成 6 级逐级模糊的链，按折射后的屏幕位置和粗糙度查找；厚度偏移出射点，`attenuationColor/Distance` 做 Beer-Lambert 吸收。透明物体后面看不到别的透明物体。 |
 | 后处理 | `post.ts`、`post/`（P7-6） | 见 [post.md](post.md)。 |
 | 大气、体积雾 | `atmosphere.ts`、`fog.ts` | 见本节末尾的说明。 |
-| 调试视图 | `renderer.debugView` | `normal`、`albedo`、`material`、`position`、`uv`、`instance`、`triangle`、`geometric-normal`、`gi`、`gi-coverage`、`ao`、`emission`、`depth`、`motion`、`decals`（贴花分块的数量热力图）、`roughness`、`metalness`。 |
+| 调试视图 | `renderer.debugView` | `normal`、`albedo`、`material`、`position`、`uv`、`instance`、`triangle`、`geometric-normal`、`gi`、`gi-coverage`、`ao`、`emission`、`depth`、`motion`、`decals`（贴花分块的数量热力图）、`roughness`、`metalness`、`occlusion`（材质的遮蔽贴图）、`opacity`（基色 alpha）。第一个渲染器还把它登记成参数 `render.debug`：`nova ctl set render.debug=normal`，`render.debug=off` 关闭（其余 `render.*` 参数见 [ctl.md](ctl.md)）。去噪前后对比、路径追踪样本数没有做成视图（需要新 pass 或改降噪流程）；路径追踪的累积帧数可读 `renderer.ptSamples`。 |
 
-**一帧里的位置**：cull → visibility → ao（含 Hi-Z）→ gi（探针追踪与混合）→ resolve（材质、光照、光追阴影与反射、贴花）→ forward（折射在这里拷贝不透明场景）→ 效果栈 → TAA/超分 → exposure → post → tonemap。
+**一帧里的位置**：cull → visibility → ao（含 Hi-Z）→ gi（探针追踪与混合）→ resolve（材质、光照、光追阴影与反射、贴花）→ forward（折射在这里拷贝不透明场景；有混合物体且雾/空气透视开着时，效果栈里到雾为止的部分在画混合物体之前提前运行，见 atmosphere.md）→ 效果栈（剩余部分）→ TAA/超分 → exposure → post → tonemap。
 
-**EnvData**（`envlight.slang`，80 字节，resolve 和 forward 都读）：槽 14 DDGI 数据、15 线性深度、16 贴花缓冲、17 折射表、18 SSR 表、19 保留。resolve 的参数块已满（128 字节），新增的缓冲都经 EnvData 的下标传递。
+**EnvData**（`envlight.slang`，112 字节，resolve 和 forward 都读；字段顺序以 `envlight.slang` 为准）：槽 14 DDGI 数据、15 线性深度、16 贴花缓冲、17 折射表、18 SSR 表、19 虚拟几何表、20 混合模式目标表、24 雾/空气透视表（`haze`，混合物体的前向着色用，没有时为 0xffffffff）。resolve 的参数块已满（128 字节），新增的缓冲都经 EnvData 的下标传递。
 
 **已知限制**：贴花和折射只在光栅模式；参考追踪器没有贴花、折射和蒙皮网格；DDGI 在比最粗级探针间距还窄的峡谷里会漏光（B2 机位 c 的主要误差来源）；光追阴影不看 `castShadow = false` 的网格，但 DDGI 和参考追踪器看所有网格。
 

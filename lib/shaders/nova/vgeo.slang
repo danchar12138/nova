@@ -80,6 +80,7 @@ Vertex vgToVertex(VgVertex v)
     o.tangent = float4(0, 0, 0, 0);   // handed = 0: the resolve builds the tangent frame from screen space derivatives
     o.uv0 = v.uv;
     o.uv1 = float2(0, 0);
+    o.color = float4(1, 1, 1, 1);
     return o;
 }
 

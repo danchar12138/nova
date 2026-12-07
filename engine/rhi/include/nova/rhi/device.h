@@ -77,6 +77,8 @@ public:
 
     /// Video memory the process currently uses on this adapter, in MB (0 if the query fails).
     uint64_t videoMemoryUsageMB() const;
+    /// Usage and budget of this process in the local (VRAM) and non-local (system memory) segment groups, as one line of text.
+    std::string videoMemoryReport() const;
     /// Video memory the OS lets this process use right now, in MB (DXGI budget; 0 if the query fails). It shrinks when other programs need memory.
     uint64_t videoMemoryBudgetMB() const;
 

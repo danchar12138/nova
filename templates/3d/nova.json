@@ -1,0 +1,6 @@
+{
+  "name": "{{name}}",
+  "entry": "src/main.ts",
+  "window": { "width": 1280, "height": 720, "title": "{{name}}" },
+  "sim": { "frames": 600 }
+}

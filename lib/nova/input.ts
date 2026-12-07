@@ -5,14 +5,24 @@
 //
 // Key names are SDL key names: "A".."Z", "0".."9", "Space", "Return", "Escape", "Left Shift", "Up", "Down", "F1", ...
 // Names are compared case-insensitively. Mouse buttons are 1 (left), 2 (middle), 3 (right).
+//
+// Game controllers (SDL gamepad names): `input.gamepad(0).isDown("a")`, `.axis("leftx")` (sticks -1..1 with a dead zone, triggers 0..1), `.wasPressed("start")`.
+// Input actions bind names to keys, mouse buttons and controller buttons or axes, so a game reads "jump" and "move" and the player's device does not matter:
+//   input.actions.bind("jump", ["Space", "pad:a"]);  input.actions.bindAxis("move.x", { negative: ["A", "Left"], positive: ["D", "Right"], pad: "leftx" });
+//   if (input.actions.pressed("jump")) jump();   const x = input.actions.axis("move.x");
+// A captured mouse (`input.lockMouse(true)`) hides the cursor, keeps it in the window and reports the movement as `input.mouse.dx/dy`.
+
+import { native } from "nova-native";
 
 /** One input event, as recorded in replay files and sent with ctl `input.send`. */
 export type InputEvent =
     | { type: "key"; key: string; down: boolean }
-    | { type: "mouse_move"; x: number; y: number }
+    | { type: "mouse_move"; x: number; y: number; dx?: number; dy?: number }
     | { type: "mouse_button"; button: number; down: boolean; x?: number; y?: number }
     | { type: "wheel"; x: number; y: number }
-    | { type: "text"; text: string };
+    | { type: "text"; text: string }
+    | { type: "gamepad_button"; pad?: number; button: string; down: boolean }
+    | { type: "gamepad_axis"; pad?: number; axis: string; value: number };
 
 const down = new Set<string>();
 const pressed = new Set<string>();
@@ -21,6 +31,74 @@ const buttonsDown = new Set<number>();
 const listeners = new Set<(event: InputEvent) => void>();
 
 const mouseState = { x: 0, y: 0, dx: 0, dy: 0, wheelX: 0, wheelY: 0 };
+
+/** Sticks inside this radius read as zero; the rest is rescaled so the output still reaches 1. */
+const STICK_DEAD_ZONE = 0.15;
+
+/**
+ * State of one game controller (see `input.gamepad`).
+ *
+ * @example
+ * const pad = input.gamepad(0);
+ * if (pad.wasPressed("a")) jump();
+ * const move = pad.axis("leftx");   // -1..1, dead zone applied
+ */
+export class Gamepad {
+    private readonly buttons = new Set<string>();
+    private readonly justPressed = new Set<string>();
+    private readonly justReleased = new Set<string>();
+    private readonly axes = new Map<string, number>();
+    /** True once the controller has sent an event. */
+    connected = false;
+    /** True while the button is held. Names are SDL's: a, b, x, y, back, guide, start, leftstick, rightstick, leftshoulder, rightshoulder, dpad_up, dpad_down, dpad_left, dpad_right. */
+    isDown(button: string): boolean { return this.buttons.has(button.toLowerCase()); }
+    /** True in the frame in which the button went down. */
+    wasPressed(button: string): boolean { return this.justPressed.has(button.toLowerCase()); }
+    /** True in the frame in which the button went up. */
+    wasReleased(button: string): boolean { return this.justReleased.has(button.toLowerCase()); }
+    /** Axis value: leftx, lefty, rightx, righty (-1..1, dead zone applied; up is negative like SDL reports it) and lefttrigger, righttrigger (0..1). */
+    axis(name: string): number {
+        const raw = this.axes.get(name.toLowerCase()) ?? 0;
+        if (name.toLowerCase().endsWith("trigger")) return raw;
+        const magnitude = Math.abs(raw);
+        return magnitude < STICK_DEAD_ZONE ? 0 : Math.sign(raw) * Math.min(1, (magnitude - STICK_DEAD_ZONE) / (1 - STICK_DEAD_ZONE));
+    }
+    /** Engine internal: starts a new frame. */
+    _frame(): void { this.justPressed.clear(); this.justReleased.clear(); }
+    /** Engine internal: a button event. */
+    _button(name: string, isDown: boolean): void {
+        this.connected = true;
+        if (isDown) { if (!this.buttons.has(name)) this.justPressed.add(name); this.buttons.add(name); }
+        else { this.buttons.delete(name); this.justReleased.add(name); }
+    }
+    /** Engine internal: an axis event. */
+    _axis(name: string, value: number): void { this.connected = true; this.axes.set(name, value); }
+}
+
+const pads: Gamepad[] = [];
+const padOf = (index: number): Gamepad => (pads[index] ??= new Gamepad());
+const pressedButtons = new Set<number>();
+
+interface AxisBinding { negative: string[]; positive: string[]; pad?: string }
+
+const actionSources = new Map<string, string[]>();
+const axisBindings = new Map<string, AxisBinding>();
+
+/** A source: a key name, "mouse:1".."mouse:3", or "pad:<button>" (any controller) / "pad0:<button>". */
+function sourceHeld(source: string, edge: boolean): boolean {
+    const lower = source.toLowerCase();
+    if (lower.startsWith("mouse:")) return (edge ? pressedButtons : buttonsDown).has(Number(lower.slice(6)));
+    if (lower.startsWith("pad")) {
+        const colon = lower.indexOf(":");
+        const which = lower.slice(3, colon);
+        const button = lower.slice(colon + 1);
+        const test = (p: Gamepad | undefined): boolean => (p ? (edge ? p.wasPressed(button) : p.isDown(button)) : false);
+        return which === "" ? pads.some(test) : test(pads[Number(which)]);
+    }
+    return (edge ? pressed : down).has(lower);
+}
+const isHeld = (source: string): boolean => sourceHeld(source, false);
+const isPressed = (source: string): boolean => sourceHeld(source, true);
 
 /** Input state of the current frame. */
 export const input = {
@@ -42,6 +120,48 @@ export const input = {
     },
     /** Mouse position in pixels, movement since the last frame and wheel scroll of this frame. */
     mouse: mouseState as Readonly<typeof mouseState>,
+    /**
+     * Captures the mouse (a first or third person camera): the cursor is hidden and stays in the window, `input.mouse.dx/dy` keep reporting movement.
+     * `lockMouse(false)` gives the cursor back. Ignored without a window (headless runs).
+     */
+    lockMouse(locked: boolean): void {
+        native.windowSetMouse(locked, !locked);
+    },
+    /** Shows or hides the cursor without capturing it. */
+    showCursor(visible: boolean): void {
+        native.windowSetMouse(false, visible);
+    },
+    /** The game controller with this index (in the order they were connected); `connected` is false until it sent its first event. */
+    gamepad(index = 0): Gamepad {
+        return padOf(index);
+    },
+    /** Input actions: names bound to keys, mouse buttons and controller buttons, and axes bound to key pairs or controller sticks. */
+    actions: {
+        /** Binds `action` to sources: key names ("Space"), "mouse:1" and "pad:a" (any controller) or "pad0:a". Replaces earlier bindings of the name. */
+        bind(action: string, sources: string[]): void {
+            actionSources.set(action, sources);
+        },
+        /** Binds an axis: `negative` and `positive` are sources that read -1 and +1; `pad` is a controller axis name ("leftx") that is added. */
+        bindAxis(axis: string, binding: AxisBinding): void {
+            axisBindings.set(axis, binding);
+        },
+        /** True while any source of the action is held. */
+        down(action: string): boolean {
+            return (actionSources.get(action) ?? []).some(isHeld);
+        },
+        /** True in the frame in which a source of the action went down. */
+        pressed(action: string): boolean {
+            return (actionSources.get(action) ?? []).some(isPressed);
+        },
+        /** The value of a bound axis in -1..1: key pairs read -1, 0 or +1; the controller stick value is added; the sum is clamped. */
+        axis(axis: string): number {
+            const b = axisBindings.get(axis);
+            if (!b) return 0;
+            let value = (b.positive.some(isHeld) ? 1 : 0) - (b.negative.some(isHeld) ? 1 : 0);
+            if (b.pad) for (const p of pads) if (p) value += p.axis(b.pad);
+            return Math.max(-1, Math.min(1, value));
+        },
+    },
     /** Calls `callback` for every event, in order, at the start of the frame. @returns a function that unsubscribes. */
     onEvent(callback: (event: InputEvent) => void): () => void {
         listeners.add(callback);
@@ -59,6 +179,8 @@ export const input = {
 export function beginInputFrame(eventsJson: string): void {
     pressed.clear();
     released.clear();
+    pressedButtons.clear();
+    for (const p of pads) p?._frame();
     mouseState.dx = 0;
     mouseState.dy = 0;
     mouseState.wheelX = 0;
@@ -79,14 +201,21 @@ export function beginInputFrame(eventsJson: string): void {
                 break;
             }
             case "mouse_move":
-                mouseState.dx += event.x - mouseState.x;
-                mouseState.dy += event.y - mouseState.y;
+                // A captured mouse reports its movement itself (the position does not change), otherwise it is the difference of positions.
+                mouseState.dx += event.dx ?? event.x - mouseState.x;
+                mouseState.dy += event.dy ?? event.y - mouseState.y;
                 mouseState.x = event.x;
                 mouseState.y = event.y;
                 break;
             case "mouse_button":
-                if (event.down) buttonsDown.add(event.button);
+                if (event.down) { if (!buttonsDown.has(event.button)) pressedButtons.add(event.button); buttonsDown.add(event.button); }
                 else buttonsDown.delete(event.button);
+                break;
+            case "gamepad_button":
+                padOf(event.pad ?? 0)._button(event.button.toLowerCase(), event.down);
+                break;
+            case "gamepad_axis":
+                padOf(event.pad ?? 0)._axis(event.axis.toLowerCase(), event.value);
                 break;
             case "wheel":
                 mouseState.wheelX += event.x;

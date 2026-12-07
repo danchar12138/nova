@@ -117,7 +117,7 @@ add_library(nova_json INTERFACE)
 target_include_directories(nova_json SYSTEM INTERFACE json/include)
 
 # --- stb_image_write ---------------------------------------------------------------------------------------------
-add_library(nova_stb STATIC glue/stb_impl.cpp)
+add_library(nova_stb STATIC glue/stb_impl.cpp glue/stb_vorbis_impl.cpp)
 target_include_directories(nova_stb PUBLIC stb)
 
 # --- Tracy client (instrumentation is compiled in only for the Profile configuration) -------------------------

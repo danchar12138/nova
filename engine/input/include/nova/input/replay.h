@@ -40,6 +40,9 @@ struct Replay {
 
 Result<Replay> loadReplay(const std::filesystem::path& file);
 
+/// Parses the text of a replay file; `name` is used in error messages (the file name, or the path inside the game archive).
+Result<Replay> parseReplay(const std::string& text, const std::string& name);
+
 /// Parses a JSON array of events without `frame` members (ctl `input.send`).
 Result<std::vector<platform::InputEvent>> parseEvents(const std::string& jsonArray);
 

@@ -216,6 +216,14 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     float4 mr = sampleSlot0(m, kTexMetalRough, uv, float4(1, 1, 1, 1));
     float occlusion = lerp(1.0, sampleSlot0(m, kTexOcclusion, uv, float4(1, 1, 1, 1)).r, m.occlusionStrength);
     float3 emission = m.emission.rgb * sampleSlot0(m, kTexEmissive, uv, float4(1, 1, 1, 1)).rgb;
+    if ((m.flags & kMatVertexColors) != 0u)
+    {
+        float3 vc = t.v0.color.rgb * lambda.x + t.v1.color.rgb * lambda.y + t.v2.color.rgb * lambda.z;
+        if ((m.flags & 2u) != 0u)
+            emission *= vc;
+        else
+            base.rgb *= vc;
+    }
 
     if (m.tex[kTexNormal] != kInvalid || m.tex[kTexDetailNormal] != kInvalid)
     {

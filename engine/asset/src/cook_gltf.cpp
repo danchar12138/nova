@@ -8,6 +8,7 @@
 #include <format>
 #include <fstream>
 #include <map>
+#include <meshoptimizer.h>
 #include <nlohmann/json.hpp>
 #include <set>
 #include <sstream>
@@ -73,6 +74,7 @@ struct Document {
     fs::path dir;
     std::vector<std::vector<uint8_t>> buffers;
     std::vector<CookFinding>* findings = nullptr;
+    std::set<std::string> warnedExtensions;   // unsupported extensions already reported (one finding per extension)
 
     void warn(const std::string& code, const std::string& where, const std::string& message) {
         findings->push_back({"warning", code, where, message});
@@ -304,13 +306,42 @@ json textureSlot(Document& doc, TextureBaker& baker, const json& info, bool srgb
         const json scale = tt.value("scale", json::array({1.0, 1.0}));
         const json offset = tt.value("offset", json::array({0.0, 0.0}));
         slot["uv"] = {scale[0], scale[1], offset[0], offset[1]};
-        if (tt.value("rotation", 0.0) != 0.0) doc.warn("texture-rotation", "texture " + std::to_string(baked), "KHR_texture_transform rotation is ignored");
+        // The renderer's uv transform is scale + offset only (lib/shaders/nova/surface.slang), so a rotation has to be expressible as that.
+        // Rotation by pi is: uv' = offset - scale * uv, i.e. negated scales. Other angles are recorded (slot.rotation, radians) but not rendered.
+        const double rotation = tt.value("rotation", 0.0);
+        constexpr double kPi = 3.14159265358979323846;
+        const double turns = std::fmod(std::fabs(rotation), 2.0 * kPi);
+        if (turns < 1e-6 || 2.0 * kPi - turns < 1e-6) {
+            // no rotation
+        } else if (std::fabs(turns - kPi) < 1e-6) {
+            slot["uv"] = {-scale[0].get<double>(), -scale[1].get<double>(), offset[0], offset[1]};
+        } else {
+            slot["rotation"] = rotation;
+            doc.warn("texture-rotation", "texture " + std::to_string(baked),
+                     std::format("KHR_texture_transform rotation of {:.1f} degrees is not rendered (only 0 and 180 degrees are supported)", rotation * 180.0 / kPi));
+        }
         if (tt.contains("texCoord")) slot["texCoord"] = tt["texCoord"];
     }
     return slot;
 }
 
-json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t index) {
+// glTF extensions the cooker maps (material layers: see bakeMaterial; KHR_mesh_quantization is plain accessor decoding).
+const std::set<std::string> kSupportedExtensions = {
+    "KHR_materials_emissive_strength", "KHR_materials_ior", "KHR_materials_unlit", "KHR_materials_clearcoat", "KHR_materials_transmission",
+    "KHR_materials_volume", "KHR_materials_sheen", "KHR_materials_specular", "KHR_materials_anisotropy", "KHR_materials_iridescence",
+    "KHR_texture_transform", "KHR_lights_punctual", "KHR_mesh_quantization"};
+
+void warnUnsupportedExtension(Document& doc, const std::string& extension, const std::string& where) {
+    if (!doc.warnedExtensions.insert(extension).second) return;
+    doc.warn("unsupported-extension", where, "unsupported extension " + extension + ": it is ignored");
+}
+
+// A texture of a material extension: only the factor of the extension is imported, so tell the author about the texture.
+void warnTexture(Document& doc, const std::string& material, const char* extension, const json& e, const char* key) {
+    if (e.contains(key)) doc.warn("unsupported-extension", material, std::string("unsupported extension texture ") + extension + "." + key + ": only the factor is imported");
+}
+
+json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t index, double scale) {
     const std::string name = m.value("name", "material " + std::to_string(index));
     json out = {{"name", name}};
     const json pbr = m.value("pbrMetallicRoughness", json::object());
@@ -336,6 +367,53 @@ json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t inde
         if (ext.contains("KHR_materials_clearcoat")) {
             out["coatWeight"] = ext["KHR_materials_clearcoat"].value("clearcoatFactor", 0.0);
             out["coatRoughness"] = ext["KHR_materials_clearcoat"].value("clearcoatRoughnessFactor", 0.0);
+        }
+        // Layer extensions: each becomes an optional object that lib/nova/assets/gltf.ts maps onto MeshPhysicalMaterial (and from there onto OpenPBR).
+        // Only the factors are imported; the per-pixel textures of these extensions have no slot in the renderer and are reported.
+        auto arrayOr = [](const json& e, const char* key, json fallback) { return e.contains(key) && e[key].is_array() ? e[key] : fallback; };
+        if (ext.contains("KHR_materials_transmission")) {
+            const json& e = ext["KHR_materials_transmission"];
+            out["transmission"] = {{"factor", e.value("transmissionFactor", 0.0)}};
+            warnTexture(doc, name, "KHR_materials_transmission", e, "transmissionTexture");
+        }
+        if (ext.contains("KHR_materials_volume")) {
+            const json& e = ext["KHR_materials_volume"];
+            // Lengths are in the model's units: scale them like the geometry. No attenuationDistance in the file means infinite (0 here).
+            out["volume"] = {{"thickness", e.value("thicknessFactor", 0.0) * scale},
+                             {"attenuationDistance", e.contains("attenuationDistance") ? e["attenuationDistance"].get<double>() * scale : 0.0},
+                             {"attenuationColor", arrayOr(e, "attenuationColor", json::array({1.0, 1.0, 1.0}))}};
+            warnTexture(doc, name, "KHR_materials_volume", e, "thicknessTexture");
+        }
+        if (ext.contains("KHR_materials_sheen")) {
+            const json& e = ext["KHR_materials_sheen"];
+            out["sheen"] = {{"color", arrayOr(e, "sheenColorFactor", json::array({0.0, 0.0, 0.0}))}, {"roughness", e.value("sheenRoughnessFactor", 0.0)}};
+            warnTexture(doc, name, "KHR_materials_sheen", e, "sheenColorTexture");
+            warnTexture(doc, name, "KHR_materials_sheen", e, "sheenRoughnessTexture");
+        }
+        if (ext.contains("KHR_materials_specular")) {
+            const json& e = ext["KHR_materials_specular"];
+            out["specular"] = {{"factor", e.value("specularFactor", 1.0)}, {"color", arrayOr(e, "specularColorFactor", json::array({1.0, 1.0, 1.0}))}};
+            warnTexture(doc, name, "KHR_materials_specular", e, "specularTexture");
+            warnTexture(doc, name, "KHR_materials_specular", e, "specularColorTexture");
+        }
+        if (ext.contains("KHR_materials_anisotropy")) {
+            const json& e = ext["KHR_materials_anisotropy"];
+            out["anisotropy"] = {{"strength", e.value("anisotropyStrength", 0.0)}, {"rotation", e.value("anisotropyRotation", 0.0)}};
+            warnTexture(doc, name, "KHR_materials_anisotropy", e, "anisotropyTexture");
+        }
+        if (ext.contains("KHR_materials_iridescence")) {
+            const json& e = ext["KHR_materials_iridescence"];
+            out["iridescence"] = {{"factor", e.value("iridescenceFactor", 0.0)}, {"ior", e.value("iridescenceIor", 1.3)},
+                                  {"thicknessMin", e.value("iridescenceThicknessMinimum", 100.0)}, {"thicknessMax", e.value("iridescenceThicknessMaximum", 400.0)}};
+            warnTexture(doc, name, "KHR_materials_iridescence", e, "iridescenceTexture");
+            warnTexture(doc, name, "KHR_materials_iridescence", e, "iridescenceThicknessTexture");
+        }
+        if (ext.contains("KHR_materials_clearcoat")) {
+            for (const char* t : {"clearcoatTexture", "clearcoatRoughnessTexture", "clearcoatNormalTexture"}) warnTexture(doc, name, "KHR_materials_clearcoat", ext["KHR_materials_clearcoat"], t);
+        }
+        // Everything else under "extensions" of a material has no mapping: say so instead of dropping it silently.
+        for (auto it = ext.begin(); it != ext.end(); ++it) {
+            if (!kSupportedExtensions.contains(it.key())) warnUnsupportedExtension(doc, it.key(), name);
         }
     }
     json slots = json::object();
@@ -514,9 +592,9 @@ bool bakePrimitive(Document& doc, Blob& blob, const json& prim, float scale, Pri
         }
     }
     // Morph targets: per target and vertex a float4 position delta and a float4 normal delta (xyz, 0), scaled like the positions.
+    std::vector<float> deltas;
     if (prim.contains("targets") && !prim["targets"].empty()) {
         const json& targets = prim["targets"];
-        std::vector<float> deltas;
         deltas.reserve(targets.size() * n * 8);
         for (const json& t : targets) {
             std::vector<float> dp, dn;
@@ -531,13 +609,41 @@ bool bakePrimitive(Document& doc, Blob& blob, const json& prim, float scale, Pri
             }
         }
         out.morphCount = static_cast<uint32_t>(targets.size());
-        out.morphOffset = blob.append(deltas.data(), deltas.size() * sizeof(float));
     }
-    out.vertexCount = static_cast<uint32_t>(n);
+    out.material = prim.value("material", -1);
+
+    // Index and vertex order optimisation (meshoptimizer): triangles are reordered for the vertex cache and for overdraw, vertices for fetch
+    // locality. Every triangle keeps its vertices, so the picture is the same; vertices only move, so the per-vertex streams that are not
+    // in `verts` (the morph deltas) are remapped with the same table (joints and weights live in `verts` and travel with their vertex).
+    // Alpha-blended materials are drawn in index order without sorting, so their triangle order is part of the result and they are left alone.
+    // The overdraw pass uses bind-pose positions, so it is skipped for skinned and morphed meshes (their cache order is still fine).
+    size_t vertexCount = n;
+    const bool blended = out.material >= 0 && static_cast<size_t>(out.material) < doc.root.value("materials", json::array()).size() &&
+                         doc.root["materials"][static_cast<size_t>(out.material)].value("alphaMode", std::string("OPAQUE")) == "BLEND";
+    if (!blended && indices.size() >= 3) {
+        meshopt_optimizeVertexCache(indices.data(), indices.data(), indices.size(), n);
+        if (!out.skinned && out.morphCount == 0) {
+            meshopt_optimizeOverdraw(indices.data(), indices.data(), indices.size(), verts.data(), n, kVertexFloats * sizeof(float), 1.05f);
+        }
+        std::vector<unsigned int> remap(n);
+        vertexCount = meshopt_optimizeVertexFetchRemap(remap.data(), indices.data(), indices.size(), n);
+        meshopt_remapIndexBuffer(indices.data(), indices.data(), indices.size(), remap.data());
+        std::vector<float> newVerts(vertexCount * kVertexFloats);
+        meshopt_remapVertexBuffer(newVerts.data(), verts.data(), n, kVertexFloats * sizeof(float), remap.data());
+        verts = std::move(newVerts);
+        if (out.morphCount > 0) {
+            std::vector<float> newDeltas(static_cast<size_t>(out.morphCount) * vertexCount * 8);
+            for (uint32_t t = 0; t < out.morphCount; ++t) {
+                meshopt_remapVertexBuffer(newDeltas.data() + static_cast<size_t>(t) * vertexCount * 8, deltas.data() + static_cast<size_t>(t) * n * 8, n, 8 * sizeof(float), remap.data());
+            }
+            deltas = std::move(newDeltas);
+        }
+    }
+    if (out.morphCount > 0) out.morphOffset = blob.append(deltas.data(), deltas.size() * sizeof(float));
+    out.vertexCount = static_cast<uint32_t>(vertexCount);
     out.indexCount = static_cast<uint32_t>(indices.size());
     out.vertexOffset = blob.append(verts.data(), verts.size() * sizeof(float));
     out.indexOffset = blob.append(indices.data(), indices.size() * sizeof(uint32_t));
-    out.material = prim.value("material", -1);
     (void)where;
     return true;
 }
@@ -550,7 +656,9 @@ std::string hashSourceFiles(const fs::path& source, const CookOptions& options) 
     std::vector<uint8_t> bytes;
     if (readFileBytes(source, bytes)) mix(bytes.data(), bytes.size());
     mix(reinterpret_cast<const uint8_t*>(&options.scale), sizeof(float));
-    const uint32_t formatVersion = 2;   // 2: skins, animations, morph targets, joint data in vertex slots 14 and 15
+    // 2: skins, animations, morph targets, joint data in vertex slots 14 and 15
+    // 3: material layer extensions (transmission, volume, sheen, specular, anisotropy, iridescence), texture rotation by pi, meshoptimizer reordering
+    const uint32_t formatVersion = 3;
     mix(reinterpret_cast<const uint8_t*>(&formatVersion), sizeof(formatVersion));
     // External files of a .gltf (buffers and images) are part of the content: hash name, size and modification time.
     if (source.extension() == ".gltf" && !bytes.empty()) {
@@ -620,7 +728,11 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
         // Materials first so their textures are baked once.
         json materials = json::array();
         for (size_t i = 0; i < doc.root.value("materials", json::array()).size(); ++i) {
-            materials.push_back(bakeMaterial(doc, baker, doc.root["materials"][i], i));
+            materials.push_back(bakeMaterial(doc, baker, doc.root["materials"][i], i, options.scale));
+        }
+        // Declared extensions without a mapping that no material reported above (compression, variants, ...).
+        for (const json& e : doc.root.value("extensionsUsed", json::array())) {
+            if (e.is_string() && !kSupportedExtensions.contains(e.get<std::string>())) warnUnsupportedExtension(doc, e.get<std::string>(), "asset");
         }
 
         // Meshes.

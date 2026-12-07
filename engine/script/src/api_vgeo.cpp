@@ -10,6 +10,7 @@
 #include <deque>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -134,21 +135,16 @@ std::vector<uint8_t> bytesOf(const std::vector<T>& v) {
 
 }  // namespace
 
-Result<VgBakeResult> vgBakeProcedural(const std::string& path, const std::vector<std::string>& kinds, const std::vector<uint32_t>& seeds,
-                                      const std::vector<uint32_t>& triangles, bool compress, uint32_t threads) {
-    const HostServices* s = bindingContext().services;
-    const fs::path out = projectPath(path);
-    const bool inUserDir = s && !s->userDir.empty() && out.generic_string().rfind(s->userDir.generic_string(), 0) == 0;
-    if (!s || (!inUserDir && out.generic_string().find("/.nova/") == std::string::npos))
-        return makeError(err::ASSET_2, "virtual geometry containers are written under <project>/.nova/ (got '" + path + "')");
-    if (kinds.size() != seeds.size() || kinds.size() != triangles.size())
-        return makeError(err::ASSET_1, "vgBakeProcedural: kinds, seeds and triangles need one element per mesh");
+namespace {
+
+/// Writes `meshCount` meshes (mesh i comes from makeSource(i)) into the container `out` (cached when it already holds that many).
+Result<VgBakeResult> bakeContainer(const fs::path& out, uint32_t meshCount, const std::function<Result<asset::VgSource>(uint32_t)>& makeSource, bool compress, uint32_t threads) {
     VgBakeResult result;
     result.path = out.generic_string();
     std::error_code ec;
     if (fs::exists(out, ec)) {
         auto c = asset::VgContainer::open(out);
-        if (c && c.value()->meshes().size() == kinds.size()) {
+        if (c && c.value()->meshes().size() == meshCount) {
             result.meshes = static_cast<uint32_t>(c.value()->meshes().size());
             result.triangles = static_cast<double>(c.value()->triangles());
             result.bytes = static_cast<double>(fs::file_size(out, ec));
@@ -159,7 +155,7 @@ Result<VgBakeResult> vgBakeProcedural(const std::string& path, const std::vector
     const auto begin = std::chrono::steady_clock::now();
     const fs::path tmp = out.string() + ".tmp";
     asset::VgWriter writer(tmp, compress);
-    const uint32_t n = static_cast<uint32_t>(kinds.size());
+    const uint32_t n = meshCount;
     const uint32_t workers = std::max(1u, threads ? threads : std::thread::hardware_concurrency());
     std::atomic<uint32_t> next{0};
     // Meshes are appended in request order (mesh index i of the container is request i): a worker that finished early waits for its turn.
@@ -182,7 +178,7 @@ Result<VgBakeResult> vgBakeProcedural(const std::string& path, const std::vector
             for (;;) {
                 const uint32_t i = next.fetch_add(1);
                 if (i >= n) return;
-                auto src = asset::makeProceduralMesh(kinds[i], seeds[i], triangles[i]);
+                auto src = makeSource(i);
                 if (!src) return fail(src.error().describe());
                 auto built = asset::buildVgMesh(src.value());
                 if (!built) return fail(built.error().describe());
@@ -214,6 +210,85 @@ Result<VgBakeResult> vgBakeProcedural(const std::string& path, const std::vector
     result.bytes = static_cast<double>(fs::file_size(out, ec));
     result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
     return result;
+}
+
+}  // namespace
+
+Result<VgBakeResult> vgBakeProcedural(const std::string& path, const std::vector<std::string>& kinds, const std::vector<uint32_t>& seeds,
+                                      const std::vector<uint32_t>& triangles, bool compress, uint32_t threads) {
+    const HostServices* s = bindingContext().services;
+    const fs::path out = projectPath(path);
+    const bool inUserDir = s && !s->userDir.empty() && out.generic_string().rfind(s->userDir.generic_string(), 0) == 0;
+    if (!s || (!inUserDir && out.generic_string().find("/.nova/") == std::string::npos))
+        return makeError(err::ASSET_2, "virtual geometry containers are written under <project>/.nova/ (got '" + path + "')");
+    if (kinds.size() != seeds.size() || kinds.size() != triangles.size())
+        return makeError(err::ASSET_1, "vgBakeProcedural: kinds, seeds and triangles need one element per mesh");
+    return bakeContainer(out, static_cast<uint32_t>(kinds.size()),
+                         [&](uint32_t i) { return asset::makeProceduralMesh(kinds[i], seeds[i], triangles[i]); }, compress, threads);
+}
+
+Result<VgBakeResult> vgBakeMeshes(const std::string& path, std::span<const uint8_t> positions, std::span<const uint8_t> normals, std::span<const uint8_t> uvs,
+                                  std::span<const uint8_t> indices, const std::vector<uint32_t>& vertexCounts, const std::vector<uint32_t>& indexCounts,
+                                  bool compress, uint32_t threads) {
+    const HostServices* s = bindingContext().services;
+    fs::path out = projectPath(path);
+    const bool inUserDir = s && !s->userDir.empty() && out.generic_string().rfind(s->userDir.generic_string(), 0) == 0;
+    if (!s || (!inUserDir && out.generic_string().find("/.nova/") == std::string::npos))
+        return makeError(err::ASSET_2, "virtual geometry containers are written under <project>/.nova/ (got '" + path + "')");
+    if (vertexCounts.size() != indexCounts.size() || vertexCounts.empty()) return makeError(err::ASSET_1, "vgBakeMeshes: vertexCounts and indexCounts need one element per mesh");
+    uint64_t totalVertices = 0, totalIndices = 0;
+    for (size_t i = 0; i < vertexCounts.size(); ++i) {
+        totalVertices += vertexCounts[i];
+        totalIndices += indexCounts[i];
+        if (indexCounts[i] % 3 != 0) return makeError(err::ASSET_1, std::format("vgBakeMeshes: mesh {} has {} indices (a multiple of 3 is needed)", i, indexCounts[i]));
+    }
+    if (positions.size() != totalVertices * 12 || indices.size() != totalIndices * 4) return makeError(err::ASSET_1, "vgBakeMeshes: the position or index data does not match the counts");
+    if (!normals.empty() && normals.size() != positions.size()) return makeError(err::ASSET_1, "vgBakeMeshes: normals need one float3 per vertex (or none)");
+    if (!uvs.empty() && uvs.size() != totalVertices * 8) return makeError(err::ASSET_1, "vgBakeMeshes: uvs need one float2 per vertex (or none)");
+    // The file name carries a hash of the content: a changed mesh is a different file.
+    uint64_t hash = 1469598103934665603ull;
+    auto mix = [&](std::span<const uint8_t> data) { for (uint8_t b : data) hash = (hash ^ b) * 1099511628211ull; };
+    mix(positions); mix(normals); mix(uvs); mix(indices);
+    for (uint32_t v : vertexCounts) hash = (hash ^ v) * 1099511628211ull;
+    out.replace_filename(out.stem().string() + std::format("-{:08x}", static_cast<uint32_t>(hash ^ (hash >> 32))) + out.extension().string());
+    std::vector<uint64_t> vertexStart(vertexCounts.size() + 1, 0), indexStart(vertexCounts.size() + 1, 0);
+    for (size_t i = 0; i < vertexCounts.size(); ++i) {
+        vertexStart[i + 1] = vertexStart[i] + vertexCounts[i];
+        indexStart[i + 1] = indexStart[i] + indexCounts[i];
+    }
+    auto source = [&](uint32_t i) -> Result<asset::VgSource> {
+        asset::VgSource src;
+        const uint64_t v0 = vertexStart[i], vn = vertexCounts[i], i0 = indexStart[i], in = indexCounts[i];
+        src.positions.resize(vn * 3);
+        std::memcpy(src.positions.data(), positions.data() + v0 * 12, vn * 12);
+        if (!normals.empty()) { src.normals.resize(vn * 3); std::memcpy(src.normals.data(), normals.data() + v0 * 12, vn * 12); }
+        if (!uvs.empty()) { src.uvs.resize(vn * 2); std::memcpy(src.uvs.data(), uvs.data() + v0 * 8, vn * 8); }
+        src.indices.resize(in);
+        std::memcpy(src.indices.data(), indices.data() + i0 * 4, in * 4);
+        for (uint32_t index : src.indices)
+            if (index >= vn) return makeError(err::ASSET_1, std::format("vgBakeMeshes: mesh {} has an index ({}) beyond its {} vertices", i, index, vn));
+        return src;
+    };
+    return bakeContainer(out, static_cast<uint32_t>(vertexCounts.size()), source, compress, threads);
+}
+
+Result<std::vector<uint8_t>> vgSimplifyMesh(std::span<const uint8_t> positions, std::span<const uint8_t> normals, std::span<const uint8_t> indices,
+                                            uint32_t targetTriangles, const std::string& part) {
+    if (positions.size() % 12 != 0 || indices.size() % 12 != 0) return makeError(err::ASSET_1, "vgSimplifyMesh: positions are float3 and indices uint32 triples");
+    asset::VgSource src;
+    src.positions.resize(positions.size() / 4);
+    std::memcpy(src.positions.data(), positions.data(), positions.size());
+    if (normals.size() == positions.size()) { src.normals.resize(normals.size() / 4); std::memcpy(src.normals.data(), normals.data(), normals.size()); }
+    src.indices.resize(indices.size() / 4);
+    std::memcpy(src.indices.data(), indices.data(), indices.size());
+    const size_t vertexCount = src.positions.size() / 3;
+    for (uint32_t index : src.indices)
+        if (index >= vertexCount) return makeError(err::ASSET_1, "vgSimplifyMesh: an index is beyond the vertices");
+    const asset::VgSource coarse = asset::simplifyForProxy(src, std::max(targetTriangles, 1u));
+    if (part == "positions") return bytesOf(coarse.positions);
+    if (part == "normals") return bytesOf(coarse.normals);
+    if (part == "indices") return bytesOf(coarse.indices);
+    return makeError(err::ASSET_1, "vgSimplifyMesh: part is positions, normals or indices");
 }
 
 Result<VgContainerInfo> vgOpen(const std::string& path) {

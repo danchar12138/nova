@@ -7,7 +7,8 @@
       "sha256": "560fb6b1904812529fb505a71840674ec1f34bbe48fba47729170370cdaf0141",
       "dest": "agility",
       "phase": "P1",
-      "license": "Microsoft redistributable (LICENSE.txt in package)"
+      "license": "Microsoft redistributable (LICENSE.txt in package)",
+      "vendor_sha256": "ef056aebae6607ef624a034055b7fc1d9859194315b6a8e1626b18f34c70bd20"
     },
     {
       "name": "v8",
@@ -15,7 +16,8 @@
       "sha256": "ecc0c861324daa683dae32be3f6e517af9741b2174ce48a98999a5c3a1b902ed",
       "dest": "v8",
       "phase": "P2",
-      "license": "BSD-3-Clause (V8 13.0.245.25, MSVC v143 build, headers + import libs)"
+      "license": "BSD-3-Clause (V8 13.0.245.25, MSVC v143 build, headers + import libs)",
+      "vendor_sha256": "4a6c6626764ac3afe2bd2d9e2354a8d4628bac50fceae0e42ea61403c67bfe81"
     },
     {
       "name": "v8-redist",
@@ -23,7 +25,8 @@
       "sha256": "6ae157305deb3e0136fc66e0d72df4904117d8fb2b10a6b492150e306ee61055",
       "dest": "v8-redist",
       "phase": "P2",
-      "license": "BSD-3-Clause (V8 DLLs, ICU data)"
+      "license": "BSD-3-Clause (V8 DLLs, ICU data)",
+      "vendor_sha256": "13b3007a9acf576be0b028e979dae0323eed988b07fd8c645b08f051ac5d27b1"
     },
     {
       "name": "slang",
@@ -31,7 +34,8 @@
       "sha256": "88957ecbd51e0c45f6eab1c884138dc8a8f77a7f6b8963c9f01931a12e2eca43",
       "dest": "slang",
       "phase": "P2",
-      "license": "Apache-2.0 with LLVM exception (Slang v2026.23.1)"
+      "license": "Apache-2.0 with LLVM exception (Slang v2026.23.1)",
+      "vendor_sha256": "48ee5b668cf09c05fe916faec4eeac2ee79b750234f943c0cc2b994baa5c1d56"
     },
     {
       "name": "dxc",
@@ -39,7 +43,8 @@
       "sha256": "c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113",
       "dest": "dxc",
       "phase": "P2",
-      "license": "University of Illinois/NCSA (DirectXShaderCompiler v1.10.2611, used by Slang for DXIL)"
+      "license": "University of Illinois/NCSA (DirectXShaderCompiler v1.10.2611, used by Slang for DXIL)",
+      "vendor_sha256": "bfc42527090ce0a6f44ac5011af1fd6525a374807fd0d507809b14010236c172"
     },
     {
       "name": "esbuild",
@@ -47,7 +52,8 @@
       "sha256": "7286c3611b6f1f4c4d9ec90adcbc478407ff0d28ead96567f361d53e67613e19",
       "dest": "esbuild",
       "phase": "P2",
-      "license": "MIT (esbuild 0.28.2)"
+      "license": "MIT (esbuild 0.28.2)",
+      "vendor_sha256": "19e713cb5b7b23fd55de809937e662779aaadea6c8ea64021f1557ae35279b26"
     },
     {
       "name": "node",
@@ -55,7 +61,8 @@
       "sha256": "cc5149eabd53779ce1e7bdc5401643622d0c7e6800ade18928a767e940bb0e62",
       "dest": "node",
       "phase": "P2",
-      "license": "MIT (Node.js v24.15.0, portable, dev tooling only)"
+      "license": "MIT (Node.js v24.15.0, portable, dev tooling only)",
+      "vendor_sha256": "c5ee7752850f1a9d7a038e45059d00b97cd0b5a50c96e5cb33be203e10ef3ab2"
     },
     {
       "name": "typescript",
@@ -63,7 +70,8 @@
       "sha256": "33cd0ee1beaa8c9e9d15a9da836c62ddea4c34a42d7c2d349dbc80d94165d22a",
       "dest": "typescript",
       "phase": "P2",
-      "license": "Apache-2.0 (TypeScript 6.0.3)"
+      "license": "Apache-2.0 (TypeScript 6.0.3)",
+      "vendor_sha256": "0a0a483aa3609647921cc7a0319f11f814374e955d5c7a1d285fa5a93df680e8"
     },
     {
       "name": "sample-damaged-helmet",
@@ -78,7 +86,8 @@
           "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/DamagedHelmet/glTF-Binary/DamagedHelmet.glb",
           "sha256": "a1e3b04de97b11de564ce6e53b95f02954a297f0008183ac63a4f5974f6b32d8"
         }
-      ]
+      ],
+      "vendor_sha256": "1e0dd38ab5a5e748e50f75a4217c4fef2497df59f70329aaee0264d49b817877"
     },
     {
       "name": "bench-sponza",
@@ -443,7 +452,8 @@
           "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/Sponza/glTF/white.png",
           "sha256": "e2ab2939dda535ad28779e41c20c98368f630f29c5824a0a5a430f47b3b6da12"
         }
-      ]
+      ],
+      "vendor_sha256": "ff7d807a80eeb77f49cade982750c425b4977be76d19602c994f636bb1123ec7"
     },
     {
       "name": "fidelityfx",
@@ -491,7 +501,8 @@
           "sha256": "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace"
         }
       ],
-      "license": "MIT (AMD FidelityFX SDK, ffx-api headers and the signed FSR 3.1 DLLs at commit 7539ae8b6568ad29ed78a753404351daf3b5cca7)"
+      "license": "MIT (AMD FidelityFX SDK, ffx-api headers and the signed FSR 3.1 DLLs at commit 7539ae8b6568ad29ed78a753404351daf3b5cca7)",
+      "vendor_sha256": "944505ba006caf3db8d5842803cf151103feba0bf36b88b04b5aa33b34d40638"
     },
     {
       "name": "streamline",
@@ -697,7 +708,8 @@
         }
       ],
       "license": "NVIDIA Streamline SDK 2.14.16 (MIT for the SDK, NVIDIA license for the DLLs: _downloads/streamline/license.txt)",
-      "note": "Streamline 2.14.16 is not published as a tag on GitHub. The subset (include/ and the development and production DLL sets from bin/x64) is copied from an SDK package; `nova fetch` verifies it by sha256 and tells what is missing. See docs/decisions/0008-p5-upscaling.md. The DLSS Ray Reconstruction files (sl.dlss_d.dll, nvngx_dlssd.dll, sl_dlss_d.h) come from the v2.14.16 release zip: `python tools/fetch_streamline_rr.py` downloads just those members (22 MB of 276 MB)."
+      "note": "Streamline 2.14.16 is not published as a tag on GitHub. The subset (include/ and the development and production DLL sets from bin/x64) is copied from an SDK package; `nova fetch` verifies it by sha256 and tells what is missing. See docs/decisions/0008-p5-upscaling.md. The DLSS Ray Reconstruction files (sl.dlss_d.dll, nvngx_dlssd.dll, sl_dlss_d.h) come from the v2.14.16 release zip: `python tools/fetch_streamline_rr.py` downloads just those members (22 MB of 276 MB).",
+      "vendor_sha256": "c958e98a27d03e7177c87b99077fbb8af737f469fe2d69583a5cd451c89d9bd7"
     },
     {
       "name": "directstorage",
@@ -705,7 +717,8 @@
       "sha256": "0838e7f71b14acfbd1ac7ecc5e943f6c95e4f4e679e8a67f8ff6e7c102414321",
       "dest": "directstorage",
       "phase": "P8",
-      "license": "MIT (DirectStorage 1.4.0 runtime and headers; GDeflate codec)"
+      "license": "MIT (DirectStorage 1.4.0 runtime and headers; GDeflate codec)",
+      "vendor_sha256": "7a3aae331fd88828f68eea85b6640bb7fa6413dfb88caed1832734ad88e3e004"
     }
   ]
 }

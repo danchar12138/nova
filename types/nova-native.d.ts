@@ -831,6 +831,18 @@ export interface Native {
    */
   vgBakeProcedural(path: string, kinds: string[], seeds: number[], triangles: number[], compress: boolean, threads: number): VgBakeResult;
   /**
+   * Bakes authored meshes into one container under <project>/.nova/. `positions` (float3), `normals` (float3, or empty for none), `uvs` (float2, or empty)
+   * and `indices` (uint32) hold all meshes one after the other; `vertexCounts` and `indexCounts` cut them. The container name gets a hash of the
+   * content appended, so changed meshes are baked again; the real path is in the result. Skips the work when that file exists. `threads` 0 = all cores.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgBakeMeshes(path: string, positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, uvs: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, vertexCounts: number[], indexCounts: number[], compress: boolean, threads: number): VgBakeResult;
+  /**
+   * A coarse version of an authored mesh (about `targetTriangles` triangles) for the ray tracer: `part` is "positions", "normals" or "indices".
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgSimplifyMesh(positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, targetTriangles: number, part: string): ArrayBuffer;
+  /**
    * One part ("positions" float3, "normals" float3 or empty, "indices" uint32) of a procedural mesh of about `triangles` triangles: the stand-in the
    * ray tracer uses for a virtual mesh (a coarse version of the same shape; see VirtualMesh.rayProxy).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
@@ -1067,6 +1079,11 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   navCrowdSetTarget(crowd: number, agent: number, target: [number, number, number]): void;
+  /**
+   * Moves an agent with a velocity in m/s (knockback, pushes) until the next target or stop; the navigation mesh still bounds it.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navCrowdSetVelocity(crowd: number, agent: number, velocity: [number, number, number]): void;
   /**
    * Stops an agent.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
@@ -1408,6 +1425,17 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   simHold(hold: boolean): void;
+  /**
+   * Asks the engine to end the run after the current frame (the exit code is 0). Does nothing in a headless run that has no `frames=` limit besides ending it.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  appQuit(): void;
+  /**
+   * Sets the mouse mode of the window: `relative` captures the mouse (it is hidden, never leaves the window, and the movement arrives as `dx`/`dy` of mouse_move events);
+   * `visible` shows or hides the cursor when it is not captured. Ignored without a window.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  windowSetMouse(relative: boolean, visible: boolean): void;
   /** Writes a log record. level: 1 debug, 2 info, 3 warn, 4 error. */
   log(level: number, text: string): void;
   /** Monotonic milliseconds since the process started. */

@@ -66,6 +66,10 @@ Result<void> navCrowdRemoveAgent(uint32_t crowd, uint32_t agent);
 Result<void> navCrowdSetTarget(uint32_t crowd, uint32_t agent, const std::array<float, 3>& target);
 
 // @fn
+/// Moves an agent with a velocity in m/s (knockback, pushes) until the next target or stop; the navigation mesh still bounds it.
+Result<void> navCrowdSetVelocity(uint32_t crowd, uint32_t agent, const std::array<float, 3>& velocity);
+
+// @fn
 /// Stops an agent.
 Result<void> navCrowdStop(uint32_t crowd, uint32_t agent);
 

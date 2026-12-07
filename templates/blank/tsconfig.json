@@ -1,0 +1,4 @@
+{
+  "extends": "{{engine}}/lib/tsconfig.base.json",
+  "include": ["src", "tests"]
+}

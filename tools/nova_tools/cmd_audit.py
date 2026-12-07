@@ -4,7 +4,7 @@ Every file of a package (the folder `nova package` made) is assigned to a class:
   built      compiled from this repository's source (engine/);
   source     open source built from a git submodule of this repository (listed in third_party/VERSIONS.md, the source is in the repository);
   prebuilt   open source upstream, shipped as a prebuilt binary whose version and hash are pinned (third_party/downloads.json); the upstream source is public
-             but is not vendored: stated as a deviation in docs/decisions/0018-p15-release.md;
+             and the binary archive itself is kept in the repository (third_party/vendor, ADR 0019);
   closed     closed source: only what PLAN section 10.3 lists (DLSS models, platform layer: D3D12 Agility SDK, DirectStorage);
   data       the game's own data (data/game.pak) and the license notice.
 A file that fits no class fails the audit. The report is Markdown (docs/acceptance/P15-audit.md by default); the last stdout line is the JSON summary.
@@ -77,7 +77,7 @@ def audit(package, out):
     lines = ["# 依赖审计报告（P15-6）", "", f"审计对象：`{package}`（{len(rows)} 个文件）。分类见 `tools/nova_tools/cmd_audit.py`；偏离见 `docs/decisions/0018-p15-release.md`。", "",
              "## 汇总", "", "| 类别 | 含义 | 文件数 |", "|---|---|---|",
              f"| built | 由本仓库源码编译（engine/） | {counts.get('built', 0)} |",
-             f"| prebuilt | 开源上游的预编译二进制，版本与哈希锁定，上游源码公开但没有放进仓库（偏离，见 ADR 0018） | {counts.get('prebuilt', 0)} |",
+             f"| prebuilt | 开源上游的预编译二进制，版本与哈希锁定，上游源码公开，二进制压缩包放在仓库的 third_party/vendor（见 ADR 0019） | {counts.get('prebuilt', 0)} |",
              f"| closed | 闭源，且正好是 PLAN §10.3 列出的（DLSS 模型、D3D12 Agility SDK、DirectStorage） | {counts.get('closed', 0)} |",
              f"| data | 游戏数据与许可声明 | {counts.get('data', 0)} |", "", "## 逐文件", "", "| 文件 | 大小 | 类别 | 组件 | 许可/依据 |", "|---|---|---|---|---|"]
     for rel, size, kind, component, basis in rows:

@@ -17,6 +17,7 @@ def build_parser():
 
     p = sub.add_parser("fetch", help="initialise submodules and download prebuilt dependencies")
     p.add_argument("--bench", action="store_true", help="also download benchmark scene assets")
+    p.add_argument("--vendor", action="store_true", help="write third_party/vendor/*.zip from third_party/_downloads (maintainers)")
 
     p = sub.add_parser("build", help="build the engine and tools")
     p.add_argument("--config", default="dev", help="debug | dev | profile | shipping (default dev)")
