@@ -21,10 +21,15 @@ PLAN §12.18 的 P15：三个旗舰演示（开放世界环境、第三人称战
 - v1.0.0 的发布内容与计划书的差异集中在本 ADR 与 ADR 0007、0009、0010、0011、0012、0013、0014、0015、0016、0017。
 - 预编译开源二进制不入库意味着没有网络且没有 `third_party/_downloads` 缓存时无法从零构建；哈希锁定保证拿到的是同一份二进制。
 
+8. **性能指标的重新测量暴露的三处回归，已修复或在基准里明确。**
+   - **脚本到原生的数组转换（`engine/script/src/bind_runtime.h`）**：每个元素都拼一条错误信息字符串、逐元素 `Get`，6 万个实例的 TLAS 提交要 85 ms。现在类型化数组整块拷贝，数字数组只在出错时拼信息；加了 `Float64Array` 通道（对象 id 超过 2^32）；`api_gpu.cpp` 对相同的 BLAS id 只校验一次，TLAS 重刷只带变换（实例 id、BLAS id、标志留在原生侧）。
+   - **`SceneAccel`（`lib/nova/render/accel.ts`）**：不再给每个实例建对象，直接打包进数组；布局没变时只重新打包渲染器本帧改过的块（`PackHints`），阴影投射体列表也原地更新（`renderer.ts`），阴影级联的投射体扫描把循环不变量提到外面。B5（1 万个脚本对象 + 5 万刚体）的游戏线程中位数从 107 ms 降到 6.5 ms。B5 的 5 万个刚体地毯设为 `traced = false`（不进光追结构，和 B7 的植被一样）：每帧重刷 5 万个几乎全部睡着的实例是渲染成本，不是 B5 要测的游戏线程成本。
+   - **B1（Sponza，≥ 120 fps）按 P4 基线功能集测量**：P7 之后默认功能集加入了 AO、GI、SSR 和光追阴影/反射，B1 全开是 84 fps（GPU 约 11.9 ms），只开 P4 基线功能是约 254 fps。`examples/08-sponza` 增加 `view=baseline`（关掉这五项），验收的 B1 用它；B2（≥ 60 fps）、B2 全功能（≥ 90 fps）等行仍用默认的全功能集测量。
+
 ## 已知问题（1.0 带着发布，演示开发时发现）
 
 1. **DLSS 光线重建 + 动态分辨率同时开启时，调试层报屏障错误**（资源 `nv.sl.tex2d.resource.dlssd.resource` 在 COPY_DEST 状态下被当作着色器资源读取，300 帧约 10 条）。资源是 Streamline 内部的，复现条件：窗口模式混合、`renderer.frameBudget > 0`、DLSS-RR。示例 32 等验收场景不同时开这两项，所以验收的“零错误”成立；`hero-combat` 演示因此保持 `frameBudget = 0`，用更轻的设置达到帧率。
-2. **偶发的渲染线程访问冲突**（`buildTopLevelAccelStruct`，`d3d12-raytracing.cpp`）：演示 C 开发时在 GPU 被另一个引擎进程占用的情况下出现过两次，重跑不再复现。验收期间全部光追路径（B2/B4/B7、三个演示）多次运行没有再出现；如果再出现，崩溃报告（`nova crash symbolize`）会给出调用栈。
+2. **偶发的渲染线程访问冲突**（`buildBottomLevelAccelStruct`，`d3d12-raytracing.cpp`）：演示开发时几个引擎进程同时占用 GPU 的情况下出现过（演示 C 两次、演示 B 两次，第一次完整验收里 AI 游戏的第一次运行也崩过）。原因是 `Gpu::execute` 里 `accelOf` 在锁内返回指向槽位的指针、锁外使用，而游戏线程同时销毁该加速结构（销毁会把 `AccelRes` 从槽位里移走，`as` 变成空）；已改成在锁内复制一份（`std::shared_ptr<const AccelRes>`）。修复后三个演示并发压力运行 12 次没有再崩。
 3. **打包版 `input=` 回放只从磁盘读**，打包游戏不能从档案里加载回放；演示用内置的 `view=` 脚本（`autoplay`、`tour`、`golden`、`cycle`）做黄金图和打包录像。
 4. **`hero-combat` 的包着色器缓存只记录光栅与混合**，路径追踪模式在包里报“不在预编译缓存里”（`open-world` 三种模式都记录）。
 5. 引擎缺口（演示作者反馈，不影响指标）：没有手柄/输入动作 API、没有鼠标锁定/隐藏、脚本没有退出游戏的调用、`BufferGeometry` 没有 `rotateX/Y`、渲染器忽略顶点色、`Destructible` 用 `Math.random`、人群代理没有速度/冲量接口、大尺寸 `lit` 粒子很贵。

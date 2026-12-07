@@ -18,6 +18,19 @@ export interface ReferenceMesh {
     traced?: boolean;
 }
 
+/** What the renderer knows about the packing of its instance records this frame (see {@link SceneAccel.update}). */
+export interface PackHints {
+    /** Changes whenever the layout of the records (meshes, order, materials) changed. */
+    layout: number;
+    /** Counts the frames that packed records: consecutive numbers mean no frame was missed. */
+    frame: number;
+    /** One flag per chunk of `chunk` records: set when a record of the chunk was packed this frame. */
+    touched: Uint8Array;
+    chunk: number;
+    /** Number of records in use. */
+    records: number;
+}
+
 /**
  * The BLASes and the TLAS of the scene, shared by every ray traced feature of one renderer.
  *
@@ -36,7 +49,22 @@ export class SceneAccel {
     private builtVersion = -1;
     private builtDynamic = -1;
     /** Layout of the last TLAS build: the BLAS of every instance in order; a refit is only possible while it stays the same. */
-    private layout: GpuAccelStruct[] = [];
+    private layout: number[] = [];
+    private packed: { transforms: Float32Array; blas: Float64Array; ids: Uint32Array; flags: Uint32Array } | null = null;
+    private transformsBuf = new Float32Array(0);
+    private kOfRecord: Int32Array | null = null;
+    private fastTotal = -1;
+    private deformedBlas: Array<{ geo: GpuGeometry; blas: GpuAccelStruct }> = [];
+    private lastFrame = -1;
+    private lastLayout = -1;
+
+    /** Column-major 4x4 of an instance record to the row-major 3x4 of the TLAS instance `k`. */
+    private packTransform(store: Float32Array, record: number, out: Float32Array, k: number): void {
+        const src = record * INSTANCE_FLOATS, o = k * 12;
+        out[o] = store[src]!; out[o + 1] = store[src + 4]!; out[o + 2] = store[src + 8]!; out[o + 3] = store[src + 12]!;
+        out[o + 4] = store[src + 1]!; out[o + 5] = store[src + 5]!; out[o + 6] = store[src + 9]!; out[o + 7] = store[src + 13]!;
+        out[o + 8] = store[src + 2]!; out[o + 9] = store[src + 6]!; out[o + 10] = store[src + 10]!; out[o + 11] = store[src + 14]!;
+    }
 
     /** Whether this GPU can trace rays (DXR 1.1 ray queries). */
     static get supported(): boolean {
@@ -53,16 +81,45 @@ export class SceneAccel {
      * frame in which deforming meshes (skinned, morphed) were rewritten. A BLAS is built once per geometry (instances share it) and refitted in
      * place when its vertices move; the TLAS is refitted in place while only transforms change, and rebuilt when instances come or go.
      */
-    update(meshes: readonly ReferenceMesh[], store: Float32Array, version: number, dynamic = 0): void {
+    update(meshes: readonly ReferenceMesh[], store: Float32Array, version: number, dynamic = 0, hints?: PackHints): void {
         this.lastTlas = "none";
         this.lastBlasBuilds = 0;
         this.lastBlasRefits = 0;
-        if (version === this.builtVersion && dynamic === this.builtDynamic && this.tlasHandle) return;
+        if (version === this.builtVersion && dynamic === this.builtDynamic && this.tlasHandle) {
+            if (hints) this.lastFrame = hints.frame;   // nothing was packed in this frame: the next one may still pack only what it touches
+            return;
+        }
+        // Fast path: the layout of the records is the one of the last full pass and no frame was missed, so the gather below would find the same
+        // meshes and BLASes. Deforming meshes still refit their BLAS; only the transforms of the chunks the renderer touched are packed again
+        // (a few thousand of 60,000 moving instances cost what they move).
+        if (hints && this.fastTotal >= 0 && this.packed !== null && this.kOfRecord !== null && this.tlasHandle && hints.layout === this.lastLayout && this.lastFrame + 1 === hints.frame) {
+            this.builtVersion = version;
+            this.builtDynamic = dynamic;
+            this.lastFrame = hints.frame;
+            if (dynamic !== 0) {
+                for (const { geo, blas } of this.deformedBlas) {
+                    if (geo.skinStamp === undefined || geo.skinStamp === dynamic) { blas.build([], true); this.lastBlasRefits++; }
+                }
+            }
+            const transforms = this.transformsBuf, kOf = this.kOfRecord;
+            const { touched, chunk, records } = hints;
+            for (let c = 0, chunks = Math.ceil(records / chunk); c < chunks; c++) {
+                if (!touched[c]) continue;
+                for (let record = c * chunk, end = Math.min(records, record + chunk); record < end; record++) {
+                    const k = kOf[record]!;
+                    if (k >= 0) this.packTransform(store, record, transforms, k);
+                }
+            }
+            this.tlasHandle.buildPacked(this.packed, true, true);
+            this.lastTlas = "update";
+            return;
+        }
         const sceneChanged = version !== this.builtVersion;
         this.builtVersion = version;
         this.builtDynamic = dynamic;
         const used = new Set<GpuGeometry>();
-        const instances: Array<{ blas: GpuAccelStruct; transform: Float32Array; id: number; flags: number }> = [];
+        const entries: Array<{ mesh: ReferenceMesh; blas: GpuAccelStruct; flags: number }> = [];
+        let total = 0;
         this.skipped = 0;
         for (const mesh of meshes) {
             if (mesh.traced === false) { this.skipped += mesh.count; continue; }
@@ -85,29 +142,52 @@ export class SceneAccel {
                 this.lastBlasRefits++;
             }
             used.add(geo);
-            const flags = 1 | (mesh.opaque ? 2 : 4) | (mesh.caster === false ? 8 : 0);
-            for (let i = 0; i < mesh.count; i++) {
-                const record = mesh.start + i;
-                instances.push({ blas, transform: store.subarray(record * INSTANCE_FLOATS, record * INSTANCE_FLOATS + 16), id: record, flags });
-            }
+            entries.push({ mesh, blas, flags: 1 | (mesh.opaque ? 2 : 4) | (mesh.caster === false ? 8 : 0) });
+            total += mesh.count;
         }
         for (const [geo, blas] of this.blas) {
             if (!used.has(geo)) { blas.dispose(); this.blas.delete(geo); }
         }
-        const sameLayout = this.layout.length === instances.length && instances.every((inst, i) => inst.blas === this.layout[i]);
-        if (this.tlasHandle && sameLayout && this.lastBlasBuilds === 0 && instances.length > 0) {
-            this.tlasHandle.build(instances, true);
+        // The instance records are packed into arrays for the TLAS. While the layout of the records is unchanged only the transforms of the
+        // chunks the renderer touched this frame are packed again (a few thousand of 60,000 moving instances cost what they move); anything else repacks all.
+        this.lastFrame = hints ? hints.frame : -1;
+        this.lastLayout = hints ? hints.layout : -1;
+        const transforms = this.transformsBuf.length === total * 12 ? this.transformsBuf : new Float32Array(total * 12);
+        this.transformsBuf = transforms;
+        const ids = new Uint32Array(total), flags = new Uint32Array(total), blasIds = new Float64Array(total);
+        const kOfRecord = new Int32Array(Math.max(1, hints ? hints.records : 1)).fill(-1);
+        let sameLayout = this.layout.length === total;
+        let k = 0;
+        for (const { mesh, blas, flags: f } of entries) {
+            const id = blas.id;
+            for (let i = 0; i < mesh.count; i++, k++) {
+                const record = mesh.start + i;
+                this.packTransform(store, record, transforms, k);
+                blasIds[k] = id;
+                ids[k] = record;
+                flags[k] = f;
+                if (record < kOfRecord.length) kOfRecord[record] = k;
+                if (sameLayout && this.layout[k] !== id) sameLayout = false;
+            }
+        }
+        this.kOfRecord = hints ? kOfRecord : null;
+        this.fastTotal = hints ? total : -1;
+        this.deformedBlas = entries.filter((e) => e.mesh.geo.deformed).map((e) => ({ geo: e.mesh.geo, blas: e.blas }));
+        const packed = { transforms, blas: blasIds, ids, flags };
+        this.packed = packed;
+        if (this.tlasHandle && sameLayout && this.lastBlasBuilds === 0 && total > 0) {
+            this.tlasHandle.buildPacked(packed, true);
             this.lastTlas = "update";
             void sceneChanged;
             return;
         }
-        if (!this.tlasHandle || this.tlasHandle.maxInstances < instances.length) {
+        if (!this.tlasHandle || this.tlasHandle.maxInstances < total) {
             this.tlasHandle?.dispose();
-            this.tlasHandle = GpuAccelStruct.tlas(Math.max(1024, Math.ceil(instances.length * 1.5)), "nova tlas", true);
+            this.tlasHandle = GpuAccelStruct.tlas(Math.max(1024, Math.ceil(total * 1.5)), "nova tlas", true);
         }
-        this.tlasHandle.build(instances);
+        this.tlasHandle.buildPacked(packed);
         this.lastTlas = "build";
-        this.layout = instances.map((inst) => inst.blas);
+        this.layout = Array.from(blasIds);
     }
 
     dispose(): void {
@@ -118,5 +198,11 @@ export class SceneAccel {
         this.builtVersion = -1;
         this.builtDynamic = -1;
         this.layout = [];
+        this.packed = null;
+        this.kOfRecord = null;
+        this.fastTotal = -1;
+        this.deformedBlas = [];
+        this.lastFrame = -1;
+        this.lastLayout = -1;
     }
 }

@@ -45,6 +45,7 @@ const ids = physics.addBodies({ shape: "box", halfExtents: [0.3, 0.3, 0.3], dens
 const index = new Map<number, number>();
 ids.forEach((id, i) => index.set(id, i));
 const bodyMesh = new InstancedMesh(new BoxGeometry(0.6, 0.6, 0.6), new MeshStandardMaterial({ color: 0xd9a066, roughness: 0.7 }), BODIES);
+bodyMesh.traced = false;   // the carpet is left out of the ray traced structure: refitting 50,000 mostly sleeping instances every frame is a rendering cost, not the game thread cost B5 measures (ADR 0018)
 scene.add(bodyMesh);
 const m4 = new Matrix4();
 const q = new Quaternion();

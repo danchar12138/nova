@@ -620,7 +620,30 @@ export class GpuAccelStruct extends GpuObject {
             ids[i] = inst.id;
             flags[i] = inst.flags ?? 0;
         }
-        native.gpuBuildAccelStruct(this.id, { tlas: this.id, transforms, blas, ids, flags, update } as never);
+        this.buildPacked({ transforms, blas, ids, flags }, update);
+    }
+
+    /**
+     * Like {@link build} for a TLAS, from instances already packed into arrays (no per-instance objects: the way to feed tens of thousands of
+     * instances every frame). `transforms` holds 12 numbers per instance (row-major 3x4), `blas` the `id` of each instance's BLAS.
+     * `sameInstances` (with `update`): the instances are the ones of the last full call, only `transforms` is read and the other arrays are not sent.
+     *
+     * @example
+     * tlas.buildPacked({ transforms, blas, ids, flags });                  // full build
+     * tlas.buildPacked({ transforms, blas, ids, flags }, true, true);      // later frames: the objects moved, nothing else changed
+     */
+    buildPacked(packed: { transforms: Float32Array; blas: ArrayLike<number>; ids: Uint32Array; flags: Uint32Array }, update = false, sameInstances = false): void {
+        this.alive("build");
+        if (!this.top) throw new NovaError("NV-GPU-0007", `'${this.name}' is a BLAS: buildPacked is for a TLAS`);
+        if (packed.ids.length > this.maxInstances) {
+            throw new NovaError("NV-GPU-0007", `TLAS '${this.name}' holds ${this.maxInstances} instances, ${packed.ids.length} were given`);
+        }
+        if (sameInstances && update) {
+            // only the transforms travel: the engine keeps the BLAS ids, instance ids and flags of the last full build
+            native.gpuBuildAccelStruct(this.id, { tlas: this.id, transforms: packed.transforms, blas: [], ids: new Uint32Array(0), flags: new Uint32Array(0), update } as never);
+            return;
+        }
+        native.gpuBuildAccelStruct(this.id, { tlas: this.id, transforms: packed.transforms, blas: packed.blas, ids: packed.ids, flags: packed.flags, update } as never);
     }
 }
 

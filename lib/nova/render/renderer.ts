@@ -205,6 +205,9 @@ export class Renderer {
     private refTracer: ReferenceTracer | null = null;
     /** Counts every change of the instance records or materials (the reference renderer rebuilds its acceleration structures when it moves). */
     private sceneChanges = 0;
+    /** Counts the frames that packed the instance records, and the changes of the layout of the records (what the TLAS packing needs to know). */
+    private prepareCount = 0;
+    private layoutChanges = 0;
     private referenceKey = 0;
     private readonly accel = new SceneAccel();
     private giState: GlobalIllumination | null = null;
@@ -304,6 +307,8 @@ export class Renderer {
     private slots: MeshSlot[] = [];
     private touchedChunks = new Uint8Array(0);
     private cachedCasters = new Float32Array(0);
+    /** Position in `cachedCasters` (in records of 4 floats) of every instance record that casts shadows, -1 for the others. */
+    private casterPos = new Int32Array(0);
     private cachedTriangles = 0;
     private forwardCache: Array<{ index: number; indexCount: number; material: Material; center: Vector3; radius: number }> = [];
     private cullCapacity = 0;
@@ -843,6 +848,7 @@ export class Renderer {
         if (signature !== this.materialSignature || !this.materialBuffer) {
             materials.forEach((m, i) => this.resources.packMaterial(m, materialFloats, materialUints, i));
             this.sceneChanges++;
+            this.layoutChanges++;
             this.materialBuffer = growBuffer(this.materialBuffer, materialFloats.byteLength, "nova materials", MATERIAL_FLOATS * 4);
             this.materialBuffer.write(materialFloats);
             this.materialSignature = signature;
@@ -882,6 +888,7 @@ export class Renderer {
         if (this.touchedChunks.length < chunkCount) this.touchedChunks = new Uint8Array(chunkCount + 16);
         const touchedChunks = this.touchedChunks;
         touchedChunks.fill(0);
+        this.prepareCount++;
         const touchChunks = (start: number, count: number): void => {
             for (let c = (start / INSTANCE_CHUNK) | 0, last = ((start + count - 1) / INSTANCE_CHUNK) | 0; c <= last; c++) touchedChunks[c] = 1;
         };
@@ -918,6 +925,7 @@ export class Renderer {
             this.instanceSignature = layoutSignature;
             this.cachedTriangles = triangles;
             this.sceneChanges++;
+            this.layoutChanges++;
             casterChange = forwardChange = true;
         } else {
             for (let d = 0; d < drawables.length; d++) {
@@ -958,7 +966,6 @@ export class Renderer {
                 }
                 if (packed) {
                     this.sceneChanges++;
-                    if (slot.flags & 16) casterChange = true;
                     if (slot.forward) forwardChange = true;
                 }
             }
@@ -977,15 +984,30 @@ export class Renderer {
             let count = 0;
             for (const slot of this.slots) if (slot.flags & 16) count += slot.count;
             const list = new Float32Array(count * 4);
+            const positions = new Int32Array(Math.max(1, this.instanceCount)).fill(-1);
             let o = 0;
             for (const slot of this.slots) {
                 if (!(slot.flags & 16)) continue;
                 for (let i = 0; i < slot.count; i++, o += 4) {
                     const f = (slot.start + i) * INSTANCE_FLOATS + 44;
                     list[o] = store[f]!; list[o + 1] = store[f + 1]!; list[o + 2] = store[f + 2]!; list[o + 3] = store[f + 3]!;
+                    positions[slot.start + i] = o;
                 }
             }
             this.cachedCasters = list;
+            this.casterPos = positions;
+        } else if (incremental) {
+            // Same layout: the casters keep their places in the list, the ones whose record was packed again get their sphere updated.
+            const list = this.cachedCasters, positions = this.casterPos;
+            for (let c = 0, chunks = Math.ceil(this.instanceCount / INSTANCE_CHUNK); c < chunks; c++) {
+                if (!touchedChunks[c]) continue;
+                for (let record = c * INSTANCE_CHUNK, end = Math.min(this.instanceCount, record + INSTANCE_CHUNK); record < end; record++) {
+                    const o = positions[record]!;
+                    if (o < 0) continue;
+                    const f = record * INSTANCE_FLOATS + 44;
+                    list[o] = store[f]!; list[o + 1] = store[f + 1]!; list[o + 2] = store[f + 2]!; list[o + 3] = store[f + 3]!;
+                }
+            }
         }
         if (forwardChange) {
             this.forwardCache = [];
@@ -1280,7 +1302,8 @@ export class Renderer {
             this.refMeshesStamp = this.sceneChanges;
         }
         // Deforming meshes (skinned, morphed) rewrite their vertices every frame: the BLASes of those are refitted.
-        this.accel.update(this.refMeshes, this.instStore, this.sceneChanges, this.hasDeformed ? this.frameIndex + 1 : 0);
+        this.accel.update(this.refMeshes, this.instStore, this.sceneChanges, this.hasDeformed ? this.frameIndex + 1 : 0,
+            { layout: this.layoutChanges, frame: this.prepareCount, touched: this.touchedChunks, chunk: INSTANCE_CHUNK, records: this.instanceCount });
     }
 
     /** Ambient occlusion with bent normals (GTAO) of the opaque surfaces; applied in the lighting pass. */

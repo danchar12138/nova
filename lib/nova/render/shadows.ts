@@ -119,11 +119,19 @@ export class CascadedShadows {
             const snapped = new Vector3().addScaledVector(right, cx).addScaledVector(up, cy).addScaledVector(dir, cz);
             // Depth range along the light: from the farthest relevant caster behind the slice to the slice's far side.
             let tMin = -radius;
+            // Light space coordinates of a caster centre: its dot products with the axes minus those of the cascade centre (hoisted out of the loop).
+            const rxx = right.x, rxy = right.y, rxz = right.z, uxx = up.x, uxy = up.y, uxz = up.z, dxx = dir.x, dxy = dir.y, dxz = dir.z;
+            const sr = snapped.dot(right), su = snapped.dot(up), sd = snapped.dot(dir);
             for (let k = 0; k < casters.length; k += 4) {
-                const rx = casters[k] - snapped.x, ry = casters[k + 1] - snapped.y, rz = casters[k + 2] - snapped.z, cr = casters[k + 3];
-                const lx = rx * right.x + ry * right.y + rz * right.z, ly = rx * up.x + ry * up.y + rz * up.z;
+                const x = casters[k]!, y = casters[k + 1]!, z = casters[k + 2]!, cr = casters[k + 3]!;
+                const reach = radius + cr;
                 // Only casters that overlap the slice laterally can shadow it.
-                if (Math.abs(lx) < radius + cr && Math.abs(ly) < radius + cr) tMin = Math.min(tMin, Math.max(rx * dir.x + ry * dir.y + rz * dir.z - cr, -5000));
+                const lx = x * rxx + y * rxy + z * rxz - sr;
+                if (lx >= reach || lx <= -reach) continue;
+                const ly = x * uxx + y * uxy + z * uxz - su;
+                if (ly >= reach || ly <= -reach) continue;
+                const t = x * dxx + y * dxy + z * dxz - sd - cr;
+                if (t < tMin) tMin = Math.max(t, -5000) < tMin ? Math.max(t, -5000) : tMin;
             }
             const range = radius - tMin;
             const o = c * 16;
