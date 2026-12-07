@@ -4,6 +4,7 @@
 
 - **定版计划书：[docs/PLAN.md](docs/PLAN.md)。** 它是最终目标和验收依据，正文冻结、不得修改（规则见 PLAN §1.6）。
 - **当前阶段：P15（见 PLAN §12.18），发布版本 v1.0.0。** P0–P15 已验收（`docs/acceptance/P00.md` … `P15.md`）。所有阶段完成；之后的工作是维护和按用户需求扩展。
+- **要做某件事时先查任务指南：[docs/howto/](docs/howto/README.md)**（新建与迭代、黄金图、录像、打包、素材、玩法配方；超分与帧生成、渲染模式、Slang、虚拟几何体、性能、设备被移除怎么查）。**用到第三方组件（V8、Slang、Streamline/DLSS、FidelityFX、NRD、DirectStorage、Jolt 等）出问题时先查 [docs/third-party/](docs/third-party/README.md)**：每篇对应 `third_party/VERSIONS.md` 锁定的版本，`nova lint` 保证二者同步；升级依赖必须同步改文档。**还没做到的功能和 ADR 推迟项的现状见 [docs/known-gaps.md](docs/known-gaps.md)。**
 - 当前阶段的范围和验收项见 PLAN §12。不要提前实现后续阶段的功能，除非当前阶段依赖它。
 
 ## 授权（ADR 0001、ADR 0004）
@@ -39,7 +40,7 @@
 | `nova doctor [--json]` | 系统、工具链版本、全部 GPU 的 D3D12 能力、HDR、存储自检 |
 | `nova docs` | 生成 `docs/errors.md`（来源：`engine/core/include/nova/core/error_codes.def`）、`docs/api/index.md`（`lib/nova` 每个模块的导出和各自 JSDoc 的第一句）和 `docs/api/examples.md`（示例与演示的索引） |
 | `nova run [--config X] <项目> [key=value...]` | 运行引擎（含 `inspect=`、`hot=`、`fps=`、`shots=`、`seed=`、`input=`、`record-input=`、`ctl=`；见 `docs/architecture/app.md`），最后一行 stdout 是 JSON 摘要 |
-| `nova check <项目>` | 用 tsc 类型检查项目（退出码 2 并给出 file:line） |
+| `nova check <项目>` | 用 tsc 类型检查项目（有错误时退出码 1，并给出 file:line） |
 | `nova ctl [--project <dir>] <方法> [key=value]` | 控制正在运行的游戏：eval、screenshot、capture、time.*、param.*、scene.*、perf.get、state.hash…（`nova ctl list`；详见 `docs/architecture/ctl.md`）。`nova ctl set <名>=<值> ...` 是 `param.set` 的简写；渲染器的设置是参数 `render.*`（`render.mode=pt`、`render.debug=normal`、`render.gi/ao/ssr/fog/rtShadows/...`，`nova ctl param.list` 列出全部） |
 | `nova test [<项目>] [--filter X] [--golden] [--update-golden]` | C++ 单元测试、项目的 TS 测试（`nova/test`）、FLIP 黄金图 |
 | `nova record <项目> frames=N` | PNG 序列 + 连续帧拼图 + H.264 `video.mp4`（`build/<配置>/bin/nova_mp4.exe`，Windows Media Foundation 编码，源码 `tools/mp4`，不需要 ffmpeg；PATH 上有 ffmpeg 时改用它） |
@@ -84,7 +85,7 @@
 - **容器**：`VirtualGeometry.bake(".nova/vg/x.nvg", [{ kind: "rock"|"knot"|"terrain", seed, triangles }])` 烘焙程序化网格（已有同数量的就跳过；路径必须在 `.nova/` 下）或 `VirtualGeometry.open(路径)`；`new VirtualMesh(几何, 网格序号, 材质, 实例数)`，`setMatrixAt(i, 矩阵)`；一个渲染器只能用一个容器。几何按屏幕误差（1 像素）选簇层级，页由 DirectStorage（没有则 CPU）按需流入页池；`renderer.virtualGeometry.settings`（`errorPixels`、`poolMB`、`backend`、`blocking`…）和 `.stats`。
 - **世界分区**：`new WorldPartition({ cellSize, loadRadius, load(cell) {…可以是 function*…} })`，加入场景后每帧 `world.update(camera.position)`；每帧只在 `budgetMs`（2 ms）内推进加载，卸载超出 `unloadRadius` 的单元格。
 - **显存预算**：`nova.json` 的 `render.vramBudget`（MB，默认 OS 允许的 80%）；超出时先缩小页池，再降分辨率；`renderer.videoMemory` 读数。
-- **限制**：虚拟网格不进光追加速结构/阴影贴图/DDGI（P9/P10 处理）；运动矢量只有相机运动。示例 `31-virtual-geometry`；基准 `bench/scenes/{b3-geometry,world-stream,stream-bench,vram-pressure}`；设计与偏离见 `docs/decisions/0011-p8-virtual-geometry.md`、`docs/architecture/vgeo.md`。
+- **限制**：虚拟网格在光栅里画完整簇层级；光追模式只看到粗代理（见下文「虚拟网格进光追」，`bake` 和 `bakeMeshes` 的容器都有代理）；运动矢量只有相机运动。示例 `31-virtual-geometry`；基准 `bench/scenes/{b3-geometry,world-stream,stream-bench,vram-pressure}`；设计与偏离见 `docs/decisions/0011-p8-virtual-geometry.md`、`docs/architecture/vgeo.md`。
 - **`nova bench`** 现在报告 `frame_ms.p99/max`（墙钟帧间隔）。
 
 **混合光追（P9）**：`nova run <项目> mode=hybrid [denoiser=auto|rr|nrd]`，或 nova.json 的 `"render": { "mode": "hybrid", "denoiser": "nrd" }`。需要 DXR 1.1（没有则回退光栅并报 NV-RENDER-0001）。

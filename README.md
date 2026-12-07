@@ -12,12 +12,30 @@ nova 是一个只面向 Windows PC 的高性能游戏引擎：
 
 - [定版计划书](docs/PLAN.md)：目标、架构、技术栈、阶段与验收标准
 - [AI 开发指南](AGENTS.md)
+- [任务指南：怎么做某件事](docs/howto/README.md)
+- [第三方组件速查（与锁定版本同步）](docs/third-party/README.md)
+- [已知缺口登记](docs/known-gaps.md)
 - [架构决策记录](docs/decisions/)
 - [阶段验收报告](docs/acceptance/)
 
 ## 状态
 
-尚未开始开发，下一步是 P0（仓库与工具链）。
+v1.0.1：P0–P15 全部验收（`docs/acceptance/`），三个旗舰演示在 `demos/`。还没做到的功能见 [docs/known-gaps.md](docs/known-gaps.md)，与计划的偏离见 [docs/decisions/](docs/decisions/)。
+
+## 上手（Windows，NVIDIA RTX 显卡）
+
+需要 Git、Python 3、Visual Studio 2022 的 C++ 工具链和 CMake。
+
+```
+git clone --recurse-submodules <仓库地址>
+cd nova
+nova.cmd fetch    # 从 third_party/vendor/ 解压预编译依赖（V8、Streamline、Slang……），不需要联网
+nova.cmd build    # 构建引擎
+nova.cmd run examples/05-pbr-spheres
+nova.cmd new 3d my-game   # 新建游戏项目
+```
+
+只写 TypeScript 的游戏不需要装 Visual Studio，但需要有人给你编译好的 `nova.exe`。
 
 ## 许可
 

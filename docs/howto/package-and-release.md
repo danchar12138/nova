@@ -1,0 +1,71 @@
+# 打包与发布：package、verify、崩溃符号化、审计
+
+## 目标
+
+把项目做成一个可以直接发给别人的文件夹（在没有编译器、Node、Slang 的电脑上双击就能运行），自检它，留下符号文件以便还原玩家的崩溃报告，并在发行前做依赖审计和许可核对。
+
+## 前置
+
+- 项目 `nova check` 通过，`nova.json` 里有 `name`（决定 exe 名和文件夹名），最好有 `golden` 段（`--verify` 用它的参数和黄金图）。
+- Shipping 配置没构建时 `nova package` 会先构建（`nova build --config shipping`）。
+- 不要在 `--soak` 期间重新打包同一个项目（会覆盖正在跑的 exe，坑 90）。
+
+## 步骤
+
+最短配方：
+
+```
+nova package D:/work/mygame --verify
+# → D:/work/mygame/.nova/package/mygame/mygame.exe   （发这个文件夹）
+```
+
+1. **（可选）填 `nova.json` 的 `package` 段**，全部可选：
+   ```json
+   "package": { "version": "0.3.0", "company": "Orbit Studio", "description": "...", "copyright": "...",
+                "icon": "assets/icon.ico", "frames": 120,
+                "record": [["mode=hybrid"], ["upscaler=dlss"]],
+                "include": ["data/**"], "exclude": ["notes/**"] }
+   ```
+   - `frames`：每次记录运行的帧数（默认 90）；游戏里较晚才出现的东西要更长。
+   - **`record` 参数组**：打包时用 Shipping 引擎从源码把游戏跑若干次（默认参数一次，加上 `record` 的每一组，加上 `golden` 的参数/变体），**只有跑到过的着色器管线才进包**。游戏里有"渲染模式/画质/升采样器"开关或"按某键才出现"的效果，就把各种组合写进 `record`（例子：`demos/hero-combat/nova.json` 写了 `mode=raster`、`mode=pt`、`view=autoplay`、`input=replays/showcase.json`）。漏了的组合在包里会报脚本可见的错误 `is not in the packaged shader cache`，不会静默卡顿（坑 85）。
+   - `include`/`exclude` 是 fnmatch，相对项目目录。默认不进档案：`.ts`、`.slang`、`.md`、`tsconfig.json`、`golden/`、`tests/`、`.nova/`。
+2. **打包**：`nova package <项目> [--out 目录] [--name 名字] [--frames N] [--no-record] [--verify]`。`--no-record` 复用上次的着色器缓存，**改过 Slang 着色器后不要用**（坑 87）。
+3. **`--verify`**：把包复制到临时目录，PATH 只含系统目录，按 `golden` 的参数运行、截取黄金帧。要求：退出码 0、预热完成、无 `(compiled)` 管线、无 error/fatal 日志、画面与 `golden/default.png` 的 FLIP 在限值内。
+4. **包里有什么**（实测 3d 模板，约 250 MB，26 个文件）：`<name>.exe`、`data/game.pak`（脚本、数据、着色器缓存、V8 代码缓存）、`v8*.dll`/`icudtl.dat` 等、`D3D12/D3D12Core.dll`、`sl.*.dll`、`nvngx_dlss*.dll`、`amd_fidelityfx_*.dll`、`dstorage*.dll`、`licenses/THIRD_PARTY.txt`。**不会有** `.ts`/`.slang`/`.pdb`/`slang*.dll`/`dxcompiler.dll`/`d3d12SDKLayers.dll`。包外同级：`<name>.symbols/<name>.pdb`（**不要发给玩家，要自己留存**）、`<name>.package.json`（打包报告）。
+5. **崩溃报告**：包里的游戏崩溃时写 `%LOCALAPPDATA%\<name>\crash\crash-<时间>.txt` 和同名 `.dmp`（minidump，可用 Visual Studio/WinDbg + PDB 打开）。包里没有 PDB，调用栈只有 `模块+偏移`，用保留的符号文件还原：
+   ```
+   nova crash symbolize <crash-*.txt> --pdb <name>.symbols [--out FILE]
+   ```
+   会核对报告头里的 `pdb-guid` 和 `age`，不匹配就拒绝。**发出的每个版本都要留住对应的 `.symbols`**（坑 89）。想演练：`nova run <项目> headless=1 frames=30 crash-test=abort`（还有 `access-violation|terminate|assert|fatal`），报告在 `<项目>/.nova/crash/`。
+6. **审计**：`nova audit --package <包目录> --out D:/work/audit.md`。**一定要带 `--out`**，否则默认覆盖仓库里的 `docs/acceptance/P15-audit.md`。每个文件归类 built/prebuilt/closed/data，检查子模块源码都在；有未分类文件、空子模块或开发专用文件（`slang*`、`dxc*`、`*.pdb`）混入就退出码 1。
+7. **许可核对（发行前必做）**：包里的闭源再分发件是 DLSS 模型（`nvngx_dlss*.dll`）、D3D12 Agility SDK（`D3D12Core.dll`）、DirectStorage（`dstorage*.dll`，`dstoragecore.dll`）。`third_party/VERSIONS.md` 明确警告：这些以及 `third_party/vendor/` 里的压缩包**在仓库公开发布前必须先核对许可**；Streamline 的 `sl.*.dll` 是 NVIDIA 许可，NRD 是 NVIDIA RTX SDK 许可，FreeType 是 FTL。`licenses/THIRD_PARTY.txt` 会随包带出（含 DLSS/Reflex 的许可文本），不要删。
+8. **浸泡测试（只在发布前、人工决定时做）**：`nova package <项目> --soak 7300 [--also <另一个项目>] [--segment 1200]`，运行 2 小时以上，结果写 `docs/acceptance/P14-soak.json`。通过标准：无崩溃、内存/显存增长 < 2%。**会话里不要跑**。
+
+## 怎么确认成功
+
+- 最后一行 JSON `{"nova":"package","result":"ok","exit":0,...,"verify":{"ok":true,"slang_free":true,"compiled_pipelines":0,"warm_up":true,"errors":0,"flip_mean":...,"flip_limit":...}}`（本文流程在 3d 模板的临时副本上实测：`--frames 10 --verify`，约 47 秒，`flip_mean` 0.0）。
+- 在包目录里直接运行 `mygame.exe headless=1 seed=1 frames=20` 退出码 0（实测）；注意它把日志写到 `%LOCALAPPDATA%\<name>\`，不是项目目录。
+- `nova audit` 摘要 `"result":"ok"`、`unclassified: []`、`forbidden: []`。
+- 崩溃演练：`nova crash symbolize` 输出 `resolved: N`，调用栈里出现函数名和 `engine\...cpp:行`（实测 dev 构建 9 帧全部还原）。
+
+## 失败时看哪里
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `verify.ok:false`，`compiled_pipelines` > 0 | 黄金帧用到了记录运行没走到的管线 | 把对应参数写进 `package.record` 或加大 `package.frames`，重新打包 |
+| 运行包时报 `is not in the packaged shader cache` | 同上，玩家路径上有没记录的组合 | 补 `record` 组合；`--verify` 只覆盖黄金帧（坑 85） |
+| `verify` 的 FLIP 超限 | 打包版画面与基线不同 | 先 `nova test <项目> --golden` 看开发版是否也失败；见 [screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md) |
+| 包里读不到 `.nova/…` 下的数据 | 打包版把 `.nova/`、`saves/` 的读写映射到用户数据目录 | 只读资源别放 `.nova/` 下（坑 84） |
+| 包里 `inspect=`/`ctl=` 报错 | Shipping 没有这些选项 | 调试用开发构建；包里只有 `input=`、`seed=`、`frames=` 等 |
+| 报 `slang.dll` 之类找不到 | 新功能在包里走了 Slang 回退（坑 88） | 让该管线进记录运行，或不要在包里创建新管线 |
+| `nova crash symbolize` 拒绝 | PDB 的 GUID/age 与报告不符 | 用打包当时留下的 `.symbols`，不是重新构建后的 PDB |
+| 报告只有 `模块+偏移` | 没传 `--pdb` | 加 `--pdb <name>.symbols` |
+| `nova audit` 失败 | 未分类文件、子模块未检出 | 看摘要的 `unclassified`/`empty_submodules`，`nova fetch` |
+| 打包很久/反复重打 | 每次默认重新记录 | 只改了脚本且未改着色器才用 `--no-record` |
+
+## 相关文档
+
+- [docs/architecture/package.md](../architecture/package.md)（NPK1 档案、着色器缓存与预热、崩溃报告、浸泡、画质预设）、[pitfalls.md](../architecture/pitfalls.md)（84–90）
+- [docs/decisions/0017-p14-packaging.md](../decisions/0017-p14-packaging.md)（偏离：zlib 档案、无加密、无 V8 快照）、[0019-post-1.0-fixes.md](../decisions/0019-post-1.0-fixes.md)（预编译二进制入库、许可提醒）、`third_party/VERSIONS.md`
+- 示例：`demos/*/nova.json`（`package` 段）、`examples/46-quality`（画质预设 `preset=`）
+- 第三方：[streamline](../third-party/streamline.md)、[fidelityfx](../third-party/fidelityfx.md)、[nrd](../third-party/nrd.md)、[agility-sdk](../third-party/agility-sdk.md)、[directstorage](../third-party/directstorage.md)、[v8](../third-party/v8.md)、[dxc](../third-party/dxc.md)、[slang](../third-party/slang.md)、[small-libs](../third-party/small-libs.md)

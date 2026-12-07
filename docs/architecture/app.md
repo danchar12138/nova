@@ -22,9 +22,9 @@
 | `fps=N` | 游戏线程帧率上限（0 = 不限） |
 | `inject=<kind>` | 故障注入，仅 Debug/Dev：sdl-error、d3d-error、device-removed、access-violation、abort、terminate、assert、fatal |
 
-后续阶段的选项（如 `mode=`、`seed=`）在选项解析里被拒绝并提示它们所属的阶段，不会被悄悄忽略。
+未知选项在选项解析里被拒绝并报错，不会被悄悄忽略（`mode=`、`seed=` 等阶段选项已在对应阶段接受，完整列表见 `engine/app/src/options.cpp`）。
 
-`nova.json` 解析 `name`、`entry`、`window.width/height`、`debug.clearColor`；命令行覆盖它。
+`nova.json` 解析 `name`、`entry`、`window.width/height`、`debug.clearColor`、`render`（渲染设置，同名的命令行选项覆盖它）以及 `package`、`bench` 等工具段；命令行覆盖 `nova.json`。
 
 ## 线程模型
 
@@ -35,7 +35,7 @@
 
 ## 摘要字段
 
-`frames`、`shots`、`log`、`adapter`、`startup_ms`、`perf{cpu_ms_p50, gpu_ms_p50, vram_mb}`、`validation{enabled, errors, live_objects, audited}`、`window_closed`、`script{loaded, reloads, faulted, errors}`（有脚本入口时）。`validation.enabled` 是**实际生效**的状态。
+`frames`、`shots`、`log`、`adapter`、`startup_ms`、`perf{cpu_ms_p50, gpu_ms_p50, vram_mb}`、`validation{enabled, errors, live_objects, audited}`、`window_closed`、`script{loads, faulted}`（有脚本入口时）。`validation.enabled` 是**实际生效**的状态。
 
 ## 截图
 

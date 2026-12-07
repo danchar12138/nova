@@ -1,0 +1,31 @@
+# 怎么做：任务向指南
+
+每篇是一个任务的最短可用做法：目标、前置、步骤（命令可直接复制）、怎么确认成功、失败时看哪里。命令、选项和 API 名都对照过代码；文中标"未验证"的是没有实际确认过的。设计原因看 `docs/architecture/` 和 `docs/decisions/`；依赖库本身的行为看 [docs/third-party/](../third-party/README.md)。
+
+## 开发流程
+
+| 指南 | 什么时候看 |
+|---|---|
+| [new-project-and-iterate.md](new-project-and-iterate.md) | 新建项目、热重载、用 `nova ctl` 实时操作和验证 |
+| [screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md) | 截图、黄金图、FLIP 阈值，什么时候可以重新生成黄金图 |
+| [record-video-mp4.md](record-video-mp4.md) | 录像（PNG 序列、拼图、mp4）和确定性回放 |
+| [package-and-release.md](package-and-release.md) | 打包、自检、崩溃符号化、依赖审计、再分发许可 |
+| [assets-gltf-procedural-ai.md](assets-gltf-procedural-ai.md) | glTF 导入与烘焙、程序化素材、AI 素材生成插件、音频格式 |
+| [gameplay-recipes.md](gameplay-recipes.md) | 输入、物理、导航、动画、音频、界面、存档、确定性的短配方 |
+
+## 渲染与 GPU
+
+| 指南 | 什么时候看 |
+|---|---|
+| [upscaling-framegen-reflex.md](upscaling-framegen-reflex.md) | DLSS、FSR、帧生成、Reflex、动态分辨率、界面层 |
+| [render-modes-and-denoisers.md](render-modes-and-denoisers.md) | 光栅、混合、路径追踪的选择；降噪器与调试视图 |
+| [slang-shaders-and-materials.md](slang-shaders-and-materials.md) | 写 Slang 材质、自定义后处理、计算管线 |
+| [virtual-geometry.md](virtual-geometry.md) | 虚拟化几何体的烘焙、流送与显存预算 |
+| [performance-and-vram.md](performance-and-vram.md) | 测性能、找瓶颈、控制显存 |
+| [gpu-device-removed-and-validation.md](gpu-device-removed-and-validation.md) | 验证层报错、设备被移除（DRED）怎么查 |
+
+## 维护
+
+- 改了命令、选项或 API，就改对应的指南；指南和代码矛盾时以代码为准，并修指南。
+- 新任务写成新文件并加到这里。
+- 已知没做到的功能见 [docs/known-gaps.md](../known-gaps.md)。

@@ -1,0 +1,90 @@
+# 怎么烘焙和使用虚拟化几何
+
+## 目标
+
+把高面数网格（程序化的或自己的 `BufferGeometry`）烘焙成 `.nvg` 簇层级容器，用 `VirtualMesh` 画出来，并控制流送后端、页池大小和显存预算。
+
+## 前置
+
+- 需要 mesh shader（`nova doctor` 的 `Mesh Shader Tier 1`）。
+- 容器文件必须写在 `<项目>/.nova/` 下，否则抛 `NV-ASSET-0002`（`virtual geometry containers are written under <project>/.nova/`）。
+- 一个渲染器只能画**一个**容器（`NV-RENDER-0003`），所以把所有网格烘焙进同一个容器，用网格序号区分。
+- 默认流送后端是 DirectStorage（`dstorage.dll` 在 exe 旁，缺失自动走 CPU）。
+
+## 步骤
+
+1. 程序化网格（`kind`: `"rock" | "knot" | "terrain"`）。已有同数量网格的容器就跳过烘焙：
+
+   ```ts
+   import { Matrix4, MeshStandardMaterial, Renderer, Scene, VirtualGeometry, VirtualMesh } from "nova";
+   const renderer = new Renderer();
+   const scene = new Scene();
+   const geo = VirtualGeometry.bake(".nova/vg/rocks.nvg", [
+       { kind: "terrain", seed: 3, triangles: 1_500_000 },
+       { kind: "rock", seed: 5, triangles: 400_000 },
+   ]);
+   scene.add(new VirtualMesh(geo, 0, new MeshStandardMaterial({ color: 0x7c8a55 })));          // 网格序号 0
+   const rocks = new VirtualMesh(geo, 1, new MeshStandardMaterial({ color: 0x8a8378 }), 24);   // 24 个实例
+   rocks.setMatrixAt(0, new Matrix4().makeTranslation(3, 0, 0));
+   scene.add(rocks);
+   ```
+
+2. 自己的网格（glTF 导入的、生成的）用 `bakeMeshes`。每个几何要有 `position`（float3）和索引；`normal`、`uv` 在**所有**几何都有时才使用。文件名带内容哈希，改了网格会烘焙新文件，旧文件要手动清理 `.nova/vg`：
+
+   ```ts
+   import { TorusKnotGeometry } from "nova";
+   const geo = VirtualGeometry.bakeMeshes(".nova/vg/torus.nvg", [new TorusKnotGeometry(1, 0.3, 400, 64)]);
+   scene.add(new VirtualMesh(geo, 0, new MeshStandardMaterial()));
+   ```
+
+   也可以 `VirtualGeometry.open(路径)` 打开已有容器（没有光追代理，见下）。烘焙选项 `{ compress?: boolean; threads?: number }`，压缩默认开（GDeflate）。
+3. 调整运行时设置（`renderer.virtualGeometry.settings`，也可写 nova.json 的 `"render": { "virtualGeometry": { "poolMB": 2048 } }`）：
+
+   | 设置 | 默认 | 含义 |
+   |---|---|---|
+   | `errorPixels` | 1 | 簇的简化误差投影到这么多像素以内就画；调大更快更粗 |
+   | `poolMB` | 0 | 页池大小（MB），0 = 显存预算 − 当前使用 − 1 GB 余量，上限 4 GB − 128 KB 和容器大小 |
+   | `backend` | `"auto"` | `"auto"｜"directstorage"｜"cpu"`，nova.json 键 `render.vgBackend` |
+   | `maxLoadsPerFrame` / `maxPending` | 32 / 64 | 每帧开始和在途的页加载数，别调大（pitfalls 54） |
+   | `evictAfterFrames` | 8 | 页多少帧不用后可被淘汰 |
+   | `blocking` | false | 每帧等所有请求的页，用于确定性截图和黄金图（示例 31）；很慢 |
+   | `occlusionCulling` | true | 两遍 HZB 遮挡剔除 |
+
+4. 显存预算：nova.json `"render": { "vramBudget": 6144 }`（MB；0 或不写 = OS 允许的 80%），脚本 `renderer.vramBudget = 6144`。每 16 帧查询 DXGI；超出时**先缩小页池**（画面短暂退回较粗的层级），不够再把渲染分辨率每步乘 0.85（不低于 0.35），余量回到预算的 80% 以下后恢复。`renderer.frameBudget > 0` 时不做降分辨率这一步。读数：`renderer.videoMemory`（`usageMB`、`budgetMB`、`degraded`）。
+5. 世界很大时用 `WorldPartition` 分块加载（每帧加载预算 `budgetMs` 2 ms），用法见基准场景 `bench/scenes/world-stream`。
+
+## 怎么确认成功
+
+- 烘焙日志：`virtual geometry: baked 3 meshes, 2.3M triangles, ... MB in ... s`（已存在时没有这行）。示例 31 还打印 `container: N meshes, P pages, ...`。
+- `renderer.virtualGeometry.stats`（读回晚两帧）：`clusters`、`triangles` 大于 0；`backend` 是 `"directstorage"` 或 `"cpu"`；镜头停下后 `stableFrames` 持续增长、`pendingLoads` 归零说明流送稳定；`blocked` 持续为大数说明想要的页没进来；`overflow` 应为 false。
+- `nova ctl eval code="JSON.stringify(__novaRenderer.virtualGeometry.stats)"`，以及 `__novaRenderer.videoMemory`。
+- 池缩小时日志：`virtual geometry: the page pool shrank from A MB to B MB (video memory budget)`；池小于容器时：`... MB of pages stream through a ... MB pool`。
+- 压测：`python tools/nova.py bench bench/scenes/vram-pressure runs=1 frames=1500 windowed=1 upscaler=dlss quality=quality`（场景注释里的命令）。
+
+## 当前的限制（以代码为准）
+
+- **光栅模式**：虚拟网格不进 TLAS，所以光追阴影、光追反射和 DDGI 探针光线都看不到它（`renderer.ts` 只在 hybrid/pt 加入代理）。阴影贴图在任何模式下都看不到虚拟网格。
+- **hybrid 和 pt 模式**：经 `VirtualMesh.rayProxy()` 的约 8192 个三角形的粗代理（`rayOnly`，只被光线看到）进入加速结构（DDGI 探针光线也追踪这个 TLAS，按代码推断能看到代理，未验证）。**`bake` 和 `bakeMeshes` 烘焙的容器有代理，`open` 打开的没有**（ADR 0019 第 6 条加入了 `bakeMeshes`；AGENTS.md 和 vgeo.md 的旧句子还只写 `bake`）。代理与簇层级有几何差，粗糙边缘可能有自阴影。
+- 运动矢量只有相机运动（运动的实例没有自身运动模糊）；实例每次改动整体重新打包；没有软光栅、虚拟纹理、VRS。
+- 一次性被其他进程挤走 1 GB 以上显存会有约 0.4 秒卡顿（系统换页），逐步施压则没有（ADR 0011 第 10 条）。
+
+## 失败时看哪里
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `NV-ASSET-0002` | 容器路径不在 `.nova/` 下 | 改成 `.nova/vg/x.nvg` |
+| `NV-RENDER-0003` | 用了第二个容器，或网格序号越界 | 合并成一个容器；序号小于 `geo.meshCount` |
+| `NV-ASSET-0001` | `bakeMeshes` 的几何没有 `position` 或为空数组 | 检查几何 |
+| 模型在 hybrid/pt 里没有阴影、反射 | 用 `open` 打开（无代理），或在光栅模式 | 改用 `bake`/`bakeMeshes`，或接受限制 |
+| 画面很粗不变细 | 页池太小、`backend` 慢、`blocked` 大 | 调 `poolMB`，看 `stats.pendingLoads`；DirectStorage 约 9 GB/s，CPU 约 0.7 GB/s |
+| 池缩小、画面退回粗层级 | 超出 `vramBudget` | 提高预算或减小场景；看 `videoMemory.degraded` |
+| 设备被移除，DRED 停在操作类型 36 | DirectStorage GDeflate 间歇挂起 | `"vgBackend": "cpu"`，见 gpu-device-removed-and-validation.md |
+| 改了 `nova.json` 的 `virtualGeometry` 无效 | 键必须在 `render` 段内 | `"render": { "virtualGeometry": { ... } }` |
+
+## 相关文档
+
+- `docs/architecture/vgeo.md`、`docs/architecture/render.md`（虚拟化几何、EnvData 槽 19）
+- `docs/decisions/0011-p8-virtual-geometry.md`、`0013-p10-path-tracing.md`（代理）、`0019-post-1.0-fixes.md`
+- `docs/errors.md`（`NV-RENDER-0003`、`NV-ASSET-0001`、`NV-ASSET-0002`）、`docs/architecture/pitfalls.md`（48 到 51、54）
+- `docs/third-party/directstorage.md`、`docs/third-party/agility-sdk.md`
+- 示例 `examples/31-virtual-geometry`；基准 `bench/scenes/{b3-geometry,world-stream,stream-bench,vram-pressure}`

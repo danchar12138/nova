@@ -73,7 +73,7 @@ def check_hygiene(root, findings):
     """UTF-8 without BOM; LF line endings except .cmd/.bat (PLAN section 13.1)."""
     for path in repo_files(root):
         if not path.is_file() or path.suffix.lower() in {".png", ".jpg", ".exr", ".ktx2", ".glb", ".wav", ".ogg",
-                                                       ".ttf", ".otf", ".ico", ".dll", ".exe"}:
+                                                       ".ttf", ".otf", ".ico", ".dll", ".exe", ".mp4"}:
             continue
         rel = path.relative_to(root).as_posix()
         if rel.startswith("third_party/vendor/"):
@@ -155,6 +155,63 @@ def check_open_pipeline(root, findings):
                 findings.append(("open-pipeline", f"{rel} names a shader file; render passes are written in lib/nova/render, not in C++"))
 
 
+# VERSIONS.md rows whose binary is pinned in third_party/downloads.json: the version in the row must be the version of the pinned files.
+BINARY_ROWS = {
+    "V8": ("v8", "v8-redist"), "Slang": ("slang",), "DirectX Shader Compiler": ("dxc",), "esbuild": ("esbuild",),
+    "Node.js": ("node",), "TypeScript": ("typescript",), "DirectStorage": ("directstorage",),
+    "D3D12 Agility SDK": ("agility",), "NVIDIA Streamline": ("streamline",), "AMD FidelityFX": ("fidelityfx",),
+}
+DOC_MARKER_RE = re.compile(r'<!--\s*nova-third-party:\s*row="([^"]+)"\s*version="([^"]+)"\s*-->')
+
+
+def versions_rows(root):
+    """(name, version cell) for every dependency row of third_party/VERSIONS.md."""
+    rows = []
+    for line in (root / "third_party" / "VERSIONS.md").read_text(encoding="utf-8").splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if line.startswith("|") and len(cells) >= 3 and cells[0] not in ("名称", "") and not set(cells[0]) <= {"-"}:
+            rows.append((cells[0], cells[1]))
+    return rows
+
+
+def check_third_party_docs(root, findings):
+    """docs/third-party/*.md summarise the dependencies at the exact pinned version. Every doc carries
+    `<!-- nova-third-party: row="..." version="..." -->` markers that must match third_party/VERSIONS.md, every row of
+    VERSIONS.md must be covered by a doc, and a binary's version must be the one pinned in third_party/downloads.json.
+    Upgrading a dependency therefore fails lint until its summary is revisited (docs/third-party/README.md)."""
+    rows = versions_rows(root)
+    docs_dir = root / "docs" / "third-party"
+    covered = set()
+    for path in sorted(docs_dir.glob("*.md")) if docs_dir.is_dir() else []:
+        if path.name == "README.md":
+            continue
+        rel = path.relative_to(root).as_posix()
+        markers = DOC_MARKER_RE.findall(path.read_text(encoding="utf-8"))
+        if not markers:
+            findings.append(("third-party-docs", f"{rel}: no `<!-- nova-third-party: row=\"...\" version=\"...\" -->` marker"))
+        for row, version in markers:
+            match = [r for r in rows if r[0].startswith(row)]
+            if not match:
+                findings.append(("third-party-docs", f"{rel}: marker row \"{row}\" matches no row of third_party/VERSIONS.md"))
+                continue
+            name, pinned = match[0]
+            covered.add(name)
+            if version not in pinned:
+                findings.append(("third-party-docs", f"{rel}: documents {row} {version} but third_party/VERSIONS.md pins \"{pinned}\"; update the doc (see docs/third-party/README.md)"))
+    for name, _ in rows:
+        if name not in covered:
+            findings.append(("third-party-docs", f"third_party/VERSIONS.md row \"{name}\" has no summary in docs/third-party/ (add a marker to the doc that covers it)"))
+    manifest = json.loads((root / "third_party" / "downloads.json").read_text(encoding="utf-8"))["downloads"]
+    for name, pinned in rows:
+        entries = BINARY_ROWS.get(name)
+        if not entries:
+            continue
+        text = json.dumps([e for e in manifest if e["name"] in entries])
+        token = pinned.replace("提交 ", "").split("（")[0].split(" ")[0].lstrip("v")
+        if token not in text:
+            findings.append(("third-party-docs", f"third_party/VERSIONS.md says {name} {pinned} but third_party/downloads.json pins other files ({'/'.join(entries)}); the two must agree"))
+
+
 def lint(root=None):
     """Returns (findings, skipped). findings is a list of (rule, message)."""
     root = root or REPO
@@ -164,6 +221,7 @@ def lint(root=None):
     check_dependencies(root, layers, findings)
     check_error_table(root, findings)
     check_open_pipeline(root, findings)
+    check_third_party_docs(root, findings)
     check_hygiene(root, findings)
     findings.extend(check_clang_format(root, skipped))
     findings.extend(check_typescript(root, skipped))

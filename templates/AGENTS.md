@@ -13,7 +13,7 @@
 
 | 命令 | 作用 |
 |---|---|
-| `nova check <项目>` | 类型检查（退出码 2，给出 file:line）。改完代码先跑它 |
+| `nova check <项目>` | 类型检查（有错误时退出码 1，给出 file:line）。改完代码先跑它 |
 | `nova run <项目> [key=value...]` | 运行。无窗口截图：`headless=1 frames=60 autoshot=30`（截图在 `.nova/shots/`）；`seed=1` 确定性；`input=replays/x.json` 重放输入；`mode=hybrid\|pt\|reference` 渲染模式 |
 | `nova test <项目> [--filter X] [--golden]` | 项目的测试；`--golden` 对比 `golden/default.png`（`--update-golden` 重新生成） |
 | `nova ctl --project <项目> <方法> [key=value]` | 控制正在运行的游戏：`screenshot`、`eval code="..."`、`param.list`、`set 名=值`、`time.pause/step`、`perf.get`、`log.tail`、`state.hash`。`nova ctl list` 列出全部 |
@@ -30,8 +30,9 @@
 1. **类型和 JSDoc 就是文档**：`import { ... } from "nova"` 的全部导出在 `{{engine}}/lib/nova/`（每个模块一个文件，`index.ts` 汇总；公共 API 都有带单位的 JSDoc）。在编辑器里跳转，或直接读对应文件。
 2. **API 索引**：`{{engine}}/docs/api/index.md`（每个模块的导出和一句话说明，`nova docs` 生成）。
 3. **示例索引**：`{{engine}}/docs/api/examples.md`（`examples/` 和 `demos/` 每个项目做什么）；示例本身可运行，是首选的写法参考。三维场景用 Three.js 风格 API，与 Three.js 的差异见 `{{engine}}/docs/api/three-differences.md`。
-4. **模块说明**：`{{engine}}/docs/architecture/<模块>.md`（render、physics、nav、anim、audio、ui、input、ctl…）。`{{engine}}/AGENTS.md` 是引擎总览。
-5. **错误码**：日志和异常里的 `NV-XXX-NNNN` 在 `{{engine}}/docs/errors.md`，带修复建议。
+4. **任务指南与第三方组件**：`{{engine}}/docs/howto/README.md`（怎么做某件事：黄金图、录像、打包、超分、Slang、性能、设备被移除……）；`{{engine}}/docs/third-party/README.md`（V8、Slang、Streamline 等依赖的速查，对应引擎锁定的版本）。
+5. **模块说明**：`{{engine}}/docs/architecture/<模块>.md`（render、physics、nav、anim、audio、ui、input、ctl…）。`{{engine}}/AGENTS.md` 是引擎总览。
+6. **错误码**：日志和异常里的 `NV-XXX-NNNN` 在 `{{engine}}/docs/errors.md`，带修复建议。
 
 ## 约定
 
