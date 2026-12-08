@@ -3211,6 +3211,47 @@ void fn_navRebuild(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_navAddObstacle(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 5) {
+        typeError(c, "navAddObstacle(id, shape, center, size, yaw) needs 5 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navAddObstacle(id)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "navAddObstacle(shape)")) return;
+    std::array<float, 3> a2{};
+    if (!fromJs(c, args[2], a2, "navAddObstacle(center)")) return;
+    std::array<float, 3> a3{};
+    if (!fromJs(c, args[3], a3, "navAddObstacle(size)")) return;
+    double a4{};
+    if (!fromJs(c, args[4], a4, "navAddObstacle(yaw)")) return;
+    auto r = api::navAddObstacle(a0, a1, a2, a3, a4);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_navRemoveObstacle(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "navRemoveObstacle(id, obstacle) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "navRemoveObstacle(id)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "navRemoveObstacle(obstacle)")) return;
+    auto r = api::navRemoveObstacle(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
 void fn_navFindPath(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 4) {
@@ -4793,6 +4834,8 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "navBuild"), v8::Function::New(context, fn_navBuild).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navDestroy"), v8::Function::New(context, fn_navDestroy).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navRebuild"), v8::Function::New(context, fn_navRebuild).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navAddObstacle"), v8::Function::New(context, fn_navAddObstacle).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "navRemoveObstacle"), v8::Function::New(context, fn_navRemoveObstacle).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navFindPath"), v8::Function::New(context, fn_navFindPath).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navNearestPoint"), v8::Function::New(context, fn_navNearestPoint).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "navRaycast"), v8::Function::New(context, fn_navRaycast).ToLocalChecked()).Check();

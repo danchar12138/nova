@@ -94,6 +94,12 @@ public:
     /// Replaces the geometry of navmesh `id` and re-bakes the tiles that overlap the box [bmin, bmax]. Returns the number of tiles baked.
     Result<uint32_t> rebuild(uint32_t id, const std::vector<float>& vertices, const std::vector<uint32_t>& indices, const std::array<float, 3>& bmin, const std::array<float, 3>& bmax);
 
+    /// Carves an obstacle out of the mesh and re-bakes the tiles it touches. shape 0 = box (`size` = half extents x y z, `yaw` radians around y), 1 = cylinder
+    /// (`size` = radius, half height, unused). `center` is the middle of the shape. Returns the obstacle id.
+    Result<uint32_t> addObstacle(uint32_t id, uint32_t shape, const std::array<float, 3>& center, const std::array<float, 3>& size, float yaw);
+    /// Removes an obstacle and re-bakes the tiles it touched.
+    Result<void> removeObstacle(uint32_t id, uint32_t obstacle);
+
     Result<NavPath> findPath(uint32_t id, const std::array<float, 3>& start, const std::array<float, 3>& end, const std::array<float, 3>& extents) const;
     Result<NavPoint> nearestPoint(uint32_t id, const std::array<float, 3>& point, const std::array<float, 3>& extents) const;
     Result<NavRaycast> raycast(uint32_t id, const std::array<float, 3>& start, const std::array<float, 3>& end, const std::array<float, 3>& extents) const;

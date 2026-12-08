@@ -76,9 +76,9 @@ function toHalf(v: number): number {
  *
  * @example
  * const table = new Array<number>(10).fill(0xffffffff);
- * table[TEX_BASE_COLOR] = baseColorHeapIndex;   // the other slots: TEX_METAL_ROUGH, TEX_NORMAL, TEX_OCCLUSION, TEX_EMISSIVE, ...
+ * table[TEX_BASE_COLOR] = baseColorHeapIndex;   // the other slots: TEX_METAL_ROUGH, TEX_NORMAL, TEX_OCCLUSION, TEX_EMISSIVE, TEX_COAT, TEX_LAYER, TEX_SHEEN ...
  */
-export const TEX_BASE_COLOR = 0, TEX_METAL_ROUGH = 1, TEX_NORMAL = 2, TEX_OCCLUSION = 3, TEX_EMISSIVE = 4, TEX_COAT = 5, TEX_HEIGHT = 6, TEX_DETAIL_NORMAL = 7;
+export const TEX_BASE_COLOR = 0, TEX_METAL_ROUGH = 1, TEX_NORMAL = 2, TEX_OCCLUSION = 3, TEX_EMISSIVE = 4, TEX_COAT = 5, TEX_HEIGHT = 6, TEX_DETAIL_NORMAL = 7, TEX_LAYER = 8, TEX_SHEEN = 9;
 const TEX_SLOTS = 10;
 const SHADING_MODELS: Record<string, number> = { standard: 0, skin: 1, hair: 2, eye: 3, cloth: 4 };
 
@@ -295,6 +295,9 @@ export class GpuSceneResources {
                 thinMin = material.iridescenceThicknessRange[0]; thinMax = material.iridescenceThicknessRange[1];
                 specularWeight = material.specularIntensity;
                 specularColor = [material.specularColor.r, material.specularColor.g, material.specularColor.b];
+                slots[TEX_COAT] = material.clearcoatMap ?? material.clearcoatRoughnessMap;
+                slots[TEX_LAYER] = material.layerMap;
+                slots[TEX_SHEEN] = material.sheenMap;
             }
         } else if (material instanceof OpenPBRMaterial) {
             base = [material.baseColor.r * material.baseWeight, material.baseColor.g * material.baseWeight, material.baseColor.b * material.baseWeight, material.geometryOpacity];
@@ -341,8 +344,8 @@ export class GpuSceneResources {
             outU[f + 30 + slot] = tex && gpu ? this.getSampler(tex).index : 0;
             const o = f + 40 + slot * 4;
             if (tex && gpu) {
-                // Rotation is not representable in the scale+offset transform; only axis-aligned UV transforms are supported.
                 out[o] = tex.repeat[0]; out[o + 1] = tex.repeat[1]; out[o + 2] = tex.offset[0]; out[o + 3] = tex.offset[1];
+                out[f + 116 + slot] = tex.rotation;   // MaterialData.uvRot: uv' = offset + R(rotation) * (repeat * uv), the glTF KHR_texture_transform order
             } else {
                 out[o] = 1; out[o + 1] = 1;
             }

@@ -69,6 +69,7 @@
 | 功能 | 在哪里 | 做什么 |
 |---|---|---|
 | 参考路径追踪器 | `reference.ts`、`pathtrace.slang`、`rtscene.slang` | 累积式路径追踪（DXR 1.1 内联光线查询），支持 P4 的材质子集、全部灯光类型、环境光和 IES；相机、灯光或场景变化会清零累积。`spp=N` 收敛后退出；`render.sampleOffset` 换一段采样序号，得到独立的估计（P7-3 用）。固定机位的场景（`view=`）才能收敛：轨道相机和随时间变化的光照函数永远不会收敛。蒙皮网格不进追踪（需要 GPU 变形后的顶点）。 |
+| 材质扩展贴图 | `pbr.slang`、`common.slang`、`gpuscene.ts` | `MaterialData` 的纹理槽 5/8/9 是打包的清漆、层（透射/虹彩/镜面）、光泽贴图，`applyMaterialLayerTextures` 逐像素乘因子；`uvRot[3]`（原 `modelParams2`、`reserved`）存每槽的 `KHR_texture_transform` 旋转，所有采样处走 `matSlotUv`。 |
 | DDGI | `ddgi.ts`、`ddgi_trace/blend.slang`、`ddgidata.slang` | 相机跟随的 3 级探针网格（间距 3 m、×4、×4；每级 24×12×24），每探针每帧 64 条光线，八面体编码的辐照度（8×8）和可见度（12×12）图集，滞后 0.97；环形寻址，探针格变化时重置；第 c 级每 2^c 帧更新一次。漫反射间接光、天空可见度（给镜面遮蔽）都读它。`renderer.gi`。 |
 | GTAO | `ao.ts`、`gtao*.slang` | 线性深度 → 切片地平线搜索（含弯曲法线）→ 5×5 深度感知模糊；多次反弹近似在 resolve 里。`renderer.ao`。 |
 | 反射 | `rtreflect.slang`（光追）、`ssr.ts` + `ssr.slang` + `hiz.slang`（回退） | 有光追硬件：每像素一条 GGX 可见法线采样的光线（粗糙度 < 0.65，0.5–0.65 渐隐到探针和环境光），命中点用直接光 + DDGI 着色。无光追或 `rayTracedReflections = false`：**分层 SSR**——深度的 Hi-Z 金字塔（保留最近值）上行进，空格子在粗层级跳过，到表面附近回到第 0 层；颜色取自上一帧（按世界位置重投影）。`renderer.rayTracedReflections`、`renderer.ssr`。 |

@@ -1071,6 +1071,16 @@ export interface Native {
    */
   navRebuild(id: number, vertices: number[], indices: number[], boundsMin: [number, number, number], boundsMax: [number, number, number]): number;
   /**
+   * Carves a dynamic obstacle (shape 0 = box: `size` is the half extents, `yaw` radians; 1 = cylinder: `size` is radius, half height) out of the mesh and re-bakes the tiles it touches; returns the obstacle id.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navAddObstacle(id: number, shape: number, center: [number, number, number], size: [number, number, number], yaw: number): number;
+  /**
+   * Removes an obstacle and re-bakes the tiles it touched.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  navRemoveObstacle(id: number, obstacle: number): void;
+  /**
    * Shortest path between two points; each end is snapped to the mesh within `extents` (half size of the search box, metres).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */

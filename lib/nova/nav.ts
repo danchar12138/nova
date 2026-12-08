@@ -60,6 +60,17 @@ export function collectTriangles(objects: Object3D[]): TriangleSoup {
     return { vertices, indices };
 }
 
+/**
+ * A dynamic obstacle of a navigation mesh: a box (half extents, optional yaw) or a vertical cylinder; `center` is the middle of the shape in metres.
+ *
+ * @example
+ * const box: NavObstacle = { shape: "box", center: [0, 1, 0], halfExtents: [1, 1, 1], yaw: 0.5 };
+ * const post: NavObstacle = { shape: "cylinder", center: [2, 1, 0], radius: 0.3, height: 2 };
+ */
+export type NavObstacle =
+    | { shape: "box"; center: Vec3; halfExtents: Vec3; yaw?: number }
+    | { shape: "cylinder"; center: Vec3; radius: number; height: number };
+
 /** Result of `NavMesh.findPath`. */
 export interface Path {
     /** False when there is no connection or an end is off the mesh. */
@@ -101,6 +112,28 @@ export class NavMesh {
      */
     rebuild(geometry: TriangleSoup, min: Vec3, max: Vec3): number {
         return native.navRebuild(this.id, geometry.vertices, geometry.indices, min, max);
+    }
+
+    /**
+     * Carves a dynamic obstacle out of the mesh: the tiles it touches are re-baked at once (agent radius included), so paths and `Crowd` agents route around it from the next frame.
+     * A box is axis aligned unless `yaw` (radians around y) is set; `center` is the middle of the shape. Obstacles keep their ids until removed and are part of the deterministic bake.
+     * @returns the obstacle id for {@link NavMesh.removeObstacle}.
+     *
+     * @example
+     * const nav = NavMesh.build(floor);
+     * const wall = nav.addObstacle({ shape: "box", center: [0, 1, 0], halfExtents: [0.25, 1, 4] });
+     * const crate = nav.addObstacle({ shape: "cylinder", center: [3, 0.5, 2], radius: 0.6, height: 1 });
+     * nav.removeObstacle(wall);   // the door opens
+     */
+    addObstacle(obstacle: NavObstacle): number {
+        const yaw = obstacle.shape === "box" ? obstacle.yaw ?? 0 : 0;
+        const size: Vec3 = obstacle.shape === "box" ? obstacle.halfExtents : [obstacle.radius, obstacle.height / 2, 0];
+        return native.navAddObstacle(this.id, obstacle.shape === "box" ? 0 : 1, obstacle.center, size, yaw);
+    }
+
+    /** Removes an obstacle added with {@link NavMesh.addObstacle} and re-bakes the tiles it touched. */
+    removeObstacle(id: number): void {
+        native.navRemoveObstacle(this.id, id);
     }
 
     /** Shortest path; each end is snapped to the mesh within `extents` (default 2 x 4 x 2 m). */

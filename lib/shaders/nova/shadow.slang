@@ -43,8 +43,7 @@ void psMain(VsOut i)
         float alpha = m.baseColor.a;
         if (m.tex[kTexBaseColor] != kInvalid)
         {
-            float4 s = m.uvTransform[kTexBaseColor];
-            alpha *= texture2D(m.tex[kTexBaseColor]).Sample(samplerState(m.sampler[kTexBaseColor]), i.uv * s.xy + s.zw).a;
+            alpha *= texture2D(m.tex[kTexBaseColor]).Sample(samplerState(m.sampler[kTexBaseColor]), matSlotUv(m, kTexBaseColor, i.uv)).a;
         }
         if (alpha < m.alphaCutoff)
             discard;

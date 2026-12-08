@@ -17,6 +17,10 @@ Result<void> navDestroy(uint32_t id) { return nav().destroy(id); }
 Result<uint32_t> navRebuild(uint32_t id, const std::vector<float>& vertices, const std::vector<uint32_t>& indices, const std::array<float, 3>& boundsMin, const std::array<float, 3>& boundsMax) {
     return nav().rebuild(id, vertices, indices, boundsMin, boundsMax);
 }
+Result<uint32_t> navAddObstacle(uint32_t id, uint32_t shape, const std::array<float, 3>& center, const std::array<float, 3>& size, double yaw) {
+    return nav().addObstacle(id, shape, center, size, static_cast<float>(yaw));
+}
+Result<void> navRemoveObstacle(uint32_t id, uint32_t obstacle) { return nav().removeObstacle(id, obstacle); }
 Result<nav::NavPath> navFindPath(uint32_t id, const std::array<float, 3>& start, const std::array<float, 3>& end, const std::array<float, 3>& extents) { return nav().findPath(id, start, end, extents); }
 Result<nav::NavPoint> navNearestPoint(uint32_t id, const std::array<float, 3>& point, const std::array<float, 3>& extents) { return nav().nearestPoint(id, point, extents); }
 Result<nav::NavRaycast> navRaycast(uint32_t id, const std::array<float, 3>& start, const std::array<float, 3>& end, const std::array<float, 3>& extents) { return nav().raycast(id, start, end, extents); }

@@ -26,6 +26,14 @@ Result<void> navDestroy(uint32_t id);
 Result<uint32_t> navRebuild(uint32_t id, const std::vector<float>& vertices, const std::vector<uint32_t>& indices, const std::array<float, 3>& boundsMin, const std::array<float, 3>& boundsMax);
 
 // @fn
+/// Carves a dynamic obstacle (shape 0 = box: `size` is the half extents, `yaw` radians; 1 = cylinder: `size` is radius, half height) out of the mesh and re-bakes the tiles it touches; returns the obstacle id.
+Result<uint32_t> navAddObstacle(uint32_t id, uint32_t shape, const std::array<float, 3>& center, const std::array<float, 3>& size, double yaw);
+
+// @fn
+/// Removes an obstacle and re-bakes the tiles it touched.
+Result<void> navRemoveObstacle(uint32_t id, uint32_t obstacle);
+
+// @fn
 /// Shortest path between two points; each end is snapped to the mesh within `extents` (half size of the search box, metres).
 Result<nav::NavPath> navFindPath(uint32_t id, const std::array<float, 3>& start, const std::array<float, 3>& end, const std::array<float, 3>& extents);
 

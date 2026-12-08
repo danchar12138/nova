@@ -117,10 +117,36 @@ struct MaterialData
     float4 sssColor;         // rgb: subsurface (multiple scattering) color, w: subsurface radius (m, mean free path)
     float4 detail;           // x: height scale (uv units at full height), y: detail normal scale, z: detail uv tiling, w: coat ior
     float4 modelParams;      // shading model specific (hair: x shift, y azimuthal roughness; eye: x iris depth, y iris radius, z cornea ior)
-    float4 modelParams2;
-    float4 reserved[2];
+    float4 uvRot[3];         // KHR_texture_transform rotation (radians) of slot s in uvRot[s / 4][s % 4]; 0 = none
 };
-static const uint kTexBaseColor = 0u, kTexMetalRough = 1u, kTexNormal = 2u, kTexOcclusion = 3u, kTexEmissive = 4u, kTexCoat = 5u, kTexHeight = 6u, kTexDetailNormal = 7u, kTexSubsurface = 8u;
+// kTexCoat: r clear coat weight, g clear coat roughness. kTexLayer: r transmission, b iridescence, a specular weight (all multiply the factors).
+// kTexSheen: rgb sheen color, a sheen roughness (multiply the factors).
+static const uint kTexBaseColor = 0u, kTexMetalRough = 1u, kTexNormal = 2u, kTexOcclusion = 3u, kTexEmissive = 4u, kTexCoat = 5u, kTexHeight = 6u, kTexDetailNormal = 7u, kTexLayer = 8u, kTexSheen = 9u;
+/// The uv of texture slot `slot`: glTF KHR_texture_transform (offset + rotation * (scale * uv)).
+float2 matSlotUv(MaterialData m, uint slot, float2 uv)
+{
+    float4 t = m.uvTransform[slot];
+    float2 p = uv * t.xy;
+    float a = m.uvRot[slot >> 2u][slot & 3u];
+    if (a != 0.0)
+    {
+        float c = cos(a), s = sin(a);
+        p = float2(c * p.x - s * p.y, s * p.x + c * p.y);
+    }
+    return p + t.zw;
+}
+/// A uv derivative (screen space gradient) through the same transform (without the offset).
+float2 matSlotDuv(MaterialData m, uint slot, float2 d)
+{
+    float2 p = d * m.uvTransform[slot].xy;
+    float a = m.uvRot[slot >> 2u][slot & 3u];
+    if (a != 0.0)
+    {
+        float c = cos(a), s = sin(a);
+        p = float2(c * p.x - s * p.y, s * p.x + c * p.y);
+    }
+    return p;
+}
 static const uint kMatVertexColors = 4u;
 static const uint kMatNormalRG = 8u;   // the normal map is BC5: only x and y are stored, z is rebuilt
 /// Tangent-space normal of a normal-map sample (rgb as read). BC5 maps (kMatNormalRG) have no blue channel: z = sqrt(1 - x^2 - y^2).

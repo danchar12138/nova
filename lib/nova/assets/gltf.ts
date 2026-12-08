@@ -26,7 +26,7 @@ interface BakedAnimation {
     name: string; duration: number;
     channels: Array<{ node: number; path: string; interpolation: string; keys: number; components: number; timesOffset: number; valuesOffset: number }>;
 }
-/** `uv` is scale.xy, offset.xy of KHR_texture_transform (a rotation by pi is already folded into negated scales); `rotation` (radians) is only present for other angles, which the renderer cannot apply. */
+/** `uv` is scale.xy, offset.xy of KHR_texture_transform; `rotation` (radians, any angle) is present when it is not 0: uv' = offset + R(rotation) * (scale * uv). */
 interface BakedSlot { texture: number; texCoord: number; uv: [number, number, number, number]; rotation?: number }
 interface BakedMaterial {
     name: string; baseColor: [number, number, number, number]; metallic: number; roughness: number; emissive: [number, number, number];
@@ -39,7 +39,9 @@ interface BakedMaterial {
     specular?: { factor: number; color: [number, number, number] };
     anisotropy?: { strength: number; rotation: number };
     iridescence?: { factor: number; ior: number; thicknessMin: number; thicknessMax: number };
-    textures: { baseColor?: BakedSlot; metalRough?: BakedSlot; normal?: BakedSlot; occlusion?: BakedSlot; emissive?: BakedSlot };
+    dispersion?: number;
+    /** `coat`: r clearcoat, g clearcoat roughness; `layer`: r transmission, b iridescence, a specular; `sheen`: rgb sheen color, a sheen roughness (channel packed by the cooker). */
+    textures: { baseColor?: BakedSlot; metalRough?: BakedSlot; normal?: BakedSlot; occlusion?: BakedSlot; emissive?: BakedSlot; coat?: BakedSlot; layer?: BakedSlot; sheen?: BakedSlot };
 }
 interface BakedTexture {
     name: string; width: number; height: number; mips: number; srgb: boolean; offset: number; size: number; format?: "rgba8" | "bc7" | "bc5" | "bc4";
@@ -187,7 +189,7 @@ export class GLTFLoader {
             if (sx === 1 && sy === 1 && ox === 0 && oy === 0 && !slot.rotation) return base;
             const t = base.clone();
             t.repeat = [sx, sy]; t.offset = [ox, oy];
-            if (slot.rotation) t.rotation = slot.rotation;   // recorded for user code; the renderer applies scale and offset only
+            if (slot.rotation) t.rotation = slot.rotation;
             return t;
         };
         const materials: Material[] = header.materials.map((m) => {
@@ -196,7 +198,7 @@ export class GLTFLoader {
                 mat = new MeshBasicMaterial({ map: withTransform(m.textures.baseColor) });
                 (mat as MeshBasicMaterial).color.setRGB(m.baseColor[0], m.baseColor[1], m.baseColor[2]);
             } else {
-                const layered = m.coatWeight > 0 || !!(m.transmission || m.volume || m.sheen || m.specular || m.anisotropy || m.iridescence);
+                const layered = m.coatWeight > 0 || !!(m.transmission || m.volume || m.sheen || m.specular || m.anisotropy || m.iridescence || m.dispersion !== undefined || m.textures.coat);
                 const std = layered ? new MeshPhysicalMaterial() : new MeshStandardMaterial();
                 std.color.setRGB(m.baseColor[0], m.baseColor[1], m.baseColor[2]);
                 std.roughness = m.roughness;
@@ -214,6 +216,10 @@ export class GLTFLoader {
                 if (std instanceof MeshPhysicalMaterial) {
                     std.clearcoat = m.coatWeight; std.clearcoatRoughness = m.coatRoughness; std.ior = m.ior;
                     if (m.transmission) std.transmission = m.transmission.factor;
+                    if (m.dispersion !== undefined) std.dispersion = m.dispersion;
+                    std.clearcoatMap = std.clearcoatRoughnessMap = withTransform(m.textures.coat);
+                    std.layerMap = withTransform(m.textures.layer);
+                    std.sheenMap = withTransform(m.textures.sheen);
                     if (m.volume) {
                         std.thickness = m.volume.thickness;
                         std.attenuationDistance = m.volume.attenuationDistance > 0 ? m.volume.attenuationDistance : Infinity;

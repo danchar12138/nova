@@ -50,8 +50,7 @@ float4 sampleSlot0(MaterialData m, uint slot, float2 uv, float4 fallback)
 {
     if (m.tex[slot] == kInvalid)
         return fallback;
-    float4 t = m.uvTransform[slot];
-    return texture2D(m.tex[slot]).SampleLevel(samplerState(m.sampler[slot]), uv * t.xy + t.zw, 0.0);
+    return texture2D(m.tex[slot]).SampleLevel(samplerState(m.sampler[slot]), matSlotUv(m, slot, uv), 0.0);
 }
 
 float hitOpacity(RtScene sc, uint instance, uint prim, float2 b12)
@@ -252,9 +251,10 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     h.s.ior = m.ior;
     h.s.opacity = base.a;
     applyMaterialExt(m, tangent, bitangent, h.s);
+    float layerTransmission = applyMaterialLayerTextures(m, uv, float2(0, 0), float2(0, 0), h.s);
     if (!h.unlit)
         applyWeather(float4(float(sc.env[0].weather & 0xffffu) / 65535.0, float(sc.env[0].weather >> 16) / 65535.0, 0, 0), h.position, h.s);
-    h.s.transmission = m.transmission.x;
+    h.s.transmission = layerTransmission;
     h.s.transmissionColor = m.attenuationColor.rgb;
     h.s.transmissionDepth = m.transmission.z;
     h.fromInside = fromInside;

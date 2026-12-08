@@ -504,6 +504,38 @@ void applyMaterialExt(MaterialData m, float3 tangent, float3 bitangent, inout Su
     s.modelParams = m.modelParams;
 }
 
+float4 layerSample(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy)
+{
+    return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
+}
+
+/// The per pixel modulation of the layer factors by the layer textures (glTF extension textures; channels at kTexCoat, kTexLayer, kTexSheen in common.slang).
+/// Call after applyMaterialExt; returns the transmission of the pixel (the caller assigns it where it sets `transmission`).
+float applyMaterialLayerTextures(MaterialData m, float2 uv, float2 duvdx, float2 duvdy, inout Surface s)
+{
+    if (m.tex[kTexCoat] != kInvalid)
+    {
+        float4 c = layerSample(m, kTexCoat, uv, duvdx, duvdy);
+        s.coatWeight *= c.r;
+        s.coatRoughness *= c.g;
+    }
+    float transmission = m.transmission.x;
+    if (m.tex[kTexLayer] != kInvalid)
+    {
+        float4 l = layerSample(m, kTexLayer, uv, duvdx, duvdy);
+        transmission *= l.r;
+        s.thinFilm *= l.b;
+        s.specularWeight *= l.a;
+    }
+    if (m.tex[kTexSheen] != kInvalid)
+    {
+        float4 h = layerSample(m, kTexSheen, uv, duvdx, duvdy);
+        s.sheenColor *= h.rgb;
+        s.sheenRoughness *= h.a;
+    }
+    return transmission;
+}
+
 // Direction the image based lighting of the base specular lobe is sampled in: the mirror direction, bent toward the stretched axis for anisotropic
 // materials (Filament's approximation of the stretched reflection).
 float3 iblReflectionDir(BsdfInputs b, float roughness)

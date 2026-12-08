@@ -8,6 +8,8 @@
 
 | 条目 | 来源 | 现状 |
 |---|---|---|
+| glTF 扩展贴图（清漆、光泽、透射、镜面强度、虹彩）、`KHR_materials_dispersion` 导入、`KHR_texture_transform` 任意角度旋转 | ADR 0019 | post-1.0 做了：打包槽 `clearcoatMap/sheenMap/layerMap`，`MaterialData.uvRot`，烘焙格式版本 5 |
+| 动态障碍 `NavMesh.addObstacle/removeObstacle` | ADR 0009、0014 | post-1.0 做了（烘焙时标记不可走 + 重烘焙受影响的块；不是 DetourTileCache） |
 | HZB 两遍遮挡剔除、网格着色器光栅 | ADR 0007 推迟 | P8 做了（ADR 0011） |
 | `.pak` 档案 | ADR 0011 推到 P13 | P14 做了（zlib 的 NPK1，ADR 0017） |
 | mp4 录像 | ADR 0018 第 4 条 | 1.0.1 做了（Media Foundation，ADR 0019） |
@@ -33,12 +35,13 @@
 | 场景 JSON 读写、预制件 | ADR 0007 推到 P6，至今没做 | 编辑器工作流、AI 存取场景 | 中等；`Scene` 在 TS 里，需要序列化约定 |
 | 虚拟纹理 + Sampler Feedback、可变速率着色 | ADR 0011 第 4 条 | 大纹理场景的显存；目前没有真实纹理负载需求 | 大 |
 | 自定义材质只走前向遍 | ADR 0019、0023 | 评估过，没做：resolve 没有每材质着色入口，要给混合/PT 的命中着色也加变体，收益小（见 render.md） | 大 |
-| 混合模式 B2 相机 c 的 FLIP 0.113（单机位超 0.10，均值通过） | ADR 0012 第 8 条 | 窄峡谷里 DDGI 漏光 | 中等 |
+| 混合模式 B2 相机 c 的 FLIP 0.113（单机位超 0.10，均值通过；post-1.0 尝试因预算没有开始，见 ADR 0012 追加行） | ADR 0012 第 8 条 | 窄峡谷里 DDGI 漏光 | 中等 |
 | SHaRC 与 NRC（辐射缓存）、ReSTIR GI/PT | ADR 0012、0013 | 路径追踪的间接光在反弹数小时偏暗 | 大 |
 | NRD SIGMA（阴影降噪） | ADR 0012 第 4 条 | NRD 路径的阴影半影比 DLSS-RR 软 | 中等 |
 | BLAS 压缩（RTXMU） | ADR 0012 第 6 条 | 显存 | 小到中等；多一个依赖 |
-| 布娃娃（Jolt）、`DetourTileCache`（动态障碍；`NavMesh.addObstacle` 未做） | ADR 0014、0009 | 玩法能力 | 各中等 |
-| glTF `dispersion` 与扩展贴图；`KHR_texture_transform` 非 180° 旋转 | ADR 0019 | 材质导入完整度 | 小 |
+| 布娃娃（Jolt） | ADR 0014 | 玩法能力 | 中等 |
+| 真正的 `DetourTileCache`（障碍现在是烘焙时标记 + 重烘焙块，大障碍群或高频增删时比 TileCache 慢） | ADR 0009 | 动态障碍的吞吐 | 大 |
+| 色散的渲染（`dispersion` 已导入但不渲染）；没有槽的扩展贴图（厚度、镜面色、各向异性、虹彩厚度、清漆法线） | ADR 0019 | 材质导入完整度 | 小 |
 | 全身 IK 按人形比例写死 | ADR 0014 第 8 条 | 角色质量 | 中等 |
 | 八面体 impostor；两点式（剑身两边各一个点）的带状拖尾；网格粒子写深度/投影/半透明 | ADR 0015、0021 | 植被远景、特效 | 中等 |
 | FSR 帧生成 | ADR 0008 第 4 条 | 非 NVIDIA 的帧生成 | 大，且验证需要设备 |

@@ -151,8 +151,7 @@ float4 sampleSlotPs(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 d
 {
     if (m.tex[slot] == kInvalid)
         return fallback;
-    float4 t = m.uvTransform[slot];
-    return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), uv * t.xy + t.zw, duvdx * t.xy, duvdy * t.xy);
+    return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
 }
 
 /// The engine's own material model (MeshStandardMaterial and friends): reads MaterialData and its texture slots.
@@ -217,6 +216,7 @@ struct StandardMaterial : IMaterial
             bb = cross(i.normal, tt);
         }
         applyMaterialExt(m, tt, bb, s);
+        applyMaterialLayerTextures(m, i.uv0, i.duvdx, i.duvdy, s);
         return s;
     }
 };

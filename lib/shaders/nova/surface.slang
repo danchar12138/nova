@@ -43,8 +43,7 @@ float4 sampleSlot(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duv
 {
     if (m.tex[slot] == kInvalid)
         return fallback;
-    float4 t = m.uvTransform[slot];
-    return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), uv * t.xy + t.zw, duvdx * t.xy, duvdy * t.xy);
+    return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
 }
 
 /// Everything the passes need to know about the surface of one pixel.
@@ -210,9 +209,10 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     o.s.ior = m.ior;
     o.s.opacity = base.a;
     applyMaterialExt(m, t, bt, o.s);
+    float layerTransmission = applyMaterialLayerTextures(m, uv, duvdx * lodScale, duvdy * lodScale, o.s);
     if ((m.flags & 2u) == 0)
         applyWeather(f.weather, position, o.s);
-    o.s.transmission = m.transmission.x;
+    o.s.transmission = layerTransmission;
     o.position = position;
     o.viewDir = viewDir;
     o.instanceFlags = inst.flags;

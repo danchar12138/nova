@@ -192,6 +192,7 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     readonly isMeshPhysicalMaterial = true;
     clearcoat = 0;
     clearcoatRoughness = 0;
+    /** Clear coat texture: r multiplies `clearcoat`, g multiplies `clearcoatRoughness` (glTF packing: set both maps to the same texture, or either one). */
     clearcoatMap: Texture | null = null;
     clearcoatRoughnessMap: Texture | null = null;
     clearcoatNormalMap: Texture | null = null;
@@ -210,6 +211,12 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     iridescenceThicknessRange: [number, number] = [100, 400];
     anisotropy = 0;
     anisotropyRotation = 0;
+    /** Dispersion (glTF KHR_materials_dispersion = 20 / Abbe number; Three.js `dispersion`): imported and kept, the renderers do not spread the colors yet. */
+    dispersion = 0;
+    /** Sheen texture: rgb multiplies `sheenColor`, a multiplies `sheenRoughness` (glTF `sheenColorTexture` + `sheenRoughnessTexture`). */
+    sheenMap: Texture | null = null;
+    /** Layer texture: r multiplies `transmission`, b multiplies `iridescence`, a multiplies `specularIntensity` (glTF transmission, iridescence and specular textures packed into one). */
+    layerMap: Texture | null = null;
     constructor(parameters?: MaterialParameters<MeshPhysicalMaterial>) {
         super();
         this.type = "MeshPhysicalMaterial";

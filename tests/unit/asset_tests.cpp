@@ -68,7 +68,7 @@ TEST_CASE("cook maps the material layer extensions and reports the unsupported o
     options.scale = 2.0f;   // lengths of the volume scale like the geometry
     auto report = asset::cookGltf(source, dir / "out.nbake", options);
     REQUIRE(report.ok());
-    CHECK(std::count_if(report.value().findings.begin(), report.value().findings.end(), [](const asset::CookFinding& f) { return f.code == "unsupported-extension"; }) == 2);
+    CHECK(std::count_if(report.value().findings.begin(), report.value().findings.end(), [](const asset::CookFinding& f) { return f.code == "unsupported-extension"; }) == 1);
 
     std::string bytes;
     {
@@ -86,6 +86,7 @@ TEST_CASE("cook maps the material layer extensions and reports the unsupported o
     CHECK(m["sheen"]["color"][1].get<double>() == doctest::Approx(0.5));
     CHECK(m["sheen"]["roughness"].get<double>() == doctest::Approx(0.3));
     CHECK_FALSE(m.contains("iridescence"));
+    CHECK(m["dispersion"].get<double>() == doctest::Approx(0.5));
     fs::remove_all(dir);
 }
 

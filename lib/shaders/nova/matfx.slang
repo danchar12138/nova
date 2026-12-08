@@ -5,8 +5,7 @@ import nova.pbr;
 
 float4 matSample(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy)
 {
-    float4 t = m.uvTransform[slot];
-    return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), uv * t.xy + t.zw, duvdx * t.xy, duvdy * t.xy);
+    return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
 }
 
 /// Parallax occlusion mapping: the uv where the view ray (`viewTS`: tangent space direction toward the camera, z along the normal) meets the height

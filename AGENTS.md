@@ -70,7 +70,7 @@
 **玩法系统（P6）**：`import { Physics, Character, NavMesh, Crowd, Animator, GLTFLoader, UI, AudioSystem, SaveGames, DebugView, sim, random } from "nova"`。
 - **起点是模板**：`nova new third-person|fps|2d|sim <目录>`。规则写在 `src/game.ts`（不依赖渲染，测试、回放和 `nova sim` 都直接跑它），`src/main.ts` 只负责显示和输入，`tests/` 是 `nova test` 的测试，`replays/` 是带断言的输入回放（`nova run <项目> input=replays/x.json`）。完整的演示项目是 `examples/24-third-person`。
 - **物理**（Jolt）：`new Physics({ autoStep: false })`，`addBody({ shape, motion, ... })`，`addCharacter`，`raycast`，`step(dt)`；`stateHash()` 用于确定性检查。示例 `19-physics`。**角色是物理世界里的一个物体：射线会打到它，射击用 `layerMask` 排除它的图层**（见 fps 模板）。**费用随“醒着的刚体数”增长，不随总数**（见 `docs/architecture/physics.md`）。
-- **导航**（Recast/Detour）：`NavMesh.build(triangles, options)`，`findPath`，`new Crowd(nav)` 和 `addAgent/setTarget/update`。示例 `20-navigation`。
+- **导航**（Recast/Detour）：`NavMesh.build(triangles, options)`，`findPath`，`new Crowd(nav)` 和 `addAgent/setTarget/update`；动态障碍 `nav.addObstacle({shape:"box"|"cylinder",...})` / `removeObstacle(id)`（烘焙时挖洞并重烘焙受影响的块，群体自动绕行）。示例 `20-navigation`。
 - **动画**：`GLTFLoader` 加载带骨骼的 glTF 得到 `animator`：`play(name, {fade})`、`setLayer`（混合、遮罩覆盖、叠加）、两骨 IK；GPU 蒙皮。示例 `21-animation`，演示 `24-third-person`。
 - **界面**（RmlUi，HTML/CSS 风格的 `.rml`）：`new UI(renderer, { scale })`、`loadDefaultFonts()`、`loadFile("ui/hud.rml")`、`element(id).text = ...`、`ui.frame(dt)`；系统字体含中文，4 倍缩放仍然清晰。文本框（`<input>`、`<textarea>`）有焦点时自动打开窗口的文字输入，`ui.wantsTextInput` 告诉游戏别处理字母键；自己的文字输入用 `input.textInput(true)`。示例 `22-ui`、`49-ui-input`。
 - **音频**：`new AudioSystem({ physics })`、`follow(camera)`、`createTone` 或加载 wav/mp3/flac/ogg、`play(sound, { position })`、每帧 `update()`；方位、衰减和遮挡自己计算，无声卡也能跑。**混音总线**：`audio.bus("music").volume = 0.5`、`muted`、`play(s, { bus: "voice" })`、`audio.duck({ bus, when, gain })`、`bus.reverb = { wet }`、`audio.reverbZone({ center, radius, wet })`（自写确定性 Freeverb，离线 `audio.render` 可复现）。**资产热重载**：运行中改写贴图、glTF（含 .bin）、声音文件，对象原地更新（`onAssetReload`、`reloadAsset`、示例 `48-asset-reload`）。示例 `23-audio`。
@@ -126,6 +126,8 @@
 - **程序化音频**：`Synth` 节点图 `render(节点, 秒)` 出采样，`AudioSystem.createSound` 播放；`roomImpulse(physics, 声源, 听者)` 是光线追踪的房间脉冲响应（离线），`convolve` 加混响，`rt60` 求混响时间。示例 `45-procedural-audio`。物理世界是单例，多个房间要依次建、`dispose()`。
 - **素材生成与验证**：`nova asset gen <mock|comfyui|image3d|路径> <request.json> [--project 目录]` 走插件协议（stdin 请求 JSON → 生成器写文件 → stdout 最后一行 JSON 清单 → 导入 `assets/generated/<id>/` + 验证）；`nova asset validate <文件|目录>` 只验证（glTF/PNG/WAV 的规则清单见 procgen.md）。验证有错误时退出码 2。
 - **偏离**：没有 Steam Audio（自己的光线追踪声学，离线）；SDF 提取在 CPU；ComfyUI 和图生 3D 适配器需要外部服务，不在自动验收里。见 `docs/decisions/0016-p13-procedural-assets.md`。
+
+**glTF 材质扩展贴图**：清漆/清漆粗糙度、光泽色/粗糙度、透射、镜面强度、虹彩的贴图打包成 `clearcoatMap`、`sheenMap`、`layerMap` 并渲染；`KHR_materials_dispersion` 导入为 `dispersion`（暂不渲染）；`KHR_texture_transform` 任意角度旋转都渲染（`Texture.rotation`）。
 
 **纹理压缩**：glTF 和 `TextureLoader` 加载的贴图默认烘焙成块压缩（颜色/数据 BC7，只被法线槽用的法线图 BC5，z 在着色器里重建），不小于 256×256 且边长是 4 的倍数才压；`new GLTFLoader().compress = false`、`TextureLoader.compress = false`、nova.json `"assets": { "compressTextures": false }` 或 `nova cook <项目> compress=0` 关闭；自己做的 `DataTexture` 用 `compressTexture(tex)`。自研编码器在 `engine/asset/src/bcn.cpp`，策略和测量见 `docs/architecture/asset.md`、`docs/decisions/0024-block-compressed-textures.md`。
 

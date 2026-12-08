@@ -13,7 +13,7 @@
 
 把世界空间的三角形汤烘焙成分块（tiled）导航网格，提供寻路、最近点、沿网格射线、随机点查询，以及 DetourCrowd 群体（本地避让 + 分离）。设计文档：[docs/architecture/nav.md](../architecture/nav.md)，[ADR 0009](../decisions/0009-p6-gameplay.md)。
 
-**没有集成**：`DetourTileCache`（动态障碍、运行时开关碰撞体；ADR 0019 把它列为未做；子模块里有 `DetourTileCache/` 但不在 CMake 的 glob 里，不会被编译）、`DebugUtils`（调试线框是 `Nav::debugLines` 自己遍历多边形画的）、`RecastDemo`、多区域类型的过滤器（只有一种可走标志）、多个 `dtQueryFilter` 类型（群体只用 `getFilter(0)`）、障碍避让参数集（`obstacleAvoidanceType = 0`）、`Convex volume`/区域标记。门的开关靠 `NavMesh.rebuild` 重烘焙受影响的块，不靠 TileCache。
+**没有集成**：`DetourTileCache`（子模块里有 `DetourTileCache/` 但不在 CMake 的 glob 里，不会被编译；动态障碍 `NavMesh.addObstacle` 已用「烘焙时标记不可走区域 + 重烘焙受影响的块」实现，没用 TileCache）、`DebugUtils`（调试线框是 `Nav::debugLines` 自己遍历多边形画的）、`RecastDemo`、多区域类型的过滤器（只有一种可走标志）、多个 `dtQueryFilter` 类型（群体只用 `getFilter(0)`）、障碍避让参数集（`obstacleAvoidanceType = 0`）、`Convex volume`/区域标记。门的开关靠 `NavMesh.rebuild` 或 `addObstacle/removeObstacle` 重烘焙受影响的块，不靠 TileCache。
 
 ## 引擎怎么接它
 

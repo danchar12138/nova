@@ -51,6 +51,14 @@ struct Nav::Impl {
         float tileWorld = 0.0f;
         dtNavMesh* mesh = nullptr;
         dtNavMeshQuery* query = nullptr;
+        /// Dynamic obstacles (ordered by id: the bake is deterministic). Tiles are re-baked with the obstacle volumes marked non-walkable before the agent radius erosion.
+        struct Obstacle {
+            uint32_t shape = 0;
+            std::array<float, 3> center{}, size{};
+            float yaw = 0.0f;
+        };
+        std::map<uint32_t, Obstacle> obstacles;
+        uint32_t nextObstacle = 1;
         ~Mesh() {
             if (query) dtFreeNavMeshQuery(query);
             if (mesh) dtFreeNavMesh(mesh);
@@ -144,8 +152,29 @@ struct Nav::Impl {
             rcFreePolyMesh(pmesh);
             rcFreePolyMeshDetail(dmesh);
         };
-        if (!chf || !rcBuildCompactHeightfield(&ctx, cfg.walkableHeight, cfg.walkableClimb, *hf, *chf) || !rcErodeWalkableArea(&ctx, cfg.walkableRadius, *chf) ||
-            !rcBuildDistanceField(&ctx, *chf) || !rcBuildRegions(&ctx, *chf, cfg.borderSize, cfg.minRegionArea, cfg.mergeRegionArea)) {
+        if (!chf || !rcBuildCompactHeightfield(&ctx, cfg.walkableHeight, cfg.walkableClimb, *hf, *chf)) {
+            cleanup();
+            return {};
+        }
+        for (const auto& [obstacleId, o] : m.obstacles) {
+            const float margin = 2.0f * d.cellHeight;   // reach the floor spans under the shape
+            if (o.shape == 1) {
+                const float pos[3] = {o.center[0], o.center[1] - o.size[1] - margin, o.center[2]};
+                rcMarkCylinderArea(&ctx, pos, o.size[0], 2.0f * o.size[1] + margin, RC_NULL_AREA, *chf);
+            } else {
+                const float c = std::cos(o.yaw), s = std::sin(o.yaw);
+                float poly[12];
+                const float cx[4] = {-1, 1, 1, -1}, cz[4] = {-1, -1, 1, 1};
+                for (int k = 0; k < 4; ++k) {
+                    const float lx = cx[k] * o.size[0], lz = cz[k] * o.size[2];
+                    poly[k * 3 + 0] = o.center[0] + c * lx + s * lz;
+                    poly[k * 3 + 1] = o.center[1];
+                    poly[k * 3 + 2] = o.center[2] - s * lx + c * lz;
+                }
+                rcMarkConvexPolyArea(&ctx, poly, 4, o.center[1] - o.size[1] - margin, o.center[1] + o.size[1], RC_NULL_AREA, *chf);
+            }
+        }
+        if (!rcErodeWalkableArea(&ctx, cfg.walkableRadius, *chf) || !rcBuildDistanceField(&ctx, *chf) || !rcBuildRegions(&ctx, *chf, cfg.borderSize, cfg.minRegionArea, cfg.mergeRegionArea)) {
             cleanup();
             return {};
         }
@@ -225,6 +254,32 @@ struct Nav::Impl {
             return false;
         }
         return true;
+    }
+
+    /// Re-bakes the tiles whose box (grown by the bake border) overlaps the xz box; returns how many.
+    static uint32_t rebakeBox(Mesh& m, float minX, float minZ, float maxX, float maxZ) {
+        const float tw = m.tileWorld;
+        const float grow = (std::ceil(m.desc.agentRadius / m.desc.cellSize) + 3.0f) * m.desc.cellSize;
+        const int x0 = std::clamp(static_cast<int>(std::floor((minX - grow - m.bmin[0]) / tw)), 0, m.tilesX - 1);
+        const int x1 = std::clamp(static_cast<int>(std::floor((maxX + grow - m.bmin[0]) / tw)), 0, m.tilesX - 1);
+        const int y0 = std::clamp(static_cast<int>(std::floor((minZ - grow - m.bmin[2]) / tw)), 0, m.tilesY - 1);
+        const int y1 = std::clamp(static_cast<int>(std::floor((maxZ + grow - m.bmin[2]) / tw)), 0, m.tilesY - 1);
+        uint32_t baked = 0;
+        for (int ty = y0; ty <= y1; ++ty) {
+            for (int tx = x0; tx <= x1; ++tx) {
+                installTile(m, tx, ty, bakeTile(m, tx, ty));
+                ++baked;
+            }
+        }
+        return baked;
+    }
+
+    static void obstacleBox(const Mesh::Obstacle& o, float& minX, float& minZ, float& maxX, float& maxZ) {
+        const float r = o.shape == 1 ? o.size[0] : std::sqrt(o.size[0] * o.size[0] + o.size[2] * o.size[2]);   // bounding circle of the (rotated) box
+        minX = o.center[0] - r;
+        maxX = o.center[0] + r;
+        minZ = o.center[2] - r;
+        maxZ = o.center[2] + r;
     }
 
     uint32_t countPolys(const Mesh& m) const {
@@ -360,6 +415,33 @@ Result<uint32_t> Nav::rebuild(uint32_t id, const std::vector<float>& vertices, c
         }
     }
     return baked;
+}
+
+Result<uint32_t> Nav::addObstacle(uint32_t id, uint32_t shape, const std::array<float, 3>& center, const std::array<float, 3>& size, float yaw) {
+    Impl::Mesh* m = impl_->mesh(id);
+    if (!m) return noMesh(id);
+    if (shape > 1 || !(size[0] > 0.0f) || !(size[1] > 0.0f) || (shape == 0 && !(size[2] > 0.0f))) {
+        return makeError(err::NAV_1, "addObstacle: shape is box or cylinder; sizes (half extents, or radius and half height) must be positive");
+    }
+    const uint32_t obstacle = m->nextObstacle++;
+    const Impl::Mesh::Obstacle o{shape, center, size, yaw};
+    m->obstacles[obstacle] = o;
+    float x0, z0, x1, z1;
+    Impl::obstacleBox(o, x0, z0, x1, z1);
+    Impl::rebakeBox(*m, x0, z0, x1, z1);
+    return obstacle;
+}
+
+Result<void> Nav::removeObstacle(uint32_t id, uint32_t obstacle) {
+    Impl::Mesh* m = impl_->mesh(id);
+    if (!m) return noMesh(id);
+    auto it = m->obstacles.find(obstacle);
+    if (it == m->obstacles.end()) return makeError(err::HANDLE_1, std::format("obstacle {} was removed or never existed", obstacle));
+    float x0, z0, x1, z1;
+    Impl::obstacleBox(it->second, x0, z0, x1, z1);
+    m->obstacles.erase(it);
+    Impl::rebakeBox(*m, x0, z0, x1, z1);
+    return {};
 }
 
 namespace {
