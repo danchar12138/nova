@@ -1,0 +1,5 @@
+{
+  "name": "q-skin",
+  "entry": "src/main.ts",
+  "window": { "width": 1280, "height": 720, "title": "Q-Skin quality suite" }
+}

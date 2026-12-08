@@ -1,7 +1,8 @@
 // Benchmark B7 (PLAN section 11.1): environment. A procedural 16 km^2 island (terrain with level of detail and runtime albedo), forests, grass and rocks
 // (instanced, wind), an FFT ocean around it, volumetric clouds and a day-night sky, in hybrid mode. The camera flies a loop over the island.
 //   nova bench bench/scenes/b7-world runs=3 frames=900 windowed=1 mode=hybrid upscaler=dlss quality=quality   (target: >= 60 fps at 1440p DLSS quality, no stutter)
-import { Atmosphere, DirectionalLight, Ocean, PerspectiveCamera, Renderer, Scene, Terrain, Vegetation, Weather, onFrame, time } from "nova";
+//   nova bench bench/scenes/b7-world frames=300 mode=hybrid view=notrace                                       (the plants outside the ray tracing structures)
+import { Atmosphere, DirectionalLight, Ocean, PerspectiveCamera, Renderer, Scene, Terrain, Vegetation, Weather, onFrame, renderConfig, time } from "nova";
 
 const renderer = new Renderer();
 const scene = new Scene();
@@ -15,7 +16,8 @@ sun.shadow.distance = 400;
 scene.add(sun);
 const terrain = new Terrain({ size: 4096, seed: 3 });
 scene.add(terrain);
-const vegetation = new Vegetation({ terrain, seed: 5 });
+// `view=notrace`: the plants stay out of the ray tracing structures (the state before Q3, ADR 0031: the cost reference of the ray proxies).
+const vegetation = new Vegetation({ terrain, seed: 5, traced: !renderConfig.view.includes("notrace") });
 scene.add(vegetation);
 renderer.effects.add(new Ocean());
 const weather = new Weather(renderer, { atmosphere, sun, timeOfDay: 9, dayDuration: 240, precipitation: false });

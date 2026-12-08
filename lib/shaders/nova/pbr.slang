@@ -39,7 +39,8 @@ struct Surface
     float3 transmissionColor;  // color the light takes on after `transmissionDepth`
     float transmissionDepth;   // metres, 0 = no absorption
     uint model;           // kModel*
-    float4 modelParams;   // hair: x tilt of the cuticle (radians), y azimuthal width
+    float4 modelParams;   // hair: x tilt of the cuticle (radians), y azimuthal width, w fibre radius (m); skin: z = 1 when the screen space scattering takes the diffuse light; eye: x iris depth, y iris radius, z cornea ior
+    float4 eyeInfo;       // eye: xy planar uv offset from the iris center (before the iris parallax), z handedness of the tangent frame
 };
 
 Surface surfaceDefaults()
@@ -75,8 +76,12 @@ Surface surfaceDefaults()
     s.transmissionDepth = 0.0;
     s.model = 0;
     s.modelParams = float4(0.05, 0.3, 0, 0);
+    s.eyeInfo = float4(0, 0, 1, 0);
     return s;
 }
+
+/// Specular albedo the hair gets in the lights' energy bookkeeping (the lobes themselves are evaluated by hairEval).
+static const float kHairSpecAlbedo = 0.05;
 
 struct BsdfInputs
 {
@@ -117,6 +122,14 @@ struct BsdfInputs
     float3 hairColor;
     float hairRoughness;
     float hairTilt;
+    float3 hairSigmaA;    // hair: absorption of the fibre (per fibre diameter), from the color (Chiang et al. 2016)
+    float hairV0;         // hair: longitudinal variance of the R lobe (TT is a quarter of it, TRT four times)
+    float hairS;          // hair: scale of the logistic azimuthal distribution
+    float4 eyeParams;     // eye: the material's iris depth, iris radius, cornea ior
+    float4 eyeInfo;       // eye: see Surface
+    float3 eyeBitangent;  // eye: the tangent frame of the surface (b.tangent is the tangent)
+    float hairMs;         // hair: weight of the multiple scattering approximation of the rasterizer and the hybrid mode (the path tracers trace it: 0)
+    float hairEta;
 };
 
 float D_GGX(float noh, float alpha)
@@ -268,9 +281,33 @@ BsdfInputs makeBsdf(Surface s, float3 v, Texture2D<float4> dfgTable, SamplerStat
     b.sssWrap = float3(0, 0, 0);
     b.subsurface = s.subsurface;
     b.transmission = s.transmission;
+    b.eyeParams = s.modelParams;
+    b.eyeInfo = s.eyeInfo;
+    b.eyeBitangent = cross(s.normal, s.tangent) * s.eyeInfo.z;
     b.hairColor = s.baseColor;
     b.hairRoughness = roughness;
     b.hairTilt = s.modelParams.x;
+    b.hairSigmaA = float3(0, 0, 0);
+    b.hairV0 = 0.1;
+    b.hairS = 0.3;
+    b.hairMs = 0.0;
+    b.hairEta = 1.55;
+    if (s.model == kModelHair)
+    {
+        // Chiang et al. 2016 (as in pbrt-v4): the color is the reflectance of a thick bundle of fibres; the absorption, the longitudinal and azimuthal
+        // widths follow from it and from the two roughnesses (specular roughness = longitudinal, modelParams.y = azimuthal).
+        float bm = clamp(roughness, 0.05, 1.0);
+        float bn = clamp(s.modelParams.y, 0.05, 1.0);
+        float3 c = clamp(s.baseColor, float3(0.003, 0.003, 0.003), float3(1, 1, 1));
+        float denom = 5.969 - 0.215 * bn + 2.532 * bn * bn - 10.73 * bn * bn * bn + 5.574 * bn * bn * bn * bn + 0.245 * pow(bn, 5.0);
+        float3 lg = log(c) / denom;
+        b.hairSigmaA = lg * lg;
+        float vm = 0.726 * bm + 0.812 * bm * bm + 3.7 * pow(bm, 20.0);
+        b.hairV0 = vm * vm;
+        b.hairS = 0.626657069 * (0.265 * bn + 1.194 * bn * bn + 5.372 * pow(bn, 22.0));
+        b.hairMs = s.modelParams.z > 0.5 ? 0.0 : 0.6;   // the path tracer's first vertex samples the fibre: no analytic multiple scattering
+        b.hairEta = clamp(s.ior, 1.1, 2.0);
+    }
 
     // Coat and fuzz layers above the base.
     b.coat = saturate(s.coatWeight);
@@ -331,15 +368,18 @@ BsdfInputs makeBsdf(Surface s, float3 v, Texture2D<float4> dfgTable, SamplerStat
     {
         // The rasterizer and the hybrid mode do not trace the subsurface: its diffuse albedo is the subsurface color, wrapped around the terminator.
         b.diffuse = lerp(b.diffuseFull, saturate(s.subsurfaceColor) * b.diffuseEnergy, saturate(s.subsurface)) * (1.0 - saturate(s.transmission));
-        b.sssWrap = saturate(s.subsurface) * saturate(s.subsurfaceColor) * clamp(s.subsurfaceRadius * 8.0, 0.0, 0.5);   // the wider the mean free path, the farther light travels around the terminator
+        // The wider the mean free path, the farther light travels around the terminator. Not when the screen space scattering (nova/sss) blurs the skin's irradiance
+        // instead: the resolve pass marks those pixels with modelParams.z = 1.
+        if (!(s.model == kModelSkin && s.modelParams.z > 0.5))
+            b.sssWrap = saturate(s.subsurface) * saturate(s.subsurfaceColor) * clamp(s.subsurfaceRadius * 8.0, 0.0, 0.5);
     }
     if (s.model == kModelHair)
     {
         // The hair model has its own lobes; the diffuse albedo is the fibre color.
-        b.diffuse = s.baseColor * layerScale;
+        b.diffuse = sqrt(saturate(s.baseColor)) * layerScale * b.hairMs;
         b.diffuseFull = b.diffuse;
         b.diffuseEnergy = float3(layerScale, layerScale, layerScale);
-        b.specAlbedo = float3(0.05, 0.05, 0.05);
+        b.specAlbedo = float3(kHairSpecAlbedo, kHairSpecAlbedo, kHairSpecAlbedo);
     }
     return b;
 }
@@ -349,49 +389,254 @@ void ptSurfaceLighting(inout BsdfInputs b)
 {
     b.sssWrap = float3(0, 0, 0);
     b.diffuse = b.diffuseFull * (1.0 - saturate(b.transmission)) * (1.0 - saturate(b.subsurface));
+    if (b.model == kModelHair)
+    {
+        // The fibre lobes are all there is: the multiple scattering between the fibres is what the paths do.
+        b.diffuse = float3(0, 0, 0);
+        b.hairMs = 0.0;
+    }
 }
 
-// ---- hair (shading model 2) -----------------------------------------------------------------------------------------------
-// Marschner-style fibre scattering with the analytic azimuthal terms of Karis (R, TT and TRT lobes with Gaussian longitudinal
-// widths and cuticle tilt) and a Kajiya-Kay diffuse term for the multiple scattering of light-colored hair. `l` points toward the light.
-float hairGaussian(float width, float x)
+// ---- hair (shading model 2): the fibre BSDF of Chiang, Bitterli, Tappan and Burley 2016 ------------------------------------------------------
+// Marschner's lobes R, TT, TRT and a residual TRRT+ (p = 0..3) as products of a longitudinal Gaussian-like term Mp (modified Bessel function, cuticle
+// scales tilt the lobes by alpha, 2 alpha, 4 alpha), an azimuthal term Np (trimmed logistic around the exact angle of the ray through the circular cross
+// section, with the Fresnel and absorption attenuation Ap). The same code is evaluated by the rasterizer, the hybrid mode, the real-time path tracer
+// and the reference (sampling: hairSample, in nova/ptcore). Follows pbrt-v4's HairBxDF; the fibre frame is (tangent, n_perp, tangent x n_perp) with the
+// tangent pointing from the root to the tip and n_perp the surface normal's part across the fibre, the offset across the width h = sin(gamma_o).
+// Radiance leaving = f * (illuminance on a surface facing the light): there is no cosine, as for a fibre the projected area is the fibre's width.
+float hairI0(float x)
 {
-    return exp(-0.5 * x * x / (width * width)) / (2.50662827463 * width);
+    float val = 0.0, x2i = 1.0, ifact = 1.0, i4 = 1.0;
+    for (int i = 0; i < 10; i++)
+    {
+        if (i > 1)
+            ifact *= float(i);
+        val += x2i / (i4 * ifact * ifact);
+        x2i *= x * x;
+        i4 *= 4.0;
+    }
+    return val;
 }
 
-void evalHairLobes(BsdfInputs b, float3 l, out float3 diffuse, out float3 specular, out float cosine)
+float hairLogI0(float x)
 {
-    float3 t = b.tangent;
-    float sinL = clamp(dot(t, l), -1.0, 1.0);
-    float sinV = clamp(dot(t, b.v), -1.0, 1.0);
-    float cosL = sqrt(max(1.0 - sinL * sinL, 1e-4));
-    float3 lp = l - t * sinL;
-    float3 vp = b.v - t * sinV;
-    float cosPhi = dot(lp, vp) * rsqrt(max(dot(lp, lp) * dot(vp, vp), 1e-8));
-    float thetaL = asin(sinL), thetaV = asin(sinV);
-    float thetaH = 0.5 * (thetaL + thetaV);
-    float cosD = max(cos(0.5 * abs(thetaV - thetaL)), 0.2);
-    float cosHalfPhi = sqrt(saturate(0.5 + 0.5 * cosPhi));
-    float w = max(b.hairRoughness, 0.08);
-    float tilt = b.hairTilt;
-    float mR = hairGaussian(w, thetaH + 2.0 * tilt);
-    float mTT = hairGaussian(0.5 * w, thetaH - tilt);
-    float mTRT = hairGaussian(2.0 * w, thetaH - 4.0 * tilt);
-    float fr = 0.0465 + (1.0 - 0.0465) * pow(1.0 - saturate(cosD * cosHalfPhi), 5.0);
-    float nR = 0.25 * cosHalfPhi;
-    float nTT = exp(-3.65 * cosPhi - 3.98);
-    float nTRT = exp(17.0 * cosPhi - 16.78);
-    float3 color = clamp(b.hairColor, 0.001, 1.0);
-    float3 tTT = pow(color, float3(0.5 / cosD));
-    float3 tTRT = pow(color, float3(0.8 / cosD));
-    float one = (1.0 - fr) * (1.0 - fr);
-    float3 s = float3(mR * nR * fr, mR * nR * fr, mR * nR * fr);
-    s += mTT * nTT * one * tTT;
-    s += mTRT * nTRT * one * fr * 8.0 * tTRT;
-    specular = s / (cosD * cosD);
-    // Kajiya-Kay diffuse; dense hair also scatters light forward through the volume, which `color` carries.
-    diffuse = color * (cosL / kPi) * 0.6;
-    cosine = cosL;
+    if (x > 12.0)
+        return x + 0.5 * (-log(2.0 * kPi) + log(1.0 / x) + 1.0 / (8.0 * x));
+    return log(hairI0(x));
+}
+
+float hairMp(float cosI, float cosO, float sinI, float sinO, float v)
+{
+    float a = cosI * cosO / v, bb = sinI * sinO / v;
+    if (v <= 0.1)
+        return exp(hairLogI0(a) - bb - 1.0 / v + 0.6931 + log(1.0 / (2.0 * v)));
+    return exp(-bb) * hairI0(a) / (sinh(1.0 / v) * 2.0 * v);
+}
+
+float hairLogistic(float x, float s)
+{
+    x = abs(x);
+    float e = exp(-x / s);
+    return e / (s * (1.0 + e) * (1.0 + e));
+}
+
+float hairLogisticCdf(float x, float s) { return 1.0 / (1.0 + exp(-x / s)); }
+
+float hairTrimmedLogistic(float x, float s)
+{
+    return hairLogistic(x, s) / (hairLogisticCdf(kPi, s) - hairLogisticCdf(-kPi, s));
+}
+
+float hairSampleTrimmedLogistic(float u, float s)
+{
+    float lo = hairLogisticCdf(-kPi, s), k = hairLogisticCdf(kPi, s) - lo;
+    float v = clamp(u * k + lo, 1e-6, 1.0 - 1e-6);
+    return clamp(-s * log(1.0 / v - 1.0), -kPi, kPi);
+}
+
+float hairFresnel(float cosI, float eta)
+{
+    cosI = clamp(cosI, -1.0, 1.0);
+    if (cosI < 0.0)
+    {
+        eta = 1.0 / eta;
+        cosI = -cosI;
+    }
+    float sin2t = (1.0 - cosI * cosI) / (eta * eta);
+    if (sin2t >= 1.0)
+        return 1.0;
+    float cosT = sqrt(1.0 - sin2t);
+    float rp = (eta * cosI - cosT) / (eta * cosI + cosT);
+    float rs = (cosI - eta * cosT) / (cosI + eta * cosT);
+    return 0.5 * (rp * rp + rs * rs);
+}
+
+float hairWrapPi(float x)
+{
+    x = x - 2.0 * kPi * floor((x + kPi) / (2.0 * kPi));
+    return x;
+}
+
+/// The view-dependent part of the fibre BSDF (everything that does not depend on the light direction).
+struct HairSetup
+{
+    float3 t;
+    float3 ey;
+    float3 ez;
+    float sinO;
+    float cosO;
+    float phiO;
+    float gammaO;
+    float gammaT;
+    float3 ap[4];
+    float v[4];
+    float s;
+    float sinS[3];     // sin and cos of alpha, 2 alpha and 4 alpha (the tilt of the lobes R, TT, TRT is -2 alpha, +alpha, +4 alpha)
+    float cosS[3];
+};
+
+HairSetup hairSetup(BsdfInputs b)
+{
+    HairSetup hs;
+    hs.t = normalize(b.tangent);
+    float3 np = b.n - hs.t * dot(b.n, hs.t);
+    float npl = length(np);
+    if (npl < 1e-4)
+    {
+        // the normal runs along the fibre: any perpendicular will do
+        float3 o1 = abs(hs.t.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0);
+        np = o1 - hs.t * dot(o1, hs.t);
+        npl = length(np);
+    }
+    hs.ey = np / npl;
+    hs.ez = cross(hs.t, hs.ey);
+    hs.sinO = clamp(dot(b.v, hs.t), -0.9995, 0.9995);
+    hs.cosO = sqrt(1.0 - hs.sinO * hs.sinO);
+    hs.phiO = atan2(dot(b.v, hs.ez), dot(b.v, hs.ey));
+    float h = clamp(sin(hs.phiO), -0.9999, 0.9999);
+    hs.gammaO = asin(h);
+    float eta = b.hairEta;
+    float etap = sqrt(max(eta * eta - hs.sinO * hs.sinO, 1e-4)) / hs.cosO;
+    float sinGammaT = clamp(h / etap, -0.9999, 0.9999);
+    hs.gammaT = asin(sinGammaT);
+    float cosGammaT = sqrt(1.0 - sinGammaT * sinGammaT);
+    float sinThetaT = hs.sinO / eta;
+    float cosThetaT = sqrt(max(1.0 - sinThetaT * sinThetaT, 1e-4));
+    float3 T = exp(-b.hairSigmaA * (2.0 * cosGammaT / cosThetaT));
+    float cosGammaO = sqrt(1.0 - h * h);
+    float f = hairFresnel(hs.cosO * cosGammaO, eta);
+    hs.ap[0] = float3(f, f, f);
+    hs.ap[1] = (1.0 - f) * (1.0 - f) * T;
+    hs.ap[2] = hs.ap[1] * T * f;
+    hs.ap[3] = hs.ap[2] * f * T / max(float3(1, 1, 1) - T * f, float3(1e-3, 1e-3, 1e-3));
+    hs.v[0] = b.hairV0;
+    hs.v[1] = 0.25 * b.hairV0;
+    hs.v[2] = 4.0 * b.hairV0;
+    hs.v[3] = hs.v[2];
+    hs.s = b.hairS;
+    hs.sinS[0] = sin(b.hairTilt);
+    hs.cosS[0] = sqrt(max(1.0 - hs.sinS[0] * hs.sinS[0], 0.0));
+    hs.sinS[1] = 2.0 * hs.cosS[0] * hs.sinS[0];
+    hs.cosS[1] = hs.cosS[0] * hs.cosS[0] - hs.sinS[0] * hs.sinS[0];
+    hs.sinS[2] = 2.0 * hs.cosS[1] * hs.sinS[1];
+    hs.cosS[2] = hs.cosS[1] * hs.cosS[1] - hs.sinS[1] * hs.sinS[1];
+    return hs;
+}
+
+/// sin and cos of theta_o as seen by lobe p (the cuticle scales shift it).
+void hairLobeTheta(HairSetup hs, int p, out float sinP, out float cosP)
+{
+    sinP = hs.sinO;
+    cosP = hs.cosO;
+    if (p == 0)
+    {
+        sinP = hs.sinO * hs.cosS[1] - hs.cosO * hs.sinS[1];
+        cosP = hs.cosO * hs.cosS[1] + hs.sinO * hs.sinS[1];
+    }
+    else if (p == 1)
+    {
+        sinP = hs.sinO * hs.cosS[0] + hs.cosO * hs.sinS[0];
+        cosP = hs.cosO * hs.cosS[0] - hs.sinO * hs.sinS[0];
+    }
+    else if (p == 2)
+    {
+        sinP = hs.sinO * hs.cosS[2] + hs.cosO * hs.sinS[2];
+        cosP = hs.cosO * hs.cosS[2] - hs.sinO * hs.sinS[2];
+    }
+    cosP = abs(cosP);
+}
+
+float hairNp(float phi, int p, HairSetup hs)
+{
+    float dphi = hairWrapPi(phi - (2.0 * float(p) * hs.gammaT - 2.0 * hs.gammaO + float(p) * kPi));
+    return hairTrimmedLogistic(dphi, hs.s);
+}
+
+/// The fibre BSDF f(wo, wi) for light arriving from `l` (unit, toward the light).
+float3 hairEval(HairSetup hs, float3 l)
+{
+    float sinI = clamp(dot(hs.t, l), -1.0, 1.0);
+    float cosI = sqrt(max(1.0 - sinI * sinI, 0.0));
+    float phi = atan2(dot(l, hs.ez), dot(l, hs.ey)) - hs.phiO;
+    float3 fsum = float3(0, 0, 0);
+    for (int p = 0; p < 3; p++)
+    {
+        float sinP, cosP;
+        hairLobeTheta(hs, p, sinP, cosP);
+        fsum += hairMp(cosI, cosP, sinI, sinP, hs.v[p]) * hs.ap[p] * hairNp(phi, p, hs);
+    }
+    fsum += hairMp(cosI, hs.cosO, sinI, hs.sinO, hs.v[3]) * hs.ap[3] / (2.0 * kPi);
+    return fsum;
+}
+
+void evalHairLobes(BsdfInputs b, float3 l, out float3 diffuse, out float3 specular)
+{
+    HairSetup hs = hairSetup(b);
+    specular = hairEval(hs, l);
+    // The multiple scattering of a dense head of hair as a diffuse term (Kajiya-Kay: the fibre's cross section toward the light): the paths of the path
+    // tracers do this for real, so there it is switched off (ptSurfaceLighting).
+    float sinL = clamp(dot(hs.t, l), -1.0, 1.0);
+    diffuse = b.diffuse * (sqrt(max(1.0 - sinL * sinL, 0.0)) / kPi);
+}
+
+// ---- eye (shading model 3): the light the cornea focuses on the iris ---------------------------------------------------------------------------
+// The cornea is a lens (index modelParams.z, curved more than the sclera: radius 0.62 of the eyeball's). Light from `l` enters the cornea at a point, bends toward
+// the axis and lands on the iris plane, `modelParams.x` (uv units) behind it, displaced away from the light. So the iris texel at the offset `q` from the iris center
+// is lit when the cornea at its entry point q + shift(l) faces the light: a bright crescent on the side of the iris opposite the light and a darker rest, whose
+// average over the iris is the unfocused light (no gain when the light comes along the axis). The refraction of the view ray (the iris parallax) is in nova/matfx.
+// A caustic of a point light cannot be sampled by a path tracer (the glass blocks the shadow ray), so the reference path tracer evaluates this same function.
+float eyeCausticGain(BsdfInputs b, float3 l)
+{
+    float3 t = b.tangent, bt = b.eyeBitangent;
+    float3 lt = float3(dot(l, t), dot(l, bt), dot(l, b.n));   // the light in the tangent frame of the surface point (z = surface normal)
+    float2 q = b.eyeInfo.xy;
+    float r = length(q);
+    float irisRadius = max(b.eyeParams.y, 1e-3);
+    float inIris = 1.0 - smoothstep(irisRadius * 0.9, irisRadius * 1.15, r);
+    if (inIris <= 0.0)
+        return 1.0;
+    // The eye axis in the tangent frame: the surface normal tilted back by the angle of the sphere at this offset (the uv is a planar projection of the sphere of radius 0.5).
+    float sinA = clamp(2.0 * r, 0.0, 0.98);
+    float2 radial = r > 1e-5 ? q / r : float2(0, 0);
+    float3 axis = normalize(float3(-radial * sinA, sqrt(1.0 - sinA * sinA)));
+    float cosI = dot(lt, axis);
+    if (cosI <= 0.02)
+        return 1.0;
+    float sinI = sqrt(max(1.0 - cosI * cosI, 0.0));
+    float sinT = sinI / max(b.eyeParams.z, 1.0);
+    float tanT = sinT / sqrt(max(1.0 - sinT * sinT, 1e-3));
+    float3 lateral3 = lt - axis * cosI;                       // the light's direction across the axis
+    float2 lateral = normalize(float2(lateral3.x, lateral3.y) + float2(1e-6, 0));
+    // the iris point q is reached by light that entered at q + lateral * tan(theta_t) * depth (it travels away from the light's side)
+    float2 entry = q + lateral * tanT * b.eyeParams.x * 4.0;
+    float corneaR = 0.31;   // cornea radius in uv units
+    float e2 = dot(entry, entry) / (corneaR * corneaR);
+    float3 nc = float3(entry / corneaR, sqrt(max(1.0 - e2, 0.0)));   // the cornea's normal at the entry point (axis = z)
+    // express the light in the axis frame (x, y: the tangent frame's xy, z: along the axis) for the dot product
+    float3 la = float3(lateral3.x, lateral3.y, cosI);
+    float lit = e2 < 1.0 ? smoothstep(0.0, 0.2, dot(nc, la)) : 0.0;
+    float focus = lerp(0.3, 2.6, lit);
+    return lerp(1.0, lerp(1.0, focus, smoothstep(0.1, 0.9, sinI)), inIris);
 }
 
 // ---- direct light -----------------------------------------------------------------------------------------------------------
@@ -403,11 +648,10 @@ void evalLobes(BsdfInputs b, float3 l, out float3 diffuse, out float3 specular)
     specular = float3(0, 0, 0);
     if (b.model == kModelHair)
     {
-        float cosL;
         float3 d, sp;
-        evalHairLobes(b, l, d, sp, cosL);
+        evalHairLobes(b, l, d, sp);
         diffuse = d * b.coatViewScale;
-        specular = sp * cosL;
+        specular = sp;
         return;
     }
     float dn = dot(b.n, l);
@@ -452,6 +696,8 @@ void evalLobes(BsdfInputs b, float3 l, out float3 diffuse, out float3 specular)
     if (wraps)
         wrapLambert = saturate((float3(dn, dn, dn) + b.sssWrap) / (float3(1, 1, 1) + b.sssWrap));
     diffuse = b.diffuse / kPi * wrapLambert * lightScale;
+    if (b.model == kModelEye)
+        diffuse *= eyeCausticGain(b, l);
 }
 
 // Radiance leaving the surface toward `v` for light of incident radiance-weighted illuminance `lightColor` (lux-like:

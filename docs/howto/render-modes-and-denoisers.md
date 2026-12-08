@@ -31,6 +31,8 @@
 3. 降噪器（hybrid 和 pt 用）：`denoiser=auto|rr|nrd`，nova.json 键同名，运行时 `nova ctl set render.denoiser=nrd`。`auto` = 窗口 + DLSS + RTX 用 DLSS RR，否则 NRD。请求 `rr` 但条件不满足时日志出现 `NV-RENDER-0004: denoiser=rr needs DLSS on an RTX GPU; using NRD`。
 4. 辐射缓存：`renderer.radianceCache.enabled`（默认开，pt 与 hybrid；ctl `render.radianceCache`）、`cellSize`（0.2 m）、`lodDistance`（12 m）、`capacity`（2^20 项 = 40 MB）；画质度量套件 `python tools/nova_tools/quality_suite.py`（`bench/scenes/q-gi`）。
 5. 路径追踪参数：`renderer.pt.bounces`（默认 3，范围 1 到 16 经 ctl）、`renderer.pt.accumulate`（默认开）、`accumulateAfter`（48 帧）。nova.json：`ptBounces`、`ptAccumulate`、`ptAccumulateAfter`。`nova ctl set render.pt.bounces=5`。
+5b. 镜子、铬球、金属地板里的反射（Q8，ADR 0030）：hybrid 和带光追反射的 raster 里，反射射线命中光滑表面会继续（镜面套镜面），段数 `renderer.reflectionBounces`（默认 8；nova.json `render.reflectionBounces`；ctl `render.reflectionBounces`；0 回到旧的单次命中）。只有镜面/金属占大块画面的场景才有可见开销（1440p 实测 +2.5 到 +6.3 ms），预算紧时调到 2–3。没有焦散：太阳经镜子或铬球弹到漫反射面的光混合模式画不出（pt 靠累积）。度量：`python tools/nova_tools/quality_suite.py --scene mirror`（`bench/scenes/q-mirror`，`--flags rb0` 是旧行为）。
+5a. 皮肤与头发（ADR 0029）：`SkinMaterial` 在 raster/hybrid 里走屏幕空间次表面，`renderer.subsurface.enabled`（默认开）、`scale`（默认 1，剖面宽度倍数），ctl `render.sss`；关掉退回 BSDF 的包裹漫反射。pt 与参考不用它，走体积随机游走。发丝用 `HairMaterial` + `Hair`；厘米级的场景（头、手）把 `renderer.ao.radius` 设成几厘米。度量：`python tools/nova_tools/quality_suite.py --scene skin`（机位 face、eye、hair、profile）。
 6. 单项开关（`nova ctl param.list` 列出全部 `render.*`）：
 
    ```
@@ -57,7 +59,7 @@
 - **hybrid**：窗口 + DLSS 质量 1440p：B2 67 fps、B4 69 fps（ADR 0012）。NRD 路径没有 SIGMA，阴影半影比 RR 软；ReSTIR 不逐像素确定（黄金图容差 0.09）；没有 BLAS 压缩。
 - **pt**：B2 DLSS 性能档 1440p 渲染 95 fps（ADR 0013）；路径在最大反弹处终止在辐射缓存里（`renderer.radianceCache`，默认开，ADR 0026；关掉则截断，间接光偏暗）；发光面板在二次顶点只靠 BSDF 撞到，噪声大；没有 ReSTIR GI/PT 复用、NRC、OMM、SER。
 - **reference**：累积式，`mode=reference spp=N frames=2 autoshot=2` 缺 `frames`/`autoshot` 则不退出（pitfalls 42）；轨道相机永远不收敛；不含蒙皮网格、贴花、折射。
-- 虚拟网格在 hybrid/pt 经约 8192 三角形的代理进加速结构（`VirtualGeometry.bake`/`bakeMeshes` 的容器；`open` 的没有）；自定义 `SlangMaterial` 只走前向遍（ADR 0019"没做的"）；未追踪（`traced=false`）的植被在光追阴影路径下投不出太阳阴影。
+- 虚拟网格在 hybrid/pt 经按视角大小选的代理进加速结构（2048/16384/131072 三角形三级，`VirtualGeometry.bake`/`bakeMeshes` 的容器；`open` 的没有；参考追踪器用完整网格，ADR 0031）；植被经有预算的简化光追代理进反射、GI、局部灯和太阳阴影；自定义 `SlangMaterial` 只走前向遍（ADR 0019"没做的"）；你自己设 `traced=false` 的网格光线看不到，只有太阳阴影的补充阴影图。
 
 ## 失败时看哪里
 
@@ -71,7 +73,7 @@
 | `render.debug` 报 `NV-CTL-0001` | 视图名不在列表里 | 用上面的名字 |
 | 切换模式后 `NV-LEAK-0001` | 某对象 `dispose()` 没释放管线（pitfalls 92） | 修 `dispose()` |
 | DDGI 地面星形亮斑 | 探针落在整数坐标（pitfalls 41，已用偏移修复） | 勿改 `kDdgiGridOffset` |
-| 光追阴影看不到某网格 | `castShadow = false` 或 `traced = false` | 改标志；DDGI 和参考追踪器仍看到 `castShadow=false` 的网格 |
+| 光追阴影看不到某网格 | `castShadow = false` 或 `traced = false`（植被：超出 `rayDistance`/`rayBudget` 的植物没有代理） | 改标志或调植物的 `rayDistance`/`rayBudget`；DDGI 和参考追踪器仍看到 `castShadow=false` 的网格，参考追踪器也看 `traced=false` 的网格 |
 
 ## 相关文档
 

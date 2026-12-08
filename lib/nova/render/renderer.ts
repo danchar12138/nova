@@ -19,6 +19,7 @@ import { display, onFrame, renderConfig, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
 import { RadianceCache } from "./radiance_cache";
 import { RestirGi } from "./restirgi";
+import { SubsurfaceScattering } from "./sss";
 import { VirtualGeometrySystem } from "./vgeo";
 import { HybridTargets } from "./hybrid";
 import { PtAccumulator, PtSettings } from "./pt";
@@ -74,6 +75,8 @@ export type ToneMapping = number;
 
 /** Instance flag (render-side only): casts a shadow but is not in the ray tracing structure (`Mesh.traced = false`); the shadow maps of the ray traced sun only draw these. */
 const INSTANCE_UNTRACED_CASTER = 128;
+/** Instance flag (render-side only): casts a shadow, is not traced, but a ray proxy stands in for it in the ray traced sun (`Mesh.shadowFromProxy`): the supplement leaves it out. */
+const INSTANCE_PROXIED_CASTER = 256;
 
 /** Halton low-discrepancy sequence value of `index` in `base`. */
 function halton(index: number, base: number): number {
@@ -233,6 +236,19 @@ export class Renderer {
     readonly radianceCache = new RadianceCache();
     /** ReSTIR GI: spatiotemporal reuse of the indirect bounce in `mode=hybrid` and `mode=pt` (ADR 0028). */
     readonly restirGi = new RestirGi();
+    /**
+     * Screen space subsurface scattering of skin materials (raster and hybrid modes, ADR 0029): the diffuse irradiance of `SkinMaterial` pixels is blurred with the
+     * profile of the material (separable Gaussian sum, per colour channel); the path tracers walk through the volume instead. `enabled` (default true), `scale` of the profile width.
+     *
+     * @example
+     * renderer.subsurface.enabled = true;
+     * renderer.subsurface.scale = 1;   // 1 = the mean free path of the material
+     */
+    readonly subsurface = new SubsurfaceScattering();
+    private hasSkin = false;
+    private sssFocal = 1;
+    private sssTargets: [GpuTexture, GpuTexture] | null = null;
+    private sssOn = false;
     private rcStill = 0;
     private rcKey = Number.NaN;
     private refTracer: ReferenceTracer | null = null;
@@ -275,6 +291,16 @@ export class Renderer {
      * tracing hardware. Replaces screen space reflections for the opaque pass.
      */
     rayTracedReflections = (renderConfig.extra.rtReflections as boolean | undefined) ?? true;
+    /**
+     * Segments a traced reflection ray follows through smooth surfaces (hybrid, raster with ray traced reflections): 0 is the old single hit shaded from
+     * the radiance cache only, 1 adds the specular fallback at that hit, each further one lets a hit on a surface smoother than roughness 0.5 reflect on (mirror on mirror, a rough metal
+     * floor in a chrome ball). Rougher hits and the last segment's hit fall back to the radiance cache, glass hits are followed through their interfaces (refraction, Fresnel). Costs
+     * nothing where no smooth surface is seen in a reflection. Default 8 (ADR 0030); mode `pt` uses `pt.bounces`.
+     *
+     * @example
+     * renderer.reflectionBounces = 6;   // a hall of mirrors
+     */
+    reflectionBounces = (renderConfig.extra.reflectionBounces as number | undefined) ?? 8;
     /**
      * The sun's shadows are traced with one ray per pixel toward the solar disc (soft penumbrae from the sun's angular size, no shadow map,
      * no cascades, exact at any distance) when the GPU can trace rays. Meshes with `castShadow = false` do not block it. Transparent
@@ -462,6 +488,7 @@ export class Renderer {
             .custom("rcache", () => this.runRcache())
             .custom("resolve", () => this.runResolve())
             .custom("restirgi", () => this.runRestirGi())
+            .custom("sss", () => this.runSss())
             .custom("ptaccum", () => this.runPtAccumulate())
             .custom("hybrid", () => this.runHybrid())
             .custom("ptshow", () => this.runPtShow())
@@ -509,6 +536,7 @@ export class Renderer {
                 this.toneMapping = t;
             }, options: { description: "tone mapping: aces (default, Hill fit) | aces2 (ACES 2.0 output transform) | agx | neutral | linear" } },
             { name: "render.exposure", get: () => this.toneMappingExposure, set: (v: number) => { this.toneMappingExposure = v; }, options: { min: 0, max: 64, step: 0.1, description: "exposure multiplier before tone mapping" } },
+            { name: "render.reflectionBounces", get: () => this.reflectionBounces, set: (v: number) => { this.reflectionBounces = Math.round(v); }, options: { min: 0, max: 16, step: 1, description: "segments of a traced reflection ray through smooth surfaces (mirror on mirror depth)" } },
             { name: "render.pt.bounces", get: () => this.pt.bounces, set: (v: number) => { this.pt.bounces = Math.round(v); }, options: { min: 1, max: 16, step: 1, description: "path tracer bounces after the first surface" } },
             { name: "render.lightCulling", get: () => this.lightCulling, set: (v: string) => {
                 if (v !== "auto" && v !== "clustered" && v !== "off") throw new NovaError("NV-CTL-0001", `render.lightCulling: expected auto, clustered or off, got '${v}'`);
@@ -522,6 +550,7 @@ export class Renderer {
             flag("render.rtShadows", () => this.rayTracedShadows, (v) => { this.rayTracedShadows = v; }, "ray traced sun and local shadows"),
             flag("render.rtReflections", () => this.rayTracedReflections, (v) => { this.rayTracedReflections = v; }, "ray traced reflections"),
             flag("render.rtGi", () => this.rayTracedGi, (v) => { this.rayTracedGi = v; }, "ray traced diffuse bounce (hybrid mode)"),
+            flag("render.sss", () => this.subsurface.enabled, (v) => { this.subsurface.enabled = v; }, "screen space subsurface scattering of skin (raster and hybrid)"),
             flag("render.restirGi", () => this.restirGi.enabled, (v) => { this.restirGi.enabled = v; }, "ReSTIR GI: spatiotemporal reuse of the indirect bounce (path tracing; hybrid too with restirGi.hybrid)"),
             flag("render.radianceCache", () => this.radianceCache.enabled, (v) => { this.radianceCache.enabled = v; }, "path tracer radiance cache (paths end in a world-space cache instead of being cut off)"),
             flag("render.pt.accumulate", () => this.pt.accumulate, (v) => { this.pt.accumulate = v; }, "path tracer static accumulation"),
@@ -835,6 +864,7 @@ export class Renderer {
         this.ssr.dispose();
         this.radianceCache.dispose();
         this.restirGi.dispose();
+        this.subsurface.dispose();
         this.resources.dispose();
     }
 
@@ -894,26 +924,34 @@ export class Renderer {
         scene.updateMatrixWorld();
         if (!camera.parent) camera.updateMatrixWorld();
         else camera.updateWorldMatrix(true, false);
+        this.sssFocal = camera.projectionMatrix.elements[5]! * this.renderHeight * 0.5;
 
         const meshes: Mesh[] = [];
         const lights: Light[] = [];
         const decals: Decal[] = [];
         const lightClouds: LightCloud[] = [];
         const virtualMeshes: VirtualMesh[] = [];
+        const reference = this.modeName === "reference";
         this.updateVideoMemory();
         scene.traverseVisible((o) => {
-            if (o instanceof Mesh) meshes.push(o);
+            if (o instanceof Mesh) { if (!(reference && o.rayProxy)) meshes.push(o); }   // the reference traces the real thing, not the stand-ins
             else if (o instanceof VirtualMesh) { if (o.material.visible && o.count > 0) virtualMeshes.push(o); }
             else if (o instanceof Light) lights.push(o);
             else if (o instanceof Decal) decals.push(o);
             else if (o instanceof LightCloud) lightClouds.push(o);
         });
 
-        // Virtual meshes are traced through coarse stand-ins (VirtualMesh.rayProxy) in the ray tracing modes.
-        if (this.hybridLike && SceneAccel.supported) {
+        // Virtual meshes are traced through stand-ins in the ray tracing modes: levels of detail chosen by distance (VirtualMesh.rayProxies); the reference
+        // tracer gets the full resolution mesh.
+        if (reference) {
             for (const vm of virtualMeshes) {
-                const proxy = vm.rayProxy();
-                if (proxy) meshes.push(proxy);
+                const full = vm.referenceMesh();
+                if (full) meshes.push(full);
+            }
+        } else if (this.hybridLike && SceneAccel.supported) {
+            const cp = camera.matrixWorld.elements;
+            for (const vm of virtualMeshes) {
+                for (const proxy of vm.rayProxies(cp[12]!, cp[13]!, cp[14]!)) meshes.push(proxy);
             }
         }
         const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -937,7 +975,7 @@ export class Renderer {
         // The packed per-instance records live in one persistent array. While the list of drawn meshes and everything static about
         // them is unchanged, only the instances whose transform changed are packed again and only the changed parts are uploaded:
         // a scene that does not move costs almost nothing, and when a few thousand of 60,000 instances move the cost follows them.
-        let layoutHash = shadowsOn ? 17 : 13;
+        let layoutHash = (shadowsOn ? 17 : 13) + (reference ? 1000 : 0);
         for (const mesh of meshes) {
             const material = mesh.material;
             if (!material.visible || mesh.geometry.vertexCount === 0) continue;
@@ -947,7 +985,7 @@ export class Renderer {
             layoutHash = (Math.imul(layoutHash, 31) + mesh.id) | 0;
             layoutHash = (Math.imul(layoutHash, 31) + material.id * 7 + material.version) | 0;
             layoutHash = (Math.imul(layoutHash, 33) ^ (mesh.geometry.version * 131 + mesh.geometry.id)) | 0;
-            layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0) | (mesh.rayOnly ? 4 : 0) | (mesh.traced ? 0 : 8))) | 0;
+            layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0) | (mesh.rayOnly ? 4 : 0) | (mesh.traced ? 0 : 8) | (mesh.shadowFromProxy ? 16 : 0))) | 0;
             if (instanced) layoutHash = (Math.imul(layoutHash, 33) ^ instanced.count) | 0;
         }
         const layoutSignature = `${layoutHash}:${total}:${drawables.length}`;
@@ -965,6 +1003,7 @@ export class Renderer {
             const m = vm.material;
             if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
         }
+        this.hasSkin = materials.some((m) => (m as { shadingModel?: string }).shadingModel === "skin" && ((m as { subsurfaceWeight?: number }).subsurfaceWeight ?? 0) > 0);
         const materialFloats = new Float32Array(Math.max(1, materials.length) * MATERIAL_FLOATS);
         const materialUints = new Uint32Array(materialFloats.buffer);
         if (signature !== this.materialSignature || !this.materialBuffer) {
@@ -1030,7 +1069,7 @@ export class Renderer {
                 if (!prev) { prev = mesh.matrixWorld.elements.slice(); this.prevWorlds.set(mesh.id, prev); }
                 const slot: MeshSlot = {
                     start: n, count, version: mesh.worldVersion, moving: false, geo, forward, opaque: !forward && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, traced: mesh.traced, materialIndex: slotOfMaterial.get(mesh.material.id)!,
-                    flags: mesh.rayOnly ? 0 : (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 | (mesh.traced ? 0 : INSTANCE_UNTRACED_CASTER) : 0), sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
+                    flags: mesh.rayOnly ? 0 : (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 | (mesh.traced ? 0 : mesh.shadowFromProxy ? INSTANCE_PROXIED_CASTER : INSTANCE_UNTRACED_CASTER) : 0), sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
                     parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
                 };
                 this.slots.push(slot);
@@ -1296,7 +1335,12 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[21] = this.ao.radius;
         new Uint32Array(this.envData.buffer)[22] = Math.max(1, Math.floor(this.pt.bounces));
         new Uint32Array(this.envData.buffer)[26] = this.hybridLike ? this.radianceCache.tableIndex : 0xffffffff;
+        new Uint32Array(this.envData.buffer)[27] = Math.max(0, Math.min(16, Math.floor(this.reflectionBounces)));
         new Uint32Array(this.envData.buffer)[20] = this.hybridLike && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
+        this.sssOn = this.sssActive;
+        this.sssTargets = this.sssOn ? this.subsurface.ensure(this.renderWidth, this.renderHeight) : null;
+        new Uint32Array(this.envData.buffer)[28] = this.sssTargets ? this.sssTargets[0].uavIndex : 0xffffffff;
+        new Uint32Array(this.envData.buffer)[29] = this.sssTargets ? this.sssTargets[1].uavIndex : 0xffffffff;
         new Uint32Array(this.envData.buffer)[17] = this.refractive ? this.refraction.ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         new Uint32Array(this.envData.buffer)[23] = (Math.round(Math.min(1, Math.max(0, this.surfaceWeather.wetness)) * 65535) | (Math.round(Math.min(1, Math.max(0, this.surfaceWeather.snow)) * 65535) << 16)) >>> 0;
         // Clustered light culling (raster and hybrid lighting): the grid is filled by the `lightcull` pass before resolve.
@@ -1437,8 +1481,9 @@ export class Renderer {
     }
 
     private updateAccel(): void {
+        const reference = this.modeName === "reference";   // the reference traces everything (untraced foliage included)
         if (this.refMeshesStamp !== this.sceneChanges) {
-            this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.geo, opaque: slot.opaque, caster: slot.caster, traced: slot.traced }));
+            this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.geo, opaque: slot.opaque, caster: slot.caster, traced: reference || slot.traced }));
             this.refMeshesStamp = this.sceneChanges;
         }
         // Deforming meshes (skinned, morphed) rewrite their vertices every frame: the BLASes of those are refitted.
@@ -1589,13 +1634,28 @@ export class Renderer {
             this.hybridTargets?.publishGi(this.restirGiActive ? this.restirGi.prepare(this.renderWidth, this.renderHeight) : null);
             this.hybridTargets?.touch();
         }
+        const sss = this.sssOn;
+        if (sss) this.subsurface.clear(this.renderWidth, this.renderHeight);
         this.resolvePipeline.dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             visibility: this.visibility, output: this.hdr.uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
-            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0), aoPower: this.ao.intensity,
+            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? 256 : 0), aoPower: this.ao.intensity,
             ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
             size: [this.renderWidth, this.renderHeight],
         }, [this.renderWidth, this.renderHeight]);
+    }
+
+    /** Whether the screen space subsurface scattering runs this frame (raster and hybrid modes, a scene with skin materials). */
+    private get sssActive(): boolean {
+        return this.subsurface.enabled && this.hasSkin && this.hasGeometry && (this.modeName === "raster" || (this.modeName === "hybrid" && !!this.hybridTargets));
+    }
+
+    /** Blurs the irradiance of the skin pixels and adds it to the image (raster) or to the diffuse signal the denoiser takes (hybrid). */
+    private runSss(): void {
+        if (!this.sssOn) return;
+        const hybrid = this.modeName === "hybrid";
+        const target = hybrid ? this.hybridTargets!.giTargets.diffuseSignal : this.hdr;
+        this.subsurface.run(target, this.renderWidth, this.renderHeight, this.sssFocal, hybrid);
     }
 
     /** Whether ReSTIR GI reuses the indirect bounce this frame (the resolve pass then writes its initial samples). */

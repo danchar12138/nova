@@ -1,6 +1,6 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 492 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 500 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
 
 ## `anim.ts`
 
@@ -168,6 +168,8 @@
 | `createIrisTexture` | function | Iris, pupil and sclera in planar uv: the iris is centered at (0.5, 0.5) with radius 0.22 (the EyeMaterial default `irisRadius`). |
 | `createEyeballGeometry` | function | An eyeball sphere (looks along +z) with planar uv: the iris texture is projected along z, so `EyeMaterial` finds the iris at the front. |
 | `createPoreNormalMap` | function | A tiling skin pore detail normal map (tangent space). |
+| `TearMeniscusOptions` | interface | Options of {@link createTearMeniscus}. |
+| `createTearMeniscus` | function | The tear meniscus of an eye: the wet line of liquid where the lids meet the eyeball, a thin tube (thicker at the lower lid) along the almond shaped o… |
 
 ## `character/qmath.ts`
 
@@ -311,7 +313,9 @@
 | `WindField` | class | A wind field: a steady wind plus travelling gusts. |
 | `VegetationPart` | interface | One part of a species: detailed and simplified geometry with a material. |
 | `VegetationSpecies` | interface | Placement and drawing rules of one kind of plant. |
-| `createSpecies` | function | Ready made species: "conifer", "broadleaf", "grass", "rock", "bush". |
+| `VegetationGround` | interface | What {@link Vegetation} needs of the ground: its size, heights and normals. |
+| `VegetationPlant` | interface | One plant placed by hand with {@link VegetationOptions.plants}: always there while it is within the species' distance, whatever the placement rules s… |
+| `createSpecies` | function | Ready made species: "conifer", "broadleaf", "grass", "rock", "bush", "canopy" (a tree whose crown is alpha cut-out leaf cards: light falls through th… |
 | `VegetationOptions` | interface | Options of {@link Vegetation}. |
 | `Vegetation` | class | Plants on a terrain. |
 
@@ -759,6 +763,12 @@
 | `PtSettings` | class | Settings of the real-time path tracer (`renderer.pt`). |
 | `PtAccumulator` | class | Static accumulation of the real-time path tracer. |
 
+## `render/radiance_cache.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `RadianceCache` | class | The radiance cache of the path tracer (`renderer.radianceCache`): a hash of voxels, each holding the radiance that arrives at a surface from its hemi… |
+
 ## `render/reference.ts`
 
 | 名字 | 种类 | 说明 |
@@ -803,6 +813,12 @@
 | `RestirSettings` | class | Settings of ReSTIR DI (`renderer.restir`). |
 | `RestirDI` | class | ReSTIR direct lighting for very many small lights: `update` gathers the lights, `run` resamples them with ray traced shadows and `outputs` gives the… |
 
+## `render/restirgi.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `RestirGi` | class | Settings and resources of ReSTIR GI (`renderer.restirGi`): the reservoirs of the indirect bounce, resampled over time and over neighbouring pixels wi… |
+
 ## `render/shadows.ts`
 
 | 名字 | 种类 | 说明 |
@@ -815,6 +831,13 @@
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `ScreenSpaceReflections` | class | Settings of the screen space reflections (`renderer.ssr`). |
+
+## `render/sss.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `SSS_WEIGHTS` | const | Weights of the unblurred irradiance and of the four Gaussian levels of the profile (sums to 1; fit of the Christensen-Burley diffusion profile, see s… |
+| `SubsurfaceScattering` | class | The textures and passes of the screen space subsurface scattering: `ensure` allocates the two targets the resolve pass writes the skin pixels into, `… |
 
 ## `render/vgeo.ts`
 
@@ -920,7 +943,7 @@
 | `OpenPBRMaterial` | class | OpenPBR (names follow the OpenPBR 1.1 specification, camelCased): base (diffuse + metal), specular with anisotropy, coat, fuzz, thin film, subsurface… |
 | `SkinMaterial` | class | Human skin: subsurface scattering (red scatters farthest), a second, glossier specular lobe through a thin oily coat, and pore-sized detail normals. |
 | `HairMaterial` | class | Hair fibre (shading model hair): Marschner style R, TT and TRT lobes. |
-| `EyeMaterial` | class | Eye (shading model eye) for the mesh of `createEyeball`: planar uv with the iris at the center of the texture; the iris is seen refracted through the… |
+| `EyeMaterial` | class | Eye (shading model eye) for the mesh of `createEyeball`: planar uv with the iris at the center of the texture. |
 | `ClothMaterial` | class | Cloth: a fuzz layer (velvet, cotton, wool) on a rough dielectric base. |
 | `SlangMaterialOptions` | interface | Parameters of the shader entry points of a SlangMaterial. |
 | `SlangMaterial` | class | A material written in Slang; drawn in the forward pass with your pixel shader. |

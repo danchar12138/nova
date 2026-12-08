@@ -8,6 +8,7 @@ import nova.envlight;
 import nova.rtscene;
 import nova.ptcore;
 import nova.rcache;
+import nova.specchain;
 
 struct Params
 {
@@ -95,7 +96,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 gn = dot(h.s.geometricNormal, dir) < 0.0 ? h.s.geometricNormal : -h.s.geometricNormal;
         uint index, key;
         rc.voxel(f, h.position, gn, index, key);
-        slots[n] = rc.insert(index, key);
+        bool metal = false;   // a metal or mirror vertex is not a cache voxel: the path goes through it by its specular lobe (ADR 0030)
         albedo[n] = float3(0, 0, 0);
         direct[n] = float3(0, 0, 0);
         if (b > 0 || b == maxVertices - 1)
@@ -106,8 +107,16 @@ void main(uint3 id : SV_DispatchThreadID)
             ptSurfaceLighting(bd);
             albedo[n] = bs.diffuseFull * (1.0 - saturate(h.s.subsurface));
             if (b > 0)
+            {
                 direct[n] = h.s.emission + directLight(sc, bd, h, f, rng) * h.s.occlusion;
+                if (b < maxVertices - 1 && bsdfIsMetalLike(bs))
+                {
+                    metal = true;
+                    albedo[n] = bs.specAlbedo + bs.fmsEms;
+                }
+            }
         }
+        slots[n] = metal ? kRcNone : rc.insert(index, key);
         n++;
         if (b == maxVertices - 1)
         {
@@ -115,6 +124,15 @@ void main(uint3 id : SV_DispatchThreadID)
             tailFromCache = true;
             tail = rc.lookup(f, h.position, gn, l) ? l : float3(0, 0, 0);
             break;
+        }
+        if (metal)
+        {
+            float3 next, nextOrigin;
+            if (!sampleSpecularDirection(h, dir, rng, next, nextOrigin))
+                break;
+            dir = next;
+            origin = nextOrigin;
+            continue;
         }
         float3 tn, tb;
         orthonormalBasis(h.s.normal, tn, tb);

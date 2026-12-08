@@ -12,13 +12,13 @@
 | 天气 | `fx/weather.ts`、`weatherfx.slang` | `Weather(renderer, { atmosphere, sun, … })`：`setWeather / transitionTo(name, seconds) / update(dt, camera)`；预设 clear、partly、overcast、rain、storm、snow、fog。驱动昼夜（太阳时刻、纬度、浑浊度、日照强度）、云、雾、雨/溅水/雪粒子、`renderer.surfaceWeather`（湿润、积雪、雨量，带速率）、曝光（`suggestedExposure × 日照^-0.75`）。表面效果在 `surface.slang`（光栅/混合）和 `rtscene.slang`（光追命中）里调用 `applyWeather`：积雪（朝上的面）、湿润变暗 + 粗糙度下降、水坑（法线压平）。 |
 | 海洋 | `fx/ocean.ts`、`ocean_fft.slang`、`ocean_render.slang` | 256² Tessendorf FFT（h0、频谱演化、行/列 IFFT、泡沫累积），两级 patch（默认 260 m / 37 m）；渲染见 ADR 0015 第 8 条。 |
 | 地形 | `fx/terrain.ts` | `TerrainHeight`（4 m 高度图一次算出 + 细节噪声）、`Terrain`（四叉树分块，`update(camera)`，`stats`，`ready`）；`terrainColor` 是反照率规则。 |
-| 植被 | `fx/vegetation.ts` | `createSpecies("conifer"|"broadleaf"|"grass"|"rock"|"bush")`；`Vegetation({ terrain })`：按瓦片确定性摆放（缓存），近/远两级 LOD 的 `InstancedMesh`，最近的实例用矩阵剪切做风摆；`update(camera, time)`。每帧最多重新摆放一个物种。 |
+| 植被 | `fx/vegetation.ts` | `createSpecies("conifer"|"broadleaf"|"grass"|"rock"|"bush"|"canopy")`（`canopy`：树冠是 alpha 镂空的叶片卡，光从缝隙透过）；`Vegetation({ terrain, plants })`：按瓦片确定性摆放（缓存）加手放的 `plants`，`terrain` 可以是任何有大小、高度、法线的地面（`VegetationGround`），近/远两级 LOD 的 `InstancedMesh`，最近的实例用矩阵剪切做风摆；`update(camera, time)`，`prewarm(camera)` 一次摆完。每帧最多重新摆放一个物种。光追代理见 render.md「植被光追代理」（ADR 0031）。 |
 | 气体 | `fx/gas.ts`、`gas_sim.slang`、`gas_render.slang` | `GasSimulation`（稠密 3D 网格，Stam 稳定流体 + 燃烧）+ 盒内射线步进（火按温度发光，烟被太阳与天空照亮）。 |
 | 破坏 | `fx/destruction.ts` | `voronoiFracture`、`Destructible`（`shatter`、`breakSpeed`；碎块的形状和 `shatter` 时的自旋都来自 `seed`（默认 1）的确定性随机数，不用 `Math.random`，回放和 `nova sim` 可复现）。 |
 
 ## 性能经验（B7 与百万粒子）
 
-- **游戏线程 80 ms 的来源是 TLAS 重建**：约 4 万个植被实例随相机移动变化（每次重新摆放实例数就变），`SceneAccel.update` 每帧都把全部实例递给原生层整个重建。修复是 `Mesh.traced = false`（`Vegetation` 默认）：这些网格不进 TLAS，场景改变时 TLAS 只包含地形块。
+- **游戏线程 80 ms 的来源是 TLAS 重建**：约 4 万个植被实例随相机移动变化（每次重新摆放实例数就变），`SceneAccel.update` 每帧都把全部实例递给原生层整个重建。修复是 `Mesh.traced = false`（绘制用的植被网格一直如此）：这些网格不进 TLAS。Q3 之后光线通过**限量的简化代理**看到植物（`rayBudget`、`rayDistance`），TLAS 多几千个实例而不是几万个（ADR 0031）。
 - **未追踪不等于没有阴影**：`traced = false` 的实例仍投太阳阴影——光追太阳阴影开着时，只把这些实例画进 CSM 作为补充（阴影遍多约 0.3 ms，resolve 多约 0.15 ms，B7 合计约 +0.4 ms），resolve 把光追射线和阴影图相乘（见 render.md 的“阴影”）。没有未追踪的投射体时不画。
 - **地形分块的开销是尖峰**：相机以 40 m/s 移动，每帧有几个新块要建、要着色。着色按时间预算（`textureBudgetMs`，第一块之后 1.5 ms）和上限（`texturesPerFrame`）摊开，远处的块纹理更小（level 0 为 128²，level ≤ 2 为 64²，更远 32²）。
 - **植被每帧最多重新摆放一个物种**：每次摆放都改变实例数，渲染器要重新打包整个布局。
@@ -27,7 +27,7 @@
 ## 与引擎其它部分的接口
 
 - `FrameData.weather`（`float4`：湿润、积雪、雨量）；`FRAME_DATA_FLOATS` = 124；`EnvData.weather` 把前两项打包给光线命中处使用。
-- `Mesh.traced`（新）：false 时只栅格化、不进加速结构；它仍然投太阳阴影（补充阴影图），不出现在局部灯阴影、反射、GI 里。
+- `Mesh.traced`（新）：false 时只栅格化、不进加速结构；它仍然投太阳阴影（补充阴影图），不出现在局部灯阴影、反射、GI 里（植被另有 `rayProxy` 代理，ADR 0031）。`Mesh.rayProxy`、`Mesh.shadowFromProxy`（Q3）：代理标记（参考追踪器不追代理）和"太阳阴影由代理给出"。
 - `ParticleSystem.shaderFiles`：三个阶段当前使用的 Slang 文件（内置的以 `nova/` 开头）。`ParticleParams` 新增 `motionAccum`、`motion`、`mesh` 三个句柄，`ParticleSettings` 新增 `meshInfo`（共 100 个 float）；自定义阶段不用它们也能继续工作。
 
 ## 示例

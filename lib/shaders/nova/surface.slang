@@ -130,6 +130,8 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     MaterialData m = materials[inst.material];
     // The tangent frame, when a normal map, a height map, anisotropy or a shading model needs it.
     float3 t = float3(1, 0, 0), bt = float3(0, 0, 1);
+    float2 eyeOffset = float2(0, 0);
+    float eyeHanded = 1.0;
     bool needFrame = m.tex[kTexNormal] != kInvalid || m.tex[kTexHeight] != kInvalid || m.tex[kTexDetailNormal] != kInvalid || m.layerA.y > 0.0 || m.model != 0u;
     if (needFrame)
     {
@@ -156,7 +158,11 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
         if (m.tex[kTexHeight] != kInvalid && m.detail.x != 0.0)
             uv = matParallaxUv(m, uv, duvdx * lodScale, duvdy * lodScale, viewTS);
         if (m.model == kModelEye)
+        {
+            eyeOffset = uv - float2(0.5, 0.5);
+            eyeHanded = v0.tangent.w != 0.0 ? v0.tangent.w * (((inst.flags & kInstanceMirrored) != 0) ? -1.0 : 1.0) : 1.0;
             uv = matEyeUv(m, uv, viewTS);
+        }
     }
     float4 baseSample = sampleSlot(m, kTexBaseColor, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
     float4 base = m.baseColor * baseSample;
@@ -209,6 +215,10 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     o.s.ior = m.ior;
     o.s.opacity = base.a;
     applyMaterialExt(m, t, bt, o.s);
+    if (m.model == kModelEye)
+        o.s.eyeInfo = float4(eyeOffset, eyeHanded, 0);
+    if (m.model == kModelHair)
+        o.s.modelParams.w = interp2(v0.uv1, v1.uv1, v2.uv1, bary.lambda).x;   // the fibre radius (HairStrands writes it into uv1.x)
     float layerTransmission = applyMaterialLayerTextures(m, uv, duvdx * lodScale, duvdy * lodScale, o.s);
     if ((m.flags & 2u) == 0)
         applyWeather(f.weather, position, o.s);

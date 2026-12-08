@@ -237,53 +237,174 @@ export class VirtualMesh extends Object3D {
     private proxySynced = 0;
 
     /**
-     * The mesh the ray tracer traces for this one (hybrid and path tracing modes): a coarse version of the same shape (about `maxTriangles`
-     * triangles, built from the procedural source the container was baked from), instanced like this object, never rasterized. Null when the
-     * container was opened from a file (the source is unknown). The renderer calls this each frame; it keeps the instances in step.
+     * Triangles of the ray tracing stand-ins, finest last (see {@link rayProxies}): the level used for an instance depends on how large it appears
+     * (bounding sphere radius over distance, `rayLodAngles`, one limit between each two levels). A level never has more triangles than the container's mesh.
      */
-    rayProxy(maxTriangles = 8192): InstancedMesh | null {
+    rayLodTriangles: number[] = [2048, 16384, 131072];
+    /** Apparent size (world radius / distance to the camera) above which the next level of `rayLodTriangles` is used (one limit between each two levels). Default 0.02 and 0.09. */
+    rayLodAngles: number[] = [0.02, 0.09];
+    private levels: Array<{ triangles: number; mesh: InstancedMesh | null; signature: string }> | null = null;
+    private levelOf = new Uint8Array(0);
+    private levelMap: number[] = [];
+    private lodKey = "";
+    private referenceInstances: InstancedMesh | null = null;
+    private referenceSynced = 0;
+
+    /** The geometry of a stand-in with about `maxTriangles` triangles (all of them when null: the real mesh); null when the container's source is unknown. */
+    private standIn(maxTriangles: number | null): BufferGeometry | null {
         const source = this.geometry.sources[this.meshIndex];
         const authored = this.geometry.authored[this.meshIndex];
         if (!source && !authored) return null;
-        if (!this.proxy && !source && authored) {
+        const geometry = new BufferGeometry();
+        if (!source && authored) {
+            if (maxTriangles === null || maxTriangles * 3 >= authored.indices.length) {
+                geometry.setAttribute("position", new BufferAttribute(authored.positions, 3));
+                geometry.setIndex(new BufferAttribute(authored.indices, 1));
+                if (authored.normals) geometry.setAttribute("normal", new BufferAttribute(authored.normals, 3));
+                else geometry.computeVertexNormals();
+                return geometry;
+            }
             const part = (name: "positions" | "normals" | "indices") =>
                 native.vgSimplifyMesh(authored.positions, authored.normals ?? new Float32Array(0), authored.indices, maxTriangles, name).slice(0);
-            const geometry = new BufferGeometry();
             geometry.setAttribute("position", new BufferAttribute(new Float32Array(part("positions")), 3));
             geometry.setIndex(new BufferAttribute(new Uint32Array(part("indices")), 1));
             const normals = part("normals");
             if (normals.byteLength > 0) geometry.setAttribute("normal", new BufferAttribute(new Float32Array(normals), 3));
             else geometry.computeVertexNormals();
+            return geometry;
+        }
+        const triangles = maxTriangles === null ? source!.triangles : Math.min(source!.triangles, maxTriangles);
+        const positions = new Float32Array(native.vgProxyMesh(source!.kind, source!.seed, triangles, "positions").slice(0));
+        const indices = new Uint32Array(native.vgProxyMesh(source!.kind, source!.seed, triangles, "indices").slice(0));
+        geometry.setAttribute("position", new BufferAttribute(positions, 3));
+        geometry.setIndex(new BufferAttribute(indices, 1));
+        const normals = native.vgProxyMesh(source!.kind, source!.seed, triangles, "normals");
+        if (normals.byteLength === positions.byteLength) geometry.setAttribute("normal", new BufferAttribute(new Float32Array(normals.slice(0)), 3));
+        else geometry.computeVertexNormals();
+        return geometry;
+    }
+
+    /**
+     * The mesh the ray tracer traces for this one (hybrid and path tracing modes): a coarse version of the same shape (about `maxTriangles`
+     * triangles, built from the procedural source the container was baked from), instanced like this object, never rasterized. Null when the
+     * container was opened from a file (the source is unknown). One level for every instance; the renderer uses {@link rayProxies} instead.
+     */
+    rayProxy(maxTriangles = 8192): InstancedMesh | null {
+        if (!this.proxy) {
+            const geometry = this.standIn(maxTriangles);
+            if (!geometry) return null;
             const proxy = new InstancedMesh(geometry, this.material, this.count);
             proxy.rayOnly = true;
+            proxy.rayProxy = true;
             proxy.instanceMatrix = this.instanceMatrix;
             this.proxy = proxy;
             this.proxySynced = this.instanceVersion;
         }
-        if (!this.proxy && source) {
-            const positions = new Float32Array(native.vgProxyMesh(source.kind, source.seed, Math.min(source.triangles, maxTriangles), "positions").slice(0));
-            const indices = new Uint32Array(native.vgProxyMesh(source.kind, source.seed, Math.min(source.triangles, maxTriangles), "indices").slice(0));
-            const geometry = new BufferGeometry();
-            geometry.setAttribute("position", new BufferAttribute(positions, 3));
-            geometry.setIndex(new BufferAttribute(indices, 1));
-            const normals = native.vgProxyMesh(source.kind, source.seed, Math.min(source.triangles, maxTriangles), "normals");
-            if (normals.byteLength === positions.byteLength) geometry.setAttribute("normal", new BufferAttribute(new Float32Array(normals.slice(0)), 3));
-            else geometry.computeVertexNormals();
-            const proxy = new InstancedMesh(geometry, this.material, this.count);
-            proxy.rayOnly = true;
-            proxy.instanceMatrix = this.instanceMatrix;
-            this.proxy = proxy;
-            this.proxySynced = this.instanceVersion;
-        }
-        const proxy = this.proxy!;
+        const proxy = this.proxy;
+        this.syncStandIn(proxy);
+        if (this.proxySynced !== this.instanceVersion) { proxy.allUpdated = true; this.proxySynced = this.instanceVersion; }
+        return proxy;
+    }
+
+    private syncStandIn(proxy: InstancedMesh): void {
         proxy.material = this.material;
         proxy.count = this.count;
         proxy.castShadow = this.castShadow;
         proxy.receiveShadow = this.receiveShadow;
         proxy.matrixWorld.copy(this.matrixWorld);
         proxy.worldVersion = this.worldVersion;
-        if (this.proxySynced !== this.instanceVersion) { proxy.allUpdated = true; this.proxySynced = this.instanceVersion; }
-        return proxy;
+    }
+
+    /**
+     * The stand-ins the ray tracer traces for this object from a camera at (`x`, `y`, `z`): every instance is drawn with one of the levels of detail
+     * `rayLodTriangles` (meshes of 2048, 16384 and 131072 triangles by default), chosen by its apparent size so the nearby ones keep a precise silhouette
+     * and normals in mirrors and the far ones stay cheap (the traced triangle count follows the screen, not the container). The result holds one instanced
+     * mesh per level in use (never rasterized); empty when the container's source is unknown. The renderer calls this each frame; levels are built on first use.
+     */
+    rayProxies(x: number, y: number, z: number): InstancedMesh[] {
+        if (!this.geometry.sources[this.meshIndex] && !this.geometry.authored[this.meshIndex]) return [];
+        const full = this.geometry.sources[this.meshIndex]?.triangles ?? (this.geometry.authored[this.meshIndex]!.indices.length / 3);
+        const original = this.rayLodTriangles.length;
+        if (!this.levels) {
+            const sizes: number[] = [];
+            for (const t of this.rayLodTriangles) { const c = Math.min(Math.max(1, Math.round(t)), full); if (!sizes.includes(c)) sizes.push(c); }
+            sizes.sort((p, q) => p - q);
+            this.levels = sizes.map((triangles) => ({ triangles, mesh: null, signature: "" }));
+            this.levelMap = this.rayLodTriangles.map((t) => sizes.indexOf(Math.min(Math.max(1, Math.round(t)), full)));
+        }
+        const levels = this.levels, levelMap = this.levelMap;
+        const m = this.matrixWorld.elements, inst = this.instanceMatrix;
+        const sphere = this.geometry.meshes[this.meshIndex]!;
+        const c = sphere.center;
+        if (this.levelOf.length < this.count) { const grown = new Uint8Array(this.count); grown.fill(255); grown.set(this.levelOf); this.levelOf = grown; }
+        const key = `${this.instanceVersion}:${this.worldVersion}:${this.count}:${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}`;
+        if (key !== this.lodKey) {
+            this.lodKey = key;
+            const limits = this.rayLodAngles;
+            for (let i = 0; i < this.count; i++) {
+                const o = i * 16;
+                // World matrix of the instance = matrixWorld * instanceMatrix (column-major): centre and largest axis scale.
+                const w = (r: number, k: number): number => m[r]! * inst[o + k]! + m[r + 4]! * inst[o + k + 1]! + m[r + 8]! * inst[o + k + 2]!;
+                const sx = Math.hypot(w(0, 0), w(1, 0), w(2, 0)), sy = Math.hypot(w(0, 4), w(1, 4), w(2, 4)), sz = Math.hypot(w(0, 8), w(1, 8), w(2, 8));
+                const lx = inst[o]! * c[0]! + inst[o + 4]! * c[1]! + inst[o + 8]! * c[2]! + inst[o + 12]!;
+                const ly = inst[o + 1]! * c[0]! + inst[o + 5]! * c[1]! + inst[o + 9]! * c[2]! + inst[o + 13]!;
+                const lz = inst[o + 2]! * c[0]! + inst[o + 6]! * c[1]! + inst[o + 10]! * c[2]! + inst[o + 14]!;
+                const wx = m[0]! * lx + m[4]! * ly + m[8]! * lz + m[12]!, wy = m[1]! * lx + m[5]! * ly + m[9]! * lz + m[13]!, wz = m[2]! * lx + m[6]! * ly + m[10]! * lz + m[14]!;
+                const d = Math.max(Math.hypot(wx - x, wy - y, wz - z), 1e-3);
+                const angle = (sphere.radius * Math.max(sx, sy, sz)) / d;
+                // The level of the apparent size, with a 15% hysteresis around each limit so an instance at a limit does not flip between frames.
+                let want = Math.min(this.levelOf[i]! === 255 ? 0 : this.levelOf[i]!, original - 1);
+                while (want < original - 1 && angle > (limits[want] ?? Infinity) * 1.15) want++;
+                while (want > 0 && angle < (limits[want - 1] ?? 0) * 0.85) want--;
+                this.levelOf[i] = want;
+            }
+        }
+        const out: InstancedMesh[] = [];
+        for (let l = 0; l < levels.length; l++) {
+            const level = levels[l]!;
+            const members: number[] = [];
+            for (let i = 0; i < this.count; i++) if (levelMap[this.levelOf[i]!] === l) members.push(i);
+            if (members.length === 0) continue;
+            if (!level.mesh) {
+                const geometry = this.standIn(level.triangles >= full ? null : level.triangles);
+                if (!geometry) return [];
+                level.mesh = new InstancedMesh(geometry, this.material, this.count);
+                level.mesh.rayOnly = true;
+                level.mesh.rayProxy = true;
+            }
+            const mesh = level.mesh;
+            this.syncStandIn(mesh);
+            const signature = members.length === this.count ? "all" : members.join(",");
+            if (signature !== level.signature || this.proxySynced !== this.instanceVersion) {
+                if (mesh.instanceMatrix.length < this.count * 16) mesh.instanceMatrix = new Float32Array(this.count * 16);
+                for (let k = 0; k < members.length; k++) mesh.instanceMatrix.set(inst.subarray(members[k]! * 16, members[k]! * 16 + 16), k * 16);
+                level.signature = signature;
+                mesh.allUpdated = true;
+            }
+            mesh.count = members.length;
+            out.push(mesh);
+        }
+        this.proxySynced = this.instanceVersion;
+        return out;
+    }
+
+    /**
+     * The mesh the reference path tracer traces: the real triangles of the container's source (not a stand-in), all instances. Null when the source is unknown.
+     * Only meant for the reference renderer (a million triangles are a lot to trace in real time).
+     */
+    referenceMesh(): InstancedMesh | null {
+        if (!this.referenceInstances) {
+            const geometry = this.standIn(null);
+            if (!geometry) return null;
+            const mesh = new InstancedMesh(geometry, this.material, this.count);
+            mesh.rayOnly = true;
+            mesh.instanceMatrix = this.instanceMatrix;
+            this.referenceInstances = mesh;
+        }
+        const mesh = this.referenceInstances;
+        this.syncStandIn(mesh);
+        if (this.referenceSynced !== this.instanceVersion) { mesh.allUpdated = true; this.referenceSynced = this.instanceVersion; }
+        return mesh;
     }
 
     /** Bounding sphere of the mesh in its own space. */

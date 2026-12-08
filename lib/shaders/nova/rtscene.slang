@@ -179,6 +179,8 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
 
     // Tangent frame (normal map, height map, anisotropy, shading models).
     float3 tangent = float3(1, 0, 0), bitangent = float3(0, 0, 1);
+    float2 eyeOffset = float2(0, 0);
+    float eyeHanded = 1.0;
     bool needFrame = m.tex[kTexNormal] != kInvalid || m.tex[kTexHeight] != kInvalid || m.tex[kTexDetailNormal] != kInvalid || m.layerA.y > 0.0 || m.model != 0u;
     if (needFrame)
     {
@@ -209,7 +211,11 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
         if (m.tex[kTexHeight] != kInvalid && m.detail.x != 0.0)
             uv = matParallaxUv(m, uv, float2(0, 0), float2(0, 0), viewTS);
         if (m.model == kModelEye)
+        {
+            eyeOffset = uv - float2(0.5, 0.5);
+            eyeHanded = t.v0.tangent.w != 0.0 ? t.v0.tangent.w * (((inst.flags & kInstanceMirrored) != 0) ? -1.0 : 1.0) : 1.0;
             uv = matEyeUv(m, uv, viewTS);
+        }
     }
 
     float4 base = m.baseColor * sampleSlot0(m, kTexBaseColor, uv, float4(1, 1, 1, 1));
@@ -259,7 +265,23 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     h.s.transmissionColor = m.attenuationColor.rgb;
     h.s.transmissionDepth = m.transmission.z;
     h.fromInside = fromInside;
+    if (m.model == kModelEye)
+        h.s.eyeInfo = float4(eyeOffset, eyeHanded, 0);
+    if (m.model == kModelHair)
+        h.s.modelParams.w = t.v0.uv1.x * lambda.x + t.v1.uv1.x * lambda.y + t.v2.uv1.x * lambda.z;   // the fibre radius (HairStrands writes it into uv1.x)
     return h;
+}
+
+/// Where a ray leaving a hair fibre toward `dir` starts: outside the fibre's cylinder (the fibre is a thin prism of triangles, a ray that starts on its
+/// front face would hit its own back face), pushed out across the fibre by its radius `radius`, so the light that goes through the fibre (TT) is not
+/// blocked by the fibre itself, only by other fibres and the head.
+float3 hairRayOrigin(float3 position, float3 tangent, float radius, float3 dir)
+{
+    float3 t = normalize(tangent);
+    float3 perp = dir - t * dot(dir, t);
+    float pl = length(perp);
+    float push = 2.0 * max(radius, 1e-4) + 1e-4;
+    return pl > 1e-3 ? position + perp / pl * push : position + dir * push;
 }
 
 float3 offsetOrigin(float3 position, float3 geometricNormal)
@@ -295,6 +317,7 @@ float3 directLight(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rn
 {
     float3 color = float3(0, 0, 0);
     float3 origin = offsetOrigin(h.position, h.s.geometricNormal);
+    bool hair = b.model == kModelHair;   // fibres are lit from both sides (TT) and start their shadow rays outside the cylinder
     if (f.sunRadiance.w > 0.0)
     {
         float cosMax = cos(max(f.sunDirection.w, 1e-4));
@@ -305,7 +328,7 @@ float3 directLight(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rn
         float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
         float phi = 2.0 * kPi * nextFloat(rng);
         float3 l = normalize(t * (sinT * cos(phi)) + bt * (sinT * sin(phi)) + axis * cosT);
-        if (dot(l, h.s.geometricNormal) > 0.0 && !occluded(sc, origin, l, 1e6, rng))
+        if ((hair || dot(l, h.s.geometricNormal) > 0.0) && !occluded(sc, hair ? hairRayOrigin(h.position, h.s.tangent, h.s.modelParams.w, l) : origin, l, 1e6, rng))
             color += evalDirect(b, l, f.sunRadiance.rgb);
     }
     uint count = f.lightCount;
@@ -358,7 +381,7 @@ float3 directLight(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rn
             float cosEmit = dot(-l, light.direction);
             if ((light.flags & 1u) != 0u)
                 cosEmit = abs(cosEmit);
-            if (cosEmit > 0.0 && dot(l, h.s.geometricNormal) > 0.0 && ((light.flags & 2u) == 0u || !occluded(sc, origin, l, dist - 2e-3, rng)))
+            if (cosEmit > 0.0 && (hair || dot(l, h.s.geometricNormal) > 0.0) && ((light.flags & 2u) == 0u || !occluded(sc, hair ? hairRayOrigin(h.position, h.s.tangent, h.s.modelParams.w, l) : origin, l, dist - 2e-3, rng)))
             {
                 float area = 4.0 * light.halfWidth * light.halfHeight;
                 color += evalDirect(b, l, light.color * (cosEmit * area / (dist * dist))) * lightProfile(light, -l, profileSampler) * scale;
@@ -393,7 +416,7 @@ float3 directLight(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rn
                 l = normalize(t * (sn * cos(ph)) + bt * (sn * sin(ph)) + l * cs);
             }
         }
-        if (atten > 0.0 && dot(l, h.s.geometricNormal) > 0.0 && (light.type == 2 || (light.flags & 2u) == 0u || !occluded(sc, origin, l, dist - 2e-3, rng)))
+        if (atten > 0.0 && (hair || dot(l, h.s.geometricNormal) > 0.0) && (light.type == 2 || (light.flags & 2u) == 0u || !occluded(sc, hair ? hairRayOrigin(h.position, h.s.tangent, h.s.modelParams.w, l) : origin, l, dist - 2e-3, rng)))
             color += evalDirect(b, l, light.color * atten * solid) * scale;
     }
     return color;

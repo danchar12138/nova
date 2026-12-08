@@ -40,7 +40,7 @@ struct Params
 #else
     uint2 tlas;
 #endif
-    uint flags;   // bit 7: path tracing (mode=pt: the indirect light and the reflections are multi bounce paths, nova/ptcore), bit 6: ray traced diffuse global illumination on (hybrid), bit 5: ray traced ambient occlusion on (hybrid), bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on, bit 3: ray traced sun shadows on, bit 4: screen space reflections on
+    uint flags;   // bit 8: screen space subsurface scattering of skin (nova/sss; rasterizer and hybrid), bit 7: path tracing (mode=pt: the indirect light and the reflections are multi bounce paths, nova/ptcore), bit 6: ray traced diffuse global illumination on (hybrid), bit 5: ray traced ambient occlusion on (hybrid), bit 0: ambient occlusion on, bit 1: ray traced reflections on, bit 2: ray traced local light shadows on, bit 3: ray traced sun shadows on, bit 4: screen space reflections on
     float aoPower;
     uint2 size;
 };
@@ -52,6 +52,10 @@ RcView makeRcView()
     return rcViewFromTable(p.env[0].rcache);
 }
 #endif
+
+/// The targets of the screen space subsurface scattering (nova/sss), reached through EnvData (this block is at the size limit of a parameter block).
+RWTexture2D<float4> sssTarget0() { return DescriptorHandle<RWTexture2D<float4>>(uint2(p.env[0].sss0, 0)); }
+RWTexture2D<float4> sssTarget1() { return DescriptorHandle<RWTexture2D<float4>>(uint2(p.env[0].sss1, 0)); }
 
 /// ReSTIR GI (nova/restirgi): marks the pixel as having no sample (the passes after the resolve skip it).
 void giWriteEmpty(uint table, uint2 id)
@@ -169,6 +173,14 @@ void main(uint3 id : SV_DispatchThreadID)
     }
 
     Surface s = ss.s;
+    // Skin: the irradiance is blurred by the screen space subsurface scattering pass (the wrap approximation of nova/pbr is off then).
+    bool sssSkin = (p.flags & 256u) != 0 && s.model == kModelSkin && s.subsurface > 0.0 && s.transmission <= 0.0;
+    if (sssSkin)
+        s.modelParams.z = 1.0;
+    // Path tracing (mode=pt) samples the fibre BSDF itself at the first vertex of hair (ptHairSample): the analytic multiple scattering term is off.
+    bool hairTraced = (p.flags & 128u) != 0 && (p.flags & 2u) != 0 && s.model == kModelHair;
+    if (hairTraced)
+        s.modelParams.z = 1.0;
 
     float aoValue = 2.0;   // above 1: no occlusion term yet
     if ((p.flags & 1u) != 0)
@@ -222,7 +234,14 @@ void main(uint3 id : SV_DispatchThreadID)
             lightShadow = traceLocalShadows(shadowScene, position, geometricNormal, s.normal, id.xy, f);
         if ((p.flags & 8u) != 0 && f.sunRadiance.w > 0.0 && (ss.instanceFlags & kInstanceReceiveShadow) != 0)
         {
-            sunRay = traceSunShadow(shadowScene, position, geometricNormal, id.xy, f);
+            if (s.model == kModelHair)
+            {
+                // A fibre does not shadow itself: the ray starts outside its cylinder (nova/rtscene hairRayOrigin).
+                float3 hairOrigin = hairRayOrigin(position, s.tangent, s.modelParams.w, f.sunDirection.xyz);
+                sunRay = traceSunShadow(shadowScene, hairOrigin, normalize(hairOrigin - position), id.xy, f);
+            }
+            else
+                sunRay = traceSunShadow(shadowScene, position, geometricNormal, id.xy, f);
             // Casters outside the acceleration structure (Mesh.traced = false: vegetation) are only in the cascaded shadow maps, which then
             // hold nothing else (ShadowData is empty when the maps are off): the sun is visible when both agree.
             ShadowData sd = p.shadow[0];
@@ -244,9 +263,17 @@ void main(uint3 id : SV_DispatchThreadID)
         Texture2D<float4> rtDfg = p.dfg;
         SamplerState rtSampler = p.linearClamp;
         if ((p.flags & 128u) != 0)
-            reflection = ptSpecular(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), reflectionDistance);
+            if (hairTraced)
+            {
+                // The shading multiplies the reflection with the hair's specular albedo (kHairSpecAlbedo): the fibre weight is divided by it here.
+                BsdfInputs hb = makeBsdf(s, viewDir, rtDfg, rtSampler);
+                reflection = ptHairSample(sc, position, hb, s.modelParams.w, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), reflectionDistance);
+                reflection.rgb /= kHairSpecAlbedo;
+            }
+            else
+                reflection = ptSpecular(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), reflectionDistance);
         else
-            reflection = traceReflectionEx(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, reflectionDistance);
+            reflection = traceReflectionEx(sc, position, geometricNormal, s.normal, viewDir, s.roughness, reflectionImportance(s, viewDir), id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, reflectionDistance);
         if (hy == kInvalid)
             reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);   // rough surfaces fade to the probes and the environment
     }
@@ -362,10 +389,24 @@ void main(uint3 id : SV_DispatchThreadID)
             alpha *= alpha;
             guideRoughness = sqrt((1.0 - a) * alpha * sqrt(2.0 / (1.0 + (1.0 - a) * (1.0 - a))));
         }
+        float sssWeight = 0.0;
+        if (sssSkin && !glass)
+        {
+            sssWeight = saturate(s.subsurface);
+            hs.diffuse += hs.crispDiffuse;     // the exact sun and lights scatter with the rest
+            hs.emission -= hs.crispDiffuse;
+        }
         float3 diffuseFactor = hybridFactor(hs.diffuseAlbedo);
         float3 specularFactor = hybridFactor(hs.specularAlbedo);
         float viewZ = mul(f.view, float4(position, 1.0)).z;
         float3 diffuse = hs.diffuse * exposure, specular = hs.specular * exposure;
+        if (sssWeight > 0.0)
+        {
+            // The scattered share of the demodulated signal goes through the blur (nova/sss), which adds it back to the signal before the denoiser.
+            sssTarget0()[id.xy] = float4(sssWeight * diffuse / diffuseFactor, abs(viewZ));
+            sssTarget1()[id.xy] = float4(hs.diffuseAlbedo, s.subsurfaceRadius);
+            diffuse *= 1.0 - sssWeight;
+        }
         hybridUav(hy, kHybridDiffuseSignal)[id.xy] = nrdPackSignal(diffuse / diffuseFactor, giSample.a > 0.0 ? nrdNormHitDist(giDistance, viewZ, 1.0) : 0.05);
         hybridUav(hy, kHybridSpecularSignal)[id.xy] = nrdPackSignal(specular / specularFactor, nrdNormHitDist(reflectionDistance, viewZ, s.roughness));
         hybridUav(hy, kHybridNormalRoughness)[id.xy] = nrdPackNormalRoughness(s.normal, guideRoughness);
@@ -375,6 +416,19 @@ void main(uint3 id : SV_DispatchThreadID)
         hybridUav(hy, kHybridEmission)[id.xy] = float4(hs.emission * exposure, 0);
         hybridUav(hy, kHybridGuideNormal)[id.xy] = float4(s.normal, guideRoughness);
         p.output[id.xy] = float4((diffuse + specular + hs.emission * exposure), 1.0);
+        return;
+    }
+    if (sssSkin)
+    {
+        // Skin of the rasterizer: the scattered share of the diffuse light goes to the blur pass, which adds albedo * blurred irradiance to the image.
+        HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow, sunRay, true,
+                                              float3(0, 0, 0), float3(0, 0, 0), float4(0, 0, 0, 0));
+        float w = saturate(s.subsurface);
+        float3 diffuseAll = hs.diffuse + hs.crispDiffuse;
+        float3 rest = hs.specular + hs.emission - hs.crispDiffuse + (1.0 - w) * diffuseAll;
+        sssTarget0()[id.xy] = float4(w * diffuseAll / max(hs.diffuseAlbedo, float3(1e-3, 1e-3, 1e-3)) * exposure, -mul(f.view, float4(position, 1.0)).z);
+        sssTarget1()[id.xy] = float4(hs.diffuseAlbedo, s.subsurfaceRadius);
+        p.output[id.xy] = float4(rest * exposure, 1.0);
         return;
     }
     float3 color = shadeSurface(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow, sunRay);

@@ -58,7 +58,7 @@
 
    要点：太阳方位决定朝向相机的面是亮还是暗（相机在 +Z 看向 -Z 时用方位 180 附近）；大地以外的下半天空颜色用 `atmosphere.groundAlbedo` 调到和地面接近，地平线才没有接缝；只想要贴图天空时用 `scene.environment = createSkyTexture(); scene.backgroundEnvironment = true`。昼夜与天气见 `Weather`（AGENTS.md "环境与特效"）。
 4. **材质写物理参数。** `MeshStandardMaterial`（`color`、`metalness`、`roughness`），车漆/清漆用 `MeshPhysicalMaterial`（`clearcoat`、`clearcoatRoughness`），玻璃用 `transmission`，皮肤/头发/布料有专用材质（AGENTS.md "材质与角色"）。没有素材时用 `bakeTexture(256, 256, (u, v) => patterns.stone(u, v))` 烘焙程序化贴图（`patterns` 有 `bricks planks roofTiles stone grass plaster dirt`），`texture.repeat = [n, n]` 平铺；大面积地面一块贴图平铺到 4 到 8 米一格。每个对象都设 `castShadow`，地面设 `receiveShadow`。
-5. **相同的东西用 `InstancedMesh`，不要建成千上万个 `Mesh`；经常增减的一批用 `mesh.traced = false`。** 见下面"性能陷阱"。
+5. **相同的东西用 `InstancedMesh`，不要建成千上万个 `Mesh`；经常增减的一批用 `mesh.traced = false`（植被用 `Vegetation`：它自带有预算的光追代理）。** 见下面"性能陷阱"。
 6. **随机数用 `import { random } from "nova"`（`random.next()`、`random.range(a, b)`、`random.int(a, b)`），不用 `Math.random`。** 回放、`nova sim`、黄金图和 `state.hash` 都依赖它。
 7. **交付前跑 `nova review <项目>`，把 error 和 warn 清零。** 见下面"评审工具"。
 
@@ -86,7 +86,7 @@ GPU 和 CPU 线程并行，一帧的长度是它们中较大的一个，所以�
 ## 性能陷阱（`nova review` 检查的几条，修法）
 
 - **成千上万个独立 `Mesh`**（NR-M001/M010）：每个 `Mesh` 一次绘制、一个 TLAS 实例。改成 `new InstancedMesh(geometry, material, count)`，`setMatrixAt(i, m)` 后 `instanceMatrixNeedsUpdate = true`；只动了一部分实例时对每个动过的 `addUpdateRange(i)`，否则整块重读。
-- **经常变化的实例集**（植被、生成/消灭很多物体；NR-P010）：每次数量或布局变化都重建 TLAS（3.5 万实例要 50 ms 以上）。`mesh.traced = false` 让它们仍被光栅化并投阴影贴图，但不进光追结构（代价：光追阴影路径下投不出太阳阴影，见 known-gaps）。
+- **经常变化的实例集**（植被、生成/消灭很多物体；NR-P010）：每次数量或布局变化都重建 TLAS（3.5 万实例要 50 ms 以上）。`mesh.traced = false` 让它们仍被光栅化并投阴影贴图，但不进光追结构（代价：不出现在反射、GI、局部灯阴影里；`Vegetation` 用简化的光追代理补上这些，见 ADR 0031）。
 - **每帧 `new Vector3(...)`**（NR-A001）和**每帧创建网格、几何、材质、贴图**（NR-A002）：前者造成 GC 卡顿，后者泄漏 GPU 对象。在模块级建一次，每帧 `set`。
 - **大量带阴影的点光/聚光灯**（NR-L001）：光追阴影没有数量上限（每像素至多 4 条射线，按贡献抽样，ADR 0028），代价随够得着像素的灯数缓慢增长（64 盏带阴影聚光灯比 8 盏多约 2 ms @720p）；无光追时局部灯没有阴影；很多小灯用 `LightCloud`（10 万盏能跑 60 fps）。
 - **大贴图**（NR-X002/X005/X006）：glTF 和 `TextureLoader` 载入的图（不小于 256×256、边长是 4 的倍数）默认烘焙成 BC7/BC5/BC4，显存约为 RGBA8 的 1/4（nova.json `assets.compressTextures`，别设成 false）；一张 4096² 未压缩约 85 MB，压缩后约 21 MB。`bakeTexture`/`DataTexture` 的结果调 `compressTexture(tex)`；仍然太大就缩到 2048（`nova cook <项目> scale=0.5`），遮罩和粗糙度用单通道。见 [assets-gltf-procedural-ai.md](assets-gltf-procedural-ai.md)。

@@ -25,7 +25,11 @@ struct EnvData
     uint haze;              // srv index of the haze table (aerial perspective + fog volumes the forward pass applies to blended surfaces, see nova/forward), kInvalid when unused
     uint lightGrid;         // srv index of the clustered light lists (nova/lightgrid; the lighting loops only visit the lights that reach their cluster), kInvalid when unused
     uint rcache;            // srv index of the radiance cache table (nova/rcache), kInvalid when unused
-    uint reserved2;
+    uint reflectBounces;    // ray traced reflections: segments of a mirror on mirror chain (0 = off, 1 = one hit, see nova/rtreflect)
+    uint sss0;              // uav index of the screen space subsurface scattering targets the resolve pass fills (nova/sss): irradiance and view distance, kInvalid when off
+    uint sss1;              // uav index of the skin albedo and mean free path target
+    uint pad0;
+    uint pad1;
 };
 
 float2 envDirToUv(float3 d, float rotation)

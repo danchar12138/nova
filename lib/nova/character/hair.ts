@@ -36,6 +36,8 @@ export interface HairOptions {
     /** Own material (default a HairMaterial of `color`). */
     material?: Material;
     seed?: number;
+    /** 0..1: combs the hair back over the head instead of letting it fall straight down (0 = no sweep, the default). */
+    sweepBack?: number;
 }
 
 const STYLE_LENGTH: Record<HairStyle, number> = { short: 0.07, bob: 0.17, long: 0.3 };
@@ -48,14 +50,14 @@ function rng(seed: number): () => number {
 }
 
 /** The shape of a strand growing from the scalp point with outward direction `n`: it leaves along `n` and then falls. */
-function strandShape(root: V3, n: V3, length: number, segments: number): V3[] {
+function strandShape(root: V3, n: V3, length: number, segments: number, sweep = 0): V3[] {
     const pts: V3[] = [root];
     const step = length / segments;
     let p = root;
     for (let r = 1; r <= segments; r++) {
         const t = r / segments;
-        const fall = Math.min(1, t * 2.2);
-        const down: V3 = [n[0] * 0.2, -1, n[2] * 0.2];
+        const fall = Math.min(1, t * (2.2 + 3 * sweep));
+        const down: V3 = [n[0] * 0.2, -1, n[2] * 0.2 - sweep * 1.4];
         let d = norm(add(mul(n, 1 - fall), mul(norm(down), fall)));
         let q = add(p, mul(d, step));
         // keep out of the head: push the point onto the surface of a slightly larger ellipsoid
@@ -72,7 +74,7 @@ function strandShape(root: V3, n: V3, length: number, segments: number): V3[] {
     return pts;
 }
 
-function makeStrands(count: number, guides: number, segments: number, style: HairStyle, rnd: () => number): { strands: Strand[]; guideStrands: Strand[] } {
+function makeStrands(count: number, guides: number, segments: number, style: HairStyle, rnd: () => number, sweep = 0): { strands: Strand[]; guideStrands: Strand[] } {
     const baseLength = STYLE_LENGTH[style];
     const scalp: Strand[] = [];
     while (scalp.length < count + guides) {
@@ -84,7 +86,7 @@ function makeStrands(count: number, guides: number, segments: number, style: Hai
         const root: V3 = [HEAD_CENTER[0] + n[0] * HEAD_RADII[0], HEAD_CENTER[1] + n[1] * HEAD_RADII[1], HEAD_CENTER[2] + n[2] * HEAD_RADII[2]];
         // longer at the back and the sides than on top
         const length = baseLength * (0.55 + 0.5 * Math.max(0, 0.6 - n[1]) + 0.25 * rnd()) * (n[1] > 0.7 ? 0.5 : 1);
-        scalp.push({ root, normal: norm([n[0] / HEAD_RADII[0], n[1] / HEAD_RADII[1], n[2] / HEAD_RADII[2]]), points: strandShape(root, n, length, segments), guides: [], weights: [] });
+        scalp.push({ root, normal: norm([n[0] / HEAD_RADII[0], n[1] / HEAD_RADII[1], n[2] / HEAD_RADII[2]]), points: strandShape(root, n, length, segments, sweep), guides: [], weights: [] });
     }
     const guideStrands = scalp.slice(0, guides);
     const strands = scalp.slice(guides);
@@ -121,7 +123,7 @@ function buildGeometry(strands: Strand[], segments: number, radius: number, guid
                 const phi = (k / 3) * Math.PI * 2 + Math.PI / 2;
                 const nrm = add(mul(u, Math.cos(phi)), mul(v, Math.sin(phi)));
                 const pos = add(p, mul(nrm, radiusHere));
-                verts.push(pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2], k / 3, r / segments, t[0], t[1], t[2], 1, 0, 0, asFloat(bits(jointIds)), asFloat(bits(q)));
+                verts.push(pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2], k / 3, r / segments, t[0], t[1], t[2], 1, radiusHere, 0, asFloat(bits(jointIds)), asFloat(bits(q)));
             }
         }
         for (let r = 0; r < segments; r++) {
@@ -178,7 +180,7 @@ export class Hair {
         const segments = this.segments = options.segments ?? 6;
         const guides = this.guideCount = Math.min(40, options.guides ?? 36);
         const rnd = rng(options.seed ?? 7);
-        const { strands, guideStrands } = makeStrands(options.strands ?? 1200, guides, segments, options.style ?? "bob", rnd);
+        const { strands, guideStrands } = makeStrands(options.strands ?? 1200, guides, segments, options.style ?? "bob", rnd, options.sweepBack ?? 0);
         this.restPoints = guideStrands.map((g) => g.points);
         this.restLen = this.restPoints.map((pts) => pts.slice(1).map((q, i) => len(sub(q, pts[i]!))));
         this.p = this.restPoints.map((pts) => pts.map((q) => [...q] as V3));
@@ -211,7 +213,7 @@ export class Hair {
             const geometry = new DeformedGeometry(buildGeometry(subset, segments, radius, guides), null, 0.4);
             const mesh = new SkinnedMesh(geometry, material, this.animator, skin);
             mesh.name = `hair lod${this.meshes.length}`;
-            mesh.castShadow = true;
+            mesh.castShadow = mesh.receiveShadow = true;   // the strands shadow each other and the head
             mesh.visible = this.meshes.length === 0;
             this.root.add(mesh);
             this.meshes.push(mesh);

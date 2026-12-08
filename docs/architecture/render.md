@@ -72,8 +72,8 @@
 | 材质扩展贴图 | `pbr.slang`、`common.slang`、`gpuscene.ts` | `MaterialData` 的纹理槽 5/8/9 是打包的清漆、层（透射/虹彩/镜面）、光泽贴图，`applyMaterialLayerTextures` 逐像素乘因子；`uvRot[3]`（原 `modelParams2`、`reserved`）存每槽的 `KHR_texture_transform` 旋转，所有采样处走 `matSlotUv`。 |
 | DDGI | `ddgi.ts`、`ddgi_trace/blend.slang`、`ddgidata.slang` | 相机跟随的 3 级探针网格（间距 3 m、×4、×4；每级 24×12×24），每探针每帧 64 条光线，八面体编码的辐照度（8×8）和可见度（12×12）图集，滞后 0.97；环形寻址，探针格变化时重置；第 c 级每 2^c 帧更新一次。漫反射间接光、天空可见度（给镜面遮蔽）都读它。`renderer.gi`。 |
 | GTAO | `ao.ts`、`gtao*.slang` | 线性深度 → 切片地平线搜索（含弯曲法线）→ 5×5 深度感知模糊；多次反弹近似在 resolve 里。`renderer.ao`。 |
-| 反射 | `rtreflect.slang`（光追）、`ssr.ts` + `ssr.slang` + `hiz.slang`（回退） | 有光追硬件：每像素一条 GGX 可见法线采样的光线（粗糙度 < 0.65，0.5–0.65 渐隐到探针和环境光），命中点用直接光 + DDGI 着色。无光追或 `rayTracedReflections = false`：**分层 SSR**——深度的 Hi-Z 金字塔（保留最近值）上行进，空格子在粗层级跳过，到表面附近回到第 0 层；颜色取自上一帧（按世界位置重投影）。`renderer.rayTracedReflections`、`renderer.ssr`。 |
-| 阴影 | `rtreflect.slang`（光追）、`shadows.ts`、`shadowdata.slang`（回退） | 有光追硬件：太阳每像素一条射向日盘的光线（半影来自太阳角半径，TAA 平均）、`castShadow` 的局部灯**没有数量上限**（Q7，ADR 0028）：像素的簇列表里够得着它的灯按未遮挡贡献加权，权重占比 ≥ 1/4 的灯（至多 2 盏）每帧追一条射向发光体随机点的光线，其余预算（共 4 条射线）按权重分层抽样，抽中的灯的可见度乘 `W/(R·w)`，没抽中的为 0（无偏估计，噪声交给累积与降噪）；够得着的灯 ≤ 4 盏时全部追踪（精确）。着色器 `lightshadow.slang`、`rtreflect.slang` 的 `traceLocalShadows`；**无光追时局部灯没有阴影**（回退只有太阳的 CSM，没有点光/聚光阴影图，这是文档化的限制）；TLAS 实例掩码第 1 位 = 投射阴影，所以 `castShadow = false` 的网格不遮挡。场景里有透明物体（前向 pass 需要阴影贴图）、没有光追或 `rayTracedShadows = false` 时回退到 4 级 CSM + PCSS（`sun.shadow.softness`）+ 屏幕空间接触阴影。**未追踪的投射体**（`Mesh.traced = false`，`Vegetation` 默认如此，不在 TLAS 里）在光追太阳阴影下用**补充阴影图**：只有这些实例（实例标志 128）画进 4 级 CSM（`CascadedShadows.supplement`），resolve 里太阳可见度 = 光追射线 × `sunShadowLite`（4 次旋转抖动采样、固定 1.5 texel 滤波，无 PCSS、无接触阴影）；场景里没有未追踪投射体时不画阴影图，零开销。B7 约 +0.4 ms（阴影遍 0.3、resolve 0.15）。 |
+| 反射 | `rtreflect.slang`（光追）、`ssr.ts` + `ssr.slang` + `hiz.slang`（回退） | 有光追硬件：每像素一条 GGX 可见法线采样的光线（粗糙度 < 0.65，0.5–0.65 渐隐到探针和环境光），命中点用直接光 + 辐射缓存着色；命中点光滑时射线继续，**镜面链**（ADR 0030，见下"镜面链"）。无光追或 `rayTracedReflections = false`：**分层 SSR**——深度的 Hi-Z 金字塔（保留最近值）上行进，空格子在粗层级跳过，到表面附近回到第 0 层；颜色取自上一帧（按世界位置重投影）。`renderer.rayTracedReflections`、`renderer.ssr`。 |
+| 阴影 | `rtreflect.slang`（光追）、`shadows.ts`、`shadowdata.slang`（回退） | 有光追硬件：太阳每像素一条射向日盘的光线（半影来自太阳角半径，TAA 平均）、`castShadow` 的局部灯**没有数量上限**（Q7，ADR 0028）：像素的簇列表里够得着它的灯按未遮挡贡献加权，权重占比 ≥ 1/4 的灯（至多 2 盏）每帧追一条射向发光体随机点的光线，其余预算（共 4 条射线）按权重分层抽样，抽中的灯的可见度乘 `W/(R·w)`，没抽中的为 0（无偏估计，噪声交给累积与降噪）；够得着的灯 ≤ 4 盏时全部追踪（精确）。着色器 `lightshadow.slang`、`rtreflect.slang` 的 `traceLocalShadows`；**无光追时局部灯没有阴影**（回退只有太阳的 CSM，没有点光/聚光阴影图，这是文档化的限制）；TLAS 实例掩码第 1 位 = 投射阴影，所以 `castShadow = false` 的网格不遮挡。场景里有透明物体（前向 pass 需要阴影贴图）、没有光追或 `rayTracedShadows = false` 时回退到 4 级 CSM + PCSS（`sun.shadow.softness`）+ 屏幕空间接触阴影。**未追踪的投射体**（`Mesh.traced = false`，`Vegetation` 默认如此，不在 TLAS 里）在光追太阳阴影下用**补充阴影图**：只有这些实例（实例标志 128）画进 4 级 CSM（`CascadedShadows.supplement`），resolve 里太阳可见度 = 光追射线 × `sunShadowLite`（4 次旋转抖动采样、固定 1.5 texel 滤波，无 PCSS、无接触阴影）；场景里没有未追踪投射体时不画阴影图，零开销。B7 约 +0.4 ms（阴影遍 0.3、resolve 0.15）。**植被有光追代理时（Q3，ADR 0031）**：近处的植物实例（`Mesh.shadowFromProxy`，实例标志 256）的太阳阴影由代理的光追射线给出，不再画进补充阴影图（只有没有代理覆盖的未追踪投射体才画）。 |
 | 灯光 | `lightfn.slang`、`ies.ts` | `RectAreaLight`（漫反射用精确的多边形形状因子，镜面用代表点）、`PointLight.radius`（球形灯）、IES（`parseIes`，LM-63 C 类 → r32float 纹理）、聚光灯 `cookie`、`light.lightFunction(t)`（每帧乘数）。 |
 | 贴花 | `decals.ts`、`decals.slang`、`scene/decal.ts` | `Decal` 是一个盒子，把贴图投到盒内的不透明表面（改基色、法线、粗糙度、金属度、自发光）；CPU 把盒子按 16×16 像素分块，resolve 只读自己分块的列表；上限 256 个。 |
 | 屏幕空间折射 | `refraction.ts`、`refract_chain.slang`、`forward.slang` | `MeshPhysicalMaterial.transmission > 0` 的物体走前向 pass，先把不透明场景拷成 6 级逐级模糊的链，按折射后的屏幕位置和粗糙度查找；厚度偏移出射点，`attenuationColor/Distance` 做 Beer-Lambert 吸收。透明物体后面看不到别的透明物体。 |
@@ -85,7 +85,7 @@
 
 **EnvData**（`envlight.slang`，112 字节，resolve 和 forward 都读；字段顺序以 `envlight.slang` 为准）：槽 14 DDGI 数据、15 线性深度、16 贴花缓冲、17 折射表、18 SSR 表、19 虚拟几何表、20 混合模式目标表、24 雾/空气透视表（`haze`，混合物体的前向着色用，没有时为 0xffffffff）。resolve 的参数块已满（128 字节），新增的缓冲都经 EnvData 的下标传递。
 
-**已知限制**：贴花和折射只在光栅模式；参考追踪器没有贴花、折射和蒙皮网格；DDGI 在比最粗级探针间距还窄的峡谷里会漏光（B2 机位 c 的主要误差来源）；光追阴影不看 `castShadow = false` 的网格，但 DDGI 和参考追踪器看所有网格；未追踪的网格（植被）只在太阳阴影里出现（补充阴影图），不在局部灯阴影、反射、GI 里，也不在 `mode=pt` 的二次顶点上。
+**已知限制**：贴花和折射只在光栅模式；参考追踪器没有贴花、折射和蒙皮网格；DDGI 在比最粗级探针间距还窄的峡谷里会漏光（B2 机位 c 的主要误差来源）；光追阴影不看 `castShadow = false` 的网格，但 DDGI 和参考追踪器看所有网格；你自己设 `traced = false` 的网格只在太阳阴影里出现（补充阴影图），不在局部灯阴影、反射、GI 里，也不在 `mode=pt` 的二次顶点上；`Vegetation` 的植物例外，它们经光追代理出现在所有这些里（ADR 0031；代理不随风摆动、只有最近的 `rayBudget` 棵）。
 
 ## 虚拟化几何（P8，ADR 0011）
 
@@ -98,7 +98,7 @@
 | 部分 | 文件 | 做什么 |
 |---|---|---|
 | 信号与表 | `hybrid.slang`、`hybrid.ts` | resolve 写出 5 张图：漫反射信号、镜面信号（YCoCg，归一化命中距离）、法线+粗糙度、viewZ、漫反射/镜面因子（反照率与菲涅尔近似）、自发光；贴图都经一张堆索引表（`EnvData.hybrid`，槽 20）传递，槽位见 `hybrid.slang`。信号乘了曝光。 |
-| 光追光照 | `resolve.slang`、`rtreflect.slang` | 太阳/局部灯阴影射线；GGX 可见法线采样的反射（粗糙度 < 1.01，命中点用直接光 + DDGI）；`traceDiffuseGi` 一条余弦射线（半径 `aoRadius`）得到一次反弹，替换 DDGI 的漫反射辐照；RTAO 是同一条射线只取遮挡。 |
+| 光追光照 | `resolve.slang`、`rtreflect.slang` | 太阳/局部灯阴影射线；GGX 可见法线采样的反射（粗糙度 < 1.01，命中点用直接光 + 缓存，光滑命中点继续成镜面链）；`traceDiffuseGi` 一条余弦射线（半径 `aoRadius`）得到一次反弹，替换 DDGI 的漫反射辐照；RTAO 是同一条射线只取遮挡。 |
 | ReSTIR DI | `restir.ts`、`restirdata.slang`、`restir_grid/a/b.slang` | 光源 = `LightCloud` 的点灯 + 自发光网格的三角形。相机居中的 64×32×64 格网（格 4 m，每格最多 96 盏灯）由原子操作填充；pass A：格内均匀抽候选、1 条阴影射线、与上一帧的 reservoir 做时间复用（解析运动矢量）；pass B：3 个空间邻居、最终阴影射线、着色成漫反射/镜面两张光照图。自己写而不是 RTXDI：格网把 10 万盏近程灯的候选成本限制在每格数十盏。 |
 | NRD | `nrd.cpp`、`nrd.h`、`hybrid.ts` | REBLUR_DIFFUSE_SPECULAR，DXIL 静态库经 NVRHI 运行（没有 NRI）；`nativePass "nrd.denoise"` 73 个值（尺寸、帧号、重置、抖动、W2V/V2C 矩阵及上一帧）。viewZ 向前为负，天空 1e30。 |
 | DLSS 光线重建 | `streamline.cpp`、`upscaling.cpp` | 把带噪的合成结果加引导（漫反射/镜面反照率、法线+粗糙度）交给 DLSS RR，跳过 NRD 与合成；窗口 + DLSS 时默认。 |
@@ -116,7 +116,8 @@
 |---|---|---|
 | 共用的路径代码 | `ptcore.slang` | `ptSampleBsdf`（瓣选择 + GGX VNDF/余弦混合采样 + 吞吐量更新）、`ptPath`（发射 + 每个顶点的 `directLight` + 反弹 + Russian roulette）、`ptDiffuse`/`ptSpecular`（实时用的入口）。`pathtrace.slang`（参考）和 `resolve.slang`（实时）都只调这里，不再有自己的采样代码。 |
 | 静止累积 | `pt.ts`、`pt_accum.slang` | 视图键（相机视图/投影、灯、环境、场景版本、反弹数；去掉了抖动）不变时，resolve 写出的带噪帧加进 rgba32f 求和图（pass `ptaccum`，在降噪之前）；满 `accumulateAfter` 帧后 pass `ptshow` 把平均值写回 `hdr`（降噪被跳过，RR 路径仍走 upscale）。 |
-| 虚拟网格代理 | `scene/virtualmesh.ts`、`api_vgeo.cpp` | `rayProxy()` 用容器烘焙时的程序化来源（种类、种子）重新生成约 8192 个三角形的同形状网格，作为 `rayOnly` 的实例化网格进场景收集；renderer 对 `rayOnly` 的槽位不设光栅标志（不进可见度缓冲、前向列表、阴影级联），但在 TLAS 里。 |
+| 虚拟网格代理 | `scene/virtualmesh.ts`、`api_vgeo.cpp` | `rayProxies(x, y, z)`（Q3，ADR 0031）：每个实例按视角大小（包围球半径 / 到相机的距离）选 `rayLodTriangles`（默认 2048 / 16384 / 131072 个三角形）里的一级，每级一个 `rayOnly` + `rayProxy` 的实例化网格（用容器烘焙时的程序化来源或原网格的 meshopt 简化生成，首次用到才建；实例按级压紧，实例集变了才重写矩阵）；renderer 对 `rayOnly` 的槽位不设光栅标志（不进可见度缓冲、前向列表、阴影级联），但在 TLAS 里。参考模式用 `referenceMesh()`（完整三角形，不简化），也追踪 `traced = false` 的网格、不含 `rayProxy` 的替身。`rayProxy(maxTriangles)` 是旧的单级接口。 |
+| 植被光追代理 | `fx/vegetation.ts` | 每个物种每个近处部件一个、远处网格一个 `rayOnly` + `rayProxy` 的 `InstancedMesh`（几何：部件三角形 ≤ `rayTriangles`（1024，所有内置部件都在以下，所以内置物种的代理就是绘制用的几何）时就是 `near` 本身，否则 meshopt 简化，带贴图的部件用 `far`），只装最近的 `rayBudget`（1024）棵、`rayDistance`（默认 `lodDistance`，草 14 m）以内的植物，随栅格实例列表重填（每帧最多一个物种）；近处植物全被覆盖时 `shadowFromProxy` 为真，补充阴影图不再画它们。风不动代理。 |
 
 **一帧里的位置**：… → resolve → ptaccum → hybrid（降噪）→ ptshow → sky → forward → …
 
@@ -134,6 +135,15 @@
 - **路径追踪**（`ptcore.slang`）：路径在最大反弹处不再截断，而是 `radiance += 吞吐量 × 漫反射反照率 × 缓存值`（`IRcQuery` 泛型，参考路径追踪器传 `NoCache`，仍然追 8 次反弹）。静止累积在缓存预热（`warmup` = 12 帧）后才开始求和。
 - **混合**（`rtshade.slang` 的 `hitRadianceRc`，`resolve.slang`）：漫反射 GI 射线和反射射线的命中点用"自发光 + 直接光 + 缓存的间接光"着色，缓存没有该体素时才回退到 DDGI 探针；距离相机 ≥ `lodDistance / 2` 的表面（体素只有几个像素）直接读第一个表面的缓存值，不再追 GI 射线（没有射线噪声）；射线追踪 GI 带缓存时不再乘屏幕空间 AO（间接光已经带遮挡，再乘一次是重复）。
 - **限制**：缓存只存漫反射；金属（漫反射反照率 ≈ 0）在路径末端没有间接光（与以前截断时相同）；视野外的体素 `staleFrames` 帧后被驱逐，转回去需要几帧重建（未命中时 PT 退回 0，混合退回 DDGI）；场景变化靠历史上限衰减（约 `history` 个样本），没有主动失效；相机移动时到相机距离的分级变化会让分级边界上的体素重新建立。
+
+### 镜面链（Q8，ADR 0030）
+
+- **反射射线是一条链**（`rtreflect.slang::traceSpecularChain`，混合和带光追反射的光栅共用）：命中点用自发光 + 直接光 + 缓存的漫反射间接光着色（`rtshade.slang::hitRadianceRcBsdf`，缓存读取在表面内抖动半格，`rcLookupSmooth`，块变噪声由降噪平均）；命中点光滑（`roughness ≤ 0.5`）且预算（`renderer.reflectionBounces`，默认 8，`EnvData.reflectBounces`，0 = 旧行为）允许时，射线沿命中点镜面瓣的一个 GGX 可见法线样本继续，吞吐量乘镜面方向反照率。粗糙命中点和最后一段回落到缓存（`specAlbedo × 缓存 × 遮挡`），终止在镜面/金属上时取天空镜面辐射。
+- **重要性门限**：`reflectionImportance`（接收像素的菲涅尔反射率）× 吞吐量 < 0.1 时不再继续：电介质地板不为镜子的反射付费。光滑镜面命中点（`roughness ≤ 0.15`、金属样）只加自发光，不做阴影射线。玻璃命中点按 `ptSampleDielectric` 在界面反射/折射继续（带吸收，界面不收集光）。降噪的命中距离是有限线段的总长。
+- **穿过金属**（`specchain.slang`：`bsdfIsMetalLike`、`sampleSpecularDirection`）：漫反射 GI 射线命中金属时沿它的镜面瓣继续一条链（≤ 2 段）；辐射缓存的路径遇到金属顶点不插入体素，经镜面瓣通过，回溯用镜面方向反照率，所以缓存里含经金属弹来的光。
+- **pt 与参考**（`ptcore.slang::ptPathEx`）：在光滑表面（alpha ≤ 0.04）的镜面方向反射、玻璃界面事件不消耗 `maxBounces`（每条路径最多 `3 × maxBounces` 个免费步）；预算末端遇到光滑表面多采样一次，镜面继续则免费，否则照旧终止在缓存（`ptCacheTail`）。参考 maxBounces 8 与 30 逐位相同。
+- **度量**：`bench/scenes/q-mirror`（corridor、chrome、glass、gallery），`quality_suite.py --scene mirror`；结果、1440p GPU 开销和无焦散的限制见 ADR 0030。
+
 
 ## 无上限的带阴影灯与不进降噪的直接光（Q7，ADR 0028）
 
@@ -153,6 +163,12 @@
 - **空间复用**（`restirgi_spatial`）：`spatialNeighbors`（默认 5）个邻居（半径 `spatialRadius` = 20 像素，法线与深度相近）；每个候选样本在本像素重新求目标函数 `p̂ = lum(L)·cosθ`，乘雅可比 `|J| = (cosφ_to/d_to²)/(cosφ_from/d_from²)`（超出 0.1–10 的丢弃），并用一条射线验证可见；选中样本对其他候选的可见度进入归一化 `Z`（每个邻居一条射线），所以估计无偏。结果与初始估计的差乘漫反射系数（反照率 × 遮挡 × 曝光）加到 HDR 和漫反射信号上，击中距离也换成所选样本的。历史是时间复用之后（空间复用之前）的水库。
 - **缓冲**：水库与接收点各两份（乒乓），共 128 字节/像素（720p 118 MB，只在启用时分配）。表槽 13、14（`hybrid.slang`）。
 - **默认：全部关**（ctl `render.restirGi` 开 pt，`restirGi.hybrid` / `render.restirGiHybrid` 再开混合；nova.json `render.restirGi`）。度量（ADR 0028）：Q-GI pt 均值 0.041 → 0.0312（−24%，更稳，+1.3 ms），但 B2 城市 pt 相机 0.043/0.041/0.058 → 0.058/0.055/0.071（+35%，退化，空间复用在城市尺度有害，原因未找到）；混合里没有收益（误差是偏差：间接光受光区约偏暗 15–20%，重采样修不了）。所以不默认开。
+
+## 皮肤次表面、眼睛与头发（Q4、Q5，ADR 0029）
+
+- **屏幕空间次表面**（`renderer.subsurface`，`lib/nova/render/sss.ts` + `sss.slang`，光栅与混合）：resolve 对 `SkinMaterial` 的像素（着色模型 1 且 `subsurfaceWeight > 0`）把漫反射辐照度（光栅：`diffuse × 光照`；混合：不乘反照率的漫反射信号）写进 `sss0`（rgb + 视距）、反照率和平均自由程写进 `sss1`，这些像素的主图只写镜面和自发光。`sss.slang` 四个入口：`clear`、`start`（5 个高斯层级的起点：δ + 4 个高斯，权重 0.021/0.158/0.168/0.342/0.305 是对 Burley/Christensen 归一化扩散剖面的最小二乘拟合）、`blur`（水平/垂直两遍可分离模糊，层级链式：σ 取 0/0.25/0.625/1.5625/3.90625，深度双边拒绝，宽度 = `scale·ℓ/s(A)`，ℓ = 平均自由程，换算成像素用 `sssFocal/视距`）、`merge`（光栅：加 `反照率 × 模糊辐照度` 进 HDR；混合：以 YCoCg 加进漫反射信号再降噪，DLSS-RR 也适用）。`modelParams.z = 1` 标记由它接管的像素：BSDF 里的包裹漫反射（`sssWrap`）对这些像素关掉。resolve 参数块已满 128 字节，两个目标的 UAV 编号放在 `EnvData` 的 `sss0/sss1`（`ENV_DATA_BYTES` 128）。路径追踪与参考保持随机游走体积次表面，不走这条路径。`scale` 默认 1：对参考的 FLIP 在 0.5 到 2 之间是平的（ADR 0029）。
+- **眼睛**（着色模型 3，`EyeMaterial`）：`matfx.slang::matEyeUv` 把视线按角膜（折射率 1.376，曲率半径 0.62 倍眼球）折射后读虹膜，所以看到的虹膜有视差；`pbr.slang::eyeCausticGain` 是角膜把光聚在虹膜上的新月形焦散（点光的焦散路径追踪采样不到：玻璃挡住阴影射线，所以四种模式——含参考——都按同一个解析函数乘增益）；湿润：清漆（粗糙度 0.02）+ `createTearMeniscus` 沿眼睑的泪液弯月面网格。
+- **头发**（着色模型 2，`HairMaterial`/`Hair`）：`pbr.slang` 的 `hairSetup/hairEval/evalHairLobes` 是 Chiang 等 2016（pbrt-v4 `HairBxDF`）的纤维 BSDF：R、TT、TRT 三瓣 + 残余瓣，纵向 Bessel I0、方位修剪逻辑分布、角质层倾角 α/2α/4α，吸收系数由颜色反推。**无余弦**：辐射度 = f·E。发丝是 3 面棱柱，阴影和路径射线要从圆柱外起步（`hairRayOrigin`，推出 2r；半径存在顶点 uv1.x）。路径追踪与参考共用 `ptcore.slang::hairSampleLobe`（返回 f/pdf）；光栅与混合用解析瓣 + 多重散射近似（`hairMs` = 0.6：Kajiya-Kay 式漫反射项，颜色取基色的平方根（多重散射把发色变浅）；`lighting.slang::hairEnvironment` 用发丝 BSDF 对环境光在围绕发丝的圆锥上积分，门限 0.35 代表头皮和后面发丝的遮挡）。`mode=pt` 里发丝的第一个顶点不走解析项，而是 `ptcore.slang::ptHairSample` 按发丝 BSDF 采样并继续追踪（`hairMs` 关掉），与参考的第一个顶点同一个模型；hybrid 试过同样的做法，NRD 会抹掉发丝细节，反而更差，所以 hybrid 用解析项。发丝自阴影由太阳/局部灯阴影射线给出：`Hair` 的网格 `receiveShadow` 必须为 true（默认已设）。
 
 ## 完整 OpenPBR 与材质（P11，ADR 0014）
 

@@ -1,7 +1,10 @@
 // Procedural textures and small meshes of the characters: the iris texture of an eye, the eyeball mesh with the planar uv the eye shading model
 // expects, and a skin pore detail normal map. No external assets.
-import { BufferGeometry } from "../scene/geometry";
+import { BufferAttribute, BufferGeometry } from "../scene/geometry";
 import { SphereGeometry } from "../scene/geometries";
+import { Mesh } from "../scene/mesh";
+import { OpenPBRMaterial } from "../scene/material";
+import { Color } from "../math";
 import { DataTexture, Texture } from "../scene/texture";
 
 function hash(x: number, y: number): number {
@@ -101,4 +104,75 @@ export function createPoreNormalMap(size = 256, strength = 0.6): Texture {
     const t = new DataTexture(data, size, size);
     t.name = "pores";
     return t;
+}
+
+/** Options of {@link createTearMeniscus}. */
+export interface TearMeniscusOptions {
+    /** Radius of the eyeball the film lies on (m, default 0.0125). */
+    eyeRadius?: number;
+    /** Half width of the opening between the lids (m, default 0.0112). */
+    halfWidth?: number;
+    /** Half height of the opening (m, default 0.0058). */
+    halfHeight?: number;
+    /** Thickness of the film at the lower lid (m, default 0.0008; the upper lid carries half of it). */
+    thickness?: number;
+}
+
+/**
+ * The tear meniscus of an eye: the wet line of liquid where the lids meet the eyeball, a thin tube (thicker at the lower lid) along the almond
+ * shaped opening of the lids, lying on the eyeball surface. Put the mesh at the center of the eyeball, with the eye looking along +z. Its material is a
+ * smooth, slightly tinted dielectric with the refractive index of water (1.336) and a mirror-like highlight, so the edge of the eye looks wet in
+ * every render mode.
+ *
+ * @example
+ * const eye = new Mesh(createEyeballGeometry(0.0125), new EyeMaterial({ baseColorMap: createIrisTexture() }));
+ * const tear = createTearMeniscus({ eyeRadius: 0.0125, halfWidth: 0.0112, halfHeight: 0.0058 });
+ * tear.position.copy(eye.position);
+ */
+export function createTearMeniscus(options: TearMeniscusOptions = {}): Mesh {
+    const R = options.eyeRadius ?? 0.0125, a = options.halfWidth ?? 0.0112, b = options.halfHeight ?? 0.0058, t = options.thickness ?? 0.0008;
+    const around = 64, sides = 6;
+    const pos: number[] = [], idx: number[] = [], uv: number[] = [];
+    for (let i = 0; i < around; i++) {
+        const th = (i / around) * Math.PI * 2;
+        const x = a * Math.cos(th), y = b * Math.sin(th);
+        const z = Math.sqrt(Math.max(R * R - x * x - y * y, 0));
+        const radial = [x, y, z];
+        const rl = Math.hypot(x, y, z) || 1;
+        const n = radial.map((c) => c / rl) as [number, number, number];
+        // the cross section lies in the plane of the eyeball normal and the in-plane direction away from the opening's center
+        const o = Math.hypot(x / a, y / b) || 1;
+        const outwardRaw = [x / (a * a), y / (b * b)];
+        const ol = Math.hypot(outwardRaw[0]!, outwardRaw[1]!) || 1;
+        const out = [outwardRaw[0]! / ol, outwardRaw[1]! / ol, 0];
+        void o;
+        const r = (y < 0 ? t : t * 0.5) * 0.5 * (0.6 + 0.4 * Math.abs(Math.sin(th)));
+        for (let k = 0; k < sides; k++) {
+            const ph = (k / sides) * Math.PI * 2;
+            const c = Math.cos(ph) * r, s = Math.sin(ph) * r;
+            pos.push(x + n[0] * c * 0.5 + out[0]! * s, y + n[1] * c * 0.5 + out[1]! * s, z + n[2] * c * 0.5 + out[2]! * s);
+            uv.push(i / around, k / sides);
+        }
+    }
+    for (let i = 0; i < around; i++) {
+        const i1 = (i + 1) % around;
+        for (let k = 0; k < sides; k++) {
+            const k1 = (k + 1) % sides;
+            const p = i * sides + k, q = i1 * sides + k, r = i1 * sides + k1, s = i * sides + k1;
+            idx.push(p, q, r, p, r, s);
+        }
+    }
+    const g = new BufferGeometry();
+    g.type = "TearMeniscusGeometry";
+    g.setAttribute("position", new BufferAttribute(new Float32Array(pos), 3));
+    g.setAttribute("uv", new BufferAttribute(new Float32Array(uv), 2));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    const material = new OpenPBRMaterial({ baseColor: new Color(0.92, 0.7, 0.66), specularRoughness: 0.02, specularIor: 1.336, subsurfaceWeight: 0 });
+    material.name = "tear meniscus";
+    const mesh = new Mesh(g, material);
+    mesh.name = "tear meniscus";
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    return mesh;
 }

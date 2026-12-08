@@ -31,6 +31,56 @@ float smithG1Aniso(float3 ve, float ax, float ay)
     return 2.0 * ve.z / (ve.z + sqrt(ax * ax * ve.x * ve.x + ay * ay * ve.y * ve.y + ve.z * ve.z));
 }
 
+/// Samples a scattering direction of the hair fibre BSDF (nova/pbr, Chiang et al.): picks a lobe (R, TT, TRT, residual) by its attenuation, samples the
+/// longitudinal angle from Mp and the azimuth from the trimmed logistic around the lobe's exit angle. `weight` = f / pdf (the fibre BSDF has no cosine).
+bool hairSampleLobe(HairSetup hs, inout Rng rng, out float3 l, out float3 weight)
+{
+    l = float3(0, 0, 1);
+    weight = float3(0, 0, 0);
+    float lum[4];
+    float sum = 0.0;
+    for (int i = 0; i < 4; i++)
+    {
+        lum[i] = max(luminance(hs.ap[i]), 1e-6);
+        sum += lum[i];
+    }
+    float pick = nextFloat(rng) * sum, acc = 0.0;
+    int p = 3;
+    for (int k = 0; k < 4; k++)
+    {
+        acc += lum[k];
+        if (pick <= acc)
+        {
+            p = k;
+            break;
+        }
+    }
+    float sinP = hs.sinO, cosP = hs.cosO;
+    if (p < 3)
+        hairLobeTheta(hs, p, sinP, cosP);
+    float v = hs.v[p];
+    float u1 = nextFloat(rng), u2 = nextFloat(rng), u3 = nextFloat(rng);
+    float cosTheta = 1.0 + v * log(max(u1, 1e-5) + (1.0 - u1) * exp(-2.0 / v));
+    float sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
+    float sinI = -cosTheta * sinP + sinTheta * cos(2.0 * kPi * u2) * cosP;
+    float cosI = sqrt(max(1.0 - sinI * sinI, 0.0));
+    float dphi = p < 3 ? 2.0 * float(p) * hs.gammaT - 2.0 * hs.gammaO + float(p) * kPi + hairSampleTrimmedLogistic(u3, hs.s) : 2.0 * kPi * u3;
+    float phiI = hs.phiO + dphi;
+    l = hs.t * sinI + (hs.ey * cos(phiI) + hs.ez * sin(phiI)) * cosI;
+    float pdf = 0.0;
+    for (int q = 0; q < 3; q++)
+    {
+        float sq_, cq_;
+        hairLobeTheta(hs, q, sq_, cq_);
+        pdf += lum[q] / sum * hairMp(cosI, cq_, sinI, sq_, hs.v[q]) * hairNp(dphi, q, hs);
+    }
+    pdf += lum[3] / sum * hairMp(cosI, hs.cosO, sinI, hs.sinO, hs.v[3]) / (2.0 * kPi);
+    if (pdf <= 1e-8)
+        return false;
+    weight = hairEval(hs, l) / pdf;
+    return all(isfinite(weight));
+}
+
 /// Samples the next direction at a surface (view vector `v`) from the mixture of the base specular lobe, the coat lobe and the diffuse lobe (with the
 /// fuzz) and returns the path throughput factor f * cos / pdf. A share `pSss` of the diffuse samples is not drawn here: `sssEvent` is set instead and
 /// the caller walks the path through the material (`b.diffuse` already excludes that share). False when the sample is unusable.
@@ -39,16 +89,15 @@ bool ptSampleBsdf(BsdfInputs b, SurfaceHit h, float3 v, float pSss, inout Rng rn
     l = float3(0, 0, 1);
     weight = float3(0, 0, 0);
     sssEvent = false;
+    if (b.model == kModelHair)
+    {
+        pDiffuse = 1.0;
+        return hairSampleLobe(hairSetup(b), rng, l, weight);
+    }
     // Lobe selection: proportional to the albedo of each lobe.
     float wSpec = luminance(b.specAlbedo + b.fmsEms);
     float wCoat = b.coatAlbedo;
     float wDiff = luminance(b.diffuse) + luminance(b.sheenAlbedo) + (pSss > 0.0 ? pSss * luminance(b.diffuseEnergy) : 0.0);
-    if (b.model == kModelHair)
-    {
-        wSpec = 0.0;
-        wCoat = 0.0;
-        wDiff = 1.0;
-    }
     float wSum = max(wSpec + wCoat + wDiff, 1e-4);
     float pSpec = wSpec > 0.0 ? clamp(wSpec / wSum, 0.05, 0.95) : 0.0;
     float pCoat = wCoat > 0.0 ? clamp(wCoat / wSum, 0.05, 0.9) : 0.0;
@@ -225,8 +274,25 @@ bool ptSubsurfaceWalk(RtScene sc, SurfaceHit h, inout Rng rng, out float3 exitPo
     return false;
 }
 
+/// A surface this smooth (alpha = roughness^2, roughness 0.2) reflects and refracts in a near delta lobe: its bounces are "free" in ptPathEx.
+static const float kPtSmoothAlpha = 0.04;
+/// Free steps of a path per counted bounce (mirror on mirror chains, glass interfaces): the cap is `kPtFreeStepsPerBounce * maxBounces`.
+static const uint kPtFreeStepsPerBounce = 3u;
+
+/// What the radiance cache adds where a path ends at `h` (arriving along `dir` with `throughput`): the diffuse light of the rest of the path.
+float3 ptCacheTail<C : IRcQuery>(C rc, FrameData f, SurfaceHit h, float3 dir, BsdfInputs bs, float3 throughput)
+{
+    float3 cached;
+    float3 gnc = dot(h.s.geometricNormal, dir) < 0.0 ? h.s.geometricNormal : -h.s.geometricNormal;
+    if (rc.lookup(f, h.position, gnc, cached))
+        return throughput * bs.diffuse * cached * h.s.occlusion;
+    return float3(0, 0, 0);
+}
+
 /// Radiance arriving along the ray (origin, dir): emission, direct light at every hit and up to `maxBounces` further scattering events
-/// (Russian roulette from the fourth). `cameraRay`: a ray that escapes at the first segment sees the background, not the sky light.
+/// (Russian roulette from the fourth). Bounces off (and through) smooth mirror like or glass surfaces do not use up that budget, up to
+/// 3 * `maxBounces` of them (mirror on mirror reflections, the interfaces of a glass body): the path is cut by the roulette and the throughput, not by
+/// the bounce count. `cameraRay`: a ray that escapes at the first segment sees the background, not the sky light.
 /// `firstHitT` is the length of the first segment (1e4 when it escapes).
 float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData f, uint maxBounces, bool cameraRay, Texture2D<float4> dfgTable,
                               SamplerState dfgSampler, C rc, out float firstHitT, out float3 firstPosition, out float3 firstNormal, out bool firstSky)
@@ -239,25 +305,28 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
     firstHitT = 1e4;
     bool inMedium = false;
     float3 sigmaA = float3(0, 0, 0);
-    for (uint bounce = 0; bounce <= maxBounces; bounce++)
+    uint step = 0;                                   // every scattering event; `bounce` only counts those that use up the budget
+    uint freeSteps = 0;
+    const uint freeCap = kPtFreeStepsPerBounce * maxBounces;
+    for (uint bounce = 0; bounce <= maxBounces; bounce++, step++)
     {
         HitInfo hit;
         if (!traceClosest(sc, origin, dir, 1e30, rng, hit))
         {
-            radiance += throughput * (bounce == 0 && cameraRay ? backgroundColor(sc, f, dir) : skyLight(sc, f, dir));
-            if (bounce == 0)
+            radiance += throughput * (step == 0 && cameraRay ? backgroundColor(sc, f, dir) : skyLight(sc, f, dir));
+            if (step == 0)
             {
                 firstSky = true;
                 firstPosition = dir;
             }
             break;
         }
-        if (bounce == 0)
+        if (step == 0)
             firstHitT = hit.t;
         if (inMedium)
             throughput *= exp(-sigmaA * hit.t);   // Beer-Lambert absorption of the transmissive object the path travels through
         SurfaceHit h = shadeAt(sc, hit, dir);
-        if (bounce == 0)
+        if (step == 0)
         {
             firstPosition = h.position;
             firstNormal = h.s.geometricNormal;
@@ -273,15 +342,17 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         float sss = saturate(h.s.subsurface);
         bs.sssWrap = float3(0, 0, 0);
         bs.diffuse = bs.diffuseFull * (1.0 - sss);
+        if (bs.model == kModelHair)
+            bs.diffuse = float3(0, 0, 0);
         // Direct light first (shadow rays), then the indirect bounce.
         radiance += throughput * directLight(sc, b, h, f, rng) * h.s.occlusion;
-        if (bounce == maxBounces)
+        // At the budget's end a smooth surface still gets one sample: a mirror like continuation goes on (free), anything else ends in the cache below.
+        bool atLimit = bounce == maxBounces;
+        bool chain = atLimit && freeSteps < freeCap && bs.alpha <= kPtSmoothAlpha;
+        if (atLimit && !chain)
         {
             // The path ends here: the radiance cache supplies the light that would arrive from the rest of the path (nova/rcache).
-            float3 cached;
-            float3 gnc = dot(h.s.geometricNormal, dir) < 0.0 ? h.s.geometricNormal : -h.s.geometricNormal;
-            if (rc.lookup(f, h.position, gnc, cached))
-                radiance += throughput * bs.diffuse * cached * h.s.occlusion;
+            radiance += ptCacheTail(rc, f, h, dir, bs, throughput);
             break;
         }
 
@@ -290,10 +361,16 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         bool sssEvent = false;
         float3 exitPosition = float3(0, 0, 0), exitNormal = float3(0, 1, 0), walk = float3(1, 1, 1);
         float tw = saturate(h.s.transmission);
+        bool dielectric = false;
         if (tw > 0.0 && nextFloat(rng) < tw)
         {
+            dielectric = true;
             if (!ptSampleDielectric(bs, h, v, rng, l, w, transmitted))
+            {
+                if (atLimit)
+                    radiance += ptCacheTail(rc, f, h, dir, bs, throughput);
                 break;
+            }
             origin = offsetOrigin(h.position, transmitted ? -h.s.geometricNormal : h.s.geometricNormal);
         }
         else
@@ -302,13 +379,29 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             if (!ptSampleBsdf(bs, h, v, sss, rng, l, w, sssEvent, pDiffuse))
             {
                 if (!sssEvent)
+                {
+                    if (atLimit)
+                        radiance += ptCacheTail(rc, f, h, dir, bs, throughput);
                     break;
+                }
                 // A subsurface event: walk through the material and leave at another point of the surface.
                 if (!ptSubsurfaceWalk(sc, h, rng, exitPosition, exitNormal, walk))
                     break;
                 w = bs.diffuseEnergy * walk / max(pDiffuse, 1e-3);
             }
-            origin = offsetOrigin(h.position, h.s.geometricNormal);
+            origin = bs.model == kModelHair ? hairRayOrigin(h.position, h.s.tangent, h.s.modelParams.w, l) : offsetOrigin(h.position, h.s.geometricNormal);
+        }
+        // A smooth bounce (mirror like reflection, any bounce of a smooth glass interface) is free; at the limit only that kind goes on.
+        bool smoothBounce = !sssEvent && bs.alpha <= kPtSmoothAlpha && freeSteps < freeCap && (dielectric || dot(l, reflect(-v, h.s.normal)) > 0.99);
+        if (atLimit && !smoothBounce)
+        {
+            radiance += ptCacheTail(rc, f, h, dir, bs, throughput);
+            break;
+        }
+        if (smoothBounce)
+        {
+            freeSteps++;
+            bounce--;   // the loop's increment cancels: the budget is not used (wraps from 0 to the same 0 after the increment)
         }
         throughput *= w;
         if (sssEvent)
@@ -349,7 +442,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             }
         }
 
-        if (bounce >= 3)
+        if (step >= 3)
         {
             float q = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.05, 0.95);
             if (nextFloat(rng) > q)
@@ -405,6 +498,23 @@ float4 ptDiffuse<C : IRcQuery>(RtScene sc, float3 position, float3 geometricNorm
     float3 hp, hn;
     bool sky;
     return ptDiffuseSample(sc, position, geometricNormal, normal, pixel, f, dfg, samp, bounces, rc, hitDistance, hp, hn, sky);
+}
+
+/// Real-time lobe of a hair fibre (`mode=pt`): one path that starts with a sample of the fibre BSDF (all of its lobes), the same first vertex the reference
+/// takes. rgb = radiance * f / pdf, a = 1 when valid.
+float4 ptHairSample<C : IRcQuery>(RtScene sc, float3 position, BsdfInputs b, float radius, uint2 pixel, FrameData f, Texture2D<float4> dfg, SamplerState samp,
+                                  uint bounces, C rc, out float hitDistance)
+{
+    hitDistance = 1e4;
+    Rng rng = makeRng(pixel, f.frameIndex * 7u + 3u);
+    float3 l, w;
+    if (!hairSampleLobe(hairSetup(b), rng, l, w))
+        return float4(0, 0, 0, 0);
+    float3 radiance = ptPath(sc, hairRayOrigin(position, b.tangent, radius, l), l, rng, f, bounces, false, dfg, samp, rc, hitDistance);
+    radiance *= w;
+    if (!all(isfinite(radiance)))
+        return float4(0, 0, 0, 0);
+    return float4(ptClampFireflies(radiance, f), 1.0);
 }
 
 /// Real-time specular lobe: the radiance along one path that starts with a GGX visible normal sample (a mirror ray for smooth surfaces).

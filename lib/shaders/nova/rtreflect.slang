@@ -5,13 +5,120 @@ import nova.pbr;
 import nova.envlight;
 import nova.rtscene;
 import nova.rtshade;
+import nova.ptcore;
+import nova.specchain;
 import nova.ddgidata;
 import nova.rcache;
 import nova.lightgrid;
 import nova.lightshadow;
 
-/// Incoming radiance from the reflection direction (rgb) and the weight of the result (a: 0 when no usable ray exists).
-float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, uint2 pixel, FrameData f,
+/// The chain of ADR 0030: radiance arriving along the ray (origin, dir) with the weight `throughput` already applied, through smooth surfaces. A hit shades with
+/// its emission, direct light and diffuse indirect light (radiance cache), and where the hit is smooth (roughness <= 0.5) and `maxSegments` allows, the ray
+/// goes on with one GGX sample of the hit's specular lobe weighted by its directional albedo: mirror on mirror, a chrome ball standing on a metal floor.
+/// A rough hit or the last segment's hit instead reflects what the cache knows of its surroundings (specular albedo times the cached radiance). A glass hit
+/// hands the rest of the ray to the path tracer. `blur` is the roughness of the sky lookup so far. `travelled`: the length of the finite segments.
+/// `importance` (0..1) is how much of the chain's radiance reaches the pixel (the receiving surface's reflectance): a chain only goes on while
+/// importance * throughput is worth a ray, so a dielectric floor that reflects 4 % of a mirror image does not pay for the mirror's own reflections.
+/// `EnvData.reflectBounces` = 0 turns the chain off (the single hit shaded from the cache only: the behaviour before ADR 0030).
+float3 traceSpecularChain(RtScene sc, float3 origin, float3 dir, float3 throughput, float importance, uint maxSegments, float blur, inout Rng rng, FrameData f,
+                          DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float travelled)
+{
+    EnvData env = sc.env[0];
+    float3 radiance = float3(0, 0, 0);
+    travelled = 0.0;
+    bool inMedium = false;          // inside a glass body: Beer-Lambert absorption of the segment
+    float3 sigmaA = float3(0, 0, 0);
+    for (uint segment = 0; segment < maxSegments; segment++)
+    {
+        HitInfo hit;
+        if (!traceClosest(sc, origin, dir, 1e30, rng, hit))
+        {
+            float3 sky = ambientRadiance(f, dir);
+            if (env.present != 0)
+                sky += envSpecular(env, dir, blur);
+            radiance += throughput * sky;
+            break;
+        }
+        travelled += hit.t;
+        if (inMedium)
+            throughput *= exp(-sigmaA * hit.t);
+        SurfaceHit h = shadeAt(sc, hit, dir);
+        if (env.reflectBounces == 0u)
+        {
+            // Off: the single hit of the old reflections, shaded from the cache and nothing else.
+            radiance += throughput * hitRadianceRc(sc, h, dir, f, dd, rc, rng, dfg, samp);
+            break;
+        }
+        if (h.s.transmission > 0.5 && !h.unlit && segment + 1u < maxSegments && importance * luminance(throughput) > 0.1)
+        {
+            // Glass seen in a reflection: the interface reflects or refracts by its Fresnel term (ptSampleDielectric, as the path tracer does) and the ray goes
+            // on through the body; no light is gathered at the interface itself (its glints of lights are left out).
+            BsdfInputs gb = makeBsdf(h.s, -dir, dfg, samp);
+            float3 gl, gw;
+            bool refracted;
+            if (!ptSampleDielectric(gb, h, -dir, rng, gl, gw, refracted))
+                break;
+            throughput *= gw;
+            origin = offsetOrigin(h.position, refracted ? -h.s.geometricNormal : h.s.geometricNormal);
+            dir = gl;
+            if (refracted)
+            {
+                inMedium = !h.fromInside;
+                float depth = max(h.s.transmissionDepth, 0.0);
+                sigmaA = depth > 0.0 ? -log(clamp(h.s.transmissionColor, float3(1e-3, 1e-3, 1e-3), float3(1, 1, 1))) / depth : float3(0, 0, 0);
+            }
+            continue;
+        }
+        BsdfInputs b = makeBsdf(h.s, -dir, dfg, samp);
+        float3 indirect = float3(0, 0, 0);
+        float3 specWeight = b.specAlbedo + b.fmsEms;
+        bool goOn = segment + 1u < maxSegments && !h.unlit && h.s.roughness <= 0.5 && importance * luminance(throughput * specWeight) > 0.1;
+        if (goOn && h.s.roughness <= 0.15 && bsdfIsMetalLike(b))
+            radiance += throughput * h.s.emission;   // a mirror the ray leaves again: its own lights are only glints, the ray finds what they reflect
+        else
+            radiance += throughput * hitRadianceRcBsdf(sc, h, dir, f, dd, rc, rng, b, indirect);
+        if (h.unlit)
+            break;
+        if (!goOn)
+        {
+            if (bsdfIsMetalLike(b) && h.s.roughness <= 0.5)
+            {
+                // The chain ends on a mirror or metal: its voxel of the cache holds nothing useful, the rest of the way is taken to lead to the sky.
+                float3 rest = ambientRadiance(f, reflect(dir, h.s.normal));
+                if (env.present != 0)
+                    rest += envSpecular(env, reflect(dir, h.s.normal), max(blur, h.s.roughness * 0.5));
+                radiance += throughput * specWeight * rest;
+            }
+            else
+                radiance += throughput * specWeight * indirect * h.s.occlusion;
+            break;
+        }
+        float3 next, nextOrigin;
+        if (!sampleSpecularDirection(h, dir, rng, next, nextOrigin))
+            break;
+        throughput *= specWeight;
+        origin = nextOrigin;
+        dir = next;
+        blur = max(blur, h.s.roughness * 0.5);
+    }
+    return radiance;
+}
+
+/// How much of a reflection's radiance the surface `s` seen along `viewDir` passes on: the luminance of its Fresnel reflectance (Schlick; the base color
+/// for metals, the ior's F0 for dielectrics). Gates the effort of the chain (traceSpecularChain).
+float reflectionImportance(Surface s, float3 viewDir)
+{
+    float r = (s.ior - 1.0) / (s.ior + 1.0);
+    float3 f0 = lerp(float3(r * r, r * r, r * r) * s.specularWeight, s.baseColor, s.metalness);
+    float nov = saturate(dot(s.normal, viewDir));
+    float k = pow(1.0 - nov, 5.0);
+    return saturate(luminance(f0 + (1.0 - f0) * k));
+}
+
+/// Incoming radiance from the reflection direction (rgb) and the weight of the result (a: 0 when no usable ray exists): one GGX visible normal sample at
+/// the surface, then the chain of traceSpecularChain (up to `EnvData.reflectBounces` segments). `hitDistance` is the length of the finite segments (the
+/// virtual distance the denoiser reprojects the mirror image with), 1e4 when the first segment escapes.
+float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, float importance, uint2 pixel, FrameData f,
                          DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float hitDistance)
 {
     hitDistance = 1e4;
@@ -27,22 +134,10 @@ float4 traceReflectionEx(RtScene sc, float3 position, float3 geometricNormal, fl
     }
     if (dot(dir, geometricNormal) <= 0.0)
         return float4(0, 0, 0, 0);
-    float3 origin = offsetOrigin(position, geometricNormal);
-    EnvData env = sc.env[0];
-    float3 radiance;
-    HitInfo hit;
-    if (!traceClosest(sc, origin, dir, 1e30, rng, hit))
-    {
-        radiance = ambientRadiance(f, dir);
-        if (env.present != 0)
-            radiance += envSpecular(env, dir, roughness * 0.5);
-    }
-    else
-    {
-        hitDistance = hit.t;
-        SurfaceHit h = shadeAt(sc, hit, dir);
-        radiance = hitRadianceRc(sc, h, dir, f, dd, rc, rng, dfg, samp);
-    }
+    float travelled;
+    float3 radiance = traceSpecularChain(sc, offsetOrigin(position, geometricNormal), dir, float3(1, 1, 1), importance, max(sc.env[0].reflectBounces, 1u), roughness * 0.5, rng, f, dd, rc, dfg, samp, travelled);
+    if (travelled > 0.0)
+        hitDistance = min(travelled, 1e4);
     if (!all(isfinite(radiance)))
         return float4(0, 0, 0, 0);
     // Fireflies: a single sample is clamped to a multiple of the sky's brightness.
@@ -57,7 +152,7 @@ float4 traceReflection(RtScene sc, float3 position, float3 geometricNormal, floa
                        DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp)
 {
     float hitDistance;
-    return traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, pixel, f, dd, rc, dfg, samp, hitDistance);
+    return traceReflectionEx(sc, position, geometricNormal, normal, viewDir, roughness, 1.0, pixel, f, dd, rc, dfg, samp, hitDistance);
 }
 
 /// One bounce of diffuse global illumination: the radiance arriving along one cosine weighted ray (the estimate of irradiance / pi that the
@@ -95,7 +190,22 @@ float4 traceDiffuseGiSample(RtScene sc, float3 position, float3 geometricNormal,
         SurfaceHit h = shadeAt(sc, hit, dir);
         hitPosition = h.position;
         hitNormal = h.s.geometricNormal;
-        radiance = hitRadianceRc(sc, h, dir, f, dd, rc, rng, dfg, samp);
+        if (env.reflectBounces == 0u)
+            radiance = hitRadianceRc(sc, h, dir, f, dd, rc, rng, dfg, samp);
+        else
+        {
+            BsdfInputs hb = makeBsdf(h.s, -dir, dfg, samp);
+            float3 hitIndirect;
+            radiance = hitRadianceRcBsdf(sc, h, dir, f, dd, rc, rng, hb, hitIndirect);
+            float3 specWeight = hb.specAlbedo + hb.fmsEms;
+            float3 next, nextOrigin;
+            // A metal or mirror hit sends its light out through the specular lobe: the diffuse bounce sees what that lobe reflects (ADR 0030).
+            if (!h.unlit && bsdfIsMetalLike(hb) && sampleSpecularDirection(h, dir, rng, next, nextOrigin))
+            {
+                float travelledGi;
+                radiance += traceSpecularChain(sc, nextOrigin, next, specWeight, 0.5, min(env.reflectBounces, 2u), h.s.roughness * 0.5, rng, f, dd, rc, dfg, samp, travelledGi);
+            }
+        }
     }
     if (!all(isfinite(radiance)))
         return float4(0, 0, 0, 0);

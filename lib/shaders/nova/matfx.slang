@@ -43,7 +43,9 @@ float2 matEyeUv(MaterialData m, float2 uv, float3 viewTS)
 {
     float2 fromCenter = uv - float2(0.5, 0.5);
     float irisMask = 1.0 - smoothstep(m.modelParams.y * 0.9, m.modelParams.y * 1.15, length(fromCenter));
-    float3 inside = refract(-viewTS, float3(0, 0, 1), 1.0 / max(m.modelParams.z, 1.0));
+    // The cornea is curved more than the eyeball: the normal it refracts at is tilted outward by 0.61 of the sphere's own tilt at this offset (cornea radius 0.62 of the eyeball's).
+    float3 corneaNormal = normalize(float3(fromCenter * 1.22, 1.0));
+    float3 inside = refract(-viewTS, corneaNormal, 1.0 / max(m.modelParams.z, 1.0));
     float2 shift = inside.xy / max(abs(inside.z), 0.2) * m.modelParams.x;
     return uv + shift * irisMask;
 }

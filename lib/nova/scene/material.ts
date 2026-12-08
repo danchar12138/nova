@@ -329,14 +329,19 @@ export class HairMaterial extends OpenPBRMaterial {
 }
 
 /**
- * Eye (shading model eye) for the mesh of `createEyeball`: planar uv with the iris at the center of the texture; the iris is seen refracted through
- * the cornea (parallax by `irisDepth`, a smooth cornea coat with the index 1.376).
+ * Eye (shading model eye) for the mesh of `createEyeball`: planar uv with the iris at the center of the texture. The iris is seen refracted through the cornea
+ * (parallax by `irisDepth`, refracted at a cornea curved more than the eyeball, index 1.376), the light the cornea focuses lands on the iris as a caustic
+ * (a bright crescent opposite the light, in every render mode: the path tracers evaluate the same function), a smooth cornea coat and a wet, glossy sclera
+ * (`specularRoughness` 0.2) reflect the surroundings. Add {@link createTearMeniscus} for the wet edge along the lids.
+ *
+ * @example
+ * const eye = new Mesh(createEyeballGeometry(0.0125), new EyeMaterial({ baseColorMap: createIrisTexture(0x4a7a9a), irisDepth: 0.06 }));
  */
 export class EyeMaterial extends OpenPBRMaterial {
     readonly isEyeMaterial = true;
     constructor(parameters?: MaterialParameters<EyeMaterial> & { irisDepth?: number; irisRadius?: number }) {
         const { irisDepth, irisRadius, ...rest } = (parameters ?? {}) as Record<string, unknown> & { irisDepth?: number; irisRadius?: number };
-        super({ baseColor: new Color(1, 1, 1), specularRoughness: 0.35, coatWeight: 1, coatRoughness: 0.02, coatIor: 1.376 });
+        super({ baseColor: new Color(1, 1, 1), specularRoughness: 0.2, specularIor: 1.336, coatWeight: 1, coatRoughness: 0.02, coatIor: 1.376 });
         this.type = "EyeMaterial";
         this.shadingModel = "eye";
         this.modelParams = [irisDepth ?? 0.06, irisRadius ?? 0.22, 1.376, 0];

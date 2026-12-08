@@ -20,7 +20,7 @@
 | `input.replay` | `file` | 从当前帧开始播放回放文件 |
 | `time.pause/resume/step/scale/get` | `frames` / `value` | `{frame, paused, scale, deterministic}`；`step` 自动暂停并在跑完指定帧数后返回 |
 | `scene.dump` / `scene.query` | `root?, depth?` / `name\|type\|tag` | 通过 `debugScene.register` 登记的对象；P4 起改为真实场景图 |
-| `param.list/get/set` | `key, value` | 通过 `param()` 注册的参数（带类型和范围检查）。命令行简写 `nova ctl set <名>=<值> ...`。第一个 `Renderer` 自动登记 `render.*`：`render.mode`（raster/hybrid/pt/reference）、`render.debug`（调试视图名，`off` 关闭）、`render.denoiser`、`render.scale`、`render.exposure`、`render.gi/ao/ssr/fog/rtShadows/rtReflections/rtGi/taa/autoExposure/frustumCulling`、`render.pt.bounces/accumulate`、`render.post.<效果名>`；脚本直接改 `renderer.*` 后，参数在下一帧跟上（`param.list` 最多晚一帧） |
+| `param.list/get/set` | `key, value` | 通过 `param()` 注册的参数（带类型和范围检查）。命令行简写 `nova ctl set <名>=<值> ...`。第一个 `Renderer` 自动登记 `render.*`：`render.mode`（raster/hybrid/pt/reference）、`render.debug`（调试视图名，`off` 关闭）、`render.denoiser`、`render.scale`、`render.exposure`、`render.gi/ao/ssr/fog/rtShadows/rtReflections/rtGi/taa/autoExposure/frustumCulling`、`render.reflectionBounces`（镜面套镜面的段数，0 关闭）、`render.pt.bounces/accumulate`、`render.post.<效果名>`；脚本直接改 `renderer.*` 后，参数在下一帧跟上（`param.list` 最多晚一帧） |
 | `perf.get` | | CPU 分段、每个 pass 的 GPU 耗时（和同一帧的 `gpu_ms` 总时间）、显存、内存、GPU 对象数 |
 | `graph.get` | | 所有 `RenderGraph` 及其 pass |
 | `log.tail` | `n?, level?` | 最近的日志记录 |

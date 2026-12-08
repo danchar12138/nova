@@ -1,5 +1,5 @@
 // VirtualGeometry.bakeMeshes: authored geometry becomes a cluster container; the content hash names the file; the ray proxy is a simplified copy.
-import { BoxGeometry, MeshStandardMaterial, SphereGeometry, VirtualGeometry, VirtualMesh } from "nova";
+import { BoxGeometry, Matrix4, MeshStandardMaterial, SphereGeometry, VirtualGeometry, VirtualMesh } from "nova";
 import { describe, expect, it } from "nova/test";
 
 describe("VirtualGeometry.bakeMeshes", () => {
@@ -22,5 +22,22 @@ describe("VirtualGeometry.bakeMeshes", () => {
         expect(again.path).toBe(geo.path);
         geo.dispose();
         again.dispose();
+    });
+
+    it("ray proxies take a finer level for the near instance than for the far one, and the reference gets the full mesh (ADR 0031)", () => {
+        const sphere = new SphereGeometry(1, 96, 64);
+        const geo = VirtualGeometry.bakeMeshes(".nova/vg/test-meshes.nvg", [sphere], { threads: 2 });
+        const mesh = new VirtualMesh(geo, 0, new MeshStandardMaterial(), 2);
+        mesh.setMatrixAt(1, new Matrix4().makeTranslation(0, 0, -400));
+        mesh.rayLodTriangles = [300, 2000, 6000];
+        const proxies = mesh.rayProxies(0, 0, 4);
+        expect(proxies.length).toBe(2);
+        const tris = proxies.map((p) => p.geometry.indexCount / 3).sort((a, b) => a - b);
+        expect(tris[0]!).toBeLessThan(1000);
+        expect(tris[1]!).toBeGreaterThan(3000);
+        expect(proxies.every((p) => p.rayOnly && p.rayProxy && p.count === 1)).toBe(true);
+        mesh.rayLodTriangles = [300, 2000, 6000];
+        expect(mesh.referenceMesh()!.geometry.indexCount / 3).toBe(sphere.indexCount / 3);
+        geo.dispose();
     });
 });

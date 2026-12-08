@@ -6,6 +6,9 @@ reference images in bench/reference/q-gi-<view>.png, plus the energy error of th
     python tools/nova_tools/quality_suite.py --make-reference [views] # (re)render the 16384 spp references (slow)
     python tools/nova_tools/quality_suite.py --flags nocache          # view flags (see bench/scenes/q-gi/src/main.ts): live, bN, nocache
     python tools/nova_tools/quality_suite.py --scene lights           # Q-Lights: 64 shadow-casting spot lights (views plaza, court; flags live, lN, bN)
+    python tools/nova_tools/quality_suite.py --scene mirror           # Q-Mirror: mirror on mirror reflections (views corridor, chrome, glass, gallery; flags live, bN, rbN)
+    python tools/nova_tools/quality_suite.py --scene foliage          # Q-Foliage: plants and virtual meshes in reflections, GI and local light shadows (views mirror, lamp, bleed, dapple, rock, rock2; flags live, old, bN, r0, lodN)
+    python tools/nova_tools/quality_suite.py --scene skin             # Q-Skin: head with subsurface skin, eyes and strand hair (views face, eye, hair, profile; flags live, nosss, bN)
     python tools/nova_tools/quality_suite.py --windowed               # DLSS + ray reconstruction (needs a display), hybrid/pt
 
 Per view and mode: `flip` is the mean FLIP of the image at the end of the run (pt: 256 accumulated frames; hybrid: 90 frames, NRD), `stab` the
@@ -25,14 +28,19 @@ sys.path.insert(0, str(REPO / "tools"))
 from nova_tools.accept_p1 import decode_png, pixel  # noqa: E402
 from nova_tools.engine_run import flip_compare, run_engine  # noqa: E402
 
-SCENES = {"gi": ("q-gi", ["room", "leak", "corridor"]), "lights": ("q-lights", ["plaza", "court"])}
+SCENES = {"gi": ("q-gi", ["room", "leak", "corridor"]), "lights": ("q-lights", ["plaza", "court"]), "skin": ("q-skin", ["face", "eye", "hair", "profile"]),
+          "mirror": ("q-mirror", ["corridor", "chrome", "glass", "gallery"]), "foliage": ("q-foliage", ["mirror", "lamp", "bleed", "dapple", "rock", "rock2"])}
+# Pass limits of Q-Skin (docs/roadmap-quality.md Q4/Q5), mean FLIP against the reference per view in raster and hybrid: skin 0.05, hair 0.08.
+LIMITS = {"skin": {"face": 0.05, "eye": 0.05, "profile": 0.05, "hair": 0.08}}
+# Pass limit of Q-Foliage (docs/roadmap-quality.md Q3): mean FLIP against the reference per view in hybrid.
+LIMITS["foliage"] = {v: 0.08 for v in SCENES["foliage"][1]}
 PROJECT = REPO / "bench" / "scenes" / "q-gi"
 SCENE = "q-gi"
 FURNACE = REPO / "bench" / "scenes" / "furnace"
 REFERENCE_DIR = REPO / "bench" / "reference"
 VIEWS = SCENES["gi"][1]
 BASE = ["headless=1", "hot=0", "ctl=0", "seed=1", "res=1280x720"]
-FRAMES = {"pt": 300, "hybrid": 90, "raster": 30}
+FRAMES = {"pt": 300, "hybrid": 90, "raster": 60}
 OUT = REPO / "build" / "quality"
 
 
@@ -115,7 +123,7 @@ def white_furnace(extra):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--scene", choices=sorted(SCENES), default="gi", help="gi: Q-GI (q-gi, indirect light); lights: Q-Lights (q-lights, many shadowed local lights)")
+    ap.add_argument("--scene", choices=sorted(SCENES), default="gi", help="gi: Q-GI (q-gi, indirect light); lights: Q-Lights (q-lights, many shadowed local lights); skin: Q-Skin (q-skin, skin, eyes, hair); mirror: Q-Mirror (q-mirror, mirror on mirror reflections)")
     ap.add_argument("--modes", default="pt,hybrid")
     ap.add_argument("--views", default=None)
     ap.add_argument("--make-reference", nargs="*", metavar="VIEW", help="render the references (all views when none given) and exit")
@@ -150,7 +158,9 @@ def main():
             gpu = (result.get("perf") or {}).get("gpu_ms_p50")
             summary["flip"][f"{v}/{mode}"], summary["stab"][f"{v}/{mode}"], summary["gpu_ms"][f"{v}/{mode}"] = flip, stab, gpu
             fmt = lambda x: "   -   " if x is None else f"{x:7.4f}"
-            print(f"{v:10} {mode:8} {fmt(flip)} {fmt(stab)} {fmt(gpu)}", flush=True)
+            limit = LIMITS.get(a.scene, {}).get(v)
+            verdict = "" if limit is None or flip is None or mode not in ("raster", "hybrid") else ("  ok" if flip <= limit else f"  > {limit}")
+            print(f"{v:10} {mode:8} {fmt(flip)} {fmt(stab)} {fmt(gpu)}{verdict}", flush=True)
     for mode in a.modes.split(","):
         vals = [x for k, x in summary["flip"].items() if k.endswith("/" + mode) and x is not None]
         if vals:

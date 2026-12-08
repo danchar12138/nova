@@ -18,6 +18,29 @@ struct LightingResources
     DescriptorHandle<SamplerState> linearClamp;
 };
 
+/// The environment seen through the lobes of a hair fibre (ADR 0029): the fibre BSDF integrated against the (prefiltered) environment over the cone of
+/// directions around the fibre where its lobes R, TT and TRT live, `d(omega) = cos(theta) dtheta dphi`, theta measured from the plane perpendicular to the strand.
+/// Replaces the single reflection lookup of the other models, which sees none of the sky's glints on the strands.
+float3 hairEnvironment(EnvData env, BsdfInputs b)
+{
+    HairSetup hs = hairSetup(b);
+    float thetaCenter = -asin(hs.sinO);
+    float3 sum = float3(0, 0, 0);
+    for (int it = 0; it < 5; it++)
+    {
+        float theta = thetaCenter + (float(it) - 2.0) * 0.15;
+        float sinI = sin(theta), cosI = cos(theta);
+        for (int ip = 0; ip < 12; ip++)
+        {
+            float phi = (float(ip) + 0.5) * (2.0 * kPi / 12.0);
+            float3 l = hs.t * sinI + (hs.ey * cos(phi) + hs.ez * sin(phi)) * cosI;
+            float visible = 0.35 * smoothstep(-0.15, 0.35, dot(l, b.n));   // the scalp and the hair behind the strand hide the rest of the sky
+            sum += hairEval(hs, l) * envSpecular(env, l, 0.4) * (cosI * visible);
+        }
+    }
+    return sum * (0.15 * (2.0 * kPi / 12.0));
+}
+
 /// Radiance (before exposure) leaving `position` toward the camera. `receiveShadow` enables the sun shadow lookup. `reflection` is the ray traced
 /// incoming radiance along the reflection direction (rgb) with its weight (a); weight 0 uses the environment, probes and ambient occlusion instead.
 float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection, LocalShadowSet lightShadow, float sunRay)
@@ -112,6 +135,8 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
         float3 specular = envSpecular(env, reflected, s.roughness);
         float specOcc = specularOcclusion(b.nov, occlusion, s.roughness) * giOcclusion;
         specularIbl += specular * fssEss * specOcc;
+        if (b.model == kModelHair)
+            color += hairEnvironment(env, b) * (occlusion * giOcclusion * (1.0 - reflection.a));
     }
     color += lerp(specularIbl, reflection.rgb * fssEss, reflection.a);
     // Coat (a smooth dielectric layer on top) and fuzz (sheen).
@@ -133,6 +158,7 @@ struct HybridShading
     float3 diffuse;       // radiance leaving through the diffuse lobe (before exposure)
     float3 specular;      // radiance leaving through the specular lobe
     float3 emission;      // light that is not denoised: surface emission and the exact contribution of crisp local lights
+    float3 crispDiffuse;  // the diffuse part of the exact light inside `emission` (the screen space subsurface scattering needs it with the rest of the diffuse light)
     float3 diffuseAlbedo; // b.diffuse + multi scatter energy: what the diffuse lobe multiplies the arriving light with
     float3 specularAlbedo;// F0 * A + B
 };
@@ -152,6 +178,8 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
     HybridShading o;
     o.diffuse = float3(0, 0, 0);
     o.specular = float3(0, 0, 0);
+    o.crispDiffuse = float3(0, 0, 0);
+    o.emission = float3(0, 0, 0);
     float3 fssEss = b.specAlbedo;
     o.diffuseAlbedo = b.diffuse + b.fmsEms;
     o.specularAlbedo = fssEss + float3(b.coatAlbedo, b.coatAlbedo, b.coatAlbedo) + b.sheenAlbedo;
@@ -169,7 +197,10 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
         float3 d, sp;
         evalDirectSplit(b, f.sunDirection.xyz, f.sunRadiance.rgb, d, sp);
         if (receiveShadow && sunRay >= 0.0)
+        {
             crispLights += (d + sp) * visibility;   // traced sun: a hard shadow edge (the disc is 0.5 degrees wide), not worth denoising
+            o.crispDiffuse += d * visibility;
+        }
         else
         {
             o.diffuse += d * visibility;
@@ -229,7 +260,10 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
                 }
             }
             if (direct)
+            {
                 crispLights += total;   // exact: neither noisy nor worth blurring (sharp shadows and spot edges), so it bypasses the denoiser
+                o.crispDiffuse += total - spec;
+            }
             else
             {
                 o.specular += spec;
@@ -264,6 +298,8 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
         float3 specular = envSpecular(env, reflected, s.roughness);
         float specOcc = specularOcclusion(b.nov, occlusion, s.roughness) * giOcclusion;
         specularIbl += specular * fssEss * specOcc;
+        if (b.model == kModelHair)
+            o.emission += hairEnvironment(env, b) * (occlusion * giOcclusion * (1.0 - reflection.a));   // smooth and exact: not denoised
     }
     o.specular += lerp(specularIbl, reflection.rgb * fssEss, reflection.a);
     if (b.coat > 0.0)
@@ -274,6 +310,6 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
         o.specular += coatIbl * b.coatAlbedo;
     }
     o.specular += skyIrradiance * b.sheenAlbedo * occlusion;
-    o.emission = s.emission + crispLights;
+    o.emission += s.emission + crispLights;
     return o;
 }

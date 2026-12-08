@@ -13,6 +13,16 @@ export class Mesh extends Object3D {
     rayOnly = false;
     /** False keeps the mesh out of the ray tracing structures: it is drawn and casts shadow maps but rays pass through it. Big, constantly changing sets (foliage) use this: the TLAS then does not need a rebuild whenever their count changes. Default true. */
     traced = true;
+    /**
+     * The mesh is a coarse stand-in for something else in the ray tracing structure (foliage proxies, the levels of detail of a `VirtualMesh`; always together with
+     * `rayOnly`). The reference path tracer traces the real thing and leaves stand-ins out.
+     */
+    rayProxy = false;
+    /**
+     * For an untraced shadow caster (`traced = false`): its shadow in the ray traced sun comes from a ray proxy that is in the structure, so the shadow map
+     * supplement does not draw it again (the shadow maps of the raster and path modes without ray traced sun shadows still do). Set by `Vegetation`.
+     */
+    shadowFromProxy = false;
 
     constructor(geometry: BufferGeometry = new BufferGeometry(), material: Material = new MeshStandardMaterial()) {
         super();

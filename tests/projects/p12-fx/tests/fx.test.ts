@@ -1,5 +1,5 @@
 // CPU side of the P12 environment systems: Voronoi fracture, terrain height and chunk selection, vegetation placement.
-import { Destructible, MeshStandardMaterial, Object3D, PerspectiveCamera, Physics, Terrain, Vegetation, Mesh, voronoiFracture } from "nova";
+import { Destructible, MeshStandardMaterial, Object3D, PerspectiveCamera, Physics, Terrain, Vegetation, Mesh, createSpecies, voronoiFracture } from "nova";
 import { describe, expect, it } from "nova/test";
 
 describe("fx", () => {
@@ -32,11 +32,29 @@ describe("fx", () => {
         expect(again.instanceCount).toBe(plants.instanceCount);
     });
 
-    it("vegetation stays out of the ray tracing structures unless asked", () => {
+    it("the drawn vegetation stays out of the ray tracing structures; ray proxies stand in for the nearest plants (ADR 0031)", () => {
         const terrain = new Terrain({ size: 1024, seed: 1 });
-        const traced = (v: Vegetation): boolean[] => { const out: boolean[] = []; v.traverse((o) => { if (o instanceof Mesh) out.push(o.traced); }); return out; };
-        expect(traced(new Vegetation({ terrain })).every((t) => !t)).toBe(true);
-        expect(traced(new Vegetation({ terrain, traced: true })).every((t) => t)).toBe(true);
+        const camera = new PerspectiveCamera(60, 1, 0.5, 5000);
+        camera.position.set(0, terrain.heightAt(0, 0) + 20, 0);
+        const meshes = (v: Vegetation): Mesh[] => { const out: Mesh[] = []; v.traverse((o) => { if (o instanceof Mesh) out.push(o); }); return out; };
+        const v = new Vegetation({ terrain, seed: 5 });
+        v.prewarm(camera);
+        const drawn = meshes(v).filter((m) => !m.rayOnly), proxies = meshes(v).filter((m) => m.rayOnly);
+        expect(drawn.every((m) => !m.traced)).toBe(true);
+        expect(proxies.length).toBeGreaterThan(0);
+        expect(proxies.every((m) => m.rayProxy && m.traced)).toBe(true);
+        for (const m of proxies) expect((m as unknown as { count: number }).count).toBeLessThanOrEqual(1024);
+        expect(proxies.some((m) => (m as unknown as { count: number }).count > 0)).toBe(true);
+        expect(meshes(new Vegetation({ terrain, traced: false })).every((m) => !m.rayOnly)).toBe(true);
+    });
+
+    it("hand placed plants are always there and the ground can be any height function", () => {
+        const flat = { height: { size: 100 }, heightAt: () => 0, normalAt: (): [number, number, number] => [0, 1, 0] };
+        const camera = new PerspectiveCamera(60, 1, 0.5, 500);
+        camera.position.set(0, 2, 10);
+        const v = new Vegetation({ terrain: flat, species: [createSpecies("broadleaf", { probability: 0 })], plants: [{ species: "broadleaf", x: 3, z: -4, scale: 1.2 }, { species: "broadleaf", x: -2, z: -6 }] });
+        v.prewarm(camera);
+        expect(v.instanceCount).toBe(2);
     });
 
     it("a destructible breaks the same way for the same seed (no Math.random)", () => {

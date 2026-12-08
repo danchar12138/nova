@@ -3,6 +3,11 @@
 // and cached; the instanced meshes are refilled when the camera has moved a quarter of a tile. Every species has a detailed mesh for the near
 // distance and a few triangles for the rest (geometric level of detail; octahedral impostors are not implemented, see ADR 0015). Instances near the
 // camera sway with the wind (a shear of the instance matrix, updated every frame for the nearest ones only).
+// Ray tracing (hybrid and path tracing modes) sees the plants through ray proxies (ADR 0031): per species a few simplified instanced meshes that hold
+// only the nearest `rayBudget` plants within `rayDistance`, refilled together with the raster lists, so reflections, global illumination and the shadows
+// of local lights see the foliage while the acceleration structure stays small. The raster meshes themselves stay out of the structures.
+import { native } from "nova-native";
+import { NovaError } from "../errors";
 import { BufferAttribute, BufferGeometry } from "../scene/geometry";
 import { DoubleSide, MeshStandardMaterial } from "../scene/material";
 import { InstancedMesh } from "../scene/mesh";
@@ -53,8 +58,9 @@ class MeshBuilder {
         for (let j = 0; j < rows; j++) {
             for (let i = 0; i < segments; i++) {
                 const a = base + j * stride + i, b = a + 1, c = a + stride, d = c + 1;
-                this.tri(a, b, c);
-                this.tri(b, d, c);
+                // Counter clockwise seen from outside (the geometric normal points out: single sided materials show the outer surface, rays hit the front).
+                this.tri(a, c, b);
+                this.tri(b, c, d);
             }
         }
     }
@@ -76,8 +82,8 @@ class MeshBuilder {
         for (let j = 0; j < rings; j++) {
             for (let i = 0; i < segments; i++) {
                 const a = base + j * stride + i, b = a + 1, c = a + stride, d = c + 1;
-                this.tri(a, c, b);
-                this.tri(b, c, d);
+                this.tri(a, b, c);
+                this.tri(b, d, c);
             }
         }
         // Normals from the geometry (smooth): accumulate face normals.
@@ -97,6 +103,32 @@ class MeshBuilder {
             if (nx * (q[0]! - cx) + ny * (q[1]! - cy) + nz * (q[2]! - cz) < 0) { nx = -nx; ny = -ny; nz = -nz; }
             this.nor[(base + i) * 3] = nx; this.nor[(base + i) * 3 + 1] = ny; this.nor[(base + i) * 3 + 2] = nz;
         }
+    }
+    /** A leaf card: a quad of `w` x `h` meters centred at (cx, cy, cz), turned by `yaw` around y and tipped by `tilt` (radians), with the normal facing out of the crown at (ox, oy, oz). */
+    card(cx: number, cy: number, cz: number, w: number, h: number, yaw: number, tilt: number, ox: number, oy: number, oz: number): void {
+        const base = this.pos.length / 3;
+        const cyw = Math.cos(yaw), syw = Math.sin(yaw), ct = Math.cos(tilt), st = Math.sin(tilt);
+        // Local frame: u along the width (in the xz plane), v along the length (tipped up/down by tilt), n = u x v.
+        const ux = cyw, uz = syw;
+        const vx = -syw * st, vy = ct, vz = cyw * st;
+        let nx = -syw * ct, ny = -st, nz = cyw * ct;   // u x v
+        // Face the outside of the crown (the card is double sided; the shading normal follows the outward side).
+        const sgn = nx * ox + ny * oy + nz * oz < 0 ? -1 : 1;
+        const l = Math.hypot(nx, ny, nz) || 1;
+        nx = (sgn * nx) / l; ny = (sgn * ny) / l; nz = (sgn * nz) / l;
+        // Blend the card normal toward the outward direction so the crown shades as a volume, not as a pile of flat cards.
+        const ol = Math.hypot(ox, oy, oz) || 1;
+        nx = nx * 0.45 + (ox / ol) * 0.55; ny = ny * 0.45 + (oy / ol) * 0.55; nz = nz * 0.45 + (oz / ol) * 0.55;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        nx /= nl; ny /= nl; nz /= nl;
+        const corners: [number, number, number, number][] = [[-0.5, 0, 0, 0], [0.5, 0, 1, 0], [0.5, 1, 1, 1], [-0.5, 1, 0, 1]];
+        for (const [a, b, u, v] of corners) {
+            const lx = a * w, ly = (b - 0.5) * h;
+            this.vertex(cx + ux * lx + vx * ly, cy + vy * ly, cz + uz * lx + vz * ly, nx, ny, nz, u, v);
+        }
+        // The winding follows the outward normal, so the geometric normal and the vertex normal agree on which side is the front.
+        if (sgn > 0) { this.tri(base, base + 1, base + 2); this.tri(base, base + 2, base + 3); }
+        else { this.tri(base, base + 2, base + 1); this.tri(base, base + 3, base + 2); }
     }
     /** A bent grass blade: a tapered strip of `rows` segments at (x, z) with the given height, width and bend direction. */
     blade(x: number, z: number, height: number, width: number, angle: number, bend: number, rows = 3): void {
@@ -165,6 +197,8 @@ export class WindField {
 export interface VegetationPart {
     near: BufferGeometry;
     material: MeshStandardMaterial;
+    /** Geometry of this part in the ray tracing structures (the ray proxy). Default: `near` itself when it has at most `rayTriangles` triangles, else a simplified copy (parts with a texture: the species' `far` geometry). */
+    ray?: BufferGeometry;
 }
 
 /** Placement and drawing rules of one kind of plant. */
@@ -199,6 +233,37 @@ export interface VegetationSpecies {
     windDistance?: number;
     /** Sink into the ground a little (rocks, trunks), meters. */
     sink?: number;
+    /** Distance, meters, within which plants are in the ray tracing structures (through their ray proxies; 0: never). Default `lodDistance`. Past `lodDistance` the proxy is the `far` mesh. */
+    rayDistance?: number;
+    /** Most plants in the ray tracing structures per part (the nearest ones): the budget of the acceleration structure work, also of the instances rewritten per refill. Default 1024. */
+    rayBudget?: number;
+    /** Triangles a part may have in the ray tracing structures before it is simplified. Default 1024 (every stock part is below: a proxy that differs from the drawn mesh would shadow it with its own surface). */
+    rayTriangles?: number;
+}
+
+/** What {@link Vegetation} needs of the ground: its size, heights and normals. A {@link Terrain} is one; a flat plane or a height function works as well. */
+export interface VegetationGround {
+    /** Edge length of the square, meters, centred on the origin; nothing is placed outside it. */
+    readonly height: { readonly size: number };
+    /** Ground height at (x, z), meters. */
+    heightAt(x: number, z: number): number;
+    /** Unit surface normal at (x, z). */
+    normalAt(x: number, z: number): [number, number, number];
+}
+
+/** One plant placed by hand with {@link VegetationOptions.plants}: always there while it is within the species' distance, whatever the placement rules say. */
+export interface VegetationPlant {
+    /** Name of one of the species of the vegetation (`VegetationSpecies.name`). */
+    species: string;
+    /** Position on the ground, meters. */
+    x: number;
+    z: number;
+    /** Height of the root, meters. Default: the ground height. */
+    y?: number;
+    /** Rotation around the vertical axis, radians. Default: from the position. */
+    yaw?: number;
+    /** Uniform scale. Default: the middle of the species' range. */
+    scale?: number;
 }
 
 function leafTexture(a: [number, number, number], b: [number, number, number]): DataTexture {
@@ -221,8 +286,73 @@ function leafTexture(a: [number, number, number], b: [number, number, number]): 
     return t;
 }
 
-/** Ready made species: "conifer", "broadleaf", "grass", "rock", "bush". */
-export function createSpecies(kind: "conifer" | "broadleaf" | "grass" | "rock" | "bush", overrides: Partial<VegetationSpecies> = {}): VegetationSpecies {
+/** A leaf with a cut-out outline (alpha) and veins: 32 x 32 texels, the leaf lies along v. */
+function leafCardTexture(): DataTexture {
+    const n = 32;
+    const data = new Uint8Array(n * n * 4);
+    for (let y = 0; y < n; y++) {
+        for (let x = 0; x < n; x++) {
+            const u = (x + 0.5) / n * 2 - 1, v = (y + 0.5) / n;
+            // Outline: widest at a third of the length, pointed tip, narrow base.
+            const width = Math.sin(Math.PI * Math.pow(v, 0.7)) * 0.95;
+            const inside = Math.abs(u) <= width && v > 0.02 && v < 0.98;
+            const vein = Math.abs(u) < 0.06 || Math.abs(Math.abs(u) - (v * 0.9 + 0.1) * 0.55) < 0.05 && v > 0.15;
+            const shade = 0.8 + 0.4 * hash(x, y, 31) * 0.5 + (vein ? 0.25 : 0) - Math.abs(u) * 0.15;
+            const o = (y * n + x) * 4;
+            data[o] = Math.round(Math.min(1, 0.26 * shade) * 255);
+            data[o + 1] = Math.round(Math.min(1, 0.5 * shade) * 255);
+            data[o + 2] = Math.round(Math.min(1, 0.14 * shade) * 255);
+            data[o + 3] = inside ? 255 : 0;
+        }
+    }
+    const t = new DataTexture(data, n, n);
+    t.colorSpace = "srgb";
+    t.wrapS = t.wrapT = "clamp";
+    return t;
+}
+
+/** A float attribute as a packed array. */
+function packedFloats(attribute: BufferAttribute, items: number): Float32Array {
+    const out = new Float32Array(attribute.count * items);
+    for (let i = 0; i < attribute.count; i++) {
+        out[i * items] = attribute.getX(i);
+        out[i * items + 1] = attribute.getY(i);
+        if (items > 2) out[i * items + 2] = attribute.getZ(i);
+    }
+    return out;
+}
+
+/** A copy of `geometry` with about `maxTriangles` triangles (meshopt; position and normal only: parts with a texture are not simplified). */
+function simplified(geometry: BufferGeometry, maxTriangles: number): BufferGeometry {
+    const position = geometry.getAttribute("position")!;
+    const normal = geometry.getAttribute("normal");
+    const index = geometry.index ? Uint32Array.from(geometry.index.array as ArrayLike<number>) : Uint32Array.from({ length: position.count }, (_, i) => i);
+    const positions = packedFloats(position, 3), normals = normal ? packedFloats(normal, 3) : new Float32Array(0);
+    const part = (name: "positions" | "normals" | "indices") => native.vgSimplifyMesh(positions, normals, index, maxTriangles, name).slice(0);
+    const out = new BufferGeometry();
+    out.setAttribute("position", new BufferAttribute(new Float32Array(part("positions")), 3));
+    out.setIndex(new BufferAttribute(new Uint32Array(part("indices")), 1));
+    const n = part("normals");
+    if (n.byteLength > 0) out.setAttribute("normal", new BufferAttribute(new Float32Array(n), 3));
+    else out.computeVertexNormals();
+    return out;
+}
+
+function triangleCount(geometry: BufferGeometry): number {
+    return (geometry.index ? geometry.index.count : geometry.getAttribute("position")!.count) / 3;
+}
+
+/** The geometry a part has in the ray tracing structures (see {@link VegetationPart.ray}). */
+function rayGeometry(part: VegetationPart, far: VegetationPart, limit: number): BufferGeometry {
+    if (part.ray) return part.ray;
+    const tris = triangleCount(part.near);
+    if (tris <= limit) return part.near;
+    if (part.material.map) return far.near;
+    return simplified(part.near, limit);
+}
+
+/** Ready made species: "conifer", "broadleaf", "grass", "rock", "bush", "canopy" (a tree whose crown is alpha cut-out leaf cards: light falls through the gaps). */
+export function createSpecies(kind: "conifer" | "broadleaf" | "grass" | "rock" | "bush" | "canopy", overrides: Partial<VegetationSpecies> = {}): VegetationSpecies {
     const bark = new MeshStandardMaterial({ color: 0x6b4e35, roughness: 0.95 });
     let s: VegetationSpecies;
     if (kind === "conifer") {
@@ -254,6 +384,27 @@ export function createSpecies(kind: "conifer" | "broadleaf" | "grass" | "rock" |
             spacing: 9, probability: 0.55, minHeight: 3, maxHeight: 110, minNormalY: 0.85, clusterScale: 180, clusterThreshold: 0.45, scale: [0.8, 1.4],
             lodDistance: 120, maxDistance: 800, castShadow: true, windLean: 0.01, capacity: 12000, sink: 0.1,
         };
+    } else if (kind === "canopy") {
+        const leaves = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.75, map: leafCardTexture() });
+        leaves.alphaTest = 0.5;
+        leaves.side = DoubleSide;
+        const solid = new MeshStandardMaterial({ color: 0x3f6b2a, roughness: 0.85 });
+        const trunk = new MeshBuilder();
+        trunk.cone(0, 0, 0, 4.4, 0.3, 0.12, 8);
+        const crown = new MeshBuilder();
+        for (let i = 0; i < 150; i++) {
+            const a = hash(i, 1, 77) * Math.PI * 2, c = hash(i, 2, 77) * 2 - 1, r = 0.3 + 0.7 * Math.cbrt(hash(i, 3, 77)), sn = Math.sqrt(1 - c * c);
+            const px = sn * Math.cos(a) * r * 2.9, py = 5.4 + c * r * 2.4, pz = sn * Math.sin(a) * r * 2.9;
+            crown.card(px, py, pz, 0.95, 1.3, hash(i, 4, 77) * Math.PI * 2, (hash(i, 5, 77) - 0.5) * 1.8, px, (py - 5.4) * 0.8, pz);
+        }
+        const far = new MeshBuilder();
+        far.blob(0, 5.2, 0, 2.7, 2.3, 2.7, 80, 0.15, 7, 5);
+        far.cone(0, 0, 0, 3.4, 0.3, 0.2, 5);
+        s = {
+            name: "canopy", near: [{ near: trunk.build(), material: bark }, { near: crown.build(), material: leaves }], far: { near: far.build(), material: solid },
+            spacing: 9, probability: 0.55, minHeight: 3, maxHeight: 110, minNormalY: 0.85, clusterScale: 180, clusterThreshold: 0.45, scale: [0.8, 1.4],
+            lodDistance: 120, maxDistance: 800, castShadow: true, windLean: 0.01, capacity: 12000, sink: 0.1,
+        };
     } else if (kind === "bush") {
         const leaves = new MeshStandardMaterial({ color: 0x4a7a3a, roughness: 0.85 });
         const b = new MeshBuilder();
@@ -277,7 +428,7 @@ export function createSpecies(kind: "conifer" | "broadleaf" | "grass" | "rock" |
         s = {
             name: "grass", near: [{ near: clump.build(), material: mat }], far: { near: far.build(), material: mat }, spacing: 0.8, probability: 0.85, minHeight: 3, maxHeight: 190,
             minNormalY: 0.85, clusterScale: 22, clusterThreshold: 0, scale: [0.8, 1.5], lodDistance: 25, maxDistance: 55, castShadow: false, windLean: 0.35, capacity: 60000,
-            windDistance: 55,
+            windDistance: 55, rayDistance: 14,
         };
     } else {
         const stone = new MeshStandardMaterial({ color: 0x77726a, roughness: 0.9 });
@@ -300,6 +451,11 @@ interface SpeciesState {
     tile: number;
     nearMeshes: InstancedMesh[];
     farMesh: InstancedMesh;
+    /** Ray proxies (one per near part and one for the far mesh); empty when the vegetation is not traced. */
+    rayNear: InstancedMesh[];
+    rayFar: InstancedMesh | null;
+    /** Plants placed by hand: x, y, z, yaw, scale, phase. */
+    pinned: Float32Array;
     /** x, y, z, yaw, scale, phase for the near instances (the first `windCount` sway). */
     nearData: Float32Array;
     nearCount: number;
@@ -311,8 +467,8 @@ interface SpeciesState {
 
 /** Options of {@link Vegetation}. */
 export interface VegetationOptions {
-    /** The terrain the plants grow on. */
-    terrain: Terrain;
+    /** The ground the plants grow on: a {@link Terrain}, or anything with a size, heights and normals (see {@link VegetationGround}). */
+    terrain: VegetationGround;
     /** The species to scatter; default conifer, broadleaf, bush, grass and rock. */
     species?: VegetationSpecies[];
     /** Wind field; default a new one (connect it to a Weather with `weather.wind = vegetation.wind` or share one). */
@@ -323,8 +479,16 @@ export interface VegetationOptions {
     range?: number;
     /** Water level: nothing grows below this height + a margin. Default 0. */
     seaLevel?: number;
-    /** Whether rays (hybrid shadows, reflections, GI) see the plants. Off by default: tens of thousands of instances that change with the camera make a ray tracing structure rebuild every few frames. Plants still cast shadow map shadows. */
+    /**
+     * Whether rays (hybrid and path tracing: reflections, global illumination, the shadows of local lights and of the sun) see the plants. On by default:
+     * the nearest plants of every species are in the acceleration structure through simplified ray proxies (see `VegetationSpecies.rayDistance`,
+     * `rayBudget`, `rayTriangles`), refilled together with the raster lists; wind does not move the proxies. Off: rays pass through the plants, only the
+     * shadow maps see them. The drawn meshes are never in the structure themselves (tens of thousands of instances that change with the camera would
+     * rebuild it every few frames).
+     */
     traced?: boolean;
+    /** Plants placed by hand (always there within the species' distances), in addition to the rule based placement. */
+    plants?: VegetationPlant[];
 }
 
 /**
@@ -337,7 +501,7 @@ export interface VegetationOptions {
  */
 export class Vegetation extends Object3D {
     readonly wind: WindField;
-    readonly terrain: Terrain;
+    readonly terrain: VegetationGround;
     /** Instances drawn after the last update, per species name. */
     readonly counts: Record<string, number> = {};
     /** Tiles generated per frame (when the camera moves into new ground). */
@@ -356,10 +520,20 @@ export class Vegetation extends Object3D {
         this.wind = options.wind ?? new WindField();
         this.range = options.range ?? 1;
         this.seaLevel = options.seaLevel ?? 0;
-        this.traced = options.traced ?? false;
+        this.traced = options.traced ?? true;
         const seed = options.seed ?? 1;
         const species = options.species ?? [createSpecies("conifer"), createSpecies("broadleaf"), createSpecies("bush"), createSpecies("grass"), createSpecies("rock")];
         species.forEach((sp, i) => this.addSpecies(sp, seed * 100 + i));
+        for (const plant of options.plants ?? []) {
+            const st = this.states.find((x) => x.species.name === plant.species);
+            if (!st) throw new NovaError("NV-ASSET-0001", `Vegetation: plant of unknown species '${plant.species}' (species: ${this.states.map((x) => x.species.name).join(", ")})`);
+            const sp = st.species;
+            const y = (plant.y ?? this.terrain.heightAt(plant.x, plant.z)) - (sp.sink ?? 0);
+            const grown = new Float32Array(st.pinned.length + 6);
+            grown.set(st.pinned);
+            grown.set([plant.x, y, plant.z, plant.yaw ?? hash(Math.round(plant.x * 10), Math.round(plant.z * 10), 9) * Math.PI * 2, plant.scale ?? (sp.scale[0] + sp.scale[1]) / 2, hash(Math.round(plant.x * 10), Math.round(plant.z * 10), 10) * 6.28], st.pinned.length);
+            st.pinned = grown;
+        }
     }
 
     private addSpecies(sp: VegetationSpecies, seed: number): void {
@@ -368,7 +542,7 @@ export class Vegetation extends Object3D {
             m.count = 0;
             m.castShadow = sp.castShadow;
             m.receiveShadow = true;
-            m.traced = this.traced;
+            m.traced = false;
             this.add(m);
             return m;
         });
@@ -376,11 +550,30 @@ export class Vegetation extends Object3D {
         farMesh.count = 0;
         farMesh.castShadow = false;
         farMesh.receiveShadow = true;
-        farMesh.traced = this.traced;
+        farMesh.traced = false;
         this.add(farMesh);
+        // Ray proxies: simplified copies of the parts, never drawn, in the acceleration structure.
+        const rayNear: InstancedMesh[] = [];
+        let rayFar: InstancedMesh | null = null;
+        const rayDistance = sp.rayDistance ?? sp.lodDistance;
+        if (this.traced && rayDistance > 0) {
+            const budget = Math.min(sp.capacity, sp.rayBudget ?? 1024), limit = sp.rayTriangles ?? 1024;
+            const proxy = (geometry: BufferGeometry, part: VegetationPart, casts: boolean): InstancedMesh => {
+                const m = new InstancedMesh(geometry, part.material, budget);
+                m.count = 0;
+                m.rayOnly = true;
+                m.rayProxy = true;
+                m.castShadow = casts;
+                m.receiveShadow = false;
+                this.add(m);
+                return m;
+            };
+            for (const part of sp.near) rayNear.push(proxy(rayGeometry(part, sp.far, limit), part, sp.castShadow));
+            if (rayDistance > sp.lodDistance) rayFar = proxy(sp.far.near, sp.far, false);
+        }
         const tile = Math.max(16, sp.spacing * 8);
         this.states.push({
-            species: sp, tile, nearMeshes, farMesh, nearData: new Float32Array(sp.capacity * 6), nearCount: 0, windCount: 0, tiles: new Map(), lastCenter: [1e9, 1e9], seed,
+            species: sp, tile, nearMeshes, farMesh, rayNear, rayFar, pinned: new Float32Array(0), nearData: new Float32Array(sp.capacity * 6), nearCount: 0, windCount: 0, tiles: new Map(), lastCenter: [1e9, 1e9], seed,
         });
     }
 
@@ -451,10 +644,16 @@ export class Vegetation extends Object3D {
         const windD = (sp.windDistance ?? 90) * this.range;
         const windList: number[] = [];
         const maxD2 = maxD * maxD, lod2 = lod * lod, wind2 = windD * windD;
+        const sources: Float32Array[] = [];
         for (let dz = -r; dz <= r; dz++) {
             for (let dx = -r; dx <= r; dx++) {
                 const data = st.tiles.get(`${ctx + dx},${ctz + dz}`);
-                if (!data) continue;
+                if (data) sources.push(data);
+            }
+        }
+        if (st.pinned.length > 0) sources.push(st.pinned);
+        {
+            for (const data of sources) {
                 for (let k = 0; k < data.length; k += 6) {
                     const ddx = data[k]! - cx, ddz = data[k + 2]! - cz;
                     const d2 = ddx * ddx + ddz * ddz;
@@ -480,8 +679,54 @@ export class Vegetation extends Object3D {
         st.farMesh.instanceMatrixNeedsUpdate = true;
         // The near meshes get their matrices written in `sway` (all of them, once, here).
         this.sway(st, time, true);
+        this.fillProxies(st, cx, cz, merged, nearCount, farList, farCount);
         this.counts[sp.name] = nearCount + farCount;
         return !missing;
+    }
+
+    /**
+     * Refills the ray proxies of a species from the lists just made: the nearest `rayBudget` plants within `rayDistance` (the near parts for plants up to
+     * `lodDistance`, the far mesh beyond). At most one species is refilled per frame, so a frame writes at most `rayBudget` records per part.
+     */
+    private fillProxies(st: SpeciesState, cx: number, cz: number, near: number[], nearCount: number, far: number[], farCount: number): void {
+        if (st.rayNear.length === 0 && !st.rayFar) return;
+        const sp = st.species;
+        const budget = st.rayNear[0]?.instanceMatrix.length ? st.rayNear[0]!.instanceMatrix.length / 16 : Math.min(sp.capacity, sp.rayBudget ?? 1024);
+        const rayD = (sp.rayDistance ?? sp.lodDistance) * this.range, ray2 = rayD * rayD;
+        const pick = (list: number[], count: number, limit2: number): number[] => {
+            const keys: number[] = [], idx: number[] = [];
+            for (let i = 0; i < count; i++) {
+                const dx = list[i * 6]! - cx, dz = list[i * 6 + 2]! - cz, d2 = dx * dx + dz * dz;
+                if (d2 <= limit2) { keys.push(d2); idx.push(i); }
+            }
+            if (idx.length > budget) {
+                const order = idx.map((_, j) => j).sort((a, b) => keys[a]! - keys[b]!).slice(0, budget);
+                return order.map((j) => idx[j]!);
+            }
+            return idx;
+        };
+        const fill = (meshes: InstancedMesh[], list: number[], chosen: number[]): void => {
+            if (meshes.length === 0) return;
+            const dst = meshes[0]!.instanceMatrix;
+            for (let j = 0; j < chosen.length; j++) {
+                const k = chosen[j]! * 6;
+                this.writeMatrix(dst, j * 16, list[k]!, list[k + 1]!, list[k + 2]!, list[k + 3]!, list[k + 4]!, 0, 0);
+            }
+            for (let m = 0; m < meshes.length; m++) {
+                const mesh = meshes[m]!;
+                if (m > 0) mesh.instanceMatrix.set(dst.subarray(0, chosen.length * 16));
+                mesh.count = chosen.length;
+                mesh.allUpdated = true;
+                mesh.instanceMatrixNeedsUpdate = true;
+            }
+        };
+        const lod = sp.lodDistance * this.range;
+        const nearChosen = pick(near, nearCount, Math.min(ray2, lod * lod));
+        fill(st.rayNear, near, nearChosen);
+        if (st.rayFar) fill([st.rayFar], far, pick(far, farCount, ray2));
+        // The ray traced sun sees the near plants through their proxies only when every one of them has one: then the shadow maps do not draw them again.
+        const covered = st.rayNear.length > 0 && rayD >= lod && nearChosen.length === nearCount;
+        for (const m of st.nearMeshes) m.shadowFromProxy = covered && m.castShadow;
     }
 
     /** Writes the matrices of the near instances; the swaying ones every frame, the others only when `all` is set. */
@@ -514,6 +759,23 @@ export class Vegetation extends Object3D {
         }
     }
 
+    /**
+     * Places all plants around the camera at once (no tile or species budget per frame): for a still scene, a reference render or the first frame of a level.
+     * `update` does the same piece by piece.
+     *
+     * @example
+     * vegetation.prewarm(camera);   // the whole forest around the camera exists before the first frame
+     */
+    prewarm(camera: Camera, time = 0): void {
+        const p = camera.position;
+        const frame = this.tilesPerFrame;
+        this.tilesPerFrame = Number.POSITIVE_INFINITY;
+        for (const st of this.states) {
+            if (this.rebuild(st, p.x, p.z, time)) st.lastCenter = [p.x, p.z];
+        }
+        this.tilesPerFrame = frame;
+    }
+
     /** Places plants around the camera and animates the nearest in the wind. Call once per frame. */
     update(camera: Camera, time: number): void {
         const p = camera.position;
@@ -527,7 +789,7 @@ export class Vegetation extends Object3D {
                 if (this.rebuild(st, p.x, p.z, time)) st.lastCenter = [p.x, p.z];
                 rebuilt = true;
                 this.turn = (this.turn + k + 1) % this.states.length;
-            } else if (st.windCount > 0 && st.species.windLean > 0) this.sway(st, time, false);
+            } else if (st.windCount > 0 && st.species.windLean > 0 && this.wind.speed > 0) this.sway(st, time, false);
         }
     }
 
