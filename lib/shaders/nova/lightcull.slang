@@ -128,6 +128,25 @@ void cull(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
                     float d = -mul(f.view, float4(l.position, 1.0)).z;
                     float r = l.range * 1.002 + 0.01;
                     keep = d + r >= z0 && d - r <= z1;
+                    if (keep && l.type == 1u && l.spotCosOuter > 0.05)
+                    {
+                        // A spot light only reaches its cone: test the cone against the bounding sphere of the cluster (the tile frustum between the depth planes,
+                        // cut off where the light's range ends).
+                        float zn = max(z0, 1e-3), zf = min(z1, d + r);
+                        float2 xs = float2(xl, xr), ys = float2(yb, yt);
+                        float3 lo = float3(min(min(xs.x * zn, xs.x * zf), min(xs.y * zn, xs.y * zf)), min(min(ys.x * zn, ys.x * zf), min(ys.y * zn, ys.y * zf)), -zf);
+                        float3 hi = float3(max(max(xs.x * zn, xs.x * zf), max(xs.y * zn, xs.y * zf)), max(max(ys.x * zn, ys.x * zf), max(ys.y * zn, ys.y * zf)), -zn);
+                        float3 center = (lo + hi) * 0.5;
+                        float radius = length(hi - lo) * 0.5 + 0.02;
+                        float3 apex = mul(f.view, float4(l.position, 1.0)).xyz;
+                        float3 axis = normalize(mul(f.view, float4(l.direction, 0.0)).xyz);
+                        float3 v = center - apex;
+                        float v1 = dot(v, axis);
+                        float v2 = max(dot(v, v) - v1 * v1, 0.0);
+                        float sinT = sqrt(max(1.0 - l.spotCosOuter * l.spotCosOuter, 0.0));
+                        float toCone = l.spotCosOuter * sqrt(v2) - v1 * sinT;
+                        keep = !(toCone > radius || v1 > radius + l.range * 1.002 + 0.01 || v1 < -radius);
+                    }
                 }
                 if (keep)
                 {

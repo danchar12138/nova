@@ -7,6 +7,7 @@ import nova.pbr;
 import nova.envlight;
 import nova.rtscene;
 import nova.ptcore;
+import nova.rcache;
 
 struct Params
 {
@@ -35,7 +36,7 @@ float3 tracePath(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData
     Texture2D<float4> dfgTable = p.dfg;
     SamplerState dfgSampler = p.linearClamp;
     float firstHit;
-    return ptPath(sc, origin, dir, rng, f, p.maxBounces, true, dfgTable, dfgSampler, firstHit);
+    return ptPath(sc, origin, dir, rng, f, p.maxBounces, true, dfgTable, dfgSampler, NoCache(), firstHit);
 }
 
 [shader("compute")]

@@ -1,0 +1,136 @@
+// Volumetric fog ground truth (offline, `renderer.fog.reference = true`): replaces the froxel volume with a brute force ray march per pixel. Every
+// frame adds `fp.rt.z` stratified, randomly placed samples along the view ray (to the surface behind the pixel, or to the far end of the fog volume for
+// the sky) and averages them with the earlier frames of a static camera, so the result converges to the integral the froxel volume estimates:
+// single scattering of the sun, the sky, and the local lights with exact visibility (one ray query per light sample toward a random point of the
+// emitter, for the lights that cast shadows, none for the others), light extinction through the global fog included. The fog is applied like fog_apply.
+import nova.common;
+import nova.envlight;
+import nova.fogdata;
+import nova.sampling;
+import nova.rtscene;
+
+struct Params
+{
+    DescriptorHandle<StructuredBuffer<FrameData>> frame;
+    DescriptorHandle<StructuredBuffer<FogParams>> fog;
+    DescriptorHandle<StructuredBuffer<FogVolumeData>> volumes;
+    DescriptorHandle<StructuredBuffer<LightData>> lights;
+    DescriptorHandle<StructuredBuffer<EnvData>> env;
+    DescriptorHandle<StructuredBuffer<InstanceData>> instances;
+    DescriptorHandle<StructuredBuffer<MaterialData>> materials;
+    DescriptorHandle<SamplerState> linearClamp;
+    DescriptorHandle<RaytracingAccelerationStructure> tlas;
+    DescriptorHandle<Texture2D<float>> linearDepth;
+    DescriptorHandle<Texture2D<float4>> input;
+    DescriptorHandle<RWTexture2D<float4>> output;
+    DescriptorHandle<RWTexture2D<float4>> accum;   // running mean of (scattered light, transmittance)
+    DescriptorHandle<StructuredBuffer<float4>> exposureState;
+    uint2 size;
+};
+ConstantBuffer<Params> p : register(b0);
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= p.size.x || id.y >= p.size.y)
+        return;
+    FogParams fp = p.fog[0];
+    FrameData f = p.frame[0];
+    EnvData env = p.env[0];
+    Texture2D<float4> inputTex = p.input;
+    Texture2D<float> depthTex = p.linearDepth;
+    float4 color = inputTex.Load(int3(id.xy, 0));
+    float d = depthTex.Load(int3(id.xy, 0));
+    bool sky = d <= 0.0;
+    float tEnd = sky ? fp.range.y : min(d, fp.range.y);
+    float3x3 R = (float3x3)f.view;
+    float2 uv = (float2(id.xy) + 0.5) / float2(p.size);
+    float3 ray = fogViewRay(uv, fp.view.xy);
+    float3 V = normalize(mul(ray, R));
+    float rayLength = length(ray);
+    float g = fp.medium.w;
+    uint steps = max(1u, uint(fp.rt.z + 0.5));
+    uint count = uint(fp.rt.w + 0.5);
+    Rng rng = makeRng(id.xy, count * 977u + 5u);
+    RtScene sc;
+    sc.instances = p.instances;
+    sc.materials = p.materials;
+    sc.lights = p.lights;
+    sc.env = p.env;
+    sc.tlas = p.tlas;
+    sc.linearClamp = p.linearClamp;
+
+    float3 ambient = (f.ambient.rgb + f.ambientGround.rgb) * (0.5 / kFogPi);
+    if (env.present != 0)
+        ambient += 0.5 * (envIrradiance(env, float3(0, 1, 0)) + envIrradiance(env, float3(0, -1, 0)));
+    ambient *= fp.albedo.w;
+
+    float3 light = float3(0, 0, 0);
+    float transmittance = 1.0;
+    float dt = tEnd / float(steps);
+    for (uint i = 0; i < steps; i++)
+    {
+        float t0 = dt * float(i);
+        float depth = t0 + dt * nextFloat(rng);
+        float3 world = f.cameraPosition.xyz + mul(ray * depth, R);
+        float3 sigmaS;
+        float sigmaT = fogMediumAt(fp, p.volumes, world, sigmaS);
+        float segment = dt * rayLength;
+        float stepT = exp(-sigmaT * segment);
+        if (sigmaT > 1e-7)
+        {
+            float3 Ls = ambient;
+            if (f.sunRadiance.w > 0.0)
+            {
+                float3 axis = f.sunDirection.xyz;
+                float cosMax = cos(max(f.sunDirection.w, 1e-4));
+                float3 tg, bt;
+                orthonormalBasis(axis, tg, bt);
+                float cosT = 1.0 - nextFloat(rng) * (1.0 - cosMax);
+                float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+                float phi = 2.0 * kFogPi * nextFloat(rng);
+                float3 l = normalize(tg * (sinT * cos(phi)) + bt * (sinT * sin(phi)) + axis * cosT);
+                float vis = occludedMask(sc, world, l, 1e6, 2u, rng) ? 0.0 : 1.0;
+                Ls += f.sunRadiance.rgb * hgPhase(g, dot(axis, V)) * vis * fp.range.w * fogSunTransmittance(fp, world, axis);
+            }
+            for (uint li = 0; li < f.lightCount; li++)
+            {
+                LightData l = p.lights[li];
+                float3 toLight;
+                float dist;
+                float3 term = fogLocalLight(fp, l, world, V, g, toLight, dist);
+                if (!any(term > 0.0))
+                    continue;
+                if (l.type != 2 && (l.flags & 2u) != 0u)
+                {
+                    float3 target = l.position;
+                    if (l.type == 3)
+                        target += l.right * ((nextFloat(rng) * 2.0 - 1.0) * l.halfWidth) + l.up * ((nextFloat(rng) * 2.0 - 1.0) * l.halfHeight);
+                    else if (l.radius > 0.0)
+                    {
+                        float3 dd = float3(nextFloat(rng), nextFloat(rng), nextFloat(rng)) * 2.0 - 1.0;
+                        target += (dot(dd, dd) > 1.0 ? normalize(dd) : dd) * l.radius;
+                    }
+                    float3 toTarget = target - world;
+                    float len = length(toTarget);
+                    if (len > 2e-2 && occludedMask(sc, world, toTarget / len, len - 2e-2, 2u, rng))
+                        continue;
+                }
+                Ls += term;
+            }
+            // Integral of the scattered light over the segment with the extinction applied inside it (the same closed form the froxel integration uses).
+            float3 sint = (sigmaS * Ls) * (1.0 - stepT) / sigmaT;
+            light += transmittance * sint;
+        }
+        transmittance *= stepT;
+    }
+
+    float4 fresh = float4(light, transmittance);
+    RWTexture2D<float4> accum = p.accum;
+    float4 mean = count == 0 ? fresh : lerp(accum[id.xy], fresh, 1.0 / float(count + 1));
+    accum[id.xy] = mean;
+    float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
+    color.rgb = color.rgb * mean.a + mean.rgb * exposure;
+    p.output[id.xy] = color;
+}

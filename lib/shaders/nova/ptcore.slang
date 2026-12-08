@@ -7,6 +7,7 @@ import nova.common;
 import nova.pbr;
 import nova.envlight;
 import nova.rtscene;
+import nova.rcache;
 
 /// Heitz 2018 (anisotropic form): samples a visible GGX normal for the tangent space view vector `ve` with the roughness `ax`, `ay` along x and y.
 float3 ptSampleVndfAniso(float3 ve, float ax, float ay, float2 u)
@@ -227,9 +228,12 @@ bool ptSubsurfaceWalk(RtScene sc, SurfaceHit h, inout Rng rng, out float3 exitPo
 /// Radiance arriving along the ray (origin, dir): emission, direct light at every hit and up to `maxBounces` further scattering events
 /// (Russian roulette from the fourth). `cameraRay`: a ray that escapes at the first segment sees the background, not the sky light.
 /// `firstHitT` is the length of the first segment (1e4 when it escapes).
-float3 ptPath(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData f, uint maxBounces, bool cameraRay, Texture2D<float4> dfgTable,
-              SamplerState dfgSampler, out float firstHitT)
+float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData f, uint maxBounces, bool cameraRay, Texture2D<float4> dfgTable,
+                              SamplerState dfgSampler, C rc, out float firstHitT, out float3 firstPosition, out float3 firstNormal, out bool firstSky)
 {
+    firstPosition = float3(0, 0, 0);
+    firstNormal = float3(0, 0, 1);
+    firstSky = false;
     float3 radiance = float3(0, 0, 0);
     float3 throughput = float3(1, 1, 1);
     firstHitT = 1e4;
@@ -241,6 +245,11 @@ float3 ptPath(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData f,
         if (!traceClosest(sc, origin, dir, 1e30, rng, hit))
         {
             radiance += throughput * (bounce == 0 && cameraRay ? backgroundColor(sc, f, dir) : skyLight(sc, f, dir));
+            if (bounce == 0)
+            {
+                firstSky = true;
+                firstPosition = dir;
+            }
             break;
         }
         if (bounce == 0)
@@ -248,6 +257,11 @@ float3 ptPath(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData f,
         if (inMedium)
             throughput *= exp(-sigmaA * hit.t);   // Beer-Lambert absorption of the transmissive object the path travels through
         SurfaceHit h = shadeAt(sc, hit, dir);
+        if (bounce == 0)
+        {
+            firstPosition = h.position;
+            firstNormal = h.s.geometricNormal;
+        }
         radiance += throughput * h.s.emission;
         if (h.unlit)
             break;
@@ -262,7 +276,14 @@ float3 ptPath(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData f,
         // Direct light first (shadow rays), then the indirect bounce.
         radiance += throughput * directLight(sc, b, h, f, rng) * h.s.occlusion;
         if (bounce == maxBounces)
+        {
+            // The path ends here: the radiance cache supplies the light that would arrive from the rest of the path (nova/rcache).
+            float3 cached;
+            float3 gnc = dot(h.s.geometricNormal, dir) < 0.0 ? h.s.geometricNormal : -h.s.geometricNormal;
+            if (rc.lookup(f, h.position, gnc, cached))
+                radiance += throughput * bs.diffuse * cached * h.s.occlusion;
             break;
+        }
 
         float3 l = float3(0, 0, 1), w = float3(1, 1, 1);
         bool transmitted = false;
@@ -339,6 +360,14 @@ float3 ptPath(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData f,
     return radiance;
 }
 
+float3 ptPath<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData f, uint maxBounces, bool cameraRay, Texture2D<float4> dfgTable,
+                            SamplerState dfgSampler, C rc, out float firstHitT)
+{
+    float3 fp, fn;
+    bool fs;
+    return ptPathEx(sc, origin, dir, rng, f, maxBounces, cameraRay, dfgTable, dfgSampler, rc, firstHitT, fp, fn, fs);
+}
+
 /// Fireflies of the real-time tracer: one sample is limited to a multiple of the sky's brightness.
 float3 ptClampFireflies(float3 radiance, FrameData f)
 {
@@ -349,11 +378,14 @@ float3 ptClampFireflies(float3 radiance, FrameData f)
 
 /// Real-time diffuse lobe: the radiance along one cosine weighted path (the estimate of irradiance / pi the lighting multiplies with the
 /// diffuse albedo). rgb = radiance, a = 1 when valid; `hitDistance` is the first segment (1e4 for the sky). `bounces` counts the scattering
-/// events after the first hit.
-float4 ptDiffuse(RtScene sc, float3 position, float3 geometricNormal, float3 normal, uint2 pixel, FrameData f, Texture2D<float4> dfg, SamplerState samp,
-                 uint bounces, out float hitDistance)
+/// events after the first hit. For ReSTIR GI the first vertex is returned too (`sky` true: `hitPosition` is the ray direction).
+float4 ptDiffuseSample<C : IRcQuery>(RtScene sc, float3 position, float3 geometricNormal, float3 normal, uint2 pixel, FrameData f, Texture2D<float4> dfg, SamplerState samp,
+                                     uint bounces, C rc, out float hitDistance, out float3 hitPosition, out float3 hitNormal, out bool sky)
 {
     hitDistance = 1e4;
+    hitPosition = float3(0, 0, 0);
+    hitNormal = float3(0, 0, 1);
+    sky = false;
     Rng rng = makeRng(pixel, f.frameIndex * 23u + 11u);
     float3 tn, tb;
     orthonormalBasis(normal, tn, tb);
@@ -361,15 +393,23 @@ float4 ptDiffuse(RtScene sc, float3 position, float3 geometricNormal, float3 nor
     float3 dir = tn * c.x + tb * c.y + normal * c.z;
     if (dot(dir, geometricNormal) <= 0.0)
         return float4(0, 0, 0, 0);
-    float3 radiance = ptPath(sc, offsetOrigin(position, geometricNormal), dir, rng, f, bounces, false, dfg, samp, hitDistance);
+    float3 radiance = ptPathEx(sc, offsetOrigin(position, geometricNormal), dir, rng, f, bounces, false, dfg, samp, rc, hitDistance, hitPosition, hitNormal, sky);
     if (!all(isfinite(radiance)))
         return float4(0, 0, 0, 0);
     return float4(ptClampFireflies(radiance, f), 1.0);
 }
 
+float4 ptDiffuse<C : IRcQuery>(RtScene sc, float3 position, float3 geometricNormal, float3 normal, uint2 pixel, FrameData f, Texture2D<float4> dfg, SamplerState samp,
+                               uint bounces, C rc, out float hitDistance)
+{
+    float3 hp, hn;
+    bool sky;
+    return ptDiffuseSample(sc, position, geometricNormal, normal, pixel, f, dfg, samp, bounces, rc, hitDistance, hp, hn, sky);
+}
+
 /// Real-time specular lobe: the radiance along one path that starts with a GGX visible normal sample (a mirror ray for smooth surfaces).
-float4 ptSpecular(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, uint2 pixel, FrameData f,
-                  Texture2D<float4> dfg, SamplerState samp, uint bounces, out float hitDistance)
+float4 ptSpecular<C : IRcQuery>(RtScene sc, float3 position, float3 geometricNormal, float3 normal, float3 viewDir, float roughness, uint2 pixel, FrameData f,
+                                Texture2D<float4> dfg, SamplerState samp, uint bounces, C rc, out float hitDistance)
 {
     hitDistance = 1e4;
     Rng rng = makeRng(pixel, f.frameIndex);
@@ -384,7 +424,7 @@ float4 ptSpecular(RtScene sc, float3 position, float3 geometricNormal, float3 no
     }
     if (dot(dir, geometricNormal) <= 0.0)
         return float4(0, 0, 0, 0);
-    float3 radiance = ptPath(sc, offsetOrigin(position, geometricNormal), dir, rng, f, bounces, false, dfg, samp, hitDistance);
+    float3 radiance = ptPath(sc, offsetOrigin(position, geometricNormal), dir, rng, f, bounces, false, dfg, samp, rc, hitDistance);
     if (!all(isfinite(radiance)))
         return float4(0, 0, 0, 0);
     return float4(ptClampFireflies(radiance, f), 1.0);

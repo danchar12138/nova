@@ -7,6 +7,7 @@ import nova.shadowdata;
 import nova.ddgidata;
 import nova.lightfn;
 import nova.lightgrid;
+import nova.lightshadow;
 
 struct LightingResources
 {
@@ -19,7 +20,7 @@ struct LightingResources
 
 /// Radiance (before exposure) leaving `position` toward the camera. `receiveShadow` enables the sun shadow lookup. `reflection` is the ray traced
 /// incoming radiance along the reflection direction (rgb) with its weight (a); weight 0 uses the environment, probes and ambient occlusion instead.
-float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection, float4 lightShadowA, float4 lightShadowB, float sunRay)
+float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection, LocalShadowSet lightShadow, float sunRay)
 {
     Texture2D<float4> dfgTable = r.dfg;
     SamplerState dfgSampler = r.linearClamp;
@@ -53,9 +54,7 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
     {
         uint i = lightListIndex(env.lightGrid, listWord, k);
         LightData light = r.lights[i];
-        float shadow = 1.0;
-        if (i < 8 && (light.flags & 2u) != 0u)
-            shadow = i < 4 ? lightShadowA[i] : lightShadowB[i - 4];
+        float shadow = localShadowFactor(lightShadow, i, light);
         if (light.type == 3)
         {
             color += evalRectLight(b, position, light) * lightProfile(light, normalize(position - light.position), profileSampler) * shadow;
@@ -133,7 +132,7 @@ struct HybridShading
 {
     float3 diffuse;       // radiance leaving through the diffuse lobe (before exposure)
     float3 specular;      // radiance leaving through the specular lobe
-    float3 emission;
+    float3 emission;      // light that is not denoised: surface emission and the exact contribution of crisp local lights
     float3 diffuseAlbedo; // b.diffuse + multi scatter energy: what the diffuse lobe multiplies the arriving light with
     float3 specularAlbedo;// F0 * A + B
 };
@@ -141,7 +140,7 @@ struct HybridShading
 /// Like shadeSurface, with the diffuse and specular lobes kept apart. `restirDiffuse` / `restirSpecular` are the radiance of the local lights chosen by
 /// ReSTIR DI (the light cloud and emissive meshes); `localLights` false skips the scene's light list.
 HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection,
-                                 float4 lightShadowA, float4 lightShadowB, float sunRay, bool localLights, float3 restirDiffuse, float3 restirSpecular, float4 giSample)
+                                 LocalShadowSet lightShadow, float sunRay, bool localLights, float3 restirDiffuse, float3 restirSpecular, float4 giSample)
 {
     Texture2D<float4> dfgTable = r.dfg;
     SamplerState dfgSampler = r.linearClamp;
@@ -156,6 +155,7 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
     float3 fssEss = b.specAlbedo;
     o.diffuseAlbedo = b.diffuse + b.fmsEms;
     o.specularAlbedo = fssEss + float3(b.coatAlbedo, b.coatAlbedo, b.coatAlbedo) + b.sheenAlbedo;
+    float3 crispLights = float3(0, 0, 0);   // exact direct light that bypasses the denoiser: the traced sun and the crisp local lights
     if (f.sunRadiance.w > 0.0)
     {
         float visibility = 1.0;
@@ -168,8 +168,13 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
         }
         float3 d, sp;
         evalDirectSplit(b, f.sunDirection.xyz, f.sunRadiance.rgb, d, sp);
-        o.diffuse += d * visibility;
-        o.specular += sp * visibility;
+        if (receiveShadow && sunRay >= 0.0)
+            crispLights += (d + sp) * visibility;   // traced sun: a hard shadow edge (the disc is 0.5 degrees wide), not worth denoising
+        else
+        {
+            o.diffuse += d * visibility;
+            o.specular += sp * visibility;
+        }
     }
     if (localLights)
     {
@@ -180,9 +185,9 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
         {
             uint i = lightListIndex(env.lightGrid, listWord, k);
             LightData light = r.lights[i];
-            float shadow = 1.0;
-            if (i < 8 && (light.flags & 2u) != 0u)
-                shadow = i < 4 ? lightShadowA[i] : lightShadowB[i - 4];
+            bool direct;
+            float shadow = localShadowFactorEx(lightShadow, i, light, direct);
+            direct = direct && lightIsCrisp(light);
             float3 total = float3(0, 0, 0), spec = float3(0, 0, 0);
             if (light.type == 3)
             {
@@ -223,8 +228,13 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
                     }
                 }
             }
-            o.specular += spec;
-            o.diffuse += total - spec;
+            if (direct)
+                crispLights += total;   // exact: neither noisy nor worth blurring (sharp shadows and spot edges), so it bypasses the denoiser
+            else
+            {
+                o.specular += spec;
+                o.diffuse += total - spec;
+            }
         }
     }
     o.diffuse += restirDiffuse;
@@ -264,6 +274,6 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
         o.specular += coatIbl * b.coatAlbedo;
     }
     o.specular += skyIrradiance * b.sheenAlbedo * occlusion;
-    o.emission = s.emission;
+    o.emission = s.emission + crispLights;
     return o;
 }

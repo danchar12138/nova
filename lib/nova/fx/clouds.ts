@@ -8,7 +8,7 @@ import {
 } from "../gpu";
 import { PostEffect, type PostContext } from "../render/post";
 
-const PARAM_FLOATS = 28;
+const PARAM_FLOATS = 36;
 const SHAPE_SIZE = 128, DETAIL_SIZE = 32, WEATHER_SIZE = 256;
 
 /** Cloud layer settings; every field can be changed at any time (a {@link Weather} controller animates them). */
@@ -32,7 +32,7 @@ export class VolumetricClouds extends PostEffect {
     /** Forward scattering of the clouds (Henyey-Greenstein g, 0..0.9): the silver lining toward the sun. */
     anisotropy = 0.6;
     /** Dark powder effect at cloud edges toward the sun, 0..1. */
-    powder = 0.6;
+    powder = 0;
     /** Size of one noise tile of the base shape and of the detail, meters. */
     shapeSize = 9000;
     detailSize = 1200;
@@ -44,12 +44,34 @@ export class VolumetricClouds extends PostEffect {
     darkening = 0;
     /** View ray steps and sun samples per step. */
     steps = 40;
-    lightSteps = 5;
+    lightSteps = 6;
     /** Farthest cloud that is drawn, meters, and the distance over which distant clouds fade into the sky (e-folding). */
     maxDistance = 80000;
     fadeDistance = 45000;
     /** Speed multiplier of the cloud movement (also of day-night cycle driven weather clocks). */
     timeScale = 1;
+    /**
+     * Multiple scattering approximation: the sun light is summed over `scatterOctaves` octaves; every next octave has `scatterEnergy` times the
+     * energy, `scatterExtinction` times the extinction and `scatterPhase` times the phase eccentricity of the one before (octave 0 is the single scattering).
+     */
+    scatterOctaves = 6;
+    scatterEnergy = 0.5;
+    scatterExtinction = 0.4;
+    scatterPhase = 0.5;
+    /** Sky and ground light inside the cloud: the share of it that always gets through (it scatters its way in), and the extinction factor of the rest (multiplies the optical depth to the sky). */
+    skyFloor = 0.75;
+    skyExtinction = 0.08;
+    /** Solid angle (steradians) of the bright sky glow around the sun that the clouds scatter like a second sun. */
+    skyGlow = 0.6;
+    /** Albedo of the ground the clouds are lit from below by (0..1): the sun and the sky light it, it bounces that light back up into the clouds. */
+    groundAlbedo = 0.3;
+    /**
+     * Offline ground truth: replaces the cloud march by a Monte Carlo volume path tracer (delta tracking, every scattering order, the sun, the sky and
+     * the ground as lights), averaged over the frames of a static camera. Slow; for measuring the march against it (bench/scenes/q-fog).
+     */
+    reference = false;
+    /** Paths per pixel and frame of the ground truth. */
+    referencePaths = 1;
 
     private params: GpuBuffer | null = null;
     private readonly store = new Float32Array(PARAM_FLOATS);
@@ -59,6 +81,10 @@ export class VolumetricClouds extends PostEffect {
     private sampler: GpuSampler | null = null;
     private pipeline: ComputePipeline | null = null;
     private readonly noisePipes: ComputePipeline[] = [];
+    private referencePipeline: ComputePipeline | null = null;
+    private accum: GpuTexture | null = null;
+    private referenceCount = 0;
+    private referenceKey = "";
     private windTime = 0;
     private lastFrame = -1;
 
@@ -94,12 +120,15 @@ export class VolumetricClouds extends PostEffect {
         const s = this.store;
         s.set([this.base, Math.max(this.top, this.base + 10), Math.min(1, Math.max(0, this.coverage)), this.density], 0);
         s.set([this.windDirection[0] / wl, this.windDirection[1] / wl, this.windSpeed, this.windTime], 4);
-        s.set([this.sunScale, this.ambientScale, Math.min(0.95, Math.max(0, this.anisotropy)), this.powder], 8);
+        s.set([this.sunScale, this.ambientScale, Math.min(0.95, Math.max(0, this.anisotropy)), 0], 8);
         s.set([1 / this.shapeSize, 1 / this.detailSize, this.erosion, this.type], 12);
         s.set([this.steps, this.lightSteps, this.maxDistance, this.fadeDistance], 16);
         s.set([ctx.focal[0], ctx.focal[1], 1, ctx.frame % 64], 20);
-        s.set([1 / this.weatherSize, this.darkening, 0, 0], 24);
+        s.set([1 / this.weatherSize, this.darkening, this.groundAlbedo, this.powder], 24);
+        s.set([this.skyFloor, this.skyExtinction, this.skyGlow, 0], 28);
+        s.set([this.scatterEnergy, this.scatterExtinction, this.scatterPhase, Math.max(1, Math.min(8, Math.round(this.scatterOctaves)))], 32);
         this.params!.write(s);
+        if (this.reference) return this.applyReference(ctx, input);
         this.pipeline ??= createComputePipeline({ file: "nova/clouds.slang", entry: "main", name: "nova clouds" });
         const output = ctx.acquire(input.width, input.height);
         this.pipeline.dispatchThreads({
@@ -109,7 +138,29 @@ export class VolumetricClouds extends PostEffect {
         return output;
     }
 
+    /** Ground truth path tracer (see {@link reference}). */
+    private applyReference(ctx: PostContext, input: GpuTexture): GpuTexture {
+        const cam = `${this.windTime},${this.base},${this.top},${this.coverage},${this.density},${this.anisotropy},${this.groundAlbedo},${this.darkening},${this.sunScale},${this.ambientScale},${this.type},${this.erosion},${this.maxDistance}`;
+        if (!this.accum || this.accum.width !== input.width || this.accum.height !== input.height) {
+            this.accum?.dispose();
+            this.accum = createTexture({ width: input.width, height: input.height, format: "rgba32float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova cloud reference" });
+            this.referenceCount = 0;
+        }
+        if (cam !== this.referenceKey) { this.referenceKey = cam; this.referenceCount = 0; }
+        this.referencePipeline ??= createComputePipeline({ file: "nova/cloud_reference.slang", entry: "main", name: "nova cloud reference" });
+        const output = ctx.acquire(input.width, input.height);
+        this.referencePipeline.dispatchThreads({
+            frame: ctx.frameBuffer, clouds: this.params!, shapeTex: this.shape!, detailTex: this.detail!, weatherTex: this.weather!, linearDepth: ctx.linearDepth(),
+            input, output: output.uav, accum: this.accum.uav, exposureState: ctx.exposure, env: ctx.env, samp: this.sampler!, size: [input.width, input.height],
+            count: this.referenceCount, paths: Math.max(1, Math.round(this.referencePaths)),
+        }, [input.width, input.height]);
+        this.referenceCount++;
+        return output;
+    }
+
     dispose(): void {
+        this.accum?.dispose();
+        this.referencePipeline?.dispose();
         this.shape?.dispose();
         this.detail?.dispose();
         this.weather?.dispose();

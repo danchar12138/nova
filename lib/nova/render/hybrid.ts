@@ -85,6 +85,21 @@ export class HybridTargets {
         this.table.write(this.tableData);
     }
 
+    /** Publishes the ReSTIR GI buffers of this frame (heap indices of the reservoir and receiver buffers) to the resolve pass; null: none. */
+    publishGi(indices: readonly [number, number] | null): void {
+        if (!this.table) return;
+        const a = indices ? indices[0] : 0xffffffff, b = indices ? indices[1] : 0xffffffff;
+        if (this.tableData[13] === a && this.tableData[14] === b) return;
+        this.tableData[13] = a;
+        this.tableData[14] = b;
+        this.table.write(this.tableData);
+    }
+
+    /** The signals the ReSTIR GI passes correct after the resolve pass. */
+    get giTargets(): { diffuseSignal: GpuTexture; diffuseFactor: GpuTexture; viewZ: GpuTexture } {
+        return { diffuseSignal: this.diffuseSignal!, diffuseFactor: this.diffuseFactor!, viewZ: this.viewZ! };
+    }
+
     /** Puts the signal targets in the read-write state the resolve pass needs (it reaches them through the table). Call right before it. */
     touch(): void {
         this.touchUav ??= createComputePipeline({ file: "nova/hybrid_touch.slang", entry: "main", name: "nova hybrid touch" });

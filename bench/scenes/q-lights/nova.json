@@ -1,0 +1,5 @@
+{
+  "name": "q-lights",
+  "entry": "src/main.ts",
+  "window": { "width": 1280, "height": 720, "title": "Q-Lights quality suite" }
+}

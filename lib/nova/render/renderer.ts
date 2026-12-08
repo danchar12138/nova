@@ -17,6 +17,8 @@ import { Scene } from "../scene/object3d";
 import { VirtualMesh } from "../scene/virtualmesh";
 import { display, onFrame, renderConfig, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
+import { RadianceCache } from "./radiance_cache";
+import { RestirGi } from "./restirgi";
 import { VirtualGeometrySystem } from "./vgeo";
 import { HybridTargets } from "./hybrid";
 import { PtAccumulator, PtSettings } from "./pt";
@@ -227,6 +229,12 @@ export class Renderer {
     /** Settings of the real-time path tracer (`mode=pt`): bounces per path and the static accumulation. */
     readonly pt = new PtSettings();
     private readonly ptAccum = new PtAccumulator();
+    /** The radiance cache the path tracer ends its paths in (`mode=pt`): `enabled`, voxel size, capacity… (ADR 0026). */
+    readonly radianceCache = new RadianceCache();
+    /** ReSTIR GI: spatiotemporal reuse of the indirect bounce in `mode=hybrid` and `mode=pt` (ADR 0028). */
+    readonly restirGi = new RestirGi();
+    private rcStill = 0;
+    private rcKey = Number.NaN;
     private refTracer: ReferenceTracer | null = null;
     /** Counts every change of the instance records or materials (the reference renderer rebuilds its acceleration structures when it moves). */
     private sceneChanges = 0;
@@ -257,6 +265,9 @@ export class Renderer {
     private rtSun = false;
     private sunRayActive = false;
     private traceActive = false;
+    /** The fog traces rays this frame (sun and local light visibility, volumetric fog ground truth): the acceleration structure is kept up to date for it. */
+    private fogRayActive = false;
+    private fogSunRt = false;
     private localShadowCasters = false;
     /**
      * Ray traced specular reflections of the opaque surfaces rougher than 0.65 are left to the environment; smoother ones trace one ray per
@@ -448,7 +459,9 @@ export class Renderer {
             .custom("ao", () => this.runAo())
             .custom("restir", () => this.runRestir())
             .custom("lightcull", () => this.runLightCull())
+            .custom("rcache", () => this.runRcache())
             .custom("resolve", () => this.runResolve())
+            .custom("restirgi", () => this.runRestirGi())
             .custom("ptaccum", () => this.runPtAccumulate())
             .custom("hybrid", () => this.runHybrid())
             .custom("ptshow", () => this.runPtShow())
@@ -509,6 +522,8 @@ export class Renderer {
             flag("render.rtShadows", () => this.rayTracedShadows, (v) => { this.rayTracedShadows = v; }, "ray traced sun and local shadows"),
             flag("render.rtReflections", () => this.rayTracedReflections, (v) => { this.rayTracedReflections = v; }, "ray traced reflections"),
             flag("render.rtGi", () => this.rayTracedGi, (v) => { this.rayTracedGi = v; }, "ray traced diffuse bounce (hybrid mode)"),
+            flag("render.restirGi", () => this.restirGi.enabled, (v) => { this.restirGi.enabled = v; }, "ReSTIR GI: spatiotemporal reuse of the indirect bounce (path tracing; hybrid too with restirGi.hybrid)"),
+            flag("render.radianceCache", () => this.radianceCache.enabled, (v) => { this.radianceCache.enabled = v; }, "path tracer radiance cache (paths end in a world-space cache instead of being cut off)"),
             flag("render.pt.accumulate", () => this.pt.accumulate, (v) => { this.pt.accumulate = v; }, "path tracer static accumulation"),
             flag("render.frustumCulling", () => this.frustumCulling, (v) => { this.frustumCulling = v; }, "GPU frustum culling"),
             flag("render.taa", () => this.antialiasing === "taa", (v) => { this.antialiasing = v ? "taa" : "none"; }, "temporal anti-aliasing"),
@@ -685,6 +700,7 @@ export class Renderer {
         if (value !== "reference") { this.refTracer?.dispose(); this.refTracer = null; }
         if (value !== "hybrid" && value !== "pt") { this.hybridTargets?.dispose(); this.hybridTargets = null; }
         if (value !== "pt") this.ptAccum.dispose();
+        if (value !== "pt" && value !== "hybrid") { this.radianceCache.dispose(); this.restirGi.dispose(); }
         this.hybridReset = true;
         this.renderScale = this.computeScale();
         this.taaReset = true;
@@ -817,6 +833,8 @@ export class Renderer {
         this.decalSystem.dispose();
         this.refraction.dispose();
         this.ssr.dispose();
+        this.radianceCache.dispose();
+        this.restirGi.dispose();
         this.resources.dispose();
     }
 
@@ -1209,6 +1227,7 @@ export class Renderer {
         this.lightBuffer.write(lightFloats);
 
         this.rtSun = shadowsOn && this.rayTracedShadows && SceneAccel.supported && this.modeName !== "reference" && this.forwardList.length === 0;
+        this.fogSunRt = shadowsOn && this.rayTracedShadows && SceneAccel.supported && this.modeName !== "reference";   // the fog's sun rays do not depend on the forward list
         // Ray traced sun: the maps only add the casters the structure does not hold (vegetation); everything else is traced.
         const supplement = this.rtSun && this.untracedCasters > 0;
         const maps = shadowsOn && (!this.rtSun || supplement);
@@ -1276,6 +1295,7 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[19] = this.virtualGeometry.tableIndex;
         new Uint32Array(this.envData.buffer)[21] = this.ao.radius;
         new Uint32Array(this.envData.buffer)[22] = Math.max(1, Math.floor(this.pt.bounces));
+        new Uint32Array(this.envData.buffer)[26] = this.hybridLike ? this.radianceCache.tableIndex : 0xffffffff;
         new Uint32Array(this.envData.buffer)[20] = this.hybridLike && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         new Uint32Array(this.envData.buffer)[17] = this.refractive ? this.refraction.ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         new Uint32Array(this.envData.buffer)[23] = (Math.round(Math.min(1, Math.max(0, this.surfaceWeather.wetness)) * 65535) | (Math.round(Math.min(1, Math.max(0, this.surfaceWeather.snow)) * 65535) << 16)) >>> 0;
@@ -1486,7 +1506,8 @@ export class Renderer {
         this.rtaoActive = this.hybridLike && this.ao.enabled && rt && !this.rtGiActive;
         this.traceActive = this.reflectionsActive || this.sunRayActive || this.rtaoActive || this.rtGiActive || (this.hybridLike && rt && this.restirDI.active) || (rt && this.localShadowCasters);
         this.ssrActive = this.ssr.enabled && !this.reflectionsActive && this.perspective && this.hasGeometry;
-        if (on || this.traceActive) {
+        this.fogRayActive = !!this.fogState?.wantsRays && this.instanceCount > 0;
+        if (on || this.traceActive || this.fogRayActive) {
             this.ensureDfg();
             this.environments.build();
             this.updateAccel();
@@ -1541,6 +1562,23 @@ export class Renderer {
         this.lightGrid.build(this.frameBuffer!, this.lightBuffer!, this.lightGridLights, [this.renderWidth, this.renderHeight], this.lightGridProjection, this.lightGridNear, this.lightGridFar);
     }
 
+    /** Whether the radiance cache feeds the path tracer this frame. */
+    private get rcActive(): boolean { return this.hybridLike && this.radianceCache.enabled && this.hasGeometry && this.traceActive; }
+
+    /** Radiance cache: update paths from the camera and the merge with the history, before the resolve pass reads it. */
+    private runRcache(): void {
+        if (!this.hybridLike || !this.hasGeometry || !this.traceActive) return;
+        this.radianceCache.prepare(this.rcActive);
+        if (!this.rcActive) return;
+        this.ensureDfg();
+        this.environments.build();
+        if (this.referenceKey !== this.rcKey) { this.rcKey = this.referenceKey; this.rcStill = 0; } else this.rcStill++;
+        this.radianceCache.run({
+            frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
+            dfg: this.dfg, linearClamp: this.linearClamp, tlas: this.accel.tlas,
+        }, [this.renderWidth, this.renderHeight], this.frameIndex);
+    }
+
     private runResolve(): void {
         if (this.modeName === "reference") return;
         this.ensureDfg();
@@ -1548,6 +1586,7 @@ export class Renderer {
         if (this.modeName === "pt" && this.hasGeometry && this.pt.accumulate) this.ptAccum.begin(this.referenceKey, [this.renderWidth, this.renderHeight], this.pt);
         if (this.hybridLike && this.hasGeometry) {
             this.hybridTargets?.publishLights(this.restirDI.ran ? this.restirDI.outputs : null);
+            this.hybridTargets?.publishGi(this.restirGiActive ? this.restirGi.prepare(this.renderWidth, this.renderHeight) : null);
             this.hybridTargets?.touch();
         }
         this.resolvePipeline.dispatchThreads({
@@ -1557,6 +1596,21 @@ export class Renderer {
             ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
             size: [this.renderWidth, this.renderHeight],
         }, [this.renderWidth, this.renderHeight]);
+    }
+
+    /** Whether ReSTIR GI reuses the indirect bounce this frame (the resolve pass then writes its initial samples). */
+    private get restirGiActive(): boolean {
+        return this.restirGi.enabled && (this.modeName === "pt" || this.restirGi.hybrid) && this.hybridLike && this.hasGeometry && this.rtGiActive && !!this.hybridTargets && this.traceActive;
+    }
+
+    /** Hybrid and path tracing modes: temporal and spatial reuse of the indirect bounce, correcting the lighting the resolve pass wrote. */
+    private runRestirGi(): void {
+        if (!this.restirGiActive || !this.hybridTargets) return;
+        if (this.taaReset) this.restirGi.reset();
+        this.restirGi.run({
+            frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
+            linearClamp: this.linearClamp, tlas: this.accel.tlas,
+        }, { ...this.hybridTargets.giTargets, motion: this.motion, output: this.hdr }, [this.renderWidth, this.renderHeight], this.taaReset || this.hybridReset);
     }
 
     /** Path tracing mode: the view stood still long enough that the average of the accumulated frames is what is shown. */
@@ -1570,6 +1624,7 @@ export class Renderer {
     /** Path tracing mode: adds the raw noisy frame the resolve pass wrote to the running sum (while the view stands still). */
     private runPtAccumulate(): void {
         if (this.modeName !== "pt" || !this.pt.accumulate || !this.hasGeometry) return;
+        if (this.rcActive && this.ptAccum.frames === 0 && this.rcStill < this.radianceCache.warmup) return;   // the cache is still filling in: do not sum its dark frames
         this.ptAccum.add(this.hdr, [this.renderWidth, this.renderHeight]);
     }
 
@@ -1778,9 +1833,17 @@ export class Renderer {
         };
     }
 
+    /** Hands the fog the scene buffers and, when it traces rays, the acceleration structure. */
+    private bindFog(): void {
+        this.fogState?.bind({
+            shadow: this.shadows.dataBuffer, lights: this.lightBuffer!, env: this.envBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!,
+            linearClamp: this.linearClamp, tlas: this.fogRayActive ? this.accel.tlas : null, rtSun: this.fogSunRt,
+        });
+    }
+
     private runEffects(): void {
         if (this.modeName === "reference" || !this.hasGeometry || !this.effects.effects.some((e) => e.enabled)) return;
-        this.fogState?.bind({ shadow: this.shadows.dataBuffer, lights: this.lightBuffer!, env: this.envBuffer! });
+        this.bindFog();
         const early = this.hazePrefix;   // already ran, in the forward pass, when the frame has blended objects
         this.hazePrefix = null;
         const result = this.effects.run(this.postContext(this.renderWidth, this.renderHeight), this.hdr, early ? (e) => !early.has(e) : undefined);
@@ -1806,7 +1869,7 @@ export class Renderer {
     /** Runs the fog part of the effect stack on the opaque scene and hands its volumes to the forward shader (before the first blended draw). */
     private runHaze(): void {
         const prefix = this.hazePrefix!;
-        this.fogState?.bind({ shadow: this.shadows.dataBuffer, lights: this.lightBuffer!, env: this.envBuffer! });
+        this.bindFog();
         const ctx = this.postContext(this.renderWidth, this.renderHeight);
         const result = this.effects.run(ctx, this.hdr, (e) => prefix.has(e));
         if (result !== this.hdr) {

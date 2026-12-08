@@ -4,6 +4,7 @@ import nova.common;
 import nova.pbr;
 import nova.envlight;
 import nova.lightfn;
+import nova.lightshadow;
 import nova.matfx;
 import nova.weatherfx;
 
@@ -318,6 +319,30 @@ float3 directLight(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rn
         first = min(count - 1, (uint)(nextFloat(rng) * float(count)));
         last = first + 1;
         scale = float(count);
+        // Importance sampling by resampled importance sampling: up to kDirectCandidates lights drawn uniformly (all of them when there are few), one chosen
+        // with probability proportional to its unshadowed contribution, so a plaza of lamps does not spend most paths on lights that are out of reach.
+        const uint kDirectCandidates = 8u;
+        uint candidates = min(count, kDirectCandidates);
+        float sumWeight = 0.0, chosenWeight = 0.0;
+        uint chosen = first;
+        for (uint m = 0; m < candidates; m++)
+        {
+            uint c = count <= kDirectCandidates ? m : min(count - 1, (uint)(nextFloat(rng) * float(count)));
+            float w = localLightImportance(sc.lights[c], h.position, h.s.normal);
+            if (w <= 0.0)
+                continue;
+            sumWeight += w;
+            if (nextFloat(rng) * sumWeight < w)
+            {
+                chosen = c;
+                chosenWeight = w;
+            }
+        }
+        if (chosenWeight <= 0.0)
+            return color;
+        first = chosen;
+        last = chosen + 1;
+        scale = sumWeight / chosenWeight * float(count) / float(candidates);
     }
     SamplerState profileSampler = sc.linearClamp;
     for (uint i = first; i < last; i++)

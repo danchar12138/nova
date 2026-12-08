@@ -548,7 +548,7 @@ def analyse(project, review, config, result, state, samples, extra, frames):
     # Lights.
     local_shadow = st.get("shadowLocal", 0)
     if local_shadow > 4:
-        review.add("NR-L001", "warn", f"{local_shadow} point/spot lights cast shadows", "every shadow casting local light costs a shadow pass or a ray per pixel (ray traced shadows only cover the first 8)",
+        review.add("NR-L001", "warn", f"{local_shadow} point/spot lights cast shadows", "every shadow casting local light costs a shadow pass or a ray per pixel (ray traced shadows are sampled, at most 4 rays per pixel however many lights; without ray tracing local lights have no shadows)",
                    "`light.castShadow = false` on all but the 2-4 that matter; many small lights: `LightCloud`", DOC_PERF)
     if st.get("dir", 0) + st.get("point", 0) + st.get("spot", 0) + st.get("rect", 0) > 64:
         review.add("NR-L002", "warn", f"{st['dir'] + st['point'] + st['spot'] + st['rect']} individual lights", "each light is evaluated per pixel in the raster lighting; hundreds slow `resolve` badly",

@@ -18,6 +18,8 @@ static const uint kHybridAo = 9;                // srv r16f: ray traced ambient 
 static const uint kHybridDiffuseDenoised = 10;  // srv rgba16f: NRD output, diffuse
 static const uint kHybridSpecularDenoised = 11; // srv rgba16f: NRD output, specular
 static const uint kHybridGuideNormal = 12;      // uav rgba16f: world normal and roughness (DLSS ray reconstruction)
+static const uint kHybridGiReservoirs = 13;     // uav StructuredBuffer<uint4>: ReSTIR GI reservoirs of this frame (nova/restirgi), kInvalid: off
+static const uint kHybridGiReceivers = 14;      // uav StructuredBuffer<uint4>: ReSTIR GI receivers (surface point, normal, initial estimate, factors)
 
 uint hybridSlot(uint table, uint slot)
 {

@@ -37,11 +37,13 @@
 
 froxel 体积 160×90×64（`resolution` 可改），深度按指数切片，从 `near`（0.3 m）到 `far`（160 m）。三步：
 
-1. `fog_inject`：每个体素计算介质（全局指数高度雾 `density · exp(−heightFalloff · max(y − baseHeight, 0))`，加局部 `FogVolume`：盒或椭球，`density`、`color`、`edge` 软边，最多 64 个）和散射光：太阳（4 个旋转采样的 CSM 阴影，得到光柱）、天空环境光（环境贴图辐照度上下平均）、点光和聚光灯（`LightData`，无阴影），相函数是 Henyey-Greenstein（`anisotropy`）。采样点在体素内按 Halton 序列抖动，再与重投影的上一帧历史按 `temporalWeight`（默认 0.1）混合；相机或视场变化时历史自动作废。
+1. `fog_inject`：每个体素计算介质（全局指数高度雾 `density · exp(−heightFalloff · max(y − baseHeight, 0))`，加局部 `FogVolume`：盒或椭球，`density`、`color`、`edge` 软边，最多 64 个）和散射光：太阳（光追可见度：每个体素一条射线打向太阳盘上的随机点，**整个 `far` 距离都有光柱**，不受级联阴影距离限制；没有光追或太阳不投影时用 4 个旋转采样的 CSM 阴影；带 `traced = false` 投射体的场景里两者相乘）、天空环境光（环境贴图辐照度上下平均）、点光和聚光灯（`LightData`，取体素所在的分簇灯光列表，与光照 pass 读同一份；`castShadow` 的灯每个体素向发光体随机点发一条射线，得到带半影的体积阴影；单体素每帧射线预算 `localShadowRays`，默认 4，超出时按各灯贡献占比抽样，无偏，时间滤波平均），相函数是 Henyey-Greenstein（`anisotropy`）。太阳和局部灯进入雾之前按全局指数高度雾的闭式光学厚度衰减（`lightExtinction`，局部 `FogVolume` 不计入）。采样点在体素内按 Halton 序列抖动，再与重投影的上一帧历史按 `temporalWeight`（默认 0.1）混合；相机或视场变化时历史自动作废。
 2. `fog_integrate`：沿视线从近到远积分（Hillaire 2015 的解析积分），得到 (散射光, 透射率)。
 3. `fog_apply`：用线性深度采样积分体，`color * T + L * 曝光`；天空像素用整个体积（`coverSky`）。
 
-默认关闭（`enabled = false`），关闭时没有任何开销。
+默认关闭（`enabled = false`），关闭时没有任何开销。只加阴影的特性在雾开启且显卡支持光线查询时默认打开：`rayTracedSun`、`localShadows`（单独关闭即回到旧行为；`legacy` 对比用 `rayTracedSun = false; localShadows = false; lightExtinction = false`）。需要光线查询的雾（任一特性开启）会让渲染器在光栅模式下也维护加速结构。
+
+**真值（Q6，ADR 0027）**：参考路径追踪器没有参与介质，`renderer.fog.reference = true` 用 `fog_reference.slang` 取代 froxel：每个像素沿视线暴力步进（每帧 `referenceSteps` 个分层随机样本），每个样本对太阳和每盏投影灯发精确的光线查询、计入光衰减，对静止相机的帧求平均，收敛到 froxel 估计的同一个积分；`bench/scenes/q-fog` 与 `python tools/nova_tools/fog_suite.py` 用它度量。
 
 ## 前向物体的雾和空气透视
 
@@ -61,6 +63,6 @@ froxel 体积 160×90×64（`resolution` 可改），深度按指数切片，从
 - 行星是以相机正下方为中心的球，大气只随高度变化，水平移动不改变天空（相机在几十公里的范围内移动是正确的）。
 - 空气透视和雾按深度缓冲应用；混合物体（透明、折射）在前向 pass 里按自己的深度上雾，见上面“前向物体的雾和空气透视”。
 - 月相只有亮面比例（影响月光和圆盘亮度），没有月牙形状；月光散射（月光进大气、云）没有实现；星空是程序化的点，只在太阳低于地平线约 3° 以下时出现。
-- 局部光在雾里没有阴影；太阳阴影只覆盖级联阴影距离（`sun.shadow.distance`），更远处没有光柱。
+- 雾里的局部光阴影和全距离太阳光柱需要 DXR 1.1 光线查询；没有时局部光无阴影，太阳光柱回到级联阴影距离（`sun.shadow.distance`）。局部 `FogVolume` 不衰减进入的光，雾里没有多次散射近似。
 - 参考路径追踪模式（`mode=reference`）里天空来自 256×128 的环境贴图（没有太阳盘、星空和空气透视），雾和空气透视不运行。
 - `Atmosphere` 改变光照靠重建环境贴图，DDGI 探针按自己的滞后（`gi.hysteresis`）跟随，快速的昼夜动画里间接光比天空滞后几十帧。

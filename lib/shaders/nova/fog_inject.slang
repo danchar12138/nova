@@ -5,6 +5,11 @@ import nova.common;
 import nova.envlight;
 import nova.shadowdata;
 import nova.fogdata;
+import nova.lightgrid;
+import nova.sampling;
+#ifdef NOVA_RT
+import nova.rtscene;
+#endif
 
 struct Params
 {
@@ -14,19 +19,19 @@ struct Params
     DescriptorHandle<StructuredBuffer<LightData>> lights;
     DescriptorHandle<StructuredBuffer<ShadowData>> shadow;
     DescriptorHandle<StructuredBuffer<EnvData>> env;
+    DescriptorHandle<StructuredBuffer<InstanceData>> instances;
+    DescriptorHandle<StructuredBuffer<MaterialData>> materials;
+    DescriptorHandle<SamplerState> linearClamp;
+#ifdef NOVA_RT
+    DescriptorHandle<RaytracingAccelerationStructure> tlas;
+#else
+    uint2 tlas;
+#endif
     DescriptorHandle<RWTexture3D<float4>> output;
     DescriptorHandle<Texture3D<float4>> history;
     DescriptorHandle<SamplerState> samp;
 };
 ConstantBuffer<Params> p : register(b0);
-
-static const float kFogPi = 3.14159265358979;
-
-float hgPhase(float g, float c)
-{
-    float g2 = g * g;
-    return (1.0 - g2) / (4.0 * kFogPi * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5));
-}
 
 // Fraction of the sun light reaching `position` (cheap: four rotated taps per voxel, the temporal filter does the rest).
 float fogSunShadow(ShadowData s, float3 position, float viewDepth, float2 pixel, uint frame)
@@ -61,13 +66,51 @@ float fogSunShadow(ShadowData s, float3 position, float viewDepth, float2 pixel,
     return lit * 0.25;
 }
 
-float fogRangeWindow(float dist, float range)
+#ifdef NOVA_RT
+RtScene fogScene()
 {
-    if (range <= 0.0)
-        return 1.0;
-    float r = saturate(1.0 - pow(dist / range, 4.0));
-    return r * r;
+    RtScene sc;
+    sc.instances = p.instances;
+    sc.materials = p.materials;
+    sc.lights = p.lights;
+    sc.env = p.env;
+    sc.tlas = p.tlas;
+    sc.linearClamp = p.linearClamp;
+    return sc;
 }
+
+/// Visibility of the sun from `world` (0 or 1): one ray toward a random point of the solar disc, the penumbra follows its angular size.
+float fogSunRay(float3 world, FrameData f, inout Rng rng)
+{
+    float3 axis = f.sunDirection.xyz;
+    float cosMax = cos(max(f.sunDirection.w, 1e-4));
+    float3 t, bt;
+    orthonormalBasis(axis, t, bt);
+    float cosT = 1.0 - nextFloat(rng) * (1.0 - cosMax);
+    float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+    float phi = 2.0 * kFogPi * nextFloat(rng);
+    float3 l = normalize(t * (sinT * cos(phi)) + bt * (sinT * sin(phi)) + axis * cosT);
+    return occludedMask(fogScene(), world, l, 1e6, 2u, rng) ? 0.0 : 1.0;
+}
+
+/// Visibility of a local light from `world` by one ray toward a random point of its emitter.
+float fogLightRay(LightData l, float3 world, inout Rng rng)
+{
+    float3 target = l.position;
+    if (l.type == 3)
+        target += l.right * ((nextFloat(rng) * 2.0 - 1.0) * l.halfWidth) + l.up * ((nextFloat(rng) * 2.0 - 1.0) * l.halfHeight);
+    else if (l.radius > 0.0)
+    {
+        float3 d = float3(nextFloat(rng), nextFloat(rng), nextFloat(rng)) * 2.0 - 1.0;
+        target += (dot(d, d) > 1.0 ? normalize(d) : d) * l.radius;
+    }
+    float3 toLight = target - world;
+    float dist = length(toLight);
+    if (dist < 2e-2)
+        return 1.0;
+    return occludedMask(fogScene(), world, toLight / dist, dist - 2e-2, 2u, rng) ? 0.0 : 1.0;
+}
+#endif
 
 [shader("compute")]
 [numthreads(8, 8, 4)]
@@ -93,34 +136,34 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 V = normalize(mul(rayJ, R));
 
     // Medium.
-    float dens = fp.medium.x * exp(-fp.medium.y * max(world.y - fp.medium.z, 0.0));
-    float3 sigmaS = dens * fp.albedo.rgb;
-    float sigmaT = dens;
-    uint volumeCount = uint(fp.range.z + 0.5);
-    for (uint i = 0; i < volumeCount; i++)
-    {
-        FogVolumeData v = p.volumes[i];
-        float3 q = float3(dot(v.row0, float4(world, 1)), dot(v.row1, float4(world, 1)), dot(v.row2, float4(world, 1)));
-        float d = v.shape.x < 0.5 ? max(abs(q.x), max(abs(q.y), abs(q.z))) : length(q);
-        float wgt = 1.0 - smoothstep(1.0 - v.shape.y, 1.0, d);
-        if (d <= 1.0 && wgt > 0.0)
-        {
-            float e = v.colorDensity.w * wgt;
-            sigmaT += e;
-            sigmaS += e * v.colorDensity.rgb;
-        }
-    }
+    float3 sigmaS;
+    float sigmaT = fogMediumAt(fp, p.volumes, world, sigmaS);
+    uint rtFlags = uint(fp.rt.x + 0.5);
+    Rng rng = makeRng(id.xy + uint2(id.z * 31u, id.z * 57u), f.frameIndex * 3u + 1u);
 
     float3 scatter = float3(0, 0, 0);
     if (sigmaT > 1e-7)
     {
         float g = fp.medium.w;
         float3 light = float3(0, 0, 0);
-        // Sun (the first directional light) with the cascaded shadow maps: the light shafts.
+        // Sun (the first directional light): ray traced visibility over the whole view distance where the acceleration structure exists, the
+        // cascaded shadow maps otherwise (and, with the rays, for the casters outside the structure, which the maps then hold alone).
         if (f.sunRadiance.w > 0.0)
         {
-            float vis = fogSunShadow(p.shadow[0], world, depthJ, float2(id.xy) + float2(id.z * 7, id.z * 13), f.frameIndex);
-            light += f.sunRadiance.rgb * hgPhase(g, dot(f.sunDirection.xyz, V)) * vis * fp.range.w;
+            float vis = 1.0;
+            ShadowData sd = p.shadow[0];
+            bool csm = sd.params.w > 0.5;
+#ifdef NOVA_RT
+            if ((rtFlags & kFogRtSun) != 0u)
+            {
+                vis = fogSunRay(world, f, rng);
+                if (vis > 0.0 && csm)
+                    vis *= fogSunShadow(sd, world, depthJ, float2(id.xy) + float2(id.z * 7, id.z * 13), f.frameIndex);
+            }
+            else
+#endif
+                vis = fogSunShadow(sd, world, depthJ, float2(id.xy) + float2(id.z * 7, id.z * 13), f.frameIndex);
+            light += f.sunRadiance.rgb * hgPhase(g, dot(f.sunDirection.xyz, V)) * vis * fp.range.w * fogSunTransmittance(fp, world, f.sunDirection.xyz);
         }
         // Sky and uniform ambient: isotropic scattering of the mean radiance of the environment.
         EnvData env = p.env[0];
@@ -128,25 +171,74 @@ void main(uint3 id : SV_DispatchThreadID)
         if (env.present != 0)
             ambient += 0.5 * (envIrradiance(env, float3(0, 1, 0)) + envIrradiance(env, float3(0, -1, 0)));
         light += ambient * fp.albedo.w;
-        // Local lights (no shadows).
-        for (uint li = 0; li < f.lightCount; li++)
+        // Local lights, from the cluster the froxel lies in (the same lists the lighting passes read). Lights that cast shadows trace a ray toward
+        // their emitter; with more of them than the per-froxel budget the rays go to lights picked by their share of the light, so the estimate stays
+        // unbiased and the temporal filter averages it.
+        float2 pixel = pj.xy * f.screen.xy;
+        uint listWord;
+        uint visited = lightListLookup(env.lightGrid, f, uint2(pixel), world, f.lightCount, listWord);
+        uint casters = 0;
+        float casterSum = 0.0;
+        bool traceLocal = false;
+#ifdef NOVA_RT
+        traceLocal = (rtFlags & kFogRtLocal) != 0u;
+#endif
+        for (uint k = 0; k < visited; k++)
         {
-            LightData l = p.lights[li];
-            float3 toLight = l.direction;   // directional: toward the light
-            float atten = 1.0;
-            if (l.type != 2)
+            LightData l = p.lights[lightListIndex(env.lightGrid, listWord, k)];
+            float3 toLight;
+            float dist;
+            float3 term = fogLocalLight(fp, l, world, V, g, toLight, dist);
+            if (!any(term > 0.0))
+                continue;
+            if (traceLocal && l.type != 2 && (l.flags & 2u) != 0u)
             {
-                float3 d3 = l.position - world;
-                float dist2 = max(dot(d3, d3), 1e-4);
-                float dist = sqrt(dist2);
-                toLight = d3 / dist;
-                atten = fogRangeWindow(dist, l.range) / dist2;
-                if (l.type == 1)
-                    atten *= smoothstep(l.spotCosOuter, l.spotCosInner, dot(-toLight, l.direction));
+                casters++;
+                casterSum += max(term.x + term.y + term.z, 1e-8);
             }
-            if (atten > 0.0)
-                light += l.color * atten * hgPhase(g, dot(toLight, V));
+            else
+                light += term;
         }
+#ifdef NOVA_RT
+        if (casters > 0)
+        {
+            uint budget = max(1u, uint(fp.rt.y + 0.5));
+            bool all = casters <= budget;
+            uint rays = all ? casters : budget;
+            float cum = 0.0, target = 0.0;
+            uint slot = 0;
+            if (!all)
+                target = (float(slot) + nextFloat(rng)) / float(rays) * casterSum;
+            for (uint k = 0; k < visited && slot < rays; k++)
+            {
+                LightData l = p.lights[lightListIndex(env.lightGrid, listWord, k)];
+                if (l.type == 2 || (l.flags & 2u) == 0u)
+                    continue;
+                float3 toLight;
+                float dist;
+                float3 term = fogLocalLight(fp, l, world, V, g, toLight, dist);
+                if (!any(term > 0.0))
+                    continue;
+                float w = max(term.x + term.y + term.z, 1e-8);
+                if (all)
+                {
+                    light += term * fogLightRay(l, world, rng);
+                    slot++;
+                }
+                else
+                {
+                    cum += w;
+                    // A light can take several consecutive slots when its share is large.
+                    while (slot < rays && cum >= target)
+                    {
+                        light += term * fogLightRay(l, world, rng) * (casterSum / (w * float(rays)));
+                        slot++;
+                        target = (float(slot) + nextFloat(rng)) / float(rays) * casterSum;
+                    }
+                }
+            }
+        }
+#endif
         scatter = sigmaS * light;
     }
 

@@ -5,16 +5,19 @@ import nova.pbr;
 import nova.envlight;
 import nova.shadowdata;
 import nova.lighting;
+import nova.lightshadow;
 import nova.ddgidata;
 import nova.decals;
 import nova.ssr;
 import nova.vgeo;
 import nova.surface;
 import nova.hybrid;
+import nova.restirgi;
 #ifdef NOVA_RT
 import nova.rtscene;
 import nova.rtreflect;
 import nova.ptcore;
+import nova.rcache;
 #endif
 
 struct Params
@@ -43,9 +46,30 @@ struct Params
 };
 ConstantBuffer<Params> p : register(b0);
 
+#ifdef NOVA_RT
+RcView makeRcView()
+{
+    return rcViewFromTable(p.env[0].rcache);
+}
+#endif
+
+/// ReSTIR GI (nova/restirgi): marks the pixel as having no sample (the passes after the resolve skip it).
+void giWriteEmpty(uint table, uint2 id)
+{
+    RWStructuredBuffer<uint4> resB = DescriptorHandle<RWStructuredBuffer<uint4>>(uint2(hybridSlot(table, kHybridGiReservoirs), 0));
+    RWStructuredBuffer<uint4> geoB = DescriptorHandle<RWStructuredBuffer<uint4>>(uint2(hybridSlot(table, kHybridGiReceivers), 0));
+    uint index = id.y * p.size.x + id.x;
+    giStore(resB, index, giEmpty());
+    GiGeo g;
+    g.pos = float3(0, 0, 0); g.n = float3(0, 0, 1); g.init = float3(0, 0, 0); g.scale = float3(0, 0, 0); g.valid = 0u;
+    giStoreGeo(geoB, index, g);
+}
+
 /// Pixels the denoiser must leave alone (sky, unlit, debug views): no signal, nothing to reproject, view z at infinity.
 void hybridWriteEmpty(uint table, uint2 id)
 {
+    if (hybridSlot(table, kHybridGiReservoirs) != kInvalid)
+        giWriteEmpty(table, id);
     hybridUav(table, kHybridDiffuseSignal)[id] = float4(0, 0, 0, 1);
     hybridUav(table, kHybridSpecularSignal)[id] = float4(0, 0, 0, 1);
     hybridUav(table, kHybridNormalRoughness)[id] = nrdPackNormalRoughness(float3(0, 0, 1), 1.0);
@@ -167,6 +191,11 @@ void main(uint3 id : SV_DispatchThreadID)
         aoValue = blocked ? 0.0 : 1.0;
     }
 #endif
+#ifdef NOVA_RT
+    // With the radiance cache the indirect light of the ray traced GI already carries its own occlusion; screen space AO on top would count it twice.
+    if ((p.flags & 64u) != 0 && (p.flags & 128u) == 0 && makeRcView().capacity != 0u)
+        aoValue = 2.0;
+#endif
     if (aoValue <= 1.0)
     {
         float ao = pow(max(aoValue, 1e-3), p.aoPower);
@@ -176,7 +205,7 @@ void main(uint3 id : SV_DispatchThreadID)
         s.occlusion *= max(ao, ((ao * ga + gb) * ao + gc) * ao);
     }
     float4 reflection = float4(0, 0, 0, 0);
-    float4 lightShadowA = float4(1, 1, 1, 1), lightShadowB = float4(1, 1, 1, 1);
+    LocalShadowSet lightShadow = emptyShadowSet();
     float sunRay = -1.0;
     float reflectionDistance = 1e4;
 #ifdef NOVA_RT
@@ -190,7 +219,7 @@ void main(uint3 id : SV_DispatchThreadID)
         shadowScene.tlas = p.tlas;
         shadowScene.linearClamp = p.linearClamp;
         if ((p.flags & 4u) != 0)
-            traceLocalShadows(shadowScene, position, geometricNormal, id.xy, f, lightShadowA, lightShadowB);
+            lightShadow = traceLocalShadows(shadowScene, position, geometricNormal, s.normal, id.xy, f);
         if ((p.flags & 8u) != 0 && f.sunRadiance.w > 0.0 && (ss.instanceFlags & kInstanceReceiveShadow) != 0)
         {
             sunRay = traceSunShadow(shadowScene, position, geometricNormal, id.xy, f);
@@ -215,9 +244,9 @@ void main(uint3 id : SV_DispatchThreadID)
         Texture2D<float4> rtDfg = p.dfg;
         SamplerState rtSampler = p.linearClamp;
         if ((p.flags & 128u) != 0)
-            reflection = ptSpecular(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, reflectionDistance);
+            reflection = ptSpecular(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), reflectionDistance);
         else
-            reflection = traceReflectionEx(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDdgi[0], rtDfg, rtSampler, reflectionDistance);
+            reflection = traceReflectionEx(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, reflectionDistance);
         if (hy == kInvalid)
             reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);   // rough surfaces fade to the probes and the environment
     }
@@ -243,6 +272,8 @@ void main(uint3 id : SV_DispatchThreadID)
         }
         float4 giSample = float4(0, 0, 0, 0);
         float giDistance = 1e4;
+        float3 giHitPosition = float3(0, 0, 0), giHitNormal = float3(0, 0, 1);
+        bool giSky = false, giTraced = false;
 #ifdef NOVA_RT
         if ((p.flags & 64u) != 0)
         {
@@ -252,9 +283,27 @@ void main(uint3 id : SV_DispatchThreadID)
             Texture2D<float4> giDfg = p.dfg;
             SamplerState giSampler = p.linearClamp;
             if ((p.flags & 128u) != 0)
-                giSample = ptDiffuse(gs, position, geometricNormal, s.normal, id.xy, f, giDfg, giSampler, p.env[0].ptBounces - 1u, giDistance);
+            {
+                giSample = ptDiffuseSample(gs, position, geometricNormal, s.normal, id.xy, f, giDfg, giSampler, p.env[0].ptBounces - 1u, makeRcView(), giDistance, giHitPosition, giHitNormal, giSky);
+                giTraced = true;
+            }
             else
-                giSample = traceDiffuseGi(gs, position, geometricNormal, s.normal, id.xy, f, giDdgi[0], giDfg, giSampler, 0u, giDistance);
+            {
+                // Far from the camera a voxel of the radiance cache is only a few pixels wide: its radiance is the whole indirect light of the surface, without
+                // the noise of a traced ray. Near the camera (and where the cache knows nothing) one cosine ray gathers the hit's direct light and cached bounces.
+                RcView giCache = makeRcView();
+                float3 cachedGi;
+                if (giCache.capacity != 0u && length(position - f.cameraPosition.xyz) >= 0.5 * giCache.lodDistance && giCache.lookup(f, position, geometricNormal, cachedGi))
+                {
+                    giSample = float4(cachedGi, 1.0);
+                    giDistance = 1e4;
+                }
+                else
+                {
+                    giSample = traceDiffuseGiSample(gs, position, geometricNormal, s.normal, id.xy, f, giDdgi[0], giCache, giDfg, giSampler, 0u, giDistance, giHitPosition, giHitNormal, giSky);
+                    giTraced = true;
+                }
+            }
         }
 #endif
         float3 glassRadiance = float3(0, 0, 0);
@@ -269,11 +318,11 @@ void main(uint3 id : SV_DispatchThreadID)
             SamplerState tsSampler = p.linearClamp;
             Rng tsRng = makeRng(id.xy, f.frameIndex * 29u + 3u);
             float tsFirst;
-            glassRadiance = ptClampFireflies(ptPath(ts, f.cameraPosition.xyz, -viewDir, tsRng, f, p.env[0].ptBounces + 3u, true, tsDfg, tsSampler, tsFirst), f);
+            glassRadiance = ptClampFireflies(ptPath(ts, f.cameraPosition.xyz, -viewDir, tsRng, f, p.env[0].ptBounces + 3u, true, tsDfg, tsSampler, makeRcView(), tsFirst), f);
             glass = true;
         }
 #endif
-        HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadowA, lightShadowB,
+        HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow,
                                               sunRay, true, restirDiffuse, restirSpecular, giSample);
         if (glass)
         {
@@ -282,6 +331,27 @@ void main(uint3 id : SV_DispatchThreadID)
             hs.emission = float3(0, 0, 0);
             hs.diffuseAlbedo = float3(1, 1, 1);
             hs.specularAlbedo = float3(1, 1, 1);
+        }
+        if (hybridSlot(hy, kHybridGiReservoirs) != kInvalid)
+        {
+            // ReSTIR GI: the bounce traced above is this pixel's initial reservoir (M = 1, contribution weight 1 / pdf = pi / cos); the passes after the resolve
+            // pass resample it with the neighbours and the previous frame and correct the lighting by (new - init) * scale.
+            if (giTraced && giSample.a > 0.0 && !glass)
+            {
+                float3 giDir = giSky ? giHitPosition : normalize(giHitPosition - position);
+                GiReservoir r = giEmpty();
+                r.xs = giHitPosition; r.ns = giHitNormal; r.L = giSample.rgb; r.M = 1.0;
+                r.W = kPi / max(dot(s.normal, giDir), 1e-3);
+                r.flags = kGiValid | (giSky ? kGiSky : 0u);
+                GiGeo g;
+                g.pos = position; g.n = s.normal; g.init = giSample.rgb; g.scale = hs.diffuseAlbedo * s.occlusion * exposure; g.valid = 1u;
+                RWStructuredBuffer<uint4> resB = DescriptorHandle<RWStructuredBuffer<uint4>>(uint2(hybridSlot(hy, kHybridGiReservoirs), 0));
+                RWStructuredBuffer<uint4> geoB = DescriptorHandle<RWStructuredBuffer<uint4>>(uint2(hybridSlot(hy, kHybridGiReceivers), 0));
+                giStore(resB, id.y * p.size.x + id.x, r);
+                giStoreGeo(geoB, id.y * p.size.x + id.x, g);
+            }
+            else
+                giWriteEmpty(hy, id.xy);
         }
         // The denoiser knows one roughness: anisotropic highlights are as sharp as their narrow axis.
         float guideRoughness = s.roughness;
@@ -307,6 +377,6 @@ void main(uint3 id : SV_DispatchThreadID)
         p.output[id.xy] = float4((diffuse + specular + hs.emission * exposure), 1.0);
         return;
     }
-    float3 color = shadeSurface(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadowA, lightShadowB, sunRay);
+    float3 color = shadeSurface(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow, sunRay);
     p.output[id.xy] = float4(color * exposure, 1.0);
 }

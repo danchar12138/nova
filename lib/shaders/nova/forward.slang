@@ -15,6 +15,7 @@ __exported import nova.pbr;
 __exported import nova.envlight;
 __exported import nova.shadowdata;
 __exported import nova.lighting;
+import nova.lightshadow;
 
 /// Engine-provided parameters of every forward draw (the first field of the pass's root constants).
 struct ForwardParams
@@ -321,7 +322,7 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
         s.baseColor *= 1.0 - transmission;   // the transmitted share replaces the diffuse reflection
     else
         transmission = 0.0;
-    float3 color = shadeSurface(s, mi.viewDir, v.world, (inst.flags & kInstanceReceiveShadow) != 0, uint2(v.position.xy), f, res, float4(0, 0, 0, 0), float4(1, 1, 1, 1), float4(1, 1, 1, 1), -1.0);
+    float3 color = shadeSurface(s, mi.viewDir, v.world, (inst.flags & kInstanceReceiveShadow) != 0, uint2(v.position.xy), f, res, float4(0, 0, 0, 0), emptyShadowSet(), -1.0);
     float3 result = color * exposure;
     // The refracted background below comes from the copy of the scene that is already fogged at its own depth: only the surface's own light is hazed.
     if (haze)

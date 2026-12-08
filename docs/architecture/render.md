@@ -73,12 +73,12 @@
 | DDGI | `ddgi.ts`、`ddgi_trace/blend.slang`、`ddgidata.slang` | 相机跟随的 3 级探针网格（间距 3 m、×4、×4；每级 24×12×24），每探针每帧 64 条光线，八面体编码的辐照度（8×8）和可见度（12×12）图集，滞后 0.97；环形寻址，探针格变化时重置；第 c 级每 2^c 帧更新一次。漫反射间接光、天空可见度（给镜面遮蔽）都读它。`renderer.gi`。 |
 | GTAO | `ao.ts`、`gtao*.slang` | 线性深度 → 切片地平线搜索（含弯曲法线）→ 5×5 深度感知模糊；多次反弹近似在 resolve 里。`renderer.ao`。 |
 | 反射 | `rtreflect.slang`（光追）、`ssr.ts` + `ssr.slang` + `hiz.slang`（回退） | 有光追硬件：每像素一条 GGX 可见法线采样的光线（粗糙度 < 0.65，0.5–0.65 渐隐到探针和环境光），命中点用直接光 + DDGI 着色。无光追或 `rayTracedReflections = false`：**分层 SSR**——深度的 Hi-Z 金字塔（保留最近值）上行进，空格子在粗层级跳过，到表面附近回到第 0 层；颜色取自上一帧（按世界位置重投影）。`renderer.rayTracedReflections`、`renderer.ssr`。 |
-| 阴影 | `rtreflect.slang`（光追）、`shadows.ts`、`shadowdata.slang`（回退） | 有光追硬件：太阳每像素一条射向日盘的光线（半影来自太阳角半径，TAA 平均）、`castShadow` 的前 8 盏局部灯每盏一条射向发光体随机点的光线；TLAS 实例掩码第 1 位 = 投射阴影，所以 `castShadow = false` 的网格不遮挡。场景里有透明物体（前向 pass 需要阴影贴图）、没有光追或 `rayTracedShadows = false` 时回退到 4 级 CSM + PCSS（`sun.shadow.softness`）+ 屏幕空间接触阴影。**未追踪的投射体**（`Mesh.traced = false`，`Vegetation` 默认如此，不在 TLAS 里）在光追太阳阴影下用**补充阴影图**：只有这些实例（实例标志 128）画进 4 级 CSM（`CascadedShadows.supplement`），resolve 里太阳可见度 = 光追射线 × `sunShadowLite`（4 次旋转抖动采样、固定 1.5 texel 滤波，无 PCSS、无接触阴影）；场景里没有未追踪投射体时不画阴影图，零开销。B7 约 +0.4 ms（阴影遍 0.3、resolve 0.15）。 |
+| 阴影 | `rtreflect.slang`（光追）、`shadows.ts`、`shadowdata.slang`（回退） | 有光追硬件：太阳每像素一条射向日盘的光线（半影来自太阳角半径，TAA 平均）、`castShadow` 的局部灯**没有数量上限**（Q7，ADR 0028）：像素的簇列表里够得着它的灯按未遮挡贡献加权，权重占比 ≥ 1/4 的灯（至多 2 盏）每帧追一条射向发光体随机点的光线，其余预算（共 4 条射线）按权重分层抽样，抽中的灯的可见度乘 `W/(R·w)`，没抽中的为 0（无偏估计，噪声交给累积与降噪）；够得着的灯 ≤ 4 盏时全部追踪（精确）。着色器 `lightshadow.slang`、`rtreflect.slang` 的 `traceLocalShadows`；**无光追时局部灯没有阴影**（回退只有太阳的 CSM，没有点光/聚光阴影图，这是文档化的限制）；TLAS 实例掩码第 1 位 = 投射阴影，所以 `castShadow = false` 的网格不遮挡。场景里有透明物体（前向 pass 需要阴影贴图）、没有光追或 `rayTracedShadows = false` 时回退到 4 级 CSM + PCSS（`sun.shadow.softness`）+ 屏幕空间接触阴影。**未追踪的投射体**（`Mesh.traced = false`，`Vegetation` 默认如此，不在 TLAS 里）在光追太阳阴影下用**补充阴影图**：只有这些实例（实例标志 128）画进 4 级 CSM（`CascadedShadows.supplement`），resolve 里太阳可见度 = 光追射线 × `sunShadowLite`（4 次旋转抖动采样、固定 1.5 texel 滤波，无 PCSS、无接触阴影）；场景里没有未追踪投射体时不画阴影图，零开销。B7 约 +0.4 ms（阴影遍 0.3、resolve 0.15）。 |
 | 灯光 | `lightfn.slang`、`ies.ts` | `RectAreaLight`（漫反射用精确的多边形形状因子，镜面用代表点）、`PointLight.radius`（球形灯）、IES（`parseIes`，LM-63 C 类 → r32float 纹理）、聚光灯 `cookie`、`light.lightFunction(t)`（每帧乘数）。 |
 | 贴花 | `decals.ts`、`decals.slang`、`scene/decal.ts` | `Decal` 是一个盒子，把贴图投到盒内的不透明表面（改基色、法线、粗糙度、金属度、自发光）；CPU 把盒子按 16×16 像素分块，resolve 只读自己分块的列表；上限 256 个。 |
 | 屏幕空间折射 | `refraction.ts`、`refract_chain.slang`、`forward.slang` | `MeshPhysicalMaterial.transmission > 0` 的物体走前向 pass，先把不透明场景拷成 6 级逐级模糊的链，按折射后的屏幕位置和粗糙度查找；厚度偏移出射点，`attenuationColor/Distance` 做 Beer-Lambert 吸收。透明物体后面看不到别的透明物体。 |
 | 后处理 | `post.ts`、`post/`（P7-6） | 见 [post.md](post.md)。 |
-| 大气、体积雾 | `atmosphere.ts`、`fog.ts` | 见本节末尾的说明。 |
+| 大气、体积雾 | `atmosphere.ts`、`fog.ts`、`fog_inject.slang`、`fog_reference.slang` | 体素雾（160×90×64）注入时太阳和局部灯用光线查询可见度（簇列表 + 每体素射线预算 + 时间重投影），太阳和局部灯穿过全局高度雾衰减；有光线查询时雾在光栅模式也自己维护加速结构（`renderer.fogRayActive`）。设计、默认值和度量见 [atmosphere.md](atmosphere.md) 与 ADR 0027。 |
 | 调试视图 | `renderer.debugView` | `normal`、`albedo`、`material`、`position`、`uv`、`instance`、`triangle`、`geometric-normal`、`gi`、`gi-coverage`、`ao`、`emission`、`depth`、`motion`、`decals`（贴花分块的数量热力图）、`roughness`、`metalness`、`occlusion`（材质的遮蔽贴图）、`opacity`（基色 alpha）。第一个渲染器还把它登记成参数 `render.debug`：`nova ctl set render.debug=normal`，`render.debug=off` 关闭（其余 `render.*` 参数见 [ctl.md](ctl.md)）。去噪前后对比、路径追踪样本数没有做成视图（需要新 pass 或改降噪流程）；路径追踪的累积帧数可读 `renderer.ptSamples`。 |
 
 **一帧里的位置**：cull → visibility → ao（含 Hi-Z）→ gi（探针追踪与混合）→ resolve（材质、光照、光追阴影与反射、贴花）→ forward（折射在这里拷贝不透明场景；有混合物体且雾/空气透视开着时，效果栈里到雾为止的部分在画混合物体之前提前运行，见 atmosphere.md）→ 效果栈（剩余部分）→ TAA/超分 → exposure → post → tonemap。
@@ -120,8 +120,39 @@
 
 **一帧里的位置**：… → resolve → ptaccum → hybrid（降噪）→ ptshow → sky → forward → …
 
-**白炉测试**（`bench/scenes/furnace`）：均匀天空 L = 1 里的白色粗糙/光滑电介质与金属球，能量守恒时和背景一样亮；两种模式在四个球上都等于背景（206/206，容差 ±1）。**已知限制**：路径在最大反弹处截断，不补 DDGI，所以 `bounces` 小时间接光偏暗；二次顶点对发光网格没有 NEE。
+**白炉测试**（`bench/scenes/furnace`）：均匀天空 L = 1 里的白色粗糙/光滑电介质与金属球，能量守恒时和背景一样亮；两种模式在四个球上都等于背景（206/206，容差 ±1）。**已知限制**：二次顶点对发光网格没有 NEE。路径在最大反弹处曾经直接截断（间接光偏暗），Q1 起终止在辐射缓存里（见下一节，ADR 0026）；`renderer.radianceCache.enabled = false` 回到截断。
 
+
+## 辐射缓存（Q1，ADR 0026）
+
+`renderer.radianceCache`（`lib/nova/render/radiance_cache.ts`，着色器 `rcache.slang`、`rcache_update.slang`、`rcache_resolve.slang`、`rcache_touch.slang`）：自己实现的 SHaRC 式世界空间哈希辐射缓存，`mode=pt` 与 `mode=hybrid` 共用，默认开（`render.radianceCache` 控制参数，nova.json `render.radianceCache`）。
+
+- **存什么**：每个体素存"从表面上半球到达的辐射亮度"（余弦加权平均，即漫反射表面乘反照率的那个 E/π），不是出射辐射，所以同一个体素可以被任意反照率的表面使用。
+- **键**：位置沿法线推半格后量化；格边长随到相机的距离变化（`cellSize` 0.2 m，距离 `lodDistance`（12 m）以内用最细格，再远每翻一倍距离格边翻一倍，使体素在屏幕上始终只有几个像素宽）；再加法线主轴桶（6 个，薄墙的两面不会共用体素，这是不漏光的原因）。键是 32 位校验值，索引是另一个哈希，开放寻址线性探测 8 格。
+- **缓冲**（每项 40 字节，`capacity` 默认 2^20 项 = 40 MB，可调到 4M = 160 MB）：`keys`（uint）、`accum`（4 个 uint：每帧样本的定点 RGB 和与样本数，原子加）、`data`（float4：辐射 + 历史样本数）、`age`（最后更新帧）。着色器通过 EnvData 的 `rcache` 槽里的小表（三个缓冲的 UAV 序号、容量、格边、距离）访问，所以 resolve 的参数块不变。
+- **一帧**（pass `rcache`，resolve 之前）：`rcache_update`：每 `stride`×`stride`（默认 4，最多 `maxPaths` = 65536 条，1440p 自动变大）个像素从相机追一条最多 `vertices`（4）个顶点的余弦路径，每个顶点（第一个除外）做直接光（下一事件估计），回溯时前一个顶点体素的样本 = 下一个顶点的 自发光 + 直接光 + 反照率 × 再下一个的样本；最后一个顶点读缓存自己（所以反弹数随时间无限增长），路径逃逸时读天空。`rcache_resolve`：每个体素把本帧样本并入历史（历史上限 `history` = 256 个样本），清零累加器，`staleFrames`（120）帧没更新的体素驱逐。读 `data` 的 pass 之前有一个 UAV 栅栏（`rcache_touch`）。
+- **路径追踪**（`ptcore.slang`）：路径在最大反弹处不再截断，而是 `radiance += 吞吐量 × 漫反射反照率 × 缓存值`（`IRcQuery` 泛型，参考路径追踪器传 `NoCache`，仍然追 8 次反弹）。静止累积在缓存预热（`warmup` = 12 帧）后才开始求和。
+- **混合**（`rtshade.slang` 的 `hitRadianceRc`，`resolve.slang`）：漫反射 GI 射线和反射射线的命中点用"自发光 + 直接光 + 缓存的间接光"着色，缓存没有该体素时才回退到 DDGI 探针；距离相机 ≥ `lodDistance / 2` 的表面（体素只有几个像素）直接读第一个表面的缓存值，不再追 GI 射线（没有射线噪声）；射线追踪 GI 带缓存时不再乘屏幕空间 AO（间接光已经带遮挡，再乘一次是重复）。
+- **限制**：缓存只存漫反射；金属（漫反射反照率 ≈ 0）在路径末端没有间接光（与以前截断时相同）；视野外的体素 `staleFrames` 帧后被驱逐，转回去需要几帧重建（未命中时 PT 退回 0，混合退回 DDGI）；场景变化靠历史上限衰减（约 `history` 个样本），没有主动失效；相机移动时到相机距离的分级变化会让分级边界上的体素重新建立。
+
+## 无上限的带阴影灯与不进降噪的直接光（Q7，ADR 0028）
+
+光追阴影（光栅 + 光追阴影、混合、路径追踪的第一个表面）不再只给前 8 盏灯。`lightshadow.slang` + `rtreflect.slang::traceLocalShadows`：
+
+- **每像素射线预算**（`kLocalShadowRays` = 4）：像素的簇列表（`lights.ts` 的分簇；聚光灯现在按锥体分簇，`lightcull.slang` 用簇包围球对锥体做保守测试，结果与逐灯循环相同）里 `castShadow` 的灯按"未遮挡贡献"（亮度 × 衰减 × 锥体 × `N·L`）加权，最重的 32 盏作候选。够得着的灯 ≤ 4 盏：全部追踪（精确）。更多：权重占总权重 ≥ 1/4 的灯（至多 2 盏）每帧追踪；其余预算按权重做分层抽样（每次一条射线，射向发光体的随机点，半影来自灯的大小），抽中的灯的可见度乘 `W/(R·w)`（W 池权重，R 抽样数，w 该灯权重），没抽中的灯为 0——对被遮挡贡献之和的无偏估计，噪声交给降噪和累积。
+- **着色**：`LocalShadowSet`（4 个槽：灯编号与系数）代替原来的 `float4 ×2`；resolve 和 forward 的灯循环用 `localShadowFactor`。前向 pass、无光追时没有槽，灯不被遮挡（**无光追的光栅没有局部灯阴影**：回退只有太阳的 CSM，没有点光/聚光阴影图，是文档化的限制）。
+- **参考与路径追踪的二次顶点**：`directLight` 在灯数 > 8 时从 8 个均匀候选里按重要性（同一个权重函数）重采样选一盏（原来是均匀选一盏），参考追踪器共用这份代码。
+- **精确的直接光不进降噪**（混合模式）：追踪的太阳（圆盘只有 0.5°，可见度几乎二值）、每帧都追踪的小灯（半径 ≤ 0.25 m 的点/聚光灯）和不投影的小灯，其贡献加进"不降噪"的自发光通道（`HybridShading.emission`），不再混进 NRD 的漫反射/镜面信号：阴影边缘和聚光灯边缘保持锐利，由 TAA/DLSS 抗锯齿；随机抽样的灯和面光源、`LightCloud`、间接光仍然降噪。窗口下 DLSS-RR 路径本来就是把整个带噪 HDR 送去重建，总量相同。
+
+## ReSTIR GI（Q2，ADR 0028）
+
+`renderer.restirGi`（`lib/nova/render/restirgi.ts`，`restirgi.slang`、`restirgi_temporal.slang`、`restirgi_spatial.slang`、`restirgi_touch.slang`）：混合与路径追踪里每像素那一条余弦反弹的空间时间复用（Ouyang 等 2021）。
+
+- **样本**：resolve 写出初始水库（M = 1）：命中点 xs、命中点法线、到达的辐射 L（混合：命中点着色 = 自发光 + 直接光 + 辐射缓存；pt：整条路径的辐射，即第一个顶点之后的尾巴当成一个整体，相当于 ReSTIR PT 的第一顶点复用），贡献权重 W = π/cosθ。天空样本存方向，J = 1。
+- **时间复用**（`restirgi_temporal`）：运动矢量找到上一帧同一表面点，位置与法线一致才接受；复用的样本要从该点用一条射线验证可见；无偏归一化 `W = Σ M_i p̂(y_i) W_i / (p̂(y) Z)`，`M` 上限 `historyCap`（12）。
+- **空间复用**（`restirgi_spatial`）：`spatialNeighbors`（默认 5）个邻居（半径 `spatialRadius` = 20 像素，法线与深度相近）；每个候选样本在本像素重新求目标函数 `p̂ = lum(L)·cosθ`，乘雅可比 `|J| = (cosφ_to/d_to²)/(cosφ_from/d_from²)`（超出 0.1–10 的丢弃），并用一条射线验证可见；选中样本对其他候选的可见度进入归一化 `Z`（每个邻居一条射线），所以估计无偏。结果与初始估计的差乘漫反射系数（反照率 × 遮挡 × 曝光）加到 HDR 和漫反射信号上，击中距离也换成所选样本的。历史是时间复用之后（空间复用之前）的水库。
+- **缓冲**：水库与接收点各两份（乒乓），共 128 字节/像素（720p 118 MB，只在启用时分配）。表槽 13、14（`hybrid.slang`）。
+- **默认：全部关**（ctl `render.restirGi` 开 pt，`restirGi.hybrid` / `render.restirGiHybrid` 再开混合；nova.json `render.restirGi`）。度量（ADR 0028）：Q-GI pt 均值 0.041 → 0.0312（−24%，更稳，+1.3 ms），但 B2 城市 pt 相机 0.043/0.041/0.058 → 0.058/0.055/0.071（+35%，退化，空间复用在城市尺度有害，原因未找到）；混合里没有收益（误差是偏差：间接光受光区约偏暗 15–20%，重采样修不了）。所以不默认开。
 
 ## 完整 OpenPBR 与材质（P11，ADR 0014）
 
@@ -143,7 +174,7 @@ P12 的环境与特效（粒子、云、天气、海洋、地形、植被、气�
 
 ## 分簇灯光、前向运动向量与自定义材质（ADR 0023）
 
-**分簇灯光**（`lights.ts`、`lightcull.slang`、`lightgrid.slang`、`lighting.slang`）：光栅和混合模式里 resolve 与 forward 的局部灯循环原来对每个像素遍历全部灯。现在 `lightcull` pass 把视锥切成 32 像素的屏幕块 × 32 个指数深度片（近平面到 `max(64×near, min(far, 250))` m，最后一片到无穷），每个簇按灯的编号升序列出射程够得着它的灯（无射程的方向光/矩形光/`range=0` 的灯进每个簇）；像素按自己的簇读列表，丢掉的灯贡献恰好为零，所以**结果与逐灯循环逐位相同**（B9 场景关闭/开启的 FLIP 均值 0.0、最大 0.0；示例 13、05、14、09、30、32 强制分簇后黄金图 FLIP 不变）。设置：`renderer.lightCulling = "auto" | "clustered" | "off"`（参数 `render.lightCulling`，nova.json `render.lightCulling`），`auto` 在灯数 ≥ `lightCullingMinLights`（16）时开启；正交相机或超过 16384 盏灯用普通循环。列表放不下的簇（容量约 `簇数×24` 条，至少 26 万条）标记为“用全部灯”，仍然正确只是慢。资源经 `EnvData.lightGrid`（槽 25）传递。**测量（RTX 5070 Ti Laptop，2560x1440，`bench/scenes/b9-clustered-lights`，4 m 射程的点灯）**：500 灯 GPU 32.7 → 6.9 ms，1500 灯 82.0 → 8.1 ms（resolve 79.1 → 4.9，lightcull 0.24），2000 灯 116.2 → 8.5 ms（lightcull 0.34）。光追阴影的局部灯仍只给前 8 盏；雾注入、ReSTIR、光追命中点的着色仍遍历全部灯。
+**分簇灯光**（`lights.ts`、`lightcull.slang`、`lightgrid.slang`、`lighting.slang`）：光栅和混合模式里 resolve 与 forward 的局部灯循环原来对每个像素遍历全部灯。现在 `lightcull` pass 把视锥切成 32 像素的屏幕块 × 32 个指数深度片（近平面到 `max(64×near, min(far, 250))` m，最后一片到无穷），每个簇按灯的编号升序列出射程够得着它的灯（无射程的方向光/矩形光/`range=0` 的灯进每个簇）；像素按自己的簇读列表，丢掉的灯贡献恰好为零，所以**结果与逐灯循环逐位相同**（B9 场景关闭/开启的 FLIP 均值 0.0、最大 0.0；示例 13、05、14、09、30、32 强制分簇后黄金图 FLIP 不变）。设置：`renderer.lightCulling = "auto" | "clustered" | "off"`（参数 `render.lightCulling`，nova.json `render.lightCulling`），`auto` 在灯数 ≥ `lightCullingMinLights`（16）时开启；正交相机或超过 16384 盏灯用普通循环。列表放不下的簇（容量约 `簇数×24` 条，至少 26 万条）标记为“用全部灯”，仍然正确只是慢。资源经 `EnvData.lightGrid`（槽 25）传递。**测量（RTX 5070 Ti Laptop，2560x1440，`bench/scenes/b9-clustered-lights`，4 m 射程的点灯）**：500 灯 GPU 32.7 → 6.9 ms，1500 灯 82.0 → 8.1 ms（resolve 79.1 → 4.9，lightcull 0.24），2000 灯 116.2 → 8.5 ms（lightcull 0.34）。光追阴影的局部灯不再有 8 盏上限（见阴影一行与「无上限的带阴影灯」）；**聚光灯按锥体分簇**（`lightcull` 用簇包围球对灯的锥体做保守测试，结果仍与逐灯循环相同）；雾注入、ReSTIR、光追命中点的着色仍遍历全部灯（命中点的直接光 `directLight` 在灯数 > 8 时用 8 个均匀候选的重采样重要性抽样选一盏，参考追踪器共用同一份代码）。
 
 **前向物体的运动向量**：`forward.slang` 的 `forwardPixel` 在 `kMotionFlag` 下只输出运动（uv 单位）和权重；渲染器在颜色绘制之后，按同样的顺序用 rg16float 的运动目标（alpha 混合，深度只测不写）再画一遍。权重 = `smoothstep(0.4, 0.6, 不透明度 × (1 − transmission))`：表面占像素亮度超过一半的地方接管运动向量，否则保留背后不透明物体的（混合两个向量对两边都不对，取占优者再让 TAA/DLSS 夹取）。`SlangMaterial` 不用改写，因为同一个 `psMain` 在另一条管线里换了输出。折射玻璃（transmission 1）不写运动，保留背景的。**验证**：TAA 下移动的半透明板，运动缓冲只在板的范围内非零（703..937 × 255..467，约 5 万像素），画面条纹清晰；DLSS 下没有在窗口里验证。Streamline 2.14.16 的 `sl_core_types.h` 有 `kBufferTypeTransparencyHint`、`kBufferTypeBiasCurrentColorHint` 等标记，但 `sl_dlss.h` 没有说明超分是否使用，当前 `streamline.cpp` 也不传，所以没有走提示路线（与 ADR 0021 一致）。
 

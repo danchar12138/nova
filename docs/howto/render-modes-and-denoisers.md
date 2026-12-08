@@ -29,8 +29,9 @@
 
    脚本里 `renderer.mode = "pt"`。
 3. 降噪器（hybrid 和 pt 用）：`denoiser=auto|rr|nrd`，nova.json 键同名，运行时 `nova ctl set render.denoiser=nrd`。`auto` = 窗口 + DLSS + RTX 用 DLSS RR，否则 NRD。请求 `rr` 但条件不满足时日志出现 `NV-RENDER-0004: denoiser=rr needs DLSS on an RTX GPU; using NRD`。
-4. 路径追踪参数：`renderer.pt.bounces`（默认 3，范围 1 到 16 经 ctl）、`renderer.pt.accumulate`（默认开）、`accumulateAfter`（48 帧）。nova.json：`ptBounces`、`ptAccumulate`、`ptAccumulateAfter`。`nova ctl set render.pt.bounces=5`。
-5. 单项开关（`nova ctl param.list` 列出全部 `render.*`）：
+4. 辐射缓存：`renderer.radianceCache.enabled`（默认开，pt 与 hybrid；ctl `render.radianceCache`）、`cellSize`（0.2 m）、`lodDistance`（12 m）、`capacity`（2^20 项 = 40 MB）；画质度量套件 `python tools/nova_tools/quality_suite.py`（`bench/scenes/q-gi`）。
+5. 路径追踪参数：`renderer.pt.bounces`（默认 3，范围 1 到 16 经 ctl）、`renderer.pt.accumulate`（默认开）、`accumulateAfter`（48 帧）。nova.json：`ptBounces`、`ptAccumulate`、`ptAccumulateAfter`。`nova ctl set render.pt.bounces=5`。
+6. 单项开关（`nova ctl param.list` 列出全部 `render.*`）：
 
    ```
    python tools/nova.py ctl set render.gi=false render.ao=false render.rtShadows=false render.rtReflections=false render.ssr=true render.rtGi=false
@@ -54,7 +55,7 @@
 
 - **raster**：默认带 DDGI、GTAO、光追阴影/反射。Sponza 全功能 84 fps，只开 P4 基线功能约 254 fps（ADR 0018 第 8 条）。限制：虚拟网格不进光追（光栅模式下没有代理）；贴花和折射只在光栅（ADR 0010）。
 - **hybrid**：窗口 + DLSS 质量 1440p：B2 67 fps、B4 69 fps（ADR 0012）。NRD 路径没有 SIGMA，阴影半影比 RR 软；ReSTIR 不逐像素确定（黄金图容差 0.09）；没有 BLAS 压缩。
-- **pt**：B2 DLSS 性能档 1440p 渲染 95 fps（ADR 0013）；路径在最大反弹处截断不补 DDGI，`bounces` 小则间接光偏暗；发光面板在二次顶点只靠 BSDF 撞到，噪声大；没有 ReSTIR GI/PT 复用、NRC、OMM、SER。
+- **pt**：B2 DLSS 性能档 1440p 渲染 95 fps（ADR 0013）；路径在最大反弹处终止在辐射缓存里（`renderer.radianceCache`，默认开，ADR 0026；关掉则截断，间接光偏暗）；发光面板在二次顶点只靠 BSDF 撞到，噪声大；没有 ReSTIR GI/PT 复用、NRC、OMM、SER。
 - **reference**：累积式，`mode=reference spp=N frames=2 autoshot=2` 缺 `frames`/`autoshot` 则不退出（pitfalls 42）；轨道相机永远不收敛；不含蒙皮网格、贴花、折射。
 - 虚拟网格在 hybrid/pt 经约 8192 三角形的代理进加速结构（`VirtualGeometry.bake`/`bakeMeshes` 的容器；`open` 的没有）；自定义 `SlangMaterial` 只走前向遍（ADR 0019"没做的"）；未追踪（`traced=false`）的植被在光追阴影路径下投不出太阳阴影。
 

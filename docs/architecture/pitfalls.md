@@ -99,3 +99,6 @@
 93. **ASan 构建要用动态运行库 DLL**：`cmake --preset asan` 加 `/fsanitize=address`，可执行文件启动时需要 cl.exe 旁边的 `clang_rt.asan_dynamic-x86_64.dll`；`tests/CMakeLists.txt` 在构建后复制它，直接运行别的目标要自己把它放到 PATH。Windows 的 ASan 没有泄漏检测（`ASAN_OPTIONS=detect_leaks=0`）。
 94. **子会话写的文件可能是 CRLF**：`nova lint` 对 CRLF 报错；演示项目由别的会话创建，提交前用脚本把 `.ts/.json/.rml/.md` 统一成 LF。
 95. **窗口消息循环不能放在游戏线程**：装了会挂钩窗口消息的软件（Nahimic 等音频增强、覆盖层、录屏）的机器上，`PeekMessage` 里会有一次约 120 ms 的阻塞（栈在 USER32 的钩子回调里睡眠），游戏线程里的循环就卡一帧多。窗口现在由它自己的线程创建并跑消息循环，游戏线程不再碰 SDL 窗口调用；所有窗口相关的 SDL 调用（尺寸、销毁）必须留在窗口线程。排查方法：在 `PollEvent` 前后计时，卡住时对游戏线程做一次栈采样（挂起线程、`StackWalk64`）。
+96. **计算 pass 的参数块上限是 128 字节（32 个 dword），句柄占 8 字节**：`resolve.slang` 的参数块已经满了，新缓冲不能再加句柄；辐射缓存的三个缓冲通过 EnvData 的 `rcache` 槽里的小表（堆序号）访问，只有它自己的 update pass 直接传句柄。新增功能先数字节，超限时报 `NV-GPU-0007`，之后脚本回调被暂停、渲染循环空转（帧计数飞涨而没有画面）。
+97. **经堆序号访问的 UAV 缓冲要有栅栏**：只通过堆序号读的缓冲，GPU 层不知道上一个 pass 写过它，不会放 UAV 栏障；辐射缓存在写完之后派发 `rcache_touch.slang`（空着色器，缓冲作 UAV 参数）。注意 `nova run ... autoshot=N` 在 PT 模式遇到 `spp=` 保持退出时截图的帧号会晚于 N，取结果 JSON 里的 `shots` 路径，不要自己拼文件名。
+98. **Slang 模块的 import 不会再导出**：`ptcore.slang` 引入了 `nova.rcache`，但用到 `NoCache`/`RcView` 的 `pathtrace.slang`、`rtreflect.slang` 仍要自己 `import nova.rcache;`，否则 `undefined identifier`，运行时参考路径追踪器整个失效（脚本故障，帧仍然输出）；改共用的着色器后要跑一次 `mode=reference`。
