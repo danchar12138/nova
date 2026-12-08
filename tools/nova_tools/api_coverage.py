@@ -51,7 +51,7 @@ def coverage(root):
                 continue
             if kind in VALUE_KINDS and name not in words:
                 doc = before[before.rfind("/**"):]
-                if "@example" not in doc:
+                if "@example" not in doc and "@internal" not in doc:   # @internal: engine helpers shared between lib modules, not game API
                     no_example.append(f"{rel}: {name}")
     return total, no_doc, no_example
 

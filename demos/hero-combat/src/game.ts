@@ -225,7 +225,7 @@ export class Game {
         this.character = this.physics.addCharacter({ position: [HERO_START[0], 0.02, HERO_START[2]], radius: 0.35, height: 1.7, layer: LAYER_HERO });
         this.nav = NavMesh.build(levelTriangles(), { agentRadius: 0.45, agentHeight: 1.8, cellSize: 0.25, tileSize: 64 });
         this.crowd = new Crowd(this.nav, { maxAgents: 64, maxAgentRadius: 0.7 });
-        this.controller = new CharacterController(options.hero, humanoidMotionDatabase(options.hero), { position: [HERO_START[0], HERO_START[2]], heading: Math.PI });
+        this.controller = new CharacterController(options.hero, humanoidMotionDatabase(options.hero), { position: [HERO_START[0], HERO_START[2]], heading: Math.PI, standingTurnRate: 3.5 });
         this.hero = this.newHero();
         this.spawnWorld();
     }

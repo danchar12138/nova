@@ -6,7 +6,7 @@ import { BufferUsage, ComputePipeline, GpuBuffer, createBuffer, createComputePip
 const TILE = 32;
 const SLICES = 32;
 const HEADER_WORDS = 16;
-/** Most lights the culling pass handles (its group shared bit mask); more lights fall back to the plain loop. */
+/** @internal Most lights the culling pass handles (its group shared bit mask); more lights fall back to the plain loop. */
 export const MAX_CULLED_LIGHTS = 16384;
 
 /** How the lighting loops find the local lights of a pixel. */
