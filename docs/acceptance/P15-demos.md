@@ -5,21 +5,21 @@
 ## 开放世界环境演示（`demos/open-world`）
 
 - 模式：raster、hybrid、pt
-- 包：250.2 MB，26 个文件，自检 FLIP 0.016083
+- 包：250.4 MB，26 个文件，自检 FLIP 0.002082
 - 录像（拼图与 mp4）：open-world-raster.png、open-world-raster.mp4、open-world-hybrid.png、open-world-hybrid.mp4、open-world-pt.png、open-world-pt.mp4（`docs/acceptance/P15-demos/`）
 - 说明：[`demos/open-world/README.md`](../../demos/open-world/README.md)
 
 ## 第三人称战斗演示（`demos/hero-combat`）
 
 - 模式：raster、hybrid、pt
-- 包：250.3 MB，26 个文件，自检 FLIP 0.012294
+- 包：250.5 MB，26 个文件，自检 FLIP 0.012426
 - 录像（拼图与 mp4）：hero-combat-raster.png、hero-combat-raster.mp4、hero-combat-hybrid.png、hero-combat-hybrid.mp4、hero-combat-pt.png、hero-combat-pt.mp4（`docs/acceptance/P15-demos/`）
 - 说明：[`demos/hero-combat/README.md`](../../demos/hero-combat/README.md)
 
 ## AI 全程序化游戏（`demos/ai-game`）
 
 - 模式：raster、hybrid
-- 包：250.3 MB，26 个文件，自检 FLIP 0.000791
+- 包：250.5 MB，26 个文件，自检 FLIP 0.001162
 - 录像（拼图与 mp4）：ai-game-raster.png、ai-game-raster.mp4、ai-game-hybrid.png、ai-game-hybrid.mp4（`docs/acceptance/P15-demos/`）
 - 说明：[`demos/ai-game/README.md`](../../demos/ai-game/README.md)
 
