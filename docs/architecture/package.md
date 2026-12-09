@@ -60,6 +60,7 @@ Shipping 配置：`ctl` 服务器、`inspect=`（V8 Inspector）和 `ctl=` 选�
 
 - 开发时也有缓存：`<项目>\.nova\shadercache\<哈希>.nsc`，键是着色器文件（相对项目 `shaders/` 或 `engine:` 相对 `lib/shaders`）+ 入口 + 宏；有效性由依赖文件内容哈希保证，改着色器自动重编。第二次启动明显更快（B2 城市首帧 4.7 s → 1.0 s）。
 - 打包版本启动时**不加载 Slang**：直接读档案里的 DXIL；**后台线程**按 `pipelines.txt` 预先创建全部管线（日志：`shader warm-up finished: N of M pipelines built in X ms`，每个管线 `pipeline <名> ready in X ms (prebuilt|cache|compiled)`）；脚本创建管线时拿到预建好的（`prebuilt`，0 ms）。
+- 进程退出时预热线程在建完当前这条后停止（玩家关窗口不用等）；环境变量 `NOVA_WARM_WAIT=1` 让它先做完全部再退出，`nova package --verify` 的自检运行用它（粘性变体多的游戏有好几个大的 resolve 变体，冷驱动缓存下预热比 200 帧的自检运行还长）。
 - **完整性取决于记录运行**：记录运行没有走到的管线在打包版本里会报错（脚本可见的错误，不会静默卡顿）。游戏里有“模式/画质”开关时，把各种组合加进 `package.record`。
 - 第一次在一台新机器上，显卡驱动自己还要把 DXIL 编成机器码（可能几秒，驱动有自己的磁盘缓存，之后很快）；引擎的缓存省掉的是 Slang 编译和反射。
 

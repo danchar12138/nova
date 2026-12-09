@@ -312,7 +312,9 @@ def verify(report, spec):
         frame = int(golden.get("frame", 30))
         run_dir = Path(tmp) / "user"
         started = time.time()
-        rc, result, text, err = run_exe(exe, ["headless=1", "hot=0", "seed=1", f"autoshot={frame}", f"run-dir={run_dir}", *golden.get("args", [])], env=clean_env(), cwd=target)
+        rc, result, text, err = run_exe(exe, ["headless=1", "hot=0", "seed=1", f"autoshot={frame}", f"run-dir={run_dir}", *golden.get("args", [])],
+                                    # the run ends after N frames: NOVA_WARM_WAIT lets the background warm-up of every recorded pipeline finish (and be logged) before the exit
+                                    env={**clean_env(), "NOVA_WARM_WAIT": "1"}, cwd=target)
         results["exit"] = rc
         results["seconds"] = round(time.time() - started, 1)
         results["slang_free"] = not any(p.name.lower().startswith("slang") for p in target.rglob("*.dll"))

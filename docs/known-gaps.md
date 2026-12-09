@@ -112,6 +112,8 @@
 
 **遗留**：B2 离 v1.1.0 的 98 fps 还差约 0.6 ms：resolve 里多次反弹链（ADR 0030）的固有成本约 0.5 ms（每个命中点多算镜面回退、金属命中的环境采样；链的代码本身占寄存器），tonemap 的 ACES 2.0 比 Hill 多 0.11 ms（超越函数密集，要再快只能换成查表，会改变像素）。把链的后续段拆成单独的核（只对继续追踪的像素）是下一个可能的办法，没做。
 
+**打包自检回归与修复（open-world，P15-5/P15-6，同一天）**：`nova package demos/open-world --verify` 退出码 2：自检段 `exit 0`、`errors 0`、FLIP 0.001，但 `warm_up: false`，所以 `ok` 为假（判定是 `rc == 0 且有截图 且 warm_up 且 compiled_pipelines == 0 且 errors == 0 且 FLIP ≤ 限值`）。**根因**：粘性变体让记录运行（`mode=raster/pt`、`view=cycle` 各自走到的变体组合）把 resolve 的多个变体都记进 `pipelines.txt`（open-world 共 65 条，其中 8 条是 resolve），打包版的后台预热线程要逐条建出这些 PSO；resolve 是整个引擎最大的核，驱动缓存是冷的时候（干净克隆里的第一次运行总是冷的）每个变体的 PSO 要几秒（`hybrid` 4.3 s，`pt` 更久）。自检只跑 200 帧（约 11 s 画完），进程退出时 `Gpu::shutdown` 置 `stopWarm` 并等当前这条建完就丢掉剩下的，于是日志里没有 `shader warm-up finished`。以前只有一个 resolve，预热几秒内做完，所以没暴露；预热本身没坏（热驱动缓存时 64/65 条 7.5 s 建完，没有现编管线）。**修法**：`Gpu::shutdown` 读环境变量 `NOVA_WARM_WAIT=1` 时不置 `stopWarm`，让预热做完并写日志再退出（玩家关窗口时没有这个变量，仍然立刻停）；`nova package --verify` 的自检运行带这个变量（`tools/nova_tools/cmd_package.py verify`）。B7 的包飞行检查（`accept_p14.check_hitches`，1800 帧）不受影响：它本来就跑到预热结束。粘性变体仍在记录里被完整覆盖：预热里没有现编管线，自检 `compiled_pipelines == 0`。
+
 ## 维护规则
 
 - 做掉一项就把它移到"已完成"，并在对应 ADR 里追加"post-1.0 更新"（沿用 ADR 0018 的写法）。

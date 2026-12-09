@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <nlohmann/json.hpp>
@@ -713,7 +714,10 @@ Result<std::unique_ptr<Gpu>> Gpu::create(const GpuDesc& desc) {
 void Gpu::shutdown() {
     if (!impl_ || !impl_->device) return;
     Impl& d = *impl_;
-    d.stopWarm = true;
+    // A player closing the window must not wait for the warm-up. A scripted run (nova package --verify, the B7 hitch check) sets NOVA_WARM_WAIT=1 so
+    // that the warm-up of every recorded pipeline (the resolve variants take seconds each on a cold driver cache) finishes and is logged before exit.
+    const char* waitWarm = std::getenv("NOVA_WARM_WAIT");
+    if (!(waitWarm && waitWarm[0] == '1')) d.stopWarm = true;
     if (d.warmThread.joinable()) d.warmThread.join();
     std::lock_guard lock(d.mutex);
     d.pendingReadbacks.clear();
