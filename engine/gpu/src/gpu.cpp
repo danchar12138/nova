@@ -1670,8 +1670,12 @@ Result<std::string> Gpu::callService(const std::string& name, const std::string&
     if (name == "gpu.timing") {
         // Built in: the GPU time of the most recent frame that has finished (used by dynamic resolution).
         FrameTimings timings;
-        if (!latestFrameTimings(timings)) return std::string("{\"frame\":0,\"gpuMs\":-1}");
-        return std::format("{{\"frame\":{},\"gpuMs\":{:.4f}}}", timings.frame, timings.totalMs);
+        if (!latestFrameTimings(timings)) return std::string("{\"frame\":0,\"gpuMs\":-1,\"resolveMs\":-1}");
+        // The resolve pass is reported on its own: the traced skin and hair of the renderer (nova/render/hairtrace) steer their share of pixels by it.
+        double resolveMs = -1.0;
+        for (const PassTiming& pass : timings.passes)
+            if (pass.name == "resolve") resolveMs = (resolveMs < 0.0 ? 0.0 : resolveMs) + pass.ms;
+        return std::format("{{\"frame\":{},\"gpuMs\":{:.4f},\"resolveMs\":{:.4f}}}", timings.frame, timings.totalMs, resolveMs);
     }
     ServiceHandler handler;
     {

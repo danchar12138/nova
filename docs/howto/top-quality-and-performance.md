@@ -83,6 +83,8 @@ hybrid 与 raster 的差别：hybrid 有光追的一次漫反射反弹、光泽�
 
 GPU 和 CPU 线程并行，一帧的长度是它们中较大的一个，所以每一项都要在各自上限内。`applyQuality` 把 `frameBudget` 设成对应档位的值，渲染器在预算内用分辨率换速度（以 1/64 为步长，不低于 `minRenderScale`）。参考量级（本机，1080p，无头）：`3d` 模板 GPU p50 约 5 ms，`2d` 模板约 1.4 ms；窗口 + DLSS + RR 的 `3d` 模板 GPU p50 7.6 ms、游戏线程 0.7 ms。
 
+角色特写开了 `renderer.hairTracing.skin` 时，可用 `budgetMs` 调节 `resolve` 的开销。`budgetMs = 0` 以 5 ms 为目标，也可填写正数指定目标毫秒。预算模式复用上一帧的有效结果，眼睛和侧脸的收敛变慢。云的 `marchDivisor` 默认为 1，设为 2–4 可以降低积分分辨率，场景表面落在云层内部时仍按实际深度积分。用同一机位、分辨率和帧数对照画质与 GPU 时间。
+
 ## 性能陷阱（`nova review` 检查的几条，修法）
 
 - **成千上万个独立 `Mesh`**（NR-M001/M010）：每个 `Mesh` 一次绘制、一个 TLAS 实例。改成 `new InstancedMesh(geometry, material, count)`，`setMatrixAt(i, m)` 后 `instanceMatrixNeedsUpdate = true`；只动了一部分实例时对每个动过的 `addUpdateRange(i)`，否则整块重读。

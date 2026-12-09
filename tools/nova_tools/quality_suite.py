@@ -44,6 +44,8 @@ VIEWS = SCENES["gi"][1]
 BASE = ["headless=1", "hot=0", "ctl=0", "seed=1", "res=1280x720"]
 FRAMES = {"pt": 300, "hybrid": 90, "raster": 60}
 OUT = REPO / "build" / "quality"
+RUN_TIMEOUT = 180
+REFERENCE_TIMEOUT = 7200
 
 
 # Q-Skin traces the skin and the hair of raster and hybrid and averages them over frames (renderer.hairTracing): the run is as long as the path tracer's accumulation.
@@ -54,12 +56,14 @@ def shots_of(result):
     return sorted(s for s in (result or {}).get("shots", []) if s.endswith(".png") and not Path(s).name.startswith("contact"))
 
 
-def render(project, view, mode, extra=(), frames=None, windowed=False, spp=None, autoshot=True):
+def render(project, view, mode, extra=(), frames=None, windowed=False, spp=None, autoshot=True, timeout=None):
     """One engine run; returns (png path or None, summary dict, message)."""
     frames = frames or SCENE_FRAMES.get(project.name, {}).get(mode) or FRAMES.get(mode, 60)
     args = [*BASE, f"mode={mode}", f"view={view}"]
     if windowed:
-        args = [a for a in args if a != "headless=1"] + ["windowed=1", "upscaler=dlss", "quality=dlaa"]
+        args = [a for a in args if a != "headless=1"] + ["window=windowed", "upscaler=dlss", "quality=quality"]
+        if mode in ("pt", "hybrid"):
+            args.append("denoiser=rr")
     elif mode in ("pt", "hybrid"):
         args.append("denoiser=nrd")
     if mode == "pt":
@@ -67,17 +71,22 @@ def render(project, view, mode, extra=(), frames=None, windowed=False, spp=None,
     if mode == "reference":
         args.append(f"spp={spp or 16384}")
     args += ["frames=" + str(frames), f"autoshot={frames}", *extra]
-    rc, result, err = run_engine(project, args, REPO, timeout=7200)
+    if timeout is None:
+        timeout = REFERENCE_TIMEOUT if mode == "reference" else RUN_TIMEOUT
+    rc, result, err = run_engine(project, args, REPO, timeout=timeout)
     shots = shots_of(result)
-    if rc != 0 or not shots:
-        return None, result or {}, f"exit {rc}: {err[-200:]}"
+    if rc != 0 or not shots or (result or {}).get("script", {}).get("faulted"):
+        detail = err.splitlines()[0] if rc == 124 else err.strip()
+        if not detail:
+            detail = "script faulted" if shots else "no screenshot"
+        return None, result or {}, f"exit {rc}: {detail[-500:]}"
     return shots[0], result, ""
 
 
-def make_reference(views):
+def make_reference(views, timeout=None):
     REFERENCE_DIR.mkdir(parents=True, exist_ok=True)
     for v in views:
-        shot, _, msg = render(PROJECT, v, "reference", frames=2, spp=16384)
+        shot, _, msg = render(PROJECT, v, "reference", frames=2, spp=16384, timeout=timeout)
         if not shot:
             print(f"reference {v} failed: {msg}", file=sys.stderr)
             return 1
@@ -95,13 +104,13 @@ def center_linear(png, size=7):
     return m / 12.92 if m <= 0.04045 else ((m + 0.055) / 1.055) ** 2.4
 
 
-def stability(view, mode, extra, windowed):
+def stability(view, mode, extra, windowed, frames=None, timeout=None):
     """FLIP between frame N and N + 1 of two identical runs, accumulation off (the denoised output): how much the picture changes from one frame to the next."""
     live = f"{view}-live" if "-live" not in view else view
-    frames = SCENE_FRAMES.get(PROJECT.name, {}).get(mode) or FRAMES.get(mode, 60)
+    frames = frames or SCENE_FRAMES.get(PROJECT.name, {}).get(mode) or FRAMES.get(mode, 60)
     shots = []
     for n in (frames, frames + 1):
-        shot, _, _ = render(PROJECT, live, mode, extra, frames=n, windowed=windowed)
+        shot, _, _ = render(PROJECT, live, mode, extra, frames=n, windowed=windowed, timeout=timeout)
         if not shot:
             return None
         keep = OUT / f"stab-{n - frames}.png"
@@ -134,33 +143,42 @@ def main():
     ap.add_argument("--views", default=None)
     ap.add_argument("--make-reference", nargs="*", metavar="VIEW", help="render the references (all views when none given) and exit")
     ap.add_argument("--flags", default="", help="comma list of view flags: live, bN, nocache")
-    ap.add_argument("--windowed", action="store_true")
+    ap.add_argument("--windowed", action="store_true", help="use a window with DLSS Quality and ray reconstruction")
+    ap.add_argument("--frames", type=int, help="override the number of frames per comparison")
+    ap.add_argument("--timeout", type=int, help=f"per-run timeout in seconds (default: {RUN_TIMEOUT} for comparisons)")
     ap.add_argument("--no-stability", action="store_true")
     ap.add_argument("--no-energy", action="store_true")
     ap.add_argument("--extra", nargs="*", default=[], help="extra key=value options for every engine run")
     a = ap.parse_args()
+    if a.timeout is not None and a.timeout <= 0:
+        ap.error("--timeout must be positive")
+    if a.frames is not None and a.frames <= 0:
+        ap.error("--frames must be positive")
     global PROJECT, SCENE
     SCENE, scene_views = SCENES[a.scene]
     PROJECT = REPO / "bench" / "scenes" / SCENE
     a.views = a.views or ",".join(scene_views)
     if a.make_reference is not None:
-        return make_reference(a.make_reference or scene_views)
+        return make_reference(a.make_reference or scene_views, timeout=a.timeout)
     suffix = "".join("-" + f for f in a.flags.split(",") if f)
     summary = {"flip": {}, "stab": {}, "gpu_ms": {}}
     print(f"{'view':10} {'mode':8} {'flip':>7} {'stab':>7} {'gpu_ms':>7}")
+    failed = False
     for mode in a.modes.split(","):
         for v in a.views.split(","):
             view = v + suffix
             ref = REFERENCE_DIR / f"{SCENE}-{v}.png"
-            shot, result, msg = render(PROJECT, view, mode, a.extra, windowed=a.windowed)
+            shot, result, msg = render(PROJECT, view, mode, a.extra, frames=a.frames, windowed=a.windowed, timeout=a.timeout)
             if not shot:
+                failed = True
                 print(f"{v:10} {mode:8} failed: {msg}")
                 continue
             OUT.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(shot, OUT / f"{v}-{mode}{suffix}.png")
-            f = flip_compare(ref, shot, OUT / f"heat-{v}-{mode}{suffix}.png", REPO) if ref.exists() else {}
+            output_name = f"{v}-{mode}{suffix}" + ("-windowed" if a.windowed else "")
+            shutil.copyfile(shot, OUT / f"{output_name}.png")
+            f = flip_compare(ref, shot, OUT / f"heat-{output_name}.png", REPO) if ref.exists() else {}
             flip = f.get("mean")
-            stab = None if a.no_stability or a.windowed else stability(view, mode, a.extra, a.windowed)
+            stab = None if a.no_stability or a.windowed else stability(view, mode, a.extra, a.windowed, frames=a.frames, timeout=a.timeout)
             gpu = (result.get("perf") or {}).get("gpu_ms_p50")
             summary["flip"][f"{v}/{mode}"], summary["stab"][f"{v}/{mode}"], summary["gpu_ms"][f"{v}/{mode}"] = flip, stab, gpu
             fmt = lambda x: "   -   " if x is None else f"{x:7.4f}"
@@ -185,7 +203,7 @@ def main():
         summary["white_furnace_error"] = w
         print(f"white furnace (ADR 0013 spheres): max error {w:.2%}" if w is not None else "white furnace failed")
     print(json.dumps(summary))
-    return 0
+    return int(failed)
 
 
 if __name__ == "__main__":

@@ -46,8 +46,9 @@ def run(view, frames, res="1280x720", extra=()):
         return None, {}, "timeout"
     result = last_json(proc.stdout) or {}
     shots = sorted(s for s in result.get("shots", []) if s.endswith(".png") and not Path(s).name.startswith("contact"))
-    if proc.returncode != 0 or not shots:
-        return None, result, f"exit {proc.returncode}: {proc.stderr[-300:]}"
+    if proc.returncode != 0 or not shots or result.get("script", {}).get("faulted"):
+        detail = proc.stderr[-500:].strip() or ("script faulted" if shots else "no screenshot")
+        return None, result, f"exit {proc.returncode}: {detail}"
     return shots[0], result, ""
 
 
@@ -75,8 +76,9 @@ def stability(view, frames=90):
     cmd = shlex.split(os.environ.get("NOVA_GLOCK", "")) + [str(exe_path(REPO)), "run", str(PROJECT), *BASE, "res=1280x720", f"view={view}",
                                                            f"shots={frames}:{frames + 1}:1", f"frames={frames + 1}"]
     proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=1800)
-    shots = sorted(s for s in (last_json(proc.stdout) or {}).get("shots", []) if s.endswith(".png"))   # shots=a:b:c writes the frames as contact-NNNN.png
-    if proc.returncode != 0 or len(shots) < 2:
+    result = last_json(proc.stdout) or {}
+    shots = sorted(s for s in result.get("shots", []) if s.endswith(".png"))   # shots=a:b:c writes the frames as contact-NNNN.png
+    if proc.returncode != 0 or len(shots) < 2 or result.get("script", {}).get("faulted"):
         return None
     return flip_compare(shots[0], shots[1], None, REPO).get("mean")
 
@@ -110,15 +112,18 @@ def main():
         return make_reference(ARGS.make_reference or VIEWS)
     views = ARGS.views.split(",")
     if ARGS.cost:
-        print(json.dumps(cost(views, 90)))
-        return 0
+        measurements = cost(views, 90)
+        print(json.dumps(measurements))
+        return int(any(row["msg"] or row["delta"] is None for row in measurements.values()))
     suffix = "-legacy" if ARGS.legacy else ""
     summary = {"flip": {}, "max": {}, "gpu_ms": {}}
     print(f"{'view':8} {'flip':>7} {'gpu_ms':>7}")
+    failed = False
     for v in views:
         ref = REFERENCE_DIR / f"q-fog-{v}.png"
         shot, result, msg = run(v + suffix, ARGS.frames, extra=ARGS.extra)
         if not shot:
+            failed = True
             print(f"{v:8} failed: {msg}")
             continue
         OUT.mkdir(parents=True, exist_ok=True)
@@ -128,12 +133,13 @@ def main():
         summary["flip"][v], summary["max"][v], summary["gpu_ms"][v] = f.get("mean"), f.get("max"), gpu
         stab = stability(v + suffix) if ARGS.stability else None
         summary.setdefault("stab", {})[v] = stab
+        failed |= f.get("mean") is None or (ARGS.stability and stab is None)
         print(f"{v:8} {f.get('mean', float('nan')):7.4f} {gpu if gpu is not None else float('nan'):7.2f}" + (f"  stab {stab:.4f}" if stab is not None else ""), flush=True)
     vals = [x for x in summary["flip"].values() if x is not None]
     if vals:
         print(f"mean FLIP: {statistics.mean(vals):.4f}")
     print(json.dumps(summary))
-    return 0
+    return int(failed)
 
 
 ARGS = None

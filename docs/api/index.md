@@ -673,7 +673,7 @@
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
-| `HairTracing` | class | Settings and the accumulation texture of the traced hair of the rasterizer and the hybrid renderer (`renderer.hairTracing`). |
+| `HairTracing` | class | Settings and the accumulation texture of the traced hair and skin of the rasterizer and the hybrid renderer (`renderer.hairTracing`). |
 
 ## `render/haze.ts`
 

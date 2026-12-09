@@ -6,7 +6,7 @@
 //   profile  the ear and cheek from the side against the sun: light travelling through the thin ear
 // Everything is code generated and deterministic (the hair is settled once at start and not simulated afterwards). References:
 // bench/reference/q-skin-<view>.png (reference tracer, 16384 spp), made by tools/nova_tools/quality_suite.py --scene skin --make-reference.
-// View flags (after a dash): `live` no accumulation (temporal stability), `nosss` skin without the subsurface, `bN` path tracer bounces, `noskintrace` blur instead of traced skin and eyes, `nohtrace` analytic instead of traced hair (raster, hybrid), `htN` frames of the hair accumulation.
+// View flags (after a dash): `live` no accumulation (temporal stability), `nosss` skin without the subsurface, `bN` path tracer bounces, `noskintrace` blur instead of traced skin and eyes, `nohtrace` analytic instead of traced hair (raster, hybrid), `htN` frames of the hair accumulation, `nobudget` every traced pixel every frame (the default), `bgN` budget of N ms for the resolve pass (`bg0` selects 5 ms), `pfN` at most 1 / N of the traced blocks per frame.
 import {
     ACESFilmicToneMapping, DirectionalLight, EyeMaterial, Hair, HairMaterial, Mesh, MeshStandardMaterial, PerspectiveCamera, Renderer, Scene, SkinMaterial, createEyeballGeometry, createHumanoid,
     createIrisTexture, createPoreNormalMap, createSkyTexture, createTearMeniscus, renderConfig, sdf, sdfToGeometry, HEAD_CENTER, HEAD_RADII,
@@ -25,6 +25,9 @@ for (const f of flags) {
     else if (f === "noskintrace") renderer.hairTracing.skin = false;
     else if (f === "nohtrace") renderer.hairTracing.enabled = false;
     else if (/^ht\d+$/.test(f)) renderer.hairTracing.frames = Number(f.slice(2));
+    else if (f === "nobudget") renderer.hairTracing.budgetMs = -1;
+    else if (/^bg\d+$/.test(f)) renderer.hairTracing.budgetMs = Number(f.slice(2));
+    else if (/^pf\d+$/.test(f)) renderer.hairTracing.maxPixelFraction = 1 / Number(f.slice(2));
     else if (f === "nosss") renderer.subsurface.enabled = false;
     else if (/^ar\d+$/.test(f)) renderer.ao.radius = Number(f.slice(2)) / 1000;
     else if (/^sc\d+$/.test(f)) renderer.subsurface.scale = Number(f.slice(2)) / 100;

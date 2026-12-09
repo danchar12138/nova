@@ -8,7 +8,8 @@ import {
 } from "../gpu";
 import { PostEffect, type PostContext } from "../render/post";
 
-const PARAM_FLOATS = 40;
+const PARAM_FLOATS = 44;
+const SKY_BYTES = 76; // CloudSky in cloudcommon.slang
 const SHAPE_SIZE = 128, DETAIL_SIZE = 32, WEATHER_SIZE = 256;
 /** Cells of the light cache (kMsXZ, kMsY in lib/shaders/nova/cloudcommon.slang). */
 const CACHE_XZ = 128, CACHE_Y = 24;
@@ -47,6 +48,8 @@ export class VolumetricClouds extends PostEffect {
     /** View ray steps and sun samples per step. */
     steps = 40;
     lightSteps = 6;
+    /** Divide the march resolution by this factor (1 to 4, default 1). Rays hitting geometry inside the cloud layer still use full-resolution integration. */
+    marchDivisor = 1;
     /** Farthest cloud that is drawn, meters, and the distance over which distant clouds fade into the sky (e-folding). */
     maxDistance = 80000;
     fadeDistance = 45000;
@@ -82,6 +85,17 @@ export class VolumetricClouds extends PostEffect {
     lightCacheGain = 0.148;
     /** The first scattering octave the light cache replaces (1 = all multiple scattering of the sun, 3 = the octaves from the third on). */
     lightCacheFrom = 1;
+    /** Strength of the light cache's sky and ground light channel (1 = as solved; same coarse grid, same fitted factor as {@link lightCacheGain}). */
+    lightCacheSkyGain = 0;
+    /** Share of the sky light that always gets through where the light cache holds the rest of it (the cache replaces the part {@link skyFloor} stood in for). */
+    lightCacheSkyFloor = 0.1;
+    /** Extinction factor of the sky and ground light's first scattering that feeds the cache (1 = the optical depth to the sky as is). */
+    lightCacheSkyExtinction = 1;
+    /**
+     * Strength of the direction of the cached light, 0 = isotropic: every cell also stores the direction the diffusion moves the light in (the gradient
+     * of the mean radiance over sigma times this) and the march lights the cloud brighter when the eye looks along the flux than against it.
+     */
+    lightCacheDirectional = 0;
     /** Diffusion iterations per frame (the first frame runs many more). */
     lightCacheIterations = 12;
     /**
@@ -103,12 +117,18 @@ export class VolumetricClouds extends PostEffect {
     private weather: GpuTexture | null = null;
     private sampler: GpuSampler | null = null;
     private pipeline: ComputePipeline | null = null;
+    private skyPipeline: ComputePipeline | null = null;
+    private sky: GpuBuffer | null = null;
+    private reducedPipeline: ComputePipeline | null = null;
+    private compositePipeline: ComputePipeline | null = null;
     private readonly noisePipes: ComputePipeline[] = [];
     private referencePipeline: ComputePipeline | null = null;
     private cacheSetup: GpuTexture | null = null;
     private readonly cacheLight: (GpuTexture | null)[] = [null, null];
     private cacheSourcePipeline: ComputePipeline | null = null;
     private cacheStepPipeline: ComputePipeline | null = null;
+    private cacheGradPipeline: ComputePipeline | null = null;
+    private readonly cacheDir: (GpuTexture | null)[] = [null, null];
     private cacheWarm = false;
     private cacheLatest = 0;
     private accum: GpuTexture | null = null;
@@ -154,25 +174,47 @@ export class VolumetricClouds extends PostEffect {
         s.set([this.steps, this.lightSteps, this.maxDistance, this.fadeDistance], 16);
         s.set([ctx.focal[0], ctx.focal[1], 1, ctx.frame % 64], 20);
         s.set([1 / this.weatherSize, this.darkening, this.groundAlbedo, this.powder], 24);
-        const cached = this.lightCache && !this.reference;
+        const cached = this.lightCache && !this.reference && (this.lightCacheGain > 0 || this.lightCacheSkyGain > 0);
+        const directional = cached && Number.isFinite(this.lightCacheDirectional) ? this.lightCacheDirectional : 0;
         s.set([this.skyFloor, this.skyExtinction, this.skyGlow, 0], 28);
         s.set([this.scatterEnergy, this.scatterExtinction, this.scatterPhase, Math.max(1, Math.min(8, Math.round(this.scatterOctaves)))], 32);
         s.set([Math.max(20, this.lightCacheCell), cached ? Math.max(0, this.lightCacheGain) : 0, Math.max(1, Math.round(this.lightCacheFrom)), this.diag], 36);
+        s.set([cached ? Math.max(0, this.lightCacheSkyGain) : 0, Math.min(1, Math.max(0, this.lightCacheSkyFloor)), directional, Math.max(0, this.lightCacheSkyExtinction)], 40);
         this.params!.write(s);
         if (this.reference) return this.applyReference(ctx, input);
-        if (cached) this.updateCache(ctx);
-        this.pipeline ??= createComputePipeline({ file: "nova/clouds.slang", entry: "main", name: "nova clouds" });
+        this.sky ??= createBuffer({ size: SKY_BYTES, stride: SKY_BYTES, usage: BufferUsage.Storage, name: "nova cloud sky light" });
+        this.skyPipeline ??= createComputePipeline({ file: "nova/cloud_sky.slang", entry: "main", name: "nova cloud sky" });
+        this.skyPipeline.dispatch({ frame: ctx.frameBuffer, clouds: this.params!, env: ctx.env, output: this.sky.uav }, [1]);
+        if (cached) this.updateCache(ctx, directional !== 0);
         const output = ctx.acquire(input.width, input.height);
-        this.pipeline.dispatchThreads({
+        const bindings = {
             frame: ctx.frameBuffer, clouds: this.params!, shapeTex: this.shape!, detailTex: this.detail!, msTex: this.cacheLight[this.cacheLatest] ?? this.shape!,
-            weatherTex: this.weather!, linearDepth: ctx.linearDepth(), input, output: output.uav, exposureState: ctx.exposure, env: ctx.env,
-            samp: this.sampler!, size: [input.width, input.height],
-        }, [input.width, input.height]);
+            dirSunTex: this.cacheDir[0] ?? this.shape!, dirEnvTex: this.cacheDir[1] ?? this.shape!,
+            weatherTex: this.weather!, exposureState: ctx.exposure, sky: this.sky, samp: this.sampler!,
+        };
+        const size: [number, number] = [input.width, input.height];
+        const divisor = Number.isFinite(this.marchDivisor) ? Math.min(4, Math.max(1, Math.round(this.marchDivisor))) : 1;
+        const full = { ...bindings, linearDepth: ctx.linearDepth(), input, output: output.uav, size };
+        if (divisor === 1) {
+            this.pipeline ??= createComputePipeline({ file: "nova/clouds.slang", entry: "main", name: "nova clouds" });
+            this.pipeline.dispatchThreads(full, size);
+        } else {
+            this.reducedPipeline ??= createComputePipeline({ file: "nova/clouds.slang", entry: "main", name: "nova clouds reduced", defines: ["NOVA_CLOUD_REDUCED"] });
+            this.compositePipeline ??= createComputePipeline({ file: "nova/clouds.slang", entry: "main", name: "nova clouds composite", defines: ["NOVA_CLOUD_COMPOSITE"] });
+            const smallSize: [number, number] = [Math.ceil(input.width / divisor), Math.ceil(input.height / divisor)];
+            const reduced = ctx.acquire(...smallSize);
+            try {
+                this.reducedPipeline.dispatchThreads({ ...bindings, output: reduced.uav, size: smallSize }, smallSize);
+                this.compositePipeline.dispatchThreads({ ...full, reduced }, size);
+            } finally {
+                ctx.release(reduced);
+            }
+        }
         return output;
     }
 
     /** Light cache: the source of the single scattered light of every cell, then diffusion iterations (see {@link lightCache}). */
-    private updateCache(ctx: PostContext): void {
+    private updateCache(ctx: PostContext, directional: boolean): void {
         if (!this.cacheSetup) {
             const usage = TextureUsage.Storage | TextureUsage.Sampled;
             const make = (name: string): GpuTexture => createTexture({ width: CACHE_XZ, height: CACHE_Y, depth: CACHE_XZ, format: "rgba32float", usage, name });
@@ -184,7 +226,7 @@ export class VolumetricClouds extends PostEffect {
             this.cacheWarm = false;
         }
         this.cacheSourcePipeline!.dispatchThreads({
-            frame: ctx.frameBuffer, clouds: this.params!, shapeTex: this.shape!, detailTex: this.detail!, weatherTex: this.weather!, env: ctx.env,
+            frame: ctx.frameBuffer, clouds: this.params!, shapeTex: this.shape!, detailTex: this.detail!, weatherTex: this.weather!, sky: this.sky!,
             samp: this.sampler!, setup: this.cacheSetup.uav,
         }, [CACHE_XZ, CACHE_Y, CACHE_XZ]);
         const iterations = this.cacheWarm ? Math.max(1, Math.round(this.lightCacheIterations)) : 96;
@@ -196,6 +238,17 @@ export class VolumetricClouds extends PostEffect {
             }, [CACHE_XZ, CACHE_Y, CACHE_XZ]);
             this.cacheLatest = to;
         }
+        if (!directional) return;
+        if (!this.cacheGradPipeline) {
+            const usage = TextureUsage.Storage | TextureUsage.Sampled;
+            const make = (name: string): GpuTexture => createTexture({ width: CACHE_XZ, height: CACHE_Y, depth: CACHE_XZ, format: "rgba16float", usage, name });
+            this.cacheDir[0] = make("nova cloud light dir sun");
+            this.cacheDir[1] = make("nova cloud light dir sky");
+            this.cacheGradPipeline = createComputePipeline({ file: "nova/cloud_light_grad.slang", entry: "main", name: "nova cloud light grad" });
+        }
+        this.cacheGradPipeline.dispatchThreads({
+            clouds: this.params!, setup: this.cacheSetup, light: this.cacheLight[this.cacheLatest]!, dirSun: this.cacheDir[0]!.uav, dirEnv: this.cacheDir[1]!.uav,
+        }, [CACHE_XZ, CACHE_Y, CACHE_XZ]);
     }
 
     /** Ground truth path tracer (see {@link reference}). */
@@ -226,7 +279,11 @@ export class VolumetricClouds extends PostEffect {
         this.cacheLight[1]?.dispose();
         this.cacheSourcePipeline?.dispose();
         this.cacheStepPipeline?.dispose();
-        this.cacheSetup = this.cacheSourcePipeline = this.cacheStepPipeline = null;
+        this.cacheGradPipeline?.dispose();
+        this.cacheDir[0]?.dispose();
+        this.cacheDir[1]?.dispose();
+        this.cacheDir[0] = this.cacheDir[1] = null;
+        this.cacheSetup = this.cacheSourcePipeline = this.cacheStepPipeline = this.cacheGradPipeline = null;
         this.cacheLight[0] = this.cacheLight[1] = null;
         this.shape?.dispose();
         this.detail?.dispose();
@@ -234,6 +291,10 @@ export class VolumetricClouds extends PostEffect {
         this.sampler?.dispose();
         this.params?.dispose();
         this.pipeline?.dispose();
+        this.skyPipeline?.dispose();
+        this.sky?.dispose();
+        this.reducedPipeline?.dispose();
+        this.compositePipeline?.dispose();
         for (const pipe of this.noisePipes) pipe.dispose();
         this.noisePipes.length = 0;
         this.shape = this.detail = this.weather = null;

@@ -14,7 +14,8 @@ struct CloudParams
     float4 misc;    // weather map scale (1/m), darkening (rain clouds), ground albedo, powder strength
     float4 amb;     // sky and ground light inside the cloud: share that always gets through, extinction factor of the sky light, solid angle of the glow around the sun, unused
     float4 ms;      // multiple scattering octaves: energy factor a, extinction factor b, phase eccentricity factor c, octave count
-    float4 grid;    // light cache: horizontal cell size (m), gain of the cached multiple scattering (0 = cache off), first octave the cache replaces, diagnostics bits
+    float4 grid;    // light cache: horizontal cell size (m), gain of the cached sun multiple scattering (0 = cache off), first octave the cache replaces, diagnostics bits
+    float4 grid2;   // light cache: gain of the cached sky and ground light, share of the sky light that always gets through where the cache holds the rest, strength of the directional term, extinction factor of the sky/ground source
 };
 
 // Light cache (clouds.ts "lightCache"): the multiple scattering of the layer on a world space grid of kMsXZ x kMsY x kMsXZ cells that follows the camera
@@ -170,17 +171,27 @@ CloudSky cloudSkyPrepare(CloudParams c, FrameData f, EnvData e, float3 sunDir)
     return s;
 }
 
+static const float3 kLum = float3(0.2126, 0.7152, 0.0722);
+
 /// Sky and ground light scattered at `pos` (`throughShare`: the share of it that always gets through, c.amb.x without the light cache): the optical depth up to the top of the layer and down to its base (two coarse taps and one) shades the
-/// two hemispheres; the light that gets through the cloud is partly scattered on the way in, so it is attenuated less than Beer-Lambert says.
-float3 cloudAmbient(CloudParams c, CloudTex tex, CloudSky s, float3 pos, float throughShare)
+/// two hemispheres; the light that gets through the cloud is partly scattered on the way in, so it is attenuated less than Beer-Lambert says. `skyLight` and `groundLight` are the two parts.
+void cloudAmbientParts(CloudParams c, CloudTex tex, CloudSky s, float3 pos, float throughShare, out float3 skyLight, out float3 groundLight)
 {
     float base = c.layer.x, top = c.layer.y, ext = c.layer.w;
     float upLen = top - pos.y, downLen = pos.y - base;
     float tauUp = (cloudDensity(c, tex, pos + float3(0, upLen * 0.25, 0), false) * 0.5 + cloudDensity(c, tex, pos + float3(0, upLen * 0.7, 0), false) * 0.5) * upLen * ext;
     float tauDown = cloudDensity(c, tex, pos - float3(0, downLen * 0.5, 0), false) * downLen * ext;
-    float3 skyLight = float3(0, 0, 0);
+    skyLight = float3(0, 0, 0);
     for (int b = 0; b < 4; b++)
         skyLight += s.band[b] * (kBandW[b] * (throughShare + (1.0 - throughShare) * exp(-tauUp * c.amb.y / kBandY[b])));
     float visDown = throughShare + (1.0 - throughShare) * exp(-tauDown * c.amb.y / 0.5);
-    return 0.5 * s.scale * (skyLight + s.ground * visDown);
+    skyLight *= 0.5 * s.scale;
+    groundLight = s.ground * (0.5 * s.scale * visDown);
+}
+
+float3 cloudAmbient(CloudParams c, CloudTex tex, CloudSky s, float3 pos, float throughShare)
+{
+    float3 skyLight, groundLight;
+    cloudAmbientParts(c, tex, s, pos, throughShare, skyLight, groundLight);
+    return skyLight + groundLight;
 }

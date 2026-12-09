@@ -204,6 +204,48 @@ float3 hairAccumulate(uint2 id, float3 radiance, float viewZ, float2 motionUv)
     h[uint2(cur + id.x, id.y)] = float4(result, count * 65536.0 + min(round(z * 1000.0), 65535.0));
     return result;
 }
+
+#ifdef NOVA_TRACE_BUDGET
+/// Share of pixels traced per frame (renderer.hairTracing budget): flags bits 24..27 hold the stride - 1. A block of 8 x 4 pixels (one wave: the pixels that skip cost nothing)
+/// is traced once in `stride` frames, staggered by a hash of the block; blocks that move more than a pixel are traced twice as often.
+bool hairTraceSelected(uint2 id, uint frameIndex, float2 motionUv)
+{
+    uint stride = ((p.flags >> 24) & 15u) + 1u;
+    if (stride <= 1u)
+        return true;
+    uint2 b = id / uint2(8u, 4u);
+    uint phase = ((b.x * 73856093u) ^ (b.y * 19349663u)) >> 8;
+    float2 m = motionUv * float2(p.size);
+    uint k = dot(m, m) > 1.0 ? max(stride / 2u, 1u) : stride;
+    return ((frameIndex + phase) % k) == 0u;
+}
+
+/// A pixel that is not traced this frame keeps the average of the pixel it was at last frame (same count, new view distance); false when there is no usable history
+/// (a disocclusion, a reset, the border): such a pixel is traced whatever the stride is.
+bool hairCarry(uint2 id, float viewZ, float2 motionUv, out float3 result)
+{
+    result = float3(0, 0, 0);
+    if ((p.flags & 2048u) != 0)
+        return false;
+    RWTexture2D<float4> h = hairHistoryTexture();
+    uint w = p.size.x;
+    bool right = (p.flags & 1024u) != 0;
+    uint cur = right ? w : 0u;
+    uint prev = right ? 0u : w;
+    float z = abs(viewZ);
+    int2 q = int2(floor(float2(id) + 0.5 + motionUv * float2(p.size)));
+    if (any(q < int2(0, 0)) || any(q >= int2(p.size)))
+        return false;
+    float4 old = h[uint2(prev + uint(q.x), uint(q.y))];
+    float oldCount = floor(old.a / 65536.0);
+    float oldZ = (old.a - oldCount * 65536.0) * 0.001;
+    if (oldCount <= 0.0 || abs(oldZ - z) > 0.003 + 0.01 * z)
+        return false;
+    h[uint2(cur + id.x, id.y)] = float4(old.rgb, oldCount * 65536.0 + min(round(z * 1000.0), 65535.0));
+    result = old.rgb;
+    return true;
+}
+#endif
 #endif
 
 /// ReSTIR GI (nova/restirgi): marks the pixel as having no sample (the passes after the resolve skip it).
@@ -341,19 +383,29 @@ void main(uint3 id : SV_DispatchThreadID)
     if (hairTraced)
         s.modelParams.z = 1.0;
 
-#if defined(NOVA_SKIN_TRACE) && defined(NOVA_RT)
-    if (skinTraceThis)
+#if defined(NOVA_RT) && (defined(NOVA_SKIN_TRACE) || defined(NOVA_TRACE_BUDGET))
+    float3 ksCarried = float3(0, 0, 0);
+    bool ksCarry = false;
+#ifdef NOVA_TRACE_BUDGET
+    if ((skinTraceThis || hairTraceThis) && !hairTraceSelected(id.xy, f.frameIndex, motionUv))
+        ksCarry = hairCarry(id.xy, mul(f.view, float4(position, 1.0)).z, motionUv, ksCarried);
+#endif
+    if (skinTraceThis || ksCarry)
     {
-        RtScene ks;
-        ks.instances = p.instances; ks.materials = p.materials; ks.lights = p.lights; ks.env = p.env; ks.tlas = p.tlas; ks.linearClamp = p.linearClamp;
-        Texture2D<float4> ksDfg = p.dfg;
-        SamplerState ksSampler = p.linearClamp;
-        Rng ksRng = makeRng(id.xy, f.frameIndex * 17u + 13u);
-        float ksFirst;
-        float3 ksDir = normalize(position - f.cameraPosition.xyz);
-        float3 ksRadiance = ptClampFireflies(ptPath(ks, f.cameraPosition.xyz, ksDir, ksRng, f, max(p.env[0].ptBounces, kPtSkinMinBounces), true, ksDfg, ksSampler, makeRcView(), ksFirst), f);
         float ksViewZ = mul(f.view, float4(position, 1.0)).z;
-        float3 ksColor = hairAccumulate(id.xy, ksRadiance * exposure, ksViewZ, motionUv);
+        float3 ksColor = ksCarried;
+        if (!ksCarry)
+        {
+            RtScene ks;
+            ks.instances = p.instances; ks.materials = p.materials; ks.lights = p.lights; ks.env = p.env; ks.tlas = p.tlas; ks.linearClamp = p.linearClamp;
+            Texture2D<float4> ksDfg = p.dfg;
+            SamplerState ksSampler = p.linearClamp;
+            Rng ksRng = makeRng(id.xy, f.frameIndex * 17u + 13u);
+            float ksFirst;
+            float3 ksDir = normalize(position - f.cameraPosition.xyz);
+            float3 ksRadiance = ptClampFireflies(ptPath(ks, f.cameraPosition.xyz, ksDir, ksRng, f, max(p.env[0].ptBounces, kPtSkinMinBounces), true, ksDfg, ksSampler, makeRcView(), ksFirst), f);
+            ksColor = hairAccumulate(id.xy, ksRadiance * exposure, ksViewZ, motionUv);
+        }
         if (hy != kInvalid)
         {
             if (hybridSlot(hy, kHybridGiReservoirs) != kInvalid)

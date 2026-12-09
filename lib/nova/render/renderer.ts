@@ -1427,6 +1427,7 @@ export class Renderer {
         if (this.hairTraceOn) {
             const h = this.hairTracing.ensure(this.renderWidth, this.renderHeight);
             this.hairTraceReset = h.fresh || this.taaReset || !hairWasOn;
+            this.hairTracing.update(this.hairTraceReset);
             this.hairTraceHalf = this.hairTracing.flip();
             new Uint32Array(this.envData.buffer)[31] = h.texture.uavIndex;
         } else new Uint32Array(this.envData.buffer)[31] = 0xffffffff;
@@ -1798,17 +1799,20 @@ export class Renderer {
     }
 
     private resolvePipelineFor(mode: string): ComputePipeline {
-        const variant = `${mode === "raster" ? "raster" : mode === "hybrid" ? "hybrid" : "pt"}${this.hasHair ? "+hair" : ""}${this.hasHair && this.hairTracing.enabled && mode !== "pt" ? "+ht" : ""}${this.hasSkinModel && this.hairTracing.skin && mode !== "pt" ? "+st" : ""}${this.hasEye ? "+eye" : ""}${this.hasSkinModel ? "+skin" : ""}${this.localShadowsSeen ? "+ls" : ""}${this.causticsSeen ? "+caustic" : ""}${this.virtualGeometrySeen ? "+vg" : ""}${this.decalsSeen ? "+decal" : ""}${this.ssrSeen ? "+ssr" : ""}${this.glassSeen ? "+glass" : ""}${this.chainOffSeen ? "+chain0" : ""}${this.resources.hasVirtualSlots ? "+vt" : ""}`;
+        const traceHair = this.hasHair && this.hairTracing.enabled && mode !== "pt";
+        const traceSkin = (this.hasSkinModel || this.hasEye) && this.hairTracing.skin && mode !== "pt";
+        const traceBudgeted = (traceHair || traceSkin) && this.hairTracing.budgeted;
+        const variant = `${mode === "raster" ? "raster" : mode === "hybrid" ? "hybrid" : "pt"}${this.hasHair ? "+hair" : ""}${traceHair ? "+ht" : ""}${traceSkin ? "+st" : ""}${traceBudgeted ? "+tb" : ""}${this.hasEye ? "+eye" : ""}${this.hasSkinModel ? "+skin" : ""}${this.localShadowsSeen ? "+ls" : ""}${this.causticsSeen ? "+caustic" : ""}${this.virtualGeometrySeen ? "+vg" : ""}${this.decalsSeen ? "+decal" : ""}${this.ssrSeen ? "+ssr" : ""}${this.glassSeen ? "+glass" : ""}${this.chainOffSeen ? "+chain0" : ""}${this.resources.hasVirtualSlots ? "+vt" : ""}`;
         let pipeline = this.resolvePipelines.get(variant);
         if (!pipeline) {
             const defines = SceneAccel.supported ? ["NOVA_RT"] : [];
             if (mode === "raster") defines.push("NOVA_RASTER");
             else if (mode === "hybrid") defines.push("NOVA_NO_PT");
             defines.push(...this.sceneDefines());
-            const traceHair = this.hasHair && this.hairTracing.enabled && mode !== "pt", traceSkin = this.hasSkinModel && this.hairTracing.skin && mode !== "pt";
             if (traceHair) defines.push("NOVA_HAIR_TRACE");
             if (traceSkin) defines.push("NOVA_SKIN_TRACE");
             if (traceHair || traceSkin) defines.push("NOVA_TRACE_ACCUM");
+            if (traceBudgeted) defines.push("NOVA_TRACE_BUDGET");
             if (!this.hasSkinModel) defines.push("NOVA_NO_SKIN");
             if (!this.localShadowsSeen) defines.push("NOVA_NO_LOCAL_SHADOW");
             if (!this.virtualGeometrySeen) defines.push("NOVA_NO_VG");
@@ -1837,7 +1841,7 @@ export class Renderer {
         this.resolvePipelineFor(this.modeName).dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             visibility: this.visibility, output: this.hdr.uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
-            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? 256 : 0) | (this.hairTraceOn ? (this.hairTracing.enabled && this.hasHair ? 512 : 0) | (this.hairTracing.skin && (this.hasSkinModel || this.hasEye) ? 4096 : 0) | (this.hairTraceHalf ? 1024 : 0) | (this.hairTraceReset ? 2048 : 0) | (Math.max(1, Math.min(255, Math.round(this.hairTracing.frames))) << 16) : 0), aoPower: this.ao.intensity,
+            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? 256 : 0) | (this.hairTraceOn ? (this.hairTracing.enabled && this.hasHair ? 512 : 0) | (this.hairTracing.skin && (this.hasSkinModel || this.hasEye) ? 4096 : 0) | (this.hairTraceHalf ? 1024 : 0) | (this.hairTraceReset ? 2048 : 0) | (Math.max(1, Math.min(255, Math.round(this.hairTracing.frames))) << 16) | ((this.hairTracing.stride - 1) << 24) : 0), aoPower: this.ao.intensity,
             ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
             size: [this.renderWidth, this.renderHeight],
         }, [this.renderWidth, this.renderHeight]);

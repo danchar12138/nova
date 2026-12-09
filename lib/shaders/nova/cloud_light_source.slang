@@ -1,6 +1,8 @@
 // Cloud light cache, pass 1 (clouds.ts "lightCache"): for every cell of the grid around the camera the mean extinction (1/m) and the energy the single
-// scattered light injects into the multiple scattering: q = sigma * S1, where S1 is the isotropic mean of the first order source function of the sun
-// (through the layer; the sky and the ground light keep the march's own approximation). rgb = q (radiance / m), a = sigma. The diffusion pass (cloud_light_step.slang) spreads it.
+// scattered light injects into the multiple scattering: q = sigma * S1, where S1 is the isotropic mean of the first order source function. Three
+// independent channels, each a scalar (the march multiplies the colour back in): x the sun (through the layer, per unit sun radiance), y the sky light
+// and z the light of the ground (luminance, attenuated up to the top and down to the base of the layer as in cloudAmbient). a = sigma. The diffusion
+// pass (cloud_light_step.slang) spreads all three.
 import nova.common;
 import nova.envlight;
 import nova.cloudcommon;
@@ -12,7 +14,7 @@ struct Params
     DescriptorHandle<Texture3D<float4>> shapeTex;
     DescriptorHandle<Texture3D<float4>> detailTex;
     DescriptorHandle<Texture2D<float4>> weatherTex;
-    DescriptorHandle<StructuredBuffer<EnvData>> env;
+    DescriptorHandle<StructuredBuffer<CloudSky>> sky;
     DescriptorHandle<SamplerState> samp;   // linear, repeat
     DescriptorHandle<RWTexture3D<float4>> setup;
 };
@@ -44,11 +46,19 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 q = float3(0, 0, 0);
     if (sigma > kMsMinSigma)
     {
-        float3 sunColor = f.sunRadiance.rgb * c.light.x * (1.0 - c.misc.y * 0.75);
-        float3 s1 = float3(0, 0, 0);
+        float sun = 0.0;
         if (sunDir.y > 0.0)
-            s1 = sunColor * (exp(-cloudSunDepth(c, tex, pos, sunDir, int(c.march.y))) / 12.566370614);
-        q = sigma * s1;
+            sun = exp(-cloudSunDepth(c, tex, pos, sunDir, int(c.march.y))) / 12.566370614;
+        q.x = sigma * sun;
+        if (c.grid2.x > 0.0)
+        {
+            CloudSky sky = p.sky[0];
+            float3 skyL, groundL;
+            CloudParams cs = c;
+            cs.amb.y = c.grid2.w;
+            cloudAmbientParts(cs, tex, sky, pos, 0.0, skyL, groundL);
+            q.yz = sigma * float2(dot(skyL, kLum), dot(groundL, kLum));
+        }
     }
     RWTexture3D<float4> o = p.setup;
     o[id] = float4(q, sigma);
