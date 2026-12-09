@@ -94,3 +94,5 @@
 - `hdr=pq` 的 DLSS-G / Streamline 行为没有验证（HDR 交换链格式是 R10G10B10A2，Streamline 的 HUD-less 标签格式仍是 rgba16f 画布）。
 
 **对账（2026-12-08）**：默认色调映射改变后，参考图 `bench/reference/b2-{a,b,c}.png`（2026-12-05，Hill 拟合）没有跟着重出，B2 pt 对它们变成 0.251/0.123/0.190；改用 `tonemap=aces` 重跑恰好是 0.0430/0.0407/0.0576（改变前的值），所以只是参考过期。已在默认 ACES 2.0 下重出（`tools/make_reference.py`），新值 pt 0.0362/0.0367/0.0490。q-gi/fog/foliage/lights/mirror/skin 的场景固定 `ACESFilmicToneMapping`，对应的参考图是 Hill 拟合出的，没有变化。
+
+**post-1.0 更新（2026-12-09，性能收尾）**：实现保持“解析、无 LUT”，没有改。tonemap 的 ACES 2.0 是 0.17 ms（Hill 0.06），B2 的 P15-1 帧时间余量改由 DDGI 混合 pass 补回（`ddgi_blend.slang` 的光线方向每线程组算一次，B2 89.6 → 98.8 fps，见 `docs/known-gaps.md`“性能回退与修复”），所以没有为 0.1 ms 引入查表。若以后要查表，约束是：输出与解析版最大差 ≤ 1/255、FLIP ≤ 0.001（`tools/aces2_reference.py` 是数值参考，`tonemap_suite.py --card/--hdr` 与 `hdr.test.ts` 逐像素对照），表 ≤ 256 项的 1D 或 ≤ 64×64 的 2D；`acesNl` 及其逆的粗表误差会进入色度，建议只表化 J 的色调曲线（J → Jts），或者对色域边界做“保守下界表”（Mc / 0.75 小于下界的像素跳过当前的探测，其余走现有路径，结果与解析版逐位相同）。

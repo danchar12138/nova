@@ -23,6 +23,17 @@ bool glassPossible()
 #endif
 }
 
+/// `EnvData.reflectBounces = 0` (the chain off) has been set in the renderer: a pipeline compiled with NOVA_NO_CHAIN_OFF (the resolve pass of a renderer that never had it) leaves out
+/// the second copy of the hit shading that the off path needs (hitRadianceRc next to hitRadianceRcBsdf: directLight, makeBsdf and the probe lookups twice).
+bool chainOffPossible()
+{
+#ifdef NOVA_NO_CHAIN_OFF
+    return false;
+#else
+    return true;
+#endif
+}
+
 /// The chain of ADR 0030: radiance arriving along the ray (origin, dir) with the weight `throughput` already applied, through smooth surfaces. A hit shades with
 /// its emission, direct light and diffuse indirect light (radiance cache), and where the hit is smooth (roughness <= 0.5) and `maxSegments` allows, the ray
 /// goes on with one GGX sample of the hit's specular lobe weighted by its directional albedo: mirror on mirror, a chrome ball standing on a metal floor.
@@ -54,7 +65,7 @@ float3 traceSpecularChain(RtScene sc, float3 origin, float3 dir, float3 throughp
         if (inMedium)
             throughput *= exp(-sigmaA * hit.t);
         SurfaceHit h = shadeAt(sc, hit, dir);
-        if (env.reflectBounces == 0u)
+        if (chainOffPossible() && env.reflectBounces == 0u)
         {
             // Off: the single hit of the old reflections, shaded from the cache and nothing else.
             radiance += throughput * hitRadianceRc(sc, h, dir, f, dd, rc, rng, dfg, samp);
@@ -201,7 +212,7 @@ float4 traceDiffuseGiSample(RtScene sc, float3 position, float3 geometricNormal,
         SurfaceHit h = shadeAt(sc, hit, dir);
         hitPosition = h.position;
         hitNormal = h.s.geometricNormal;
-        if (env.reflectBounces == 0u)
+        if (chainOffPossible() && env.reflectBounces == 0u)
             radiance = hitRadianceRc(sc, h, dir, f, dd, rc, rng, dfg, samp);
         else
         {

@@ -272,6 +272,8 @@ export class Renderer {
     private decalsSeen = false;
     private ssrSeen = false;
     private glassSeen = false;
+    /** `reflectionBounces = 0` (the single cache shaded hit of the old reflections) has been set (sticky): the resolve variant has that code (NOVA_NO_CHAIN_OFF leaves it out). */
+    private chainOffSeen = false;
     private sssFocal = 1;
     private sssTargets: [GpuTexture, GpuTexture] | null = null;
     private sssOn = false;
@@ -1625,6 +1627,7 @@ export class Renderer {
         this.traceActive = this.reflectionsActive || this.sunRayActive || this.rtaoActive || this.rtGiActive || (this.hybridLike && rt && this.restirDI.active) || (rt && this.localShadowCasters);
         this.ssrActive = this.ssr.enabled && !this.reflectionsActive && this.perspective && this.hasGeometry;
         if (this.ssrActive) this.ssrSeen = true;
+        if (Math.floor(this.reflectionBounces) <= 0) this.chainOffSeen = true;
         this.fogRayActive = !!this.fogState?.wantsRays && this.instanceCount > 0;
         if (on || this.traceActive || this.fogRayActive) {
             this.ensureDfg();
@@ -1772,7 +1775,7 @@ export class Renderer {
     }
 
     private resolvePipelineFor(mode: string): ComputePipeline {
-        const variant = `${mode === "raster" ? "raster" : mode === "hybrid" ? "hybrid" : "pt"}${this.hasHair ? "+hair" : ""}${this.hasEye ? "+eye" : ""}${this.hasSkinModel ? "+skin" : ""}${this.localShadowsSeen ? "+ls" : ""}${this.causticsSeen ? "+caustic" : ""}${this.virtualGeometrySeen ? "+vg" : ""}${this.decalsSeen ? "+decal" : ""}${this.ssrSeen ? "+ssr" : ""}${this.glassSeen ? "+glass" : ""}${this.resources.hasVirtualSlots ? "+vt" : ""}`;
+        const variant = `${mode === "raster" ? "raster" : mode === "hybrid" ? "hybrid" : "pt"}${this.hasHair ? "+hair" : ""}${this.hasEye ? "+eye" : ""}${this.hasSkinModel ? "+skin" : ""}${this.localShadowsSeen ? "+ls" : ""}${this.causticsSeen ? "+caustic" : ""}${this.virtualGeometrySeen ? "+vg" : ""}${this.decalsSeen ? "+decal" : ""}${this.ssrSeen ? "+ssr" : ""}${this.glassSeen ? "+glass" : ""}${this.chainOffSeen ? "+chain0" : ""}${this.resources.hasVirtualSlots ? "+vt" : ""}`;
         let pipeline = this.resolvePipelines.get(variant);
         if (!pipeline) {
             const defines = SceneAccel.supported ? ["NOVA_RT"] : [];
@@ -1785,6 +1788,7 @@ export class Renderer {
             if (!this.decalsSeen) defines.push("NOVA_NO_DECAL");
             if (!this.ssrSeen) defines.push("NOVA_NO_SSR");
             if (!this.glassSeen) defines.push("NOVA_NO_GLASS");
+            if (!this.chainOffSeen) defines.push("NOVA_NO_CHAIN_OFF");
             pipeline = createComputePipeline({ file: "nova/resolve.slang", entry: "main", name: `nova resolve (${variant})`, defines });
             this.resolvePipelines.set(variant, pipeline);
         }
