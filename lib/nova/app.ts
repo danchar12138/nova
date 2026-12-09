@@ -159,6 +159,10 @@ export const renderConfig: {
     readonly view: string; readonly extra: Readonly<Record<string, unknown>>;
     /** `preset=` of the run (or nova.json "render.preset"): "auto", "low", "medium", "high" or "ultra" (see `quality.ts`). */
     readonly preset: string;
+    /** HDR output encoding: "scrgb" (`hdr=on`: RGBA16F, linear Rec.709, 1.0 = 80 nits) or "pq" (`hdr=pq`: HDR10, ST.2084 PQ, Rec.2020). Only meaningful when `display.hdr`. */
+    readonly hdrFormat: "scrgb" | "pq";
+    /** Peak luminance in nits the display reports (DXGI `MaxLuminance`) when it is in HDR10 mode; 0 when unknown (HDR off, headless). */
+    readonly displayPeakNits: number;
     /** The graphics adapter the engine runs on. */
     readonly adapter: { readonly name: string; readonly vendorId: number; readonly vramMB: number; readonly integrated: boolean; readonly software: boolean };
 } = {
@@ -173,6 +177,8 @@ export const renderConfig: {
     view: (renderHost.view as string | undefined) ?? "",
     extra: (renderHost.extra as Record<string, unknown> | undefined) ?? {},
     preset: (renderHost.preset as string | undefined) ?? "auto",
+    hdrFormat: renderHost.hdrFormat === "pq" ? "pq" : "scrgb",
+    displayPeakNits: (renderHost.displayPeakNits as number | undefined) ?? 0,
     adapter: (renderHost.adapter as { name: string; vendorId: number; vramMB: number; integrated: boolean; software: boolean } | undefined)
         ?? { name: "unknown", vendorId: 0, vramMB: 0, integrated: false, software: false },
 };

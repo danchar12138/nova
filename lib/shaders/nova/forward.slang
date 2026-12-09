@@ -11,6 +11,7 @@
 //
 // See docs/architecture/render.md and examples/09-slang-material.
 __exported import nova.common;
+import nova.vtex;
 __exported import nova.pbr;
 __exported import nova.envlight;
 __exported import nova.shadowdata;
@@ -152,6 +153,8 @@ float4 sampleSlotPs(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 d
 {
     if (m.tex[slot] == kInvalid)
         return fallback;
+    if (vtIsVirtual(m.tex[slot]))
+        return vtSample(m.tex[slot], m.sampler[slot], matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
     return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
 }
 

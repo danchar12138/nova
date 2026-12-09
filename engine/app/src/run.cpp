@@ -282,19 +282,22 @@ int runProject(const std::vector<std::string>& args) {
         swapChain = sc.takeValue();
         displayHdr = swapChain->displayIsHdr();
     }
-    bool hdr = options.hdr == HdrMode::On || (options.hdr == HdrMode::Auto && displayHdr);
-    log::info("gpu", "display HDR10: {}, HDR render path: {}", displayHdr ? "yes" : "no", hdr ? "on" : "off");
+    bool hdr = options.hdr == HdrMode::On || options.hdr == HdrMode::Pq || (options.hdr == HdrMode::Auto && displayHdr);
+    bool hdrPq = hdr && options.hdr == HdrMode::Pq;
+    log::info("gpu", "display HDR10: {}, HDR render path: {}{}", displayHdr ? "yes" : "no", hdr ? "on" : "off", hdrPq ? " (HDR10 PQ)" : hdr ? " (scRGB)" : "");
+    float displayPeakNits = 0.0f;
     if (swapChain) {
         const rhi::DisplayInfo di = swapChain->displayInfo();
         if (di.valid) {
             log::info("gpu", "display color space: {}, {} bits per color, luminance min {:.4f} / max {:.0f} / full-frame {:.0f} nits, primaries R({:.3f},{:.3f}) G({:.3f},{:.3f}) B({:.3f},{:.3f}) white({:.4f},{:.4f})",
                       di.colorSpace, di.bitsPerColor, di.minLuminance, di.maxLuminance, di.maxFullFrameLuminance, di.red[0], di.red[1], di.green[0],
                       di.green[1], di.blue[0], di.blue[1], di.white[0], di.white[1]);
+            if (di.hdr10) displayPeakNits = di.maxLuminance;
         }
         if (hdr) {
-            if (auto r = swapChain->enableHdr(); !r) {
+            if (auto r = swapChain->enableHdr(hdrPq); !r) {
                 log::warn(*r.error().code, "gpu", "HDR output unavailable, presenting SDR: {}", r.error().message);
-                hdr = options.hdr == HdrMode::On;   // keep the HDR render targets (EXR screenshots) when it was requested explicitly
+                hdr = options.hdr == HdrMode::On || options.hdr == HdrMode::Pq;   // keep the HDR render targets (EXR / PQ PNG screenshots) when it was requested explicitly
             }
         }
     }
@@ -326,6 +329,7 @@ int runProject(const std::vector<std::string>& args) {
     rd.gpu = gpuLayer.get();
     rd.clearColor = options.clearColor;
     rd.hdr = hdr;
+    rd.hdrPq = hdrPq;
     rd.vsync = options.vsync;
     rd.streamline = upscaling->streamline();
     auto rendererResult = FrameRenderer::create(*device, swapChain.get(), width, height, rd);
@@ -353,6 +357,8 @@ int runProject(const std::vector<std::string>& args) {
             auto cfg = nlohmann::json::parse(upscaling->configJson(), nullptr, false);
             if (!cfg.is_object()) cfg = nlohmann::json::object();
             cfg["mode"] = options.renderMode;
+            cfg["hdrFormat"] = hdrPq ? "pq" : "scrgb";
+            cfg["displayPeakNits"] = displayPeakNits;
             cfg["spp"] = options.spp;
             cfg["spf"] = options.spf;
             cfg["view"] = options.view;
@@ -363,6 +369,9 @@ int runProject(const std::vector<std::string>& args) {
             if (!options.denoiser.empty()) cfg["extra"]["denoiser"] = options.denoiser;
             if (!options.debugView.empty()) cfg["extra"]["debugView"] = options.debugView;
             if (!options.giMode.empty()) cfg["extra"]["giSwitch"] = options.giMode;
+            if (!options.toneMapping.empty()) cfg["extra"]["toneMapping"] = options.toneMapping;
+            if (options.paperWhiteNits > 0) cfg["extra"]["paperWhiteNits"] = options.paperWhiteNits;
+            if (options.peakNits > 0) cfg["extra"]["peakNits"] = options.peakNits;
             hc.renderConfigJson = cfg.dump();
         }
         hc.windowWidth = width;
@@ -710,7 +719,7 @@ int runProject(const std::vector<std::string>& args) {
                     return;
                 }
                 nlohmann::json out = {{"path", files[0].string()}};
-                if (files.size() > 1) out["exr"] = files[1].string();
+                if (files.size() > 1) out[files[1].extension() == ".exr" ? "exr" : "hdr"] = files[1].string();
                 holder->respond(out.dump());
             }}});
         } else if (m == "capture") {

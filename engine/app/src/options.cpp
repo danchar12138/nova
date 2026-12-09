@@ -23,7 +23,7 @@ const std::map<std::string, std::string>& futureOptions() {
 }
 
 const char* kValidKeys =
-    "autoshot, frames, preset, shots, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, quality, framegen, reflex, inject, clear, inspect, hot, fps, ctl, speed, seed, deterministic, input, record-input, run-dir, state-log, sim, mode, spp, spf, view, denoiser, debug, gi";
+    "autoshot, frames, preset, shots, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, quality, framegen, reflex, inject, clear, inspect, hot, fps, ctl, speed, seed, deterministic, input, record-input, run-dir, state-log, sim, mode, spp, spf, view, denoiser, debug, gi, tonemap, paper-white, peak-nits";
 
 bool parseUpscaler(const std::string& v, UpscalerMode& out) {
     if (v == "auto") out = UpscalerMode::Auto;
@@ -158,7 +158,7 @@ Result<void> loadProjectFile(const std::filesystem::path& file, RunOptions& opti
             if (r.contains("reflex")) options.reflex = r["reflex"].is_boolean() ? r["reflex"].get<bool>() : r["reflex"].get<std::string>() == "on";
             if (r.contains("hdr")) {
                 std::string hdr = r["hdr"].get<std::string>();
-                options.hdr = hdr == "on" ? HdrMode::On : hdr == "off" ? HdrMode::Off : HdrMode::Auto;
+                options.hdr = hdr == "on" ? HdrMode::On : hdr == "off" ? HdrMode::Off : hdr == "pq" ? HdrMode::Pq : HdrMode::Auto;
             }
         }
         if (doc.contains("debug") && doc["debug"].contains("clearColor")) {
@@ -242,7 +242,8 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             if (value == "auto") options.hdr = HdrMode::Auto;
             else if (value == "on") options.hdr = HdrMode::On;
             else if (value == "off") options.hdr = HdrMode::Off;
-            else return usage("hdr must be auto, on or off");
+            else if (value == "pq") options.hdr = HdrMode::Pq;
+            else return usage("hdr must be auto, on, pq or off");
         } else if (key == "upscaler") {
             if (!parseUpscaler(value, options.upscaler)) return usage("upscaler must be auto, dlss, fsr, taa or off");
         } else if (key == "preset") {
@@ -261,6 +262,14 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             options.renderMode = value;
         } else if (key == "debug") {
             options.debugView = value;
+        } else if (key == "tonemap") {
+            if (value != "aces" && value != "aces2" && value != "agx" && value != "neutral" && value != "linear" && value != "none") return usage("tonemap must be aces, aces2, agx, neutral, linear or none");
+            options.toneMapping = value;
+        } else if (key == "paper-white" || key == "peak-nits") {
+            double nits = 0;
+            try { nits = std::stod(value); } catch (...) { return usage(key + " must be a number of nits"); }
+            if (nits < 20 || nits > 10000) return usage(key + " must be between 20 and 10000 nits");
+            (key == "paper-white" ? options.paperWhiteNits : options.peakNits) = nits;
         } else if (key == "gi") {
             if (value != "on" && value != "off") return usage("gi must be on or off");
             options.giMode = value;

@@ -76,6 +76,7 @@
 
 ## 相关文档
 
+- 大纹理的显存：`VirtualTextureSet` 把 4096² 材质放进固定页池（默认 192 MB，`renderer.virtualTextures.settings.poolMB`），见 `docs/howto/virtual-textures.md`、ADR 0032
 - `docs/architecture/ctl.md`（性能数据）、`docs/architecture/render.md`、`docs/architecture/vgeo.md`、`docs/architecture/core.md`（`profile.h`）
 - `docs/decisions/0009-p6-gameplay.md`、`0011-p8-virtual-geometry.md`、`0012-p9-hybrid-rt.md`、`0015-p12-environment-fx.md`、`0018-p15-release.md`
 - `docs/architecture/pitfalls.md`（17、33、34、36、72、95）

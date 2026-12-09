@@ -1,0 +1,5 @@
+{
+  "name": "q-vt-terrain",
+  "entry": "src/main.ts",
+  "window": { "width": 1280, "height": 720, "title": "Q-VT terrain GPU virtual texture" }
+}

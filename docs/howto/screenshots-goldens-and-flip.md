@@ -21,7 +21,7 @@ nova test P --update-golden                     # 生成基线 P/golden/default.
 nova test P --golden                            # 以后每次回归检查
 ```
 
-1. **各种截图**（都是 PNG；`hdr=on` 时额外写同名 EXR，RGBA16F）：
+1. **各种截图**（都是 PNG；`hdr=on` 时额外写同名 EXR，RGBA16F；`hdr=pq` 时额外写 `<名>.pq.png`，16 位 HDR10 PNG，带 `cICP` 块；黄金图只比 SDR 的 PNG）：
    - `autoshot=N`：第 N 帧截图并退出 → `.nova/shots/fNNNN.png`，路径在摘要的 `shots` 数组里。
    - `shots=起始:结束:间隔`（模拟帧，含两端，间隔 ≥ 1）：每隔 `间隔` 帧一张 `.nova/shots/contact-NNNN.png`，并生成带 `F<帧号>` 标注的拼图 `.nova/shots/contact.png`。看动画/运动时先看拼图。
    - 运行中遥控：`nova ctl screenshot`（→ `.nova/shots/ctl-NNNN.png`）、`nova ctl capture frames=N every=M`（拼图）。

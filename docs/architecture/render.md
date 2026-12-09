@@ -18,7 +18,7 @@
 | forward | `forward.slang`：透明物体和 `SlangMaterial`，按距离从远到近；用户着色器 `import nova.forward` 实现 `IMaterial.evaluate`。之后再画一遍同样的物体写运动向量。 |
 | taa | `taa.slang`：抖动投影（Halton 16）、历史重投影、邻域夹取；默认开（`renderer.antialiasing = "taa"`）。 |
 | exposure | `exposure.slang`：可选自动曝光（默认关，显式配置优先）。 |
-| tonemap | `tonemap.slang`：ACES（Hill 拟合，**默认**）/ ACES 2.0（可选，`ACES2ToneMapping`，见 [post.md](post.md#色调映射)）/ AgX / Khronos Neutral / 线性；输出 SDR sRGB，或 scRGB（`hdr=on`）。 |
+| tonemap | `tonemap.slang`：ACES 2.0（**默认**，`ACES2ToneMapping`，见 [post.md](post.md#色调映射)）/ ACES（Hill 拟合）/ AgX / Khronos Neutral / 线性；输出 SDR sRGB，或 scRGB（`hdr=on`）、HDR10 PQ（`hdr=pq`），HDR 有自己的肩部曲线（[post.md](post.md#hdr-输出scrgb--hdr10-pqadr-0034)）。 |
 | present | 把画布显示到窗口；`new Renderer({ present: false })` 时不加，由游戏自己的 `RenderGraph` 呈现。 |
 
 ## 实例与剔除
@@ -31,7 +31,7 @@
 
 ## HDR
 
-`hdr=on`（或 `hdr=auto` 且显示器是 HDR10）时多一块 `rgba16float` 画布，线性 Rec.709（scRGB，1.0 = 80 nit）；漫反射白 203 nit，峰值 1000 nit 之上软压缩。`nova ctl screenshot hdr=true` 写 EXR（未压缩半精度）。着色器里有 HDR10 PQ（Rec.2020）输出路径，目前只验证了 scRGB。
+`hdr=on`（或 `hdr=auto` 且显示器是 HDR10）时多一块 `rgba16float` 画布，线性 Rec.709（scRGB，1.0 = 80 nit）；`hdr=pq` 时交换链和这块目标是 R10G10B10A2，内容是 ST.2084 码值（Rec.2020）。纸白（默认 203 nit）、峰值（默认 1000 nit 或显示器报告的值）、色调曲线、UI 合成、截图格式（scRGB 写 EXR，PQ 写 16 位 `.pq.png`）和验证见 [post.md](post.md#hdr-输出scrgb--hdr10-pqadr-0034)。
 
 ## 已知限制（记录在 ADR 0007）
 
@@ -39,7 +39,7 @@
 - InstancedMesh 的运动向量用当前世界矩阵当上一帧（`VirtualMesh` 例外：保留上一次打包的矩阵，见 vgeo.md；粒子和拖尾把自己的运动写进运动矢量，见 environment.md）；透明物体不写运动向量。蒙皮/变形网格的运动向量包含形变（上一帧的变形位置，见 [anim.md](anim.md)）。
 - HDR 呈现只在显示 `rgba16float` 纹理时走 HDR 交换链；自定义呈现者在 HDR 显示器上需要自己处理。
 - `renderer.info.culled` 在 GPU 剔除下恒为 0；任何改动都会让 CPU 重新打包全部实例。
-- 默认 ACES 是 Hill 拟合；`renderer.toneMapping = ACES2ToneMapping`（或 nova.json `"render": { "toneMapping": "aces2" }`）换成 ACES 2.0 输出变换（post.md）。
+- 默认色调映射是 ACES 2.0 输出变换（ADR 0034）；`renderer.toneMapping = ACESFilmicToneMapping`（或 nova.json `"render": { "toneMapping": "aces" }`）换回 Hill 拟合（post.md）。
 
 ## 超分、帧生成与低延迟（P5，ADR 0008）
 
@@ -116,7 +116,7 @@
 |---|---|---|
 | 共用的路径代码 | `ptcore.slang` | `ptSampleBsdf`（瓣选择 + GGX VNDF/余弦混合采样 + 吞吐量更新）、`ptPath`（发射 + 每个顶点的 `directLight` + 反弹 + Russian roulette）、`ptDiffuse`/`ptSpecular`（实时用的入口）。`pathtrace.slang`（参考）和 `resolve.slang`（实时）都只调这里，不再有自己的采样代码。 |
 | 静止累积 | `pt.ts`、`pt_accum.slang` | 视图键（相机视图/投影、灯、环境、场景版本、反弹数；去掉了抖动）不变时，resolve 写出的带噪帧加进 rgba32f 求和图（pass `ptaccum`，在降噪之前）；满 `accumulateAfter` 帧后 pass `ptshow` 把平均值写回 `hdr`（降噪被跳过，RR 路径仍走 upscale）。 |
-| 虚拟网格代理 | `scene/virtualmesh.ts`、`api_vgeo.cpp` | `rayProxies(x, y, z)`（Q3，ADR 0031）：每个实例按视角大小（包围球半径 / 到相机的距离）选 `rayLodTriangles`（默认 2048 / 16384 / 131072 个三角形）里的一级，每级一个 `rayOnly` + `rayProxy` 的实例化网格（用容器烘焙时的程序化来源或原网格的 meshopt 简化生成，首次用到才建；实例按级压紧，实例集变了才重写矩阵）；renderer 对 `rayOnly` 的槽位不设光栅标志（不进可见度缓冲、前向列表、阴影级联），但在 TLAS 里。参考模式用 `referenceMesh()`（完整三角形，不简化），也追踪 `traced = false` 的网格、不含 `rayProxy` 的替身。`rayProxy(maxTriangles)` 是旧的单级接口。 |
+| 虚拟网格代理 | `scene/virtualmesh.ts`、`api_vgeo.cpp` | `rayProxies(x, y, z)`（Q3，ADR 0031）：每个实例按视角大小（包围球半径 / 到相机的距离）选 `rayLodTriangles`（默认 2048 / 16384 / 131072 个三角形）里的一级，每级一个 `rayOnly` + `rayProxy` 的实例化网格（用容器烘焙时的程序化来源或原网格的 meshopt 简化生成，首次用到才建；实例按级压紧，实例集变了才重写矩阵）；renderer 对 `rayOnly` 的槽位不设光栅标志（不进可见度缓冲、前向列表、阴影级联），但在 TLAS 里。参考模式用 `referenceMesh()`（完整三角形，不简化），也追踪 `traced = false` 的网格、不含 `rayProxy` 的替身。`rayProxy(maxTriangles)` 是旧的单级接口。代理是封闭的不透明替身，`Mesh.rayCullBack` 为真（透射/透明材质除外）：TLAS 实例不设 `TriangleCullDisable`，`traceClosest`/`occludedMask` 带 `RAY_FLAG_CULL_BACK_FACING_TRIANGLES`，起点在绘制表面、低于代理表面的射线从代理背面穿出去，不再被代理遮挡（否则光滑的 13 万面代理对真实表面产生满屏的自阴影麻点）。DXR 默认正面是顺时针，对应引擎的逆时针外向绕序；`TriangleFrontCounterclockwise` 实测更差。 |
 | 植被光追代理 | `fx/vegetation.ts` | 每个物种每个近处部件一个、远处网格一个 `rayOnly` + `rayProxy` 的 `InstancedMesh`（几何：部件三角形 ≤ `rayTriangles`（1024，所有内置部件都在以下，所以内置物种的代理就是绘制用的几何）时就是 `near` 本身，否则 meshopt 简化，带贴图的部件用 `far`），只装最近的 `rayBudget`（1024）棵、`rayDistance`（默认 `lodDistance`，草 14 m）以内的植物，随栅格实例列表重填（每帧最多一个物种）；近处植物全被覆盖时 `shadowFromProxy` 为真，补充阴影图不再画它们。风不动代理。 |
 
 **一帧里的位置**：… → resolve → ptaccum → hybrid（降噪）→ ptshow → sky → forward → …
@@ -142,7 +142,17 @@
 - **重要性门限**：`reflectionImportance`（接收像素的菲涅尔反射率）× 吞吐量 < 0.1 时不再继续：电介质地板不为镜子的反射付费。光滑镜面命中点（`roughness ≤ 0.15`、金属样）只加自发光，不做阴影射线。玻璃命中点按 `ptSampleDielectric` 在界面反射/折射继续（带吸收，界面不收集光）。降噪的命中距离是有限线段的总长。
 - **穿过金属**（`specchain.slang`：`bsdfIsMetalLike`、`sampleSpecularDirection`）：漫反射 GI 射线命中金属时沿它的镜面瓣继续一条链（≤ 2 段）；辐射缓存的路径遇到金属顶点不插入体素，经镜面瓣通过，回溯用镜面方向反照率，所以缓存里含经金属弹来的光。
 - **pt 与参考**（`ptcore.slang::ptPathEx`）：在光滑表面（alpha ≤ 0.04）的镜面方向反射、玻璃界面事件不消耗 `maxBounces`（每条路径最多 `3 × maxBounces` 个免费步）；预算末端遇到光滑表面多采样一次，镜面继续则免费，否则照旧终止在缓存（`ptCacheTail`）。参考 maxBounces 8 与 30 逐位相同。
-- **度量**：`bench/scenes/q-mirror`（corridor、chrome、glass、gallery），`quality_suite.py --scene mirror`；结果、1440p GPU 开销和无焦散的限制见 ADR 0030。
+- **度量**：`bench/scenes/q-mirror`（corridor、chrome、glass、gallery，以及 Q11 的 caustic-chrome、caustic-mirror、caustic-glass、caustic-pool），`quality_suite.py --scene mirror`；结果与 1440p GPU 开销见 ADR 0030，焦散见下一节与 ADR 0033。
+
+### 焦散（Q11，ADR 0033）
+
+`renderer.caustics`（`lib/nova/render/caustics.ts`，着色器 `caustic.slang`、`caustic_photons.slang`、`caustic_resolve.slang`、`caustic_touch.slang`）：太阳和点光/聚光经镜子、铬球、抛光金属（`metalness > 0.5`、`roughness ≤ 0.15`）、玻璃与水面网格（`transmission > 0.5`）聚到漫反射表面的光，阴影射线找不到，用**光子图**画。`mode=hybrid`、带光追的光栅、`pt`、`reference` 共用，**场景里有投射体才启用**（没有则没有缓冲、没有 pass、`EnvData.caustic` 无效，着色器分支不走；空闲 120 帧后释放缓冲），`renderer.caustics.enabled`（默认 true；ctl `render.caustics`）。
+
+- **发射与光子链**：pass `caustics`（`lightcull` 之后）：每帧 `photons`（131072）个光子，从发射平面上每个投射体包围盒的投影矩形（太阳）或指向投射体包围球的锥（局部灯，最多 8 盏 × 24 个）出发，沿镜面反射/折射链（`sampleSpecularDirection`、`ptSampleDielectric`，带吸收，最多 10 步）飞行，落到第一个非投射体表面时沉积通量（只有发生过镜面事件才沉积）。
+- **图**：世界空间哈希体素（位置 + 法线主轴桶，格边 `cellSize` 0.03 m，`lodDistance` 8 m 以外随距离翻倍；键与辐照度同在一个 16 字节记录里；一个块掩码让离焦散远的查询不碰体素表），每体素存辐照度（lux），`caustic_resolve` 每帧并入 `history`（32）帧的历史平均，`staleFrames`（60）驱逐。
+- **读**：混合/光栅的第一表面双线性（加到发光项，不进降噪，所以清晰）；`rtscene.slang::directLightEx` 里把图当作多一项直接光，GI 命中点、反射/折射链命中点、辐射缓存更新用随机放置的单个体素（期望等于双线性）。开了图时投射体顶点不再做太阳/灯的 NEE（`casterLight` 例外：相机直接看到的光斑），避免重复计数；图关掉（`-nocaustic`）时 pt/参考靠暴力：折射后逃逸进太阳盘计入（`ptcore.slang::sunByHit`）。
+- **参考**：`render.mode=reference` 用同一张图，更密（`referencePhotons` 4194304 × 重置后连发 `referenceBurst` 16 次，格边 0.015 m，历史无限）；独立验证（解析平面镜、暴力路径追踪对照）见 ADR 0033。
+- **限制**：只有太阳和点光/聚光发光子；FFT 海洋（`Ocean` 后效）不在 TLAS 里，没有覆盖（水用折射网格）；有投射体的场景 GPU +0.5 到 +2.1 ms @1440p（铬球加漫反射地板和全屏折射水池 > +1.0）；动态灯/投射体的焦散拖尾约 `history` 帧。
 
 
 ## 无上限的带阴影灯与不进降噪的直接光（Q7，ADR 0028）
@@ -169,6 +179,10 @@
 - **屏幕空间次表面**（`renderer.subsurface`，`lib/nova/render/sss.ts` + `sss.slang`，光栅与混合）：resolve 对 `SkinMaterial` 的像素（着色模型 1 且 `subsurfaceWeight > 0`）把漫反射辐照度（光栅：`diffuse × 光照`；混合：不乘反照率的漫反射信号）写进 `sss0`（rgb + 视距）、反照率和平均自由程写进 `sss1`，这些像素的主图只写镜面和自发光。`sss.slang` 四个入口：`clear`、`start`（5 个高斯层级的起点：δ + 4 个高斯，权重 0.021/0.158/0.168/0.342/0.305 是对 Burley/Christensen 归一化扩散剖面的最小二乘拟合）、`blur`（水平/垂直两遍可分离模糊，层级链式：σ 取 0/0.25/0.625/1.5625/3.90625，深度双边拒绝，宽度 = `scale·ℓ/s(A)`，ℓ = 平均自由程，换算成像素用 `sssFocal/视距`）、`merge`（光栅：加 `反照率 × 模糊辐照度` 进 HDR；混合：以 YCoCg 加进漫反射信号再降噪，DLSS-RR 也适用）。`modelParams.z = 1` 标记由它接管的像素：BSDF 里的包裹漫反射（`sssWrap`）对这些像素关掉。resolve 参数块已满 128 字节，两个目标的 UAV 编号放在 `EnvData` 的 `sss0/sss1`（`ENV_DATA_BYTES` 128）。路径追踪与参考保持随机游走体积次表面，不走这条路径。`scale` 默认 1：对参考的 FLIP 在 0.5 到 2 之间是平的（ADR 0029）。
 - **眼睛**（着色模型 3，`EyeMaterial`）：`matfx.slang::matEyeUv` 把视线按角膜（折射率 1.376，曲率半径 0.62 倍眼球）折射后读虹膜，所以看到的虹膜有视差；`pbr.slang::eyeCausticGain` 是角膜把光聚在虹膜上的新月形焦散（点光的焦散路径追踪采样不到：玻璃挡住阴影射线，所以四种模式——含参考——都按同一个解析函数乘增益）；湿润：清漆（粗糙度 0.02）+ `createTearMeniscus` 沿眼睑的泪液弯月面网格。
 - **头发**（着色模型 2，`HairMaterial`/`Hair`）：`pbr.slang` 的 `hairSetup/hairEval/evalHairLobes` 是 Chiang 等 2016（pbrt-v4 `HairBxDF`）的纤维 BSDF：R、TT、TRT 三瓣 + 残余瓣，纵向 Bessel I0、方位修剪逻辑分布、角质层倾角 α/2α/4α，吸收系数由颜色反推。**无余弦**：辐射度 = f·E。发丝是 3 面棱柱，阴影和路径射线要从圆柱外起步（`hairRayOrigin`，推出 2r；半径存在顶点 uv1.x）。路径追踪与参考共用 `ptcore.slang::hairSampleLobe`（返回 f/pdf）；光栅与混合用解析瓣 + 多重散射近似（`hairMs` = 0.6：Kajiya-Kay 式漫反射项，颜色取基色的平方根（多重散射把发色变浅）；`lighting.slang::hairEnvironment` 用发丝 BSDF 对环境光在围绕发丝的圆锥上积分，门限 0.35 代表头皮和后面发丝的遮挡）。`mode=pt` 里发丝的第一个顶点不走解析项，而是 `ptcore.slang::ptHairSample` 按发丝 BSDF 采样并继续追踪（`hairMs` 关掉），与参考的第一个顶点同一个模型；hybrid 试过同样的做法，NRD 会抹掉发丝细节，反而更差，所以 hybrid 用解析项。发丝自阴影由太阳/局部灯阴影射线给出：`Hair` 的网格 `receiveShadow` 必须为 true（默认已设）。
+
+## 虚拟纹理与位移（Q9，ADR 0032）
+
+软件虚拟纹理（`render/vtex.ts`，`lib/shaders/nova/vtex.slang`，`vt_feedback.slang`，`vt_compact.slang`）：材质槽 0–4 的纹理字 `0xC0000000 | id` 表示虚拟纹理，`sampler[slot]` 是该系统页表的堆索引；`surface.slang::sampleSlot`、`forward.slang::sampleSlotPs`、`rtscene.slang::sampleSlot0` 各有一个分支。每帧渲染图里 `vtfeedback`（可见度缓冲之后）和 `vtstream` 两个节点对 `VirtualTextureSystem.all`（`shared` BC7、`normals` BC5、`generated` RGBA8）逐个执行；法线 BC5 只存 RG，着色器用 `kMatNormalRG` 重建 z。`Terrain({ virtualTexture: true })` 的页由 `terrain_vt.slang` 现算（`fx/terrainvt.ts`）。位移在 TS 里烘焙（`scene/displace.ts`），进虚拟几何的簇层级，渲染路径上没有改动。全部选用：没有虚拟纹理的场景不创建系统，不跑这两个节点的工作。设计与限制见 `docs/architecture/vtex.md`。
 
 ## 完整 OpenPBR 与材质（P11，ADR 0014）
 

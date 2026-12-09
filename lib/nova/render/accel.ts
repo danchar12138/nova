@@ -16,6 +16,8 @@ export interface ReferenceMesh {
     caster?: boolean;
     /** False: not part of the TLAS (`mesh.traced`). Default true. */
     traced?: boolean;
+    /** True: rays skip the back faces of this mesh (`mesh.rayCullBack`, a closed opaque stand-in): a ray that starts inside it, below the surface, does not hit it from behind. Default false. */
+    cullBack?: boolean;
 }
 
 /** What the renderer knows about the packing of its instance records this frame (see {@link SceneAccel.update}). */
@@ -142,7 +144,7 @@ export class SceneAccel {
                 this.lastBlasRefits++;
             }
             used.add(geo);
-            entries.push({ mesh, blas, flags: 1 | (mesh.opaque ? 2 : 4) | (mesh.caster === false ? 8 : 0) });
+            entries.push({ mesh, blas, flags: (mesh.cullBack ? 0 : 1) | (mesh.opaque ? 2 : 4) | (mesh.caster === false ? 8 : 0) });
             total += mesh.count;
         }
         for (const [geo, blas] of this.blas) {

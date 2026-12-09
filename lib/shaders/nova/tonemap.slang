@@ -1,7 +1,10 @@
 // Tone mapping and output encoding: exposed linear Rec.709 HDR -> display-referred image.
 // mode 0: clamp, 1: ACES (Hill fit of RRT+ODT), 2: AgX, 3: Khronos PBR Neutral, 4: ACES 2.0 style output transform (Hellwig JMh, see aces2 below).
-// output 0: SDR sRGB (written to an rgba8unorm target), 1: scRGB linear (rgba16f, 1.0 = 80 nit), 2: HDR10 PQ Rec.2020 (rgb10a2 / rgba16f).
+// output 0: SDR sRGB (written to an rgba8unorm target), 1: scRGB linear (rgba16f, 1.0 = 80 nit), 2: HDR10 PQ Rec.2020 code values (hdr=pq: stored in an rgba16f
+// canvas and blitted to the R10G10B10A2 swap chain / screenshot target).
+// HDR (outputs 1 and 2) uses its own curve above the knee, see hdrExtend below; mode 0 (no tone mapping) is the scene colour unchanged.
 import nova.common;
+import nova.hdr;
 
 struct Params
 {
@@ -196,17 +199,39 @@ float3 aces2(float3 rgbIn)
     return saturate(acesFromJmh(float3(Jts, Mf, h)));
 }
 
-float3 rec709ToRec2020(float3 c)
+// Neutral axis of the SDR operator: display fraction (1.0 = diffuse white shown at paper white) of a grey of scene luminance y.
+float neutralCurve(uint mode, float y)
 {
-    const float3x3 m = float3x3(0.627404, 0.329283, 0.043313, 0.069097, 0.919540, 0.011362, 0.016391, 0.088013, 0.895595);
-    return mul(m, c);
+    if (mode == 1)
+    {
+        float a = y * (y + 0.0245786) - 0.000090537;
+        float b = y * (0.983729 * y + 0.4329510) + 0.238081;
+        return saturate(a / b);
+    }
+    if (mode == 2) return agx(float3(y, y, y)).y;
+    if (mode == 3) return neutral(float3(y, y, y)).y;
+    if (mode == 4) return min(acesToneScale(y), 1.0);
+    return saturate(y);
 }
 
-float3 pqEncode(float3 nits)
+// HDR tone curve (not the SDR curve times the peak). Up to the knee (scene luminance 0.5, about 2.5 stops over mid grey) the picture is the SDR operator's,
+// so skin, mid grey and the diffuse white keep their look and exposure means the same in SDR and HDR. Above the knee the luminance follows an exponential shoulder
+// that starts with the SDR curve's value and slope at the knee and approaches the display headroom R = peak / paper white asymptotically, so the highlights
+// use the display's range, never exceed it, and stay monotonic with a non-zero gradient. The SDR colour (with its own desaturation of bright saturated
+// colours) is scaled by the ratio of the two curves at the pixel's luminance, which keeps its hue; a final uniform scale keeps every channel under R.
+float3 hdrExtend(float3 mapped, float3 hdr, uint mode, float headroom)
 {
-    const float m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
-    float3 y = pow(max(nits / 10000.0, 0.0), m1);
-    return pow((c1 + c2 * y) / (1.0 + c3 * y), m2);
+    const float knee = 0.5;
+    float lum = dot(hdr, float3(0.2126, 0.7152, 0.0722));
+    if (lum <= knee || headroom <= 1.0)
+        return mapped * min(1.0, headroom / max(max(mapped.x, max(mapped.y, mapped.z)), 1e-6));
+    float gk = neutralCurve(mode, knee);
+    float slope = (neutralCurve(mode, knee + 0.01) - neutralCurve(mode, knee - 0.01)) / 0.02;
+    float room = max(headroom - gk, 1e-3);
+    float h = gk + room * (1.0 - exp(-(lum - knee) * slope / room));
+    float g = max(neutralCurve(mode, lum), 1e-4);
+    float3 outc = mapped * (h / g);
+    return outc * min(1.0, headroom / max(max(outc.x, max(outc.y, outc.z)), 1e-6));
 }
 
 float hash(uint2 q, uint seed)
@@ -232,14 +257,11 @@ void main(uint3 id : SV_DispatchThreadID)
     else if (p.mode == 4) mapped = aces2(hdr);
     else mapped = saturate(hdr);
 
-    // HDR: keep the SDR look up to diffuse white, then let highlights extend toward the display's peak (hue preserving shoulder).
+    // HDR: the SDR look up to the knee, the extended shoulder above it (hdrExtend); no tone mapping passes the scene colour through.
     if (p.outputMode != 0)
     {
-        float headroom = max(p.peakNits / p.paperWhiteNits - 1.0, 0.0);
-        float lum = dot(hdr, float3(0.2126, 0.7152, 0.0722));
-        float extra = max(lum - 1.0, 0.0);
-        float shoulder = headroom * (1.0 - exp(-extra / max(headroom, 1e-3)));
-        mapped = min(mapped + hdr / max(lum, 1e-3) * shoulder, 1.0 + headroom);
+        float headroom = max(p.peakNits / p.paperWhiteNits, 1.0);
+        mapped = p.mode == 0 ? hdr : hdrExtend(mapped, hdr, p.mode, headroom);
     }
 
     float3 result;
@@ -251,6 +273,10 @@ void main(uint3 id : SV_DispatchThreadID)
     else if (p.outputMode == 1)
         result = mapped * (p.paperWhiteNits / 80.0);
     else
-        result = pqEncode(rec709ToRec2020(mapped * p.paperWhiteNits));
+    {
+        // PQ code values of Rec.2020; a little dither (a tenth of a 10-bit step either way) hides banding in smooth gradients.
+        float noise = hash(id.xy, 0u) - 0.5;
+        result = saturate(pqEncode(max(rec709ToRec2020(mapped * p.paperWhiteNits), 0.0)) + noise / 1023.0);
+    }
     p.output[id.xy] = float4(result, 1.0);
 }

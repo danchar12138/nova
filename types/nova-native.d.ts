@@ -244,6 +244,26 @@ export interface VgBenchResult {
   gbPerSecond?: number;
 }
 
+export interface VtBakeResult {
+  /** the container written (the name carries a hash of the sources) */
+  path?: string;
+  textures?: number;
+  bytes?: number;
+  seconds?: number;
+  cached?: boolean;
+}
+
+export interface VtOpenInfo {
+  id?: number;
+  textureCount?: number;
+  fileBytes?: number;
+}
+
+export interface VtPageLoad {
+  /** the pool tile whose data arrived */
+  slot?: number;
+}
+
 export interface WorldDesc {
   /** m/s^2 */
   gravity?: [number, number, number];
@@ -916,6 +936,60 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   vgClose(id: number): void;
+  /**
+   * Bakes virtual textures into one container under <project>/.nova/: texture i of the container is source i, except that a procedural source
+   * makes three consecutive textures (colour, normal, ORM). Skips the work when the container for these sources exists. The arrays have one element
+   * per source: `kinds` is "image" (the file `files[i]`: a PNG/JPG/TGA/BMP with power of two sides from 128 to 32768 texels, `usages[i]` is "color"
+   * (sRGB), "data" (linear) or "normal") or a procedural material (stone, brick, wood, metal, moss, sand, tile, lava, snow; `seeds`, `widths` and
+   * `heights` in texels), `wraps[i]` 1 = the texture repeats (page borders wrap around). `quality` is the BC7 encoder quality 0..2 (0 is fastest).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vtBake(path: string, kinds: string[], files: string[], usages: string[], seeds: number[], widths: number[], heights: number[], wraps: number[], quality: number): VtBakeResult;
+  /**
+   * The pixels of a procedural material (the same ones `vtBake` bakes) as RGBA8, width x height x 4 bytes: `part` is "color" (sRGB), "normal" or "orm".
+   * For resident (non virtual) textures of the same content: the reference the virtual textures are compared with.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vtProceduralImage(kind: string, seed: number, width: number, height: number, part: string): ArrayBuffer;
+  /**
+   * Opens a container; the directory is read into memory.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vtOpen(path: string): VtOpenInfo;
+  /**
+   * The directory of an opened container: 64 bytes per texture (width, height, flags, pagedLevels, tailOffset, pageOffset, pageCount ...).
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vtDirectory(id: number): ArrayBuffer;
+  /**
+   * The always resident tail of a texture: the 7 mip levels (64x64 down to 1x1) of a BC7 texture, 5488 bytes.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vtTail(id: number, texture: number): ArrayBuffer;
+  /**
+   * Picks how pages reach the pool texture: "auto" (DirectStorage when it is available, else the CPU), "directstorage" or "cpu". Returns the backend in use.
+   * Call before the first vtLoadPages.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vtSetBackend(id: number, backend: string, poolTexture: number): string;
+  /**
+   * Starts loading pages (asynchronously) into tiles of the BC7 pool texture. `requests` holds five numbers per page: texture, level, page x, page y, pool tile.
+   * Tile t sits at texel ((t % tilesPerRow) * 144, (t / tilesPerRow) * 144). Completed pages are reported by vtPoll.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vtLoadPages(id: number, poolTexture: number, tilesPerRow: number, requests: number[]): void;
+  /**
+   * Pages whose data reached the pool since the last call (at most `maxPages`); the uploads (through the staging texture) are recorded into the frame.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vtPoll(id: number, maxPages: number, stagingTexture: number): VtPageLoad[];
+  /** Number of page loads that were requested and not yet reported by vtPoll. */
+  vtPending(id: number): number;
+  /**
+   * Releases a container.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vtClose(id: number): void;
   /**
    * Creates the physics world (replaces an existing one). Units are metres, kilograms and seconds.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.

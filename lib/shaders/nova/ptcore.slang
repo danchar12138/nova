@@ -305,6 +305,11 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
     firstHitT = 1e4;
     bool inMedium = false;
     float3 sigmaA = float3(0, 0, 0);
+    // Caustics of the path tracers (Q11, ADR 0033): the shadow rays of next event estimation cannot reach the sun through glass, so a path whose last event was a
+    // refraction counts the sun's disc when it escapes into it (the photon map of the hybrid mode does that job where it is on: sc.env[0].caustic).
+    bool sunByHit = false;
+    const bool sunHits = f.sunRadiance.w > 0.0 && !causticMapOn(sc);
+    bool sawDiffuse = false;   // a vertex that is not a caster came before: what a caster there reflects is in the caustic map
     uint step = 0;                                   // every scattering event; `bounce` only counts those that use up the budget
     uint freeSteps = 0;
     const uint freeCap = kPtFreeStepsPerBounce * maxBounces;
@@ -314,6 +319,12 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         if (!traceClosest(sc, origin, dir, 1e30, rng, hit))
         {
             radiance += throughput * (step == 0 && cameraRay ? backgroundColor(sc, f, dir) : skyLight(sc, f, dir));
+            if (sunHits && sunByHit)
+            {
+                float cosSun = cos(max(f.sunDirection.w, 1e-4));
+                if (dot(dir, f.sunDirection.xyz) >= cosSun)
+                    radiance += throughput * f.sunRadiance.rgb / (2.0 * kPi * (1.0 - cosSun));
+            }
             if (step == 0)
             {
                 firstSky = true;
@@ -345,7 +356,9 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         if (bs.model == kModelHair)
             bs.diffuse = float3(0, 0, 0);
         // Direct light first (shadow rays), then the indirect bounce.
-        radiance += throughput * directLight(sc, b, h, f, rng) * h.s.occlusion;
+        radiance += throughput * directLightEx(sc, b, h, f, rng, !sawDiffuse, !sawDiffuse) * h.s.occlusion;
+        if (!isCausticCasterSurface(h.s))
+            sawDiffuse = true;
         // At the budget's end a smooth surface still gets one sample: a mirror like continuation goes on (free), anything else ends in the cache below.
         bool atLimit = bounce == maxBounces;
         bool chain = atLimit && freeSteps < freeCap && bs.alpha <= kPtSmoothAlpha;
@@ -430,6 +443,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         }
         else
             dir = l;
+        sunByHit = transmitted;
         if (transmitted)
         {
             if (h.fromInside)

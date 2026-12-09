@@ -122,6 +122,7 @@ Id makeId(uint32_t slot, uint32_t generation) { return (static_cast<uint64_t>(ge
 
 nvrhi::ResourceStates initialStateFor(uint32_t usage, bool texture) {
     if (texture) {
+        if (usage & TextureUsage::Streaming) return nvrhi::ResourceStates::Common;
         if (usage & TextureUsage::Sampled) return nvrhi::ResourceStates::ShaderResource;
         if (usage & TextureUsage::Storage) return nvrhi::ResourceStates::UnorderedAccess;
         if (usage & TextureUsage::RenderTarget) return nvrhi::ResourceStates::RenderTarget;
@@ -277,6 +278,7 @@ struct Gpu::Impl {
     // Built-in present blit.
     nvrhi::GraphicsPipelineHandle blitPipeline;
     nvrhi::GraphicsPipelineHandle blitPipelineHdr;
+    nvrhi::GraphicsPipelineHandle blitPipelineHdr10;   // R10G10B10A2 target (hdr=pq)
     nvrhi::FramebufferHandle blitFramebufferHdr;
     nvrhi::ITexture* blitFramebufferHdrTarget = nullptr;
     nvrhi::SamplerHandle blitSampler;
@@ -690,6 +692,11 @@ Result<std::unique_ptr<Gpu>> Gpu::create(const GpuDesc& desc) {
         auto builtHdr = d.buildPipeline(blitHdr);
         if (!builtHdr) return makeError(err::SHADER_1, "built-in HDR blit shader failed: " + builtHdr.error().message);
         d.blitPipelineHdr = blitHdr.graphicsPipeline;
+        PipelineRes blitHdr10 = blit;
+        blitHdr10.graphics.colorFormats = {"rgb10a2unorm"};
+        auto built10 = d.buildPipeline(blitHdr10);
+        if (!built10) return makeError(err::SHADER_1, "built-in HDR10 blit shader failed: " + built10.error().message);
+        d.blitPipelineHdr10 = blitHdr10.graphicsPipeline;
         auto sd = nvrhi::SamplerDesc().setAllFilters(true).setAllAddressModes(nvrhi::SamplerAddressMode::Clamp);
         d.blitSampler = d.device->createSampler(sd);
         auto slot = d.allocSamplerSlot();
@@ -718,6 +725,7 @@ void Gpu::shutdown() {
     d.blitFramebuffer = nullptr;
     d.blitPipeline = nullptr;
     d.blitPipelineHdr = nullptr;
+    d.blitPipelineHdr10 = nullptr;
     d.blitFramebufferHdr = nullptr;
     d.blitSampler = nullptr;
     d.resourceTable = nullptr;
@@ -982,6 +990,14 @@ void* Gpu::nativeBuffer(Id id) const {
     auto* b = d.findAs<BufferRes>(id);
     if (!b || !b->buffer) return nullptr;
     return b->buffer->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource).pointer;
+}
+
+void* Gpu::nativeTexture(Id id) const {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    auto* t = d.findAs<TextureRes>(id);
+    if (!t || !t->texture) return nullptr;
+    return t->texture->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource).pointer;
 }
 
 rhi::Device* Gpu::rhiDevice() const { return impl_->desc.device; }
@@ -1448,6 +1464,8 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                     inst.instanceMask = (c.flags[i] & 8u) ? 0x01 : 0x03;   // bit 0: every instance, bit 1: instances that cast shadows
                     inst.instanceContributionToHitGroupIndex = 0;
                     inst.flags = nvrhi::rt::InstanceFlags::None;
+                    // Bit 0 clear: rays that carry the cull flag skip the back faces of this instance (DXR's default front face is clockwise in its left handed frame, which is the
+                    // counter clockwise winding of the engine's meshes seen from outside); ray queries without that flag see both faces anyway.
                     if (c.flags[i] & 1u) inst.flags = inst.flags | nvrhi::rt::InstanceFlags::TriangleCullDisable;
                     if (c.flags[i] & 2u) inst.flags = inst.flags | nvrhi::rt::InstanceFlags::ForceOpaque;
                     if (c.flags[i] & 4u) inst.flags = inst.flags | nvrhi::rt::InstanceFlags::ForceNonOpaque;
@@ -1464,7 +1482,12 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
         } else if constexpr (std::is_same_v<T, CmdCopyTexture>) {
             nvrhi::ITexture* src = textureOf(c.src);
             nvrhi::ITexture* dst = textureOf(c.dst);
-            if (src && dst) cmd->copyTexture(dst, nvrhi::TextureSlice(), src, nvrhi::TextureSlice());
+            if (src && dst && c.region) {
+                nvrhi::TextureSlice from, to;
+                from.x = c.srcX; from.y = c.srcY; from.z = 0; from.width = c.width; from.height = c.height; from.depth = 1; from.mipLevel = c.srcMip; from.arraySlice = 0;
+                to.x = c.dstX; to.y = c.dstY; to.z = 0; to.width = c.width; to.height = c.height; to.depth = 1; to.mipLevel = c.dstMip; to.arraySlice = 0;
+                cmd->copyTexture(dst, to, src, from);
+            } else if (src && dst) cmd->copyTexture(dst, nvrhi::TextureSlice(), src, nvrhi::TextureSlice());
             else missing("copyTexture", src ? c.dst : c.src);
         } else if constexpr (std::is_same_v<T, CmdReadBuffer>) {
             nvrhi::IBuffer* src = bufferOf(c.buffer);
@@ -1563,7 +1586,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 blitFbTarget = colorTarget;
             }
             nvrhi::GraphicsState state;
-            state.pipeline = toHdr ? d.blitPipelineHdr : d.blitPipeline;
+            state.pipeline = toHdr ? (colorTarget->getDesc().format == nvrhi::Format::R10G10B10A2_UNORM ? d.blitPipelineHdr10 : d.blitPipelineHdr) : d.blitPipeline;
             state.framebuffer = blitFb;
             const nvrhi::TextureDesc& ct = colorTarget->getDesc();
             state.viewport.addViewportAndScissorRect(nvrhi::Viewport(static_cast<float>(ct.width), static_cast<float>(ct.height)));

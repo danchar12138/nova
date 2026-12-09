@@ -64,7 +64,7 @@
 ## 当前的限制（以代码为准）
 
 - **光栅模式**：虚拟网格不进 TLAS，所以光追阴影、光追反射和 DDGI 探针光线都看不到它（`renderer.ts` 只在 hybrid/pt 加入代理）。阴影贴图在任何模式下都看不到虚拟网格。
-- **hybrid 和 pt 模式**：经 `VirtualMesh.rayProxies(x, y, z)` 的代理进入加速结构（`rayOnly`，只被光线看到；DDGI 探针光线、辐射缓存、局部灯阴影都追踪这个 TLAS）。**每个实例按视角大小（包围球半径 / 到相机的距离，`rayLodAngles` 0.02 和 0.09，15% 滞后）选一级**：`rayLodTriangles` 默认 2048 / 16384 / 131072 个三角形（不超过容器里该网格的三角形数），每级一个实例化网格，首次用到才生成。`mesh.rayLodTriangles = [8192]` 回到单级。**`bake` 和 `bakeMeshes` 烘焙的容器有代理，`open` 打开的没有**。代理与簇层级仍有几何差（最近一级 13 万面对 26 万面的网格）；参考追踪器（`mode=reference`）用完整的源网格（`referenceMesh()`）。
+- **hybrid 和 pt 模式**：经 `VirtualMesh.rayProxies(x, y, z)` 的代理进入加速结构（`rayOnly`，只被光线看到；DDGI 探针光线、辐射缓存、局部灯阴影都追踪这个 TLAS）。**每个实例按视角大小（包围球半径 / 到相机的距离，`rayLodAngles` 0.02 和 0.09，15% 滞后）选一级**：`rayLodTriangles` 默认 2048 / 16384 / 131072 个三角形（不超过容器里该网格的三角形数），每级一个实例化网格，首次用到才生成。`mesh.rayLodTriangles = [8192]` 回到单级。**`bake` 和 `bakeMeshes` 烘焙的容器有代理，`open` 打开的没有**。代理与簇层级仍有几何差（最近一级 13 万面对 26 万面的网格）；参考追踪器（`mode=reference`）用完整的源网格（`referenceMesh()`）。代理是封闭不透明体，射线剔除它的背面（`rayCullBack`），所以代理比绘制表面略高的地方不会投自阴影；透射或透明材质的虚拟网格不剔除。
 - 运动的实例有自己的运动矢量（保留上一次打包的世界矩阵）；实例每次改动整体重新打包；没有软光栅、虚拟纹理、VRS。
 - 一次性被其他进程挤走 1 GB 以上显存会有约 0.4 秒卡顿（系统换页），逐步施压则没有（ADR 0011 第 10 条）。
 
@@ -83,6 +83,7 @@
 
 ## 相关文档
 
+- 位移烘焙（`VirtualGeometry.bakeDisplaced`）和虚拟纹理：`docs/howto/virtual-textures.md`
 - `docs/architecture/vgeo.md`、`docs/architecture/render.md`（虚拟化几何、EnvData 槽 19）
 - `docs/decisions/0011-p8-virtual-geometry.md`、`0013-p10-path-tracing.md`（代理）、`0019-post-1.0-fixes.md`
 - `docs/errors.md`（`NV-RENDER-0003`、`NV-ASSET-0001`、`NV-ASSET-0002`）、`docs/architecture/pitfalls.md`（48 到 51、54）

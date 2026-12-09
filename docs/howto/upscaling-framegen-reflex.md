@@ -73,7 +73,7 @@
 | `nova run ... windowed=1` 无效 | 只有 `nova bench` 认这个参数（pitfalls 57） | `nova run` 想开窗口就不要写 `headless=1` |
 | 动态分辨率不动 | `frameBudget` 为 0，或 GPU 时间已在预算死区内 | 先 `nova ctl perf.get` 看 `gpu_ms` |
 
-FSR 帧生成没有做（ADR 0008 第 4 条）；DLSS-G 在 HDR（scRGB）交换链上的行为未验证。
+FSR 帧生成没有做（ADR 0008 第 4 条）；DLSS-G 在 HDR 交换链（scRGB，或 `hdr=pq` 的 HDR10）上的行为未验证（本机显示器 HDR 关闭）。HDR 输出的配置（`hdr=on|pq`、`paperWhiteNits`、`peakNits`）见 `docs/architecture/post.md` 的“HDR 输出”。
 
 ## 相关文档
 

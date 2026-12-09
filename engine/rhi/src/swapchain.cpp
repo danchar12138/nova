@@ -126,7 +126,7 @@ Result<void> SwapChain::resize(uint32_t width, uint32_t height) {
     device_->waitIdle();
     buffers_.clear();
     device_->nvrhi()->runGarbageCollection();
-    HRESULT result = native_->swapChain->ResizeBuffers(bufferCount_, width, height, hdr_ ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM,
+    HRESULT result = native_->swapChain->ResizeBuffers(bufferCount_, width, height, hdr_ ? (pq_ ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R16G16B16A16_FLOAT) : DXGI_FORMAT_R8G8B8A8_UNORM,
                                                        tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
     if (FAILED(result)) {
         return makeError(err::GPU_4, "ResizeBuffers failed: " + hr(result));
@@ -147,23 +147,28 @@ bool SwapChain::displayIsHdr() const {
            desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
 }
 
-Result<void> SwapChain::enableHdr() {
-    if (hdr_) return {};
+Result<void> SwapChain::enableHdr(bool pq) {
+    if (hdr_ && pq_ == pq) return {};
     device_->waitIdle();
     buffers_.clear();
     device_->nvrhi()->runGarbageCollection();
-    HRESULT result = native_->swapChain->ResizeBuffers(bufferCount_, width_, height_, DXGI_FORMAT_R16G16B16A16_FLOAT,
-                                                       tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
+    const DXGI_FORMAT format = pq ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R16G16B16A16_FLOAT;
+    const char* what = pq ? "HDR10 (R10G10B10A2)" : "scRGB (RGBA16F)";
+    HRESULT result = native_->swapChain->ResizeBuffers(bufferCount_, width_, height_, format, tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
     if (FAILED(result)) {
         wrapBackBuffers();
-        return makeError(err::GPU_4, "ResizeBuffers to RGBA16F failed: " + hr(result));
+        return makeError(err::GPU_4, std::string("ResizeBuffers to ") + what + " failed: " + hr(result));
     }
-    result = native_->swapChain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709);
+    result = native_->swapChain->SetColorSpace1(pq ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 : DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709);
     if (FAILED(result)) {
-        return makeError(err::GPU_4, "SetColorSpace1(scRGB) failed: " + hr(result));
+        // Leave the chain in a usable SDR state.
+        native_->swapChain->ResizeBuffers(bufferCount_, width_, height_, DXGI_FORMAT_R8G8B8A8_UNORM, tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
+        wrapBackBuffers();
+        return makeError(err::GPU_4, std::string("SetColorSpace1 for ") + what + " failed: " + hr(result));
     }
     hdr_ = true;
-    log::info("gpu", "swap chain switched to scRGB (RGBA16F, linear Rec.709, 1.0 = 80 nits)");
+    pq_ = pq;
+    log::info("gpu", "swap chain switched to {}", pq ? "HDR10 (R10G10B10A2, ST.2084 PQ, Rec.2020)" : "scRGB (RGBA16F, linear Rec.709, 1.0 = 80 nits)");
     return wrapBackBuffers();
 }
 

@@ -18,6 +18,7 @@ import { VirtualMesh } from "../scene/virtualmesh";
 import { display, onFrame, renderConfig, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
 import { RadianceCache } from "./radiance_cache";
+import { Caustics, type CausticLight } from "./caustics";
 import { RestirGi } from "./restirgi";
 import { SubsurfaceScattering } from "./sss";
 import { VirtualGeometrySystem } from "./vgeo";
@@ -41,13 +42,14 @@ import { ForwardHaze } from "./haze";
 import { LightGrid, MAX_CULLED_LIGHTS, type LightCullingMode } from "./lights";
 import { installDefaultPostEffects } from "./post/index";
 import { HistogramExposure } from "./exposure";
+import { VirtualTextureSystem } from "./vtex";
 import { registerRenderParams, type RenderParamBinding } from "./renderparams";
 import { PerspectiveCamera } from "../scene/camera";
 import {
     FRAME_DATA_FLOATS, type GpuGeometry, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, isRefractive, packInstance,
 } from "./gpuscene";
 
-/** Three.js tone mapping constants 0 to 4 (values match Three.js; modes nova does not have fall back to ACES); assign one to `Renderer.toneMapping`. */
+/** Three.js tone mapping constants 0 to 4 (values match Three.js; modes nova does not have render as the ACES Hill fit); assign one to `Renderer.toneMapping`. */
 export const NoToneMapping = 0, LinearToneMapping = 1, ReinhardToneMapping = 2, CineonToneMapping = 3, ACESFilmicToneMapping = 4;
 /**
  * Three.js tone mapping constants 5 to 7 (Custom, AgX, Neutral); Custom is not implemented and renders as ACES.
@@ -59,13 +61,18 @@ export const NoToneMapping = 0, LinearToneMapping = 1, ReinhardToneMapping = 2, 
 export const CustomToneMapping = 5, AgXToneMapping = 6, NeutralToneMapping = 7;
 /**
  * nova's own tone mapping constant 8: the ACES 2.0 output transform (Hellwig JMh appearance model, tone scale on lightness, chroma compression and
- * gamut mapping; SDR, see docs/architecture/post.md). Not the default (that stays the Hill fit {@link ACESFilmicToneMapping}); a little costlier.
- * `nova.json` `"render": { "toneMapping": "aces2" }` and `nova ctl set render.toneMapping=aces2` select it too (names: aces, aces2, agx, neutral, linear).
+ * gamut mapping, see docs/architecture/post.md). **The default** since ADR 0034 (it keeps the hue of saturated highlights and does not clip them early; the Hill fit
+ * {@link ACESFilmicToneMapping} is the one to ask for to get the old look); about 0.3 ms dearer at 2560x1440. HDR outputs extend it with a shoulder to the display peak.
+ * `nova.json` `"render": { "toneMapping": "aces" }` and `nova ctl set render.toneMapping=aces` select the others (names: aces, aces2, agx, neutral, linear, none).
  *
  * @example
  * renderer.toneMapping = ACES2ToneMapping;
  */
 export const ACES2ToneMapping = 8;
+/** A luminance setting in nits from a config value or parameter: a finite number clamped to [min, max], else the fallback. */
+function clampNits(value: unknown, fallback: number, min: number, max: number): number {
+    return typeof value === "number" && Number.isFinite(value) ? Math.min(Math.max(value, min), max) : fallback;
+}
 /** The tone mapping names of `nova.json` and the `render.toneMapping` parameter, with their constants. */
 const TONE_MAPPING_NAMES: Record<string, number> = {
     aces: ACESFilmicToneMapping, aces2: ACES2ToneMapping, agx: AgXToneMapping, neutral: NeutralToneMapping, linear: LinearToneMapping, none: NoToneMapping,
@@ -166,6 +173,8 @@ interface MeshSlot {
     /** `mesh.castShadow` when packed. */
     caster: boolean;
     traced: boolean;
+    /** `mesh.rayCullBack` when packed. */
+    cullBack: boolean;
     materialIndex: number;
     flags: number;
     sphereCenter: { x: number; y: number; z: number };
@@ -186,7 +195,7 @@ export class Renderer {
     private scale = 1;
     private upscalerName: Upscaler = "taa";
     private qualityName: UpscalerQuality = "quality";
-    toneMapping: ToneMapping = TONE_MAPPING_NAMES[String(renderConfig.extra.toneMapping ?? renderConfig.extra.tonemapping ?? "aces").toLowerCase()] ?? ACESFilmicToneMapping;
+    toneMapping: ToneMapping = TONE_MAPPING_NAMES[String(renderConfig.extra.toneMapping ?? renderConfig.extra.tonemapping ?? "aces2").toLowerCase()] ?? ACES2ToneMapping;
     /** Multiplier applied to scene radiance before tone mapping (Three.js `toneMappingExposure`). */
     toneMappingExposure = 1;
     /**
@@ -234,6 +243,12 @@ export class Renderer {
     private readonly ptAccum = new PtAccumulator();
     /** The radiance cache the path tracer ends its paths in (`mode=pt`): `enabled`, voxel size, capacity… (ADR 0026). */
     readonly radianceCache = new RadianceCache();
+    /** The photon map of caustics (mirrors, polished metal, glass and water focusing the sun and the lamps onto diffuse surfaces; Q11, ADR 0033): automatic, only for scenes that have a caster. */
+    readonly caustics = new Caustics();
+    private causticWanted = false;
+    private causticEmitters = false;
+    private causticKey = Number.NaN;
+    private causticIdle = 0;
     /** ReSTIR GI: spatiotemporal reuse of the indirect bounce in `mode=hybrid` and `mode=pt` (ADR 0028). */
     readonly restirGi = new RestirGi();
     /**
@@ -367,10 +382,25 @@ export class Renderer {
     private prevJitter: [number, number] = [0, 0];
     /** Hdr output: true when the engine runs the HDR path (`hdr=on`, or an HDR10 display with `hdr=auto`). */
     readonly hdrOutput: boolean;
-    /** Diffuse white in nits for HDR output (ITU-R BT.2408 recommends 203). */
-    paperWhiteNits = 203;
-    /** Peak brightness in nits that HDR highlights roll off toward. */
-    peakNits = 1000;
+    /**
+     * Diffuse white in nits for HDR output (ITU-R BT.2408 recommends 203): where a scene luminance of 1.0 and the UI's white land. `nova.json` `"render": { "paperWhiteNits": 250 }`,
+     * `nova ctl set render.paperWhiteNits=250`. Takes effect on the next frame; exposure is not touched (the same exposure gives the same picture relative to paper white).
+     *
+     * @example
+     * renderer.paperWhiteNits = 300;   // a bright room: raise the paper white, keep the highlight headroom (peakNits / paperWhiteNits) in mind
+     */
+    paperWhiteNits = clampNits(renderConfig.extra.paperWhiteNits, 203, 20, 1000);
+    /**
+     * Peak brightness in nits that HDR highlights roll off toward (the HDR tone curve, `docs/architecture/post.md`). Default: the display's reported peak when it is in HDR10 mode,
+     * else 1000. `nova.json` `"render": { "peakNits": 1500 }` (or `"auto"`), `nova ctl set render.peakNits=1500`. Values at or below `paperWhiteNits` leave no headroom (the SDR curve).
+     *
+     * @example
+     * renderer.peakNits = 1500;   // an HDR display that reaches 1500 nits in a small highlight
+     */
+    peakNits = renderConfig.extra.peakNits === undefined || renderConfig.extra.peakNits === "auto"
+        ? (renderConfig.displayPeakNits >= 400 ? renderConfig.displayPeakNits : 1000) : clampNits(renderConfig.extra.peakNits, 1000, 80, 10000);
+    /** HDR output encoding of the run: "scrgb" (default with `hdr=on`) or "pq" (`hdr=pq`, HDR10 code values of Rec.2020, 16-bit PNG screenshots). */
+    readonly hdrFormat: "scrgb" | "pq" = renderConfig.hdrFormat;
     private dfg!: GpuTexture;
     private linearClamp!: GpuSampler;
     private frameBuffer: GpuBuffer | null = null;
@@ -407,6 +437,10 @@ export class Renderer {
     private readonly cullPlanes = new Float32Array((1 + CASCADES) * 24);
     /** Virtualized geometry (`VirtualMesh`): settings and statistics. */
     readonly virtualGeometry = new VirtualGeometrySystem();
+    /** Virtual textures (Q9, ADR 0032): the page pool shared by every renderer, its settings and statistics. */
+    readonly virtualTextures = VirtualTextureSystem.shared;
+    /** Runtime generated virtual textures (the terrain colour, `Terrain.virtualTexture`): the same system with its own pool of RGBA8 pages. */
+    readonly generatedVirtualTextures = VirtualTextureSystem.generated;
     private envBuffer: GpuBuffer | null = null;
     private readonly envData = new Float32Array(ENV_DATA_BYTES / 4);
     private environments!: EnvironmentCache;
@@ -478,13 +512,16 @@ export class Renderer {
         this.shadows = new CascadedShadows();
         this.envBuffer = createBuffer({ size: ENV_DATA_BYTES, stride: ENV_DATA_BYTES, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova env" });
         this.graph = new RenderGraph()
+            .custom("vtstream", () => { for (const system of VirtualTextureSystem.all) system.update(); })
             .custom("cull", () => this.runCull())
             .custom("shadows", () => this.runShadows())
             .custom("gi", () => this.runGi())
             .custom("visibility", () => this.runVisibility())
+            .custom("vtfeedback", () => this.runVtFeedback())
             .custom("ao", () => this.runAo())
             .custom("restir", () => this.runRestir())
             .custom("lightcull", () => this.runLightCull())
+            .custom("caustics", () => this.runCaustics())
             .custom("rcache", () => this.runRcache())
             .custom("resolve", () => this.runResolve())
             .custom("restirgi", () => this.runRestirGi())
@@ -530,11 +567,13 @@ export class Renderer {
                 this.denoiser = v;
             }, options: { description: "hybrid/pt denoiser: auto | rr | nrd" } },
             { name: "render.scale", get: () => this.renderScale, set: (v: number) => { this.renderScale = v; }, options: { min: 0.25, max: 1, step: 0.05, description: "fraction of the output resolution the scene renders at" } },
-            { name: "render.toneMapping", get: () => Object.keys(TONE_MAPPING_NAMES).find((k) => TONE_MAPPING_NAMES[k] === this.toneMapping) ?? "aces", set: (v: string) => {
+            { name: "render.toneMapping", get: () => Object.keys(TONE_MAPPING_NAMES).find((k) => TONE_MAPPING_NAMES[k] === this.toneMapping) ?? "aces2", set: (v: string) => {
                 const t = TONE_MAPPING_NAMES[String(v).toLowerCase()];
                 if (t === undefined) throw new NovaError("NV-CTL-0001", `render.toneMapping: expected ${Object.keys(TONE_MAPPING_NAMES).join(", ")}, got '${v}'`);
                 this.toneMapping = t;
-            }, options: { description: "tone mapping: aces (default, Hill fit) | aces2 (ACES 2.0 output transform) | agx | neutral | linear" } },
+            }, options: { description: "tone mapping: aces2 (default, ACES 2.0 output transform) | aces (Hill fit) | agx | neutral | linear | none" } },
+            { name: "render.paperWhiteNits", get: () => this.paperWhiteNits, set: (v: number) => { this.paperWhiteNits = clampNits(v, 203, 20, 1000); }, options: { min: 20, max: 1000, step: 1, description: "HDR output: luminance of diffuse white and the UI in nits (203 = BT.2408)" } },
+            { name: "render.peakNits", get: () => this.peakNits, set: (v: number) => { this.peakNits = clampNits(v, 1000, 80, 10000); }, options: { min: 80, max: 10000, step: 10, description: "HDR output: peak luminance in nits the highlights roll off toward" } },
             { name: "render.exposure", get: () => this.toneMappingExposure, set: (v: number) => { this.toneMappingExposure = v; }, options: { min: 0, max: 64, step: 0.1, description: "exposure multiplier before tone mapping" } },
             { name: "render.reflectionBounces", get: () => this.reflectionBounces, set: (v: number) => { this.reflectionBounces = Math.round(v); }, options: { min: 0, max: 16, step: 1, description: "segments of a traced reflection ray through smooth surfaces (mirror on mirror depth)" } },
             { name: "render.pt.bounces", get: () => this.pt.bounces, set: (v: number) => { this.pt.bounces = Math.round(v); }, options: { min: 1, max: 16, step: 1, description: "path tracer bounces after the first surface" } },
@@ -552,6 +591,7 @@ export class Renderer {
             flag("render.rtGi", () => this.rayTracedGi, (v) => { this.rayTracedGi = v; }, "ray traced diffuse bounce (hybrid mode)"),
             flag("render.sss", () => this.subsurface.enabled, (v) => { this.subsurface.enabled = v; }, "screen space subsurface scattering of skin (raster and hybrid)"),
             flag("render.restirGi", () => this.restirGi.enabled, (v) => { this.restirGi.enabled = v; }, "ReSTIR GI: spatiotemporal reuse of the indirect bounce (path tracing; hybrid too with restirGi.hybrid)"),
+            flag("render.caustics", () => this.caustics.enabled, (v) => { this.caustics.enabled = v; }, "caustic photon map (mirrors, metal, glass and water focusing light onto diffuse surfaces)"),
             flag("render.radianceCache", () => this.radianceCache.enabled, (v) => { this.radianceCache.enabled = v; }, "path tracer radiance cache (paths end in a world-space cache instead of being cut off)"),
             flag("render.pt.accumulate", () => this.pt.accumulate, (v) => { this.pt.accumulate = v; }, "path tracer static accumulation"),
             flag("render.frustumCulling", () => this.frustumCulling, (v) => { this.frustumCulling = v; }, "GPU frustum culling"),
@@ -863,6 +903,7 @@ export class Renderer {
         this.refraction.dispose();
         this.ssr.dispose();
         this.radianceCache.dispose();
+        this.caustics.dispose();
         this.restirGi.dispose();
         this.subsurface.dispose();
         this.resources.dispose();
@@ -985,7 +1026,7 @@ export class Renderer {
             layoutHash = (Math.imul(layoutHash, 31) + mesh.id) | 0;
             layoutHash = (Math.imul(layoutHash, 31) + material.id * 7 + material.version) | 0;
             layoutHash = (Math.imul(layoutHash, 33) ^ (mesh.geometry.version * 131 + mesh.geometry.id)) | 0;
-            layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0) | (mesh.rayOnly ? 4 : 0) | (mesh.traced ? 0 : 8) | (mesh.shadowFromProxy ? 16 : 0))) | 0;
+            layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0) | (mesh.rayOnly ? 4 : 0) | (mesh.traced ? 0 : 8) | (mesh.shadowFromProxy ? 16 : 0) | (mesh.rayCullBack ? 32 : 0))) | 0;
             if (instanced) layoutHash = (Math.imul(layoutHash, 33) ^ instanced.count) | 0;
         }
         const layoutSignature = `${layoutHash}:${total}:${drawables.length}`;
@@ -1068,7 +1109,7 @@ export class Renderer {
                 let prev = this.prevWorlds.get(mesh.id);
                 if (!prev) { prev = mesh.matrixWorld.elements.slice(); this.prevWorlds.set(mesh.id, prev); }
                 const slot: MeshSlot = {
-                    start: n, count, version: mesh.worldVersion, moving: false, geo, forward, opaque: !forward && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, traced: mesh.traced, materialIndex: slotOfMaterial.get(mesh.material.id)!,
+                    start: n, count, version: mesh.worldVersion, moving: false, geo, forward, opaque: !forward && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, traced: mesh.traced, cullBack: mesh.rayCullBack, materialIndex: slotOfMaterial.get(mesh.material.id)!,
                     flags: mesh.rayOnly ? 0 : (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 | (mesh.traced ? 0 : mesh.shadowFromProxy ? INSTANCE_PROXIED_CASTER : INSTANCE_UNTRACED_CASTER) : 0), sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
                     parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
                 };
@@ -1253,6 +1294,7 @@ export class Renderer {
             }
         }
         this.localShadowCasters = shadowCasters;
+        this.causticWanted = this.prepareCaustics(drawables, lightFloats, lightCount, sun);
         if (this.hybridLike) {
             this.restirDI.update(lightClouds, drawables.filter((m) => {
                 const mat = m.material as unknown as EmissiveMaterial;
@@ -1335,6 +1377,7 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[21] = this.ao.radius;
         new Uint32Array(this.envData.buffer)[22] = Math.max(1, Math.floor(this.pt.bounces));
         new Uint32Array(this.envData.buffer)[26] = this.hybridLike ? this.radianceCache.tableIndex : 0xffffffff;
+        new Uint32Array(this.envData.buffer)[30] = this.causticWanted ? this.caustics.tableIndex : 0xffffffff;
         new Uint32Array(this.envData.buffer)[27] = Math.max(0, Math.min(16, Math.floor(this.reflectionBounces)));
         new Uint32Array(this.envData.buffer)[20] = this.hybridLike && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         this.sssOn = this.sssActive;
@@ -1453,6 +1496,15 @@ export class Renderer {
         }
     }
 
+    /** Virtual textures: marks the pages the visible pixels need (nova/vt_feedback), before the resolve pass samples them. */
+    private runVtFeedback(): void {
+        if (this.modeName === "reference" || !this.hasGeometry) return;
+        for (const system of VirtualTextureSystem.all) {
+            if (!system.active) continue;
+            system.feedback({ frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, visibility: this.visibility, env: this.envBuffer! }, [this.renderWidth, this.renderHeight], this.frameIndex);
+        }
+    }
+
     private runVisibility(): void {
         if (this.modeName === "reference") return;
         const virtual = this.virtualGeometry.active;
@@ -1483,7 +1535,7 @@ export class Renderer {
     private updateAccel(): void {
         const reference = this.modeName === "reference";   // the reference traces everything (untraced foliage included)
         if (this.refMeshesStamp !== this.sceneChanges) {
-            this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.geo, opaque: slot.opaque, caster: slot.caster, traced: reference || slot.traced }));
+            this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.geo, opaque: slot.opaque, caster: slot.caster, traced: reference || slot.traced, cullBack: slot.cullBack }));
             this.refMeshesStamp = this.sceneChanges;
         }
         // Deforming meshes (skinned, morphed) rewrite their vertices every frame: the BLASes of those are refitted.
@@ -1605,6 +1657,68 @@ export class Renderer {
     private runLightCull(): void {
         if (!this.lightGridActive) return;
         this.lightGrid.build(this.frameBuffer!, this.lightBuffer!, this.lightGridLights, [this.renderWidth, this.renderHeight], this.lightGridProjection, this.lightGridNear, this.lightGridFar);
+    }
+
+    /** Finds the casters and builds the photon emitters of this frame; true when the caustic map has something to do (the shaders then find it through EnvData.caustic). */
+    private prepareCaustics(drawables: Mesh[], lightFloats: Float32Array, lightCount: number, sun: DirectionalLight | null): boolean {
+        const c = this.caustics;
+        const reference = this.modeName === "reference";
+        const rt = SceneAccel.supported && (this.modeName !== "raster" || this.rayTracedReflections || this.rayTracedShadows);
+        if (!c.enabled || !rt || this.instanceCount === 0 || !this.perspectiveOrReference(reference)) {
+            if (++this.causticIdle > 120) c.dispose();
+            this.causticEmitters = false;
+            return false;
+        }
+        const lightUints = new Uint32Array(lightFloats.buffer, lightFloats.byteOffset, lightFloats.length);
+        const scene = (): import("./caustics").CausticScene => {
+            const lights: CausticLight[] = [];
+            for (let i = 0; i < lightCount; i++) {
+                const o = i * LIGHT_FLOATS, type = lightUints[o + 7]!;
+                if (type > 1) continue;
+                lights.push({
+                    index: i, position: [lightFloats[o]!, lightFloats[o + 1]!, lightFloats[o + 2]!], color: [lightFloats[o + 4]!, lightFloats[o + 5]!, lightFloats[o + 6]!], range: lightFloats[o + 3]!,
+                    spot: type === 1, direction: [lightFloats[o + 8]!, lightFloats[o + 9]!, lightFloats[o + 10]!], cosOuter: lightFloats[o + 11]!, cosInner: lightFloats[o + 12]!,
+                });
+            }
+            let toSun: [number, number, number] | null = null;
+            if (sun) { const d = sun.getLightDirection().negate(); toSun = [d.x, d.y, d.z]; }
+            return {
+                sun: sun && toSun ? { toSun, color: [sun.color.r * sun.intensity, sun.color.g * sun.intensity, sun.color.b * sun.intensity] } : null,
+                lights, spheres: { store: this.instStore, stride: INSTANCE_FLOATS, offset: 44, count: this.instanceCount },
+            };
+        };
+        const lightStamp = (): number => {
+            let h = 2166136261;
+            const mix = (v: number): void => { h = Math.imul(h ^ v, 16777619) >>> 0; };
+            for (let i = 0; i < lightCount * LIGHT_FLOATS; i++) mix(lightUints[i]!);
+            if (sun) { const d = sun.getLightDirection(); mix(Math.round(d.x * 1e5)); mix(Math.round(d.y * 1e5)); mix(Math.round(d.z * 1e5)); mix(Math.round(sun.intensity * 1e3)); }
+            return h;
+        };
+        this.causticEmitters = c.update(drawables, this.sceneChanges, scene, lightStamp, reference);
+        if (this.causticEmitters) this.causticIdle = 0;
+        else if (++this.causticIdle > 120) c.dispose();
+        return this.causticEmitters;
+    }
+
+    private perspectiveOrReference(reference: boolean): boolean { return reference || this.hasGeometry; }
+
+    /** Caustic map: photons from the lights through the mirrors, metals and glass of the scene, merged with the history, before the passes that read it. */
+    private runCaustics(): void {
+        if (!this.causticWanted) return;
+        const reference = this.modeName === "reference";
+        const live = this.causticEmitters && (reference || this.traceActive || this.modeName === "pt");
+        this.caustics.prepare(live, reference);
+        if (!live) return;
+        this.ensureDfg();
+        this.environments.build();
+        if (reference) {
+            this.updateAccel();
+            if (this.referenceKey !== this.causticKey) { this.causticKey = this.referenceKey; this.caustics.reset(); }
+        }
+        this.caustics.run({
+            frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
+            dfg: this.dfg, linearClamp: this.linearClamp, tlas: this.accel.tlas,
+        }, this.frameIndex);
     }
 
     /** Whether the radiance cache feeds the path tracer this frame. */
@@ -1869,7 +1983,7 @@ export class Renderer {
         if (!this.uiLayer || !this.uiPipeline) return;
         this.uiPipeline.dispatchThreads({ scene: this.hudlessTarget(false), ui: this.uiLayer, output: this.canvas.uav, size: [this.width, this.height], outputMode: 0, paperWhiteNits: 203 }, [this.width, this.height]);
         if (this.canvasHdr) {
-            this.uiPipeline.dispatchThreads({ scene: this.hudlessTarget(true), ui: this.uiLayer, output: this.canvasHdr.uav, size: [this.width, this.height], outputMode: 1, paperWhiteNits: this.paperWhiteNits }, [this.width, this.height]);
+            this.uiPipeline.dispatchThreads({ scene: this.hudlessTarget(true), ui: this.uiLayer, output: this.canvasHdr.uav, size: [this.width, this.height], outputMode: this.hdrFormat === "pq" ? 2 : 1, paperWhiteNits: this.paperWhiteNits }, [this.width, this.height]);
         }
     }
 
@@ -1955,9 +2069,9 @@ export class Renderer {
             input: source, output: (this.uiLayer ? this.hudlessTarget(false) : this.canvas).uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, peakNits: 203, frame: this.modeName === "reference" ? 0 : this.frameIndex,
         }, [this.width, this.height]);
         if (this.canvasHdr) {
-            // scRGB (linear Rec.709, 1.0 = 80 nits) for the HDR display path and the EXR screenshot.
+            // scRGB (linear Rec.709, 1.0 = 80 nits) for the HDR display path and the EXR screenshot, or HDR10 PQ code values of Rec.2020 (hdr=pq).
             this.tonemapPipeline.dispatchThreads({
-                input: source, output: (this.uiLayer ? this.hudlessTarget(true) : this.canvasHdr).uav, size: [this.width, this.height], mode, outputMode: 1, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits, frame: this.modeName === "reference" ? 0 : this.frameIndex,
+                input: source, output: (this.uiLayer ? this.hudlessTarget(true) : this.canvasHdr).uav, size: [this.width, this.height], mode, outputMode: this.hdrFormat === "pq" ? 2 : 1, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits, frame: this.modeName === "reference" ? 0 : this.frameIndex,
             }, [this.width, this.height]);
         }
         if (this.postResult) {

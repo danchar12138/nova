@@ -28,7 +28,7 @@ struct EnvData
     uint reflectBounces;    // ray traced reflections: segments of a mirror on mirror chain (0 = off, 1 = one hit, see nova/rtreflect)
     uint sss0;              // uav index of the screen space subsurface scattering targets the resolve pass fills (nova/sss): irradiance and view distance, kInvalid when off
     uint sss1;              // uav index of the skin albedo and mean free path target
-    uint pad0;
+    uint caustic;           // srv index of the caustic map table (nova/caustic), kInvalid when unused
     uint pad1;
 };
 

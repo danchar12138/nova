@@ -1,0 +1,16 @@
+{
+  "name": "virtual-textures",
+  "entry": "src/main.ts",
+  "window": {
+    "width": 1280,
+    "height": 720,
+    "title": "50 Virtual textures"
+  },
+  "golden": {
+    "frame": 120,
+    "flip_max": 0.02,
+    "args": [
+      "res=1280x720"
+    ]
+  }
+}

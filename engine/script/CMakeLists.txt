@@ -21,6 +21,8 @@ add_library(nova_script STATIC
   src/api_asset.cpp
   src/api_vgeo.cpp
   src/vg_directstorage.cpp
+  src/api_vtex.cpp
+  src/vt_directstorage.cpp
   src/api_physics.cpp
   src/api_nav.cpp
   src/api_anim.cpp

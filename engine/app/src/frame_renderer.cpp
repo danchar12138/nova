@@ -71,8 +71,9 @@ Result<void> FrameRenderer::createTargets(uint32_t width, uint32_t height) {
     staging_ = nv->createStagingTexture(colorDesc(width, height, nvrhi::Format::RGBA8_UNORM, "screenshot staging"),
                                         nvrhi::CpuAccessMode::Read);
     if (desc_.hdr) {
-        hdrColor_ = nv->createTexture(colorDesc(width, height, nvrhi::Format::RGBA16_FLOAT, "scene color hdr"));
-        stagingHdr_ = nv->createStagingTexture(colorDesc(width, height, nvrhi::Format::RGBA16_FLOAT, "hdr staging"),
+        const nvrhi::Format hdrFormat = desc_.hdrPq ? nvrhi::Format::R10G10B10A2_UNORM : nvrhi::Format::RGBA16_FLOAT;
+        hdrColor_ = nv->createTexture(colorDesc(width, height, hdrFormat, "scene color hdr"));
+        stagingHdr_ = nv->createStagingTexture(colorDesc(width, height, hdrFormat, "hdr staging"),
                                                nvrhi::CpuAccessMode::Read);
     }
     if (!color_ || !staging_ || (desc_.hdr && (!hdrColor_ || !stagingHdr_))) {
@@ -197,7 +198,10 @@ Result<void> FrameRenderer::readback(bool half, const std::filesystem::path& bas
     }
     Result<void> result;
     std::filesystem::path path = base;
-    if (half) {
+    if (half && desc_.hdrPq) {
+        path += ".pq.png";
+        result = writePngHdr10(path, width_, height_, static_cast<const uint32_t*>(mapped), static_cast<uint32_t>(pitch));
+    } else if (half) {
         path += ".exr";
         result = writeExrHalf(path, width_, height_, static_cast<const uint16_t*>(mapped), static_cast<uint32_t>(pitch));
     } else {

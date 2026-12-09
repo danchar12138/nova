@@ -15,6 +15,11 @@ namespace nova {
 Result<void> writePng(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint8_t* rgba,
                       uint32_t rowPitchBytes);
 
+/// Writes an HDR10 screenshot: `rgb10a2` holds R10G10B10A2 pixels (R in the low bits, ST.2084 PQ code values of Rec.2020 RGB, as scanned out by an HDR10 swap chain),
+/// rowPitchBytes apart. The result is a 16-bit RGB PNG (each 10-bit code expanded to 16 bits by bit replication, so full scale stays full scale) with a
+/// `cICP` chunk (primaries 9 = BT.2020, transfer 16 = PQ, matrix 0, full range), which HDR aware viewers use to show it correctly.
+Result<void> writePngHdr10(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint32_t* rgb10a2, uint32_t rowPitchBytes);
+
 /// Writes interleaved R,G,B,A IEEE half floats (rowPitchBytes apart) as a single-part, uncompressed scanline EXR.
 Result<void> writeExrHalf(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint16_t* rgba,
                           uint32_t rowPitchBytes);

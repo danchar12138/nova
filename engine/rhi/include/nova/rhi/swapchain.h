@@ -54,10 +54,13 @@ public:
 
     uint32_t width() const { return width_; }
     uint32_t height() const { return height_; }
-    nvrhi::Format format() const { return hdr_ ? nvrhi::Format::RGBA16_FLOAT : nvrhi::Format::RGBA8_UNORM; }
-    /// Switches the buffers to scRGB (RGBA16F, linear Rec.709, 1.0 = 80 nits) so HDR content is composed by the OS. Waits for the GPU.
-    Result<void> enableHdr();
+    nvrhi::Format format() const { return hdr_ ? (pq_ ? nvrhi::Format::R10G10B10A2_UNORM : nvrhi::Format::RGBA16_FLOAT) : nvrhi::Format::RGBA8_UNORM; }
+    /// Switches the buffers to scRGB (RGBA16F, linear Rec.709, 1.0 = 80 nits) so HDR content is composed by the OS, or with `pq` to
+    /// HDR10 (R10G10B10A2, ST.2084 PQ code values, Rec.2020 primaries, full range). Waits for the GPU.
+    Result<void> enableHdr(bool pq = false);
     bool hdr() const { return hdr_; }
+    /// True when the buffers are HDR10 (PQ) rather than scRGB; only meaningful when hdr().
+    bool pq() const { return pq_; }
     DisplayInfo displayInfo() const;
     bool tearingSupported() const { return tearing_; }
     /// True if the output the window is on currently displays HDR10 (PQ).
@@ -79,6 +82,7 @@ private:
     uint32_t bufferCount_ = 3;
     bool tearing_ = false;
     bool hdr_ = false;
+    bool pq_ = false;
 };
 
 }  // namespace nova::rhi

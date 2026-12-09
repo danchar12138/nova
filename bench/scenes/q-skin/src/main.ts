@@ -8,7 +8,7 @@
 // bench/reference/q-skin-<view>.png (reference tracer, 16384 spp), made by tools/nova_tools/quality_suite.py --scene skin --make-reference.
 // View flags (after a dash): `live` no accumulation (temporal stability), `nosss` skin without the subsurface, `bN` path tracer bounces.
 import {
-    DirectionalLight, EyeMaterial, Hair, HairMaterial, Mesh, MeshStandardMaterial, PerspectiveCamera, Renderer, Scene, SkinMaterial, createEyeballGeometry, createHumanoid,
+    ACESFilmicToneMapping, DirectionalLight, EyeMaterial, Hair, HairMaterial, Mesh, MeshStandardMaterial, PerspectiveCamera, Renderer, Scene, SkinMaterial, createEyeballGeometry, createHumanoid,
     createIrisTexture, createPoreNormalMap, createSkyTexture, createTearMeniscus, renderConfig, sdf, sdfToGeometry, HEAD_CENTER, HEAD_RADII,
 } from "nova";
 import type { Sdf } from "nova";
@@ -110,6 +110,7 @@ scene.add(sun);
 if (flags.includes("nosun")) sun.intensity = 0;                  // diagnostics: sky only
 if (flags.includes("nosky")) scene.environmentIntensity = 0;     // diagnostics: sun only
 renderer.toneMappingExposure = 1.4;
+renderer.toneMapping = ACESFilmicToneMapping;   // the references were made with the Hill fit; pinned so the comparison measures the lighting model, not the default tone mapper (ADR 0034)
 
 const camera = new PerspectiveCamera(view === "eye" ? 18 : 28, renderer.width / renderer.height, 0.02, 50);
 const [cx, cy, cz] = HEAD_CENTER;

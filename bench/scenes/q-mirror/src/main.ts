@@ -4,17 +4,34 @@
 //   chrome    chrome spheres on a brushed metal floor (roughness 0.25) in front of coloured walls: sphere in floor in sphere, a rough hit inside a smooth reflection.
 //   glass     a mirror wall behind a glass sphere and a glass box, a chrome ball and a diffuse floor: the mirror shows the glass, the glass refracts the mirror.
 //   gallery   a corner of two mirrors above a polished floor with a rough gold sphere (0.35), a copper sphere (0.15) and a chrome ball: rough metal in mirrors.
+//   caustic-chrome, caustic-mirror, caustic-glass, caustic-pool: the conditions the views above avoid (Q11, ADR 0033), restored: the chrome view with the full 5 lux sun, the
+//             corridor with a sun that is not parallel to the mirrors (its reflection falls on the floor and the far mirror) and a lamp, glass bodies in a low sun
+//             that focus it on a floor, and a pool whose wavy water surface (a refractive mesh) throws a network of focus lines on the tiles of its bottom.
 // Flags (`view=corridor-<flag>`): `live` keeps the path tracer from accumulating (temporal stability), `bN` sets the path tracer's bounces to N, `rbN` sets
-// the hybrid reflection depth (renderer.reflectionBounces; 0 = the old single hit), `refbN` sets the reference tracer's `maxBounces` (convergence check of the reference).
+// the hybrid reflection depth (renderer.reflectionBounces; 0 = the old single hit), `refbN` sets the reference tracer's `maxBounces` (convergence check of the reference),
+// `linear` renders without a tone curve (measurements), `sunN` (caustic-pool) sets the sun to N/10 lux (a dim sun keeps the brute force's fireflies below the 8 bit clip), `nocaustic` turns the caustic map off (the path tracers then find caustics with random paths), `pathonly` also lifts the reference's firefly clamp: brute force caustics for the cross check of the map.
+// `cellN` sets the caustic map's finest cell to N mm, `phN` its photons per frame to N * 1024 and `hisN` its history to N frames, `lodN` its fine-cell distance to N m (tuning).
 // Everything is code-generated and deterministic. References: bench/reference/q-mirror-<view>.png (reference tracer, 16384 spp).
-import { BoxGeometry, CylinderGeometry, DirectionalLight, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SphereGeometry, TorusGeometry, createSkyTexture, renderConfig } from "nova";
+import { LinearToneMapping, BoxGeometry, CylinderGeometry, DirectionalLight, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, PointLight, Renderer, Scene, SphereGeometry, TorusGeometry, createSkyTexture, renderConfig } from "nova";
 
 const renderer = new Renderer();
 const scene = new Scene();
-const [viewName, ...flags] = renderConfig.view.split("-");
-const view = ["chrome", "glass", "gallery"].includes(viewName) ? viewName : "corridor";
+const [viewHead, ...viewRest] = renderConfig.view.split("-");
+const viewName = viewHead === "caustic" ? `caustic-${viewRest[0] ?? "chrome"}` : viewHead!;
+const flags = viewHead === "caustic" ? viewRest.slice(1) : viewRest;
+const view = ["chrome", "glass", "gallery", "caustic-chrome", "caustic-mirror", "caustic-glass", "caustic-pool", "caustic-flat"].includes(viewName) ? viewName : "corridor";
 for (const f of flags) {
-    if (f === "live") renderer.pt.accumulate = false;
+    if (f === "nocaustic") renderer.caustics.enabled = false;
+    else if (f === "pathonly") { renderer.caustics.enabled = false; renderer.reference.maxRadiance = 0; }
+    else if (/^cell\d+$/.test(f)) renderer.caustics.cellSize = Number(f.slice(4)) / 1000;
+    else if (/^ph\d+$/.test(f)) renderer.caustics.photons = Number(f.slice(2)) * 1024;
+    else if (/^his\d+$/.test(f)) renderer.caustics.history = Number(f.slice(3));
+    else if (f === "lodneg") renderer.caustics.lodDistance = -1;   // TEMP experiment
+    else if (/^lod\d+$/.test(f)) renderer.caustics.lodDistance = Number(f.slice(3));
+    else if (/^st\d+$/.test(f)) renderer.caustics.staleFrames = Number(f.slice(2));
+    else if (/^cap\d+$/.test(f)) renderer.caustics.capacity = Number(f.slice(3)) * 1024;
+    else if (f === "linear") renderer.toneMapping = LinearToneMapping;
+    else if (f === "live") renderer.pt.accumulate = false;
     else if (/^b\d+$/.test(f)) renderer.pt.bounces = Number(f.slice(1));
     else if (/^rb\d+$/.test(f)) renderer.reflectionBounces = Number(f.slice(2));
     else if (/^refb\d+$/.test(f)) renderer.reference.maxBounces = Number(f.slice(4));
@@ -125,6 +142,92 @@ if (view === "corridor") {
     ball(0.35, 2.7, 0.35, -1.5, matte(0x3050c0, 0.35));
     camera.position.set(1.0, 1.3, 5.2);
     camera.lookAt(-0.1, 0.8, -1);
+} else if (view === "caustic-chrome") {
+    // The chrome view as it was first built (the sun at 5 lux throws the light of the chrome spheres onto the walls and the floor), but with a satin tile floor:
+    // a rough metal floor (0.25) is not a diffuse receiver, and the sun's glossy bounce on it is global illumination, not a caustic (docs/known-gaps.md).
+    sun([-0.45, 0.6, 0.55], 5);
+    floor(matte(0xa8a8b0, 0.25));
+    box(14, 4, 0.3, 0, 2, -5, matte(0xc05030, 0.7));
+    box(0.3, 4, 10, -6, 2, 0, matte(0x3060b0, 0.7));
+    box(0.3, 4, 10, 6, 2, 0, matte(0x40a050, 0.7));
+    ball(0.9, -1.6, 0.9, -0.5, chrome);
+    ball(0.6, 0.9, 0.6, 0.6, chrome);
+    ball(0.45, 2.4, 0.45, -1.4, metal(0xd4a050, 0.08));
+    const ring = place(new Mesh(new TorusGeometry(0.7, 0.18, 24, 64), matte(0xe0d040, 0.4)), -3.2, 0.2, 1.2);
+    ring.rotation.x = -Math.PI / 2;
+    camera.position.set(1.2, 1.1, 5.6);
+    camera.lookAt(-0.3, 0.7, -0.5);
+} else if (view === "caustic-mirror") {
+    // The corridor (without its end wall: open to the sky) with a sun that shines into it at an angle: the left mirror throws a patch of sun on the floor and the right mirror. A lamp at the
+    // open end behind the camera lights it too (a point light has a glow of its own in the images, which the mirrors would show; here it is outside every image).
+    sun([0.45, 0.7, 0.55], 6);
+    checker(10, 1, 0xd0c8b8, 0x585048);
+    const left = box(0.1, 3.2, 12, -2, 1.6, 0, mirror);
+    const right = box(0.1, 3.2, 12, 2, 1.6, 0, mirror);
+    right.rotation.y = (2 * Math.PI) / 180;
+    left.rotation.y = 0;
+    ball(0.55, -0.6, 0.55, -1.0, matte(0xc02820, 0.35));
+    box(0.8, 0.8, 0.8, 0.9, 0.4, -2.2, matte(0x28a040, 0.5)).rotation.y = 0.5;
+    const lamp = new PointLight(0xffe0b0, 60);
+    lamp.position.set(0.3, 2.8, 6.6);
+    lamp.castShadow = true;
+    scene.add(lamp);
+    camera.position.set(0.3, 1.7, 5.0);
+    camera.lookAt(-0.2, 0.2, -1.5);
+} else if (view === "caustic-glass") {
+    // Glass bodies on a floor in a low sun from behind them: the sphere focuses it into a bright spot and the box into a bar of light on the floor in front of them; a chrome ball throws a soft patch.
+    sun([0.35, 0.5, -0.8], 6);
+    checker(10, 1, 0xd8d0c0, 0x706858);
+    ball(0.8, -0.5, 0.8, 0.0, glassMat);
+    box(0.9, 1.4, 0.9, 1.5, 0.7, -0.4, glassMat).rotation.y = 0.6;
+    ball(0.45, 0.6, 0.45, 1.3, chrome);
+    ball(0.35, -2.4, 0.35, 0.9, matte(0xc02820, 0.35));
+    camera.position.set(0.6, 1.5, 5.0);
+    camera.lookAt(0.6, 0.4, -0.2);
+} else if (view === "caustic-flat") {
+    // The analytic check of the caustic map (ADR 0033): one flat mirror and a plain floor. The sun's reflection adds R x the direct sun to the floor where it lands (the reflected ray has the
+    // same angle to the floor as the sun), R the mirror's reflectance: (patch - lit floor) / (lit floor - shadow) = R, measured with the flag `linear`.
+    sun([0.5, 0.6, 0.1], flags.includes("sun0") ? 0 : 2);   // `sun0`: the same scene without the sun (what the sky alone does)
+    floor(matte(0xcccccc, 0.9));
+    if (flags.includes("water")) {
+        // `water`: a flat water sheet (5 x 5 m, ior 1.33) 0.8 m above the floor instead of the mirror (small: the map holds a limited number of voxels, see `capacity`): the floor gets the sun's flux less the Fresnel loss, whatever the index is.
+        const sheet = new Mesh(new PlaneGeometry(5, 5), new MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.0, transmission: 1, ior: 1.33, thickness: 0.0 }));
+        sheet.rotation.x = -Math.PI / 2;
+        sheet.position.y = 0.8;
+        sheet.castShadow = sheet.receiveShadow = true;
+        scene.add(sheet);
+    } else box(0.1, 3, 10, -2, 1.5, 0, mirror);
+    camera.position.set(2.5, 5.5, 5.0);
+    camera.lookAt(0.5, 0, 0);
+} else if (view === "caustic-pool") {
+    // A pool: tiles on the bottom, a wavy water surface 0.8 m above them (a refractive sheet, index 1.33) and a low sun. The waves are a sum of sines, deterministic.
+    const sunFlag = flags.find((f) => /^sun\d+$/.test(f));
+    sun([0.25, 0.75, 0.45], sunFlag ? Number(sunFlag.slice(3)) / 10 : 6);   // `sun0`: the sky alone
+    renderer.caustics.cellSize = 0.025;   // water makes fine focus lines: a finer voxel than the default (0.03) for a sharper network
+    checker(8, 0.5, 0xd8e0e8, 0x7898b0);
+    const water = new PlaneGeometry(8, 8, 200, 200);
+    const pos = water.getAttribute("position")!;
+    const waves: [number, number, number, number, number][] = [[0.8, 0.3, 0.020, 7.1, 0.0], [-0.6, 0.9, 0.012, 11.3, 1.3], [0.1, -1.0, 0.016, 5.3, 2.1], [0.7, -0.7, 0.007, 17.0, 0.7], [-1.0, -0.2, 0.006, 23.0, 2.9]];
+    for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), y = pos.getY(i);
+        let h = 0;
+        if (!flags.includes("flat")) for (const [dx, dy, amp, k, ph] of waves) h += amp * Math.sin((dx * x + dy * y) * k + ph);   // `flat`: no waves (the energy check)
+        pos.setXYZ(i, x, y, h);
+    }
+    water.computeVertexNormals();
+    water.computeBoundingBox();
+    water.computeBoundingSphere();
+    const sheet = new Mesh(water, new MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.0, transmission: 1, ior: 1.33, thickness: 0.0 }));
+    sheet.rotation.x = -Math.PI / 2;
+    sheet.position.y = 0.8;
+    sheet.castShadow = sheet.receiveShadow = true;
+    scene.add(sheet);
+    box(8.4, 1.0, 0.2, 0, 0.5, -4.1, matte(0xb89870, 0.8));
+    box(0.2, 1.0, 8.4, -4.1, 0.5, 0, matte(0xb89870, 0.8));
+    box(0.2, 1.0, 8.4, 4.1, 0.5, 0, matte(0xb89870, 0.8));
+    ball(0.35, -1.0, 0.35, -1.0, matte(0xc02820, 0.35));
+    camera.position.set(0.5, 3.4, 4.2);
+    camera.lookAt(0.0, 0.0, -0.6);
 } else {
     sun([0.3, 0.8, 0.5], 4);
     floor(metal(0x9a9aa2, 0.04), 30);

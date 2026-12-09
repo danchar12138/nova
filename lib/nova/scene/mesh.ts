@@ -23,6 +23,12 @@ export class Mesh extends Object3D {
      * supplement does not draw it again (the shadow maps of the raster and path modes without ray traced sun shadows still do). Set by `Vegetation`.
      */
     shadowFromProxy = false;
+    /**
+     * Rays (every ray of the ray traced features) skip the back faces of this mesh: it is a closed, opaque stand-in whose surface differs a little from the
+     * surface that was drawn (`VirtualMesh` stand-ins). A ray that starts on the drawn surface below the stand-in's surface then leaves through the
+     * back of the stand-in without hitting it, instead of shadowing the surface with it. Never set it on transmissive or single triangle meshes.
+     */
+    rayCullBack = false;
 
     constructor(geometry: BufferGeometry = new BufferGeometry(), material: Material = new MeshStandardMaterial()) {
         super();

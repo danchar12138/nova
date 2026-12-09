@@ -7,6 +7,8 @@ import nova.lightfn;
 import nova.lightshadow;
 import nova.matfx;
 import nova.weatherfx;
+import nova.caustic;
+import nova.vtex;
 
 /// Everything a ray needs: the scene buffers and the TLAS (all bindless handles of the caller's parameter block).
 struct RtScene
@@ -51,6 +53,8 @@ float4 sampleSlot0(MaterialData m, uint slot, float2 uv, float4 fallback)
 {
     if (m.tex[slot] == kInvalid)
         return fallback;
+    if (vtIsVirtual(m.tex[slot]))
+        return vtSample(m.tex[slot], m.sampler[slot], matSlotUv(m, slot, uv), float2(0, 0), float2(0, 0));
     return texture2D(m.tex[slot]).SampleLevel(samplerState(m.sampler[slot]), matSlotUv(m, slot, uv), 0.0);
 }
 
@@ -94,7 +98,8 @@ bool traceClosest(RtScene sc, float3 origin, float3 dir, float tMax, inout Rng r
     ray.TMin = 0.0;
     ray.TMax = tMax;
     RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline(tlas, RAY_FLAG_NONE, 0xff, ray);
+    // Instances without TriangleCullDisable (closed stand-ins, Mesh.rayCullBack) lose their back faces; every other instance is two sided.
+    q.TraceRayInline(tlas, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xff, ray);
     while (q.Proceed())
     {
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
@@ -123,7 +128,7 @@ bool occludedMask(RtScene sc, float3 origin, float3 dir, float tMax, uint mask, 
     ray.TMin = 0.0;
     ray.TMax = tMax;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(tlas, RAY_FLAG_NONE, mask, ray);
+    q.TraceRayInline(tlas, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask, ray);
     while (q.Proceed())
     {
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
@@ -312,10 +317,38 @@ float3 backgroundColor(RtScene sc, FrameData f, float3 dir)
     return f.background.a > 0.0 ? f.background.rgb : float3(0.0, 0.0, 0.0);
 }
 
-// Light arriving at the surface from the sun and the local lights, with shadow rays. `b` is the BSDF at the surface.
+/// The caustic map (nova/caustic) is running this frame.
+bool causticMapOn(RtScene sc)
+{
+    uint table = sc.env[0].caustic;
+    if (table == kInvalid)
+        return false;
+    StructuredBuffer<uint> t = DescriptorHandle<StructuredBuffer<uint>>(uint2(table, 0));
+    return t[3] != 0u;
+}
+
+/// A surface the photon pass follows (nova/caustic_photons): glass and water, or a mirror like metal. Its reflections and refractions of the lights are in the
+/// caustic map, so the next event estimation must not find them a second time.
+bool isCausticCasterSurface(Surface s)
+{
+    return s.transmission > 0.5 || (s.metalness > 0.5 && s.roughness <= kCausticMaxRoughness);
+}
+
+// Light arriving at the surface from the sun and the local lights, with shadow rays. `b` is the BSDF at the surface. With the caustic map on, a caster
+// does not collect light (the map holds what reaches the diffuse surfaces through it).
 float3 directLight(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rng rng)
 {
+    return directLightEx(sc, b, h, f, rng, false, false);
+}
+
+/// directLight; `casterLight` true keeps the sun and the lamps on a caster even with the caustic map on (the camera sees their glints in a mirror it looks at
+/// directly, which no photon carries to the eye); `crisp` true reads the caustic map bilinearly (the surface the camera sees), false with one randomly
+/// placed voxel (light that is bounced on, or seen in a mirror: the noise is averaged by what consumes it).
+float3 directLightEx(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rng rng, bool casterLight, bool crisp)
+{
     float3 color = float3(0, 0, 0);
+    if (!casterLight && isCausticCasterSurface(h.s) && causticMapOn(sc))
+        return color;
     float3 origin = offsetOrigin(h.position, h.s.geometricNormal);
     bool hair = b.model == kModelHair;   // fibres are lit from both sides (TT) and start their shadow rays outside the cylinder
     if (f.sunRadiance.w > 0.0)
@@ -330,6 +363,16 @@ float3 directLight(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rn
         float3 l = normalize(t * (sinT * cos(phi)) + bt * (sinT * sin(phi)) + axis * cosT);
         if ((hair || dot(l, h.s.geometricNormal) > 0.0) && !occluded(sc, hair ? hairRayOrigin(h.position, h.s.tangent, h.s.modelParams.w, l) : origin, l, 1e6, rng))
             color += evalDirect(b, l, f.sunRadiance.rgb);
+    }
+    if (!hair && b.diffuse.x + b.diffuse.y + b.diffuse.z > 1e-4 && causticMapOn(sc))
+    {
+        // Caustics (nova/caustic): the light the photon pass brought to this surface through mirrors and glass, which no shadow ray can find.
+        CausticView caustics = causticViewFromTable(sc.env[0].caustic);
+        float3 irradiance;
+        bool found = crisp ? caustics.lookup(f, h.position, h.s.geometricNormal, irradiance)
+                           : caustics.lookupStochastic(f, h.position, h.s.geometricNormal, float2(nextFloat(rng), nextFloat(rng)), irradiance);
+        if (found)
+            color += b.diffuse * irradiance / kPi;
     }
     uint count = f.lightCount;
     if (count == 0)

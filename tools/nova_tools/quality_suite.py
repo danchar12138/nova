@@ -6,7 +6,7 @@ reference images in bench/reference/q-gi-<view>.png, plus the energy error of th
     python tools/nova_tools/quality_suite.py --make-reference [views] # (re)render the 16384 spp references (slow)
     python tools/nova_tools/quality_suite.py --flags nocache          # view flags (see bench/scenes/q-gi/src/main.ts): live, bN, nocache
     python tools/nova_tools/quality_suite.py --scene lights           # Q-Lights: 64 shadow-casting spot lights (views plaza, court; flags live, lN, bN)
-    python tools/nova_tools/quality_suite.py --scene mirror           # Q-Mirror: mirror on mirror reflections (views corridor, chrome, glass, gallery; flags live, bN, rbN)
+    python tools/nova_tools/quality_suite.py --scene mirror           # Q-Mirror: mirror on mirror reflections (views corridor, chrome, glass, gallery, caustic-chrome, caustic-mirror, caustic-glass, caustic-pool; flags live, bN, rbN, nocaustic, pathonly)
     python tools/nova_tools/quality_suite.py --scene foliage          # Q-Foliage: plants and virtual meshes in reflections, GI and local light shadows (views mirror, lamp, bleed, dapple, rock, rock2; flags live, old, bN, r0, lodN)
     python tools/nova_tools/quality_suite.py --scene skin             # Q-Skin: head with subsurface skin, eyes and strand hair (views face, eye, hair, profile; flags live, nosss, bN)
     python tools/nova_tools/quality_suite.py --windowed               # DLSS + ray reconstruction (needs a display), hybrid/pt
@@ -29,11 +29,13 @@ from nova_tools.accept_p1 import decode_png, pixel  # noqa: E402
 from nova_tools.engine_run import flip_compare, run_engine  # noqa: E402
 
 SCENES = {"gi": ("q-gi", ["room", "leak", "corridor"]), "lights": ("q-lights", ["plaza", "court"]), "skin": ("q-skin", ["face", "eye", "hair", "profile"]),
-          "mirror": ("q-mirror", ["corridor", "chrome", "glass", "gallery"]), "foliage": ("q-foliage", ["mirror", "lamp", "bleed", "dapple", "rock", "rock2"])}
+          "mirror": ("q-mirror", ["corridor", "chrome", "glass", "gallery", "caustic-chrome", "caustic-mirror", "caustic-glass", "caustic-pool"]), "foliage": ("q-foliage", ["mirror", "lamp", "bleed", "dapple", "rock", "rock2"])}
 # Pass limits of Q-Skin (docs/roadmap-quality.md Q4/Q5), mean FLIP against the reference per view in raster and hybrid: skin 0.05, hair 0.08.
 LIMITS = {"skin": {"face": 0.05, "eye": 0.05, "profile": 0.05, "hair": 0.08}}
 # Pass limit of Q-Foliage (docs/roadmap-quality.md Q3): mean FLIP against the reference per view in hybrid.
 LIMITS["foliage"] = {v: 0.08 for v in SCENES["foliage"][1]}
+# Pass limit of Q11 (docs/roadmap-quality.md, ADR 0033): the four caustic views of q-mirror, mean FLIP against the reference in hybrid.
+LIMITS["mirror"] = {v: 0.08 for v in SCENES["mirror"][1] if v.startswith("caustic-") and v != "caustic-flat"}
 PROJECT = REPO / "bench" / "scenes" / "q-gi"
 SCENE = "q-gi"
 FURNACE = REPO / "bench" / "scenes" / "furnace"

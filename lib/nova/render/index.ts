@@ -4,6 +4,7 @@ export {
     NoToneMapping, LinearToneMapping, ReinhardToneMapping, CineonToneMapping, ACESFilmicToneMapping, CustomToneMapping, AgXToneMapping, NeutralToneMapping, ACES2ToneMapping,
 } from "./renderer";
 export { createSkyTexture, type SkyOptions } from "./environment";
+export { pqEncode, pqDecode, rec709ToRec2020, rec2020ToRec709, neutralCurve, hdrToneCurve, HDR_KNEE, type ToneMode, type Rgb } from "./hdr";
 export { ReferenceTracer } from "./reference";
 export type { ReferenceInputs } from "./reference";
 export { SceneAccel } from "./accel";
@@ -24,3 +25,5 @@ export { IesProfile, parseIes } from "./ies";
 export { LightGrid, MAX_CULLED_LIGHTS, type LightCullingMode } from "./lights";
 export { Atmosphere, AerialPerspective, type TimeOfDayOptions, type MoonLightOptions, type SkyInputs } from "./atmosphere";
 export { VolumetricFog, FogVolume, MAX_FOG_VOLUMES, type FogVolumeOptions, type FogInputs } from "./fog";
+export { VirtualTextureSystem, VirtualTextureSettings, type VirtualTextureStats } from "./vtex";
+export { Caustics, isCausticCaster, CAUSTIC_MAX_ROUGHNESS, type CausticStats, type CausticBox, type CausticLight, type CausticScene } from "./caustics";

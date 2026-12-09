@@ -589,6 +589,10 @@ float3 hairEval(HairSetup hs, float3 l)
     return fsum;
 }
 
+/// The sun's share of the multiple scattering of a head of hair (the part of the hair model that the rasterizer and the hybrid mode do not trace): color
+/// `baseColor ^ kHairSunMsPow` (more passes through the fibres saturate it), weight `kHairSunMsScale`. Fitted against the 8 bounce reference (ADR 0029, round 3).
+static const float kHairSunMsPow = 0.6;
+static const float kHairSunMsScale = 0.7;
 void evalHairLobes(BsdfInputs b, float3 l, out float3 diffuse, out float3 specular)
 {
     HairSetup hs = hairSetup(b);
@@ -596,7 +600,8 @@ void evalHairLobes(BsdfInputs b, float3 l, out float3 diffuse, out float3 specul
     // The multiple scattering of a dense head of hair as a diffuse term (Kajiya-Kay: the fibre's cross section toward the light): the paths of the path
     // tracers do this for real, so there it is switched off (ptSurfaceLighting).
     float sinL = clamp(dot(hs.t, l), -1.0, 1.0);
-    diffuse = b.diffuse * (sqrt(max(1.0 - sinL * sinL, 0.0)) / kPi);
+    float3 ms = b.hairMs > 0.0 ? pow(saturate(b.hairColor), kHairSunMsPow) * kHairSunMsScale : float3(0, 0, 0);
+    diffuse = ms * (sqrt(max(1.0 - sinL * sinL, 0.0)) / kPi);
 }
 
 // ---- eye (shading model 3): the light the cornea focuses on the iris ---------------------------------------------------------------------------

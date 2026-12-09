@@ -27,6 +27,7 @@
 | [render-modes-and-denoisers.md](render-modes-and-denoisers.md) | 光栅、混合、路径追踪的选择；降噪器与调试视图 |
 | [slang-shaders-and-materials.md](slang-shaders-and-materials.md) | 写 Slang 材质、自定义后处理、计算管线 |
 | [virtual-geometry.md](virtual-geometry.md) | 虚拟化几何体的烘焙、流送与显存预算 |
+| [virtual-textures.md](virtual-textures.md) | 虚拟纹理（文件和地形）、烘焙位移进虚拟几何 |
 | [performance-and-vram.md](performance-and-vram.md) | 测性能、找瓶颈、控制显存 |
 | [gpu-device-removed-and-validation.md](gpu-device-removed-and-validation.md) | 验证层报错、设备被移除（DRED）怎么查 |
 

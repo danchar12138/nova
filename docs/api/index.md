@@ -1,6 +1,6 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 500 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 533 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
 
 ## `anim.ts`
 
@@ -71,6 +71,12 @@
 | `compressTexture` | function | Block-compresses an rgba8 texture you made yourself (`DataTexture`, `bakeTexture`, a canvas readback) in place: the texture gets its whole mip chain… |
 | `HDRLoader` | class | Loads a Radiance `.hdr` image as an equirectangular environment map (RGBA32F, linear). |
 | `RGBELoader` | const | Three.js name of {@link HDRLoader}. |
+
+## `assets/virtualtextures.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `residentMaterial` | function | The same procedural material as `VirtualTextureSet.bake` makes, as ordinary resident textures (BC7 colour and ORM, BC5 normal, full mip chain): the f… |
 
 ## `audio.ts`
 
@@ -297,6 +303,12 @@
 | `TerrainHeight` | class | The height of the terrain as a function of x and z: a heightmap of continents and mountains sampled at 4 m (computed once, bilinear) plus fine detail… |
 | `terrainColor` | function | The terrain layer blend (height, slope = 1 - normal.y, position): returns an sRGB color. |
 | `Terrain` | class | The terrain object. |
+
+## `fx/terrainvt.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `TerrainPageGenerator` | class | Generates the pages of a terrain colour virtual texture of `texels` x `texels` (a power of two from 128) covering the whole terrain. |
 
 ## `fx/trails.ts`
 
@@ -588,6 +600,18 @@
 | `Atmosphere` | class | Physically based atmosphere: sky, sun disc, stars, moon, aerial perspective and sky lighting. |
 | `AerialPerspective` | class | The post effect that applies the aerial perspective of an {@link Atmosphere} (named "aerial-perspective" in `renderer.effects`). |
 
+## `render/caustics.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `CAUSTIC_MAX_ROUGHNESS` | const | Roughness up to which a metal is a caster (a smoother one is lit by photons; a rougher one by the sun's next event estimate); equals `kCausticMaxRoug… |
+| `CausticBox` | interface | An axis aligned box (meters, world space) of a caster. |
+| `CausticLight` | interface | A point or spot light as the photon sources see it (the index is the light's place in the renderer's light buffer). |
+| `CausticScene` | interface | What `Caustics.update` needs of the scene. |
+| `CausticStats` | interface | The statistics of the caustic map (`renderer.caustics.stats`). |
+| `isCausticCaster` | function | Whether a material makes a mesh a caster: a mirror like metal (`metalness` > 0.5, `roughness` ≤ 0.15) or a transmissive material (`transmission` > 0.… |
+| `Caustics` | class | The photon map of caustics (`renderer.caustics`): active in `mode=hybrid`, in `mode=raster` with ray tracing and in the path tracers (`pt`, `referenc… |
+
 ## `render/ddgi.ts`
 
 | 名字 | 种类 | 说明 |
@@ -650,6 +674,20 @@
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `ForwardHaze` | class | The table of shader resources the forward pass reads to apply fog and aerial perspective (layout: nova/forward.slang `applyHaze`). |
+
+## `render/hdr.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `Rgb` | type | A linear RGB triple. |
+| `pqEncode` | function | The ST.2084 (PQ) inverse EOTF: absolute luminance to the code value of an HDR10 signal. |
+| `pqDecode` | function | The ST.2084 (PQ) EOTF: the code value of an HDR10 signal to absolute luminance. |
+| `rec709ToRec2020` | function | Linear Rec.709 (sRGB primaries) to linear Rec.2020 (ITU-R BT.2087 matrix); white stays white, saturated Rec.709 colours land inside the Rec.2020 gamu… |
+| `rec2020ToRec709` | function | Linear Rec.2020 to linear Rec.709; the inverse of {@link rec709ToRec2020}. |
+| `ToneMode` | type | Tone mapping mode numbers of tonemap.slang (`mode`), in the order of the shader: 0 none, 1 ACES (Hill fit), 2 AgX, 3 Khronos PBR Neutral, 4 ACES 2.0. |
+| `neutralCurve` | function | The neutral axis of the SDR tone operator: the display fraction (1 = the display's white, which HDR shows at paper white) of a grey of scene luminanc… |
+| `HDR_KNEE` | const | The scene luminance below which the HDR output is the SDR picture unchanged (`knee` of tonemap.slang). |
+| `hdrToneCurve` | function | The HDR tone curve on the neutral axis: display fraction (1 = paper white) of a grey of scene luminance `y` for a display that reaches `headroom` tim… |
 
 ## `render/hybrid.ts`
 
@@ -787,7 +825,7 @@
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
-| `NoToneMapping` | const | Three.js tone mapping constants 0 to 4 (values match Three.js; modes nova does not have fall back to ACES); assign one to `Renderer.toneMapping`. |
+| `NoToneMapping` | const | Three.js tone mapping constants 0 to 4 (values match Three.js; modes nova does not have render as the ACES Hill fit); assign one to `Renderer.toneMap… |
 | `CustomToneMapping` | const | Three.js tone mapping constants 5 to 7 (Custom, AgX, Neutral); Custom is not implemented and renders as ACES. |
 | `ACES2ToneMapping` | const | nova's own tone mapping constant 8: the ACES 2.0 output transform (Hellwig JMh appearance model, tone scale on lightness, chroma compression and gamu… |
 | `ToneMapping` | type | A tone mapping mode: one of the Three.js constants such as {@link ACESFilmicToneMapping}, assigned to `Renderer.toneMapping`. |
@@ -847,6 +885,14 @@
 | `VirtualGeometryStats` | interface | What the last completed frame did (read back about two frames late). |
 | `VirtualGeometrySystem` | class | Runtime of virtualized geometry: streams cluster pages into a GPU pool, culls and selects clusters on the GPU and rasterizes them into the visibility… |
 
+## `render/vtex.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `VirtualTextureSettings` | class | Settings of the virtual texture system (`renderer.virtualTextures.settings`). |
+| `VirtualTextureStats` | interface | What the system did (about three frames late, see `feedback`). |
+| `VirtualTextureSystem` | class | The virtual texture runtime: one per process (`VirtualTextureSystem.shared`, also `renderer.virtualTextures`). |
+
 ## `save.ts`
 
 | 名字 | 种类 | 说明 |
@@ -874,6 +920,16 @@
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `Decal` | class | A decal: the box `width` x `height` x `depth` meters around the object's position projects `map` along its local -Z axis onto every opaque surface in… |
+
+## `scene/displace.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `HeightImage` | interface | A height field as an image: `data` holds `width * height * channels` values, 0..255 for a Uint8Array and 0..1 for anything else. |
+| `HeightFunction` | type | Height 0..1 (or any number: the displacement is `(height - bias) * scale`) at a uv and at the position the vertex had before it moved. |
+| `DisplaceOptions` | interface | Options of {@link displaceGeometry}. |
+| `DisplaceStats` | interface | What {@link displaceGeometry} did (`stats` of the result, for tests and logs). |
+| `displaceGeometry` | function | Subdivides `source` until no edge is longer than `options.maxEdge` (a split edge gets the same new vertex in both triangles that share it, so there a… |
 
 ## `scene/geometries.ts`
 
@@ -989,6 +1045,18 @@
 | `VirtualMeshInfo` | interface | Summary of one mesh of a container. |
 | `VirtualGeometry` | class | A container (`.nvg`) of meshes stored as cluster hierarchies: every mesh is a DAG of clusters of up to 128 triangles whose coarser levels are simplif… |
 | `VirtualMesh` | class | Instances of one mesh of a {@link VirtualGeometry}. |
+
+## `scene/virtualtexture.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `VirtualTextureGenerator` | interface | Produces the pages of a runtime generated virtual texture (the terrain colour, see `Terrain.virtualTexture`) instead of reading them from a baked con… |
+| `VirtualTextureSource` | interface | One procedural PBR material to bake (or a source image): see {@link VirtualTextureSet.bake}. |
+| `VirtualMaterialMaps` | interface | The three maps of a procedural material of a set (see {@link VirtualTextureSet.material}). |
+| `VirtualTexture` | class | A texture whose pages are streamed in on demand: assign it to `material.map`, `normalMap`, `roughnessMap`/`metalnessMap`, `aoMap` or `emissiveMap` li… |
+| `VtHandle` | class |  |
+| `VirtualTextureSet` | class | A container of virtual textures (a `.nvt` file under `.nova/`): BC7 pages of 128 x 128 texels with the whole mip pyramid, baked once and streamed by… |
+| `isVirtualTexture` | function | True for a {@link VirtualTexture}. |
 
 ## `scene/worldpartition.ts`
 

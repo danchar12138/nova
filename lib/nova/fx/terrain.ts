@@ -8,7 +8,9 @@ import { MeshStandardMaterial } from "../scene/material";
 import { Mesh } from "../scene/mesh";
 import { Object3D } from "../scene/object3d";
 import { DataTexture, Texture } from "../scene/texture";
+import { VirtualTexture } from "../scene/virtualtexture";
 import type { Camera } from "../scene/camera";
+import { TerrainPageGenerator } from "./terrainvt";
 
 function hash2(ix: number, iz: number, seed: number): number {
     let h = Math.imul(ix, 374761393) ^ Math.imul(iz, 668265263) ^ Math.imul(seed, 2147483647);
@@ -62,6 +64,12 @@ export interface TerrainOptions {
     heightScale?: number;
     /** Sea level offset: this much is subtracted from the heights, so more of the terrain is under water at `y = 0`. Default 0. */
     seaOffset?: number;
+    /**
+     * {@link Terrain} only: draws the terrain colour from one GPU virtual texture for the whole terrain (a power of two of 4 texels per meter, 16384 x 16384 for the
+     * default 4 km) whose 128 x 128 pages the GPU generates when the screen needs them, instead of a CPU generated 128 x 128 texture per chunk: sharper close
+     * up, no CPU cost, a fixed 64 MB page pool (`renderer.generatedVirtualTextures.settings.poolMB`). Default false.
+     */
+    virtualTexture?: boolean;
 }
 
 /**
@@ -79,6 +87,13 @@ export class TerrainHeight {
     private readonly grid: Float32Array;
     private readonly res: number;
     private readonly cell: number;
+
+    /** @internal The 4 m heightmap (`gridRes` x `gridRes` heights, `gridCell` meters apart from the corner (-size/2, -size/2)): the GPU terrain colour reads it. */
+    get gridData(): Float32Array { return this.grid; }
+    /** @internal */
+    get gridRes(): number { return this.res; }
+    /** @internal */
+    get gridCell(): number { return this.cell; }
 
     constructor(options: TerrainOptions = {}) {
         this.size = options.size ?? 4096;
@@ -220,6 +235,8 @@ export class Terrain extends Object3D {
     private readonly detailNormal: Texture;
     private frame = 0;
     private readonly seed: number;
+    /** The GPU virtual texture of the terrain colour (null unless the terrain was made with `virtualTexture: true`): shared by every chunk, its uv are world positions. */
+    readonly virtualTexture: VirtualTexture | null = null;
     /** Maximum number of chunks kept (hidden ones are freed least recently used first). */
     maxChunks = 600;
     private maxLevel: number;
@@ -231,6 +248,19 @@ export class Terrain extends Object3D {
         this.seed = this.height.seed;
         this.maxLevel = Math.max(0, Math.min(LEVELS - 1, Math.ceil(Math.log2(this.height.size / BASE_SIZE)) ));
         this.detailNormal = this.makeDetailNormal();
+        if (options.virtualTexture) {
+            let texels = 1024;
+            while (texels < this.height.size * 4 && texels < 32768) texels *= 2;
+            const generator = new TerrainPageGenerator(this.height, texels, this.seed).useColor((x, z) => {
+                const h = this.height.heightAt(x, z);
+                return terrainColor(this.height, x, z, h, this.height.normalAt(x, z, 4)[1], this.seed);
+            });
+            const paged = Math.log2(texels / 128) + 1;
+            const vt = new VirtualTexture(null, 0, texels, texels, 1, paged, generator);   // sRGB, clamped at the edges
+            vt.wrapS = vt.wrapT = "clamp";
+            vt.name = "terrain colour";
+            this.virtualTexture = vt;
+        }
     }
 
     /** Height of the terrain at a position (same function the chunks are built from). */
@@ -319,7 +349,7 @@ export class Terrain extends Object3D {
                 const l = Math.hypot(hx, 1, hz);
                 pos.set([x, h, z], v * 3);
                 nor.set([-hx / l, 1 / l, -hz / l], v * 3);
-                uv.set([i / CELLS, j / CELLS], v * 2);
+                uv.set(this.virtualTexture ? [(x + this.height.size / 2) / this.height.size, (z + this.height.size / 2) / this.height.size] : [i / CELLS, j / CELLS], v * 2);
             }
         }
         const indices: number[] = [];
@@ -355,12 +385,16 @@ export class Terrain extends Object3D {
         const material = new MeshStandardMaterial({ color: 0x6a7a45, roughness: 0.95, metalness: 0 });
         material.detailNormalMap = this.detailNormal;
         material.detailNormalScale = level <= 2 ? 0.9 : 0.5;
-        material.detailNormalTiling = Math.max(1, Math.round(s / this.detailTile));
+        material.detailNormalTiling = this.virtualTexture ? Math.max(1, Math.round(this.height.size / this.detailTile)) : Math.max(1, Math.round(s / this.detailTile));
+        if (this.virtualTexture) {
+            material.map = this.virtualTexture;
+            material.color.setRGB(1, 1, 1);
+        }
         const mesh = new Mesh(geometry, material);
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         this.add(mesh);
-        const chunk: Chunk = { key: `${level}:${ix}:${iz}`, level, ix, iz, mesh, material, textured: false, lastUsed: this.frame };
+        const chunk: Chunk = { key: `${level}:${ix}:${iz}`, level, ix, iz, mesh, material, textured: this.virtualTexture !== null, lastUsed: this.frame };
         this.chunks.set(chunk.key, chunk);
         this.stats.built++;
         return chunk;

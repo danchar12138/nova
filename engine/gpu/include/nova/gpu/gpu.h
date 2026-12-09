@@ -40,7 +40,7 @@ namespace BufferUsage {
 enum : uint32_t { Storage = 1, Vertex = 2, Index = 4, Indirect = 8, CopySrc = 16, CopyDst = 32, AccelInput = 64, Streaming = 128 };  // AccelInput: vertex/index data of a ray tracing BLAS
 }
 namespace TextureUsage {
-enum : uint32_t { Sampled = 1, Storage = 2, RenderTarget = 4, DepthStencil = 8, CopySrc = 16, CopyDst = 32 };
+enum : uint32_t { Sampled = 1, Storage = 2, RenderTarget = 4, DepthStencil = 8, CopySrc = 16, CopyDst = 32, Streaming = 64 };  // Streaming: DirectStorage writes into it, so it rests in the COMMON state between command lists
 }
 
 // @struct
@@ -167,7 +167,8 @@ struct CmdDraw {
     std::vector<Id> reads, writes;
 };
 struct CmdCopyBuffer { Id src; Id dst; uint64_t srcOffset; uint64_t dstOffset; uint64_t size; };
-struct CmdCopyTexture { Id src; Id dst; };
+/// Copies the whole texture, or (`region`) the `width` x `height` texels at (srcX, srcY) of mip `srcMip` to (dstX, dstY) of mip `dstMip` (block aligned for BC formats).
+struct CmdCopyTexture { Id src; Id dst; bool region = false; uint32_t srcX = 0, srcY = 0, dstX = 0, dstY = 0, width = 0, height = 0, srcMip = 0, dstMip = 0; };
 struct CmdReadBuffer { Id buffer; uint64_t offset; uint64_t size; uint64_t ticket; };
 struct CmdReadTexture { Id texture; uint64_t ticket; };
 struct CmdBuildAccel { Id as; bool top = false; bool update = false; std::vector<float> transforms; std::vector<Id> blas; std::vector<uint32_t> ids, flags; };
@@ -298,6 +299,8 @@ public:
     /// The ID3D12Resource of a buffer (nullptr when the id is unknown). Buffers created with BufferUsage::Streaming rest in the COMMON state between
     /// command lists, so DirectStorage can write them.
     void* nativeBuffer(Id id) const;
+    /// The ID3D12Resource of a texture, or null when the id is not a live texture.
+    void* nativeTexture(Id id) const;
     /// Marks a resource as surviving script hot reloads (see beginGeneration).
     Result<void> setPersistent(Id id, bool persistent);
 

@@ -13,6 +13,7 @@ import nova.vgeo;
 import nova.surface;
 import nova.hybrid;
 import nova.restirgi;
+import nova.caustic;
 #ifdef NOVA_RT
 import nova.rtscene;
 import nova.rtreflect;
@@ -351,6 +352,14 @@ void main(uint3 id : SV_DispatchThreadID)
 #endif
         HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow,
                                               sunRay, true, restirDiffuse, restirSpecular, giSample);
+        if (!glass && p.env[0].caustic != kInvalid && hs.diffuseAlbedo.x + hs.diffuseAlbedo.y + hs.diffuseAlbedo.z > 1e-4)
+        {
+            // Caustics (nova/caustic): light that mirrors and glass bring to this surface; crisp, like the traced sun (the map is averaged over frames already).
+            CausticView caustics = causticViewFromTable(p.env[0].caustic);
+            float3 irradiance;
+            if (caustics.lookup(f, position, geometricNormal, irradiance))
+                hs.emission += hs.diffuseAlbedo * irradiance / kPi;
+        }
         if (glass)
         {
             hs.diffuse = float3(0, 0, 0);
@@ -432,5 +441,17 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     }
     float3 color = shadeSurface(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow, sunRay);
+    if (p.env[0].caustic != kInvalid && s.transmission <= 0.0)
+    {
+        CausticView caustics = causticViewFromTable(p.env[0].caustic);
+        float3 irradiance;
+        if (caustics.lookup(f, position, geometricNormal, irradiance))
+        {
+            Texture2D<float4> cDfg = p.dfg;
+            SamplerState cSampler = p.linearClamp;
+            BsdfInputs cb = makeBsdf(s, viewDir, cDfg, cSampler);
+            color += (cb.diffuse + cb.fmsEms) * irradiance / kPi;
+        }
+    }
     p.output[id.xy] = float4(color * exposure, 1.0);
 }

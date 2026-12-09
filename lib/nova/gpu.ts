@@ -38,6 +38,8 @@ export const TextureUsage = {
     DepthStencil: 8,
     CopySrc: 16,
     CopyDst: 32,
+    /** A texture that DirectStorage writes into (the virtual texture page pool): it rests in the COMMON state between command lists. */
+    Streaming: 64,
 } as const;
 
 // ---- shared base: lifetime tracking -------------------------------------------------------------------------------

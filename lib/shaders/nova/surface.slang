@@ -7,6 +7,7 @@ import nova.decals;
 import nova.vgeo;
 import nova.matfx;
 import nova.weatherfx;
+import nova.vtex;
 
 struct Barycentrics
 {
@@ -43,6 +44,8 @@ float4 sampleSlot(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duv
 {
     if (m.tex[slot] == kInvalid)
         return fallback;
+    if (vtIsVirtual(m.tex[slot]))
+        return vtSample(m.tex[slot], m.sampler[slot], matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
     return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
 }
 

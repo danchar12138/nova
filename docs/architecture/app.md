@@ -14,7 +14,8 @@
 | `adapter=auto\|discrete\|integrated\|<索引>` | 适配器选择（见 platform.md） |
 | `res=WxH`、`window=windowed\|borderless\|fullscreen` | 分辨率与窗口模式 |
 | `validation=0\|1\|gbv` | 调试层模式；显式请求但不可用时退出码 4 |
-| `hdr=auto\|on\|off`、`vsync=0\|1` | HDR 目标与垂直同步 |
+| `hdr=auto\|on\|pq\|off`、`vsync=0\|1` | HDR 目标与垂直同步；`on` = scRGB，`pq` = HDR10（R10G10B10A2，ST.2084，Rec.2020，截图是 16 位 `.pq.png`），见 post.md |
+| `tonemap=aces\|aces2\|agx\|neutral\|linear\|none`、`paper-white=N`、`peak-nits=N` | 只覆盖这一次运行的色调映射和 HDR 亮度（nova.json 的 `render.toneMapping/paperWhiteNits/peakNits`，工具用） |
 | `clear=r,g,b,a` | 清屏颜色（覆盖 nova.json 的 `debug.clearColor`） |
 | `entry=<文件>` | 脚本入口（默认取 nova.json 的 `entry`，再默认 `src/main.ts`） |
 | `inspect=<端口>` | 在 127.0.0.1:<端口> 开启 V8 Inspector（见 script.md） |

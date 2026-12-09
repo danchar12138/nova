@@ -8,7 +8,7 @@ nova 的场景 API 沿用 Three.js 的名字和写法（PLAN §4.5）：`import 
 
 | 方面 | Three.js | nova |
 |---|---|---|
-| 默认色调映射 | `NoToneMapping` | ACES（Hill 拟合）；`renderer.toneMapping = LinearToneMapping` 得到截断线性输出；`ACES2ToneMapping`（常量 8，nova 自己的）是 ACES 2.0 输出变换，见 docs/architecture/post.md |
+| 默认色调映射 | `NoToneMapping` | `ACES2ToneMapping`（常量 8，nova 自己的）：ACES 2.0 输出变换（ADR 0034）；`ACESFilmicToneMapping` 是 Hill 拟合；`LinearToneMapping` 得到截断线性输出（HDR 输出下原样输出场景色），见 docs/architecture/post.md |
 | 没有 `scene.background` | 透明/黑 | 黑色（天空只来自 `scene.environment` + `backgroundEnvironment`） |
 | 灯光单位 | 取决于版本 | 一律物理单位：方向光、环境光、半球光是勒克斯（方向光默认 3），点光和聚光灯是坎德拉；`PointLight.power`（流明）可换算 |
 | 灯光方向 | 方向光、聚光灯从位置照向 `target` | 相同；`target` 默认在原点，`light.lookAt()` 同时设置 `target`；位置与 `target` 重合时才用自身的 −Z |

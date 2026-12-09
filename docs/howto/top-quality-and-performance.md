@@ -57,7 +57,7 @@
    ```
 
    要点：太阳方位决定朝向相机的面是亮还是暗（相机在 +Z 看向 -Z 时用方位 180 附近）；大地以外的下半天空颜色用 `atmosphere.groundAlbedo` 调到和地面接近，地平线才没有接缝；只想要贴图天空时用 `scene.environment = createSkyTexture(); scene.backgroundEnvironment = true`。昼夜与天气见 `Weather`（AGENTS.md "环境与特效"）。
-4. **材质写物理参数。** `MeshStandardMaterial`（`color`、`metalness`、`roughness`），车漆/清漆用 `MeshPhysicalMaterial`（`clearcoat`、`clearcoatRoughness`），玻璃用 `transmission`，皮肤/头发/布料有专用材质（AGENTS.md "材质与角色"）。没有素材时用 `bakeTexture(256, 256, (u, v) => patterns.stone(u, v))` 烘焙程序化贴图（`patterns` 有 `bricks planks roofTiles stone grass plaster dirt`），`texture.repeat = [n, n]` 平铺；大面积地面一块贴图平铺到 4 到 8 米一格。每个对象都设 `castShadow`，地面设 `receiveShadow`。
+4. **材质写物理参数。** `MeshStandardMaterial`（`color`、`metalness`、`roughness`），车漆/清漆用 `MeshPhysicalMaterial`（`clearcoat`、`clearcoatRoughness`），玻璃用 `transmission`（玻璃、水面折射网格 `transmission: 1`/`ior: 1.33`、`roughness ≤ 0.15` 的金属会自动产生焦散，Q11：太阳和灯聚到漫反射面的光斑，不用写任何代码；场景里没有这类网格时零开销，有时 1440p +0.5 到 +2 ms，`renderer.caustics.enabled = false` 关掉；FFT `Ocean` 后效没有焦散光子，见 [render-modes-and-denoisers.md](render-modes-and-denoisers.md) 5c），皮肤/头发/布料有专用材质（AGENTS.md "材质与角色"）。没有素材时用 `bakeTexture(256, 256, (u, v) => patterns.stone(u, v))` 烘焙程序化贴图（`patterns` 有 `bricks planks roofTiles stone grass plaster dirt`），`texture.repeat = [n, n]` 平铺；大面积地面一块贴图平铺到 4 到 8 米一格。每个对象都设 `castShadow`，地面设 `receiveShadow`。
 5. **相同的东西用 `InstancedMesh`，不要建成千上万个 `Mesh`；经常增减的一批用 `mesh.traced = false`（植被用 `Vegetation`：它自带有预算的光追代理）。** 见下面"性能陷阱"。
 6. **随机数用 `import { random } from "nova"`（`random.next()`、`random.range(a, b)`、`random.int(a, b)`），不用 `Math.random`。** 回放、`nova sim`、黄金图和 `state.hash` 都依赖它。
 7. **交付前跑 `nova review <项目>`，把 error 和 warn 清零。** 见下面"评审工具"。
@@ -115,7 +115,8 @@ nova review <项目> [frames=120] [--strict] [--no-run] [key=value...]
 2. **调试视图**：`nova ctl set render.debug=gi`（还有 `ao`、`normal`、`albedo`、`roughness`、`metalness`、`depth`，`off` 关闭）看是不是某一层坏了。
 3. **量**：`nova bench <项目> runs=3 frames=300`（无头）和 `windowed=1`（窗口，含 DLSS、帧生成、Reflex 延迟）；`nova.json` 的 `bench` 红线超限退出码 3。
 4. **FLIP 对比**：固定机位的场景可以拿路径追踪的收敛结果当真值：`nova run <项目> mode=reference spp=256 frames=2 autoshot=2` 得 `.nova/shots/` 里的图，再用 `build/dev/bin/nova_flip.exe <真值.png> <实时.png> [热图.png]` 比较（输出 JSON 的 `mean`；经验：混合模式对参考约 0.05 到 0.1）。回归用黄金图：`nova.json` 写 `"golden": { "frame": 60, "flip_max": 0.03 }`，确认画面好看后 `nova test <项目> --golden --update-golden`，之后 `nova test <项目> --golden` 失败时看 `.nova/golden/diff.png`（见 [screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md)）。
-5. **打包前**：`nova review <项目> --strict` 无 error/warn，`nova test <项目>`，`nova package <项目> --verify`（`package.record` 要列出游戏的模式/画质组合，见 [package-and-release.md](package-and-release.md)）。
+5. **HDR 输出和色调映射**：默认色调映射是 ACES 2.0（高饱和高亮不偏色、高光不过早削平，依据见 ADR 0034），不用调。要 HDR：`nova.json` 的 `render` 写 `"hdr": "on"`（scRGB）或 `"pq"`（HDR10），纸白 `"paperWhiteNits": 203`、峰值 `"peakNits": "auto"`（显示器报告的值，没有就 1000）；曝光不用为 HDR 重调。用 `nova run <项目> hdr=pq headless=1 autoshot=30` 得 `.nova/shots/f0030.pq.png`（16 位 PQ PNG）；颜色和亮度的数值验证见 `python tools/nova_tools/tonemap_suite.py --hdr`，真实 HDR 显示器上的观感要人眼看（本机没有验证）。
+6. **打包前**：`nova review <项目> --strict` 无 error/warn，`nova test <项目>`，`nova package <项目> --verify`（`package.record` 要列出游戏的模式/画质组合，见 [package-and-release.md](package-and-release.md)）。
 
 ## 失败时看哪里
 

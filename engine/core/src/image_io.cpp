@@ -1,6 +1,7 @@
 #include "nova/core/image_io.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdio>
 #include <cstring>
@@ -10,6 +11,9 @@
 #include "nova/core/log.h"
 #include "stb_image.h"
 #include "stb_image_write.h"
+
+// Defined in the stb implementation unit (third_party/glue/stb_impl.cpp) but not declared by the header.
+extern "C" unsigned char* stbi_zlib_compress(unsigned char* data, int data_len, int* out_len, int quality);
 
 namespace nova {
 namespace {
@@ -75,6 +79,74 @@ Result<void> writePng(const std::filesystem::path& path, uint32_t width, uint32_
     if (!ok) {
         return makeError(err::IO_1, "cannot write PNG " + path.string());
     }
+    return {};
+}
+
+namespace {
+uint32_t crc32Of(const uint8_t* data, size_t size) {
+    static const auto table = [] {
+        std::array<uint32_t, 256> t{};
+        for (uint32_t n = 0; n < 256; ++n) {
+            uint32_t c = n;
+            for (int k = 0; k < 8; ++k) c = (c & 1u) ? 0xedb88320u ^ (c >> 1) : c >> 1;
+            t[n] = c;
+        }
+        return t;
+    }();
+    uint32_t c = 0xffffffffu;
+    for (size_t i = 0; i < size; ++i) c = table[(c ^ data[i]) & 0xffu] ^ (c >> 8);
+    return c ^ 0xffffffffu;
+}
+
+void putBe32(std::vector<uint8_t>& out, uint32_t v) {
+    for (int i = 3; i >= 0; --i) out.push_back(static_cast<uint8_t>(v >> (8 * i)));
+}
+
+void pngChunk(std::vector<uint8_t>& out, const char* type, const std::vector<uint8_t>& body) {
+    putBe32(out, static_cast<uint32_t>(body.size()));
+    std::vector<uint8_t> crcData(type, type + 4);
+    crcData.insert(crcData.end(), body.begin(), body.end());
+    out.insert(out.end(), crcData.begin(), crcData.end());
+    putBe32(out, crc32Of(crcData.data(), crcData.size()));
+}
+}  // namespace
+
+Result<void> writePngHdr10(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint32_t* rgb10a2,
+                           uint32_t rowPitchBytes) {
+    if (auto r = ensureParent(path); !r) return r;
+    std::vector<uint8_t> raw;
+    raw.reserve(static_cast<size_t>(height) * (1 + width * 6));
+    auto expand = [](uint32_t v10) { return static_cast<uint16_t>((v10 << 6) | (v10 >> 4)); };   // 0 -> 0, 1023 -> 65535
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint32_t* row = reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(rgb10a2) + static_cast<size_t>(y) * rowPitchBytes);
+        raw.push_back(0);   // filter type: none
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint32_t p = row[x];
+            for (uint32_t c : {p & 1023u, (p >> 10) & 1023u, (p >> 20) & 1023u}) {
+                const uint16_t v = expand(c);
+                raw.push_back(static_cast<uint8_t>(v >> 8));
+                raw.push_back(static_cast<uint8_t>(v & 0xffu));
+            }
+        }
+    }
+    int zlen = 0;
+    unsigned char* z = stbi_zlib_compress(raw.data(), static_cast<int>(raw.size()), &zlen, 8);
+    if (!z) return makeError(err::IO_1, "cannot compress PNG " + path.string());
+    std::vector<uint8_t> out = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    std::vector<uint8_t> ihdr;
+    putBe32(ihdr, width);
+    putBe32(ihdr, height);
+    ihdr.insert(ihdr.end(), {16, 2, 0, 0, 0});   // 16 bit, truecolour, deflate, adaptive filtering, no interlace
+    pngChunk(out, "IHDR", ihdr);
+    pngChunk(out, "cICP", {9, 16, 0, 1});         // BT.2020 primaries, PQ transfer, identity matrix, full range
+    pngChunk(out, "IDAT", std::vector<uint8_t>(z, z + zlen));
+    free(z);
+    pngChunk(out, "IEND", {});
+    FILE* f = nullptr;
+    if (fopen_s(&f, path.string().c_str(), "wb") != 0 || !f) return makeError(err::IO_1, "cannot write PNG " + path.string());
+    const size_t written = fwrite(out.data(), 1, out.size(), f);
+    fclose(f);
+    if (written != out.size()) return makeError(err::IO_1, "cannot write PNG " + path.string());
     return {};
 }
 

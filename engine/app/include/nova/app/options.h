@@ -14,7 +14,8 @@
 
 namespace nova::app {
 
-enum class HdrMode { Auto, On, Off };
+/// `hdr=`: Auto = HDR when the display is HDR10; On = scRGB (RGBA16F, linear Rec.709, 1.0 = 80 nit); Pq = HDR10 (R10G10B10A2, ST.2084 PQ, Rec.2020).
+enum class HdrMode { Auto, On, Off, Pq };
 /// `upscaler=`: who turns the (possibly lower resolution) frame into the output image. Taa = the engine's own temporal pass.
 enum class UpscalerMode { Auto, Dlss, Fsr, Taa, Off };
 
@@ -39,6 +40,9 @@ struct RunOptions {
     bool reflex = false;
     std::string denoiser;                // denoiser= (auto | rr | nrd) overrides nova.json render.denoiser; empty: not set
     std::string debugView;               // debug=<view>: starts with a debug view (normal, albedo, gi, ...; see Renderer.debugView); empty: final image
+    std::string toneMapping;             // tonemap=aces|aces2|agx|neutral|linear|none: overrides nova.json render.toneMapping (empty: the project decides)
+    double paperWhiteNits = 0;           // paper-white=N and peak-nits=N: HDR output luminances in nits, override nova.json render.paperWhiteNits / peakNits (0: not set)
+    double peakNits = 0;
     std::string giMode;                  // gi=on|off: switches the dynamic global illumination (empty: the project decides)
     std::string renderMode = "raster";   // raster | reference | pt | hybrid (mode=); the renderer in lib/nova/render decides what it supports
     uint32_t spp = 0;                    // spp=N: samples per pixel the reference renderer converges to (0 = keep accumulating)

@@ -56,6 +56,7 @@
 | `examples/47-trails` | ribbon trails and mesh particles. A sword swing leaves an additive ribbon behind its tip (the trail follows an offset in the blade's space), |
 | `examples/48-asset-reload` | asset hot reload. A texture (assets/paint.bmp) and a glTF model (assets/quad.gltf + quad.bin) are loaded from files. While the example runs, replace |
 | `examples/49-ui-input` | typing into a UI text field. An `<input>` of an RML document gets the keyboard focus when it is clicked; while it has the focus the window |
+| `examples/50-virtual-textures` | virtual textures and baked displacement. Four PBR materials of 4096 x 4096 texels (stone, moss, brick, sand: colour, normal and ORM maps, twelve |
 
 ## 演示（`demos/`）
 

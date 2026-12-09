@@ -10,6 +10,8 @@ import {
 } from "../scene/material";
 import type { Mesh } from "../scene/mesh";
 import type { Texture } from "../scene/texture";
+import { isVirtualTexture, type VirtualTexture } from "../scene/virtualtexture";
+import { VirtualTextureSystem } from "./vtex";
 
 /**
  * Size in floats of the per-frame constants (FrameData in nova/common.slang).
@@ -331,7 +333,7 @@ export class GpuSceneResources {
         }
         if (material.transparent) flags |= 1;
         if (material.vertexColors) flags |= 4;
-        if (slots[TEX_NORMAL]?.format === "bc5") flags |= 8;   // kMatNormalRG: the shader rebuilds z of the two-channel normal map
+        if (slots[TEX_NORMAL]?.format === "bc5" || (isVirtualTexture(slots[TEX_NORMAL]) && (slots[TEX_NORMAL] as VirtualTexture).pageFormat === "bc5")) flags |= 8;   // kMatNormalRG: the shader rebuilds z of the two-channel normal map
         out.set(base, f);
         out.set([...emission, 0], f + 4);
         out[f + 8] = roughness; out[f + 9] = metalness; out[f + 10] = normalScale; out[f + 11] = occlusion;
@@ -339,11 +341,13 @@ export class GpuSceneResources {
         outU[f + 16] = flags; outU[f + 17] = model;
         for (let slot = 0; slot < TEX_SLOTS; slot++) {
             const tex = slots[slot];
-            const gpu = tex ? this.getTexture(tex) : null;
-            outU[f + 20 + slot] = gpu ? gpu.srvIndex : INVALID;
-            outU[f + 30 + slot] = tex && gpu ? this.getSampler(tex).index : 0;
+            // A virtual texture (Q9) puts its slot word (0xC0000000 | id) where the srv index goes and the heap index of the virtual texture table where the sampler goes.
+            const virt = slot <= TEX_EMISSIVE && !(material.alphaTest > 0) && isVirtualTexture(tex) ? VirtualTextureSystem.of(tex).slotWord(tex) : null;
+            const gpu = tex && virt === null ? this.getTexture(tex) : null;
+            outU[f + 20 + slot] = virt !== null ? virt : gpu ? gpu.srvIndex : INVALID;
+            outU[f + 30 + slot] = virt !== null ? VirtualTextureSystem.of(tex as VirtualTexture).tableIndex : tex && gpu ? this.getSampler(tex).index : 0;
             const o = f + 40 + slot * 4;
-            if (tex && gpu) {
+            if (tex && (gpu || virt !== null)) {
                 out[o] = tex.repeat[0]; out[o + 1] = tex.repeat[1]; out[o + 2] = tex.offset[0]; out[o + 3] = tex.offset[1];
                 out[f + 116 + slot] = tex.rotation;   // MaterialData.uvRot: uv' = offset + R(rotation) * (repeat * uv), the glTF KHR_texture_transform order
             } else {

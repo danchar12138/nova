@@ -8,6 +8,7 @@ import { Material, MeshStandardMaterial } from "./material";
 import { Object3D } from "./object3d";
 import { BufferAttribute, BufferGeometry } from "./geometry";
 import { InstancedMesh } from "./mesh";
+import { displaceGeometry, type DisplaceOptions, type DisplaceStats } from "./displace";
 
 function attributeFloats(attribute: BufferAttribute, items: number): Float32Array {
     const out = new Float32Array(attribute.count * items);
@@ -162,6 +163,24 @@ export class VirtualGeometry {
         return geometry;
     }
 
+    /**
+     * Displacement baked into virtual geometry (Q9, ADR 0032): subdivides every geometry where its edges are longer than `displacement.maxEdge`, moves the
+     * vertices along their normals by the height field ({@link displaceGeometry}) and bakes the result into clusters, so a flat wall with a few triangles becomes
+     * millions of real triangles of relief that the cluster hierarchy streams and levels of detail as usual. Mesh `i` of the container is `items[i]`; `stats` of the
+     * result lists what the subdivision made per item. The container name carries a hash of the final triangles, so a changed height bakes a new file.
+     *
+     * @example
+     * const geo = VirtualGeometry.bakeDisplaced(".nova/vg/wall.nvg", [{ geometry: new PlaneGeometry(4, 3, 4, 3), displacement: { height: (u, v) => Math.sin(u * 60) * Math.sin(v * 45) * 0.5 + 0.5, scale: 0.06, maxEdge: 0.02 } }]);
+     * scene.add(new VirtualMesh(geo, 0, new MeshStandardMaterial()));
+     */
+    static bakeDisplaced(path: string, items: readonly { geometry: BufferGeometry; displacement: DisplaceOptions }[], options: { compress?: boolean; threads?: number } = {}): VirtualGeometry & { displaceStats: DisplaceStats[] } {
+        if (items.length === 0) throw new NovaError("NV-ASSET-0001", "VirtualGeometry.bakeDisplaced needs at least one geometry");
+        const displaced = items.map((item) => displaceGeometry(item.geometry, item.displacement));
+        const geometry = VirtualGeometry.bakeMeshes(path, displaced, options) as VirtualGeometry & { displaceStats: DisplaceStats[] };
+        geometry.displaceStats = displaced.map((d) => d.displaceStats);
+        return geometry;
+    }
+
     /** @internal Pages requested and not yet in the pool. */
     get pending(): number { return native.vgPending(this.id); }
 
@@ -313,6 +332,8 @@ export class VirtualMesh extends Object3D {
         proxy.receiveShadow = this.receiveShadow;
         proxy.matrixWorld.copy(this.matrixWorld);
         proxy.worldVersion = this.worldVersion;
+        // Opaque stand-ins: rays do not hit their back faces (a ray that starts on the drawn surface below the stand-in's surface would shadow it with the stand-in).
+        proxy.rayCullBack = !(this.material as { transmission?: number }).transmission && !this.material.transparent;
     }
 
     /**
@@ -403,6 +424,7 @@ export class VirtualMesh extends Object3D {
         }
         const mesh = this.referenceInstances;
         this.syncStandIn(mesh);
+        mesh.rayCullBack = false;   // the reference traces the real triangles of the real mesh, two sided like everything else
         if (this.referenceSynced !== this.instanceVersion) { mesh.allUpdated = true; this.referenceSynced = this.instanceVersion; }
         return mesh;
     }

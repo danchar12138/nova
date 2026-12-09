@@ -27,7 +27,7 @@ struct FramePacket {
     bool hold = false;                        // paused: show the previous picture again without clearing or running commands
     bool screenshot = false;
     uint64_t shotTag = 0;                     // identifies the screenshot request; reported back in FrameStats::shotTag
-    std::filesystem::path screenshotBase;     // path without extension; .png (and .exr when hdr) are appended
+    std::filesystem::path screenshotBase;     // path without extension; .png (and .exr when hdr, .pq.png for hdr=pq) are appended
     std::shared_ptr<gpu::FrameCommands> commands;  // GPU commands the scripts recorded for this frame (may be null)
 };
 
@@ -43,7 +43,8 @@ class FrameRenderer {
 public:
     struct Desc {
         std::array<float, 4> clearColor = {0, 0, 0, 1};
-        bool hdr = false;                     // also keep an RGBA16F target and write EXR screenshots
+        bool hdr = false;                     // also keep an HDR target: RGBA16F (scRGB) with EXR screenshots, or with hdrPq an R10G10B10A2 one (HDR10) with 16-bit PNG screenshots
+        bool hdrPq = false;                   // the HDR target holds ST.2084 PQ code values of Rec.2020 (hdr=pq); must match the swap chain
         bool vsync = false;
         gpu::Gpu* gpu = nullptr;              // executes the scripts' commands each frame; owned by the caller
         render::Streamline* streamline = nullptr;  // Reflex markers and frame generation state; owned by the caller
