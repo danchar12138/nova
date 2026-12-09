@@ -3,6 +3,7 @@
 #include "nova/core/pak.h"
 
 #include <algorithm>
+#include <condition_variable>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -237,6 +238,12 @@ struct Gpu::Impl {
     std::mutex prebuiltMutex;
     std::unordered_map<std::string, PipelineRes> prebuilt;
     std::set<std::string> createdLines;
+    // Lines being built right now: by the warm-up thread (one at a time) and by the game thread (a request that found nothing prebuilt). The game thread waits
+    // for the warm-up thread's line instead of building it a second time; the warm-up thread skips the lines the game thread builds and, before it reports
+    // that it is finished, waits for those to be logged, so that a pipeline the game asked for while the warm-up was still running is never logged after it.
+    std::condition_variable_any prebuiltCv;
+    std::string warmBuilding;
+    std::set<std::string> gameBuilding;
     std::thread warmThread;
     std::atomic<bool> stopWarm{false};
 
@@ -567,15 +574,42 @@ struct Gpu::Impl {
     }
 
     // ---- pipeline cache and warm-up (PLAN P14) ----------------------------------------------------------------------
+    // Hands out the pipeline the warm-up thread built (waiting for it when it is building exactly this one right now). When there is none, the caller builds
+    // it and must call endGameBuild(line) once it has logged it (see GameBuild).
     bool takePrebuilt(const std::string& line, PipelineRes& out) {
-        std::lock_guard lock(prebuiltMutex);
-        auto it = prebuilt.find(line);
-        if (it == prebuilt.end()) return false;
-        out = std::move(it->second);
-        out.origin = "prebuilt";
-        prebuilt.erase(it);
-        return true;
+        std::unique_lock lock(prebuiltMutex);
+        for (;;) {
+            auto it = prebuilt.find(line);
+            if (it != prebuilt.end()) {
+                out = std::move(it->second);
+                out.origin = "prebuilt";
+                prebuilt.erase(it);
+                return true;
+            }
+            if (warmBuilding != line) break;
+            prebuiltCv.wait(lock);
+        }
+        gameBuilding.insert(line);
+        return false;
     }
+
+    void endGameBuild(const std::string& line) {
+        {
+            std::lock_guard lock(prebuiltMutex);
+            gameBuilding.erase(line);
+        }
+        prebuiltCv.notify_all();
+    }
+
+    // Marks a line the game thread builds itself until it has been logged (scope guard around takePrebuilt + build + noteCreated).
+    struct GameBuild {
+        Impl& d;
+        const std::string& line;
+        bool pending = false;
+        ~GameBuild() {
+            if (pending) d.endGameBuild(line);
+        }
+    };
 
     void noteCreated(const std::string& line, const std::string& name, const char* origin, double ms) {
         {
@@ -589,21 +623,33 @@ struct Gpu::Impl {
     void warmUp() {
         const auto t0 = std::chrono::steady_clock::now();
         const std::vector<std::string> lines = shaderCache->manifest();
+        const std::set<std::string> listed(lines.begin(), lines.end());
         size_t built = 0;
         for (const std::string& line : lines) {
             if (stopWarm.load()) return;
             {
                 std::lock_guard lock(prebuiltMutex);
-                if (createdLines.contains(line) || prebuilt.contains(line)) continue;
+                if (createdLines.contains(line) || prebuilt.contains(line) || gameBuilding.contains(line)) continue;
+                warmBuilding = line;
             }
             PipelineRes res;
-            if (!parseDescLine(line, res.compute, res.graphics, res.isGraphics)) continue;
-            if (!buildPipeline(res)) continue;
-            std::lock_guard lock(prebuiltMutex);
-            if (!createdLines.contains(line)) {
-                prebuilt[line] = std::move(res);
-                ++built;
+            const bool ok = parseDescLine(line, res.compute, res.graphics, res.isGraphics) && buildPipeline(res);
+            {
+                std::lock_guard lock(prebuiltMutex);
+                warmBuilding.clear();
+                if (ok && !createdLines.contains(line)) {
+                    prebuilt[line] = std::move(res);
+                    ++built;
+                }
             }
+            prebuiltCv.notify_all();
+        }
+        {
+            // A listed pipeline the game thread is building right now was asked for during the warm-up: let it be logged before the warm-up is reported finished.
+            std::unique_lock lock(prebuiltMutex);
+            prebuiltCv.wait(lock, [&] {
+                return stopWarm.load() || std::none_of(gameBuilding.begin(), gameBuilding.end(), [&](const std::string& l) { return listed.contains(l); });
+            });
         }
         log::info("shader", "shader warm-up finished: {} of {} pipelines built in {:.0f} ms", built, lines.size(),
                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
@@ -939,7 +985,9 @@ Result<PipelineInfo> Gpu::createComputePipeline(const ComputePipelineDesc& desc)
     const auto t0 = std::chrono::steady_clock::now();
     PipelineRes res;
     const std::string line = descLine(desc);
+    Gpu::Impl::GameBuild gameBuild{d, line};
     if (!d.takePrebuilt(line, res)) {
+        gameBuild.pending = true;
         res.compute = desc;
         if (auto built = d.buildPipeline(res); !built) {
             log::write(log::Level::Error, "shader", &err::SHADER_1, built.error().message, err::SHADER_1.hint, diagnosticSource(built.error().message));
@@ -962,7 +1010,9 @@ Result<PipelineInfo> Gpu::createGraphicsPipeline(const GraphicsPipelineDesc& des
     const auto t0 = std::chrono::steady_clock::now();
     PipelineRes res;
     const std::string line = descLine(desc);
+    Gpu::Impl::GameBuild gameBuild{d, line};
     if (!d.takePrebuilt(line, res)) {
+        gameBuild.pending = true;
         res.isGraphics = true;
         res.graphics = desc;
         if (auto built = d.buildPipeline(res); !built) {
