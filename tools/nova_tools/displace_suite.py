@@ -38,14 +38,15 @@ def render(view, name, extra, frames):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--spp", type=int, default=512)
-    ap.add_argument("--err", type=int, default=0, help="virtual geometry error in hundredths of a pixel (0: the renderer default)")
+    ap.add_argument("--err", type=int, default=25, help="virtual geometry error in hundredths of a pixel (default 25 = errorPixels 0.25 as in ADR 0032 and example 50; 0: the renderer default of 1 pixel, which fails the face view with 0.065)")
     ap.add_argument("--edge", type=int, default=20, help="maximum edge length in mm")
+    ap.add_argument("--extra", nargs="*", default=[], help="extra key=value options for every engine run (for example tonemap=aces)")
     a = ap.parse_args()
     e = f"e{a.edge}" + (f"-err{a.err}" if a.err else "")
     summary = {}
     for view in ("face", "edge"):
         row = {}
-        for mode, extra, frames in (("raster", ["mode=raster"], 120), ("reference", ["mode=reference", f"spp={a.spp}"], 2)):
+        for mode, extra, frames in (("raster", ["mode=raster", *a.extra], 120), ("reference", ["mode=reference", f"spp={a.spp}", *a.extra], 2)):
             virt = render(f"{view}-{e}", f"{view}-{mode}-virt.png", extra, frames)
             dense = render(f"{view}-dense-e{a.edge}", f"{view}-{mode}-dense.png", extra, frames)
             if virt and dense:
@@ -55,7 +56,7 @@ def main():
         for tag, src in (("virt_vs_ref", OUT / f"{view}-raster-virt.png"), ("dense_vs_ref", OUT / f"{view}-raster-dense.png")):
             if ref.exists() and src.exists():
                 row[tag] = flip_compare(ref, src, OUT / f"{view}-{tag}.png").get("mean")
-        flat = render(f"{view}-flat", f"{view}-raster-flat.png", ["mode=raster"], 120)
+        flat = render(f"{view}-flat", f"{view}-raster-flat.png", ["mode=raster", *a.extra], 120)
         dense = OUT / f"{view}-raster-dense.png"
         if flat and dense.exists():
             row["flat"] = flip_compare(dense, flat, OUT / f"{view}-flat-flip.png").get("mean")

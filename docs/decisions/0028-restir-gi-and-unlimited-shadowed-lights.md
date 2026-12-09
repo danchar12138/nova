@@ -76,3 +76,5 @@ python tools/nova_tools/quality_suite.py --modes pt --flags restir        # Q-GI
 python tools/nova_tools/quality_suite.py --scene lights --modes hybrid,pt # Q-Lights
 python tools/nova.py bench examples/10-city mode=hybrid windowed=1 upscaler=dlss quality=performance
 ```
+
+**对账（2026-12-08，最终状态）**：q-lights hybrid 0.0593/0.0725、pt 0.0275/0.0323，Q-GI 均值 pt 0.0412、hybrid 0.0483，FLIP 与上文一致。pt Q-GI（ReSTIR 关）GPU 现为 7.3 / 7.0 / 6.8 ms，高于上文的 6.2 / 6.2 / 5.8 ms（+1.0 ms，`resolve` 5.4 ms 稳定，重复三次 ±0.02）：没有版本控制无法逐个二分，已排除焦散（把 `causticMapOn` 固定为假只少 0.2 ms）；hybrid 各机位相对记录的变化 ≤ 0.4 ms，所以这是 pt 路径上 Q8–Q11 共享着色器的累计增长，未处理，见 roadmap-quality 的遗留。

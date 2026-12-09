@@ -110,3 +110,5 @@ GPU（ms，本机，有其他任务占用 GPU 时偏高）：face raster 4.0、h
 ### 黄金图
 
 `examples/32-hybrid` 0.0316（≤ 0.09）、`examples/35-materials` 0.00000（≤ 0.05）、`examples/36-character` 0.00084（≤ 0.03）：全部在阈值内；35 的基线已经是 Q10 重出过的，36 的差别只来自头发着色的改动（0.00084），没有更新基线。
+
+**对账（2026-12-08，最终状态）**：raster/hybrid/pt 的 FLIP 与第三轮记录一致（face 0.0878/0.0897/0.0619、eye 0.2391/0.2376/0.1676、hair 0.1546/0.1700/0.0350、profile 0.1538/0.1533/0.0852）。pt 的 GPU 现为 face 9.6 ms、profile 16.1 ms（上文 7.4、11.1）：同一个 `kPtHairMinBounces`（头发首顶点至少 8 反弹）的代价，face 与 profile 里也有头发，hair 17.4、eye 24.9 与上文第 88 行一致；raster face 4.5 ms（4.0）、hybrid 4.9 ms（4.7）在时钟漂移内。

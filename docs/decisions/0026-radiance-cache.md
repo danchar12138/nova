@@ -73,3 +73,5 @@ ADR 0013 第 2 条记录了路径追踪在最大反弹处截断（间接光偏�
 
 - `python tools/nova_tools/quality_suite.py`（全部机位、pt 与 hybrid、稳定性、能量）；`--flags nocache` 复现基线。
 - B2：`nova bench examples/10-city mode=hybrid|pt windowed=1 upscaler=dlss quality=performance`；相机 FLIP 用 `accept_p9.check_quality` 的流程。
+
+**对账（2026-12-08，Q1–Q11 最终状态）**：Q-GI pt 0.0609/0.0366/0.0261、hybrid 0.0724/0.0443/0.0282（均值 0.0412/0.0483），封闭炉 1.22%、白炉 0.13%，与记录一致。B2 三个参考图在 ADR 0034 把默认色调映射改成 ACES 2.0 之后过期（相同的 pt 对旧参考 0.251/0.123/0.190，对 `tonemap=aces` 重跑恰好还原为 0.0430/0.0407/0.0576，没有渲染回归），已在当前默认下用 `tools/make_reference.py` 重出（16384 spp）；新口径（无头 NRD、256 帧）pt 0.0362/0.0367/0.0490，hybrid 0.0478/0.0613/0.0799。

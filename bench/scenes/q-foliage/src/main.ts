@@ -8,7 +8,8 @@
 //   rock2   the same rock, matte stone, close to the mirror and seen from near: the silhouette and the shading of its far side in the mirror fill a good part of the picture.
 // Flags (`view=mirror-<flag>`): `live` keeps the path tracer from accumulating (temporal stability), `bN` sets the path tracer's bounces to N, `old` is the state
 // before Q3 (the vegetation is not in the ray tracing structures, the virtual mesh has one stand-in of 8192 triangles), `rN` sets the vegetation's ray triangles
-// budget scale (`r0` = no proxies, as `old` for the plants), `lodN` sets the finest stand-in of the virtual mesh to N thousand triangles.
+// budget scale (`r0` = no proxies, as `old` for the plants), `lodN` sets the finest stand-in of the virtual mesh to N thousand triangles, `nocaustic` turns the caustic map off
+// (the mirror pond and the mirror wall are caustic casters since Q11, ADR 0033).
 // Everything is code-generated and deterministic. References: bench/reference/q-foliage-<view>.png (reference tracer, 16384 spp; it traces the real plants and the
 // full resolution virtual mesh).
 import {
@@ -26,6 +27,7 @@ let old = false, finestStandIn = 0;
 for (const f of flags) {
     if (f === "live") renderer.pt.accumulate = false;
     else if (f === "old") old = true;
+    else if (f === "nocaustic") renderer.caustics.enabled = false;
     else if (/^b\d+$/.test(f)) renderer.pt.bounces = Number(f.slice(1));
     else if (/^lod\d+$/.test(f)) finestStandIn = Number(f.slice(3)) * 1000;
 }

@@ -92,3 +92,5 @@
 - 选项、公式和度量都有脚本（`tonemap_suite.py`）：之后调算子或加新算子，`--card` 是"numpy 版 = 着色器"的检查，`--synthetic` / `--scenes` 重新出表。
 - ACES 2.0 的偏离（没读到官方 CTL、Rec.709 输入输出、二分法求色域边界、SDR 只有 100 尼特一档）仍在 `known-gaps.md`；HDR 不用官方的 1000 尼特档，而是上面第 4 条的肩部（用 SDR 算子的画面当膝点以下，之上自己定义）。
 - `hdr=pq` 的 DLSS-G / Streamline 行为没有验证（HDR 交换链格式是 R10G10B10A2，Streamline 的 HUD-less 标签格式仍是 rgba16f 画布）。
+
+**对账（2026-12-08）**：默认色调映射改变后，参考图 `bench/reference/b2-{a,b,c}.png`（2026-12-05，Hill 拟合）没有跟着重出，B2 pt 对它们变成 0.251/0.123/0.190；改用 `tonemap=aces` 重跑恰好是 0.0430/0.0407/0.0576（改变前的值），所以只是参考过期。已在默认 ACES 2.0 下重出（`tools/make_reference.py`），新值 pt 0.0362/0.0367/0.0490。q-gi/fog/foliage/lights/mirror/skin 的场景固定 `ACESFilmicToneMapping`，对应的参考图是 Hill 拟合出的，没有变化。

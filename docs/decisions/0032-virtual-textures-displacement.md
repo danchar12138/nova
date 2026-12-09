@@ -90,3 +90,5 @@
 - 新 API：`VirtualTextureSet`/`VirtualTexture`（`scene/virtualtexture.ts`）、`VirtualTextureGenerator`、`Terrain({ virtualTexture })`、`displaceGeometry`、`VirtualGeometry.bakeDisplaced`、`residentMaterial`；容器 NVT1 版本 3；着色器 `vtex.slang`、`vt_feedback.slang`、`vt_compact.slang`、`terrain_vt.slang`。
 - 全部是选用的：没有虚拟纹理的项目没有任何开销，所有黄金图不变（`40-terrain` 的 `virtualTexture` 默认关）。
 - 新示例 `examples/50-virtual-textures`；设计文档 `docs/architecture/vtex.md`；howto `docs/howto/virtual-textures.md`。
+
+**对账（2026-12-08，最终状态）**：静止对常驻 BC7 的 FLIP near 0.0322 → 0.0267、close 0.0350 → 0.0291、far 0.0109、floor 0.0104（仍高于 0.02 的两项原因同上），GPU 差 +0.30/+0.06/+0.02/+0.38 ms，显存 2466 → 1443 MB，飞行 none 0、`recover` 26 帧、飞行 FLIP 0.0266。位移套件的 0.0136/0.0176 是 `errorPixels = 0.25`（`displace_suite.py --err 25`）的值；套件原来的默认 `--err 0` 用渲染器默认的 1 像素，face 为 0.0518（Hill 色调映射 0.0647，即上文的 0.0647），不是回归，已把 `--err` 的默认值改成 25：现为 face 0.0114、edge 0.0152（Hill 下 0.0136/0.0176 精确还原）。

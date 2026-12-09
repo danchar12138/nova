@@ -84,3 +84,5 @@ python tools/nova_tools/quality_suite.py --scene foliage --modes hybrid --flags 
 python tools/nova_tools/quality_suite.py --scene foliage --make-reference           # 重新生成参考
 python tools/nova.py bench bench/scenes/b7-world runs=3 frames=300 mode=hybrid view=notrace   # B7 旧行为
 ```
+
+**对账（2026-12-08，最终状态）**：mirror 0.0455 → 0.0510、rock 0.0519 → 0.0487、rock2 0.0621 → 0.0524（lamp 0.0390、bleed 0.0528、dapple 0.0350 不变），均值 0.0465，全部 ≤ 0.08；pt 0.0427/0.0367/0.0515/0.0364/0.0407/0.0527。原因：mirror（镜面水池）、rock、rock2（镜面墙）是 Q11 的焦散投射体，参考追踪器与混合现在都有焦散光，而这三张参考图是 Q11 之前出的，对旧参考混合 mirror 0.0945、rock 0.0594、rock2 0.1210；加 `-nocaustic` 视图标志（新）关焦散后对旧参考恰好回到 0.0455/0.0514/0.0621，确认不是植被代理的回归。三张参考在当前状态下重出（新参考里镜面墙把太阳反射成地面上的亮矩形，岩石在其中有投影，没有噪点）。GPU（ms）3.6/4.5/4.0/3.5/4.4/5.6 → 4.0/4.7/4.1/3.7/4.8/6.1，焦散在这三个机位上占 0.1–0.4 ms。
