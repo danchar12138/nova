@@ -27,7 +27,7 @@
 | `nvngx_dlss.dll` | 58.96 MB | closed | NVIDIA DLSS models (super resolution, ray reconstruction, frame generation) | NVIDIA license; PLAN 10.3 closed list; fallback: own TAA, FSR 3.1, NRD |
 | `nvngx_dlssd.dll` | 48.34 MB | closed | NVIDIA DLSS models (super resolution, ray reconstruction, frame generation) | NVIDIA license; PLAN 10.3 closed list; fallback: own TAA, FSR 3.1, NRD |
 | `nvngx_dlssg.dll` | 7.51 MB | closed | NVIDIA DLSS models (super resolution, ray reconstruction, frame generation) | NVIDIA license; PLAN 10.3 closed list; fallback: own TAA, FSR 3.1, NRD |
-| `open-world.exe` | 15.12 MB | built | the engine executable (engine/, this repository) | this repository |
+| `open-world.exe` | 15.13 MB | built | the engine executable (engine/, this repository) | this repository |
 | `sl.common.dll` | 0.84 MB | prebuilt | NVIDIA Streamline 2.14.16 | MIT (source public); pinned by sha256 (ADR 0008) |
 | `sl.dlss.dll` | 0.42 MB | prebuilt | NVIDIA Streamline 2.14.16 | MIT (source public); pinned by sha256 (ADR 0008) |
 | `sl.dlss_d.dll` | 0.44 MB | prebuilt | NVIDIA Streamline 2.14.16 | MIT (source public); pinned by sha256 (ADR 0008) |
