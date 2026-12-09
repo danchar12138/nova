@@ -46,13 +46,17 @@ FRAMES = {"pt": 300, "hybrid": 90, "raster": 60}
 OUT = REPO / "build" / "quality"
 
 
+# Q-Skin traces the skin and the hair of raster and hybrid and averages them over frames (renderer.hairTracing): the run is as long as the path tracer's accumulation.
+SCENE_FRAMES = {"q-skin": {"hybrid": 192, "raster": 192}}
+
+
 def shots_of(result):
     return sorted(s for s in (result or {}).get("shots", []) if s.endswith(".png") and not Path(s).name.startswith("contact"))
 
 
 def render(project, view, mode, extra=(), frames=None, windowed=False, spp=None, autoshot=True):
     """One engine run; returns (png path or None, summary dict, message)."""
-    frames = frames or FRAMES.get(mode, 60)
+    frames = frames or SCENE_FRAMES.get(project.name, {}).get(mode) or FRAMES.get(mode, 60)
     args = [*BASE, f"mode={mode}", f"view={view}"]
     if windowed:
         args = [a for a in args if a != "headless=1"] + ["windowed=1", "upscaler=dlss", "quality=dlaa"]
@@ -94,7 +98,7 @@ def center_linear(png, size=7):
 def stability(view, mode, extra, windowed):
     """FLIP between frame N and N + 1 of two identical runs, accumulation off (the denoised output): how much the picture changes from one frame to the next."""
     live = f"{view}-live" if "-live" not in view else view
-    frames = FRAMES.get(mode, 60)
+    frames = SCENE_FRAMES.get(PROJECT.name, {}).get(mode) or FRAMES.get(mode, 60)
     shots = []
     for n in (frames, frames + 1):
         shot, _, _ = render(PROJECT, live, mode, extra, frames=n, windowed=windowed)

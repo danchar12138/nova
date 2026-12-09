@@ -170,6 +170,7 @@ export function createTearMeniscus(options: TearMeniscusOptions = {}): Mesh {
     g.computeVertexNormals();
     const material = new OpenPBRMaterial({ baseColor: new Color(0.92, 0.7, 0.66), specularRoughness: 0.02, specularIor: 1.336, subsurfaceWeight: 0 });
     material.name = "tear meniscus";
+    material.shadingModel = "skin";   // no subsurface: the model only tags it as part of the face, so the traced character shading of the rasterizer and the hybrid renderer takes it too
     const mesh = new Mesh(g, material);
     mesh.name = "tear meniscus";
     mesh.castShadow = false;

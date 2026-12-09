@@ -12,6 +12,7 @@ struct Params
     DescriptorHandle<StructuredBuffer<CloudParams>> clouds;
     DescriptorHandle<Texture3D<float4>> shapeTex;
     DescriptorHandle<Texture3D<float4>> detailTex;
+    DescriptorHandle<Texture3D<float4>> msTex;
     DescriptorHandle<Texture2D<float4>> weatherTex;
     DescriptorHandle<Texture2D<float>> linearDepth;
     DescriptorHandle<Texture2D<float4>> input;
@@ -87,40 +88,15 @@ void main(uint3 id : SV_DispatchThreadID)
         }
     }
     EnvData e = p.env[0];
-    float3 skyUp = e.present != 0 ? envIrradiance(e, float3(0, 1, 0)) : f.ambient.rgb * (1.0 / 3.14159265);
-    // Sky radiance in four elevation bands of equal solid angle weight (prefiltered taps around the sky): the clouds scatter the sky from every
-    // direction, and the directions near the horizon are blocked by the cloud mass itself, so each band is attenuated by its own path length through
-    // the layer in the march below.
-    float3 skyBand[4];
-    static const float kBandY[4] = { 0.06, 0.235, 0.5, 0.82 };
-    static const float kBandW[4] = { 0.12, 0.23, 0.30, 0.35 };
-    static const int kBandTaps[4] = { 4, 4, 3, 3 };
-    for (int b = 0; b < 4; b++)
-    {
-        skyBand[b] = skyUp;
-        if (e.present != 0)
-        {
-            float y = kBandY[b];
-            float r = sqrt(max(0.0, 1.0 - y * y));
-            float3 sum = float3(0, 0, 0);
-            for (int i = 0; i < kBandTaps[b]; i++)
-            {
-                float a = 6.2831853 * (float(i) + 0.37 * float(b)) / float(kBandTaps[b]);
-                sum += envSpecular(e, float3(r * cos(a), y, r * sin(a)), 0.6);
-            }
-            skyBand[b] = sum / float(kBandTaps[b]);
-        }
-    }
-    float ambientScale = c.light.y * (1.0 - c.misc.y * 0.4);
-    // The glow of the sky around the sun is a bright, narrow light source of its own that the clouds scatter forward (phase function, same attenuation
-    // as the sun): it is added to the sun term as a disc of c.amb.z steradians with the radiance of the sky toward the sun.
-    float3 glowColor = float3(0, 0, 0);
-    if (e.present != 0)
-        glowColor = envSpecular(e, normalize(float3(sunDir.x, max(sunDir.y, 0.02), sunDir.z)), 0.45) * c.amb.z * ambientScale;
-    // Light the ground sends back up: the sun and the sky on a diffuse ground of albedo c.misc.z.
-    float3 groundRadiance = c.misc.z * (f.sunRadiance.rgb * c.light.x * max(sunDir.y, 0.0) * (1.0 / 3.14159265) + skyUp);
+    CloudSky sky = cloudSkyPrepare(c, f, e, sunDir);
+    // The light cache (cloud_light_source.slang): multiple scattered light on a grid around the camera, a texture of the effect.
+    Texture3D<float4> msTex = p.msTex;
+    float msGain = c.grid.y;
     float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
 
+    int msFrom = max(int(c.grid.z), 1);
+    int diag = int(c.grid.w);
+    float sunOn = (diag & 1) != 0 ? 0.0 : 1.0, envOn = (diag & 2) != 0 ? 0.0 : 1.0;
     int steps = int(c.march.x);
     int lightSteps = int(c.march.y);
     float span = t1 - t0;
@@ -137,42 +113,30 @@ void main(uint3 id : SV_DispatchThreadID)
         float d = cloudDensity(c, tex, pos, true);
         if (d > 0.002)
         {
-            // Optical depth toward the sun: cubically growing segments out to the end of the layer along the sun ray (at most 20 km: a low sun
-            // shines through tens of kilometers of cloud), the first two with the detail noise.
-            float tau = 0.0;
-            float reach = min(sunDir.y > 1e-3 ? (top - pos.y) / sunDir.y : 20000.0, 20000.0);
-            float edgePrev = 0.0;
-            for (int k = 1; k <= lightSteps; k++)
+            float tau = cloudSunDepth(c, tex, pos, sunDir, lightSteps);
+            // Sun: the first order is the single scattering; the octaves (each with less extinction, a flatter phase function and less energy)
+            // approximate the higher orders, except where the light cache holds them (msw = 1): there it is the cached light instead.
+            float msw = 0.0;
+            float3 cached = float3(0, 0, 0);
+            if (msGain > 0.0)
             {
-                float kf = float(k) / float(lightSteps);
-                float edge = reach * kf * kf * kf;
-                float3 lp = pos + sunDir * (0.5 * (edge + edgePrev));
-                tau += cloudDensity(c, tex, lp, k <= 2) * (edge - edgePrev);
-                edgePrev = edge;
+                msw = msWindowWeight(c, origin, pos);
+                if (msw > 0.0)
+                {
+                    float3 uvw = float3(pos.x / (c.grid.x * float(kMsXZ)), (pos.y - base) / (top - base), pos.z / (c.grid.x * float(kMsXZ)));
+                    cached = msTex.SampleLevel(p.samp, uvw, 0).rgb * (msGain * msw);
+                }
             }
-            tau *= ext;
-            float h = saturate((pos.y - base) / (top - base));
-            // Sun: multiple scattering as octaves (each with less extinction, a flatter phase function and less energy; the first is the single
-            // scattering), then the powder term that darkens thin edges toward the sun.
-            float sunLight = 0.0;
-            float oa = 1.0, ob = 1.0;
-            for (int o = 0; o < octaves; o++)
+            float sunLight = octavePhase[0] * exp(-tau);
+            float oa = c.ms.x, ob = c.ms.y;
+            for (int o = 1; o < octaves; o++)
             {
-                sunLight += oa * exp(-tau * ob) * octavePhase[o];
+                sunLight += (o >= msFrom ? 1.0 - msw : 1.0) * oa * exp(-tau * ob) * octavePhase[o];
                 oa *= c.ms.x; ob *= c.ms.y;
             }
             float powder = lerp(1.0, saturate(1.0 - exp(-d * 6.0)) * 2.0, c.misc.w);
-            // Sky and ground: the optical depth up to the top of the layer and down to its base (two coarse taps and one) shades the two hemispheres;
-            // the light that gets through the cloud is partly scattered on the way in, so it is attenuated less than Beer-Lambert says.
-            float upLen = top - pos.y, downLen = pos.y - base;
-            float tauUp = (cloudDensity(c, tex, pos + float3(0, upLen * 0.25, 0), false) * 0.5 + cloudDensity(c, tex, pos + float3(0, upLen * 0.7, 0), false) * 0.5) * upLen * ext;
-            float tauDown = cloudDensity(c, tex, pos - float3(0, downLen * 0.5, 0), false) * downLen * ext;
-            float3 skyLight = float3(0, 0, 0);
-            for (int b = 0; b < 4; b++)
-                skyLight += skyBand[b] * (kBandW[b] * (c.amb.x + (1.0 - c.amb.x) * exp(-tauUp * c.amb.y / kBandY[b])));
-            float visDown = c.amb.x + (1.0 - c.amb.x) * exp(-tauDown * c.amb.y / 0.5);
-            float3 ambient = 0.5 * ambientScale * (skyLight + groundRadiance * visDown);
-            float3 Ls = (sunColor + glowColor) * sunLight * powder + ambient;
+            float3 ambient = cloudAmbient(c, tex, sky, pos, c.amb.x);
+            float3 Ls = (sunColor * sunOn + sky.glow * envOn) * sunLight * powder + ambient * envOn + cached * sunOn;
             float sigma = d * ext;
             float stepT = exp(-sigma * dt);
             scattered += transmittance * Ls * (1.0 - stepT);

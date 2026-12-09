@@ -154,7 +154,8 @@ void main(uint3 id : SV_DispatchThreadID)
         float tend = t1 - t0;
         bool primary = true;
         bool transmitted = true;
-        for (uint bounce = 0; bounce <= kMaxBounces; bounce++)
+        uint maxBounces = min(uint(c.light.w), kMaxBounces);
+        for (uint bounce = 0; bounce <= maxBounces; bounce++)
         {
             // Delta tracking to the next real collision.
             bool collided = false;
@@ -179,7 +180,7 @@ void main(uint3 id : SV_DispatchThreadID)
                 primary = false;
             }
             // Next event estimation: the sun, then one direction of the sky and the ground.
-            if (sunDir.y > 0.0)
+            if (sunDir.y > 0.0 && (int(c.grid.w) & 1) == 0)
             {
                 float tSun = slabExit(pos, sunDir, base, top, kFar);
                 Lsum += sunColor * phaseMix(dot(sunDir, dir), g) * ratioTrack(c, tex, pos, sunDir, tSun, rng);
@@ -190,6 +191,7 @@ void main(uint3 id : SV_DispatchThreadID)
             float3 w = float3(sz * cos(az), cz, sz * sin(az));
             float3 radiance = w.y >= 0.0 ? (e.present != 0 ? envSpecular(e, w, 0.6) : skyUp) : groundRadiance;
             float tw = slabExit(pos, w, base, top, kFar);
+            if ((int(c.grid.w) & 2) == 0)
             Lsum += radiance * ambientScale * phaseMix(dot(w, dir), g) * 12.566370614359 * ratioTrack(c, tex, pos, w, tw, rng);
             // Continue the path in a direction drawn from the phase function.
             dir = samplePhase(dir, g, rng);

@@ -21,6 +21,7 @@ import { RadianceCache } from "./radiance_cache";
 import { Caustics, type CausticLight } from "./caustics";
 import { RestirGi } from "./restirgi";
 import { SubsurfaceScattering } from "./sss";
+import { HairTracing } from "./hairtrace";
 import { VirtualGeometrySystem } from "./vgeo";
 import { HybridTargets } from "./hybrid";
 import { PtAccumulator, PtSettings } from "./pt";
@@ -260,6 +261,18 @@ export class Renderer {
      * renderer.subsurface.scale = 1;   // 1 = the mean free path of the material
      */
     readonly subsurface = new SubsurfaceScattering();
+    /**
+     * Strand hair of the rasterizer and the hybrid renderer (ADR 0029, round 4): every hair pixel is shaded with a path traced fibre sample (the first vertex of the path tracer, at least 8 bounces)
+     * and accumulated over frames with the motion vectors, outside the denoiser. `enabled` (default true; needs ray tracing hardware and a scene with a `HairMaterial`), `frames` of the average.
+     *
+     * @example
+     * renderer.hairTracing.enabled = true;
+     * renderer.hairTracing.frames = 48;
+     */
+    readonly hairTracing = new HairTracing();
+    private hairTraceOn = false;
+    private hairTraceReset = false;
+    private hairTraceHalf = 0;
     private hasSkin = false;
     /** Some material of the scene uses the hair / eye shading model (once true, stays true: the resolve variant that has the model's code is kept, no flapping recompiles). */
     private hasHair = false;
@@ -603,6 +616,7 @@ export class Renderer {
             flag("render.rtShadows", () => this.rayTracedShadows, (v) => { this.rayTracedShadows = v; }, "ray traced sun and local shadows"),
             flag("render.rtReflections", () => this.rayTracedReflections, (v) => { this.rayTracedReflections = v; }, "ray traced reflections"),
             flag("render.rtGi", () => this.rayTracedGi, (v) => { this.rayTracedGi = v; }, "ray traced diffuse bounce (hybrid mode)"),
+            flag("render.hairtrace", () => this.hairTracing.enabled, (v) => { this.hairTracing.enabled = v; }, "traced, accumulated strand hair in raster and hybrid modes"),
             flag("render.sss", () => this.subsurface.enabled, (v) => { this.subsurface.enabled = v; }, "screen space subsurface scattering of skin (raster and hybrid)"),
             flag("render.restirGi", () => this.restirGi.enabled, (v) => { this.restirGi.enabled = v; }, "ReSTIR GI: spatiotemporal reuse of the indirect bounce (path tracing; hybrid too with restirGi.hybrid)"),
             flag("render.caustics", () => this.caustics.enabled, (v) => { this.caustics.enabled = v; }, "caustic photon map (mirrors, metal, glass and water focusing light onto diffuse surfaces)"),
@@ -920,6 +934,7 @@ export class Renderer {
         this.caustics.dispose();
         this.restirGi.dispose();
         this.subsurface.dispose();
+        this.hairTracing.dispose();
         this.resources.dispose();
     }
 
@@ -1407,6 +1422,14 @@ export class Renderer {
         this.sssTargets = this.sssOn ? this.subsurface.ensure(this.renderWidth, this.renderHeight) : null;
         new Uint32Array(this.envData.buffer)[28] = this.sssTargets ? this.sssTargets[0].uavIndex : 0xffffffff;
         new Uint32Array(this.envData.buffer)[29] = this.sssTargets ? this.sssTargets[1].uavIndex : 0xffffffff;
+        const hairWasOn = this.hairTraceOn;
+        this.hairTraceOn = this.hairTraceActive;
+        if (this.hairTraceOn) {
+            const h = this.hairTracing.ensure(this.renderWidth, this.renderHeight);
+            this.hairTraceReset = h.fresh || this.taaReset || !hairWasOn;
+            this.hairTraceHalf = this.hairTracing.flip();
+            new Uint32Array(this.envData.buffer)[31] = h.texture.uavIndex;
+        } else new Uint32Array(this.envData.buffer)[31] = 0xffffffff;
         new Uint32Array(this.envData.buffer)[17] = this.refractive ? this.refraction.ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         new Uint32Array(this.envData.buffer)[23] = (Math.round(Math.min(1, Math.max(0, this.surfaceWeather.wetness)) * 65535) | (Math.round(Math.min(1, Math.max(0, this.surfaceWeather.snow)) * 65535) << 16)) >>> 0;
         // Clustered light culling (raster and hybrid lighting): the grid is filled by the `lightcull` pass before resolve.
@@ -1775,13 +1798,17 @@ export class Renderer {
     }
 
     private resolvePipelineFor(mode: string): ComputePipeline {
-        const variant = `${mode === "raster" ? "raster" : mode === "hybrid" ? "hybrid" : "pt"}${this.hasHair ? "+hair" : ""}${this.hasEye ? "+eye" : ""}${this.hasSkinModel ? "+skin" : ""}${this.localShadowsSeen ? "+ls" : ""}${this.causticsSeen ? "+caustic" : ""}${this.virtualGeometrySeen ? "+vg" : ""}${this.decalsSeen ? "+decal" : ""}${this.ssrSeen ? "+ssr" : ""}${this.glassSeen ? "+glass" : ""}${this.chainOffSeen ? "+chain0" : ""}${this.resources.hasVirtualSlots ? "+vt" : ""}`;
+        const variant = `${mode === "raster" ? "raster" : mode === "hybrid" ? "hybrid" : "pt"}${this.hasHair ? "+hair" : ""}${this.hasHair && this.hairTracing.enabled && mode !== "pt" ? "+ht" : ""}${this.hasSkinModel && this.hairTracing.skin && mode !== "pt" ? "+st" : ""}${this.hasEye ? "+eye" : ""}${this.hasSkinModel ? "+skin" : ""}${this.localShadowsSeen ? "+ls" : ""}${this.causticsSeen ? "+caustic" : ""}${this.virtualGeometrySeen ? "+vg" : ""}${this.decalsSeen ? "+decal" : ""}${this.ssrSeen ? "+ssr" : ""}${this.glassSeen ? "+glass" : ""}${this.chainOffSeen ? "+chain0" : ""}${this.resources.hasVirtualSlots ? "+vt" : ""}`;
         let pipeline = this.resolvePipelines.get(variant);
         if (!pipeline) {
             const defines = SceneAccel.supported ? ["NOVA_RT"] : [];
             if (mode === "raster") defines.push("NOVA_RASTER");
             else if (mode === "hybrid") defines.push("NOVA_NO_PT");
             defines.push(...this.sceneDefines());
+            const traceHair = this.hasHair && this.hairTracing.enabled && mode !== "pt", traceSkin = this.hasSkinModel && this.hairTracing.skin && mode !== "pt";
+            if (traceHair) defines.push("NOVA_HAIR_TRACE");
+            if (traceSkin) defines.push("NOVA_SKIN_TRACE");
+            if (traceHair || traceSkin) defines.push("NOVA_TRACE_ACCUM");
             if (!this.hasSkinModel) defines.push("NOVA_NO_SKIN");
             if (!this.localShadowsSeen) defines.push("NOVA_NO_LOCAL_SHADOW");
             if (!this.virtualGeometrySeen) defines.push("NOVA_NO_VG");
@@ -1810,10 +1837,16 @@ export class Renderer {
         this.resolvePipelineFor(this.modeName).dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             visibility: this.visibility, output: this.hdr.uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
-            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? 256 : 0), aoPower: this.ao.intensity,
+            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? 256 : 0) | (this.hairTraceOn ? (this.hairTracing.enabled && this.hasHair ? 512 : 0) | (this.hairTracing.skin && (this.hasSkinModel || this.hasEye) ? 4096 : 0) | (this.hairTraceHalf ? 1024 : 0) | (this.hairTraceReset ? 2048 : 0) | (Math.max(1, Math.min(255, Math.round(this.hairTracing.frames))) << 16) : 0), aoPower: this.ao.intensity,
             ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
             size: [this.renderWidth, this.renderHeight],
         }, [this.renderWidth, this.renderHeight]);
+    }
+
+    /** Whether the resolve pass path traces and accumulates the hair strands this frame (raster and hybrid modes, ray tracing, a scene with hair; the path tracing mode traces them anyway). */
+    private get hairTraceActive(): boolean {
+        return ((this.hairTracing.enabled && this.hasHair) || (this.hairTracing.skin && (this.hasSkinModel || this.hasEye))) && SceneAccel.supported && this.traceActive && this.reflectionsActive && this.hasGeometry
+            && (this.modeName === "raster" || (this.modeName === "hybrid" && !!this.hybridTargets));
     }
 
     /** Whether the screen space subsurface scattering runs this frame (raster and hybrid modes, a scene with skin materials). */

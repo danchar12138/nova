@@ -29,7 +29,7 @@ struct EnvData
     uint sss0;              // uav index of the screen space subsurface scattering targets the resolve pass fills (nova/sss): irradiance and view distance, kInvalid when off
     uint sss1;              // uav index of the skin albedo and mean free path target
     uint caustic;           // srv index of the caustic map table (nova/caustic), kInvalid when unused
-    uint pad1;
+    uint hairHistory;       // uav index of the traced hair accumulation (nova/hairtrace: two frames side by side), kInvalid when off
 };
 
 float2 envDirToUv(float3 d, float rotation)

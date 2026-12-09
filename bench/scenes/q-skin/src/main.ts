@@ -6,7 +6,7 @@
 //   profile  the ear and cheek from the side against the sun: light travelling through the thin ear
 // Everything is code generated and deterministic (the hair is settled once at start and not simulated afterwards). References:
 // bench/reference/q-skin-<view>.png (reference tracer, 16384 spp), made by tools/nova_tools/quality_suite.py --scene skin --make-reference.
-// View flags (after a dash): `live` no accumulation (temporal stability), `nosss` skin without the subsurface, `bN` path tracer bounces.
+// View flags (after a dash): `live` no accumulation (temporal stability), `nosss` skin without the subsurface, `bN` path tracer bounces, `noskintrace` blur instead of traced skin and eyes, `nohtrace` analytic instead of traced hair (raster, hybrid), `htN` frames of the hair accumulation.
 import {
     ACESFilmicToneMapping, DirectionalLight, EyeMaterial, Hair, HairMaterial, Mesh, MeshStandardMaterial, PerspectiveCamera, Renderer, Scene, SkinMaterial, createEyeballGeometry, createHumanoid,
     createIrisTexture, createPoreNormalMap, createSkyTexture, createTearMeniscus, renderConfig, sdf, sdfToGeometry, HEAD_CENTER, HEAD_RADII,
@@ -18,8 +18,13 @@ const scene = new Scene();
 const [viewName, ...flags] = renderConfig.view.split("-");
 const view = ["eye", "hair", "profile"].includes(viewName!) ? viewName! : "face";
 renderer.ao.radius = 0.04;                 // a head is centimetres: the default radius (1.5 m) would not see the lid gaps and the nostrils
+renderer.hairTracing.skin = true;          // raster and hybrid: the skin and the eyes take the camera path of the path tracer (random walk through the skin), accumulated over frames (ADR 0029, round 4)
+renderer.hairTracing.frames = 128;
 for (const f of flags) {
     if (f === "live") renderer.pt.accumulate = false;
+    else if (f === "noskintrace") renderer.hairTracing.skin = false;
+    else if (f === "nohtrace") renderer.hairTracing.enabled = false;
+    else if (/^ht\d+$/.test(f)) renderer.hairTracing.frames = Number(f.slice(2));
     else if (f === "nosss") renderer.subsurface.enabled = false;
     else if (/^ar\d+$/.test(f)) renderer.ao.radius = Number(f.slice(2)) / 1000;
     else if (/^sc\d+$/.test(f)) renderer.subsurface.scale = Number(f.slice(2)) / 100;

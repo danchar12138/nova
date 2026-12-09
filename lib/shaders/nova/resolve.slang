@@ -24,6 +24,8 @@ import nova.rcache;
 /// Light in a head of hair scatters between the fibres many times (the golden color of blond and brown hair is the sum of those bounces): the hair's paths of the path
 /// tracer use at least this many bounces whatever `renderer.pt.bounces` is (3 bounces reach 0.10 mean FLIP against the 8 bounce reference on q-skin hair, 8 reach 0.035; ADR 0029).
 static const uint kPtHairMinBounces = 8u;
+/// Bounces of the traced skin paths (renderer.tracedCharacter.skin): the walk through the skin, the light at its exit and the sky bounces of the head.
+static const uint kPtSkinMinBounces = 8u;
 
 struct Params
 {
@@ -148,6 +150,62 @@ bool rtAoOn()
 RWTexture2D<float4> sssTarget0() { return DescriptorHandle<RWTexture2D<float4>>(uint2(p.env[0].sss0, 0)); }
 RWTexture2D<float4> sssTarget1() { return DescriptorHandle<RWTexture2D<float4>>(uint2(p.env[0].sss1, 0)); }
 
+/// Traced hair of the rasterizer and the hybrid renderer (renderer.hairTracing; a pipeline without NOVA_HAIR_TRACE is for a scene without hair or with the setting off). flags bit 9
+/// (512): on, bit 10 (1024): the frame writes the right half of the accumulation texture, bit 11 (2048): history invalid, bits 16..23: frames of the average.
+bool hairTraceOn()
+{
+#ifdef NOVA_HAIR_TRACE
+    return (p.flags & 512u) != 0;
+#else
+    return false;
+#endif
+}
+
+bool skinTraceOn()
+{
+#ifdef NOVA_SKIN_TRACE
+    return (p.flags & 4096u) != 0;
+#else
+    return false;
+#endif
+}
+
+#ifdef NOVA_TRACE_ACCUM
+RWTexture2D<float4> hairHistoryTexture() { return DescriptorHandle<RWTexture2D<float4>>(uint2(p.env[0].hairHistory, 0)); }
+
+/// Averages the traced radiance of a hair pixel over frames: the history (rgb, count * 65536 + view distance in mm) of the pixel this one was at last frame is blended in
+/// with the weight 1 / count while its view distance agrees. Strands are thin: the denoisers would average them with their surroundings, this keeps the structure.
+float3 hairAccumulate(uint2 id, float3 radiance, float viewZ, float2 motionUv)
+{
+    RWTexture2D<float4> h = hairHistoryTexture();
+    uint w = p.size.x;
+    bool right = (p.flags & 1024u) != 0;
+    uint cur = right ? w : 0u;
+    uint prev = right ? 0u : w;
+    float z = abs(viewZ);
+    float cap = float(max((p.flags >> 16) & 255u, 1u));
+    float count = 1.0;
+    float3 result = radiance;
+    if ((p.flags & 2048u) == 0)
+    {
+        int2 q = int2(floor(float2(id) + 0.5 + motionUv * float2(p.size)));
+        if (all(q >= int2(0, 0)) && all(q < int2(p.size)))
+        {
+            float4 old = h[uint2(prev + uint(q.x), uint(q.y))];
+            float oldCount = floor(old.a / 65536.0);
+            float oldZ = (old.a - oldCount * 65536.0) * 0.001;
+            if (oldCount > 0.0 && abs(oldZ - z) <= 0.003 + 0.01 * z)
+            {
+                count = min(oldCount + 1.0, cap);
+                result = lerp(old.rgb, radiance, 1.0 / count);
+            }
+        }
+    }
+    h[uint2(cur + id.x, id.y)] = float4(result, count * 65536.0 + min(round(z * 1000.0), 65535.0));
+    return result;
+}
+#endif
+
 /// ReSTIR GI (nova/restirgi): marks the pixel as having no sample (the passes after the resolve skip it).
 void giWriteEmpty(uint table, uint2 id)
 {
@@ -183,6 +241,10 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     FrameData f = p.frame[0];
     uint hy = hybridTableOf();
+#ifdef NOVA_TRACE_ACCUM
+    if (hairTraceOn() || skinTraceOn())
+        hairHistoryTexture()[uint2(((p.flags & 1024u) != 0 ? p.size.x : 0u) + id.x, id.y)] = float4(0, 0, 0, 0);   // pixels that are not hair leave no history
+#endif
     float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
     uint2 vis = p.visibility.Load(int3(id.xy, 0));
     float2 pixelNdc = (float2(id.xy) + 0.5) * f.screen.zw * float2(2, -2) + float2(-1, 1);
@@ -266,12 +328,50 @@ void main(uint3 id : SV_DispatchThreadID)
     Surface s = ss.s;
     // Skin: the irradiance is blurred by the screen space subsurface scattering pass (the wrap approximation of nova/pbr is off then).
     bool sssSkin = sssPossible() && s.model == kModelSkin && s.subsurface > 0.0 && s.transmission <= 0.0;
+    // Traced skin (renderer.tracedCharacter.skin): the camera path of the path tracer with its random walk through the skin, averaged over frames, instead of the blur.
+    bool skinTraceThis = skinTraceOn() && ((s.model == kModelSkin && s.transmission <= 0.0) || isEyeModel(s.model));
+    if (skinTraceThis)
+        sssSkin = false;
     if (sssSkin)
         s.modelParams.z = 1.0;
     // Path tracing (mode=pt) samples the fibre BSDF itself at the first vertex of hair (ptHairSample): the analytic multiple scattering term is off.
-    bool hairTraced = pathTracingOn() && (p.flags & 2u) != 0 && isHairModel(s.model);
+    // The rasterizer and the hybrid renderer do the same with accumulation (renderer.hairTracing): hairTraceThis.
+    bool hairTraceThis = hairTraceOn() && (p.flags & 2u) != 0 && isHairModel(s.model);
+    bool hairTraced = (pathTracingOn() && (p.flags & 2u) != 0 && isHairModel(s.model)) || hairTraceThis;
     if (hairTraced)
         s.modelParams.z = 1.0;
+
+#if defined(NOVA_SKIN_TRACE) && defined(NOVA_RT)
+    if (skinTraceThis)
+    {
+        RtScene ks;
+        ks.instances = p.instances; ks.materials = p.materials; ks.lights = p.lights; ks.env = p.env; ks.tlas = p.tlas; ks.linearClamp = p.linearClamp;
+        Texture2D<float4> ksDfg = p.dfg;
+        SamplerState ksSampler = p.linearClamp;
+        Rng ksRng = makeRng(id.xy, f.frameIndex * 17u + 13u);
+        float ksFirst;
+        float3 ksDir = normalize(position - f.cameraPosition.xyz);
+        float3 ksRadiance = ptClampFireflies(ptPath(ks, f.cameraPosition.xyz, ksDir, ksRng, f, max(p.env[0].ptBounces, kPtSkinMinBounces), true, ksDfg, ksSampler, makeRcView(), ksFirst), f);
+        float ksViewZ = mul(f.view, float4(position, 1.0)).z;
+        float3 ksColor = hairAccumulate(id.xy, ksRadiance * exposure, ksViewZ, motionUv);
+        if (hy != kInvalid)
+        {
+            if (hybridSlot(hy, kHybridGiReservoirs) != kInvalid)
+                giWriteEmpty(hy, id.xy);
+            float3 ksFactor = hybridFactor(s.baseColor);
+            hybridUav(hy, kHybridDiffuseSignal)[id.xy] = nrdPackSignal(float3(0, 0, 0), 0.05);
+            hybridUav(hy, kHybridSpecularSignal)[id.xy] = nrdPackSignal(float3(0, 0, 0), 0.05);
+            hybridUav(hy, kHybridNormalRoughness)[id.xy] = nrdPackNormalRoughness(s.normal, s.roughness);
+            hybridUav(hy, kHybridViewZ)[id.xy] = float4(ksViewZ, 0, 0, 0);
+            hybridUav(hy, kHybridDiffuseFactor)[id.xy] = float4(ksFactor, 0);
+            hybridUav(hy, kHybridSpecularFactor)[id.xy] = float4(1, 1, 1, 0);
+            hybridUav(hy, kHybridEmission)[id.xy] = float4(ksColor, 0);
+            hybridUav(hy, kHybridGuideNormal)[id.xy] = float4(s.normal, s.roughness);
+        }
+        p.output[id.xy] = float4(ksColor, 1.0);
+        return;
+    }
+#endif
 
     float aoValue = 2.0;   // above 1: no occlusion term yet
     if ((p.flags & 1u) != 0)
@@ -341,7 +441,7 @@ void main(uint3 id : SV_DispatchThreadID)
         }
     }
     // The raster renderer traces reflections of smooth surfaces only; the hybrid renderer has a denoiser for the noisy rough ones too.
-    if ((p.flags & 2u) != 0 && s.roughness < (hy != kInvalid ? 1.01 : 0.65))
+    if (((p.flags & 2u) != 0 && s.roughness < (hy != kInvalid ? 1.01 : 0.65)) || hairTraced)
     {
         RtScene sc;
         sc.instances = p.instances;
@@ -353,19 +453,18 @@ void main(uint3 id : SV_DispatchThreadID)
         StructuredBuffer<DdgiData> rtDdgi = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(p.env[0].ddgi, 0));
         Texture2D<float4> rtDfg = p.dfg;
         SamplerState rtSampler = p.linearClamp;
-        if (pathTracingOn())
-            if (hairTraced)
-            {
-                // The shading multiplies the reflection with the hair's specular albedo (kHairSpecAlbedo): the fibre weight is divided by it here.
-                BsdfInputs hb = makeBsdf(s, viewDir, rtDfg, rtSampler);
-                reflection = ptHairSample(sc, position, hb, s.modelParams.w, id.xy, f, rtDfg, rtSampler, max(p.env[0].ptBounces, kPtHairMinBounces) - 1u, makeRcView(), reflectionDistance);
-                reflection.rgb /= kHairSpecAlbedo;
-            }
-            else
-                reflection = ptSpecular(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), reflectionDistance);
+        if (hairTraced)
+        {
+            // The shading multiplies the reflection with the hair's specular albedo (kHairSpecAlbedo): the fibre weight is divided by it here.
+            BsdfInputs hb = makeBsdf(s, viewDir, rtDfg, rtSampler);
+            reflection = ptHairSample(sc, position, hb, s.modelParams.w, id.xy, f, rtDfg, rtSampler, max(p.env[0].ptBounces, kPtHairMinBounces) - 1u, makeRcView(), reflectionDistance);
+            reflection.rgb /= kHairSpecAlbedo;
+        }
+        else if (pathTracingOn())
+            reflection = ptSpecular(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), reflectionDistance);
         else
             reflection = traceReflectionEx(sc, position, geometricNormal, s.normal, viewDir, s.roughness, reflectionImportance(s, viewDir), id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, reflectionDistance);
-        if (hy == kInvalid)
+        if (hy == kInvalid && !hairTraced)
             reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);   // rough surfaces fade to the probes and the environment
     }
 #endif
@@ -393,7 +492,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 giHitPosition = float3(0, 0, 0), giHitNormal = float3(0, 0, 1);
         bool giSky = false, giTraced = false;
 #ifdef NOVA_RT
-        if (rtGiOn())
+        if (rtGiOn() && !hairTraceThis)
         {
             RtScene gs;
             gs.instances = p.instances; gs.materials = p.materials; gs.lights = p.lights; gs.env = p.env; gs.tlas = p.tlas; gs.linearClamp = p.linearClamp;
@@ -499,6 +598,15 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 specularFactor = hybridFactor(hs.specularAlbedo);
         float viewZ = mul(f.view, float4(position, 1.0)).z;
         float3 diffuse = hs.diffuse * exposure, specular = hs.specular * exposure;
+#ifdef NOVA_HAIR_TRACE
+        if (hairTraceThis)
+        {
+            // The whole traced strand lighting is averaged over frames here and bypasses the denoiser (emission): its noise is per strand, not per surface.
+            hs.emission = hairAccumulate(id.xy, diffuse + specular + hs.emission * exposure, viewZ, motionUv) / exposure;
+            diffuse = float3(0, 0, 0);
+            specular = float3(0, 0, 0);
+        }
+#endif
         if (sssWeight > 0.0)
         {
             // The scattered share of the demodulated signal goes through the blur (nova/sss), which adds it back to the signal before the denoiser.
@@ -543,5 +651,9 @@ void main(uint3 id : SV_DispatchThreadID)
             color += (cb.diffuse + cb.fmsEms) * irradiance / kPi;
         }
     }
+#ifdef NOVA_HAIR_TRACE
+    if (hairTraceThis)
+        color = hairAccumulate(id.xy, color * exposure, -mul(f.view, float4(position, 1.0)).z, motionUv) / exposure;
+#endif
     p.output[id.xy] = float4(color * exposure, 1.0);
 }
