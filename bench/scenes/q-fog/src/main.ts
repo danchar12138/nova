@@ -11,8 +11,10 @@ import {
     AmbientLight, Atmosphere, BoxGeometry, CylinderGeometry, DirectionalLight, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, PointLight, Renderer,
     Scene, SphereGeometry, SpotLight, VolumetricClouds, renderConfig,
 } from "nova";
+import { ACESFilmicToneMapping } from "nova";
 
 const renderer = new Renderer();
+renderer.toneMapping = ACESFilmicToneMapping;   // the references were made with the Hill fit; pinned so the suite measures the lighting, not the default tone mapper (ADR 0034)
 const scene = new Scene();
 const [viewName, ...flags] = renderConfig.view.split("-");
 const view = ["shafts", "clouds"].includes(viewName) ? viewName : "hall";

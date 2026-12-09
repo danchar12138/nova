@@ -15,8 +15,10 @@ import {
     BoxGeometry, DirectionalLight, Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, PointLight, Renderer, Scene, VirtualGeometry, VirtualMesh, Vegetation, createSkyTexture,
     createSpecies, renderConfig, type VegetationGround, type VegetationPlant,
 } from "nova";
+import { ACESFilmicToneMapping } from "nova";
 
 const renderer = new Renderer();
+renderer.toneMapping = ACESFilmicToneMapping;   // the references were made with the Hill fit; pinned so the suite measures the lighting, not the default tone mapper (ADR 0034)
 const scene = new Scene();
 const [viewName, ...flags] = renderConfig.view.split("-");
 const view = ["lamp", "bleed", "dapple", "rock", "rock2"].includes(viewName!) ? viewName! : "mirror";

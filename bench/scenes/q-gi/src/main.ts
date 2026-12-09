@@ -8,8 +8,10 @@
 //            repeated bounces.
 // Everything is code-generated and deterministic. References: bench/reference/q-gi-<view>.png (reference tracer, 16384 spp), made by tools/nova_tools/quality_suite.py.
 import { BackSide, BoxGeometry, DirectionalLight, LinearToneMapping, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SphereGeometry, createSkyTexture, renderConfig } from "nova";
+import { ACESFilmicToneMapping } from "nova";
 
 const renderer = new Renderer();
+renderer.toneMapping = ACESFilmicToneMapping;   // the references were made with the Hill fit; pinned so the suite measures the lighting, not the default tone mapper (ADR 0034)
 const scene = new Scene();
 // `view=<name>[-flag...]`: flags are for the measurement script: `live` keeps the path tracer from accumulating (denoised output, for temporal stability),
 // `bN` sets the path tracer's bounces to N, `nocache` turns the radiance cache off, `restir` turns ReSTIR GI on (pt and hybrid; off by default), `norestir` off, `lodN` sets the radiance cache lodDistance, `rcsN` / `rcvN` its path stride / vertices.

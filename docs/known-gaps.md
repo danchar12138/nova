@@ -47,7 +47,7 @@
 | 可变速率着色；D3D12 Sampler Feedback（硬件） | ADR 0011 第 4 条 | 虚拟纹理已做（Q9，ADR 0032，软件反馈 pass）；硬件 Sampler Feedback 没用：NVRHI 没有暴露、软件反馈已够用；可变速率着色没有需求 | 中 |
 | 自定义材质只走前向遍 | ADR 0019、0023 | 评估过，没做：resolve 没有每材质着色入口，要给混合/PT 的命中着色也加变体，收益小（见 render.md） | 大 |
 | NRC（神经辐射缓存）、ReSTIR GI/PT | ADR 0012、0013、0026 | SHaRC 式辐射缓存已做（Q1，ADR 0026）：路径不再截断，混合模式 B2 相机 c 0.098；ReSTIR GI（pt 第一顶点复用）已做（Q2，ADR 0028）但**默认关**：Q-GI pt −24%，B2 城市 pt 相机 +35%，混合里没有收益（误差是偏差），没有完整 ReSTIR PT；缓存只存漫反射、场景变化靠历史衰减 | 中等 |
-| 皮肤次表面、眼睛、头发与参考的差距 | ADR 0029（Q4、Q5） | 屏幕空间 SSS（raster/hybrid）、角膜折射与焦散、Chiang 发丝 BSDF（pt 与参考共用第一顶点）已做；q-skin 对 16384 spp 参考 FLIP（raster / hybrid / pt）：face 0.088/0.090/0.073、eye 0.238/0.238/0.196、hair 0.159/0.179/0.103、profile 0.152/0.155/0.104，**raster/hybrid 都高于 0.05/0.08**；缺：发丝团 dual scattering、hybrid 里降噪友好的发丝追踪、眼睑环境遮挡、皮肤随机游走的宽剖面与薄结构透射；眼睛焦散是解析的（四种模式共用）；发丝环境积分使 hair 视图 raster +3 ms | 中等 |
+| 皮肤次表面、眼睛、头发与参考的差距 | ADR 0029（Q4、Q5） | 屏幕空间 SSS（raster/hybrid）、角膜折射与焦散、Chiang 发丝 BSDF（pt 与参考共用第一顶点）已做；q-skin 对 16384 spp 参考 FLIP（raster / hybrid / pt，第三轮后）：face 0.088/0.090/0.062、eye 0.239/0.238/0.168、hair 0.155/0.170/**0.035**、profile 0.154/0.153/0.085，**raster/hybrid 都高于 0.05/0.08**（pt hair 达标：发丝首顶点至少 8 反弹，GPU +5.7 ms）；raster/hybrid 的剩余分解（眉脊/鼻梁薄结构的 G/B 缺口、头发逐根亮度分布）见 ADR 0029 第三轮；pt 的皮肤第一顶点没有随机游走（硬阴影、可见毛孔）；q-skin 场景固定了 Hill 色调映射，其他质量套件的参考图是旧默认色调映射生成的；缺：发丝团 dual scattering、hybrid 里降噪友好的发丝追踪、眼睑环境遮挡、皮肤随机游走的宽剖面与薄结构透射；眼睛焦散是解析的（四种模式共用）；发丝环境积分使 hair 视图 raster +3 ms | 中等 |
 | 无光追时局部灯没有阴影；光追下每像素只 4 条阴影射线 | ADR 0028（Q7） | 光栅回退只有太阳 CSM，没有点光/聚光阴影图；灯远多于 4 盏时按重要性抽样，噪声靠降噪/累积；hybrid q-lights court FLIP 0.073 > 0.06，64 盏灯 +1.94 ms | 小到中等 |
 | NRD SIGMA（阴影降噪） | ADR 0012 第 4 条 | NRD 路径的阴影半影比 DLSS-RR 软 | 中等 |
 | BLAS 压缩（RTXMU） | ADR 0012 第 6 条 | 显存 | 小到中等；多一个依赖 |

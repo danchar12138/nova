@@ -53,6 +53,8 @@ function headSdf(): Sdf {
 }
 const skin = new SkinMaterial({ detailNormalMap: createPoreNormalMap(256, 0.5), detailNormalScale: 0.5, detailNormalTiling: 90 });
 if (flags.includes("noskin")) skin.subsurfaceWeight = 0;
+if (flags.includes("nospec")) { skin.coatWeight = 0; skin.specularWeight = 0; }   // diagnostics: skin without any specular lobe
+if (flags.includes("nocoat")) skin.coatWeight = 0;                // diagnostics: skin without the oily coat layer
 const head = new Mesh(sdfToGeometry(headSdf(), { min: [-0.12, -0.24, -0.1], max: [0.12, 0.13, 0.14], resolution: 240 }), skin);
 head.position.set(HEAD_CENTER[0], HEAD_CENTER[1], HEAD_CENTER[2]);
 head.castShadow = head.receiveShadow = true;

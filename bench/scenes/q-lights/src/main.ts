@@ -5,8 +5,10 @@
 // cost reference), `bN` sets the path tracer's bounces to N, `restir` turns ReSTIR GI on (pt and hybrid; off by default), `norestir` off.
 // Everything is code-generated and deterministic. References: bench/reference/q-lights-<view>.png (reference tracer, 16384 spp).
 import { BoxGeometry, CylinderGeometry, Mesh, MeshStandardMaterial, PerspectiveCamera, AmbientLight, PlaneGeometry, Renderer, Scene, SphereGeometry, SpotLight, renderConfig } from "nova";
+import { ACESFilmicToneMapping } from "nova";
 
 const renderer = new Renderer();
+renderer.toneMapping = ACESFilmicToneMapping;   // the references were made with the Hill fit; pinned so the suite measures the lighting, not the default tone mapper (ADR 0034)
 const scene = new Scene();
 const [viewName, ...flags] = renderConfig.view.split("-");
 const view = viewName === "court" ? "court" : "plaza";

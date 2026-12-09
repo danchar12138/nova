@@ -13,8 +13,10 @@
 // `cellN` sets the caustic map's finest cell to N mm, `phN` its photons per frame to N * 1024 and `hisN` its history to N frames, `lodN` its fine-cell distance to N m (tuning).
 // Everything is code-generated and deterministic. References: bench/reference/q-mirror-<view>.png (reference tracer, 16384 spp).
 import { LinearToneMapping, BoxGeometry, CylinderGeometry, DirectionalLight, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, PointLight, Renderer, Scene, SphereGeometry, TorusGeometry, createSkyTexture, renderConfig } from "nova";
+import { ACESFilmicToneMapping } from "nova";
 
 const renderer = new Renderer();
+renderer.toneMapping = ACESFilmicToneMapping;   // the references were made with the Hill fit; pinned so the suite measures the lighting, not the default tone mapper (ADR 0034)
 const scene = new Scene();
 const [viewHead, ...viewRest] = renderConfig.view.split("-");
 const viewName = viewHead === "caustic" ? `caustic-${viewRest[0] ?? "chrome"}` : viewHead!;

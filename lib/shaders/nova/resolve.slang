@@ -21,6 +21,10 @@ import nova.ptcore;
 import nova.rcache;
 #endif
 
+/// Light in a head of hair scatters between the fibres many times (the golden color of blond and brown hair is the sum of those bounces): the hair's paths of the path
+/// tracer use at least this many bounces whatever `renderer.pt.bounces` is (3 bounces reach 0.10 mean FLIP against the 8 bounce reference on q-skin hair, 8 reach 0.035; ADR 0029).
+static const uint kPtHairMinBounces = 8u;
+
 struct Params
 {
     DescriptorHandle<StructuredBuffer<FrameData>> frame;
@@ -268,7 +272,7 @@ void main(uint3 id : SV_DispatchThreadID)
             {
                 // The shading multiplies the reflection with the hair's specular albedo (kHairSpecAlbedo): the fibre weight is divided by it here.
                 BsdfInputs hb = makeBsdf(s, viewDir, rtDfg, rtSampler);
-                reflection = ptHairSample(sc, position, hb, s.modelParams.w, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), reflectionDistance);
+                reflection = ptHairSample(sc, position, hb, s.modelParams.w, id.xy, f, rtDfg, rtSampler, max(p.env[0].ptBounces, kPtHairMinBounces) - 1u, makeRcView(), reflectionDistance);
                 reflection.rgb /= kHairSpecAlbedo;
             }
             else

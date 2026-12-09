@@ -34,7 +34,7 @@ float3 hairEnvironment(EnvData env, BsdfInputs b)
         {
             float phi = (float(ip) + 0.5) * (2.0 * kPi / 12.0);
             float3 l = hs.t * sinI + (hs.ey * cos(phi) + hs.ez * sin(phi)) * cosI;
-            float visible = 0.2 * smoothstep(-0.15, 0.35, dot(l, b.n));   // the scalp and the hair behind the strand hide the rest of the sky
+            float visible = 0.28 * smoothstep(-0.15, 0.35, dot(l, b.n));   // the scalp and the hair behind the strand hide the rest of the sky
             sum += hairEval(hs, l) * envSpecular(env, l, 0.4) * (cosI * visible);
         }
     }
