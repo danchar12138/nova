@@ -159,6 +159,27 @@ float3 matNormalFromSample(MaterialData m, float3 texel)
 }
 static const uint kModelStandard = 0u, kModelSkin = 1u, kModelHair = 2u, kModelEye = 3u, kModelCloth = 4u;
 
+// The hair and eye models are the heaviest code of the shading (the fibre BSDF, the cornea caustic): a kernel pays the registers of its largest path whether a pixel
+// takes it or not. A pipeline compiled with NOVA_NO_HAIR / NOVA_NO_EYE (the renderer does that for scenes without such materials, renderer.ts resolveDefines) has no
+// pixel of that model, and these two tests are constant false, so the compiler drops everything behind them.
+bool isHairModel(uint model)
+{
+#ifdef NOVA_NO_HAIR
+    return false;
+#else
+    return model == kModelHair;
+#endif
+}
+
+bool isEyeModel(uint model)
+{
+#ifdef NOVA_NO_EYE
+    return false;
+#else
+    return model == kModelEye;
+#endif
+}
+
 // ---- lights (StructuredBuffer<LightData>) ----------------------------------------------------------------------------
 struct LightData
 {

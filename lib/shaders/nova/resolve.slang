@@ -51,12 +51,98 @@ struct Params
 };
 ConstantBuffer<Params> p : register(b0);
 
+// Compile time variants of the mode (renderer.ts resolveVariant): the pass is one of the heaviest of the frame, and a kernel pays the registers of its largest path, so
+// a mode only compiles what it can run. NOVA_RASTER: the rasterizer (no denoiser table, no path tracing, no ray traced diffuse GI or AO, no radiance cache);
+// NOVA_NO_PT: raster and hybrid (everything but the multi bounce paths of mode=pt).
 #ifdef NOVA_RT
 RcView makeRcView()
 {
+#ifdef NOVA_RASTER
+    return rcViewFromTable(kRcNone);
+#else
     return rcViewFromTable(p.env[0].rcache);
+#endif
 }
 #endif
+
+/// The hybrid table of the denoiser inputs (nova/hybrid): kInvalid in the rasterizer.
+uint hybridTableOf()
+{
+#ifdef NOVA_RASTER
+    return kInvalid;
+#else
+    return p.env[0].hybrid;
+#endif
+}
+
+/// Path tracing (mode=pt): the indirect light and the reflections are multi bounce paths.
+bool pathTracingOn()
+{
+#if defined(NOVA_RASTER) || defined(NOVA_NO_PT)
+    return false;
+#else
+    return (p.flags & 128u) != 0;
+#endif
+}
+
+/// Screen space subsurface scattering of skin (nova/sss): not in a pipeline compiled with NOVA_NO_SKIN (a scene without skin materials).
+bool sssPossible()
+{
+#ifdef NOVA_NO_SKIN
+    return false;
+#else
+    return (p.flags & 256u) != 0;
+#endif
+}
+
+/// Shadow rays of the local lights (a pipeline compiled with NOVA_NO_LOCAL_SHADOW is for a scene that never had a local light with ray traced shadows: the candidate
+/// lists of traceLocalShadows are the biggest local state of the kernel) and the caustic map (NOVA_NO_CAUSTIC).
+bool localShadowsPossible()
+{
+#ifdef NOVA_NO_LOCAL_SHADOW
+    return false;
+#else
+    return true;
+#endif
+}
+
+/// Screen space reflections (NOVA_NO_SSR: a scene whose renderer never ran them).
+bool ssrPossible()
+{
+#ifdef NOVA_NO_SSR
+    return false;
+#else
+    return (p.flags & 16u) != 0;
+#endif
+}
+
+bool causticMapPossible()
+{
+#ifdef NOVA_NO_CAUSTIC
+    return false;
+#else
+    return p.env[0].caustic != kInvalid;
+#endif
+}
+
+/// Ray traced diffuse global illumination (hybrid and pt) and ray traced ambient occlusion (hybrid): not in the rasterizer.
+bool rtGiOn()
+{
+#ifdef NOVA_RASTER
+    return false;
+#else
+    return (p.flags & 64u) != 0;
+#endif
+}
+
+bool rtAoOn()
+{
+#ifdef NOVA_RASTER
+    return false;
+#else
+    return (p.flags & 32u) != 0;
+#endif
+}
 
 /// The targets of the screen space subsurface scattering (nova/sss), reached through EnvData (this block is at the size limit of a parameter block).
 RWTexture2D<float4> sssTarget0() { return DescriptorHandle<RWTexture2D<float4>>(uint2(p.env[0].sss0, 0)); }
@@ -96,7 +182,7 @@ void main(uint3 id : SV_DispatchThreadID)
     if (id.x >= p.size.x || id.y >= p.size.y)
         return;
     FrameData f = p.frame[0];
-    uint hy = p.env[0].hybrid;
+    uint hy = hybridTableOf();
     float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
     uint2 vis = p.visibility.Load(int3(id.xy, 0));
     float2 pixelNdc = (float2(id.xy) + 0.5) * f.screen.zw * float2(2, -2) + float2(-1, 1);
@@ -179,11 +265,11 @@ void main(uint3 id : SV_DispatchThreadID)
 
     Surface s = ss.s;
     // Skin: the irradiance is blurred by the screen space subsurface scattering pass (the wrap approximation of nova/pbr is off then).
-    bool sssSkin = (p.flags & 256u) != 0 && s.model == kModelSkin && s.subsurface > 0.0 && s.transmission <= 0.0;
+    bool sssSkin = sssPossible() && s.model == kModelSkin && s.subsurface > 0.0 && s.transmission <= 0.0;
     if (sssSkin)
         s.modelParams.z = 1.0;
     // Path tracing (mode=pt) samples the fibre BSDF itself at the first vertex of hair (ptHairSample): the analytic multiple scattering term is off.
-    bool hairTraced = (p.flags & 128u) != 0 && (p.flags & 2u) != 0 && s.model == kModelHair;
+    bool hairTraced = pathTracingOn() && (p.flags & 2u) != 0 && isHairModel(s.model);
     if (hairTraced)
         s.modelParams.z = 1.0;
 
@@ -194,7 +280,7 @@ void main(uint3 id : SV_DispatchThreadID)
         aoValue = aoTex.Load(int3(id.xy, 0)).x;
     }
 #ifdef NOVA_RT
-    if ((p.flags & 32u) != 0)
+    if (rtAoOn())
     {
         // Ray traced ambient occlusion: one cosine weighted ray per pixel (the denoiser resolves the noise).
         RtScene aoScene;
@@ -210,7 +296,7 @@ void main(uint3 id : SV_DispatchThreadID)
 #endif
 #ifdef NOVA_RT
     // With the radiance cache the indirect light of the ray traced GI already carries its own occlusion; screen space AO on top would count it twice.
-    if ((p.flags & 64u) != 0 && (p.flags & 128u) == 0 && makeRcView().capacity != 0u)
+    if (rtGiOn() && !pathTracingOn() && makeRcView().capacity != 0u)
         aoValue = 2.0;
 #endif
     if (aoValue <= 1.0)
@@ -235,11 +321,11 @@ void main(uint3 id : SV_DispatchThreadID)
         shadowScene.env = p.env;
         shadowScene.tlas = p.tlas;
         shadowScene.linearClamp = p.linearClamp;
-        if ((p.flags & 4u) != 0)
+        if (localShadowsPossible() && (p.flags & 4u) != 0)
             lightShadow = traceLocalShadows(shadowScene, position, geometricNormal, s.normal, id.xy, f);
         if ((p.flags & 8u) != 0 && f.sunRadiance.w > 0.0 && (ss.instanceFlags & kInstanceReceiveShadow) != 0)
         {
-            if (s.model == kModelHair)
+            if (isHairModel(s.model))
             {
                 // A fibre does not shadow itself: the ray starts outside its cylinder (nova/rtscene hairRayOrigin).
                 float3 hairOrigin = hairRayOrigin(position, s.tangent, s.modelParams.w, f.sunDirection.xyz);
@@ -267,7 +353,7 @@ void main(uint3 id : SV_DispatchThreadID)
         StructuredBuffer<DdgiData> rtDdgi = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(p.env[0].ddgi, 0));
         Texture2D<float4> rtDfg = p.dfg;
         SamplerState rtSampler = p.linearClamp;
-        if ((p.flags & 128u) != 0)
+        if (pathTracingOn())
             if (hairTraced)
             {
                 // The shading multiplies the reflection with the hair's specular albedo (kHairSpecAlbedo): the fibre weight is divided by it here.
@@ -283,7 +369,7 @@ void main(uint3 id : SV_DispatchThreadID)
             reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);   // rough surfaces fade to the probes and the environment
     }
 #endif
-    if ((p.flags & 16u) != 0 && reflection.a == 0.0 && s.roughness < 0.65 && p.env[0].ssr != kInvalid)
+    if (ssrPossible() && reflection.a == 0.0 && s.roughness < 0.65 && p.env[0].ssr != kInvalid)
     {
         SamplerState ssrSampler = p.linearClamp;
         SsrResult hit = ssrReflection(p.env[0].ssr, f, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, ssrSampler);
@@ -307,14 +393,14 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 giHitPosition = float3(0, 0, 0), giHitNormal = float3(0, 0, 1);
         bool giSky = false, giTraced = false;
 #ifdef NOVA_RT
-        if ((p.flags & 64u) != 0)
+        if (rtGiOn())
         {
             RtScene gs;
             gs.instances = p.instances; gs.materials = p.materials; gs.lights = p.lights; gs.env = p.env; gs.tlas = p.tlas; gs.linearClamp = p.linearClamp;
             StructuredBuffer<DdgiData> giDdgi = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(p.env[0].ddgi, 0));
             Texture2D<float4> giDfg = p.dfg;
             SamplerState giSampler = p.linearClamp;
-            if ((p.flags & 128u) != 0)
+            if (pathTracingOn())
             {
                 giSample = ptDiffuseSample(gs, position, geometricNormal, s.normal, id.xy, f, giDfg, giSampler, p.env[0].ptBounces - 1u, makeRcView(), giDistance, giHitPosition, giHitNormal, giSky);
                 giTraced = true;
@@ -341,7 +427,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 glassRadiance = float3(0, 0, 0);
         bool glass = false;
 #ifdef NOVA_RT
-        if (s.transmission > 0.0)
+        if (glassPossible() && s.transmission > 0.0)
         {
             // Modes hybrid and pt: a transmissive surface is not shaded as a surface, the path tracer follows the camera ray through it.
             RtScene ts;
@@ -356,7 +442,7 @@ void main(uint3 id : SV_DispatchThreadID)
 #endif
         HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow,
                                               sunRay, true, restirDiffuse, restirSpecular, giSample);
-        if (!glass && p.env[0].caustic != kInvalid && hs.diffuseAlbedo.x + hs.diffuseAlbedo.y + hs.diffuseAlbedo.z > 1e-4)
+        if (!glass && causticMapPossible() && hs.diffuseAlbedo.x + hs.diffuseAlbedo.y + hs.diffuseAlbedo.z > 1e-4)
         {
             // Caustics (nova/caustic): light that mirrors and glass bring to this surface; crisp, like the traced sun (the map is averaged over frames already).
             CausticView caustics = causticViewFromTable(p.env[0].caustic);
@@ -445,7 +531,7 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     }
     float3 color = shadeSurface(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow, sunRay);
-    if (p.env[0].caustic != kInvalid && s.transmission <= 0.0)
+    if (causticMapPossible() && s.transmission <= 0.0)
     {
         CausticView caustics = causticViewFromTable(p.env[0].caustic);
         float3 irradiance;

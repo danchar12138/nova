@@ -142,6 +142,8 @@ function packGeometry(g: BufferGeometry): { vertices: Float32Array; indices: Uin
  * resources.dispose();
  */
 export class GpuSceneResources {
+    /** A material has been packed with a virtual texture slot (Q9): the resolve pass then needs the virtual texture sampling code (it is compiled out otherwise). Sticky. */
+    hasVirtualSlots = false;
     private readonly geometries = new Map<number, GpuGeometry>();
     private readonly textures = new Map<number, { gpu: GpuTexture; version: number }>();
     private readonly samplers = new Map<string, GpuSampler>();
@@ -343,6 +345,7 @@ export class GpuSceneResources {
             const tex = slots[slot];
             // A virtual texture (Q9) puts its slot word (0xC0000000 | id) where the srv index goes and the heap index of the virtual texture table where the sampler goes.
             const virt = slot <= TEX_EMISSIVE && !(material.alphaTest > 0) && isVirtualTexture(tex) ? VirtualTextureSystem.of(tex).slotWord(tex) : null;
+            if (virt !== null) this.hasVirtualSlots = true;
             const gpu = tex && virt === null ? this.getTexture(tex) : null;
             outU[f + 20 + slot] = virt !== null ? virt : gpu ? gpu.srvIndex : INVALID;
             outU[f + 30 + slot] = virt !== null ? VirtualTextureSystem.of(tex as VirtualTexture).tableIndex : tex && gpu ? this.getSampler(tex).index : 0;

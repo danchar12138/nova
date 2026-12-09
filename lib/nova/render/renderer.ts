@@ -261,6 +261,17 @@ export class Renderer {
      */
     readonly subsurface = new SubsurfaceScattering();
     private hasSkin = false;
+    /** Some material of the scene uses the hair / eye shading model (once true, stays true: the resolve variant that has the model's code is kept, no flapping recompiles). */
+    private hasHair = false;
+    private hasEye = false;
+    private hasSkinModel = false;
+    /** A local light with ray traced shadows / a caustic caster has been in the scene (sticky, like hasHair): the resolve variant has that code. */
+    private localShadowsSeen = false;
+    private causticsSeen = false;
+    private virtualGeometrySeen = false;
+    private decalsSeen = false;
+    private ssrSeen = false;
+    private glassSeen = false;
     private sssFocal = 1;
     private sssTargets: [GpuTexture, GpuTexture] | null = null;
     private sssOn = false;
@@ -358,7 +369,8 @@ export class Renderer {
     private decalIndex = 0xffffffff;
     private readonly graph: RenderGraph;
     private visibilityPipeline!: GraphicsPipeline;
-    private resolvePipeline!: ComputePipeline;
+    /** The resolve pass per mode (a kernel pays the registers of its largest path, so each mode compiles only what it can run): "raster", "hybrid" (no multi bounce paths) or "pt", with the hair, eye and skin models, the virtual texture sampling, the local light shadow rays, the caustic map, virtual geometry, decals, screen space reflections and glass only when the scene has them. */
+    private readonly resolvePipelines = new Map<string, ComputePipeline>();
     private tonemapPipeline!: ComputePipeline;
     private dfgPipeline!: ComputePipeline;
     private readonly exposureHistogram = new HistogramExposure();
@@ -916,9 +928,7 @@ export class Renderer {
             file: "nova/visibility.slang", vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: ["rg32uint"], depthFormat: "depth32float",
             cull: "none", depthTest: true, depthWrite: true, depthCompare: "greater", instanceInput: true, name: "nova visibility",
         });
-        this.resolvePipeline = createComputePipeline({
-            file: "nova/resolve.slang", entry: "main", name: "nova resolve", defines: SceneAccel.supported ? ["NOVA_RT"] : [],
-        });
+        this.resolvePipelines.clear();
         this.tonemapPipeline = createComputePipeline({ file: "nova/tonemap.slang", entry: "main", name: "nova tonemap" });
         this.dfgPipeline = createComputePipeline({ file: "nova/dfg.slang", entry: "main", name: "nova dfg" });
         this.cullPipeline = createComputePipeline({ file: "nova/cull.slang", entry: "cull", name: "nova cull" });
@@ -998,6 +1008,8 @@ export class Renderer {
         const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
         const frustum = new Frustum().setFromProjectionMatrix(viewProj);
         this.refractive = meshes.some((m) => m.material.visible && this.refractsInForward(m.material));
+        if (virtualMeshes.length > 0) this.virtualGeometrySeen = true;
+        if (decals.length > 0) this.decalsSeen = true;
         this.decalIndex = this.modeName !== "reference" ? this.decalSystem.update(decals, viewProj, this.renderWidth, this.renderHeight, this.resources) : 0xffffffff;
 
         // Skinned and morphed meshes are deformed by a compute pass before anything reads their vertices.
@@ -1045,6 +1057,13 @@ export class Renderer {
             if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
         }
         this.hasSkin = materials.some((m) => (m as { shadingModel?: string }).shadingModel === "skin" && ((m as { subsurfaceWeight?: number }).subsurfaceWeight ?? 0) > 0);
+        for (const m of materials) {
+            const model = (m as { shadingModel?: string }).shadingModel;
+            if (isRefractive(m)) this.glassSeen = true;
+            if (model === "hair") this.hasHair = true;
+            else if (model === "eye") this.hasEye = true;
+            else if (model === "skin") this.hasSkinModel = true;
+        }
         const materialFloats = new Float32Array(Math.max(1, materials.length) * MATERIAL_FLOATS);
         const materialUints = new Uint32Array(materialFloats.buffer);
         if (signature !== this.materialSignature || !this.materialBuffer) {
@@ -1295,6 +1314,8 @@ export class Renderer {
         }
         this.localShadowCasters = shadowCasters;
         this.causticWanted = this.prepareCaustics(drawables, lightFloats, lightCount, sun);
+        if (shadowCasters) this.localShadowsSeen = true;
+        if (this.causticWanted) this.causticsSeen = true;
         if (this.hybridLike) {
             this.restirDI.update(lightClouds, drawables.filter((m) => {
                 const mat = m.material as unknown as EmissiveMaterial;
@@ -1603,6 +1624,7 @@ export class Renderer {
         this.rtaoActive = this.hybridLike && this.ao.enabled && rt && !this.rtGiActive;
         this.traceActive = this.reflectionsActive || this.sunRayActive || this.rtaoActive || this.rtGiActive || (this.hybridLike && rt && this.restirDI.active) || (rt && this.localShadowCasters);
         this.ssrActive = this.ssr.enabled && !this.reflectionsActive && this.perspective && this.hasGeometry;
+        if (this.ssrActive) this.ssrSeen = true;
         this.fogRayActive = !!this.fogState?.wantsRays && this.instanceCount > 0;
         if (on || this.traceActive || this.fogRayActive) {
             this.ensureDfg();
@@ -1738,6 +1760,37 @@ export class Renderer {
         }, [this.renderWidth, this.renderHeight], this.frameIndex);
     }
 
+    /** Compile time switches of the shading code the scene does not use (nova/common isHairModel and the like): pipelines that shade ray hits are compiled with them, so
+     *  a scene without hair, eyes, virtual textures or caustics does not pay their registers. Sticky (see hasHair): a feature that appeared once stays compiled in. */
+    private sceneDefines(): string[] {
+        const defines: string[] = [];
+        if (!this.hasHair) defines.push("NOVA_NO_HAIR");
+        if (!this.hasEye) defines.push("NOVA_NO_EYE");
+        if (!this.resources.hasVirtualSlots) defines.push("NOVA_NO_VT");
+        if (!this.causticsSeen) defines.push("NOVA_NO_CAUSTIC");
+        return defines;
+    }
+
+    private resolvePipelineFor(mode: string): ComputePipeline {
+        const variant = `${mode === "raster" ? "raster" : mode === "hybrid" ? "hybrid" : "pt"}${this.hasHair ? "+hair" : ""}${this.hasEye ? "+eye" : ""}${this.hasSkinModel ? "+skin" : ""}${this.localShadowsSeen ? "+ls" : ""}${this.causticsSeen ? "+caustic" : ""}${this.virtualGeometrySeen ? "+vg" : ""}${this.decalsSeen ? "+decal" : ""}${this.ssrSeen ? "+ssr" : ""}${this.glassSeen ? "+glass" : ""}${this.resources.hasVirtualSlots ? "+vt" : ""}`;
+        let pipeline = this.resolvePipelines.get(variant);
+        if (!pipeline) {
+            const defines = SceneAccel.supported ? ["NOVA_RT"] : [];
+            if (mode === "raster") defines.push("NOVA_RASTER");
+            else if (mode === "hybrid") defines.push("NOVA_NO_PT");
+            defines.push(...this.sceneDefines());
+            if (!this.hasSkinModel) defines.push("NOVA_NO_SKIN");
+            if (!this.localShadowsSeen) defines.push("NOVA_NO_LOCAL_SHADOW");
+            if (!this.virtualGeometrySeen) defines.push("NOVA_NO_VG");
+            if (!this.decalsSeen) defines.push("NOVA_NO_DECAL");
+            if (!this.ssrSeen) defines.push("NOVA_NO_SSR");
+            if (!this.glassSeen) defines.push("NOVA_NO_GLASS");
+            pipeline = createComputePipeline({ file: "nova/resolve.slang", entry: "main", name: `nova resolve (${variant})`, defines });
+            this.resolvePipelines.set(variant, pipeline);
+        }
+        return pipeline;
+    }
+
     private runResolve(): void {
         if (this.modeName === "reference") return;
         this.ensureDfg();
@@ -1750,7 +1803,7 @@ export class Renderer {
         }
         const sss = this.sssOn;
         if (sss) this.subsurface.clear(this.renderWidth, this.renderHeight);
-        this.resolvePipeline.dispatchThreads({
+        this.resolvePipelineFor(this.modeName).dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             visibility: this.visibility, output: this.hdr.uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
             ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? 256 : 0), aoPower: this.ao.intensity,

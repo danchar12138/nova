@@ -135,7 +135,7 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
         float3 specular = envSpecular(env, reflected, s.roughness);
         float specOcc = specularOcclusion(b.nov, occlusion, s.roughness) * giOcclusion;
         specularIbl += specular * fssEss * specOcc;
-        if (b.model == kModelHair)
+        if (isHairModel(b.model))
             color += hairEnvironment(env, b) * (occlusion * giOcclusion * (1.0 - reflection.a));
     }
     color += lerp(specularIbl, reflection.rgb * fssEss, reflection.a);
@@ -298,7 +298,7 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
         float3 specular = envSpecular(env, reflected, s.roughness);
         float specOcc = specularOcclusion(b.nov, occlusion, s.roughness) * giOcclusion;
         specularIbl += specular * fssEss * specOcc;
-        if (b.model == kModelHair)
+        if (isHairModel(b.model))
             o.emission += hairEnvironment(env, b) * (occlusion * giOcclusion * (1.0 - reflection.a));   // smooth and exact: not denoised
     }
     o.specular += lerp(specularIbl, reflection.rgb * fssEss, reflection.a);

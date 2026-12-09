@@ -18,7 +18,16 @@ static const uint kVtNoPage = 0xffffffffu;
 static const uint kVtFlagSrgb = 1u;
 static const uint kVtFlagWrap = 2u;
 
-bool vtIsVirtual(uint slotWord) { return (slotWord & kVtMask) == kVtTag; }
+/// A pipeline compiled with NOVA_NO_VT (the resolve pass of a scene without virtual textures, renderer.ts) never takes the virtual branch of a texture slot: the
+/// sampling code (page table walk, trilinear and anisotropic filtering) is dropped, with its registers.
+bool vtIsVirtual(uint slotWord)
+{
+#ifdef NOVA_NO_VT
+    return false;
+#else
+    return (slotWord & kVtMask) == kVtTag;
+#endif
+}
 
 float3 vtSrgbToLinear(float3 c)
 {

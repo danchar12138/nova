@@ -117,12 +117,23 @@ float3 acesToJmh(float3 rgb)
     return float3(100.0 * pow(max(A, 0.0) / kAcesAw, kAcesGamma), kAcesNc43 * sqrt(a * a + b * b), atan2(b, a));
 }
 
+/// The achromatic response of the lightness J (the part of acesFromJmh that does not depend on the colourfulness: hoisted out of the gamut search).
+float acesAchromatic(float J)
+{
+    return kAcesAw * pow(max(J, 0.0) / 100.0, 1.0 / kAcesGamma) / kAcesNbb;
+}
+
+/// acesFromJmh for the hue with cos / sin `ch`, `sh` and the achromatic response `a` of acesAchromatic.
+float3 acesFromAch(float a, float ch, float sh, float M)
+{
+    float t = M / kAcesNc43;
+    float3 ra = mul(kAcesOpponentInv, float3(a, t * ch, t * sh));
+    return mul(kAcesConeInv, acesNlInv(ra));
+}
+
 float3 acesFromJmh(float3 jmh)
 {
-    float A = kAcesAw * pow(max(jmh.x, 0.0) / 100.0, 1.0 / kAcesGamma);
-    float t = jmh.y / kAcesNc43;
-    float3 ra = mul(kAcesOpponentInv, float3(A / kAcesNbb, t * cos(jmh.z), t * sin(jmh.z)));
-    return mul(kAcesConeInv, acesNlInv(ra));
+    return acesFromAch(acesAchromatic(jmh.x), cos(jmh.z), sin(jmh.z), jmh.y);
 }
 
 float acesToneScale(float y)
@@ -174,29 +185,37 @@ float3 aces2(float3 rgbIn)
     float limitM = limit * norm;
     // Gamut compression to Rec.709: the display boundary at this lightness and hue by bisection, then a smooth hyperbolic roll-off from
     // 75% of it so that colours up to the reach limit end up inside.
-    float lo = 0.0, hi = 110.0;
-    for (int k = 0; k < 12; k++)
-    {
-        float mid = 0.5 * (lo + hi);
-        if (acesInGamut(acesFromJmh(float3(Jts, mid, h))))
-            lo = mid;
-        else
-            hi = mid;
-    }
+    const float thr = 0.75;
+    float ach = acesAchromatic(Jts);
     float Mf = 0.0;
-    if (lo > 1e-4)
+    // Fast path: a colour that is inside the display gamut at Mc / thr is left alone by the roll-off (d below thr), whatever the exact boundary: the search is skipped.
+    // Most pixels of a picture take it; the result is the same as the search's.
+    if (acesInGamut(acesFromAch(ach, ch, sh, Mc / thr)))
+        Mf = Mc;
+    else
     {
-        const float thr = 0.75;
-        float d = Mc / lo, lim = max(limitM / lo, 1.0001);
-        if (d >= thr)
+        float lo = 0.0, hi = 110.0;
+        for (int k = 0; k < 12; k++)
         {
-            float s = (lim - thr) * (1.0 - thr) / (lim - 1.0);
-            float nd = (d - thr) / s;
-            d = thr + s * nd / (1.0 + nd);
+            float mid = 0.5 * (lo + hi);
+            if (acesInGamut(acesFromAch(ach, ch, sh, mid)))
+                lo = mid;
+            else
+                hi = mid;
         }
-        Mf = min(d, 1.0) * lo;
+        if (lo > 1e-4)
+        {
+            float d = Mc / lo, lim = max(limitM / lo, 1.0001);
+            if (d >= thr)
+            {
+                float s = (lim - thr) * (1.0 - thr) / (lim - 1.0);
+                float nd = (d - thr) / s;
+                d = thr + s * nd / (1.0 + nd);
+            }
+            Mf = min(d, 1.0) * lo;
+        }
     }
-    return saturate(acesFromJmh(float3(Jts, Mf, h)));
+    return saturate(acesFromAch(ach, ch, sh, Mf));
 }
 
 // Neutral axis of the SDR operator: display fraction (1.0 = diffuse white shown at paper white) of a grey of scene luminance y.

@@ -267,10 +267,10 @@ BsdfInputs makeBsdf(Surface s, float3 v, Texture2D<float4> dfgTable, SamplerStat
     b.alphaY = b.alpha;
     b.tangent = s.tangent;
     b.bitangent = float3(0, 0, 0);
-    if (s.anisotropy > 0.0 || s.model == kModelHair)
+    if (s.anisotropy > 0.0 || isHairModel(s.model))
     {
         b.tangent = normalize(s.tangent - b.n * dot(b.n, s.tangent));
-        if (s.model == kModelHair)
+        if (isHairModel(s.model))
             b.tangent = normalize(s.tangent);
         b.bitangent = cross(b.n, b.tangent);
         float a = clamp(s.anisotropy, 0.0, 0.99);
@@ -292,7 +292,7 @@ BsdfInputs makeBsdf(Surface s, float3 v, Texture2D<float4> dfgTable, SamplerStat
     b.hairS = 0.3;
     b.hairMs = 0.0;
     b.hairEta = 1.55;
-    if (s.model == kModelHair)
+    if (isHairModel(s.model))
     {
         // Chiang et al. 2016 (as in pbrt-v4): the color is the reflectance of a thick bundle of fibres; the absorption, the longitudinal and azimuthal
         // widths follow from it and from the two roughnesses (specular roughness = longitudinal, modelParams.y = azimuthal).
@@ -373,7 +373,7 @@ BsdfInputs makeBsdf(Surface s, float3 v, Texture2D<float4> dfgTable, SamplerStat
         if (!(s.model == kModelSkin && s.modelParams.z > 0.5))
             b.sssWrap = saturate(s.subsurface) * saturate(s.subsurfaceColor) * clamp(s.subsurfaceRadius * 8.0, 0.0, 0.5);
     }
-    if (s.model == kModelHair)
+    if (isHairModel(s.model))
     {
         // The hair model has its own lobes; the diffuse albedo is the fibre color.
         b.diffuse = sqrt(saturate(s.baseColor)) * layerScale * b.hairMs;
@@ -389,7 +389,7 @@ void ptSurfaceLighting(inout BsdfInputs b)
 {
     b.sssWrap = float3(0, 0, 0);
     b.diffuse = b.diffuseFull * (1.0 - saturate(b.transmission)) * (1.0 - saturate(b.subsurface));
-    if (b.model == kModelHair)
+    if (isHairModel(b.model))
     {
         // The fibre lobes are all there is: the multiple scattering between the fibres is what the paths do.
         b.diffuse = float3(0, 0, 0);
@@ -651,7 +651,7 @@ void evalLobes(BsdfInputs b, float3 l, out float3 diffuse, out float3 specular)
 {
     diffuse = float3(0, 0, 0);
     specular = float3(0, 0, 0);
-    if (b.model == kModelHair)
+    if (isHairModel(b.model))
     {
         float3 d, sp;
         evalHairLobes(b, l, d, sp);
@@ -701,7 +701,7 @@ void evalLobes(BsdfInputs b, float3 l, out float3 diffuse, out float3 specular)
     if (wraps)
         wrapLambert = saturate((float3(dn, dn, dn) + b.sssWrap) / (float3(1, 1, 1) + b.sssWrap));
     diffuse = b.diffuse / kPi * wrapLambert * lightScale;
-    if (b.model == kModelEye)
+    if (isEyeModel(b.model))
         diffuse *= eyeCausticGain(b, l);
 }
 

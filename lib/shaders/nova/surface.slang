@@ -66,6 +66,26 @@ struct SurfaceSample
     float4 baseSample;     // base color with alpha, before decals
 };
 
+/// The pixel shows a virtual geometry cluster (the visibility value's top bit). A pipeline compiled with NOVA_NO_VG (a scene that never had a virtual mesh, the resolve
+/// pass, renderer.ts) has none: the cluster pool fetch is compiled out. Likewise NOVA_NO_DECAL for decals.
+bool isVirtualGeometryPixel(uint x)
+{
+#ifdef NOVA_NO_VG
+    return false;
+#else
+    return (x & 0x80000000u) != 0;
+#endif
+}
+
+bool decalsPossible(uint decalTable)
+{
+#ifdef NOVA_NO_DECAL
+    return false;
+#else
+    return decalTable != kInvalid;
+#endif
+}
+
 /// Rebuilds the surface of pixel `id` from its visibility value `vis` (non-zero). `decalTable` is EnvData.decals (kInvalid: none).
 SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, StructuredBuffer<InstanceData> instances, StructuredBuffer<MaterialData> materials,
                           uint virtualGeometryTable, uint decalTable)
@@ -74,7 +94,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     InstanceData inst;
     Vertex v0, v1, v2;
     uint3 idx = uint3(0, 0, 0);
-    if ((vis.x & 0x80000000u) != 0)
+    if (isVirtualGeometryPixel(vis.x))
     {
         // Virtual geometry: the triangle lives in a streamed page of the cluster pool.
         vgFetchTriangle(virtualGeometryTable, vis.x, vis.y, inst, v0, v1, v2);
@@ -160,7 +180,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
         float3 viewTS = float3(dot(viewDir, t), dot(viewDir, bt), dot(viewDir, n));
         if (m.tex[kTexHeight] != kInvalid && m.detail.x != 0.0)
             uv = matParallaxUv(m, uv, duvdx * lodScale, duvdy * lodScale, viewTS);
-        if (m.model == kModelEye)
+        if (isEyeModel(m.model))
         {
             eyeOffset = uv - float2(0.5, 0.5);
             eyeHanded = v0.tangent.w != 0.0 ? v0.tangent.w * (((inst.flags & kInstanceMirrored) != 0) ? -1.0 : 1.0) : 1.0;
@@ -197,7 +217,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
 
     float roughness = saturate(m.roughness * mr.g);
     float metalness = saturate(m.metalness * mr.b);
-    if ((m.flags & 2u) == 0 && decalTable != kInvalid)
+    if ((m.flags & 2u) == 0 && decalsPossible(decalTable))
     {
         DecalSurface ds;
         ds.baseColor = base.rgb; ds.normal = n; ds.roughness = roughness; ds.metalness = metalness; ds.emission = emission;
@@ -218,9 +238,9 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     o.s.ior = m.ior;
     o.s.opacity = base.a;
     applyMaterialExt(m, t, bt, o.s);
-    if (m.model == kModelEye)
+    if (isEyeModel(m.model))
         o.s.eyeInfo = float4(eyeOffset, eyeHanded, 0);
-    if (m.model == kModelHair)
+    if (isHairModel(m.model))
         o.s.modelParams.w = interp2(v0.uv1, v1.uv1, v2.uv1, bary.lambda).x;   // the fibre radius (HairStrands writes it into uv1.x)
     float layerTransmission = applyMaterialLayerTextures(m, uv, duvdx * lodScale, duvdy * lodScale, o.s);
     if ((m.flags & 2u) == 0)

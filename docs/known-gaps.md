@@ -85,6 +85,33 @@
 | 闭源再分发件的许可 | DLSS 模型、Agility SDK、DirectStorage 在仓库里；公开发布前必须核对（`third_party/VERSIONS.md`） |
 | 干净机器上的"克隆 → fetch → build" | 参考机上验过，另一台机器没有验证过 |
 
+## 性能回退与修复（v1.1.0 之后的画质特性，2026-12-09）
+
+**现象**：`nova accept P15` 的 P15-1 里 B2 城市 1440p DLSS 质量 + 全部光栅功能从 98 fps（p95 10.19 ms）掉到 82 fps（p95 12.16 ms），GPU p50 +1.7 ms；pt 模式 Q-GI 的 GPU 比 ADR 0028 登记的多 1.0 ms（7.3 对 6.2 ms）。
+
+**方法**：用 `git worktree` 检出 v1.1.0 和各波提交的 `lib/`，配同一个 nova.exe 构建（着色器和脚本运行时从 `lib/` 读，原生部分不变），在 B2 上逐提交测各 pass 毫秒；再在当前树里逐项消融（nova.json `render` 开关与着色器宏）。每个数是 3 次运行的中位数，单个 pass 的噪声约 ±0.1 ms。
+
+| 阶段 | 提交 | resolve (ms) | tonemap (ms) | GPU p50 (ms) | 结论 |
+|---|---|---|---|---|---|
+| v1.1.0 | cabed05 | 2.72 | 0.06 | 8.72 | 基线 |
+| W1/W2/W4a 辐射缓存、ReSTIR GI、无上限带阴影灯、体积雾阴影与云（ADR 0026-0028） | 952f22f | 2.73 | 0.06 | 8.71 | **零成本**（光栅模式里这些特性都没有被用到） |
+| Q4/Q5/Q8 皮肤/发丝/眼睛、多次反弹反射（ADR 0029、0030） | fa67908 | 3.56 | 0.06 | 9.23 | **+0.83 ms resolve** |
+| Q3/Q9/Q10/Q11 植被进光追、虚拟纹理、ACES 2.0、焦散（ADR 0031-0034） | c510319 | 4.05 | 0.41 | 9.98 | resolve **+0.5**，tonemap **+0.34** |
+
+消融（当前树、B2、resolve 毫秒）：关焦散 ±0（焦散在 B2 里没有投射体，不跑）；`tonemap=aces`（Hill）tonemap 0.40 → 0.06；`rtReflections=false` resolve −1.2；`reflectionBounces` 8 → 0 resolve −0.57（多次反弹链本身的固有成本：0 → 1 段 +0.43，1 → 8 段 +0.14）；resolve 里去掉链的代码（编译期）2.76。
+
+**原因**：resolve 是一个着色器，所有特性的代码都编进同一个核：发丝纤维 BSDF 与眼睛焦散（`BsdfInputs` 多了十几个字段）、皮肤 SSS 的第二份 `shadeSurfaceHybrid`、虚拟纹理采样（页表遍历 + 各向异性）、局部灯阴影候选数组（3 × 32 项）、焦散图查找、玻璃界面、路径追踪（`ptPath`、`ptHairSample`）、ReSTIR GI 存储、混合模式的降噪器输出。GPU 按核里最大路径分配寄存器，所以场景没有用到的特性也让占用率下降、光追命中着色变慢；这是“没有该特性的场景应该零成本”被破坏的地方。pt Q-GI 的 +1.0 ms 是同一个原因（pt 变体里的发丝、眼睛、虚拟纹理、焦散代码）。
+
+**修法**（全部是编译期开关，画面逐位不变）：
+- `resolve.slang` 按渲染模式编译成三个变体（`renderer.ts resolvePipelineFor`）：`raster`（`NOVA_RASTER`：没有降噪器表、路径追踪、光追 GI/AO、辐射缓存）、`hybrid`（`NOVA_NO_PT`）、`pt`；
+- 按场景内容再关掉没有的特性：`NOVA_NO_HAIR`、`NOVA_NO_EYE`、`NOVA_NO_SKIN`（SSS）、`NOVA_NO_VT`（没有虚拟纹理槽）、`NOVA_NO_VG`（没有虚拟网格）、`NOVA_NO_DECAL`、`NOVA_NO_SSR`、`NOVA_NO_GLASS`（没有透射材质）、`NOVA_NO_LOCAL_SHADOW`（没有带光追阴影的局部灯）、`NOVA_NO_CAUSTIC`（没有焦散投射体）。着色器里用 `isHairModel()`、`isEyeModel()`、`vtIsVirtual()`、`causticMapOn()` 等函数包住判断，宏定义时它们恒为假，编译器丢掉后面的全部代码；
+- **粘性**：特性一旦在场景里出现过，该变体就保持编进去（不会来回重编）；新特性第一次出现时重编一次 resolve（开发时几百毫秒到几秒的一次卡顿）。**打包版要求记录运行覆盖到场景会用到的特性组合**（见 package.md 的“完整性取决于记录运行”）；
+- ACES 2.0（`tonemap.slang`）：色域边界的 12 次二分之前先做一次探测——Mc / 0.75 处仍在显示色域内的像素（绝大多数）不需要边界，结果与二分完全相同；二分里与 M 无关的部分（`pow(J)`、`cos/sin(h)`）提到循环外。0.40 → 0.17 ms（Hill 为 0.06）。
+
+**结果**（B2、窗口、DLSS 质量、3 次运行）：resolve 3.82 → 3.23 ms，tonemap 0.40 → 0.18 ms，GPU p50 9.94 → 9.1 ms，p95 11.8 → 10.8 ms；按验收口径（max(CPU p95, GPU p95)）11.16 ms = 89.6 fps（两次重复一致，82 → 89.6 fps；目标 ≥ 90 还差约 0.1 ms，在噪声之内，见遗留）。pt Q-GI GPU 7.3/7.0/6.8 → 6.17/5.94/5.78 ms（ADR 0028 记录 6.2/6.2/5.8）。FLIP 与“最终状态实测”表一致。
+
+**遗留**：B2 离 v1.1.0 的 98 fps 还差约 0.6 ms：resolve 里多次反弹链（ADR 0030）的固有成本约 0.5 ms（每个命中点多算镜面回退、金属命中的环境采样；链的代码本身占寄存器），tonemap 的 ACES 2.0 比 Hill 多 0.11 ms（超越函数密集，要再快只能换成查表，会改变像素）。把链的后续段拆成单独的核（只对继续追踪的像素）是下一个可能的办法，没做。
+
 ## 维护规则
 
 - 做掉一项就把它移到"已完成"，并在对应 ADR 里追加"post-1.0 更新"（沿用 ADR 0018 的写法）。

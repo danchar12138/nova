@@ -215,7 +215,7 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
         float3 viewTS = float3(dot(-rayDir, tangent), dot(-rayDir, bitangent), dot(-rayDir, n));
         if (m.tex[kTexHeight] != kInvalid && m.detail.x != 0.0)
             uv = matParallaxUv(m, uv, float2(0, 0), float2(0, 0), viewTS);
-        if (m.model == kModelEye)
+        if (isEyeModel(m.model))
         {
             eyeOffset = uv - float2(0.5, 0.5);
             eyeHanded = t.v0.tangent.w != 0.0 ? t.v0.tangent.w * (((inst.flags & kInstanceMirrored) != 0) ? -1.0 : 1.0) : 1.0;
@@ -270,9 +270,9 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     h.s.transmissionColor = m.attenuationColor.rgb;
     h.s.transmissionDepth = m.transmission.z;
     h.fromInside = fromInside;
-    if (m.model == kModelEye)
+    if (isEyeModel(m.model))
         h.s.eyeInfo = float4(eyeOffset, eyeHanded, 0);
-    if (m.model == kModelHair)
+    if (isHairModel(m.model))
         h.s.modelParams.w = t.v0.uv1.x * lambda.x + t.v1.uv1.x * lambda.y + t.v2.uv1.x * lambda.z;   // the fibre radius (HairStrands writes it into uv1.x)
     return h;
 }
@@ -320,6 +320,9 @@ float3 backgroundColor(RtScene sc, FrameData f, float3 dir)
 /// The caustic map (nova/caustic) is running this frame.
 bool causticMapOn(RtScene sc)
 {
+#ifdef NOVA_NO_CAUSTIC
+    return false;   // a pipeline of a scene that never had a caustic caster (the resolve pass, renderer.ts): the lookups below are compiled out
+#endif
     uint table = sc.env[0].caustic;
     if (table == kInvalid)
         return false;
@@ -350,7 +353,7 @@ float3 directLightEx(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout 
     if (!casterLight && isCausticCasterSurface(h.s) && causticMapOn(sc))
         return color;
     float3 origin = offsetOrigin(h.position, h.s.geometricNormal);
-    bool hair = b.model == kModelHair;   // fibres are lit from both sides (TT) and start their shadow rays outside the cylinder
+    bool hair = isHairModel(b.model);   // fibres are lit from both sides (TT) and start their shadow rays outside the cylinder
     if (f.sunRadiance.w > 0.0)
     {
         float cosMax = cos(max(f.sunDirection.w, 1e-4));

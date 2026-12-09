@@ -83,6 +83,8 @@
 
 **一帧里的位置**：cull → visibility → ao（含 Hi-Z）→ gi（探针追踪与混合）→ resolve（材质、光照、光追阴影与反射、贴花）→ forward（折射在这里拷贝不透明场景；有混合物体且雾/空气透视开着时，效果栈里到雾为止的部分在画混合物体之前提前运行，见 atmosphere.md）→ 效果栈（剩余部分）→ TAA/超分 → exposure → post → tonemap。
 
+**resolve 的编译期变体**（`renderer.ts resolvePipelineFor`）：resolve 是帧里最重的 pass 之一，GPU 按核里最大的路径分配寄存器，所以它按渲染模式（`NOVA_RASTER` / `NOVA_NO_PT` / pt）和场景内容（`NOVA_NO_HAIR`、`NOVA_NO_EYE`、`NOVA_NO_SKIN`、`NOVA_NO_VT`、`NOVA_NO_VG`、`NOVA_NO_DECAL`、`NOVA_NO_SSR`、`NOVA_NO_GLASS`、`NOVA_NO_LOCAL_SHADOW`、`NOVA_NO_CAUSTIC`）编译成不同变体：没用到的特性对该场景零成本。着色器里这些开关是 `isHairModel()`、`vtIsVirtual()`、`causticMapOn()` 等函数，宏定义时恒为假。特性在场景里出现过一次变体就保持（粘性），第一次出现时重编一次；打包版要求记录运行覆盖到会用到的组合。数字和原因见 [known-gaps.md](../known-gaps.md)“性能回退与修复”。
+
 **EnvData**（`envlight.slang`，112 字节，resolve 和 forward 都读；字段顺序以 `envlight.slang` 为准）：槽 14 DDGI 数据、15 线性深度、16 贴花缓冲、17 折射表、18 SSR 表、19 虚拟几何表、20 混合模式目标表、24 雾/空气透视表（`haze`，混合物体的前向着色用，没有时为 0xffffffff）。resolve 的参数块已满（128 字节），新增的缓冲都经 EnvData 的下标传递。
 
 **已知限制**：贴花和折射只在光栅模式；参考追踪器没有贴花、折射和蒙皮网格；DDGI 在比最粗级探针间距还窄的峡谷里会漏光（B2 机位 c 的主要误差来源）；光追阴影不看 `castShadow = false` 的网格，但 DDGI 和参考追踪器看所有网格；你自己设 `traced = false` 的网格只在太阳阴影里出现（补充阴影图），不在局部灯阴影、反射、GI 里，也不在 `mode=pt` 的二次顶点上；`Vegetation` 的植物例外，它们经光追代理出现在所有这些里（ADR 0031；代理不随风摆动、只有最近的 `rayBudget` 棵）。

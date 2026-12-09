@@ -89,7 +89,7 @@ bool ptSampleBsdf(BsdfInputs b, SurfaceHit h, float3 v, float pSss, inout Rng rn
     l = float3(0, 0, 1);
     weight = float3(0, 0, 0);
     sssEvent = false;
-    if (b.model == kModelHair)
+    if (isHairModel(b.model))
     {
         pDiffuse = 1.0;
         return hairSampleLobe(hairSetup(b), rng, l, weight);
@@ -353,7 +353,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         float sss = saturate(h.s.subsurface);
         bs.sssWrap = float3(0, 0, 0);
         bs.diffuse = bs.diffuseFull * (1.0 - sss);
-        if (bs.model == kModelHair)
+        if (isHairModel(bs.model))
             bs.diffuse = float3(0, 0, 0);
         // Direct light first (shadow rays), then the indirect bounce.
         radiance += throughput * directLightEx(sc, b, h, f, rng, !sawDiffuse, !sawDiffuse) * h.s.occlusion;
@@ -402,7 +402,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
                     break;
                 w = bs.diffuseEnergy * walk / max(pDiffuse, 1e-3);
             }
-            origin = bs.model == kModelHair ? hairRayOrigin(h.position, h.s.tangent, h.s.modelParams.w, l) : offsetOrigin(h.position, h.s.geometricNormal);
+            origin = isHairModel(bs.model) ? hairRayOrigin(h.position, h.s.tangent, h.s.modelParams.w, l) : offsetOrigin(h.position, h.s.geometricNormal);
         }
         // A smooth bounce (mirror like reflection, any bounce of a smooth glass interface) is free; at the limit only that kind goes on.
         bool smoothBounce = !sssEvent && bs.alpha <= kPtSmoothAlpha && freeSteps < freeCap && (dielectric || dot(l, reflect(-v, h.s.normal)) > 0.99);

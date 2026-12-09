@@ -12,6 +12,17 @@ import nova.rcache;
 import nova.lightgrid;
 import nova.lightshadow;
 
+/// Transmissive materials exist: a pipeline compiled with NOVA_NO_GLASS (the resolve pass of a scene that never had one, renderer.ts) leaves out the glass interfaces
+/// of the chain and of the hybrid camera ray, with their live state.
+bool glassPossible()
+{
+#ifdef NOVA_NO_GLASS
+    return false;
+#else
+    return true;
+#endif
+}
+
 /// The chain of ADR 0030: radiance arriving along the ray (origin, dir) with the weight `throughput` already applied, through smooth surfaces. A hit shades with
 /// its emission, direct light and diffuse indirect light (radiance cache), and where the hit is smooth (roughness <= 0.5) and `maxSegments` allows, the ray
 /// goes on with one GGX sample of the hit's specular lobe weighted by its directional albedo: mirror on mirror, a chrome ball standing on a metal floor.
@@ -49,7 +60,7 @@ float3 traceSpecularChain(RtScene sc, float3 origin, float3 dir, float3 throughp
             radiance += throughput * hitRadianceRc(sc, h, dir, f, dd, rc, rng, dfg, samp);
             break;
         }
-        if (h.s.transmission > 0.5 && !h.unlit && segment + 1u < maxSegments && importance * luminance(throughput) > 0.1)
+        if (glassPossible() && h.s.transmission > 0.5 && !h.unlit && segment + 1u < maxSegments && importance * luminance(throughput) > 0.1)
         {
             // Glass seen in a reflection: the interface reflects or refracts by its Fresnel term (ptSampleDielectric, as the path tracer does) and the ray goes
             // on through the body; no light is gathered at the interface itself (its glints of lights are left out).
