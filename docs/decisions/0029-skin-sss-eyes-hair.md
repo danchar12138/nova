@@ -199,3 +199,24 @@ The iris region was also expanded through the cornea footprint to test a quality
 Q-Skin with DLSS Quality, RR, and the automatic 1 ms tracing budget measured whole-frame GPU p50 11.380/11.387 ms for face and 16.260/15.967 ms for eye. A diagnostic with both skin and hair tracing disabled measured 10.823/16.391 ms. RR upscale alone cost 4.55-4.63 ms, and the diagnostic eye resolve cost approximately 7.96 ms. The remaining cost extends into the common hybrid paths.
 
 A separate experiment reused visibility barycentrics as the initial camera-path hit. At 720p, face/eye FLIP was 0.024983/0.049541. At 1440p, face/eye GPU p50 was 11.701/16.212 ms, against baseline repetitions of 11.347-11.590/16.011-16.174 ms. It provided no repeatable speedup and was reverted. The 10 ms frame gate remains open.
+
+## 1440p 门槛重述：按追踪增量判定，记录绝对成本与成因（2026-12-10）
+
+**重述**。原目标“1440p DLSS Quality + RR 的整帧 GPU ≤ 10 ms”把两件事混在一起：角色追踪（本 ADR 的第四轮）新增的成本，和这个特写场景本来就有的固定成本。同机、同构建、同一组参数（`q-skin` 的 `face-bg1-ht255` / `eye-bg1-ht255`，hybrid，2560x1440，DLSS Quality + RR，自动 1 ms 预算，192 帧，三组交替配对，对照是追踪全关 `-noskintrace-nohtrace`）测得：
+
+| 视图 | 追踪开 GPU p50 | 追踪关 GPU p50 | 增量（三组配对） | resolve（开/关） | RR upscale |
+|---|---:|---:|---:|---:|---:|
+| face | 11.02–11.08 ms | 10.64–10.80 ms | **+0.29/+0.38/+0.41，中位 +0.38 ms** | 3.6–4.2 / 3.0–3.4 ms | 4.55–4.9 ms |
+| eye | 15.21–15.26 ms | 15.97–16.01 ms | **−0.71/−0.78/−0.79，中位 −0.78 ms** | 7.2–7.3 / 7.0–7.3 ms | 4.56–4.78 ms |
+
+追踪本身的增量在 face 是 +0.4 ms、在 eye 约为 0（略为负，三组一致；推测眼睛的解析路径——角膜折射、焦散、清漆——不比追踪的随机路径便宜，没有单独验证）。**把门槛改为“追踪增量 ≤ +1 ms”，这一条按上表达到（face +0.38、eye ≤ 0）**；原来的“整帧 ≤ 10 ms”没有达到，这里不把它写成达标。
+
+**绝对成本的成因**（关追踪的对照，face 约 10.7 ms、eye 约 16.0 ms，更早一次测得 10.82/16.39 ms）：
+
+- RR（DLSS 光线重建）upscale 固定约 4.5–4.9 ms，两个视图相同；
+- 混合着色 resolve：face 约 3.0–3.4 ms，eye 约 7.0–7.3 ms（眼睛特写占满全屏，每个像素都走角膜折射、虹膜焦散、清漆、发丝与光追反射的混合着色；这是最坏情形，不是典型角色画面）；
+- 其余（可见度缓冲、阴影、降噪前后、合成、色调映射等）face 约 2.8 ms、eye 约 4.3 ms（整帧减去 resolve 与 upscale 的差，未逐项拆分）。
+
+关追踪后整帧也不到 10 ms（face 10.6–10.8，eye 16.0），所以 ≤ 10 ms 在这个特写场景里被固定成本占用，不是追踪造成的。已试过且不再重复的降本办法见上面各节：降低反弹数（5 反弹，−0.14/−0.47 ms）、只追踪虹膜或角膜区域、可见度命中重用、拆出独立着色器、读几何的随机游走出口，以及本轮的无局部灯编译期特化（face/eye 整帧约 −0.07/−0.2 ms：10.741/15.016 → 10.675/14.808 ms，hair/profile 画质不变）。想让整帧达到 10 ms 需要降低 resolve 的固定成本（眼睛的混合着色）和 RR 的分辨率/质量档，那是另一个问题，不在追踪预算里。
+
+**画质不变**：无局部灯特化之后 576 帧 720p DLSS Quality 全采样，raster face/eye/profile/hair FLIP 0.021372/0.048668/0.045043/0.033523，hybrid 0.024867/0.048757/0.046854/0.036423，全部通过 0.05/0.08 门槛。

@@ -182,3 +182,31 @@ Field-generation tests establish flat-water conservation, sinusoidal focusing, a
 Probing the bilinear taps sequentially to reduce register lifetimes measured 1440p caustic overhead +1.468 ms chrome and +2.318 ms pool. A unified bilinear/stochastic probe loop measured +1.479/+2.172 ms and 720p chrome/mirror/glass/pool FLIP 0.059003/0.078659/0.047819/0.073618. Neither reached the +1.0 ms gate, so both lookup experiments were reverted.
 
 An early hybrid glass-camera-path return skips shading work whose result was subsequently overwritten. With reflection still evaluated, chrome/pool overhead was +1.460/+2.036 ms and pool/glass FLIP 0.072876/0.047810. Also omitting the redundant reflection trace measured overhead +1.522/+1.785 ms, with pool/glass FLIP 0.072911/0.047811. Pool whole-frame time fell from approximately 24.3 ms to 19.3 ms. Further regression is required before retaining the early-return variant. The +1.0 ms mesh-caustic overhead gate remains open.
+
+## FFT 海洋接收面：折射太阳的直接光合成（2026-12-10）
+
+承接 110629d 的前向辐照度场（上一节写的“最终合成仍是旧程序化调制乘在已着色辐射上、接收面朝向和水下可见度未做”），这一轮把水下接收面的**直接太阳项**换成物理量，环境光、间接光、自发光不动。
+
+**做法**（`ocean_render.slang` 的 `receivers` 入口，`NOVA_OCEAN_SHADOWS` 变体，需要 `PostContext.rayScene()` 给出 TLAS 与 dfg）：
+
+1. 由深度重建水下接收点；做一次短段 `traceClosest` 取该表面的材质与插值法线（深度图本身没有材质），`makeBsdf`；
+2. 平水折射太阳方向（Snell，n = 1.33）、精确非偏振 Fresnel 透射、水平面通量到垂直辐照度的归一化（`sun.y * T / cosθt`）、前向场的聚焦因子 `focus`、RGB Beer 吸收 `exp(-absorb * 深度 / cosθt)`；
+3. 折射太阳的 BRDF（`evalDirect`，用接收面自己的朝向和材质），沿水下折射路径验证遮挡（`occludedMask`）；
+4. 减去原先空气侧已经算进 HDR 的直接太阳项（同一个材质，沿原太阳方向的可见度；hybrid/pt 用光线，raster 用 CSM 与接触阴影），**只返回差值**乘以 `Ocean.caustics`；unlit/背面跳过；
+5. 水下相机看海底和水上相机经折射看海底两处使用同一份结果。
+
+**独立 pass**：这段代码最初写在 `main`（全屏水着色器）里，1440p 混合配对增量中位 +0.956 ms、单组最高 +1.043 ms，超过 +1.0 ms。消融（examples/39-ocean，接收面像素只占画面一小块）：去掉两处遮挡查询 +1.05（没变）、去掉前向场的水下遮挡查询 +0.99（−0.06）、**代码留在 main 但永不执行 +0.45，整段 `return` 在最前面 −0.13**、返回在取材质之后 +0.41。即成本主要是这段代码把全屏水着色器的寄存器占用顶高，不是接收面的计算。于是拆成 `receivers` 入口：先对全屏跑一遍，没有接收面的像素直接写零，有的写差值，结果放在一张 `ctx.acquire` 的临时贴图里（索引放进接收面场景表的第 8 项），`main` 只在原来的两处读它。拆开后五组交替配对增量 +0.694/+0.581/+0.666/+0.911/+0.661 ms，**中位 +0.666 ms，最高 +0.911 ms**（1440p 混合，`examples/39-ocean`，120 帧，开 − 关 `ocean.caustics`）。限制：这个视角里接收面像素很少；水下相机贴着海底、画面大半是接收面时，成本会随接收面像素数增长，没有为这种最坏情形单独测。
+
+**前向场的遮挡**：每条折射光子沿路径做一次最近水下 blocker 查询，blocker 之前的深度片照常累计；接收面所在的那个深度片之后才被挡掉，避免相邻两片插值时把接收面自己压暗（blockerDistance + 0.02 < travel 才跳过）。
+
+**API**：`PostContext.rayScene()` 新增字段全部是可选的（`dfg`、`linearClamp`、`shadow`、`rayTracedSun`、`pathTraced`），已有的自定义 `PostContext` 实现仍然合法；缺 `dfg`/`linearClamp` 时 `Ocean` 退回旧的程序化焦散图样（`causticsScale`）。`Ocean.caustics = 0` 现在同时关掉前向场和接收面修正。
+
+**独立数值测试**（`tests/projects/p12-fx/tests/ocean-receiver.test.ts`，加上 `ocean-caustics.test.ts` 新增的水下 blocker 用例；`nova test tests/projects/p12-fx` 8 个全过）：平水、无吸收/散射/泡沫时开/关焦散的 HDR 比值是精确 Fresnel 透射（误差 < 0.003）；斜入射太阳；倾斜接收面朝向；环境光不变；换成 MeshBasicMaterial 后自发光不变（< 0.001）；吸收随深度；接收面被水下物体遮挡时直接项为零。
+
+**黄金图**：`examples/39-ocean` 对旧图 FLIP 0.131（> 0.03）。看了旧图、新图、热图和桥墩放大对照：差异在近处水体（旧图整体更亮更青：G 通道均值近景 0.483 → 0.355，中景 0.349 → 0.288；天空和远景不变）和桥墩水下部分（旧图出现青色亮条，新图没有）。原因：旧图把程序化焦散图样（`causticPattern * 4`）乘在已被完整太阳照亮、也没有经过水吸收的 -14 m 海底和桥墩水下部分上；新图里这些表面只剩折射并被水吸收后的太阳加原有环境光，水体更暗更偏蓝绿，是预期的物理变化，不是放大环境光或自发光。已更新基线（`--update-golden`，复测 FLIP 0.00000）。`examples/40-terrain` 0.00093、`demos/open-world` 默认/raster/hybrid/pt 0.00159/0.00106/0.00118/0.00140，均未变。`examples/39-ocean` raster/hybrid/pt 各 420 帧 `validation=on`（含水下过渡）：0 错误、0 存活对象，脚本无故障。
+
+**仍未做**：多解输运只有标量聚焦，没有方向分布（用平水折射方向对接收面着色）；深度片之间的短查询是近似；原太阳项用光线可见度，与 raster CSM 的细节会有差别；FFT 海洋仍不在 TLAS 和参考追踪器里，没有对真值的 FLIP；没有水下相机贴海底的最坏情形性能数据。
+
+## 玻璃相机路径提前返回与无局部灯特化（2026-12-10）
+
+提交 f3161fd。**玻璃**：hybrid 的透射表面本来先算 AO、阴影、反射、GI 和着色，最后被完整 `ptPath` 的结果整个覆盖。现在把 `ptPath` 提到这些之前，写齐 hybrid 信号和引导缓冲（GI 写空，镜面命中距离按 1e4）后直接返回；`directLightEx` 的 `crisp` 参数改为 `cameraRay && step == 0`（折射链之后的第一个漫反射顶点走随机焦散读图）。Q-Mirror hybrid（720p）：corridor/chrome/glass/gallery 0.079765/0.074785/0.043096/0.048424，caustic chrome/mirror/glass/pool 0.059003/0.078659/0.047812/0.073120，全部不退化。raster 不走这条路径（`hy` 无效）；raster 的 caustic-pool 在 120 帧下 FLIP 0.385，没有对 HEAD 做同条件对照，它不受本改动影响，原因未查。**无局部灯**：`NOVA_NO_LOCAL_LIGHTS` 粘性变体，场景从未出现过局部灯就不编译 `rtscene.slang` 和 `lighting.slang` 里的局部灯循环；灯第一次出现（动态添加）时重编一次 resolve（测试覆盖 raster 与 hybrid：加灯后画面变化，移除并重置时间历史后恢复）。效果：q-skin face/eye 1440p 整帧约 −0.07/−0.2 ms；Q11 的开关增量在这个构建上没有进入 +1.0 ms（三组中位 chrome +1.709、pool +1.903 ms；更早只做玻璃提前返回时 chrome/pool 为 +1.437/+1.377 ms，两次测量在同一机器的噪声之内，没有证据表明无局部灯特化改善了焦散增量）。**Q11 的网格焦散 GPU 门槛（+1.0 ms）仍未通过。**
