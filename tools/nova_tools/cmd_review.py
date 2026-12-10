@@ -21,6 +21,7 @@ from pathlib import Path
 
 from .common import EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import RunningEngine, exe_path
+from .cmd_look import cohort_files
 from .visual_review import brief_findings, runtime_findings, shot_findings, terrain_source_findings
 
 EXIT_REVIEW = 3
@@ -681,8 +682,8 @@ def main(args):
             shots = Path(path).resolve()
         elif a == "--cohort":
             cohort = next(it, "")
-            if cohort != "north-american-nature-sdr":
-                return summary("review", "usage-error", EXIT_USAGE, message="the available cohort is north-american-nature-sdr")
+            if cohort not in cohort_files():
+                return summary("review", "usage-error", EXIT_USAGE, message=f"available cohorts: {', '.join(cohort_files())}")
         elif a.startswith("--"):
             return summary("review", "usage-error", EXIT_USAGE, message=f"unknown option {a}")
         else:

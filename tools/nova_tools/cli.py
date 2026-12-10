@@ -8,7 +8,7 @@ from .common import EXIT_ERROR, EXIT_USAGE, summary
 PLANNED = {}
 
 
-PASSTHROUGH = ("run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review", "shots", "look", "brief", "explain", "world", "cinema")
+PASSTHROUGH = ("run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review", "shots", "look", "brief", "explain", "world", "cinema", "gate", "lookbench")
 
 
 def build_parser():
@@ -30,9 +30,10 @@ def build_parser():
 
     sub.add_parser("docs", help="generate docs/errors.md (and later API docs)")
 
-    p = sub.add_parser("accept", help="run a phase acceptance suite (P0..P15 or V1..V8)")
+    p = sub.add_parser("accept", help="run a phase acceptance suite (P0..P15 or V1..V9)")
     p.add_argument("phase", help="phase id such as P04 or V1")
     p.add_argument("--look-ai-baseline", help="V1 only: external manifest with all standard views from the original first-pass AI trial")
+    p.add_argument("--look-benchmark", help="V9 only: directory with verified intake, sealed pack and independent reviews")
 
     p = sub.add_parser("check", help="type check a project (tsc) and validate nova.json: nova check <project>")
     p.add_argument("rest", nargs=argparse.REMAINDER)
@@ -42,6 +43,8 @@ def build_parser():
                        ("test", "run TS tests and golden images: nova test [<project>] [--filter X] [--golden] [--update-golden]"),
                        ("record", "record a PNG sequence and contact sheet: nova record <project> frames=N [fps=60]"),
                        ("cinema", "render a fixed-time photo or movie: nova cinema <project> --out DIR [--frames N --video]"),
+                       ("gate", "validate the visual workflow: nova gate <project> --shots MANIFEST"),
+                       ("lookbench", "V9 independent benchmark: nova lookbench prompts|capture|pack|score"),
                        ("shots", "capture standard beauty, clay and diagnostic views: nova shots <project>"),
                        ("look", "measure screen regions and compare statistical features: nova look <image|shots.json> [--ref IMAGE]"),
                        ("world", "bake drainage and terrain maps or measure height-field statistics: nova world bake|stats"),

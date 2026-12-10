@@ -141,7 +141,7 @@ def main(args):
                         engine_args.append(f"spp={opts.reference_spp}")
                     rc, result, err = run_engine(project, engine_args, config=opts.config, timeout=900)
                     found = result.get("shots", []) if result else []
-                    if rc or not found or "NV-RENDER-0001" in err:
+                    if rc or not found or result.get("script", {}).get("faulted") or "NV-RENDER-0001" in err:
                         raise RuntimeError(f"{name}/{variant}: capture failed (engine exit {rc})\n{err[-2000:]}")
                     target = folder / f"{variant}.png"
                     shutil.copyfile(found[-1], target)

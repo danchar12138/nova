@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
 
 from .cmd_record import encode_mp4
@@ -24,6 +25,9 @@ def main(args):
     parser.add_argument("--spf", type=int, default=0)
     parser.add_argument("--res", default="1280x720")
     parser.add_argument("--video", action="store_true")
+    if args.rest in (["-h"], ["--help"]):
+        parser.print_help(file=sys.stderr)
+        return summary("cinema", "help", 0)
     try:
         opts, unknown = parser.parse_known_args(args.rest)
         if (unknown or not opts.project or not opts.out or not 1 <= opts.frames <= 9999 or not 1 <= opts.fps <= 240

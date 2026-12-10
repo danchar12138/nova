@@ -91,7 +91,7 @@
 - **世界分区**：`new WorldPartition({ cellSize, loadRadius, load(cell) {…可以是 function*…} })`，加入场景后每帧 `world.update(camera.position)`；每帧只在 `budgetMs`（2 ms）内推进加载，卸载超出 `unloadRadius` 的单元格。
 - **显存预算**：`nova.json` 的 `render.vramBudget`（MB，默认 OS 允许的 80%）；超出时先缩小页池，再降分辨率；`renderer.videoMemory` 读数。
 - **限制**：虚拟网格在光栅里画完整簇层级；光追模式看到按视角大小选级的代理（见下文「虚拟网格进光追」，`bake` 和 `bakeMeshes` 的容器都有代理）；运动的实例有自己的运动矢量（保留上一次打包的矩阵）。示例 `31-virtual-geometry`；基准 `bench/scenes/{b3-geometry,world-stream,stream-bench,vram-pressure}`；设计与偏离见 `docs/decisions/0011-p8-virtual-geometry.md`、`docs/architecture/vgeo.md`。
-- **`nova bench`** 现在报告 `frame_ms.p99/max`（墙钟帧间隔）。
+- **`nova bench`** 报告 `frame_ms.p50/p99/max`（墙钟帧间隔）。`nova gate <项目> --shots <批次>/shots.json` 串起视觉工作流的简报、分层证据、资产和性能门禁。
 
 **虚拟纹理与烘焙位移（Q9）**：`import { VirtualTextureSet, VirtualGeometry, displaceGeometry, Terrain } from "nova"`。
 - **虚拟纹理**：`VirtualTextureSet.bake(".nova/vt/x.nvt", [{ kind: "stone", seed }])`（程序化，每个材质 3 张 4096² 贴图）或 `{ kind: "image", file, usage }`；`set.material(i)` 得 `{ map, normalMap, ormMap }`，像普通纹理那样接到材质上。页（128² + 8 texel 边框）按屏幕反馈（自己的 compute pass）从 BC7（颜色/ORM）/BC5（法线）烘焙文件经 DirectStorage 流进固定页池（`renderer.virtualTextures.settings.poolMB`，默认 192），没到的页退到更粗的 mip，不出黑块。只有材质槽 0–4，不能 alpha 测试。

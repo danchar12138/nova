@@ -414,6 +414,10 @@ def machine_description(ctx):
 
 
 def main(args):
+    phase = args.phase.upper()
+    if getattr(args, "look_benchmark", None) and phase != "V9":
+        log("--look-benchmark is only for nova accept V9")
+        return summary("accept", "usage-error", EXIT_USAGE)
     if args.phase.upper() == "V1":
         from .accept_v1 import main as accept_look
         return accept_look(args.look_ai_baseline)
@@ -441,6 +445,9 @@ def main(args):
     if args.phase.upper() == "V8":
         from .accept_v8 import main as accept_cinema
         return accept_cinema()
+    if phase == "V9":
+        from .accept_v9 import main as accept_benchmark
+        return accept_benchmark(getattr(args, "look_benchmark", None))
     try:
         number, short, padded = phase_info(args.phase)
     except AttributeError:

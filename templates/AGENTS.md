@@ -6,6 +6,8 @@
 
 **三维画质是设置加内容。** 先读 [视觉工作台]({{engine}}/docs/look/README.md)。执行 `nova brief <项目> "用户原话"`，审查地理、光照、尺度和隐含项，再用 `nova brief <项目> --check` 门禁。按简报实现固定机位，用 `nova shots <项目> --plan <项目>/brief.json` 看灰模，按 L0–L9 构建内容。用 `nova look <批次>/shots.json --brief <项目>/brief.json` 复测，再用 `nova explain <症状或指标>` 找修法；最后核对性能和黄金图。模板没有替你实现简报的自定义机位。
 
+**集中门禁：** `nova gate <项目> --shots <批次>/shots.json` 串起简报、机位和客观诊断、资产体检、运行态图层、`review` 和 `bench`；仅在有同域授权照片统计时加 `--cohort`，无阈值时不能宣称画质已通过盲评。
+
 **[{{engine}}/docs/howto/top-quality-and-performance.md]({{engine}}/docs/howto/top-quality-and-performance.md)**：本项目已经按它设好默认值（三维模板：`nova.json` 的 `render` 写 `"mode": "auto", "upscaler": "auto"`，`main.ts` 在场景建好后调 `applyQuality(renderer, "auto", scene)`，物理天空 + 太阳阴影 + GI + AO + 反射 + 泛光）；往里加内容时保持这几点：相同的东西用 `InstancedMesh`、材质写物理参数（`metalness`/`roughness`/`clearcoat`）、地面 `receiveShadow` 和物体 `castShadow`、随机数用 `random`、每帧不要 `new Vector3` 和不要创建网格/材质/贴图。**交付前跑 `nova review <项目>`，把 error 和 warn 清零**：它指出哪个 pass 最慢、哪里画面会丑，并给出可抄的修法。
 
 ## 项目布局

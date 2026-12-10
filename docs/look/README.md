@@ -19,3 +19,5 @@ nova explain repeat_score
 ```
 
 人工确认原话、尺度和机位意图，再实现项目的 `renderConfig.view` 分支。`nova shots <项目> --plan <项目>/brief.json` 负责截这些机位；真实画面还要用 `nova look <批次>/shots.json --brief <项目>/brief.json` 核对。详见 [简报和测量工作流](../howto/shots-and-look.md) 与 [路线图](../roadmap-look.md)。
+
+交付前运行 `nova gate <项目> --shots <批次>/shots.json` 汇总原有门禁。开放式试题、固定采样和盲评独立性见 [V9 基准协议](benchmark/README.md)。

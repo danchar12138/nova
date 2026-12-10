@@ -40,7 +40,7 @@ def main(args):
     results = []
     for i in range(runs):
         rc, result, err = run_engine(project, [*([] if windowed else ["headless=1"]), "hot=0", "ctl=0", "seed=1", f"frames={frames}", *passthrough])
-        if rc != 0 or not result:
+        if rc != 0 or not result or result.get("script", {}).get("faulted") is True:
             log(f"run {i + 1} failed (exit {rc}): {err[-400:]}")
             return summary("bench", "error", EXIT_ERROR, engine_exit=rc)
         results.append(result)
@@ -63,7 +63,8 @@ def main(args):
         "cpu_ms": {"p50": med("cpu_ms_p50"), "p95": med("cpu_ms_p95"), "p99": med("cpu_ms_p99")},
         "gpu_ms": {"p50": med("gpu_ms_p50"), "p95": med("gpu_ms_p95"), "p99": med("gpu_ms_p99")},
         "passes_gpu_ms": {name: statistics.median(v) for name, v in passes.items()},
-        "frame_ms": {"p99": med("frame_ms_p99"), "max": max(r["perf"].get("frame_ms_max", 0) for r in results)},
+        "frame_ms": {"p50": med("frame_ms_p50") if all("frame_ms_p50" in r["perf"] for r in results) else None,
+                     "p99": med("frame_ms_p99"), "max": max(r["perf"].get("frame_ms_max", 0) for r in results)},
         "vram_mb": med("vram_mb"),
         "adapter": results[0].get("adapter", ""),
     }

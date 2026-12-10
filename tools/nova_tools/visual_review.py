@@ -3,7 +3,7 @@ import json
 import re
 from pathlib import Path
 
-from .cmd_look import CALIBRATION, inputs
+from .cmd_look import cohort_limits, inputs
 
 DOC = "docs/look/procedures/guardrails.md"
 
@@ -82,7 +82,7 @@ def shot_findings(project, manifest, review, cohort):
     if not isinstance(doc, dict) or not isinstance(doc.get("project"), str) or Path(doc["project"]).resolve() != project:
         raise ValueError("shots manifest does not identify the reviewed project")
     shots, size = inputs(manifest, None)
-    limits = json.loads(CALIBRATION.read_text(encoding="utf-8"))["limits"] if cohort else {}
+    limits = cohort_limits(cohort) if cohort else {}
     notes = review.metrics["visual_shots"] = {"cohort": cohort, "shots": []}
     for shot in shots:
         rgb = read_image(manifest.parent / shot["images"]["beauty"])

@@ -8,6 +8,30 @@ from .cmd_shots import Parser, UsageError, read_json
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_TARGET_MISSED, EXIT_USAGE, REPO, log, summary
 
 CALIBRATION = REPO / "docs" / "look" / "metrics" / "v1-photo-statistics.json"
+PRIMARY_COHORT = "north-american-nature-sdr"
+
+
+def cohort_files():
+    extras = CALIBRATION.parent / "cohorts"
+    return {**{p.stem: p for p in sorted(extras.glob("*.json"))}, PRIMARY_COHORT: CALIBRATION}
+
+
+def cohort_limits(cohort):
+    path = cohort_files().get(cohort)
+    if not path:
+        raise UsageError(f"unknown committed cohort {cohort}")
+    data = read_json(path)
+    limits = data.get("limits") if isinstance(data, dict) else None
+    base = read_json(CALIBRATION)["limits"]
+    if not isinstance(limits, dict) or data.get("cohort") != cohort or limits.keys() != base.keys():
+        raise UsageError(f"cohort {cohort} must define the original complete metric set")
+    for metric, limits_pair in limits.items():
+        if (not isinstance(limits_pair, list) or len(limits_pair) != 2 or limits_pair == [None, None]
+            or any(v is not None and (type(v) not in (int, float) or not math.isfinite(v)) for v in limits_pair)
+            or [b is None for b in limits_pair] != [b is None for b in base[metric]]
+            or (None not in limits_pair and limits_pair[0] > limits_pair[1])):
+            raise UsageError(f"cohort {cohort} contains malformed bounds")
+    return limits
 
 
 def normalized(value, count):
@@ -88,7 +112,7 @@ def main(args):
     p.add_argument("--table", type=Path, help="also write the self-assessment as Markdown")
     p.add_argument("--only", action="append", help="analyze selected manifest shot(s)")
     p.add_argument("--brief", type=Path, help='JSON brief containing "palette": ["#RRGGBB", ...]')
-    p.add_argument("--cohort", choices=("north-american-nature-sdr",), help="enable photo-calibrated comparisons for this domain")
+    p.add_argument("--cohort", choices=tuple(cohort_files()), help="enable photo-calibrated comparisons for this domain")
     p.add_argument("--strict", action="store_true", help="exit 3 when a selected calibrated metric is outside its interval or unavailable")
     p.add_argument("--frames", type=Path, help="nova record directory (consecutive frame-NNNN.png, one shot only)")
     p.add_argument("--fps", type=float, default=60, help="actual cadence of the sequence in frames per second")
@@ -129,8 +153,7 @@ def main(args):
         return summary("look", "missing-dependency", EXIT_ENV, message=str(exc))
 
     try:
-        calibration = read_json(CALIBRATION) if opts.cohort else None
-        limits = calibration["limits"] if calibration else {}
+        limits = cohort_limits(opts.cohort) if opts.cohort else {}
         ref = features(read_image(opts.ref), palette=palette) if opts.ref else None
         motion = flow_spectrum([f for _, f in frames], opts.fps) if frames else None
         by_shot = []
