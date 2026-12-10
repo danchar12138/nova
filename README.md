@@ -20,7 +20,7 @@ nova 是一个只面向 Windows PC 的高性能游戏引擎：
 
 ## 状态
 
-v1.2.0：P0–P15 全部验收（`docs/acceptance/`），三个旗舰演示在 `demos/`。v1.1.0 起加了画质路线图 Q1–Q11（辐射缓存、体积雾、无上限带阴影灯、皮肤与发丝、多次反弹反射、植被进光追、虚拟纹理、焦散、默认 ACES 2.0 与 HDR10），实测与未达标项见 [docs/roadmap-quality.md](docs/roadmap-quality.md)。还没做到的功能见 [docs/known-gaps.md](docs/known-gaps.md)，与计划的偏离见 [docs/decisions/](docs/decisions/)。
+v1.2.1：P0–P15 全部验收（`docs/acceptance/`），三个旗舰演示在 `demos/`。v1.1.0 起加了画质路线图 Q1–Q11（辐射缓存、体积雾、无上限带阴影灯、皮肤与发丝、多次反弹反射、植被进光追、虚拟纹理、焦散、默认 ACES 2.0 与 HDR10），实测与未达标项见 [docs/roadmap-quality.md](docs/roadmap-quality.md)。还没做到的功能见 [docs/known-gaps.md](docs/known-gaps.md)，与计划的偏离见 [docs/decisions/](docs/decisions/)。
 
 ## 上手（Windows，NVIDIA RTX 显卡）
 

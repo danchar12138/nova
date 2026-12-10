@@ -18,7 +18,7 @@
 | `amd_fidelityfx_loader_dx12.dll` | 0.04 MB | prebuilt | AMD FidelityFX ffx-api (FSR 3.1) | MIT; pinned by commit and sha256 (ADR 0008) |
 | `amd_fidelityfx_upscaler_dx12.dll` | 57.66 MB | prebuilt | AMD FidelityFX ffx-api (FSR 3.1) | MIT; pinned by commit and sha256 (ADR 0008) |
 | `D3D12/D3D12Core.dll` | 4.95 MB | closed | D3D12 Agility SDK 1.621.0 | Microsoft redistributable terms; PLAN 10.3 platform layer |
-| `data/game.pak` | 1.14 MB | data | the game's archive (project data, baked models, shader cache, bundled script) | the project's own |
+| `data/game.pak` | 1.58 MB | data | the game's archive (project data, baked models, shader cache, bundled script) | the project's own |
 | `dstorage.dll` | 0.21 MB | closed | DirectStorage 1.4.0 | Microsoft redistributable terms; PLAN 10.3 platform layer |
 | `dstoragecore.dll` | 2.84 MB | closed | DirectStorage 1.4.0 | Microsoft redistributable terms; PLAN 10.3 platform layer |
 | `icudtl.dat` | 10.47 MB | prebuilt | ICU data (V8 redistributable) | Unicode license; part of the V8 package |
