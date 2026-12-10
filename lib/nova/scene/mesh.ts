@@ -1,14 +1,33 @@
 // Mesh, InstancedMesh.
-import { Box3, Matrix4, Sphere } from "../math";
+import { Box3, Color, Matrix4, Sphere } from "../math";
 import { BufferGeometry } from "./geometry";
 import { Material, MeshStandardMaterial } from "./material";
 import { Object3D } from "./object3d";
+
+/** Ground material at a mesh's known point of contact. */
+export interface GroundContact {
+    /** Vertical width of the transition above the ground in meters. A root or small prop typically uses 0.05–0.25 m. */
+    readonly depth: number;
+    /** Local receiver tint in linear RGB, for example from Terrain.contactColorAt. */
+    readonly color: Color;
+    /** Ground plane elevation in world meters. With no explicit elevation, use the instance pivot. */
+    readonly groundY?: number;
+    /** A vertical offset from the reference elevation in meters; use it when the instance sinks slightly into the ground. */
+    readonly offset?: number;
+}
 
 /** A geometry drawn with a material. */
 export class Mesh extends Object3D {
     readonly isMesh = true;
     geometry: BufferGeometry;
     material: Material;
+    /**
+     * Low-strength ground tint and contact AO at the base of opaque meshes. Null when no ground support is known.
+     *
+     * @example
+     * prop.groundContact = { depth: 0.12, groundY: terrain.heightAt(x, z), color: terrain.contactColorAt(x, z) };
+     */
+    groundContact: GroundContact | null = null;
     /** The mesh is traced by the ray tracing modes (hybrid, pt) but not drawn by the raster passes and not in shadow maps. */
     rayOnly = false;
     /** False keeps the mesh out of the ray tracing structures: it is drawn and casts shadow maps but rays pass through it. Big, constantly changing sets (foliage) use this: the TLAS then does not need a rebuild whenever their count changes. Default true. */
@@ -49,6 +68,7 @@ export class Mesh extends Object3D {
         super.copy(source, recursive);
         this.geometry = source.geometry;
         this.material = source.material;
+        this.groundContact = source.groundContact;
         return this;
     }
 }
@@ -56,6 +76,8 @@ export class Mesh extends Object3D {
 /** `count` copies of one geometry/material with per-instance matrices (`setMatrixAt`). */
 export class InstancedMesh extends Mesh {
     readonly isInstancedMesh = true;
+    /** A stable integer seed for subtle, position-keyed opaque instance tint. Default null (identical authored colors). */
+    instanceVariationSeed: number | null = null;
     /** Column-major matrices, 16 floats per instance. */
     instanceMatrix: Float32Array;
     /** How many instances are drawn (<= the constructor's count). */

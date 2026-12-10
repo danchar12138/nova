@@ -9,7 +9,7 @@
 | `drainage` | 先在高度场上画汇水线或路缘样条，标水位与出口；水体可看 [39-ocean](../../../examples/39-ocean)。 | 当前不自动烘焙复杂河网；近处水面与表面湿润一起核对，波浪按真实米/秒。 |
 | `vegetation` | `Vegetation`、`createSpecies`；间距、`minHeight`、`maxHeight` 用米。依据资产冠幅，不用内置米值代替物种标定。 | 用 [地形示例](../../../examples/40-terrain) 和 `nova bench` 看瓦片、光追代理及最大帧时。先分带再散布。 |
 | `scatter` | 复用 `InstancedMesh`，为地被、石块、倒木使用不同数量级几何。 | 按静态/动态拆批，别每帧重写所有实例；对照 [44-procgen](../../../examples/44-procgen)。 |
-| `materials` | `MeshStandardMaterial` 的粗糙度、金属度用 0–1，纹理颜色注明色域；厘米级污渍与毫米级微法线分开。 | 多层着色先测最重镜头，约束贴图驻留显存；见 [材质示例](../../../examples/35-materials)。 |
+| `materials` | `MeshStandardMaterial` 的粗糙度、金属度用 0–1，纹理颜色注明色域；厘米级污渍与毫米级微法线分开。粗糙不透明介质默认有弱世界空间细节，可设 `surfaceDetail: false` 保留严格的手工外观。 | 对比 `renderer.surfaceDetail = false` 的同机位，测像素和帧时；已有法线与粗糙度贴图优先。见 [材质示例](../../../examples/35-materials)。 |
 | `architecture` | `BoxGeometry`/导入 glTF 做开间、墙厚、连贯门窗。门高可用约 2 m 锚点，具体规范由项目确定。 | 共享重复几何，按转角、楼层和朝向改变材料与模块；参考 [43-village](../../../examples/43-village)。 |
 | `lighting` | `Atmosphere.setSunElevation(高度角, 方位角)` 用度。先设相机和光源单位，`DirectionalLight.shadow.contactLength` 用米。 | 阴影、体积散射和采样昂贵，先量最大主机位；[26-atmosphere](../../../examples/26-atmosphere) 与 [27-fog](../../../examples/27-fog)。 |
 | `motion` | 固定 `time.delta` 和相位，用秒描述风、动画与声迹。 | 对层级与相位取录像，不逐帧创建资源；[21-animation](../../../examples/21-animation)、[45-procedural-audio](../../../examples/45-procedural-audio)。 |

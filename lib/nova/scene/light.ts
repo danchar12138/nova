@@ -91,7 +91,7 @@ export class DirectionalLight extends Light {
     }
 }
 
-/** A point light. `intensity` is luminous intensity in candela; setting `power` converts from lumens (power = 4 pi * intensity). */
+/** A point light. `intensity` is in candela; setting `power` converts from lumens (power = 4 pi * intensity, e.g. 800 lm is about 64 cd isotropic). */
 export class PointLight extends Light {
     readonly isPointLight = true;
     /** Light is cut off beyond this distance in meters; 0 means no cutoff (physical inverse-square falloff only). */
@@ -107,7 +107,7 @@ export class PointLight extends Light {
     set power(lumens: number) { this.intensity = lumens / (4 * Math.PI); }
 }
 
-/** A spot light: `intensity` in candela, `angle` is the cone half-angle in radians. */
+/** A spot light: `intensity` in candela (e.g. 750 cd gives about 21 lx at 6 m on-axis), `angle` is the cone half-angle in radians. */
 export class SpotLight extends Light {
     readonly isSpotLight = true;
     target = new Object3D();

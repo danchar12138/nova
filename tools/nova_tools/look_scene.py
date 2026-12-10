@@ -14,6 +14,12 @@ def read_data(path, size):
         return np.asarray(im, dtype=np.uint32)[:, :, :3]
 
 
+def axial_depth(packed):
+    """Decode the V1 logarithmic axial depth channel to metres; background is zero."""
+    z = (packed[..., 0] + (packed[..., 1] << 8)).astype(np.float32)
+    return np.where(z > 0, np.expm1((z-1)*(np.log(2)*16/65534)), 0)
+
+
 def air_curve(rgb, depth, edges):
     valid = depth > 0
     if valid.sum() < 256:
@@ -178,8 +184,7 @@ def geometry(rgb, folder, images, shot, size):
         objects = instances(inst)
         measurements["clones"] = clones(objects)
     if packed is not None:
-        z = (packed[..., 0] + (packed[..., 1] << 8)).astype(np.float32)
-        depth = np.where(z > 0, np.expm1((z-1)*(np.log(2)*16/65534)), 0)
+        depth = axial_depth(packed)
         ao = np.where(packed[..., 2] > 0, (packed[..., 2].astype(np.float32)-1)/254, np.nan)
         measurements["depth"] = air_curve(rgb, depth, shot.get("depth_edges_m"))
         if inst is not None:

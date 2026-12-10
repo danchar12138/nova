@@ -23,7 +23,7 @@ const tex = bakeTexture(64, 64, (u, v) => {
     return [a * 0.99, a * 0.86, a * 0.67];
 });
 tex.repeat = [32, 32];
-const floor = new Mesh(new PlaneGeometry(96, 96), new MeshStandardMaterial({ map: tex, roughness: 0.88 }));
+const floor = new Mesh(new PlaneGeometry(96, 96), new MeshStandardMaterial({ map: tex, roughness: 0.88, surfaceDetail: false }));
 floor.rotation.x = -Math.PI / 2;
 floor.receiveShadow = true;
 scene.add(floor);

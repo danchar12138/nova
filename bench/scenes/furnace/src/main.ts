@@ -5,6 +5,7 @@ import { AmbientLight, Color, Mesh, MeshStandardMaterial, PerspectiveCamera, Ren
 
 const renderer = new Renderer();
 renderer.autoExposure = false;
+renderer.surfaceDetail = false;   // uniform reflectance is the controlled input of this energy test
 const scene = new Scene();
 scene.background = new Color(0xffffff);
 scene.add(new AmbientLight(0xffffff, Math.PI));

@@ -54,6 +54,8 @@ export class Material {
      * const mesh = new Mesh(geometry, new MeshStandardMaterial({ vertexColors: true }));
      */
     vertexColors = false;
+    /** Allow subtle automatic detail on opaque, rough dielectric PBR surfaces (default on). After changing it, set `needsUpdate = true`. */
+    surfaceDetail = true;
     visible = true;
     depthTest = true;
     depthWrite = true;

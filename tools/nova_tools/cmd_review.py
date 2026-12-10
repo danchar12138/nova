@@ -21,7 +21,7 @@ from pathlib import Path
 
 from .common import EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import RunningEngine, exe_path
-from .visual_review import brief_findings, runtime_findings, shot_findings
+from .visual_review import brief_findings, runtime_findings, shot_findings, terrain_source_findings
 
 EXIT_REVIEW = 3
 SEVERITY_ORDER = {"error": 0, "warn": 1, "info": 2}
@@ -212,6 +212,7 @@ def static_scan(project, review, config):
     two_d = "OrthographicCamera" in all_code and "PerspectiveCamera" not in all_code
     review.metrics["source_files"] = len(sources)
     review.metrics["two_d"] = two_d
+    terrain_source_findings(review, [(rel(f), source) for f, source in code.items()])
 
     if uses_renderer and not two_d:
         has_quality = "applyQuality" in all_code
@@ -378,16 +379,52 @@ const s=globalThis.__reviewScene; if(!s) return out;
 const st={meshes:0,instanced:0,instances:0,untraced:0,castShadow:0,transparent:0,dir:0,point:0,spot:0,rect:0,cloud:0,otherLight:0,shadowDir:0,shadowLocal:0,
  hasEnvironment:!!s.environment,hasBackground:!!s.background,textures:0,textureMB:0,bigTextures:0,materials:0,biggest:[]};
 const geo=new Map(), mats=new Set(), texs=new Set();
-const visual=out.visual={badAlbedo:[],badLight:[]};
+const visual=out.visual={badAlbedo:[],badLight:[],floating:[],clones:[],uniformPlanting:[],requirements:Object.create(null)};
+const countedAnchors=new Set();
 const label=(o)=>`${o.name||o.type||"object"} (#${o.id})`;
 s.traverseVisible(o=>{
+ if(o.rayOnly||o.isInstancedMesh&&o.count===0) return;
+ if((o.isMesh&&o.geometry?.vertexCount>0)||o.isVirtualMesh||o.isLight||o.isLightCloud){
+  for(let anchor=o;anchor&&anchor!==s&&!countedAnchors.has(anchor);anchor=anchor.parent){
+   countedAnchors.add(anchor);
+   for(const t of new Set(anchor.tags)) if(typeof t==="string"&&t.startsWith("look:")&&t.length<=72){
+    const k=t.slice(5); if(/^[a-z][a-z0-9-]*$/.test(k)) visual.requirements[k]=(visual.requirements[k]||0)+1;
+   }
+  }
+ }
  if(o.isMesh&&!o.rayOnly){
-  if(o.isInstancedMesh&&o.count===0) return;
-  if(o.isInstancedMesh){st.instanced++;st.instances+=o.count;if(o.traced===false)st.untraced++;}
+  if(o.isInstancedMesh){
+   st.instanced++;st.instances+=o.count;if(o.traced===false)st.untraced++;
+   const ecology=o.tags?.includes("look:clustered-vegetation")||o.parent?.tags?.includes("look:clustered-vegetation");
+   if(ecology&&o.count>=24){
+    const samples=Math.min(o.count,512), n=new Map(), xy=[];
+    for(let j=0;j<samples;j++){
+     const i=16*Math.floor(j*o.count/samples), m=o.instanceMatrix;
+     const orient=[0,1,2,4,5,6,8,9,10].map(k=>Math.round(m[i+k]*1000)).join(",");
+     n.set(orient,(n.get(orient)||0)+1); xy.push([m[i+12],m[i+14]]);
+    }
+    if(Math.max(...n.values())>=0.9*samples&&visual.clones.length<12)
+     visual.clones.push(`${label(o)} identical orientation/scale in ${Math.max(...n.values())}/${samples} samples`);
+    if(samples>=48){
+     const x=xy.map(v=>v[0]), z=xy.map(v=>v[1]), lx=Math.min(...x), hx=Math.max(...x), lz=Math.min(...z), hz=Math.max(...z);
+     if(hx-lx>3&&hz-lz>3){
+      const bins=[0,0,0,0];
+      for(const [px,pz] of xy) bins[Number(px>0.5*(lx+hx))+2*Number(pz>0.5*(lz+hz))]++;
+      if(Math.max(...bins.map(v=>Math.abs(v-samples/4)))<=0.8*Math.sqrt(samples)&&visual.uniformPlanting.length<12)
+       visual.uniformPlanting.push(`${label(o)} equal-area quadrant counts ${bins.join(",")} (${samples} samples)`);
+     }
+    }
+   }
+  }
   else{st.meshes++;geo.set(o.geometry,(geo.get(o.geometry)||0)+1);}
   if(o.castShadow)st.castShadow++;
   const m=o.material; if(m){mats.add(m); if(m.transparent)st.transparent++;
    for(const k in m){const t=m[k]; if(t&&t.isTexture)texs.add(t);}}
+  const contact=o.groundContact;
+  if(!o.isInstancedMesh&&contact&&Number.isFinite(contact.groundY)&&o.geometry?.vertexCount>0&&visual.floating.length<12){
+   const gap=o.getWorldBounds().min.y-contact.groundY-(contact.offset||0);
+   if(gap>0.06) visual.floating.push(`${label(o)} lower world bound ${gap.toFixed(3)} m above declared contact`);
+  }
  }
  if(o.isLight){
   if((!Number.isFinite(o.intensity)||o.intensity<0||(o.isRectAreaLight&&!(Number.isFinite(o.width)&&Number.isFinite(o.height)&&o.width>0&&o.height>0)))&&visual.badLight.length<12)
@@ -578,7 +615,7 @@ def analyse(project, review, config, result, state, samples, extra, frames):
         review.add("NR-L003", "info", f"{st['shadowDir']} directional lights cast shadows", "each adds cascades; one sun is enough", "`castShadow = false` on the extra directional lights", DOC_PERF)
     # Ugly: no light/sky, no shadows, features off.
     if st and not two_d:
-        runtime_findings(review, state.get("visual", {}), state.get("autoExposure"), review.metrics.get("has_brief"))
+        runtime_findings(review, state.get("visual", {}), state.get("autoExposure"), review.metrics.get("brief"))
         lights = st.get("dir", 0) + st.get("point", 0) + st.get("spot", 0) + st.get("rect", 0) + st.get("cloud", 0) + st.get("otherLight", 0)
         if not st.get("hasEnvironment") and not state.get("atmosphere") and lights == 0 and st.get("meshes", 0) + st.get("instanced", 0) > 0:
             review.add("NR-V001", "error", "the scene has no light, no sky and no environment", "everything renders black",
@@ -660,7 +697,7 @@ def main(args):
     t0 = time.time()
     review = Review()
     static_scan(project, review, config)
-    review.metrics["has_brief"] = brief_findings(project, review)
+    review.metrics["brief"] = brief_findings(project, review)
     if shots:
         try:
             shot_findings(project, shots, review, cohort)

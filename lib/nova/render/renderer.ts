@@ -207,6 +207,10 @@ export class Renderer {
     /** Anti-aliasing: "taa" (temporal, with a sub-pixel jitter of the projection) or "none". */
     antialiasing: "taa" | "none" = "taa";
     autoExposure = false;
+    /** Default-on low-amplitude world-space variation on eligible matte PBR surfaces. Disable for strict authored appearance or performance comparisons. */
+    surfaceDetail = renderConfig.extra.surfaceDetail !== false;
+    private instanceTintSeen = false;
+    private groundContactSeen = false;
     autoExposureSpeed = 2;
     /** Limits of the automatic exposure multiplier. */
     autoExposureRange: [number, number] = [1 / 64, 64];
@@ -613,6 +617,7 @@ export class Renderer {
                 this.lightCulling = v;
             }, options: { description: "local light lookup: auto | clustered | off (plain loop over every light)" } },
             flag("render.autoExposure", () => this.autoExposure, (v) => { this.autoExposure = v; }, "automatic exposure"),
+            flag("render.surfaceDetail", () => this.surfaceDetail, (v) => { this.surfaceDetail = v; }, "automatic matte surface detail"),
             flag("render.gi", () => this.giState?.enabled ?? extra["gi"]?.enabled ?? true, (v) => { this.gi.enabled = v; }, "DDGI probe global illumination"),
             flag("render.ao", () => this.aoState?.enabled ?? extra["ao"]?.enabled ?? true, (v) => { this.ao.enabled = v; }, "ambient occlusion (GTAO)"),
             flag("render.ssr", () => this.ssr.enabled, (v) => { this.ssr.enabled = v; }, "screen space reflections (fallback)"),
@@ -1049,6 +1054,9 @@ export class Renderer {
         const sunLight = lights.find((l): l is DirectionalLight => l instanceof DirectionalLight) ?? null;
         const shadowsOn = this.shadowMap.enabled && !!sunLight && sunLight.castShadow && camera instanceof PerspectiveCamera;
         const drawables: Mesh[] = [];
+        this.instanceTintSeen = false;
+        this.groundContactSeen = false;
+        let contactSignature = "";
         let total = 0;
         // The packed per-instance records live in one persistent array. While the list of drawn meshes and everything static about
         // them is unchanged, only the instances whose transform changed are packed again and only the changed parts are uploaded:
@@ -1064,15 +1072,25 @@ export class Renderer {
             layoutHash = (Math.imul(layoutHash, 31) + material.id * 7 + material.version) | 0;
             layoutHash = (Math.imul(layoutHash, 33) ^ (mesh.geometry.version * 131 + mesh.geometry.id)) | 0;
             layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0) | (mesh.rayOnly ? 4 : 0) | (mesh.traced ? 0 : 8) | (mesh.shadowFromProxy ? 16 : 0) | (mesh.rayCullBack ? 32 : 0))) | 0;
-            if (instanced) layoutHash = (Math.imul(layoutHash, 33) ^ instanced.count) | 0;
+            const contact = mesh.groundContact;
+            if (contact && contact.depth > 0 && (!instanced || instanced.count > 0)) {
+                this.groundContactSeen = true;
+                const color = contact.color;
+                contactSignature += `${mesh.id}:${contact.depth},${contact.groundY},${contact.offset},${color.r},${color.g},${color.b};`;
+            }
+            if (instanced) {
+                const seed = instanced.instanceVariationSeed;
+                if (seed !== null && instanced.count > 0) this.instanceTintSeen = true;
+                layoutHash = (Math.imul(layoutHash, 33) ^ instanced.count ^ (seed === null ? 0 : Math.imul(seed, 131) + 1)) | 0;
+            }
         }
-        const layoutSignature = `${layoutHash}:${total}:${drawables.length}`;
+        const layoutSignature = `${layoutHash}:${total}:${drawables.length}:${contactSignature}`;
         let incremental = layoutSignature === this.instanceSignature && !!this.instanceBuffer;
 
         // Materials.
         const materials: Material[] = [];
         const slotOfMaterial = new Map<number, number>();
-        let signature = "";
+        let signature = this.surfaceDetail ? "detail:" : "plain:";
         for (const mesh of drawables) {
             const m = mesh.material;
             if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
@@ -1092,7 +1110,9 @@ export class Renderer {
         const materialFloats = new Float32Array(Math.max(1, materials.length) * MATERIAL_FLOATS);
         const materialUints = new Uint32Array(materialFloats.buffer);
         if (signature !== this.materialSignature || !this.materialBuffer) {
-            materials.forEach((m, i) => this.resources.packMaterial(m, materialFloats, materialUints, i));
+            this.resources.hasSurfaceDetail = false;
+            this.resources.hasAntiTile = false;
+            materials.forEach((m, i) => this.resources.packMaterial(m, materialFloats, materialUints, i, this.surfaceDetail));
             this.sceneChanges++;
             this.layoutChanges++;
             this.materialBuffer = growBuffer(this.materialBuffer, materialFloats.byteLength, "nova materials", MATERIAL_FLOATS * 4);
@@ -1697,7 +1717,7 @@ export class Renderer {
         this.reference.render(this.accel, this.referenceKey, {
             frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
             dfg: this.dfg, linearClamp: this.linearClamp,
-        }, this.hdr, [this.renderWidth, this.renderHeight], this.frameIndex);
+        }, this.hdr, [this.renderWidth, this.renderHeight], this.frameIndex, this.detailDefines());
     }
 
     /** Hybrid mode: ReSTIR DI over the light cloud and the emissive meshes (before the resolve pass reads the result). */
@@ -1810,19 +1830,30 @@ export class Renderer {
         return defines;
     }
 
+    private detailDefines(): string[] {
+        const features: string[] = [];
+        if (this.resources.hasSurfaceDetail) features.push("NOVA_SURFACE_DETAIL");
+        if (this.resources.hasAntiTile) features.push("NOVA_ANTITILE");
+        if (this.surfaceDetail && this.instanceTintSeen) features.push("NOVA_INSTANCE_TINT");
+        if (this.surfaceDetail && this.groundContactSeen) features.push("NOVA_GROUND_CONTACT");
+        return features;
+    }
+
     private resolvePipelineFor(mode: string): ComputePipeline {
         const traceHair = this.hasHair && this.hairTracing.enabled && mode !== "pt";
         const traceSkin = (this.hasSkinModel || this.hasEye) && this.hairTracing.skin && mode !== "pt";
         const traceBudgeted = (traceHair || traceSkin) && this.hairTracing.budgeted;
         const variant = `${mode === "raster" ? "raster" : mode === "hybrid" ? "hybrid" : "pt"}${this.hasHair ? "+hair" : ""}${traceHair ? "+ht" : ""}${traceSkin ? "+st" : ""}${traceBudgeted ? "+tb" : ""}${this.hasEye ? "+eye" : ""}${this.hasSkinModel ? "+skin" : ""}${this.localLightsSeen ? "+lights" : ""}${this.localShadowsSeen ? "+ls" : ""}${this.causticsSeen ? "+caustic" : ""}${this.virtualGeometrySeen ? "+vg" : ""}${this.decalsSeen ? "+decal" : ""}${this.ssrSeen ? "+ssr" : ""}${this.glassSeen ? "+glass" : ""}${this.chainOffSeen ? "+chain0" : ""}${this.resources.hasVirtualSlots ? "+vt" : ""}`;
         const clay = this.debugView === "clay";
-        const key = this.lookData ? `${variant}+look-data` : clay ? `${variant}+clay` : variant;
+        const detail = this.detailDefines();
+        const key = `${variant}${detail.length ? "+" + detail.join("+") : ""}${this.lookData ? "+look-data" : clay ? "+clay" : ""}`;
         let pipeline = this.resolvePipelines.get(key);
         if (!pipeline) {
             const defines = SceneAccel.supported ? ["NOVA_RT"] : [];
             if (mode === "raster") defines.push("NOVA_RASTER");
             else if (mode === "hybrid") defines.push("NOVA_NO_PT");
             defines.push(...this.sceneDefines());
+            defines.push(...detail);
             if (traceHair) defines.push("NOVA_HAIR_TRACE");
             if (traceSkin) defines.push("NOVA_SKIN_TRACE");
             if (traceHair || traceSkin) defines.push("NOVA_TRACE_ACCUM");

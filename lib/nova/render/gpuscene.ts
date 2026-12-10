@@ -8,7 +8,7 @@ import type { BufferGeometry } from "../scene/geometry";
 import {
     Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, OpenPBRMaterial, DoubleSide, BackSide,
 } from "../scene/material";
-import type { Mesh } from "../scene/mesh";
+import { InstancedMesh, type Mesh } from "../scene/mesh";
 import type { Texture } from "../scene/texture";
 import { isVirtualTexture, type VirtualTexture } from "../scene/virtualtexture";
 import { VirtualTextureSystem } from "./vtex";
@@ -144,6 +144,10 @@ function packGeometry(g: BufferGeometry): { vertices: Float32Array; indices: Uin
 export class GpuSceneResources {
     /** A material has been packed with a virtual texture slot (Q9): the resolve pass then needs the virtual texture sampling code (it is compiled out otherwise). Sticky. */
     hasVirtualSlots = false;
+    /** Current material buffer includes opaque dielectrics that can use automatic surface detail. */
+    hasSurfaceDetail = false;
+    /** Current material buffer contains a repeated albedo eligible for stochastic resampling. */
+    hasAntiTile = false;
     private readonly geometries = new Map<number, GpuGeometry>();
     private readonly textures = new Map<number, { gpu: GpuTexture; version: number }>();
     private readonly samplers = new Map<string, GpuSampler>();
@@ -253,7 +257,7 @@ export class GpuSceneResources {
     }
 
     /** Packs a Material into `out` at `index`; returns false for materials the visibility pass does not handle. */
-    packMaterial(material: Material, out: Float32Array, outU: Uint32Array, index: number): void {
+    packMaterial(material: Material, out: Float32Array, outU: Uint32Array, index: number, surfaceDetail: boolean): void {
         const f = index * MATERIAL_FLOATS;
         out.fill(0, f, f + MATERIAL_FLOATS);
         const slots = new Array<Texture | null>(TEX_SLOTS).fill(null);
@@ -336,6 +340,18 @@ export class GpuSceneResources {
         if (material.transparent) flags |= 1;
         if (material.vertexColors) flags |= 4;
         if (slots[TEX_NORMAL]?.format === "bc5" || (isVirtualTexture(slots[TEX_NORMAL]) && (slots[TEX_NORMAL] as VirtualTexture).pageFormat === "bc5")) flags |= 8;   // kMatNormalRG: the shader rebuilds z of the two-channel normal map
+        if (surfaceDetail && material.surfaceDetail && !material.transparent && material.alphaTest === 0 && model === 0 &&
+            transmission === 0 && !slots[TEX_LAYER] && roughness >= 0.45 && metalness < 0.25 &&
+            (material instanceof MeshStandardMaterial || material instanceof OpenPBRMaterial)) {
+            flags |= 16;   // kMatSurfaceDetail
+            this.hasSurfaceDetail = true;
+            const albedo = slots[TEX_BASE_COLOR];
+            if (albedo && !isVirtualTexture(albedo) && albedo.wrapS === "repeat" && albedo.wrapT === "repeat" &&
+                Math.min(...albedo.repeat.map(Math.abs)) >= 3 && slots.slice(1).every((t) => t === null)) {
+                flags |= 32;   // kMatAntiTile
+                this.hasAntiTile = true;
+            }
+        }
         out.set(base, f);
         out.set([...emission, 0], f + 4);
         out[f + 8] = roughness; out[f + 9] = metalness; out[f + 10] = normalScale; out[f + 11] = occlusion;
@@ -408,7 +424,11 @@ export function packInstance(
         out[f + 36] = t12 * d; out[f + 37] = (n33 * n11 - n31 * n13) * d; out[f + 38] = (n31 * n12 - n32 * n11) * d;
         out[f + 40] = t13 * d; out[f + 41] = (n21 * n13 - n23 * n11) * d; out[f + 42] = (n22 * n11 - n21 * n12) * d;
     }
-    out[f + 35] = 0; out[f + 39] = 0; out[f + 43] = 0;
+    const contact = mesh.groundContact;
+    const channel = (v: number): number => Math.round(Math.min(1, Math.max(0, v)) * 1023);
+    out[f + 35] = contact ? (contact.groundY ?? e[13]!) + (contact.offset ?? 0) : 0;
+    out[f + 39] = contact && Number.isFinite(contact.depth) ? Math.max(contact.depth, 0) : 0;
+    outU[f + 43] = contact ? channel(contact.color.r) | (channel(contact.color.g) << 10) | (channel(contact.color.b) << 20) : 0;
     out[f + 44] = sphere.x; out[f + 45] = sphere.y; out[f + 46] = sphere.z; out[f + 47] = sphere.r;
     outU[f + 48] = geo.vertices.srvIndex;
     outU[f + 49] = geo.indices.srvIndex;
@@ -416,5 +436,8 @@ export function packInstance(
     outU[f + 51] = geo.indexCount;
     const material = mesh.material;
     outU[f + 52] = (material.side === DoubleSide ? 1 : 0) | (det < 0 ? 2 : 0) | (material.side === BackSide ? 4 : 0) | (mesh.receiveShadow ? 8 : 0) | extraFlags;
-    outU[f + 53] = 0; outU[f + 54] = geo.prevVertices ? geo.prevVertices.srvIndex : 0xffffffff; outU[f + 55] = 0;
+    const seed = mesh instanceof InstancedMesh ? mesh.instanceVariationSeed : null;
+    outU[f + 53] = 0;
+    outU[f + 54] = geo.prevVertices ? geo.prevVertices.srvIndex : 0xffffffff;
+    outU[f + 55] = seed === null ? 0 : ((Math.imul(Math.round(e[12]! * 100), 73856093) ^ Math.imul(Math.round(e[14]! * 100), 19349663) ^ Math.imul(seed, 83492791)) | 1);
 }

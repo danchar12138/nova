@@ -12,6 +12,10 @@ FIX = {
     "axis": "Export glTF Y-up; check the intended forward axis before moving the pivot.",
     "missing-normals": "Recalculate outward normals before export; preserve sharp edges where intended.",
     "missing-uv": "Unwrap the surface and export the UV set used by the texture.",
+    "doctor-uv": "Export the UV set named by the corresponding texture slot and its texture transform.",
+    "doctor-uv-collapse": "Re-unwrap collapsed faces so they cover a nonzero region of the texture.",
+    "doctor-normals": "Recalculate and normalize vertex normals before export.",
+    "doctor-normal-direction": "Inspect winding and smooth normals together. Reverse the inconsistent normals or faces in the authoring tool.",
     "base-color-bright": "Use measured diffuse reflectance instead of pure white; move bright emitters to the emission slot.",
     "base-color-dark": "Check texture color space and use measured diffuse reflectance instead of pure black.",
     "roughness-zero": "Author roughness for the material; reserve zero roughness for intentional perfect specular surfaces.",
@@ -31,7 +35,7 @@ def doctor(path):
     """Extend the format/geometry validator; a declaration is never a runtime observation."""
     path = Path(path)
     try:
-        report = validate(path)
+        report = validate(path, doctor_geometry=True)
     except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError, RecursionError) as exc:
         report = Report(path)
         report.add("unreadable", path.name, str(exc))
@@ -69,6 +73,19 @@ def doctor(path):
         height = f"{size[1]:.3f} m" if size else "unavailable"
         add("doctor-scale", ERROR, "scene", f"height {height}; expected {allowed[0]:g} to {allowed[1]:g} m",
             "Correct import scale and Y-up; only change the declared range when the represented object changes.")
+    density = report.stats.get("texelsPerMeter", [])
+    density_range = meta.get("baseTexelsPerMeter")
+    if density_range is not None and not pair(density_range):
+        add("doctor-density-evidence", ERROR, sidecar.name, "baseTexelsPerMeter must be a positive ordered range",
+            "Use the same authored density interval for assets visible together in the comparison shot.")
+    elif density_range is not None:
+        if not density:
+            add("doctor-density-evidence", WARNING, "scene", "declared texel range has no measured base map",
+                "Provide an asset with readable base-map dimensions, matching UVs and an applied meter scale.")
+        for sample in density:
+            if not density_range[0] <= sample["value"] <= density_range[1]:
+                add("doctor-density", WARNING, sample["primitive"], f"{sample['value']:.1f} texels/m outside {density_range}",
+                    "Adjust UV scale or map dimensions while preserving the real model size.")
     cap = meta.get("triangleBudget")
     tris = report.stats.get("triangles")
     if type(cap) is not int or cap < 1:

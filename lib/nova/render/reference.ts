@@ -40,7 +40,7 @@ export class ReferenceTracer {
     /** Samples per pixel accumulated for the current view. */
     samples = 0;
 
-    private pipeline: ComputePipeline | null = null;
+    private readonly pipelines = new Map<string, ComputePipeline>();
     private accum: GpuTexture | null = null;
     private accumSize = "";
     private lastKey = Number.NaN;
@@ -62,11 +62,17 @@ export class ReferenceTracer {
      * Adds samples for this frame. `key` identifies everything that changes the image (camera, lights, scene): a different key restarts the
      * accumulation. `accel` is the up to date acceleration structure of the scene.
      */
-    render(accel: SceneAccel, key: number, inputs: ReferenceInputs, output: GpuTexture, size: [number, number], frameIndex: number): void {
+    render(accel: SceneAccel, key: number, inputs: ReferenceInputs, output: GpuTexture, size: [number, number], frameIndex: number, detailDefines: string[] = []): void {
         if (!ReferenceTracer.supported) {
             throw new NovaError("NV-RENDER-0001", "renderer.mode = \"reference\" needs a GPU with DXR 1.1 ray queries; this one has none (use mode=raster)");
         }
-        this.pipeline ??= createComputePipeline({ file: "nova/pathtrace.slang", entry: "main", name: "nova path tracer" });
+        const variant = detailDefines.join("+");
+        let pipeline = this.pipelines.get(variant);
+        if (!pipeline) {
+            pipeline = createComputePipeline({ file: "nova/pathtrace.slang", entry: "main", name: "nova path tracer",
+                defines: detailDefines });
+            this.pipelines.set(variant, pipeline);
+        }
         const sizeKey = `${size[0]}x${size[1]}`;
         if (!this.accum || this.accumSize !== sizeKey) {
             this.accum?.dispose();
@@ -87,7 +93,7 @@ export class ReferenceTracer {
         let n = this.samplesPerFrame > 0 ? this.samplesPerFrame : this.adaptiveSamples(frameIndex);
         if (this.spp > 0) n = Math.min(n, this.spp - this.samples);
         n = Math.max(1, n);
-        this.pipeline.dispatchThreads({
+        pipeline.dispatchThreads({
             frame: inputs.frame, instances: inputs.instances, materials: inputs.materials, lights: inputs.lights, env: inputs.env, dfg: inputs.dfg,
             linearClamp: inputs.linearClamp, accum: this.accum.uav, output: output.uav, tlas: accel.tlas, size,
             firstSample: this.samples, sampleCount: n, sampleOffset: this.sampleOffset, maxBounces: this.maxBounces, maxRadiance: this.maxRadiance,

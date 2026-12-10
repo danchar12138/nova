@@ -1,6 +1,6 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 534 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 538 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
 
 ## `anim.ts`
 
@@ -975,7 +975,7 @@
 | `Light` | class | Base class of lights. |
 | `DirectionalLight` | class | Light from infinitely far away (the sun). |
 | `PointLight` | class | A point light. |
-| `SpotLight` | class | A spot light: `intensity` in candela, `angle` is the cone half-angle in radians. |
+| `SpotLight` | class | A spot light: `intensity` in candela (e.g. |
 | `AmbientLight` | class | Uniform ambient light; `intensity` is the illuminance in lux of a uniform sky (use an environment map for realistic ambient). |
 | `HemisphereLight` | class | Sky/ground ambient light: surfaces facing up receive `color`, facing down `groundColor`. |
 | `RectAreaLight` | class | A rectangular area light that emits from one side (or both with `twoSided`): `intensity` is the luminance of the surface in nits (cd/m2, like Three.j… |
@@ -1003,7 +1003,7 @@
 | `MeshPhongMaterial` | class | Blinn-Phong style material (Three.js `MeshPhongMaterial`) mapped onto the PBR model: `shininess` (default 30) sets the roughness (roughness = sqrt(2… |
 | `MeshPhysicalMaterial` | class | MeshStandardMaterial plus the extended layers (clear coat, sheen, transmission, iridescence, anisotropy); all of them are rendered (OpenPBR coat, fuz… |
 | `OpenPBRMaterial` | class | OpenPBR (names follow the OpenPBR 1.1 specification, camelCased): base (diffuse + metal), specular with anisotropy, coat, fuzz, thin film, subsurface… |
-| `SkinMaterial` | class | Human skin: subsurface scattering (red scatters farthest), a second, glossier specular lobe through a thin oily coat, and pore-sized detail normals. |
+| `SkinMaterial` | class | Human skin: subsurface scattering (red scatters farthest), a glossier oily coat, and optional pore-sized detail normals. |
 | `HairMaterial` | class | Hair fibre (shading model hair): Marschner style R, TT and TRT lobes. |
 | `EyeMaterial` | class | Eye (shading model eye) for the mesh of `createEyeball`: planar uv with the iris at the center of the texture. |
 | `ClothMaterial` | class | Cloth: a fuzz layer (velvet, cotton, wool) on a rough dielectric base. |
@@ -1014,6 +1014,7 @@
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
+| `GroundContact` | interface | Ground material at a mesh's known point of contact. |
 | `Mesh` | class | A geometry drawn with a material. |
 | `InstancedMesh` | class | `count` copies of one geometry/material with per-instance matrices (`setMatrixAt`). |
 
@@ -1024,6 +1025,14 @@
 | `Object3D` | class | Base class of everything in the scene graph: a node with a local transform, a parent and children. |
 | `Group` | class | A container for grouping objects. |
 | `Scene` | class | The root of a scene graph, plus scene-wide environment settings. |
+
+## `scene/photometric.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `PhotometricPresetName` | type | Lighting conditions with representative photometric starting points, not site or fixture specifications. |
+| `PhotometricPreset` | interface | Key light and exposure for a new scene using physical light values throughout. |
+| `createPhotometricPreset` | function | Builds a light rig using lux for directional/ambient, cd/m2 for a window emitter, and candela for a street lamp. |
 
 ## `scene/raycaster.ts`
 

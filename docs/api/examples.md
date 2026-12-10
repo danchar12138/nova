@@ -71,7 +71,7 @@
 | 项目 | 内容 |
 |---|---|
 | `templates/2d` | 2D platformer starter: tiles, a running and jumping player, coins, enemies you can stomp, a flag. Orthographic camera, flat colours. |
-| `templates/3d` | 3D starter: a sunlit stage with PBR materials, a spinning cube and an orbiting camera. It is set up for the best image the GPU can carry: |
+| `templates/3d` | 3D starter: a sunlit valley with terrain, rule-based vegetation, rocks, a material study and an orbiting establishing camera. |
 | `templates/blank` | Blank starter: an empty scene that renders a background colour, and one parameter you can change while it runs. |
 | `templates/fps` | First-person shooter starter: walk, jump, shoot boxes that get knocked about, reload, a HUD and spatial sound. |
 | `templates/sim` | Simulation starter. Run it as a picture:      nova run <project> |

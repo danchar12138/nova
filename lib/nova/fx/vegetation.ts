@@ -8,6 +8,7 @@
 // of local lights see the foliage while the acceleration structure stays small. The raster meshes themselves stay out of the structures.
 import { native } from "nova-native";
 import { NovaError } from "../errors";
+import { Color } from "../math";
 import { BufferAttribute, BufferGeometry } from "../scene/geometry";
 import { DoubleSide, MeshStandardMaterial } from "../scene/material";
 import { InstancedMesh } from "../scene/mesh";
@@ -479,6 +480,10 @@ export interface VegetationOptions {
     wind?: WindField;
     /** Random seed of the placement. Default 1. */
     seed?: number;
+    /** Small, deterministic per-plant tint and permanent lean; defaults to true. */
+    variation?: boolean;
+    /** Linear receiver tint for root contact styling. Defaults to muted soil; null disables the transition. */
+    contactColor?: Color | null;
     /** Multiplier of every species' distances (quality setting). Default 1. */
     range?: number;
     /** Water level in meters: nothing grows within 1.2 m above it or below it. Defaults to `terrain.seaLevel` (omit both for dry ground). */
@@ -514,6 +519,8 @@ export class Vegetation extends Object3D {
     private readonly range: number;
     private readonly seaLevel: number;
     private readonly traced: boolean;
+    private readonly variation: boolean;
+    private readonly contactColor: Color | null;
     private readonly scratch: [number, number] = [0, 0];
     private turn = 0;
 
@@ -525,6 +532,8 @@ export class Vegetation extends Object3D {
         this.range = options.range ?? 1;
         this.seaLevel = options.seaLevel ?? options.terrain.seaLevel ?? -Infinity;
         this.traced = options.traced ?? true;
+        this.variation = options.variation ?? true;
+        this.contactColor = options.contactColor === undefined ? new Color(0x5c4730) : options.contactColor;
         const seed = options.seed ?? 1;
         const species = options.species ?? [createSpecies("conifer"), createSpecies("broadleaf"), createSpecies("bush"), createSpecies("grass"), createSpecies("rock")];
         species.forEach((sp, i) => this.addSpecies(sp, seed * 100 + i));
@@ -541,8 +550,11 @@ export class Vegetation extends Object3D {
     }
 
     private addSpecies(sp: VegetationSpecies, seed: number): void {
+        const ground = this.contactColor ? { color: this.contactColor, depth: sp.name === "grass" ? 0.045 : 0.18, offset: sp.sink ?? 0 } : null;
         const nearMeshes = sp.near.map((part) => {
             const m = new InstancedMesh(part.near, part.material, sp.capacity);
+            m.instanceVariationSeed = this.variation ? seed : null;
+            m.groundContact = ground;
             m.count = 0;
             m.castShadow = sp.castShadow;
             m.receiveShadow = true;
@@ -551,6 +563,8 @@ export class Vegetation extends Object3D {
             return m;
         });
         const farMesh = new InstancedMesh(sp.far.near, sp.far.material, sp.capacity);
+        farMesh.instanceVariationSeed = this.variation ? seed : null;
+        farMesh.groundContact = ground;
         farMesh.count = 0;
         farMesh.castShadow = false;
         farMesh.receiveShadow = true;
@@ -564,6 +578,8 @@ export class Vegetation extends Object3D {
             const budget = Math.min(sp.capacity, sp.rayBudget ?? 1024), limit = sp.rayTriangles ?? 1024;
             const proxy = (geometry: BufferGeometry, part: VegetationPart, casts: boolean): InstancedMesh => {
                 const m = new InstancedMesh(geometry, part.material, budget);
+                m.instanceVariationSeed = this.variation ? seed : null;
+                m.groundContact = ground;
                 m.count = 0;
                 m.rayOnly = true;
                 m.rayProxy = true;
@@ -609,8 +625,13 @@ export class Vegetation extends Object3D {
         return new Float32Array(out);
     }
 
-    private writeMatrix(dst: Float32Array, o: number, x: number, y: number, z: number, yaw: number, scale: number, lx: number, lz: number): void {
+    private writeMatrix(dst: Float32Array, o: number, x: number, y: number, z: number, yaw: number, scale: number, phase: number, lx: number, lz: number): void {
         const c = Math.cos(yaw) * scale, s = Math.sin(yaw) * scale;
+        if (this.variation) {
+            const a = phase * 0.318471, b = phase * 1.33758;
+            lx += (a - Math.floor(a) - 0.5) * 0.048;
+            lz += (b - Math.floor(b) - 0.5) * 0.048;
+        }
         // Columns: x axis (rotated), y axis (scale up with a shear by the wind lean), z axis, translation.
         dst[o] = c; dst[o + 1] = 0; dst[o + 2] = -s; dst[o + 3] = 0;
         dst[o + 4] = lx * scale; dst[o + 5] = scale; dst[o + 6] = lz * scale; dst[o + 7] = 0;
@@ -677,7 +698,7 @@ export class Vegetation extends Object3D {
         st.windCount = Math.min(windList.length / 6, nearCount);
         const farCount = Math.min(sp.capacity, farList.length / 6);
         const dst = st.farMesh.instanceMatrix;
-        for (let i = 0; i < farCount; i++) this.writeMatrix(dst, i * 16, farList[i * 6]!, farList[i * 6 + 1]!, farList[i * 6 + 2]!, farList[i * 6 + 3]!, farList[i * 6 + 4]!, 0, 0);
+        for (let i = 0; i < farCount; i++) this.writeMatrix(dst, i * 16, farList[i * 6]!, farList[i * 6 + 1]!, farList[i * 6 + 2]!, farList[i * 6 + 3]!, farList[i * 6 + 4]!, farList[i * 6 + 5]!, 0, 0);
         st.farMesh.count = farCount;
         st.farMesh.allUpdated = true;
         st.farMesh.instanceMatrixNeedsUpdate = true;
@@ -714,7 +735,7 @@ export class Vegetation extends Object3D {
             const dst = meshes[0]!.instanceMatrix;
             for (let j = 0; j < chosen.length; j++) {
                 const k = chosen[j]! * 6;
-                this.writeMatrix(dst, j * 16, list[k]!, list[k + 1]!, list[k + 2]!, list[k + 3]!, list[k + 4]!, 0, 0);
+                this.writeMatrix(dst, j * 16, list[k]!, list[k + 1]!, list[k + 2]!, list[k + 3]!, list[k + 4]!, list[k + 5]!, 0, 0);
             }
             for (let m = 0; m < meshes.length; m++) {
                 const mesh = meshes[m]!;
@@ -752,7 +773,7 @@ export class Vegetation extends Object3D {
                 lx = w[0]! * 0.1 * lean * flutter;
                 lz = w[1]! * 0.1 * lean * flutter;
             }
-            this.writeMatrix(dst, i * 16, d[k]!, d[k + 1]!, d[k + 2]!, d[k + 3]!, d[k + 4]!, lx, lz);
+            this.writeMatrix(dst, i * 16, d[k]!, d[k + 1]!, d[k + 2]!, d[k + 3]!, d[k + 4]!, d[k + 5]!, lx, lz);
         }
         for (let m = 1; m < st.nearMeshes.length; m++) st.nearMeshes[m]!.instanceMatrix.set(dst.subarray(0, end * 16));
         for (const m of st.nearMeshes) {

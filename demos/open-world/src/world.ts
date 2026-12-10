@@ -237,14 +237,15 @@ export class World {
             },
             normalAt: (x: number, z: number): [number, number, number] => this.terrain.normalAt(x, z),
         } as unknown as Terrain;
-        // The stock leaf colors are dark under a physical sun; lift them so that forests read as green from the air.
         const species = (["conifer", "broadleaf", "bush", "grass", "rock"] as const).map((k) => createSpecies(k));
         const lifted = new Set<unknown>();
         for (const sp of species) {
             for (const part of [...sp.near, sp.far]) {
                 if (lifted.has(part.material) || sp.name === "rock") continue;
                 lifted.add(part.material);
-                part.material.color.multiplyScalar(sp.name === "grass" ? 1.5 : 1.9);
+                const color = part.material.color;
+                const scale = sp.name === "grass" ? 1.5 : 1.9;
+                color.setRGB(Math.min(1, color.r * scale), Math.min(1, color.g * scale), Math.min(1, color.b * scale));
             }
         }
         this.vegetation = new Vegetation({ terrain: dry, seed: 5, species });

@@ -37,9 +37,9 @@ struct InstanceData
 {
     float4x4 world;
     float4x4 prevWorld;
-    float4 normalRow0;      // inverse-transpose of the upper-left 3x3 of `world`, row by row
-    float4 normalRow1;
-    float4 normalRow2;
+    float4 normalRow0;      // xyz: inverse-transpose of the upper-left 3x3 of `world`; w: contact elevation in m
+    float4 normalRow1;      // xyz: normal matrix; w: contact depth in m, zero disables
+    float4 normalRow2;      // xyz: normal matrix; w: packed linear contact RGB 10:10:10
     float4 bounds;          // world-space bounding sphere: xyz center, w radius
     uint vertexBuffer;      // srv index of the vertex ByteAddressBuffer
     uint indexBuffer;       // srv index of the uint32 index ByteAddressBuffer
@@ -48,7 +48,7 @@ struct InstanceData
     uint flags;             // bit 0: double sided, bit 1: mirrored (negative determinant), bit 2: back side only
     uint pad0;
     uint prevVertexBuffer;  // srv index of the previous frame's deformed positions (float4 per vertex) of a skinned / morphed mesh; kInvalid: none (motion = prevWorld x current position)
-    uint pad2;
+    uint instanceTintSeed;  // position-keyed, shared by vegetation LODs and proxies; zero disables tint
 };
 static const uint kInstanceDoubleSided = 1u;
 static const uint kInstanceMirrored = 2u;
@@ -149,6 +149,8 @@ float2 matSlotDuv(MaterialData m, uint slot, float2 d)
 }
 static const uint kMatVertexColors = 4u;
 static const uint kMatNormalRG = 8u;   // the normal map is BC5: only x and y are stored, z is rebuilt
+static const uint kMatSurfaceDetail = 16u;
+static const uint kMatAntiTile = 32u;
 /// Tangent-space normal of a normal-map sample (rgb as read). BC5 maps (kMatNormalRG) have no blue channel: z = sqrt(1 - x^2 - y^2).
 float3 matNormalFromSample(MaterialData m, float3 texel)
 {

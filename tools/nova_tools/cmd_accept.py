@@ -423,6 +423,9 @@ def main(args):
     if args.phase.upper() == "V2":
         from .accept_v2 import main as accept_brief
         return accept_brief()
+    if args.phase.upper() == "V3":
+        from .accept_v3 import main as accept_guardrails
+        return accept_guardrails()
     try:
         number, short, padded = phase_info(args.phase)
     except AttributeError:

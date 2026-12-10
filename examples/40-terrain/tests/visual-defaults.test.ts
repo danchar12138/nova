@@ -1,4 +1,4 @@
-import { ClothMaterial, Color, createSpecies, PerspectiveCamera, SkinMaterial, TerrainHeight, Vegetation } from "nova";
+import { ClothMaterial, Color, createPhotometricPreset, createSpecies, PerspectiveCamera, SkinMaterial, TerrainHeight, Vegetation } from "nova";
 import { describe, expect, it } from "nova/test";
 
 describe("visual defaults", () => {
@@ -37,5 +37,13 @@ describe("visual defaults", () => {
         expect(basin.heightAt(0, 225) - basin.heightAt(0, 0) > 35).toBe(true);
         expect(valley.heightAt(225, 0) - valley.heightAt(0, 225) > 35).toBe(true);
         expect(coast.heightAt(-225, 0) < 0 && coast.heightAt(225, 0) > 30).toBe(true);
+    });
+
+    it("meters the five lighting presets with consistent exposure units", () => {
+        const values = (["sunny-noon", "overcast", "window", "dusk", "street-night"] as const).map(createPhotometricPreset);
+        expect(values.map((v) => v.key.type)).toEqual(["DirectionalLight", "AmbientLight", "RectAreaLight", "DirectionalLight", "PointLight"]);
+        for (const v of values) expect(Math.abs(v.exposure * v.meteredLux - Math.PI) < 1e-10).toBe(true);
+        const street = values[4]!;
+        expect(street.meteredLux).toBe(street.key.intensity / street.key.position.y ** 2 + street.fill!.intensity);
     });
 });

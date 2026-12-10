@@ -190,7 +190,13 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
             uv = matEyeUv(m, uv, viewTS);
         }
     }
-    float4 baseSample = sampleSlot(m, kTexBaseColor, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
+    float4 baseSample;
+#ifdef NOVA_ANTITILE
+    if ((m.flags & kMatAntiTile) != 0u)
+        baseSample = antiTileAlbedo(m, uv, duvdx * lodScale, duvdy * lodScale, false);
+    else
+#endif
+        baseSample = sampleSlot(m, kTexBaseColor, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
     float4 base = m.baseColor * baseSample;
     float4 mr = sampleSlot(m, kTexMetalRough, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
     float occlusion = lerp(1.0, sampleSlot(m, kTexOcclusion, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1)).r, m.occlusionStrength);
@@ -241,6 +247,9 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     o.s.ior = m.ior;
     o.s.opacity = base.a;
     applyMaterialExt(m, t, bt, o.s);
+    applyAutomaticDetail(m, position, max(length(dpdx), length(dpdy)), o.s);
+    applyInstanceTint(inst, m, o.s);
+    applyGroundContact(inst, m, position.y, o.s);
     if (isEyeModel(m.model))
         o.s.eyeInfo = float4(eyeOffset, eyeHanded, 0);
     if (isHairModel(m.model))

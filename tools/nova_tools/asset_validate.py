@@ -154,7 +154,7 @@ def node_matrix(node):
     return m
 
 
-def validate_gltf(path, report):
+def validate_gltf(path, report, doctor_geometry=False):
     try:
         g = Gltf(path)
     except Exception as e:  # noqa: BLE001
@@ -289,6 +289,8 @@ def validate_gltf(path, report):
             seen_meshes.add(key)
             count = pos_acc["count"]
             tris = (doc["accessors"][prim["indices"]]["count"] if "indices" in prim else count) // 3
+            if doctor_geometry:
+                inspect_surface(g, report, prim, m, where, first, image_info)
             if first:
                 total_tris += tris
                 if tris > 1_000_000:
@@ -296,7 +298,7 @@ def validate_gltf(path, report):
                 if "NORMAL" not in attrs:
                     report.add("missing-normals", where, "no NORMAL attribute")
                 mat = prim.get("material")
-                if mat is not None and mat in textured and "TEXCOORD_0" not in attrs:
+                if not doctor_geometry and mat is not None and mat in textured and "TEXCOORD_0" not in attrs:
                     report.add("missing-uv", where, f"material '{materials[mat].get('name', mat)}' uses textures but the mesh has no TEXCOORD_0")
                 if mat is not None and mat in normal_mapped and "TANGENT" not in attrs and "TEXCOORD_0" in attrs:
                     report.add("missing-tangents", where, "normal mapped material without TANGENT: tangents are computed at import")
@@ -347,6 +349,107 @@ def validate_gltf(path, report):
             report.add("axis", "scene", f"the model extends {ez:.2f} m along Z but only {ey:.2f} m along Y; it looks like a Z-up export (glTF is Y-up)")
         if ey > 0 and (abs(lo[1]) > 0.25 * max(ey, 1e-9) and abs(lo[1]) > 0.5):
             report.add("pivot", "scene", f"the lowest point is at y = {lo[1]:.2f} m; the model does not stand on its origin")
+
+
+def inspect_surface(g, report, primitive, matrix, where, first, image_info):
+    """Check vertex orientation and measure base-map area density in transformed meters."""
+    doc = g.doc
+    attrs = primitive["attributes"]
+    mat = doc["materials"][primitive["material"]] if "material" in primitive else {}
+    pbr = mat.get("pbrMetallicRoughness", {})
+    base = pbr.get("baseColorTexture")
+    maps = [slot for slot in (base, pbr.get("metallicRoughnessTexture"), mat.get("normalTexture"),
+                             mat.get("occlusionTexture"), mat.get("emissiveTexture")) if slot]
+    normals = attrs.get("NORMAL")
+    accessors = doc["accessors"]
+    count = accessors[attrs["POSITION"]]["count"]
+    indices = primitive.get("indices")
+    if count > 200_000 or (indices is not None and accessors[indices]["count"] > 600_000):
+        if first:
+            report.add("doctor-surface-unmeasured", where, "mesh exceeds the CPU surface audit size", INFO)
+        return
+
+    def read(index):
+        if accessors[index].get("sparse") or "bufferView" not in accessors[index]:
+            return None
+        return g.read(index, report, where)
+
+    pos = read(attrs["POSITION"])
+    if not pos or any(len(v) != 3 or not all(map(math.isfinite, v)) for v in pos):
+        return
+    idx_rows = read(indices) if indices is not None else None
+    if indices is not None and idx_rows is None:
+        return
+    idx = [r[0] for r in idx_rows] if idx_rows is not None else range(count)
+    if any(type(i) is not int or not 0 <= i < count for i in idx):
+        return
+
+    def uv_set(info):
+        transform = info.get("extensions", {}).get("KHR_texture_transform", {})
+        return f'TEXCOORD_{transform.get("texCoord", info.get("texCoord", 0))}'
+
+    def cross(a, b, c):
+        x, y, z = (v - u for u, v in zip(a, b))
+        p, q, r = (v - u for u, v in zip(a, c))
+        return (y * r - z * q, z * p - x * r, x * q - y * p)
+
+    uv_data = {}
+    for name in {uv_set(info) for info in maps}:
+        if name not in attrs:
+            if first:
+                report.add("doctor-uv", where, f"texture uses absent {name}", ERROR)
+            continue
+        uv = read(attrs[name])
+        acc = accessors[attrs[name]]
+        if uv and acc.get("normalized") and acc["componentType"] in (5121, 5123):
+            divisor = 255 if acc["componentType"] == 5121 else 65535
+            uv = [(u / divisor, v / divisor) for u, v in uv]
+        if not uv or len(uv) != count or any(len(v) != 2 or not all(map(math.isfinite, v)) for v in uv):
+            if first:
+                report.add("doctor-uv", where, f"unreadable or invalid {name}", ERROR)
+            continue
+        uv_data[name] = uv
+
+    normal = read(normals) if first and normals is not None else None
+    if first and normals is not None and (not normal or len(normal) != count or any(
+            len(n) != 3 or not all(map(math.isfinite, n)) or abs(math.hypot(*n) - 1) > .02 for n in normal)):
+        report.add("doctor-normals", where, "vertex normals must be finite near-unit vectors", ERROR)
+        normal = None
+    if not normal and not uv_data:
+        return
+
+    base_uv = uv_set(base) if base else None
+    info = image_info.get(doc["textures"][base["index"]].get("source")) if base else None
+    scale = base.get("extensions", {}).get("KHR_texture_transform", {}).get("scale", [1, 1]) if base else [1, 1]
+    world = [tuple(matrix[k] * x + matrix[k+4] * y + matrix[k+8] * z for k in range(3)) for x, y, z in pos] if info else pos
+    area, texels, opposing, triangles = 0.0, 0.0, 0, 0
+    collapsed = dict.fromkeys(uv_data, 0)
+    for i in range(0, len(idx) - 2, 3):
+        a, b, c = idx[i], idx[i+1], idx[i+2]
+        face = cross(pos[a], pos[b], pos[c])
+        if math.hypot(*face) < 1e-12:
+            continue
+        triangles += 1
+        if normal and all(sum(x * y for x, y in zip(normal[j], face)) < 0 for j in (a, b, c)):
+            opposing += 1
+        for name, uv in uv_data.items():
+            u, v = uv[a]
+            pixel_area = abs((uv[b][0]-u)*(uv[c][1]-v) - (uv[b][1]-v)*(uv[c][0]-u))
+            if pixel_area <= 1e-12:
+                collapsed[name] += 1
+            if info and name == base_uv:
+                area += math.hypot(*cross(world[a], world[b], world[c]))
+                texels += pixel_area * abs(scale[0] * scale[1]) * info["width"] * info["height"]
+    if opposing:
+        report.add("doctor-normal-direction", where, f"all three normals oppose winding on {opposing}/{triangles} triangles", WARNING)
+    if first:
+        for name, flat in sorted(collapsed.items()):
+            if flat:
+                report.add("doctor-uv-collapse", where, f"{name} collapses {flat}/{triangles} triangles", WARNING)
+    if area > 0 and texels > 0:
+        report.stats.setdefault("texelsPerMeter", []).append({"primitive": where, "value": math.sqrt(texels / area)})
+    elif first and base:
+        report.add("doctor-density-unmeasured", where, "base map has no measured image dimensions or UV area", INFO)
 
 
 def validate_texture(path, report, where=None, normal_map=None):
@@ -454,7 +557,7 @@ def validate_wav(path, report):
         report.add("audio-short", path.name, f"{1000 * frames / rate:.1f} ms long")
 
 
-def validate(path):
+def validate(path, *, doctor_geometry=False):
     """Validates one file; returns a Report."""
     path = Path(path)
     report = Report(path)
@@ -462,7 +565,7 @@ def validate(path):
     if not path.exists():
         report.add("unreadable", path.name, "the file does not exist")
     elif ext in (".gltf", ".glb"):
-        validate_gltf(path, report)
+        validate_gltf(path, report, doctor_geometry)
     elif ext in (".png", ".jpg", ".jpeg", ".tga", ".webp"):
         validate_texture(path, report)
     elif ext == ".wav":

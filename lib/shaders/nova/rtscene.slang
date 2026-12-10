@@ -223,7 +223,14 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
         }
     }
 
-    float4 base = m.baseColor * sampleSlot0(m, kTexBaseColor, uv, float4(1, 1, 1, 1));
+    float4 baseSample;
+#ifdef NOVA_ANTITILE
+    if ((m.flags & kMatAntiTile) != 0u)
+        baseSample = antiTileAlbedo(m, uv, float2(0, 0), float2(0, 0), true);
+    else
+#endif
+        baseSample = sampleSlot0(m, kTexBaseColor, uv, float4(1, 1, 1, 1));
+    float4 base = m.baseColor * baseSample;
     float4 mr = sampleSlot0(m, kTexMetalRough, uv, float4(1, 1, 1, 1));
     float occlusion = lerp(1.0, sampleSlot0(m, kTexOcclusion, uv, float4(1, 1, 1, 1)).r, m.occlusionStrength);
     float3 emission = m.emission.rgb * sampleSlot0(m, kTexEmissive, uv, float4(1, 1, 1, 1)).rgb;
@@ -263,6 +270,10 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     h.s.ior = m.ior;
     h.s.opacity = base.a;
     applyMaterialExt(m, tangent, bitangent, h.s);
+    // Ray hits lack screen derivatives. A conservative angular footprint damps unresolved detail.
+    applyAutomaticDetail(m, h.position, hit.t * 0.001, h.s);
+    applyInstanceTint(inst, m, h.s);
+    applyGroundContact(inst, m, h.position.y, h.s);
     float layerTransmission = applyMaterialLayerTextures(m, uv, float2(0, 0), float2(0, 0), h.s);
     if (!h.unlit)
         applyWeather(float4(float(sc.env[0].weather & 0xffffu) / 65535.0, float(sc.env[0].weather >> 16) / 65535.0, 0, 0), h.position, h.s);

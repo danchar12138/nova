@@ -3,6 +3,7 @@
 // vegetation placement and rendering agree. The albedo is a "runtime virtual texture": every chunk gets its own texture generated from height, slope
 // and noise (sand, grass, dirt, rock, snow blended by rules) a few chunks per frame, with a shared tiling detail normal map on top. Chunks have
 // skirts against cracks between levels. The terrain works in all render modes because chunks are ordinary meshes.
+import { Color } from "../math";
 import { BufferAttribute, BufferGeometry } from "../scene/geometry";
 import { MeshStandardMaterial } from "../scene/material";
 import { Mesh } from "../scene/mesh";
@@ -301,6 +302,13 @@ export class Terrain extends Object3D {
     /** Height of the terrain at a position (same function the chunks are built from). */
     heightAt(x: number, z: number): number { return this.height.heightAt(x, z); }
     normalAt(x: number, z: number): [number, number, number] { return this.height.normalAt(x, z); }
+
+    /** Approximate linear receiver tint for blending an opaque prop into terrain (coordinates in meters). */
+    contactColorAt(x: number, z: number): Color {
+        const rgb = terrainColor(this.height, x, z, this.heightAt(x, z), this.height.normalAt(x, z, 4)[1], this.seed);
+        const linear = (v: number): number => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+        return new Color(linear(rgb[0]), linear(rgb[1]), linear(rgb[2]));
+    }
 
     private makeDetailNormal(): Texture {
         const n = 128;

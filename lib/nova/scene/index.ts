@@ -2,6 +2,7 @@
 export { Object3D, Group, Scene } from "./object3d";
 export { Camera, PerspectiveCamera, OrthographicCamera } from "./camera";
 export { Light, DirectionalLight, PointLight, SpotLight, AmbientLight, HemisphereLight, RectAreaLight } from "./light";
+export { createPhotometricPreset, type PhotometricPreset, type PhotometricPresetName } from "./photometric";
 export { LightCloud, type LightCloudOptions } from "./lightcloud";
 export { BufferAttribute, BufferGeometry } from "./geometry";
 export { BoxGeometry, PlaneGeometry, SphereGeometry, CylinderGeometry, ConeGeometry, TorusGeometry, TorusKnotGeometry, CapsuleGeometry, CircleGeometry, RingGeometry } from "./geometries";
@@ -10,7 +11,7 @@ export {
     type SlangMaterialOptions, type Side,
 } from "./material";
 export { Texture, DataTexture, type ColorSpace, type WrapMode, type FilterMode, type TextureFormat } from "./texture";
-export { Mesh, InstancedMesh } from "./mesh";
+export { Mesh, InstancedMesh, type GroundContact } from "./mesh";
 export { WorldPartition, type WorldCell, type CellLoader, type WorldPartitionOptions, type WorldPartitionStats } from "./worldpartition";
 export { VirtualGeometry, VirtualMesh, type ProceduralMeshSource, type VirtualMeshInfo } from "./virtualmesh";
 export { VirtualTexture, VirtualTextureSet, isVirtualTexture, type VirtualTextureSource, type VirtualMaterialMaps, type VirtualTextureGenerator } from "./virtualtexture";
