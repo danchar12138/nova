@@ -12,6 +12,22 @@ from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import exe_path, run_engine
 
 
+def encode_mp4(out, fps):
+    """Encode the existing frame-%04d.png sequence; return (path or empty, diagnostic)."""
+    target = out / "video.mp4"
+    ffmpeg = shutil.which("ffmpeg")
+    mp4 = exe_path(REPO).with_name("nova_mp4.exe")
+    if ffmpeg:
+        cmd = [ffmpeg, "-y", "-loglevel", "error", "-framerate", str(fps), "-i", str(out / "frame-%04d.png"),
+               "-c:v", "libx264", "-pix_fmt", "yuv420p", str(target)]
+    elif mp4.exists():
+        cmd = [str(mp4), str(out), str(target), "--fps", str(fps)]
+    else:
+        return "", "nova_mp4.exe is missing; run nova build"
+    proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
+    return (str(target) if proc.returncode == 0 and target.is_file() else ""), (proc.stderr.strip() or proc.stdout.strip())[:300]
+
+
 def main(args):
     rest = list(args.rest)
     if not rest or "=" in rest[0]:
@@ -51,20 +67,7 @@ def main(args):
         shutil.copyfile(contact, out / "contact.png")
     video = ""
     if frames_written:
-        target = out / "video.mp4"
-        ffmpeg = shutil.which("ffmpeg")
-        mp4 = exe_path(REPO).with_name("nova_mp4.exe")
-        if ffmpeg:
-            proc = subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-framerate", str(fps), "-i", str(out / "frame-%04d.png"),
-                                   "-c:v", "libx264", "-pix_fmt", "yuv420p", str(target)], capture_output=True, text=True)
-            ok, why = proc.returncode == 0, proc.stderr.strip()[:300]
-        elif mp4.exists():
-            proc = subprocess.run([str(mp4), str(out), str(target), "--fps", str(fps)], capture_output=True, text=True)
-            ok, why = proc.returncode == 0, (proc.stdout.strip() or proc.stderr.strip())[:300]
-        else:
-            ok, why = False, "nova_mp4.exe is missing; run nova build"
-        if ok:
-            video = str(target)
-        else:
+        video, why = encode_mp4(out, fps)
+        if not video:
             log(f"the mp4 was not written: {why}")
     return summary("record", "ok", 0, frames=len(frames_written), dir=str(out), contact=str(out / "contact.png"), video=video)

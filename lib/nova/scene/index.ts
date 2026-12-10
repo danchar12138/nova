@@ -13,6 +13,7 @@ export {
 export { Texture, DataTexture, type ColorSpace, type WrapMode, type FilterMode, type TextureFormat } from "./texture";
 export { Mesh, InstancedMesh, type GroundContact } from "./mesh";
 export { WorldPartition, type WorldCell, type CellLoader, type WorldPartitionOptions, type WorldPartitionStats } from "./worldpartition";
+export { WorldPages, type WorldPageBatch, type WorldPagesOptions } from "./worldpages";
 export { VirtualGeometry, VirtualMesh, type ProceduralMeshSource, type VirtualMeshInfo } from "./virtualmesh";
 export { VirtualTexture, VirtualTextureSet, isVirtualTexture, type VirtualTextureSource, type VirtualMaterialMaps, type VirtualTextureGenerator } from "./virtualtexture";
 export { displaceGeometry, type DisplaceOptions, type DisplaceStats, type HeightImage, type HeightFunction } from "./displace";

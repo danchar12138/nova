@@ -27,6 +27,9 @@ struct Params
     uint maxBounces;
     float maxRadiance;     // clamp of one sample's luminance after exposure (fireflies); 0 = off
     uint sampleOffset;     // added to the sample index of the random numbers only (another offset = an independent estimate)
+#ifdef NOVA_CINEMA_CAMERA
+    DescriptorHandle<StructuredBuffer<float4>> cinemaLens;
+#endif
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -55,14 +58,30 @@ void main(uint3 id : SV_DispatchThreadID)
     sc.linearClamp = p.linearClamp;
     float exposure = f.environment.w;
     float3 sum = float3(0, 0, 0);
+#ifdef NOVA_CINEMA_CAMERA
+    StructuredBuffer<float4> lensData = p.cinemaLens;
+    float4 cinemaRight = lensData[0];  // xyz unit camera right, w aperture radius (m)
+    float4 cinemaUp = lensData[1];     // xyz unit camera up, w focus distance (m)
+    float3 cinemaTravel = lensData[2].xyz;
+#endif
     for (uint s = 0; s < p.sampleCount; s++)
     {
         Rng rng = makeRng(id.xy, p.sampleOffset + p.firstSample + s);
         float2 jitter = float2(nextFloat(rng), nextFloat(rng));
         float2 pixelNdc = (float2(id.xy) + jitter) * f.screen.zw * float2(2, -2) + float2(-1, 1);
         float4 far = mul(f.invViewProj, float4(pixelNdc, 0.001, 1.0));
-        float3 dir = normalize(far.xyz / far.w - f.cameraPosition.xyz);
-        float3 radiance = tracePath(sc, f.cameraPosition.xyz, dir, rng, f);
+        float3 origin = f.cameraPosition.xyz;
+        float3 dir = normalize(far.xyz / far.w - origin);
+#ifdef NOVA_CINEMA_CAMERA
+        float3 forward = -cross(cinemaRight.xyz, cinemaUp.xyz);
+        float3 focusRay = dir * (cinemaUp.w / max(1e-4, dot(dir, forward)));
+        float phi = 6.28318530718 * nextFloat(rng);
+        float radius = sqrt(nextFloat(rng)) * cinemaRight.w;
+        float3 lens = radius * (cinemaRight.xyz * cos(phi) + cinemaUp.xyz * sin(phi));
+        origin += lens + cinemaTravel * (nextFloat(rng) - 0.5);
+        dir = normalize(focusRay - lens);
+#endif
+        float3 radiance = tracePath(sc, origin, dir, rng, f);
         if (!all(isfinite(radiance)))
             radiance = float3(0, 0, 0);
         if (p.maxRadiance > 0.0)

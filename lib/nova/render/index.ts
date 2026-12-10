@@ -6,6 +6,7 @@ export {
 export { createSkyTexture, type SkyOptions } from "./environment";
 export { pqEncode, pqDecode, rec709ToRec2020, rec2020ToRec709, neutralCurve, hdrToneCurve, HDR_KNEE, type ToneMode, type Rgb } from "./hdr";
 export { ReferenceTracer } from "./reference";
+export { CinemaSequence, type CinemaKey } from "./cinema";
 export type { ReferenceInputs } from "./reference";
 export { SceneAccel } from "./accel";
 export type { ReferenceMesh } from "./accel";

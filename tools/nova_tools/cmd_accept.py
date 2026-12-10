@@ -438,6 +438,9 @@ def main(args):
     if args.phase.upper() == "V7":
         from .accept_v7 import main as accept_characters
         return accept_characters()
+    if args.phase.upper() == "V8":
+        from .accept_v8 import main as accept_cinema
+        return accept_cinema()
     try:
         number, short, padded = phase_info(args.phase)
     except AttributeError:

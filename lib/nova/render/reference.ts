@@ -2,7 +2,7 @@
 // lib/shaders/nova/pathtrace.slang. Public API of nova: `renderer.mode = "reference"` selects it, `renderer.reference` configures it.
 import { holdExit, renderConfig } from "../app";
 import {
-    ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createComputePipeline, createTexture, nativeService, rayTracingSupported,
+    BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createTexture, nativeService, rayTracingSupported,
 } from "../gpu";
 import type { SceneAccel } from "./accel";
 import { NovaError } from "../errors";
@@ -37,6 +37,8 @@ export class ReferenceTracer {
     maxBounces = 8;
     /** Fireflies: luminance (after exposure, 1.0 = diffuse white) a single sample is clamped to; 0 = no clamp. */
     maxRadiance = 32;
+    /** Optional thin-lens camera basis, radius/focus and centered shutter translation (all lengths in metres). */
+    cinemaLens: { right: [number, number, number, number]; up: [number, number, number, number]; travel: [number, number, number, number] } | null = null;
     /** Samples per pixel accumulated for the current view. */
     samples = 0;
 
@@ -44,6 +46,8 @@ export class ReferenceTracer {
     private accum: GpuTexture | null = null;
     private accumSize = "";
     private lastKey = Number.NaN;
+    private lastLens = "";
+    private lensBuffer: GpuBuffer | null = null;
     private spf = 1;
     private lastTimingFrame = 0;
     private gpuEma = 0;
@@ -66,11 +70,13 @@ export class ReferenceTracer {
         if (!ReferenceTracer.supported) {
             throw new NovaError("NV-RENDER-0001", "renderer.mode = \"reference\" needs a GPU with DXR 1.1 ray queries; this one has none (use mode=raster)");
         }
-        const variant = detailDefines.join("+");
+        const lens = this.cinemaLens;
+        const defines = lens ? [...detailDefines, "NOVA_CINEMA_CAMERA"] : detailDefines;
+        const variant = defines.join("+");
         let pipeline = this.pipelines.get(variant);
         if (!pipeline) {
             pipeline = createComputePipeline({ file: "nova/pathtrace.slang", entry: "main", name: "nova path tracer",
-                defines: detailDefines });
+                defines });
             this.pipelines.set(variant, pipeline);
         }
         const sizeKey = `${size[0]}x${size[1]}`;
@@ -80,16 +86,20 @@ export class ReferenceTracer {
             this.accumSize = sizeKey;
             this.lastKey = Number.NaN;
         }
-        if (key !== this.lastKey) {
+        const lensKey = lens ? [lens.right, lens.up, lens.travel].join("/") : "";
+        if (lens && (lensKey !== this.lastLens || !this.lensBuffer)) {
+            this.lensBuffer ??= createBuffer({ size: 48, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova cinema camera" });
+            this.lensBuffer.write(new Float32Array([...lens.right, ...lens.up, ...lens.travel]));
+        }
+        if (key !== this.lastKey || lensKey !== this.lastLens) {
             this.lastKey = key;
+            this.lastLens = lensKey;
             this.samples = 0;
         }
         if (this.spp > 0 && this.samples >= this.spp) {
             holdExit(false);
             return;
         }
-        if (this.spp > 0) holdExit(true);
-
         let n = this.samplesPerFrame > 0 ? this.samplesPerFrame : this.adaptiveSamples(frameIndex);
         if (this.spp > 0) n = Math.min(n, this.spp - this.samples);
         n = Math.max(1, n);
@@ -97,8 +107,10 @@ export class ReferenceTracer {
             frame: inputs.frame, instances: inputs.instances, materials: inputs.materials, lights: inputs.lights, env: inputs.env, dfg: inputs.dfg,
             linearClamp: inputs.linearClamp, accum: this.accum.uav, output: output.uav, tlas: accel.tlas, size,
             firstSample: this.samples, sampleCount: n, sampleOffset: this.sampleOffset, maxBounces: this.maxBounces, maxRadiance: this.maxRadiance,
+            ...(lens ? { cinemaLens: this.lensBuffer! } : {}),
         }, [size[0], size[1]]);
         this.samples += n;
+        if (this.spp > 0) holdExit(true);
     }
 
     private adaptiveSamples(frameIndex: number): number {
@@ -119,6 +131,8 @@ export class ReferenceTracer {
     dispose(): void {
         this.accum?.dispose();
         this.accum = null;
+        this.lensBuffer?.dispose();
+        this.lensBuffer = null;
         holdExit(false);
     }
 }

@@ -66,7 +66,7 @@ interface CellState extends WorldCell {
 export class WorldPartition extends Group {
     readonly options: Required<Omit<WorldPartitionOptions, "unload">> & Pick<WorldPartitionOptions, "unload">;
     readonly stats: WorldPartitionStats = { loaded: 0, loading: 0, queued: 0, unloaded: 0, loadMs: 0 };
-    private readonly cells = new Map<number, CellState>();
+    private readonly cells = new Map<string, CellState>();
     private readonly queue: CellState[] = [];
     private active: CellState | null = null;
 
@@ -77,7 +77,7 @@ export class WorldPartition extends Group {
         if (!(this.options.cellSize > 0) || !(this.options.loadRadius > 0)) throw new Error("WorldPartition needs cellSize > 0 and loadRadius > 0");
     }
 
-    private key(x: number, z: number): number { return (x + 32768) * 65536 + (z + 32768); }
+    private key(x: number, z: number): string { return `${x},${z}`; }
 
     /** True when cell (x, z) is built and in the scene. */
     isLoaded(x: number, z: number): boolean { return this.cells.get(this.key(x, z))?.ready ?? false; }
@@ -151,6 +151,8 @@ export class WorldPartition extends Group {
         if (cell.ready) {
             this.options.unload?.(cell);
             this.remove(cell.group);
+        } else {
+            cell.iterator?.return?.();
         }
         this.stats.unloaded++;
     }
