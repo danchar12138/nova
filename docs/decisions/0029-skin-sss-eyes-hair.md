@@ -194,8 +194,8 @@ A trial restricted eye path tracing to `length(eyeInfo.xy) <= 1.15 * irisRadius`
 
 The iris region was also expanded through the cornea footprint to test a quality/performance tradeoff. At 576 frames, radii 0.31 and 0.38 yielded eye FLIP 0.052009 and 0.049929, respectively. The 0.38 region technically passed but had effectively no quality margin; paired 1440p whole-frame deltas (full-region minus partial-region) were +0.036 and -0.035 ms, median +0.0005 ms, i.e. no repeatable performance benefit. Both regional variants were rejected and full-eye tracing was restored.
 
-## 1440p ?????2026-12-09?Pacific?
+## Remaining 1440p cost and primary-hit reuse experiments (2026-12-09 Pacific)
 
-Q-Skin ????DLSS Quality?RR??????? 1 ms ????????? p50 ? 11.380 / 11.387 ms???? 16.260 / 15.967 ms??????????????? 10.823 / 16.391 ms?RR ?????? 4.55?4.63 ms??????? resolve ??? 7.96 ms?????????????????????????????????????????
+Q-Skin with DLSS Quality, RR, and the automatic 1 ms tracing budget measured whole-frame GPU p50 11.380/11.387 ms for face and 16.260/15.967 ms for eye. A diagnostic with both skin and hair tracing disabled measured 10.823/16.391 ms. RR upscale alone cost 4.55-4.63 ms, and the diagnostic eye resolve cost approximately 7.96 ms. The remaining cost extends into the common hybrid paths.
 
-??????????????????????????? 720p FLIP ? 0.024983 / 0.049541?1440p ?? 11.701 / 16.212 ms?????????? 11.347?11.590 ms??? 16.011?16.174 ms????????
+A separate experiment reused visibility barycentrics as the initial camera-path hit. At 720p, face/eye FLIP was 0.024983/0.049541. At 1440p, face/eye GPU p50 was 11.701/16.212 ms, against baseline repetitions of 11.347-11.590/16.011-16.174 ms. It provided no repeatable speedup and was reverted. The 10 ms frame gate remains open.

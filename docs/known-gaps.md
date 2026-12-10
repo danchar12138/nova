@@ -133,3 +133,13 @@
 - **Q11**。四个焦散机位的混合 FLIP 通过 0.08；铬球和水池的 1440p 复测增量为 +1.67/+2.47 ms，均高于 +1.0 ms。FFT 海洋的焦散仍待覆盖。见 [ADR 0033](decisions/0033-caustics.md)。 2026-12-10 full-hash-key optimization reduced paired 1440p overhead to +1.580 ms chrome / +2.384 ms pool (four alternating pairs); both still exceed +1.0 ms. A stochastic first-surface lookup trial reduced Q-Mirror chrome overhead to +1.2525 ms but left the mirror FLIP at 0.079636 and pool overhead +2.361 ms; it was reverted (ADR 0033).
 
 在上述门槛通过后重跑 P15，验收通过后创建 `v1.2.1` 标签。
+
+## Additional candidate measurements (2026-12-09 Pacific)
+
+Q4/Q5 remains above 10 ms at 1440p DLSS Quality with the automatic 1 ms budget. Face measured 11.380/11.387 ms and eye 16.260/15.967 ms. Primary visibility-hit reuse gave no repeatable gain and was reverted (ADR 0029).
+
+Q6's best reproduced three-times-downsampled cloud fit is FLIP 0.083181. Optical quadrature and view-aligned ambient integration trials failed to reach 0.08 and were reverted (ADR 0027).
+
+Q11's FFT ocean now has forward-projected, depth-resolved refracted solar flux with independent conservation/focusing/occlusion tests. The ocean example golden FLIP is 0.019296 and paired 1440p field cost is median +0.291 ms. Final receiver composition, underwater visibility, and receiver orientation remain open, so FFT ocean physical coverage is partial. Mesh-caustic overhead also remains above +1.0 ms. Early glass return experiments reached +1.522/+1.785 ms chrome/pool with passing pool/glass quality, pending regression (ADR 0033).
+
+The completed P15 report in the working tree belongs to candidate 79a6ae7. Subsequent candidates require their own complete P15 run after the remaining supplemental gates pass.

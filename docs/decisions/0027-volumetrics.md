@@ -140,6 +140,6 @@ A horizontal-resolution experiment held the cache window at 32 km while doubling
 
 A smaller range-preserving horizontal refinement was also tested: 192 x 192 cells at 166.67 m (same 32 km window), against 128 x 128 at 250 m. Q-Fog clouds FLIP was 0.083415 versus 0.083427, while effects cost rose from roughly 0.65-0.85 ms to 1.091 ms. The 192 grid was reverted; the negligible FLIP difference does not justify its cost.
 
-## ??????????2026-12-09?Pacific?
+## Optical quadrature and slanted ambient experiments (2026-12-09 Pacific)
 
-????????????????????? FLIP ? 0.083181????????????? Gauss ????? 0.087468???????????????? 0.085732??????????????? 0.127950????????????????????? 0.083440?????????
+The reproduced three-times-downsampled cloud fit measured FLIP 0.083181 against the independent cloud path-traced reference. Two-point Gauss quadrature measured a best FLIP of 0.087468, a near-weighted quadrature 0.085732, and symmetric quadrature with detailed density 0.127950. A horizontal, view-aligned offset of the ambient optical-depth integral measured a best FLIP of 0.083440. These experiments were reverted. The 0.08 quality gate remains open.
