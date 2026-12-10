@@ -9,6 +9,8 @@
 
 ## 机位约定
 
+先用 `nova brief <项目> "用户原话"` 生成 `brief.json` 和 `brief.md`，编辑并用 `nova brief <项目> --check` 校验。`brief.json` 可以直接传给 `--plan`，前提是你实现了 `shots[].view` 对应的真实机位和光照。规则表支持自然、室内、城市；遇到不明确的描述可重复指定 `--domain`，而事实与推断要分开审查。重新编译要显式传 `--force`，通常直接修改简报。入口见[视觉工作台](../look/README.md)。
+
 在项目里放 `shots.json`，或使用 `--plan` 指定外部清单。可从 [V1 场景清单](../../bench/scenes/v1-look/shots.json) 和 [机位代码](../../bench/scenes/v1-look/src/main.ts) 起步。版本 1 固定角色：两个 `hero`，以及 `establishing`、`eye-level`、`detail`、`backlit`、`alternate-light`。每项含 `id`、`role`、`view`，可声明 `frame`（从 1 开始，默认 30）。项目用 `renderConfig.view` 实现机位和光照；不要在拍摄模式中修改渲染模式或动态分辨率。单镜头开发用 `--only <id>`；验收保留完整清单。可选标注：
 
 - `subject: [left,top,right,bottom]`：亮度主体包围框，其余画面作为背景。

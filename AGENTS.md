@@ -2,6 +2,7 @@
 
 ## 先读这个
 
+- **画质 = 渲染设置 + 内容方法。** 三维项目在搭场景前，先用 `nova brief <项目> "用户原话"` 展开领域、机位、分层和必做项，审查推断再 `nova brief <项目> --check`。从 [视觉工作台](docs/look/README.md) 选算子；按 L0–L9 施工，用 `nova shots → nova look → nova explain` 对照灰模、区域证据和修法，最后跑性能与黄金图。不要把照片统计当盲评结论。
 - **要用本引擎做一个游戏（只有仓库路径和一句点子）？** 三步：① `nova new 3d|third-person|fps|2d|sim <目录>` 起步（三维模板第一次运行就是物理天空、阴影、GI、AO、反射、泛光，DLSS/混合光追按显卡自动选）；② 读 **[docs/howto/top-quality-and-performance.md](docs/howto/top-quality-and-performance.md)**（默认就做出顶级画质和良好性能的清单：设置、模式选择、帧预算、验证办法）；③ 迭代时 `nova check` → `nova run` → `nova ctl screenshot` 看图，交付前 `nova review <项目>`（找慢和丑，给出修法）。新项目里的 `AGENTS.md` 是同样内容的项目版。
 - **定版计划书：[docs/PLAN.md](docs/PLAN.md)。** 它是最终目标和验收依据，正文冻结、不得修改（规则见 PLAN §1.6）。
 - **当前阶段：P15（见 PLAN §12.18），发布版本 v1.0.0，维护版 v1.0.1。** P0–P15 已验收（`docs/acceptance/P00.md` … `P15.md`）。所有阶段完成；之后的工作是维护和按用户需求扩展。
@@ -46,6 +47,7 @@
 | `nova test [<项目>] [--filter X] [--golden] [--update-golden]` | C++ 单元测试、项目的 TS 测试（`nova/test`）、FLIP 黄金图 |
 | `nova record <项目> frames=N` | PNG 序列 + 连续帧拼图 + H.264 `video.mp4`（`build/<配置>/bin/nova_mp4.exe`，Windows Media Foundation 编码，源码 `tools/mp4`，不需要 ffmpeg；PATH 上有 ffmpeg 时改用它） |
 | `nova shots <项目> [--plan FILE]` / `nova look <图片或截图清单> [--ref 图]` | 固定机位成片、灰模和诊断数据；按区域测量、与参考图做统计对比。见 [标准机位与画质测量](docs/howto/shots-and-look.md) |
+| `nova brief <项目> <原话>` / `nova brief <项目> --check` / `nova explain <症状或指标>` | 从一句需求生成视觉简报并检查施工覆盖；从区域分数回查原因和复测办法。见 [视觉工作台](docs/look/README.md) |
 | `nova bench <项目> [runs=3] [frames=300] [windowed=1]` | 帧时间分布、各 pass GPU 耗时、显存；`windowed=1` 在真实窗口里运行并报告渲染帧率、显示帧率（帧生成）和 Reflex 延迟 |
 | `nova review <项目> [frames=120] [--strict] [--no-run]` | 评审：静态扫描 TS 和 nova.json，再无头运行 N 帧，读帧时间、各 pass 耗时、`accelStats`、显存、验证错误、日志警告和场景统计，报告慢和丑的地方：每条有 id、严重度（error/warn/info）、原因、可抄的修法和文档链接（上千个独立 Mesh、会变化的实例集没设 `traced = false`、没调 `applyQuality`/没有帧预算、4K 不用超分、没有天空和阴影、`Math.random`、每帧 `new Vector3`、大贴图、缺测试/黄金图/回放……）。退出码恒为 0，`--strict` 时有 error 或 warn 为 3；最后一行 JSON。见 `docs/howto/top-quality-and-performance.md` |
 | `nova cook <项目> [资源...] [scale=x]` | 把项目里的 glTF（以及源码里写到的 `bench:` 资源）烘焙进 `.nova/cache`；按内容哈希增量，无改动时只做哈希（约 10 ms）；最后一行 JSON 含每个文件的状态和验证发现 |

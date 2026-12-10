@@ -27,7 +27,10 @@ def read_json(path):
 
 
 def read_plan(path):
-    plan = read_json(path)
+    return validate_plan(read_json(path))
+
+
+def validate_plan(plan):
     if not isinstance(plan, dict) or plan.get("version") != 1 or not isinstance(plan.get("shots"), list):
         raise UsageError("expected a version 1 shot plan with a shots array")
     shots = plan["shots"]

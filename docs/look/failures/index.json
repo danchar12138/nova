@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "topics": [
+    {"id":"tiling","title":"平铺与重复","aliases":["平铺","重复纹理","tiling","repeated texture"],"metrics":["repeat_score"],"diagnosis":"先看重复区域和偏移。同机位灰模消失的重复多来自反照率，保留的重复更可能来自几何或光照。","actions":["按地表状态分混合区，打破连续的大面积同周期采样。","保持细节真实尺度；用同一机位光照重测重复，不靠加噪点。"]},
+    {"id":"clones","title":"种菜式植被和圆锥克隆","aliases":["种菜","圆锥树","clone"],"metrics":["cone_like_clone","silhouette_clone"],"diagnosis":"对照两处实例掩码和灰模。相似轮廓可能是有意结构，也可能是重复资产。","actions":["先改生境、林缘和空窗，再在同种植被中按年龄改变冠形、尺度、倾角。","视距不变，复测实例密度和轮廓，人工确认主体清楚。"]},
+    {"id":"plastic","title":"塑料或缺少材质变化","aliases":["塑料感","plastic","材质太平"],"metrics":["material_entropy"],"diagnosis":"材质亮度或色差变化少不等于材质错误；看粗糙度图和已知材质用途。","actions":["把合理的粗糙度、方向性和微法线变化绑到接触或暴露区。","将正对与掠射角特写保持同曝光，复测同一材质区。"]},
+    {"id":"detail","title":"细节尺度不完整","aliases":["空洞","太糊","太吵","blurry","grain"],"metrics":["spectrum_slope","detail_1px_p20","detail_4px_p20","detail_12px_p20"],"diagnosis":"定位低梯度块，先区分设计留白与缺失尺度；高频过多也可能是噪点或混叠。","actions":["分别补结构形体、中尺度碎屑、微观法线；先确认曝光稳定。","比较灰模、成片和参考的同类区域，针对缺失尺度修。"]},
+    {"id":"floating","title":"悬浮与尺度错配","aliases":["悬浮","漂浮","比例不对","floating"],"metrics":["contact","scale"],"diagnosis":"底边和接收面是否在同一深度？AO 和亮度差是代用证据，不代表碰撞或真实阴影。","actions":["用侧视灰模和已知高度锚点查尺寸、枢轴、穿插与离地；先修几何。","再核对接触阴影距离、AO、材质接缝和同接收面。"]},
+    {"id":"atmosphere","title":"雾太平或远景层次弱","aliases":["雾太平","远景不分层","flat fog"],"metrics":["air_perspective","air_contrast","air_saturation"],"diagnosis":"深度桶若包含不同材质或光区，不应直接把差值归因于大气。","actions":["在同类表面、固定曝光下比远近，再调媒质的距离和高度衰减。","避免屏幕统一加白；让阳光方向、天气与天空一致。"]},
+    {"id":"exposure","title":"过曝、死黑或构图明暗不清","aliases":["过曝","死黑","过暗","overexposure","crushed shadows"],"metrics":["white_clip","black_clip","channel_high_clip","luma_structure","subject_contrast"],"diagnosis":"先锁曝光定位端点和主体框；亮源可以合理截断，大面积主体通常不应如此。","actions":["检查光源/相机单位与准星曝光，灰模先确认主次和阴影有层次。","对照同视角直方图，避免为了亮度升高整体饱和。"]},
+    {"id":"color","title":"调色不稳定或过饱和","aliases":["过饱和","调色","oversaturation"],"metrics":["palette","saturation_p95"],"diagnosis":"区分主色偏离与单一发光材质；全图平均距离会掩盖小面积重点。","actions":["校准白平衡、曝光和材质反照率，再调色。","按主体、背景和光源标注区域，将调色板偏差与参考照片分开比较。"]},
+    {"id":"motion","title":"运动僵硬或同步摆动","aliases":["动作僵硬","同步摆动","stiff motion"],"metrics":["motion"],"diagnosis":"先确认录像频率分辨率和可信覆盖，镜头移动和相位同步会污染结果。","actions":["锁机位录数秒，分静态背景、慢结构和快速细节。","按空间与种子错开相位，复测可读频带和局部停顿。"]},
+    {"id":"gelatin-hills","title":"果冻山","aliases":["果冻山","gelatin hills"],"metrics":[],"diagnosis":"圆滑起伏均匀铺开，没有山脊、沟谷、地层和崖脚的因果。","actions":["先画主山脊与汇流线，把缓坡、崖面和沉积区作为不同形态处理。","在建立镜头对坡脚与谷底做灰模核查，再添加地表微细节。"]}
+  ]
+}

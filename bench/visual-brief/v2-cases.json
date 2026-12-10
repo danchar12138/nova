@@ -1,0 +1,12 @@
+[
+  {"id":"forest-town","request":"做一个清晨有薄雾的森林小镇。","domains":["nature","city"],"moment":"dawn","must":["forest-strata","forest-wind","fog-depth","habitat","street-hierarchy","facade-logic","street-drainage"]},
+  {"id":"snow-valley","request":"做一个冬季阴天的雪山山谷。","domains":["nature"],"moment":"noon","must":["snow-exposure","terrain-form","drainage","aerial-depth"]},
+  {"id":"coastal-wetland","request":"做一个黄昏雨后的海岸湿地。","domains":["nature"],"moment":"dusk","after_rain":true,"must":["water-edge","wet-patches","habitat","nature-litter"]},
+  {"id":"forest-creek","request":"做一个夏季午后的溪流森林。","domains":["nature"],"moment":"afternoon","must":["water-edge","forest-strata","forest-wind","surface-state"]},
+  {"id":"library-window","request":"做一个清晨有高窗的旧图书馆。","domains":["indoor"],"moment":"dawn","must":["window-path","room-shell","room-zones","room-wear","room-light"]},
+  {"id":"cafe-night","request":"做一个深夜仍营业的小咖啡馆。","domains":["indoor"],"moment":"night","must":["room-light","room-inhabited","room-zones","room-wear"],"omit":["window-path","street-light"]},
+  {"id":"industrial-interior","request":"做一个正午的旧仓库室内。","domains":["indoor"],"moment":"noon","must":["room-shell","room-zones","room-inhabited","room-light"],"omit":["habitat","water-edge"]},
+  {"id":"rain-alley","request":"做一个雨后夜晚的城市街巷。","domains":["city"],"moment":"night","after_rain":true,"must":["wet-patches","street-drainage","street-light","street-life","street-wear"]},
+  {"id":"market","request":"Build a market street in an old city at noon.","domains":["city"],"moment":"noon","must":["street-hierarchy","facade-logic","street-use","street-life"],"omit":["wet-patches","forest-strata"]},
+  {"id":"window-river-town","request":"做一个黄昏河边小镇的公寓室内，带能看见河的窗。","domains":["nature","city","indoor"],"moment":"dusk","must":["window-path","water-edge","room-shell","street-hierarchy","aerial-depth","facade-logic"]}
+]

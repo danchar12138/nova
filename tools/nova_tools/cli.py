@@ -8,7 +8,7 @@ from .common import EXIT_ERROR, EXIT_USAGE, summary
 PLANNED = {}
 
 
-PASSTHROUGH = ("run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review", "shots", "look")
+PASSTHROUGH = ("run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review", "shots", "look", "brief", "explain")
 
 
 def build_parser():
@@ -30,7 +30,7 @@ def build_parser():
 
     sub.add_parser("docs", help="generate docs/errors.md (and later API docs)")
 
-    p = sub.add_parser("accept", help="run a phase acceptance suite (P0..P15 or V1)")
+    p = sub.add_parser("accept", help="run a phase acceptance suite (P0..P15 or V1..V2)")
     p.add_argument("phase", help="phase id such as P04 or V1")
     p.add_argument("--look-ai-baseline", help="V1 only: external manifest with all standard views from the original first-pass AI trial")
 
@@ -43,6 +43,8 @@ def build_parser():
                        ("record", "record a PNG sequence and contact sheet: nova record <project> frames=N [fps=60]"),
                        ("shots", "capture standard beauty, clay and diagnostic views: nova shots <project>"),
                        ("look", "measure screen regions and compare statistical features: nova look <image|shots.json> [--ref IMAGE]"),
+                       ("brief", "compile a visual brief: nova brief <project> <request> or nova brief <project> --check"),
+                       ("explain", "explain a visual symptom or look metric ID: nova explain <query>"),
                        ("bench", "performance benchmark: nova bench <project> [runs=3] [frames=N]"),
                        ("sim", "headless simulations with statistics: nova sim <project> [--runs=N] [--speed=max] [--frames=N]"),
                        ("review", "find slow or ugly things in a project (static scan + headless run): nova review <project> [frames=120] [--strict]"),
