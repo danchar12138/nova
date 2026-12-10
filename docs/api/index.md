@@ -1,6 +1,6 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 544 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 547 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
 
 ## `anim.ts`
 
@@ -277,6 +277,14 @@
 | `GasEmitter` | interface | A source of smoke, heat and fuel in a {@link GasSimulation}. |
 | `GasOptions` | interface | Options of a {@link GasSimulation}. |
 | `GasSimulation` | class | A gas simulation (smoke / fire / explosion) with its renderer. |
+
+## `fx/gpuforest.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `GPUForestOptions` | interface | Parameters for a square GPU-resident forest. |
+| `GPUForestStats` | interface | Number of generated and distance/frustum-visible trees. |
+| `GPUForest` | class | Draws a tiled GPU-generated forest into a dedicated RGBA8 target with reverse-Z depth. |
 
 ## `fx/ocean.ts`
 

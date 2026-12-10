@@ -547,7 +547,7 @@ nova gate 一次跑完第 1、4、5、8 步的门禁，返回通过或失败加�
 | V2 | 知识库和简报 | 10 条简报的自动覆盖检查及 4 项工具检查通过；路线要求的人工核对尚未完成。见 [验收报告](acceptance/V2.md) 和 [ADR 0036](decisions/0036-v2-visual-brief.md) |
 | V3 | 默认值和护栏 | 验收未通过。规则夹具、三 demo 运行态、模板和白炉通过；示例黄金图 41/50、open-world 0/4，缺原 AI 项目的成对实测。见 [验收报告](acceptance/V3.md) 和 [ADR 0037](decisions/0037-v3-visual-guardrails.md) |
 | V4 | 地貌、水文、生态分布 | 验收未通过。排水、世界数据和冠层配对与林线通过；地形与留出 DEM 存在超界，碎屑未达到休眠，缺 B7 盲评。见 [验收报告](acceptance/V4.md) 和 [ADR 0038](decisions/0038-v4-watershed.md) |
-| V5 | GPU 驱动植被和规模 | 未开始 |
+| V5 | GPU 驱动植被和规模 | 已接入 16 km² GPU 常驻与间接绘制原型，待正式测量。见 [ADR 0039](decisions/0039-v5-gpu-forest.md) |
 | V6 | 生成语法和资产路线 | 未开始 |
 | V7 | 角色和动画 | 未开始 |
 | V8 | 电影模式和流送 | 未开始 |

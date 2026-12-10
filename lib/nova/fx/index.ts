@@ -8,6 +8,7 @@ export { Terrain, TerrainHeight, terrainColor, type TerrainOptions } from "./ter
 export { WorldMaps, type WorldMapField } from "./worldmaps";
 export { createWorldWater } from "./worldwater";
 export { settleWorldDebris, type DebrisRock, type SettledRock } from "./worlddebris";
+export { GPUForest, type GPUForestOptions, type GPUForestStats } from "./gpuforest";
 export { Vegetation, WindField, createSpecies, type VegetationOptions, type VegetationSpecies, type VegetationPart, type VegetationGround, type VegetationPlant } from "./vegetation";
 export { GasSimulation, type GasEmitter, type GasOptions } from "./gas";
 export { Destructible, voronoiFracture, type DestructibleOptions, type FracturePiece } from "./destruction";
