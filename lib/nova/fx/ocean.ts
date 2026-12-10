@@ -185,6 +185,7 @@ export class Ocean extends PostEffect {
             frame: ctx.frameBuffer, ocean: this.params!, disp0: c0.disp, disp1: c1.disp, slope0: c0.slope, slope1: c1.slope, linearDepth: ctx.linearDepth(),
             causticMap: this.causticMap!, input, output: output.uav, exposureState: ctx.exposure, env: ctx.env, samp: this.sampler!, size: [input.width, input.height],
         }, [input.width, input.height]);
+        if (receivers) ctx.release(receivers);   // back to the stack's pool (it was acquired every frame and never returned: 2c63bc4 leaked a texture per frame)
         return output;
     }
 
