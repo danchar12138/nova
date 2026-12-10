@@ -17,7 +17,7 @@ import type { AnimLayer, ClipChannel, TwoBoneIk } from "nova-native";
 import {
     BufferUsage, ComputePipeline, GpuBuffer, createBuffer, createComputePipeline, rayTracingSupported,
 } from "./gpu";
-import { Box3, Matrix4, Sphere, Vector3 } from "./math";
+import { Box3, Matrix4, Quaternion, Sphere, Vector3 } from "./math";
 import type { GpuGeometry, GpuSceneResources } from "./render/gpuscene";
 import { BufferGeometry } from "./scene/geometry";
 import type { Material } from "./scene/material";
@@ -32,10 +32,12 @@ import { Mesh } from "./scene/mesh";
  */
 export class Skeleton {
     readonly handle: number;
+    private readonly rest: number[];
     private readonly index = new Map<string, number>();
     private disposed = false;
     constructor(readonly names: string[], readonly parents: number[], rest: number[]) {
         this.handle = native.animCreateSkeleton({ names, parents, rest });
+        this.rest = rest.slice();
         names.forEach((n, i) => { if (!this.index.has(n)) this.index.set(n, i); });
     }
     /** Index of the node called `name`; throws when there is none. */
@@ -46,6 +48,10 @@ export class Skeleton {
         return i;
     }
     has(name: string): boolean { return this.index.has(name); }
+    /** Copies the local rest rotation of a named joint into `out` (unit quaternion). */
+    restRotation(name: string, out: Quaternion): Quaternion {
+        return out.fromArray(this.rest, this.nodeIndex(name) * 10 + 3).normalize();
+    }
     dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
@@ -62,8 +68,44 @@ export class Skeleton {
  */
 export class AnimationClip {
     readonly handle: number;
+    private readonly rotationTracks: ClipChannel[];
     constructor(readonly skeleton: Skeleton, readonly name: string, readonly duration: number, channels: ClipChannel[]) {
         this.handle = native.animCreateClip(skeleton.handle, { name, duration, channels });
+        this.rotationTracks = channels.filter((c) => c.path === "rotation").map((c) => ({ ...c, times: c.times?.slice(), values: c.values?.slice() }));
+    }
+
+    /** Transfers joint rotations relative to the rest pose between rigs with compatible local axes.
+     * `joints` maps source names to target names. Positions and scale remain those of the target rig.
+     * @example
+     * const walk = imported.animations[0]!.retargetRotations(hero.skeleton, { Hips: "hips" });
+     * hero.animator.play(walk);
+     */
+    retargetRotations(target: Skeleton, joints: Readonly<Record<string, string>>, name = this.name): AnimationClip {
+        const mapping = new Map<number, { node: number; sourceRestInv: Quaternion; targetRest: Quaternion }>();
+        const targets = new Set<number>();
+        for (const [source, dest] of Object.entries(joints)) {
+            const node = target.nodeIndex(dest);
+            if (targets.has(node)) throw new Error(`retarget: duplicate target joint '${dest}'`);
+            targets.add(node);
+            mapping.set(this.skeleton.nodeIndex(source), {
+                node, sourceRestInv: this.skeleton.restRotation(source, new Quaternion()).invert(),
+                targetRest: target.restRotation(dest, new Quaternion()),
+            });
+        }
+        const channels: ClipChannel[] = [];
+        const rotation = new Quaternion();
+        for (const track of this.rotationTracks) {
+            const match = mapping.get(track.node ?? -1);
+            if (!match || !track.values || !track.times?.length) continue;
+            const values: number[] = [];
+            for (let i = 0; i < track.values.length; i += 4) {
+                rotation.fromArray(track.values, i).premultiply(match.sourceRestInv).premultiply(match.targetRest).normalize();
+                values.push(rotation.x, rotation.y, rotation.z, rotation.w);
+            }
+            channels.push({ ...track, node: match.node, values });
+        }
+        if (channels.length === 0) throw new Error(`retarget: '${this.name}' has no mapped rotation tracks`);
+        return new AnimationClip(target, name, this.duration, channels);
     }
 }
 
@@ -213,6 +255,7 @@ export class Animator {
             existing.mode = mode; existing.maskRoot = maskRoot;
             if (options.speed !== undefined) existing.speed = options.speed;
             if (options.fade !== undefined) existing.fadeRate = options.fade > 0 ? 1 / options.fade : Infinity;
+            if (existing.fadeRate === Infinity) existing.weight = weight;
             return this;
         }
         if (existing) this.layers.splice(this.layers.indexOf(existing), 1);
@@ -260,7 +303,7 @@ export class Animator {
                 }
             }
             if (l.weight !== l.targetWeight) {
-                const delta = l.fadeRate * dt;
+                const delta = l.fadeRate === Infinity ? Infinity : l.fadeRate * dt;
                 l.weight = l.weight < l.targetWeight ? Math.min(l.targetWeight, l.weight + delta) : Math.max(l.targetWeight, l.weight - delta);
             }
         }
@@ -426,6 +469,9 @@ export class DeformedGeometry extends BufferGeometry {
 export class SkinnedMesh extends Mesh {
     readonly isSkinnedMesh = true;
     private jointBuffer: GpuBuffer | null = null;
+    private correctiveRules: readonly PoseCorrective[] = [];
+    private correctivePose = new Float32Array(0);
+    private readonly correctiveRotation = new Quaternion();
     /**
      * Deform only every `updateInterval`-th frame (default 1: every frame). A crowd character far away can animate at half rate: the skinning pass and
      * the ray tracing BLAS refit of the frames in between are saved. `updatePhase` spreads the meshes over the frames.
@@ -438,12 +484,38 @@ export class SkinnedMesh extends Mesh {
         this.type = "SkinnedMesh";
     }
 
+    /** Configures authored morph targets activated by local joint poses after animation and IK.
+     * @example
+     * mesh.setPoseCorrectives([{ joint: "elbow", target: 0, rotation: new Quaternion(0, 0, 0.7071, 0.7071), radius: 0.5 }]);
+     */
+    setPoseCorrectives(rules: readonly PoseCorrective[]): void {
+        for (const { target, joint, radius } of rules) {
+            if (!this.animator?.skeleton.has(joint) || !Number.isInteger(target) || target < 0 ||
+                target >= (this.deformedGeometry.morph?.count ?? 0) || !Number.isFinite(radius) || radius <= 0) {
+                throw new Error("invalid pose corrective joint, target or angular radius");
+            }
+        }
+        this.correctiveRules = rules.map((rule) => ({ ...rule, rotation: rule.rotation.clone().normalize() }));
+    }
+
     /** Morph target weights currently applied (animated weights win over the mesh defaults). */
     get morphWeights(): number[] {
         const m = this.deformedGeometry.morph;
         if (!m || m.count === 0) return [];
         const animated = this.animator && m.node >= 0 ? this.animator.morphWeights(m.node) : [];
-        return animated.length === m.count ? animated : m.weights.length === m.count ? m.weights : new Array<number>(m.count).fill(0);
+        const weights = animated.length === m.count ? animated : m.weights.length === m.count ? m.weights : new Array<number>(m.count).fill(0);
+        const animator = this.animator;
+        if (!animator || this.correctiveRules.length === 0) return weights;
+        const size = animator.skeleton.names.length * 10;
+        if (this.correctivePose.length !== size) this.correctivePose = new Float32Array(size);
+        animator.readLocal(this.correctivePose);
+        const corrected = weights.slice();
+        for (const { target, joint, rotation, radius } of this.correctiveRules) {
+            const angle = this.correctiveRotation.fromArray(this.correctivePose, animator.skeleton.nodeIndex(joint) * 10 + 3).normalize().angleTo(rotation);
+            const t = Math.max(0, 1 - angle / radius);
+            corrected[target] = Math.max(corrected[target]!, t * t * (3 - 2 * t));
+        }
+        return corrected;
     }
 
     /** Runs the skinning compute shader for this frame (called by the renderer before it collects draws). */
@@ -494,6 +566,14 @@ export class SkinnedMesh extends Mesh {
         touchPipeline.dispatch({ buffer: g.prevPositions! }, [1]);
         return true;
     }
+}
+
+/** An authored target index and its joint-local unit quaternion, with activation radius in radians. */
+export interface PoseCorrective {
+    joint: string;
+    target: number;
+    rotation: Quaternion;
+    radius: number;
 }
 
 /**

@@ -189,31 +189,43 @@ export function createCape(h: Humanoid, options: { material?: Material; width?: 
     const width = options.width ?? 0.42, height = options.height ?? 0.9;
     const cloth = new Cloth({ width, height, columns: options.columns ?? 14, rows: options.rows ?? 20, material: options.material });
     const v = new Vector3();
-    const world = (x: number, y: number, z: number): [number, number, number] => { v.set(x, y, z).applyMatrix4(h.root.matrixWorld); return [v.x, v.y, v.z]; };
+    const world = (x: number, y: number, z: number, out: [number, number, number]): [number, number, number] => {
+        v.set(x, y, z).applyMatrix4(h.root.matrixWorld);
+        out[0] = v.x; out[1] = v.y; out[2] = v.z;
+        return out;
+    };
+    const left = new Vector3(), right = new Vector3(), chest = new Vector3();
+    const pins = Array.from({ length: cloth.columns }, (): [number, number, number] => [0, 0, 0]);
+    const init: [number, number, number] = [0, 0, 0];
+    const colliderJoints = ["chest", "spine1", "spine", "hips", "head", "neck"];
+    const colliders = [0.17, 0.16, 0.16, 0.17, 0.1, 0.07].map((radius): SphereCollider => ({ radius, center: [0, 0, 0] }));
     const base = cloth.update.bind(cloth);
     let first = true;
     const apply = (dt: number): void => {
-        h.root.updateMatrixWorld(true);
-        const L = h.animator.bonePosition("shoulder.L"), R = h.animator.bonePosition("shoulder.R");
-        const c = h.animator.bonePosition("chest");
+        h.root.updateWorldMatrix(true, false);
+        h.animator.bonePosition("shoulder.L", left);
+        h.animator.bonePosition("shoulder.R", right);
+        h.animator.bonePosition("chest", chest);
         const cols = cloth.columns;
-        cloth.pinTopRow((i) => {
+        for (let i = 0; i < cols; i++) {
             const t = i / (cols - 1);
-            // from the left shoulder to the right one, slightly behind the chest
-            return world(L.x + (R.x - L.x) * t, L.y - 0.02 + 0.0, c.z - 0.095);
-        });
+            cloth.pin(i, world(left.x + (right.x - left.x) * t, left.y - 0.02, chest.z - 0.095, pins[i]!));
+        }
         if (first) {
             // start hanging straight down from the pins
             first = false;
             for (let j = 0; j < cloth.rows; j++) {
                 for (let i = 0; i < cols; i++) {
-                    const w = world(L.x + (R.x - L.x) * (i / (cols - 1)), L.y - 0.02 - (j / (cloth.rows - 1)) * height, c.z - 0.11);
+                    const w = world(left.x + (right.x - left.x) * (i / (cols - 1)), left.y - 0.02 - (j / (cloth.rows - 1)) * height, chest.z - 0.11, init);
                     cloth.positions.set(w, (j * cols + i) * 3);
                 }
             }
         }
-        const sphere = (name: string, r: number, dz = 0): SphereCollider => { const p = h.animator.bonePosition(name); const w = world(p.x, p.y, p.z + dz); return { center: w, radius: r }; };
-        cloth.colliders = [sphere("chest", 0.17), sphere("spine1", 0.16), sphere("spine", 0.16), sphere("hips", 0.17), sphere("head", 0.1, 0.0), sphere("neck", 0.07)];
+        for (let i = 0; i < colliders.length; i++) {
+            h.animator.bonePosition(colliderJoints[i]!, right);
+            world(right.x, right.y, right.z, colliders[i]!.center);
+        }
+        cloth.colliders = colliders;
         base(dt);
     };
     return Object.assign(cloth, { update: apply });

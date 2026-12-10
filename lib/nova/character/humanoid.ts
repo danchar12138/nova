@@ -465,8 +465,10 @@ export interface HumanoidOptions {
     shoes?: Material;
     /** One mesh with one material (`skin`) and few triangles: for crowds. */
     crowd?: boolean;
-    /** Make the clips (default true). Characters of a crowd share one skeleton setup but each has its own Animator. */
+    /** Make the clips (default true). */
     clips?: boolean;
+    /** Crowd only. Reuse this character's rig and current pose. The caller updates the source and keeps it alive. */
+    poseSource?: Humanoid;
     /** Eyeballs with the iris texture (default true, not for crowds). */
     eyes?: boolean;
     /** Iris color of the eyes. */
@@ -509,17 +511,21 @@ export function humanoidRest(): number[] {
     return rest;
 }
 
-/** Builds a humanoid: skeleton, skin, meshes, clips. The first call builds the shared geometry; later calls reuse it (each character has its own animator and deformed meshes). */
+/** Builds a humanoid with its own deformed mesh buffers. A crowd member may share a pose source.
+ * @example
+ * const leader = createHumanoid({ crowd: true });
+ * leader.animator.play("walk");
+ * const follower = createHumanoid({ crowd: true, poseSource: leader });
+ * scene.add(leader.root, follower.root);
+ */
 export function createHumanoid(options: HumanoidOptions = {}): Humanoid {
-    const skeleton = new Skeleton(J.map((j) => j.name), J.map((j) => j.parent), humanoidRest());
-    const inverseBind = new Float32Array(NODE_COUNT * 16);
-    for (let n = 0; n < NODE_COUNT; n++) {
-        const p = REST_POS[n]!;
-        inverseBind.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -p[0], -p[1], -p[2], 1], n * 16);
-    }
-    const skin = new Skin(skeleton, J.map((_, i) => i), inverseBind);
-    const { clips, info } = options.clips === false ? { clips: [] as AnimationClip[], info: new Map<string, ClipInfo>() } : createLocomotionClips(skeleton);
-    const animator = new Animator(skeleton, clips);
+    const source = options.poseSource;
+    if (source && !options.crowd) throw new Error("poseSource is available for crowd humanoids");
+    const skeleton = source?.skeleton ?? new Skeleton(J.map((j) => j.name), J.map((j) => j.parent), humanoidRest());
+    const skin = source?.skin ?? new Skin(skeleton, J.map((_, i) => i), Float32Array.from(REST_POS.flatMap((p) =>
+        [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -p[0], -p[1], -p[2], 1])));
+    const { clips, info } = source || options.clips === false ? { clips: [], info: source?.clips ?? new Map<string, ClipInfo>() } : createLocomotionClips(skeleton);
+    const animator = source?.animator ?? new Animator(skeleton, clips);
     const root = new Group();
     root.name = "humanoid";
     const key = options.crowd ? "crowd" : "hero";
@@ -592,7 +598,7 @@ export function createHumanoid(options: HumanoidOptions = {}): Humanoid {
         },
         dispose(): void {
             for (const m of meshes) m.deformedGeometry.dispose();
-            animator.dispose();
+            if (!source) animator.dispose();
         },
     };
     return humanoid;

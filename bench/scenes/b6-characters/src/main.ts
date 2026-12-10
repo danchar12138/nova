@@ -42,20 +42,29 @@ for (let i = 0; i < 5; i++) {
     heroes.push({ h, ctl, hair, face, r: 0.5 + 0.1 * i, x });
 }
 
-const crowd: Humanoid[] = [];
-const base = createHumanoid({ crowd: true });
+const crowd = new Map<string, { source: Humanoid; interval: number; phase: number; elapsed: number }>();
 for (let i = 0; i < 50; i++) {
-    const h = i === 0 ? base : createHumanoid({ crowd: true });
     const col = i % 10, row = Math.floor(i / 10);
+    const clip = i % 3 === 0 ? "idle" : i % 3 === 1 ? "walk" : "walk_slow";
+    const interval = row < 2 ? 1 : 2;
+    const phase = i % 2;
+    const pose = Math.floor(((i * 0.37) % 1) * 3);
+    const key = `${clip}/${interval}/${phase}/${pose}`;
+    const group = crowd.get(key);
+    const h = createHumanoid({ crowd: true, ...(group ? { poseSource: group.source } : {}) });
+    if (!group) {
+        h.animator.play(clip, { time: (pose + 0.5) / 3 });
+        h.animator.update(0);
+        crowd.set(key, { source: h, interval, phase, elapsed: 0 });
+    }
     h.root.position.set((col - 4.5) * 1.4, 0, -3 - row * 1.5);
     h.root.rotation.y = ((i * 37) % 11) * 0.1 - 0.5;
     scene.add(h.root);
-    h.animator.play(i % 3 === 0 ? "idle" : i % 3 === 1 ? "walk" : "walk_slow", { time: (i * 0.37) % 1 });
-    for (const m of h.meshes) { m.updateInterval = 2; m.updatePhase = i % 2; }
-    crowd.push(h);
+    for (const m of h.meshes) { m.updateInterval = 2; m.updatePhase = phase; }
 }
 
 let t = 0;
+let frame = 0;
 onFrame(() => {
     const dt = 1 / 60;
     t += dt;
@@ -68,6 +77,12 @@ onFrame(() => {
         hero.hair.update(dt, camera);
         (hero.h as unknown as { cape?: { update(dt: number): void } }).cape?.update(dt);
     }
-    for (const h of crowd) h.animator.update(dt);
+    frame++;
+    for (const group of crowd.values()) {
+        group.elapsed += dt;
+        if ((frame + group.phase) % group.interval !== 0) continue;
+        group.source.animator.update(group.elapsed);
+        group.elapsed = 0;
+    }
     renderer.render(scene, camera);
 });

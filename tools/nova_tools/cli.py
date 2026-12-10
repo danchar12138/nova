@@ -30,7 +30,7 @@ def build_parser():
 
     sub.add_parser("docs", help="generate docs/errors.md (and later API docs)")
 
-    p = sub.add_parser("accept", help="run a phase acceptance suite (P0..P15 or V1..V4)")
+    p = sub.add_parser("accept", help="run a phase acceptance suite (P0..P15 or V1..V7)")
     p.add_argument("phase", help="phase id such as P04 or V1")
     p.add_argument("--look-ai-baseline", help="V1 only: external manifest with all standard views from the original first-pass AI trial")
 

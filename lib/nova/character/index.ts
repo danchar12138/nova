@@ -8,3 +8,4 @@ export * from "./face";
 export * from "./physical";
 export * from "./hair";
 export * from "./cloth";
+export * from "./animationgraph";

@@ -435,6 +435,9 @@ def main(args):
     if args.phase.upper() == "V6":
         from .accept_v6 import main as accept_assets
         return accept_assets()
+    if args.phase.upper() == "V7":
+        from .accept_v7 import main as accept_characters
+        return accept_characters()
     try:
         number, short, padded = phase_info(args.phase)
     except AttributeError:
