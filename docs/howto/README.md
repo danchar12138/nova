@@ -14,6 +14,7 @@
 |---|---|
 | [new-project-and-iterate.md](new-project-and-iterate.md) | 新建项目、热重载、用 `nova ctl` 实时操作和验证 |
 | [screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md) | 截图、黄金图、FLIP 阈值，什么时候可以重新生成黄金图 |
+| [shots-and-look.md](shots-and-look.md) | 标准机位、灰模、按区域画质测量、照片统计对比 |
 | [record-video-mp4.md](record-video-mp4.md) | 录像（PNG 序列、拼图、mp4）和确定性回放 |
 | [package-and-release.md](package-and-release.md) | 打包、自检、崩溃符号化、依赖审计、再分发许可 |
 | [assets-gltf-procedural-ai.md](assets-gltf-procedural-ai.md) | glTF 导入与烘焙、程序化素材、AI 素材生成插件、音频格式 |

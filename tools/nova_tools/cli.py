@@ -8,7 +8,7 @@ from .common import EXIT_ERROR, EXIT_USAGE, summary
 PLANNED = {}
 
 
-PASSTHROUGH = ("run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review")
+PASSTHROUGH = ("run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review", "shots", "look")
 
 
 def build_parser():
@@ -30,8 +30,9 @@ def build_parser():
 
     sub.add_parser("docs", help="generate docs/errors.md (and later API docs)")
 
-    p = sub.add_parser("accept", help="run a phase acceptance suite and write docs/acceptance/PNN.md")
-    p.add_argument("phase", help="phase id such as P0 or P04")
+    p = sub.add_parser("accept", help="run a phase acceptance suite (P0..P15 or V1)")
+    p.add_argument("phase", help="phase id such as P04 or V1")
+    p.add_argument("--look-ai-baseline", help="V1 only: external manifest with all standard views from the original first-pass AI trial")
 
     p = sub.add_parser("check", help="type check a project (tsc) and validate nova.json: nova check <project>")
     p.add_argument("rest", nargs=argparse.REMAINDER)
@@ -40,6 +41,8 @@ def build_parser():
                        ("ctl", "control a running game: nova ctl [--project <dir>] <method> [key=value ...]"),
                        ("test", "run TS tests and golden images: nova test [<project>] [--filter X] [--golden] [--update-golden]"),
                        ("record", "record a PNG sequence and contact sheet: nova record <project> frames=N [fps=60]"),
+                       ("shots", "capture standard beauty, clay and diagnostic views: nova shots <project>"),
+                       ("look", "measure screen regions and compare statistical features: nova look <image|shots.json> [--ref IMAGE]"),
                        ("bench", "performance benchmark: nova bench <project> [runs=3] [frames=N]"),
                        ("sim", "headless simulations with statistics: nova sim <project> [--runs=N] [--speed=max] [--frames=N]"),
                        ("review", "find slow or ugly things in a project (static scan + headless run): nova review <project> [frames=120] [--strict]"),

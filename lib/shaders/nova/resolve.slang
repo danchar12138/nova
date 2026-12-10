@@ -290,6 +290,30 @@ void main(uint3 id : SV_DispatchThreadID)
     float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
     uint2 vis = p.visibility.Load(int3(id.xy, 0));
     float2 pixelNdc = (float2(id.xy) + 0.5) * f.screen.zw * float2(2, -2) + float2(-1, 1);
+#ifdef NOVA_LOOK_DATA
+    uint3 packed = uint3(0, 0, 0);
+    if (vis.x != 0)
+    {
+        SurfaceSample data = evalSurface(vis, id.xy, f, pixelNdc, p.instances, p.materials, p.env[0].virtualGeometry, p.env[0].decals);
+        uint dataView = f.flags & 63u;
+        if (dataView == 1)
+        {
+            // Axial meters; zero means no surface. Blue zero means AO disabled, not fully occluded.
+            float z = abs(mul(f.view, float4(data.position, 1.0)).z);
+            uint depth = 1u + uint(round(65534.0 * saturate(log2(1.0 + z) / 16.0)));
+            Texture2D<float4> aoTex = p.ao;
+            uint ao = (p.flags & 1u) != 0 ? 1u + uint(round(saturate(aoTex.Load(int3(id.xy, 0)).x) * 254.0)) : 0u;
+            packed = uint3(depth & 255u, depth >> 8, ao);
+        }
+        else
+        {
+            uint v = dataView == 2 ? (vis.x < 0x1000000u ? vis.x : 0u) : data.materialIndex + 1u;
+            packed = uint3(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u);
+        }
+    }
+    p.output[id.xy] = float4(float3(packed) / 255.0, 1.0);
+    return;
+#endif
     float3 viewRay = normalize(mul(f.invViewProj, float4(pixelNdc, 0.001, 1.0)).xyz / mul(f.invViewProj, float4(pixelNdc, 0.001, 1.0)).w - f.cameraPosition.xyz);
 
     if (vis.x == 0)
@@ -368,6 +392,9 @@ void main(uint3 id : SV_DispatchThreadID)
     }
 
     Surface s = ss.s;
+#ifdef NOVA_CLAY
+    s.baseColor = float3(0.18, 0.18, 0.18);
+#endif
     // Skin: the irradiance is blurred by the screen space subsurface scattering pass (the wrap approximation of nova/pbr is off then).
     bool sssSkin = sssPossible() && s.model == kModelSkin && s.subsurface > 0.0 && s.transmission <= 0.0;
     // Traced skin (renderer.tracedCharacter.skin): the camera path of the path tracer with its random walk through the skin, averaged over frames, instead of the blur.

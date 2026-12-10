@@ -1,0 +1,173 @@
+{
+  "version": 1,
+  "cohort": "north-american-nature-sdr",
+  "limits": {
+    "spectrum_slope": [
+      -1.3074361563137369,
+      -1.0065023252355216
+    ],
+    "repeat_score": [
+      null,
+      0.18628661593806417
+    ],
+    "detail_1px_p20": [
+      0.02722736578434706,
+      null
+    ],
+    "detail_4px_p20": [
+      0.027326119970530274,
+      null
+    ],
+    "detail_12px_p20": [
+      0.024530634563416243,
+      null
+    ],
+    "black_clip": [
+      null,
+      0.0023016007817161397
+    ],
+    "white_clip": [
+      null,
+      0.032525387628976006
+    ],
+    "channel_high_clip": [
+      null,
+      0.1201255820200573
+    ],
+    "saturation_p95": [
+      null,
+      0.940476194024086
+    ]
+  },
+  "method": "5th/95th sample quantiles (linear); lower-only for detail, two-sided for amplitude slope, upper-only otherwise",
+  "samples": [
+    {
+      "id": "hoh-trail",
+      "split": "calibration",
+      "sha256": "ad7dfc9c37532f4ce4414dd7bc91d06d3e58c9a11bc304a9c05b2c96b45236fd",
+      "metrics": {
+        "spectrum_slope": -1.3426806237243094,
+        "repeat_score": 0.06999745219945908,
+        "detail_1px_p20": 0.052255790680646896,
+        "detail_4px_p20": 0.054903312027454375,
+        "detail_12px_p20": 0.04979037791490555,
+        "black_clip": 0.0,
+        "white_clip": 0.0011342366536458333,
+        "channel_high_clip": 0.0054931640625,
+        "saturation_p95": 0.7187500596046448
+      }
+    },
+    {
+      "id": "paradise-meadow",
+      "split": "calibration",
+      "sha256": "12b46d261ac15c1978ba82108dff67edbc1818f6832af6074a0f41f55b06f450",
+      "metrics": {
+        "spectrum_slope": -1.0126520335386802,
+        "repeat_score": 0.06993930041790009,
+        "detail_1px_p20": 0.12843979001045228,
+        "detail_4px_p20": 0.0898225262761116,
+        "detail_12px_p20": 0.08239403814077377,
+        "black_clip": 0.00013152356902356902,
+        "white_clip": 0.033485900673400674,
+        "channel_high_clip": 0.13736979166666666,
+        "saturation_p95": 0.761904776096344
+      }
+    },
+    {
+      "id": "paradise-july",
+      "split": "calibration",
+      "sha256": "12f9821fe78f2f70d7c8a7a05e5284e9fb674494508688b8754be199ee47aea4",
+      "metrics": {
+        "spectrum_slope": -1.201702754082019,
+        "repeat_score": 0.09199275933094755,
+        "detail_1px_p20": 0.018884557485580447,
+        "detail_4px_p20": 0.01813372261822224,
+        "detail_12px_p20": 0.016110720112919807,
+        "black_clip": 2.7981733524355303e-05,
+        "white_clip": 0.029643848495702004,
+        "channel_high_clip": 0.06839295308022923,
+        "saturation_p95": 0.693548321723938
+      }
+    },
+    {
+      "id": "revelation-ferns",
+      "split": "calibration",
+      "sha256": "449191ab1457efb14de5056bf0df653d15340d5d3dfa753ff0dc02cd7b29dcae",
+      "metrics": {
+        "spectrum_slope": -1.005435499072664,
+        "repeat_score": 0.12976433891742717,
+        "detail_1px_p20": 0.055925439298152926,
+        "detail_4px_p20": 0.08900968432426452,
+        "detail_12px_p20": 0.07090459167957305,
+        "black_clip": 8.816189236111111e-05,
+        "white_clip": 0.0,
+        "channel_high_clip": 0.002434624565972222,
+        "saturation_p95": 1.0
+      }
+    },
+    {
+      "id": "redwood-fog",
+      "split": "calibration",
+      "sha256": "1f8dfefe126e24524599b9dc7a61fb1824fa21c70d335a2d9502ffea8712e97f",
+      "metrics": {
+        "spectrum_slope": -1.0213983991599096,
+        "repeat_score": 0.05748185142874718,
+        "detail_1px_p20": 0.06688467562198638,
+        "detail_4px_p20": 0.06445024609565735,
+        "detail_12px_p20": 0.08746069371700287,
+        "black_clip": 0.0028279622395833335,
+        "white_clip": 0.024325900607638888,
+        "channel_high_clip": 0.04684109157986111,
+        "saturation_p95": 0.7488584518432617
+      }
+    },
+    {
+      "id": "paradise-steps",
+      "split": "calibration",
+      "sha256": "f56789011c69dd0d9891f7c91cfe07d94c2abef77e705cc3301d9aacd6b769cd",
+      "metrics": {
+        "spectrum_slope": -1.0097028037240945,
+        "repeat_score": 0.20512737494494318,
+        "detail_1px_p20": 0.09486476927995682,
+        "detail_4px_p20": 0.09672887921333313,
+        "detail_12px_p20": 0.07831322997808457,
+        "black_clip": 0.0007225164081145585,
+        "white_clip": 0.00016314886634844869,
+        "channel_high_clip": 0.008050231205250597,
+        "saturation_p95": 0.692307710647583
+      }
+    },
+    {
+      "id": "oregon-forest",
+      "split": "holdout",
+      "sha256": "47462f6e61177317dccfa9561280fe179544a1a3d0c3434cc517a822db547700",
+      "metrics": {
+        "spectrum_slope": -0.7841755079223292,
+        "repeat_score": 0.07632186823847782,
+        "detail_1px_p20": 0.03137967586517334,
+        "detail_4px_p20": 0.0413101501762867,
+        "detail_12px_p20": 0.031308124959468844,
+        "black_clip": 0.0,
+        "white_clip": 0.0,
+        "channel_high_clip": 0.07181203039617487,
+        "saturation_p95": 0.555555522441864
+      }
+    },
+    {
+      "id": "paradise-december",
+      "split": "holdout",
+      "sha256": "7a161f6462d98d541034ea2d985ab9fbddc08519ac33e0f645694148aa939cf6",
+      "metrics": {
+        "spectrum_slope": -1.0301760193662846,
+        "repeat_score": 0.0822786262420635,
+        "detail_1px_p20": 0.002903048088774085,
+        "detail_4px_p20": 0.00640866132453084,
+        "detail_12px_p20": 0.015895377099514007,
+        "black_clip": 0.0016341332378223496,
+        "white_clip": 0.00017348674785100287,
+        "channel_high_clip": 0.00147743553008596,
+        "saturation_p95": 0.5107913613319397
+      }
+    }
+  ]
+}

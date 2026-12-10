@@ -94,6 +94,7 @@ function halton(index: number, base: number): number {
 }
 
 const DEBUG_VIEWS = ["", "normal", "albedo", "material", "position", "uv", "instance", "triangle", "geometric-normal", "gi", "gi-coverage", "ao", "emission", "depth", "motion", "decals", "roughness", "metalness", "occlusion", "opacity"];
+const LOOK_DATA_VIEWS = ["look-depth-ao", "look-instance", "look-material"];
 
 /** The upscaler that turns the render-resolution frame into the output image: DLSS (NVIDIA RTX), FSR (any GPU), the engine's own TAA, or none. */
 export type Upscaler = "dlss" | "fsr" | "taa" | "off";
@@ -225,11 +226,12 @@ export class Renderer {
     }
     /**
      * Debug view (PLAN 4.10): "" (final image), "normal", "albedo", "material" (roughness, metalness, occlusion), "position",
-     * "uv", "instance", "triangle", "geometric-normal", "gi" (probe light), "gi-coverage", "ao", "emission", "depth", "motion", "decals",
+     * "uv", "instance", "triangle", "geometric-normal", "gi" (probe light), "gi-coverage", "ao", "emission", "depth", "motion", "decals", "clay" (18% linear opaque albedo),
      * "roughness", "metalness", "occlusion" (material occlusion), "opacity" (base color alpha). The first renderer also exposes it as the
      * parameter `render.debug` (`nova ctl set render.debug=normal`; `off` clears it).
      */
     debugView = (renderConfig.extra.debugView as string | undefined) ?? "";
+    private readonly lookData = LOOK_DATA_VIEWS.indexOf(String(renderConfig.extra.debugView)) + 1;
     /** Cull instances outside the camera frustum on the GPU (turn off to measure the cost of drawing everything). */
     frustumCulling = true;
     readonly info: RendererInfo = { frame: 0, drawCalls: 0, triangles: 0, instances: 0, culled: 0, lights: 0, materials: 0 };
@@ -588,9 +590,9 @@ export class Renderer {
                 options: { description: "raster | hybrid | pt | reference (hybrid, pt and reference need DXR 1.1)" } },
             { name: "render.debug", get: () => this.debugView || "off", set: (v: string) => {
                 const view = v === "off" || v === "none" ? "" : v;
-                if (view !== "" && !DEBUG_VIEWS.includes(view)) throw new NovaError("NV-CTL-0001", `render.debug: unknown view '${v}'. Views: off, ${DEBUG_VIEWS.filter(Boolean).join(", ")}`);
+                if (view !== "" && !DEBUG_VIEWS.includes(view) && view !== "clay") throw new NovaError("NV-CTL-0001", `render.debug: unknown view '${v}'. Views: off, clay, ${DEBUG_VIEWS.filter(Boolean).join(", ")}`);
                 this.debugView = view;
-            }, options: { description: `debug view: off, ${DEBUG_VIEWS.filter(Boolean).join(", ")}` } },
+            }, options: { description: `debug view: off, clay, ${DEBUG_VIEWS.filter(Boolean).join(", ")}` } },
             { name: "render.denoiser", get: () => this.denoiser, set: (v: string) => {
                 if (v !== "auto" && v !== "rr" && v !== "nrd") throw new NovaError("NV-CTL-0001", `render.denoiser: expected auto, rr or nrd, got '${v}'`);
                 this.denoiser = v;
@@ -900,6 +902,9 @@ export class Renderer {
     render(scene: Scene, camera: Camera): void {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
         this.updateDynamicResolution();   // before anything of this frame is recorded: reallocated targets must not be used by commands already recorded
+        if (this.lookData && (this.modeName !== "raster" || this.upscaling || this.hdrOutput)) {
+            throw new NovaError("NV-RENDER-0001", "look data needs SDR raster at output resolution");
+        }
         this.atmosphereState?.beforeRender();
         this.prepare(scene, camera);
         this.graph.execute();
@@ -948,7 +953,8 @@ export class Renderer {
             cull: "none", depthTest: true, depthWrite: true, depthCompare: "greater", instanceInput: true, name: "nova visibility",
         });
         this.resolvePipelines.clear();
-        this.tonemapPipeline = createComputePipeline({ file: "nova/tonemap.slang", entry: "main", name: "nova tonemap" });
+        this.tonemapPipeline = createComputePipeline({ file: "nova/tonemap.slang", entry: "main", name: "nova tonemap",
+            ...(this.lookData ? { defines: ["NOVA_LOOK_DATA"] } : {}) });
         this.dfgPipeline = createComputePipeline({ file: "nova/dfg.slang", entry: "main", name: "nova dfg" });
         this.cullPipeline = createComputePipeline({ file: "nova/cull.slang", entry: "cull", name: "nova cull" });
         this.cullResetPipeline = createComputePipeline({ file: "nova/cull.slang", entry: "reset", name: "nova cull reset" });
@@ -1453,7 +1459,7 @@ export class Renderer {
         f.set(env && scene.backgroundEnvironment ? [0, 0, 0, 2] : bg ? [bg.r, bg.g, bg.b, 1] : [0, 0, 0, 0], 108);
         u[112] = lightCount;
         u[113] = this.frameIndex;
-        u[114] = Math.max(0, DEBUG_VIEWS.indexOf(this.debugView));
+        u[114] = this.lookData || Math.max(0, DEBUG_VIEWS.indexOf(this.debugView));
         f[115] = time.elapsed;
         f.set([this.surfaceWeather.wetness, this.surfaceWeather.snow, this.surfaceWeather.rain, 0], 120);
         this.frameBuffer = growBuffer(this.frameBuffer, f.byteLength, "nova frame", FRAME_DATA_FLOATS * 4);
@@ -1626,6 +1632,7 @@ export class Renderer {
     }
 
     private runSky(): void {
+        if (this.lookData) return;
         const atmosphere = this.atmosphereState;
         if (!atmosphere?.enabled || this.modeName === "reference") return;
         atmosphere.drawSky({ target: this.hdr, depth: this.depth, frame: this.frameBuffer!, exposure: this.exposureState, size: [this.renderWidth, this.renderHeight] });
@@ -1808,7 +1815,9 @@ export class Renderer {
         const traceSkin = (this.hasSkinModel || this.hasEye) && this.hairTracing.skin && mode !== "pt";
         const traceBudgeted = (traceHair || traceSkin) && this.hairTracing.budgeted;
         const variant = `${mode === "raster" ? "raster" : mode === "hybrid" ? "hybrid" : "pt"}${this.hasHair ? "+hair" : ""}${traceHair ? "+ht" : ""}${traceSkin ? "+st" : ""}${traceBudgeted ? "+tb" : ""}${this.hasEye ? "+eye" : ""}${this.hasSkinModel ? "+skin" : ""}${this.localLightsSeen ? "+lights" : ""}${this.localShadowsSeen ? "+ls" : ""}${this.causticsSeen ? "+caustic" : ""}${this.virtualGeometrySeen ? "+vg" : ""}${this.decalsSeen ? "+decal" : ""}${this.ssrSeen ? "+ssr" : ""}${this.glassSeen ? "+glass" : ""}${this.chainOffSeen ? "+chain0" : ""}${this.resources.hasVirtualSlots ? "+vt" : ""}`;
-        let pipeline = this.resolvePipelines.get(variant);
+        const clay = this.debugView === "clay";
+        const key = this.lookData ? `${variant}+look-data` : clay ? `${variant}+clay` : variant;
+        let pipeline = this.resolvePipelines.get(key);
         if (!pipeline) {
             const defines = SceneAccel.supported ? ["NOVA_RT"] : [];
             if (mode === "raster") defines.push("NOVA_RASTER");
@@ -1825,8 +1834,10 @@ export class Renderer {
             if (!this.ssrSeen) defines.push("NOVA_NO_SSR");
             if (!this.glassSeen) defines.push("NOVA_NO_GLASS");
             if (!this.chainOffSeen) defines.push("NOVA_NO_CHAIN_OFF");
-            pipeline = createComputePipeline({ file: "nova/resolve.slang", entry: "main", name: `nova resolve (${variant})`, defines });
-            this.resolvePipelines.set(variant, pipeline);
+            if (clay) defines.push("NOVA_CLAY");
+            if (this.lookData) defines.push("NOVA_LOOK_DATA");
+            pipeline = createComputePipeline({ file: "nova/resolve.slang", entry: "main", name: `nova resolve (${key})`, defines });
+            this.resolvePipelines.set(key, pipeline);
         }
         return pipeline;
     }
@@ -1860,7 +1871,7 @@ export class Renderer {
 
     /** Whether the screen space subsurface scattering runs this frame (raster and hybrid modes, a scene with skin materials). */
     private get sssActive(): boolean {
-        return this.subsurface.enabled && this.hasSkin && this.hasGeometry && (this.modeName === "raster" || (this.modeName === "hybrid" && !!this.hybridTargets));
+        return !this.lookData && this.subsurface.enabled && this.hasSkin && this.hasGeometry && (this.modeName === "raster" || (this.modeName === "hybrid" && !!this.hybridTargets));
     }
 
     /** Blurs the irradiance of the skin pixels and adds it to the image (raster) or to the diffuse signal the denoiser takes (hybrid). */
@@ -1940,6 +1951,7 @@ export class Renderer {
     }
 
     private runForward(): void {
+        if (this.lookData) return;
         this.drawForward();
         if (this.ssrActive) this.ssr.capture(this.hdr, this.linearClamp);
     }
@@ -2024,7 +2036,7 @@ export class Renderer {
     }
 
     private runTaa(): void {
-        if (this.modeName === "reference") return;
+        if (this.lookData || this.modeName === "reference") return;
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr") {
             this.runUpscale();
             return;
@@ -2051,7 +2063,7 @@ export class Renderer {
     }
 
     /** True when the scene is rendered with a sub-pixel jitter and accumulated over frames. */
-    private get temporal(): boolean { return this.antialiasing === "taa" && this.modeName !== "reference"; }
+    private get temporal(): boolean { return !this.lookData && this.antialiasing === "taa" && this.modeName !== "reference"; }
     private get temporalPass(): boolean { return this.modeName !== "reference" && (this.temporal || this.upscaling); }
     /** Number of distinct jitter offsets: enough samples per output pixel for the upscale ratio (8 x ratio^2, at least 16). */
     private get jitterPhases(): number { const r = this.width / this.renderWidth; return Math.max(16, Math.ceil(8 * r * r)); }
@@ -2065,6 +2077,7 @@ export class Renderer {
     }
 
     private runExposure(): void {
+        if (this.lookData) return;
         if (!this.autoExposure) {
             this.exposureReset = true;
             return;
@@ -2079,6 +2092,7 @@ export class Renderer {
     }
 
     private runUi(): void {
+        if (this.lookData) return;
         if (!this.uiLayer || !this.uiPipeline) return;
         this.uiPipeline.dispatchThreads({ scene: this.hudlessTarget(false), ui: this.uiLayer, output: this.canvas.uav, size: [this.width, this.height], outputMode: 0, paperWhiteNits: 203 }, [this.width, this.height]);
         if (this.canvasHdr) {
@@ -2121,6 +2135,7 @@ export class Renderer {
     }
 
     private runEffects(): void {
+        if (this.lookData) return;
         if (this.modeName === "reference" || !this.hasGeometry || !this.effects.effects.some((e) => e.enabled)) return;
         this.bindFog();
         const early = this.hazePrefix;   // already ran, in the forward pass, when the frame has blended objects
@@ -2159,6 +2174,7 @@ export class Renderer {
     }
 
     private runPost(): void {
+        if (this.lookData) return;
         this.postResult = null;
         if (!this.post.effects.some((e) => e.enabled)) return;
         const input = this.sceneColor;
@@ -2171,7 +2187,7 @@ export class Renderer {
         const source = this.postResult ?? this.sceneColor;
         const mode = t === NoToneMapping || t === LinearToneMapping ? 0 : t === AgXToneMapping ? 2 : t === NeutralToneMapping ? 3 : t === ACES2ToneMapping ? 4 : 1;
         this.tonemapPipeline.dispatchThreads({
-            input: source, output: (this.uiLayer ? this.hudlessTarget(false) : this.canvas).uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, peakNits: 203, frame: this.modeName === "reference" ? 0 : this.frameIndex,
+            input: source, output: (this.uiLayer && !this.lookData ? this.hudlessTarget(false) : this.canvas).uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, peakNits: 203, frame: this.modeName === "reference" ? 0 : this.frameIndex,
         }, [this.width, this.height]);
         if (this.canvasHdr) {
             // scRGB (linear Rec.709, 1.0 = 80 nits) for the HDR display path and the EXR screenshot, or HDR10 PQ code values of Rec.2020 (hdr=pq).

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "cohort": "north-american-nature-sdr",
+  "verified": "2026-12-10",
+  "sources": [
+    {"id": "hoh-trail", "split": "calibration", "credit": "NPS Photo", "license": "US government public domain", "page": "https://www.nps.gov/olym/planyourvisit/visiting-the-hoh.htm", "image": "https://www.nps.gov/olym/planyourvisit/images/Hoh_trail_Trees-250.jpg"},
+    {"id": "paradise-meadow", "split": "calibration", "credit": "NPS/M. Larson Photo", "license": "US government public domain", "page": "https://www.nps.gov/mora/planyourvisit/paradise.htm", "image": "https://www.nps.gov/mora/planyourvisit/images/Paradise-Wildflower-Meadow_NPSPhoto_webtop.jpeg"},
+    {"id": "paradise-july", "split": "calibration", "credit": "NPS Photo", "license": "US government public domain", "page": "https://www.nps.gov/mora/planyourvisit/paradise.htm", "image": "https://www.nps.gov/common/uploads/pwr/park/mora/8E424516-D186-DB59-22723258ADBC7E03/8E424516-D186-DB59-22723258ADBC7E03.jpg?autorotate=false&format=webp&maxHeight=1020&maxWidth=1300"},
+    {"id": "revelation-ferns", "split": "calibration", "credit": "NPS Photo / Steve Olson", "license": "US government public domain", "page": "https://www.nps.gov/places/revelationtrail.htm", "image": "https://www.nps.gov/common/uploads/cropped_image/primary/EEEBCF9A-0B67-4D37-092EE1FD815890E9.jpg?mode=crop&quality=90&width=1600"},
+    {"id": "redwood-fog", "split": "calibration", "credit": "NPS Photo / James Tiffany", "license": "US government public domain", "page": "https://www.nps.gov/places/lady-bird-johnson-nature-trail-stop-6.htm", "image": "https://www.nps.gov/common/uploads/cropped_image/primary/68BCBA27-9E85-51D2-A0E9FBFD75FADA51.jpeg?mode=crop&quality=90&width=1600"},
+    {"id": "paradise-steps", "split": "calibration", "credit": "NPS Photo", "license": "US government public domain", "page": "https://www.nps.gov/mora/planyourvisit/paradise.htm", "image": "https://www.nps.gov/mora/planyourvisit/images/ParadiseTrails_2019_still_web.jpeg"},
+    {"id": "oregon-forest", "split": "holdout", "credit": "Ed Arnett, CFER / USGS", "license": "Public Domain (USGS item statement)", "page": "https://www.usgs.gov/media/images/managed-forest-landscape", "image": "https://d9-wret.s3.us-west-2.amazonaws.com/assets/palladium/production/s3fs-public/thumbnails/image/managed%20landscape%201.jpeg"},
+    {"id": "paradise-december", "split": "holdout", "credit": "NPS Photo", "license": "US government public domain", "page": "https://www.nps.gov/mora/planyourvisit/paradise.htm", "image": "https://www.nps.gov/common/uploads/pwr/park/mora/8E2516D3-B8A1-81B9-2DC47740462B454E/8E2516D3-B8A1-81B9-2DC47740462B454E.jpg?autorotate=false&format=webp&maxHeight=1020&maxWidth=1300"}
+  ]
+}

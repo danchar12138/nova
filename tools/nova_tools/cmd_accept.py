@@ -414,6 +414,12 @@ def machine_description(ctx):
 
 
 def main(args):
+    if args.phase.upper() == "V1":
+        from .accept_v1 import main as accept_look
+        return accept_look(args.look_ai_baseline)
+    if args.look_ai_baseline:
+        log("--look-ai-baseline is only for nova accept V1")
+        return summary("accept", "usage-error", EXIT_USAGE)
     try:
         number, short, padded = phase_info(args.phase)
     except AttributeError:

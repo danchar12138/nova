@@ -45,6 +45,7 @@
 | `nova ctl [--project <dir>] <方法> [key=value]` | 控制正在运行的游戏：eval、screenshot、capture、time.*、param.*、scene.*、perf.get、state.hash…（`nova ctl list`；详见 `docs/architecture/ctl.md`）。`nova ctl set <名>=<值> ...` 是 `param.set` 的简写；渲染器的设置是参数 `render.*`（`render.mode=pt`、`render.debug=normal`、`render.gi/ao/ssr/fog/rtShadows/...`，`nova ctl param.list` 列出全部） |
 | `nova test [<项目>] [--filter X] [--golden] [--update-golden]` | C++ 单元测试、项目的 TS 测试（`nova/test`）、FLIP 黄金图 |
 | `nova record <项目> frames=N` | PNG 序列 + 连续帧拼图 + H.264 `video.mp4`（`build/<配置>/bin/nova_mp4.exe`，Windows Media Foundation 编码，源码 `tools/mp4`，不需要 ffmpeg；PATH 上有 ffmpeg 时改用它） |
+| `nova shots <项目> [--plan FILE]` / `nova look <图片或截图清单> [--ref 图]` | 固定机位成片、灰模和诊断数据；按区域测量、与参考图做统计对比。见 [标准机位与画质测量](docs/howto/shots-and-look.md) |
 | `nova bench <项目> [runs=3] [frames=300] [windowed=1]` | 帧时间分布、各 pass GPU 耗时、显存；`windowed=1` 在真实窗口里运行并报告渲染帧率、显示帧率（帧生成）和 Reflex 延迟 |
 | `nova review <项目> [frames=120] [--strict] [--no-run]` | 评审：静态扫描 TS 和 nova.json，再无头运行 N 帧，读帧时间、各 pass 耗时、`accelStats`、显存、验证错误、日志警告和场景统计，报告慢和丑的地方：每条有 id、严重度（error/warn/info）、原因、可抄的修法和文档链接（上千个独立 Mesh、会变化的实例集没设 `traced = false`、没调 `applyQuality`/没有帧预算、4K 不用超分、没有天空和阴影、`Math.random`、每帧 `new Vector3`、大贴图、缺测试/黄金图/回放……）。退出码恒为 0，`--strict` 时有 error 或 warn 为 3；最后一行 JSON。见 `docs/howto/top-quality-and-performance.md` |
 | `nova cook <项目> [资源...] [scale=x]` | 把项目里的 glTF（以及源码里写到的 `bench:` 资源）烘焙进 `.nova/cache`；按内容哈希增量，无改动时只做哈希（约 10 ms）；最后一行 JSON 含每个文件的状态和验证发现 |

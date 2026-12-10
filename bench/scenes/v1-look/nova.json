@@ -1,0 +1,5 @@
+{
+  "name": "v1-look",
+  "entry": "src/main.ts",
+  "window": {"width": 960, "height": 540, "title": "V1 look diagnostics"}
+}

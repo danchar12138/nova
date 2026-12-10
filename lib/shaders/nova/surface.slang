@@ -58,6 +58,9 @@ struct SurfaceSample
     float2 motion;         // uv units, previous = current + motion
     uint instanceFlags;
     uint materialFlags;    // MaterialData.flags (bit 1: unlit)
+#ifdef NOVA_LOOK_DATA
+    uint materialIndex;
+#endif
     uint instanceId;       // visibility x
     uint triangle;         // visibility y
     float2 uv;
@@ -250,6 +253,9 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     o.viewDir = viewDir;
     o.instanceFlags = inst.flags;
     o.materialFlags = m.flags;
+#ifdef NOVA_LOOK_DATA
+    o.materialIndex = inst.material;
+#endif
     o.instanceId = vis.x;
     o.triangle = vis.y;
     o.uv = uv;

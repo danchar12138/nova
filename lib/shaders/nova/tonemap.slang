@@ -269,6 +269,10 @@ void main(uint3 id : SV_DispatchThreadID)
     if (id.x >= p.size.x || id.y >= p.size.y)
         return;
     float3 hdr = max(p.input.Load(int3(id.xy, 0)).rgb, 0.0);
+#ifdef NOVA_LOOK_DATA
+    p.output[id.xy] = float4(hdr, 1.0);
+    return;
+#endif
     float3 mapped;
     if (p.mode == 1) mapped = acesHill(hdr);
     else if (p.mode == 2) mapped = agx(hdr);

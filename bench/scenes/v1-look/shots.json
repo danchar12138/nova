@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "shots": [
+    {"id": "path", "view": "path", "role": "hero", "subject": [0.27, 0.28, 0.39, 0.57],
+     "vertical_fov_deg": 55, "scale_checks": [{"name": "cone crown", "pick": [0.33, 0.44], "expected_m": 2.8}]},
+    {"id": "hill", "view": "hill", "role": "hero"},
+    {"id": "wide", "view": "wide", "role": "establishing"},
+    {"id": "eye", "view": "eye", "role": "eye-level"},
+    {"id": "tiles", "view": "tiles", "role": "detail"},
+    {"id": "backlit", "view": "backlit", "role": "backlit"},
+    {"id": "high-sun", "view": "high-sun", "role": "alternate-light"}
+  ]
+}
