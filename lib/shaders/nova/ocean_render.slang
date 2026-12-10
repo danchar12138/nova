@@ -4,6 +4,11 @@
 // With the camera below the surface the whole image gets the underwater absorption and scattering and the surface seen from below (Snell's window).
 import nova.common;
 import nova.envlight;
+#ifdef NOVA_OCEAN_SHADOWS
+import nova.rtscene;
+import nova.pbr;
+import nova.shadowdata;
+#endif
 
 struct OceanParams
 {
@@ -31,10 +36,13 @@ struct Params
     DescriptorHandle<StructuredBuffer<EnvData>> env;
     DescriptorHandle<SamplerState> samp;   // linear, repeat
     uint2 size;
+#ifdef NOVA_OCEAN_SHADOWS
+    DescriptorHandle<StructuredBuffer<uint>> scene;
+#endif
 };
 ConstantBuffer<Params> p : register(b0);
 
-static const float kPi = 3.14159265358979;
+static const float kOceanPi = 3.14159265358979;
 
 float3 displacementAt(OceanParams o, float2 xz, float lod)
 {
@@ -80,6 +88,120 @@ float oceanCaustic(Texture3D<float> map, float2 xz, float depth, float2 camera, 
     return lerp(1.0, map.SampleLevel(samp, float3(uv, (slice + 0.5) / 8.0), 0), coverage);
 }
 
+#ifdef NOVA_OCEAN_SHADOWS
+// Replace the original, air-side direct sun term with the transmitted sun. The HDR input already contains indirect light and emission.
+float3 receiverSunDelta(FrameData f, OceanParams o, float3 position, float3 viewRay, uint2 pixel)
+{
+    float below = o.sea.x - position.y;
+    if (below < 0.0)
+        return float3(0, 0, 0);
+    StructuredBuffer<uint> table = p.scene;
+    RtScene sc;
+    sc.tlas = DescriptorHandle<RaytracingAccelerationStructure>(uint2(table[0], 0));
+    sc.instances = DescriptorHandle<StructuredBuffer<InstanceData>>(uint2(table[1], 0));
+    sc.materials = DescriptorHandle<StructuredBuffer<MaterialData>>(uint2(table[2], 0));
+    sc.env = p.env;
+    sc.lights = DescriptorHandle<StructuredBuffer<LightData>>(uint2(0, 0));
+    sc.linearClamp = DescriptorHandle<SamplerState>(uint2(table[4], 0));
+    // The depth buffer locates the visible receiver. A short local query recovers its material and interpolated normals.
+    Rng rng = makeRng(pixel, f.frameIndex);
+    HitInfo hit;
+    float tolerance = max(0.02, length(position - f.cameraPosition.xyz) * 2e-5);
+    float3 direction = normalize(viewRay);
+    if (!traceClosest(sc, position - direction * tolerance, direction, tolerance * 2.0, rng, hit))
+        return float3(0, 0, 0);
+    SurfaceHit h = shadeAt(sc, hit, direction);
+    if (h.unlit || h.backface)
+        return float3(0, 0, 0);
+    Texture2D<float4> dfg = DescriptorHandle<Texture2D<float4>>(uint2(table[3], 0));
+    BsdfInputs bs = makeBsdf(h.s, -direction, dfg, sc.linearClamp);
+    float3 sun = f.sunDirection.xyz;
+    float3 transmitted = refract(-sun, float3(0, 1, 0), 1.0 / 1.33);
+    float cosT = max(-transmitted.y, 1e-4);
+    float eta = 1.0 / 1.33;
+    float rs = (eta * sun.y - cosT) / (eta * sun.y + cosT);
+    float rp = (sun.y - eta * cosT) / (sun.y + eta * cosT);
+    float transmittance = 1.0 - 0.5 * (rs * rs + rp * rp);
+    float focus = oceanCaustic(p.causticMap, h.position.xz, below, f.cameraPosition.xz, o.view.z, sun, p.samp);
+    float3 flux = f.sunRadiance.rgb * (sun.y * transmittance / cosT) * focus * exp(-o.absorb.rgb * below / cosT);
+    bool receiveShadow = (sc.instances[hit.instance].flags & kInstanceReceiveShadow) != 0u;
+    float3 rayOrigin = offsetOrigin(h.position, h.s.geometricNormal);
+    float3 direct = float3(0, 0, 0);
+    if (dot(h.s.geometricNormal, -transmitted) > 0.0 &&
+        (!receiveShadow || !occludedMask(sc, rayOrigin, -transmitted, max(below / cosT - tolerance, 0.0), 2u, rng)))
+        direct = evalDirect(bs, -transmitted, flux);
+    bool pathTraced = (table[6] & 2u) != 0u;
+    bool raySun = (table[6] & 1u) != 0u;
+    float3 originalDirection = sun;
+    float3 visibilityDirection = sun;
+    if (pathTraced || (raySun && receiveShadow))
+    {
+        Rng solarRng = makeRng(pixel, f.frameIndex * 5u + 3u);
+        float3 tangent, bitangent;
+        orthonormalBasis(sun, tangent, bitangent);
+        float cosTheta = 1.0 - nextFloat(solarRng) * (1.0 - cos(max(f.sunDirection.w, 1e-4)));
+        float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+        float phi = 2.0 * kOceanPi * nextFloat(solarRng);
+        visibilityDirection = normalize(tangent * (sinTheta * cos(phi)) + bitangent * (sinTheta * sin(phi)) + sun * cosTheta);
+        if (pathTraced) originalDirection = visibilityDirection;
+    }
+    float visibility = 1.0;
+    if (pathTraced || (receiveShadow && raySun))
+        visibility = occludedMask(sc, rayOrigin, visibilityDirection, 1e6, pathTraced ? 0xffu : 2u, rng) ? 0.0 : 1.0;
+    if (receiveShadow && table[5] != kInvalid)
+    {
+        StructuredBuffer<ShadowData> shadow = DescriptorHandle<StructuredBuffer<ShadowData>>(uint2(table[5], 0));
+        ShadowData sd = shadow[0];
+        float viewDepth = -mul(f.view, float4(h.position, 1.0)).z;
+        if (raySun)
+            visibility *= sunShadowLite(sd, h.position, h.s.geometricNormal, viewDepth, float2(pixel), f.frameIndex);
+        else if (!pathTraced)
+        {
+            visibility = sunShadow(sd, h.position, h.s.geometricNormal, viewDepth, float2(pixel), f.frameIndex, f.sunDirection.w);
+            EnvData env = p.env[0];
+            if (visibility > 0.0 && sd.extra.x > 0.0 && env.linearDepth != kInvalid)
+            {
+                Texture2D<float> depth = DescriptorHandle<Texture2D<float>>(uint2(env.linearDepth, 0));
+                visibility *= contactShadow(depth, f, h.position, h.s.geometricNormal, sun, sd.extra.x, sd.extra.y, float2(pixel));
+            }
+        }
+    }
+    float3 original = dot(h.s.geometricNormal, originalDirection) > 0.0 ? evalDirect(bs, originalDirection, f.sunRadiance.rgb) * visibility : float3(0, 0, 0);
+    return (direct - original) * o.shore.z;
+}
+
+// Receiver pass: the transmitted-sun correction of every pixel whose visible surface lies below the sea level, zero elsewhere. It runs as its own dispatch so the
+// ray query and BRDF code stay out of the register budget of the (full screen) water shader; `main` only reads the result.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void receivers(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= p.size.x || id.y >= p.size.y)
+        return;
+    OceanParams o = p.ocean[0];
+    FrameData f = p.frame[0];
+    float3 result = float3(0, 0, 0);
+    Texture2D<float> depthTex = p.linearDepth;
+    float sceneDepth = depthTex.Load(int3(id.xy, 0));
+    bool causticsOn = o.shore.z > 0.0 && f.sunDirection.y > 0.001 && any(f.sunRadiance.rgb > 0.0);
+    if (causticsOn && sceneDepth > 0.0)
+    {
+        float2 ndc = (float2(id.xy) + 0.5 - f.jitter.xy) / float2(p.size) * float2(2, -2) + float2(-1, 1);
+        float3 ray = mul(float3(ndc.x / o.view.x, ndc.y / o.view.y, -1.0), (float3x3)f.view);   // linear depth is along the view axis: position = origin + ray * depth
+        float3 q = f.cameraPosition.xyz + ray * sceneDepth;
+        if (q.y <= o.sea.x)
+            result = receiverSunDelta(f, o, q, ray, id.xy);
+    }
+    p.output[id.xy] = float4(result, 0);
+}
+
+float3 receiverDelta(uint2 pixel)
+{
+    Texture2D<float4> delta = DescriptorHandle<Texture2D<float4>>(uint2(p.scene[7], 0));
+    return delta.Load(int3(pixel, 0)).rgb;
+}
+#endif
+
 float hash12(float2 p2)
 {
     float3 p3 = frac(float3(p2.xyx) * 0.1031);
@@ -98,7 +220,7 @@ float3 skyRadiance(EnvData e, FrameData f, float3 dir, float roughness)
 {
     if (e.present != 0)
         return envSpecular(e, dir, roughness);
-    return f.background.rgb + f.ambient.rgb * (1.0 / kPi);
+    return f.background.rgb + f.ambient.rgb * (1.0 / kOceanPi);
 }
 
 [shader("compute")]
@@ -113,7 +235,7 @@ void main(uint3 id : SV_DispatchThreadID)
     OceanParams o = p.ocean[0];
     FrameData f = p.frame[0];
     EnvData e = p.env[0];
-    float2 ndc = (float2(id.xy) + 0.5) / float2(p.size) * float2(2, -2) + float2(-1, 1);
+    float2 ndc = (float2(id.xy) + 0.5 - f.jitter.xy) / float2(p.size) * float2(2, -2) + float2(-1, 1);
     float3 dirView = normalize(float3(ndc.x / o.view.x, ndc.y / o.view.y, -1.0));
     float3 d = normalize(mul(dirView, (float3x3)f.view));
     float3 origin = f.cameraPosition.xyz;
@@ -125,7 +247,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 sunDir = f.sunDirection.xyz;
     float3 sunRad = f.sunRadiance.rgb;
     bool causticsOn = o.shore.z > 0.0 && sunDir.y > 0.001 && any(sunRad > 0.0);
-    float3 skyAmbient = e.present != 0 ? envIrradiance(e, float3(0, 1, 0)) : f.ambient.rgb * (1.0 / kPi);
+    float3 skyAmbient = e.present != 0 ? envIrradiance(e, float3(0, 1, 0)) : f.ambient.rgb * (1.0 / kOceanPi);
     float3 absorb = o.absorb.rgb;
     float pixelAngle = 2.0 / (o.view.y * float(p.size.y));
 
@@ -170,7 +292,7 @@ void main(uint3 id : SV_DispatchThreadID)
     {
         // The camera is below the surface: absorption and scattering along the view ray, the surface seen from below.
         float depthCam = sea - origin.y;
-        float3 lightIn = (skyAmbient * 1.4 + sunRad * (max(sunDir.y, 0.0) / kPi) * 0.5) * exp(-absorb * depthCam * 0.7);
+        float3 lightIn = (skyAmbient * 1.4 + sunRad * (max(sunDir.y, 0.0) / kOceanPi) * 0.5) * exp(-absorb * depthCam * 0.7);
         float cap = o.misc.y;
         float path = min(tScene, cap);
         bool surfaceVisible = hitSurface && d.y > 0.0 && t < tScene;
@@ -192,11 +314,15 @@ void main(uint3 id : SV_DispatchThreadID)
         if (causticsOn && sceneDepth > 0.0 && !surfaceVisible)
         {
             float3 Q = origin + d * tScene;
+#ifdef NOVA_OCEAN_SHADOWS
+            lit = max(lit + receiverDelta(id.xy) * exposure, 0.0);
+#else
             float below = max(sea - Q.y, 0.0);
             float legacy = causticPattern(Q.xz, o.view.w, o.shore.w) * 4.0;
             float focus = oceanCaustic(causticTex, Q.xz, below, origin.xz, o.view.z, sunDir, p.samp);
             float cs = (legacy + (focus - 1.0)) * o.shore.z * exp(-absorb.g * below) * saturate(sunDir.y * 3.0);
             lit *= max(1.0 + cs, 0.0);
+#endif
         }
         color.rgb = lit * Tr + inscatter * exposure;
         p.output[id.xy] = color;
@@ -227,7 +353,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 H = normalize(sunDir + V);
     float NoH = saturate(dot(N, H)), NoL = saturate(dot(N, sunDir));
     float dd = NoH * NoH * (a2 - 1.0) + 1.0;
-    float D = a2 / (kPi * dd * dd);
+    float D = a2 / (kOceanPi * dd * dd);
     float VoH = saturate(dot(V, H));
     float Fs = 0.02 + 0.98 * pow(1.0 - VoH, 5.0);
     float3 glint = sunRad * (D * Fs * 0.25 / NoV) * step(0.0, sunDir.y);
@@ -238,7 +364,7 @@ void main(uint3 id : SV_DispatchThreadID)
     int2 refrPix = int2((uv + offset) * float2(p.size));
     refrPix = clamp(refrPix, int2(0, 0), int2(p.size) - 1);
     float refrScene = depthTex.Load(int3(refrPix, 0));
-    float2 refrNdc = (float2(refrPix) + 0.5) / float2(p.size) * float2(2, -2) + float2(-1, 1);
+    float2 refrNdc = (float2(refrPix) + 0.5 - f.jitter.xy) / float2(p.size) * float2(2, -2) + float2(-1, 1);
     float3 refrDirView = float3(refrNdc.x / o.view.x, refrNdc.y / o.view.y, -1.0);
     bool useRefracted = refrScene <= 0.0 || refrScene * length(refrDirView) > t;
     float3 behind = useRefracted ? inputTex.Load(int3(refrPix, 0)).rgb : color.rgb;
@@ -248,14 +374,18 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 Q = useRefracted ? origin + mul(refrDirView, (float3x3)f.view) * refrScene : origin + d * tScene;
         if (Q.y <= sea)
         {
+#ifdef NOVA_OCEAN_SHADOWS
+            behind = max(behind + receiverDelta(useRefracted ? uint2(refrPix) : id.xy) * exposure, 0.0);
+#else
             float below = sea - Q.y;
             float legacy = causticPattern(Q.xz, o.view.w, o.shore.w) * 4.0;
             float focus = oceanCaustic(causticTex, Q.xz, below, origin.xz, o.view.z, sunDir, p.samp);
             float cs = (legacy + (focus - 1.0)) * o.shore.z * exp(-absorb.g * below) * saturate(sunDir.y * 3.0);
             behind *= max(1.0 + cs, 0.0);
+#endif
         }
     }
-    float3 bodyLight = skyAmbient * 0.8 + sunRad * (max(sunDir.y, 0.0) / kPi) * 0.5;
+    float3 bodyLight = skyAmbient * 0.8 + sunRad * (max(sunDir.y, 0.0) / kOceanPi) * 0.5;
     float3 body = o.scatter.rgb * bodyLight * (1.0 - Tr) * exposure;
     // Subsurface glow through thin crests lit from behind.
     float crest = saturate((P.y - sea) * 0.8 + 0.1);
@@ -269,7 +399,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float foamNoise = noise2(fx * 1.7 + o.view.w * 0.3) * 0.6 + noise2(fx * 5.3 - o.view.w * 0.5) * 0.4;
     float shoreFoam = (1.0 - smoothstep(0.0, o.shore.x, verticalDepth)) * smoothstep(0.25, 0.75, foamNoise + 0.15 * (1.0 - verticalDepth / max(o.shore.x, 0.01)));
     float foamMask = saturate(foam * o.absorb.w * (0.5 + foamNoise) + shoreFoam);
-    float3 foamColor = (skyAmbient * 0.9 + sunRad * (NoL / kPi) * 0.8) * o.misc.w * exposure;
+    float3 foamColor = (skyAmbient * 0.9 + sunRad * (NoL / kOceanPi) * 0.8) * o.misc.w * exposure;
     water = lerp(water, foamColor, foamMask * 0.9);
 
     // Fade into the scene where the water gets very shallow (no hard edge at the shore line).

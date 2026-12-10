@@ -91,6 +91,22 @@ void splat(uint3 id : SV_DispatchThreadID)
     float3 d = refract(-sun, n, kEta);
     if (d.y > -1e-3)
         return;
+#ifdef NOVA_OCEAN_SHADOWS
+    RayDesc waterRay;
+    waterRay.Origin = entry + d * 0.002;
+    waterRay.Direction = d;
+    waterRay.TMin = 0.0;
+    waterRay.TMax = max(64.0 + disp.y * p.waveScale, 0.0) / -d.y;
+    RayQuery<RAY_FLAG_NONE> waterQuery;
+    waterQuery.TraceRayInline(sc.tlas, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 2u, waterRay);
+    while (waterQuery.Proceed())
+    {
+        if (waterQuery.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+            acceptCandidate(sc, waterQuery.CandidateInstanceID(), waterQuery.CandidatePrimitiveIndex(), waterQuery.CandidateTriangleBarycentrics(), rng))
+            waterQuery.CommitNonOpaqueTriangleHit();
+    }
+    float blockerDistance = waterQuery.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? waterQuery.CommittedRayT() : 1e30;
+#endif
     float3 flat = refract(-sun, float3(0, 1, 0), kEta);
     // Flux per horizontal cell as a fraction of the irradiance of a flat interface. Four rays stratify each cell.
     float weight = incidence * transmission(incidence, -dot(n, d)) / max(n.y * sun.y * transmission(sun.y, -flat.y), 1e-5);
@@ -101,6 +117,13 @@ void splat(uint3 id : SV_DispatchThreadID)
     {
         float depth = slice == 0u ? 0.0 : exp2(float(slice) - 1.0);
         float travel = depth + disp.y * p.waveScale;
+#ifdef NOVA_OCEAN_SHADOWS
+        // Carry the incoming flux through the first plane beyond an intersection. Otherwise interpolation
+        // with the occluded plane dims the receiver itself, whose depth can fall between planes.
+        float lowerDepth = slice < 2u ? 0.0 : 0.5 * depth;
+        if (blockerDistance + 0.02 < max(lowerDepth + disp.y * p.waveScale, 0.0) / -d.y)
+            continue;
+#endif
         // Store coordinates in the moving frame of the flat refracted ray. This keeps the full patch useful at oblique sun angles.
         float2 dst = source - 0.5 + (disp.xz + shift * max(travel, 0.0) - flatShift * depth) / p.cell;
         int2 base = int2(floor(dst));

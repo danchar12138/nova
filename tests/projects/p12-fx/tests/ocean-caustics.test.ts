@@ -108,6 +108,10 @@ describe("FFT ocean caustic transport", () => {
                     const blocked = await sample(false, { pipeline, tlas });
                     expect(Math.max(...blocked.slice(116, 140))).toBeLessThan(0.001);
                     expect(Math.max(...blocked.slice(72, 108).map((v) => Math.abs(v - 1)))).toBeLessThan(0.001);
+                    tlas.build([{ blas, id: 0, transform: [1, 0, 0, 0, 0, 1, 0, -7, 0, 0, 1, 0], flags: 1 }]);
+                    const submergedBlocker = await sample(false, { pipeline, tlas });
+                    expect(Math.max(...submergedBlocker.slice(116, 140))).toBeLessThan(0.001);
+                    expect(Math.max(...submergedBlocker.slice(72, 108).map((v) => Math.abs(v - 1)))).toBeLessThan(0.001);
                 } finally {
                     for (const resource of [pipeline, tlas, blas, indexBuffer, vertexBuffer]) resource.dispose();
                 }

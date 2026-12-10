@@ -2106,7 +2106,8 @@ export class Renderer {
             rayScene: () => {
                 if (!SceneAccel.supported || self.instanceCount === 0 || self.modeName === "reference") return null;
                 if (self.accelPreparedFrame !== self.prepareCount) self.updateAccel();
-                return { tlas: self.accel.tlas, instances: self.instanceBuffer!, materials: self.materialBuffer! };
+                return { tlas: self.accel.tlas, instances: self.instanceBuffer!, materials: self.materialBuffer!, dfg: self.dfg, linearClamp: self.linearClamp,
+                    shadow: self.shadows.dataBuffer, rayTracedSun: self.sunRayActive, pathTraced: self.modeName === "pt" };
             },
         };
     }

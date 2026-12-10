@@ -54,7 +54,11 @@ export class Ocean extends PostEffect {
     foamBrightness = 0.8;
     /** Depth over which waves flatten toward the shore (m). */
     shallowDepth = 2.5;
-    /** Caustics on the sea floor: strength and pattern scale (1/m). */
+    /**
+     * Strength of the direct solar transmission correction on underwater receivers (0 disables it, 1 is physical strength).
+     * FFT waves focus sunlight with Fresnel loss and absorption. Geometry queries preserve the receiver BRDF and indirect/emissive light.
+     * Without ray query shading resources, `causticsScale` controls the fallback procedural pattern in 1/m.
+     */
     caustics = 1;
     causticsScale = 0.45;
     /** Roughness of the sun glint. */
@@ -70,6 +74,8 @@ export class Ocean extends PostEffect {
     private params: GpuBuffer | null = null;
     private causticMap: GpuTexture | null = null;
     private causticFlux: GpuBuffer | null = null;
+    private causticScene: GpuBuffer | null = null;
+    private readonly sceneIndices = new Uint32Array(8);
     private fftParams: GpuBuffer[] = [];
     private readonly store = new Float32Array(PARAM_FLOATS);
     private sampler: GpuSampler | null = null;
@@ -135,6 +141,16 @@ export class Ocean extends PostEffect {
             this.pipe("nova/ocean_fft.slang", "foam").dispatchThreads(block, [N, N]);
         }
         const [c0, c1] = this.cascades as [Cascade, Cascade];
+        const rays = this.caustics > 0 ? ctx.rayScene?.() : null;
+        const shadeReceivers = !!(rays?.dfg && rays.linearClamp);
+        let receivers: GpuTexture | null = null;
+        if (rays?.dfg && rays.linearClamp) {
+            this.causticScene ??= createBuffer({ size: 32, stride: 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova ocean receiver scene" });
+            receivers = ctx.acquire(input.width, input.height);
+            this.sceneIndices.set([rays.tlas.srvIndex, rays.instances.srvIndex, rays.materials.srvIndex, rays.dfg.srvIndex, rays.linearClamp.index, rays.shadow?.srvIndex ?? 0xffffffff,
+                (rays.rayTracedSun ? 1 : 0) | (rays.pathTraced ? 2 : 0), receivers.srvIndex]);
+            this.causticScene.write(this.sceneIndices);
+        }
         if (this.caustics > 0) {
             const voxels = N * N * CAUSTIC_DEPTHS;
             this.causticFlux ??= createBuffer({ size: voxels * 4, stride: 4, usage: BufferUsage.Storage, name: "nova ocean caustic flux" });
@@ -143,10 +159,9 @@ export class Ocean extends PostEffect {
                 samp: this.sampler!, flux: this.causticFlux.uav, output: this.causticMap!.uav,
                 patch0: this.patchSize[0], patch1: this.patchSize[1], waveScale: this.waveScale, cell: CAUSTIC_CELL,
             };
-            const rays = ctx.rayScene?.();
             this.pipe("nova/ocean_caustics.slang", "clearFlux").dispatchThreads({ flux: params.flux }, [voxels]);
             this.pipe("nova/ocean_caustics.slang", "splat", !!rays).dispatchThreads({
-                ...params, ...(rays ? { ...rays, seaLevel: this.seaLevel } : {}),
+                ...params, ...(rays ? { tlas: rays.tlas, instances: rays.instances, materials: rays.materials, seaLevel: this.seaLevel } : {}),
             }, [N * 2, N * 2]);
             this.pipe("nova/ocean_caustics.slang", "resolve").dispatchThreads({ flux: params.flux, output: params.output }, [N, N, CAUSTIC_DEPTHS]);
         }
@@ -158,8 +173,15 @@ export class Ocean extends PostEffect {
         s.set([this.shoreFoamDepth, this.shallowDepth, this.caustics, this.causticsScale], 16);
         s.set([this.glintRoughness, this.underwaterVisibility, this.maxDistance, this.foamBrightness], 20);
         this.params!.write(s);
+        if (receivers) {
+            this.pipe("nova/ocean_render.slang", "receivers", true).dispatchThreads({
+                scene: this.causticScene!, frame: ctx.frameBuffer, ocean: this.params!, causticMap: this.causticMap!, linearDepth: ctx.linearDepth(), env: ctx.env,
+                samp: this.sampler!, output: receivers.uav, size: [input.width, input.height],
+            }, [input.width, input.height]);
+        }
         const output = ctx.acquire(input.width, input.height);
-        this.pipe("nova/ocean_render.slang", "main").dispatchThreads({
+        this.pipe("nova/ocean_render.slang", "main", shadeReceivers).dispatchThreads({
+            ...(shadeReceivers ? { scene: this.causticScene! } : {}),
             frame: ctx.frameBuffer, ocean: this.params!, disp0: c0.disp, disp1: c1.disp, slope0: c0.slope, slope1: c1.slope, linearDepth: ctx.linearDepth(),
             causticMap: this.causticMap!, input, output: output.uav, exposureState: ctx.exposure, env: ctx.env, samp: this.sampler!, size: [input.width, input.height],
         }, [input.width, input.height]);
@@ -174,6 +196,8 @@ export class Ocean extends PostEffect {
         this.causticMap = null;
         this.causticFlux?.dispose();
         this.causticFlux = null;
+        this.causticScene?.dispose();
+        this.causticScene = null;
         this.sampler?.dispose();
         for (const p of this.pipes.values()) p.dispose();
         this.pipes.clear();
