@@ -272,13 +272,20 @@ def static_scan(project, review, config):
                    "`import { random } from \"nova\"; random.next()` (0..1), `random.range(a, b)`, `random.int(a, b)`", DOC_PLAY, where=hits[:8])
 
     # Per-frame allocations.
-    vec_hits, gpu_hits = [], []
+    vec_hits, gpu_hits, cape_hits = [], [], []
     for f, c in code.items():
         for start, body in frame_bodies(c):
             for m in ALLOC_VECTORS.finditer(body):
                 vec_hits.append(f"{rel(f)}:{line_of(c, start + m.start())}")
             for m in ALLOC_GPU.finditer(body):
                 gpu_hits.append(f"{rel(f)}:{line_of(c, start + m.start())}")
+            for m in re.finditer(r"\bcreateCape\s*\(", body):
+                cape_hits.append(f"{rel(f)}:{line_of(c, start + m.start())}")
+    if cape_hits:
+        review.add("NR-P030", "warn", "createCape is called inside a per-frame callback",
+                   "constructing cloth allocates particles, constraints and a dynamic mesh; simulation and vertex uploads also scale with grid size",
+                   "construct one cape per nearby character outside the frame callback; update the same cape and reduce rows/columns before adding crowds",
+                   DOC_PERF, where=cape_hits)
     if gpu_hits:
         review.add("NR-A002", "error", f"{len(gpu_hits)} GPU object(s) (mesh, geometry, material or texture) created inside a per-frame callback",
                    "every frame allocates new GPU resources and BLAS/pipelines: memory climbs, the TLAS rebuilds, `NV-LEAK-0001` at exit",

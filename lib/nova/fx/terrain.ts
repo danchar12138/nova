@@ -56,6 +56,8 @@ const smoothstep = (a: number, b: number, x: number): number => { const t = Math
 
 /** Options of {@link TerrainHeight} and {@link Terrain}. */
 export interface TerrainOptions {
+    /** Macro landform: stock island, enclosed basin, open-ended valley along Z, or a coastline with sea on the -X side. Default island. */
+    preset?: "island" | "basin" | "valley" | "coast";
     /** Side of the square terrain, meters, centered on the origin. Default 4096 (16 km^2). */
     size?: number;
     /** Random seed of the landscape. Default 1. */
@@ -84,6 +86,7 @@ export class TerrainHeight {
     readonly size: number;
     readonly seed: number;
     readonly heightScale: number;
+    private readonly preset: NonNullable<TerrainOptions["preset"]>;
     private readonly grid: Float32Array;
     private readonly res: number;
     private readonly cell: number;
@@ -99,6 +102,7 @@ export class TerrainHeight {
         this.size = options.size ?? 4096;
         this.seed = options.seed ?? 1;
         this.heightScale = options.heightScale ?? 1;
+        this.preset = options.preset ?? "island";
         const sea = options.seaOffset ?? 0;
         this.cell = 4;
         this.res = Math.ceil(this.size / this.cell) + 1;
@@ -114,6 +118,20 @@ export class TerrainHeight {
 
     private coarse(x: number, z: number): number {
         const s = this.seed * 101;
+        if (this.preset !== "island") {
+            const u = 2 * x / this.size, v = 2 * z / this.size;
+            const bend = 0.27 * (fbm(v * 1.7, 53, 3, s) - 0.5);
+            const relief = ridged(u * 4, v * 4, 5, s + 9);
+            const floor = 8 + 12 * fbm(u * 6, v * 6, 3, s + 13);
+            if (this.preset === "coast") {
+                const inland = u - bend;
+                const shelf = inland < 0 ? 55 * inland : 63 * inland + smoothstep(0.08, 0.75, inland) * (floor + relief * 85);
+                return shelf * this.heightScale;
+            }
+            const across = this.preset === "basin" ? Math.hypot(u, v * 0.8) : Math.abs(u - bend);
+            const walls = smoothstep(0.14, 0.9, across);
+            return (floor + (75 + relief * 170) * walls) * this.heightScale;
+        }
         const base = fbm(x * 0.00055, z * 0.00055, 5, s);
         const mask = smoothstep(0.48, 0.7, fbm(x * 0.0004 + 31, z * 0.0004 - 7, 3, s + 5));
         const ridge = ridged(x * 0.0011, z * 0.0011, 6, s + 9);
@@ -222,6 +240,8 @@ const BASE_SIZE = 32;
  */
 export class Terrain extends Object3D {
     readonly height: TerrainHeight;
+    /** Water height (m) for the island and coast presets. Basin and valley are dry by default. */
+    readonly seaLevel?: number;
     /** A chunk is split into 4 finer ones while the camera is closer than `splitFactor` times its size. */
     splitFactor = 1.7;
     /** Chunks that get their albedo texture per frame (the geometry itself is built at once). */
@@ -258,6 +278,7 @@ export class Terrain extends Object3D {
     constructor(options: TerrainOptions = {}) {
         super();
         this.type = "Terrain";
+        if (!options.preset || options.preset === "island" || options.preset === "coast") this.seaLevel = 0;
         this.height = new TerrainHeight(options);
         this.seed = this.height.seed;
         this.maxLevel = Math.max(0, Math.min(LEVELS - 1, Math.ceil(Math.log2(this.height.size / BASE_SIZE)) ));

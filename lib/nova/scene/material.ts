@@ -293,18 +293,26 @@ export class OpenPBRMaterial extends Material {
     }
 }
 
-/** Human skin: subsurface scattering (red scatters farthest), a second, glossier specular lobe through a thin oily coat, and pore-sized detail normals. */
+/**
+ * Human skin: subsurface scattering (red scatters farthest), a glossier oily coat, and optional pore-sized detail normals.
+ *
+ * @example
+ * const skin = new SkinMaterial({ color: 0xb98165 });
+ */
 export class SkinMaterial extends OpenPBRMaterial {
     readonly isSkinMaterial = true;
+    /** Alias for `baseColor` (linear RGB components; hex and CSS strings are sRGB). After mutating it, set `needsUpdate = true`. */
+    get color(): Color { return this.baseColor; }
     constructor(parameters?: MaterialParameters<SkinMaterial>) {
+        const { color, ...openPbr } = parameters ?? {};
         super({
-            baseColor: new Color(0.78, 0.55, 0.45), specularRoughness: 0.45, specularIor: 1.4,
+            baseColor: openPbr.baseColor ?? color ?? new Color(0.78, 0.55, 0.45), specularRoughness: 0.45, specularIor: 1.4,
             subsurfaceWeight: 0.8, subsurfaceColor: new Color(0.9, 0.45, 0.3), subsurfaceRadius: 0.004,
             coatWeight: 0.35, coatRoughness: 0.25, coatIor: 1.4,
         });
         this.type = "SkinMaterial";
         this.shadingModel = "skin";
-        this.setValues(parameters as Record<string, unknown>);
+        this.setValues(openPbr);
     }
 }
 
@@ -349,7 +357,7 @@ export class EyeMaterial extends OpenPBRMaterial {
     }
 }
 
-/** Cloth: a fuzz layer (velvet, cotton, wool) on a rough dielectric base. Without `fuzzColor` the fuzz is a lighter tone of the base color. */
+/** Cloth: a fuzz layer (velvet, cotton, wool) on a rough dielectric base. Without `fuzzColor`, the layer takes the base tint at construction. */
 export class ClothMaterial extends OpenPBRMaterial {
     readonly isClothMaterial = true;
     constructor(parameters?: MaterialParameters<ClothMaterial>) {
@@ -357,8 +365,8 @@ export class ClothMaterial extends OpenPBRMaterial {
         this.type = "ClothMaterial";
         this.shadingModel = "cloth";
         this.setValues(parameters as Record<string, unknown>);
-        if (!parameters || !("fuzzColor" in parameters)) {
-            this.fuzzColor.copy(this.baseColor).lerp(new Color(1, 1, 1), 0.5);
+        if (parameters?.fuzzColor === undefined) {
+            this.fuzzColor.copy(this.baseColor);
         }
     }
 }

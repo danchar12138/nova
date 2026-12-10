@@ -211,9 +211,11 @@ export interface VegetationSpecies {
     /** Spacing of the jittered placement grid, meters, and the probability that a grid point gets a plant (before the forest noise). */
     spacing: number;
     probability: number;
-    /** Terrain rules: height range (m), lowest allowed normal.y. */
-    minHeight: number;
+    /** Optional minimum elevation in meters, in addition to the water margin if there is water. */
+    minHeight?: number;
+    /** Maximum elevation in meters. */
     maxHeight: number;
+    /** Lowest allowed vertical component of the surface normal (1 = flat). */
     minNormalY: number;
     /** Plants form clusters: noise of this scale (m) must exceed `threshold` (0 = everywhere). */
     clusterScale: number;
@@ -247,6 +249,8 @@ export interface VegetationGround {
     readonly height: { readonly size: number };
     /** Ground height at (x, z), meters. */
     heightAt(x: number, z: number): number;
+    /** Physical water level in meters; omit for dry ground, including ground at y = 0. */
+    readonly seaLevel?: number;
     /** Unit surface normal at (x, z). */
     normalAt(x: number, z: number): [number, number, number];
 }
@@ -366,7 +370,7 @@ export function createSpecies(kind: "conifer" | "broadleaf" | "grass" | "rock" |
         far.cone(0, 1.2, 0, 10.5, 2.2, 0.15, 7);
         s = {
             name: "conifer", near: [{ near: trunk.build(), material: bark }, { near: crown.build(), material: foliage }], far: { near: far.build(), material: foliage },
-            spacing: 6, probability: 0.7, minHeight: 4, maxHeight: 200, minNormalY: 0.82, clusterScale: 260, clusterThreshold: 0.5, scale: [0.8, 1.5],
+            spacing: 6, probability: 0.7, maxHeight: 200, minNormalY: 0.82, clusterScale: 260, clusterThreshold: 0.5, scale: [0.8, 1.5],
             lodDistance: 140, maxDistance: 900, castShadow: true, windLean: 0.012, capacity: 20000, sink: 0.1,
         };
     } else if (kind === "broadleaf") {
@@ -381,7 +385,7 @@ export function createSpecies(kind: "conifer" | "broadleaf" | "grass" | "rock" |
         far.cone(0, 0, 0, 3.4, 0.3, 0.2, 5);
         s = {
             name: "broadleaf", near: [{ near: trunk.build(), material: bark }, { near: crown.build(), material: leaves }], far: { near: far.build(), material: leaves },
-            spacing: 9, probability: 0.55, minHeight: 3, maxHeight: 110, minNormalY: 0.85, clusterScale: 180, clusterThreshold: 0.45, scale: [0.8, 1.4],
+            spacing: 9, probability: 0.55, maxHeight: 110, minNormalY: 0.85, clusterScale: 180, clusterThreshold: 0.45, scale: [0.8, 1.4],
             lodDistance: 120, maxDistance: 800, castShadow: true, windLean: 0.01, capacity: 12000, sink: 0.1,
         };
     } else if (kind === "canopy") {
@@ -402,7 +406,7 @@ export function createSpecies(kind: "conifer" | "broadleaf" | "grass" | "rock" |
         far.cone(0, 0, 0, 3.4, 0.3, 0.2, 5);
         s = {
             name: "canopy", near: [{ near: trunk.build(), material: bark }, { near: crown.build(), material: leaves }], far: { near: far.build(), material: solid },
-            spacing: 9, probability: 0.55, minHeight: 3, maxHeight: 110, minNormalY: 0.85, clusterScale: 180, clusterThreshold: 0.45, scale: [0.8, 1.4],
+            spacing: 9, probability: 0.55, maxHeight: 110, minNormalY: 0.85, clusterScale: 180, clusterThreshold: 0.45, scale: [0.8, 1.4],
             lodDistance: 120, maxDistance: 800, castShadow: true, windLean: 0.01, capacity: 12000, sink: 0.1,
         };
     } else if (kind === "bush") {
@@ -412,7 +416,7 @@ export function createSpecies(kind: "conifer" | "broadleaf" | "grass" | "rock" |
         const far = new MeshBuilder();
         far.blob(0, 0.5, 0, 1, 0.6, 1, 70, 0.1, 6, 4);
         s = {
-            name: "bush", near: [{ near: b.build(), material: leaves }], far: { near: far.build(), material: leaves }, spacing: 5, probability: 0.5, minHeight: 2, maxHeight: 150,
+            name: "bush", near: [{ near: b.build(), material: leaves }], far: { near: far.build(), material: leaves }, spacing: 5, probability: 0.5, maxHeight: 150,
             minNormalY: 0.8, clusterScale: 90, clusterThreshold: 0.45, scale: [0.7, 1.6], lodDistance: 100, maxDistance: 400, castShadow: false, windLean: 0.02, capacity: 12000,
         };
     } else if (kind === "grass") {
@@ -426,7 +430,7 @@ export function createSpecies(kind: "conifer" | "broadleaf" | "grass" | "rock" |
         const far = new MeshBuilder();
         for (let i = 0; i < 3; i++) far.blade(Math.cos(i * 2.1) * 0.08, Math.sin(i * 2.1) * 0.08, 0.5, 0.14, i * 2.1, 0.3, 1);
         s = {
-            name: "grass", near: [{ near: clump.build(), material: mat }], far: { near: far.build(), material: mat }, spacing: 0.8, probability: 0.85, minHeight: 3, maxHeight: 190,
+            name: "grass", near: [{ near: clump.build(), material: mat }], far: { near: far.build(), material: mat }, spacing: 0.8, probability: 0.85, maxHeight: 190,
             minNormalY: 0.85, clusterScale: 22, clusterThreshold: 0, scale: [0.8, 1.5], lodDistance: 25, maxDistance: 55, castShadow: false, windLean: 0.35, capacity: 60000,
             windDistance: 55, rayDistance: 14,
         };
@@ -437,7 +441,7 @@ export function createSpecies(kind: "conifer" | "broadleaf" | "grass" | "rock" |
         const far = new MeshBuilder();
         far.blob(0, 0.4, 0, 0.9, 0.55, 0.8, 90, 0.2, 6, 4);
         s = {
-            name: "rock", near: [{ near: b.build(), material: stone }], far: { near: far.build(), material: stone }, spacing: 14, probability: 0.4, minHeight: 2, maxHeight: 280,
+            name: "rock", near: [{ near: b.build(), material: stone }], far: { near: far.build(), material: stone }, spacing: 14, probability: 0.4, maxHeight: 280,
             minNormalY: 0.5, clusterScale: 120, clusterThreshold: 0.35, scale: [0.6, 3.2], lodDistance: 150, maxDistance: 600, castShadow: true, windLean: 0, capacity: 6000, sink: 0.25,
         };
     }
@@ -477,7 +481,7 @@ export interface VegetationOptions {
     seed?: number;
     /** Multiplier of every species' distances (quality setting). Default 1. */
     range?: number;
-    /** Water level: nothing grows below this height + a margin. Default 0. */
+    /** Water level in meters: nothing grows within 1.2 m above it or below it. Defaults to `terrain.seaLevel` (omit both for dry ground). */
     seaLevel?: number;
     /**
      * Whether rays (hybrid and path tracing: reflections, global illumination, the shadows of local lights and of the sun) see the plants. On by default:
@@ -519,7 +523,7 @@ export class Vegetation extends Object3D {
         this.terrain = options.terrain;
         this.wind = options.wind ?? new WindField();
         this.range = options.range ?? 1;
-        this.seaLevel = options.seaLevel ?? 0;
+        this.seaLevel = options.seaLevel ?? options.terrain.seaLevel ?? -Infinity;
         this.traced = options.traced ?? true;
         const seed = options.seed ?? 1;
         const species = options.species ?? [createSpecies("conifer"), createSpecies("broadleaf"), createSpecies("bush"), createSpecies("grass"), createSpecies("rock")];
@@ -597,7 +601,7 @@ export class Vegetation extends Object3D {
                     if (r4 > 0.25 + (c - sp.clusterThreshold) * 3) continue;
                 }
                 const y = this.terrain.heightAt(x, z);
-                if (y < Math.max(sp.minHeight, this.seaLevel + 1.2) || y > sp.maxHeight) continue;
+                if (y < Math.max(sp.minHeight ?? -Infinity, this.seaLevel + 1.2) || y > sp.maxHeight) continue;
                 if (this.terrain.normalAt(x, z)[1] < sp.minNormalY) continue;
                 out.push(x, y - (sp.sink ?? 0), z, r3 * Math.PI * 2, sp.scale[0] + (sp.scale[1] - sp.scale[0]) * r4 * r4 * 0.5 + (sp.scale[1] - sp.scale[0]) * 0.5 * hash(key, 6, st.seed), hash(key, 7, st.seed) * 6.28);
             }

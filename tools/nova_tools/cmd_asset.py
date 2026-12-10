@@ -2,6 +2,7 @@
 
     nova asset gen <generator> <request.json> [--project <dir>] [--out <dir>] [--timeout S]
     nova asset validate <file|dir> ... [--report out.json]
+    nova asset doctor <file|dir> ... [--report out.json]
 
 `gen` runs a generator (a path to a script/executable, or a name found in tools/asset_gen/: `mock`, `comfyui`, `image3d`) with the request JSON on stdin,
 reads the JSON manifest on the last stdout line, checks that every listed file stays inside the output directory, imports the files into
@@ -63,25 +64,36 @@ def print_report(reports):
         log(f"{r.path}: {rep['counts']['error']} errors, {rep['counts']['warning']} warnings, {rep['counts']['info']} notes")
         for f in r.findings:
             log(f"  [{f['severity']}] {f['code']} @ {f['where']}: {f['message']}")
+            if f.get("fix"):
+                log(f"    fix: {f['fix']} ({f['doc']})")
 
 
-def cmd_validate(rest):
+def cmd_validate(rest, extended=False):
     report_path = None
     paths = []
+    command = "asset doctor" if extended else "asset validate"
     it = iter(rest)
     for a in it:
         if a == "--report":
-            report_path = next(it, None)
+            report_path = next(it, "")
+            if not report_path or report_path.startswith("--"):
+                return summary(command, "usage-error", EXIT_USAGE, message="--report needs a path")
+        elif a.startswith("--"):
+            return summary(command, "usage-error", EXIT_USAGE, message=f"unknown option {a}")
         else:
             paths.append(a)
     if not paths:
-        log("usage: nova asset validate <file|dir> ... [--report out.json]")
-        return summary("asset", "usage-error", EXIT_USAGE)
+        log(f"usage: nova {command} <file|dir> ... [--report out.json]")
+        return summary(command, "usage-error", EXIT_USAGE)
     files = collect(paths)
     if not files:
         log("no glTF, PNG, JPEG or WAV files found")
-        return summary("asset", "no-files", EXIT_ERROR)
-    reports = [validate(f) for f in files]
+        return summary(command, "no-files", EXIT_ERROR)
+    check = validate
+    if extended:
+        from .asset_doctor import doctor
+        check = doctor
+    reports = [check(f) for f in files]
     print_report(reports)
     out = {"files": [r.to_json() for r in reports]}
     out["errors"] = sum(len(r.errors) for r in reports)
@@ -90,7 +102,8 @@ def cmd_validate(rest):
         Path(report_path).parent.mkdir(parents=True, exist_ok=True)
         Path(report_path).write_text(json.dumps(out, indent=1), encoding="utf-8")
     code = EXIT_CHECK_FAILED if out["errors"] else EXIT_OK
-    return summary("asset validate", "failed" if out["errors"] else "ok", code, files=len(files), errors=out["errors"], warnings=out["warnings"])
+    return summary(command, "failed" if out["errors"] else "ok", code, files=len(files), errors=out["errors"], warnings=out["warnings"],
+                   **({"findings": out["files"]} if extended else {}))
 
 
 def cmd_gen(rest):
@@ -198,5 +211,7 @@ def main(args):
         return cmd_gen(rest[1:])
     if rest and rest[0] == "validate":
         return cmd_validate(rest[1:])
-    log("usage: nova asset gen <generator> <request.json> [...] | nova asset validate <file|dir> ...")
+    if rest and rest[0] == "doctor":
+        return cmd_validate(rest[1:], extended=True)
+    log("usage: nova asset gen <generator> <request.json> [...] | nova asset validate|doctor <file|dir> ...")
     return summary("asset", "usage-error", EXIT_USAGE)

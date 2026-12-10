@@ -15,3 +15,4 @@
 | `motion` | 固定 `time.delta` 和相位，用秒描述风、动画与声迹。 | 对层级与相位取录像，不逐帧创建资源；[21-animation](../../../examples/21-animation)、[45-procedural-audio](../../../examples/45-procedural-audio)。 |
 
 回到[工作台](../README.md)或[分层施工](../procedures/README.md)。
+资产入库前使用 [资产体检](asset-doctor.md) 核对用途、尺度、预算、LOD 和来源。
