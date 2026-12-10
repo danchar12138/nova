@@ -75,7 +75,8 @@ struct CausticView
     {
         uint h = causticMix(asuint(c.x) ^ causticMix(asuint(c.y) ^ causticMix(asuint(c.z) ^ causticMix(level * 8u + bucket + 0x9e3779b9u))));
         index = h & (capacity - 1u);
-        key = causticMix(h ^ 0xb5297a4du) | 1u;
+        // Reuse the full slot hash as the key instead of another avalanche mix. Zero is reserved for an empty slot.
+        key = h == 0u ? 0xffffffffu : h;
     }
 
     /// The slot after `index` in the probe sequence (linear probing).

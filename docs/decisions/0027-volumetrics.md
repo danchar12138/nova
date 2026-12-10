@@ -123,3 +123,19 @@
 三倍降分辨率时，增加步数的最佳 FLIP 为 0.0851，将 `lightCacheSkyFloor` 从 0.15 调到 0.05，FLIP 为 0.0849。此配置在 1440p 的三组开关配对增量是 +1.006、+1.057、+0.955 ms。将环境光参数提到每帧一次的预计算后，云积分和光传输缓存共享同一组天空带、太阳周边亮光与地面光。FLIP 维持 0.0849，三组增量降到 +0.767、+0.765、+0.734 ms，均低于 +1.0 ms。画质仍高于 0.08。改用太阳深度随机采样、不同步长分布和方向性环境相函数均未通过，保留原采样。
 
 环境光预计算后，在已有配置上将 `skyFloor` 改为 0.25、`lightCacheSkyFloor` 改为 0、`scatterEnergy` 改为 0.56、`scatterExtinction` 改为 0.38、`scatterPhase` 改为 0.1、`steps` 改为 56。积分宽高各除以 1/2/3/4 时，720p FLIP 为 0.0820/0.0830/0.0834/0.0858。三倍降分辨率的 1440p 整帧为 5.72 ms，无云对照 4.48–4.52 ms。保留原默认参数，拟合配置用于复测。
+
+
+## Q6 2026-12-09 fourth-round reproduction and cache-resolution test
+
+The previously reported triple-resolution setup was rerun at 120 frames: FLIP 0.083427, reproducing the historical 0.0834. Coordinate tuning and a fixed-seed 100-point joint search found a repeatable minimum of 0.083181; seven repeats of the same 120-frame capture produced exactly the same FLIP. Candidate parameters: `skyFloor=0.2288178`, `skyExtinction=0.0155319`, `skyGlow=0.0994049`, `lightCacheGain=0.1370842`, `lightCacheCell=225`, `lightCacheSkyGain=0.0929392`, `lightCacheSkyFloor=0`, `scatterEnergy=0.5017342`, `scatterExtinction=0.346766`, `scatterPhase=0.1479384`, `steps=56`, `marchDivisor=3`. This remains above the 0.08 gate, so no runtime defaults or golden images were changed.
+
+Doubling the light-cache vertical resolution (`kMsY` 24 to 48) did not help: FLIP was 0.083254, while the median paired 1440p cloud cost was +1.374 ms, above the +1.0 ms limit. The experiment was reverted.
+
+
+A convolution-aware alternative phase model was tested and reverted. The existing high-order term approximates the 70/30 dual-lobe Henyey-Greenstein mixture by a single HG lobe. The experiment instead convolved the dual-lobe kernel in Legendre space (orders through 16), applying the configured phase contraction per additional order. At the previously reproduced three-quarter-resolution fit, the original phase scale 0.1 measured FLIP 0.083427; the convolution-aware kernel ranged from 0.083398 (scale 0) to 0.083534 (scale 1). The small best-case difference did not reach the 0.08 threshold and the additional shader work was not justified, so the implementation was removed.
+
+
+A horizontal-resolution experiment held the cache window at 32 km while doubling the grid from 128 x 128 to 256 x 256 (cell edge 250 m to 125 m). At the established three-quarter-resolution fit (120 frames), Q-Fog clouds FLIP was 0.083463 versus 0.083427 for the 128 grid: no quality gain. Effects cost increased to 1.767 ms at 720p (from about 0.65-0.85 ms); total GPU p50 increased from about 2.38 to 3.57 ms. The larger grid was reverted; preserving coverage while increasing horizontal cache resolution is not a useful path for this fit.
+
+
+A smaller range-preserving horizontal refinement was also tested: 192 x 192 cells at 166.67 m (same 32 km window), against 128 x 128 at 250 m. Q-Fog clouds FLIP was 0.083415 versus 0.083427, while effects cost rose from roughly 0.65-0.85 ms to 1.091 ms. The 192 grid was reverted; the negligible FLIP difference does not justify its cost.

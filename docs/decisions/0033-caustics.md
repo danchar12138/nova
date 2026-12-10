@@ -148,3 +148,28 @@ FLIP 是混合 720p，对同一批参考；份额越小噪声越大（降噪器�
 同机 1440p、90 帧，两轮取 p50 的均值。现有路径的铬球/水池首轮增量约 +2.24/+1.67 ms，恢复原路径后复测为 +1.67/+2.47 ms。检查整个 wave 的占用掩码再查询，得到 +1.98/+2.57 ms。把光栅可见表面的焦散查询从混合 resolve 提到独立全分辨率着色器，得到 +1.17/+2.68 ms。将光子辐照度与占用掩码改为只读描述符，得到 +1.37/+2.34 ms。三个方案的 720p FLIP 都与原路径一致到四位小数，水池仍高于 +1.0 ms，实验已回退。反弹顶点按 wave 取样一半的补充实验得到 +1.57/+1.91 ms，水池 FLIP 由 0.0778 升到 0.0881，超过 0.08，已撤回。
 
 水池的大部分焦散出现在水面折射后的反弹顶点。辐射缓存现有通道记录顶点之后的入射光，已经包含后续顶点的焦散。缓存当前顶点的焦散时，需要独立的辐照度通道、查询未命中时的光子图回退和独立的更新策略。
+
+
+## Post-1.0 follow-up: occupancy-mask guard for stochastic path queries (2026-12-10)
+
+The stochastic one-voxel path lookup was guarded with the existing live-block mask before probing the photon table. The mask is stamped for blocks within two voxels of every live deposit, covering the stochastic sample's at-most-one-cell displacement. Four 1440p runs per view (two caustic-on and two off) gave mean on-minus-off cost +1.858 ms for caustic-chrome and +2.482 ms for caustic-pool; the existing path was +1.67/+2.47 ms in the prior paired run. FLIP was unchanged to three decimals (pool 0.077803 vs 0.077825). The guard did not produce a useful performance gain and was reverted.
+
+
+## Post-1.0 follow-up: reuse the slot hash as the photon-map key (2026-12-10)
+
+`hashOf` originally ran a second `causticMix` for the stored key after computing the slot hash. It now reuses the full 32-bit slot hash as the key, remapping the reserved zero value to `0xffffffff`. The real-time map is rebuilt/cleared per frame, so this changes no persistent map format. Four alternating 1440p on/off pairs measured median caustic overhead of +1.580 ms for caustic-chrome (individual deltas 1.603/1.455/1.647/1.557 ms) and +2.384 ms for caustic-pool (2.365/2.397/2.371/2.412 ms), versus the preceding paired baseline +1.67/+2.47 ms. The improvement is repeatable but small; both remain above +1.0 ms. Q-Mirror 720p hybrid FLIP was unchanged to three decimals: chrome 0.057994, pool 0.077825; all other caustic and existing mirror views also remained within their limits. Retain this low-risk hash simplification, but record Q11 GPU as not passed.
+
+
+A further hash reduction that combined the three voxel coordinates with fixed multipliers and XOR before one avalanche was rejected. Although its 1440p on/off timings looked lower (+1.62 ms chrome, +2.11 ms pool in the initial pair), Q-Mirror 720p hybrid FLIP regressed sharply: chrome 0.0574, mirror 0.1095, glass 0.0462, pool 0.1750 (the mirror and pool limits are 0.08). The mixer did not distribute these regular world-grid coordinates adequately for this linear-probed table. The coordinate mixer was restored to its nested avalanche; only reuse of the nested full 32-bit hash as key remains.
+
+
+## Post-1.0 follow-up: stochastic first-surface lookup trial (2026-12-10)
+
+Replaced the camera-visible bilinear four-voxel caustic lookup in raster/hybrid resolve with the existing one-voxel stochastic estimator (per-pixel/frame RNG); indirect path lookups were unchanged. At 576 frames, Q-Mirror hybrid FLIP was chrome/mirror/glass/pool 0.059437/0.079636/0.048054/0.073668. At 120 frames, the four existing views were corridor/chrome/glass/gallery 0.079760/0.074894/0.043085/0.048340. All were below their 0.08-or-higher limits, but the mirror view was within 0.0004 of its 0.08 gate, compared with the deterministic lookup's prior 0.0694. Four alternating 1440p on/off pairs measured median overhead +1.2525 ms chrome and +2.361 ms pool; the former improved relative to the preceding +1.580 ms observation, while the latter did not materially improve. A 16-frame Latin-hypercube-style stratification of the two stochastic offsets did not improve convergence (576-frame mirror FLIP 0.079502 vs 0.079636). Because image margin collapsed and neither performance gate passed, the stochastic screen-space lookup was reverted; direct views remain bilinear.
+
+
+## Post-1.0 follow-up: FFT-ocean caustics coverage (2026-12-10)
+
+The FFT `Ocean` post effect is now covered without placing its screen-space surface in the TLAS. A new per-frame compute pass consumes both cascades' FFT slope fields and backtraces each submerged receiver sample to the refracting surface; a finite-difference Jacobian of the refracted-ray landing map estimates focusing. The result is stored in a 256?256?8 periodic field (0?64 m receiver depth, log-spaced slices) and sampled by both above-water refraction and underwater composition. The existing analytic caustic pattern remains as the baseline appearance; the FFT-derived geometric focusing is added as a correction, retaining the authored look while making caustic structure respond to actual FFT waves.
+
+Validation: `nova test examples/39-ocean --golden` measured FLIP 0.012224 against the existing 0.03 limit after the full geometric term was enabled. A 420-frame deterministic run crossed into the underwater camera segment and exited with zero reported errors, zero live objects, and no script faults (this run had the GPU validation layer disabled); the aggregate effects pass was 0.375 ms at 1280?720. This is coverage of the post-effect ocean, not an independent photon-map ground-truth FLIP test: the legacy analytic pattern is retained as the artistic baseline and the new term changes relative to it by FLIP 0.0133 in a separately saved 120-frame ablation. The 256?256?8 generation pass took about 0.26 ms at 1280?720 in one exploratory pair (0.375 ms total effects on a 420-frame run; the paired effects timings varied with GPU clock). It remains separate from the photon-map chrome/pool overhead gates.

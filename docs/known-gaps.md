@@ -128,8 +128,8 @@
 
 ## v1.2.1 候选的开放指标（2026-12-09）
 
-- **Q4/Q5**。Q-Skin 无头全采样画质通过。DLSS Quality 窗口的眼睛与侧脸在 192 帧为 0.0517/0.0544，延长到 384 帧后为 0.0478/0.0487，低于 0.05；1440p 自动预算的 DLSS 窗口正脸与眼睛复测为 11.60/15.79 ms，均高于 10 ms。B6 已取得三个预热后的离线运动参考帧，RR 对参考的整图 FLIP 为 0.0867–0.0870。见 [ADR 0029](decisions/0029-skin-sss-eyes-hair.md)。
+- **Q4/Q5**。Q-Skin 无头全采样画质通过。DLSS Quality 窗口的眼睛与侧脸在 192 帧为 0.0517/0.0544，延长到 384 帧后为 0.0478/0.0487，低于 0.05；1440p 自动预算的 DLSS 窗口正脸与眼睛复测为 11.60/15.79 ms，均高于 10 ms。B6 已取得三个预热后的离线运动参考帧，RR 对参考的整图 FLIP 为 0.0867–0.0870。见 [ADR 0029](decisions/0029-skin-sss-eyes-hair.md)。 Additional 2026-12-10 measurement: Q-Skin at 576 frames / 255-sample cap with five camera-path bounces measured FLIP face/eye/profile/hair 0.024890/0.048884/0.046835/0.036462 (all pass); four bounces failed eye at 0.051019. At 1440p DLSS Quality with the automatic 1 ms budget, five bounces measured 10.93-11.03 ms face and 15.49-15.51 ms eye, still above the 10 ms target, so the five-bounce minimum is a partial optimization, not a pass of the 10 ms performance target. Partial-eye path tracing was rejected: iris-only FLIP 0.053496; a cornea-radius region barely passed at 0.049929 but gave no repeatable 1440p speedup (ADR 0029).
 - **Q6**。云积分宽高各除以 3 后，首轮得到 1440p +0.93 ms、720p FLIP 0.0857。调整天空光直达比例并将环境光参数改为每帧预计算后，720p FLIP 为 0.0849，1440p 三组配对的中位增量为 +0.765 ms。成本通过 +1.0 ms，画质仍高于 0.08。进一步拟合后，全分辨率可达 0.0820；三倍降分辨率可达 0.0834，对应 1440p 增量约 +1.2 ms。见 [ADR 0027](decisions/0027-volumetrics.md)。
-- **Q11**。四个焦散机位的混合 FLIP 通过 0.08；铬球和水池的 1440p 复测增量为 +1.67/+2.47 ms，均高于 +1.0 ms。FFT 海洋的焦散仍待覆盖。见 [ADR 0033](decisions/0033-caustics.md)。
+- **Q11**。四个焦散机位的混合 FLIP 通过 0.08；铬球和水池的 1440p 复测增量为 +1.67/+2.47 ms，均高于 +1.0 ms。FFT 海洋的焦散仍待覆盖。见 [ADR 0033](decisions/0033-caustics.md)。 2026-12-10 full-hash-key optimization reduced paired 1440p overhead to +1.580 ms chrome / +2.384 ms pool (four alternating pairs); both still exceed +1.0 ms. A stochastic first-surface lookup trial reduced Q-Mirror chrome overhead to +1.2525 ms but left the mirror FLIP at 0.079636 and pool overhead +2.361 ms; it was reverted (ADR 0033).
 
 在上述门槛通过后重跑 P15，验收通过后创建 `v1.2.1` 标签。

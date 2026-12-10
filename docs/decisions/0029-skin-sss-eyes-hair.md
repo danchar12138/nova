@@ -178,3 +178,18 @@ eye 机位的参考、pt、hybrid、raster 与热图逐区域打开（`build/qua
 | 276 | 0.0867 | 0.0867 | 0.0488 |
 
 此前的零差值来自两次运行写入同一个截图路径。独立运行目录避免了覆盖。B6 全画面包含背景、服装与人群，用于观察运动中的整体差异；发丝的 0.08 门槛用 Q-Skin 的 hair 机位判定。
+
+
+## Post-1.0 follow-up: lower traced-skin path depth and DLSS profiles (2026-12-10)
+
+Q-Skin defaults `renderer.pt.bounces` to 3; `kPtSkinMinBounces=8` is what raises the traced face/eye camera paths to eight. Lowering the actual minimum was measured with a 576-frame, 255-sample accumulation cap. At five bounces, hybrid DLSS Quality FLIP was face 0.024890, eye 0.048884, profile 0.046835, hair 0.036462: all pass, with a 0.0011 eye margin. Four bounces failed the eye gate (0.051019). The minimum was therefore lowered to five, the lowest tested passing depth. Paired 1440p DLSS Quality runs with the automatic 1 ms budget (three alternating repetitions, five vs eight bounces) measured a median whole-frame reduction of 0.137 ms for face and 0.466 ms for eye; all five-bounce frames remained above the 10 ms target at about 11.4 and 16.0 ms respectively. Raster DLSS Quality was also checked at 576 frames: face/eye/profile/hair FLIP 0.021371/0.048667/0.045043/0.033525, all pass. The hybrid values above also all pass. This is a small but repeatable reduction, not closure of the performance gap.
+
+DLSS Performance at 720p reduced the frame time but failed the eye/profile gates at 576 frames (0.05255 / 0.05487). DLSS Balanced converged at 576 frames to eye 0.04574 and profile 0.04998 (768 frames: 0.04533 / 0.04929), but this is a different test output profile and does not establish the required DLSS Quality 1440p cost gate. No benchmark scene settings or reference images were changed.
+
+
+## Post-1.0 follow-up: trace only the iris region (2026-12-10)
+
+A trial restricted eye path tracing to `length(eyeInfo.xy) <= 1.15 * irisRadius`, leaving the sclera and outer eye analytic. The 576-frame Q-Skin eye capture at 720p hybrid DLSS Quality measured FLIP 0.053496, above the 0.05 limit and worse than the all-eye traced candidate (0.048884). The trial was reverted; eye tracing remains full-region. The face capture in the same trial was 0.025924, but this does not establish a useful eye-path performance win. Q4/Q5 performance remains unpassed.
+
+
+The iris region was also expanded through the cornea footprint to test a quality/performance tradeoff. At 576 frames, radii 0.31 and 0.38 yielded eye FLIP 0.052009 and 0.049929, respectively. The 0.38 region technically passed but had effectively no quality margin; paired 1440p whole-frame deltas (full-region minus partial-region) were +0.036 and -0.035 ms, median +0.0005 ms, i.e. no repeatable performance benefit. Both regional variants were rejected and full-eye tracing was restored.

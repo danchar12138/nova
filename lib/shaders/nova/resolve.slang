@@ -24,8 +24,8 @@ import nova.rcache;
 /// Light in a head of hair scatters between the fibres many times (the golden color of blond and brown hair is the sum of those bounces): the hair's paths of the path
 /// tracer use at least this many bounces whatever `renderer.pt.bounces` is (3 bounces reach 0.10 mean FLIP against the 8 bounce reference on q-skin hair, 8 reach 0.035; ADR 0029).
 static const uint kPtHairMinBounces = 8u;
-/// Bounces of the traced skin paths (renderer.tracedCharacter.skin): the walk through the skin, the light at its exit and the sky bounces of the head.
-static const uint kPtSkinMinBounces = 8u;
+/// Minimum bounces of traced skin/eye camera paths: four is insufficient for the eye caustic; five passes Q-Skin at a 255-sample accumulation cap.
+static const uint kPtSkinMinBounces = 5u;
 
 struct Params
 {

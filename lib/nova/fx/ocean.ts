@@ -8,6 +8,7 @@ import {
 import { PostEffect, type PostContext } from "../render/post";
 
 const N = 256;
+const CAUSTIC_DEPTHS = 8;
 const PARAM_FLOATS = 24;
 const FFT_PARAM_FLOATS = 16;
 
@@ -67,6 +68,8 @@ export class Ocean extends PostEffect {
 
     private cascades: Cascade[] = [];
     private params: GpuBuffer | null = null;
+    private causticMap: GpuTexture | null = null;
+    private causticPipeline: ComputePipeline | null = null;
     private fftParams: GpuBuffer[] = [];
     private readonly store = new Float32Array(PARAM_FLOATS);
     private sampler: GpuSampler | null = null;
@@ -98,6 +101,8 @@ export class Ocean extends PostEffect {
         }
         this.params = createBuffer({ size: PARAM_FLOATS * 4, stride: PARAM_FLOATS * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova ocean params" });
         this.sampler = createSampler({ filter: "linear", address: "repeat", name: "nova ocean sampler" });
+        this.causticMap = createTexture({ width: N, height: N, depth: CAUSTIC_DEPTHS, format: "rgba16float", usage, name: "nova ocean geometric caustics" });
+        this.causticPipeline = createComputePipeline({ file: "nova/ocean_caustics.slang", entry: "main", name: "nova ocean caustics" });
         void FFT_PARAM_FLOATS;
     }
 
@@ -131,6 +136,12 @@ export class Ocean extends PostEffect {
             this.pipe("nova/ocean_fft.slang", "ifftCols").dispatch(block, [N]);
             this.pipe("nova/ocean_fft.slang", "foam").dispatchThreads(block, [N, N]);
         }
+        if (this.caustics > 0) {
+            this.causticPipeline!.dispatchThreads({
+                frame: ctx.frameBuffer, slope0: this.cascades[0]!.slope, slope1: this.cascades[1]!.slope, samp: this.sampler!, output: this.causticMap!.uav,
+                patch0: this.patchSize[0], patch1: this.patchSize[1], waveScale: this.waveScale, n: N,
+            }, [N, N, CAUSTIC_DEPTHS]);
+        }
         const s = this.store;
         s.set([this.seaLevel, this.waveScale, this.patchSize[0], this.patchSize[1]], 0);
         s.set([...this.absorption, this.foam], 4);
@@ -143,7 +154,7 @@ export class Ocean extends PostEffect {
         const [c0, c1] = this.cascades as [Cascade, Cascade];
         this.pipe("nova/ocean_render.slang", "main").dispatchThreads({
             frame: ctx.frameBuffer, ocean: this.params!, disp0: c0.disp, disp1: c1.disp, slope0: c0.slope, slope1: c1.slope, linearDepth: ctx.linearDepth(),
-            input, output: output.uav, exposureState: ctx.exposure, env: ctx.env, samp: this.sampler!, size: [input.width, input.height],
+            causticMap: this.causticMap!, input, output: output.uav, exposureState: ctx.exposure, env: ctx.env, samp: this.sampler!, size: [input.width, input.height],
         }, [input.width, input.height]);
         return output;
     }
@@ -152,6 +163,8 @@ export class Ocean extends PostEffect {
         for (const c of this.cascades) for (const t of [c.h0, c.specA, c.specB, c.tmpA, c.tmpB, c.disp, c.slope]) t.dispose();
         this.cascades = [];
         this.params?.dispose();
+        this.causticMap?.dispose();
+        this.causticPipeline?.dispose();
         this.sampler?.dispose();
         for (const p of this.pipes.values()) p.dispose();
         this.pipes.clear();

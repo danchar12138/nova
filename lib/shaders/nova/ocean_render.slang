@@ -23,6 +23,7 @@ struct Params
     DescriptorHandle<Texture2D<float4>> disp1;
     DescriptorHandle<Texture2D<float4>> slope0;
     DescriptorHandle<Texture2D<float4>> slope1;
+    DescriptorHandle<Texture3D<float4>> causticMap;
     DescriptorHandle<Texture2D<float>> linearDepth;
     DescriptorHandle<Texture2D<float4>> input;
     DescriptorHandle<RWTexture2D<float4>> output;
@@ -66,6 +67,13 @@ float causticPattern(float2 xz, float time, float scale)
     return pow(saturate(abs(c)), 8.0);
 }
 
+float oceanCaustic(Texture3D<float4> map, float2 xz, float depth, float patch, SamplerState samp)
+{
+    float slice = depth <= 0.0 ? 0.0 : log2(depth) + 1.0;
+    float z = (saturate(slice / 7.0) * 7.0 + 0.5) / 8.0;
+    return map.SampleLevel(samp, float3(frac(xz / patch + 0.5), z), 0).r;
+}
+
 float hash12(float2 p2)
 {
     float3 p3 = frac(float3(p2.xyx) * 0.1031);
@@ -94,6 +102,7 @@ void main(uint3 id : SV_DispatchThreadID)
     if (id.x >= p.size.x || id.y >= p.size.y)
         return;
     Texture2D<float4> inputTex = p.input;
+    Texture3D<float4> causticTex = p.causticMap;
     float4 color = inputTex.Load(int3(id.xy, 0));
     OceanParams o = p.ocean[0];
     FrameData f = p.frame[0];
@@ -177,8 +186,10 @@ void main(uint3 id : SV_DispatchThreadID)
         {
             float3 Q = origin + d * tScene;
             float below = max(sea - Q.y, 0.0);
-            float cs = causticPattern(Q.xz, o.view.w, o.shore.w) * o.shore.z * exp(-absorb.g * below) * saturate(sunDir.y * 3.0);
-            lit *= 1.0 + cs * 4.0;
+            float legacy = causticPattern(Q.xz, o.view.w, o.shore.w) * 4.0;
+            float focus = o.shore.z > 0.0 ? oceanCaustic(causticTex, Q.xz, below, o.sea.z, p.samp) : 1.0;
+            float cs = (legacy + (focus - 1.0)) * o.shore.z * exp(-absorb.g * below) * saturate(sunDir.y * 3.0);
+            lit *= max(1.0 + cs, 0.0);
         }
         color.rgb = lit * Tr + inscatter * exposure;
         p.output[id.xy] = color;
@@ -226,8 +237,10 @@ void main(uint3 id : SV_DispatchThreadID)
     if (sceneDepth > 0.0)
     {
         float below = max(sea - Q.y, 0.0);
-        float cs = causticPattern(Q.xz, o.view.w, o.shore.w) * o.shore.z * exp(-absorb.g * below) * saturate(sunDir.y * 3.0);
-        behind *= 1.0 + cs * 4.0;
+        float legacy = causticPattern(Q.xz, o.view.w, o.shore.w) * 4.0;
+        float focus = o.shore.z > 0.0 ? oceanCaustic(causticTex, Q.xz, below, o.sea.z, p.samp) : 1.0;
+        float cs = (legacy + (focus - 1.0)) * o.shore.z * exp(-absorb.g * below) * saturate(sunDir.y * 3.0);
+        behind *= max(1.0 + cs, 0.0);
     }
     float3 bodyLight = skyAmbient * 0.8 + sunRad * (max(sunDir.y, 0.0) / kPi) * 0.5;
     float3 body = o.scatter.rgb * bodyLight * (1.0 - Tr) * exposure;
