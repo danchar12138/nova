@@ -425,6 +425,34 @@ void main(uint3 id : SV_DispatchThreadID)
     }
 #endif
 
+#ifdef NOVA_RT
+    if (hy != kInvalid && glassPossible() && s.transmission > 0.0)
+    {
+        // Follow the complete transmissive camera path before evaluating the opaque AO, shadows, reflection, and GI signals.
+        RtScene ts;
+        ts.instances = p.instances; ts.materials = p.materials; ts.lights = p.lights; ts.env = p.env; ts.tlas = p.tlas; ts.linearClamp = p.linearClamp;
+        Texture2D<float4> tsDfg = p.dfg;
+        SamplerState tsSampler = p.linearClamp;
+        Rng tsRng = makeRng(id.xy, f.frameIndex * 29u + 3u);
+        float tsFirst;
+        float3 glassRadiance = ptClampFireflies(ptPath(ts, f.cameraPosition.xyz, -viewDir, tsRng, f, p.env[0].ptBounces + 3u, true, tsDfg, tsSampler, makeRcView(), tsFirst), f);
+        if (hybridSlot(hy, kHybridGiReservoirs) != kInvalid)
+            giWriteEmpty(hy, id.xy);
+        float viewZ = mul(f.view, float4(position, 1.0)).z;
+        float3 specular = glassRadiance * exposure;
+        hybridUav(hy, kHybridDiffuseSignal)[id.xy] = nrdPackSignal(float3(0), 0.05);
+        hybridUav(hy, kHybridSpecularSignal)[id.xy] = nrdPackSignal(specular, nrdNormHitDist(1e4, viewZ, s.roughness));
+        hybridUav(hy, kHybridNormalRoughness)[id.xy] = nrdPackNormalRoughness(s.normal, s.roughness);
+        hybridUav(hy, kHybridViewZ)[id.xy] = float4(viewZ, 0, 0, 0);
+        hybridUav(hy, kHybridDiffuseFactor)[id.xy] = float4(1, 1, 1, 0);
+        hybridUav(hy, kHybridSpecularFactor)[id.xy] = float4(1, 1, 1, 0);
+        hybridUav(hy, kHybridEmission)[id.xy] = float4(0);
+        hybridUav(hy, kHybridGuideNormal)[id.xy] = float4(s.normal, s.roughness);
+        p.output[id.xy] = float4(specular, 1);
+        return;
+    }
+#endif
+
     float aoValue = 2.0;   // above 1: no occlusion term yet
     if ((p.flags & 1u) != 0)
     {
@@ -575,25 +603,9 @@ void main(uint3 id : SV_DispatchThreadID)
             }
         }
 #endif
-        float3 glassRadiance = float3(0, 0, 0);
-        bool glass = false;
-#ifdef NOVA_RT
-        if (glassPossible() && s.transmission > 0.0)
-        {
-            // Modes hybrid and pt: a transmissive surface is not shaded as a surface, the path tracer follows the camera ray through it.
-            RtScene ts;
-            ts.instances = p.instances; ts.materials = p.materials; ts.lights = p.lights; ts.env = p.env; ts.tlas = p.tlas; ts.linearClamp = p.linearClamp;
-            Texture2D<float4> tsDfg = p.dfg;
-            SamplerState tsSampler = p.linearClamp;
-            Rng tsRng = makeRng(id.xy, f.frameIndex * 29u + 3u);
-            float tsFirst;
-            glassRadiance = ptClampFireflies(ptPath(ts, f.cameraPosition.xyz, -viewDir, tsRng, f, p.env[0].ptBounces + 3u, true, tsDfg, tsSampler, makeRcView(), tsFirst), f);
-            glass = true;
-        }
-#endif
         HybridShading hs = shadeSurfaceHybrid(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow,
                                               sunRay, true, restirDiffuse, restirSpecular, giSample);
-        if (!glass && causticMapPossible() && hs.diffuseAlbedo.x + hs.diffuseAlbedo.y + hs.diffuseAlbedo.z > 1e-4)
+        if (causticMapPossible() && hs.diffuseAlbedo.x + hs.diffuseAlbedo.y + hs.diffuseAlbedo.z > 1e-4)
         {
             // Caustics (nova/caustic): light that mirrors and glass bring to this surface; crisp, like the traced sun (the map is averaged over frames already).
             CausticView caustics = causticViewFromTable(p.env[0].caustic);
@@ -601,19 +613,11 @@ void main(uint3 id : SV_DispatchThreadID)
             if (caustics.lookup(f, position, geometricNormal, irradiance))
                 hs.emission += hs.diffuseAlbedo * irradiance / kPi;
         }
-        if (glass)
-        {
-            hs.diffuse = float3(0, 0, 0);
-            hs.specular = glassRadiance;
-            hs.emission = float3(0, 0, 0);
-            hs.diffuseAlbedo = float3(1, 1, 1);
-            hs.specularAlbedo = float3(1, 1, 1);
-        }
         if (hybridSlot(hy, kHybridGiReservoirs) != kInvalid)
         {
             // ReSTIR GI: the bounce traced above is this pixel's initial reservoir (M = 1, contribution weight 1 / pdf = pi / cos); the passes after the resolve
             // pass resample it with the neighbours and the previous frame and correct the lighting by (new - init) * scale.
-            if (giTraced && giSample.a > 0.0 && !glass)
+            if (giTraced && giSample.a > 0.0)
             {
                 float3 giDir = giSky ? giHitPosition : normalize(giHitPosition - position);
                 GiReservoir r = giEmpty();
@@ -640,7 +644,7 @@ void main(uint3 id : SV_DispatchThreadID)
             guideRoughness = sqrt((1.0 - a) * alpha * sqrt(2.0 / (1.0 + (1.0 - a) * (1.0 - a))));
         }
         float sssWeight = 0.0;
-        if (sssSkin && !glass)
+        if (sssSkin)
         {
             sssWeight = saturate(s.subsurface);
             hs.diffuse += hs.crispDiffuse;     // the exact sun and lights scatter with the rest

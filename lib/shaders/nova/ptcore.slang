@@ -356,7 +356,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         if (isHairModel(bs.model))
             bs.diffuse = float3(0, 0, 0);
         // Direct light first (shadow rays), then the indirect bounce.
-        radiance += throughput * directLightEx(sc, b, h, f, rng, !sawDiffuse, !sawDiffuse) * h.s.occlusion;
+        radiance += throughput * directLightEx(sc, b, h, f, rng, !sawDiffuse, cameraRay && step == 0u) * h.s.occlusion;
         if (!isCausticCasterSurface(h.s))
             sawDiffuse = true;
         // At the budget's end a smooth surface still gets one sample: a mirror like continuation goes on (free), anything else ends in the cache below.

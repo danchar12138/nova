@@ -280,6 +280,7 @@ export class Renderer {
     private hasSkinModel = false;
     /** A local light with ray traced shadows / a caustic caster has been in the scene (sticky, like hasHair): the resolve variant has that code. */
     private localShadowsSeen = false;
+    private localLightsSeen = false;
     private causticsSeen = false;
     private virtualGeometrySeen = false;
     private decalsSeen = false;
@@ -1333,6 +1334,7 @@ export class Renderer {
         this.localShadowCasters = shadowCasters;
         this.causticWanted = this.prepareCaustics(drawables, lightFloats, lightCount, sun);
         if (shadowCasters) this.localShadowsSeen = true;
+        if (lightCount > 0) this.localLightsSeen = true;
         if (this.causticWanted) this.causticsSeen = true;
         if (this.hybridLike) {
             this.restirDI.update(lightClouds, drawables.filter((m) => {
@@ -1797,6 +1799,7 @@ export class Renderer {
         if (!this.hasEye) defines.push("NOVA_NO_EYE");
         if (!this.resources.hasVirtualSlots) defines.push("NOVA_NO_VT");
         if (!this.causticsSeen) defines.push("NOVA_NO_CAUSTIC");
+        if (!this.localLightsSeen) defines.push("NOVA_NO_LOCAL_LIGHTS");
         return defines;
     }
 
@@ -1804,7 +1807,7 @@ export class Renderer {
         const traceHair = this.hasHair && this.hairTracing.enabled && mode !== "pt";
         const traceSkin = (this.hasSkinModel || this.hasEye) && this.hairTracing.skin && mode !== "pt";
         const traceBudgeted = (traceHair || traceSkin) && this.hairTracing.budgeted;
-        const variant = `${mode === "raster" ? "raster" : mode === "hybrid" ? "hybrid" : "pt"}${this.hasHair ? "+hair" : ""}${traceHair ? "+ht" : ""}${traceSkin ? "+st" : ""}${traceBudgeted ? "+tb" : ""}${this.hasEye ? "+eye" : ""}${this.hasSkinModel ? "+skin" : ""}${this.localShadowsSeen ? "+ls" : ""}${this.causticsSeen ? "+caustic" : ""}${this.virtualGeometrySeen ? "+vg" : ""}${this.decalsSeen ? "+decal" : ""}${this.ssrSeen ? "+ssr" : ""}${this.glassSeen ? "+glass" : ""}${this.chainOffSeen ? "+chain0" : ""}${this.resources.hasVirtualSlots ? "+vt" : ""}`;
+        const variant = `${mode === "raster" ? "raster" : mode === "hybrid" ? "hybrid" : "pt"}${this.hasHair ? "+hair" : ""}${traceHair ? "+ht" : ""}${traceSkin ? "+st" : ""}${traceBudgeted ? "+tb" : ""}${this.hasEye ? "+eye" : ""}${this.hasSkinModel ? "+skin" : ""}${this.localLightsSeen ? "+lights" : ""}${this.localShadowsSeen ? "+ls" : ""}${this.causticsSeen ? "+caustic" : ""}${this.virtualGeometrySeen ? "+vg" : ""}${this.decalsSeen ? "+decal" : ""}${this.ssrSeen ? "+ssr" : ""}${this.glassSeen ? "+glass" : ""}${this.chainOffSeen ? "+chain0" : ""}${this.resources.hasVirtualSlots ? "+vt" : ""}`;
         let pipeline = this.resolvePipelines.get(variant);
         if (!pipeline) {
             const defines = SceneAccel.supported ? ["NOVA_RT"] : [];

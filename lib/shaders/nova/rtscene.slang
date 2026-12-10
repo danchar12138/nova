@@ -377,6 +377,7 @@ float3 directLightEx(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout 
         if (found)
             color += b.diffuse * irradiance / kPi;
     }
+#ifndef NOVA_NO_LOCAL_LIGHTS
     uint count = f.lightCount;
     if (count == 0)
         return color;
@@ -465,6 +466,7 @@ float3 directLightEx(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout 
         if (atten > 0.0 && (hair || dot(l, h.s.geometricNormal) > 0.0) && (light.type == 2 || (light.flags & 2u) == 0u || !occluded(sc, hair ? hairRayOrigin(h.position, h.s.tangent, h.s.modelParams.w, l) : origin, l, dist - 2e-3, rng)))
             color += evalDirect(b, l, light.color * atten * solid) * scale;
     }
+#endif
     return color;
 }
 

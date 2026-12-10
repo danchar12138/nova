@@ -70,6 +70,7 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
         color += evalDirect(b, f.sunDirection.xyz, f.sunRadiance.rgb) * visibility;
     }
     // Local lights.
+#ifndef NOVA_NO_LOCAL_LIGHTS
     SamplerState profileSampler = r.linearClamp;
     uint listWord;
     uint visited = lightListLookup(env.lightGrid, f, pixel, position, f.lightCount, listWord);   // clustered: only the lights that reach this pixel's cluster
@@ -109,6 +110,7 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
                 color += evalDirect(b, l, light.color * atten);
         }
     }
+#endif
     // Uniform ambient (radiance = illuminance / pi) and the environment map; the DDGI probes (when on) replace their diffuse part with
     // light that is occluded by the scene, and darken the specular part the same way.
     float occlusion = s.occlusion;
@@ -207,6 +209,7 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
             o.specular += sp * visibility;
         }
     }
+#ifndef NOVA_NO_LOCAL_LIGHTS
     if (localLights)
     {
         SamplerState profileSampler = r.linearClamp;
@@ -271,6 +274,7 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
             }
         }
     }
+#endif
     o.diffuse += restirDiffuse;
     o.specular += restirSpecular;
     float occlusion = s.occlusion;

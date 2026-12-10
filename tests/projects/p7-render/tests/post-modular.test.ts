@@ -1,7 +1,7 @@
 // P7-6: every post effect is an independent pass object of the renderer's stack: present by name, working alone, removable without
 // touching the others, and replaceable by user code written against the public API.
 import {
-    Color, DirectionalLight, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, PostEffect, Renderer, Scene, SphereGeometry, type PostContext,
+    Color, DirectionalLight, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, PointLight, PostEffect, Renderer, Scene, SphereGeometry, type PostContext,
 } from "nova";
 import type { GpuTexture } from "nova/gpu";
 import { describe, expect, it, waitFrames } from "nova/test";
@@ -108,4 +108,35 @@ describe("post effects are independent passes", () => {
         expect(renderer.post.effects.map((e) => e.name)).toEqual(NAMES);
         renderer.dispose();
     });
+});
+
+
+describe("scene light pipeline variants", () => {
+    for (const mode of ["raster", "hybrid"] as const) {
+        it(`${mode}: lights added after the first render switch the shading pipeline`, async () => {
+            const scene = new Scene();
+            const floor = new Mesh(new PlaneGeometry(20, 20), new MeshStandardMaterial({ color: 0x909090, roughness: 1 }));
+            floor.rotation.x = -Math.PI / 2;
+            scene.add(floor);
+            const camera = new PerspectiveCamera(50, 1, 0.1, 100);
+            camera.position.set(0, 3, 5);
+            camera.lookAt(0, 0, 0);
+            const renderer = steadyRenderer();
+            renderer.mode = mode;
+            const lamp = new PointLight(0xff8844, 40, 20);
+            lamp.position.set(0, 2, 2);
+            try {
+                const before = await image(renderer, scene, camera);
+                scene.add(lamp);
+                const after = await image(renderer, scene, camera);
+                expect(difference(before, after)).toBeGreaterThan(1);
+                scene.remove(lamp);
+                renderer.resetTemporal();
+                const removed = await image(renderer, scene, camera);
+                expect(difference(before, removed)).toBeLessThan(0.1);
+            } finally {
+                renderer.dispose();
+            }
+        });
+    }
 });
