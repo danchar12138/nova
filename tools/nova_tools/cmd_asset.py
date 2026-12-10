@@ -108,6 +108,7 @@ def cmd_validate(rest, extended=False):
 
 def cmd_gen(rest):
     project, out_dir, timeout = None, None, 600.0
+    gate = False
     positional = []
     it = iter(rest)
     for a in it:
@@ -117,6 +118,8 @@ def cmd_gen(rest):
             out_dir = next(it, None)
         elif a == "--timeout":
             timeout = float(next(it, "600"))
+        elif a == "--doctor":
+            gate = True
         else:
             positional.append(a)
     if len(positional) != 2:
@@ -164,11 +167,28 @@ def cmd_gen(rest):
         log("the manifest lists no files")
         return summary("asset gen", "empty-manifest", EXIT_ERROR)
     root = work.resolve()
+    manifested = set()
     for f in files:
-        target = (root / f.get("path", "")).resolve()
-        if root not in target.parents or not target.is_file():
+        name = f.get("path", "")
+        if not isinstance(name, str) or not name or Path(name).is_absolute() or ".." in Path(name).parts:
+            return summary("asset gen", "bad-manifest", EXIT_ERROR, path=name)
+        target = (root / name).resolve()
+        if root not in target.parents or not target.is_file() or target in manifested:
             log(f"the manifest names '{f.get('path')}' which is not a file inside the output directory")
             return summary("asset gen", "bad-manifest", EXIT_ERROR, path=f.get("path"))
+        manifested.add(target)
+    asset_files = {p for p in manifested if p.suffix.lower() in (".gltf", ".glb", ".png", ".jpg", ".jpeg", ".wav")}
+    if gate:
+        from .asset_doctor import doctor
+        kind_files = {"model": (".gltf", ".glb"), "texture": (".png", ".jpg", ".jpeg"), "audio": (".wav",)}
+        primary = sorted(p for p in asset_files if p.suffix.lower() in kind_files[req["type"]])
+        unlisted = [p.name for p in primary if p.with_name(p.name + ".asset.json").resolve() not in manifested]
+        checked = [doctor(p) for p in primary]
+        print_report(checked)
+        errors = sum(len(r.errors) for r in checked)
+        if not primary or unlisted or errors:
+            return summary("asset gen", "failed-doctor", EXIT_CHECK_FAILED, errors=errors, missing_declarations=unlisted,
+                           staging=str(root))
     dest = project_dir / "assets" / "generated" / req["id"]
     if dest.exists():
         shutil.rmtree(dest)
@@ -194,7 +214,7 @@ def cmd_gen(rest):
             cooked = cp.returncode == 0
             if not cooked:
                 log("cook failed: " + (cp.stdout.strip().splitlines() or cp.stderr.strip().splitlines() or [""])[-1])
-    reports = [validate(p) for p in imported]
+    reports = [validate(p) for p in imported if p.suffix.lower() not in (".json", ".bin")]
     print_report(reports)
     full = {"request": req["id"], "files": [r.to_json() for r in reports]}
     (dest / f"{req['id']}.validation.json").write_text(json.dumps(full, indent=1), encoding="utf-8")
