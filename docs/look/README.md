@@ -5,7 +5,7 @@
 | 层 | 从这里开始 |
 |---|---|
 | [原理](principles/README.md) | 因果、细节、变化、光与空气、构图 |
-| [施工](procedures/README.md) | 每层先做什么、怎么验收、常见失败 |
+| [施工](procedures/README.md) | 每层先做什么、怎么验收、常见失败，以及 [画质护栏](procedures/guardrails.md) |
 | [算子](operators/README.md) | 当前公共 API、典型尺度与预算风险 |
 | [测量](metrics/README.md) | 选证据、定域、理解阈值 |
 | [失败模式](failures/README.md) | 由症状或报告 ID 找修法 |

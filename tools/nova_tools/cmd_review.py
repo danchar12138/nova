@@ -21,6 +21,7 @@ from pathlib import Path
 
 from .common import EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import RunningEngine, exe_path
+from .visual_review import brief_findings, runtime_findings, shot_findings
 
 EXIT_REVIEW = 3
 SEVERITY_ORDER = {"error": 0, "warn": 1, "info": 2}
@@ -370,16 +371,18 @@ GATHER = r"""(()=>{
 const r=globalThis.__novaRenderer; if(!r) return null;
 const out={mode:r.mode,upscaler:r.upscaler,quality:r.quality,renderScale:r.renderScale,frameBudget:r.frameBudget,minRenderScale:r.minRenderScale,
  width:r.width,height:r.height,renderWidth:r.renderWidth,renderHeight:r.renderHeight,gi:!!(r.gi&&r.gi.enabled),ao:!!(r.ao&&r.ao.enabled),
- ssr:!!(r.ssr&&r.ssr.enabled),rtShadows:r.rayTracedShadows,rtReflections:r.rayTracedReflections,fog:!!(r.fog&&r.fog.enabled),atmosphere:!!r.atmosphere,
+ ssr:!!(r.ssr&&r.ssr.enabled),rtShadows:r.rayTracedShadows,rtReflections:r.rayTracedReflections,fog:!!(r.fog&&r.fog.enabled),atmosphere:!!r.atmosphere?.enabled,
  autoExposure:r.autoExposure,exposure:r.toneMappingExposure,antialiasing:r.antialiasing,
  post:((r.post&&r.post.effects)||[]).filter(e=>e.enabled).map(e=>e.name),info:Object.assign({},r.info),vm:Object.assign({},r.videoMemory)};
 const s=globalThis.__reviewScene; if(!s) return out;
-const st={meshes:0,instanced:0,instances:0,untraced:0,castShadow:0,transparent:0,dir:0,point:0,spot:0,rect:0,cloud:0,shadowDir:0,shadowLocal:0,
+const st={meshes:0,instanced:0,instances:0,untraced:0,castShadow:0,transparent:0,dir:0,point:0,spot:0,rect:0,cloud:0,otherLight:0,shadowDir:0,shadowLocal:0,
  hasEnvironment:!!s.environment,hasBackground:!!s.background,textures:0,textureMB:0,bigTextures:0,materials:0,biggest:[]};
 const geo=new Map(), mats=new Set(), texs=new Set();
-s.traverse(o=>{
- if(o.visible===false) return;
+const visual=out.visual={badAlbedo:[],badLight:[]};
+const label=(o)=>`${o.name||o.type||"object"} (#${o.id})`;
+s.traverseVisible(o=>{
  if(o.isMesh&&!o.rayOnly){
+  if(o.isInstancedMesh&&o.count===0) return;
   if(o.isInstancedMesh){st.instanced++;st.instances+=o.count;if(o.traced===false)st.untraced++;}
   else{st.meshes++;geo.set(o.geometry,(geo.get(o.geometry)||0)+1);}
   if(o.castShadow)st.castShadow++;
@@ -387,14 +390,25 @@ s.traverse(o=>{
    for(const k in m){const t=m[k]; if(t&&t.isTexture)texs.add(t);}}
  }
  if(o.isLight){
+  if((!Number.isFinite(o.intensity)||o.intensity<0||(o.isRectAreaLight&&!(Number.isFinite(o.width)&&Number.isFinite(o.height)&&o.width>0&&o.height>0)))&&visual.badLight.length<12)
+   visual.badLight.push(`${label(o)} intensity=${o.intensity}`);
   if(o.isDirectionalLight){st.dir++;if(o.castShadow)st.shadowDir++;}
   else if(o.isPointLight){st.point++;if(o.castShadow)st.shadowLocal++;}
   else if(o.isSpotLight){st.spot++;if(o.castShadow)st.shadowLocal++;}
   else if(o.isRectAreaLight)st.rect++;
+  else st.otherLight++;
  }
  if(o.isLightCloud)st.cloud+=o.count||1;
 });
 st.materials=mats.size;
+for(const m of mats){
+ const c=m.isOpenPBRMaterial?m.baseColor:m.isMeshStandardMaterial?m.color:null;
+ if(c){
+  const w=m.isOpenPBRMaterial?m.baseWeight:1;
+  if((!Number.isFinite(w)||w<0||w>1||[c.r,c.g,c.b].some(v=>!Number.isFinite(v)||v<0||v>1))&&visual.badAlbedo.length<12)
+   visual.badAlbedo.push(`${label(m)} rgb=${c.r},${c.g},${c.b} weight=${w}`);
+ }
+}
 const bpt={rgba8:4,rgba16f:8,rgba32f:16,r8:1,bc7:1,bc5:1,bc4:0.5};
 for(const t of texs){const mb=t.width*t.height*(bpt[t.format]||4)*1.33/1048576; st.textures++; st.textureMB+=mb; if(Math.max(t.width,t.height)>=4096)st.bigTextures++; st.biggest.push([t.name||t.source||"texture",t.width,t.height,Math.round(mb)]);}
 st.biggest.sort((a,b)=>b[3]-a[3]); st.biggest=st.biggest.slice(0,4); st.textureMB=Math.round(st.textureMB);
@@ -564,7 +578,8 @@ def analyse(project, review, config, result, state, samples, extra, frames):
         review.add("NR-L003", "info", f"{st['shadowDir']} directional lights cast shadows", "each adds cascades; one sun is enough", "`castShadow = false` on the extra directional lights", DOC_PERF)
     # Ugly: no light/sky, no shadows, features off.
     if st and not two_d:
-        lights = st.get("dir", 0) + st.get("point", 0) + st.get("spot", 0) + st.get("rect", 0) + st.get("cloud", 0)
+        runtime_findings(review, state.get("visual", {}), state.get("autoExposure"), review.metrics.get("has_brief"))
+        lights = st.get("dir", 0) + st.get("point", 0) + st.get("spot", 0) + st.get("rect", 0) + st.get("cloud", 0) + st.get("otherLight", 0)
         if not st.get("hasEnvironment") and not state.get("atmosphere") and lights == 0 and st.get("meshes", 0) + st.get("instanced", 0) > 0:
             review.add("NR-V001", "error", "the scene has no light, no sky and no environment", "everything renders black",
                        "`renderer.atmosphere = new Atmosphere()` plus a `DirectionalLight` with `atmosphere.sun = sun` (see templates/3d/src/main.ts)", DOC_TOP)
@@ -612,12 +627,31 @@ def main(args):
     if not (project / "nova.json").exists():
         log(f"{project} has no nova.json")
         return summary("review", "usage-error", EXIT_USAGE, message="no nova.json")
-    frames, passthrough = 120, []
-    for a in rest:
+    frames, passthrough, shots, cohort = 120, [], None, None
+    it = iter(rest)
+    for a in it:
         if a.startswith("frames="):
-            frames = int(a.split("=", 1)[1])
+            try:
+                frames = int(a.split("=", 1)[1])
+                if frames < 1:
+                    raise ValueError
+            except ValueError:
+                return summary("review", "usage-error", EXIT_USAGE, message="frames must be a positive integer")
+        elif a == "--shots":
+            path = next(it, "")
+            if not path or path.startswith("--"):
+                return summary("review", "usage-error", EXIT_USAGE, message="--shots requires a manifest path")
+            shots = Path(path).resolve()
+        elif a == "--cohort":
+            cohort = next(it, "")
+            if cohort != "north-american-nature-sdr":
+                return summary("review", "usage-error", EXIT_USAGE, message="the available cohort is north-american-nature-sdr")
+        elif a.startswith("--"):
+            return summary("review", "usage-error", EXIT_USAGE, message=f"unknown option {a}")
         else:
             passthrough.append(a)
+    if cohort and not shots:
+        return summary("review", "usage-error", EXIT_USAGE, message="--cohort requires --shots")
     try:
         config = json.loads((project / "nova.json").read_text(encoding="utf-8"))
     except ValueError as exc:
@@ -626,6 +660,12 @@ def main(args):
     t0 = time.time()
     review = Review()
     static_scan(project, review, config)
+    review.metrics["has_brief"] = brief_findings(project, review)
+    if shots:
+        try:
+            shot_findings(project, shots, review, cohort)
+        except (OSError, ValueError, ImportError) as exc:
+            return summary("review", "shot-evidence-error", EXIT_ERROR, message=str(exc))
     ran = False if no_run else dynamic_review(project, review, config, frames, passthrough)
     review.findings.sort(key=lambda f: (SEVERITY_ORDER[f.severity], f.id))
     counts = {s: sum(1 for f in review.findings if f.severity == s) for s in SEVERITY_ORDER}
