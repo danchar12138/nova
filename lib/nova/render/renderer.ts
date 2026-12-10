@@ -297,6 +297,7 @@ export class Renderer {
     private sceneChanges = 0;
     /** Counts the frames that packed the instance records, and the changes of the layout of the records (what the TLAS packing needs to know). */
     private prepareCount = 0;
+    private accelPreparedFrame = -1;
     private layoutChanges = 0;
     private referenceKey = 0;
     private readonly accel = new SceneAccel();
@@ -1588,6 +1589,7 @@ export class Renderer {
         // Deforming meshes (skinned, morphed) rewrite their vertices every frame: the BLASes of those are refitted.
         this.accel.update(this.refMeshes, this.instStore, this.sceneChanges, this.hasDeformed ? this.frameIndex + 1 : 0,
             { layout: this.layoutChanges, frame: this.prepareCount, touched: this.touchedChunks, chunk: INSTANCE_CHUNK, records: this.instanceCount });
+        this.accelPreparedFrame = this.prepareCount;
     }
 
     /** Ambient occlusion with bent normals (GTAO) of the opaque surfaces; applied in the lighting pass. */
@@ -2098,6 +2100,11 @@ export class Renderer {
             acquire: (w = width, h = height) => res.acquire(w, h),
             release: (t) => res.release(t),
             linearDepth: () => res.linearDepth(frame, self.depth, self.frameBuffer!, self.renderWidth, self.renderHeight),
+            rayScene: () => {
+                if (!SceneAccel.supported || self.instanceCount === 0 || self.modeName === "reference") return null;
+                if (self.accelPreparedFrame !== self.prepareCount) self.updateAccel();
+                return { tlas: self.accel.tlas, instances: self.instanceBuffer!, materials: self.materialBuffer! };
+            },
         };
     }
 

@@ -4,7 +4,7 @@
 // motion blur, lens effects, grading). Effects can be added, removed, replaced and reordered through the stack; user code can write its own
 // by extending PostEffect with the public API only (see examples/16-custom-pass).
 import {
-    GpuBuffer, GpuTexture, TextureUsage, copyTexture, createComputePipeline, createTexture, type ComputePipeline,
+    GpuBuffer, GpuTexture, TextureUsage, copyTexture, createComputePipeline, createTexture, type ComputePipeline, type GpuAccelStruct,
 } from "../gpu";
 
 /** What an effect can read besides its input image. */
@@ -39,6 +39,11 @@ export interface PostContext {
     release(texture: GpuTexture): void;
     /** Distance along the view axis in meters per pixel (r32float, render size; 0 where nothing was drawn). Computed once per frame on demand. */
     linearDepth(): GpuTexture;
+    /**
+     * Ray query resources for this scene, or null if this renderer cannot trace geometry. Requests a TLAS only for effects that use it.
+     * Bind `tlas`, `instances` and `materials` to shaders that use `nova.rtscene` to query visibility.
+     */
+    rayScene?(): { readonly tlas: GpuAccelStruct; readonly instances: GpuBuffer; readonly materials: GpuBuffer } | null;
 }
 
 /** Physical camera: exposure, depth of field and motion blur follow from real lens and sensor numbers. */
