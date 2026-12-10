@@ -1,6 +1,6 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 538 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 544 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
 
 ## `anim.ts`
 
@@ -340,6 +340,27 @@
 | `WeatherName` | type | Name of a built-in weather in {@link WEATHER_PRESETS}. |
 | `WeatherOptions` | interface | Options of a {@link Weather}. |
 | `Weather` | class | Day-night and weather controller. |
+
+## `fx/worlddebris.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `DebrisRock` | interface | A debris rock for offline settling. |
+| `SettledRock` | interface | Settled rock pose, with an awake flag to identify a bake that needs more steps. |
+| `settleWorldDebris` | function | Drops sphere collision proxies onto the baked terrain in Jolt and returns their positions and rotations. |
+
+## `fx/worldmaps.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `WorldMapField` | type | Baked map channel. |
+| `WorldMaps` | class | Metric square raster read from `nova world bake`. |
+
+## `fx/worldwater.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `createWorldWater` | function | Extracts lake cells and river reaches from an offline drainage raster. |
 
 ## `gpu.ts`
 

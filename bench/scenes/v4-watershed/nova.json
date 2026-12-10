@@ -1,0 +1,6 @@
+{
+  "name": "v4-watershed",
+  "entry": "src/main.ts",
+  "window": {"width": 1280, "height": 720, "title": "V4 watershed"},
+  "render": {"mode": "raster", "upscaler": "taa"}
+}

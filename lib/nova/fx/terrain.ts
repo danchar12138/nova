@@ -4,6 +4,7 @@
 // and noise (sand, grass, dirt, rock, snow blended by rules) a few chunks per frame, with a shared tiling detail normal map on top. Chunks have
 // skirts against cracks between levels. The terrain works in all render modes because chunks are ordinary meshes.
 import { Color } from "../math";
+import type { WorldMaps } from "./worldmaps";
 import { BufferAttribute, BufferGeometry } from "../scene/geometry";
 import { MeshStandardMaterial } from "../scene/material";
 import { Mesh } from "../scene/mesh";
@@ -57,6 +58,8 @@ const smoothstep = (a: number, b: number, x: number): number => { const t = Math
 
 /** Options of {@link TerrainHeight} and {@link Terrain}. */
 export interface TerrainOptions {
+    /** Offline metric height and environment channels from `nova world bake`; takes precedence over procedural size and relief. */
+    maps?: WorldMaps;
     /** Macro landform: stock island, enclosed basin, open-ended valley along Z, or a coastline with sea on the -X side. Default island. */
     preset?: "island" | "basin" | "valley" | "coast";
     /** Side of the square terrain, meters, centered on the origin. Default 4096 (16 km^2). */
@@ -70,7 +73,7 @@ export interface TerrainOptions {
     /**
      * {@link Terrain} only: draws the terrain colour from one GPU virtual texture for the whole terrain (a power of two of 4 texels per meter, 16384 x 16384 for the
      * default 4 km) whose 128 x 128 pages the GPU generates when the screen needs them, instead of a CPU generated 128 x 128 texture per chunk: sharper close
-     * up, no CPU cost, a fixed 64 MB page pool (`renderer.generatedVirtualTextures.settings.poolMB`). Default false.
+     * up, no CPU cost, a fixed 64 MB page pool (`renderer.generatedVirtualTextures.settings.poolMB`). Default false. Baked maps use the CPU chunk material path.
      */
     virtualTexture?: boolean;
 }
@@ -86,6 +89,7 @@ export interface TerrainOptions {
 export class TerrainHeight {
     readonly size: number;
     readonly seed: number;
+    readonly maps: WorldMaps | undefined;
     readonly heightScale: number;
     private readonly preset: NonNullable<TerrainOptions["preset"]>;
     private readonly grid: Float32Array;
@@ -100,19 +104,20 @@ export class TerrainHeight {
     get gridCell(): number { return this.cell; }
 
     constructor(options: TerrainOptions = {}) {
-        this.size = options.size ?? 4096;
+        this.maps = options.maps;
+        this.size = this.maps?.size ?? options.size ?? 4096;
         this.seed = options.seed ?? 1;
         this.heightScale = options.heightScale ?? 1;
         this.preset = options.preset ?? "island";
         const sea = options.seaOffset ?? 0;
-        this.cell = 4;
-        this.res = Math.ceil(this.size / this.cell) + 1;
+        this.cell = this.maps?.cellMeters ?? 4;
+        this.res = this.maps?.resolution ?? Math.ceil(this.size / this.cell) + 1;
         this.grid = new Float32Array(this.res * this.res);
         const half = this.size / 2;
         for (let j = 0; j < this.res; j++) {
             for (let i = 0; i < this.res; i++) {
                 const x = i * this.cell - half, z = j * this.cell - half;
-                this.grid[j * this.res + i] = this.coarse(x, z) - sea;
+                this.grid[j * this.res + i] = this.maps ? this.maps.at("height", i, j) : this.coarse(x, z) - sea;
             }
         }
     }
@@ -157,6 +162,7 @@ export class TerrainHeight {
 
     /** Fine detail added to the heightmap; fades out at the sea level and in flat areas so beaches stay smooth. */
     detail(x: number, z: number): number {
+        if (this.maps) return 0;
         const s = this.seed * 7;
         return ((valueNoise(x * 0.5, z * 0.5, s) - 0.5) * 1.2 + (valueNoise(x * 2, z * 2, s + 3) - 0.5) * 0.35 + (valueNoise(x * 6, z * 6, s + 5) - 0.5) * 0.08) * this.heightScale;
     }
@@ -194,7 +200,6 @@ const mix3 = (a: readonly number[], b: readonly number[], t: number): [number, n
  * const rgb = terrainColor(terrain, x, z, terrain.heightAt(x, z), 1, 7);   // flat ground (normal.y = 1), sRGB 0..1
  */
 export function terrainColor(height: HeightLike, x: number, z: number, h: number, ny: number, seed: number): [number, number, number] {
-    void height;
     const patch = fbm(x * 0.02, z * 0.02, 3, seed + 1);
     const fine = valueNoise(x * 0.9, z * 0.9, seed + 2);
     const slope = 1 - ny;
@@ -203,6 +208,17 @@ export function terrainColor(height: HeightLike, x: number, z: number, h: number
     c = mix3(c, DIRT, Math.min(1, dirt));
     const rock = smoothstep(0.22, 0.4, slope + (patch - 0.5) * 0.1);
     c = mix3(c, mix3(ROCK_A, ROCK_B, valueNoise(x * 0.3, z * 0.3, seed + 4)), rock);
+    if (height.maps) {
+        const maps = height.maps;
+        const wetness = maps.sample("wetness", x, z), exposure = maps.sample("sunHours", x, z) / 12;
+        const moss = wetness * (1-exposure) * (1-rock) * (0.3 + patch * 0.5);
+        const sand = smoothstep(0.04, 0.3, maps.sample("sediment", x, z)) * (1-wetness) * (1-rock);
+        c = mix3(mix3(c, SAND, sand * 0.55), [0.22, 0.31, 0.12], moss);
+        const bare = Math.max(maps.sample("road", x, z), maps.sample("building", x, z));
+        c = mix3(c, DIRT, bare);
+        const snow = smoothstep(2460, 2660, h - 120*exposure) * smoothstep(.6, .95, ny);
+        return mix3([c[0] * (1-.27*wetness), c[1] * (1-.27*wetness), c[2] * (1-.24*wetness)], SNOW, snow);
+    }
     const snow = smoothstep(240, 280, h + (patch - 0.5) * 60) * (1 - smoothstep(0.35, 0.6, slope));
     c = mix3(c, SNOW, snow);
     const sand = (1 - smoothstep(1.8, 4.5, h + (fine - 0.5) * 2)) * (1 - rock);
@@ -211,7 +227,7 @@ export function terrainColor(height: HeightLike, x: number, z: number, h: number
     return mix3(c, [c[0] * 0.55, c[1] * 0.55, c[2] * 0.55], wet);
 }
 
-interface HeightLike { heightAt(x: number, z: number): number }
+interface HeightLike { heightAt(x: number, z: number): number; readonly maps?: WorldMaps | undefined }
 
 interface Chunk {
     key: string;
@@ -279,12 +295,12 @@ export class Terrain extends Object3D {
     constructor(options: TerrainOptions = {}) {
         super();
         this.type = "Terrain";
-        if (!options.preset || options.preset === "island" || options.preset === "coast") this.seaLevel = 0;
+        if (!options.maps && (!options.preset || options.preset === "island" || options.preset === "coast")) this.seaLevel = 0;
         this.height = new TerrainHeight(options);
         this.seed = this.height.seed;
         this.maxLevel = Math.max(0, Math.min(LEVELS - 1, Math.ceil(Math.log2(this.height.size / BASE_SIZE)) ));
         this.detailNormal = this.makeDetailNormal();
-        if (options.virtualTexture) {
+        if (options.virtualTexture && !options.maps) {
             let texels = 1024;
             while (texels < this.height.size * 4 && texels < 32768) texels *= 2;
             const generator = new TerrainPageGenerator(this.height, texels, this.seed).useColor((x, z) => {

@@ -12,6 +12,7 @@ import { Color } from "../math";
 import { BufferAttribute, BufferGeometry } from "../scene/geometry";
 import { DoubleSide, MeshStandardMaterial } from "../scene/material";
 import { InstancedMesh } from "../scene/mesh";
+import type { WorldMaps } from "./worldmaps";
 import { Object3D } from "../scene/object3d";
 import { DataTexture } from "../scene/texture";
 import type { Camera } from "../scene/camera";
@@ -205,6 +206,8 @@ export interface VegetationPart {
 /** Placement and drawing rules of one kind of plant. */
 export interface VegetationSpecies {
     name: string;
+    /** Offline density channel used to thin this species when world maps are supplied. */
+    densityLayer?: "canopy" | "subcanopy" | "shrubs" | "herbs" | "groundcover" | "litter";
     /** Parts drawn within `lodDistance` (e.g. trunk and foliage). */
     near: VegetationPart[];
     /** One mesh drawn between `lodDistance` and `maxDistance`. */
@@ -474,6 +477,8 @@ interface SpeciesState {
 export interface VegetationOptions {
     /** The ground the plants grow on: a {@link Terrain}, or anything with a size, heights and normals (see {@link VegetationGround}). */
     terrain: VegetationGround;
+    /** Shared baked environment and species-group density fields; preserves existing placement when omitted. */
+    maps?: WorldMaps;
     /** The species to scatter; default conifer, broadleaf, bush, grass and rock. */
     species?: VegetationSpecies[];
     /** Wind field; default a new one (connect it to a Weather with `weather.wind = vegetation.wind` or share one). */
@@ -519,6 +524,7 @@ export class Vegetation extends Object3D {
     private readonly range: number;
     private readonly seaLevel: number;
     private readonly traced: boolean;
+    private readonly maps: WorldMaps | undefined;
     private readonly variation: boolean;
     private readonly contactColor: Color | null;
     private readonly scratch: [number, number] = [0, 0];
@@ -528,6 +534,7 @@ export class Vegetation extends Object3D {
         super();
         this.type = "Vegetation";
         this.terrain = options.terrain;
+        this.maps = options.maps;
         this.wind = options.wind ?? new WindField();
         this.range = options.range ?? 1;
         this.seaLevel = options.seaLevel ?? options.terrain.seaLevel ?? -Infinity;
@@ -599,6 +606,10 @@ export class Vegetation extends Object3D {
 
     private generateTile(st: SpeciesState, tx: number, tz: number): Float32Array {
         const sp = st.species;
+        const layers: Record<string, VegetationSpecies["densityLayer"]> = {
+            conifer: "canopy", broadleaf: "canopy", canopy: "canopy", bush: "shrubs", grass: "herbs",
+        };
+        const layer = sp.densityLayer ?? layers[sp.name];
         const out: number[] = [];
         const x0 = tx * st.tile, z0 = tz * st.tile;
         const n = Math.max(1, Math.floor(st.tile / sp.spacing));
@@ -610,7 +621,9 @@ export class Vegetation extends Object3D {
                 if (r0 > sp.probability) continue;
                 const x = x0 + (i + r1) * sp.spacing, z = z0 + (j + r2) * sp.spacing;
                 if (Math.abs(x) > half || Math.abs(z) > half) continue;
-                if (sp.clusterThreshold > 0) {
+                if (this.maps && layer) {
+                    if (r4 > this.maps.sample(layer, x, z)) continue;
+                } else if (sp.clusterThreshold > 0) {
                     const c = clusterNoise(x / sp.clusterScale, z / sp.clusterScale, st.seed);
                     if (c < sp.clusterThreshold) continue;
                     // Denser in the middle of a cluster.
