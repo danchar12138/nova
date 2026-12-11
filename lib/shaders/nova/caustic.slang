@@ -30,7 +30,7 @@ struct CausticEmitter
     float4 origin;    // sun: centre of the rectangle on the emission plane; local light: its position. w = 0 sun, 1 local light
     float4 axisU;     // sun: u axis scaled by the half width; local: unused. w = cumulative selection probability (inclusive)
     float4 axisV;     // sun: v axis scaled by the half height; local: cone axis (unit) with w = cosine of the cone's half angle
-    float4 info;      // x = measure (sun: rectangle area in m^2, local: cone solid angle in sr), y = selection probability, z = light index, w = unused
+    float4 info;      // x = measure (sun: area in m^2, local: solid angle in sr), y = selection probability, z = local light index or atmosphere flag, w = unused
     float4 group;     // x = first emitter of the group, y = emitters in the group, zw = unused
 };
 

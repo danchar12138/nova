@@ -1747,7 +1747,7 @@ export class Renderer {
         const c = this.caustics;
         const reference = this.modeName === "reference";
         const rt = SceneAccel.supported && (this.modeName !== "raster" || this.rayTracedReflections || this.rayTracedShadows);
-        if (!c.enabled || !rt || this.referenceAtmosphere || this.instanceCount === 0 || !this.perspectiveOrReference(reference)) {
+        if (!c.enabled || !rt || this.instanceCount === 0 || !this.perspectiveOrReference(reference)) {
             if (++this.causticIdle > 120) c.dispose();
             this.causticEmitters = false;
             return false;
@@ -1765,8 +1765,11 @@ export class Renderer {
             }
             let toSun: [number, number, number] | null = null;
             if (sun) { const d = sun.getLightDirection().negate(); toSun = [d.x, d.y, d.z]; }
+            const air = this.referenceAtmosphere ? this.atmosphereState : null;
             return {
                 sun: sun && toSun ? { toSun, color: [sun.color.r * sun.intensity, sun.color.g * sun.intensity, sun.color.b * sun.intensity] } : null,
+                ...(air ? { atmosphereSun: { toSun: [air.sunDirection.x, air.sunDirection.y, air.sunDirection.z],
+                    color: [air.sunIntensity, air.sunIntensity, air.sunIntensity], atmosphereRadius: air.sunAngularDiameter / 2 } } : {}),
                 lights, spheres: { store: this.instStore, stride: INSTANCE_FLOATS, offset: 44, count: this.instanceCount },
             };
         };
@@ -1775,6 +1778,9 @@ export class Renderer {
             const mix = (v: number): void => { h = Math.imul(h ^ v, 16777619) >>> 0; };
             for (let i = 0; i < lightCount * LIGHT_FLOATS; i++) mix(lightUints[i]!);
             if (sun) { const d = sun.getLightDirection(); mix(Math.round(d.x * 1e5)); mix(Math.round(d.y * 1e5)); mix(Math.round(d.z * 1e5)); mix(Math.round(sun.intensity * 1e3)); }
+            if (this.referenceAtmosphere) {
+                for (const digit of this.referenceAtmosphere.key) mix(digit.charCodeAt(0));
+            }
             return h;
         };
         this.causticEmitters = c.update(drawables, this.sceneChanges, scene, lightStamp, reference);
@@ -1800,13 +1806,13 @@ export class Renderer {
                 throw new NovaError("NV-RENDER-0001", "reference scattering fog needs the caustic photon map disabled (renderer.caustics.enabled = false)");
             }
             this.updateAccel();
-            const key = `${this.referenceKey}/${fog?.key ?? ""}`;
+            const key = `${this.referenceKey}/${fog?.key ?? ""}/${this.referenceAtmosphere?.key ?? ""}`;
             if (key !== this.causticKey) { this.causticKey = key; this.caustics.reset(); }
         }
         this.caustics.run({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
             dfg: this.dfg, linearClamp: this.linearClamp, tlas: this.accel.tlas,
-        }, this.frameIndex, fog);
+        }, this.frameIndex, fog, this.referenceAtmosphere?.data);
     }
 
     /** Whether the radiance cache feeds the path tracer this frame. */

@@ -14,6 +14,10 @@ import nova.caustic;
 #ifdef NOVA_REFERENCE_FOG
 import nova.refmedium;
 #endif
+#ifdef NOVA_REFERENCE_ATMOSPHERE
+import nova.atmosphere;
+import nova.refatmosphere;
+#endif
 
 struct Params
 {
@@ -38,6 +42,9 @@ struct Params
     uint pad;
 #ifdef NOVA_REFERENCE_FOG
     DescriptorHandle<StructuredBuffer<float4>> fogData;
+#endif
+#ifdef NOVA_REFERENCE_ATMOSPHERE
+    DescriptorHandle<StructuredBuffer<AtmosphereData>> atmosphereData;
 #endif
 };
 ConstantBuffer<Params> p : register(b0);
@@ -83,6 +90,11 @@ void main(uint3 id : SV_DispatchThreadID)
     CausticEmitter e = p.emitters[lo];
     uint groupStart = (uint)e.group.x, groupCount = (uint)e.group.y;
     bool isLocal = e.origin.w > 0.5;
+#ifdef NOVA_REFERENCE_ATMOSPHERE
+    AtmosphereData air = p.atmosphereData[0];
+    sc.air = air;
+    bool atmosphericSun = !isLocal && e.info.z > 0.5;
+#endif
     float3 origin, dir;
     float density = 0.0;
     float3 flux;
@@ -91,14 +103,26 @@ void main(uint3 id : SV_DispatchThreadID)
     {
         float2 ab = float2(nextFloat(rng), nextFloat(rng)) * 2.0 - 1.0;
         origin = e.origin.xyz + e.axisU.xyz * ab.x + e.axisV.xyz * ab.y;
-        float cosMax = cos(max(f.sunDirection.w, 1e-4));
-        float3 axis = f.sunDirection.xyz;
-        float3 t, bt;
-        orthonormalBasis(axis, t, bt);
-        float cosT = 1.0 - nextFloat(rng) * (1.0 - cosMax);
-        float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
-        float phi = 2.0 * kPi * nextFloat(rng);
-        dir = -normalize(t * (sinT * cos(phi)) + bt * (sinT * sin(phi)) + axis * cosT);
+#ifdef NOVA_REFERENCE_ATMOSPHERE
+        if (atmosphericSun)
+        {
+            dir = -refAtmoSolarDirection(air, rng);
+            // A plane perpendicular to the disc axis intercepts only the projected flux.
+            flux = refAtmoSolarNee(air) * max(0.0, dot(-dir, air.sun.xyz));
+        }
+        else
+#endif
+        {
+            float cosMax = cos(max(f.sunDirection.w, 1e-4));
+            float3 axis = f.sunDirection.xyz;
+            float3 t, bt;
+            orthonormalBasis(axis, t, bt);
+            float cosT = 1.0 - nextFloat(rng) * (1.0 - cosMax);
+            float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+            float phi = 2.0 * kPi * nextFloat(rng);
+            dir = -normalize(t * (sinT * cos(phi)) + bt * (sinT * sin(phi)) + axis * cosT);
+            flux = f.sunRadiance.rgb;
+        }
         for (uint j = groupStart; j < groupStart + groupCount; j++)
         {
             CausticEmitter o = p.emitters[j];
@@ -107,7 +131,6 @@ void main(uint3 id : SV_DispatchThreadID)
             if (abs(dot(d, o.axisU.xyz)) <= lu && abs(dot(d, o.axisV.xyz)) <= lv)
                 density += o.info.y / o.info.x;
         }
-        flux = f.sunRadiance.rgb;
     }
     else
     {
@@ -140,6 +163,10 @@ void main(uint3 id : SV_DispatchThreadID)
     flux /= float(p.photons) * density;
 
     float3 thr = float3(1, 1, 1);
+#ifdef NOVA_REFERENCE_ATMOSPHERE
+    if (!isLocal)
+        thr *= referenceAtmosphereTransmittance(air, origin, -dir, 1e30);
+#endif
 #ifdef NOVA_REFERENCE_FOG
     ReferenceFog fog = loadReferenceFog(p.fogData);
     sc.fog = fog;
@@ -158,6 +185,10 @@ void main(uint3 id : SV_DispatchThreadID)
         pathLength += hit.t;
 #ifdef NOVA_REFERENCE_FOG
         thr *= referenceFogTransmittance(fog, origin, dir, hit.t, false, rng);
+#endif
+#ifdef NOVA_REFERENCE_ATMOSPHERE
+        if (!inMedium)
+            thr *= referenceAtmosphereTransmittance(air, origin, dir, hit.t);
 #endif
         if (inMedium)
             thr *= exp(-sigmaA * hit.t);

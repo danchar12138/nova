@@ -1,4 +1,4 @@
-import { Atmosphere, DirectionalLight, DoubleSide, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, Vector3 } from "nova";
+import { Atmosphere, BoxGeometry, Color, DirectionalLight, DoubleSide, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, OpenPBRMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, Vector3 } from "nova";
 import { describe, expect, it, nextFrame } from "nova/test";
 
 const imageSize = 16;
@@ -210,6 +210,56 @@ describe("production reference planetary atmosphere", () => {
             expect(() => f.renderer.render(f.scene, f.camera)).toThrow("moon emission/transport is not yet supported");
         } finally {
             f.renderer.dispose();
+        }
+    });
+
+    it("transports the atmospheric solar disc through a closed absorbing water body and updates ozone attenuation", async () => {
+        const f = fixture(false);
+        const { renderer, scene, air, camera } = f;
+        renderer.caustics.referencePhotons = 262144;
+        renderer.caustics.referenceBurst = 1024;
+        renderer.caustics.referenceCellSize = 0.04;
+        renderer.caustics.referenceCapacity = 1 << 16;
+        camera.position.y = 2;
+        camera.lookAt(0, 1, 0);
+        camera.fov = 25;
+        camera.updateProjectionMatrix();
+        air.sunAngularDiameter = 0.0093;
+        air.sunIntensity = Math.PI;
+        const receiver = new Mesh(new PlaneGeometry(2, 2), new OpenPBRMaterial({ baseColor: new Color(0xffffff), specularWeight: 0 }));
+        receiver.rotation.x = -Math.PI / 2;
+        receiver.position.y = 1;
+        scene.add(receiver);
+        const transmission = [0.7, 0.85, 0.95] as const;
+        const water = new Mesh(new BoxGeometry(4, 0.4, 4), new MeshPhysicalMaterial({
+            side: DoubleSide, roughness: 0, transmission: 1, ior: 1.333,
+            attenuationColor: new Color(...transmission), attenuationDistance: 1,
+        }));
+        water.position.y = 4;
+        const fresnel = ((1.333 - 1) / (1.333 + 1)) ** 2;
+        const expected = transmission.map((value) => {
+            const absorb = value ** 0.4;
+            return (1 - fresnel) ** 2 * absorb / (1 - (fresnel * absorb) ** 2);
+        });
+        try {
+            const clear = await measure(f, "planet water caustic air control", 64, [1, 1, 1], 0.001);
+            scene.add(water);
+            const shaded = expected.map((value, i) => value * clear[i]!);
+            await measure(f, "planet water caustic vacuum", 64, shaded, 0.006);
+            air.ozone = 30;
+            const filtered = shaded.map((value, i) => value * Math.exp(-30 * 15 * [0.000650, 0.001881, 0.000085][i]!));
+            await measure(f, "planet water caustic after ozone", 128, filtered, 0.006);
+            air.ozone = 0;
+            const fill = new DirectionalLight(0xffffff, Math.PI / 2);
+            fill.position.y = 1;
+            fill.angularSize = 0.0002;
+            scene.add(fill);
+            await measure(f, "planet water caustic two suns", 64, shaded.map((value) => value * 1.5), 0.006);
+            scene.remove(fill);
+            air.sunDirection.set(0, -1, 0);
+            await measure(f, "planet water caustic planet shadow", 64, zero, 0.001);
+        } finally {
+            renderer.dispose();
         }
     });
 });

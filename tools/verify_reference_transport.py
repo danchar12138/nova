@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "tests" / "projects" / "p7-render"
-WATER_CAUSTIC_TEST = "routes sunlight through a closed absorbing water body"
+WATER_CAUSTIC_TEST = "through a closed absorbing water body"
 LIMIT = 0.006
 
 
@@ -87,6 +87,20 @@ def water_caustic(mi, measurements, angle):
                      **cases["absorbing"], "integrator": {"type": "volpath", "max_depth": 24}, "upstream": fog(5.6, 0.5, 0.4)}
         scenes["fog_upstream"] = mi.load_dict(fog_scene)
         scenes["fog_both"] = mi.load_dict({**fog_scene, "downstream": fog(-0.9, 0.4, 0.5)})
+        # A triangular ozone layer between 10 and 40 km. Store a zero border at the
+        # exact extrema and place grid sample centres at integer kilometres.
+        heights = np.arange(10, 41, dtype=np.float32)
+        profile = 1 - np.abs(heights - 25) / 15
+        extent = transform.translate([-200, -200, 9500]) @ transform.scale([400, 400, 31000])
+        ozone = {"type": "cube", "to_world": extent @ transform.translate([0.5, 0.5, 0.5]) @ transform.scale([0.5, 0.5, 0.5]),
+                 "bsdf": {"type": "null"}, "interior": {"type": "heterogeneous", "albedo": 0.0,
+                     "sigma_t": {"type": "gridvolume", "grid": mi.VolumeGrid(
+                         np.tile((profile[:, None, None, None] * np.array([0.000650, 0.001881, 0.000085], dtype=np.float32)
+                                  * 0.03), (1, 2, 2, 1))), "to_world": extent}}}
+        orbit = transform.look_at(origin=[0, 0, 41000], target=[0, 0, 0], up=[0, 1, 0]) @ transform.scale([0.25, 0.25, 1])
+        scenes["ozone"] = mi.load_dict({**scene, **cases["absorbing"], "ozone": ozone,
+            "sensor": {**scene["sensor"], "to_world": orbit, "far_clip": 50000},
+            "integrator": {"type": "volpath", "max_depth": 24}})
     trials = []
     for seed in (7, 19, 31, 43):
         captures = {name: mi.render(model, seed=seed, spp=16384).numpy() for name, model in scenes.items()}
@@ -95,7 +109,7 @@ def water_caustic(mi, measurements, angle):
                  "unabsorbed": (means["clear"] / means["air"]).tolist(),
                  "absorption": (means["absorbing"] / means["clear"]).tolist(), "blocked": means["blocked"].tolist()}
         if angle == 0:
-            for name in ("fog_both", "fog_upstream"):
+            for name in ("fog_both", "fog_upstream", "ozone"):
                 trial[name] = (means[name] / means["air"]).tolist()
             for name in ("blocked", "absorbing"):
                 for band, pixels in (("outside", slice(2, 6)), ("inside", slice(10, 14))):
@@ -113,6 +127,7 @@ def water_caustic(mi, measurements, angle):
                       "absorbing_outside": bands["transmittedOutside"], "absorbing_inside": bands["transmittedInside"]})
         medium = measurements["water caustic absorbing fog"]
         pairs.update({"fog_both": medium["both"], "fog_upstream": medium["upstream"]})
+        pairs["ozone"] = measurements["planet water caustic after ozone"]["mean"]
     for quantity, nova in pairs.items():
         values = np.array([trial[quantity] for trial in trials])
         mean = values.mean(axis=0)

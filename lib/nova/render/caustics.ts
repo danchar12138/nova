@@ -43,10 +43,20 @@ export interface CausticLight {
     cosInner: number;
 }
 
+/** @internal One directional source on the photon emission plane. */
+export interface CausticSun {
+    toSun: [number, number, number];
+    color: [number, number, number];
+    /** The atmospheric source's angular radius in radians. Undefined for a scene DirectionalLight. */
+    atmosphereRadius?: number;
+}
+
 /** What `Caustics.update` needs of the scene. */
 export interface CausticScene {
-    /** The sun: direction toward it (unit) and illuminance (lux, per channel; the angular radius comes from the frame constants); null: no sun. */
-    sun: { toSun: [number, number, number]; color: [number, number, number] } | null;
+    /** The scene sun: direction toward it (unit) and illuminance (lux, per channel). */
+    sun: CausticSun | null;
+    /** The extraterrestrial sun when the offline atmosphere supplies it. */
+    atmosphereSun?: CausticSun;
     lights: CausticLight[];
     /** Bounding spheres of every instance: `store[i * stride + offset .. + 3]` = x, y, z, radius (the sun's emission plane lies beyond all of them). */
     spheres: { store: Float32Array; stride: number; offset: number; count: number };
@@ -214,8 +224,9 @@ export class Caustics {
         const groups: { start: number; count: number }[] = [];
         const boxes = this.casterBoxes;
         const lum = (c: readonly number[]): number => 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
-        if (scene.sun && lum(scene.sun.color) > 0) {
-            const d = scene.sun.toSun;
+        for (const sun of [scene.sun, scene.atmosphereSun]) {
+            if (!sun || lum(sun.color) <= 0) continue;
+            const d = sun.toSun;
             // Emission plane: beyond every instance, seen from the sun.
             let far = -Infinity;
             const s = scene.spheres;
@@ -228,7 +239,13 @@ export class Caustics {
             for (const b of boxes) for (let k = 0; k < 8; k++) far = Math.max(far, (k & 1 ? b.max[0] : b.min[0]) * d[0] + (k & 2 ? b.max[1] : b.min[1]) * d[1] + (k & 4 ? b.max[2] : b.min[2]) * d[2]);
             const plane = far + 1;
             const [t, bt] = basis(d);
-            const rects = boxes.map((b) => projectBox(b, t, bt)).sort((p, q) => (q.hu * q.hv) - (p.hu * p.hv));
+            const spread = sun.atmosphereRadius === undefined ? 0 : Math.tan(sun.atmosphereRadius);
+            const rects = boxes.map((b) => {
+                const rect = projectBox(b, t, bt);
+                const near = b.min.reduce((sum, v, i) => sum + Math.min(v * d[i]!, b.max[i]! * d[i]!), 0);
+                const pad = (plane - near) * spread;
+                return { ...rect, hu: rect.hu + pad, hv: rect.hv + pad };
+            }).sort((p, q) => (q.hu * q.hv) - (p.hu * p.hv));
             let list = rects;
             if (rects.length > MAX_SUN_CASTERS) {
                 // The smallest ones share one rectangle.
@@ -243,7 +260,8 @@ export class Caustics {
                 const hu = r.hu * 1.02 + 1e-3, hv = r.hv * 1.02 + 1e-3;
                 const centre = [t[0]! * r.cT + bt[0]! * r.cB + d[0] * plane, t[1]! * r.cT + bt[1]! * r.cB + d[1] * plane, t[2]! * r.cT + bt[2]! * r.cB + d[2] * plane];
                 const area = 4 * hu * hv;
-                pending.push({ origin: centre, axisU: [t[0]! * hu, t[1]! * hu, t[2]! * hu], axisV: [bt[0]! * hv, bt[1]! * hv, bt[2]! * hv], measure: area, weight: lum(scene.sun.color) * area, light: 0, local: false, group: groupIndex });
+                pending.push({ origin: centre, axisU: [t[0]! * hu, t[1]! * hu, t[2]! * hu], axisV: [bt[0]! * hv, bt[1]! * hv, bt[2]! * hv], measure: area, weight: lum(sun.color) * area,
+                    light: sun.atmosphereRadius === undefined ? 0 : 1, local: false, group: groupIndex });
             }
         }
         // Point and spot lights: the strongest ones that have a caster in reach.
@@ -343,7 +361,7 @@ export class Caustics {
     reset(): void { this.needsReset = true; }
 
     /** @internal One frame: photons, then the merge with the history. `inputs` are the scene buffers of the other ray passes. */
-    run(inputs: Record<string, unknown>, frameCounter: number, fog: ReferenceFogInputs | null = null): void {
+    run(inputs: Record<string, unknown>, frameCounter: number, fog: ReferenceFogInputs | null = null, atmosphereData?: GpuBuffer): void {
         if (this.emitterCount === 0) return;
         this.ensure();
         const defines = this.referenceMode ? ["NOVA_REFERENCE_CAUSTICS"] : [];
@@ -351,6 +369,7 @@ export class Caustics {
             defines.push("NOVA_REFERENCE_FOG");
             if (fog.height) defines.push("NOVA_REFERENCE_HEIGHT_FOG");
         }
+        if (atmosphereData) defines.push("NOVA_REFERENCE_ATMOSPHERE");
         const variant = defines.join("+");
         let photonPipeline = this.photonPipelines.get(variant);
         if (!photonPipeline) {
@@ -370,7 +389,8 @@ export class Caustics {
         const photons = Math.max(1024, Math.floor(this.referenceMode ? this.referencePhotons : this.photons));
         for (let r = 0; r < rounds; r++) {
             photonPipeline.dispatchThreads({
-                ...inputs, ...(fog ? { fogData: fog.data } : {}), emitters: this.emitterBuffer, cKeys: this.keys!.uav, cAccum: this.accum!.uav, capacity: this.allocated,
+                ...inputs, ...(fog ? { fogData: fog.data } : {}), ...(atmosphereData ? { atmosphereData } : {}),
+                emitters: this.emitterBuffer, cKeys: this.keys!.uav, cAccum: this.accum!.uav, capacity: this.allocated,
                 cell: this.referenceMode ? this.referenceCellSize : this.cellSize, lod: this.referenceMode ? 16 : this.lodDistance,
                 emitterCount: this.emitterCount, photons, frameCounter: frameCounter * 64 + r, maxSteps: Math.max(1, Math.min(32, Math.floor(this.maxSteps))),
             }, [photons]);

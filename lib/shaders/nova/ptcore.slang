@@ -558,7 +558,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         if (!hitSurface)
         {
 #ifdef NOVA_REFERENCE_ATMOSPHERE
-            float3 sky = refAtmoOuterRadiance(sc.air, dir, (step == 0 && cameraRay) || sunByHit);
+            float3 sky = refAtmoOuterRadiance(sc.air, dir, (step == 0 && cameraRay) || (sunByHit && (!sawDiffuse || !causticMapOn(sc))));
             if (!(step == 0 && cameraRay)) sky += skyLight(sc, f, dir);
 #else
             float3 sky = step == 0 && cameraRay ? backgroundColor(sc, f, dir) : skyLight(sc, f, dir);
