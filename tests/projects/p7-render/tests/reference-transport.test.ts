@@ -1,4 +1,4 @@
-import { AmbientLight, BoxGeometry, Color, DirectionalLight, DoubleSide, FogVolume, LeafMaterial, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, Texture } from "nova";
+import { AmbientLight, BoxGeometry, Color, DirectionalLight, DoubleSide, FogVolume, Group, LeafMaterial, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Renderer, Scene, Texture } from "nova";
 import { describe, expect, it } from "nova/test";
 
 const size = 16;
@@ -91,6 +91,68 @@ function blocker(depth: number) {
     mesh.castShadow = true;
     return mesh;
 }
+
+describe("reference orthographic projection", () => {
+    it("projects off-center color cards at different depths to exact pixel rectangles", async () => {
+        const scene = new Scene();
+        scene.background = new Color(0x000000);
+        const rig = new Group();
+        rig.position.set(3, 2, -4);
+        rig.rotation.set(0.2, 0.45, -0.3);
+        const camera = new OrthographicCamera(1, 5, 3, -1, 0.5, 15);
+        scene.add(rig);
+        rig.add(camera);
+        const cards = [
+            { x: 1, y: 2, depth: 2, rgb: [1, 0, 0] as const },
+            { x: 11, y: 10, depth: 10, rgb: [0, 1, 0] as const },
+            { x: 6, y: 6, depth: 0.25, rgb: [0, 0, 1] as const }, // in front of the near plane
+        ];
+        for (const card of cards) {
+            const mesh = new Mesh(new PlaneGeometry(1, 1), new MeshBasicMaterial({ color: new Color(...card.rgb) }));
+            mesh.position.set(1 + (card.x + 2) / 4, 3 - (card.y + 2) / 4, -card.depth);
+            rig.add(mesh);
+        }
+        const renderer = new Renderer({ width: size, height: size, present: false });
+        try {
+            renderer.mode = "reference";
+            renderer.caustics.enabled = false;
+            renderer.reference.maxBounces = 0;
+            renderer.reference.spp = 64;
+            renderer.reference.samplesPerFrame = 32;
+            const render = async () => {
+                renderer.render(scene, camera);
+                expect(renderer.reference.samples).toBe(32);
+                renderer.render(scene, camera);
+                expect(renderer.reference.samples).toBe(64);
+                const shot = await renderer.sceneColor.read();
+                expect(shot.format).toBe("RGBA16_FLOAT");
+                const data = new DataView(shot.data);
+                return (x: number, y: number, channel: number) =>
+                    decodeHalf(data.getUint16(y * shot.rowPitch + x * 8 + channel * 2, true));
+            };
+            const pinhole = await render();
+            const m = camera.matrixWorld.elements;
+            renderer.reference.cinemaLens = {
+                right: [m[0]!, m[1]!, m[2]!, 0.5], up: [m[4]!, m[5]!, m[6]!, 2], travel: [0, 0, 0, 0],
+            };
+            const lens = await render();
+            for (let y = 0; y < size; y++) {
+                for (let x = 0; x < size; x++) {
+                    const card = cards.find((c) => c.depth >= camera.near && x >= c.x && x < c.x + 4 && y >= c.y && y < c.y + 4);
+                    for (let c = 0; c < 3; c++) {
+                        const expected = card?.rgb[c] ?? 0;
+                        expect(pinhole(x, y, c)).toBe(expected);
+                    }
+                    expect(lens(x, y, 0)).toBe(card?.rgb[0] ?? 0); // focused red card
+                    expect(lens(x, y, 2)).toBe(0); // clipped blue card
+                }
+            }
+            expect(lens(10, 11, 1) > 0).toBe(true); // defocused green card spills into the next column
+        } finally {
+            renderer.dispose();
+        }
+    });
+});
 
 describe("reference leaf transport", () => {
     it("matches an oblique sun on either face and respects a back-side occluder", async () => {

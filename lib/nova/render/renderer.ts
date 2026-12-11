@@ -1718,6 +1718,7 @@ export class Renderer {
         this.reference.render(this.accel, this.referenceKey, {
             frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
             dfg: this.dfg, linearClamp: this.linearClamp,
+            projection: this.perspective ? "perspective" : "orthographic",
             ...(this.referenceAtmosphere ? { atmosphere: this.referenceAtmosphere } : {}),
             ...(this.referenceEnvironment ? { environment: this.referenceEnvironment } : {}),
         }, this.hdr, [this.renderWidth, this.renderHeight], this.frameIndex, defines);

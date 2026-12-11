@@ -21,6 +21,8 @@ export interface ReferenceInputs {
     env: GpuBuffer;
     dfg: GpuTexture;
     linearClamp: GpuSampler;
+    /** Projection of `frame`. Defaults to perspective. Orthographic rays start on the reverse-Z near plane. */
+    projection?: "perspective" | "orthographic";
     atmosphere?: ReferenceAtmosphereInputs;
     environment?: ReferenceEnvironmentInputs;
 }
@@ -75,7 +77,7 @@ export class ReferenceTracer {
      * renderer.caustics.enabled = false; // scattering fog uses camera paths
      */
     fog: VolumetricFog | null = null;
-    /** Optional thin-lens camera basis, radius/focus and centered shutter translation (all lengths in metres). */
+    /** Optional thin-lens camera basis, aperture radius, focus distance from the camera position, and centered shutter translation (lengths in metres). */
     cinemaLens: { right: [number, number, number, number]; up: [number, number, number, number]; travel: [number, number, number, number] } | null = null;
     /** Samples per pixel accumulated for the current view. */
     samples = 0;
@@ -167,6 +169,7 @@ export class ReferenceTracer {
         const lens = this.cinemaLens;
         const medium = this.cameraMedium;
         const defines = [...detailDefines];
+        if (inputs.projection === "orthographic") defines.push("NOVA_REFERENCE_ORTHOGRAPHIC");
         if (inputs.atmosphere) defines.push("NOVA_REFERENCE_ATMOSPHERE");
         if (inputs.environment) defines.push("NOVA_REFERENCE_ENVIRONMENT");
         const fog = this.prepareFog();

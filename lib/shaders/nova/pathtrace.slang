@@ -110,12 +110,23 @@ void main(uint3 id : SV_DispatchThreadID)
         Rng rng = makeRng(id.xy, p.sampleOffset + p.firstSample + s);
         float2 jitter = float2(nextFloat(rng), nextFloat(rng));
         float2 pixelNdc = (float2(id.xy) + jitter) * f.screen.zw * float2(2, -2) + float2(-1, 1);
+#ifdef NOVA_REFERENCE_ORTHOGRAPHIC
+        float4 nearPoint = mul(f.invViewProj, float4(pixelNdc, 1.0, 1.0));
+        float4 farPoint = mul(f.invViewProj, float4(pixelNdc, 0.0, 1.0));
+        float3 origin = nearPoint.xyz / nearPoint.w;
+        float3 dir = normalize(farPoint.xyz / farPoint.w - origin);
+#else
         float4 far = mul(f.invViewProj, float4(pixelNdc, 0.001, 1.0));
         float3 origin = f.cameraPosition.xyz;
         float3 dir = normalize(far.xyz / far.w - origin);
+#endif
 #ifdef NOVA_CINEMA_CAMERA
         float3 forward = -cross(cinemaRight.xyz, cinemaUp.xyz);
-        float3 focusRay = dir * (cinemaUp.w / max(1e-4, dot(dir, forward)));
+        float focusDistance = cinemaUp.w;
+#ifdef NOVA_REFERENCE_ORTHOGRAPHIC
+        focusDistance = max(1e-4, focusDistance - dot(origin - f.cameraPosition.xyz, forward));
+#endif
+        float3 focusRay = dir * (focusDistance / max(1e-4, dot(dir, forward)));
         float phi = 6.28318530718 * nextFloat(rng);
         float radius = sqrt(nextFloat(rng)) * cinemaRight.w;
         float3 lens = radius * (cinemaRight.xyz * cos(phi) + cinemaUp.xyz * sin(phi));
