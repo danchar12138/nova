@@ -114,7 +114,7 @@ struct CausticView
     }
 
     /// A photon of flux `power` (lux * m^2 = lumen, per channel) lands at `position` on a surface facing `normal` (towards the photon's origin).
-    void deposit(FrameData f, float3 position, float3 normal, float3 power)
+    void deposit(FrameData f, float3 position, float3 normal, float3 power, float rounding)
     {
         if (capacity == 0u)
             return;
@@ -136,7 +136,7 @@ struct CausticView
         float dominantCosine = abs(normal[bucket >> 1u]);
         float area = cell * cell / max(dominantCosine, 0.05);
         float3 e = min(power / area, float3(1e6, 1e6, 1e6));
-        uint3 q = (uint3)(e * kCausticFixed + 0.5);
+        uint3 q = (uint3)(e * kCausticFixed + rounding);
         RWStructuredBuffer<uint> a = accum;
         InterlockedAdd(a[slot * 8u + 0u], q.x);
         InterlockedAdd(a[slot * 8u + 1u], q.y);

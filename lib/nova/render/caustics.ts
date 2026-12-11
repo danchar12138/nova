@@ -133,6 +133,7 @@ export class Caustics {
     private touchTablePipeline: ComputePipeline | null = null;
     private touchPipeline: ComputePipeline | null = null;
     private photonPipeline: ComputePipeline | null = null;
+    private referencePhotonPipeline: ComputePipeline | null = null;
     private resolvePipeline: ComputePipeline | null = null;
     private readonly classes = new Map<number, { version: number; cls: Cls }>();
     private casterBoxes: CausticBox[] = [];
@@ -345,7 +346,9 @@ export class Caustics {
     run(inputs: Record<string, unknown>, frameCounter: number): void {
         if (this.emitterCount === 0) return;
         this.ensure();
-        this.photonPipeline ??= createComputePipeline({ file: "nova/caustic_photons.slang", entry: "main", name: "nova caustic photons" });
+        const photonPipeline = this.referenceMode
+            ? (this.referencePhotonPipeline ??= createComputePipeline({ file: "nova/caustic_photons.slang", entry: "main", name: "nova reference caustic photons", defines: ["NOVA_REFERENCE_CAUSTICS"] }))
+            : (this.photonPipeline ??= createComputePipeline({ file: "nova/caustic_photons.slang", entry: "main", name: "nova caustic photons" }));
         this.resolvePipeline ??= createComputePipeline({ file: "nova/caustic_resolve.slang", entry: "main", name: "nova caustic resolve" });
         this.emitterBuffer ??= createBuffer({ size: MAX_EMITTERS * EMITTER_FLOATS * 4, stride: EMITTER_FLOATS * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova caustic emitters" });
         this.emitterBuffer.write(this.emitterData.subarray(0, this.emitterCount * EMITTER_FLOATS));
@@ -358,7 +361,7 @@ export class Caustics {
         }
         const photons = Math.max(1024, Math.floor(this.referenceMode ? this.referencePhotons : this.photons));
         for (let r = 0; r < rounds; r++) {
-            this.photonPipeline.dispatchThreads({
+            photonPipeline.dispatchThreads({
                 ...inputs, emitters: this.emitterBuffer, cKeys: this.keys!.uav, cAccum: this.accum!.uav, capacity: this.allocated,
                 cell: this.referenceMode ? this.referenceCellSize : this.cellSize, lod: this.referenceMode ? 16 : this.lodDistance,
                 emitterCount: this.emitterCount, photons, frameCounter: frameCounter * 64 + r, maxSteps: Math.max(1, Math.min(32, Math.floor(this.maxSteps))),
@@ -385,8 +388,8 @@ export class Caustics {
     dispose(): void {
         for (const b of [this.keys, this.accum, this.data, this.age, this.mask, this.emitterBuffer, this.table]) b?.dispose();
         this.keys = this.accum = this.data = this.age = this.mask = this.emitterBuffer = this.table = null;
-        for (const pl of [this.photonPipeline, this.resolvePipeline, this.touchPipeline, this.touchTablePipeline]) pl?.dispose();
-        this.photonPipeline = this.resolvePipeline = this.touchPipeline = this.touchTablePipeline = null;
+        for (const pl of [this.photonPipeline, this.referencePhotonPipeline, this.resolvePipeline, this.touchPipeline, this.touchTablePipeline]) pl?.dispose();
+        this.photonPipeline = this.referencePhotonPipeline = this.resolvePipeline = this.touchPipeline = this.touchTablePipeline = null;
         this.allocated = 0;
         this.needsReset = true;
         this.casterStamp = Number.NaN;

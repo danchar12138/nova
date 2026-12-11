@@ -1,4 +1,5 @@
 """Compare Nova's linear transport fixtures with Mitsuba 3.9 (optional developer dependency)."""
+import argparse
 import json
 import math
 import subprocess
@@ -7,6 +8,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "tests" / "projects" / "p7-render"
+WATER_CAUSTIC_TEST = "routes sunlight through a closed absorbing water body"
+LIMIT = 0.006
 
 
 def render(mi, *, origin, fov, depth, spp, shapes, medium_id=None, target=(0, 0, -1), up=(0, 1, 0)):
@@ -26,13 +29,16 @@ def rgb(values):
     return {"type": "rgb", "value": values}
 
 
-def water(mi, thickness, submerged):
-    transform = mi.ScalarTransform4f
-    attenuation = [0.25, 0.65, 0.80]
+def absorption_medium(attenuation):
     sigma = [-math.log(channel) for channel in attenuation]
     scale = max(sigma)
+    return {"type": "homogeneous", "sigma_t": rgb([value / scale for value in sigma]), "scale": scale, "albedo": 0.0}
+
+
+def water(mi, thickness, submerged):
+    transform = mi.ScalarTransform4f
     shapes = {
-        "water_medium": {"type": "homogeneous", "sigma_t": rgb([value / scale for value in sigma]), "scale": scale, "albedo": 0.0},
+        "water_medium": absorption_medium([0.25, 0.65, 0.80]),
         "slab": {"type": "cube", "to_world": transform.translate([0, 0, -thickness / 2]) @ transform.scale([3, 3, thickness / 2]),
                  "bsdf": {"type": "dielectric", "int_ior": 1.333, "ext_ior": 1.0}, "interior": {"type": "ref", "id": "water_medium"}},
         "target": {"type": "rectangle", "to_world": transform.translate([0, 0, -thickness - 0.2]) @ transform.scale([3, 3, 1]),
@@ -40,6 +46,49 @@ def water(mi, thickness, submerged):
     }
     return render(mi, origin=[0, 0, -0.3 if submerged else 0.5], fov=2, depth=12, spp=8192, shapes=shapes,
                   medium_id="water_medium" if submerged else None)
+
+
+def water_caustic(mi, nova):
+    """Reverse the normal-incidence solar paths through the central region of the slab."""
+    import numpy as np
+
+    transform = mi.ScalarTransform4f
+    sensor = transform.look_at(origin=[0, 0, 0.5], target=[0, 0, -1], up=[0, 1, 0]) @ transform.scale([0.25, 0.25, 1])
+    scene = {
+        "type": "scene", "integrator": {"type": "volpath", "max_depth": 12},
+        "sensor": {"type": "orthographic", "to_world": sensor,
+                   "film": {"type": "hdrfilm", "width": 16, "height": 16, "pixel_format": "rgb", "rfilter": {"type": "box"}},
+                   "sampler": {"type": "independent"}},
+        "target": {"type": "rectangle", "to_world": transform.translate([0, 0, -0.6]) @ transform.scale([2, 2, 1]),
+                   "emitter": {"type": "area", "radiance": 1.0}},
+    }
+    slab = {"type": "cube", "to_world": transform.translate([0, 0, -0.2]) @ transform.scale([2, 2, 0.2]),
+            "bsdf": {"type": "dielectric", "int_ior": 1.333, "ext_ior": 1.0}}
+    cases = {
+        "air": {},
+        "blocked": {"slab": {**slab, "bsdf": {"type": "diffuse", "reflectance": 0.0}}},
+        "clear": {"slab": slab},
+        "absorbing": {"slab": {**slab, "interior": absorption_medium([0.7, 0.85, 0.95])}},
+    }
+    scenes = {name: mi.load_dict({**scene, **shapes}) for name, shapes in cases.items()}
+    trials = []
+    for seed in (7, 19, 31, 43):
+        means = {name: mi.render(model, seed=seed, spp=16384).numpy().mean(axis=(0, 1), dtype=np.float64)
+                 for name, model in scenes.items()}
+        trials.append({"seed": seed, "transmission": (means["absorbing"] / means["air"]).tolist(),
+                       "unabsorbed": (means["clear"] / means["air"]).tolist(),
+                       "absorption": (means["absorbing"] / means["clear"]).tolist(),
+                       "blocked": means["blocked"].tolist()})
+
+    rows = []
+    for quantity, nova_key in (("transmission", "measuredTransmission"), ("unabsorbed", "measuredUnabsorbed"),
+                               ("absorption", "measuredAbsorption"), ("blocked", "blocked")):
+        values = np.array([trial[quantity] for trial in trials])
+        mean = values.mean(axis=0)
+        error = float(np.max(np.abs(mean - nova[nova_key])))
+        rows.append({"fixture": f"water caustic {quantity}", "nova": nova[nova_key], "mitsuba": mean.tolist(),
+                     "sample_std": values.std(axis=0, ddof=1).tolist(), "max_channel_error": error})
+    return rows, trials
 
 
 def leaf(mi):
@@ -113,10 +162,14 @@ def height_fog(mi, case):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--water-caustic-only", action="store_true", help="run the normal-incidence water caustic comparison only")
+    args = parser.parse_args()
     try:
         import mitsuba as mi
         mi.set_variant("scalar_rgb")
-        result = subprocess.run([sys.executable, str(ROOT / "tools" / "nova.py"), "test", str(PROJECT), "--filter", "reference "],
+        filter_text = WATER_CAUSTIC_TEST if args.water_caustic_only else "reference "
+        result = subprocess.run([sys.executable, str(ROOT / "tools" / "nova.py"), "test", str(PROJECT), "--filter", filter_text],
                                 cwd=ROOT, check=False, capture_output=True, encoding="utf-8", errors="replace")
         if result.returncode:
             print(result.stdout, file=sys.stderr)
@@ -127,10 +180,9 @@ def main():
             msg = json.loads(line).get("msg", "")
             if msg.startswith('{"name":'):
                 row = json.loads(msg)
-                if "mean" in row:
-                    measurements[row["name"]] = row
-        comparisons = []
-        for name, independent in [
+                measurements[row["name"]] = row
+        comparisons, trials = water_caustic(mi, measurements["water caustic receiver"])
+        for name, independent in [] if args.water_caustic_only else [
             ("unit sky, fine", leaf(mi)),
             ("water slab 0.15 m", water(mi, 0.15, False)),
             ("water slab 0.8 m", water(mi, 0.8, False)),
@@ -151,8 +203,9 @@ def main():
     except (ImportError, KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
         print(json.dumps({"result": "error", "message": str(exc)}))
         return 1
-    passed = all(row["max_channel_error"] <= 0.006 for row in comparisons)
-    print(json.dumps({"result": "ok" if passed else "failed", "mitsuba": mi.__version__, "max_error": 0.006, "comparisons": comparisons}))
+    passed = all(row["max_channel_error"] <= LIMIT for row in comparisons)
+    print(json.dumps({"result": "ok" if passed else "failed", "mitsuba": mi.__version__, "max_error": LIMIT,
+                      "comparisons": comparisons, "water_caustic_trials": trials}))
     return 0 if passed else 2
 
 

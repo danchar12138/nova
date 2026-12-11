@@ -158,7 +158,15 @@ void main(uint3 id : SV_DispatchThreadID)
             if (isLocal)
                 power *= rangeWindow(pathLength, light.range);
             if (all(isfinite(power)))
-                view.deposit(f, h.position, h.s.geometricNormal, power);
+            {
+#ifdef NOVA_REFERENCE_CAUSTICS
+                // E[floor(x + U)] = x. Share the offset to preserve RGB neutrality.
+                float rounding = nextFloat(rng);
+#else
+                float rounding = 0.5;
+#endif
+                view.deposit(f, h.position, h.s.geometricNormal, power, rounding);
+            }
             return;
         }
         float3 v = -dir;

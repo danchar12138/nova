@@ -261,14 +261,20 @@ describe("reference water transport", () => {
             });
             const expectedUnabsorbed = (1 - reflectance) / (1 + reflectance);
             const measuredTransmission = transmitted.map((value, c) => value / clear[c]!);
+            const measuredUnabsorbed = clearWater.map((value, c) => value / clear[c]!);
             const measuredAbsorption = transmitted.map((value, c) => value / clearWater[c]!);
             const expectedAbsorption = expectedTransmission.map((value) => value / expectedUnabsorbed);
             const transmissionError = Math.max(...measuredTransmission.map((value, c) => Math.abs(value - expectedTransmission[c]!)));
+            const unabsorbedError = Math.max(...measuredUnabsorbed.map((value) => Math.abs(value - expectedUnabsorbed)));
             const absorptionError = Math.max(...measuredAbsorption.map((value, c) => Math.abs(value - expectedAbsorption[c]!)));
-            console.log(JSON.stringify({ name: "water caustic receiver", samples: renderer.caustics.stats.photons, blocked, transmitted, clearWater, clear, measuredTransmission, expectedTransmission, measuredAbsorption, expectedAbsorption, transmissionError, absorptionError, threshold: 0.006, thresholdPassed: transmissionError < 0.006 }));
+            console.log(JSON.stringify({ name: "water caustic receiver", blocked, transmitted, clearWater, clear, measuredTransmission,
+                expectedTransmission, measuredUnabsorbed, expectedUnabsorbed, measuredAbsorption, expectedAbsorption,
+                transmissionError, unabsorbedError, absorptionError, threshold: 0.006 }));
             expect(Math.max(...blocked)).toBeLessThan(0.001);
             expect(Math.min(...clear)).toBeGreaterThan(0.05);
             expect(transmissionError).toBeLessThan(0.006);
+            expect(unabsorbedError).toBeLessThan(0.006);
+            expect(absorptionError).toBeLessThan(0.006);
         } finally {
             renderer.dispose();
         }
