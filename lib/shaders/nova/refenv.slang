@@ -30,7 +30,8 @@ float refEnvPdf(ReferenceEnvironment r, EnvData e, float3 direction)
 {
     if (e.present == 0u || r.size.x == 0u || r.size.y == 0u) return 0.0;
     float2 uv = envDirToUv(direction, e.rotation);
-    uint x = min(uint(saturate(uv.x) * float(r.size.x)), r.size.x - 1u);
+    // The HDR texture repeats in longitude. Rotation can move the UV outside [0, 1).
+    uint x = min(uint(frac(uv.x) * float(r.size.x)), r.size.x - 1u);
     uint y = min(uint(saturate(uv.y) * float(r.size.y)), r.size.y - 1u);
     return refEnvCellProbability(r, x, y) / max(refEnvCellSolidAngle(y, r.size.y, r.size.x), 1e-12);
 }

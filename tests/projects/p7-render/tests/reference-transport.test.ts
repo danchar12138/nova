@@ -184,6 +184,37 @@ describe("reference leaf transport", () => {
         }
     });
 
+    it("converges a narrow HDR source behind a transmissive leaf", async () => {
+        const f = fixture();
+        const width = 128, height = 64;
+        const pixels = new Float32Array(width * height * 4);
+        for (let i = 3; i < pixels.length; i += 4) pixels[i] = 1;
+        pixels.set([10000, 5000, 2500], (39 * width + width / 2) * 4);
+        const environment = new Texture(pixels, width, height, "rgba32f");
+        environment.mapping = "equirectangular";
+        environment.generateMipmaps = false;
+        f.scene.environment = environment;
+        f.scene.environmentIntensity = 1;
+        const incident = integrateEnvironment(pixels, width, height, 0, (cosine) => Math.max(0, -cosine) / Math.PI);
+        const expected = incident.map((value, c) => value * transmittance[c]!);
+        const tolerance = Math.max(...expected) * 0.04;
+        try {
+            f.renderer.reference.maxBounces = 0;
+            sample(f, 16384, 327680);
+            await measure(f, "backlit HDR leaf, terminal surface", expected, tolerance);
+            f.renderer.reference.maxBounces = 1;
+            await measure(f, "backlit HDR leaf, MIS", expected, tolerance);
+            const occluder = blocker(-0.05);
+            f.scene.add(occluder);
+            await measure(f, "backlit HDR leaf, occluded", zero, 0.001);
+            f.scene.remove(occluder);
+            f.scene.environmentRotation = Math.PI;
+            await measure(f, "frontlit HDR leaf, MIS", incident.map((value, c) => value * reflectance[c]!), tolerance);
+        } finally {
+            f.renderer.dispose();
+        }
+    });
+
     it("converges to the linear energy of a two-sided sheet in a unit-radiance sky", async () => {
         const f = fixture();
         try {

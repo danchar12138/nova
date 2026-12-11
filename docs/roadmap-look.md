@@ -490,6 +490,8 @@ nova review 新增视觉规则族 NR-V*，有静态的也有运行时的：
 
 **§9.0 reference 纹理 HDR 体散射（2026-12-11，[ADR 0067](decisions/0067-reference-hdr-volume-scattering.md)）**：雾散射顶点用 HDR 环境采样和相函数做 MIS。窄 HDR 单次散射、0.25 强度、单位 HDR 多次散射、封闭黑室与 Mitsuba 的最大 RGB 均值差分别为 `0.001559 / 0.000390 / 0.000422 / 0`。P7 34/34，完整独立输运 32 项通过。
 
+**§9.0 reference 叶片 HDR 双面照明（2026-12-11，[ADR 0068](decisions/0068-reference-leaf-hdr-and-longitude.md)）**：为离线叶片接入环境直接采样与双面 MIS，并修复旋转环境概率查询的经度环绕。背光透射和旋转正光对 Mitsuba 的最大均值差 `0.000684 / 0.001078`，遮挡为零。P7 35/35，独立标量输运 35 项和独立半影 3 项均通过原门槛。
+
 **Q11 修正模型复核（2026-12-11，[ADR 0057](decisions/0057-q11-corrected-reference-and-performance.md)）**：旧 mirror 参考图使用 ADR 0056 前的沉积面积模型，原 FLIP `0.081247` 与修正模型不可直接比较，旧图保留但不作新模型质量结论。临时生成的 16384 spp Nova reference 与 hybrid FLIP `0.069086`，仅是共用实现的内部一致性诊断，不计独立通过。1440p 五组交替配对 GPU 增量中位 `+1.918 ms`，高于原 `+1.0 ms`；单次 pass 采样显示主要差异位于 `resolve`，不是正式 pass 配对统计。黄金图与门槛未改；独立焦散真值、Q11 性能优化及全套复验仍开放，V1–V9 状态不变。
 
 ### 9.0.1 唯一剩余路线（ADR 0047）

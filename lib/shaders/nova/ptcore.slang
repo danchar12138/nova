@@ -155,6 +155,26 @@ float3 ptReferenceEnvironmentDirect(RtScene sc, BsdfInputs directBsdf, BsdfInput
     return evalRayDirect(sc, directBsdf, h, l, radiance, 1e30, rng, surface) * (mis / max(lightPdf, 1e-8));
 }
 
+#ifdef NOVA_REFERENCE_LEAVES
+float ptLeafPdf(float reflectChance, float cosine)
+{
+    return (cosine >= 0.0 ? reflectChance : 1.0 - reflectChance) * abs(cosine) / kPi;
+}
+
+float3 ptReferenceEnvironmentLeaf(RtScene sc, BsdfInputs b, SurfaceHit h, float reflectChance, bool canContinue, inout Rng rng)
+{
+    float3 l, radiance;
+    float lightPdf;
+    if (!refEnvSample(sc.referenceEnvironment, sc.env[0], rng, l, radiance, lightPdf)
+        || occluded(sc, directRayOrigin(h, false, true, l, false), l, 1e30, rng))
+        return 0.0;
+    float bsdfPdf = canContinue ? ptLeafPdf(reflectChance, dot(l, h.s.geometricNormal)) : 0.0;
+    float mis = refEnvPowerHeuristic(lightPdf, bsdfPdf);
+    DirectMedium surface = {};
+    return evalRayDirect(sc, b, h, l, radiance, 1e30, rng, surface) * (mis / max(lightPdf, 1e-8));
+}
+#endif
+
 float3 ptReferenceEnvironmentEscape(RtScene sc, float3 sky, float3 dir, float pathPdf, float scale)
 {
     if (pathPdf > 0.0)
@@ -653,9 +673,14 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             leaf.diffuse = r;  // incident reflective caustic irradiance, when the photon map is explicitly used
             radiance += throughput * directLightEx(sc, leaf, h, f, rng, false, cameraRay && step == 0u);
             float rPower = luminance(r), tPower = luminance(t);
-            if (bounce == maxBounces || rPower + tPower <= 0.0)
+            if (rPower + tPower <= 0.0)
                 break;
             float reflectChance = rPower / (rPower + tPower);
+#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
+            radiance += throughput * ptReferenceEnvironmentLeaf(sc, leaf, h, reflectChance, bounce < maxBounces, rng);
+#endif
+            if (bounce == maxBounces)
+                break;
             bool reflected = nextFloat(rng) < reflectChance;
             throughput *= reflected ? r / reflectChance : t / (1.0 - reflectChance);
             float3 normal = reflected ? h.s.geometricNormal : -h.s.geometricNormal;
@@ -663,8 +688,10 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             orthonormalBasis(normal, tangent, bitangent);
             float3 sampleDir = cosineHemisphere(float2(nextFloat(rng), nextFloat(rng)));
             dir = tangent * sampleDir.x + bitangent * sampleDir.y + normal * sampleDir.z;
+#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
+            previousEnvironmentPdf = ptLeafPdf(reflectChance, dot(dir, h.s.geometricNormal));
+#endif
             origin = offsetOrigin(h.position, normal);
-            previousEnvironmentPdf = 0.0;
             sawDiffuse = true;
             sunByHit = false;  // the directional light was sampled above
             if (!ptSurvives(step, throughput, rng))

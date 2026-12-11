@@ -232,23 +232,40 @@ def fog(mi, light):
     return render(mi, origin=[0, 0, 0.5], fov=2, depth=2, spp=8192, shapes=shapes)
 
 
+def narrow_hdr_environment(mi, column):
+    import numpy as np
+
+    # Mitsuba aligns latitude rows to the poles, while Nova centers each texel.
+    # Subdivide the latitude grid so the center and both slopes of the tent coincide.
+    # Callers select the longitude column in Mitsuba's half-shifted convention.
+    pixels = np.zeros((129, 128, 3), dtype=np.float32)
+    pixels[78:81, column, :] = np.array([0.5, 1.0, 0.5])[:, None] * [10000, 5000, 2500]
+    return {"type": "envmap", "bitmap": mi.Bitmap(pixels)}
+
+
+def hdr_leaf(mi, backlit):
+    # Fold the transmitting hemisphere into a Lambertian reflection for this one-light energy check.
+    column = 63 if backlit else 64
+    albedo = [0.03, 0.24, 0.10] if backlit else [0.12, 0.32, 0.16]
+    return render(mi, origin=[0, 0, 0.15], fov=12, depth=2, spp=16384, shapes={
+        "sky": narrow_hdr_environment(mi, column),
+        "leaf": {"type": "rectangle", "to_world": mi.ScalarTransform4f.scale([0.04, 0.02, 1]),
+                 "bsdf": {"type": "diffuse", "reflectance": rgb(albedo)}},
+    })
+
+
 def hdr_fog_scatter(mi):
     """Single-scattering radiance through a slab lit by the Nova test's narrow HDR texel."""
     import numpy as np
 
     transform = mi.ScalarTransform4f
-    # Mitsuba aligns latitude rows to the poles, while Nova centers each texel.
-    # Subdivide the latitude grid so the center and both slopes of the tent coincide.
-    # The longitude conventions differ by half a turn.
-    pixels = np.zeros((129, 128, 3), dtype=np.float32)
-    pixels[78:81, 64, :] = np.array([0.5, 1.0, 0.5])[:, None] * [10000, 5000, 2500]
     scene = mi.load_dict({
         "type": "scene", "integrator": {"type": "volpath", "max_depth": 2},
         "sensor": {"type": "orthographic", "to_world": transform.look_at(origin=[0, 0, 0.5], target=[0, 0, -1], up=[0, 1, 0])
                    @ transform.scale([0.002, 0.002, 1]),
                    "film": {"type": "hdrfilm", "width": 16, "height": 16, "pixel_format": "rgb", "rfilter": {"type": "box"}},
                    "sampler": {"type": "independent"}},
-        "sky": {"type": "envmap", "bitmap": mi.Bitmap(pixels)},
+        "sky": narrow_hdr_environment(mi, 64),
         "slab": {"type": "cube", "to_world": transform.translate([0, 0, -0.8]) @ transform.scale([10, 10, 0.2]),
                  "bsdf": {"type": "null"}, "interior": {"type": "homogeneous", "sigma_t": 0.6, "albedo": rgb([0.7, 0.8, 0.9]),
                                                            "phase": {"type": "hg", "g": -0.4}}},
@@ -331,9 +348,13 @@ def main():
             water_trials[angle] = trials
         if not args.water_caustic_only:
             hdr_scatter = hdr_fog_scatter(mi)
+            hdr_backlit = hdr_leaf(mi, True)
             open_sky, sealed_sky = fog_sky(mi, False), fog_sky(mi, True)
         for name, independent in [] if args.water_caustic_only else [
             ("unit sky, fine", leaf(mi)),
+            ("backlit HDR leaf, terminal surface", hdr_backlit),
+            ("backlit HDR leaf, MIS", hdr_backlit),
+            ("frontlit HDR leaf, MIS", hdr_leaf(mi, False)),
             ("water slab 0.15 m", water(mi, 0.15, False)),
             ("water slab 0.8 m", water(mi, 0.8, False)),
             ("water slab submerged camera", water(mi, 0.8, True)),
