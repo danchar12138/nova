@@ -9,10 +9,10 @@
 //             that focus it on a floor, and a pool whose wavy water surface (a refractive mesh) throws a network of focus lines on the tiles of its bottom.
 // Flags (`view=corridor-<flag>`): `live` keeps the path tracer from accumulating (temporal stability), `bN` sets the path tracer's bounces to N, `rbN` sets
 // the hybrid reflection depth (renderer.reflectionBounces; 0 = the old single hit), `refbN` sets the reference tracer's `maxBounces` (convergence check of the reference),
-// `linear` renders without a tone curve (measurements), `sunN` (caustic-pool) sets the sun to N/10 lux (a dim sun keeps the brute force's fireflies below the 8 bit clip), `nocaustic` turns the caustic map off (the path tracers then find caustics with random paths), `pathonly` also lifts the reference's firefly clamp: brute force caustics for the cross check of the map.
+// `linear` renders without a tone curve (measurements), `sunN` (caustic-pool) sets the sun to N/10 lux (a dim sun keeps the brute force's fireflies below the 8 bit clip), `nocaustic` turns the caustic map off (the path tracers then find caustics with random paths), `nomirror` removes the caster for a direct-sun control, `pathonly` also lifts the reference's firefly clamp.
 // `cellN` sets the caustic map's finest cell to N mm, `phN` its photons per frame to N * 1024 and `hisN` its history to N frames, `lodN` its fine-cell distance to N m (tuning).
 // Everything is code-generated and deterministic. References: bench/reference/q-mirror-<view>.png (reference tracer, 16384 spp).
-import { LinearToneMapping, BoxGeometry, CylinderGeometry, DirectionalLight, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, PointLight, Renderer, Scene, SphereGeometry, TorusGeometry, createSkyTexture, renderConfig } from "nova";
+import { LinearToneMapping, BoxGeometry, Color, CylinderGeometry, DirectionalLight, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, OpenPBRMaterial, PerspectiveCamera, PlaneGeometry, PointLight, Renderer, Scene, SphereGeometry, TorusGeometry, createSkyTexture, renderConfig } from "nova";
 import { ACESFilmicToneMapping } from "nova";
 
 const renderer = new Renderer();
@@ -68,7 +68,7 @@ function sun(dir: [number, number, number], intensity: number): void {
     light.shadow.distance = 80;
     scene.add(light);
 }
-function floor(material: MeshStandardMaterial, size = 60): Mesh {
+function floor(material: MeshStandardMaterial | OpenPBRMaterial, size = 60): Mesh {
     const g = new Mesh(new PlaneGeometry(size, size), material);
     g.rotation.x = -Math.PI / 2;
     g.receiveShadow = true;
@@ -187,10 +187,11 @@ if (view === "corridor") {
     camera.position.set(0.6, 1.5, 5.0);
     camera.lookAt(0.6, 0.4, -0.2);
 } else if (view === "caustic-flat") {
-    // The analytic check of the caustic map (ADR 0033): one flat mirror and a plain floor. The sun's reflection adds R x the direct sun to the floor where it lands (the reflected ray has the
-    // same angle to the floor as the sun), R the mirror's reflectance: (patch - lit floor) / (lit floor - shadow) = R, measured with the flag `linear`.
+    // The analytic check of the caustic map (ADR 0033): one flat mirror and a diffuse floor. The sun's reflection adds R x direct irradiance to the lit floor; `nomirror` keeps only direct sun.
+    // Do not use `nocaustic` as a direct-light control: reference then estimates caustics by brute-force paths instead of the photon map.
     sun([0.5, 0.6, 0.1], flags.includes("sun0") ? 0 : 2);   // `sun0`: the same scene without the sun (what the sky alone does)
-    floor(matte(0xcccccc, 0.9));
+    // Match the independent Lambertian receiver; a dielectric specular lobe biases a direct-light denominator.
+    floor(new OpenPBRMaterial({ baseColor: new Color(0xcccccc), specularWeight: 0 }));
     if (flags.includes("water")) {
         // `water`: a flat water sheet (5 x 5 m, ior 1.33) 0.8 m above the floor instead of the mirror (small: the map holds a limited number of voxels, see `capacity`): the floor gets the sun's flux less the Fresnel loss, whatever the index is.
         const sheet = new Mesh(new PlaneGeometry(5, 5), new MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.0, transmission: 1, ior: 1.33, thickness: 0.0 }));
@@ -198,7 +199,7 @@ if (view === "corridor") {
         sheet.position.y = 0.8;
         sheet.castShadow = sheet.receiveShadow = true;
         scene.add(sheet);
-    } else box(0.1, 3, 10, -2, 1.5, 0, mirror);
+    } else if (!flags.includes("nomirror")) box(0.1, 3, 10, -2, 1.5, 0, mirror);
     camera.position.set(2.5, 5.5, 5.0);
     camera.lookAt(0.5, 0, 0);
 } else if (view === "caustic-pool") {
