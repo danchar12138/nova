@@ -1,4 +1,4 @@
-import { Atmosphere, DirectionalLight, DoubleSide, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene } from "nova";
+import { Atmosphere, DirectionalLight, DoubleSide, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, Vector3 } from "nova";
 import { describe, expect, it, nextFrame } from "nova/test";
 
 const imageSize = 16;
@@ -200,6 +200,16 @@ describe("production reference planetary atmosphere", () => {
             f.renderer.dispose();
             material.dispose();
             geometry.dispose();
+        }
+    });
+
+    it("reports unsupported lunar transport instead of silently substituting the realtime environment", () => {
+        const f = fixture(false);
+        try {
+            f.air.moonDirection = new Vector3(0, 1, 0);
+            expect(() => f.renderer.render(f.scene, f.camera)).toThrow("moon emission/transport is not yet supported");
+        } finally {
+            f.renderer.dispose();
         }
     });
 });
