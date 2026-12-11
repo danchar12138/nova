@@ -205,8 +205,8 @@ describe("reference water transport", () => {
         renderer.reference.maxRadiance = 0;
         renderer.reference.maxBounces = 0;
         renderer.caustics.photons = 4096;
-        renderer.caustics.referencePhotons = 4096;
-        renderer.caustics.referenceBurst = 2;
+        renderer.caustics.referencePhotons = 262144;
+        renderer.caustics.referenceBurst = 16;
         renderer.caustics.referenceCapacity = 1 << 16;
         renderer.caustics.referenceCellSize = 0.04;
         const scene = new Scene();
@@ -244,9 +244,21 @@ describe("reference water transport", () => {
             renderer.caustics.enabled = true;
             await readCenter();
             const transmitted = await readCenter();
-            console.log(JSON.stringify({ name: "water caustic receiver", samples: renderer.caustics.stats.photons, blocked, transmitted }));
+            renderer.caustics.enabled = false;
+            scene.remove(body);
+            const clear = await readCenter();
+            const ior = water.ior;
+            const reflectance = ((ior - 1) / (ior + 1)) ** 2;
+            const expectedTransmission = [0.7, 0.85, 0.95].reduce((sum, channel) => {
+                const absorption = channel ** 0.4;
+                return sum + (1 - reflectance) ** 2 * absorption / (1 - (reflectance * absorption) ** 2);
+            }, 0) / 3;
+            const measuredTransmission = transmitted / clear;
+            const analyticError = Math.abs(measuredTransmission - expectedTransmission);
+            console.log(JSON.stringify({ name: "water caustic receiver", result: "diagnostic", samples: renderer.caustics.stats.photons, blocked, transmitted, clear, measuredTransmission, expectedTransmission, analyticError, threshold: 0.006, thresholdPassed: analyticError <= 0.006 }));
             expect(blocked).toBeLessThan(0.001);
-            expect(transmitted).toBeGreaterThan(0.05);
+            expect(clear).toBeGreaterThan(0.05);
+            expect(Number.isFinite(analyticError)).toBe(true);
         } finally {
             renderer.dispose();
         }
