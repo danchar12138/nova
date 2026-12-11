@@ -8,6 +8,9 @@ import nova.pbr;
 import nova.envlight;
 import nova.rtscene;
 import nova.rcache;
+#ifdef NOVA_REFERENCE_FOG
+import nova.refmedium;
+#endif
 
 /// Heitz 2018 (anisotropic form): samples a visible GGX normal for the tangent space view vector `ve` with the roughness `ax`, `ay` along x and y.
 float3 ptSampleVndfAniso(float3 ve, float ax, float ay, float2 u)
@@ -289,13 +292,34 @@ float3 ptCacheTail<C : IRcQuery>(C rc, FrameData f, SurfaceHit h, float3 dir, Bs
     return float3(0, 0, 0);
 }
 
+float3 ptAbsorption(float3 color, float depth)
+{
+    return depth > 0.0 ? -log(clamp(color, 1e-3, 1.0)) / depth : float3(0, 0, 0);
+}
+
+// Russian roulette after the first three scattering events.
+bool ptSurvives(uint step, inout float3 throughput, inout Rng rng)
+{
+    if (step < 3)
+        return true;
+    float q = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.05, 0.95);
+    if (nextFloat(rng) > q)
+        return false;
+    throughput /= q;
+    return true;
+}
+
 /// Radiance arriving along the ray (origin, dir): emission, direct light at every hit and up to `maxBounces` further scattering events
 /// (Russian roulette from the fourth). Bounces off (and through) smooth mirror like or glass surfaces do not use up that budget, up to
 /// 3 * `maxBounces` of them (mirror on mirror reflections, the interfaces of a glass body): the path is cut by the roulette and the throughput, not by
 /// the bounce count. `cameraRay`: a ray that escapes at the first segment sees the background, not the sky light.
 /// `firstHitT` is the length of the first segment (1e4 when it escapes).
 float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData f, uint maxBounces, bool cameraRay, Texture2D<float4> dfgTable,
-                              SamplerState dfgSampler, C rc, out float firstHitT, out float3 firstPosition, out float3 firstNormal, out bool firstSky)
+                              SamplerState dfgSampler, C rc, out float firstHitT, out float3 firstPosition, out float3 firstNormal, out bool firstSky
+#ifdef NOVA_REFERENCE_CAMERA_MEDIUM
+                              , float3 initialSigmaA = float3(-1, -1, -1)
+#endif
+                              )
 {
     firstPosition = float3(0, 0, 0);
     firstNormal = float3(0, 0, 1);
@@ -303,8 +327,13 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
     float3 radiance = float3(0, 0, 0);
     float3 throughput = float3(1, 1, 1);
     firstHitT = 1e4;
+#ifdef NOVA_REFERENCE_CAMERA_MEDIUM
+    bool inMedium = all(initialSigmaA >= 0.0);
+    float3 sigmaA = max(initialSigmaA, 0.0);
+#else
     bool inMedium = false;
     float3 sigmaA = float3(0, 0, 0);
+#endif
     // Caustics of the path tracers (Q11, ADR 0033): the shadow rays of next event estimation cannot reach the sun through glass, so a path whose last event was a
     // refraction counts the sun's disc when it escapes into it (the photon map of the hybrid mode does that job where it is on: sc.env[0].caustic).
     bool sunByHit = false;
@@ -316,7 +345,41 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
     for (uint bounce = 0; bounce <= maxBounces; bounce++, step++)
     {
         HitInfo hit;
-        if (!traceClosest(sc, origin, dir, 1e30, rng, hit))
+        bool hitSurface = traceClosest(sc, origin, dir, 1e30, rng, hit);
+#ifdef NOVA_REFERENCE_FOG
+        float2 interval = referenceFogInterval(sc.fog, origin, dir, hitSurface ? hit.t : 1e30);
+        if (interval.y > interval.x)
+        {
+            float extinction = sc.fog.colorDensity.w;
+            float3 albedo = sc.fog.colorDensity.rgb;
+            if (!any(albedo > 0.0))
+                throughput *= exp(-extinction * (interval.y - interval.x));
+            else
+            {
+                // Sample free flight inside the medium. Escaping this segment is already weighted by its probability.
+                float eventT = interval.x - log(1.0 - nextFloat(rng)) / extinction;
+                if (eventT < interval.y)
+                {
+                    if (inMedium)
+                        throughput *= exp(-sigmaA * eventT);
+                    throughput *= albedo;
+                    origin += dir * eventT;
+                    SurfaceHit vertex = {};
+                    vertex.position = origin;
+                    BsdfInputs phase = {};
+                    phase.n = dir;
+                    radiance += throughput * directLightEx(sc, phase, vertex, f, rng, false, false, true);
+                    if (bounce == maxBounces || !ptSurvives(step, throughput, rng))
+                        break;
+                    dir = referenceFogScatter(sc.fog.anisotropy, dir, rng);
+                    sawDiffuse = true;
+                    sunByHit = false;
+                    continue;
+                }
+            }
+        }
+#endif
+        if (!hitSurface)
         {
             radiance += throughput * (step == 0 && cameraRay ? backgroundColor(sc, f, dir) : skyLight(sc, f, dir));
             if (sunHits && sunByHit)
@@ -345,6 +408,33 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         radiance += throughput * h.s.emission;
         if (h.unlit)
             break;
+
+#ifdef NOVA_REFERENCE_LEAVES
+        if (h.s.model == kModelLeaf)
+        {
+            float3 r = leafReflectance(h.s), t = leafTransmittance(h.s);
+            BsdfInputs leaf = {};
+            leaf.diffuse = r;  // incident reflective caustic irradiance, when the photon map is explicitly used
+            radiance += throughput * directLightEx(sc, leaf, h, f, rng, false, cameraRay && step == 0u);
+            float rPower = luminance(r), tPower = luminance(t);
+            if (bounce == maxBounces || rPower + tPower <= 0.0)
+                break;
+            float reflectChance = rPower / (rPower + tPower);
+            bool reflected = nextFloat(rng) < reflectChance;
+            throughput *= reflected ? r / reflectChance : t / (1.0 - reflectChance);
+            float3 normal = reflected ? h.s.geometricNormal : -h.s.geometricNormal;
+            float3 tangent, bitangent;
+            orthonormalBasis(normal, tangent, bitangent);
+            float3 sampleDir = cosineHemisphere(float2(nextFloat(rng), nextFloat(rng)));
+            dir = tangent * sampleDir.x + bitangent * sampleDir.y + normal * sampleDir.z;
+            origin = offsetOrigin(h.position, normal);
+            sawDiffuse = true;
+            sunByHit = false;  // the directional light was sampled above
+            if (!ptSurvives(step, throughput, rng))
+                break;
+            continue;
+        }
+#endif
 
         float3 v = -dir;
         BsdfInputs bs = makeBsdf(h.s, v, dfgTable, dfgSampler);   // the BSDF the path scatters with
@@ -451,28 +541,30 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             else
             {
                 inMedium = true;
-                float depth = max(h.s.transmissionDepth, 0.0);
-                sigmaA = depth > 0.0 ? -log(clamp(h.s.transmissionColor, float3(1e-3, 1e-3, 1e-3), float3(1, 1, 1))) / depth : float3(0, 0, 0);
+                sigmaA = ptAbsorption(h.s.transmissionColor, h.s.transmissionDepth);
             }
         }
 
-        if (step >= 3)
-        {
-            float q = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.05, 0.95);
-            if (nextFloat(rng) > q)
-                break;
-            throughput /= q;
-        }
+        if (!ptSurvives(step, throughput, rng))
+            break;
     }
     return radiance;
 }
 
 float3 ptPath<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData f, uint maxBounces, bool cameraRay, Texture2D<float4> dfgTable,
-                            SamplerState dfgSampler, C rc, out float firstHitT)
+                            SamplerState dfgSampler, C rc, out float firstHitT
+#ifdef NOVA_REFERENCE_CAMERA_MEDIUM
+                            , float3 initialSigmaA = float3(-1, -1, -1)
+#endif
+                            )
 {
     float3 fp, fn;
     bool fs;
+#ifdef NOVA_REFERENCE_CAMERA_MEDIUM
+    return ptPathEx(sc, origin, dir, rng, f, maxBounces, cameraRay, dfgTable, dfgSampler, rc, firstHitT, fp, fn, fs, initialSigmaA);
+#else
     return ptPathEx(sc, origin, dir, rng, f, maxBounces, cameraRay, dfgTable, dfgSampler, rc, firstHitT, fp, fn, fs);
+#endif
 }
 
 /// Fireflies of the real-time tracer: one sample is limited to a multiple of the sky's brightness.

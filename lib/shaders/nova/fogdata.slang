@@ -69,7 +69,7 @@ float fogMediumAt(FogParams fp, StructuredBuffer<FogVolumeData> volumes, float3 
         FogVolumeData v = volumes[i];
         float3 q = float3(dot(v.row0, float4(world, 1)), dot(v.row1, float4(world, 1)), dot(v.row2, float4(world, 1)));
         float d = v.shape.x < 0.5 ? max(abs(q.x), max(abs(q.y), abs(q.z))) : length(q);
-        float wgt = 1.0 - smoothstep(1.0 - v.shape.y, 1.0, d);
+        float wgt = v.shape.y > 0.0 ? 1.0 - smoothstep(1.0 - v.shape.y, 1.0, d) : 1.0;
         if (d <= 1.0 && wgt > 0.0)
         {
             float e = v.colorDensity.w * wgt;

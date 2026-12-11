@@ -1,0 +1,247 @@
+import { AmbientLight, BoxGeometry, Color, DirectionalLight, DoubleSide, FogVolume, LeafMaterial, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene } from "nova";
+import { describe, expect, it } from "nova/test";
+
+const size = 16;
+const reflectance = [0.12, 0.32, 0.16] as const;
+const transmittance = [0.03, 0.24, 0.10] as const;
+const zero = [0, 0, 0];
+
+function fixture() {
+    const scene = new Scene();
+    scene.background = new Color(0x000000);
+    const leaf = new LeafMaterial({ color: new Color(...reflectance), diffuseTransmittance: new Color(...transmittance) });
+    scene.add(new Mesh(new PlaneGeometry(0.08, 0.04), leaf));
+    const camera = new PerspectiveCamera(12, 1, 0.001, 100);
+    camera.position.z = 0.15;
+    camera.lookAt(0, 0, 0);
+    const renderer = new Renderer({ width: size, height: size, present: false });
+    renderer.mode = "reference";
+    renderer.caustics.enabled = false;
+    renderer.reference.maxRadiance = 0;
+    return { scene, leaf, camera, renderer };
+}
+
+function decodeHalf(bits: number): number {
+    const exponent = (bits >> 10) & 31;
+    const fraction = (bits & 1023) / 1024;
+    const sign = bits & 32768 ? -1 : 1;
+    if (exponent === 31) return Number.NaN;
+    return exponent ? sign * (1 + fraction) * 2 ** (exponent - 15) : sign * fraction * 2 ** -14;
+}
+
+type Capture = Pick<ReturnType<typeof fixture>, "renderer" | "scene" | "camera">;
+
+async function measure(f: Capture, name: string, expected: readonly number[], tolerance: number): Promise<number> {
+    f.renderer.render(f.scene, f.camera);
+    expect(f.renderer.reference.samples).toBe(f.renderer.reference.spp);
+    const shot = await f.renderer.sceneColor.read();
+    expect(shot.format).toBe("RGBA16_FLOAT");
+    const data = new DataView(shot.data);
+    let worst = 0;
+    const sum = [0, 0, 0];
+    for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+            for (let c = 0; c < 3; c++) {
+                const value = decodeHalf(data.getUint16(y * shot.rowPitch + x * 8 + c * 2, true));
+                sum[c] = sum[c]! + value;
+                worst = Math.max(worst, Math.abs(value - expected[c]!));
+            }
+        }
+    }
+    console.log(JSON.stringify({ name, samples: f.renderer.reference.spp, offset: f.renderer.reference.sampleOffset, expected, mean: sum.map((value) => value / (size * size)), worst, tolerance }));
+    expect(worst <= tolerance).toBe(true);
+    return worst;
+}
+
+function sample(f: Capture, spp: number, offset = 0) {
+    f.renderer.reference.spp = spp;
+    f.renderer.reference.samplesPerFrame = spp;
+    f.renderer.reference.sampleOffset = offset;
+}
+
+function blocker(depth: number) {
+    const mesh = new Mesh(new PlaneGeometry(6, 6), new MeshBasicMaterial({ color: 0x000000 }));
+    mesh.position.z = depth;
+    mesh.castShadow = true;
+    return mesh;
+}
+
+describe("reference leaf transport", () => {
+    it("matches an oblique sun on either face and respects a back-side occluder", async () => {
+        const f = fixture();
+        try {
+            f.renderer.reference.maxBounces = 0;
+            const sun = new DirectionalLight(0xffffff, Math.PI);
+            sun.angularSize = 0.2;
+            sun.position.set(0.6, 0, -0.8);
+            f.scene.add(sun);
+            sample(f, 512);
+            // Integrate the projection of a uniformly sampled cone onto the plane normal.
+            const projected = 0.8 * (1 + Math.cos(sun.angularSize / 2)) / 2;
+            await measure(f, "backlit", transmittance.map((value) => value * projected), 0.003);
+            const occluder = blocker(-0.05);
+            f.scene.add(occluder);
+            await measure(f, "backlit occluded", zero, 0.0001);
+            f.scene.remove(occluder);
+            f.camera.position.z = -0.15;
+            f.camera.lookAt(0, 0, 0);
+            await measure(f, "frontlit from reverse camera", reflectance.map((value) => value * projected), 0.003);
+            f.camera.position.z = 0.15;
+            f.camera.lookAt(0, 0, 0);
+            f.leaf.diffuseTransmittance.setRGB(0, 0, 0);
+            f.leaf.needsUpdate = true;
+            await measure(f, "backlit without transmission", zero, 0.0001);
+        } finally {
+            f.renderer.dispose();
+        }
+    });
+
+    it("converges to the linear energy of a two-sided sheet in a unit-radiance sky", async () => {
+        const f = fixture();
+        try {
+            f.renderer.reference.maxBounces = 1;
+            f.scene.add(new AmbientLight(0xffffff, Math.PI));
+            const expected = reflectance.map((value, c) => value + transmittance[c]!);
+            sample(f, 32);
+            const coarse = await measure(f, "unit sky, coarse", expected, 0.125);
+            sample(f, 2048, 4096);
+            const fine = await measure(f, "unit sky, fine", expected, 0.016);
+            expect(fine < coarse).toBe(true);
+            sample(f, 2048, 8192);
+            await measure(f, "unit sky, independent sample range", expected, 0.016);
+            f.scene.add(blocker(-0.05));
+            await measure(f, "unit sky, back hemisphere occluded", reflectance, 0.030);
+            f.renderer.reference.maxBounces = 0;
+            await measure(f, "unit sky, zero bounces", zero, 0.0001);
+        } finally {
+            f.renderer.dispose();
+        }
+    });
+});
+
+
+describe("reference water transport", () => {
+    it("matches Fresnel and Beer-Lambert through shallow and deep water", async () => {
+        const renderer = new Renderer({ width: size, height: size, present: false });
+        renderer.mode = "reference";
+        renderer.caustics.enabled = false;
+        renderer.reference.maxRadiance = 0;
+        renderer.reference.maxBounces = 6;
+        const camera = new PerspectiveCamera(2, 1, 0.001, 100);
+        const scene = new Scene();
+        scene.background = new Color(0x000000);
+        const f = { camera, renderer, scene };
+        const attenuation = [0.25, 0.65, 0.80] as const;
+        const ior = 1.333;
+        const fresnel = ((ior - 1) / (ior + 1)) ** 2;
+        const water = new MeshPhysicalMaterial({
+            color: 0x000000, side: DoubleSide, roughness: 0, transmission: 1, ior,
+            attenuationColor: new Color(...attenuation), attenuationDistance: 1,
+        });
+        const target = new Mesh(new PlaneGeometry(6, 6), new MeshBasicMaterial({ color: 0xffffff }));
+        scene.add(target);
+        try {
+            for (const depth of [0.15, 0.8]) {
+                const slab = new Mesh(new BoxGeometry(6, 6, depth), water);
+                slab.position.z = -depth / 2;
+                target.position.z = -depth - 0.2;
+                scene.add(slab);
+                camera.position.z = 0.5;
+                camera.lookAt(0, 0, -1);
+                sample(f, 4096, 16384);
+                const expected = attenuation.map((channel) => {
+                    const singlePass = channel ** depth;
+                    return (1 - fresnel) ** 2 * singlePass / (1 - (fresnel * singlePass) ** 2);
+                });
+                await measure(f, `water slab ${depth} m`, expected, 0.023);
+                if (depth === 0.8) {
+                    const submergedDepth = 0.3;
+                    camera.position.z = -submergedDepth;
+                    camera.lookAt(0, 0, -1);
+                    renderer.reference.cameraMedium = water;
+                    const submerged = attenuation.map((channel) => (1 - fresnel) * ior ** 2 *
+                        channel ** (depth - submergedDepth) / (1 - (fresnel * channel ** depth) ** 2));
+                    await measure(f, "water slab submerged camera", submerged, 0.028);
+                    // Keep camera and geometry fixed to exercise accumulation invalidation on medium changes.
+                    renderer.reference.cameraMedium = null;
+                    const withoutMedium = submerged.map((value, channel) => value / attenuation[channel]! ** (depth - submergedDepth));
+                    await measure(f, "water slab missing camera medium control", withoutMedium, 0.028);
+                }
+                scene.remove(slab);
+            }
+        } finally {
+            renderer.dispose();
+        }
+    });
+});
+
+
+describe("reference fog transport", () => {
+    it("integrates extinction on camera and shadow paths and scatters forward in a bounded volume", async () => {
+        const renderer = new Renderer({ width: size, height: size, present: false });
+        renderer.mode = "reference";
+        renderer.caustics.enabled = false;
+        renderer.reference.maxRadiance = 0;
+        renderer.reference.maxBounces = 0;
+        const camera = new PerspectiveCamera(2, 1, 0.001, 100);
+        camera.position.z = 0.5;
+        camera.lookAt(0, 0, -1);
+        const scene = new Scene();
+        scene.background = new Color(0x000000);
+        const f = { camera, renderer, scene };
+        const fogDepth = 0.4;
+        const extinction = 1.3;
+        const volume = new FogVolume({ position: [0, 0, -0.8], size: [0.5, 0.5, fogDepth], edge: 0, density: extinction, color: [0, 0, 0] });
+        renderer.fog.enabled = true;
+        renderer.fog.density = 0;
+        renderer.fog.anisotropy = 0.3;
+        renderer.fog.add(volume);
+        renderer.reference.fog = renderer.fog;
+        const depth = extinction * fogDepth;
+        const camTransmission = Math.exp(-depth);
+        const target = new Mesh(new PlaneGeometry(0.5, 0.5), new MeshBasicMaterial({ color: 0xffffff }));
+        target.position.z = -1.4;
+        scene.add(target);
+        const sun = new DirectionalLight(0xffffff, Math.PI);
+        sun.angularSize = 0.0002;
+        try {
+            sample(f, 128, 32768);
+            await measure(f, "fog camera extinction", [camTransmission, camTransmission, camTransmission], 0.001);
+            const receiver = new Mesh(new PlaneGeometry(0.5, 0.5), new LeafMaterial({ color: 0xffffff }));
+            receiver.position.z = target.position.z;
+            scene.remove(target);
+            scene.add(receiver);
+            sun.position.z = 1;
+            scene.add(sun);
+            const roundTrip = camTransmission ** 2;
+            await measure(f, "fog camera and shadow extinction", [roundTrip, roundTrip, roundTrip], 0.001);
+            scene.remove(receiver);
+            scene.remove(sun);
+            const mirror = new Mesh(new PlaneGeometry(0.5, 0.5), new MeshStandardMaterial({ color: 0xffffff, roughness: 0, metalness: 1 }));
+            mirror.position.z = target.position.z;
+            const sky = new AmbientLight(0xffffff, Math.PI);
+            scene.add(mirror, sky);
+            renderer.reference.maxBounces = 1;
+            await measure(f, "fog camera and mirror extinction", [roundTrip, roundTrip, roundTrip], 0.004);
+            renderer.reference.maxBounces = 0;
+            scene.remove(mirror, sky);
+            scene.add(sun);
+            // Keep a surface in the acceleration structure away from the view and light paths.
+            target.position.x = 3;
+            scene.add(target);
+            sun.position.z = -1;
+            sun.intensity = 4;
+            volume.color = [0.6, 0.8, 1];
+            sample(f, 4096, 65536);
+            const g = renderer.fog.anisotropy;
+            const phase = (1 + g) / (4 * Math.PI * (1 - g) ** 2);
+            const singleScatter = volume.color.map((value) => sun.intensity * phase * value * depth * camTransmission);
+            await measure(f, "fog forward scatter", singleScatter, 0.023);
+            renderer.fog.anisotropy = 0;
+            const isotropic = volume.color.map((value) => sun.intensity * value * depth * camTransmission / (4 * Math.PI));
+            await measure(f, "fog isotropic scatter", isotropic, 0.012);
+        } finally {
+            renderer.dispose();
+        }
+    });
+});

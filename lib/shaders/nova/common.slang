@@ -102,7 +102,7 @@ struct MaterialData
     float coatRoughness;
     float ior;
     uint flags;              // bit 0: alpha blend, bit 1: unlit, bit 2: multiply by the vertex color (kMatVertexColors)
-    uint model;              // shading model: 0 standard, 1 skin, 2 hair, 3 eye, 4 cloth (see kModel*)
+    uint model;              // shading model: 0 standard, 1 skin, 2 hair, 3 eye, 4 cloth, 5 leaf (see kModel*)
     uint pad1;
     uint pad2;
     uint tex[10];            // baseColor, metalRoughness, normal, occlusion, emissive, coat, height, detail normal, subsurface mask, spare
@@ -159,7 +159,7 @@ float3 matNormalFromSample(MaterialData m, float3 texel)
         tn.z = sqrt(saturate(1.0 - dot(tn.xy, tn.xy)));
     return tn;
 }
-static const uint kModelStandard = 0u, kModelSkin = 1u, kModelHair = 2u, kModelEye = 3u, kModelCloth = 4u;
+static const uint kModelStandard = 0u, kModelSkin = 1u, kModelHair = 2u, kModelEye = 3u, kModelCloth = 4u, kModelLeaf = 5u;
 
 // The hair and eye models are the heaviest code of the shading (the fibre BSDF, the cornea caustic): a kernel pays the registers of its largest path whether a pixel
 // takes it or not. A pipeline compiled with NOVA_NO_HAIR / NOVA_NO_EYE (the renderer does that for scenes without such materials, renderer.ts resolveDefines) has no

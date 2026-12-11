@@ -9,6 +9,9 @@ import nova.matfx;
 import nova.weatherfx;
 import nova.caustic;
 import nova.vtex;
+#ifdef NOVA_REFERENCE_FOG
+import nova.refmedium;
+#endif
 
 /// Everything a ray needs: the scene buffers and the TLAS (all bindless handles of the caller's parameter block).
 struct RtScene
@@ -19,6 +22,9 @@ struct RtScene
     DescriptorHandle<StructuredBuffer<EnvData>> env;
     DescriptorHandle<RaytracingAccelerationStructure> tlas;
     DescriptorHandle<SamplerState> linearClamp;
+#ifdef NOVA_REFERENCE_FOG
+    ReferenceFog fog;
+#endif
 };
 
 __exported import nova.sampling;
@@ -348,6 +354,40 @@ bool isCausticCasterSurface(Surface s)
     return s.transmission > 0.5 || (s.metalness > 0.5 && s.roughness <= kCausticMaxRoughness);
 }
 
+#ifdef NOVA_REFERENCE_LEAVES
+float3 leafReflectance(Surface s) { return saturate(s.baseColor); }
+float3 leafTransmittance(Surface s) { return min(saturate(s.modelParams.rgb), 1.0 - leafReflectance(s)); }
+#endif
+
+float3 evalRayDirect(RtScene sc, BsdfInputs b, SurfaceHit h, float3 l, float3 irradiance, float distance, bool volume, bool sun = false)
+{
+#ifdef NOVA_REFERENCE_FOG
+    irradiance *= referenceFogTransmittance(sc.fog, h.position, l, distance);
+    if (volume && sun)
+        irradiance *= sc.fog.sunScale;
+    if (volume)
+        return irradiance * referenceFogPhase(sc.fog.anisotropy, dot(l, b.n));
+#endif
+#ifdef NOVA_REFERENCE_LEAVES
+    if (h.s.model == kModelLeaf)
+    {
+        float cosine = dot(l, h.s.geometricNormal);
+        return (cosine >= 0.0 ? leafReflectance(h.s) : leafTransmittance(h.s)) * irradiance * (abs(cosine) / kPi);
+    }
+#endif
+    return evalDirect(b, l, irradiance);
+}
+
+float3 directRayOrigin(SurfaceHit h, bool hair, bool twoSided, float3 l, bool volume)
+{
+    if (volume)
+        return h.position;
+    if (hair)
+        return hairRayOrigin(h.position, h.s.tangent, h.s.modelParams.w, l);
+    float3 n = h.s.geometricNormal;
+    return offsetOrigin(h.position, twoSided && dot(l, n) < 0.0 ? -n : n);
+}
+
 // Light arriving at the surface from the sun and the local lights, with shadow rays. `b` is the BSDF at the surface. With the caustic map on, a caster
 // does not collect light (the map holds what reaches the diffuse surfaces through it).
 float3 directLight(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rng rng)
@@ -358,13 +398,16 @@ float3 directLight(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rn
 /// directLight; `casterLight` true keeps the sun and the lamps on a caster even with the caustic map on (the camera sees their glints in a mirror it looks at
 /// directly, which no photon carries to the eye); `crisp` true reads the caustic map bilinearly (the surface the camera sees), false with one randomly
 /// placed voxel (light that is bounced on, or seen in a mirror: the noise is averaged by what consumes it).
-float3 directLightEx(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rng rng, bool casterLight, bool crisp)
+float3 directLightEx(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rng rng, bool casterLight, bool crisp, bool volume = false)
 {
     float3 color = float3(0, 0, 0);
     if (!casterLight && isCausticCasterSurface(h.s) && causticMapOn(sc))
         return color;
-    float3 origin = offsetOrigin(h.position, h.s.geometricNormal);
     bool hair = isHairModel(b.model);   // fibres are lit from both sides (TT) and start their shadow rays outside the cylinder
+    bool twoSided = volume;
+#ifdef NOVA_REFERENCE_LEAVES
+    twoSided = twoSided || h.s.model == kModelLeaf;
+#endif
     if (f.sunRadiance.w > 0.0)
     {
         float cosMax = cos(max(f.sunDirection.w, 1e-4));
@@ -375,9 +418,19 @@ float3 directLightEx(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout 
         float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
         float phi = 2.0 * kPi * nextFloat(rng);
         float3 l = normalize(t * (sinT * cos(phi)) + bt * (sinT * sin(phi)) + axis * cosT);
-        if ((hair || dot(l, h.s.geometricNormal) > 0.0) && !occluded(sc, hair ? hairRayOrigin(h.position, h.s.tangent, h.s.modelParams.w, l) : origin, l, 1e6, rng))
-            color += evalDirect(b, l, f.sunRadiance.rgb);
+        if ((hair || twoSided || dot(l, h.s.geometricNormal) > 0.0) && !occluded(sc, directRayOrigin(h, hair, twoSided, l, volume), l, 1e6, rng))
+            color += evalRayDirect(sc, b, h, l, f.sunRadiance.rgb, 1e6, volume, true);
     }
+#ifdef NOVA_REFERENCE_FOG
+    if (volume && sc.fog.ambientScale != 0.0)
+    {
+        float z = 1.0 - 2.0 * nextFloat(rng);
+        float radius = sqrt(max(0.0, 1.0 - z * z));
+        float phi = 2.0 * kPi * nextFloat(rng);
+        float3 direction = float3(radius * cos(phi), z, radius * sin(phi));
+        color += skyLight(sc, f, direction) * (referenceFogPhase(sc.fog.anisotropy, dot(direction, b.n)) * (4.0 * kPi * sc.fog.ambientScale));
+    }
+#endif
     if (!hair && b.diffuse.x + b.diffuse.y + b.diffuse.z > 1e-4 && causticMapOn(sc))
     {
         // Caustics (nova/caustic): the light the photon pass brought to this surface through mirrors and glass, which no shadow ray can find.
@@ -439,10 +492,10 @@ float3 directLightEx(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout 
             float cosEmit = dot(-l, light.direction);
             if ((light.flags & 1u) != 0u)
                 cosEmit = abs(cosEmit);
-            if (cosEmit > 0.0 && (hair || dot(l, h.s.geometricNormal) > 0.0) && ((light.flags & 2u) == 0u || !occluded(sc, hair ? hairRayOrigin(h.position, h.s.tangent, h.s.modelParams.w, l) : origin, l, dist - 2e-3, rng)))
+            if (cosEmit > 0.0 && (hair || twoSided || dot(l, h.s.geometricNormal) > 0.0) && ((light.flags & 2u) == 0u || !occluded(sc, directRayOrigin(h, hair, twoSided, l, volume), l, dist - 2e-3, rng)))
             {
                 float area = 4.0 * light.halfWidth * light.halfHeight;
-                color += evalDirect(b, l, light.color * (cosEmit * area / (dist * dist))) * lightProfile(light, -l, profileSampler) * scale;
+                color += evalRayDirect(sc, b, h, l, light.color * (cosEmit * area / (dist * dist)), dist, volume) * lightProfile(light, -l, profileSampler) * scale;
             }
             continue;
         }
@@ -474,8 +527,8 @@ float3 directLightEx(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout 
                 l = normalize(t * (sn * cos(ph)) + bt * (sn * sin(ph)) + l * cs);
             }
         }
-        if (atten > 0.0 && (hair || dot(l, h.s.geometricNormal) > 0.0) && (light.type == 2 || (light.flags & 2u) == 0u || !occluded(sc, hair ? hairRayOrigin(h.position, h.s.tangent, h.s.modelParams.w, l) : origin, l, dist - 2e-3, rng)))
-            color += evalDirect(b, l, light.color * atten * solid) * scale;
+        if (atten > 0.0 && (hair || twoSided || dot(l, h.s.geometricNormal) > 0.0) && (light.type == 2 || (light.flags & 2u) == 0u || !occluded(sc, directRayOrigin(h, hair, twoSided, l, volume), l, dist - 2e-3, rng)))
+            color += evalRayDirect(sc, b, h, l, light.color * atten * solid, dist, volume) * scale;
     }
 #endif
     return color;

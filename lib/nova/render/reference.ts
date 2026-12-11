@@ -4,7 +4,10 @@ import { holdExit, renderConfig } from "../app";
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createTexture, nativeService, rayTracingSupported,
 } from "../gpu";
+import type { MeshPhysicalMaterial } from "../scene/material";
 import type { SceneAccel } from "./accel";
+import { type VolumetricFog } from "./fog";
+import { packFogVolume } from "./fogpack";
 import { NovaError } from "../errors";
 
 /** GPU resources the path tracer reads (all owned by the renderer). */
@@ -37,6 +40,27 @@ export class ReferenceTracer {
     maxBounces = 8;
     /** Fireflies: luminance (after exposure, 1.0 = diffuse white) a single sample is clamped to; 0 = no clamp. */
     maxRadiance = 32;
+    /**
+     * The absorbing dielectric enclosing the camera. Use the same material as the closed boundary;
+     * `attenuationDistance` is in metres. Set to null when the camera is outside. A single medium is supported.
+     *
+     * @example
+     * const waterMaterial = new MeshPhysicalMaterial({ transmission: 1, attenuationColor: new Color(0.25, 0.65, 0.8), attenuationDistance: 1 });
+     * renderer.reference.cameraMedium = waterMaterial;
+     */
+    cameraMedium: MeshPhysicalMaterial | null = null;
+    /**
+     * Share a fog configuration with the game. Supports a single sharp-edged box and no global height fog.
+     * The offline integrator uses the box extinction (1/m), scattering albedo and Henyey-Greenstein anisotropy.
+     *
+     * @example
+     * renderer.fog.enabled = true;
+     * renderer.fog.density = 0;
+     * renderer.fog.add(new FogVolume({ edge: 0, density: 0.15, size: [4, 2, 8] }));
+     * renderer.reference.fog = renderer.fog;
+     * renderer.caustics.enabled = false;
+     */
+    fog: VolumetricFog | null = null;
     /** Optional thin-lens camera basis, radius/focus and centered shutter translation (all lengths in metres). */
     cinemaLens: { right: [number, number, number, number]; up: [number, number, number, number]; travel: [number, number, number, number] } | null = null;
     /** Samples per pixel accumulated for the current view. */
@@ -47,6 +71,9 @@ export class ReferenceTracer {
     private accumSize = "";
     private lastKey = Number.NaN;
     private lastLens = "";
+    private lastIntegrator = "";
+    private readonly mediumData = new Float32Array(24);
+    private mediumBuffer: GpuBuffer | null = null;
     private lensBuffer: GpuBuffer | null = null;
     private spf = 1;
     private lastTimingFrame = 0;
@@ -62,6 +89,27 @@ export class ReferenceTracer {
         return rayTracingSupported();
     }
 
+    private packReferenceFog(): Float32Array | null {
+        const fog = this.fog;
+        if (!fog?.enabled) return null;
+        const volumes = fog.fogVolumes.filter((volume) => volume.enabled && volume.density !== 0);
+        if (fog.density !== 0 || volumes.length > 1) {
+            throw new NovaError("NV-RENDER-0001", "reference fog requires up to one local volume and global density 0");
+        }
+        const volume = volumes[0];
+        if (!volume) return null;
+        if (volume.shape !== "box" || volume.edge !== 0 || volume.density < 0 ||
+            ![...volume.position, ...volume.size, ...volume.color, volume.rotationY, volume.density, fog.anisotropy, fog.sunScale, fog.ambientScale].every(Number.isFinite) ||
+            volume.size.some((length) => length <= 0) || volume.color.some((value) => value < 0 || value > 1) || Math.abs(fog.anisotropy) >= 1 || fog.sunScale < 0 || fog.ambientScale < 0) {
+            throw new NovaError("NV-RENDER-0001", "reference fog requires a finite hard-edged box, linear albedo 0..1, anisotropy in (-1, 1), and non-negative sun/ambient scales");
+        }
+        packFogVolume(volume, this.mediumData, 4);
+        this.mediumData[20] = fog.anisotropy;
+        this.mediumData[21] = fog.sunScale;
+        this.mediumData[22] = fog.ambientScale;
+        return this.mediumData.subarray(4);
+    }
+
     /**
      * Adds samples for this frame. `key` identifies everything that changes the image (camera, lights, scene): a different key restarts the
      * accumulation. `accel` is the up to date acceleration structure of the scene.
@@ -71,7 +119,14 @@ export class ReferenceTracer {
             throw new NovaError("NV-RENDER-0001", "renderer.mode = \"reference\" needs a GPU with DXR 1.1 ray queries; this one has none (use mode=raster)");
         }
         const lens = this.cinemaLens;
-        const defines = lens ? [...detailDefines, "NOVA_CINEMA_CAMERA"] : detailDefines;
+        const medium = this.cameraMedium;
+        const defines = [...detailDefines];
+        const fog = this.packReferenceFog();
+        if (fog) defines.push("NOVA_REFERENCE_FOG");
+        if (lens) defines.push("NOVA_CINEMA_CAMERA");
+        if (medium) defines.push("NOVA_REFERENCE_CAMERA_MEDIUM");
+        const attenuation = medium ? [medium.attenuationColor.r, medium.attenuationColor.g, medium.attenuationColor.b,
+            Number.isFinite(medium.attenuationDistance) ? medium.attenuationDistance : 0] : [];
         const variant = defines.join("+");
         let pipeline = this.pipelines.get(variant);
         if (!pipeline) {
@@ -91,9 +146,17 @@ export class ReferenceTracer {
             this.lensBuffer ??= createBuffer({ size: 48, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova cinema camera" });
             this.lensBuffer.write(new Float32Array([...lens.right, ...lens.up, ...lens.travel]));
         }
-        if (key !== this.lastKey || lensKey !== this.lastLens) {
+        const integrator = `${variant}/${this.sampleOffset}/${this.maxBounces}/${this.maxRadiance}/${attenuation.join(",")}/${fog?.join(",") ?? ""}`;
+        if ((medium || fog) && (integrator !== this.lastIntegrator || !this.mediumBuffer)) {
+            this.mediumBuffer ??= createBuffer({ size: this.mediumData.byteLength, stride: 16,
+                usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova reference media" });
+            this.mediumData.set(attenuation);
+            this.mediumBuffer.write(this.mediumData);
+        }
+        if (key !== this.lastKey || lensKey !== this.lastLens || integrator !== this.lastIntegrator) {
             this.lastKey = key;
             this.lastLens = lensKey;
+            this.lastIntegrator = integrator;
             this.samples = 0;
         }
         if (this.spp > 0 && this.samples >= this.spp) {
@@ -108,6 +171,7 @@ export class ReferenceTracer {
             linearClamp: inputs.linearClamp, accum: this.accum.uav, output: output.uav, tlas: accel.tlas, size,
             firstSample: this.samples, sampleCount: n, sampleOffset: this.sampleOffset, maxBounces: this.maxBounces, maxRadiance: this.maxRadiance,
             ...(lens ? { cinemaLens: this.lensBuffer! } : {}),
+            ...(medium || fog ? { mediumData: this.mediumBuffer! } : {}),
         }, [size[0], size[1]]);
         this.samples += n;
         if (this.spp > 0) holdExit(true);
@@ -133,6 +197,8 @@ export class ReferenceTracer {
         this.accum = null;
         this.lensBuffer?.dispose();
         this.lensBuffer = null;
+        this.mediumBuffer?.dispose();
+        this.mediumBuffer = null;
         holdExit(false);
     }
 }

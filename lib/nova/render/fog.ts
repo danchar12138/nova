@@ -8,6 +8,7 @@ import {
     rayTracingSupported,
 } from "../gpu";
 import { PostEffect, type PostContext } from "./post";
+import { packFogVolume } from "./fogpack";
 
 const PARAM_FLOATS = 28;
 const VOLUME_FLOATS = 20;
@@ -276,15 +277,7 @@ export class VolumetricFog extends PostEffect {
         for (const v of this.list) {
             if (!v.enabled || v.density <= 0) continue;
             const o = n * VOLUME_FLOATS;
-            const c = Math.cos(v.rotationY), sn = Math.sin(v.rotationY);
-            const hx = Math.max(v.size[0] / 2, 1e-3), hy = Math.max(v.size[1] / 2, 1e-3), hz = Math.max(v.size[2] / 2, 1e-3);
-            const [px, py, pz] = v.position;
-            // local = R^T (p - center) / half extent, with R the rotation around +Y.
-            s.set([c / hx, 0, -sn / hx, -(c * px - sn * pz) / hx], o);
-            s.set([0, 1 / hy, 0, -py / hy], o + 4);
-            s.set([sn / hz, 0, c / hz, -(sn * px + c * pz) / hz], o + 8);
-            s.set([v.color[0], v.color[1], v.color[2], v.density], o + 12);
-            s.set([v.shape === "ellipsoid" ? 1 : 0, Math.min(1, Math.max(0.001, v.edge)), 0, 0], o + 16);
+            packFogVolume(v, s, o);
             if (++n === MAX_FOG_VOLUMES) break;
         }
         if (n > 0) this.volumeBuffer.write(s.subarray(0, n * VOLUME_FLOATS));

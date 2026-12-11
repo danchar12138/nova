@@ -11,7 +11,7 @@ import type { Camera } from "../scene/camera";
 import {
     AmbientLight, RectAreaLight, DirectionalLight, HemisphereLight, Light, PointLight, SpotLight,
 } from "../scene/light";
-import { Material, SlangMaterial } from "../scene/material";
+import { LeafMaterial, Material, SlangMaterial } from "../scene/material";
 import { InstancedMesh, Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
 import { VirtualMesh } from "../scene/virtualmesh";
@@ -280,6 +280,7 @@ export class Renderer {
     private hairTraceReset = false;
     private hairTraceHalf = 0;
     private hasSkin = false;
+    private hasReferenceLeaves = false;
     /** Some material of the scene uses the hair / eye shading model (once true, stays true: the resolve variant that has the model's code is kept, no flapping recompiles). */
     private hasHair = false;
     private hasEye = false;
@@ -1084,6 +1085,7 @@ export class Renderer {
             const m = vm.material;
             if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
         }
+        this.hasReferenceLeaves = reference && materials.some((m) => m instanceof LeafMaterial);
         this.hasSkin = materials.some((m) => (m as { shadingModel?: string }).shadingModel === "skin" && ((m as { subsurfaceWeight?: number }).subsurfaceWeight ?? 0) > 0);
         for (const m of materials) {
             const model = (m as { shadingModel?: string }).shadingModel;
@@ -1696,13 +1698,18 @@ export class Renderer {
     /** Reference mode: adds samples to the path traced image (which is written to `hdr`, ready for tone mapping). */
     private runReference(): void {
         if (this.modeName !== "reference") return;
+        if (this.reference.fog?.enabled && this.causticEmitters && this.reference.fog.fogVolumes.some((volume) => volume.enabled && volume.density > 0)) {
+            throw new NovaError("NV-RENDER-0001", "reference fog needs the caustic photon map disabled (renderer.caustics.enabled = false)");
+        }
         this.ensureDfg();
         this.environments.build();
         this.updateAccel();
+        const defines = this.detailDefines();
+        if (this.hasReferenceLeaves) defines.push("NOVA_REFERENCE_LEAVES");
         this.reference.render(this.accel, this.referenceKey, {
             frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
             dfg: this.dfg, linearClamp: this.linearClamp,
-        }, this.hdr, [this.renderWidth, this.renderHeight], this.frameIndex, this.detailDefines());
+        }, this.hdr, [this.renderWidth, this.renderHeight], this.frameIndex, defines);
     }
 
     /** Hybrid mode: ReSTIR DI over the light cloud and the emissive meshes (before the resolve pass reads the result). */

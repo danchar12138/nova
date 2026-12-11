@@ -1,0 +1,111 @@
+"""Compare Nova's linear transport fixtures with Mitsuba 3.9 (optional developer dependency)."""
+import json
+import math
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PROJECT = ROOT / "tests" / "projects" / "p7-render"
+
+
+def render(mi, *, origin, fov, depth, spp, shapes, medium=None):
+    sensor = {
+        "type": "perspective", "to_world": mi.ScalarTransform4f.look_at(origin=origin, target=[0, 0, -1], up=[0, 1, 0]),
+        "fov": fov, "near_clip": 0.001, "far_clip": 100.0,
+        "film": {"type": "hdrfilm", "width": 16, "height": 16, "pixel_format": "rgb", "rfilter": {"type": "box"}},
+        "sampler": {"type": "independent", "sample_count": spp},
+    }
+    if medium:
+        sensor["medium"] = {"type": "ref", "id": "water_medium"}
+    scene = {"type": "scene", "integrator": {"type": "volpath", "max_depth": depth}, "sensor": sensor, **shapes}
+    return mi.render(mi.load_dict(scene), seed=7, spp=spp).numpy().mean(axis=(0, 1)).tolist()
+
+
+def rgb(values):
+    return {"type": "rgb", "value": values}
+
+
+def water(mi, thickness, submerged):
+    transform = mi.ScalarTransform4f
+    attenuation = [0.25, 0.65, 0.80]
+    sigma = [-math.log(channel) for channel in attenuation]
+    scale = max(sigma)
+    shapes = {
+        "water_medium": {"type": "homogeneous", "sigma_t": rgb([value / scale for value in sigma]), "scale": scale, "albedo": 0.0},
+        "slab": {"type": "cube", "to_world": transform.translate([0, 0, -thickness / 2]) @ transform.scale([3, 3, thickness / 2]),
+                 "bsdf": {"type": "dielectric", "int_ior": 1.333, "ext_ior": 1.0}, "interior": {"type": "ref", "id": "water_medium"}},
+        "target": {"type": "rectangle", "to_world": transform.translate([0, 0, -thickness - 0.2]) @ transform.scale([3, 3, 1]),
+                   "emitter": {"type": "area", "radiance": 1.0}},
+    }
+    return render(mi, origin=[0, 0, -0.3 if submerged else 0.5], fov=2, depth=12, spp=8192, shapes=shapes, medium=submerged)
+
+
+def leaf(mi):
+    # Under uniform radiance each diffuse hemisphere integrates to its energy fraction.
+    # Reflect both lobes into the same hemisphere for this independent energy check.
+    r, t = [0.12, 0.32, 0.16], [0.03, 0.24, 0.10]
+    return render(mi, origin=[0, 0, 0.15], fov=12, depth=2, spp=4096, shapes={
+        "sky": {"type": "constant", "radiance": 1.0},
+        "sheet": {"type": "rectangle", "to_world": mi.ScalarTransform4f.scale([0.04, 0.02, 1]),
+                  "bsdf": {"type": "diffuse", "reflectance": rgb([a + b for a, b in zip(r, t)])}},
+    })
+
+
+def fog(mi, light):
+    transform = mi.ScalarTransform4f
+    shapes = {
+        "fog": {"type": "cube", "to_world": transform.translate([0, 0, -0.8]) @ transform.scale([0.25, 0.25, 0.2]),
+                "bsdf": {"type": "null"}, "interior": {
+                    "type": "homogeneous", "sigma_t": 1.3, "albedo": 0.0 if light == "emitter" else rgb([0.6, 0.8, 1.0]),
+                    "phase": {"type": "hg", "g": 0.3 if light == "forward" else 0.0},
+                }},
+    }
+    if light == "emitter":
+        shapes["target"] = {"type": "rectangle", "to_world": transform.translate([0, 0, -1.4]) @ transform.scale([0.25, 0.25, 1]),
+                            "emitter": {"type": "area", "radiance": 1.0}}
+    else:
+        shapes["sun"] = {"type": "directional", "direction": [0, 0, 1], "irradiance": 4.0}
+    return render(mi, origin=[0, 0, 0.5], fov=2, depth=2, spp=8192, shapes=shapes)
+
+
+def main():
+    try:
+        import mitsuba as mi
+        mi.set_variant("scalar_rgb")
+        result = subprocess.run([sys.executable, str(ROOT / "tools" / "nova.py"), "test", str(PROJECT), "--filter", "reference "],
+                                cwd=ROOT, check=False, capture_output=True, encoding="utf-8", errors="replace")
+        if result.returncode:
+            print(result.stdout, file=sys.stderr)
+            raise RuntimeError("Nova transport fixtures failed")
+        measurements = {}
+        log = PROJECT / ".nova" / "logs" / "latest.jsonl"
+        for line in log.read_text(encoding="utf-8").splitlines():
+            msg = json.loads(line).get("msg", "")
+            if msg.startswith('{"name":'):
+                row = json.loads(msg)
+                if "mean" in row:
+                    measurements[row["name"]] = row
+        comparisons = []
+        for name, independent in [
+            ("unit sky, fine", leaf(mi)),
+            ("water slab 0.15 m", water(mi, 0.15, False)),
+            ("water slab 0.8 m", water(mi, 0.8, False)),
+            ("water slab submerged camera", water(mi, 0.8, True)),
+            ("fog camera extinction", fog(mi, "emitter")),
+            ("fog forward scatter", fog(mi, "forward")),
+            ("fog isotropic scatter", fog(mi, "isotropic")),
+        ]:
+            nova = measurements[name]
+            error = max(abs(a - b) for a, b in zip(nova["mean"], independent))
+            comparisons.append({"fixture": name, "nova": nova["mean"], "mitsuba": independent, "max_channel_error": error})
+    except (ImportError, KeyError, OSError, RuntimeError, ValueError) as exc:
+        print(json.dumps({"result": "error", "message": str(exc)}))
+        return 1
+    passed = all(row["max_channel_error"] <= 0.006 for row in comparisons)
+    print(json.dumps({"result": "ok" if passed else "failed", "mitsuba": mi.__version__, "max_error": 0.006, "comparisons": comparisons}))
+    return 0 if passed else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -8,6 +8,9 @@ import nova.envlight;
 import nova.rtscene;
 import nova.ptcore;
 import nova.rcache;
+#ifdef NOVA_REFERENCE_FOG
+import nova.refmedium;
+#endif
 
 struct Params
 {
@@ -30,6 +33,9 @@ struct Params
 #ifdef NOVA_CINEMA_CAMERA
     DescriptorHandle<StructuredBuffer<float4>> cinemaLens;
 #endif
+#if defined(NOVA_REFERENCE_CAMERA_MEDIUM) || defined(NOVA_REFERENCE_FOG)
+    DescriptorHandle<StructuredBuffer<float4>> mediumData;
+#endif
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -39,7 +45,11 @@ float3 tracePath(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData
     Texture2D<float4> dfgTable = p.dfg;
     SamplerState dfgSampler = p.linearClamp;
     float firstHit;
+#ifdef NOVA_REFERENCE_CAMERA_MEDIUM
+    return ptPath(sc, origin, dir, rng, f, p.maxBounces, true, dfgTable, dfgSampler, NoCache(), firstHit, ptAbsorption(p.mediumData[0].rgb, p.mediumData[0].w));
+#else
     return ptPath(sc, origin, dir, rng, f, p.maxBounces, true, dfgTable, dfgSampler, NoCache(), firstHit);
+#endif
 }
 
 [shader("compute")]
@@ -56,6 +66,15 @@ void main(uint3 id : SV_DispatchThreadID)
     sc.env = p.env;
     sc.tlas = p.tlas;
     sc.linearClamp = p.linearClamp;
+#ifdef NOVA_REFERENCE_FOG
+    sc.fog.row0 = p.mediumData[1];
+    sc.fog.row1 = p.mediumData[2];
+    sc.fog.row2 = p.mediumData[3];
+    sc.fog.colorDensity = p.mediumData[4];
+    sc.fog.anisotropy = p.mediumData[5].x;
+    sc.fog.sunScale = p.mediumData[5].y;
+    sc.fog.ambientScale = p.mediumData[5].z;
+#endif
     float exposure = f.environment.w;
     float3 sum = float3(0, 0, 0);
 #ifdef NOVA_CINEMA_CAMERA

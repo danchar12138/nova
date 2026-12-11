@@ -6,7 +6,7 @@ import {
 import { Matrix4 } from "../math";
 import type { BufferGeometry } from "../scene/geometry";
 import {
-    Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, OpenPBRMaterial, DoubleSide, BackSide,
+    Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, LeafMaterial, OpenPBRMaterial, DoubleSide, BackSide,
 } from "../scene/material";
 import { InstancedMesh, type Mesh } from "../scene/mesh";
 import type { Texture } from "../scene/texture";
@@ -291,6 +291,11 @@ export class GpuSceneResources {
             slots[TEX_DETAIL_NORMAL] = material.detailNormalMap;
             heightScale = material.heightMap ? material.heightScale : 0;
             detailScale = material.detailNormalScale; detailTiling = material.detailNormalTiling;
+            if (material instanceof LeafMaterial) {
+                model = 5;
+                const { r, g, b } = material.diffuseTransmittance;
+                modelParams = [r, g, b, 0];
+            }
             if (material instanceof MeshPhysicalMaterial) {
                 coatWeight = material.clearcoat; coatRoughness = material.clearcoatRoughness; ior = material.ior; coatIor = 1.5;
                 transmission = material.transmission; thickness = material.thickness;

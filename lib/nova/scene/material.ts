@@ -161,6 +161,31 @@ export class MeshStandardMaterial extends Material {
     }
 }
 
+/**
+ * A two-sided diffuse sheet for leaves. In `reference`, `color` is diffuse reflectance and
+ * `diffuseTransmittance` is diffuse transmission. Both are linear RGB fractions. Other modes
+ * currently use the inherited opaque shading. Model the leaf with a single layer of triangles.
+ *
+ * @example
+ * const leaf = new LeafMaterial({
+ *     color: new Color(0.08, 0.24, 0.04),
+ *     diffuseTransmittance: new Color(0.04, 0.22, 0.03),
+ * });
+ * renderer.mode = "reference";
+ * scene.add(new Mesh(new PlaneGeometry(0.08, 0.04), leaf));
+ */
+export class LeafMaterial extends MeshStandardMaterial {
+    /** Linear RGB fraction transmitted to the opposite hemisphere. Each channel is limited by 1 minus diffuse reflectance. */
+    diffuseTransmittance = new Color(0, 0, 0);
+
+    constructor(parameters?: MaterialParameters<LeafMaterial>) {
+        super();
+        this.type = "LeafMaterial";
+        this.side = DoubleSide;
+        this.setValues(parameters as Record<string, unknown>);
+    }
+}
+
 /** Diffuse-only material (Three.js `MeshLambertMaterial`): a rough dielectric of the PBR model. */
 export class MeshLambertMaterial extends MeshStandardMaterial {
     readonly isMeshLambertMaterial = true;
