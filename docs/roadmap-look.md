@@ -576,7 +576,7 @@ nova gate 一次跑完第 1、4、5、8 步的门禁，返回通过或失败加�
 | V5 | GPU 驱动植被和规模 | 验收未通过。独立性能运行中，16 km² 的 100 万和 1000 万摆放、绘制及原帧时门槛通过；森林参考 FLIP 和完整混合场景仍缺。原截图同进程测量被工具读回污染，修正依据见 [ADR 0046](decisions/0046-v5-independent-performance-capture.md)。见 [验收报告](acceptance/V5.md) 和 [ADR 0039](decisions/0039-v5-gpu-forest.md) |
 | V6 | 生成语法和资产路线 | 本轮复验确认四类资产生成/体检/cook、无声明素材退回及 gallery/materials 渲染通过；独立匿名资产质量盲评缺失，阶段仍未通过。见 [ADR 0040](decisions/0040-v6-asset-grammar.md)、[验收](acceptance/V6.md)。 |
 | V7 | 角色和动画 | 本轮复验：导入测试 6 项及渲染通过；B6 为 71.45 fps、p99 15.340 ms，仍高于固定基线 15.241 ms；独立盲评缺失，阶段未通过。见 [ADR 0041](decisions/0041-v7-animation-and-character.md)、[验收](acceptance/V7.md)。 |
-| V8 | 电影模式和流送 | 验收未通过。18 km 分页覆盖、p99、成片、针孔同机位对照通过；缺完整无弹出审查与独立盲评。见 [ADR 0042](decisions/0042-v8-cinema-and-world-pages.md)、[验收](acceptance/V8.md)。 |
+| V8 | 电影模式和流送 | 本轮复验：18 km 分页覆盖、回看素材、成片和针孔对照通过；预测开启的 p99 中位数 12.384 ms 高于关闭时 10.919 ms；缺完整无弹出审查及独立盲评，阶段未通过。见 [ADR 0042](decisions/0042-v8-cinema-and-world-pages.md)、[验收](acceptance/V8.md)。 |
 | V9 | 开放式基准总验收 | 验收未通过。14 题、计分边界和门禁负对照通过；缺正式独立创作、盲评、逐题性能以及其他六类标定。原门槛未改，未合并。见 [ADR 0043](decisions/0043-v9-open-brief-benchmark.md)、[验收](acceptance/V9.md)。 |
 
 [ADR 0044](decisions/0044-quality-ceiling-and-lightweight-content.md) 是后续维护约束，不变更上表、历史门槛或报告。后续先按 §9.0 建立独立离线画质验证，再做样板和可玩档。
