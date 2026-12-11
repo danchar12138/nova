@@ -59,7 +59,7 @@ function sample(f: Capture, spp: number, offset = 0) {
     f.renderer.reference.sampleOffset = offset;
 }
 
-function integrateEnvironmentDiffuse(pixels: Float32Array, width: number, height: number, rotation = 0): number[] {
+function integrateEnvironmentDiffuse(pixels: Float32Array, width: number, height: number, rotation = 0, opticalDepth = 0): number[] {
     const sampleChannel = (u: number, v: number, channel: number): number => {
         const px = u * width - 0.5, py = v * height - 0.5;
         const x0 = Math.floor(px), y0 = Math.floor(py), tx = px - x0, ty = py - y0;
@@ -78,7 +78,7 @@ function integrateEnvironmentDiffuse(pixels: Float32Array, width: number, height
             const cosSurface = -Math.cos(phi + rotation) * sinTheta;
             if (cosSurface <= 0) continue;
             const u = (x + 0.5) / phiSteps, v = (y + 0.5) / thetaSteps;
-            const weight = cosSurface * sinTheta * dTheta * dPhi / Math.PI;
+            const weight = cosSurface * Math.exp(-opticalDepth / cosSurface) * sinTheta * dTheta * dPhi / Math.PI;
             for (let c = 0; c < 3; c++) energy[c] = energy[c]! + sampleChannel(u, v, c) * weight;
         }
     }
@@ -225,6 +225,9 @@ describe("reference environment importance sampling", () => {
             f.renderer.reference.maxBounces = 1;
             sample(f, 2048, 16384);
             await measure(f, "uniform ambient and unit HDR white furnace", [2, 2, 2], 0.025);
+            f.renderer.reference.maxBounces = 0;
+            sample(f, 32768, 131072);
+            await measure(f, "unit HDR white furnace at the bounce limit", [1, 1, 1], 0.025);
         } finally {
             f.renderer.dispose();
         }
@@ -253,6 +256,26 @@ describe("reference environment importance sampling", () => {
             sample(f, 2048, 32768);
             const fine = await measure(f, "narrow HDR environment, converged", expected, Math.max(...expected) * 0.12);
             expect(fine < coarse).toBe(true);
+
+            // A large absorbing slab crosses both the camera ray and the environment shadow ray.
+            const density = 8, thickness = 0.06;
+            f.renderer.surfaceDetail = false;
+            f.renderer.fog.enabled = true;
+            f.renderer.fog.density = 0;
+            f.renderer.fog.add(new FogVolume({ position: [0, 0, 0.08], size: [20, 20, thickness], density, edge: 0, color: [0, 0, 0] }));
+            f.renderer.reference.fog = f.renderer.fog;
+            const cameraCosine = 1 / Math.hypot(1, Math.SQRT2 * Math.tan(Math.PI / 30));
+            const attenuated = integrateEnvironmentDiffuse(pixels, width, height, rotation, density * thickness)
+                .map((value) => value * Math.exp(-density * thickness / cameraCosine));
+            const tolerance = Math.max(...attenuated) * 0.12;
+            f.renderer.reference.maxBounces = 0;
+            sample(f, 2048, 65536);
+            await measure(f, "narrow HDR with absorption, terminal surface", attenuated, tolerance);
+            f.renderer.reference.maxBounces = 1;
+            await measure(f, "narrow HDR with absorption, MIS", attenuated, tolerance);
+            f.renderer.reference.cinemaLens = { right: [1, 0, 0, 0], up: [0, 1, 0, 1], travel: [0, 0, 0, 0] };
+            f.renderer.reference.cameraMedium = new MeshPhysicalMaterial({ attenuationColor: new Color(0xffffff), attenuationDistance: 1 });
+            await measure(f, "narrow HDR with absorption, lens and neutral camera medium", attenuated, tolerance);
         } finally {
             f.renderer.dispose();
         }

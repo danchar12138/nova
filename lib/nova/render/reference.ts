@@ -90,10 +90,12 @@ export class ReferenceTracer {
     private lastIntegrator = "";
     // Fog header, height profile, height albedo, then five float4 rows per local volume.
     private readonly fogData = new Float32Array(12 + MAX_FOG_VOLUMES * FOG_VOLUME_FLOATS);
-    private cameraMediumBuffer: GpuBuffer | null = null;
+    // Two scalar rows, three lens rows, then one row for the camera medium.
+    private readonly dispatchData = new Float32Array(24);
+    private readonly dispatchUints = new Uint32Array(this.dispatchData.buffer);
+    private dispatchBuffer: GpuBuffer | null = null;
     private fogBuffer: GpuBuffer | null = null;
     private uploadedFog = "";
-    private lensBuffer: GpuBuffer | null = null;
     private spf = 1;
     private lastTimingFrame = 0;
     private gpuEma = 0;
@@ -196,16 +198,7 @@ export class ReferenceTracer {
             this.lastKey = Number.NaN;
         }
         const lensKey = lens ? [lens.right, lens.up, lens.travel].join("/") : "";
-        if (lens && (lensKey !== this.lastLens || !this.lensBuffer)) {
-            this.lensBuffer ??= createBuffer({ size: 48, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova cinema camera" });
-            this.lensBuffer.write(new Float32Array([...lens.right, ...lens.up, ...lens.travel]));
-        }
         const integrator = `${variant}/${this.sampleOffset}/${this.maxBounces}/${this.maxRadiance}/${attenuation.join(",")}/${fog?.key ?? ""}/${inputs.atmosphere?.key ?? ""}/${inputs.environment?.key ?? ""}`;
-        if (medium && (integrator !== this.lastIntegrator || !this.cameraMediumBuffer)) {
-            this.cameraMediumBuffer ??= createBuffer({ size: 16, stride: 16,
-                usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova reference camera medium" });
-            this.cameraMediumBuffer.write(new Float32Array(attenuation));
-        }
         if (key !== this.lastKey || lensKey !== this.lastLens || integrator !== this.lastIntegrator) {
             this.lastKey = key;
             this.lastLens = lensKey;
@@ -219,12 +212,16 @@ export class ReferenceTracer {
         let n = this.samplesPerFrame > 0 ? this.samplesPerFrame : this.adaptiveSamples(frameIndex);
         if (this.spp > 0) n = Math.min(n, this.spp - this.samples);
         n = Math.max(1, n);
+        this.dispatchBuffer ??= createBuffer({ size: this.dispatchData.byteLength, stride: this.dispatchData.byteLength,
+            usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova reference dispatch" });
+        this.dispatchUints.set([size[0], size[1], this.samples, n, this.sampleOffset, this.maxBounces]);
+        this.dispatchData[6] = this.maxRadiance;
+        if (lens) this.dispatchData.set([...lens.right, ...lens.up, ...lens.travel], 8);
+        if (medium) this.dispatchData.set(attenuation, 20);
+        this.dispatchBuffer.write(this.dispatchData);
         pipeline.dispatchThreads({
             frame: inputs.frame, instances: inputs.instances, materials: inputs.materials, lights: inputs.lights, env: inputs.env, dfg: inputs.dfg,
-            linearClamp: inputs.linearClamp, accum: this.accum.uav, output: output.uav, tlas: accel.tlas, size,
-            firstSample: this.samples, sampleCount: n, sampleOffset: this.sampleOffset, maxBounces: this.maxBounces, maxRadiance: this.maxRadiance,
-            ...(lens ? { cinemaLens: this.lensBuffer! } : {}),
-            ...(medium ? { cameraMediumData: this.cameraMediumBuffer! } : {}),
+            linearClamp: inputs.linearClamp, accum: this.accum.uav, output: output.uav, tlas: accel.tlas, dispatchData: this.dispatchBuffer,
             ...(fog ? { fogData: fog.data } : {}),
             ...(inputs.atmosphere ? { atmosphereData: inputs.atmosphere.data } : {}),
             ...(inputs.environment ? { referenceEnvironment: inputs.environment.source, environmentCdf: inputs.environment.cdf } : {}),
@@ -251,10 +248,8 @@ export class ReferenceTracer {
     dispose(): void {
         this.accum?.dispose();
         this.accum = null;
-        this.lensBuffer?.dispose();
-        this.lensBuffer = null;
-        this.cameraMediumBuffer?.dispose();
-        this.cameraMediumBuffer = null;
+        this.dispatchBuffer?.dispose();
+        this.dispatchBuffer = null;
         this.fogBuffer?.dispose();
         this.fogBuffer = null;
         this.uploadedFog = "";

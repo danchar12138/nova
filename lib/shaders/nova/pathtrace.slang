@@ -18,6 +18,22 @@ import nova.atmosphere;
 import nova.refenv;
 #endif
 
+// Layout matches ReferenceTracer.dispatchData. Optional members are read only in their variants.
+struct ReferenceDispatch
+{
+    uint2 size;
+    uint firstSample;
+    uint sampleCount;
+    uint sampleOffset;
+    uint maxBounces;
+    float maxRadiance;
+    uint padding;
+    float4 cinemaRight;
+    float4 cinemaUp;
+    float4 cinemaTravel;
+    float4 cameraMedium;
+};
+
 struct Params
 {
     DescriptorHandle<StructuredBuffer<FrameData>> frame;
@@ -30,18 +46,7 @@ struct Params
     DescriptorHandle<RWTexture2D<float4>> accum;
     DescriptorHandle<RWTexture2D<float4>> output;
     DescriptorHandle<RaytracingAccelerationStructure> tlas;
-    uint2 size;
-    uint firstSample;
-    uint sampleCount;
-    uint maxBounces;
-    float maxRadiance;     // clamp of one sample's luminance after exposure (fireflies); 0 = off
-    uint sampleOffset;     // added to the sample index of the random numbers only (another offset = an independent estimate)
-#ifdef NOVA_CINEMA_CAMERA
-    DescriptorHandle<StructuredBuffer<float4>> cinemaLens;
-#endif
-#ifdef NOVA_REFERENCE_CAMERA_MEDIUM
-    DescriptorHandle<StructuredBuffer<float4>> cameraMediumData;
-#endif
+    DescriptorHandle<StructuredBuffer<ReferenceDispatch>> dispatchData;
 #ifdef NOVA_REFERENCE_FOG
     DescriptorHandle<StructuredBuffer<float4>> fogData;
 #endif
@@ -56,16 +61,16 @@ struct Params
 ConstantBuffer<Params> p : register(b0);
 
 // ---- the path: nova/ptcore, shared with the real-time path tracer ------------------------------------------------------
-float3 tracePath(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData f)
+float3 tracePath(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData f, ReferenceDispatch dispatch)
 {
     Texture2D<float4> dfgTable = p.dfg;
     SamplerState dfgSampler = p.linearClamp;
     float firstHit;
 #ifdef NOVA_REFERENCE_CAMERA_MEDIUM
-    float4 cameraMedium = p.cameraMediumData[0];
-    return ptPath(sc, origin, dir, rng, f, p.maxBounces, true, dfgTable, dfgSampler, NoCache(), firstHit, ptAbsorption(cameraMedium.rgb, cameraMedium.w));
+    float4 cameraMedium = dispatch.cameraMedium;
+    return ptPath(sc, origin, dir, rng, f, dispatch.maxBounces, true, dfgTable, dfgSampler, NoCache(), firstHit, ptAbsorption(cameraMedium.rgb, cameraMedium.w));
 #else
-    return ptPath(sc, origin, dir, rng, f, p.maxBounces, true, dfgTable, dfgSampler, NoCache(), firstHit);
+    return ptPath(sc, origin, dir, rng, f, dispatch.maxBounces, true, dfgTable, dfgSampler, NoCache(), firstHit);
 #endif
 }
 
@@ -73,7 +78,8 @@ float3 tracePath(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= p.size.x || id.y >= p.size.y)
+    ReferenceDispatch dispatch = p.dispatchData[0];
+    if (any(id.xy >= dispatch.size))
         return;
     FrameData f = p.frame[0];
     RtScene sc;
@@ -100,14 +106,13 @@ void main(uint3 id : SV_DispatchThreadID)
     float exposure = f.environment.w;
     float3 sum = float3(0, 0, 0);
 #ifdef NOVA_CINEMA_CAMERA
-    StructuredBuffer<float4> lensData = p.cinemaLens;
-    float4 cinemaRight = lensData[0];  // xyz unit camera right, w aperture radius (m)
-    float4 cinemaUp = lensData[1];     // xyz unit camera up, w focus distance (m)
-    float3 cinemaTravel = lensData[2].xyz;
+    float4 cinemaRight = dispatch.cinemaRight;  // xyz unit camera right, w aperture radius (m)
+    float4 cinemaUp = dispatch.cinemaUp;        // xyz unit camera up, w focus distance (m)
+    float3 cinemaTravel = dispatch.cinemaTravel.xyz;
 #endif
-    for (uint s = 0; s < p.sampleCount; s++)
+    for (uint s = 0; s < dispatch.sampleCount; s++)
     {
-        Rng rng = makeRng(id.xy, p.sampleOffset + p.firstSample + s);
+        Rng rng = makeRng(id.xy, dispatch.sampleOffset + dispatch.firstSample + s);
         float2 jitter = float2(nextFloat(rng), nextFloat(rng));
         float2 pixelNdc = (float2(id.xy) + jitter) * f.screen.zw * float2(2, -2) + float2(-1, 1);
 #ifdef NOVA_REFERENCE_ORTHOGRAPHIC
@@ -133,20 +138,20 @@ void main(uint3 id : SV_DispatchThreadID)
         origin += lens + cinemaTravel * (nextFloat(rng) - 0.5);
         dir = normalize(focusRay - lens);
 #endif
-        float3 radiance = tracePath(sc, origin, dir, rng, f);
+        float3 radiance = tracePath(sc, origin, dir, rng, f, dispatch);
         if (!all(isfinite(radiance)))
             radiance = float3(0, 0, 0);
-        if (p.maxRadiance > 0.0)
+        if (dispatch.maxRadiance > 0.0)
         {
             float lum = luminance(radiance) * exposure;
-            if (lum > p.maxRadiance)
-                radiance *= p.maxRadiance / lum;
+            if (lum > dispatch.maxRadiance)
+                radiance *= dispatch.maxRadiance / lum;
         }
         sum += radiance;
     }
     RWTexture2D<float4> accum = p.accum;
-    float3 total = sum + (p.firstSample > 0 ? accum[id.xy].rgb : float3(0, 0, 0));
+    float3 total = sum + (dispatch.firstSample > 0 ? accum[id.xy].rgb : float3(0, 0, 0));
     accum[id.xy] = float4(total, 1.0);
     RWTexture2D<float4> output = p.output;
-    output[id.xy] = float4(total / float(p.firstSample + p.sampleCount) * exposure, 1.0);
+    output[id.xy] = float4(total / float(dispatch.firstSample + dispatch.sampleCount) * exposure, 1.0);
 }

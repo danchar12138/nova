@@ -130,13 +130,14 @@ float ptBsdfPdf(BsdfInputs b, SurfaceHit h, float3 v, float pSss, float3 l)
     return pdf;
 }
 
-#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_FOG) && !defined(NOVA_REFERENCE_ATMOSPHERE)
+#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
 bool ptReferenceEnvironmentNeeEligible(RtScene sc, BsdfInputs b, SurfaceHit h)
 {
     return !isHairModel(b.model) && b.transmission <= 0.0 && !(isCausticCasterSurface(h.s) && causticMapOn(sc));
 }
 
-float3 ptReferenceEnvironmentDirect(RtScene sc, BsdfInputs directBsdf, BsdfInputs sampleBsdf, SurfaceHit h, float3 v, float pSss, inout Rng rng)
+float3 ptReferenceEnvironmentDirect(RtScene sc, BsdfInputs directBsdf, BsdfInputs sampleBsdf, SurfaceHit h, float3 v, float pSss,
+                                    bool atLimit, bool freeBounce, inout Rng rng)
 {
     if (!ptReferenceEnvironmentNeeEligible(sc, sampleBsdf, h))
         return 0.0;
@@ -147,9 +148,11 @@ float3 ptReferenceEnvironmentDirect(RtScene sc, BsdfInputs directBsdf, BsdfInput
         return 0.0;
     if (dot(l, h.s.geometricNormal) <= 0.0 || occluded(sc, directRayOrigin(h, false, false, l, false), l, 1e30, rng))
         return 0.0;
-    float bsdfPdf = ptBsdfPdf(sampleBsdf, h, v, pSss, l);
+    bool canContinue = !atLimit || (freeBounce && dot(l, reflect(-v, h.s.normal)) > 0.99);
+    float bsdfPdf = canContinue ? ptBsdfPdf(sampleBsdf, h, v, pSss, l) : 0.0;
     float mis = refEnvPowerHeuristic(lightPdf, bsdfPdf);
-    return evalDirect(directBsdf, l, radiance) * (mis / max(lightPdf, 1e-8));
+    DirectMedium surface = {};
+    return evalRayDirect(sc, directBsdf, h, l, radiance, 1e30, rng, surface) * (mis / max(lightPdf, 1e-8));
 }
 #endif
 
@@ -478,6 +481,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         throughput *= referenceFogTransmittance(sc.fog, origin, dir, eventT, true, rng);
         if (eventT < limit)
         {
+            previousBsdfPdf = 0.0; // the last event is now a scatter, with no competing surface NEE
             if (inMedium)
                 throughput *= exp(-sigmaA * eventT);
             throughput *= scatterAlbedo;
@@ -567,16 +571,14 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             if (fromFog)
                 sky *= sc.fog.ambientScale;
 #endif
-            float envMis = 1.0;
-#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_FOG) && !defined(NOVA_REFERENCE_ATMOSPHERE)
-            bool applyEnvMis = !(step == 0 && cameraRay) && previousBsdfPdf > 0.0;
-            float3 sampledEnvRadiance = refEnvRadiance(sc.referenceEnvironment, sc.env[0], dir);
-            if (applyEnvMis)
-                envMis = refEnvPowerHeuristic(previousBsdfPdf, refEnvPdf(sc.referenceEnvironment, sc.env[0], dir));
-            radiance += throughput * (sky - sampledEnvRadiance + sampledEnvRadiance * envMis);
-#else
-            radiance += throughput * sky;
+#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
+            if (previousBsdfPdf > 0.0)
+            {
+                float envMis = refEnvPowerHeuristic(previousBsdfPdf, refEnvPdf(sc.referenceEnvironment, sc.env[0], dir));
+                sky -= refEnvRadiance(sc.referenceEnvironment, sc.env[0], dir) * (1.0 - envMis);
+            }
 #endif
+            radiance += throughput * sky;
             if (sunHits && sunByHit)
             {
                 float cosSun = cos(max(f.sunDirection.w, 1e-4));
@@ -593,6 +595,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
 #ifdef NOVA_REFERENCE_FOG
         fromFog = false;
 #endif
+        previousBsdfPdf = 0.0; // the previous proposal cannot reach the environment through another vertex
         if (step == 0)
             firstHitT = hit.t;
         if (inMedium)
@@ -646,14 +649,15 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             bs.diffuse = float3(0, 0, 0);
         // Direct light first (shadow rays), then the indirect bounce.
         radiance += throughput * directLightEx(sc, b, h, f, rng, !sawDiffuse, cameraRay && step == 0u) * h.s.occlusion;
-#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_FOG) && !defined(NOVA_REFERENCE_ATMOSPHERE)
-        radiance += throughput * ptReferenceEnvironmentDirect(sc, b, bs, h, v, sss, rng) * h.s.occlusion;
+        bool atLimit = bounce == maxBounces;
+        bool freeBounce = freeSteps < freeCap && bs.alpha <= kPtSmoothAlpha;
+#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
+        radiance += throughput * ptReferenceEnvironmentDirect(sc, b, bs, h, v, sss, atLimit, freeBounce, rng) * h.s.occlusion;
 #endif
         if (!isCausticCasterSurface(h.s))
             sawDiffuse = true;
         // At the budget's end a smooth surface still gets one sample: a mirror like continuation goes on (free), anything else ends in the cache below.
-        bool atLimit = bounce == maxBounces;
-        bool chain = atLimit && freeSteps < freeCap && bs.alpha <= kPtSmoothAlpha;
+        bool chain = atLimit && freeBounce;
         if (atLimit && !chain)
         {
             // The path ends here: the radiance cache supplies the light that would arrive from the rest of the path (nova/rcache).
@@ -698,9 +702,8 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             origin = isHairModel(bs.model) ? hairRayOrigin(h.position, h.s.tangent, h.s.modelParams.w, l) : offsetOrigin(h.position, h.s.geometricNormal);
         }
         // A smooth bounce (mirror like reflection, any bounce of a smooth glass interface) is free; at the limit only that kind goes on.
-        bool smoothBounce = !sssEvent && bs.alpha <= kPtSmoothAlpha && freeSteps < freeCap && (dielectric || dot(l, reflect(-v, h.s.normal)) > 0.99);
-        previousBsdfPdf = 0.0;
-#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_FOG) && !defined(NOVA_REFERENCE_ATMOSPHERE)
+        bool smoothBounce = !sssEvent && freeBounce && (dielectric || dot(l, reflect(-v, h.s.normal)) > 0.99);
+#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
         if (!dielectric && !sssEvent && ptReferenceEnvironmentNeeEligible(sc, bs, h))
             previousBsdfPdf = sampledBsdfPdf;
 #endif
