@@ -199,7 +199,7 @@ describe("reference environment importance sampling", () => {
 
 
 describe("reference water transport", () => {
-    it("routes sunlight through a closed absorbing water body into the caustic receiver", async () => {
+    for (const angle of [0, 45]) it(`routes sunlight through a closed absorbing water body at ${angle} degrees`, async () => {
         const renderer = new Renderer({ width: size, height: size, present: false });
         renderer.mode = "reference";
         renderer.reference.maxRadiance = 0;
@@ -224,22 +224,27 @@ describe("reference water transport", () => {
         receiver.position.x = 1.5;
         receiver.rotation.y = -Math.PI / 4;
         const sun = new DirectionalLight(0xffffff, Math.PI);
-        sun.position.set(-1, 0, 0);
+        const incidence = angle * Math.PI / 180;
+        const sinI = Math.sin(incidence), cosI = Math.cos(incidence);
+        sun.position.set(-cosI, -sinI, 0);
         sun.angularSize = 0.0002;
         scene.add(body, receiver, sun);
 
-        const readCenter = async (): Promise<[number, number, number]> => {
+        const readReceiver = async () => {
             renderer.render(scene, camera);
             const image = await renderer.sceneColor.read();
             const data = new DataView(image.data);
-            const sum = [0, 0, 0];
-            for (let y = 2; y < 14; y++) {
-                for (let x = 2; x < 14; x++) {
-                    for (let c = 0; c < 3; c++) sum[c] = sum[c]! + decodeHalf(data.getUint16(y * image.rowPitch + x * 8 + c * 2, true));
+            return (top: number, bottom: number) => {
+                const sum = [0, 0, 0];
+                for (let y = top; y < bottom; y++) {
+                    for (let x = 2; x < 14; x++) {
+                        for (let c = 0; c < 3; c++) sum[c] = sum[c]! + decodeHalf(data.getUint16(y * image.rowPitch + x * 8 + c * 2, true));
+                    }
                 }
-            }
-            return sum.map((value) => value / 144) as [number, number, number];
+                return sum.map((value) => value / (12 * (bottom - top)));
+            };
         };
+        const readCenter = async () => (await readReceiver())(2, 14);
         try {
             renderer.caustics.enabled = false;
             const blocked = await readCenter();
@@ -252,11 +257,15 @@ describe("reference water transport", () => {
             const clearWater = await readCenter();
             renderer.caustics.enabled = false;
             scene.remove(body);
-            const clear = await readCenter();
+            const air = await readReceiver();
+            const clear = air(2, 14);
             const ior = water.ior;
-            const reflectance = ((ior - 1) / (ior + 1)) ** 2;
+            const cosT = Math.sqrt(1 - (sinI / ior) ** 2);
+            const s = (cosI - ior * cosT) / (cosI + ior * cosT);
+            const p = (ior * cosI - cosT) / (ior * cosI + cosT);
+            const reflectance = (s * s + p * p) / 2;
             const expectedTransmission = [0.7, 0.85, 0.95].map((channel) => {
-                const absorption = channel ** 0.4;
+                const absorption = channel ** (0.4 / cosT);
                 return (1 - reflectance) ** 2 * absorption / (1 - (reflectance * absorption) ** 2);
             });
             const expectedUnabsorbed = (1 - reflectance) / (1 + reflectance);
@@ -267,7 +276,7 @@ describe("reference water transport", () => {
             const transmissionError = Math.max(...measuredTransmission.map((value, c) => Math.abs(value - expectedTransmission[c]!)));
             const unabsorbedError = Math.max(...measuredUnabsorbed.map((value) => Math.abs(value - expectedUnabsorbed)));
             const absorptionError = Math.max(...measuredAbsorption.map((value, c) => Math.abs(value - expectedAbsorption[c]!)));
-            console.log(JSON.stringify({ name: "water caustic receiver", blocked, transmitted, clearWater, clear, measuredTransmission,
+            console.log(JSON.stringify({ name: `water caustic receiver ${angle} degrees`, blocked, transmitted, clearWater, clear, measuredTransmission,
                 expectedTransmission, measuredUnabsorbed, expectedUnabsorbed, measuredAbsorption, expectedAbsorption,
                 transmissionError, unabsorbedError, absorptionError, threshold: 0.006 }));
             expect(Math.max(...blocked)).toBeLessThan(0.001);
@@ -275,6 +284,29 @@ describe("reference water transport", () => {
             expect(transmissionError).toBeLessThan(0.006);
             expect(unabsorbedError).toBeLessThan(0.006);
             expect(absorptionError).toBeLessThan(0.006);
+
+            if (angle === 0) {
+                // The top of the slab is at y=0, which projects between rows 7 and 8.
+                // Test interior bands away from the penumbra and the caustic grid filter.
+                body.position.y = -2;
+                water.attenuationColor.setRGB(0.7, 0.85, 0.95);
+                water.needsUpdate = true;
+                scene.add(body);
+                const shadow = await readReceiver();
+                const lit = air(2, 6), covered = air(10, 14);
+                const shadowOutside = shadow(2, 6).map((value, c) => value / lit[c]!);
+                const shadowInside = shadow(10, 14);
+                renderer.caustics.enabled = true;
+                await readReceiver();
+                const filled = await readReceiver();
+                const transmittedInside = filled(10, 14).map((value, c) => value / covered[c]!);
+                const transmittedOutside = filled(2, 6).map((value, c) => value / lit[c]!);
+                console.log(JSON.stringify({ name: "water caustic boundary bands", shadowOutside, shadowInside, transmittedInside, transmittedOutside }));
+                expect(Math.max(...shadowOutside.map((value) => Math.abs(value - 1)))).toBeLessThan(0.006);
+                expect(Math.max(...shadowInside)).toBeLessThan(0.001);
+                expect(Math.max(...transmittedInside.map((value, c) => Math.abs(value - expectedTransmission[c]!)))).toBeLessThan(0.006);
+                expect(Math.max(...transmittedOutside.map((value) => Math.abs(value - 1)))).toBeLessThan(0.006);
+            }
         } finally {
             renderer.dispose();
         }

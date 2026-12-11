@@ -48,12 +48,14 @@ def water(mi, thickness, submerged):
                   medium_id="water_medium" if submerged else None)
 
 
-def water_caustic(mi, nova):
-    """Reverse the normal-incidence solar paths through the central region of the slab."""
+def water_caustic(mi, measurements, angle):
+    """Trace the slab along the reciprocal solar direction for the receiver's interior."""
     import numpy as np
 
     transform = mi.ScalarTransform4f
-    sensor = transform.look_at(origin=[0, 0, 0.5], target=[0, 0, -1], up=[0, 1, 0]) @ transform.scale([0.25, 0.25, 1])
+    incidence = math.radians(angle)
+    origin = [0, -0.5 * math.tan(incidence), 0.5]
+    sensor = transform.look_at(origin=origin, target=[0, 0, 0], up=[0, 1, 0]) @ transform.scale([0.25, 0.25, 1])
     scene = {
         "type": "scene", "integrator": {"type": "volpath", "max_depth": 12},
         "sensor": {"type": "orthographic", "to_world": sensor,
@@ -71,22 +73,37 @@ def water_caustic(mi, nova):
         "absorbing": {"slab": {**slab, "interior": absorption_medium([0.7, 0.85, 0.95])}},
     }
     scenes = {name: mi.load_dict({**scene, **shapes}) for name, shapes in cases.items()}
+    if angle == 0:
+        shifted = transform.translate([0, -2, 0]) @ slab["to_world"]
+        for name in ("blocked", "absorbing"):
+            scenes[f"{name}_edge"] = mi.load_dict({**scene, "slab": {**cases[name]["slab"], "to_world": shifted}})
     trials = []
     for seed in (7, 19, 31, 43):
-        means = {name: mi.render(model, seed=seed, spp=16384).numpy().mean(axis=(0, 1), dtype=np.float64)
-                 for name, model in scenes.items()}
-        trials.append({"seed": seed, "transmission": (means["absorbing"] / means["air"]).tolist(),
-                       "unabsorbed": (means["clear"] / means["air"]).tolist(),
-                       "absorption": (means["absorbing"] / means["clear"]).tolist(),
-                       "blocked": means["blocked"].tolist()})
+        captures = {name: mi.render(model, seed=seed, spp=16384).numpy() for name, model in scenes.items()}
+        means = {name: image.mean(axis=(0, 1), dtype=np.float64) for name, image in captures.items()}
+        trial = {"seed": seed, "transmission": (means["absorbing"] / means["air"]).tolist(),
+                 "unabsorbed": (means["clear"] / means["air"]).tolist(),
+                 "absorption": (means["absorbing"] / means["clear"]).tolist(), "blocked": means["blocked"].tolist()}
+        if angle == 0:
+            for name in ("blocked", "absorbing"):
+                for band, pixels in (("outside", slice(2, 6)), ("inside", slice(10, 14))):
+                    sample = captures[f"{name}_edge"][pixels, 2:14]
+                    trial[f"{name}_{band}"] = sample.mean(axis=(0, 1), dtype=np.float64).tolist()
+        trials.append(trial)
 
     rows = []
-    for quantity, nova_key in (("transmission", "measuredTransmission"), ("unabsorbed", "measuredUnabsorbed"),
-                               ("absorption", "measuredAbsorption"), ("blocked", "blocked")):
+    center = measurements[f"water caustic receiver {angle} degrees"]
+    pairs = {"transmission": center["measuredTransmission"], "unabsorbed": center["measuredUnabsorbed"],
+             "absorption": center["measuredAbsorption"], "blocked": center["blocked"]}
+    if angle == 0:
+        bands = measurements["water caustic boundary bands"]
+        pairs.update({"blocked_outside": bands["shadowOutside"], "blocked_inside": bands["shadowInside"],
+                      "absorbing_outside": bands["transmittedOutside"], "absorbing_inside": bands["transmittedInside"]})
+    for quantity, nova in pairs.items():
         values = np.array([trial[quantity] for trial in trials])
         mean = values.mean(axis=0)
-        error = float(np.max(np.abs(mean - nova[nova_key])))
-        rows.append({"fixture": f"water caustic {quantity}", "nova": nova[nova_key], "mitsuba": mean.tolist(),
+        error = float(np.max(np.abs(mean - nova)))
+        rows.append({"fixture": f"water caustic {angle} degrees {quantity}", "nova": nova, "mitsuba": mean.tolist(),
                      "sample_std": values.std(axis=0, ddof=1).tolist(), "max_channel_error": error})
     return rows, trials
 
@@ -163,7 +180,7 @@ def height_fog(mi, case):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--water-caustic-only", action="store_true", help="run the normal-incidence water caustic comparison only")
+    parser.add_argument("--water-caustic-only", action="store_true", help="run only the closed water caustic comparisons")
     args = parser.parse_args()
     try:
         import mitsuba as mi
@@ -181,7 +198,11 @@ def main():
             if msg.startswith('{"name":'):
                 row = json.loads(msg)
                 measurements[row["name"]] = row
-        comparisons, trials = water_caustic(mi, measurements["water caustic receiver"])
+        comparisons, water_trials = [], {}
+        for angle in (0, 45):
+            rows, trials = water_caustic(mi, measurements, angle)
+            comparisons.extend(rows)
+            water_trials[angle] = trials
         for name, independent in [] if args.water_caustic_only else [
             ("unit sky, fine", leaf(mi)),
             ("water slab 0.15 m", water(mi, 0.15, False)),
@@ -205,7 +226,7 @@ def main():
         return 1
     passed = all(row["max_channel_error"] <= LIMIT for row in comparisons)
     print(json.dumps({"result": "ok" if passed else "failed", "mitsuba": mi.__version__, "max_error": LIMIT,
-                      "comparisons": comparisons, "water_caustic_trials": trials}))
+                      "comparisons": comparisons, "water_caustic_trials": water_trials}))
     return 0 if passed else 2
 
 
