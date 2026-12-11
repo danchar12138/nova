@@ -199,6 +199,59 @@ describe("reference environment importance sampling", () => {
 
 
 describe("reference water transport", () => {
+    it("routes sunlight through a closed absorbing water body into the caustic receiver", async () => {
+        const renderer = new Renderer({ width: size, height: size, present: false });
+        renderer.mode = "reference";
+        renderer.reference.maxRadiance = 0;
+        renderer.reference.maxBounces = 0;
+        renderer.caustics.photons = 4096;
+        renderer.caustics.referencePhotons = 4096;
+        renderer.caustics.referenceBurst = 2;
+        renderer.caustics.referenceCapacity = 1 << 16;
+        renderer.caustics.referenceCellSize = 0.04;
+        const scene = new Scene();
+        scene.background = new Color(0x000000);
+        const camera = new PerspectiveCamera(8, 1, 0.001, 100);
+        camera.position.set(1.5, 0, 5);
+        camera.lookAt(1.5, 0, 0);
+        const water = new MeshPhysicalMaterial({
+            color: 0xffffff, side: DoubleSide, roughness: 0, transmission: 1, ior: 1.333,
+            attenuationColor: new Color(0.7, 0.85, 0.95), attenuationDistance: 1,
+        });
+        const body = new Mesh(new BoxGeometry(0.4, 4, 4), water);
+        body.position.x = -0.2;
+        const receiver = new Mesh(new PlaneGeometry(1.5, 1.5), new MeshPhysicalMaterial({ color: 0xffffff, roughness: 1, specularIntensity: 0 }));
+        receiver.position.x = 1.5;
+        receiver.rotation.y = -Math.PI / 4;
+        const sun = new DirectionalLight(0xffffff, Math.PI);
+        sun.position.set(-1, 0, 0);
+        sun.angularSize = 0.0002;
+        scene.add(body, receiver, sun);
+
+        const readCenter = async (): Promise<number> => {
+            renderer.render(scene, camera);
+            const image = await renderer.sceneColor.read();
+            const data = new DataView(image.data);
+            let sum = 0;
+            for (let y = 6; y < 10; y++) {
+                for (let x = 6; x < 10; x++) sum += decodeHalf(data.getUint16(y * image.rowPitch + x * 8, true));
+            }
+            return sum / 16;
+        };
+        try {
+            renderer.caustics.enabled = false;
+            const blocked = await readCenter();
+            renderer.caustics.enabled = true;
+            await readCenter();
+            const transmitted = await readCenter();
+            console.log(JSON.stringify({ name: "water caustic receiver", samples: renderer.caustics.stats.photons, blocked, transmitted }));
+            expect(blocked).toBeLessThan(0.001);
+            expect(transmitted).toBeGreaterThan(0.05);
+        } finally {
+            renderer.dispose();
+        }
+    });
+
     it("matches Fresnel and Beer-Lambert through shallow and deep water", async () => {
         const renderer = new Renderer({ width: size, height: size, present: false });
         renderer.mode = "reference";
