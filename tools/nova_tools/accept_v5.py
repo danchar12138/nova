@@ -2,7 +2,7 @@
 from PIL import Image
 
 from .common import EXIT_CHECK_FAILED, EXIT_ENV, EXIT_USAGE, REPO, log, run, summary
-from .engine_run import RunningEngine, exe_path, wait_for
+from .engine_run import RunningEngine, exe_path, run_engine, wait_for
 
 
 def main():
@@ -24,6 +24,16 @@ def main():
 
     project = REPO / "bench/scenes/v5-forest"
     for view, expected, capacity in (("million", 1_000_000, 120_000), ("traverse", 10_000_000, 1_000_000)):
+        perf_code, perf_result, perf_error = run_engine(
+            project, ["headless=1", "seed=1", "res=2560x1440", f"view={view}", "frames=180"], timeout=180)
+        perf_result = perf_result or {}
+        perf = perf_result.get("perf", {})
+        gpu, p99, peak, vram = (perf.get(key) for key in ("gpu_ms_p95", "frame_ms_p99", "frame_ms_max", "vram_mb"))
+        perf_ok = (perf_code == 0 and perf_result.get("frames") == 180 and perf_result.get("script", {}).get("faulted") is False and
+                   all(x is not None for x in (gpu, p99, peak, vram)) and gpu <= 16.6 and peak <= 33)
+        if perf_code != 0:
+            log(f"{view} 无截图性能运行失败（退出 {perf_code}）：{perf_error[-1200:]}")
+
         engine = None
         try:
             engine = RunningEngine(project, ["headless=1", "seed=1", "res=2560x1440", f"view={view}"])
@@ -44,10 +54,8 @@ def main():
             has_frame = code == 0 and result.get("script", {}).get("faulted") is False and quality
             check(view + " 规模与绘制", has_frame and counts.get("generated") == expected and 0 < near <= capacity and 0 < far <= capacity,
                   f"16 km²，GPU 生成 {counts.get('generated', 0)}，可见近/远 {near}/{far}，每档容量 {capacity}，1440p 图像有几何 {quality}。")
-            perf = result.get("perf", {})
-            gpu, p99, peak, vram = (perf.get(key) for key in ("gpu_ms_p95", "frame_ms_p99", "frame_ms_max", "vram_mb"))
-            perf_ok = has_frame and all(x is not None for x in (gpu, p99, peak, vram)) and gpu <= 16.6 and peak <= 33
-            check(view + " 帧时", perf_ok, f"GPU p95 {gpu} ms，完整运行帧时 p99 {p99} ms、最大值 {peak} ms，VRAM {vram} MB。GPU p95 ≤16.6 ms，最大帧 ≤33 ms。")
+            check(view + " 帧时", perf_ok,
+                  f"无截图 180 帧运行：GPU p95 {gpu} ms，帧时 p99 {p99} ms、最大值 {peak} ms，VRAM {vram} MB。GPU p95 ≤16.6 ms，最大帧 ≤33 ms。")
         except Exception as exc:
             log(str(exc))
             check(view + " 运行", False, "读取 GPU 计数或捕获截图失败。")
