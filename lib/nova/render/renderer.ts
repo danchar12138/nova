@@ -1715,6 +1715,7 @@ export class Renderer {
         this.updateAccel();
         const defines = this.detailDefines();
         if (this.hasReferenceLeaves) defines.push("NOVA_REFERENCE_LEAVES");
+        if (this.glassSeen) defines.push("NOVA_REFERENCE_REFRACTIVE_MEDIA");
         this.reference.render(this.accel, this.referenceKey, {
             frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
             dfg: this.dfg, linearClamp: this.linearClamp,

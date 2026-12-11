@@ -643,6 +643,21 @@ describe("reference fog transport", () => {
             renderer.caustics.referenceCellSize = 0.025;
             const mixed = await observe("mixed camera and photon paths behind water and scattering fog");
             expect(Math.min(...mixed)).toBeGreaterThan(0.45);
+
+            scene.remove(receiver);
+            camera.position.set(0.8, 0, 2);
+            camera.lookAt(0.8, 0, 0);
+            sun.angularSize = 0.0093;
+            // After the fog vertex, two smooth water interfaces fit in the free bounce budget.
+            // A second fog vertex has no line of sight to the disc and cannot cross the slab at the limit.
+            renderer.reference.maxBounces = 1;
+            const phaseIntegral = 0.5 * -Math.expm1(-0.5 * 0.4) * Math.exp(-0.5 * 0.2) / 4;
+            const fresnel = ((1 - 1.333) / (1 + 1.333)) ** 2;
+            const narrow = [0.7, 0.85, 0.95].map((channel) => phaseIntegral * (1 - fresnel) ** 2 * channel ** 0.4);
+            sample(capture, 131072, 524288);
+            await measure(capture, "natural sun diameter through water to fog", narrow, 0.004);
+            sample(capture, 131072, 655360);
+            await measure(capture, "natural sun diameter through water to fog, independent range", narrow, 0.004);
         } finally {
             renderer.dispose();
         }

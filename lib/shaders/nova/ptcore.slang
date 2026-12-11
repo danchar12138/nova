@@ -130,6 +130,60 @@ float ptBsdfPdf(BsdfInputs b, SurfaceHit h, float3 v, float pSss, float3 l)
     return pdf;
 }
 
+#ifdef NOVA_REFERENCE_FOG
+// The solar proposal supplements HG where direct light cannot see through the water.
+// HG retains full support so directions moved far by refraction are still sampled.
+float ptFogSolarProposal(FrameData f, bool canContinue, float sunScale)
+{
+#ifdef NOVA_REFERENCE_REFRACTIVE_MEDIA
+    if (canContinue && sunScale > 0.0 && f.sunRadiance.w > 0.0 && f.sunDirection.w <= 0.05)
+    {
+        float radius = max(0.012, 4.0 * f.sunDirection.w);
+        float halfSine = sin(0.5 * radius);
+        return 4.0 * halfSine * halfSine;
+    }
+#endif
+    return 0.0;
+}
+
+float ptFogContinuationPdf(float phasePdf, float3 l, float3 sunAxis, float solarChordSquared)
+{
+#ifdef NOVA_REFERENCE_REFRACTIVE_MEDIA
+    if (solarChordSquared > 0.0)
+    {
+        float3 delta = l - sunAxis;
+        float solarPdf = dot(delta, delta) <= solarChordSquared ? 1.0 / (kPi * solarChordSquared) : 0.0;
+        return 0.5 * (phasePdf + solarPdf);
+    }
+#endif
+    return phasePdf;
+}
+
+float3 ptFogContinuation(float g, float3 axis, float3 sunAxis, float solarChordSquared, inout Rng rng, out float pathPdf, out float weight)
+{
+    float3 l;
+#ifdef NOVA_REFERENCE_REFRACTIVE_MEDIA
+    if (solarChordSquared > 0.0 && nextFloat(rng) < 0.5)
+    {
+        float x = 0.5 * solarChordSquared * nextFloat(rng);
+        float sine = sqrt(x * (2.0 - x));
+        float phi = 2.0 * kPi * nextFloat(rng);
+        float3 t, b;
+        orthonormalBasis(sunAxis, t, b);
+        l = normalize(sunAxis * (1.0 - x) + sine * (t * cos(phi) + b * sin(phi)));
+    }
+    else
+#endif
+    {
+        l = referenceFogScatter(g, axis, rng);
+    }
+    float phasePdf = referenceFogPhase(g, dot(axis, l));
+    pathPdf = ptFogContinuationPdf(phasePdf, l, sunAxis, solarChordSquared);
+    weight = phasePdf / pathPdf;
+    return l;
+}
+#endif
+
 #if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
 bool ptReferenceEnvironmentNeeEligible(RtScene sc, BsdfInputs b, SurfaceHit h)
 {
@@ -187,7 +241,7 @@ float3 ptReferenceEnvironmentEscape(RtScene sc, float3 sky, float3 dir, float pa
 }
 
 #ifdef NOVA_REFERENCE_FOG
-float3 ptReferenceEnvironmentScatter(RtScene sc, float3 origin, float3 axis, inout Rng rng)
+float3 ptReferenceEnvironmentScatter(RtScene sc, float3 origin, float3 axis, float3 sunAxis, float solarChordSquared, inout Rng rng)
 {
     if (sc.fog.ambientScale <= 0.0)
         return 0.0;
@@ -196,7 +250,8 @@ float3 ptReferenceEnvironmentScatter(RtScene sc, float3 origin, float3 axis, ino
     if (!refEnvSample(sc.referenceEnvironment, sc.env[0], rng, l, radiance, lightPdf) || occluded(sc, origin, l, 1e30, rng))
         return 0.0;
     float phasePdf = referenceFogPhase(sc.fog.anisotropy, dot(axis, l));
-    float mis = refEnvPowerHeuristic(lightPdf, phasePdf);
+    float pathPdf = ptFogContinuationPdf(phasePdf, l, sunAxis, solarChordSquared);
+    float mis = refEnvPowerHeuristic(lightPdf, pathPdf);
     float tr = referenceFogTransmittance(sc.fog, origin, l, 1e30, false, rng);
     return radiance * (sc.fog.ambientScale * tr * phasePdf * mis / max(lightPdf, 1e-8));
 }
@@ -545,8 +600,9 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             BsdfInputs phase = {};
             phase.n = dir;
             radiance += throughput * directLightEx(sc, phase, vertex, f, rng, false, false, true);
+            float solarChordSquared = ptFogSolarProposal(f, bounce < maxBounces, sc.fog.sunScale);
 #if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
-            radiance += throughput * ptReferenceEnvironmentScatter(sc, origin, phase.n, rng);
+            radiance += throughput * ptReferenceEnvironmentScatter(sc, origin, phase.n, f.sunDirection.xyz, solarChordSquared, rng);
 #endif
             if (bounce == maxBounces)
             {
@@ -577,10 +633,9 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             }
             if (!ptSurvives(step, throughput, rng))
                 break;
-            dir = referenceFogScatter(sc.fog.anisotropy, dir, rng);
-#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
-            previousEnvironmentPdf = referenceFogPhase(sc.fog.anisotropy, dot(phase.n, dir));
-#endif
+            float phaseWeight;
+            dir = ptFogContinuation(sc.fog.anisotropy, phase.n, f.sunDirection.xyz, solarChordSquared, rng, previousEnvironmentPdf, phaseWeight);
+            throughput *= phaseWeight;
             fromFog = true;
             afterVolumeScatter = true;
             solarScale = sc.fog.sunScale;
