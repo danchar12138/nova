@@ -297,4 +297,43 @@ describe("reference fog transport", () => {
             renderer.dispose();
         }
     });
+
+    it("counts escaped environment light once and blocks it inside a sealed room", async () => {
+        const f = fixture();
+        const { renderer, camera, scene } = f;
+        scene.remove(...scene.children);
+        scene.background = new Color(0xffffff);
+        scene.add(new AmbientLight(0xffffff, Math.PI));
+        // Keep a traced surface away from the paths; later add a closed black room.
+        const offAxis = blocker(-1.4);
+        offAxis.position.x = 10;
+        scene.add(offAxis);
+        camera.position.z = 0.5;
+        camera.fov = 2;
+        camera.updateProjectionMatrix();
+        renderer.fog.enabled = true;
+        renderer.fog.density = 0;
+        renderer.fog.anisotropy = 0;
+        renderer.fog.add(new FogVolume({ position: [0, 0, -0.8], size: [0.5, 0.5, 0.4], edge: 0, density: 0.3, color: [1, 1, 1] }));
+        renderer.reference.fog = renderer.fog;
+        try {
+            sample(f, 8192, 49152);
+            renderer.reference.maxBounces = 0;
+            // With only first scattering, higher orders are intentionally missing, bounded by 0.024 for this box.
+            await measure(f, "fog unit sky terminal scatter", [1, 1, 1], 0.03);
+            renderer.reference.maxBounces = 5;
+            await measure(f, "fog unit sky multiple scattering", [1, 1, 1], 0.004);
+            renderer.fog.ambientScale = 0;
+            const direct = Math.exp(-0.3 * 0.4);
+            await measure(f, "fog unit sky scale zero control", [direct, direct, direct], 0.015);
+            renderer.fog.ambientScale = 1;
+            const room = new Mesh(new BoxGeometry(4, 4, 4), new MeshBasicMaterial({ color: 0x000000, side: DoubleSide }));
+            scene.add(room);
+            await measure(f, "fog sealed room multiple scattering", zero, 0.001);
+            renderer.reference.maxBounces = 0;
+            await measure(f, "fog sealed room terminal scatter", zero, 0.001);
+        } finally {
+            renderer.dispose();
+        }
+    });
 });

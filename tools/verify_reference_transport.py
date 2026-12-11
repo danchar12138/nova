@@ -73,6 +73,19 @@ def fog(mi, light):
     return render(mi, origin=[0, 0, 0.5], fov=2, depth=2, spp=8192, shapes=shapes)
 
 
+def fog_sky(mi, sealed):
+    transform = mi.ScalarTransform4f
+    shapes = {
+        "sky": {"type": "constant", "radiance": 1.0},
+        "fog": {"type": "cube", "to_world": transform.translate([0, 0, -0.8]) @ transform.scale([0.25, 0.25, 0.2]),
+                "bsdf": {"type": "null"}, "interior": {"type": "homogeneous", "sigma_t": 0.3, "albedo": 1.0}},
+    }
+    if sealed:
+        shapes["room"] = {"type": "cube", "to_world": transform.scale([2, 2, 2]),
+                          "bsdf": {"type": "diffuse", "reflectance": 0.0}}
+    return render(mi, origin=[0, 0, 0.5], fov=2, depth=12, spp=8192, shapes=shapes)
+
+
 def main():
     try:
         import mitsuba as mi
@@ -100,6 +113,8 @@ def main():
             ("fog forward scatter", fog(mi, "forward")),
             ("fog isotropic scatter", fog(mi, "isotropic")),
             ("fog overlapping colored scattering", fog(mi, "mixed")),
+            ("fog unit sky multiple scattering", fog_sky(mi, False)),
+            ("fog sealed room multiple scattering", fog_sky(mi, True)),
         ]:
             nova = measurements[name]
             error = max(abs(a - b) for a, b in zip(nova["mean"], independent))

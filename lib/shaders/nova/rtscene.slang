@@ -421,16 +421,6 @@ float3 directLightEx(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout 
         if ((hair || twoSided || dot(l, h.s.geometricNormal) > 0.0) && !occluded(sc, directRayOrigin(h, hair, twoSided, l, volume), l, 1e6, rng))
             color += evalRayDirect(sc, b, h, l, f.sunRadiance.rgb, 1e6, rng, volume, true);
     }
-#ifdef NOVA_REFERENCE_FOG
-    if (volume && sc.fog.ambientScale != 0.0)
-    {
-        float z = 1.0 - 2.0 * nextFloat(rng);
-        float radius = sqrt(max(0.0, 1.0 - z * z));
-        float phi = 2.0 * kPi * nextFloat(rng);
-        float3 direction = float3(radius * cos(phi), z, radius * sin(phi));
-        color += skyLight(sc, f, direction) * (referenceFogPhase(sc.fog.anisotropy, dot(direction, b.n)) * (4.0 * kPi * sc.fog.ambientScale));
-    }
-#endif
     if (!hair && b.diffuse.x + b.diffuse.y + b.diffuse.z > 1e-4 && causticMapOn(sc))
     {
         // Caustics (nova/caustic): the light the photon pass brought to this surface through mirrors and glass, which no shadow ray can find.

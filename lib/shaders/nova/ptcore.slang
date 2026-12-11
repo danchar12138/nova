@@ -342,6 +342,9 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
     uint step = 0;                                   // every scattering event; `bounce` only counts those that use up the budget
     uint freeSteps = 0;
     const uint freeCap = kPtFreeStepsPerBounce * maxBounces;
+#ifdef NOVA_REFERENCE_FOG
+    bool fromFog = false;
+#endif
     for (uint bounce = 0; bounce <= maxBounces; bounce++, step++)
     {
         HitInfo hit;
@@ -362,9 +365,26 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             BsdfInputs phase = {};
             phase.n = dir;
             radiance += throughput * directLightEx(sc, phase, vertex, f, rng, false, false, true);
-            if (bounce == maxBounces || !ptSurvives(step, throughput, rng))
+            if (bounce == maxBounces)
+            {
+                // A terminal scatter still sees the attenuated, visible sky. HG sampling cancels its own PDF.
+                // Earlier scatters get this term only on path escape, so it is never counted twice.
+                if (sc.fog.ambientScale > 0.0)
+                {
+                    dir = referenceFogScatter(sc.fog.anisotropy, dir, rng);
+                    HitInfo blocker;
+                    if (!traceClosest(sc, origin, dir, 1e30, rng, blocker))
+                    {
+                        float tr = referenceFogTransmittance(sc.fog, origin, dir, 1e30, false, rng);
+                        radiance += throughput * skyLight(sc, f, dir) * (tr * sc.fog.ambientScale);
+                    }
+                }
+                break;
+            }
+            if (!ptSurvives(step, throughput, rng))
                 break;
             dir = referenceFogScatter(sc.fog.anisotropy, dir, rng);
+            fromFog = true;
             sawDiffuse = true;
             sunByHit = false;
             continue;
@@ -372,7 +392,12 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
 #endif
         if (!hitSurface)
         {
-            radiance += throughput * (step == 0 && cameraRay ? backgroundColor(sc, f, dir) : skyLight(sc, f, dir));
+            float3 sky = step == 0 && cameraRay ? backgroundColor(sc, f, dir) : skyLight(sc, f, dir);
+#ifdef NOVA_REFERENCE_FOG
+            if (fromFog)
+                sky *= sc.fog.ambientScale;
+#endif
+            radiance += throughput * sky;
             if (sunHits && sunByHit)
             {
                 float cosSun = cos(max(f.sunDirection.w, 1e-4));
@@ -386,6 +411,9 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             }
             break;
         }
+#ifdef NOVA_REFERENCE_FOG
+        fromFog = false;
+#endif
         if (step == 0)
             firstHitT = hit.t;
         if (inMedium)

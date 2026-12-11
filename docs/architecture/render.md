@@ -66,6 +66,8 @@
 
 `renderer.mode = "raster" | "reference"`（运行选项 `mode=`、`spp=N`、`view=`、`res=WxH`）。光栅模式里每个功能都有名字和开关，设置面是渲染器上的属性，也可以写在 nova.json 的 `render` 里（`gi`、`ao`、`ssr` 是对象，`rtReflections`、`rtShadows` 是布尔值，`debugView` 是名字）。
 
+场景可显式指定 `renderer.reference.fog = renderer.fog`，让离线路径追踪同一组公开的 `FogVolume` 盒/椭球，含软边与重叠；将全局 `fog.density` 设为 0，且此组合不使用实时焦散光子图。消光进入相机、续接和直接光阴影段；雾中天空只在考虑几何遮挡和剩余介质后入射。共享体积布局在 `fogpack.ts`/`fogdata.slang`，离线介质实现为 `refmedium.slang`，独立夹具与限制见 [ADR 0048](../decisions/0048-reference-local-media.md) 和 [ADR 0049](../decisions/0049-reference-fog-sky-escape.md)。
+
 | 功能 | 在哪里 | 做什么 |
 |---|---|---|
 | 参考路径追踪器 | `reference.ts`、`pathtrace.slang`、`rtscene.slang` | 累积式路径追踪（DXR 1.1 内联光线查询），支持 P4 的材质子集、全部灯光类型、环境光和 IES；相机、灯光或场景变化会清零累积。`spp=N` 收敛后退出；`render.sampleOffset` 换一段采样序号，得到独立的估计（P7-3 用）。固定机位的场景（`view=`）才能收敛：轨道相机和随时间变化的光照函数永远不会收敛。蒙皮网格不进追踪（需要 GPU 变形后的顶点）。 |
