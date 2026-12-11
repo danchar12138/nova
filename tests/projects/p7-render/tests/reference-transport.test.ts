@@ -59,7 +59,7 @@ function sample(f: Capture, spp: number, offset = 0) {
     f.renderer.reference.sampleOffset = offset;
 }
 
-function integrateEnvironmentDiffuse(pixels: Float32Array, width: number, height: number): number[] {
+function integrateEnvironmentDiffuse(pixels: Float32Array, width: number, height: number, rotation = 0): number[] {
     const sampleChannel = (u: number, v: number, channel: number): number => {
         const px = u * width - 0.5, py = v * height - 0.5;
         const x0 = Math.floor(px), y0 = Math.floor(py), tx = px - x0, ty = py - y0;
@@ -75,7 +75,7 @@ function integrateEnvironmentDiffuse(pixels: Float32Array, width: number, height
         const theta = (y + 0.5) * dTheta, sinTheta = Math.sin(theta), cosTheta = Math.cos(theta);
         for (let x = 0; x < phiSteps; x++) {
             const phi = ((x + 0.5) / phiSteps - 0.5) * 2 * Math.PI;
-            const cosSurface = -Math.cos(phi) * sinTheta;
+            const cosSurface = -Math.cos(phi + rotation) * sinTheta;
             if (cosSurface <= 0) continue;
             const u = (x + 0.5) / phiSteps, v = (y + 0.5) / thetaSteps;
             const weight = cosSurface * sinTheta * dTheta * dPhi / Math.PI;
@@ -168,7 +168,7 @@ describe("reference environment importance sampling", () => {
         }
     });
 
-    it("converges a narrow HDR environment source to an independent angular integral", async () => {
+    it("converges a seam HDR source under rotation to an independent angular integral", async () => {
         const f = fixture();
         try {
             f.scene.remove(...f.scene.children);
@@ -180,10 +180,12 @@ describe("reference environment importance sampling", () => {
             environment.mapping = "equirectangular";
             environment.generateMipmaps = false;
             f.scene.environment = environment;
+            const rotation = 0.37;
+            f.scene.environmentRotation = rotation;
             f.scene.environmentIntensity = 1;
             f.scene.add(new Mesh(new PlaneGeometry(0.08, 0.04), new MeshPhysicalMaterial({ color: 0xffffff, roughness: 1, specularIntensity: 0 })));
             f.renderer.reference.maxBounces = 1;
-            const expected = integrateEnvironmentDiffuse(pixels, width, height);
+            const expected = integrateEnvironmentDiffuse(pixels, width, height, rotation);
             sample(f, 32, 24576);
             const coarse = await measure(f, "narrow HDR environment, coarse", expected, Number.POSITIVE_INFINITY);
             sample(f, 2048, 32768);
