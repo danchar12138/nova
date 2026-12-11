@@ -362,7 +362,7 @@ float3 leafTransmittance(Surface s) { return min(saturate(s.modelParams.rgb), 1.
 float3 evalRayDirect(RtScene sc, BsdfInputs b, SurfaceHit h, float3 l, float3 irradiance, float distance, inout Rng rng, bool volume, bool sun = false)
 {
 #ifdef NOVA_REFERENCE_FOG
-    irradiance *= referenceFogTransmittance(sc.fog, h.position, l, distance, false, rng);
+    irradiance *= referenceFogTransmittance(sc.fog, h.position, l, sun ? 1e30 : distance, false, rng);
     if (volume && sun)
         irradiance *= sc.fog.sunScale;
     if (volume)
@@ -491,7 +491,7 @@ float3 directLightEx(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout 
         }
         float3 l = light.direction;
         float atten = 1.0;
-        float dist = 1e6;
+        float dist = 1e30; // secondary directional emitters are also at infinity
         float solid = 1.0;
         if (light.type != 2)
         {

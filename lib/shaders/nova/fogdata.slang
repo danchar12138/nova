@@ -70,10 +70,15 @@ float fogRangeWindow(float dist, float range)
     return r * r;
 }
 
+float fogHeightDensity(float baseDensity, float falloff, float relativeHeight)
+{
+    return baseDensity * exp(-falloff * max(relativeHeight, 0.0));
+}
+
 /// Extinction (1/m) of the global height fog and of the local volumes at `world`; `sigmaS` is the scattering coefficient (rgb, 1/m).
 float fogMediumAt(FogParams fp, StructuredBuffer<FogVolumeData> volumes, float3 world, out float3 sigmaS)
 {
-    float dens = fp.medium.x * exp(-fp.medium.y * max(world.y - fp.medium.z, 0.0));
+    float dens = fogHeightDensity(fp.medium.x, fp.medium.y, world.y - fp.medium.z);
     sigmaS = dens * fp.albedo.rgb;
     float sigmaT = dens;
     uint volumeCount = uint(fp.range.z + 0.5);

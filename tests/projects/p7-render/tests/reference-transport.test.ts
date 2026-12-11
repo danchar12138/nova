@@ -336,4 +336,89 @@ describe("reference fog transport", () => {
             renderer.dispose();
         }
     });
+
+    it("integrates and samples the height profile on both sides of the base and up to the sky", async () => {
+        const f = fixture();
+        const { renderer, camera, scene } = f;
+        scene.remove(...scene.children);
+        camera.position.set(0, 3, 0);
+        camera.up.set(0, 0, 1);
+        camera.lookAt(0, 0, 0);
+        camera.fov = 2;
+        camera.updateProjectionMatrix();
+        const fog = renderer.fog;
+        fog.enabled = true;
+        fog.density = 0.2;
+        fog.heightFalloff = 0.5;
+        fog.baseHeight = 0;
+        fog.albedo = [0, 0, 0];
+        fog.anisotropy = 0;
+        fog.far = 2;       // a froxel bound must not truncate reference paths
+        fog.coverSky = false;
+        fog.lightExtinction = false;
+        renderer.reference.fog = fog;
+        renderer.reference.maxBounces = 0;
+        const receiver = new Mesh(new PlaneGeometry(10, 10), new LeafMaterial({ color: 0xffffff }));
+        receiver.rotation.x = -Math.PI / 2;
+        receiver.position.y = -1;
+        const sun = new DirectionalLight(0xffffff, Math.PI);
+        sun.position.y = 1;
+        sun.angularSize = 0.0002;
+        scene.add(receiver, sun);
+        try {
+            const tauReceiver = fog.density * (1 + 1 / fog.heightFalloff);
+            const tauCamera = fog.density / fog.heightFalloff * Math.exp(-3 * fog.heightFalloff);
+            const tauSegment = tauReceiver - tauCamera;
+            sample(f, 256, 72000);
+            const light = Math.exp(-tauReceiver - tauSegment);
+            await measure(f, "height fog crossing camera and sun", [light, light, light], 0.001);
+
+            // Absorption over the same ray continues below base height and sums with a local region.
+            const local = new FogVolume({ position: [0, -0.5, 0], size: [1, 0.4, 1], edge: 0, density: 0.25, color: [0, 0, 0] });
+            fog.add(local);
+            const overlap = light * Math.exp(-2 * local.density * local.size[1]);
+            await measure(f, "height fog overlapping local absorption", [overlap, overlap, overlap], 0.001);
+            local.enabled = false;
+
+            const mirror = new Mesh(receiver.geometry, new MeshStandardMaterial({ color: 0xffffff, metalness: 1, roughness: 0 }));
+            mirror.rotation.x = receiver.rotation.x;
+            mirror.position.y = receiver.position.y;
+            const sky = new AmbientLight(0xffffff, Math.PI);
+            scene.remove(receiver, sun);
+            scene.add(mirror, sky);
+            renderer.reference.maxBounces = 1;
+            await measure(f, "height fog crossing camera and mirror", [light, light, light], 0.004);
+            scene.remove(mirror, sky);
+            scene.add(sun);
+            renderer.reference.maxBounces = 0;
+
+            const target = new Mesh(receiver.geometry, new MeshBasicMaterial({ color: 0x000000 }));
+            target.rotation.x = receiver.rotation.x;
+            target.position.y = receiver.position.y;
+            scene.add(target);
+            fog.albedo = [0.6, 0.8, 1];
+            sun.intensity = 4;
+            sample(f, 8192, 72000);
+            const downward = sun.intensity * Math.exp(-tauCamera) * (1 - Math.exp(-2 * tauSegment)) / (8 * Math.PI);
+            await measure(f, "height fog descending single scatter", fog.albedo.map((channel) => channel * downward), 0.009);
+
+            camera.lookAt(0, 4, 0);
+            const upward = sun.intensity * tauCamera * Math.exp(-tauCamera) / (4 * Math.PI);
+            await measure(f, "height fog sky single scatter", fog.albedo.map((channel) => channel * upward), 0.006);
+
+            camera.lookAt(0, 0, 0);
+            scene.remove(target, sun);
+            const white = new Mesh(receiver.geometry, new MeshBasicMaterial({ color: 0xffffff }));
+            white.rotation.x = receiver.rotation.x;
+            white.position.y = receiver.position.y;
+            scene.add(white);
+            fog.albedo = [0, 0, 0];
+            fog.heightFalloff = 0;
+            sample(f, 256, 72000);
+            const constant = Math.exp(-fog.density * 4);
+            await measure(f, "height fog zero falloff control", [constant, constant, constant], 0.001);
+        } finally {
+            renderer.dispose();
+        }
+    });
 });

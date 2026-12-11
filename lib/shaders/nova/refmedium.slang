@@ -1,8 +1,11 @@
-// Bounded local media for the offline integrator. The same transforms and density profiles are used by fogdata.
+// Local and height fog for the offline integrator. The same transforms and density profiles are used by fogdata.
 import nova.common;
 import nova.fogdata;
 import nova.pbr;
 import nova.sampling;
+#ifdef NOVA_REFERENCE_HEIGHT_FOG
+import nova.refheightfog;
+#endif
 
 struct ReferenceFog
 {
@@ -11,11 +14,15 @@ struct ReferenceFog
     float anisotropy;
     float sunScale;
     float ambientScale;
+#ifdef NOVA_REFERENCE_HEIGHT_FOG
+    float3 height; // base extinction (1/m), height falloff (1/m), base height (m)
+    float3 heightAlbedo;
+#endif
 };
 
 FogVolumeData referenceFogVolume(ReferenceFog fog, uint index)
 {
-    uint i = 2u + 5u * index;
+    uint i = 4u + 5u * index;
     FogVolumeData v;
     v.row0 = fog.data[i];
     v.row1 = fog.data[i + 1u];
@@ -74,6 +81,13 @@ float referenceFogFlight(ReferenceFog fog, float3 origin, float3 dir, float limi
 {
     float nearest = limit;
     albedo = 0.0;
+#ifdef NOVA_REFERENCE_HEIGHT_FOG
+    if (any(fog.heightAlbedo > 0.0))
+    {
+        nearest = referenceHeightFlight(fog.height, origin.y, dir.y, limit, referenceFogExponential(rng, 1.0));
+        albedo = fog.heightAlbedo;
+    }
+#endif
     for (uint i = 0; i < fog.count; ++i)
     {
         FogVolumeData v = referenceFogVolume(fog, i);
@@ -105,6 +119,10 @@ float referenceFogFlight(ReferenceFog fog, float3 origin, float3 dir, float limi
 float referenceFogTransmittance(ReferenceFog fog, float3 origin, float3 dir, float distance, bool onlyAbsorbers, inout Rng rng)
 {
     float transmittance = 1.0;
+#ifdef NOVA_REFERENCE_HEIGHT_FOG
+    if (!onlyAbsorbers || !any(fog.heightAlbedo > 0.0))
+        transmittance = exp(-referenceHeightDepth(fog.height, origin.y, dir.y, distance));
+#endif
     for (uint i = 0; i < fog.count; ++i)
     {
         FogVolumeData v = referenceFogVolume(fog, i);

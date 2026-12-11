@@ -50,13 +50,14 @@ export class ReferenceTracer {
      */
     cameraMedium: MeshPhysicalMaterial | null = null;
     /**
-     * Share a fog configuration with the game. Local boxes and ellipsoids add extinction (1/m) where they overlap,
-     * including their soft edges, with linear RGB scattering albedo and Henyey-Greenstein anisotropy.
-     * Global height fog is not supported here yet; set global density to zero.
+     * Share height fog and local boxes/ellipsoids with the game. Extinction (1/m) and linear RGB scattering
+     * add where they overlap. The reference integrates real path lengths, independent of the realtime fog
+     * grid, its near/far bounds, coverSky and lightExtinction toggles.
      *
      * @example
      * renderer.fog.enabled = true;
-     * renderer.fog.density = 0;
+     * renderer.fog.density = 0.02;      // extinction at the base height, in 1/m
+     * renderer.fog.heightFalloff = 0.1; // in 1/m above the base; below it density stays constant
      * renderer.fog.add(new FogVolume({ edge: 0, density: 0.15, size: [4, 2, 8] }));
      * renderer.reference.fog = renderer.fog;
      * renderer.caustics.enabled = false;
@@ -73,8 +74,8 @@ export class ReferenceTracer {
     private lastKey = Number.NaN;
     private lastLens = "";
     private lastIntegrator = "";
-    // float4 camera absorption, float4 fog header, then the same five rows per volume as the realtime grid.
-    private readonly mediumData = new Float32Array(8 + MAX_FOG_VOLUMES * FOG_VOLUME_FLOATS);
+    // camera absorption, fog header, height profile, height albedo, then five float4 rows per local volume.
+    private readonly mediumData = new Float32Array(16 + MAX_FOG_VOLUMES * FOG_VOLUME_FLOATS);
     private mediumBuffer: GpuBuffer | null = null;
     private lensBuffer: GpuBuffer | null = null;
     private spf = 1;
@@ -95,25 +96,31 @@ export class ReferenceTracer {
         const fog = this.fog;
         if (!fog?.enabled) return null;
         const volumes = fog.fogVolumes.filter((volume) => volume.enabled && volume.density !== 0);
-        if (fog.density !== 0) {
-            throw new NovaError("NV-RENDER-0001", "reference fog requires global density 0");
-        }
-        if (volumes.length === 0) return null;
+        if (volumes.length === 0 && fog.density === 0) return null;
         const finite = (value: number) => Number.isFinite(Math.fround(value));
         if (![fog.anisotropy, fog.sunScale, fog.ambientScale].every(finite) ||
             Math.abs(Math.fround(fog.anisotropy)) >= 1 || fog.sunScale < 0 || fog.ambientScale < 0) {
             throw new NovaError("NV-RENDER-0001", "reference fog requires anisotropy in (-1, 1) and finite non-negative sun/ambient scales");
         }
         this.mediumData.set([volumes.length, fog.anisotropy, fog.sunScale, fog.ambientScale], 4);
+        if (fog.density !== 0) {
+            if (![fog.density, fog.heightFalloff, fog.baseHeight, ...fog.albedo].every(finite) ||
+                fog.density < 0 || fog.heightFalloff < 0 || fog.albedo.some((value) => value < 0 || value > 1)) {
+                throw new NovaError("NV-RENDER-0001", "reference height fog requires a finite base height, non-negative extinction/falloff and albedo in 0..1");
+            }
+            this.mediumData.set([fog.density, fog.heightFalloff, fog.baseHeight, 0, ...fog.albedo, 0], 8);
+        } else {
+            this.mediumData.fill(0, 8, 16);
+        }
         for (const [index, volume] of volumes.entries()) {
             if ((volume.shape !== "box" && volume.shape !== "ellipsoid") || volume.density < 0 || volume.edge < 0 || volume.edge > 1 ||
                 ![...volume.position, ...volume.size, ...volume.color, volume.rotationY, volume.density, volume.edge].every(finite) ||
                 volume.size.some((length) => length <= 0) || volume.color.some((value) => value < 0 || value > 1)) {
                 throw new NovaError("NV-RENDER-0001", `reference fog volume ${index} requires a finite box or ellipsoid, positive size, non-negative density and albedo/edge in 0..1`);
             }
-            packFogVolume(volume, this.mediumData, 8 + FOG_VOLUME_FLOATS * index);
+            packFogVolume(volume, this.mediumData, 16 + FOG_VOLUME_FLOATS * index);
         }
-        const packed = this.mediumData.subarray(4, 8 + FOG_VOLUME_FLOATS * volumes.length);
+        const packed = this.mediumData.subarray(4, 16 + FOG_VOLUME_FLOATS * volumes.length);
         if (!packed.every(Number.isFinite)) throw new NovaError("NV-RENDER-0001", "reference fog transform overflows float32");
         return packed;
     }
@@ -130,7 +137,10 @@ export class ReferenceTracer {
         const medium = this.cameraMedium;
         const defines = [...detailDefines];
         const fog = this.packReferenceFog();
-        if (fog) defines.push("NOVA_REFERENCE_FOG");
+        if (fog) {
+            defines.push("NOVA_REFERENCE_FOG");
+            if (this.mediumData[8]! > 0) defines.push("NOVA_REFERENCE_HEIGHT_FOG");
+        }
         if (lens) defines.push("NOVA_CINEMA_CAMERA");
         if (medium) defines.push("NOVA_REFERENCE_CAMERA_MEDIUM");
         const attenuation = medium ? [medium.attenuationColor.r, medium.attenuationColor.g, medium.attenuationColor.b,

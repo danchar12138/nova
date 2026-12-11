@@ -73,6 +73,10 @@ void main(uint3 id : SV_DispatchThreadID)
     sc.fog.anisotropy = fog.y;
     sc.fog.sunScale = fog.z;
     sc.fog.ambientScale = fog.w;
+#ifdef NOVA_REFERENCE_HEIGHT_FOG
+    sc.fog.height = p.mediumData[2].xyz;
+    sc.fog.heightAlbedo = p.mediumData[3].rgb;
+#endif
 #endif
     float exposure = f.environment.w;
     float3 sum = float3(0, 0, 0);

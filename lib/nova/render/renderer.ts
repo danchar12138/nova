@@ -1698,7 +1698,8 @@ export class Renderer {
     /** Reference mode: adds samples to the path traced image (which is written to `hdr`, ready for tone mapping). */
     private runReference(): void {
         if (this.modeName !== "reference") return;
-        if (this.reference.fog?.enabled && this.causticEmitters && this.reference.fog.fogVolumes.some((volume) => volume.enabled && volume.density > 0)) {
+        const fog = this.reference.fog;
+        if (fog?.enabled && this.causticEmitters && (fog.density > 0 || fog.fogVolumes.some((volume) => volume.enabled && volume.density > 0))) {
             throw new NovaError("NV-RENDER-0001", "reference fog needs the caustic photon map disabled (renderer.caustics.enabled = false)");
         }
         this.ensureDfg();

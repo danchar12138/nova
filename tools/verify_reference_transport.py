@@ -9,15 +9,15 @@ ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "tests" / "projects" / "p7-render"
 
 
-def render(mi, *, origin, fov, depth, spp, shapes, medium=None):
+def render(mi, *, origin, fov, depth, spp, shapes, medium_id=None, target=(0, 0, -1), up=(0, 1, 0)):
     sensor = {
-        "type": "perspective", "to_world": mi.ScalarTransform4f.look_at(origin=origin, target=[0, 0, -1], up=[0, 1, 0]),
+        "type": "perspective", "to_world": mi.ScalarTransform4f.look_at(origin=origin, target=target, up=up),
         "fov": fov, "near_clip": 0.001, "far_clip": 100.0,
         "film": {"type": "hdrfilm", "width": 16, "height": 16, "pixel_format": "rgb", "rfilter": {"type": "box"}},
         "sampler": {"type": "independent", "sample_count": spp},
     }
-    if medium:
-        sensor["medium"] = {"type": "ref", "id": "water_medium"}
+    if medium_id:
+        sensor["medium"] = {"type": "ref", "id": medium_id}
     scene = {"type": "scene", "integrator": {"type": "volpath", "max_depth": depth}, "sensor": sensor, **shapes}
     return mi.render(mi.load_dict(scene), seed=7, spp=spp).numpy().mean(axis=(0, 1)).tolist()
 
@@ -38,7 +38,8 @@ def water(mi, thickness, submerged):
         "target": {"type": "rectangle", "to_world": transform.translate([0, 0, -thickness - 0.2]) @ transform.scale([3, 3, 1]),
                    "emitter": {"type": "area", "radiance": 1.0}},
     }
-    return render(mi, origin=[0, 0, -0.3 if submerged else 0.5], fov=2, depth=12, spp=8192, shapes=shapes, medium=submerged)
+    return render(mi, origin=[0, 0, -0.3 if submerged else 0.5], fov=2, depth=12, spp=8192, shapes=shapes,
+                  medium_id="water_medium" if submerged else None)
 
 
 def leaf(mi):
@@ -86,6 +87,31 @@ def fog_sky(mi, sealed):
     return render(mi, origin=[0, 0, 0.5], fov=2, depth=12, spp=8192, shapes=shapes)
 
 
+def height_fog(mi, case):
+    import numpy as np
+
+    transform = mi.ScalarTransform4f
+    low, high, layers = -2.0, 38.0, 2048
+    heights = low + (np.arange(layers) + 0.5) * (high - low) / layers
+    density = (0.2 * np.exp(-0.5 * np.maximum(heights, 0))).astype(np.float32)
+    # A gridded, finite heterogeneous medium and Mitsuba's tracker are independent of Nova's analytic ray inversion.
+    # Omitted optical depth above +38 m is < 3e-9 on the near-vertical test rays.
+    grid = mi.VolumeGrid(np.tile(density[None, :, None, None], (2, 1, 2, 1)))
+    lit_surface = case == "surface"
+    shapes = {
+        "height_medium": {"type": "heterogeneous", "albedo": 0.0 if lit_surface else rgb([0.6, 0.8, 1.0]),
+                          "sigma_t": {"type": "gridvolume", "grid": grid,
+                                      "to_world": transform.translate([-4, low, -4]) @ transform.scale([8, high - low, 8])}},
+        "box": {"type": "cube", "to_world": transform.translate([0, (high + low) / 2, 0]) @ transform.scale([4, (high - low) / 2, 4]),
+                "bsdf": {"type": "null"}, "interior": {"type": "ref", "id": "height_medium"}},
+        "sun": {"type": "directional", "direction": [0, -1, 0], "irradiance": math.pi if lit_surface else 4.0},
+        "ground": {"type": "rectangle", "to_world": transform.translate([0, -1, 0]) @ transform.rotate([1, 0, 0], -90) @ transform.scale([5, 5, 1]),
+                   "bsdf": {"type": "diffuse", "reflectance": 1.0 if lit_surface else 0.0}},
+    }
+    return render(mi, origin=[0, 3, 0], target=[0, 4 if case == "up" else 0, 0], up=[0, 0, 1], fov=2, depth=2, spp=8192,
+                  shapes=shapes, medium_id="height_medium")
+
+
 def main():
     try:
         import mitsuba as mi
@@ -115,11 +141,14 @@ def main():
             ("fog overlapping colored scattering", fog(mi, "mixed")),
             ("fog unit sky multiple scattering", fog_sky(mi, False)),
             ("fog sealed room multiple scattering", fog_sky(mi, True)),
+            ("height fog crossing camera and sun", height_fog(mi, "surface")),
+            ("height fog descending single scatter", height_fog(mi, "down")),
+            ("height fog sky single scatter", height_fog(mi, "up")),
         ]:
             nova = measurements[name]
             error = max(abs(a - b) for a, b in zip(nova["mean"], independent))
             comparisons.append({"fixture": name, "nova": nova["mean"], "mitsuba": independent, "max_channel_error": error})
-    except (ImportError, KeyError, OSError, RuntimeError, ValueError) as exc:
+    except (ImportError, KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
         print(json.dumps({"result": "error", "message": str(exc)}))
         return 1
     passed = all(row["max_channel_error"] <= 0.006 for row in comparisons)
