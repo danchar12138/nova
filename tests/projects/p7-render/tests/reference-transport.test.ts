@@ -146,7 +146,7 @@ describe("reference leaf transport", () => {
 });
 
 describe("reference environment importance sampling", () => {
-    it("preserves the unit-radiance diffuse white furnace with environment MIS", async () => {
+    it("keeps uniform ambient separate from the environment MIS white furnace", async () => {
         const f = fixture();
         try {
             f.scene.remove(...f.scene.children);
@@ -159,10 +159,10 @@ describe("reference environment importance sampling", () => {
             environment.generateMipmaps = false;
             f.scene.environment = environment;
             f.scene.environmentIntensity = 1;
-            f.scene.add(new Mesh(new PlaneGeometry(0.08, 0.04), new MeshStandardMaterial({ color: 0xffffff, roughness: 1 })));
+            f.scene.add(new AmbientLight(0xffffff, Math.PI), new Mesh(new PlaneGeometry(0.08, 0.04), new MeshStandardMaterial({ color: 0xffffff, roughness: 1 })));
             f.renderer.reference.maxBounces = 1;
             sample(f, 2048, 16384);
-            await measure(f, "unit HDR environment white furnace", [1, 1, 1], 0.025);
+            await measure(f, "uniform ambient and unit HDR white furnace", [2, 2, 2], 0.025);
         } finally {
             f.renderer.dispose();
         }

@@ -40,6 +40,6 @@ CDF 与原始环境资源只在 reference 用到时创建，随环境纹理版�
 ## 验证记录
 
 - `nova check tests/projects/p7-render`：通过。
-- `nova test tests/projects/p7-render`：28/28 通过；包括线性单位环境白炉及 32×16、经度接缝单 texel 5000 辐亮度源在旋转 `0.37` rad 后与独立 CPU 角积分（16 倍二维过采样）的对照。
+- `nova test tests/projects/p7-render`：28/28 通过；包括单位 HDR 环境 + 单位均匀 ambient 的总辐亮度白炉，以及 32×16、经度接缝单 texel 5000 辐亮度源在旋转 `0.37` rad 后与独立 CPU 角积分（16 倍二维过采样）的对照。
 - `nova test tests/projects/p4-render`：11/11 通过；原有金属/介电白炉门槛不变。
 - 独立积分不是独立渲染器或实拍，不作为 V 阶段、盲评或整图门禁证据。
