@@ -122,6 +122,9 @@ void main(uint3 id : SV_DispatchThreadID)
             float phi = 2.0 * kPi * nextFloat(rng);
             dir = -normalize(t * (sinT * cos(phi)) + bt * (sinT * sin(phi)) + axis * cosT);
             flux = f.sunRadiance.rgb;
+#ifdef NOVA_REFERENCE_CAUSTICS
+            flux *= cosT;  // flux through the fixed plane perpendicular to the disc axis
+#endif
         }
         for (uint j = groupStart; j < groupStart + groupCount; j++)
         {

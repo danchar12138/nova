@@ -47,6 +47,8 @@ export interface CausticLight {
 export interface CausticSun {
     toSun: [number, number, number];
     color: [number, number, number];
+    /** Angular radius in radians of the scene light, used to pad the reference emission plane. */
+    angularRadius?: number;
     /** The atmospheric source's angular radius in radians. Undefined for a scene DirectionalLight. */
     atmosphereRadius?: number;
 }
@@ -239,7 +241,7 @@ export class Caustics {
             for (const b of boxes) for (let k = 0; k < 8; k++) far = Math.max(far, (k & 1 ? b.max[0] : b.min[0]) * d[0] + (k & 2 ? b.max[1] : b.min[1]) * d[1] + (k & 4 ? b.max[2] : b.min[2]) * d[2]);
             const plane = far + 1;
             const [t, bt] = basis(d);
-            const spread = sun.atmosphereRadius === undefined ? 0 : Math.tan(sun.atmosphereRadius);
+            const spread = Math.tan(sun.atmosphereRadius ?? sun.angularRadius ?? 0);
             const rects = boxes.map((b) => {
                 const rect = projectBox(b, t, bt);
                 const near = b.min.reduce((sum, v, i) => sum + Math.min(v * d[i]!, b.max[i]! * d[i]!), 0);

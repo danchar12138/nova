@@ -260,6 +260,67 @@ describe("reference environment importance sampling", () => {
 });
 
 
+describe("reference finite sun penumbra", () => {
+    it("captures the profile through a closed absorbing water body", async () => {
+        const width = 64, height = 64;
+        const renderer = new Renderer({ width, height, present: false });
+        renderer.mode = "reference";
+        renderer.surfaceDetail = false;
+        renderer.reference.maxRadiance = 0;
+        renderer.reference.maxBounces = 0;
+        renderer.reference.spp = renderer.reference.samplesPerFrame = 8192;
+        renderer.caustics.referencePhotons = 1048576;
+        renderer.caustics.referenceBurst = 4096;
+        renderer.caustics.referenceCapacity = 1 << 19;
+        renderer.caustics.referenceCellSize = 0.003125;
+        const scene = new Scene();
+        scene.background = new Color(0x000000);
+        const camera = new OrthographicCamera(-0.2, 0.2, 0.25, -0.25, 0.01, 10);
+        camera.position.set(0.5, 0, 0);
+        camera.lookAt(1.5, 0, 0);
+        const water = new MeshPhysicalMaterial({ color: 0xffffff, side: DoubleSide, roughness: 0, transmission: 1, ior: 1.333,
+            attenuationColor: new Color(0.7, 0.85, 0.95), attenuationDistance: 1 });
+        const body = new Mesh(new BoxGeometry(0.4, 1, 1.4), water);
+        body.position.set(-0.2, -0.5, 0);
+        const receiver = new Mesh(new PlaneGeometry(0.8, 0.6), new MeshPhysicalMaterial({ color: 0xffffff, roughness: 1, specularIntensity: 0 }));
+        receiver.position.x = 1.5;
+        receiver.rotation.y = -Math.PI / 2;
+        const sun = new DirectionalLight(0xffffff, Math.PI);
+        sun.position.set(-1, 0, 0);
+        sun.angularSize = 0.16;
+        scene.add(receiver, sun);
+
+        const capture = async () => {
+            renderer.render(scene, camera);
+            const image = await renderer.sceneColor.read();
+            expect(image.format).toBe("RGBA16_FLOAT");
+            const data = new DataView(image.data);
+            return Array.from({ length: height }, (_, y) => {
+                const sum = [0, 0, 0];
+                for (let x = 0; x < width; x++) {
+                    for (let c = 0; c < 3; c++) sum[c] = sum[c]! + decodeHalf(data.getUint16(y * image.rowPitch + x * 8 + c * 2, true));
+                }
+                return sum.map((value) => value / width);
+            });
+        };
+        try {
+            renderer.caustics.enabled = false;
+            const air = await capture();
+            scene.add(body);
+            const direct = await capture();
+            renderer.caustics.enabled = true;
+            await capture();
+            const illuminated = await capture();
+            expect(direct[0]![2]).toBe(air[0]![2]);
+            expect(direct[63]![2]).toBe(0);
+            expect(illuminated[63]![2]).toBeGreaterThan(0.9);
+            console.log(JSON.stringify({ name: "finite sun water caustic profile", air, direct, illuminated }));
+        } finally {
+            renderer.dispose();
+        }
+    });
+});
+
 describe("reference water transport", () => {
     for (const angle of [0, 45]) it(`routes sunlight through a closed absorbing water body at ${angle} degrees`, async () => {
         const renderer = new Renderer({ width: size, height: size, present: false });

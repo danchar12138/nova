@@ -1768,7 +1768,8 @@ export class Renderer {
             if (sun) { const d = sun.getLightDirection().negate(); toSun = [d.x, d.y, d.z]; }
             const air = this.referenceAtmosphere ? this.atmosphereState : null;
             return {
-                sun: sun && toSun ? { toSun, color: [sun.color.r * sun.intensity, sun.color.g * sun.intensity, sun.color.b * sun.intensity] } : null,
+                sun: sun && toSun ? { toSun, color: [sun.color.r * sun.intensity, sun.color.g * sun.intensity, sun.color.b * sun.intensity],
+                    ...(reference ? { angularRadius: Math.max(sun.angularSize / 2, 1e-4) } : {}) } : null,
                 ...(air ? { atmosphereSun: { toSun: [air.sunDirection.x, air.sunDirection.y, air.sunDirection.z],
                     color: [air.sunIntensity, air.sunIntensity, air.sunIntensity], atmosphereRadius: air.sunAngularDiameter / 2 } } : {}),
                 lights, spheres: { store: this.instStore, stride: INSTANCE_FLOATS, offset: 44, count: this.instanceCount },
@@ -1778,7 +1779,11 @@ export class Renderer {
             let h = 2166136261;
             const mix = (v: number): void => { h = Math.imul(h ^ v, 16777619) >>> 0; };
             for (let i = 0; i < lightCount * LIGHT_FLOATS; i++) mix(lightUints[i]!);
-            if (sun) { const d = sun.getLightDirection(); mix(Math.round(d.x * 1e5)); mix(Math.round(d.y * 1e5)); mix(Math.round(d.z * 1e5)); mix(Math.round(sun.intensity * 1e3)); }
+            if (sun) {
+                const d = sun.getLightDirection();
+                mix(Math.round(d.x * 1e5)); mix(Math.round(d.y * 1e5)); mix(Math.round(d.z * 1e5)); mix(Math.round(sun.intensity * 1e3));
+                if (reference) mix(Math.round(sun.angularSize * 1e6));
+            }
             if (this.referenceAtmosphere) {
                 for (const digit of this.referenceAtmosphere.key) mix(digit.charCodeAt(0));
             }

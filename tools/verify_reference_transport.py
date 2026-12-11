@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "tests" / "projects" / "p7-render"
 WATER_CAUSTIC_TEST = "through a closed absorbing water body"
+PENUMBRA_TEST = "reference finite sun penumbra"
 LIMIT = 0.006
 
 
@@ -137,6 +138,68 @@ def water_caustic(mi, measurements, angle):
     return rows, trials
 
 
+def water_penumbra(mi, measurement):
+    """Integrate reciprocal radiance over the projected solar cone at every receiver row."""
+    import numpy as np
+
+    transform = mi.ScalarTransform4f
+    source = {
+        "type": "rectangle",
+        "to_world": transform.translate([-1.5, 0, 0]) @ transform.rotate([0, 1, 0], 90) @ transform.scale([2, 2, 1]),
+        "emitter": {"type": "area", "radiance": 1.0},
+    }
+    slab = {"type": "cube", "to_world": transform.translate([-0.2, -0.5, 0]) @ transform.scale([0.2, 0.5, 0.7])}
+    cases = {
+        "air": {},
+        "direct": {"slab": {**slab, "bsdf": {"type": "diffuse", "reflectance": 0.0}}},
+        "illuminated": {"slab": {**slab,
+            "bsdf": {"type": "roughdielectric", "distribution": "ggx", "alpha": 0.045 ** 2, "int_ior": 1.333, "ext_ior": 1.0},
+            "interior": absorption_medium([0.7, 0.85, 0.95])}},
+    }
+    scenes = {name: mi.load_dict({"type": "scene", "integrator": {"type": "volpath", "max_depth": 12, "rr_depth": 12},
+                                "source": source, **case}) for name, case in cases.items()}
+    sampler = mi.load_dict({"type": "independent"})
+    trials = {name: [] for name in cases}
+    height, samples_per_row = 64, 65536
+    count = height * samples_per_row
+    rows = np.arange(count, dtype=np.int32) // samples_per_row
+    seeds = (7, 41, 57, 81)
+    for seed in seeds:
+        uv = np.random.default_rng(seed).random((4, count), dtype=np.float32)
+        y = (0.25 - 0.5 * (rows + uv[0]) / height).astype(np.float32)
+        z = 0.4 * uv[1] - 0.2
+        cosine = 1 - uv[2] * (1 - math.cos(0.08))
+        sine = np.sqrt(1 - cosine ** 2)
+        phi = 2 * math.pi * uv[3]
+        origin = mi.Point3f(1.5, mi.Float(y), mi.Float(z))
+        direction = mi.Vector3f(mi.Float(-cosine), mi.Float(sine * np.cos(phi)), mi.Float(sine * np.sin(phi)))
+        ray = mi.RayDifferential3f(origin, direction, 0)
+        for name, scene in scenes.items():
+            sampler.seed(seed, count)
+            radiance, _, _ = scene.integrator().sample(scene, sampler, ray)
+            projected = radiance.numpy().T * cosine[:, None]
+            trials[name].append(projected.reshape(height, samples_per_row, 3).mean(axis=1))
+
+    nova = {name: np.asarray(measurement[name], dtype=np.float64) for name in cases}
+    if any(value.shape != (height, 3) or not np.isfinite(value).all() for value in nova.values()) or np.any(nova["air"] <= 0):
+        raise ValueError("expected 64 finite RGB rows per Nova penumbra capture and a positive air control")
+    independent = {name: np.asarray(values) for name, values in trials.items()}
+    for data in (nova, independent):
+        data["caustic"] = data["illuminated"] - data["direct"]
+    comparisons = []
+    for name in ("direct", "illuminated", "caustic"):
+        runs = independent[name] / independent["air"]
+        expected = runs.mean(axis=0)
+        actual = nova[name] / nova["air"]
+        error = np.abs(actual - expected)
+        row, channel = np.unravel_index(np.argmax(error), error.shape)
+        comparisons.append({"fixture": f"finite sun water penumbra {name}",
+                            "max_channel_error": float(error[row, channel]), "worst_row": int(row), "worst_rgb_channel": int(channel),
+                            "rmse": float(np.sqrt(np.mean(error ** 2))), "max_seed_std": float(runs.std(axis=0, ddof=1).max()),
+                            "nova": actual.tolist(), "mitsuba": expected.tolist()})
+    return {"seeds": seeds, "samples_per_seed_per_row": samples_per_row, "comparisons": comparisons}
+
+
 def leaf(mi):
     # Under uniform radiance each diffuse hemisphere integrates to its energy fraction.
     # Reflect both lobes into the same hemisphere for this independent energy check.
@@ -209,12 +272,15 @@ def height_fog(mi, case):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--water-caustic-only", action="store_true", help="run only the closed water caustic comparisons")
+    subset = parser.add_mutually_exclusive_group()
+    subset.add_argument("--water-caustic-only", action="store_true", help="run only the closed water caustic comparisons")
+    subset.add_argument("--penumbra-only", choices=("cuda_ad_rgb", "llvm_ad_rgb"), metavar="VARIANT",
+                        help="run only the 64-row finite-sun penumbra comparison using the selected vectorized Mitsuba backend")
     args = parser.parse_args()
     try:
         import mitsuba as mi
-        mi.set_variant("scalar_rgb")
-        filter_text = WATER_CAUSTIC_TEST if args.water_caustic_only else "reference "
+        mi.set_variant(args.penumbra_only or "scalar_rgb")
+        filter_text = PENUMBRA_TEST if args.penumbra_only else WATER_CAUSTIC_TEST if args.water_caustic_only else "reference "
         result = subprocess.run([sys.executable, str(ROOT / "tools" / "nova.py"), "test", str(PROJECT), "--filter", filter_text],
                                 cwd=ROOT, check=False, capture_output=True, encoding="utf-8", errors="replace")
         if result.returncode:
@@ -227,6 +293,12 @@ def main():
             if msg.startswith('{"name":'):
                 row = json.loads(msg)
                 measurements[row["name"]] = row
+        if args.penumbra_only:
+            profile = water_penumbra(mi, measurements["finite sun water caustic profile"])
+            passed = all(row["max_channel_error"] <= LIMIT for row in profile["comparisons"])
+            print(json.dumps({"result": "ok" if passed else "failed", "mitsuba": mi.__version__, "variant": mi.variant(),
+                              "max_error": LIMIT, **profile}))
+            return 0 if passed else 2
         comparisons, water_trials = [], {}
         for angle in (0, 45):
             rows, trials = water_caustic(mi, measurements, angle)
