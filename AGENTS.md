@@ -3,7 +3,7 @@
 ## 先读这个
 
 - **画质 = 渲染设置 + 内容方法。** 三维项目在搭场景前，先用 `nova brief <项目> "用户原话"` 展开领域、机位、分层和必做项，审查推断再 `nova brief <项目> --check`。从 [视觉工作台](docs/look/README.md) 选算子；按 L0–L9 施工，用 `nova shots → nova look → nova explain` 对照灰模、区域证据和修法，最后跑性能与黄金图。不要把照片统计当盲评结论。
-- **要用本引擎做一个游戏（只有仓库路径和一句点子）？** 三步：① `nova new 3d|third-person|fps|2d|sim <目录>` 起步（三维模板第一次运行就是物理天空、阴影、GI、AO、反射、泛光，DLSS/混合光追按显卡自动选）；② 读 **[docs/howto/top-quality-and-performance.md](docs/howto/top-quality-and-performance.md)**（默认就做出顶级画质和良好性能的清单：设置、模式选择、帧预算、验证办法）；③ 迭代时 `nova check` → `nova run` → `nova ctl screenshot` 看图，交付前 `nova review <项目>`（找慢和丑，给出修法）。新项目里的 `AGENTS.md` 是同样内容的项目版。
+- **要用本引擎做一个游戏（只有仓库路径和一句点子）？** 三步：① `nova new 3d|third-person|fps|2d|sim <目录>` 起步（三维模板提供固定的 raster/TAA/high 质量基线；路径追踪、混合光追和超分须显式选择，不支持时报告而不静默回退）；② 读 **[docs/howto/top-quality-and-performance.md](docs/howto/top-quality-and-performance.md)**（轻量内容引导、固定档位、质量与帧时间折衷分离、验证办法）；③ 迭代时 `nova check` → `nova run` → `nova ctl screenshot` 看图，交付前 `nova review <项目>`（找慢和丑，给出修法）。新项目里的 `AGENTS.md` 是同样内容的项目版。
 - **定版计划书：[docs/PLAN.md](docs/PLAN.md)。** 它是最终目标和验收依据，正文冻结、不得修改（规则见 PLAN §1.6）。
 - **当前阶段：P15（见 PLAN §12.18），发布版本 v1.0.0，维护版 v1.0.1。** P0–P15 已验收（`docs/acceptance/P00.md` … `P15.md`）。所有阶段完成；之后的工作是维护和按用户需求扩展。
 - **要做某件事时先查任务指南：[docs/howto/](docs/howto/README.md)**（新建与迭代、黄金图、录像、打包、素材、玩法配方；超分与帧生成、渲染模式、Slang、虚拟几何体、性能、设备被移除怎么查）。**用到第三方组件（V8、Slang、Streamline/DLSS、FidelityFX、NRD、DirectStorage、Jolt 等）出问题时先查 [docs/third-party/](docs/third-party/README.md)**：每篇对应 `third_party/VERSIONS.md` 锁定的版本，`nova lint` 保证二者同步；升级依赖必须同步改文档。**还没做到的功能和 ADR 推迟项的现状见 [docs/known-gaps.md](docs/known-gaps.md)。** **当前开发路线：[docs/roadmap-look.md](docs/roadmap-look.md)（真实级画质与 AI 高水平上手，V1–V9）。**
@@ -89,7 +89,7 @@
 **虚拟化几何与流送（P8）**：`import { VirtualGeometry, VirtualMesh, WorldPartition } from "nova"`。
 - **容器**：`VirtualGeometry.bake(".nova/vg/x.nvg", [{ kind: "rock"|"knot"|"terrain", seed, triangles }])` 烘焙程序化网格（已有同数量的就跳过；路径必须在 `.nova/` 下）或 `VirtualGeometry.open(路径)`；`new VirtualMesh(几何, 网格序号, 材质, 实例数)`，`setMatrixAt(i, 矩阵)`；一个渲染器只能用一个容器。几何按屏幕误差（1 像素）选簇层级，页由 DirectStorage（没有则 CPU）按需流入页池；`renderer.virtualGeometry.settings`（`errorPixels`、`poolMB`、`backend`、`blocking`…）和 `.stats`。
 - **世界分区**：`new WorldPartition({ cellSize, loadRadius, load(cell) {…可以是 function*…} })`，加入场景后每帧 `world.update(camera.position)`；每帧只在 `budgetMs`（2 ms）内推进加载，卸载超出 `unloadRadius` 的单元格。
-- **显存预算**：`nova.json` 的 `render.vramBudget`（MB，默认 OS 允许的 80%）；超出时先缩小页池，再降分辨率；`renderer.videoMemory` 读数。
+- **显存预算**：`nova.json` 的 `render.vramBudget`（MB，默认 OS 允许的 80%）；用于初始自动定页池；超出只报压力，不自动缩池或降分辨率。看 `renderer.videoMemory`。
 - **限制**：虚拟网格在光栅里画完整簇层级；光追模式看到按视角大小选级的代理（见下文「虚拟网格进光追」，`bake` 和 `bakeMeshes` 的容器都有代理）；运动的实例有自己的运动矢量（保留上一次打包的矩阵）。示例 `31-virtual-geometry`；基准 `bench/scenes/{b3-geometry,world-stream,stream-bench,vram-pressure}`；设计与偏离见 `docs/decisions/0011-p8-virtual-geometry.md`、`docs/architecture/vgeo.md`。
 - **`nova bench`** 报告 `frame_ms.p50/p99/max`（墙钟帧间隔）。`nova gate <项目> --shots <批次>/shots.json` 串起视觉工作流的简报、分层证据、资产和性能门禁。
 
@@ -98,7 +98,7 @@
 - **地形**：`new Terrain({ virtualTexture: true })`，整块地形一张 GPU 现算的虚拟纹理（`terrain_vt.slang`）。
 - **位移**：`VirtualGeometry.bakeDisplaced(path, [{ geometry, displacement: { height, scale, maxEdge } }])`（高度函数或高度图，自适应细分、无裂缝、平滑法线）；`displaceGeometry` 只做位移。示例 `50-virtual-textures`；基准 `bench/scenes/{q-vt,q-vt-terrain,q-displace}`，`tools/nova_tools/{vt_suite,displace_suite}.py`；架构 `docs/architecture/vtex.md`，决策与数据 `docs/decisions/0032-virtual-textures-displacement.md`。
 
-**混合光追（P9）**：`nova run <项目> mode=hybrid [denoiser=auto|rr|nrd]`，或 nova.json 的 `"render": { "mode": "hybrid", "denoiser": "nrd" }`。需要 DXR 1.1（没有则回退光栅并报 NV-RENDER-0001）。
+**混合光追（P9）**：`nova run <项目> mode=hybrid [denoiser=auto|rr|nrd]`，或 nova.json 的 `"render": { "mode": "hybrid", "denoiser": "nrd" }`。需要 DXR 1.1；设备不支持时以 NV-RENDER-0001 失败，不静默回退光栅。
 - **管线**：可见度缓冲 → resolve 把漫反射/镜面信号和引导缓冲写出 → 降噪 → 合成（`漫反射×反照率 + 镜面×F + 自发光`）→ 前向。光追做：太阳和局部灯阴影（`castShadow` 的灯没有数量上限，每像素 4 条射线按贡献抽样，ADR 0028；无光追的光栅没有局部灯阴影）、光泽反射（粗糙度 < 1；多次反射：命中点是镜面/金属时光线继续，镜面套镜面最多 `renderer.reflectionBounces` 段，Q8，ADR 0030）、一次漫反射反弹（`renderer.rayTracedGi`，默认开）、RTAO（`renderer.ao.enabled` 且关闭光追 GI 时）、ReSTIR DI。
 - **降噪**：`renderer.denoiser`：`"auto"`（默认：窗口 + DLSS + RTX 时用 **DLSS 光线重建**，否则 **NRD** REBLUR）、`"rr"`、`"nrd"`。无头运行没有 DLSS，只有 NRD 路径。
 - **大量小灯**：`new LightCloud(count, { range, radius })`，`set(i, x, y, z, r, g, b)`（颜色已乘以强度）后 `markDirty()`，`scene.add(cloud)`；10 万盏、范围 3 m 能跑 60 fps。**自发光网格**（`emissive` 非零、`emissiveIntensity`）的三角形自动成为 ReSTIR 的光源。设置面 `renderer.restir`（候选数、空间半径、时间历史上限…）。
@@ -131,7 +131,7 @@
 - **烟火与破坏**：`new GasSimulation({ position, size, resolution })` + `addEmitter` / `explode`（`renderer.effects.add`）；`new Destructible(...)`（盒体 Voronoi 碎块 + Jolt）。示例 `41-volumes`、`42-destruction`。
 - **性能要点**：大量会变化的实例用 `mesh.traced = false` 留出光追结构（`Vegetation` 的绘制网格如此，光线经它的有预算的简化代理看到植物），否则每次实例数变化都整个重建 TLAS；地形着色有每帧时间预算。设计与偏离（无 NanoVDB、无 impostor/OMM、无网格粒子/粒子光源、地形不是 GPU RVT）见 `docs/decisions/0015-p12-environment-fx.md`、`docs/architecture/environment.md`。
 
-**打包与画质（P14）**：`nova package <项目> --verify` 做出 `.nova/package/<name>/`（可发给别人的文件夹；包里没有 `.ts`/`.slang`/`.pdb`，没有编译器）。打包版本 `data/game.pak` 存在即进入打包模式：写入只能到用户数据目录，着色器从档案预编译、后台预热。`nova.json` 的 `package` 段（版本、公司、图标、`record` 参数组）。`import { applyQuality, detectQuality, qualityPresets } from "nova"`：`applyQuality(renderer, "auto", scene)`，四档 low/medium/high/ultra，`preset=` 命令行或 `render.preset` 覆盖。nova.json 的 `"render": { "mode": "auto" }`（`nova new` 的三维模板就是这样）让 `applyQuality` 同时选渲染模式：`high`/`ultra` 且有 DXR 1.1 用混合光追，否则光栅；显式 `mode=` 总是优先。`crash-test=<kind>` 选项故意崩溃。完整说明、与计划的偏离（zlib 档案、无加密、可选模块未交付）见 `docs/architecture/package.md` 和 `docs/decisions/0017-p14-packaging.md`；示例 `46-quality`。
+**打包与画质（P14）**：`nova package <项目> --verify` 做出 `.nova/package/<name>/`（可发给别人的文件夹；包里没有 `.ts`/`.slang`/`.pdb`，没有编译器）。打包版本 `data/game.pak` 存在即进入打包模式：写入只能到用户数据目录，着色器从档案预编译、后台预热。`nova.json` 的 `package` 段（版本、公司、图标、`record` 参数组）。`import { applyQuality, detectQuality, qualityPresets } from "nova"`：`applyQuality(renderer, "auto", scene)`，四档 low/medium/high/ultra；档位参数固定，不按硬件自动降档，`auto` 未指定时为 high；FPS 预算/动态分辨率不由 preset 启用。`preset=` 命令行或 `render.preset` 可显式覆盖。渲染模式须单独显式设置；显式请求但设备不支持时失败，不回退。`crash-test=<kind>` 选项故意崩溃。完整说明、与计划的偏离（zlib 档案、无加密、可选模块未交付）见 `docs/architecture/package.md` 和 `docs/decisions/0017-p14-packaging.md`；示例 `46-quality`。
 
 **程序化与 AI 素材管线（P13）**：`import { noise, sdf, sdfToGeometry, extrude, lathe, lsystem, lsystemGeometry, mergeGeometries, scatter, poissonDisk, bakeTexture, patterns, Synth, synthPresets, roomImpulse, rt60, convolve, compareNoise, ProceduralGait, Spring } from "nova"`。完整说明 `docs/architecture/procgen.md`。
 - **只用代码做内容**：噪声 CPU 和 GPU 结果一致（`import nova.noise;`，`compareNoise` 自检）；SDF 建模再 `sdfToGeometry` 提取网格；`extrude`/`lathe`/`lsystemGeometry` 造网格；`scatter({ area, spacing, seed, height, rules, exclude })` 按规则放置；`bakeTexture` + `patterns` 烘焙程序化贴图。示例 `43-village`（整个村庄只靠代码）、`44-procgen`（工具箱）。大量实例用 `InstancedMesh`（树、岩石）。

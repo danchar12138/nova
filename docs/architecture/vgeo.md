@@ -41,7 +41,7 @@ beginFrame → seed（视锥测试，根簇入队） → 逐层 { prepare, trave
 - 默认后端 **DirectStorage**（`dstorage.dll` 在 exe 旁，运行时加载；没有就退回 CPU）：每个请求直接把一页（GDeflate 由 DirectStorage 在 GPU 上解压）写进页池缓冲，批次用围栏完成。页池缓冲带 `BufferUsage.Streaming`：它在两个命令列表之间停在 COMMON 状态，DirectStorage 才能写。CPU 后端：两个工作线程读文件解压，`vgPoll` 在脚本线程把页录成 `CmdWriteBuffer`。`settings.backend` 可选 `"auto" | "directstorage" | "cpu"`；DirectStorage 请求失败的页自动走 CPU。
 - 吞吐（`bench/scenes/stream-bench`）：GDeflate 容器，1.5 GB 解压数据，DirectStorage 约 9 GB/s，CPU 路径（4 线程）约 0.7 GB/s。
 - **页池大小**：`settings.poolMB`，0（默认）= 显存预算 − 当前使用 − 1 GB 余量，最多 4 GB − 128 KB（32767 页，着色器里用 32 位地址）和容器大小。
-- **显存预算管理器**（`renderer.vramBudget`，nova.json `render.vramBudget`，0 = OS 允许的 80%）：每 16 帧查询 DXGI；超出预算时先让页池缩小（`shrinkPool`：重新分配，钉住的页先回来，画面短暂退回粗的层级），不够再把渲染分辨率每步降 15%（最低 35%），余量回来后恢复。`renderer.videoMemory` 是最近一次的读数。
+- **显存预算管理器**（`renderer.vramBudget`，nova.json `render.vramBudget`，0 = OS 允许的 80%）：每 16 帧查询 DXGI；预算用于初始自动定页池；运行中超出只报告，不因压力主动缩池、降低分辨率或改变 LOD。可比测试应固定页池大小并记录驻留情况。`renderer.videoMemory` 是最近一次的读数。
 
 ## 限制（ADR 0011）
 

@@ -9,7 +9,7 @@
 - 默认是自研 TAA，不加载 Streamline（ADR 0008 第 1 条）。只有显式要求 `upscaler=dlss|auto`、`framegen=2x..4x`、`reflex=on` 才加载。
 - DLSS、帧生成、Reflex：只在**窗口模式**（不能 `headless=1`）+ NVIDIA 显卡。帧生成还要 RTX 40 以上（2 倍），RTX 50 才有 3x/4x，并要求硬件加速 GPU 调度（`NV-UPSCALE-0001` 的修复建议）。FSR 3.1 在任何满足引擎要求的 D3D12 显卡上，无头也可。
 - 先跑 `python tools/nova.py doctor`，看最后几行的 Streamline 和 FSR 报告。
-- 不要同时开 `frameBudget` 和显存预算降分辨率：`frameBudget > 0` 时显存预算不再降分辨率（`renderer.ts` 的 `updateVideoMemory`）。
+- 显存预算不再触发自动降分辨率；超预算会独立报告。`frameBudget` 仅在项目/用户显式开启时调分辨率，不能作为画质档的自动策略。
 
 ## 步骤
 

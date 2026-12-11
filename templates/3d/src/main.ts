@@ -75,7 +75,7 @@ cube.receiveShadow = true;
 scene.add(cube);
 
 // Quality: picks the preset for this graphics card (low .. ultra): shadows, GI, AO, reflections, ray tracing, dynamic resolution. The
-// engine settings that go with it are in nova.json "render" (best upscaler, render mode "auto"). Call it after the scene has its sun.
+// render settings are fixed in nova.json; "auto" preset resolves to the same "high" tier on every machine. Call after the scene has its sun.
 applyQuality(renderer, "auto", scene);
 
 const speed = param("cube.speed", 1, { min: 0, max: 10, step: 0.1, description: "cube rotation in radians per second" });

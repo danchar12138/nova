@@ -71,7 +71,7 @@ python tools\nova.py package demos\ai-game --verify          # 打包并在干�
 
 ### 画质与性能
 
-默认使用 `medium` 画质预设（显卡检测到入门级才用 `low`），命令行 `preset=` 或 nova.json 的 `render.preset` 可以覆盖。原因：引擎的 `auto` 在这台机器（RTX 5070 Ti 笔记本）上选 `ultra`，1440p 下 GPU 约 18 ms，达不到 60 fps；`medium` 加动态分辨率（预算 16.7 ms）在 2560x1440 下 GPU p50 约 9–11 ms。
+默认使用项目显式配置的固定 `medium` 画质预设，所有显卡选择相同设置；命令行 `preset=` 或 nova.json 的 `render.preset` 可显式选择其他档。GPU 帧时间和显存仍应测量，但不会因未达到某个 FPS 数字自动切到低档或降低渲染分辨率。历史测试曾记录 RTX 5070 Ti 笔记本在 1440p 下 `ultra` GPU 约 18 ms；该数据是性能证据，不作为自动降档理由。
 
 ## 设计说明
 

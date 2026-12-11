@@ -8,7 +8,7 @@
 
 **集中门禁：** `nova gate <项目> --shots <批次>/shots.json` 串起简报、机位和客观诊断、资产体检、运行态图层、`review` 和 `bench`；仅在有同域授权照片统计时加 `--cohort`，无阈值时不能宣称画质已通过盲评。
 
-**[{{engine}}/docs/howto/top-quality-and-performance.md]({{engine}}/docs/howto/top-quality-and-performance.md)**：本项目已经按它设好默认值（三维模板：`nova.json` 的 `render` 写 `"mode": "auto", "upscaler": "auto"`，`main.ts` 在场景建好后调 `applyQuality(renderer, "auto", scene)`，物理天空 + 太阳阴影 + GI + AO + 反射 + 泛光）；往里加内容时保持这几点：相同的东西用 `InstancedMesh`、材质写物理参数（`metalness`/`roughness`/`clearcoat`）、地面 `receiveShadow` 和物体 `castShadow`、随机数用 `random`、每帧不要 `new Vector3` 和不要创建网格/材质/贴图。**交付前跑 `nova review <项目>`，把 error 和 warn 清零**：它指出哪个 pass 最慢、哪里画面会丑，并给出可抄的修法。
+**[{{engine}}/docs/howto/top-quality-and-performance.md]({{engine}}/docs/howto/top-quality-and-performance.md)**：本项目已经按它设好默认值（三维模板：`nova.json` 的 `render` 写 `"mode": "raster", "upscaler": "taa", "preset": "high"`，`main.ts` 在场景建好后调 `applyQuality(renderer, "auto", scene)`；`auto` 固定解析到 `high`，不按显卡自动降档；物理天空 + 太阳阴影 + GI + AO + 反射 + 泛光）；往里加内容时保持这几点：相同的东西用 `InstancedMesh`、材质写物理参数（`metalness`/`roughness`/`clearcoat`）、地面 `receiveShadow` 和物体 `castShadow`、随机数用 `random`、每帧不要 `new Vector3` 和不要创建网格/材质/贴图。**交付前跑 `nova review <项目>`，把 error 和 warn 清零**：它指出哪个 pass 最慢、哪里画面会丑，并给出可抄的修法。
 
 ## 项目布局
 

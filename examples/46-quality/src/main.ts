@@ -1,6 +1,6 @@
 // Example 46: graphics quality presets. applyQuality() sets the renderer's quality settings from a preset: "low", "medium", "high" or
-// "ultra"; "auto" (the default) takes `preset=<name>` of the command line or nova.json, and otherwise the preset that detectQuality()
-// chooses for the graphics card. Run with `nova run examples/46-quality preset=low` to see the difference.
+// "ultra"; "auto" uses `preset=<name>` from the command line or nova.json, otherwise it always selects "high". Hardware never changes tiers.
+// Run with `nova run examples/46-quality preset=low` to compare the fixed settings.
 import {
     BoxGeometry, DirectionalLight, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SphereGeometry, applyQuality, createSkyTexture,
     detectQuality, qualityPresets,
@@ -43,9 +43,9 @@ sun.lookAt(0, 0, 0);
 sun.castShadow = true;
 scene.add(sun);
 
-const detected = detectQuality();
 const applied = applyQuality(renderer, "auto", scene);
-console.log(`quality preset ${applied} (the card suggests ${detected.preset}: ${detected.reason}); shadow maps ${qualityPresets[applied].shadowMapSize}`);
+const detected = detectQuality();
+console.log(`quality preset ${applied} (stable default ${detected.preset}: ${detected.reason}); shadow maps ${qualityPresets[applied].shadowMapSize}`);
 
 (globalThis as any).renderer = renderer;
 renderer.setAnimationLoop((t) => {

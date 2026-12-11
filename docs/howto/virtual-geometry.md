@@ -77,7 +77,7 @@
 | `NV-ASSET-0001` | `bakeMeshes` 的几何没有 `position` 或为空数组 | 检查几何 |
 | 模型在 hybrid/pt 里没有阴影、反射 | 用 `open` 打开（无代理），或在光栅模式 | 改用 `bake`/`bakeMeshes`，或接受限制 |
 | 画面很粗不变细 | 页池太小、`backend` 慢、`blocked` 大 | 调 `poolMB`，看 `stats.pendingLoads`；DirectStorage 约 9 GB/s，CPU 约 0.7 GB/s |
-| 池缩小、画面退回粗层级 | 超出 `vramBudget` | 提高预算或减小场景；看 `videoMemory.degraded` |
+| 显存预算告警或细页未就绪 | 显存压力或流送未完成，不代表档位改变 | 记录 `videoMemory` 和页池统计；对照测试显式固定 `poolMB` 并检查驻留 |
 | 设备被移除，DRED 停在操作类型 36 | DirectStorage GDeflate 间歇挂起 | `"vgBackend": "cpu"`，见 gpu-device-removed-and-validation.md |
 | 改了 `nova.json` 的 `virtualGeometry` 无效 | 键必须在 `render` 段内 | `"render": { "virtualGeometry": { ... } }` |
 

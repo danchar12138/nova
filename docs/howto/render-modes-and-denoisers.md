@@ -6,8 +6,8 @@
 
 ## 前置
 
-- hybrid、pt、reference 需要 DXR 1.1（`nova doctor` 的 `DXR 1.1` 一行为 yes）。没有时：命令行 `mode=` 或 nova.json 的 `render.mode` 回退光栅，并在日志里写含 `NV-RENDER-0001` 的 `mode=hybrid needs a GPU with DXR 1.1 ray queries ... rendering in raster mode`；运行中 `renderer.mode = "pt"` 则抛 `NV-RENDER-0001`。
-- 光栅模式在有 DXR 的卡上默认也用光追阴影和光追反射，没有光追时回退 CSM + PCSS 和 SSR。
+- hybrid、pt、reference 需要 DXR 1.1（`nova doctor` 的 `DXR 1.1` 一行为 yes）。没有时，命令行或 nova.json 显式请求这些模式会以 `NV-RENDER-0001` 失败，不会退回光栅；运行中设置不支持的模式也会抛同一错误。
+- raster 模式与 hybrid/PT 是独立选择。光追阴影/反射只有在设备支持且档位启用时生效；Nova 不会把显式请求的 DXR 模式改成 raster。
 - DLSS 光线重建（RR）只在窗口 + DLSS + RTX 时可用；无头运行只有 NRD。
 
 ## 步骤
@@ -42,11 +42,11 @@
 
    开关参数的值写 `true`/`false`（ctl 按 JSON 解析，写 `off` 会被当成字符串而报类型错误）；命令行 `gi=on|off` 只管 DDGI；nova.json 里 `rtShadows`、`rtReflections`、`rtGi` 是布尔，`gi`、`ao`、`ssr`、`restir` 是设置对象，例如 `"gi": { "cascades": 2, "raysPerProbe": 32 }`。示例 33 只开光追反射，阴影用阴影贴图。
 6. 调试视图：命令行 `debug=<视图>`，运行中 `nova ctl set render.debug=normal`，`render.debug=off` 关闭，脚本里 `renderer.debugView = "gi"`。视图名：`normal albedo material position uv instance triangle geometric-normal gi gi-coverage ao emission depth motion decals roughness metalness occlusion opacity`；名字错误抛 `NV-CTL-0001` 并列出可选值。
-7. 画质预设：`applyQuality(renderer, "auto", scene)`（`import { applyQuality } from "nova"`），`preset=low|medium|high|ultra`（或 nova.json `render.preset`）覆盖自动检测。四档设置了 AO、GI、SSR、阴影贴图大小、`frameBudget`、`minRenderScale` 和光追阴影/反射开关，其中 `low` 和 `medium` 关光追，`high` 是引擎默认。注意预设会设置 `frameBudget`（low 30 fps、medium/high 60 fps、ultra 为 0）。示例 46。
+7. 画质预设：`applyQuality(renderer, "auto", scene)`（`import { applyQuality } from "nova"`），`preset=low|medium|high|ultra`（或 nova.json `render.preset`）显式指定；未指定时固定为 `high`。四档设置 AO、GI、SSR、阴影贴图大小、`minRenderScale`（固定为 1）、光追阴影/反射开关；全部 `frameBudget=0`。预设不自动检测显卡、切换渲染模式或降低分辨率。示例 46。
 
 ## 怎么确认成功
 
-- `nova ctl eval code="__novaRenderer.mode"` 返回当前模式；`nova ctl param.get key=render.mode`。回退到光栅时它是 `raster`。
+- `nova ctl eval code="__novaRenderer.mode"` 返回当前模式；`nova ctl param.get key=render.mode`。不支持显式请求的 DXR 模式时会以 `NV-RENDER-0001` 失败，不回退到光栅。
 - `nova ctl graph`：hybrid/pt 的 pass 里有 `restir`、`hybrid`；pt 另有 `ptaccum`、`ptshow`；raster 没有。每个 pass 带 `gpu_ms`。
 - pt 静止累积：`nova ctl eval code="__novaRenderer.ptSamples"` 随帧数增长，相机一动归零；到 `accumulateAfter`（48）后画面从降噪图换成累积平均。
 - 光追是否在工作：`__novaRenderer.accelStats` 返回 `{ tlas: "none"|"update"|"build", blasBuilds, blasRefits, skipped }`；静态场景稳态应是 `none`/`update`，每帧都是 `build` 说明有 churn 实例（见 performance-and-vram.md）。

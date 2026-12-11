@@ -53,3 +53,4 @@
 | `NV-RENDER-0002` | Unsupported or malformed IES file | parseIes reads IESNA LM-63 photometric type C files with TILT=NONE; the message names the problem (missing header, short candela table, unsupported type). |
 | `NV-RENDER-0003` | Virtual geometry cannot be used this way | A renderer draws virtual meshes of one VirtualGeometry container only, and a VirtualMesh needs a mesh index inside its container. |
 | `NV-RENDER-0004` | A denoiser (NRD or DLSS Ray Reconstruction) failed | The log entry names the call and result. The hybrid renderer then shows the noisy image; check that the GPU supports the feature (`nova doctor`) and that normal, depth and motion guides are valid. |
+| `NV-RENDER-0005` | Video memory budget exceeded without quality reduction | Inspect renderer.videoMemory and streaming residency; choose a scene, pool size, resolution, or tier explicitly. Nova will not change them automatically. |

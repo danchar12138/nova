@@ -49,7 +49,7 @@
    - **每隔几帧数量就变的大批实例**（植被、粒子网格）：设 `mesh.traced = false`，它仍被光栅化并投阴影贴图，但不进光追结构，否则实例数一变就整个重建 TLAS，3.5 万实例要 50 ms 以上（pitfalls 72）。判断办法：`renderer.render` 耗时远大于 GPU 耗时时，`nova ctl eval code="__novaRenderer.accelStats"` 看 `tlas` 是不是每帧都是 `"build"`。`Vegetation` 的绘制网格一直是 `traced = false`，光线通过它的**光追代理**看到植物（ADR 0031）：每个物种最近的 `rayBudget`（默认 1024）棵、`rayDistance` 以内、简化过的 `rayOnly` 实例，随光栅列表一起重填，TLAS 只多这几千个实例；`new Vegetation({ traced: false })` 关掉代理（光线穿过植物，太阳阴影靠补充阴影图）。自己的会变的大批实例要进光追：另建 `rayOnly = true; rayProxy = true` 的简化 `InstancedMesh`，限制数量，别让原网格进 TLAS。
 6. 想看 CPU 函数级细节：`python tools/nova.py build --config profile`，再 `python tools/nova.py run --config profile <项目>`。Profile 配置才启用 Tracy（`TRACY_ENABLE`）；ctl 在 Profile 下只读（`perf.get`、`graph.get`、`log.tail` 等可用，`param.set` 不可用）。当前只埋了 6 个 `NOVA_ZONE`（`FrameRenderer::render`、`present`、`parallelFor`、`Streamline::create/record`、`Device::create`），没有 `FrameMark`；Tracy 查看器不在仓库里，连接方式未验证。
 7. 贴图显存：glTF 和 `TextureLoader` 的贴图默认是 BC7/BC5 块压缩（约 RGBA8 的 1/4，含 mip）；`vram_mb` 异常大时先看是不是被 `compress = false` 或 nova.json `assets.compressTextures: false` 关掉了，或贴图不是 4 的倍数 / 小于 256（不压缩）。
-7. 显存：`renderer.vramBudget`（nova.json `render.vramBudget`，MB，0 = OS 允许的 80%）。每 16 帧查 DXGI；超预算时先缩虚拟几何页池，再把渲染分辨率每步乘 0.85（最低 0.35），余量回到预算 80% 以下后恢复。`renderer.frameBudget > 0` 时只缩页池、不降分辨率。读数 `renderer.videoMemory`（`usageMB`、`budgetMB`、`degraded`）；运行结束日志有一行 `video memory (this process): local (VRAM): usage X MB, budget Y MB; ...`。
+7. 显存：`renderer.vramBudget`（nova.json `render.vramBudget`，MB，0 = OS 允许的 80%）。每 16 帧查 DXGI；超预算只报告压力，不自动缩虚拟几何页池或降低渲染分辨率；`degraded` 是保留的旧字段名，表示当前超预算。读数 `renderer.videoMemory`（`usageMB`、`budgetMB`、`degraded`）；运行结束日志有一行 `video memory (this process): local (VRAM): usage X MB, budget Y MB; ...`。
 
 ## 怎么确认成功
 

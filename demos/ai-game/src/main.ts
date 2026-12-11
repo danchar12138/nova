@@ -2,7 +2,7 @@
 // and the picture in stage.ts. See README.md for how to play.
 //   WASD move · mouse aim · left mouse fire · Shift dash · Space / right mouse nova blast · Q E turn the camera · Esc pause
 import {
-    Atmosphere, Bloom, ColorGrade, DirectionalLight, FilmGrain, PerspectiveCamera, Renderer, SaveGames, Scene, SpringVec3, UI, Vector3, Vignette, applyQuality, detectQuality, qualityPresets, renderConfig, type QualityPreset, display,
+    Atmosphere, Bloom, ColorGrade, DirectionalLight, FilmGrain, PerspectiveCamera, Renderer, SaveGames, Scene, SpringVec3, UI, Vector3, Vignette, applyQuality, renderConfig, display,
     input, isDeterministic, onFrame, random, registerState, sim, time, AudioSystem, type UIDocument,
 } from "nova";
 import { GameAudio } from "./audio";
@@ -28,9 +28,8 @@ sun.castShadow = true;
 sun.shadow.distance = 95;
 scene.add(sun);
 atmosphere.sun = sun;
-// Medium is the target look: it keeps 1440p above 60 fps. Weak graphics cards get "low"; `preset=` on the command line overrides.
-const detected = detectQuality().preset;
-applyQuality(renderer, renderConfig.preset in qualityPresets ? (renderConfig.preset as QualityPreset) : detected === "low" ? "low" : "medium", scene);
+// Use the same fixed default tier on every adapter; performance is measured, never used to silently lower the tier.
+applyQuality(renderer, "auto", scene);
 
 renderer.fog.enabled = true;
 renderer.fog.density = 0.006;

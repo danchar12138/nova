@@ -220,23 +220,21 @@ def static_scan(project, review, config):
         has_budget = bool(re.search(r"\bframeBudget\b", all_code))
         if not has_quality:
             review.add("NR-Q001", "warn", "the project never calls applyQuality(renderer, ...)",
-                       "applyQuality picks shadows, GI, AO, reflections, ray tracing and dynamic resolution for the graphics card the game runs on; "
-                       "without it every machine gets the same settings (the engine default `high`), too heavy on weak GPUs and not `ultra` on strong ones",
+                       "applyQuality provides fixed shadow, GI, AO and reflection settings that can be compared across devices; hand-authored settings are also valid if documented",
                        "after the scene has its sun: `import { applyQuality } from \"nova\"; applyQuality(renderer, \"auto\", scene);` "
-                       "and in nova.json `\"render\": { \"mode\": \"auto\", \"upscaler\": \"auto\", \"quality\": \"quality\" }`", DOC_TOP)
+                       "and in nova.json `\"render\": { \"mode\": \"raster\", \"upscaler\": \"taa\", \"preset\": \"high\" }`", DOC_TOP)
         if not has_quality and not has_budget:
-            review.add("NR-Q002", "warn", "no frame budget: fixed render resolution",
-                       "without `renderer.frameBudget` a heavy scene or a weaker GPU drops below 60 fps instead of trading resolution for speed",
-                       "`renderer.frameBudget = 1000 / 60; renderer.minRenderScale = 0.67;` (applyQuality does both)", DOC_UPSCALE)
+            review.add("NR-Q002", "info", "no frame budget: fixed render resolution",
+                       "fixed resolution preserves the scene's chosen sampling quality across hardware",
+                       "measure frame time separately; leave the fixed scale intact for quality comparison", DOC_UPSCALE)
         if "upscaler" not in render:
             review.add("NR-Q003", "warn", "nova.json has no render.upscaler: the engine uses its own TAA at native resolution (ADR 0008)",
-                       "DLSS (RTX) and FSR 3.1 (any GPU) look as good or better than native TAA and render about 55% fewer pixels at quality 'quality'",
-                       "nova.json: `\"render\": { \"upscaler\": \"auto\", \"quality\": \"quality\" }` (auto: DLSS on RTX in a window, FSR elsewhere and headless)", DOC_UPSCALE)
+                       "record the upscaler explicitly so the render profile is reproducible",
+                       "nova.json: `\"render\": { \"upscaler\": \"taa\" }` for native TAA, or explicitly choose a different method", DOC_UPSCALE)
         if render.get("mode") in (None, "raster") and "preset" not in render:
             review.add("NR-Q004", "info", "render mode is plain raster (nova.json has no render.mode)",
                        "on a DXR 1.1 GPU hybrid ray tracing gives ray traced GI, reflections and soft shadows at a similar cost",
-                       "nova.json `\"render\": { \"mode\": \"auto\" }` together with applyQuality (hybrid on `high`/`ultra` with DXR, raster otherwise), "
-                       "or `\"mode\": \"hybrid\"` to force it", DOC_MODES)
+                       "compare against `mode=hybrid` explicitly on hardware supporting DXR 1.1", DOC_MODES)
         off = []
         for pat, name in ((r"\bgi\s*\.\s*enabled\s*=\s*false", "renderer.gi (global illumination)"), (r"\bao\s*\.\s*enabled\s*=\s*false", "renderer.ao"),
                           (r"\brayTracedShadows\s*=\s*false", "renderer.rayTracedShadows"), (r"\brayTracedReflections\s*=\s*false", "renderer.rayTracedReflections"),
@@ -255,9 +253,9 @@ def static_scan(project, review, config):
                        "otherwise ignore this finding", DOC_MODES)
         window = config.get("window", {}) if isinstance(config.get("window"), dict) else {}
         if int(window.get("width", 0) or 0) >= 3840 and not has_quality and not has_budget and render.get("upscaler") in (None, "taa", "off"):
-            review.add("NR-X001", "warn", f"nova.json window is {window.get('width')} wide with fixed-resolution rendering",
-                       "native 4K is 4x the pixels of 1080p; without an upscaler or frame budget no mid-range GPU holds 60 fps",
-                       "`\"render\": { \"upscaler\": \"auto\", \"quality\": \"performance\" }` and `applyQuality(renderer, \"auto\", scene)`", DOC_UPSCALE)
+            review.add("NR-X001", "info", f"nova.json window is {window.get('width')} wide with fixed-resolution rendering",
+                       "native 4K is 4x the pixels of 1080p",
+                       "keep this profile for native-quality measurements; measure any explicit upscaling choice as a separate profile", DOC_UPSCALE)
 
     # Determinism: Math.random in game logic.
     hits = []
@@ -535,7 +533,8 @@ def dynamic_review(project, review, config, frames, passthrough):
 def analyse(project, review, config, result, state, samples, extra, frames):
     perf = result.get("perf", {})
     passes = sorted(((p["name"], p["gpu_ms"]) for p in perf.get("passes", [])), key=lambda x: -x[1])
-    budget = float((config.get("bench") or {}).get("gpu_ms_p95", 16.6) or 16.6)
+    limit = (config.get("bench") or {}).get("gpu_ms_p95")
+    budget = float(limit) if limit else None
     gpu_objects = (extra.get("perf") or {}).get("gpu_objects")
     review.metrics.update({
         "gpu_objects": gpu_objects, "frames": result.get("frames"), "adapter": result.get("adapter"), "game_ms_p50": perf.get("game_ms_p50"), "cpu_ms_p50": perf.get("cpu_ms_p50"),
@@ -560,7 +559,7 @@ def analyse(project, review, config, result, state, samples, extra, frames):
                    "look the `NV-...` code up in docs/errors.md", "docs/errors.md", where=[f"{c or lvl}: {m} (x{n})" for lvl, c, m, n in logs[:8]])
 
     # Frame time and the dominant pass.
-    if gpu50 > budget or gpu95 > budget:
+    if budget is not None and (gpu50 > budget or gpu95 > budget):
         name, value = passes[0] if passes else ("?", 0)
         share = value / gpu50 * 100 if gpu50 else 0
         advice = PASS_ADVICE.get(name, "see `nova ctl graph` for the pass list")
@@ -570,10 +569,10 @@ def analyse(project, review, config, result, state, samples, extra, frames):
             severity = "warn"   # this run had no DLSS (headless); the window may well be fast enough
         note = " (headless run, no DLSS: confirm with `nova bench <project> windowed=1`)" if headless_dlss else ""
         review.add("NR-P001", severity, f"GPU frame time p50 {gpu50:.1f} ms / p95 {gpu95:.1f} ms is over the {budget:.1f} ms budget{note}; the `{name}` pass takes {value:.2f} ms ({share:.0f}%)",
-                   "over 16.6 ms the game runs below 60 fps (headless numbers have no DLSS; a window with DLSS is faster, a weaker GPU slower)",
-                   f"reduce the `{name}` pass: {advice}. Second and third: " + ", ".join(f"{n} {v:.2f} ms" for n, v in passes[1:3]), DOC_PERF)
+                   "this run exceeded the project's explicitly configured GPU time budget",
+                   f"profile the `{name}` pass at fixed quality before deciding on trade-offs: {advice}. Second and third: " + ", ".join(f"{n} {v:.2f} ms" for n, v in passes[1:3]), DOC_PERF)
     if game50 > 4.0:
-        review.add("NR-P002", "warn", f"game thread p50 {game50:.1f} ms per frame (script, physics, command recording)", "it eats the 16.6 ms budget before the GPU starts; CPU and GPU work in parallel but the frame is the larger of the two",
+        review.add("NR-P002", "warn", f"game thread p50 {game50:.1f} ms per frame (script, physics, command recording)", "CPU work contributes to interaction latency regardless of the selected quality tier",
                    "profile with `nova bench <project>` (game_ms), cut per-frame allocations (NR-A001), fewer awake physics bodies, fewer separate Meshes", DOC_PERF)
     if cpu50 > max(6.0, gpu50 * 1.8):
         review.add("NR-P003", "warn", f"render thread CPU p50 {cpu50:.1f} ms is far above the GPU time {gpu50:.1f} ms", "the CPU side of rendering (instance packing, TLAS updates, draw recording) is the bottleneck",
@@ -635,15 +634,15 @@ def analyse(project, review, config, result, state, samples, extra, frames):
                 review.add(f"NR-V02{'0' if key == 'gi' else '1'}", "info", f"{name} is off in the running game", "it is most of the soft, grounded look of a modern renderer", fix + " (applyQuality enables it except on `low`)", DOC_MODES)
         wants_upscaler = (config.get("render") or {}).get("upscaler") in ("auto", "dlss", "fsr")   # headless cannot run DLSS: the fallback is expected
         if state.get("upscaler") in ("taa", "off") and not wants_upscaler and state.get("width", 0) >= 2560 and state.get("renderScale", 1) >= 0.99:
-            review.add("NR-X003", "warn", f"output {state['width']}x{state['height']} is rendered at full resolution with `{state['upscaler']}`", "4K+ at native resolution costs 4x a 1080p frame",
-                       "`\"render\": { \"upscaler\": \"auto\", \"quality\": \"quality\" }` in nova.json, or `renderer.frameBudget = 1000 / 60`", DOC_UPSCALE)
+            review.add("NR-X003", "info", f"output {state['width']}x{state['height']} is rendered at full resolution with `{state['upscaler']}`", "native rendering preserves the chosen sampling resolution",
+                       "measure frame time separately; record a different profile if the user explicitly chooses upscaling", DOC_UPSCALE)
         if not state.get("frameBudget") and state.get("width", 0) >= 2560 and gpu50 > 8:
-            review.add("NR-X004", "info", "no frame budget at a high output resolution", "dynamic resolution keeps 60 fps when the scene gets heavier", "`renderer.frameBudget = 1000 / 60` (or applyQuality)", DOC_UPSCALE)
+            review.add("NR-X004", "info", "no frame budget at a high output resolution", "native fixed resolution is valid for quality comparison", "keep fixed resolution for quality measurement; only enable dynamic resolution as an explicit separate player option", DOC_UPSCALE)
     # Memory.
     vm = state.get("vm") or {}
     if vm.get("budgetMB") and vm.get("usageMB", 0) > 0.8 * vm["budgetMB"]:
-        review.add("NR-M020", "warn", f"video memory {vm['usageMB']:.0f} MB of a {vm['budgetMB']:.0f} MB budget" + (" (resolution was lowered to fit)" if vm.get("degraded") else ""),
-                   "when it runs out the renderer lowers the resolution, and the driver pages textures through system memory", "fewer/smaller textures (NR-X002), share geometry and materials, `renderer.vramBudget` for a lower target", DOC_PERF)
+        review.add("NR-M020", "warn", f"video memory {vm['usageMB']:.0f} MB of a {vm['budgetMB']:.0f} MB budget" + (" (budget exceeded; quality unchanged)" if vm.get("degraded") else ""),
+                   "memory pressure can cause paging or allocation failure; Nova does not lower resolution or shrink the geometry pool automatically", "fewer/smaller textures (NR-X002), share geometry and materials, `renderer.vramBudget` for a lower target", DOC_PERF)
     if st.get("bigTextures", 0) or st.get("textureMB", 0) > 1500:
         biggest = ", ".join(f"{n} {w}x{h} ({mb} MB)" for n, w, h, mb in st.get("biggest", []))
         hint = "make sure `assets.compressTextures` is not false (BC7 is 4x smaller; `compressTexture(tex)` for baked textures), "

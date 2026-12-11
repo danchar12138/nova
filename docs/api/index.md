@@ -589,12 +589,12 @@
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
-| `QualityPreset` | type | The four presets, from the weakest hardware to the strongest. |
+| `QualityPreset` | type | The four fixed quality tiers. |
 | `QualitySettings` | interface | What a preset sets. |
-| `qualityPresets` | const | The preset table. |
-| `QualityDetection` | interface | The result of {@link detectQuality}. |
-| `detectQuality` | function | Chooses a preset for the graphics card the game runs on: integrated and software adapters, little video memory and known weak families get `low`; bel… |
-| `applyQuality` | function | Applies a preset to a renderer (and, when `scene` is given, to the shadow settings of its sun lights). |
+| `qualityPresets` | const | The fixed preset table. |
+| `QualityDetection` | interface | Stable default tier result. |
+| `detectQuality` | function | Returns the stable default tier. |
+| `applyQuality` | function | Applies a fixed preset to a renderer (and, when `scene` is given, to the shadow settings of its sun lights). |
 
 ## `random.ts`
 

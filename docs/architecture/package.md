@@ -84,16 +84,16 @@ call stack:
 
 `nova package <B2> --also <B7> --soak 7300 --segment 1200`：打好的包交替运行（每段 20 分钟，关窗口结束，进程必须以 0 退出），引擎每 30 秒在日志里写 `stats:` 行（私有内存、工作集、显存）；运行时限制 60 fps（`fps=60`，和玩家的垂直同步一致；不限帧率时窗口被遮挡的机器上会跑到上万帧每秒，那不是真实负载）；每段前 10 分钟是缓存填充期（地形、植被、管线、流送池，B7 要 4–5 分钟才稳定），增长 = 之后样本的最后四分之一的中位数相对第一个四分之一的中位数。日志里还有 V8 堆和 GPU 对象数，用来判断增长来自哪里。结果写 `docs/acceptance/P14-soak.json`（总时长、段数、崩溃数、内存/显存最大增长百分比）；通过标准：总时长 ≥ 2 小时、无崩溃、增长 < 2%。
 
-## 画质预设与按显卡自动检测（`lib/nova/quality.ts`）
+## 固定画质预设（`lib/nova/quality.ts`）
 
 ```ts
 import { applyQuality, detectQuality, qualityPresets } from "nova";
-const preset = applyQuality(renderer, "auto", scene);   // "low" | "medium" | "high" | "ultra" | "auto"
+const preset = applyQuality(renderer, "auto", scene);   // "low" | "medium" | "high" | "ultra"; auto resolves to high
 ```
 
-- 四档预设表 `qualityPresets`：动态分辨率下限与帧时间预算、阴影贴图大小与距离、AO 切片与步数、GI 级联/探针/光线、屏幕空间反射步数、是否光追阴影/反射。`high` 等于引擎默认。
-- `detectQuality()` 看适配器：软件/集成/显存 < 3.5 GB/入门级显卡名 → `low`；显存 < 6.5 GB 或没有光追 → `medium`；6.5–10 GB → `high`；≥ 10 GB 且有光追 → `ultra`。返回档位和原因。
-- `"auto"` 先看命令行 `preset=<名>` 或 nova.json `render.preset`，没有就用 `detectQuality()`。玩家的选择由游戏自己用 `nova/save` 保存。
+- 四档预设表 `qualityPresets` 是固定参数，不因 GPU/显存改变；帧预算为 0，不从 preset 开启动态分辨率。其他分辨率和性能策略独立设置。
+- `detectQuality()` 为旧 API 兼容保留，固定返回 `high`，不检测硬件、不做自动降档。
+- `"auto"` 先看命令行 `preset=<名>` 或 nova.json `render.preset`，没有则固定为 `high`。玩家的选择由游戏自己用 `nova/save` 保存。
 - 示例 `examples/46-quality`（`preset=low|medium|high|ultra` 看区别）。
 
 ## 没有交付的可选模块（ADR 0017）

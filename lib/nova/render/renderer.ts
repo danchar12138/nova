@@ -524,10 +524,10 @@ export class Renderer {
         (globalThis as { __novaRenderer?: Renderer }).__novaRenderer ??= this;
         if (renderConfig.mode === "reference") {
             if (ReferenceTracer.supported) this.modeName = "reference";
-            else console.error("NV-RENDER-0001: mode=reference needs a GPU with DXR 1.1 ray queries; this one has none, rendering in raster mode");
+            else throw new NovaError("NV-RENDER-0001", "mode=reference needs a GPU with DXR 1.1 ray queries; rendering will not fall back to raster mode (run `nova doctor`)");
         } else if (renderConfig.mode === "hybrid" || renderConfig.mode === "pt") {
             if (SceneAccel.supported) this.modeName = renderConfig.mode;
-            else console.error(`NV-RENDER-0001: mode=${renderConfig.mode} needs a GPU with DXR 1.1 ray queries; this one has none, rendering in raster mode`);
+            else throw new NovaError("NV-RENDER-0001", `mode=${renderConfig.mode} needs a GPU with DXR 1.1 ray queries; rendering will not fall back to raster mode (run nova doctor)`);
         }
         this.width = options.width ?? display.width;
         this.height = options.height ?? display.height;
@@ -711,15 +711,12 @@ export class Renderer {
     private budgetMs = 0;
     private vramBudgetMb = Number(renderConfig.extra.vramBudget ?? 0) || 0;
     private vramChecked = -100;
-    private vramHold = 0;
-    private vramBase = 0;
-    /** What the video memory manager saw at its last check (MB): use, budget in force, and whether the resolution was lowered to stay inside. */
+    /** Video memory usage and budget (MB). `degraded` is a legacy name for budget pressure, not a resolution change. */
     readonly videoMemory = { usageMB: 0, budgetMB: 0, degraded: false };
 
     /**
-     * Video memory the renderer may use in MB; 0 (the default) = 80% of what the OS currently lets the process use. The virtualized geometry pool is
-     * sized from it, and when the use of video memory is still above it the render resolution is lowered step by step (never below 35%);
-     * it returns when memory is free again. Nothing else changes: no frame is skipped and nothing is unloaded.
+     * Video memory budget in MB; 0 (the default) = 80% of what the OS currently lets the process use. This informs initial automatic
+     * virtual geometry pool sizing. Subsequent pressure is reported and does not shrink the pool or change render scale.
      */
     get vramBudget(): number { return this.vramBudgetMb; }
     set vramBudget(megabytes: number) { this.vramBudgetMb = Number.isFinite(megabytes) && megabytes > 0 ? megabytes : 0; }
@@ -734,21 +731,9 @@ export class Renderer {
         vm.usageMB = info.usageMB;
         vm.budgetMB = budget;
         this.virtualGeometry.budgetMB = budget;
-        if (this.frameIndex < this.vramHold) return;   // memory freed a moment ago is not returned to the OS yet
-        if (vm.usageMB > budget) {
-            // First give back what streams anyway (the page pool), then lower the resolution.
-            const needMB = vm.usageMB - budget + 128;
-            const freedMB = this.virtualGeometry.shrinkPool(needMB * 1048576) / 1048576;
-            if (freedMB > 0) this.vramHold = this.frameIndex + 48;
-            if (freedMB >= needMB || this.budgetMs > 0) return;
-            if (!vm.degraded) this.vramBase = this.scale;
-            vm.degraded = true;
-            this.setDynamicScale(Math.max(0.35, this.scale * 0.85));
-        } else if (vm.degraded && vm.usageMB < budget * 0.8 && this.budgetMs <= 0) {
-            const next = Math.min(this.vramBase, this.scale / 0.85);
-            this.setDynamicScale(next);
-            if (next >= this.vramBase) vm.degraded = false;
-        }
+        const exceeded = budget > 0 && vm.usageMB > budget;
+        if (exceeded && !vm.degraded) console.warn(`NV-RENDER-0005: video memory budget exceeded (${vm.usageMB.toFixed(0)} MB used, ${budget.toFixed(0)} MB budget); quality settings unchanged`);
+        vm.degraded = exceeded;
     }
     private minScale = 0.5;
     private dynEma = 0;
