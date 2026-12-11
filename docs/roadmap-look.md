@@ -470,6 +470,8 @@ nova review 新增视觉规则族 NR-V*，有静态的也有运行时的：
 
 **§9.0 焦散接收格面积修正（2026-12-11，[ADR 0056](decisions/0056-caustic-voxel-footprint.md)）**：定位并修正了倾斜表面焦散体素面积换算。deposit 与 lookup 同以 dominant-axis 投影平面编号，故每格代表面积是 `cell² / |n_dominant|`，不是 `cell² / |n|₁`。平行吸收水片/倾斜接收面解析夹具的线性 RGB 总透射比，最大误差 `0.0055453`，通过既有 `0.006` 门槛；关闭焦散负对照为黑。单独吸收比值误差 `0.0091396` 仍高于门槛，且本场景尚无 Mitsuba/实拍独立渲染对照。P7 `29/29`、P4 `11/11`、类型检查和 lint 通过。Q11 mesh-caustic hybrid FLIP 为 chrome/mirror/glass/pool `0.063371/0.081247/0.051005/0.077468`；mirror 超原门槛 `0.08`，未更新黄金图。单轮开关 GPU 差值 `+0.690/+0.812/+0.706/+0.795 ms` 尚非配对性能验收；V1–V9 状态不变。
 
+**§9.0 独立镜面焦散探针（2026-12-11，[ADR 0058](decisions/0058-exploratory-independent-mirror-caustic.md)）**：Mitsuba 3.9.0 `ptracer` 在 Q-Mirror 平面镜夹具中检测到预期焦散；但与 Nova 8-bit 双差分诊断的局部归一能量比约 `0.7173/0.7653`，且随 ROI 尺寸显著变化。积分支持域、投影与输出精度未统一，故只作为探针能力证据，不计入独立精度门禁；Q11 正式参考和 V1–V9 状态不变。
+
 **Q11 修正模型复核（2026-12-11，[ADR 0057](decisions/0057-q11-corrected-reference-and-performance.md)）**：旧 mirror 参考图使用 ADR 0056 前的沉积面积模型，原 FLIP `0.081247` 与修正模型不可直接比较，旧图保留但不作新模型质量结论。临时生成的 16384 spp Nova reference 与 hybrid FLIP `0.069086`，仅是共用实现的内部一致性诊断，不计独立通过。1440p 五组交替配对 GPU 增量中位 `+1.918 ms`，高于原 `+1.0 ms`；单次 pass 采样显示主要差异位于 `resolve`，不是正式 pass 配对统计。黄金图与门槛未改；独立焦散真值、Q11 性能优化及全套复验仍开放，V1–V9 状态不变。
 
 ### 9.0.1 唯一剩余路线（ADR 0047）
