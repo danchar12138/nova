@@ -563,6 +563,91 @@ describe("reference water transport", () => {
 
 
 describe("reference fog transport", () => {
+    it("keeps refracted sunlight at volume vertices when the surface map is active", async () => {
+        const f = fixture();
+        const { scene, renderer } = f;
+        scene.remove(...scene.children);
+        const camera = new OrthographicCamera(-0.02, 0.02, 0.02, -0.02, 0.01, 10);
+        camera.position.set(0.8, 0, 2);
+        const capture = { scene, renderer, camera };
+        const body = new Mesh(new BoxGeometry(0.4, 4, 4), new MeshPhysicalMaterial({ color: 0xffffff,
+            side: DoubleSide, roughness: 0, transmission: 1, ior: 1.333,
+            attenuationColor: new Color(0.7, 0.85, 0.95), attenuationDistance: 1 }));
+        body.position.x = -0.2;
+        const back = new Mesh(new PlaneGeometry(0.8, 1), new MeshBasicMaterial({ color: 0x000000 }));
+        back.position.set(0.8, 0, -1.1);
+        const sun = new DirectionalLight(0xffffff, Math.PI);
+        sun.position.set(-1, 0, 0);
+        sun.angularSize = 0.5;
+        scene.add(back, sun);
+        renderer.reference.maxBounces = 6;
+        renderer.fog.enabled = true;
+        renderer.fog.density = 0;
+        renderer.fog.anisotropy = 0;
+        renderer.fog.add(new FogVolume({ position: [0.8, 0, 0], size: [0.4, 0.4, 0.4], edge: 0, density: 0.5, color: [0.5, 0.5, 0.5] }));
+        renderer.reference.fog = renderer.fog;
+        renderer.caustics.referencePhotons = 16384;
+        renderer.caustics.referenceBurst = 32;
+        renderer.caustics.referenceCapacity = 16384;
+        try {
+            sample(capture, 32768, 393216);
+            const observe = async (name: string) => {
+                renderer.render(scene, camera);
+                expect(renderer.reference.samples).toBe(32768);
+                const shot = await renderer.sceneColor.read();
+                expect(shot.format).toBe("RGBA16_FLOAT");
+                const data = new DataView(shot.data);
+                const mean = [0, 0, 0];
+                for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) for (let c = 0; c < 3; c++) {
+                    mean[c] = mean[c]! + decodeHalf(data.getUint16(y * shot.rowPitch + x * 8 + c * 2, true)) / (size * size);
+                }
+                console.log(JSON.stringify({ name, mean }));
+                return mean;
+            };
+            const air = await observe("sunlit scattering box, no water");
+            scene.add(body);
+            const cameraOnly = await observe("scattering box behind water, camera only");
+            renderer.caustics.enabled = true;
+            const split = await observe("scattering box behind water, surface photons and camera");
+            expect(renderer.caustics.stats.active).toBe(true);
+            expect(Math.min(...split)).toBeGreaterThan(0.013);
+            expect(Math.max(...split.map((value, c) => Math.abs(value - cameraOnly[c]!)))).toBeLessThan(0.003);
+            expect(Math.min(...air)).toBeGreaterThan(0.02);
+            expect(split[2]! > split[0]!).toBe(true);
+            renderer.fog.sunScale = 0;
+            const muted = await observe("scattering box behind water, sun muted");
+            expect(Math.max(...muted)).toBeLessThan(0.001);
+
+            renderer.fog.sunScale = 1;
+            const opaqueBody = new Mesh(body.geometry, new MeshBasicMaterial({ color: 0x000000 }));
+            opaqueBody.position.copy(body.position);
+            scene.remove(body);
+            scene.add(opaqueBody);
+            const blocked = await observe("scattering box with opaque water surrogate");
+            expect(Math.max(...blocked)).toBeLessThan(0.001);
+            scene.remove(opaqueBody);
+            scene.add(body);
+
+            const receiver = new Mesh(new PlaneGeometry(0.9, 0.9), new MeshPhysicalMaterial({
+                color: 0xffffff, roughness: 1, specularIntensity: 0,
+            }));
+            receiver.position.x = 1.5;
+            receiver.rotation.y = -Math.PI / 2;
+            scene.add(receiver);
+            camera.position.set(0.3, 0, 0);
+            camera.lookAt(1.5, 0, 0);
+            renderer.surfaceDetail = false;
+            renderer.caustics.referencePhotons = 262144;
+            renderer.caustics.referenceBurst = 2048;
+            renderer.caustics.referenceCapacity = 1 << 18;
+            renderer.caustics.referenceCellSize = 0.025;
+            const mixed = await observe("mixed camera and photon paths behind water and scattering fog");
+            expect(Math.min(...mixed)).toBeGreaterThan(0.45);
+        } finally {
+            renderer.dispose();
+        }
+    });
+
     it("integrates extinction on camera and shadow paths and scatters forward in a bounded volume", async () => {
         const renderer = new Renderer({ width: size, height: size, present: false });
         renderer.mode = "reference";

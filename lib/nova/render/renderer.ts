@@ -1808,8 +1808,8 @@ export class Renderer {
         this.environments.build();
         const fog = reference ? this.reference.prepareFog() : null;
         if (reference) {
-            if (fog?.scatters) {
-                throw new NovaError("NV-RENDER-0001", "reference scattering fog needs the caustic photon map disabled (renderer.caustics.enabled = false)");
+            if (fog?.scatters && this.caustics.hasLocalEmitters) {
+                throw new NovaError("NV-RENDER-0001", "reference scattering fog cannot receive caustics from point or spot lights");
             }
             this.updateAccel();
             const key = `${this.referenceKey}/${fog?.key ?? ""}/${this.referenceAtmosphere?.key ?? ""}`;

@@ -274,6 +274,54 @@ def hdr_fog_scatter(mi):
     return np.mean(images, axis=0).tolist()
 
 
+def water_scattering_fog(mi):
+    import numpy as np
+
+    transform = mi.ScalarTransform4f
+    width, height = 1024, 513
+    phi = (np.arange(width) + 0.5) * (2 * math.pi / width)
+    theta = np.arange(height) * (math.pi / (height - 1))
+    cos_sun = math.cos(0.25)
+    # Uniform radiance toward -x. pi is Nova's cone-integrated light input.
+    disk = -np.sin(theta[:, None]) * np.sin(phi[None, :]) >= cos_sun
+    radiance = (disk / (2 * (1 - cos_sun))).astype(np.float32)
+    bitmap = mi.Bitmap(np.repeat(radiance[:, :, None], 3, axis=2))
+
+    def sensor(origin, target):
+        return {"type": "orthographic", "to_world": transform.look_at(origin=origin, target=target, up=[0, 1, 0])
+                @ transform.scale([0.02, 0.02, 1]),
+                "film": {"type": "hdrfilm", "width": 16, "height": 16, "pixel_format": "rgb", "rfilter": {"type": "box"}},
+                "sampler": {"type": "independent"}}
+
+    scene = {
+        "type": "scene", "integrator": {"type": "volpathmis", "max_depth": 14},
+        "sensor": sensor([0.8, 0, 2], [0.8, 0, 0]), "sun": {"type": "envmap", "bitmap": bitmap},
+        "fog": {"type": "cube", "to_world": transform.translate([0.8, 0, 0]) @ transform.scale([0.2, 0.2, 0.2]),
+                "bsdf": {"type": "null"}, "interior": {"type": "homogeneous", "sigma_t": 0.5, "albedo": 0.5}},
+        "back": {"type": "rectangle", "to_world": transform.translate([0.8, 0, -1.1]) @ transform.scale([0.4, 0.5, 1]),
+                 "bsdf": {"type": "diffuse", "reflectance": 0.0}},
+    }
+    body = {"type": "cube", "to_world": transform.translate([-0.2, 0, 0]) @ transform.scale([0.2, 2, 2])}
+    water = {**body, "bsdf": {"type": "roughdielectric", "distribution": "ggx", "alpha": 0.045 ** 2, "int_ior": 1.333, "ext_ior": 1.0},
+             "interior": absorption_medium([0.7, 0.85, 0.95])}
+    receiver = {"type": "rectangle", "to_world": transform.translate([1.5, 0, 0]) @ transform.rotate([0, 1, 0], -90)
+                @ transform.scale([0.45, 0.45, 1]), "bsdf": {"type": "diffuse", "reflectance": 1.0}}
+    configurations = {
+        "air": scene,
+        "water": {**scene, "slab": water},
+        "blocked": {**scene, "slab": {**body, "bsdf": {"type": "diffuse", "reflectance": 0.0}}},
+        "mixed": {**scene, "slab": water, "receiver": receiver, "sensor": sensor([0.3, 0, 0], [1.5, 0, 0])},
+    }
+    results = {}
+    for name, configuration in configurations.items():
+        target = mi.load_dict(configuration)
+        images = [mi.render(target, seed=seed, spp=16384).numpy() for seed in (7, 41, 57, 81)]
+        if not np.isfinite(images).all():
+            raise ValueError(f"Mitsuba water and scattering fog {name} rendered non-finite radiance")
+        results[name] = np.mean(images, axis=(0, 1, 2), dtype=np.float64).tolist()
+    return results
+
+
 def fog_sky(mi, sealed):
     transform = mi.ScalarTransform4f
     shapes = {
@@ -347,6 +395,7 @@ def main():
             comparisons.extend(rows)
             water_trials[angle] = trials
         if not args.water_caustic_only:
+            water_fog = water_scattering_fog(mi)
             hdr_scatter = hdr_fog_scatter(mi)
             hdr_backlit = hdr_leaf(mi, True)
             open_sky, sealed_sky = fog_sky(mi, False), fog_sky(mi, True)
@@ -358,6 +407,11 @@ def main():
             ("water slab 0.15 m", water(mi, 0.15, False)),
             ("water slab 0.8 m", water(mi, 0.8, False)),
             ("water slab submerged camera", water(mi, 0.8, True)),
+            ("sunlit scattering box, no water", water_fog["air"]),
+            ("scattering box behind water, camera only", water_fog["water"]),
+            ("scattering box behind water, surface photons and camera", water_fog["water"]),
+            ("scattering box with opaque water surrogate", water_fog["blocked"]),
+            ("mixed camera and photon paths behind water and scattering fog", water_fog["mixed"]),
             ("fog camera extinction", fog(mi, "emitter")),
             ("fog forward scatter", fog(mi, "forward")),
             ("fog isotropic scatter", fog(mi, "isotropic")),

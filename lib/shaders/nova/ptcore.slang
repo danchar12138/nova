@@ -459,7 +459,13 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
     // refraction counts the sun's disc when it escapes into it (the photon map of the hybrid mode does that job where it is on: sc.env[0].caustic).
     bool sunByHit = false;
     float previousEnvironmentPdf = 0.0;
-    const bool sunHits = f.sunRadiance.w > 0.0 && !causticMapOn(sc);
+    const bool surfaceMap = causticMapOn(sc);
+#if defined(NOVA_REFERENCE_FOG) || defined(NOVA_REFERENCE_ATMOSPHERE)
+    // The surface map covers only chains that connect to a real receiving surface.
+    // A scattering vertex can reach the solar disc through refraction on the camera path.
+    bool afterVolumeScatter = false;
+    float solarScale = 1.0;
+#endif
     bool sawDiffuse = false;   // a vertex that is not a caster came before: what a caster there reflects is in the caustic map
     uint step = 0;                                   // every scattering event; `bounce` only counts those that use up the budget
     uint freeSteps = 0;
@@ -518,6 +524,8 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
                 throughput *= weight;
                 if (!ptSurvives(step, throughput, rng)) break;
                 sunByHit = false; // the solar disc was already sampled at this scatter
+                afterVolumeScatter = true;
+                solarScale = 1.0;
                 sawDiffuse = true;
                 continue;
             }
@@ -574,6 +582,8 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             previousEnvironmentPdf = referenceFogPhase(sc.fog.anisotropy, dot(phase.n, dir));
 #endif
             fromFog = true;
+            afterVolumeScatter = true;
+            solarScale = sc.fog.sunScale;
             sawDiffuse = true;
             sunByHit = false;
             continue;
@@ -608,6 +618,8 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             float3 c = cosineHemisphere(float2(nextFloat(rng), nextFloat(rng)));
             dir = normalize(et * c.x + eb * c.y + n * c.z);
             origin = planet.position;
+            afterVolumeScatter = false;
+            solarScale = 1.0;
             sawDiffuse = true;
             sunByHit = false;
 #ifdef NOVA_REFERENCE_FOG
@@ -618,8 +630,14 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
 #endif
         if (!hitSurface)
         {
+            bool solarContinuation = !surfaceMap;
+            float escapeSolarScale = 1.0;
+#if defined(NOVA_REFERENCE_FOG) || defined(NOVA_REFERENCE_ATMOSPHERE)
+            solarContinuation = solarContinuation || afterVolumeScatter;
+            escapeSolarScale = solarScale;
+#endif
 #ifdef NOVA_REFERENCE_ATMOSPHERE
-            float3 sky = refAtmoOuterRadiance(sc.air, dir, (step == 0 && cameraRay) || (sunByHit && (!sawDiffuse || !causticMapOn(sc))));
+            float3 sky = refAtmoOuterRadiance(sc.air, dir, (step == 0 && cameraRay) || (sunByHit && (!sawDiffuse || solarContinuation)), escapeSolarScale);
             if (!(step == 0 && cameraRay)) sky += skyLight(sc, f, dir);
 #else
             float3 sky = step == 0 && cameraRay ? backgroundColor(sc, f, dir) : skyLight(sc, f, dir);
@@ -634,11 +652,13 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             sky = ptReferenceEnvironmentEscape(sc, sky, dir, previousEnvironmentPdf, skyScale);
 #endif
             radiance += throughput * sky;
-            if (sunHits && sunByHit)
+            if (f.sunRadiance.w > 0.0 && sunByHit && solarContinuation)
             {
-                float cosSun = cos(max(f.sunDirection.w, 1e-4));
-                if (dot(dir, f.sunDirection.xyz) >= cosSun)
-                    radiance += throughput * f.sunRadiance.rgb / (2.0 * kPi * (1.0 - cosSun));
+                float halfSine = sin(0.5 * max(f.sunDirection.w, 1e-4));
+                float chordSquared = 4.0 * halfSine * halfSine;
+                float3 delta = dir - f.sunDirection.xyz;
+                if (dot(delta, delta) <= chordSquared)
+                    radiance += throughput * f.sunRadiance.rgb * (escapeSolarScale / (kPi * chordSquared));
             }
             if (step == 0)
             {
@@ -692,6 +712,10 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             previousEnvironmentPdf = ptLeafPdf(reflectChance, dot(dir, h.s.geometricNormal));
 #endif
             origin = offsetOrigin(h.position, normal);
+#if defined(NOVA_REFERENCE_FOG) || defined(NOVA_REFERENCE_ATMOSPHERE)
+            afterVolumeScatter = false;
+            solarScale = 1.0;
+#endif
             sawDiffuse = true;
             sunByHit = false;  // the directional light was sampled above
             if (!ptSurvives(step, throughput, rng))
@@ -710,14 +734,24 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         if (isHairModel(bs.model))
             bs.diffuse = float3(0, 0, 0);
         // Direct light first (shadow rays), then the indirect bounce.
-        radiance += throughput * directLightEx(sc, b, h, f, rng, !sawDiffuse, cameraRay && step == 0u) * h.s.occlusion;
+        bool casterLight = !sawDiffuse;
+#if defined(NOVA_REFERENCE_FOG) || defined(NOVA_REFERENCE_ATMOSPHERE)
+        casterLight = casterLight || afterVolumeScatter;
+#endif
+        radiance += throughput * directLightEx(sc, b, h, f, rng, casterLight, cameraRay && step == 0u) * h.s.occlusion;
         bool atLimit = bounce == maxBounces;
         bool freeBounce = freeSteps < freeCap && bs.alpha <= kPtSmoothAlpha;
 #if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
         radiance += throughput * ptReferenceEnvironmentDirect(sc, b, bs, h, v, sss, atLimit, freeBounce, rng) * h.s.occlusion;
 #endif
         if (!isCausticCasterSurface(h.s))
+        {
             sawDiffuse = true;
+#if defined(NOVA_REFERENCE_FOG) || defined(NOVA_REFERENCE_ATMOSPHERE)
+            afterVolumeScatter = false;
+            solarScale = 1.0;
+#endif
+        }
         // At the budget's end a smooth surface still gets one sample: a mirror like continuation goes on (free), anything else ends in the cache below.
         bool chain = atLimit && freeBounce;
         if (atLimit && !chain)

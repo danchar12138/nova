@@ -74,7 +74,7 @@ export class ReferenceTracer {
      * renderer.fog.heightFalloff = 0.1; // in 1/m above the base; below it density stays constant
      * renderer.fog.add(new FogVolume({ edge: 0, density: 0.15, size: [4, 2, 8] }));
      * renderer.reference.fog = renderer.fog;
-     * renderer.caustics.enabled = false; // scattering fog uses camera paths
+     * // Solar caustics in scattering fog use camera paths; point and spot caustics in scattering fog are unsupported.
      */
     fog: VolumetricFog | null = null;
     /** Optional thin-lens camera basis, aperture radius, focus distance from the camera position, and centered shutter translation (lengths in metres). */

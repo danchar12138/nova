@@ -243,13 +243,18 @@ float3 refAtmoSolarDirection(AtmosphereData a, inout Rng rng)
 // the uniform-cone solid angle, while an unobstructed camera/specular hit simply receives L.
 float3 refAtmoSolarNee(AtmosphereData a) { return a.sunE.rgb * (2.0 / (2.0 - a.reserved.x)); }
 
-float3 refAtmoOuterRadiance(AtmosphereData a, float3 dir, bool sunByHit)
+float3 refAtmoSolarRadiance(AtmosphereData a, float3 dir)
+{
+    float3 delta = a.sun.xyz - dir;
+    return dot(delta, delta) <= 2.0 * a.reserved.x ? a.sunE.rgb / (kAtmPi * a.reserved.x * (2.0 - a.reserved.x)) : 0.0;
+}
+
+float3 refAtmoOuterRadiance(AtmosphereData a, float3 dir, bool sunByHit, float solarScale = 1.0)
 {
     float night = saturate((0.05 - a.sun.y) / 0.2);
     float3 color = a.night.rgb + starField(dir, a.moonE.w) * (night * night * smoothstep(0.0, 0.15, dir.y));
-    float3 delta = a.sun.xyz - dir;
-    if (sunByHit && dot(delta, delta) <= 2.0 * a.reserved.x)
-        color += a.sunE.rgb / (kAtmPi * a.reserved.x * (2.0 - a.reserved.x));
+    if (sunByHit)
+        color += refAtmoSolarRadiance(a, dir) * solarScale;
     return color;
 }
 

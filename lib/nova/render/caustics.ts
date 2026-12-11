@@ -153,6 +153,7 @@ export class Caustics {
     private builtStamp = "";
     private emitterData = new Float32Array(MAX_EMITTERS * EMITTER_FLOATS);
     private emitterCount = 0;
+    private localEmitters = false;
     private lastPhotons = 0;
     private ran = false;
     private referenceMode = false;
@@ -163,6 +164,9 @@ export class Caustics {
     get stats(): CausticStats {
         return { casters: this.casterBoxes.length, emitters: this.emitterCount, photons: this.lastPhotons, active: this.ran };
     }
+
+    /** @internal Whether the active caustic map receives photons from point or spot lights. */
+    get hasLocalEmitters(): boolean { return this.emitterCount > 0 && this.localEmitters; }
 
     /** True when the scene has at least one caster (valid after `update`). */
     get hasCasters(): boolean { return this.casterBoxes.length > 0; }
@@ -300,6 +304,7 @@ export class Caustics {
         if (pending.length > MAX_EMITTERS) pending.length = MAX_EMITTERS;   // the sun first; the weakest lights go
         const total = pending.reduce((a, e) => a + e.weight, 0);
         this.emitterCount = total > 0 ? pending.length : 0;
+        this.localEmitters = pending.some((emitter) => emitter.local);
         let cumulative = 0;
         pending.forEach((e, i) => {
             const o = i * EMITTER_FLOATS;
