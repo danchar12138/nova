@@ -154,6 +154,33 @@ float3 ptReferenceEnvironmentDirect(RtScene sc, BsdfInputs directBsdf, BsdfInput
     DirectMedium surface = {};
     return evalRayDirect(sc, directBsdf, h, l, radiance, 1e30, rng, surface) * (mis / max(lightPdf, 1e-8));
 }
+
+float3 ptReferenceEnvironmentEscape(RtScene sc, float3 sky, float3 dir, float pathPdf, float scale)
+{
+    if (pathPdf > 0.0)
+    {
+        EnvData env = sc.env[0];
+        float mis = refEnvPowerHeuristic(pathPdf, refEnvPdf(sc.referenceEnvironment, env, dir));
+        sky -= refEnvRadiance(sc.referenceEnvironment, env, dir) * (scale * (1.0 - mis));
+    }
+    return sky;
+}
+
+#ifdef NOVA_REFERENCE_FOG
+float3 ptReferenceEnvironmentScatter(RtScene sc, float3 origin, float3 axis, inout Rng rng)
+{
+    if (sc.fog.ambientScale <= 0.0)
+        return 0.0;
+    float3 l, radiance;
+    float lightPdf;
+    if (!refEnvSample(sc.referenceEnvironment, sc.env[0], rng, l, radiance, lightPdf) || occluded(sc, origin, l, 1e30, rng))
+        return 0.0;
+    float phasePdf = referenceFogPhase(sc.fog.anisotropy, dot(axis, l));
+    float mis = refEnvPowerHeuristic(lightPdf, phasePdf);
+    float tr = referenceFogTransmittance(sc.fog, origin, l, 1e30, false, rng);
+    return radiance * (sc.fog.ambientScale * tr * phasePdf * mis / max(lightPdf, 1e-8));
+}
+#endif
 #endif
 
 /// Samples the next direction at a surface (view vector `v`) from the mixture of the base specular lobe, the coat lobe and the diffuse lobe (with the
@@ -411,7 +438,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
     // Caustics of the path tracers (Q11, ADR 0033): the shadow rays of next event estimation cannot reach the sun through glass, so a path whose last event was a
     // refraction counts the sun's disc when it escapes into it (the photon map of the hybrid mode does that job where it is on: sc.env[0].caustic).
     bool sunByHit = false;
-    float previousBsdfPdf = 0.0;
+    float previousEnvironmentPdf = 0.0;
     const bool sunHits = f.sunRadiance.w > 0.0 && !causticMapOn(sc);
     bool sawDiffuse = false;   // a vertex that is not a caster came before: what a caster there reflects is in the caustic map
     uint step = 0;                                   // every scattering event; `bounce` only counts those that use up the budget
@@ -481,7 +508,6 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         throughput *= referenceFogTransmittance(sc.fog, origin, dir, eventT, true, rng);
         if (eventT < limit)
         {
-            previousBsdfPdf = 0.0; // the last event is now a scatter, with no competing surface NEE
             if (inMedium)
                 throughput *= exp(-sigmaA * eventT);
             throughput *= scatterAlbedo;
@@ -491,6 +517,9 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             BsdfInputs phase = {};
             phase.n = dir;
             radiance += throughput * directLightEx(sc, phase, vertex, f, rng, false, false, true);
+#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
+            radiance += throughput * ptReferenceEnvironmentScatter(sc, origin, phase.n, rng);
+#endif
             if (bounce == maxBounces)
             {
                 // A terminal scatter still sees the attenuated, visible sky. HG sampling cancels its own PDF.
@@ -507,7 +536,12 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
                         sky *= referenceAtmosphereTransmittance(sc.air, origin, dir, 1e30);
                         radiance += throughput * sky * (tr * sc.fog.ambientScale);
 #else
-                        radiance += throughput * skyLight(sc, f, dir) * (tr * sc.fog.ambientScale);
+                        float3 sky = skyLight(sc, f, dir) * sc.fog.ambientScale;
+#ifdef NOVA_REFERENCE_ENVIRONMENT
+                        float phasePdf = referenceFogPhase(sc.fog.anisotropy, dot(phase.n, dir));
+                        sky = ptReferenceEnvironmentEscape(sc, sky, dir, phasePdf, sc.fog.ambientScale);
+#endif
+                        radiance += throughput * sky * tr;
 #endif
                     }
                 }
@@ -516,6 +550,9 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             if (!ptSurvives(step, throughput, rng))
                 break;
             dir = referenceFogScatter(sc.fog.anisotropy, dir, rng);
+#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
+            previousEnvironmentPdf = referenceFogPhase(sc.fog.anisotropy, dot(phase.n, dir));
+#endif
             fromFog = true;
             sawDiffuse = true;
             sunByHit = false;
@@ -567,16 +604,14 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
 #else
             float3 sky = step == 0 && cameraRay ? backgroundColor(sc, f, dir) : skyLight(sc, f, dir);
 #endif
+            float skyScale = 1.0;
 #ifdef NOVA_REFERENCE_FOG
             if (fromFog)
-                sky *= sc.fog.ambientScale;
+                skyScale = sc.fog.ambientScale;
 #endif
+            sky *= skyScale;
 #if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
-            if (previousBsdfPdf > 0.0)
-            {
-                float envMis = refEnvPowerHeuristic(previousBsdfPdf, refEnvPdf(sc.referenceEnvironment, sc.env[0], dir));
-                sky -= refEnvRadiance(sc.referenceEnvironment, sc.env[0], dir) * (1.0 - envMis);
-            }
+            sky = ptReferenceEnvironmentEscape(sc, sky, dir, previousEnvironmentPdf, skyScale);
 #endif
             radiance += throughput * sky;
             if (sunHits && sunByHit)
@@ -595,7 +630,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
 #ifdef NOVA_REFERENCE_FOG
         fromFog = false;
 #endif
-        previousBsdfPdf = 0.0; // the previous proposal cannot reach the environment through another vertex
+        previousEnvironmentPdf = 0.0; // the previous proposal cannot reach the environment through another vertex
         if (step == 0)
             firstHitT = hit.t;
         if (inMedium)
@@ -629,7 +664,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             float3 sampleDir = cosineHemisphere(float2(nextFloat(rng), nextFloat(rng)));
             dir = tangent * sampleDir.x + bitangent * sampleDir.y + normal * sampleDir.z;
             origin = offsetOrigin(h.position, normal);
-            previousBsdfPdf = 0.0;
+            previousEnvironmentPdf = 0.0;
             sawDiffuse = true;
             sunByHit = false;  // the directional light was sampled above
             if (!ptSurvives(step, throughput, rng))
@@ -705,7 +740,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         bool smoothBounce = !sssEvent && freeBounce && (dielectric || dot(l, reflect(-v, h.s.normal)) > 0.99);
 #if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
         if (!dielectric && !sssEvent && ptReferenceEnvironmentNeeEligible(sc, bs, h))
-            previousBsdfPdf = sampledBsdfPdf;
+            previousEnvironmentPdf = sampledBsdfPdf;
 #endif
         if (atLimit && !smoothBounce)
         {

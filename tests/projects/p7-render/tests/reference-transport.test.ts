@@ -29,7 +29,7 @@ function decodeHalf(bits: number): number {
     return exponent ? sign * (1 + fraction) * 2 ** (exponent - 15) : sign * fraction * 2 ** -14;
 }
 
-type Capture = Pick<ReturnType<typeof fixture>, "renderer" | "scene" | "camera">;
+type Capture = { renderer: Renderer; scene: Scene; camera: PerspectiveCamera | OrthographicCamera };
 
 async function measure(f: Capture, name: string, expected: readonly number[], tolerance: number): Promise<number> {
     f.renderer.render(f.scene, f.camera);
@@ -59,7 +59,7 @@ function sample(f: Capture, spp: number, offset = 0) {
     f.renderer.reference.sampleOffset = offset;
 }
 
-function integrateEnvironmentDiffuse(pixels: Float32Array, width: number, height: number, rotation = 0, opticalDepth = 0): number[] {
+function integrateEnvironment(pixels: Float32Array, width: number, height: number, rotation: number, transport: (cosine: number) => number): number[] {
     const sampleChannel = (u: number, v: number, channel: number): number => {
         const px = u * width - 0.5, py = v * height - 0.5;
         const x0 = Math.floor(px), y0 = Math.floor(py), tx = px - x0, ty = py - y0;
@@ -75,10 +75,10 @@ function integrateEnvironmentDiffuse(pixels: Float32Array, width: number, height
         const theta = (y + 0.5) * dTheta, sinTheta = Math.sin(theta), cosTheta = Math.cos(theta);
         for (let x = 0; x < phiSteps; x++) {
             const phi = ((x + 0.5) / phiSteps - 0.5) * 2 * Math.PI;
-            const cosSurface = -Math.cos(phi + rotation) * sinTheta;
-            if (cosSurface <= 0) continue;
+            const cosine = -Math.cos(phi + rotation) * sinTheta;
+            const weight = transport(cosine) * sinTheta * dTheta * dPhi;
+            if (weight === 0) continue;
             const u = (x + 0.5) / phiSteps, v = (y + 0.5) / thetaSteps;
-            const weight = cosSurface * Math.exp(-opticalDepth / cosSurface) * sinTheta * dTheta * dPhi / Math.PI;
             for (let c = 0; c < 3; c++) energy[c] = energy[c]! + sampleChannel(u, v, c) * weight;
         }
     }
@@ -250,7 +250,7 @@ describe("reference environment importance sampling", () => {
             f.scene.environmentIntensity = 1;
             f.scene.add(new Mesh(new PlaneGeometry(0.08, 0.04), new MeshPhysicalMaterial({ color: 0xffffff, roughness: 1, specularIntensity: 0 })));
             f.renderer.reference.maxBounces = 1;
-            const expected = integrateEnvironmentDiffuse(pixels, width, height, rotation);
+            const expected = integrateEnvironment(pixels, width, height, rotation, (cosine) => Math.max(0, cosine) / Math.PI);
             sample(f, 32, 24576);
             const coarse = await measure(f, "narrow HDR environment, coarse", expected, Number.POSITIVE_INFINITY);
             sample(f, 2048, 32768);
@@ -265,7 +265,8 @@ describe("reference environment importance sampling", () => {
             f.renderer.fog.add(new FogVolume({ position: [0, 0, 0.08], size: [20, 20, thickness], density, edge: 0, color: [0, 0, 0] }));
             f.renderer.reference.fog = f.renderer.fog;
             const cameraCosine = 1 / Math.hypot(1, Math.SQRT2 * Math.tan(Math.PI / 30));
-            const attenuated = integrateEnvironmentDiffuse(pixels, width, height, rotation, density * thickness)
+            const attenuated = integrateEnvironment(pixels, width, height, rotation,
+                (cosine) => cosine > 0 ? cosine * Math.exp(-density * thickness / cosine) / Math.PI : 0)
                 .map((value) => value * Math.exp(-density * thickness / cameraCosine));
             const tolerance = Math.max(...attenuated) * 0.12;
             f.renderer.reference.maxBounces = 0;
@@ -652,12 +653,58 @@ describe("reference fog transport", () => {
         }
     });
 
+    it("converges the single scatter of a narrow HDR source in a homogeneous slab", async () => {
+        const f = fixture();
+        const { scene, renderer } = f;
+        scene.remove(...scene.children);
+        const offAxis = blocker(-1.4);
+        offAxis.position.x = 10;
+        scene.add(offAxis);
+        const camera = new OrthographicCamera(-0.002, 0.002, 0.002, -0.002, 0.01, 10);
+        camera.position.z = 0.5;
+        const capture = { scene, renderer, camera };
+        const width = 128, height = 64;
+        const pixels = new Float32Array(width * height * 4);
+        for (let i = 3; i < pixels.length; i += 4) pixels[i] = 1;
+        pixels.set([10000, 5000, 2500], 39 * width * 4);
+        const environment = new Texture(pixels, width, height, "rgba32f");
+        environment.mapping = "equirectangular";
+        environment.generateMipmaps = false;
+        scene.environment = environment;
+        scene.environmentIntensity = 1;
+        const density = 0.6, thickness = 0.4, anisotropy = -0.4;
+        const albedo: [number, number, number] = [0.7, 0.8, 0.9];
+        renderer.fog.enabled = true;
+        renderer.fog.density = 0;
+        renderer.fog.anisotropy = anisotropy;
+        renderer.fog.add(new FogVolume({ position: [0, 0, -0.8], size: [20, 20, thickness], edge: 0, density, color: albedo }));
+        renderer.reference.fog = renderer.fog;
+        renderer.reference.maxBounces = 0;
+        // The bright texel and its bilinear support are all on the camera side of the slab.
+        // Both prefixes run from its front face to the event: z for the camera and z/cosine for the sky ray.
+        const expected = integrateEnvironment(pixels, width, height, 0, (cosine) => {
+            if (cosine <= 0) return 0;
+            const k = 1 + 1 / cosine;
+            const phase = (1 - anisotropy ** 2) / (4 * Math.PI * (1 + anisotropy ** 2 + 2 * anisotropy * cosine) ** 1.5);
+            return phase * -Math.expm1(-density * thickness * k) / k;
+        }).map((value, c) => value * albedo[c]!);
+        try {
+            sample(capture, 32768, 196608);
+            await measure(capture, "narrow HDR terminal fog scatter", expected, 0.06 * Math.max(...expected));
+            renderer.fog.ambientScale = 0.25;
+            await measure(capture, "narrow HDR terminal fog scatter scaled", expected.map((value) => value * 0.25), 0.015 * Math.max(...expected));
+        } finally {
+            renderer.dispose();
+        }
+    });
+
     it("counts escaped environment light once and blocks it inside a sealed room", async () => {
         const f = fixture();
         const { renderer, camera, scene } = f;
         scene.remove(...scene.children);
         scene.background = new Color(0xffffff);
-        scene.add(new AmbientLight(0xffffff, Math.PI));
+        const ambient = new AmbientLight(0xffffff, Math.PI);
+        scene.add(ambient);
         // Keep a traced surface away from the paths; later add a closed black room.
         const offAxis = blocker(-1.4);
         offAxis.position.x = 10;
@@ -686,6 +733,18 @@ describe("reference fog transport", () => {
             await measure(f, "fog sealed room multiple scattering", zero, 0.001);
             renderer.reference.maxBounces = 0;
             await measure(f, "fog sealed room terminal scatter", zero, 0.001);
+
+            scene.remove(ambient, room);
+            const environment = new Texture(new Float32Array(32 * 16 * 4).fill(1), 32, 16, "rgba32f");
+            environment.mapping = "equirectangular";
+            environment.generateMipmaps = false;
+            scene.environment = environment;
+            scene.environmentIntensity = 1;
+            sample(f, 16384, 262144);
+            renderer.reference.maxBounces = 5;
+            await measure(f, "fog unit HDR multiple scattering", [1, 1, 1], 0.004);
+            scene.add(room);
+            await measure(f, "fog sealed room HDR multiple scattering", zero, 0.001);
         } finally {
             renderer.dispose();
         }

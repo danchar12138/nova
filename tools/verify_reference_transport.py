@@ -232,6 +232,31 @@ def fog(mi, light):
     return render(mi, origin=[0, 0, 0.5], fov=2, depth=2, spp=8192, shapes=shapes)
 
 
+def hdr_fog_scatter(mi):
+    """Single-scattering radiance through a slab lit by the Nova test's narrow HDR texel."""
+    import numpy as np
+
+    transform = mi.ScalarTransform4f
+    # Mitsuba aligns latitude rows to the poles, while Nova centers each texel.
+    # Subdivide the latitude grid so the center and both slopes of the tent coincide.
+    # The longitude conventions differ by half a turn.
+    pixels = np.zeros((129, 128, 3), dtype=np.float32)
+    pixels[78:81, 64, :] = np.array([0.5, 1.0, 0.5])[:, None] * [10000, 5000, 2500]
+    scene = mi.load_dict({
+        "type": "scene", "integrator": {"type": "volpath", "max_depth": 2},
+        "sensor": {"type": "orthographic", "to_world": transform.look_at(origin=[0, 0, 0.5], target=[0, 0, -1], up=[0, 1, 0])
+                   @ transform.scale([0.002, 0.002, 1]),
+                   "film": {"type": "hdrfilm", "width": 16, "height": 16, "pixel_format": "rgb", "rfilter": {"type": "box"}},
+                   "sampler": {"type": "independent"}},
+        "sky": {"type": "envmap", "bitmap": mi.Bitmap(pixels)},
+        "slab": {"type": "cube", "to_world": transform.translate([0, 0, -0.8]) @ transform.scale([10, 10, 0.2]),
+                 "bsdf": {"type": "null"}, "interior": {"type": "homogeneous", "sigma_t": 0.6, "albedo": rgb([0.7, 0.8, 0.9]),
+                                                           "phase": {"type": "hg", "g": -0.4}}},
+    })
+    images = [mi.render(scene, seed=seed, spp=8192).numpy().mean(axis=(0, 1)) for seed in (7, 41, 57, 81)]
+    return np.mean(images, axis=0).tolist()
+
+
 def fog_sky(mi, sealed):
     transform = mi.ScalarTransform4f
     shapes = {
@@ -304,6 +329,9 @@ def main():
             rows, trials = water_caustic(mi, measurements, angle)
             comparisons.extend(rows)
             water_trials[angle] = trials
+        if not args.water_caustic_only:
+            hdr_scatter = hdr_fog_scatter(mi)
+            open_sky, sealed_sky = fog_sky(mi, False), fog_sky(mi, True)
         for name, independent in [] if args.water_caustic_only else [
             ("unit sky, fine", leaf(mi)),
             ("water slab 0.15 m", water(mi, 0.15, False)),
@@ -313,8 +341,12 @@ def main():
             ("fog forward scatter", fog(mi, "forward")),
             ("fog isotropic scatter", fog(mi, "isotropic")),
             ("fog overlapping colored scattering", fog(mi, "mixed")),
-            ("fog unit sky multiple scattering", fog_sky(mi, False)),
-            ("fog sealed room multiple scattering", fog_sky(mi, True)),
+            ("fog unit sky multiple scattering", open_sky),
+            ("fog sealed room multiple scattering", sealed_sky),
+            ("narrow HDR terminal fog scatter", hdr_scatter),
+            ("narrow HDR terminal fog scatter scaled", [channel * 0.25 for channel in hdr_scatter]),
+            ("fog unit HDR multiple scattering", open_sky),
+            ("fog sealed room HDR multiple scattering", sealed_sky),
             ("height fog crossing camera and sun", height_fog(mi, "surface")),
             ("height fog descending single scatter", height_fog(mi, "down")),
             ("height fog sky single scatter", height_fog(mi, "up")),
