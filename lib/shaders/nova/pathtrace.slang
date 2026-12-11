@@ -39,8 +39,11 @@ struct Params
 #ifdef NOVA_CINEMA_CAMERA
     DescriptorHandle<StructuredBuffer<float4>> cinemaLens;
 #endif
-#if defined(NOVA_REFERENCE_CAMERA_MEDIUM) || defined(NOVA_REFERENCE_FOG)
-    DescriptorHandle<StructuredBuffer<float4>> mediumData;
+#ifdef NOVA_REFERENCE_CAMERA_MEDIUM
+    DescriptorHandle<StructuredBuffer<float4>> cameraMediumData;
+#endif
+#ifdef NOVA_REFERENCE_FOG
+    DescriptorHandle<StructuredBuffer<float4>> fogData;
 #endif
 #ifdef NOVA_REFERENCE_ATMOSPHERE
     DescriptorHandle<StructuredBuffer<AtmosphereData>> atmosphereData;
@@ -59,7 +62,8 @@ float3 tracePath(RtScene sc, float3 origin, float3 dir, inout Rng rng, FrameData
     SamplerState dfgSampler = p.linearClamp;
     float firstHit;
 #ifdef NOVA_REFERENCE_CAMERA_MEDIUM
-    return ptPath(sc, origin, dir, rng, f, p.maxBounces, true, dfgTable, dfgSampler, NoCache(), firstHit, ptAbsorption(p.mediumData[0].rgb, p.mediumData[0].w));
+    float4 cameraMedium = p.cameraMediumData[0];
+    return ptPath(sc, origin, dir, rng, f, p.maxBounces, true, dfgTable, dfgSampler, NoCache(), firstHit, ptAbsorption(cameraMedium.rgb, cameraMedium.w));
 #else
     return ptPath(sc, origin, dir, rng, f, p.maxBounces, true, dfgTable, dfgSampler, NoCache(), firstHit);
 #endif
@@ -91,16 +95,7 @@ void main(uint3 id : SV_DispatchThreadID)
     sc.referenceEnvironment.size = max(uint2(1, 1), uint2(ceil(float2(sourceWidth, sourceHeight) / scale)));
 #endif
 #ifdef NOVA_REFERENCE_FOG
-    sc.fog.data = p.mediumData;
-    float4 fog = p.mediumData[1];
-    sc.fog.count = uint(fog.x);
-    sc.fog.anisotropy = fog.y;
-    sc.fog.sunScale = fog.z;
-    sc.fog.ambientScale = fog.w;
-#ifdef NOVA_REFERENCE_HEIGHT_FOG
-    sc.fog.height = p.mediumData[2].xyz;
-    sc.fog.heightAlbedo = p.mediumData[3].rgb;
-#endif
+    sc.fog = loadReferenceFog(p.fogData);
 #endif
     float exposure = f.environment.w;
     float3 sum = float3(0, 0, 0);

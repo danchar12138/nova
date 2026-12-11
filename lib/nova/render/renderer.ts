@@ -254,7 +254,7 @@ export class Renderer {
     readonly caustics = new Caustics();
     private causticWanted = false;
     private causticEmitters = false;
-    private causticKey = Number.NaN;
+    private causticKey = "";
     private causticIdle = 0;
     /** ReSTIR GI: spatiotemporal reuse of the indirect bounce in `mode=hybrid` and `mode=pt` (ADR 0028). */
     readonly restirGi = new RestirGi();
@@ -1710,10 +1710,6 @@ export class Renderer {
     /** Reference mode: adds samples to the path traced image (which is written to `hdr`, ready for tone mapping). */
     private runReference(): void {
         if (this.modeName !== "reference") return;
-        const fog = this.reference.fog;
-        if (fog?.enabled && this.causticEmitters && (fog.density > 0 || fog.fogVolumes.some((volume) => volume.enabled && volume.density > 0))) {
-            throw new NovaError("NV-RENDER-0001", "reference fog needs the caustic photon map disabled (renderer.caustics.enabled = false)");
-        }
         this.ensureDfg();
         this.environments.build();
         this.updateAccel();
@@ -1798,14 +1794,19 @@ export class Renderer {
         if (!live) return;
         this.ensureDfg();
         this.environments.build();
+        const fog = reference ? this.reference.prepareFog() : null;
         if (reference) {
+            if (fog?.scatters) {
+                throw new NovaError("NV-RENDER-0001", "reference scattering fog needs the caustic photon map disabled (renderer.caustics.enabled = false)");
+            }
             this.updateAccel();
-            if (this.referenceKey !== this.causticKey) { this.causticKey = this.referenceKey; this.caustics.reset(); }
+            const key = `${this.referenceKey}/${fog?.key ?? ""}`;
+            if (key !== this.causticKey) { this.causticKey = key; this.caustics.reset(); }
         }
         this.caustics.run({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
             dfg: this.dfg, linearClamp: this.linearClamp, tlas: this.accel.tlas,
-        }, this.frameIndex);
+        }, this.frameIndex, fog);
     }
 
     /** Whether the radiance cache feeds the path tracer this frame. */

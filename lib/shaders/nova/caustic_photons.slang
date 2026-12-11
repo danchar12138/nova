@@ -11,6 +11,9 @@ import nova.rtscene;
 import nova.ptcore;
 import nova.specchain;
 import nova.caustic;
+#ifdef NOVA_REFERENCE_FOG
+import nova.refmedium;
+#endif
 
 struct Params
 {
@@ -33,6 +36,9 @@ struct Params
     uint frameCounter;
     uint maxSteps;
     uint pad;
+#ifdef NOVA_REFERENCE_FOG
+    DescriptorHandle<StructuredBuffer<float4>> fogData;
+#endif
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -134,6 +140,13 @@ void main(uint3 id : SV_DispatchThreadID)
     flux /= float(p.photons) * density;
 
     float3 thr = float3(1, 1, 1);
+#ifdef NOVA_REFERENCE_FOG
+    ReferenceFog fog = loadReferenceFog(p.fogData);
+    sc.fog = fog;
+    // The emission plane only bounds geometry. Fog on the sun side of it still attenuates the incoming light.
+    if (!isLocal)
+        thr *= referenceFogTransmittance(fog, origin, -dir, 1e30, false, rng);
+#endif
     bool inMedium = false;
     float3 sigmaA = float3(0, 0, 0);
     float pathLength = 0.0;
@@ -143,6 +156,9 @@ void main(uint3 id : SV_DispatchThreadID)
         if (!traceClosest(sc, origin, dir, 1e30, rng, hit))
             return;
         pathLength += hit.t;
+#ifdef NOVA_REFERENCE_FOG
+        thr *= referenceFogTransmittance(fog, origin, dir, hit.t, false, rng);
+#endif
         if (inMedium)
             thr *= exp(-sigmaA * hit.t);
         SurfaceHit h = shadeAt(sc, hit, dir);

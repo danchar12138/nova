@@ -20,9 +20,25 @@ struct ReferenceFog
 #endif
 };
 
+ReferenceFog loadReferenceFog(DescriptorHandle<StructuredBuffer<float4>> data)
+{
+    ReferenceFog fog;
+    fog.data = data;
+    float4 header = data[0];
+    fog.count = uint(header.x);
+    fog.anisotropy = header.y;
+    fog.sunScale = header.z;
+    fog.ambientScale = header.w;
+#ifdef NOVA_REFERENCE_HEIGHT_FOG
+    fog.height = data[1].xyz;
+    fog.heightAlbedo = data[2].rgb;
+#endif
+    return fog;
+}
+
 FogVolumeData referenceFogVolume(ReferenceFog fog, uint index)
 {
-    uint i = 4u + 5u * index;
+    uint i = 3u + 5u * index;
     FogVolumeData v;
     v.row0 = fog.data[i];
     v.row1 = fog.data[i + 1u];

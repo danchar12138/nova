@@ -77,6 +77,16 @@ def water_caustic(mi, measurements, angle):
         shifted = transform.translate([0, -2, 0]) @ slab["to_world"]
         for name in ("blocked", "absorbing"):
             scenes[f"{name}_edge"] = mi.load_dict({**scene, "slab": {**cases[name]["slab"], "to_world": shifted}})
+        def fog(z, thickness, density):
+            return {"type": "cube", "to_world": transform.translate([0, 0, z]) @ transform.scale([2, 2, thickness / 2]),
+                    "bsdf": {"type": "null"}, "interior": {"type": "homogeneous", "sigma_t": density, "albedo": 0.0}}
+
+        upstream_sensor = transform.look_at(origin=[0, 0, 6.2], target=[0, 0, 0], up=[0, 1, 0]) @ transform.scale([0.25, 0.25, 1])
+        fog_scene = {**scene, "sensor": {**scene["sensor"], "to_world": upstream_sensor},
+                     "target": {**scene["target"], "to_world": transform.translate([0, 0, -1.9]) @ transform.scale([2, 2, 1])},
+                     **cases["absorbing"], "integrator": {"type": "volpath", "max_depth": 24}, "upstream": fog(5.6, 0.5, 0.4)}
+        scenes["fog_upstream"] = mi.load_dict(fog_scene)
+        scenes["fog_both"] = mi.load_dict({**fog_scene, "downstream": fog(-0.9, 0.4, 0.5)})
     trials = []
     for seed in (7, 19, 31, 43):
         captures = {name: mi.render(model, seed=seed, spp=16384).numpy() for name, model in scenes.items()}
@@ -85,6 +95,8 @@ def water_caustic(mi, measurements, angle):
                  "unabsorbed": (means["clear"] / means["air"]).tolist(),
                  "absorption": (means["absorbing"] / means["clear"]).tolist(), "blocked": means["blocked"].tolist()}
         if angle == 0:
+            for name in ("fog_both", "fog_upstream"):
+                trial[name] = (means[name] / means["air"]).tolist()
             for name in ("blocked", "absorbing"):
                 for band, pixels in (("outside", slice(2, 6)), ("inside", slice(10, 14))):
                     sample = captures[f"{name}_edge"][pixels, 2:14]
@@ -99,6 +111,8 @@ def water_caustic(mi, measurements, angle):
         bands = measurements["water caustic boundary bands"]
         pairs.update({"blocked_outside": bands["shadowOutside"], "blocked_inside": bands["shadowInside"],
                       "absorbing_outside": bands["transmittedOutside"], "absorbing_inside": bands["transmittedInside"]})
+        medium = measurements["water caustic absorbing fog"]
+        pairs.update({"fog_both": medium["both"], "fog_upstream": medium["upstream"]})
     for quantity, nova in pairs.items():
         values = np.array([trial[quantity] for trial in trials])
         mean = values.mean(axis=0)

@@ -25,6 +25,14 @@ export interface ReferenceInputs {
     environment?: ReferenceEnvironmentInputs;
 }
 
+/** @internal Shared fog bindings for the offline camera and photon passes. */
+export interface ReferenceFogInputs {
+    data: GpuBuffer;
+    key: string;
+    height: boolean;
+    scatters: boolean;
+}
+
 /**
  * Settings and state of the reference path tracer (`renderer.reference`).
  *
@@ -64,7 +72,7 @@ export class ReferenceTracer {
      * renderer.fog.heightFalloff = 0.1; // in 1/m above the base; below it density stays constant
      * renderer.fog.add(new FogVolume({ edge: 0, density: 0.15, size: [4, 2, 8] }));
      * renderer.reference.fog = renderer.fog;
-     * renderer.caustics.enabled = false;
+     * renderer.caustics.enabled = false; // scattering fog uses camera paths
      */
     fog: VolumetricFog | null = null;
     /** Optional thin-lens camera basis, radius/focus and centered shutter translation (all lengths in metres). */
@@ -78,9 +86,11 @@ export class ReferenceTracer {
     private lastKey = Number.NaN;
     private lastLens = "";
     private lastIntegrator = "";
-    // camera absorption, fog header, height profile, height albedo, then five float4 rows per local volume.
-    private readonly mediumData = new Float32Array(16 + MAX_FOG_VOLUMES * FOG_VOLUME_FLOATS);
-    private mediumBuffer: GpuBuffer | null = null;
+    // Fog header, height profile, height albedo, then five float4 rows per local volume.
+    private readonly fogData = new Float32Array(12 + MAX_FOG_VOLUMES * FOG_VOLUME_FLOATS);
+    private cameraMediumBuffer: GpuBuffer | null = null;
+    private fogBuffer: GpuBuffer | null = null;
+    private uploadedFog = "";
     private lensBuffer: GpuBuffer | null = null;
     private spf = 1;
     private lastTimingFrame = 0;
@@ -96,7 +106,7 @@ export class ReferenceTracer {
         return rayTracingSupported();
     }
 
-    private packReferenceFog(): Float32Array | null {
+    private packReferenceFog(): { packed: Float32Array; height: boolean; scatters: boolean } | null {
         const fog = this.fog;
         if (!fog?.enabled) return null;
         const volumes = fog.fogVolumes.filter((volume) => volume.enabled && volume.density !== 0);
@@ -106,15 +116,15 @@ export class ReferenceTracer {
             Math.abs(Math.fround(fog.anisotropy)) >= 1 || fog.sunScale < 0 || fog.ambientScale < 0) {
             throw new NovaError("NV-RENDER-0001", "reference fog requires anisotropy in (-1, 1) and finite non-negative sun/ambient scales");
         }
-        this.mediumData.set([volumes.length, fog.anisotropy, fog.sunScale, fog.ambientScale], 4);
+        this.fogData.set([volumes.length, fog.anisotropy, fog.sunScale, fog.ambientScale]);
         if (fog.density !== 0) {
             if (![fog.density, fog.heightFalloff, fog.baseHeight, ...fog.albedo].every(finite) ||
                 fog.density < 0 || fog.heightFalloff < 0 || fog.albedo.some((value) => value < 0 || value > 1)) {
                 throw new NovaError("NV-RENDER-0001", "reference height fog requires a finite base height, non-negative extinction/falloff and albedo in 0..1");
             }
-            this.mediumData.set([fog.density, fog.heightFalloff, fog.baseHeight, 0, ...fog.albedo, 0], 8);
+            this.fogData.set([fog.density, fog.heightFalloff, fog.baseHeight, 0, ...fog.albedo, 0], 4);
         } else {
-            this.mediumData.fill(0, 8, 16);
+            this.fogData.fill(0, 4, 12);
         }
         for (const [index, volume] of volumes.entries()) {
             if ((volume.shape !== "box" && volume.shape !== "ellipsoid") || volume.density < 0 || volume.edge < 0 || volume.edge > 1 ||
@@ -122,11 +132,28 @@ export class ReferenceTracer {
                 volume.size.some((length) => length <= 0) || volume.color.some((value) => value < 0 || value > 1)) {
                 throw new NovaError("NV-RENDER-0001", `reference fog volume ${index} requires a finite box or ellipsoid, positive size, non-negative density and albedo/edge in 0..1`);
             }
-            packFogVolume(volume, this.mediumData, 16 + FOG_VOLUME_FLOATS * index);
+            packFogVolume(volume, this.fogData, 12 + FOG_VOLUME_FLOATS * index);
         }
-        const packed = this.mediumData.subarray(4, 16 + FOG_VOLUME_FLOATS * volumes.length);
+        const packed = this.fogData.subarray(0, 12 + FOG_VOLUME_FLOATS * volumes.length);
         if (!packed.every(Number.isFinite)) throw new NovaError("NV-RENDER-0001", "reference fog transform overflows float32");
-        return packed;
+        const height = this.fogData[4]! > 0;
+        const scatters = (height && fog.albedo.some((channel) => channel > 0)) ||
+            volumes.some((volume) => volume.color.some((channel) => channel > 0));
+        return { packed, height, scatters };
+    }
+
+    /** @internal Packs the same extinction parameters for camera and photon rays. */
+    prepareFog(): ReferenceFogInputs | null {
+        const fog = this.packReferenceFog();
+        if (!fog) return null;
+        const key = fog.packed.join(",");
+        this.fogBuffer ??= createBuffer({ size: this.fogData.byteLength, stride: 16,
+            usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova reference fog" });
+        if (this.uploadedFog !== key) {
+            this.uploadedFog = key;
+            this.fogBuffer.write(fog.packed);
+        }
+        return { data: this.fogBuffer, key, height: fog.height, scatters: fog.scatters };
     }
 
     /**
@@ -142,10 +169,10 @@ export class ReferenceTracer {
         const defines = [...detailDefines];
         if (inputs.atmosphere) defines.push("NOVA_REFERENCE_ATMOSPHERE");
         if (inputs.environment) defines.push("NOVA_REFERENCE_ENVIRONMENT");
-        const fog = this.packReferenceFog();
+        const fog = this.prepareFog();
         if (fog) {
             defines.push("NOVA_REFERENCE_FOG");
-            if (this.mediumData[8]! > 0) defines.push("NOVA_REFERENCE_HEIGHT_FOG");
+            if (fog.height) defines.push("NOVA_REFERENCE_HEIGHT_FOG");
         }
         if (lens) defines.push("NOVA_CINEMA_CAMERA");
         if (medium) defines.push("NOVA_REFERENCE_CAMERA_MEDIUM");
@@ -170,12 +197,11 @@ export class ReferenceTracer {
             this.lensBuffer ??= createBuffer({ size: 48, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova cinema camera" });
             this.lensBuffer.write(new Float32Array([...lens.right, ...lens.up, ...lens.travel]));
         }
-        const integrator = `${variant}/${this.sampleOffset}/${this.maxBounces}/${this.maxRadiance}/${attenuation.join(",")}/${fog?.join(",") ?? ""}/${inputs.atmosphere?.key ?? ""}/${inputs.environment?.key ?? ""}`;
-        if ((medium || fog) && (integrator !== this.lastIntegrator || !this.mediumBuffer)) {
-            this.mediumBuffer ??= createBuffer({ size: this.mediumData.byteLength, stride: 16,
-                usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova reference media" });
-            this.mediumData.set(attenuation);
-            this.mediumBuffer.write(this.mediumData);
+        const integrator = `${variant}/${this.sampleOffset}/${this.maxBounces}/${this.maxRadiance}/${attenuation.join(",")}/${fog?.key ?? ""}/${inputs.atmosphere?.key ?? ""}/${inputs.environment?.key ?? ""}`;
+        if (medium && (integrator !== this.lastIntegrator || !this.cameraMediumBuffer)) {
+            this.cameraMediumBuffer ??= createBuffer({ size: 16, stride: 16,
+                usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova reference camera medium" });
+            this.cameraMediumBuffer.write(new Float32Array(attenuation));
         }
         if (key !== this.lastKey || lensKey !== this.lastLens || integrator !== this.lastIntegrator) {
             this.lastKey = key;
@@ -195,7 +221,8 @@ export class ReferenceTracer {
             linearClamp: inputs.linearClamp, accum: this.accum.uav, output: output.uav, tlas: accel.tlas, size,
             firstSample: this.samples, sampleCount: n, sampleOffset: this.sampleOffset, maxBounces: this.maxBounces, maxRadiance: this.maxRadiance,
             ...(lens ? { cinemaLens: this.lensBuffer! } : {}),
-            ...(medium || fog ? { mediumData: this.mediumBuffer! } : {}),
+            ...(medium ? { cameraMediumData: this.cameraMediumBuffer! } : {}),
+            ...(fog ? { fogData: fog.data } : {}),
             ...(inputs.atmosphere ? { atmosphereData: inputs.atmosphere.data } : {}),
             ...(inputs.environment ? { referenceEnvironment: inputs.environment.source, environmentCdf: inputs.environment.cdf } : {}),
         }, [size[0], size[1]]);
@@ -223,8 +250,11 @@ export class ReferenceTracer {
         this.accum = null;
         this.lensBuffer?.dispose();
         this.lensBuffer = null;
-        this.mediumBuffer?.dispose();
-        this.mediumBuffer = null;
+        this.cameraMediumBuffer?.dispose();
+        this.cameraMediumBuffer = null;
+        this.fogBuffer?.dispose();
+        this.fogBuffer = null;
+        this.uploadedFog = "";
         holdExit(false);
     }
 }

@@ -306,6 +306,23 @@ describe("reference water transport", () => {
                 expect(Math.max(...shadowInside)).toBeLessThan(0.001);
                 expect(Math.max(...transmittedInside.map((value, c) => Math.abs(value - expectedTransmission[c]!)))).toBeLessThan(0.006);
                 expect(Math.max(...transmittedOutside.map((value) => Math.abs(value - 1)))).toBeLessThan(0.006);
+
+                // The first absorber lies upstream of the emission plane. The second lies after the water.
+                // Both miss the camera ray. Removing the second also checks that the photon history is discarded.
+                body.position.y = 0;
+                const beforeWater = new FogVolume({ position: [-6, 0, 0], size: [0.5, 4, 4], density: 0.4, edge: 0, color: [0, 0, 0] });
+                const afterWater = new FogVolume({ position: [0.5, 0, 0], size: [0.4, 4, 4], density: 0.5, edge: 0, color: [0, 0, 0] });
+                renderer.fog.enabled = true;
+                renderer.fog.density = 0;
+                renderer.fog.add(beforeWater);
+                renderer.fog.add(afterWater);
+                renderer.reference.fog = renderer.fog;
+                const both = (await readCenter()).map((value, c) => value / clear[c]!);
+                afterWater.enabled = false;
+                const upstream = (await readCenter()).map((value, c) => value / clear[c]!);
+                console.log(JSON.stringify({ name: "water caustic absorbing fog", both, upstream }));
+                expect(Math.max(...both.map((value, c) => Math.abs(value - expectedTransmission[c]! * Math.exp(-0.4))))).toBeLessThan(0.006);
+                expect(Math.max(...upstream.map((value, c) => Math.abs(value - expectedTransmission[c]! * Math.exp(-0.2))))).toBeLessThan(0.006);
             }
         } finally {
             renderer.dispose();
