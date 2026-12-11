@@ -132,9 +132,9 @@ struct CausticView
             InterlockedAdd(lost[capacity * 8u], 1u);
             return;
         }
-        // The mean area a plane with this normal has inside a voxel of edge `cell` is cell^2 / |n|_1 (exactly cell^2 for an axis aligned surface).
-        float3 an = abs(normal);
-        float area = cell * cell / max(an.x + an.y + an.z, 1.0);
+        // Lookup bins the two coordinates orthogonal to the dominant normal axis; the represented plane area is cell^2 / |n_axis|.
+        float dominantCosine = abs(normal[bucket >> 1u]);
+        float area = cell * cell / max(dominantCosine, 0.05);
         float3 e = min(power / area, float3(1e6, 1e6, 1e6));
         uint3 q = (uint3)(e * kCausticFixed + 0.5);
         RWStructuredBuffer<uint> a = accum;

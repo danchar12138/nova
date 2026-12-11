@@ -206,7 +206,7 @@ describe("reference water transport", () => {
         renderer.reference.maxBounces = 0;
         renderer.caustics.photons = 4096;
         renderer.caustics.referencePhotons = 262144;
-        renderer.caustics.referenceBurst = 16;
+        renderer.caustics.referenceBurst = 1024;
         renderer.caustics.referenceCapacity = 1 << 16;
         renderer.caustics.referenceCellSize = 0.04;
         const scene = new Scene();
@@ -228,15 +228,17 @@ describe("reference water transport", () => {
         sun.angularSize = 0.0002;
         scene.add(body, receiver, sun);
 
-        const readCenter = async (): Promise<number> => {
+        const readCenter = async (): Promise<[number, number, number]> => {
             renderer.render(scene, camera);
             const image = await renderer.sceneColor.read();
             const data = new DataView(image.data);
-            let sum = 0;
-            for (let y = 6; y < 10; y++) {
-                for (let x = 6; x < 10; x++) sum += decodeHalf(data.getUint16(y * image.rowPitch + x * 8, true));
+            const sum = [0, 0, 0];
+            for (let y = 2; y < 14; y++) {
+                for (let x = 2; x < 14; x++) {
+                    for (let c = 0; c < 3; c++) sum[c] = sum[c]! + decodeHalf(data.getUint16(y * image.rowPitch + x * 8 + c * 2, true));
+                }
             }
-            return sum / 16;
+            return sum.map((value) => value / 144) as [number, number, number];
         };
         try {
             renderer.caustics.enabled = false;
@@ -244,21 +246,29 @@ describe("reference water transport", () => {
             renderer.caustics.enabled = true;
             await readCenter();
             const transmitted = await readCenter();
+            water.attenuationColor.setRGB(1, 1, 1);
+            water.needsUpdate = true;
+            await readCenter();
+            const clearWater = await readCenter();
             renderer.caustics.enabled = false;
             scene.remove(body);
             const clear = await readCenter();
             const ior = water.ior;
             const reflectance = ((ior - 1) / (ior + 1)) ** 2;
-            const expectedTransmission = [0.7, 0.85, 0.95].reduce((sum, channel) => {
+            const expectedTransmission = [0.7, 0.85, 0.95].map((channel) => {
                 const absorption = channel ** 0.4;
-                return sum + (1 - reflectance) ** 2 * absorption / (1 - (reflectance * absorption) ** 2);
-            }, 0) / 3;
-            const measuredTransmission = transmitted / clear;
-            const analyticError = Math.abs(measuredTransmission - expectedTransmission);
-            console.log(JSON.stringify({ name: "water caustic receiver", result: "diagnostic", samples: renderer.caustics.stats.photons, blocked, transmitted, clear, measuredTransmission, expectedTransmission, analyticError, threshold: 0.006, thresholdPassed: analyticError <= 0.006 }));
-            expect(blocked).toBeLessThan(0.001);
-            expect(clear).toBeGreaterThan(0.05);
-            expect(Number.isFinite(analyticError)).toBe(true);
+                return (1 - reflectance) ** 2 * absorption / (1 - (reflectance * absorption) ** 2);
+            });
+            const expectedUnabsorbed = (1 - reflectance) / (1 + reflectance);
+            const measuredTransmission = transmitted.map((value, c) => value / clear[c]!);
+            const measuredAbsorption = transmitted.map((value, c) => value / clearWater[c]!);
+            const expectedAbsorption = expectedTransmission.map((value) => value / expectedUnabsorbed);
+            const transmissionError = Math.max(...measuredTransmission.map((value, c) => Math.abs(value - expectedTransmission[c]!)));
+            const absorptionError = Math.max(...measuredAbsorption.map((value, c) => Math.abs(value - expectedAbsorption[c]!)));
+            console.log(JSON.stringify({ name: "water caustic receiver", samples: renderer.caustics.stats.photons, blocked, transmitted, clearWater, clear, measuredTransmission, expectedTransmission, measuredAbsorption, expectedAbsorption, transmissionError, absorptionError, threshold: 0.006, thresholdPassed: transmissionError < 0.006 }));
+            expect(Math.max(...blocked)).toBeLessThan(0.001);
+            expect(Math.min(...clear)).toBeGreaterThan(0.05);
+            expect(transmissionError).toBeLessThan(0.006);
         } finally {
             renderer.dispose();
         }
