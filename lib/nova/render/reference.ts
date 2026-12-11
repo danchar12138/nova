@@ -9,6 +9,7 @@ import type { SceneAccel } from "./accel";
 import { MAX_FOG_VOLUMES, type VolumetricFog } from "./fog";
 import { FOG_VOLUME_FLOATS, packFogVolume } from "./fogpack";
 import { NovaError } from "../errors";
+import type { ReferenceAtmosphereInputs } from "./atmosphere";
 
 /** GPU resources the path tracer reads (all owned by the renderer). */
 export interface ReferenceInputs {
@@ -19,6 +20,7 @@ export interface ReferenceInputs {
     env: GpuBuffer;
     dfg: GpuTexture;
     linearClamp: GpuSampler;
+    atmosphere?: ReferenceAtmosphereInputs;
 }
 
 /**
@@ -136,6 +138,7 @@ export class ReferenceTracer {
         const lens = this.cinemaLens;
         const medium = this.cameraMedium;
         const defines = [...detailDefines];
+        if (inputs.atmosphere) defines.push("NOVA_REFERENCE_ATMOSPHERE");
         const fog = this.packReferenceFog();
         if (fog) {
             defines.push("NOVA_REFERENCE_FOG");
@@ -164,7 +167,7 @@ export class ReferenceTracer {
             this.lensBuffer ??= createBuffer({ size: 48, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova cinema camera" });
             this.lensBuffer.write(new Float32Array([...lens.right, ...lens.up, ...lens.travel]));
         }
-        const integrator = `${variant}/${this.sampleOffset}/${this.maxBounces}/${this.maxRadiance}/${attenuation.join(",")}/${fog?.join(",") ?? ""}`;
+        const integrator = `${variant}/${this.sampleOffset}/${this.maxBounces}/${this.maxRadiance}/${attenuation.join(",")}/${fog?.join(",") ?? ""}/${inputs.atmosphere?.key ?? ""}`;
         if ((medium || fog) && (integrator !== this.lastIntegrator || !this.mediumBuffer)) {
             this.mediumBuffer ??= createBuffer({ size: this.mediumData.byteLength, stride: 16,
                 usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova reference media" });
@@ -190,6 +193,7 @@ export class ReferenceTracer {
             firstSample: this.samples, sampleCount: n, sampleOffset: this.sampleOffset, maxBounces: this.maxBounces, maxRadiance: this.maxRadiance,
             ...(lens ? { cinemaLens: this.lensBuffer! } : {}),
             ...(medium || fog ? { mediumData: this.mediumBuffer! } : {}),
+            ...(inputs.atmosphere ? { atmosphereData: inputs.atmosphere.data } : {}),
         }, [size[0], size[1]]);
         this.samples += n;
         if (this.spp > 0) holdExit(true);

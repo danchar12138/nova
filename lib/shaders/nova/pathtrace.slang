@@ -11,6 +11,9 @@ import nova.rcache;
 #ifdef NOVA_REFERENCE_FOG
 import nova.refmedium;
 #endif
+#ifdef NOVA_REFERENCE_ATMOSPHERE
+import nova.atmosphere;
+#endif
 
 struct Params
 {
@@ -35,6 +38,9 @@ struct Params
 #endif
 #if defined(NOVA_REFERENCE_CAMERA_MEDIUM) || defined(NOVA_REFERENCE_FOG)
     DescriptorHandle<StructuredBuffer<float4>> mediumData;
+#endif
+#ifdef NOVA_REFERENCE_ATMOSPHERE
+    DescriptorHandle<StructuredBuffer<AtmosphereData>> atmosphereData;
 #endif
 };
 ConstantBuffer<Params> p : register(b0);
@@ -66,6 +72,9 @@ void main(uint3 id : SV_DispatchThreadID)
     sc.env = p.env;
     sc.tlas = p.tlas;
     sc.linearClamp = p.linearClamp;
+#ifdef NOVA_REFERENCE_ATMOSPHERE
+    sc.air = p.atmosphereData[0];
+#endif
 #ifdef NOVA_REFERENCE_FOG
     sc.fog.data = p.mediumData;
     float4 fog = p.mediumData[1];

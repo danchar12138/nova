@@ -11,6 +11,9 @@ import nova.rcache;
 #ifdef NOVA_REFERENCE_FOG
 import nova.refmedium;
 #endif
+#ifdef NOVA_REFERENCE_ATMOSPHERE
+import nova.refatmosphere;
+#endif
 
 /// Heitz 2018 (anisotropic form): samples a visible GGX normal for the tangent space view vector `ve` with the roughness `ax`, `ay` along x and y.
 float3 ptSampleVndfAniso(float3 ve, float ax, float ay, float2 u)
@@ -349,10 +352,60 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
     {
         HitInfo hit;
         bool hitSurface = traceClosest(sc, origin, dir, 1e30, rng, hit);
-#ifdef NOVA_REFERENCE_FOG
+#if defined(NOVA_REFERENCE_FOG) || defined(NOVA_REFERENCE_ATMOSPHERE)
         float limit = hitSurface ? hit.t : 1e30;
+#endif
+#ifdef NOVA_REFERENCE_ATMOSPHERE
+        ReferenceAtmosphereRay airRay = referenceAtmosphereRay(sc.air, origin, dir);
+        ReferenceAtmosphereSegment airSegment = referenceAtmosphereSegment(sc.air, airRay, limit);
+        bool hitPlanet = airSegment.ground;
+        if (hitPlanet)
+        {
+            if (refAtmoSphereC(airRay, 0.0) < 0.0) break; // inside the opaque planet
+            limit = airSegment.end * 1000.0;
+            hitSurface = false;
+        }
+#endif
+#ifdef NOVA_REFERENCE_FOG
         float3 scatterAlbedo;
         float eventT = referenceFogFlight(sc.fog, origin, dir, limit, rng, scatterAlbedo);
+#elif defined(NOVA_REFERENCE_ATMOSPHERE)
+        float eventT = limit;
+#endif
+#ifdef NOVA_REFERENCE_ATMOSPHERE
+        // Independent clocks: the air needs only the prefix up to the first fog event, surface or
+        // boundary. A closed dielectric displaces air; its own Beer-Lambert factor is used instead.
+        if (!inMedium)
+        {
+            airSegment.end = min(airSegment.end, eventT * 0.001);
+            ReferenceAtmosphereFlight air = referenceAtmosphereFlight(sc.air, airRay, airSegment, eventT, rng);
+            if (air.scattered)
+            {
+#ifdef NOVA_REFERENCE_FOG
+                throughput *= referenceFogTransmittance(sc.fog, origin, dir, air.distance, true, rng);
+                fromFog = false;
+#endif
+                if (!any(air.rayleigh + air.mie > 0.0)) break; // pure absorption
+                origin += dir * air.distance;
+                SurfaceHit vertex = {};
+                vertex.position = origin;
+                BsdfInputs phase = {};
+                phase.n = dir;
+                DirectMedium transport = {true, true, false, air.rayleigh, air.mie};
+                radiance += throughput * directLightTransport(sc, phase, vertex, f, rng, false, false, transport);
+                if (bounce == maxBounces) break;
+                float3 weight;
+                dir = refAtmoScatterDirection(sc.air, dir, air.rayleigh, air.mie, rng, weight);
+                throughput *= weight;
+                if (!ptSurvives(step, throughput, rng)) break;
+                sunByHit = false; // the solar disc was already sampled at this scatter
+                sawDiffuse = true;
+                continue;
+            }
+            throughput *= air.survival;
+        }
+#endif
+#ifdef NOVA_REFERENCE_FOG
         throughput *= referenceFogTransmittance(sc.fog, origin, dir, eventT, true, rng);
         if (eventT < limit)
         {
@@ -376,7 +429,13 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
                     if (!traceClosest(sc, origin, dir, 1e30, rng, blocker))
                     {
                         float tr = referenceFogTransmittance(sc.fog, origin, dir, 1e30, false, rng);
+#ifdef NOVA_REFERENCE_ATMOSPHERE
+                        float3 sky = skyLight(sc, f, dir) + refAtmoOuterRadiance(sc.air, dir, false);
+                        sky *= referenceAtmosphereTransmittance(sc.air, origin, dir, 1e30);
+                        radiance += throughput * sky * (tr * sc.fog.ambientScale);
+#else
                         radiance += throughput * skyLight(sc, f, dir) * (tr * sc.fog.ambientScale);
+#endif
                     }
                 }
                 break;
@@ -390,9 +449,51 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             continue;
         }
 #endif
+#ifdef NOVA_REFERENCE_ATMOSPHERE
+        if (hitPlanet)
+        {
+            if (!any(sc.air.ground.rgb > 0.0)) break;
+            if (inMedium) throughput *= exp(-sigmaA * limit);
+            SurfaceHit planet = {};
+            planet.position = origin + dir * limit;
+            float3 n = refAtmoWorldNormal(sc.air, planet.position);
+            planet.s.geometricNormal = n;
+            planet.position = offsetOrigin(planet.position, n);
+            BsdfInputs ground = {};
+            ground.n = n;
+            DirectMedium lambert = {};
+            lambert.planet = true;
+            radiance += throughput * directLightTransport(sc, ground, planet, f, rng, false, false, lambert);
+            if (step == 0)
+            {
+                firstHitT = limit;
+                firstPosition = planet.position;
+                firstNormal = n;
+            }
+            if (bounce == maxBounces) break;
+            throughput *= sc.air.ground.rgb;
+            if (!ptSurvives(step, throughput, rng)) break;
+            float3 et, eb;
+            orthonormalBasis(n, et, eb);
+            float3 c = cosineHemisphere(float2(nextFloat(rng), nextFloat(rng)));
+            dir = normalize(et * c.x + eb * c.y + n * c.z);
+            origin = planet.position;
+            sawDiffuse = true;
+            sunByHit = false;
+#ifdef NOVA_REFERENCE_FOG
+            fromFog = false;
+#endif
+            continue;
+        }
+#endif
         if (!hitSurface)
         {
+#ifdef NOVA_REFERENCE_ATMOSPHERE
+            float3 sky = refAtmoOuterRadiance(sc.air, dir, (step == 0 && cameraRay) || sunByHit);
+            if (!(step == 0 && cameraRay)) sky += skyLight(sc, f, dir);
+#else
             float3 sky = step == 0 && cameraRay ? backgroundColor(sc, f, dir) : skyLight(sc, f, dir);
+#endif
 #ifdef NOVA_REFERENCE_FOG
             if (fromFog)
                 sky *= sc.fog.ambientScale;

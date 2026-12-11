@@ -196,3 +196,64 @@ ReferenceAtmosphereFlight referenceAtmosphereFlight(AtmosphereData a, ReferenceA
     flight.survival = tr * (3.0 / (tr.x + tr.y + tr.z));
     return flight;
 }
+
+float3 referenceAtmosphereTransmittance(AtmosphereData a, float3 origin, float3 dir, float distance)
+{
+    ReferenceAtmosphereRay ray = referenceAtmosphereRay(a, origin, dir);
+    ReferenceAtmosphereSegment segment = referenceAtmosphereSegment(a, ray, distance);
+    return segment.ground ? 0.0 : exp(-referenceAtmosphereDepth(a, ray, segment));
+}
+
+float3 refAtmoScatterPhase(AtmosphereData a, float3 rayleigh, float3 mie, float cosine)
+{
+    return rayleigh * rayleighPhase(cosine) + mie * miePhase(a.mieAbsorb.w, cosine);
+}
+
+// Uniform for Rayleigh, HG for Cornette–Shanks; accepting with (1+cos²)/2 gives the desired phase.
+// The mixture is chosen using total RGB response; divide the RGB phase by that same mixture PDF.
+float3 refAtmoScatterDirection(AtmosphereData a, float3 axis, float3 rayleigh, float3 mie, inout Rng rng, out float3 weight)
+{
+    float r = rayleigh.x + rayleigh.y + rayleigh.z;
+    float m = mie.x + mie.y + mie.z;
+    float pRayleigh = r / (r + m);   // caller has already excluded a pure absorption event
+    float g = nextFloat(rng) < pRayleigh ? 0.0 : a.mieAbsorb.w;
+    float c;
+    do { c = sampleHenyeyGreensteinCosine(g, 2.0 * nextFloat(rng) - 1.0); }
+    while (nextFloat(rng) * 2.0 > 1.0 + c * c);
+    float phi = 2.0 * kAtmPi * nextFloat(rng);
+    float s = sqrt(max(0.0, (1.0 - c) * (1.0 + c)));
+    float3 t, b;
+    orthonormalBasis(axis, t, b);
+    float pR = rayleighPhase(c), pM = miePhase(a.mieAbsorb.w, c);
+    weight = (rayleigh * pR + mie * pM) / lerp(pM, pR, pRayleigh);
+    return normalize(axis * c + (t * cos(phi) + b * sin(phi)) * s);
+}
+
+float3 refAtmoSolarDirection(AtmosphereData a, inout Rng rng)
+{
+    float x = a.reserved.x * nextFloat(rng);
+    float thetaSin = sqrt(x * (2.0 - x));
+    float phi = 2.0 * kAtmPi * nextFloat(rng);
+    float3 t, b;
+    orthonormalBasis(a.sun.xyz, t, b);
+    return normalize(a.sun.xyz * (1.0 - x) + (t * cos(phi) + b * sin(phi)) * thetaSin);
+}
+
+// E = L * pi * sin²(radius) by integration over a plane facing the disc. NEE multiplies L by
+// the uniform-cone solid angle, while an unobstructed camera/specular hit simply receives L.
+float3 refAtmoSolarNee(AtmosphereData a) { return a.sunE.rgb * (2.0 / (2.0 - a.reserved.x)); }
+
+float3 refAtmoOuterRadiance(AtmosphereData a, float3 dir, bool sunByHit)
+{
+    float night = saturate((0.05 - a.sun.y) / 0.2);
+    float3 color = a.night.rgb + starField(dir, a.moonE.w) * (night * night * smoothstep(0.0, 0.15, dir.y));
+    float3 delta = a.sun.xyz - dir;
+    if (sunByHit && dot(delta, delta) <= 2.0 * a.reserved.x)
+        color += a.sunE.rgb / (kAtmPi * a.reserved.x * (2.0 - a.reserved.x));
+    return color;
+}
+
+float3 refAtmoWorldNormal(AtmosphereData a, float3 point)
+{
+    return normalize(point + float3(0, a.radii.w + a.radii.x * 1000.0, 0));
+}

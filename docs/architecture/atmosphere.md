@@ -64,5 +64,6 @@ froxel 体积 160×90×64（`resolution` 可改），深度按指数切片，从
 - 空气透视和雾按深度缓冲应用；混合物体（透明、折射）在前向 pass 里按自己的深度上雾，见上面“前向物体的雾和空气透视”。
 - 月相只有亮面比例（影响月光和圆盘亮度），没有月牙形状；月光散射（月光进大气、云）没有实现；星空是程序化的点，只在太阳低于地平线约 3° 以下时出现。
 - 雾里的局部光阴影和全距离太阳光柱需要 DXR 1.1 光线查询；没有时局部光无阴影，太阳光柱回到级联阴影距离（`sun.shadow.distance`）。局部 `FogVolume` 不衰减进入的光，雾里没有多次散射近似。
-- 参考路径追踪模式（`mode=reference`）中，默认大气照明仍来自 256×128 的实时环境贴图，不运行 `Atmosphere` 的屏幕天空与空气透视。[ADR 0051](../decisions/0051-reference-atmosphere-optical-depth.md) 的独立球壳消光算子已测试，未接入生产路径。局部体积和指数高度雾是另一种介质：可显式设 `renderer.reference.fog = renderer.fog` 做路径积分，不用实时雾后效。
+- 参考路径追踪模式（`mode=reference`）中，启用且 `lightScene=true` 的 `Atmosphere` 直接追踪球壳体积，替换 `scene.environment`。太阳是大气顶的圆盘发射体，不把实时绑定方向光或天空贴图再加一遍。`groundHeight` 定义不透明球面在世界原点的高度偏移；若场景地形低于世界 `y=0`，应将该参考球面设在地形以下。参考继续采样气体散射和地面反弹，不使用 `aerialScale`、`aerialDistance` 或 `multipleScattering` 实时近似旋钮。局部体积和指数高度雾可通过 `renderer.reference.fog = renderer.fog` 共享；它们与大气在各自真实路径段上积分。详见 [ADR 0053](../decisions/0053-reference-planetary-light-transport.md)。
+- 当前参考太阳路径没有月球输运（配置月亮时明确报错）；不读取实时焦散光子图，闭合水体的阴影和参考焦散仍需专项验证。`lightScene=false` 保持非大气参考照明，环境贴图和场景灯仍可独立使用。
 - `Atmosphere` 改变光照靠重建环境贴图，DDGI 探针按自己的滞后（`gi.hysteresis`）跟随，快速的昼夜动画里间接光比天空滞后几十帧。

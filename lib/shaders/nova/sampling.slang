@@ -45,6 +45,13 @@ float3 cosineHemisphere(float2 u)
     return float3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - u.x)));
 }
 
+// Inverse Henyey-Greenstein CDF without division by g near isotropy. u is uniform on [-1, 1].
+float sampleHenyeyGreensteinCosine(float g, float u)
+{
+    float k = 1.0 + g * u;
+    return clamp((2.0 * u + g * (3.0 + u * u) + g * g * (2.0 * u + g * (u * u - 1.0))) / (2.0 * k * k), -1.0, 1.0);
+}
+
 // Heitz 2018: samples a visible GGX normal for the (tangent space) view vector `ve`.
 float3 sampleGgxVndf(float3 ve, float alpha, float2 u)
 {

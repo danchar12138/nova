@@ -21,7 +21,7 @@ struct AtmosphereData
     float4 moon;         // xyz = unit direction toward the moon, w = cos of its angular radius (> 1: no moon)
     float4 moonE;        // rgb = radiance of the moon disc, w = star radiance
     float4 night;        // rgb = radiance of the night sky, w = km of aerial perspective per scene meter
-    float4 reserved;
+    float4 reserved;    // x = 1 - cos(sun angular radius), computed without cancellation for the reference sun
 };
 
 static const uint kTransmittanceWidth = 256;

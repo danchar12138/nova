@@ -7,6 +7,7 @@ import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createSampler, createTexture,
 } from "../gpu";
 import { Vector3 } from "../math";
+import { NovaError } from "../errors";
 import type { DirectionalLight } from "../scene/light";
 import type { EnvironmentCache, EnvironmentGpu } from "./environment";
 import { PostEffect, type PostContext } from "./post";
@@ -18,6 +19,12 @@ const SKYVIEW_SIZE: [number, number] = [192, 108];
 const AERIAL_SIZE = 32;
 const ENV_SIZE: [number, number] = [256, 128];
 const DEG = Math.PI / 180;
+
+/** @internal Shared settings as actually uploaded to the GPU, plus the reference accumulation key. */
+export interface ReferenceAtmosphereInputs {
+    data: GpuBuffer;
+    key: string;
+}
 
 // Coefficients of the clear Earth atmosphere in 1/km at sea level (Hillaire 2020, Bruneton 2017).
 const RAYLEIGH: readonly [number, number, number] = [5.802e-3, 13.558e-3, 33.1e-3];
@@ -146,7 +153,7 @@ export class Atmosphere {
     aerialScale = 1;
     /** Distance of the last aerial perspective slice, kilometers (before {@link aerialScale}); farther surfaces use the last slice. */
     aerialDistance = 64;
-    /** Whether the sky lights the scene: the environment map is rendered from the atmosphere (it replaces `scene.environment`). */
+    /** Whether the sky lights the scene, replacing `scene.environment`. In `reference` this enables the explicit atmosphere, not an environment map. */
     lightScene = true;
     /** Sun movement in degrees that triggers a new render of the environment map (the lighting follows the sun in steps this small). */
     environmentUpdateAngle = 0.1;
@@ -378,7 +385,26 @@ export class Atmosphere {
         const disc = this.moon ? Math.max(0.02, this.moonLitFraction()) * this.moonRadiance : this.moonRadiance;   // the phase dims the disc with moonlight on
         f.set([disc, disc, disc, this.starBrightness], 36);
         f.set([this.nightSky[0], this.nightSky[1], this.nightSky[2], 0.001 * this.aerialScale], 40);
+        f[44] = 2 * Math.sin(this.sunAngularDiameter / 4) ** 2;  // 1 - cos(radius), without cancellation for a small disc
         this.data.write(f);
+    }
+
+    /** @internal Upload the same medium without allocating realtime sky or aerial LUTs. */
+    packReference(): ReferenceAtmosphereInputs {
+        const fail = (message: string): never => { throw new NovaError("NV-RENDER-0001", `reference atmosphere: ${message}`); };
+        if (this.moonDirection || this.moon) fail("moon emission/transport is not yet supported");
+        if (this.planetRadius <= 0 || this.atmosphereHeight <= 0 || this.rayleighScaleHeight <= 0 || this.mieScaleHeight <= 0 ||
+            this.rayleigh < 0 || this.turbidity < 0 || this.ozone < 0 || this.sunIntensity < 0 || this.starBrightness < 0 ||
+            this.groundAlbedo.some((v) => v < 0 || v > 1) || this.nightSky.some((v) => v < 0) ||
+            Math.abs(this.mieAnisotropy) > 0.99 || this.sunAngularDiameter < 1e-4 || this.sunAngularDiameter > Math.PI ||
+            Math.abs(this.sunDirection.lengthSq() - 1) > 1e-5) {
+            fail("invalid radius, optical coefficients, sun direction/disc, phase anisotropy or boundary radiance");
+        }
+        this.pack();
+        if (!this.store.every(Number.isFinite) || this.store[21]! <= this.store[20]! || !(this.store[3]! > 0 && this.store[7]! > 0)) {
+            fail("parameters overflow float32 or the atmosphere has no representable height");
+        }
+        return { data: this.data, key: this.store.join(",") };
     }
 
     /** Key of the settings the transmittance and multiple scattering LUTs depend on. */

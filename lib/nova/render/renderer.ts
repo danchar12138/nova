@@ -36,7 +36,7 @@ import { RefractionSource } from "./refraction";
 import { ScreenSpaceReflections } from "./ssr";
 import { Decal } from "../scene/decal";
 import { AmbientOcclusion } from "./ao";
-import { Atmosphere } from "./atmosphere";
+import { Atmosphere, type ReferenceAtmosphereInputs } from "./atmosphere";
 import { VolumetricFog } from "./fog";
 import { PostResources, PostStack, type PhysicalCameraSettings, type PostContext, type PostEffect } from "./post";
 import { ForwardHaze } from "./haze";
@@ -308,6 +308,7 @@ export class Renderer {
     private accelPreparedFrame = -1;
     private layoutChanges = 0;
     private referenceKey = 0;
+    private referenceAtmosphere: ReferenceAtmosphereInputs | null = null;
     private readonly accel = new SceneAccel();
     private giState: GlobalIllumination | null = null;
     private camPos: [number, number, number] = [0, 0, 0];
@@ -1283,6 +1284,12 @@ export class Renderer {
             }
         }
 
+        // The explicit atmosphere supplies its own extraterrestrial solar emitter. Do not also pack its
+        // realtime DirectionalLight (already attenuated for an observer on the ground).
+        const atmo = this.atmosphereState?.enabled ? this.atmosphereState : null;
+        this.referenceAtmosphere = this.modeName === "reference" && atmo?.lightScene ? atmo.packReference() : null;
+        const atmosphereSun = this.referenceAtmosphere ? atmo?.sun : null;
+
         // Lights.
         const localLights = lights.filter((l) => l instanceof PointLight || l instanceof SpotLight || l instanceof RectAreaLight || (l instanceof DirectionalLight));
         let sun: DirectionalLight | null = null;
@@ -1292,6 +1299,7 @@ export class Renderer {
         let shadowCasters = false;
         const ambient = new Vector3(), ambientGround = new Vector3();
         for (const light of lights) {
+            if (light === atmosphereSun) continue;
             if (light instanceof AmbientLight) {
                 const a = new Vector3(light.color.r, light.color.g, light.color.b).multiplyScalar(light.intensity);
                 ambient.add(a); ambientGround.add(a);
@@ -1419,8 +1427,9 @@ export class Renderer {
         f.set([ambient.x, ambient.y, ambient.z, 0], 100);
         f.set([ambientGround.x, ambientGround.y, ambientGround.z, this.renderWidth / this.width], 116);
         f.set([scene.environmentIntensity, 0, this.autoExposure ? 1 : 0, this.exposureScale], 104);
-        const atmo = this.atmosphereState?.enabled ? this.atmosphereState : null;
-        const env = (atmo ? atmo.update(this.environments, cam.y) : null) ?? (scene.environment ? this.environments.acquire(scene.environment) : null);
+        const env = this.referenceAtmosphere ? null
+            : (this.modeName !== "reference" && atmo ? atmo.update(this.environments, cam.y) : null)
+                ?? (scene.environment ? this.environments.acquire(scene.environment) : null);
         EnvironmentCache.pack(env, this.environments.sampler, scene.environmentIntensity, scene.environmentRotation, this.envData, new Uint32Array(this.envData.buffer));
         new Uint32Array(this.envData.buffer)[14] = this.gi.dataIndex;
         const contactOn = this.shadows.active && this.shadows.contactShadows && this.modeName !== "reference" && this.perspective && this.hasGeometry;
@@ -1710,6 +1719,7 @@ export class Renderer {
         this.reference.render(this.accel, this.referenceKey, {
             frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
             dfg: this.dfg, linearClamp: this.linearClamp,
+            ...(this.referenceAtmosphere ? { atmosphere: this.referenceAtmosphere } : {}),
         }, this.hdr, [this.renderWidth, this.renderHeight], this.frameIndex, defines);
     }
 
@@ -1737,7 +1747,7 @@ export class Renderer {
         const c = this.caustics;
         const reference = this.modeName === "reference";
         const rt = SceneAccel.supported && (this.modeName !== "raster" || this.rayTracedReflections || this.rayTracedShadows);
-        if (!c.enabled || !rt || this.instanceCount === 0 || !this.perspectiveOrReference(reference)) {
+        if (!c.enabled || !rt || this.referenceAtmosphere || this.instanceCount === 0 || !this.perspectiveOrReference(reference)) {
             if (++this.causticIdle > 120) c.dispose();
             this.causticEmitters = false;
             return false;

@@ -161,10 +161,7 @@ float referenceFogPhase(float g, float cosine)
 
 float3 referenceFogScatter(float g, float3 axis, inout Rng rng)
 {
-    float u = 2.0 * nextFloat(rng) - 1.0;
-    float k = 1.0 + g * u;
-    // Inverse HG CDF, expanded to avoid cancellation and division by g near isotropy.
-    float cosTheta = clamp((2.0 * u + g * (3.0 + u * u) + g * g * (2.0 * u + g * (u * u - 1.0))) / (2.0 * k * k), -1.0, 1.0);
+    float cosTheta = sampleHenyeyGreensteinCosine(g, 2.0 * nextFloat(rng) - 1.0);
     float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
     float phi = 2.0 * kPi * nextFloat(rng);
     float3 tangent, bitangent;

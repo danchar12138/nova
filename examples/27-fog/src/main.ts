@@ -16,6 +16,7 @@ renderer.toneMappingExposure = 1;
 
 const fog = renderer.fog;
 fog.enabled = true;
+renderer.reference.fog = fog;    // mode=reference integrates the same fog, not the froxel post effect
 fog.density = 0.014;         // 1/m at the ground: about 70 m of visibility
 fog.heightFalloff = 0.12;    // thins out above the ground
 fog.anisotropy = 0.72;       // strong forward scattering: shafts when looking toward the sun
