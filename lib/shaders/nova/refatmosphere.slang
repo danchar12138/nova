@@ -1,5 +1,6 @@
 // Planetary RGB extinction for offline transport. Shares the public atmosphere's medium, not its realtime LUTs.
 import nova.atmosphere;
+import nova.sampling;
 
 struct ReferenceAtmosphereRay
 {
@@ -122,4 +123,76 @@ float3 referenceAtmosphereDepth(AtmosphereData a, ReferenceAtmosphereRay ray, Re
         return 0.0;
     float middle = clamp(ray.closest, segment.start, segment.end);
     return refAtmoBranch(a, ray, middle, segment.start) + refAtmoBranch(a, ray, middle, segment.end);
+}
+
+struct ReferenceAtmosphereFlight
+{
+    float distance; // metres, or the unchanged limit if no event precedes it
+    bool scattered;
+    float3 survival; // RGB transmittance divided by the no-event probability
+    float3 rayleigh; // RGB event weights, before angular phase evaluation
+    float3 mie;
+};
+
+// Sample one RGB channel uniformly for the proposal (not for the transported radiance).
+// A null-collision majorant for that channel covers the entire finite shell interval. Compute
+// the marginal RGB proposal PDF for either escape or collision so no channel is discarded.
+ReferenceAtmosphereFlight referenceAtmosphereFlight(AtmosphereData a, ReferenceAtmosphereRay ray, ReferenceAtmosphereSegment segment, float limitM, inout Rng rng)
+{
+    ReferenceAtmosphereFlight flight = {limitM, false, 1.0, 0.0, 0.0};
+    if (segment.start >= segment.end) return flight;
+    float lowest = refAtmoAltitude(ray, clamp(ray.closest, segment.start, segment.end));
+    float highest = max(refAtmoAltitude(ray, segment.start), refAtmoAltitude(ray, segment.end));
+    // Pad both ends before evaluating the profiles, including the zero-density ozone shoulders.
+    // A purely relative pad on the coefficients would leave a rounded-to-zero bound uncorrected.
+    lowest = max(0.0, lowest - 0.001);
+    highest = max(lowest, highest + 0.001);
+    float ozoneDensity = saturate(1.0 - abs(clamp(25.0, lowest, highest) - 25.0) / 15.0);
+    float3 bound = a.rayleigh.rgb * exp(-lowest / a.rayleigh.w)
+                 + (a.mieScatter.rgb + a.mieAbsorb.rgb) * exp(-lowest / a.mieScatter.w)
+                 + a.ozone.rgb * ozoneDensity;
+    if (!any(bound > 0.0)) return flight;
+    uint channel = min(2u, uint(3.0 * nextFloat(rng)));
+    // Tiny rounding margin keeps the bound conservative at the density maximum.
+    float majorant = bound[channel] * 1.0001;
+    if (majorant > 0.0)
+    {
+        // Track a distance relative to entry to retain precision on orbital rays.
+        float span = segment.end - segment.start;
+        float x = 0.0;
+        while (true)
+        {
+            x -= log(max(1.0 - nextFloat(rng), 5.96046448e-8)) / majorant;
+            if (x >= span) break;
+            float t = segment.start + x;
+            Medium m = sampleMedium(a, refAtmoAltitude(ray, t));
+            if (nextFloat(rng) * majorant >= m.extinction[channel]) continue;
+            segment.end = t;
+            float3 depth = referenceAtmosphereDepth(a, ray, segment);
+            // Extinction enters the collision PDF; use a log-weight to keep a vacuum RGB
+            // channel from making the other, optically thick channels underflow to zero.
+            float3 logP;
+            [unroll]
+            for (uint c = 0; c < 3; c++)
+                logP[c] = m.extinction[c] > 0.0 ? log(m.extinction[c]) - depth[c] : -1e30;
+            float scale = max(logP.x, max(logP.y, logP.z));
+            float3 p = exp(logP - scale);
+            float3 q = p * (3.0 / (p.x + p.y + p.z));
+            flight.distance = t * 1000.0;
+            flight.scattered = true;
+            flight.survival = 0.0;
+            [unroll]
+            for (uint c = 0; c < 3; c++)
+            {
+                if (m.extinction[c] <= 0.0) continue;
+                flight.rayleigh[c] = q[c] * (m.rayleighS[c] / m.extinction[c]);
+                flight.mie[c] = q[c] * (m.mieS[c] / m.extinction[c]);
+            }
+            return flight;
+        }
+    }
+    float3 depth = referenceAtmosphereDepth(a, ray, segment);
+    float3 tr = exp(min(depth.x, min(depth.y, depth.z)) - depth);
+    flight.survival = tr * (3.0 / (tr.x + tr.y + tr.z));
+    return flight;
 }

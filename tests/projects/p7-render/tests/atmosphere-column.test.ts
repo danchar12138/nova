@@ -132,4 +132,55 @@ describe("reference atmosphere RGB extinction", () => {
             atmosphere.dispose();
         }
     });
+
+    it("estimates escape and separate Rayleigh and aerosol collision energy with a vacuum RGB channel", async () => {
+        const atmosphere = createBuffer({ size: 192, stride: 192, usage: BufferUsage.Storage | BufferUsage.CopyDst });
+        const input = createBuffer({ size: 32, stride: 32, usage: BufferUsage.Storage | BufferUsage.CopyDst });
+        const count = 512;
+        const output = createTexture({ width: count, height: 3, format: "rgba32float", usage: TextureUsage.Storage | TextureUsage.CopySrc });
+        try {
+            const r = [0, 0.09, 0.05], m = [0, 0.04, 0.18], absorption = [0, 0.12, 0.03];
+            const scale = 4;
+            const distance = 16000;
+            const packed = new Float32Array(48);
+            packed.set([...r, scale], 0);
+            packed.set([...m, scale], 4);
+            packed.set([...absorption, 0.8], 8);
+            packed.set([radius, top, 0, 0], 20);
+            atmosphere.write(packed);
+            input.write(new Float32Array([0, 0, 0, distance, 0, 1, 0, 0]));
+            const pipeline = createComputePipeline({ file: "atmosphere_column.slang", entry: "flight" });
+            pipeline.dispatchThreads({ atmosphere, probes: input, output: output.uav, count }, [count, 1]);
+            const result = await output.read();
+            const data = new DataView(result.data);
+            // Along the vertical the two species share a profile. Integrate the column exactly,
+            // then split the collision CDF by scattering/total extinction for each wavelength.
+            const column = scale * -Math.expm1(-distance / (1000 * scale));
+            const extinction = r.map((v, c) => v + m[c]! + absorption[c]!);
+            const noEvent = extinction.map((e) => Math.exp(-column * e));
+            const collision = (sigma: readonly number[]) => sigma.map((v, c) => {
+                const tt = extinction[c]!;
+                return tt > 0 ? v / tt * (1 - noEvent[c]!) : 0;
+            });
+            const expected = [noEvent, collision(r), collision(m)];
+            const measured = expected.map((_, row) => {
+                const sum = [0, 0, 0];
+                for (let x = 0; x < count; x++) {
+                    const i = row * result.rowPitch + x * 16;
+                    expect(data.getFloat32(i + 12, true)).toBe(0);
+                    for (let c = 0; c < 3; c++) sum[c]! += data.getFloat32(i + 4 * c, true);
+                }
+                return sum.map((v) => v / count);
+            });
+            const worst = Math.max(...measured.flatMap((row, y) => row.map((v, c) => Math.abs(v - expected[y]![c]!))));
+            console.log(JSON.stringify({ name: "atmosphere free flight energy", samples: count * 1024, expected, measured, worst }));
+            expect(worst <= 0.005).toBe(true);
+            expect(measured[1]![0]).toBe(0);
+            expect(measured[2]![0]).toBe(0);
+        } finally {
+            output.dispose();
+            input.dispose();
+            atmosphere.dispose();
+        }
+    });
 });
