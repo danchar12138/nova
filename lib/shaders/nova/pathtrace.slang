@@ -14,6 +14,9 @@ import nova.refmedium;
 #ifdef NOVA_REFERENCE_ATMOSPHERE
 import nova.atmosphere;
 #endif
+#ifdef NOVA_REFERENCE_ENVIRONMENT
+import nova.refenv;
+#endif
 
 struct Params
 {
@@ -41,6 +44,10 @@ struct Params
 #endif
 #ifdef NOVA_REFERENCE_ATMOSPHERE
     DescriptorHandle<StructuredBuffer<AtmosphereData>> atmosphereData;
+#endif
+#ifdef NOVA_REFERENCE_ENVIRONMENT
+    DescriptorHandle<Texture2D<float4>> referenceEnvironment;
+    DescriptorHandle<StructuredBuffer<float>> environmentCdf;
 #endif
 };
 ConstantBuffer<Params> p : register(b0);
@@ -74,6 +81,14 @@ void main(uint3 id : SV_DispatchThreadID)
     sc.linearClamp = p.linearClamp;
 #ifdef NOVA_REFERENCE_ATMOSPHERE
     sc.air = p.atmosphereData[0];
+#endif
+#ifdef NOVA_REFERENCE_ENVIRONMENT
+    sc.referenceEnvironment.source = p.referenceEnvironment;
+    sc.referenceEnvironment.cdf = p.environmentCdf;
+    uint sourceWidth, sourceHeight;
+    p.referenceEnvironment.GetDimensions(sourceWidth, sourceHeight);
+    float scale = max(1.0, max(float(sourceWidth) / 2048.0, float(sourceHeight) / 1024.0));
+    sc.referenceEnvironment.size = max(uint2(1, 1), uint2(ceil(float2(sourceWidth, sourceHeight) / scale)));
 #endif
 #ifdef NOVA_REFERENCE_FOG
     sc.fog.data = p.mediumData;

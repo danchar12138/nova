@@ -16,7 +16,7 @@ import { InstancedMesh, Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
 import { VirtualMesh } from "../scene/virtualmesh";
 import { display, onFrame, renderConfig, time } from "../app";
-import { ENV_DATA_BYTES, EnvironmentCache } from "./environment";
+import { ENV_DATA_BYTES, EnvironmentCache, type ReferenceEnvironmentInputs } from "./environment";
 import { RadianceCache } from "./radiance_cache";
 import { Caustics, type CausticLight } from "./caustics";
 import { RestirGi } from "./restirgi";
@@ -309,6 +309,7 @@ export class Renderer {
     private layoutChanges = 0;
     private referenceKey = 0;
     private referenceAtmosphere: ReferenceAtmosphereInputs | null = null;
+    private referenceEnvironment: ReferenceEnvironmentInputs | null = null;
     private readonly accel = new SceneAccel();
     private giState: GlobalIllumination | null = null;
     private camPos: [number, number, number] = [0, 0, 0];
@@ -1430,6 +1431,8 @@ export class Renderer {
         const env = this.referenceAtmosphere ? null
             : (this.modeName !== "reference" && atmo ? atmo.update(this.environments, cam.y) : null)
                 ?? (scene.environment ? this.environments.acquire(scene.environment) : null);
+        this.referenceEnvironment = this.modeName === "reference" && !this.referenceAtmosphere && scene.environment
+            ? this.environments.referenceSampling(scene.environment) : null;
         EnvironmentCache.pack(env, this.environments.sampler, scene.environmentIntensity, scene.environmentRotation, this.envData, new Uint32Array(this.envData.buffer));
         new Uint32Array(this.envData.buffer)[14] = this.gi.dataIndex;
         const contactOn = this.shadows.active && this.shadows.contactShadows && this.modeName !== "reference" && this.perspective && this.hasGeometry;
@@ -1720,6 +1723,7 @@ export class Renderer {
             frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
             dfg: this.dfg, linearClamp: this.linearClamp,
             ...(this.referenceAtmosphere ? { atmosphere: this.referenceAtmosphere } : {}),
+            ...(this.referenceEnvironment ? { environment: this.referenceEnvironment } : {}),
         }, this.hdr, [this.renderWidth, this.renderHeight], this.frameIndex, defines);
     }
 

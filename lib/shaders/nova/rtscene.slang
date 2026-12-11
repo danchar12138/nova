@@ -16,6 +16,9 @@ import nova.refmedium;
 import nova.atmosphere;
 import nova.refatmosphere;
 #endif
+#ifdef NOVA_REFERENCE_ENVIRONMENT
+__exported import nova.refenv;
+#endif
 
 /// Everything a ray needs: the scene buffers and the TLAS (all bindless handles of the caller's parameter block).
 struct RtScene
@@ -31,6 +34,9 @@ struct RtScene
 #endif
 #ifdef NOVA_REFERENCE_ATMOSPHERE
     AtmosphereData air;
+#endif
+#ifdef NOVA_REFERENCE_ENVIRONMENT
+    ReferenceEnvironment referenceEnvironment;
 #endif
 };
 
@@ -328,16 +334,25 @@ float3 skyLight(RtScene sc, FrameData f, float3 dir)
 {
     float3 sky = ambientRadiance(f, dir);
     EnvData env = sc.env[0];
+#ifdef NOVA_REFERENCE_ENVIRONMENT
+    sky += refEnvRadiance(sc.referenceEnvironment, env, dir);
+#else
     if (env.present != 0)
         sky += envSpecular(env, dir, 0.0);
+#endif
     return sky;
 }
 
 float3 backgroundColor(RtScene sc, FrameData f, float3 dir)
 {
     EnvData env = sc.env[0];
+#ifdef NOVA_REFERENCE_ENVIRONMENT
+    if (f.background.a > 1.5 && env.present != 0)
+        return refEnvRadiance(sc.referenceEnvironment, env, dir);
+#else
     if (f.background.a > 1.5 && env.present != 0)
         return envSpecular(env, dir, 0.0);
+#endif
     return f.background.a > 0.0 ? f.background.rgb : float3(0.0, 0.0, 0.0);
 }
 

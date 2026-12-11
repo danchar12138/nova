@@ -1,7 +1,7 @@
 // Image-based lighting: turns an equirectangular HDR Texture into the prefiltered radiance levels and the irradiance map that
 // shaders/nova/envlight.slang samples. Built once per texture (on the GPU, by shaders/nova/env.slang) and cached by texture id.
 import {
-    ComputePipeline, GpuSampler, GpuTexture, TextureUsage, createComputePipeline, createSampler, createTexture,
+    BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createSampler, createTexture,
 } from "../gpu";
 import { Texture } from "../scene/texture";
 
@@ -31,7 +31,21 @@ export interface EnvironmentGpu {
     built: boolean;
     sourceWidth: number;
     sourceHeight: number;
+    referenceCdf?: GpuBuffer;
+    referenceCdfSize?: [number, number];
 }
+
+/** Resources for unbiased, high-resolution environment sampling in the offline reference integrator. */
+export interface ReferenceEnvironmentInputs {
+    source: GpuTexture;
+    cdf: GpuBuffer;
+    width: number;
+    height: number;
+    key: string;
+}
+
+const REFERENCE_ENV_MAX_WIDTH = 2048;
+const REFERENCE_ENV_MAX_HEIGHT = 1024;
 
 /** Converts texel data of any supported format to linear float rgba with a full box-filtered mip chain. */
 function buildFloatMips(t: Texture): Float32Array[] {
@@ -116,6 +130,93 @@ export class EnvironmentCache {
         return e;
     }
 
+    /** Builds a compact solid-angle CDF on demand; ordinary raster/hybrid environments pay no sampling-table cost. */
+    referenceSampling(texture: Texture): ReferenceEnvironmentInputs | null {
+        const env = this.entries.get(texture.id);
+        if (!env || env.version !== texture.version || !texture.data) return null;
+        if (!env.referenceCdf) {
+            if (texture.format !== "rgba32f" && texture.format !== "rgba8") return null;
+            let pixels: Float32Array;
+            if (texture.format === "rgba32f") {
+                pixels = new Float32Array(texture.data.buffer, texture.data.byteOffset, texture.width * texture.height * 4);
+            } else {
+                const bytes = new Uint8Array(texture.data.buffer, texture.data.byteOffset, texture.width * texture.height * 4);
+                pixels = new Float32Array(bytes.length);
+                const decode = texture.colorSpace === "srgb";
+                for (let i = 0; i < bytes.length; i++) {
+                    const v = bytes[i]! / 255;
+                    pixels[i] = i % 4 === 3 ? v : decode ? (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4) : v;
+                }
+            }
+            const scale = Math.max(1, texture.width / REFERENCE_ENV_MAX_WIDTH, texture.height / REFERENCE_ENV_MAX_HEIGHT);
+            const width = Math.max(1, Math.ceil(texture.width / scale));
+            const height = Math.max(1, Math.ceil(texture.height / scale));
+            const weights = new Float64Array(width * height);
+            const pixelLuminance = (x: number, y: number): number => {
+                const sx = (x % texture.width + texture.width) % texture.width;
+                const sy = (y % texture.height + texture.height) % texture.height;
+                const i = (sy * texture.width + sx) * 4;
+                const lum = 0.2126 * pixels[i]! + 0.7152 * pixels[i + 1]! + 0.0722 * pixels[i + 2]!;
+                return Number.isFinite(lum) ? lum : 0;
+            };
+            const sampleLuminance = (u: number, v: number): number => {
+                const px = u * texture.width - 0.5, py = v * texture.height - 0.5;
+                const x0 = Math.floor(px), y0 = Math.floor(py), tx = px - x0, ty = py - y0;
+                const a = pixelLuminance(x0, y0) * (1 - tx) + pixelLuminance(x0 + 1, y0) * tx;
+                const b = pixelLuminance(x0, y0 + 1) * (1 - tx) + pixelLuminance(x0 + 1, y0 + 1) * tx;
+                const lum = a * (1 - ty) + b * ty;
+                return Number.isFinite(lum) ? Math.max(0, lum) : 0;
+            };
+            for (let y = 0; y < height; y++) {
+                const theta0 = Math.PI * y / height, theta1 = Math.PI * (y + 1) / height;
+                const cellArea = (2 * Math.PI / width) * (Math.cos(theta0) - Math.cos(theta1));
+                for (let x = 0; x < width; x++) {
+                    let averageLuminance = 0;
+                    for (let sy = 0; sy < 2; sy++) for (let sx = 0; sx < 2; sx++) {
+                        averageLuminance += sampleLuminance((x + (sx + 0.5) / 2) / width, (y + (sy + 0.5) / 2) / height) * 0.25;
+                    }
+                    weights[y * width + x] = averageLuminance * cellArea;
+                }
+            }
+            let total = weights.reduce((sum, value) => sum + value, 0);
+            if (!(total > 0)) {
+                for (let y = 0; y < height; y++) {
+                    const theta0 = Math.PI * y / height, theta1 = Math.PI * (y + 1) / height;
+                    const cellArea = (2 * Math.PI / width) * (Math.cos(theta0) - Math.cos(theta1));
+                    for (let x = 0; x < width; x++) weights[y * width + x] = cellArea;
+                }
+                total = weights.reduce((sum, value) => sum + value, 0);
+            }
+            const floats = new Float32Array((height + 1) + height * (width + 1));
+            let rowSum = 0;
+            for (let y = 0; y < height; y++) {
+                let rowWeight = 0;
+                for (let x = 0; x < width; x++) rowWeight += weights[y * width + x]!;
+                const rowStart = y === 0 ? 0 : floats[y]!;
+                const rowP = rowWeight / total;
+                let columnSum = 0;
+                const columnOffset = height + 1 + y * (width + 1);
+                for (let x = 0; x < width; x++) {
+                    const p = rowWeight > 0 ? weights[y * width + x]! / rowWeight : 1 / width;
+                    floats[columnOffset + x] = columnSum;
+                    columnSum += p;
+                }
+                floats[columnOffset + width] = 1;
+                rowSum += rowP;
+                floats[y + 1] = y + 1 === height ? 1 : rowSum;
+                if (rowP === 0 && rowStart > floats[y + 1]!) throw new Error("invalid environment CDF");
+            }
+            const cdf = createBuffer({ size: floats.byteLength, stride: 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `reference environment CDF ${texture.name || texture.id}` });
+            cdf.write(floats);
+            env.referenceCdf = cdf;
+            env.referenceCdfSize = [width, height];
+        }
+        return {
+            source: env.source, cdf: env.referenceCdf, width: env.referenceCdfSize![0], height: env.referenceCdfSize![1],
+            key: `${texture.id}/${texture.version}/${env.referenceCdfSize!.join("x")}`,
+        };
+    }
+
     /**
      * An environment whose equirectangular source is rendered by the GPU (the atmosphere's sky) instead of coming from a `Texture`. `key` names
      * it (use a negative number: texture ids are positive). The returned `source` (rgba16float, Storage and Sampled, one mip level) is for the
@@ -175,6 +276,7 @@ export class EnvironmentCache {
 
     private free(e: EnvironmentGpu): void {
         e.source.dispose();
+        e.referenceCdf?.dispose();
         e.irradiance.dispose();
         e.levels.forEach((l) => l.dispose());
     }

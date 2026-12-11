@@ -10,6 +10,7 @@ import { MAX_FOG_VOLUMES, type VolumetricFog } from "./fog";
 import { FOG_VOLUME_FLOATS, packFogVolume } from "./fogpack";
 import { NovaError } from "../errors";
 import type { ReferenceAtmosphereInputs } from "./atmosphere";
+import type { ReferenceEnvironmentInputs } from "./environment";
 
 /** GPU resources the path tracer reads (all owned by the renderer). */
 export interface ReferenceInputs {
@@ -21,6 +22,7 @@ export interface ReferenceInputs {
     dfg: GpuTexture;
     linearClamp: GpuSampler;
     atmosphere?: ReferenceAtmosphereInputs;
+    environment?: ReferenceEnvironmentInputs;
 }
 
 /**
@@ -139,6 +141,7 @@ export class ReferenceTracer {
         const medium = this.cameraMedium;
         const defines = [...detailDefines];
         if (inputs.atmosphere) defines.push("NOVA_REFERENCE_ATMOSPHERE");
+        if (inputs.environment) defines.push("NOVA_REFERENCE_ENVIRONMENT");
         const fog = this.packReferenceFog();
         if (fog) {
             defines.push("NOVA_REFERENCE_FOG");
@@ -167,7 +170,7 @@ export class ReferenceTracer {
             this.lensBuffer ??= createBuffer({ size: 48, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova cinema camera" });
             this.lensBuffer.write(new Float32Array([...lens.right, ...lens.up, ...lens.travel]));
         }
-        const integrator = `${variant}/${this.sampleOffset}/${this.maxBounces}/${this.maxRadiance}/${attenuation.join(",")}/${fog?.join(",") ?? ""}/${inputs.atmosphere?.key ?? ""}`;
+        const integrator = `${variant}/${this.sampleOffset}/${this.maxBounces}/${this.maxRadiance}/${attenuation.join(",")}/${fog?.join(",") ?? ""}/${inputs.atmosphere?.key ?? ""}/${inputs.environment?.key ?? ""}`;
         if ((medium || fog) && (integrator !== this.lastIntegrator || !this.mediumBuffer)) {
             this.mediumBuffer ??= createBuffer({ size: this.mediumData.byteLength, stride: 16,
                 usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova reference media" });
@@ -194,6 +197,7 @@ export class ReferenceTracer {
             ...(lens ? { cinemaLens: this.lensBuffer! } : {}),
             ...(medium || fog ? { mediumData: this.mediumBuffer! } : {}),
             ...(inputs.atmosphere ? { atmosphereData: inputs.atmosphere.data } : {}),
+            ...(inputs.environment ? { referenceEnvironment: inputs.environment.source, environmentCdf: inputs.environment.cdf } : {}),
         }, [size[0], size[1]]);
         this.samples += n;
         if (this.spp > 0) holdExit(true);

@@ -1,4 +1,4 @@
-import { AmbientLight, BoxGeometry, Color, DirectionalLight, DoubleSide, FogVolume, LeafMaterial, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene } from "nova";
+import { AmbientLight, BoxGeometry, Color, DirectionalLight, DoubleSide, FogVolume, LeafMaterial, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, Texture } from "nova";
 import { describe, expect, it } from "nova/test";
 
 const size = 16;
@@ -49,7 +49,7 @@ async function measure(f: Capture, name: string, expected: readonly number[], to
         }
     }
     console.log(JSON.stringify({ name, samples: f.renderer.reference.spp, offset: f.renderer.reference.sampleOffset, expected, mean: sum.map((value) => value / (size * size)), worst, tolerance }));
-    expect(worst <= tolerance).toBe(true);
+    if (worst > tolerance) throw new Error(JSON.stringify({ name, expected, mean: sum.map((value) => value / (size * size)), worst, tolerance }));
     return worst;
 }
 
@@ -57,6 +57,32 @@ function sample(f: Capture, spp: number, offset = 0) {
     f.renderer.reference.spp = spp;
     f.renderer.reference.samplesPerFrame = spp;
     f.renderer.reference.sampleOffset = offset;
+}
+
+function integrateEnvironmentDiffuse(pixels: Float32Array, width: number, height: number): number[] {
+    const sampleChannel = (u: number, v: number, channel: number): number => {
+        const px = u * width - 0.5, py = v * height - 0.5;
+        const x0 = Math.floor(px), y0 = Math.floor(py), tx = px - x0, ty = py - y0;
+        const at = (x: number, y: number) => pixels[(((y % height) + height) % height * width + ((x % width) + width) % width) * 4 + channel]!;
+        const a = at(x0, y0) * (1 - tx) + at(x0 + 1, y0) * tx;
+        const b = at(x0, y0 + 1) * (1 - tx) + at(x0 + 1, y0 + 1) * tx;
+        return a * (1 - ty) + b * ty;
+    };
+    const thetaSteps = height * 16, phiSteps = width * 16;
+    const dTheta = Math.PI / thetaSteps, dPhi = 2 * Math.PI / phiSteps;
+    const energy = [0, 0, 0];
+    for (let y = 0; y < thetaSteps; y++) {
+        const theta = (y + 0.5) * dTheta, sinTheta = Math.sin(theta), cosTheta = Math.cos(theta);
+        for (let x = 0; x < phiSteps; x++) {
+            const phi = ((x + 0.5) / phiSteps - 0.5) * 2 * Math.PI;
+            const cosSurface = -Math.cos(phi) * sinTheta;
+            if (cosSurface <= 0) continue;
+            const u = (x + 0.5) / phiSteps, v = (y + 0.5) / thetaSteps;
+            const weight = cosSurface * sinTheta * dTheta * dPhi / Math.PI;
+            for (let c = 0; c < 3; c++) energy[c] = energy[c]! + sampleChannel(u, v, c) * weight;
+        }
+    }
+    return energy;
 }
 
 function blocker(depth: number) {
@@ -113,6 +139,56 @@ describe("reference leaf transport", () => {
             await measure(f, "unit sky, back hemisphere occluded", reflectance, 0.030);
             f.renderer.reference.maxBounces = 0;
             await measure(f, "unit sky, zero bounces", zero, 0.0001);
+        } finally {
+            f.renderer.dispose();
+        }
+    });
+});
+
+describe("reference environment importance sampling", () => {
+    it("preserves the unit-radiance diffuse white furnace with environment MIS", async () => {
+        const f = fixture();
+        try {
+            f.scene.remove(...f.scene.children);
+            const pixels = new Float32Array(32 * 16 * 4);
+            for (let i = 0; i < pixels.length; i += 4) {
+                pixels[i] = pixels[i + 1] = pixels[i + 2] = pixels[i + 3] = 1;
+            }
+            const environment = new Texture(pixels, 32, 16, "rgba32f");
+            environment.mapping = "equirectangular";
+            environment.generateMipmaps = false;
+            f.scene.environment = environment;
+            f.scene.environmentIntensity = 1;
+            f.scene.add(new Mesh(new PlaneGeometry(0.08, 0.04), new MeshStandardMaterial({ color: 0xffffff, roughness: 1 })));
+            f.renderer.reference.maxBounces = 1;
+            sample(f, 2048, 16384);
+            await measure(f, "unit HDR environment white furnace", [1, 1, 1], 0.025);
+        } finally {
+            f.renderer.dispose();
+        }
+    });
+
+    it("converges a narrow HDR environment source to an independent angular integral", async () => {
+        const f = fixture();
+        try {
+            f.scene.remove(...f.scene.children);
+            const width = 32, height = 16;
+            const pixels = new Float32Array(width * height * 4);
+            for (let i = 3; i < pixels.length; i += 4) pixels[i] = 1;
+            for (let c = 0; c < 3; c++) pixels[(10 * width) * 4 + c] = 5000;
+            const environment = new Texture(pixels, width, height, "rgba32f");
+            environment.mapping = "equirectangular";
+            environment.generateMipmaps = false;
+            f.scene.environment = environment;
+            f.scene.environmentIntensity = 1;
+            f.scene.add(new Mesh(new PlaneGeometry(0.08, 0.04), new MeshPhysicalMaterial({ color: 0xffffff, roughness: 1, specularIntensity: 0 })));
+            f.renderer.reference.maxBounces = 1;
+            const expected = integrateEnvironmentDiffuse(pixels, width, height);
+            sample(f, 32, 24576);
+            const coarse = await measure(f, "narrow HDR environment, coarse", expected, Number.POSITIVE_INFINITY);
+            sample(f, 2048, 32768);
+            const fine = await measure(f, "narrow HDR environment, converged", expected, Math.max(...expected) * 0.12);
+            expect(fine < coarse).toBe(true);
         } finally {
             f.renderer.dispose();
         }

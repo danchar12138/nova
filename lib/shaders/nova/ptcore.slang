@@ -87,14 +87,81 @@ bool hairSampleLobe(HairSetup hs, inout Rng rng, out float3 l, out float3 weight
     return all(isfinite(weight));
 }
 
+float ptBsdfPdf(BsdfInputs b, SurfaceHit h, float3 v, float pSss, float3 l)
+{
+    if (isHairModel(b.model) || b.transmission > 0.0 || dot(h.s.normal, l) <= 1e-4 || dot(h.s.geometricNormal, l) <= 0.0)
+        return 0.0;
+    float wSpec = luminance(b.specAlbedo + b.fmsEms);
+    float wCoat = b.coatAlbedo;
+    float wDiff = luminance(b.diffuse) + luminance(b.sheenAlbedo) + (pSss > 0.0 ? pSss * luminance(b.diffuseEnergy) : 0.0);
+    float wSum = max(wSpec + wCoat + wDiff, 1e-4);
+    float pSpec = wSpec > 0.0 ? clamp(wSpec / wSum, 0.05, 0.95) : 0.0;
+    float pCoat = wCoat > 0.0 ? clamp(wCoat / wSum, 0.05, 0.9) : 0.0;
+    float pDiff = wDiff > 0.0 ? max(1.0 - pSpec - pCoat, 0.05) : 0.0;
+    float norm = max(pSpec + pCoat + pDiff, 1e-4);
+    pSpec /= norm;
+    pCoat /= norm;
+    pDiff /= norm;
+    bool aniso = b.alphaX != b.alphaY;
+    float3 tn, tb;
+    if (aniso) { tn = b.tangent; tb = b.bitangent; }
+    else orthonormalBasis(h.s.normal, tn, tb);
+    float3 hv = normalize(v + l);
+    float noh = saturate(dot(h.s.normal, hv));
+    float pdf = pDiff * (1.0 - pSss) * dot(h.s.normal, l) / kPi;
+    if (pSpec > 0.0)
+    {
+        float dTerm, g1;
+        if (aniso)
+        {
+            float3 ve = float3(dot(v, tn), dot(v, tb), b.nov);
+            dTerm = D_GGX_Aniso(noh, dot(tn, hv), dot(tb, hv), b.alphaX, b.alphaY);
+            g1 = smithG1Aniso(ve, b.alphaX, b.alphaY);
+        }
+        else
+        {
+            dTerm = D_GGX(noh, b.alpha);
+            g1 = smithG1(b.nov, b.alpha);
+        }
+        pdf += pSpec * g1 * dTerm / (4.0 * b.nov);
+    }
+    if (pCoat > 0.0)
+        pdf += pCoat * smithG1(b.nov, b.coatAlpha) * D_GGX(noh, b.coatAlpha) / (4.0 * b.nov);
+    return pdf;
+}
+
+#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_FOG) && !defined(NOVA_REFERENCE_ATMOSPHERE)
+bool ptReferenceEnvironmentNeeEligible(RtScene sc, BsdfInputs b, SurfaceHit h)
+{
+    return !isHairModel(b.model) && b.transmission <= 0.0 && !(isCausticCasterSurface(h.s) && causticMapOn(sc));
+}
+
+float3 ptReferenceEnvironmentDirect(RtScene sc, BsdfInputs directBsdf, BsdfInputs sampleBsdf, SurfaceHit h, float3 v, float pSss, inout Rng rng)
+{
+    if (!ptReferenceEnvironmentNeeEligible(sc, sampleBsdf, h))
+        return 0.0;
+    EnvData env = sc.env[0];
+    float3 l, radiance;
+    float lightPdf;
+    if (!refEnvSample(sc.referenceEnvironment, env, rng, l, radiance, lightPdf))
+        return 0.0;
+    if (dot(l, h.s.geometricNormal) <= 0.0 || occluded(sc, directRayOrigin(h, false, false, l, false), l, 1e30, rng))
+        return 0.0;
+    float bsdfPdf = ptBsdfPdf(sampleBsdf, h, v, pSss, l);
+    float mis = refEnvPowerHeuristic(lightPdf, bsdfPdf);
+    return evalDirect(directBsdf, l, radiance) * (mis / max(lightPdf, 1e-8));
+}
+#endif
+
 /// Samples the next direction at a surface (view vector `v`) from the mixture of the base specular lobe, the coat lobe and the diffuse lobe (with the
 /// fuzz) and returns the path throughput factor f * cos / pdf. A share `pSss` of the diffuse samples is not drawn here: `sssEvent` is set instead and
 /// the caller walks the path through the material (`b.diffuse` already excludes that share). False when the sample is unusable.
-bool ptSampleBsdf(BsdfInputs b, SurfaceHit h, float3 v, float pSss, inout Rng rng, out float3 l, out float3 weight, out bool sssEvent, out float pDiffuse)
+bool ptSampleBsdf(BsdfInputs b, SurfaceHit h, float3 v, float pSss, inout Rng rng, out float3 l, out float3 weight, out bool sssEvent, out float pDiffuse, out float sampledPdf)
 {
     l = float3(0, 0, 1);
     weight = float3(0, 0, 0);
     sssEvent = false;
+    sampledPdf = 0.0;
     if (isHairModel(b.model))
     {
         pDiffuse = 1.0;
@@ -178,6 +245,7 @@ bool ptSampleBsdf(BsdfInputs b, SurfaceHit h, float3 v, float pSss, inout Rng rn
     }
     if (pCoat > 0.0)
         pdf += pCoat * smithG1(b.nov, b.coatAlpha) * D_GGX(noh, b.coatAlpha) / (4.0 * b.nov);
+    sampledPdf = pdf;
     float3 d, sp;
     evalLobes(b, l, d, sp);
     weight = (d + sp) / max(pdf, 1e-6);
@@ -340,6 +408,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
     // Caustics of the path tracers (Q11, ADR 0033): the shadow rays of next event estimation cannot reach the sun through glass, so a path whose last event was a
     // refraction counts the sun's disc when it escapes into it (the photon map of the hybrid mode does that job where it is on: sc.env[0].caustic).
     bool sunByHit = false;
+    float previousBsdfPdf = 0.0;
     const bool sunHits = f.sunRadiance.w > 0.0 && !causticMapOn(sc);
     bool sawDiffuse = false;   // a vertex that is not a caster came before: what a caster there reflects is in the caustic map
     uint step = 0;                                   // every scattering event; `bounce` only counts those that use up the budget
@@ -498,7 +567,16 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             if (fromFog)
                 sky *= sc.fog.ambientScale;
 #endif
+            float envMis = 1.0;
+#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_FOG) && !defined(NOVA_REFERENCE_ATMOSPHERE)
+            bool applyEnvMis = !(step == 0 && cameraRay) && previousBsdfPdf > 0.0;
+            float3 sampledEnvRadiance = refEnvRadiance(sc.referenceEnvironment, sc.env[0], dir);
+            if (applyEnvMis)
+                envMis = refEnvPowerHeuristic(previousBsdfPdf, refEnvPdf(sc.referenceEnvironment, sc.env[0], dir));
+            radiance += throughput * (sky - sampledEnvRadiance + sampledEnvRadiance * envMis);
+#else
             radiance += throughput * sky;
+#endif
             if (sunHits && sunByHit)
             {
                 float cosSun = cos(max(f.sunDirection.w, 1e-4));
@@ -548,6 +626,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             float3 sampleDir = cosineHemisphere(float2(nextFloat(rng), nextFloat(rng)));
             dir = tangent * sampleDir.x + bitangent * sampleDir.y + normal * sampleDir.z;
             origin = offsetOrigin(h.position, normal);
+            previousBsdfPdf = 0.0;
             sawDiffuse = true;
             sunByHit = false;  // the directional light was sampled above
             if (!ptSurvives(step, throughput, rng))
@@ -567,6 +646,9 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             bs.diffuse = float3(0, 0, 0);
         // Direct light first (shadow rays), then the indirect bounce.
         radiance += throughput * directLightEx(sc, b, h, f, rng, !sawDiffuse, cameraRay && step == 0u) * h.s.occlusion;
+#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_FOG) && !defined(NOVA_REFERENCE_ATMOSPHERE)
+        radiance += throughput * ptReferenceEnvironmentDirect(sc, b, bs, h, v, sss, rng) * h.s.occlusion;
+#endif
         if (!isCausticCasterSurface(h.s))
             sawDiffuse = true;
         // At the budget's end a smooth surface still gets one sample: a mirror like continuation goes on (free), anything else ends in the cache below.
@@ -582,6 +664,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         float3 l = float3(0, 0, 1), w = float3(1, 1, 1);
         bool transmitted = false;
         bool sssEvent = false;
+        float sampledBsdfPdf = 0.0;
         float3 exitPosition = float3(0, 0, 0), exitNormal = float3(0, 1, 0), walk = float3(1, 1, 1);
         float tw = saturate(h.s.transmission);
         bool dielectric = false;
@@ -599,7 +682,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         else
         {
             float pDiffuse;
-            if (!ptSampleBsdf(bs, h, v, sss, rng, l, w, sssEvent, pDiffuse))
+            if (!ptSampleBsdf(bs, h, v, sss, rng, l, w, sssEvent, pDiffuse, sampledBsdfPdf))
             {
                 if (!sssEvent)
                 {
@@ -616,6 +699,11 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         }
         // A smooth bounce (mirror like reflection, any bounce of a smooth glass interface) is free; at the limit only that kind goes on.
         bool smoothBounce = !sssEvent && bs.alpha <= kPtSmoothAlpha && freeSteps < freeCap && (dielectric || dot(l, reflect(-v, h.s.normal)) > 0.99);
+        previousBsdfPdf = 0.0;
+#if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_FOG) && !defined(NOVA_REFERENCE_ATMOSPHERE)
+        if (!dielectric && !sssEvent && ptReferenceEnvironmentNeeEligible(sc, bs, h))
+            previousBsdfPdf = sampledBsdfPdf;
+#endif
         if (atLimit && !smoothBounce)
         {
             radiance += ptCacheTail(rc, f, h, dir, bs, throughput);
