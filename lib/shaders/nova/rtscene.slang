@@ -359,10 +359,10 @@ float3 leafReflectance(Surface s) { return saturate(s.baseColor); }
 float3 leafTransmittance(Surface s) { return min(saturate(s.modelParams.rgb), 1.0 - leafReflectance(s)); }
 #endif
 
-float3 evalRayDirect(RtScene sc, BsdfInputs b, SurfaceHit h, float3 l, float3 irradiance, float distance, bool volume, bool sun = false)
+float3 evalRayDirect(RtScene sc, BsdfInputs b, SurfaceHit h, float3 l, float3 irradiance, float distance, inout Rng rng, bool volume, bool sun = false)
 {
 #ifdef NOVA_REFERENCE_FOG
-    irradiance *= referenceFogTransmittance(sc.fog, h.position, l, distance);
+    irradiance *= referenceFogTransmittance(sc.fog, h.position, l, distance, false, rng);
     if (volume && sun)
         irradiance *= sc.fog.sunScale;
     if (volume)
@@ -419,7 +419,7 @@ float3 directLightEx(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout 
         float phi = 2.0 * kPi * nextFloat(rng);
         float3 l = normalize(t * (sinT * cos(phi)) + bt * (sinT * sin(phi)) + axis * cosT);
         if ((hair || twoSided || dot(l, h.s.geometricNormal) > 0.0) && !occluded(sc, directRayOrigin(h, hair, twoSided, l, volume), l, 1e6, rng))
-            color += evalRayDirect(sc, b, h, l, f.sunRadiance.rgb, 1e6, volume, true);
+            color += evalRayDirect(sc, b, h, l, f.sunRadiance.rgb, 1e6, rng, volume, true);
     }
 #ifdef NOVA_REFERENCE_FOG
     if (volume && sc.fog.ambientScale != 0.0)
@@ -495,7 +495,7 @@ float3 directLightEx(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout 
             if (cosEmit > 0.0 && (hair || twoSided || dot(l, h.s.geometricNormal) > 0.0) && ((light.flags & 2u) == 0u || !occluded(sc, directRayOrigin(h, hair, twoSided, l, volume), l, dist - 2e-3, rng)))
             {
                 float area = 4.0 * light.halfWidth * light.halfHeight;
-                color += evalRayDirect(sc, b, h, l, light.color * (cosEmit * area / (dist * dist)), dist, volume) * lightProfile(light, -l, profileSampler) * scale;
+                color += evalRayDirect(sc, b, h, l, light.color * (cosEmit * area / (dist * dist)), dist, rng, volume) * lightProfile(light, -l, profileSampler) * scale;
             }
             continue;
         }
@@ -528,7 +528,7 @@ float3 directLightEx(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout 
             }
         }
         if (atten > 0.0 && (hair || twoSided || dot(l, h.s.geometricNormal) > 0.0) && (light.type == 2 || (light.flags & 2u) == 0u || !occluded(sc, directRayOrigin(h, hair, twoSided, l, volume), l, dist - 2e-3, rng)))
-            color += evalRayDirect(sc, b, h, l, light.color * atten * solid, dist, volume) * scale;
+            color += evalRayDirect(sc, b, h, l, light.color * atten * solid, dist, rng, volume) * scale;
     }
 #endif
     return color;

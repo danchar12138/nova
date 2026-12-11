@@ -25,6 +25,19 @@ struct FogVolumeData
     float4 shape;          // x = 0 box, 1 ellipsoid; y = edge softness (fraction of the half extent)
 };
 
+float3 fogLocalPoint(FogVolumeData v, float3 world)
+{
+    return float3(dot(v.row0, float4(world, 1)), dot(v.row1, float4(world, 1)), dot(v.row2, float4(world, 1)));
+}
+
+float fogLocalWeight(FogVolumeData v, float3 q)
+{
+    float d = v.shape.x < 0.5 ? max(abs(q.x), max(abs(q.y), abs(q.z))) : length(q);
+    if (!(d <= 1.0))
+        return 0.0;
+    return v.shape.y > 0.0 ? 1.0 - smoothstep(1.0 - v.shape.y, 1.0, d) : 1.0;
+}
+
 float fogSliceDepth(FogParams f, float w)
 {
     return f.range.x * pow(f.range.y / f.range.x, w);
@@ -67,12 +80,10 @@ float fogMediumAt(FogParams fp, StructuredBuffer<FogVolumeData> volumes, float3 
     for (uint i = 0; i < volumeCount; i++)
     {
         FogVolumeData v = volumes[i];
-        float3 q = float3(dot(v.row0, float4(world, 1)), dot(v.row1, float4(world, 1)), dot(v.row2, float4(world, 1)));
-        float d = v.shape.x < 0.5 ? max(abs(q.x), max(abs(q.y), abs(q.z))) : length(q);
-        float wgt = v.shape.y > 0.0 ? 1.0 - smoothstep(1.0 - v.shape.y, 1.0, d) : 1.0;
-        if (d <= 1.0 && wgt > 0.0)
+        float weight = fogLocalWeight(v, fogLocalPoint(v, world));
+        if (weight > 0.0)
         {
-            float e = v.colorDensity.w * wgt;
+            float e = v.colorDensity.w * weight;
             sigmaT += e;
             sigmaS += e * v.colorDensity.rgb;
         }

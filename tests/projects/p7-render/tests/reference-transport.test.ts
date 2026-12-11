@@ -240,6 +240,59 @@ describe("reference fog transport", () => {
             renderer.fog.anisotropy = 0;
             const isotropic = volume.color.map((value) => sun.intensity * value * depth * camTransmission / (4 * Math.PI));
             await measure(f, "fog isotropic scatter", isotropic, 0.012);
+
+            const other = new FogVolume({ position: [...volume.position], size: [...volume.size], edge: 0, density: 0.7, color: [0, 0, 0] });
+            renderer.fog.add(other);
+            const overlapTransmission = Math.exp(-(extinction + other.density) * fogDepth);
+            const absorbed = volume.color.map((value) => sun.intensity * value * depth * overlapTransmission / (4 * Math.PI));
+            await measure(f, "fog scatter through overlapping absorber", absorbed, 0.012);
+            other.color = [1, 0.3, 0.2];
+            const mixed = volume.color.map((value, i) => sun.intensity * (depth * value + other.density * fogDepth * other.color[i]!) * overlapTransmission / (4 * Math.PI));
+            await measure(f, "fog overlapping colored scattering", mixed, 0.012);
+            other.enabled = false;
+            volume.edge = 1;
+            const softDepth = depth / 2;
+            const softScatter = volume.color.map((value) => sun.intensity * value * softDepth * Math.exp(-softDepth) / (4 * Math.PI));
+            await measure(f, "fog soft box scattering", softScatter, 0.012);
+        } finally {
+            renderer.dispose();
+        }
+    });
+
+    it("adds overlapping box and ellipsoid extinction on camera and sun rays, and invalidates soft profile edits", async () => {
+        const f = fixture();
+        const { renderer, camera, scene } = f;
+        scene.remove(...scene.children);
+        camera.fov = 2;
+        camera.updateProjectionMatrix();
+        camera.position.z = 0.5;
+        renderer.reference.maxBounces = 0;
+        renderer.fog.enabled = true;
+        renderer.fog.density = 0;
+        renderer.reference.fog = renderer.fog;
+        const box = new FogVolume({ position: [0, 0, -0.8], size: [0.8, 0.8, 0.4], edge: 0, density: 0.8, color: [0, 0, 0] });
+        const ellipsoid = new FogVolume({ shape: "ellipsoid", position: [0, 0, -0.8], size: [8, 8, 0.4], edge: 0, density: 0.5, color: [0, 0, 0] });
+        renderer.fog.add(box);
+        renderer.fog.add(ellipsoid);
+        const receiver = new Mesh(new PlaneGeometry(0.5, 0.5), new LeafMaterial({ color: 0xffffff }));
+        receiver.position.z = -1.4;
+        const sun = new DirectionalLight(0xffffff, Math.PI);
+        sun.position.z = 1;
+        sun.angularSize = 0.0002;
+        scene.add(receiver, sun);
+        try {
+            sample(f, 4096, 12345);
+            const hard = Math.exp(-2 * 0.4 * (box.density + ellipsoid.density));
+            await measure(f, "fog overlapping shadow extinction", [hard, hard, hard], 0.001);
+            // On the central chord the cubic soft shell has mean density 1/2, so edge=1 halves both path optical depths.
+            ellipsoid.edge = 1;
+            const soft = Math.exp(-2 * 0.4 * (box.density + ellipsoid.density / 2));
+            await measure(f, "fog soft ellipsoid shadow extinction", [soft, soft, soft], 0.025);
+            box.enabled = false;
+            const onlyEllipsoid = Math.exp(-0.4 * ellipsoid.density);
+            await measure(f, "fog disabled volume shadow control", [onlyEllipsoid, onlyEllipsoid, onlyEllipsoid], 0.025);
+            ellipsoid.position[0] = 5;
+            await measure(f, "fog off-ray ellipsoid control", [1, 1, 1], 0.001);
         } finally {
             renderer.dispose();
         }

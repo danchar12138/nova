@@ -8,10 +8,9 @@ import {
     rayTracingSupported,
 } from "../gpu";
 import { PostEffect, type PostContext } from "./post";
-import { packFogVolume } from "./fogpack";
+import { FOG_VOLUME_FLOATS as VOLUME_FLOATS, packFogVolume } from "./fogpack";
 
 const PARAM_FLOATS = 28;
-const VOLUME_FLOATS = 20;
 /**
  * Largest number of local fog volumes.
  *

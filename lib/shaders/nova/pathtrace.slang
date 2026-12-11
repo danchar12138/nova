@@ -67,13 +67,12 @@ void main(uint3 id : SV_DispatchThreadID)
     sc.tlas = p.tlas;
     sc.linearClamp = p.linearClamp;
 #ifdef NOVA_REFERENCE_FOG
-    sc.fog.row0 = p.mediumData[1];
-    sc.fog.row1 = p.mediumData[2];
-    sc.fog.row2 = p.mediumData[3];
-    sc.fog.colorDensity = p.mediumData[4];
-    sc.fog.anisotropy = p.mediumData[5].x;
-    sc.fog.sunScale = p.mediumData[5].y;
-    sc.fog.ambientScale = p.mediumData[5].z;
+    sc.fog.data = p.mediumData;
+    float4 fog = p.mediumData[1];
+    sc.fog.count = uint(fog.x);
+    sc.fog.anisotropy = fog.y;
+    sc.fog.sunScale = fog.z;
+    sc.fog.ambientScale = fog.w;
 #endif
     float exposure = f.environment.w;
     float3 sum = float3(0, 0, 0);

@@ -54,10 +54,14 @@ def leaf(mi):
 
 def fog(mi, light):
     transform = mi.ScalarTransform4f
+    # Coextensive Nova regions are equivalent to one independently modeled homogeneous region with summed
+    # extinction and scattering coefficients. This avoids ambiguous coincident boundary meshes in Mitsuba.
+    density = 2.0 if light == "mixed" else 1.3
+    color = [(1.3 * a + 0.7 * b) / 2.0 for a, b in zip([0.6, 0.8, 1.0], [1, 0.3, 0.2])] if light == "mixed" else [0.6, 0.8, 1.0]
     shapes = {
         "fog": {"type": "cube", "to_world": transform.translate([0, 0, -0.8]) @ transform.scale([0.25, 0.25, 0.2]),
                 "bsdf": {"type": "null"}, "interior": {
-                    "type": "homogeneous", "sigma_t": 1.3, "albedo": 0.0 if light == "emitter" else rgb([0.6, 0.8, 1.0]),
+                    "type": "homogeneous", "sigma_t": density, "albedo": 0.0 if light == "emitter" else rgb(color),
                     "phase": {"type": "hg", "g": 0.3 if light == "forward" else 0.0},
                 }},
     }
@@ -95,6 +99,7 @@ def main():
             ("fog camera extinction", fog(mi, "emitter")),
             ("fog forward scatter", fog(mi, "forward")),
             ("fog isotropic scatter", fog(mi, "isotropic")),
+            ("fog overlapping colored scattering", fog(mi, "mixed")),
         ]:
             nova = measurements[name]
             error = max(abs(a - b) for a, b in zip(nova["mean"], independent))

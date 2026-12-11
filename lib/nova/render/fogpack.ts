@@ -1,5 +1,7 @@
 import type { FogVolume } from "./fog";
 
+export const FOG_VOLUME_FLOATS = 20;
+
 // Shared by the froxel grid and the offline integrator. Rows transform the world to the unit box/ellipsoid.
 export function packFogVolume(v: FogVolume, s: Float32Array, o: number): void {
     const c = Math.cos(v.rotationY), sn = Math.sin(v.rotationY);

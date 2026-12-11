@@ -1,24 +1,52 @@
-// Bounded homogeneous medium used by the offline integrator. The first four rows come from fog.ts.
+// Bounded local media for the offline integrator. The same transforms and density profiles are used by fogdata.
 import nova.common;
+import nova.fogdata;
 import nova.pbr;
 import nova.sampling;
 
 struct ReferenceFog
 {
-    float4 row0;
-    float4 row1;
-    float4 row2;
-    float4 colorDensity; // RGB single-scattering albedo, w extinction in inverse metres
+    DescriptorHandle<StructuredBuffer<float4>> data;
+    uint count;
     float anisotropy;
     float sunScale;
     float ambientScale;
 };
 
-float2 referenceFogInterval(ReferenceFog fog, float3 origin, float3 dir, float distance)
+FogVolumeData referenceFogVolume(ReferenceFog fog, uint index)
 {
-    float3 o = float3(dot(fog.row0, float4(origin, 1)), dot(fog.row1, float4(origin, 1)), dot(fog.row2, float4(origin, 1)));
-    float3 d = float3(dot(fog.row0.xyz, dir), dot(fog.row1.xyz, dir), dot(fog.row2.xyz, dir));
+    uint i = 2u + 5u * index;
+    FogVolumeData v;
+    v.row0 = fog.data[i];
+    v.row1 = fog.data[i + 1u];
+    v.row2 = fog.data[i + 2u];
+    v.colorDensity = fog.data[i + 3u];
+    v.shape = fog.data[i + 4u];
+    return v;
+}
+
+float3 referenceFogLocalDirection(FogVolumeData v, float3 dir)
+{
+    return float3(dot(v.row0.xyz, dir), dot(v.row1.xyz, dir), dot(v.row2.xyz, dir));
+}
+
+float2 referenceFogInterval(FogVolumeData v, float3 o, float3 d, float distance)
+{
     float first = 0.0, last = distance;
+    if (v.shape.x >= 0.5)
+    {
+        float inverseSpeed = 1.0 / length(d);
+        float3 axis = d * inverseSpeed;
+        float mid = -dot(o, axis);
+        float3 nearest = o + axis * mid;
+        float radius2 = 1.0 - dot(nearest, nearest);
+        if (radius2 <= 0.0)
+            return float2(0, 0);
+        float radius = sqrt(radius2);
+        first = max(0.0, (mid - radius) * inverseSpeed);
+        last = min(distance, (mid + radius) * inverseSpeed);
+        return float2(first, max(first, last));
+    }
     for (int axis = 0; axis < 3; ++axis)
     {
         if (abs(d[axis]) < 1e-12)
@@ -35,10 +63,74 @@ float2 referenceFogInterval(ReferenceFog fog, float3 origin, float3 dir, float d
     return float2(first, max(first, last));
 }
 
-float referenceFogTransmittance(ReferenceFog fog, float3 origin, float3 dir, float distance)
+float referenceFogExponential(inout Rng rng, float sigma)
 {
-    float2 interval = referenceFogInterval(fog, origin, dir, distance);
-    return exp(-fog.colorDensity.w * (interval.y - interval.x));
+    return -log(1.0 - max(nextFloat(rng), 1.0 / 16777216.0)) / sigma;
+}
+
+// Independent Poisson processes superpose to the sum of the extinctions, even in overlaps. The winner's albedo
+// therefore weights the path by scattering / extinction without averaging material colors by volume or order.
+float referenceFogFlight(ReferenceFog fog, float3 origin, float3 dir, float limit, inout Rng rng, out float3 albedo)
+{
+    float nearest = limit;
+    albedo = 0.0;
+    for (uint i = 0; i < fog.count; ++i)
+    {
+        FogVolumeData v = referenceFogVolume(fog, i);
+        if (!any(v.colorDensity.rgb > 0.0) || v.colorDensity.w == 0.0)
+            continue;  // purely absorbing volumes are integrated separately on the traveled segment
+        float3 o = fogLocalPoint(v, origin), d = referenceFogLocalDirection(v, dir);
+        float2 interval = referenceFogInterval(v, o, d, nearest);
+        float length = interval.y - interval.x;
+        if (length <= 0.0)
+            continue;
+        float3 entry = o + d * interval.x;
+        float t = referenceFogExponential(rng, v.colorDensity.w);
+        while (t < length)
+        {
+            if (v.shape.y == 0.0 || nextFloat(rng) < fogLocalWeight(v, entry + d * t))
+            {
+                nearest = interval.x + t;
+                albedo = v.colorDensity.rgb;
+                break;
+            }
+            t += referenceFogExponential(rng, v.colorDensity.w);
+        }
+    }
+    return nearest;
+}
+
+// Homogeneous volumes have exact Beer-Lambert transmittance. For soft profiles, ratio tracking on each
+// bounded interval estimates exp(-integral sigma) without a march step size or sampling outside the medium.
+float referenceFogTransmittance(ReferenceFog fog, float3 origin, float3 dir, float distance, bool onlyAbsorbers, inout Rng rng)
+{
+    float transmittance = 1.0;
+    for (uint i = 0; i < fog.count; ++i)
+    {
+        FogVolumeData v = referenceFogVolume(fog, i);
+        if (v.colorDensity.w == 0.0 || (onlyAbsorbers && any(v.colorDensity.rgb > 0.0)))
+            continue;
+        float3 o = fogLocalPoint(v, origin), d = referenceFogLocalDirection(v, dir);
+        float2 interval = referenceFogInterval(v, o, d, distance);
+        float length = interval.y - interval.x;
+        if (length <= 0.0)
+            continue;
+        if (v.shape.y == 0.0)
+            transmittance *= exp(-v.colorDensity.w * length);
+        else
+        {
+            float3 entry = o + d * interval.x;
+            float t = referenceFogExponential(rng, v.colorDensity.w);
+            while (t < length && transmittance > 0.0)
+            {
+                transmittance *= 1.0 - fogLocalWeight(v, entry + d * t);
+                t += referenceFogExponential(rng, v.colorDensity.w);
+            }
+        }
+        if (transmittance == 0.0)
+            break;
+    }
+    return transmittance;
 }
 
 float referenceFogPhase(float g, float cosine)

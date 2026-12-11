@@ -6,8 +6,8 @@ import {
 } from "../gpu";
 import type { MeshPhysicalMaterial } from "../scene/material";
 import type { SceneAccel } from "./accel";
-import { type VolumetricFog } from "./fog";
-import { packFogVolume } from "./fogpack";
+import { MAX_FOG_VOLUMES, type VolumetricFog } from "./fog";
+import { FOG_VOLUME_FLOATS, packFogVolume } from "./fogpack";
 import { NovaError } from "../errors";
 
 /** GPU resources the path tracer reads (all owned by the renderer). */
@@ -50,8 +50,9 @@ export class ReferenceTracer {
      */
     cameraMedium: MeshPhysicalMaterial | null = null;
     /**
-     * Share a fog configuration with the game. Supports a single sharp-edged box and no global height fog.
-     * The offline integrator uses the box extinction (1/m), scattering albedo and Henyey-Greenstein anisotropy.
+     * Share a fog configuration with the game. Local boxes and ellipsoids add extinction (1/m) where they overlap,
+     * including their soft edges, with linear RGB scattering albedo and Henyey-Greenstein anisotropy.
+     * Global height fog is not supported here yet; set global density to zero.
      *
      * @example
      * renderer.fog.enabled = true;
@@ -72,7 +73,8 @@ export class ReferenceTracer {
     private lastKey = Number.NaN;
     private lastLens = "";
     private lastIntegrator = "";
-    private readonly mediumData = new Float32Array(24);
+    // float4 camera absorption, float4 fog header, then the same five rows per volume as the realtime grid.
+    private readonly mediumData = new Float32Array(8 + MAX_FOG_VOLUMES * FOG_VOLUME_FLOATS);
     private mediumBuffer: GpuBuffer | null = null;
     private lensBuffer: GpuBuffer | null = null;
     private spf = 1;
@@ -93,21 +95,27 @@ export class ReferenceTracer {
         const fog = this.fog;
         if (!fog?.enabled) return null;
         const volumes = fog.fogVolumes.filter((volume) => volume.enabled && volume.density !== 0);
-        if (fog.density !== 0 || volumes.length > 1) {
-            throw new NovaError("NV-RENDER-0001", "reference fog requires up to one local volume and global density 0");
+        if (fog.density !== 0) {
+            throw new NovaError("NV-RENDER-0001", "reference fog requires global density 0");
         }
-        const volume = volumes[0];
-        if (!volume) return null;
-        if (volume.shape !== "box" || volume.edge !== 0 || volume.density < 0 ||
-            ![...volume.position, ...volume.size, ...volume.color, volume.rotationY, volume.density, fog.anisotropy, fog.sunScale, fog.ambientScale].every(Number.isFinite) ||
-            volume.size.some((length) => length <= 0) || volume.color.some((value) => value < 0 || value > 1) || Math.abs(fog.anisotropy) >= 1 || fog.sunScale < 0 || fog.ambientScale < 0) {
-            throw new NovaError("NV-RENDER-0001", "reference fog requires a finite hard-edged box, linear albedo 0..1, anisotropy in (-1, 1), and non-negative sun/ambient scales");
+        if (volumes.length === 0) return null;
+        const finite = (value: number) => Number.isFinite(Math.fround(value));
+        if (![fog.anisotropy, fog.sunScale, fog.ambientScale].every(finite) ||
+            Math.abs(Math.fround(fog.anisotropy)) >= 1 || fog.sunScale < 0 || fog.ambientScale < 0) {
+            throw new NovaError("NV-RENDER-0001", "reference fog requires anisotropy in (-1, 1) and finite non-negative sun/ambient scales");
         }
-        packFogVolume(volume, this.mediumData, 4);
-        this.mediumData[20] = fog.anisotropy;
-        this.mediumData[21] = fog.sunScale;
-        this.mediumData[22] = fog.ambientScale;
-        return this.mediumData.subarray(4);
+        this.mediumData.set([volumes.length, fog.anisotropy, fog.sunScale, fog.ambientScale], 4);
+        for (const [index, volume] of volumes.entries()) {
+            if ((volume.shape !== "box" && volume.shape !== "ellipsoid") || volume.density < 0 || volume.edge < 0 || volume.edge > 1 ||
+                ![...volume.position, ...volume.size, ...volume.color, volume.rotationY, volume.density, volume.edge].every(finite) ||
+                volume.size.some((length) => length <= 0) || volume.color.some((value) => value < 0 || value > 1)) {
+                throw new NovaError("NV-RENDER-0001", `reference fog volume ${index} requires a finite box or ellipsoid, positive size, non-negative density and albedo/edge in 0..1`);
+            }
+            packFogVolume(volume, this.mediumData, 8 + FOG_VOLUME_FLOATS * index);
+        }
+        const packed = this.mediumData.subarray(4, 8 + FOG_VOLUME_FLOATS * volumes.length);
+        if (!packed.every(Number.isFinite)) throw new NovaError("NV-RENDER-0001", "reference fog transform overflows float32");
+        return packed;
     }
 
     /**

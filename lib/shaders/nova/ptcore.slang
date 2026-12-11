@@ -347,36 +347,27 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         HitInfo hit;
         bool hitSurface = traceClosest(sc, origin, dir, 1e30, rng, hit);
 #ifdef NOVA_REFERENCE_FOG
-        float2 interval = referenceFogInterval(sc.fog, origin, dir, hitSurface ? hit.t : 1e30);
-        if (interval.y > interval.x)
+        float limit = hitSurface ? hit.t : 1e30;
+        float3 scatterAlbedo;
+        float eventT = referenceFogFlight(sc.fog, origin, dir, limit, rng, scatterAlbedo);
+        throughput *= referenceFogTransmittance(sc.fog, origin, dir, eventT, true, rng);
+        if (eventT < limit)
         {
-            float extinction = sc.fog.colorDensity.w;
-            float3 albedo = sc.fog.colorDensity.rgb;
-            if (!any(albedo > 0.0))
-                throughput *= exp(-extinction * (interval.y - interval.x));
-            else
-            {
-                // Sample free flight inside the medium. Escaping this segment is already weighted by its probability.
-                float eventT = interval.x - log(1.0 - nextFloat(rng)) / extinction;
-                if (eventT < interval.y)
-                {
-                    if (inMedium)
-                        throughput *= exp(-sigmaA * eventT);
-                    throughput *= albedo;
-                    origin += dir * eventT;
-                    SurfaceHit vertex = {};
-                    vertex.position = origin;
-                    BsdfInputs phase = {};
-                    phase.n = dir;
-                    radiance += throughput * directLightEx(sc, phase, vertex, f, rng, false, false, true);
-                    if (bounce == maxBounces || !ptSurvives(step, throughput, rng))
-                        break;
-                    dir = referenceFogScatter(sc.fog.anisotropy, dir, rng);
-                    sawDiffuse = true;
-                    sunByHit = false;
-                    continue;
-                }
-            }
+            if (inMedium)
+                throughput *= exp(-sigmaA * eventT);
+            throughput *= scatterAlbedo;
+            origin += dir * eventT;
+            SurfaceHit vertex = {};
+            vertex.position = origin;
+            BsdfInputs phase = {};
+            phase.n = dir;
+            radiance += throughput * directLightEx(sc, phase, vertex, f, rng, false, false, true);
+            if (bounce == maxBounces || !ptSurvives(step, throughput, rng))
+                break;
+            dir = referenceFogScatter(sc.fog.anisotropy, dir, rng);
+            sawDiffuse = true;
+            sunByHit = false;
+            continue;
         }
 #endif
         if (!hitSurface)
