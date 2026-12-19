@@ -1,5 +1,6 @@
 // Example 40: terrain and vegetation. A 4 km island (level of detail chunks with runtime albedo, wind-swept forest, grass and rocks), the FFT ocean and
 // volumetric clouds; the camera flies over the canopy. Frame counter driven, so the same frames render every time.
+import { legacySpecies, legacyStyle } from "../../../tests/fixtures/vegetation";
 import { Atmosphere, DirectionalLight, Ocean, PerspectiveCamera, Renderer, Scene, Terrain, Vegetation, VolumetricClouds, time } from "nova";
 
 const renderer = new Renderer();
@@ -17,7 +18,7 @@ scene.add(sun);
 atmosphere.sun = sun;
 const terrain = new Terrain({ size: 4096, seed: 3 });
 scene.add(terrain);
-const vegetation = new Vegetation({ terrain });
+const vegetation = new Vegetation({ ...legacyStyle(), species: legacySpecies(), terrain });
 scene.add(vegetation);
 renderer.effects.add(new Ocean());
 renderer.effects.add(new VolumetricClouds());

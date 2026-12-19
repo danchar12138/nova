@@ -1,4 +1,5 @@
-import { GPUForest, PerspectiveCamera, TextureUsage, createTexture, onDispose, onFrame, present, renderConfig, time } from "nova";
+import { GPUForest } from "./gpuforest";
+import { PerspectiveCamera, TextureUsage, createTexture, onDispose, onFrame, present, renderConfig, time } from "nova";
 
 const small = renderConfig.view === "million";
 const forest = new GPUForest({ size: 4000, tilesPerSide: 50, treesPerTile: small ? 400 : 4000,

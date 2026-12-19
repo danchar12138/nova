@@ -159,6 +159,9 @@ def check_open_pipeline(root, findings):
             if re.search(r"from\s+[\"']nova-native[\"']", path.read_text(encoding="utf-8", errors="replace")):
                 findings.append(("open-pipeline", f"{rel} imports nova-native; render code must use the public API only"))
         if path.suffix in (".slang", ".hlsl") and not rel.startswith(SHADER_HOMES):
+            project = re.match(r"^(bench/scenes/[^/]+|demos/[^/]+)/shaders/", rel)
+            if project and (root / project[1] / "nova.json").is_file():
+                continue
             findings.append(("open-pipeline", f"{rel}: shaders belong in lib/shaders (engine), the project's shaders/ or an example"))
         if rel.startswith("engine/") and path.suffix in CPP_SUFFIXES and not rel.startswith(("engine/gpu/", "engine/script/")):
             if re.search(r'"[\w/]+\.slang"', path.read_text(encoding="utf-8", errors="replace")):

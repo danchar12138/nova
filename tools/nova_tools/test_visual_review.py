@@ -74,7 +74,7 @@ class VisualReviewTests(unittest.TestCase):
     def test_running_bad_material_light_and_brief(self):
         with tempfile.TemporaryDirectory(prefix="nova-visual-runtime-") as tmp:
             project = Path(tmp) / "game"
-            rc, _, text = nova("new", "3d", project)
+            rc, _, text = nova("new", "--legacy-fixture", "3d", project)
             self.assertEqual(rc, 0, text)
             entry = project / "src" / "main.ts"
             entry.write_text('''import { AmbientLight, BoxGeometry, Color, Mesh, MeshStandardMaterial, PerspectiveCamera, Renderer, Scene } from "nova";
@@ -94,7 +94,7 @@ r.setAnimationLoop(() => r.render(s, c));
     def test_runtime_placement_and_layer_anchors(self):
         with tempfile.TemporaryDirectory(prefix="nova-visual-placement-") as tmp:
             project = Path(tmp) / "game"
-            rc, _, text = nova("new", "3d", project)
+            rc, _, text = nova("new", "--legacy-fixture", "3d", project)
             self.assertEqual(rc, 0, text)
             rc, _, text = nova("brief", project, "A temperate forest with a stream at noon", "--guidance", "domains")
             self.assertEqual(rc, 0, text)

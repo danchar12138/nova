@@ -1,6 +1,7 @@
+import { createSpecies, legacyStyle } from "../../../../tests/fixtures/vegetation";
 import {
     AmbientLight, Atmosphere, CylinderGeometry, DirectionalLight, Mesh, MeshStandardMaterial, PerspectiveCamera, Renderer,
-    Scene, SphereGeometry, Terrain, Vegetation, WorldMaps, createSpecies, createWorldWater, registerState, renderConfig, settleWorldDebris,
+    Scene, SphereGeometry, Terrain, Vegetation, WorldMaps, createWorldWater, registerState, renderConfig, settleWorldDebris,
 } from "nova";
 
 const maps = WorldMaps.load(".nova/watershed.nwm");
@@ -29,7 +30,7 @@ understory.scale = [.2, .55];
 understory.spacing = 5.5;
 shrub.maxHeight = herb.maxHeight = 9000;
 const cover = { ...createSpecies("bush"), name: "groundcover", densityLayer: "groundcover" as const, scale: [.18, .36] as [number, number], maxHeight: 9000 };
-const forest = new Vegetation({ terrain, maps, species: [canopy, understory, shrub, herb, cover], seed: 9 });
+const forest = new Vegetation({ ...legacyStyle(), terrain, maps, species: [canopy, understory, shrub, herb, cover], seed: 9 });
 forest.tags.push("look:clustered-vegetation", "look:forest-strata");
 scene.add(forest);
 

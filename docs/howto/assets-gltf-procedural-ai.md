@@ -18,7 +18,7 @@ nova cook D:/work/mygame            # 烘焙项目里所有 glTF，最后一行 
 ```
 ```ts
 import { GLTFLoader } from "nova";
-const gltf = await new GLTFLoader().loadAsync("assets/crate.glb");   // 带骨骼的还有 gltf.animator（见 templates/third-person/src/main.ts）
+const gltf = await new GLTFLoader().loadAsync("assets/crate.glb");   // 带骨骼的还有 gltf.animator（见 tests/fixtures/templates/third-person/src/main.ts）
 scene.add(gltf.scene);
 ```
 

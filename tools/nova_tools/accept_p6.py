@@ -133,9 +133,9 @@ def check_sim(ctx):
     if err:
         return err
     work = scratch(ctx, "sim")
-    rc, summary, text = nova(ctx, "new", "sim", str(work), "--name", "sim-check")
+    rc, summary, text = nova(ctx, "new", "--legacy-fixture", "sim", str(work), "--name", "sim-check")
     if rc != 0:
-        return FAIL, f"`nova new sim` 失败：{text[-300:]}", ""
+        return FAIL, f"`nova new --legacy-fixture sim` 失败：{text[-300:]}", ""
     out_file = ctx.clone.parent / "p6" / "sim-stats.json"
     rc, stats, text = sim_stats(ctx, work, 100, [f"--out={out_file}"])
     if rc != 0 or not stats or stats["ok"] != 100:
@@ -154,7 +154,7 @@ def check_sim(ctx):
     return PASS, (f"100 局 {stats['seconds']} s 完成（{stats['frames_total']} 帧，并行 {max(1, min(8, (os.cpu_count() or 4) // 2))} 个进程），"
                   f"统计 JSON 含 {len(stats['metrics'])} 项指标（steps 均值 {steps['mean']:.0f}、标准差 {steps['std']:.0f}、p95 {steps['p95']:.0f}），"
                   f"{stats['distinct_final_states']} 种不同结局；相同种子范围重复运行的统计完全相同"), \
-        "被测项目是 `nova new sim` 生成的觅食蚁群模板；每局一个进程（无画面），`run-dir=` 让并行的运行互不干扰"
+        "被测项目是 `nova new --legacy-fixture sim` 生成的觅食蚁群模板；每局一个进程（无画面），`run-dir=` 让并行的运行互不干扰"
 
 
 # ---------------------------------------------------------------- P6-4
@@ -269,9 +269,9 @@ def check_templates(ctx):
     rows = []
     for name in TEMPLATES:
         work = scratch(ctx, f"template-{name}")
-        rc, summary, text = nova(ctx, "new", name, str(work), "--name", f"check-{name}")
+        rc, summary, text = nova(ctx, "new", "--legacy-fixture", name, str(work), "--name", f"check-{name}")
         if rc != 0:
-            return FAIL, f"`nova new {name}` 失败：{text[-300:]}", ""
+            return FAIL, f"`nova new --legacy-fixture {name}` 失败：{text[-300:]}", ""
         rc, summary, text = nova(ctx, "check", str(work))
         if rc != 0:
             return FAIL, f"模板 {name} 的类型检查失败：{text[-400:]}", ""
@@ -290,8 +290,8 @@ def check_templates(ctx):
         if rc != 0 or not result or result["script"]["faulted"] or result["validation"]["errors"] != 0:
             return FAIL, f"模板 {name} 直接运行失败（退出码 {rc}）：{err[-300:]}", ""
         rows.append(f"{name}：{ts['passed']} 个测试" + (f"、回放 {checks} 条断言" if checks else "、`nova sim` 见 P6-3"))
-    return PASS, "四个模板都能 `nova new` 后直接运行（调试层零错误）并通过自带测试：" + "；".join(rows), \
-        "模板在仓库的 templates/；规则（game.ts）与显示（main.ts）分开，所以测试、回放和 `nova sim` 不需要窗口"
+    return PASS, "四个模板都能 `nova new --legacy-fixture` 后直接运行（调试层零错误）并通过自带测试：" + "；".join(rows), \
+        "模板在仓库的 tests/fixtures/templates/；规则（game.ts）与显示（main.ts）分开，所以测试、回放和 `nova sim` 不需要窗口"
 
 
 # ---------------------------------------------------------------- P6-8
@@ -319,5 +319,5 @@ def p6_checks(ctx):
     yield ("P6-4", "游戏线程性能", "达到 §11.2 中 B5 的目标（游戏线程 ≤ 8 ms）", lambda: check_b5(ctx))
     yield ("P6-5", "中文 UI", "包含中文、英文、数字混排的 UI 黄金图正确；缩放 4 倍仍然清晰", lambda: check_ui(ctx))
     yield ("P6-6", "空间音频", "日志中声源相对监听者的方位、衰减、遮挡数值与几何关系一致", lambda: check_audio(ctx))
-    yield ("P6-7", "模板", "四个模板都能 `nova new` 后直接运行并通过自带测试", lambda: check_templates(ctx))
+    yield ("P6-7", "模板", "四个模板都能 `nova new --legacy-fixture` 后直接运行并通过自带测试", lambda: check_templates(ctx))
     yield ("P6-8", "AI 任务", "AI 任务通过率 ≥ 70%", lambda: check_ai(ctx))

@@ -12,29 +12,13 @@
 
 ## 步骤
 
-最短配方：
-
-```
-nova new 3d D:/work/mygame --name mygame
+```text
+nova new D:/work/mygame --name mygame
 nova check D:/work/mygame
-nova run D:/work/mygame headless=1 frames=130 autoshot=120    # 看 .nova/shots/f0120.png（前几十帧里 GI 和 TAA 还在收敛，别用太早的帧）
-nova review D:/work/mygame                                      # 交付前：找慢和丑
+nova run D:/work/mygame headless=1 frames=3
 ```
 
-`nova new` 的三维模板（`3d`、`third-person`、`fps`）的 `nova.json` 带 `"render": { "mode": "auto", "upscaler": "auto", ... }`，`main.ts` 调 `applyQuality`：RTX 上窗口模式用 DLSS 和混合光追，其他显卡自动降档；无头运行用 FSR，所以无头截图比窗口里略软。
-
-1. **选模板**。`nova new <模板> <目录> [--name N]`，模板共六个（`nova new` 不带参数会列出）：
-
-   | 模板 | 内容 |
-   |---|---|
-   | `blank` | 最小：一个入口脚本 |
-   | `3d` | 物理天空 + 太阳阴影 + PBR 材质球（金属、车漆、塑料、钢）+ 旋转方块 + 轨道相机 + `param`，带一个测试；按顶级画质默认值设好（见 [top-quality-and-performance.md](top-quality-and-performance.md)） |
-   | `third-person` | 角色（动画）、敌人（导航）、HUD、音效、存档，带测试和回放；同样的天空、阴影和画质设置 |
-   | `fps` | 第一人称射击（物理射线），带测试和回放 |
-   | `2d` | 平台跳跃（纯数字物理），带测试和回放 |
-   | `sim` | 无画面批量模拟（`nova sim`） |
-
-   每个项目都带一份 `AGENTS.md`（项目布局、命令、查 API 的办法），先读它。规则放在不依赖渲染的文件（如 `src/game.ts`），`src/main.ts` 只管显示和输入。
+1. **确定需求**。入口只注册空帧循环，项目自行决定是否渲染以及使用的技术。读生成的 `AGENTS.md`。默认行为不代表最佳方案。按需使用 `nova brief` 记录原话。在实现画面输出后再做截图验证。旧版空白命令 `nova new blank <目录>` 仍可用。
 2. **类型检查**：`nova check <项目>`。失败时 stderr 每行是 `文件:行:列: error TSxxxx: 消息`，退出码 1。每次改完代码先跑它。
 3. **运行**：`nova run <项目> [key=value...]`。常用选项（来自 `engine/app/src/options.cpp`）：`headless=1`（不开窗口）、`frames=N`（跑 N 个模拟帧后退出）、`autoshot=N`（第 N 帧截图后退出）、`seed=1`（确定性）、`hot=0|1`（热重载，默认开）、`fps=N`、`res=1280x720`、`mode=raster|hybrid|pt|reference`。不带 `headless=1` 会开真实窗口；不带 `frames`/`autoshot` 会一直运行到窗口关闭或 `nova ctl quit`。
 4. **后台运行并遥控**。给 `ctl` 用的游戏要在后台跑（Bash 工具的 `run_in_background`，或 `&`）：

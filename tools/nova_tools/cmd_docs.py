@@ -112,13 +112,13 @@ def readme_summary(path, limit=200):
 def render_examples_md(root=REPO):
     """The content of docs/api/examples.md: examples, demos and templates with one line each."""
     out = ["# 示例、演示与模板索引", "",
-           "> 由 `nova docs` 生成，请勿手工修改。示例同时是黄金图测试，是写法的首选参考：`nova run examples/<名>`，`nova check examples/<名>`。", ""]
-    for title, folder, summarise in (("示例（`examples/`）", "examples", None), ("演示（`demos/`）", "demos", "readme"), ("模板（`templates/`，`nova new <模板> <目录>`）", "templates", None)):
+           "> 由 `nova docs` 生成，请勿手工修改。示例用于查询接口和复验，不代表推荐实现或成品质量：`nova run examples/<名>`，`nova check examples/<名>`。", ""]
+    for title, folder, summarise in (("示例（`examples/`）", "examples", None), ("演示（`demos/`）", "demos", "readme"), ("模板（`templates/`，`nova new <目录>`）", "templates", None)):
         base = root / folder
         if not base.exists():
             continue
         out += [f"## {title}", "", "| 项目 | 内容 |", "|---|---|"]
-        for project in sorted(p for p in base.iterdir() if p.is_dir()):
+        for project in sorted(p for p in base.iterdir() if p.is_dir() and (p / "nova.json").is_file()):
             entry = project / "src" / "main.ts"
             text = (readme_summary(project / "README.md") if summarise == "readme" else "") or first_comment(entry)
             out.append(f"| `{folder}/{project.name}` | {text} |")

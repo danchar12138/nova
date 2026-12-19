@@ -1,6 +1,6 @@
 # 示例、演示与模板索引
 
-> 由 `nova docs` 生成，请勿手工修改。示例同时是黄金图测试，是写法的首选参考：`nova run examples/<名>`，`nova check examples/<名>`。
+> 由 `nova docs` 生成，请勿手工修改。示例用于查询接口和复验，不代表推荐实现或成品质量：`nova run examples/<名>`，`nova check examples/<名>`。
 
 ## 示例（`examples/`）
 
@@ -54,7 +54,7 @@
 | `examples/45-procedural-audio` | procedural audio. A bell is synthesized from a graph of oscillators and envelopes (no sound file), then heard in two rooms: the room impulse |
 | `examples/46-quality` | graphics quality presets. applyQuality() sets the renderer's quality settings from a preset: "low", "medium", "high" or |
 | `examples/47-trails` | ribbon trails and mesh particles. A sword swing leaves an additive ribbon behind its tip (the trail follows an offset in the blade's space), |
-| `examples/48-asset-reload` | asset hot reload. A texture (assets/paint.bmp) and a glTF model (assets/quad.gltf + quad.bin) are loaded from files. While the example runs, replace |
+| `examples/48-asset-reload` | For the original hot-reload texture, run nova fetch --test-data assets first (ADR 0075). |
 | `examples/49-ui-input` | typing into a UI text field. An `<input>` of an RML document gets the keyboard focus when it is clicked; while it has the focus the window |
 | `examples/50-virtual-textures` | virtual textures and baked displacement. Four PBR materials of 4096 x 4096 texels (stone, moss, brick, sand: colour, normal and ORM maps, twelve |
 
@@ -66,14 +66,9 @@
 | `demos/hero-combat` | 一个第三人称战斗演示：主角在黄昏的石柱竞技场里对付 7 个敌人（士兵、重甲兵、无人机），可以打碎箱子、石柱和砖墙。 |
 | `demos/open-world` | 一座 16 km² 的程序化岛屿：地形、森林、草、灌木、岩石、两个湖、FFT 海洋、体积云、昼夜天空、天气（含暴风雨和雪）、环境音。**全部由代码生成**，没有任何贴图、模型、音频文件。三种实时渲染模式（光栅、混合光追、实时路径追踪）可以在运行中随时切换。 |
 
-## 模板（`templates/`，`nova new <模板> <目录>`）
+## 模板（`templates/`，`nova new <目录>`）
 
 | 项目 | 内容 |
 |---|---|
-| `templates/2d` | 2D platformer starter: tiles, a running and jumping player, coins, enemies you can stomp, a flag. Orthographic camera, flat colours. |
-| `templates/3d` | 3D starter: a sunlit valley with terrain, rule-based vegetation, rocks, a material study and an orbiting establishing camera. |
-| `templates/blank` | Blank starter: an empty scene that renders a background colour, and one parameter you can change while it runs. |
-| `templates/fps` | First-person shooter starter: walk, jump, shoot boxes that get knocked about, reload, a HUD and spatial sound. |
-| `templates/sim` | Simulation starter. Run it as a picture:      nova run <project> |
-| `templates/third-person` | Third-person action starter: a character with idle / walk animation, jump and a sword swing, enemies that chase it over a |
+| `templates/blank` | Empty frame loop. Choose rendering, content and controls for the project. |
 

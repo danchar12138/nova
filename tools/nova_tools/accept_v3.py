@@ -48,7 +48,7 @@ def main():
         check("test " + project, rc == 0 and n > 0, f"退出 {rc}，{n} 项通过。")
     with tempfile.TemporaryDirectory(prefix="nova-v3-accept-") as folder:
         project = Path(folder) / "starter"
-        create_rc, _ = nova("new", "3d", project)
+        create_rc, _ = nova("new", "--legacy-fixture", "3d", project)
         type_rc, _ = nova("check", project)
         shot_rc, shots = nova("shots", project, "--res", "320x180", "--diagnostic", "look-depth-ao", "--out", folder, timeout=900)
         count = shots.get("shots", 0)

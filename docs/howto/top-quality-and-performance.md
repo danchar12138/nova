@@ -6,20 +6,20 @@
 
 Nova 不以捆绑扫描资产库换取开箱内容。它通过简报、领域方法、程序化语法、资产检查和可选的用户自有资源导入来引导 AI 做出可信内容，保持引擎核心轻量。`low`/`medium`/`high`/`ultra` 是跨电脑固定的参数档位：硬件检测不改变档位，帧预算不驱动自动降分辨率，渲染路径不因不支持而静默回退。帧率偏好与质量档分开选择；性能照常测量并披露，但不作为自动降质许可。详见 [ADR 0044](../decisions/0044-quality-ceiling-and-lightweight-content.md) 和[唯一计划](../roadmap-look.md)。
 
-`applyQuality(..., "auto")` 只采用命令行或项目中明确配置的档位；没有配置时固定为 `high`，不读取显卡能力来降档。默认模板使用 `raster + TAA + high`，用于跨设备可复现的起点。要比较其他渲染路径，必须显式选择相同的模式、分辨率、抗锯齿/超分和内容条件；设备不支持指定路径时报告失败，不得换成另一种路径继续冒充同一配置。`high` 和 `ultra` 的光追设置要求 DXR 1.1；不支持时可由用户明确选择较低档，不能自动选择。
+`applyQuality(..., "auto")` 只采用命令行或项目中明确配置的档位；没有配置时固定为 `high`，不读取显卡能力来降档。可显式选择 `raster + TAA + high`，用于跨设备可复现的起点。要比较其他渲染路径，必须显式选择相同的模式、分辨率、抗锯齿/超分和内容条件；设备不支持指定路径时报告失败，不得换成另一种路径继续冒充同一配置。`high` 和 `ultra` 的光追设置要求 DXR 1.1；不支持时可由用户明确选择较低档，不能自动选择。
 
 ## 目标
 
-当前三维模板提供天空、阴影、GI、AO、反射等起步设置，并使用固定的 raster/TAA 基线。AI 应按需求构建可信内容并验证画面；硬件能力差异需报告，不能自动降档或静默换用较低质量路径。当前实现对应代码（`lib/nova/quality.ts`、`lib/nova/render/renderer.ts`、`engine/app/src/upscaling.cpp`、`tools/nova_tools/cmd_review.py`）。
+空项目没有预设画面。AI 应按需求构建可信内容并验证画面；硬件能力差异需报告，不能自动降档或静默换用较低质量路径。当前实现对应代码（`lib/nova/quality.ts`、`lib/nova/render/renderer.ts`、`engine/app/src/upscaling.cpp`、`tools/nova_tools/cmd_review.py`）。
 
 ## 前置
 
 - 引擎已构建（`build/dev/bin/nova.exe`）。命令里的 `nova` 是仓库根的 `nova.cmd`。
-- 用 `nova new 3d|third-person|fps <目录>` 起步：这三个模板已经按本文设好（见下面第 1、2 步），不要从 `blank` 重写一遍渲染设置。
+- `nova new <目录>` 创建空白入口。先按用户目标选择渲染路径和表现手段。
 
 ## 步骤：七件事
 
-1. **固定渲染比较条件。** `nova new` 的三维模板使用：
+1. **固定渲染比较条件。** 以下是可复现的显式配置举例，项目自行选择：
 
    ```json
    "render": { "mode": "raster", "upscaler": "taa", "quality": "quality", "preset": "high" }
@@ -27,7 +27,7 @@ Nova 不以捆绑扫描资产库换取开箱内容。它通过简报、领域方
 
    - `upscaler: "auto"`：窗口模式下 NVIDIA RTX 用 DLSS（混合模式下降噪也由 DLSS 光线重建完成），其他显卡用 FSR 3.1，都不行才用自研 TAA（`engine/app/src/upscaling.cpp`）。**无头运行没有 DLSS，`auto` 选 FSR**（日志 `app: upscaler=fsr (requested auto)`）。不写这个键时是原生分辨率的 TAA（ADR 0008），既慢又不如 DLSS 清晰。
    - `quality: "quality"` 以约 67% 的边长渲染再升采样；需要更锐利、显卡有余量时用 `"dlaa"`（原生分辨率 + DLSS 抗锯齿），吃紧时用 `"balanced"`、`"performance"`。
-   - 默认模板明确选 `mode: "raster"` 和 `upscaler: "taa"`，避免硬件自动选择不同路径。使用 `hybrid`、`pt` 或其他超分器时应显式配置；设备不支持显式请求的模式会报错，不退回 raster。
+   - 项目可以明确选 `mode: "raster"` 和 `upscaler: "taa"`，避免硬件自动选择不同路径。使用 `hybrid`、`pt` 或其他超分器时应显式配置；设备不支持显式请求的模式会报错，不退回 raster。
    - `bench.gpu_ms_p95` 是项目在 `nova bench` 中声明的项目级预算（超了退出码 3），不是全引擎的通用 FPS 契约；最高画质上限测试应单独记录，不为过线静默降质。
    - 二维和纯模拟项目（模板 `2d`、`sim`）不需要 GI/AO，模板里关掉了（`gi`、`ao`、`rtShadows`、`rtReflections` 为 false，约省 1 ms）。
 2. **`main.ts` 里在场景建好、太阳加入之后调用一次 `applyQuality`：**
@@ -144,4 +144,4 @@ nova review <项目> [frames=120] [--strict] [--no-run] [key=value...]
 
 - [new-project-and-iterate.md](new-project-and-iterate.md)、[performance-and-vram.md](performance-and-vram.md)、[render-modes-and-denoisers.md](render-modes-and-denoisers.md)、[upscaling-framegen-reflex.md](upscaling-framegen-reflex.md)、[screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md)
 - `docs/architecture/{render,post,atmosphere}.md`、`docs/decisions/0008-p5-upscaling.md`（升采样器与动态分辨率）、`0017-p14-packaging.md`（画质预设）、`0022-best-by-default-and-review.md`（本清单的默认值为什么这样选、`nova review` 的设计）
-- 示例：`examples/46-quality`（四档预设）、`examples/26-atmosphere`、`examples/25-post-effects`；模板 `templates/3d/src/main.ts`
+- 示例：`examples/46-quality`（四档预设）、`examples/26-atmosphere`、`examples/25-post-effects`

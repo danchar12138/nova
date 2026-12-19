@@ -1,8 +1,21 @@
 // CPU side of the P12 environment systems: Voronoi fracture, terrain height and chunk selection, vegetation placement.
-import { Destructible, MeshStandardMaterial, Object3D, PerspectiveCamera, Physics, Terrain, Vegetation, Mesh, createSpecies, voronoiFracture } from "nova";
+import { createSpecies, legacySpecies, legacyStyle } from "../../../fixtures/vegetation";
+import { Destructible, MeshStandardMaterial, Object3D, PerspectiveCamera, Physics, Terrain, Vegetation, Mesh, voronoiFracture } from "nova";
 import { describe, expect, it } from "nova/test";
 
 describe("fx", () => {
+    it("requires authored species and never fills an empty project with stock assets", () => {
+        const terrain = new Terrain({ size: 256 });
+        const empty = new Vegetation({ terrain, species: [] });
+        empty.prewarm(new PerspectiveCamera());
+        expect(empty.children.length).toBe(0);
+        let message = "";
+        try {
+            // @ts-expect-error A script that bypasses type checking must still fail explicitly.
+            new Vegetation({ terrain });
+        } catch (error) { message = String(error); }
+        expect(message.includes("project-defined species")).toBe(true);
+    });
     it("voronoi fracture cuts a box into pieces whose volumes add up to the box", () => {
         const pieces = voronoiFracture([1, 0.5, 0.25], 14, 7);
         expect(pieces.length).toBeGreaterThan(8);
@@ -24,10 +37,10 @@ describe("fx", () => {
         camera.position.set(0, terrain.heightAt(0, 0) + 20, 0);
         terrain.update(camera);
         expect(terrain.stats.visible).toBeGreaterThan(10);
-        const plants = new Vegetation({ terrain, seed: 5 });
+        const plants = new Vegetation({ ...legacyStyle(), species: legacySpecies(), terrain, seed: 5 });
         for (let i = 0; i < 12; i++) plants.update(camera, i / 60);
         expect(plants.instanceCount).toBeGreaterThan(100);
-        const again = new Vegetation({ terrain, seed: 5 });
+        const again = new Vegetation({ ...legacyStyle(), species: legacySpecies(), terrain, seed: 5 });
         for (let i = 0; i < 12; i++) again.update(camera, i / 60);
         expect(again.instanceCount).toBe(plants.instanceCount);
     });
@@ -37,7 +50,7 @@ describe("fx", () => {
         const camera = new PerspectiveCamera(60, 1, 0.5, 5000);
         camera.position.set(0, terrain.heightAt(0, 0) + 20, 0);
         const meshes = (v: Vegetation): Mesh[] => { const out: Mesh[] = []; v.traverse((o) => { if (o instanceof Mesh) out.push(o); }); return out; };
-        const v = new Vegetation({ terrain, seed: 5 });
+        const v = new Vegetation({ ...legacyStyle(), species: legacySpecies(), terrain, seed: 5 });
         v.prewarm(camera);
         const drawn = meshes(v).filter((m) => !m.rayOnly), proxies = meshes(v).filter((m) => m.rayOnly);
         expect(drawn.every((m) => !m.traced)).toBe(true);
@@ -45,14 +58,14 @@ describe("fx", () => {
         expect(proxies.every((m) => m.rayProxy && m.traced)).toBe(true);
         for (const m of proxies) expect((m as unknown as { count: number }).count).toBeLessThanOrEqual(1024);
         expect(proxies.some((m) => (m as unknown as { count: number }).count > 0)).toBe(true);
-        expect(meshes(new Vegetation({ terrain, traced: false })).every((m) => !m.rayOnly)).toBe(true);
+        expect(meshes(new Vegetation({ ...legacyStyle(), species: legacySpecies(), terrain, traced: false })).every((m) => !m.rayOnly)).toBe(true);
     });
 
     it("hand placed plants are always there and the ground can be any height function", () => {
         const flat = { height: { size: 100 }, heightAt: () => 0, normalAt: (): [number, number, number] => [0, 1, 0] };
         const camera = new PerspectiveCamera(60, 1, 0.5, 500);
         camera.position.set(0, 2, 10);
-        const v = new Vegetation({ terrain: flat, species: [createSpecies("broadleaf", { probability: 0 })], plants: [{ species: "broadleaf", x: 3, z: -4, scale: 1.2 }, { species: "broadleaf", x: -2, z: -6 }] });
+        const v = new Vegetation({ ...legacyStyle(), terrain: flat, species: [createSpecies("broadleaf", { probability: 0 })], plants: [{ species: "broadleaf", x: 3, z: -4, scale: 1.2 }, { species: "broadleaf", x: -2, z: -6 }] });
         v.prewarm(camera);
         expect(v.instanceCount).toBe(2);
     });

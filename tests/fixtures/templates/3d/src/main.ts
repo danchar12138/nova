@@ -1,10 +1,10 @@
 // 3D starter: a sunlit valley with terrain, rule-based vegetation, rocks, a material study and an orbiting establishing camera.
-// It is set up for the best image the GPU can carry: physical sky, shadows, GI, AO, reflections and the best upscaler.
 // The rules are in scene.ts (no rendering, so tests can run them).
 //   nova run <project>                        Left/Right (or A/D) orbit the camera
 //   nova ctl set cube.speed=3 render.mode=pt  change parameters while it runs (render.* are the renderer's settings: nova ctl param.list)
 //   nova ctl screenshot                       look at the result
 //   nova review <project>                     scan for slow or ugly settings (docs/howto/top-quality-and-performance.md)
+import { legacySpecies, legacyStyle } from "{{engine}}/tests/fixtures/vegetation";
 import {
     Atmosphere, BoxGeometry, DirectionalLight, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene,
     SphereGeometry, Terrain, Vegetation, applyQuality, bakeTexture, input, onFrame, param, patterns, registerState, renderConfig, time,
@@ -35,7 +35,7 @@ renderer.post.get("vignette")!.enabled = true;      // a little darkening toward
 // Landscape layers: broad valley forms, terrain-driven ground, a seeded forest and rule-placed rock debris.
 const terrain = new Terrain({ size: 1024, seed: 4, preset: "valley", heightScale: 0.32 });
 scene.add(terrain);
-const vegetation = new Vegetation({ terrain: {
+const vegetation = new Vegetation({ ...legacyStyle(), species: legacySpecies(), terrain: {
     height: terrain.height,
     heightAt: (x, z) => terrain.heightAt(x, z),
     normalAt: (x, z) => Math.max(Math.abs(x), Math.abs(z)) <= 12 ? [1, 0, 0] : terrain.normalAt(x, z),

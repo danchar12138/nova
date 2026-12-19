@@ -616,12 +616,12 @@ def analyse(project, review, config, result, state, samples, extra, frames):
         runtime_findings(review, state.get("visual", {}), state.get("autoExposure"), review.metrics.get("brief"))
         lights = st.get("dir", 0) + st.get("point", 0) + st.get("spot", 0) + st.get("rect", 0) + st.get("cloud", 0) + st.get("otherLight", 0)
         if not st.get("hasEnvironment") and not state.get("atmosphere") and lights == 0 and st.get("meshes", 0) + st.get("instanced", 0) > 0:
-            review.add("NR-V001", "error", "the scene has no light, no sky and no environment", "everything renders black",
-                       "`renderer.atmosphere = new Atmosphere()` plus a `DirectionalLight` with `atmosphere.sun = sun` (see templates/3d/src/main.ts)", DOC_TOP)
+            review.add("NR-V001", "error", "the scene has no light, no sky and no environment", "surfaces relying on incident light may be dark; check emission or custom shading first",
+                       "check the intended light sources and inspect a captured frame", DOC_TOP)
         elif not st.get("hasEnvironment") and not state.get("atmosphere"):
             review.add("NR-V002", "warn", "no sky and no environment map: lights are the only illumination and the background is black",
-                       "no image based lighting means flat, dark materials and no reflections: the quickest way to an ugly picture",
-                       "`const atmosphere = new Atmosphere(); atmosphere.setSunElevation(30, 40); renderer.atmosphere = atmosphere; atmosphere.sun = sun;` or `scene.environment = createSkyTexture(); scene.backgroundEnvironment = true;`", DOC_TOP)
+                       "there is no environment contribution to lighting; this can be intentional",
+                       "inspect the lighting required by this project before adding any environment", DOC_TOP)
         if st.get("castShadow", 0) > 0 and st.get("shadowDir", 0) + st.get("shadowLocal", 0) == 0:
             review.add("NR-V003", "warn", "meshes have castShadow = true but no light casts shadows", "no shadows at all: objects look pasted onto the ground",
                        "`sun.castShadow = true;` on the DirectionalLight (and `receiveShadow = true` on the ground)", DOC_TOP)

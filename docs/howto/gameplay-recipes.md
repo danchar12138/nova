@@ -2,7 +2,7 @@
 
 ## 目标
 
-八个短配方，每个都有来自仓库的真实代码和一个确认办法。起点永远是模板：`nova new third-person|fps|2d|sim <目录>`（见 [new-project-and-iterate.md](new-project-and-iterate.md)）。
+八个短配方，每个都有来自仓库的真实代码和一个确认办法。项目按需组合接口，使用 `nova new <目录>` 建立空入口（见 [new-project-and-iterate.md](new-project-and-iterate.md)）。
 
 ## 前置
 
@@ -21,7 +21,7 @@ input.lockMouse(true);   // input.mouse.dx/dy 给相对移动；退出菜单用 
 ```
 确认：手柄事件（`gamepad_button`/`gamepad_axis`）能由 `ctl input.send` 注入、写进回放，动作对所有来源同样有效（`input.send` 的命令行参数写法未验证）。
 
-### 2. 物理：刚体、角色、射线（`examples/19-physics`、`templates/third-person/src/game.ts`、`templates/fps/src/game.ts`）
+### 2. 物理：刚体、角色、射线（`examples/19-physics`、`tests/fixtures/templates/third-person/src/game.ts`、`tests/fixtures/templates/fps/src/game.ts`）
 ```ts
 const physics = new Physics({ autoStep: false });                       // 自己在 onFixedUpdate 里 step
 physics.addBody({ shape: "box", motion: "static", halfExtents: [20, 0.5, 20], position: [0, -0.5, 0] });
@@ -33,7 +33,7 @@ if (hit?.body) hit.body.applyImpulse([dir[0] * 40, dir[1] * 40 + 10, dir[2] * 40
 ```
 要点：角色是世界里的刚体，射线会打到它，射击/视线/音频遮挡必须用 `layerMask` 排除（坑 32）；代价随"醒着的刚体数"增长（坑 33）。确认：`ctl eval code="game.position"` 或 `nova test`；`DebugView.physics(...)` 看线框。
 
-### 3. 导航网格与群体，含击退（`examples/20-navigation`、`templates/third-person/src/game.ts`、`lib/nova/nav.ts`）
+### 3. 导航网格与群体，含击退（`examples/20-navigation`、`tests/fixtures/templates/third-person/src/game.ts`、`lib/nova/nav.ts`）
 ```ts
 const nav = NavMesh.build(levelTriangles(), { agentRadius: 0.4, agentHeight: 1.7, cellSize: 0.25 });
 const crowd = new Crowd(nav, { maxAgents: 64 });
@@ -45,7 +45,7 @@ crowd.update(dt);  const pos = crowd.agent(id).position;
 ```
 `nav.rebuild(几何, min, max)` 只重烘焙改动的块（门开关，见示例 20）。`setVelocity` 的用法来自 `lib/nova/nav.ts` 的 JSDoc，仓库里没有使用它的示例项目。确认：`DebugView.nav(nav)`；`nova test` 里 `nav.findPath(...).found`。
 
-### 4. 动画、IK、运动匹配角色（`examples/21-animation`、`examples/36-character`、`templates/third-person/src/main.ts`）
+### 4. 动画、IK、运动匹配角色（`examples/21-animation`、`examples/36-character`、`tests/fixtures/templates/third-person/src/main.ts`）
 ```ts
 const gltf = await new GLTFLoader().loadAsync("assets/character.glb");  const animator = gltf.animator!;
 animator.play(speed > 0.5 ? "walk" : "idle", { fade: 0.15 });                       // 同名片段重复 play 无效果（坑 65）
@@ -57,7 +57,7 @@ animator.update(time.delta);
 ```
 确认：`DebugView.skeleton(animator, 矩阵)` 画骨架；`nova ctl screenshot`；`examples/21-animation/tests/animation.test.ts` 无窗口检查姿态。
 
-### 5. 空间音频（`examples/23-audio/src/scene.ts`、`templates/third-person/src/main.ts`）
+### 5. 空间音频（`examples/23-audio/src/scene.ts`、`tests/fixtures/templates/third-person/src/main.ts`）
 ```ts
 const audio = new AudioSystem({ physics });          // 传入物理世界后，被墙挡住的声音衰减
 audio.follow(camera);                                 // 监听者跟相机
@@ -67,7 +67,7 @@ onFrame(() => audio.update());
 ```
 无声卡也能跑。确认：`audio.logSources()` 每行 JSON 有 `bearing`、`attenuation`、`occlusion`、`gain`，对照几何；`DebugView.audio(audio)` 绿=无遮挡、红=被挡。
 
-### 6. RmlUi 界面与 HUD（`examples/22-ui`、`templates/*/ui/hud.rml`）
+### 6. RmlUi 界面与 HUD（`examples/22-ui`、`tests/fixtures/templates/*/ui/hud.rml`）
 ```ts
 const ui = new UI(renderer, { scale: renderer.height / 720 });   // scale = 每 dp 的像素数
 ui.loadDefaultFonts();                                           // 系统微软雅黑，中文可用
@@ -78,7 +78,7 @@ onFrame(() => { ui.frame(time.delta); renderer.render(scene, camera); });
 ```
 `.rml` 是 HTML/CSS 风格，尺寸用 `dp`。真实窗口的文字输入没有接到界面。确认：`ctl screenshot` 看 HUD；`ui.hovering` 判断鼠标是否在界面上。
 
-### 7. 存档（`lib/nova/save.ts`、`templates/third-person/src/main.ts`）
+### 7. 存档（`lib/nova/save.ts`、`tests/fixtures/templates/third-person/src/main.ts`）
 ```ts
 const saves = new SaveGames({ version: 1 });           // 升级存档格式：{ version: 2, migrations: { 1: (d) => ({ ...d, extra: 0 }) } }
 saves.write("quick", game.toSave());                   // 槽名只许字母数字 _ - .，带校验和
@@ -86,7 +86,7 @@ const s = saves.read<ReturnType<Game["toSave"]>>("quick");  if (s) game.load(s);
 ```
 开发时往 `saves/` 写 `.json` 会触发热重载（坑 91）：用 `directory: ".nova/saves"` 或加 `hot=0`；打包版自动映射到用户数据目录。确认：写后 `saves.has("quick")`，读回与 `toSave()` 相等。
 
-### 8. 确定性、`registerState`、回放与 `nova sim`（`templates/third-person`、`templates/sim`）
+### 8. 确定性、`registerState`、回放与 `nova sim`（`tests/fixtures/templates/third-person`、`tests/fixtures/templates/sim`）
 ```ts
 registerState("game", () => game.snapshot());          // 纳入 ctl state.hash；再登记 physics.stateHash()、crowd.stateHash()
 if (game.state !== "playing") { sim.report({ state: game.state, score: game.score }); sim.finish(); }   // 只在 nova sim 下结束

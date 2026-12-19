@@ -1,7 +1,5 @@
-import { NovaError } from "../errors";
-import { BufferUsage, createBuffer, createComputePipeline, createGraphicsPipeline, type GpuTexture } from "../gpu";
-import { Matrix4 } from "../math";
-import type { PerspectiveCamera } from "../scene/camera";
+import { NovaError, BufferUsage, createBuffer, createComputePipeline, createGraphicsPipeline, Matrix4, type GpuTexture, type PerspectiveCamera } from "nova";
+
 
 /** Parameters for a square GPU-resident forest. Distance fields are meters. */
 export interface GPUForestOptions {
@@ -64,7 +62,7 @@ export class GPUForest {
         this.counters.write(new Uint32Array(3));
         this.tiles = buffer("forest active tile indices", this.totalTiles, 4, BufferUsage.CopyDst);
         this.tileList = new Uint32Array(this.totalTiles);
-        const file = "nova/forest.slang";
+        const file = "forest.slang";
         this.generate = createComputePipeline({ file, entry: "generate", name: "forest placement" });
         this.reset = createComputePipeline({ file, entry: "reset", name: "forest counter reset" });
         this.cull = createComputePipeline({ file, entry: "cull", name: "forest frustum and LOD" });

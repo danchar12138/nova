@@ -13,8 +13,7 @@ import { BOXES } from "./level";
 const renderer = new Renderer();
 const scene = new Scene();
 const camera = new PerspectiveCamera(55, renderer.width / renderer.height, 0.1, 2000);
-// Sky and sun: a physical atmosphere lights the scene; bloom and vignette finish the picture. applyQuality (below) picks shadows, GI, AO,
-// reflections, ray tracing and dynamic resolution for this graphics card; nova.json "render" has the best upscaler.
+// Fixed lighting setup for the historical regression.
 const atmosphere = new Atmosphere();
 atmosphere.setSunElevation(38, 200);   // degrees above the horizon, compass azimuth (180 = from the south, +Z)
 atmosphere.groundAlbedo = [0.09, 0.14, 0.045];

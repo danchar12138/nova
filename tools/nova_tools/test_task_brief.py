@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from . import cmd_brief, cmd_look, cmd_shots
+from . import cmd_brief, cmd_look, cmd_new, cmd_shots
 from .cmd_new import instantiate
 from .cmd_review import Review
 from .cmd_shots import UsageError, validate_plan
@@ -32,6 +32,19 @@ def save(path, data):
 
 
 class TaskBriefTests(unittest.TestCase):
+    def test_default_project_has_no_scene_and_does_not_silently_accept_old_templates(self):
+        with tempfile.TemporaryDirectory(prefix="nova-open-") as temp:
+            project = Path(temp) / "my game"
+            for seed in ("3d", "fps", "third-person", "2d", "sim"):
+                self.assertEqual(invoke(cmd_new, seed, project)[0], 5)
+                self.assertFalse(project.exists())
+            code, result, _ = invoke(cmd_new, project)
+            self.assertEqual(code, 0)
+            self.assertEqual(result["template"], "blank")
+            self.assertNotIn("render", json.loads((project / "nova.json").read_text()))
+            self.assertFalse((project / "shots.json").exists())
+            self.assertEqual(invoke(cmd_new, project)[0], 1)
+
     def test_arbitrary_requests_preserved_without_catalog(self):
         for request in ("A playable impossible four-dimensional orchestra", "可自由驾驶的轨道空间站", "森林游戏"):
             with self.subTest(request=request), patch("nova_tools.look_brief.catalog", side_effect=AssertionError("domain catalog must be opt-in")):

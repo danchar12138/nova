@@ -12,7 +12,7 @@
 | 天气 | `fx/weather.ts`、`weatherfx.slang` | `Weather(renderer, { atmosphere, sun, … })`：`setWeather / transitionTo(name, seconds) / update(dt, camera)`；预设 clear、partly、overcast、rain、storm、snow、fog。驱动昼夜（太阳时刻、纬度、浑浊度、日照强度）、云、雾、雨/溅水/雪粒子、`renderer.surfaceWeather`（湿润、积雪、雨量，带速率）、曝光（`suggestedExposure × 日照^-0.75`）。表面效果在 `surface.slang`（光栅/混合）和 `rtscene.slang`（光追命中）里调用 `applyWeather`：积雪（朝上的面）、湿润变暗 + 粗糙度下降、水坑（法线压平）。 |
 | 海洋 | `fx/ocean.ts`、`ocean_fft.slang`、`ocean_render.slang` | 256² Tessendorf FFT（h0、频谱演化、行/列 IFFT、泡沫累积），两级 patch（默认 260 m / 37 m）；渲染见 ADR 0015 第 8 条。 |
 | 地形 | `fx/terrain.ts` | `TerrainHeight`（4 m 高度图一次算出 + 细节噪声）、`Terrain`（四叉树分块，`update(camera)`，`stats`，`ready`）；`terrainColor` 是反照率规则。 |
-| 植被 | `fx/vegetation.ts` | `createSpecies("conifer"|"broadleaf"|"grass"|"rock"|"bush"|"canopy")`（`canopy`：树冠是 alpha 镂空的叶片卡，光从缝隙透过）；`Vegetation({ terrain, plants })`：按瓦片确定性摆放（缓存）加手放的 `plants`，`terrain` 可以是任何有大小、高度、法线的地面（`VegetationGround`），近/远两级 LOD 的 `InstancedMesh`，最近的实例用矩阵剪切做风摆；`update(camera, time)`，`prewarm(camera)` 一次摆完。每帧最多重新摆放一个物种。光追代理见 render.md「植被光追代理」（ADR 0031）。 |
+| 植被 | `fx/vegetation.ts` | 项目提供 `VegetationSpecies` 的几何、材质和规则。`Vegetation({ terrain, species, plants })`：按瓦片确定性摆放（缓存）加手放的 `plants`，`terrain` 可以是任何有大小、高度、法线的地面（`VegetationGround`），近/远两级 LOD 的 `InstancedMesh`，最近的实例用矩阵剪切做风摆；`update(camera, time)`，`prewarm(camera)` 一次摆完。每帧最多重新摆放一个物种。光追代理见 render.md「植被光追代理」（ADR 0031）。 |
 | 气体 | `fx/gas.ts`、`gas_sim.slang`、`gas_render.slang` | `GasSimulation`（稠密 3D 网格，Stam 稳定流体 + 燃烧）+ 盒内射线步进（火按温度发光，烟被太阳与天空照亮）。 |
 | 破坏 | `fx/destruction.ts` | `voronoiFracture`、`Destructible`（`shatter`、`breakSpeed`；碎块的形状和 `shatter` 时的自旋都来自 `seed`（默认 1）的确定性随机数，不用 `Math.random`，回放和 `nova sim` 可复现）。 |
 

@@ -60,7 +60,7 @@ def build_parser():
                        ("crash", "symbolize a crash report of a packaged game: nova crash symbolize <report.txt> --pdb <file.pdb|dir>"),
                        ("package", "make a distributable game folder: nova package <project> [--out DIR] [--verify] [--soak SECONDS]"),
                        ("asset", "generate and validate assets: nova asset gen <generator> <request.json> | nova asset validate <file|dir>"),
-                       ("new", "create a project from a template: nova new <blank|3d|third-person|fps|2d|sim> <dir> [--name N]")):
+                       ("new", "create an empty project: nova new [blank] <dir> [--name N]")):
         p = sub.add_parser(name, help=text)
         p.add_argument("rest", nargs=argparse.REMAINDER)
 

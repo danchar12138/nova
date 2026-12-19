@@ -1,4 +1,5 @@
-import { ClothMaterial, Color, createPhotometricPreset, createSpecies, PerspectiveCamera, SkinMaterial, TerrainHeight, Vegetation } from "nova";
+import { createSpecies, legacyStyle } from "../../../tests/fixtures/vegetation";
+import { ClothMaterial, Color, createPhotometricPreset, PerspectiveCamera, SkinMaterial, TerrainHeight, Vegetation } from "nova";
 import { describe, expect, it } from "nova/test";
 
 describe("visual defaults", () => {
@@ -19,7 +20,7 @@ describe("visual defaults", () => {
         const tree = createSpecies("conifer", { spacing: 4, probability: 1, clusterThreshold: 0, lodDistance: 12, maxDistance: 18 });
         const camera = new PerspectiveCamera();
         const plant = (terrain: typeof ground & { seaLevel?: number }, minHeight?: number): number => {
-            const forest = new Vegetation({ terrain, species: [{ ...tree, minHeight }], traced: false, seed: 29 });
+            const forest = new Vegetation({ ...legacyStyle(), terrain, species: [{ ...tree, minHeight }], traced: false, seed: 29 });
             for (let frame = 0; frame < 10; frame++) forest.update(camera, 0);
             return forest.instanceCount;
         };

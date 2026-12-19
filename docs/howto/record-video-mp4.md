@@ -64,6 +64,6 @@ nova record D:/work/mygame frames=120 fps=30
 
 - [docs/architecture/ctl.md](../architecture/ctl.md)（回放格式、`shots=`、`nova record`）、[input.md](../architecture/input.md)（事件、手柄进回放）、[package.md](../architecture/package.md)（打包版命令行与回放）
 - [docs/decisions/0006-ctl-time-and-golden-design.md](../decisions/0006-ctl-time-and-golden-design.md)、[0019-post-1.0-fixes.md](../decisions/0019-post-1.0-fixes.md)（mp4 的来历）
-- 示例：`examples/04-ctl-closed-loop/replays/move-right.json`、`templates/third-person/replays/walk-jump-attack.json`、`demos/hero-combat/replays/showcase.json`
+- 示例：`examples/04-ctl-closed-loop/replays/move-right.json`、`tests/fixtures/templates/third-person/replays/walk-jump-attack.json`、`demos/hero-combat/replays/showcase.json`
 - 同目录：[screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md)、[new-project-and-iterate.md](new-project-and-iterate.md)
 - 第三方：[sdl3](../third-party/sdl3.md)、[small-libs](../third-party/small-libs.md)

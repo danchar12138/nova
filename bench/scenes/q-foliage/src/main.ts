@@ -12,9 +12,10 @@
 // (the mirror pond and the mirror wall are caustic casters since Q11, ADR 0033).
 // Everything is code-generated and deterministic. References: bench/reference/q-foliage-<view>.png (reference tracer, 16384 spp; it traces the real plants and the
 // full resolution virtual mesh).
+import { createSpecies, legacyStyle } from "../../../../tests/fixtures/vegetation";
 import {
     BoxGeometry, DirectionalLight, Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, PointLight, Renderer, Scene, VirtualGeometry, VirtualMesh, Vegetation, createSkyTexture,
-    createSpecies, renderConfig, type VegetationGround, type VegetationPlant,
+    renderConfig, type VegetationGround, type VegetationPlant,
 } from "nova";
 import { ACESFilmicToneMapping } from "nova";
 
@@ -71,7 +72,7 @@ function meadow(n: number, x0: number, x1: number, z0: number, z1: number): Vege
 /** Vegetation with hand placed plants only (probability 0 turns the rule based placement off), still air, shadows from all species. */
 function plants(list: VegetationPlant[], camera: PerspectiveCamera): Vegetation {
     const species = (["broadleaf", "canopy", "conifer", "bush", "grass"] as const).map((k) => createSpecies(k, { probability: 0, castShadow: true, rayBudget: 512 }));
-    const v = new Vegetation({ terrain: flat, species, plants: list, traced: !old && !flags.includes("r0") });
+    const v = new Vegetation({ ...legacyStyle(), terrain: flat, species, plants: list, traced: !old && !flags.includes("r0") });
     v.wind.speed = 0;
     scene.add(v);
     v.prewarm(camera);

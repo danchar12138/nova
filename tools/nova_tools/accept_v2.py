@@ -37,7 +37,7 @@ def main():
         shared = {"reference-features", "clay-composition", "exposure-lock"}
         for case in cases:
             project = root / case["id"]
-            rc, result = nova("new", "3d", project)
+            rc, result = nova("new", "--legacy-fixture", "3d", project)
             if rc:
                 add(case["id"], False, f"nova new returned {rc}: {result}")
                 continue

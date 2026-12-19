@@ -1,6 +1,6 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 547 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 559 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
 
 ## `anim.ts`
 
@@ -16,6 +16,7 @@
 | `MorphData` | interface | What a SkinnedMesh needs from the baked file besides the bind-pose geometry. |
 | `DeformedGeometry` | class | The geometry of a SkinnedMesh: the bind pose lives in `source`, the deformed result in a GPU buffer of its own that the renderer draws. |
 | `SkinnedMesh` | class | A mesh deformed on the GPU by the pose of an Animator (skin) and/or by morph targets. |
+| `PoseCorrective` | interface | An authored target index and its joint-local unit quaternion, with activation radius in radians. |
 | `lerp` | const | Linear blend of two floats; handy for blend-tree style code (`anim.setLayer("lean", clip, { weight: lerp(a, b, t) })`). |
 
 ## `app.ts`
@@ -94,6 +95,14 @@
 | `AudioSystem` | class | The audio engine of an application: one per process. |
 | `stereoLevels` | function | Root-mean-square level of the left and right channel of interleaved stereo samples (tests and tools). |
 
+## `character/animationgraph.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `AnimationBlend` | type | A clip name or a two-way blend of child nodes. |
+| `AnimationState` | interface | Ordered outgoing transitions. |
+| `AnimationStateMachine` | class | Controls the locomotion blends of an animator. |
+
 ## `character/cloth.ts`
 
 | 名字 | 种类 | 说明 |
@@ -133,7 +142,7 @@
 | `HumanoidOptions` | interface | Options of {@link createHumanoid}: body materials, crowd mode, clips and eyes. |
 | `Humanoid` | interface | A humanoid and what is needed to drive it. |
 | `humanoidRest` | function | Rest pose of the humanoid skeleton as 10 numbers per joint (translation xyz, rotation quaternion xyzw, scale xyz), joints in skeleton order. |
-| `createHumanoid` | function | Builds a humanoid: skeleton, skin, meshes, clips. |
+| `createHumanoid` | function | Builds a humanoid with its own deformed mesh buffers. |
 | `HUMANOID_LOCAL` | const | Local rest translations of the joints (parents precede children) and their parent indices: the data of the humanoid skeleton. |
 | `HUMANOID_PARENT` | const | Parent joint index of every humanoid joint (-1 for the root); parents precede their children. |
 | `humanoidJoint` | function | Index of a joint of the humanoid by name. |
@@ -278,14 +287,6 @@
 | `GasOptions` | interface | Options of a {@link GasSimulation}. |
 | `GasSimulation` | class | A gas simulation (smoke / fire / explosion) with its renderer. |
 
-## `fx/gpuforest.ts`
-
-| 名字 | 种类 | 说明 |
-|---|---|---|
-| `GPUForestOptions` | interface | Parameters for a square GPU-resident forest. |
-| `GPUForestStats` | interface | Number of generated and distance/frustum-visible trees. |
-| `GPUForest` | class | Draws a tiled GPU-generated forest into a dedicated RGBA8 target with reverse-Z depth. |
-
 ## `fx/ocean.ts`
 
 | 名字 | 种类 | 说明 |
@@ -335,7 +336,6 @@
 | `VegetationSpecies` | interface | Placement and drawing rules of one kind of plant. |
 | `VegetationGround` | interface | What {@link Vegetation} needs of the ground: its size, heights and normals. |
 | `VegetationPlant` | interface | One plant placed by hand with {@link VegetationOptions.plants}: always there while it is within the species' distance, whatever the placement rules s… |
-| `createSpecies` | function | Ready made species: "conifer", "broadleaf", "grass", "rock", "bush", "canopy" (a tree whose crown is alpha cut-out leaf cards: light falls through th… |
 | `VegetationOptions` | interface | Options of {@link Vegetation}. |
 | `Vegetation` | class | Plants on a terrain. |
 
@@ -623,6 +623,7 @@
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
+| `ReferenceAtmosphereInputs` | interface |  |
 | `TimeOfDayOptions` | interface | Options of {@link Atmosphere.setTimeOfDay}. |
 | `MoonLightOptions` | interface | Moonlight of an {@link Atmosphere} (`atmosphere.moon = {...}`). |
 | `SkyInputs` | interface | What the renderer gives the atmosphere for drawing the sky. |
@@ -636,10 +637,18 @@
 | `CAUSTIC_MAX_ROUGHNESS` | const | Roughness up to which a metal is a caster (a smoother one is lit by photons; a rougher one by the sun's next event estimate); equals `kCausticMaxRoug… |
 | `CausticBox` | interface | An axis aligned box (meters, world space) of a caster. |
 | `CausticLight` | interface | A point or spot light as the photon sources see it (the index is the light's place in the renderer's light buffer). |
+| `CausticSun` | interface |  |
 | `CausticScene` | interface | What `Caustics.update` needs of the scene. |
 | `CausticStats` | interface | The statistics of the caustic map (`renderer.caustics.stats`). |
 | `isCausticCaster` | function | Whether a material makes a mesh a caster: a mirror like metal (`metalness` > 0.5, `roughness` ≤ 0.15) or a transmissive material (`transmission` > 0.… |
 | `Caustics` | class | The photon map of caustics (`renderer.caustics`): active in `mode=hybrid`, in `mode=raster` with ray tracing and in the path tracers (`pt`, `referenc… |
+
+## `render/cinema.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `CinemaKey` | interface | A sequencer key: seconds, world metres, and vertical field of view in degrees. |
+| `CinemaSequence` | class | Fixed-time camera sequence for `nova cinema`. |
 
 ## `render/ddgi.ts`
 
@@ -662,6 +671,7 @@
 | `ENV_LEVELS` | const | Number of roughness levels; level i holds roughness i / (LEVELS - 1). |
 | `ENV_DATA_BYTES` | const | Bytes of one EnvData element (shaders/nova/envlight.slang). |
 | `EnvironmentGpu` | interface | An environment ready for shading. |
+| `ReferenceEnvironmentInputs` | interface | Resources for unbiased, high-resolution environment sampling in the offline reference integrator. |
 | `EnvironmentCache` | class | Owns the environment GPU resources of a Renderer. |
 | `SkyOptions` | interface | Options of {@link createSkyTexture}. |
 | `createSkyTexture` | function | A procedural equirectangular sky (rgba32f): a gradient from horizon to zenith, a ground color below the horizon and a sun glow. |
@@ -682,6 +692,13 @@
 | `FogVolume` | class | A local region of fog: a box or an ellipsoid that adds density and color to the volumetric fog. |
 | `FogInputs` | interface | GPU buffers of the scene the fog lights itself with (set by the renderer every frame). |
 | `VolumetricFog` | class | Volumetric fog and light shafts. |
+
+## `render/fogpack.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `FOG_VOLUME_FLOATS` | const |  |
+| `packFogVolume` | function |  |
 
 ## `render/gpuscene.ts`
 
@@ -847,6 +864,7 @@
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `ReferenceInputs` | interface | GPU resources the path tracer reads (all owned by the renderer). |
+| `ReferenceFogInputs` | interface |  |
 | `ReferenceTracer` | class | Settings and state of the reference path tracer (`renderer.reference`). |
 
 ## `render/refraction.ts`
@@ -1028,6 +1046,7 @@
 | `liveMaterials` | function | Engine internal: the materials that are alive right now (asset hot reload uses it to find the users of a texture). |
 | `MeshBasicMaterial` | class | Unlit color (and optional texture). |
 | `MeshStandardMaterial` | class | Metallic-roughness PBR material (Three.js names). |
+| `LeafMaterial` | class | A two-sided diffuse sheet for leaves. |
 | `MeshLambertMaterial` | class | Diffuse-only material (Three.js `MeshLambertMaterial`): a rough dielectric of the PBR model. |
 | `MeshPhongMaterial` | class | Blinn-Phong style material (Three.js `MeshPhongMaterial`) mapped onto the PBR model: `shininess` (default 30) sets the roughness (roughness = sqrt(2… |
 | `MeshPhysicalMaterial` | class | MeshStandardMaterial plus the extended layers (clear coat, sheen, transmission, iridescence, anisotropy); all of them are rendered (OpenPBR coat, fuz… |
@@ -1101,6 +1120,14 @@
 | `VtHandle` | class |  |
 | `VirtualTextureSet` | class | A container of virtual textures (a `.nvt` file under `.nova/`): BC7 pages of 128 x 128 texels with the whole mip pyramid, baked once and streamed by… |
 | `isVirtualTexture` | function | True for a {@link VirtualTexture}. |
+
+## `scene/worldpages.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `WorldPageBatch` | interface | A static batch in cell-local coordinates: contiguous column-major matrices (16 floats per instance). |
+| `WorldPagesOptions` | interface | Grid and data suppliers for `WorldPages`. |
+| `WorldPages` | class | A budgeted page cache of edge-matched terrain and contiguous static instance payloads. |
 
 ## `scene/worldpartition.ts`
 
