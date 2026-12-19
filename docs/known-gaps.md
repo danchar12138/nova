@@ -186,3 +186,10 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0087](decisions/0087-time-sampled-reference-camera.md) 用逐射线均匀快门轨迹替代 CinemaSequence 的端点差平移近似，支持平移、目标方向、up 滚转与 FOV，并保留分段时间和端点停留。七项真实 DXR 解析图像、GPU 射线三角函数核对、元数据读回及累加重置回归通过。v2.2.0 的平移近似限制作为当时事实保留。
 
 当前仅支持静态几何、材质、灯光和介质中的透视相机轨迹，光圈和焦点固定。动态场景、形变、时变光源与介质、滚动快门、任意快门响应、正交运动和跨水面时切换初始介质仍开放。线性 look-at 插值契约公开，不提供任意旋转轨迹的正确性承诺。开发者解析回归不替代独立整图、陌生任务、真实盲评或照片级作品证据。
+
+
+## v2.4.0 原始 FLOAT EXR 补充
+
+[ADR 0088](decisions/0088-float32-radiance-export.md) 新增公共 encodeExrFloat，项目可直接保存 readRadiance 的曝光前 float32 RGB。四个实际文件经可选外部解码器逐像素逐位复核通过。既有 nova cinema 的默认 scRGB EXR 仍保留显示侧曝光与色调映射，原始数据导出由项目通过公共 API 显式调用并另存采样元数据。
+
+目前编码同时持有完整输入与输出，无压缩、任意通道、多部分与分块流式能力。色度和单位由调用方负责记录，不能把任意输入当成已校准物理量。格式互操作回归不等于独立光传输、照片级作品、陌生任务首轮完成度或真实盲评证据。

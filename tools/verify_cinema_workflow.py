@@ -42,7 +42,7 @@ def verify(output):
             (project / "nova.json").write_bytes(json.dumps(config).encode("utf8"))
             (project / "custom.bin").write_bytes(b"project-owned input")
             code = "\n".join([
-                'import { CinemaSequence, Color, PerspectiveCamera, Renderer, Scene, onFrame, holdExit } from "nova";',
+                'import { CinemaSequence, Color, PerspectiveCamera, Renderer, Scene, onFrame, holdExit, encodeExrFloat } from "nova";',
                 'import { exists, writeFile } from "nova/fs";',
                 'const seconds = CinemaSequence.requestedTime ?? 0;',
                 'if (seconds > 0 && !exists(".nova/expected-failure.once")) {',
@@ -69,6 +69,7 @@ def verify(output):
                 '    writeFile(`.nova/observed-${seconds.toFixed(9)}.json`,',
                 '      JSON.stringify({ mode: renderer.mode, samples: image.samples, maxBounces: image.maxBounces,',
                 '        maxRadiance: image.maxRadiance, cameraMotion: image.cameraMotion, firstRgb: Array.from(image.pixels.slice(0, 3)) }));',
+                '    writeFile(`.nova/observed-${seconds.toFixed(9)}.exr`, encodeExrFloat(image));',
                 '    captured = true; holdExit(false);',
                 '  }).catch((error) => { captureError = error; holdExit(false); });',
                 '});', ''])
@@ -91,6 +92,10 @@ def verify(output):
             for seconds in ("0.000000000", "0.041666667"):
                 shutil.copyfile(project / f".nova/observed-{seconds}.json", output / f"observed-{seconds}.json")
                 observed = json.loads((output / f"observed-{seconds}.json").read_bytes())
+                raw_exr = project / f".nova/observed-{seconds}.exr"
+                shutil.copyfile(raw_exr, output / raw_exr.name)
+                require(raw_exr.read_bytes()[:8] == bytes.fromhex("762f310102000000"),
+                        "public scene-linear FLOAT EXR export observed at " + seconds)
                 require({key: observed[key] for key in ("mode", "samples", "maxBounces", "maxRadiance")} ==
                         {"mode": "reference", "samples": 64, "maxBounces": 12, "maxRadiance": 0}, "authored reference mode, samples and integrator observed at " + seconds)
                 motion = observed["cameraMotion"]
@@ -110,7 +115,7 @@ def verify(output):
             result["source_sha256"] = {name: file_digest(REPO / name) for name in
                                        ("tools/verify_cinema_workflow.py", "tools/nova_tools/cmd_cinema.py",
                                         "tools/nova_tools/project_inputs.py", "tools/nova_tools/engine_run.py",
-                                        "lib/nova/render/reference.ts", "lib/nova/render/camera-motion.ts", "lib/nova/render/cinema.ts",
+                                        "lib/nova/image.ts", "lib/nova/render/reference.ts", "lib/nova/render/camera-motion.ts", "lib/nova/render/cinema.ts",
                                         "lib/shaders/nova/refcamera.slang", "lib/shaders/nova/pathtrace.slang")}
         result["result"] = "passed"
     except Exception as exc:

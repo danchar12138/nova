@@ -52,3 +52,42 @@ python tools/verify_trial_workflow.py --output build/quality/my-trial-check
 输出目录必须是新目录。两者都使用真实引擎和仓库外临时项目，图片与日志仅留在本地输出，属于开发功能回归。独立模型任务、物理校准与作品评审仍分别进行。
 
 快门内相机的转向、分段停顿与端点停留使用 [相机曝光轨迹](reference-camera-motion.md)。动态物体与完整场景时间变化仍待实现。
+
+
+## 曝光前 FLOAT EXR
+
+v2.4.0 新增 encodeExrFloat。项目可将 readRadiance 返回的曝光前 RGB 直接编码，无需经过场景显示纹理。它保留输入的 float32 位型，不进行色彩空间、单位、曝光或色调映射转换。结果为无压缩三通道文件，默认 cinema 的 PNG/scRGB EXR 继续保留原行为。
+
+下面代码放在项目自己的相机与 renderer 初始化之后，spp 需要由项目设置为正数。项目可自行选择文件名和保存时机。
+
+```ts
+import { encodeExrFloat, holdExit, onFrame } from "nova";
+import { writeFile } from "nova/fs";
+
+let saved = false;
+let saving = false;
+let captureError: unknown = null;
+onFrame(() => {
+    if (captureError) throw captureError;
+    if (saving || saved) return;
+    holdExit(true);
+    renderer.render(scene, camera);
+    if (!renderer.reference.converged) return;
+    saving = true;
+    void renderer.reference.readRadiance().then((image) => {
+        writeFile(".nova/radiance.exr", encodeExrFloat(image));
+        const { pixels, ...settings } = image;
+        writeFile(".nova/radiance.json", JSON.stringify(settings));
+        saved = true;
+        holdExit(false);
+    }).catch((error) => {
+        captureError = error;
+        saving = false;
+        holdExit(false);
+    });
+});
+```
+
+接口也可用于项目自有的行优先 Float32Array RGB。负值、负零和有限高亮保留，NaN 与无穷值明确拒绝。元数据由项目另存，编码器不会推断单位或色度。大图同时持有输入与完整编码输出，分块流式和压缩尚未实现，设备内存不足不会自动降精度。
+
+运行开发回归可用 python tools/verify_reference_exr.py --output build/quality/自定新目录 --decoder-python 可选开发环境/python.exe，该解释器需要已有 Mitsuba 和 numpy。它核对外部解码后的逐像素位型，没有将外部解码成功视为物理正确或作品质量证据。
