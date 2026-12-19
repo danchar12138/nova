@@ -125,7 +125,7 @@ float3 receiverSunDelta(FrameData f, OceanParams o, float3 position, float3 view
     float focus = oceanCaustic(p.causticMap, h.position.xz, below, f.cameraPosition.xz, o.view.z, sun, p.samp);
     float3 flux = f.sunRadiance.rgb * (sun.y * transmittance / cosT) * focus * exp(-o.absorb.rgb * below / cosT);
     bool receiveShadow = (sc.instances[hit.instance].flags & kInstanceReceiveShadow) != 0u;
-    float3 rayOrigin = offsetOrigin(h.position, h.s.geometricNormal);
+    float3 rayOrigin = offsetOrigin(h, h.s.geometricNormal);
     float3 direct = float3(0, 0, 0);
     if (dot(h.s.geometricNormal, -transmitted) > 0.0 &&
         (!receiveShadow || !occludedMask(sc, rayOrigin, -transmitted, max(below / cosT - tolerance, 0.0), 2u, rng)))

@@ -169,6 +169,9 @@ struct SurfaceHit
 {
     Surface s;
     float3 position;
+#if defined(NOVA_REFERENCE_REFRACTIVE_MEDIA) || defined(NOVA_REFERENCE_CAUSTICS)
+    float3 positionError;
+#endif
     bool unlit;
     bool backface;   // the ray hit the back of a single sided surface
     bool fromInside; // the ray hit the surface from behind (inside a closed object)
@@ -182,7 +185,32 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     float3 lambda = float3(1.0 - hit.b12.x - hit.b12.y, hit.b12.x, hit.b12.y);
 
     SurfaceHit h;
+#if defined(NOVA_REFERENCE_REFRACTIVE_MEDIA) || defined(NOVA_REFERENCE_CAUSTICS)
+    // Reconstruct in object space with the base vertex and world translation last.
+    // DXR error bounds follow NVIDIA, Solving Self-Intersection Artifacts (2023).
+    precise float3 edge1 = t.v1.position - t.v0.position;
+    precise float3 edge2 = t.v2.position - t.v0.position;
+    precise float3 objectPosition = t.v0.position + mad(hit.b12.x, edge1, hit.b12.y * edge2);
+    precise float3 worldPosition;
+    worldPosition.x = inst.world._m03 + mad(inst.world._m00, objectPosition.x, mad(inst.world._m01, objectPosition.y, inst.world._m02 * objectPosition.z));
+    worldPosition.y = inst.world._m13 + mad(inst.world._m10, objectPosition.x, mad(inst.world._m11, objectPosition.y, inst.world._m12 * objectPosition.z));
+    worldPosition.z = inst.world._m23 + mad(inst.world._m20, objectPosition.x, mad(inst.world._m21, objectPosition.y, inst.world._m22 * objectPosition.z));
+    h.position = worldPosition;
+    const float c0 = 5.9604644775390625e-8;
+    const float c1 = 1.7881397695873602e-7;
+    const float c2 = 1.1920931797249068e-7;
+    float3 extent3 = abs(edge1) + abs(edge2) + abs(abs(edge1) - abs(edge2));
+    float extent = max(extent3.x, max(extent3.y, extent3.z));
+    float3 objectError = c0 * abs(t.v0.position) + c1 * extent;
+    float3 translation = float3(inst.world._m03, inst.world._m13, inst.world._m23);
+    float3x3 inverseLinear = transpose(float3x3(inst.normalRow0.xyz, inst.normalRow1.xyz, inst.normalRow2.xyz));
+    // Include the hardware world-to-object transformation used during traversal.
+    objectError += c2 * (mul(abs(inverseLinear), abs(worldPosition)) + abs(mul(inverseLinear, translation)));
+    h.positionError = mul(abs((float3x3)inst.world), objectError)
+        + c1 * mul(abs((float3x3)inst.world), abs(objectPosition)) + c2 * abs(translation);
+#else
     h.position = t.w0 * lambda.x + t.w1 * lambda.y + t.w2 * lambda.z;
+#endif
     float2 uv = t.v0.uv0 * lambda.x + t.v1.uv0 * lambda.y + t.v2.uv0 * lambda.z;
     float3x3 normalMatrix = float3x3(inst.normalRow0.xyz, inst.normalRow1.xyz, inst.normalRow2.xyz);
     float3 nObject = t.v0.normal * lambda.x + t.v1.normal * lambda.y + t.v2.normal * lambda.z;
@@ -324,6 +352,33 @@ float3 offsetOrigin(float3 position, float3 geometricNormal)
     return position + geometricNormal * (1e-3 + 2e-5 * max(abs(position.x), max(abs(position.y), abs(position.z))));
 }
 
+/// Spawn outside the reconstructed triangle's floating-point uncertainty interval.
+/// Other variants retain their existing origin policy and carry no error payload.
+float3 offsetOrigin(SurfaceHit hit, float3 geometricNormal)
+{
+#if defined(NOVA_REFERENCE_REFRACTIVE_MEDIA) || defined(NOVA_REFERENCE_CAUSTICS)
+    float distance = dot(hit.positionError, abs(geometricNormal));
+    precise float3 origin = mad(distance, geometricNormal, hit.position);
+    // Round each component outward by one representable float after the offset.
+    // Zero uses the smallest normal value because shader arithmetic may flush subnormals.
+    for (uint axis = 0; axis < 3; ++axis)
+    {
+        float direction = geometricNormal[axis];
+        if (direction != 0.0)
+        {
+            float value = origin[axis];
+            if (abs(value) < 1.1754943508222875e-38)
+                origin[axis] = direction > 0.0 ? 1.1754943508222875e-38 : -1.1754943508222875e-38;
+            else
+                origin[axis] = asfloat(asuint(value) + ((value > 0.0) == (direction > 0.0) ? 1u : 0xffffffffu));
+        }
+    }
+    return origin;
+#else
+    return offsetOrigin(hit.position, geometricNormal);
+#endif
+}
+
 // ---- lights -----------------------------------------------------------------------------------------------------------
 float3 ambientRadiance(FrameData f, float3 dir)
 {
@@ -429,7 +484,7 @@ float3 directRayOrigin(SurfaceHit h, bool hair, bool twoSided, float3 l, bool vo
     if (hair)
         return hairRayOrigin(h.position, h.s.tangent, h.s.modelParams.w, l);
     float3 n = h.s.geometricNormal;
-    return offsetOrigin(h.position, twoSided && dot(l, n) < 0.0 ? -n : n);
+    return offsetOrigin(h, twoSided && dot(l, n) < 0.0 ? -n : n);
 }
 
 // Light arriving at the surface from the sun and the local lights, with shadow rays. `b` is the BSDF at the surface. With the caustic map on, a caster

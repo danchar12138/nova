@@ -81,7 +81,7 @@ float3 traceSpecularChain(RtScene sc, float3 origin, float3 dir, float3 throughp
             if (!ptSampleDielectric(gb, h, -dir, rng, gl, gw, refracted))
                 break;
             throughput *= gw;
-            origin = offsetOrigin(h.position, refracted ? -h.s.geometricNormal : h.s.geometricNormal);
+            origin = offsetOrigin(h, refracted ? -h.s.geometricNormal : h.s.geometricNormal);
             dir = gl;
             if (refracted)
             {

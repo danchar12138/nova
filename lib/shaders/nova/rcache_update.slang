@@ -140,7 +140,7 @@ void main(uint3 id : SV_DispatchThreadID)
         dir = tn * c.x + tb * c.y + h.s.normal * c.z;
         if (dot(dir, h.s.geometricNormal) <= 0.0)
             break;
-        origin = offsetOrigin(h.position, h.s.geometricNormal);
+        origin = offsetOrigin(h, h.s.geometricNormal);
     }
     if (n == 0)
         return;

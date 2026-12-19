@@ -231,7 +231,7 @@ void main(uint3 id : SV_DispatchThreadID)
                 return;
             float eta = h.fromInside ? h.s.ior : 1.0 / h.s.ior;
             thr *= w / (refracted ? eta * eta : 1.0);   // flux, not radiance: the n^2 scale of the radiance does not apply
-            origin = offsetOrigin(h.position, refracted ? -h.s.geometricNormal : h.s.geometricNormal);
+            origin = offsetOrigin(h, refracted ? -h.s.geometricNormal : h.s.geometricNormal);
             dir = l;
             if (refracted)
             {

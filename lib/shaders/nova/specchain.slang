@@ -27,6 +27,6 @@ bool sampleSpecularDirection(SurfaceHit h, float3 dir, inout Rng rng, out float3
         float3 hl = sampleGgxVndf(ve, h.s.roughness * h.s.roughness, float2(nextFloat(rng), nextFloat(rng)));
         next = reflect(-v, tn * hl.x + tb * hl.y + h.s.normal * hl.z);
     }
-    origin = offsetOrigin(h.position, gn);
+    origin = offsetOrigin(h, gn);
     return dot(next, gn) > 0.0;
 }

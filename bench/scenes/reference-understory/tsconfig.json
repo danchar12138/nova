@@ -1,0 +1,1 @@
+{"extends":"../../../lib/tsconfig.base.json","include":["src","tests"]}

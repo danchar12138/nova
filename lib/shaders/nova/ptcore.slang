@@ -789,7 +789,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
 #if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
             previousEnvironmentPdf = ptLeafPdf(reflectChance, dot(dir, h.s.geometricNormal));
 #endif
-            origin = offsetOrigin(h.position, normal);
+            origin = offsetOrigin(h, normal);
 #if defined(NOVA_REFERENCE_FOG) || defined(NOVA_REFERENCE_ATMOSPHERE)
             afterVolumeScatter = false;
             solarScale = 1.0;
@@ -855,7 +855,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
                     radiance += ptCacheTail(rc, f, h, dir, bs, throughput);
                 break;
             }
-            origin = offsetOrigin(h.position, transmitted ? -h.s.geometricNormal : h.s.geometricNormal);
+            origin = offsetOrigin(h, transmitted ? -h.s.geometricNormal : h.s.geometricNormal);
         }
         else
         {
@@ -873,7 +873,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
                     break;
                 w = bs.diffuseEnergy * walk / max(pDiffuse, 1e-3);
             }
-            origin = isHairModel(bs.model) ? hairRayOrigin(h.position, h.s.tangent, h.s.modelParams.w, l) : offsetOrigin(h.position, h.s.geometricNormal);
+            origin = isHairModel(bs.model) ? hairRayOrigin(h.position, h.s.tangent, h.s.modelParams.w, l) : offsetOrigin(h, h.s.geometricNormal);
         }
         // A smooth bounce (mirror like reflection, any bounce of a smooth glass interface) is free; at the limit only that kind goes on.
         bool smoothBounce = !sssEvent && freeBounce && (dielectric || dot(l, reflect(-v, h.s.normal)) > 0.99);
