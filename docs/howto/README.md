@@ -39,3 +39,5 @@
 - 已知没做到的功能见 [docs/known-gaps.md](../known-gaps.md)。
 
 GPU 测量与缺失数据的处理见 [查询 GPU 计时](gpu-timing.md)。
+
+独立求解器的解析接触标定见 [参考接触诊断](reference-contact.md)。

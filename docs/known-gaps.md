@@ -159,3 +159,9 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 - **FFT 海洋（Q11）**：水下接收面的直接太阳项按折射太阳合成（平水 Snell、精确 Fresnel、聚焦、RGB 吸收、接收面 BRDF 与朝向、水下遮挡；环境光、间接光、自发光不动），做成独立 `receivers` pass。1440p 混合 `ocean.caustics` 开关配对（五组）增量中位 **+0.666 ms**、最高 +0.911 ms，达到 ≤ +1.0 ms；raster/hybrid/pt 420 帧 `validation=on` 0 错误、0 存活对象；`examples/39-ocean` 黄金图有意更新（对旧图 FLIP 0.131，旧图的程序化焦散把未经水吸收的海底提亮偏青，新图更暗更物理），40-terrain 与 open-world 未变。`PostContext.rayScene()` 新增字段全部可选，已有实现不破。**仍缺**：多解输运的方向分布、对真值的 FLIP（海洋不在 TLAS 与参考追踪器里）、水下相机贴海底最坏情形的性能数据。见 [ADR 0033](decisions/0033-caustics.md)。
 - **网格焦散 GPU（Q11）**：玻璃相机路径提前返回与无局部灯编译特化已合入，画质不退化，但铬球/水池的 1440p 开关增量仍高于 +1.0 ms（最近一次三组中位 +1.709/+1.903 ms），**未通过**。
 - **Q4/Q5 性能门槛重述**：原目标“1440p DLSS Quality + RR 整帧 ≤ 10 ms”改为“追踪增量 ≤ +1 ms，并记录该场景的绝对成本与成因”。同构建三组配对：追踪开 − 关 face **+0.38 ms**、eye **−0.78 ms**（达到重述后的门槛）。**绝对值未达**：face 约 11.0 ms、eye 约 15.2 ms；追踪全关时 face 约 10.7 ms、eye 约 16.0 ms，成本是 RR upscale 约 4.5–4.9 ms 加混合着色 resolve（face 约 3–4 ms、eye 约 7.2 ms；眼睛特写占满全屏是最坏情形）等固定成本。画质（q-skin FLIP）通过。见 [ADR 0029](decisions/0029-skin-sss-eyes-hair.md)。
+
+## v2.0.6 参考接触标定补充
+
+[ADR 0083](decisions/0083-analytic-contact-and-independent-solver-limits.md) 在原 0.004 解析门槛下验证了九种微小接触和变换条件。Nova 全部通过，未修改的 Mitsuba 3.9 CPU 与 CUDA 均有五种条件越过遮挡体并出现约 0.960 的解析误差。两种子的收敛不能消除该数值偏差。
+
+原林下三个机位的 0.006 整图失败继续开放。仍需量化其中的接触与法线语义贡献，取得独立可信的整图证据。这份诊断不改变旧失败状态，不证明完整照片级或首轮 AAA 能力，不新增默认内容与外部运行时依赖。

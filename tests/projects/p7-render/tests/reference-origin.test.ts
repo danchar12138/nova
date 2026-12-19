@@ -1,4 +1,4 @@
-import { BoxGeometry, Color, DoubleSide, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, Texture } from "nova";
+import { BoxGeometry, Color, DoubleSide, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, Texture, fs } from "nova";
 import { expect, it } from "nova/test";
 
 function half(bits: number): number {
@@ -29,8 +29,11 @@ it("reference surface origin > preserves a submerged absorber ten micrometres be
     camera.position.z = 1;
     camera.lookAt(0, 0, 0);
     const fresnel = ((1.333 - 1) / (1.333 + 1)) ** 2;
+    const cases = [[0.01, 1, 0], [0.00001, 1, 0], [0.00001, 0.1, 0], [0.0001, 1, 10], [0.0001, -1, 0],
+        [0.00001, 100, 0], [0.00001, 100, 10], [0.00001, 1000, 0], [0.00001, 1000, 10]];
+    const captures: unknown[] = [];
     try {
-        for (const [gap, scale, translation] of [[0.01, 1, 0], [0.00001, 1, 0], [0.00001, 0.1, 0], [0.0001, 1, 10], [0.0001, -1, 0]]) {
+        for (const [gap, scale, translation] of cases) {
             water.scale.x = scale!;
             water.scale.y = water.scale.z = Math.abs(scale!);
             water.position.z = -0.2 * Math.abs(scale!);
@@ -44,12 +47,17 @@ it("reference surface origin > preserves a submerged absorber ten micrometres be
             expect(shot.format).toBe("RGBA16_FLOAT");
             const data = new DataView(shot.data);
             let worst = 0;
+            const pixels: number[] = [];
             for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) for (let c = 0; c < 3; c++) {
                 const value = half(data.getUint16(y * shot.rowPitch + x * 8 + c * 2, true));
                 if (!Number.isFinite(value)) throw new Error("Nonfinite contact capture");
+                pixels.push(value);
                 worst = Math.max(worst, Math.abs(value - fresnel));
             }
             console.log(JSON.stringify({ name: "submerged absorber Fresnel", gap, scale, translation, expected: fresnel, worst, limit: 0.004 }));
+            captures.push({ gap, scale, translation, width: 4, height: 4, pixels });
+            fs.writeFile(".nova/reference-contact.json", JSON.stringify({ version: 1, ior: 1.333, fovDegrees: 0.1,
+                spp: 131072, sampleOffset: 2621440, maxBounces: 8, limit: 0.004, cases: captures }));
             expect(worst).toBeLessThan(0.004);
         }
     } finally {
