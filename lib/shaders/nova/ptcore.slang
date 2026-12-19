@@ -491,6 +491,18 @@ float3 ptCacheTail<C : IRcQuery>(C rc, FrameData f, SurfaceHit h, float3 dir, Bs
     return float3(0, 0, 0);
 }
 
+// Carry the current closed dielectric onto direct-light segments as well as the eye segment.
+DirectMedium ptDirectMedium(bool volume, bool dielectric, float3 sigmaA)
+{
+    DirectMedium result = {};
+    result.volume = volume;
+#ifdef NOVA_REFERENCE_MEDIUM_LIGHTS
+    result.dielectric = dielectric;
+    result.sigmaA = sigmaA;
+#endif
+    return result;
+}
+
 float3 ptAbsorption(float3 color, float depth)
 {
     return volumeAbsorption(color, depth);
@@ -594,7 +606,10 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
                 vertex.position = origin;
                 BsdfInputs phase = {};
                 phase.n = dir;
-                DirectMedium transport = {true, true, false, air.rayleigh, air.mie};
+                DirectMedium transport = ptDirectMedium(true, false, float3(0, 0, 0));
+                transport.air = true;
+                transport.rayleigh = air.rayleigh;
+                transport.mie = air.mie;
                 radiance += throughput * directLightTransport(sc, phase, vertex, f, rng, false, false, transport);
                 if (bounce == maxBounces) break;
                 float3 weight;
@@ -622,7 +637,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             vertex.position = origin;
             BsdfInputs phase = {};
             phase.n = dir;
-            radiance += throughput * directLightEx(sc, phase, vertex, f, rng, false, false, true);
+            radiance += throughput * directLightTransport(sc, phase, vertex, f, rng, false, false, ptDirectMedium(true, inMedium, sigmaA));
             PtFogSolarProposal solarProposal = ptFogSolarProposal(sc, f, bounce < maxBounces);
 #if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
             radiance += throughput * ptReferenceEnvironmentScatter(sc, origin, phase.n, solarProposal, rng);
@@ -679,7 +694,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             planet.position = offsetOrigin(planet.position, n);
             BsdfInputs ground = {};
             ground.n = n;
-            DirectMedium lambert = {};
+            DirectMedium lambert = ptDirectMedium(false, inMedium, sigmaA);
             lambert.planet = true;
             radiance += throughput * directLightTransport(sc, ground, planet, f, rng, false, false, lambert);
             if (step == 0)
@@ -769,7 +784,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
             float3 r = leafReflectance(h.s), t = leafTransmittance(h.s);
             BsdfInputs leaf = {};
             leaf.diffuse = r;  // incident reflective caustic irradiance, when the photon map is explicitly used
-            radiance += throughput * directLightEx(sc, leaf, h, f, rng, false, cameraRay && step == 0u);
+            radiance += throughput * directLightTransport(sc, leaf, h, f, rng, false, cameraRay && step == 0u, ptDirectMedium(false, inMedium, sigmaA));
             float rPower = luminance(r), tPower = luminance(t);
             if (rPower + tPower <= 0.0)
                 break;
@@ -816,7 +831,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
 #if defined(NOVA_REFERENCE_FOG) || defined(NOVA_REFERENCE_ATMOSPHERE)
         casterLight = casterLight || afterVolumeScatter;
 #endif
-        radiance += throughput * directLightEx(sc, b, h, f, rng, casterLight, cameraRay && step == 0u) * h.s.occlusion;
+        radiance += throughput * directLightTransport(sc, b, h, f, rng, casterLight, cameraRay && step == 0u, ptDirectMedium(false, inMedium, sigmaA)) * h.s.occlusion;
         bool atLimit = bounce == maxBounces;
         bool freeBounce = freeSteps < freeCap && bs.alpha <= kPtSmoothAlpha;
 #if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)

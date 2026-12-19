@@ -91,6 +91,8 @@ export class ReferenceTracer {
     /**
      * The absorbing dielectric enclosing the camera. Use the same material as the closed boundary;
      * `attenuationDistance` is in metres. Set to null when the camera is outside. A single medium is supported.
+     * Direct-light segments inside this medium receive the same absorption. It displaces atmospheric air on these segments.
+     * Connections across a refractive boundary still need specular paths or photons, and nested media remain unsupported.
      *
      * @example
      * const waterMaterial = new MeshPhysicalMaterial({ transmission: 1, attenuationColor: new Color(0.25, 0.65, 0.8), attenuationDistance: 1 });
@@ -285,7 +287,7 @@ export class ReferenceTracer {
         }
         const lens = this.cinemaLens;
         const medium = this.cameraMedium;
-        const defines = [...detailDefines, "NOVA_REFERENCE_RADIANCE_AUDIT"];
+        const defines = [...detailDefines, "NOVA_REFERENCE_RADIANCE_AUDIT", "NOVA_REFERENCE_MEDIUM_LIGHTS"];
         if (inputs.projection === "orthographic") defines.push("NOVA_REFERENCE_ORTHOGRAPHIC");
         if (inputs.atmosphere) defines.push("NOVA_REFERENCE_ATMOSPHERE");
         if (inputs.environment) defines.push("NOVA_REFERENCE_ENVIRONMENT");

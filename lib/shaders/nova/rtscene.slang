@@ -439,6 +439,10 @@ float3 leafTransmittance(Surface s) { return min(saturate(s.modelParams.rgb), 1.
 struct DirectMedium
 {
     bool volume;
+#ifdef NOVA_REFERENCE_MEDIUM_LIGHTS
+    bool dielectric;
+    float3 sigmaA;
+#endif
 #ifdef NOVA_REFERENCE_ATMOSPHERE
     bool air;
     bool planet;
@@ -449,8 +453,15 @@ struct DirectMedium
 
 float3 evalRayDirect(RtScene sc, BsdfInputs b, SurfaceHit h, float3 l, float3 irradiance, float distance, inout Rng rng, DirectMedium medium, bool sun = false)
 {
+#ifdef NOVA_REFERENCE_MEDIUM_LIGHTS
+    if (medium.dielectric)
+        irradiance *= volumeTransmittance(medium.sigmaA, sun ? 1e30 : distance);
+#endif
 #ifdef NOVA_REFERENCE_ATMOSPHERE
-    irradiance *= referenceAtmosphereTransmittance(sc.air, h.position, l, sun ? 1e30 : distance);
+#ifdef NOVA_REFERENCE_MEDIUM_LIGHTS
+    if (!medium.dielectric)
+#endif
+        irradiance *= referenceAtmosphereTransmittance(sc.air, h.position, l, sun ? 1e30 : distance);
 #endif
 #ifdef NOVA_REFERENCE_FOG
     irradiance *= referenceFogTransmittance(sc.fog, h.position, l, sun ? 1e30 : distance, false, rng);
