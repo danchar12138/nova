@@ -91,7 +91,18 @@ class Context:
         if rc != 0:
             log(out)
             return False
-        run(["git", "checkout", "-q", self.head], cwd=self.clone)
+        rc, out = run(["git", "checkout", "-q", self.head], cwd=self.clone)
+        if rc:
+            log(out)
+            return False
+        # Only explicit historical acceptance gets these fixtures, inside the disposable clone.
+        from .test_data import restore
+        try:
+            for group in ("assets", "golden", "reference"):
+                restore(self.clone, group)
+        except (OSError, RuntimeError, ValueError) as exc:
+            log(f"historical acceptance data unavailable: {exc}")
+            return False
         self._seed_from_local()
         self.cloned = True
         return True

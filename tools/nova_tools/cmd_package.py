@@ -114,6 +114,9 @@ def project_files(project, extra_exclude):
         if path.name.endswith(".d.ts"):
             continue
         posix = rel.as_posix()
+        # The task brief may contain a private user request. Explicit package.include can opt back in.
+        if posix.casefold() == "brief.json":
+            continue
         if any(fnmatch.fnmatch(posix, pattern) for pattern in extra_exclude):
             continue
         files[posix] = path

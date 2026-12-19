@@ -3,7 +3,7 @@
 namespace nova {
 
 const char* versionString() {
-    return "0.0.0";
+    return NOVA_ENGINE_VERSION;
 }
 
 const char* buildConfigName() {

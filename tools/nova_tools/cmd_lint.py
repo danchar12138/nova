@@ -96,7 +96,7 @@ def check_hygiene(root, findings):
 
 def check_content_boundary(root, findings):
     """Keep the runtime and starter distribution free of bundled image content."""
-    suffixes = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".avif", ".exr", ".hdr", ".tga", ".ktx", ".ktx2", ".dds", ".svg", ".ico"}
+    from .test_data import SUFFIXES as suffixes
     for name in ("engine", "lib", "templates"):
         base = root / name
         for path in sorted(base.rglob("*")) if base.exists() else []:
@@ -234,6 +234,11 @@ def lint(root=None):
     check_third_party_docs(root, findings)
     check_hygiene(root, findings)
     check_content_boundary(root, findings)
+    from .version import source_version
+    try:
+        source_version(root)
+    except (OSError, ValueError) as exc:
+        findings.append(("version", str(exc)))
     findings.extend(check_clang_format(root, skipped))
     findings.extend(check_typescript(root, skipped))
     findings.extend(check_bindings(root))

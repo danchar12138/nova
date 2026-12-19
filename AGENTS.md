@@ -27,7 +27,7 @@
 ## 提交规范
 
 - 分支沿用当前任务分支，不自动重打历史验收标签。
-- 提交信息使用中文，说明本次实际变动。
+- 提交信息以 `[v主.次.修订]` 开头，随后用中文说明实际变动。根目录 `VERSION` 为版本来源，按 ADR 0075 同步版本与验证记录。
 - 身份：本仓库本地 git 配置使用 GitHub noreply 邮箱，**不要改成真实邮箱**。
 
 ## 命令
@@ -36,6 +36,8 @@
 
 | 命令 | 作用 |
 |---|---|
+| `nova --version` | 查询源码版本，编译后用 `build/dev/bin/nova.exe version` 核实运行时 |
+| `nova fetch --test-data [golden\|reference\|assets\|evidence\|all]` | 仅按需从本地固定历史恢复技术数据，详见 ADR 0075 |
 | `nova fetch [--vendor]` | 初始化子模块并取得预编译依赖：先从仓库里的 `third_party/vendor/<名>.zip`（超过 90 MB 的拆成 `.partNNN`，哈希写在清单的 `vendor_sha256`）解压，没有或哈希不符才下载；`--vendor` 用 `third_party/_downloads` 里现有的内容重写这些归档（不下载） |
 | `nova build [--config debug\|dev\|profile\|shipping] [--target X]` | 编译（默认 dev），产物在 `build/<配置>/bin/`。引擎自有代码 `/W4 /WX` |
 | `nova lint` | 模块分层、错误码表同步、文本规范（编码、换行）、clang-format（已安装时） |

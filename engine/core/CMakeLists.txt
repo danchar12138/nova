@@ -7,6 +7,7 @@ add_library(nova_core STATIC
   src/tasks.cpp
   src/version.cpp)
 nova_configure_target(nova_core)
+target_compile_definitions(nova_core PRIVATE NOVA_ENGINE_VERSION="${PROJECT_VERSION}")
 target_include_directories(nova_core PUBLIC include)
 # enkiTS is an implementation detail of tasks.cpp: its headers are not exposed to dependants.
 target_include_directories(nova_core PRIVATE ${CMAKE_SOURCE_DIR}/third_party/enkits/src)

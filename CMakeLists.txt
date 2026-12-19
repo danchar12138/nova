@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.28)
-project(nova VERSION 0.0.0 LANGUAGES CXX)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" NOVA_RELEASE_VERSION)
+string(STRIP "${NOVA_RELEASE_VERSION}" NOVA_RELEASE_VERSION)
+if(NOT NOVA_RELEASE_VERSION MATCHES "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")
+  message(FATAL_ERROR "VERSION must contain a numeric semantic version (major.minor.patch).")
+endif()
+project(nova VERSION ${NOVA_RELEASE_VERSION} LANGUAGES CXX)
 
 if(NOT WIN32 OR NOT MSVC)
   message(FATAL_ERROR "nova supports Windows + MSVC only (PLAN section 2.1).")

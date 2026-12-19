@@ -13,9 +13,11 @@ PASSTHROUGH = ("run", "ctl", "test", "record", "bench", "cook", "sim", "new", "a
 
 def build_parser():
     parser = argparse.ArgumentParser(prog="nova", description="nova engine command line (docs/PLAN.md section 8.1)")
+    parser.add_argument("--version", action="store_true", help="print the source engine version as JSON")
     sub = parser.add_subparsers(dest="command", metavar="<command>")
 
     p = sub.add_parser("fetch", help="initialise submodules and download prebuilt dependencies")
+    p.add_argument("--test-data", nargs="?", const="all", choices=("all", "golden", "reference", "evidence", "assets"), help="restore optional historical test data from pinned local Git history only")
     p.add_argument("--bench", action="store_true", help="also download benchmark scene assets")
     p.add_argument("--vendor", action="store_true", help="write third_party/vendor/*.zip from third_party/_downloads (maintainers)")
 
@@ -78,6 +80,14 @@ def main(argv):
         return module.main(argparse.Namespace(command=argv[0], rest=argv[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.version:
+        if args.command:
+            return summary("version", "usage-error", EXIT_USAGE, message="--version does not take a command")
+        from .version import source_version
+        try:
+            return summary("version", "ok", 0, version=source_version())
+        except (OSError, ValueError) as exc:
+            return summary("version", "error", EXIT_ERROR, message=str(exc))
     if not args.command:
         parser.print_help(sys.stderr)
         return summary("nova", "usage-error", EXIT_USAGE)

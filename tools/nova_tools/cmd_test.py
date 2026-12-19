@@ -144,7 +144,7 @@ def run_golden(project, root=REPO, config="dev", update=False, variant=None):
         shutil.copyfile(shot, reference)
         return {"project": label, "ok": True, "updated": str(reference)}
     if not reference.exists():
-        return {"project": label, "ok": False, "error": f"no reference image {reference}; create it with --update-golden"}
+        return {"project": label, "ok": False, "error": f"no reference image {reference}; for repository fixtures run nova fetch --test-data golden; only create a new project baseline deliberately with --update-golden"}
     heat = project / ".nova" / "golden" / "diff.png"
     flip = flip_compare(reference, shot, heat, root, config)
     if flip.get("result") != "ok":

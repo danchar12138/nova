@@ -109,6 +109,16 @@ def _sha256(path):
 
 
 def main(args):
+    if getattr(args, "test_data", None):
+        from .test_data import restore
+        if getattr(args, "vendor", False) or getattr(args, "bench", False):
+            from .common import EXIT_USAGE
+            return summary("fetch", "usage-error", EXIT_USAGE, message="--test-data is an independent local operation; omit --vendor and --bench")
+        try:
+            report = restore(REPO, args.test_data)
+            return summary("fetch", "ok", EXIT_OK, **report)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return summary("fetch", "failed", EXIT_ERROR, error=str(exc))
     fetched, up_to_date, manual_missing = [], [], []
 
     if (REPO / ".gitmodules").exists():

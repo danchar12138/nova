@@ -1,3 +1,5 @@
+> 根目录 `brief.json` 默认不随游戏分发。如确有运行需要，由项目通过 `package.include` 指定。`package.version` 表示游戏版本，独立于引擎版本。
+
 # 打包与发布：package、verify、崩溃符号化、审计
 
 ## 目标

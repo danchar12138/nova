@@ -1,3 +1,5 @@
+// For the original hot-reload texture, run nova fetch --test-data assets first (ADR 0075).
+
 // Example 48: asset hot reload. A texture (assets/paint.bmp) and a glTF model (assets/quad.gltf + quad.bin) are loaded from files. While the example runs, replace
 // or edit any of those files (paint it in an image editor, re-export the model): within a fraction of a second the same `Texture`, `Mesh`, geometry and material
 // objects show the new content, without restarting and without losing the camera or the game state. A file that is half written or broken keeps the old content
