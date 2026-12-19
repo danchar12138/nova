@@ -336,6 +336,7 @@ public:
     void execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* colorTarget, nvrhi::ITexture* hdrTarget = nullptr);
     /// Per-pass GPU timing: call beginFramePasses once per frame before the first passBegin; passBegin ends the
     /// previous pass and starts timing `name`; passEnd ends the last one. execute() also starts a pass per CmdPassBegin.
+    /// Exhaustion invalidates the full frame's pass timings and logs a warning, without changing GPU commands.
     void beginFramePasses(uint64_t frame);
     void passBegin(nvrhi::ICommandList* cmd, const std::string& name);
     void passEnd(nvrhi::ICommandList* cmd, size_t next = SIZE_MAX);
@@ -348,7 +349,7 @@ public:
     std::vector<PassTiming> passTimings() const;
     /// The renderer reports the GPU time of a whole frame here (a few frames after it ran).
     void recordFrameTime(uint64_t frame, double ms);
-    /// The newest frame for which both the pass times and the frame time are known.
+    /// The newest frame for which both times are known. False after incomplete pass timing until a complete frame finishes.
     bool latestFrameTimings(FrameTimings& out) const;
 
     std::vector<std::string> debugInventory() const;

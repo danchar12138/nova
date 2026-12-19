@@ -43,7 +43,7 @@
    python tools/nova.py ctl graph
    ```
 
-   `perf.get` 返回 `cpu_ms{script,render_thread}`、`gpu_ms`、`passes[{name,gpu_ms}]`、`passes_gpu_ms_sum`、`vram_mb`、`memory_mb`、`gpu_objects`、`display`。`graph`（`graph.get`）列出每个 `RenderGraph` 的 pass，带 `gpu_ms` 和 `gpu_ms_total`；pass 之和等于帧总时间（pitfalls 17 的修复）。脚本里 `renderer.info` 有 `drawCalls`、`triangles`、`instances`、`lights`。`nova run` 结束时最后一行 JSON 的 `perf` 也有 `game_ms_p50/p95/p99`、`gpu_ms_p50/p95/p99`、`frame_ms_p99`、`frame_ms_max`。
+   `perf.get` 返回 `cpu_ms{script,render_thread}`、`gpu_ms`、`passes[{name,gpu_ms}]`、`passes_gpu_ms_sum`、`passes_available`、`passes_frame`、`vram_mb`、`memory_mb`、`gpu_objects`、`display`。`graph`（`graph.get`）列出每个 `RenderGraph` 的 pass，带 `gpu_ms` 和 `gpu_ms_total`；pass 之和等于帧总时间（pitfalls 17 的修复）。脚本里 `renderer.info` 有 `drawCalls`、`triangles`、`instances`、`lights`。`nova run` 结束时最后一行 JSON 的 `perf` 也有 `game_ms_p50/p95/p99`、`gpu_ms_p50/p95/p99`、`frame_ms_p99`、`frame_ms_max`。
 5. 渲染端两个常见陷阱：
    - **`InstancedMesh` 只改了一部分实例**：对每个改过的实例 `mesh.addUpdateRange(i)`（或 `(start, count)`），再 `mesh.instanceMatrixNeedsUpdate = true`。不写范围就整块重读，5 万个实例每帧要几毫秒（pitfalls 36；`bench/scenes/b5-object-stress/src/main.ts`）。
    - **每隔几帧数量就变的大批实例**（植被、粒子网格）：设 `mesh.traced = false`，它仍被光栅化并投阴影贴图，但不进光追结构，否则实例数一变就整个重建 TLAS，3.5 万实例要 50 ms 以上（pitfalls 72）。判断办法：`renderer.render` 耗时远大于 GPU 耗时时，`nova ctl eval code="__novaRenderer.accelStats"` 看 `tlas` 是不是每帧都是 `"build"`。`Vegetation` 的绘制网格一直是 `traced = false`，光线通过它的**光追代理**看到植物（ADR 0031）：每个物种最近的 `rayBudget`（默认 1024）棵、`rayDistance` 以内、简化过的 `rayOnly` 实例，随光栅列表一起重填，TLAS 只多这几千个实例；`new Vegetation({ terrain, species, traced: false })` 关掉代理（光线穿过植物，太阳阴影靠补充阴影图）。自己的会变的大批实例要进光追：另建 `rayOnly = true; rayProxy = true` 的简化 `InstancedMesh`，限制数量，别让原网格进 TLAS。
@@ -82,3 +82,10 @@
 - `docs/architecture/pitfalls.md`（17、33、34、36、72、95）
 - `docs/third-party/nvrhi.md`、`docs/third-party/streamline.md`
 - 基准场景 `bench/scenes/{b3-geometry,b4-lights,b5-object-stress,b7-world,vram-pressure}`
+
+
+### 计时查询容量
+
+`perf.get` 的 `passes_available` 表示逐 pass 数据是否完整。可用时，`passes_frame` 标明这些 pass 与 `gpu_ms` 共同对应的帧。设备计时查询池耗尽时，渲染命令继续完整执行，逐 pass 数据标记为不可用，`passes` 为空数组，`passes_frame` 与 `passes_gpu_ms_sum` 为 null。此时 `gpu_ms` 仍来自独立的整帧计时，不能拿缺失的 pass 数据计算比例，也不能把它当成零耗时。引擎记录 NV-GPU-0007 警告，待查询释放并完成一帧完整测量后恢复逐 pass 数据。
+
+计时缺失不会调整画质、分辨率或渲染路径。三个整帧计时查询在创建阶段无法分配时，创建明确返回 NV-GPU-0007 错误。

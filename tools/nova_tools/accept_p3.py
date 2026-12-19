@@ -189,7 +189,7 @@ def check_perf(ctx):
         for _ in range(15):
             p = engine.ctl.call("perf.get")
             names.update(x["name"] for x in p["passes"])
-            if p["gpu_ms"] > 0:
+            if p["gpu_ms"] > 0 and p.get("passes_available", True):
                 samples.append((p["passes_gpu_ms_sum"], p["gpu_ms"], p["frame"]))
             time.sleep(0.07)
     finally:

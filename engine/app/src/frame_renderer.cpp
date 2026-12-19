@@ -38,6 +38,7 @@ Result<std::unique_ptr<FrameRenderer>> FrameRenderer::create(rhi::Device& device
     self->commandList_ = device.nvrhi()->createCommandList();
     for (auto& timer : self->timers_) {
         timer = device.nvrhi()->createTimerQuery();
+        if (!timer) return makeError(err::GPU_7, "cannot allocate the frame timer queries");
     }
     return self;
 }

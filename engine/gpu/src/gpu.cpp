@@ -276,6 +276,8 @@ struct Gpu::Impl {
     };
     std::vector<PassTimer> passTimers[3];
     size_t passTimersUsed[3] = {0, 0, 0};
+    bool passTimersIncomplete[3] = {false, false, false};
+    bool latestPassTimingsComplete = false;
     uint64_t passTimerFrame[3] = {0, 0, 0};
     size_t passTimerSlot = 0;                // slot of the frame being recorded
     size_t activePass = SIZE_MAX;            // index in passTimers[passTimerSlot] of the pass being timed
@@ -1233,6 +1235,7 @@ void Gpu::recordFrameTime(uint64_t frame, double ms) {
 
 bool Gpu::latestFrameTimings(FrameTimings& out) const {
     std::lock_guard lock(impl_->mutex);
+    if (!impl_->latestPassTimingsComplete) return false;
     for (auto it = impl_->timingHistory.rbegin(); it != impl_->timingHistory.rend(); ++it) {
         auto t = impl_->frameTimes.find(it->first);
         if (t == impl_->frameTimes.end()) continue;
@@ -1249,7 +1252,14 @@ void Gpu::frameCompleted(uint64_t completedFrame) {
     std::lock_guard lock(d.mutex);
     {
         const size_t slot = completedFrame % 3;
-        if (d.passTimerFrame[slot] == completedFrame && d.passTimersUsed[slot] > 0) {
+        if (d.passTimerFrame[slot] == completedFrame && d.passTimersIncomplete[slot]) {
+            // The fence has completed, so release the partial frame's queries for later frames.
+            // Never expose the measured prefix as the time of the full frame.
+            d.passTimers[slot].clear();
+            d.passTimersUsed[slot] = 0;
+            d.latestTimings.clear();
+            d.latestPassTimingsComplete = false;
+        } else if (d.passTimerFrame[slot] == completedFrame && d.passTimersUsed[slot] > 0) {
             std::vector<PassTiming> timings;
             for (size_t i = 0; i < d.passTimersUsed[slot]; ++i) {
                 auto& t = d.passTimers[slot][i];
@@ -1257,7 +1267,12 @@ void Gpu::frameCompleted(uint64_t completedFrame) {
             }
             d.timingHistory[completedFrame] = timings;
             while (d.timingHistory.size() > 16) d.timingHistory.erase(d.timingHistory.begin());
-            d.latestTimings = std::move(timings);
+            d.latestPassTimingsComplete = timings.size() == d.passTimersUsed[slot];
+            if (d.latestPassTimingsComplete) d.latestTimings = std::move(timings);
+            else {
+                d.timingHistory.erase(completedFrame);
+                d.latestTimings.clear();
+            }
         }
     }
     while (!d.retired.empty() && d.retired.front().frame <= completedFrame) {
@@ -1691,6 +1706,7 @@ void Gpu::beginFramePasses(uint64_t frame) {
     Impl& d = *impl_;
     d.passTimerSlot = frame % 3;
     d.passTimersUsed[d.passTimerSlot] = 0;
+    d.passTimersIncomplete[d.passTimerSlot] = false;
     d.passTimerFrame[d.passTimerSlot] = frame;
     d.activePass = SIZE_MAX;
 }
@@ -1704,8 +1720,19 @@ void Gpu::passEnd(nvrhi::ICommandList* cmd, size_t next) {
 void Gpu::passBegin(nvrhi::ICommandList* cmd, const std::string& name) {
     Impl& d = *impl_;
     auto& timers = d.passTimers[d.passTimerSlot];
-    size_t n = d.passTimersUsed[d.passTimerSlot]++;
-    if (n == timers.size()) timers.push_back({{}, d.device->createTimerQuery()});
+    if (d.passTimersIncomplete[d.passTimerSlot]) return;
+    size_t n = d.passTimersUsed[d.passTimerSlot];
+    if (n == timers.size()) {
+        auto query = d.device->createTimerQuery();
+        if (!query) {
+            passEnd(cmd);
+            d.passTimersIncomplete[d.passTimerSlot] = true;
+            log::warn(err::GPU_7, "gpu", "frame {}: timer query pool exhausted after {} passes; per-pass timing unavailable, GPU commands continue unchanged", d.passTimerFrame[d.passTimerSlot], n);
+            return;
+        }
+        timers.push_back({{}, std::move(query)});
+    }
+    ++d.passTimersUsed[d.passTimerSlot];
     timers[n].name = name;
     d.device->resetTimerQuery(timers[n].query);
     // The new pass starts before the previous one ends: the two timestamps are back to back, so the pass times add up

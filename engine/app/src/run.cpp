@@ -610,7 +610,8 @@ int runProject(const std::vector<std::string>& args) {
         nlohmann::json passes = nlohmann::json::array();
         double sum = 0;
         gpu::FrameTimings timings;
-        if (gpuLayer && gpuLayer->latestFrameTimings(timings)) {
+        const bool passesAvailable = gpuLayer && gpuLayer->latestFrameTimings(timings);
+        if (passesAvailable) {
             // Pass times and frame time of the same frame, so they can be compared.
             gpuTotal = timings.totalMs;
             for (const auto& p : timings.passes) {
@@ -626,7 +627,9 @@ int runProject(const std::vector<std::string>& args) {
             {"cpu_ms", {{"script", scriptMs}, {"render_thread", renderCpu}}},
             {"gpu_ms", gpuTotal},
             {"passes", passes},
-            {"passes_gpu_ms_sum", sum},
+            {"passes_available", passesAvailable},
+            {"passes_frame", passesAvailable ? nlohmann::json(timings.frame) : nlohmann::json(nullptr)},
+            {"passes_gpu_ms_sum", passesAvailable ? nlohmann::json(sum) : nlohmann::json(nullptr)},
             {"display", displayRatesJson()},
             {"vram_mb", device->videoMemoryUsageMB()},
             {"memory_mb", static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0)},
