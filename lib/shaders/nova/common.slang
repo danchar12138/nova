@@ -103,7 +103,7 @@ struct MaterialData
     float ior;
     uint flags;              // bit 0: alpha blend, bit 1: unlit, bit 2: multiply by the vertex color (kMatVertexColors)
     uint model;              // shading model: 0 standard, 1 skin, 2 hair, 3 eye, 4 cloth, 5 leaf (see kModel*)
-    uint pad1;
+    float normalScaleY;     // independent normal-map Y scale, used by NOVA_NORMAL_SCALE_XY
     uint pad2;
     uint tex[10];            // baseColor, metalRoughness, normal, occlusion, emissive, coat, height, detail normal, subsurface mask, spare
     uint sampler[10];
@@ -119,6 +119,15 @@ struct MaterialData
     float4 modelParams;      // shading model specific (hair: x shift, y azimuthal roughness; eye: x iris depth, y iris radius, z cornea ior)
     float4 uvRot[3];         // KHR_texture_transform rotation (radians) of slot s in uvRot[s / 4][s % 4]; 0 = none
 };
+// Compile-time selection preserves declared scalar behavior in existing playable variants.
+float2 matNormalScale(MaterialData m)
+{
+#ifdef NOVA_NORMAL_SCALE_XY
+    return float2(m.normalScale, m.normalScaleY);
+#else
+    return float2(m.normalScale, m.normalScale);
+#endif
+}
 // kTexCoat: r clear coat weight, g clear coat roughness. kTexLayer: r transmission, b iridescence, a specular weight (all multiply the factors).
 // kTexSheen: rgb sheen color, a sheen roughness (multiply the factors).
 static const uint kTexBaseColor = 0u, kTexMetalRough = 1u, kTexNormal = 2u, kTexOcclusion = 3u, kTexEmissive = 4u, kTexCoat = 5u, kTexHeight = 6u, kTexDetailNormal = 7u, kTexLayer = 8u, kTexSheen = 9u;

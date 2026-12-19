@@ -66,7 +66,8 @@ it("material support > verifies reported losses against actual GPU material pack
         const material = new MeshPhysicalMaterial({ clearcoat: 1 });
         const initial = pack(material); material.dispersion = 1; material.clearcoatNormalMap = texture();
         expect(pack(material)).toEqual(initial);
-        material.normalMap = texture(); const normal = pack(material); material.normalScale.y = 5; expect(pack(material)).toEqual(normal);
+        material.normalMap = texture(); const normal = pack(material); material.normalScale.y = 5; const independent = pack(material);
+        expect(independent[18] === normal[18]).toBe(false); independent[18] = normal[18]; expect(independent).toEqual(normal);
         material.roughnessMap = texture(); material.metalnessMap = texture(); const shared = pack(material);
         material.metalnessMap = texture(); expect(pack(material)).toEqual(shared);
         expect(codes(material).length).toBe(4);

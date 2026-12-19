@@ -171,7 +171,7 @@ struct StandardMaterial : IMaterial
         if (m.tex[kTexNormal] != kInvalid)
         {
             float3 tn = matNormalFromSample(m, sampleSlotPs(m, kTexNormal, i.uv0, i.duvdx, i.duvdy, float4(0.5, 0.5, 1, 1)).xyz);
-            tn.xy *= m.normalScale;
+            tn.xy *= matNormalScale(m);
             float3 t, b;
             if (i.tangent.w != 0.0)
             {

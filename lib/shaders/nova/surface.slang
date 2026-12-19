@@ -217,7 +217,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
         if (m.tex[kTexNormal] != kInvalid)
         {
             tn = matNormalFromSample(m, sampleSlot(m, kTexNormal, uv, duvdx * lodScale, duvdy * lodScale, float4(0.5, 0.5, 1, 1)).xyz);
-            tn.xy *= m.normalScale;
+            tn.xy *= matNormalScale(m);
         }
         if (m.tex[kTexDetailNormal] != kInvalid)
             tn = matDetailNormal(m, uv, duvdx * lodScale, duvdy * lodScale, normalize(tn));

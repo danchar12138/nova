@@ -296,7 +296,7 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
         if (m.tex[kTexNormal] != kInvalid)
         {
             tn = matNormalFromSample(m, sampleSlot0(m, kTexNormal, uv, float4(0.5, 0.5, 1, 1)).xyz);
-            tn.xy *= m.normalScale;
+            tn.xy *= matNormalScale(m);
         }
         if (m.tex[kTexDetailNormal] != kInvalid)
             tn = matDetailNormal(m, uv, float2(0, 0), float2(0, 0), normalize(tn));

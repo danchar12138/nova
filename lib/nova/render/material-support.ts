@@ -16,7 +16,7 @@ export interface MaterialLimitation {
     /** Public properties involved in the observation. */
     properties: string[];
     /** Rendering operations affected, independent of whether this project enables them. */
-    affects: "ray-hits" | "all-builtin-surfaces";
+    affects: "ray-hits" | "all-builtin-surfaces" | "playable-builtin-surfaces";
     /** Description of the current behavior, without an aesthetic recommendation. */
     detail: string;
 }
@@ -63,8 +63,8 @@ export function inspectMaterialSupport(material: Material): MaterialSupport {
                 detail: "The packed slot selects roughnessMap before metalnessMap and reads roughness from G and metalness from B of that selected texture." });
         }
         if (material.normalMap && material.normalScale.x !== material.normalScale.y) {
-            limitations.push({ code: "scalar-normal-scale", properties: ["normalMap", "normalScale"], affects: "all-builtin-surfaces",
-                detail: "The built-in encoder stores normalScale.x as one scalar for both normal-map axes. normalScale.y is not encoded separately." });
+            limitations.push({ code: "scalar-normal-scale", properties: ["normalMap", "normalScale"], affects: "playable-builtin-surfaces",
+                detail: "The raster, hybrid and pt variants use normalScale.x for both normal-map axes. Reference uses the independently packed X and Y values." });
         }
     }
     return { materialId: material.id, materialType: material.type, name: material.name,

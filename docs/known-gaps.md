@@ -224,4 +224,4 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 
 ## 材质实现可观察性 · ADR 0093
 
-公开 inspectMaterialSupport 与 Renderer.inspectMaterials 可观察内置材质的已核实限制，但不会实现缺失功能。自定义 Slang 只有前向入口，没有内置射线 BSDF，reference 主射线也使用默认编码。色散、独立清漆法线、独立粗糙度与金属度贴图以及法线两个缩放轴仍有公开限制。诊断不是完整能力认证，不影响自由扩展，也不代表照片级或独立首轮评估通过。
+公开 inspectMaterialSupport 与 Renderer.inspectMaterials 可观察内置材质的已核实限制，但不会实现缺失功能。自定义 Slang 只有前向入口，没有内置射线 BSDF，reference 主射线也使用默认编码。色散、独立清漆法线、独立粗糙度与金属度贴图仍有公开限制。v2.10 的 reference 已保留法线双轴缩放，可玩路径仍取 x 标量，诊断单独标明其范围。诊断不是完整能力认证，不影响自由扩展，也不代表照片级或独立首轮评估通过。

@@ -137,6 +137,12 @@ export class MeshStandardMaterial extends Material {
     roughnessMap: Texture | null = null;
     metalnessMap: Texture | null = null;
     normalMap: Texture | null = null;
+    /** Unitless tangent-space normal-map X/Y factors. Reference preserves both axes, including zero and negative values, for ordinary surface shading. Leaf transport uses geometric normals.
+     * Raster, hybrid and pt currently use x for both axes. See inspectMaterialSupport.
+     * @example
+     * const material = new MeshStandardMaterial();
+     * material.normalScale.set(1, -1); material.needsUpdate = true;
+     */
     normalScale = new Vector2(1, 1);
     /** Baked ambient-occlusion approximation for playable modes. Reference traces geometric visibility and ignores this factor. */
     aoMap: Texture | null = null;

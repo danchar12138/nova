@@ -263,7 +263,7 @@ export class GpuSceneResources {
         const slots = new Array<Texture | null>(TEX_SLOTS).fill(null);
         let base: [number, number, number, number] = [1, 1, 1, 1];
         let emission: [number, number, number] = [0, 0, 0];
-        let roughness = 1, metalness = 0, normalScale = 1, occlusion = 1, coatWeight = 0, coatRoughness = 0, ior = 1.5, flags = 0, model = 0;
+        let roughness = 1, metalness = 0, normalScale = 1, normalScaleY = 1, occlusion = 1, coatWeight = 0, coatRoughness = 0, ior = 1.5, flags = 0, model = 0;
         // The OpenPBR layers beyond the P4 subset.
         let sheen: [number, number, number, number] = [0, 0, 0, 0], sheenRoughness = 0.3, anisotropy = 0, anisotropyAngle = 0;
         let thinFilm = 0, thinFilmIor = 1.4, thinMin = 400, thinMax = 400, specularWeight = 1;
@@ -280,7 +280,7 @@ export class GpuSceneResources {
             base = [material.color.r, material.color.g, material.color.b, material.opacity];
             roughness = material.roughness; metalness = material.metalness;
             emission = [material.emissive.r * material.emissiveIntensity, material.emissive.g * material.emissiveIntensity, material.emissive.b * material.emissiveIntensity];
-            normalScale = material.normalScale.x;
+            normalScale = material.normalScale.x; normalScaleY = material.normalScale.y;
             occlusion = material.aoMap ? material.aoMapIntensity : 0;
             slots[TEX_BASE_COLOR] = material.map;
             slots[TEX_METAL_ROUGH] = material.roughnessMap ?? material.metalnessMap;
@@ -317,7 +317,7 @@ export class GpuSceneResources {
             roughness = material.specularRoughness; metalness = material.baseMetalness; ior = material.specularIor;
             coatWeight = material.coatWeight; coatRoughness = material.coatRoughness; coatIor = material.coatIor;
             emission = [material.emissionColor.r * material.emissionLuminance, material.emissionColor.g * material.emissionLuminance, material.emissionColor.b * material.emissionLuminance];
-            normalScale = material.normalScale;
+            normalScale = material.normalScale; normalScaleY = material.normalScale;
             occlusion = material.occlusionMap ? 1 : 0;
             slots[TEX_BASE_COLOR] = material.baseColorMap;
             slots[TEX_METAL_ROUGH] = material.metalRoughnessMap;
@@ -361,7 +361,7 @@ export class GpuSceneResources {
         out.set([...emission, 0], f + 4);
         out[f + 8] = roughness; out[f + 9] = metalness; out[f + 10] = normalScale; out[f + 11] = occlusion;
         out[f + 12] = material.alphaTest; out[f + 13] = coatWeight; out[f + 14] = coatRoughness; out[f + 15] = ior;
-        outU[f + 16] = flags; outU[f + 17] = model;
+        outU[f + 16] = flags; outU[f + 17] = model; out[f + 18] = normalScaleY;
         for (let slot = 0; slot < TEX_SLOTS; slot++) {
             const tex = slots[slot];
             // A virtual texture (Q9) puts its slot word (0xC0000000 | id) where the srv index goes and the heap index of the virtual texture table where the sampler goes.
