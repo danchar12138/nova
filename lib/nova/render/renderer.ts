@@ -207,8 +207,8 @@ export class Renderer {
     /** Anti-aliasing: "taa" (temporal, with a sub-pixel jitter of the projection) or "none". */
     antialiasing: "taa" | "none" = "taa";
     autoExposure = false;
-    /** Default-on low-amplitude world-space variation on eligible matte PBR surfaces. Disable for strict authored appearance or performance comparisons. */
-    surfaceDetail = renderConfig.extra.surfaceDetail !== false;
+    /** Opt in to procedural colour, roughness and normal variation on eligible matte surfaces. Off by default. Independent of authored instance tint and ground contact. */
+    surfaceDetail = renderConfig.extra.surfaceDetail === true;
     private instanceTintSeen = false;
     private groundContactSeen = false;
     autoExposureSpeed = 2;
@@ -1855,8 +1855,8 @@ export class Renderer {
         const features: string[] = [];
         if (this.resources.hasSurfaceDetail) features.push("NOVA_SURFACE_DETAIL");
         if (this.resources.hasAntiTile) features.push("NOVA_ANTITILE");
-        if (this.surfaceDetail && this.instanceTintSeen) features.push("NOVA_INSTANCE_TINT");
-        if (this.surfaceDetail && this.groundContactSeen) features.push("NOVA_GROUND_CONTACT");
+        if (this.instanceTintSeen) features.push("NOVA_INSTANCE_TINT");
+        if (this.groundContactSeen) features.push("NOVA_GROUND_CONTACT");
         return features;
     }
 
