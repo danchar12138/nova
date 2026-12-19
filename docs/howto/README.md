@@ -12,6 +12,7 @@
 
 | 指南 | 什么时候看 |
 |---|---|
+| [reference-camera-motion.md](reference-camera-motion.md) | 相机快门内的位置、转向、滚转和 FOV 轨迹，以及薄透镜组合 |
 | [reference-radiance-and-cinema.md](reference-radiance-and-cinema.md) | 原始场景线性读回、HDR 离线输出、失败保留与恢复 |
 | [trial-evidence.md](trial-evidence.md) | 查询本地失败断言、保留回放修订和首次候选、记录交付 |
 | [new-project-and-iterate.md](new-project-and-iterate.md) | 新建项目、热重载、用 `nova ctl` 实时操作和验证 |

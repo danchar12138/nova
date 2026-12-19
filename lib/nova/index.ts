@@ -30,3 +30,4 @@ export * as fs from "./fs";
 import "./webshim";
 
 export type { ReferenceRadiance } from "./render/reference";
+export type { ReferenceCameraKey, ReferenceCameraMotion, ReferenceCameraExposure } from "./render/camera-motion";

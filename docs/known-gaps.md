@@ -179,3 +179,10 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0086](decisions/0086-resumable-offline-and-project-input-evidence.md) 提供可恢复 HDR 离线作业和更广的项目内容快照。scRGB EXR 包含显示侧曝光与色调映射，定量场景辐亮度使用 readRadiance。快照排除根目录 .git、.nova、node_modules、saves 和本次输出，链接输入明确报错，安装包、外部数据、驱动、编译器与运行时 DLL 尚未完整封存。清单没有签名或外部时间戳。
 
 独立陌生任务首轮评估、跨题材照片级作品和可玩规模证明继续开放。camera motion blur 仍只覆盖已有的平移近似，不能据此声称完整的时间维度光传输。没有自动降档或最高档 FPS 门禁。
+
+
+## v2.3.0 相机曝光轨迹补充
+
+[ADR 0087](decisions/0087-time-sampled-reference-camera.md) 用逐射线均匀快门轨迹替代 CinemaSequence 的端点差平移近似，支持平移、目标方向、up 滚转与 FOV，并保留分段时间和端点停留。七项真实 DXR 解析图像、GPU 射线三角函数核对、元数据读回及累加重置回归通过。v2.2.0 的平移近似限制作为当时事实保留。
+
+当前仅支持静态几何、材质、灯光和介质中的透视相机轨迹，光圈和焦点固定。动态场景、形变、时变光源与介质、滚动快门、任意快门响应、正交运动和跨水面时切换初始介质仍开放。线性 look-at 插值契约公开，不提供任意旋转轨迹的正确性承诺。开发者解析回归不替代独立整图、陌生任务、真实盲评或照片级作品证据。

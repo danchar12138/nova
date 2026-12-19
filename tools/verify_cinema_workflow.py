@@ -42,7 +42,7 @@ def verify(output):
             (project / "nova.json").write_bytes(json.dumps(config).encode("utf8"))
             (project / "custom.bin").write_bytes(b"project-owned input")
             code = "\n".join([
-                'import { CinemaSequence, Color, PerspectiveCamera, Renderer, Scene, onFrame } from "nova";',
+                'import { CinemaSequence, Color, PerspectiveCamera, Renderer, Scene, onFrame, holdExit } from "nova";',
                 'import { exists, writeFile } from "nova/fs";',
                 'const seconds = CinemaSequence.requestedTime ?? 0;',
                 'if (seconds > 0 && !exists(".nova/expected-failure.once")) {',
@@ -55,10 +55,22 @@ def verify(output):
                 '  { seconds: 1, position: [1, 1, 4], target: [0, 0, 0], fov: 45 }]);',
                 'shot.apply(camera, seconds);',
                 'const renderer = new Renderer({ width: 32, height: 24 }); renderer.caustics.enabled = false;',
-                'onFrame(() => { renderer.render(scene, camera);',
-                '  if (renderer.reference.converged) writeFile(`.nova/observed-${seconds.toFixed(9)}.json`,',
-                '    JSON.stringify({ mode: renderer.mode, samples: renderer.reference.samples,',
-                '      maxBounces: renderer.reference.maxBounces, maxRadiance: renderer.reference.maxRadiance }));',
+                'renderer.physicalCamera.shutter = 1 / 60;',
+                'shot.lens(renderer, camera, seconds, { depthOfField: false });',
+                'let capturing = false, captured = false, captureError: unknown = null;',
+                'onFrame(() => {',
+                '  if (captureError) throw captureError;',
+                '  renderer.render(scene, camera);',
+                '  if (captured) return;',
+                '  holdExit(true);',
+                '  if (!renderer.reference.converged || capturing) return;',
+                '  capturing = true;',
+                '  void renderer.reference.readRadiance().then((image) => {',
+                '    writeFile(`.nova/observed-${seconds.toFixed(9)}.json`,',
+                '      JSON.stringify({ mode: renderer.mode, samples: image.samples, maxBounces: image.maxBounces,',
+                '        maxRadiance: image.maxRadiance, cameraMotion: image.cameraMotion, firstRgb: Array.from(image.pixels.slice(0, 3)) }));',
+                '    captured = true; holdExit(false);',
+                '  }).catch((error) => { captureError = error; holdExit(false); });',
                 '});', ''])
             (project / "src/main.ts").write_bytes(code.encode("utf8"))
             cli("typecheck", ["check", project])
@@ -77,9 +89,17 @@ def verify(output):
             require(completed["inputs"]["project"]["custom.bin"] == file_digest(project / "custom.bin"), "custom project input covered")
             require(not completed["independent_evaluation"], "developer run is not independent quality evidence")
             for seconds in ("0.000000000", "0.041666667"):
-                observed = json.loads((project / f".nova/observed-{seconds}.json").read_bytes())
-                require(observed == {"mode": "reference", "samples": 64, "maxBounces": 12, "maxRadiance": 0}, "authored reference mode, samples and integrator observed at " + seconds)
                 shutil.copyfile(project / f".nova/observed-{seconds}.json", output / f"observed-{seconds}.json")
+                observed = json.loads((output / f"observed-{seconds}.json").read_bytes())
+                require({key: observed[key] for key in ("mode", "samples", "maxBounces", "maxRadiance")} ==
+                        {"mode": "reference", "samples": 64, "maxBounces": 12, "maxRadiance": 0}, "authored reference mode, samples and integrator observed at " + seconds)
+                motion = observed["cameraMotion"]
+                require(abs(motion["shutterOpen"] + motion["shutterClose"] - 2 * float(seconds)) < 1e-12
+                        and abs(motion["shutterClose"] - motion["shutterOpen"] - 1 / 60) < 1e-12
+                        and motion["keyCount"] == (3 if float(seconds) == 0 else 2)
+                        and abs(motion["aspect"] - 32 / 24) < 1e-6, "actual accumulated camera trajectory observed at " + seconds)
+                require(all(abs(value - expected) < 1e-6 for value, expected in zip(observed["firstRgb"], [0.3, 0.4, 0.5])),
+                        "scene-linear readback completed before delivery at " + seconds)
             again = cli("completed job resume", [*flags, "--resume"])
             require(again["resumed_frames"] == 2 and len(json.loads((job / "cinema.json").read_bytes())["attempts"]) == 3,
                     "completed resume does not add render attempts")
@@ -90,7 +110,8 @@ def verify(output):
             result["source_sha256"] = {name: file_digest(REPO / name) for name in
                                        ("tools/verify_cinema_workflow.py", "tools/nova_tools/cmd_cinema.py",
                                         "tools/nova_tools/project_inputs.py", "tools/nova_tools/engine_run.py",
-                                        "lib/nova/render/reference.ts")}
+                                        "lib/nova/render/reference.ts", "lib/nova/render/camera-motion.ts", "lib/nova/render/cinema.ts",
+                                        "lib/shaders/nova/refcamera.slang", "lib/shaders/nova/pathtrace.slang")}
         result["result"] = "passed"
     except Exception as exc:
         result["result"] = "failed"

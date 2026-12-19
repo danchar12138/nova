@@ -8,6 +8,9 @@ import nova.envlight;
 import nova.rtscene;
 import nova.ptcore;
 import nova.rcache;
+#ifdef NOVA_REFERENCE_CAMERA_MOTION
+import nova.refcamera;
+#endif
 #ifdef NOVA_REFERENCE_FOG
 import nova.refmedium;
 #endif
@@ -47,6 +50,9 @@ struct Params
     DescriptorHandle<RWTexture2D<float4>> output;
     DescriptorHandle<RaytracingAccelerationStructure> tlas;
     DescriptorHandle<StructuredBuffer<ReferenceDispatch>> dispatchData;
+#ifdef NOVA_REFERENCE_CAMERA_MOTION
+    DescriptorHandle<StructuredBuffer<float4>> cameraMotion;
+#endif
 #ifdef NOVA_REFERENCE_FOG
     DescriptorHandle<StructuredBuffer<float4>> fogData;
 #endif
@@ -131,8 +137,21 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 origin = f.cameraPosition.xyz;
         float3 dir = normalize(far.xyz / far.w - origin);
 #endif
+#ifdef NOVA_REFERENCE_CAMERA_MOTION
+        ReferenceCameraRay motionRay = referenceCameraRay(p.cameraMotion, pixelNdc, nextFloat(rng));
+        origin = motionRay.origin;
+        dir = motionRay.direction;
+#endif
 #ifdef NOVA_CINEMA_CAMERA
+#ifdef NOVA_REFERENCE_CAMERA_MOTION
+        float3 forward = motionRay.forward;
+        float3 lensRight = motionRay.right;
+        float3 lensUp = motionRay.up;
+#else
         float3 forward = -cross(cinemaRight.xyz, cinemaUp.xyz);
+        float3 lensRight = cinemaRight.xyz;
+        float3 lensUp = cinemaUp.xyz;
+#endif
         float focusDistance = cinemaUp.w;
 #ifdef NOVA_REFERENCE_ORTHOGRAPHIC
         focusDistance = max(1e-4, focusDistance - dot(origin - f.cameraPosition.xyz, forward));
@@ -140,8 +159,11 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 focusRay = dir * (focusDistance / max(1e-4, dot(dir, forward)));
         float phi = 6.28318530718 * nextFloat(rng);
         float radius = sqrt(nextFloat(rng)) * cinemaRight.w;
-        float3 lens = radius * (cinemaRight.xyz * cos(phi) + cinemaUp.xyz * sin(phi));
-        origin += lens + cinemaTravel * (nextFloat(rng) - 0.5);
+        float3 lens = radius * (lensRight * cos(phi) + lensUp * sin(phi));
+        origin += lens;
+#ifndef NOVA_REFERENCE_CAMERA_MOTION
+        origin += cinemaTravel * (nextFloat(rng) - 0.5);
+#endif
         dir = normalize(focusRay - lens);
 #endif
         float3 radiance = tracePath(sc, origin, dir, rng, f, dispatch);

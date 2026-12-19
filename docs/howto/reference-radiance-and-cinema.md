@@ -50,3 +50,5 @@ python tools/verify_trial_workflow.py --output build/quality/my-trial-check
 ```
 
 输出目录必须是新目录。两者都使用真实引擎和仓库外临时项目，图片与日志仅留在本地输出，属于开发功能回归。独立模型任务、物理校准与作品评审仍分别进行。
+
+快门内相机的转向、分段停顿与端点停留使用 [相机曝光轨迹](reference-camera-motion.md)。动态物体与完整场景时间变化仍待实现。

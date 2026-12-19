@@ -9,6 +9,7 @@ import type { SceneAccel } from "./accel";
 import { MAX_FOG_VOLUMES, type VolumetricFog } from "./fog";
 import { FOG_VOLUME_FLOATS, packFogVolume } from "./fogpack";
 import { NovaError } from "../errors";
+import { packReferenceCameraMotion, type ReferenceCameraMotion, type ReferenceCameraExposure } from "./camera-motion";
 import type { ReferenceAtmosphereInputs } from "./atmosphere";
 import type { ReferenceEnvironmentInputs } from "./environment";
 
@@ -29,6 +30,8 @@ export interface ReferenceRadiance {
     maxRadiance: number;
     /** Row-major, interleaved, scene-linear RGB values, with no alpha or row padding. */
     pixels: Float32Array;
+    /** Applied camera trajectory settings, or null for the static or legacy camera. */
+    cameraMotion: ReferenceCameraExposure | null;
 }
 
 function referenceOptions(): Record<string, unknown> {
@@ -110,6 +113,19 @@ export class ReferenceTracer {
     fog: VolumetricFog | null = null;
     /** Optional thin-lens camera basis, aperture radius, focus distance from the camera position, and centered shutter translation (lengths in metres). */
     cinemaLens: { right: [number, number, number, number]; up: [number, number, number, number]; travel: [number, number, number, number] } | null = null;
+    /** Optional per-ray perspective camera trajectory, uniformly sampled over its shutter interval.
+     * Lengths use world metres, time uses project seconds, and FOV uses degrees. Scene contents remain fixed. The initial cameraMedium must remain valid for the complete trajectory.
+     * It overrides the static camera rays and legacy cinemaLens.travel. Thin-lens aperture and focus remain explicit.
+     * @example
+     * renderer.reference.cameraMotion = {
+     *   shutterOpen: 0, shutterClose: 1, aspect: camera.aspect,
+     *   keys: [
+     *     { seconds: 0, position: [-1, 1, 4], target: [0, 1, 0], up: [0, 1, 0], fov: 45 },
+     *     { seconds: 1, position: [1, 1, 4], target: [0, 1, 0], up: [0, 1, 0], fov: 40 },
+     *   ],
+     * };
+     */
+    cameraMotion: ReferenceCameraMotion | null = null;
     /** Samples per pixel accumulated for the current view. */
     samples = 0;
 
@@ -128,6 +144,10 @@ export class ReferenceTracer {
     private dispatchBuffer: GpuBuffer | null = null;
     private fogBuffer: GpuBuffer | null = null;
     private uploadedFog = "";
+    private cameraMotionBuffer: GpuBuffer | null = null;
+    private cameraMotionCapacity = 0;
+    private uploadedMotion = "";
+    private renderedCameraMotion: ReferenceCameraExposure | null = null;
     private spf = 1;
     private lastTimingFrame = 0;
     private gpuEma = 0;
@@ -150,7 +170,8 @@ export class ReferenceTracer {
     async readRadiance(): Promise<ReferenceRadiance> {
         const accumulation = this.accum, samples = this.samples, revision = this.captureRevision;
         if (!accumulation || samples <= 0) throw new NovaError("NV-RENDER-0001", "reference radiance needs completed samples");
-        const settings = { sampleOffset: this.dispatchUints[4]!, maxBounces: this.dispatchUints[5]!, maxRadiance: this.dispatchData[6]! };
+        const settings = { sampleOffset: this.dispatchUints[4]!, maxBounces: this.dispatchUints[5]!, maxRadiance: this.dispatchData[6]!,
+            cameraMotion: this.renderedCameraMotion ? { ...this.renderedCameraMotion } : null };
         const image = await accumulation.read();
         if (revision !== this.captureRevision || accumulation !== this.accum || samples !== this.samples) {
             throw new NovaError("NV-RENDER-0001", "reference accumulator changed during radiance readback. Await the capture before rendering again");
@@ -247,6 +268,21 @@ export class ReferenceTracer {
         if (!ReferenceTracer.supported) {
             throw new NovaError("NV-RENDER-0001", "renderer.mode = \"reference\" needs a GPU with DXR 1.1 ray queries; this one has none (use mode=raster)");
         }
+        const motion = this.cameraMotion ? packReferenceCameraMotion(this.cameraMotion) : null;
+        if (motion && inputs.projection === "orthographic") throw new NovaError("NV-RENDER-0001", "reference cameraMotion currently requires a perspective projection");
+        if (motion) {
+            if (!this.cameraMotionBuffer || this.cameraMotionCapacity < motion.data.byteLength) {
+                this.cameraMotionBuffer?.dispose();
+                this.cameraMotionCapacity = motion.data.byteLength;
+                this.cameraMotionBuffer = createBuffer({ size: this.cameraMotionCapacity, stride: 16,
+                    usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova reference camera motion" });
+                this.uploadedMotion = "";
+            }
+            if (this.uploadedMotion !== motion.key) {
+                this.cameraMotionBuffer.write(motion.data);
+                this.uploadedMotion = motion.key;
+            }
+        }
         const lens = this.cinemaLens;
         const medium = this.cameraMedium;
         const defines = [...detailDefines, "NOVA_REFERENCE_RADIANCE_AUDIT"];
@@ -259,6 +295,7 @@ export class ReferenceTracer {
             if (fog.height) defines.push("NOVA_REFERENCE_HEIGHT_FOG");
         }
         if (lens) defines.push("NOVA_CINEMA_CAMERA");
+        if (motion) defines.push("NOVA_REFERENCE_CAMERA_MOTION");
         if (medium) defines.push("NOVA_REFERENCE_CAMERA_MEDIUM");
         const attenuation = medium ? [medium.attenuationColor.r, medium.attenuationColor.g, medium.attenuationColor.b,
             Number.isFinite(medium.attenuationDistance) ? medium.attenuationDistance : 0] : [];
@@ -277,7 +314,7 @@ export class ReferenceTracer {
             this.lastKey = Number.NaN;
         }
         const lensKey = lens ? [lens.right, lens.up, lens.travel].join("/") : "";
-        const integrator = `${variant}/${this.sampleOffset}/${this.maxBounces}/${this.maxRadiance}/${attenuation.join(",")}/${fog?.key ?? ""}/${inputs.atmosphere?.key ?? ""}/${inputs.environment?.key ?? ""}`;
+        const integrator = `${variant}/${this.sampleOffset}/${this.maxBounces}/${this.maxRadiance}/${attenuation.join(",")}/${fog?.key ?? ""}/${inputs.atmosphere?.key ?? ""}/${inputs.environment?.key ?? ""}/${motion?.key ?? ""}/${motion?.exposure.shutterOpen ?? ""}/${motion?.exposure.shutterClose ?? ""}`;
         if (key !== this.lastKey || lensKey !== this.lastLens || integrator !== this.lastIntegrator) {
             this.lastKey = key;
             this.lastLens = lensKey;
@@ -302,10 +339,12 @@ export class ReferenceTracer {
         if (lens) this.dispatchData.set([...lens.right, ...lens.up, ...lens.travel], 8);
         if (medium) this.dispatchData.set(attenuation, 20);
         this.dispatchBuffer.write(this.dispatchData);
+        this.renderedCameraMotion = motion?.exposure ?? null;
         pipeline.dispatchThreads({
             frame: inputs.frame, instances: inputs.instances, materials: inputs.materials, lights: inputs.lights, env: inputs.env, dfg: inputs.dfg,
             linearClamp: inputs.linearClamp, accum: this.accum.uav, output: output.uav, tlas: accel.tlas, dispatchData: this.dispatchBuffer,
             ...(fog ? { fogData: fog.data } : {}),
+            ...(motion ? { cameraMotion: this.cameraMotionBuffer! } : {}),
             ...(inputs.atmosphere ? { atmosphereData: inputs.atmosphere.data } : {}),
             ...(inputs.environment ? { referenceEnvironment: inputs.environment.source, environmentCdf: inputs.environment.cdf } : {}),
         }, [size[0], size[1]]);
@@ -338,6 +377,10 @@ export class ReferenceTracer {
         this.fogBuffer?.dispose();
         this.fogBuffer = null;
         this.uploadedFog = "";
+        this.cameraMotionBuffer?.dispose();
+        this.cameraMotionBuffer = null;
+        this.uploadedMotion = "";
+        this.renderedCameraMotion = null;
         holdExit(false);
     }
 }

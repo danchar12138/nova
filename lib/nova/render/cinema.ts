@@ -46,6 +46,7 @@ export class CinemaSequence {
 
     /** Poses an unparented camera with piecewise-linear position, target and field of view. */
     apply(camera: PerspectiveCamera, seconds: number): void {
+        if (camera.parent) throw new Error("cinema sequence needs an unparented camera");
         const [a, b, t] = this.sample(seconds);
         camera.position.set(...a.position).lerp(new Vector3(...b.position), t);
         const target = new Vector3(...a.target).lerp(new Vector3(...b.target), t);
@@ -55,12 +56,15 @@ export class CinemaSequence {
         camera.updateProjectionMatrix();
     }
 
-    /** Applies physical exposure and optional thin lens and translational camera motion blur to reference mode.
-     * Uses renderer camera settings (mm, f-number, metres, seconds). Subject motion and shutter-time rotation are not traced.
+    /** Applies physical exposure, optional thin lens and a time-sampled camera trajectory to reference mode.
+     * Uses renderer camera settings (mm, f-number, metres, seconds). Camera translation, orientation and FOV follow the sequence during exposure.
+     * Scene geometry, lighting, aperture radius, focus distance and the initial camera medium remain fixed during the shutter.
      */
     lens(renderer: Renderer, camera: PerspectiveCamera, seconds: number, { depthOfField = true, motionBlur = true }: {
         depthOfField?: boolean; motionBlur?: boolean;
     } = {}): void {
+        if (camera.parent) throw new Error("cinema sequence needs an unparented camera");
+        this.sample(seconds);
         const settings = renderer.physicalCamera;
         renderer.autoExposure = false;
         renderer.physicalExposure = true;
@@ -70,14 +74,15 @@ export class CinemaSequence {
         if (![radius, focus, shutter].every(Number.isFinite) || radius < 0 || focus <= 0 || shutter < 0) throw new Error("invalid cinema optics");
         camera.updateWorldMatrix(true, false);
         const matrix = camera.matrixWorld.elements;
-        const position = (t: number) => {
-            const [a, b, w] = this.sample(t);
-            return new Vector3(...a.position).lerp(new Vector3(...b.position), w);
-        };
-        const delta = position(seconds + shutter / 2).sub(position(seconds - shutter / 2));
-        renderer.reference.cinemaLens = radius > 0 || delta.lengthSq() > 0 ? {
+        const open = seconds - shutter / 2, close = seconds + shutter / 2;
+        if (shutter > 0 && !(close > open)) throw new Error("cinema shutter duration is lost at this project-clock precision");
+        renderer.reference.cameraMotion = motionBlur && shutter > 0 ? {
+            shutterOpen: open, shutterClose: close, aspect: camera.aspect,
+            keys: this.keys.map((key) => ({ ...key, up: [camera.up.x, camera.up.y, camera.up.z] as const })),
+        } : null;
+        renderer.reference.cinemaLens = radius > 0 ? {
             right: [matrix[0]!, matrix[1]!, matrix[2]!, radius], up: [matrix[4]!, matrix[5]!, matrix[6]!, focus],
-            travel: [delta.x, delta.y, delta.z, 0],
+            travel: [0, 0, 0, 0],
         } : null;
     }
 }
