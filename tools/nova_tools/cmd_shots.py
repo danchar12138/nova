@@ -31,8 +31,9 @@ def read_plan(path):
 
 
 def validate_plan(plan):
-    if not isinstance(plan, dict) or plan.get("version") != 1 or not isinstance(plan.get("shots"), list):
-        raise UsageError("expected a version 1 shot plan with a shots array")
+    if not isinstance(plan, dict) or type(plan.get("version")) is not int or plan["version"] not in (1, 2) or not isinstance(plan.get("shots"), list):
+        raise UsageError("expected a version 1 or 2 shot plan with a shots array")
+    standard = plan["version"] == 1
     shots = plan["shots"]
     seen, roles = set(), set()
     for shot in shots:
@@ -41,13 +42,15 @@ def validate_plan(plan):
         name, view, role = (shot.get(k) for k in ("id", "view", "role"))
         if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", name) or name in seen:
             raise UsageError(f"invalid or duplicate shot id: {name!r}")
-        if not isinstance(view, str) or not view.strip() or not isinstance(role, str) or role not in ROLES:
-            raise UsageError(f"{name}: expected a project view name and one of {', '.join(sorted(ROLES))}")
+        if not isinstance(view, str) or not view.strip() or not isinstance(role, str) or not role.strip() or (standard and role not in ROLES):
+            raise UsageError(f"{name}: expected a project view name and " + (f"one of {', '.join(sorted(ROLES))}" if standard else "a nonempty project-defined role"))
         if type(shot.get("frame", 30)) is not int or not 1 <= shot.get("frame", 30) <= 100000:
             raise UsageError(f"{name}: frame must be an integer in 1..100000")
         seen.add(name)
         roles.add(role)
-    if roles != ROLES or sum(s["role"] == "hero" for s in shots) < 2:
+    if not shots:
+        raise UsageError("shot plan needs at least one authored view")
+    if standard and (roles != ROLES or sum(s["role"] == "hero" for s in shots) < 2):
         raise UsageError("shot plan needs two hero shots and all five other standard roles")
     return shots
 
@@ -90,7 +93,8 @@ def main(args):
         if not (64 <= width <= 4096 and 64 <= height <= 4096 and 0 <= opts.seed < 2**64 and 0 <= opts.reference_spp <= 1000000):
             raise UsageError("expected res dimensions in 64..4096, seed in uint64 and reference spp in 0..1000000")
         plan_path = (opts.plan or project / "shots.json").resolve()
-        shots = read_plan(plan_path)
+        plan_data = read_json(plan_path)
+        shots = validate_plan(plan_data)
         selected = set(opts.only or (s["id"] for s in shots))
         if selected - {s["id"] for s in shots}:
             raise UsageError(f"unknown shot id(s): {', '.join(sorted(selected - {s['id'] for s in shots}))}")
@@ -152,10 +156,10 @@ def main(args):
                     images["instance-density"] = target.relative_to(out).as_posix()
                 captures.append({**shot, "frame": frame, "images": images})
         manifest = out / "shots.json"
-        manifest.write_text(json.dumps({"version": 1, "project": str(project), "source_plan": str(plan_path),
+        manifest.write_text(json.dumps({"version": plan_data["version"], "project": str(project), "source_plan": str(plan_path),
                                         "size": [width, height], "seed": opts.seed, "mode": opts.mode,
                                         "reference_spp": opts.reference_spp, "shots": captures},
-                                       indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                                       indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
         return summary("shots", "ok", 0, manifest=str(manifest), shots=len(captures))
     except (OSError, RuntimeError) as exc:
         log(str(exc))

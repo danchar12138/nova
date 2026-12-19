@@ -63,8 +63,8 @@ def inputs(target, only):
             raise UsageError("--only needs a shots manifest")
         return [{"id": target.stem, "images": {"beauty": target.name}}], None
     manifest = read_json(target)
-    if not isinstance(manifest, dict) or manifest.get("version") != 1:
-        raise UsageError("expected version 1 shots capture manifest")
+    if not isinstance(manifest, dict) or type(manifest.get("version")) is not int or manifest["version"] not in (1, 2):
+        raise UsageError("expected version 1 or 2 shots capture manifest")
     size, shots = manifest.get("size"), manifest.get("shots")
     if not isinstance(size, list) or len(size) != 2 or any(type(x) is not int or not 64 <= x <= 4096 for x in size):
         raise UsageError("shot manifest requires the original image dimensions")
@@ -124,7 +124,14 @@ def main(args):
         shots, size = inputs(target, opts.only)
         brief = read_json(opts.brief) if opts.brief else {}
         palette = brief.get("palette") if isinstance(brief, dict) else None
-        if opts.brief and (not isinstance(palette, list) or not palette or any(not isinstance(c, str) or
+        if opts.brief and isinstance(brief, dict) and brief.get("version") == 2:
+            from .look_brief import validate
+            problems = validate(brief)
+            if problems:
+                raise UsageError("invalid task brief: " + "; ".join(problems))
+        elif opts.brief and palette is None:
+            raise UsageError("legacy brief palette must be a nonempty array of #RRGGBB swatches")
+        if palette is not None and (not isinstance(palette, list) or not palette or any(not isinstance(c, str) or
                             not re.fullmatch(r"#[0-9a-fA-F]{6}", c) for c in palette)):
             raise UsageError("brief palette must be a nonempty array of #RRGGBB swatches")
         frames = []

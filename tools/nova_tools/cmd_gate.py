@@ -37,7 +37,7 @@ def main(args):
         results[name] = {"ok": bool(ok), "exit": code, "reason": why, **evidence}
 
     brief_rc, brief_out = nova("brief", project, "--check")
-    stage("brief", "valid L0–L9 brief" if brief_rc == 0 else "missing or invalid brief", brief_rc, brief_rc == 0,
+    stage("brief", "valid project brief" if brief_rc == 0 else "missing or invalid brief", brief_rc, brief_rc == 0,
           errors=brief_out.get("errors", []))
     try:
         from .cmd_look import inputs

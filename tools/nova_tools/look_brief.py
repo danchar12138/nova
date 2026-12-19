@@ -75,7 +75,17 @@ def fov_deg(focal_mm, sensor_mm):
     return math.degrees(2 * math.atan(sensor_mm / (2*focal_mm)))
 
 
-def compile_brief(request, override, data):
+def compile_brief(request, override=None, data=None, *, guidance=None):
+    """Use open intent by default. Domain inference requires explicit opt-in."""
+    if guidance is None and not override:
+        from .task_brief import compile_task
+        return compile_task(request)
+    if guidance not in (None, "domains"):
+        raise UsageError(f"unknown guidance: {guidance}")
+    return compile_guided_brief(request, override, data if data is not None else catalog())
+
+
+def compile_guided_brief(request, override, data):
     text = normalized(request)
     hits = {d: [term for _, term in matches(text, v["terms"])] for d, v in data["domains"].items()}
     detected = sorted((matches(text, v["terms"])[0][0], d) for d, v in data["domains"].items() if hits[d])
@@ -160,7 +170,14 @@ def num(v, lo, hi):
     return type(v) in (int, float) and lo <= v <= hi
 
 
-def validate(brief, data):
+def validate(brief, data=None):
+    if isinstance(brief, dict) and type(brief.get("version")) is int and brief["version"] == 2:
+        from .task_brief import validate_task
+        return validate_task(brief)
+    return validate_guided_brief(brief, data if data is not None else catalog())
+
+
+def validate_guided_brief(brief, data):
     """Return field-specific failures for even partially edited JSON; never repair input silently."""
     errors = []
 

@@ -1,11 +1,11 @@
-"""Compile a local visual brief from a request, or check an edited brief without rewriting it."""
+"""Record open task intent, opt into domain guidance, or validate an edited brief."""
 import html
 import json
 from pathlib import Path
 
 from .cmd_shots import Parser, UsageError, read_json
 from .common import EXIT_ERROR, EXIT_TARGET_MISSED, EXIT_USAGE, log, summary
-from .look_brief import catalog, compile_brief, validate
+from .look_brief import compile_brief, validate
 
 
 def cell(value):
@@ -13,6 +13,9 @@ def cell(value):
 
 
 def markdown(b):
+    if b.get("version") == 2:
+        from .task_brief import markdown_task
+        return markdown_task(b, cell)
     lines = ["# Visual brief", "", f"Request: {cell(b['request'])}", "",
              f"Domains: {', '.join(b['domains'])}; primary: {b['primary_domain']} ({b['assumptions']['domain_origin']}).", ""]
     lines.extend("- " + cell(s) for s in b["assumptions"]["review"])
@@ -40,7 +43,8 @@ def main(args):
     p.add_argument("project", type=Path)
     p.add_argument("request", nargs="?", help="quote the original one-sentence request")
     p.add_argument("--input-file", type=Path, help="read the request from a UTF-8 file")
-    p.add_argument("--domain", action="append", choices=("nature", "indoor", "city"), help="override domain inference; repeat for mixed scenes")
+    p.add_argument("--guidance", choices=("domains",), help="opt into legacy domain methods and their assumptions")
+    p.add_argument("--domain", action="append", choices=("nature", "indoor", "city"), help="opt into domain guidance for these domains; repeat for mixed scenes")
     p.add_argument("--reference", help="record a user-provided reference path or source, without claiming measured statistics")
     p.add_argument("--check", action="store_true", help="validate existing brief.json without changing files")
     p.add_argument("--force", action="store_true", help="replace existing brief files")
@@ -52,14 +56,13 @@ def main(args):
             raise UsageError(f"missing nova.json in {project}; initialize the project with nova new")
         target, report = project / "brief.json", project / "brief.md"
         if opts.check:
-            if any((opts.request, opts.input_file, opts.domain, opts.reference, opts.force)):
+            if any((opts.request, opts.input_file, opts.domain, opts.guidance, opts.reference, opts.force)):
                 raise UsageError("--check does not take generation options")
             checking = True
         elif bool(opts.request) == bool(opts.input_file):
             raise UsageError("supply one request or --input-file")
-        data = catalog()
         if checking:
-            problems = validate(read_json(target), data)
+            problems = validate(read_json(target))
             for problem in problems:
                 log(problem)
             return summary("brief", "invalid" if problems else "ok", EXIT_TARGET_MISSED if problems else 0,
@@ -71,19 +74,23 @@ def main(args):
             raise UsageError("brief outputs must be regular project files")
         if not opts.force and (target.exists() or report.exists()):
             raise UsageError("brief already exists; edit it, use --check, or explicitly replace it with --force")
-        b = compile_brief(request, opts.domain, data)
+        b = compile_brief(request, opts.domain, guidance=opts.guidance)
         if opts.reference:
-            for r in b["references"]:
-                r["source"] = f"Provided reference (not measured): {opts.reference}"
-        problems = validate(b, data)
+            if b["version"] == 2:
+                b["references"].append({"id": "user-reference", "source": opts.reference, "status": "unverified"})
+            else:
+                for r in b["references"]:
+                    r["source"] = f"Provided reference (not measured): {opts.reference}"
+        problems = validate(b)
         if problems:
             for problem in problems:
                 log(problem)
             return summary("brief", "invalid-draft", EXIT_TARGET_MISSED, errors=problems)
         target.write_text(json.dumps(b, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8", newline="\n")
         report.write_text(markdown(b), encoding="utf-8", newline="\n")
-        mandatory = [r["id"] for r in b["requirements"] if r["tier"] == "must"]
-        return summary("brief", "ok", 0, brief=str(target), markdown=str(report), domains=b["domains"], mandatory=mandatory)
+        mandatory = [r["id"] for r in b["requirements"] if r.get("tier") == "must" or r.get("origin") == "user"]
+        return summary("brief", "ok", 0, brief=str(target), markdown=str(report), version=b["version"],
+                       domains=b.get("domains", []), mandatory=mandatory)
     except (UsageError, ValueError, OSError) as exc:
         log(str(exc))
         rc = EXIT_USAGE if isinstance(exc, UsageError) else EXIT_TARGET_MISSED if checking and isinstance(exc, ValueError) else EXIT_ERROR

@@ -2,32 +2,32 @@
 
 ## 先读这个
 
-- **画质 = 渲染设置 + 内容方法。** 三维项目在搭场景前，先用 `nova brief <项目> "用户原话"` 展开领域、机位、分层和必做项，审查推断再 `nova brief <项目> --check`。从 [视觉工作台](docs/look/README.md) 选算子；按 L0–L9 施工，用 `nova shots → nova look → nova explain` 对照灰模、区域证据和修法，最后跑性能与黄金图。不要把照片统计当盲评结论。
-- **要用本引擎做一个游戏（只有仓库路径和一句点子）？** 三步：① `nova new 3d|third-person|fps|2d|sim <目录>` 起步（三维模板提供固定的 raster/TAA/high 质量基线；路径追踪、混合光追和超分须显式选择，不支持时报告而不静默回退）；② 读 **[docs/howto/top-quality-and-performance.md](docs/howto/top-quality-and-performance.md)**（轻量内容引导、固定档位、质量与帧时间折衷分离、验证办法）；③ 迭代时 `nova check` → `nova run` → `nova ctl screenshot` 看图，交付前 `nova review <项目>`（找慢和丑，给出修法）。新项目里的 `AGENTS.md` 是同样内容的项目版。
-- **定版计划书：[docs/PLAN.md](docs/PLAN.md)。** 它是最终目标和验收依据，正文冻结、不得修改（规则见 PLAN §1.6）。
-- **当前阶段：P15（见 PLAN §12.18），发布版本 v1.0.0，维护版 v1.0.1。** P0–P15 已验收（`docs/acceptance/P00.md` … `P15.md`）。所有阶段完成；之后的工作是维护和按用户需求扩展。
-- **要做某件事时先查任务指南：[docs/howto/](docs/howto/README.md)**（新建与迭代、黄金图、录像、打包、素材、玩法配方；超分与帧生成、渲染模式、Slang、虚拟几何体、性能、设备被移除怎么查）。**用到第三方组件（V8、Slang、Streamline/DLSS、FidelityFX、NRD、DirectStorage、Jolt 等）出问题时先查 [docs/third-party/](docs/third-party/README.md)**：每篇对应 `third_party/VERSIONS.md` 锁定的版本，`nova lint` 保证二者同步；升级依赖必须同步改文档。**还没做到的功能和 ADR 推迟项的现状见 [docs/known-gaps.md](docs/known-gaps.md)。** **当前开发路线：[docs/roadmap-look.md](docs/roadmap-look.md)（真实级画质与 AI 高水平上手，V1–V9）。**
-- 当前阶段的范围和验收项见 PLAN §12。不要提前实现后续阶段的功能，除非当前阶段依赖它。
+- **唯一现行计划是 [docs/roadmap-look.md](docs/roadmap-look.md)**，设计依据为 ADR 0074。PLAN、Q1–Q11 与原 V1–V9 均属历史材料。它们的证据和未通过事实保留，不构成竞争的当前路线。
+- **引擎提供通用工具，模型自主创作。** 不强制领域、风格、配色、构图、施工层、参考图或成品模板。默认 `nova brief <项目> "用户原话"` 只记录意图，模型假设、能力与证据独立填写。`--check` 检查结构，不代表质量通过。旧领域方法需显式 `--guidance domains` 或 `--domain`。
+- **默认从最小项目开始。** `nova new blank <目录>` 提供空白入口。其他模板、领域方法、示例、资源适配器均按项目需要显式选择。基础引擎不捆绑图片、扫描库、权重或预期成品。公共组合、实例化、序列化能力可以自由使用。
+- **尽早执行并观察。** 用 `nova check`、`nova run`、`nova ctl` 和项目自定义机位推进可操作版本，保留首次运行与最终交付证据。需要时再选 [可选视觉方法](docs/look/README.md)、`nova shots`、`nova look`、`nova explain`。图像统计不能代替独立物理校准或盲评。
+- **档位固定且透明。** 无自动降档、隐式路径切换或动态降分辨率。最高画质不附带隐含 FPS 门槛。测量真实成本，设备不足明确报错。扩展走公共接口，适配器可替换，不绑定模型厂商。
+- 任务用法见 [docs/howto/](docs/howto/README.md)，依赖问题先查 [docs/third-party/](docs/third-party/README.md)，已知事实缺口见 [docs/known-gaps.md](docs/known-gaps.md)。依赖升级同步锁定版本文档。
 
 ## 授权（ADR 0001、ADR 0004）
 
-用户授予 AI 最高的项目开发者角色：自行理解计划书、按最高质量标准实现、自主决策，**不需要确认任何事项，也不需要事先告知**。**没有阶段签字环节**：`nova accept` 全部通过即视为阶段通过，AI 直接合并到 `main`、打 `pNN-accepted` 标签并进入下一阶段。用户只接收进度汇报（已验证和未验证的内容都要如实说明）。需要管理员权限的系统配置，用户已授权 AI 执行；会话没有权限时给出一条具体命令请用户运行。验收标准不因此放宽。
+用户授予 AI 完整开发权限，自主实施，无需例行确认。单个写入者推进，真实汇报结果。正式验收只在需要时运行，运行前提交并执行 `git checkout -- docs/acceptance`。未验证内容如实登记，不自动合并或宣称历史阶段通过。
 
 ## 规则
 
-1. **不修改 PLAN.md 正文。** 计划书没规定的实现细节写成 ADR（`docs/decisions/NNNN-标题.md`，模板 `0000-template.md`）。发现计划书有事实错误时，只在附录 B 追加勘误。
+1. **按唯一现行计划实施。** 设计决策写 ADR，编号接续最新记录。PLAN 原正文保留历史，不再限制当前开发范围。旧门槛保留时不得降低，历史失败不能改写为通过。
 2. **永不阻塞（PLAN D9）**：任何代码路径都不能弹出对话框；错误写进 JSONL 日志，并返回 `Result` 或抛出带错误码的异常。
 3. **文本即真相（PLAN D1）**：不引入只能用 GUI 编辑的状态或二进制项目文件。
 4. **无特权接口（PLAN D4）**：引擎内置功能只能使用公共 API 实现。
-5. **公共 API 必须有 JSDoc（含单位）和可运行示例**，示例同时是黄金图测试。
+5. **公共 API 必须有 JSDoc（含单位）和可运行示例**，按功能选择可解析或运行回归，不要求附带成品图片。
 6. **C++ 和 TS 的分工**按 PLAN §3.3 的五条规则判断。
 7. **绝不截取桌面**，只用引擎内部截图。
-8. **不提交**日志、截图（黄金图除外）、构建产物、下载的依赖、临时游戏项目。临时测试项目放在仓库外。
+8. **不提交**日志、新增截图、构建产物、下载的依赖、临时游戏项目。临时测试项目放在仓库外。
 
 ## 提交规范
 
-- 分支：每个阶段一个分支 `pNN-<名称>`；验收通过后合并进 `main`，打 tag `pNN-accepted`。
-- 提交信息：`[PNN] <模块>: <简述>`。
+- 分支沿用当前任务分支，不自动重打历史验收标签。
+- 提交信息使用中文，说明本次实际变动。
 - 身份：本仓库本地 git 配置使用 GitHub noreply 邮箱，**不要改成真实邮箱**。
 
 ## 命令
@@ -68,7 +68,7 @@
 
 **三维场景（P4）**：`import { Scene, PerspectiveCamera, Renderer, Mesh, MeshStandardMaterial, DirectionalLight, ... } from "nova"`，写法与 Three.js 一致（也可以 `import * as THREE from "three"`，见示例 12）。起点：`examples/05-pbr-spheres`（材质、天空环境）、`07-shadows`（阴影）、`09-slang-material`（自己写 Slang 材质 `SlangMaterial`，含透明）、`16-custom-pass`（自己的后处理 pass）、`14-material-gallery`。渲染器每帧 `renderer.render(scene, camera)`（或 `renderer.setAnimationLoop`）。管线细节见 `docs/architecture/render.md`，与 Three.js 的差异见 `docs/api/three-differences.md`。光照用物理单位（方向光默认 3 勒克斯，点光和聚光灯是坎德拉）；没有 `scene.background` 时背景是黑色；方向光和聚光灯照向 `target`（默认在原点）。
 
-**超分、帧生成、低延迟（P5）**：`nova run <项目> upscaler=auto|dlss|fsr|taa|off quality=dlaa|quality|balanced|performance|ultra framegen=off|2x|3x|4x reflex=on|off`（也可以写在 nova.json 的 `render`）。引擎默认是自研 TAA，不加载 Streamline（`nova new` 的三维模板在 nova.json 里写了 `"upscaler": "auto"`：窗口 + RTX 用 DLSS，其他显卡和无头用 FSR）。DLSS、帧生成、Reflex 只在窗口模式、NVIDIA 显卡上有；FSR 3.1 在任何 D3D12 显卡上。渲染器有 `renderer.ui`（界面层，帧生成会把它与场景分开处理）和 `renderer.frameBudget`（动态分辨率）。示例 `17-upscaling-hud`、`18-dynamic-resolution`；设计见 `docs/decisions/0008-p5-upscaling.md`。`nova doctor` 报告 Streamline 各功能。
+**超分、帧生成、低延迟（P5）**：`nova run <项目> upscaler=auto|dlss|fsr|taa|off quality=dlaa|quality|balanced|performance|ultra framegen=off|2x|3x|4x reflex=on|off`（也可以写在 nova.json 的 `render`）。引擎默认是自研 TAA，不加载 Streamline（默认三维模板显式固定为 TAA，其他路径与超分由项目选择，能力不足报告错误）。DLSS、帧生成、Reflex 只在窗口模式、NVIDIA 显卡上有；FSR 3.1 在任何 D3D12 显卡上。渲染器有 `renderer.ui`（界面层，帧生成会把它与场景分开处理）和 `renderer.frameBudget`（动态分辨率）。示例 `17-upscaling-hud`、`18-dynamic-resolution`；设计见 `docs/decisions/0008-p5-upscaling.md`。`nova doctor` 报告 Streamline 各功能。
 
 **玩法系统（P6）**：`import { Physics, Character, NavMesh, Crowd, Animator, GLTFLoader, UI, AudioSystem, SaveGames, DebugView, sim, random } from "nova"`。
 - **起点是模板**：`nova new third-person|fps|2d|sim <目录>`。规则写在 `src/game.ts`（不依赖渲染，测试、回放和 `nova sim` 都直接跑它），`src/main.ts` 只负责显示和输入，`tests/` 是 `nova test` 的测试，`replays/` 是带断言的输入回放（`nova run <项目> input=replays/x.json`）。完整的演示项目是 `examples/24-third-person`。

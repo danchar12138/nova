@@ -94,6 +94,16 @@ def check_hygiene(root, findings):
             findings.append(("hygiene", f"{rel}: expected CRLF line endings"))
 
 
+def check_content_boundary(root, findings):
+    """Keep the runtime and starter distribution free of bundled image content."""
+    suffixes = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".avif", ".exr", ".hdr", ".tga", ".ktx", ".ktx2", ".dds", ".svg", ".ico"}
+    for name in ("engine", "lib", "templates"):
+        base = root / name
+        for path in sorted(base.rglob("*")) if base.exists() else []:
+            if path.is_file() and path.suffix.lower() in suffixes and not {".nova", "node_modules", "__pycache__"}.intersection(path.relative_to(base).parts):
+                findings.append(("base-content", f"{path.relative_to(root).as_posix()}: bundled images are outside the base engine contract; use project-selected or generated resources"))
+
+
 def check_clang_format(root, skipped):
     exe = shutil.which("clang-format")
     files = [p for p in (root / "engine").rglob("*") if p.suffix in CPP_SUFFIXES]
@@ -223,6 +233,7 @@ def lint(root=None):
     check_open_pipeline(root, findings)
     check_third_party_docs(root, findings)
     check_hygiene(root, findings)
+    check_content_boundary(root, findings)
     findings.extend(check_clang_format(root, skipped))
     findings.extend(check_typescript(root, skipped))
     findings.extend(check_bindings(root))

@@ -219,7 +219,7 @@ def static_scan(project, review, config):
         has_quality = "applyQuality" in all_code
         has_budget = bool(re.search(r"\bframeBudget\b", all_code))
         if not has_quality:
-            review.add("NR-Q001", "warn", "the project never calls applyQuality(renderer, ...)",
+            review.add("NR-Q001", "info", "the project never calls applyQuality(renderer, ...)",
                        "applyQuality provides fixed shadow, GI, AO and reflection settings that can be compared across devices; hand-authored settings are also valid if documented",
                        "after the scene has its sun: `import { applyQuality } from \"nova\"; applyQuality(renderer, \"auto\", scene);` "
                        "and in nova.json `\"render\": { \"mode\": \"raster\", \"upscaler\": \"taa\", \"preset\": \"high\" }`", DOC_TOP)
@@ -328,9 +328,7 @@ def static_scan(project, review, config):
     if not tests:
         review.add("NR-T001", "info", "no tests (tests/*.test.ts)", "rules without a test regress silently while the AI iterates on the visuals",
                    "put the rules in a file that does not render and add `tests/game.test.ts` with `import { describe, it, expect } from \"nova/test\"`; run `nova test <project>`", DOC_GOLDEN)
-    if "golden" not in config:
-        review.add("NR-T002", "info", "nova.json has no golden image setting", "a golden image catches an accidentally broken or darkened picture (FLIP compare)",
-                   "nova.json: `\"golden\": { \"frame\": 60, \"flip_max\": 0.03 }`, then `nova test <project> --golden --update-golden` once and look at golden/default.png", DOC_GOLDEN)
+    # Golden-image baselines are an explicit project choice, with no missing-baseline advice.
     if not replays:
         review.add("NR-T003", "info", "no input replays (replays/*.json)", "a replay with `checks` verifies a whole play-through deterministically",
                    "`nova run <project> record-input=replays/play.json seed=1`, play, then add `checks` assertions; replay with `input=replays/play.json`", DOC_GOLDEN)

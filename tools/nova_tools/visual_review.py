@@ -18,7 +18,7 @@ def runtime_findings(review, visual, auto_exposure, brief):
                    "the intensity cannot represent a physical light source in its declared unit",
                    "set a non-negative finite intensity (lux for ambient/directional, cd for point/spot, cd/m2 for rectangles) and positive emitter dimensions",
                    DOC, where=visual["badLight"])
-    if brief and auto_exposure:
+    if brief and auto_exposure and brief.get("requires_locked_exposure", True):
         review.add("NR-V103", "warn", "auto exposure is active in a brief-driven 3D project",
                    "histogram adaptation changes comparisons with framing and capture frame",
                    "for comparison views lock exposure with renderer.autoExposure = false and set toneMappingExposure explicitly", DOC)
@@ -47,19 +47,22 @@ def brief_findings(project, review):
     path = project / "brief.json"
     if not path.is_file():
         return None
-    from .look_brief import catalog, validate
+    from .look_brief import validate
     try:
         brief = json.loads(path.read_text(encoding="utf-8-sig"))
-        errors = validate(brief, catalog())
+        errors = validate(brief)
     except (OSError, ValueError) as exc:
         errors = [str(exc)]
     if errors:
-        review.add("NR-V104", "error", "the visual brief is invalid or lacks mandatory construction coverage",
+        review.add("NR-V104", "error", "the task brief is invalid",
                    "a requirement that is missing from the plan cannot be checked in the resulting scene",
-                   "run nova brief <project> --check and restore the required layers/steps; then verify their actual shot evidence",
+                   "run nova brief <project> --check, fix the reported structure and verify project-selected evidence",
                    DOC, where=errors[:8])
-    return {"valid": not errors, "scene_requirements": sorted(r["id"] for r in brief["requirements"]
-            if r["tier"] == "must" and r["layer"] in ("L2", "L3", "L4", "L5", "L6")) if not errors else []}
+    result = {"valid": not errors, "scene_requirements": sorted(r["id"] for r in brief["requirements"]
+              if r.get("tier") == "must" and r.get("layer") in ("L2", "L3", "L4", "L5", "L6")) if not errors else []}
+    if not errors and brief.get("version") == 2:
+        result["requires_locked_exposure"] = False
+    return result
 
 
 def terrain_source_findings(review, sources):

@@ -2,9 +2,12 @@
 
 用 `nova` 引擎（模板 `{{template}}`）写的游戏，脚本是 TypeScript，着色器是 Slang。引擎仓库：`{{engine}}`；下面的 `nova` 是 `{{engine}}/nova.cmd`（等价于 `python {{engine}}/tools/nova.py`）。每个命令的最后一行 stdout 是 JSON 摘要，进度在 stderr；退出码 0 成功，1 运行错误或类型错误（`nova check`），2 测试、回放或黄金图失败，3 指标未达标（`nova bench`、`nova review --strict`），4 环境不满足，5 用法错误。
 
-## 先读这个：顶级画质和性能清单
+## 开放创作与真实执行
 
-**三维画质是设置加内容。** 先读 [视觉工作台]({{engine}}/docs/look/README.md)。执行 `nova brief <项目> "用户原话"`，审查地理、光照、尺度和隐含项，再用 `nova brief <项目> --check` 门禁。按简报实现固定机位，用 `nova shots <项目> --plan <项目>/brief.json` 看灰模，按 L0–L9 构建内容。用 `nova look <批次>/shots.json --brief <项目>/brief.json` 复测，再用 `nova explain <症状或指标>` 找修法；最后核对性能和黄金图。模板没有替你实现简报的自定义机位。
+唯一现行计划见 [引擎路线]({{engine}}/docs/roadmap-look.md)。项目决定题材、风格、布局、内容与玩法，引擎不预置图片或成品预期。`nova brief <项目> "用户原话"` 默认只记录原话，用户要求、模型假设、能力和证据分开填写。`--check` 只检查结构。没有必选配色、七机位、L0–L9 或默认 FPS 目标。历史领域方法仅在显式 `--guidance domains` 或 `--domain` 时启用。
+
+尽早使用 `nova check`、`nova run` 和 `nova ctl` 做出可操作版本，记录首次运行和最终交付。项目自行选取机位与检查，v2 截图计划允许自定角色。需要时查 [可选视觉方法]({{engine}}/docs/look/README.md)。不把统计当盲评，不假造未执行结果。公共接口与 `extensions` 允许自由扩展，资源和模型适配器可替换，画质档固定且不自动降档。
+
 
 **集中门禁：** `nova gate <项目> --shots <批次>/shots.json` 串起简报、机位和客观诊断、资产体检、运行态图层、`review` 和 `bench`；仅在有同域授权照片统计时加 `--cohort`，无阈值时不能宣称画质已通过盲评。
 

@@ -96,7 +96,7 @@ r.setAnimationLoop(() => r.render(s, c));
             project = Path(tmp) / "game"
             rc, _, text = nova("new", "3d", project)
             self.assertEqual(rc, 0, text)
-            rc, _, text = nova("brief", project, "A temperate forest with a stream at noon")
+            rc, _, text = nova("brief", project, "A temperate forest with a stream at noon", "--guidance", "domains")
             self.assertEqual(rc, 0, text)
             required = [r["id"] for r in json.loads((project / "brief.json").read_text(encoding="utf-8"))["requirements"]
                         if r["tier"] == "must" and r["layer"] in ("L2", "L3", "L4", "L5", "L6")]

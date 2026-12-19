@@ -10,7 +10,8 @@ nova 是一个只面向 Windows PC 的高性能游戏引擎：
 
 ## 文档
 
-- [定版计划书](docs/PLAN.md)：目标、架构、技术栈、阶段与验收标准
+- [唯一现行计划](docs/roadmap-look.md)，轻量、透明、开放创作与最高画质
+- [历史定版计划书](docs/PLAN.md)，P0–P15 的设计与验收记录
 - [AI 开发指南](AGENTS.md)
 - [任务指南：怎么做某件事](docs/howto/README.md)
 - [第三方组件速查（与锁定版本同步）](docs/third-party/README.md)
@@ -19,6 +20,8 @@ nova 是一个只面向 Windows PC 的高性能游戏引擎：
 - [阶段验收报告](docs/acceptance/)
 
 ## 状态
+
+当前开发采用 [ADR 0074](docs/decisions/0074-open-engine-and-model-workflow.md)。默认 AI 工作流不要求题材、参考图、统一机位或成品预期，首轮完成度与照片级上限仍待真实独立验证。下面版本记录只说明历史交付。
 
 v1.2.1：P0–P15 全部验收（`docs/acceptance/`），三个旗舰演示在 `demos/`。v1.1.0 起加了画质路线图 Q1–Q11（辐射缓存、体积雾、无上限带阴影灯、皮肤与发丝、多次反弹反射、植被进光追、虚拟纹理、焦散、默认 ACES 2.0 与 HDR10），实测与未达标项见 [docs/roadmap-quality.md](docs/roadmap-quality.md)。还没做到的功能见 [docs/known-gaps.md](docs/known-gaps.md)，与计划的偏离见 [docs/decisions/](docs/decisions/)。
 
