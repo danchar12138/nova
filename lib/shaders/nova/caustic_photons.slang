@@ -194,7 +194,7 @@ void main(uint3 id : SV_DispatchThreadID)
             thr *= referenceAtmosphereTransmittance(air, origin, dir, hit.t);
 #endif
         if (inMedium)
-            thr *= exp(-sigmaA * hit.t);
+            thr *= volumeTransmittance(sigmaA, hit.t);
         SurfaceHit h = shadeAt(sc, hit, dir);
         if (h.unlit)
             return;
@@ -241,7 +241,7 @@ void main(uint3 id : SV_DispatchThreadID)
                 {
                     inMedium = true;
                     float depth = max(h.s.transmissionDepth, 0.0);
-                    sigmaA = depth > 0.0 ? -log(clamp(h.s.transmissionColor, float3(1e-3, 1e-3, 1e-3), float3(1, 1, 1))) / depth : float3(0, 0, 0);
+                    sigmaA = volumeAbsorption(h.s.transmissionColor, depth);
                 }
             }
         }

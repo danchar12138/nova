@@ -231,7 +231,12 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     sheenColor = new Color(0x000000);
     transmission = 0;
     thickness = 0;
+    /** Reference distance in world metres for attenuationColor. Infinity disables absorption. */
     attenuationDistance = Infinity;
+    /** Linear RGB transmittance in [0, 1] after attenuationDistance metres. A zero channel fully absorbs over positive lengths.
+     * @example
+     * const glass = new MeshPhysicalMaterial({ transmission: 1, attenuationColor: new Color(1e-6, 0.5, 0), attenuationDistance: 1 });
+     */
     attenuationColor = new Color(0xffffff);
     iridescence = 0;
     iridescenceIOR = 1.3;

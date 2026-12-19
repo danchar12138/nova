@@ -7,6 +7,37 @@ import nova.common;
 static const float kPi = 3.14159265358979;
 static const float kMinRoughness = 0.045;
 
+// Beer-Lambert parameters shared by paths, photons, reflections and forward transmission.
+// A zero authored transmission means infinite extinction. Zero length still transmits one.
+/// Extinction in 1/metre from a linear transmittance fraction and reference depth in metres.
+float volumeAbsorptionCoefficient(float color, float depth)
+{
+    if (depth <= 0.0) return 0.0;
+    if (color <= 0.0) return asfloat(0x7f800000u);
+    if (color >= 1.0) return 0.0;
+    return -log(min(color, 1.0)) / depth;
+}
+
+/// RGB extinction in 1/metre. A nonpositive reference depth disables absorption.
+float3 volumeAbsorption(float3 color, float depth)
+{
+    return float3(volumeAbsorptionCoefficient(color.x, depth), volumeAbsorptionCoefficient(color.y, depth), volumeAbsorptionCoefficient(color.z, depth));
+}
+
+/// Dimensionless Beer-Lambert transmission over metres, including zero length and infinite extinction.
+float volumeSegmentTransmittance(float sigma, float distance)
+{
+    if (distance <= 0.0 || sigma == 0.0) return 1.0;
+    if (asuint(sigma) == 0x7f800000u) return 0.0;
+    return exp(-sigma * distance);
+}
+
+/// RGB Beer-Lambert transmission from extinction in 1/metre over distance in metres.
+float3 volumeTransmittance(float3 sigma, float distance)
+{
+    return float3(volumeSegmentTransmittance(sigma.x, distance), volumeSegmentTransmittance(sigma.y, distance), volumeSegmentTransmittance(sigma.z, distance));
+}
+
 struct Surface
 {
     float3 baseColor;

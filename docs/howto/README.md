@@ -46,3 +46,5 @@ GPU 测量与缺失数据的处理见 [查询 GPU 计时](gpu-timing.md)。
 独立求解器的解析接触标定见 [参考接触诊断](reference-contact.md)。
 
 曝光前 float32 EXR 导出见 [reference 辐亮度与离线交付](reference-radiance-and-cinema.md#曝光前-float-exr)，项目通过公共接口自主保存。
+
+透射率、路径长度与零通道语义见 [体积吸收](volume-absorption.md)，包含真实数值复验入口。

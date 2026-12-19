@@ -252,8 +252,8 @@ float3 refractedLight(ForwardParams fp, EnvData env, FrameData f, MaterialData m
     // Beer-Lambert absorption over the path through the volume.
     if (md.transmission.z > 0.0 && thickness > 0.0)
     {
-        float3 sigma = -log(max(md.attenuationColor.rgb, 1e-4)) / md.transmission.z;
-        transmitted *= exp(-sigma * thickness);
+        float3 sigma = volumeAbsorption(md.attenuationColor.rgb, md.transmission.z);
+        transmitted *= volumeTransmittance(sigma, thickness);
     }
     float nov = saturate(dot(s.normal, viewDir));
     float f0 = pow((s.ior - 1.0) / (s.ior + 1.0), 2.0);

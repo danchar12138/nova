@@ -63,7 +63,7 @@ float3 traceSpecularChain(RtScene sc, float3 origin, float3 dir, float3 throughp
         }
         travelled += hit.t;
         if (inMedium)
-            throughput *= exp(-sigmaA * hit.t);
+            throughput *= volumeTransmittance(sigmaA, hit.t);
         SurfaceHit h = shadeAt(sc, hit, dir);
         if (chainOffPossible() && env.reflectBounces == 0u)
         {
@@ -87,7 +87,7 @@ float3 traceSpecularChain(RtScene sc, float3 origin, float3 dir, float3 throughp
             {
                 inMedium = !h.fromInside;
                 float depth = max(h.s.transmissionDepth, 0.0);
-                sigmaA = depth > 0.0 ? -log(clamp(h.s.transmissionColor, float3(1e-3, 1e-3, 1e-3), float3(1, 1, 1))) / depth : float3(0, 0, 0);
+                sigmaA = volumeAbsorption(h.s.transmissionColor, depth);
             }
             continue;
         }

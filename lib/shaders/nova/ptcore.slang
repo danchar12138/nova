@@ -493,7 +493,7 @@ float3 ptCacheTail<C : IRcQuery>(C rc, FrameData f, SurfaceHit h, float3 dir, Bs
 
 float3 ptAbsorption(float3 color, float depth)
 {
-    return depth > 0.0 ? -log(clamp(color, 1e-3, 1.0)) / depth : float3(0, 0, 0);
+    return volumeAbsorption(color, depth);
 }
 
 // Russian roulette after the first three scattering events.
@@ -615,7 +615,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         if (eventT < limit)
         {
             if (inMedium)
-                throughput *= exp(-sigmaA * eventT);
+                throughput *= volumeTransmittance(sigmaA, eventT);
             throughput *= scatterAlbedo;
             origin += dir * eventT;
             SurfaceHit vertex = {};
@@ -671,7 +671,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         if (hitPlanet)
         {
             if (!any(sc.air.ground.rgb > 0.0)) break;
-            if (inMedium) throughput *= exp(-sigmaA * limit);
+            if (inMedium) throughput *= volumeTransmittance(sigmaA, limit);
             SurfaceHit planet = {};
             planet.position = origin + dir * limit;
             float3 n = refAtmoWorldNormal(sc.air, planet.position);
@@ -752,7 +752,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
         if (step == 0)
             firstHitT = hit.t;
         if (inMedium)
-            throughput *= exp(-sigmaA * hit.t);   // Beer-Lambert absorption of the transmissive object the path travels through
+            throughput *= volumeTransmittance(sigmaA, hit.t);   // Beer-Lambert absorption of the transmissive object the path travels through
         SurfaceHit h = shadeAt(sc, hit, dir);
         if (step == 0)
         {
