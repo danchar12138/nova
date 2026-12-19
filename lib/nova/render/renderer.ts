@@ -918,12 +918,17 @@ export class Renderer {
     }
 
     dispose(): void {
+        if (this.disposed) return;
         this.disposed = true;
         this.stopParams?.();
         this.stopParams = null;
         this.setAnimationLoop(null);
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
         this.refTracer?.dispose();
+        if (this.modeName === "pt") this.ptAccum.dispose();
+        this.hybridTargets?.dispose();
+        this.restirDI.dispose();
+        this.virtualGeometry.dispose();
         this.giState?.dispose();
         this.effects.dispose();
         this.post.dispose();
@@ -933,7 +938,13 @@ export class Renderer {
         this.atmosphereState?.dispose();
         this.accel.dispose();
         this.environments.dispose();
+        // These are renderer-owned variants, not project resources or the process-wide VT systems.
+        for (const pipeline of this.forwardPipelines.values()) pipeline.dispose();
         this.forwardPipelines.clear();
+        for (const pipeline of this.resolvePipelines.values()) pipeline.dispose();
+        this.resolvePipelines.clear();
+        for (const pipeline of [this.visibilityPipeline, this.tonemapPipeline, this.dfgPipeline, this.taaPipeline,
+            this.cullPipeline, this.cullResetPipeline, this.uiPipeline]) pipeline?.dispose();
         this.haze?.dispose();
         this.lightGrid.dispose();
         this.shadows.dispose();

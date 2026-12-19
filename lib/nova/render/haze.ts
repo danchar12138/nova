@@ -58,6 +58,7 @@ export class ForwardHaze {
     }
 
     dispose(): void {
+        this.touch?.dispose(); this.touch = null;
         this.table?.dispose();
         this.table = null;
     }

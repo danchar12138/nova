@@ -79,7 +79,7 @@ export class AmbientOcclusion {
     private ensure(size: readonly [number, number]): void {
         const key = `${size[0]}x${size[1]}`;
         if (key !== this.sizeKey) {
-            this.dispose();
+            this.releaseTargets();
             this.linear = createTexture({ width: size[0], height: size[1], format: "r32float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova ao depth" });
             this.raw = createTexture({ width: size[0], height: size[1], format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova ao raw" });
             this.blurred = createTexture({ width: size[0], height: size[1], format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova ao" });
@@ -88,6 +88,12 @@ export class AmbientOcclusion {
     }
 
     dispose(): void {
+        this.releaseTargets();
+        for (const p of [this.depthPipeline, this.tracePipeline, this.blurPipeline, this.touch]) p?.dispose();
+        this.depthPipeline = this.tracePipeline = this.blurPipeline = this.touch = null;
+    }
+
+    private releaseTargets(): void {
         this.linear?.dispose();
         this.raw?.dispose();
         this.blurred?.dispose();

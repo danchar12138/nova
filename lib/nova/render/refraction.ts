@@ -70,5 +70,7 @@ export class RefractionSource {
 
     dispose(): void {
         this.release();
+        this.pipeline?.dispose(); this.touch?.dispose();
+        this.pipeline = this.touch = null;
     }
 }

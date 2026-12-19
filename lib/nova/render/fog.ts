@@ -363,6 +363,7 @@ export class VolumetricFog extends PostEffect {
 
     dispose(): void {
         this.freeTextures();
+        for (const p of [this.inject, this.injectRt, this.integrate, this.applyPipeline, this.referencePipeline]) p?.dispose();
         this.accum?.dispose();
         this.params.dispose();
         this.volumeBuffer.dispose();

@@ -284,6 +284,8 @@ export class EnvironmentCache {
     dispose(): void {
         for (const e of this.entries.values()) this.free(e);
         this.entries.clear();
+        this.prefilter.dispose();
+        this.irradiancePipeline.dispose();
         this.sampler.dispose();
     }
 }

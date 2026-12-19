@@ -100,6 +100,8 @@ export class ScreenSpaceReflections {
 
     dispose(): void {
         this.release();
+        this.hiz?.dispose(); this.copy?.dispose(); this.touch?.dispose();
+        this.hiz = this.copy = this.touch = null;
         this.table?.dispose();
         this.table = null;
     }

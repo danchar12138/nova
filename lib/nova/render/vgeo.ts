@@ -574,9 +574,17 @@ export class VirtualGeometrySystem {
     }
 
     dispose(): void {
+        if (this.pipelines) for (const pipeline of Object.values(this.pipelines)) pipeline.dispose();
+        this.pipelines = null;
+        this.raster?.dispose(); this.hzbPipeline?.dispose(); this.touchPipeline?.dispose();
+        this.raster = this.hzbPipeline = this.touchPipeline = null;
         for (const b of [this.clusters, this.children, this.pageTable, this.pool, this.instances, this.queues, this.hzbTable, this.counters, this.args, this.visible, this.feedback, this.planes, this.table]) b?.dispose();
         for (const l of this.hzbLevels) l.dispose();
         this.hzbLevels = [];
+        this.clusters = this.children = this.pageTable = this.pool = this.instances = this.queues = this.hzbTable = null;
+        this.counters = this.args = this.visible = this.feedback = this.planes = this.table = null;
+        this.hzbKey = ""; this.hzbValid = false;
+        this.res = null;
         this.geometry = null;
     }
 }

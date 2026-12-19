@@ -207,7 +207,11 @@ export class GlobalIllumination {
         this.visibility?.dispose();
         this.rays = this.irradiance = this.visibility = null;
         this.signature = "";
-        if (all) this.data.dispose();
+        if (all) {
+            this.trace?.dispose(); this.blend?.dispose(); this.touch?.dispose();
+            this.trace = this.blend = this.touch = null;
+            this.data.dispose();
+        }
     }
 }
 

@@ -93,9 +93,10 @@ describe("reference atmosphere RGB extinction", () => {
         const atmosphere = createBuffer({ size: 192, stride: 192, usage: BufferUsage.Storage | BufferUsage.CopyDst });
         const input = createBuffer({ size: 32 * probes.length, stride: 32, usage: BufferUsage.Storage | BufferUsage.CopyDst });
         const output = createTexture({ width: probes.length, height: 1, format: "rgba32float", usage: TextureUsage.Storage | TextureUsage.CopySrc });
+        let pipeline: ReturnType<typeof createComputePipeline> | undefined;
         try {
             input.write(new Float32Array(probes.flatMap((p) => [...p.origin, p.limit, ...p.dir, 0])));
-            const pipeline = createComputePipeline({ file: "atmosphere_column.slang", entry: "main" });
+            pipeline = createComputePipeline({ file: "atmosphere_column.slang", entry: "main" });
             for (const coefficient of [1, 0]) {
                 const packed = new Float32Array(48);
                 packed.set([...rayleigh.map((x) => x * coefficient), rayleighScale], 0);
@@ -127,6 +128,7 @@ describe("reference atmosphere RGB extinction", () => {
                 }
             }
         } finally {
+            pipeline?.dispose();
             output.dispose();
             input.dispose();
             atmosphere.dispose();
@@ -138,6 +140,7 @@ describe("reference atmosphere RGB extinction", () => {
         const input = createBuffer({ size: 32, stride: 32, usage: BufferUsage.Storage | BufferUsage.CopyDst });
         const count = 512;
         const output = createTexture({ width: count, height: 3, format: "rgba32float", usage: TextureUsage.Storage | TextureUsage.CopySrc });
+        let pipeline: ReturnType<typeof createComputePipeline> | undefined;
         try {
             const r = [0, 0.09, 0.05], m = [0, 0.04, 0.18], absorption = [0, 0.12, 0.03];
             const scale = 4;
@@ -149,7 +152,7 @@ describe("reference atmosphere RGB extinction", () => {
             packed.set([radius, top, 0, 0], 20);
             atmosphere.write(packed);
             input.write(new Float32Array([0, 0, 0, distance, 0, 1, 0, 0]));
-            const pipeline = createComputePipeline({ file: "atmosphere_column.slang", entry: "flight" });
+            pipeline = createComputePipeline({ file: "atmosphere_column.slang", entry: "flight" });
             pipeline.dispatchThreads({ atmosphere, probes: input, output: output.uav, count }, [count, 1]);
             const result = await output.read();
             const data = new DataView(result.data);
@@ -178,6 +181,7 @@ describe("reference atmosphere RGB extinction", () => {
             expect(measured[1]![0]).toBe(0);
             expect(measured[2]![0]).toBe(0);
         } finally {
+            pipeline?.dispose();
             output.dispose();
             input.dispose();
             atmosphere.dispose();

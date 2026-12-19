@@ -74,6 +74,8 @@ export class LightGrid {
     }
 
     dispose(): void {
+        if (this.pipelines) for (const pipeline of Object.values(this.pipelines)) pipeline.dispose();
+        this.pipelines = null;
         this.buffer?.dispose();
         this.buffer = null;
         this.words = 0;

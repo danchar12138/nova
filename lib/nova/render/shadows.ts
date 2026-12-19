@@ -192,6 +192,7 @@ export class CascadedShadows {
 
     dispose(): void {
         this.maps.forEach((m) => m.dispose());
+        this.pipeline.dispose();
         this.buffer.dispose();
     }
 }

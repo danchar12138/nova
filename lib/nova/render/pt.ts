@@ -76,6 +76,10 @@ export class PtAccumulator {
     dispose(): void {
         this.accum?.dispose();
         this.accum = null;
+        this.accumulatePipeline?.dispose(); this.showPipeline?.dispose();
+        this.accumulatePipeline = this.showPipeline = null;
+        this.frames = 0;
+        this.shown = false;
         holdExit(false);
     }
 }

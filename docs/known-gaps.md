@@ -228,3 +228,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 
 
 [ADR 0095](decisions/0095-material-inputs-and-graphics-variants.md) 给项目开放图形管线编译变体，不等于自定义材质进入射线 BSDF。独立金属度纹理描述视图随渲染器资源缓存释放，未测长期海量纹理轮换的上界；独立输入各用自己的采样器，但既有 Texture 转换仍以 wrapS 和 magFilter 选择地址和过滤，不能据此声称已独立支持 S/T、min/mag。虚拟页试验只覆盖光栅可见面的运行时生成页，不能证明射线不可见区或 reference 自动流送到最高分辨率。照片级整图、独立陌生任务、真人盲评和可玩规模仍开放。
+
+[ADR 0096](decisions/0096-renderer-resource-ownership.md) 修正 P7 观察到的未显式释放，不代表全局资源或长期显存已验证。末次 P7 仍有 7 条计时池告警和一次空累积读回负例拒绝日志。

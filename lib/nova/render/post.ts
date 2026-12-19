@@ -197,6 +197,7 @@ export class PostResources {
 
     dispose(): void {
         for (const t of this.all) t.dispose();
+        this.depthPipeline?.dispose(); this.depthPipeline = null;
         this.all.length = 0;
         this.free.length = 0;
         this.linear?.dispose();

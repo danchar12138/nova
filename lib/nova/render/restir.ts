@@ -298,6 +298,8 @@ export class RestirDI {
     reset(): void { this.fresh = true; }
 
     dispose(): void {
+        if (this.pipelines) for (const pipeline of Object.values(this.pipelines)) pipeline.dispose();
+        this.pipelines = null;
         for (const b of [this.params, this.cloudPos, this.cloudCol, this.tris, this.cellCount, this.cellLights, this.table, this.reservoirA, this.reservoirs[0], this.reservoirs[1]]) b?.dispose();
         for (const t of [this.geom[0], this.geom[1], this.geomB, this.diffuse, this.specular]) t?.dispose();
         this.params = this.cloudPos = this.cloudCol = this.tris = this.cellCount = this.cellLights = this.table = this.reservoirA = null;

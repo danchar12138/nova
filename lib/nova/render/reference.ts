@@ -377,6 +377,8 @@ export class ReferenceTracer {
 
     dispose(): void {
         this.captureRevision++;
+        for (const pipeline of this.pipelines.values()) pipeline.dispose();
+        this.pipelines.clear();
         this.accum?.dispose();
         this.accum = null;
         this.dispatchBuffer?.dispose();
