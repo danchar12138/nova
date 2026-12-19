@@ -1,0 +1,22 @@
+# 查询和迭代本地回放证据
+
+先创建开放简报和项目自己的输入回放。回放至少包含一个输入事件以及其后的断言，格式见 [回放说明](record-video-mp4.md)。
+
+```powershell
+python tools/nova.py trial D:/work/mygame --replay input.json
+python tools/nova.py trial D:/work/mygame --status
+python tools/nova.py trial D:/work/mygame --status --replay input.json
+python tools/nova.py trial D:/work/mygame --replay input.json --final
+```
+
+运行失败返回 2，运行通过返回 0。`--final` 必须在同一回放已有可运行候选后使用，失败尝试不会记为交付。首次可运行允许断言失败，与首次全部检查通过分开。
+
+`--status` 不启动引擎，也不要求已构建，读取成功返回 0。其 `latest.passed` 和 `latest.delivery` 分别表示最近尝试的本地检查和交付状态。`observation_only` 始终为真，查询本身不能证明执行或质量通过。空历史返回 `empty`。最近失败的 `findings` 包含未通过断言的帧、表达式、预期和实际值，以及提前退出、缺图或输入变化等执行问题。
+
+修改回放后可继续执行。历史顺序编号与整个需求的 `first_runnable` 保留，`replay_revision`、`plan_attempt` 和 `first_runnable_in_plan` 描述当前精确回放。`--status --replay` 按当前文件的原始字节摘要过滤，空白修改也会产生新修订。回放不同可能包含不同输入或断言，二进制不同也可能改变行为，比较时应读取 `replay_sha256` 和 `binary_sha256`。工具不把不同条件的结果合并为进步结论。
+
+记录在项目的 `.nova/trials/<源码版本>/<需求摘要>/<顺序号>/`，包含执行记录、日志、引擎内部截图和范围内源码快照。查询只覆盖当前源码版本与原话对应的记录。旧记录没有诊断或二进制摘要时维持未知，新格式也核实失败尝试的快照。当前工作文件可以修改，保存的旧快照改变会拒绝读取。该检查没有签名或外部时间戳，不是防篡改审计。
+
+快照涵盖项目配置、入口、`src`、`shaders` 和回放，不涵盖任意外部导入或全部内容依赖。本地回放通过仅证明本次执行的声明，不代表画面、物理模型或独立首轮评估通过。图片留在项目本地，不加入基础引擎。标准修订方法见 [ADR 0084](../decisions/0084-versioned-criteria-and-trial-feedback.md)。
+
+开发者可运行 `python tools/verify_trial_workflow.py --output build/quality/<新目录>` 复验完整状态转换。工具只使用仓库外临时项目和本地引擎，截图及快照保留在指定输出目录，不代表独立模型评估。

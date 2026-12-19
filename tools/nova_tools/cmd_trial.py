@@ -80,9 +80,11 @@ def snapshot(project, replay, folder=None):
     return hashes
 
 
-def history(root, key, replay_hash, version):
+def history(root, key, version):
     """Incomplete staging folders never acquire an attempt number."""
     reports = []
+    if not root.exists():
+        return reports
     for path in sorted(root.iterdir()):
         if not path.name.isdigit():
             continue
@@ -91,54 +93,128 @@ def history(root, key, replay_hash, version):
             raise UsageError("inconsistent trial history numbering or linked directory")
         row = read_json(path / "report.json")
         if (not isinstance(row, dict) or row.get("attempt") != index or row.get("request_sha256") != key
-                or row.get("version") != version or row.get("replay_sha256") != replay_hash):
-            raise UsageError("inconsistent history or changed input replay, restore the original comparison inputs")
+                or row.get("version") != version or not isinstance(row.get("replay_sha256"), str)):
+            raise UsageError("inconsistent trial history")
         if row["runnable"]:
             if digest((path / "capture.png").read_bytes()) != row["capture_sha256"]:
                 raise UsageError("previous capture has changed")
+        if row["runnable"] or row.get("schema") == 2:
             source = path / "source"
             for name, expected in row["source"].items():
                 saved = (source / name).resolve()
                 if not saved.is_relative_to(source) or digest(saved.read_bytes()) != expected:
                     raise UsageError("previous source snapshot has changed")
+        if row.get("schema") == 2:
+            replay = row.get("replay_path")
+            if not isinstance(replay, str) or row["source"].get(replay) != row["replay_sha256"]:
+                raise UsageError("previous replay provenance has changed")
         reports.append(row)
     return reports
 
 
+def diagnostics(plan, result, code, frames, stable, captured):
+    """Describe local execution failures without assigning visual or independent quality."""
+    issues = []
+    for kind, ok, actual in (
+            ("engine_exit", code == 0, code),
+            ("frame_count", result.get("frames") == frames, result.get("frames")),
+            ("script_fault", result.get("script", {}).get("faulted") is False, result.get("script")),
+            ("capture_missing", captured, None), ("inputs_changed", stable, None),
+            ("engine_result", result.get("result") == "ok" and result.get("exit") == 0, result.get("result")),
+            ("not_deterministic", result.get("deterministic") is True, result.get("deterministic")),
+            ("validation_errors", result.get("validation", {}).get("errors") == 0, result.get("validation"))):
+        if not ok:
+            issues.append({"kind": kind, "actual": actual})
+    observed = result.get("replay", {}).get("results", [])
+    if not isinstance(observed, list):
+        observed = []
+    for index, check in enumerate(plan["checks"]):
+        row = observed[index] if index < len(observed) else None
+        single = {"replay": {"checks": 1, "failed": 0, "results": [row]}}
+        if not coverage({"checks": [check]}, single):
+            issues.append({"kind": "replay_check", "index": index, "frame": check["frame"],
+                           "eval": check["eval"], "expected": check["equals"], "observed": row})
+    if not coverage(plan, result) and not any(issue["kind"] == "replay_check" for issue in issues):
+        issues.append({"kind": "replay_coverage", "actual": result.get("replay")})
+    return issues
+
+
+def describe_history(root, reports, replay_hash=None):
+    """Summarize immutable attempts, grouping comparisons by the exact authored replay."""
+    groups = {}
+    for row in reports:
+        key = row["replay_sha256"]
+        group = groups.setdefault(key, {"revision": len(groups) + 1, "replay_sha256": key,
+                                      "attempts": [], "first_runnable": None, "deliveries": [], "binary_sha256": []})
+        group["attempts"].append(row["attempt"])
+        if row["runnable"] and group["first_runnable"] is None:
+            group["first_runnable"] = row["attempt"]
+        if row.get("delivery"):
+            group["deliveries"].append(row["attempt"])
+        binary = row.get("binary_sha256")
+        if binary and binary not in group["binary_sha256"]:
+            group["binary_sha256"].append(binary)
+    selected = [row for row in reports if replay_hash is None or row["replay_sha256"] == replay_hash]
+    latest = None
+    if selected:
+        row = selected[-1]
+        folder = root / f'{row["attempt"]:06d}'
+        latest = {key: row.get(key) for key in ("attempt", "runnable", "passed", "delivery", "replay_sha256", "binary_sha256")}
+        latest.update(report=str(folder / "report.json"),
+                      capture=str(folder / "capture.png") if row.get("capture_sha256") else None,
+                      log=str(folder / "engine.log"), findings=row.get("findings"),
+                      diagnostics_available="findings" in row)
+    return {"observation_only": True, "comparison_scope": "exact replay and recorded binary",
+            "attempts": len(reports), "selected_attempts": len(selected),
+            "first_runnable": next((row["attempt"] for row in reports if row["runnable"]), None),
+            "replay_revisions": [group for key, group in groups.items() if replay_hash is None or key == replay_hash],
+            "latest": latest, "independent_evaluation": False}
+
 def main(args):
     parser = Parser(prog="nova trial", description=__doc__)
     parser.add_argument("project", type=Path)
-    parser.add_argument("--replay", required=True, type=Path, help="project-relative input replay with assertions")
+    parser.add_argument("--replay", type=Path, help="project-relative input replay with assertions, required for execution")
+    parser.add_argument("--status", action="store_true", help="inspect recorded attempts without running the engine, optionally filter by --replay")
     parser.add_argument("--final", action="store_true", help="record delivery only after a runnable candidate and complete successful checks")
     try:
         opts = parser.parse_args(args.rest)
         project = opts.project.resolve()
-        replay = (project / opts.replay).resolve()
-        if not replay.is_relative_to(project) or replay.suffix.lower() != ".json" or ".nova" in replay.relative_to(project).parts:
+        if opts.status and opts.final:
+            raise UsageError("--status cannot record --final")
+        if not opts.status and not opts.replay:
+            raise UsageError("execution requires --replay")
+        replay = (project / opts.replay).resolve() if opts.replay else None
+        if replay and (not replay.is_relative_to(project) or replay.suffix.lower() != ".json" or ".nova" in replay.relative_to(project).parts):
             raise UsageError("select a JSON replay inside the project, outside .nova")
         brief = read_json(project / "brief.json")
         errors = validate_task(brief)
         if errors:
             raise UsageError("invalid open brief: " + "; ".join(errors))
-        data = replay.read_bytes()
-        replay_hash = digest(data)
-        plan = json.loads(data.decode("utf-8-sig"))
-        frames = replay_frames(plan)
+        data = replay.read_bytes() if replay else None
+        replay_hash = digest(data) if data is not None else None
+        plan = json.loads(data.decode("utf-8-sig")) if data is not None else None
+        frames = replay_frames(plan) if plan is not None else None
         version = source_version()
+        key = digest(brief["request"].encode("utf-8"))
+        root = project / ".nova" / "trials" / version / key
+        if root.resolve() != root:
+            raise UsageError("trial output must be a local project directory")
+        reports = history(root, key, version)
+        if opts.status:
+            view = describe_history(root, reports, replay_hash)
+            return summary("trial", "observed" if view["selected_attempts"] else "empty", 0, **view)
         if not exe_path().is_file():
             return summary("trial", "not-built", EXIT_ENV)
         binary = json.loads(subprocess.check_output([str(exe_path()), "version"], timeout=15))
         if binary.get("version") != version:
             return summary("trial", "rebuild-required", EXIT_ENV, source=version, binary=binary.get("version"))
-        key = digest(brief["request"].encode("utf-8"))
-        root = project / ".nova" / "trials" / version / key
-        if root.resolve() != root:
-            raise UsageError("trial output must be a local project directory")
-        root.mkdir(parents=True, exist_ok=True)
-        reports = history(root, key, replay_hash, version)
+        binary_hash = digest(exe_path().read_bytes())
         first = next((item for item in reports if item["runnable"]), None)
-        if opts.final and not first:
-            raise UsageError("record a runnable candidate before --final")
+        same_plan = [item for item in reports if item["replay_sha256"] == replay_hash]
+        first_in_plan = next((item for item in same_plan if item["runnable"]), None)
+        if opts.final and not first_in_plan:
+            raise UsageError("record a runnable candidate with this replay before --final")
+        root.mkdir(parents=True, exist_ok=True)
         attempt = len(reports) + 1
         destination = root / f"{attempt:06d}"
         start = time.monotonic()
@@ -164,17 +240,23 @@ def main(args):
                   and result.get("deterministic") is True and result.get("validation", {}).get("errors") == 0
                   and coverage(plan, result))
         delivered = passed and opts.final
-        record = {"version": version, "attempt": attempt, "request_sha256": key, "source": sources,
+        record = {"schema": 2, "version": version, "attempt": attempt, "binary_sha256": binary_hash,
+                  "replay_path": replay.relative_to(project).as_posix(),
+                  "plan_attempt": len(same_plan) + 1, "replay_revision": list(dict.fromkeys([item["replay_sha256"] for item in reports] + [replay_hash])).index(replay_hash) + 1, "request_sha256": key, "source": sources,
                   "replay_sha256": sources[replay.relative_to(project).as_posix()], "flags": flags, "engine_exit": code,
                   "stable_inputs": stable, "runnable": runnable, "passed": passed, "delivery": delivered,
                   "first_runnable": first["attempt"] if first else attempt if runnable else None,
+                  "first_runnable_in_plan": first_in_plan["attempt"] if first_in_plan else attempt if runnable else None,
+                  "findings": diagnostics(plan, result, code, frames, stable, shot.is_file() and shot.stat().st_size > 0),
                   "capture_sha256": digest(shot.read_bytes()) if shot.exists() else None, "result": result,
                   "elapsed_s": round(time.monotonic() - start, 4), "model_cost": None, "scope": "local gameplay replay"}
         report = folder / "report.json"
         report.write_bytes((json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8"))
         folder.rename(destination)
         return summary("trial", "ok" if passed else "failed", 0 if passed else 2, report=str(destination / report.name),
-                       first_runnable=record["first_runnable"], attempt=attempt, delivery=delivered,
+                       first_runnable=record["first_runnable"], first_runnable_in_plan=record["first_runnable_in_plan"],
+                       replay_revision=record["replay_revision"], plan_attempt=record["plan_attempt"],
+                       attempt=attempt, delivery=delivered, findings=record["findings"],
                        expected_checks=len(plan["checks"]), executed_checks=result.get("replay", {}).get("checks", 0),
                        total_elapsed_s=round(sum(t["elapsed_s"] for t in [*reports, record]), 4))
     except UsageError as exc:

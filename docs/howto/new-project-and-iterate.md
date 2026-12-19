@@ -67,3 +67,5 @@ nova run D:/work/mygame headless=1 frames=3
 - [docs/architecture/app.md](../architecture/app.md)（运行选项、摘要字段）、[ctl.md](../architecture/ctl.md)（协议、方法表、时间与确定性）、[script.md](../architecture/script.md)（热重载细节）、[pitfalls.md](../architecture/pitfalls.md)
 - 示例：`examples/04-ctl-closed-loop`（闭环完整例子）、`examples/03-hot-reload`、`templates/AGENTS.md`
 - 第三方：[v8](../third-party/v8.md)、[js-toolchain](../third-party/js-toolchain.md)、[slang](../third-party/slang.md)、[sdl3](../third-party/sdl3.md)
+
+本地回放可用 `nova trial <项目> --status` 查询失败断言和交付状态。回放修订可继续运行并保留原历史，见 [回放证据指南](trial-evidence.md)。

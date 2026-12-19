@@ -6,12 +6,13 @@
 
 | 指南 | 什么时候看 |
 |---|---|
-| **[top-quality-and-performance.md](top-quality-and-performance.md)** | **做任何游戏之前**：默认做出顶级画质和良好性能的清单（`render` 设置、`applyQuality`、天空和阴影、帧预算、`nova review`、怎么验证） |
+| [top-quality-and-performance.md](top-quality-and-performance.md) | 按项目需要查询固定档位、渲染参数与可选性能测量，不规定创作方向 |
 
 ## 开发流程
 
 | 指南 | 什么时候看 |
 |---|---|
+| [trial-evidence.md](trial-evidence.md) | 查询本地失败断言、保留回放修订和首次候选、记录交付 |
 | [new-project-and-iterate.md](new-project-and-iterate.md) | 新建项目、热重载、用 `nova ctl` 实时操作和验证 |
 | [screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md) | 截图、黄金图、FLIP 阈值，什么时候可以重新生成黄金图 |
 | [shots-and-look.md](shots-and-look.md) | 标准机位、灰模、按区域画质测量、照片统计对比 |
