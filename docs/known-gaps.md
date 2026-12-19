@@ -214,3 +214,10 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0091](decisions/0091-reference-medium-direct-light.md) 在 reference 编译期变体传递当前介质到直连光采样，修正有限连接漏吸收与被介质排开的大气仍重复消光。最终相同八项实际图像夹具，旧模型五项失败，新模型全部满足保持不变的解析余量。
 
 当前验证限于连接完整位于一个均匀封闭体的局部场景，叶片和无镜面标准表面分别校验。跨折射边界、嵌套介质、任意边界分段、无限环境连接与可玩模式对等能力尚未由本项完成。没有取得完整独立整图、照片级作品、真实盲评或陌生任务首轮完成度的新通过结论。
+
+
+## v2.8.0 reference 几何可见性补充
+
+[ADR 0092](decisions/0092-reference-geometric-visibility.md) 将 reference 的实际几何可见性与烘焙材质 AO 分开。旧模型在最终九项相同图像夹具中有四项数值失败，新模型全部满足预先声明的限值，几何遮挡继续正确阻光。readRadiance 公开 visibility=geometry，其他可玩变体保留此前材质 AO 语义。
+
+此局部点光和常量环境回归不能证明任意材质、完整微结构、独立整图或照片级作品。可玩路径对等能力、其他介质、色散和时间维度继续开放。原林下失败、独立陌生任务首轮评估、真实盲评及可玩规模缺口保持。

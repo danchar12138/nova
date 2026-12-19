@@ -481,13 +481,24 @@ static const float kPtSmoothAlpha = 0.04;
 /// Free steps of a path per counted bounce (mirror on mirror chains, glass interfaces): the cap is `kPtFreeStepsPerBounce * maxBounces`.
 static const uint kPtFreeStepsPerBounce = 3u;
 
+// Reference resolves visibility with geometry and traced light paths. Material AO remains an
+// approximation input of the playable variants and must not attenuate reference radiance twice.
+float ptMaterialVisibility(Surface surface)
+{
+#ifdef NOVA_REFERENCE_GEOMETRIC_VISIBILITY
+    return 1.0;
+#else
+    return surface.occlusion;
+#endif
+}
+
 /// What the radiance cache adds where a path ends at `h` (arriving along `dir` with `throughput`): the diffuse light of the rest of the path.
 float3 ptCacheTail<C : IRcQuery>(C rc, FrameData f, SurfaceHit h, float3 dir, BsdfInputs bs, float3 throughput)
 {
     float3 cached;
     float3 gnc = dot(h.s.geometricNormal, dir) < 0.0 ? h.s.geometricNormal : -h.s.geometricNormal;
     if (rc.lookup(f, h.position, gnc, cached))
-        return throughput * bs.diffuse * cached * h.s.occlusion;
+        return throughput * bs.diffuse * cached * ptMaterialVisibility(h.s);
     return float3(0, 0, 0);
 }
 
@@ -831,11 +842,11 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
 #if defined(NOVA_REFERENCE_FOG) || defined(NOVA_REFERENCE_ATMOSPHERE)
         casterLight = casterLight || afterVolumeScatter;
 #endif
-        radiance += throughput * directLightTransport(sc, b, h, f, rng, casterLight, cameraRay && step == 0u, ptDirectMedium(false, inMedium, sigmaA)) * h.s.occlusion;
+        radiance += throughput * directLightTransport(sc, b, h, f, rng, casterLight, cameraRay && step == 0u, ptDirectMedium(false, inMedium, sigmaA)) * ptMaterialVisibility(h.s);
         bool atLimit = bounce == maxBounces;
         bool freeBounce = freeSteps < freeCap && bs.alpha <= kPtSmoothAlpha;
 #if defined(NOVA_REFERENCE_ENVIRONMENT) && !defined(NOVA_REFERENCE_ATMOSPHERE)
-        radiance += throughput * ptReferenceEnvironmentDirect(sc, b, bs, h, v, sss, atLimit, freeBounce, rng) * h.s.occlusion;
+        radiance += throughput * ptReferenceEnvironmentDirect(sc, b, bs, h, v, sss, atLimit, freeBounce, rng) * ptMaterialVisibility(h.s);
 #endif
         if (!isCausticCasterSurface(h.s))
         {

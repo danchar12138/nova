@@ -138,6 +138,7 @@ export class MeshStandardMaterial extends Material {
     metalnessMap: Texture | null = null;
     normalMap: Texture | null = null;
     normalScale = new Vector2(1, 1);
+    /** Baked ambient-occlusion approximation for playable modes. Reference traces geometric visibility and ignores this factor. */
     aoMap: Texture | null = null;
     aoMapIntensity = 1;
     /** Emitted radiance: `emissive` color times `emissiveIntensity`, in nit (cd/m^2) scaled by 1 (so 1.0 is a 1 nit-scaled unit, see docs). */
@@ -279,6 +280,7 @@ export class OpenPBRMaterial extends Material {
     metalRoughnessMap: Texture | null = null;
     normalMap: Texture | null = null;
     normalScale = 1;
+    /** Baked ambient-occlusion approximation for playable modes. Reference traces geometric visibility and ignores this factor. */
     occlusionMap: Texture | null = null;
     /** Height map (r = height) for parallax occlusion mapping, `heightScale` deep in uv units. */
     heightMap: Texture | null = null;
