@@ -2,6 +2,10 @@
 import { onFrame } from "../app";
 import { param, type ParamOptions } from "../debug";
 
+// Param identities survive renderer replacement in this VM, unlike genuine hot reloads.
+// Never apply a disposed renderer's readings to an unrelated renderer in the same VM.
+const detached = new WeakSet<object>();
+
 /** One renderer setting exposed as a parameter: how to read it, how to apply a value, and its limits. */
 export interface RenderParamBinding {
     /** Parameter name, for example "render.mode". */
@@ -25,6 +29,7 @@ export interface RenderParamBinding {
 export function registerRenderParams(bindings: readonly RenderParamBinding[]): () => void {
     const entries = bindings.map((binding) => {
         const p = param(binding.name, binding.get(), binding.options);
+        if (detached.delete(p) && p.value !== binding.get()) p.assign(binding.get());
         const off = p.onChange((v) => binding.set(v as never));
         return { binding, p, off };
     });
@@ -42,6 +47,6 @@ export function registerRenderParams(bindings: readonly RenderParamBinding[]): (
     });
     return () => {
         stopSync();
-        for (const { off } of entries) off();
+        for (const { p, off } of entries) { off(); detached.add(p); }
     };
 }

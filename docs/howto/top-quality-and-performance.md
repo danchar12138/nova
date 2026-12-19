@@ -25,12 +25,12 @@ Nova 不以捆绑扫描资产库换取开箱内容。它通过简报、领域方
    "render": { "mode": "raster", "upscaler": "taa", "quality": "quality", "preset": "high" }
    ```
 
-   - `upscaler: "auto"`：窗口模式下 NVIDIA RTX 用 DLSS（混合模式下降噪也由 DLSS 光线重建完成），其他显卡用 FSR 3.1，都不行才用自研 TAA（`engine/app/src/upscaling.cpp`）。**无头运行没有 DLSS，`auto` 选 FSR**（日志 `app: upscaler=fsr (requested auto)`）。不写这个键时是原生分辨率的 TAA（ADR 0008），既慢又不如 DLSS 清晰。
-   - `quality: "quality"` 以约 67% 的边长渲染再升采样；需要更锐利、显卡有余量时用 `"dlaa"`（原生分辨率 + DLSS 抗锯齿），吃紧时用 `"balanced"`、`"performance"`。
+   - `upscaler: "auto"` 或省略时均为原生 TAA。`denoiser: "auto"` 固定 NRD。需要其他后端时显式选择，例如窗口下 `upscaler=dlss denoiser=rr`，条件不足明确报错（ADR 0097）。
+   - 只有显式使用 DLSS/FSR 才按 `quality` 设置比例。`quality` 档约 67% 边长，`dlaa` 原生比例。固定比较还要记录实际渲染宽高，不把参数名当成分辨率实测。
    - 项目可以明确选 `mode: "raster"` 和 `upscaler: "taa"`，避免硬件自动选择不同路径。使用 `hybrid`、`pt` 或其他超分器时应显式配置；设备不支持显式请求的模式会报错，不退回 raster。
    - `bench.gpu_ms_p95` 是项目在 `nova bench` 中声明的项目级预算（超了退出码 3），不是全引擎的通用 FPS 契约；最高画质上限测试应单独记录，不为过线静默降质。
-   - 二维和纯模拟项目（模板 `2d`、`sim`）不需要 GI/AO，模板里关掉了（`gi`、`ao`、`rtShadows`、`rtReflections` 为 false，约省 1 ms）。
-2. **`main.ts` 里在场景建好、太阳加入之后调用一次 `applyQuality`：**
+   - 二维和纯模拟项目可不创建三维渲染器。
+2. **可选的固定参数组。** 需要时在创建方向光后应用，也可自行设置全部参数：
 
    ```ts
    import { applyQuality } from "nova";
@@ -47,36 +47,20 @@ Nova 不以捆绑扫描资产库换取开箱内容。它通过简报、领域方
    | ultra | 关闭（0） | 4096 / 250 m | 3 | 3 × 96 | 96 | 是 |
 
    游戏的设置菜单可以让玩家选这四档，再把选择用 `SaveGames` 存起来。性能目标、输出分辨率和超分/动态分辨率是独立设置，不得静默更改档位。
-3. **场景要给"物理光照"一个天空和太阳。** 没有天空/环境贴图时背景是黑的，没有基于图像的光照，材质又平又暗（`nova review` 的 NR-V001/V002）。写法（模板 `3d` 开头就是这样）：
-
-   ```ts
-   const atmosphere = new Atmosphere();
-   atmosphere.setSunElevation(30, 40);              // 太阳高度角、方位角（度；北是 -Z，180 是从 +Z 一侧来）
-   renderer.atmosphere = atmosphere;
-   const sun = new DirectionalLight(0xffffff, 3);
-   sun.castShadow = true;
-   sun.shadow.distance = 60;                        // 阴影只需要覆盖玩家看得到的范围
-   scene.add(sun);
-   atmosphere.sun = sun;                            // 灯跟着太阳走并取大气的日光颜色
-   renderer.toneMappingExposure = atmosphere.suggestedExposure();
-   renderer.post.get("bloom")!.enabled = true;      // 泛光和暗角默认关闭（关闭的效果零开销）
-   renderer.post.get("vignette")!.enabled = true;
-   ```
-
-   要点：太阳方位决定朝向相机的面是亮还是暗（相机在 +Z 看向 -Z 时用方位 180 附近）；大地以外的下半天空颜色用 `atmosphere.groundAlbedo` 调到和地面接近，地平线才没有接缝；只想要贴图天空时用 `scene.environment = createSkyTexture(); scene.backgroundEnvironment = true`。昼夜与天气见 `Weather`（AGENTS.md "环境与特效"）。
-4. **材质写物理参数。** `MeshStandardMaterial`（`color`、`metalness`、`roughness`），车漆/清漆用 `MeshPhysicalMaterial`（`clearcoat`、`clearcoatRoughness`），玻璃用 `transmission`（玻璃、水面折射网格 `transmission: 1`/`ior: 1.33`、`roughness ≤ 0.15` 的金属会自动产生焦散，Q11：太阳和灯聚到漫反射面的光斑，不用写任何代码；场景里没有这类网格时零开销，有时 1440p +0.5 到 +2 ms，`renderer.caustics.enabled = false` 关掉；FFT `Ocean` 后效没有焦散光子，见 [render-modes-and-denoisers.md](render-modes-and-denoisers.md) 5c），皮肤/头发/布料有专用材质（AGENTS.md "材质与角色"）。没有素材时用 `bakeTexture(256, 256, (u, v) => patterns.stone(u, v))` 烘焙程序化贴图（`patterns` 有 `bricks planks roofTiles stone grass plaster dirt`），`texture.repeat = [n, n]` 平铺；大面积地面一块贴图平铺到 4 到 8 米一格。每个对象都设 `castShadow`，地面设 `receiveShadow`。
-5. **相同的东西用 `InstancedMesh`，不要建成千上万个 `Mesh`；经常增减的一批用 `mesh.traced = false`（植被用 `Vegetation`：它自带有预算的光追代理）。** 见下面"性能陷阱"。
+3. **按需求验证光源和相机。** 先判断场景需要哪些光源、环境、介质与曝光，再检查画面中明暗、轮廓和反射是否符合设计。没有内置天空、太阳或阴影不等于没有照明。项目也可以使用自发光、自定义着色和烘焙结果。只在需要时组合后效。
+4. **检查材质实际执行路径。** 用 `renderer.inspectMaterials(scene)` 查询已知限制，参照 [材质支持观察](material-support.md)。外部来源、程序生成、真实尺度与采样策略由项目决定。内置材质的默认值不定义真实感标准。
+5. **核对几何与可见性。** 大量相同几何可用 `InstancedMesh`。测量加速结构更新成本；删除射线可见性会影响反射、阴影和间接光，不能当作同画质优化。
 6. **随机数用 `import { random } from "nova"`（`random.next()`、`random.range(a, b)`、`random.int(a, b)`），不用 `Math.random`。** 回放、`nova sim`、黄金图和 `state.hash` 都依赖它。
-7. **交付前跑 `nova review <项目>`，把 error 和 warn 清零。** 见下面"评审工具"。
+7. **分开核实运行错误、可复现性和创作质量。** `nova review` 提供线索，不代替需求核对、真实操作和独立评审。
 
 ## 按目标选模式
 
 | 目标 | 选择 | 设置 |
 |---|---|---|
-| 可重复的默认运行 | `raster` + 原生 TAA；档位固定为 `high` | 三维模板已设好 |
+| 可重复的默认运行 | `raster` + 原生 TAA；档位固定为 `high` | 项目可显式配置并调用 `applyQuality` |
 | 明确选择较轻的效果组合 | `raster` + 指定档位 | `mode=raster preset=medium`；不会因显卡自动选择 |
 | 展示、宣传截图、过场 | `pt`（路径追踪，静止 48 帧后累积收敛） | `mode=pt`；相机一动回到降噪图像 |
-| 验证画质（对"真值"算 FLIP） | `reference` | `nova run <项目> mode=reference spp=256 frames=2 autoshot=2`（必须带 `frames`/`autoshot`） |
+| 同引擎图像回归（非独立真值） | `reference` | `nova run <项目> mode=reference spp=256 frames=2 autoshot=2`（必须带 `frames`/`autoshot`） |
 
 验证天空或空气透视时，把与游戏相同的 `Atmosphere` 赋给 `renderer.atmosphere` 并保持 `lightScene=true`：`reference` 将追踪球壳与层外太阳，不使用实时天空贴图或空气透视后效。雾场另设 `renderer.reference.fog = renderer.fog`（可运行示例：`examples/27-fog`）。从 v2.2.0 起，reference 默认不截断样本亮度。定量测量可用 `await renderer.reference.readRadiance()` 读取曝光前的 float32 RGB，保留超过半浮点范围的数值并检查失效样本。`sceneColor` 含曝光且为半浮点，测量报告需要说明处理阶段。离线序列可保存 HDR 并恢复已完成帧，见 [场景线性测量与离线输出](reference-radiance-and-cinema.md)。
 
@@ -97,11 +81,11 @@ GPU 和 CPU 线程并行，一帧的长度是它们中较大的一个。表格�
 ## 性能陷阱（`nova review` 检查的几条，修法）
 
 - **成千上万个独立 `Mesh`**（NR-M001/M010）：每个 `Mesh` 一次绘制、一个 TLAS 实例。改成 `new InstancedMesh(geometry, material, count)`，`setMatrixAt(i, m)` 后 `instanceMatrixNeedsUpdate = true`；只动了一部分实例时对每个动过的 `addUpdateRange(i)`，否则整块重读。
-- **经常变化的实例集**（植被、生成/消灭很多物体；NR-P010）：每次数量或布局变化都重建 TLAS（3.5 万实例要 50 ms 以上）。`mesh.traced = false` 让它们仍被光栅化并投阴影贴图，但不进光追结构（代价：不出现在反射、GI、局部灯阴影里；`Vegetation` 用简化的光追代理补上这些，见 ADR 0031）。
+- **经常变化的实例集**（NR-P010）：检查 `renderer.accelStats` 的 TLAS 重建与更新。先测实例布局、生命周期及批量提交。若项目另选代理几何，需记录相应反射与遮挡差异。
 - **每帧 `new Vector3(...)`**（NR-A001）和**每帧创建网格、几何、材质、贴图**（NR-A002）：前者造成 GC 卡顿，后者泄漏 GPU 对象。在模块级建一次，每帧 `set`。
 - **大量带阴影的点光/聚光灯**（NR-L001）：光追阴影没有数量上限（每像素至多 4 条射线，按贡献抽样，ADR 0028），代价随够得着像素的灯数缓慢增长（64 盏带阴影聚光灯比 8 盏多约 2 ms @720p）；无光追时局部灯没有阴影；很多小灯用 `LightCloud`（10 万盏能跑 60 fps）。
 - **大贴图**（NR-X002/X005/X006）：glTF 和 `TextureLoader` 载入的图（不小于 256×256、边长是 4 的倍数）默认烘焙成 BC7/BC5/BC4，显存约为 RGBA8 的 1/4（nova.json `assets.compressTextures`，别设成 false）；一张 4096² 未压缩约 85 MB，压缩后约 21 MB。`bakeTexture`/`DataTexture` 的结果调 `compressTexture(tex)`；仍然太大就缩到 2048（`nova cook <项目> scale=0.5`），遮罩和粗糙度用单通道。见 [assets-gltf-procedural-ai.md](assets-gltf-procedural-ai.md)。
-- **4K 的显式性能折衷**（NR-X001/X003）：4K 是 1080p 的 4 倍像素。用户若接受较低内部渲染分辨率，可显式选定超分器和质量档；禁止用 `upscaler: "auto"` 的硬件差异结果参与固定质量对照。
+- **4K 的显式性能折衷**（NR-X001/X003）：4K 是 1080p 的 4 倍像素。用户若接受较低内部渲染分辨率，可显式选定超分器和质量档；禁止用旧版 `upscaler: "auto"` 的硬件差异结果参与固定质量对照。
 - 其他排查：`nova ctl graph` 看每个 pass 的 `gpu_ms`；`nova bench <项目>` 看 `game_ms`、`cpu_ms`、`gpu_ms`、`passes_gpu_ms`、`frame_ms.max`（详见 [performance-and-vram.md](performance-and-vram.md)）。
 
 ## 评审工具：`nova review`
@@ -110,15 +94,13 @@ GPU 和 CPU 线程并行，一帧的长度是它们中较大的一个。表格�
 nova review <项目> [frames=120] [--strict] [--no-run] [key=value...]
 ```
 
-先静态扫描项目的 TS 和 `nova.json`，再无头运行 `frames` 帧（和 `nova bench` 同一个引擎入口，开着 ctl），读运行摘要、`ctl perf.get`、`renderer.accelStats`、每个 pass 的 GPU 耗时、显存、验证错误、日志警告，并遍历场景（独立网格数、共享几何体、投影灯数、贴图显存）。几秒加运行时间。每条发现有 `id`、`severity`（error / warn / info）、what、why、fix（可直接照抄的代码或设置）和文档链接；人读的报告在 stderr，**最后一行 stdout 是 JSON 摘要**（`findings`、`counts`、`metrics`）。退出码恒为 0，`--strict` 时有 error 或 warn 退出 3；`--no-run` 只做静态扫描。其余 `key=value` 传给引擎（如 `res=2560x1440`、`mode=raster`）。
+`metrics.declared_render` 只列 `nova.json` 声明；`metrics.renderer` 是可观察到的首个渲染器快照，包括模式、超分器、降噪策略、渲染/输出尺寸和帧预算。命令行或项目可以覆盖配置，快照不能证明所有帧或其他渲染器。`nova bench` 的 `engine_upscaling` 是宿主配置，并非每个项目着色器的执行证明。
 
-| 严重度 | 含义 | 例子 |
-|---|---|---|
-| error | 一定要修：慢到过不了预算、黑屏、脚本异常、验证错误、每帧泄漏 GPU 对象 | NR-P001（超预算）、NR-V001（没有光和天空）、NR-V010/V011、NR-A002、NR-M001（上千个 Mesh） |
-| warn | 很可能是错误选择 | NR-Q001（没调 `applyQuality`）、NR-Q003（没设 upscaler）、NR-D001（`Math.random`）、NR-P010（TLAS 每帧重建）、NR-V002/V003/V004（无天空、无阴影） |
-| info | 值得知道 | NR-Q004（还没用 hybrid）、NR-Q020（GI/AO 被关）、NR-T001/T002/T003（没有测试/黄金图/回放） |
+控制台进程在连接前退出时保留错误，不等待过期管道。`metrics.engine_failure` 记录失败，`ran=false`，不能作为性能样本。运行失败退出 1、环境不足退出 4；完成评审后默认退出 0，`--strict` 遇到 error 或 warn 才退出 3。`--no-run` 仅静态检查。窗口实测用 `nova bench <项目> windowed=1`。
 
-二维项目（只有 `OrthographicCamera`）不会收到超分、GI、AO 之类的建议。无头运行没有 DLSS，数字比窗口里的保守；窗口里的真实数字用 `nova bench <项目> windowed=1`。
+- 运行错误与验证错误应定位根因。`NR-P001` 只针对项目显式声明的预算，不为最高档强加 FPS。
+- 未调用 `applyQuality`、没有采用特定模式或未设帧预算不构成缺陷。光源、天空、阴影与内置效果的存在性只作观察（NR-V001–V004、NR-Q020 等），不能排除项目替代实现。
+- 其他成本与风险报告需结合实际使用检查。工具不会根据性能建议自动换档或修改内容。
 
 ## 怎么确认画质和性能
 
@@ -138,7 +120,7 @@ nova review <项目> [frames=120] [--strict] [--no-run] [key=value...]
 | 画面一侧全黑 | 太阳在物体背面，投影面没有间接光填充 | 调 `atmosphere.setSunElevation(仰角, 方位)`；相机朝 -Z 时方位用 180 附近 |
 | 地平线有一条硬线 | 地面平面的边缘和下半天空颜色不一致 | `atmosphere.groundAlbedo` 调到接近地面颜色，或把地面做大 |
 | `applyQuality` 之后某设置又变了 | 预设会覆盖 AO/GI/SSR/阴影设置，但不决定模式或 FPS 预算 | 在 `applyQuality` 之后再改；最后一次显式赋值生效 |
-| 设置 `render.mode` 为 `auto` 后是 raster | `auto` 不再按档位或硬件选择模式；raster 是稳定默认值 | 要求 hybrid/pt/reference 时显式设置 `mode=`；不支持会报错 |
+| `render.mode` 设为 `auto` 被拒绝 | 未指定时默认 raster；模式不接受 `auto` | 显式选择 raster、hybrid、pt 或 reference |
 
 ## 相关文档
 

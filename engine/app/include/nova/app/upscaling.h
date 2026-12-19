@@ -3,6 +3,7 @@
 // Upscaler, frame generation and low-latency configuration of a run (PLAN sections 4.7 and 12.8): decides which of DLSS, FSR 3.1
 // or the engine's own TAA runs, owns the Streamline instance and exposes them to scripts through gpu services and native handlers.
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -41,14 +42,18 @@ int runStreamlineProbe(const std::vector<std::string>& args);
 
 class Upscaling {
 public:
-    /// Before the D3D12 device exists: loads Streamline when the options need it (an NVIDIA adapter and dlss/auto, frame
-    /// generation or Reflex). Never fails; when Streamline cannot be used the reason is logged and the engine's TAA runs.
+    /// Before the D3D12 device exists: loads Streamline when the options need it (an NVIDIA adapter and dlss, frame
+    /// generation or Reflex). Defers capability checks to attach().
     static std::unique_ptr<Upscaling> create(const RunOptions& options, const platform::AdapterInfo& adapter, const std::filesystem::path& pluginDir);
     ~Upscaling();
 
     void configureDevice(rhi::DeviceDesc& desc) const;
     /// After the device exists: queries the features and resolves the effective upscaler, frame generation and Reflex settings.
-    void attach(rhi::Device& device);
+    Result<void> attach(rhi::Device& device);
+    /// Render thread: check capabilities only known after present, including on the last frame.
+    void checkPresentedFrame();
+    /// Read from either thread. The first error is immutable after publication.
+    const Error* failure() const { return failed_.load() ? &firstError_ : nullptr; }
     /// Registers the "streamline.frame" and "fsr.frame" native commands and the "upscaler" service.
     void registerWith(gpu::Gpu& gpu);
 
@@ -75,7 +80,9 @@ private:
     uint32_t frameGeneration_ = 1;
     bool reflex_ = false;
     std::string streamlineError_;
-    uint64_t errorCount_ = 0;
+    void fail(const Error& error);   // single writer: render thread
+    Error firstError_;
+    std::atomic<bool> failed_{false};
 };
 
 }  // namespace nova::app

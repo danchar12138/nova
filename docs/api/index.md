@@ -1,6 +1,6 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 559 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 574 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
 
 ## `anim.ts`
 
@@ -414,6 +414,13 @@
 |---|---|---|
 | `RenderGraph` | class | An ordered list of compute, raster and present passes that is recorded every frame with execute(). |
 
+## `image.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `FloatRgbImage` | interface | A row-major, tightly packed float32 RGB image. |
+| `encodeExrFloat` | function | Encode finite RGB values as an uncompressed, single-part scanline OpenEXR with FLOAT channels. |
+
 ## `input.ts`
 
 | 名字 | 种类 | 说明 |
@@ -630,6 +637,16 @@
 | `Atmosphere` | class | Physically based atmosphere: sky, sun disc, stars, moon, aerial perspective and sky lighting. |
 | `AerialPerspective` | class | The post effect that applies the aerial perspective of an {@link Atmosphere} (named "aerial-perspective" in `renderer.effects`). |
 
+## `render/camera-motion.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `ReferenceCameraKey` | interface | A perspective camera pose. |
+| `ReferenceCameraMotion` | interface | A uniformly exposed camera trajectory for a static reference scene. |
+| `ReferenceCameraExposure` | interface | Settings actually used by a camera-motion exposure. |
+| `PackedReferenceCameraMotion` | interface |  |
+| `packReferenceCameraMotion` | function |  |
+
 ## `render/caustics.ts`
 
 | 名字 | 种类 | 说明 |
@@ -763,6 +780,23 @@
 | `LightCullingMode` | type | How the lighting loops find the local lights of a pixel. |
 | `LightGrid` | class | The clustered light lists of one renderer: the buffer the culling pass fills and the lighting shaders read (EnvData.lightGrid). |
 
+## `render/material-defines.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `BUILTIN_MATERIAL_DEFINES` | const | Compile-time material features for public pipelines that consume GpuSceneResources records. |
+
+## `render/material-support.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `MaterialImplementation` | type | A selected shading implementation, without a claim of completeness or physical accuracy. |
+| `MaterialLimitation` | interface | A currently observed loss or semantic difference in the built-in renderer. |
+| `MaterialSupport` | interface | A fresh, JSON-serializable observation of one material. |
+| `inspectMaterialSupport` | function | Observe current built-in material handling without compiling shaders, invoking parameter callbacks, rendering, mutating the material, or claiming tha… |
+| `SceneMaterialSupport` | interface | Material observations grouped by visible scene objects. |
+| `inspectSceneMaterials` | function | Inspect visible Mesh, InstancedMesh and VirtualMesh materials in traversal order, grouped by identity. |
+
 ## `render/post.ts`
 
 | 名字 | 种类 | 说明 |
@@ -863,6 +897,7 @@
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
+| `ReferenceRadiance` | interface | Scene-linear RGB radiance before exposure, tone mapping or binary16 display conversion. |
 | `ReferenceInputs` | interface | GPU resources the path tracer reads (all owned by the renderer). |
 | `ReferenceFogInputs` | interface |  |
 | `ReferenceTracer` | class | Settings and state of the reference path tracer (`renderer.reference`). |
@@ -1056,7 +1091,7 @@
 | `EyeMaterial` | class | Eye (shading model eye) for the mesh of `createEyeball`: planar uv with the iris at the center of the texture. |
 | `ClothMaterial` | class | Cloth: a fuzz layer (velvet, cotton, wool) on a rough dielectric base. |
 | `SlangMaterialOptions` | interface | Parameters of the shader entry points of a SlangMaterial. |
-| `SlangMaterial` | class | A material written in Slang; drawn in the forward pass with your pixel shader. |
+| `SlangMaterial` | class | A material written in Slang, drawn in the forward pass with your pixel shader. |
 
 ## `scene/mesh.ts`
 

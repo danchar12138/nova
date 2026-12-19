@@ -123,6 +123,7 @@ struct Streamline::Impl {
     bool frameGenUi = false;
     uint64_t constantsFrame = ~0ull;
     bool shuttingDown = false;
+    Error presentationError;
 
     sl::FrameToken* token(uint64_t frame) {
         sl::FrameToken* t = nullptr;
@@ -130,6 +131,8 @@ struct Streamline::Impl {
         if (slGetNewFrameToken && slGetNewFrameToken(t, &index) != sl::Result::eOk) return nullptr;
         return t;
     }
+
+    std::atomic<bool> reflexFailed{false};
 
     void applyReflex() {
         if (!features.reflex || !slReflexSetOptions) return;
@@ -142,7 +145,8 @@ struct Streamline::Impl {
         options.useMarkersToOptimize = true;
         const sl::Result r = slReflexSetOptions(options);
         if (r != sl::Result::eOk) {
-            log::warn(err::UPSCALE_2, "streamline", "slReflexSetOptions failed: {}", streamlineResultName(static_cast<int>(r)));
+            reflexFailed = true;
+            log::error(err::UPSCALE_2, "streamline", "slReflexSetOptions failed: {}", streamlineResultName(static_cast<int>(r)));
         }
     }
 };
@@ -319,9 +323,19 @@ const StreamlineFeatures& Streamline::features() const { return impl_->features;
 
 void Streamline::setUpscale(UpscaleQuality quality) { impl_->quality = static_cast<uint32_t>(quality); }
 UpscaleQuality Streamline::upscale() const { return static_cast<UpscaleQuality>(impl_->quality.load()); }
-void Streamline::setFrameGeneration(uint32_t framesShown) {
-    impl_->framesShown = std::clamp<uint32_t>(framesShown, 1, 4);
-    if (framesShown > 1) setReflex(true);  // frame generation does not work without Reflex
+uint32_t Streamline::maxGeneratedFrames() const { return impl_->maxFrames.load(); }
+bool Streamline::reflexFailed() const { return impl_->reflexFailed.load(); }
+Result<void> Streamline::setFrameGeneration(uint32_t framesShown) {
+    const auto limit = maxGeneratedFrames();
+    if (!validFrameCount(framesShown, limit)) {
+        return makeError(err::UPSCALE_3, std::format("framegen={}x exceeds the available range 1..{}", framesShown, limit ? limit + 1 : 4));
+    }
+    if (framesShown > 1 && (!impl_->features.frameGeneration || !impl_->features.reflex)) {
+        return makeError(err::UPSCALE_3, "frame generation needs DLSS-G and Reflex support");
+    }
+    if (framesShown > 1) setReflex(true);
+    impl_->framesShown = framesShown;
+    return {};
 }
 uint32_t Streamline::frameGeneration() const { return impl_->framesShown.load(); }
 void Streamline::setReflex(bool on) {
@@ -337,7 +351,7 @@ bool Streamline::optimalRenderSize(UpscaleQuality quality, uint32_t outputWidth,
     options.outputWidth = outputWidth;
     options.outputHeight = outputHeight;
     sl::DLSSOptimalSettings settings{};
-    if (d.slDLSSGetOptimalSettings(options, settings) != sl::Result::eOk || settings.optimalRenderWidth == 0) return false;
+    if (d.slDLSSGetOptimalSettings(options, settings) != sl::Result::eOk || settings.optimalRenderWidth == 0 || settings.optimalRenderHeight == 0) return false;
     *width = settings.optimalRenderWidth;
     *height = settings.optimalRenderHeight;
     return true;
@@ -366,14 +380,12 @@ Result<void> Streamline::record(nvrhi::ICommandList* cmd, const FrameInputs& in)
     if (!token) return makeError(err::UPSCALE_2, "slGetNewFrameToken failed");
 
     const UpscaleQuality quality = static_cast<UpscaleQuality>(d.quality.load());
-    const bool rr = in.upscale && in.denoise && d.features.dlssRr && quality != UpscaleQuality::Off;
-    const bool dlss = in.upscale && d.features.dlss && quality != UpscaleQuality::Off && !rr;
-    uint32_t framesShown = d.features.frameGeneration ? d.framesShown.load() : 1;
-    if (d.maxFrames.load() != 0 && framesShown > d.maxFrames.load() + 1) {
-        log::warn(err::UPSCALE_3, "streamline", "this GPU generates at most {} extra frame(s); {}x lowered to {}x", d.maxFrames.load(), framesShown, d.maxFrames.load() + 1);
-        framesShown = d.maxFrames.load() + 1;
-        d.framesShown = framesShown;
-    }
+    if (in.upscale && (!d.features.dlss || quality == UpscaleQuality::Off)) return makeError(err::UPSCALE_3, "DLSS is not active");
+    if (in.denoise && (!in.upscale || !d.features.dlssRr)) return makeError(err::RENDER_4, "DLSS ray reconstruction is unavailable");
+    const bool rr = in.denoise;
+    const bool dlss = in.upscale && !rr;
+    const uint32_t framesShown = d.framesShown.load();
+    if (!validFrameCount(framesShown, maxGeneratedFrames())) return makeError(err::UPSCALE_3, "frame generation exceeds the reported GPU limit");
 
     auto check = [&](sl::Result r, const char* what) -> Result<void> {
         if (r == sl::Result::eOk) return {};
@@ -528,22 +540,39 @@ Result<void> Streamline::record(nvrhi::ICommandList* cmd, const FrameInputs& in)
     return {};
 }
 
+const Error& Streamline::presentationError() const { return impl_->presentationError; }
+
+void Streamline::preparePresent() {
+    Impl& d = *impl_;
+    if (d.shuttingDown || d.framesShown.load() != 1 || d.frameGenApplied == 0xffffffffu || d.frameGenApplied <= 1) return;
+    sl::DLSSGOptions options{};
+    options.mode = sl::DLSSGMode::eOff;
+    if (d.slDLSSGSetOptions(d.viewport, options) == sl::Result::eOk) d.frameGenApplied = 1;
+    else d.presentationError = makeError(err::UPSCALE_2, "slDLSSGSetOptions(off) failed");
+}
+
 FrameGenerationState Streamline::frameGenerationState() {
     Impl& d = *impl_;
     FrameGenerationState out;
     if (!d.features.frameGeneration || !d.slDLSSGGetState) return out;
     sl::DLSSGState state{};
     sl::DLSSGOptions options{};
-    options.mode = d.framesShown.load() > 1 ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
-    if (d.slDLSSGGetState(d.viewport, state, &options) != sl::Result::eOk) return out;
+    const bool active = !d.shuttingDown && d.frameGenApplied != 0xffffffffu && d.frameGenApplied > 1;
+    options.mode = active ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
+    if (d.slDLSSGGetState(d.viewport, state, &options) != sl::Result::eOk) {
+        if (active) d.presentationError = makeError(err::UPSCALE_2, "slDLSSGGetState failed");
+        return out;
+    }
+    if (active && state.status != sl::DLSSGStatus::eOk) {
+        d.presentationError = makeError(err::UPSCALE_2, std::format("DLSS-G failed with status bits 0x{:x}", static_cast<uint32_t>(state.status)));
+    }
     out.valid = true;
     out.status = static_cast<uint32_t>(state.status);
     out.framesPresented = state.numFramesActuallyPresented;
     out.maxFrames = state.numFramesToGenerateMax;
-    if (d.maxFrames.load() == 0 && state.numFramesToGenerateMax > 0) {
+    if (d.maxFrames.load() != state.numFramesToGenerateMax && state.numFramesToGenerateMax > 0) {
         // Known after the first present (the query belongs on the present thread, which calls this): used from the next frame on.
-        d.maxFrames = std::clamp<uint32_t>(state.numFramesToGenerateMax, 1, 3);
-        d.features.maxGeneratedFrames = d.maxFrames;
+        d.maxFrames = state.numFramesToGenerateMax;
         log::info("streamline", "frame generation: up to {} generated frame(s) per rendered frame ({}x)", d.maxFrames.load(), d.maxFrames.load() + 1);
     }
     return out;

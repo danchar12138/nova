@@ -27,13 +27,18 @@ class CtlClient:
         return data["pipe"]
 
     @classmethod
-    def connect_project(cls, project, timeout=30.0, wait=15.0):
+    def connect_project(cls, project, timeout=30.0, wait=15.0, process=None):
         """Waits up to `wait` seconds for the engine to publish and open its pipe."""
         deadline = time.time() + wait
         last = None
         while time.time() < deadline:
             try:
-                client = cls(cls.pipe_for_project(project), timeout)
+                if process is not None and process.poll() is not None:
+                    raise CtlError(-1, f"engine exited before opening ctl (exit {process.returncode})")
+                pipe = cls.pipe_for_project(project)
+                if process is not None and pipe != rf"\\.\pipe\nova-{process.pid}":
+                    raise ValueError("waiting for this run's ctl pipe")
+                client = cls(pipe, timeout)
                 client.open()
                 return client
             except (OSError, ValueError, KeyError) as e:  # not started yet, or a stale ctl.json

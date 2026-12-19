@@ -264,7 +264,18 @@ int runProject(const std::vector<std::string>& args) {
                                                           log::jsonEscape(message), summaryBase(adapter.name)));
     }
     const rhi::ValidationMode effectiveValidation = device->validation();
-    upscaling->attach(*device);
+    if (auto r = upscaling->attach(*device); !r) {
+        const auto& error = r.error();
+        log::error(*error.code, "upscaling", "{}", error.message);
+        upscaling.reset();
+        device->shutdown();
+        device.reset();
+        window.reset();
+        tasks.shutdown();
+        log::shutdown();
+        return printSummary("environment", 4, std::format("\"error\":\"{}\",\"message\":\"{}\",{}", error.code->str(),
+                                                          log::jsonEscape(error.message), summaryBase(adapter.name)));
+    }
     injectAtStart(options, device.get());
 
     uint32_t width = window ? window->width() : options.width;
@@ -501,6 +512,7 @@ int runProject(const std::vector<std::string>& args) {
                 }
             }
             auto r = renderer->render(packet, &stats, &frameShots);
+            upscaling->checkPresentedFrame();
             if (!r) {
                 std::filesystem::path report;
                 if (r.error().code == &err::GPU_3 || device->checkDeviceRemoved(&report)) {
@@ -842,7 +854,7 @@ int runProject(const std::vector<std::string>& args) {
             if (window && scriptHost->takeTextInputRequest(textOn)) window->setTextInput(textOn);
             if (scriptHost->quitRequested()) quitRequested = true;   // the game called quit()
         }
-        if (quitRequested) break;
+        if (quitRequested || upscaling->failure()) break;
         std::vector<std::pair<uint64_t, std::vector<std::filesystem::path>>> finishedShots;
         {
             std::lock_guard lock(statsMutex);
@@ -1060,6 +1072,7 @@ int runProject(const std::vector<std::string>& args) {
     uint64_t vramMB = device->videoMemoryUsageMB();
     const std::string finalDisplay = displayRatesJson().dump();
     const std::string finalUpscaling = upscaling->reportJson();
+    const Error graphicsError = upscaling->failure() ? *upscaling->failure() : Error{};
     std::string finalPasses = "[]";
     if (gpuLayer) {
         nlohmann::json arr = nlohmann::json::array();
@@ -1099,6 +1112,11 @@ int runProject(const std::vector<std::string>& args) {
         windowClosed ? "true" : "false", scriptLoads, scriptFaulted ? "true" : "false", stateHash, deterministic ? "true" : "false",
         log::jsonEscape(contactPath), checkResults.size(), failedChecks, checkArray.dump(), simJson.empty() ? std::string("null") : simJson);
     log::shutdown();
+    if (graphicsError.code) {
+        extra += std::format(",\"error\":\"{}\",\"message\":\"{}\"", graphicsError.code->str(), log::jsonEscape(graphicsError.message));
+        if (graphicsError.code == &err::UPSCALE_3) return printSummary("environment", 4, extra);
+        return printSummary("render-error", 1, extra);
+    }
     if (failedChecks > 0) return printSummary("replay-failed", 2, extra);
     return printSummary(failed ? "validation-errors" : "ok", failed ? 1 : 0, extra);
 }

@@ -2,7 +2,7 @@
 
 // NVIDIA Streamline (PLAN sections 4.6.9, 4.7 and 12.8): DLSS super resolution / DLAA, DLSS frame generation (2x to 4x), Reflex
 // markers and low-latency sleep. The interposer DLL is loaded at run time so that a machine without it (or without an NVIDIA
-// GPU) still runs: `create` then reports why Streamline is off and the engine uses its own TAA.
+// GPU) still runs: `create` then reports why Streamline is off and explicit requests fail.
 //
 // Order of calls:  create (before the D3D12 device)  ->  rhi::Device::create with createFactory()/createDevice()  ->  attach.
 // Threads: beginFrame / sleep / marker work from any thread; evaluate and the option setters run on the render thread.
@@ -35,7 +35,6 @@ struct StreamlineFeatures {
     std::string version;               // "2.14.16"
     bool dlss = false, frameGeneration = false, reflex = false;
     bool dlssRr = false;               // DLSS ray reconstruction (denoiser + upscaler in one)
-    uint32_t maxGeneratedFrames = 0;   // frame generation: 1 = 2x, 3 = 4x multi frame generation; known after the first rendered frame (0 before)
     std::string dlssReason, frameGenerationReason, reflexReason, dlssRrReason;  // why a feature is unavailable ("" when it works)
     std::string driver;
 };
@@ -104,7 +103,15 @@ public:
     void setUpscale(UpscaleQuality quality);
     UpscaleQuality upscale() const;
     /// Frames shown per rendered frame: 1 = off, 2 = 2x, 3 = 3x, 4 = 4x.
-    void setFrameGeneration(uint32_t framesShown);
+    Result<void> setFrameGeneration(uint32_t framesShown);
+    /// Maximum extra frames per rendered frame (0 until reported on the present thread).
+    uint32_t maxGeneratedFrames() const;
+    /// Recheck a request against a newly reported limit. Zero means not yet known, not unsupported.
+    static constexpr bool validFrameCount(uint32_t shown, uint32_t maxExtra) {
+        return shown >= 1 && shown <= 4 && (maxExtra == 0 || shown - 1 <= maxExtra);
+    }
+    /// First failed Reflex option application makes the run invalid.
+    bool reflexFailed() const;
     uint32_t frameGeneration() const;
     void setReflex(bool on);
     bool reflex() const;
@@ -122,6 +129,10 @@ public:
     /// The caller must invalidate the command list state afterwards (Streamline records raw D3D12 commands).
     Result<void> record(nvrhi::ICommandList* cmd, const FrameInputs& inputs);
     FrameGenerationState frameGenerationState();
+    /// Present thread only: switch off previously applied generation even when TAA no longer records native passes.
+    void preparePresent();
+    /// Present thread only: failed option application or driver status, if any.
+    const Error& presentationError() const;
     LatencyReport latency();
 
     /// First step of the exit sequence (PLAN appendix A.2): turns frame generation off. The caller then presents a few more frames

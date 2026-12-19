@@ -1,6 +1,6 @@
 // Example 17: upscaling and frame generation with a heads-up display. The scene is rendered below the output resolution and upscaled
-// (`nova run examples/17-upscaling-hud upscaler=auto quality=balanced framegen=2x`: DLSS on RTX GPUs, FSR 3.1 elsewhere, the engine's
-// own TAA otherwise). The HUD is drawn into a separate texture and given to the renderer as `renderer.ui`: the renderer composes it over
+// (`nova run examples/17-upscaling-hud upscaler=dlss quality=balanced framegen=2x` requires DLSS and frame generation).
+// The HUD is drawn into a separate texture and given to the renderer as `renderer.ui`: the renderer composes it over
 // the finished image and tells frame generation which pixels are interface, so the text stays sharp while the camera moves quickly.
 import {
     Color, DirectionalLight, Mesh, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SphereGeometry, TextureUsage,

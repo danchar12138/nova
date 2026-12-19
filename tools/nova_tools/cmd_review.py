@@ -1,16 +1,15 @@
-"""nova review <project> [frames=120] [--strict] [--no-run] [key=value ...]: finds slow or ugly things in a game project.
+"""nova review <project> [frames=120] [--strict] [--no-run] [key=value ...]: reports observations and potential issues, not an aesthetic grade.
 
 Two passes, a few seconds plus the run time:
-  1. a static scan of the project's TypeScript (src/**/*.ts) and nova.json: missing applyQuality / frame budget / upscaler, thousands of
-     separate Meshes made in a loop, Math.random in game logic, objects created every frame, 4K without dynamic resolution, huge textures,
-     missing tests / golden / replays;
+  1. a static scan of the project's TypeScript (src/**/*.ts) and nova.json: declared render settings, thousands of
+     separate Meshes made in a loop, Math.random in game logic, objects created every frame, large output and texture sizes,
+     missing tests / replays;
   2. the project runs headless for `frames` frames (the same engine run `nova bench` and `nova run` do, with the ctl pipe open) and the review
      reads the run summary (frame time percentiles, per-pass GPU time, validation errors), `ctl perf.get`, the renderer's `accelStats`,
      `info` and settings, and a walk over the scene (separate Mesh counts, shadow casting lights, texture memory) and the log warnings.
 
-Every finding has an id, a severity (error, warn, info), what, why it matters, the exact fix and a doc link. The human readable report goes to
-stderr; the last line of stdout is the JSON summary. The exit code is always 0 unless `--strict` is given (then 3 when there is an error or a
-warning); a project that cannot be run is reported as a finding. Extra key=value arguments go to the engine run (res=, mode=, upscaler=, ...).
+Every finding has an id, severity, explanation, possible action and doc link. JSON goes to stdout, progress to stderr.
+An engine failure is not a finding-only success (1 or 4). Otherwise --strict returns 3 on warnings/errors.
 See docs/howto/top-quality-and-performance.md.
 """
 import json
@@ -19,8 +18,8 @@ import struct
 import time
 from pathlib import Path
 
-from .common import EXIT_ERROR, EXIT_USAGE, REPO, log, summary
-from .engine_run import RunningEngine, exe_path
+from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
+from .engine_run import EngineStartError, RunningEngine, exe_path
 from .cmd_look import cohort_files
 from .visual_review import brief_findings, runtime_findings, shot_findings, terrain_source_findings
 
@@ -33,25 +32,6 @@ DOC_UPSCALE = "docs/howto/upscaling-framegen-reflex.md"
 DOC_GOLDEN = "docs/howto/screenshots-goldens-and-flip.md"
 DOC_PLAY = "docs/howto/gameplay-recipes.md"
 DOC_ASSETS = "docs/howto/assets-gltf-procedural-ai.md"
-
-# What to do about the most expensive pass. Keys are pass names as `nova ctl graph` lists them.
-PASS_ADVICE = {
-    "gi": "global illumination probes: `renderer.gi.counts = [16, 8, 16]; renderer.gi.raysPerProbe = 32; renderer.gi.cascades = 2`, or `applyQuality(renderer, \"medium\", scene)`",
-    "ao": "ambient occlusion: `renderer.ao.slices = 1; renderer.ao.steps = 6`, or `renderer.ao.enabled = false` if the look allows it",
-    "resolve": "material shading: fewer lights (use `LightCloud` for many small ones), cheaper materials, lower render resolution (`quality=performance` upscaler, `renderer.frameBudget`)",
-    "shadows": "shadow maps: smaller `sun.shadow.mapSize`, shorter `sun.shadow.distance`, fewer shadow casting lights",
-    "visibility": "geometry: fewer, bigger draws (`InstancedMesh`), fewer triangles per object, or `VirtualMesh` for dense static geometry",
-    "cull": "too many separate objects: merge them into `InstancedMesh`",
-    "restir": "many emissive triangles or lights in hybrid mode: fewer emissive meshes, a smaller `LightCloud`",
-    "hybrid": "ray traced lighting and denoising: `mode=raster` for this scene, or a lower render resolution",
-    "ssr": "screen space reflections: `renderer.ssr.maxSteps = 24` or `renderer.ssr.enabled = false`",
-    "post": "post effects: turn off depth of field and motion blur (`renderer.post.get(\"depth-of-field\")!.enabled = false`), they are the costly ones",
-    "effects": "effects stack (fog, clouds, particles): lower `renderer.fog` quality, fewer particles",
-    "upscale": "upscaler: pick `quality=performance` (renders fewer pixels) or `framegen=2x`",
-    "taa": "temporal anti-aliasing at native resolution: `upscaler=dlss` or `fsr` with `quality=quality` renders fewer pixels",
-    "forward": "transparent objects and custom materials: fewer overlapping transparent surfaces, `alphaTest` instead of blending",
-    "ptaccum": "path tracing accumulation: `mode=hybrid` is cheaper",
-}
 
 BYTES_PER_TEXEL = {"rgba8": 4, "rgba16f": 8, "rgba32f": 16, "r8": 1}
 
@@ -215,26 +195,11 @@ def static_scan(project, review, config):
     review.metrics["two_d"] = two_d
     terrain_source_findings(review, [(rel(f), source) for f, source in code.items()])
 
+    # Source strings cannot tell us which backend will run. Record only explicit declarations;
+    # an omitted preset, stock renderer or FPS target is not evidence of a defect.
+    review.metrics["declared_render"] = {key: render[key] for key in
+        ("mode", "preset", "upscaler", "quality", "frameGeneration", "reflex", "denoiser") if key in render}
     if uses_renderer and not two_d:
-        has_quality = "applyQuality" in all_code
-        has_budget = bool(re.search(r"\bframeBudget\b", all_code))
-        if not has_quality:
-            review.add("NR-Q001", "info", "the project never calls applyQuality(renderer, ...)",
-                       "applyQuality provides fixed shadow, GI, AO and reflection settings that can be compared across devices; hand-authored settings are also valid if documented",
-                       "after the scene has its sun: `import { applyQuality } from \"nova\"; applyQuality(renderer, \"auto\", scene);` "
-                       "and in nova.json `\"render\": { \"mode\": \"raster\", \"upscaler\": \"taa\", \"preset\": \"high\" }`", DOC_TOP)
-        if not has_quality and not has_budget:
-            review.add("NR-Q002", "info", "no frame budget: fixed render resolution",
-                       "fixed resolution preserves the scene's chosen sampling quality across hardware",
-                       "measure frame time separately; leave the fixed scale intact for quality comparison", DOC_UPSCALE)
-        if "upscaler" not in render:
-            review.add("NR-Q003", "warn", "nova.json has no render.upscaler: the engine uses its own TAA at native resolution (ADR 0008)",
-                       "record the upscaler explicitly so the render profile is reproducible",
-                       "nova.json: `\"render\": { \"upscaler\": \"taa\" }` for native TAA, or explicitly choose a different method", DOC_UPSCALE)
-        if render.get("mode") in (None, "raster") and "preset" not in render:
-            review.add("NR-Q004", "info", "render mode is plain raster (nova.json has no render.mode)",
-                       "on a DXR 1.1 GPU hybrid ray tracing gives ray traced GI, reflections and soft shadows at a similar cost",
-                       "compare against `mode=hybrid` explicitly on hardware supporting DXR 1.1", DOC_MODES)
         off = []
         for pat, name in ((r"\bgi\s*\.\s*enabled\s*=\s*false", "renderer.gi (global illumination)"), (r"\bao\s*\.\s*enabled\s*=\s*false", "renderer.ao"),
                           (r"\brayTracedShadows\s*=\s*false", "renderer.rayTracedShadows"), (r"\brayTracedReflections\s*=\s*false", "renderer.rayTracedReflections"),
@@ -248,14 +213,14 @@ def static_scan(project, review, config):
             if render.get(key) is False:
                 off.append(f"nova.json render.{key}")
         if off:
-            review.add("NR-Q020", "info", "quality features switched off on purpose or by accident: " + ", ".join(off),
-                       "GI, AO, ray traced shadows and reflections are most of what makes the image look good", "remove the line if it was not intended; "
-                       "otherwise ignore this finding", DOC_MODES)
+            review.add("NR-Q020", "info", "explicitly disabled in source or config: " + ", ".join(off),
+                       "static inspection cannot determine which path is active or whether a replacement exists",
+                       "verify the live settings against project requirements", DOC_MODES)
         window = config.get("window", {}) if isinstance(config.get("window"), dict) else {}
-        if int(window.get("width", 0) or 0) >= 3840 and not has_quality and not has_budget and render.get("upscaler") in (None, "taa", "off"):
-            review.add("NR-X001", "info", f"nova.json window is {window.get('width')} wide with fixed-resolution rendering",
-                       "native 4K is 4x the pixels of 1080p",
-                       "keep this profile for native-quality measurements; measure any explicit upscaling choice as a separate profile", DOC_UPSCALE)
+        if isinstance(window.get("width"), (float, int)) and window["width"] >= 3840:
+            review.add("NR-X001", "info", f"requested window width: {window['width']} pixels",
+                       "output size alone does not determine internal resolution or cost",
+                       "measure actual render and output dimensions for each profile", DOC_UPSCALE)
 
     # Determinism: Math.random in game logic.
     hits = []
@@ -367,7 +332,7 @@ HOOK = ("(()=>{const r=globalThis.__novaRenderer;if(!r)return null;if(!r.__revie
 
 GATHER = r"""(()=>{
 const r=globalThis.__novaRenderer; if(!r) return null;
-const out={mode:r.mode,upscaler:r.upscaler,quality:r.quality,renderScale:r.renderScale,frameBudget:r.frameBudget,minRenderScale:r.minRenderScale,
+const out={mode:r.mode,upscaler:r.upscaler,quality:r.quality,denoiser:r.denoiser,frameGeneration:r.frameGeneration,renderScale:r.renderScale,frameBudget:r.frameBudget,minRenderScale:r.minRenderScale,
  width:r.width,height:r.height,renderWidth:r.renderWidth,renderHeight:r.renderHeight,gi:!!(r.gi&&r.gi.enabled),ao:!!(r.ao&&r.ao.enabled),
  ssr:!!(r.ssr&&r.ssr.enabled),rtShadows:r.rayTracedShadows,rtReflections:r.rayTracedReflections,fog:!!(r.fog&&r.fog.enabled),atmosphere:!!r.atmosphere?.enabled,
  autoExposure:r.autoExposure,exposure:r.toneMappingExposure,antialiasing:r.antialiasing,
@@ -482,8 +447,18 @@ def parse_log(path):
 
 
 # Streamline's own notices that the engine's acceptance suite allows (docs/decisions/0008-p5-upscaling.md item 11).
-IGNORED_LOG = ("Seems like some DX/VK APIs", "Invalid backbuffer resource extent", "unsupported alignment", "already created",
-               "Streamline is off")   # the last one: upscaler=dlss asked for in nova.json, but this run is headless (no swap chain, no DLSS)
+IGNORED_LOG = ("Seems like some DX/VK APIs", "Invalid backbuffer resource extent", "unsupported alignment", "already created")
+
+
+def failed_run(review, code, result):
+    review.metrics["engine_failure"] = {"exit": code, "error": result.get("error"), "message": result.get("message")}
+    if (result.get("script") or {}).get("faulted"):
+        review.add("NR-V011", "error", "a script callback threw (script.faulted)", "the run is not valid performance evidence",
+                   "read the first script exception in the project log", "docs/errors.md")
+        return False
+    review.add("NR-E006", "error", f"engine failed (exit {code}): {result.get('error', '')} {result.get('message', '')}",
+               "failed runs are not performance measurements", "check the requested profile and environment; do not substitute a different backend", DOC_TOP)
+    return False
 
 
 def dynamic_review(project, review, config, frames, passthrough):
@@ -494,7 +469,10 @@ def dynamic_review(project, review, config, frames, passthrough):
     log(f"review: running {project.name} headless for {frames} frames (ctl open) ...")
     try:
         engine = RunningEngine(project, ["headless=1", "hot=0", "seed=1", *passthrough])
+    except EngineStartError as exc:
+        return failed_run(review, exc.code, exc.result)
     except Exception as exc:
+        review.metrics["engine_failure"] = {"exit": EXIT_ERROR, "message": str(exc)}
         review.add("NR-E002", "error", f"the project did not start: {exc}", "nothing can be measured", "run `nova run <project> headless=1 frames=60` and read the error", DOC_TOP)
         return False
     state, samples, extra = None, [], {}
@@ -521,9 +499,12 @@ def dynamic_review(project, review, config, frames, passthrough):
         review.add("NR-E004", "warn", f"the control connection failed during the review: {exc}", "the dynamic data is incomplete", "run again", DOC_TOP)
     code, result = engine.finish()
     if not result:
+        review.metrics["engine_failure"] = {"exit": code or EXIT_ERROR, "message": "no engine summary"}
         review.add("NR-E005", "error", f"the run produced no summary (exit {code})", "the engine crashed or was killed",
                    "run `nova run <project> headless=1 frames=60` and read stderr", DOC_TOP)
         return False
+    if code or result.get("exit") or result.get("result") != "ok" or (result.get("script") or {}).get("faulted"):
+        return failed_run(review, code or result.get("exit") or EXIT_ERROR, result)
     analyse(project, review, config, result, state, samples, extra, frames)
     return True
 
@@ -550,31 +531,26 @@ def analyse(project, review, config, result, state, samples, extra, frames):
     if script.get("faulted"):
         review.add("NR-V011", "error", "a script callback threw and the script was paused (script.faulted)", "the game stopped updating after the first exception",
                    "`nova ctl log.tail level=error` shows `NV-SCRIPT-0003` with file:line; fix it (docs/errors.md)", "docs/errors.md")
-    logs = [x for x in parse_log(result.get("log", "")) if not any(s in x[2] for s in IGNORED_LOG)]
+    logs = [x for x in parse_log(result.get("log", "")) if not (x[0] == "warn" and x[1] == "NV-UPSCALE-0002" and any(s in x[2] for s in IGNORED_LOG))]
     if logs:
         review.add("NR-V012", "warn" if all(l[0] == "warn" for l in logs) else "error", f"{len(logs)} distinct warning/error message(s) in the log",
-                   "the engine reports misuse and fallbacks as warnings with codes; each one has a fix in docs/errors.md",
+                   "inspect the original engine diagnostics and their codes",
                    "look the `NV-...` code up in docs/errors.md", "docs/errors.md", where=[f"{c or lvl}: {m} (x{n})" for lvl, c, m, n in logs[:8]])
 
     # Frame time and the dominant pass.
     if budget is not None and (gpu50 > budget or gpu95 > budget):
         name, value = passes[0] if passes else ("?", 0)
         share = value / gpu50 * 100 if gpu50 else 0
-        advice = PASS_ADVICE.get(name, "see `nova ctl graph` for the pass list")
         severity = "error" if gpu50 > budget else "warn"
-        headless_dlss = (config.get("render") or {}).get("upscaler") in ("auto", "dlss") and (state or {}).get("upscaler") in ("taa", "fsr")
-        if headless_dlss and severity == "error":
-            severity = "warn"   # this run had no DLSS (headless); the window may well be fast enough
-        note = " (headless run, no DLSS: confirm with `nova bench <project> windowed=1`)" if headless_dlss else ""
-        review.add("NR-P001", severity, f"GPU frame time p50 {gpu50:.1f} ms / p95 {gpu95:.1f} ms is over the {budget:.1f} ms budget{note}; the `{name}` pass takes {value:.2f} ms ({share:.0f}%)",
+        review.add("NR-P001", severity, f"GPU frame time p50 {gpu50:.1f} ms / p95 {gpu95:.1f} ms is over the {budget:.1f} ms budget; the `{name}` pass takes {value:.2f} ms ({share:.0f}%)",
                    "this run exceeded the project's explicitly configured GPU time budget",
-                   f"profile the `{name}` pass at fixed quality before deciding on trade-offs: {advice}. Second and third: " + ", ".join(f"{n} {v:.2f} ms" for n, v in passes[1:3]), DOC_PERF)
+                   f"profile `{name}` with `nova ctl graph` at fixed quality; report any changed settings as a separate profile", DOC_PERF)
     if game50 > 4.0:
         review.add("NR-P002", "warn", f"game thread p50 {game50:.1f} ms per frame (script, physics, command recording)", "CPU work contributes to interaction latency regardless of the selected quality tier",
                    "profile with `nova bench <project>` (game_ms), cut per-frame allocations (NR-A001), fewer awake physics bodies, fewer separate Meshes", DOC_PERF)
     if cpu50 > max(6.0, gpu50 * 1.8):
         review.add("NR-P003", "warn", f"render thread CPU p50 {cpu50:.1f} ms is far above the GPU time {gpu50:.1f} ms", "the CPU side of rendering (instance packing, TLAS updates, draw recording) is the bottleneck",
-                   "`nova ctl eval code=\"__novaRenderer.accelStats\"` (a TLAS `build` every frame is the usual cause: mark churny sets `traced = false`) and merge separate meshes into InstancedMesh", DOC_PERF)
+                   "`nova ctl eval code=\"__novaRenderer.accelStats\"` compares TLAS builds and updates; check geometry sharing before changing visibility", DOC_PERF)
     if (perf.get("frame_ms_max") or 0) > 250 and frames >= 100:
         review.add("NR-P004", "info", f"the longest frame took {perf['frame_ms_max']:.0f} ms", "a hitch: shader compilation on the first frame, a big asset load or a GC pause; players see it as a freeze",
                    "load assets before the first frame and keep the loop allocation free; `nova bench` after warm-up shows whether it repeats", DOC_PERF)
@@ -582,15 +558,14 @@ def analyse(project, review, config, result, state, samples, extra, frames):
     if not state:
         return   # no renderer in this project
     st = state.get("scene") or {}
-    review.metrics["renderer"] = {k: state[k] for k in ("mode", "upscaler", "quality", "renderScale", "width", "height", "gi", "ao", "ssr", "rtShadows", "atmosphere") if k in state}
+    review.metrics["renderer"] = {k: state[k] for k in ("mode", "upscaler", "quality", "denoiser", "frameGeneration", "renderScale", "renderWidth", "renderHeight", "frameBudget", "width", "height", "gi", "ao", "ssr", "rtShadows", "atmosphere") if k in state}
     two_d = review.metrics.get("two_d")
     # Instance churn.
     builds = sum(1 for s in samples if s and s.get("tlas") == "build")
     if samples and builds >= max(4, int(len(samples) * 0.6)):
         review.add("NR-P010", "warn", f"the ray tracing acceleration structure (TLAS) was rebuilt in {builds} of {len(samples)} consecutive frames",
                    "a full rebuild every frame (instances appear/disappear or the layout changes) costs milliseconds of GPU and CPU; typical for foliage, particles-as-meshes, spawn-heavy games",
-                   "mark the churning sets `mesh.traced = false` (still drawn and shadow-mapped, not ray traced): `for (const m of foliage) m.traced = false;` "
-                   "or keep the instance count constant and hide with scale 0", DOC_PERF)
+                   "inspect which instances change; compare stable instance storage without removing ray visibility", DOC_PERF)
     # Many separate meshes.
     n_meshes = st.get("meshes", 0)
     shared = st.get("maxSharedGeometry", 0)
@@ -600,38 +575,38 @@ def analyse(project, review, config, result, state, samples, extra, frames):
                    "`const m = new InstancedMesh(geometry, material, count); m.setMatrixAt(i, matrix); m.instanceMatrixNeedsUpdate = true;` for the objects that share a geometry", DOC_PERF)
     if st.get("instances", 0) >= 20000 and st.get("untraced", 0) < st.get("instanced", 0) and state.get("mode") in ("hybrid", "pt"):
         review.add("NR-P011", "info", f"{st['instances']} instances in InstancedMesh objects are all ray traced", "static sets are fine, but if their count or matrices change often the TLAS is rebuilt (see NR-P010)",
-                   "if they change: `mesh.traced = false`", DOC_PERF)
+                   "check accelStats before changing geometry or ray visibility", DOC_PERF)
     # Lights.
     local_shadow = st.get("shadowLocal", 0)
     if local_shadow > 4:
         review.add("NR-L001", "warn", f"{local_shadow} point/spot lights cast shadows", "every shadow casting local light costs a shadow pass or a ray per pixel (ray traced shadows are sampled, at most 4 rays per pixel however many lights; without ray tracing local lights have no shadows)",
-                   "`light.castShadow = false` on all but the 2-4 that matter; many small lights: `LightCloud`", DOC_PERF)
+                   "measure shadow passes and verify required shadow coverage before modifying lights", DOC_PERF)
     if st.get("dir", 0) + st.get("point", 0) + st.get("spot", 0) + st.get("rect", 0) > 64:
         review.add("NR-L002", "warn", f"{st['dir'] + st['point'] + st['spot'] + st['rect']} individual lights", "each light is evaluated per pixel in the raster lighting; hundreds slow `resolve` badly",
                    "`new LightCloud(count, { range, radius })` handles 100 000 small lights in hybrid mode", DOC_MODES)
     if st.get("shadowDir", 0) > 1:
-        review.add("NR-L003", "info", f"{st['shadowDir']} directional lights cast shadows", "each adds cascades; one sun is enough", "`castShadow = false` on the extra directional lights", DOC_PERF)
-    # Ugly: no light/sky, no shadows, features off.
+        review.add("NR-L003", "info", f"{st['shadowDir']} directional lights cast shadows", "directional shadows can add cascade work", "verify each light against the intended lighting rig", DOC_PERF)
+    # Built-in observations do not cover project shaders, baked lighting or replacement passes.
     if st and not two_d:
         runtime_findings(review, state.get("visual", {}), state.get("autoExposure"), review.metrics.get("brief"))
         lights = st.get("dir", 0) + st.get("point", 0) + st.get("spot", 0) + st.get("rect", 0) + st.get("cloud", 0) + st.get("otherLight", 0)
         if not st.get("hasEnvironment") and not state.get("atmosphere") and lights == 0 and st.get("meshes", 0) + st.get("instanced", 0) > 0:
-            review.add("NR-V001", "error", "the scene has no light, no sky and no environment", "surfaces relying on incident light may be dark; check emission or custom shading first",
-                       "check the intended light sources and inspect a captured frame", DOC_TOP)
+            review.add("NR-V001", "info", "no built-in lights, sky or environment observed", "surfaces relying on incident light may be dark",
+                       "check emission, custom shading and a captured frame against the intended lighting", DOC_TOP)
         elif not st.get("hasEnvironment") and not state.get("atmosphere"):
-            review.add("NR-V002", "warn", "no sky and no environment map: lights are the only illumination and the background is black",
-                       "there is no environment contribution to lighting; this can be intentional",
-                       "inspect the lighting required by this project before adding any environment", DOC_TOP)
+            review.add("NR-V002", "info", "no built-in sky or environment observed", "this can be intentional",
+                       "inspect the intended illumination and background", DOC_TOP)
         if st.get("castShadow", 0) > 0 and st.get("shadowDir", 0) + st.get("shadowLocal", 0) == 0:
-            review.add("NR-V003", "warn", "meshes have castShadow = true but no light casts shadows", "no shadows at all: objects look pasted onto the ground",
-                       "`sun.castShadow = true;` on the DirectionalLight (and `receiveShadow = true` on the ground)", DOC_TOP)
+            review.add("NR-V003", "info", "shadow casters but no conventional shadow light observed", "shadow paths depend on the renderer",
+                       "verify expected shadow coverage in a capture", DOC_TOP)
         elif st.get("meshes", 0) + st.get("instanced", 0) > 0 and st.get("castShadow", 0) == 0:
-            review.add("NR-V004", "warn", "no mesh has castShadow = true", "no shadows at all: objects look pasted onto the ground", "`mesh.castShadow = true` on objects, `receiveShadow = true` on the ground", DOC_TOP)
-        for key, name, fix in (("gi", "global illumination", "renderer.gi.enabled = true"), ("ao", "ambient occlusion", "renderer.ao.enabled = true")):
-            if not state.get(key):
-                review.add(f"NR-V02{'0' if key == 'gi' else '1'}", "info", f"{name} is off in the running game", "it is most of the soft, grounded look of a modern renderer", fix + " (applyQuality enables it except on `low`)", DOC_MODES)
-        wants_upscaler = (config.get("render") or {}).get("upscaler") in ("auto", "dlss", "fsr")   # headless cannot run DLSS: the fallback is expected
-        if state.get("upscaler") in ("taa", "off") and not wants_upscaler and state.get("width", 0) >= 2560 and state.get("renderScale", 1) >= 0.99:
+            review.add("NR-V004", "info", "no mesh with castShadow enabled observed", "this flag does not describe custom shadowing",
+                       "check expected shadows against the selected path", DOC_TOP)
+        for key, name in (("gi", "global illumination"), ("ao", "ambient occlusion")):
+            if state.get(key) is False:
+                review.add(f"NR-V02{'0' if key == 'gi' else '1'}", "info", f"built-in {name} is off", "the selected path may not use this pass",
+                           "check whether this pass is needed for the project", DOC_MODES)
+        if state.get("upscaler") in ("taa", "off") and state.get("width", 0) >= 2560 and state.get("renderScale", 1) >= 0.99:
             review.add("NR-X003", "info", f"output {state['width']}x{state['height']} is rendered at full resolution with `{state['upscaler']}`", "native rendering preserves the chosen sampling resolution",
                        "measure frame time separately; record a different profile if the user explicitly chooses upscaling", DOC_UPSCALE)
         if not state.get("frameBudget") and state.get("width", 0) >= 2560 and gpu50 > 8:
@@ -640,12 +615,12 @@ def analyse(project, review, config, result, state, samples, extra, frames):
     vm = state.get("vm") or {}
     if vm.get("budgetMB") and vm.get("usageMB", 0) > 0.8 * vm["budgetMB"]:
         review.add("NR-M020", "warn", f"video memory {vm['usageMB']:.0f} MB of a {vm['budgetMB']:.0f} MB budget" + (" (budget exceeded; quality unchanged)" if vm.get("degraded") else ""),
-                   "memory pressure can cause paging or allocation failure; Nova does not lower resolution or shrink the geometry pool automatically", "fewer/smaller textures (NR-X002), share geometry and materials, `renderer.vramBudget` for a lower target", DOC_PERF)
+                   "memory pressure can cause paging or allocation failure; Nova does not lower resolution or shrink the geometry pool automatically", "check residency and shared allocations; changing a diagnostic budget will not reduce memory use", DOC_PERF)
     if st.get("bigTextures", 0) or st.get("textureMB", 0) > 1500:
         biggest = ", ".join(f"{n} {w}x{h} ({mb} MB)" for n, w, h, mb in st.get("biggest", []))
         hint = "make sure `assets.compressTextures` is not false (BC7 is 4x smaller; `compressTexture(tex)` for baked textures), "
         review.add("NR-X005", "warn", f"textures in the scene use about {st.get('textureMB', 0)} MB (largest: {biggest})", "textures still in RGBA8 or very large ones: a 4096x4096 map is ~85 MB uncompressed (~21 MB BC7) and every sampling pass reads it",
-                   hint + "downscale to 2048, share textures between materials, use r8 for masks/roughness", DOC_ASSETS)
+                   hint + "verify actual residency and reuse before changing resolution or formats", DOC_ASSETS)
 
 
 # ----------------------------------------------------------------------------------------------------------------------------------
@@ -716,6 +691,10 @@ def main(args):
         log(f"review: gpu p50 {m['gpu_ms_p50']:.2f} ms / p95 {m['gpu_ms_p95']:.2f} ms, game {m['game_ms_p50']:.2f} ms, render thread {m['cpu_ms_p50']:.2f} ms, "
             f"vram {m['vram_mb']} MB; top passes " + ", ".join(f"{n} {v}" for n, v in m["top_passes"][:3]))
     log(f"review: {counts['error']} error(s), {counts['warn']} warning(s), {counts['info']} note(s) in {time.time() - t0:.1f} s ({DOC_TOP})")
+    if "engine_failure" in m:
+        code = m["engine_failure"]["exit"]
+        return summary("review", "environment" if code == EXIT_ENV else "error", EXIT_ENV if code == EXIT_ENV else EXIT_ERROR,
+                       project=project.name, ran=False, counts=counts, findings=[f.as_dict() for f in review.findings], metrics=m)
     failed = strict and (counts["error"] or counts["warn"])
     return summary("review", "findings" if failed else "ok", EXIT_REVIEW if failed else 0, project=project.name, ran=ran, counts=counts,
                    findings=[f.as_dict() for f in review.findings], metrics=review.metrics)

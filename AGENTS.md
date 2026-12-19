@@ -56,7 +56,7 @@
 | `nova shots <项目> [--plan FILE]` / `nova look <图片或截图清单> [--ref 图]` | 固定机位成片、灰模和诊断数据；按区域测量、与参考图做统计对比。见 [标准机位与画质测量](docs/howto/shots-and-look.md) |
 | `nova brief <项目> <原话>` / `nova brief <项目> --check` / `nova explain <症状或指标>` | 从一句需求生成视觉简报并检查施工覆盖；从区域分数回查原因和复测办法。见 [视觉工作台](docs/look/README.md) |
 | `nova bench <项目> [runs=3] [frames=300] [windowed=1]` | 帧时间分布、各 pass GPU 耗时、显存；`windowed=1` 在真实窗口里运行并报告渲染帧率、显示帧率（帧生成）和 Reflex 延迟 |
-| `nova review <项目> [frames=120] [--strict] [--no-run]` | 评审：静态扫描 TS 和 nova.json，再无头运行 N 帧，读帧时间、各 pass 耗时、`accelStats`、显存、验证错误、日志警告和场景统计，报告慢和丑的地方：每条有 id、严重度（error/warn/info）、原因、可抄的修法和文档链接（上千个独立 Mesh、会变化的实例集没设 `traced = false`、没调 `applyQuality`/没有帧预算、4K 不用超分、没有天空和阴影、`Math.random`、每帧 `new Vector3`、大贴图、缺测试/黄金图/回放……）。退出码恒为 0，`--strict` 时有 error 或 warn 为 3；最后一行 JSON。见 `docs/howto/top-quality-and-performance.md` |
+| `nova review <项目> [frames=120] [--strict] [--no-run]` | 观察项目声明和运行实测，区分 `metrics.declared_render` 与 `metrics.renderer`。内置功能、档位、天空或阴影不是完成度标准。启动或运行失败返回 1，环境不足 4；完成检查后 `--strict` 才以警告或错误返回 3。见 `docs/howto/top-quality-and-performance.md` |
 | `nova cook <项目> [资源...] [scale=x]` | 把项目里的 glTF（以及源码里写到的 `bench:` 资源）烘焙进 `.nova/cache`；按内容哈希增量，无改动时只做哈希（约 10 ms）；最后一行 JSON 含每个文件的状态和验证发现 |
 | `nova package <项目> [--verify] [--soak 秒]` | 打包成可发行的文件夹（`data/game.pak`、预编译着色器、V8 代码缓存、图标版本信息、许可声明）；`--verify` 在干净环境里自检；`--soak` 浸泡测试。见 `docs/architecture/package.md` |
 | `nova crash symbolize <crash-*.txt> --pdb <文件或目录>` | 把打包版本的崩溃报告（模块+偏移）用 PDB 还原成函数名和源码行 |
@@ -75,7 +75,7 @@
 
 **三维场景（P4）**：`import { Scene, PerspectiveCamera, Renderer, Mesh, MeshStandardMaterial, DirectionalLight, ... } from "nova"`，写法与 Three.js 一致（也可以 `import * as THREE from "three"`，见示例 12）。接口演示：`examples/05-pbr-spheres`（材质、天空环境）、`07-shadows`（阴影）、`09-slang-material`（自己写 Slang 材质 `SlangMaterial`，含透明）、`16-custom-pass`（自己的后处理 pass）、`14-material-gallery`。渲染器每帧 `renderer.render(scene, camera)`（或 `renderer.setAnimationLoop`）。管线细节见 `docs/architecture/render.md`，与 Three.js 的差异见 `docs/api/three-differences.md`。光照用物理单位（方向光默认 3 勒克斯，点光和聚光灯是坎德拉）；没有 `scene.background` 时背景是黑色；方向光和聚光灯照向 `target`（默认在原点）。
 
-**超分、帧生成、低延迟（P5）**：`nova run <项目> upscaler=auto|dlss|fsr|taa|off quality=dlaa|quality|balanced|performance|ultra framegen=off|2x|3x|4x reflex=on|off`（也可以写在 nova.json 的 `render`）。引擎默认是自研 TAA，不加载 Streamline（默认三维模板显式固定为 TAA，其他路径与超分由项目选择，能力不足报告错误）。DLSS、帧生成、Reflex 只在窗口模式、NVIDIA 显卡上有；FSR 3.1 在任何 D3D12 显卡上。渲染器有 `renderer.ui`（界面层，帧生成会把它与场景分开处理）和 `renderer.frameBudget`（动态分辨率）。示例 `17-upscaling-hud`、`18-dynamic-resolution`；设计见 `docs/decisions/0008-p5-upscaling.md`。`nova doctor` 报告 Streamline 各功能。
+**超分、帧生成、低延迟（P5）**：`nova run <项目> upscaler=auto|dlss|fsr|taa|off quality=dlaa|quality|balanced|performance|ultra framegen=off|2x|3x|4x reflex=on|off`（也可以写在 nova.json 的 `render`）。引擎默认是自研 TAA，不加载 Streamline（`upscaler=auto` 也固定为 TAA；其他路径与超分由项目显式选择，能力不足报告错误，见 ADR 0097）。DLSS、帧生成、Reflex 只在窗口模式、NVIDIA 显卡上有；FSR 3.1 在任何 D3D12 显卡上。渲染器有 `renderer.ui`（界面层，帧生成会把它与场景分开处理）和 `renderer.frameBudget`（动态分辨率）。示例 `17-upscaling-hud`、`18-dynamic-resolution`；设计见 `docs/decisions/0008-p5-upscaling.md`。`nova doctor` 报告 Streamline 各功能。
 
 **玩法系统（P6）**：`import { Physics, Character, NavMesh, Crowd, Animator, GLTFLoader, UI, AudioSystem, SaveGames, DebugView, sim, random } from "nova"`。
 - 项目自行选择玩法与代码结构。可单独测试规则与输入回放。
@@ -107,7 +107,7 @@
 
 **混合光追（P9）**：`nova run <项目> mode=hybrid [denoiser=auto|rr|nrd]`，或 nova.json 的 `"render": { "mode": "hybrid", "denoiser": "nrd" }`。需要 DXR 1.1；设备不支持时以 NV-RENDER-0001 失败，不静默回退光栅。
 - **管线**：可见度缓冲 → resolve 把漫反射/镜面信号和引导缓冲写出 → 降噪 → 合成（`漫反射×反照率 + 镜面×F + 自发光`）→ 前向。光追做：太阳和局部灯阴影（`castShadow` 的灯没有数量上限，每像素 4 条射线按贡献抽样，ADR 0028；无光追的光栅没有局部灯阴影）、光泽反射（粗糙度 < 1；多次反射：命中点是镜面/金属时光线继续，镜面套镜面最多 `renderer.reflectionBounces` 段，Q8，ADR 0030）、一次漫反射反弹（`renderer.rayTracedGi`，默认开）、RTAO（`renderer.ao.enabled` 且关闭光追 GI 时）、ReSTIR DI。
-- **降噪**：`renderer.denoiser`：`"auto"`（默认：窗口 + DLSS + RTX 时用 **DLSS 光线重建**，否则 **NRD** REBLUR）、`"rr"`、`"nrd"`。无头运行没有 DLSS，只有 NRD 路径。
+- **降噪**：`renderer.denoiser`：`"auto"`（固定为 **NRD** REBLUR，不根据 GPU 选择）、`"rr"`、`"nrd"`。`rr` 需要窗口、DLSS 和光线重建支持，不可用会失败，不会改用 NRD。
 - **大量小灯**：`new LightCloud(count, { range, radius })`，`set(i, x, y, z, r, g, b)`（颜色已乘以强度）后 `markDirty()`，`scene.add(cloud)`；10 万盏、范围 3 m 能跑 60 fps。**自发光网格**（`emissive` 非零、`emissiveIntensity`）的三角形自动成为 ReSTIR 的光源。设置面 `renderer.restir`（候选数、空间半径、时间历史上限…）。
 - **光栅模式可以单开光追功能**：`renderer.rayTracedReflections`（默认开）、`renderer.rayTracedShadows`、`renderer.gi.enabled`、`renderer.ssr.enabled` 各自独立。示例 `33-rt-reflections`。
 - **加速结构**：TLAS 实例布局不变时原地更新，蒙皮/形变网格每帧 refit，静态场景稳态零开销；`renderer.accelStats` 读取最近一帧的工作量。

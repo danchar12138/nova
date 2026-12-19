@@ -28,7 +28,7 @@
    ```
 
    脚本里 `renderer.mode = "pt"`。
-3. 降噪器（hybrid 和 pt 用）：`denoiser=auto|rr|nrd`，nova.json 键同名，运行时 `nova ctl set render.denoiser=nrd`。`auto` = 窗口 + DLSS + RTX 用 DLSS RR，否则 NRD。请求 `rr` 但条件不满足时日志出现 `NV-RENDER-0004: denoiser=rr needs DLSS on an RTX GPU; using NRD`。
+3. hybrid 和 pt 用 `denoiser=auto|rr|nrd`，nova.json 键同名，运行时 `nova ctl set render.denoiser=nrd`。`auto` 固定 NRD。`rr` 需要 `upscaler=dlss` 和光线重建支持；条件不足时启动退出 4 或运行时拒绝更改（`NV-RENDER-0004`）。
 4. 辐射缓存：`renderer.radianceCache.enabled`（默认开，pt 与 hybrid；ctl `render.radianceCache`）、`cellSize`（0.2 m）、`lodDistance`（12 m）、`capacity`（2^20 项 = 40 MB）；画质度量套件 `python tools/nova_tools/quality_suite.py`（`bench/scenes/q-gi`）。
 5. 路径追踪参数：`renderer.pt.bounces`（默认 3，范围 1 到 16 经 ctl）、`renderer.pt.accumulate`（默认开）、`accumulateAfter`（48 帧）。nova.json：`ptBounces`、`ptAccumulate`、`ptAccumulateAfter`。`nova ctl set render.pt.bounces=5`。
 5b. 镜子、铬球、金属地板里的反射（Q8，ADR 0030）：hybrid 和带光追反射的 raster 里，反射射线命中光滑表面会继续（镜面套镜面），段数 `renderer.reflectionBounces`（默认 8；nova.json `render.reflectionBounces`；ctl `render.reflectionBounces`；0 回到旧的单次命中）。只有镜面/金属占大块画面的场景才有可见开销（1440p 实测 +2.5 到 +6.3 ms），预算紧时调到 2–3。焦散（太阳或灯经镜子、铬球、玻璃、水面网格聚到漫反射面的光）由光子图画（Q11，ADR 0033，见 5c）。度量：`python tools/nova_tools/quality_suite.py --scene mirror`（`bench/scenes/q-mirror`，`--flags rb0` 是旧行为）。
@@ -67,8 +67,8 @@
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | 请求 hybrid/pt 却是光栅 | 没有 DXR 1.1 | `nova doctor`；日志 `NV-RENDER-0001` |
-| hybrid 画面带噪、日志 `NV-RENDER-0004` | 降噪器调用失败（NRD 或 RR），显示未降噪图 | 看日志里的调用名和结果；试 `denoiser=nrd` |
-| `denoiser=rr` 无效 | 无头或非 RTX | 用 `nrd`，或去掉 `headless=1` 并加 `upscaler=dlss` |
+| hybrid 画面带噪、日志 `NV-RENDER-0004` | 降噪器调用失败，运行不能作为成功证据 | 看日志里的调用名和结果；试 `denoiser=nrd` |
+| `denoiser=rr` 被拒绝 | 无头或非 RTX | 用 `nrd`，或去掉 `headless=1` 并加 `upscaler=dlss` |
 | pt 永远不收敛 | 相机在动、灯在变、`pt.accumulate=false` | 固定相机；检查 `ptSamples` 是否一直被清零（pitfalls 44、61） |
 | `bounces=0` 之类异常 | `ptBounces` 必须 ≥ 1（pitfalls 63） | ctl 范围是 1 到 16 |
 | `render.debug` 报 `NV-CTL-0001` | 视图名不在列表里 | 用上面的名字 |

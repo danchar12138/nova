@@ -11,7 +11,7 @@
 
 ## 它在 nova 里做什么
 
-只做 **FSR 3.1 超分**（同分辨率的 `quality=dlaa` 也走这里，比例 1.0）。**不做 FSR 帧生成**（ADR 0008 第 4 条，需要自己的交换链代理和一块非 NVIDIA 显卡来验证）。用途：`upscaler=fsr`，或 `upscaler=auto` 在非 RTX 适配器上（以及 DLSS 不可用时）的选择。FSR 路径不需要 Streamline；在 NVIDIA 卡上它也能跑，黄金图 `examples/05-pbr-spheres/golden/fsr.png` 就是在 N 卡上生成的。真实的非 NVIDIA 硬件上的运行验证是"待设备"（`docs/acceptance/P05-notes.md`，P5-6），所以 AMD/Intel 显卡上的行为**未验证**。
+只做 **FSR 3.1 超分**（同分辨率的 `quality=dlaa` 也走这里，比例 1.0）。**不做 FSR 帧生成**（ADR 0008 第 4 条，需要自己的交换链代理和一块非 NVIDIA 显卡来验证）。用途：显式要求 `upscaler=fsr`。FSR 路径不需要 Streamline；在 NVIDIA 卡上它也能跑，黄金图 `examples/05-pbr-spheres/golden/fsr.png` 就是在 N 卡上生成的。真实的非 NVIDIA 硬件上的运行验证是"待设备"（`docs/acceptance/P05-notes.md`，P5-6），所以 AMD/Intel 显卡上的行为**未验证**。
 
 ## 引擎怎么接它
 
@@ -19,7 +19,7 @@
 
 | 步骤 | 真实函数 | ffx-api |
 |---|---|---|
-| 选择 | `Upscaling::attach`：`wantsFsr = upscaler ∈ {auto, fsr}` 且 `effective_ != "dlss"` 时 `Fsr::create(exeDir, device)`，成功则 `effective_="fsr"`；显式 `upscaler=fsr` 失败时记 `NV-UPSCALE-0003` 并退回 TAA | — |
+| 选择 | `Upscaling::attach` 只在 `upscaler=fsr` 时调用 `Fsr::create`；失败记 `NV-UPSCALE-0003`，退出 4，不换后端 | — |
 | 加载 | `Fsr::create`：`LoadLibraryExW(amd_fidelityfx_loader_dx12.dll, LOAD_WITH_ALTERED_SEARCH_PATH)`，缺失返回 `NV-UPSCALE-0001` | `GetProcAddress` 取 `ffxCreateContext`、`ffxDestroyContext`、`ffxDispatch`（类型 `PfnFfxCreateContext/DestroyContext/Dispatch`，`ffx_api.h`）。**不链接**；`ffx_api_loader.h` 没被使用 |
 | 建上下文 | 第一次 `dispatch` 时惰性创建；输出尺寸变化则 `destroy()`（先 `device->waitIdle()`）再建 | `ffxCreateContextDescUpscale`（`header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE`）经 `header.pNext` 链上 `ffxCreateBackendDX12Desc{device}`；`maxRenderSize = maxUpscaleSize = 输出尺寸`；`fpMessage`：error 级转 `NV-UPSCALE-0002` warn，其余 debug |
 | 每帧 | `cmd->setTextureState(color/depth/motion → ShaderResource, output → UnorderedAccess)`+`commitBarriers()`，再 dispatch；之后 GPU 层 `clearState()` | `ffxDispatchDescUpscale`（`FFX_API_DISPATCH_DESC_TYPE_UPSCALE`）→ `ffxDispatch`；资源用 `ffxApiGetResourceDX12(res, FFX_API_RESOURCE_STATE_COMPUTE_READ)`，输出 `FFX_API_RESOURCE_STATE_UNORDERED_ACCESS` + `FFX_API_RESOURCE_USAGE_UAV` |
@@ -31,7 +31,7 @@
 
 | 位置 | 键 | 默认 | 效果 |
 |---|---|---|---|
-| `nova run` / nova.json `render.upscaler` | `upscaler=fsr` 或 `auto` | `taa` | 见上；`auto` 在 NVIDIA RTX 上选 DLSS，其余选 FSR |
+| `nova run` / nova.json `render.upscaler` | `upscaler=fsr` | `taa` | `auto` 固定 TAA（ADR 0097） |
 | 同上 | `quality=dlaa\|quality\|balanced\|performance\|ultra` | `quality` | 每维缩放比：dlaa 1.0、quality 1.5、balanced 1.7、performance 2.0、ultra 3.0。比例写了两处，必须同步：C++ `Fsr::ratio`（另有 `UltraQuality` 1.3，`quality=` 不暴露）和 TS `FSR_SCALE`（`renderer.ts`） |
 | `nova run` | `framegen=` | `off` | FSR 路径下只有 NVIDIA 卡上的 DLSS-G 能帧生成：`fsr.frame` 处理器在 `frameGeneration_ > 1` 时再调 `Streamline::record`（`upscale=false`）给 DLSS-G 提供常量和标记 |
 | TS | `renderer.quality`、`renderer.frameBudget`、`minRenderScale` | — | 改质量/动态分辨率会改渲染尺寸；FSR 上下文以输出尺寸为最大渲染尺寸，所以动态分辨率不重建上下文，只有输出尺寸变才重建 |
@@ -56,7 +56,7 @@
 | `NV-UPSCALE-0001`："cannot load ...amd_fidelityfx_loader_dx12.dll: FSR is not available" | 两个 DLL 不在 exe 旁 | `nova build` 的 `nova_copy_fidelityfx` 会复制；检查 `third_party/_downloads/fidelityfx/bin/`，缺则 `nova fetch` |
 | `NV-UPSCALE-0001`："does not export the ffx-api entry points" | loader DLL 版本太旧或不是 ffx-api 版本 | 用 `downloads.json` 锁定的那一对 DLL，不要换成驱动/游戏自带的 |
 | `NV-UPSCALE-0002`："FidelityFX context creation failed (ffx return code N)" | N 对照 `FFX_API_RETURN_*`：4（无提供者）通常是 `amd_fidelityfx_upscaler_dx12.dll` 没找到 | 两个 DLL 必须同目录；6 检查尺寸是否为 0 |
-| `NV-UPSCALE-0002`："dispatch failed" 每帧重复 | 资源缺失（color/depth/motion/output 任一为空）或状态不对（pitfalls #24：FFX 写原生命令，之后 NVRHI 状态缓存失效） | 日志只报前 5 次再每 300 次一条；确认调用前 `setTextureState`+`commitBarriers`，调用后 `clearState()` |
+| `NV-UPSCALE-0002`："dispatch failed" | 资源缺失（color/depth/motion/output 任一为空）或状态不对（pitfalls #24：FFX 写原生命令，之后 NVRHI 状态缓存失效） | 原生调用返回失败时运行退出 1；确认调用前 `setTextureState`+`commitBarriers`，调用后 `clearState()` |
 | 画面发糊/拖影 | 运动矢量尺度错（引擎是 uv 空间，所以 `motionVectorScale = 渲染尺寸`）、`reset` 没在镜头切换时置位、反向深度标志与 near/far 约定不一致 | 对照上面固定参数；镜头瞬移后调用 `renderer.resetTemporal()` |
 | 改了 `quality` 的缩放比但渲染尺寸没变 | 比例分别写在 C++ `Fsr::ratio` 与 TS `FSR_SCALE`，只改了一处 | 两处同时改；FSR 渲染尺寸由 TS 的 `computeScale` 用 `FSR_SCALE` 算，不问 DLL |
 | 非 NVIDIA 机器上 FSR 结果"不对" | 没有真实非 NVIDIA 设备验证过（P5-6 待设备） | 报告时写"未验证"，不要用 WARP 代替（ADR 0008 第 10 条） |

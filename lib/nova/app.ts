@@ -151,7 +151,7 @@ const renderHost = ((native as unknown as { config?: { render?: Record<string, u
  */
 export const renderConfig: {
     readonly upscaler: UpscalerName; readonly quality: UpscalerQuality; readonly frameGeneration: number; readonly reflex: boolean;
-    /** True when DLSS ray reconstruction can run (an RTX GPU with DLSS running): the hybrid renderer then lets it denoise instead of NRD. */
+    /** True when DLSS ray reconstruction can run (an RTX GPU with DLSS running): request denoiser="rr" to use it. */
     readonly rayReconstruction: boolean;
     /** `mode=` (raster, reference, pt, hybrid), `spp=` and `spf=` of the run, and nova.json's "render" section as written (`extra`). */
     readonly mode: string; readonly spp: number; readonly spf: number;

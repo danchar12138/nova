@@ -110,7 +110,7 @@ const FSR_SCALE: Record<UpscalerQuality, number> = { dlaa: 1, quality: 1 / 1.5, 
 export interface RendererOptions {
     /**
      * Upscaler to use. The engine decides what is available at startup (`upscaler=` / nova.json "render", see {@link renderConfig});
-     * this can only pick a simpler one ("taa" or "off" for this renderer even when DLSS runs). Default: what the engine resolved.
+     * use that backend or explicitly choose "taa" or "off". Unavailable requests throw NV-UPSCALE-0003.
      */
     upscaler?: Upscaler;
     /** Quality preset when an upscaler runs. Default: `renderConfig.quality`. */
@@ -490,19 +490,24 @@ export class Renderer {
     private hybridTargets: HybridTargets | null = null;
     private hybridReset = true;
     private hybridViewInv = new Float32Array(16);
-    private rrWarned = false;
+    private denoiserName: "auto" | "rr" | "nrd" = "auto";
     /**
-     * Which denoiser the hybrid renderer uses: "auto" (DLSS ray reconstruction when DLSS runs on an RTX GPU, else NVIDIA NRD), "rr" or "nrd".
-     * nova.json: "render": { "denoiser": "nrd" }.
+     * Hybrid/pt denoiser policy. "auto" always means NRD. Explicit "rr" needs an active DLSS backend and RR support;
+     * otherwise assignment throws NV-RENDER-0004 without changing the previous selection.
+     * @example
+     * renderer.denoiser = "nrd";
      */
-    denoiser: "auto" | "rr" | "nrd" = (renderConfig.extra.denoiser as "auto" | "rr" | "nrd" | undefined) ?? "auto";
-    /** True when this frame's noisy lighting goes to DLSS ray reconstruction (the upscale pass) instead of NRD. */
-    private get rayReconstruction(): boolean {
-        if (!this.hybridLike || this.denoiser === "nrd") return false;
-        const ok = this.upscalerName === "dlss" && renderConfig.rayReconstruction;
-        if (!ok && this.denoiser === "rr" && !this.rrWarned) { this.rrWarned = true; console.error("NV-RENDER-0004: denoiser=rr needs DLSS on an RTX GPU; using NRD"); }
-        return ok;
+    get denoiser(): "auto" | "rr" | "nrd" { return this.denoiserName; }
+    set denoiser(value: "auto" | "rr" | "nrd") {
+        if (value !== "auto" && value !== "rr" && value !== "nrd") throw new NovaError("NV-RENDER-0004", "expected auto, rr or nrd");
+        if (value === "rr" && (this.upscalerName !== "dlss" || !renderConfig.rayReconstruction)) {
+            throw new NovaError("NV-RENDER-0004", "denoiser=rr requires active DLSS with ray reconstruction support");
+        }
+        if (this.denoiserName === value) return;
+        this.denoiserName = value;
+        this.hybridReset = this.taaReset = true;
     }
+    private get rayReconstruction(): boolean { return this.hybridLike && this.denoiserName === "rr"; }
     private rtaoActive = false;
     private rtGiActive = false;
     /** Hybrid mode: one ray traced diffuse bounce per pixel and frame (denoised) instead of the probe grid alone. Default on. */
@@ -525,8 +530,6 @@ export class Renderer {
     private resolveParams: Record<string, unknown> | null = null;
 
     constructor(options: RendererOptions = {}) {
-        // The first renderer is reachable from `nova ctl eval` and the acceptance checks as `__novaRenderer` (diagnostics only).
-        (globalThis as { __novaRenderer?: Renderer }).__novaRenderer ??= this;
         if (renderConfig.mode === "reference") {
             if (ReferenceTracer.supported) this.modeName = "reference";
             else throw new NovaError("NV-RENDER-0001", "mode=reference needs a GPU with DXR 1.1 ray queries; rendering will not fall back to raster mode (run `nova doctor`)");
@@ -540,11 +543,15 @@ export class Renderer {
         this.renderHeight = this.height;
         this.hdrOutput = display.hdr;
         const requested = options.upscaler ?? renderConfig.upscaler;
-        // A renderer can use a simpler upscaler than the engine resolved, never a better one.
-        this.upscalerName = requested === renderConfig.upscaler || requested === "taa" || requested === "off" ? requested : renderConfig.upscaler;
+        if (requested !== renderConfig.upscaler && requested !== "taa" && requested !== "off") {
+            throw new NovaError("NV-UPSCALE-0003", `upscaler=${requested} was not initialized at startup (active: ${renderConfig.upscaler})`);
+        }
+        this.upscalerName = requested;
+        this.denoiser = (renderConfig.extra.denoiser as "auto" | "rr" | "nrd" | undefined) ?? "auto";
         if (this.upscalerName === "off") this.antialiasing = "none";
         this.qualityName = options.quality ?? renderConfig.quality;
         this.scale = this.computeScale();
+        if (requested === "dlss" && this.qualityName !== renderConfig.quality) this.setDlssQuality(this.qualityName);
         this.updateRenderSize();
         this.createPipelines();
         this.createTargets();
@@ -585,6 +592,7 @@ export class Renderer {
             if (this.canvasHdr) this.graph.present(this.canvasHdr);
         }
         // The first renderer (the one `nova ctl` reaches as `__novaRenderer`) exposes its settings as parameters: `nova ctl set render.mode=pt`.
+        (globalThis as { __novaRenderer?: Renderer }).__novaRenderer ??= this;
         if ((globalThis as { __novaRenderer?: Renderer }).__novaRenderer === this) this.stopParams = registerRenderParams(this.paramBindings());
     }
 
@@ -669,23 +677,27 @@ export class Renderer {
     /** Resizes the render targets. */
     resize(width: number, height: number): void {
         if (width === this.width && height === this.height) return;
+        const scale = this.computeScale(this.qualityName, width, height);
         this.width = width;
         this.height = height;
         this.disposeRenderTargets();
         this.canvas.dispose(); this.canvasHdr?.dispose(); this.hudless?.dispose(); this.hudlessHdr?.dispose(); this.hudless = this.hudlessHdr = null; this.taaTextures.forEach((t) => t.dispose());
-        this.scale = this.computeScale();
+        this.scale = scale;
         this.updateRenderSize();
         this.createTargets();
         this.rebuildPresent();
     }
 
     /**
-     * Fraction of the output resolution the scene is rendered at (0.25 to 1). Below 1 the temporal pass upsamples to the output size
+     * Fraction of the output resolution the scene is rendered at (0.25 to 1, exactly 1 in reference mode). Below 1 the temporal pass upsamples to the output size
      * (TAAU) and textures are sampled with a matching mip bias. Changing it reallocates the render-resolution targets only.
      */
     get renderScale(): number { return this.scale; }
     set renderScale(value: number) {
-        const v = Math.min(1, Math.max(0.25, value));
+        if (!Number.isFinite(value) || value < 0.25 || value > 1 || (this.modeName === "reference" && value !== 1)) {
+            throw new NovaError("NV-UPSCALE-0003", "renderScale must be 0.25..1 and exactly 1 in reference mode");
+        }
+        const v = value;
         if (v === this.scale) return;
         this.scale = v;
         this.disposeRenderTargets();
@@ -694,7 +706,7 @@ export class Renderer {
     }
 
     /**
-     * Dynamic resolution: the GPU frame time (milliseconds) the renderer aims for. While it is above zero the renderer measures the GPU time of
+     * Dynamic resolution (suspended in reference mode): the GPU frame time (milliseconds) the renderer aims for. While it is above zero the renderer measures the GPU time of
      * the frames it renders and moves {@link renderScale} (in steps of 1/64, between {@link minRenderScale} and 1) so that the frame stays at
      * about 97.5% of the budget: below the budget it renders sharper, above it renders fewer pixels. The upscaler fills in the rest. 0 = off.
      * Settles within about a dozen frames after the load changes; the render targets are reallocated at each step.
@@ -746,7 +758,7 @@ export class Renderer {
     private dynLastFrame = 0;
 
     private updateDynamicResolution(): void {
-        if (this.budgetMs <= 0 || (this.frameIndex & 1) !== 0) return;
+        if (this.modeName === "reference" || this.budgetMs <= 0 || (this.frameIndex & 1) !== 0) return;
         const timing = nativeService("gpu.timing", {});
         const frame = timing.frame as number, ms = timing.gpuMs as number;
         if (!(ms > 0) || frame === this.dynLastFrame) return;
@@ -802,13 +814,17 @@ export class Renderer {
         if (value === "reference" && !ReferenceTracer.supported) {
             throw new NovaError("NV-RENDER-0001", "renderer.mode = \"reference\" needs a GPU with DXR 1.1 ray queries; this one has none (run `nova doctor`)");
         }
+        if (value !== "raster" && value !== "hybrid" && value !== "pt" && value !== "reference") {
+            throw new NovaError("NV-RENDER-0001", `unknown renderer mode: ${value}`);
+        }
+        const scale = this.computeScale(this.qualityName, this.width, this.height, value);
         this.modeName = value;
         if (value !== "reference") { this.refTracer?.dispose(); this.refTracer = null; }
         if (value !== "hybrid" && value !== "pt") { this.hybridTargets?.dispose(); this.hybridTargets = null; }
         if (value !== "pt") this.ptAccum.dispose();
         if (value !== "pt" && value !== "hybrid") { this.radianceCache.dispose(); this.restirGi.dispose(); }
         this.hybridReset = true;
-        this.renderScale = this.computeScale();
+        this.renderScale = scale;
         this.taaReset = true;
     }
 
@@ -832,19 +848,31 @@ export class Renderer {
     get quality(): UpscalerQuality { return this.qualityName; }
     set quality(value: UpscalerQuality) {
         if (value === this.qualityName) return;
+        const scale = this.computeScale(value);
+        if (this.upscalerName === "dlss") this.setDlssQuality(value);
         this.qualityName = value;
-        if (this.upscalerName === "dlss") nativeService("upscaler", { op: "set", quality: value });
-        this.renderScale = this.computeScale();
+        this.renderScale = scale;
+    }
+
+    private setDlssQuality(quality: UpscalerQuality): void {
+        const reply = nativeService("upscaler", { op: "set", quality });
+        if (reply.quality !== quality) throw new NovaError("NV-UPSCALE-0003", String(reply.message ?? "DLSS quality was not applied"));
+        (renderConfig as { quality: UpscalerQuality }).quality = quality;
     }
 
     /**
-     * Frames the display shows per rendered frame with DLSS frame generation: 1 = off, 2 = 2x, up to 4 = multi frame generation (RTX 50).
-     * Values above what the GPU supports are lowered; the engine logs why.
+     * Requested display frames per rendered frame: integer 1 (off) to 4. Invalid or unavailable requests throw
+     * NV-UPSCALE-0003. A hardware limit discovered after presentation fails the run instead of lowering the multiplier.
+     * @example
+     * renderer.frameGeneration = 1;
      */
     get frameGeneration(): number { return renderConfig.frameGeneration; }
     set frameGeneration(frames: number) {
         const reply = nativeService("upscaler", { op: "set", frameGeneration: frames });
-        (renderConfig as { frameGeneration: number }).frameGeneration = (reply.frameGeneration as number) ?? 1;
+        if (reply.error || reply.frameGeneration !== frames) {
+            throw new NovaError("NV-UPSCALE-0003", String(reply.message ?? "frame generation was not applied"));
+        }
+        Object.assign(renderConfig, { frameGeneration: frames, reflex: reply.reflex });
     }
 
     /**
@@ -868,13 +896,16 @@ export class Renderer {
     }
 
     /** Render scale the current upscaler and quality ask for at the current output size. */
-    private computeScale(): number {
-        if (this.modeName === "reference") return 1;
-        if (this.upscalerName === "off" || this.upscalerName === "taa" || this.qualityName === "dlaa") return 1;
-        if (this.upscalerName === "fsr") return FSR_SCALE[this.qualityName];
-        const reply = nativeService("upscaler", { op: "optimal", quality: this.qualityName, width: this.width, height: this.height });
-        const w = reply.width as number | undefined;
-        return w && this.width > 0 ? Math.min(1, w / this.width) : 1;
+    private computeScale(quality = this.qualityName, width = this.width, height = this.height, mode = this.modeName): number {
+        if (!Object.prototype.hasOwnProperty.call(FSR_SCALE, quality)) throw new NovaError("NV-UPSCALE-0003", `unknown quality: ${quality}`);
+        if (mode === "reference" || this.upscalerName === "off" || this.upscalerName === "taa" || quality === "dlaa") return 1;
+        if (this.upscalerName === "fsr") return FSR_SCALE[quality];
+        const reply = nativeService("upscaler", { op: "optimal", quality, width, height });
+        const w = reply.width as number, h = reply.height as number;
+        if (!(w >= width / 4 && h >= height / 4 && w <= width && h <= height)) {
+            throw new NovaError("NV-UPSCALE-0003", String(reply.message ?? "invalid DLSS render size"));
+        }
+        return w / width;
     }
 
     /** True when the temporal pass produces an image larger than the one that was rendered. */
@@ -906,6 +937,9 @@ export class Renderer {
     /** Renders `scene` as seen by `camera` and presents the result. */
     render(scene: Scene, camera: Camera): void {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
+        if (this.modeName !== "reference" && this.upscalerName === "dlss" && this.qualityName !== renderConfig.quality) {
+            throw new NovaError("NV-UPSCALE-0003", "DLSS quality is shared; synchronize renderers before rendering");
+        }
         this.updateDynamicResolution();   // before anything of this frame is recorded: reallocated targets must not be used by commands already recorded
         if (this.lookData && (this.modeName !== "raster" || this.upscaling || this.hdrOutput)) {
             throw new NovaError("NV-RENDER-0001", "look data needs SDR raster at output resolution");
@@ -922,6 +956,8 @@ export class Renderer {
         this.disposed = true;
         this.stopParams?.();
         this.stopParams = null;
+        const host = globalThis as { __novaRenderer?: Renderer };
+        if (host.__novaRenderer === this) delete host.__novaRenderer;
         this.setAnimationLoop(null);
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
         this.refTracer?.dispose();

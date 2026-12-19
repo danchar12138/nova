@@ -151,11 +151,25 @@ Result<void> loadProjectFile(const std::filesystem::path& file, RunOptions& opti
             if (r.contains("frameGeneration") && !parseFrameGeneration(r["frameGeneration"].get<std::string>(), options.frameGeneration)) {
                 return makeError(err::APP_2, "render.frameGeneration in nova.json must be off, 2x, 3x or 4x");
             }
-            if (r.contains("mode")) options.renderMode = r["mode"].get<std::string>();
+            if (r.contains("mode")) {
+                const auto& v = r["mode"];
+                if (v != "raster" && v != "reference" && v != "pt" && v != "hybrid") return makeError(err::APP_2, "render.mode must be raster, reference, pt or hybrid");
+                options.renderMode = v.get<std::string>();
+            }
             options.spp = r.value("spp", options.spp);
             options.spf = r.value("spf", options.spf);
             options.renderSection = r.dump();
-            if (r.contains("reflex")) options.reflex = r["reflex"].is_boolean() ? r["reflex"].get<bool>() : r["reflex"].get<std::string>() == "on";
+            if (r.contains("denoiser")) {
+                const auto& v = r["denoiser"];
+                if (v != "auto" && v != "rr" && v != "nrd") return makeError(err::APP_2, "render.denoiser must be auto, rr or nrd");
+                options.denoiser = v.get<std::string>();
+            }
+            if (r.contains("reflex")) {
+                const auto& v = r["reflex"];
+                if (!v.is_boolean() && v != "on" && v != "off") return makeError(err::APP_2, "render.reflex must be boolean, on or off");
+                options.reflex = v == true || v == "on";
+                options.reflexExplicit = true;
+            }
             if (r.contains("hdr")) {
                 std::string hdr = r["hdr"].get<std::string>();
                 options.hdr = hdr == "on" ? HdrMode::On : hdr == "off" ? HdrMode::Off : hdr == "pq" ? HdrMode::Pq : HdrMode::Auto;
@@ -287,6 +301,7 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
         } else if (key == "reflex") {
             if (value != "on" && value != "off") return usage("reflex must be on or off");
             options.reflex = value == "on";
+            options.reflexExplicit = true;
         } else if (key == "vsync") {
             if (!parseBool(value, flag)) return usage("vsync must be 0 or 1");
             options.vsync = flag;
@@ -374,6 +389,9 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
     }
     if (options.autoshot != 0 && options.frames != 0 && options.frames < options.autoshot) {
         return usage("frames must be >= autoshot");
+    }
+    if (options.frameGeneration > 1 && options.reflexExplicit && !options.reflex) {
+        return usage("frame generation requires Reflex; remove reflex=off or explicitly disable frame generation");
     }
     return options;
 }

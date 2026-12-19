@@ -67,8 +67,16 @@ export class Param<T extends number | boolean | string> {
                 throw new NovaError("NV-CTL-0001", `param '${this.name}' must be between ${min ?? "-inf"} and ${max ?? "inf"}, got ${next}`);
             }
         }
+        const previous = this.current;
         this.current = next as T;
-        for (const listener of [...this.listeners]) listener(this.current);
+        try {
+            for (const listener of [...this.listeners]) listener(this.current);
+        } catch (error) {
+            // A binding can reject an otherwise well-typed request (e.g. unsupported hardware).
+            // Restore the reported value; arbitrary side effects of other listeners cannot be undone.
+            this.current = previous;
+            throw error;
+        }
     }
 }
 

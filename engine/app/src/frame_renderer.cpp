@@ -155,7 +155,10 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
 
     if (swapChain_) {
         NOVA_ZONE("present");
-        if (sl) sl->marker(render::Streamline::Marker::PresentStart, packet.frame);
+        if (sl) {
+            sl->preparePresent();
+            sl->marker(render::Streamline::Marker::PresentStart, packet.frame);
+        }
         if (auto r = swapChain_->present(desc_.vsync); !r) {
             return r;
         }

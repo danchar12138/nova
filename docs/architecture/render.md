@@ -50,10 +50,10 @@
 | `taa`（默认） | 自研 TAA，原生分辨率；`renderScale < 1` 时同时升采样（TAAU，`taa.slang`） |
 | `dlss` | Streamline DLSS 超分，`quality=dlaa/quality/balanced/performance/ultra`，渲染分辨率由驱动给出 |
 | `fsr` | FidelityFX FSR 3.1 超分（任何 D3D12 显卡），比例 1/1.5、1/1.7、1/2、1/3 |
-| `auto` | NVIDIA RTX → DLSS，其他 → FSR，否则 TAA |
+| `auto` | 固定为 TAA，显式要求其他后端不回退（ADR 0097） |
 | `off` | 不抗锯齿 |
 
-`framegen=2x/3x/4x` 需要 DLSS-G（RTX 40 起 2 倍，RTX 50 起最多 4 倍），`reflex=on` 打开 Reflex 打点和低延迟睡眠；帧生成自动要求 Reflex。配置面在 `nova run` 参数和 nova.json 的 `render`（`upscaler`、`quality`、`frameGeneration`、`reflex`），脚本里读 `renderConfig`，渲染器上有 `upscaler`、`quality`、`frameGeneration`、`renderScale` 属性。Streamline 只在非无头、NVIDIA、且请求了 dlss/auto/帧生成/Reflex 时加载。
+`framegen=2x/3x/4x` 需要 DLSS-G（RTX 40 起 2 倍，当前引擎最大请求为 4 倍），`reflex=on` 打开 Reflex 打点和低延迟睡眠；帧生成自动要求 Reflex。配置面在 `nova run` 参数和 nova.json 的 `render`（`upscaler`、`quality`、`frameGeneration`、`reflex`），脚本里读 `renderConfig`，渲染器上有 `upscaler`、`quality`、`frameGeneration`、`renderScale` 属性。Streamline 只在非无头、NVIDIA、且请求了 dlss/帧生成/Reflex 时加载。
 
 一帧里升采样器占的位置是原来的 `taa` pass（图里叫 `upscale`）。DLSS 和 FSR 由原生命令 `streamline.frame` / `fsr.frame` 执行（`engine/app/src/upscaling.cpp`，抖动、预曝光、相机矩阵和资源由渲染器在 `packUpscalerConstants` 里打包）；帧生成还需要深度和运动矢量的标记，不论升采样器是谁都会提交。
 
@@ -105,7 +105,7 @@
 | 光追光照 | `resolve.slang`、`rtreflect.slang` | 太阳/局部灯阴影射线；GGX 可见法线采样的反射（粗糙度 < 1.01，命中点用直接光 + 缓存，光滑命中点继续成镜面链）；`traceDiffuseGi` 一条余弦射线（半径 `aoRadius`）得到一次反弹，替换 DDGI 的漫反射辐照；RTAO 是同一条射线只取遮挡。 |
 | ReSTIR DI | `restir.ts`、`restirdata.slang`、`restir_grid/a/b.slang` | 光源 = `LightCloud` 的点灯 + 自发光网格的三角形。相机居中的 64×32×64 格网（格 4 m，每格最多 96 盏灯）由原子操作填充；pass A：格内均匀抽候选、1 条阴影射线、与上一帧的 reservoir 做时间复用（解析运动矢量）；pass B：3 个空间邻居、最终阴影射线、着色成漫反射/镜面两张光照图。自己写而不是 RTXDI：格网把 10 万盏近程灯的候选成本限制在每格数十盏。 |
 | NRD | `nrd.cpp`、`nrd.h`、`hybrid.ts` | REBLUR_DIFFUSE_SPECULAR，DXIL 静态库经 NVRHI 运行（没有 NRI）；`nativePass "nrd.denoise"` 73 个值（尺寸、帧号、重置、抖动、W2V/V2C 矩阵及上一帧）。viewZ 向前为负，天空 1e30。 |
-| DLSS 光线重建 | `streamline.cpp`、`upscaling.cpp` | 把带噪的合成结果加引导（漫反射/镜面反照率、法线+粗糙度）交给 DLSS RR，跳过 NRD 与合成；窗口 + DLSS 时默认。 |
+| DLSS 光线重建 | `streamline.cpp`、`upscaling.cpp` | 把带噪的合成结果加引导（漫反射/镜面反照率、法线+粗糙度）交给 DLSS RR，跳过 NRD 与合成；需窗口 + DLSS，显式选择 `denoiser=rr`。 |
 | 加速结构 | `accel.ts`、`gpu.ts` | TLAS `allowUpdate`；实例布局不变时原地更新；形变（蒙皮/变形）网格的 BLAS 允许更新、每帧 refit；新网格才建 BLAS。没有 BLAS 压缩（nvrhi 的压缩依赖 RTXMU）。 |
 
 **bindless UAV 规则**：只通过堆索引使用的资源要有一次"touch"派发（`touch.slang` 管 SRV 状态，`hybrid_touch.slang` 用具名 RW 参数管 UAV 状态），否则 GPU 层不知道它们被用到。

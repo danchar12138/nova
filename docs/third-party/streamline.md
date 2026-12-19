@@ -13,10 +13,10 @@
 ## 它在 nova 里做什么
 
 - **DLSS 超分 / DLAA**（`sl_dlss.h`，特性 `kFeatureDLSS`）：把渲染分辨率的 HDR 颜色放大到显示分辨率，替换自研 TAA 的 pass。
-- **DLSS 光线重建 RR**（`sl_dlss_d.h`，`kFeatureDLSS_RR`）：混合/路径追踪模式下直接吃带噪合成结果 + 引导（漫反射/镜面反照率、法线+粗糙度），同时降噪和放大；`denoiser=auto` 在窗口 + DLSS + RTX 时的默认路径（ADR 0012 第 5 条）。
+- **DLSS 光线重建 RR**（`sl_dlss_d.h`，`kFeatureDLSS_RR`）：混合/路径追踪模式下直接吃带噪合成结果 + 引导（漫反射/镜面反照率、法线+粗糙度），同时降噪和放大；显式指定 `denoiser=rr`，`auto` 固定 NRD（ADR 0097）。
 - **DLSS 帧生成（多帧）**（`sl_dlss_g.h`，`kFeatureDLSS_G`）：2x 到 4x，RTX 50 才有 3x/4x；需要 HUD-less + UI 标记才能让界面不拖影。
 - **Reflex / PCL**（`sl_reflex.h`、`sl_pcl.h`）：低延迟睡眠和 6 种打点；帧生成强制要求。
-- 只在**窗口模式**、**NVIDIA 适配器**、且请求了 `upscaler=dlss|auto`、`framegen>1` 或 `reflex=on` 时才加载（`Upscaling::create`）。无头没有交换链，没有 Streamline，混合渲染退回 NRD。默认不加载（ADR 0008 第 1 条）。
+- 只在**窗口模式**、**NVIDIA 适配器**、且请求了 `upscaler=dlss`、`framegen>1` 或 `reflex=on` 时才加载（`Upscaling::create`）。无头没有交换链，没有 Streamline，显式请求相关能力会失败。默认不加载（ADR 0008 第 1 条）。
 
 ## 引擎怎么接它
 
@@ -38,11 +38,11 @@
 
 | 位置 | 键 | 默认 | 效果 |
 |---|---|---|---|
-| 命令行 `nova run` / nova.json `render` | `upscaler=auto\|dlss\|fsr\|taa\|off` | `taa` | `dlss` 要 NVIDIA RTX；不可用时记 `NV-UPSCALE-0003` 并退回（`auto`：RTX→DLSS，否则 FSR，否则 TAA） |
+| 命令行 `nova run` / nova.json `render` | `upscaler=auto\|dlss\|fsr\|taa\|off` | `taa` | `dlss` 要 NVIDIA RTX；不可用时记 `NV-UPSCALE-0003` 并拒绝启动（`auto` 固定 TAA） |
 | 同上 | `quality=dlaa\|quality\|balanced\|performance\|ultra` | `quality` | 映射 `eDLAA/eMaxQuality/eBalanced/eMaxPerformance/eUltraPerformance`；`eUltraQuality` 引擎没暴露；改它会改渲染分辨率（`optimalRenderSize`→`slDLSSGetOptimalSettings`） |
-| 同上 | `framegen=off\|2x\|3x\|4x`（nova.json `frameGeneration`） | `off` | 要 DLSS-G；GPU 上限 `numFramesToGenerateMax` 在首个呈现后才知道，超出时降档并记 `NV-UPSCALE-0003`；`>1` 自动打开 Reflex。引擎夹在 1–4（头文件允许更高） |
+| 同上 | `framegen=off\|2x\|3x\|4x`（nova.json `frameGeneration`） | `off` | 要 DLSS-G；GPU 上限 `numFramesToGenerateMax` 在首个呈现后才知道，超出时拒绝并记 `NV-UPSCALE-0003`；`>1` 要求 Reflex。仅接受 1–4，不钳制，不缩小报告的设备上限 |
 | 同上 | `reflex=on\|off` | `off` | `ReflexMode::eLowLatency`，`useMarkersToOptimize=true` |
-| 同上 | `denoiser=auto\|rr\|nrd` | `auto` | 混合/pt：`rr` 要 DLSS 在 RTX 上，否则记 `NV-RENDER-0004` 并改用 NRD；`ctl set render.denoiser=...` 同效 |
+| 同上 | `denoiser=auto\|rr\|nrd` | `auto` | 混合/pt：`rr` 要 DLSS 在 RTX 上，否则记 `NV-RENDER-0004` 并拒绝请求；`ctl set render.denoiser=...` 同效 |
 | TS | `renderer.quality` / `renderer.frameGeneration` / `renderer.ui` / `renderer.frameBudget` + `minRenderScale`（0.25–1，默认 0.5） | — | 运行时改质量/帧生成走 `nativeService("upscaler",{op:"set"})`；`renderer.ui = texture` 启用 HUD-less + UI 标记（rgba8unorm，sRGB，直通 alpha） |
 | 工具 | `nova.exe streamline [adapter=]`、`nova doctor` | — | JSON 列出 DLSS/帧生成/Reflex 是否支持及原因，和 4K 下各档渲染尺寸 |
 | 生成的 `nova bench windowed=1` | — | — | 报告 `render_fps`、`display_fps`（Streamline 的 `numFramesActuallyPresented`）、`os_present_fps`（DXGI PresentCount 复核） |
@@ -70,7 +70,7 @@
 | 现象 | 原因 | 办法 |
 |---|---|---|
 | 日志 "D3D or VK API hook activated without device" | 设备创建后第一个调用不是 `slSetD3DDevice`（pitfalls #23） | 检查 `DeviceDesc::onDeviceCreated` 是否被设置；不要在它之前对设备做任何调用 |
-| `NV-UPSCALE-0001` | `sl.interposer.dll` 不在 exe 旁、`slInit` 失败、或特性不被 GPU/驱动支持 | `nova.exe streamline` / `nova doctor` 看原因；帧生成需要硬件加速 GPU 调度（HWS，对应 `eErrorOSDisabledHWS`）；引擎退回自研 TAA |
+| `NV-UPSCALE-0001` | `sl.interposer.dll` 不在 exe 旁、`slInit` 失败、或特性不被 GPU/驱动支持 | `nova.exe streamline` / `nova doctor` 看原因；帧生成需要硬件加速 GPU 调度（HWS，对应 `eErrorOSDisabledHWS`）；不自动改用其他路径 |
 | `NV-UPSCALE-0002`（`slEvaluateFeature failed` / `slSetTagForFrame failed`） | 标记缺失、资源状态错、常量无效（`eErrorMissingConstants`、`eErrorMissingResourceState`） | 先看 `.nova/logs` 里 Streamline 自己的日志；确认 `record` 里 `setTextureState` 在 `slSetTagForFrame` 之前 |
 | 画面带 "do not distribute" 水印 | 用了 development 的 `nvngx_dlss*.dll`（pitfalls #25） | CMake `nova_copy_streamline` 总是把 `bin/production` 的 `nvngx_dlss/dlssg/dlssd.dll` 覆盖复制；手动拷贝时别用 development 的 NGX |
 | RR 输出黑图 | 法线+粗糙度打包时用了 `kBufferTypeNormals`（pitfalls #56） | 打包模式 `ePacked` 对应 `kBufferTypeNormalRoughness`；反照率分别是 `kBufferTypeAlbedo`/`kBufferTypeSpecularAlbedo` |

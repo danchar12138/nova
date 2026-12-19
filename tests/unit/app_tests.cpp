@@ -5,6 +5,7 @@
 #include <fstream>
 
 #include "nova/app/options.h"
+#include "nova/render/streamline.h"
 #include "nova/platform/adapter.h"
 
 using namespace nova;
@@ -178,4 +179,32 @@ TEST_CASE("graph timing preserves extension metadata and handles empty graphs") 
     CHECK(graphs[3]["gpu_ms_total"].is_null());
     CHECK_FALSE(graphs[3]["timing_available"].get<bool>());
     CHECK(graphs[4]["passes"][0].is_null());
+}
+
+TEST_CASE("graphics requests: explicit project and CLI settings are validated together") {
+    auto dir = makeProject("nova-test-exact-options", R"({"render":{"reflex":false,"denoiser":"rr"}})");
+    CHECK_FALSE(app::parseRunOptions({dir.string(), "framegen=2x"}).ok());
+    auto override = app::parseRunOptions({dir.string(), "framegen=3x", "reflex=on", "denoiser=nrd"});
+    REQUIRE(override.ok());
+    CHECK(override.value().denoiser == "nrd");
+    CHECK(override.value().frameGeneration == 3);
+    CHECK(override.value().reflex);
+    for (auto invalid : {R"({"render":{"reflex":1}})", R"({"render":{"reflex":"auto"}})", R"({"render":{"denoiser":"bad"}})", R"({"render":{"mode":"bad"}})"}) {
+        auto r = app::parseRunOptions({makeProject("nova-test-exact-options", invalid).string()});
+        REQUIRE_FALSE(r.ok());
+        CHECK(r.error().code == &err::APP_2);
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("frame generation: validate again once a late present reports the maximum") {
+    using render::Streamline;
+    CHECK(Streamline::validFrameCount(4, 0));
+    CHECK_FALSE(Streamline::validFrameCount(4, 1));
+    CHECK(Streamline::validFrameCount(2, 1));
+    CHECK_FALSE(Streamline::validFrameCount(3, 1));
+    CHECK(Streamline::validFrameCount(4, 3));
+    CHECK_FALSE(Streamline::validFrameCount(0, 3));
+    CHECK_FALSE(Streamline::validFrameCount(5, 0));
 }

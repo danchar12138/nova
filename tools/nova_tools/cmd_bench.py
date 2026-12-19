@@ -26,23 +26,39 @@ def main(args):
     project = Path(rest.pop(0)).resolve()
     runs, frames, passthrough, windowed = 3, 300, [], False
     for a in rest:
-        if a.startswith("runs="):
-            runs = int(a.split("=", 1)[1])
-        elif a.startswith("frames="):
-            frames = int(a.split("=", 1)[1])
+        if a.startswith(("runs=", "frames=")):
+            try:
+                value = int(a.split("=", 1)[1])
+            except ValueError:
+                return summary("bench", "usage-error", EXIT_USAGE, message="runs and frames must be integers")
+            if a.startswith("runs="):
+                runs = value
+            else:
+                frames = value
         elif a.startswith("windowed="):
             windowed = a.split("=", 1)[1] not in ("0", "false", "off")
         else:
             passthrough.append(a)
+    if runs < 1 or frames < 1:
+        return summary("bench", "usage-error", EXIT_USAGE, message="runs and frames must be positive")
     if not exe_path(REPO).exists():
         log("build the engine first: nova build")
         return summary("bench", "not-built", EXIT_ENV)
     results = []
     for i in range(runs):
         rc, result, err = run_engine(project, [*([] if windowed else ["headless=1"]), "hot=0", "ctl=0", "seed=1", f"frames={frames}", *passthrough])
-        if rc != 0 or not result or result.get("script", {}).get("faulted") is True:
+        if rc or not result or result.get("result") != "ok" or result.get("exit") != 0 or result.get("script", {}).get("faulted"):
             log(f"run {i + 1} failed (exit {rc}): {err[-400:]}")
-            return summary("bench", "error", EXIT_ERROR, engine_exit=rc)
+            reason = result or {}
+            if reason.get("script", {}).get("faulted"):
+                reason = {"error": "script.faulted", "message": "script failure; no median recorded"}
+            return summary("bench", "environment" if rc == EXIT_ENV else "error", EXIT_ENV if rc == EXIT_ENV else EXIT_ERROR,
+                           engine_exit=rc, error=reason.get("error"), message=reason.get("message"), run=i + 1)
+        if result.get("frames") != frames:
+            return summary("bench", "incomplete", EXIT_ERROR, run=i + 1, expected=frames, actual=result.get("frames"))
+        if results and any(result.get(k) != results[0].get(k) for k in ("adapter", "upscaling")):
+            return summary("bench", "profile-mismatch", EXIT_ERROR, run=i + 1,
+                           message="adapter or engine upscaling configuration changed; no median recorded")
         results.append(result)
         p = result["perf"]
         if result.get("display"):
@@ -67,6 +83,7 @@ def main(args):
                      "p99": med("frame_ms_p99"), "max": max(r["perf"].get("frame_ms_max", 0) for r in results)},
         "vram_mb": med("vram_mb"),
         "adapter": results[0].get("adapter", ""),
+        "engine_upscaling": results[0].get("upscaling"),
     }
     displays = [r["display"] for r in results if r.get("display")]
     if displays:

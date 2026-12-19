@@ -6,10 +6,12 @@
 
 ## 前置
 
-- 默认是自研 TAA，不加载 Streamline（ADR 0008 第 1 条）。只有显式要求 `upscaler=dlss|auto`、`framegen=2x..4x`、`reflex=on` 才加载。
+- 默认是自研 TAA，不加载 Streamline（ADR 0008 第 1 条）。只有显式要求 `upscaler=dlss`、`framegen=2x..4x`、`reflex=on` 才加载。
 - DLSS、帧生成、Reflex：只在**窗口模式**（不能 `headless=1`）+ NVIDIA 显卡。帧生成还要 RTX 40 以上（2 倍），RTX 50 才有 3x/4x，并要求硬件加速 GPU 调度（`NV-UPSCALE-0001` 的修复建议）。FSR 3.1 在任何满足引擎要求的 D3D12 显卡上，无头也可。
 - 先跑 `python tools/nova.py doctor`，看最后几行的 Streamline 和 FSR 报告。
 - 显存预算不再触发自动降分辨率；超预算会独立报告。`frameBudget` 仅在项目/用户显式开启时调分辨率，不能作为画质档的自动策略。
+
+[ADR 0097](../decisions/0097-exact-graphics-requests.md) 自 v3.0.0 起替代按设备选择后端的旧行为。`denoiser=auto` 固定 NRD；要光线重建，请显式指定 `upscaler=dlss denoiser=rr`。帧生成要求 Reflex，显式关闭 Reflex 与开启帧生成冲突。`reference` 固定原生比例，不执行可玩超分与动态缩放。DLSS 质量是进程级设置，多个渲染器应同步选择。
 
 ## 步骤
 
@@ -19,7 +21,7 @@
    python tools/nova.py run examples/17-upscaling-hud upscaler=dlss quality=balanced framegen=2x reflex=on
    ```
 
-   取值（`engine/app/src/options.cpp`）：`upscaler=auto|dlss|fsr|taa|off`，`quality=dlaa|quality|balanced|performance|ultra`，`framegen=off|2x|3x|4x`（也接受 `1x`），`reflex=on|off`。`auto` = NVIDIA RTX 用 DLSS，其他用 FSR，都不行才用 TAA。`quality=dlaa` 以原生分辨率做 DLAA；FSR 的渲染比例是 1/1.5、1/1.7、1/2、1/3（quality 到 ultra）。
+   取值（`engine/app/src/options.cpp`）：`upscaler=auto|dlss|fsr|taa|off`，`quality=dlaa|quality|balanced|performance|ultra`，`framegen=off|2x|3x|4x`（也接受 `1x`），`reflex=on|off`。`auto` 固定为 TAA，不按设备选后端。`quality=dlaa` 以原生分辨率做 DLAA；FSR 的渲染比例是 1/1.5、1/1.7、1/2、1/3（quality 到 ultra）。
 2. 写进 nova.json（项目长期配置，值是字符串；注意键名和命令行不同）：
 
    ```json
@@ -33,7 +35,7 @@
    import { renderConfig } from "nova";
    console.log(renderConfig.upscaler, renderConfig.quality, renderConfig.frameGeneration, renderConfig.reflex);
    renderer.quality = "performance";      // 改 DLSS/FSR 档位，会改渲染分辨率
-   renderer.frameGeneration = 3;           // 运行时改倍数；超过硬件支持会被降低
+   renderer.frameGeneration = 3;           // 运行时改倍数；已知不可用会抛错，迟到的上限会使运行失败
    ```
 
 4. 动态分辨率（示例 18）：
@@ -49,7 +51,7 @@
 ## 怎么确认成功
 
 - 日志（`<项目>/.nova/logs/latest.jsonl`，stderr 只显示 warn 以上）有一行 info：
-  `upscaler=dlss (requested dlss), quality=balanced, frame generation 2x, reflex on`（`cat: "app"`）。这一行写的是**实际生效**值，请求值在括号里。
+  `upscaler=dlss (requested dlss), quality=balanced, frame generation 2x, reflex on`（`cat: "app"`）。这一行是**启动配置**，不是每帧都完成的证明；还要检查退出码、实际呈现数与脚本错误。
 - `python tools/nova.py ctl eval code="__novaRenderer.upscaler + '/' + __novaRenderer.renderScale.toFixed(3) + '/' + __novaRenderer.frameGeneration"`：例如 `dlss/0.667/2`；DLSS 质量档的比例以 `dlss/0.6` 开头（`accept_p5.py` 就是这样校验的），其余档位的比例由驱动给出，未逐档验证。
 - `nova run` 的最后一行 JSON 有 `upscaling`（`requested`、`streamline`、`fsr`、`features`）和 `display`。
 - `python tools/nova.py bench <项目> runs=1 frames=600 windowed=1 upscaler=dlss framegen=2x reflex=on`：结果里 `display.render_fps`、`display.display_fps`、`display.os_present_fps`；帧生成真的在出帧时 `display_fps` ≈ 倍数 × `render_fps`，且与 `os_present_fps`（DXGI PresentCount）一致（pitfalls 27）。`latency_ms` 给 Reflex 延迟。
@@ -62,13 +64,13 @@
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| 日志 `NV-UPSCALE-0003`：`upscaler=dlss is not available (...)` | 无头运行、不是 NVIDIA、DLSS 不支持；括号里是原因（无头时是 `Streamline is off`） | 退回自研 TAA，运行不停。去掉 `headless=1`，或改 `upscaler=auto`/`fsr` |
-| `NV-UPSCALE-0003`：`framegen=2x is not available` | 显卡不支持帧生成或没开硬件加速 GPU 调度 | 帧生成关闭；`nova doctor` 看原因 |
-| `NV-UPSCALE-0003`：`reflex=on is not available` | Streamline 不可用 | Reflex 和帧生成都关闭 |
-| `NV-UPSCALE-0001` | Streamline 初始化失败 | 回退 TAA；日志带 Streamline 结果码 |
-| `NV-UPSCALE-0002` 反复出现 | 某个 Streamline 调用失败（缺资源标记、状态错、常量非法） | 同类错误只记前 5 次再每 300 次一次；看 `.nova/logs/` 里 Streamline 自己的日志 |
+| `NV-UPSCALE-0003`：`upscaler=dlss is not available` | 无头、非 NVIDIA 或驱动/插件条件不足 | 启动失败，退出 4；查 `nova doctor`，由项目显式选择可用路径 |
+| `NV-UPSCALE-0003`：`framegen=2x is not available` | 无帧生成支持或未开硬件加速 GPU 调度 | 启动失败；查 `nova doctor` |
+| `NV-UPSCALE-0003`：`reflex=on is not available` | Streamline 不可用 | 启动失败，不会忽略 Reflex |
+| `NV-UPSCALE-0001` | Streamline 初始化失败 | 查看结果码；明确要求该功能时不回退 |
+| `NV-UPSCALE-0002` | SDK 诊断或调用失败 | 看 `.nova/logs/` 和最终 JSON；原生渲染调用返回失败时退出 1 |
 | 画面有 "do not distribute" 水印 | 用了开发版 `nvngx_dlss.dll` | 必须是生产版（pitfalls 25），构建会复制生产版 |
-| `framegen=4x` 只有 2 倍 | 显卡不是 RTX 50，或值被降低 | 读 `renderer.frameGeneration` 看实际值 |
+| `framegen=4x` 请求与显示速率不符 | 设备上限、呈现或计时条件 | `renderer.frameGeneration` 是请求值，查 `features.max_generated_frames`（额外帧数，0 为未知）和 `display`，不以帧率反推倍数 |
 | 帧生成时界面重影 | 没有设置 `renderer.ui` | 按第 5 步分离界面层；肉眼验证是 ADR 0008 记录的"未验证"项 |
 | `nova run ... windowed=1` 无效 | 只有 `nova bench` 认这个参数（pitfalls 57） | `nova run` 想开窗口就不要写 `headless=1` |
 | 动态分辨率不动 | `frameBudget` 为 0，或 GPU 时间已在预算死区内 | 先 `nova ctl perf.get` 看 `gpu_ms` |

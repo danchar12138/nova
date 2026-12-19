@@ -908,6 +908,9 @@ export function nativePass(name: string, textures: Array<GpuTexture | null>, val
 
 /**
  * Calls a synchronous native service (for example "upscaler") with a JSON-compatible request and returns its reply.
+ * `upscaler` accepts `op: "info"`, or `op: "set"` with quality, frameGeneration (1..4 frames per rendered frame),
+ * and/or reflex (boolean). Invalid requests return `{error, message}` without applying any field. Use renderer setters
+ * to synchronize renderer state. `op: "optimal"` queries DLSS dimensions in pixels; it never substitutes native size.
  * `gpu.timing.allocate` returns `{ id: string }`, an opaque dimensionless identity unique for this process, including hot reloads.
  * `gpu.timing` returns `frame`, `gpuMs` and the name-aggregated `resolveMs`, in milliseconds. Unavailable durations are -1.
  * Use `ctl graph.get` for per-graph attribution and marker invocation counts.

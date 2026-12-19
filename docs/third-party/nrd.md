@@ -13,7 +13,7 @@
 
 ## 它在 nova 里做什么
 
-混合渲染器（`render.mode=hybrid|pt`）把光追得到的漫反射和镜面信号降噪。**只集成了 `REBLUR_DIFFUSE_SPECULAR`**（ADR 0012 第 4 条）；RELAX 没用，**SIGMA（阴影）没集成**，所以 NRD 路径里太阳/局部灯阴影的半影比 DLSS-RR 路径软（已知限制，pitfalls #55，AGENTS.md）。NRD 在 N 卡窗口模式不是默认路径（那里 `denoiser=auto` 走 DLSS-RR，见 `streamline.md`）；它是无头运行、非 RTX、以及 `denoiser=nrd` 时的路径，且不依赖 Streamline，只用标准 D3D12 计算，没有厂商专用路径。NRD 之后由 `hybrid_composite.slang` 把降噪后的漫反射/镜面乘回反照率因子并加自发光写回 HDR。引擎**不用 NRI**，也不用 `Integration/NRDIntegration.*`：自己用 NVRHI 建管线、绑资源、录制 dispatch。
+混合渲染器（`render.mode=hybrid|pt`）把光追得到的漫反射和镜面信号降噪。**只集成了 `REBLUR_DIFFUSE_SPECULAR`**（ADR 0012 第 4 条）；RELAX 没用，**SIGMA（阴影）没集成**，所以 NRD 路径里太阳/局部灯阴影的半影比 DLSS-RR 路径软（已知限制，pitfalls #55，AGENTS.md）。`denoiser=auto` 固定为 NRD（ADR 0097），不依赖 Streamline，只用标准 D3D12 计算，没有厂商专用路径。NRD 之后由 `hybrid_composite.slang` 把降噪后的漫反射/镜面乘回反照率因子并加自发光写回 HDR。引擎**不用 NRI**，也不用 `Integration/NRDIntegration.*`：自己用 NVRHI 建管线、绑资源、录制 dispatch。
 
 ## 引擎怎么接它
 
@@ -65,7 +65,7 @@
 |---|---|---|
 | `NV-RENDER-0004`："NRD asked for a resource (...) that the renderer does not provide" | 升级后 REBLUR 需要新的外部输入类型（如 `IN_DIFF_CONFIDENCE`），`external()` 没映射 | 看 `nrd::GetResourceTypeString` 的名字，在 `nrd.cpp` 的 `external` 里加，并在 TS 侧提供纹理（`nativePass` 纹理列表） |
 | `NV-RENDER-0004`："nrd::CreateInstance failed"/"NRD shader ... could not be created" | 着色器没有以 DXIL 内嵌（`NRD_EMBEDS_DXIL_SHADERS` 被改）或 NRD 与头文件版本不一致 | 清掉 `nrd_shaders` 重新配置；确认 `NRD_STATIC_LIBRARY=ON` |
-| 混合模式显示未降噪的噪声图 | 降噪调用失败后渲染器退回带噪图（errors.md `NV-RENDER-0004`） | 日志里有失败的 NRD 调用名和结果；检查法线/深度/运动引导是否有效 |
+| 混合模式显示未降噪的噪声图 | 降噪调用失败后运行报错，不能以带噪图冒充通过（errors.md `NV-RENDER-0004`） | 日志里有失败的 NRD 调用名和结果；检查法线/深度/运动引导是否有效 |
 | 阴影半影比 DLSS-RR 路径软 | 没有 SIGMA，阴影进了漫反射通道（ADR 0012 第 4 条） | 已知限制；要消除需集成 `SIGMA_SHADOW` 并给它单独的阴影信号 |
 | 画面发黑/过暗或高光漂移 | 法线/粗糙度编码与 `NRD_NORMAL_ENCODING` 不一致，或 viewZ 符号反了（NRD 要负的向前 z、天空 1e30） | 对照 `hybrid.slang` 的 `nrdPackNormalRoughness` 与 `NRD.hlsli`；pitfalls #55 |
 | 阴影被糊开 | 漫反射命中距离在无 GI 样本时必须固定 0.05，否则降噪核太大 | pitfalls #55 |

@@ -52,6 +52,14 @@ def flip_compare(reference, test, heatmap=None, root=REPO, config="dev", ref_sca
     return last_json(proc.stdout) or {"result": "error", "message": proc.stderr.strip() or "nova_flip produced no output"}
 
 
+class EngineStartError(RuntimeError):
+    """A launched engine exited with a JSON failure before its control pipe opened."""
+
+    def __init__(self, code, result):
+        self.code, self.result = code, result
+        super().__init__(f"{result.get('error') or result.get('result')} (exit {code}): {result.get('message', '')}")
+
+
 class RunningEngine:
     """The engine started in the background with the control pipe open; use `.ctl` to talk to it."""
 
@@ -67,9 +75,14 @@ class RunningEngine:
                                      stderr=self._err)
         self.ctl = None
         try:
-            self.ctl = CtlClient.connect_project(self.project, wait=30.0)
-        except Exception:
+            self.ctl = CtlClient.connect_project(self.project, wait=30.0, process=self.proc)
+        except Exception as exc:
+            code = self.proc.poll()
             self.kill()
+            if code:
+                result = last_json(self.out.read_text(encoding="utf-8", errors="replace"))
+                if result and result.get("exit") == code:
+                    raise EngineStartError(code, result) from exc
             raise
 
     def alive(self):

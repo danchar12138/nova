@@ -57,7 +57,7 @@
 53. **bash 里写含引号的多行补丁会失败**：长补丁写成 `.py` 文件再运行，或者直接用编辑工具。
 54. **DirectStorage 的 GDeflate 在 GPU 上解压，会和渲染抢 GPU**：每帧开始的页加载太多（128 页/帧、256 页在途）时，原生 1440p 无头运行在页池重建后帧时间从 8 ms 涨到 200 ms，最终设备超时（0x887a0006）；`maxLoadsPerFrame` 32、`maxPending` 64 是目前验证过的安全值。窗口 + DLSS 的帧更短，没有触发。
 55. **NRD 的约定**：viewZ 向前为负、天空 1e30；`NRD_NORMAL_ENCODING 2`（法线+粗糙度打包）；运动矢量 `pixelUvPrev = pixelUv + mv`；漫反射命中距离在没有 GI 样本时固定 0.05，否则阴影会被糊开（有 GI 时 NRD 路径的阴影半影更软，已知）。
-56. **DLSS RR 的缓冲类型**：法线+粗糙度打包成 ePacked 时标签是 `kBufferTypeNormalRoughness`，用 `kBufferTypeNormals` 会得到一张黑图；反照率、镜面反照率分别是 `kBufferTypeAlbedo`、`kBufferTypeSpecularAlbedo`。RR 只在窗口模式有，无头运行回退 NRD/TAA。
+56. **DLSS RR 的缓冲类型**：法线+粗糙度打包成 ePacked 时标签是 `kBufferTypeNormalRoughness`，用 `kBufferTypeNormals` 会得到一张黑图；反照率、镜面反照率分别是 `kBufferTypeAlbedo`、`kBufferTypeSpecularAlbedo`。RR 只在窗口模式有，无头显式请求会被拒绝（ADR 0097）。
 57. **`nova run` 的 `windowed=1` 无效**：只有 `nova bench` 接受；`nova run` 想开窗口就不要写 `headless=1`。
 58. **ReSTIR 的结果不逐像素确定**：光源格网由 `InterlockedAdd` 填充，格内列表顺序随线程调度变化；混合模式的黄金图要留容差（FLIP 0.09），降噪稳定性用相邻帧测量。
 59. **TLAS 原地更新要求实例布局不变**：实例数、网格、掩码变化就退回重建；蒙皮网格的 BLAS 必须以 allowUpdate 建立才能 refit，所以形变网格不能被"静态网格去重"。

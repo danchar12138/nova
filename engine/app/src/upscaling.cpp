@@ -51,7 +51,9 @@ bool parseFrame(const gpu::NativeCall& call, render::FrameInputs& in) {
     in.upscale = (flags & 1u) != 0;
     in.reset = (flags & 2u) != 0;
     in.userInterface = (flags & 4u) != 0;
-    in.denoise = (flags & 8u) != 0 && in.diffuseAlbedo && in.specularAlbedo && in.normals;
+    in.denoise = (flags & 8u) != 0;
+    if (in.denoise && (!in.diffuseAlbedo || !in.specularAlbedo || !in.normals)) return false;
+    if (!in.color || !in.depth || !in.motion || (in.upscale && !in.output)) return false;
     in.renderWidth = static_cast<uint32_t>(v[frame_values::RenderWidth]);
     in.renderHeight = static_cast<uint32_t>(v[frame_values::RenderHeight]);
     in.outputWidth = static_cast<uint32_t>(v[frame_values::OutputWidth]);
@@ -86,9 +88,12 @@ std::unique_ptr<Upscaling> Upscaling::create(const RunOptions& options, const pl
     self->options_ = options;
     self->pluginDir_ = pluginDir;
     self->adapter_ = adapter;
-    const bool wantsDlss = options.upscaler == UpscalerMode::Auto || options.upscaler == UpscalerMode::Dlss;
+    const bool wantsDlss = options.upscaler == UpscalerMode::Dlss;
     const bool needsStreamline = !options.headless && (wantsDlss || options.frameGeneration > 1 || options.reflex);
-    if (!needsStreamline) return self;
+    if (!needsStreamline) {
+        if (options.headless && (wantsDlss || options.frameGeneration > 1 || options.reflex)) self->streamlineError_ = "headless mode does not initialize Streamline";
+        return self;
+    }
     if (adapter.vendorId != kNvidia) {
         self->streamlineError_ = "the adapter is not an NVIDIA GPU";
         return self;
@@ -114,8 +119,7 @@ void Upscaling::configureDevice(rhi::DeviceDesc& desc) const {
     desc.onDeviceCreated = [sl](ID3D12Device* device) { sl->setDevice(device); };
 }
 
-void Upscaling::attach(rhi::Device& device) {
-    const bool wantsDlss = options_.upscaler == UpscalerMode::Auto || options_.upscaler == UpscalerMode::Dlss;
+Result<void> Upscaling::attach(rhi::Device& device) {
     if (streamline_) {
         if (auto r = streamline_->attach(device); !r) {
             log::warn(*r.error().code, "streamline", "{}", r.error().message);
@@ -128,52 +132,41 @@ void Upscaling::attach(rhi::Device& device) {
         return f ? featureReason : streamlineError_.empty() ? std::string("Streamline is off") : streamlineError_;
     };
 
-    // Upscaler: an explicit request that cannot be met is reported, then the next best option runs (never a dialog, never a stop).
-    effective_ = options_.upscaler == UpscalerMode::Off ? "off" : "taa";
-    if (wantsDlss) {
-        if (f && f->dlss) {
-            effective_ = "dlss";
-        } else if (options_.upscaler == UpscalerMode::Dlss) {
-            log::warn(err::UPSCALE_3, "streamline", "upscaler=dlss is not available ({}); using the engine's TAA", why(f ? f->dlssReason : ""));
-        }
+    // Like preset=auto, upscaler=auto is a stable default, not hardware selection.
+    effective_ = options_.upscaler == UpscalerMode::Auto ? "taa" : upscalerName(options_.upscaler);
+    if (effective_ == "dlss" && (!f || !f->dlss)) {
+        return makeError(err::UPSCALE_3, std::format("upscaler=dlss is not available ({})", why(f ? f->dlssReason : "")));
     }
-    const bool wantsFsr = options_.upscaler == UpscalerMode::Auto || options_.upscaler == UpscalerMode::Fsr;
-    if (wantsFsr && effective_ != "dlss") {
+    if (options_.denoiser == "rr" && (effective_ != "dlss" || !f || !f->dlssRr)) {
+        return makeError(err::RENDER_4, "denoiser=rr requires upscaler=dlss with ray reconstruction support");
+    }
+    if (effective_ == "fsr") {
         auto created = render::Fsr::create(pluginDir_, device);
-        if (created) {
-            fsr_ = created.takeValue();
-            effective_ = "fsr";
-        } else if (options_.upscaler == UpscalerMode::Fsr) {
-            log::warn(err::UPSCALE_3, "fsr", "upscaler=fsr is not available ({}); using the engine's TAA", created.error().message);
-        }
+        if (!created) return makeError(err::UPSCALE_3, "upscaler=fsr is not available: " + created.error().message);
+        fsr_ = created.takeValue();
     }
     quality_ = options_.quality;
     frameGeneration_ = options_.frameGeneration;
-    reflex_ = options_.reflex;
-    if (frameGeneration_ > 1) {
-        if (!f || !f->frameGeneration) {
-            log::warn(err::UPSCALE_3, "streamline", "framegen={}x is not available ({}); frame generation is off", frameGeneration_,
-                      why(f ? f->frameGenerationReason : ""));
-            frameGeneration_ = 1;
-        }
+    reflex_ = options_.reflex || frameGeneration_ > 1;
+    if (frameGeneration_ > 1 && (!f || !f->frameGeneration)) {
+        return makeError(err::UPSCALE_3, std::format("framegen={}x is not available ({})", frameGeneration_, why(f ? f->frameGenerationReason : "")));
     }
-    if (frameGeneration_ > 1) reflex_ = true;   // frame generation requires Reflex markers
     if (reflex_ && (!f || !f->reflex)) {
-        log::warn(err::UPSCALE_3, "streamline", "reflex=on is not available ({}); latency is not reduced", why(f ? f->reflexReason : ""));
-        reflex_ = false;
-        frameGeneration_ = 1;
+        return makeError(err::UPSCALE_3, std::format("reflex=on is not available ({})", why(f ? f->reflexReason : "")));
     }
     if (streamline_) {
+        if (auto r = streamline_->setFrameGeneration(frameGeneration_); !r) return r;
         streamline_->setUpscale(effective_ == "dlss" ? qualityFromName(quality_) : render::UpscaleQuality::Off);
-        streamline_->setFrameGeneration(frameGeneration_);
         streamline_->setReflex(reflex_);
     }
     log::info("app", "upscaler={} (requested {}), quality={}, frame generation {}x, reflex {}", effective_, upscalerName(options_.upscaler), quality_,
               frameGeneration_, reflex_ ? "on" : "off");
+    return {};
 }
 
 std::string Upscaling::configJson() const {
     nlohmann::json j = {{"upscaler", effective_}, {"quality", quality_}, {"frameGeneration", frameGeneration_}, {"reflex", reflex_}};
+    j["denoiser"] = options_.denoiser == "rr" ? "rr" : "nrd";
     j["rr"] = streamline_ && effective_ == "dlss" && streamline_->features().dlssRr;
     return j.dump();
 }
@@ -187,60 +180,93 @@ std::string Upscaling::reportJson() const {
     if (streamline_) {
         const auto& f = streamline_->features();
         j["features"] = {{"version", f.version}, {"dlss", f.dlss}, {"dlss_rr", f.dlssRr}, {"frame_generation", f.frameGeneration}, {"reflex", f.reflex},
-                         {"max_generated_frames", f.maxGeneratedFrames}};
+                         {"max_generated_frames", streamline_->maxGeneratedFrames()}};
     }
     return j.dump();
 }
 
 std::string Upscaling::serviceReply(const std::string& request) {
     nlohmann::json req = nlohmann::json::parse(request, nullptr, false);
-    if (req.is_discarded() || !req.is_object()) return "{\"error\":\"request must be a JSON object\"}";
+    auto reject = [](const std::string& reason) {
+        return nlohmann::json({{"error", err::UPSCALE_3.str()}, {"message", reason}}).dump();
+    };
+    if (!req.is_object() || (req.contains("op") && !req["op"].is_string())) return reject("expected object with string op");
     const std::string op = req.value("op", "info");
     if (op == "info") return reportJson();
+    if (op != "optimal" && op != "set") return reject("unknown op '" + op + "'");
+    const auto q = req.contains("quality") ? req["quality"] : nlohmann::json(quality_);
+    if (q != "dlaa" && q != "quality" && q != "balanced" && q != "performance" && q != "ultra") return reject("invalid quality");
+    const auto quality = q.get<std::string>();
     if (op == "optimal") {
         uint32_t w = 0, h = 0;
-        const uint32_t ow = req.value("width", 0u), oh = req.value("height", 0u);
-        if (streamline_ && effective_ == "dlss" && streamline_->optimalRenderSize(qualityFromName(req.value("quality", quality_)), ow, oh, &w, &h)) {
-            return nlohmann::json({{"width", w}, {"height", h}}).dump();
+        if (!req["width"].is_number_unsigned() || !req["height"].is_number_unsigned() || req["width"] > UINT32_MAX || req["height"] > UINT32_MAX ||
+            req["width"] == 0 || req["height"] == 0) return reject("expected positive pixel dimensions");
+        if (!streamline_ || effective_ != "dlss" || !streamline_->optimalRenderSize(qualityFromName(quality), req["width"], req["height"], &w, &h)) {
+            return reject("DLSS optimal render size is unavailable");
         }
-        return nlohmann::json({{"width", ow}, {"height", oh}}).dump();
+        return nlohmann::json({{"width", w}, {"height", h}}).dump();
     }
-    if (op == "set") {
-        if (req.contains("quality")) {
-            quality_ = req["quality"].get<std::string>();
-            if (streamline_ && effective_ == "dlss") streamline_->setUpscale(qualityFromName(quality_));
-        }
-        if (req.contains("frameGeneration") && streamline_) {
-            frameGeneration_ = streamline_->features().frameGeneration ? std::clamp<uint32_t>(req["frameGeneration"].get<uint32_t>(), 1, 4) : 1;
-            streamline_->setFrameGeneration(frameGeneration_);
-            if (frameGeneration_ > 1) reflex_ = true;
-        }
-        if (req.contains("reflex") && streamline_ && streamline_->features().reflex) {
-            reflex_ = req["reflex"].get<bool>() || frameGeneration_ > 1;
-            streamline_->setReflex(reflex_);
-        }
-        return configJson();
+    for (auto it = req.begin(); it != req.end(); ++it) {
+        if (it.key() != "op" && it.key() != "quality" && it.key() != "frameGeneration" && it.key() != "reflex") return reject("unknown setting: " + it.key());
     }
-    return nlohmann::json({{"error", "unknown op '" + op + "'"}}).dump();
+    const auto fg = req.contains("frameGeneration") ? req["frameGeneration"] : nlohmann::json(frameGeneration_);
+    if (!fg.is_number_unsigned() || fg < 1 || fg > 4) return reject("frameGeneration must be an integer in 1..4");
+    const auto frames = fg.get<uint32_t>();
+    if (req.contains("reflex") && !req["reflex"].is_boolean()) return reject("reflex must be boolean");
+    const bool reflex = req.value("reflex", reflex_ || frames > 1);
+    if (frames > 1 && !reflex) return reject("frame generation requires Reflex");
+    if (frames > 1 && !streamline_) return reject("frame generation requires Streamline");
+    if (reflex && (!streamline_ || !streamline_->features().reflex)) return reject("Reflex is unavailable");
+    // No mutation until all fields and the latest hardware limit have been checked.
+    if (streamline_) {
+        if (auto r = streamline_->setFrameGeneration(frames); !r) return reject(r.error().message);
+        if (effective_ == "dlss") streamline_->setUpscale(qualityFromName(quality));
+        streamline_->setReflex(reflex);
+    }
+    frameGeneration_ = frames;
+    reflex_ = reflex;
+    quality_ = quality;
+    return configJson();
+}
+
+void Upscaling::fail(const Error& error) {
+    if (failure()) return;
+    firstError_ = error;
+    log::error(*error.code, "upscaling", "{}", error.message);
+    failed_.store(true);
+}
+
+void Upscaling::checkPresentedFrame() {
+    if (!streamline_) return;
+    const auto frames = streamline_->frameGeneration();
+    const auto limit = streamline_->maxGeneratedFrames();
+    if (!render::Streamline::validFrameCount(frames, limit)) {
+        fail(makeError(err::UPSCALE_3, std::format("framegen={}x exceeds the reported GPU limit of {}x", frames, limit + 1)));
+    }
+    if (const auto& error = streamline_->presentationError(); error.code) fail(error);
+    if (streamline_->reflexFailed()) fail(makeError(err::UPSCALE_2, "slReflexSetOptions failed"));
 }
 
 void Upscaling::registerWith(gpu::Gpu& gpu) {
     gpu.registerService("upscaler", [this](const std::string& request) { return serviceReply(request); });
     auto report = [this](const char* what, uint64_t frame, const Error& error) {
-        // The same failure repeats every frame: report the first few, then every 300th.
-        if (errorCount_++ < 5 || errorCount_ % 300 == 0) log::warn(*error.code, what, "frame {}: {}", frame, error.message);
+        fail(makeError(*error.code, std::format("{} frame {}: {}", what, frame, error.message)));
     };
     gpu.registerNative("streamline.frame", [this, report](const gpu::NativeCall& call) {
         render::FrameInputs in;
-        if (!streamline_ || !parseFrame(call, in)) return;
+        if (!streamline_) return report("streamline", call.frame, makeError(err::UPSCALE_3, "Streamline was not initialized"));
+        if (!parseFrame(call, in)) return report("streamline", call.frame, makeError(err::UPSCALE_2, "incomplete frame inputs or RR guides"));
         if (auto r = streamline_->record(call.cmd, in); !r) report("streamline", call.frame, r.error());
     });
     gpu.registerNative("nrd.denoise", [this, report, &gpu](const gpu::NativeCall& call) {
         // textures: motion, normal+roughness, view z, diffuse in, specular in, diffuse out, specular out.
         // values: width, height, frame index, reset, frame ms, jitter (2), previous jitter (2), world->view, previous world->view, view->clip, previous view->clip.
-        if (!call.values || call.values->size() < 73 || call.textures.size() < 7) return;
+        if (!call.values || call.values->size() < 73 || call.textures.size() < 7 ||
+            std::any_of(call.textures.begin(), call.textures.begin() + 7, [](const auto& t) { return !t; })) {
+            return report("nrd", call.frame, makeError(err::RENDER_4, "incomplete denoiser inputs"));
+        }
         if (!nrd_) {
-            if (!gpu.rhiDevice()) return;
+            if (!gpu.rhiDevice()) return report("nrd", call.frame, makeError(err::RENDER_4, "missing RHI device"));
             auto created = render::Nrd::create(*gpu.rhiDevice());
             if (!created) {
                 report("nrd", call.frame, created.error());
@@ -276,12 +302,11 @@ void Upscaling::registerWith(gpu::Gpu& gpu) {
     });
     gpu.registerNative("fsr.frame", [this, report](const gpu::NativeCall& call) {
         render::FrameInputs in;
-        if (!parseFrame(call, in)) return;
-        if (fsr_) {
-            if (auto r = fsr_->dispatch(call.cmd, in); !r) report("fsr", call.frame, r.error());
-        }
+        if (!fsr_) return report("fsr", call.frame, makeError(err::UPSCALE_3, "FSR was not initialized"));
+        if (!parseFrame(call, in) || in.denoise) return report("fsr", call.frame, makeError(err::UPSCALE_2, "invalid FSR frame inputs"));
+        if (auto r = fsr_->dispatch(call.cmd, in); !r) return report("fsr", call.frame, r.error());
         // Frame generation (DLSS-G) still needs the camera constants and tags of this frame.
-        if (streamline_ && frameGeneration_ > 1) {
+        if (streamline_ && streamline_->frameGeneration() > 1) {
             in.upscale = false;
             if (auto r = streamline_->record(call.cmd, in); !r) report("streamline", call.frame, r.error());
         }
