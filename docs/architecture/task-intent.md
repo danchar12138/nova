@@ -31,3 +31,7 @@
 `--guidance domains` 或显式 `--domain` 生成旧 v1。v1 的领域规则、七机位和校验仍按原协议执行。未知题材可以直接使用默认 v2。
 
 基础运行时、TS 库和模板不能捆绑图片，由 `nova lint` 的 `base-content` 检查约束。可选示例和历史技术回归资源单独记账，不进入 v2 默认简报。项目导入或生成的图像由项目自行选择，不受领域目录限制。
+
+## 可选的本地玩法验证
+
+先运行 `nova trial <项目> --replay replays/input.json` 留存首次可运行的候选。查看结果中的 `report`，修正后追加 `--final` 再运行同一回放。依据项目定义的输入与断言判定行为。记录范围、快照和限制见 [ADR 0076](../decisions/0076-local-gameplay-trials.md)。

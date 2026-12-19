@@ -8,7 +8,7 @@ from .common import EXIT_ERROR, EXIT_USAGE, summary
 PLANNED = {}
 
 
-PASSTHROUGH = ("run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review", "shots", "look", "brief", "explain", "world", "cinema", "gate", "lookbench")
+PASSTHROUGH = ("trial", "run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review", "shots", "look", "brief", "explain", "world", "cinema", "gate", "lookbench")
 
 
 def build_parser():
@@ -40,7 +40,8 @@ def build_parser():
     p = sub.add_parser("check", help="type check a project (tsc) and validate nova.json: nova check <project>")
     p.add_argument("rest", nargs=argparse.REMAINDER)
 
-    for name, text in (("run", "run the engine on a project: nova run [--config X] <project> [key=value ...]"),
+    for name, text in (("trial", "record local gameplay evidence: nova trial <project> --replay FILE [--final]"),
+                       ("run", "run the engine on a project: nova run [--config X] <project> [key=value ...]"),
                        ("ctl", "control a running game: nova ctl [--project <dir>] <method> [key=value ...]"),
                        ("test", "run TS tests and golden images: nova test [<project>] [--filter X] [--golden] [--update-golden]"),
                        ("record", "record a PNG sequence and contact sheet: nova record <project> frames=N [fps=60]"),

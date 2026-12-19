@@ -46,6 +46,7 @@
 | `nova run [--config X] <项目> [key=value...]` | 运行引擎（含 `inspect=`、`hot=`、`fps=`、`shots=`、`seed=`、`input=`、`record-input=`、`ctl=`；见 `docs/architecture/app.md`），最后一行 stdout 是 JSON 摘要 |
 | `nova check <项目>` | 用 tsc 类型检查项目（有错误时退出码 1，并给出 file:line） |
 | `nova ctl [--project <dir>] <方法> [key=value]` | 控制正在运行的游戏：eval、screenshot、capture、time.*、param.*、scene.*、perf.get、state.hash…（`nova ctl list`；详见 `docs/architecture/ctl.md`）。`nova ctl set <名>=<值> ...` 是 `param.set` 的简写；渲染器的设置是参数 `render.*`（`render.mode=pt`、`render.debug=normal`、`render.gi/ao/ssr/fog/rtShadows/...`，`nova ctl param.list` 列出全部） |
+| `nova trial <项目> --replay FILE [--final]` | 可选的本地玩法验证，使用项目自己的回放记录首次候选和交付版本，详见 ADR 0076 |
 | `nova test [<项目>] [--filter X] [--golden] [--update-golden]` | C++ 单元测试、项目的 TS 测试（`nova/test`）、FLIP 黄金图 |
 | `nova record <项目> frames=N` | PNG 序列 + 连续帧拼图 + H.264 `video.mp4`（`build/<配置>/bin/nova_mp4.exe`，Windows Media Foundation 编码，源码 `tools/mp4`，不需要 ffmpeg；PATH 上有 ffmpeg 时改用它） |
 | `nova shots <项目> [--plan FILE]` / `nova look <图片或截图清单> [--ref 图]` | 固定机位成片、灰模和诊断数据；按区域测量、与参考图做统计对比。见 [标准机位与画质测量](docs/howto/shots-and-look.md) |

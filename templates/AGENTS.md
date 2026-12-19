@@ -27,6 +27,7 @@
 | `nova check <项目>` | 类型检查（有错误时退出码 1，给出 file:line）。改完代码先跑它 |
 | `nova review <项目> [frames=120] [--strict]` | 评审：静态扫描 + 无头运行，找慢和丑（超预算的 pass、上千个独立 Mesh、没设 `traced = false` 的变化实例、没调 `applyQuality`、没有天空/阴影、`Math.random`、每帧分配、大贴图、缺测试/黄金图），每条给 id、严重度、原因和可抄的修法；最后一行 JSON |
 | `nova run <项目> [key=value...]` | 运行。无窗口截图：`headless=1 frames=60 autoshot=30`（截图在 `.nova/shots/`）；`seed=1` 确定性；`input=replays/x.json` 重放输入；`mode=hybrid\|pt\|reference` 渲染模式 |
+| `nova trial <项目> --replay FILE [--final]` | 可选的本地玩法验证，使用项目自己的回放记录首次候选和交付版本，详见 ADR 0076 |
 | `nova test <项目> [--filter X] [--golden]` | 项目的测试；`--golden` 对比 `golden/default.png`（`--update-golden` 重新生成） |
 | `nova ctl --project <项目> <方法> [key=value]` | 控制**正在运行**的游戏（先在后台启动 `nova run <项目>`，没有运行时 `result:"not-running"`，退出码 4）：`screenshot`、`eval code="..."`、`param.list`、`set 名=值`、`time.pause/step`、`perf.get`、`log.tail`、`state.hash`。`nova ctl list` 列出全部 |
 | `nova record <项目> frames=N` | 确定性录像：PNG 序列、连续帧拼图 `contact.png`、`video.mp4` |
