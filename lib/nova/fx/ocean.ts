@@ -1,3 +1,4 @@
+import { BUILTIN_MATERIAL_DEFINES } from "../render/material-defines";
 // FFT ocean (PLAN 12.15, P12): two cascades of Tessendorf's Phillips spectrum evolved in time and inverse transformed on the GPU every frame
 // (displacement, slopes, foam from the Jacobian), drawn by a PostEffect that ray marches the height field in `renderer.effects` (works in every
 // render mode, no ocean mesh). Shading: Fresnel sky reflection and sun glint, refraction with depth absorption of whatever is behind the water,
@@ -86,7 +87,7 @@ export class Ocean extends PostEffect {
     private pipe(file: string, entry: string, trace = false): ComputePipeline {
         const key = `${file}:${entry}:${trace}`;
         let p = this.pipes.get(key);
-        if (!p) { p = createComputePipeline({ file, entry, name: `nova ${file.replace("nova/", "").replace(".slang", "")} ${entry}`, ...(trace ? { defines: ["NOVA_OCEAN_SHADOWS"] } : {}) }); this.pipes.set(key, p); }
+        if (!p) { p = createComputePipeline({ file, entry, name: `nova ${file.replace("nova/", "").replace(".slang", "")} ${entry}`, ...(trace ? { defines: [...BUILTIN_MATERIAL_DEFINES, "NOVA_OCEAN_SHADOWS"] } : {}) }); this.pipes.set(key, p); }
         return p;
     }
 

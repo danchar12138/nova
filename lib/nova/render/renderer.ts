@@ -1,3 +1,4 @@
+import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // The built-in raster renderer (PLAN 4.6): visibility buffer -> material resolve -> HDR -> tone mapping -> present.
 // Everything here is public API of nova: the passes are ordinary RenderGraph passes and the shaders live in lib/shaders/nova.
 import {
@@ -1863,7 +1864,7 @@ export class Renderer {
     }
 
     private detailDefines(): string[] {
-        const features: string[] = [];
+        const features: string[] = [...BUILTIN_MATERIAL_DEFINES];
         if (this.resources.hasSurfaceDetail) features.push("NOVA_SURFACE_DETAIL");
         if (this.resources.hasAntiTile) features.push("NOVA_ANTITILE");
         if (this.instanceTintSeen) features.push("NOVA_INSTANCE_TINT");
@@ -2001,11 +2002,13 @@ export class Renderer {
         const file = slang ? material.file : "nova/forward_standard.slang";
         const blend = material.transparent || this.refractsInForward(material) ? "alpha" : "none";
         const depthWrite = slang ? material.depthWrite && !material.transparent : false;
-        const key = `${file}|${blend}|${depthWrite}|${motion}`;
+        const defines = slang ? material.defines : BUILTIN_MATERIAL_DEFINES;
+        const key = JSON.stringify([file, blend, depthWrite, motion, defines]);
         let p = this.forwardPipelines.get(key);
         if (!p) {
             p = createGraphicsPipeline({
                 file, vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: [motion ? "rg16float" : "rgba16float"], depthFormat: "depth32float", cull: "none",
+                defines: [...defines],
                 blend, depthTest: true, depthWrite: motion ? false : depthWrite, depthCompare: "greaterequal", name: `forward ${motion ? "motion " : ""}${file}`,
             });
             this.forwardPipelines.set(key, p);

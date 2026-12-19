@@ -95,6 +95,7 @@ struct GraphicsPipelineDesc {
     std::string depthCompare = "less";
     bool instanceInput = false;     // vertex path: one per-instance uint32 input (`uint instance : INSTANCE`) read from DrawArgs.instanceBuffer
     std::string name;
+    std::vector<std::string> defines;  // same compile-time macro syntax as compute, for every stage
 };
 
 /// Ray tracing acceleration structure (DXR 1.1 inline ray queries from compute shaders). A BLAS holds one triangle mesh read from a

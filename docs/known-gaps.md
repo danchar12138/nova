@@ -224,4 +224,7 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 
 ## 材质实现可观察性 · ADR 0093
 
-公开 inspectMaterialSupport 与 Renderer.inspectMaterials 可观察内置材质的已核实限制，但不会实现缺失功能。自定义 Slang 只有前向入口，没有内置射线 BSDF，reference 主射线也使用默认编码。色散、独立清漆法线、独立粗糙度与金属度贴图仍有公开限制。v2.10 的 reference 已保留法线双轴缩放，可玩路径仍取 x 标量，诊断单独标明其范围。诊断不是完整能力认证，不影响自由扩展，也不代表照片级或独立首轮评估通过。
+公开 inspectMaterialSupport 与 Renderer.inspectMaterials 可观察内置材质的已核实限制，但不会实现缺失功能。自定义 Slang 只有前向入口，没有内置射线 BSDF，reference 主射线也使用默认编码。色散和独立清漆法线仍有公开限制。v2.10 的 reference 先保留法线双轴，v2.11 在可玩模式同步此语义并修正独立粗糙度、金属度贴图。诊断不是完整能力认证，不影响自由扩展，也不代表照片级或独立首轮评估通过。
+
+
+[ADR 0095](decisions/0095-material-inputs-and-graphics-variants.md) 给项目开放图形管线编译变体，不等于自定义材质进入射线 BSDF。独立金属度纹理描述视图随渲染器资源缓存释放，未测长期海量纹理轮换的上界；独立输入各用自己的采样器，但既有 Texture 转换仍以 wrapS 和 magFilter 选择地址和过滤，不能据此声称已独立支持 S/T、min/mag。虚拟页试验只覆盖光栅可见面的运行时生成页，不能证明射线不可见区或 reference 自动流送到最高分辨率。照片级整图、独立陌生任务、真人盲评和可玩规模仍开放。

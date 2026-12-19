@@ -212,6 +212,8 @@ P12 的环境与特效（粒子、云、天气、海洋、地形、植被、气�
 
 **前向物体的运动向量**：`forward.slang` 的 `forwardPixel` 在 `kMotionFlag` 下只输出运动（uv 单位）和权重；渲染器在颜色绘制之后，按同样的顺序用 rg16float 的运动目标（alpha 混合，深度只测不写）再画一遍。权重 = `smoothstep(0.4, 0.6, 不透明度 × (1 − transmission))`：表面占像素亮度超过一半的地方接管运动向量，否则保留背后不透明物体的（混合两个向量对两边都不对，取占优者再让 TAA/DLSS 夹取）。`SlangMaterial` 不用改写，因为同一个 `psMain` 在另一条管线里换了输出。折射玻璃（transmission 1）不写运动，保留背景的。**验证**：TAA 下移动的半透明板，运动缓冲只在板的范围内非零（703..937 × 255..467，约 5 万像素），画面条纹清晰；DLSS 下没有在窗口里验证。Streamline 2.14.16 的 `sl_core_types.h` 有 `kBufferTypeTransparencyHint`、`kBufferTypeBiasCurrentColorHint` 等标记，但 `sl_dlss.h` 没有说明超分是否使用，当前 `streamline.cpp` 也不传，所以没有走提示路线（与 ADR 0021 一致）。
 
+**v2.11 更新**（[ADR 0095](../decisions/0095-material-inputs-and-graphics-variants.md)）：图形管线和 SlangMaterial 可在同一文件上显式声明不同编译宏，项目变体不被注入内置材质宏。仍为前向入口，不能推断 reference 已实现自定义 BSDF。内置 `MaterialData` 仍为 128 个 32 位字。原填充字 18 用作法线 Y，19 为不同金属度贴图的描述视图；只指定金属度时保留原槽但不采绿色。项目自写着色器可按[操作文档](../howto/material-support.md)使用相同编译变体。以下历史取舍不作为当前路线对扩展的禁止。
+
 **自定义 `SlangMaterial` 为什么仍只走前向遍（没有做）**：可见性缓冲路径里材质由 `resolve.slang` 里写死的 `evalSurface`/`StandardMaterial` 数据驱动（读 `MaterialData` 和 10 个贴图槽，没有每材质的着色器入口）。让用户着色器进来需要：每个自定义材质一个 resolve 变体（按材质分桶的间接派发或把 `IMaterial.evaluate` 编进 resolve 的一个大 switch）、材质输入要从重心坐标重建（用户的 `evaluate` 现在拿插值后的顶点数据和屏幕导数）、混合/PT 模式的 G-buffer 与光追命中点着色也要认识它（路径追踪和参考追踪器用 `rtscene.slang` 自己的材质读取）。收益只有不透明自定义材质少一次前向绘制，而这类材质常有程序化动画（`i.time`、顶点相关的 alpha），本来就不能进光追。改动面大、风险高、收益小，所以不做。
 
 GPU 计时的标识、可用状态与区间范围见 [查询 GPU 计时](../howto/gpu-timing.md)。

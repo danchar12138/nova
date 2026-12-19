@@ -190,7 +190,7 @@ std::string descLine(const ComputePipelineDesc& c) {
 std::string descLine(const GraphicsPipelineDesc& g) {
     return "G\t" + g.file + "\t" + g.vertexEntry + "\t" + g.meshEntry + "\t" + g.amplificationEntry + "\t" + g.pixelEntry + "\t" + joinStrings(g.colorFormats, ',') + "\t" +
            g.depthFormat + "\t" + g.cull + "\t" + g.blend + "\t" + (g.depthTest ? "1" : "0") + "\t" + (g.depthWrite ? "1" : "0") + "\t" + g.depthCompare + "\t" +
-           (g.instanceInput ? "1" : "0") + "\t" + g.name;
+           (g.instanceInput ? "1" : "0") + "\t" + g.name + (g.defines.empty() ? "" : "\t" + joinStrings(g.defines, '\x1f'));
 }
 
 bool parseDescLine(const std::string& line, ComputePipelineDesc& c, GraphicsPipelineDesc& g, bool& isGraphics) {
@@ -203,7 +203,7 @@ bool parseDescLine(const std::string& line, ComputePipelineDesc& c, GraphicsPipe
         c.defines = f[4].empty() ? std::vector<std::string>{} : splitString(f[4], '\x1f');
         return true;
     }
-    if (f.size() == 15 && f[0] == "G") {
+    if ((f.size() == 15 || f.size() == 16) && f[0] == "G") {
         isGraphics = true;
         g.file = f[1];
         g.vertexEntry = f[2];
@@ -219,6 +219,7 @@ bool parseDescLine(const std::string& line, ComputePipelineDesc& c, GraphicsPipe
         g.depthCompare = f[12];
         g.instanceInput = f[13] == "1";
         g.name = f[14];
+        g.defines = f.size() == 16 && !f[15].empty() ? splitString(f[15], '\x1f') : std::vector<std::string>{};
         return true;
     }
     return false;
@@ -456,10 +457,18 @@ struct Gpu::Impl {
             if (!g.amplificationEntry.empty()) requests.push_back({g.amplificationEntry, ShaderStage::Amplitude});
             if (!g.pixelEntry.empty()) requests.push_back({g.pixelEntry, ShaderStage::Pixel});
         }
-        const std::vector<std::string> defines = out.isGraphics ? std::vector<std::string>{} : out.compute.defines;
+        const auto& defines = out.isGraphics ? out.graphics.defines : out.compute.defines;
         std::string cacheKey = portableShaderId(out.isGraphics ? out.graphics.file : out.compute.file) + "|";
         for (const EntryPointRequest& rq : requests) cacheKey += rq.name + ":" + std::to_string(static_cast<int>(rq.stage)) + ",";
-        cacheKey += "|" + joinStrings(defines, ',');
+        if (out.isGraphics && !defines.empty()) {
+            // Length prefixes keep a comma inside a macro value distinct from two macros.
+            cacheKey += "|G:";
+            for (const auto& define : defines) {
+                cacheKey += std::to_string(define.size()) + ":" + define;
+            }
+        } else {
+            cacheKey += "|" + joinStrings(defines, ',');
+        }
         Result<CompiledProgram> compiled = makeError(err::GPU_7, "no shader compiler");
         if (shaderCache) {
             if (auto hit = shaderCache->load(cacheKey)) {
@@ -903,7 +912,8 @@ Result<ResourceInfo> Gpu::createSampler(const SamplerDesc& desc) {
     std::lock_guard lock(d.mutex);
     bool linear = desc.filter != "nearest";
     auto sd = nvrhi::SamplerDesc().setAllFilters(linear).setAllAddressModes(addressMode(desc.address));
-    sd.maxAnisotropy = std::max(1.0f, desc.maxAnisotropy);
+    // Anisotropic filtering overrides point sampling in D3D12. Explicit nearest must stay point sampled.
+    sd.maxAnisotropy = linear ? std::max(1.0f, desc.maxAnisotropy) : 1.0f;
     nvrhi::SamplerHandle sampler = d.device->createSampler(sd);
     auto slot = d.allocSamplerSlot();
     if (!sampler || !slot) return makeError(err::GPU_7, "cannot create the sampler");
@@ -1009,6 +1019,11 @@ Result<PipelineInfo> Gpu::createComputePipeline(const ComputePipelineDesc& desc)
 }
 
 Result<PipelineInfo> Gpu::createGraphicsPipeline(const GraphicsPipelineDesc& desc) {
+    for (const auto& define : desc.defines) {
+        if (define.empty() || define.find_first_of("\t\r\n\x1f") != std::string::npos || define.find('\0') != std::string::npos) {
+            return makeError(err::GPU_7, "invalid graphics macro: empty or contains a manifest delimiter");
+        }
+    }
     Impl& d = *impl_;
     const auto t0 = std::chrono::steady_clock::now();
     PipelineRes res;

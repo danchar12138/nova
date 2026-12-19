@@ -1,3 +1,4 @@
+import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // Dynamic diffuse global illumination (PLAN 12.10, P7): a grid of light probes around the camera, updated every frame with DXR inline ray
 // queries. Probes store cosine convolved radiance and distance moments in octahedral atlases; the lighting pass reads them for diffuse
 // indirect light and sky visibility. Shaders: nova/ddgidata (layout and lookup), ddgi_trace, ddgi_blend. `renderer.gi` configures it.
@@ -135,7 +136,7 @@ export class GlobalIllumination {
         }
         this.wasEnabled = true;
         const created = this.ensure(inputs.linearClamp);
-        this.trace ??= createComputePipeline({ file: "nova/ddgi_trace.slang", entry: "main", name: "nova ddgi trace" });
+        this.trace ??= createComputePipeline({ file: "nova/ddgi_trace.slang", entry: "main", defines: [...BUILTIN_MATERIAL_DEFINES], name: "nova ddgi trace" });
         this.blend ??= createComputePipeline({ file: "nova/ddgi_blend.slang", entry: "main", name: "nova ddgi blend" });
         const [nx, ny, nz] = this.counts;
         const perCascade = nx * ny * nz;

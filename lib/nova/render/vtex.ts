@@ -1,3 +1,4 @@
+import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // Virtual texture runtime (Q9, docs/architecture/vtex.md, ADR 0032): a fixed pool of physical BC7 pages, a page table that maps every page of every virtual
 // texture to a pool tile (or to its nearest resident coarser page), a feedback pass that tells which pages the screen needs, and the streaming that loads them.
 import { renderConfig } from "../app";
@@ -607,7 +608,7 @@ export class VirtualTextureSystem {
     feedback(inputs: { frame: GpuBuffer; instances: GpuBuffer; materials: GpuBuffer; visibility: GpuTexture; env: GpuBuffer }, size: readonly [number, number], frameIndex: number): void {
         if (!this.active) return;
         const step = Math.max(1, Math.min(8, Math.floor(this.settings.feedbackStep)));
-        this.feedbackPipeline ??= createComputePipeline({ file: "nova/vt_feedback.slang", entry: "main", name: "virtual texture feedback" });
+        this.feedbackPipeline ??= createComputePipeline({ file: "nova/vt_feedback.slang", defines: [...BUILTIN_MATERIAL_DEFINES], entry: "main", name: "virtual texture feedback" });
         this.compactPipeline ??= createComputePipeline({ file: "nova/vt_compact.slang", entry: "main", name: "virtual texture feedback collect" });
         this.feedbackPipeline.dispatchThreads({
             frame: inputs.frame, instances: inputs.instances, materials: inputs.materials, visibility: inputs.visibility, env: inputs.env,
@@ -631,6 +632,7 @@ export class VirtualTextureSystem {
     dispose(): void {
         if (!this.ready) return;
         for (const r of [this.pool, ...(this.staging ? [this.staging] : []), this.tail, this.table, this.pageTableBuffer, this.feedbackBuffer, this.listBuffer, this.poolSampler, this.tailSampler]) r.dispose();
+        this.feedbackPipeline?.dispose(); this.compactPipeline?.dispose();
         this.ready = false;
         this.vts = [];
         if (this.kind === "generated") VirtualTextureSystem.generatedInstance = null;

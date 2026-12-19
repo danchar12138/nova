@@ -133,12 +133,12 @@ export class MeshStandardMaterial extends Material {
     roughness = 1;
     metalness = 0;
     map: Texture | null = null;
-    /** glTF packing: roughness in G, metalness in B when `roughnessMap` and `metalnessMap` are the same texture. */
+    /** Green-channel multiplier of roughness. Its sampler and UV transform are independent of metalnessMap. */
     roughnessMap: Texture | null = null;
+    /** Blue-channel multiplier of metalness. A missing map multiplies by one. Sharing one texture with roughnessMap supports glTF G/B packing. */
     metalnessMap: Texture | null = null;
     normalMap: Texture | null = null;
-    /** Unitless tangent-space normal-map X/Y factors. Reference preserves both axes, including zero and negative values, for ordinary surface shading. Leaf transport uses geometric normals.
-     * Raster, hybrid and pt currently use x for both axes. See inspectMaterialSupport.
+    /** Unitless tangent-space normal-map X/Y factors. Built-in modes preserve both axes, including zero and negative values, for ordinary surface shading. Leaf transport uses geometric normals.
      * @example
      * const material = new MeshStandardMaterial();
      * material.normalScale.set(1, -1); material.needsUpdate = true;
@@ -418,6 +418,8 @@ export interface SlangMaterialOptions {
     file: string;
     /** Parameter values for the shader's `MaterialParams` block (up to 64 bytes), re-read every frame when a function. */
     params?: ParamValues | (() => ParamValues);
+    /** Unitless NAME or NAME=value macros for the project forward variants. No engine material macros are injected. */
+    defines?: readonly string[];
     transparent?: boolean;
     side?: Side;
     name?: string;
@@ -432,11 +434,17 @@ export class SlangMaterial extends Material {
     readonly isSlangMaterial = true;
     file: string;
     params: ParamValues | (() => ParamValues);
+    /** Immutable compile-time macros for both color and motion passes. Unitless.
+     * @example
+     * const material = new SlangMaterial({ file: "graphics-variant.slang", defines: ["LEVEL=2"] });
+     */
+    readonly defines: readonly string[];
     constructor(options: SlangMaterialOptions) {
         super();
         this.type = "SlangMaterial";
         this.file = options.file;
         this.params = options.params ?? {};
+        this.defines = Object.freeze([...(options.defines ?? [])]);
         this.transparent = options.transparent ?? false;
         this.side = options.side ?? FrontSide;
         this.name = options.name ?? options.file;

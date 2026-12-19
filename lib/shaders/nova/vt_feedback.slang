@@ -57,7 +57,11 @@ void main(uint3 tid : SV_DispatchThreadID)
     bool anyVirtual = false;
     [unroll] for (uint s = 0; s < 5; ++s)
         anyVirtual = anyVirtual || (vtIsVirtual(m.tex[s]) && m.sampler[s] == p.table);
-    if (!anyVirtual)
+    bool separate = matUsesSeparateMetalness(m);
+    MaterialData metal = m;
+    if (separate) metal = matMetalnessData(m);
+    bool requestMetal = separate && vtIsVirtual(metal.tex[kTexMetalRough]) && metal.sampler[kTexMetalRough] == p.table;
+    if (!anyVirtual && !requestMetal)
         return;
     float3 w0 = mul(inst.world, float4(v0.position, 1)).xyz;
     float3 w1 = mul(inst.world, float4(v1.position, 1)).xyz;
@@ -69,6 +73,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     float2 uv = interp2(v0.uv0, v1.uv0, v2.uv0, bary.lambda);
     float2 duvdx = interp2(v0.uv0, v1.uv0, v2.uv0, bary.ddx) * f.ambientGround.w;
     float2 duvdy = interp2(v0.uv0, v1.uv0, v2.uv0, bary.ddy) * f.ambientGround.w;
+    if (requestMetal)
+        vtRequest(metal.tex[kTexMetalRough], metal.sampler[kTexMetalRough], matSlotUv(metal, kTexMetalRough, uv), matSlotDuv(metal, kTexMetalRough, duvdx), matSlotDuv(metal, kTexMetalRough, duvdy), p.feedback, p.stats, p.statsBase, false);
     [unroll] for (uint slot = 0; slot < 5; ++slot)
     {
         if (vtIsVirtual(m.tex[slot]) && m.sampler[slot] == p.table)

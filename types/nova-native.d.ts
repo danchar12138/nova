@@ -65,6 +65,8 @@ export interface GraphicsPipelineDesc {
   /** vertex path: one per-instance uint32 input (`uint instance : INSTANCE`) read from DrawArgs.instanceBuffer */
   instanceInput?: boolean;
   name?: string;
+  /** same compile-time macro syntax as compute, for every stage */
+  defines?: string[];
 }
 
 /**

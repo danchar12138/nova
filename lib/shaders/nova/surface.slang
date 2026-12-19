@@ -40,7 +40,7 @@ Barycentrics computeBarycentrics(float4 c0, float4 c1, float4 c2, float2 pixelNd
 float3 interp3(float3 a, float3 b, float3 c, float3 lambda) { return a * lambda.x + b * lambda.y + c * lambda.z; }
 float2 interp2(float2 a, float2 b, float2 c, float3 lambda) { return a * lambda.x + b * lambda.y + c * lambda.z; }
 
-float4 sampleSlot(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)
+float4 sampleSlotRaw(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)
 {
     if (m.tex[slot] == kInvalid)
         return fallback;
@@ -48,6 +48,15 @@ float4 sampleSlot(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duv
         return vtSample(m.tex[slot], m.sampler[slot], matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
     return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
 }
+float4 sampleSlot(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)
+{
+    float4 value = sampleSlotRaw(m, slot, uv, duvdx, duvdy, fallback);
+    if (slot == kTexMetalRough && matUsesMetalOnly(m)) value.g = fallback.g;
+    if (slot == kTexMetalRough && matUsesSeparateMetalness(m))
+        value.b = sampleSlotRaw(matMetalnessData(m), slot, uv, duvdx, duvdy, fallback).b;
+    return value;
+}
+
 
 /// Everything the passes need to know about the surface of one pixel.
 struct SurfaceSample

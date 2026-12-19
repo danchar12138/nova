@@ -30,3 +30,4 @@ export { VirtualTextureSystem, VirtualTextureSettings, type VirtualTextureStats 
 export { Caustics, isCausticCaster, CAUSTIC_MAX_ROUGHNESS, type CausticStats, type CausticBox, type CausticLight, type CausticScene } from "./caustics";
 
 export { inspectMaterialSupport, inspectSceneMaterials, type MaterialImplementation, type MaterialLimitation, type MaterialSupport, type SceneMaterialSupport } from "./material-support";
+export { BUILTIN_MATERIAL_DEFINES } from "./material-defines";

@@ -1,3 +1,4 @@
+import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // The reference path tracer driver (PLAN 4.9, P7): builds the acceleration structures of the scene and accumulates samples with
 // lib/shaders/nova/pathtrace.slang. Public API of nova: `renderer.mode = "reference"` selects it, `renderer.reference` configures it.
 import { holdExit, renderConfig } from "../app";
@@ -291,7 +292,7 @@ export class ReferenceTracer {
         }
         const lens = this.cinemaLens;
         const medium = this.cameraMedium;
-        const defines = [...detailDefines, "NOVA_REFERENCE_RADIANCE_AUDIT", "NOVA_REFERENCE_MEDIUM_LIGHTS", "NOVA_REFERENCE_GEOMETRIC_VISIBILITY", "NOVA_NORMAL_SCALE_XY"];
+        const defines = Array.from(new Set([...BUILTIN_MATERIAL_DEFINES, ...detailDefines, "NOVA_REFERENCE_RADIANCE_AUDIT", "NOVA_REFERENCE_MEDIUM_LIGHTS", "NOVA_REFERENCE_GEOMETRIC_VISIBILITY"]));
         if (inputs.projection === "orthographic") defines.push("NOVA_REFERENCE_ORTHOGRAPHIC");
         if (inputs.atmosphere) defines.push("NOVA_REFERENCE_ATMOSPHERE");
         if (inputs.environment) defines.push("NOVA_REFERENCE_ENVIRONMENT");

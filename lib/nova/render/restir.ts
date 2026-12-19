@@ -1,3 +1,4 @@
+import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // ReSTIR DI for the hybrid renderer (PLAN 12.12 P9): direct light from very many small lights (a LightCloud of point lights) and from the
 // triangles of emissive meshes, sampled with spatiotemporal reservoir resampling and ray traced shadows. Shaders: restir_grid, restir_a, restir_b
 // (design notes at the top of nova/restirdata.slang). Own implementation of the algorithm (Bitterli et al. 2020); no RTXDI SDK.
@@ -239,7 +240,7 @@ export class RestirDI {
         this.pipelines ??= {
             clear: createComputePipeline({ file: "nova/restir_grid.slang", entry: "clearGrid", name: "nova restir clear" }),
             insert: createComputePipeline({ file: "nova/restir_grid.slang", entry: "insertLights", name: "nova restir insert" }),
-            a: createComputePipeline({ file: "nova/restir_a.slang", entry: "main", name: "nova restir A" }),
+            a: createComputePipeline({ file: "nova/restir_a.slang", defines: [...BUILTIN_MATERIAL_DEFINES], entry: "main", name: "nova restir A" }),
             b: createComputePipeline({ file: "nova/restir_b.slang", entry: "main", name: "nova restir B" }),
             touch: createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova touch" }),
         };

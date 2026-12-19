@@ -10,7 +10,7 @@ export type MaterialImplementation = "builtin" | "custom-forward" | "default-mat
 
 /** A currently observed loss or semantic difference in the built-in renderer. */
 export interface MaterialLimitation {
-    /** Stable machine-readable identifier. */
+    /** Stable machine-readable identifier. The last two codes are retained for pre-2.11 reports only. */
     code: "custom-shader-ray-fallback" | "unrecognized-material" | "dispersion-not-rendered" |
         "clearcoat-normal-not-rendered" | "shared-metal-roughness-texture" | "scalar-normal-scale";
     /** Public properties involved in the observation. */
@@ -47,7 +47,7 @@ export function inspectMaterialSupport(material: Material): MaterialSupport {
     const primary = custom ? "custom-forward" : builtin ? "builtin" : "default-material";
     const rayHit = builtin ? "builtin" : "default-material";
     const limitations: MaterialLimitation[] = [];
-    if (custom) limitations.push({ code: "custom-shader-ray-fallback", properties: ["file", "params"], affects: "ray-hits",
+    if (custom) limitations.push({ code: "custom-shader-ray-fallback", properties: ["file", "defines", "params"], affects: "ray-hits",
         detail: "Slang entry points run in the forward pass. Built-in ray hits use the default packed material, including reference primary rays." });
     else if (!builtin) limitations.push({ code: "unrecognized-material", properties: [], affects: "all-builtin-surfaces",
         detail: "The built-in material encoder does not recognize this class. It retains base Material flags and uses default packed shading values." });
@@ -56,16 +56,6 @@ export function inspectMaterialSupport(material: Material): MaterialSupport {
             detail: "Dispersion is retained on the object but does not split wavelengths in the built-in renderer." });
         if (material.clearcoatNormalMap) limitations.push({ code: "clearcoat-normal-not-rendered", properties: ["clearcoatNormalMap"], affects: "all-builtin-surfaces",
             detail: "The built-in material encoder does not bind the separate clear-coat normal texture." });
-    }
-    if (material instanceof MeshStandardMaterial) {
-        if (material.roughnessMap && material.metalnessMap && material.roughnessMap !== material.metalnessMap) {
-            limitations.push({ code: "shared-metal-roughness-texture", properties: ["roughnessMap", "metalnessMap"], affects: "all-builtin-surfaces",
-                detail: "The packed slot selects roughnessMap before metalnessMap and reads roughness from G and metalness from B of that selected texture." });
-        }
-        if (material.normalMap && material.normalScale.x !== material.normalScale.y) {
-            limitations.push({ code: "scalar-normal-scale", properties: ["normalMap", "normalScale"], affects: "playable-builtin-surfaces",
-                detail: "The raster, hybrid and pt variants use normalScale.x for both normal-map axes. Reference uses the independently packed X and Y values." });
-        }
     }
     return { materialId: material.id, materialType: material.type, name: material.name,
         primary: { raster: primary, hybrid: primary, pt: primary, reference: rayHit }, rayHit, limitations };

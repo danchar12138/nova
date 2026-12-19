@@ -149,7 +149,7 @@ VsOut forwardVertex(ForwardParams fp, uint vertexId)
     return o;
 }
 
-float4 sampleSlotPs(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)
+float4 sampleSlotPsRaw(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)
 {
     if (m.tex[slot] == kInvalid)
         return fallback;
@@ -157,6 +157,15 @@ float4 sampleSlotPs(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 d
         return vtSample(m.tex[slot], m.sampler[slot], matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
     return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
 }
+float4 sampleSlotPs(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)
+{
+    float4 value = sampleSlotPsRaw(m, slot, uv, duvdx, duvdy, fallback);
+    if (slot == kTexMetalRough && matUsesMetalOnly(m)) value.g = fallback.g;
+    if (slot == kTexMetalRough && matUsesSeparateMetalness(m))
+        value.b = sampleSlotPsRaw(matMetalnessData(m), slot, uv, duvdx, duvdy, fallback).b;
+    return value;
+}
+
 
 /// The engine's own material model (MeshStandardMaterial and friends): reads MaterialData and its texture slots.
 struct StandardMaterial : IMaterial

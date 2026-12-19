@@ -267,6 +267,7 @@ export interface TextureReadback {
 export interface SamplerDesc {
     filter?: "nearest" | "linear";
     address?: "clamp" | "repeat" | "mirror" | "border";
+    /** Unitless tap limit for linear filtering. Explicit nearest always samples one texel. */
     maxAnisotropy?: number;
     name?: string;
 }
@@ -755,6 +756,11 @@ export interface GraphicsPipelineDesc {
     /** Vertex path: adds a per-instance input `uint instance : INSTANCE` that reads `DrawOptions.instanceBuffer` (use with `indirect` draws). */
     instanceInput?: boolean;
     name?: string;
+    /** Unitless Slang macros (NAME or NAME=value), shared by all stages of this pipeline variant.
+     * @example
+     * const p = createGraphicsPipeline({ file: "graphics-variant.slang", vertexEntry: "vsMain", pixelEntry: "psMain", defines: ["LEVEL=2"] });
+     */
+    defines?: string[];
 }
 
 /** Where and how a {@link GraphicsPipeline.draw} call renders. */

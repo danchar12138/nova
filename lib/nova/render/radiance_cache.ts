@@ -1,3 +1,4 @@
+import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // World-space hashed radiance cache (Q1, ADR 0026): the path tracer ends its paths in it instead of cutting them off, so the indirect light has no
 // bounce limit and costs a handful of rays per pixel. Shaders: lib/shaders/nova/rcache*.slang. The cache is fed by a sparse set of short paths
 // (`update`), merged with its history (`resolve`) and read by the path vertices of the resolve pass.
@@ -96,7 +97,7 @@ export class RadianceCache {
     /** @internal One frame of the cache: update paths from the camera, then the merge with the history. */
     run(inputs: Record<string, unknown>, size: [number, number], frameCounter: number): void {
         this.ensure(true);
-        this.updatePipeline ??= createComputePipeline({ file: "nova/rcache_update.slang", entry: "main", name: "nova rcache update" });
+        this.updatePipeline ??= createComputePipeline({ file: "nova/rcache_update.slang", defines: [...BUILTIN_MATERIAL_DEFINES], entry: "main", name: "nova rcache update" });
         this.resolvePipeline ??= createComputePipeline({ file: "nova/rcache_resolve.slang", entry: "main", name: "nova rcache resolve" });
         const resolveParams = { keys: this.keys!.uav, accum: this.accum!.uav, data: this.data!.uav, age: this.age!.uav, capacity: this.allocated, frameCounter, history: this.history, stale: this.staleFrames };
         if (this.needsReset) {

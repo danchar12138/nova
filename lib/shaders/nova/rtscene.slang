@@ -68,7 +68,7 @@ Triangle loadTriangle(InstanceData inst, uint prim)
     return t;
 }
 
-float4 sampleSlot0(MaterialData m, uint slot, float2 uv, float4 fallback)
+float4 sampleSlot0Raw(MaterialData m, uint slot, float2 uv, float4 fallback)
 {
     if (m.tex[slot] == kInvalid)
         return fallback;
@@ -76,6 +76,15 @@ float4 sampleSlot0(MaterialData m, uint slot, float2 uv, float4 fallback)
         return vtSample(m.tex[slot], m.sampler[slot], matSlotUv(m, slot, uv), float2(0, 0), float2(0, 0));
     return texture2D(m.tex[slot]).SampleLevel(samplerState(m.sampler[slot]), matSlotUv(m, slot, uv), 0.0);
 }
+float4 sampleSlot0(MaterialData m, uint slot, float2 uv, float4 fallback)
+{
+    float4 value = sampleSlot0Raw(m, slot, uv, fallback);
+    if (slot == kTexMetalRough && matUsesMetalOnly(m)) value.g = fallback.g;
+    if (slot == kTexMetalRough && matUsesSeparateMetalness(m))
+        value.b = sampleSlot0Raw(matMetalnessData(m), slot, uv, fallback).b;
+    return value;
+}
+
 
 float hitOpacity(RtScene sc, uint instance, uint prim, float2 b12)
 {

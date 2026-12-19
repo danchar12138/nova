@@ -104,7 +104,7 @@ struct MaterialData
     uint flags;              // bit 0: alpha blend, bit 1: unlit, bit 2: multiply by the vertex color (kMatVertexColors)
     uint model;              // shading model: 0 standard, 1 skin, 2 hair, 3 eye, 4 cloth, 5 leaf (see kModel*)
     float normalScaleY;     // independent normal-map Y scale, used by NOVA_NORMAL_SCALE_XY
-    uint pad2;
+    uint metalnessDescriptor; // optional 32-byte view, or kInvalid
     uint tex[10];            // baseColor, metalRoughness, normal, occlusion, emissive, coat, height, detail normal, subsurface mask, spare
     uint sampler[10];
     float4 uvTransform[10];  // scale.xy, offset.xy per slot (rotation baked into the matrix below when needed)
@@ -131,6 +131,40 @@ float2 matNormalScale(MaterialData m)
 // kTexCoat: r clear coat weight, g clear coat roughness. kTexLayer: r transmission, b iridescence, a specular weight (all multiply the factors).
 // kTexSheen: rgb sheen color, a sheen roughness (multiply the factors).
 static const uint kTexBaseColor = 0u, kTexMetalRough = 1u, kTexNormal = 2u, kTexOcclusion = 3u, kTexEmissive = 4u, kTexCoat = 5u, kTexHeight = 6u, kTexDetailNormal = 7u, kTexLayer = 8u, kTexSheen = 9u;
+// Individual roughness/metalness inputs use the existing slot for roughness and an optional bindless view for metalness.
+static const uint kMatSeparateMetalRough = 64u, kMatMetalOnly = 128u;
+bool matUsesMetalOnly(MaterialData m)
+{
+#ifdef NOVA_INDEPENDENT_METALNESS_MAP
+    return (m.flags & kMatMetalOnly) != 0u;
+#else
+    return false;
+#endif
+}
+bool matUsesSeparateMetalness(MaterialData m)
+{
+#ifdef NOVA_INDEPENDENT_METALNESS_MAP
+    return (m.flags & kMatSeparateMetalRough) != 0u;
+#else
+    return false;
+#endif
+}
+MaterialData matMetalnessData(MaterialData m)
+{
+#ifdef NOVA_INDEPENDENT_METALNESS_MAP
+    if (m.metalnessDescriptor == kInvalid)
+    {
+        m.tex[kTexMetalRough] = kInvalid;
+        return m;
+    }
+    ByteAddressBuffer view = rawBuffer(m.metalnessDescriptor);
+    m.tex[kTexMetalRough] = view.Load(0);
+    m.sampler[kTexMetalRough] = view.Load(4);
+    m.uvTransform[kTexMetalRough] = asfloat(view.Load4(8));
+    m.uvRot[0][1] = asfloat(view.Load(24));
+#endif
+    return m;
+}
 /// The uv of texture slot `slot`: glTF KHR_texture_transform (offset + rotation * (scale * uv)).
 float2 matSlotUv(MaterialData m, uint slot, float2 uv)
 {

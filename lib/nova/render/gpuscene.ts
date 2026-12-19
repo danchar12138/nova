@@ -152,6 +152,7 @@ export class GpuSceneResources {
     private readonly textures = new Map<number, { gpu: GpuTexture; version: number }>();
     private readonly samplers = new Map<string, GpuSampler>();
     private readonly materialIndex = new Map<number, number>();
+    private readonly metalnessDescriptors = new Map<number, { gpu: GpuBuffer; words: Uint32Array }>();
 
     getGeometry(g: BufferGeometry): GpuGeometry {
         // Geometries deformed on the GPU (SkinnedMesh) own their vertex buffer.
@@ -256,7 +257,27 @@ export class GpuSceneResources {
         return gpu;
     }
 
-    /** Packs a Material into `out` at `index`; returns false for materials the visibility pass does not handle. */
+    // One 32-byte bindless view only for a separately mapped metalness texture. Shared glTF maps allocate none.
+    private metalnessDescriptor(texture: Texture): number {
+        const virt = isVirtualTexture(texture) ? VirtualTextureSystem.of(texture).slotWord(texture) : null;
+        const gpu = virt === null ? this.getTexture(texture) : null;
+        if (virt !== null) this.hasVirtualSlots = true;
+        const words = new Uint32Array(8), floats = new Float32Array(words.buffer);
+        words[0] = virt !== null ? virt : gpu ? gpu.srvIndex : INVALID;
+        words[1] = virt !== null ? VirtualTextureSystem.of(texture as VirtualTexture).tableIndex : gpu ? this.getSampler(texture).index : 0;
+        floats.set([...texture.repeat, ...texture.offset], 2); floats[6] = texture.rotation;
+        let entry = this.metalnessDescriptors.get(texture.id);
+        if (!entry) {
+            entry = { gpu: createBuffer({ size: 32, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `metalness view ${texture.id}` }), words: new Uint32Array(0) };
+            this.metalnessDescriptors.set(texture.id, entry);
+        }
+        if (entry.words.length !== 8 || words.some((value, index) => value !== entry!.words[index])) {
+            entry.gpu.write(new Uint8Array(words.buffer)); entry.words = words;
+        }
+        return entry.gpu.srvIndex;
+    }
+
+    /** Packs a material into `out` at `index`. Use BUILTIN_MATERIAL_DEFINES in project pipelines consuming these records. */
     packMaterial(material: Material, out: Float32Array, outU: Uint32Array, index: number, surfaceDetail: boolean): void {
         const f = index * MATERIAL_FLOATS;
         out.fill(0, f, f + MATERIAL_FLOATS);
@@ -270,6 +291,7 @@ export class GpuSceneResources {
         let specularColor: [number, number, number] = [1, 1, 1], subsurface = 0, subsurfaceColor: [number, number, number] = [1, 1, 1], subsurfaceRadius = 0.01;
         let heightScale = 0, detailScale = 1, detailTiling = 1, coatIor = 1.6;
         let modelParams: [number, number, number, number] = [0, 0, 0, 0];
+        let metalnessView = INVALID;
         let transmission = 0, thickness = 0, attenuationDistance = 0, attenuationColor: [number, number, number] = [1, 1, 1];
         if (material instanceof MeshBasicMaterial) {
             base = [0, 0, 0, material.opacity];
@@ -284,6 +306,13 @@ export class GpuSceneResources {
             occlusion = material.aoMap ? material.aoMapIntensity : 0;
             slots[TEX_BASE_COLOR] = material.map;
             slots[TEX_METAL_ROUGH] = material.roughnessMap ?? material.metalnessMap;
+            if (material.roughnessMap !== material.metalnessMap) {
+                if (!material.roughnessMap) flags |= 128;   // kMatMetalOnly: use B but not G
+                else {
+                    flags |= 64;   // kMatSeparateMetalRough: absent metalness map multiplies by one
+                    if (material.metalnessMap) metalnessView = this.metalnessDescriptor(material.metalnessMap);
+                }
+            }
             slots[TEX_NORMAL] = material.normalMap;
             slots[TEX_OCCLUSION] = material.aoMap;
             slots[TEX_EMISSIVE] = material.emissiveMap;
@@ -361,7 +390,7 @@ export class GpuSceneResources {
         out.set([...emission, 0], f + 4);
         out[f + 8] = roughness; out[f + 9] = metalness; out[f + 10] = normalScale; out[f + 11] = occlusion;
         out[f + 12] = material.alphaTest; out[f + 13] = coatWeight; out[f + 14] = coatRoughness; out[f + 15] = ior;
-        outU[f + 16] = flags; outU[f + 17] = model; out[f + 18] = normalScaleY;
+        outU[f + 16] = flags; outU[f + 17] = model; out[f + 18] = normalScaleY; outU[f + 19] = metalnessView;
         for (let slot = 0; slot < TEX_SLOTS; slot++) {
             const tex = slots[slot];
             // A virtual texture (Q9) puts its slot word (0xC0000000 | id) where the srv index goes and the heap index of the virtual texture table where the sampler goes.
@@ -399,6 +428,8 @@ export class GpuSceneResources {
         for (const g of this.geometries.values()) { g.vertices.dispose(); g.indices.dispose(); }
         for (const t of this.textures.values()) t.gpu.dispose();
         for (const s of this.samplers.values()) s.dispose();
+        for (const entry of this.metalnessDescriptors.values()) entry.gpu.dispose();
+        this.metalnessDescriptors.clear();
         this.geometries.clear(); this.textures.clear(); this.samplers.clear(); this.materialIndex.clear();
     }
 }

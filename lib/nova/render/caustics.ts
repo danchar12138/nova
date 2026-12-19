@@ -1,3 +1,4 @@
+import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // Caustics (Q11, ADR 0033): light that mirrors, polished metals, glass and water focus onto diffuse surfaces. Shadow rays cannot find that light (the sun and the
 // lamps are delta sources behind a chain of specular events), so every frame photons leave the lights towards the "casters" of the scene, follow the chain of
 // reflections and refractions and deposit their flux in a world-space map (nova/caustic.slang); the lighting of the hybrid and raster modes reads the map as one more
@@ -371,7 +372,7 @@ export class Caustics {
     run(inputs: Record<string, unknown>, frameCounter: number, fog: ReferenceFogInputs | null = null, atmosphereData?: GpuBuffer): void {
         if (this.emitterCount === 0) return;
         this.ensure();
-        const defines = this.referenceMode ? ["NOVA_REFERENCE_CAUSTICS"] : [];
+        const defines = [...BUILTIN_MATERIAL_DEFINES, ...(this.referenceMode ? ["NOVA_REFERENCE_CAUSTICS"] : [])];
         if (fog) {
             defines.push("NOVA_REFERENCE_FOG");
             if (fog.height) defines.push("NOVA_REFERENCE_HEIGHT_FOG");
