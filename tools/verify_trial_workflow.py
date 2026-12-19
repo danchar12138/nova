@@ -46,6 +46,8 @@ def verify(output):
                 b'const probe = { held: false, heldFrames: 0 };',
                 b'(globalThis as any).trialProbe = probe;',
                 b'onFrame(() => { probe.held = input.isDown("w"); if (probe.held) probe.heldFrames++; });', b'']))
+            (project / "custom").mkdir()
+            (project / "custom/level.bin").write_bytes(b"project-owned content")
             cli("project typecheck", ["check", project])
             empty = cli("empty status", ["trial", project, "--status"])
             require(empty["result"] == "empty" and not (project / ".nova").exists(), "empty status writes nothing")
@@ -89,6 +91,8 @@ def verify(output):
                 if not folder.name.isdigit():
                     continue
                 row = json.loads((folder / "report.json").read_bytes())
+                require((folder / "source/custom/level.bin").read_bytes() == b"project-owned content"
+                        and "custom/level.bin" in row["source"], "project-owned content snapshot " + folder.name)
                 require(row["binary_sha256"] == binary_hash and row["schema"] == 2, "binary identity " + folder.name)
                 require((folder / "capture.png").is_file() and row["stable_inputs"], "capture and stable inputs " + folder.name)
             shutil.copytree(project / ".nova/trials", output / "trials")
@@ -96,7 +100,7 @@ def verify(output):
             result["binary_sha256"] = binary_hash
             result["source_sha256"] = {name: hashlib.sha256((REPO / name).read_bytes()).hexdigest()
                                        for name in ("tools/verify_trial_workflow.py", "tools/nova_tools/cmd_trial.py",
-                                                    "tools/nova_tools/task_brief.py", "tools/nova_tools/engine_run.py")}
+                                                    "tools/nova_tools/task_brief.py", "tools/nova_tools/engine_run.py", "tools/nova_tools/project_inputs.py")}
         result["result"] = "passed"
     except Exception as exc:
         result["result"] = "failed"

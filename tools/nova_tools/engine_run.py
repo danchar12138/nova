@@ -33,7 +33,10 @@ def run_engine(project, args, root=REPO, config="dev", timeout=300):
                               encoding="utf-8", errors="replace", timeout=timeout)
         return proc.returncode, last_json(proc.stdout), proc.stderr
     except subprocess.TimeoutExpired as exc:
-        return 124, None, f"timeout after {timeout}s\n{exc.stderr or ''}"
+        stderr = exc.stderr or ""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", errors="replace")
+        return 124, None, f"timeout after {timeout}s\n{stderr}"
 
 
 def flip_compare(reference, test, heatmap=None, root=REPO, config="dev", ref_scale=1):

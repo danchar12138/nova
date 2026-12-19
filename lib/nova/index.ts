@@ -28,3 +28,5 @@ export * from "./procgen";
 export * from "./assets";
 export * as fs from "./fs";
 import "./webshim";
+
+export type { ReferenceRadiance } from "./render/reference";

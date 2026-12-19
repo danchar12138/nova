@@ -171,3 +171,11 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 依据 [ADR 0084](decisions/0084-versioned-criteria-and-trial-feedback.md) 和最新用户授权，原林下整图 0.006 协议保留为历史失败与特定夹具诊断，不再作为全路线统一前置。对其他任务的结论需要相应的适用证据，既不追认旧协议通过，也不以旧差异否定无关能力。
 
 本地回放已支持修订、只读查询和失败诊断。首轮独立任务、照片级上限和可玩规模的独立证明继续开放。回放快照没有覆盖任意外部导入和全部内容依赖，记录没有签名或外部时间戳，不能用作防篡改审计。
+
+## v2.2.0 reference 与离线闭环补充
+
+[ADR 0085](decisions/0085-scene-linear-reference-radiance.md) 取消了 reference 默认 32 的单样本亮度截断，新增曝光前 float32 读回，并用编译期变体保留非有限路径被清零的故障标记。解析常量高亮环境能验证这些数值功能，有限反弹、浮点范围和物理模型仍各有边界，原林下整图失败没有重测。
+
+[ADR 0086](decisions/0086-resumable-offline-and-project-input-evidence.md) 提供可恢复 HDR 离线作业和更广的项目内容快照。scRGB EXR 包含显示侧曝光与色调映射，定量场景辐亮度使用 readRadiance。快照排除根目录 .git、.nova、node_modules、saves 和本次输出，链接输入明确报错，安装包、外部数据、驱动、编译器与运行时 DLL 尚未完整封存。清单没有签名或外部时间戳。
+
+独立陌生任务首轮评估、跨题材照片级作品和可玩规模证明继续开放。camera motion blur 仍只覆盖已有的平移近似，不能据此声称完整的时间维度光传输。没有自动降档或最高档 FPS 门禁。

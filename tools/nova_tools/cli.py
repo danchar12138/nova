@@ -45,7 +45,7 @@ def build_parser():
                        ("ctl", "control a running game: nova ctl [--project <dir>] <method> [key=value ...]"),
                        ("test", "run TS tests and golden images: nova test [<project>] [--filter X] [--golden] [--update-golden]"),
                        ("record", "record a PNG sequence and contact sheet: nova record <project> frames=N [fps=60]"),
-                       ("cinema", "render a fixed-time photo or movie: nova cinema <project> --out DIR [--frames N --video]"),
+                       ("cinema", "render a fixed-time photo or movie: nova cinema <project> --out DIR [--frames N --video --resume --timeout SEC]"),
                        ("gate", "validate the visual workflow: nova gate <project> --shots MANIFEST"),
                        ("lookbench", "V9 independent benchmark: nova lookbench prompts|capture|pack|score"),
                        ("shots", "capture standard beauty, clay and diagnostic views: nova shots <project>"),

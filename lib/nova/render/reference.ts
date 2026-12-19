@@ -12,6 +12,34 @@ import { NovaError } from "../errors";
 import type { ReferenceAtmosphereInputs } from "./atmosphere";
 import type { ReferenceEnvironmentInputs } from "./environment";
 
+/** Scene-linear RGB radiance before exposure, tone mapping or binary16 display conversion.
+ * Values use the scene's radiometric convention. Independent physical calibration remains a separate validation task.
+ */
+export interface ReferenceRadiance {
+    /** Pixel dimensions. */
+    width: number;
+    height: number;
+    /** Completed samples per pixel in this capture. */
+    samples: number;
+    /** First Monte Carlo sample index used by the captured estimate. */
+    sampleOffset: number;
+    /** Scattering limit used for the captured estimate. */
+    maxBounces: number;
+    /** Exposure-relative sample luminance clamp used for the estimate. A value of 0 disables it. */
+    maxRadiance: number;
+    /** Row-major, interleaved, scene-linear RGB values, with no alpha or row padding. */
+    pixels: Float32Array;
+}
+
+function referenceOptions(): Record<string, unknown> {
+    const options = renderConfig.extra.reference;
+    if (options === undefined) return {};
+    if (options === null || typeof options !== "object" || Array.isArray(options)) {
+        throw new NovaError("NV-RENDER-0001", "render.reference must be an object");
+    }
+    return options as Record<string, unknown>;
+}
+
 /** GPU resources the path tracer reads (all owned by the renderer). */
 export interface ReferenceInputs {
     frame: GpuBuffer;
@@ -51,9 +79,12 @@ export class ReferenceTracer {
     /** Samples per pixel added per frame; 0 adapts it to the GPU time (about 12 ms per frame interactively, 150 ms when `spp` is set). */
     samplesPerFrame = renderConfig.spf;
     /** Longest path: number of bounces after the camera ray. */
-    maxBounces = 8;
-    /** Fireflies: luminance (after exposure, 1.0 = diffuse white) a single sample is clamped to; 0 = no clamp. */
-    maxRadiance = 32;
+    maxBounces = (referenceOptions().maxBounces as number | undefined) ?? 8;
+    /** Optional biased firefly suppression. A sample's post-exposure luminance is clamped to this value.
+     * The default 0 disables it. `nova.json` may explicitly set `render.reference.maxRadiance`.
+     * More samples cannot remove this clamp's bias. 1.0 corresponds to diffuse white after exposure.
+     */
+    maxRadiance = (referenceOptions().maxRadiance as number | undefined) ?? 0;
     /**
      * The absorbing dielectric enclosing the camera. Use the same material as the closed boundary;
      * `attenuationDistance` is in metres. Set to null when the camera is outside. A single medium is supported.
@@ -86,6 +117,7 @@ export class ReferenceTracer {
     private accum: GpuTexture | null = null;
     private accumSize = "";
     private lastKey = Number.NaN;
+    private captureRevision = 0;
     private lastLens = "";
     private lastIntegrator = "";
     // Fog header, height profile, height albedo, then five float4 rows per local volume.
@@ -103,6 +135,52 @@ export class ReferenceTracer {
     /** True once `spp` samples are accumulated (never true while `spp` is 0). */
     get converged(): boolean {
         return this.spp > 0 && this.samples >= this.spp;
+    }
+
+    /** Read the accumulated scene-linear RGB mean directly from the float32 accumulator.
+     * It excludes exposure, tone mapping and display encoding. It supports values above binary16's range.
+     * Wait for this promise before rendering or disposing the tracer again. Concurrent changes reject the capture.
+     * Accumulated sums still have float32 range and precision limits. No samples, nonfinite output or a changed
+     * accumulator, or samples sanitized by the shader, rejects with NV-RENDER-0001. `maxRadiance` records any explicitly requested biased clamp.
+     * @example
+     * renderer.render(scene, camera);
+     * const image = await renderer.reference.readRadiance();
+     * console.log(image.width, image.height, image.samples, image.pixels[0]);
+     */
+    async readRadiance(): Promise<ReferenceRadiance> {
+        const accumulation = this.accum, samples = this.samples, revision = this.captureRevision;
+        if (!accumulation || samples <= 0) throw new NovaError("NV-RENDER-0001", "reference radiance needs completed samples");
+        const settings = { sampleOffset: this.dispatchUints[4]!, maxBounces: this.dispatchUints[5]!, maxRadiance: this.dispatchData[6]! };
+        const image = await accumulation.read();
+        if (revision !== this.captureRevision || accumulation !== this.accum || samples !== this.samples) {
+            throw new NovaError("NV-RENDER-0001", "reference accumulator changed during radiance readback. Await the capture before rendering again");
+        }
+        if (image.format !== "RGBA32_FLOAT") throw new NovaError("NV-RENDER-0001", "reference radiance needs a float32 accumulator");
+        const view = new DataView(image.data), pixels = new Float32Array(image.width * image.height * 3);
+        for (let y = 0; y < image.height; y++) for (let x = 0; x < image.width; x++) {
+            const invalid = view.getFloat32(y * image.rowPitch + x * 16 + 12, true);
+            if (!Number.isFinite(invalid) || invalid !== 0) {
+                throw new NovaError("NV-RENDER-0001", "reference radiance contains samples with nonfinite path results and cannot be used as valid measurement evidence");
+            }
+        }
+        for (let y = 0; y < image.height; y++) for (let x = 0; x < image.width; x++) for (let channel = 0; channel < 3; channel++) {
+            const value = view.getFloat32(y * image.rowPitch + x * 16 + channel * 4, true) / samples;
+            if (!Number.isFinite(value)) throw new NovaError("NV-RENDER-0001", "reference radiance contains a nonfinite accumulated value");
+            pixels[(y * image.width + x) * 3 + channel] = value;
+        }
+        return { width: image.width, height: image.height, samples, ...settings, pixels };
+    }
+
+    private validateSettings(): void {
+        const uint = (value: number) => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
+        if (![this.spp, this.sampleOffset, this.samplesPerFrame].every(uint) ||
+            !uint(this.maxBounces) || this.maxBounces > Math.floor(0xfffffffe / 3) ||
+            typeof this.maxRadiance !== "number" || !Number.isFinite(Math.fround(this.maxRadiance)) || this.maxRadiance < 0) {
+            throw new NovaError("NV-RENDER-0001", "reference requires uint32 sample settings, non-negative finite float32 maxRadiance and a bounce limit whose three free steps cannot overflow uint32");
+        }
+        if (this.spp > 0 && this.sampleOffset + this.spp > 0x100000000) {
+            throw new NovaError("NV-RENDER-0001", "reference sampleOffset + spp exceeds the uint32 sample sequence");
+        }
     }
 
     /** Whether this GPU can run the tracer (DXR 1.1 ray queries). */
@@ -165,12 +243,13 @@ export class ReferenceTracer {
      * accumulation. `accel` is the up to date acceleration structure of the scene.
      */
     render(accel: SceneAccel, key: number, inputs: ReferenceInputs, output: GpuTexture, size: [number, number], frameIndex: number, detailDefines: string[] = []): void {
+        this.validateSettings();
         if (!ReferenceTracer.supported) {
             throw new NovaError("NV-RENDER-0001", "renderer.mode = \"reference\" needs a GPU with DXR 1.1 ray queries; this one has none (use mode=raster)");
         }
         const lens = this.cinemaLens;
         const medium = this.cameraMedium;
-        const defines = [...detailDefines];
+        const defines = [...detailDefines, "NOVA_REFERENCE_RADIANCE_AUDIT"];
         if (inputs.projection === "orthographic") defines.push("NOVA_REFERENCE_ORTHOGRAPHIC");
         if (inputs.atmosphere) defines.push("NOVA_REFERENCE_ATMOSPHERE");
         if (inputs.environment) defines.push("NOVA_REFERENCE_ENVIRONMENT");
@@ -204,6 +283,7 @@ export class ReferenceTracer {
             this.lastLens = lensKey;
             this.lastIntegrator = integrator;
             this.samples = 0;
+            this.captureRevision++;
         }
         if (this.spp > 0 && this.samples >= this.spp) {
             holdExit(false);
@@ -212,6 +292,9 @@ export class ReferenceTracer {
         let n = this.samplesPerFrame > 0 ? this.samplesPerFrame : this.adaptiveSamples(frameIndex);
         if (this.spp > 0) n = Math.min(n, this.spp - this.samples);
         n = Math.max(1, n);
+        if (this.samples + n > 0xffffffff || this.sampleOffset + this.samples + n > 0x100000000) {
+            throw new NovaError("NV-RENDER-0001", "reference accumulation would wrap the uint32 sample sequence");
+        }
         this.dispatchBuffer ??= createBuffer({ size: this.dispatchData.byteLength, stride: this.dispatchData.byteLength,
             usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova reference dispatch" });
         this.dispatchUints.set([size[0], size[1], this.samples, n, this.sampleOffset, this.maxBounces]);
@@ -227,6 +310,7 @@ export class ReferenceTracer {
             ...(inputs.environment ? { referenceEnvironment: inputs.environment.source, environmentCdf: inputs.environment.cdf } : {}),
         }, [size[0], size[1]]);
         this.samples += n;
+        this.captureRevision++;
         if (this.spp > 0) holdExit(true);
     }
 
@@ -246,6 +330,7 @@ export class ReferenceTracer {
     }
 
     dispose(): void {
+        this.captureRevision++;
         this.accum?.dispose();
         this.accum = null;
         this.dispatchBuffer?.dispose();

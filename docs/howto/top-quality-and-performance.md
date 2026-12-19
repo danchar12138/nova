@@ -78,7 +78,7 @@ Nova 不以捆绑扫描资产库换取开箱内容。它通过简报、领域方
 | 展示、宣传截图、过场 | `pt`（路径追踪，静止 48 帧后累积收敛） | `mode=pt`；相机一动回到降噪图像 |
 | 验证画质（对"真值"算 FLIP） | `reference` | `nova run <项目> mode=reference spp=256 frames=2 autoshot=2`（必须带 `frames`/`autoshot`） |
 
-验证天空或空气透视时，把与游戏相同的 `Atmosphere` 赋给 `renderer.atmosphere` 并保持 `lightScene=true`：`reference` 将追踪球壳与层外太阳，不使用实时天空贴图或空气透视后效。雾场另设 `renderer.reference.fog = renderer.fog`（可运行示例：`examples/27-fog`）。做线性能量验证时显式关闭 `renderer.reference.maxRadiance` 的样本钳位（设为 `0`），选择能让太阳不超过半浮点输出范围的曝光，再读线性 `sceneColor`；不要用显示编码的截图推断光照的绝对值。
+验证天空或空气透视时，把与游戏相同的 `Atmosphere` 赋给 `renderer.atmosphere` 并保持 `lightScene=true`：`reference` 将追踪球壳与层外太阳，不使用实时天空贴图或空气透视后效。雾场另设 `renderer.reference.fog = renderer.fog`（可运行示例：`examples/27-fog`）。从 v2.2.0 起，reference 默认不截断样本亮度。定量测量可用 `await renderer.reference.readRadiance()` 读取曝光前的 float32 RGB，保留超过半浮点范围的数值并检查失效样本。`sceneColor` 含曝光且为半浮点，测量报告需要说明处理阶段。离线序列可保存 HDR 并恢复已完成帧，见 [场景线性测量与离线输出](reference-radiance-and-cinema.md)。
 
 hybrid 与 raster 的差别：hybrid 有光追的一次漫反射反弹、光泽反射和软阴影，由 NRD 或 DLSS-RR 降噪，并支持 `LightCloud` 与自发光面板（ReSTIR）；raster 的光追阴影/反射需由档位和设备能力分别启用，间接光来自探针（DDGI）。历史测量：本机（RTX 5070 Ti Laptop）的 `3d` 模板 1080p 无头 raster GPU p50 5.2 ms、hybrid 4.7 ms；模式和硬件不同，数字不能视为普遍预算。详见 [render-modes-and-denoisers.md](render-modes-and-denoisers.md)。
 

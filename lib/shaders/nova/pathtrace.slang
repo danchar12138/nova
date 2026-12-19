@@ -108,6 +108,9 @@ void main(uint3 id : SV_DispatchThreadID)
     // even a constant background at high spp. Preserve the rounding residual under fast math.
     precise float3 sum = float3(0, 0, 0);
     precise float3 residual = float3(0, 0, 0);
+#ifdef NOVA_REFERENCE_RADIANCE_AUDIT
+    float invalidSamples = 0.0;
+#endif
 #ifdef NOVA_CINEMA_CAMERA
     float4 cinemaRight = dispatch.cinemaRight;  // xyz unit camera right, w aperture radius (m)
     float4 cinemaUp = dispatch.cinemaUp;        // xyz unit camera up, w focus distance (m)
@@ -143,7 +146,12 @@ void main(uint3 id : SV_DispatchThreadID)
 #endif
         float3 radiance = tracePath(sc, origin, dir, rng, f, dispatch);
         if (!all(isfinite(radiance)))
+        {
+#ifdef NOVA_REFERENCE_RADIANCE_AUDIT
+            invalidSamples += 1.0;
+#endif
             radiance = float3(0, 0, 0);
+        }
         if (dispatch.maxRadiance > 0.0)
         {
             float lum = luminance(radiance) * exposure;
@@ -157,7 +165,14 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     RWTexture2D<float4> accum = p.accum;
     float3 total = sum + (dispatch.firstSample > 0 ? accum[id.xy].rgb : float3(0, 0, 0));
+#ifdef NOVA_REFERENCE_RADIANCE_AUDIT
+    // The private accumulator alpha records invalid samples. Display alpha remains one.
+    // Float32 count precision is sufficient to preserve the nonzero failure signal.
+    invalidSamples += dispatch.firstSample > 0 ? accum[id.xy].w : 0.0;
+    accum[id.xy] = float4(total, invalidSamples);
+#else
     accum[id.xy] = float4(total, 1.0);
+#endif
     RWTexture2D<float4> output = p.output;
     output[id.xy] = float4(total / float(dispatch.firstSample + dispatch.sampleCount) * exposure, 1.0);
 }

@@ -12,6 +12,7 @@
 
 | 指南 | 什么时候看 |
 |---|---|
+| [reference-radiance-and-cinema.md](reference-radiance-and-cinema.md) | 原始场景线性读回、HDR 离线输出、失败保留与恢复 |
 | [trial-evidence.md](trial-evidence.md) | 查询本地失败断言、保留回放修订和首次候选、记录交付 |
 | [new-project-and-iterate.md](new-project-and-iterate.md) | 新建项目、热重载、用 `nova ctl` 实时操作和验证 |
 | [screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md) | 截图、黄金图、FLIP 阈值，什么时候可以重新生成黄金图 |

@@ -10,6 +10,7 @@ import tempfile
 from .cmd_shots import Parser, UsageError, read_json
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, summary
 from .engine_run import exe_path, run_engine
+from .project_inputs import EXCLUDED_ROOTS, file_digest, inventory
 from .task_brief import validate_task
 from .version import source_version
 
@@ -58,25 +59,12 @@ def coverage(plan, result):
 
 
 def snapshot(project, replay, folder=None):
-    paths = {project / name for name in ("nova.json", "brief.json", "tsconfig.json") if (project / name).is_file()}
     entry = (project / read_json(project / "nova.json").get("entry", "src/main.ts")).resolve()
     if not entry.is_relative_to(project) or ".nova" in entry.relative_to(project).parts:
         raise UsageError("trial needs a project-local entry file")
-    paths.add(entry)
-    paths.add(replay)
-    for name in ("src", "shaders"):
-        paths.update(p for p in (project / name).rglob("*") if p.is_file())
-    hashes = {}
-    for path in sorted(paths):
-        if not path.resolve().is_relative_to(project):
-            raise UsageError("source snapshot cannot follow a link outside the project")
-        key = path.relative_to(project).as_posix()
-        data = path.read_bytes()
-        hashes[key] = digest(data)
-        if folder:
-            destination = folder / key
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(data)
+    hashes = inventory(project, destination=folder)
+    if entry.relative_to(project).as_posix() not in hashes or replay.relative_to(project).as_posix() not in hashes:
+        raise UsageError("trial entry and replay must be included project inputs")
     return hashes
 
 
@@ -102,7 +90,7 @@ def history(root, key, version):
             source = path / "source"
             for name, expected in row["source"].items():
                 saved = (source / name).resolve()
-                if not saved.is_relative_to(source) or digest(saved.read_bytes()) != expected:
+                if not saved.is_relative_to(source) or file_digest(saved) != expected:
                     raise UsageError("previous source snapshot has changed")
         if row.get("schema") == 2:
             replay = row.get("replay_path")
@@ -240,7 +228,7 @@ def main(args):
                   and result.get("deterministic") is True and result.get("validation", {}).get("errors") == 0
                   and coverage(plan, result))
         delivered = passed and opts.final
-        record = {"schema": 2, "version": version, "attempt": attempt, "binary_sha256": binary_hash,
+        record = {"schema": 2, "source_scope": "project-owned files", "excluded_roots": list(EXCLUDED_ROOTS), "version": version, "attempt": attempt, "binary_sha256": binary_hash,
                   "replay_path": replay.relative_to(project).as_posix(),
                   "plan_attempt": len(same_plan) + 1, "replay_revision": list(dict.fromkeys([item["replay_sha256"] for item in reports] + [replay_hash])).index(replay_hash) + 1, "request_sha256": key, "source": sources,
                   "replay_sha256": sources[replay.relative_to(project).as_posix()], "flags": flags, "engine_exit": code,
