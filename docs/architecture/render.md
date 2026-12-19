@@ -66,7 +66,7 @@
 
 `renderer.mode = "raster" | "reference"`（运行选项 `mode=`、`spp=N`、`view=`、`res=WxH`）。光栅模式里每个功能都有名字和开关，设置面是渲染器上的属性，也可以写在 nova.json 的 `render` 里（`gi`、`ao`、`ssr` 是对象，`rtReflections`、`rtShadows` 是布尔值，`debugView` 是名字）。
 
-场景可显式指定 `renderer.reference.fog = renderer.fog`，让离线路径追踪同一组公开的高度雾和局部 `FogVolume` 盒/椭球，含软边与重叠。消光进入相机、续接和直接光阴影段；雾中天空只在考虑几何遮挡和剩余介质后入射。离线不使用实时雾距、遮天、灯光消光近似开关，参考雾不能与实时焦散光子图组合。共享布局在 `fogpack.ts`/`fogdata.slang`，离线介质实现为 `refmedium.slang`/`refheightfog.slang`，独立夹具与限制见 [ADR 0048](../decisions/0048-reference-local-media.md)、[ADR 0049](../decisions/0049-reference-fog-sky-escape.md) 和 [ADR 0050](../decisions/0050-reference-height-fog.md)。
+场景可显式指定 `renderer.reference.fog = renderer.fog`，让离线路径追踪同一组公开的高度雾和局部 `FogVolume` 盒/椭球，含软边与重叠。消光进入相机、续接和直接光阴影段；雾中天空只在考虑几何遮挡和剩余介质后入射。离线不使用实时雾距、遮天、灯光消光近似开关。reference 可将相机体散射与方向光或行星太阳的表面光子图同时运行；具有散射且含点光或聚光光子发射的组合仍显式报告不支持。自然太阳盘的水后雾续接使用相函数与普通/行星太阳圆锥的混合采样，吞吐量和纹理环境 MIS 使用同一完整 PDF，见 [ADR 0071](../decisions/0071-reference-planet-sun-fog-importance.md)。共享布局在 `fogpack.ts`/`fogdata.slang`，离线介质实现为 `refmedium.slang`/`refheightfog.slang`，独立夹具与限制见 [ADR 0048](../decisions/0048-reference-local-media.md)、[ADR 0049](../decisions/0049-reference-fog-sky-escape.md) 和 [ADR 0050](../decisions/0050-reference-height-fog.md)。
 
 | 功能 | 在哪里 | 做什么 |
 |---|---|---|

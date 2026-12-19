@@ -1,4 +1,4 @@
-import { AmbientLight, BoxGeometry, Color, DirectionalLight, DoubleSide, FogVolume, Group, LeafMaterial, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Renderer, Scene, Texture } from "nova";
+import { AmbientLight, Atmosphere, BoxGeometry, Color, DirectionalLight, DoubleSide, FogVolume, Group, LeafMaterial, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Renderer, Scene, Texture } from "nova";
 import { describe, expect, it } from "nova/test";
 
 const size = 16;
@@ -43,6 +43,7 @@ async function measure(f: Capture, name: string, expected: readonly number[], to
         for (let x = 0; x < size; x++) {
             for (let c = 0; c < 3; c++) {
                 const value = decodeHalf(data.getUint16(y * shot.rowPitch + x * 8 + c * 2, true));
+                if (!Number.isFinite(value)) throw new Error(JSON.stringify({ name, x, y, channel: c, value: "non-finite" }));
                 sum[c] = sum[c]! + value;
                 worst = Math.max(worst, Math.abs(value - expected[c]!));
             }
@@ -658,6 +659,79 @@ describe("reference fog transport", () => {
             await measure(capture, "natural sun diameter through water to fog", narrow, 0.004);
             sample(capture, 131072, 655360);
             await measure(capture, "natural sun diameter through water to fog, independent range", narrow, 0.004);
+        } finally {
+            renderer.dispose();
+        }
+    });
+
+    it("converges the planetary sun through water into scattering fog", async () => {
+        const { scene, renderer } = fixture();
+        scene.remove(...scene.children);
+        const camera = new OrthographicCamera(-0.02, 0.02, 0.02, -0.02, 0.01, 10);
+        camera.position.set(0, 10, 2);
+        camera.lookAt(0, 10, 0);
+        const capture = { scene, renderer, camera };
+        const body = new Mesh(new BoxGeometry(4, 0.4, 4), new MeshPhysicalMaterial({ color: 0xffffff,
+            side: DoubleSide, roughness: 0, transmission: 1, ior: 1.333,
+            attenuationColor: new Color(0.7, 0.85, 0.95), attenuationDistance: 1 }));
+        body.position.y = 11;
+        const back = new Mesh(new PlaneGeometry(1, 1), new MeshBasicMaterial({ color: 0x000000 }));
+        back.position.set(0, 10, -1.1);
+        scene.add(body, back);
+        const air = new Atmosphere();
+        air.rayleigh = air.turbidity = air.ozone = air.starBrightness = 0;
+        air.nightSky = [0, 0, 0];
+        air.groundAlbedo = [0, 0, 0];
+        air.sunDirection.set(0, 1, 0);
+        air.sunAngularDiameter = 0.0093;
+        air.sunIntensity = Math.PI;
+        renderer.atmosphere = air;
+        renderer.reference.maxBounces = 1;
+        renderer.fog.enabled = true;
+        renderer.fog.density = 0;
+        renderer.fog.anisotropy = 0;
+        renderer.fog.add(new FogVolume({ position: [0, 10, 0], size: [0.4, 0.4, 0.4], edge: 0,
+            density: 0.5, color: [0.5, 0.5, 0.5] }));
+        renderer.reference.fog = renderer.fog;
+        // Independent normal-incidence single-scatter solution. The natural solar disc is narrow.
+        const phaseIntegral = 0.5 * -Math.expm1(-0.5 * 0.4) * Math.exp(-0.5 * 0.2) / 4;
+        const fresnel = ((1 - 1.333) / (1 + 1.333)) ** 2;
+        const expected = [0.7, 0.85, 0.95].map((channel) => phaseIntegral * (1 - fresnel) ** 2 * channel ** 0.4);
+        try {
+            sample(capture, 131072, 786432);
+            await measure(capture, "planet sun through water to fog", expected, 0.004);
+            sample(capture, 131072, 917504);
+            await measure(capture, "planet sun through water to fog, independent range", expected, 0.004);
+            air.ozone = 30;
+            const filtered = expected.map((value, c) => value * Math.exp(-30 * 15 * [0.000650, 0.001881, 0.000085][c]!));
+            sample(capture, 131072, 1048576);
+            await measure(capture, "planet sun through ozone and water to fog", filtered, 0.004);
+            air.ozone = 0;
+            const sun = new DirectionalLight(0xffffff, Math.PI / 2);
+            sun.position.y = 1;
+            sun.angularSize = 0.0093;
+            scene.add(sun);
+            sample(capture, 131072, 1179648);
+            await measure(capture, "two solar sources through water to fog", expected.map((value) => value * 1.5), 0.004);
+            // Separate the cones to exercise their selection probabilities and the summed PDF.
+            const mu = Math.sqrt(3) / 2;
+            sun.position.set(0.5, mu, 0);
+            const muWater = Math.sqrt(1 - (1 - mu * mu) / 1.333 ** 2);
+            const rs = ((mu - 1.333 * muWater) / (mu + 1.333 * muWater)) ** 2;
+            const rp = ((1.333 * mu - muWater) / (1.333 * mu + muWater)) ** 2;
+            const obliqueFresnel = (rs + rp) / 2;
+            const oblique = [0.7, 0.85, 0.95].map((channel, c) => expected[c]! +
+                0.5 * phaseIntegral * Math.exp(-0.1 * (1 / mu - 1)) * (1 - obliqueFresnel) ** 2 * channel ** (0.4 / muWater));
+            sample(capture, 131072, 1441792);
+            await measure(capture, "separate solar directions through water to fog", oblique, 0.004);
+            renderer.fog.sunScale = 0;
+            sample(capture, 8192, 1310720);
+            await measure(capture, "two solar sources through water to fog, muted", zero, 0.001);
+            renderer.fog.sunScale = 1;
+            scene.remove(sun);
+            air.sunDirection.set(0, -1, 0);
+            sample(capture, 8192, 1318912);
+            await measure(capture, "planet shadow on refracted fog", zero, 0.001);
         } finally {
             renderer.dispose();
         }
