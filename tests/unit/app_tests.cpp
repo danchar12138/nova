@@ -1,3 +1,4 @@
+#include "../../engine/app/src/graph_timing.h"
 #include <doctest/doctest.h>
 
 #include <filesystem>
@@ -101,4 +102,80 @@ TEST_CASE("adapter selection skips duplicates and refuses unsupported GPUs") {
     nothing.preference = platform::AdapterPreference::Index;
     nothing.index = 9;
     CHECK_FALSE(platform::selectAdapter(list, nothing).ok());
+}
+
+TEST_CASE("graph timing joins opaque identities and sums repeated invocations") {
+    using nlohmann::json;
+    json graphs = json::parse(R"([{"passes":[{"name":"same","timing_key":"a/0"},{"name":"same","timing_key":"a/1"}]},{"passes":[{"name":"same","timing_key":"b/0"}]}])");
+    const auto perf = json::parse(R"({"passes_available":true,"passes_frame":17,"gpu_ms":20,"passes":[{"name":"same","timing_key":"a/0","gpu_ms":1.25},{"name":"same","timing_key":"a/1","gpu_ms":2},{"name":"same","timing_key":"b/0","gpu_ms":4},{"name":"same","timing_key":"a/0","gpu_ms":0.75}]})");
+    nova::app::attachGraphTimings(graphs, perf);
+    CHECK(graphs[0]["passes"][0]["gpu_ms"] == 2.0);
+    CHECK(graphs[0]["passes"][0]["timing_invocations"] == 2);
+    CHECK(graphs[0]["gpu_ms_total"] == 4.0);
+    CHECK(graphs[1]["gpu_ms_total"] == 4.0);
+    CHECK(graphs[0]["frame_gpu_ms"] == 20.0);
+    CHECK(graphs[0]["timing_frame"] == 17);
+    CHECK(graphs[0]["gpu_ms_total_scope"] == "marker_intervals");
+}
+
+TEST_CASE("graph timing leaves absent and legacy identities unmeasured") {
+    using nlohmann::json;
+    json graphs = json::parse(R"([{"passes":[{"name":"same","timing_key":"unexecuted/0"}]},{"passes":[{"name":"same"}]}])");
+    const auto perf = json::parse(R"({"passes_available":true,"passes_frame":18,"gpu_ms":5,"passes":[{"name":"same","gpu_ms":3},{"name":"same","timing_key":"executed/0","gpu_ms":2}]})");
+    nova::app::attachGraphTimings(graphs, perf);
+    CHECK(graphs[0]["passes"][0]["gpu_ms"].is_null());
+    CHECK(graphs[0]["passes"][0]["timing_status"] == "not_observed");
+    CHECK(graphs[1]["passes"][0]["timing_status"] == "missing_identity");
+    CHECK(graphs[0]["gpu_ms_total"].is_null());
+    CHECK(graphs[0]["gpu_ms_measured"].is_null());
+}
+
+TEST_CASE("graph timing rejects ambiguous identity ownership") {
+    using nlohmann::json;
+    json graphs = json::parse(R"([{"passes":[{"timing_key":"a/0"}]},{"passes":[{"timing_key":"a/0"}]}])");
+    const auto perf = json::parse(R"({"passes_available":true,"passes":[{"timing_key":"a/0","gpu_ms":1}]})");
+    nova::app::attachGraphTimings(graphs, perf);
+    for (const auto& graph : graphs) {
+        CHECK(graph["passes"][0]["timing_status"] == "ambiguous_identity");
+        CHECK(graph["passes"][0]["gpu_ms"].is_null());
+        CHECK(graph["gpu_ms_total"].is_null());
+    }
+}
+
+TEST_CASE("graph timing exposes partial coverage without inventing a total") {
+    using nlohmann::json;
+    json graphs = json::parse(R"([{"passes":[{"timing_key":"a/0"},{"timing_key":"a/1"}]}])");
+    const auto perf = json::parse(R"({"passes_available":true,"passes_frame":19,"gpu_ms":8,"passes":[{"timing_key":"a/0","gpu_ms":3}]})");
+    nova::app::attachGraphTimings(graphs, perf);
+    CHECK(graphs[0]["timing_status"] == "partial");
+    CHECK_FALSE(graphs[0]["timing_available"].get<bool>());
+    CHECK(graphs[0]["gpu_ms_total"].is_null());
+    CHECK(graphs[0]["gpu_ms_measured"] == 3.0);
+    CHECK(graphs[0]["passes"][1]["timing_invocations"].is_null());
+}
+
+TEST_CASE("graph timing discards unavailable samples and recovers") {
+    using nlohmann::json;
+    json graphs = json::parse(R"([{"passes":[{"timing_key":"a/0"}]}])");
+    json perf = json::parse(R"({"passes_available":false,"passes_frame":null,"gpu_ms":8,"passes":[{"timing_key":"a/0","gpu_ms":3}]})");
+    nova::app::attachGraphTimings(graphs, perf);
+    CHECK(graphs[0]["passes"][0]["gpu_ms"].is_null());
+    CHECK(graphs[0]["timing_frame"].is_null());
+    CHECK(graphs[0]["frame_gpu_ms"].is_null());
+    perf["passes_available"] = true;
+    perf["passes_frame"] = 20;
+    nova::app::attachGraphTimings(graphs, perf);
+    CHECK(graphs[0]["gpu_ms_total"] == 3.0);
+    CHECK(graphs[0]["timing_frame"] == 20);
+}
+
+TEST_CASE("graph timing preserves extension metadata and handles empty graphs") {
+    using nlohmann::json;
+    json graphs = json::parse(R"([null,7,{"custom":"extension"},{"passes":[]},{"passes":[null,{"timing_key":42}]}])");
+    const auto perf = json::parse(R"({"passes_available":true,"passes":[]})");
+    CHECK_NOTHROW(nova::app::attachGraphTimings(graphs, perf));
+    CHECK(graphs[2]["custom"] == "extension");
+    CHECK(graphs[3]["gpu_ms_total"].is_null());
+    CHECK_FALSE(graphs[3]["timing_available"].get<bool>());
+    CHECK(graphs[4]["passes"][0].is_null());
 }

@@ -2318,6 +2318,19 @@ void fn_gpuPassBegin(const v8::FunctionCallbackInfo<v8::Value>& args) {
     api::gpuPassBegin(a0);
 }
 
+void fn_gpuPassBeginTagged(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "gpuPassBeginTagged(name, timingKey) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "gpuPassBeginTagged(name)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "gpuPassBeginTagged(timingKey)")) return;
+    api::gpuPassBeginTagged(a0, a1);
+}
+
 void fn_gpuNative(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 1) {
@@ -5046,6 +5059,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "gpuPollReadbacks"), v8::Function::New(context, fn_gpuPollReadbacks).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuPresent"), v8::Function::New(context, fn_gpuPresent).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuPassBegin"), v8::Function::New(context, fn_gpuPassBegin).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "gpuPassBeginTagged"), v8::Function::New(context, fn_gpuPassBeginTagged).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuNative"), v8::Function::New(context, fn_gpuNative).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuService"), v8::Function::New(context, fn_gpuService).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "fsRead"), v8::Function::New(context, fn_fsRead).ToLocalChecked()).Check();

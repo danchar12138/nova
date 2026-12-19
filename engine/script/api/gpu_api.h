@@ -136,6 +136,11 @@ Result<void> gpuPresent(uint64_t texture);
 void gpuPassBegin(std::string name);
 
 // @fn
+/// Starts a marker interval with a display name and an opaque, dimensionless timing key. Duration is in milliseconds.
+/// Allocate graph identities through the public gpu.timing.allocate service. Empty keys retain unassigned legacy timing.
+void gpuPassBeginTagged(std::string name, std::string timingKey);
+
+// @fn
 /// Runs a native handler (registered by the application, e.g. "streamline.frame") at this point of the frame. `textures` are passed
 /// through as NVRHI textures (0 = none); `values` is handler specific. See docs/architecture/render.md for the handlers.
 Result<void> gpuNative(const gpu::NativeArgs& args);

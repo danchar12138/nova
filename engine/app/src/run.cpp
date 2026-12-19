@@ -1,4 +1,5 @@
 #include "nova/app/run.h"
+#include "graph_timing.h"
 
 #include <map>
 #include <algorithm>
@@ -615,7 +616,7 @@ int runProject(const std::vector<std::string>& args) {
             // Pass times and frame time of the same frame, so they can be compared.
             gpuTotal = timings.totalMs;
             for (const auto& p : timings.passes) {
-                passes.push_back({{"name", p.name}, {"gpu_ms", p.ms}});
+                passes.push_back({{"name", p.name}, {"gpu_ms", p.ms}, {"timing_key", p.timingKey}});
                 sum += p.ms;
             }
         }
@@ -779,23 +780,11 @@ int runProject(const std::vector<std::string>& args) {
             if (!r) {
                 req.fail(-32000, r.error().message, r.error().code ? r.error().code->str() : err::CTL_1.str());
             } else if (m == "graph.get") {
-                // The full graph JSON with the GPU time of every pass of the latest finished frame (PLAN P4-10).
                 std::string text = r.takeValue();
                 auto graphs = nlohmann::json::parse(text, nullptr, false);
-                auto perf = nlohmann::json::parse(perfJson(), nullptr, false);
-                if (graphs.is_array() && perf.is_object() && perf.contains("passes")) {
-                    std::map<std::string, double> ms;
-                    for (const auto& pass : perf["passes"]) ms[pass.value("name", "")] = pass.value("gpu_ms", 0.0);
-                    for (auto& g : graphs) {
-                        if (!g.contains("passes")) continue;
-                        for (auto& pass : g["passes"]) {
-                            auto it = ms.find(pass.value("name", ""));
-                            if (it != ms.end()) pass["gpu_ms"] = it->second;
-                        }
-                        g["gpu_ms_total"] = perf.value("gpu_ms", 0.0);
-                    }
-                    text = graphs.dump();
-                }
+                const auto perf = nlohmann::json::parse(perfJson(), nullptr, false);
+                attachGraphTimings(graphs, perf);
+                if (!graphs.is_discarded()) text = graphs.dump();
                 req.respond(text);
             } else {
                 req.respond(r.takeValue());

@@ -6,7 +6,7 @@
 //   graph.present(texture);
 //   onFrame(() => graph.execute());
 
-import { ComputePipeline, GraphicsPipeline, GpuTexture, present, type DrawOptions, type ParamValues } from "./gpu";
+import { nativeService, ComputePipeline, GraphicsPipeline, GpuTexture, present, type DrawOptions, type ParamValues } from "./gpu";
 import { registerGraph } from "./debug";
 import { NovaError } from "./errors";
 import { native } from "nova-native";
@@ -44,15 +44,25 @@ type Pass = ComputePass | RasterPass | PresentPass | CustomPass;
 /** An ordered list of compute, raster and present passes that is recorded every frame with execute(). */
 export class RenderGraph {
     private readonly passes: Pass[] = [];
+    private readonly timingId = nativeService("gpu.timing.allocate", {}).id as string;
 
     constructor() {
         registerGraph(this);
     }
 
-    /** Engine internal: the graph as plain data for `ctl graph.get`. */
+    /**
+     * Graph metadata for `ctl graph.get`. Dimensionless timing identities are opaque and process-unique across hot reloads.
+     * Names remain display labels. GPU durations measure intervals between markers, including repeated executions.
+     * They do not measure inclusive callback duration when a custom pass executes another graph.
+     * @example
+     * const graph = new RenderGraph().custom("upload", () => buffer.write(data));
+     * console.log(graph.describe()); // Timing keys are metadata, never authored names or artistic defaults.
+     */
     describe(): unknown {
         return {
-            passes: this.passes.map((p) => ({
+            timing_id: this.timingId,
+            passes: this.passes.map((p, index) => ({
+                timing_key: `${this.timingId}/${index}`,
                 name: p.name,
                 kind: p.kind,
                 ...(p.kind === "present" ? { texture: p.texture.name } : p.kind === "custom" ? {} : { pipeline: p.pipeline.name }),
@@ -102,8 +112,8 @@ export class RenderGraph {
 
     /** Records every pass for this frame. */
     execute(): void {
-        for (const pass of this.passes) {
-            native.gpuPassBegin(pass.name);
+        for (const [index, pass] of this.passes.entries()) {
+            native.gpuPassBeginTagged(pass.name, `${this.timingId}/${index}`);
             switch (pass.kind) {
                 case "compute": {
                     const params = typeof pass.params === "function" ? pass.params() : pass.params;

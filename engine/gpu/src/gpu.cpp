@@ -272,6 +272,7 @@ struct Gpu::Impl {
     // Per-pass GPU timing: three frame slots of timer queries, filled by execute and read by frameCompleted.
     struct PassTimer {
         std::string name;
+        std::string timingKey;
         nvrhi::TimerQueryHandle query;
     };
     std::vector<PassTimer> passTimers[3];
@@ -1263,7 +1264,7 @@ void Gpu::frameCompleted(uint64_t completedFrame) {
             std::vector<PassTiming> timings;
             for (size_t i = 0; i < d.passTimersUsed[slot]; ++i) {
                 auto& t = d.passTimers[slot][i];
-                if (d.device->pollTimerQuery(t.query)) timings.push_back({t.name, d.device->getTimerQueryTime(t.query) * 1000.0});
+                if (d.device->pollTimerQuery(t.query)) timings.push_back({t.name, d.device->getTimerQueryTime(t.query) * 1000.0, t.timingKey});
             }
             d.timingHistory[completedFrame] = timings;
             while (d.timingHistory.size() > 16) d.timingHistory.erase(d.timingHistory.begin());
@@ -1368,7 +1369,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
       std::visit([&](const auto& c) {
         using T = std::decay_t<decltype(c)>;
         if constexpr (std::is_same_v<T, CmdPassBegin>) {
-            passBegin(cmd, c.name);
+            passBegin(cmd, c.name, c.timingKey);
         } else if constexpr (std::is_same_v<T, CmdWriteBuffer>) {
             if (nvrhi::IBuffer* b = bufferOf(c.buffer)) cmd->writeBuffer(b, c.data.data(), c.data.size(), c.offset);
             else missing("writeBuffer", c.buffer);
@@ -1682,11 +1683,19 @@ void Gpu::registerService(const std::string& name, ServiceHandler handler) {
 }
 
 Result<std::string> Gpu::callService(const std::string& name, const std::string& requestJson) {
+    if (name == "gpu.timing.allocate") {
+        // Process-wide, including replacement GPU objects and script contexts. The id is opaque to callers.
+        static std::mutex allocatorMutex;
+        static uint64_t counter = 0;
+        std::lock_guard lock(allocatorMutex);
+        if (counter == UINT64_MAX) return makeError(err::GPU_7, "GPU timing identity space exhausted");
+        return std::format("{{\"id\":\"{}\"}}", ++counter);
+    }
     if (name == "gpu.timing") {
-        // Built in: the GPU time of the most recent frame that has finished (used by dynamic resolution).
+        // Built in: the GPU time of the most recent completely measured finished frame.
         FrameTimings timings;
         if (!latestFrameTimings(timings)) return std::string("{\"frame\":0,\"gpuMs\":-1,\"resolveMs\":-1}");
-        // The resolve pass is reported on its own: the traced skin and hair of the renderer (nova/render/hairtrace) steer their share of pixels by it.
+        // Compatibility aggregate over all marker intervals named resolve. This is not graph attribution.
         double resolveMs = -1.0;
         for (const PassTiming& pass : timings.passes)
             if (pass.name == "resolve") resolveMs = (resolveMs < 0.0 ? 0.0 : resolveMs) + pass.ms;
@@ -1717,7 +1726,7 @@ void Gpu::passEnd(nvrhi::ICommandList* cmd, size_t next) {
     d.activePass = SIZE_MAX;
 }
 
-void Gpu::passBegin(nvrhi::ICommandList* cmd, const std::string& name) {
+void Gpu::passBegin(nvrhi::ICommandList* cmd, const std::string& name, const std::string& timingKey) {
     Impl& d = *impl_;
     auto& timers = d.passTimers[d.passTimerSlot];
     if (d.passTimersIncomplete[d.passTimerSlot]) return;
@@ -1730,10 +1739,11 @@ void Gpu::passBegin(nvrhi::ICommandList* cmd, const std::string& name) {
             log::warn(err::GPU_7, "gpu", "frame {}: timer query pool exhausted after {} passes; per-pass timing unavailable, GPU commands continue unchanged", d.passTimerFrame[d.passTimerSlot], n);
             return;
         }
-        timers.push_back({{}, std::move(query)});
+        timers.push_back({{}, {}, std::move(query)});
     }
     ++d.passTimersUsed[d.passTimerSlot];
     timers[n].name = name;
+    timers[n].timingKey = timingKey;
     d.device->resetTimerQuery(timers[n].query);
     // The new pass starts before the previous one ends: the two timestamps are back to back, so the pass times add up
     // to the frame time instead of leaving the gap that two separate begin/end pairs would.

@@ -344,8 +344,12 @@ Result<std::string> gpuService(const std::string& name, const std::string& reque
     return g->callService(name, requestJson);
 }
 
+void gpuPassBeginTagged(std::string name, std::string timingKey) {
+    if (gpu::Gpu* g = gpuOrNull()) g->record(gpu::CmdPassBegin{std::move(name), std::move(timingKey)});
+}
+
 void gpuPassBegin(std::string name) {
-    if (gpu::Gpu* g = gpuOrNull()) g->record(gpu::CmdPassBegin{std::move(name)});
+    if (gpu::Gpu* g = gpuOrNull()) g->record(gpu::CmdPassBegin{std::move(name), {}});
 }
 
 }  // namespace nova::script::api

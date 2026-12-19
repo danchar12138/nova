@@ -900,7 +900,15 @@ export function nativePass(name: string, textures: Array<GpuTexture | null>, val
     native.gpuNative({ name, textures: ids, values });
 }
 
-/** Calls a synchronous native service (for example "upscaler") with a JSON-compatible request and returns its reply. */
+/**
+ * Calls a synchronous native service (for example "upscaler") with a JSON-compatible request and returns its reply.
+ * `gpu.timing.allocate` returns `{ id: string }`, an opaque dimensionless identity unique for this process, including hot reloads.
+ * `gpu.timing` returns `frame`, `gpuMs` and the name-aggregated `resolveMs`, in milliseconds. Unavailable durations are -1.
+ * Use `ctl graph.get` for per-graph attribution and marker invocation counts.
+ * @example
+ * const timing = nativeService("gpu.timing", {});
+ * console.log(timing.frame, timing.gpuMs); // Completed measurement, never an FPS or quality policy.
+ */
 export function nativeService(name: string, request: Record<string, unknown>): Record<string, unknown> {
     return JSON.parse(native.gpuService(name, JSON.stringify(request))) as Record<string, unknown>;
 }

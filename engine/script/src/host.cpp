@@ -713,15 +713,16 @@ void Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson) 
                 impl.lastEvent = std::chrono::steady_clock::now();
             }
         }
-        bool quiet = std::chrono::steady_clock::now() - impl.lastEvent > std::chrono::milliseconds(15);
-        if (quiet && !impl.pendingShaders.empty()) {
-            if (impl.services.shadersChanged) impl.services.shadersChanged(impl.pendingShaders);
-            impl.pendingShaders.clear();
-        }
-        if (quiet && impl.pendingScript) {
-            impl.pendingScript = false;
-            reloadScripts(impl);
-        }
+    }
+    // Explicit reload requests work with filesystem watching disabled as well.
+    bool quiet = std::chrono::steady_clock::now() - impl.lastEvent > std::chrono::milliseconds(15);
+    if (quiet && !impl.pendingShaders.empty()) {
+        if (impl.services.shadersChanged) impl.services.shadersChanged(impl.pendingShaders);
+        impl.pendingShaders.clear();
+    }
+    if (quiet && impl.pendingScript) {
+        impl.pendingScript = false;
+        reloadScripts(impl);
     }
 
     if (impl.faulted || impl.context.IsEmpty()) return;

@@ -177,7 +177,7 @@ struct CmdPresent { Id texture; };
 /// resolved to the NVRHI textures of the ids (null for 0 or stale ids); `values` is handler specific.
 struct CmdNative { std::string name; std::vector<Id> textures; std::vector<double> values; };
 /// Starts a named pass: the GPU time up to the next CmdPassBegin (or the end of the frame) is attributed to it.
-struct CmdPassBegin { std::string name; };
+struct CmdPassBegin { std::string name; std::string timingKey; };
 
 using Command = std::variant<CmdWriteBuffer, CmdWriteTexture, CmdClearTexture, CmdDispatch, CmdDraw, CmdCopyBuffer, CmdCopyTexture,
                              CmdReadBuffer, CmdReadTexture, CmdPresent, CmdPassBegin, CmdNative, CmdBuildAccel>;
@@ -186,6 +186,7 @@ using Command = std::variant<CmdWriteBuffer, CmdWriteTexture, CmdClearTexture, C
 struct PassTiming {
     std::string name;
     double ms = 0.0;
+    std::string timingKey;
 };
 
 /// Pass times and the whole-frame GPU time of the same frame.
@@ -338,7 +339,7 @@ public:
     /// previous pass and starts timing `name`; passEnd ends the last one. execute() also starts a pass per CmdPassBegin.
     /// Exhaustion invalidates the full frame's pass timings and logs a warning, without changing GPU commands.
     void beginFramePasses(uint64_t frame);
-    void passBegin(nvrhi::ICommandList* cmd, const std::string& name);
+    void passBegin(nvrhi::ICommandList* cmd, const std::string& name, const std::string& timingKey = {});
     void passEnd(nvrhi::ICommandList* cmd, size_t next = SIZE_MAX);
     /// Call after waiting for the fence of frame `completedFrame`: frees retired resources and finishes readbacks.
     void frameCompleted(uint64_t completedFrame);

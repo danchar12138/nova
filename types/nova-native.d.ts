@@ -821,6 +821,11 @@ export interface Native {
   /** Starts a named pass: GPU time from here to the next pass (or the end of the frame) is reported under `name` by ctl perf. */
   gpuPassBegin(name: string): void;
   /**
+   * Starts a marker interval with a display name and an opaque, dimensionless timing key. Duration is in milliseconds.
+   * Allocate graph identities through the public gpu.timing.allocate service. Empty keys retain unassigned legacy timing.
+   */
+  gpuPassBeginTagged(name: string, timingKey: string): void;
+  /**
    * Runs a native handler (registered by the application, e.g. "streamline.frame") at this point of the frame. `textures` are passed
    * through as NVRHI textures (0 = none); `values` is handler specific. See docs/architecture/render.md for the handlers.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.

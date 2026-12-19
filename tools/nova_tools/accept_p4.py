@@ -279,12 +279,14 @@ def check_graph_json(ctx):
         graphs = engine.ctl.call("graph.get")
     finally:
         engine.finish()
-    passes = graphs[0]["passes"]
-    missing = [p["name"] for p in passes if "gpu_ms" not in p]
-    if not passes or missing or graphs[0].get("gpu_ms_total", 0) <= 0:
-        return FAIL, f"没有耗时的 pass：{missing}，graph：{json.dumps(graphs)[:300]}", ""
-    total = sum(p["gpu_ms"] for p in passes)
-    return PASS, f"`nova ctl graph` 输出 {len(passes)} 个 pass（{', '.join(p['name'] for p in passes)}），每个都有 gpu_ms；总和 {total:.3f} ms，帧总计 {graphs[0]['gpu_ms_total']:.3f} ms", ""
+    graph = graphs[0] if graphs else {}
+    passes = graph.get("passes", [])
+    missing = [p["name"] for p in passes if not isinstance(p.get("gpu_ms"), (int, float)) or p["gpu_ms"] < 0]
+    total = graph.get("gpu_ms_total")
+    if not passes or missing or not isinstance(total, (int, float)) or total <= 0 or not graph.get("timing_available"):
+        return FAIL, f"没有完整耗时的 pass：{missing}，graph：{json.dumps(graphs)[:300]}", ""
+    measured = sum(p["gpu_ms"] for p in passes)
+    return PASS, f"`nova ctl graph` 输出 {len(passes)} 个 pass（{', '.join(p['name'] for p in passes)}），每个都有 gpu_ms；图内标记区间总和 {measured:.3f} ms，整帧 {graph['frame_gpu_ms']:.3f} ms，采样帧 {graph['timing_frame']}", ""
 
 
 def check_example_count(ctx):
