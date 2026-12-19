@@ -20,3 +20,12 @@ python tools/nova.py trial D:/work/mygame --replay input.json --final
 从 v2.2.0 起快照覆盖项目自有普通文件，包括自定义目录内的几何、贴图、关卡和其他数据。根目录 `.git`、`.nova`、`node_modules`、`saves` 排除，链接输入会明确报错。安装包与其他外部依赖尚未完整封存，不能声明完整依赖闭包。本地回放通过仅证明本次执行的声明，不代表画面、物理模型或独立首轮评估通过。图片留在项目本地，不加入基础引擎。标准修订方法见 [ADR 0084](../decisions/0084-versioned-criteria-and-trial-feedback.md)。
 
 开发者可运行 `python tools/verify_trial_workflow.py --output build/quality/<新目录>` 复验完整状态转换。工具只使用仓库外临时项目和本地引擎，截图及快照保留在指定输出目录，不代表独立模型评估。
+
+
+## 运行时条件
+
+从 v2.5.0 起，新尝试使用 schema 3，在本地 runtime/library 保存执行时的公共 TS/shader 库，并记录 exe、版本与库的运行时标识。stable_project_inputs 和 stable_runtime_inputs 分别记录执行前后是否一致，运行时变化会留下 runtime_inputs_changed，不能计为有效候选或交付。
+
+nova trial --status 在每个回放修订内展示 runtime_revisions。旧记录缺失这些信息时 coverage_known 为 false，不推断与新运行时一致。查询只读，不需要当前已编译的引擎，也不会访问当前 lib。
+
+两次执行间可以修改引擎，首次候选与原始失败继续保留。runtime_matches_first_in_plan 公布交付与首次候选是否使用相同的已记录运行时，条件未知时返回 null。它没有引入新的 --final 前置要求。安装包、任意外部文件、DLL、编译器和驱动仍未完整封存，没有签名或独立时间戳，不能把这些记录视为完整的可复现环境或独立验收。

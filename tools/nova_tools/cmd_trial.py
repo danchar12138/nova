@@ -8,7 +8,7 @@ import time
 import tempfile
 
 from .cmd_shots import Parser, UsageError, read_json
-from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, summary
+from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, summary
 from .engine_run import exe_path, run_engine
 from .project_inputs import EXCLUDED_ROOTS, file_digest, inventory
 from .task_brief import validate_task
@@ -68,6 +68,28 @@ def snapshot(project, replay, folder=None):
     return hashes
 
 
+def runtime_snapshot(folder=None):
+    """Record the executed binary and public TS/shader library, optionally retaining its readable source."""
+    return {"version": source_version(), "binary_sha256": file_digest(exe_path()),
+            "library": inventory(REPO / "lib", destination=folder / "library" if folder else None)}
+
+
+def runtime_identity(value):
+    return digest(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf8"))
+
+
+def verify_saved_runtime(folder, row):
+    library = folder / "runtime/library"
+    if library.resolve() != library:
+        raise UsageError("previous trial library snapshot cannot follow a link")
+    value = row.get("runtime")
+    if (not isinstance(value, dict) or value.get("version") != row["version"] or
+            value.get("binary_sha256") != row.get("binary_sha256") or not isinstance(value.get("library"), dict) or
+            row.get("runtime_sha256") != runtime_identity(value) or
+            inventory(folder / "runtime/library") != value["library"]):
+        raise UsageError("previous trial runtime provenance or library snapshot has changed")
+
+
 def history(root, key, version):
     """Incomplete staging folders never acquire an attempt number."""
     reports = []
@@ -86,21 +108,23 @@ def history(root, key, version):
         if row["runnable"]:
             if digest((path / "capture.png").read_bytes()) != row["capture_sha256"]:
                 raise UsageError("previous capture has changed")
-        if row["runnable"] or row.get("schema") == 2:
+        if row["runnable"] or row.get("schema") in (2, 3):
             source = path / "source"
             for name, expected in row["source"].items():
                 saved = (source / name).resolve()
                 if not saved.is_relative_to(source) or file_digest(saved) != expected:
                     raise UsageError("previous source snapshot has changed")
-        if row.get("schema") == 2:
+        if row.get("schema") in (2, 3):
             replay = row.get("replay_path")
             if not isinstance(replay, str) or row["source"].get(replay) != row["replay_sha256"]:
                 raise UsageError("previous replay provenance has changed")
+        if row.get("schema") == 3:
+            verify_saved_runtime(path, row)
         reports.append(row)
     return reports
 
 
-def diagnostics(plan, result, code, frames, stable, captured):
+def diagnostics(plan, result, code, frames, stable, captured, *, runtime_stable=None):
     """Describe local execution failures without assigning visual or independent quality."""
     issues = []
     for kind, ok, actual in (
@@ -113,6 +137,8 @@ def diagnostics(plan, result, code, frames, stable, captured):
             ("validation_errors", result.get("validation", {}).get("errors") == 0, result.get("validation"))):
         if not ok:
             issues.append({"kind": kind, "actual": actual})
+    if runtime_stable is False:
+        issues.append({"kind": "runtime_inputs_changed", "actual": False})
     observed = result.get("replay", {}).get("results", [])
     if not isinstance(observed, list):
         observed = []
@@ -133,7 +159,7 @@ def describe_history(root, reports, replay_hash=None):
     for row in reports:
         key = row["replay_sha256"]
         group = groups.setdefault(key, {"revision": len(groups) + 1, "replay_sha256": key,
-                                      "attempts": [], "first_runnable": None, "deliveries": [], "binary_sha256": []})
+                                      "attempts": [], "first_runnable": None, "deliveries": [], "binary_sha256": [], "runtime_revisions": []})
         group["attempts"].append(row["attempt"])
         if row["runnable"] and group["first_runnable"] is None:
             group["first_runnable"] = row["attempt"]
@@ -142,17 +168,28 @@ def describe_history(root, reports, replay_hash=None):
         binary = row.get("binary_sha256")
         if binary and binary not in group["binary_sha256"]:
             group["binary_sha256"].append(binary)
+        runtime = row.get("runtime_sha256")
+        revision = next((item for item in group["runtime_revisions"] if item["runtime_sha256"] == runtime), None)
+        if revision is None:
+            revision = {"runtime_sha256": runtime, "coverage_known": runtime is not None,
+                        "attempts": [], "first_runnable": None, "deliveries": []}
+            group["runtime_revisions"].append(revision)
+        revision["attempts"].append(row["attempt"])
+        if row["runnable"] and revision["first_runnable"] is None:
+            revision["first_runnable"] = row["attempt"]
+        if row.get("delivery"):
+            revision["deliveries"].append(row["attempt"])
     selected = [row for row in reports if replay_hash is None or row["replay_sha256"] == replay_hash]
     latest = None
     if selected:
         row = selected[-1]
         folder = root / f'{row["attempt"]:06d}'
-        latest = {key: row.get(key) for key in ("attempt", "runnable", "passed", "delivery", "replay_sha256", "binary_sha256")}
+        latest = {key: row.get(key) for key in ("attempt", "runnable", "passed", "delivery", "replay_sha256", "binary_sha256", "runtime_sha256", "stable_project_inputs", "stable_runtime_inputs", "runtime_matches_first_in_plan")}
         latest.update(report=str(folder / "report.json"),
                       capture=str(folder / "capture.png") if row.get("capture_sha256") else None,
                       log=str(folder / "engine.log"), findings=row.get("findings"),
                       diagnostics_available="findings" in row)
-    return {"observation_only": True, "comparison_scope": "exact replay and recorded binary",
+    return {"observation_only": True, "comparison_scope": "exact replay with separate observed runtime revisions, legacy runtime coverage is unknown",
             "attempts": len(reports), "selected_attempts": len(selected),
             "first_runnable": next((row["attempt"] for row in reports if row["runnable"]), None),
             "replay_revisions": [group for key, group in groups.items() if replay_hash is None or key == replay_hash],
@@ -196,7 +233,6 @@ def main(args):
         binary = json.loads(subprocess.check_output([str(exe_path()), "version"], timeout=15))
         if binary.get("version") != version:
             return summary("trial", "rebuild-required", EXIT_ENV, source=version, binary=binary.get("version"))
-        binary_hash = digest(exe_path().read_bytes())
         first = next((item for item in reports if item["runnable"]), None)
         same_plan = [item for item in reports if item["replay_sha256"] == replay_hash]
         first_in_plan = next((item for item in same_plan if item["runnable"]), None)
@@ -207,6 +243,11 @@ def main(args):
         destination = root / f"{attempt:06d}"
         start = time.monotonic()
         folder = Path(tempfile.mkdtemp(prefix="pending-", dir=root))
+        runtime = runtime_snapshot(folder / "runtime")
+        if runtime["version"] != version:
+            raise UsageError("trial runtime version changed before execution")
+        runtime_hash = runtime_identity(runtime)
+        binary_hash = runtime["binary_sha256"]
         sources = snapshot(project, replay, folder / "source")
         if sources[replay.relative_to(project).as_posix()] != replay_hash or read_json(folder / "source/brief.json") != brief:
             raise UsageError("trial inputs changed before execution")
@@ -219,23 +260,33 @@ def main(args):
         if images and images[-1].is_file() and images[-1].resolve().is_relative_to(project / ".nova"):
             shutil.copyfile(images[-1], shot)
         try:
-            stable = sources == snapshot(project, replay)
+            project_stable = sources == snapshot(project, replay)
         except (OSError, ValueError):
-            stable = False
+            project_stable = False
+        try:
+            runtime_stable = runtime == runtime_snapshot()
+        except (OSError, ValueError):
+            runtime_stable = False
+        stable = project_stable and runtime_stable
         runnable = (code in (0, 2) and result.get("frames") == frames and result.get("script", {}).get("faulted") is False
                     and shot.is_file() and shot.stat().st_size > 0 and stable)
         passed = (runnable and code == 0 and result.get("exit") == 0 and result.get("result") == "ok"
                   and result.get("deterministic") is True and result.get("validation", {}).get("errors") == 0
                   and coverage(plan, result))
         delivered = passed and opts.final
-        record = {"schema": 2, "source_scope": "project-owned files", "excluded_roots": list(EXCLUDED_ROOTS), "version": version, "attempt": attempt, "binary_sha256": binary_hash,
+        record = {"schema": 3, "source_scope": "project-owned files", "excluded_roots": list(EXCLUDED_ROOTS), "version": version, "attempt": attempt, "binary_sha256": binary_hash,
+                  "runtime": runtime, "runtime_sha256": runtime_hash,
+                  "runtime_scope": "executable bytes and public lib tree, installed packages, DLLs, compiler and driver are not sealed",
+                  "stable_project_inputs": project_stable, "stable_runtime_inputs": runtime_stable,
+                  "runtime_matches_first_in_plan": (runtime_hash == first_in_plan.get("runtime_sha256")
+                                                    if first_in_plan and first_in_plan.get("runtime_sha256") else None),
                   "replay_path": replay.relative_to(project).as_posix(),
                   "plan_attempt": len(same_plan) + 1, "replay_revision": list(dict.fromkeys([item["replay_sha256"] for item in reports] + [replay_hash])).index(replay_hash) + 1, "request_sha256": key, "source": sources,
                   "replay_sha256": sources[replay.relative_to(project).as_posix()], "flags": flags, "engine_exit": code,
                   "stable_inputs": stable, "runnable": runnable, "passed": passed, "delivery": delivered,
                   "first_runnable": first["attempt"] if first else attempt if runnable else None,
                   "first_runnable_in_plan": first_in_plan["attempt"] if first_in_plan else attempt if runnable else None,
-                  "findings": diagnostics(plan, result, code, frames, stable, shot.is_file() and shot.stat().st_size > 0),
+                  "findings": diagnostics(plan, result, code, frames, stable, shot.is_file() and shot.stat().st_size > 0, runtime_stable=runtime_stable),
                   "capture_sha256": digest(shot.read_bytes()) if shot.exists() else None, "result": result,
                   "elapsed_s": round(time.monotonic() - start, 4), "model_cost": None, "scope": "local gameplay replay"}
         report = folder / "report.json"
@@ -245,6 +296,7 @@ def main(args):
                        first_runnable=record["first_runnable"], first_runnable_in_plan=record["first_runnable_in_plan"],
                        replay_revision=record["replay_revision"], plan_attempt=record["plan_attempt"],
                        attempt=attempt, delivery=delivered, findings=record["findings"],
+                       runtime_sha256=runtime_hash, stable_runtime_inputs=runtime_stable,
                        expected_checks=len(plan["checks"]), executed_checks=result.get("replay", {}).get("checks", 0),
                        total_elapsed_s=round(sum(t["elapsed_s"] for t in [*reports, record]), 4))
     except UsageError as exc:

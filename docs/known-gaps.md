@@ -193,3 +193,10 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0088](decisions/0088-float32-radiance-export.md) 新增公共 encodeExrFloat，项目可直接保存 readRadiance 的曝光前 float32 RGB。四个实际文件经可选外部解码器逐像素逐位复核通过。既有 nova cinema 的默认 scRGB EXR 仍保留显示侧曝光与色调映射，原始数据导出由项目通过公共 API 显式调用并另存采样元数据。
 
 目前编码同时持有完整输入与输出，无压缩、任意通道、多部分与分块流式能力。色度和单位由调用方负责记录，不能把任意输入当成已校准物理量。格式互操作回归不等于独立光传输、照片级作品、陌生任务首轮完成度或真实盲评证据。
+
+
+## v2.5.0 回放运行时来源补充
+
+[ADR 0089](decisions/0089-trial-runtime-provenance.md) 在项目快照之外记录 exe、版本与公开 TS/shader 库，并保存可读库副本。执行前后分别核对项目与运行时，运行期间库或二进制变化会留下失败。status 分组公开运行时条件，旧 schema 的缺失条件继续保持未知，未补造历史来源。
+
+安装包、任意外部输入、DLL、编译器、驱动与设备状态仍未完整封存。摘要和本地历史没有签名或独立时间戳，不构成防篡改审计或完整复现环境。工具单元故障注入和真实回放功能回归均属于开发验证，独立陌生任务首轮 AAA、真实盲评、完整照片级作品和可玩规模证明继续开放。

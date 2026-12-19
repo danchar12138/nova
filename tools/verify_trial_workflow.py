@@ -13,6 +13,8 @@ from nova_tools.common import REPO
 from nova_tools.engine_run import exe_path, last_json
 from nova_tools.task_brief import compile_task
 from nova_tools.version import source_version
+from nova_tools.project_inputs import inventory, file_digest
+from nova_tools.cmd_trial import runtime_identity
 
 
 def verify(output):
@@ -93,8 +95,17 @@ def verify(output):
                 row = json.loads((folder / "report.json").read_bytes())
                 require((folder / "source/custom/level.bin").read_bytes() == b"project-owned content"
                         and "custom/level.bin" in row["source"], "project-owned content snapshot " + folder.name)
-                require(row["binary_sha256"] == binary_hash and row["schema"] == 2, "binary identity " + folder.name)
+                require(row["binary_sha256"] == binary_hash and row["schema"] == 3, "binary identity " + folder.name)
+                require(row["runtime"]["library"] == inventory(REPO / "lib")
+                        and row["runtime_sha256"] == runtime_identity(row["runtime"])
+                        and inventory(folder / "runtime/library") == row["runtime"]["library"],
+                        "retained public library and runtime identity " + folder.name)
+                require(row["stable_project_inputs"] and row["stable_runtime_inputs"], "separate stable inputs " + folder.name)
                 require((folder / "capture.png").is_file() and row["stable_inputs"], "capture and stable inputs " + folder.name)
+            require(all_status["latest"]["stable_runtime_inputs"] is True
+                    and all_status["latest"]["runtime_sha256"] == again["runtime_sha256"]
+                    and len(all_status["replay_revisions"][0]["runtime_revisions"]) == 1,
+                    "status exposes the actual observed runtime revision")
             shutil.copytree(project / ".nova/trials", output / "trials")
             result["retained_trials"] = str(output / "trials")
             result["binary_sha256"] = binary_hash
