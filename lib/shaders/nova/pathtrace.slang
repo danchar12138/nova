@@ -104,7 +104,10 @@ void main(uint3 id : SV_DispatchThreadID)
     sc.fog = loadReferenceFog(p.fogData);
 #endif
     float exposure = f.environment.w;
-    float3 sum = float3(0, 0, 0);
+    // Compensate within a dispatch: repeated additions to a large FP32 sum otherwise bias
+    // even a constant background at high spp. Preserve the rounding residual under fast math.
+    precise float3 sum = float3(0, 0, 0);
+    precise float3 residual = float3(0, 0, 0);
 #ifdef NOVA_CINEMA_CAMERA
     float4 cinemaRight = dispatch.cinemaRight;  // xyz unit camera right, w aperture radius (m)
     float4 cinemaUp = dispatch.cinemaUp;        // xyz unit camera up, w focus distance (m)
@@ -147,7 +150,10 @@ void main(uint3 id : SV_DispatchThreadID)
             if (lum > dispatch.maxRadiance)
                 radiance *= dispatch.maxRadiance / lum;
         }
-        sum += radiance;
+        precise float3 corrected = radiance - residual;
+        precise float3 updated = sum + corrected;
+        residual = (updated - sum) - corrected;
+        sum = updated;
     }
     RWTexture2D<float4> accum = p.accum;
     float3 total = sum + (dispatch.firstSample > 0 ? accum[id.xy].rgb : float3(0, 0, 0));
