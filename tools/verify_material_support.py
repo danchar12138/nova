@@ -1,4 +1,4 @@
-"""Verify public material observations against retained real-engine fallback captures."""
+"""Verify public material observations against retained real-engine fallback and project ray captures."""
 import argparse
 import json
 import math
@@ -16,7 +16,8 @@ from nova_tools.version import source_version
 PROJECT = REPO / "tests/projects/p7-render"
 SOURCES = ("VERSION", "lib/nova/render/material-support.ts", "lib/nova/render/renderer.ts",
            "lib/nova/render/gpuscene.ts", "lib/nova/scene/material.ts", "tools/verify_material_support.py",
-           "tests/projects/p7-render/tests/material-support.test.ts")
+           "tests/projects/p7-render/tests/material-support.test.ts", "tests/projects/p7-render/tests/custom-ray.test.ts",
+           "tests/projects/p7-render/shaders/probeEmission.slang", "tests/projects/p7-render/shaders/probeDiffuse.slang")
 
 
 def evaluate(value):
@@ -49,6 +50,41 @@ def evaluate(value):
     return dict(result="passed" if worst < 1e-6 else "failed", images=2, worst=worst, absolute_limit=1e-6)
 
 
+def evaluate_rays(primary, mirror, playable):
+    # Independent of the expected fields and reported differences in the TS captures.
+    expected = [("split", [2, 4, 8], 0.5), ("stable", [2, 4, 8], 0.5), ("edit", [8, 1, 2], 0.25),
+                ("shared program distinct data", [1, 3, 5], 1), ("diffuse", [0.125, 0.25, 0.5], 1),
+                ("remove program", [0.125, 0.25, 0.5], 1)]
+    if not all(isinstance(rows, list) for rows in (primary, mirror, playable)) or (len(primary), len(mirror), len(playable)) != (6, 2, 3):
+        raise ValueError("incomplete ray capture set")
+    differences = {}
+
+    def check(row, name, rgb, left, limit):
+        pixels = row["pixels"]
+        if not isinstance(pixels, list) or len(pixels) != 768 or not all(type(x) in (int, float) and math.isfinite(x) for x in pixels):
+            raise ValueError(f"invalid ray pixels: {name}")
+        differences[name] = max(abs(x - rgb[i % 3] * (left if i % 48 < 24 else 1)) for i, x in enumerate(pixels))
+        if differences[name] >= limit:
+            raise ValueError(f"ray mismatch: {name} ({differences[name]} >= {limit})")
+
+    for row, (name, rgb, left) in zip(primary, expected):
+        if row["name"] != name or row["samples"] != (8 if name == "stable" else 4):
+            raise ValueError("invalid project program or accumulation history")
+        check(row, name, rgb, left, 2e-5)
+    for depth, row in enumerate(mirror):
+        if row["depth"] != depth:
+            raise ValueError("invalid bounce count")
+        check(row, f"mirror-{depth}", [depth, 2 * depth, 4 * depth], 1, 0.01 if depth else 1e-6)
+    for mode, row in zip(("raster", "hybrid", "pt"), playable):
+        values = row["channels"]
+        if row["mode"] != mode or not isinstance(values, list) or len(values) != 3 or any(type(x) is not int for x in values):
+            raise ValueError("invalid playable mirror capture")
+        r, g, b = values
+        if not (r > 0x3800 and b < 0x4900 and abs(g - r - 1024) < 32 and abs(b - g - 1024) < 32):
+            raise ValueError(f"unexpected mirror spectrum: {mode}")
+    return dict(reference_max_error=differences, playable_center_rgb16_bits=playable)
+
+
 def verify(output):
     output.mkdir(parents=True, exist_ok=False)
     sources = {path: file_digest(REPO / path) for path in SOURCES}
@@ -60,14 +96,23 @@ def verify(output):
         binary = json.loads(subprocess.check_output([str(exe_path()), "version"], timeout=15))
         if binary.get("version") != source_version():
             raise ValueError("source and binary versions differ")
-        raw = PROJECT / ".nova/material-support-captures.json"
-        if raw.exists():
+        files = ["material-support-captures.json", "custom-ray-primary.json", "custom-ray-mirror.json", "custom-ray-playable.json"]
+        for name in files:
+            raw = PROJECT / ".nova" / name
             if raw.is_symlink() or not raw.resolve().is_relative_to(PROJECT.resolve()):
                 raise ValueError("capture escaped project")
-            raw.unlink()
+            raw.unlink(missing_ok=True)
         result["tests"] = run_ts_tests(PROJECT, text_filter="material support >", timeout=900)
-        shutil.copyfile(raw, output / "captures.json")
-        result["capture_sha256"] = file_digest(output / "captures.json")
+        result["ray_tests"] = run_ts_tests(PROJECT, text_filter="custom ray >", timeout=900)
+        result["capture_sha256"] = {}
+        for name in files:
+            target = output / ("captures.json" if name == files[0] else name)
+            shutil.copyfile(PROJECT / ".nova" / name, target)
+            result["capture_sha256"][target.name] = file_digest(target)
+        rays = result["ray_tests"]
+        if rays.get("failed") or rays.get("passed") != 4 or rays.get("skipped") or "error" in rays:
+            raise ValueError("project ray tests failed")
+        result["ray_comparison"] = evaluate_rays(*(json.loads((output / name).read_bytes()) for name in files[1:]))
         result["comparison"] = evaluate(json.loads((output / "captures.json").read_bytes()))
         tests = result["tests"]
         if tests.get("failed") or tests.get("passed") != 6 or "error" in tests:
@@ -89,7 +134,7 @@ def main():
         result = verify(args.output)
     except OSError as exc:
         print(json.dumps(dict(result="error", message=str(exc)))); return 1
-    print(json.dumps(dict(result=result["result"], comparison=result.get("comparison"), error=result.get("error"), independent_evaluation=False)))
+    print(json.dumps(dict(result=result["result"], comparison=result.get("comparison"), rays=result.get("ray_comparison"), error=result.get("error"), independent_evaluation=False)))
     return 0 if result["result"] == "passed" else 2
 
 

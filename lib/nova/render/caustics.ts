@@ -369,10 +369,10 @@ export class Caustics {
     reset(): void { this.needsReset = true; }
 
     /** @internal One frame: photons, then the merge with the history. `inputs` are the scene buffers of the other ray passes. */
-    run(inputs: Record<string, unknown>, frameCounter: number, fog: ReferenceFogInputs | null = null, atmosphereData?: GpuBuffer): void {
+    run(inputs: Record<string, unknown>, frameCounter: number, fog: ReferenceFogInputs | null = null, atmosphereData?: GpuBuffer, rayDefines: readonly string[] = []): void {
         if (this.emitterCount === 0) return;
         this.ensure();
-        const defines = [...BUILTIN_MATERIAL_DEFINES, ...(this.referenceMode ? ["NOVA_REFERENCE_CAUSTICS"] : [])];
+        const defines = [...BUILTIN_MATERIAL_DEFINES, ...rayDefines, ...(this.referenceMode ? ["NOVA_REFERENCE_CAUSTICS"] : [])];
         if (fog) {
             defines.push("NOVA_REFERENCE_FOG");
             if (fog.height) defines.push("NOVA_REFERENCE_HEIGHT_FOG");

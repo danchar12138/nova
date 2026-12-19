@@ -42,10 +42,11 @@ export interface PostContext {
     /**
      * Ray query resources for this scene, or null if this renderer cannot trace geometry. Requests a TLAS only for effects that use it.
      * Bind `tlas`, `instances` and `materials` to shaders that use `nova.rtscene` to query visibility.
+     * For `shadeAt`, include `...(rays.rayDefines ?? [])` alongside BUILTIN_MATERIAL_DEFINES in the pipeline and its cache key.
      * When supplied, `dfg` and `linearClamp` provide the renderer's BRDF integration table for shading ray hits.
      * `shadow` holds the sun cascade data. `rayTracedSun` selects ray visibility, `pathTraced` selects path-tracer direct lighting.
      */
-    rayScene?(): { readonly tlas: GpuAccelStruct; readonly instances: GpuBuffer; readonly materials: GpuBuffer; readonly dfg?: GpuTexture; readonly linearClamp?: GpuSampler; readonly shadow?: GpuBuffer; readonly rayTracedSun?: boolean; readonly pathTraced?: boolean } | null;
+    rayScene?(): { readonly rayDefines?: readonly string[]; readonly tlas: GpuAccelStruct; readonly instances: GpuBuffer; readonly materials: GpuBuffer; readonly dfg?: GpuTexture; readonly linearClamp?: GpuSampler; readonly shadow?: GpuBuffer; readonly rayTracedSun?: boolean; readonly pathTraced?: boolean } | null;
 }
 
 /** Physical camera: exposure, depth of field and motion blur follow from real lens and sensor numbers. */

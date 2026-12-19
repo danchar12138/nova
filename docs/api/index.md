@@ -1,6 +1,6 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 574 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 576 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
 
 ## `anim.ts`
 
@@ -785,6 +785,7 @@
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `BUILTIN_MATERIAL_DEFINES` | const | Compile-time material features for public pipelines that consume GpuSceneResources records. |
+| `rayPrograms` | function | Assemble the scene's ray variant without compiling it. |
 
 ## `render/material-support.ts`
 
@@ -1090,6 +1091,7 @@
 | `HairMaterial` | class | Hair fibre (shading model hair): Marschner style R, TT and TRT lobes. |
 | `EyeMaterial` | class | Eye (shading model eye) for the mesh of `createEyeball`: planar uv with the iris at the center of the texture. |
 | `ClothMaterial` | class | Cloth: a fuzz layer (velvet, cotton, wool) on a rough dielectric base. |
+| `RaySurfaceOptions` | interface | An explicit opaque ray-hit program. |
 | `SlangMaterialOptions` | interface | Parameters of the shader entry points of a SlangMaterial. |
 | `SlangMaterial` | class | A material written in Slang, drawn in the forward pass with your pixel shader. |
 

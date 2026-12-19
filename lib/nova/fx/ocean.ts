@@ -84,10 +84,10 @@ export class Ocean extends PostEffect {
     private clock = 0;
     private lastFrame = -1;
 
-    private pipe(file: string, entry: string, trace = false): ComputePipeline {
-        const key = `${file}:${entry}:${trace}`;
+    private pipe(file: string, entry: string, trace = false, rayDefines: readonly string[] = []): ComputePipeline {
+        const key = `${file}:${entry}:${trace}:${rayDefines.join("+")}`;
         let p = this.pipes.get(key);
-        if (!p) { p = createComputePipeline({ file, entry, name: `nova ${file.replace("nova/", "").replace(".slang", "")} ${entry}`, ...(trace ? { defines: [...BUILTIN_MATERIAL_DEFINES, "NOVA_OCEAN_SHADOWS"] } : {}) }); this.pipes.set(key, p); }
+        if (!p) { p = createComputePipeline({ file, entry, name: `nova ${file.replace("nova/", "").replace(".slang", "")} ${entry}`, ...(trace ? { defines: [...BUILTIN_MATERIAL_DEFINES, ...rayDefines, "NOVA_OCEAN_SHADOWS"] } : {}) }); this.pipes.set(key, p); }
         return p;
     }
 
@@ -175,13 +175,13 @@ export class Ocean extends PostEffect {
         s.set([this.glintRoughness, this.underwaterVisibility, this.maxDistance, this.foamBrightness], 20);
         this.params!.write(s);
         if (receivers) {
-            this.pipe("nova/ocean_render.slang", "receivers", true).dispatchThreads({
+            this.pipe("nova/ocean_render.slang", "receivers", true, rays?.rayDefines).dispatchThreads({
                 scene: this.causticScene!, frame: ctx.frameBuffer, ocean: this.params!, causticMap: this.causticMap!, linearDepth: ctx.linearDepth(), env: ctx.env,
                 samp: this.sampler!, output: receivers.uav, size: [input.width, input.height],
             }, [input.width, input.height]);
         }
         const output = ctx.acquire(input.width, input.height);
-        this.pipe("nova/ocean_render.slang", "main", shadeReceivers).dispatchThreads({
+        this.pipe("nova/ocean_render.slang", "main", shadeReceivers, rays?.rayDefines).dispatchThreads({
             ...(shadeReceivers ? { scene: this.causticScene! } : {}),
             frame: ctx.frameBuffer, ocean: this.params!, disp0: c0.disp, disp1: c1.disp, slope0: c0.slope, slope1: c1.slope, linearDepth: ctx.linearDepth(),
             causticMap: this.causticMap!, input, output: output.uav, exposureState: ctx.exposure, env: ctx.env, samp: this.sampler!, size: [input.width, input.height],

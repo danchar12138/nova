@@ -1,5 +1,6 @@
 // Materials. MeshStandardMaterial / MeshPhysicalMaterial keep the Three.js parameter names and map onto the OpenPBR subset
 // the renderer implements (PLAN 4.6.4); OpenPBRMaterial exposes the OpenPBR names directly; SlangMaterial runs your Slang code.
+import { NovaError } from "../errors";
 import { Color, Vector2 } from "../math";
 import type { ParamValues } from "../gpu";
 import type { Texture } from "./texture";
@@ -86,7 +87,8 @@ export class Material {
         this.version++;
     }
     clone(): this {
-        const m = new (this.constructor as new () => this)();
+        const m = this instanceof SlangMaterial ? new (this.constructor as new (options: SlangMaterialOptions) => this)(this)
+            : new (this.constructor as new () => this)();
         for (const [k, v] of Object.entries(this)) {
             if (k === "id") continue;
             const target = m as unknown as Record<string, unknown>;
@@ -412,10 +414,35 @@ export class ClothMaterial extends OpenPBRMaterial {
     }
 }
 
+/** An explicit opaque ray-hit program. Unitless identifiers; parameter units are project-defined.
+ * @example
+ * const surface: RaySurfaceOptions = { module: "probeEmission", entry: "probeEmit", params: [1, 2, 4, 1] };
+ * const material = new SlangMaterial({ file: "graphics-variant.slang", raySurface: surface });
+ */
+export interface RaySurfaceOptions {
+    /** Slang module in shaders/, dotted path without extension. */
+    readonly module: string;
+    /** Unique exported `void name(inout RaySurface hit)` from that module. */
+    readonly entry: string;
+    /** Four finite float32 inputs, zero by default. */
+    readonly params?: readonly [number, number, number, number];
+}
+
+function bindRaySurface({ module, entry, params = [0, 0, 0, 0] }: RaySurfaceOptions): Required<RaySurfaceOptions> {
+    const identifier = (s: string) => typeof s === "string" && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(s);
+    if (typeof module !== "string" || !module.split(".").every(identifier) || !identifier(entry))
+        throw new NovaError("NV-RENDER-0001", "raySurface requires a dotted Slang module and a function identifier");
+    if (!Array.isArray(params) || params.length !== 4 || ![...params].every(v => Number.isFinite(v) && Number.isFinite(Math.fround(v))))
+        throw new NovaError("NV-RENDER-0001", "raySurface.params requires four finite float32 values");
+    return Object.freeze({ module, entry, params: Object.freeze([...params] as [number, number, number, number]) });
+}
+
 /** Parameters of the shader entry points of a SlangMaterial. */
 export interface SlangMaterialOptions {
     /** Path of the Slang file (relative to the project's shaders/ directory). It must define the entry points listed in docs/architecture/render.md. */
     file: string;
+    /** Optional project function at committed ray hits; separate from the forward pixel shader. */
+    raySurface?: RaySurfaceOptions;
     /** Parameter values for the shader's `MaterialParams` block (up to 64 bytes), re-read every frame when a function. */
     params?: ParamValues | (() => ParamValues);
     /** Unitless NAME or NAME=value macros for the project forward variants. No engine material macros are injected. */
@@ -427,8 +454,8 @@ export interface SlangMaterialOptions {
 
 /**
  * A material written in Slang, drawn in the forward pass with your pixel shader.
- * Built-in ray hits, including reference primary rays, use default packed shading values.
- * The custom shader is not a ray BSDF. Use inspectMaterialSupport to observe this boundary.
+ * Supply raySurface to derive opaque BSDF inputs at ray hits (including reference primary rays).
+ * Without it the default packed surface is used. The forward shader never becomes a ray BSDF implicitly.
  */
 export class SlangMaterial extends Material {
     readonly isSlangMaterial = true;
@@ -439,9 +466,25 @@ export class SlangMaterial extends Material {
      * const material = new SlangMaterial({ file: "graphics-variant.slang", defines: ["LEVEL=2"] });
      */
     readonly defines: readonly string[];
+    #rayBinding?: Required<RaySurfaceOptions>;
+    /** Frozen project program and float4 inputs. Units defined by the module.
+     * @example
+     * console.log(material.raySurface?.entry);
+     */
+    get raySurface(): Required<RaySurfaceOptions> | undefined { return this.#rayBinding; }
+    /** Replace four project-defined ray parameters and invalidate accumulation, without recompiling the module.
+     * @example
+     * material.setRayParams([2, 1, 4, 0.5]);
+     */
+    setRayParams(params: readonly [number, number, number, number]): void {
+        if (!this.#rayBinding) throw new NovaError("NV-RENDER-0001", "setRayParams requires a raySurface");
+        this.#rayBinding = bindRaySurface({ ...this.#rayBinding, params });
+        this.needsUpdate = true;
+    }
     constructor(options: SlangMaterialOptions) {
         super();
         this.type = "SlangMaterial";
+        if (options.raySurface !== undefined) this.#rayBinding = bindRaySurface(options.raySurface);
         this.file = options.file;
         this.params = options.params ?? {};
         this.defines = Object.freeze([...(options.defines ?? [])]);

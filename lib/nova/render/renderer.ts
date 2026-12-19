@@ -1,4 +1,4 @@
-import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
+import { BUILTIN_MATERIAL_DEFINES, rayPrograms } from "./material-defines";
 // The built-in raster renderer (PLAN 4.6): visibility buffer -> material resolve -> HDR -> tone mapping -> present.
 // Everything here is public API of nova: the passes are ordinary RenderGraph passes and the shaders live in lib/shaders/nova.
 import {
@@ -527,6 +527,7 @@ export class Renderer {
     private frameFloats = new Float32Array(FRAME_DATA_FLOATS);
     private frameUints = new Uint32Array(this.frameFloats.buffer);
     private materialSignature = "";
+    private rayDefines: readonly string[] = [];
     private resolveParams: Record<string, unknown> | null = null;
 
     constructor(options: RendererOptions = {}) {
@@ -1160,7 +1161,13 @@ export class Renderer {
         if (signature !== this.materialSignature || !this.materialBuffer) {
             this.resources.hasSurfaceDetail = false;
             this.resources.hasAntiTile = false;
-            materials.forEach((m, i) => this.resources.packMaterial(m, materialFloats, materialUints, i, this.surfaceDetail));
+            const programs = rayPrograms(materials);
+            if (programs.defines.length || this.rayDefines.length) {
+                this.giState?.reset(); this.radianceCache.reset(); this.caustics.reset();
+            }
+            this.rayDefines = programs.defines;
+            materials.forEach((m, i) => this.resources.packMaterial(m, materialFloats, materialUints, i, this.surfaceDetail,
+                m instanceof SlangMaterial && m.raySurface ? programs.tags.get(m.raySurface.entry) : 0));
             this.sceneChanges++;
             this.layoutChanges++;
             this.materialBuffer = growBuffer(this.materialBuffer, materialFloats.byteLength, "nova materials", MATERIAL_FLOATS * 4);
@@ -1763,7 +1770,7 @@ export class Renderer {
         gi.update(on ? this.accel : null, this.camPos, this.frameIndex, {
             frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
             dfg: this.dfg, linearClamp: this.linearClamp,
-        }, this.sceneY);
+        }, this.sceneY, this.rayDefines);
     }
 
     /** Reference mode: adds samples to the path traced image (which is written to `hdr`, ready for tone mapping). */
@@ -1878,7 +1885,7 @@ export class Renderer {
         this.caustics.run({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
             dfg: this.dfg, linearClamp: this.linearClamp, tlas: this.accel.tlas,
-        }, this.frameIndex, fog, this.referenceAtmosphere?.data);
+        }, this.frameIndex, fog, this.referenceAtmosphere?.data, this.rayDefines);
     }
 
     /** Whether the radiance cache feeds the path tracer this frame. */
@@ -1895,7 +1902,7 @@ export class Renderer {
         this.radianceCache.run({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer, env: this.envBuffer,
             dfg: this.dfg, linearClamp: this.linearClamp, tlas: this.accel.tlas,
-        }, [this.renderWidth, this.renderHeight], this.frameIndex);
+        }, [this.renderWidth, this.renderHeight], this.frameIndex, this.rayDefines);
     }
 
     /** Compile time switches of the shading code the scene does not use (nova/common isHairModel and the like): pipelines that shade ray hits are compiled with them, so
@@ -1911,7 +1918,7 @@ export class Renderer {
     }
 
     private detailDefines(): string[] {
-        const features: string[] = [...BUILTIN_MATERIAL_DEFINES];
+        const features: string[] = [...BUILTIN_MATERIAL_DEFINES, ...this.rayDefines];
         if (this.resources.hasSurfaceDetail) features.push("NOVA_SURFACE_DETAIL");
         if (this.resources.hasAntiTile) features.push("NOVA_ANTITILE");
         if (this.instanceTintSeen) features.push("NOVA_INSTANCE_TINT");
@@ -2233,7 +2240,7 @@ export class Renderer {
             rayScene: () => {
                 if (!SceneAccel.supported || self.instanceCount === 0 || self.modeName === "reference") return null;
                 if (self.accelPreparedFrame !== self.prepareCount) self.updateAccel();
-                return { tlas: self.accel.tlas, instances: self.instanceBuffer!, materials: self.materialBuffer!, dfg: self.dfg, linearClamp: self.linearClamp,
+                return { rayDefines: self.rayDefines, tlas: self.accel.tlas, instances: self.instanceBuffer!, materials: self.materialBuffer!, dfg: self.dfg, linearClamp: self.linearClamp,
                     shadow: self.shadows.dataBuffer, rayTracedSun: self.sunRayActive, pathTraced: self.modeName === "pt" };
             },
         };

@@ -60,6 +60,7 @@ export class GlobalIllumination {
     /** Frames since the grid was (re)created. */
     frames = 0;
 
+    private rayVariant = "";
     private trace: ComputePipeline | null = null;
     private blend: ComputePipeline | null = null;
     private touch: ComputePipeline | null = null;
@@ -122,7 +123,7 @@ export class GlobalIllumination {
      * Updates the probes for this frame: traces rays, folds them into the atlases. Call before the lighting pass. When disabled (or the
      * GPU has no ray tracing) only the empty description is kept bound so the lighting falls back to the sky.
      */
-    update(accel: SceneAccel | null, camera: readonly [number, number, number], frameIndex: number, inputs: DdgiInputs, sceneY: readonly [number, number] | null = null): void {
+    update(accel: SceneAccel | null, camera: readonly [number, number, number], frameIndex: number, inputs: DdgiInputs, sceneY: readonly [number, number] | null = null, rayDefines: readonly string[] = []): void {
         this.touch ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova touch" });
         const active = this.enabled && accel !== null;
         if (!active) {
@@ -136,7 +137,12 @@ export class GlobalIllumination {
         }
         this.wasEnabled = true;
         const created = this.ensure(inputs.linearClamp);
-        this.trace ??= createComputePipeline({ file: "nova/ddgi_trace.slang", entry: "main", defines: [...BUILTIN_MATERIAL_DEFINES], name: "nova ddgi trace" });
+        const variant = rayDefines.join("+");
+        if (this.rayVariant !== variant) {
+            this.trace?.dispose(); this.trace = null;
+            this.rayVariant = variant; this.reset();
+        }
+        this.trace ??= createComputePipeline({ file: "nova/ddgi_trace.slang", entry: "main", defines: [...BUILTIN_MATERIAL_DEFINES, ...rayDefines], name: "nova ddgi trace" });
         this.blend ??= createComputePipeline({ file: "nova/ddgi_blend.slang", entry: "main", name: "nova ddgi blend" });
         const [nx, ny, nz] = this.counts;
         const perCascade = nx * ny * nz;

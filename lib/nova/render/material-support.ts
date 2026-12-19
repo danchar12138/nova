@@ -6,7 +6,7 @@ import { VirtualMesh } from "../scene/virtualmesh";
 import type { RenderMode } from "./renderer";
 
 /** A selected shading implementation, without a claim of completeness or physical accuracy. */
-export type MaterialImplementation = "builtin" | "custom-forward" | "default-material";
+export type MaterialImplementation = "builtin" | "custom-forward" | "custom-ray-surface" | "default-material";
 
 /** A currently observed loss or semantic difference in the built-in renderer. */
 export interface MaterialLimitation {
@@ -29,7 +29,7 @@ export interface MaterialSupport {
     /** Primary-surface implementation in each mode. Other ray hits can use a different implementation. */
     primary: Record<RenderMode, MaterialImplementation>;
     /** Implementation used when a built-in ray hits this material. */
-    rayHit: "builtin" | "default-material";
+    rayHit: "builtin" | "custom-ray-surface" | "default-material";
     limitations: MaterialLimitation[];
 }
 
@@ -45,11 +45,11 @@ export function inspectMaterialSupport(material: Material): MaterialSupport {
     const custom = material instanceof SlangMaterial;
     const builtin = material instanceof MeshBasicMaterial || material instanceof MeshStandardMaterial || material instanceof OpenPBRMaterial;
     const primary = custom ? "custom-forward" : builtin ? "builtin" : "default-material";
-    const rayHit = builtin ? "builtin" : "default-material";
+    const rayHit = builtin ? "builtin" : custom && material.raySurface ? "custom-ray-surface" : "default-material";
     const limitations: MaterialLimitation[] = [];
-    if (custom) limitations.push({ code: "custom-shader-ray-fallback", properties: ["file", "defines", "params"], affects: "ray-hits",
+    if (custom && !material.raySurface) limitations.push({ code: "custom-shader-ray-fallback", properties: ["file", "defines", "params"], affects: "ray-hits",
         detail: "Slang entry points run in the forward pass. Built-in ray hits use the default packed material, including reference primary rays." });
-    else if (!builtin) limitations.push({ code: "unrecognized-material", properties: [], affects: "all-builtin-surfaces",
+    else if (!custom && !builtin) limitations.push({ code: "unrecognized-material", properties: [], affects: "all-builtin-surfaces",
         detail: "The built-in material encoder does not recognize this class. It retains base Material flags and uses default packed shading values." });
     if (material instanceof MeshPhysicalMaterial) {
         if (material.dispersion !== 0) limitations.push({ code: "dispersion-not-rendered", properties: ["dispersion"], affects: "all-builtin-surfaces",

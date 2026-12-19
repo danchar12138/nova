@@ -1,7 +1,7 @@
 """The material capture oracle must recompute observations and pixel comparisons."""
 import copy
 import unittest
-from verify_material_support import evaluate
+from verify_material_support import evaluate, evaluate_rays
 
 
 def fixture():
@@ -45,3 +45,18 @@ class MaterialSupportOracleTests(unittest.TestCase):
             with self.subTest(change=changes.index(change)):
                 value = copy.deepcopy(fixture()); change(value)
                 with self.assertRaises(ValueError): evaluate(value)
+
+    def test_project_rays_require_complete_raw_history_and_spectrum(self):
+        primary = []
+        for name, left, right in [("split", [1, 2, 4], [2, 4, 8]), ("stable", [1, 2, 4], [2, 4, 8]),
+                                  ("edit", [2, 0.25, 0.5], [8, 1, 2]), ("shared program distinct data", [1, 3, 5], [1, 3, 5]),
+                                  ("diffuse", [0.125, 0.25, 0.5], [0.125, 0.25, 0.5]), ("remove program", [0.125, 0.25, 0.5], [0.125, 0.25, 0.5])]:
+            primary.append(dict(name=name, samples=8 if name == "stable" else 4, pixels=(left * 8 + right * 8) * 16))
+        mirror = [dict(depth=0, pixels=[0] * 768), dict(depth=1, pixels=[1, 2, 4] * 256)]
+        playable = [dict(mode=m, channels=[15360, 16384, 17408]) for m in ("raster", "hybrid", "pt")]
+        self.assertEqual(evaluate_rays(primary, mirror, playable)["reference_max_error"]["mirror-1"], 0)
+        for change in [lambda a, b, c: a.pop(), lambda a, b, c: a[1].update(samples=4),
+                       lambda a, b, c: b[1].update(pixels=[0] * 768, worst=0), lambda a, b, c: b[0]["pixels"].__setitem__(0, float("nan")),
+                       lambda a, b, c: c[2].update(channels=[15360, 15360, 15360])]:
+            inputs = copy.deepcopy((primary, mirror, playable)); change(*inputs)
+            with self.assertRaises(ValueError): evaluate_rays(*inputs)

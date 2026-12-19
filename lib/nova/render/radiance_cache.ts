@@ -45,6 +45,7 @@ export class RadianceCache {
     private table: GpuBuffer | null = null;
     private touchTablePipeline: ComputePipeline | null = null;
     private touchPipeline: ComputePipeline | null = null;
+    private rayVariant = "";
     private updatePipeline: ComputePipeline | null = null;
     private resolvePipeline: ComputePipeline | null = null;
 
@@ -95,9 +96,14 @@ export class RadianceCache {
     reset(): void { this.needsReset = true; }
 
     /** @internal One frame of the cache: update paths from the camera, then the merge with the history. */
-    run(inputs: Record<string, unknown>, size: [number, number], frameCounter: number): void {
+    run(inputs: Record<string, unknown>, size: [number, number], frameCounter: number, rayDefines: readonly string[] = []): void {
         this.ensure(true);
-        this.updatePipeline ??= createComputePipeline({ file: "nova/rcache_update.slang", defines: [...BUILTIN_MATERIAL_DEFINES], entry: "main", name: "nova rcache update" });
+        const variant = rayDefines.join("+");
+        if (this.rayVariant !== variant) {
+            this.updatePipeline?.dispose(); this.updatePipeline = null;
+            this.rayVariant = variant; this.reset();
+        }
+        this.updatePipeline ??= createComputePipeline({ file: "nova/rcache_update.slang", defines: [...BUILTIN_MATERIAL_DEFINES, ...rayDefines], entry: "main", name: "nova rcache update" });
         this.resolvePipeline ??= createComputePipeline({ file: "nova/rcache_resolve.slang", entry: "main", name: "nova rcache resolve" });
         const resolveParams = { keys: this.keys!.uav, accum: this.accum!.uav, data: this.data!.uav, age: this.age!.uav, capacity: this.allocated, frameCounter, history: this.history, stale: this.staleFrames };
         if (this.needsReset) {

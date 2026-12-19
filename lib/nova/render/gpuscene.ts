@@ -6,7 +6,7 @@ import {
 import { Matrix4 } from "../math";
 import type { BufferGeometry } from "../scene/geometry";
 import {
-    Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, LeafMaterial, OpenPBRMaterial, DoubleSide, BackSide,
+    Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, LeafMaterial, OpenPBRMaterial, SlangMaterial, DoubleSide, BackSide,
 } from "../scene/material";
 import { InstancedMesh, type Mesh } from "../scene/mesh";
 import type { Texture } from "../scene/texture";
@@ -277,8 +277,11 @@ export class GpuSceneResources {
         return entry.gpu.srvIndex;
     }
 
-    /** Packs a material into `out` at `index`. Use BUILTIN_MATERIAL_DEFINES in project pipelines consuming these records. */
-    packMaterial(material: Material, out: Float32Array, outU: Uint32Array, index: number, surfaceDetail: boolean): void {
+    /** Packs a material into `out` at `index`. Pass the matching unitless rayPrograms tag for a project ray surface.
+     * @example
+     * resources.packMaterial(material, floats, words, 0, false, programs.tags.get(material.raySurface!.entry));
+     */
+    packMaterial(material: Material, out: Float32Array, outU: Uint32Array, index: number, surfaceDetail: boolean, rayProgram = 0): void {
         const f = index * MATERIAL_FLOATS;
         out.fill(0, f, f + MATERIAL_FLOATS);
         const slots = new Array<Texture | null>(TEX_SLOTS).fill(null);
@@ -387,7 +390,7 @@ export class GpuSceneResources {
             }
         }
         out.set(base, f);
-        out.set([...emission, 0], f + 4);
+        out.set([...emission, rayProgram], f + 4);
         out[f + 8] = roughness; out[f + 9] = metalness; out[f + 10] = normalScale; out[f + 11] = occlusion;
         out[f + 12] = material.alphaTest; out[f + 13] = coatWeight; out[f + 14] = coatRoughness; out[f + 15] = ior;
         outU[f + 16] = flags; outU[f + 17] = model; out[f + 18] = normalScaleY; outU[f + 19] = metalnessView;
@@ -415,7 +418,7 @@ export class GpuSceneResources {
         out.set([...specularColor, subsurface], f + 100);
         out.set([...subsurfaceColor, subsurfaceRadius], f + 104);
         out.set([heightScale, detailScale, detailTiling, coatIor], f + 108);
-        out.set(modelParams, f + 112);
+        out.set(material instanceof SlangMaterial && material.raySurface ? material.raySurface.params : modelParams, f + 112);
     }
 
     materialSlot(material: Material): number | undefined {

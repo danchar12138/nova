@@ -224,7 +224,7 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 
 ## 材质实现可观察性 · ADR 0093
 
-公开 inspectMaterialSupport 与 Renderer.inspectMaterials 可观察内置材质的已核实限制，但不会实现缺失功能。自定义 Slang 只有前向入口，没有内置射线 BSDF，reference 主射线也使用默认编码。色散和独立清漆法线仍有公开限制。v2.10 的 reference 先保留法线双轴，v2.11 在可玩模式同步此语义并修正独立粗糙度、金属度贴图。诊断不是完整能力认证，不影响自由扩展，也不代表照片级或独立首轮评估通过。
+公开 inspectMaterialSupport 与 Renderer.inspectMaterials 可观察内置材质的已核实限制，但不会实现缺失功能。v2.9 自定义 Slang 只有前向入口，没有内置射线 BSDF，reference 主射线也使用默认编码。色散和独立清漆法线仍有公开限制。v2.10 的 reference 先保留法线双轴，v2.11 在可玩模式同步此语义并修正独立粗糙度、金属度贴图。诊断不是完整能力认证，不影响自由扩展，也不代表照片级或独立首轮评估通过。
 
 
 [ADR 0095](decisions/0095-material-inputs-and-graphics-variants.md) 给项目开放图形管线编译变体，不等于自定义材质进入射线 BSDF。独立金属度纹理描述视图随渲染器资源缓存释放，未测长期海量纹理轮换的上界；独立输入各用自己的采样器，但既有 Texture 转换仍以 wrapS 和 magFilter 选择地址和过滤，不能据此声称已独立支持 S/T、min/mag。虚拟页试验只覆盖光栅可见面的运行时生成页，不能证明射线不可见区或 reference 自动流送到最高分辨率。照片级整图、独立陌生任务、真人盲评和可玩规模仍开放。
@@ -232,3 +232,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0096](decisions/0096-renderer-resource-ownership.md) 修正 P7 观察到的未显式释放，不代表全局资源或长期显存已验证。末次 P7 仍有 7 条计时池告警和一次空累积读回负例拒绝日志。
 
 [ADR 0097](decisions/0097-exact-graphics-requests.md)、[ADR 0098](decisions/0098-observation-not-prescription.md)：已修复超分、帧生成、Reflex 和 RR 的已知替换与误报。实机只覆盖一台高上限 GPU；256×144 未触发预期低分辨率错误，低上限设备、热重载与跨渲染器动态切换仍需实测。Streamline 有初始化与资源警告。部分光栅光追开关仍依赖设备支持；宿主配置和单次快照不能证明逐帧同画质。评审不再把未使用内置预设、天空或阴影判作不合格，但还没有真实陌生任务评估数据。
+
+[ADR 0099](decisions/0099-project-ray-surfaces.md)：v3.1 允许项目显式编写不透明命中表面。未指定时仍是可查询的默认编码。未开放自定义 BSDF 采样、PDF、命中候选、介质边界或自定义发光面直接重要性采样。前向和射线外观由项目分别负责。已测 reference 的选定直接和反弹路径、可玩反射；DDGI、辐射缓存、焦散和海洋传递同一程序定义，但未分别证明其项目函数输出的定量正确性。模块组合过多时编译成本与缓存规模待测。独立林下失败仍保留。

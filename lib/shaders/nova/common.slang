@@ -92,7 +92,7 @@ Vertex loadVertex(ByteAddressBuffer buf, uint index)
 struct MaterialData
 {
     float4 baseColor;        // rgb linear, a = opacity
-    float4 emission;         // rgb = emitted radiance (nit), a unused
+    float4 emission;         // rgb = emitted radiance (nit), a = project ray program number (0: built-in)
     float roughness;
     float metalness;
     float normalScale;

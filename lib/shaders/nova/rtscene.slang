@@ -9,6 +9,10 @@ import nova.matfx;
 import nova.weatherfx;
 import nova.caustic;
 import nova.vtex;
+#ifdef NOVA_RAY_MODULES
+import nova.raysurface;
+NOVA_RAY_MODULES
+#endif
 #ifdef NOVA_REFERENCE_FOG
 import nova.refmedium;
 #endif
@@ -243,6 +247,10 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     float2 eyeOffset = float2(0, 0);
     float eyeHanded = 1.0;
     bool needFrame = m.tex[kTexNormal] != kInvalid || m.tex[kTexHeight] != kInvalid || m.tex[kTexDetailNormal] != kInvalid || m.layerA.y > 0.0 || m.model != 0u;
+#ifdef NOVA_RAY_MODULES
+    uint program = uint(m.emission.a);
+    needFrame = needFrame || program != 0u;
+#endif
     if (needFrame)
     {
         float handed = t.v0.tangent.w;
@@ -341,6 +349,33 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
         h.s.eyeInfo = float4(eyeOffset, eyeHanded, 0);
     if (isHairModel(m.model))
         h.s.modelParams.w = t.v0.uv1.x * lambda.x + t.v1.uv1.x * lambda.y + t.v2.uv1.x * lambda.z;   // the fibre radius (HairStrands writes it into uv1.x)
+#ifdef NOVA_RAY_MODULES
+    if (program != 0u)
+    {
+        RaySurface projectHit;
+        projectHit.s = h.s;
+        projectHit.s.modelParams = float4(0.0);
+        projectHit.s.tangent = tangent;
+        projectHit.params = m.modelParams;
+        projectHit.position = h.position;
+        projectHit.viewDir = -rayDir;
+        projectHit.tangent = tangent;
+        projectHit.bitangent = bitangent;
+        projectHit.uv = uv;
+        projectHit.color = t.v0.color * lambda.x + t.v1.color * lambda.y + t.v2.color * lambda.z;
+        projectHit.instance = hit.instance;
+        projectHit.primitive = hit.prim;
+        projectHit.fromInside = fromInside;
+        NOVA_RAY_CALLS
+        // A committed hit cannot change visibility, geometry, model or medium boundaries.
+        projectHit.s.geometricNormal = geometric;
+        projectHit.s.opacity = h.s.opacity;
+        projectHit.s.model = h.s.model;
+        projectHit.s.modelParams = float4(0.0);
+        projectHit.s.transmission = 0.0;
+        h.s = projectHit.s;
+    }
+#endif
     return h;
 }
 
