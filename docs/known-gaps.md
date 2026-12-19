@@ -221,3 +221,7 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0092](decisions/0092-reference-geometric-visibility.md) 将 reference 的实际几何可见性与烘焙材质 AO 分开。旧模型在最终九项相同图像夹具中有四项数值失败，新模型全部满足预先声明的限值，几何遮挡继续正确阻光。readRadiance 公开 visibility=geometry，其他可玩变体保留此前材质 AO 语义。
 
 此局部点光和常量环境回归不能证明任意材质、完整微结构、独立整图或照片级作品。可玩路径对等能力、其他介质、色散和时间维度继续开放。原林下失败、独立陌生任务首轮评估、真实盲评及可玩规模缺口保持。
+
+## 材质实现可观察性 · ADR 0093
+
+公开 inspectMaterialSupport 与 Renderer.inspectMaterials 可观察内置材质的已核实限制，但不会实现缺失功能。自定义 Slang 只有前向入口，没有内置射线 BSDF，reference 主射线也使用默认编码。色散、独立清漆法线、独立粗糙度与金属度贴图以及法线两个缩放轴仍有公开限制。诊断不是完整能力认证，不影响自由扩展，也不代表照片级或独立首轮评估通过。

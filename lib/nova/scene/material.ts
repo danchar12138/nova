@@ -223,6 +223,7 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     /** Clear coat texture: r multiplies `clearcoat`, g multiplies `clearcoatRoughness` (glTF packing: set both maps to the same texture, or either one). */
     clearcoatMap: Texture | null = null;
     clearcoatRoughnessMap: Texture | null = null;
+    /** Retained for interoperability. The built-in encoder does not bind a separate coat normal texture. See inspectMaterialSupport. */
     clearcoatNormalMap: Texture | null = null;
     ior = 1.5;
     specularIntensity = 1;
@@ -416,7 +417,11 @@ export interface SlangMaterialOptions {
     name?: string;
 }
 
-/** A material written in Slang; drawn in the forward pass with your pixel shader. */
+/**
+ * A material written in Slang, drawn in the forward pass with your pixel shader.
+ * Built-in ray hits, including reference primary rays, use default packed shading values.
+ * The custom shader is not a ray BSDF. Use inspectMaterialSupport to observe this boundary.
+ */
 export class SlangMaterial extends Material {
     readonly isSlangMaterial = true;
     file: string;

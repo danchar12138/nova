@@ -29,6 +29,7 @@ import { RestirDI, type EmissiveMaterial, type RestirSettings } from "./restir";
 import { LightCloud } from "../scene/lightcloud";
 import { CASCADES, CascadedShadows } from "./shadows";
 import { ReferenceTracer } from "./reference";
+import { inspectSceneMaterials, type SceneMaterialSupport } from "./material-support";
 import { SceneAccel, type ReferenceMesh } from "./accel";
 import { GlobalIllumination } from "./ddgi";
 import { DecalSystem } from "./decals";
@@ -774,6 +775,15 @@ export class Renderer {
     }
 
     /**
+     * Observe visible scene materials and known built-in encoding losses using the selected render mode.
+     * This reads current CPU objects, without rendering, modifying quality or asserting completeness.
+     * @example
+     * console.log(JSON.stringify(renderer.inspectMaterials(scene)));
+     */
+    inspectMaterials(scene: Scene): SceneMaterialSupport { return inspectSceneMaterials(scene, this.modeName); }
+
+
+    /**
      * Render mode: "raster" or "reference" (the path tracer that converges to the ground truth image; see {@link reference}). Switching to
      * reference renders at the output resolution without upscaling or temporal anti-aliasing.
      *
@@ -781,6 +791,7 @@ export class Renderer {
      * renderer.mode = "reference";
      * renderer.reference.spp = 1024;   // converge to 1024 samples per pixel, then hold the image
      */
+
     get mode(): RenderMode { return this.modeName; }
     set mode(value: RenderMode) {
         if (value === this.modeName) return;
