@@ -20,7 +20,7 @@ def main():
         project = Path(folder)
         (project / "main.ts").write_bytes(b"export {};\n")
 
-        def check(options, expected, render=None):
+        def check(options, expected, render=None, gi=None):
             config = dict(name="fixed-quality", entry="main.ts", render=render or {})
             (project / "nova.json").write_bytes(json.dumps(config).encode())
             rc, result, log = run_engine(project, ["headless=1", "frames=2", "hot=0", "validation=0", *options])
@@ -34,7 +34,15 @@ def main():
                 ok = (rc == result.get("exit") == 0 and result.get("result") == "ok" and result.get("frames") == 2
                       and actual.get("upscaler") == expected and actual.get("frameGeneration") == 1
                       and actual.get("reflex") is False and not result.get("script", {}).get("faulted", True))
-            cases.append(dict(options=options, render=render, expected=expected, code=rc, summary=result, passed=ok))
+            observed = None
+            if gi is not None:
+                path = project / ".nova/gi.json"
+                if path.exists():
+                    observed = json.loads(path.read_bytes())
+                    path.unlink()
+                ok = ok and observed == [gi, gi, not gi]
+            cases.append(dict(options=options, render=render, expected=expected, code=rc, summary=result,
+                              gi_expected=gi, gi_observed=observed, passed=ok))
             print(options, render, rc, actual.get("upscaler"), result.get("error"), ok, flush=True)
 
         for request in ("upscaler=dlss", "framegen=2x", "framegen=4x", "reflex=on"):
@@ -46,6 +54,21 @@ def main():
         check([], "taa")
         check(["upscaler=auto"], "taa")
         check(["upscaler=taa", "reflex=off", "framegen=off"], "taa")
+        # Read the registered control before touching the lazy GI object, then exercise a live override.
+        (project / "main.ts").write_bytes(b'''import { Renderer, param } from "nova";
+import { writeFile } from "nova/fs";
+const renderer = new Renderer({ width: 32, height: 32, present: false });
+const control = param("render.gi", false);
+const initial = [control.value, renderer.gi.enabled];
+control.value = !control.value;
+writeFile(".nova/gi.json", JSON.stringify([...initial, renderer.gi.enabled]));
+renderer.dispose();
+''')
+        check([], "taa", gi=True)
+        check([], "taa", {"gi": {"enabled": False}}, gi=False)
+        check(["gi=off"], "taa", gi=False)
+        check(["gi=off"], "taa", {"gi": {"enabled": True}}, gi=False)
+        check(["gi=on"], "taa", {"gi": {"enabled": False}}, gi=True)
     ok = all(c["passed"] for c in cases) and binary == file_digest(exe_path())
     receipt = dict(result="passed" if ok else "failed", independent_evaluation=False, version=source_version(),
                    binary_sha256=binary, source_sha256={"tools/verify_fixed_quality.py": file_digest(__file__)}, cases=cases)

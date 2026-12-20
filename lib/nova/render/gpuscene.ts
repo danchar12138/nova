@@ -474,7 +474,7 @@ export function packInstance(
     outU[f + 50] = materialIndex;
     outU[f + 51] = geo.indexCount;
     const material = mesh.material;
-    outU[f + 52] = (material.side === DoubleSide ? 1 : 0) | (det < 0 ? 2 : 0) | (material.side === BackSide ? 4 : 0) | (mesh.receiveShadow ? 8 : 0) | extraFlags;
+    outU[f + 52] = (material.side === DoubleSide ? 1 : 0) | (det < 0 ? 2 : 0) | (material.side === BackSide ? 4 : 0) | (mesh.receiveShadow ? 8 : 0) | (mesh.receiveLocalShadow === false ? 512 : 0) | extraFlags;
     const seed = mesh instanceof InstancedMesh ? mesh.instanceVariationSeed : null;
     outU[f + 53] = 0;
     outU[f + 54] = geo.prevVertices ? geo.prevVertices.srvIndex : 0xffffffff;

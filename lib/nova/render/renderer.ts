@@ -363,6 +363,8 @@ export class Renderer {
      * The sun's shadows are traced with one ray per pixel toward the solar disc (soft penumbrae from the sun's angular size, no shadow map,
      * no distance cutoff) for opaque receivers. Meshes with `castShadow = false` do not block it. Forward draws use
      * full cascades independently. Off: cascaded shadow maps with PCSS.
+     * Also enables opaque primary shadows for point, spot and rectangular lights with `castShadow`.
+     * Off: those lights illuminate without testing blockers. Does not disable secondary or reference visibility.
      */
     rayTracedShadows = (renderConfig.extra.rtShadows as boolean | undefined) ?? true;
     /**
@@ -636,7 +638,7 @@ export class Renderer {
             }, options: { description: "local light lookup: auto | clustered | off (plain loop over every light)" } },
             flag("render.autoExposure", () => this.autoExposure, (v) => { this.autoExposure = v; }, "automatic exposure"),
             flag("render.surfaceDetail", () => this.surfaceDetail, (v) => { this.surfaceDetail = v; }, "automatic matte surface detail"),
-            flag("render.gi", () => this.giState?.enabled ?? extra["gi"]?.enabled ?? true, (v) => { this.gi.enabled = v; }, "DDGI probe global illumination"),
+            flag("render.gi", () => this.giState?.enabled ?? GlobalIllumination.initialEnabled(), (v) => { this.gi.enabled = v; }, "DDGI probe global illumination"),
             flag("render.ao", () => this.aoState?.enabled ?? extra["ao"]?.enabled ?? true, (v) => { this.ao.enabled = v; }, "ambient occlusion (GTAO)"),
             flag("render.ssr", () => this.ssr.enabled, (v) => { this.ssr.enabled = v; }, "screen space reflections (fallback)"),
             flag("render.fog", () => this.fogState?.enabled ?? false, (v) => { this.fog.enabled = v; }, "volumetric fog"),
@@ -1125,7 +1127,7 @@ export class Renderer {
             layoutHash = (Math.imul(layoutHash, 31) + mesh.id) | 0;
             layoutHash = (Math.imul(layoutHash, 31) + material.id * 7 + material.version) | 0;
             layoutHash = (Math.imul(layoutHash, 33) ^ (mesh.geometry.version * 131 + mesh.geometry.id)) | 0;
-            layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0) | (mesh.rayOnly ? 4 : 0) | (mesh.traced ? 0 : 8) | (mesh.shadowFromProxy ? 16 : 0) | (mesh.rayCullBack ? 32 : 0))) | 0;
+            layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0) | (mesh.rayOnly ? 4 : 0) | (mesh.traced ? 0 : 8) | (mesh.shadowFromProxy ? 16 : 0) | (mesh.rayCullBack ? 32 : 0) | (mesh.receiveLocalShadow ? 0 : 64))) | 0;
             const contact = mesh.groundContact;
             if (contact && contact.depth > 0 && (!instanced || instanced.count > 0)) {
                 this.groundContactSeen = true;
@@ -1425,9 +1427,14 @@ export class Renderer {
                 lightCount++;
             }
         }
-        this.localShadowCasters = shadowCasters;
+        // The primary local-light shadow pass follows the requested setting, even if another
+        // feature keeps the TLAS active. Retain light flags for independent fog and path visibility.
+        const localRays = this.rayTracedShadows && shadowCasters && !reference;
+        const sunRays = shadowsOn && this.rayTracedShadows && SceneAccel.supported && !reference;
+        if (localRays !== this.localShadowCasters || sunRays !== this.rtSun) this.taaReset = true;
+        this.localShadowCasters = localRays;
         this.causticWanted = this.prepareCaustics(drawables, lightFloats, lightCount, sun);
-        if (shadowCasters) this.localShadowsSeen = true;
+        if (this.localShadowCasters) this.localShadowsSeen = true;
         if (lightCount > 0) this.localLightsSeen = true;
         if (this.causticWanted) this.causticsSeen = true;
         if (this.hybridLike) {
@@ -1442,7 +1449,7 @@ export class Renderer {
         this.lightBuffer = growBuffer(this.lightBuffer, lightFloats.byteLength, "nova lights", LIGHT_FLOATS * 4);
         this.lightBuffer.write(lightFloats);
 
-        this.rtSun = shadowsOn && this.rayTracedShadows && SceneAccel.supported && !reference;
+        this.rtSun = sunRays;
         this.fogSunRt = this.rtSun;
         // The map multiplied into a ray result must never include traced or proxy-covered casters.
         const supplement = this.rtSun && this.untracedCasters > 0;
@@ -1611,6 +1618,8 @@ export class Renderer {
         const eu = new Uint32Array(this.envData.buffer);
         for (let i = 0; i < eu.length; i++) mix(eu[i]!);
         mix(this.sceneChanges);
+        // The packed lights are identical across primary shadow policy changes.
+        mix((this.localShadowCasters ? 1 : 0) | (this.rtSun ? 2 : 0));
         mix(this.pt.bounces);
         return h;
     }

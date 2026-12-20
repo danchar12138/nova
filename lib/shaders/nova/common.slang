@@ -53,6 +53,7 @@ struct InstanceData
 static const uint kInstanceDoubleSided = 1u;
 static const uint kInstanceMirrored = 2u;
 static const uint kInstanceReceiveShadow = 8u;
+static const uint kInstanceSkipLocalShadow = 512u;   // 64: virtual geometry; 128/256: sun caster routing
 static const uint kInstanceCaster = 16u;   // draws into the shadow maps
 static const uint kInstanceMain = 32u;     // drawn by the visibility pass (opaque)
 static const uint kInstanceBackSide = 4u;

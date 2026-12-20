@@ -33,7 +33,7 @@ export interface QualitySettings {
     giRays: number;
     /** Screen space reflection march steps (0 = off). */
     ssrSteps: number;
-    /** Ray traced shadows and reflections where the GPU can trace rays (hybrid mode and the ray traced paths of the raster mode). */
+    /** Request ray traced sun and local shadows on opaque primary surfaces, and ray traced reflections. Not a global DXR switch. */
     rayTracing: boolean;
 }
 

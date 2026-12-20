@@ -145,7 +145,7 @@ export class VirtualGeometrySystem {
     private feedbackPending = false;
     private countersPending = false;
     private lastRequestClock = 0;
-    private readonly fakeMesh = { material: null as unknown as Material, receiveShadow: false };
+    private readonly fakeMesh = { material: null as unknown as Material, receiveShadow: false, receiveLocalShadow: true };
     private readonly fakeGeo = { vertices: { srvIndex: 0 }, indices: { srvIndex: 0 }, indexCount: 0 };
     private readonly scratchWorld = new Matrix4();
     private readonly scratchLocal = new Matrix4();
@@ -290,7 +290,7 @@ export class VirtualGeometrySystem {
         const mix = (v: number): void => { hash = Math.imul(hash ^ v, 16777619); };
         for (const m of meshes) {
             total += m.count;
-            mix(m.id); mix(m.worldVersion); mix(m.instanceVersion); mix(m.count); mix(m.meshIndex); mix(m.material.id); mix(m.material.version); mix(m.receiveShadow ? 1 : 0);
+            mix(m.id); mix(m.worldVersion); mix(m.instanceVersion); mix(m.count); mix(m.meshIndex); mix(m.material.id); mix(m.material.version); mix((m.receiveShadow ? 1 : 0) | (m.receiveLocalShadow ? 2 : 0));
             levels = Math.max(levels, m.geometry.meshes[m.meshIndex]!.levels);
         }
         const signature = `${hash}:${total}:${meshes.length}`;
@@ -313,6 +313,7 @@ export class VirtualGeometrySystem {
             const cx = info.center[0], cy = info.center[1], cz = info.center[2];
             this.fakeMesh.material = m.material;
             this.fakeMesh.receiveShadow = m.receiveShadow;
+            this.fakeMesh.receiveLocalShadow = m.receiveLocalShadow;
             const materialIndex = materialSlot(m.material);
             let last = this.lastWorlds.get(m.id);
             const fresh = !last || last.length !== m.count * 16;   // first time (or a different count): no history, previous = current

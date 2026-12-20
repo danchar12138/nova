@@ -238,3 +238,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0100](decisions/0100-frame-slot-timers.md)：v3.1.1 对每个轮转槽独立保留 256 个计时标记（含两个引擎标记）。超额时逐段计时不可用，GPU 命令继续。P7 计时告警从 7 条降至 1 条，保留刻意超额的压力回归。该变化不代表帧时间变短或画质已验证。
 
 [ADR 0101](decisions/0101-sun-shadow-routing.md)：前向物体入画不再切换其他接收面的太阳阴影。前向自身仍用完整级联；混合场景最多同时使用两套深度图，未量化长期显存、雾与海面接收误差。DXR 1.1 已是原生设备准入要求，不能将源码条件分支当作无 DXR 设备实测证据。局部灯阴影开关、正交机位以及跨硬件固定档位仍需继续核对。
+
+[ADR 0102](decisions/0102-local-shadow-controls.md)：v3.2.0 已验证可玩模式不透明主表面的点、聚光和矩形灯开关、静止 pt 重积累与 DDGI 启动值。前向局部灯遮挡、移动时域稳定性、虚拟网格接收的独立像素对照、雾、正交相机和跨硬件画质仍缺证据。

@@ -330,6 +330,7 @@ export class VirtualMesh extends Object3D {
         proxy.count = this.count;
         proxy.castShadow = this.castShadow;
         proxy.receiveShadow = this.receiveShadow;
+        proxy.receiveLocalShadow = this.receiveLocalShadow;
         proxy.matrixWorld.copy(this.matrixWorld);
         proxy.worldVersion = this.worldVersion;
         // Opaque stand-ins: rays do not hit their back faces (a ray that starts on the drawn surface below the stand-in's surface would shadow it with the stand-in).

@@ -33,7 +33,14 @@ export interface DdgiInputs {
  */
 export class GlobalIllumination {
     /** Probes are traced and used for lighting; off = the uniform ambient and the environment light the surfaces without occlusion. */
-    enabled = (renderConfig.extra.giSwitch as string | undefined) !== "off";
+    enabled = true;
+
+    /** Initial DDGI switch before allocating probes: explicit `gi=on|off`, then `render.gi.enabled`, then on. */
+    static initialEnabled(): boolean {
+        const { giSwitch, gi } = renderConfig.extra;
+        if (giSwitch === "on" || giSwitch === "off") return giSwitch === "on";
+        return (gi as { enabled?: boolean } | undefined)?.enabled ?? true;
+    }
     /** Number of nested grids (1 to 3); each is `cascadeScale` times coarser than the previous one and follows the camera. */
     cascades = 3;
     /** Distance between probes of the finest cascade, meters. */
@@ -80,6 +87,7 @@ export class GlobalIllumination {
     constructor() {
         // nova.json: "render": { "gi": { "spacing": 2, "cascades": 2, ... } } sets any of the settings above.
         Object.assign(this, renderConfig.extra.gi ?? {});
+        this.enabled = GlobalIllumination.initialEnabled();
         this.data = createBuffer({ size: DDGI_STRIDE, stride: DDGI_STRIDE, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova ddgi" });
         this.data.write(new Uint8Array(DDGI_STRIDE));
     }

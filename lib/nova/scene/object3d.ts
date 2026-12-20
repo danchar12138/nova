@@ -28,7 +28,16 @@ export class Object3D {
     matrixWorldNeedsUpdate = false;
     visible = true;
     castShadow = false;
+    /** Receive direct sun shadows in the playable modes (default false). */
     receiveShadow = false;
+    /**
+     * Receive shadows from point, spot and rectangular lights on opaque primary surfaces (default true).
+     * Independent of `receiveShadow` (sun), `castShadow` and secondary visibility. Requires `renderer.rayTracedShadows`.
+     * @example
+     * const mesh = new Mesh(new PlaneGeometry(2, 2), new MeshPhysicalMaterial());
+     * mesh.receiveLocalShadow = false;
+     */
+    receiveLocalShadow = true;
     /** Free-form data for the game; not read by the engine. */
     userData: Record<string, unknown> = {};
     /** Incremented whenever the world matrix is recomputed to a different value; used for GPU-scene updates. */
@@ -212,6 +221,7 @@ export class Object3D {
         this.visible = source.visible;
         this.castShadow = source.castShadow;
         this.receiveShadow = source.receiveShadow;
+        this.receiveLocalShadow = source.receiveLocalShadow;
         this.userData = JSON.parse(JSON.stringify(source.userData));
         if (recursive) for (const child of source.children) this.add(child.clone(true));
         return this;

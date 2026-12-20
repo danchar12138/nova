@@ -528,7 +528,7 @@ void main(uint3 id : SV_DispatchThreadID)
         shadowScene.env = p.env;
         shadowScene.tlas = p.tlas;
         shadowScene.linearClamp = p.linearClamp;
-        if (localShadowsPossible() && (p.flags & 4u) != 0)
+        if (localShadowsPossible() && (p.flags & 4u) != 0 && (ss.instanceFlags & kInstanceSkipLocalShadow) == 0)
             lightShadow = traceLocalShadows(shadowScene, position, geometricNormal, s.normal, id.xy, f);
         if ((p.flags & 8u) != 0 && f.sunRadiance.w > 0.0 && (ss.instanceFlags & kInstanceReceiveShadow) != 0)
         {

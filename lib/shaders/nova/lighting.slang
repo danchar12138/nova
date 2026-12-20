@@ -41,7 +41,7 @@ float3 hairEnvironment(EnvData env, BsdfInputs b)
     return sum * (0.15 * (2.0 * kPi / 12.0));
 }
 
-/// Radiance (before exposure) leaving `position` toward the camera. `receiveShadow` enables the sun shadow lookup. `reflection` is the ray traced
+/// Radiance (before exposure) leaving `position` toward the camera. `receiveShadow` enables sun visibility; resolve gates the local shadow set separately. `reflection` is the ray traced
 /// incoming radiance along the reflection direction (rgb) with its weight (a); weight 0 uses the environment, probes and ambient occlusion instead.
 float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection, LocalShadowSet lightShadow, float sunRay)
 {
