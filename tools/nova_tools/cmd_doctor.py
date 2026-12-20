@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 from .cmd_build import build
+from .clang_checks import locate
 from .common import EXIT_ENV, EXIT_OK, REPO, log, msvc_env, run, summary, tool_version, version_tuple
 from .engine_run import exe_path
 
@@ -23,7 +24,8 @@ TOOLS = [
     ("git", "2.40", True, ("--version",)),
     ("node", "20", False, ("--version",)),
     ("ffmpeg", None, False, ("-version",)),
-    ("clang-format", None, False, ("--version",)),
+    ("clang-format", None, True, ("--version",)),
+    ("clang-tidy", None, True, ("--version",)),
 ]
 
 FL_12_2 = 0xC200
@@ -104,7 +106,8 @@ def tools_info():
     items.append({"name": "msvc", "version": cl_version, "minimum": "14.40", "required": True,
                   "ok": bool(cl_version) and version_tuple(cl_version) >= (14, 40)})
     for name, minimum, required, args in TOOLS:
-        version = tool_version(name, args)
+        exe = locate(name) if name.startswith("clang-") else name
+        version = tool_version(exe, args) if exe else None
         ok = version is not None and (minimum is None or version_tuple(version) >= version_tuple(minimum))
         items.append({"name": name, "version": version, "minimum": minimum, "required": required, "ok": ok})
     return items

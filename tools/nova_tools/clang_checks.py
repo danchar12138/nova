@@ -1,0 +1,141 @@
+"""Incremental formatting and compile-database checks for Nova-owned C++."""
+import json
+import os
+import re
+import shutil
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from .common import msvc_env, run, tool_version
+
+SOURCES = {'.cc', '.cpp', '.cxx'}
+HEADERS = {'.h', '.hpp', '.hh', '.inl', '.hxx'}
+ROOTS = ('engine', 'tests/unit', 'tools')
+
+
+def locate(name):
+    override = os.environ.get('NOVA_' + name.upper().replace('-', '_'))
+    if override:
+        return shutil.which(override)
+    return shutil.which(name) or shutil.which(name, path=str(Path.home() / 'tools/nova-clang/Scripts'))
+
+
+def owned(name):
+    path = Path(name)
+    return (name.startswith(tuple(r + '/' for r in ROOTS)) and path.suffix.lower() in SOURCES | HEADERS
+            and not {'generated', 'third_party', 'build', '.nova'}.intersection(path.parts))
+
+
+def git(root, *args):
+    rc, out = run(['git', *args], cwd=root)
+    if rc:
+        raise ValueError(out.strip() or 'git failed')
+    return out
+
+
+def changes(root, base='HEAD', all_files=False, staged=False):
+    """None means the whole file. Use NUL-delimited paths and never parse quoted patch filenames."""
+    other = set(git(root, 'ls-files', '-zo', '--exclude-standard', '--', *ROOTS).split('\0')) if not staged else set()
+    rev = git(root, 'rev-parse', '--verify', '--end-of-options', base + '^{commit}').strip()
+    diff = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--diff-filter=AM']
+    if staged:
+        diff.append('--cached')
+    if all_files:
+        names = git(root, 'ls-files', '-z', '--', *ROOTS)
+    else:
+        names = git(root, *diff, '--name-only', '-z', rev, '--', *ROOTS)
+    result = {}
+    for name in sorted(set(names.split('\0')) | other):
+        if not owned(name):
+            continue
+        path = root / name
+        if not path.resolve().is_relative_to(root.resolve()) or path.is_symlink():
+            raise ValueError(f'unsafe C++ path: {name}')
+        if staged and git(root, 'diff', '--name-only', '--', name):
+            raise ValueError(f'{name}: partially staged; separate unstaged edits before formatting')
+        if not path.is_file():
+            if all_files:
+                continue
+            raise ValueError(f'missing C++ file: {name}')
+        if all_files or name in other:
+            result[name] = None
+            continue
+        patch = git(root, *diff, '-U0', rev, '--', name)
+        spans = [(int(n), int(count or 1)) for n, count in re.findall(r'^@@ .*? \+(\d+)(?:,(\d+))? @@', patch, re.M)]
+        # A pure deletion still requires re-analysis, but no surviving line needs formatting.
+        result[name] = [(n, n + count - 1) for n, count in spans if count]
+    return result
+
+
+def analyze(root, exe, files, full, report):
+    db = root / 'build/dev'
+    if not (db / 'compile_commands.json').is_file():
+        raise ValueError('missing compile_commands.json; run nova build --config dev')
+    units = set()
+    for entry in json.loads((db / 'compile_commands.json').read_text(encoding='utf-8')):
+        path = (Path(entry['directory']) / entry['file']).resolve()
+        if path.is_relative_to(root):
+            name = path.relative_to(root).as_posix()
+            if owned(name) and path.suffix.lower() in SOURCES and path.is_file():
+                units.add(name)
+    sources = {name for name in files if Path(name).suffix.lower() in SOURCES}
+    if sources - units or not units:
+        raise ValueError('missing Dev compile commands; check CMake and rebuild: ' + ', '.join(sorted(sources - units)))
+    selected = sorted(units if full or files.keys() - sources else sources)
+    env = msvc_env()
+    if not env:
+        raise ValueError('MSVC environment required by clang-tidy')
+    # Dev uses /MP and /WX. Adapt only this Clang invocation, never change cl.exe flags.
+    cmd = [exe, '-p', str(db), '--quiet', '--config-file=.clang-tidy',
+           '--extra-arg=-Wno-unused-command-line-argument', '--extra-arg=-Wno-error=missing-field-initializers',
+           '--extra-arg=-Wno-error=unused-function']
+
+    def check(batch):
+        rc, out = run([*cmd, *batch], cwd=root, env=env, timeout=900)
+        if rc or 'Skipping ' in out:
+            diagnostics = [s for s in out.splitlines() if not re.match(r'^\[\d+/\d+\]', s)]
+            return ('clang-tidy', '\n'.join(diagnostics)[:5000] or f'exit {rc}: {batch}')
+
+    report['translationUnits'] = len(selected)
+    count = min(4, len(selected))
+    with ThreadPoolExecutor(max_workers=count) as pool:
+        return [error for error in pool.map(check, [selected[i::count] for i in range(count)]) if error]
+
+
+def check_cpp(root, report, *, base='HEAD', fix=False, all_files=False, full_tidy=False, staged=False):
+    findings = []
+    try:
+        files = changes(root, base, all_files, staged)
+        report.update(base=base, changedFiles=len(files), formattedFiles=0, translationUnits=0)
+        if staged and not files and not full_tidy:
+            return []
+        for config in ('.clang-format', '.clang-tidy'):
+            if not (root / config).is_file():
+                raise ValueError(f'missing required {config}')
+        fmt, tidy = locate('clang-format'), locate('clang-tidy')
+        for tool, exe in [('clang-format', fmt), ('clang-tidy', tidy)]:
+            report[tool] = tool_version(exe) if exe else None
+            if not report[tool]:
+                findings.append((tool, 'required for lint; install on PATH or configure NOVA_CLANG_FORMAT / NOVA_CLANG_TIDY'))
+        if findings:
+            return findings
+        rc, out = run([tidy, '--verify-config', '--config-file=.clang-tidy'], cwd=root)
+        if rc:
+            return [('clang-tidy', out.strip())]
+        for name, spans in files.items():
+            if spans == []:
+                continue
+            args = [f'--lines={a}:{b}' for a, b in spans or []]
+            before = (root / name).read_bytes() if fix else None
+            rc, out = run([fmt, '--Werror', '-i' if fix else '--dry-run', *args, name], cwd=root)
+            if rc:
+                findings.append(('clang-format', out.strip()[:1200]))
+            if fix and before != (root / name).read_bytes():
+                report['formattedFiles'] += 1
+                if staged:
+                    findings.append(('clang-format', f'{name}: formatted; review and stage again'))
+        if files or full_tidy:
+            findings.extend(analyze(root, tidy, files, full_tidy, report))
+    except (OSError, ValueError, KeyError) as exc:
+        findings.append(('clang', str(exc)))
+    return findings

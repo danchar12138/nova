@@ -16,12 +16,18 @@ TEST_CASE("source maps decode VLQ mappings") {
     script::SourceMap map;
     REQUIRE(map.parse(json, "C:/proj/out"));
     auto first = map.lookup(1, 1);
-    REQUIRE(first.has_value());
+    if (!first) {
+        FAIL("expected first source mapping");
+        return;
+    }
     CHECK(first->file == "C:/proj/out/a.ts");
     CHECK(first->line == 1);
     CHECK(first->column == 1);
     auto second = map.lookup(1, 6);
-    REQUIRE(second.has_value());
+    if (!second) {
+        FAIL("expected second source mapping");
+        return;
+    }
     CHECK(second->column == 7);
     CHECK(second->name == "a");
     CHECK_FALSE(map.lookup(5, 1).has_value());

@@ -30,7 +30,7 @@
 
 ## 提交规范
 
-- 分支沿用当前任务分支，不自动重打历史验收标签。
+- 仅在 `main` 单线开发，不创建任务分支或标签。只动态更新唯一现行计划，不另列竞争路线。
 - 提交信息以 `[v主.次.修订]` 开头，随后用中文说明实际变动。根目录 `VERSION` 为版本来源，按 ADR 0075 同步版本与验证记录。
 - 身份：本仓库本地 git 配置使用 GitHub noreply 邮箱，**不要改成真实邮箱**。
 
@@ -44,7 +44,7 @@
 | `nova fetch --test-data [golden\|reference\|assets\|evidence\|all]` | 仅按需从本地固定历史恢复技术数据，详见 ADR 0075 |
 | `nova fetch [--vendor]` | 初始化子模块并取得预编译依赖：先从仓库里的 `third_party/vendor/<名>.zip`（超过 90 MB 的拆成 `.partNNN`，哈希写在清单的 `vendor_sha256`）解压，没有或哈希不符才下载；`--vendor` 用 `third_party/_downloads` 里现有的内容重写这些归档（不下载） |
 | `nova build [--config debug\|dev\|profile\|shipping] [--target X]` | 编译（默认 dev），产物在 `build/<配置>/bin/`。引擎自有代码 `/W4 /WX` |
-| `nova lint` | 模块分层、错误码表同步、文本规范（编码、换行）、clang-format（已安装时） |
+| `nova lint [--fix] [--base REV] [--full-tidy]` | 工程契约、TS、生成绑定、增量 clang-format 和 clang-tidy 必查。`--fix` 只应用格式修复；头文件改动或 `--full-tidy` 分析全部自有 Dev 编译单元。安装与提交钩子见 [ADR 0152](docs/decisions/0152-engineering-acceptance.md) |
 | `nova doctor [--json]` | 系统、工具链版本、全部 GPU 的 D3D12 能力、HDR、存储自检 |
 | `nova docs` | 生成 `docs/errors.md`（来源：`engine/core/include/nova/core/error_codes.def`）、`docs/api/index.md`（`lib/nova` 每个模块的导出和各自 JSDoc 的第一句）和 `docs/api/examples.md`（示例与演示的索引） |
 | `nova run [--config X] <项目> [key=value...]` | 运行引擎（含 `inspect=`、`hot=`、`fps=`、`shots=`、`seed=`、`input=`、`record-input=`、`ctl=`；见 `docs/architecture/app.md`），最后一行 stdout 是 JSON 摘要 |
@@ -65,7 +65,8 @@
 | `nova sim <项目> [--runs=100] [--speed=max] [--frames=N] [--jobs=J] [--out=f.json]` | 无画面批量模拟：用种子 1..N 并行跑 N 局，最后一行 JSON 是游戏用 `sim.report({...})` 报告的各项指标的统计（均值、标准差、百分位；布尔的比率；字符串的计数） |
 | `nova audit --package <包目录> [--out FILE]` | 依赖与透明度审计：包里每个文件归类（编译自本仓库/开源预编译/§10.3 闭源/数据），检查子模块源码都在；报告默认写 `docs/acceptance/P15-audit.md` |
 | `nova build --config asan --target nova_tests` | AddressSanitizer 构建（Dev 优化 + `/fsanitize=address`）；然后运行 `build/asan/bin/nova_tests.exe`（§11.4 的 ASan 单元测试） |
-| `nova accept PN` | 在干净克隆中运行该阶段验收套件，生成 `docs/acceptance/P0N.md`（已实现 P0–P15） |
+| `nova accept` | 当前干净提交的 Dev 工程验收，报告写入 `build/accept/engineering.json`。不评价创作、帧率或照片真实度 |
+| `nova accept PN`、`nova accept VN` | 显式历史协议（P0–P15、V1–V9），旧条件与证据保留，不作日常门禁 |
 
 全部命令都已交付（没有 `not-implemented` 的命令）。
 
@@ -158,7 +159,7 @@
 - 手柄和鼠标事件和键盘一样可录进回放（`gamepad_button`、`gamepad_axis`）、由 `ctl input.send` 注入。
 - **打包版本接受 `input=`**：游戏发行文件夹里的 exe 的每个参数都是 `key=value` 选项，所以 `game.exe input=replays/x.json seed=1` 从 `game.pak` 里读回放并重放（打包时 `replays/` 一并进档案）。
 
-**测试原则**：只写能抓住真实故障的最少测试，开发中只验证改动的那条路径，完整的 `nova accept` 只在阶段末跑一次。
+**测试原则**：只写能抓住真实故障的最少测试，开发中只验证改动的那条路径，版本交付时执行 `nova accept`。历史专项按实际问题选择，不将审美、风格或隐含 FPS 当成工程门槛。
 
 构建环境：自动查找 MSVC（PATH、`NOVA_MSVC_SETUP`、`~/tools/msvc/msvc/setup_x64.bat`、vswhere）；CMake 和 Ninja 需要在 PATH 上。**不要设置 `_CL_=/WX-`。**
 

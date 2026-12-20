@@ -19,8 +19,6 @@ namespace {
 using Microsoft::WRL::ComPtr;
 using GetFactoryFn = HRESULT(WINAPI*)(REFIID, void**);
 
-constexpr uint32_t kStatusSlots = 4096;
-
 ComPtr<IDStorageFactory> factory() {
     static std::once_flag once;
     static ComPtr<IDStorageFactory> instance;

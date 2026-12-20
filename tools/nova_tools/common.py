@@ -94,6 +94,8 @@ def tool_version(exe, args=("--version",), env=None):
     if not path:
         return None
     rc, out = run([path, *args], env=env, timeout=30)
+    if rc:
+        return None
     match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", out)
     return match.group(0) if match else None
 

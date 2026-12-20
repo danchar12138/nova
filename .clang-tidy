@@ -1,0 +1,15 @@
+# Correctness only. No naming, complexity, style or modernization mandates.
+Checks: >-
+  -*,
+  bugprone-use-after-move,
+  bugprone-infinite-loop,
+  bugprone-sizeof-expression,
+  bugprone-suspicious-memset-usage,
+  bugprone-undefined-memory-manipulation,
+  bugprone-dangling-handle,
+  bugprone-misplaced-widening-cast,
+  bugprone-assert-side-effect,
+  bugprone-unchecked-optional-access
+WarningsAsErrors: 'bugprone-*'
+HeaderFilterRegex: '(^|[/\\])(engine|tests[/\\]unit|tools)[/\\]'
+ExcludeHeaderFilterRegex: '[/\\](generated|third_party|build)[/\\]'

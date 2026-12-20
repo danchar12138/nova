@@ -1,12 +1,9 @@
-"""nova lint: module layering, error table sync, text hygiene, and (when available) clang-format and tsc.
-
-Checks that depend on code arriving in later phases report "skipped" with the reason, never a silent pass.
-"""
+"""nova lint: validate engineering contracts and changed C++ code."""
 import json
 import re
-import shutil
 import sys
 
+from .clang_checks import check_cpp
 from .common import EXIT_CHECK_FAILED, EXIT_OK, REPO, log, repo_files, run, summary
 
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]nova/(\w+)/', re.MULTILINE)
@@ -102,19 +99,6 @@ def check_content_boundary(root, findings):
         for path in sorted(base.rglob("*")) if base.exists() else []:
             if path.is_file() and path.suffix.lower() in suffixes and not {".nova", "node_modules", "__pycache__"}.intersection(path.relative_to(base).parts):
                 findings.append(("base-content", f"{path.relative_to(root).as_posix()}: bundled images are outside the base engine contract; use project-selected or generated resources"))
-
-
-def check_clang_format(root, skipped):
-    exe = shutil.which("clang-format")
-    files = [p for p in (root / "engine").rglob("*") if p.suffix in CPP_SUFFIXES]
-    if not exe:
-        skipped.append("clang-format: not installed")
-        return []
-    if not files:
-        skipped.append("clang-format: no C++ files")
-        return []
-    rc, out = run([exe, "--dry-run", "--Werror", *map(str, files)], cwd=root)
-    return [] if rc == 0 else [("clang-format", out.strip()[-1500:])]
 
 
 def check_typescript(root, skipped):
@@ -225,9 +209,12 @@ def check_third_party_docs(root, findings):
             findings.append(("third-party-docs", f"third_party/VERSIONS.md says {name} {pinned} but third_party/downloads.json pins other files ({'/'.join(entries)}); the two must agree"))
 
 
-def lint(root=None):
+def lint(root=None, report=None, **options):
     """Returns (findings, skipped). findings is a list of (rule, message)."""
     root = root or REPO
+    cpp = check_cpp(root, report if report is not None else {}, **options)
+    if options.get("staged"):
+        return cpp, []
     findings, skipped = [], []
     layers = load_modules(root)
     check_modules(root, layers, findings)
@@ -242,19 +229,22 @@ def lint(root=None):
         source_version(root)
     except (OSError, ValueError) as exc:
         findings.append(("version", str(exc)))
-    findings.extend(check_clang_format(root, skipped))
+    findings.extend(cpp)
     findings.extend(check_typescript(root, skipped))
     findings.extend(check_bindings(root))
     return findings, skipped
 
 
 def main(args):
-    findings, skipped = lint()
+    report = {}
+    findings, skipped = lint(report=report, base=args.base, fix=args.fix, all_files=args.all,
+                             full_tidy=args.full_tidy, staged=args.staged)
+    findings.extend(("required-check", reason) for reason in skipped)
     for rule, message in findings:
         log(f"[{rule}] {message}")
     for item in skipped:
         log(f"[skipped] {item}")
     if findings:
         return summary("lint", "failed", EXIT_CHECK_FAILED, findings=[{"rule": r, "message": m} for r, m in findings],
-                       skipped=skipped)
-    return summary("lint", "ok", EXIT_OK, findings=[], skipped=skipped)
+                       skipped=skipped, cpp=report)
+    return summary("lint", "ok", EXIT_OK, findings=[], skipped=skipped, cpp=report)

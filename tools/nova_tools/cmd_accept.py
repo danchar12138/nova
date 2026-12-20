@@ -435,6 +435,9 @@ def main(args):
     if args.look_ai_baseline:
         log("--look-ai-baseline is only for nova accept V1")
         return summary("accept", "usage-error", EXIT_USAGE)
+    if phase == "ENGINEERING":
+        from .accept_engineering import main as engineering
+        return engineering()
     if args.phase.upper() == "V2":
         from .accept_v2 import main as accept_brief
         return accept_brief()

@@ -25,15 +25,21 @@ def build_parser():
     p.add_argument("--config", default="dev", help="debug | dev | profile | shipping (default dev)")
     p.add_argument("--target", help="build a single CMake target")
 
-    sub.add_parser("lint", help="module layering, error table sync, text hygiene, formatting")
+    p = sub.add_parser("lint", help="engineering contracts, incremental clang-format and clang-tidy")
+    p.add_argument("--fix", action="store_true", help="apply formatting to changed C++ lines")
+    scope = p.add_mutually_exclusive_group()
+    scope.add_argument("--base", default="HEAD", help="compare the working tree against this commit")
+    scope.add_argument("--all", action="store_true", help="check all owned C++ files, including historical formatting")
+    scope.add_argument("--staged", action="store_true", help="only run C++ checks for staged files (pre-commit)")
+    p.add_argument("--full-tidy", action="store_true", help="analyze all Dev translation units")
 
     p = sub.add_parser("doctor", help="environment and hardware self-check")
     p.add_argument("--json", action="store_true", help="print the full report as JSON")
 
     sub.add_parser("docs", help="generate docs/errors.md (and later API docs)")
 
-    p = sub.add_parser("accept", help="run a phase acceptance suite (P0..P15 or V1..V9)")
-    p.add_argument("phase", help="phase id such as P04 or V1")
+    p = sub.add_parser("accept", help="engineering checks by default; historical P0..P15 or V1..V9 on request")
+    p.add_argument("phase", nargs="?", default="engineering", help="engineering (default), P04, V1, ...")
     p.add_argument("--look-ai-baseline", help="V1 only: external manifest with all standard views from the original first-pass AI trial")
     p.add_argument("--look-benchmark", help="V9 only: directory with verified intake, sealed pack and independent reviews")
 

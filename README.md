@@ -21,7 +21,9 @@ nova 是一个只面向 Windows PC 的高性能游戏引擎：
 
 ## 状态
 
-开发版本 **v3.23.0**。`nova new <目录>` 生成空入口。v3 的 `upscaler=auto` 固定 TAA、`denoiser=auto` 固定 NRD，明确请求不可用的后端将失败，见 [迁移说明](docs/decisions/0097-exact-graphics-requests.md)。旧项目的模板、植被和 GPUForest 接口变更见 [迁移说明](docs/decisions/0077-project-owned-content.md)。`nova --version` 读取源码版本，`build/dev/bin/nova.exe version` 查询构建版本。版本号与正式验收分开记录。
+只在 `main` 开发，版本以 [VERSION](VERSION) 与提交为准，不使用发布标签。`nova lint --fix` 增量格式化并检查自有 C++；`nova accept` 核验干净提交的工程正确性，不对创作方向打分。工具安装、提交钩子和历史专项入口见 [ADR 0152](docs/decisions/0152-engineering-acceptance.md)。
+
+`nova new <目录>` 生成空入口。v3 的 `upscaler=auto` 固定 TAA、`denoiser=auto` 固定 NRD，明确请求不可用的后端将失败，见 [迁移说明](docs/decisions/0097-exact-graphics-requests.md)。旧项目的模板、植被和 GPUForest 接口变更见 [迁移说明](docs/decisions/0077-project-owned-content.md)。`nova --version` 读取源码版本，`build/dev/bin/nova.exe version` 查询构建版本。版本号与正式验收分开记录。
 
 默认源码树不带图片。旧黄金图回归先运行 `nova fetch --test-data golden`，历史技术对照用 `reference`，验收图用 `evidence`，示例 48 用 `assets`。需要包含固定修订的本地 Git 历史，默认构建无需恢复。详见 [版本与可选资源](docs/decisions/0075-version-and-optional-history.md)。
 
