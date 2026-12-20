@@ -314,6 +314,7 @@ export class Renderer {
     private accelPreparedFrame = -1;
     private layoutChanges = 0;
     private referenceKey = 0;
+    private pathState = new Uint32Array(0);
     private referenceAtmosphere: ReferenceAtmosphereInputs | null = null;
     private referenceEnvironment: ReferenceEnvironmentInputs | null = null;
     private readonly accel = new SceneAccel();
@@ -833,6 +834,7 @@ export class Renderer {
         this.modeName = value;
         if (value !== "hybrid" && value !== "pt") { this.hybridTargets?.dispose(); this.hybridTargets = null; }
         if (value !== "pt") this.ptAccum.dispose();
+        if (this.pathState.length && value !== "pt" && value !== "reference") this.pathState = new Uint32Array(0);
         if (value !== "pt" && value !== "hybrid") { this.radianceCache.dispose(); this.restirGi.dispose(); }
         this.hybridReset = true;
         this.renderScale = scale;
@@ -1607,8 +1609,7 @@ export class Renderer {
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr" || renderConfig.frameGeneration > 1) this.packUpscalerConstants(camera, viewProj, cam);
         this.prevViewProj.copy(viewProj);
         this.hasPrev = true;
-        if (this.modeName === "reference") this.referenceKey = this.computeReferenceKey(lightFloats, lightCount);
-        else if (this.modeName === "pt") this.referenceKey = this.computePtKey(lightFloats, lightCount);
+        if (this.modeName === "reference" || this.modeName === "pt") this.trackPathState(lightFloats, lightCount, this.modeName === "pt");
 
         this.info.drawCalls = this.instanceCount;
         this.info.triangles = triangles;
@@ -1618,45 +1619,37 @@ export class Renderer {
         this.info.materials = materials.length;
     }
 
-    /** Hash of everything that changes the converged image except the instance records: camera, lights, environment, exposure, materials. */
-    private computeReferenceKey(lightFloats: Float32Array, lightCount: number): number {
-        let h = 2166136261;
-        const mix = (v: number): void => { h = Math.imul(h ^ v, 16777619) >>> 0; };
-        const fu = this.frameUints;
+    // Keep the actual packed inputs rather than a 32-bit digest. Repeated changes to the sign bit of a camera
+    // coordinate (view, projected view, inverse, position) could cancel, leaving a converged image at the old view.
+    private trackPathState(lightFloats: Float32Array, lightCount: number, pt: boolean): void {
+        const lights = new Uint32Array(lightFloats.buffer, lightFloats.byteOffset, lightCount * LIGHT_FLOATS);
+        const env = new Uint32Array(this.envData.buffer, this.envData.byteOffset, this.envData.length);
+        const capacity = FRAME_DATA_FLOATS + lights.length + env.length + 4;
+        let changed = this.pathState.length !== capacity;
+        if (changed) this.pathState = new Uint32Array(capacity);
+        const previous = this.pathState;
+        let cursor = 0;
+        const compare = (word: number): void => {
+            if (previous[cursor] !== word) { changed = true; previous[cursor] = word; }
+            cursor++;
+        };
+        compare(pt ? 1 : 0);
+        compare(this.sceneChanges);
         for (let i = 0; i < FRAME_DATA_FLOATS; i++) {
-            if (i === 113 || i === 115 || (i >= 64 && i < 80)) continue;   // frame index, time, previous view-projection
-            mix(fu[i]!);
+            if (i === 113 || i === 115 || (i >= 64 && i < 80)) continue; // time, frame index, previous projection
+            if (pt && ((i >= 16 && i < 64) || (i >= 88 && i < 92))) continue; // jitter and the matrices that carry it
+            compare(this.frameUints[i]!);
         }
-        const lu = new Uint32Array(lightFloats.buffer, 0, Math.max(1, lightCount) * LIGHT_FLOATS);
-        for (let i = 0; i < lu.length; i++) mix(lu[i]!);
-        const eu = new Uint32Array(this.envData.buffer);
-        for (let i = 0; i < eu.length; i++) mix(eu[i]!);
-        mix(this.sceneChanges);
-        return h;
-    }
-
-    /** Like {@link computeReferenceKey} for the path tracing mode: the jitter and the matrices that carry it are left out, the camera's own matrices go in. */
-    private computePtKey(lightFloats: Float32Array, lightCount: number): number {
-        let h = 2166136261;
-        const mix = (v: number): void => { h = Math.imul(h ^ v, 16777619) >>> 0; };
-        const fu = this.frameUints;
-        for (let i = 0; i < FRAME_DATA_FLOATS; i++) {
-            if (i === 113 || i === 115 || (i >= 16 && i < 80) || (i >= 88 && i < 92)) continue;   // frame index, time, projections, jitter
-            mix(fu[i]!);
+        if (pt) {
+            // The unjittered view is already in frame words 0..15.
+            const projection = new Uint32Array(this.hybridProj.buffer, this.hybridProj.byteOffset, 16);
+            for (let i = 0; i < projection.length; i++) compare(projection[i]!);
+            compare((this.localShadowCasters ? 1 : 0) | (this.rtSun ? 2 : 0));
+            compare(this.pt.bounces);
         }
-        for (const m of [this.hybridView, this.hybridProj]) {
-            const mu = new Uint32Array(m.buffer, m.byteOffset, 16);
-            for (let i = 0; i < 16; i++) mix(mu[i]!);
-        }
-        const lu = new Uint32Array(lightFloats.buffer, 0, Math.max(1, lightCount) * LIGHT_FLOATS);
-        for (let i = 0; i < lu.length; i++) mix(lu[i]!);
-        const eu = new Uint32Array(this.envData.buffer);
-        for (let i = 0; i < eu.length; i++) mix(eu[i]!);
-        mix(this.sceneChanges);
-        // The packed lights are identical across primary shadow policy changes.
-        mix((this.localShadowCasters ? 1 : 0) | (this.rtSun ? 2 : 0));
-        mix(this.pt.bounces);
-        return h;
+        for (let i = 0; i < lights.length; i++) compare(lights[i]!);
+        for (let i = 0; i < env.length; i++) compare(env[i]!);
+        if (changed) this.referenceKey++;
     }
 
     /** (Re)creates the culling buffers for up to `count` instances: DrawIndirect records and instance index lists for every view. */

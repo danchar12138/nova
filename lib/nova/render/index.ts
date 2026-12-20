@@ -25,6 +25,7 @@ export type { ExposureUpdate } from "./exposure";
 export { IesProfile, parseIes } from "./ies";
 export { LightGrid, MAX_CULLED_LIGHTS, type LightCullingMode } from "./lights";
 export { Atmosphere, AerialPerspective, type TimeOfDayOptions, type MoonLightOptions, type SkyInputs } from "./atmosphere";
+export { FogDensityGrid } from "./fogpack";
 export { VolumetricFog, FogVolume, MAX_FOG_VOLUMES, type FogVolumeOptions, type FogInputs } from "./fog";
 export { VirtualTextureSystem, VirtualTextureSettings, type VirtualTextureStats } from "./vtex";
 export { Caustics, isCausticCaster, CAUSTIC_MAX_ROUGHNESS, type CausticStats, type CausticBox, type CausticLight, type CausticScene } from "./caustics";

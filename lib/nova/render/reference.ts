@@ -8,7 +8,7 @@ import {
 import type { MeshPhysicalMaterial } from "../scene/material";
 import type { SceneAccel } from "./accel";
 import { MAX_FOG_VOLUMES, type VolumetricFog } from "./fog";
-import { FOG_VOLUME_FLOATS, packFogVolume } from "./fogpack";
+import { FOG_VOLUME_FLOATS, FogStorage, packFogVolume } from "./fogpack";
 import { NovaError } from "../errors";
 import { packReferenceCameraMotion, type ReferenceCameraMotion, type ReferenceCameraExposure } from "./camera-motion";
 import type { ReferenceAtmosphereInputs } from "./atmosphere";
@@ -69,6 +69,7 @@ export interface ReferenceFogInputs {
     key: string;
     height: boolean;
     scatters: boolean;
+    gridded: boolean;
 }
 
 /**
@@ -105,7 +106,7 @@ export class ReferenceTracer {
      */
     cameraMedium: MeshPhysicalMaterial | null = null;
     /**
-     * Share height fog and local boxes/ellipsoids with the game. Extinction (1/m) and linear RGB scattering
+     * Share height fog and local boxes/ellipsoids, including their density grids, with the game. Extinction (1/m) and linear RGB scattering
      * add where they overlap. The reference integrates real path lengths, independent of the realtime fog
      * grid, its near/far bounds, coverSky and lightExtinction toggles.
      *
@@ -149,8 +150,7 @@ export class ReferenceTracer {
     private readonly dispatchData = new Float32Array(24);
     private readonly dispatchUints = new Uint32Array(this.dispatchData.buffer);
     private dispatchBuffer: GpuBuffer | null = null;
-    private fogBuffer: GpuBuffer | null = null;
-    private uploadedFog = "";
+    private readonly fogStorage = new FogStorage();
     private cameraMotionBuffer: GpuBuffer | null = null;
     private cameraMotionCapacity = 0;
     private uploadedMotion = "";
@@ -216,11 +216,12 @@ export class ReferenceTracer {
         return rayTracingSupported();
     }
 
-    private packReferenceFog(): { packed: Float32Array; height: boolean; scatters: boolean } | null {
+    /** @internal Packs the same extinction parameters for camera and photon rays. */
+    prepareFog(): ReferenceFogInputs | null {
         const fog = this.fog;
-        if (!fog?.enabled) return null;
+        if (!fog?.enabled) { this.fogStorage.dispose(); return null; }
         const volumes = fog.fogVolumes.filter((volume) => volume.enabled && volume.density !== 0);
-        if (volumes.length === 0 && fog.density === 0) return null;
+        if (volumes.length === 0 && fog.density === 0) { this.fogStorage.dispose(); return null; }
         const finite = (value: number) => Number.isFinite(Math.fround(value));
         if (![fog.anisotropy, fog.sunScale, fog.ambientScale].every(finite) ||
             Math.abs(Math.fround(fog.anisotropy)) >= 1 || fog.sunScale < 0 || fog.ambientScale < 0) {
@@ -249,21 +250,7 @@ export class ReferenceTracer {
         const height = this.fogData[4]! > 0;
         const scatters = (height && fog.albedo.some((channel) => channel > 0)) ||
             volumes.some((volume) => volume.color.some((channel) => channel > 0));
-        return { packed, height, scatters };
-    }
-
-    /** @internal Packs the same extinction parameters for camera and photon rays. */
-    prepareFog(): ReferenceFogInputs | null {
-        const fog = this.packReferenceFog();
-        if (!fog) return null;
-        const key = fog.packed.join(",");
-        this.fogBuffer ??= createBuffer({ size: this.fogData.byteLength, stride: 16,
-            usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova reference fog" });
-        if (this.uploadedFog !== key) {
-            this.uploadedFog = key;
-            this.fogBuffer.write(fog.packed);
-        }
-        return { data: this.fogBuffer, key, height: fog.height, scatters: fog.scatters };
+        return { ...this.fogStorage.upload(this.fogData, volumes, 12), height, scatters };
     }
 
     /**
@@ -300,6 +287,7 @@ export class ReferenceTracer {
         if (fog) {
             defines.push("NOVA_REFERENCE_FOG");
             if (fog.height) defines.push("NOVA_REFERENCE_HEIGHT_FOG");
+            if (fog.gridded) defines.push("NOVA_FOG_GRID");
         }
         if (lens) defines.push("NOVA_CINEMA_CAMERA");
         if (motion) defines.push("NOVA_REFERENCE_CAMERA_MOTION");
@@ -387,9 +375,7 @@ export class ReferenceTracer {
         this.accum = null;
         this.dispatchBuffer?.dispose();
         this.dispatchBuffer = null;
-        this.fogBuffer?.dispose();
-        this.fogBuffer = null;
-        this.uploadedFog = "";
+        this.fogStorage.dispose();
         this.cameraMotionBuffer?.dispose();
         this.cameraMotionBuffer = null;
         this.uploadedMotion = "";

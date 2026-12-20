@@ -15,7 +15,11 @@ struct Params
 {
     DescriptorHandle<StructuredBuffer<FrameData>> frame;
     DescriptorHandle<StructuredBuffer<FogParams>> fog;
+#ifdef NOVA_FOG_GRID
+    DescriptorHandle<StructuredBuffer<float4>> volumes;
+#else
     DescriptorHandle<StructuredBuffer<FogVolumeData>> volumes;
+#endif
     DescriptorHandle<StructuredBuffer<LightData>> lights;
     DescriptorHandle<StructuredBuffer<ShadowData>> shadow;
     DescriptorHandle<StructuredBuffer<EnvData>> env;

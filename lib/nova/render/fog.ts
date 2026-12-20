@@ -8,7 +8,7 @@ import {
     rayTracingSupported,
 } from "../gpu";
 import { PostEffect, type PostContext } from "./post";
-import { FOG_VOLUME_FLOATS as VOLUME_FLOATS, packFogVolume } from "./fogpack";
+import { FOG_VOLUME_FLOATS as VOLUME_FLOATS, FogStorage, type FogDensityGrid, packFogVolume } from "./fogpack";
 
 const PARAM_FLOATS = 28;
 /**
@@ -35,6 +35,8 @@ export interface FogVolumeOptions {
     color?: [number, number, number];
     /** Width of the soft border as a fraction of the half extent (0 = hard edge, 1 = the density fades from the center). Default 0.3. */
     edge?: number;
+    /** Optional relative extinction, multiplied by the shape and edge profile. */
+    grid?: FogDensityGrid | null;
 }
 
 /**
@@ -61,6 +63,8 @@ export class FogVolume {
     color: [number, number, number];
     /** Width of the soft border as a fraction of the half extent (0 to 1). */
     edge: number;
+    /** Project-owned density snapshot. Null means uniform density inside the edge profile. */
+    grid: FogDensityGrid | null;
     /** Turned off volumes add nothing. */
     enabled = true;
 
@@ -72,6 +76,7 @@ export class FogVolume {
         this.density = options.density ?? 0.1;
         this.color = options.color ? [...options.color] : [1, 1, 1];
         this.edge = options.edge ?? 0.3;
+        this.grid = options.grid ?? null;
     }
 }
 
@@ -165,11 +170,11 @@ export class VolumetricFog extends PostEffect {
     referenceSteps = 48;
     private readonly list: FogVolume[] = [];
     private readonly params: GpuBuffer;
-    private readonly volumeBuffer: GpuBuffer;
+    private readonly storage = new FogStorage();
     private readonly paramStore = new Float32Array(PARAM_FLOATS);
     private readonly volumeStore = new Float32Array(VOLUME_FLOATS * MAX_FOG_VOLUMES);
     private readonly sampler: GpuSampler;
-    private inject: ComputePipeline | null = null;
+    private readonly pipelines = new Map<string, ComputePipeline>();
     private integrate: ComputePipeline | null = null;
     private applyPipeline: ComputePipeline | null = null;
     private volumes: GpuTexture[] = [];
@@ -179,8 +184,6 @@ export class VolumetricFog extends PostEffect {
     private lastFrame = -10;
     private lastRange = "";
     private inputs: FogInputs | null = null;
-    private injectRt: ComputePipeline | null = null;
-    private referencePipeline: ComputePipeline | null = null;
     private accum: GpuTexture | null = null;
     private referenceCount = 0;
     private referenceKey = "";
@@ -189,9 +192,6 @@ export class VolumetricFog extends PostEffect {
         super();
         this.enabled = false;
         this.params = createBuffer({ size: PARAM_FLOATS * 4, stride: PARAM_FLOATS * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova fog params" });
-        this.volumeBuffer = createBuffer({
-            size: VOLUME_FLOATS * 4 * MAX_FOG_VOLUMES, stride: VOLUME_FLOATS * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova fog volumes",
-        });
         this.sampler = createSampler({ filter: "linear", address: "clamp", name: "nova fog sampler" });
     }
 
@@ -270,17 +270,22 @@ export class VolumetricFog extends PostEffect {
         this.sizeKey = "";
     }
 
-    private packVolumes(): number {
-        const s = this.volumeStore;
-        let n = 0;
-        for (const v of this.list) {
-            if (!v.enabled || v.density <= 0) continue;
-            const o = n * VOLUME_FLOATS;
-            packFogVolume(v, s, o);
-            if (++n === MAX_FOG_VOLUMES) break;
+    private packVolumes() {
+        const active = this.list.filter(v => v.enabled && v.density > 0);
+        for (const [i, v] of active.entries()) packFogVolume(v, this.volumeStore, i * VOLUME_FLOATS);
+        return { ...this.storage.upload(this.volumeStore, active, 0), count: active.length };
+    }
+
+    private pipeline(reference: boolean, rt: boolean, gridded: boolean): ComputePipeline {
+        const name = reference ? "fog_reference" : "fog_inject";
+        const defines = [...(rt ? ["NOVA_RT"] : []), ...(gridded ? ["NOVA_FOG_GRID"] : [])];
+        const key = [name, ...defines].join("+");
+        let pipeline = this.pipelines.get(key);
+        if (!pipeline) {
+            pipeline = createComputePipeline({ file: `nova/${name}.slang`, entry: "main", name: `nova ${key}`, defines });
+            this.pipelines.set(key, pipeline);
         }
-        if (n > 0) this.volumeBuffer.write(s.subarray(0, n * VOLUME_FLOATS));
-        return n;
+        return pipeline;
     }
 
     apply(ctx: PostContext, input: GpuTexture): GpuTexture {
@@ -288,24 +293,23 @@ export class VolumetricFog extends PostEffect {
         if (this.reference && this.inputs.tlas) return this.applyReference(ctx, input);
         const grid = this.resolution.map((v) => Math.max(1, Math.round(v))) as [number, number, number];
         const recreated = this.ensure();
+        const volumes = this.packVolumes();
         const near = Math.max(this.near, 0.01), far = Math.max(this.far, near * 2);
-        const range = `${near},${far},${ctx.focal[0]},${ctx.focal[1]}`;
+        const range = `${near},${far},${ctx.focal[0]},${ctx.focal[1]},${volumes.key}`;
         // The history only helps when it is of the previous frame and of the same grid and range (focal changes with the field of view).
         const useHistory = !recreated && this.lastFrame === ctx.frame - 1 && range === this.lastRange;
         this.lastRange = range;
         this.lastFrame = ctx.frame;
         const inputs = this.inputs;
-        this.packParams(ctx, grid, near, far, useHistory ? Math.min(1, Math.max(0.02, this.temporalWeight)) : 1, 0, 0);
+        this.packParams(ctx, volumes.count, grid, near, far, useHistory ? Math.min(1, Math.max(0.02, this.temporalWeight)) : 1, 0, 0);
 
         this.integrate ??= createComputePipeline({ file: "nova/fog_integrate.slang", entry: "main", name: "nova fog integrate" });
         this.applyPipeline ??= createComputePipeline({ file: "nova/fog_apply.slang", entry: "main", name: "nova fog apply" });
         const cur = this.volumes[this.current]!, history = this.volumes[1 - this.current]!;
         const rt = rayTracingSupported();
-        const inject = rt
-            ? (this.injectRt ??= createComputePipeline({ file: "nova/fog_inject.slang", entry: "main", name: "nova fog inject (rt)", defines: ["NOVA_RT"] }))
-            : (this.inject ??= createComputePipeline({ file: "nova/fog_inject.slang", entry: "main", name: "nova fog inject" }));
+        const inject = this.pipeline(false, rt, volumes.gridded);
         inject.dispatchThreads({
-            frame: ctx.frameBuffer, fog: this.params, volumes: this.volumeBuffer, lights: inputs.lights, shadow: inputs.shadow, env: inputs.env,
+            frame: ctx.frameBuffer, fog: this.params, volumes: volumes.data, lights: inputs.lights, shadow: inputs.shadow, env: inputs.env,
             instances: inputs.instances, materials: inputs.materials, linearClamp: inputs.linearClamp, ...(rt && inputs.tlas ? { tlas: inputs.tlas } : {}),
             output: cur.uav, history, samp: this.sampler,
         }, grid);
@@ -319,15 +323,14 @@ export class VolumetricFog extends PostEffect {
         return output;
     }
 
-    private packParams(ctx: PostContext, grid: readonly [number, number, number], near: number, far: number, weight: number, steps: number, count: number): void {
-        const count_ = this.packVolumes();
+    private packParams(ctx: PostContext, volumeCount: number, grid: readonly [number, number, number], near: number, far: number, weight: number, steps: number, count: number): void {
         const p = this.paramStore;
         const phase = ctx.frame % 16 + 1;
         const tracing = !!this.inputs?.tlas && rayTracingSupported();
         const flags = (tracing && this.rayTracedSun && this.inputs!.rtSun ? 1 : 0) | (tracing && this.localShadows ? 2 : 0) | (this.lightExtinction ? 4 : 0);
         p.set([this.density, this.heightFalloff, this.baseHeight, Math.max(-0.99, Math.min(0.99, this.anisotropy))], 0);
         p.set([this.albedo[0], this.albedo[1], this.albedo[2], this.ambientScale], 4);
-        p.set([near, far, count_, this.sunScale], 8);
+        p.set([near, far, volumeCount, this.sunScale], 8);
         p.set([halton(phase, 2), halton(phase, 3), halton(phase, 5), weight], 12);
         p.set([ctx.focal[0], ctx.focal[1], this.coverSky ? 1 : 0, 0], 16);
         p.set([grid[0], grid[1], grid[2], 0], 20);
@@ -339,7 +342,8 @@ export class VolumetricFog extends PostEffect {
     private applyReference(ctx: PostContext, input: GpuTexture): GpuTexture {
         const inputs = this.inputs!;
         const near = Math.max(this.near, 0.01), far = Math.max(this.far, near * 2);
-        const key = `${input.width}x${input.height},${near},${far},${this.density},${this.heightFalloff},${this.baseHeight},${this.anisotropy},${this.sunScale},${this.ambientScale},${this.albedo},${this.list.length},${this.lightExtinction}`;
+        const volumes = this.packVolumes();
+        const key = `${input.width}x${input.height},${near},${far},${this.density},${this.heightFalloff},${this.baseHeight},${this.anisotropy},${this.sunScale},${this.ambientScale},${this.albedo},${volumes.key},${this.lightExtinction}`;
         if (!this.accum || this.accum.width !== input.width || this.accum.height !== input.height) {
             this.accum?.dispose();
             this.accum = createTexture({ width: input.width, height: input.height, format: "rgba32float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova fog reference" });
@@ -349,11 +353,11 @@ export class VolumetricFog extends PostEffect {
             this.referenceKey = key;
             this.referenceCount = 0;
         }
-        this.packParams(ctx, [1, 1, 1], near, far, 1, Math.max(1, this.referenceSteps), this.referenceCount);
-        this.referencePipeline ??= createComputePipeline({ file: "nova/fog_reference.slang", entry: "main", name: "nova fog reference" });
+        this.packParams(ctx, volumes.count, [1, 1, 1], near, far, 1, Math.max(1, this.referenceSteps), this.referenceCount);
+        const pipeline = this.pipeline(true, false, volumes.gridded);
         const output = ctx.acquire(input.width, input.height);
-        this.referencePipeline.dispatchThreads({
-            frame: ctx.frameBuffer, fog: this.params, volumes: this.volumeBuffer, lights: inputs.lights, env: inputs.env, instances: inputs.instances,
+        pipeline.dispatchThreads({
+            frame: ctx.frameBuffer, fog: this.params, volumes: volumes.data, lights: inputs.lights, env: inputs.env, instances: inputs.instances,
             materials: inputs.materials, linearClamp: inputs.linearClamp, tlas: inputs.tlas!, linearDepth: ctx.linearDepth(), input, output: output.uav,
             accum: this.accum.uav, exposureState: ctx.exposure, size: [input.width, input.height],
         }, [input.width, input.height]);
@@ -363,10 +367,12 @@ export class VolumetricFog extends PostEffect {
 
     dispose(): void {
         this.freeTextures();
-        for (const p of [this.inject, this.injectRt, this.integrate, this.applyPipeline, this.referencePipeline]) p?.dispose();
+        for (const pipeline of this.pipelines.values()) pipeline.dispose();
+        this.pipelines.clear();
+        this.integrate?.dispose(); this.applyPipeline?.dispose();
         this.accum?.dispose();
         this.params.dispose();
-        this.volumeBuffer.dispose();
+        this.storage.dispose();
         this.sampler.dispose();
     }
 }

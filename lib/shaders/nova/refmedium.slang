@@ -38,14 +38,25 @@ ReferenceFog loadReferenceFog(DescriptorHandle<StructuredBuffer<float4>> data)
 
 FogVolumeData referenceFogVolume(ReferenceFog fog, uint index)
 {
-    uint i = 3u + 5u * index;
-    FogVolumeData v;
-    v.row0 = fog.data[i];
-    v.row1 = fog.data[i + 1u];
-    v.row2 = fog.data[i + 2u];
-    v.colorDensity = fog.data[i + 3u];
-    v.shape = fog.data[i + 4u];
-    return v;
+    return fogVolumeRecord(fog.data, 3u + 5u * index);
+}
+
+bool referenceFogUniform(FogVolumeData v)
+{
+#ifdef NOVA_FOG_GRID
+    return v.shape.y == 0.0 && v.shape.z == 0.0;
+#else
+    return v.shape.y == 0.0;
+#endif
+}
+
+float referenceFogWeight(ReferenceFog fog, FogVolumeData v, float3 q)
+{
+#ifdef NOVA_FOG_GRID
+    return fogGridWeight(fog.data, v, q);
+#else
+    return fogLocalWeight(v, q);
+#endif
 }
 
 float3 referenceFogLocalDirection(FogVolumeData v, float3 dir)
@@ -118,7 +129,7 @@ float referenceFogFlight(ReferenceFog fog, float3 origin, float3 dir, float limi
         float t = referenceFogExponential(rng, v.colorDensity.w);
         while (t < length)
         {
-            if (v.shape.y == 0.0 || nextFloat(rng) < fogLocalWeight(v, entry + d * t))
+            if (referenceFogUniform(v) || nextFloat(rng) < referenceFogWeight(fog, v, entry + d * t))
             {
                 nearest = interval.x + t;
                 albedo = v.colorDensity.rgb;
@@ -149,7 +160,7 @@ float referenceFogTransmittance(ReferenceFog fog, float3 origin, float3 dir, flo
         float length = interval.y - interval.x;
         if (length <= 0.0)
             continue;
-        if (v.shape.y == 0.0)
+        if (referenceFogUniform(v))
             transmittance *= exp(-v.colorDensity.w * length);
         else
         {
@@ -157,7 +168,7 @@ float referenceFogTransmittance(ReferenceFog fog, float3 origin, float3 dir, flo
             float t = referenceFogExponential(rng, v.colorDensity.w);
             while (t < length && transmittance > 0.0)
             {
-                transmittance *= 1.0 - fogLocalWeight(v, entry + d * t);
+                transmittance *= 1.0 - referenceFogWeight(fog, v, entry + d * t);
                 t += referenceFogExponential(rng, v.colorDensity.w);
             }
         }

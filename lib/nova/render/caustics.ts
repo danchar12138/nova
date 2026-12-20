@@ -376,6 +376,7 @@ export class Caustics {
         if (fog) {
             defines.push("NOVA_REFERENCE_FOG");
             if (fog.height) defines.push("NOVA_REFERENCE_HEIGHT_FOG");
+            if (fog.gridded) defines.push("NOVA_FOG_GRID");
         }
         if (atmosphereData) defines.push("NOVA_REFERENCE_ATMOSPHERE");
         const variant = defines.join("+");

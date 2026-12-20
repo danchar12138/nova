@@ -22,7 +22,7 @@ struct FogVolumeData
     float4 row1;
     float4 row2;
     float4 colorDensity;   // rgb = scattering color (albedo), w = extinction (1/m)
-    float4 shape;          // x = 0 box, 1 ellipsoid; y = edge softness (fraction of the half extent)
+    float4 shape;          // x = 0 box, 1 ellipsoid; y = edge softness; z = optional grid offset in float4s
 };
 
 float3 fogLocalPoint(FogVolumeData v, float3 world)
@@ -37,6 +37,44 @@ float fogLocalWeight(FogVolumeData v, float3 q)
         return 0.0;
     return v.shape.y > 0.0 ? 1.0 - smoothstep(1.0 - v.shape.y, 1.0, d) : 1.0;
 }
+
+FogVolumeData fogVolumeRecord(StructuredBuffer<float4> data, uint i)
+{
+    FogVolumeData v;
+    v.row0 = data[i];
+    v.row1 = data[i + 1u];
+    v.row2 = data[i + 2u];
+    v.colorDensity = data[i + 3u];
+    v.shape = data[i + 4u];
+    return v;
+}
+
+#ifdef NOVA_FOG_GRID
+float fogGridCell(StructuredBuffer<float4> data, uint base, uint index)
+{
+    float4 row = data[base + (index >> 2u)];
+    return row[index & 3u];
+}
+
+float fogGridWeight(StructuredBuffer<float4> data, FogVolumeData v, float3 q)
+{
+    float weight = fogLocalWeight(v, q);
+    if (weight == 0.0 || v.shape.z == 0.0) return weight;
+    uint header = uint(v.shape.z), base = header + 1u;
+    uint3 size = uint3(data[header].xyz);
+    float3 pos = clamp((q * 0.5 + 0.5) * float3(size) - 0.5, 0.0, float3(size - 1u));
+    uint3 a = uint3(pos), b = min(a + 1u, size - 1u);
+    float3 f = pos - float3(a);
+    uint z0 = a.z * size.y, z1 = b.z * size.y;
+    uint r00 = (z0 + a.y) * size.x, r01 = (z0 + b.y) * size.x;
+    uint r10 = (z1 + a.y) * size.x, r11 = (z1 + b.y) * size.x;
+    float c00 = lerp(fogGridCell(data, base, r00 + a.x), fogGridCell(data, base, r00 + b.x), f.x);
+    float c01 = lerp(fogGridCell(data, base, r01 + a.x), fogGridCell(data, base, r01 + b.x), f.x);
+    float c10 = lerp(fogGridCell(data, base, r10 + a.x), fogGridCell(data, base, r10 + b.x), f.x);
+    float c11 = lerp(fogGridCell(data, base, r11 + a.x), fogGridCell(data, base, r11 + b.x), f.x);
+    return weight * saturate(lerp(lerp(c00, c01, f.y), lerp(c10, c11, f.y), f.z));
+}
+#endif
 
 float fogSliceDepth(FogParams f, float w)
 {
@@ -76,7 +114,11 @@ float fogHeightDensity(float baseDensity, float falloff, float relativeHeight)
 }
 
 /// Extinction (1/m) of the global height fog and of the local volumes at `world`; `sigmaS` is the scattering coefficient (rgb, 1/m).
+#ifdef NOVA_FOG_GRID
+float fogMediumAt(FogParams fp, StructuredBuffer<float4> volumes, float3 world, out float3 sigmaS)
+#else
 float fogMediumAt(FogParams fp, StructuredBuffer<FogVolumeData> volumes, float3 world, out float3 sigmaS)
+#endif
 {
     float dens = fogHeightDensity(fp.medium.x, fp.medium.y, world.y - fp.medium.z);
     sigmaS = dens * fp.albedo.rgb;
@@ -84,8 +126,13 @@ float fogMediumAt(FogParams fp, StructuredBuffer<FogVolumeData> volumes, float3 
     uint volumeCount = uint(fp.range.z + 0.5);
     for (uint i = 0; i < volumeCount; i++)
     {
+#ifdef NOVA_FOG_GRID
+        FogVolumeData v = fogVolumeRecord(volumes, 5u * i);
+        float weight = fogGridWeight(volumes, v, fogLocalPoint(v, world));
+#else
         FogVolumeData v = volumes[i];
         float weight = fogLocalWeight(v, fogLocalPoint(v, world));
+#endif
         if (weight > 0.0)
         {
             float e = v.colorDensity.w * weight;

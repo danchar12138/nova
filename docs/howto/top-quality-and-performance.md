@@ -66,6 +66,26 @@ Nova 不以捆绑扫描资产库换取开箱内容。它通过简报、领域方
 
 hybrid 与 raster 的差别：hybrid 有光追的一次漫反射反弹、光泽反射和软阴影，由 NRD 或 DLSS-RR 降噪，并支持 `LightCloud` 与自发光面板（ReSTIR）；raster 的光追阴影/反射需由档位和设备能力分别启用，间接光来自探针（DDGI）。历史测量：本机（RTX 5070 Ti Laptop）的 `3d` 模板 1080p 无头 raster GPU p50 5.2 ms、hybrid 4.7 ms；模式和硬件不同，数字不能视为普遍预算。详见 [render-modes-and-denoisers.md](render-modes-and-denoisers.md)。
 
+### 将项目自己的体密度交给两条路径
+
+```ts
+import { FogDensityGrid, FogVolume } from "nova";
+
+// density01 为项目提供的 Float32Array，大小 nx * ny * nz，X 最快、然后 Y、Z。
+const volume = renderer.fog.add(new FogVolume({
+    size: extentMetres, position: centerMetres, edge: 0,
+    density: peakExtinctionPerMetre, color: scatteringAlbedo,
+    grid: new FogDensityGrid([nx, ny, nz], density01),
+}));
+renderer.fog.enabled = true;
+renderer.fog.density = 0; // 单独观察局部体时关闭全局高度雾
+renderer.reference.fog = renderer.fog;
+```
+
+每项是 `[0,1]` 的相对消光，不是亮度、透明度或单位长度透过率。实际消光系数是 `density × 三线性取样 × 边缘权重`，单位 1/m；`color` 为线性散射反照率，纯吸收用 `[0,0,0]`。采样点在体素中心，边界夹紧，盒子和椭球沿各自局部轴取样。构造时复制数据，不会跟随数组修改；替换 `volume.grid` 提交新快照，设为 `null` 恢复无网格的原轮廓。多个体可共用一个对象。关闭体用 `enabled=false`，全零格和无格不是同一种状态。
+
+`renderer.fog.reference` 仍是游戏路径的逐像素积分调试，不是 `renderer.mode="reference"` 的路径追踪。后者显式共享雾场，独立计算阴影、反射和散射的飞行距离。`GasSimulation` 的温度、燃料和运动不会自动传入。可选独立验证（本机已装 Mitsuba 3.9 CUDA 时）：`python tools/verify_reference_grid.py --output build/grid-check.json`，输出用新文件。覆盖范围见 [ADR 0133](../decisions/0133-density-grid-and-view-history.md)。
+
 ## 帧预算数字
 
 | 目标帧率 | 一帧总预算 | GPU（`gpu_ms` p95）上限 | 游戏线程（`game_ms` p50） | 渲染线程（`cpu_ms` p50） |
