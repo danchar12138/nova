@@ -26,11 +26,19 @@ ConstantBuffer<Params> p : register(b0);
 [numthreads(64, 1, 1)]
 void reset(uint3 id : SV_DispatchThreadID)
 {
+#ifdef NOVA_RESET_SHADOW_VIEWS
+    // View zero still holds the camera draw list. Only reset cascade views.
+    if (id.x < p.capacity * (p.viewCount - 1u))
+        p.args[p.capacity + id.x] = uint4(0, 0, 0, 0);
+    if (id.x + 1u < p.viewCount)
+        p.counters[id.x + 1u] = 0;
+#else
     uint total = p.capacity * p.viewCount;
     if (id.x < total)
         p.args[id.x] = uint4(0, 0, 0, 0);
     if (id.x < p.viewCount)
         p.counters[id.x] = 0;
+#endif
 }
 
 [shader("compute")]
