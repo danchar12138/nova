@@ -266,3 +266,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0115](decisions/0115-ray-proxy-updates.md) 在 v3.10.2 修复动态代理预算、实例变换与切换来源后仍使用旧缓存的问题。追踪缺失来源和空代理变为明确诊断，不自动替换画质。NVG1 仍不带原始射线数据。过程网格的旧烘焙缓存只按路径和数量判断，改动输入后仍可能复用不匹配的光栅几何，后续需修复。
 
 [ADR 0116](decisions/0116-virtual-bake-identity.md) 在 v3.10.3 修复同名程序化缓存误用，补齐项目网格的索引分界与压缩选择，混合批次的光栅属性和 half2 进位已做 GPU 回归。缓存名只用于本地复用，不提供存储完整性证明。已有 NVG1 不会自动重写，不增加 UV1、颜色和切线。程序化光追源的纹理坐标、损坏页读入诊断与跨设备流送仍需后续验证。
+
+[ADR 0117](decisions/0117-virtual-ray-streams.md) 在 v3.11.0 补齐程序化光追源 UV0。32 spp 粗糙反射相对理想纯色仍有 0.03125 的逐通道差；解析 UV 重建只验证属性，不证明反射模型正确。损坏页诊断、物理代理差异与跨设备流送仍开放。

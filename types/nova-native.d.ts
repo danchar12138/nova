@@ -254,6 +254,24 @@ export interface VgBenchResult {
   gbPerSecond?: number;
 }
 
+export interface VgRayRemap {
+  /** uint32 source vertex for each compacted vertex */
+  sourceVertices?: ArrayBuffer;
+  /** uint32 triangle indices into the compacted vertices */
+  indices?: ArrayBuffer;
+}
+
+export interface VgRaySource {
+  /** float3, metres */
+  positions?: ArrayBuffer;
+  /** float3, empty when computed from the triangles by the caller */
+  normals?: ArrayBuffer;
+  /** float2, unitless UV0 */
+  uvs?: ArrayBuffer;
+  /** uint32 triangle indices */
+  indices?: ArrayBuffer;
+}
+
 export interface VtBakeResult {
   /** the container written (the name carries a hash of the sources) */
   path?: string;
@@ -921,13 +939,24 @@ export interface Native {
    */
   vgBakeMeshes(path: string, positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, uvs: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, vertexCounts: number[], indexCounts: number[], compress: boolean, threads: number): VgBakeResult;
   /**
+   * Simplifies one authored mesh once, returning the matching compacted vertex mapping and triangle indices.
+   * Positions are float3 in metres. Indices are uint32 triples. Use the map to preserve any project vertex attributes.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgRayRemap(positions: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, targetTriangles: number): VgRayRemap;
+  /**
+   * Generates one procedural ray mesh with its original UV0 and indices in one call, using the same inputs as vgBakeProcedural.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgRaySource(kind: string, seed: number, triangles: number): VgRaySource;
+  /**
    * A coarse version of an authored mesh (about `targetTriangles` triangles) for the ray tracer. `part` is "positions", "normals", "indices"
    * or "sourceVertices" (uint32 original vertex index per compacted vertex, for retaining arbitrary vertex attributes).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   vgSimplifyMesh(positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, targetTriangles: number, part: string): ArrayBuffer;
   /**
-   * One part ("positions" float3, "normals" float3 or empty, "indices" uint32) of a procedural mesh of about `triangles` triangles: the stand-in the
+   * One part ("positions" float3, "normals" float3 or empty, "uvs" float2, "indices" uint32) of a procedural mesh of about `triangles` triangles: the stand-in the
    * ray tracer uses for a virtual mesh (a coarse version of the same shape; see VirtualMesh.rayProxy).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */

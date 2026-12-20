@@ -1,3 +1,4 @@
+import { linearSceneRgb } from "./linear-scene-rgb";
 import { BufferAttribute, BufferGeometry, Color, DataTexture, DirectionalLight, DoubleSide, InstancedMesh, Mesh, MeshBasicMaterial, Material, MeshPhysicalMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, VirtualGeometry, VirtualMesh } from "nova";
 import { writeFile } from "nova/fs";
 import { expect, it } from "nova/test";
@@ -27,10 +28,6 @@ function material(kind: string): MeshPhysicalMaterial {
     }
     return result;
 }
-function half(bits: number): number {
-    const exponent = (bits >>> 10) & 31;
-    return (bits & 32768 ? -1 : 1) * (exponent === 31 ? NaN : ((bits & 1023) + (exponent ? 1024 : 0)) * 2 ** (Math.max(1, exponent) - 25));
-}
 async function sample(mode: "reference" | "hybrid" | "pt", geometry: BufferGeometry, mat: Material, actual: boolean, reflection: boolean): Promise<number[]> {
     const renderer = new Renderer({ width: 8, height: 8, present: false, upscaler: "off" });
     renderer.mode = mode; renderer.autoExposure = false; renderer.antialiasing = "none"; renderer.gi.enabled = false; renderer.ao.enabled = false; renderer.caustics.enabled = false; renderer.radianceCache.enabled = false; renderer.rayTracedGi = false;
@@ -51,12 +48,7 @@ async function sample(mode: "reference" | "hybrid" | "pt", geometry: BufferGeome
         scene.add(target);
         const sun = new DirectionalLight(0xffffff,Math.PI); sun.position.set(1,0,2); sun.angularSize = 0; if (!reflection) scene.add(sun);
         renderer.render(scene,camera);
-        if (mode === "reference") {
-            const image = await renderer.reference.readRadiance(); return Array.from(image.pixels);
-        }
-        const image = await renderer.sceneColor.read(), data = new DataView(image.data), values: number[] = [];
-        for (let y = 0; y < image.height; y++) for (let x = 0; x < image.width; x++) for (let c = 0; c < 3; c++) values.push(half(data.getUint16(y*image.rowPitch+x*8+c*2,true)));
-        return values;
+        return await linearSceneRgb(renderer);
     } finally { renderer.dispose(); container?.dispose(); }
 }
 it("virtual ray attributes > preserves source materials on reference primary rays", async () => {

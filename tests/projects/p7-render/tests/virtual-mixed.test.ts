@@ -1,11 +1,8 @@
+import { linearSceneRgb } from "./linear-scene-rgb";
 import { BufferAttribute, Color, DataTexture, DirectionalLight, DoubleSide, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, VirtualGeometry, VirtualMesh } from "nova";
 import { writeFile } from "nova/fs";
 import { expect, it } from "nova/test";
 
-function half(bits: number): number {
-    const exponent = (bits >>> 10) & 31;
-    return (bits & 32768 ? -1 : 1) * (exponent === 31 ? NaN : ((bits & 1023) + (exponent ? 1024 : 0)) * 2 ** (Math.max(1, exponent) - 25));
-}
 async function sample(mode: "raster" | "hybrid" | "pt" | "reference", kind: "uv" | "normal" | "carry", mixed: boolean): Promise<number[]> {
     const renderer = new Renderer({ width: 16, height: 16, present: false, upscaler: "off" });
     renderer.mode = mode;
@@ -41,12 +38,7 @@ async function sample(mode: "raster" | "hybrid" | "pt" | "reference", kind: "uv"
         }
         renderer.render(scene, camera);
         expect(b.hasAttribute("uv")).toBe(!mixed); expect(b.hasAttribute("normal")).toBe(!mixed);
-        if (mode === "reference") return Array.from((await renderer.reference.readRadiance()).pixels);
-        const image = await renderer.sceneColor.read(), data = new DataView(image.data), values: number[] = [];
-        for (let y = 0; y < image.height; y++) for (let x = 0; x < image.width; x++) for (let c = 0; c < 3; c++) {
-            values.push(half(data.getUint16(y * image.rowPitch + x * 8 + c * 2, true)));
-        }
-        return values;
+        return await linearSceneRgb(renderer);
     } finally { renderer.dispose(); geo.dispose(); }
 }
 

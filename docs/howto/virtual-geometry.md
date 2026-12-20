@@ -106,3 +106,19 @@ const proxies = mesh.rayProxies(0, 0, 5);
 ```
 
 目标为正整数，实际三角形数取决于几何和简化器。阈值非负且按顺序排列。代理为空、配置非法或追踪时缺少原始来源会收到 NV-RENDER-0003。需要光追时请保留项目的原始输入，从 bakeMeshes 或 bake 取得容器，不要只用 open 载入光栅数据。无效配置可修改后重试，原档位不会被替换。
+
+## 一次获取一致的射线属性
+
+一般项目直接使用 VirtualMesh。v3.11 起，程序化源和简化代理均保留生成时的 UV0。自定义实现可以按需组合原始流：
+
+```ts
+import { native } from "nova-native";
+const source = native.vgRaySource("terrain", 3, 512);
+const uv = new Float32Array(source.uvs!); // 每顶点两个无量纲分量
+const reduced = native.vgRayRemap(source.positions!, source.indices!, 128);
+const original = new Uint32Array(reduced.sourceVertices!);
+const indices = new Uint32Array(reduced.indices!); // 三角形引用压紧后的顶点
+const u = Float32Array.from(original, (i) => uv[2 * i]); // 同一映射适用于其他项目属性
+```
+
+位置为米，目标为三角形数而非精确保证。单项读取仍可用。回归见 tests/projects/lib-tests/tests/virtual-ray-sources.test.ts。

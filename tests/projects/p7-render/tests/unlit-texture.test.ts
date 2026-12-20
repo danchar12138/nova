@@ -1,11 +1,8 @@
+import { linearSceneRgb } from "./linear-scene-rgb";
 import { BufferAttribute, Color, DataTexture, DirectionalLight, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene } from "nova";
 import { writeFile } from "nova/fs";
 import { expect, it } from "nova/test";
 
-function half(bits: number): number {
-    const e = (bits >>> 10) & 31;
-    return (bits & 32768 ? -1 : 1) * (e === 31 ? NaN : ((bits & 1023) + (e ? 1024 : 0)) * 2 ** (Math.max(1,e)-25));
-}
 it("unlit texture > matches numerical map color, tint, UV transform, vertex color and cutout in every standard path", async () => {
     const rows: object[] = [], failures: string[] = [];
     for (const mode of ["raster","hybrid","pt","reference"] as const) for (const forward of mode === "raster" ? [false,true] : [false]) {
@@ -30,9 +27,8 @@ it("unlit texture > matches numerical map color, tint, UV transform, vertex colo
             if(kind==="tint")expected=expected.map((v,i)=>v*[.25,.5,.75][i]!);
             if(kind==="vertex")expected=expected.map((v,i)=>v*[.5,.25,.125][i]!);
             try{
-                renderer.render(scene,camera);let pixels:number[]=[];
-                if(mode==="reference")pixels=Array.from((await renderer.reference.readRadiance()).pixels);
-                else{const image=await renderer.sceneColor.read(),data=new DataView(image.data);for(let y=0;y<image.height;y++)for(let x=0;x<image.width;x++)for(let c=0;c<3;c++)pixels.push(half(data.getUint16(y*image.rowPitch+x*8+c*2,true)));}
+                renderer.render(scene,camera);
+                const pixels = await linearSceneRgb(renderer);
                 const worst=Math.max(...pixels.map((v,i)=>Math.abs(v-expected[i%3]!)));
                 if(!Number.isFinite(worst)||worst>.0005)failures.push(`${mode}:${forward}:${kind}`);
                 rows.push({mode,forward,kind,worst,expected,sample:pixels.slice(0,3)});

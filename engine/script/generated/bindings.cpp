@@ -687,6 +687,54 @@ v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgBenchResult& v) {
     return obj;
 }
 
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgRayRemap& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"sourceVertices", "indices"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "sourceVertices")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.sourceVertices, what + ".sourceVertices")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "indices")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.indices, what + ".indices")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgRayRemap& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "sourceVertices", toJs(c, v.sourceVertices));
+    setField(c, obj, "indices", toJs(c, v.indices));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgRaySource& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"positions", "normals", "uvs", "indices"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "positions")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.positions, what + ".positions")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "normals")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.normals, what + ".normals")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "uvs")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.uvs, what + ".uvs")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "indices")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.indices, what + ".indices")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgRaySource& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "positions", toJs(c, v.positions));
+    setField(c, obj, "normals", toJs(c, v.normals));
+    setField(c, obj, "uvs", toJs(c, v.uvs));
+    setField(c, obj, "indices", toJs(c, v.indices));
+    return obj;
+}
+
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VtBakeResult& out, const std::string& what) {
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
@@ -2646,6 +2694,46 @@ void fn_vgBakeMeshes(const v8::FunctionCallbackInfo<v8::Value>& args) {
     uint32_t a8{};
     if (!fromJs(c, args[8], a8, "vgBakeMeshes(threads)")) return;
     auto r = api::vgBakeMeshes(a0, a1, a2, a3, a4, a5, a6, a7, a8);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_vgRayRemap(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "vgRayRemap(positions, indices, targetTriangles) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::span<const uint8_t> a0{};
+    if (!fromJs(c, args[0], a0, "vgRayRemap(positions)")) return;
+    std::span<const uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "vgRayRemap(indices)")) return;
+    uint32_t a2{};
+    if (!fromJs(c, args[2], a2, "vgRayRemap(targetTriangles)")) return;
+    auto r = api::vgRayRemap(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_vgRaySource(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "vgRaySource(kind, seed, triangles) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "vgRaySource(kind)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "vgRaySource(seed)")) return;
+    uint32_t a2{};
+    if (!fromJs(c, args[2], a2, "vgRaySource(triangles)")) return;
+    auto r = api::vgRaySource(a0, a1, a2);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -5118,6 +5206,8 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "vgBenchLoad"), v8::Function::New(context, fn_vgBenchLoad).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgBakeProcedural"), v8::Function::New(context, fn_vgBakeProcedural).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgBakeMeshes"), v8::Function::New(context, fn_vgBakeMeshes).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgRayRemap"), v8::Function::New(context, fn_vgRayRemap).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgRaySource"), v8::Function::New(context, fn_vgRaySource).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgSimplifyMesh"), v8::Function::New(context, fn_vgSimplifyMesh).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgProxyMesh"), v8::Function::New(context, fn_vgProxyMesh).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgOpen"), v8::Function::New(context, fn_vgOpen).ToLocalChecked()).Check();

@@ -76,6 +76,29 @@ Result<VgBakeResult> vgBakeMeshes(const std::string& path, std::span<const uint8
                                   std::span<const uint8_t> indices, const std::vector<uint32_t>& vertexCounts, const std::vector<uint32_t>& indexCounts,
                                   bool compress, uint32_t threads);
 
+// @struct
+struct VgRayRemap {
+    std::vector<uint8_t> sourceVertices;   // uint32 source vertex for each compacted vertex
+    std::vector<uint8_t> indices;          // uint32 triangle indices into the compacted vertices
+};
+
+// @struct
+struct VgRaySource {
+    std::vector<uint8_t> positions;   // float3, metres
+    std::vector<uint8_t> normals;     // float3, empty when computed from the triangles by the caller
+    std::vector<uint8_t> uvs;         // float2, unitless UV0
+    std::vector<uint8_t> indices;     // uint32 triangle indices
+};
+
+// @fn
+/// Simplifies one authored mesh once, returning the matching compacted vertex mapping and triangle indices.
+/// Positions are float3 in metres. Indices are uint32 triples. Use the map to preserve any project vertex attributes.
+Result<VgRayRemap> vgRayRemap(std::span<const uint8_t> positions, std::span<const uint8_t> indices, uint32_t targetTriangles);
+
+// @fn
+/// Generates one procedural ray mesh with its original UV0 and indices in one call, using the same inputs as vgBakeProcedural.
+Result<VgRaySource> vgRaySource(const std::string& kind, uint32_t seed, uint32_t triangles);
+
 // @fn
 /// A coarse version of an authored mesh (about `targetTriangles` triangles) for the ray tracer. `part` is "positions", "normals", "indices"
 /// or "sourceVertices" (uint32 original vertex index per compacted vertex, for retaining arbitrary vertex attributes).
@@ -83,7 +106,7 @@ Result<std::vector<uint8_t>> vgSimplifyMesh(std::span<const uint8_t> positions, 
                                             uint32_t targetTriangles, const std::string& part);
 
 // @fn
-/// One part ("positions" float3, "normals" float3 or empty, "indices" uint32) of a procedural mesh of about `triangles` triangles: the stand-in the
+/// One part ("positions" float3, "normals" float3 or empty, "uvs" float2, "indices" uint32) of a procedural mesh of about `triangles` triangles: the stand-in the
 /// ray tracer uses for a virtual mesh (a coarse version of the same shape; see VirtualMesh.rayProxy).
 Result<std::vector<uint8_t>> vgProxyMesh(const std::string& kind, uint32_t seed, uint32_t triangles, const std::string& part);
 

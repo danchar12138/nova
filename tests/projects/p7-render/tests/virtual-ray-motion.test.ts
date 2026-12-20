@@ -1,3 +1,4 @@
+import { linearSceneRgb } from "./linear-scene-rgb";
 import { Color, DoubleSide, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, VirtualGeometry, VirtualMesh } from "nova";
 import { writeFile } from "nova/fs";
 import { expect, it } from "nova/test";
@@ -18,13 +19,7 @@ async function reflection(mesh: VirtualMesh, mode: "hybrid" | "pt" | "reference"
         scene.add(proxy);
         scene.add(new Mesh(new PlaneGeometry(4, 4), new MeshPhysicalMaterial({ color: 0xffffff, metalness: 1, roughness: 0 })));
         renderer.render(scene, camera);
-        if (mode === "reference") return Array.from((await renderer.reference.readRadiance()).pixels);
-        const image = await renderer.sceneColor.read(), data = new DataView(image.data), values: number[] = [];
-        for (let y = 0; y < image.height; y++) for (let x = 0; x < image.width; x++) for (let c = 0; c < 3; c++) {
-            const bits = data.getUint16(y * image.rowPitch + x * 8 + c * 2, true), exponent = (bits >>> 10) & 31;
-            values.push((bits & 32768 ? -1 : 1) * (exponent === 31 ? NaN : ((bits & 1023) + (exponent ? 1024 : 0)) * 2 ** (Math.max(1, exponent) - 25)));
-        }
-        return values;
+        return await linearSceneRgb(renderer);
     } finally { renderer.dispose(); }
 }
 

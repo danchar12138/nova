@@ -317,9 +317,11 @@ Result<VgBakeResult> vgBakeMeshes(const std::string& path, std::span<const uint8
     return bakeContainer(out, static_cast<uint32_t>(vertexCounts.size()), source, compress, threads);
 }
 
-Result<std::vector<uint8_t>> vgSimplifyMesh(std::span<const uint8_t> positions, std::span<const uint8_t> normals, std::span<const uint8_t> indices,
-                                            uint32_t targetTriangles, const std::string& part) {
-    if (positions.size() % 12 != 0 || indices.size() % 12 != 0) return makeError(err::ASSET_1, "vgSimplifyMesh: positions are float3 and indices uint32 triples");
+namespace {
+Result<asset::VgSource> simplify(std::span<const uint8_t> positions, std::span<const uint8_t> normals, std::span<const uint8_t> indices,
+                                 uint32_t targetTriangles, std::vector<uint32_t>& sourceVertices) {
+    if (positions.empty() || indices.empty() || positions.size() % 12 != 0 || indices.size() % 12 != 0)
+        return makeError(err::ASSET_1, "virtual ray mesh requires float3 positions and uint32 index triples");
     asset::VgSource src;
     src.positions.resize(positions.size() / 4);
     std::memcpy(src.positions.data(), positions.data(), positions.size());
@@ -328,9 +330,25 @@ Result<std::vector<uint8_t>> vgSimplifyMesh(std::span<const uint8_t> positions, 
     std::memcpy(src.indices.data(), indices.data(), indices.size());
     const size_t vertexCount = src.positions.size() / 3;
     for (uint32_t index : src.indices)
-        if (index >= vertexCount) return makeError(err::ASSET_1, "vgSimplifyMesh: an index is beyond the vertices");
+        if (index >= vertexCount) return makeError(err::ASSET_1, "virtual ray mesh: an index is beyond the vertices");
+    return asset::simplifyForProxy(src, targetTriangles, &sourceVertices);
+}
+}  // namespace
+
+Result<VgRayRemap> vgRayRemap(std::span<const uint8_t> positions, std::span<const uint8_t> indices, uint32_t targetTriangles) {
+    if (targetTriangles == 0) return makeError(err::ASSET_1, "vgRayRemap needs a positive triangle target");
     std::vector<uint32_t> sourceVertices;
-    const asset::VgSource coarse = asset::simplifyForProxy(src, std::max(targetTriangles, 1u), &sourceVertices);
+    auto coarse = simplify(positions, {}, indices, targetTriangles, sourceVertices);
+    if (!coarse) return coarse.error();
+    return VgRayRemap{bytesOf(sourceVertices), bytesOf(coarse.value().indices)};
+}
+
+Result<std::vector<uint8_t>> vgSimplifyMesh(std::span<const uint8_t> positions, std::span<const uint8_t> normals, std::span<const uint8_t> indices,
+                                            uint32_t targetTriangles, const std::string& part) {
+    std::vector<uint32_t> sourceVertices;
+    auto result = simplify(positions, normals, indices, std::max(targetTriangles, 1u), sourceVertices);
+    if (!result) return result.error();
+    const auto& coarse = result.value();
     if (part == "sourceVertices") return bytesOf(sourceVertices);
     if (part == "positions") return bytesOf(coarse.positions);
     if (part == "normals") return bytesOf(coarse.normals);
@@ -358,13 +376,21 @@ Result<VgContainerInfo> vgOpen(const std::string& path) {
     return info;
 }
 
+Result<VgRaySource> vgRaySource(const std::string& kind, uint32_t seed, uint32_t triangles) {
+    auto generated = asset::makeProceduralMesh(kind, seed, triangles);
+    if (!generated) return generated.error();
+    const auto& src = generated.value();
+    return VgRaySource{bytesOf(src.positions), bytesOf(src.normals), bytesOf(src.uvs), bytesOf(src.indices)};
+}
+
 Result<std::vector<uint8_t>> vgProxyMesh(const std::string& kind, uint32_t seed, uint32_t triangles, const std::string& part) {
     auto src = asset::makeProceduralMesh(kind, seed, triangles);
     if (!src) return src.error();
     if (part == "positions") return bytesOf(src.value().positions);
     if (part == "normals") return bytesOf(src.value().normals);
     if (part == "indices") return bytesOf(src.value().indices);
-    return makeError(err::ASSET_1, "vgProxyMesh: part is positions, normals or indices");
+    if (part == "uvs") return bytesOf(src.value().uvs);
+    return makeError(err::ASSET_1, "vgProxyMesh: part is positions, normals, uvs or indices");
 }
 
 Result<std::vector<uint8_t>> vgTable(uint32_t id, const std::string& name) {

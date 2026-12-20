@@ -342,9 +342,9 @@ export class VirtualMesh extends Object3D {
                 for (const [name, attribute] of Object.entries(attributes)) geometry.setAttribute(name, new BufferAttribute(attribute.array, attribute.itemSize, attribute.normalized));
                 geometry.setIndex(new BufferAttribute(authored.indices, 1));
             } else {
-                const part = (name: string) => native.vgSimplifyMesh(authored.positions, authored.normals ?? new Float32Array(0), authored.indices, maxTriangles, name).slice(0);
-                const vertices = new Uint32Array(part("sourceVertices"));
-                const indices = new Uint32Array(part("indices"));
+                const remap = native.vgRayRemap(authored.positions, authored.indices, maxTriangles);
+                const vertices = new Uint32Array(remap.sourceVertices!);
+                const indices = new Uint32Array(remap.indices!);
                 if (vertices.length === 0 || indices.length === 0) {
                     throw new NovaError("NV-RENDER-0003", `VirtualMesh: simplifying mesh ${this.meshIndex} to ${maxTriangles} triangles produced an empty ray proxy. Request a larger target or use the full source.`);
                 }
@@ -362,12 +362,14 @@ export class VirtualMesh extends Object3D {
             return geometry;
         }
         const triangles = maxTriangles === null ? source!.triangles : Math.min(source!.triangles, maxTriangles);
-        const positions = new Float32Array(native.vgProxyMesh(source!.kind, source!.seed, triangles, "positions").slice(0));
-        const indices = new Uint32Array(native.vgProxyMesh(source!.kind, source!.seed, triangles, "indices").slice(0));
+        const generated = native.vgRaySource(source!.kind, source!.seed, triangles);
+        const positions = new Float32Array(generated.positions!);
+        const indices = new Uint32Array(generated.indices!);
         geometry.setAttribute("position", new BufferAttribute(positions, 3));
         geometry.setIndex(new BufferAttribute(indices, 1));
-        const normals = native.vgProxyMesh(source!.kind, source!.seed, triangles, "normals");
-        if (normals.byteLength === positions.byteLength) geometry.setAttribute("normal", new BufferAttribute(new Float32Array(normals.slice(0)), 3));
+        if (generated.uvs!.byteLength) geometry.setAttribute("uv", new BufferAttribute(new Float32Array(generated.uvs!), 2));
+        const normals = generated.normals!;
+        if (normals.byteLength === positions.byteLength) geometry.setAttribute("normal", new BufferAttribute(new Float32Array(normals), 3));
         else geometry.computeVertexNormals();
         return geometry;
     }
