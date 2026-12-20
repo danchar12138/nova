@@ -5,6 +5,8 @@
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createSampler, createTexture,
 } from "../gpu";
+import { packFiniteHalf } from "../math/half";
+import { NovaError } from "../errors";
 import { PostEffect, type PostContext } from "../render/post";
 
 const MAX_EMITTERS = 8;
@@ -34,7 +36,7 @@ export interface GasOptions {
     /** Center of the cubic box in the world and its side length, meters. Default (0, 3, 0), 6. */
     position?: [number, number, number];
     size?: number;
-    /** Cells per side of the cube. Default 96. */
+    /** Cells per side of the cube, integer 16..160. Default 96. Invalid requests throw rather than changing the grid. */
     resolution?: number;
 }
 
@@ -42,7 +44,7 @@ export interface GasOptions {
  * A gas simulation (smoke / fire / explosion) with its renderer. Add it to `renderer.effects`.
  *
  * @example
- * const fire = new GasSimulation({ position: [0, 3, 0], size: [4, 6, 4] });
+ * const fire = new GasSimulation({ position: [0, 3, 0], size: 6 });
  * fire.addEmitter({ position: [0, 0.4, 0], radius: 0.5, smoke: 2, temperature: 1, fuel: 3 });
  * renderer.effects.add(fire);
  */
@@ -82,15 +84,16 @@ export class GasSimulation extends PostEffect {
     sunScale = 1;
     ambientScale = 1;
     shadowScale = 1.2;
-    /** View ray steps. */
+    /** View ray steps (positive integer, shader int32). */
     steps = 72;
     /** Simulation speed (0 pauses). */
     timeScale = 1;
     /** Largest simulation step, seconds. */
     maxStep = 1 / 30;
 
-    private readonly born = new WeakMap<GasEmitter, number>();
-    private tex: { spareR: GpuTexture; spareW: GpuTexture; velA: GpuTexture; velB: GpuTexture; scalarA: GpuTexture; scalarB: GpuTexture; pressA: GpuTexture; pressB: GpuTexture; div: GpuTexture } | null = null;
+    private born = new WeakMap<GasEmitter, number>();
+    private scalar: GpuTexture | null = null;
+    private tex: { spareR: GpuTexture; spareW: GpuTexture; velA: GpuTexture; velB: GpuTexture; scalarB: GpuTexture; pressA: GpuTexture; pressB: GpuTexture; div: GpuTexture } | null = null;
     private emitterBuffer: GpuBuffer | null = null;
     private renderParams: GpuBuffer | null = null;
     private sampler: GpuSampler | null = null;
@@ -100,13 +103,16 @@ export class GasSimulation extends PostEffect {
     private clock = 0;
     private lastFrame = -1;
     private needsClear = true;
+    private hasDensity = false;
 
     constructor(options: GasOptions = {}) {
         super();
         this.name = options.name ?? "gas";
         this.position = [...(options.position ?? [0, 3, 0])] as [number, number, number];
         this.size = options.size ?? 6;
-        this.resolution = Math.max(16, Math.min(160, Math.floor(options.resolution ?? 96)));
+        this.resolution = options.resolution ?? 96;
+        if (!Number.isInteger(this.resolution) || this.resolution < 16 || this.resolution > 160)
+            throw new NovaError("NV-GPU-0007", `GasSimulation resolution must be an integer 16..160, received ${this.resolution}`);
     }
 
     /** Adds a source; returns it so that its fields can be changed later. */
@@ -121,17 +127,26 @@ export class GasSimulation extends PostEffect {
         return this.addEmitter({ position, radius, smoke: 30 * power, temperature: 1, fuel: 120 * power, velocity: [0, 4 * power, 0], duration: seconds });
     }
 
-    /** Fills the smoke density from your own data (x fastest, then y, then z; `resolution`^3 values 0..1), e.g. a baked cloud or a scan. */
+    /** Replaces smoke density and zeroes heat and fuel. X fastest, then Y, then Z; resolution³ finite values in [0, 65504] (unitless).
+     * Set timeScale to 0 for a static volume; the next simulation step starts from the uploaded density.
+     * @example
+     * const gas = new GasSimulation({ resolution: 32 });
+     * gas.timeScale = 0;
+     * gas.loadDensity(new Float32Array(32 ** 3).fill(0.25));
+     * renderer.effects.add(gas);
+     */
     loadDensity(values: Float32Array): void {
         const n = this.resolution;
-        if (values.length !== n * n * n) throw new Error(`loadDensity: expected ${n * n * n} values`);
-        this.ensure();
-        const data = new Float32Array(n * n * n * 4);
-        for (let i = 0; i < values.length; i++) data[i * 4] = values[i]!;
-        // Half floats are not writable from TS here; upload through a float conversion.
-        const half = new Uint16Array(data.length);
-        for (let i = 0; i < data.length; i++) half[i] = toHalf(data[i]!);
-        this.tex!.scalarA.write(half);
+        if (values.length !== n * n * n) throw new NovaError("NV-GPU-0007", `loadDensity: expected ${n * n * n} values`);
+        const half = new Uint16Array(values.length * 4);
+        for (let i = 0; i < values.length; i++) {
+            const value = values[i]!;
+            if (!(value >= 0 && value <= 65504)) throw new NovaError("NV-GPU-0007", `loadDensity: value ${i} must be in [0, 65504]`);
+            half[i * 4] = packFiniteHalf(value);
+        }
+        this.scalar ??= this.volume("scalar A");
+        this.scalar.write(half);
+        this.hasDensity = true;
     }
 
     private pipe(file: string, entry: string): ComputePipeline {
@@ -141,15 +156,30 @@ export class GasSimulation extends PostEffect {
         return p;
     }
 
-    private ensure(): void {
+    private volume(name: string, n = this.resolution): GpuTexture {
+        return createTexture({ width: n, height: n, depth: n, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.CopyDst, name: `nova gas ${name}` });
+    }
+
+    private ensureSimulation(): void {
         if (this.tex) return;
-        const n = this.resolution;
-        const usage = TextureUsage.Storage | TextureUsage.Sampled;
-        const make = (name: string): GpuTexture => createTexture({ width: n, height: n, depth: n, format: "rgba16float", usage, name: `nova gas ${name}` });
-        this.tex = { spareR: make("spare read"), spareW: make("spare write"), velA: make("vel A"), velB: make("vel B"), scalarA: make("scalar A"), scalarB: make("scalar B"), pressA: make("pressure A"), pressB: make("pressure B"), div: make("divergence") };
-        this.emitterBuffer = createBuffer({ size: MAX_EMITTERS * EMITTER_FLOATS * 4, stride: EMITTER_FLOATS * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova gas emitters" });
-        this.renderParams = createBuffer({ size: 24 * 4, stride: 24 * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova gas render params" });
-        this.sampler = createSampler({ filter: "linear", address: "clamp", name: "nova gas sampler" });
+        const allocated: GpuTexture[] = [];
+        const make = (name: string, n = this.resolution) => {
+            const volume = this.volume(name, n);
+            allocated.push(volume);
+            return volume;
+        };
+        try {
+            const scalar = this.scalar ?? make("scalar A");
+            // Unused parameter slots require valid 3D views, not full simulation grids.
+            const tex = { spareR: make("spare read", 2), spareW: make("spare write", 2), velA: make("vel A"), velB: make("vel B"),
+                scalarB: make("scalar B"), pressA: make("pressure A"), pressB: make("pressure B"), div: make("divergence") };
+            this.emitterBuffer = createBuffer({ size: MAX_EMITTERS * EMITTER_FLOATS * 4, stride: EMITTER_FLOATS * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova gas emitters" });
+            this.scalar = scalar;
+            this.tex = tex;
+        } catch (error) {
+            for (const texture of allocated) texture.dispose();
+            throw error;
+        }
     }
 
     /** Meters per cell. */
@@ -187,10 +217,12 @@ export class GasSimulation extends PostEffect {
             this.pipe("nova/gas_sim.slang", entry).dispatchThreads({ inA: t.spareR, inB: t.spareR, outA: t.spareW.uav, rwA: t.spareW.uav, rwB: t.spareW.uav, ...base, ...extra }, dims);
         };
         if (this.needsClear) {
-            for (const tex of [t.velA, t.velB, t.scalarA, t.scalarB, t.pressA, t.pressB, t.div]) run("clear", { outA: tex.uav });
+            // clear writes all three outputs. Only the velocity, pressure and scalar inputs need initial values;
+            // the other grids are written in full before any read. Never clear an uploaded scalar field.
+            run("clear", { rwA: t.velA.uav, rwB: t.pressA.uav, outA: (this.hasDensity ? t.scalarB : this.scalar!).uav });
             this.needsClear = false;
         }
-        run("inject", { rwA: t.velA.uav, rwB: t.scalarA.uav });
+        run("inject", { rwA: t.velA.uav, rwB: this.scalar!.uav });
         run("advectVel", { inA: t.velA, outA: t.velB.uav });
         run("divergence", { inA: t.velB, outA: t.div.uav });
         let a = t.pressA, b = t.pressB;
@@ -199,23 +231,28 @@ export class GasSimulation extends PostEffect {
             [a, b] = [b, a];
         }
         run("project", { inA: a, inB: t.velB, outA: t.velA.uav });
-        run("advectScalar", { inA: t.scalarA, inB: t.velA, outA: t.scalarB.uav });
-        [t.scalarA, t.scalarB] = [t.scalarB, t.scalarA];
+        run("advectScalar", { inA: this.scalar!, inB: t.velA, outA: t.scalarB.uav });
+        [this.scalar, t.scalarB] = [t.scalarB, this.scalar!];
+        this.hasDensity = true;
         [t.pressA, t.pressB] = [a, b];
     }
 
     apply(ctx: PostContext, input: GpuTexture): GpuTexture {
         if (!ctx.perspective) return input;
-        this.ensure();
-        if (ctx.frame !== this.lastFrame) {
-            this.lastFrame = ctx.frame;
-            const dt = Math.min(Math.max(ctx.deltaTime, 0), 0.1) * this.timeScale;
-            if (dt > 0) {
-                // Substeps keep the advection stable on long frames.
-                const steps = Math.max(1, Math.ceil(dt / this.maxStep));
-                for (let i = 0; i < steps; i++) { this.clock += dt / steps; this.step(dt / steps); }
-            }
+        if (!Number.isFinite(this.timeScale) || this.timeScale < 0 || !Number.isFinite(this.maxStep) || this.maxStep <= 0 ||
+            !Number.isSafeInteger(this.iterations) || this.iterations < 0 || !Number.isSafeInteger(this.steps) || this.steps <= 0 || this.steps > 0x7fffffff || Math.fround(this.steps) !== this.steps ||
+            !Number.isFinite(this.size) || this.size <= 0) throw new NovaError("NV-GPU-0007", "gas requires positive size, steps and maxStep, nonnegative timeScale and whole iteration counts");
+        const dt = ctx.frame === this.lastFrame ? 0 : Math.min(Math.max(ctx.deltaTime, 0), 0.1) * this.timeScale;
+        if (!this.hasDensity && dt === 0) return input;
+        this.sampler ??= createSampler({ filter: "linear", address: "clamp", name: "nova gas sampler" });
+        if (dt > 0) {
+            const steps = Math.max(1, Math.ceil(dt / this.maxStep));
+            if (!Number.isSafeInteger(steps)) throw new NovaError("NV-GPU-0007", "gas substep count exceeds the integer range");
+            this.ensureSimulation();
+            for (let i = 0; i < steps; i++) { this.clock += dt / steps; this.step(dt / steps); }
         }
+        this.lastFrame = ctx.frame;
+        this.renderParams ??= createBuffer({ size: 24 * 4, stride: 24 * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova gas render params" });
         const s = this.renderStore;
         const n = this.resolution;
         const cubeLo: [number, number, number] = [this.position[0] - this.size / 2, this.position[1] - this.size / 2, this.position[2] - this.size / 2];
@@ -228,7 +265,7 @@ export class GasSimulation extends PostEffect {
         this.renderParams!.write(s);
         const output = ctx.acquire(input.width, input.height);
         this.pipe("nova/gas_render.slang", "main").dispatchThreads({
-            frame: ctx.frameBuffer, gas: this.renderParams!, scalar: this.tex!.scalarA, linearDepth: ctx.linearDepth(), input, output: output.uav,
+            frame: ctx.frameBuffer, gas: this.renderParams!, scalar: this.scalar!, linearDepth: ctx.linearDepth(), input, output: output.uav,
             exposureState: ctx.exposure, env: ctx.env, samp: this.sampler!, size: [input.width, input.height],
         }, [input.width, input.height]);
         return output;
@@ -237,20 +274,14 @@ export class GasSimulation extends PostEffect {
     dispose(): void {
         if (this.tex) for (const t of Object.values(this.tex)) t.dispose();
         this.tex = null;
+        this.scalar?.dispose(); this.scalar = null;
+        this.hasDensity = false; this.needsClear = true;
+        this.lastFrame = -1; this.clock = 0; this.born = new WeakMap();
         this.emitterBuffer?.dispose();
         this.renderParams?.dispose();
         this.sampler?.dispose();
+        this.emitterBuffer = null; this.renderParams = null; this.sampler = null;
         for (const p of this.pipes.values()) p.dispose();
         this.pipes.clear();
     }
-}
-
-function toHalf(v: number): number {
-    const f = new Float32Array([v]);
-    const x = new Uint32Array(f.buffer)[0]!;
-    const sign = (x >>> 16) & 0x8000;
-    let exp = ((x >>> 23) & 0xff) - 127 + 15;
-    let man = (x >>> 13) & 0x3ff;
-    if (exp <= 0) { exp = 0; man = 0; } else if (exp >= 31) { exp = 31; man = 0; }
-    return sign | (exp << 10) | man;
 }

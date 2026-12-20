@@ -16,6 +16,20 @@
 | 气体 | `fx/gas.ts`、`gas_sim.slang`、`gas_render.slang` | `GasSimulation`（稠密 3D 网格，Stam 稳定流体 + 燃烧）+ 盒内射线步进（火按温度发光，烟被太阳与天空照亮）。 |
 | 破坏 | `fx/destruction.ts` | `voronoiFracture`、`Destructible`（`shatter`、`breakSpeed`；碎块的形状和 `shatter` 时的自旋都来自 `seed`（默认 1）的确定性随机数，不用 `Math.random`，回放和 `nova sim` 可复现）。 |
 
+## 自有体数据与模拟（v3.16.1）
+
+`GasSimulation` 接受立方体边长 `size`（米），`resolution` 为每边 16..160 的整数，默认 96。超界、非整数和非有限请求明确报 `NV-GPU-0007`，不会取整或暗改网格。`loadDensity` 接收 x 最快的 Float32Array，长度为格数的三次方，密度非负且可用有限 half 表示。替换密度时热量和燃料归零，已有速度场保留。置 `timeScale = 0` 可静止显示，仅上传时不创建求解网格。恢复后会按耗散、速度和边界条件演化。无体数据且静止时不采样未初始化纹理。`dispose()` 后再次使用从空状态开始，保留发射器定义。
+
+```ts
+import { GasSimulation } from "nova";
+const gas = new GasSimulation({ size: 2, resolution: 32 });
+gas.timeScale = 0;
+gas.loadDensity(new Float32Array(32 ** 3).fill(0.25));
+renderer.effects.add(gas);
+```
+
+这是可玩透视相机的体积效果，不是 `reference` 异质介质。详细范围见 [ADR 0129](../decisions/0129-half-and-volume-upload.md)。
+
 ## 性能经验（B7 与百万粒子）
 
 - **游戏线程 80 ms 的来源是 TLAS 重建**：约 4 万个植被实例随相机移动变化（每次重新摆放实例数就变），`SceneAccel.update` 每帧都把全部实例递给原生层整个重建。修复是 `Mesh.traced = false`（绘制用的植被网格一直如此）：这些网格不进 TLAS。Q3 之后光线通过**限量的简化代理**看到植物（`rayBudget`、`rayDistance`），TLAS 多几千个实例而不是几万个（ADR 0031）。

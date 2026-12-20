@@ -1,6 +1,6 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 577 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 578 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
 
 ## `anim.ts`
 
@@ -443,6 +443,12 @@
 |---|---|---|
 | `Color` | class | An RGB color; `r`, `g`, `b` are linear floats (not clamped to 1, so HDR emissive colors work). |
 
+## `math/half.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `packFiniteHalf` | function | Encode a finite float32 value as binary16 bits, nearest with ties to even, saturating overflow at ±65504. |
+
 ## `math/index.ts`
 
 | 名字 | 种类 | 说明 |
@@ -852,7 +858,7 @@
 | `ColorOp` | type | One step of a grading chain, applied to scene linear Rec.709 RGB. |
 | `applyColorOp` | function | Applies one operation to `rgb` (scene linear), in place. |
 | `applyColorChain` | function | Applies a chain of operations in order to one linear RGB value and returns it. |
-| `floatToHalf` | function | Converts float32 values to IEEE half floats (round to nearest even is not needed for a LUT; values are rounded to nearest). |
+| `floatToHalf` | function | Encodes finite float32 values as binary16, nearest with ties to even and saturating overflow at ±65504. |
 | `bakeColorChain` | function | Bakes a chain into the strip layout the grading shader reads: `size` slices of `size` x `size` texels (x = blue * size + red, y = green), RGBA half f… |
 | `OcioChain` | interface | Result of {@link parseOcio}. |
 | `parseOcio` | function | Reads the color transforms of a minimal OpenColorIO (`.ocio`) config and returns them as one chain in document order. |

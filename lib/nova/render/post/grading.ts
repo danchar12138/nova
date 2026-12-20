@@ -1,5 +1,6 @@
 // Color grading data: .cube LUT parsing, a small OpenColorIO subset, evaluation of transform chains on the CPU and baking of a chain into a
 // 3D LUT texture layout. Used by ColorGrade (colorgrade.ts); pure functions, no GPU access.
+import { packFiniteHalf } from "../../math/half";
 import { NovaError } from "../../errors";
 
 /**
@@ -205,27 +206,14 @@ export function applyColorChain(ops: readonly ColorOp[], rgb: readonly [number, 
 }
 
 /**
- * Converts float32 values to IEEE half floats (round to nearest even is not needed for a LUT; values are rounded to nearest).
+ * Encodes finite float32 values as binary16, nearest with ties to even and saturating overflow at ±65504.
  *
  * @example
  * const half = new Uint16Array(values.length);
  * floatToHalf(values, half);   // `values`: a Float32Array
  */
 export function floatToHalf(values: Float32Array, out: Uint16Array): void {
-    const f32 = new Float32Array(1);
-    const u32 = new Uint32Array(f32.buffer);
-    for (let i = 0; i < values.length; i++) {
-        f32[0] = values[i]!;
-        const x = u32[0]!;
-        const sign = (x >>> 16) & 0x8000;
-        const exp = ((x >>> 23) & 0xff) - 127 + 15;
-        const mant = x & 0x7fffff;
-        let h: number;
-        if (exp >= 31) h = sign | 0x7bff;                                   // overflow: largest finite half
-        else if (exp <= 0) h = exp < -10 ? sign : sign | ((mant | 0x800000) >> (14 - exp));  // denormal or zero
-        else h = sign | ((exp << 10) + ((mant + 0x1000) >> 13));   // the rounding carry may add one to the exponent
-        out[i] = h;
-    }
+    for (let i = 0; i < values.length; i++) out[i] = packFiniteHalf(values[i]!);
 }
 
 /**

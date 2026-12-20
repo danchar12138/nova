@@ -5,6 +5,7 @@ import {
 } from "../gpu";
 import { buildMipChainRgba8 } from "../assets/mips";
 import { NovaError } from "../errors";
+import { packFiniteHalf } from "../math/half";
 import { Matrix4 } from "../math";
 import type { BufferGeometry } from "../scene/geometry";
 import {
@@ -63,18 +64,6 @@ export const LIGHT_FLOATS = 32;
 export const VERTEX_FLOATS = 16;
 const INVALID = 0xffffffff;
 
-const halfScratch = new Float32Array(1), halfBits = new Uint32Array(halfScratch.buffer);
-/** float32 -> float16 bits (round toward zero, flush denormals, clamp to the largest finite half). */
-function toHalf(v: number): number {
-    halfScratch[0] = v;
-    const x = halfBits[0]!;
-    const sign = (x >>> 16) & 0x8000;
-    const exp = ((x >>> 23) & 0xff) - 127 + 15;
-    if (exp <= 0) return sign;
-    if (exp >= 31) return sign | 0x7bff;
-    return sign | (exp << 10) | ((x >>> 13) & 0x3ff);
-}
-
 /**
  * Texture slot numbers of a material (the order of its texture table); the table has 10 slots.
  *
@@ -127,8 +116,8 @@ function packGeometry(g: BufferGeometry): { vertices: Float32Array; indices: Uin
         if (col) {
             // Packed RG and BA half pairs. Preserve the legacy all-bits-zero sentinel for a missing attribute.
             const c = col.itemSize;
-            outBits[o + 14] = toHalf(col.array[i * c]! * colScale) | (toHalf(col.array[i * c + 1]! * colScale) << 16);
-            outBits[o + 15] = toHalf(col.array[i * c + 2]! * colScale) | (toHalf(c === 4 ? col.array[i * c + 3]! * colScale : 1) << 16);
+            outBits[o + 14] = packFiniteHalf(col.array[i * c]! * colScale) | (packFiniteHalf(col.array[i * c + 1]! * colScale) << 16);
+            outBits[o + 15] = packFiniteHalf(col.array[i * c + 2]! * colScale) | (packFiniteHalf(c === 4 ? col.array[i * c + 3]! * colScale : 1) << 16);
             // Explicit transparent black: half -0 for alpha is numerically zero but distinct from that sentinel.
             if ((outBits[o + 14]! | outBits[o + 15]!) === 0) outBits[o + 15] = 0x80000000;
         }
