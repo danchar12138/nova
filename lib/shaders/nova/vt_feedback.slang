@@ -70,9 +70,9 @@ void main(uint3 tid : SV_DispatchThreadID)
     float4 c1 = mul(f.viewProj, float4(w1, 1));
     float4 c2 = mul(f.viewProj, float4(w2, 1));
     Barycentrics bary = computeBarycentrics(c0, c1, c2, pixelNdc, f.screen.zw * float2(2, -2));
-    float2 uv = interp2(v0.uv0, v1.uv0, v2.uv0, bary.lambda);
-    float2 duvdx = interp2(v0.uv0, v1.uv0, v2.uv0, bary.ddx) * f.ambientGround.w;
-    float2 duvdy = interp2(v0.uv0, v1.uv0, v2.uv0, bary.ddy) * f.ambientGround.w;
+    float4 uv = float4(interp2(v0.uv0, v1.uv0, v2.uv0, bary.lambda), interp2(v0.uv1, v1.uv1, v2.uv1, bary.lambda));
+    float4 duvdx = float4(interp2(v0.uv0, v1.uv0, v2.uv0, bary.ddx), interp2(v0.uv1, v1.uv1, v2.uv1, bary.ddx)) * f.ambientGround.w;
+    float4 duvdy = float4(interp2(v0.uv0, v1.uv0, v2.uv0, bary.ddy), interp2(v0.uv1, v1.uv1, v2.uv1, bary.ddy)) * f.ambientGround.w;
     if (requestMetal)
         vtRequest(metal.tex[kTexMetalRough], metal.sampler[kTexMetalRough], matSlotUv(metal, kTexMetalRough, uv), matSlotDuv(metal, kTexMetalRough, duvdx), matSlotDuv(metal, kTexMetalRough, duvdy), p.feedback, p.stats, p.statsBase, false);
     [unroll] for (uint slot = 0; slot < 5; ++slot)

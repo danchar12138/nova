@@ -803,14 +803,18 @@ void applyMaterialExt(MaterialData m, float3 tangent, float3 bitangent, inout Su
     s.modelParams = m.modelParams;
 }
 
-float4 layerSample(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy)
+float4 layerSample(MaterialData m, uint slot, float4 uv, float4 duvdx, float4 duvdy)
 {
     return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
+}
+float4 layerSample(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy)
+{
+    return layerSample(m, slot, float4(uv, uv), float4(duvdx, duvdx), float4(duvdy, duvdy));
 }
 
 /// The per pixel modulation of the layer factors by the layer textures (glTF extension textures; channels at kTexCoat, kTexLayer, kTexSheen in common.slang).
 /// Call after applyMaterialExt; returns the transmission of the pixel (the caller assigns it where it sets `transmission`).
-float applyMaterialLayerTextures(MaterialData m, float2 uv, float2 duvdx, float2 duvdy, inout Surface s)
+float applyMaterialLayerTextures(MaterialData m, float4 uv, float4 duvdx, float4 duvdy, inout Surface s)
 {
     if (m.tex[kTexCoat] != kInvalid)
     {
@@ -833,6 +837,10 @@ float applyMaterialLayerTextures(MaterialData m, float2 uv, float2 duvdx, float2
         s.sheenRoughness *= h.a;
     }
     return transmission;
+}
+float applyMaterialLayerTextures(MaterialData m, float2 uv, float2 duvdx, float2 duvdy, inout Surface s)
+{
+    return applyMaterialLayerTextures(m, float4(uv, uv), float4(duvdx, duvdx), float4(duvdy, duvdy), s);
 }
 
 // Direction the image based lighting of the base specular lobe is sampled in: the mirror direction, bent toward the stretched axis for anisotropic

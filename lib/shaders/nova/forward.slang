@@ -95,6 +95,7 @@ struct VsOut
     float2 uv0 : TEXCOORD3;
     float2 uv1 : TEXCOORD4;
     float3 color : TEXCOORD5;
+    float4 tangent1 : TEXCOORD7;  // UV1 triangle frame, interpolated with the normal
     float4 prevClip : TEXCOORD6;   // the point's clip position in the previous frame (unjittered): the motion vector
 };
 
@@ -107,6 +108,7 @@ struct MaterialInput
     float4 tangent;        // world-space tangent (xyz) and handedness (w, 0 = none)
     float2 uv0;
     float2 uv1;
+    float4 tangent1;        // UV1 tangent and handedness, 0 when no independent frame is needed
     float3 color;          // interpolated vertex color (linear rgb, white without a `color` attribute); the engine's materials apply it when MaterialData.flags has kMatVertexColors
     float2 duvdx;          // screen-space derivatives of uv0
     float2 duvdy;
@@ -140,6 +142,21 @@ VsOut forwardVertex(ForwardParams fp, uint vertexId)
     o.tangent = float4(normalize(mul((float3x3)inst.world, v.tangent.xyz)), v.tangent.w);
     o.uv0 = v.uv0;
     o.uv1 = v.uv1;
+    o.tangent1 = float4(0);
+#ifdef NOVA_MATERIAL_UV1
+    MaterialData md = fp.materials[inst.material];
+    bool coatUv1 = matHasCoatNormal(md) && matUsesUv1(matCoatNormalData(md), kTexNormal);
+    if (matUsesUv1(md, kTexNormal) || matUsesUv1(md, kTexDetailNormal) || matUsesUv1(md, kTexHeight) || coatUv1) {
+        ByteAddressBuffer vb = rawBuffer(inst.vertexBuffer), ib = rawBuffer(inst.indexBuffer);
+        uint3 indices = ib.Load3((vertexId / 3u) * 12u);
+        Vertex a = loadVertex(vb, indices.x), b = loadVertex(vb, indices.y), c = loadVertex(vb, indices.z);
+        float3 e1 = mul((float3x3)inst.world, b.position - a.position), e2 = mul((float3x3)inst.world, c.position - a.position);
+        float3 n = all(o.normal == 0.0) ? normalize(cross(e1, e2)) : o.normal;
+        float3 t, bitangent;
+        matTriangleUvFrame(n, e1, e2, b.uv1 - a.uv1, c.uv1 - a.uv1, t, bitangent);
+        o.tangent1 = float4(t, dot(cross(n, t), bitangent) < 0.0 ? -1.0 : 1.0);
+    }
+#endif
     o.color = v.color.rgb;
     // Where this point was last frame: deformed (skinned / morphed) meshes keep last frame's deformed positions, the others only have the world matrix moving.
     float3 prevObject = v.position;
@@ -149,7 +166,7 @@ VsOut forwardVertex(ForwardParams fp, uint vertexId)
     return o;
 }
 
-float4 sampleSlotPsRaw(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)
+float4 sampleSlotPsRaw(MaterialData m, uint slot, float4 uv, float4 duvdx, float4 duvdy, float4 fallback)
 {
     if (m.tex[slot] == kInvalid)
         return fallback;
@@ -157,13 +174,21 @@ float4 sampleSlotPsRaw(MaterialData m, uint slot, float2 uv, float2 duvdx, float
         return vtSample(m.tex[slot], m.sampler[slot], matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
     return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
 }
-float4 sampleSlotPs(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)
+float4 sampleSlotPsRaw(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)
+{
+    return sampleSlotPsRaw(m, slot, float4(uv, uv), float4(duvdx, duvdx), float4(duvdy, duvdy), fallback);
+}
+float4 sampleSlotPs(MaterialData m, uint slot, float4 uv, float4 duvdx, float4 duvdy, float4 fallback)
 {
     float4 value = sampleSlotPsRaw(m, slot, uv, duvdx, duvdy, fallback);
     if (slot == kTexMetalRough && matUsesMetalOnly(m)) value.g = fallback.g;
     if (slot == kTexMetalRough && matUsesSeparateMetalness(m))
         value.b = sampleSlotPsRaw(matMetalnessData(m), slot, uv, duvdx, duvdy, fallback).b;
     return value;
+}
+float4 sampleSlotPs(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)
+{
+    return sampleSlotPs(m, slot, float4(uv, uv), float4(duvdx, duvdx), float4(duvdy, duvdy), fallback);
 }
 
 
@@ -174,8 +199,9 @@ struct StandardMaterial : IMaterial
     {
         MaterialData m = i.data;
         Surface s = defaultSurface();
-        float4 base = m.baseColor * sampleSlotPs(m, kTexBaseColor, i.uv0, i.duvdx, i.duvdy, float4(1, 1, 1, 1));
-        float4 mr = sampleSlotPs(m, kTexMetalRough, i.uv0, i.duvdx, i.duvdy, float4(1, 1, 1, 1));
+        float4 uvPair = float4(i.uv0, i.uv1), dxPair = float4(i.duvdx, ddx(i.uv1)), dyPair = float4(i.duvdy, ddy(i.uv1));
+        float4 base = m.baseColor * sampleSlotPs(m, kTexBaseColor, uvPair, dxPair, dyPair, float4(1, 1, 1, 1));
+        float4 mr = sampleSlotPs(m, kTexMetalRough, uvPair, dxPair, dyPair, float4(1, 1, 1, 1));
         float3 n = i.normal;
         if (m.tex[kTexNormal] != kInvalid || matHasCoatNormal(m))
         {
@@ -198,22 +224,32 @@ struct StandardMaterial : IMaterial
             }
             if (matHasCoatNormal(m))
             {
-                float3 texel = sampleSlotPs(matCoatNormalData(m), kTexNormal, i.uv0, i.duvdx, i.duvdy, float4(0.5, 0.5, 1, 1)).xyz;
-                s.coatNormal = coatFrameNormal(m, texel, t, b, n);
+                float3 texel = sampleSlotPs(matCoatNormalData(m), kTexNormal, uvPair, dxPair, dyPair, float4(0.5, 0.5, 1, 1)).xyz;
+                float3 coatT = t, coatB = b;
+                if (matUsesUv1(matCoatNormalData(m), kTexNormal)) {
+                    coatT = normalize(i.tangent1.xyz - n * dot(n, i.tangent1.xyz));
+                    coatB = cross(n, coatT) * i.tangent1.w;
+                }
+                s.coatNormal = coatFrameNormal(m, texel, coatT, coatB, n);
             }
             if (m.tex[kTexNormal] != kInvalid)
             {
-                float3 tn = matNormalFromSample(m, sampleSlotPs(m, kTexNormal, i.uv0, i.duvdx, i.duvdy, float4(0.5, 0.5, 1, 1)).xyz);
+                float3 tn = matNormalFromSample(m, sampleSlotPs(m, kTexNormal, uvPair, dxPair, dyPair, float4(0.5, 0.5, 1, 1)).xyz);
                 tn.xy *= matNormalScale(m);
-                n = normalize(t * tn.x + b * tn.y + n * tn.z);
+                float3 normalT = t, normalB = b;
+                if (matUsesUv1(m, kTexNormal)) {
+                    normalT = normalize(i.tangent1.xyz - n * dot(n, i.tangent1.xyz));
+                    normalB = cross(n, normalT) * i.tangent1.w;
+                }
+                n = normalize(normalT * tn.x + normalB * tn.y + n * tn.z);
             }
         }
         s.baseColor = base.rgb;
         s.metalness = saturate(m.metalness * mr.b);
         s.roughness = saturate(m.roughness * mr.g);
         s.normal = n;
-        s.occlusion = lerp(1.0, sampleSlotPs(m, kTexOcclusion, i.uv0, i.duvdx, i.duvdy, float4(1, 1, 1, 1)).r, m.occlusionStrength);
-        s.emission = m.emission.rgb * sampleSlotPs(m, kTexEmissive, i.uv0, i.duvdx, i.duvdy, float4(1, 1, 1, 1)).rgb;
+        s.occlusion = lerp(1.0, sampleSlotPs(m, kTexOcclusion, uvPair, dxPair, dyPair, float4(1, 1, 1, 1)).r, m.occlusionStrength);
+        s.emission = m.emission.rgb * sampleSlotPs(m, kTexEmissive, uvPair, dxPair, dyPair, float4(1, 1, 1, 1)).rgb;
         if ((m.flags & kMatVertexColors) != 0u)
         {
             if ((m.flags & 2u) != 0u)
@@ -237,7 +273,7 @@ struct StandardMaterial : IMaterial
             bb = cross(i.normal, tt);
         }
         applyMaterialExt(m, tt, bb, s);
-        applyMaterialLayerTextures(m, i.uv0, i.duvdx, i.duvdy, s);
+        applyMaterialLayerTextures(m, uvPair, dxPair, dyPair, s);
         return s;
     }
 };
@@ -302,6 +338,7 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
     mi.tangent = v.tangent;
     mi.uv0 = v.uv0;
     mi.uv1 = v.uv1;
+    mi.tangent1 = v.tangent1;
     mi.color = v.color;
     mi.duvdx = ddx(v.uv0);
     mi.duvdy = ddy(v.uv0);

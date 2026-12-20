@@ -5,7 +5,7 @@ import { SlangMaterial, type Material } from "../scene/material";
  * @example
  * const pipeline = createComputePipeline({ file: "material.slang", entry: "main", defines: [...BUILTIN_MATERIAL_DEFINES] });
  */
-export const BUILTIN_MATERIAL_DEFINES: readonly string[] = Object.freeze(["NOVA_NORMAL_SCALE_XY", "NOVA_INDEPENDENT_METALNESS_MAP", "NOVA_COAT_NORMAL"]);
+export const BUILTIN_MATERIAL_DEFINES: readonly string[] = Object.freeze(["NOVA_NORMAL_SCALE_XY", "NOVA_INDEPENDENT_METALNESS_MAP", "NOVA_COAT_NORMAL", "NOVA_MATERIAL_UV1"]);
 
 /** Assemble the scene's ray variant without compiling it. Tags are unitless, one-based and independent of draw order.
  * Use the same set for packing and shading. Numeric parameter changes do not change the variant.

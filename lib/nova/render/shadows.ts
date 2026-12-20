@@ -1,3 +1,4 @@
+import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // Cascaded shadow maps for the sun (a DirectionalLight with castShadow = true). The cascades split the camera frustum, each is
 // fitted with a stable bounding sphere and snapped to whole shadow texels so edges do not shimmer when the camera moves.
 // GPU layout of ShadowData: lib/shaders/nova/shadowdata.slang.
@@ -48,7 +49,7 @@ export class CascadedShadows {
     constructor() {
         this.buffer = createBuffer({ size: SHADOW_DATA_FLOATS * 4, stride: SHADOW_DATA_FLOATS * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova shadow data" });
         this.pipeline = createGraphicsPipeline({
-            file: "nova/shadow.slang", vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: [], depthFormat: "depth32float",
+            file: "nova/shadow.slang", defines: [...BUILTIN_MATERIAL_DEFINES], vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: [], depthFormat: "depth32float",
             cull: "none", depthTest: true, depthWrite: true, depthCompare: "less", instanceInput: true, name: "nova shadow",
         });
         this.buffer.write(this.data);

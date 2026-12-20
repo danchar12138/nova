@@ -163,6 +163,9 @@ MaterialData matMetalnessData(MaterialData m)
     m.sampler[kTexMetalRough] = view.Load(4);
     m.uvTransform[kTexMetalRough] = asfloat(view.Load4(8));
     m.uvRot[0][1] = asfloat(view.Load(24));
+#ifdef NOVA_MATERIAL_UV1
+    m.flags = (m.flags & ~(1u << (16u + kTexMetalRough))) | ((view.Load(28) & 1u) << (16u + kTexMetalRough));
+#endif
 #endif
     return m;
 }
@@ -183,6 +186,9 @@ MaterialData matCoatNormalData(MaterialData m)
     m.sampler[kTexNormal] = view.Load(4);
     m.uvTransform[kTexNormal] = asfloat(view.Load4(8));
     m.uvRot[0][2] = asfloat(view.Load(24));
+#ifdef NOVA_MATERIAL_UV1
+    m.flags = (m.flags & ~(1u << (16u + kTexNormal))) | ((view.Load(28) & 1u) << (16u + kTexNormal));
+#endif
 #endif
     return m;
 }
@@ -211,6 +217,52 @@ float2 matSlotDuv(MaterialData m, uint slot, float2 d)
     }
     return p;
 }
+// A float4 carries UV0 in xy and UV1 in zw. Legacy float2 helpers remain available to project shaders.
+bool matUsesUv1(MaterialData m, uint slot)
+{
+#ifdef NOVA_MATERIAL_UV1
+    return (m.flags & (1u << (16u + slot))) != 0u;
+#else
+    return false;
+#endif
+}
+float2 matUv(MaterialData m, uint slot, float4 uv) { return matUsesUv1(m, slot) ? uv.zw : uv.xy; }
+float2 matSlotUv(MaterialData m, uint slot, float4 uv) { return matSlotUv(m, slot, matUv(m, slot, uv)); }
+float2 matSlotDuv(MaterialData m, uint slot, float4 derivative) { return matSlotDuv(m, slot, matUv(m, slot, derivative)); }
+
+// Cotangent frame for an independently selected UV set, including mirrored parameterizations.
+void matUvFrame(float3 n, float3 e1, float3 e2, float2 d1, float2 d2, out float3 t, out float3 b)
+{
+    float uvScale = max(max(abs(d1.x), abs(d1.y)), max(abs(d2.x), abs(d2.y)));
+    float edgeScale = max(max(max(abs(e1.x), abs(e1.y)), abs(e1.z)), max(max(abs(e2.x), abs(e2.y)), abs(e2.z)));
+    if (uvScale > 0.0 && edgeScale > 0.0) {
+        d1 /= uvScale; d2 /= uvScale; e1 /= edgeScale; e2 /= edgeScale;
+        float det = d1.x * d2.y - d2.x * d1.y;
+        if (det != 0.0) {
+            float3 tr = (e1 * d2.y - e2 * d1.y) / det;
+            float3 br = (e2 * d1.x - e1 * d2.x) / det;
+            t = normalize(tr - n * dot(n, tr));
+            b = cross(n, t) * (dot(cross(n, t), br) < 0.0 ? -1.0 : 1.0);
+            if (all(isfinite(t)) && all(isfinite(b))) return;
+        }
+    }
+    t = normalize(abs(n.y) < 0.99 ? cross(float3(0, 1, 0), n) : cross(float3(1, 0, 0), n));
+    b = cross(n, t);
+}
+
+// Triangle equivalent of the ray hit's legacy UV0 frame for a second parameterization.
+void matTriangleUvFrame(float3 n, float3 e1, float3 e2, float2 d1, float2 d2, out float3 t, out float3 b)
+{
+    float det = d1.x * d2.y - d2.x * d1.y;
+    float r = abs(det) > 1e-12 ? 1.0 / det : 0.0;
+    float3 tr = (e1 * d2.y - e2 * d1.y) * r;
+    float3 br = (e2 * d1.x - e1 * d2.x) * r;
+    t = normalize(tr - n * dot(n, tr));
+    b = normalize(br - n * dot(n, br) - t * dot(t, br));
+    if (!all(isfinite(t)) || !all(isfinite(b)))
+        matUvFrame(n, e1, e2, float2(1, 0), float2(0, 1), t, b);
+}
+
 static const uint kMatVertexColors = 4u;
 static const uint kMatCoatNormalRG = 256u; // independent BC5 decoding for the clear coat
 static const uint kMatNormalRG = 8u;   // the normal map is BC5: only x and y are stored, z is rebuilt

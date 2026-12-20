@@ -189,9 +189,9 @@ export class GLTFLoader {
             if (!slot) return null;
             const base = textures[slot.texture];
             const [sx, sy, ox, oy] = slot.uv;
-            if (sx === 1 && sy === 1 && ox === 0 && oy === 0 && !slot.rotation) return base;
+            if (sx === 1 && sy === 1 && ox === 0 && oy === 0 && !slot.rotation && slot.texCoord === 0) return base;
             const t = base.clone();
-            t.repeat = [sx, sy]; t.offset = [ox, oy];
+            t.repeat = [sx, sy]; t.offset = [ox, oy]; t.channel = slot.texCoord;
             if (slot.rotation) t.rotation = slot.rotation;
             return t;
         };

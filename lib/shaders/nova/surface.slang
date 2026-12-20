@@ -40,7 +40,7 @@ Barycentrics computeBarycentrics(float4 c0, float4 c1, float4 c2, float2 pixelNd
 float3 interp3(float3 a, float3 b, float3 c, float3 lambda) { return a * lambda.x + b * lambda.y + c * lambda.z; }
 float2 interp2(float2 a, float2 b, float2 c, float3 lambda) { return a * lambda.x + b * lambda.y + c * lambda.z; }
 
-float4 sampleSlotRaw(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)
+float4 sampleSlotRaw(MaterialData m, uint slot, float4 uv, float4 duvdx, float4 duvdy, float4 fallback)
 {
     if (m.tex[slot] == kInvalid)
         return fallback;
@@ -48,13 +48,21 @@ float4 sampleSlotRaw(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 
         return vtSample(m.tex[slot], m.sampler[slot], matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
     return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));
 }
-float4 sampleSlot(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)
+float4 sampleSlotRaw(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)
+{
+    return sampleSlotRaw(m, slot, float4(uv, uv), float4(duvdx, duvdx), float4(duvdy, duvdy), fallback);
+}
+float4 sampleSlot(MaterialData m, uint slot, float4 uv, float4 duvdx, float4 duvdy, float4 fallback)
 {
     float4 value = sampleSlotRaw(m, slot, uv, duvdx, duvdy, fallback);
     if (slot == kTexMetalRough && matUsesMetalOnly(m)) value.g = fallback.g;
     if (slot == kTexMetalRough && matUsesSeparateMetalness(m))
         value.b = sampleSlotRaw(matMetalnessData(m), slot, uv, duvdx, duvdy, fallback).b;
     return value;
+}
+float4 sampleSlot(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)
+{
+    return sampleSlot(m, slot, float4(uv, uv), float4(duvdx, duvdx), float4(duvdy, duvdy), fallback);
 }
 
 
@@ -145,6 +153,9 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     float2 uv = interp2(v0.uv0, v1.uv0, v2.uv0, bary.lambda);
     float2 duvdx = interp2(v0.uv0, v1.uv0, v2.uv0, bary.ddx);
     float2 duvdy = interp2(v0.uv0, v1.uv0, v2.uv0, bary.ddy);
+    float2 uv1 = interp2(v0.uv1, v1.uv1, v2.uv1, bary.lambda);
+    float2 dx1 = interp2(v0.uv1, v1.uv1, v2.uv1, bary.ddx);
+    float2 dy1 = interp2(v0.uv1, v1.uv1, v2.uv1, bary.ddy);
     // Upscalers want textures sampled as if rendering at display resolution (mip bias log2(render / display)).
     float lodScale = f.ambientGround.w;
 
@@ -191,7 +202,13 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
         }
         float3 viewTS = float3(dot(viewDir, t), dot(viewDir, bt), dot(viewDir, n));
         if (m.tex[kTexHeight] != kInvalid && m.detail.x != 0.0)
-            uv = matParallaxUv(m, uv, duvdx * lodScale, duvdy * lodScale, viewTS);
+        {
+            if (matUsesUv1(m, kTexHeight)) {
+                float3 heightT, heightB;
+                matUvFrame(n, dpdx, dpdy, dx1, dy1, heightT, heightB);
+                uv1 = matParallaxUv(m, uv1, dx1 * lodScale, dy1 * lodScale, float3(dot(viewDir, heightT), dot(viewDir, heightB), dot(viewDir, n)));
+            } else uv = matParallaxUv(m, uv, duvdx * lodScale, duvdy * lodScale, viewTS);
+        }
         if (isEyeModel(m.model))
         {
             eyeOffset = uv - float2(0.5, 0.5);
@@ -199,17 +216,20 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
             uv = matEyeUv(m, uv, viewTS);
         }
     }
+    float4 uvPair = float4(uv, uv1);
+    float4 dxPair = float4(duvdx, dx1) * lodScale;
+    float4 dyPair = float4(duvdy, dy1) * lodScale;
     float4 baseSample;
 #ifdef NOVA_ANTITILE
     if ((m.flags & kMatAntiTile) != 0u)
-        baseSample = antiTileAlbedo(m, uv, duvdx * lodScale, duvdy * lodScale, false);
+        baseSample = antiTileAlbedo(m, matUv(m, kTexBaseColor, uvPair), matUv(m, kTexBaseColor, dxPair), matUv(m, kTexBaseColor, dyPair), false);
     else
 #endif
-        baseSample = sampleSlot(m, kTexBaseColor, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
+        baseSample = sampleSlot(m, kTexBaseColor, uvPair, dxPair, dyPair, float4(1, 1, 1, 1));
     float4 base = m.baseColor * baseSample;
-    float4 mr = sampleSlot(m, kTexMetalRough, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1));
-    float occlusion = lerp(1.0, sampleSlot(m, kTexOcclusion, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1)).r, m.occlusionStrength);
-    float3 emission = m.emission.rgb * sampleSlot(m, kTexEmissive, uv, duvdx * lodScale, duvdy * lodScale, float4(1, 1, 1, 1)).rgb;
+    float4 mr = sampleSlot(m, kTexMetalRough, uvPair, dxPair, dyPair, float4(1, 1, 1, 1));
+    float occlusion = lerp(1.0, sampleSlot(m, kTexOcclusion, uvPair, dxPair, dyPair, float4(1, 1, 1, 1)).r, m.occlusionStrength);
+    float3 emission = m.emission.rgb * sampleSlot(m, kTexEmissive, uvPair, dxPair, dyPair, float4(1, 1, 1, 1)).rgb;
     if ((m.flags & kMatVertexColors) != 0u)
     {
         // Vertex colors (Material.vertexColors) multiply the base color; unlit materials carry their color in the emission.
@@ -221,17 +241,27 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     }
 
     float3 frameNormal = n;
+    float3 normalT = t, normalB = bt;
+    if (matUsesUv1(m, kTexNormal))
+        matUvFrame(n, dpdx, dpdy, dxPair.zw, dyPair.zw, normalT, normalB);
     if (m.tex[kTexNormal] != kInvalid || m.tex[kTexDetailNormal] != kInvalid)
     {
         float3 tn = float3(0, 0, 1);
         if (m.tex[kTexNormal] != kInvalid)
         {
-            tn = matNormalFromSample(m, sampleSlot(m, kTexNormal, uv, duvdx * lodScale, duvdy * lodScale, float4(0.5, 0.5, 1, 1)).xyz);
+            tn = matNormalFromSample(m, sampleSlot(m, kTexNormal, uvPair, dxPair, dyPair, float4(0.5, 0.5, 1, 1)).xyz);
             tn.xy *= matNormalScale(m);
         }
-        if (m.tex[kTexDetailNormal] != kInvalid)
-            tn = matDetailNormal(m, uv, duvdx * lodScale, duvdy * lodScale, normalize(tn));
-        n = normalize(t * tn.x + bt * tn.y + n * tn.z);
+        tn = normalize(tn);
+        float3 mapped = normalT * tn.x + normalB * tn.y + n * tn.z;
+        if (m.tex[kTexDetailNormal] != kInvalid) {
+            float3 detailT = t, detailB = bt;
+            if (matUsesUv1(m, kTexDetailNormal))
+                matUvFrame(n, dpdx, dpdy, dxPair.zw, dyPair.zw, detailT, detailB);
+            float3 detail = matDetailSample(m, matUv(m, kTexDetailNormal, uvPair), matUv(m, kTexDetailNormal, dxPair), matUv(m, kTexDetailNormal, dyPair));
+            mapped += (detailT * detail.x + detailB * detail.y) * m.detail.y;
+        }
+        n = normalize(mapped);
     }
 
     float roughness = saturate(m.roughness * mr.g);
@@ -251,8 +281,11 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     o.s.normal = n;
     if (matHasCoatNormal(m))
     {
-        float3 texel = sampleSlot(matCoatNormalData(m), kTexNormal, uv, duvdx * lodScale, duvdy * lodScale, float4(0.5, 0.5, 1, 1)).xyz;
-        o.s.coatNormal = coatFrameNormal(m, texel, t, bt, frameNormal);
+        float3 texel = sampleSlot(matCoatNormalData(m), kTexNormal, uvPair, dxPair, dyPair, float4(0.5, 0.5, 1, 1)).xyz;
+        float3 coatT = t, coatB = bt;
+        if (matUsesUv1(matCoatNormalData(m), kTexNormal))
+            matUvFrame(frameNormal, dpdx, dpdy, dxPair.zw, dyPair.zw, coatT, coatB);
+        o.s.coatNormal = coatFrameNormal(m, texel, coatT, coatB, frameNormal);
     }
     o.s.geometricNormal = geometricNormal;
     o.s.occlusion = occlusion;
@@ -269,7 +302,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
         o.s.eyeInfo = float4(eyeOffset, eyeHanded, 0);
     if (isHairModel(m.model))
         o.s.modelParams.w = interp2(v0.uv1, v1.uv1, v2.uv1, bary.lambda).x;   // the fibre radius (HairStrands writes it into uv1.x)
-    float layerTransmission = applyMaterialLayerTextures(m, uv, duvdx * lodScale, duvdy * lodScale, o.s);
+    float layerTransmission = applyMaterialLayerTextures(m, uvPair, dxPair, dyPair, o.s);
     if ((m.flags & 2u) == 0)
         applyWeather(f.weather, position, o.s);
     o.s.transmission = layerTransmission;

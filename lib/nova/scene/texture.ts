@@ -56,7 +56,14 @@ export class Texture {
     offset: [number, number] = [0, 0];
     rotation = 0;
     repeat: [number, number] = [1, 1];
-    /** Which UV set to read (0 or 1). */
+    /** Which geometry UV set to read, 0 for "uv" or 1 for "uv1". Unitless, validated when packing a material.
+     * Use the compile-time NOVA_MATERIAL_UV1 feature in project pipelines via BUILTIN_MATERIAL_DEFINES.
+     * After changing a material's texture configuration at runtime, mark the material.needsUpdate.
+     * @example
+     * texture.channel = 1;
+     * material.aoMap = texture;
+     * material.needsUpdate = true;
+     */
     channel = 0;
     /** Path of the source file when loaded from disk. */
     source = "";

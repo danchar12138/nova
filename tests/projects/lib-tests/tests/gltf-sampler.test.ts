@@ -113,3 +113,23 @@ it("GLTFLoader sampler > keeps valid packed channels when another channel has an
     expect(material.clearcoatNormalMap).toBe(null);
     expect(material.sheenMap !== null).toBe(true);
 });
+
+
+it("GLTFLoader UV > preserves texCoord and the texture transform override per material slot", async () => {
+    const source = JSON.parse(readText("assets/ext-textures.gltf"));
+    source.materials = [{ pbrMetallicRoughness: { baseColorTexture: { index: 0, texCoord: 1 } }, emissiveTexture: { index: 0, texCoord: 0 } }];
+    for (const override of [null, 0, 1]) {
+        const info = source.materials[0].pbrMetallicRoughness.baseColorTexture;
+        if (override !== null) info.extensions = { KHR_texture_transform: { texCoord: override, offset: [0.125, 0.25] } };
+        const file = `.nova/uv-import-${override}.gltf`; writeFile(file, JSON.stringify(source));
+        const result = await new GLTFLoader().loadAsync(file);
+        let mesh: Mesh | undefined; result.scene.traverse(o => { if (o instanceof Mesh) mesh = o; });
+        if (!mesh) throw new Error("fixture has no mesh");
+        const material = mesh.material as MeshPhysicalMaterial;
+        expect(material.map!.channel).toBe(override ?? 1);
+        expect(material.emissiveMap!.channel).toBe(0);
+        expect(material.map === material.emissiveMap).toBe(false);
+        expect(material.map!.clone().channel).toBe(override ?? 1);
+        expect(material.map!.offset).toEqual(override === null ? [0,0] : [0.125,0.25]);
+    }
+});

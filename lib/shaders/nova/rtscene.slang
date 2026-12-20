@@ -75,7 +75,7 @@ Triangle loadTriangle(InstanceData inst, uint prim)
     return t;
 }
 
-float4 sampleSlot0Raw(MaterialData m, uint slot, float2 uv, float4 fallback)
+float4 sampleSlot0Raw(MaterialData m, uint slot, float4 uv, float4 fallback)
 {
     if (m.tex[slot] == kInvalid)
         return fallback;
@@ -83,13 +83,21 @@ float4 sampleSlot0Raw(MaterialData m, uint slot, float2 uv, float4 fallback)
         return vtSample(m.tex[slot], m.sampler[slot], matSlotUv(m, slot, uv), float2(0, 0), float2(0, 0));
     return texture2D(m.tex[slot]).SampleLevel(samplerState(m.sampler[slot]), matSlotUv(m, slot, uv), 0.0);
 }
-float4 sampleSlot0(MaterialData m, uint slot, float2 uv, float4 fallback)
+float4 sampleSlot0Raw(MaterialData m, uint slot, float2 uv, float4 fallback)
+{
+    return sampleSlot0Raw(m, slot, float4(uv, uv), fallback);
+}
+float4 sampleSlot0(MaterialData m, uint slot, float4 uv, float4 fallback)
 {
     float4 value = sampleSlot0Raw(m, slot, uv, fallback);
     if (slot == kTexMetalRough && matUsesMetalOnly(m)) value.g = fallback.g;
     if (slot == kTexMetalRough && matUsesSeparateMetalness(m))
         value.b = sampleSlot0Raw(matMetalnessData(m), slot, uv, fallback).b;
     return value;
+}
+float4 sampleSlot0(MaterialData m, uint slot, float2 uv, float4 fallback)
+{
+    return sampleSlot0(m, slot, float4(uv, uv), fallback);
 }
 
 
@@ -102,7 +110,8 @@ float hitOpacity(RtScene sc, uint instance, uint prim, float2 b12)
     Triangle t = loadTriangle(inst, prim);
     float3 lambda = float3(1.0 - b12.x - b12.y, b12.x, b12.y);
     float2 uv = t.v0.uv0 * lambda.x + t.v1.uv0 * lambda.y + t.v2.uv0 * lambda.z;
-    return m.baseColor.a * sampleSlot0(m, kTexBaseColor, uv, float4(1, 1, 1, 1)).a;
+    float2 uv1 = t.v0.uv1 * lambda.x + t.v1.uv1 * lambda.y + t.v2.uv1 * lambda.z;
+    return m.baseColor.a * sampleSlot0(m, kTexBaseColor, float4(uv, uv1), float4(1, 1, 1, 1)).a;
 }
 
 // Alpha tested and blended candidates: decide whether the candidate triangle counts as a hit.
@@ -232,6 +241,7 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     h.position = t.w0 * lambda.x + t.w1 * lambda.y + t.w2 * lambda.z;
 #endif
     float2 uv = t.v0.uv0 * lambda.x + t.v1.uv0 * lambda.y + t.v2.uv0 * lambda.z;
+    float2 uv1 = t.v0.uv1 * lambda.x + t.v1.uv1 * lambda.y + t.v2.uv1 * lambda.z;
     float3x3 normalMatrix = float3x3(inst.normalRow0.xyz, inst.normalRow1.xyz, inst.normalRow2.xyz);
     float3 nObject = t.v0.normal * lambda.x + t.v1.normal * lambda.y + t.v2.normal * lambda.z;
     float3 geometric = normalize(cross(t.w1 - t.w0, t.w2 - t.w0));
@@ -285,7 +295,13 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
         }
         float3 viewTS = float3(dot(-rayDir, tangent), dot(-rayDir, bitangent), dot(-rayDir, n));
         if (m.tex[kTexHeight] != kInvalid && m.detail.x != 0.0)
-            uv = matParallaxUv(m, uv, float2(0, 0), float2(0, 0), viewTS);
+        {
+            if (matUsesUv1(m, kTexHeight)) {
+                float3 heightT, heightB;
+                matTriangleUvFrame(n, t.w1 - t.w0, t.w2 - t.w0, t.v1.uv1 - t.v0.uv1, t.v2.uv1 - t.v0.uv1, heightT, heightB);
+                uv1 = matParallaxUv(m, uv1, float2(0), float2(0), float3(dot(-rayDir, heightT), dot(-rayDir, heightB), dot(-rayDir, n)));
+            } else uv = matParallaxUv(m, uv, float2(0), float2(0), viewTS);
+        }
         if (isEyeModel(m.model))
         {
             eyeOffset = uv - float2(0.5, 0.5);
@@ -294,17 +310,18 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
         }
     }
 
+    float4 uvPair = float4(uv, uv1);
     float4 baseSample;
 #ifdef NOVA_ANTITILE
     if ((m.flags & kMatAntiTile) != 0u)
-        baseSample = antiTileAlbedo(m, uv, float2(0, 0), float2(0, 0), true);
+        baseSample = antiTileAlbedo(m, matUv(m, kTexBaseColor, uvPair), float2(0, 0), float2(0, 0), true);
     else
 #endif
-        baseSample = sampleSlot0(m, kTexBaseColor, uv, float4(1, 1, 1, 1));
+        baseSample = sampleSlot0(m, kTexBaseColor, uvPair, float4(1, 1, 1, 1));
     float4 base = m.baseColor * baseSample;
-    float4 mr = sampleSlot0(m, kTexMetalRough, uv, float4(1, 1, 1, 1));
-    float occlusion = lerp(1.0, sampleSlot0(m, kTexOcclusion, uv, float4(1, 1, 1, 1)).r, m.occlusionStrength);
-    float3 emission = m.emission.rgb * sampleSlot0(m, kTexEmissive, uv, float4(1, 1, 1, 1)).rgb;
+    float4 mr = sampleSlot0(m, kTexMetalRough, uvPair, float4(1, 1, 1, 1));
+    float occlusion = lerp(1.0, sampleSlot0(m, kTexOcclusion, uvPair, float4(1, 1, 1, 1)).r, m.occlusionStrength);
+    float3 emission = m.emission.rgb * sampleSlot0(m, kTexEmissive, uvPair, float4(1, 1, 1, 1)).rgb;
     if ((m.flags & kMatVertexColors) != 0u)
     {
         float3 vc = t.v0.color.rgb * lambda.x + t.v1.color.rgb * lambda.y + t.v2.color.rgb * lambda.z;
@@ -315,17 +332,27 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     }
 
     float3 frameNormal = n;
+    float3 normalT = tangent, normalB = bitangent;
+    if (matUsesUv1(m, kTexNormal))
+        matTriangleUvFrame(n, t.w1 - t.w0, t.w2 - t.w0, t.v1.uv1 - t.v0.uv1, t.v2.uv1 - t.v0.uv1, normalT, normalB);
     if (m.tex[kTexNormal] != kInvalid || m.tex[kTexDetailNormal] != kInvalid)
     {
         float3 tn = float3(0, 0, 1);
         if (m.tex[kTexNormal] != kInvalid)
         {
-            tn = matNormalFromSample(m, sampleSlot0(m, kTexNormal, uv, float4(0.5, 0.5, 1, 1)).xyz);
+            tn = matNormalFromSample(m, sampleSlot0(m, kTexNormal, uvPair, float4(0.5, 0.5, 1, 1)).xyz);
             tn.xy *= matNormalScale(m);
         }
-        if (m.tex[kTexDetailNormal] != kInvalid)
-            tn = matDetailNormal(m, uv, float2(0, 0), float2(0, 0), normalize(tn));
-        n = normalize(tangent * tn.x + bitangent * tn.y + n * tn.z);
+        tn = normalize(tn);
+        float3 mapped = normalT * tn.x + normalB * tn.y + n * tn.z;
+        if (m.tex[kTexDetailNormal] != kInvalid) {
+            float3 detailT = tangent, detailB = bitangent;
+            if (matUsesUv1(m, kTexDetailNormal))
+                matTriangleUvFrame(n, t.w1 - t.w0, t.w2 - t.w0, t.v1.uv1 - t.v0.uv1, t.v2.uv1 - t.v0.uv1, detailT, detailB);
+            float3 detail = matDetailSample(m, matUv(m, kTexDetailNormal, uvPair), float2(0), float2(0));
+            mapped += (detailT * detail.x + detailB * detail.y) * m.detail.y;
+        }
+        n = normalize(mapped);
     }
 
     h.unlit = (m.flags & 2u) != 0;
@@ -336,8 +363,11 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     h.s.normal = n;
     if (matHasCoatNormal(m))
     {
-        float3 texel = sampleSlot0(matCoatNormalData(m), kTexNormal, uv, float4(0.5, 0.5, 1, 1)).xyz;
-        h.s.coatNormal = coatFrameNormal(m, texel, tangent, bitangent, frameNormal);
+        float3 texel = sampleSlot0(matCoatNormalData(m), kTexNormal, uvPair, float4(0.5, 0.5, 1, 1)).xyz;
+        float3 coatT = tangent, coatB = bitangent;
+        if (matUsesUv1(matCoatNormalData(m), kTexNormal))
+            matTriangleUvFrame(frameNormal, t.w1 - t.w0, t.w2 - t.w0, t.v1.uv1 - t.v0.uv1, t.v2.uv1 - t.v0.uv1, coatT, coatB);
+        h.s.coatNormal = coatFrameNormal(m, texel, coatT, coatB, frameNormal);
     }
     h.s.geometricNormal = geometric;
     h.s.occlusion = occlusion;
@@ -351,7 +381,7 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     applyAutomaticDetail(m, h.position, hit.t * 0.001, h.s);
     applyInstanceTint(inst, m, h.s);
     applyGroundContact(inst, m, h.position.y, h.s);
-    float layerTransmission = applyMaterialLayerTextures(m, uv, float2(0, 0), float2(0, 0), h.s);
+    float layerTransmission = applyMaterialLayerTextures(m, uvPair, float4(0), float4(0), h.s);
     if (!h.unlit)
         applyWeather(float4(float(sc.env[0].weather & 0xffffu) / 65535.0, float(sc.env[0].weather >> 16) / 65535.0, 0, 0), h.position, h.s);
     h.s.transmission = layerTransmission;

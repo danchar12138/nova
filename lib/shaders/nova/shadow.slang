@@ -15,7 +15,7 @@ ConstantBuffer<Params> p : register(b0);
 struct VsOut
 {
     float4 position : SV_Position;
-    float2 uv : TEXCOORD0;
+    float4 uv : TEXCOORD0;
     nointerpolation uint instance : TEXCOORD1;
 };
 
@@ -28,7 +28,7 @@ VsOut vsMain(uint vertexId : SV_VertexID, uint instance : INSTANCE)
     ShadowData s = p.shadow[0];
     VsOut o;
     o.position = mul(s.viewProj[p.cascade], mul(inst.world, float4(v.position, 1.0)));
-    o.uv = v.uv0;
+    o.uv = float4(v.uv0, v.uv1);
     o.instance = instance;
     return o;
 }

@@ -93,3 +93,9 @@ GpuTexture.write 可上传三维 mip 的全部深度片，切片按行距乘本�
 minFilter 的 9728、9729 分别为最近点和线性 texel 过滤，均只保存基级。9984、9985、9986、9987 分别为最近点/最近 mip、线性/最近 mip、最近点/线性 mip、线性/线性 mip，均保存完整链。magFilter 独立保存，省略字段沿用全线性默认。GLTFLoader 禁止对烘焙纹理再次自动生成 mip。格式版本在 v3.8.1 升至 8，旧缓存重烘一次。
 
 扩展贴图组合同时比较实际采样器设置，不兼容时给出诊断。独立清漆法线已有单独槽位，参见 ADR 0104。v3.8.1 对无效 sampler 索引、错误表项及非法过滤与地址数值给出 bad-texture，拒绝错误贴图并保留其他有效贴图。仅省略 sampler 才使用默认值。扩展打包先排除无效采样读取，再选择兼容通道。详见 [ADR 0109](../decisions/0109-gltf-sampler-import.md)。
+
+### 按材质槽选择 UV（v3.9）
+
+GLTFLoader 将烘焙的 texCoord 恢复到 Texture.channel，KHR_texture_transform 的 texCoord 可覆盖原值。不同材质槽独立保存，clone 保留。普通几何的 uv 与 uv1 分别对应 0 和 1，非法值在材质打包时失败。新增 NOVA_MATERIAL_UV1 变体，项目管线可使用公共 BUILTIN_MATERIAL_DEFINES。更新配置后沿用 material.needsUpdate 刷新。实现和范围见 [ADR 0112](../decisions/0112-independent-material-uv-sets.md)。
+
+透明裁切、太阳阴影、光栅与射线表面使用同一选择。基底法线与独立清漆法线各自使用对应 UV 的切线。射线仍无自动纹理 LOD，虚拟几何格式仍仅携带 UV0，不能把普通几何的双 UV 通过结论外推到该格式。

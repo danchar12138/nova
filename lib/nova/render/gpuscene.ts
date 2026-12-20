@@ -230,15 +230,21 @@ export class GpuSceneResources {
         return gpu;
     }
 
+    private validateUvChannel(texture: Texture): void {
+        if (texture.channel !== 0 && texture.channel !== 1)
+            throw new NovaError("NV-RENDER-0001", `texture.channel must be 0 or 1, got ${texture.channel}`);
+    }
+
     // One 32-byte bindless view per extra texture, shared across materials and layer uses.
     private textureView(texture: Texture): number {
+        this.validateUvChannel(texture);
         const virt = isVirtualTexture(texture) ? VirtualTextureSystem.of(texture).slotWord(texture) : null;
         const gpu = virt === null ? this.getTexture(texture) : null;
         if (virt !== null) this.hasVirtualSlots = true;
         const words = new Uint32Array(8), floats = new Float32Array(words.buffer);
         words[0] = virt !== null ? virt : gpu ? gpu.srvIndex : INVALID;
         words[1] = virt !== null ? VirtualTextureSystem.of(texture as VirtualTexture).tableIndex : gpu ? this.getSampler(texture).index : 0;
-        floats.set([...texture.repeat, ...texture.offset], 2); floats[6] = texture.rotation;
+        floats.set([...texture.repeat, ...texture.offset], 2); floats[6] = texture.rotation; words[7] = texture.channel;
         let entry = this.textureViews.get(texture.id);
         if (!entry) {
             entry = { gpu: createBuffer({ size: 32, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `material view ${texture.id}` }), words: new Uint32Array(0) };
@@ -365,6 +371,12 @@ export class GpuSceneResources {
                 flags |= 32;   // kMatAntiTile
                 this.hasAntiTile = true;
             }
+        }
+        for (let slot = 0; slot < TEX_SLOTS; slot++) {
+            const texture = slots[slot];
+            if (!texture) continue;
+            this.validateUvChannel(texture);
+            if (texture.channel === 1) flags |= 1 << (16 + slot);
         }
         out.set(base, f);
         out.set([...emission, rayProgram], f + 4);

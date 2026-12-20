@@ -50,11 +50,17 @@ float2 matEyeUv(MaterialData m, float2 uv, float3 viewTS)
     return uv + shift * irisMask;
 }
 
+float3 matDetailSample(MaterialData m, float2 uv, float2 dx, float2 dy)
+{
+    float2 coordinate = matSlotUv(m, kTexDetailNormal, uv) * m.detail.z;
+    return texture2D(m.tex[kTexDetailNormal]).SampleGrad(samplerState(m.sampler[kTexDetailNormal]), coordinate,
+        matSlotDuv(m, kTexDetailNormal, dx) * m.detail.z, matSlotDuv(m, kTexDetailNormal, dy) * m.detail.z).xyz * 2.0 - 1.0;
+}
+
 /// Detail normal map (UDN blend): the tiled detail normal's xy bend the surface normal `nTangent` (tangent space).
 float3 matDetailNormal(MaterialData m, float2 uv, float2 duvdx, float2 duvdy, float3 nTangent)
 {
-    float2 duv = uv * m.detail.z;
-    float3 d = texture2D(m.tex[kTexDetailNormal]).SampleGrad(samplerState(m.sampler[kTexDetailNormal]), duv, duvdx * m.detail.z, duvdy * m.detail.z).xyz * 2.0 - 1.0;
+    float3 d = matDetailSample(m, uv, duvdx, duvdy);
     return normalize(float3(nTangent.xy + d.xy * m.detail.y, nTangent.z));
 }
 

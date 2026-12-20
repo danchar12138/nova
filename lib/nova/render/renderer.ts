@@ -1012,7 +1012,7 @@ export class Renderer {
     private createPipelines(): void {
         this.visibilityPipeline = createGraphicsPipeline({
             file: "nova/visibility.slang", vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: ["rg32uint"], depthFormat: "depth32float",
-            cull: "none", depthTest: true, depthWrite: true, depthCompare: "greater", instanceInput: true, name: "nova visibility",
+            cull: "none", depthTest: true, depthWrite: true, depthCompare: "greater", instanceInput: true, name: "nova visibility", defines: [...BUILTIN_MATERIAL_DEFINES],
         });
         this.resolvePipelines.clear();
         this.tonemapPipeline = createComputePipeline({ file: "nova/tonemap.slang", entry: "main", name: "nova tonemap",
