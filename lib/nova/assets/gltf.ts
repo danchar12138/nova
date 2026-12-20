@@ -46,7 +46,7 @@ interface BakedMaterial {
 }
 interface BakedTexture {
     name: string; width: number; height: number; mips: number; srgb: boolean; offset: number; size: number; format?: "rgba8" | "bc7" | "bc5" | "bc4";
-    wrapS: "repeat" | "clamp" | "mirror"; wrapT: "repeat" | "clamp" | "mirror"; magFilter: "nearest" | "linear";
+    wrapS: "repeat" | "clamp" | "mirror"; wrapT: "repeat" | "clamp" | "mirror"; magFilter: "nearest" | "linear"; minFilter?: "nearest" | "linear"; mipFilter?: "nearest" | "linear";
 }
 interface BakedNode {
     name: string; parent: number; mesh: number; matrix?: number[]; translation?: number[]; rotation?: number[]; scale?: number[]; light?: number; skin?: number;
@@ -179,6 +179,8 @@ export class GLTFLoader {
             tex.mipLevels = t.mips;
             tex.colorSpace = t.srgb ? "srgb" : "linear";
             tex.wrapS = t.wrapS; tex.wrapT = t.wrapT; tex.magFilter = t.magFilter;
+            tex.minFilter = t.minFilter ?? "linear"; tex.mipFilter = t.mipFilter ?? "linear";
+            tex.generateMipmaps = false;
             tex.source = url;
             tex.needsUpdate = true;
             return tex;

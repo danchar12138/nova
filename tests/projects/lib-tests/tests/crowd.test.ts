@@ -15,6 +15,7 @@ describe("Crowd.setVelocity", () => {
         crowd.setVelocity(a, [3, 0, 0]);
         for (let i = 0; i < 60; i++) crowd.update(1 / 60);
         const s = crowd.agent(a);
+        if (!s.position) throw new Error("crowd agent has no position");
         expect(s.position[0]).toBeGreaterThan(1.5);
         expect(Math.abs(s.position[2])).toBeLessThan(0.3);
         expect(s.target).toBe("velocity");

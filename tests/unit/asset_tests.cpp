@@ -370,5 +370,35 @@ TEST_CASE("cooking a glTF compresses its large textures and the cook key follows
     asset::CookOptions a, b;
     b.compressTextures = false;
     CHECK(asset::hashSourceFiles(source, a) != asset::hashSourceFiles(source, b));
+    nlohmann::json authored;
+    { std::ifstream file(source); file >> authored; }
+    for (int filter : {9728, 9729, 9984, 9985, 9986, 9987}) {
+        authored["samplers"] = {{{"minFilter", filter}, {"magFilter", 9728}, {"wrapS", 33071}, {"wrapT", 33648}}};
+        authored["textures"][0]["sampler"] = 0;
+        { std::ofstream file(source); file << authored.dump(); }
+        for (bool compress : {false, true}) {
+            asset::CookOptions options;
+            options.compressTextures = compress;
+            const auto out = dir / "sampler.nbake";
+            REQUIRE(asset::cookGltf(source, out, options).ok());
+            std::ifstream file(out, std::ios::binary);
+            const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+            uint32_t jsonBytes = 0;
+            std::memcpy(&jsonBytes, bytes.data() + 4, 4);
+            const auto header = nlohmann::json::parse(bytes.substr(12, jsonBytes));
+            REQUIRE(header["textures"].size() == 2);
+            for (const auto& texture : header["textures"]) {
+                const bool mips = filter != 9728 && filter != 9729;
+                CHECK(texture["mips"] == (mips ? 9 : 1));
+                CHECK(texture["minFilter"] == (filter == 9728 || filter == 9984 || filter == 9986 ? "nearest" : "linear"));
+                CHECK(texture["mipFilter"] == (filter == 9984 || filter == 9985 ? "nearest" : "linear"));
+                CHECK(texture["magFilter"] == "nearest");
+                CHECK(texture["wrapS"] == "clamp");
+                CHECK(texture["wrapT"] == "mirror");
+                const uint64_t expected = compress ? asset::bcChainBytes(asset::BcFormat::Bc7, 256, 256, mips ? 9 : 1) : (mips ? 349524u : 262144u);
+                CHECK(texture["size"] == expected);
+            }
+        }
+    }
     fs::remove_all(dir);
 }

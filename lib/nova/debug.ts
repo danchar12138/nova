@@ -2,7 +2,7 @@
 // state hashes for determinism checks, and the dispatcher behind `nova ctl`.
 //
 //   import { param, debugScene, registerState } from "nova";
-//   const speed = param("player.speed", 4, { min: 0, max: 20, description: "metres per second" });
+//   const speed = param<number>("player.speed", 4, { min: 0, max: 20, description: "metres per second" });
 //   debugScene.register({ name: "player", type: "Mesh", tags: ["hero"], state: () => ({ x: player.x, y: player.y }) });
 //   registerState("player", () => ({ x: player.x, y: player.y }));
 //   // then:  nova ctl param.set key=player.speed value=8     nova ctl scene.query name=player     nova ctl state.hash
@@ -29,7 +29,7 @@ export interface ParamOptions {
  * A named value that `nova ctl param.set` can change while the game runs.
  *
  * @example
- * const speed = param("player.speed", 5, { min: 0, max: 20 });   // `nova ctl param.set` can change it
+ * const speed = param<number>("player.speed", 5, { min: 0, max: 20 });   // `nova ctl param.set` can change it
  * const stop = speed.onChange((v) => console.log("speed is now", v));
  * speed.value = 8;
  */

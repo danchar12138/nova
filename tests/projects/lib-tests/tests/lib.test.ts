@@ -26,7 +26,7 @@ describe("Random", () => {
 
 describe("param", () => {
     it("validates type and range", () => {
-        const p = param("test.speed", 5, { min: 0, max: 10 });
+        const p = param<number>("test.speed", 5, { min: 0, max: 10 });
         p.value = 7;
         expect(p.value).toBe(7);
         expect(() => p.assign(11)).toThrow("between 0 and 10");
@@ -34,7 +34,7 @@ describe("param", () => {
         expect(p.value).toBe(7);
     });
     it("notifies listeners", () => {
-        const p = param("test.flag", false);
+        const p = param<boolean>("test.flag", false);
         let seen: boolean | undefined;
         p.onChange((v) => (seen = v));
         p.value = true;

@@ -209,13 +209,19 @@ struct Blob {
 
 // ---- textures --------------------------------------------------------------------------------------------------------------
 
-struct BakedTexture {
+struct TextureSampling {
+    std::string wrapS = "repeat", wrapT = "repeat", magFilter = "linear", minFilter = "linear", mipFilter = "linear";
+    bool mipmaps = true;
+    bool valid = true;
+    bool operator==(const TextureSampling&) const = default;
+};
+
+struct BakedTexture : TextureSampling {
     std::string name;
     uint32_t width = 0, height = 0, mips = 1;
     bool srgb = false;
     uint64_t offset = 0, size = 0;
     std::string format = "rgba8";   // "rgba8", "bc7", "bc5" or "bc4": the blob holds the whole mip chain in that format
-    std::string wrapS = "repeat", wrapT = "repeat", magFilter = "linear";
 };
 
 struct TextureBaker {
@@ -323,6 +329,32 @@ struct TextureBaker {
         return index;
     }
 
+    TextureSampling sampling(int sampler) const {
+        TextureSampling out;
+        if (sampler < 0 || !doc.root.contains("samplers") || size_t(sampler) >= doc.root["samplers"].size()) return out;
+        const auto& smp = doc.root["samplers"][size_t(sampler)];
+        auto wrap = [&](int w) {
+            if (w != 33071 && w != 33648 && w != 10497) out.valid = false;
+            return w == 33071 ? "clamp" : w == 33648 ? "mirror" : "repeat";
+        };
+        out.wrapS = wrap(smp.value("wrapS", 10497));
+        out.wrapT = wrap(smp.value("wrapT", 10497));
+        const int min = smp.value("minFilter", 9987), mag = smp.value("magFilter", 9729);
+        out.magFilter = mag == 9728 ? "nearest" : "linear";
+        out.minFilter = min == 9728 || min == 9984 || min == 9986 ? "nearest" : "linear";
+        out.mipFilter = min == 9984 || min == 9985 ? "nearest" : "linear";
+        out.mipmaps = min != 9728 && min != 9729;
+        out.valid = out.valid && (mag == 9728 || mag == 9729) && (min == 9728 || min == 9729 || (min >= 9984 && min <= 9987));
+        return out;
+    }
+
+    bool sameSampling(const json& a, const json& b) const {
+        const auto& textures = doc.root["textures"];
+        const int i = a.value("index", -1), j = b.value("index", -1);
+        if (i < 0 || j < 0 || size_t(i) >= textures.size() || size_t(j) >= textures.size()) return false;
+        return sampling(textures[size_t(i)].value("sampler", -1)) == sampling(textures[size_t(j)].value("sampler", -1));
+    }
+
     /// Cooks `image` (mips, BC format) into the blob and records it with the wrap and filter modes of glTF sampler `sampler`; -1 on failure.
     int bake(const DecodedImage& image, const std::string& name, bool srgb, TextureUse use, int sampler) {
         BakedTexture bt;
@@ -330,6 +362,11 @@ struct TextureBaker {
         bt.width = image.width;
         bt.height = image.height;
         bt.srgb = srgb;
+        static_cast<TextureSampling&>(bt) = sampling(sampler);
+        if (!bt.valid) {
+            doc.warn("bad-texture", name, "unsupported sampler filter or wrap mode, texture is not imported");
+            return -1;
+        }
         TextureCookRequest request;
         request.use = (use == TextureUse::Mask && !imageIsGray(image)) ? TextureUse::Data : use;
         request.srgb = srgb;
@@ -339,17 +376,11 @@ struct TextureBaker {
             doc.warn("bad-texture", bt.name, cooked.error().message);
             return -1;
         }
-        bt.mips = cooked.value().levels;
+        bt.mips = bt.mipmaps ? cooked.value().levels : 1;
         bt.format = cooked.value().format;
-        bt.offset = blob.append(cooked.value().data.data(), cooked.value().data.size());
-        bt.size = cooked.value().data.size();
-        if (sampler >= 0 && doc.root.contains("samplers") && static_cast<size_t>(sampler) < doc.root["samplers"].size()) {
-            const json& smp = doc.root["samplers"][static_cast<size_t>(sampler)];
-            auto wrap = [](int w) { return w == 33071 ? "clamp" : w == 33648 ? "mirror" : "repeat"; };
-            bt.wrapS = wrap(smp.value("wrapS", 10497));
-            bt.wrapT = wrap(smp.value("wrapT", 10497));
-            bt.magFilter = smp.value("magFilter", 9729) == 9728 ? "nearest" : "linear";
-        }
+        BcFormat bc{};
+        bt.size = bt.mipmaps ? cooked.value().data.size() : bcFromName(bt.format, bc) ? bcLevelBytes(bc, bt.width, bt.height) : size_t(bt.width) * bt.height * 4;
+        bt.offset = blob.append(cooked.value().data.data(), bt.size);
         baked.push_back(std::move(bt));
         return static_cast<int>(baked.size() - 1);
     }
@@ -376,7 +407,7 @@ struct TextureBaker {
                 w = std::max(w, img->width);
                 h = std::max(h, img->height);
                 const json& textures = doc.root.value("textures", json::array());
-                if (sampler < 0) sampler = textures[static_cast<size_t>(tex)].value("sampler", -1);
+                if (images.size() == 1) sampler = textures[static_cast<size_t>(tex)].value("sampler", -1);
             }
         }
         if (auto it = packedCache.find(key); it != packedCache.end()) return it->second;
@@ -516,7 +547,6 @@ json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t inde
                                   {"thicknessMin", e.value("iridescenceThicknessMinimum", 100.0)}, {"thicknessMax", e.value("iridescenceThicknessMaximum", 400.0)}};
             warnTexture(doc, name, "KHR_materials_iridescence", e, "iridescenceThicknessTexture");
         }
-        if (ext.contains("KHR_materials_clearcoat")) warnTexture(doc, name, "KHR_materials_clearcoat", ext["KHR_materials_clearcoat"], "clearcoatNormalTexture");
         if (ext.contains("KHR_materials_dispersion")) out["dispersion"] = ext["KHR_materials_dispersion"].value("dispersion", 0.0);
         // Everything else under "extensions" of a material has no mapping: say so instead of dropping it silently.
         for (auto it = ext.begin(); it != ext.end(); ++it) {
@@ -545,8 +575,8 @@ json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t inde
             std::vector<TextureBaker::PackRead> kept;
             for (const auto& r : reads) {
                 if (!r.info) continue;
-                if (!kept.empty() && !samePlacement(*kept[0].info, *r.info)) {
-                    doc.warn("unsupported-extension", name, std::string("an extension texture of the '") + slotName + "' group uses another uv set or transform than its first texture and is not imported");
+                if (!kept.empty() && (!samePlacement(*kept[0].info, *r.info) || !baker.sameSampling(*kept[0].info, *r.info))) {
+                    doc.warn("unsupported-extension", name, std::string("an extension texture of the '") + slotName + "' group uses another uv set, transform or sampler than its first texture and is not imported");
                     continue;
                 }
                 kept.push_back(r);
@@ -811,7 +841,8 @@ std::string hashSourceFiles(const fs::path& source, const CookOptions& options) 
     // 4: block-compressed textures (BC7 colour/data, BC5 normals, BC4 masks); the texture policy and encoder version and the compress switch are part of the key
     // 5: extension textures (packed coat / layer / sheen slots), dispersion, KHR_texture_transform rotation of any angle
     // 6: independent coat normal texture, placement and strength
-    const uint32_t formatVersion = 6;
+    // 7: independent sampler filters and no-mipmap payloads, compatible packed samplers
+    const uint32_t formatVersion = 7;
     mix(reinterpret_cast<const uint8_t*>(&formatVersion), sizeof(formatVersion));
     const uint32_t textureKey = kTextureCookVersion * 2 + (options.compressTextures ? 1u : 0u);
     mix(reinterpret_cast<const uint8_t*>(&textureKey), sizeof(textureKey));
@@ -1031,7 +1062,7 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
         json textures = json::array();
         for (const BakedTexture& t : baker.baked) {
             textures.push_back({{"name", t.name}, {"width", t.width}, {"height", t.height}, {"mips", t.mips}, {"srgb", t.srgb}, {"offset", t.offset},
-                                {"size", t.size}, {"wrapS", t.wrapS}, {"wrapT", t.wrapT}, {"magFilter", t.magFilter}, {"format", t.format}});
+                                {"size", t.size}, {"wrapS", t.wrapS}, {"wrapT", t.wrapT}, {"magFilter", t.magFilter}, {"minFilter", t.minFilter}, {"mipFilter", t.mipFilter}, {"format", t.format}});
         }
 
         // World-space bounds: transform every primitive box by its node's world matrix (column-major, double precision).

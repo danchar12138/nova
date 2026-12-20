@@ -252,3 +252,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0107](decisions/0107-shared-linear-light-mips.md)：v3.6 共用线性光 mip 生成，保留奇数纹理边缘并验证上传长度。normal 由公共函数显式选择，运行时不推断用途。射线纹理仍取 mip 0，独立 S/T 与 min/mag 采样器、alpha 覆盖及 HDR 自动链仍开放。没有作品质量或大规模流送通过结论。
 
 [ADR 0108](decisions/0108-independent-texture-samplers.md)：v3.7 的 Texture 转换开始保留独立 S/T、min/mag/mip，GpuSampler 可控制 U/V/W。三维原始上传不再重复首片，公共写入对完整体积范围先拒绝错误。此前 ADR 0095、0107 的对应采样限制已局部关闭，glTF minFilter 全枚举导入、虚拟纹理、射线 LOD 及独立作品评估继续开放。
+
+[ADR 0109](decisions/0109-gltf-sampler-import.md) 记录 v3.8 的六种 glTF minFilter、无 mip 链路和扩展采样冲突诊断。28 组合与 GPU 级数通过，格式版本 7 一次重烘后复用。公共库旧 11 条类型错误已修并纳入完整检查。非法 sampler 索引仍可能默认化，扩展纹理打包、射线 mip 0、alpha 覆盖、HDR 自动链及独立作品评估继续开放。

@@ -53,7 +53,7 @@ glTF 里**同一张图被多个槽读**时（常见的 ORM 打包、同一张图
 | `KHR_mesh_quantization` | 访问器解码（归一化整数） | — |
 
 **扩展贴图**：贴图槽之外多三个打包槽，烘焙时把几张扩展贴图的通道拼成一张 RGBA8 再走 BC7（数据贴图线性，`sheen` 槽 sRGB，alpha 线性）：`coat`（r 清漆权重、g 清漆粗糙度）→ `MeshPhysicalMaterial.clearcoatMap`；`layer`（r 透射、b 虹彩、a 镜面强度）→ `layerMap`；`sheen`（rgb 光泽色、a 光泽粗糙度）→ `sheenMap`。着色器槽 `kTexCoat/kTexLayer/kTexSheen`（`MaterialData.tex[5/8/9]`），在 `pbr.slang` 的 `applyMaterialLayerTextures` 里把因子逐像素相乘（光栅 resolve、混合/路径追踪命中、前向遍都调用）。同一组里 uv 集或变换不同的贴图放不进一个槽，丢掉并警告。贴图尺寸不同时按最近邻取样到最大尺寸。**`KHR_materials_dispersion`** 导入为 `MeshPhysicalMaterial.dispersion`（reference 支持三通道色散，见 ADR 0103，可玩路径尚未对等）。**`KHR_texture_transform`** 任意角度的旋转都渲染：`MaterialData.uvRot`（每槽一个弧度）与缩放、偏移一起按 glTF 的顺序 `offset + R(rotation) * (scale * uv)` 应用（`common.slang` 的 `matSlotUv/matSlotDuv`，所有采样处共用），`Texture.rotation` 就是这个角度；不再有 `texture-rotation` 警告。烘焙格式版本 4→5。
-**不支持的部分**，烘焙时都给 `unsupported-extension` 警告（每个扩展一条，写明材质名）而不是静默丢弃：`KHR_materials_diffuse_transmission`、`KHR_materials_volume_scatter`、`KHR_materials_pbrSpecularGlossiness`、`KHR_materials_variants`、`KHR_draco_mesh_compression`、`EXT_meshopt_compression` 等任何不在上表里的扩展；以及没有槽的扩展贴图（`thicknessTexture`、`specularColorTexture`、`anisotropyTexture`、`iridescenceThicknessTexture`、`clearcoatNormalTexture`）：只导入因子，警告里写明是哪张贴图。
+**不支持的部分**，烘焙时都给 `unsupported-extension` 警告（每个扩展一条，写明材质名）而不是静默丢弃：`KHR_materials_diffuse_transmission`、`KHR_materials_volume_scatter`、`KHR_materials_pbrSpecularGlossiness`、`KHR_materials_variants`、`KHR_draco_mesh_compression`、`EXT_meshopt_compression` 等任何不在上表里的扩展；以及没有槽的扩展贴图（`thicknessTexture`、`specularColorTexture`、`anisotropyTexture`、`iridescenceThicknessTexture`）：只导入因子，警告里写明是哪张贴图。
 
 ## 网格顺序优化
 
@@ -84,6 +84,12 @@ KHR_texture_basisu/webp/avif 不支持（BCn 用自带编码器压缩，见上�
 
 ### 逐轴采样与体积上传（v3.7）
 
-Texture 的 `wrapS`、`wrapT`、`minFilter`、`magFilter` 和 `mipFilter` 分别参与缓存和实际采样。GpuSampler 的描述还可以独立指定 U/V/W，省略时继承 `address`，各过滤项省略时继承 `filter`。两者的默认过滤均为线性，原有简写仍有效。glTF 的 T 地址随导入生效，minFilter 六种枚举的完整导入仍开放。
+Texture 的 `wrapS`、`wrapT`、`minFilter`、`magFilter` 和 `mipFilter` 分别参与缓存和实际采样。GpuSampler 的描述还可以独立指定 U/V/W，省略时继承 `address`，各过滤项省略时继承 `filter`。两者的默认过滤均为线性，原有简写仍有效。glTF 的 T 地址随导入生效，六种 minFilter 的导入在 v3.8 补齐。
 
 GpuTexture.write 可上传三维 mip 的全部深度片，切片按行距乘本级行数紧密排列。非法 mip、层、行距和不足的体积数据会在记录命令前抛错。详见 [ADR 0108](../decisions/0108-independent-texture-samplers.md)。
+
+### glTF 采样导入（v3.8）
+
+minFilter 的 9728、9729 分别为最近点和线性 texel 过滤，均只保存基级。9984、9985、9986、9987 分别为最近点/最近 mip、线性/最近 mip、最近点/线性 mip、线性/线性 mip，均保存完整链。magFilter 独立保存，省略字段沿用全线性默认。GLTFLoader 禁止对烘焙纹理再次自动生成 mip。格式版本为 7，旧缓存重烘一次。
+
+扩展贴图组合同时比较实际采样器设置，不兼容时给出诊断。独立清漆法线已有单独槽位，参见 ADR 0104。非法过滤与地址枚举给出 bad-texture，但无效 sampler 索引仍有默认化缺口。详见 [ADR 0109](../decisions/0109-gltf-sampler-import.md)。

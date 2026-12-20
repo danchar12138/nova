@@ -45,10 +45,12 @@ describe("NavMesh obstacles", () => {
             for (let i = 0; i < 900; i++) {
                 crowd.update(1 / 60);
                 const p = crowd.agent(a).position;
+                if (!p) throw new Error("crowd agent has no position");
                 if (Math.abs(p[0]) < 0.4) passedGap = passedGap || p[2] > 4;
                 expect(!(Math.abs(p[0]) < 0.2 && p[2] < 3.9)).toBe(true);   // never through the wall
             }
             const end = crowd.agent(a).position;
+            if (!end) throw new Error("crowd agent has no final position");
             const hash = crowd.stateHash();
             crowd.dispose();
             nav.dispose();
