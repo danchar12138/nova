@@ -6,9 +6,13 @@
 
 `"NBK1" | u32 jsonBytes | u32 blobOffset | json（UTF-8，补齐到 16）| blob`。JSON 描述网格（图元的顶点/索引偏移和包围盒）、材质、纹理、节点、场景、灯光和验证报告；blob 里是可直接上传的顶点（64 字节一个，布局见 `lib/shaders/nova/common.slang`）、uint32 索引、纹理的完整 mip 链（RGBA8，或块压缩的 BC7/BC5/BC4，见下面「纹理压缩」；每张纹理在 JSON 里有 `format` 字段）。自己写 glTF 解析器，没有用 fastgltf；顶点和索引的顺序用 meshoptimizer 优化（见下）。
 
+### 顶点色（ADR 0125）
+
+图元有有效的密集 COLOR_0 才写 `vertexColors: true`。RGB 补 alpha=1，四个分量以 binary16 就近舍入，显式全零用 alpha 的负零位区别于无色。普通网格及纯形态目标在原 64 字节顶点的第 14、15 两字存放颜色。蒙皮占用同样位置存四个关节索引和权重；只有同时带颜色的蒙皮额外保存 `colorOffset` 指向的 8 字节/顶点，跟随同一顶点重排。导入时先保留关节数据，再把颜色装入渲染顶点。旧文件不合成颜色。稀疏、无效类型或范围不符的颜色报告 `vertex-color`，不把它画成有效颜色。
+
 ## 缓存与增量
 
-缓存文件在 `<项目>/.nova/cache/<名字>-<内容哈希>.nbake`，键是源文件内容的 FNV-1a 哈希加缩放、格式版本、`.gltf` 引用的外部缓冲/图片的名称、大小和修改时间；**不含引擎版本**（烘焙结果变化时才提高格式版本，旧缓存因此被重新烘焙；当前是 4：块压缩纹理；3 是材质层扩展、纹理 180° 旋转、meshoptimizer 重排；键里还混入 `kTextureCookVersion`（编码器或格式策略变了就加一）和 `compressTextures` 开关，所以开关或编码器改动都会干净地让旧缓存失效）。有缓存就直接返回，所以第二次 `nova cook` 只做哈希（Sponza 约 6 ms，P4-8 要求 ≤ 1 s）。`nova cook <项目> [资源...] [scale=<倍数>]` 烘焙命令行给出的资源，没给时烘焙项目里所有 glTF 加上 TS 源码里写到的 `bench:` / `engine:` 资源；最后一行 JSON 汇总包含每个文件的 `cooked`/`cached` 状态和验证发现。
+缓存文件在 `<项目>/.nova/cache/<名字>-<内容哈希>.nbake`，键是源文件内容的 FNV-1a 哈希加缩放、格式版本、`.gltf` 引用的外部缓冲/图片的名称、大小和修改时间；**不含引擎版本**（烘焙结果变化时才提高格式版本，旧缓存因此被重新烘焙；当前烘焙键版本 9 增加 COLOR_0，NBK1 文件头仍为 1；4 是块压缩纹理，3 是材质层扩展、纹理 180° 旋转、meshoptimizer 重排；键里还混入 `kTextureCookVersion`（编码器或格式策略变了就加一）和 `compressTextures` 开关，所以开关或编码器改动都会干净地让旧缓存失效）。有缓存就直接返回，所以第二次 `nova cook` 只做哈希（Sponza 约 6 ms，P4-8 要求 ≤ 1 s）。`nova cook <项目> [资源...] [scale=<倍数>]` 烘焙命令行给出的资源，没给时烘焙项目里所有 glTF 加上 TS 源码里写到的 `bench:` / `engine:` 资源；最后一行 JSON 汇总包含每个文件的 `cooked`/`cached` 状态和验证发现。
 
 ## 纹理压缩（BC7 / BC5 / BC4）
 

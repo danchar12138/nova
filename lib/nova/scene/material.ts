@@ -44,7 +44,7 @@ export class Material {
     /**
      * Multiply the color by the geometry's `color` attribute (Three.js `vertexColors`): the base color of lit materials, the color of unlit ones.
      * The attribute holds linear rgb (3 or 4 items per vertex, a Float32Array; the alpha item is ignored; a Uint8Array with `normalized` is read as 0..1).
-     * Works in every render mode (raster, hybrid, path tracing, reference) and in the forward pass. Skinned and virtual geometry meshes have no vertex colors (they read as white).
+     * Works in every render mode (raster, hybrid, path tracing, reference) and in the forward pass. Imported COLOR_0, including skinned and morphed meshes, and virtual meshes with a color stream are supported. Missing colors read as white.
      * Set it in the constructor, or set `needsUpdate = true` after changing it.
      *
      * @example

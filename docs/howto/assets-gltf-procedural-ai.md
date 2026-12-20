@@ -18,12 +18,12 @@ nova cook D:/work/mygame            # 烘焙项目里所有 glTF，最后一行 
 ```
 ```ts
 import { GLTFLoader } from "nova";
-const gltf = await new GLTFLoader().loadAsync("assets/crate.glb");   // 带骨骼的还有 gltf.animator（见 tests/fixtures/templates/third-person/src/main.ts）
+const gltf = await new GLTFLoader().loadAsync("assets/crate.glb");   // 带骨骼的还有 gltf.animator（每帧按项目时间推进）
 scene.add(gltf.scene);
 ```
 
 1. **导入 glTF 2.0**（`.gltf`/`.glb`）。`GLTFLoader.loadAsync(路径)` 会按需烘焙；`loader.scale = 0.01`（厘米转米，烘焙缩放，默认 1）。**贴图默认块压缩**：不小于 256×256 且边长是 4 的倍数的贴图烘焙成 BC7（颜色/数据）、BC5（只被法线槽用的法线图）、BC4（只被遮挡槽用的灰度图），带完整 mip 链，显存约为 RGBA8 的 1/4；更小或不对齐的仍是 RGBA8 + mip。要关：`loader.compress = false`（单个模型）、`nova cook <项目> compress=0`、nova.json `"assets": { "compressTextures": false }`（整个项目）。需要在 CPU 上读/混合 `texture.data`（`mixMaterials`）时先关掉。自己的图片：`new TextureLoader()` 默认同样压缩（`loader.compress = "bc5"` 给法线图），`DataTexture`/`bakeTexture` 的结果调 `compressTexture(tex)`。
-2. **预烘焙与检查**：`nova cook <项目> [资源...] [scale=x]`。结果缓存在 `<项目>/.nova/cache/<名>-<内容哈希>.nbake`（`NBK1` 格式，**当前格式版本 4**；无改动时只做哈希，几毫秒，状态 `cached`，首次是 `cooked`）。烘焙时的验证发现（`NV-ASSET-0004` 警告，如 `scale-large`、`axis`、`missing-texture`、`unsupported-extension`）在摘要 `findings` 和日志里。
+2. **预烘焙与检查**：`nova cook <项目> [资源...] [scale=x]`。结果缓存在 `<项目>/.nova/cache/<名>-<内容哈希>.nbake`（`NBK1` 格式，文件头版本 1，当前烘焙缓存键版本 9；无改动时只做哈希，几毫秒，状态 `cached`，首次是 `cooked`）。烘焙时的验证发现（`NV-ASSET-0004` 警告，如 `scale-large`、`axis`、`missing-texture`、`unsupported-extension`）在摘要 `findings` 和日志里。
 3. glTF 的扩展、贴图打包和限制以 [资产导入](../architecture/asset.md) 为准。现有实现支持任意角度纹理旋转、独立 UV0/UV1、六种缩小过滤与无 mip 选择。扩展贴图可组合时按通道导入，不兼容的坐标、变换或采样器会诊断，缺少独立槽的部分仍有限制。dispersion 已导入，reference 已有解析回归。Draco、meshopt 压缩输入及 KTX2 等尚未支持，不能把输出的块压缩能力当成这些输入格式的解码能力。
 4. **只验证不烘焙**：`nova asset validate <文件|目录> [--report out.json]`。每个文件一行 `N errors, M warnings, K notes`，下面是 `[error|warning] 规则码 @ 位置: 消息`（带实测数字）。有 error 退出码 2。规则表在 `tools/nova_tools/asset_validate.py` 的 `RULES`（尺度、朝向、NaN、越界索引、缺法线/UV/切线、贴图空白/非 2 的幂/假法线图、声音静音/削波/直流偏移…）；PNG/JPEG/WAV/glTF 都能验证。
 5. **程序化生成（零外部文件）**，全部 `import { ... } from "nova"`，写法取自 `examples/44-procgen/src/main.ts`、`examples/43-village/src/main.ts`：
@@ -95,3 +95,19 @@ sampler.dispose();
 ```
 
 各向异性上限只用于 min/mag/mip 全线性组合，显式最近点保留基础过滤。它不按显卡强弱改变配置。需要逐 texel 数据时也可在项目着色器中显式读取指定层。射线内置材质目前固定读 mip 0，此处不承诺消除所有移动闪烁。
+
+## 检查 glTF 顶点色（v3.15 起）
+
+`GLTFLoader` 为有 `COLOR_0` 的图元单独启用 `material.vertexColors`。颜色是线性乘数，不转换 sRGB，不把不带颜色的同材质图元染色。支持密集 VEC3、VEC4，分量为 `[0,1]` 的浮点或归一化无符号 8/16 位整数。无效颜色看验证报告中的 `vertex-color`。内置材质目前只乘 RGB，保留 alpha 数据不等于已用它做透明裁切或混合。`KHR_materials_unlit` 是无光照输出，不再套用反射率等 PBR 诊断。
+
+```ts
+import { GLTFLoader, Mesh, SkinnedMesh } from "nova";
+const model = await new GLTFLoader().loadAsync("assets/model.glb");
+model.scene.traverse(o => {
+    if (!(o instanceof Mesh)) return;
+    const source = o instanceof SkinnedMesh ? o.deformedGeometry.source : o.geometry;
+    console.log(o.name, source.getAttribute("color")?.count, o.material.vertexColors);
+});
+```
+
+模型更新后若共享材质拆成有色和无色两份，重新从对应网格获取材质。`BakedGeometry` 可以惰性展开为 `color` 属性供项目工具或虚拟网格再烘焙读取。对蒙皮使用绑定姿态源重烘焙不会自动附加当前动画。移除角色且不再使用其变形缓冲时显式释放 `deformedGeometry`，确认没有其他实例共用后再释放骨架等资源。

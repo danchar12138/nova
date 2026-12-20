@@ -1,6 +1,6 @@
 // GPU skinning and morph targets (lib/nova/anim.ts): one thread per vertex reads the bind-pose vertex (16 floats: position 3, normal 3,
 // uv0 2, tangent 4, uv1 2, packed joint indices, packed weights), adds up to 8 weighted morph target deltas, blends up to 4 joint
-// matrices and writes the deformed vertex in the same layout (the last two floats are zero).
+// matrices and writes the deformed vertex. NOVA_SKIN_COLORS uses separate joint data and preserves the two color words.
 struct Params
 {
     DescriptorHandle<ByteAddressBuffer> src;              // bind pose, 64 bytes per vertex
@@ -8,6 +8,9 @@ struct Params
     DescriptorHandle<RWByteAddressBuffer> prev;           // previous frame's deformed position, 16 bytes per vertex (xyz, w unused)
     DescriptorHandle<StructuredBuffer<float4>> joints;    // 4 float4 (matrix columns) per joint
     DescriptorHandle<StructuredBuffer<float4>> morph;     // per target and vertex: float4 position delta, float4 normal delta
+#ifdef NOVA_SKIN_COLORS
+    DescriptorHandle<ByteAddressBuffer> skinInputs;        // uint2 per vertex, read only for skinned primitives
+#endif
     uint vertexCount;
     uint skinned;                                         // 0: only morph targets
     uint morphCount;                                      // number of active targets in morphIndex / morphWeight (at most 8)
@@ -54,8 +57,14 @@ void main(uint3 id : SV_DispatchThreadID)
 
     if (p.skinned != 0)
     {
+#ifdef NOVA_SKIN_COLORS
+        uint2 packed = p.skinInputs.Load2(v * 8);
+        uint ji = packed.x;
+        uint wi = packed.y;
+#else
         uint ji = asuint(q3.z);
         uint wi = asuint(q3.w);
+#endif
         float4x4 m = float4x4(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         for (uint k = 0; k < 4; k++)
         {
@@ -80,5 +89,9 @@ void main(uint3 id : SV_DispatchThreadID)
     p.dst.Store4(v * 64 + 0, asuint(float4(pos, nrm.x)));
     p.dst.Store4(v * 64 + 16, asuint(float4(nrm.y, nrm.z, q1.z, q1.w)));
     p.dst.Store4(v * 64 + 32, asuint(float4(tan, q2.w)));
+#ifdef NOVA_SKIN_COLORS
+    p.dst.Store4(v * 64 + 48, asuint(q3));
+#else
     p.dst.Store4(v * 64 + 48, asuint(float4(q3.x, q3.y, 0, 0)));
+#endif
 }

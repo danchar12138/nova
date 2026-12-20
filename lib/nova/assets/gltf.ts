@@ -19,6 +19,7 @@ import { copyMaterialInto, trackAsset } from "./hot";
 interface BakedPrimitive {
     vertexCount: number; indexCount: number; vertexOffset: number; indexOffset: number; material: number;
     min: [number, number, number]; max: [number, number, number];
+    vertexColors?: boolean; colorOffset?: number;
     skinned?: boolean; morphCount?: number; morphOffset?: number;
 }
 interface BakedSkin { name: string; joints: number[]; inverseBindOffset: number; skeleton: number }
@@ -60,15 +61,26 @@ interface BakedHeader {
     report: { vertices: number; triangles: number; findings: Array<{ severity: string; code: string; where: string; message: string }>; min: number[]; max: number[] };
 }
 
+// The cooker validates COLOR_0 as finite linear components in [0, 1].
+function colorHalf(word: number): number {
+    const exponent = (word >>> 10) & 31;
+    return ((word & 1023) + (exponent ? 1024 : 0)) * 2 ** (Math.max(1, exponent) - 25);
+}
+
 /**
  * A geometry whose interleaved vertex data (64 bytes per vertex) and indices come straight from a baked file.
  *
  * @example
- * const gltf = new GLTFLoader().load("models/helmet.glb");   // the loader makes a BakedGeometry for each mesh of the file
+ * const gltf = await new GLTFLoader().loadAsync("models/helmet.glb");   // one BakedGeometry per primitive
  */
 export class BakedGeometry extends BufferGeometry {
     readonly isBakedGeometry = true;
     private materialized = false;
+
+    /** Linear RGBA half pairs occupy words 14 and 15 when set. Missing colors are not synthesized. */
+    bakedColors = false;
+    /** Packed joint indices and weights (two uint32 per vertex) when a skin also uses those words for color. */
+    bakedSkin?: Uint32Array;
 
     constructor(public bakedVertices: Float32Array, public bakedIndices: Uint32Array, min: number[], max: number[]) {
         super();
@@ -79,7 +91,7 @@ export class BakedGeometry extends BufferGeometry {
     get vertexCount(): number { return this.bakedVertices.length / 16; }
     get indexCount(): number { return this.bakedIndices.length; }
 
-    /** Splits the interleaved data into separate attributes (position, normal, uv, tangent, uv1) the first time one is requested. */
+    /** Splits the interleaved data into separate attributes (position, normal, uv, tangent, uv1, optional linear RGBA color) the first time one is requested. */
     materialize(): void {
         if (this.materialized) return;
         this.materialized = true;
@@ -98,12 +110,18 @@ export class BakedGeometry extends BufferGeometry {
         this.attributes.uv = new BufferAttribute(uv, 2);
         this.attributes.tangent = new BufferAttribute(tan, 4);
         this.attributes.uv1 = new BufferAttribute(uv1, 2);
+        if (this.bakedColors) {
+            const words = new Uint16Array(v.buffer, v.byteOffset, v.length * 2), colors = new Float32Array(n * 4);
+            for (let i = 0; i < n; i++) for (let c = 0; c < 4; c++) colors[i * 4 + c] = colorHalf(words[i * 32 + 28 + c]!);
+            this.attributes.color = new BufferAttribute(colors, 4);
+        }
         this.index = new BufferAttribute(this.bakedIndices, 1);
     }
     /** Takes the vertex data and bounds of `other` (asset hot reload): this geometry object stays valid for every mesh that uses it, and the renderer uploads the new data. */
     replaceWith(other: BakedGeometry): void {
         this.bakedVertices = other.bakedVertices;
         this.bakedIndices = other.bakedIndices;
+        this.bakedColors = other.bakedColors; this.bakedSkin = other.bakedSkin;
         this.boundingBox = other.boundingBox!.clone();
         this.boundingSphere = other.boundingSphere!.clone();
         this.attributes = {};
@@ -118,6 +136,7 @@ export class BakedGeometry extends BufferGeometry {
     clone(): BufferGeometry {
         const g = new BakedGeometry(this.bakedVertices, this.bakedIndices, this.boundingBox!.min.toArray(), this.boundingBox!.max.toArray());
         g.name = this.name;
+        g.bakedColors = this.bakedColors; g.bakedSkin = this.bakedSkin;
         return g;
     }
 }
@@ -258,6 +277,7 @@ export class GLTFLoader {
         const fallback = new MeshStandardMaterial({ color: 0xcccccc, roughness: 1, metalness: 0 });
 
         // One geometry per primitive; every node that uses the mesh shares it (instances).
+        const colored = new Map<Material, Material>();
         const primitives = header.meshes.map((mesh) =>
             mesh.primitives.map((p, pi) => {
                 const geometry = new BakedGeometry(
@@ -265,7 +285,33 @@ export class GLTFLoader {
                     new Uint32Array(blob, blobOffset + p.indexOffset, p.indexCount), p.min, p.max,
                 );
                 geometry.name = mesh.name;
-                return { geometry, material: p.material >= 0 ? materials[p.material] : fallback, name: mesh.primitives.length > 1 ? `${mesh.name}_${pi}` : mesh.name };
+                let material = p.material >= 0 ? materials[p.material] : fallback;
+                if (p.vertexColors) {
+                    if (p.skinned) {
+                        // Preserve legacy joints separately before installing colors in the private render blob.
+                        // Unbound instances of the same primitive also need the colored vertex stream.
+                        const offset = p.colorOffset;
+                        if (offset === undefined || !Number.isSafeInteger(offset) || offset < 0 || offset % 4 ||
+                            blobOffset + offset + p.vertexCount * 8 > blob.byteLength) throw new NovaError("NV-ASSET-0003", "invalid skinned COLOR_0 offset");
+                        const words = new Uint32Array(blob, blobOffset + p.vertexOffset, p.vertexCount * 16);
+                        const colors = new Uint32Array(blob, blobOffset + offset, p.vertexCount * 2);
+                        const skin = new Uint32Array(colors.length);
+                        for (let i = 0; i < p.vertexCount; i++) for (let c = 0; c < 2; c++) {
+                            const at = i * 16 + 14 + c;
+                            skin[i * 2 + c] = words[at]!;
+                            words[at] = colors[i * 2 + c]!;
+                        }
+                        geometry.bakedSkin = skin;
+                    }
+                    geometry.bakedColors = true;
+                    let variant = colored.get(material);
+                    if (!variant) {
+                        variant = material.clone(); variant.vertexColors = true;
+                        colored.set(material, variant);
+                    }
+                    material = variant;
+                }
+                return { geometry, material, name: mesh.primitives.length > 1 ? `${mesh.name}_${pi}` : mesh.name };
             }),
         );
 
@@ -421,6 +467,7 @@ function reloadModel(old: GLTF, fresh: GLTF): void {
         const a: Object3D[] = [], b: Object3D[] = [];
         old.scene.traverse((o) => a.push(o));
         fresh.scene.traverse((o) => b.push(o));
+        const updated = new Map<Material, Material>();
         a.forEach((o, i) => {
             const f = b[i]!;
             if (i > 0) {   // the root keeps what the game did to it; the nodes below follow the file
@@ -431,8 +478,13 @@ function reloadModel(old: GLTF, fresh: GLTF): void {
             if (o instanceof Mesh && f instanceof Mesh) {
                 if (o.geometry instanceof BakedGeometry && f.geometry instanceof BakedGeometry) o.geometry.replaceWith(f.geometry);
                 else o.geometry = f.geometry;
-                if (o.material.constructor === f.material.constructor) copyMaterialInto(o.material, f.material);
-                else o.material = f.material;
+                // A shared material may split into colored and uncolored variants on reload.
+                const prior = updated.get(o.material);
+                if (o.material.constructor !== f.material.constructor || (prior && prior !== f.material)) o.material = f.material;
+                else if (!prior) {
+                    updated.set(o.material, f.material);
+                    copyMaterialInto(o.material, f.material);
+                }
             }
         });
     }

@@ -99,6 +99,8 @@ export interface GpuGeometry {
     skinStamp?: number;
     /** Deforming meshes: last frame's deformed positions (float4 per vertex), read by the surface pass for the motion vectors. */
     prevVertices?: GpuBuffer;
+    /** Optional shared packed joint/weight pairs for a colored bind pose (8 bytes per vertex). */
+    skinInputs?: GpuBuffer;
 }
 
 /** Builds the 64-byte-per-vertex layout of common.slang and a uint32 index list. */
@@ -164,8 +166,9 @@ export class GpuSceneResources {
         if (own) return own.call(g, this);
         let entry = this.geometries.get(g.id);
         if (entry && entry.version === g.version) return entry;
-        const baked = g as unknown as { isBakedGeometry?: boolean; bakedVertices: Float32Array; bakedIndices: Uint32Array };
+        const baked = g as unknown as { isBakedGeometry?: boolean; bakedVertices: Float32Array; bakedIndices: Uint32Array; bakedSkin?: Uint32Array };
         const packed = baked.isBakedGeometry ? { vertices: baked.bakedVertices, indices: baked.bakedIndices } : packGeometry(g);
+        entry?.skinInputs?.dispose();
         entry?.vertices.dispose();
         entry?.indices.dispose();
         const accel = rayTracingSupported() ? BufferUsage.AccelInput : 0;
@@ -174,6 +177,10 @@ export class GpuSceneResources {
         vertices.write(packed.vertices);
         indices.write(packed.indices);
         entry = { vertices, indices, indexCount: packed.indices.length, vertexCount: packed.vertices.length / VERTEX_FLOATS, version: g.version };
+        if (baked.bakedSkin) {
+            entry.skinInputs = createBuffer({ size: Math.max(16, baked.bakedSkin.byteLength), usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `skin inputs #${g.id}` });
+            entry.skinInputs.write(baked.bakedSkin);
+        }
         this.geometries.set(g.id, entry);
         return entry;
     }
@@ -425,7 +432,7 @@ export class GpuSceneResources {
     clearMaterialSlots(): void { this.materialIndex.clear(); }
 
     dispose(): void {
-        for (const g of this.geometries.values()) { g.vertices.dispose(); g.indices.dispose(); }
+        for (const g of this.geometries.values()) { g.vertices.dispose(); g.indices.dispose(); g.skinInputs?.dispose(); }
         for (const t of this.textures.values()) t.gpu.dispose();
         for (const s of this.samplers.values()) s.dispose();
         for (const entry of this.textureViews.values()) entry.gpu.dispose();

@@ -18,6 +18,7 @@
 #include "nova/asset/image.h"
 #include "nova/asset/texture_cook.h"
 #include "nova/core/log.h"
+#include "vertex_half.h"
 
 namespace nova::asset {
 namespace {
@@ -27,7 +28,7 @@ using json = nlohmann::json;
 
 fs::path pathFromUtf8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
 
-constexpr uint32_t kVertexFloats = 16;  // position 3, normal 3, uv0 2, tangent 4, uv1 2, pad 2
+constexpr uint32_t kVertexFloats = 16;  // position 3, normal 3, uv0 2, tangent 4, uv1 2, packed color or skin 2
 
 // ---- file helpers ---------------------------------------------------------------------------------------------------
 
@@ -635,6 +636,8 @@ json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t inde
     }
     out["textures"] = slots;
 
+    // Unlit colors are output multipliers, not reflectance. Do not diagnose them as PBR mistakes.
+    if (out["unlit"].get<bool>()) return out;
     // Validation (PLAN 7.2): values that are probably authoring mistakes.
     const json bc = out["baseColor"];
     const double lum = 0.2126 * bc[0].get<double>() + 0.7152 * bc[1].get<double>() + 0.0722 * bc[2].get<double>();
@@ -657,6 +660,8 @@ struct Primitive {
     uint32_t vertexCount = 0, indexCount = 0;
     int material = -1;
     bool skinned = false;
+    bool colored = false;
+    uint64_t colorOffset = 0;
     uint32_t morphCount = 0;
     uint64_t morphOffset = 0;
     float bmin[3] = {1e30f, 1e30f, 1e30f}, bmax[3] = {-1e30f, -1e30f, -1e30f};
@@ -798,6 +803,42 @@ bool bakePrimitive(Document& doc, Blob& blob, const json& prim, float scale, Pri
             out.skinned = true;
         }
     }
+    // Keep the bind pose layout for older readers. Only a primitive using both skinning and color
+    // needs a second pair of words. The meshoptimizer remap below applies to both streams.
+    std::vector<uint32_t> skinColors;
+    if (attrs.contains("COLOR_0")) {
+        const auto& id = attrs["COLOR_0"];
+        const auto& accessors = doc.root["accessors"];
+        const auto readColors = [&](std::vector<float>& colors, size_t& channels) {
+            if (!id.is_number_integer() || id.get<int64_t>() < 0 || id.get<uint64_t>() >= accessors.size()) return false;
+            const auto& a = accessors[id.get<size_t>()];
+            if (!a.is_object() || !a.contains("componentType") || !a["componentType"].is_number_integer() ||
+                !a.contains("type") || !a["type"].is_string() || !a.contains("count") || !a["count"].is_number_integer() ||
+                (a.contains("normalized") && !a["normalized"].is_boolean())) return false;
+            const auto type = a.value("type", std::string{});
+            const auto& component = a["componentType"];
+            const bool normalized = a.value("normalized", false);
+            if ((type != "VEC3" && type != "VEC4") || a.value("count", size_t{}) != n || a.contains("sparse") ||
+                !((component == 5126 && !normalized) || ((component == 5121 || component == 5123) && normalized))) return false;
+            return readAccessorFloats(doc, id.get<int>(), colors, channels) &&
+                   std::all_of(colors.begin(), colors.end(), [](float x) { return std::isfinite(x) && x >= 0 && x <= 1; });
+        };
+        std::vector<float> colors;
+        size_t channels = 0;
+        if (readColors(colors, channels)) {
+            out.colored = true;
+            if (out.skinned) skinColors.resize(n * 2);
+            for (size_t i = 0; i < n; ++i) {
+                const float* c = colors.data() + i * channels;
+                uint16_t packed[4] = {toHalf(c[0]), toHalf(c[1]), toHalf(c[2]), toHalf(channels == 4 ? c[3] : 1.0f)};
+                if (!(packed[0] | packed[1] | packed[2] | packed[3])) packed[3] = 0x8000;  // -0, not the absent sentinel
+                if (out.skinned) std::memcpy(skinColors.data() + i * 2, packed, sizeof(packed));
+                else std::memcpy(verts.data() + i * kVertexFloats + 14, packed, sizeof(packed));
+            }
+        } else {
+            doc.warn("vertex-color", where, "invalid or unsupported COLOR_0; expected dense linear VEC3 or VEC4 in [0,1] (float or normalized unsigned byte/short)");
+        }
+    }
     // Morph targets: per target and vertex a float4 position delta and a float4 normal delta (xyz, 0), scaled like the positions.
     std::vector<float> deltas;
     if (prim.contains("targets") && !prim["targets"].empty()) {
@@ -838,6 +879,11 @@ bool bakePrimitive(Document& doc, Blob& blob, const json& prim, float scale, Pri
         std::vector<float> newVerts(vertexCount * kVertexFloats);
         meshopt_remapVertexBuffer(newVerts.data(), verts.data(), n, kVertexFloats * sizeof(float), remap.data());
         verts = std::move(newVerts);
+        if (!skinColors.empty()) {
+            std::vector<uint32_t> reordered(vertexCount * 2);
+            meshopt_remapVertexBuffer(reordered.data(), skinColors.data(), n, 2 * sizeof(uint32_t), remap.data());
+            skinColors = std::move(reordered);
+        }
         if (out.morphCount > 0) {
             std::vector<float> newDeltas(static_cast<size_t>(out.morphCount) * vertexCount * 8);
             for (uint32_t t = 0; t < out.morphCount; ++t) {
@@ -846,6 +892,7 @@ bool bakePrimitive(Document& doc, Blob& blob, const json& prim, float scale, Pri
             deltas = std::move(newDeltas);
         }
     }
+    if (!skinColors.empty()) out.colorOffset = blob.append(skinColors.data(), skinColors.size() * sizeof(uint32_t));
     if (out.morphCount > 0) out.morphOffset = blob.append(deltas.data(), deltas.size() * sizeof(float));
     out.vertexCount = static_cast<uint32_t>(vertexCount);
     out.indexCount = static_cast<uint32_t>(indices.size());
@@ -881,7 +928,8 @@ std::string hashSourceFiles(const fs::path& source, const CookOptions& options) 
     // 6: independent coat normal texture, placement and strength
     // 7: independent sampler filters and no-mipmap payloads, compatible packed samplers
     // 8: reject invalid sampler references and numeric values before narrowing
-    const uint32_t formatVersion = 8;
+    // 9: COLOR_0 with optional extra color words for skinned primitives
+    const uint32_t formatVersion = 9;
     mix(reinterpret_cast<const uint8_t*>(&formatVersion), sizeof(formatVersion));
     const uint32_t textureKey = kTextureCookVersion * 2 + (options.compressTextures ? 1u : 0u);
     mix(reinterpret_cast<const uint8_t*>(&textureKey), sizeof(textureKey));
@@ -976,6 +1024,10 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
                                  {"indexOffset", p.indexOffset}, {"material", p.material}, {"skinned", p.skinned},
                                  {"morphCount", p.morphCount}, {"morphOffset", p.morphOffset},
                                  {"min", {p.bmin[0], p.bmin[1], p.bmin[2]}}, {"max", {p.bmax[0], p.bmax[1], p.bmax[2]}}});
+                if (p.colored) {
+                    prims.back()["vertexColors"] = true;
+                    if (p.skinned) prims.back()["colorOffset"] = p.colorOffset;
+                }
                 report.vertices += p.vertexCount;
                 report.triangles += p.indexCount / 3;
                 for (int c = 0; c < 3; ++c) { boundsMin[c] = std::min(boundsMin[c], p.bmin[c]); boundsMax[c] = std::max(boundsMax[c], p.bmax[c]); }

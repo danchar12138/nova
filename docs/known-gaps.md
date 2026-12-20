@@ -282,3 +282,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0123](decisions/0123-recorded-pipeline-lifetime.md) 在 v3.14.1 修复已录制计算与绘制因同帧释放管线而漏执行。旧版夹具即使跳过全部六条命令，D3D12 验证错误与存活对象也均为零，因此不能以这两个字段单独证明 GPU 工作完成。热重载并发、跨设备以及真实窗口的 HDR 呈现没有独立专项验证。
 
 [ADR 0124](decisions/0124-gpu-command-evidence.md) 在 v3.14.2 阻止已检测到图形命令失败的运行记为交付。旧版本没有此计数；未检测到命令错误不等于验证所有 shader 和扩展内部逻辑。缺少实机多设备覆盖和外部独立交付审查。
+
+[ADR 0125](decisions/0125-gltf-vertex-colors.md) 在 v3.15.0 从导入到蒙皮、形态、虚拟重烘焙保留 glTF 顶点 RGB。顶点 alpha 保留为数据但不参与内置透明度；不支持稀疏颜色、额外颜色集或自行把形变变成虚拟动画几何。局部已知色与位移校验不覆盖所有组合材质、多人场景或独立整图。外部依赖的缓存身份仍依赖名称、大小与时间。

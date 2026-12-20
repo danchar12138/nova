@@ -13,6 +13,7 @@
 // vertices into a per-mesh buffer, so skinned meshes cull, shadow and shade like any other mesh.
 
 import { native } from "nova-native";
+import { NovaError } from "./errors";
 import type { AnimLayer, ClipChannel, TwoBoneIk } from "nova-native";
 import {
     BufferUsage, ComputePipeline, GpuBuffer, createBuffer, createComputePipeline, rayTracingSupported,
@@ -372,7 +373,7 @@ const scratchMatrix = new Matrix4();
 
 let skinPipeline: ComputePipeline | null = null;
 let touchPipeline: ComputePipeline | null = null;
-const bindPoseBuffers = new WeakMap<object, GpuBuffer>();
+let colorSkinPipeline: ComputePipeline | null = null;
 
 /** What a SkinnedMesh needs from the baked file besides the bind-pose geometry. */
 export interface MorphData {
@@ -401,12 +402,17 @@ export class DeformedGeometry extends BufferGeometry {
     prevPositions: GpuBuffer | null = null;
     /** Frame (`frameIndex + 1`) of the last skin pass; 0 before the first. */
     lastSkinFrame = 0;
+    /** Borrowed from the current renderer, as are the optional separate skin inputs. */
     bindPose: GpuBuffer | null = null;
+    /** @internal */
+    skinInputs: GpuBuffer | null = null;
+    /** @internal Joint matrices live as long as the deformation buffers. */
+    jointBuffer: GpuBuffer | null = null;
     morphBuffer: GpuBuffer | null = null;
     private gpu: GpuGeometry | null = null;
     private readonly vertices: number;
 
-    constructor(readonly source: BufferGeometry & { bakedVertices: Float32Array; bakedIndices: Uint32Array }, readonly morph: MorphData | null, inflate: number) {
+    constructor(readonly source: BufferGeometry & { bakedVertices: Float32Array; bakedIndices: Uint32Array; bakedColors?: boolean }, readonly morph: MorphData | null, inflate: number) {
         super();
         this.type = "DeformedGeometry";
         this.name = source.name;
@@ -426,19 +432,14 @@ export class DeformedGeometry extends BufferGeometry {
 
     /** Called by the GPU scene: the deformed vertices and the shared indices. */
     gpuGeometry(resources: GpuSceneResources): GpuGeometry {
-        if (this.gpu) return this.gpu;
         const shared = resources.getGeometry(this.source);
+        this.bindPose = shared.vertices;
+        this.skinInputs = shared.skinInputs ?? null;
+        if (this.gpu) { this.gpu.indices = shared.indices; return this.gpu; }
         this.deformed = createBuffer({
             size: Math.max(16, this.vertices * 64), usage: BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc | (rayTracingSupported() ? BufferUsage.AccelInput : 0), name: `deformed ${this.name || "mesh"}#${this.id}`,
         });
         this.prevPositions = createBuffer({ size: Math.max(16, this.vertices * 16), usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `prev positions ${this.name || "mesh"}#${this.id}` });
-        let bind = bindPoseBuffers.get(this.source);
-        if (!bind) {
-            bind = createBuffer({ size: Math.max(16, this.vertices * 64), usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `bind pose ${this.name || "mesh"}` });
-            bind.write(this.source.bakedVertices);
-            bindPoseBuffers.set(this.source, bind);
-        }
-        this.bindPose = bind;
         if (this.morph && this.morph.count > 0) {
             this.morphBuffer = createBuffer({ size: Math.max(16, this.morph.deltas.byteLength), stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `morph ${this.name || "mesh"}#${this.id}` });
             this.morphBuffer.write(this.morph.deltas);
@@ -452,6 +453,8 @@ export class DeformedGeometry extends BufferGeometry {
         this.deformed?.dispose();
         this.prevPositions?.dispose();
         this.morphBuffer?.dispose();
+        this.jointBuffer?.dispose();
+        this.jointBuffer = this.bindPose = this.skinInputs = null;
         this.deformed = this.prevPositions = this.morphBuffer = null;
         this.lastSkinFrame = 0;
         this.gpu = null;
@@ -468,7 +471,6 @@ export class DeformedGeometry extends BufferGeometry {
  */
 export class SkinnedMesh extends Mesh {
     readonly isSkinnedMesh = true;
-    private jointBuffer: GpuBuffer | null = null;
     private correctiveRules: readonly PoseCorrective[] = [];
     private correctivePose = new Float32Array(0);
     private readonly correctiveRotation = new Quaternion();
@@ -525,9 +527,12 @@ export class SkinnedMesh extends Mesh {
         g.gpuGeometry(resources);
         if (!first && this.updateInterval > 1 && (frame + this.updatePhase) % this.updateInterval !== 0) return false;
         g.gpuGeometryStamp(frame);
-        skinPipeline ??= createComputePipeline({ file: "nova/skin.slang", entry: "main", name: "nova skin" });
+        const colored = g.source.bakedColors === true;
+        const pipeline = colored ? (colorSkinPipeline ??= createComputePipeline({ file: "nova/skin.slang", entry: "main", name: "nova colored skin", defines: ["NOVA_SKIN_COLORS"] }))
+            : (skinPipeline ??= createComputePipeline({ file: "nova/skin.slang", entry: "main", name: "nova skin" }));
         touchPipeline ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova touch" });
         const skinned = !!(this.skin && this.animator);
+        if (colored && skinned && !g.skinInputs) throw new NovaError("NV-ASSET-0001", "a colored skin requires separate joint indices and weights");
         const morph = g.morph;
         const weights = this.morphWeights;
         // Pick the (at most 8) strongest targets.
@@ -539,15 +544,15 @@ export class SkinnedMesh extends Mesh {
         let joints: GpuBuffer;
         if (skinned) {
             const matrices = this.animator!.skinMatrices(this.skin!);
-            if (!this.jointBuffer || this.jointBuffer.size < matrices.byteLength) {
-                this.jointBuffer?.dispose();
-                this.jointBuffer = createBuffer({ size: Math.max(64, matrices.byteLength), stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `joints ${this.name}` });
+            if (!g.jointBuffer || g.jointBuffer.size < matrices.byteLength) {
+                g.jointBuffer?.dispose();
+                g.jointBuffer = createBuffer({ size: Math.max(64, matrices.byteLength), stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `joints ${this.name}` });
             }
-            this.jointBuffer.write(matrices);
-            joints = this.jointBuffer;
+            g.jointBuffer.write(matrices);
+            joints = g.jointBuffer;
         } else {
-            this.jointBuffer ??= createBuffer({ size: 64, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `joints ${this.name}` });
-            joints = this.jointBuffer;
+            g.jointBuffer ??= createBuffer({ size: 64, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `joints ${this.name}` });
+            joints = g.jointBuffer;
         }
         const idx = [0, 0, 0, 0, 0, 0, 0, 0], wt = [0, 0, 0, 0, 0, 0, 0, 0];
         active.forEach(([i, w], k) => { idx[k] = i; wt[k] = w; });
@@ -557,7 +562,8 @@ export class SkinnedMesh extends Mesh {
         const sameFrame = frame !== 0 && g.lastSkinFrame === frame;
         const prevMode = sameFrame ? 2 : consecutive ? 1 : 0;
         g.lastSkinFrame = frame;
-        skinPipeline.dispatchThreads({
+        pipeline.dispatchThreads({
+            ...(colored ? { skinInputs: g.skinInputs ?? g.bindPose! } : {}),
             src: g.bindPose!, dst: g.deformed!.uav, prev: g.prevPositions!.uav, joints, morph: g.morphBuffer ?? g.bindPose!,
             vertexCount: g.vertexCount, skinned: skinned ? 1 : 0, morphCount: morph ? active.length : 0, prevMode,
             morphIndex0: idx.slice(0, 4), morphIndex1: idx.slice(4), morphWeight0: wt.slice(0, 4), morphWeight1: wt.slice(4),
