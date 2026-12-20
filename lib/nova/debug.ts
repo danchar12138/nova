@@ -190,6 +190,41 @@ export function toPlain(value: unknown, depth = 6, seen: Set<unknown> = new Set(
     return out;
 }
 
+// Inspection can summarize values; an assertion must not confuse an inspection label with the actual value.
+function replayValue(value: unknown, path = "$", ancestors = new Set<object>()): unknown {
+    const reject = (reason: string): never => {
+        throw new NovaError("NV-CTL-0002", `replay value at ${path}: ${reason}; return explicit JSON data`);
+    };
+    if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+    if (typeof value === "number") return Number.isFinite(value) ? value : reject("non-finite number");
+    if (typeof value !== "object") return reject(typeof value);
+    if (ancestors.has(value)) return reject("circular reference");
+    if (ancestors.size >= 128) return reject("nesting exceeds 128 containers");
+    ancestors.add(value);
+    let result: unknown;
+    if (Array.isArray(value) || (ArrayBuffer.isView(value) && !(value instanceof DataView))) {
+        const items = value as ArrayLike<unknown>;
+        const names = Object.getOwnPropertyNames(value);
+        if (names.length !== items.length + (Array.isArray(value) ? 1 : 0)) return reject("sparse array or extra properties");
+        const copy: unknown[] = [];
+        for (let i = 0; i < items.length; i++) {
+            if (!Object.prototype.hasOwnProperty.call(items, i)) return reject(`missing element ${i}`);
+            copy.push(replayValue(items[i], `${path}[${i}]`, ancestors));
+        }
+        result = copy;
+    } else {
+        const proto = Object.getPrototypeOf(value);
+        if (proto !== null && proto !== Object.prototype) return reject("not a plain object");
+        const record = value as Record<string, unknown>;
+        const keys = Object.keys(record);
+        if (Object.getOwnPropertyNames(record).length !== keys.length) return reject("non-enumerable property");
+        result = Object.fromEntries(keys.map(key => [key, replayValue(record[key], `${path}[${JSON.stringify(key)}]`, ancestors)]));
+    }
+    if (Object.getOwnPropertySymbols(value).length) return reject("symbol property");
+    ancestors.delete(value);
+    return result;
+}
+
 function describeObject(object: DebugObject, depth: number): unknown {
     const out: Record<string, unknown> = { name: object.name, type: object.type ?? "Object", tags: object.tags ?? [] };
     if (object.state) {
@@ -281,6 +316,11 @@ function need<T>(params: Record<string, unknown>, key: string, type: string): T 
 function ctl(method: string, rawParams: unknown): unknown {
     const params = (rawParams && typeof rawParams === "object" ? rawParams : {}) as Record<string, unknown>;
     switch (method) {
+        case "replay.check": {
+            const code = need<string>(params, "code", "string");
+            try { return { value: replayValue((0, eval)(code)) }; }
+            catch (error) { return { error: String(error) }; }
+        }
         case "eval": {
             const code = need<string>(params, "code", "string");
             // Indirect eval: runs in the global scope, so objects the game put on globalThis are reachable.

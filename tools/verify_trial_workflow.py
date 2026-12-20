@@ -66,6 +66,8 @@ def verify(output):
             require(first["attempt"] == first["first_runnable"] == first["first_runnable_in_plan"] == 1, "first runnable preserved despite assertion failure")
             require(any(row["kind"] == "replay_check" and row["expected"] is False and row["observed"]["actual"] is True
                         for row in first["findings"]), "failed assertion exposes actual and expected")
+            require(first["replay_receipt"] == {"protocol": 1, "events_planned": 2, "events_queued": 2, "checks_planned": 2,
+                                                "checks": 2, "complete": True}, "complete dispatch does not imply passing assertions")
             first_record = Path(first["report"])
             frozen = hashlib.sha256(first_record.read_bytes()).hexdigest()
             plan["checks"][0]["equals"] = True
@@ -125,7 +127,7 @@ def verify(output):
                 row = json.loads((folder / "report.json").read_bytes())
                 require((folder / "source/custom/level.bin").read_bytes() == b"project-owned content"
                         and "custom/level.bin" in row["source"], "project-owned content snapshot " + folder.name)
-                require(row["binary_sha256"] == binary_hash and row["schema"] == 4, "binary identity " + folder.name)
+                require(row["binary_sha256"] == binary_hash and row["schema"] == 5, "binary identity " + folder.name)
                 require(row["runtime"]["library"] == inventory(REPO / "lib")
                         and row["runtime_sha256"] == runtime_identity(row["runtime"])
                         and inventory(folder / "runtime/library") == row["runtime"]["library"],
@@ -136,12 +138,36 @@ def verify(output):
                     and all_status["latest"]["runtime_sha256"] == again["runtime_sha256"]
                     and len(all_status["replay_revisions"][0]["runtime_revisions"]) == 1,
                     "status exposes the actual observed runtime revision")
+            require(final_audit["attempts"][0]["replay_receipt"] == all_status["latest"]["replay_receipt"] == first["replay_receipt"],
+                    "dispatch evidence visible in status and complete audit")
+            partial = cli("explicit partial replay", ["run", project, "headless=1", "hot=0", "ctl=0", "frames=1", "input=input.json"])
+            require(partial["replay"]["complete"] is False and partial["replay"]["events_queued"] == 1
+                    and partial["replay"]["checks"] == 0, "a short preview is not complete replay evidence")
+            invalid = [("globalThis.notPresent", None), ("NaN", "NaN"), ("Infinity", "Infinity"), ("9007199254740993n", "9007199254740993"),
+                       ("Symbol()", "[symbol]"), ("(()=>42)", "[function]"), ("({x:undefined})", {"x": None}), ("new Array(1)", [None]),
+                       ("new Float32Array([NaN])", [None]), ("Promise.resolve(1)", {}),
+                       ("(()=>{const a={};a.self=a;return a})()", {"self": "[circular]"}), ("new Date(0)", {}),
+                       ("new Map()", {}), ("new Set()", []), ("new DataView(new ArrayBuffer(0))", {}), ("new ArrayBuffer(0)", {})]
+            controls = [("null", None), ('"NaN"', "NaN"), ("new Uint8Array([2,3])", [2, 3]),
+                        ("({ok:[true,false,null,1.25]})", {"ok": [True, False, None, 1.25]}), ("1+2", 3)]
+            plan["checks"] = [{"frame": 8, "eval": expr, "equals": value} for expr, value in invalid + controls]
+            replay.write_bytes(json.dumps(plan).encode())
+            for suffix in ([], ["--final"]):
+                bad = cli("lossy values " + str(suffix), ["trial", project, "--replay", "input.json", *suffix], 2)
+                run = json.loads(Path(bad["report"]).read_bytes())["result"]["replay"]
+                require(not bad["delivery"] and run["failed"] == len(invalid) and run["complete"]
+                        and all(not r["ok"] and r["evaluation_error"] for r in run["results"][:len(invalid)])
+                        and all(r["ok"] for r in run["results"][len(invalid):]), "typed assertions distinguish debug labels from values " + str(suffix))
+            final_audit = cli("audit after failed delivery", ["trial", project, "--audit"])
+            require(final_audit["deliveries"] == [3, 5] and final_audit["failed_attempts"] == [1, 4, 6, 7],
+                    "invalid assertions cannot create an additional delivery")
             shutil.copytree(project / ".nova/trials", output / "trials")
             result["retained_trials"] = str(output / "trials")
             result["binary_sha256"] = binary_hash
             result["source_sha256"] = {name: hashlib.sha256((REPO / name).read_bytes()).hexdigest()
                                        for name in ("tools/verify_trial_workflow.py", "tools/nova_tools/cmd_trial.py",
-                                                    "tools/nova_tools/trial_audit.py", "tools/nova_tools/task_brief.py", "tools/nova_tools/engine_run.py", "tools/nova_tools/project_inputs.py")}
+                                                    "tools/nova_tools/trial_audit.py", "tools/nova_tools/task_brief.py", "tools/nova_tools/engine_run.py", "tools/nova_tools/project_inputs.py",
+                                                    "engine/app/src/run.cpp", "lib/nova/debug.ts")}
         # Only the retained copy is available now. No live project or current engine is needed.
         archived = output / "trials" / source_version() / final_audit["request_sha256"]
         copied = cli("read retained archive without original project", ["trial", archived, "--audit", "--archive"])

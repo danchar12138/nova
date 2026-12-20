@@ -468,7 +468,14 @@ int runProject(const std::vector<std::string>& args) {
     input::Replay* activeReplay = replayLoaded ? &replay : nullptr;
     size_t replayEventIndex = 0, replayCheckIndex = 0;
     uint64_t replayBase = 0;
-    struct CheckResult { uint64_t frame; std::string eval, expected, actual; bool ok; };
+    size_t replayEventsPlanned = replay.events.size(), replayChecksPlanned = replay.checks.size(), replayEventsQueued = 0;
+    struct CheckResult {
+        uint64_t frame;
+        std::string eval;
+        nlohmann::json expected, actual;
+        bool ok = false;
+        std::string error;
+    };
     std::vector<CheckResult> checkResults;
 
     // ---- frame loop: game thread (this one) produces packets, the render thread consumes them -------------------
@@ -769,6 +776,8 @@ int runProject(const std::vector<std::string>& args) {
             activeReplay = &replay;
             replayEventIndex = replayCheckIndex = 0;
             replayBase = simFrame;
+            replayEventsPlanned += replay.events.size();
+            replayChecksPlanned += replay.checks.size();
             req.respond(std::format("{{\"events\":{},\"checks\":{},\"last_frame\":{}}}", replay.events.size(), replay.checks.size(),
                                     replay.lastFrame() + replayBase));
         } else if (m == "perf.get") {
@@ -903,6 +912,7 @@ int runProject(const std::vector<std::string>& args) {
                     while (replayEventIndex < activeReplay->events.size() &&
                            activeReplay->events[replayEventIndex].frame + replayBase <= simFrame) {
                         frameInput.push_back(activeReplay->events[replayEventIndex++].event);
+                        ++replayEventsQueued;
                     }
                 } else {
                     frameInput = std::move(liveInput);
@@ -936,19 +946,25 @@ int runProject(const std::vector<std::string>& args) {
                 while (activeReplay && replayCheckIndex < activeReplay->checks.size() &&
                        activeReplay->checks[replayCheckIndex].frame + replayBase <= simFrame) {
                     const input::ReplayCheck& check = activeReplay->checks[replayCheckIndex++];
-                    CheckResult result{check.frame, check.eval, check.equalsJson, "null", false};
-                    auto r = scriptCtl("eval", nlohmann::json({{"code", check.eval}}).dump());
+                    CheckResult result{check.frame, check.eval, nlohmann::json::parse(check.equalsJson), nullptr, false, {}};
+                    auto r = scriptCtl("replay.check", nlohmann::json({{"code", check.eval}}).dump());
                     if (r) {
-                        nlohmann::json actual = nlohmann::json::parse(r.value(), nullptr, false);
-                        nlohmann::json expected = nlohmann::json::parse(check.equalsJson, nullptr, false);
-                        result.actual = r.value();
-                        result.ok = !actual.is_discarded() && actual == expected;
+                        auto reply = nlohmann::json::parse(r.value(), nullptr, false);
+                        if (reply.is_object() && reply.size() == 1 && reply.contains("value")) {
+                            result.actual = std::move(reply["value"]);
+                            result.ok = result.actual == result.expected;
+                        } else if (reply.is_object() && reply.contains("error") && reply["error"].is_string()) {
+                            result.error = reply["error"].get<std::string>();
+                            if (result.error.empty()) result.error = "empty replay evaluation error";
+                        } else {
+                            result.error = "invalid replay.check response";
+                        }
                     } else {
-                        result.actual = "error: " + r.error().message;
+                        result.error = r.error().message;
                     }
                     if (!result.ok) {
                         log::error(err::CTL_2, "replay", "check failed at frame {}: `{}` is {} but the replay expects {}", check.frame,
-                                   check.eval, result.actual, check.equalsJson);
+                                   check.eval, result.error.empty() ? result.actual.dump() : result.error, check.equalsJson);
                     }
                     checkResults.push_back(std::move(result));
                 }
@@ -1063,10 +1079,10 @@ int runProject(const std::vector<std::string>& args) {
     nlohmann::json checkArray = nlohmann::json::array();
     for (const auto& c : checkResults) {
         if (!c.ok) ++failedChecks;
-        checkArray.push_back({{"frame", c.frame}, {"eval", c.eval}, {"expected", nlohmann::json::parse(c.expected, nullptr, false)},
-                              {"actual", nlohmann::json::parse(c.actual, nullptr, false).is_discarded() ? nlohmann::json(c.actual) : nlohmann::json::parse(c.actual)},
-                              {"ok", c.ok}});
+        checkArray.push_back({{"frame", c.frame}, {"eval", c.eval}, {"expected", c.expected}, {"actual", c.actual}, {"ok", c.ok}});
+        if (!c.error.empty()) checkArray.back()["evaluation_error"] = c.error;
     }
+    const bool replayComplete = replayEventsQueued == replayEventsPlanned && checkResults.size() == replayChecksPlanned;
     std::string contactPath;
     for (auto& job : captures) if (job->done && !job->cells.empty()) contactPath = job->sheet.string();
 
@@ -1109,12 +1125,13 @@ int runProject(const std::vector<std::string>& args) {
         "\"display\":{},\"upscaling\":{},"
         "\"validation\":{{\"enabled\":{},\"errors\":{},\"live_objects\":{},\"audited\":{}}},\"window_closed\":{},"
         "\"script\":{{\"loads\":{},\"faulted\":{}}},\"state_hash\":\"{}\",\"deterministic\":{},\"contact\":\"{}\","
-        "\"replay\":{{\"checks\":{},\"failed\":{},\"results\":{}}},\"sim\":{}",
+        "\"replay\":{{\"protocol\":1,\"events_planned\":{},\"events_queued\":{},\"checks_planned\":{},\"complete\":{},\"checks\":{},\"failed\":{},\"results\":{}}},\"sim\":{}",
         framesRendered, simFrame, jsonPathArray(shots), summaryBase(adapter.name), firstFrameMs, percentile(gameMs, 0.5), percentile(gameMs, 0.95), percentile(gameMs, 0.99), percentile(cpuMs, 0.5),
         percentile(cpuMs, 0.95), percentile(cpuMs, 0.99), percentile(gpuMs, 0.5), percentile(gpuMs, 0.95), percentile(gpuMs, 0.99), percentile(frameMs, 0.5), percentile(frameMs, 0.99), frameMs.empty() ? 0.0 : *std::max_element(frameMs.begin(), frameMs.end()), vramMB,
         finalPasses, finalDisplay, finalUpscaling, validationOn ? "true" : "false", gpuErrors, audit.liveObjects, audit.audited ? "true" : "false",
         windowClosed ? "true" : "false", scriptLoads, scriptFaulted ? "true" : "false", stateHash, deterministic ? "true" : "false",
-        log::jsonEscape(contactPath), checkResults.size(), failedChecks, checkArray.dump(), simJson.empty() ? std::string("null") : simJson);
+        log::jsonEscape(contactPath), replayEventsPlanned, replayEventsQueued, replayChecksPlanned, replayComplete ? "true" : "false",
+        checkResults.size(), failedChecks, checkArray.dump(), simJson.empty() ? std::string("null") : simJson);
     log::shutdown();
     if (graphicsError.code) {
         extra += std::format(",\"error\":\"{}\",\"message\":\"{}\"", graphicsError.code->str(), log::jsonEscape(graphicsError.message));

@@ -12,7 +12,7 @@ from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, summary
 from .engine_run import exe_path, run_engine
 from .project_inputs import EXCLUDED_ROOTS, file_digest, inventory
 from .task_brief import validate_task
-from .trial_audit import audit, validate_links, validate_usage
+from .trial_audit import audit, replay_receipt, validate_links, validate_usage
 from .version import source_version
 
 
@@ -65,7 +65,7 @@ def coverage(plan, result):
         return False
     for row, check in zip(actual, wanted):
         if (not isinstance(row, dict) or type(row.get("frame")) is not int or row["frame"] != check["frame"] or row.get("eval") != check["eval"]
-                or "expected" not in row or "actual" not in row or row.get("ok") is not True
+                or "expected" not in row or "actual" not in row or "evaluation_error" in row or row.get("ok") is not True
                 or not same_value(row["actual"], row["expected"])
                 or json.dumps(row["expected"], sort_keys=True) != json.dumps(check["equals"], sort_keys=True)):
             return False
@@ -122,7 +122,7 @@ def history(root, key, version):
                 or row.get("version") != version or not isinstance(row.get("replay_sha256"), str)):
             raise UsageError("inconsistent trial history")
         schema = row.get("schema", 1)
-        if type(schema) is not int or schema not in (1, 2, 3, 4):
+        if type(schema) is not int or schema not in (1, 2, 3, 4, 5):
             raise UsageError("unknown trial history schema")
         if row["runnable"] or schema >= 3:
             shot = path / "capture.png"
@@ -149,7 +149,15 @@ def history(root, key, version):
     return reports
 
 
-def diagnostics(plan, result, code, frames, stable, captured, *, runtime_stable=None):
+def dispatch_coverage(plan, result):
+    report = result.get("replay")
+    expected = {"protocol": 1, "events_planned": len(plan["events"]), "events_queued": len(plan["events"]),
+                "checks_planned": len(plan["checks"]), "checks": len(plan["checks"])}
+    return (isinstance(report, dict) and report.get("complete") is True
+            and all(type(report.get(k)) is int and report[k] == v for k, v in expected.items()))
+
+
+def diagnostics(plan, result, code, frames, stable, captured, *, runtime_stable=None, strict=False):
     """Describe local execution failures without assigning visual or independent quality."""
     issues = []
     for kind, ok, actual in (
@@ -164,6 +172,9 @@ def diagnostics(plan, result, code, frames, stable, captured, *, runtime_stable=
             issues.append({"kind": kind, "actual": actual})
     if runtime_stable is False:
         issues.append({"kind": "runtime_inputs_changed", "actual": False})
+    if strict and not dispatch_coverage(plan, result):
+        issues.append({"kind": "replay_dispatch", "events_expected": len(plan["events"]), "checks_expected": len(plan["checks"]),
+                       "actual": replay_receipt({"schema": 5, "result": result})})
     observed = result.get("replay", {}).get("results", [])
     if not isinstance(observed, list):
         observed = []
@@ -178,12 +189,12 @@ def diagnostics(plan, result, code, frames, stable, captured, *, runtime_stable=
     return issues
 
 
-def outcome(plan, result, code, frames, stable, captured):
+def outcome(plan, result, code, frames, stable, captured, *, strict=False):
     runnable = (code in (0, 2) and result.get("frames") == frames and result.get("script", {}).get("faulted") is False
                 and captured and stable)
     passed = (runnable and code == 0 and result.get("exit") == 0 and result.get("result") == "ok"
               and result.get("deterministic") is True and result.get("validation", {}).get("errors") == 0
-              and coverage(plan, result))
+              and coverage(plan, result) and (not strict or dispatch_coverage(plan, result)))
     return runnable, passed
 
 
@@ -197,7 +208,7 @@ def verify_attempt(folder, row, previous):
     frames = replay_frames(plan)
     if not all(type(row.get(k)) is bool for k in ("stable_project_inputs", "stable_runtime_inputs")):
         raise UsageError("invalid trial stability observations")
-    if row["schema"] == 4:
+    if row["schema"] >= 4:
         validate_links(plan, brief)
         if row["declared_usage"] is not None:
             validate_usage(row["declared_usage"], previous)
@@ -210,7 +221,8 @@ def verify_attempt(folder, row, previous):
     shot = folder / "capture.png"
     captured = shot.is_file() and shot.stat().st_size > 0
     args = (plan, row["result"], row["engine_exit"], frames, stable, captured)
-    runnable, passed = outcome(*args)
+    strict = row["schema"] == 5
+    runnable, passed = outcome(*args, strict=strict)
     first = next((r["attempt"] for r in previous if r["runnable"]), None)
     same_plan = [r for r in previous if r["replay_sha256"] == row["replay_sha256"]]
     same = next((r["attempt"] for r in same_plan if r["runnable"]), None)
@@ -224,7 +236,7 @@ def verify_attempt(folder, row, previous):
             or row["plan_attempt"] != len(same_plan) + 1 or row["replay_revision"] != replay_ids.index(row["replay_sha256"]) + 1
             or row["first_runnable"] != (first or (row["attempt"] if runnable else None))
             or row["first_runnable_in_plan"] != (same or (row["attempt"] if runnable else None))
-            or row["findings"] != diagnostics(*args, runtime_stable=row["stable_runtime_inputs"])):
+            or row["findings"] != diagnostics(*args, strict=strict, runtime_stable=row["stable_runtime_inputs"])):
         raise UsageError("previous trial outcome contradicts retained evidence")
 
 
@@ -260,7 +272,7 @@ def describe_history(root, reports, replay_hash=None):
         row = selected[-1]
         folder = root / f'{row["attempt"]:06d}'
         latest = {key: row.get(key) for key in ("attempt", "runnable", "passed", "delivery", "replay_sha256", "binary_sha256", "runtime_sha256", "stable_project_inputs", "stable_runtime_inputs", "runtime_matches_first_in_plan")}
-        latest.update(report=str(folder / "report.json"),
+        latest.update(replay_receipt=replay_receipt(row), report=str(folder / "report.json"),
                       capture=str(folder / "capture.png") if row.get("capture_sha256") else None,
                       log=str(folder / "engine.log"), findings=row.get("findings"),
                       diagnostics_available="findings" in row)
@@ -366,9 +378,10 @@ def main(args):
         except (OSError, ValueError):
             runtime_stable = False
         stable = project_stable and runtime_stable
-        runnable, passed = outcome(plan, result, code, frames, stable, shot.is_file() and shot.stat().st_size > 0)
+        execution = (plan, result, code, frames, stable, shot.is_file() and shot.stat().st_size > 0)
+        runnable, passed = outcome(*execution, strict=True)
         delivered = passed and opts.final
-        record = {"schema": 4, "final_requested": opts.final, "declared_usage": usage,
+        record = {"schema": 5, "final_requested": opts.final, "declared_usage": usage,
                   "log_sha256": file_digest(folder / "engine.log"), "source_scope": "project-owned files", "excluded_roots": list(EXCLUDED_ROOTS), "version": version, "attempt": attempt, "binary_sha256": binary_hash,
                   "runtime": runtime, "runtime_sha256": runtime_hash,
                   "runtime_scope": "executable bytes and public lib tree, installed packages, DLLs, compiler and driver are not sealed",
@@ -381,7 +394,7 @@ def main(args):
                   "stable_inputs": stable, "runnable": runnable, "passed": passed, "delivery": delivered,
                   "first_runnable": first["attempt"] if first else attempt if runnable else None,
                   "first_runnable_in_plan": first_in_plan["attempt"] if first_in_plan else attempt if runnable else None,
-                  "findings": diagnostics(plan, result, code, frames, stable, shot.is_file() and shot.stat().st_size > 0, runtime_stable=runtime_stable),
+                  "findings": diagnostics(*execution, strict=True, runtime_stable=runtime_stable),
                   "capture_sha256": digest(shot.read_bytes()) if shot.exists() else None, "result": result,
                   "elapsed_s": round(time.monotonic() - start, 4), "model_cost": None, "scope": "local gameplay replay"}
         report = folder / "report.json"
@@ -391,7 +404,7 @@ def main(args):
                        first_runnable=record["first_runnable"], first_runnable_in_plan=record["first_runnable_in_plan"],
                        replay_revision=record["replay_revision"], plan_attempt=record["plan_attempt"],
                        attempt=attempt, delivery=delivered, findings=record["findings"],
-                       declared_usage=usage, independent_evaluation=False,
+                       declared_usage=usage, independent_evaluation=False, replay_receipt=replay_receipt(record),
                        runtime_sha256=runtime_hash, stable_runtime_inputs=runtime_stable,
                        expected_checks=len(plan["checks"]), executed_checks=result.get("replay", {}).get("checks", 0),
                        total_elapsed_s=round(sum(t["elapsed_s"] for t in [*reports, record]), 4))

@@ -56,3 +56,16 @@ python tools/nova.py trial D:/evidence/copied-request --audit --archive
 `id`、`source`、三位大写 `currency`、非负整数 `amount_micros` 必填；金额为货币单位的百万分之一。其余三个非负整数可省略。每次提供未记过的增量，不传累计账单，不包含密钥。`id` 在同版本同委托内唯一，执行失败也保留增量。`usage.reported_micros_by_currency` 分币种列已报小计，`missing_attempts` 列缺报尝试；即使每次都有记录也不是已核实的实际账单。旧 `model_cost` 仍为未知。
 
 新记录为 schema 4，增加交付请求、日志摘要和可选增量。读取 schema 3/4 时复核已有范围内的源码清单、运行时、截图、回放与执行结论，拒绝矛盾记录。报错应检查原始归档，不能通过改写旧结果修复。没有签名、可信时间戳或独立身份验证，不能排除整体替换、截断尾部或漏记尝试。`independent_evaluation` 始终为 false。
+
+## 区分调试输出和断言值（v3.12.1）
+
+`nova ctl eval` 可以为了看清复杂对象而显示简写；回放检查不再用这种显示结果作比较。断言表达式应返回 JSON 数据：有限数、字符串、布尔值、实际的 null、密集数组或普通对象。有限数值的类型数组可以直接比较为数组。嵌套容器上限 128 层。需要验证 Map、类实例、异步结果等对象时，项目自行选出要检查的数据，不能用调试摘要代替。
+
+```json
+{"version":1,"events":[{"frame":1,"type":"key","key":"w","down":true}],
+ "checks":[{"frame":2,"eval":"globalThis.player?.target === null","equals":true}]}
+```
+
+这里项目自己暴露 player。若 player 不存在，该表达式为 false。若直接检查 `globalThis.player?.target` 与 null，缺字段得到 undefined，断言求值失败，而不是误认目标为空。看 `findings[].observed.evaluation_error` 和对象路径；此时 `actual: null` 是无结果标记，不是真实读取的 null。不要把 `NaN` 改写成字符串来压过失败；若要求有限值就明确检查 `Number.isFinite(...)`。
+
+新记录为 schema 5。执行摘要、`--status` 的 latest 和 `--audit` 的每个 attempt 都有 `replay_receipt`，列出协议、计划事件数、进入帧输入队列的事件数、计划与执行的断言数、调度是否完整。`complete` 为真仍可能断言失败；队列计数不能证明游戏回应、交互正确或画面可信。调度缺报或计数不匹配时看 `replay_dispatch`，不能算通过或交付。主动用 `nova run ... frames=1` 做局部预览是允许的，它的退出码 0 不等同完整回放通过。旧归档按原记录读取，收据显示 null，不补发新证明。

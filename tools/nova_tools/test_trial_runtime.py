@@ -46,7 +46,8 @@ class TrialRuntime(unittest.TestCase):
         check = {"frame": 2, "eval": "ready", "expected": True, "actual": True, "ok": True}
         return 0, {"frames": 2, "shots": [str(shot)], "script": {"faulted": False}, "exit": 0, "result": "ok",
                    "deterministic": True, "validation": {"errors": 0},
-                   "replay": {"checks": 1, "failed": 0, "results": [check]}}, "unit engine log"
+                   "replay": {"protocol": 1, "events_planned": 1, "events_queued": 1, "checks_planned": 1,
+                              "complete": True, "checks": 1, "failed": 0, "results": [check]}}, "unit engine log"
 
     def invoke(self, *flags):
         output = io.StringIO()
@@ -59,7 +60,7 @@ class TrialRuntime(unittest.TestCase):
         self.assertEqual(code, 0)
         report = Path(value["report"])
         row = json.loads(report.read_bytes())
-        self.assertEqual(row["schema"], 4)
+        self.assertEqual(row["schema"], 5)
         self.assertEqual(row["runtime_sha256"], runtime_identity(row["runtime"]))
         self.assertEqual((report.parent / "runtime/library/shaders/probe.slang").read_bytes(), b"original shader")
         self.assertTrue(row["stable_runtime_inputs"])
@@ -252,6 +253,43 @@ class TrialRuntime(unittest.TestCase):
         path = Path(self.invoke()[1]["report"])
         row = json.loads(path.read_bytes())
         row["result"]["replay"]["results"][0]["actual"] = 1
+        path.write_bytes(json.dumps(row).encode())
+        self.assertEqual(self.invoke("--audit")[0], 5)
+
+    def test_incomplete_dispatch_never_certifies_delivery_even_with_passing_checks(self):
+        self.assertEqual(self.invoke()[0], 0)
+        for name, value in [("protocol", None), ("complete", 1), ("events_queued", True), ("events_queued", 0),
+                            ("events_planned", 2), ("checks_planned", 2)]:
+            code, result, log = self.engine(self.project, [], 0)
+            result["replay"][name] = value
+            with patch("nova_tools.cmd_trial.run_engine", return_value=(code, result, log)):
+                rc, record = self.invoke("--replay", "input.json", "--final")
+            self.assertEqual(rc, 2)
+            self.assertFalse(record["delivery"])
+            self.assertIn("replay_dispatch", [row["kind"] for row in record["findings"]])
+        self.assertEqual(self.invoke("--audit")[1]["deliveries"], [])
+
+    def test_replay_receipt_change_invalidates_archived_pass(self):
+        path = Path(self.invoke()[1]["report"])
+        row = json.loads(path.read_bytes())
+        row["result"]["replay"]["events_queued"] = 0
+        path.write_bytes(json.dumps(row).encode())
+        self.assertEqual(self.invoke("--audit")[0], 5)
+
+    def test_old_schema_does_not_gain_dispatch_evidence(self):
+        path = Path(self.invoke()[1]["report"])
+        row = json.loads(path.read_bytes())
+        row["schema"] = 4
+        for key in ("protocol", "complete", "events_planned", "events_queued", "checks_planned"):
+            del row["result"]["replay"][key]
+        path.write_bytes(json.dumps(row).encode())
+        self.assertIsNone(self.invoke("--status")[1]["latest"]["replay_receipt"])
+        self.assertIsNone(self.invoke("--audit")[1]["attempts"][0]["replay_receipt"])
+
+    def test_evaluation_error_cannot_be_recorded_as_a_valid_value(self):
+        path = Path(self.invoke()[1]["report"])
+        row = json.loads(path.read_bytes())
+        row["result"]["replay"]["results"][0]["evaluation_error"] = "not a value"
         path.write_bytes(json.dumps(row).encode())
         self.assertEqual(self.invoke("--audit")[0], 5)
 

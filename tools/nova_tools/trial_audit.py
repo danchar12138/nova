@@ -38,7 +38,7 @@ def validate_links(plan, brief):
 def usage_summary(rows):
     amounts, missing = Counter(), []
     for row in rows:
-        value = row.get("declared_usage") if row.get("schema") == 4 else None
+        value = row.get("declared_usage") if row.get("schema") in (4, 5) else None
         if value is None:
             missing.append(row["attempt"])
         else:
@@ -78,6 +78,16 @@ def compare(first, target, plans):
             **check_changes(plans[a], plans[b])}
 
 
+def replay_receipt(row):
+    """Runtime-observed dispatch counts, not proof that gameplay reacted to the input."""
+    if row.get("schema") != 5:
+        return None
+    report = row["result"].get("replay")
+    if not isinstance(report, dict):
+        return None
+    return {key: report.get(key) for key in ("protocol", "events_planned", "events_queued", "checks_planned", "checks", "complete")}
+
+
 def audit(root, reports):
     """Index the complete request history, including unsuccessful attempts after delivery."""
     attempts, plans = [], {}
@@ -89,14 +99,14 @@ def audit(root, reports):
         folder = root / f"{number:06d}"
         item = {k: row.get(k) for k in ("attempt", "passed", "runnable", "delivery", "findings", "runtime_sha256",
                                          "replay_sha256", "capture_sha256", "elapsed_s", "declared_usage")}
-        item.update(source=str(folder / "source"), log=str(folder / "engine.log") if (folder / "engine.log").is_file() else None,
+        item.update(replay_receipt=replay_receipt(row), source=str(folder / "source"), log=str(folder / "engine.log") if (folder / "engine.log").is_file() else None,
                     log_sha256=row.get("log_sha256"), schema=row.get("schema", 1),
                     report=str(folder / "report.json"), report_sha256=file_digest(folder / "report.json"),
                     capture=str(folder / "capture.png") if row.get("capture_sha256") else None,
                     requirements=None, unmapped_checks=None, unlinked_requirements=None)
-        if row.get("schema") != 4:
+        if row.get("schema") not in (4, 5):
             item["declared_usage"] = None
-        if row.get("schema") in (3, 4):
+        if row.get("schema") in (3, 4, 5):
             source = folder / "source"
             plan = plans[number] = read_json(source / row["replay_path"])
             brief = read_json(source / "brief.json")
@@ -104,7 +114,7 @@ def audit(root, reports):
             unmapped = []
             issues = {f["index"] for f in row["findings"] if f["kind"] == "replay_check"}
             for index, check in enumerate(plan["checks"]):
-                ids = check.get("requirement_ids", []) if row["schema"] == 4 else []
+                ids = check.get("requirement_ids", []) if row["schema"] >= 4 else []
                 if not ids:
                     unmapped.append(index)
                 for key in ids:

@@ -82,3 +82,5 @@
 `param("speed", 5)` 返回 `Param<number>`，布尔和字符串初值也推导为相应可编辑类型。`param<"low" | "high">("mode", "low")` 可让项目代码保留联合约束，ctl 仍只验证原始类型与数值范围。参数单位由项目在 description 中公开。
 
 初值、脚本赋值和 ctl 赋值均检查原始类型、有限数字及已声明范围。错误初值不会残留注册，可修正重试。同名同类型返回既有对象及值，同名不同类型失败。重复注册不覆盖范围。热重载仍恢复符合新范围的旧值。min/max/step 元数据有效性和运行时字符串 choices 约束仍开放。见 [ADR 0111](../decisions/0111-editable-parameter-types.md)。
+
+v3.12.1 的回放断言独立使用脚本 `replay.check`，成功返回单字段 `{value}`，失败返回 `{error}`，不调用观察用的 `toPlain`。替换控制钩子的项目应保留这一协议。进程 `replay.protocol=1` 记录累计计划、排队和执行计数；运行中换回放不抹去前一次未执行部分。详见 [ADR 0119](../decisions/0119-replay-value-evidence.md)。
