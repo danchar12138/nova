@@ -23,7 +23,7 @@ void main(uint3 id : SV_DispatchThreadID)
     Texture3D<float4> volume = p.volume;
     RWTexture3D<float4> output = p.output;
     float2 uv = (float2(id.xy) + 0.5) / float2(size.xy);
-    float rayLength = length(fogViewRay(uv, fp.view.xy));
+    float rayLength = length(fogViewRay(uv, fp));
     float3 light = float3(0, 0, 0);
     float opticalDepth = 0.0;
     float transmittance = 1.0;
@@ -31,7 +31,11 @@ void main(uint3 id : SV_DispatchThreadID)
     for (uint k = 0; k < size.z; k++)
     {
         float zNext = fogSliceDepth(fp, float(k + 1) / float(size.z));
+#ifdef NOVA_FOG_ORTHOGRAPHIC
+        float dist = max(0.0, zNext - max(zPrev, fp.projection.w));
+#else
         float dist = (zNext - zPrev) * rayLength;
+#endif
         zPrev = zNext;
         float4 s = volume.Load(int4(id.x, id.y, k, 0));
         light += transmittance * s.rgb * mediumSegmentIntegral(s.a, dist);

@@ -172,3 +172,16 @@ console.log(renderer.caustics.stats, renderer.reference.samples);
 `renderer.fog.lightExtinction` 默认开启。项目可显式设置 `renderer.fog.lightSteps = 16`；它只控制可玩路径每个软边或网格交段的中点数，不是整条光线的步数，也不同于逐像素诊断沿视线的 `referenceSteps`。比较高频场时单独增加入射步数、视线分辨率，区分两类误差；过低步数可能完全错过薄带。直接关掉入射消光会同时去掉高度雾和局部体积对光源的衰减，不是无损优化。发行录制需经过项目实际启用的体积、网格和消光组合。无自动调档。
 
 仅做单次散射数值复核时，在仓库根目录、具备可选 Mitsuba 3.9 CUDA 环境的终端执行 `python tools/verify_incident_fog.py --output build/incident-check.json`（使用新输出路径）。脚本先实跑 Nova，再用外部求解器与解析结果对照线性均值。独立环境不进入项目包；这不是作品盲评。
+
+## 游戏雾的镜头、空场景与预算（v3.22）
+
+镜头投影由 `Renderer` 传入。使用 `OrthographicCamera` 时无需另外放置辅助模型；切换投影时要分别录制着色器。只画天空时，请保留 `fog.coverSky = true`，并注意此时项目自己的 `renderer.effects` 也会执行。`fog.reference = true` 仍为单次散射逐像素诊断，空场景不会改用体素。`fog.referenceFrames` 可以核对静止机位累积与机位切换。透视游戏如明确不用光线查询，可设置：
+
+```ts
+const fog = renderer.fog;
+fog.enabled = true;
+fog.reference = fog.rayTracedSun = fog.localShadows = false;
+fog.resolution = [160, 90, 64]; // 三个整数，各为 1..2048，需足够显存
+```
+
+这只取消该效果的射线请求，其他功能要单独配置。未取消的光线查询需要设备支持。`near` 和 `far`（米）要求 0 < near < far，不再改成至少两倍距离。`localShadowRays`、`referenceSteps`、`lightSteps` 均要求 1..8388608 的整数，数值上限不保证资源或运行时间。前者是体素局部投影灯的采样上限，超过 16 不再暗中改为 16。

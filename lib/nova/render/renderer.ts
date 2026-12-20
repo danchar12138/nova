@@ -344,7 +344,7 @@ export class Renderer {
     private get receiverMaps(): CascadedShadows { return this.needFullSunMaps ? this.fullSunMaps! : this.shadows; }
     private sunRayActive = false;
     private traceActive = false;
-    /** The fog traces rays this frame (sun and local light visibility, volumetric fog ground truth): the acceleration structure is kept up to date for it. */
+    /** The fog traces rays this frame (sun and local light visibility, per-pixel fog diagnostic): the acceleration structure is kept up to date for it. */
     private fogRayActive = false;
     private fogSunRt = false;
     private localShadowCasters = false;
@@ -390,6 +390,7 @@ export class Renderer {
     private lightGridProjection = new Float32Array(16);
     private lightGridNear = 0.1;
     private lightGridFar = 1000;
+    private fogProjection: [number, number, number, number] = [0, 0, 0, 0];
     private projFocal: [number, number] = [1, 1];
     private perspective = true;
     private sceneY: [number, number] | null = null;
@@ -1487,7 +1488,8 @@ export class Renderer {
         this.lightBuffer.write(lightFloats);
 
         this.rtSun = sunRays;
-        this.fogSunRt = this.rtSun;
+        // Ray queries also work with a parallel camera, which has no perspective shadow cascades.
+        this.fogSunRt = this.shadowMap.enabled && !!sunLight?.castShadow && this.rayTracedShadows && !reference;
         // The map multiplied into a ray result must never include traced or proxy-covered casters.
         const supplement = this.rtSun && this.untracedCasters > 0;
         const maps = shadowsOn && !reference && (!this.rtSun || supplement);
@@ -1529,6 +1531,9 @@ export class Renderer {
         const proj = camera.projectionMatrix.clone();
         this.projFocal = [proj.elements[0]!, proj.elements[5]!];
         this.perspective = proj.elements[11] === -1;
+        const e = proj.elements;
+        this.fogProjection = this.perspective ? [e[8]!, e[9]!, 0, 0]
+            : [-e[12]!, -e[13]!, 1 / e[10]!, (e[14]! - 1) / e[10]!];
         const jx = (2 * this.jitter[0]) / this.renderWidth, jy = (-2 * this.jitter[1]) / this.renderHeight;
         if (proj.elements[11] === -1) { proj.elements[8] -= jx; proj.elements[9] -= jy; } else { proj.elements[12] += jx; proj.elements[13] += jy; }
         const viewProjJ = new Matrix4().multiplyMatrices(proj, camera.matrixWorldInverse);
@@ -1821,7 +1826,8 @@ export class Renderer {
         this.ssrActive = this.ssr.enabled && !this.reflectionsActive && this.perspective && this.hasGeometry;
         if (this.ssrActive) this.ssrSeen = true;
         if (Math.floor(this.reflectionBounces) <= 0) this.chainOffSeen = true;
-        this.fogRayActive = !!this.fogState?.wantsRays && this.instanceCount > 0;
+        // Keep requested fog visibility active across empty frames. SceneAccel also handles an empty TLAS.
+        this.fogRayActive = !!this.fogState?.wantsRays;
         if (on || this.traceActive || this.fogRayActive) {
             this.ensureDfg();
             this.environments.build();
@@ -2318,12 +2324,14 @@ export class Renderer {
         this.fogState?.bind({
             shadow: (this.fogState.rayTracedSun ? this.shadows : this.receiverMaps).dataBuffer, lights: this.lightBuffer!, env: this.envBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!,
             linearClamp: this.linearClamp, tlas: this.fogRayActive ? this.accel.tlas : null, rtSun: this.fogSunRt, viewRevision: this.referenceKey,
+            projection: this.fogProjection,
         });
     }
 
     private runEffects(): void {
         if (this.lookData) return;
-        if (this.modeName === "reference" || !this.hasGeometry || !this.effects.effects.some((e) => e.enabled)) return;
+        // An empty visibility pass has cleared depth to sky. Media and project effects still see that frame.
+        if (this.modeName === "reference" || !this.effects.effects.some((e) => e.enabled)) return;
         this.bindFog();
         const early = this.hazePrefix;   // already ran, in the forward pass, when the frame has blended objects
         this.hazePrefix = null;
@@ -2339,11 +2347,11 @@ export class Renderer {
      * and one of the two is on (they then run before the blended objects, see haze.ts); null otherwise.
      */
     private hazeEffects(): Set<PostEffect> | null {
-        if (this.modeName === "reference" || !this.perspective || !this.hasGeometry) return null;
+        if (this.modeName === "reference" || !this.hasGeometry) return null;
         if (!this.forwardList.some((item) => item.material.transparent || this.refractsInForward(item.material))) return null;
         const list = this.effects.effects;
         let last = -1;
-        list.forEach((e, i) => { if (e.enabled && (e.name === "fog" || e.name === "aerial-perspective")) last = i; });
+        list.forEach((e, i) => { if (e.enabled && (e.name === "fog" || (this.perspective && e.name === "aerial-perspective"))) last = i; });
         return last < 0 ? null : new Set(list.slice(0, last + 1));
     }
 
@@ -2357,7 +2365,7 @@ export class Renderer {
             this.postResources.copy(result, this.hdr);
             this.postResources.release(result);
         }
-        (this.haze ??= new ForwardHaze()).update(this.fogState, this.atmosphereState, this.projFocal);
+        (this.haze ??= new ForwardHaze()).update(this.fogState, this.perspective ? this.atmosphereState : null, this.projFocal);
     }
 
     private runPost(): void {

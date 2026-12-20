@@ -37,11 +37,13 @@
 
 froxel 体积 160×90×64（`resolution` 可改），深度按指数切片，从 `near`（0.3 m）到 `far`（160 m）。三步：
 
-1. `fog_inject`：每个体素计算介质（全局指数高度雾 `density · exp(−heightFalloff · max(y − baseHeight, 0))`，加局部 `FogVolume`：盒或椭球，`density`、`color`、`edge` 软边，最多 64 个）和散射光：太阳（光追可见度：每个体素一条射线打向太阳盘上的随机点，**整个 `far` 距离都有光柱**，不受级联阴影距离限制；没有光追或太阳不投影时用 4 个旋转采样的 CSM 阴影；带 `traced = false` 投射体的场景里两者相乘）、天空环境光（环境贴图辐照度上下平均）、点光和聚光灯（`LightData`，取体素所在的分簇灯光列表，与光照 pass 读同一份；`castShadow` 的灯每个体素向发光体随机点发一条射线，得到带半影的体积阴影；单体素每帧射线预算 `localShadowRays`，默认 4，超出时按各灯贡献占比抽样，无偏，时间滤波平均），相函数是 Henyey-Greenstein（`anisotropy`）。太阳和局部灯到散射点的入射段按高度雾与相交局部体积的总光学厚度衰减（`lightExtinction`）。采样点在体素内按 Halton 序列抖动，再与重投影的上一帧历史按 `temporalWeight`（默认 0.1）混合；体积分布、采样预算或视场变化时历史作废。
+1. `fog_inject`：每个体素计算介质（全局指数高度雾 `density · exp(−heightFalloff · max(y − baseHeight, 0))`，加局部 `FogVolume`：盒或椭球，`density`、`color`、`edge` 软边，最多 64 个）和散射光：太阳（光追可见度：每个体素一条射线打向太阳盘上的随机点，**整个 `far` 距离都有光柱**，不受级联阴影距离限制；显式选用透视阴影图时用 4 个旋转采样的 CSM 阴影；带 `traced = false` 投射体的场景里两者相乘）、天空环境光（环境贴图辐照度上下平均）、点光和聚光灯（`LightData`，取体素所在的分簇灯光列表，与光照 pass 读同一份；`castShadow` 的灯每个体素向发光体随机点发一条射线，得到带半影的体积阴影；单体素每帧射线预算 `localShadowRays`，默认 4，超出时按各灯贡献占比抽样，无偏，时间滤波平均），相函数是 Henyey-Greenstein（`anisotropy`）。太阳和局部灯到散射点的入射段按高度雾与相交局部体积的总光学厚度衰减（`lightExtinction`）。采样点在体素内按 Halton 序列抖动，再与重投影的上一帧历史按 `temporalWeight`（默认 0.1）混合；体积分布、采样预算或视场变化时历史作废。
 2. `fog_integrate`：沿视线从近到远积分（Hillaire 2015 的解析积分），得到 (散射光, 透射率)。
 3. `fog_apply`：用线性深度采样积分体，`color * T + L * 曝光`；天空像素用整个体积（`coverSky`）。
 
-默认关闭（`enabled = false`），关闭时没有任何开销。只加阴影的特性在雾开启且显卡支持光线查询时默认打开：`rayTracedSun`、`localShadows`（单独关闭即回到旧行为；`legacy` 对比用 `rayTracedSun = false; localShadows = false; lightExtinction = false`）。需要光线查询的雾（任一特性开启）会让渲染器在光栅模式下也维护加速结构。
+默认关闭（`enabled = false`）。开启后 `rayTracedSun`、`localShadows` 默认要求光线查询，`fog.reference` 也需要；设备不足报错。透视项目如明确使用阴影图，可同时关闭三个选项。没有几何仍执行游戏效果栈，深度为天空；开光线查询时给雾绑定空 TLAS。正交没有透视级联投影；体素雾的太阳遮挡需要开启投影、太阳投影、渲染器光追阴影和雾场太阳光追。逐像素诊断按太阳实际投影开关和渲染器光追阴影设置发射太阳射线，不依赖体素预算。见 [ADR 0138](../decisions/0138-fog-camera-and-empty-frames.md)。
+
+`NOVA_FOG_ORTHOGRAPHIC` 根据偏心投影为各像素计算不同起点，共用相机朝向。体素沿轴向截到近裁面，重投影用上一帧逆深度映射，不把固定的齐次 w 当作距离。逐像素从正交近裁面出发，透视则从眼点出发。体素仍从正距离 `fog.near` 起算，正交负近裁面之前的行为不能按透视体素类推。透明层可在正交体素雾中按自身深度取样；逐像素诊断无积分体可供前向透明物体采样。
 
 **可玩诊断与离线传输分开**：`renderer.fog.reference = true` 是每像素沿视线步进的游戏后效（每帧 `referenceSteps` 个分层随机样本），可对静止画面多帧平均。Q6 的 `bench/scenes/q-fog` 与 `tools/nova_tools/fog_suite.py` 是内部比较，不是真值。`renderer.mode = "reference"` 配合 `renderer.reference.fog = renderer.fog` 才是追踪介质事件的离线路径。
 

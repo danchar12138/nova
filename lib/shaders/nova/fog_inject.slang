@@ -122,7 +122,6 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     FrameData f = p.frame[0];
     float3 gridSize = float3(size);
-    float2 focal = fp.view.xy;
     float3x3 R = (float3x3)f.view;
 
     // World position of the voxel (jittered for the lighting, the center for the reprojection).
@@ -130,9 +129,9 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 pc = (float3(id) + 0.5) / gridSize;
     float depthJ = fogSliceDepth(fp, pj.z);
     float depthC = fogSliceDepth(fp, pc.z);
-    float3 rayJ = fogViewRay(pj.xy, focal);
-    float3 world = f.cameraPosition.xyz + mul(rayJ * depthJ, R);
-    float3 worldCenter = f.cameraPosition.xyz + mul(fogViewRay(pc.xy, focal) * depthC, R);
+    float3 rayJ = fogViewRay(pj.xy, fp);
+    float3 world = f.cameraPosition.xyz + mul(fogViewOrigin(pj.xy, fp) + rayJ * depthJ, R);
+    float3 worldCenter = f.cameraPosition.xyz + mul(fogViewOrigin(pc.xy, fp) + fogViewRay(pc.xy, fp) * depthC, R);
     float3 V = normalize(mul(rayJ, R));
 
     // Medium.
@@ -202,7 +201,7 @@ void main(uint3 id : SV_DispatchThreadID)
 #ifdef NOVA_RT
         if (casters > 0)
         {
-            uint budget = max(1u, uint(fp.rt.y + 0.5));
+            uint budget = uint(fp.rt.y);
             bool all = casters <= budget;
             uint rays = all ? casters : budget;
             float cum = 0.0, target = 0.0;
@@ -249,12 +248,17 @@ void main(uint3 id : SV_DispatchThreadID)
     if (weight < 1.0 && prevClip.w > 1e-3)
     {
         float2 prevUv = float2(prevClip.x / prevClip.w * 0.5 + 0.5, 0.5 - prevClip.y / prevClip.w * 0.5);
-        float prevW = fogDepthToSlice(fp, prevClip.w);
-        if (all(prevUv >= 0.0) && all(prevUv <= 1.0) && prevW >= 0.0 && prevW <= 1.0)
+#ifdef NOVA_FOG_ORTHOGRAPHIC
+        // Parallel projection has w=1 everywhere. Changing the depth mapping invalidates the history on the CPU.
+        float prevDepth = fp.projection.w + (1.0 - prevClip.z) * fp.projection.z;
+#else
+        float prevDepth = prevClip.w;
+#endif
+        float prevW = fogDepthToSlice(fp, prevDepth);
+        if (all(prevUv >= 0.0) && all(prevUv <= 1.0) && prevDepth >= fp.range.x && prevW <= 1.0)
         {
             Texture3D<float4> history = p.history;
             float4 h = history.SampleLevel(p.samp, float3(prevUv, prevW), 0);
-            // Keep the history inside a loose neighborhood of the new sample so fast changes (a light switching on) do not smear.
             current = lerp(h, current, weight);
         }
     }

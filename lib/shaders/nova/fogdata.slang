@@ -11,6 +11,7 @@ struct FogParams
     float4 view;       // xy = focal scale of the projection, z = 1: fog covers the sky, w = unused
     float4 size;       // xyz = froxel grid size, w = samples per nonuniform light segment
     float4 rt;         // x = flags (float; bit 0: ray traced sun visibility, bit 1: ray traced local light shadows, bit 2: light extinction through the fog), y = shadow ray budget per froxel and frame, z = reference march steps, w = reference frame count
+    float4 projection; // xy unjittered shift in NDC, z orthographic span, w orthographic near plane (m)
 };
 static const uint kFogRtSun = 1u;
 static const uint kFogRtLocal = 2u;
@@ -142,10 +143,25 @@ float fogDepthToSlice(FogParams f, float depth)
     return log(max(depth, f.range.x) / f.range.x) / log(f.range.y / f.range.x);
 }
 
-// View space ray (z = -1) of the uv (0..1, y down).
-float3 fogViewRay(float2 uv, float2 focal)
+// View-space position at axial depth t is origin + t * ray. The table is unjittered like prevViewProj.
+float3 fogViewRay(float2 uv, FogParams fp)
 {
-    return float3((uv.x * 2.0 - 1.0) / focal.x, (1.0 - uv.y * 2.0) / focal.y, -1.0);
+#ifdef NOVA_FOG_ORTHOGRAPHIC
+    return float3(0, 0, -1);
+#else
+    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    return float3((ndc + fp.projection.xy) / fp.view.xy, -1.0);
+#endif
+}
+
+float3 fogViewOrigin(float2 uv, FogParams fp)
+{
+#ifdef NOVA_FOG_ORTHOGRAPHIC
+    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    return float3((ndc + fp.projection.xy) / fp.view.xy, 0.0);
+#else
+    return float3(0, 0, 0);
+#endif
 }
 
 static const float kFogPi = 3.14159265358979;

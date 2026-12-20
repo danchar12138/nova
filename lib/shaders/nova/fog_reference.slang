@@ -52,11 +52,12 @@ void main(uint3 id : SV_DispatchThreadID)
     float tEnd = sky ? fp.range.y : min(d, fp.range.y);
     float3x3 R = (float3x3)f.view;
     float2 uv = (float2(id.xy) + 0.5) / float2(p.size);
-    float3 ray = fogViewRay(uv, fp.view.xy);
+    float3 ray = fogViewRay(uv, fp);
+    float3 origin = f.cameraPosition.xyz + mul(fogViewOrigin(uv, fp), R);
     float3 V = normalize(mul(ray, R));
     float rayLength = length(ray);
     float g = fp.medium.w;
-    uint steps = max(1u, uint(fp.rt.z + 0.5));
+    uint steps = uint(fp.rt.z);
     uint count = uint(fp.rt.w + 0.5);
     Rng rng = makeRng(id.xy, count * 977u + 5u);
     RtScene sc;
@@ -75,12 +76,12 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 light = float3(0, 0, 0);
     float opticalDepth = 0.0;
     float transmittance = 1.0;
-    float dt = tEnd / float(steps);
+    float dt = max(0.0, tEnd - fp.projection.w) / float(steps);
     for (uint i = 0; i < steps; i++)
     {
-        float t0 = dt * float(i);
+        float t0 = fp.projection.w + dt * float(i);
         float depth = t0 + dt * nextFloat(rng);
-        float3 world = f.cameraPosition.xyz + mul(ray * depth, R);
+        float3 world = origin + mul(ray * depth, R);
         float3 sigmaS;
         float sigmaT = fogMediumAt(fp, p.volumes, world, sigmaS);
         float segment = dt * rayLength;
@@ -97,7 +98,8 @@ void main(uint3 id : SV_DispatchThreadID)
                 float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
                 float phi = 2.0 * kFogPi * nextFloat(rng);
                 float3 l = normalize(tg * (sinT * cos(phi)) + bt * (sinT * sin(phi)) + axis * cosT);
-                float vis = occludedMask(sc, world, l, 1e6, 2u, rng) ? 0.0 : 1.0;
+                float vis = 1.0;
+                if ((uint(fp.rt.x) & kFogRtSun) != 0u && occludedMask(sc, world, l, 1e6, 2u, rng)) vis = 0.0;
                 Ls += f.sunRadiance.rgb * hgPhase(g, dot(l, V)) * vis * fp.range.w * fogIncidentTransmittance(fp, p.volumes, world, l, 1e30, true);
             }
             for (uint li = 0; li < f.lightCount; li++)
