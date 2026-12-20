@@ -8,7 +8,7 @@ struct GasParams
     float4 boxMin;     // xyz world min corner, w extinction of smoke density 1 (1/m)
     float4 boxSize;    // xyz world size (m), w grid resolution
     float4 smoke;      // rgb smoke albedo, w emission scale (radiance of fire at temperature 1, scene units)
-    float4 view;       // focal x, focal y, perspective, steps
+    float4 view;       // focal x, focal y, unused, steps
     float4 light;      // sun scale, ambient scale, shadow density scale, fire extinction
     float4 fire;       // fuel opacity scale, temperature cutoff, flicker, unused
 };
@@ -38,11 +38,23 @@ float3 fireColor(float t)
 
 bool intersectBox(float3 o, float3 d, float3 lo, float3 hi, out float t0, out float t1)
 {
-    float3 inv = 1.0 / (abs(d) < 1e-6 ? float3(1e-6, 1e-6, 1e-6) * sign(d + 1e-9) : d);
-    float3 a = (lo - o) * inv, b = (hi - o) * inv;
-    float3 tmin = min(a, b), tmax = max(a, b);
-    t0 = max(max(tmin.x, tmin.y), max(tmin.z, 0.0));
-    t1 = min(min(tmax.x, tmax.y), tmax.z);
+    t0 = 0.0;
+    t1 = 1e30;
+    [unroll]
+    for (int axis = 0; axis < 3; axis++)
+    {
+        // Parallel rays must not drift into the box when the volume is far away.
+        if (d[axis] == 0.0)
+        {
+            if (o[axis] < lo[axis] || o[axis] > hi[axis])
+                return false;
+            continue;
+        }
+        float a = (lo[axis] - o[axis]) / d[axis];
+        float b = (hi[axis] - o[axis]) / d[axis];
+        t0 = max(t0, min(a, b));
+        t1 = min(t1, max(a, b));
+    }
     return t1 > t0;
 }
 
@@ -57,9 +69,21 @@ void main(uint3 id : SV_DispatchThreadID)
     GasParams g = p.gas[0];
     FrameData f = p.frame[0];
     float2 ndc = (float2(id.xy) + 0.5) / float2(p.size) * float2(2, -2) + float2(-1, 1);
-    float3 dirView = normalize(float3(ndc.x / g.view.x, ndc.y / g.view.y, -1.0));
+#ifdef NOVA_GAS_ORTHOGRAPHIC
+    // Reversed Z: the near plane is at one. The origin varies per pixel even for a shifted frustum.
+    float4 nearPoint = mul(f.invViewProj, float4(ndc, 1.0, 1.0));
+    float3 o = nearPoint.xyz / nearPoint.w;
+    float3 d = normalize(mul(float3(0, 0, -1), (float3x3)f.view));
+    float originDepth = -mul(f.view, float4(o, 1.0)).z;
+    float axisCos = 1.0;
+#else
+    float2 shift = float2(f.proj[0][2], f.proj[1][2]);
+    float3 dirView = normalize(float3((ndc + shift) / g.view.xy, -1.0));
     float3 d = normalize(mul(dirView, (float3x3)f.view));
     float3 o = f.cameraPosition.xyz;
+    float originDepth = 0.0;
+    float axisCos = -dirView.z;
+#endif
     float3 lo = g.boxMin.xyz, hi = g.boxMin.xyz + g.boxSize.xyz;
     float t0, t1;
     if (!intersectBox(o, d, lo, hi, t0, t1))
@@ -69,7 +93,7 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     Texture2D<float> depthTex = p.linearDepth;
     float sceneDepth = depthTex.Load(int3(id.xy, 0));
-    float tScene = sceneDepth > 0.0 ? sceneDepth / max(-dirView.z, 1e-3) : 1e30;
+    float tScene = sceneDepth > 0.0 ? (sceneDepth - originDepth) / axisCos : 1e30;
     t1 = min(t1, tScene);
     if (t1 <= t0)
     {
@@ -84,7 +108,7 @@ void main(uint3 id : SV_DispatchThreadID)
     int steps = int(g.view.w);
     float dt = (t1 - t0) / float(steps);
     float jitter = frac(52.9829189 * frac(0.06711056 * float(id.x) + 0.00583715 * float(id.y) + 5.588238 * float(f.frameIndex % 64)));
-    float t = t0 + dt * jitter;
+    float opticalDepth = 0.0;
     float transmittance = 1.0;
     float3 radiance = float3(0, 0, 0);
     float extinction = g.boxMin.w;
@@ -92,7 +116,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float shadowStep = length(g.boxSize.xyz) * 0.06;
     for (int i = 0; i < steps; i++)
     {
-        float3 pos = o + d * t;
+        float3 pos = o + d * (t0 + (float(i) + jitter) * dt);
         float3 uvw = (pos - lo) * invSize;
         float4 s = p.scalar.SampleLevel(p.samp, uvw, 0);
         float smokeD = s.x;
@@ -100,11 +124,11 @@ void main(uint3 id : SV_DispatchThreadID)
         float sigmaSmoke = smokeD * extinction;
         float sigmaFire = (heat * 1.5 + s.z * g.fire.x) * g.light.w;
         float sigma = sigmaSmoke + sigmaFire;
-        if (sigma > 1e-4)
+        if (sigma > 0.0 || heat > 0.0)
         {
             // Light: sun shadow through the smoke itself, ambient from the sky.
             float tau = 0.0;
-            for (int k = 1; k <= 5; k++)
+            for (int k = 1; k <= 5 && any(sunRad > 0.0); k++)
             {
                 float3 sp = (pos + sunDir * (shadowStep * float(k)) - lo) * invSize;
                 if (any(sp < 0.0) || any(sp > 1.0))
@@ -113,16 +137,16 @@ void main(uint3 id : SV_DispatchThreadID)
             }
             float shadow = exp(-tau * extinction * shadowStep * g.light.z);
             float3 Ls = g.smoke.rgb * (sunRad * (shadow * 0.25) + sky * g.light.y * 0.9);
-            float stepT = exp(-sigma * dt);
-            // Scattered light of the smoke weighted by its share of the extinction; the fire emits on its own (independent of the opacity).
-            float smokeShare = sigmaSmoke / max(sigma, 1e-4);
-            radiance += transmittance * (Ls * smokeShare + fireColor(heat) * 0.1 * (1.0 - smokeShare)) * (1.0 - stepT);
-            radiance += transmittance * fireColor(heat) * g.smoke.w * dt * heat;
-            transmittance *= stepT;
-            if (transmittance < 0.01)
+            // Integral of exp(-sigma*s) over this segment. Evaluate the thin limit without subtracting nearly equal values.
+            float x = sigma * dt;
+            float integral = x < 0.01 ? dt * (1.0 - x * (0.5 - x / 6.0)) : (1.0 - exp(-x)) / sigma;
+            float3 source = Ls * sigmaSmoke + fireColor(heat) * (0.1 * sigmaFire + g.smoke.w * heat);
+            radiance += transmittance * source * integral;
+            opticalDepth += x;
+            transmittance = exp(-opticalDepth);
+            if (transmittance == 0.0)
                 break;
         }
-        t += dt;
     }
     color.rgb = color.rgb * transmittance + radiance * exposure;
     p.output[id.xy] = color;

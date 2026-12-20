@@ -162,3 +162,7 @@ console.log(renderer.caustics.stats, renderer.reference.samples);
 ```
 
 `fog.reference` 是游戏后效，不会自动给离线 `reference.fog` 绑定介质。`caustics.stats.photons` 是上帧发射量，不是落点、有效样本或画质分。有投射体和光源时才验证活动预算：`photons`、`referencePhotons` 为 1…4294901760 的整数；容量为 1024…2²⁶ 的整数并向上取二次幂；`maxSteps` 为 1…32；格边和 LOD 距离为正有限 float32 米数；`history` 和 `referenceBurst` 为正 uint32，`staleFrames` 为非负 uint32，单帧总光子数须能用 JS 安全整数表示。非法请求报 `NV-RENDER-0001`，不再替项目取整或钳位。可表达不保证设备能分配、在时限内执行或定点累加不溢出。改变估计器后重新采样，不要把旧图当作新设置的成本或效果。
+
+## 可玩烟火的投影与积分（v3.20.1）
+
+`GasSimulation` 不再略过正交镜头。切换投影前后均可复用同一个效果对象和密度场。若项目两种镜头都会使用，打包时让录制运行分别经过两者；正交是 `NOVA_GAS_ORTHOGRAPHIC` 编译期变体。`steps` 仍由项目决定，只影响非均匀场的空间采样，不因光线已经穿过浓烟而主动降步。`extinction`、`fireExtinction`（1/m）、`fuelOpacity`、`shadowScale` 需为非负、有限的 float32 数值。零消光不等于关闭自发光；关闭热源发光时注意 `fireBrightness` 和原有随火焰不透明度附加的发光项。发射源不再限于 8 个，优先按项目实际活动范围控制开销。

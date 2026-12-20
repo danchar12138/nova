@@ -28,7 +28,7 @@ gas.loadDensity(new Float32Array(32 ** 3).fill(0.25));
 renderer.effects.add(gas);
 ```
 
-这是可玩透视相机的体积效果，不是 `reference` 异质介质。详细范围见 [ADR 0129](../decisions/0129-half-and-volume-upload.md)。
+这是可玩模式的体积效果，不是 `reference` 异质介质。上传语义见 [ADR 0129](../decisions/0129-half-and-volume-upload.md)。v3.20.1 同时支持透视和正交机位，后者按偏心投影的近裁面起算，气体到不透明接收面截止；正交着色器需单独录制。每段在消光不变假设下积分散射与发光，累积光学厚度而非连乘近 1 透过率；没有固定透过率下限。火色是经验函数而非光谱测温。发射器缓冲随源表增长，体素数乘活动源数影响成本；未实现稀疏调度。见 [ADR 0136](../decisions/0136-gas-ray-integration.md)。
 
 ## 性能经验（B7 与百万粒子）
 

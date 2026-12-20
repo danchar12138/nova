@@ -9,7 +9,6 @@ import { packFiniteHalf } from "../math/half";
 import { NovaError } from "../errors";
 import { PostEffect, type PostContext } from "../render/post";
 
-const MAX_EMITTERS = 8;
 const EMITTER_FLOATS = 16;
 
 /** A source of smoke, heat and fuel in a {@link GasSimulation}. */
@@ -54,6 +53,7 @@ export class GasSimulation extends PostEffect {
     position: [number, number, number];
     size: number;
     readonly resolution: number;
+    /** Project sources. Upload capacity grows on demand; simulation cost scales with active sources per voxel. */
     readonly emitters: GasEmitter[] = [];
     /** Acceleration per unit of temperature (up), and per unit of smoke density (down), m/s^2. */
     buoyancy = 14;
@@ -84,7 +84,7 @@ export class GasSimulation extends PostEffect {
     sunScale = 1;
     ambientScale = 1;
     shadowScale = 1.2;
-    /** View ray steps (positive integer, shader int32). */
+    /** View ray steps in the clipped segment for a perspective or orthographic camera (positive integer, shader int32). */
     steps = 72;
     /** Simulation speed (0 pauses). */
     timeScale = 1;
@@ -98,7 +98,7 @@ export class GasSimulation extends PostEffect {
     private renderParams: GpuBuffer | null = null;
     private sampler: GpuSampler | null = null;
     private pipes = new Map<string, ComputePipeline>();
-    private readonly emitterStore = new Float32Array(MAX_EMITTERS * EMITTER_FLOATS);
+    private emitterStore = new Float32Array(0);
     private readonly renderStore = new Float32Array(24);
     private clock = 0;
     private lastFrame = -1;
@@ -117,7 +117,6 @@ export class GasSimulation extends PostEffect {
 
     /** Adds a source; returns it so that its fields can be changed later. */
     addEmitter(emitter: GasEmitter): GasEmitter {
-        if (this.emitters.length >= MAX_EMITTERS) throw new Error(`a gas simulation has at most ${MAX_EMITTERS} emitters`);
         this.emitters.push(emitter);
         return emitter;
     }
@@ -149,10 +148,10 @@ export class GasSimulation extends PostEffect {
         this.hasDensity = true;
     }
 
-    private pipe(file: string, entry: string): ComputePipeline {
-        const key = `${file}:${entry}`;
+    private pipe(file: string, entry: string, orthographic = false): ComputePipeline {
+        const key = `${file}:${entry}:${orthographic}`;
         let p = this.pipes.get(key);
-        if (!p) { p = createComputePipeline({ file, entry, name: `nova ${file.replace("nova/", "").replace(".slang", "")} ${entry}` }); this.pipes.set(key, p); }
+        if (!p) { p = createComputePipeline({ file, entry, defines: orthographic ? ["NOVA_GAS_ORTHOGRAPHIC"] : [], name: `nova ${file.replace("nova/", "").replace(".slang", "")} ${entry}` }); this.pipes.set(key, p); }
         return p;
     }
 
@@ -173,13 +172,25 @@ export class GasSimulation extends PostEffect {
             // Unused parameter slots require valid 3D views, not full simulation grids.
             const tex = { spareR: make("spare read", 2), spareW: make("spare write", 2), velA: make("vel A"), velB: make("vel B"),
                 scalarB: make("scalar B"), pressA: make("pressure A"), pressB: make("pressure B"), div: make("divergence") };
-            this.emitterBuffer = createBuffer({ size: MAX_EMITTERS * EMITTER_FLOATS * 4, stride: EMITTER_FLOATS * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova gas emitters" });
             this.scalar = scalar;
             this.tex = tex;
         } catch (error) {
             for (const texture of allocated) texture.dispose();
             throw error;
         }
+    }
+
+    // Grow outside the substep loop. Even an empty source list needs a valid view for the dispatch.
+    private ensureEmitters(): void {
+        const count = Math.max(1, this.emitters.length);
+        if (this.emitterBuffer && this.emitterStore.length >= count * EMITTER_FLOATS) return;
+        const capacity = 2 ** Math.ceil(Math.log2(count));
+        if (capacity * EMITTER_FLOATS * 4 > 0xffffffff) throw new NovaError("NV-GPU-0007", "gas emitter buffer exceeds uint32 bytes");
+        const store = new Float32Array(capacity * EMITTER_FLOATS);
+        const buffer = createBuffer({ size: store.byteLength, stride: EMITTER_FLOATS * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova gas emitters" });
+        this.emitterBuffer?.dispose();
+        this.emitterBuffer = buffer;
+        this.emitterStore = store;
     }
 
     /** Meters per cell. */
@@ -193,20 +204,18 @@ export class GasSimulation extends PostEffect {
         const cell = this.cell;
         const lo: [number, number, number] = [this.position[0] - this.size / 2, this.position[1] - this.size / 2, this.position[2] - this.size / 2];
         const store = this.emitterStore;
-        store.fill(0);
         let count = 0;
         for (const e of this.emitters) {
             if (e.enabled === false) continue;
             if (!this.born.has(e)) this.born.set(e, this.clock);
             if (e.duration !== undefined && this.clock > this.born.get(e)! + e.duration) continue;
-            if (count >= MAX_EMITTERS) break;
             const o = count * EMITTER_FLOATS;
             store.set([(e.position[0] - lo[0]) / cell, (e.position[1] - lo[1]) / cell, (e.position[2] - lo[2]) / cell, Math.max(e.radius / cell, 1)], o);
             store.set([e.smoke ?? 1, e.temperature ?? 0, e.fuel ?? 0, 1], o + 4);
             store.set([...(e.velocity ?? [0, 0, 0]), 0], o + 8);
             count++;
         }
-        this.emitterBuffer!.write(store);
+        if (count) this.emitterBuffer!.write(store.subarray(0, count * EMITTER_FLOATS));
         const base = {
             emitters: this.emitterBuffer!, samp: this.sampler!, n, emitterCount: count, dt, cell, time: this.clock, buoyancy: this.buoyancy, weight: this.weight, turbulence: this.turbulence,
             turbulenceScale: this.turbulenceScale, dissipation: this.dissipation, cooling: this.cooling, burnRate: this.burnRate, heatGain: this.heatGain, velocityDamping: this.velocityDamping,
@@ -238,16 +247,21 @@ export class GasSimulation extends PostEffect {
     }
 
     apply(ctx: PostContext, input: GpuTexture): GpuTexture {
-        if (!ctx.perspective) return input;
         if (!Number.isFinite(this.timeScale) || this.timeScale < 0 || !Number.isFinite(this.maxStep) || this.maxStep <= 0 ||
             !Number.isSafeInteger(this.iterations) || this.iterations < 0 || !Number.isSafeInteger(this.steps) || this.steps <= 0 || this.steps > 0x7fffffff || Math.fround(this.steps) !== this.steps ||
             !Number.isFinite(this.size) || this.size <= 0) throw new NovaError("NV-GPU-0007", "gas requires positive size, steps and maxStep, nonnegative timeScale and whole iteration counts");
+        for (const v of [this.extinction, this.fireExtinction, this.fuelOpacity, this.shadowScale]) {
+            if (typeof v !== "number" || v < 0 || !Number.isFinite(Math.fround(v))) {
+                throw new NovaError("NV-GPU-0007", "gas extinction and opacity scales must be nonnegative finite float32 values");
+            }
+        }
         const dt = ctx.frame === this.lastFrame ? 0 : Math.min(Math.max(ctx.deltaTime, 0), 0.1) * this.timeScale;
         if (!this.hasDensity && dt === 0) return input;
         this.sampler ??= createSampler({ filter: "linear", address: "clamp", name: "nova gas sampler" });
         if (dt > 0) {
             const steps = Math.max(1, Math.ceil(dt / this.maxStep));
             if (!Number.isSafeInteger(steps)) throw new NovaError("NV-GPU-0007", "gas substep count exceeds the integer range");
+            this.ensureEmitters();
             this.ensureSimulation();
             for (let i = 0; i < steps; i++) { this.clock += dt / steps; this.step(dt / steps); }
         }
@@ -259,12 +273,12 @@ export class GasSimulation extends PostEffect {
         s.set([cubeLo[0], cubeLo[1], cubeLo[2], this.extinction], 0);
         s.set([this.size, this.size, this.size, n], 4);
         s.set([...this.smokeColor, this.fireBrightness], 8);
-        s.set([ctx.focal[0], ctx.focal[1], 1, this.steps], 12);
+        s.set([ctx.focal[0], ctx.focal[1], 0, this.steps], 12);
         s.set([this.sunScale, this.ambientScale, this.shadowScale, this.fireExtinction], 16);
         s.set([this.fuelOpacity, this.glowThreshold, 0, 0], 20);
         this.renderParams!.write(s);
         const output = ctx.acquire(input.width, input.height);
-        this.pipe("nova/gas_render.slang", "main").dispatchThreads({
+        this.pipe("nova/gas_render.slang", "main", !ctx.perspective).dispatchThreads({
             frame: ctx.frameBuffer, gas: this.renderParams!, scalar: this.scalar!, linearDepth: ctx.linearDepth(), input, output: output.uav,
             exposureState: ctx.exposure, env: ctx.env, samp: this.sampler!, size: [input.width, input.height],
         }, [input.width, input.height]);
@@ -280,6 +294,7 @@ export class GasSimulation extends PostEffect {
         this.emitterBuffer?.dispose();
         this.renderParams?.dispose();
         this.sampler?.dispose();
+        this.emitterStore = new Float32Array(0);
         this.emitterBuffer = null; this.renderParams = null; this.sampler = null;
         for (const p of this.pipes.values()) p.dispose();
         this.pipes.clear();
