@@ -350,6 +350,7 @@ int runProject(const std::vector<std::string>& args) {
     }
     std::unique_ptr<FrameRenderer> renderer = rendererResult.takeValue();
 
+    Error scriptStartupError;
     if (hasScript) {
         script::HostConfig hc;
         hc.projectDir = options.project;
@@ -402,8 +403,8 @@ int runProject(const std::vector<std::string>& args) {
             fatal(*h.error().code, "script", h.error().message);
         }
         scriptHost = h.takeValue();
-        // A failing entry module is logged and leaves the engine running; the next successful hot reload resumes it.
-        (void)scriptHost->load();
+        // A watched project can recover after an edit. Non-watching runs return the load error after normal teardown.
+        if (auto loaded = scriptHost->load(); !loaded && !hc.watch) scriptStartupError = loaded.error();
     }
 
     // ---- control pipe, time control, input replay, shots -----------------------------------------------------------
@@ -413,7 +414,7 @@ int runProject(const std::vector<std::string>& args) {
         platform::injectCrash(options.crashTest);
     }
 #if !defined(NOVA_CONFIG_SHIPPING)
-    if (options.ctlEnabled) {
+    if (options.ctlEnabled && !scriptStartupError.code) {
         auto started = ctl::Server::start(options.novaDir());
         if (started) ctlServer = started.takeValue();
         else log::warn(*started.error().code, "ctl", "control pipe unavailable: {}", started.error().message);
@@ -573,10 +574,13 @@ int runProject(const std::vector<std::string>& args) {
 
     auto scriptCtl = [&](const std::string& method, const std::string& params) -> Result<std::string> {
         if (!scriptHost) return makeError(err::CTL_1, "this project has no script, so '" + method + "' is not available");
-        std::string source = "JSON.stringify(__nova.ctl(" + nlohmann::json(method).dump() + "," + params + "))";
+        // A script need not install nova/debug. Missing optional hooks are not JavaScript exceptions.
+        std::string source = "typeof globalThis.__nova?.ctl === 'function' ? JSON.stringify(globalThis.__nova.ctl(" +
+                             nlohmann::json(method).dump() + "," + params + ")) : ''";
         auto r = scriptHost->eval(source, "ctl");
         if (!r) return r.error();
         std::string text = r.takeValue();
+        if (text.empty()) return makeError(err::CTL_1, "script controls are not installed for '" + method + "' (import nova/debug or nova/app)");
         return text == "undefined" ? std::string("null") : text;
     };
 
@@ -826,7 +830,7 @@ int runProject(const std::vector<std::string>& args) {
 
     // One line every 30 seconds with the memory the process and the GPU use: the soak test of nova package reads the trend from the log.
     auto nextStatsAt = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-    while (true) {
+    while (!scriptStartupError.code) {
         ++loopFrame;
         if (std::chrono::steady_clock::now() >= nextStatsAt) {
             nextStatsAt += std::chrono::seconds(30);
@@ -1116,6 +1120,11 @@ int runProject(const std::vector<std::string>& args) {
         extra += std::format(",\"error\":\"{}\",\"message\":\"{}\"", graphicsError.code->str(), log::jsonEscape(graphicsError.message));
         if (graphicsError.code == &err::UPSCALE_3) return printSummary("environment", 4, extra);
         return printSummary("render-error", 1, extra);
+    }
+    if (scriptStartupError.code) {
+        extra += std::format(",\"error\":\"{}\",\"message\":\"{}\"", scriptStartupError.code->str(),
+                             log::jsonEscape(scriptStartupError.message));
+        return printSummary("script-error", 1, extra);
     }
     if (failedChecks > 0) return printSummary("replay-failed", 2, extra);
     return printSummary(failed ? "validation-errors" : "ok", failed ? 1 : 0, extra);

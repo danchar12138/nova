@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 from .common import ALL_CONFIGS as CONFIGS, EXIT_ENV, EXIT_USAGE, REPO, log, summary
-from .engine_run import RunningEngine, exe_path, flip_compare, flip_path, run_engine, wait_for
+from .engine_run import EngineStartError, RunningEngine, exe_path, flip_compare, flip_path, run_engine, wait_for
 
 EXIT_FAILED = 2
 LIB_TESTS = "tests/projects/lib-tests"
@@ -74,9 +74,15 @@ def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=180):
     (entry_dir / "entry.ts").write_text("\n".join(lines) + "\n", encoding="utf-8")
     try:
         engine = RunningEngine(project, ["entry=.nova/test/entry.ts", "headless=1", "hot=0", "seed=1"], root, config)
+    except EngineStartError as e:
+        err = project / ".nova" / "run.stderr.txt"
+        diagnostic = err.read_text(encoding="utf-8", errors="replace")[-4000:] if err.exists() else ""
+        return {"error": f"the engine did not start ({e})\n{diagnostic}", "phase": "startup",
+                "engine_exit": e.code, "engine": e.result}
     except Exception as e:
-        return {"error": f"the engine did not start: {e}"}
+        return {"error": f"the engine did not start ({e})", "phase": "startup"}
     report = None
+    read_error = None
     try:
         def done():
             if not engine.alive():
@@ -87,12 +93,24 @@ def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=180):
                 return None
         state = wait_for(done, timeout=timeout, interval=0.1)
         if state == "done":
-            report = engine.ctl.call("eval", {"code": "globalThis.__novaTests"})
+            try:
+                report = engine.ctl.call("eval", {"code": "globalThis.__novaTests"})
+            except Exception as exc:
+                read_error = str(exc)
     finally:
         code, final = engine.finish()
+    if report is None and isinstance(final, dict) and final.get("result") == "script-error":
+        return {"error": f"the test entry failed ({final.get('error')})\n{engine.stderr_text()[-4000:]}",
+                "phase": "startup", "engine_exit": code, "engine": final}
     if report is None:
         tail = engine.stderr_text()[-1500:]
-        return {"error": f"the engine did not finish the tests (exit {code}); last output:\n{tail}"}
+        phase = "report" if state == "done" else "timeout" if state is None else "execution"
+        detail = f" ({read_error})" if read_error else ""
+        return {"error": f"the engine did not finish the tests (exit {code}){detail}\n{tail}",
+                "phase": phase, "engine_exit": code, "engine": final}
+    if code != 0:
+        return {"error": f"the engine exited unsuccessfully after reporting tests (exit {code})\n{engine.stderr_text()[-1500:]}",
+                "phase": "shutdown", "engine_exit": code, "engine": final, "test_report": report}
     return report
 
 
@@ -190,7 +208,7 @@ def main(args):
         report = run_ts_tests(opts["project"], REPO, config, opts["filter"])
         if "error" in report:
             log(report["error"])
-            return summary("test", "error", 1, error=report["error"])
+            return summary("test", "error", 1, **report)
         print_ts_report(report, f"{Path(opts['project']).name}")
         failed = report["failed"] > 0
         out["ts"] = report
@@ -205,7 +223,7 @@ def main(args):
         report = run_ts_tests(REPO / LIB_TESTS, REPO, config, opts["filter"])
         if "error" in report:
             log(report["error"])
-            return summary("test", "error", 1, error=report["error"])
+            return summary("test", "error", 1, **report)
         print_ts_report(report, "lib tests")
         out["ts"] = report
         failed = failed or report["failed"] > 0
