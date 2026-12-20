@@ -54,16 +54,21 @@ uint16_t toHalf(float f) {
     uint32_t x;
     std::memcpy(&x, &f, 4);
     const uint32_t sign = (x >> 16) & 0x8000u;
-    int32_t e = static_cast<int32_t>((x >> 23) & 0xff) - 127 + 15;
+    const int32_t e = static_cast<int32_t>((x >> 23) & 0xff) - 127 + 15;
+    auto roundEven = [](uint32_t value, uint32_t shift) {
+        const uint32_t halfway = 1u << (shift - 1);
+        return (value + halfway - 1u + ((value >> shift) & 1u)) >> shift;
+    };
     uint32_t m = x & 0x7fffffu;
     if (e <= 0) {
         if (e < -10) return static_cast<uint16_t>(sign);
         m |= 0x800000u;
         const uint32_t shift = static_cast<uint32_t>(14 - e);
-        return static_cast<uint16_t>(sign | ((m + (1u << (shift - 1))) >> shift));
+        return static_cast<uint16_t>(sign | roundEven(m, shift));
     }
     if (e >= 31) return static_cast<uint16_t>(sign | 0x7c00u);
-    return static_cast<uint16_t>(sign | (static_cast<uint32_t>(e) << 10) | ((m + 0x1000u) >> 13));
+    // A rounded mantissa of 1024 increments the exponent even when its low bit is already set.
+    return static_cast<uint16_t>(sign | ((static_cast<uint32_t>(e) << 10) + roundEven(m, 13)));
 }
 
 uint32_t octEncode(float x, float y, float z) {
@@ -175,6 +180,12 @@ Result<VgBuiltMesh> buildVgMesh(const VgSource& input) {
     if (input.positions.empty() || input.indices.size() < 3 || input.indices.size() % 3 != 0)
         return makeError(err::ASSET_1, "virtual geometry needs an indexed triangle mesh");
     const size_t vertexCount = input.positions.size() / 3;
+    if (input.positions.size() % 3 || (!input.normals.empty() && input.normals.size() != input.positions.size()) ||
+        (!input.uvs.empty() && input.uvs.size() != vertexCount * 2))
+        return makeError(err::ASSET_1, "virtual geometry requires float3 positions, optional float3 normals and optional float2 UVs");
+    for (float value : input.uvs)
+        if (!std::isfinite(value) || std::fabs(value) > 65504.0f)
+            return makeError(err::ASSET_1, "virtual geometry UVs must be finite and in the binary16 range [-65504, 65504]");
     for (uint32_t i : input.indices)
         if (i >= vertexCount) return makeError(err::ASSET_1, "virtual geometry: index out of range");
 

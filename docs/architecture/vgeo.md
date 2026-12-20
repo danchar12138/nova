@@ -3,7 +3,7 @@
 `VirtualGeometry` 是一个 `.nvg` 容器（一批网格，每个网格是一个簇 LOD 的 DAG），`VirtualMesh` 是它的实例（和 `InstancedMesh` 一样可以带多个矩阵）。渲染器把虚拟网格画进和普通网格同一张可见度缓冲（`rg32uint`，x 的最高位为 1 表示虚拟几何），材质解算（`resolve.slang`）读回三角形的三个顶点，所以光照、后处理、DLSS 与普通网格一致。示例：`examples/31-virtual-geometry`；基准：`bench/scenes/b3-geometry`、`world-stream`、`vram-pressure`、`stream-bench`。
 
 ```ts
-const geometry = VirtualGeometry.bake(".nova/vg/rocks.nvg", [{ kind: "rock", seed: 1, triangles: 1_000_000 }]);   // 程序化；已有同样数量的网格就跳过
+const geometry = VirtualGeometry.bake(".nova/vg/rocks.nvg", [{ kind: "rock", seed: 1, triangles: 1_000_000 }]);   // 程序化；按有序输入与压缩选择复用，实际路径读 geometry.path
 scene.add(new VirtualMesh(geometry, 0, new MeshStandardMaterial(), 100));                                          // 100 个实例
 ```
 
@@ -62,3 +62,7 @@ beginFrame → seed（视锥测试，根簇入队） → 逐层 { prepare, trave
 ## v3.10.2 光追更新
 
 每个简化层、单级代理和完整源独立同步实例变换。三角形预算、视角阈值、容器或网格编号变更使对应缓存失效。需要追踪却缺少来源，或者简化结果为空时，渲染器返回 NV-RENDER-0003，不再无声漏掉几何。文件直接 open 的纯光栅使用不变。见 [ADR 0115](../decisions/0115-ray-proxy-updates.md)。
+
+## v3.10.3 烘焙身份与属性
+
+缓存名中的 vg3 是生成规则版本，不是磁盘格式版本。两类烘焙都从返回值取得真实路径，旧文件可按原路径直接打开但不用于新烘焙请求的自动命中。过程网格按种类、种子、三角形目标和顺序区分。项目网格按各光栅数据流及每个网格的顶点、索引分界区分。压缩选择参与，线程数不参与。NVG1 仍为每顶点 20 字节，法线和 UV0 按网格保留。half2 舍入修复见 [ADR 0116](../decisions/0116-virtual-bake-identity.md)。

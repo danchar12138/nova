@@ -907,14 +907,16 @@ export interface Native {
   vgBenchLoad(id: number, poolBuffer: number, count: number, poolSlots: number, backend: string): VgBenchResult;
   /**
    * Bakes procedural meshes (kind "rock" | "knot" | "terrain", see nova/asset/vgeo.h) into one container file under <project>/.nova/.
-   * The three arrays have one element per mesh. Skips the work when `path` already exists. `threads` 0 = all cores.
+   * The three arrays have one element per mesh. The actual file path in the result includes a key for the ordered inputs and compression.
+   * Identical requests reuse that file. `threads` 0 = all cores, bounded by mesh count.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   vgBakeProcedural(path: string, kinds: string[], seeds: number[], triangles: number[], compress: boolean, threads: number): VgBakeResult;
   /**
    * Bakes authored meshes into one container under <project>/.nova/. `positions` (float3), `normals` (float3, or empty for none), `uvs` (float2, or empty)
    * and `indices` (uint32) hold all meshes one after the other; `vertexCounts` and `indexCounts` cut them. The container name gets a hash of the
-   * content appended, so changed meshes are baked again; the real path is in the result. Skips the work when that file exists. `threads` 0 = all cores.
+   * raster data, mesh boundaries and compression appended. The real path is in the result. Identical requests reuse that file.
+   * `threads` 0 = all cores, bounded by mesh count.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   vgBakeMeshes(path: string, positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, uvs: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, vertexCounts: number[], indexCounts: number[], compress: boolean, threads: number): VgBakeResult;

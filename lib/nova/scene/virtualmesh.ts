@@ -31,8 +31,9 @@ function concatFloats(parts: readonly Float32Array[]): Float32Array {
 export interface ProceduralMeshSource {
     /** "rock" (noisy sphere), "knot" (torus knot) or "terrain" (height field patch). */
     kind: "rock" | "knot" | "terrain";
+    /** Unsigned 32-bit generation seed. */
     seed: number;
-    /** Triangles of the finest level. */
+    /** Requested finest triangles, an integer from 8 to 4294967295. The generated count can differ. */
     triangles: number;
 }
 
@@ -113,10 +114,17 @@ export class VirtualGeometry {
     }
 
     /**
-     * Builds procedural meshes into a container (multi-threaded; skipped when `path` already holds a container with that many meshes) and opens it.
+     * Builds procedural meshes and opens the content-keyed container. Use the returned `path` for the actual file.
+     * The key includes the ordered kinds, seeds, triangle requests and compression, but not the worker count.
      * `path` must be under `<project>/.nova/`.
      */
     static bake(path: string, sources: readonly ProceduralMeshSource[], options: { compress?: boolean; threads?: number } = {}): VirtualGeometry {
+        for (const [i, source] of sources.entries()) {
+            if (!Number.isInteger(source.seed) || source.seed < 0 || source.seed > 0xffffffff ||
+                !Number.isInteger(source.triangles) || source.triangles < 8 || source.triangles > 0xffffffff) {
+                throw new NovaError("NV-ASSET-0001", `VirtualGeometry.bake: source ${i} needs a uint32 seed and a uint32 triangle target of at least 8`);
+            }
+        }
         const result = native.vgBakeProcedural(
             path, sources.map((s) => s.kind), sources.map((s) => s.seed), sources.map((s) => s.triangles), options.compress ?? true, options.threads ?? 0,
         );
@@ -129,7 +137,7 @@ export class VirtualGeometry {
     /**
      * Builds the meshes you already have (an imported glTF, generated geometry) into a container and opens it; this is how authored content gets
      * the cluster hierarchy, the streaming and the culling of virtual geometry. Each geometry needs `position` (float3) and an index; `normal` and `uv`
-     * are used for the raster container when every geometry has them (normals are computed otherwise). Mesh `i` of the container is `geometries[i]`.
+     * are retained per mesh. Missing normals are computed and missing raster UVs are zero. UV0 must be a finite pair in the binary16 range [-65504, 65504]. Mesh `i` of the container is `geometries[i]`.
      * Ray meshes retain a snapshot of each source attribute, including uv1, color, tangent and project attributes, in this bake session.
      * Simplified ray proxies copy each attribute through the simplifier's original-vertex mapping. NVG1 files still store UV0 only, without this snapshot.
      * The file name gets a hash of the content, so editing a mesh bakes a new container (the old file stays; delete `.nova/vg` to clean up).
@@ -151,14 +159,25 @@ export class VirtualGeometry {
             }
             const normal = g.getAttribute("normal");
             if (normal && normal.itemSize !== 3) throw new NovaError("NV-ASSET-0001", `VirtualGeometry.bakeMeshes: geometry ${i} normal needs three components`);
+            const uv = g.getAttribute("uv");
+            if (uv && uv.itemSize !== 2) throw new NovaError("NV-ASSET-0001", `VirtualGeometry.bakeMeshes: geometry ${i} uv needs two components`);
             const index = g.index ? Uint32Array.from(g.index.array as ArrayLike<number>) : Uint32Array.from({ length: count }, (_, k) => k);
-            return { g, count, index, positions: attributeFloats(position, 3) };
+            return { g, count, index, positions: attributeFloats(position, 3), normals: normal ? attributeFloats(normal, 3) : null, uv };
         });
-        const withNormals = parts.every((p) => p.g.getAttribute("normal"));
-        const withUvs = parts.every((p) => p.g.getAttribute("uv"));
         const positions = concatFloats(parts.map((p) => p.positions));
-        const normals = withNormals ? concatFloats(parts.map((p) => attributeFloats(p.g.getAttribute("normal")!, 3))) : new Float32Array(0);
-        const uvs = withUvs ? concatFloats(parts.map((p) => attributeFloats(p.g.getAttribute("uv")!, 2))) : new Float32Array(0);
+        // The native upload accepts dense, optional streams. Fill only the missing parts in mixed batches, without editing callers.
+        const normals = parts.some((p) => p.normals) ? concatFloats(parts.map((p) => {
+            if (p.normals) return p.normals;
+            const temp = new BufferGeometry().setAttribute("position", new BufferAttribute(p.positions, 3));
+            temp.setIndex(new BufferAttribute(p.index, 1));
+            temp.computeVertexNormals();
+            const values = temp.getAttribute("normal")!.array as Float32Array;
+            for (let i = 0; i < values.length; i += 3) {
+                if (!values[i] && !values[i + 1] && !values[i + 2]) values[i + 1] = 1;
+            }
+            return values;
+        })) : new Float32Array(0);
+        const uvs = parts.some((p) => p.uv) ? concatFloats(parts.map((p) => p.uv ? attributeFloats(p.uv, 2) : new Float32Array(p.count * 2))) : new Float32Array(0);
         const indices = new Uint32Array(parts.reduce((n, p) => n + p.index.length, 0));
         let at = 0;
         for (const p of parts) { indices.set(p.index, at); at += p.index.length; }
@@ -167,9 +186,9 @@ export class VirtualGeometry {
         );
         if (!result.cached) console.log(`virtual geometry: baked ${result.meshes} meshes, ${(result.triangles! / 1e6).toFixed(2)}M triangles, ${(result.bytes! / 1e6).toFixed(1)} MB in ${result.seconds!.toFixed(1)} s`);
         const geometry = new VirtualGeometry(result.path!);
-        geometry.authored = parts.map((p, i) => ({
+        geometry.authored = parts.map((p) => ({
             positions: p.positions, indices: p.index,
-            normals: geometries[i]!.getAttribute("normal") ? attributeFloats(geometries[i]!.getAttribute("normal")!, 3) : null,
+            normals: p.normals,
             attributes: Object.fromEntries(Object.entries(p.g.attributes).filter(([name]) => name !== "position" && name !== "normal").map(([name, attribute]) => [name, attribute.clone()])),
         }));
         return geometry;

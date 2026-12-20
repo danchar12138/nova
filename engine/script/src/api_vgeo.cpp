@@ -137,7 +137,32 @@ std::vector<uint8_t> bytesOf(const std::vector<T>& v) {
 
 namespace {
 
-/// Writes `meshCount` meshes (mesh i comes from makeSource(i)) into the container `out` (cached when it already holds that many).
+// Local NVG1 cache identity. Include every raster input and its boundaries, not the scheduling policy.
+// Bump the recipe when baking or generating the same input produces a different mesh.
+struct BakeKey {
+    uint64_t value = 14695981039346656037ull;
+
+    void number(uint64_t n) {
+        for (unsigned i = 0; i < 8; ++i) {
+            value = (value ^ (n & 255u)) * 1099511628211ull;
+            n >>= 8;
+        }
+    }
+    void bytes(std::span<const uint8_t> data) {
+        number(data.size());
+        for (uint8_t b : data) value = (value ^ b) * 1099511628211ull;
+    }
+    fs::path file(fs::path base, bool compress, bool procedural) {
+        number(compress);
+        const auto suffix = std::format("-vg3-{}-{:016x}", procedural ? "p" : "m", value);
+        fs::path name = base.stem();
+        name += suffix;
+        name += base.extension();
+        return base.replace_filename(name);
+    }
+};
+
+/// Writes `meshCount` meshes (mesh i comes from makeSource(i)) into the content-keyed container `out`.
 Result<VgBakeResult> bakeContainer(const fs::path& out, uint32_t meshCount, const std::function<Result<asset::VgSource>(uint32_t)>& makeSource, bool compress, uint32_t threads) {
     VgBakeResult result;
     result.path = out.generic_string();
@@ -153,10 +178,20 @@ Result<VgBakeResult> bakeContainer(const fs::path& out, uint32_t meshCount, cons
         }
     }
     const auto begin = std::chrono::steady_clock::now();
-    const fs::path tmp = out.string() + ".tmp";
+    fs::path tmp = out;
+    tmp += ".tmp";
+    // Destruction order matters on Windows. Close the writer before removing an incomplete file.
+    struct StagingFile {
+        const fs::path& path;
+        bool published = false;
+        ~StagingFile() {
+            std::error_code ignored;
+            if (!published && fs::is_regular_file(path, ignored)) fs::remove(path, ignored);
+        }
+    } staging{tmp};
     asset::VgWriter writer(tmp, compress);
     const uint32_t n = meshCount;
-    const uint32_t workers = std::max(1u, threads ? threads : std::thread::hardware_concurrency());
+    const uint32_t workers = std::min(n, std::max(1u, threads ? threads : std::thread::hardware_concurrency()));
     std::atomic<uint32_t> next{0};
     // Meshes are appended in request order (mesh index i of the container is request i): a worker that finished early waits for its turn.
     std::mutex turnMutex;
@@ -196,13 +231,11 @@ Result<VgBakeResult> bakeContainer(const fs::path& out, uint32_t meshCount, cons
         });
     }
     for (auto& t : pool) t.join();
-    if (!firstError.empty()) {
-        fs::remove(tmp, ec);
-        return makeError(err::ASSET_1, firstError);
-    }
+    if (!firstError.empty()) return makeError(err::ASSET_1, firstError);
     if (auto f = writer.finish(); !f) return f.error();
     fs::rename(tmp, out, ec);
     if (ec) return makeError(err::IO_1, "cannot move " + tmp.string() + " to " + out.string() + ": " + ec.message());
+    staging.published = true;
     auto c = asset::VgContainer::open(out);
     if (!c) return c.error();
     result.meshes = static_cast<uint32_t>(c.value()->meshes().size());
@@ -221,9 +254,16 @@ Result<VgBakeResult> vgBakeProcedural(const std::string& path, const std::vector
     const bool inUserDir = s && !s->userDir.empty() && out.generic_string().rfind(s->userDir.generic_string(), 0) == 0;
     if (!s || (!inUserDir && out.generic_string().find("/.nova/") == std::string::npos))
         return makeError(err::ASSET_2, "virtual geometry containers are written under <project>/.nova/ (got '" + path + "')");
-    if (kinds.size() != seeds.size() || kinds.size() != triangles.size())
+    if (kinds.empty() || kinds.size() != seeds.size() || kinds.size() != triangles.size())
         return makeError(err::ASSET_1, "vgBakeProcedural: kinds, seeds and triangles need one element per mesh");
-    return bakeContainer(out, static_cast<uint32_t>(kinds.size()),
+    BakeKey key;
+    key.number(kinds.size());
+    for (size_t i = 0; i < kinds.size(); ++i) {
+        key.bytes({reinterpret_cast<const uint8_t*>(kinds[i].data()), kinds[i].size()});
+        key.number(seeds[i]);
+        key.number(triangles[i]);
+    }
+    return bakeContainer(key.file(out, compress, true), static_cast<uint32_t>(kinds.size()),
                          [&](uint32_t i) { return asset::makeProceduralMesh(kinds[i], seeds[i], triangles[i]); }, compress, threads);
 }
 
@@ -245,12 +285,17 @@ Result<VgBakeResult> vgBakeMeshes(const std::string& path, std::span<const uint8
     if (positions.size() != totalVertices * 12 || indices.size() != totalIndices * 4) return makeError(err::ASSET_1, "vgBakeMeshes: the position or index data does not match the counts");
     if (!normals.empty() && normals.size() != positions.size()) return makeError(err::ASSET_1, "vgBakeMeshes: normals need one float3 per vertex (or none)");
     if (!uvs.empty() && uvs.size() != totalVertices * 8) return makeError(err::ASSET_1, "vgBakeMeshes: uvs need one float2 per vertex (or none)");
-    // The file name carries a hash of the content: a changed mesh is a different file.
-    uint64_t hash = 1469598103934665603ull;
-    auto mix = [&](std::span<const uint8_t> data) { for (uint8_t b : data) hash = (hash ^ b) * 1099511628211ull; };
-    mix(positions); mix(normals); mix(uvs); mix(indices);
-    for (uint32_t v : vertexCounts) hash = (hash ^ v) * 1099511628211ull;
-    out.replace_filename(out.stem().string() + std::format("-{:08x}", static_cast<uint32_t>(hash ^ (hash >> 32))) + out.extension().string());
+    BakeKey key;
+    key.bytes(positions);
+    key.bytes(normals);
+    key.bytes(uvs);
+    key.bytes(indices);
+    key.number(vertexCounts.size());
+    for (size_t i = 0; i < vertexCounts.size(); ++i) {
+        key.number(vertexCounts[i]);
+        key.number(indexCounts[i]);
+    }
+    out = key.file(out, compress, false);
     std::vector<uint64_t> vertexStart(vertexCounts.size() + 1, 0), indexStart(vertexCounts.size() + 1, 0);
     for (size_t i = 0; i < vertexCounts.size(); ++i) {
         vertexStart[i + 1] = vertexStart[i] + vertexCounts[i];

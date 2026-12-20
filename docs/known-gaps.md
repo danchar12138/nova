@@ -264,3 +264,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0113](decisions/0113-virtual-ray-attributes.md) 在 v3.10 保留 bakeMeshes 会话内的完整与简化光追网格属性，公开 sourceVertices 映射，修复混合批次法线丢失及无光照贴图 RGB 遗漏。NVG1 磁盘与光栅仍只有 UV0，文件 open 不恢复原始快照，极低目标可生成空代理。物理材质简化代理的早期反射差异约 0.106 仍是未关闭诊断，UV 与 alpha 的隔离验证不能代替几何及间接光等价。没有整图物理、作品或独立任务通过结论。
 
 [ADR 0115](decisions/0115-ray-proxy-updates.md) 在 v3.10.2 修复动态代理预算、实例变换与切换来源后仍使用旧缓存的问题。追踪缺失来源和空代理变为明确诊断，不自动替换画质。NVG1 仍不带原始射线数据。过程网格的旧烘焙缓存只按路径和数量判断，改动输入后仍可能复用不匹配的光栅几何，后续需修复。
+
+[ADR 0116](decisions/0116-virtual-bake-identity.md) 在 v3.10.3 修复同名程序化缓存误用，补齐项目网格的索引分界与压缩选择，混合批次的光栅属性和 half2 进位已做 GPU 回归。缓存名只用于本地复用，不提供存储完整性证明。已有 NVG1 不会自动重写，不增加 UV1、颜色和切线。程序化光追源的纹理坐标、损坏页读入诊断与跨设备流送仍需后续验证。

@@ -13,7 +13,7 @@
 
 ## 步骤
 
-1. 程序化网格（`kind`: `"rock" | "knot" | "terrain"`）。已有同数量网格的容器就跳过烘焙：
+1. 程序化网格（`kind`: `"rock" | "knot" | "terrain"`）。按有序输入与压缩选项复用烘焙结果。传入路径是缓存基名，实际文件路径读 `geo.path`，不再按网格数量猜测缓存有效性：
 
    ```ts
    import { Matrix4, MeshStandardMaterial, Renderer, Scene, VirtualGeometry, VirtualMesh } from "nova";
@@ -29,7 +29,7 @@
    scene.add(rocks);
    ```
 
-2. 自己的网格（glTF 导入的、生成的）用 `bakeMeshes`。每个几何要有 `position`（float3）和索引；`normal`、`uv` 在**所有**几何都有时才使用。文件名带内容哈希，改了网格会烘焙新文件，旧文件要手动清理 `.nova/vg`：
+2. 自己的网格（glTF 导入的、生成的）用 `bakeMeshes`。每个几何要有 `position`（float3），无索引时按顶点顺序组成三角形。`normal`、`uv` 按网格独立保留，缺少时分别计算法线和填零。UV0 必须为有限的二分量数据，范围为 −65504 到 65504。文件名标记光栅数据、分组和压缩选择，改动后会烘焙新文件，旧文件不主动删除：
 
    ```ts
    import { TorusKnotGeometry } from "nova";

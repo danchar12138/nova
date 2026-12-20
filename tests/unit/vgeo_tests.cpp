@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <initializer_list>
+#include <limits>
 #include <set>
 
 #include "nova/asset/vgeo.h"
@@ -122,4 +124,53 @@ TEST_CASE("virtual geometry: proxy compaction reports each original vertex") {
             for (size_t i = 0; i < coarse.indices.size(); ++i) CHECK(vertices[coarse.indices[i]] == source.indices[i]);
         }
     }
+}
+
+TEST_CASE("virtual geometry: UV binary16 rounding carries and uses ties to even") {
+    struct Sample { float value; uint16_t expected; };
+    // The half-precision ulp at 1 is 2^-10. Half subnormals are multiples of 2^-24.
+    for (const auto& [value, expected] : std::initializer_list<Sample>{
+             {0.0f, 0x0000}, {-0.0f, 0x8000}, {1.0f, 0x3c00}, {1.9999f, 0x4000}, {-1.9999f, 0xc000},
+             {7.9999f, 0x4800}, {1.0f + 0x1p-11f, 0x3c00}, {1.0f + 3 * 0x1p-11f, 0x3c02},
+             {0x1p-25f, 0x0000}, {3 * 0x1p-25f, 0x0002}, {5 * 0x1p-25f, 0x0002},
+             {0x1p-14f - 0x1p-25f, 0x0400}, {65504.0f, 0x7bff}}) {
+        CAPTURE(value);
+        VgSource source;
+        source.positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+        source.indices = {0, 1, 2};
+        source.uvs.assign(6, value);
+        const auto built = buildVgMesh(source);
+        REQUIRE(built.ok());
+        const auto& mesh = built.value();
+        const auto& root = mesh.clusters[mesh.mesh.rootCluster];
+        const auto& page = mesh.pages[root.page];
+        REQUIRE(page.size() >= root.offset + 3 * kVgVertexBytes);
+        for (unsigned i = 0; i < 3; ++i) {
+            uint16_t uv[2];
+            std::memcpy(uv, page.data() + root.offset + i * kVgVertexBytes + 16, sizeof(uv));
+            CHECK(uv[0] == expected);
+            CHECK(uv[1] == expected);
+        }
+    }
+}
+
+TEST_CASE("virtual geometry: reject incomplete streams and unrepresentable UV input") {
+    VgSource source;
+    source.positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    source.indices = {0, 1, 2};
+    source.uvs = {0, 1};
+    CHECK_FALSE(buildVgMesh(source).ok());
+    source.uvs.resize(6);
+    for (float value : {65505.0f, -65505.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+        source.uvs[3] = value;
+        CHECK_FALSE(buildVgMesh(source).ok());
+    }
+    source.uvs[3] = -65504.0f;
+    source.normals = {1, 0, 0};
+    CHECK_FALSE(buildVgMesh(source).ok());
+    source.normals.clear();
+    source.positions.push_back(1.0f);
+    CHECK_FALSE(buildVgMesh(source).ok());
+    source.positions.pop_back();
+    CHECK(buildVgMesh(source).ok());
 }
