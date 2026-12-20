@@ -177,12 +177,10 @@ export class GpuSceneResources {
     }
 
     getSampler(t: Texture): GpuSampler {
-        const address = t.wrapS === "clamp" ? "clamp" : t.wrapS === "mirror" ? "mirror" : "repeat";
-        const filter = t.magFilter === "nearest" ? "nearest" : "linear";
-        const key = `${address}/${filter}/${t.anisotropy}`;
+        const key = `${t.wrapS}/${t.wrapT}/${t.minFilter}/${t.magFilter}/${t.mipFilter}/${t.anisotropy}`;
         let s = this.samplers.get(key);
         if (!s) {
-            s = createSampler({ filter, address, maxAnisotropy: t.anisotropy, name: `sampler ${key}` });
+            s = createSampler({ addressU: t.wrapS, addressV: t.wrapT, minFilter: t.minFilter, magFilter: t.magFilter, mipFilter: t.mipFilter, maxAnisotropy: t.anisotropy, name: `sampler ${key}` });
             this.samplers.set(key, s);
         }
         return s;

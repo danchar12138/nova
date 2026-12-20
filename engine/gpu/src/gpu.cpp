@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <format>
@@ -910,10 +911,25 @@ Result<ResourceInfo> Gpu::createTexture(const TextureDesc& desc) {
 Result<ResourceInfo> Gpu::createSampler(const SamplerDesc& desc) {
     Impl& d = *impl_;
     std::lock_guard lock(d.mutex);
-    bool linear = desc.filter != "nearest";
-    auto sd = nvrhi::SamplerDesc().setAllFilters(linear).setAllAddressModes(addressMode(desc.address));
-    // Anisotropic filtering overrides point sampling in D3D12. Explicit nearest must stay point sampled.
-    sd.maxAnisotropy = linear ? std::max(1.0f, desc.maxAnisotropy) : 1.0f;
+    const auto min = desc.minFilter.empty() ? desc.filter : desc.minFilter;
+    const auto mag = desc.magFilter.empty() ? desc.filter : desc.magFilter;
+    const auto mip = desc.mipFilter.empty() ? desc.filter : desc.mipFilter;
+    const auto u = desc.addressU.empty() ? desc.address : desc.addressU;
+    const auto v = desc.addressV.empty() ? desc.address : desc.addressV;
+    const auto w = desc.addressW.empty() ? desc.address : desc.addressW;
+    const auto validFilter = [](const std::string& value) { return value == "linear" || value == "nearest"; };
+    const auto validAddress = [](const std::string& value) { return value == "clamp" || value == "repeat" || value == "mirror" || value == "border"; };
+    if (!validFilter(desc.filter) || !validFilter(min) || !validFilter(mag) || !validFilter(mip))
+        return makeError(err::GPU_7, "sampler filters must be nearest or linear");
+    if (!validAddress(desc.address) || !validAddress(u) || !validAddress(v) || !validAddress(w))
+        return makeError(err::GPU_7, "sampler addresses must be clamp, repeat, mirror or border");
+    if (!std::isfinite(desc.maxAnisotropy) || desc.maxAnisotropy < 1.0f || desc.maxAnisotropy > 16.0f)
+        return makeError(err::GPU_7, "sampler maxAnisotropy must be finite and within 1..16");
+    auto sd = nvrhi::SamplerDesc().setMinFilter(min == "linear").setMagFilter(mag == "linear").setMipFilter(mip == "linear")
+                  .setAddressU(addressMode(u)).setAddressV(addressMode(v)).setAddressW(addressMode(w));
+    // The anisotropy cap applies to all-linear filtering. D3D12 anisotropy would
+    // replace explicit point filters, so any point axis uses the basic filter.
+    sd.maxAnisotropy = min == "linear" && mag == "linear" && mip == "linear" ? desc.maxAnisotropy : 1.0f;
     nvrhi::SamplerHandle sampler = d.device->createSampler(sd);
     auto slot = d.allocSamplerSlot();
     if (!sampler || !slot) return makeError(err::GPU_7, "cannot create the sampler");
@@ -927,6 +943,25 @@ Result<ResourceInfo> Gpu::createSampler(const SamplerDesc& desc) {
     s.value = std::move(res);
     info.id = d.allocate(std::move(s), generation_.load());
     return info;
+}
+
+Result<void> Gpu::validateTextureUpload(Id texture, uint32_t mip, uint32_t layer, uint32_t rowPitch, size_t byteCount) const {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    auto* res = d.findAs<TextureRes>(texture);
+    if (!res || !res->texture) return makeError(err::GPU_7, "writeTexture needs a live texture");
+    const auto& td = res->texture->getDesc();
+    if (mip >= td.mipLevels || layer >= td.arraySize)
+        return makeError(err::GPU_7, "writeTexture mip or array layer is outside the texture");
+    const auto& fi = nvrhi::getFormatInfo(td.format);
+    const size_t rows = (std::max(1u, td.height >> mip) + fi.blockSize - 1) / fi.blockSize;
+    const size_t rowBytes = size_t((std::max(1u, td.width >> mip) + fi.blockSize - 1) / fi.blockSize) * fi.bytesPerBlock;
+    const size_t pitch = rowPitch ? rowPitch : rowBytes;
+    const size_t slices = td.dimension == nvrhi::TextureDimension::Texture3D ? std::max(1u, td.depth >> mip) : 1u;
+    const size_t needed = (slices * rows - 1) * pitch + rowBytes;
+    if (pitch < rowBytes || byteCount < needed)
+        return makeError(err::GPU_7, std::format("writeTexture needs row pitch >= {} and {} bytes, got pitch {} and {} bytes", rowBytes, needed, pitch, byteCount));
+    return {};
 }
 
 bool Gpu::rayTracingSupported() const {
@@ -1403,11 +1438,13 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 const nvrhi::FormatInfo& fi = nvrhi::getFormatInfo(td.format);
                 const size_t rows = (std::max(1u, td.height >> c.mip) + fi.blockSize - 1) / fi.blockSize;
                 const size_t rowBytes = static_cast<size_t>((std::max(1u, td.width >> c.mip) + fi.blockSize - 1) / fi.blockSize) * fi.bytesPerBlock;
-                if (c.data.size() < (rows - 1) * rowPitch + rowBytes) {
+                const size_t slices = td.dimension == nvrhi::TextureDimension::Texture3D ? std::max(1u, td.depth >> c.mip) : 1u;
+                const size_t needed = (slices * rows - 1) * rowPitch + rowBytes;
+                if (rowPitch < rowBytes || c.data.size() < needed) {
                     log::warn(err::GPU_7, "gpu", "frame {}: writeTexture of mip {} needs {} bytes but got {}, upload skipped", frame.frame, c.mip,
-                              (rows - 1) * rowPitch + rowBytes, c.data.size());
+                              needed, c.data.size());
                 } else {
-                    cmd->writeTexture(t, c.layer, c.mip, c.data.data(), rowPitch);
+                    cmd->writeTexture(t, c.layer, c.mip, c.data.data(), rowPitch, rowPitch * rows);
                 }
             }
             else missing("writeTexture", c.texture);

@@ -76,3 +76,22 @@ scene.add(gltf.scene);
 - [docs/decisions/0016-p13-procedural-assets.md](../decisions/0016-p13-procedural-assets.md)、[0019-post-1.0-fixes.md](../decisions/0019-post-1.0-fixes.md)（OGG、glTF 扩展）、[0024-block-compressed-textures.md](../decisions/0024-block-compressed-textures.md)（BC7/BC5/BC4）
 - 示例：`examples/06-gltf-helmet`、`43-village`、`44-procgen`、`45-procedural-audio`、`tools/asset_gen/mock_generator.py`（协议参考实现）
 - 第三方：[meshoptimizer](../third-party/meshoptimizer.md)、[audio-libs](../third-party/audio-libs.md)、[small-libs](../third-party/small-libs.md)、[js-toolchain](../third-party/js-toolchain.md)
+
+## 直接控制纹理采样
+
+纹理数据、颜色空间、过滤与寻址由项目决定。v3.6 的 `buildMipChainRgba8` 可生成线性、sRGB 或 normal 链，v3.7 的采样设置按轴和用途分别生效。下面只演示公共接口，纹理内容由项目提供。
+
+```ts
+import { TextureLoader, createSampler } from "nova";
+const texture = new TextureLoader().load("assets/surface.png");
+texture.wrapS = "repeat";
+texture.wrapT = "clamp";
+texture.minFilter = "linear";
+texture.magFilter = "nearest";
+texture.mipFilter = "linear";
+const sampler = createSampler({ addressU: "repeat", addressV: "clamp", filter: "linear", magFilter: "nearest" });
+// Use sampler in a project pipeline, then release it when the project no longer needs it.
+sampler.dispose();
+```
+
+各向异性上限只用于 min/mag/mip 全线性组合，显式最近点保留基础过滤。它不按显卡强弱改变配置。需要逐 texel 数据时也可在项目着色器中显式读取指定层。射线内置材质目前固定读 mip 0，此处不承诺消除所有移动闪烁。

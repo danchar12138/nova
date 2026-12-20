@@ -36,11 +36,17 @@ export class Texture {
     wrapT: WrapMode = "repeat";
     magFilter: FilterMode = "linear";
     minFilter: FilterMode = "linear";
+    /** Filter between mip levels. Spatial filtering uses minFilter and magFilter.
+     * @example
+     * const texture = new DataTexture(new Uint8Array(16), 2, 2);
+     * texture.wrapS = "repeat"; texture.wrapT = "clamp"; texture.mipFilter = "nearest";
+     */
+    mipFilter: FilterMode = "linear";
     /** Build missing RGBA8 levels on upload. RGB averages in linear light for sRGB textures;
      * alpha is linear. Explicit chains (mipLevels > 1) are not regenerated. For normal vectors
      * provide a chain generated with buildMipChainRgba8(..., "normal"). */
     generateMipmaps = true;
-    /** Maximum anisotropy, 1..16. */
+    /** Unitless anisotropy cap, 1..16. Only all-linear min/mag/mip filtering uses multiple taps. */
     anisotropy = 16;
     /** Equirectangular environment maps: the HDR image is used as a spherical panorama. */
     mapping: "uv" | "equirectangular" = "uv";
@@ -67,7 +73,7 @@ export class Texture {
     clone(): Texture {
         const t = new Texture(this.data, this.width, this.height, this.format);
         t.name = this.name; t.mipLevels = this.mipLevels; t.colorSpace = this.colorSpace;
-        t.wrapS = this.wrapS; t.wrapT = this.wrapT; t.magFilter = this.magFilter; t.minFilter = this.minFilter;
+        t.wrapS = this.wrapS; t.wrapT = this.wrapT; t.magFilter = this.magFilter; t.minFilter = this.minFilter; t.mipFilter = this.mipFilter;
         t.generateMipmaps = this.generateMipmaps; t.anisotropy = this.anisotropy; t.mapping = this.mapping;
         t.offset = [...this.offset]; t.rotation = this.rotation; t.repeat = [...this.repeat]; t.channel = this.channel; t.source = this.source;
         return t;

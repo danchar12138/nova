@@ -250,3 +250,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0106](decisions/0106-finite-light-segments.md)：v3.5.1 修正 reference 直接光的毫米尺度、球灯投影权重和吸收端点。未验证可玩路径与其近场等价，配光仍按灯心，解析灯不是可见几何体。没有关闭复杂场景整图、真实盲评与陌生任务缺口。
 
 [ADR 0107](decisions/0107-shared-linear-light-mips.md)：v3.6 共用线性光 mip 生成，保留奇数纹理边缘并验证上传长度。normal 由公共函数显式选择，运行时不推断用途。射线纹理仍取 mip 0，独立 S/T 与 min/mag 采样器、alpha 覆盖及 HDR 自动链仍开放。没有作品质量或大规模流送通过结论。
+
+[ADR 0108](decisions/0108-independent-texture-samplers.md)：v3.7 的 Texture 转换开始保留独立 S/T、min/mag/mip，GpuSampler 可控制 U/V/W。三维原始上传不再重复首片，公共写入对完整体积范围先拒绝错误。此前 ADR 0095、0107 的对应采样限制已局部关闭，glTF minFilter 全枚举导入、虚拟纹理、射线 LOD 及独立作品评估继续开放。

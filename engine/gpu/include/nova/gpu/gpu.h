@@ -67,6 +67,12 @@ struct TextureDesc {
 struct SamplerDesc {
     std::string filter = "linear";    // "nearest" | "linear"
     std::string address = "clamp";    // "clamp" | "repeat" | "mirror" | "border"
+    std::string minFilter;  // empty inherits filter
+    std::string magFilter;
+    std::string mipFilter;
+    std::string addressU;  // empty inherits address
+    std::string addressV;
+    std::string addressW;
     float maxAnisotropy = 1.0f;
     std::string name;
 };
@@ -283,6 +289,8 @@ public:
     Result<ResourceInfo> createBuffer(const BufferDesc& desc);
     Result<ResourceInfo> createTexture(const TextureDesc& desc);
     Result<ResourceInfo> createSampler(const SamplerDesc& desc);
+    /// Checks a queued texture upload's mip/layer, row pitch and whole volume byte range.
+    Result<void> validateTextureUpload(Id texture, uint32_t mip, uint32_t layer, uint32_t rowPitch, size_t byteCount) const;
     /// True when the device can build acceleration structures and run ray queries.
     bool rayTracingSupported() const;
     /// Creates a BLAS (built by the next buildAccelStruct) or a TLAS; `srvIndex` of the result is its descriptor heap index.

@@ -173,6 +173,7 @@ Result<void> gpuWriteBuffer(uint64_t buffer, uint64_t offset, std::span<const ui
 Result<void> gpuWriteTexture(uint64_t texture, uint32_t mip, uint32_t layer, uint32_t rowPitch, std::span<const uint8_t> data) {
     NOVA_NEED_GPU();
     if (auto r = requireValid(*g, texture, "writeTexture"); !r) return r;
+    if (auto r = g->validateTextureUpload(texture, mip, layer, rowPitch, data.size()); !r) return r;
     g->record(gpu::CmdWriteTexture{texture, mip, layer, rowPitch, std::vector<uint8_t>(data.begin(), data.end())});
     return {};
 }

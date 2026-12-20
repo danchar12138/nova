@@ -31,6 +31,14 @@ export interface SamplerDesc {
   filter?: string;
   /** "clamp" | "repeat" | "mirror" | "border" */
   address?: string;
+  /** empty inherits filter */
+  minFilter?: string;
+  magFilter?: string;
+  mipFilter?: string;
+  /** empty inherits address */
+  addressU?: string;
+  addressV?: string;
+  addressW?: string;
   maxAnisotropy?: number;
   name?: string;
 }

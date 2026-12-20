@@ -225,7 +225,10 @@ export class GpuTexture extends GpuObject {
         return new UavRef(this);
     }
 
-    /** Queues an upload of one mip level of one layer. `rowPitch` is in bytes, 0 means tightly packed. */
+    /** Queues one mip of one array layer, or all depth slices of a 3D mip. rowPitch is in
+     * bytes (0 is tightly packed). Volume slices follow rowPitch * mipHeight bytes apart.
+     * Invalid dimensions, layers, row pitch or truncated data throw before queuing.
+     */
     write(data: ArrayBufferView | ArrayBuffer, options: { mip?: number; layer?: number; rowPitch?: number } = {}): void {
         this.alive("write");
         native.gpuWriteTexture(this.id, options.mip ?? 0, options.layer ?? 0, options.rowPitch ?? 0, data);
@@ -267,7 +270,19 @@ export interface TextureReadback {
 export interface SamplerDesc {
     filter?: "nearest" | "linear";
     address?: "clamp" | "repeat" | "mirror" | "border";
-    /** Unitless tap limit for linear filtering. Explicit nearest always samples one texel. */
+    /** Texel minification filter. Omitted uses filter (whose default is linear). */
+    minFilter?: "nearest" | "linear";
+    /** Texel magnification filter. Omitted uses filter. */
+    magFilter?: "nearest" | "linear";
+    /** Filter between mip levels. Omitted uses filter. */
+    mipFilter?: "nearest" | "linear";
+    /** U address mode. Omitted uses address (whose default is clamp). */
+    addressU?: "clamp" | "repeat" | "mirror" | "border";
+    /** V address mode. Omitted uses address. */
+    addressV?: "clamp" | "repeat" | "mirror" | "border";
+    /** W address mode for volume textures. Omitted uses address. */
+    addressW?: "clamp" | "repeat" | "mirror" | "border";
+    /** Unitless tap cap, 1..16, used only when min/mag/mip are all linear. */
     maxAnisotropy?: number;
     name?: string;
 }
@@ -276,7 +291,7 @@ export interface SamplerDesc {
  * A texture sampler, bindless like textures. Call dispose() when done.
  *
  * @example
- * const sampler = new GpuSampler({ filter: "linear", address: "repeat" });
+ * const sampler = new GpuSampler({ filter: "linear", addressU: "repeat", addressV: "clamp", minFilter: "nearest" });
  * pipeline.dispatchThreads({ samp: sampler, size: [w, h] }, [w, h]);   // samplers are passed like any shader parameter
  */
 export class GpuSampler extends GpuObject {

@@ -52,7 +52,7 @@ glTF 里**同一张图被多个槽读**时（常见的 ORM 打包、同一张图
 | `KHR_lights_punctual` | 灯光列表 | `DirectionalLight`、`PointLight`、`SpotLight` |
 | `KHR_mesh_quantization` | 访问器解码（归一化整数） | — |
 
-**扩展贴图**：贴图槽之外多三个打包槽，烘焙时把几张扩展贴图的通道拼成一张 RGBA8 再走 BC7（数据贴图线性，`sheen` 槽 sRGB，alpha 线性）：`coat`（r 清漆权重、g 清漆粗糙度）→ `MeshPhysicalMaterial.clearcoatMap`；`layer`（r 透射、b 虹彩、a 镜面强度）→ `layerMap`；`sheen`（rgb 光泽色、a 光泽粗糙度）→ `sheenMap`。着色器槽 `kTexCoat/kTexLayer/kTexSheen`（`MaterialData.tex[5/8/9]`），在 `pbr.slang` 的 `applyMaterialLayerTextures` 里把因子逐像素相乘（光栅 resolve、混合/路径追踪命中、前向遍都调用）。同一组里 uv 集或变换不同的贴图放不进一个槽，丢掉并警告。贴图尺寸不同时按最近邻取样到最大尺寸。**`KHR_materials_dispersion`** 导入为 `MeshPhysicalMaterial.dispersion`（只保存，渲染器还不做色散）。**`KHR_texture_transform`** 任意角度的旋转都渲染：`MaterialData.uvRot`（每槽一个弧度）与缩放、偏移一起按 glTF 的顺序 `offset + R(rotation) * (scale * uv)` 应用（`common.slang` 的 `matSlotUv/matSlotDuv`，所有采样处共用），`Texture.rotation` 就是这个角度；不再有 `texture-rotation` 警告。烘焙格式版本 4→5。
+**扩展贴图**：贴图槽之外多三个打包槽，烘焙时把几张扩展贴图的通道拼成一张 RGBA8 再走 BC7（数据贴图线性，`sheen` 槽 sRGB，alpha 线性）：`coat`（r 清漆权重、g 清漆粗糙度）→ `MeshPhysicalMaterial.clearcoatMap`；`layer`（r 透射、b 虹彩、a 镜面强度）→ `layerMap`；`sheen`（rgb 光泽色、a 光泽粗糙度）→ `sheenMap`。着色器槽 `kTexCoat/kTexLayer/kTexSheen`（`MaterialData.tex[5/8/9]`），在 `pbr.slang` 的 `applyMaterialLayerTextures` 里把因子逐像素相乘（光栅 resolve、混合/路径追踪命中、前向遍都调用）。同一组里 uv 集或变换不同的贴图放不进一个槽，丢掉并警告。贴图尺寸不同时按最近邻取样到最大尺寸。**`KHR_materials_dispersion`** 导入为 `MeshPhysicalMaterial.dispersion`（reference 支持三通道色散，见 ADR 0103，可玩路径尚未对等）。**`KHR_texture_transform`** 任意角度的旋转都渲染：`MaterialData.uvRot`（每槽一个弧度）与缩放、偏移一起按 glTF 的顺序 `offset + R(rotation) * (scale * uv)` 应用（`common.slang` 的 `matSlotUv/matSlotDuv`，所有采样处共用），`Texture.rotation` 就是这个角度；不再有 `texture-rotation` 警告。烘焙格式版本 4→5。
 **不支持的部分**，烘焙时都给 `unsupported-extension` 警告（每个扩展一条，写明材质名）而不是静默丢弃：`KHR_materials_diffuse_transmission`、`KHR_materials_volume_scatter`、`KHR_materials_pbrSpecularGlossiness`、`KHR_materials_variants`、`KHR_draco_mesh_compression`、`EXT_meshopt_compression` 等任何不在上表里的扩展；以及没有槽的扩展贴图（`thicknessTexture`、`specularColorTexture`、`anisotropyTexture`、`iridescenceThicknessTexture`、`clearcoatNormalTexture`）：只导入因子，警告里写明是哪张贴图。
 
 ## 网格顺序优化
@@ -81,3 +81,9 @@ KHR_texture_basisu/webp/avif 不支持（BCn 用自带编码器压缩，见上�
 ### 公共 mip 工具（v3.6）
 
 从 `nova/assets` 或 `nova` 导入 `buildMipChainRgba8`。长度单位为 texel，源为 RGBA8 单层，结果含原始层及到 1×1 的连续字节。可选 `linear`、`srgb`、`normal`，每级宽高各向下折半且至少为 1。运行时 RGBA8 自动链与资产烘焙共用它的原生实现，奇数边缘按 box 面积纳入。显式 mip 不改写，压缩链截短会报错并保留旧资源以便重试。详见 [ADR 0107](../decisions/0107-shared-linear-light-mips.md)。
+
+### 逐轴采样与体积上传（v3.7）
+
+Texture 的 `wrapS`、`wrapT`、`minFilter`、`magFilter` 和 `mipFilter` 分别参与缓存和实际采样。GpuSampler 的描述还可以独立指定 U/V/W，省略时继承 `address`，各过滤项省略时继承 `filter`。两者的默认过滤均为线性，原有简写仍有效。glTF 的 T 地址随导入生效，minFilter 六种枚举的完整导入仍开放。
+
+GpuTexture.write 可上传三维 mip 的全部深度片，切片按行距乘本级行数紧密排列。非法 mip、层、行距和不足的体积数据会在记录命令前抛错。详见 [ADR 0108](../decisions/0108-independent-texture-samplers.md)。
