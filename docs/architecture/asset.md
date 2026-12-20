@@ -48,7 +48,7 @@ glTF 里**同一张图被多个槽读**时（常见的 ORM 打包、同一张图
 | `KHR_materials_specular` | `specular`：`factor`、`color` | `specularIntensity`、`specularColor` / `specularWeight`、`specularColor` |
 | `KHR_materials_anisotropy` | `anisotropy`：`strength`、`rotation` | `anisotropy`、`anisotropyRotation` / `specularRoughnessAnisotropy`、`anisotropyAngle` |
 | `KHR_materials_iridescence` | `iridescence`：`factor`、`ior`、`thicknessMin/Max`（nm） | `iridescence`、`iridescenceIOR`、`iridescenceThicknessRange` / `thinFilm*` |
-| `KHR_texture_transform` | 槽的 `uv`（缩放、偏移）；旋转 180° 折成负缩放 | 渲染器的 uv 变换只有缩放加偏移 |
+| `KHR_texture_transform` | 槽的 `uv`（缩放、偏移）和 `rotation`（弧度） | 独立 UV 变换与任意角度旋转 |
 | `KHR_lights_punctual` | 灯光列表 | `DirectionalLight`、`PointLight`、`SpotLight` |
 | `KHR_mesh_quantization` | 访问器解码（归一化整数） | — |
 
@@ -90,6 +90,6 @@ GpuTexture.write 可上传三维 mip 的全部深度片，切片按行距乘本�
 
 ### glTF 采样导入（v3.8）
 
-minFilter 的 9728、9729 分别为最近点和线性 texel 过滤，均只保存基级。9984、9985、9986、9987 分别为最近点/最近 mip、线性/最近 mip、最近点/线性 mip、线性/线性 mip，均保存完整链。magFilter 独立保存，省略字段沿用全线性默认。GLTFLoader 禁止对烘焙纹理再次自动生成 mip。格式版本为 7，旧缓存重烘一次。
+minFilter 的 9728、9729 分别为最近点和线性 texel 过滤，均只保存基级。9984、9985、9986、9987 分别为最近点/最近 mip、线性/最近 mip、最近点/线性 mip、线性/线性 mip，均保存完整链。magFilter 独立保存，省略字段沿用全线性默认。GLTFLoader 禁止对烘焙纹理再次自动生成 mip。格式版本在 v3.8.1 升至 8，旧缓存重烘一次。
 
-扩展贴图组合同时比较实际采样器设置，不兼容时给出诊断。独立清漆法线已有单独槽位，参见 ADR 0104。非法过滤与地址枚举给出 bad-texture，但无效 sampler 索引仍有默认化缺口。详见 [ADR 0109](../decisions/0109-gltf-sampler-import.md)。
+扩展贴图组合同时比较实际采样器设置，不兼容时给出诊断。独立清漆法线已有单独槽位，参见 ADR 0104。v3.8.1 对无效 sampler 索引、错误表项及非法过滤与地址数值给出 bad-texture，拒绝错误贴图并保留其他有效贴图。仅省略 sampler 才使用默认值。扩展打包先排除无效采样读取，再选择兼容通道。详见 [ADR 0109](../decisions/0109-gltf-sampler-import.md)。

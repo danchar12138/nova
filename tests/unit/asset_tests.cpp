@@ -402,3 +402,62 @@ TEST_CASE("cooking a glTF compresses its large textures and the cook key follows
     }
     fs::remove_all(dir);
 }
+
+
+TEST_CASE("glTF invalid samplers are diagnosed without replacing them with defaults or losing other textures") {
+    const fs::path dir = fs::temp_directory_path() / "nova-asset-tests-sampler-validation";
+    fs::create_directories(dir);
+    // One generated 4x4 BMP shared by an invalid base map and a valid emissive map.
+    std::vector<uint8_t> bmp(102, 100);
+    bmp[0] = 'B'; bmp[1] = 'M';
+    auto put32 = [&](size_t at, uint32_t value) { std::memcpy(bmp.data() + at, &value, 4); };
+    put32(2, 102); put32(6, 0); put32(10, 54); put32(14, 40); put32(18, 4); put32(22, 4);
+    put32(26, 24u * 65536u + 1u); put32(30, 0); put32(34, 48);
+    std::ofstream(dir / "t.bmp", std::ios::binary).write(reinterpret_cast<const char*>(bmp.data()), std::streamsize(bmp.size()));
+    const auto source = writeTriangle(dir, 2.0f,
+        R"("materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"emissiveTexture":{"index":1}}],)"
+        R"("textures":[{"source":0},{"source":0}],"images":[{"uri":"t.bmp"}])");
+    nlohmann::json base;
+    { std::ifstream file(source); file >> base; }
+    std::vector<nlohmann::json> cases;
+    for (auto value : nlohmann::json::array({-1, -2, 1, 0.5, nullptr, true, "0", 4294967296ull, 9007199254740991ull})) {
+        auto authored = base;
+        authored["samplers"] = nlohmann::json::array({nlohmann::json::object()});
+        authored["textures"][0]["sampler"] = value;
+        cases.push_back(authored);
+    }
+    auto missing = base;
+    missing["textures"][0]["sampler"] = 0;
+    cases.push_back(missing);
+    for (auto table : nlohmann::json::array({nullptr, nlohmann::json::object(), "invalid", nlohmann::json::array({nullptr}), nlohmann::json::array({7}), nlohmann::json::array({nlohmann::json::array()})})) {
+        auto authored = missing;
+        authored["samplers"] = table;
+        cases.push_back(authored);
+    }
+    for (auto [field, legal] : {std::pair{"minFilter", 9728}, {"magFilter", 9729}, {"wrapS", 10497}, {"wrapT", 33071}}) {
+        for (auto value : nlohmann::json::array({nullptr, true, std::to_string(legal), legal + 0.5, uint64_t(legal) + 4294967296ull, -1, 1234})) {
+            auto authored = missing;
+            authored["samplers"] = nlohmann::json::array({{{field, value}}});
+            cases.push_back(authored);
+        }
+    }
+    REQUIRE(cases.size() == 44);
+    asset::CookOptions options;
+    options.compressTextures = false;
+    for (const auto& authored : cases) {
+        CAPTURE(authored.dump());
+        { std::ofstream file(source); file << authored.dump(); }
+        const auto report = asset::cookGltf(source, dir / "out.nbake", options);
+        REQUIRE(report.ok());
+        CHECK(std::any_of(report.value().findings.begin(), report.value().findings.end(), [](const auto& f) { return f.code == "bad-texture" && f.message.find("sampler") != std::string::npos; }));
+        std::ifstream file(dir / "out.nbake", std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        uint32_t jsonBytes = 0;
+        std::memcpy(&jsonBytes, bytes.data() + 4, 4);
+        const auto header = nlohmann::json::parse(bytes.substr(12, jsonBytes));
+        REQUIRE(header["textures"].size() == 1);
+        CHECK_FALSE(header["materials"][0]["textures"].contains("baseColor"));
+        CHECK(header["materials"][0]["textures"].contains("emissive"));
+    }
+    fs::remove_all(dir);
+}

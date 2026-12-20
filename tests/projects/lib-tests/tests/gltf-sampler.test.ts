@@ -60,3 +60,56 @@ it("GLTFLoader sampler > warns before incompatible extension samplers are packed
     const invalid = await new GLTFLoader().loadAsync(".nova/sampler-invalid.gltf");
     expect(invalid.validation.some(d => d.code === "bad-texture" && d.message.includes("sampler"))).toBe(true);
 });
+
+
+it("GLTFLoader sampler > diagnoses invalid sampler references and numeric modes without defaulting", async () => {
+    const template = JSON.parse(readText("assets/ext-textures.gltf"));
+    const cases: Array<{ name: string; sampler: unknown; table?: unknown }> = [];
+    for (const value of [-1, -2, 1, 0.5, null, true, "0", 4294967296, 9007199254740991]) {
+        cases.push({ name: `index-${JSON.stringify(value)}`, sampler: value, table: [{}] });
+    }
+    cases.push({ name: "missing-table", sampler: 0 });
+    for (const table of [null, {}, "invalid", [null], [7], [[]]]) cases.push({ name: `table-${JSON.stringify(table)}`, sampler: 0, table });
+    for (const [field, legal] of [["minFilter", 9728], ["magFilter", 9729], ["wrapS", 10497], ["wrapT", 33071]] as const) {
+        for (const value of [null, true, String(legal), legal + 0.5, legal + 4294967296, -1, 1234]) {
+            cases.push({ name: `${field}-${JSON.stringify(value)}`, sampler: 0, table: [{ [field]: value }] });
+        }
+    }
+    const rows: object[] = [], failures: string[] = [];
+    for (const [index, item] of cases.entries()) {
+        const source = JSON.parse(JSON.stringify(template));
+        source.materials = [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } }, emissiveTexture: { index: 1 } }];
+        source.textures[0].sampler = item.sampler;
+        if (item.table !== undefined) source.samplers = item.table;
+        const file = `.nova/invalid-sampler-${index}.gltf`;
+        writeFile(file, JSON.stringify(source));
+        try {
+            const result = await new GLTFLoader().loadAsync(file);
+            let found: Mesh | undefined;
+            result.scene.traverse(o => { if (o instanceof Mesh) found = o; });
+            if (!found) throw new Error("fixture has no mesh");
+            const material = found.material as MeshPhysicalMaterial;
+            const diagnosed = result.validation.some(d => d.code === "bad-texture" && d.message.includes("sampler"));
+            const passed = diagnosed && material.map === null && material.emissiveMap !== null;
+            rows.push({ name: item.name, diagnosed, rejected: material.map === null, unaffected: material.emissiveMap !== null, passed });
+            if (!passed) failures.push(item.name);
+        } catch (error) { rows.push({ name: item.name, error: String(error) }); failures.push(item.name); }
+    }
+    writeFile(".nova/gltf-sampler-invalid.json", JSON.stringify({ rows, failures }));
+    expect(failures).toEqual([]);
+});
+
+it("GLTFLoader sampler > keeps valid packed channels when another channel has an invalid sampler", async () => {
+    const source = JSON.parse(readText("assets/ext-textures.gltf"));
+    source.textures[0].sampler = -1;
+    writeFile(".nova/sampler-partial.gltf", JSON.stringify(source));
+    const result = await new GLTFLoader().loadAsync(".nova/sampler-partial.gltf");
+    let found: Mesh | undefined;
+    result.scene.traverse(o => { if (o instanceof Mesh) found = o; });
+    if (!found) throw new Error("fixture has no mesh");
+    const material = found.material as MeshPhysicalMaterial;
+    expect(result.validation.some(d => d.code === "bad-texture" && d.message.includes("sampler"))).toBe(true);
+    expect(material.clearcoatMap !== null).toBe(true);
+    expect(material.clearcoatNormalMap).toBe(null);
+    expect(material.sheenMap !== null).toBe(true);
+});

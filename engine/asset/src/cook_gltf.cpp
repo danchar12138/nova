@@ -8,6 +8,7 @@
 #include <format>
 #include <fstream>
 #include <map>
+#include <limits>
 #include <meshoptimizer.h>
 #include <nlohmann/json.hpp>
 #include <set>
@@ -234,6 +235,22 @@ struct TextureBaker {
     std::map<int, uint32_t> usage;                       // image index -> bit set of the TextureUse values its slots need
     std::map<std::string, int> packedCache;              // channel packed extension textures (getPacked)
 
+    // Check before narrowing JSON numbers. Fractional and overflowing values must not alias valid enums or indices.
+    static bool nonnegativeInt(const json& value, int& result) {
+        if (!value.is_number()) return false;
+        const double number = value.get<double>();
+        if (!std::isfinite(number) || number < 0 || number > std::numeric_limits<int>::max() || std::floor(number) != number) return false;
+        result = static_cast<int>(number);
+        return true;
+    }
+
+    // -1 denotes an absent optional sampler. -2 denotes an explicitly invalid reference.
+    static int samplerOf(const json& texture) {
+        if (!texture.contains("sampler")) return -1;
+        int index = -2;
+        return nonnegativeInt(texture["sampler"], index) ? index : -2;
+    }
+
     int sourceOf(int textureIndex) const {
         const json& textures = doc.root.value("textures", json::array());
         if (textureIndex < 0 || static_cast<size_t>(textureIndex) >= textures.size()) return -1;
@@ -314,7 +331,7 @@ struct TextureBaker {
             }
         }
         if (source < 0) return -1;
-        const int sampler = t.value("sampler", -1);
+        const int sampler = samplerOf(t);
         // Normal maps and masks only get their single-purpose format when no other slot reads the same image.
         if ((use == TextureUse::Normal || use == TextureUse::Mask) && usage[source] != (1u << static_cast<unsigned>(use))) use = TextureUse::Data;
         const auto key = std::make_tuple(source, srgb, sampler, static_cast<int>(use));
@@ -331,15 +348,30 @@ struct TextureBaker {
 
     TextureSampling sampling(int sampler) const {
         TextureSampling out;
-        if (sampler < 0 || !doc.root.contains("samplers") || size_t(sampler) >= doc.root["samplers"].size()) return out;
-        const auto& smp = doc.root["samplers"][size_t(sampler)];
+        if (sampler == -1) return out;
+        const auto table = doc.root.find("samplers");
+        if (sampler < 0 || table == doc.root.end() || !table->is_array() || size_t(sampler) >= table->size()) {
+            out.valid = false;
+            return out;
+        }
+        const auto& smp = (*table)[size_t(sampler)];
+        if (!smp.is_object()) {
+            out.valid = false;
+            return out;
+        }
+        auto mode = [&](const char* field, int fallback) {
+            if (!smp.contains(field)) return fallback;
+            int result = 0;
+            if (!nonnegativeInt(smp[field], result)) out.valid = false;
+            return result;
+        };
         auto wrap = [&](int w) {
             if (w != 33071 && w != 33648 && w != 10497) out.valid = false;
             return w == 33071 ? "clamp" : w == 33648 ? "mirror" : "repeat";
         };
-        out.wrapS = wrap(smp.value("wrapS", 10497));
-        out.wrapT = wrap(smp.value("wrapT", 10497));
-        const int min = smp.value("minFilter", 9987), mag = smp.value("magFilter", 9729);
+        out.wrapS = wrap(mode("wrapS", 10497));
+        out.wrapT = wrap(mode("wrapT", 10497));
+        const int min = mode("minFilter", 9987), mag = mode("magFilter", 9729);
         out.magFilter = mag == 9728 ? "nearest" : "linear";
         out.minFilter = min == 9728 || min == 9984 || min == 9986 ? "nearest" : "linear";
         out.mipFilter = min == 9984 || min == 9985 ? "nearest" : "linear";
@@ -352,7 +384,7 @@ struct TextureBaker {
         const auto& textures = doc.root["textures"];
         const int i = a.value("index", -1), j = b.value("index", -1);
         if (i < 0 || j < 0 || size_t(i) >= textures.size() || size_t(j) >= textures.size()) return false;
-        return sampling(textures[size_t(i)].value("sampler", -1)) == sampling(textures[size_t(j)].value("sampler", -1));
+        return sampling(samplerOf(textures[size_t(i)])) == sampling(samplerOf(textures[size_t(j)]));
     }
 
     /// Cooks `image` (mips, BC format) into the blob and records it with the wrap and filter modes of glTF sampler `sampler`; -1 on failure.
@@ -364,7 +396,7 @@ struct TextureBaker {
         bt.srgb = srgb;
         static_cast<TextureSampling&>(bt) = sampling(sampler);
         if (!bt.valid) {
-            doc.warn("bad-texture", name, "unsupported sampler filter or wrap mode, texture is not imported");
+            doc.warn("bad-texture", name, "invalid sampler reference, filter or wrap mode, texture is not imported");
             return -1;
         }
         TextureCookRequest request;
@@ -407,7 +439,7 @@ struct TextureBaker {
                 w = std::max(w, img->width);
                 h = std::max(h, img->height);
                 const json& textures = doc.root.value("textures", json::array());
-                if (images.size() == 1) sampler = textures[static_cast<size_t>(tex)].value("sampler", -1);
+                if (images.size() == 1) sampler = samplerOf(textures[static_cast<size_t>(tex)]);
             }
         }
         if (auto it = packedCache.find(key); it != packedCache.end()) return it->second;
@@ -575,6 +607,12 @@ json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t inde
             std::vector<TextureBaker::PackRead> kept;
             for (const auto& r : reads) {
                 if (!r.info) continue;
+                const int tex = r.info->value("index", -1);
+                const auto& textures = doc.root.value("textures", json::array());
+                if (tex >= 0 && size_t(tex) < textures.size() && !baker.sampling(TextureBaker::samplerOf(textures[size_t(tex)])).valid) {
+                    doc.warn("bad-texture", name, std::string("invalid sampler for extension texture of the '") + slotName + "' group, texture is not imported");
+                    continue;
+                }
                 if (!kept.empty() && (!samePlacement(*kept[0].info, *r.info) || !baker.sameSampling(*kept[0].info, *r.info))) {
                     doc.warn("unsupported-extension", name, std::string("an extension texture of the '") + slotName + "' group uses another uv set, transform or sampler than its first texture and is not imported");
                     continue;
@@ -842,7 +880,8 @@ std::string hashSourceFiles(const fs::path& source, const CookOptions& options) 
     // 5: extension textures (packed coat / layer / sheen slots), dispersion, KHR_texture_transform rotation of any angle
     // 6: independent coat normal texture, placement and strength
     // 7: independent sampler filters and no-mipmap payloads, compatible packed samplers
-    const uint32_t formatVersion = 7;
+    // 8: reject invalid sampler references and numeric values before narrowing
+    const uint32_t formatVersion = 8;
     mix(reinterpret_cast<const uint8_t*>(&formatVersion), sizeof(formatVersion));
     const uint32_t textureKey = kTextureCookVersion * 2 + (options.compressTextures ? 1u : 0u);
     mix(reinterpret_cast<const uint8_t*>(&textureKey), sizeof(textureKey));
