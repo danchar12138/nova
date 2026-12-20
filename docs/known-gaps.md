@@ -240,3 +240,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0101](decisions/0101-sun-shadow-routing.md)：前向物体入画不再切换其他接收面的太阳阴影。前向自身仍用完整级联；混合场景最多同时使用两套深度图，未量化长期显存、雾与海面接收误差。DXR 1.1 已是原生设备准入要求，不能将源码条件分支当作无 DXR 设备实测证据。局部灯阴影开关、正交机位以及跨硬件固定档位仍需继续核对。
 
 [ADR 0102](decisions/0102-local-shadow-controls.md)：v3.2.0 已验证可玩模式不透明主表面的点、聚光和矩形灯开关、静止 pt 重积累与 DDGI 启动值。前向局部灯遮挡、移动时域稳定性、虚拟网格接收的独立像素对照、雾、正交相机和跨硬件画质仍缺证据。
+
+[ADR 0103](decisions/0103-reference-dispersion.md)：v3.3 的 `MeshPhysicalMaterial.dispersion` 在 reference 透射路径使用 RGB 三折射率近似，已测平行玻璃。可玩模式、单独的焦散光子图不按波段拆分。光谱、棱镜实拍、嵌套介质以及独立清漆法线仍缺实现或证据。

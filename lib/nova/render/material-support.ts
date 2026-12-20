@@ -52,8 +52,8 @@ export function inspectMaterialSupport(material: Material): MaterialSupport {
     else if (!custom && !builtin) limitations.push({ code: "unrecognized-material", properties: [], affects: "all-builtin-surfaces",
         detail: "The built-in material encoder does not recognize this class. It retains base Material flags and uses default packed shading values." });
     if (material instanceof MeshPhysicalMaterial) {
-        if (material.dispersion !== 0) limitations.push({ code: "dispersion-not-rendered", properties: ["dispersion"], affects: "all-builtin-surfaces",
-            detail: "Dispersion is retained on the object but does not split wavelengths in the built-in renderer." });
+        if (material.dispersion !== 0) limitations.push({ code: "dispersion-not-rendered", properties: ["dispersion"], affects: "playable-builtin-surfaces",
+            detail: "Playable modes use a single IOR. Reference approximates positive dispersion with three RGB indices on transmissive dielectric paths, not continuous spectra." });
         if (material.clearcoatNormalMap) limitations.push({ code: "clearcoat-normal-not-rendered", properties: ["clearcoatNormalMap"], affects: "all-builtin-surfaces",
             detail: "The built-in material encoder does not bind the separate clear-coat normal texture." });
     }

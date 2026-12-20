@@ -27,6 +27,9 @@ __exported import nova.refenv;
 /// Everything a ray needs: the scene buffers and the TLAS (all bindless handles of the caller's parameter block).
 struct RtScene
 {
+#ifdef NOVA_REFERENCE_DISPERSION
+    float dispersionBand;   // -1 red, 0 green, +1 blue; fixed through all interfaces of this path
+#endif
     DescriptorHandle<StructuredBuffer<InstanceData>> instances;
     DescriptorHandle<StructuredBuffer<MaterialData>> materials;
     DescriptorHandle<StructuredBuffer<LightData>> lights;
@@ -342,6 +345,12 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     if (!h.unlit)
         applyWeather(float4(float(sc.env[0].weather & 0xffffu) / 65535.0, float(sc.env[0].weather >> 16) / 65535.0, 0, 0), h.position, h.s);
     h.s.transmission = layerTransmission;
+#ifdef NOVA_REFERENCE_DISPERSION
+    // KHR_materials_dispersion: Abbe number = 20 / dispersion. Apply the same band to entry,
+    // exit, Fresnel and the refracted direction, including hits after reflection.
+    if (layerTransmission > 0.0 && m.transmission.w > 0.0 && m.ior > 1.0)
+        h.s.ior = max(1.0, m.ior + sc.dispersionBand * (m.ior - 1.0) * m.transmission.w * 0.025);
+#endif
     h.s.transmissionColor = m.attenuationColor.rgb;
     h.s.transmissionDepth = m.transmission.z;
     h.fromInside = fromInside;

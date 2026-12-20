@@ -166,7 +166,20 @@ void main(uint3 id : SV_DispatchThreadID)
 #endif
         dir = normalize(focusRay - lens);
 #endif
+#ifdef NOVA_REFERENCE_DISPERSION
+        // A full RGB sample shares the camera, shutter and random sequence. Trace complete paths
+        // so subsequent interfaces see the same band. Audit and clamp only the assembled sample.
+        float3 radiance = float3(0, 0, 0);
+        [loop] for (uint band = 0; band < 3; ++band)
+        {
+            sc.dispersionBand = float(band) - 1.0;
+            Rng bandRng = rng;
+            float3 result = tracePath(sc, origin, dir, bandRng, f, dispatch);
+            radiance[band] = result[band];
+        }
+#else
         float3 radiance = tracePath(sc, origin, dir, rng, f, dispatch);
+#endif
         if (!all(isfinite(radiance)))
         {
 #ifdef NOVA_REFERENCE_RADIANCE_AUDIT

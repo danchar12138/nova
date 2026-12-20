@@ -220,3 +220,7 @@ P12 的环境与特效（粒子、云、天气、海洋、地形、植被、气�
 **自定义 `SlangMaterial` 为什么仍只走前向遍（没有做）**：可见性缓冲路径里材质由 `resolve.slang` 里写死的 `evalSurface`/`StandardMaterial` 数据驱动（读 `MaterialData` 和 10 个贴图槽，没有每材质的着色器入口）。让用户着色器进来需要：每个自定义材质一个 resolve 变体（按材质分桶的间接派发或把 `IMaterial.evaluate` 编进 resolve 的一个大 switch）、材质输入要从重心坐标重建（用户的 `evaluate` 现在拿插值后的顶点数据和屏幕导数）、混合/PT 模式的 G-buffer 与光追命中点着色也要认识它（路径追踪和参考追踪器用 `rtscene.slang` 自己的材质读取）。收益只有不透明自定义材质少一次前向绘制，而这类材质常有程序化动画（`i.time`、顶点相关的 alpha），本来就不能进光追。改动面大、风险高、收益小，所以不做。
 
 GPU 计时的标识、可用状态与区间范围见 [查询 GPU 计时](../howto/gpu-timing.md)。
+
+### 透射材质的色散
+
+`MeshPhysicalMaterial` 在 `transmission > 0`、`ior > 1` 和 `dispersion > 0` 时选择 `NOVA_REFERENCE_DISPERSION`，每个 reference 相机样本追三条完整路径，分别取 R、G、B。可玩模式仍使用一个折射率。改变材质后设置 `material.needsUpdate = true`。见 [ADR 0103](../decisions/0103-reference-dispersion.md)。

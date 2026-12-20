@@ -109,7 +109,7 @@ struct MaterialData
     uint tex[10];            // baseColor, metalRoughness, normal, occlusion, emissive, coat, height, detail normal, subsurface mask, spare
     uint sampler[10];
     float4 uvTransform[10];  // scale.xy, offset.xy per slot (rotation baked into the matrix below when needed)
-    float4 transmission;     // x: transmission weight, y: thickness (m), z: attenuation distance (m, 0 = none)
+    float4 transmission;     // x: transmission weight, y: thickness (m), z: attenuation distance (m, 0 = none), w: dispersion (20 / Abbe number)
     float4 attenuationColor; // rgb: color the light takes on after the attenuation distance
     float4 sheen;            // rgb: fuzz (sheen) color, w: weight
     float4 layerA;           // x: sheen roughness, y: specular anisotropy (0..1), z: anisotropy direction (radians in the uv plane), w: thin film weight

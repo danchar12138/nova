@@ -12,7 +12,7 @@ import type { Camera } from "../scene/camera";
 import {
     AmbientLight, RectAreaLight, DirectionalLight, HemisphereLight, Light, PointLight, SpotLight,
 } from "../scene/light";
-import { LeafMaterial, Material, SlangMaterial } from "../scene/material";
+import { LeafMaterial, Material, MeshPhysicalMaterial, SlangMaterial } from "../scene/material";
 import { InstancedMesh, Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
 import { VirtualMesh } from "../scene/virtualmesh";
@@ -283,6 +283,7 @@ export class Renderer {
     private hairTraceHalf = 0;
     private hasSkin = false;
     private hasReferenceLeaves = false;
+    private hasReferenceDispersion = false;
     /** Some material of the scene uses the hair / eye shading model (once true, stays true: the resolve variant that has the model's code is kept, no flapping recompiles). */
     private hasHair = false;
     private hasEye = false;
@@ -1155,6 +1156,7 @@ export class Renderer {
             const m = vm.material;
             if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
         }
+        this.hasReferenceDispersion = reference && materials.some((m) => m instanceof MeshPhysicalMaterial && m.transmission > 0 && m.dispersion > 0 && m.ior > 1);
         this.hasReferenceLeaves = reference && materials.some((m) => m instanceof LeafMaterial);
         this.hasSkin = materials.some((m) => (m as { shadingModel?: string }).shadingModel === "skin" && ((m as { subsurfaceWeight?: number }).subsurfaceWeight ?? 0) > 0);
         for (const m of materials) {
@@ -1820,6 +1822,7 @@ export class Renderer {
         this.environments.build();
         this.updateAccel();
         const defines = this.detailDefines();
+        if (this.hasReferenceDispersion) defines.push("NOVA_REFERENCE_DISPERSION");
         if (this.hasReferenceLeaves) defines.push("NOVA_REFERENCE_LEAVES");
         if (this.glassSeen) defines.push("NOVA_REFERENCE_REFRACTIVE_MEDIA");
         this.reference.render(this.accel, this.referenceKey, {

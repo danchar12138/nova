@@ -411,6 +411,7 @@ export class GpuSceneResources {
             }
         }
         out[f + 80] = transmission; out[f + 81] = thickness; out[f + 82] = attenuationDistance;
+        out[f + 83] = material instanceof MeshPhysicalMaterial ? material.dispersion : 0;
         out.set([...attenuationColor, 0], f + 84);
         out.set(sheen, f + 88);
         out.set([sheenRoughness, anisotropy, anisotropyAngle, thinFilm], f + 92);

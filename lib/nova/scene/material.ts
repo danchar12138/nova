@@ -253,7 +253,12 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     iridescenceThicknessRange: [number, number] = [100, 400];
     anisotropy = 0;
     anisotropyRotation = 0;
-    /** Dispersion (glTF KHR_materials_dispersion = 20 / Abbe number; Three.js `dispersion`): imported and kept, the renderers do not spread the colors yet. */
+    /**
+     * Unitless glTF dispersion (20 / Abbe number). Positive values on transmissive glass with ior > 1
+     * enable three RGB paths per camera sample in reference. Zero disables dispersion. Playable modes use one IOR.
+     * @example
+     * const glass = new MeshPhysicalMaterial({ transmission: 1, roughness: 0, ior: 1.52, dispersion: 20 / 60 });
+     */
     dispersion = 0;
     /** Sheen texture: rgb multiplies `sheenColor`, a multiplies `sheenRoughness` (glTF `sheenColorTexture` + `sheenRoughnessTexture`). */
     sheenMap: Texture | null = null;
