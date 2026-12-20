@@ -31,6 +31,9 @@ struct VsOut
     nointerpolation uint cluster : TEXCOORD0;
 #ifdef NOVA_VG_MATERIAL_STREAMS
     float4 uv : TEXCOORD1;
+#ifdef NOVA_VERTEX_ALPHA
+    float vertexAlpha : TEXCOORD2;
+#endif
 #endif
 };
 
@@ -72,6 +75,10 @@ void meshMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID, out vertices VsO
         verts[tid].cluster = index + 1;
 #ifdef NOVA_VG_MATERIAL_STREAMS
         verts[tid].uv = vgVertexUv(pool, cl, address, tid);
+#ifdef NOVA_VERTEX_ALPHA
+        uint color = vgAttributeAddress(cl, address, tid) + ((cl.reserved & 1u) ? 8u : 0u);
+        verts[tid].vertexAlpha = (cl.reserved & 2u) ? asfloat(pool.Load(color + 12u)) : 1.0;
+#endif
 #endif
     }
     if (tid < triangleCount)
@@ -92,7 +99,11 @@ uint2 psMain(VsOut i, uint primitiveId : SV_PrimitiveID, bool frontFace : SV_IsF
     if (!doubleSided && (backSide ? facing : !facing))
         discard;
 #ifdef NOVA_VG_MATERIAL_STREAMS
+#ifdef NOVA_VERTEX_ALPHA
+    if (!matPassesCutout(p.materials[inst.material], i.uv, i.vertexAlpha)) discard;
+#else
     if (!matPassesCutout(p.materials[inst.material], i.uv)) discard;
+#endif
 #endif
     return uint2(0x80000000u | i.cluster, primitiveId);
 }

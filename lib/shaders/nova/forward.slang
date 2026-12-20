@@ -95,6 +95,9 @@ struct VsOut
     float2 uv0 : TEXCOORD3;
     float2 uv1 : TEXCOORD4;
     float3 color : TEXCOORD5;
+#ifdef NOVA_VERTEX_ALPHA
+    float vertexAlpha : TEXCOORD8;
+#endif
     float4 tangent1 : TEXCOORD7;  // UV1 triangle frame, interpolated with the normal
     float4 prevClip : TEXCOORD6;   // the point's clip position in the previous frame (unjittered): the motion vector
 };
@@ -158,6 +161,9 @@ VsOut forwardVertex(ForwardParams fp, uint vertexId)
     }
 #endif
     o.color = v.color.rgb;
+#ifdef NOVA_VERTEX_ALPHA
+    o.vertexAlpha = v.color.a;
+#endif
     // Where this point was last frame: deformed (skinned / morphed) meshes keep last frame's deformed positions, the others only have the world matrix moving.
     float3 prevObject = v.position;
     if (inst.prevVertexBuffer != kInvalid)
@@ -350,6 +356,9 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
     mi.data = md;
 
     Surface s = material.evaluate(mi);
+#ifdef NOVA_VERTEX_ALPHA
+    if (matUsesVertexAlpha(md)) s.opacity *= v.vertexAlpha;
+#endif
     s.geometricNormal = n;
     if (md.alphaCutoff > 0.0 && s.opacity < md.alphaCutoff)
         discard;

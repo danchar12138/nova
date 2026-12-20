@@ -43,7 +43,7 @@ export class Material {
     alphaTest = 0;
     /**
      * Multiply the color by the geometry's `color` attribute (Three.js `vertexColors`): the base color of lit materials, the color of unlit ones.
-     * The attribute holds linear rgb (3 or 4 items per vertex, a Float32Array; the alpha item is ignored; a Uint8Array with `normalized` is read as 0..1).
+     * The attribute holds linear rgb (3 or 4 items per vertex, a Float32Array; alpha is controlled independently by `vertexAlpha`; a Uint8Array with `normalized` is read as 0..1).
      * Works in every render mode (raster, hybrid, path tracing, reference) and in the forward pass. Imported COLOR_0, including skinned and morphed meshes, and virtual meshes with a color stream are supported. Missing colors read as white.
      * Set it in the constructor, or set `needsUpdate = true` after changing it.
      *
@@ -55,6 +55,12 @@ export class Material {
      * const mesh = new Mesh(geometry, new MeshStandardMaterial({ vertexColors: true }));
      */
     vertexColors = false;
+    /** Multiply coverage by the interpolated color attribute alpha (unitless 0..1) for alpha tests and blending.
+     * Independent of vertexColors. Missing alpha is 1. Set needsUpdate after changing this switch.
+     * @example
+     * const material = new MeshStandardMaterial({ vertexAlpha: true, alphaTest: 0.5 });
+     */
+    vertexAlpha = false;
     /** Allow procedural variation only when the renderer opts in. Set false to exclude this material. After changing it, set `needsUpdate = true`. */
     surfaceDetail = true;
     visible = true;

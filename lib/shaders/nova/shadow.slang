@@ -17,6 +17,9 @@ struct VsOut
     float4 position : SV_Position;
     float4 uv : TEXCOORD0;
     nointerpolation uint instance : TEXCOORD1;
+#ifdef NOVA_VERTEX_ALPHA
+    float vertexAlpha : TEXCOORD2;
+#endif
 };
 
 [shader("vertex")]
@@ -30,6 +33,9 @@ VsOut vsMain(uint vertexId : SV_VertexID, uint instance : INSTANCE)
     o.position = mul(s.viewProj[p.cascade], mul(inst.world, float4(v.position, 1.0)));
     o.uv = float4(v.uv0, v.uv1);
     o.instance = instance;
+#ifdef NOVA_VERTEX_ALPHA
+    o.vertexAlpha = v.color.a;
+#endif
     return o;
 }
 
@@ -37,5 +43,9 @@ VsOut vsMain(uint vertexId : SV_VertexID, uint instance : INSTANCE)
 void psMain(VsOut i)
 {
     InstanceData inst = p.instances[i.instance];
+#ifdef NOVA_VERTEX_ALPHA
+    if (!matPassesCutout(p.materials[inst.material], i.uv, i.vertexAlpha)) discard;
+#else
     if (!matPassesCutout(p.materials[inst.material], i.uv)) discard;
+#endif
 }

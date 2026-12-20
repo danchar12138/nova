@@ -17,7 +17,8 @@
 ## 几何与顶点色
 
 - `BufferGeometry`（Three.js 同名方法）：`translate`、`scale`（非均匀缩放时法线按逆转置修正）、`applyMatrix4`、`applyQuaternion`、`rotateX/Y/Z`（原地改位置、法线、切线）、`center`、`toNonIndexed`、`computeVertexNormals/Tangents`。改了顶点后包围盒清空、`version` 加一，渲染器重新上传。`Box3.setFromObject`、`Object3D.getObjectByProperty` 也有。测试：`tests/projects/lib-tests/tests/geometry.test.ts`。
-- **顶点色**：`Material.vertexColors = true`（所有材质，构造参数里写或之后 `needsUpdate = true`）+ 几何的 `color` 属性（线性 rgb，3 或 4 个分量，`Float32Array`；`Uint8Array` 按 0..1 读取；alpha 分量被忽略）。乘在基础色上（`MeshBasicMaterial` 这种不受光的材质乘在它的颜色上）。打包：`gpuscene.ts` 的 `packGeometry` 把颜色以两个 half2 写进 64 字节顶点的最后两个 float（全 0 表示没有颜色 = 白）；材质标志位 4（`kMatVertexColors`）打开时，`surface.slang`（光栅/混合的可见度缓冲）、`rtscene.slang` 的 `shadeAt`（反射、DDGI、路径追踪、参考渲染器）和 `forward.slang`（透明物体和 `SlangMaterial` 的 `MaterialInput.color`）都乘上插值后的颜色，四种渲染模式结果一致。没开标志位时着色器路径不变（黄金图不受影响）。限制：蒙皮网格（顶点由 GPU 重写）和虚拟几何没有顶点色，读出来是白色；运行时改 `color` 数组的内容后要 `geometry.version++`（或重新 `setAttribute`）。
+- **顶点色**：几何 `color` 属性为线性 RGB 或 RGBA，支持 Float32Array、归一化的 Uint8Array 或 Uint16Array。`Material.vertexColors`（标志 4）让 RGB 乘到基础色或无光照颜色上。独立的 `Material.vertexAlpha`（标志 512）让 alpha 参与透明裁切与混合；两者默认关闭。缺失颜色按白色，三分量颜色的 alpha 为 1。修改开关后设 `needsUpdate = true`。普通可编辑几何变更数组后重新 `setAttribute` 或递增 `geometry.version`。
+- **存储与变体**：普通 64 字节顶点的末尾两字各存两个 half。全零位代表缺色，透明黑用负零区分。导入蒙皮、形态变形和带颜色流的虚拟网格支持颜色。标准管线通过 `BUILTIN_MATERIAL_DEFINES` 选择 `NOVA_VERTEX_ALPHA`，项目自定义管线可选择同一变体，不使用时保留旧的双参数 `matPassesCutout`。详见 [ADR 0128](../decisions/0128-vertex-coverage.md)。
 
 ## 性能
 

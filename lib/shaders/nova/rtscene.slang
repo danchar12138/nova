@@ -105,13 +105,21 @@ float hitOpacity(RtScene sc, uint instance, uint prim, float2 b12)
 {
     InstanceData inst = sc.instances[instance];
     MaterialData m = sc.materials[inst.material];
-    if (m.tex[kTexBaseColor] == kInvalid)
-        return m.baseColor.a;
+    bool needsTriangle = m.tex[kTexBaseColor] != kInvalid;
+#ifdef NOVA_VERTEX_ALPHA
+    needsTriangle = needsTriangle || matUsesVertexAlpha(m);
+#endif
+    if (!needsTriangle) return m.baseColor.a;
     Triangle t = loadTriangle(inst, prim);
+    float alpha = m.baseColor.a;
+#ifdef NOVA_VERTEX_ALPHA
+    alpha *= matInterpolatedAlpha(m, t.v0.color.a, t.v1.color.a, t.v2.color.a, b12);
+    if (m.tex[kTexBaseColor] == kInvalid) return alpha;
+#endif
     float3 lambda = float3(1.0 - b12.x - b12.y, b12.x, b12.y);
     float2 uv = t.v0.uv0 * lambda.x + t.v1.uv0 * lambda.y + t.v2.uv0 * lambda.z;
     float2 uv1 = t.v0.uv1 * lambda.x + t.v1.uv1 * lambda.y + t.v2.uv1 * lambda.z;
-    return m.baseColor.a * sampleSlot0(m, kTexBaseColor, float4(uv, uv1), float4(1, 1, 1, 1)).a;
+    return alpha * sampleSlot0(m, kTexBaseColor, float4(uv, uv1), float4(1, 1, 1, 1)).a;
 }
 
 // Alpha tested and blended candidates: decide whether the candidate triangle counts as a hit.
@@ -319,6 +327,9 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
 #endif
         baseSample = sampleSlot0(m, kTexBaseColor, uvPair, float4(1, 1, 1, 1));
     float4 base = m.baseColor * baseSample;
+#ifdef NOVA_VERTEX_ALPHA
+    base.a *= matInterpolatedAlpha(m, t.v0.color.a, t.v1.color.a, t.v2.color.a, hit.b12);
+#endif
     float4 mr = sampleSlot0(m, kTexMetalRough, uvPair, float4(1, 1, 1, 1));
     float occlusion = lerp(1.0, sampleSlot0(m, kTexOcclusion, uvPair, float4(1, 1, 1, 1)).r, m.occlusionStrength);
     float3 emission = m.emission.rgb * sampleSlot0(m, kTexEmissive, uvPair, float4(1, 1, 1, 1)).rgb;

@@ -98,7 +98,7 @@ sampler.dispose();
 
 ## 检查 glTF 顶点色（v3.15 起）
 
-`GLTFLoader` 为有 `COLOR_0` 的图元单独启用 `material.vertexColors`。颜色是线性乘数，不转换 sRGB，不把不带颜色的同材质图元染色。支持密集 VEC3、VEC4，分量为 `[0,1]` 的浮点或归一化无符号 8/16 位整数。无效颜色看验证报告中的 `vertex-color`。内置材质目前只乘 RGB，保留 alpha 数据不等于已用它做透明裁切或混合。`KHR_materials_unlit` 是无光照输出，不再套用反射率等 PBR 诊断。
+`GLTFLoader` 为有 `COLOR_0` 的图元单独启用 `material.vertexColors`。颜色是线性乘数，不转换 sRGB，不把不带颜色的同材质图元染色。支持密集 VEC3、VEC4，分量为 `[0,1]` 的浮点或归一化无符号 8/16 位整数。无效颜色看验证报告中的 `vertex-color`。自 v3.16 起，BLEND 与正裁切阈值 MASK 的顶点 alpha 自动参与覆盖，OPAQUE 不受影响。程序化材质的 `vertexColors` 仍只控制 RGB；如需透明覆盖，另设 `vertexAlpha: true` 和 `alphaTest` 或 `transparent`。`KHR_materials_unlit` 是无光照输出，不再套用反射率等 PBR 诊断。
 
 ```ts
 import { GLTFLoader, Mesh, SkinnedMesh } from "nova";
@@ -106,7 +106,7 @@ const model = await new GLTFLoader().loadAsync("assets/model.glb");
 model.scene.traverse(o => {
     if (!(o instanceof Mesh)) return;
     const source = o instanceof SkinnedMesh ? o.deformedGeometry.source : o.geometry;
-    console.log(o.name, source.getAttribute("color")?.count, o.material.vertexColors);
+    console.log(o.name, source.getAttribute("color")?.count, o.material.vertexColors, o.material.vertexAlpha);
 });
 ```
 

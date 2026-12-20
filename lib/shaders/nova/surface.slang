@@ -227,6 +227,9 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
 #endif
         baseSample = sampleSlot(m, kTexBaseColor, uvPair, dxPair, dyPair, float4(1, 1, 1, 1));
     float4 base = m.baseColor * baseSample;
+#ifdef NOVA_VERTEX_ALPHA
+    base.a *= matInterpolatedAlpha(m, v0.color.a, v1.color.a, v2.color.a, bary.lambda.yz);
+#endif
     float4 mr = sampleSlot(m, kTexMetalRough, uvPair, dxPair, dyPair, float4(1, 1, 1, 1));
     float occlusion = lerp(1.0, sampleSlot(m, kTexOcclusion, uvPair, dxPair, dyPair, float4(1, 1, 1, 1)).r, m.occlusionStrength);
     float3 emission = m.emission.rgb * sampleSlot(m, kTexEmissive, uvPair, dxPair, dyPair, float4(1, 1, 1, 1)).rgb;

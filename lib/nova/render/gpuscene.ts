@@ -364,6 +364,7 @@ export class GpuSceneResources {
         }
         if (material.transparent) flags |= 1;
         if (material.vertexColors) flags |= 4;
+        if (material.vertexAlpha) flags |= 512;   // kMatVertexAlpha
         if (material instanceof MeshPhysicalMaterial) {
             const coat = material.clearcoatNormalMap;
             if (coat?.format === "bc5" || (isVirtualTexture(coat) && (coat as VirtualTexture).pageFormat === "bc5")) flags |= 256;

@@ -307,6 +307,8 @@ export class GLTFLoader {
                     let variant = colored.get(material);
                     if (!variant) {
                         variant = material.clone(); variant.vertexColors = true;
+                        // VEC3 was padded with alpha 1 at import. OPAQUE must ignore COLOR_0.a.
+                        variant.vertexAlpha = material.transparent || material.alphaTest > 0;
                         colored.set(material, variant);
                     }
                     material = variant;
