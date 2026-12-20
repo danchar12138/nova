@@ -17,6 +17,18 @@ LIMIT = 0.006
 VIEWS = ("hero", "shore", "underleaf")
 
 
+def validate_capture_provenance(saved, source, capture_hashes, verifier_hashes):
+    if not isinstance(saved, dict):
+        raise ValueError("Nova capture provenance is not an object")
+    if saved.get("source_sha256") != source or saved.get("data_sha256") != capture_hashes:
+        raise ValueError("Nova sources or linear captures changed; rerun without --reuse-nova")
+    if saved.get("verifier_sha256") != verifier_hashes:
+        raise ValueError("reference verifier changed since Nova capture; rerun without --reuse-nova")
+    if not isinstance(saved.get("base_commit"), str) or not saved["base_commit"]:
+        raise ValueError("Nova provenance is missing its base commit")
+    return saved["base_commit"]
+
+
 def fingerprint():
     h = hashlib.sha256(nova_source_hash().encode("ascii"))
     for path in sorted([PROJECT / "nova.json", *list((PROJECT / "src").glob("*.ts")), *list((PROJECT / "tests").glob("*.ts"))]):
@@ -117,14 +129,11 @@ def main():
             return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in data_paths}
         capture_metadata = {}
         if args.reuse_nova:
-            saved = json.loads((OUTPUT / "provenance.json").read_text())
-            if saved["source_sha256"] != source or saved.get("data_sha256") != data_hashes():
-                raise ValueError("Nova sources or linear captures changed; rerun without --reuse-nova")
-            if not isinstance(saved.get("base_commit"), str) or not saved["base_commit"]:
-                raise ValueError("Nova provenance is missing its base commit")
+            saved = json.loads((OUTPUT / "provenance.json").read_text(encoding="utf-8"))
+            base_commit = validate_capture_provenance(saved, source, data_hashes(), verifier_hashes)
             capture_metadata = {
                 "nova_capture_reused": True,
-                "nova_capture_base_commit": saved["base_commit"],
+                "nova_capture_base_commit": base_commit,
             }
         else:
             result = run_ts_tests(PROJECT, timeout=600)
@@ -135,7 +144,7 @@ def main():
             if source != fingerprint():
                 raise ValueError("sources changed during capture")
             base_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, encoding="ascii").strip()
-            (OUTPUT / "provenance.json").write_text(json.dumps({"source_sha256": source, "data_sha256": data_hashes(), "base_commit": base_commit}), encoding="utf-8")
+            (OUTPUT / "provenance.json").write_text(json.dumps({"source_sha256": source, "data_sha256": data_hashes(), "verifier_sha256": verifier_hashes, "base_commit": base_commit}), encoding="utf-8")
             capture_metadata = {
                 "nova_capture_reused": False,
                 "nova_capture_base_commit": base_commit,
