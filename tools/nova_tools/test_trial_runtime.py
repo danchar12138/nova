@@ -55,6 +55,18 @@ class TrialRuntime(unittest.TestCase):
             code = main(SimpleNamespace(rest=[str(self.project), *(flags or ["--replay", "input.json"])]))
         return code, json.loads(output.getvalue())
 
+    def test_command_errors_are_not_hidden_by_success_or_coerced_to_zero(self):
+        from .cmd_trial import outcome
+        _, engine, _ = self.engine(self.project, [], 60)
+        def check():
+            return outcome(self.plan, engine, 0, 2, True, True, strict=True)
+        self.assertEqual(check(), (True, True))  # previous engine without a receipt
+        for count in [1, -1, 0.0, False, "0", None]:
+            engine["gpu_command_errors"] = count
+            self.assertEqual(check(), (False, False))
+        engine["gpu_command_errors"] = 0
+        self.assertEqual(check(), (True, True))
+
     def test_review_needs_audited_candidate_delivery_and_real_png(self):
         out = self.root / "pair"
         flags = ("--audit", "--review-pair", str(out))

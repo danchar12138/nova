@@ -359,6 +359,8 @@ public:
 
     /// Per-pass GPU times of the most recent frame that finished (updated by frameCompleted).
     std::vector<PassTiming> passTimings() const;
+    /// Cumulative command execution failures detected by the engine, independent of the graphics debug layer.
+    uint64_t commandErrorCount() const;
     /// The renderer reports the GPU time of a whole frame here (a few frames after it ran).
     void recordFrameTime(uint64_t frame, double ms);
     /// The newest frame for which both times are known. False after incomplete pass timing until a complete frame finishes.

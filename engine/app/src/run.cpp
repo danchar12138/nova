@@ -1103,6 +1103,7 @@ int runProject(const std::vector<std::string>& args) {
     bool scriptFaulted = scriptHost ? scriptHost->faulted() : false;
     scriptHost.reset();
     renderer.reset();
+    const uint64_t commandErrors = gpuLayer ? gpuLayer->commandErrorCount() : 0;
     if (gpuLayer) {
         gpuLayer->shutdown();
         gpuLayer.reset();
@@ -1122,13 +1123,13 @@ int runProject(const std::vector<std::string>& args) {
         "\"frames\":{},\"sim_frames\":{},\"shots\":{},{},\"startup_ms\":{:.0f},"
         "\"perf\":{{\"game_ms_p50\":{:.3f},\"game_ms_p95\":{:.3f},\"game_ms_p99\":{:.3f},\"cpu_ms_p50\":{:.3f},\"cpu_ms_p95\":{:.3f},\"cpu_ms_p99\":{:.3f},\"gpu_ms_p50\":{:.3f},\"gpu_ms_p95\":{:.3f},"
         "\"gpu_ms_p99\":{:.3f},\"frame_ms_p50\":{:.3f},\"frame_ms_p99\":{:.3f},\"frame_ms_max\":{:.3f},\"vram_mb\":{},\"passes\":{}}},"
-        "\"display\":{},\"upscaling\":{},"
+        "\"display\":{},\"upscaling\":{},\"gpu_command_errors\":{},"
         "\"validation\":{{\"enabled\":{},\"errors\":{},\"live_objects\":{},\"audited\":{}}},\"window_closed\":{},"
         "\"script\":{{\"loads\":{},\"faulted\":{}}},\"state_hash\":\"{}\",\"deterministic\":{},\"contact\":\"{}\","
         "\"replay\":{{\"protocol\":1,\"events_planned\":{},\"events_queued\":{},\"checks_planned\":{},\"complete\":{},\"checks\":{},\"failed\":{},\"results\":{}}},\"sim\":{}",
         framesRendered, simFrame, jsonPathArray(shots), summaryBase(adapter.name), firstFrameMs, percentile(gameMs, 0.5), percentile(gameMs, 0.95), percentile(gameMs, 0.99), percentile(cpuMs, 0.5),
         percentile(cpuMs, 0.95), percentile(cpuMs, 0.99), percentile(gpuMs, 0.5), percentile(gpuMs, 0.95), percentile(gpuMs, 0.99), percentile(frameMs, 0.5), percentile(frameMs, 0.99), frameMs.empty() ? 0.0 : *std::max_element(frameMs.begin(), frameMs.end()), vramMB,
-        finalPasses, finalDisplay, finalUpscaling, validationOn ? "true" : "false", gpuErrors, audit.liveObjects, audit.audited ? "true" : "false",
+        finalPasses, finalDisplay, finalUpscaling, commandErrors, validationOn ? "true" : "false", gpuErrors, audit.liveObjects, audit.audited ? "true" : "false",
         windowClosed ? "true" : "false", scriptLoads, scriptFaulted ? "true" : "false", stateHash, deterministic ? "true" : "false",
         log::jsonEscape(contactPath), replayEventsPlanned, replayEventsQueued, replayChecksPlanned, replayComplete ? "true" : "false",
         checkResults.size(), failedChecks, checkArray.dump(), simJson.empty() ? std::string("null") : simJson);
@@ -1142,6 +1143,10 @@ int runProject(const std::vector<std::string>& args) {
         extra += std::format(",\"error\":\"{}\",\"message\":\"{}\"", scriptStartupError.code->str(),
                              log::jsonEscape(scriptStartupError.message));
         return printSummary("script-error", 1, extra);
+    }
+    if (commandErrors > 0) {
+        extra += std::format(",\"error\":\"{}\",\"message\":\"{} GPU command(s) could not execute; see the engine log\"", err::GPU_7.str(), commandErrors);
+        return printSummary("render-error", 1, extra);
     }
     if (failedChecks > 0) return printSummary("replay-failed", 2, extra);
     return printSummary(failed ? "validation-errors" : "ok", failed ? 1 : 0, extra);

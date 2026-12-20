@@ -13,7 +13,7 @@ from nova_tools.engine_run import RunningEngine, exe_path, last_json, run_engine
 from nova_tools.project_inputs import file_digest
 from nova_tools.version import source_version
 
-SOURCES = ("VERSION", "engine/app/src/run.cpp", "engine/script/src/host.cpp", "tools/nova_tools/cmd_test.py",
+SOURCES = ("VERSION", "engine/gpu/src/gpu.cpp", "engine/app/src/run.cpp", "engine/script/src/host.cpp", "tools/nova_tools/cmd_test.py",
            "tools/nova_tools/engine_run.py", "tools/verify_script_startup.py")
 FAILURES = (("syntax", "const broken = ;\n", "NV-SCRIPT-0001", "Unexpected"),
             ("import", 'import "./absent-startup-probe";\n', "NV-SCRIPT-0001", "absent-startup-probe"),
@@ -73,7 +73,7 @@ def verify(output, config="dev"):
             main.write_text('import "nova/app"; globalThis.__startupProbe = 41;\n', encoding="utf8")
             code, summary, stderr = run_engine(project, ["headless=1", "hot=0", "frames=2", validation], config=config)
             result["checks"].append(dict(name="repaired-entry", exit=code, engine=summary))
-            if code or summary.get("script") != {"loads": 1, "faulted": False}:
+            if code or summary.get("gpu_command_errors") != 0 or summary.get("script") != {"loads": 1, "faulted": False}:
                 raise ValueError("repaired project did not load")
             check_audit(summary, require_audit)
             main.write_text("globalThis.__startupProbe = 41;\n", encoding="utf8")
@@ -81,6 +81,13 @@ def verify(output, config="dev"):
             result["checks"].append(dict(name="no-optional-controls", exit=code, engine=summary))
             if code or "__nova is not defined" in stderr or summary.get("script") != {"loads": 1, "faulted": False}:
                 raise ValueError("an entry without optional controls could not shut down cleanly")
+            check_audit(summary, require_audit)
+            main.write_text('import { onFrame, nativePass } from "nova"; onFrame(() => nativePass("probe.absent", [], []));\n', encoding="utf8")
+            code, summary, stderr = run_engine(project, ["headless=1", "hot=0", "frames=2", validation], config=config)
+            result["checks"].append(dict(name="missing-native-pass", exit=code, engine=summary))
+            if (code != 1 or summary.get("result") != "render-error" or summary.get("error") != "NV-GPU-0007" or
+                    summary.get("gpu_command_errors") != 2 or "probe.absent" not in stderr):
+                raise ValueError("skipped GPU commands were not reported independently of validation")
             check_audit(summary, require_audit)
             if config != "shipping":
                 tests = project / "tests"

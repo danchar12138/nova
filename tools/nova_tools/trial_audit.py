@@ -99,7 +99,7 @@ def audit(root, reports):
         folder = root / f"{number:06d}"
         item = {k: row.get(k) for k in ("attempt", "passed", "runnable", "delivery", "findings", "runtime_sha256",
                                          "replay_sha256", "capture_sha256", "elapsed_s", "declared_usage")}
-        item.update(replay_receipt=replay_receipt(row), source=str(folder / "source"), log=str(folder / "engine.log") if (folder / "engine.log").is_file() else None,
+        item.update(gpu_command_errors=row.get("result", {}).get("gpu_command_errors"), replay_receipt=replay_receipt(row), source=str(folder / "source"), log=str(folder / "engine.log") if (folder / "engine.log").is_file() else None,
                     log_sha256=row.get("log_sha256"), schema=row.get("schema", 1),
                     report=str(folder / "report.json"), report_sha256=file_digest(folder / "report.json"),
                     capture=str(folder / "capture.png") if row.get("capture_sha256") else None,

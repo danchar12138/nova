@@ -909,6 +909,7 @@ export const createGraphicsPipeline = (desc: GraphicsPipelineDesc): GraphicsPipe
 /**
  * Runs a native pass registered by the engine (for example "streamline.frame", which feeds DLSS and frame generation) at this
  * point of the frame. `textures` are handed over as GPU textures; `values` is handler specific (units are the handler's).
+ * A missing handler is an asynchronous execution failure, reported in `gpu_command_errors` and the engine log.
  *
  * @example
  * nativePass("streamline.frame", [hdr, depth, motion, output, null, null], values);   // `values`: the numbers that handler expects

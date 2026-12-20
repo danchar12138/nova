@@ -170,6 +170,8 @@ def diagnostics(plan, result, code, frames, stable, captured, *, runtime_stable=
             ("validation_errors", result.get("validation", {}).get("errors") == 0, result.get("validation"))):
         if not ok:
             issues.append({"kind": kind, "actual": actual})
+    if not commands_clean(result):
+        issues.append({"kind": "gpu_command_errors", "actual": result["gpu_command_errors"]})
     if runtime_stable is False:
         issues.append({"kind": "runtime_inputs_changed", "actual": False})
     if strict and not dispatch_coverage(plan, result):
@@ -189,8 +191,13 @@ def diagnostics(plan, result, code, frames, stable, captured, *, runtime_stable=
     return issues
 
 
+def commands_clean(result):
+    # Older runs did not report this counter; preserve historical outcomes, not a claim of zero errors.
+    return "gpu_command_errors" not in result or (type(result["gpu_command_errors"]) is int and result["gpu_command_errors"] == 0)
+
+
 def outcome(plan, result, code, frames, stable, captured, *, strict=False):
-    runnable = (code in (0, 2) and result.get("frames") == frames and result.get("script", {}).get("faulted") is False
+    runnable = (code in (0, 2) and commands_clean(result) and result.get("frames") == frames and result.get("script", {}).get("faulted") is False
                 and captured and stable)
     passed = (runnable and code == 0 and result.get("exit") == 0 and result.get("result") == "ok"
               and result.get("deterministic") is True and result.get("validation", {}).get("errors") == 0
@@ -272,7 +279,7 @@ def describe_history(root, reports, replay_hash=None):
         row = selected[-1]
         folder = root / f'{row["attempt"]:06d}'
         latest = {key: row.get(key) for key in ("attempt", "runnable", "passed", "delivery", "replay_sha256", "binary_sha256", "runtime_sha256", "stable_project_inputs", "stable_runtime_inputs", "runtime_matches_first_in_plan")}
-        latest.update(replay_receipt=replay_receipt(row), report=str(folder / "report.json"),
+        latest.update(gpu_command_errors=row.get("result", {}).get("gpu_command_errors"), replay_receipt=replay_receipt(row), report=str(folder / "report.json"),
                       capture=str(folder / "capture.png") if row.get("capture_sha256") else None,
                       log=str(folder / "engine.log"), findings=row.get("findings"),
                       diagnostics_available="findings" in row)
@@ -415,7 +422,7 @@ def main(args):
                        first_runnable=record["first_runnable"], first_runnable_in_plan=record["first_runnable_in_plan"],
                        replay_revision=record["replay_revision"], plan_attempt=record["plan_attempt"],
                        attempt=attempt, delivery=delivered, findings=record["findings"],
-                       declared_usage=usage, independent_evaluation=False, replay_receipt=replay_receipt(record),
+                       declared_usage=usage, independent_evaluation=False, gpu_command_errors=result.get("gpu_command_errors"), replay_receipt=replay_receipt(record),
                        runtime_sha256=runtime_hash, stable_runtime_inputs=runtime_stable,
                        expected_checks=len(plan["checks"]), executed_checks=result.get("replay", {}).get("checks", 0),
                        total_elapsed_s=round(sum(t["elapsed_s"] for t in [*reports, record]), 4))

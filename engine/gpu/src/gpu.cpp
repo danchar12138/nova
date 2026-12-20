@@ -267,6 +267,7 @@ struct Gpu::Impl {
     std::deque<Retired> retired;
     std::vector<Command> recording;
     uint64_t currentFrame = 0;
+    std::atomic<uint64_t> commandErrors{0};
     uint64_t nextTicket = 1;
     std::vector<PendingReadback> pendingReadbacks;
     std::vector<ReadbackResult> completedReadbacks;
@@ -1280,6 +1281,10 @@ void Gpu::shadersChanged(const std::vector<fs::path>& files) {
 
 // ---- render thread ----------------------------------------------------------------------------------------------------
 
+uint64_t Gpu::commandErrorCount() const {
+    return impl_->commandErrors.load(std::memory_order_relaxed);
+}
+
 std::vector<PassTiming> Gpu::passTimings() const {
     std::lock_guard lock(impl_->mutex);
     return impl_->latestTimings;
@@ -1406,6 +1411,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
         return a ? std::make_shared<const AccelRes>(*a) : nullptr;
     };
     auto missing = [&](const char* what, Id id) {
+        d.commandErrors.fetch_add(1, std::memory_order_relaxed);
         log::warn(err::HANDLE_1, "gpu", "frame {}: {} references a disposed or unknown GPU object (id {}), command skipped", frame.frame, what, id);
     };
     auto transition = [&](const std::vector<Id>& reads, const std::vector<Id>& writes) {
@@ -1480,6 +1486,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             state.pipeline = pipeline;
             state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};
             nvrhi::IBuffer* indirectBuf = c.indirectBuffer ? bufferOf(c.indirectBuffer) : nullptr;
+            if (c.indirectBuffer && !indirectBuf) return missing("dispatch indirect", c.indirectBuffer);
             if (indirectBuf) state.indirectParams = indirectBuf;
             cmd->setComputeState(state);
             setParams(cmd, c.params.data(), c.params.size());
@@ -1507,13 +1514,17 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 nvrhi::ITexture* t = textureOf(id);
                 if (!t) {
                     missing("draw target", id);
-                    colors.clear();
-                    break;
+                    return;
                 }
                 colors.push_back(t);
             }
             nvrhi::ITexture* depth = c.depthTarget ? textureOf(c.depthTarget) : nullptr;
+            if (c.depthTarget && !depth) return missing("draw depth", c.depthTarget);
             if (colors.empty() && !depth) return;
+            nvrhi::IBuffer* instanceBuf = c.instanceBuffer ? bufferOf(c.instanceBuffer) : nullptr;
+            nvrhi::IBuffer* indirectBuf = c.indirectBuffer ? bufferOf(c.indirectBuffer) : nullptr;
+            if (c.instanceBuffer && !instanceBuf) return missing("draw instances", c.instanceBuffer);
+            if (c.indirectBuffer && !indirectBuf) return missing("draw indirect", c.indirectBuffer);
             transition(c.reads, c.writes);
             nvrhi::IFramebuffer* fb = d.framebufferFor(colors, depth);
             if (c.clearColor) {
@@ -1536,8 +1547,6 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 state.framebuffer = fb;
                 state.viewport = vp;
                 state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};
-                nvrhi::IBuffer* instanceBuf = c.instanceBuffer ? bufferOf(c.instanceBuffer) : nullptr;
-                nvrhi::IBuffer* indirectBuf = c.indirectBuffer ? bufferOf(c.indirectBuffer) : nullptr;
                 if (instanceBuf) state.addVertexBuffer(nvrhi::VertexBufferBinding{instanceBuf, 0, c.instanceBufferOffset});
                 if (indirectBuf) state.indirectParams = indirectBuf;
                 cmd->setGraphicsState(state);
@@ -1556,7 +1565,6 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 state.framebuffer = fb;
                 state.viewport = vp;
                 state.bindings = {d.pushSet, d.resourceTable, d.samplerTable};
-                nvrhi::IBuffer* indirectBuf = c.indirectBuffer ? bufferOf(c.indirectBuffer) : nullptr;
                 if (indirectBuf) state.indirectParams = indirectBuf;
                 cmd->setMeshletState(state);
                 setParams(cmd, c.params.data(), c.params.size());
@@ -1585,7 +1593,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 instances.reserve(c.ids.size());
                 for (size_t i = 0; i < c.ids.size(); ++i) {
                     auto b = accelOf(c.blas[i]);
-                    if (!b) continue;
+                    if (!b) return missing("acceleration structure instance", c.blas[i]);
                     nvrhi::rt::InstanceDesc inst;
                     std::memcpy(inst.transform, &c.transforms[i * 12], sizeof(float) * 12);
                     inst.instanceID = c.ids[i] & 0xffffffu;
@@ -1674,6 +1682,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
         } else if constexpr (std::is_same_v<T, CmdNative>) {
             auto it = d.natives.find(c.name);
             if (it == d.natives.end()) {
+                d.commandErrors.fetch_add(1, std::memory_order_relaxed);
                 log::warn(err::GPU_7, "gpu", "frame {}: no native handler named '{}' is registered, command skipped", frame.frame, c.name);
                 return;
             }
@@ -1681,7 +1690,11 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             call.cmd = cmd;
             call.frame = frame.frame;
             call.values = &c.values;
-            for (Id id : c.textures) call.textures.push_back(id ? textureOf(id) : nullptr);
+            for (Id id : c.textures) {
+                auto* texture = id ? textureOf(id) : nullptr;
+                if (id && !texture) return missing("native texture", id);
+                call.textures.push_back(texture);
+            }
             it->second(call);
             // The handler recorded raw D3D12 commands behind NVRHI's back: its cached state is no longer valid (PLAN appendix A.1).
             cmd->clearState();
@@ -1704,7 +1717,8 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 if (auto* t = d.recorded<TextureRes>(c.texture)) srvIndex = t->srv;
             }
             if (srvIndex == kInvalidIndex) {
-                log::warn(err::GPU_7, "gpu", "present(texture): the texture needs the Sampled usage bit");
+                d.commandErrors.fetch_add(1, std::memory_order_relaxed);
+                log::warn(err::GPU_7, "gpu", "frame {}: present(texture) needs the Sampled usage bit, command skipped", frame.frame);
                 return;
             }
             if (blitFbTarget != colorTarget) {

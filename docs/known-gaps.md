@@ -280,3 +280,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0122](decisions/0122-trial-review-pair.md) 的静帧交接不能自动验证画面内身份线索、图片使用许可、独立评审身份、项目可操作性、完整依赖环境或费用。随机顺序和像素保真不是盲评结果。尚未获得新路线外部陌生任务或真人判断。
 
 [ADR 0123](decisions/0123-recorded-pipeline-lifetime.md) 在 v3.14.1 修复已录制计算与绘制因同帧释放管线而漏执行。旧版夹具即使跳过全部六条命令，D3D12 验证错误与存活对象也均为零，因此不能以这两个字段单独证明 GPU 工作完成。热重载并发、跨设备以及真实窗口的 HDR 呈现没有独立专项验证。
+
+[ADR 0124](decisions/0124-gpu-command-evidence.md) 在 v3.14.2 阻止已检测到图形命令失败的运行记为交付。旧版本没有此计数；未检测到命令错误不等于验证所有 shader 和扩展内部逻辑。缺少实机多设备覆盖和外部独立交付审查。

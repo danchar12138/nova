@@ -197,13 +197,25 @@ def verify(output):
             final_audit = cli("audit after failed delivery", ["trial", project, "--audit"])
             require(final_audit["deliveries"] == [3, 5] and final_audit["failed_attempts"] == [1, 4, 6, 7],
                     "invalid assertions cannot create an additional delivery")
+            replay.write_bytes(old)
+            main.write_bytes(main.read_bytes() + b'import { nativePass } from "nova"; onFrame(() => nativePass("trial.absent", [], []));\n')
+            skipped = cli("GPU failure despite passing assertions", ["trial", project, "--replay", "input.json", "--final"], 2)
+            execution = json.loads(Path(skipped["report"]).read_bytes())["result"]
+            require(execution["replay"]["complete"] and not execution["replay"]["failed"] and execution["validation"]["errors"] == 0
+                    and skipped["gpu_command_errors"] == 8 and not skipped["delivery"]
+                    and {"kind": "gpu_command_errors", "actual": 8} in skipped["findings"], "command failures are not validation or assertion failures")
+            status = cli("GPU failure status", ["trial", project, "--status"])
+            final_audit = cli("GPU failure audit", ["trial", project, "--audit"])
+            require(final_audit["attempts"][-1]["gpu_command_errors"] == status["latest"]["gpu_command_errors"] == 8
+                    and final_audit["deliveries"] == [3, 5] and final_audit["after_latest_delivery"] == [6, 7, 8]
+                    and not status["latest"]["runnable"], "a broken render cannot displace a delivery")
             shutil.copytree(project / ".nova/trials", output / "trials")
             result["retained_trials"] = str(output / "trials")
             result["binary_sha256"] = binary_hash
             result["source_sha256"] = {name: hashlib.sha256((REPO / name).read_bytes()).hexdigest()
                                        for name in ("tools/verify_trial_workflow.py", "tools/nova_tools/cmd_trial.py",
                                                     "tools/nova_tools/trial_audit.py", "tools/nova_tools/trial_pair.py", "tools/nova_tools/task_brief.py", "tools/nova_tools/engine_run.py", "tools/nova_tools/project_inputs.py",
-                                                    "engine/app/src/run.cpp", "lib/nova/debug.ts")}
+                                                    "engine/app/src/run.cpp", "engine/gpu/src/gpu.cpp", "lib/nova/debug.ts")}
         # Only the retained copy is available now. No live project or current engine is needed.
         archived = output / "trials" / source_version() / final_audit["request_sha256"]
         copied = cli("read retained archive without original project", ["trial", archived, "--audit", "--archive"])
