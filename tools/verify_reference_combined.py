@@ -139,12 +139,15 @@ def nova_measurements():
 
 
 def main():
+    global OUTPUT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--variant", choices=("cuda_ad_rgb", "llvm_ad_rgb"), default="cuda_ad_rgb")
     parser.add_argument("--reuse-nova", action="store_true", help="read this tool's local Nova captures without rerunning the engine")
     parser.add_argument("--spp", type=int, default=131072)
     parser.add_argument("--world-scale", type=float, default=100.0, help="independent scene units per metre, with inverse extinction scaling")
+    parser.add_argument("--output", type=Path, default=OUTPUT, help="directory for the complete local receipt and arrays")
     args = parser.parse_args()
+    OUTPUT = args.output if args.output.is_absolute() else ROOT / args.output
     if args.spp <= 0 or not math.isfinite(args.world_scale) or args.world_scale <= 0:
         parser.error("positive finite world scale and positive spp required")
     OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -154,14 +157,29 @@ def main():
         import numpy as np
         mi.set_variant(args.variant)
         register_leaf(mi, dr)
+        capture_metadata = {}
         if args.reuse_nova:
             saved = json.loads((OUTPUT / "nova.json").read_text(encoding="utf-8"))
             if not isinstance(saved, dict) or saved.get("source_sha256") != nova_source_hash():
                 raise ValueError("saved Nova image sources differ from the current renderer or fixture; rerun without --reuse-nova")
+            if not isinstance(saved.get("base_commit"), str) or not saved["base_commit"]:
+                raise ValueError("saved Nova capture is missing its base commit")
+            if not isinstance(saved.get("images"), list):
+                raise ValueError("saved Nova capture is missing its image rows")
             measurements = {(r["view"], r["state"]): r for r in saved["images"]}
             validate_measurements(measurements)
+            capture_metadata = {
+                "nova_capture_reused": True,
+                "nova_capture_base_commit": saved["base_commit"],
+                "nova_capture_source_sha256": saved["source_sha256"],
+            }
         else:
             measurements = nova_measurements()
+            capture_metadata = {
+                "nova_capture_reused": False,
+                "nova_capture_base_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, encoding="ascii").strip(),
+                "nova_capture_source_sha256": nova_source_hash(),
+            }
         leaf_file = geometry(args.world_scale)
         comparisons = []
         for view in ("front", "oblique"):
@@ -191,7 +209,9 @@ def main():
                 print(json.dumps(row), flush=True)
         passed = all(max(r["max_channel_error"], r["independent_range_max_error"], r["mitsuba_seed_max_difference"]) <= LIMIT for r in comparisons)
         result = {"result": "ok" if passed else "failed", "mitsuba": mi.__version__, "variant": mi.variant(), "limit": LIMIT,
-                  "nova_source_sha256": nova_source_hash(), "verifier_source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "spp_per_seed": args.spp, "world_units_per_metre": args.world_scale, "seeds": [7, 41], "comparisons": comparisons}
+                  "nova_source_sha256": nova_source_hash(), "verifier_source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                  "spp_per_seed": args.spp, "world_units_per_metre": args.world_scale, "seeds": [7, 41],
+                  **capture_metadata, "comparisons": comparisons}
         (OUTPUT / "comparison.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         print(json.dumps(result))
         return 0 if passed else 2
