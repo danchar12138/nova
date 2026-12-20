@@ -16,7 +16,9 @@
 
 ## 帧与线程
 
-游戏线程把命令追加到 `Gpu::recording`，帧末 `takeFrame(frame)` 取走并随 `FramePacket` 交给渲染线程；渲染线程在清屏之后、拷贝到交换链之前执行 `Gpu::execute`（`CmdPresent` 用内置 blit 管线 `lib/shaders/blit.slang` 把纹理画满场景目标）。等到 `frame - 2` 的围栏后调用 `frameCompleted`：释放已退休的槽位并完成回读（两帧延迟，`pollReadbacks` 取结果）。销毁是延迟的：槽位在 GPU 用完所有可能引用它的帧之后才复用。
+游戏线程把命令追加到 `Gpu::recording`，帧末 `takeFrame(frame)` 取走并随 `FramePacket` 交给渲染线程；渲染线程在清屏之后、拷贝到交换链之前执行 `Gpu::execute`（`CmdPresent` 用内置 blit 管线 `lib/shaders/blit.slang` 把纹理画满场景目标）。等到 `frame - 2` 的围栏后调用 `frameCompleted`：释放已退休的槽位并完成回读（两帧延迟，`pollReadbacks` 取结果）。销毁后逻辑槽可立刻复用，代数递增；底层对象和描述符位置延迟到围栏完成才释放。`dispose()` 后不能再用旧对象录制新命令，但已录制的命令仍然有效。
+
+v3.14.1 起，渲染线程在锁内通过 `recorded<T>` 查询已录制操作数，先找活跃槽，再按含代数的完整 ID 查退休对象，类型也必须相符。计算、图形和网格管线与资源走同一查找路径，呈现所需的纹理描述符也按此规则查找。热重载为 GPU 保活的旧管线没有可查 ID；未改热更新策略。不要把退休表用于新命令的 API 校验。
 
 ## 着色器
 

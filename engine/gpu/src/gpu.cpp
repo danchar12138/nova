@@ -105,8 +105,8 @@ struct Slot {
 struct Retired {
     uint64_t frame = 0;
     uint64_t id = 0;                // the object's id: commands recorded before it was disposed still name it
-    int kind = 0;                   // 1 = buffer, 2 = texture, 3 = acceleration structure
-    std::shared_ptr<void> keep;
+    std::variant<std::unique_ptr<BufferRes>, std::unique_ptr<TextureRes>, std::unique_ptr<SamplerRes>,
+                 std::unique_ptr<PipelineRes>, std::unique_ptr<AccelRes>> keep;
     std::vector<uint32_t> resourceSlots;
     std::vector<uint32_t> samplerSlots;
 };
@@ -352,13 +352,16 @@ struct Gpu::Impl {
         return s ? std::get_if<T>(&s->value) : nullptr;
     }
 
-    /// A buffer or texture that was disposed after commands naming it were recorded: it stays valid for those commands until the frame
-    /// that was being recorded at disposal has completed (see `retired`).
+    /// Only for replay of already recorded commands, under the lock. New API calls must use live slots.
+    /// Match the full generation-tagged id, not a potentially reused slot. Hot-reload keepalives have no id.
     template <class T>
-    T* findRetired(Id id) {
-        constexpr int kind = std::is_same_v<T, BufferRes> ? 1 : std::is_same_v<T, TextureRes> ? 2 : 3;
+    T* recorded(Id id) {
+        if (T* value = findAs<T>(id)) return value;
+        if (!id) return nullptr;
         for (Retired& r : retired) {
-            if (r.id == id && r.kind == kind) return static_cast<T*>(r.keep.get());
+            if (r.id != id) continue;
+            auto* value = std::get_if<std::unique_ptr<T>>(&r.keep);
+            return value ? value->get() : nullptr;
         }
         return nullptr;
     }
@@ -372,24 +375,21 @@ struct Gpu::Impl {
         r.frame = currentFrame + 1;
         r.id = id;
         if (auto* b = std::get_if<BufferRes>(&s->value)) {
-            r.kind = 1;
             if (b->srv != kInvalidIndex) r.resourceSlots.push_back(b->srv);
             if (b->uav != kInvalidIndex) r.resourceSlots.push_back(b->uav);
-            r.keep = std::make_shared<BufferRes>(std::move(*b));
+            r.keep = std::make_unique<BufferRes>(std::move(*b));
         } else if (auto* t = std::get_if<TextureRes>(&s->value)) {
-            r.kind = 2;
             if (t->srv != kInvalidIndex) r.resourceSlots.push_back(t->srv);
             if (t->uav != kInvalidIndex) r.resourceSlots.push_back(t->uav);
-            r.keep = std::make_shared<TextureRes>(std::move(*t));
+            r.keep = std::make_unique<TextureRes>(std::move(*t));
         } else if (auto* a = std::get_if<AccelRes>(&s->value)) {
-            r.kind = 3;
             if (a->srv != kInvalidIndex) r.resourceSlots.push_back(a->srv);
-            r.keep = std::make_shared<AccelRes>(std::move(*a));
+            r.keep = std::make_unique<AccelRes>(std::move(*a));
         } else if (auto* sm = std::get_if<SamplerRes>(&s->value)) {
             if (sm->index != kInvalidIndex) r.samplerSlots.push_back(sm->index);
-            r.keep = std::make_shared<SamplerRes>(std::move(*sm));
+            r.keep = std::make_unique<SamplerRes>(std::move(*sm));
         } else if (auto* p = std::get_if<PipelineRes>(&s->value)) {
-            r.keep = std::make_shared<PipelineRes>(std::move(*p));
+            r.keep = std::make_unique<PipelineRes>(std::move(*p));
         }
         retired.push_back(std::move(r));
         s->value = std::monostate{};
@@ -1267,7 +1267,7 @@ void Gpu::shadersChanged(const std::vector<fs::path>& files) {
                 // The old pipeline stays alive in `retired` until the GPU is done with it.
                 Retired r;
                 r.frame = d.currentFrame + 1;
-                r.keep = std::make_shared<PipelineRes>(*p);
+                r.keep = std::make_unique<PipelineRes>(*p);
                 d.retired.push_back(std::move(r));
                 *p = std::move(fresh);
             }
@@ -1390,22 +1390,19 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
 
     auto textureOf = [&](Id id) -> nvrhi::ITexture* {
         std::lock_guard lock(d.mutex);
-        auto* t = d.findAs<TextureRes>(id);
-        if (!t) t = d.findRetired<TextureRes>(id);
+        auto* t = d.recorded<TextureRes>(id);
         return t ? t->texture.Get() : nullptr;
     };
     auto bufferOf = [&](Id id) -> nvrhi::IBuffer* {
         std::lock_guard lock(d.mutex);
-        auto* b = d.findAs<BufferRes>(id);
-        if (!b) b = d.findRetired<BufferRes>(id);
+        auto* b = d.recorded<BufferRes>(id);
         return b ? b->buffer.Get() : nullptr;
     };
     // A copy, taken under the lock: the game thread may dispose the structure while this thread records commands, and disposal moves the
     // AccelRes out of its slot (a pointer into the slot would then see a null `as`).
     auto accelOf = [&](Id id) -> std::shared_ptr<const AccelRes> {
         std::lock_guard lock(d.mutex);
-        auto* a = d.findAs<AccelRes>(id);
-        if (!a) a = d.findRetired<AccelRes>(id);
+        auto* a = d.recorded<AccelRes>(id);
         return a ? std::make_shared<const AccelRes>(*a) : nullptr;
     };
     auto missing = [&](const char* what, Id id) {
@@ -1472,7 +1469,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             nvrhi::ComputePipelineHandle pipeline;
             {
                 std::lock_guard lock(d.mutex);
-                if (auto* p = d.findAs<PipelineRes>(c.pipeline)) pipeline = p->computePipeline;
+                if (auto* p = d.recorded<PipelineRes>(c.pipeline)) pipeline = p->computePipeline;
             }
             if (!pipeline) {
                 missing("dispatch", c.pipeline);
@@ -1496,7 +1493,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             nvrhi::MeshletPipelineHandle mp;
             {
                 std::lock_guard lock(d.mutex);
-                if (auto* p = d.findAs<PipelineRes>(c.pipeline)) {
+                if (auto* p = d.recorded<PipelineRes>(c.pipeline)) {
                     gp = p->graphicsPipeline;
                     mp = p->meshletPipeline;
                 }
@@ -1704,7 +1701,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             uint32_t srvIndex = kInvalidIndex;
             {
                 std::lock_guard lock(d.mutex);
-                if (auto* t = d.findAs<TextureRes>(c.texture)) srvIndex = t->srv;
+                if (auto* t = d.recorded<TextureRes>(c.texture)) srvIndex = t->srv;
             }
             if (srvIndex == kInvalidIndex) {
                 log::warn(err::GPU_7, "gpu", "present(texture): the texture needs the Sampled usage bit");

@@ -92,7 +92,8 @@ export abstract class GpuObject {
         return this.record.disposed;
     }
 
-    /** Releases the GPU object once the GPU has finished every frame that may still use it. Calling it twice is an error. */
+    /** Prevents new uses immediately; already recorded draws, dispatches and transfers keep their resources
+     * until the GPU finishes the frame. Calling dispose twice is an error. */
     dispose(): void {
         this.alive("dispose");
         this.record.disposed = true;
