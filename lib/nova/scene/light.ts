@@ -96,7 +96,11 @@ export class PointLight extends Light {
     readonly isPointLight = true;
     /** Light is cut off beyond this distance in meters; 0 means no cutoff (physical inverse-square falloff only). */
     distance: number;
-    /** Radius of the emitting sphere in meters (soft shadows and highlights). */
+    /** Radius in metres; zero is a point. Reference direct lighting samples an outward-emitting
+     * sphere with radiance intensity / (pi * radius²) outside it, zero at or inside it.
+     * @example
+     * const lamp = new PointLight(0xffffff, 64); lamp.radius = 0.04;
+     */
     radius = 0;
     constructor(color: number | string | Color = 0xffffff, intensity = 1, distance = 0) {
         super(color, intensity);
@@ -115,6 +119,11 @@ export class SpotLight extends Light {
     angle: number;
     /** 0..1: fraction of the cone over which the light fades at the edge. */
     penumbra: number;
+    /** Emitting radius in metres as for PointLight. Reference applies the beam profile toward
+     * the receiver from the centre, before sampling the sphere for shadows and transport.
+     * @example
+     * const spot = new SpotLight(0xffffff, 750); spot.radius = 0.025;
+     */
     radius = 0;
     constructor(color: number | string | Color = 0xffffff, intensity = 1, distance = 0, angle = Math.PI / 3, penumbra = 0) {
         super(color, intensity);

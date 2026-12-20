@@ -246,3 +246,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0104](decisions/0104-coat-normal.md)：v3.4 在四种模式支持独立清漆法线，已核对主表面高光、离线反射、光栅透明前向和 BC5。未对虚拟纹理、形变网格、掠射角、其他间接光缓存或实拍 BRDF 逐项验证。可玩模式色散、完整多层散射与独立整图仍开放。
 
 [ADR 0105](decisions/0105-trial-delivery-audit.md)：`trial --audit` 支持跨回放交付对照、需求关联及用量缺口。回放只覆盖已记录尝试，作者关联不证明需求满足，增量并非账单核验。副本未脱敏、未签名，无法保证来自独立外部会话或未截断。仍无陌生任务首轮质量实测结论。
+
+[ADR 0106](decisions/0106-finite-light-segments.md)：v3.5.1 修正 reference 直接光的毫米尺度、球灯投影权重和吸收端点。未验证可玩路径与其近场等价，配光仍按灯心，解析灯不是可见几何体。没有关闭复杂场景整图、真实盲评与陌生任务缺口。

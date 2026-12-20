@@ -228,3 +228,7 @@ GPU 计时的标识、可用状态与区间范围见 [查询 GPU 计时](../howt
 ### 独立清漆法线
 
 `MeshPhysicalMaterial.clearcoatNormalMap` 使用独立的线性切线空间贴图。`clearcoatNormalScale` 缩放 XY 分量，默认 1。贴图为 null 时沿用底层着色法线；有图但强度为零时沿用未扰动法线。修改后设置 `material.needsUpdate = true`。glTF 烘焙保留该槽的独立 UV 变换和强度；旧包需重新打包。自定义管线读内置材质记录时使用 `BUILTIN_MATERIAL_DEFINES`。见 [ADR 0104](../decisions/0104-coat-normal.md)。
+
+### reference 的有限光源
+
+`PointLight`、`SpotLight` 的强度为 cd，`radius` 为米。零半径是理想点，正半径的直接光按向外发光的球面求积。矩形灯按发光面取样。偏移只服务于遮挡；吸收和雾按真实线段积分。射程窗与点/聚光配光仍按中心计算，解析灯并非相机可见几何体。见 [ADR 0106](../decisions/0106-finite-light-segments.md)。

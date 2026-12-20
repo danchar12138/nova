@@ -181,11 +181,15 @@ bool occluded(RtScene sc, float3 origin, float3 dir, float tMax, inout Rng rng)
 }
 
 // ---- surface at a hit -------------------------------------------------------------------------------------------------
+#if defined(NOVA_REFERENCE_REFRACTIVE_MEDIA) || defined(NOVA_REFERENCE_CAUSTICS) || defined(NOVA_REFERENCE_FINITE_LIGHTS)
+#define NOVA_BOUNDED_RAY_ORIGIN
+#endif
+
 struct SurfaceHit
 {
     Surface s;
     float3 position;
-#if defined(NOVA_REFERENCE_REFRACTIVE_MEDIA) || defined(NOVA_REFERENCE_CAUSTICS)
+#ifdef NOVA_BOUNDED_RAY_ORIGIN
     float3 positionError;
 #endif
     bool unlit;
@@ -201,7 +205,7 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     float3 lambda = float3(1.0 - hit.b12.x - hit.b12.y, hit.b12.x, hit.b12.y);
 
     SurfaceHit h;
-#if defined(NOVA_REFERENCE_REFRACTIVE_MEDIA) || defined(NOVA_REFERENCE_CAUSTICS)
+#ifdef NOVA_BOUNDED_RAY_ORIGIN
     // Reconstruct in object space with the base vertex and world translation last.
     // DXR error bounds follow NVIDIA, Solving Self-Intersection Artifacts (2023).
     precise float3 edge1 = t.v1.position - t.v0.position;
@@ -415,7 +419,7 @@ float3 offsetOrigin(float3 position, float3 geometricNormal)
 /// Other variants retain their existing origin policy and carry no error payload.
 float3 offsetOrigin(SurfaceHit hit, float3 geometricNormal)
 {
-#if defined(NOVA_REFERENCE_REFRACTIVE_MEDIA) || defined(NOVA_REFERENCE_CAUSTICS)
+#ifdef NOVA_BOUNDED_RAY_ORIGIN
     float distance = dot(hit.positionError, abs(geometricNormal));
     precise float3 origin = mad(distance, geometricNormal, hit.position);
     // Round each component outward by one representable float after the offset.
@@ -557,6 +561,21 @@ float3 directRayOrigin(SurfaceHit h, bool hair, bool twoSided, float3 l, bool vo
     return offsetOrigin(h, twoSided && dot(l, n) < 0.0 ? -n : n);
 }
 
+// Offset only the visibility ray, not the transport distance. Aim it back at the
+// sampled endpoint and exclude that endpoint without removing a fixed length.
+bool localOccluded(RtScene sc, float3 origin, float3 position, float3 l, float dist, inout Rng rng)
+{
+#ifdef NOVA_REFERENCE_FINITE_LIGHTS
+    float3 delta = mad(l, dist, position - origin);
+    float lengthToLight = length(delta);
+    if (dot(delta, l) <= 0.0 || lengthToLight <= 0.0)
+        return false;
+    return occluded(sc, origin, delta / lengthToLight, asfloat(asuint(lengthToLight) - 1u), rng);
+#else
+    return occluded(sc, origin, l, dist - 2e-3, rng);
+#endif
+}
+
 // Light arriving at the surface from the sun and the local lights, with shadow rays. `b` is the BSDF at the surface. With the caustic map on, a caster
 // does not collect light (the map holds what reaches the diffuse surfaces through it).
 float3 directLight(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f, inout Rng rng)
@@ -662,12 +681,18 @@ float3 directLightTransport(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f,
             // Rectangle: one point sampled uniformly on the emitting surface, shadow ray to it.
             float3 pointOnLight = light.position + light.right * ((nextFloat(rng) * 2.0 - 1.0) * light.halfWidth) + light.up * ((nextFloat(rng) * 2.0 - 1.0) * light.halfHeight);
             float3 toLight = pointOnLight - h.position;
+#ifdef NOVA_REFERENCE_FINITE_LIGHTS
+            float dist = length(toLight);
+            if (dist <= 0.0)
+                continue;
+#else
             float dist = max(length(toLight), 1e-3);
+#endif
             float3 l = toLight / dist;
             float cosEmit = dot(-l, light.direction);
             if ((light.flags & 1u) != 0u)
                 cosEmit = abs(cosEmit);
-            if (cosEmit > 0.0 && (hair || twoSided || dot(l, h.s.geometricNormal) > 0.0) && ((light.flags & 2u) == 0u || !occluded(sc, directRayOrigin(h, hair, twoSided, l, volume), l, dist - 2e-3, rng)))
+            if (cosEmit > 0.0 && (hair || twoSided || dot(l, h.s.geometricNormal) > 0.0) && ((light.flags & 2u) == 0u || !localOccluded(sc, directRayOrigin(h, hair, twoSided, l, volume), h.position, l, dist, rng)))
             {
                 float area = 4.0 * light.halfWidth * light.halfHeight;
                 color += evalRayDirect(sc, b, h, l, light.color * (cosEmit * area / (dist * dist)), dist, rng, medium) * lightProfile(light, -l, profileSampler) * scale;
@@ -681,12 +706,16 @@ float3 directLightTransport(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f,
         if (light.type != 2)
         {
             float3 toLight = light.position - h.position;
-            float dist2 = max(dot(toLight, toLight), 1e-4);
+            float dist2 = localDistanceSquared(toLight);
             dist = sqrt(dist2);
+#ifdef NOVA_REFERENCE_FINITE_LIGHTS
+            if (dist <= 0.0 || dist <= light.radius)
+                continue;
+#endif
             l = toLight / dist;
             atten = rangeWindow(dist, light.range) / dist2;
             if (light.type == 1)
-                atten *= smoothstep(light.spotCosOuter, light.spotCosInner, dot(-l, light.direction));
+                atten *= spotWeight(light, dot(-l, light.direction));
             if (atten > 0.0 && (light.ies != kInvalid || light.cookie != kInvalid))
                 atten *= lightProfile(light, -l, profileSampler);
             if (light.radius > 0.0 && dist > light.radius)
@@ -696,13 +725,24 @@ float3 directLightTransport(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f,
                 float cosT = sqrt(max(0.0, 1.0 - sinT * sinT));
                 float3 t, bt;
                 orthonormalBasis(l, t, bt);
+#ifdef NOVA_REFERENCE_FINITE_LIGHTS
+                // Omega * I/(pi r²) = (I/d²) * 2/(1 + cosT). Avoid subtracting nearly
+                // equal floats for distant spheres and for the near intersection root.
+                solid = 2.0 / (1.0 + cosT);
+                float u = nextFloat(rng) * (sinT * sinT / (1.0 + cosT));
+                float cs = 1.0 - u;
+                float sn = sqrt(u * (2.0 - u));
+                float root = sqrt(max(0.0, light.radius * light.radius - dist2 * sn * sn));
+                dist = (dist - light.radius) * (dist + light.radius) / (dist * cs + root);
+#else
                 float cs = 1.0 - nextFloat(rng) * (1.0 - cosT);
                 float sn = sqrt(max(0.0, 1.0 - cs * cs));
+#endif
                 float ph = 2.0 * kPi * nextFloat(rng);
                 l = normalize(t * (sn * cos(ph)) + bt * (sn * sin(ph)) + l * cs);
             }
         }
-        if (atten > 0.0 && (hair || twoSided || dot(l, h.s.geometricNormal) > 0.0) && (light.type == 2 || (light.flags & 2u) == 0u || !occluded(sc, directRayOrigin(h, hair, twoSided, l, volume), l, dist - 2e-3, rng)))
+        if (atten > 0.0 && (hair || twoSided || dot(l, h.s.geometricNormal) > 0.0) && (light.type == 2 || (light.flags & 2u) == 0u || !localOccluded(sc, directRayOrigin(h, hair, twoSided, l, volume), h.position, l, dist, rng)))
             color += evalRayDirect(sc, b, h, l, light.color * atten * solid, dist, rng, medium) * scale;
     }
 #endif

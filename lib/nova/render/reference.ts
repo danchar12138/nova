@@ -292,7 +292,7 @@ export class ReferenceTracer {
         }
         const lens = this.cinemaLens;
         const medium = this.cameraMedium;
-        const defines = Array.from(new Set([...BUILTIN_MATERIAL_DEFINES, ...detailDefines, "NOVA_REFERENCE_RADIANCE_AUDIT", "NOVA_REFERENCE_MEDIUM_LIGHTS", "NOVA_REFERENCE_GEOMETRIC_VISIBILITY"]));
+        const defines = Array.from(new Set([...BUILTIN_MATERIAL_DEFINES, ...detailDefines, "NOVA_REFERENCE_RADIANCE_AUDIT", "NOVA_REFERENCE_MEDIUM_LIGHTS", "NOVA_REFERENCE_GEOMETRIC_VISIBILITY", "NOVA_REFERENCE_FINITE_LIGHTS"]));
         if (inputs.projection === "orthographic") defines.push("NOVA_REFERENCE_ORTHOGRAPHIC");
         if (inputs.atmosphere) defines.push("NOVA_REFERENCE_ATMOSPHERE");
         if (inputs.environment) defines.push("NOVA_REFERENCE_ENVIRONMENT");

@@ -80,6 +80,25 @@ float localShadowFactorEx(LocalShadowSet s, uint i, LightData light, out bool di
     return v;
 }
 
+// Keep the reservoir proposal and the evaluated beam on the same support, including hard edges.
+float spotWeight(LightData light, float cosine)
+{
+#ifdef NOVA_REFERENCE_FINITE_LIGHTS
+    if (light.spotCosInner == light.spotCosOuter)
+        return step(light.spotCosOuter, cosine);
+#endif
+    return smoothstep(light.spotCosOuter, light.spotCosInner, cosine);
+}
+
+float localDistanceSquared(float3 toLight)
+{
+#ifdef NOVA_REFERENCE_FINITE_LIGHTS
+    return dot(toLight, toLight);
+#else
+    return max(dot(toLight, toLight), 1e-4);
+#endif
+}
+
 /// Importance of a light for a surface point: roughly the luminance of its unshadowed diffuse contribution (a small floor keeps lights that
 /// face away reachable, the weight is only used to pick shadow rays).
 float localLightImportance(LightData light, float3 position, float3 normal)
@@ -88,8 +107,12 @@ float localLightImportance(LightData light, float3 position, float3 normal)
     if (light.type == 2u)
         return lum * (max(dot(normal, light.direction), 0.0) + 0.03);
     float3 toLight = light.position - position;
-    float dist2 = max(dot(toLight, toLight), 1e-4);
+    float dist2 = localDistanceSquared(toLight);
     float dist = sqrt(dist2);
+#ifdef NOVA_REFERENCE_FINITE_LIGHTS
+    if (dist <= 0.0 || (light.type != 3u && dist <= light.radius))
+        return 0.0;
+#endif
     float3 l = toLight / dist;
     float ndl = max(dot(normal, l), 0.0) + 0.03;
     if (light.type == 3u)
@@ -104,6 +127,6 @@ float localLightImportance(LightData light, float3 position, float3 normal)
     }
     float atten = rangeWindow(dist, light.range) / dist2;
     if (light.type == 1u)
-        atten *= smoothstep(light.spotCosOuter, light.spotCosInner, dot(-l, light.direction));
+        atten *= spotWeight(light, dot(-l, light.direction));
     return lum * atten * ndl;
 }
