@@ -1,5 +1,5 @@
 // Tests of the nova script library that run inside the engine: `nova test` (no arguments) runs them.
-import { Random, debugScene, input, param, registerState, stateHash, time, toPlain } from "nova";
+import { Random, debugScene, input, Param, param, registerState, stateHash, time, toPlain } from "nova";
 import { describe, expect, it, nextFrame } from "nova/test";
 
 describe("Random", () => {
@@ -25,8 +25,49 @@ describe("Random", () => {
 });
 
 describe("param", () => {
+    it("validates direct construction without calling an override during construction", () => {
+        class ProjectParam extends Param<number> {
+            override assign(_value: unknown): void { throw new Error("project override"); }
+        }
+        const project = new ProjectParam("test.subclass", 5);
+        expect(project.value).toBe(5);
+        expect(() => project.assign(6)).toThrow("project override");
+        expect(() => new Param("test.invalid.direct", NaN)).toThrow("finite");
+        // @ts-expect-error Untyped JavaScript input must still be rejected at runtime.
+        expect(() => new Param("test.invalid.object", {})).toThrow("initial value");
+    });
+    it("widens primitive defaults and preserves explicit project choices", () => {
+        const number = param("test.inferred.number", 5);
+        const flag = param("test.inferred.flag", false);
+        const text = param("test.inferred.text", "draft");
+        const choice = param<"a" | "b">("test.explicit.choice", "a");
+        number.value = 7; flag.value = true; text.value = "ready"; choice.value = "b";
+        expect([number.value, flag.value, text.value, choice.value]).toEqual([7, true, "ready", "b"]);
+        if (false) {
+            // @ts-expect-error A number parameter cannot become a string.
+            number.value = "wrong";
+            // @ts-expect-error A boolean parameter cannot become a number.
+            flag.value = 1;
+            // @ts-expect-error An explicit project union keeps its declared choices.
+            choice.value = "c";
+        }
+    });
+    it("rejects nonfinite and out-of-range initial values without retaining a broken registration", () => {
+        for (const value of [NaN, Infinity, -Infinity, -1, 11]) {
+            expect(() => param("test.invalid.initial", value, { min: 0, max: 10 })).toThrow("NV-CTL-0001");
+        }
+        const repaired = param("test.invalid.initial", 4, { min: 0, max: 10 });
+        expect(repaired.value).toBe(4);
+    });
+    it("rejects incompatible duplicate registrations and preserves the existing parameter", () => {
+        const existing = param("test.duplicate", 4);
+        existing.value = 6;
+        expect(() => param("test.duplicate", "wrong")).toThrow("already registered as number");
+        expect(param("test.duplicate", 3)).toBe(existing);
+        expect(existing.value).toBe(6);
+    });
     it("validates type and range", () => {
-        const p = param<number>("test.speed", 5, { min: 0, max: 10 });
+        const p = param("test.speed", 5, { min: 0, max: 10 });
         p.value = 7;
         expect(p.value).toBe(7);
         expect(() => p.assign(11)).toThrow("between 0 and 10");
@@ -34,7 +75,7 @@ describe("param", () => {
         expect(p.value).toBe(7);
     });
     it("notifies listeners", () => {
-        const p = param<boolean>("test.flag", false);
+        const p = param("test.flag", false);
         let seen: boolean | undefined;
         p.onChange((v) => (seen = v));
         p.value = true;

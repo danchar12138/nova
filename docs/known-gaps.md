@@ -256,3 +256,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0109](decisions/0109-gltf-sampler-import.md) 记录 v3.8 的六种 glTF minFilter、无 mip 链路和扩展采样冲突诊断。28 组合与 GPU 级数通过，格式版本 7 一次重烘后复用。公共库旧 11 条类型错误已修并纳入完整检查。非法 sampler 索引仍可能默认化，扩展纹理打包、射线 mip 0、alpha 覆盖、HDR 自动链及独立作品评估继续开放。
 
 [ADR 0110](decisions/0110-invalid-gltf-samplers.md) 在 v3.8.1 关闭上述无效 sampler 默认化缺口。44 个索引、表项、枚举类型和范围状态均明确诊断并保留有效贴图，原生逐头检查一致。扩展打包不再让无效采样通道排斥其他通道，缓存格式 8。整个 glTF 的 schema 验证及其他类型索引检查尚未完成，不能外推为全部输入保真。
+
+[ADR 0111](decisions/0111-editable-parameter-types.md) 在 v3.8.2 修复 param 默认推成不可编辑字面量的问题，并在注册前拒绝非有限和越界初值。重复注册类型冲突明确报错。显式联合类型只约束 TS，ctl 没有 choices 元数据校验，范围元数据本身与重复注册配置冲突仍待核查。监听器副作用不能自动回滚。API 索引合并函数重载，无新增框架依赖或内容。

@@ -44,9 +44,10 @@ def first_sentence(text, limit=150):
 
 
 def module_exports(path):
-    """[(kind, name, first JSDoc sentence)] of the declarations exported by one .ts file, in source order."""
+    """[(kind, name, first JSDoc sentence)] of the declarations exported by one .ts file, in source order, with function overloads grouped."""
     text = path.read_text(encoding="utf-8")
     found = []
+    functions = {}
     for match in EXPORT_RE.finditer(text):
         before = text[: match.start()].rstrip()
         doc = ""
@@ -54,7 +55,16 @@ def module_exports(path):
             start = before.rfind("/**")
             if start >= 0:
                 doc = first_sentence(before[start + 3 : -2])
-        found.append((match.start(), match.group(1), match.group(2), doc))
+        kind, name = match.group(1), match.group(2)
+        if kind == "function" and name in functions:
+            index = functions[name]
+            if not found[index][3] and doc:
+                position, old_kind, old_name, _ = found[index]
+                found[index] = (position, old_kind, old_name, doc)
+            continue
+        if kind == "function":
+            functions[name] = len(found)
+        found.append((match.start(), kind, name, doc))
     return [(kind, name, doc) for _, kind, name, doc in found]
 
 

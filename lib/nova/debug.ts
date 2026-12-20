@@ -2,7 +2,7 @@
 // state hashes for determinism checks, and the dispatcher behind `nova ctl`.
 //
 //   import { param, debugScene, registerState } from "nova";
-//   const speed = param<number>("player.speed", 4, { min: 0, max: 20, description: "metres per second" });
+//   const speed = param("player.speed", 4, { min: 0, max: 20, description: "metres per second" });
 //   debugScene.register({ name: "player", type: "Mesh", tags: ["hero"], state: () => ({ x: player.x, y: player.y }) });
 //   registerState("player", () => ({ x: player.x, y: player.y }));
 //   // then:  nova ctl param.set key=player.speed value=8     nova ctl scene.query name=player     nova ctl state.hash
@@ -25,11 +25,28 @@ export interface ParamOptions {
     description?: string;
 }
 
+// Shared validation keeps construction independent of overridable assignment methods.
+function validateParamValue(name: string, current: unknown, next: unknown, options: ParamOptions): void {
+    if (typeof current !== "number" && typeof current !== "boolean" && typeof current !== "string") {
+        throw new NovaError("NV-CTL-0001", `param '${name}' initial value must be a number, boolean or string`);
+    }
+    if (typeof next !== typeof current) {
+        throw new NovaError("NV-CTL-0001", `param '${name}' is a ${typeof current}, got ${typeof next}`);
+    }
+    if (typeof next === "number") {
+        if (!Number.isFinite(next)) throw new NovaError("NV-CTL-0001", `param '${name}' must be a finite number`);
+        const { min, max } = options;
+        if ((min !== undefined && next < min) || (max !== undefined && next > max)) {
+            throw new NovaError("NV-CTL-0001", `param '${name}' must be between ${min ?? "-inf"} and ${max ?? "inf"}, got ${next}`);
+        }
+    }
+}
+
 /**
  * A named value that `nova ctl param.set` can change while the game runs.
  *
  * @example
- * const speed = param<number>("player.speed", 5, { min: 0, max: 20 });   // `nova ctl param.set` can change it
+ * const speed = param("player.speed", 5, { min: 0, max: 20 });   // `nova ctl param.set` can change it
  * const stop = speed.onChange((v) => console.log("speed is now", v));
  * speed.value = 8;
  */
@@ -38,6 +55,7 @@ export class Param<T extends number | boolean | string> {
     private readonly listeners = new Set<(value: T) => void>();
 
     constructor(readonly name: string, initial: T, readonly options: ParamOptions = {}) {
+        validateParamValue(name, initial, initial, options);
         this.current = initial;
     }
 
@@ -57,16 +75,7 @@ export class Param<T extends number | boolean | string> {
 
     /** Engine internal: sets the value from an untyped source (ctl). Throws NV-CTL-0001 on a wrong type or range. */
     assign(next: unknown): void {
-        if (typeof next !== typeof this.current) {
-            throw new NovaError("NV-CTL-0001", `param '${this.name}' is a ${typeof this.current}, got ${typeof next}`);
-        }
-        if (typeof next === "number") {
-            if (!Number.isFinite(next)) throw new NovaError("NV-CTL-0001", `param '${this.name}' must be a finite number`);
-            const { min, max } = this.options;
-            if ((min !== undefined && next < min) || (max !== undefined && next > max)) {
-                throw new NovaError("NV-CTL-0001", `param '${this.name}' must be between ${min ?? "-inf"} and ${max ?? "inf"}, got ${next}`);
-            }
-        }
+        validateParamValue(this.name, this.current, next, this.options);
         const previous = this.current;
         this.current = next as T;
         try {
@@ -88,11 +97,31 @@ import.meta.hot?.dispose((data) => {
 
 /**
  * Registers a parameter that ctl (and later the editor UI) can read and write. Registering the same name again returns
- * the existing parameter. Values survive hot reloads.
+ * the existing parameter when its runtime type matches. Values survive hot reloads.
+ * Primitive defaults infer number, boolean or string so later edits remain type-safe.
+ * An explicit type argument can restrict project code to a union of named choices.
+ * Initial values must satisfy the same type, finite-number and range checks as later assignments.
+ * Numeric units are project-defined and can be documented in options.description.
+ *
+ * @example
+ * const speed = param("player.speed", 5, { min: 0, max: 20, description: "metres per second" });
+ * speed.value = 8;
  */
+export function param(name: string, initial: number, options?: ParamOptions): Param<number>;
+/** Registers a boolean parameter. @example const enabled = param("render.enabled", true); enabled.value = false; */
+export function param(name: string, initial: boolean, options?: ParamOptions): Param<boolean>;
+/** Registers a text parameter. @example const label = param("label", "draft"); label.value = "ready"; */
+export function param(name: string, initial: string, options?: ParamOptions): Param<string>;
+/** Registers an explicitly typed parameter. Runtime ctl validates primitive type and numeric range, while union choices are a TypeScript constraint. @example const mode = param<"a" | "b">("mode", "a"); */
+export function param<T extends number | boolean | string>(name: string, initial: T, options?: ParamOptions): Param<T>;
 export function param<T extends number | boolean | string>(name: string, initial: T, options: ParamOptions = {}): Param<T> {
     const existing = params.get(name);
-    if (existing) return existing as unknown as Param<T>;
+    if (existing) {
+        if (typeof existing.value !== typeof initial) {
+            throw new NovaError("NV-CTL-0001", `param '${name}' is already registered as ${typeof existing.value}, got ${typeof initial}`);
+        }
+        return existing as unknown as Param<T>;
+    }
     const created = new Param<T>(name, initial, options);
     const saved = savedParams[name];
     if (saved !== undefined && typeof saved === typeof initial) {
