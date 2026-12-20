@@ -1,6 +1,7 @@
 // Gas volume rendering: ray marches the simulation grid (box in the world) per pixel. Hot cells emit blackbody-like light (fire, explosions),
 // smoke scatters the sun (with 5 shadow samples toward the sun) and the sky ambient. Applied to the scene color as color * transmittance + radiance.
 import nova.common;
+import nova.mediumintegral;
 import nova.envlight;
 
 struct GasParams
@@ -137,12 +138,9 @@ void main(uint3 id : SV_DispatchThreadID)
             }
             float shadow = exp(-tau * extinction * shadowStep * g.light.z);
             float3 Ls = g.smoke.rgb * (sunRad * (shadow * 0.25) + sky * g.light.y * 0.9);
-            // Integral of exp(-sigma*s) over this segment. Evaluate the thin limit without subtracting nearly equal values.
-            float x = sigma * dt;
-            float integral = x < 0.01 ? dt * (1.0 - x * (0.5 - x / 6.0)) : (1.0 - exp(-x)) / sigma;
             float3 source = Ls * sigmaSmoke + fireColor(heat) * (0.1 * sigmaFire + g.smoke.w * heat);
-            radiance += transmittance * source * integral;
-            opticalDepth += x;
+            radiance += transmittance * source * mediumSegmentIntegral(sigma, dt);
+            opticalDepth += sigma * dt;
             transmittance = exp(-opticalDepth);
             if (transmittance == 0.0)
                 break;

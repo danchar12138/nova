@@ -9,8 +9,8 @@ struct FogParams
     float4 range;      // x = near (m), y = far (m), z = number of local volumes, w = sun light scale
     float4 jitter;     // xyz = sample offset inside the voxel (0..1), w = weight of the new sample (1 = ignore the history)
     float4 view;       // xy = focal scale of the projection, z = 1: fog covers the sky, w = unused
-    float4 size;       // xyz = froxel grid size, w = unused
-    float4 rt;         // x = flags (float; bit 0: ray traced sun visibility, bit 1: ray traced local light shadows, bit 2: light extinction through the global fog), y = shadow ray budget per froxel and frame, z = reference march steps, w = reference frame count
+    float4 size;       // xyz = froxel grid size, w = samples per nonuniform light segment
+    float4 rt;         // x = flags (float; bit 0: ray traced sun visibility, bit 1: ray traced local light shadows, bit 2: light extinction through the fog), y = shadow ray budget per froxel and frame, z = reference march steps, w = reference frame count
 };
 static const uint kFogRtSun = 1u;
 static const uint kFogRtLocal = 2u;
@@ -76,6 +76,62 @@ float fogGridWeight(StructuredBuffer<float4> data, FogVolumeData v, float3 q)
 }
 #endif
 
+bool fogVolumeUniform(FogVolumeData v)
+{
+#ifdef NOVA_FOG_GRID
+    return v.shape.y == 0.0 && v.shape.z == 0.0;
+#else
+    return v.shape.y == 0.0;
+#endif
+}
+
+float fogVolumeWeight(StructuredBuffer<float4> data, FogVolumeData v, float3 q)
+{
+#ifdef NOVA_FOG_GRID
+    return fogGridWeight(data, v, q);
+#else
+    return fogLocalWeight(v, q);
+#endif
+}
+
+float3 fogVolumeLocalDirection(FogVolumeData v, float3 dir)
+{
+    return float3(dot(v.row0.xyz, dir), dot(v.row1.xyz, dir), dot(v.row2.xyz, dir));
+}
+
+float2 fogVolumeInterval(FogVolumeData v, float3 o, float3 d, float distance)
+{
+    float first = 0.0, last = distance;
+    if (v.shape.x >= 0.5)
+    {
+        float inverseSpeed = 1.0 / length(d);
+        float3 axis = d * inverseSpeed;
+        float mid = -dot(o, axis);
+        float3 nearest = o + axis * mid;
+        float radius2 = 1.0 - dot(nearest, nearest);
+        if (radius2 <= 0.0)
+            return float2(0, 0);
+        float radius = sqrt(radius2);
+        first = max(0.0, (mid - radius) * inverseSpeed);
+        last = min(distance, (mid + radius) * inverseSpeed);
+        return float2(first, max(first, last));
+    }
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        if (abs(d[axis]) < 1e-12)
+        {
+            if (abs(o[axis]) > 1.0)
+                return float2(0, 0);
+            continue;
+        }
+        float a = (-1.0 - o[axis]) / d[axis];
+        float b = (1.0 - o[axis]) / d[axis];
+        first = max(first, min(a, b));
+        last = min(last, max(a, b));
+    }
+    return float2(first, max(first, last));
+}
+
 float fogSliceDepth(FogParams f, float w)
 {
     return f.range.x * pow(f.range.y / f.range.x, w);
@@ -114,11 +170,7 @@ float fogHeightDensity(float baseDensity, float falloff, float relativeHeight)
 }
 
 /// Extinction (1/m) of the global height fog and of the local volumes at `world`; `sigmaS` is the scattering coefficient (rgb, 1/m).
-#ifdef NOVA_FOG_GRID
 float fogMediumAt(FogParams fp, StructuredBuffer<float4> volumes, float3 world, out float3 sigmaS)
-#else
-float fogMediumAt(FogParams fp, StructuredBuffer<FogVolumeData> volumes, float3 world, out float3 sigmaS)
-#endif
 {
     float dens = fogHeightDensity(fp.medium.x, fp.medium.y, world.y - fp.medium.z);
     sigmaS = dens * fp.albedo.rgb;
@@ -126,13 +178,8 @@ float fogMediumAt(FogParams fp, StructuredBuffer<FogVolumeData> volumes, float3 
     uint volumeCount = uint(fp.range.z + 0.5);
     for (uint i = 0; i < volumeCount; i++)
     {
-#ifdef NOVA_FOG_GRID
         FogVolumeData v = fogVolumeRecord(volumes, 5u * i);
-        float weight = fogGridWeight(volumes, v, fogLocalPoint(v, world));
-#else
-        FogVolumeData v = volumes[i];
-        float weight = fogLocalWeight(v, fogLocalPoint(v, world));
-#endif
+        float weight = fogVolumeWeight(volumes, v, fogLocalPoint(v, world));
         if (weight > 0.0)
         {
             float e = v.colorDensity.w * weight;
@@ -175,27 +222,50 @@ float fogOpticalDepth(FogParams fp, float3 a, float3 b)
     return tau * fp.medium.x;
 }
 
-/// Transmittance of the global fog from `world` toward the sun (infinitely far along `sunDir`).
-float fogSunTransmittance(FogParams fp, float3 world, float3 sunDir)
+// For local media, integrate only inside each intersected region. Marching the entire segment would miss
+// small volumes between a light and the receiver, especially on sun rays. Overlaps add in optical depth.
+float fogIncidentTransmittance(FogParams fp, StructuredBuffer<float4> volumes, float3 world, float3 dir, float distance, bool directional)
 {
-    if ((uint(fp.rt.x + 0.5) & kFogExtinction) == 0u)
-        return 1.0;
-    return exp(-fogOpticalDepth(fp, world, world + sunDir * 1e5));
+    if ((uint(fp.rt.x + 0.5) & kFogExtinction) == 0u || distance <= 0.0) return 1.0;
+    float tau = fogOpticalDepth(fp, world, world + dir * (directional ? 1e5 : distance));
+#ifdef NOVA_FOG_LOCAL_EXTINCTION
+    uint count = uint(fp.range.z + 0.5);
+    for (uint i = 0; i < count; i++)
+    {
+        FogVolumeData v = fogVolumeRecord(volumes, 5u * i);
+        float3 o = fogLocalPoint(v, world), d = fogVolumeLocalDirection(v, dir);
+        float2 interval = fogVolumeInterval(v, o, d, distance);
+        float len = interval.y - interval.x;
+        if (len <= 0.0) continue;
+        float weight = 1.0;
+        if (!fogVolumeUniform(v))
+        {
+            uint steps = uint(fp.size.w);
+            float3 start = o + d * interval.x, step = d * (len / float(steps));
+            weight = 0.0;
+            for (uint j = 0; j < steps; j++)
+                weight += fogVolumeWeight(volumes, v, start + (float(j) + 0.5) * step);
+            weight /= float(steps);
+        }
+        tau += len * v.colorDensity.w * weight;
+    }
+#endif
+    return exp(-tau);
 }
 
 /// Light scattered toward the viewer (direction `V`: from the camera to the point) from a local light: color x attenuation x phase x transmittance
 /// toward the light, without its visibility. `toLight` and `dist` describe the way to the light's center.
-float3 fogLocalLight(FogParams fp, LightData l, float3 world, float3 V, float g, out float3 toLight, out float dist)
+float3 fogLocalLight(FogParams fp, StructuredBuffer<float4> volumes, LightData l, float3 world, float3 V, float g, out float3 toLight, out float dist)
 {
     toLight = l.direction;   // directional: toward the light
-    dist = 1e5;
+    dist = 1e30;
     float atten = 1.0;
     if (l.type != 2)
     {
         float3 d3 = l.position - world;
         float dist2 = max(dot(d3, d3), 1e-4);
-        dist = sqrt(dist2);
-        toLight = d3 / dist;
+        dist = length(d3);
+        toLight = dist > 0.0 ? d3 / dist : float3(0, 0, 0);
         atten = fogRangeWindow(dist, l.range) / dist2;
         if (l.type == 1)
             atten *= smoothstep(l.spotCosOuter, l.spotCosInner, dot(-toLight, l.direction));
@@ -203,7 +273,5 @@ float3 fogLocalLight(FogParams fp, LightData l, float3 world, float3 V, float g,
     if (atten <= 0.0)
         return float3(0, 0, 0);
     float3 c = l.color * atten * hgPhase(g, dot(toLight, V));
-    if (l.type != 2 && (uint(fp.rt.x + 0.5) & kFogExtinction) != 0u)
-        c *= exp(-fogOpticalDepth(fp, world, l.position));
-    return c;
+    return c * fogIncidentTransmittance(fp, volumes, world, toLight, dist, l.type == 2);
 }

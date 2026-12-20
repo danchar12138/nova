@@ -41,62 +41,6 @@ FogVolumeData referenceFogVolume(ReferenceFog fog, uint index)
     return fogVolumeRecord(fog.data, 3u + 5u * index);
 }
 
-bool referenceFogUniform(FogVolumeData v)
-{
-#ifdef NOVA_FOG_GRID
-    return v.shape.y == 0.0 && v.shape.z == 0.0;
-#else
-    return v.shape.y == 0.0;
-#endif
-}
-
-float referenceFogWeight(ReferenceFog fog, FogVolumeData v, float3 q)
-{
-#ifdef NOVA_FOG_GRID
-    return fogGridWeight(fog.data, v, q);
-#else
-    return fogLocalWeight(v, q);
-#endif
-}
-
-float3 referenceFogLocalDirection(FogVolumeData v, float3 dir)
-{
-    return float3(dot(v.row0.xyz, dir), dot(v.row1.xyz, dir), dot(v.row2.xyz, dir));
-}
-
-float2 referenceFogInterval(FogVolumeData v, float3 o, float3 d, float distance)
-{
-    float first = 0.0, last = distance;
-    if (v.shape.x >= 0.5)
-    {
-        float inverseSpeed = 1.0 / length(d);
-        float3 axis = d * inverseSpeed;
-        float mid = -dot(o, axis);
-        float3 nearest = o + axis * mid;
-        float radius2 = 1.0 - dot(nearest, nearest);
-        if (radius2 <= 0.0)
-            return float2(0, 0);
-        float radius = sqrt(radius2);
-        first = max(0.0, (mid - radius) * inverseSpeed);
-        last = min(distance, (mid + radius) * inverseSpeed);
-        return float2(first, max(first, last));
-    }
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        if (abs(d[axis]) < 1e-12)
-        {
-            if (abs(o[axis]) > 1.0)
-                return float2(0, 0);
-            continue;
-        }
-        float a = (-1.0 - o[axis]) / d[axis];
-        float b = (1.0 - o[axis]) / d[axis];
-        first = max(first, min(a, b));
-        last = min(last, max(a, b));
-    }
-    return float2(first, max(first, last));
-}
-
 float referenceFogExponential(inout Rng rng, float sigma)
 {
     return -log(1.0 - max(nextFloat(rng), 1.0 / 16777216.0)) / sigma;
@@ -120,8 +64,8 @@ float referenceFogFlight(ReferenceFog fog, float3 origin, float3 dir, float limi
         FogVolumeData v = referenceFogVolume(fog, i);
         if (!any(v.colorDensity.rgb > 0.0) || v.colorDensity.w == 0.0)
             continue;  // purely absorbing volumes are integrated separately on the traveled segment
-        float3 o = fogLocalPoint(v, origin), d = referenceFogLocalDirection(v, dir);
-        float2 interval = referenceFogInterval(v, o, d, nearest);
+        float3 o = fogLocalPoint(v, origin), d = fogVolumeLocalDirection(v, dir);
+        float2 interval = fogVolumeInterval(v, o, d, nearest);
         float length = interval.y - interval.x;
         if (length <= 0.0)
             continue;
@@ -129,7 +73,7 @@ float referenceFogFlight(ReferenceFog fog, float3 origin, float3 dir, float limi
         float t = referenceFogExponential(rng, v.colorDensity.w);
         while (t < length)
         {
-            if (referenceFogUniform(v) || nextFloat(rng) < referenceFogWeight(fog, v, entry + d * t))
+            if (fogVolumeUniform(v) || nextFloat(rng) < fogVolumeWeight(fog.data, v, entry + d * t))
             {
                 nearest = interval.x + t;
                 albedo = v.colorDensity.rgb;
@@ -155,12 +99,12 @@ float referenceFogTransmittance(ReferenceFog fog, float3 origin, float3 dir, flo
         FogVolumeData v = referenceFogVolume(fog, i);
         if (v.colorDensity.w == 0.0 || (onlyAbsorbers && any(v.colorDensity.rgb > 0.0)))
             continue;
-        float3 o = fogLocalPoint(v, origin), d = referenceFogLocalDirection(v, dir);
-        float2 interval = referenceFogInterval(v, o, d, distance);
+        float3 o = fogLocalPoint(v, origin), d = fogVolumeLocalDirection(v, dir);
+        float2 interval = fogVolumeInterval(v, o, d, distance);
         float length = interval.y - interval.x;
         if (length <= 0.0)
             continue;
-        if (referenceFogUniform(v))
+        if (fogVolumeUniform(v))
             transmittance *= exp(-v.colorDensity.w * length);
         else
         {
@@ -168,7 +112,7 @@ float referenceFogTransmittance(ReferenceFog fog, float3 origin, float3 dir, flo
             float t = referenceFogExponential(rng, v.colorDensity.w);
             while (t < length && transmittance > 0.0)
             {
-                transmittance *= 1.0 - referenceFogWeight(fog, v, entry + d * t);
+                transmittance *= 1.0 - fogVolumeWeight(fog.data, v, entry + d * t);
                 t += referenceFogExponential(rng, v.colorDensity.w);
             }
         }

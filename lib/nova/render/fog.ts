@@ -7,6 +7,7 @@ import {
     BufferUsage, ComputePipeline, GpuAccelStruct, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createSampler, createTexture,
     rayTracingSupported,
 } from "../gpu";
+import { NovaError } from "../errors";
 import { PostEffect, type PostContext } from "./post";
 import { FOG_VOLUME_FLOATS as VOLUME_FLOATS, FogStorage, type FogDensityGrid, packFogVolume } from "./fogpack";
 
@@ -161,10 +162,25 @@ export class VolumetricFog extends PostEffect {
      * of the light (unbiased, the temporal filter averages it).
      */
     localShadowRays = 4;
-    /** Attenuate the sun and the local lights on their way through the global height fog (single scattering with extinction); off = lights ignore the fog on the way in. */
+    /** Attenuate the sun and the local lights on their way through height fog and local volumes (single scattering with extinction); off = lights ignore the fog on the way in. */
     lightExtinction = true;
     /**
-     * Static diagnostic: replaces the froxel volume by a brute force march per pixel with exact ray traced visibility for every sample, averaged
+     * Midpoint samples per intersected soft or gridded volume along each incident light segment (integer 1..8388608, default 8).
+     * Hard-edged homogeneous regions use the exact intersection length. Does not set the offline path tracer budget.
+     * @example
+     * renderer.fog.lightExtinction = true;
+     * renderer.fog.lightSteps = 16;
+     */
+    get lightSteps(): number { return this.incidentSamples; }
+    set lightSteps(value: number) {
+        if (!Number.isInteger(value) || value < 1 || value > 8388608) {
+            throw new NovaError("NV-RENDER-0001", "fog.lightSteps requires an integer in 1..8388608");
+        }
+        this.incidentSamples = value;
+    }
+    private incidentSamples = 8;
+    /**
+     * Static diagnostic: replaces the froxel volume by a brute force march per pixel with sampled ray traced visibility for every sample, averaged
      * over the frames of a static camera (`referenceSteps` samples per pixel and frame). Needs ray queries. Used by bench/scenes/q-fog.
      */
     reference = false;
@@ -285,12 +301,14 @@ export class VolumetricFog extends PostEffect {
     private packVolumes() {
         const active = this.list.filter(v => v.enabled && v.density > 0);
         for (const [i, v] of active.entries()) packFogVolume(v, this.volumeStore, i * VOLUME_FLOATS);
-        return { ...this.storage.upload(this.volumeStore, active, 0), count: active.length };
+        const local = this.lightExtinction && active.length > 0;
+        return { ...this.storage.upload(this.volumeStore, active, 0), count: active.length, local };
     }
 
-    private pipeline(reference: boolean, rt: boolean, gridded: boolean): ComputePipeline {
+    private pipeline(reference: boolean, rt: boolean, gridded: boolean, local: boolean): ComputePipeline {
         const name = reference ? "fog_reference" : "fog_inject";
         const defines = [...(rt ? ["NOVA_RT"] : []), ...(gridded ? ["NOVA_FOG_GRID"] : [])];
+        if (local) defines.push("NOVA_FOG_LOCAL_EXTINCTION");
         const key = [name, ...defines].join("+");
         let pipeline = this.pipelines.get(key);
         if (!pipeline) {
@@ -307,7 +325,7 @@ export class VolumetricFog extends PostEffect {
         const recreated = this.ensure();
         const volumes = this.packVolumes();
         const near = Math.max(this.near, 0.01), far = Math.max(this.far, near * 2);
-        const range = `${near},${far},${ctx.focal[0]},${ctx.focal[1]},${volumes.key}`;
+        const range = `${near},${far},${ctx.focal[0]},${ctx.focal[1]},${volumes.key},${this.lightExtinction},${this.lightSteps}`;
         // The history only helps when it is of the previous frame and of the same grid and range (focal changes with the field of view).
         const useHistory = !recreated && this.lastFrame === ctx.frame - 1 && range === this.lastRange;
         this.lastRange = range;
@@ -319,7 +337,7 @@ export class VolumetricFog extends PostEffect {
         this.applyPipeline ??= createComputePipeline({ file: "nova/fog_apply.slang", entry: "main", name: "nova fog apply" });
         const cur = this.volumes[this.current]!, history = this.volumes[1 - this.current]!;
         const rt = rayTracingSupported();
-        const inject = this.pipeline(false, rt, volumes.gridded);
+        const inject = this.pipeline(false, rt, volumes.gridded, volumes.local);
         inject.dispatchThreads({
             frame: ctx.frameBuffer, fog: this.params, volumes: volumes.data, lights: inputs.lights, shadow: inputs.shadow, env: inputs.env,
             instances: inputs.instances, materials: inputs.materials, linearClamp: inputs.linearClamp, ...(rt && inputs.tlas ? { tlas: inputs.tlas } : {}),
@@ -345,17 +363,17 @@ export class VolumetricFog extends PostEffect {
         p.set([near, far, volumeCount, this.sunScale], 8);
         p.set([halton(phase, 2), halton(phase, 3), halton(phase, 5), weight], 12);
         p.set([ctx.focal[0], ctx.focal[1], this.coverSky ? 1 : 0, 0], 16);
-        p.set([grid[0], grid[1], grid[2], 0], 20);
+        p.set([grid[0], grid[1], grid[2], this.lightSteps], 20);
         p.set([flags, Math.max(1, Math.min(16, Math.round(this.localShadowRays))), steps, count], 24);
         this.params.write(p);
     }
 
-    /** Diagnostic: a per pixel march with exact visibility, averaged over frames (see {@link reference}). */
+    /** Diagnostic: a per pixel march with sampled visibility, averaged over frames (see {@link reference}). */
     private applyReference(ctx: PostContext, input: GpuTexture): GpuTexture {
         const inputs = this.inputs!;
         const near = Math.max(this.near, 0.01), far = Math.max(this.far, near * 2);
         const volumes = this.packVolumes();
-        const key = `${input.width}x${input.height},${near},${far},${this.density},${this.heightFalloff},${this.baseHeight},${this.anisotropy},${this.sunScale},${this.ambientScale},${this.albedo},${volumes.key},${this.lightExtinction},${inputs.viewRevision},${this.referenceSteps},${this.coverSky}`;
+        const key = `${input.width}x${input.height},${near},${far},${this.density},${this.heightFalloff},${this.baseHeight},${this.anisotropy},${this.sunScale},${this.ambientScale},${this.albedo},${volumes.key},${this.lightExtinction},${this.lightSteps},${inputs.viewRevision},${this.referenceSteps},${this.coverSky}`;
         if (!this.accum || this.accum.width !== input.width || this.accum.height !== input.height) {
             this.accum?.dispose();
             this.accum = createTexture({ width: input.width, height: input.height, format: "rgba32float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova fog reference" });
@@ -366,7 +384,7 @@ export class VolumetricFog extends PostEffect {
             this.referenceCount = 0;
         }
         this.packParams(ctx, volumes.count, [1, 1, 1], near, far, 1, Math.max(1, this.referenceSteps), this.referenceCount);
-        const pipeline = this.pipeline(true, false, volumes.gridded);
+        const pipeline = this.pipeline(true, false, volumes.gridded, volumes.local);
         const output = ctx.acquire(input.width, input.height);
         pipeline.dispatchThreads({
             frame: ctx.frameBuffer, fog: this.params, volumes: volumes.data, lights: inputs.lights, env: inputs.env, instances: inputs.instances,

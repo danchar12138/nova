@@ -75,7 +75,7 @@ export class FogStorage {
         const records = table.subarray(0, header + volumes.length * FOG_VOLUME_FLOATS);
         const recordKey = records.join(","), payloadKey = Array.from(offsets.keys(), g => g.id).join(",");
         if (!this.data || this.payloadKey !== payloadKey) {
-            const next = createBuffer({ size: rows * 16, stride: header !== 0 || gridded ? 16 : FOG_VOLUME_FLOATS * 4,
+            const next = createBuffer({ size: rows * 16, stride: 16,
                 usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova fog volumes" });
             try {
                 for (const [grid, offset] of offsets) next.write(grid.samples, offset * 16);

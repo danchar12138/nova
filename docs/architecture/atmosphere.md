@@ -37,13 +37,15 @@
 
 froxel 体积 160×90×64（`resolution` 可改），深度按指数切片，从 `near`（0.3 m）到 `far`（160 m）。三步：
 
-1. `fog_inject`：每个体素计算介质（全局指数高度雾 `density · exp(−heightFalloff · max(y − baseHeight, 0))`，加局部 `FogVolume`：盒或椭球，`density`、`color`、`edge` 软边，最多 64 个）和散射光：太阳（光追可见度：每个体素一条射线打向太阳盘上的随机点，**整个 `far` 距离都有光柱**，不受级联阴影距离限制；没有光追或太阳不投影时用 4 个旋转采样的 CSM 阴影；带 `traced = false` 投射体的场景里两者相乘）、天空环境光（环境贴图辐照度上下平均）、点光和聚光灯（`LightData`，取体素所在的分簇灯光列表，与光照 pass 读同一份；`castShadow` 的灯每个体素向发光体随机点发一条射线，得到带半影的体积阴影；单体素每帧射线预算 `localShadowRays`，默认 4，超出时按各灯贡献占比抽样，无偏，时间滤波平均），相函数是 Henyey-Greenstein（`anisotropy`）。太阳和局部灯进入雾之前按全局指数高度雾的闭式光学厚度衰减（`lightExtinction`，局部 `FogVolume` 不计入）。采样点在体素内按 Halton 序列抖动，再与重投影的上一帧历史按 `temporalWeight`（默认 0.1）混合；相机或视场变化时历史自动作废。
+1. `fog_inject`：每个体素计算介质（全局指数高度雾 `density · exp(−heightFalloff · max(y − baseHeight, 0))`，加局部 `FogVolume`：盒或椭球，`density`、`color`、`edge` 软边，最多 64 个）和散射光：太阳（光追可见度：每个体素一条射线打向太阳盘上的随机点，**整个 `far` 距离都有光柱**，不受级联阴影距离限制；没有光追或太阳不投影时用 4 个旋转采样的 CSM 阴影；带 `traced = false` 投射体的场景里两者相乘）、天空环境光（环境贴图辐照度上下平均）、点光和聚光灯（`LightData`，取体素所在的分簇灯光列表，与光照 pass 读同一份；`castShadow` 的灯每个体素向发光体随机点发一条射线，得到带半影的体积阴影；单体素每帧射线预算 `localShadowRays`，默认 4，超出时按各灯贡献占比抽样，无偏，时间滤波平均），相函数是 Henyey-Greenstein（`anisotropy`）。太阳和局部灯到散射点的入射段按高度雾与相交局部体积的总光学厚度衰减（`lightExtinction`）。采样点在体素内按 Halton 序列抖动，再与重投影的上一帧历史按 `temporalWeight`（默认 0.1）混合；体积分布、采样预算或视场变化时历史作废。
 2. `fog_integrate`：沿视线从近到远积分（Hillaire 2015 的解析积分），得到 (散射光, 透射率)。
 3. `fog_apply`：用线性深度采样积分体，`color * T + L * 曝光`；天空像素用整个体积（`coverSky`）。
 
 默认关闭（`enabled = false`），关闭时没有任何开销。只加阴影的特性在雾开启且显卡支持光线查询时默认打开：`rayTracedSun`、`localShadows`（单独关闭即回到旧行为；`legacy` 对比用 `rayTracedSun = false; localShadows = false; lightExtinction = false`）。需要光线查询的雾（任一特性开启）会让渲染器在光栅模式下也维护加速结构。
 
-**真值（Q6，ADR 0027）**：参考路径追踪器没有参与介质，`renderer.fog.reference = true` 用 `fog_reference.slang` 取代 froxel：每个像素沿视线暴力步进（每帧 `referenceSteps` 个分层随机样本），每个样本对太阳和每盏投影灯发精确的光线查询、计入光衰减，对静止相机的帧求平均，收敛到 froxel 估计的同一个积分；`bench/scenes/q-fog` 与 `python tools/nova_tools/fog_suite.py` 用它度量。
+**可玩诊断与离线传输分开**：`renderer.fog.reference = true` 是每像素沿视线步进的游戏后效（每帧 `referenceSteps` 个分层随机样本），可对静止画面多帧平均。Q6 的 `bench/scenes/q-fog` 与 `tools/nova_tools/fog_suite.py` 是内部比较，不是真值。`renderer.mode = "reference"` 配合 `renderer.reference.fog = renderer.fog` 才是追踪介质事件的离线路径。
+
+两种游戏积分都在光线进入散射点之前求局部消光；太阳可穿过视野外体积，有限灯在灯心处截止。硬边均匀段使用交长，软边和三线性密度场用各交段的 `lightSteps` 个中点，默认 8。重叠光深相加，活动局部消光编译 `NOVA_FOG_LOCAL_EXTINCTION`，有网格时另加 `NOVA_FOG_GRID`。不同预算不复用旧历史。两种方法都累加视线光深并用气体共用的解析段积分，避免薄雾相消；`coverSky=false` 不再让逐像素诊断给天空上雾。限制和实测见 [ADR 0137](../decisions/0137-incident-fog.md)。
 
 ## 前向物体的雾和空气透视
 

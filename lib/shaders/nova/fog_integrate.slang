@@ -1,6 +1,7 @@
 // Volumetric fog, step 2: integrates the froxel volume along each view ray front to back. Output texel (x, y, k) holds the light scattered
 // toward the camera between the camera and the far side of slice k (rgb, before exposure) and the transmittance over that distance (a).
 import nova.common;
+import nova.mediumintegral;
 import nova.fogdata;
 
 struct Params
@@ -24,6 +25,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 uv = (float2(id.xy) + 0.5) / float2(size.xy);
     float rayLength = length(fogViewRay(uv, fp.view.xy));
     float3 light = float3(0, 0, 0);
+    float opticalDepth = 0.0;
     float transmittance = 1.0;
     float zPrev = fogSliceDepth(fp, 0.0);
     for (uint k = 0; k < size.z; k++)
@@ -32,11 +34,9 @@ void main(uint3 id : SV_DispatchThreadID)
         float dist = (zNext - zPrev) * rayLength;
         zPrev = zNext;
         float4 s = volume.Load(int4(id.x, id.y, k, 0));
-        float t = exp(-s.a * dist);
-        // Integral of the scattered light over the slice with the extinction applied inside it (Hillaire 2015).
-        float3 sint = s.a > 1e-7 ? (s.rgb - s.rgb * t) / s.a : s.rgb * dist;
-        light += transmittance * sint;
-        transmittance *= t;
+        light += transmittance * s.rgb * mediumSegmentIntegral(s.a, dist);
+        opticalDepth += s.a * dist;
+        transmittance = exp(-opticalDepth);
         output[uint3(id.xy, k)] = float4(light, transmittance);
     }
 }

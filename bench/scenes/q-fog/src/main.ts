@@ -4,7 +4,7 @@
 //   shafts  a low sun at sunset behind a colonnade and rows of trees stretching 900 m away: light shafts over a large distance (the cascaded shadow
 //           maps end at 120 m).
 //   clouds  a cumulus layer with the sun just above the horizon: sunlit edges, dark bases, sky and ground light.
-// Flags after the name (`hall-ref`): `ref` renders the ground truth (renderer.fog.reference / clouds.reference: brute force march or Monte Carlo
+// Flags after the name (`hall-ref`): `ref` renders the diagnostic (renderer.fog.reference / clouds.reference: brute force march or Monte Carlo
 // volume path tracing, averaged over the frames of the run), `name=value` sets a numeric or boolean property of the fog or the clouds (tuning), `legacy` turns off the features Q6 added (fog: ray traced sun and local light shadows,
 // light extinction; clouds: the Q6 lighting), `nofx` draws the scene without fog or clouds. The measurement script is tools/nova_tools/fog_suite.py.
 import {

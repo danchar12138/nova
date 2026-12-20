@@ -1,15 +1,15 @@
-"""Fog and cloud quality suite (docs/roadmap-quality.md Q6): renders every view of bench/scenes/q-fog and prints FLIP against the ground truth images in
+"""Fog and cloud quality suite (docs/roadmap-quality.md Q6): renders every view of bench/scenes/q-fog and prints FLIP against local diagnostic images in
 bench/reference/q-fog-<view>.png.
 
     python tools/nova_tools/fog_suite.py                         # all views, current renderer (hybrid, NRD path, 1280x720)
     python tools/nova_tools/fog_suite.py --legacy                # the same views with the Q6 features off (the baseline before Q6)
     python tools/nova_tools/fog_suite.py --views hall --extra fog.temporalWeight=0.05
-    python tools/nova_tools/fog_suite.py --make-reference [views]   # (re)render the ground truth (slow: hundreds of frames of a brute force
+    python tools/nova_tools/fog_suite.py --make-reference [views]   # (re)render the diagnostics (slow: hundreds of frames of a brute force
                                                                     # ray march / Monte Carlo volume path tracer averaged over a static camera)
     python tools/nova_tools/fog_suite.py --cost                  # GPU cost of the fog and the clouds at 2560x1440 (view with and without the effect)
 
-The reference path tracer (`mode=reference`) has no participating media: the ground truth comes from `renderer.fog.reference` (fog_reference.slang:
-per pixel march with exact ray queried visibility of the sun and of every shadow casting local light, light extinction through the fog) and
+Not independent truth or `mode=reference`. The comparison uses `renderer.fog.reference` (fog_reference.slang:
+per pixel march with ray queried visibility of the sun and of every shadow casting local light, light extinction through the fog) and
 `VolumetricClouds.reference` (cloud_reference.slang: delta tracking Monte Carlo with every scattering order, the sun, sky and ground as lights),
 both applied on top of the same hybrid frame as the renderer's own fog and clouds, so the FLIP isolates the volume. Set NOVA_GLOCK to a command
 prefix (for example `python glock.py --`) to run the engine through a lock. The last line is a JSON summary.

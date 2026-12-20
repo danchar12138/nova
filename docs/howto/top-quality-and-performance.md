@@ -166,3 +166,9 @@ console.log(renderer.caustics.stats, renderer.reference.samples);
 ## 可玩烟火的投影与积分（v3.20.1）
 
 `GasSimulation` 不再略过正交镜头。切换投影前后均可复用同一个效果对象和密度场。若项目两种镜头都会使用，打包时让录制运行分别经过两者；正交是 `NOVA_GAS_ORTHOGRAPHIC` 编译期变体。`steps` 仍由项目决定，只影响非均匀场的空间采样，不因光线已经穿过浓烟而主动降步。`extinction`、`fireExtinction`（1/m）、`fuelOpacity`、`shadowScale` 需为非负、有限的 float32 数值。零消光不等于关闭自发光；关闭热源发光时注意 `fireBrightness` 和原有随火焰不透明度附加的发光项。发射源不再限于 8 个，优先按项目实际活动范围控制开销。
+
+## 局部雾挡光与薄层（v3.21）
+
+`renderer.fog.lightExtinction` 默认开启。项目可显式设置 `renderer.fog.lightSteps = 16`；它只控制可玩路径每个软边或网格交段的中点数，不是整条光线的步数，也不同于逐像素诊断沿视线的 `referenceSteps`。比较高频场时单独增加入射步数、视线分辨率，区分两类误差；过低步数可能完全错过薄带。直接关掉入射消光会同时去掉高度雾和局部体积对光源的衰减，不是无损优化。发行录制需经过项目实际启用的体积、网格和消光组合。无自动调档。
+
+仅做单次散射数值复核时，在仓库根目录、具备可选 Mitsuba 3.9 CUDA 环境的终端执行 `python tools/verify_incident_fog.py --output build/incident-check.json`（使用新输出路径）。脚本先实跑 Nova，再用外部求解器与解析结果对照线性均值。独立环境不进入项目包；这不是作品盲评。

@@ -15,11 +15,7 @@ struct Params
 {
     DescriptorHandle<StructuredBuffer<FrameData>> frame;
     DescriptorHandle<StructuredBuffer<FogParams>> fog;
-#ifdef NOVA_FOG_GRID
     DescriptorHandle<StructuredBuffer<float4>> volumes;
-#else
-    DescriptorHandle<StructuredBuffer<FogVolumeData>> volumes;
-#endif
     DescriptorHandle<StructuredBuffer<LightData>> lights;
     DescriptorHandle<StructuredBuffer<ShadowData>> shadow;
     DescriptorHandle<StructuredBuffer<EnvData>> env;
@@ -146,7 +142,7 @@ void main(uint3 id : SV_DispatchThreadID)
     Rng rng = makeRng(id.xy + uint2(id.z * 31u, id.z * 57u), f.frameIndex * 3u + 1u);
 
     float3 scatter = float3(0, 0, 0);
-    if (sigmaT > 1e-7)
+    if (any(sigmaS > 0.0))
     {
         float g = fp.medium.w;
         float3 light = float3(0, 0, 0);
@@ -167,7 +163,7 @@ void main(uint3 id : SV_DispatchThreadID)
             else
 #endif
                 vis = fogSunShadow(sd, world, depthJ, float2(id.xy) + float2(id.z * 7, id.z * 13), f.frameIndex);
-            light += f.sunRadiance.rgb * hgPhase(g, dot(f.sunDirection.xyz, V)) * vis * fp.range.w * fogSunTransmittance(fp, world, f.sunDirection.xyz);
+            light += f.sunRadiance.rgb * hgPhase(g, dot(f.sunDirection.xyz, V)) * vis * fp.range.w * fogIncidentTransmittance(fp, p.volumes, world, f.sunDirection.xyz, 1e30, true);
         }
         // Sky and uniform ambient: isotropic scattering of the mean radiance of the environment.
         EnvData env = p.env[0];
@@ -192,7 +188,7 @@ void main(uint3 id : SV_DispatchThreadID)
             LightData l = p.lights[lightListIndex(env.lightGrid, listWord, k)];
             float3 toLight;
             float dist;
-            float3 term = fogLocalLight(fp, l, world, V, g, toLight, dist);
+            float3 term = fogLocalLight(fp, p.volumes, l, world, V, g, toLight, dist);
             if (!any(term > 0.0))
                 continue;
             if (traceLocal && l.type != 2 && (l.flags & 2u) != 0u)
@@ -220,7 +216,7 @@ void main(uint3 id : SV_DispatchThreadID)
                     continue;
                 float3 toLight;
                 float dist;
-                float3 term = fogLocalLight(fp, l, world, V, g, toLight, dist);
+                float3 term = fogLocalLight(fp, p.volumes, l, world, V, g, toLight, dist);
                 if (!any(term > 0.0))
                     continue;
                 float w = max(term.x + term.y + term.z, 1e-8);
