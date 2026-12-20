@@ -4,7 +4,7 @@ import type { VgBenchResult } from "nova-native";
 import type { GpuBuffer } from "../gpu";
 import { NovaError } from "../errors";
 import { Matrix4, Sphere, Vector3 } from "../math";
-import { Material, MeshStandardMaterial } from "./material";
+import { DoubleSide, Material, MeshStandardMaterial } from "./material";
 import { Object3D } from "./object3d";
 import { BufferAttribute, BufferGeometry, type TypedArray } from "./geometry";
 import { InstancedMesh } from "./mesh";
@@ -282,7 +282,8 @@ export class VirtualGeometry {
 /**
  * Instances of one mesh of a {@link VirtualGeometry}. With `count` > 1 every instance has its own matrix (`setMatrixAt`) relative to this object.
  * The raster path draws the full cluster hierarchy. Ray tracing (hybrid and path tracing modes) sees a coarser stand-in, {@link rayProxy}, for
- * meshes baked from procedural sources; shadow maps do not see virtual meshes.
+ * meshes with sources. Transparent, custom forward and raster-refraction draws use the full source without a cluster pass.
+ * Sun shadow maps for explicit castShadow use the full source, too. A raster-only file cannot supply these draws.
  */
 export class VirtualMesh extends Object3D {
     readonly isVirtualMesh = true;
@@ -441,7 +442,7 @@ export class VirtualMesh extends Object3D {
         proxy.matrixWorld.copy(this.matrixWorld);
         proxy.worldVersion = this.worldVersion;
         // Opaque stand-ins: rays do not hit their back faces (a ray that starts on the drawn surface below the stand-in's surface would shadow it with the stand-in).
-        proxy.rayCullBack = !(this.material as { transmission?: number }).transmission && !this.material.transparent;
+        proxy.rayCullBack = !(this.material as { transmission?: number }).transmission && !this.material.transparent && this.material.side !== DoubleSide && !(this.material.alphaTest > 0);
     }
 
     /**
@@ -532,7 +533,7 @@ export class VirtualMesh extends Object3D {
 
     /**
      * The mesh the reference path tracer traces: the real triangles of the container's source (not a stand-in), all instances. Null when the source is unknown.
-     * Only meant for the reference renderer (a million triangles are a lot to trace in real time).
+     * Also supplies indexed forward and shadow draws. Full geometry can be expensive; the returned object remains rayOnly.
      */
     referenceMesh(): InstancedMesh | null {
         this.syncSource();

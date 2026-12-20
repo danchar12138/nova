@@ -60,7 +60,7 @@
 - **hybrid**：窗口 + DLSS 质量 1440p：B2 67 fps、B4 69 fps（ADR 0012）。NRD 路径没有 SIGMA，阴影半影比 RR 软；ReSTIR 不逐像素确定（黄金图容差 0.09）；没有 BLAS 压缩。
 - **pt**：B2 DLSS 性能档 1440p 渲染 95 fps（ADR 0013）；路径在最大反弹处终止在辐射缓存里（`renderer.radianceCache`，默认开，ADR 0026；关掉则截断，间接光偏暗）；发光面板在二次顶点只靠 BSDF 撞到，噪声大；没有 ReSTIR GI/PT 复用、NRC、OMM、SER。
 - **reference**：累积式，`mode=reference spp=N frames=2 autoshot=2` 缺 `frames`/`autoshot` 则不退出（pitfalls 42）；轨道相机永远不收敛；不含蒙皮网格、贴花、折射。
-- 虚拟网格在 hybrid/pt 经按视角大小选的代理进加速结构（2048/16384/131072 三角形三级，`VirtualGeometry.bake`/`bakeMeshes` 的容器；`open` 的没有；参考追踪器用完整网格，ADR 0031）；植被经有预算的简化光追代理进反射、GI、局部灯和太阳阴影；自定义 `SlangMaterial` 只走前向遍（ADR 0019"没做的"）；你自己设 `traced=false` 的网格光线看不到，只有太阳阴影的补充阴影图。
+- 虚拟网格的前向绘制及太阳阴影贴图使用完整源（[输入条件](virtual-geometry.md)）。非前向网格在 hybrid/pt 经按视角大小选的代理进加速结构（2048/16384/131072 三角形三级，`VirtualGeometry.bake`/`bakeMeshes` 的容器；`open` 的没有；参考追踪器用完整网格，ADR 0031）；植被经有预算的简化光追代理进反射、GI、局部灯和太阳阴影；自定义 `SlangMaterial` 可用 `raySurface` 单独声明射线表面；你自己设 `traced=false` 的网格光线看不到，只有太阳阴影的补充阴影图。
 
 ## 失败时看哪里
 

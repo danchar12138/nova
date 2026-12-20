@@ -245,6 +245,9 @@ export class Renderer {
     private modeName: RenderMode = "raster";
     /** Hybrid and path tracing mode share the visibility buffer + ray traced lighting + denoiser pipeline. */
     /** Transmissive materials refract the opaque scene in the forward pass (screen space); in the modes with ray tracing the resolve pass path traces the camera ray through them instead. */
+    private needsForward(material: Material): boolean {
+        return material instanceof SlangMaterial || material.transparent || this.refractsInForward(material);
+    }
     private refractsInForward(material: Material): boolean { return isRefractive(material) && !(this.hybridLike && SceneAccel.supported); }
     private get hybridLike(): boolean { return this.modeName === "hybrid" || this.modeName === "pt"; }
     /** Settings of the real-time path tracer (`mode=pt`): bounces per path and the static accumulation. */
@@ -1079,21 +1082,40 @@ export class Renderer {
             else if (o instanceof LightCloud) lightClouds.push(o);
         });
 
-        // Virtual meshes are traced through stand-ins in the ray tracing modes: levels of detail chosen by distance (VirtualMesh.rayProxies); the reference
-        // tracer gets the full resolution mesh.
-        if (reference || (this.hybridLike && SceneAccel.supported)) {
+        const sunLight = lights.find((l): l is DirectionalLight => l instanceof DirectionalLight) ?? null;
+        const shadowsOn = this.shadowMap.enabled && !!sunLight && sunLight.castShadow && camera instanceof PerspectiveCamera;
+        // A cluster pixel stores one opaque winner. Forward and shadow draws need indexed geometry.
+        // Roles are frame-local: never mutate the full source's rayOnly flag shared by renderers.
+        const virtualRoles = virtualMeshes.length && !reference ? new Map<Mesh, "forward" | "shadow">() : null;
+        let hasShadowSource = false;
+        const proxyRays = this.hybridLike && SceneAccel.supported;
+        if (virtualMeshes.length) {
             const cp = camera.matrixWorld.elements;
+            const needsShadowMap = !proxyRays || !this.rayTracedShadows ||
+                (this.fogState?.enabled && !this.fogState.rayTracedSun && !this.fogState.reference) ||
+                meshes.some(m => m.material.visible && !m.rayOnly && this.needsForward(m.material)) ||
+                virtualMeshes.some(vm => this.needsForward(vm.material));
+            let pages = 0;
             for (const vm of virtualMeshes) {
-                const full = reference ? vm.referenceMesh() : null;
-                const rays = reference ? (full ? [full] : []) : vm.rayProxies(cp[12]!, cp[13]!, cp[14]!);
-                if (rays.length === 0) {
-                    throw new NovaError("NV-RENDER-0003", `${this.modeName} needs a ray source for virtual mesh ${vm.meshIndex} in ${vm.geometry.path}. Use the container returned by bakeMeshes or bake instead of a raster-only NVG1 file.`);
+                const forward = !reference && this.needsForward(vm.material);
+                const caster = !reference && !forward && shadowsOn && vm.castShadow && needsShadowMap;
+                const missing = (role: string) => new NovaError("NV-RENDER-0003", `${this.modeName} needs a ${role} source for virtual mesh ${vm.meshIndex} in ${vm.geometry.path}. Use the container returned by bakeMeshes or bake instead of a raster-only NVG1 file.`);
+                if (reference || forward || caster) {
+                    const full = vm.referenceMesh();
+                    if (!full) throw missing(reference ? "ray" : forward ? "forward" : "shadow");
+                    meshes.push(full);
+                    if (forward) virtualRoles!.set(full, "forward");
+                    if (caster) { virtualRoles!.set(full, "shadow"); hasShadowSource = true; }
+                    if (reference || forward) continue;
                 }
-                for (const ray of rays) meshes.push(ray);
+                virtualMeshes[pages++] = vm;
+                if (proxyRays) {
+                    const rays = vm.rayProxies(cp[12]!, cp[13]!, cp[14]!);
+                    if (!rays.length) throw missing("ray");
+                    for (const ray of rays) meshes.push(ray);
+                }
             }
-            // Only raster visibility needs the container, material slots and page pool. Publish an empty
-            // raster list on reference frames, even when switching from a previously active pool.
-            if (reference) virtualMeshes.length = 0;
+            virtualMeshes.length = pages;
         }
         const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
         const frustum = new Frustum().setFromProjectionMatrix(viewProj);
@@ -1111,8 +1133,6 @@ export class Renderer {
 
         this.hasDeformed = deformedNow;
         // Every visible mesh becomes one or more instances in the GPU scene; culling happens on the GPU (nova/cull.slang).
-        const sunLight = lights.find((l): l is DirectionalLight => l instanceof DirectionalLight) ?? null;
-        const shadowsOn = this.shadowMap.enabled && !!sunLight && sunLight.castShadow && camera instanceof PerspectiveCamera;
         const drawables: Mesh[] = [];
         this.instanceTintSeen = false;
         this.groundContactSeen = false;
@@ -1131,7 +1151,8 @@ export class Renderer {
             layoutHash = (Math.imul(layoutHash, 31) + mesh.id) | 0;
             layoutHash = (Math.imul(layoutHash, 31) + material.id * 7 + material.version) | 0;
             layoutHash = (Math.imul(layoutHash, 33) ^ (mesh.geometry.version * 131 + mesh.geometry.id)) | 0;
-            layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0) | (mesh.rayOnly ? 4 : 0) | (mesh.traced ? 0 : 8) | (mesh.shadowFromProxy ? 16 : 0) | (mesh.rayCullBack ? 32 : 0) | (mesh.receiveLocalShadow ? 0 : 64))) | 0;
+            const role = virtualRoles?.get(mesh);
+            layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0) | (mesh.rayOnly ? 4 : 0) | (mesh.traced ? 0 : 8) | (mesh.shadowFromProxy ? 16 : 0) | (mesh.rayCullBack ? 32 : 0) | (mesh.receiveLocalShadow ? 0 : 64) | (role === "forward" ? 128 : role === "shadow" ? 256 : 0))) | 0;
             const contact = mesh.groundContact;
             if (contact && contact.depth > 0 && (!instanced || instanced.count > 0)) {
                 this.groundContactSeen = true;
@@ -1234,22 +1255,30 @@ export class Renderer {
             let n = 0;
             for (const mesh of drawables) {
                 const geo = this.resources.getGeometry(mesh.geometry);
-                const forward = !mesh.rayOnly && (mesh.material instanceof SlangMaterial || mesh.material.transparent || this.refractsInForward(mesh.material));
+                const role = virtualRoles?.get(mesh);
+                const forward = role === "forward" || (!mesh.rayOnly && this.needsForward(mesh.material));
+                const shadowOnly = role === "shadow";
+                // In hybrid/pt the existing ray LOD already represents the caster. Do not duplicate it in the TLAS.
+                const traced = mesh.traced && !(shadowOnly && proxyRays);
+                const main = !mesh.rayOnly && !forward;
+                const casts = shadowsOn && mesh.castShadow && (main || forward || shadowOnly);
+                const supplement = shadowOnly || mesh.shadowFromProxy ? INSTANCE_PROXIED_CASTER : INSTANCE_UNTRACED_CASTER;
+                const casterFlags = casts ? 16 | (traced ? 0 : supplement) : 0;
                 const baseSphere = mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere();
                 const instanced = mesh instanceof InstancedMesh ? mesh : null;
                 const count = instanced ? instanced.count : 1;
                 let prev = this.prevWorlds.get(mesh.id);
                 if (!prev) { prev = mesh.matrixWorld.elements.slice(); this.prevWorlds.set(mesh.id, prev); }
                 const slot: MeshSlot = {
-                    start: n, count, version: mesh.worldVersion, moving: false, geo, forward, opaque: !forward && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, traced: mesh.traced, cullBack: mesh.rayCullBack, materialIndex: slotOfMaterial.get(mesh.material.id)!,
-                    flags: mesh.rayOnly ? 0 : (forward ? 0 : 32) | (shadowsOn && mesh.castShadow ? 16 | (mesh.traced ? 0 : mesh.shadowFromProxy ? INSTANCE_PROXIED_CASTER : INSTANCE_UNTRACED_CASTER) : 0), sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
+                    start: n, count, version: mesh.worldVersion, moving: false, geo, forward, opaque: !forward && !mesh.material.transparent && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, traced, cullBack: mesh.rayCullBack, materialIndex: slotOfMaterial.get(mesh.material.id)!,
+                    flags: (main ? 32 : 0) | casterFlags, sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
                     parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
                 };
                 this.slots.push(slot);
                 for (let i = 0; i < count; i++) packOne(mesh, slot, i);
                 if (instanced) instanced.clearUpdates();
                 else { const me = mesh.matrixWorld.elements; for (let k = 0; k < 16; k++) prev[k] = me[k]!; }
-                if (!mesh.rayOnly) triangles += (geo.indexCount / 3) * count;
+                if (main || forward) triangles += (geo.indexCount / 3) * count;
                 n += count;
             }
             this.instanceCount = n;
@@ -1438,12 +1467,13 @@ export class Renderer {
         const sunRays = shadowsOn && this.rayTracedShadows && SceneAccel.supported && !reference;
         if (localRays !== this.localShadowCasters || sunRays !== this.rtSun) this.taaReset = true;
         this.localShadowCasters = localRays;
-        this.causticWanted = this.prepareCaustics(drawables, lightFloats, lightCount, sun);
+        const lightGeometry = hasShadowSource && proxyRays ? drawables.filter(mesh => virtualRoles!.get(mesh) !== "shadow") : drawables;
+        this.causticWanted = this.prepareCaustics(lightGeometry, lightFloats, lightCount, sun);
         if (this.localShadowCasters) this.localShadowsSeen = true;
         if (lightCount > 0) this.localLightsSeen = true;
         if (this.causticWanted) this.causticsSeen = true;
         if (this.hybridLike) {
-            this.restirDI.update(lightClouds, drawables.filter((m) => {
+            this.restirDI.update(lightClouds, lightGeometry.filter((m) => {
                 const mat = m.material as unknown as EmissiveMaterial;
                 const e = mat.emissive;
                 return !!e && mat.emissiveIntensity > 0 && e.r + e.g + e.b > 0;
