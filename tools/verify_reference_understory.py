@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import sys
+import subprocess
 from pathlib import Path
 
 from nova_tools.cmd_test import run_ts_tests, print_ts_report
@@ -93,11 +94,14 @@ def scene(mi, rig, view, scale):
 
 
 def main():
+    global OUTPUT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reuse-nova", action="store_true")
     parser.add_argument("--world-scale", type=float, default=100)
     parser.add_argument("--spp", type=int, default=131072)
+    parser.add_argument("--output", type=Path, default=OUTPUT, help="directory for the complete local receipt and arrays")
     args = parser.parse_args()
+    OUTPUT = args.output if args.output.is_absolute() else ROOT / args.output
     if not math.isfinite(args.world_scale) or args.world_scale <= 0 or args.spp <= 0:
         parser.error("positive finite scale and sample count required")
     OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -111,10 +115,17 @@ def main():
         data_paths = [PROJECT / ".nova/outdoor-rig.json", PROJECT / ".nova/outdoor-captures.json"]
         def data_hashes():
             return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in data_paths}
+        capture_metadata = {}
         if args.reuse_nova:
             saved = json.loads((OUTPUT / "provenance.json").read_text())
             if saved["source_sha256"] != source or saved.get("data_sha256") != data_hashes():
                 raise ValueError("Nova sources or linear captures changed; rerun without --reuse-nova")
+            if not isinstance(saved.get("base_commit"), str) or not saved["base_commit"]:
+                raise ValueError("Nova provenance is missing its base commit")
+            capture_metadata = {
+                "nova_capture_reused": True,
+                "nova_capture_base_commit": saved["base_commit"],
+            }
         else:
             result = run_ts_tests(PROJECT, timeout=600)
             print_ts_report(result, "reference-understory")
@@ -123,7 +134,12 @@ def main():
                 raise RuntimeError("Nova whole-image captures failed or did not finish")
             if source != fingerprint():
                 raise ValueError("sources changed during capture")
-            (OUTPUT / "provenance.json").write_text(json.dumps({"source_sha256": source, "data_sha256": data_hashes()}), encoding="utf-8")
+            base_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, encoding="ascii").strip()
+            (OUTPUT / "provenance.json").write_text(json.dumps({"source_sha256": source, "data_sha256": data_hashes(), "base_commit": base_commit}), encoding="utf-8")
+            capture_metadata = {
+                "nova_capture_reused": False,
+                "nova_capture_base_commit": base_commit,
+            }
         rows = read_captures()
         rig = json.loads((PROJECT / ".nova/outdoor-rig.json").read_text(encoding="utf-8"))
         mi.set_variant("cuda_ad_rgb")
@@ -163,7 +179,7 @@ def main():
         passed = all(max(r["max_channel_error"], r["independent_range_max_error"], r["mitsuba_seed_max_difference"]) <= LIMIT for r in comparisons)
         result = {"result": "ok" if passed else "failed", "mitsuba": mi.__version__, "limit": LIMIT, "spp_per_seed": args.spp,
                   "world_units_per_metre": args.world_scale, "source_sha256": source, "verifier_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                  "verifier_inputs_sha256": verifier_hashes, "capture_sha256": data_hashes(), "seeds": [7, 41], "comparisons": comparisons}
+                  "verifier_inputs_sha256": verifier_hashes, "capture_sha256": data_hashes(), **capture_metadata, "seeds": [7, 41], "comparisons": comparisons}
         (OUTPUT / "comparison.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         print(json.dumps(result))
         return 0 if passed else 2
