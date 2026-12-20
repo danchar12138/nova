@@ -84,6 +84,14 @@ Result<VgBakeResult> vgBakeMeshes(const std::string& path, std::span<const uint8
                                   std::span<const uint8_t> indices, const std::vector<uint32_t>& vertexCounts, const std::vector<uint32_t>& indexCounts,
                                   bool compress, uint32_t threads);
 
+// @fn
+/// As vgBakeMeshes, with one mask per mesh: 1 = UV1 float2, 2 = linear RGBA float4, 4 = tangent xyzw float4.
+/// Interleave only the enabled fields per vertex in that order, then concatenate meshes. Attribute values are dimensionless.
+Result<VgBakeResult> vgBakeMeshStreams(const std::string& path, std::span<const uint8_t> positions, std::span<const uint8_t> normals,
+                                      std::span<const uint8_t> uvs, std::span<const uint8_t> indices, const std::vector<uint32_t>& vertexCounts,
+                                      const std::vector<uint32_t>& indexCounts, bool compress, uint32_t threads,
+                                      const std::vector<uint32_t>& masks, std::span<const uint8_t> attributes);
+
 // @struct
 struct VgRayRemap {
     std::vector<uint8_t> sourceVertices;   // uint32 source vertex for each compacted vertex

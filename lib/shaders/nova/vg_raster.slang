@@ -13,6 +13,9 @@ struct Params
     DescriptorHandle<StructuredBuffer<uint2>> visible;
     DescriptorHandle<StructuredBuffer<uint>> pageTable;
     DescriptorHandle<StructuredBuffer<uint>> counters;
+#ifdef NOVA_VG_MATERIAL_STREAMS
+    DescriptorHandle<StructuredBuffer<MaterialData>> materials;
+#endif
     uint pass;   // 0: the clusters of the first traversal pass, 1: the ones the second pass added
 };
 ConstantBuffer<Params> p : register(b0);
@@ -26,6 +29,9 @@ struct VsOut
 {
     float4 position : SV_Position;
     nointerpolation uint cluster : TEXCOORD0;
+#ifdef NOVA_VG_MATERIAL_STREAMS
+    float4 uv : TEXCOORD1;
+#endif
 };
 
 [shader("mesh")]
@@ -64,6 +70,9 @@ void meshMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID, out vertices VsO
         float3 position = asfloat(pool.Load3(address + tid * kVgVertexBytes));
         verts[tid].position = mul(f.viewProj, mul(inst.world, float4(position, 1.0)));
         verts[tid].cluster = index + 1;
+#ifdef NOVA_VG_MATERIAL_STREAMS
+        verts[tid].uv = vgVertexUv(pool, cl, address, tid);
+#endif
     }
     if (tid < triangleCount)
     {
@@ -82,5 +91,8 @@ uint2 psMain(VsOut i, uint primitiveId : SV_PrimitiveID, bool frontFace : SV_IsF
     bool facing = (frontFace != mirrored);
     if (!doubleSided && (backSide ? facing : !facing))
         discard;
+#ifdef NOVA_VG_MATERIAL_STREAMS
+    if (!matPassesCutout(p.materials[inst.material], i.uv)) discard;
+#endif
     return uint2(0x80000000u | i.cluster, primitiveId);
 }

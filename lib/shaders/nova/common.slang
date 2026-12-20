@@ -230,6 +230,16 @@ float2 matUv(MaterialData m, uint slot, float4 uv) { return matUsesUv1(m, slot) 
 float2 matSlotUv(MaterialData m, uint slot, float4 uv) { return matSlotUv(m, slot, matUv(m, slot, uv)); }
 float2 matSlotDuv(MaterialData m, uint slot, float4 derivative) { return matSlotDuv(m, slot, matUv(m, slot, derivative)); }
 
+// Pixel visibility and shadow coverage use the same material alpha and transformed coordinates.
+bool matPassesCutout(MaterialData m, float4 uv)
+{
+    if (m.alphaCutoff <= 0.0) return true;
+    float alpha = m.baseColor.a;
+    if (m.tex[kTexBaseColor] != kInvalid)
+        alpha *= texture2D(m.tex[kTexBaseColor]).Sample(samplerState(m.sampler[kTexBaseColor]), matSlotUv(m, kTexBaseColor, uv)).a;
+    return alpha >= m.alphaCutoff;
+}
+
 // Cotangent frame for an independently selected UV set, including mirrored parameterizations.
 void matUvFrame(float3 n, float3 e1, float3 e2, float2 d1, float2 d2, out float3 t, out float3 b)
 {

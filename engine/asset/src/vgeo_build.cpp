@@ -159,7 +159,8 @@ void computeNormals(VgSource& s) {
 std::vector<uint8_t> packCluster(const WorkCluster& c, const VgSource& s) {
     const size_t vb = c.verts.size() * kVgVertexBytes;
     const size_t total = (vb + c.tris.size() + 3) & ~size_t(3);
-    std::vector<uint8_t> out(total, 0);
+    const size_t extra = vgExtraFloats(s.attributeMask);
+    std::vector<uint8_t> out(total + c.verts.size() * extra * sizeof(float), 0);
     uint8_t* p = out.data();
     for (uint32_t v : c.verts) {
         std::memcpy(p, &s.positions[v * 3], 12);
@@ -171,6 +172,13 @@ std::vector<uint8_t> packCluster(const WorkCluster& c, const VgSource& s) {
         p += kVgVertexBytes;
     }
     std::memcpy(p, c.tris.data(), c.tris.size());
+    if (extra) {
+        p = out.data() + total;
+        for (uint32_t v : c.verts) {
+            std::memcpy(p, s.attributes.data() + v * extra, extra * sizeof(float));
+            p += extra * sizeof(float);
+        }
+    }
     return out;
 }
 
@@ -183,6 +191,10 @@ Result<VgBuiltMesh> buildVgMesh(const VgSource& input) {
     if (input.positions.size() % 3 || (!input.normals.empty() && input.normals.size() != input.positions.size()) ||
         (!input.uvs.empty() && input.uvs.size() != vertexCount * 2))
         return makeError(err::ASSET_1, "virtual geometry requires float3 positions, optional float3 normals and optional float2 UVs");
+    if ((input.attributeMask & ~(kVgUv1 | kVgColor | kVgTangent)) || input.attributes.size() != vertexCount * vgExtraFloats(input.attributeMask))
+        return makeError(err::ASSET_1, "virtual geometry: invalid vertex attribute layout");
+    for (float value : input.attributes)
+        if (!std::isfinite(value)) return makeError(err::ASSET_1, "virtual geometry: non-finite vertex attribute");
     for (float value : input.uvs)
         if (!std::isfinite(value) || std::fabs(value) > 65504.0f)
             return makeError(err::ASSET_1, "virtual geometry UVs must be finite and in the binary16 range [-65504, 65504]");
@@ -372,6 +384,7 @@ Result<VgBuiltMesh> buildVgMesh(const VgSource& input) {
         r.counts = static_cast<uint32_t>(c.tris.size() / 3) | (static_cast<uint32_t>(c.verts.size()) << 8) | (flags << 16);
         r.offset = c.offset;
         r.page = c.page;
+        r.attributes = src.attributeMask;
         if (c.group >= 0) {
             r.childStart = groups[c.group].childStart;
             r.childCount = static_cast<uint32_t>(groups[c.group].inputs.size());

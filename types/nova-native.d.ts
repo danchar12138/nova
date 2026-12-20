@@ -947,6 +947,12 @@ export interface Native {
    */
   vgBakeMeshes(path: string, positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, uvs: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, vertexCounts: number[], indexCounts: number[], compress: boolean, threads: number): VgBakeResult;
   /**
+   * As vgBakeMeshes, with one mask per mesh: 1 = UV1 float2, 2 = linear RGBA float4, 4 = tangent xyzw float4.
+   * Interleave only the enabled fields per vertex in that order, then concatenate meshes. Attribute values are dimensionless.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgBakeMeshStreams(path: string, positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, uvs: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, vertexCounts: number[], indexCounts: number[], compress: boolean, threads: number, masks: number[], attributes: ArrayBufferView | ArrayBuffer): VgBakeResult;
+  /**
    * Simplifies one authored mesh once, returning the matching compacted vertex mapping and triangle indices.
    * Positions are float3 in metres. Indices are uint32 triples. Use the map to preserve any project vertex attributes.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.

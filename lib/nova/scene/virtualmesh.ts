@@ -20,7 +20,34 @@ function attributeFloats(attribute: BufferAttribute, items: number): Float32Arra
     return out;
 }
 
+// One interleaved block per mesh. No optional data is allocated for meshes using only the base NVG1 layout.
+function rasterAttributes(g: BufferGeometry, count: number, mesh: number): { mask: number; data: Float32Array } {
+    const uv = g.getAttribute("uv1"), color = g.getAttribute("color"), tangent = g.getAttribute("tangent");
+    if (uv && uv.itemSize !== 2) throw new NovaError("NV-ASSET-0001", `VirtualGeometry.bakeMeshes: geometry ${mesh} uv1 needs two components`);
+    for (const [name, attr] of [["color", color], ["tangent", tangent]] as const) {
+        if (attr && attr.itemSize !== 3 && attr.itemSize !== 4) throw new NovaError("NV-ASSET-0001", `VirtualGeometry.bakeMeshes: geometry ${mesh} ${name} needs three or four components`);
+    }
+    const mask = (uv ? 1 : 0) | (color ? 2 : 0) | (tangent ? 4 : 0);
+    const stride = (uv ? 2 : 0) + (color ? 4 : 0) + (tangent ? 4 : 0);
+    const data = new Float32Array(count * stride);
+    const scale = color?.array instanceof Uint8Array ? 1 / 255 : color?.array instanceof Uint16Array ? 1 / 65535 : 1;
+    let at = 0;
+    for (let i = 0; stride && i < count; i++) {
+        if (uv) { data[at++] = uv.getX(i); data[at++] = uv.getY(i); }
+        if (color) {
+            data[at++] = color.getX(i) * scale; data[at++] = color.getY(i) * scale; data[at++] = color.getZ(i) * scale;
+            data[at++] = color.itemSize === 4 ? color.array[i * 4 + 3]! * scale : 1;
+        }
+        if (tangent) {
+            data[at++] = tangent.getX(i); data[at++] = tangent.getY(i); data[at++] = tangent.getZ(i);
+            data[at++] = tangent.itemSize === 4 ? tangent.array[i * 4 + 3]! : 1;
+        }
+    }
+    return { mask, data };
+}
+
 function concatFloats(parts: readonly Float32Array[]): Float32Array {
+    if (parts.length === 1) return parts[0]!;
     const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
     let at = 0;
     for (const p of parts) { out.set(p, at); at += p.length; }
@@ -136,10 +163,10 @@ export class VirtualGeometry {
 
     /**
      * Builds the meshes you already have (an imported glTF, generated geometry) into a container and opens it; this is how authored content gets
-     * the cluster hierarchy, the streaming and the culling of virtual geometry. Each geometry needs `position` (float3) and an index; `normal` and `uv`
+     * the cluster hierarchy, the streaming and the culling of virtual geometry. Each geometry needs `position` (float3), with optional triangle indices; `normal` and `uv`
      * are retained per mesh. Missing normals are computed and missing raster UVs are zero. UV0 must be a finite pair in the binary16 range [-65504, 65504]. Mesh `i` of the container is `geometries[i]`.
      * Ray meshes retain a snapshot of each source attribute, including uv1, color, tangent and project attributes, in this bake session.
-     * Simplified ray proxies copy each attribute through the simplifier's original-vertex mapping. NVG1 files still store UV0 only, without this snapshot.
+     * Simplified ray proxies copy each attribute through the simplifier's original-vertex mapping. The raster container preserves UV0, UV1, color and tangent, not the full source snapshot.
      * The file name gets a hash of the content, so editing a mesh bakes a new container (the old file stays; delete `.nova/vg` to clean up).
      * `path` must be under `<project>/.nova/`. The ray tracer gets a coarse copy of every mesh.
      *
@@ -162,7 +189,7 @@ export class VirtualGeometry {
             const uv = g.getAttribute("uv");
             if (uv && uv.itemSize !== 2) throw new NovaError("NV-ASSET-0001", `VirtualGeometry.bakeMeshes: geometry ${i} uv needs two components`);
             const index = g.index ? Uint32Array.from(g.index.array as ArrayLike<number>) : Uint32Array.from({ length: count }, (_, k) => k);
-            return { g, count, index, positions: attributeFloats(position, 3), normals: normal ? attributeFloats(normal, 3) : null, uv };
+            return { g, count, index, raster: rasterAttributes(g, count, i), positions: attributeFloats(position, 3), normals: normal ? attributeFloats(normal, 3) : null, uv };
         });
         const positions = concatFloats(parts.map((p) => p.positions));
         // The native upload accepts dense, optional streams. Fill only the missing parts in mixed batches, without editing callers.
@@ -181,8 +208,9 @@ export class VirtualGeometry {
         const indices = new Uint32Array(parts.reduce((n, p) => n + p.index.length, 0));
         let at = 0;
         for (const p of parts) { indices.set(p.index, at); at += p.index.length; }
-        const result = native.vgBakeMeshes(
+        const result = native.vgBakeMeshStreams(
             path, positions, normals, uvs, indices, parts.map((p) => p.count), parts.map((p) => p.index.length), options.compress ?? true, options.threads ?? 0,
+            parts.map((p) => p.raster.mask), concatFloats(parts.map((p) => p.raster.data)),
         );
         if (!result.cached) console.log(`virtual geometry: baked ${result.meshes} meshes, ${(result.triangles! / 1e6).toFixed(2)}M triangles, ${(result.bytes! / 1e6).toFixed(1)} MB in ${result.seconds!.toFixed(1)} s`);
         const geometry = new VirtualGeometry(result.path!);

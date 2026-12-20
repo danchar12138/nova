@@ -174,3 +174,44 @@ TEST_CASE("virtual geometry: reject incomplete streams and unrepresentable UV in
     source.positions.pop_back();
     CHECK(buildVgMesh(source).ok());
 }
+
+TEST_CASE("virtual geometry: optional vertex streams follow the selected vertex at every level") {
+    auto source = makeProceduralMesh("terrain", 27, 16000);
+    REQUIRE(source.ok());
+    auto& mesh = source.value();
+    mesh.attributeMask = kVgUv1 | kVgColor | kVgTangent;
+    for (size_t i = 0; i < mesh.positions.size(); i += 3) {
+        const float x = mesh.positions[i], z = mesh.positions[i + 2];
+        mesh.attributes.insert(mesh.attributes.end(), {z, x, 0.25f, x, 1, 1, 0, 1, z, -1});
+    }
+    const auto built = buildVgMesh(mesh);
+    REQUIRE(built.ok());
+    const auto& data = built.value();
+    REQUIRE(data.mesh.levels > 1);
+    REQUIRE(data.pages.size() > 1);
+    bool match = true;
+    for (const auto& cluster : data.clusters) {
+        const auto& page = data.pages.at(cluster.page);
+        const uint32_t vertices = (cluster.counts >> 8) & 255u, triangles = cluster.counts & 255u;
+        const size_t start = cluster.offset + kVgVertexBytes * vertices + ((3u * triangles + 3u) & ~3u);
+        if (page.size() > kVgPageBytes || cluster.attributes != 7 || start + vertices * 40 > page.size()) {
+            match = false;
+            break;
+        }
+        for (uint32_t i = 0; i < vertices; ++i) {
+            float pos[3];
+            std::memcpy(pos, page.data() + cluster.offset + kVgVertexBytes * i, sizeof(pos));
+            const float expected[] = {pos[2], pos[0], 0.25f, pos[0], 1, 1, 0, 1, pos[2], -1};
+            if (std::memcmp(expected, page.data() + start + i * sizeof(expected), sizeof(expected)) != 0) match = false;
+        }
+    }
+    CHECK(match);
+    mesh.attributes[0] = std::numeric_limits<float>::quiet_NaN();
+    CHECK_FALSE(buildVgMesh(mesh).ok());
+    mesh.attributes[0] = 0;
+    mesh.attributes.pop_back();
+    CHECK_FALSE(buildVgMesh(mesh).ok());
+    mesh.attributeMask = 8;
+    mesh.attributes.clear();
+    CHECK_FALSE(buildVgMesh(mesh).ok());
+}

@@ -2728,6 +2728,42 @@ void fn_vgBakeMeshes(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_vgBakeMeshStreams(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 11) {
+        typeError(c, "vgBakeMeshStreams(path, positions, normals, uvs, indices, vertexCounts, indexCounts, compress, threads, masks, attributes) needs 11 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::string a0{};
+    if (!fromJs(c, args[0], a0, "vgBakeMeshStreams(path)")) return;
+    std::span<const uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "vgBakeMeshStreams(positions)")) return;
+    std::span<const uint8_t> a2{};
+    if (!fromJs(c, args[2], a2, "vgBakeMeshStreams(normals)")) return;
+    std::span<const uint8_t> a3{};
+    if (!fromJs(c, args[3], a3, "vgBakeMeshStreams(uvs)")) return;
+    std::span<const uint8_t> a4{};
+    if (!fromJs(c, args[4], a4, "vgBakeMeshStreams(indices)")) return;
+    std::vector<uint32_t> a5{};
+    if (!fromJs(c, args[5], a5, "vgBakeMeshStreams(vertexCounts)")) return;
+    std::vector<uint32_t> a6{};
+    if (!fromJs(c, args[6], a6, "vgBakeMeshStreams(indexCounts)")) return;
+    bool a7{};
+    if (!fromJs(c, args[7], a7, "vgBakeMeshStreams(compress)")) return;
+    uint32_t a8{};
+    if (!fromJs(c, args[8], a8, "vgBakeMeshStreams(threads)")) return;
+    std::vector<uint32_t> a9{};
+    if (!fromJs(c, args[9], a9, "vgBakeMeshStreams(masks)")) return;
+    std::span<const uint8_t> a10{};
+    if (!fromJs(c, args[10], a10, "vgBakeMeshStreams(attributes)")) return;
+    auto r = api::vgBakeMeshStreams(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 void fn_vgRayRemap(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 3) {
@@ -5272,6 +5308,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "vgBenchLoad"), v8::Function::New(context, fn_vgBenchLoad).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgBakeProcedural"), v8::Function::New(context, fn_vgBakeProcedural).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgBakeMeshes"), v8::Function::New(context, fn_vgBakeMeshes).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgBakeMeshStreams"), v8::Function::New(context, fn_vgBakeMeshStreams).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgRayRemap"), v8::Function::New(context, fn_vgRayRemap).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgRaySource"), v8::Function::New(context, fn_vgRaySource).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgSimplifyMesh"), v8::Function::New(context, fn_vgSimplifyMesh).ToLocalChecked()).Check();

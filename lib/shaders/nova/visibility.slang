@@ -43,16 +43,6 @@ uint2 psMain(VsOut i, uint primitiveId : SV_PrimitiveID, bool frontFace : SV_IsF
     bool facing = (frontFace != mirrored);   // the triangle faces the camera (after mirroring)
     if (!doubleSided && (backSide ? facing : !facing))
         discard;
-    MaterialData m = p.materials[inst.material];
-    if (m.alphaCutoff > 0.0)
-    {
-        float alpha = m.baseColor.a;
-        if (m.tex[kTexBaseColor] != kInvalid)
-        {
-            alpha *= texture2D(m.tex[kTexBaseColor]).Sample(samplerState(m.sampler[kTexBaseColor]), matSlotUv(m, kTexBaseColor, i.uv)).a;
-        }
-        if (alpha < m.alphaCutoff)
-            discard;
-    }
+    if (!matPassesCutout(p.materials[inst.material], i.uv)) discard;
     return uint2(i.instance + 1, primitiveId);
 }

@@ -29,7 +29,7 @@
    scene.add(rocks);
    ```
 
-2. 自己的网格（glTF 导入的、生成的）用 `bakeMeshes`。每个几何要有 `position`（float3），无索引时按顶点顺序组成三角形。`normal`、`uv` 按网格独立保留，缺少时分别计算法线和填零。UV0 必须为有限的二分量数据，范围为 −65504 到 65504。文件名标记光栅数据、分组和压缩选择，改动后会烘焙新文件，旧文件不主动删除：
+2. 自己的网格（glTF 导入的、生成的）用 `bakeMeshes`。`uv1`、`color` 与 `tangent` 可按网格独立选用；见下方扩展属性。每个几何要有 `position`（float3），无索引时按顶点顺序组成三角形。`normal`、`uv` 按网格独立保留，缺少时分别计算法线和填零。UV0 必须为有限的二分量数据，范围为 −65504 到 65504。文件名标记光栅数据、分组和压缩选择，改动后会烘焙新文件，旧文件不主动删除：
 
    ```ts
    import { TorusKnotGeometry } from "nova";
@@ -97,7 +97,7 @@
 
 v3.10 起，bakeMeshes 的内存源快照会把 UV0、UV1、颜色、切线和自定义逐顶点属性带到 referenceMesh 与 rayProxy、rayProxies。调用者之后修改原几何不会改写已烘焙的快照。每个属性的顶点数须与 position 相同，normal 为三个分量。基础容器没有新增预置内容。
 
-光栅容器仍只存 UV0，从磁盘直接 open 也不会恢复上述源快照。简化代理未保证材质缝、轮廓或近似间接光与源网格一致，极低目标可能无法构建代理，v3.10.2 起会明确报错。边界详见 ADR 0113 和 ADR 0115。
+版本 1 的光栅容器只存 UV0，v3.13 可按需写入扩展属性。两种格式从磁盘直接 open 都不会恢复原始光追源快照。简化代理未保证材质缝、轮廓或近似间接光与源网格一致，极低目标可能无法构建代理，v3.10.2 起会明确报错。边界详见 ADR 0113 和 ADR 0115。
 
 ## 运行中改变光追代理
 
@@ -147,3 +147,19 @@ try {
 ```
 
 仅成功页可发布。保留页池到待处理数归零；此时才可切换后端。旧 `vgPoll` 仍返回成功的页槽对，失败时单独抛错，不能在同一调用中丢失成功项。完整复验见 tests/projects/p7-render/tests/virtual-page-failure.test.ts。
+
+## 扩展属性和透明裁切（v3.13）
+
+`VirtualGeometry.bakeMeshes` 自动从项目的 `BufferGeometry` 读取 `uv1`（两个分量）、`color`（RGB 或 RGBA）和 `tangent`（xyz 或 xyzw），各属性须有限。三分量颜色和切线的第四分量补 1，Uint8、Uint16 颜色分别除以 255、65535。未提供扩展属性时保留原始版本 1；提供时按网格写入版本 2，旧引擎需升级才能读。不要把项目自定义属性或完整源快照当作已经存盘。`open` 可用于光栅绘制，完整光追仍需要源数据。
+
+```ts
+// geometry 和 texture 由项目提供。选择第二套坐标前先检查输入；引擎不代拟材质语义。
+if (!geometry.hasAttribute("uv1")) throw new Error("missing authored UV1");
+texture.channel = 1;
+const material = new MeshBasicMaterial({ map: texture });
+material.alphaTest = 0.5; // 项目自己定义裁切阈值，等于阈值时保留
+const container = VirtualGeometry.bakeMeshes(".nova/vg/project.nvg", [geometry]);
+scene.add(new VirtualMesh(container, 0, material));
+```
+
+裁切使用材质不透明度和基础贴图 alpha 的乘积，支持纹理变换。顶点色控制 RGB，不额外乘顶点 alpha。裁切不等于透明混合；虚拟网格仍不进光栅阴影贴图。材质变动后设 `material.needsUpdate = true`。打包时让项目走到每个实际使用的变体（包括是否启用裁切）。`native.vgBakeMeshStreams` 的底层用例见 tests/projects/lib-tests/tests/virtual-raster-streams.test.ts。线性读回和材质槽变化检查见 tests/projects/p7-render/tests/virtual-material-streams.test.ts。

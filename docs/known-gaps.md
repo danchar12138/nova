@@ -272,3 +272,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0118](decisions/0118-virtual-page-delivery.md) 在 v3.12.0 修复短读冒充驻留和粗页不足静默漏绘。CPU 和 DirectStorage 均实测缺页，CPU 同渲染器修复后恢复像素。校验结构范围不等于逐页内容校验；相同长度的数据替换、跨设备及长距离流送仍缺证据。显存超预算只报告，旧文档中的运行中自动缩池和降分辨率说明不适用。
 
 [ADR 0119](decisions/0119-replay-value-evidence.md) 在 v3.12.1 修复回放用调试简写比较导致的假通过。v3.12.0 实测错误尝试能被 `--final` 记作交付；旧归档保留，不能当作新值协议的证据。调度完整不代表交互质量；录入者可能选择不足以覆盖要求的断言，仍需独立任务与真实评审。
+
+[ADR 0120](decisions/0120-virtual-material-streams.md) 在 v3.13.0 为虚拟几何光栅页增加可选 UV1、顶点色和切线，补齐透明裁切，修复材质槽移动后的旧索引。版本 1 文件不补造缺省属性。版本 2 仍不包含原始光追源、任意自定义属性、透明混合和阴影贴图投射；简化层级未专门优化扩展属性误差。体积、页数和压力随项目数据变化，未据小型回归推断规模上限。

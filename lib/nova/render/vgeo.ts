@@ -7,6 +7,7 @@ import { Matrix4 } from "../math";
 import type { Material } from "../scene/material";
 import type { Mesh } from "../scene/mesh";
 import { VirtualGeometry, VirtualMesh } from "../scene/virtualmesh";
+import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 import { INSTANCE_FLOATS, type GpuGeometry, packInstance } from "./gpuscene";
 
 const NO_PAGE = 0xffffffff;
@@ -115,6 +116,8 @@ export class VirtualGeometrySystem {
     private res: Residency | null = null;
     private pipelines: Record<"beginFrame" | "seed" | "prepare" | "traverse" | "finish", ComputePipeline> | null = null;
     private raster: GraphicsPipeline | null = null;
+    private cutoutRaster: GraphicsPipeline | null = null;
+    private cutout = false;
     private clusters: GpuBuffer | null = null;
     private children: GpuBuffer | null = null;
     private pageTable: GpuBuffer | null = null;
@@ -178,10 +181,6 @@ export class VirtualGeometrySystem {
             traverse: createComputePipeline({ file: "nova/vg_cull.slang", entry: "traverse", name: "nova vg traverse" }),
             finish: createComputePipeline({ file: "nova/vg_cull.slang", entry: "finish", name: "nova vg finish" }),
         };
-        this.raster = createGraphicsPipeline({
-            file: "nova/vg_raster.slang", meshEntry: "meshMain", pixelEntry: "psMain", colorFormats: ["rg32uint"], depthFormat: "depth32float",
-            cull: "none", depthTest: true, depthWrite: true, depthCompare: "greater", name: "nova vg raster",
-        });
         const upload = (name: string, data: ArrayBuffer, stride: number): GpuBuffer => {
             const b = createBuffer({ size: Math.max(16, Math.ceil(data.byteLength / stride) * stride), stride, usage: BufferUsage.Storage | BufferUsage.CopyDst, name });
             if (data.byteLength > 0) b.write(data);
@@ -288,10 +287,12 @@ export class VirtualGeometrySystem {
         let total = 0;
         let hash = 2166136261;
         let levels = 0;
+        this.cutout = false;
         const mix = (v: number): void => { hash = Math.imul(hash ^ v, 16777619); };
         for (const m of meshes) {
             total += m.count;
-            mix(m.id); mix(m.worldVersion); mix(m.instanceVersion); mix(m.count); mix(m.meshIndex); mix(m.material.id); mix(m.material.version); mix((m.receiveShadow ? 1 : 0) | (m.receiveLocalShadow ? 2 : 0));
+            if (m.material.alphaTest > 0) this.cutout = true;
+            mix(m.id); mix(m.worldVersion); mix(m.instanceVersion); mix(m.count); mix(m.meshIndex); mix(m.material.id); mix(materialSlot(m.material)); mix(m.material.version); mix((m.receiveShadow ? 1 : 0) | (m.receiveLocalShadow ? 2 : 0));
             levels = Math.max(levels, m.geometry.meshes[m.meshIndex]!.levels);
         }
         const signature = `${hash}:${total}:${meshes.length}`;
@@ -539,8 +540,15 @@ export class VirtualGeometrySystem {
      * them. Two passes: the first against the depth pyramid of the last frame, the second (after the pyramid was rebuilt from what the first drew)
      * for the nodes the first found hidden.
      */
-    run(frameBuffer: GpuBuffer, visibility: GpuTexture, depth: GpuTexture): void {
+    run(frameBuffer: GpuBuffer, visibility: GpuTexture, depth: GpuTexture, materials?: GpuBuffer): void {
         if (!this.active) return;
+        if (this.cutout && !materials) throw new NovaError("NV-RENDER-0003", "virtual cutouts require the scene material buffer");
+        const variant = this.cutout ? "cutoutRaster" : "raster";
+        const raster = this[variant] ??= createGraphicsPipeline({
+            file: "nova/vg_raster.slang", meshEntry: "meshMain", pixelEntry: "psMain", colorFormats: ["rg32uint"], depthFormat: "depth32float",
+            cull: "none", depthTest: true, depthWrite: true, depthCompare: "greater", name: this.cutout ? "nova vg cutout" : "nova vg raster",
+            defines: this.cutout ? [...BUILTIN_MATERIAL_DEFINES] : [],
+        });
         const pl = this.pipelines!;
         const occlusion = this.settings.occlusionCulling;
         const pages = this.res!.state.length;
@@ -563,8 +571,8 @@ export class VirtualGeometrySystem {
             pl.finish.dispatchThreads({ ...base, pass, hzb }, [1]);
         };
         const draw = (pass: number, argsOffset: number): void => {
-            this.raster!.draw(
-                { frame: frameBuffer, instances: this.instances, clusters: this.clusters, pool: this.pool, visible: this.visible, pageTable: this.pageTable, counters: this.counters, pass },
+            raster.draw(
+                { ...(this.cutout ? { materials } : {}), frame: frameBuffer, instances: this.instances, clusters: this.clusters, pool: this.pool, visible: this.visible, pageTable: this.pageTable, counters: this.counters, pass },
                 { targets: [visibility], depth, indirect: { buffer: this.args!, count: 1, offset: argsOffset } },
             );
         };
@@ -620,6 +628,7 @@ export class VirtualGeometrySystem {
         }
         if (this.pipelines) for (const pipeline of Object.values(this.pipelines)) pipeline.dispose();
         this.pipelines = null;
+        this.cutoutRaster?.dispose(); this.cutoutRaster = null;
         this.raster?.dispose(); this.hzbPipeline?.dispose(); this.touchPipeline?.dispose();
         this.raster = this.hzbPipeline = this.touchPipeline = null;
         for (const b of [this.clusters, this.children, this.pageTable, this.pool, this.instances, this.queues, this.hzbTable, this.counters, this.args, this.visible, this.feedback, this.planes, this.table]) b?.dispose();

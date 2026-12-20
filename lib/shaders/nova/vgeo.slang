@@ -20,7 +20,7 @@ struct VgCluster
     uint childStart;
     uint childCount;
     uint mesh;
-    uint reserved;
+    uint reserved;   // version 2: optional attributes, bit 0 UV1, 1 color, 2 tangent
 };
 
 struct VgVertex
@@ -84,6 +84,35 @@ Vertex vgToVertex(VgVertex v)
     return o;
 }
 
+#ifdef NOVA_VG_MATERIAL_STREAMS
+// The 20-byte base vertex and the triangle offsets do not change. Optional streams follow the padded triangles.
+uint vgAttributeAddress(VgCluster cl, uint address, uint index)
+{
+    uint stride = ((cl.reserved & 1u) ? 8u : 0u) + ((cl.reserved & 2u) ? 16u : 0u) + ((cl.reserved & 4u) ? 16u : 0u);
+    return address + vgVertexCount(cl) * kVgVertexBytes + ((vgTriangleCount(cl) * 3u + 3u) & ~3u) + index * stride;
+}
+
+float4 vgVertexUv(ByteAddressBuffer pool, VgCluster cl, uint address, uint index)
+{
+    uint packed = pool.Load(address + index * kVgVertexBytes + 16u);
+    float4 uv = float4(f16tof32(packed & 0xffffu), f16tof32(packed >> 16), 0, 0);
+    if (cl.reserved & 1u) uv.zw = asfloat(pool.Load2(vgAttributeAddress(cl, address, index)));
+    return uv;
+}
+#endif
+
+Vertex vgMaterialVertex(ByteAddressBuffer pool, VgCluster cl, uint address, uint index)
+{
+    Vertex v = vgToVertex(vgLoadVertex(pool, address, index));
+#ifdef NOVA_VG_MATERIAL_STREAMS
+    uint a = vgAttributeAddress(cl, address, index);
+    if (cl.reserved & 1u) { v.uv1 = asfloat(pool.Load2(a)); a += 8u; }
+    if (cl.reserved & 2u) { v.color = asfloat(pool.Load4(a)); a += 16u; }
+    if (cl.reserved & 4u) v.tangent = asfloat(pool.Load4(a));
+#endif
+    return v;
+}
+
 /// Reads the instance record and the three vertices of the triangle a virtual geometry visibility value (x has bit 31 set) points at.
 void vgFetchTriangle(uint tableIndex, uint visX, uint tri, out InstanceData inst, out Vertex v0, out Vertex v1, out Vertex v2)
 {
@@ -99,7 +128,7 @@ void vgFetchTriangle(uint tableIndex, uint visX, uint tri, out InstanceData inst
     uint address = vgClusterAddress(cl, pageTable[cl.page]);
     uint vertexCount = vgVertexCount(cl);
     uint3 idx = vgLoadTriangle(pool, address, vertexCount, tri);
-    v0 = vgToVertex(vgLoadVertex(pool, address, idx.x));
-    v1 = vgToVertex(vgLoadVertex(pool, address, idx.y));
-    v2 = vgToVertex(vgLoadVertex(pool, address, idx.z));
+    v0 = vgMaterialVertex(pool, cl, address, idx.x);
+    v1 = vgMaterialVertex(pool, cl, address, idx.y);
+    v2 = vgMaterialVertex(pool, cl, address, idx.z);
 }

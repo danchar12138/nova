@@ -1700,7 +1700,7 @@ export class Renderer {
                 instanceBuffer: this.cullVisible!, indirect: { buffer: this.cullArgs!, count: this.instanceCount },
             });
         }
-        if (virtual) this.virtualGeometry.run(this.frameBuffer!, this.visibility, this.depth);
+        if (virtual) this.virtualGeometry.run(this.frameBuffer!, this.visibility, this.depth, this.materialBuffer!);
     }
 
     private ensureDfg(): void {

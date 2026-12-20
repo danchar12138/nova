@@ -29,6 +29,11 @@ inline constexpr uint32_t kVgClusterTriangles = 128;
 inline constexpr uint32_t kVgClusterVertices = 128;
 inline constexpr uint32_t kVgPageBytes = 128 * 1024;
 inline constexpr uint32_t kVgVertexBytes = 20;   // float3 position, snorm16x2 octahedral normal, half2 uv
+// NVG1 version 2 appends optional vertex streams after the padded triangle bytes of each cluster.
+inline constexpr uint32_t kVgUv1 = 1u, kVgColor = 2u, kVgTangent = 4u;
+inline constexpr uint32_t vgExtraFloats(uint32_t mask) {
+    return ((mask & kVgUv1) ? 2u : 0u) + ((mask & kVgColor) ? 4u : 0u) + ((mask & kVgTangent) ? 4u : 0u);
+}
 inline constexpr uint32_t kVgNoPage = 0xffffffffu;
 
 /// Cluster flags (high 16 bits of `counts`).
@@ -46,7 +51,7 @@ struct VgCluster {
     uint32_t childStart;  // first entry of `children`: the clusters the producer group consumed
     uint32_t childCount;
     uint32_t mesh;        // container wide mesh index
-    uint32_t reserved;
+    uint32_t attributes;   // zero in format version 1; kVgUv1 | kVgColor | kVgTangent in version 2
 };
 static_assert(sizeof(VgCluster) == 64);
 
@@ -84,6 +89,8 @@ struct VgSource {
     std::vector<float> normals;     // 3 per vertex, or empty
     std::vector<float> uvs;         // 2 per vertex, or empty
     std::vector<uint32_t> indices;  // 3 per triangle
+    uint32_t attributeMask = 0;
+    std::vector<float> attributes;   // interleaved float2 UV1, float4 linear RGBA, float4 tangent; only enabled streams
 };
 
 /// A mesh baked on its own: cluster ids and pages are local (the writer rebases them).

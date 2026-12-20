@@ -11,7 +11,7 @@ namespace nova::asset {
 namespace {
 
 constexpr uint32_t kMagic = 0x3147564e;   // "NVG1"
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 1, kAttributeVersion = 2;
 constexpr uint64_t kHeaderBytes = 256;
 
 struct Header {
@@ -43,6 +43,7 @@ bool readVector(std::ifstream& in, std::vector<T>& v, size_t count) {
 struct VgWriter::Impl {
     std::filesystem::path path;
     bool compress = false;
+    bool attributes = false;
     std::ofstream out;
     std::mutex mutex;
     std::vector<VgMesh> meshes;
@@ -95,6 +96,7 @@ Result<uint32_t> VgWriter::add(VgBuiltMesh&& mesh) {
         c.page += pageBase;
         c.childStart += childBase;
         c.mesh = meshIndex;
+        if (c.attributes) impl_->attributes = true;
         impl_->clusters.push_back(c);
     }
     for (uint32_t c : mesh.children) impl_->children.push_back(c + clusterBase);
@@ -130,6 +132,7 @@ Result<void> VgWriter::finish() {
     std::lock_guard lock(impl_->mutex);
     if (impl_->failed) return makeError(err::IO_1, "cannot write " + impl_->path.string());
     Header h;
+    if (impl_->attributes) h.version = kAttributeVersion;
     h.meshCount = static_cast<uint32_t>(impl_->meshes.size());
     h.clusterCount = static_cast<uint32_t>(impl_->clusters.size());
     h.childCount = static_cast<uint32_t>(impl_->children.size());
@@ -154,7 +157,7 @@ Result<std::shared_ptr<VgContainer>> VgContainer::open(const std::filesystem::pa
     if (!in) return makeError(err::IO_1, "cannot open " + path.string());
     Header h;
     in.read(reinterpret_cast<char*>(&h), sizeof(h));
-    if (!in || h.magic != kMagic || h.version != kVersion) return makeError(err::ASSET_3, path.string() + " is not a virtual geometry container (NVG1)");
+    if (!in || h.magic != kMagic || (h.version != kVersion && h.version != kAttributeVersion)) return makeError(err::ASSET_3, path.string() + " is not a virtual geometry container (NVG1)");
     in.seekg(0, std::ios::end);
     const auto length = in.tellg();
     const uint64_t tableBytes = uint64_t(h.meshCount) * sizeof(VgMesh) + uint64_t(h.clusterCount) * sizeof(VgCluster) +
@@ -181,9 +184,12 @@ Result<std::shared_ptr<VgContainer>> VgContainer::open(const std::filesystem::pa
     }
     for (const auto& cluster : c->clusters_) {
         const uint32_t triangles = cluster.counts & 255u, vertices = (cluster.counts >> 8) & 255u;
-        if (cluster.mesh >= h.meshCount || cluster.page >= h.pageCount || uint64_t(cluster.childStart) + cluster.childCount > h.childCount ||
+        const uint32_t mask = cluster.attributes;
+        const uint32_t payload = vertices * (kVgVertexBytes + 4u * vgExtraFloats(mask)) + ((triangles * 3u + 3u) & ~3u);
+        if ((mask && h.version == kVersion) || (mask & ~(kVgUv1 | kVgColor | kVgTangent)) || (cluster.offset & 3u) ||
+            cluster.mesh >= h.meshCount || cluster.page >= h.pageCount || uint64_t(cluster.childStart) + cluster.childCount > h.childCount ||
             !vertices || vertices > kVgClusterVertices || !triangles || triangles > kVgClusterTriangles ||
-            uint64_t(cluster.offset) + vertices * kVgVertexBytes + triangles * 3 > c->pages_[cluster.page].rawBytes)
+            uint64_t(cluster.offset) + payload > c->pages_[cluster.page].rawBytes)
             return makeError(err::ASSET_3, "invalid NVG1 cluster range in " + path.string());
     }
     for (uint32_t child : c->children_) {

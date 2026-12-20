@@ -272,12 +272,26 @@ Result<VgBakeResult> vgBakeProcedural(const std::string& path, const std::vector
 Result<VgBakeResult> vgBakeMeshes(const std::string& path, std::span<const uint8_t> positions, std::span<const uint8_t> normals, std::span<const uint8_t> uvs,
                                   std::span<const uint8_t> indices, const std::vector<uint32_t>& vertexCounts, const std::vector<uint32_t>& indexCounts,
                                   bool compress, uint32_t threads) {
+    return vgBakeMeshStreams(path, positions, normals, uvs, indices, vertexCounts, indexCounts, compress, threads, {}, {});
+}
+
+Result<VgBakeResult> vgBakeMeshStreams(const std::string& path, std::span<const uint8_t> positions, std::span<const uint8_t> normals,
+                                      std::span<const uint8_t> uvs, std::span<const uint8_t> indices, const std::vector<uint32_t>& vertexCounts,
+                                      const std::vector<uint32_t>& indexCounts, bool compress, uint32_t threads,
+                                      const std::vector<uint32_t>& masks, std::span<const uint8_t> attributes) {
     const HostServices* s = bindingContext().services;
     fs::path out = projectPath(path);
     const bool inUserDir = s && !s->userDir.empty() && out.generic_string().rfind(s->userDir.generic_string(), 0) == 0;
     if (!s || (!inUserDir && out.generic_string().find("/.nova/") == std::string::npos))
         return makeError(err::ASSET_2, "virtual geometry containers are written under <project>/.nova/ (got '" + path + "')");
     if (vertexCounts.size() != indexCounts.size() || vertexCounts.empty()) return makeError(err::ASSET_1, "vgBakeMeshes: vertexCounts and indexCounts need one element per mesh");
+    if (!masks.empty() && masks.size() != vertexCounts.size()) return makeError(err::ASSET_1, "vgBakeMeshStreams: need one mask per mesh");
+    std::vector<uint64_t> attributeStart(masks.size() + 1, 0);
+    for (size_t i = 0; i < masks.size(); ++i) {
+        if (masks[i] & ~(asset::kVgUv1 | asset::kVgColor | asset::kVgTangent)) return makeError(err::ASSET_1, "vgBakeMeshStreams: unknown attribute mask");
+        attributeStart[i + 1] = attributeStart[i] + uint64_t(vertexCounts[i]) * asset::vgExtraFloats(masks[i]) * sizeof(float);
+    }
+    if (attributeStart.back() != attributes.size()) return makeError(err::ASSET_1, "vgBakeMeshStreams: attribute size does not match vertex layout");
     uint64_t totalVertices = 0, totalIndices = 0;
     for (size_t i = 0; i < vertexCounts.size(); ++i) {
         totalVertices += vertexCounts[i];
@@ -297,6 +311,11 @@ Result<VgBakeResult> vgBakeMeshes(const std::string& path, std::span<const uint8
         key.number(vertexCounts[i]);
         key.number(indexCounts[i]);
     }
+    if (!attributes.empty()) {
+        key.number(2);   // NVG1 format version for extended clusters
+        for (uint32_t mask : masks) key.number(mask);
+        key.bytes(attributes);
+    }
     out = key.file(out, compress, false);
     std::vector<uint64_t> vertexStart(vertexCounts.size() + 1, 0), indexStart(vertexCounts.size() + 1, 0);
     for (size_t i = 0; i < vertexCounts.size(); ++i) {
@@ -310,6 +329,12 @@ Result<VgBakeResult> vgBakeMeshes(const std::string& path, std::span<const uint8
         std::memcpy(src.positions.data(), positions.data() + v0 * 12, vn * 12);
         if (!normals.empty()) { src.normals.resize(vn * 3); std::memcpy(src.normals.data(), normals.data() + v0 * 12, vn * 12); }
         if (!uvs.empty()) { src.uvs.resize(vn * 2); std::memcpy(src.uvs.data(), uvs.data() + v0 * 8, vn * 8); }
+        if (!masks.empty() && masks[i]) {
+            src.attributeMask = masks[i];
+            const size_t count = attributeStart[i + 1] - attributeStart[i];
+            src.attributes.resize(count / sizeof(float));
+            if (count) std::memcpy(src.attributes.data(), attributes.data() + attributeStart[i], count);
+        }
         src.indices.resize(in);
         std::memcpy(src.indices.data(), indices.data() + i0 * 4, in * 4);
         for (uint32_t index : src.indices)

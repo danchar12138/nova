@@ -9,7 +9,7 @@ scene.add(new VirtualMesh(geometry, 0, new MeshStandardMaterial(), 100));       
 
 ## 容器（NVG1）
 
-`header(256 B) | 页数据（每页从 4 KB 边界开始）| 表`。表：`VgMesh`（80 B）、`VgCluster`（64 B）、`children`（uint32）、`VgPageEntry`（24 B：文件偏移、存储字节、原始字节、编码 0 原样/1 GDeflate）。页 128 KB，同一个簇组的输入簇一定在同一页（流送单位和遍历单位一致），粗的层级在前，每个网格最前面的 2 页常驻（`pinnedPages`）。顶点 20 B（float3 位置、snorm16×2 八面体法线、half2 uv），三角形索引每个 3 B，簇 ≤ 128 三角形 / ≤ 128 顶点。约 27–36 B/三角形（含所有 LOD 层级，GDeflate 后约 1.5 倍压缩）。
+`header(256 B) | 页数据（每页从 4 KB 边界开始）| 表`。表：`VgMesh`（80 B）、`VgCluster`（64 B）、`children`（uint32）、`VgPageEntry`（24 B：文件偏移、存储字节、原始字节、编码 0 原样/1 GDeflate）。页 128 KB，同一个簇组的输入簇一定在同一页（流送单位和遍历单位一致），粗的层级在前，每个网格最前面的 2 页常驻（`pinnedPages`）。基础顶点 20 B（float3 位置、snorm16×2 八面体法线、half2 uv），三角形索引每个 3 B，簇 ≤ 128 三角形 / ≤ 128 顶点。不含扩展属性时历史测量约 27–36 B/三角形（含所有 LOD 层级，GDeflate 后约 1.5 倍压缩）。
 
 ## 烘焙（ADR 0011：自己的 DAG 构建器）
 
@@ -34,7 +34,7 @@ beginFrame → seed（视锥测试，根簇入队） → 逐层 { prepare, trave
 - **队列**：三段 uint2（A、B、deferred），容量各 2²¹；`visible` 2²¹ 个簇；溢出只置 `stats.overflow`。
 - **光栅**：mesh shader 128 线程，一个 group 一个簇，顶点/三角形直接从页池读；背面剔除在像素着色器里（和普通可见度 pass 一致）；mesh shader 管线没有隐式的 `SV_PrimitiveID`，要由 mesh shader 作为图元属性写出。
 - **深度金字塔**（`vg_hzb.slang`）：半分辨率起，每个纹素是 2×2 里**最远**的深度（反向 z 取最小）；簇组球投影成屏幕矩形，选能用 ≤ 2×2 纹素覆盖的层级，球最近点比这些纹素都远就是被遮挡。
-- **解算**：`EnvData.virtualGeometry`（第 19 个字）指向 5 个字的表（簇、页表、页池、可见表、实例），`resolve.slang` 里 `vgFetchTriangle` 取三角形。切线用屏幕空间导数构造（`handed = 0`）。
+- **解算**：`EnvData.virtualGeometry`（第 19 个字）指向 5 个字的表（簇、页表、页池、可见表、实例），`resolve.slang` 里 `vgFetchTriangle` 取三角形。优先用作者切线，缺失时用屏幕空间导数构造（`handed = 0`）。
 
 ## 页流送与显存
 
@@ -57,7 +57,7 @@ beginFrame → seed（视锥测试，根簇入队） → 逐层 { prepare, trave
 
 简化器输出的 sourceVertices 为每个紧凑顶点的原始 uint32 编号。公共 native.vgSimplifyMesh 的 part 可以选择该数据，旧的 positions、normals 与 indices 仍有效。相同位置的独立顶点不会通过空间查找合并属性。映射保证来源身份，简化的几何与材质外观仍需项目实测。
 
-该能力不更改 NVG1 磁盘格式。其光栅顶点仍仅含 UV0，从文件直接 open 后也没有原始属性快照。详见 ADR 0113。
+该能力不更改 NVG1 磁盘格式。当时的版本 1 光栅顶点仍仅含 UV0，从文件直接 open 后也没有原始属性快照。详见 ADR 0113。
 
 ## v3.10.2 光追更新
 
@@ -65,8 +65,14 @@ beginFrame → seed（视锥测试，根簇入队） → 逐层 { prepare, trave
 
 ## v3.10.3 烘焙身份与属性
 
-缓存名中的 vg3 是生成规则版本，不是磁盘格式版本。两类烘焙都从返回值取得真实路径，旧文件可按原路径直接打开但不用于新烘焙请求的自动命中。过程网格按种类、种子、三角形目标和顺序区分。项目网格按各光栅数据流及每个网格的顶点、索引分界区分。压缩选择参与，线程数不参与。NVG1 仍为每顶点 20 字节，法线和 UV0 按网格保留。half2 舍入修复见 [ADR 0116](../decisions/0116-virtual-bake-identity.md)。
+缓存名中的 vg3 是生成规则版本，不是磁盘格式版本。两类烘焙都从返回值取得真实路径，旧文件可按原路径直接打开但不用于新烘焙请求的自动命中。过程网格按种类、种子、三角形目标和顺序区分。项目网格按各光栅数据流及每个网格的顶点、索引分界区分。压缩选择参与，线程数不参与。NVG1 版本 1 仍为每顶点 20 字节，法线和 UV0 按网格保留。half2 舍入修复见 [ADR 0116](../decisions/0116-virtual-bake-identity.md)。
 
 ## v3.12 页失败与容量
 
 当前提交的网格决定必需粗页集合，旧网格不会永久锁槽。集合超过实际容量时整次拒绝而非静默漏绘。非阻塞模式的在途槽待完成后可再用；阻塞模式先收取已有结果。单个容器只有一条完成队列，旧轮询与新逐页结果接口不可分别交给两个消费者。渲染器丢弃坏页，成功页照常计数，更新统计后才抛出首个错误。详见 [ADR 0118](../decisions/0118-virtual-page-delivery.md)。
+
+## v3.13 可选流（NVG1 版本 2）
+
+文件头魔数、页容量、簇表尺寸与基础顶点寻址不变。扩展文件头的 version 为 2；旧 reader 不会将新布局当成 1。簇记录偏移 60 字节处为掩码；0 代表无额外数据，1、2、4 分别表示 UV1、线性 RGBA、切线 xyzw。三角形索引尾端补齐到 4 字节后按顶点紧密交错存放，顺序为上述掩码顺序，只存存在的字段，分量 float32。各网格可以不同，额外成本每顶点 0–40 字节。旧版和新版可分别打开，缓存在有扩展时才增加布局与值。`vgBakeMeshes` 继续用于原布局。
+
+`NOVA_VG_MATERIAL_STREAMS` 属于公开材质变体集合。可见性管线只在存在裁切材质时需要材料表和 UV 插值；常规绘制不读取透明度。解算和虚拟纹理反馈用同一簇寻址。普通几何可见性、阴影贴图绘制和虚拟几何可见性共用 `matPassesCutout`，未增加虚拟阴影投射支持。详见 [ADR 0120](../decisions/0120-virtual-material-streams.md)。

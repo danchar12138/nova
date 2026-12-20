@@ -37,15 +37,5 @@ VsOut vsMain(uint vertexId : SV_VertexID, uint instance : INSTANCE)
 void psMain(VsOut i)
 {
     InstanceData inst = p.instances[i.instance];
-    MaterialData m = p.materials[inst.material];
-    if (m.alphaCutoff > 0.0)
-    {
-        float alpha = m.baseColor.a;
-        if (m.tex[kTexBaseColor] != kInvalid)
-        {
-            alpha *= texture2D(m.tex[kTexBaseColor]).Sample(samplerState(m.sampler[kTexBaseColor]), matSlotUv(m, kTexBaseColor, i.uv)).a;
-        }
-        if (alpha < m.alphaCutoff)
-            discard;
-    }
+    if (!matPassesCutout(p.materials[inst.material], i.uv)) discard;
 }
