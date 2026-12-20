@@ -8,7 +8,7 @@
 
 ## 前置
 
-- 项目 `nova check` 通过，`nova.json` 里有 `name`（决定 exe 名和文件夹名），最好有 `golden` 段（`--verify` 用它的参数和黄金图）。
+- 项目 `nova check` 通过，`nova.json` 里有 `name`（决定 exe 名和文件夹名），无需提供成品图；项目已有像素回归时可选用 `golden` 参数和自己的基线。
 - Shipping 配置没构建时 `nova package` 会先构建（`nova build --config shipping`）。
 - 不要在 `--soak` 期间重新打包同一个项目（会覆盖正在跑的 exe，坑 90）。
 
@@ -31,8 +31,8 @@ nova package D:/work/mygame --verify
    - `frames`：每次记录运行的帧数（默认 90）；游戏里较晚才出现的东西要更长。
    - **`record` 参数组**：打包时用 Shipping 引擎从源码把游戏跑若干次（默认参数一次，加上 `record` 的每一组，加上 `golden` 的参数/变体），**只有跑到过的着色器管线才进包**。游戏里有"渲染模式/画质/升采样器"开关或"按某键才出现"的效果，就把各种组合写进 `record`（例子：`demos/hero-combat/nova.json` 写了 `mode=raster`、`mode=pt`、`view=autoplay`、`input=replays/showcase.json`）。漏了的组合在包里会报脚本可见的错误 `is not in the packaged shader cache`，不会静默卡顿（坑 85）。
    - `include`/`exclude` 是 fnmatch，相对项目目录。默认不进档案：`.ts`、`.slang`、`.md`、`tsconfig.json`、`golden/`、`tests/`、`.nova/`。
-2. **打包**：`nova package <项目> [--out 目录] [--name 名字] [--frames N] [--no-record] [--verify]`。`--no-record` 复用上次的着色器缓存，**改过 Slang 着色器后不要用**（坑 87）。
-3. **`--verify`**：把包复制到临时目录，PATH 只含系统目录，按 `golden` 的参数运行、截取黄金帧。要求：退出码 0、预热完成、无 `(compiled)` 管线、无 error/fatal 日志、画面与 `golden/default.png` 的 FLIP 在限值内。
+2. **打包**：`nova package <项目> [--out 目录] [--name 名字] [--frames N] [--no-record] [--verify] [--verify-replay 文件]`。`--no-record` 复用上次的着色器缓存，**改过 Slang 着色器后不要用**（坑 87）。
+3. **`--verify`**：把包复制到临时目录，PATH 只含系统目录，按可选 `golden` 参数运行、截图。要求正常退出、有截图、预热完成、无运行时编译、编译器 DLL、错误日志、脚本故障、GPU 指令或验证错误，回放调度完整。有 `golden/default.png` 时还必须成功计算 FLIP 并在限值内。
 4. **包里有什么**（实测 3d 模板，约 250 MB，26 个文件）：`<name>.exe`、`data/game.pak`（脚本、数据、着色器缓存、V8 代码缓存）、`v8*.dll`/`icudtl.dat` 等、`D3D12/D3D12Core.dll`、`sl.*.dll`、`nvngx_dlss*.dll`、`amd_fidelityfx_*.dll`、`dstorage*.dll`、`licenses/THIRD_PARTY.txt`。**不会有** `.ts`/`.slang`/`.pdb`/`slang*.dll`/`dxcompiler.dll`/`d3d12SDKLayers.dll`。包外同级：`<name>.symbols/<name>.pdb`（**不要发给玩家，要自己留存**）、`<name>.package.json`（打包报告）。
 5. **崩溃报告**：包里的游戏崩溃时写 `%LOCALAPPDATA%\<name>\crash\crash-<时间>.txt` 和同名 `.dmp`（minidump，可用 Visual Studio/WinDbg + PDB 打开）。包里没有 PDB，调用栈只有 `模块+偏移`，用保留的符号文件还原：
    ```
@@ -55,7 +55,7 @@ nova package D:/work/mygame --verify
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | `verify.ok:false`，`compiled_pipelines` > 0 | 黄金帧用到了记录运行没走到的管线 | 把对应参数写进 `package.record` 或加大 `package.frames`，重新打包 |
-| 运行包时报 `is not in the packaged shader cache` | 同上，玩家路径上有没记录的组合 | 补 `record` 组合；`--verify` 只覆盖黄金帧（坑 85） |
+| 运行包时报 `is not in the packaged shader cache` | 同上，玩家路径上有没记录的组合 | 补 `record` 组合；普通 `--verify` 不覆盖其他操作（坑 85），另用 `--verify-replay` 复验 |
 | `verify` 的 FLIP 超限 | 打包版画面与基线不同 | 先 `nova test <项目> --golden` 看开发版是否也失败；见 [screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md) |
 | 包里读不到 `.nova/…` 下的数据 | 打包版把 `.nova/`、`saves/` 的读写映射到用户数据目录 | 只读资源别放 `.nova/` 下（坑 84） |
 | 包里 `inspect=`/`ctl=` 报错 | Shipping 没有这些选项 | 调试用开发构建；包里只有 `input=`、`seed=`、`frames=` 等 |
@@ -71,3 +71,14 @@ nova package D:/work/mygame --verify
 - [docs/decisions/0017-p14-packaging.md](../decisions/0017-p14-packaging.md)（偏离：zlib 档案、无加密、无 V8 快照）、[0019-post-1.0-fixes.md](../decisions/0019-post-1.0-fixes.md)（预编译二进制入库、许可提醒）、`third_party/VERSIONS.md`
 - 示例：`demos/*/nova.json`（`package` 段）、`examples/46-quality`（画质预设 `preset=`）
 - 第三方：[streamline](../third-party/streamline.md)、[fidelityfx](../third-party/fidelityfx.md)、[nrd](../third-party/nrd.md)、[agility-sdk](../third-party/agility-sdk.md)、[directstorage](../third-party/directstorage.md)、[v8](../third-party/v8.md)、[dxc](../third-party/dxc.md)、[slang](../third-party/slang.md)、[small-libs](../third-party/small-libs.md)
+
+## 复查实际发行版操作（v3.20.0）
+
+```powershell
+nova package D:/work/mygame --verify-replay tests/press.json --verify-replay tests/release.json
+```
+
+- 文件名由项目选择。用项目内、`.nova` 外的相对路径，格式与 [trial](trial-evidence.md) 的 v1 回放相同。每个文件至少一个事件和一个断言，最后一次检查不早于最后一次操作。不要只测“程序没退出”，应检查用户能观察到的实际状态。可使用项目自己的 `seed`。不需要 `brief.json` 或参考图。
+- 参数可重复，隐含 `--verify`，不与 `--soak` 合用。先做普通启动检查，再逐个从全新临时副本、独立用户目录启动，按回放末帧截取引擎内部图像。使用无窗口路径，不能视作窗口、手柄硬件或其他设备实测。不会向项目补写 `trial` 尝试，不能把发行复验当成首次候选。
+- 回放验证不代替着色器录制。若操作触发了额外变体，项目可在 `package.record` 添加 `["input=tests/press.json"]` 并给足 `--frames`。录制时未执行完输入或检查，即使预览进程退出 0 也会停止打包。验证用的临时输入不注入 `game.pak`；原有文件仍按常规打包规则处理，私有断言建议放在默认排除的 `tests/` 下，检查 `include` 没把它们重新加入。
+- 读取命令最后一行 JSON 的 `verify.smoke_ok` 和按命令顺序的 `verify.replays[]`。逐条核对 `replay_sha256`、`replay_receipt`、`findings`、`screenshot` 与 `capture_sha256`。`shot` 是临时路径；保留的是包外同级 `*.verify.replay-N.png`，重跑同名输出会覆盖，需归档时自行保存。断言或程序检查失败返回 2，其他回放仍会执行。诊断中可能含项目内部信息，不要把报告当成公开盲评包。

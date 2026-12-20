@@ -58,7 +58,7 @@
 | `nova bench <项目> [runs=3] [frames=300] [windowed=1]` | 帧时间分布、各 pass GPU 耗时、显存；`windowed=1` 在真实窗口里运行并报告渲染帧率、显示帧率（帧生成）和 Reflex 延迟 |
 | `nova review <项目> [frames=120] [--strict] [--no-run]` | 观察项目声明和运行实测，区分 `metrics.declared_render` 与 `metrics.renderer`。内置功能、档位、天空或阴影不是完成度标准。启动或运行失败返回 1，环境不足 4；完成检查后 `--strict` 才以警告或错误返回 3。见 `docs/howto/top-quality-and-performance.md` |
 | `nova cook <项目> [资源...] [scale=x]` | 把项目里的 glTF（以及源码里写到的 `bench:` 资源）烘焙进 `.nova/cache`；按内容哈希增量，无改动时只做哈希（约 10 ms）；最后一行 JSON 含每个文件的状态和验证发现 |
-| `nova package <项目> [--verify] [--soak 秒]` | 打包成可发行的文件夹（`data/game.pak`、预编译着色器、V8 代码缓存、图标版本信息、许可声明）；`--verify` 在干净环境里自检；`--soak` 浸泡测试。见 `docs/architecture/package.md` |
+| `nova package <项目> [--verify] [--verify-replay 文件] [--soak 秒]` | 打包成可发行的文件夹（`data/game.pak`、预编译着色器、V8 代码缓存、图标版本信息、许可声明）；`--verify` 在干净环境里自检；可重复 `--verify-replay tests/操作.json` 在发行副本复查项目断言；`--soak` 浸泡测试。见 `docs/architecture/package.md` |
 | `nova crash symbolize <crash-*.txt> --pdb <文件或目录>` | 把打包版本的崩溃报告（模块+偏移）用 PDB 还原成函数名和源码行 |
 | `nova asset gen <生成器> <request.json>` / `nova asset validate <文件\|目录>` | 素材生成（插件协议）与验证报告，见 `docs/architecture/procgen.md` |
 | `nova new [blank] <目录> [--name N]` | 创建空白项目和项目说明，无预制场景或玩法 |

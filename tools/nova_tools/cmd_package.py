@@ -10,12 +10,13 @@ What it does:
   5. copies the runtime DLLs (no compiler, no validation layer, no PDB), sets icon and version information, writes
      licenses/THIRD_PARTY.txt; the PDB goes next to the package (<out>.symbols/) for `nova crash symbolize`.
 Options: --out DIR, --name NAME, --frames N, --no-record (reuse the shader cache of the last recording), --verify (run the finished package
-in a clean copy with no dev tools on PATH and compare its picture with the golden image), --soak SECONDS (long run, writes the result file).
+in a clean copy with no dev tools on PATH and compare its picture with an optional golden image), --verify-replay FILE (also execute a project-authored gameplay replay), --soak SECONDS (long run, writes the result file).
 The last stdout line is the JSON summary.
 """
 import fnmatch
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -41,7 +42,7 @@ LICENSE_DIRS = {"SDL3": "sdl", "NVRHI": "nvrhi", "enkiTS": "enkits", "efsw": "ef
 
 
 def parse(argv):
-    opts = {"merge": [], "also": [], "segment": 600, "result": None, "project": None, "out": None, "name": None, "frames": None, "record": True, "verify": False, "soak": 0, "config": "shipping"}
+    opts = {"replays": [], "merge": [], "also": [], "segment": 600, "result": None, "project": None, "out": None, "name": None, "frames": None, "record": True, "verify": False, "soak": 0, "config": "shipping"}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -55,6 +56,12 @@ def parse(argv):
                 opts[key].append(value)
             else:
                 opts[key] = int(value) if key in ("frames", "soak", "segment") else value
+        elif a == "--verify-replay":
+            i += 1
+            if i == len(argv) or argv[i].startswith("--"):
+                raise ValueError("--verify-replay needs a project-relative JSON file")
+            opts["replays"].append(argv[i])
+            opts["verify"] = True
         elif a == "--no-record":
             opts["record"] = False
         elif a == "--verify":
@@ -67,7 +74,9 @@ def parse(argv):
             raise ValueError(f"unexpected argument {a}")
         i += 1
     if opts["project"] is None:
-        raise ValueError("usage: nova package <project> [--out DIR] [--name NAME] [--frames N] [--no-record] [--verify] [--soak SECONDS]")
+        raise ValueError("usage: nova package <project> [--out DIR] [--name NAME] [--frames N] [--no-record] [--verify] [--verify-replay FILE] [--soak SECONDS]")
+    if opts["replays"] and opts["soak"]:
+        raise ValueError("--verify-replay cannot be combined with --soak")
     return opts
 
 
@@ -183,7 +192,12 @@ def record_runs(project, spec, stage, frames):
         rc, result, out, err = run_exe(exe, ["run", str(project), f"frames={n}", "hot=0", "seed=1", f"run-dir={rec}", *extra], env=env)
         if rc != 0:
             raise RuntimeError(f"recording run {' '.join(extra) or '(default)'} failed (exit {rc}): {(err or out)[-1500:]}")
-        stats.append({"args": extra, "seconds": round(time.time() - started, 1)})
+        row = {"args": extra, "seconds": round(time.time() - started, 1)}
+        if any(arg.startswith("input=") for arg in extra):
+            row["replay"] = checked_dispatch(result or {})
+            if row["replay"] is None or row["replay"]["failed"]:
+                raise RuntimeError(f"incomplete input replay during recording: {extra}, frames={n}; check package.record and --frames")
+        stats.append(row)
     manifest = rec / "shadercache" / "pipelines.txt"
     pipelines = len(manifest.read_text(encoding="utf-8").splitlines()) if manifest.exists() else 0
     return rec / "shadercache", bakes, {"runs": stats, "pipelines": pipelines}
@@ -303,53 +317,119 @@ def clean_env():
     return {"SystemRoot": system_root, "PATH": f"{system_root}\\System32;{system_root}", "TEMP": tempfile.gettempdir(), "TMP": tempfile.gettempdir()}
 
 
-def verify(report, spec):
-    """Copies the package to a clean place and checks that it starts, renders the golden picture and needs no compiler."""
+def checked_dispatch(result):
+    """A zero exit status may describe a preview that ended before its input or checks."""
+    replay = result.get("replay")
+    fields = ("protocol", "events_planned", "events_queued", "checks_planned", "checks", "failed")
+    if (not isinstance(replay, dict) or replay.get("complete") is not True
+            or any(type(replay.get(k)) is not int or replay[k] < 0 for k in fields)
+            or replay["protocol"] != 1 or replay["events_planned"] != replay["events_queued"]
+            or replay["checks_planned"] != replay["checks"] or replay["failed"] > replay["checks"]
+            or not isinstance(replay.get("results"), list) or len(replay["results"]) != replay["checks"]):
+        return None
+    return {k: replay[k] for k in (*fields, "complete")}
+
+
+def verification_inputs(project, files):
+    """Snapshot once, before packaging. Never add the probes to game.pak for verification."""
+    if not files:
+        return []
+    from .cmd_trial import replay_frames
+    probes = []
+    for name in files:
+        path = (project / name).resolve()
+        if (Path(name).anchor or not path.is_relative_to(project) or path.suffix.lower() != ".json"
+                or any(part.casefold() == ".nova" for part in path.relative_to(project).parts)):
+            raise ValueError("--verify-replay needs a project-relative JSON file outside .nova")
+        raw = path.read_bytes()
+        plan = json.loads(raw.decode("utf-8-sig"))
+        frames = replay_frames(plan)
+        json.dumps(plan, allow_nan=False)
+        probes.append((raw, plan, frames))
+    return probes
+
+
+def verify_run(report, args, suffix, probe=None):
+    """One fresh game copy and user directory per run. Keep only the observed capture outside the game."""
     out = Path(report["out"])
-    results = {}
     with tempfile.TemporaryDirectory(prefix="nova-package-verify-") as tmp:
         target = Path(tmp) / "game"
         shutil.copytree(out, target)
         exe = target / Path(report["exe"]).name
-        golden = spec.get("golden") or {}
-        frame = int(golden.get("frame", 30))
         run_dir = Path(tmp) / "user"
+        if probe:
+            raw, plan, frames = probe
+            replay = Path(tmp) / "input.json"
+            replay.write_bytes(raw)
+            args = [f"input={replay}", f"frames={frames}", f"autoshot={frames}"]
         started = time.time()
-        rc, result, text, err = run_exe(exe, ["headless=1", "hot=0", "seed=1", f"autoshot={frame}", f"run-dir={run_dir}", *golden.get("args", [])],
-                                    # the run ends after N frames: NOVA_WARM_WAIT lets the background warm-up of every recorded pipeline finish (and be logged) before the exit
-                                    env={**clean_env(), "NOVA_WARM_WAIT": "1"}, cwd=target)
-        results["exit"] = rc
-        results["seconds"] = round(time.time() - started, 1)
-        results["slang_free"] = not any(p.name.lower().startswith("slang") for p in target.rglob("*.dll"))
-        log_text = ""
+        rc, result, _, err = run_exe(exe, ["headless=1", "hot=0", f"run-dir={run_dir}", *args],
+                                     env={**clean_env(), "NOVA_WARM_WAIT": "1"}, cwd=target)
+        result = result or {}
         logs = sorted(run_dir.glob("logs/run-*.jsonl"))
-        for path in logs:
-            log_text += path.read_text(encoding="utf-8", errors="replace")
-        results["compiled_pipelines"] = log_text.count("(compiled)")
-        results["warm_up"] = "shader warm-up finished" in log_text
-        results["errors"] = log_text.count('"lvl":"error"') + log_text.count('"lvl":"fatal"')
-        shots = [s for s in (result or {}).get("shots", []) if s.endswith(".png")]
-        results["shot"] = shots[0] if shots else ""
-        reference = Path(report["project"]) / "golden" / "default.png"
-        if shots and reference.exists():
-            flip = flip_compare(reference, shots[0], None, REPO, "dev")
-            results["flip_mean"] = flip.get("mean")
-            results["flip_limit"] = float(golden.get("flip_max", 0.01))
-        results["ok"] = (rc == 0 and bool(shots) and results["warm_up"] and results["compiled_pipelines"] == 0 and results["errors"] == 0
-                         and (results.get("flip_mean") is None or results["flip_mean"] <= results["flip_limit"]))
-        if shots:
-            keep = out.parent / f"{report['name']}.verify.png"
-            shutil.copyfile(shots[0], keep)
-            results["screenshot"] = str(keep)
+        text = "".join(path.read_text(encoding="utf-8", errors="replace") for path in logs)
+        shots = [Path(s) for s in result.get("shots", []) if isinstance(s, str) and s.endswith(".png")]
+        shot = shots[-1] if shots else None
+        captured = bool(shot and shot.resolve().is_relative_to(run_dir.resolve()) and shot.is_file() and shot.stat().st_size)
+        compilers = [p.name for p in target.rglob("*") if p.is_file() and p.suffix.lower() == ".dll"
+                     and p.name.lower().startswith(("slang", "dxcompiler", "dxil."))]
+        dispatch = checked_dispatch(result)
+        row = {"exit": rc, "seconds": round(time.time() - started, 1), "frames": result.get("frames"),
+               "slang_free": not any(p.lower().startswith("slang") for p in compilers), "compiler_dlls": sorted(compilers),
+               "compiled_pipelines": text.count("(compiled)"), "warm_up": "shader warm-up finished" in text,
+               "errors": text.count('"lvl":"error"') + text.count('"lvl":"fatal"'), "shot": str(shot) if captured else "",
+               "gpu_command_errors": result.get("gpu_command_errors"), "replay_receipt": dispatch}
+        if captured:
+            keep = out.parent / f"{report['name']}.verify{suffix}.png"
+            shutil.copyfile(shot, keep)
+            row.update(screenshot=str(keep), capture_sha256=hashlib.sha256(keep.read_bytes()).hexdigest())
+        ok = (rc == 0 and result.get("result") == "ok" and result.get("exit") == 0 and captured and not compilers
+              and row["warm_up"] and row["compiled_pipelines"] == row["errors"] == 0 and result.get("script", {}).get("faulted") is False
+              and result.get("validation", {}).get("errors") == 0 and type(row["gpu_command_errors"]) is int and row["gpu_command_errors"] == 0
+              and dispatch is not None and dispatch["failed"] == 0)
+        if probe:
+            from .cmd_trial import diagnostics
+            findings = diagnostics(plan, result, rc, frames, replay.read_bytes() == raw, captured, strict=True)
+            row.update(replay_sha256=hashlib.sha256(raw).hexdigest(), requested_frames=frames, findings=findings,
+                       independent_evaluation=False)
+            ok = ok and not findings
+        if not ok and not result:
+            row["message"] = err[-1000:] or "missing engine summary"
+        row["ok"] = ok
+        return row
+
+
+def verify(report, spec, probes=()):
+    """Clean-copy smoke test, optional project image regression, then all explicitly requested gameplay probes."""
+    golden = spec.get("golden") or {}
+    frame = int(golden.get("frame", 30))
+    results = verify_run(report, ["seed=1", f"autoshot={frame}", *golden.get("args", [])], "")
+    reference = Path(report["project"]) / "golden" / "default.png"
+    if results.get("screenshot") and reference.exists():
+        try:
+            flip = flip_compare(reference, results["screenshot"], None, REPO, "dev")
+            mean = flip.get("mean")
+            limit = float(golden.get("flip_max", 0.01))
+            if (flip.get("result") == "error" or type(mean) not in (int, float) or not math.isfinite(mean) or mean < 0
+                    or not math.isfinite(limit) or limit < 0):
+                raise ValueError(flip.get("message", "invalid FLIP result or limit"))
+            results.update(flip_mean=mean, flip_limit=limit, ok=results["ok"] and mean <= limit)
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+            results.update(flip_error=str(exc), ok=False)
+    if probes:
+        results["smoke_ok"] = results["ok"]
+        results["replays"] = [verify_run(report, [], f".replay-{i}", probe) for i, probe in enumerate(probes, 1)]
+        results["ok"] = results["smoke_ok"] and all(row["ok"] for row in results["replays"])
     return results
 
 
 def main(args):
     try:
         opts = parse(list(args.rest))
-    except ValueError as exc:
+        probes = verification_inputs(opts["project"], opts["replays"])
+    except (ValueError, OSError) as exc:
         log(str(exc))
-        return summary("package", "usage-error", EXIT_USAGE)
+        return summary("package", "usage-error", EXIT_USAGE, message=str(exc))
     if not (opts["project"] / "nova.json").exists():
         log(f"{opts['project']} has no nova.json")
         return summary("package", "usage-error", EXIT_USAGE)
@@ -377,7 +457,10 @@ def main(args):
         return summary("package", "error", EXIT_ERROR, message=str(exc)[-1500:])
     code = 0
     if opts["verify"]:
-        report["verify"] = verify(report, spec)
+        try:
+            report["verify"] = verify(report, spec, probes)
+        except (OSError, RuntimeError, ValueError) as exc:
+            report["verify"] = {"ok": False, "message": str(exc)}
         if not report["verify"]["ok"]:
             code = 2
     return summary("package", "ok" if code == 0 else "verify-failed", code, **report)

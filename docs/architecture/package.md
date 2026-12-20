@@ -3,7 +3,7 @@
 `nova package <项目>` 把项目做成一个**可以直接发给别人的文件夹**：在没有开发工具（编译器、Node、Slang、DXC、调试层）的电脑上双击就能运行。
 
 ```
-python tools\nova.py package <项目> [--out 目录] [--name 名字] [--frames N] [--no-record] [--verify]
+python tools\nova.py package <项目> [--out 目录] [--name 名字] [--frames N] [--no-record] [--verify] [--verify-replay 文件]
 python tools\nova.py package <项目> --soak 7300 [--also <另一个项目>] [--segment 1200]   # 浸泡测试
 python tools\nova.py crash symbolize <crash-*.txt> --pdb <PDB 文件或目录>               # 崩溃报告符号化
 ```
@@ -46,7 +46,7 @@ Shipping 配置：`ctl` 服务器、`inspect=`（V8 Inspector）和 `ctl=` 选�
 5. **V8 代码缓存**：运行一次打好的包（`NOVA_CODE_CACHE_OUT`），把 V8 编译缓存 `main.jscache` 放回档案（启动时不再解析编译脚本）。
 6. 复制运行库、写许可声明、写图标和版本信息（`UpdateResource`），复制 PDB 到包外。
 
-`--verify`：把包复制到临时目录，**PATH 只含系统目录**，运行 nova.json 的 `golden` 参数、截取黄金帧：要求退出码 0、预热完成、没有编译任何管线（日志里没有 `(compiled)`）、没有 error/fatal 日志、画面与 `golden/default.png` 的 FLIP 误差在限值内。
+`--verify`：把包复制到临时目录，**PATH 只含系统目录**，运行 nova.json 的 `golden` 参数、截取黄金帧：要求退出码 0、预热完成、没有编译任何管线（日志里没有 `(compiled)`）、没有 error/fatal 日志、无脚本、验证或 GPU 指令错误及编译器 DLL，调度完整。有项目自己的 `golden/default.png` 才比较 FLIP，无法测量不算通过。另可重复 `--verify-replay` 在各自新副本执行项目自己的操作回放与断言，复用 trial 的调度、类型与结果诊断，见 [ADR 0135](../decisions/0135-release-replay-proof.md)。
 
 ## 档案格式 NPK1（`engine/core/src/pak.cpp`，`tools/nova_tools/pak_writer.py`）
 

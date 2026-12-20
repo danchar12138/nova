@@ -9,6 +9,8 @@ python tools/nova.py trial D:/work/mygame --status --replay input.json
 python tools/nova.py trial D:/work/mygame --replay input.json --final
 ```
 
+发行前可用 [`nova package <项目> --verify-replay tests/input.json`](package-and-release.md) 在无编译器副本复查同一回放。按回放摘要比对，不将其写入或替代 `trial` 历史。
+
 运行失败返回 2，运行通过返回 0。`--final` 必须在同一回放已有可运行候选后使用，失败尝试不会记为交付。首次可运行允许断言失败，与首次全部检查通过分开。
 
 `--status` 不启动引擎，也不要求已构建，读取成功返回 0。其 `latest.passed` 和 `latest.delivery` 分别表示最近尝试的本地检查和交付状态。`observation_only` 始终为真，查询本身不能证明执行或质量通过。空历史返回 `empty`。最近失败的 `findings` 包含未通过断言的帧、表达式、预期和实际值，以及提前退出、缺图或输入变化等执行问题。

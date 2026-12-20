@@ -58,7 +58,7 @@ def build_parser():
                        ("review", "find slow or ugly things in a project (static scan + headless run): nova review <project> [frames=120] [--strict]"),
                        ("audit", "dependency and transparency audit of a package: nova audit --package <dir> [--out FILE]"),
                        ("crash", "symbolize a crash report of a packaged game: nova crash symbolize <report.txt> --pdb <file.pdb|dir>"),
-                       ("package", "make a distributable game folder: nova package <project> [--out DIR] [--verify] [--soak SECONDS]"),
+                       ("package", "make a distributable game folder: nova package <project> [--out DIR] [--verify] [--verify-replay FILE] [--soak SECONDS]"),
                        ("asset", "generate and validate assets: nova asset gen <generator> <request.json> | nova asset validate <file|dir>"),
                        ("new", "create an empty project: nova new [blank] <dir> [--name N]")):
         p = sub.add_parser(name, help=text)
