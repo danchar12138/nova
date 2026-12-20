@@ -29,6 +29,27 @@ def validate_capture_provenance(saved, source, capture_hashes, verifier_hashes):
     return saved["base_commit"]
 
 
+def error_distribution(actual, expected, limit):
+    import numpy as np
+
+    actual = np.asarray(actual, dtype=np.float64)
+    expected = np.asarray(expected, dtype=np.float64)
+    if actual.shape != expected.shape or actual.ndim != 3 or actual.shape[2] != 3:
+        raise ValueError("image comparison requires matching HxWx3 RGB arrays")
+    if not np.isfinite(actual).all() or not np.isfinite(expected).all():
+        raise ValueError("image comparison contains non-finite radiance")
+    if not math.isfinite(limit) or limit <= 0:
+        raise ValueError("image comparison limit must be positive and finite")
+    difference = np.abs(actual - expected)
+    return {
+        "max_channel_error": float(difference.max()),
+        "mean_absolute_channel_error": [float(v) for v in difference.mean(axis=(0, 1))],
+        "p99_absolute_error_by_channel": [float(v) for v in np.quantile(difference, 0.99, axis=(0, 1))],
+        "p999_absolute_error_by_channel": [float(v) for v in np.quantile(difference, 0.999, axis=(0, 1))],
+        "pixels_with_channel_error_over_limit": int(np.any(difference > limit, axis=2).sum()),
+        "pixel_count": int(actual.shape[0] * actual.shape[1]),
+    }
+
 def fingerprint():
     h = hashlib.sha256(nova_source_hash().encode("ascii"))
     for path in sorted([PROJECT / "nova.json", *list((PROJECT / "src").glob("*.ts")), *list((PROJECT / "tests").glob("*.ts"))]):
@@ -165,7 +186,7 @@ def main():
             second = np.asarray(rows[view, "independent"]["pixels"]).reshape(64, 64, 3)
             coarse = np.asarray(rows[view, "coarse"]["pixels"]).reshape(64, 64, 3)
             error = np.abs(actual - expected)
-            row = {"view": view, "max_channel_error": float(error.max()), "independent_range_max_error": float(np.abs(second - expected).max()),
+            row = {"view": view, **error_distribution(actual, expected, LIMIT), "independent_range_max_error": float(np.abs(second - expected).max()),
                    "rmse": float(np.sqrt(np.mean(error ** 2))), "coarse_rmse": float(np.sqrt(np.mean((coarse - expected) ** 2))),
                    "mean_channel_error": float(np.abs(actual.mean(axis=(0, 1)) - expected.mean(axis=(0, 1))).max()),
                    "mitsuba_seed_max_difference": float(np.abs(runs[0] - runs[1]).max()), "worst_pixel_channel": list(map(int, np.unravel_index(np.argmax(error), error.shape)))}
