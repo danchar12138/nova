@@ -241,6 +241,14 @@ export interface VgPageLoad {
   slot?: number;
 }
 
+export interface VgPageResult {
+  page?: number;
+  slot?: number;
+  /** empty on success */
+  errorCode?: string;
+  message?: string;
+}
+
 export interface VgBenchResult {
   /** "directstorage" or "cpu" */
   backend?: string;
@@ -913,7 +921,7 @@ export interface Native {
   assetCook(path: string, scale: number, compress: boolean): string;
   /**
    * Picks how pages reach the pool: "auto" (DirectStorage when dstorage.dll and the pool buffer allow it, else the CPU path), "directstorage" or
-   * "cpu". Returns the backend in use. Call before the first vgLoadPages.
+   * "cpu". Returns the backend in use. Call only when no requests are pending.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   vgSetBackend(id: number, backend: string, poolBuffer: number): string;
@@ -972,12 +980,23 @@ export interface Native {
    */
   vgTable(id: number, name: string): ArrayBuffer;
   /**
-   * Starts loading pages (asynchronously) into the slots of the page pool buffer (slot * pageBytes). Completed pages are reported by vgPoll.
+   * Starts loading pages (asynchronously) into the slots of the page pool buffer (slot * pageBytes). Use vgPollResults or vgPoll. Page and slot bounds are checked before submission.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   vgLoadPages(id: number, poolBuffer: number, pages: number[], slots: number[]): void;
   /**
-   * Pages whose data reached the pool since the last call (at most `maxPages`); the upload is recorded into the frame.
+   * Like vgLoadPages but reads on CPU and records the copy in graphics command order, for slots just used by an earlier draw.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgLoadOrdered(id: number, poolBuffer: number, pages: number[], slots: number[]): void;
+  /**
+   * Reports up to `maxPages` completions, including failures. Only records without an errorCode may become resident.
+   * Shares the completion queue with vgPoll; choose one consumer per container. Keep the pool live until pending reaches zero.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  vgPollResults(id: number, maxPages: number): VgPageResult[];
+  /**
+   * Returns up to `maxPages` successes. A failed page throws on its own poll; later pages stay pending.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   vgPoll(id: number, maxPages: number): VgPageLoad[];

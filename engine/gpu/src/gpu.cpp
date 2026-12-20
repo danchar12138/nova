@@ -1091,6 +1091,13 @@ Result<void> Gpu::destroy(Id id) {
     return {};
 }
 
+uint64_t Gpu::bufferBytes(Id id) const {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    auto* b = d.findAs<BufferRes>(id);
+    return b ? b->size : 0;
+}
+
 void* Gpu::nativeBuffer(Id id) const {
     Impl& d = *impl_;
     std::lock_guard lock(d.mutex);

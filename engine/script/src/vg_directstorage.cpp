@@ -42,6 +42,7 @@ struct VgDirect::Impl {
     ComPtr<IDStorageQueue> queue;
     ComPtr<IDStorageFile> file;
     ComPtr<ID3D12Fence> fence;
+    ComPtr<IDStorageStatusArray> status;
     uint64_t signalled = 0;
     std::vector<uint32_t> open;   // tags of the requests queued since the last submit
     struct Batch {
@@ -78,13 +79,14 @@ std::unique_ptr<VgDirect> VgDirect::create(ID3D12Device* device, const std::file
     qd.Name = "nova virtual geometry";
     qd.Device = device;
     if (FAILED(f->CreateQueue(&qd, IID_PPV_ARGS(i.queue.GetAddressOf())))) return nullptr;
+    if (FAILED(f->CreateStatusArray(kStatusSlots, qd.Name, IID_PPV_ARGS(i.status.GetAddressOf())))) return nullptr;
     if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(i.fence.GetAddressOf())))) return nullptr;
     return d;
 }
 
 bool VgDirect::enqueue(const asset::VgPageEntry& entry, ID3D12Resource* pool, uint64_t destOffset, uint32_t tag) {
     Impl& i = *impl_;
-    if (i.inflight + i.open.size() >= 8000) return false;
+    if (i.batches.size() >= kStatusSlots || i.inflight + i.open.size() >= 8000) return false;
     DSTORAGE_REQUEST r{};
     r.Options.SourceType = DSTORAGE_REQUEST_SOURCE_FILE;
     r.Options.DestinationType = DSTORAGE_REQUEST_DESTINATION_BUFFER;
@@ -111,6 +113,7 @@ void VgDirect::submit() {
     Impl& i = *impl_;
     if (i.open.empty()) return;
     const uint64_t value = ++i.signalled;
+    i.queue->EnqueueStatus(i.status.Get(), static_cast<uint32_t>(value % kStatusSlots));
     i.queue->EnqueueSignal(i.fence.Get(), value);
     i.queue->Submit();
     i.inflight += static_cast<uint32_t>(i.open.size());
@@ -123,12 +126,14 @@ void VgDirect::poll(std::vector<Done>& done) {
     if (i.batches.empty()) return;
     const uint64_t completed = i.fence->GetCompletedValue();
     while (!i.batches.empty() && i.batches.front().value <= completed) {
-        bool ok = true;
-        DSTORAGE_ERROR_RECORD record{};
-        i.queue->RetrieveErrorRecord(&record);
-        if (FAILED(record.FirstFailure.HResult)) {
-            ok = false;
-            log::warn(err::IO_1, "asset", "DirectStorage request failed: 0x{:08x}", static_cast<uint32_t>(record.FirstFailure.HResult));
+        // A queue-wide error record cannot attribute a failure to one of several completed batches.
+        const HRESULT hr = i.status->GetHResult(static_cast<uint32_t>(i.batches.front().value % kStatusSlots));
+        if (hr == E_PENDING) break;
+        const bool ok = SUCCEEDED(hr);
+        if (!ok) {
+            DSTORAGE_ERROR_RECORD record{};
+            i.queue->RetrieveErrorRecord(&record);
+            log::warn(err::IO_1, "asset", "DirectStorage batch failed: 0x{:08x}", static_cast<uint32_t>(hr));
         }
         for (uint32_t tag : i.batches.front().tags) done.push_back({tag, ok});
         i.inflight -= static_cast<uint32_t>(i.batches.front().tags.size());

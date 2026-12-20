@@ -46,11 +46,12 @@
    | `poolMB` | 0 | 页池大小（MB），0 = 显存预算 − 当前使用 − 1 GB 余量，上限 4 GB − 128 KB 和容器大小 |
    | `backend` | `"auto"` | `"auto"｜"directstorage"｜"cpu"`，nova.json 键 `render.vgBackend` |
    | `maxLoadsPerFrame` / `maxPending` | 32 / 64 | 每帧开始和在途的页加载数，别调大（pitfalls 54） |
-   | `evictAfterFrames` | 8 | 页多少帧不用后可被淘汰 |
+   | `maxUploadsPerFrame` | 96 | 非阻塞时每帧处理的完成记录上限，含失败和 DirectStorage；0 暂停消费 |
+   | `evictAfterFrames` | 8 | 细节请求的淘汰等待帧数。当前网格必需粗页可优先复用非必需页 |
    | `blocking` | false | 每帧等所有请求的页，用于确定性截图和黄金图（示例 31）；很慢 |
    | `occlusionCulling` | true | 两遍 HZB 遮挡剔除 |
 
-4. 显存预算：nova.json `"render": { "vramBudget": 6144 }`（MB；0 或不写 = OS 允许的 80%），脚本 `renderer.vramBudget = 6144`。每 16 帧查询 DXGI；超出时**先缩小页池**（画面短暂退回较粗的层级），不够再把渲染分辨率每步乘 0.85（不低于 0.35），余量回到预算的 80% 以下后恢复。`renderer.frameBudget > 0` 时不做降分辨率这一步。读数：`renderer.videoMemory`（`usageMB`、`budgetMB`、`degraded`）。
+4. 显存预算：nova.json `"render": { "vramBudget": 6144 }`（MB；0 或不写 = OS 允许的 80%），脚本 `renderer.vramBudget = 6144`。每 16 帧查询 DXGI；仅用于初始页池估算，运行中超预算会报告 `NV-RENDER-0005`，不自动缩池、降分辨率或改档。`renderer.videoMemory.degraded` 是表示超预算的历史字段。需跨机器比较时，显式设定相同 `poolMB`、`errorPixels` 和采样条件，记录实际驻留与失败。
 5. 世界很大时用 `WorldPartition` 分块加载（每帧加载预算 `budgetMs` 2 ms），用法见基准场景 `bench/scenes/world-stream`。
 
 ## 怎么确认成功
@@ -58,7 +59,7 @@
 - 烘焙日志：`virtual geometry: baked 3 meshes, 2.3M triangles, ... MB in ... s`（已存在时没有这行）。示例 31 还打印 `container: N meshes, P pages, ...`。
 - `renderer.virtualGeometry.stats`（读回晚两帧）：`clusters`、`triangles` 大于 0；`backend` 是 `"directstorage"` 或 `"cpu"`；镜头停下后 `stableFrames` 持续增长、`pendingLoads` 归零说明流送稳定；`blocked` 持续为大数说明想要的页没进来；`overflow` 应为 false。
 - `nova ctl eval code="JSON.stringify(__novaRenderer.virtualGeometry.stats)"`，以及 `__novaRenderer.videoMemory`。
-- 池缩小时日志：`virtual geometry: the page pool shrank from A MB to B MB (video memory budget)`；池小于容器时：`... MB of pages stream through a ... MB pool`。
+- 调用者显式缩池时日志：`virtual geometry: the page pool shrank from A MB to B MB (video memory budget)`；池小于容器时：`... MB of pages stream through a ... MB pool`。
 - 压测：`python tools/nova.py bench bench/scenes/vram-pressure runs=1 frames=1500 windowed=1 upscaler=dlss quality=quality`（场景注释里的命令）。
 
 ## 当前的限制（以代码为准）
@@ -75,7 +76,9 @@
 | `NV-ASSET-0002` | 容器路径不在 `.nova/` 下 | 改成 `.nova/vg/x.nvg` |
 | `NV-RENDER-0003` | 用了第二个容器，或网格序号越界 | 合并成一个容器；序号小于 `geo.meshCount` |
 | `NV-ASSET-0001` | `bakeMeshes` 的几何没有 `position` 或为空数组 | 检查几何 |
-| 模型在 hybrid/pt 里没有阴影、反射 | 用 `open` 打开（无代理），或在光栅模式 | 改用 `bake`/`bakeMeshes`，或接受限制 |
+| `NV-RENDER-0003` 提示缺少光追源 | 用 `open` 打开，只有光栅页 | 需要追踪时从项目原始输入 `bake`/`bakeMeshes` |
+| `NV-RENDER-0003` 提示 coarse pages | 同时提交的网格所需粗页超过池容量 | 启动前明确分配足够 `poolMB`，或由项目分批提交 |
+| `NV-IO-0001` / `NV-ASSET-0003` | 页短读、读取失败、解压失败或表范围异常 | 查看页号、槽号和 `stats.pagesFailed`；同布局原文件恢复后重新渲染，布局改变时重新打开 |
 | 画面很粗不变细 | 页池太小、`backend` 慢、`blocked` 大 | 调 `poolMB`，看 `stats.pendingLoads`；DirectStorage 约 9 GB/s，CPU 约 0.7 GB/s |
 | 显存预算告警或细页未就绪 | 显存压力或流送未完成，不代表档位改变 | 记录 `videoMemory` 和页池统计；对照测试显式固定 `poolMB` 并检查驻留 |
 | 设备被移除，DRED 停在操作类型 36 | DirectStorage GDeflate 间歇挂起 | `"vgBackend": "cpu"`，见 gpu-device-removed-and-validation.md |
@@ -122,3 +125,25 @@ const u = Float32Array.from(original, (i) => uv[2 * i]); // 同一映射适用�
 ```
 
 位置为米，目标为三角形数而非精确保证。单项读取仍可用。回归见 tests/projects/lib-tests/tests/virtual-ray-sources.test.ts。
+
+## 自定义页流送（v3.12）
+
+普通项目让渲染器管理页池即可。独立实现可用下面的原生接口；一个容器只配一个消费方。不要同时轮询渲染器使用的容器。页与槽从 0 编号，槽长为 `geo.pageBytes` 字节。以下为测试式阻塞读，实时项目应在每帧轮询一批。
+
+```ts
+import { native } from "nova-native";
+import { BufferUsage, createBuffer } from "nova";
+const pool = createBuffer({ size: geo.pageBytes, usage: BufferUsage.Storage | BufferUsage.CopyDst });
+try {
+    native.vgSetBackend(geo.id, "cpu", pool.id);
+    native.vgLoadOrdered(geo.id, pool.id, [0], [0]); // 复用刚用过的槽，上传按图形命令排序
+    while (native.vgPending(geo.id)) {
+        for (const row of native.vgPollResults(geo.id, 1)) {
+            if (row.errorCode) console.warn(row.errorCode, row.message);
+            else console.log("page", row.page, "slot", row.slot);
+        }
+    }
+} finally { pool.dispose(); }
+```
+
+仅成功页可发布。保留页池到待处理数归零；此时才可切换后端。旧 `vgPoll` 仍返回成功的页槽对，失败时单独抛错，不能在同一调用中丢失成功项。完整复验见 tests/projects/p7-render/tests/virtual-page-failure.test.ts。

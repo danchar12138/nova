@@ -30,6 +30,7 @@ struct ReadyPage {
     uint32_t page, slot;
     uint64_t pool;
     std::vector<uint8_t> data;
+    Error failure{};
 };
 
 struct Loader {
@@ -44,6 +45,7 @@ struct Loader {
     std::deque<ReadyPage> ready;
     std::vector<std::thread> workers;
     std::atomic<uint32_t> pending{0};
+    uint64_t pendingPool = 0;
     bool stop = false;
 
     // DirectStorage path (script thread only): requests go to the DirectStorage queue, which writes into the pool itself.
@@ -81,7 +83,7 @@ struct Loader {
             }
             ReadyPage p{r.page, r.slot, r.pool, std::vector<uint8_t>(asset::kVgPageBytes)};
             auto ok = container->readPage(r.page, p.data.data());
-            if (!ok) std::fill(p.data.begin(), p.data.end(), uint8_t(0));
+            if (!ok) p.failure = ok.error();
             std::lock_guard lock(mutex);
             ready.push_back(std::move(p));
         }
@@ -403,12 +405,24 @@ Result<std::vector<uint8_t>> vgTable(uint32_t id, const std::string& name) {
     return makeError(err::ASSET_1, "unknown virtual geometry table '" + name + "'");
 }
 
-Result<void> vgLoadPages(uint32_t id, uint64_t poolBuffer, const std::vector<uint32_t>& pages, const std::vector<uint32_t>& slots) {
+namespace {
+
+Result<void> loadPages(uint32_t id, uint64_t poolBuffer, const std::vector<uint32_t>& pages, const std::vector<uint32_t>& slots, bool ordered) {
     Loader* l = find(id);
     if (!l) return makeError(err::HANDLE_1, "virtual geometry container was closed or never opened");
     if (pages.size() != slots.size()) return makeError(err::ASSET_1, "vgLoadPages: pages and slots need the same length");
+    if (pages.empty()) return {};
+    gpu::Gpu* g = bindingContext().services ? bindingContext().services->gpu : nullptr;
+    const uint64_t bytes = g ? g->bufferBytes(poolBuffer) : 0;
+    if (!bytes) return makeError(err::HANDLE_1, "vgLoadPages: a live GPU page pool is required");
+    if (l->pending && l->pendingPool != poolBuffer) return makeError(err::ASSET_1, "vgLoadPages: another pool has pending requests");
+    for (size_t i = 0; i < pages.size(); ++i) {
+        if (pages[i] >= l->container->pages().size()) return makeError(err::ASSET_3, std::format("vgLoadPages: page {} out of range", pages[i]));
+        if (slots[i] >= bytes / asset::kVgPageBytes) return makeError(err::ASSET_1, std::format("vgLoadPages: slot {} outside pool", slots[i]));
+    }
+    l->pendingPool = poolBuffer;
     l->pending += static_cast<uint32_t>(pages.size());
-    if (l->direct && l->poolId == poolBuffer) {
+    if (!ordered && l->direct && l->poolId == poolBuffer) {
         for (size_t i = 0; i < pages.size(); ++i) l->backlog.push_back({pages[i], slots[i], poolBuffer});
         feedDirect(*l);
         return {};
@@ -421,51 +435,87 @@ Result<void> vgLoadPages(uint32_t id, uint64_t poolBuffer, const std::vector<uin
     return {};
 }
 
-Result<std::vector<VgPageLoad>> vgPoll(uint32_t id, uint32_t maxPages) {
+Result<std::vector<VgPageResult>> pollPages(uint32_t id, uint32_t maxPages, bool throwOnFailure) {
     Loader* l = find(id);
     if (!l) return makeError(err::HANDLE_1, "virtual geometry container was closed or never opened");
+    std::vector<VgPageResult> done;
+    if (!maxPages || !l->pending) return done;
     gpu::Gpu* g = bindingContext().services ? bindingContext().services->gpu : nullptr;
-    std::vector<VgPageLoad> done;
+    const bool live = g && g->bufferBytes(l->pendingPool);
+    std::vector<VgDirect::Done> finished;
+    if (l->direct) l->direct->poll(finished);
     std::vector<ReadyPage> take;
     {
         std::lock_guard lock(l->mutex);
-        while (!l->ready.empty() && take.size() < maxPages) {
-            take.push_back(std::move(l->ready.front()));
-            l->ready.pop_front();
-        }
-    }
-    if (l->direct) {
-        std::vector<VgDirect::Done> finished;
-        l->direct->poll(finished);
         for (const VgDirect::Done& f : finished) {
             const Loader::DirectTag t = l->tags[f.tag];
             l->freeTags.push_back(f.tag);
-            if (f.ok) {
-                done.push_back({t.page, t.slot});
-            } else {
-                // The read failed: take the CPU path for this page.
-                std::lock_guard lock(l->mutex);
-                l->queue.push_back({t.page, t.slot, l->poolId});
-                l->wake.notify_all();
-            }
+            if (f.ok) l->ready.push_back({t.page, t.slot, l->poolId, {}});
+            else l->queue.push_back({t.page, t.slot, l->poolId});   // retry the same bytes on CPU
         }
-        feedDirect(*l);
+        while (!live && !l->backlog.empty()) {
+            const auto& r = l->backlog.front();
+            l->ready.push_back({r.page, r.slot, r.pool, {}});
+            l->backlog.pop_front();
+        }
+        while (!l->ready.empty() && take.size() < maxPages) {
+            ReadyPage& p = l->ready.front();
+            if (!live) p.failure = makeError(err::HANDLE_1, "page pool disposed before completion");
+            // A legacy poll must not consume successes and then throw away their results.
+            const bool stop = throwOnFailure && p.failure.code;
+            if (stop && !take.empty()) break;
+            take.push_back(std::move(p));
+            l->ready.pop_front();
+            if (stop) break;
+        }
     }
-    if (!take.empty()) l->wake.notify_all();
+    if (l->direct && live) feedDirect(*l);
+    if (!finished.empty() || !take.empty()) l->wake.notify_all();
+    l->pending -= static_cast<uint32_t>(take.size());
+    done.reserve(take.size());
     for (ReadyPage& p : take) {
-        done.push_back({p.page, p.slot});
-        if (g) g->record(gpu::CmdWriteBuffer{p.pool, static_cast<uint64_t>(p.slot) * asset::kVgPageBytes, std::move(p.data)});
+        if (p.failure.code) {
+            auto message = std::format("virtual geometry page {} (slot {}): {}", p.page, p.slot, p.failure.message);
+            if (throwOnFailure) return makeError(*p.failure.code, std::move(message));
+            done.push_back({p.page, p.slot, p.failure.code->str(), std::move(message)});
+        } else {
+            if (!p.data.empty()) g->record(gpu::CmdWriteBuffer{p.pool, static_cast<uint64_t>(p.slot) * asset::kVgPageBytes, std::move(p.data)});
+            done.push_back({p.page, p.slot, {}, {}});
+        }
     }
-    l->pending -= static_cast<uint32_t>(done.size());
+    return done;
+}
+
+}  // namespace
+
+Result<void> vgLoadPages(uint32_t id, uint64_t poolBuffer, const std::vector<uint32_t>& pages, const std::vector<uint32_t>& slots) {
+    return loadPages(id, poolBuffer, pages, slots, false);
+}
+
+Result<void> vgLoadOrdered(uint32_t id, uint64_t poolBuffer, const std::vector<uint32_t>& pages, const std::vector<uint32_t>& slots) {
+    return loadPages(id, poolBuffer, pages, slots, true);
+}
+
+Result<std::vector<VgPageResult>> vgPollResults(uint32_t id, uint32_t maxPages) {
+    return pollPages(id, maxPages, false);
+}
+
+Result<std::vector<VgPageLoad>> vgPoll(uint32_t id, uint32_t maxPages) {
+    auto result = pollPages(id, maxPages, true);
+    if (!result) return result.error();
+    std::vector<VgPageLoad> done;
+    done.reserve(result.value().size());
+    for (const auto& p : result.value()) done.push_back({p.page, p.slot});
     return done;
 }
 
 Result<std::string> vgSetBackend(uint32_t id, const std::string& backend, uint64_t poolBuffer) {
     Loader* l = find(id);
     if (!l) return makeError(err::HANDLE_1, "virtual geometry container was closed or never opened");
+    if (l->pending) return makeError(err::ASSET_1, "vgSetBackend: drain pending page loads first");
     if (backend != "auto" && backend != "cpu" && backend != "directstorage") return makeError(err::ASSET_1, "vgSetBackend: backend is auto, cpu or directstorage");
     gpu::Gpu* g = bindingContext().services ? bindingContext().services->gpu : nullptr;
-    if (backend != "cpu" && l->direct && l->pending == 0 && g && g->nativeBuffer(poolBuffer)) {
+    if (backend != "cpu" && l->direct && g && g->nativeBuffer(poolBuffer)) {
         // Only the pool buffer changed (it was reallocated smaller): keep the queue and the staging memory.
         l->directPool = g->nativeBuffer(poolBuffer);
         l->poolId = poolBuffer;
@@ -501,6 +551,7 @@ Result<VgBenchResult> vgBenchLoad(uint32_t id, uint64_t poolBuffer, uint32_t cou
     if (backend == "directstorage") {
         gpu::Gpu* g = bindingContext().services ? bindingContext().services->gpu : nullptr;
         void* resource = g ? g->nativeBuffer(poolBuffer) : nullptr;
+        if (g && poolSlots > g->bufferBytes(poolBuffer) / asset::kVgPageBytes) return makeError(err::ASSET_1, "vgBenchLoad: slots exceed pool");
         auto direct = (g && g->rhiDevice() && resource) ? VgDirect::create(g->rhiDevice()->native(), l->container->path()) : nullptr;
         if (!direct) return makeError(err::ASSET_1, "DirectStorage is not available (dstorage.dll missing or no GPU device)");
         uint32_t queued = 0, finished = 0;

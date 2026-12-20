@@ -654,6 +654,33 @@ v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgPageLoad& v) {
     return obj;
 }
 
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgPageResult& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"page", "slot", "errorCode", "message"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "page")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.page, what + ".page")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "slot")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.slot, what + ".slot")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "errorCode")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.errorCode, what + ".errorCode")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "message")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.message, what + ".message")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgPageResult& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "page", toJs(c, v.page));
+    setField(c, obj, "slot", toJs(c, v.slot));
+    setField(c, obj, "errorCode", toJs(c, v.errorCode));
+    setField(c, obj, "message", toJs(c, v.message));
+    return obj;
+}
+
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgBenchResult& out, const std::string& what) {
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
@@ -2840,6 +2867,45 @@ void fn_vgLoadPages(const v8::FunctionCallbackInfo<v8::Value>& args) {
         throwResultError(c, r.error());
         return;
     }
+}
+
+void fn_vgLoadOrdered(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 4) {
+        typeError(c, "vgLoadOrdered(id, poolBuffer, pages, slots) needs 4 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "vgLoadOrdered(id)")) return;
+    uint64_t a1{};
+    if (!fromJs(c, args[1], a1, "vgLoadOrdered(poolBuffer)")) return;
+    std::vector<uint32_t> a2{};
+    if (!fromJs(c, args[2], a2, "vgLoadOrdered(pages)")) return;
+    std::vector<uint32_t> a3{};
+    if (!fromJs(c, args[3], a3, "vgLoadOrdered(slots)")) return;
+    auto r = api::vgLoadOrdered(a0, a1, a2, a3);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_vgPollResults(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "vgPollResults(id, maxPages) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "vgPollResults(id)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "vgPollResults(maxPages)")) return;
+    auto r = api::vgPollResults(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
 void fn_vgPoll(const v8::FunctionCallbackInfo<v8::Value>& args) {
@@ -5213,6 +5279,8 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "vgOpen"), v8::Function::New(context, fn_vgOpen).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgTable"), v8::Function::New(context, fn_vgTable).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgLoadPages"), v8::Function::New(context, fn_vgLoadPages).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgLoadOrdered"), v8::Function::New(context, fn_vgLoadOrdered).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "vgPollResults"), v8::Function::New(context, fn_vgPollResults).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgPoll"), v8::Function::New(context, fn_vgPoll).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgPending"), v8::Function::New(context, fn_vgPending).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgClose"), v8::Function::New(context, fn_vgClose).ToLocalChecked()).Check();

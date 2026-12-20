@@ -50,7 +50,7 @@ struct VgCluster {
 };
 static_assert(sizeof(VgCluster) == 64);
 
-/// 64 bytes.
+/// 80 bytes.
 struct VgMesh {
     float center[3];
     float radius;

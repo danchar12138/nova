@@ -155,12 +155,40 @@ Result<std::shared_ptr<VgContainer>> VgContainer::open(const std::filesystem::pa
     Header h;
     in.read(reinterpret_cast<char*>(&h), sizeof(h));
     if (!in || h.magic != kMagic || h.version != kVersion) return makeError(err::ASSET_3, path.string() + " is not a virtual geometry container (NVG1)");
+    in.seekg(0, std::ios::end);
+    const auto length = in.tellg();
+    const uint64_t tableBytes = uint64_t(h.meshCount) * sizeof(VgMesh) + uint64_t(h.clusterCount) * sizeof(VgCluster) +
+                                uint64_t(h.childCount) * sizeof(uint32_t) + uint64_t(h.pageCount) * sizeof(VgPageEntry);
+    if (length < 0 || h.totalBytes != static_cast<uint64_t>(length) || h.tablesOffset < kHeaderBytes || h.tablesOffset > h.totalBytes ||
+        tableBytes != h.totalBytes - h.tablesOffset) return makeError(err::ASSET_3, "invalid NVG1 table sizes in " + path.string());
     auto c = std::shared_ptr<VgContainer>(new VgContainer());
     c->path_ = path;
     in.seekg(static_cast<std::streamoff>(h.tablesOffset));
     if (!readVector(in, c->meshes_, h.meshCount) || !readVector(in, c->clusters_, h.clusterCount) || !readVector(in, c->children_, h.childCount) ||
         !readVector(in, c->pages_, h.pageCount))
         return makeError(err::ASSET_3, path.string() + " is truncated");
+    uint64_t next = kHeaderBytes;
+    for (const auto& page : c->pages_) {
+        if (page.fileOffset < next || page.fileOffset > h.tablesOffset || !page.storedBytes || page.storedBytes > h.tablesOffset - page.fileOffset ||
+            page.rawBytes > kVgPageBytes || page.storedBytes > page.rawBytes || page.codec > 1 || (!page.codec && page.rawBytes != page.storedBytes))
+            return makeError(err::ASSET_3, "invalid NVG1 page directory in " + path.string());
+        next = page.fileOffset + page.storedBytes;
+    }
+    for (const auto& mesh : c->meshes_) {
+        if (!mesh.pageCount || uint64_t(mesh.pageStart) + mesh.pageCount > h.pageCount || mesh.pinnedPages > mesh.pageCount ||
+            uint64_t(mesh.clusterStart) + mesh.clusterCount > h.clusterCount || mesh.rootCluster < mesh.clusterStart ||
+            mesh.rootCluster - mesh.clusterStart >= mesh.clusterCount) return makeError(err::ASSET_3, "invalid NVG1 mesh range in " + path.string());
+    }
+    for (const auto& cluster : c->clusters_) {
+        const uint32_t triangles = cluster.counts & 255u, vertices = (cluster.counts >> 8) & 255u;
+        if (cluster.mesh >= h.meshCount || cluster.page >= h.pageCount || uint64_t(cluster.childStart) + cluster.childCount > h.childCount ||
+            !vertices || vertices > kVgClusterVertices || !triangles || triangles > kVgClusterTriangles ||
+            uint64_t(cluster.offset) + vertices * kVgVertexBytes + triangles * 3 > c->pages_[cluster.page].rawBytes)
+            return makeError(err::ASSET_3, "invalid NVG1 cluster range in " + path.string());
+    }
+    for (uint32_t child : c->children_) {
+        if (child >= h.clusterCount) return makeError(err::ASSET_3, "invalid NVG1 child index in " + path.string());
+    }
     return c;
 }
 

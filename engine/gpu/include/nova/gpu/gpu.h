@@ -306,6 +306,8 @@ public:
     bool valid(Id id) const;
     /// The RHI device the layer was created with (adapter queries).
     rhi::Device* rhiDevice() const;
+    /// Allocated bytes of a live buffer, or zero for an invalid id.
+    uint64_t bufferBytes(Id id) const;
     /// The ID3D12Resource of a buffer (nullptr when the id is unknown). Buffers created with BufferUsage::Streaming rest in the COMMON state between
     /// command lists, so DirectStorage can write them.
     void* nativeBuffer(Id id) const;

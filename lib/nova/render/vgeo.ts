@@ -33,7 +33,7 @@ export class VirtualGeometrySettings {
     maxLoadsPerFrame = 32;
     /** Page loads in flight at once. */
     maxPending = 64;
-    /** Pages recorded into the pool per frame (CPU path). */
+    /** Maximum page completions processed per nonblocking frame. */
     maxUploadsPerFrame = 96;
     /** Frames a page must be unused before it can be evicted. */
     evictAfterFrames = 8;
@@ -74,6 +74,8 @@ export interface VirtualGeometryStats {
     backend: string;
     pagesLoaded: number;
     pagesEvicted: number;
+    /** Failed page reads since initialization. Failed slots are released and never published. */
+    pagesFailed: number;
     /** Frames since a page was last requested; 0 while the picture is still refining. */
     stableFrames: number;
 }
@@ -82,7 +84,8 @@ interface Residency {
     geometry: VirtualGeometry;
     pageSlot: Int32Array;
     state: Uint8Array;        // 0 not resident, 1 loading, 2 resident
-    pinned: Uint8Array;
+    pinned: Set<number>;
+    pending: number;
     lastUsed: Int32Array;
     slotPage: Int32Array;
     freeSlots: number[];
@@ -103,7 +106,7 @@ export class VirtualGeometrySystem {
     readonly settings = new VirtualGeometrySettings();
     readonly stats: VirtualGeometryStats = {
         instances: 0, clusters: 0, triangles: 0, visited: 0, frustumCulled: 0, occluded: 0, blocked: 0, overflow: false, residentPages: 0, poolPages: 0, poolBytes: 0,
-        pendingLoads: 0, backend: "cpu", pagesLoaded: 0, pagesEvicted: 0, stableFrames: 0,
+        pendingLoads: 0, backend: "cpu", pagesLoaded: 0, pagesEvicted: 0, pagesFailed: 0, stableFrames: 0,
     };
 
     /** Video memory budget in MB (set by the renderer); the automatic pool size is derived from it. */
@@ -165,6 +168,7 @@ export class VirtualGeometrySystem {
     private ensure(geometry: VirtualGeometry): void {
         if (this.geometry === geometry) return;
         if (this.geometry) throw new NovaError("NV-RENDER-0003", "a scene can use virtual meshes of one VirtualGeometry only (this renderer already draws another container)");
+        if (geometry.pending) throw new NovaError("NV-RENDER-0003", "another page pool has pending loads for this container");
         this.geometry = geometry;
         const stats = this.stats;
         this.pipelines = {
@@ -206,7 +210,7 @@ export class VirtualGeometrySystem {
         this.planes = createBuffer({ size: CULL_DATA_BYTES, stride: CULL_DATA_BYTES, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova vg planes" });
         this.table = createBuffer({ size: 32, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova vg table" });
         this.res = {
-            geometry, pageSlot: new Int32Array(pages).fill(-1), state: new Uint8Array(pages), pinned: new Uint8Array(pages), lastUsed: new Int32Array(pages),
+            geometry, pageSlot: new Int32Array(pages).fill(-1), state: new Uint8Array(pages), pinned: new Set(), pending: 0, lastUsed: new Int32Array(pages),
             slotPage: new Int32Array(poolPages).fill(-1), freeSlots: Array.from({ length: poolPages }, (_, i) => poolPages - 1 - i), table,
             tableDirtyMin: pages, tableDirtyMax: -1,
         };
@@ -225,14 +229,11 @@ export class VirtualGeometrySystem {
         const res = this.res;
         if (!res || !this.pool || !this.geometry) return 0;
         const old = res.slotPage.length;
-        let pinnedPages = 0;
-        for (let p = 0; p < res.pinned.length; p++) pinnedPages += res.pinned[p]!;
-        const floor = Math.max(1024, pinnedPages + Math.ceil(this.stats.residentPages * 0.6));
+        const floor = Math.max(1024, res.pinned.size + Math.ceil(this.stats.residentPages * 0.6));
         const target = Math.max(floor, old - Math.ceil(bytes / PAGE_BYTES));
         if (target >= old) return 0;
         // Loads still in flight write into the old pool: let them land first.
-        const id = this.geometry.id;
-        while (this.geometry!.pending > 0) this.geometry.poll(1 << 20);
+        this.finishLoads(true);
         this.pool.dispose();
         this.pool = createBuffer({ size: target * PAGE_BYTES, usage: BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.Streaming, name: "nova vg pool" });
         this.stats.backend = this.geometry.setBackend(this.settings.backend, this.pool);
@@ -244,7 +245,7 @@ export class VirtualGeometrySystem {
         res.table.fill(NO_PAGE);
         res.tableDirtyMin = 0;
         res.tableDirtyMax = res.table.length - 1;
-        this.pinned.clear();
+        res.pinned.clear();
         this.feedbackData = null;
         this.feedbackUints = null;
         this.stats.poolPages = target;
@@ -352,22 +353,31 @@ export class VirtualGeometrySystem {
     }
 
     private readonly cullData = new Float32Array(CULL_DATA_BYTES / 4);
-    private pinned = new Set<number>();
-
-    /** The coarse pages of every mesh in use stay resident; they are loaded the first time a mesh shows up. */
+    /** Keep the coarse pages of the current meshes, not every mesh ever seen by this renderer. */
     private pinMeshes(meshes: readonly VirtualMesh[]): void {
-        const res = this.res!;
+        const res = this.res!, pinned = res.pinned;
+        pinned.clear();
         for (const m of meshes) {
-            if (this.pinned.has(m.meshIndex)) continue;
-            this.pinned.add(m.meshIndex);
             const info = m.geometry.meshes[m.meshIndex]!;
-            const pages: number[] = [];
-            for (let p = info.pageStart; p < info.pageStart + Math.max(1, info.pinnedPages) && p < info.pageStart + info.pageCount; p++) {
-                res.pinned[p] = 1;
-                if (res.state[p] === 0) pages.push(p);
-            }
-            this.startLoads(pages);
+            if (pinned.has(info.pageStart)) continue;
+            const count = Math.min(info.pageCount, Math.max(1, info.pinnedPages));
+            for (let p = info.pageStart; p < info.pageStart + count; p++) pinned.add(p);
         }
+        if (pinned.size > res.slotPage.length) {
+            throw new NovaError("NV-RENDER-0003", `virtual geometry requires ${pinned.size} coarse pages, pool holds ${res.slotPage.length}. Increase poolMB before rendering.`);
+        }
+        const pages: number[] = [];
+        for (const p of pinned) if (res.state[p] === 0) pages.push(p);
+        if (pages.length === 0) return;
+        const candidates: number[] = [];
+        if (pages.length > res.freeSlots.length) {
+            if (this.settings.blocking && res.pending) this.finishLoads(true);
+            for (const p of res.slotPage) if (p >= 0 && res.state[p] === 2 && !pinned.has(p)) candidates.push(p);
+            candidates.sort((a, b) => res.lastUsed[a]! - res.lastUsed[b]! || b - a);
+        }
+        // Nonblocking frames may still have in-flight slots. Retry missing pages on the next update.
+        // A direct storage write could race the previous draw. Use a frame-ordered upload for immediate replacement.
+        this.startLoads(pages, candidates, candidates.length > 0);
     }
 
     private takeSlot(candidates: number[], cursor: { i: number }): number {
@@ -394,7 +404,8 @@ export class VirtualGeometrySystem {
         if (page > res.tableDirtyMax) res.tableDirtyMax = page;
     }
 
-    private startLoads(pages: number[], candidates: number[] = [], cursor = { i: 0 }): number {
+    private startLoads(pages: number[], candidates: number[] = [], ordered = false): void {
+        const cursor = { i: 0 };
         const res = this.res!;
         const loadPages: number[] = [], slots: number[] = [];
         for (const page of pages) {
@@ -407,13 +418,26 @@ export class VirtualGeometrySystem {
             loadPages.push(page);
             slots.push(slot);
         }
-        if (loadPages.length > 0) this.geometry!.loadPages(this.pool!, loadPages, slots);
-        return loadPages.length;
+        if (loadPages.length > 0) {
+            try { this.geometry!.loadPages(this.pool!, loadPages, slots, ordered); }
+            catch (error) {
+                for (const page of loadPages) this.releaseLoad(page);
+                throw error;
+            }
+            res.pending += loadPages.length;
+        }
+    }
+
+    private releaseLoad(page: number): void {
+        const res = this.res!, slot = res.pageSlot[page]!;
+        res.state[page] = 0;
+        res.pageSlot[page] = res.slotPage[slot] = -1;
+        res.freeSlots.push(slot);
     }
 
     /** Residency step of a frame: take the feedback of an earlier frame, start loads for the pages it asked for, finish the loads that are done. */
     private stream(): void {
-        const res = this.res!, settings = this.settings, stats = this.stats;
+        const res = this.res!, settings = this.settings;
         if (this.feedbackUints && this.feedbackData) {
             const u = this.feedbackUints, f = this.feedbackData;
             const pages = res.state.length;
@@ -426,13 +450,13 @@ export class VirtualGeometrySystem {
             if (wanted.length > 0) {
                 this.lastRequestClock = this.frameClock;
                 wanted.sort((a, b) => f[b * 2 + 1]! - f[a * 2 + 1]!);
-                const budget = Math.min(settings.maxLoadsPerFrame, Math.max(0, settings.maxPending - this.geometry!.pending), wanted.length);
+                const budget = Math.min(settings.maxLoadsPerFrame, Math.max(0, settings.maxPending - res.pending), wanted.length);
                 if (budget > 0) {
                     // Pages unused for a while are the victims, the oldest (and, among equals, the finest level = highest page) first.
                     const candidates: number[] = [];
                     if (res.freeSlots.length < budget) {
                         for (let p = 0; p < pages; p++) {
-                            if (res.state[p] === 2 && !res.pinned[p] && this.frameClock - res.lastUsed[p]! > settings.evictAfterFrames) candidates.push(p);
+                            if (res.state[p] === 2 && !res.pinned.has(p) && this.frameClock - res.lastUsed[p]! > settings.evictAfterFrames) candidates.push(p);
                         }
                         candidates.sort((a, b) => res.lastUsed[a]! - res.lastUsed[b]! || b - a);
                     }
@@ -442,27 +466,38 @@ export class VirtualGeometrySystem {
             this.feedbackUints = null;
             this.feedbackData = null;
         }
-        const id = this.geometry!.id;
-        const finishLoads = (max: number): void => {
-            for (const done of this.geometry!.poll(max)) {
+        this.finishLoads(settings.blocking);
+    }
+
+    private finishLoads(blocking: boolean): void {
+        const res = this.res!, geometry = this.geometry!, stats = this.stats;
+        let failure: NovaError | undefined;
+        while (res.pending) {
+            if (!geometry.pending) throw new NovaError("NV-RENDER-0003", "virtual geometry closed or page completions consumed by another reader");
+            for (const done of geometry.pollResults(blocking ? 1 << 20 : this.settings.maxUploadsPerFrame)) {
+                res.pending--;
                 const page = done.page!, slot = done.slot!;
+                if (done.errorCode) {
+                    this.releaseLoad(page);
+                    stats.pagesFailed++;
+                    failure ??= new NovaError(done.errorCode, done.message!);
+                    continue;
+                }
                 res.state[page] = 2;
                 res.table[page] = slot;
                 res.lastUsed[page] = this.frameClock;
                 this.markTable(page);
                 stats.pagesLoaded++;
             }
-        };
-        if (settings.blocking) {
-            while (this.geometry!.pending > 0) finishLoads(1 << 20);
-        } else {
-            finishLoads(settings.maxUploadsPerFrame);
+            if (!blocking) break;
         }
         let resident = 0;
         for (let i = 0; i < res.slotPage.length; i++) if (res.slotPage[i]! >= 0 && res.state[res.slotPage[i]!] === 2 && res.pageSlot[res.slotPage[i]!] === i) resident++;
         stats.residentPages = resident;
-        stats.pendingLoads = this.geometry!.pending;
+        stats.pendingLoads = res.pending;
+        if (failure || res.pending) this.lastRequestClock = this.frameClock;
         stats.stableFrames = this.frameClock - this.lastRequestClock;
+        if (failure) throw failure;
     }
 
     /** (Re)creates the depth pyramid for a render size and rebuilds it from `depth` (reverse z, Sampled). */
@@ -575,6 +610,14 @@ export class VirtualGeometrySystem {
     }
 
     dispose(): void {
+        // DirectStorage may still write this pool. Do not leave stale completions for a subsequent renderer.
+        if (this.res?.pending && this.geometry) {
+            while (this.geometry.pending > 0) {
+                for (const result of this.geometry.pollResults(1 << 20)) {
+                    if (result.errorCode) console.warn(`${result.errorCode}: ${result.message}`);
+                }
+            }
+        }
         if (this.pipelines) for (const pipeline of Object.values(this.pipelines)) pipeline.dispose();
         this.pipelines = null;
         this.raster?.dispose(); this.hzbPipeline?.dispose(); this.touchPipeline?.dispose();

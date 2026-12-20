@@ -38,7 +38,7 @@ beginFrame → seed（视锥测试，根簇入队） → 逐层 { prepare, trave
 
 ## 页流送与显存
 
-- 默认后端 **DirectStorage**（`dstorage.dll` 在 exe 旁，运行时加载；没有就退回 CPU）：每个请求直接把一页（GDeflate 由 DirectStorage 在 GPU 上解压）写进页池缓冲，批次用围栏完成。页池缓冲带 `BufferUsage.Streaming`：它在两个命令列表之间停在 COMMON 状态，DirectStorage 才能写。CPU 后端：两个工作线程读文件解压，`vgPoll` 在脚本线程把页录成 `CmdWriteBuffer`。`settings.backend` 可选 `"auto" | "directstorage" | "cpu"`；DirectStorage 请求失败的页自动走 CPU。
+- 默认后端 **DirectStorage**（`dstorage.dll` 在 exe 旁，运行时加载；没有就退回 CPU）：每个请求直接把一页（GDeflate 由 DirectStorage 在 GPU 上解压）写进页池缓冲，批次用围栏确认完成，再按独立状态槽判断成败。页池缓冲带 `BufferUsage.Streaming`：它在两个命令列表之间停在 COMMON 状态，DirectStorage 才能写。CPU 后端：两个工作线程读文件解压，`vgPollResults` 在脚本线程把成功页录成 `CmdWriteBuffer`，不上传短读或解压失败的数据。`settings.backend` 可选 `"auto" | "directstorage" | "cpu"`；DirectStorage 报错的批次逐页用 CPU 重读同一数据；最终失败不上页表。立即复用刚绘制的粗页槽时使用按图形命令排序的上传。
 - 吞吐（`bench/scenes/stream-bench`）：GDeflate 容器，1.5 GB 解压数据，DirectStorage 约 9 GB/s，CPU 路径（4 线程）约 0.7 GB/s。
 - **页池大小**：`settings.poolMB`，0（默认）= 显存预算 − 当前使用 − 1 GB 余量，最多 4 GB − 128 KB（32767 页，着色器里用 32 位地址）和容器大小。
 - **显存预算管理器**（`renderer.vramBudget`，nova.json `render.vramBudget`，0 = OS 允许的 80%）：每 16 帧查询 DXGI；预算用于初始自动定页池；运行中超出只报告，不因压力主动缩池、降低分辨率或改变 LOD。可比测试应固定页池大小并记录驻留情况。`renderer.videoMemory` 是最近一次的读数。
@@ -66,3 +66,7 @@ beginFrame → seed（视锥测试，根簇入队） → 逐层 { prepare, trave
 ## v3.10.3 烘焙身份与属性
 
 缓存名中的 vg3 是生成规则版本，不是磁盘格式版本。两类烘焙都从返回值取得真实路径，旧文件可按原路径直接打开但不用于新烘焙请求的自动命中。过程网格按种类、种子、三角形目标和顺序区分。项目网格按各光栅数据流及每个网格的顶点、索引分界区分。压缩选择参与，线程数不参与。NVG1 仍为每顶点 20 字节，法线和 UV0 按网格保留。half2 舍入修复见 [ADR 0116](../decisions/0116-virtual-bake-identity.md)。
+
+## v3.12 页失败与容量
+
+当前提交的网格决定必需粗页集合，旧网格不会永久锁槽。集合超过实际容量时整次拒绝而非静默漏绘。非阻塞模式的在途槽待完成后可再用；阻塞模式先收取已有结果。单个容器只有一条完成队列，旧轮询与新逐页结果接口不可分别交给两个消费者。渲染器丢弃坏页，成功页照常计数，更新统计后才抛出首个错误。详见 [ADR 0118](../decisions/0118-virtual-page-delivery.md)。

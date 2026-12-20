@@ -41,6 +41,14 @@ struct VgPageLoad {
 };
 
 // @struct
+struct VgPageResult {
+    uint32_t page = 0;
+    uint32_t slot = 0;
+    std::string errorCode;   // empty on success
+    std::string message;
+};
+
+// @struct
 struct VgBenchResult {
     std::string backend;     // "directstorage" or "cpu"
     uint32_t pages = 0;
@@ -52,7 +60,7 @@ struct VgBenchResult {
 
 // @fn
 /// Picks how pages reach the pool: "auto" (DirectStorage when dstorage.dll and the pool buffer allow it, else the CPU path), "directstorage" or
-/// "cpu". Returns the backend in use. Call before the first vgLoadPages.
+/// "cpu". Returns the backend in use. Call only when no requests are pending.
 Result<std::string> vgSetBackend(uint32_t id, const std::string& backend, uint64_t poolBuffer);
 
 // @fn
@@ -119,11 +127,20 @@ Result<VgContainerInfo> vgOpen(const std::string& path);
 Result<std::vector<uint8_t>> vgTable(uint32_t id, const std::string& name);
 
 // @fn
-/// Starts loading pages (asynchronously) into the slots of the page pool buffer (slot * pageBytes). Completed pages are reported by vgPoll.
+/// Starts loading pages (asynchronously) into the slots of the page pool buffer (slot * pageBytes). Use vgPollResults or vgPoll. Page and slot bounds are checked before submission.
 Result<void> vgLoadPages(uint32_t id, uint64_t poolBuffer, const std::vector<uint32_t>& pages, const std::vector<uint32_t>& slots);
 
 // @fn
-/// Pages whose data reached the pool since the last call (at most `maxPages`); the upload is recorded into the frame.
+/// Like vgLoadPages but reads on CPU and records the copy in graphics command order, for slots just used by an earlier draw.
+Result<void> vgLoadOrdered(uint32_t id, uint64_t poolBuffer, const std::vector<uint32_t>& pages, const std::vector<uint32_t>& slots);
+
+// @fn
+/// Reports up to `maxPages` completions, including failures. Only records without an errorCode may become resident.
+/// Shares the completion queue with vgPoll; choose one consumer per container. Keep the pool live until pending reaches zero.
+Result<std::vector<VgPageResult>> vgPollResults(uint32_t id, uint32_t maxPages);
+
+// @fn
+/// Returns up to `maxPages` successes. A failed page throws on its own poll; later pages stay pending.
 Result<std::vector<VgPageLoad>> vgPoll(uint32_t id, uint32_t maxPages);
 
 // @fn
