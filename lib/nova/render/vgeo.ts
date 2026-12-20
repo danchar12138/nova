@@ -261,6 +261,13 @@ export class VirtualGeometrySystem {
     update(meshes: readonly VirtualMesh[], materialSlot: (material: Material) => number, planes: Float32Array, frameIndex: number, viewProj: ArrayLike<number>, prevViewProj: ArrayLike<number>): void {
         this.frameClock = frameIndex + 1;
         if (!this.settings.enabled || meshes.length === 0) {
+            // A later draw may have exactly the same signature, but no consecutive visibility history.
+            // Invalidate the packed list and occlusion, not the raster pool or its pending page loads.
+            if (this.instanceCount) {
+                this.signature = "";
+                this.lastWorlds.clear();
+                this.resetOcclusion();
+            }
             this.instanceCount = 0;
             this.stats.instances = 0;
             return;

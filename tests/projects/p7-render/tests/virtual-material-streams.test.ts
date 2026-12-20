@@ -4,7 +4,7 @@ import { expect, it } from "nova/test";
 import { linearSceneRgb } from "./linear-scene-rgb";
 
 const modes = ["raster", "hybrid", "pt", "reference"] as const;
-const cases = ["opacity", "equal", "uv0", "transform", "uv1", "clip1", "rgb", "rgba", "tangent", "all"] as const;
+const cases = ["opacity", "equal", "uv0", "transform", "uv1", "clip1", "rgb", "rgba", "zero", "zero8", "absent", "tangent", "all"] as const;
 type TestCase = typeof cases[number];
 
 function fixture(kind: TestCase) {
@@ -15,12 +15,13 @@ function fixture(kind: TestCase) {
     };
     const physical = kind === "tangent";
     const second = ["uv1", "clip1", "all"].includes(kind);
-    const color = ["rgb", "rgba", "all"].includes(kind);
+    const color = ["rgb", "rgba", "zero", "zero8", "absent", "all"].includes(kind);
     if (!physical) add("uv", [0.25, 0.5]);
     if (second) add("uv1", [0.75, 0.5]);
     if (physical || kind === "all") add("tangent", [0, 1, 0, 1]);
-    if (color) {
+    if (color && kind !== "absent") {
         if (kind === "rgba") add("color", [64, 128, 255, 255], true);
+        else if (kind === "zero" || kind === "zero8") add("color", [0, 0, 0, 0], kind === "zero8");
         else add("color", [0.25, 0.5, 1]);
     }
     const texels = physical ? [0.9, 0.5, 0.8, 1, 0.9, 0.5, 0.8, 1] : [1, 0, 0, 0, 0, 1, 0, kind === "clip1" ? 0 : 1];
@@ -68,9 +69,9 @@ it("virtual material streams > preserves alpha coverage, UV1, color and tangent 
     for (const mode of modes) for (const kind of cases) {
         const control = await sample(mode, kind, false), actual = await sample(mode, kind, true);
         const expected = { opacity: [0,0,0], equal: [1,1,1], uv0: [0,0,0], transform: [0,1,0], uv1: [0,1,0], clip1: [0,0,0],
-            rgb: [0.25,0.5,1], rgba: [64/255,128/255,1], tangent: null, all: [0,0.5,0] }[kind];
+            zero: [0,0,0], zero8: [0,0,0], absent: [1,1,1], rgb: [0.25,0.5,1], rgba: [64/255,128/255,1], tangent: null, all: [0,0.5,0] }[kind];
         const difference = Math.max(...actual.map((x, i) => Math.abs(x - control[i]!)));
-        const absolute = expected ? Math.max(...actual.map((x, i) => Math.abs(x - expected[i % 3]!))) : null;
+        const absolute = expected ? Math.max(...actual.map((x, i) => Math.max(Math.abs(x - expected[i % 3]!), Math.abs(control[i]! - expected[i % 3]!)))) : null;
         if (actual.length !== 768 || control.length !== 768 || !(difference <= 0.002) || (absolute === null ? !(Math.max(...control) > 0.1) : !(absolute <= 0.0005))) failures.push(`${mode}:${kind}`);
         rows.push({ mode, kind, difference, absolute, control: control.slice(0, 3), actual: actual.slice(0, 3) });
         writeFile(".nova/virtual-material120.json", JSON.stringify({ rows, failures }));

@@ -927,7 +927,7 @@
 | `Upscaler` | type | The upscaler that turns the render-resolution frame into the output image: DLSS (NVIDIA RTX), FSR (any GPU), the engine's own TAA, or none. |
 | `UpscalerQuality` | type | Quality preset of the upscaler: `dlaa` renders at the output resolution; the others render at a fraction of it (see {@link Renderer.renderScale}). |
 | `RendererOptions` | interface | Constructor options of {@link Renderer}. |
-| `RenderMode` | type | How the scene is rendered: "raster" (the real time pipeline), "hybrid" (raster plus ray traced shadows and reflections, the lighting denoised with NV… |
+| `RenderMode` | type | Raster visibility ("raster"), raster with ray tracing ("hybrid" or "pt"), or the accumulating camera path tracer ("reference"). |
 | `RendererInfo` | interface | Per-frame statistics, like Three.js `renderer.info.render`. |
 | `Renderer` | class | Draws a Scene as seen by a Camera into an image that is presented in the window. |
 

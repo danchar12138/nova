@@ -130,9 +130,9 @@ export interface RendererOptions {
 }
 
 /**
- * How the scene is rendered: "raster" (the real time pipeline), "hybrid" (raster plus ray traced shadows and reflections, the lighting
- * denoised with NVIDIA NRD; needs DXR 1.1 ray queries), or "reference" (the accumulating path tracer that produces the converged
- * ground truth image; needs DXR 1.1 ray queries). `mode=` on the command line selects it at startup.
+ * Raster visibility ("raster"), raster with ray tracing ("hybrid" or "pt"), or the accumulating camera path tracer
+ * ("reference"). All but raster require DXR 1.1. The reference estimates scene-linear radiance under the implemented
+ * model, not a guarantee of physical accuracy. `mode=` on the command line selects the startup mode.
  */
 export type RenderMode = "raster" | "hybrid" | "pt" | "reference";
 
@@ -805,12 +805,12 @@ export class Renderer {
 
 
     /**
-     * Render mode: "raster" or "reference" (the path tracer that converges to the ground truth image; see {@link reference}). Switching to
-     * reference renders at the output resolution without upscaling or temporal anti-aliasing.
+     * See {@link RenderMode}. The reference renders at output resolution without upscaling or temporal anti-aliasing.
+     * Leaving it discards the accumulated samples and GPU resources, not the settings on {@link reference}.
      *
      * @example
      * renderer.mode = "reference";
-     * renderer.reference.spp = 1024;   // converge to 1024 samples per pixel, then hold the image
+     * renderer.reference.spp = 1024;   // collect 1024 samples per pixel, then hold the image
      */
 
     get mode(): RenderMode { return this.modeName; }
@@ -826,8 +826,8 @@ export class Renderer {
             throw new NovaError("NV-RENDER-0001", `unknown renderer mode: ${value}`);
         }
         const scale = this.computeScale(this.qualityName, this.width, this.height, value);
+        if (this.modeName === "reference") this.refTracer?.dispose();
         this.modeName = value;
-        if (value !== "reference") { this.refTracer?.dispose(); this.refTracer = null; }
         if (value !== "hybrid" && value !== "pt") { this.hybridTargets?.dispose(); this.hybridTargets = null; }
         if (value !== "pt") this.ptAccum.dispose();
         if (value !== "pt" && value !== "hybrid") { this.radianceCache.dispose(); this.restirGi.dispose(); }
@@ -844,7 +844,7 @@ export class Renderer {
         return this.giState ??= new GlobalIllumination();
     }
 
-    /** Settings and progress of the reference path tracer (samples per pixel, bounces, convergence). Only in reference mode. */
+    /** Persistent settings and current sample progress of the reference path tracer. Only reference mode accumulates samples. */
     get reference(): ReferenceTracer {
         return this.refTracer ??= new ReferenceTracer();
     }
@@ -1091,6 +1091,9 @@ export class Renderer {
                 }
                 for (const ray of rays) meshes.push(ray);
             }
+            // Only raster visibility needs the container, material slots and page pool. Publish an empty
+            // raster list on reference frames, even when switching from a previously active pool.
+            if (reference) virtualMeshes.length = 0;
         }
         const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
         const frustum = new Frustum().setFromProjectionMatrix(viewProj);

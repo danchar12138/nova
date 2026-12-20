@@ -76,11 +76,11 @@ export interface ReferenceFogInputs {
  *
  * @example
  * renderer.mode = "reference";
- * renderer.reference.spp = 256;           // converge to 256 samples per pixel
+ * renderer.reference.spp = 256;           // collect 256 samples per pixel
  * renderer.reference.maxBounces = 6;
  */
 export class ReferenceTracer {
-    /** Samples per pixel to converge to (the engine's `spp=` option; 0 = accumulate for as long as the camera and scene stand still). */
+    /** Target samples per pixel (the engine's `spp=` option; 0 = accumulate for as long as the camera and scene stand still). */
     spp = renderConfig.spp;
     /** Index of the first sample (nova.json `render.sampleOffset`): another offset gives an independent estimate of the same image (convergence checks). */
     sampleOffset = (renderConfig.extra.sampleOffset as number | undefined) ?? 0;
@@ -159,7 +159,7 @@ export class ReferenceTracer {
     private lastTimingFrame = 0;
     private gpuEma = 0;
 
-    /** True once `spp` samples are accumulated (never true while `spp` is 0). */
+    /** True once the `spp` budget is reached (never true while `spp` is 0). Not a test of variance or model accuracy. */
     get converged(): boolean {
         return this.spp > 0 && this.samples >= this.spp;
     }
@@ -377,6 +377,10 @@ export class ReferenceTracer {
 
     dispose(): void {
         this.captureRevision++;
+        this.samples = 0;
+        this.lastKey = Number.NaN;
+        this.spf = 1;
+        this.lastTimingFrame = this.gpuEma = 0;
         for (const pipeline of this.pipelines.values()) pipeline.dispose();
         this.pipelines.clear();
         this.accum?.dispose();

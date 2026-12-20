@@ -8,7 +8,8 @@
 
 - 需要 mesh shader（`nova doctor` 的 `Mesh Shader Tier 1`）。
 - 容器文件必须写在 `<项目>/.nova/` 下，否则抛 `NV-ASSET-0002`（`virtual geometry containers are written under <project>/.nova/`）。
-- 一个渲染器只能画**一个**容器（`NV-RENDER-0003`），所以把所有网格烘焙进同一个容器，用网格序号区分。
+- raster、hybrid 和 pt 共用光栅页池，每个渲染器只能绑定一个光栅容器（`NV-RENDER-0003`）。需要一起光栅绘制的网格可烘焙进同一个容器，用网格序号区分。
+- v3.13.1 起，reference 可以同时追踪多个有完整内存源的容器，不启动光栅页池。它没有放宽光追显存或加速结构要求。`open` 仍只有光栅数据，不能拿来替代完整源。
 - 默认流送后端是 DirectStorage（`dstorage.dll` 在 exe 旁，缺失自动走 CPU）。
 
 ## 步骤
@@ -74,7 +75,7 @@
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | `NV-ASSET-0002` | 容器路径不在 `.nova/` 下 | 改成 `.nova/vg/x.nvg` |
-| `NV-RENDER-0003` | 用了第二个容器，或网格序号越界 | 合并成一个容器；序号小于 `geo.meshCount` |
+| `NV-RENDER-0003` | 光栅使用第二个容器、光追缺源或网格序号越界 | 合并光栅容器；光追使用带源的烘焙返回对象；序号小于 `geo.meshCount` |
 | `NV-ASSET-0001` | `bakeMeshes` 的几何没有 `position` 或为空数组 | 检查几何 |
 | `NV-RENDER-0003` 提示缺少光追源 | 用 `open` 打开，只有光栅页 | 需要追踪时从项目原始输入 `bake`/`bakeMeshes` |
 | `NV-RENDER-0003` 提示 coarse pages | 同时提交的网格所需粗页超过池容量 | 启动前明确分配足够 `poolMB`，或由项目分批提交 |
@@ -163,3 +164,9 @@ scene.add(new VirtualMesh(container, 0, material));
 ```
 
 裁切使用材质不透明度和基础贴图 alpha 的乘积，支持纹理变换。顶点色控制 RGB，不额外乘顶点 alpha。裁切不等于透明混合；虚拟网格仍不进光栅阴影贴图。材质变动后设 `material.needsUpdate = true`。打包时让项目走到每个实际使用的变体（包括是否启用裁切）。`native.vgBakeMeshStreams` 的底层用例见 tests/projects/lib-tests/tests/virtual-raster-streams.test.ts。线性读回和材质槽变化检查见 tests/projects/p7-render/tests/virtual-material-streams.test.ts。
+
+### 切换离线与交互模式（v3.13.1）
+
+退出 reference 后释放累积纹理和相应管线，清零 samples；同一个渲染器的采样目标、偏移、反弹次数、介质和快门轨迹等显式配置会保留。回到 reference 从所设偏移重新采样。如需改用其他设置，请显式赋值。`converged` 只表示采样数达到目标，不表示噪声或物理误差达标。
+
+纯 reference 下 `virtualGeometry.active` 为 false。此前光栅模式建立的池和累计加载数可以保留，`stats.instances` 是当前光栅实例数，不统计完整光追实例。不要把 `poolBytes` 读作整张图的显存需求。回到光栅时仍检查光栅页是否可用，缺页不自动改成其他模式。

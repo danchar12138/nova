@@ -123,10 +123,12 @@ function packGeometry(g: BufferGeometry): { vertices: Float32Array; indices: Uin
         }
         if (uv1) { out[o + 12] = uv1.array[i * 2]; out[o + 13] = uv1.array[i * 2 + 1]; }
         if (col) {
-            // Vertex color: rg and ba as two half2 words (all zero means "no color" = white in the shader). Alpha is stored but not used.
+            // Packed RG and BA half pairs. Preserve the legacy all-bits-zero sentinel for a missing attribute.
             const c = col.itemSize;
             outBits[o + 14] = toHalf(col.array[i * c]! * colScale) | (toHalf(col.array[i * c + 1]! * colScale) << 16);
             outBits[o + 15] = toHalf(col.array[i * c + 2]! * colScale) | (toHalf(c === 4 ? col.array[i * c + 3]! * colScale : 1) << 16);
+            // Explicit transparent black: half -0 for alpha is numerically zero but distinct from that sentinel.
+            if ((outBits[o + 14]! | outBits[o + 15]!) === 0) outBits[o + 15] = 0x80000000;
         }
     }
     let indices: Uint32Array;
