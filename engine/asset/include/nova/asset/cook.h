@@ -48,7 +48,7 @@ bool projectCompressTextures(const std::filesystem::path& projectDir);
 /// Cooks `source` (.gltf or .glb) into `output`. The report is also embedded in the baked file.
 Result<CookReport> cookGltf(const std::filesystem::path& source, const std::filesystem::path& output, const CookOptions& options = {});
 
-/// Content hash of a source file (and, for .gltf, the files it references), used as the cache key.
+/// Content hash of a source file (including external buffers and images of both .gltf and .glb), used as the cache key.
 std::string hashSourceFiles(const std::filesystem::path& source, const CookOptions& options);
 
 }  // namespace nova::asset

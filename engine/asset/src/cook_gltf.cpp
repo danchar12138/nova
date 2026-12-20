@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 #include <set>
 #include <sstream>
+#include <string_view>
 
 #include "nova/asset/cook.h"
 #include "nova/asset/image.h"
@@ -71,6 +72,40 @@ bool decodeBase64(const std::string& text, std::vector<uint8_t>& out) {
 }
 
 // ---- glTF document ---------------------------------------------------------------------------------------------------
+
+// Use the same JSON chunk and URI set for cooking, cache lookups and model reloads. A GLB can
+// still reference external buffers and images. Hashing does not need another copy of its BIN chunk.
+json modelJson(const std::vector<uint8_t>& file, std::vector<uint8_t>* binary = nullptr) {
+    if (file.size() < 12 || std::memcmp(file.data(), "glTF", 4) != 0) return json::parse(file.begin(), file.end());
+    size_t pos = 12;
+    std::string_view text;
+    while (pos + 8 <= file.size()) {
+        uint32_t length = 0, type = 0;
+        std::memcpy(&length, file.data() + pos, 4);
+        std::memcpy(&type, file.data() + pos + 4, 4);
+        pos += 8;
+        if (length > file.size() - pos) break;
+        if (type == 0x4E4F534A) text = std::string_view(reinterpret_cast<const char*>(file.data() + pos), length);
+        else if (binary && type == 0x004E4942) binary->assign(file.data() + pos, file.data() + pos + length);
+        pos += length;
+    }
+    return json::parse(text);
+}
+
+std::set<std::string> externalUris(const json& root) {
+    std::set<std::string> uris;
+    for (const char* key : {"buffers", "images"}) {
+        const auto entries = root.find(key);
+        if (entries == root.end()) continue;
+        for (const json& entry : *entries) {
+            const auto field = entry.find("uri");
+            if (field == entry.end() || !field->is_string()) continue;
+            const auto& uri = field->get_ref<const std::string&>();
+            if (!uri.empty() && !uri.starts_with("data:")) uris.insert(uri);
+        }
+    }
+    return uris;
+}
 
 struct Document {
     json root;
@@ -929,31 +964,37 @@ std::string hashSourceFiles(const fs::path& source, const CookOptions& options) 
     // 7: independent sampler filters and no-mipmap payloads, compatible packed samplers
     // 8: reject invalid sampler references and numeric values before narrowing
     // 9: COLOR_0 with optional extra color words for skinned primitives
-    const uint32_t formatVersion = 9;
+    // 10: external file contents and reload dependencies, including GLB
+    const uint32_t formatVersion = 10;
     mix(reinterpret_cast<const uint8_t*>(&formatVersion), sizeof(formatVersion));
     const uint32_t textureKey = kTextureCookVersion * 2 + (options.compressTextures ? 1u : 0u);
     mix(reinterpret_cast<const uint8_t*>(&textureKey), sizeof(textureKey));
-    // External files of a .gltf (buffers and images) are part of the content: hash name, size and modification time.
-    if (source.extension() == ".gltf" && !bytes.empty()) {
+    // Do not trust timestamps: editing tools can preserve both file size and modification time.
+    // Keep auxiliary memory bounded regardless of the number and size of external dependencies.
+    if (!bytes.empty()) {
         try {
-            const json root = json::parse(bytes.begin(), bytes.end());
-            std::vector<std::string> uris;
-            for (const char* key : {"buffers", "images"}) {
-                for (const json& e : root.value(key, json::array())) {
-                    if (e.contains("uri") && e["uri"].get<std::string>().rfind("data:", 0) != 0) uris.push_back(e["uri"].get<std::string>());
+            const auto uris = externalUris(modelJson(bytes));
+            if (!uris.empty()) {
+                std::vector<uint8_t> chunk(64 * 1024);
+                for (const auto& uri : uris) {
+                    const uint64_t uriLength = uri.size();
+                    mix(reinterpret_cast<const uint8_t*>(&uriLength), sizeof(uriLength));
+                    mix(reinterpret_cast<const uint8_t*>(uri.data()), uri.size());
+                    std::ifstream in(source.parent_path() / pathFromUtf8(percentDecode(uri)), std::ios::binary);
+                    uint64_t length = 0;
+                    while (in) {
+                        in.read(reinterpret_cast<char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
+                        const auto count = static_cast<size_t>(in.gcount());
+                        mix(chunk.data(), count);
+                        length += count;
+                    }
+                    const uint8_t complete = in.eof() && !in.bad() ? 1 : 0;
+                    mix(reinterpret_cast<const uint8_t*>(&length), sizeof(length));
+                    mix(&complete, 1);
                 }
             }
-            std::sort(uris.begin(), uris.end());
-            for (const std::string& uri : uris) {
-                const fs::path p = source.parent_path() / pathFromUtf8(percentDecode(uri));
-                std::error_code ec;
-                const auto size = fs::file_size(p, ec);
-                const auto time = fs::last_write_time(p, ec).time_since_epoch().count();
-                mix(reinterpret_cast<const uint8_t*>(uri.data()), uri.size());
-                mix(reinterpret_cast<const uint8_t*>(&size), sizeof(size));
-                mix(reinterpret_cast<const uint8_t*>(&time), sizeof(time));
-            }
-        } catch (const std::exception&) {
+        } catch (const json::exception&) {
+            // A malformed source is reported by cookGltf with its path and original parse error.
         }
     }
     return std::format("{:016x}", h);
@@ -969,23 +1010,7 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
     doc.findings = &report.findings;
     std::vector<uint8_t> glbBinary;
     try {
-        if (file.size() >= 12 && std::memcmp(file.data(), "glTF", 4) == 0) {
-            size_t pos = 12;
-            std::string jsonText;
-            while (pos + 8 <= file.size()) {
-                uint32_t length = 0, type = 0;
-                std::memcpy(&length, file.data() + pos, 4);
-                std::memcpy(&type, file.data() + pos + 4, 4);
-                pos += 8;
-                if (pos + length > file.size()) break;
-                if (type == 0x4E4F534A) jsonText.assign(reinterpret_cast<const char*>(file.data() + pos), length);
-                else if (type == 0x004E4942) glbBinary.assign(file.data() + pos, file.data() + pos + length);
-                pos += length;
-            }
-            doc.root = json::parse(jsonText);
-        } else {
-            doc.root = json::parse(file.begin(), file.end());
-        }
+        doc.root = modelJson(file, &glbBinary);
     } catch (const std::exception& e) {
         return makeError(err::ASSET_1, std::format("{}: invalid glTF JSON: {}", source.string(), e.what()));
     }
@@ -1238,6 +1263,8 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
                        {"scene", doc.root.value("scene", 0)}, {"lights", lights},
                        {"report", {{"vertices", report.vertices}, {"triangles", report.triangles}, {"findings", findings},
                                    {"min", {boundsMin[0], boundsMin[1], boundsMin[2]}}, {"max", {boundsMax[0], boundsMax[1], boundsMax[2]}}}}};
+        const auto dependencies = externalUris(doc.root);
+        if (!dependencies.empty()) header["externalUris"] = dependencies;
         std::string text = header.dump();
         while ((text.size() + 12) % 16) text.push_back(' ');
         const uint32_t jsonBytes = static_cast<uint32_t>(text.size());

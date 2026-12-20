@@ -12,7 +12,9 @@
 
 ## 缓存与增量
 
-缓存文件在 `<项目>/.nova/cache/<名字>-<内容哈希>.nbake`，键是源文件内容的 FNV-1a 哈希加缩放、格式版本、`.gltf` 引用的外部缓冲/图片的名称、大小和修改时间；**不含引擎版本**（烘焙结果变化时才提高格式版本，旧缓存因此被重新烘焙；当前烘焙键版本 9 增加 COLOR_0，NBK1 文件头仍为 1；4 是块压缩纹理，3 是材质层扩展、纹理 180° 旋转、meshoptimizer 重排；键里还混入 `kTextureCookVersion`（编码器或格式策略变了就加一）和 `compressTextures` 开关，所以开关或编码器改动都会干净地让旧缓存失效）。有缓存就直接返回，所以第二次 `nova cook` 只做哈希（Sponza 约 6 ms，P4-8 要求 ≤ 1 s）。`nova cook <项目> [资源...] [scale=<倍数>]` 烘焙命令行给出的资源，没给时烘焙项目里所有 glTF 加上 TS 源码里写到的 `bench:` / `engine:` 资源；最后一行 JSON 汇总包含每个文件的 `cooked`/`cached` 状态和验证发现。
+缓存文件在 `<项目>/.nova/cache/<名字>-<内容哈希>.nbake`。本地 FNV-1a 风格缓存键纳入源文件字节、缩放、烘焙键版本、纹理编码版本与压缩开关，不含引擎版本。版本 9 增加 COLOR_0，版本 10 同时解析 `.gltf` 和 `.glb` 的外部缓冲与图片，按去重排序后的 URI 读取实际内容，每次使用 64 KiB 分块，区分空文件与缺失。NBK1 文件头仍为 1，可选 `externalUris` 供热更新使用。只改时间不失效；等长、同时间的改动也重新烘焙。旧 Sponza 约 6 ms 属于旧协议，不适用于现行全内容读取。详见 [ADR 0126](../decisions/0126-gltf-external-dependencies.md)。
+
+`nova cook <项目> [资源...] [scale=<倍数>]` 烘焙命令行给出的资源，没给时烘焙项目里所有 glTF 加上 TS 源码里写到的 `bench:` / `engine:` 资源；最后一行 JSON 汇总包含每个文件的 `cooked`/`cached` 状态和验证发现。
 
 ## 纹理压缩（BC7 / BC5 / BC4）
 
@@ -73,6 +75,8 @@ KHR_texture_basisu/webp/avif 不支持（BCn 用自带编码器压缩，见上�
 
 ## 资产热重载（lib/nova/assets/hot.ts，post-1.0）
 
+glTF 的依赖来自烘焙头，按模型目录解析百分号和相对路径。成功重载后替换监听集合，失败保留先前集合；修正只在失败版本中新增的路径时需再触发模型重载。
+
 项目目录里的图片（png/jpg/tga/bmp/hdr）、glTF（gltf/glb 及其 `.bin`、贴图）和声音（wav/mp3/flac/ogg）在运行中被改写时，引擎的文件监视器（efsw，同脚本热重载那一个，`hot=1` 时）等写入者安静 100 ms 后，用 `__nova.assetsChanged(json)` 把相对路径交给脚本运行时，脚本**原地**重新加载，游戏手里的句柄不失效：
 
 - `TextureLoader`/`HDRLoader` 的 `Texture`：换像素和尺寸、`needsUpdate`，并给用到它的材质升版本（渲染器按材质版本重新打包纹理槽；`liveMaterials()` 在 `scene/material.ts`，弱引用）。
@@ -102,7 +106,7 @@ minFilter 的 9728、9729 分别为最近点和线性 texel 过滤，均只保�
 
 GLTFLoader 将烘焙的 texCoord 恢复到 Texture.channel，KHR_texture_transform 的 texCoord 可覆盖原值。不同材质槽独立保存，clone 保留。普通几何的 uv 与 uv1 分别对应 0 和 1，非法值在材质打包时失败。新增 NOVA_MATERIAL_UV1 变体，项目管线可使用公共 BUILTIN_MATERIAL_DEFINES。更新配置后沿用 material.needsUpdate 刷新。实现和范围见 [ADR 0112](../decisions/0112-independent-material-uv-sets.md)。
 
-透明裁切、太阳阴影、光栅与射线表面使用同一选择。基底法线与独立清漆法线各自使用对应 UV 的切线。射线仍无自动纹理 LOD，虚拟几何格式仍仅携带 UV0，不能把普通几何的双 UV 通过结论外推到该格式。
+透明裁切、太阳阴影、光栅与射线表面使用同一选择。基底法线与独立清漆法线各自使用对应 UV 的切线。射线仍无自动纹理 LOD，虚拟几何 v1 仅携带 UV0（v3.13 起可选 v2 扩展流），不能把普通几何的双 UV 通过结论外推到该格式。
 
 ### 无光照贴图颜色（v3.10）
 

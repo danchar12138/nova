@@ -37,17 +37,19 @@ const normalize = (p: string): string => p.replace(/\\/g, "/").replace(/^\.\//, 
 
 /**
  * Engine internal: registers an asset that was loaded from `path` (and the extra files it depends on, `deps`) so that a change of any of those files calls
- * `reload(owner)`. The registry only holds the owner weakly.
+ * `reload(owner)`. The registry only holds the owner weakly. Use the returned function to replace dependencies after a successful reload.
  *
  * @example
  * const t = new Texture();
  * trackAsset("texture", "textures/a.png", [], t, (tex) => { tex.needsUpdate = true; });
  */
-export function trackAsset<T extends object>(kind: AssetKind, path: string, deps: string[], owner: T, reload: (owner: T) => void): void {
+export function trackAsset<T extends object>(kind: AssetKind, path: string, deps: string[], owner: T, reload: (owner: T) => void): (files: readonly string[]) => void {
     if (tracked.length > 512) {
         for (let i = tracked.length - 1; i >= 0; i--) if (!tracked[i]!.owner.deref()) tracked.splice(i, 1);
     }
-    tracked.push({ kind, path, files: new Set([path, ...deps].map(normalize)), owner: new WeakRef(owner), reload: reload as (owner: object) => void });
+    const entry = { kind, path, files: new Set([path, ...deps].map(normalize)), owner: new WeakRef(owner), reload: reload as (owner: object) => void };
+    tracked.push(entry);
+    return files => { entry.files = new Set([path, ...files].map(normalize)); };
 }
 
 /**

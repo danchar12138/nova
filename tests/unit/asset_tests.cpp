@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -460,4 +461,61 @@ TEST_CASE("glTF invalid samplers are diagnosed without replacing them with defau
         CHECK(header["materials"][0]["textures"].contains("emissive"));
     }
     fs::remove_all(dir);
+}
+
+TEST_CASE("glTF cache follows external bytes, not file time, for JSON and binary models") {
+    const fs::path dir = fs::temp_directory_path() / ("nova-asset-test-dependency-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    REQUIRE(fs::create_directory(dir));
+    const auto source = writeTriangle(dir, 2.0f, R"("materials":[{}],"images":[{"uri":"external%20image.png"}])");
+    std::ifstream src(source, std::ios::binary);
+    std::string body{std::istreambuf_iterator<char>(src), std::istreambuf_iterator<char>()};
+    src.close();
+    while (body.size() % 4) body.push_back(' ');
+    const auto binary = dir / "tri.glb";
+    {
+        const uint32_t header[] = {0x46546c67, 2, static_cast<uint32_t>(body.size() + 20), static_cast<uint32_t>(body.size()), 0x4e4f534a};
+        std::ofstream glb(binary, std::ios::binary);
+        glb.write(reinterpret_cast<const char*>(header), sizeof(header));
+        glb.write(body.data(), static_cast<std::streamsize>(body.size()));
+    }
+    const auto image = dir / "external image.png";
+    const auto buffer = dir / "tri.bin";
+    for (const auto& model : {source, binary}) {
+        const auto key = [&] { return asset::hashSourceFiles(model, {}); };
+        std::string data(65537, '0');  // changed byte follows a full IO block; not decoded as a texture
+        std::ofstream(image, std::ios::binary) << data;
+        const auto first = key();
+        const auto time = fs::last_write_time(image);
+        data.back() = '1';
+        std::ofstream(image, std::ios::binary) << data;
+        fs::last_write_time(image, time);
+        const auto second = key();
+        CHECK(first != second);
+        fs::last_write_time(image, time + std::chrono::seconds(60));
+        CHECK(key() == second);
+        const auto bufferTime = fs::last_write_time(buffer);
+        const float extent = model == binary ? 4.0f : 3.0f;
+        {
+            std::fstream file(buffer, std::ios::in | std::ios::out | std::ios::binary);
+            file.seekp(3 * sizeof(float));
+            file.write(reinterpret_cast<const char*>(&extent), sizeof(extent));
+        }
+        fs::last_write_time(buffer, bufferTime);
+        CHECK(key() != second);
+        const auto output = dir / "result.nbake";
+        REQUIRE(asset::cookGltf(model, output).ok());
+        std::ifstream in(output, std::ios::binary);
+        in.seekg(4);
+        uint32_t size = 0;
+        in.read(reinterpret_cast<char*>(&size), 4);
+        REQUIRE(size > 0);
+        in.seekg(12);
+        std::string metadata(size, ' ');
+        in.read(metadata.data(), size);
+        const auto json = nlohmann::json::parse(metadata);
+        CHECK(json["report"]["max"][0].get<float>() == extent);
+        CHECK(json["externalUris"] == nlohmann::json::array({"external%20image.png", "tri.bin"}));
+    }
+    for (const auto& file : {source, binary, image, buffer, dir / "result.nbake"}) fs::remove(file);
+    fs::remove(dir);
 }

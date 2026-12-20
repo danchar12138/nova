@@ -53,7 +53,7 @@ interface BakedNode {
     name: string; parent: number; mesh: number; matrix?: number[]; translation?: number[]; rotation?: number[]; scale?: number[]; light?: number; skin?: number;
 }
 interface BakedHeader {
-    version: number; source: string;
+    version: number; source: string; externalUris?: string[];
     meshes: Array<{ name: string; primitives: BakedPrimitive[]; weights?: number[] }>;
     skins?: BakedSkin[]; animations?: BakedAnimation[];
     materials: BakedMaterial[]; textures: BakedTexture[]; nodes: BakedNode[]; scenes: Array<{ nodes: number[] }>; scene: number;
@@ -188,7 +188,7 @@ export class GLTFLoader {
         }
     }
 
-    private parse(url: string, track = true): GLTF {
+    private parse(url: string, dependencies?: string[]): GLTF {
         const bakedPath = native.assetCook(url, this.scale, this.compress);
         const { header, blob, blobOffset } = readBaked(native.fsRead(bakedPath));
 
@@ -416,30 +416,37 @@ export class GLTFLoader {
             scene: first.scene, scenes: first.scenes, validation: header.report.findings, userData: { source: header.source, triangles: header.report.triangles },
             skeleton, animations: clips, animator: first.animator, instantiate: () => { const b = build(); return { scene: b.scene, animator: b.animator }; },
         };
-        if (track) {
+        const files = externalFiles(url, header.externalUris ?? []);
+        if (dependencies) dependencies.push(...files);
+        else {
             const scale = this.scale, compress = this.compress;
-            trackAsset("model", url, externalFiles(url), result, (gltf) => {
+            const updateFiles = trackAsset("model", url, files, result, (gltf) => {
                 const loader = new GLTFLoader();
                 loader.scale = scale;
                 loader.compress = compress;
-                reloadModel(gltf, loader.parse(url, false));
+                const next: string[] = [];
+                reloadModel(gltf, loader.parse(url, next));
+                updateFiles(next);
             });
         }
         return result;
     }
 }
 
-/** The buffers and images a `.gltf` file refers to (project paths): when one of them changes the model is reloaded as well. */
-function externalFiles(url: string): string[] {
-    if (!/\.gltf$/i.test(url)) return [];
-    try {
-        const doc = JSON.parse(new TextDecoder().decode(native.fsRead(url))) as { buffers?: Array<{ uri?: string }>; images?: Array<{ uri?: string }> };
-        const dir = url.includes("/") ? url.slice(0, url.lastIndexOf("/") + 1) : "";
-        const uris = [...(doc.buffers ?? []), ...(doc.images ?? [])].map((x) => x.uri).filter((u): u is string => !!u && !u.startsWith("data:"));
-        return uris.map((u) => dir + decodeURIComponent(u));
-    } catch {
-        return [];
-    }
+// The cooker already parsed the container. Resolve URI paths relative to the model, not the working directory.
+function externalFiles(url: string, uris: readonly string[]): string[] {
+    const path = url.replace(/\\/g, "/"), dir = path.slice(0, path.lastIndexOf("/") + 1);
+    return uris.map(uri => {
+        let decoded: string;
+        try { decoded = decodeURIComponent(uri); } catch { decoded = uri; }
+        const parts: string[] = [];
+        for (const segment of (dir + decoded.replace(/\\/g, "/")).split("/")) {
+            if (!segment || segment === ".") continue;
+            if (segment === ".." && parts.length && parts[parts.length - 1] !== "..") parts.pop();
+            else parts.push(segment);
+        }
+        return parts.join("/");
+    });
 }
 
 const hasSkinnedMesh = (root: Object3D): boolean => {
