@@ -283,6 +283,14 @@ def describe_history(root, reports, replay_hash=None):
             "latest": latest, "independent_evaluation": False}
 
 
+def audit_summary(project, root, reports, destination):
+    view = audit(root, reports)
+    if destination is not None:
+        from .trial_pair import export_pair
+        view["review_pair"] = export_pair(project, view, destination)
+    return summary("trial", "observed" if reports else "empty", 0, **view)
+
+
 def main(args):
     parser = Parser(prog="nova trial", description=__doc__)
     parser.add_argument("project", type=Path)
@@ -290,11 +298,14 @@ def main(args):
     parser.add_argument("--status", action="store_true", help="inspect recorded attempts without running the engine, optionally filter by --replay")
     parser.add_argument("--archive", action="store_true", help="with --audit, read a copied request directory instead of a project")
     parser.add_argument("--audit", action="store_true", help="compare the retained first candidate, deliveries, checks and declared usage without launching the engine")
+    parser.add_argument("--review-pair", type=Path, metavar="DIR", help="with --audit, export randomized first/latest PNGs outside the project; no scoring")
     parser.add_argument("--usage", type=Path, help="optional incremental usage receipt JSON for this execution; not verified billing")
     parser.add_argument("--final", action="store_true", help="record delivery only after a runnable candidate and complete successful checks")
     try:
         opts = parser.parse_args(args.rest)
         project = opts.project.resolve()
+        if opts.review_pair is not None and not opts.audit:
+            raise UsageError("--review-pair requires --audit")
         if opts.status and opts.final:
             raise UsageError("--status cannot record --final")
         if opts.audit and (opts.status or opts.final or opts.replay or opts.usage):
@@ -309,7 +320,7 @@ def main(args):
             if not isinstance(seed, dict) or not all(isinstance(seed.get(k), str) for k in ("version", "request_sha256")):
                 raise UsageError("invalid archived version or request identity")
             reports = history(project, seed["request_sha256"], seed["version"])
-            return summary("trial", "observed", 0, **audit(project, reports))
+            return audit_summary(project, project, reports, opts.review_pair)
         if opts.status and opts.usage:
             raise UsageError("--status cannot record usage")
         if not opts.audit and not opts.status and not opts.replay:
@@ -332,7 +343,7 @@ def main(args):
             raise UsageError("trial output must be a local project directory")
         reports = history(root, key, version)
         if opts.audit:
-            return summary("trial", "observed" if reports else "empty", 0, **audit(root, reports))
+            return audit_summary(project, root, reports, opts.review_pair)
         if opts.status:
             view = describe_history(root, reports, replay_hash)
             return summary("trial", "observed" if view["selected_attempts"] else "empty", 0, **view)

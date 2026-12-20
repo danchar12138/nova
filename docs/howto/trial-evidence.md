@@ -69,3 +69,17 @@ python tools/nova.py trial D:/evidence/copied-request --audit --archive
 这里项目自己暴露 player。若 player 不存在，该表达式为 false。若直接检查 `globalThis.player?.target` 与 null，缺字段得到 undefined，断言求值失败，而不是误认目标为空。看 `findings[].observed.evaluation_error` 和对象路径；此时 `actual: null` 是无结果标记，不是真实读取的 null。不要把 `NaN` 改写成字符串来压过失败；若要求有限值就明确检查 `Number.isFinite(...)`。
 
 新记录为 schema 5。执行摘要、`--status` 的 latest 和 `--audit` 的每个 attempt 都有 `replay_receipt`，列出协议、计划事件数、进入帧输入队列的事件数、计划与执行的断言数、调度是否完整。`complete` 为真仍可能断言失败；队列计数不能证明游戏回应、交互正确或画面可信。调度缺报或计数不匹配时看 `replay_dispatch`，不能算通过或交付。主动用 `nova run ... frames=1` 做局部预览是允许的，它的退出码 0 不等同完整回放通过。旧归档按原记录读取，收据显示 null，不补发新证明。
+
+## 交给他人看：首次候选与最近交付（v3.14.0）
+
+```powershell
+python tools/nova.py trial D:/work/mygame --audit --review-pair D:/handoff/run01
+python tools/nova.py trial D:/archives/copied-request --archive --audit --review-pair D:/handoff/run02
+```
+
+交接是可选的，普通运行和查询不依赖图像解码。需与 `nova shots` 相同的 Pillow；目录必须是工程或所选归档以外的新目录。不会执行归档代码、改写原始尝试或自动上传。终端输出仍是**私有的完整审计**，可能含原话、断言、日志位置及绝对路径。
+
+1. 保留本次完整 `--audit` 结果，先核对失败尝试、交付后记录、回放、运行时和测试变更。选择整个需求首次可运行候选（允许断言失败），以及之后最后一次成功 `--final`，不以最近一次失败、首次通过或某个新回放的首帧替换它们。两次均需 schema 3 以上的可核对输入。旧版没有新调度证据时仍为未知。
+2. `private.json` 私存随机编号、A/B 对应关系、原截图和报告摘要、对比条件及包摘要。`same_pixels` 为真说明两张导出图相同，不能据此说有画质差异。尺寸不同会标明，既不缩放也不补边。即使条件相同，仍要人工检查是否同场景、同机位、同设置。
+3. **检查实际画面**中的署名、时间、游戏内文字、敏感信息和资产授权。确认可分享后只发 `pair.zip`，不发外层目录。包内只有 `A.png`、`B.png` 和 `pair.json`，不含源码、答案、原名或原图文本元数据。8 位普通 RGB 或不透明 RGBA 的 RGB 通道原尺寸保留；拒绝有透明度、多帧、额外色彩配置或朝向覆盖等不适用输入。图中已有水印或构图暗示不会被自动遮挡。
+4. 请独立评审者按实际委托事先约定的维度记录编号、判断、依据与不确定项，再由保管人核对摘要和对应关系。没有默认构图、品味、参考图、胜方或分数。包只提供两张静帧，不能测操作、运动、稳定性或证明独立性。`scores: null` 不是零分，`independent_evaluation: false` 不因导出而改变。

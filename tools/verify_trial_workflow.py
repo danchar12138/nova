@@ -1,6 +1,8 @@
 """Exercise local trial revisions and status against the real engine, without model-quality claims."""
 import argparse
 import hashlib
+import io
+import zipfile
 import json
 from pathlib import Path
 import shutil
@@ -33,6 +35,31 @@ def verify(output):
                          "result": result, "stdout": proc.stdout, "stderr": proc.stderr})
         require(proc.returncode == expected and isinstance(result, dict), label)
         return result
+    def verify_pair(view, identical):
+        from PIL import Image
+        pair = view["review_pair"]
+        payload = Path(pair["share_after_pixel_review"]).read_bytes()
+        key = json.loads(Path(pair["keep_private"]).read_bytes())
+        require(hashlib.sha256(payload).hexdigest() == key["archive_sha256"] == pair["archive_sha256"] and
+                pair["same_pixels"] is identical and pair["scores"] is None and not pair["independent_evaluation"],
+                "pair receipt identifies the archive but makes no quality claim")
+        require(key["first_runnable"] == 1 and key["latest_delivery"] == view["deliveries"][-1] and
+                key["after_latest_delivery"] == view["after_latest_delivery"] and
+                key["conditions"]["same_replay"] is not identical, "private evidence preserves replay drift and post-delivery failures")
+        with zipfile.ZipFile(io.BytesIO(payload)) as z:
+            manifest = json.loads(z.read("pair.json"))
+            require(z.namelist() == ["A.png", "B.png", "pair.json"] and manifest["packet"] == key["packet"] and
+                    {item["attempt"] for item in key["sources"].values()} == {1, key["latest_delivery"]}, "only the original and latest delivered images")
+            for side in "AB":
+                ref = key["sources"][side]
+                row = view["attempts"][ref["attempt"] - 1]
+                data = z.read(side + ".png")
+                with Image.open(io.BytesIO(data)) as image, Image.open(row["capture"]) as original:
+                    require(not image.info and image.size == original.size and image.tobytes() == original.convert("RGB").tobytes() and
+                            hashlib.sha256(data).hexdigest() == manifest["images"][side]["sha256"] and
+                            row["capture_sha256"] == ref["capture_sha256"] and row["report_sha256"] == ref["report_sha256"],
+                            "preserved full-resolution RGB and original receipts " + side)
+
     result = {"scope": "local developer workflow regression", "independent_evaluation": False,
               "version": source_version(), "checks": checks, "commands": commands}
     try:
@@ -44,10 +71,16 @@ def verify(output):
             (project / "nova.json").write_bytes(json.dumps(config).encode("utf8"))
             (project / "brief.json").write_bytes(json.dumps(compile_task("Activate once when W is released, not when pressed.")).encode("utf8"))
             (project / "src/main.ts").write_bytes(b'\n'.join([
-                b'import { input, onFrame } from "nova";',
+                b'import { Color, input, onFrame, PerspectiveCamera, Renderer, Scene } from "nova";',
+                b'const renderer = new Renderer({ width: 64, height: 64, upscaler: "off" });',
+                b'renderer.mode = "raster"; renderer.antialiasing = "none"; renderer.autoExposure = false;',
+                b'renderer.gi.enabled = renderer.ao.enabled = false;',
+                b'const scene = new Scene(), camera = new PerspectiveCamera();',
                 b'const probe = { held: false, activations: 0 };',
                 b'(globalThis as any).trialProbe = probe;',
-                b'onFrame(() => { const down = input.isDown("w"); if (down && !probe.held) probe.activations++; probe.held = down; });', b'']))
+                b'onFrame(() => { const down = input.isDown("w"); if (down && !probe.held) {',
+                b'    probe.activations++; scene.background = new Color(down ? 0xff0000 : 0x00ff00);',
+                b'} probe.held = down; renderer.render(scene, camera); });', b'']))
             (project / "custom").mkdir()
             (project / "custom/level.bin").write_bytes(b"project-owned content")
             cli("project typecheck", ["check", project])
@@ -109,6 +142,9 @@ def verify(output):
                     and not audit["usage"]["all_attempts_reported"], "partial usage is not a complete cost")
             require(audit["attempts"][0]["requirements"][0]["failed_or_missing"] == [0]
                     and audit["attempts"][0]["unmapped_checks"] == [1], "authored links distinguish a failure from an unmapped assertion")
+            pair_args = ["trial", project, "--audit", "--review-pair", output.resolve() / "same-pair"]
+            verify_pair(cli("unchanged visual handoff", pair_args), True)
+            cli("review cannot overwrite an earlier handoff", pair_args, 5)
             main = project / "src/main.ts"
             main.write_bytes(main.read_bytes().replace(b"down && !probe.held", b"!down && probe.held"))
             fixed = cli("implementation change, unchanged original replay", ["trial", project, "--replay", "input.json", "--final"])
@@ -166,7 +202,7 @@ def verify(output):
             result["binary_sha256"] = binary_hash
             result["source_sha256"] = {name: hashlib.sha256((REPO / name).read_bytes()).hexdigest()
                                        for name in ("tools/verify_trial_workflow.py", "tools/nova_tools/cmd_trial.py",
-                                                    "tools/nova_tools/trial_audit.py", "tools/nova_tools/task_brief.py", "tools/nova_tools/engine_run.py", "tools/nova_tools/project_inputs.py",
+                                                    "tools/nova_tools/trial_audit.py", "tools/nova_tools/trial_pair.py", "tools/nova_tools/task_brief.py", "tools/nova_tools/engine_run.py", "tools/nova_tools/project_inputs.py",
                                                     "engine/app/src/run.cpp", "lib/nova/debug.ts")}
         # Only the retained copy is available now. No live project or current engine is needed.
         archived = output / "trials" / source_version() / final_audit["request_sha256"]
@@ -175,6 +211,7 @@ def verify(output):
                 and [row["report_sha256"] for row in copied["attempts"]] == [row["report_sha256"] for row in final_audit["attempts"]]
                 and all(Path(row["report"]).is_file() and Path(row["capture"]).is_file() for row in copied["attempts"]),
                 "archive relocates evidence paths without changing results")
+        verify_pair(cli("archived visual handoff", ["trial", archived, "--audit", "--archive", "--review-pair", output.resolve() / "changed-pair"]), False)
         result["result"] = "passed"
     except Exception as exc:
         result["result"] = "failed"

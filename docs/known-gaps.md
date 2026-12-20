@@ -276,3 +276,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0120](decisions/0120-virtual-material-streams.md) 在 v3.13.0 为虚拟几何光栅页增加可选 UV1、顶点色和切线，补齐透明裁切，修复材质槽移动后的旧索引。版本 1 文件不补造缺省属性。版本 2 仍不包含原始光追源、任意自定义属性、透明混合和阴影贴图投射；简化层级未专门优化扩展属性误差。体积、页数和压力随项目数据变化，未据小型回归推断规模上限。
 
 [ADR 0121](decisions/0121-reference-isolation.md) 在 v3.13.1 隔离 reference 与光栅页池，修复切换时丢设置、重新入画漏绘及全零 RGBA 被当作缺色。多容器仅适用于有完整内存源的 reference；并未消除光追源的内存成本或让光栅支持多容器。顶点色的黑色验证不代表支持顶点 alpha 驱动透明度。异步在途切换、跨设备与大规模仍缺专项测量。
+
+[ADR 0122](decisions/0122-trial-review-pair.md) 的静帧交接不能自动验证画面内身份线索、图片使用许可、独立评审身份、项目可操作性、完整依赖环境或费用。随机顺序和像素保真不是盲评结果。尚未获得新路线外部陌生任务或真人判断。

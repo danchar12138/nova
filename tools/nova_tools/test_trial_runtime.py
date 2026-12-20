@@ -55,6 +55,67 @@ class TrialRuntime(unittest.TestCase):
             code = main(SimpleNamespace(rest=[str(self.project), *(flags or ["--replay", "input.json"])]))
         return code, json.loads(output.getvalue())
 
+    def test_review_needs_audited_candidate_delivery_and_real_png(self):
+        out = self.root / "pair"
+        flags = ("--audit", "--review-pair", str(out))
+        self.assertEqual(self.invoke(*flags[1:])[0], 5)
+        self.assertEqual(self.invoke(*flags)[0], 5)
+        self.assertEqual(self.invoke()[0], 0)
+        self.assertEqual(self.invoke(*flags)[0], 5)
+        self.assertEqual(self.invoke("--replay", "input.json", "--final")[0], 0)
+        self.assertEqual(self.invoke(*flags)[0], 5)  # mocked screenshot is not a PNG
+        self.assertFalse(out.exists())
+
+    def png(self, rgba):
+        from PIL import Image, PngImagePlugin
+        chunks = PngImagePlugin.PngInfo()
+        chunks.add_text("Comment", "private project secret")
+        image = Image.new("RGBA", (3, 5), rgba)
+        image.save(self.project / ".nova/shots/frame.png", pnginfo=chunks)
+
+    def test_review_exports_only_pixels_with_randomized_mapping(self):
+        import zipfile
+        from PIL import Image
+        for is_delivery in [False, True]:
+            self.mutate = lambda: self.png((int(is_delivery), 72, 128, 255))
+            self.assertEqual(self.invoke("--replay", "input.json", *(["--final"] if is_delivery else []))[0], 0)
+        self.assertEqual(self.invoke("--audit", "--review-pair", str(self.project / "bad"))[0], 5)
+        self.assertFalse((self.project / "bad").exists())
+        for flip in [False, True]:
+            out = self.root / str(flip)
+            flags = ("--audit", "--review-pair", str(out))
+            with patch("secrets.SystemRandom.shuffle", side_effect=lambda rows: rows.reverse() if flip else None):
+                code, data = self.invoke(*flags)
+            self.assertEqual(code, 0)
+            receipt = data["review_pair"]
+            self.assertFalse(receipt["independent_evaluation"] or receipt["same_pixels"])
+            self.assertIsNone(receipt["scores"])
+            private = json.loads((out / "private.json").read_bytes())
+            self.assertEqual(private["sources"]["A"]["attempt"], 2 if flip else 1)
+            with zipfile.ZipFile(out / "pair.zip") as z:
+                self.assertEqual(z.namelist(), ["A.png", "B.png", "pair.json"])
+                pair = json.loads(z.read("pair.json"))
+                self.assertEqual(set(pair), {"schema", "packet", "scope", "images"})
+                self.assertEqual(pair["packet"], private["packet"])
+                for side in "AB":
+                    with Image.open(io.BytesIO(z.read(side + ".png"))) as image:
+                        self.assertEqual(image.info, {})
+                        self.assertEqual(image.size, (3, 5))
+                        self.assertEqual(image.getpixel((0, 0)), (private["sources"][side]["attempt"] - 1, 72, 128))
+            self.assertEqual(self.invoke(*flags)[0], 5)
+        Path(data["attempts"][0]["capture"]).write_bytes(b"changed")
+        self.assertEqual(self.invoke("--audit", "--review-pair", str(self.root / "invalid"))[0], 5)
+        self.assertFalse((self.root / "invalid").exists())
+
+    def test_review_never_flattens_transparency(self):
+        self.mutate = lambda: self.png((255, 0, 0, 2))
+        self.assertEqual(self.invoke()[0], 0)
+        self.assertEqual(self.invoke("--replay", "input.json", "--final")[0], 0)
+        code, result = self.invoke("--audit", "--review-pair", str(self.root / "pair"))
+        self.assertEqual(code, 5)
+        self.assertIn("opaque", result["message"])
+        self.assertFalse((self.root / "pair").exists())
+
     def test_public_library_is_retained_and_identity_observed(self):
         code, value = self.invoke()
         self.assertEqual(code, 0)
