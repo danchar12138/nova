@@ -99,3 +99,7 @@ minFilter 的 9728、9729 分别为最近点和线性 texel 过滤，均只保�
 GLTFLoader 将烘焙的 texCoord 恢复到 Texture.channel，KHR_texture_transform 的 texCoord 可覆盖原值。不同材质槽独立保存，clone 保留。普通几何的 uv 与 uv1 分别对应 0 和 1，非法值在材质打包时失败。新增 NOVA_MATERIAL_UV1 变体，项目管线可使用公共 BUILTIN_MATERIAL_DEFINES。更新配置后沿用 material.needsUpdate 刷新。实现和范围见 [ADR 0112](../decisions/0112-independent-material-uv-sets.md)。
 
 透明裁切、太阳阴影、光栅与射线表面使用同一选择。基底法线与独立清漆法线各自使用对应 UV 的切线。射线仍无自动纹理 LOD，虚拟几何格式仍仅携带 UV0，不能把普通几何的双 UV 通过结论外推到该格式。
+
+### 无光照贴图颜色（v3.10）
+
+MeshBasicMaterial.map 与 glTF KHR_materials_unlit 的基础颜色贴图参与无光照输出，再乘颜色因子与可选顶点色。此前贴图 alpha 可裁切，但 RGB 被遗漏。修复位于 NOVA_UNLIT_COLOR_MAP 编译期变体，公共 BUILTIN_MATERIAL_DEFINES 已包含，项目自定义管线可以采用它。普通表面、标准前向和射线命中分别用数值颜色验证，见 ADR 0113。

@@ -284,11 +284,13 @@ Result<std::vector<uint8_t>> vgSimplifyMesh(std::span<const uint8_t> positions, 
     const size_t vertexCount = src.positions.size() / 3;
     for (uint32_t index : src.indices)
         if (index >= vertexCount) return makeError(err::ASSET_1, "vgSimplifyMesh: an index is beyond the vertices");
-    const asset::VgSource coarse = asset::simplifyForProxy(src, std::max(targetTriangles, 1u));
+    std::vector<uint32_t> sourceVertices;
+    const asset::VgSource coarse = asset::simplifyForProxy(src, std::max(targetTriangles, 1u), &sourceVertices);
+    if (part == "sourceVertices") return bytesOf(sourceVertices);
     if (part == "positions") return bytesOf(coarse.positions);
     if (part == "normals") return bytesOf(coarse.normals);
     if (part == "indices") return bytesOf(coarse.indices);
-    return makeError(err::ASSET_1, "vgSimplifyMesh: part is positions, normals or indices");
+    return makeError(err::ASSET_1, "vgSimplifyMesh: part is positions, normals, indices or sourceVertices");
 }
 
 Result<VgContainerInfo> vgOpen(const std::string& path) {

@@ -149,6 +149,7 @@ private:
 Result<VgSource> makeProceduralMesh(const std::string& kind, uint32_t seed, uint32_t triangles);
 
 /// A coarse version of a mesh for the ray tracer: about `targetTriangles` triangles (the simplifier decides), vertices compacted. Normals are kept when given.
-VgSource simplifyForProxy(const VgSource& mesh, uint32_t targetTriangles);
+/// When supplied, sourceVertices is replaced with the original vertex index of each compacted vertex, in output vertex order.
+VgSource simplifyForProxy(const VgSource& mesh, uint32_t targetTriangles, std::vector<uint32_t>* sourceVertices = nullptr);
 
 }  // namespace nova::asset

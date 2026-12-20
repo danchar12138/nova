@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -89,4 +90,36 @@ TEST_CASE("virtual geometry: containers round-trip through a file") {
     std::memcpy(&px, page.data() + root.offset, 4);
     CHECK(std::isfinite(px));
     std::filesystem::remove(path);
+}
+
+TEST_CASE("virtual geometry: proxy compaction reports each original vertex") {
+    auto generated = makeProceduralMesh("knot", 113, 3000);
+    REQUIRE(generated.ok());
+    VgSource& source = generated.value();
+    source.normals.resize(source.positions.size());
+    for (size_t i = 0; i < source.normals.size(); ++i) source.normals[i] = static_cast<float>(i % 7) / 7.0f;
+    for (uint32_t target : {1u, 120u, 10000u}) {
+        std::vector<uint32_t> vertices = {~0u, ~0u};
+        const VgSource coarse = simplifyForProxy(source, target, &vertices);
+        REQUIRE(vertices.size() * 3 == coarse.positions.size());
+        REQUIRE(coarse.normals.size() == coarse.positions.size());
+        CHECK(coarse.indices.empty() == vertices.empty());
+        bool matches = true;
+        for (size_t i = 0; i < vertices.size(); ++i) {
+            REQUIRE(vertices[i] < source.positions.size() / 3);
+            for (size_t k = 0; k < 3; ++k) {
+                matches = matches && coarse.positions[i * 3 + k] == source.positions[vertices[i] * 3 + k];
+                matches = matches && coarse.normals[i * 3 + k] == source.normals[vertices[i] * 3 + k];
+            }
+        }
+        CHECK(matches);
+        CHECK(std::all_of(coarse.indices.begin(), coarse.indices.end(), [&](uint32_t i) { return i < vertices.size(); }));
+        const VgSource legacy = simplifyForProxy(source, target);
+        CHECK(legacy.positions == coarse.positions);
+        CHECK(legacy.normals == coarse.normals);
+        CHECK(legacy.indices == coarse.indices);
+        if (target == 10000u) {
+            for (size_t i = 0; i < coarse.indices.size(); ++i) CHECK(vertices[coarse.indices[i]] == source.indices[i]);
+        }
+    }
 }

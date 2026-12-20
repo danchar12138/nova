@@ -18,7 +18,7 @@ nova 的场景 API 沿用 Three.js 的名字和写法（PLAN §4.5）：`import 
 | 阴影 | 每个灯光都可以投射 | 只有方向光（级联阴影）；`renderer.shadowMap.enabled = true`、`light.castShadow = true`、`mesh.castShadow/receiveShadow`；`light.shadow.mapSize` 是 `Vector2`，用 `x`（每级联的分辨率）|
 | 材质 | 各自独立的着色模型 | 全部映射到同一个 PBR 模型：`MeshLambertMaterial` = 粗糙度 1 的电介质；`MeshPhongMaterial` 的 `shininess` 换算成粗糙度（`sqrt(2 / (shininess + 2))`），`specular` 被忽略 → 外观相近但不一致 |
 | `MeshPhysicalMaterial` | 全部层 | 渲染清漆、sheen、transmission（含 thickness/attenuation）、iridescence、anisotropy、specularIntensity/specularColor（映射到 OpenPBR 的 coat、fuzz、transmission、thin film、specular）；各层的贴图（`clearcoatMap` 等）不读取，只有因子；没有 dispersion |
-| `GLTFLoader` 的材质扩展 | 全部 `KHR_materials_*` | 导入 clearcoat、transmission、volume、sheen、specular、anisotropy、iridescence、ior、emissive_strength、unlit，以及 `KHR_texture_transform` 的缩放、偏移和 180° 旋转（折成负缩放）；这些扩展自带的纹理只导入因子，其余旋转角度不渲染，`KHR_materials_dispersion` 等不认识的扩展在烘焙时给 `unsupported-extension` 警告 |
+| `GLTFLoader` 的材质扩展 | 全部 `KHR_materials_*` | 支持范围及逐项限制见 [资产导入](../architecture/asset.md)。纹理支持任意角度 UV 旋转和独立 UV0/UV1，扩展通道打包仍受采样兼容性限制。dispersion 已导入，reference 有解析回归，可玩路径尚未对等。未支持部分给出诊断 |
 | 环境贴图 | `scene.environment` 用 PMREM 处理 | `scene.environment` 接受 `DataTexture`（`mapping = "equirectangular"`，RGBA32F/16F）；引擎预过滤（`createSkyTexture()` 生成程序化天空）|
 | 透明 | 逐物体排序 | 逐物体按距离从远到近、在不透明之后画；同一物体内部不排序；透明物体不写运动向量（TAA 会有轻微拖影）|
 | `renderer.domElement` | `<canvas>` | 占位对象（`appendChild` 什么也不做）；窗口由引擎创建 |

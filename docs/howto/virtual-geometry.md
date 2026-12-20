@@ -89,3 +89,9 @@
 - `docs/errors.md`（`NV-RENDER-0003`、`NV-ASSET-0001`、`NV-ASSET-0002`）、`docs/architecture/pitfalls.md`（48 到 51、54）
 - `docs/third-party/directstorage.md`、`docs/third-party/agility-sdk.md`
 - 示例 `examples/31-virtual-geometry`；基准 `bench/scenes/{b3-geometry,world-stream,stream-bench,vram-pressure}`
+
+## 保留项目材质数据
+
+v3.10 起，bakeMeshes 的内存源快照会把 UV0、UV1、颜色、切线和自定义逐顶点属性带到 referenceMesh 与 rayProxy、rayProxies。调用者之后修改原几何不会改写已烘焙的快照。每个属性的顶点数须与 position 相同，normal 为三个分量。基础容器没有新增预置内容。
+
+光栅容器仍只存 UV0，从磁盘直接 open 也不会恢复上述源快照。简化代理未保证材质缝、轮廓或近似间接光与源网格一致，极低目标还可能产生空代理，需要检查返回几何。边界详见 ADR 0113。

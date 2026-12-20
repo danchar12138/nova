@@ -230,6 +230,9 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     float4 mr = sampleSlot(m, kTexMetalRough, uvPair, dxPair, dyPair, float4(1, 1, 1, 1));
     float occlusion = lerp(1.0, sampleSlot(m, kTexOcclusion, uvPair, dxPair, dyPair, float4(1, 1, 1, 1)).r, m.occlusionStrength);
     float3 emission = m.emission.rgb * sampleSlot(m, kTexEmissive, uvPair, dxPair, dyPair, float4(1, 1, 1, 1)).rgb;
+#ifdef NOVA_UNLIT_COLOR_MAP
+    if ((m.flags & 2u) != 0u) emission *= baseSample.rgb;
+#endif
     if ((m.flags & kMatVertexColors) != 0u)
     {
         // Vertex colors (Material.vertexColors) multiply the base color; unlit materials carry their color in the emission.

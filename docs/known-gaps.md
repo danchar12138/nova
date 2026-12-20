@@ -260,3 +260,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0111](decisions/0111-editable-parameter-types.md) 在 v3.8.2 修复 param 默认推成不可编辑字面量的问题，并在注册前拒绝非有限和越界初值。重复注册类型冲突明确报错。显式联合类型只约束 TS，ctl 没有 choices 元数据校验，范围元数据本身与重复注册配置冲突仍待核查。监听器副作用不能自动回滚。API 索引合并函数重载，无新增框架依赖或内容。
 
 [ADR 0112](decisions/0112-independent-material-uv-sets.md) 在 v3.9 实现 Texture.channel 与 glTF texCoord 的独立选择。68 个渲染状态、24 个逐槽 GPU 状态和四模式透明裁切阴影通过聚焦验证。射线 mip 0、虚拟几何缺少 UV1、UV1 平滑切线协议、前向高度与细节法线原有范围及 UV1 虚拟纹理流送压力仍开放，没有照片级整图或独立作品结论。
+
+[ADR 0113](decisions/0113-virtual-ray-attributes.md) 在 v3.10 保留 bakeMeshes 会话内的完整与简化光追网格属性，公开 sourceVertices 映射，修复混合批次法线丢失及无光照贴图 RGB 遗漏。NVG1 磁盘与光栅仍只有 UV0，文件 open 不恢复原始快照，极低目标可生成空代理。物理材质简化代理的早期反射差异约 0.106 仍是未关闭诊断，UV 与 alpha 的隔离验证不能代替几何及间接光等价。没有整图物理、作品或独立任务通过结论。

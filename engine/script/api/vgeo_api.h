@@ -75,7 +75,8 @@ Result<VgBakeResult> vgBakeMeshes(const std::string& path, std::span<const uint8
                                   bool compress, uint32_t threads);
 
 // @fn
-/// A coarse version of an authored mesh (about `targetTriangles` triangles) for the ray tracer: `part` is "positions", "normals" or "indices".
+/// A coarse version of an authored mesh (about `targetTriangles` triangles) for the ray tracer. `part` is "positions", "normals", "indices"
+/// or "sourceVertices" (uint32 original vertex index per compacted vertex, for retaining arbitrary vertex attributes).
 Result<std::vector<uint8_t>> vgSimplifyMesh(std::span<const uint8_t> positions, std::span<const uint8_t> normals, std::span<const uint8_t> indices,
                                             uint32_t targetTriangles, const std::string& part);
 

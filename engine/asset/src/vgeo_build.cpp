@@ -391,7 +391,8 @@ Result<VgBuiltMesh> buildVgMesh(const VgSource& input) {
     return out;
 }
 
-VgSource simplifyForProxy(const VgSource& mesh, uint32_t targetTriangles) {
+VgSource simplifyForProxy(const VgSource& mesh, uint32_t targetTriangles, std::vector<uint32_t>* sourceVertices) {
+    if (sourceVertices) sourceVertices->clear();
     const size_t vertexCount = mesh.positions.size() / 3;
     std::vector<uint32_t> simplified(mesh.indices.size());
     size_t count = mesh.indices.size();
@@ -416,6 +417,7 @@ VgSource simplifyForProxy(const VgSource& mesh, uint32_t targetTriangles) {
     for (uint32_t i : simplified) {
         if (remap[i] == ~0u) {
             remap[i] = static_cast<uint32_t>(out.positions.size() / 3);
+            if (sourceVertices) sourceVertices->push_back(i);
             out.positions.insert(out.positions.end(), mesh.positions.begin() + i * 3, mesh.positions.begin() + i * 3 + 3);
             if (hasNormals) out.normals.insert(out.normals.end(), mesh.normals.begin() + i * 3, mesh.normals.begin() + i * 3 + 3);
         }

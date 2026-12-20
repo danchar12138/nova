@@ -6,7 +6,7 @@ import { NovaError } from "../errors";
 import { Matrix4, Sphere, Vector3 } from "../math";
 import { Material, MeshStandardMaterial } from "./material";
 import { Object3D } from "./object3d";
-import { BufferAttribute, BufferGeometry } from "./geometry";
+import { BufferAttribute, BufferGeometry, type TypedArray } from "./geometry";
 import { InstancedMesh } from "./mesh";
 import { displaceGeometry, type DisplaceOptions, type DisplaceStats } from "./displace";
 
@@ -77,7 +77,7 @@ export class VirtualGeometry {
     /** The procedural meshes this container was baked from by {@link bake} in this session (the ray tracer's proxies are built from them); empty after {@link open}. */
     sources: readonly ProceduralMeshSource[] = [];
     /** @internal The authored meshes this container was baked from by {@link bakeMeshes} in this session (the ray tracer's proxies are simplified from them). */
-    authored: readonly ({ positions: Float32Array; indices: Uint32Array; normals: Float32Array | null } | undefined)[] = [];
+    authored: readonly ({ positions: Float32Array; indices: Uint32Array; normals: Float32Array | null; attributes?: Readonly<Record<string, BufferAttribute>> } | undefined)[] = [];
     private open = true;
 
     private constructor(path: string) {
@@ -126,11 +126,14 @@ export class VirtualGeometry {
     /**
      * Builds the meshes you already have (an imported glTF, generated geometry) into a container and opens it; this is how authored content gets
      * the cluster hierarchy, the streaming and the culling of virtual geometry. Each geometry needs `position` (float3) and an index; `normal` and `uv`
-     * are used when every geometry has them (normals are computed otherwise). Mesh `i` of the container is `geometries[i]`.
+     * are used for the raster container when every geometry has them (normals are computed otherwise). Mesh `i` of the container is `geometries[i]`.
+     * Ray meshes retain a snapshot of each source attribute, including uv1, color, tangent and project attributes, in this bake session.
+     * Simplified ray proxies copy each attribute through the simplifier's original-vertex mapping. NVG1 files still store UV0 only, without this snapshot.
      * The file name gets a hash of the content, so editing a mesh bakes a new container (the old file stays; delete `.nova/vg` to clean up).
      * `path` must be under `<project>/.nova/`. The ray tracer gets a coarse copy of every mesh.
      *
      * @example
+     * // Source attributes are carried into the full reference mesh and simplified ray proxies.
      * const geo = VirtualGeometry.bakeMeshes(".nova/vg/torus.nvg", [new TorusKnotGeometry(1, 0.3, 400, 64)]);
      * scene.add(new VirtualMesh(geo, 0, new MeshStandardMaterial()));
      */
@@ -140,6 +143,11 @@ export class VirtualGeometry {
             const position = g.getAttribute("position");
             if (!position || position.itemSize !== 3) throw new NovaError("NV-ASSET-0001", `VirtualGeometry.bakeMeshes: geometry ${i} has no position attribute`);
             const count = position.count;
+            for (const [name, attribute] of Object.entries(g.attributes)) {
+                if (attribute.count !== count) throw new NovaError("NV-ASSET-0001", `VirtualGeometry.bakeMeshes: geometry ${i} attribute ${name} has ${attribute.count} vertices, expected ${count}`);
+            }
+            const normal = g.getAttribute("normal");
+            if (normal && normal.itemSize !== 3) throw new NovaError("NV-ASSET-0001", `VirtualGeometry.bakeMeshes: geometry ${i} normal needs three components`);
             const index = g.index ? Uint32Array.from(g.index.array as ArrayLike<number>) : Uint32Array.from({ length: count }, (_, k) => k);
             return { g, count, index, positions: attributeFloats(position, 3) };
         });
@@ -158,7 +166,8 @@ export class VirtualGeometry {
         const geometry = new VirtualGeometry(result.path!);
         geometry.authored = parts.map((p, i) => ({
             positions: p.positions, indices: p.index,
-            normals: withNormals ? attributeFloats(geometries[i]!.getAttribute("normal")!, 3) : null,
+            normals: geometries[i]!.getAttribute("normal") ? attributeFloats(geometries[i]!.getAttribute("normal")!, 3) : null,
+            attributes: Object.fromEntries(Object.entries(p.g.attributes).filter(([name]) => name !== "position" && name !== "normal").map(([name, attribute]) => [name, attribute.clone()])),
         }));
         return geometry;
     }
@@ -276,20 +285,28 @@ export class VirtualMesh extends Object3D {
         if (!source && !authored) return null;
         const geometry = new BufferGeometry();
         if (!source && authored) {
+            const attributes: Record<string, BufferAttribute> = {
+                ...authored.attributes,
+                position: new BufferAttribute(authored.positions, 3),
+            };
+            if (authored.normals) attributes.normal = new BufferAttribute(authored.normals, 3);
             if (maxTriangles === null || maxTriangles * 3 >= authored.indices.length) {
-                geometry.setAttribute("position", new BufferAttribute(authored.positions, 3));
+                for (const [name, attribute] of Object.entries(attributes)) geometry.setAttribute(name, new BufferAttribute(attribute.array, attribute.itemSize, attribute.normalized));
                 geometry.setIndex(new BufferAttribute(authored.indices, 1));
-                if (authored.normals) geometry.setAttribute("normal", new BufferAttribute(authored.normals, 3));
-                else geometry.computeVertexNormals();
-                return geometry;
+            } else {
+                const part = (name: string) => native.vgSimplifyMesh(authored.positions, authored.normals ?? new Float32Array(0), authored.indices, maxTriangles, name).slice(0);
+                const vertices = new Uint32Array(part("sourceVertices"));
+                geometry.setIndex(new BufferAttribute(new Uint32Array(part("indices")), 1));
+                for (const [name, attribute] of Object.entries(attributes)) {
+                    const values = new (attribute.array.constructor as new (length: number) => TypedArray)(vertices.length * attribute.itemSize);
+                    for (let i = 0; i < vertices.length; i++) {
+                        const start = vertices[i]! * attribute.itemSize;
+                        values.set(attribute.array.subarray(start, start + attribute.itemSize), i * attribute.itemSize);
+                    }
+                    geometry.setAttribute(name, new BufferAttribute(values, attribute.itemSize, attribute.normalized));
+                }
             }
-            const part = (name: "positions" | "normals" | "indices") =>
-                native.vgSimplifyMesh(authored.positions, authored.normals ?? new Float32Array(0), authored.indices, maxTriangles, name).slice(0);
-            geometry.setAttribute("position", new BufferAttribute(new Float32Array(part("positions")), 3));
-            geometry.setIndex(new BufferAttribute(new Uint32Array(part("indices")), 1));
-            const normals = part("normals");
-            if (normals.byteLength > 0) geometry.setAttribute("normal", new BufferAttribute(new Float32Array(normals), 3));
-            else geometry.computeVertexNormals();
+            if (!geometry.hasAttribute("normal")) geometry.computeVertexNormals();
             return geometry;
         }
         const triangles = maxTriangles === null ? source!.triangles : Math.min(source!.triangles, maxTriangles);

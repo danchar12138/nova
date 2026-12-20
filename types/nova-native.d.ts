@@ -919,7 +919,8 @@ export interface Native {
    */
   vgBakeMeshes(path: string, positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, uvs: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, vertexCounts: number[], indexCounts: number[], compress: boolean, threads: number): VgBakeResult;
   /**
-   * A coarse version of an authored mesh (about `targetTriangles` triangles) for the ray tracer: `part` is "positions", "normals" or "indices".
+   * A coarse version of an authored mesh (about `targetTriangles` triangles) for the ray tracer. `part` is "positions", "normals", "indices"
+   * or "sourceVertices" (uint32 original vertex index per compacted vertex, for retaining arbitrary vertex attributes).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   vgSimplifyMesh(positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, targetTriangles: number, part: string): ArrayBuffer;

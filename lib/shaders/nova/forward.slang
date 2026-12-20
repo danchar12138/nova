@@ -200,7 +200,8 @@ struct StandardMaterial : IMaterial
         MaterialData m = i.data;
         Surface s = defaultSurface();
         float4 uvPair = float4(i.uv0, i.uv1), dxPair = float4(i.duvdx, ddx(i.uv1)), dyPair = float4(i.duvdy, ddy(i.uv1));
-        float4 base = m.baseColor * sampleSlotPs(m, kTexBaseColor, uvPair, dxPair, dyPair, float4(1, 1, 1, 1));
+        float4 baseSample = sampleSlotPs(m, kTexBaseColor, uvPair, dxPair, dyPair, float4(1, 1, 1, 1));
+        float4 base = m.baseColor * baseSample;
         float4 mr = sampleSlotPs(m, kTexMetalRough, uvPair, dxPair, dyPair, float4(1, 1, 1, 1));
         float3 n = i.normal;
         if (m.tex[kTexNormal] != kInvalid || matHasCoatNormal(m))
@@ -250,6 +251,9 @@ struct StandardMaterial : IMaterial
         s.normal = n;
         s.occlusion = lerp(1.0, sampleSlotPs(m, kTexOcclusion, uvPair, dxPair, dyPair, float4(1, 1, 1, 1)).r, m.occlusionStrength);
         s.emission = m.emission.rgb * sampleSlotPs(m, kTexEmissive, uvPair, dxPair, dyPair, float4(1, 1, 1, 1)).rgb;
+#ifdef NOVA_UNLIT_COLOR_MAP
+        if ((m.flags & 2u) != 0u) s.emission *= baseSample.rgb;
+#endif
         if ((m.flags & kMatVertexColors) != 0u)
         {
             if ((m.flags & 2u) != 0u)

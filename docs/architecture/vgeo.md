@@ -50,3 +50,11 @@ beginFrame → seed（视锥测试，根簇入队） → 逐层 { prepare, trave
 - 运动矢量：渲染器保留每个虚拟网格上一次打包时的实例世界矩阵（`lastWorlds`），打包时写进 `InstanceData.prevWorld`，所以运动的实例有自己的运动矢量（DLSS/TAA 不再拖影）；运动停下后再打包一次让上一帧矩阵等于当前矩阵。网格实例数变了或新出现的实例没有历史，上一帧 = 当前。簇本身的形状不变（没有形变），所以只用矩阵。
 - 实例每次变化整体重新打包（几千个实例可以忽略；`WorldPartition` 每帧最多加载一个步骤）。
 - 没有软光栅：一个簇的三角形 ≥ 约 8 像素时 mesh shader 足够，B3 在 1440p DLSS 上超目标很多，没有必要（见 ADR 0011）。
+
+## v3.10 光追属性
+
+通过 VirtualGeometry.bakeMeshes 在本会话烘焙的网格，完整 reference 源和简化光追代理保留 UV0、UV1、顶点色、切线以及项目自定义逐顶点数据。数据在 bakeMeshes 时快照，保留数组类型、分量数与 normalized 标记。混合批次按网格保留已有法线，确实缺少法线时计算。输入属性顶点数与位置不符会提前报错。
+
+简化器输出的 sourceVertices 为每个紧凑顶点的原始 uint32 编号。公共 native.vgSimplifyMesh 的 part 可以选择该数据，旧的 positions、normals 与 indices 仍有效。相同位置的独立顶点不会通过空间查找合并属性。映射保证来源身份，简化的几何与材质外观仍需项目实测。
+
+该能力不更改 NVG1 磁盘格式。其光栅顶点仍仅含 UV0，从文件直接 open 后也没有原始属性快照。详见 ADR 0113。
