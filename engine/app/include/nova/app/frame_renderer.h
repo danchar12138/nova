@@ -77,8 +77,8 @@ private:
     nvrhi::CommandListHandle commandList_;
     static constexpr int kFramesInFlight = 2;
     uint64_t frameFence_[kFramesInFlight] = {0, 0};
-    nvrhi::TimerQueryHandle timers_[3];
-    uint64_t timerFrame_[3] = {0, 0, 0};
+    nvrhi::TimerQueryHandle timers_[rhi::kTimerSlots];
+    uint64_t timerFrame_[rhi::kTimerSlots]{};
 };
 
 }  // namespace nova::app

@@ -234,3 +234,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0097](decisions/0097-exact-graphics-requests.md)、[ADR 0098](decisions/0098-observation-not-prescription.md)：已修复超分、帧生成、Reflex 和 RR 的已知替换与误报。实机只覆盖一台高上限 GPU；256×144 未触发预期低分辨率错误，低上限设备、热重载与跨渲染器动态切换仍需实测。Streamline 有初始化与资源警告。部分光栅光追开关仍依赖设备支持；宿主配置和单次快照不能证明逐帧同画质。评审不再把未使用内置预设、天空或阴影判作不合格，但还没有真实陌生任务评估数据。
 
 [ADR 0099](decisions/0099-project-ray-surfaces.md)：v3.1 允许项目显式编写不透明命中表面。未指定时仍是可查询的默认编码。未开放自定义 BSDF 采样、PDF、命中候选、介质边界或自定义发光面直接重要性采样。前向和射线外观由项目分别负责。已测 reference 的选定直接和反弹路径、可玩反射；DDGI、辐射缓存、焦散和海洋传递同一程序定义，但未分别证明其项目函数输出的定量正确性。模块组合过多时编译成本与缓存规模待测。独立林下失败仍保留。
+
+[ADR 0100](decisions/0100-frame-slot-timers.md)：v3.1.1 对每个轮转槽独立保留 256 个计时标记（含两个引擎标记）。超额时逐段计时不可用，GPU 命令继续。P7 计时告警从 7 条降至 1 条，保留刻意超额的压力回归。该变化不代表帧时间变短或画质已验证。

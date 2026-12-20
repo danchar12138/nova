@@ -276,11 +276,11 @@ struct Gpu::Impl {
         std::string timingKey;
         nvrhi::TimerQueryHandle query;
     };
-    std::vector<PassTimer> passTimers[3];
-    size_t passTimersUsed[3] = {0, 0, 0};
-    bool passTimersIncomplete[3] = {false, false, false};
+    std::vector<PassTimer> passTimers[rhi::kTimerSlots];
+    size_t passTimersUsed[rhi::kTimerSlots]{};
+    bool passTimersIncomplete[rhi::kTimerSlots]{};
     bool latestPassTimingsComplete = false;
-    uint64_t passTimerFrame[3] = {0, 0, 0};
+    uint64_t passTimerFrame[rhi::kTimerSlots]{};
     size_t passTimerSlot = 0;                // slot of the frame being recorded
     size_t activePass = SIZE_MAX;            // index in passTimers[passTimerSlot] of the pass being timed
     std::vector<PassTiming> latestTimings;
@@ -1267,13 +1267,15 @@ void Gpu::frameCompleted(uint64_t completedFrame) {
     Impl& d = *impl_;
     std::lock_guard lock(d.mutex);
     {
-        const size_t slot = completedFrame % 3;
+        const size_t slot = completedFrame % rhi::kTimerSlots;
         if (d.passTimerFrame[slot] == completedFrame && d.passTimersIncomplete[slot]) {
             // The fence has completed, so release the partial frame's queries for later frames.
             // Never expose the measured prefix as the time of the full frame.
             d.passTimers[slot].clear();
             d.passTimersUsed[slot] = 0;
             d.latestTimings.clear();
+            // Do not pair a pre-overflow frame while waiting for the first new whole-frame timestamp.
+            d.timingHistory.clear();
             d.latestPassTimingsComplete = false;
         } else if (d.passTimerFrame[slot] == completedFrame && d.passTimersUsed[slot] > 0) {
             std::vector<PassTiming> timings;
@@ -1286,7 +1288,7 @@ void Gpu::frameCompleted(uint64_t completedFrame) {
             d.latestPassTimingsComplete = timings.size() == d.passTimersUsed[slot];
             if (d.latestPassTimingsComplete) d.latestTimings = std::move(timings);
             else {
-                d.timingHistory.erase(completedFrame);
+                d.timingHistory.clear();
                 d.latestTimings.clear();
             }
         }
@@ -1728,7 +1730,7 @@ Result<std::string> Gpu::callService(const std::string& name, const std::string&
 
 void Gpu::beginFramePasses(uint64_t frame) {
     Impl& d = *impl_;
-    d.passTimerSlot = frame % 3;
+    d.passTimerSlot = frame % rhi::kTimerSlots;
     d.passTimersUsed[d.passTimerSlot] = 0;
     d.passTimersIncomplete[d.passTimerSlot] = false;
     d.passTimerFrame[d.passTimerSlot] = frame;
@@ -1747,7 +1749,9 @@ void Gpu::passBegin(nvrhi::ICommandList* cmd, const std::string& name, const std
     if (d.passTimersIncomplete[d.passTimerSlot]) return;
     size_t n = d.passTimersUsed[d.passTimerSlot];
     if (n == timers.size()) {
-        auto query = d.device->createTimerQuery();
+        // A large graph must not consume the other slots' capacity, even on its first frame.
+        nvrhi::TimerQueryHandle query;
+        if (n < rhi::kPassTimersPerSlot) query = d.device->createTimerQuery();
         if (!query) {
             passEnd(cmd);
             d.passTimersIncomplete[d.passTimerSlot] = true;

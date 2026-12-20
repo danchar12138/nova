@@ -107,7 +107,7 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
 
     // GPU time of the frame that last used this timer slot (it finished at least two frames ago).
     const bool hold = packet.hold;
-    int timerSlot = static_cast<int>(packet.frame % 3);
+    int timerSlot = static_cast<int>(packet.frame % rhi::kTimerSlots);
     if (!hold) {
         if (stats && timerFrame_[timerSlot] != 0 && nv->pollTimerQuery(timers_[timerSlot])) {
             stats->gpuMs = static_cast<double>(nv->getTimerQueryTime(timers_[timerSlot])) * 1000.0;

@@ -262,6 +262,7 @@ Result<std::unique_ptr<Device>> Device::create(const DeviceDesc& desc) {
     d.fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
     nvrhi::d3d12::DeviceDesc nd;
+    nd.maxTimerQueries = kTimerSlots * (kPassTimersPerSlot + 1);
     nd.errorCB = &d.nvrhiMessages;
     nd.pDevice = d.device.Get();
     nd.pGraphicsCommandQueue = d.queue.Get();

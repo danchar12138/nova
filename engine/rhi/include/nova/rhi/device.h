@@ -21,6 +21,10 @@ struct IUnknown;
 
 namespace nova::rhi {
 
+// Each timer slot retains its queries across frames. Include one whole-frame query per slot.
+inline constexpr uint32_t kTimerSlots = 3;
+inline constexpr uint32_t kPassTimersPerSlot = 256;
+
 enum class ValidationMode {
     Off,
     Layer,      // D3D12 debug layer
