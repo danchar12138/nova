@@ -58,3 +58,7 @@ beginFrame → seed（视锥测试，根簇入队） → 逐层 { prepare, trave
 简化器输出的 sourceVertices 为每个紧凑顶点的原始 uint32 编号。公共 native.vgSimplifyMesh 的 part 可以选择该数据，旧的 positions、normals 与 indices 仍有效。相同位置的独立顶点不会通过空间查找合并属性。映射保证来源身份，简化的几何与材质外观仍需项目实测。
 
 该能力不更改 NVG1 磁盘格式。其光栅顶点仍仅含 UV0，从文件直接 open 后也没有原始属性快照。详见 ADR 0113。
+
+## v3.10.2 光追更新
+
+每个简化层、单级代理和完整源独立同步实例变换。三角形预算、视角阈值、容器或网格编号变更使对应缓存失效。需要追踪却缺少来源，或者简化结果为空时，渲染器返回 NV-RENDER-0003，不再无声漏掉几何。文件直接 open 的纯光栅使用不变。见 [ADR 0115](../decisions/0115-ray-proxy-updates.md)。

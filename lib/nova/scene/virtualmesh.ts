@@ -104,7 +104,10 @@ export class VirtualGeometry {
         }
     }
 
-    /** Opens a container written earlier. */
+    /**
+     * Opens existing NVG1 raster data. The file has no full ray source. For reference, hybrid or pt rendering use the
+     * container returned by {@link bakeMeshes} or {@link bake} with the project's source data instead.
+     */
     static open(path: string): VirtualGeometry {
         return new VirtualGeometry(path);
     }
@@ -244,10 +247,10 @@ export class VirtualMesh extends Object3D {
 
     constructor(geometry: VirtualGeometry, meshIndex: number, material: Material = new MeshStandardMaterial(), count = 1) {
         super();
-        if (meshIndex < 0 || meshIndex >= geometry.meshCount) throw new NovaError("NV-RENDER-0003", `VirtualMesh: mesh index ${meshIndex} is outside the container (${geometry.meshCount} meshes)`);
         this.type = "VirtualMesh";
         this.geometry = geometry;
         this.meshIndex = meshIndex;
+        this.syncSource();
         this.material = material;
         this.count = count;
         this.instanceMatrix = new Float32Array(count * 16);
@@ -263,20 +266,46 @@ export class VirtualMesh extends Object3D {
 
     private proxy: InstancedMesh | null = null;
     private proxySynced = 0;
+    private proxyTarget = 0;
+    private cachedContainer: VirtualGeometry | null = null;
+    private cachedMeshIndex = -1;
 
     /**
      * Triangles of the ray tracing stand-ins, finest last (see {@link rayProxies}): the level used for an instance depends on how large it appears
      * (bounding sphere radius over distance, `rayLodAngles`, one limit between each two levels). A level never has more triangles than the container's mesh.
      */
     rayLodTriangles: number[] = [2048, 16384, 131072];
-    /** Apparent size (world radius / distance to the camera) above which the next level of `rayLodTriangles` is used (one limit between each two levels). Default 0.02 and 0.09. */
+    /** Apparent size (world radius / camera distance, dimensionless). One non-negative ordered limit per adjacent pair. Default 0.02 and 0.09. */
     rayLodAngles: number[] = [0.02, 0.09];
-    private levels: Array<{ triangles: number; mesh: InstancedMesh | null; signature: string }> | null = null;
-    private levelOf = new Uint8Array(0);
+    private levels: Array<{ triangles: number; mesh: InstancedMesh | null; signature: string; synced: number }> = [];
+    private levelOf = new Uint32Array(0);
+    private lodConfig = "";
     private levelMap: number[] = [];
     private lodKey = "";
     private referenceInstances: InstancedMesh | null = null;
     private referenceSynced = 0;
+
+    private syncSource(): void {
+        if (this.cachedContainer === this.geometry && this.cachedMeshIndex === this.meshIndex) return;
+        if (!Number.isInteger(this.meshIndex) || this.meshIndex < 0 || this.meshIndex >= this.geometry.meshCount) {
+            throw new NovaError("NV-RENDER-0003", `VirtualMesh: mesh index ${this.meshIndex} is outside the container (${this.geometry.meshCount} meshes)`);
+        }
+        this.cachedContainer = this.geometry;
+        this.cachedMeshIndex = this.meshIndex;
+        this.proxy = this.referenceInstances = null;
+        this.proxySynced = this.referenceSynced = 0;
+        this.levels = [];
+        this.lodConfig = this.lodKey = "";
+        this.levelOf = new Uint32Array(0);
+    }
+
+    private rayTarget(requested: number): number {
+        if (!Number.isSafeInteger(requested) || requested < 1) {
+            throw new NovaError("NV-RENDER-0003", `VirtualMesh: ray triangle target must be a positive integer, got ${requested}`);
+        }
+        const full = this.geometry.sources[this.meshIndex]?.triangles ?? (this.geometry.authored[this.meshIndex]?.indices.length ?? 0) / 3;
+        return Math.min(requested, full);
+    }
 
     /** The geometry of a stand-in with about `maxTriangles` triangles (all of them when null: the real mesh); null when the container's source is unknown. */
     private standIn(maxTriangles: number | null): BufferGeometry | null {
@@ -296,7 +325,11 @@ export class VirtualMesh extends Object3D {
             } else {
                 const part = (name: string) => native.vgSimplifyMesh(authored.positions, authored.normals ?? new Float32Array(0), authored.indices, maxTriangles, name).slice(0);
                 const vertices = new Uint32Array(part("sourceVertices"));
-                geometry.setIndex(new BufferAttribute(new Uint32Array(part("indices")), 1));
+                const indices = new Uint32Array(part("indices"));
+                if (vertices.length === 0 || indices.length === 0) {
+                    throw new NovaError("NV-RENDER-0003", `VirtualMesh: simplifying mesh ${this.meshIndex} to ${maxTriangles} triangles produced an empty ray proxy. Request a larger target or use the full source.`);
+                }
+                geometry.setIndex(new BufferAttribute(indices, 1));
                 for (const [name, attribute] of Object.entries(attributes)) {
                     const values = new (attribute.array.constructor as new (length: number) => TypedArray)(vertices.length * attribute.itemSize);
                     for (let i = 0; i < vertices.length; i++) {
@@ -324,21 +357,25 @@ export class VirtualMesh extends Object3D {
      * The mesh the ray tracer traces for this one (hybrid and path tracing modes): a coarse version of the same shape (about `maxTriangles`
      * triangles, built from the procedural source the container was baked from), instanced like this object, never rasterized. Null when the
      * container was opened from a file (the source is unknown). One level for every instance; the renderer uses {@link rayProxies} instead.
+     * Changing the positive integer target takes effect on the next call. Empty simplification results raise NV-RENDER-0003.
      */
     rayProxy(maxTriangles = 8192): InstancedMesh | null {
-        if (!this.proxy) {
-            const geometry = this.standIn(maxTriangles);
+        this.syncSource();
+        const target = this.rayTarget(maxTriangles);
+        if (!this.proxy || this.proxyTarget !== target) {
+            const geometry = this.standIn(target);
             if (!geometry) return null;
             const proxy = new InstancedMesh(geometry, this.material, this.count);
             proxy.rayOnly = true;
             proxy.rayProxy = true;
             proxy.instanceMatrix = this.instanceMatrix;
             this.proxy = proxy;
+            this.proxyTarget = target;
             this.proxySynced = this.instanceVersion;
         }
         const proxy = this.proxy;
         this.syncStandIn(proxy);
-        if (this.proxySynced !== this.instanceVersion) { proxy.allUpdated = true; this.proxySynced = this.instanceVersion; }
+        if (this.proxySynced !== this.instanceVersion) { proxy.instanceMatrixNeedsUpdate = true; this.proxySynced = this.instanceVersion; }
         return proxy;
     }
 
@@ -359,27 +396,40 @@ export class VirtualMesh extends Object3D {
      * `rayLodTriangles` (meshes of 2048, 16384 and 131072 triangles by default), chosen by its apparent size so the nearby ones keep a precise silhouette
      * and normals in mirrors and the far ones stay cheap (the traced triangle count follows the screen, not the container). The result holds one instanced
      * mesh per level in use (never rasterized); empty when the container's source is unknown. The renderer calls this each frame; levels are built on first use.
+     * Target and angle edits, including in-place changes, take effect on the next call. Use positive integer targets and one finite, ordered,
+     * non-negative threshold between adjacent levels. Invalid requests or empty simplifications raise NV-RENDER-0003 without lowering quality.
      */
     rayProxies(x: number, y: number, z: number): InstancedMesh[] {
+        this.syncSource();
         if (!this.geometry.sources[this.meshIndex] && !this.geometry.authored[this.meshIndex]) return [];
         const full = this.geometry.sources[this.meshIndex]?.triangles ?? (this.geometry.authored[this.meshIndex]!.indices.length / 3);
         const original = this.rayLodTriangles.length;
-        if (!this.levels) {
-            const sizes: number[] = [];
-            for (const t of this.rayLodTriangles) { const c = Math.min(Math.max(1, Math.round(t)), full); if (!sizes.includes(c)) sizes.push(c); }
-            sizes.sort((p, q) => p - q);
-            this.levels = sizes.map((triangles) => ({ triangles, mesh: null, signature: "" }));
-            this.levelMap = this.rayLodTriangles.map((t) => sizes.indexOf(Math.min(Math.max(1, Math.round(t)), full)));
+        if (original === 0) throw new NovaError("NV-RENDER-0003", "VirtualMesh: rayLodTriangles needs at least one positive triangle target");
+        const targets = Array.from(this.rayLodTriangles, (t) => this.rayTarget(t));
+        const limits = this.rayLodAngles;
+        for (let i = 0; i < original - 1; i++) {
+            const value = limits[i]!;
+            if (!Number.isFinite(value) || value < 0 || (i > 0 && value < limits[i - 1]!)) {
+                throw new NovaError("NV-RENDER-0003", `VirtualMesh: rayLodAngles[${i}] must be a finite, non-negative, ordered threshold`);
+            }
+        }
+        const config = `${targets.join(",")}:${limits.slice(0, original - 1).join(",")}`;
+        if (config !== this.lodConfig) {
+            const sizes = [...new Set(targets)].sort((a, b) => a - b);
+            this.levels = sizes.map((triangles) => this.levels.find((l) => l.triangles === triangles) ?? { triangles, mesh: null, signature: "", synced: 0 });
+            this.levelMap = targets.map((t) => sizes.indexOf(t));
+            this.lodConfig = config;
+            this.levelOf.fill(0);
+            this.lodKey = "";
         }
         const levels = this.levels, levelMap = this.levelMap;
         const m = this.matrixWorld.elements, inst = this.instanceMatrix;
         const sphere = this.geometry.meshes[this.meshIndex]!;
         const c = sphere.center;
-        if (this.levelOf.length < this.count) { const grown = new Uint8Array(this.count); grown.fill(255); grown.set(this.levelOf); this.levelOf = grown; }
-        const key = `${this.instanceVersion}:${this.worldVersion}:${this.count}:${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}`;
+        if (this.levelOf.length < this.count) { const grown = new Uint32Array(this.count); grown.set(this.levelOf); this.levelOf = grown; }
+        const key = `${this.instanceVersion}:${this.worldVersion}:${this.count}:${x},${y},${z}`;
         if (key !== this.lodKey) {
             this.lodKey = key;
-            const limits = this.rayLodAngles;
             for (let i = 0; i < this.count; i++) {
                 const o = i * 16;
                 // World matrix of the instance = matrixWorld * instanceMatrix (column-major): centre and largest axis scale.
@@ -392,9 +442,9 @@ export class VirtualMesh extends Object3D {
                 const d = Math.max(Math.hypot(wx - x, wy - y, wz - z), 1e-3);
                 const angle = (sphere.radius * Math.max(sx, sy, sz)) / d;
                 // The level of the apparent size, with a 15% hysteresis around each limit so an instance at a limit does not flip between frames.
-                let want = Math.min(this.levelOf[i]! === 255 ? 0 : this.levelOf[i]!, original - 1);
-                while (want < original - 1 && angle > (limits[want] ?? Infinity) * 1.15) want++;
-                while (want > 0 && angle < (limits[want - 1] ?? 0) * 0.85) want--;
+                let want = Math.min(this.levelOf[i]!, original - 1);
+                while (want < original - 1 && angle > limits[want]! * 1.15) want++;
+                while (want > 0 && angle < limits[want - 1]! * 0.85) want--;
                 this.levelOf[i] = want;
             }
         }
@@ -413,17 +463,17 @@ export class VirtualMesh extends Object3D {
             }
             const mesh = level.mesh;
             this.syncStandIn(mesh);
-            const signature = members.length === this.count ? "all" : members.join(",");
-            if (signature !== level.signature || this.proxySynced !== this.instanceVersion) {
+            const signature = members.length === this.count ? `all:${this.count}` : members.join(",");
+            if (signature !== level.signature || level.synced !== this.instanceVersion) {
                 if (mesh.instanceMatrix.length < this.count * 16) mesh.instanceMatrix = new Float32Array(this.count * 16);
                 for (let k = 0; k < members.length; k++) mesh.instanceMatrix.set(inst.subarray(members[k]! * 16, members[k]! * 16 + 16), k * 16);
                 level.signature = signature;
-                mesh.allUpdated = true;
+                level.synced = this.instanceVersion;
+                mesh.instanceMatrixNeedsUpdate = true;
             }
             mesh.count = members.length;
             out.push(mesh);
         }
-        this.proxySynced = this.instanceVersion;
         return out;
     }
 
@@ -432,6 +482,7 @@ export class VirtualMesh extends Object3D {
      * Only meant for the reference renderer (a million triangles are a lot to trace in real time).
      */
     referenceMesh(): InstancedMesh | null {
+        this.syncSource();
         if (!this.referenceInstances) {
             const geometry = this.standIn(null);
             if (!geometry) return null;
@@ -443,7 +494,7 @@ export class VirtualMesh extends Object3D {
         const mesh = this.referenceInstances;
         this.syncStandIn(mesh);
         mesh.rayCullBack = false;   // the reference traces the real triangles of the real mesh, two sided like everything else
-        if (this.referenceSynced !== this.instanceVersion) { mesh.allUpdated = true; this.referenceSynced = this.instanceVersion; }
+        if (this.referenceSynced !== this.instanceVersion) { mesh.instanceMatrixNeedsUpdate = true; this.referenceSynced = this.instanceVersion; }
         return mesh;
     }
 

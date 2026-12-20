@@ -1081,15 +1081,15 @@ export class Renderer {
 
         // Virtual meshes are traced through stand-ins in the ray tracing modes: levels of detail chosen by distance (VirtualMesh.rayProxies); the reference
         // tracer gets the full resolution mesh.
-        if (reference) {
-            for (const vm of virtualMeshes) {
-                const full = vm.referenceMesh();
-                if (full) meshes.push(full);
-            }
-        } else if (this.hybridLike && SceneAccel.supported) {
+        if (reference || (this.hybridLike && SceneAccel.supported)) {
             const cp = camera.matrixWorld.elements;
             for (const vm of virtualMeshes) {
-                for (const proxy of vm.rayProxies(cp[12]!, cp[13]!, cp[14]!)) meshes.push(proxy);
+                const full = reference ? vm.referenceMesh() : null;
+                const rays = reference ? (full ? [full] : []) : vm.rayProxies(cp[12]!, cp[13]!, cp[14]!);
+                if (rays.length === 0) {
+                    throw new NovaError("NV-RENDER-0003", `${this.modeName} needs a ray source for virtual mesh ${vm.meshIndex} in ${vm.geometry.path}. Use the container returned by bakeMeshes or bake instead of a raster-only NVG1 file.`);
+                }
+                for (const ray of rays) meshes.push(ray);
             }
         }
         const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
