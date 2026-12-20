@@ -53,7 +53,8 @@ ConstantBuffer<Params> p : register(b0);
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= p.photons || p.emitterCount == 0u)
+    uint photon = id.x + (id.y << 16u); // dispatchSize in caustics.ts
+    if (photon >= p.photons || p.emitterCount == 0u)
         return;
     FrameData f = p.frame[0];
     RtScene sc;
@@ -75,7 +76,7 @@ void main(uint3 id : SV_DispatchThreadID)
     view.cellSize = p.cell;
     view.lodDistance = p.lod;
 
-    Rng rng = makeRng(uint2(id.x & 1023u, id.x >> 10u), p.frameCounter * 7u + 3u);
+    Rng rng = makeRng(uint2(photon & 1023u, photon >> 10u), p.frameCounter * 7u + 3u);
     // The emitter: binary search in the cumulative selection probabilities.
     float pick = nextFloat(rng);
     uint lo = 0u, hi = p.emitterCount - 1u;
@@ -256,8 +257,14 @@ void main(uint3 id : SV_DispatchThreadID)
             origin = nextOrigin;
         }
         float m = max(thr.x, max(thr.y, thr.z));
+#ifdef NOVA_REFERENCE_CAUSTICS
+        // A low throughput does not imply a low contribution: flux includes the source irradiance.
+        if (m <= 0.0)
+            return;
+#else
         if (m < 0.01)
             return;
+#endif
         if (step >= 3u)
         {
             float q = clamp(m, 0.1, 1.0);

@@ -3,6 +3,7 @@ import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // lamps are delta sources behind a chain of specular events), so every frame photons leave the lights towards the "casters" of the scene, follow the chain of
 // reflections and refractions and deposit their flux in a world-space map (nova/caustic.slang); the lighting of the hybrid and raster modes reads the map as one more
 // direct light term. Shaders: lib/shaders/nova/caustic*.slang. The map costs nothing in a scene without casters: no buffers, no passes.
+import { NovaError } from "../errors";
 import { renderConfig } from "../app";
 import { BufferUsage, ComputePipeline, GpuBuffer, createBuffer, createComputePipeline } from "../gpu";
 import type { Material } from "../scene/material";
@@ -20,6 +21,17 @@ const EMITTER_FLOATS = 20;
 const MAX_EMITTERS = 256;
 /** Entries of the block mask (one per 8 x 8 x 8 voxels around live voxels, hashed): a lookup far from any caustic ends there. */
 const MASK_SIZE = 1 << 18;
+// A single row of 2^22 threads at 64 per group would exceed the D3D12 X limit. Match the row stride in both passes.
+const ROW = 65536;
+function dispatchSize(count: number): [number, number] { return [Math.min(count, ROW), Math.ceil(count / ROW)]; }
+
+function integer(name: string, n: number, min: number, max: number): void {
+    if (!Number.isInteger(n) || n < min || n > max) throw new NovaError("NV-RENDER-0001", `caustics ${name} must be an integer in [${min}, ${max}]`);
+}
+
+function distance(name: string, n: number): void {
+    if (typeof n !== "number" || !Number.isFinite(Math.fround(n)) || Math.fround(n) <= 0) throw new NovaError("NV-RENDER-0001", `caustics ${name} must be positive finite float32 meters`);
+}
 const MAX_SUN_CASTERS = 48;
 const MAX_LIGHTS = 8;
 const CASTERS_PER_LIGHT = 24;
@@ -112,7 +124,7 @@ export function isCausticCaster(material: Material): boolean {
 export class Caustics {
     /** Use the map (ctl `render.caustics`, nova.json `render.caustics`). Default true: it still costs nothing unless the scene has a caster and a light reaching it. */
     enabled = (renderConfig.extra.caustics as boolean | undefined) ?? true;
-    /** Photons per frame (default 131072). */
+    /** Photons per frame (default 131072, integer 1..4294901760). */
     photons = (renderConfig.extra.causticPhotons as number | undefined) ?? (1 << 17);
     /** Edge of the finest voxel in meters (default 0.03). */
     cellSize = 0.03;
@@ -122,17 +134,17 @@ export class Caustics {
     history = 32;
     /** Frames without a photon after which a voxel is dropped (default 60). */
     staleFrames = 60;
-    /** Entries of the hash, rounded up to a power of two (default 262144 = 16 MB; it holds 236 m2 of caustics at the finest cell). Changing it re-allocates and clears the map. */
+    /** Entries of the hash, 1024..2^26, rounded up to a power of two (default 262144 = 16 MB; it holds 236 m2 of caustics at the finest cell). Changing it re-allocates and clears the map. */
     capacity = 1 << 18;
-    /** `mode=reference`: photons per dispatch (default 4194304). The reference tracer accumulates photons without forgetting, so its caustics converge like its samples do. */
+    /** `mode=reference`: photons per dispatch (default 4194304, integer 1..4294901760). The reference tracer accumulates photons without forgetting, so its caustics converge like its samples do. */
     referencePhotons = 1 << 22;
-    /** `mode=reference`: entries of the hash (default 1048576 = 64 MB: the reference voxels are small). */
+    /** `mode=reference`: entries of the hash, 1024..2^26 rounded up to a power of two (default 1048576 = 64 MB: the reference voxels are small). */
     referenceCapacity = 1 << 20;
     /** `mode=reference`: edge of the finest voxel in meters (default 0.015: finer than the real-time map, so the reference does not hide its blur). */
     referenceCellSize = 0.015;
     /** `mode=reference`: dispatches of photons before the first sample of a view (default 16, 67 million photons), then one per frame. */
     referenceBurst = 16;
-    /** Longest chain of specular events of a photon (default 10: a glass body takes two, a hall of mirrors as many as it has mirrors). */
+    /** Longest chain of specular events of a photon, 1..32 (default 10: a glass body takes two, a hall of mirrors as many as it has mirrors). */
     maxSteps = 10;
 
     private keys: GpuBuffer | null = null;
@@ -152,6 +164,11 @@ export class Caustics {
     private casterBoxes: CausticBox[] = [];
     private casterStamp = Number.NaN;
     private builtStamp = "";
+    private lightWords = new Uint32Array(0);
+    private casterReference = false;
+    private settings = "";
+    private revision = 0;
+    private sequence = 0;
     private emitterData = new Float32Array(MAX_EMITTERS * EMITTER_FLOATS);
     private emitterCount = 0;
     private localEmitters = false;
@@ -160,6 +177,42 @@ export class Caustics {
     private referenceMode = false;
     private lostCheck = 0;
     private warnedFull = false;
+
+    /** @internal Monotonic change counter for the active photon estimator, not for individual dispatches. */
+    get settingsRevision(): number { return this.revision; }
+
+    /** @internal No active photon estimator this frame. Keep the allocations, never the previous statistics. */
+    idle(): void {
+        this.ran = false;
+        this.lastPhotons = this.emitterCount = 0;
+        this.casterBoxes.length = 0;
+        this.casterStamp = Number.NaN;
+        this.builtStamp = "";
+        this.reset();
+    }
+
+    private configure(reference: boolean): void {
+        const photons = reference ? this.referencePhotons : this.photons;
+        const capacity = reference ? this.referenceCapacity : this.capacity;
+        const cell = reference ? this.referenceCellSize : this.cellSize;
+        integer(reference ? "referencePhotons" : "photons", photons, 1, ROW * 65535);
+        integer(reference ? "referenceCapacity" : "capacity", capacity, 1024, 1 << 26);
+        integer("maxSteps", this.maxSteps, 1, 32);
+        distance(reference ? "referenceCellSize" : "cellSize", cell);
+        if (reference) integer("referenceBurst", this.referenceBurst, 1, Math.min(0xffffffff, Math.floor(Number.MAX_SAFE_INTEGER / photons)));
+        else {
+            distance("lodDistance", this.lodDistance);
+            integer("history", this.history, 1, 0xffffffff);
+            integer("staleFrames", this.staleFrames, 0, 0xffffffff);
+        }
+        const key = reference ? `ref/${photons}/${capacity}/${cell}/${this.maxSteps}/${this.referenceBurst}`
+            : `live/${photons}/${capacity}/${cell}/${this.maxSteps}/${this.lodDistance}/${this.history}/${this.staleFrames}`;
+        if (key !== this.settings) {
+            this.revision++;
+            this.settings = key;
+            this.reset();
+        }
+    }
 
     /** Casters, emitters, photons launched last frame. */
     get stats(): CausticStats {
@@ -185,8 +238,11 @@ export class Caustics {
      * @internal Finds the casters among the drawn meshes (when `sceneStamp` changed) and builds the photon emitters from them and the lights. Returns true when there are
      * emitters, i.e. when the map has something to do.
      */
-    update(meshes: readonly Mesh[], sceneStamp: number, scene: () => CausticScene, lightStamp: () => number, reference = false): boolean {
-        if (sceneStamp !== this.casterStamp) {
+    update(meshes: readonly Mesh[], sceneStamp: number, scene: () => CausticScene, solarStamp: () => string, lights: Uint32Array, reference = false): boolean {
+        this.ran = false;
+        this.lastPhotons = 0;
+        if (sceneStamp !== this.casterStamp || reference !== this.casterReference) {
+            this.casterReference = reference;
             this.casterStamp = sceneStamp;
             this.builtStamp = "";
             const boxes: CausticBox[] = [];
@@ -215,11 +271,17 @@ export class Caustics {
             this.casterBoxes = boxes;
         }
         if (this.casterBoxes.length === 0) { this.emitterCount = 0; return false; }
-        const key = `${this.casterStamp}:${lightStamp()}`;
-        if (key !== this.builtStamp) {
-            this.builtStamp = key;
+        const key = `${this.casterStamp}:${solarStamp()}`;
+        let dirty = key !== this.builtStamp || lights.length !== this.lightWords.length;
+        for (let i = 0; !dirty && i < lights.length; i++) dirty = lights[i] !== this.lightWords[i];
+        if (dirty) {
+            if (lights.length !== this.lightWords.length) this.lightWords = new Uint32Array(lights.length);
+            this.lightWords.set(lights);
             this.buildEmitters(scene());
+            this.builtStamp = key;
+            this.reset();
         }
+        if (this.emitterCount > 0) this.configure(reference);
         return this.emitterCount > 0;
     }
 
@@ -327,7 +389,7 @@ export class Caustics {
     }
 
     private ensure(): void {
-        const want = 1 << Math.ceil(Math.log2(Math.max(1024, this.referenceMode ? this.referenceCapacity : this.capacity)));
+        const want = 2 ** Math.ceil(Math.log2(this.referenceMode ? this.referenceCapacity : this.capacity));
         if (this.keys && this.allocated === want) return;
         for (const b of [this.keys, this.accum, this.data, this.age, this.mask]) b?.dispose();
         const make = (stride: number, perEntry: number, name: string): GpuBuffer =>
@@ -338,6 +400,7 @@ export class Caustics {
         this.age = make(8, 8, "nova caustic age");
         this.mask = createBuffer({ size: MASK_SIZE * 4, stride: 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova caustic block mask" });
         this.allocated = want;
+        this.warnedFull = false;
         this.needsReset = true;
     }
 
@@ -388,22 +451,27 @@ export class Caustics {
         this.resolvePipeline ??= createComputePipeline({ file: "nova/caustic_resolve.slang", entry: "main", name: "nova caustic resolve" });
         this.emitterBuffer ??= createBuffer({ size: MAX_EMITTERS * EMITTER_FLOATS * 4, stride: EMITTER_FLOATS * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova caustic emitters" });
         this.emitterBuffer.write(this.emitterData.subarray(0, this.emitterCount * EMITTER_FLOATS));
-        const resolveParams = { keys: this.keys!.uav, accum: this.accum!.uav, data: this.data!.uav, age: this.age!.uav, mask: this.mask!.uav, maskSize: MASK_SIZE, capacity: this.allocated, frameCounter, history: this.referenceMode ? 1e9 : Math.max(1, this.history), stale: this.referenceMode ? 1e9 : this.staleFrames };
+        const resolveParams = { keys: this.keys!.uav, accum: this.accum!.uav, data: this.data!.uav, age: this.age!.uav, mask: this.mask!.uav, maskSize: MASK_SIZE, capacity: this.allocated, frameCounter, history: this.referenceMode ? 1e9 : this.history, stale: this.referenceMode ? 1e9 : this.staleFrames };
+        const cells = dispatchSize(this.allocated);
         let rounds = 1;
         if (this.needsReset) {
-            this.resolvePipeline.dispatchThreads({ ...resolveParams, reset: 1 }, [this.allocated]);
+            this.resolvePipeline.dispatchThreads({ ...resolveParams, reset: 1 }, cells);
             this.needsReset = false;
-            if (this.referenceMode) rounds = Math.max(1, Math.floor(this.referenceBurst));
+            this.sequence = (frameCounter * 64) >>> 0;
+            if (this.referenceMode) rounds = this.referenceBurst;
         }
-        const photons = Math.max(1024, Math.floor(this.referenceMode ? this.referencePhotons : this.photons));
+        const photons = this.referenceMode ? this.referencePhotons : this.photons;
+        const threads = dispatchSize(photons);
         for (let r = 0; r < rounds; r++) {
             photonPipeline.dispatchThreads({
                 ...inputs, ...(fog ? { fogData: fog.data } : {}), ...(atmosphereData ? { atmosphereData } : {}),
                 emitters: this.emitterBuffer, cKeys: this.keys!.uav, cAccum: this.accum!.uav, capacity: this.allocated,
                 cell: this.referenceMode ? this.referenceCellSize : this.cellSize, lod: this.referenceMode ? 16 : this.lodDistance,
-                emitterCount: this.emitterCount, photons, frameCounter: frameCounter * 64 + r, maxSteps: Math.max(1, Math.min(32, Math.floor(this.maxSteps))),
-            }, [photons]);
-            this.resolvePipeline.dispatchThreads({ ...resolveParams, reset: 0 }, [this.allocated]);
+                emitterCount: this.emitterCount, photons, frameCounter: this.sequence, maxSteps: this.maxSteps,
+            }, threads);
+            // Bursts may be larger than 64. Continue after their last seed, not inside the preceding frame's burst.
+            this.sequence = (this.sequence + 1) >>> 0;
+            this.resolvePipeline.dispatchThreads({ ...resolveParams, reset: 0 }, cells);
         }
         this.touchPipeline!.dispatch({ keys: this.keys!.uav, data: this.data!.uav }, [1]);
         // A full table drops photons silently otherwise: every 60 frames the count of the last frame comes back and, when more than 1% were lost, is reported once.
@@ -431,8 +499,9 @@ export class Caustics {
         this.resolvePipeline = this.touchPipeline = this.touchTablePipeline = null;
         this.allocated = 0;
         this.needsReset = true;
-        this.casterStamp = Number.NaN;
-        this.builtStamp = "";
+        this.idle();
+        this.classes.clear();
+        this.lightWords = new Uint32Array(0);
     }
 }
 

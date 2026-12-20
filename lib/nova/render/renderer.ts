@@ -1609,7 +1609,9 @@ export class Renderer {
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr" || renderConfig.frameGeneration > 1) this.packUpscalerConstants(camera, viewProj, cam);
         this.prevViewProj.copy(viewProj);
         this.hasPrev = true;
-        if (this.modeName === "reference" || this.modeName === "pt") this.trackPathState(lightFloats, lightCount, this.modeName === "pt");
+        if (reference || this.modeName === "pt" || (this.fogState?.enabled && this.fogState.reference)) {
+            this.trackPathState(lightFloats, lightCount, camera.projectionMatrix.elements);
+        }
 
         this.info.drawCalls = this.instanceCount;
         this.info.triangles = triangles;
@@ -1621,7 +1623,8 @@ export class Renderer {
 
     // Keep the actual packed inputs rather than a 32-bit digest. Repeated changes to the sign bit of a camera
     // coordinate (view, projected view, inverse, position) could cancel, leaving a converged image at the old view.
-    private trackPathState(lightFloats: Float32Array, lightCount: number, pt: boolean): void {
+    private trackPathState(lightFloats: Float32Array, lightCount: number, unjittered: number[]): void {
+        const playable = this.modeName !== "reference";
         const lights = new Uint32Array(lightFloats.buffer, lightFloats.byteOffset, lightCount * LIGHT_FLOATS);
         const env = new Uint32Array(this.envData.buffer, this.envData.byteOffset, this.envData.length);
         const capacity = FRAME_DATA_FLOATS + lights.length + env.length + 4;
@@ -1633,16 +1636,18 @@ export class Renderer {
             if (previous[cursor] !== word) { changed = true; previous[cursor] = word; }
             cursor++;
         };
-        compare(pt ? 1 : 0);
+        compare(!playable ? 0 : this.modeName === "pt" ? 1 : this.modeName === "hybrid" ? 2 : 3);
+        compare(this.causticWanted ? this.caustics.settingsRevision : 0);
         compare(this.sceneChanges);
         for (let i = 0; i < FRAME_DATA_FLOATS; i++) {
             if (i === 113 || i === 115 || (i >= 64 && i < 80)) continue; // time, frame index, previous projection
-            if (pt && ((i >= 16 && i < 64) || (i >= 88 && i < 92))) continue; // jitter and the matrices that carry it
+            if (playable && ((i >= 16 && i < 64) || (i >= 88 && i < 92))) continue; // jitter and the matrices that carry it
             compare(this.frameUints[i]!);
         }
-        if (pt) {
+        if (playable) {
             // The unjittered view is already in frame words 0..15.
-            const projection = new Uint32Array(this.hybridProj.buffer, this.hybridProj.byteOffset, 16);
+            const matrix = this.hybridLike ? this.hybridProj : Float32Array.from(unjittered);
+            const projection = new Uint32Array(matrix.buffer, matrix.byteOffset, 16);
             for (let i = 0; i < projection.length; i++) compare(projection[i]!);
             compare((this.localShadowCasters ? 1 : 0) | (this.rtSun ? 2 : 0));
             compare(this.pt.bounces);
@@ -1885,7 +1890,8 @@ export class Renderer {
         const reference = this.modeName === "reference";
         const rt = SceneAccel.supported && (this.modeName !== "raster" || this.rayTracedReflections || this.rayTracedShadows);
         if (!c.enabled || !rt || this.instanceCount === 0 || !this.perspectiveOrReference(reference)) {
-            if (++this.causticIdle > 120) c.dispose();
+            if (++this.causticIdle === 121) c.dispose();
+            c.idle();
             this.causticEmitters = false;
             return false;
         }
@@ -1911,23 +1917,15 @@ export class Renderer {
                 lights, spheres: { store: this.instStore, stride: INSTANCE_FLOATS, offset: 44, count: this.instanceCount },
             };
         };
-        const lightStamp = (): number => {
-            let h = 2166136261;
-            const mix = (v: number): void => { h = Math.imul(h ^ v, 16777619) >>> 0; };
-            for (let i = 0; i < lightCount * LIGHT_FLOATS; i++) mix(lightUints[i]!);
-            if (sun) {
-                const d = sun.getLightDirection();
-                mix(Math.round(d.x * 1e5)); mix(Math.round(d.y * 1e5)); mix(Math.round(d.z * 1e5)); mix(Math.round(sun.intensity * 1e3));
-                if (reference) mix(Math.round(sun.angularSize * 1e6));
-            }
-            if (this.referenceAtmosphere) {
-                for (const digit of this.referenceAtmosphere.key) mix(digit.charCodeAt(0));
-            }
-            return h;
+        const solarStamp = (): string => {
+            // Only evaluated with casters. Include the sun spectrum and unquantized direction, not only intensity.
+            const d = sun?.getLightDirection();
+            const solar = sun && d ? [d.x, d.y, d.z, sun.intensity, sun.color.r, sun.color.g, sun.color.b, reference ? sun.angularSize : 0].join(",") : "";
+            return `${solar}/${this.referenceAtmosphere?.key ?? ""}`;
         };
-        this.causticEmitters = c.update(drawables, this.sceneChanges, scene, lightStamp, reference);
+        this.causticEmitters = c.update(drawables, this.sceneChanges, scene, solarStamp, lightUints.subarray(0, lightCount * LIGHT_FLOATS), reference);
         if (this.causticEmitters) this.causticIdle = 0;
-        else if (++this.causticIdle > 120) c.dispose();
+        else if (++this.causticIdle === 121) c.dispose();
         return this.causticEmitters;
     }
 
@@ -2319,7 +2317,7 @@ export class Renderer {
     private bindFog(): void {
         this.fogState?.bind({
             shadow: (this.fogState.rayTracedSun ? this.shadows : this.receiverMaps).dataBuffer, lights: this.lightBuffer!, env: this.envBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!,
-            linearClamp: this.linearClamp, tlas: this.fogRayActive ? this.accel.tlas : null, rtSun: this.fogSunRt,
+            linearClamp: this.linearClamp, tlas: this.fogRayActive ? this.accel.tlas : null, rtSun: this.fogSunRt, viewRevision: this.referenceKey,
         });
     }
 

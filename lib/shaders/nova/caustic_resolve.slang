@@ -27,7 +27,7 @@ ConstantBuffer<Params> p : register(b0);
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    uint i = id.x;
+    uint i = id.x + (id.y << 16u); // dispatchSize in caustics.ts
     if (i >= p.capacity)
         return;
     RWStructuredBuffer<uint> keys = p.keys;
@@ -47,8 +47,8 @@ void main(uint3 id : SV_DispatchThreadID)
         age[i] = uint2(p.frameCounter, 0u);
         for (uint k = 0; k < 8u; k++)
             accum[i * 8u + k] = 0u;
-        if (i < p.maskSize)
-            mask[i] = 0u;
+        for (uint slot = i; slot < p.maskSize; slot += p.capacity)
+            mask[slot] = 0u;
         return;
     }
     if (i == 0u)

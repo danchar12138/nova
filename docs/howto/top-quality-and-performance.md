@@ -147,3 +147,18 @@ nova review <项目> [frames=120] [--strict] [--no-run] [key=value...]
 - [new-project-and-iterate.md](new-project-and-iterate.md)、[performance-and-vram.md](performance-and-vram.md)、[render-modes-and-denoisers.md](render-modes-and-denoisers.md)、[upscaling-framegen-reflex.md](upscaling-framegen-reflex.md)、[screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md)
 - `docs/architecture/{render,post,atmosphere}.md`、`docs/decisions/0008-p5-upscaling.md`（升采样器与动态分辨率）、`0017-p14-packaging.md`（画质预设）、`0022-best-by-default-and-review.md`（本清单的默认值为什么这样选、`nova review` 的设计）
 - 示例：`examples/46-quality`（四档预设）、`examples/26-atmosphere`、`examples/25-post-effects`
+
+## 检查焦散请求和雾场历史（v3.19.1）
+
+```ts
+// 在项目自己的透视相机和有可追踪物体的场景中运行。
+renderer.mode = "raster";
+renderer.fog.enabled = renderer.fog.reference = true;
+renderer.render(scene, camera);
+console.log(renderer.fog.referenceFrames); // 最近一次逐像素步进的累计帧，切换机位后从 1 开始
+renderer.mode = "reference";
+renderer.render(scene, camera);
+console.log(renderer.caustics.stats, renderer.reference.samples);
+```
+
+`fog.reference` 是游戏后效，不会自动给离线 `reference.fog` 绑定介质。`caustics.stats.photons` 是上帧发射量，不是落点、有效样本或画质分。有投射体和光源时才验证活动预算：`photons`、`referencePhotons` 为 1…4294901760 的整数；容量为 1024…2²⁶ 的整数并向上取二次幂；`maxSteps` 为 1…32；格边和 LOD 距离为正有限 float32 米数；`history` 和 `referenceBurst` 为正 uint32，`staleFrames` 为非负 uint32，单帧总光子数须能用 JS 安全整数表示。非法请求报 `NV-RENDER-0001`，不再替项目取整或钳位。可表达不保证设备能分配、在时限内执行或定点累加不溢出。改变估计器后重新采样，不要把旧图当作新设置的成本或效果。
