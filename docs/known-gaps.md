@@ -277,7 +277,7 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 
 [ADR 0121](decisions/0121-reference-isolation.md) 在 v3.13.1 隔离 reference 与光栅页池，修复切换时丢设置、重新入画漏绘及全零 RGBA 被当作缺色。多容器仅适用于有完整内存源的 reference；并未消除光追源的内存成本或让光栅支持多容器。顶点色的黑色验证不代表支持顶点 alpha 驱动透明度。异步在途切换、跨设备与大规模仍缺专项测量。
 
-[ADR 0122](decisions/0122-trial-review-pair.md) 的静帧交接不能自动验证画面内身份线索、图片使用许可、独立评审身份、项目可操作性、完整依赖环境或费用。随机顺序和像素保真不是盲评结果。尚未获得新路线外部陌生任务或真人判断。
+[ADR 0122](decisions/0122-trial-review-pair.md) 的静帧交接不能自动验证画面内身份线索、图片使用许可、独立评审身份、项目可操作性、完整依赖环境或费用。随机顺序和像素保真不是盲评结果。[ADR 0131](decisions/0131-trial-review-results.md) 只核验交接和配对算术，不能识别同一人使用多个代号、未提交或被移走的答卷、整套证据被替换；跨编码环境字节不同时拒绝核验。尚未获得新路线外部陌生任务或真人判断。
 
 [ADR 0123](decisions/0123-recorded-pipeline-lifetime.md) 在 v3.14.1 修复已录制计算与绘制因同帧释放管线而漏执行。旧版夹具即使跳过全部六条命令，D3D12 验证错误与存活对象也均为零，因此不能以这两个字段单独证明 GPU 工作完成。热重载并发、跨设备以及真实窗口的 HDR 呈现没有独立专项验证。
 

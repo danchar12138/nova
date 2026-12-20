@@ -224,6 +224,24 @@ def verify(output):
                 and all(Path(row["report"]).is_file() and Path(row["capture"]).is_file() for row in copied["attempts"]),
                 "archive relocates evidence paths without changing results")
         verify_pair(cli("archived visual handoff", ["trial", archived, "--audit", "--archive", "--review-pair", output.resolve() / "changed-pair"]), False)
+        # Exercise arithmetic only using clearly labelled synthetic responses. Not evidence of a reviewer.
+        packet = output / "changed-pair"
+        flags = ["trial", archived, "--audit", "--archive", "--review-results", packet]
+        empty = cli("no submitted ratings", flags)["review_results"]
+        require(not empty["responses"] and empty["scores"] is None, "empty ratings do not imply zero quality")
+        folder = packet / "responses"
+        folder.mkdir()
+        private = json.loads((packet / "private.json").read_bytes())
+        for i, (first, final) in enumerate([(1, 4), (3, 2)]):
+            response = {key: private[key] for key in ("schema", "packet", "archive_sha256")}
+            response.update(reviewer=f"synthetic-{i}", criterion="synthetic arithmetic regression only", scale=[1, 5])
+            for side, source in private["sources"].items():
+                response[side] = first if source["attempt"] == private["first_runnable"] else final
+            (folder / f"synthetic-{i}.json").write_bytes(json.dumps(response).encode())
+        tally = cli("synthetic responses on actual handoff", flags)["review_results"]
+        require(tally["responses"] == 2 and tally["scores"]["first_mean"] == 2 and tally["scores"]["delivery_mean"] == 3
+                and not tally["blinding_verified"] and not tally["independent_evaluation"], "paired arithmetic only, not external evidence")
+        cli("stale handoff after later delivery", [*flags[:-1], output / "same-pair"], 5)
         result["result"] = "passed"
     except Exception as exc:
         result["result"] = "failed"

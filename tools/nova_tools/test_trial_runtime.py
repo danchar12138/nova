@@ -119,6 +119,77 @@ class TrialRuntime(unittest.TestCase):
         self.assertEqual(self.invoke("--audit", "--review-pair", str(self.root / "invalid"))[0], 5)
         self.assertFalse((self.root / "invalid").exists())
 
+    def handoff(self, reverse=False):
+        out = self.root / "handoff"
+        for delivery in [False, True]:
+            self.mutate = lambda: self.png((int(delivery), 72, 128, 255))
+            self.assertEqual(self.invoke("--replay", "input.json", *(["--final"] if delivery else []))[0], 0)
+        with patch("secrets.SystemRandom.shuffle", side_effect=lambda rows: rows.reverse() if reverse else None):
+            status, exported = self.invoke("--audit", "--review-pair", str(out))
+            self.assertEqual(status, 0)
+            self.mapping_digest = exported["review_pair"]["private_sha256"]
+        info = json.loads((out / "private.json").read_bytes())
+        self.folder = out / "responses"
+        self.folder.mkdir()
+        self.args = ("--audit", "--review-results", str(out))
+        self.vote = dict(schema=1, packet=info["packet"], archive_sha256=info["archive_sha256"],
+                         reviewer="test-only-01", criterion="synthetic arithmetic", scale=[1, 7], A=6, B=2)
+        return out
+
+    def test_review_results_aggregate_both_orders_and_never_infer_independence(self):
+        self.handoff(reverse=True)
+        self.assertEqual(self.invoke(*self.args[1:])[0], 5)
+        self.assertEqual(self.invoke(*self.args, "--review-pair", str(self.root / "unused"))[0], 5)
+        with patch("nova_tools.cmd_trial.run_engine", side_effect=AssertionError("must not run")):
+            empty = self.invoke(*self.args)[1]["review_results"]
+            self.assertEqual(empty["private_sha256"], self.mapping_digest)
+            self.assertIsNone(empty["scores"])
+            self.assertEqual(empty["responses"], 0)
+            for idx, (a, b) in enumerate([(6, 2), (4, 4), (2, 3)]):
+                (self.folder / f"{idx}.json").write_bytes(json.dumps(dict(self.vote, reviewer=f"sample-{idx}", A=a, B=b)).encode())
+            status, result = self.invoke(*self.args)
+            self.assertEqual(status, 0)
+            report = result["review_results"]
+            self.assertEqual(report["scores"], dict(first_mean=3, delivery_mean=4, paired_delta_mean=1,
+                             first_higher=1, delivery_higher=1, equal=1, criterion=self.vote["criterion"], scale=[1, 7]))
+            self.assertFalse(any(report[key] for key in ("blinding_verified", "independent_evaluation", "reviewer_identity_verified", "complete_panel_verified")))
+            self.assertNotIn("sample-", json.dumps(report))
+            self.assertEqual(len(set(report["response_sha256"])), 3)
+            self.assertEqual(self.invoke(*self.args)[1]["review_results"], report)
+
+    def test_review_results_reject_bad_responses_instead_of_dropping_them(self):
+        self.handoff()
+        (self.folder / "valid.json").write_bytes(json.dumps(self.vote).encode())
+        self.assertEqual(self.invoke(*self.args)[1]["review_results"]["scores"]["first_mean"], 6)
+        bad = self.folder / "bad.json"
+        for fields in [dict(packet="other"), dict(archive_sha256="other"), dict(scale=[1, 8]), dict(criterion="different"), dict(criterion="a\n"),
+                       dict(reviewer="TEST-ONLY-01"), dict(reviewer=""), dict(A=None), dict(B=True), dict(A=2.5),
+                       dict(A=8), dict(B=0), dict(extra="ignore"), dict(schema=True)]:
+            doc = {**self.vote, "reviewer": "other", **fields}
+            bad.write_bytes(json.dumps(doc).encode())
+            self.assertEqual(self.invoke(*self.args)[0], 5, fields)
+        bad.write_bytes(b'{"A":2,' + json.dumps({**self.vote, "reviewer": "other"}).encode()[1:])
+        self.assertEqual(self.invoke(*self.args)[0], 5)
+        bad.rename(self.folder / "ignored.txt")
+        self.assertEqual(self.invoke(*self.args)[0], 5)
+
+    def test_review_results_bind_actual_archive_and_private_permutation(self):
+        out = self.handoff()
+        bundle, private = out / "pair.zip", out / "private.json"
+        original, original_map = bundle.read_bytes(), private.read_bytes()
+        bundle.write_bytes(original[:-1] + b"!")
+        self.assertEqual(self.invoke(*self.args)[0], 5)
+        bundle.write_bytes(original)
+        doc = json.loads(original_map)
+        doc["sources"]["A"], doc["sources"]["B"] = doc["sources"]["B"], doc["sources"]["A"]
+        private.write_bytes(json.dumps(doc).encode())
+        self.assertEqual(self.invoke(*self.args)[0], 5)
+        private.write_bytes(original_map)
+        self.assertEqual(self.invoke()[0], 0)
+        self.assertEqual(self.invoke(*self.args)[0], 0)
+        self.assertEqual(self.invoke("--replay", "input.json", "--final")[0], 0)
+        self.assertEqual(self.invoke(*self.args)[0], 5)
+
     def test_review_never_flattens_transparency(self):
         self.mutate = lambda: self.png((255, 0, 0, 2))
         self.assertEqual(self.invoke()[0], 0)

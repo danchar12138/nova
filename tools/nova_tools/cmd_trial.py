@@ -290,11 +290,14 @@ def describe_history(root, reports, replay_hash=None):
             "latest": latest, "independent_evaluation": False}
 
 
-def audit_summary(project, root, reports, destination):
+def audit_summary(project, root, reports, destination, results=None):
     view = audit(root, reports)
     if destination is not None:
         from .trial_pair import export_pair
         view["review_pair"] = export_pair(project, view, destination)
+    if results is not None:
+        from .trial_pair import review_results
+        view["review_results"] = review_results(project, view, results)
     return summary("trial", "observed" if reports else "empty", 0, **view)
 
 
@@ -305,12 +308,16 @@ def main(args):
     parser.add_argument("--status", action="store_true", help="inspect recorded attempts without running the engine, optionally filter by --replay")
     parser.add_argument("--archive", action="store_true", help="with --audit, read a copied request directory instead of a project")
     parser.add_argument("--audit", action="store_true", help="compare the retained first candidate, deliveries, checks and declared usage without launching the engine")
-    parser.add_argument("--review-pair", type=Path, metavar="DIR", help="with --audit, export randomized first/latest PNGs outside the project; no scoring")
+    review = parser.add_mutually_exclusive_group()
+    review.add_argument("--review-results", type=Path, metavar="DIR", help="with --audit, recheck a private handoff and summarize submitted still scores only")
+    review.add_argument("--review-pair", type=Path, metavar="DIR", help="with --audit, export randomized first/latest PNGs outside the project; no scoring")
     parser.add_argument("--usage", type=Path, help="optional incremental usage receipt JSON for this execution; not verified billing")
     parser.add_argument("--final", action="store_true", help="record delivery only after a runnable candidate and complete successful checks")
     try:
         opts = parser.parse_args(args.rest)
         project = opts.project.resolve()
+        if opts.review_results is not None and not opts.audit:
+            raise UsageError("--review-results requires --audit")
         if opts.review_pair is not None and not opts.audit:
             raise UsageError("--review-pair requires --audit")
         if opts.status and opts.final:
@@ -327,7 +334,7 @@ def main(args):
             if not isinstance(seed, dict) or not all(isinstance(seed.get(k), str) for k in ("version", "request_sha256")):
                 raise UsageError("invalid archived version or request identity")
             reports = history(project, seed["request_sha256"], seed["version"])
-            return audit_summary(project, project, reports, opts.review_pair)
+            return audit_summary(project, project, reports, opts.review_pair, opts.review_results)
         if opts.status and opts.usage:
             raise UsageError("--status cannot record usage")
         if not opts.audit and not opts.status and not opts.replay:
@@ -350,7 +357,7 @@ def main(args):
             raise UsageError("trial output must be a local project directory")
         reports = history(root, key, version)
         if opts.audit:
-            return audit_summary(project, root, reports, opts.review_pair)
+            return audit_summary(project, root, reports, opts.review_pair, opts.review_results)
         if opts.status:
             view = describe_history(root, reports, replay_hash)
             return summary("trial", "observed" if view["selected_attempts"] else "empty", 0, **view)
