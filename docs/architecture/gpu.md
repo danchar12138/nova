@@ -14,6 +14,10 @@
 
 `lib/nova/gpu.ts` 按 Slang 反射给出的布局 JSON（`PipelineInfo.layoutJson`：`struct/array/vector/matrix/scalar/handle`，含偏移和大小）把 JS 值写进参数块：标量、向量（数组）、矩阵（按列优先的扁平数组，与 Three.js 一致）、数组、嵌套结构、资源句柄。未知字段名、长度不对、类型不对都抛 `NV-GPU-0007` 并说明字段路径。Slang 把句柄降级成 `uint2`，反射里看不出来，所以 `uint2` 字段接受资源对象。着色器热重载改变布局时，管线对象按 `gpuPipelineVersion` 重新读取布局。
 
+v3.18.1 起（[ADR 0132](../decisions/0132-shader-parameter-layout.md)），`half` 接收 **数值**，例如 `gain: 0.5`，以 float32 为中间值按最近偶数舍入到 binary16。拒绝非有限或超出 ±65504 的值；不要把 `packFiniteHalf` 的返回值再当 `half` 传入。需要原始位型就声明整数参数，在着色器里显式解码。`int16_t`、`uint16_t` 仍写低 16 位。传给数值向量的资源对象会报错，只有 `uint2` 与反射识别的句柄可以绑定资源。
+
+例如 `float2x3` 的两行是 `[1,3,5]` 和 `[2,4,6]` 时传 `[1,2,3,4,5,6]`，无论着色器布局是否 `row_major`。矩阵数组传每项独立的扁平数组。矩阵的主向量步长和数组元素步长均以字节存入布局，不要自行填充。16 位矩阵用显式 `ConstantBuffer<Params> p : register(b0)`；编译期核对 DXIL，如无法匹配报告 `NV-SHADER-0001`，不替换字段或改用更低精度。涉及本次布局修订的**旧着色器缓存不能混用**，更新后重新录制 `nova package`，不要用旧目录的 `--no-record`。已打包的旧程序与原包可继续配套运行。
+
 ## 帧与线程
 
 游戏线程把命令追加到 `Gpu::recording`，帧末 `takeFrame(frame)` 取走并随 `FramePacket` 交给渲染线程；渲染线程在清屏之后、拷贝到交换链之前执行 `Gpu::execute`（`CmdPresent` 用内置 blit 管线 `lib/shaders/blit.slang` 把纹理画满场景目标）。等到 `frame - 2` 的围栏后调用 `frameCompleted`：释放已退休的槽位并完成回读（两帧延迟，`pollReadbacks` 取结果）。销毁后逻辑槽可立刻复用，代数递增；底层对象和描述符位置延迟到围栏完成才释放。`dispose()` 后不能再用旧对象录制新命令，但已录制的命令仍然有效。

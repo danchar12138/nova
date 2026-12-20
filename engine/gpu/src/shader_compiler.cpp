@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 #include <sstream>
 
+#include "dxil_layout.h"
 #include "nova/core/log.h"
 
 namespace nova::gpu {
@@ -54,7 +55,7 @@ json describeType(slang::TypeLayoutReflection* layout) {
         case slang::TypeReflection::Kind::Array:
             out["kind"] = "array";
             out["count"] = layout->getElementCount();
-            out["stride"] = layout->getElementTypeLayout()->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM);
+            out["stride"] = layout->getElementStride(SLANG_PARAMETER_CATEGORY_UNIFORM);
             out["element"] = describeType(layout->getElementTypeLayout());
             break;
         case slang::TypeReflection::Kind::Vector:
@@ -64,6 +65,8 @@ json describeType(slang::TypeLayoutReflection* layout) {
             break;
         case slang::TypeReflection::Kind::Matrix:
             out["kind"] = "matrix";
+            // A DXIL constant-buffer matrix occupies one 16-byte register per major vector, except the final tail.
+            out["stride"] = 16;
             out["rows"] = layout->getRowCount();
             out["cols"] = layout->getColumnCount();
             out["scalar"] = scalarName(layout->getElementTypeLayout()->getScalarType());
@@ -257,7 +260,13 @@ Result<CompiledProgram> ShaderCompiler::compile(const fs::path& file, const std:
         }
         program.entryPoints.push_back(std::move(compiled));
     }
-    if (layout) program.layoutJson = describeParameters(layout).dump();
+    if (layout) {
+        auto params = describeParameters(layout);
+        if (!resolveDxilOffsets(params, program.entryPoints)) {
+            return makeError(err::SHADER_1, pathName + ": cannot reconcile native 16-bit matrix parameter offsets with DXIL b0 reflection");
+        }
+        program.layoutJson = params.dump();
+    }
 
     program.dependencies.push_back(file);
     for (SlangInt32 i = 0; i < module->getDependencyFileCount(); ++i) {

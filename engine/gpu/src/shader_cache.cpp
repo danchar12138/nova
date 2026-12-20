@@ -11,7 +11,7 @@ namespace {
 
 constexpr char kMagic[4] = {'N', 'S', 'C', '1'};
 // Bump when the serialized layout or the compiler options change.
-constexpr const char* kCacheVersion = "nova-shader-cache-1";
+constexpr const char* kCacheVersion = "nova-shader-cache-2-dxil";
 
 uint64_t fnv1a(const void* data, size_t size, uint64_t h = 1469598103934665603ull) {
     const auto* p = static_cast<const uint8_t*>(data);

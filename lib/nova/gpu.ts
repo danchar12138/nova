@@ -8,6 +8,7 @@
 import { native } from "nova-native";
 import type { ReadbackResult } from "nova-native";
 import { NovaError, callerLocation } from "./errors";
+import { packFiniteHalf } from "./math/half";
 
 // ---- usage flags --------------------------------------------------------------------------------------------------
 
@@ -367,13 +368,18 @@ function isBindable(value: unknown): value is GpuBuffer | GpuTexture | GpuSample
     return value instanceof GpuBuffer || value instanceof GpuTexture || value instanceof GpuSampler || value instanceof UavRef || value instanceof GpuAccelStruct;
 }
 
-function writeScalar(view: DataView, offset: number, scalar: string | undefined, value: number): void {
+function writeScalar(view: DataView, offset: number, scalar: string | undefined, value: number, path: string): void {
     switch (scalar) {
         case "float": view.setFloat32(offset, value, true); break;
         case "int": view.setInt32(offset, value, true); break;
         case "uint": view.setUint32(offset, value >>> 0, true); break;
         case "bool": view.setUint32(offset, value ? 1 : 0, true); break;
         case "half":
+            if (!Number.isFinite(value) || Math.abs(value) > 65504) {
+                throw new NovaError("NV-GPU-0007", `parameter '${path}' needs finite half values in [-65504, 65504]`);
+            }
+            view.setUint16(offset, packFiniteHalf(value), true);
+            break;
         case "int16":
         case "uint16":
             view.setUint16(offset, value & 0xffff, true);
@@ -462,11 +468,14 @@ function packNode(view: DataView, base: number, node: LayoutNode, value: unknown
         case "scalar":
             if (typeof value === "boolean") value = value ? 1 : 0;
             if (typeof value !== "number") throw new NovaError("NV-GPU-0007", `parameter '${path}' must be a number, got ${describe(value)}`);
-            writeScalar(view, base, node.scalar, value);
+            writeScalar(view, base, node.scalar, value, path);
             return;
         case "vector": {
             // A uint2 doubles as the lowering of DescriptorHandle<T>, so a resource is accepted wherever a uint2 is.
             if (isBindable(value)) {
+                if (node.scalar !== "uint" || node.count !== 2) {
+                    throw new NovaError("NV-GPU-0007", `parameter '${path}' is not a uint2 resource handle`);
+                }
                 packHandle(view, base, value, path, ctx);
                 return;
             }
@@ -475,7 +484,7 @@ function packNode(view: DataView, base: number, node: LayoutNode, value: unknown
                 throw new NovaError("NV-GPU-0007", `parameter '${path}' needs ${node.count} numbers, got ${values.length}`);
             }
             const step = scalarSize(node.scalar);
-            for (let i = 0; i < values.length; i++) writeScalar(view, base + i * step, node.scalar, values[i]);
+            for (let i = 0; i < values.length; i++) writeScalar(view, base + i * step, node.scalar, values[i], path);
             return;
         }
         case "matrix": {
@@ -489,9 +498,8 @@ function packNode(view: DataView, base: number, node: LayoutNode, value: unknown
             for (let c = 0; c < cols; c++) {
                 for (let r = 0; r < rows; r++) {
                     const v = values[c * rows + r];
-                    // Slang's default layout stores a matrix column after column; a row-major layout stores rows.
-                    const slot = node.columnMajor === false ? r * cols + c : c * rows + r;
-                    writeScalar(view, base + slot * step, node.scalar, v);
+                    const major = node.columnMajor === false ? r : c, minor = node.columnMajor === false ? c : r;
+                    writeScalar(view, base + major * node.stride! + minor * step, node.scalar, v, path);
                 }
             }
             return;
