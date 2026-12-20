@@ -249,7 +249,7 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     float3 tangent = float3(1, 0, 0), bitangent = float3(0, 0, 1);
     float2 eyeOffset = float2(0, 0);
     float eyeHanded = 1.0;
-    bool needFrame = m.tex[kTexNormal] != kInvalid || m.tex[kTexHeight] != kInvalid || m.tex[kTexDetailNormal] != kInvalid || m.layerA.y > 0.0 || m.model != 0u;
+    bool needFrame = matHasCoatNormal(m) || m.tex[kTexNormal] != kInvalid || m.tex[kTexHeight] != kInvalid || m.tex[kTexDetailNormal] != kInvalid || m.layerA.y > 0.0 || m.model != 0u;
 #ifdef NOVA_RAY_MODULES
     uint program = uint(m.emission.a);
     needFrame = needFrame || program != 0u;
@@ -310,6 +310,7 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
             base.rgb *= vc;
     }
 
+    float3 frameNormal = n;
     if (m.tex[kTexNormal] != kInvalid || m.tex[kTexDetailNormal] != kInvalid)
     {
         float3 tn = float3(0, 0, 1);
@@ -329,6 +330,11 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     h.s.metalness = saturate(m.metalness * mr.b);
     h.s.roughness = saturate(m.roughness * mr.g);
     h.s.normal = n;
+    if (matHasCoatNormal(m))
+    {
+        float3 texel = sampleSlot0(matCoatNormalData(m), kTexNormal, uv, float4(0.5, 0.5, 1, 1)).xyz;
+        h.s.coatNormal = coatFrameNormal(m, texel, tangent, bitangent, frameNormal);
+    }
     h.s.geometricNormal = geometric;
     h.s.occlusion = occlusion;
     h.s.emission = emission;

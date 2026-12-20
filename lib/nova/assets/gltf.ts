@@ -40,8 +40,9 @@ interface BakedMaterial {
     anisotropy?: { strength: number; rotation: number };
     iridescence?: { factor: number; ior: number; thicknessMin: number; thicknessMax: number };
     dispersion?: number;
+    coatNormalScale?: number;
     /** `coat`: r clearcoat, g clearcoat roughness; `layer`: r transmission, b iridescence, a specular; `sheen`: rgb sheen color, a sheen roughness (channel packed by the cooker). */
-    textures: { baseColor?: BakedSlot; metalRough?: BakedSlot; normal?: BakedSlot; occlusion?: BakedSlot; emissive?: BakedSlot; coat?: BakedSlot; layer?: BakedSlot; sheen?: BakedSlot };
+    textures: { baseColor?: BakedSlot; metalRough?: BakedSlot; normal?: BakedSlot; occlusion?: BakedSlot; emissive?: BakedSlot; coat?: BakedSlot; coatNormal?: BakedSlot; layer?: BakedSlot; sheen?: BakedSlot };
 }
 interface BakedTexture {
     name: string; width: number; height: number; mips: number; srgb: boolean; offset: number; size: number; format?: "rgba8" | "bc7" | "bc5" | "bc4";
@@ -198,7 +199,7 @@ export class GLTFLoader {
                 mat = new MeshBasicMaterial({ map: withTransform(m.textures.baseColor) });
                 (mat as MeshBasicMaterial).color.setRGB(m.baseColor[0], m.baseColor[1], m.baseColor[2]);
             } else {
-                const layered = m.coatWeight > 0 || !!(m.transmission || m.volume || m.sheen || m.specular || m.anisotropy || m.iridescence || m.dispersion !== undefined || m.textures.coat);
+                const layered = m.coatWeight > 0 || !!(m.transmission || m.volume || m.sheen || m.specular || m.anisotropy || m.iridescence || m.dispersion !== undefined || m.textures.coat || m.textures.coatNormal);
                 const std = layered ? new MeshPhysicalMaterial() : new MeshStandardMaterial();
                 std.color.setRGB(m.baseColor[0], m.baseColor[1], m.baseColor[2]);
                 std.roughness = m.roughness;
@@ -218,6 +219,8 @@ export class GLTFLoader {
                     if (m.transmission) std.transmission = m.transmission.factor;
                     if (m.dispersion !== undefined) std.dispersion = m.dispersion;
                     std.clearcoatMap = std.clearcoatRoughnessMap = withTransform(m.textures.coat);
+                    std.clearcoatNormalMap = withTransform(m.textures.coatNormal);
+                    std.clearcoatNormalScale = m.coatNormalScale ?? 1;
                     std.layerMap = withTransform(m.textures.layer);
                     std.sheenMap = withTransform(m.textures.sheen);
                     if (m.volume) {

@@ -251,6 +251,10 @@ struct TextureBaker {
             const json pbr = m.value("pbrMetallicRoughness", json::object());
             if (pbr.contains("baseColorTexture")) note(pbr["baseColorTexture"], TextureUse::Color);
             if (pbr.contains("metallicRoughnessTexture")) note(pbr["metallicRoughnessTexture"], TextureUse::Data);
+            if (m.contains("extensions") && m["extensions"].contains("KHR_materials_clearcoat")) {
+                const auto& coat = m["extensions"]["KHR_materials_clearcoat"];
+                if (coat.contains("clearcoatNormalTexture")) note(coat["clearcoatNormalTexture"], TextureUse::Normal);
+            }
             if (m.contains("normalTexture")) note(m["normalTexture"], TextureUse::Normal);
             if (m.contains("occlusionTexture")) note(m["occlusionTexture"], TextureUse::Mask);
             if (m.contains("emissiveTexture")) note(m["emissiveTexture"], TextureUse::Color);
@@ -551,6 +555,10 @@ json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t inde
             const int baked = baker.getPacked(name + " " + slotName, kept, srgb);
             if (baked >= 0) slots[slotName] = slotFrom(baked, *kept[0].info);
         };
+        if (const auto* normal = info("KHR_materials_clearcoat", "clearcoatNormalTexture")) {
+            put("coatNormal", *normal, false, TextureUse::Normal);
+            out["coatNormalScale"] = normal->value("scale", 1.0);
+        }
         packSlot("coat", {{info("KHR_materials_clearcoat", "clearcoatTexture"), 0, 0}, {info("KHR_materials_clearcoat", "clearcoatRoughnessTexture"), 1, 1}}, false);
         packSlot("layer", {{info("KHR_materials_transmission", "transmissionTexture"), 0, 0}, {info("KHR_materials_iridescence", "iridescenceTexture"), 0, 2},
                            {info("KHR_materials_specular", "specularTexture"), 3, 3}}, false);
@@ -802,7 +810,8 @@ std::string hashSourceFiles(const fs::path& source, const CookOptions& options) 
     // 3: material layer extensions (transmission, volume, sheen, specular, anisotropy, iridescence), texture rotation by pi, meshoptimizer reordering
     // 4: block-compressed textures (BC7 colour/data, BC5 normals, BC4 masks); the texture policy and encoder version and the compress switch are part of the key
     // 5: extension textures (packed coat / layer / sheen slots), dispersion, KHR_texture_transform rotation of any angle
-    const uint32_t formatVersion = 5;
+    // 6: independent coat normal texture, placement and strength
+    const uint32_t formatVersion = 6;
     mix(reinterpret_cast<const uint8_t*>(&formatVersion), sizeof(formatVersion));
     const uint32_t textureKey = kTextureCookVersion * 2 + (options.compressTextures ? 1u : 0u);
     mix(reinterpret_cast<const uint8_t*>(&textureKey), sizeof(textureKey));

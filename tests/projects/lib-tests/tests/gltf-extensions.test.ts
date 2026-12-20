@@ -34,6 +34,9 @@ describe("GLTFLoader material extensions", () => {
         const m = (mesh as Mesh | null)?.material as MeshPhysicalMaterial;
         near(m.dispersion, 0.3);
         // clearcoat weight (image 0, r) and roughness (image 1, g) come from two images: one packed texture
+        const normal = m.clearcoatNormalMap!;
+        near(m.clearcoatNormalScale, 0.375); near(normal.rotation, 0.25); near(normal.offset[1], 0.75);
+        expect((normal.data as Uint8Array)[0]).toBe(51);
         const coat = m.clearcoatMap!;
         expect(coat).toBe(m.clearcoatRoughnessMap);
         const px = coat.data as Uint8Array;

@@ -167,7 +167,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     float3 t = float3(1, 0, 0), bt = float3(0, 0, 1);
     float2 eyeOffset = float2(0, 0);
     float eyeHanded = 1.0;
-    bool needFrame = m.tex[kTexNormal] != kInvalid || m.tex[kTexHeight] != kInvalid || m.tex[kTexDetailNormal] != kInvalid || m.layerA.y > 0.0 || m.model != 0u;
+    bool needFrame = matHasCoatNormal(m) || m.tex[kTexNormal] != kInvalid || m.tex[kTexHeight] != kInvalid || m.tex[kTexDetailNormal] != kInvalid || m.layerA.y > 0.0 || m.model != 0u;
     if (needFrame)
     {
         float3 tangent = interp3(v0.tangent.xyz, v1.tangent.xyz, v2.tangent.xyz, bary.lambda);
@@ -220,6 +220,7 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
             base.rgb *= vc;
     }
 
+    float3 frameNormal = n;
     if (m.tex[kTexNormal] != kInvalid || m.tex[kTexDetailNormal] != kInvalid)
     {
         float3 tn = float3(0, 0, 1);
@@ -248,6 +249,11 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     o.s.metalness = metalness;
     o.s.roughness = roughness;
     o.s.normal = n;
+    if (matHasCoatNormal(m))
+    {
+        float3 texel = sampleSlot(matCoatNormalData(m), kTexNormal, uv, duvdx * lodScale, duvdy * lodScale, float4(0.5, 0.5, 1, 1)).xyz;
+        o.s.coatNormal = coatFrameNormal(m, texel, t, bt, frameNormal);
+    }
     o.s.geometricNormal = geometricNormal;
     o.s.occlusion = occlusion;
     o.s.emission = emission;

@@ -177,10 +177,8 @@ struct StandardMaterial : IMaterial
         float4 base = m.baseColor * sampleSlotPs(m, kTexBaseColor, i.uv0, i.duvdx, i.duvdy, float4(1, 1, 1, 1));
         float4 mr = sampleSlotPs(m, kTexMetalRough, i.uv0, i.duvdx, i.duvdy, float4(1, 1, 1, 1));
         float3 n = i.normal;
-        if (m.tex[kTexNormal] != kInvalid)
+        if (m.tex[kTexNormal] != kInvalid || matHasCoatNormal(m))
         {
-            float3 tn = matNormalFromSample(m, sampleSlotPs(m, kTexNormal, i.uv0, i.duvdx, i.duvdy, float4(0.5, 0.5, 1, 1)).xyz);
-            tn.xy *= matNormalScale(m);
             float3 t, b;
             if (i.tangent.w != 0.0)
             {
@@ -198,7 +196,17 @@ struct StandardMaterial : IMaterial
                 t *= invmax;
                 b *= invmax;
             }
-            n = normalize(t * tn.x + b * tn.y + n * tn.z);
+            if (matHasCoatNormal(m))
+            {
+                float3 texel = sampleSlotPs(matCoatNormalData(m), kTexNormal, i.uv0, i.duvdx, i.duvdy, float4(0.5, 0.5, 1, 1)).xyz;
+                s.coatNormal = coatFrameNormal(m, texel, t, b, n);
+            }
+            if (m.tex[kTexNormal] != kInvalid)
+            {
+                float3 tn = matNormalFromSample(m, sampleSlotPs(m, kTexNormal, i.uv0, i.duvdx, i.duvdy, float4(0.5, 0.5, 1, 1)).xyz);
+                tn.xy *= matNormalScale(m);
+                n = normalize(t * tn.x + b * tn.y + n * tn.z);
+            }
         }
         s.baseColor = base.rgb;
         s.metalness = saturate(m.metalness * mr.b);

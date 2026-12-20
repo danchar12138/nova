@@ -146,7 +146,7 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
     {
         float3 coatIbl = ambientRadiance * occlusion * giOcclusion;
         if (env.present != 0)
-            coatIbl = envSpecular(env, reflect(-viewDir, s.normal), s.coatRoughness) * specularOcclusion(b.nov, occlusion, s.coatRoughness) * giOcclusion + ambientRadiance * occlusion * giOcclusion;
+            coatIbl = envSpecular(env, reflect(-viewDir, b.coatN), s.coatRoughness) * specularOcclusion(b.coatNov, occlusion, s.coatRoughness) * giOcclusion + ambientRadiance * occlusion * giOcclusion;
         color += coatIbl * b.coatAlbedo;
     }
     color += skyIrradiance * b.sheenAlbedo * occlusion;
@@ -310,7 +310,7 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
     {
         float3 coatIbl = ambientRadiance * occlusion * giOcclusion;
         if (env.present != 0)
-            coatIbl = envSpecular(env, reflect(-viewDir, s.normal), s.coatRoughness) * specularOcclusion(b.nov, occlusion, s.coatRoughness) * giOcclusion + ambientRadiance * occlusion * giOcclusion;
+            coatIbl = envSpecular(env, reflect(-viewDir, b.coatN), s.coatRoughness) * specularOcclusion(b.coatNov, occlusion, s.coatRoughness) * giOcclusion + ambientRadiance * occlusion * giOcclusion;
         o.specular += coatIbl * b.coatAlbedo;
     }
     o.specular += skyIrradiance * b.sheenAlbedo * occlusion;

@@ -47,6 +47,7 @@ struct Surface
     float3 geometricNormal;
     float occlusion;
     float3 emission;
+    float3 coatNormal;    // zero follows the final shading normal
     float coatWeight;
     float coatRoughness;
     float ior;
@@ -84,6 +85,7 @@ Surface surfaceDefaults()
     s.geometricNormal = float3(0, 1, 0);
     s.occlusion = 1.0;
     s.emission = float3(0, 0, 0);
+    s.coatNormal = float3(0, 0, 0);
     s.coatWeight = 0.0;
     s.coatRoughness = 0.0;
     s.ior = 1.5;
@@ -141,6 +143,8 @@ struct BsdfInputs
     float sheenAlpha;
     float3 sheenAlbedo;   // directional albedo of the fuzz layer
     float coat;           // weight (zero: no coat)
+    float3 coatN;
+    float coatNov;
     float coatAlpha;
     float coatF0;
     float coatAlbedo;     // directional albedo of the coat (IBL)
@@ -341,6 +345,8 @@ BsdfInputs makeBsdf(Surface s, float3 v, Texture2D<float4> dfgTable, SamplerStat
     }
 
     // Coat and fuzz layers above the base.
+    b.coatN = dot(s.coatNormal, s.coatNormal) > 0.0 ? s.coatNormal : b.n;
+    b.coatNov = max(dot(b.coatN, v), 1e-4);
     b.coat = saturate(s.coatWeight);
     b.coatAlpha = max(s.coatRoughness, kMinRoughness);
     b.coatAlpha *= b.coatAlpha;
@@ -349,7 +355,7 @@ BsdfInputs makeBsdf(Surface s, float3 v, Texture2D<float4> dfgTable, SamplerStat
     b.coatAlbedo = 0.0;
     if (b.coat > 0.0)
     {
-        float2 abC = sampleDfg(dfgTable, dfgSampler, b.nov, max(s.coatRoughness, kMinRoughness));
+        float2 abC = sampleDfg(dfgTable, dfgSampler, b.coatNov, max(s.coatRoughness, kMinRoughness));
         b.coatAlbedo = b.coat * (b.coatF0 * abC.x + abC.y);
         b.coatViewScale = 1.0 - b.coatAlbedo;
     }
@@ -693,14 +699,15 @@ void evalLobes(BsdfInputs b, float3 l, out float3 diffuse, out float3 specular)
     float dn = dot(b.n, l);
     float nol = saturate(dn);
     bool wraps = b.sssWrap.x + b.sssWrap.y + b.sssWrap.z > 0.0;
-    if (nol <= 0.0 && !wraps)
+    float coatNol = b.coat > 0.0 ? saturate(dot(b.coatN, l)) : 0.0;
+    if (nol <= 0.0 && coatNol <= 0.0 && !wraps)
         return;
     float3 h = normalize(b.v + l);
     float noh = saturate(dot(b.n, h));
     float voh = saturate(dot(b.v, h));
     float lightScale = 1.0;
     if (b.coat > 0.0)
-        lightScale = 1.0 - b.coat * (b.coatF0 + (1.0 - b.coatF0) * pow(1.0 - nol, 5.0));
+        lightScale = 1.0 - b.coat * (b.coatF0 + (1.0 - b.coatF0) * pow(1.0 - coatNol, 5.0));
     // Base specular.
     if (nol > 0.0)
     {
@@ -718,14 +725,14 @@ void evalLobes(BsdfInputs b, float3 l, out float3 diffuse, out float3 specular)
             vis = V_SmithGGXCorrelated(b.nov, nol, b.alpha);
         }
         specular = d * vis * f * b.energy * lightScale * nol;
-        if (b.coat > 0.0)
-        {
-            float dc = D_GGX(noh, b.coatAlpha);
-            float vc = V_SmithGGXCorrelated(b.nov, nol, b.coatAlpha);
-            specular += b.coat * dc * vc * (b.coatF0 + (1.0 - b.coatF0) * pow(1.0 - voh, 5.0)) * nol;
-        }
         if (b.sheenColor.x + b.sheenColor.y + b.sheenColor.z > 0.0)
             specular += b.sheenColor * D_Charlie(noh, b.sheenAlpha) * V_Neubelt(b.nov, nol) * nol;
+    }
+    if (coatNol > 0.0)
+    {
+        float dc = D_GGX(saturate(dot(b.coatN, h)), b.coatAlpha);
+        float vc = V_SmithGGXCorrelated(b.coatNov, coatNol, b.coatAlpha);
+        specular += b.coat * dc * vc * (b.coatF0 + (1.0 - b.coatF0) * pow(1.0 - voh, 5.0)) * coatNol;
     }
     // Diffuse (with the subsurface wrap: light that enters behind the terminator and leaves in front of it).
     float3 wrapLambert = float3(nol, nol, nol);
@@ -760,6 +767,16 @@ float rangeWindow(float dist, float range)
         return 1.0;
     float r = saturate(1.0 - pow(dist / range, 4.0));
     return r * r;
+}
+
+float3 coatFrameNormal(MaterialData m, float3 texel, float3 t, float3 bt, float3 n)
+{
+    // The base and coat maps may have different encodings.
+    m.flags = (m.flags & ~kMatNormalRG) | ((m.flags & kMatCoatNormalRG) != 0u ? kMatNormalRG : 0u);
+    float3 tn = matNormalFromSample(m, texel);
+    tn.xy *= m.uvRot[2].w;
+    float3 w = t * tn.x + bt * tn.y + n * tn.z;
+    return dot(w, w) > 1e-12 ? normalize(w) : n;
 }
 
 // ---- the OpenPBR layers of a material record --------------------------------------------------------------------------------

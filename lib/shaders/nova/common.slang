@@ -118,7 +118,7 @@ struct MaterialData
     float4 sssColor;         // rgb: subsurface (multiple scattering) color, w: subsurface radius (m, mean free path)
     float4 detail;           // x: height scale (uv units at full height), y: detail normal scale, z: detail uv tiling, w: coat ior
     float4 modelParams;      // shading model specific (hair: x shift, y azimuthal roughness; eye: x iris depth, y iris radius, z cornea ior)
-    float4 uvRot[3];         // KHR_texture_transform rotation (radians) of slot s in uvRot[s / 4][s % 4]; 0 = none
+    float4 uvRot[3];         // last zw: coat view + 1 (uint bits), scale; KHR_texture_transform rotation (radians) of slot s in uvRot[s / 4][s % 4]; 0 = none
 };
 // Compile-time selection preserves declared scalar behavior in existing playable variants.
 float2 matNormalScale(MaterialData m)
@@ -166,6 +166,26 @@ MaterialData matMetalnessData(MaterialData m)
 #endif
     return m;
 }
+// The ten slot rotations occupy words 116-125. A zero view means no independent coat frame.
+bool matHasCoatNormal(MaterialData m)
+{
+#ifdef NOVA_COAT_NORMAL
+    return m.coatWeight > 0.0 && asuint(m.uvRot[2].z) != 0u;
+#else
+    return false;
+#endif
+}
+MaterialData matCoatNormalData(MaterialData m)
+{
+#ifdef NOVA_COAT_NORMAL
+    ByteAddressBuffer view = rawBuffer(asuint(m.uvRot[2].z) - 1u);
+    m.tex[kTexNormal] = view.Load(0);
+    m.sampler[kTexNormal] = view.Load(4);
+    m.uvTransform[kTexNormal] = asfloat(view.Load4(8));
+    m.uvRot[0][2] = asfloat(view.Load(24));
+#endif
+    return m;
+}
 /// The uv of texture slot `slot`: glTF KHR_texture_transform (offset + rotation * (scale * uv)).
 float2 matSlotUv(MaterialData m, uint slot, float2 uv)
 {
@@ -192,6 +212,7 @@ float2 matSlotDuv(MaterialData m, uint slot, float2 d)
     return p;
 }
 static const uint kMatVertexColors = 4u;
+static const uint kMatCoatNormalRG = 256u; // independent BC5 decoding for the clear coat
 static const uint kMatNormalRG = 8u;   // the normal map is BC5: only x and y are stored, z is rebuilt
 static const uint kMatSurfaceDetail = 16u;
 static const uint kMatAntiTile = 32u;

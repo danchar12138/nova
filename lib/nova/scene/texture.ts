@@ -13,7 +13,7 @@ export type ColorSpace = "srgb" | "linear";
  * Texel layout of the data. "bc7", "bc5" and "bc4" are block-compressed (4x4 blocks of 16, 16 and 8 bytes): `data` then holds the
  * encoded mip chain, `mipLevels` says how many levels it has, and the renderer uploads it as is (a quarter to a half of the memory of
  * rgba8 and the same sampling). "bc7" is colour or data (`colorSpace` picks the sRGB variant), "bc5" is a tangent-space normal map
- * (x and y only; the shader rebuilds z; only valid as a material `normalMap`), "bc4" one channel (red). Make them with
+ * (x and y only; the shader rebuilds z; for material `normalMap` and `clearcoatNormalMap`), "bc4" one channel (red). Make them with
  * `compressTexture`, `TextureLoader` (`compress`) or `GLTFLoader` (on by default).
  */
 export type TextureFormat = "rgba8" | "rgba16f" | "rgba32f" | "r8" | "bc7" | "bc5" | "bc4";

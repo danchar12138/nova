@@ -37,9 +37,9 @@ it("material support > reports active encoding losses and returns fresh data aft
     material.normalScale.set(1, 2); material.roughnessMap = texture(); material.metalnessMap = texture();
     const before = inspectMaterialSupport(material);
     expect(before.limitations[0]!.affects).toBe("playable-builtin-surfaces");
-    expect(before.limitations.map(row => row.code)).toEqual(["dispersion-not-rendered", "clearcoat-normal-not-rendered"]);
+    expect(before.limitations.map(row => row.code)).toEqual(["dispersion-not-rendered"]);
     material.dispersion = 0; material.clearcoatNormalMap = null; material.normalScale.set(1, 1); material.metalnessMap = material.roughnessMap;
-    expect(codes(material)).toEqual([]); expect(before.limitations.length).toBe(2);
+    expect(codes(material)).toEqual([]); expect(before.limitations.map(row => row.code)).toEqual(["dispersion-not-rendered"]);
     const json = JSON.parse(JSON.stringify(before)); expect(json.materialId).toBe(material.id);
 });
 
@@ -68,13 +68,14 @@ it("material support > verifies reported losses against actual GPU material pack
         const initial = pack(material); material.dispersion = 1; material.clearcoatNormalMap = texture();
         const packed = pack(material);
         expect(packed[83]).toBe(0x3f800000); packed[83] = initial[83]!;
-        expect(packed).toEqual(initial);
+        expect(packed[126]! > 0).toBe(true); expect(packed[127]).toBe(0x3f800000);
+        packed[126] = initial[126]!; packed[127] = initial[127]!; expect(packed).toEqual(initial);
         material.normalMap = texture(); const normal = pack(material); material.normalScale.y = 5; const independent = pack(material);
         expect(independent[18] === normal[18]).toBe(false); independent[18] = normal[18]; expect(independent).toEqual(normal);
         material.roughnessMap = texture(); material.metalnessMap = texture(); const shared = pack(material);
         material.metalnessMap = texture(); const separate = pack(material);
         expect(separate[19] === shared[19]).toBe(false); separate[19] = shared[19]; expect(separate).toEqual(shared);
-        expect(codes(material).length).toBe(2);
+        expect(codes(material).length).toBe(1);
     } finally { resources.dispose(); }
 });
 

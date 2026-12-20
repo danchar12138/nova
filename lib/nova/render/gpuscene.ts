@@ -152,7 +152,7 @@ export class GpuSceneResources {
     private readonly textures = new Map<number, { gpu: GpuTexture; version: number }>();
     private readonly samplers = new Map<string, GpuSampler>();
     private readonly materialIndex = new Map<number, number>();
-    private readonly metalnessDescriptors = new Map<number, { gpu: GpuBuffer; words: Uint32Array }>();
+    private readonly textureViews = new Map<number, { gpu: GpuBuffer; words: Uint32Array }>();
 
     getGeometry(g: BufferGeometry): GpuGeometry {
         // Geometries deformed on the GPU (SkinnedMesh) own their vertex buffer.
@@ -257,8 +257,8 @@ export class GpuSceneResources {
         return gpu;
     }
 
-    // One 32-byte bindless view only for a separately mapped metalness texture. Shared glTF maps allocate none.
-    private metalnessDescriptor(texture: Texture): number {
+    // One 32-byte bindless view per extra texture, shared across materials and layer uses.
+    private textureView(texture: Texture): number {
         const virt = isVirtualTexture(texture) ? VirtualTextureSystem.of(texture).slotWord(texture) : null;
         const gpu = virt === null ? this.getTexture(texture) : null;
         if (virt !== null) this.hasVirtualSlots = true;
@@ -266,10 +266,10 @@ export class GpuSceneResources {
         words[0] = virt !== null ? virt : gpu ? gpu.srvIndex : INVALID;
         words[1] = virt !== null ? VirtualTextureSystem.of(texture as VirtualTexture).tableIndex : gpu ? this.getSampler(texture).index : 0;
         floats.set([...texture.repeat, ...texture.offset], 2); floats[6] = texture.rotation;
-        let entry = this.metalnessDescriptors.get(texture.id);
+        let entry = this.textureViews.get(texture.id);
         if (!entry) {
-            entry = { gpu: createBuffer({ size: 32, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `metalness view ${texture.id}` }), words: new Uint32Array(0) };
-            this.metalnessDescriptors.set(texture.id, entry);
+            entry = { gpu: createBuffer({ size: 32, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `material view ${texture.id}` }), words: new Uint32Array(0) };
+            this.textureViews.set(texture.id, entry);
         }
         if (entry.words.length !== 8 || words.some((value, index) => value !== entry!.words[index])) {
             entry.gpu.write(new Uint8Array(words.buffer)); entry.words = words;
@@ -313,7 +313,7 @@ export class GpuSceneResources {
                 if (!material.roughnessMap) flags |= 128;   // kMatMetalOnly: use B but not G
                 else {
                     flags |= 64;   // kMatSeparateMetalRough: absent metalness map multiplies by one
-                    if (material.metalnessMap) metalnessView = this.metalnessDescriptor(material.metalnessMap);
+                    if (material.metalnessMap) metalnessView = this.textureView(material.metalnessMap);
                 }
             }
             slots[TEX_NORMAL] = material.normalMap;
@@ -376,6 +376,10 @@ export class GpuSceneResources {
         }
         if (material.transparent) flags |= 1;
         if (material.vertexColors) flags |= 4;
+        if (material instanceof MeshPhysicalMaterial) {
+            const coat = material.clearcoatNormalMap;
+            if (coat?.format === "bc5" || (isVirtualTexture(coat) && (coat as VirtualTexture).pageFormat === "bc5")) flags |= 256;
+        }
         if (slots[TEX_NORMAL]?.format === "bc5" || (isVirtualTexture(slots[TEX_NORMAL]) && (slots[TEX_NORMAL] as VirtualTexture).pageFormat === "bc5")) flags |= 8;   // kMatNormalRG: the shader rebuilds z of the two-channel normal map
         if (surfaceDetail && material.surfaceDetail && !material.transparent && material.alphaTest === 0 && model === 0 &&
             transmission === 0 && !slots[TEX_LAYER] && roughness >= 0.45 && metalness < 0.25 &&
@@ -410,6 +414,11 @@ export class GpuSceneResources {
                 out[o] = 1; out[o + 1] = 1;
             }
         }
+        // Only ten slots use uvRot. Keep the last two words for a one-based view and the glTF normal scale.
+        if (material instanceof MeshPhysicalMaterial && material.clearcoatNormalMap) {
+            outU[f + 126] = this.textureView(material.clearcoatNormalMap) + 1;
+            out[f + 127] = material.clearcoatNormalScale;
+        }
         out[f + 80] = transmission; out[f + 81] = thickness; out[f + 82] = attenuationDistance;
         out[f + 83] = material instanceof MeshPhysicalMaterial ? material.dispersion : 0;
         out.set([...attenuationColor, 0], f + 84);
@@ -432,8 +441,8 @@ export class GpuSceneResources {
         for (const g of this.geometries.values()) { g.vertices.dispose(); g.indices.dispose(); }
         for (const t of this.textures.values()) t.gpu.dispose();
         for (const s of this.samplers.values()) s.dispose();
-        for (const entry of this.metalnessDescriptors.values()) entry.gpu.dispose();
-        this.metalnessDescriptors.clear();
+        for (const entry of this.textureViews.values()) entry.gpu.dispose();
+        this.textureViews.clear();
         this.geometries.clear(); this.textures.clear(); this.samplers.clear(); this.materialIndex.clear();
     }
 }

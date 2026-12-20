@@ -242,3 +242,5 @@ The completed P15 report in the working tree belongs to candidate 79a6ae7. Subse
 [ADR 0102](decisions/0102-local-shadow-controls.md)：v3.2.0 已验证可玩模式不透明主表面的点、聚光和矩形灯开关、静止 pt 重积累与 DDGI 启动值。前向局部灯遮挡、移动时域稳定性、虚拟网格接收的独立像素对照、雾、正交相机和跨硬件画质仍缺证据。
 
 [ADR 0103](decisions/0103-reference-dispersion.md)：v3.3 的 `MeshPhysicalMaterial.dispersion` 在 reference 透射路径使用 RGB 三折射率近似，已测平行玻璃。可玩模式、单独的焦散光子图不按波段拆分。光谱、棱镜实拍、嵌套介质以及独立清漆法线仍缺实现或证据。
+
+[ADR 0104](decisions/0104-coat-normal.md)：v3.4 在四种模式支持独立清漆法线，已核对主表面高光、离线反射、光栅透明前向和 BC5。未对虚拟纹理、形变网格、掠射角、其他间接光缓存或实拍 BRDF 逐项验证。可玩模式色散、完整多层散射与独立整图仍开放。

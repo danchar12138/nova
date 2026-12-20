@@ -231,8 +231,16 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     /** Clear coat texture: r multiplies `clearcoat`, g multiplies `clearcoatRoughness` (glTF packing: set both maps to the same texture, or either one). */
     clearcoatMap: Texture | null = null;
     clearcoatRoughnessMap: Texture | null = null;
-    /** Retained for interoperability. The built-in encoder does not bind a separate coat normal texture. See inspectMaterialSupport. */
+    /** Linear tangent-space normal of the clear coat, independent of the base map. Null follows the base shading normal.
+     * @example
+     * const paint = new MeshPhysicalMaterial({ clearcoat: 1, clearcoatNormalMap: new DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1) });
+     */
     clearcoatNormalMap: Texture | null = null;
+    /** Unitless scale of the coat normal's tangent-space X and Y components (glTF default 1).
+     * @example
+     * const paint = new MeshPhysicalMaterial({ clearcoat: 1, clearcoatNormalScale: 0.5 });
+     */
+    clearcoatNormalScale = 1;
     ior = 1.5;
     specularIntensity = 1;
     specularColor = new Color(0xffffff);

@@ -10,7 +10,7 @@ export type MaterialImplementation = "builtin" | "custom-forward" | "custom-ray-
 
 /** A currently observed loss or semantic difference in the built-in renderer. */
 export interface MaterialLimitation {
-    /** Stable machine-readable identifier. The last two codes are retained for pre-2.11 reports only. */
+    /** Stable machine-readable identifier. The last three codes are retained for historical reports. */
     code: "custom-shader-ray-fallback" | "unrecognized-material" | "dispersion-not-rendered" |
         "clearcoat-normal-not-rendered" | "shared-metal-roughness-texture" | "scalar-normal-scale";
     /** Public properties involved in the observation. */
@@ -54,8 +54,6 @@ export function inspectMaterialSupport(material: Material): MaterialSupport {
     if (material instanceof MeshPhysicalMaterial) {
         if (material.dispersion !== 0) limitations.push({ code: "dispersion-not-rendered", properties: ["dispersion"], affects: "playable-builtin-surfaces",
             detail: "Playable modes use a single IOR. Reference approximates positive dispersion with three RGB indices on transmissive dielectric paths, not continuous spectra." });
-        if (material.clearcoatNormalMap) limitations.push({ code: "clearcoat-normal-not-rendered", properties: ["clearcoatNormalMap"], affects: "all-builtin-surfaces",
-            detail: "The built-in material encoder does not bind the separate clear-coat normal texture." });
     }
     return { materialId: material.id, materialType: material.type, name: material.name,
         primary: { raster: primary, hybrid: primary, pt: primary, reference: rayHit }, rayHit, limitations };

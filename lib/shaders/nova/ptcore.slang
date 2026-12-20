@@ -89,7 +89,7 @@ bool hairSampleLobe(HairSetup hs, inout Rng rng, out float3 l, out float3 weight
 
 float ptBsdfPdf(BsdfInputs b, SurfaceHit h, float3 v, float pSss, float3 l)
 {
-    if (isHairModel(b.model) || b.transmission > 0.0 || dot(h.s.normal, l) <= 1e-4 || dot(h.s.geometricNormal, l) <= 0.0)
+    if (isHairModel(b.model) || b.transmission > 0.0 || (dot(h.s.normal, l) <= 1e-4 && (b.coat <= 0.0 || dot(b.coatN, l) <= 1e-4)) || dot(h.s.geometricNormal, l) <= 0.0)
         return 0.0;
     float wSpec = luminance(b.specAlbedo + b.fmsEms);
     float wCoat = b.coatAlbedo;
@@ -108,7 +108,7 @@ float ptBsdfPdf(BsdfInputs b, SurfaceHit h, float3 v, float pSss, float3 l)
     else orthonormalBasis(h.s.normal, tn, tb);
     float3 hv = normalize(v + l);
     float noh = saturate(dot(h.s.normal, hv));
-    float pdf = pDiff * (1.0 - pSss) * dot(h.s.normal, l) / kPi;
+    float pdf = pDiff * (1.0 - pSss) * max(0.0, dot(h.s.normal, l)) / kPi;
     if (pSpec > 0.0)
     {
         float dTerm, g1;
@@ -126,7 +126,7 @@ float ptBsdfPdf(BsdfInputs b, SurfaceHit h, float3 v, float pSss, float3 l)
         pdf += pSpec * g1 * dTerm / (4.0 * b.nov);
     }
     if (pCoat > 0.0)
-        pdf += pCoat * smithG1(b.nov, b.coatAlpha) * D_GGX(noh, b.coatAlpha) / (4.0 * b.nov);
+        pdf += pCoat * smithG1(b.coatNov, b.coatAlpha) * D_GGX(saturate(dot(b.coatN, hv)), b.coatAlpha) / (4.0 * b.coatNov);
     return pdf;
 }
 
@@ -329,10 +329,10 @@ bool ptSampleBsdf(BsdfInputs b, SurfaceHit h, float3 v, float pSss, inout Rng rn
     else if (u0 < pSpec + pCoat)
     {
         float3 ct, cb;
-        orthonormalBasis(h.s.normal, ct, cb);
-        float3 ve = float3(dot(v, ct), dot(v, cb), dot(v, h.s.normal));
+        orthonormalBasis(b.coatN, ct, cb);
+        float3 ve = float3(dot(v, ct), dot(v, cb), dot(v, b.coatN));
         float3 hl = sampleGgxVndf(ve, b.coatAlpha, u);
-        float3 hw = ct * hl.x + cb * hl.y + h.s.normal * hl.z;
+        float3 hw = ct * hl.x + cb * hl.y + b.coatN * hl.z;
         l = reflect(-v, hw);
     }
     else
@@ -349,11 +349,11 @@ bool ptSampleBsdf(BsdfInputs b, SurfaceHit h, float3 v, float pSss, inout Rng rn
         l = ct * c.x + cb * c.y + h.s.normal * c.z;
     }
     float nol = dot(h.s.normal, l);
-    if (nol <= 1e-4 || dot(h.s.geometricNormal, l) <= 0.0)
+    if ((nol <= 1e-4 && (b.coat <= 0.0 || dot(b.coatN, l) <= 1e-4)) || dot(h.s.geometricNormal, l) <= 0.0)
         return false;
     float3 hv = normalize(v + l);
     float noh = saturate(dot(h.s.normal, hv));
-    float pdf = pDiff * (1.0 - pSss) * nol / kPi;
+    float pdf = pDiff * (1.0 - pSss) * max(0.0, nol) / kPi;
     if (pSpec > 0.0)
     {
         float dTerm;
@@ -372,7 +372,7 @@ bool ptSampleBsdf(BsdfInputs b, SurfaceHit h, float3 v, float pSss, inout Rng rn
         pdf += pSpec * g1 * dTerm / (4.0 * b.nov);
     }
     if (pCoat > 0.0)
-        pdf += pCoat * smithG1(b.nov, b.coatAlpha) * D_GGX(noh, b.coatAlpha) / (4.0 * b.nov);
+        pdf += pCoat * smithG1(b.coatNov, b.coatAlpha) * D_GGX(saturate(dot(b.coatN, hv)), b.coatAlpha) / (4.0 * b.coatNov);
     sampledPdf = pdf;
     float3 d, sp;
     evalLobes(b, l, d, sp);
