@@ -719,24 +719,31 @@ export class Renderer {
     }
 
     /**
-     * Dynamic resolution (suspended in reference mode): the GPU frame time (milliseconds) the renderer aims for. While it is above zero the renderer measures the GPU time of
-     * the frames it renders and moves {@link renderScale} (in steps of 1/64, between {@link minRenderScale} and 1) so that the frame stays at
-     * about 97.5% of the budget: below the budget it renders sharper, above it renders fewer pixels. The upscaler fills in the rest. 0 = off.
-     * Settles within about a dozen frames after the load changes; the render targets are reallocated at each step.
+     * Explicit project performance target for opt-in dynamic resolution, measured in GPU milliseconds. 0 (the default) disables adaptation.
+     * A positive budget allows GPU timing to change {@link renderScale}, so use it only when the project deliberately accepts that tradeoff.
+     * Quality presets leave it disabled. Values must be finite and non-negative.
      *
      * @example
-     * renderer.frameBudget = 1000 / 60;   // 16.7 ms: hold 60 fps by trading resolution
+     * renderer.frameBudget = 1000 / 60;   // Explicitly trade internal resolution for a 16.7 ms GPU target.
      */
     get frameBudget(): number { return this.budgetMs; }
     set frameBudget(milliseconds: number) {
-        this.budgetMs = Number.isFinite(milliseconds) && milliseconds > 0 ? milliseconds : 0;
+        if (!Number.isFinite(milliseconds) || milliseconds < 0) {
+            throw new NovaError("NV-UPSCALE-0003", "frameBudget must be finite and non-negative (0 disables dynamic resolution)");
+        }
+        this.budgetMs = milliseconds;
         this.dynEma = 0;
         this.dynSkip = 2;
     }
 
-    /** Lowest render scale dynamic resolution may choose (0.25 to 1). Default 0.5. */
+    /** Lowest render scale dynamic resolution may choose (finite fraction 0.25 to 1). Default 0.5. Invalid values throw NV-UPSCALE-0003. */
     get minRenderScale(): number { return this.minScale; }
-    set minRenderScale(value: number) { this.minScale = Math.min(1, Math.max(0.25, value)); }
+    set minRenderScale(value: number) {
+        if (!Number.isFinite(value) || value < 0.25 || value > 1) {
+            throw new NovaError("NV-UPSCALE-0003", "minRenderScale must be finite and in 0.25..1");
+        }
+        this.minScale = value;
+    }
 
     private budgetMs = 0;
     private vramBudgetMb = Number(renderConfig.extra.vramBudget ?? 0) || 0;

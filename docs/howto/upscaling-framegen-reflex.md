@@ -45,7 +45,7 @@
    renderer.minRenderScale = 0.5;      // 下限，默认 0.5，范围 0.25 到 1
    ```
 
-   渲染器每隔一帧读 GPU 计时，以 1/64 步长把 `renderScale` 移向预算的 97.5%（死区 3%）。手动固定比例用 `nova ctl set render.scale=0.7`。
+   只有项目显式设置正预算时才启用按 GPU 时间调整。预算必须是有限非负毫秒值，最小比例必须是有限的 0.25..1，非法值以 `NV-UPSCALE-0003` 拒绝且不改旧值。四档画质预设都使用预算 0 和内部比例 1，因此不会因设备速度自动降分辨率。显式预算会改变比例，需作为单独性能折衷记录。渲染器每隔一帧读 GPU 计时，以 1/64 步长把 `renderScale` 移向预算的 97.5%（死区 3%）。手动固定比例用 `nova ctl set render.scale=0.7`。
 5. 界面层（示例 17）：自己画一张 `rgba8unorm`、输出尺寸、sRGB、直通 alpha 的纹理，每帧在 `renderer.render` 之前画好，然后 `renderer.ui = hud`。有 UI 层时场景先写入 HUD-less 目标（`renderer.hudlessTexture`），再合成，帧生成才能把界面和场景分开处理。
 
 ## 怎么确认成功

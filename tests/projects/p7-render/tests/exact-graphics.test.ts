@@ -51,6 +51,25 @@ it("exact graphics > validates every native field before committing even one cha
     }
 });
 
+it("exact graphics > rejects invalid explicit resolution budgets without changing fixed settings", () => {
+    const r = new Renderer({ width: 32, height: 32, upscaler: "off", present: false });
+    try {
+        const before = [r.frameBudget, r.minRenderScale, r.renderScale].join(":");
+        for (const budget of [-1, NaN, Infinity, -Infinity]) {
+            expect(codeOf(() => { r.frameBudget = budget; })).toBe("NV-UPSCALE-0003");
+        }
+        for (const scale of [0.249, 1.001, NaN, Infinity, -Infinity]) {
+            expect(codeOf(() => { r.minRenderScale = scale; })).toBe("NV-UPSCALE-0003");
+        }
+        expect([r.frameBudget, r.minRenderScale, r.renderScale].join(":")).toBe(before);
+        r.frameBudget = 0;
+        r.minRenderScale = 0.25;
+        r.minRenderScale = 1;
+        expect(r.frameBudget).toBe(0);
+        expect(r.minRenderScale).toBe(1);
+    } finally { r.dispose(); }
+});
+
 it("exact graphics > keeps reference at native resolution even with an explicit playable frame budget", () => {
     const r = new Renderer({ width: 32, height: 32, upscaler: "off", present: false });
     try {
