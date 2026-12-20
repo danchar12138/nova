@@ -92,3 +92,7 @@ nova package D:/work/mygame --verify-replay tests/press.json --verify-replay tes
 - `smoke/` 与每个 `replay-N/` 留下完整 `engine.json`、`arguments.json`、`stdout.txt`、`stderr.txt`、引擎 `logs/`、截图与该次报告，回放另保留执行的 `input.json`。失败也留下记录。进程未启动或证据 I/O 出错时可能只有异常报告，不能描述为完整运行证据。
 - 输出包、符号、验证目录和最新报告不会被下一次打包重新收进档案，即使 `include` 范围命中这些路径。反复验证会增加开发机证据占用，用户可按项目需求归档或删除。引擎不把这些图像与断言加入基础分发或新项目。
 - 本地记录可含用户需求、路径、内部断言和源码信息，不能直接作为公开评审材料。它们不证明独立评审、首轮作品质量或照片级画质。复核首轮候选与交付继续使用 [trial](trial-evidence.md)。
+
+## 打包已经记录的交付
+
+`nova package <项目> --trial-delivery` 自动追加最新成功交付的回放，重新录制并在无编译器发行副本中复验。使用默认输出目录，不与 `--out`、`--no-record`、`--soak` 合用。普通打包无需试运行历史。如何核对可玩版本和独立收集评分见[回放证据](trial-evidence.md#可玩交付的分项反馈)。

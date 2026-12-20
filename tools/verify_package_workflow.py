@@ -39,7 +39,7 @@ def verify(output):
             spec = json.loads((project / "nova.json").read_bytes())
             spec["name"] = "ReleaseProbe"
             spec["window"].update(width=64, height=64)
-            spec["package"] = {"frames": 8, "record": [["input=tests/press.json"]], "include": ["dist/**/*"]}
+            spec["package"] = {"frames": 2, "record": [], "include": ["dist/**/*"]}
             (project / "nova.json").write_text(json.dumps(spec), encoding="utf8")
             (project / "src/main.ts").write_text('\n'.join([
                 'import { Color, input, onFrame, PerspectiveCamera, Renderer, Scene } from "nova";',
@@ -57,14 +57,49 @@ def verify(output):
             (project / "tests/press.json").write_text(json.dumps(plan), encoding="utf8")
             out = project / "dist/ReleaseProbe"
             def run(label, extra, expected):
+                return invoke(package, label, "--out", str(out), "--frames", "8", *extra, expected=expected)
+            package.run_exe = headless
+            from nova_tools import cmd_trial
+            from nova_tools.task_brief import compile_task
+            (project / "brief.json").write_text(json.dumps(compile_task("Respond to W while held.")), encoding="utf8")
+            def invoke(module, label, *flags, expected=0):
                 stream = io.StringIO()
                 with contextlib.redirect_stdout(stream):
-                    code = package.main(SimpleNamespace(rest=[str(project), "--out", str(out), "--frames", "8", *extra]))
+                    code = module.main(SimpleNamespace(rest=[str(project), *flags]))
                 result = last_json(stream.getvalue())
                 commands.append({"label": label, "exit": code, "result": result})
                 require(code == expected and result is not None, label)
                 return result
-            package.run_exe = headless
+            invoke(cmd_trial, "first candidate", "--replay", "tests/press.json")
+            invoke(cmd_trial, "delivery", "--replay", "tests/press.json", "--final")
+            linked = invoke(package, "package current trial", "--trial-delivery")
+            require(any(r.get("replay", {}).get("checks") == 1 for r in linked["recording"]["runs"]),
+                    "delivery replay recorded automatically beyond the default frame count")
+            play = ["--audit", "--playtest", linked["out"]]
+            review = invoke(cmd_trial, "identify playable release", *play)["playtest"]
+            require(review["scores"] is None and review["responses"] == 0, "never infer ratings from release success")
+            answers = project.parent / "responses"
+            answers.mkdir()
+            for i in [1, 2]:
+                data = {"schema": 1, "playtest_id": review["playtest_id"], "reviewer": f"synthetic{i}",
+                        "rubric": "arithmetic regression only", "scale": [0, 10],
+                        "scores": {axis: i + j for j, axis in enumerate(review["axes"])}}
+                (answers / f"{i}.json").write_text(json.dumps(data), encoding="utf8")
+            scores = [*play, "--ratings", str(answers)]
+            rated = invoke(cmd_trial, "synthetic five-axis regression", *scores)["playtest"]
+            require(list(rated["scores"].values()) == [1.5, 2.5, 3.5, 4.5, 5.5] and not rated["independent_evaluation"],
+                    "no composite verdict or inferred independence")
+            data["reviewer"] = "SYNTHETIC1"
+            (answers / "2.json").write_text(json.dumps(data), encoding="utf8")
+            invoke(cmd_trial, "reject duplicate rating", *scores, expected=5)
+            data["reviewer"] = "synthetic2"
+            data["playtest_id"] = "wrong"
+            (answers / "2.json").write_text(json.dumps(data), encoding="utf8")
+            invoke(cmd_trial, "reject wrong package ratings", *scores, expected=5)
+            (Path(linked["out"]) / "added.txt").write_bytes(b"later edit")
+            invoke(cmd_trial, "reject modified release", *play, expected=5)
+            (project / "tests/extra.txt").write_bytes(b"later edit")
+            invoke(package, "reject changed project", "--trial-delivery", expected=5)
             a = run("record and verify interaction", ["--verify-replay", "tests/press.json"], 0)
             evidence = Path(a["verify"]["evidence_dir"])
             original = file_digest(evidence / "report.json")

@@ -40,7 +40,7 @@ def build_parser():
     p = sub.add_parser("check", help="type check a project (tsc) and validate nova.json: nova check <project>")
     p.add_argument("rest", nargs=argparse.REMAINDER)
 
-    for name, text in (("trial", "record local gameplay evidence: nova trial <project> --replay FILE [--final] [--usage FILE] | --status | --audit [--archive] [--review-pair DIR]"),
+    for name, text in (("trial", "record local gameplay evidence: nova trial <project> --replay FILE [--final] [--usage FILE] | --status | --audit [--archive] [--review-pair DIR | --review-results DIR | --playtest RELEASE [--ratings DIR]]"),
                        ("run", "run the engine on a project: nova run [--config X] <project> [key=value ...]"),
                        ("ctl", "control a running game: nova ctl [--project <dir>] <method> [key=value ...]"),
                        ("test", "run TS tests and golden images: nova test [<project>] [--filter X] [--golden] [--update-golden]"),
@@ -58,7 +58,7 @@ def build_parser():
                        ("review", "find slow or ugly things in a project (static scan + headless run): nova review <project> [frames=120] [--strict]"),
                        ("audit", "dependency and transparency audit of a package: nova audit --package <dir> [--out FILE]"),
                        ("crash", "symbolize a crash report of a packaged game: nova crash symbolize <report.txt> --pdb <file.pdb|dir>"),
-                       ("package", "make a distributable game folder: nova package <project> [--out DIR] [--verify] [--verify-replay FILE] [--soak SECONDS]"),
+                       ("package", "make a distributable game folder: nova package <project> [--out DIR] [--verify] [--trial-delivery] [--verify-replay FILE] [--soak SECONDS]"),
                        ("asset", "generate and validate assets: nova asset gen <generator> <request.json> | nova asset validate <file|dir>"),
                        ("new", "create an empty project: nova new [blank] <dir> [--name N]")):
         p = sub.add_parser(name, help=text)

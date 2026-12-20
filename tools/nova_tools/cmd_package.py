@@ -45,7 +45,7 @@ LICENSE_DIRS = {"SDL3": "sdl", "NVRHI": "nvrhi", "enkiTS": "enkits", "efsw": "ef
 
 
 def parse(argv):
-    opts = {"replays": [], "merge": [], "also": [], "segment": 600, "result": None, "project": None, "out": None, "name": None, "frames": None, "record": True, "verify": False, "soak": 0, "config": "shipping"}
+    opts = {"trial_delivery": False, "replays": [], "merge": [], "also": [], "segment": 600, "result": None, "project": None, "out": None, "name": None, "frames": None, "record": True, "verify": False, "soak": 0, "config": "shipping"}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -65,6 +65,8 @@ def parse(argv):
                 raise ValueError("--verify-replay needs a project-relative JSON file")
             opts["replays"].append(argv[i])
             opts["verify"] = True
+        elif a == "--trial-delivery":
+            opts["trial_delivery"] = opts["verify"] = True
         elif a == "--no-record":
             opts["record"] = False
         elif a == "--verify":
@@ -77,7 +79,9 @@ def parse(argv):
             raise ValueError(f"unexpected argument {a}")
         i += 1
     if opts["project"] is None:
-        raise ValueError("usage: nova package <project> [--out DIR] [--name NAME] [--frames N] [--no-record] [--verify] [--verify-replay FILE] [--soak SECONDS]")
+        raise ValueError("usage: nova package <project> [--out DIR] [--name NAME] [--frames N] [--no-record] [--verify] [--trial-delivery] [--verify-replay FILE] [--soak SECONDS]")
+    if opts["trial_delivery"] and (not opts["record"] or opts["soak"] or opts["out"]):
+        raise ValueError("--trial-delivery requires fresh recording and the default .nova package directory without --soak")
     if opts["replays"] and opts["soak"]:
         raise ValueError("--verify-replay cannot be combined with --soak")
     return opts
@@ -323,6 +327,20 @@ def package(opts):
         if code != 0:
             raise RuntimeError("the Shipping build failed: " + details.get("log_tail", ""))
 
+    if opts.get("trial_delivery"):
+        from .version import source_version
+        version = json.loads(subprocess.check_output([str(SHIPPING_BIN / "nova.exe"), "version"], timeout=15))
+        if version.get("version") != source_version() or version.get("config") != "shipping":
+            raise ValueError("rebuild Shipping for this trial version: nova build --config shipping")
+        # Record the delivery input as well as the project's own sets, without changing nova.json.
+        runs = list(pkg.get("record") or [])
+        extra = ["input=" + opts["delivery_replay"]]
+        if extra not in runs:
+            runs.append(extra)
+        if opts["frames"] is None:
+            opts["frames"] = max(int(pkg.get("frames", 90)), opts["delivery_frames"])
+        spec = {**spec, "package": {**pkg, "record": runs}}
+
     log("bundling ...")
     bundle(project, spec.get("entry", "src/main.ts"), stage / "main.js")
     excluded = (out, out.parent / f"{name}.symbols", out.parent / f"{name}.verify", out.parent / f"{name}.package.json", out.parent / f"{name}.package.json.tmp")
@@ -331,6 +349,8 @@ def package(opts):
         for path in project.glob(pattern):
             if path.is_file() and not any(path == root or path.is_relative_to(root) for root in excluded):
                 files[path.relative_to(project).as_posix()] = path
+    if opts.get("trial_delivery") and any(key.casefold().startswith(".nova/") for key in files):
+        raise ValueError("--trial-delivery cannot ship private .nova history via package.include")
     files["main.js"] = stage / "main.js"
 
     if opts["record"]:
@@ -556,7 +576,17 @@ def verify(report, spec, probes=()):
 def main(args):
     try:
         opts = parse(list(args.rest))
+        binding = None
+        if opts["trial_delivery"]:
+            from .trial_playtest import delivery_inputs
+            from .cmd_trial import runtime_identity
+            binding = delivery_inputs(opts["project"])
+            opts["delivery_replay"] = binding["replay_path"]
+            if binding["replay_path"] not in opts["replays"]:
+                opts["replays"].append(binding["replay_path"])
         probes = verification_inputs(opts["project"], opts["replays"])
+        if binding:
+            opts["delivery_frames"] = probes[opts["replays"].index(binding["replay_path"])][2]
     except (ValueError, OSError) as exc:
         log(str(exc))
         return summary("package", "usage-error", EXIT_USAGE, message=str(exc))
@@ -582,13 +612,20 @@ def main(args):
         return summary("package", "soak-ok" if ok else "soak-failed", 0 if ok else 2, **{k: v for k, v in result.items() if k != "segments"})
     try:
         report, spec = package(opts)
-    except (RuntimeError, OSError, ValueError) as exc:
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         log(str(exc))
         return summary("package", "error", EXIT_ERROR, message=str(exc)[-1500:])
     code = 0
     if opts["verify"]:
         try:
-            report["verify"] = verify(report, spec, probes)
+            checked = report["verify"] = verify(report, spec, probes)
+            if binding and checked["ok"]:
+                if (delivery_inputs(opts["project"]) != binding or not any(
+                        row["replay_sha256"] == binding["replay_sha256"] for row in checked["replays"])):
+                    checked.update(ok=False, message="delivery inputs changed during package verification")
+                else:
+                    manifest = json.loads(Path(checked["package_manifest"]).read_bytes())
+                    report["trial_delivery"] = {**binding, "package_sha256": runtime_identity(manifest)}
         except (OSError, RuntimeError, ValueError) as exc:
             report["verify"] = {"ok": False, "message": str(exc)}
         if not report["verify"]["ok"]:

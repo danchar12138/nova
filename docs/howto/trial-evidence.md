@@ -113,3 +113,18 @@ python tools/nova.py trial D:/archives/copied-request --archive --audit --review
 `nova run` 正常收尾的摘要含 `gpu_command_errors`。例如 `nativePass` 提交了未注册的处理器，即使 JS 断言全过、图形调试层报告 0，运行仍会报告 `render-error`、`NV-GPU-0007` 和退出码 1。若同时有已报告的图形后端或脚本启动故障，优先保留原错误。先在引擎日志按帧查明缺少的资源或处理器，修复项目或扩展，不要以降低画质替代。
 
 `nova trial` 的本次结果、`--status` 的 latest 和 `--audit` 的各次尝试都列出计数。执行错误不能计作有效候选或 `--final` 交付；失败记录保留在 `findings`，命令退出码为 2。没有计数字段的旧尝试显示 null，不按新条件追认或撤销历史结论。计数为 0 只表示没有检测到这些执行错误，不能单独证明每个像素正确、画面完整或满足委托。
+
+## 可玩交付的分项反馈
+
+静帧 A/B 无法检验游戏是否好操作。需要试玩时，在同一源码版本下使用已通过的 `trial --final`，保留原工程和回放。示例中项目 `nova.json` 的 `name` 为 `Demo`：
+
+```powershell
+nova package D:/work/mygame --trial-delivery
+nova trial D:/work/mygame --audit --playtest D:/work/mygame/.nova/package/Demo
+nova trial D:/work/mygame --audit --playtest D:/work/mygame/.nova/package/Demo --ratings D:/reviews/answers
+```
+
+- 第一步复查项目输入与开发运行时，核对 Shipping 版本，重新录制并复跑交付的交互。未指定 `--frames` 时录制长度至少覆盖末次断言，显式指定过短则不通过。`--verify-replay` 可额外指定其他任务。项目改动后需重新记录交付。该功能不要求项目使用任何指定画面或交互形式。
+- 第二步只读，复核发行目录的相对文件名、字节数和 SHA-256 与交付记录，返回 `playtest.playtest_id`。可连同同级 `Demo.package.json` 私下归档，在 `trial <归档> --archive --audit` 下复核。保留原始发行目录不动，在副本上试玩。只发审核过的游戏副本、编号和约定要求，不发送私有报告、试运行历史或简报。分发前检查项目自选数据和授权。
+- 第三步读取独立目录中每位评审的一份 UTF-8 JSON。字段恰为：`schema` 整数 1、`playtest_id`、`reviewer`（同静帧匿名代号）、`rubric`（事先约定的评分说明或版本号，单行 1–500 字符）、`scale`（0–100 内两个递增整数）、`scores`（只含 `gameplay` 玩法、`controls` 操控、`visuals` 画面、`stability` 稳定性、`requirements` 需求符合度五个界内整数）。操作环境、参与方式、时长、缺席及异议另记。错包、混量表、重复代号、缺维度均不输出部分均分。
+- 没有答卷时 `responses=0, scores=null`。有答卷时按维度分别给算术均值，不给总分、胜负、AAA 或照片级判断。答卷不证明评审身份、实际游玩、独立性或盲法。费用沿用 `audit.usage` 的自报范围；缺报不是免费。详见 [ADR 0151](../decisions/0151-playable-delivery.md)。

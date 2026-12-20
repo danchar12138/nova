@@ -5,7 +5,7 @@
 - **唯一现行计划是 [docs/roadmap-look.md](docs/roadmap-look.md)**，设计依据为 ADR 0074。PLAN、Q1–Q11 与原 V1–V9 均属历史材料。它们的证据和未通过事实保留，不构成竞争的当前路线。
 - **引擎提供通用工具，模型自主创作。** 不强制领域、风格、配色、构图、施工层、参考图或成品模板。默认 `nova brief <项目> "用户原话"` 只记录意图，模型假设、能力与证据独立填写。`--check` 检查结构，不代表质量通过。旧领域方法需显式 `--guidance domains` 或 `--domain`。
 - **默认从最小项目开始。** `nova new <目录>` 只提供空白入口。默认值说明省略配置的行为。示例只用于理解接口，基准和夹具只用于复验，不作为最佳实现、审美目标或交付内容。模型可以替换实现、自由组合和扩展工具，按用户需求实测，识别未完成的占位。基础引擎不捆绑图片、扫描库、权重或预期成品。公共组合、实例化、序列化能力可以自由使用。
-- **尽早执行并观察。** 用 `nova check`、`nova run`、`nova ctl` 和项目自定义机位推进可操作版本，保留首次运行与最终交付证据。`nova trial <项目> --status` 可直接查询本地回放历史与失败断言，回放修改后继续保留旧记录。`nova trial <项目> --audit` 对比首次候选与各次交付，检查失败、未关联要求和修改过的断言。可加 `--review-pair <项目外新目录>` 导出首次候选与最近交付的随机 A/B 静帧，或用 `--review-results <交接目录>` 核对回收的配对评分。两者均不证明独立评审，见 [回放证据](docs/howto/trial-evidence.md)。需要时再选 [可选视觉方法](docs/look/README.md)、`nova shots`、`nova look`、`nova explain`。图像统计不能代替独立物理校准或盲评。
+- **尽早执行并观察。** 用 `nova check`、`nova run`、`nova ctl` 和项目自定义机位推进可操作版本，保留首次运行与最终交付证据。`nova trial <项目> --status` 可直接查询本地回放历史与失败断言，回放修改后继续保留旧记录。`nova trial <项目> --audit` 对比首次候选与各次交付，检查失败、未关联要求和修改过的断言。可加 `--review-pair <项目外新目录>` 导出首次候选与最近交付的随机 A/B 静帧，或用 `--review-results <交接目录>` 核对回收的配对评分。需要实机试玩时，`nova package <项目> --trial-delivery` 复验最新交付，`nova trial <项目> --audit --playtest <发行目录> [--ratings <答卷目录>]` 核对五项分数。这些工具均不证明独立评审，见 [回放证据](docs/howto/trial-evidence.md)。需要时再选 [可选视觉方法](docs/look/README.md)、`nova shots`、`nova look`、`nova explain`。图像统计不能代替独立物理校准或盲评。
 - **档位固定且透明。** 无自动降档、隐式路径切换或动态降分辨率。最高画质不附带隐含 FPS 门槛。测量真实成本，设备不足明确报错。扩展走公共接口，适配器可替换，不绑定模型厂商。
 - 任务用法见 [docs/howto/](docs/howto/README.md)，依赖问题先查 [docs/third-party/](docs/third-party/README.md)，已知事实缺口见 [docs/known-gaps.md](docs/known-gaps.md)。依赖升级同步锁定版本文档。
 

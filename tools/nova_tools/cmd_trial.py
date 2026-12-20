@@ -290,8 +290,11 @@ def describe_history(root, reports, replay_hash=None):
             "latest": latest, "independent_evaluation": False}
 
 
-def audit_summary(project, root, reports, destination, results=None):
+def audit_summary(project, root, reports, destination, results=None, release=None, ratings=None):
     view = audit(root, reports)
+    if release is not None:
+        from .trial_playtest import playtest
+        view["playtest"] = playtest(view, release, ratings)
     if destination is not None:
         from .trial_pair import export_pair
         view["review_pair"] = export_pair(project, view, destination)
@@ -309,6 +312,8 @@ def main(args):
     parser.add_argument("--archive", action="store_true", help="with --audit, read a copied request directory instead of a project")
     parser.add_argument("--audit", action="store_true", help="compare the retained first candidate, deliveries, checks and declared usage without launching the engine")
     review = parser.add_mutually_exclusive_group()
+    review.add_argument("--playtest", type=Path, metavar="RELEASE", help="with --audit, verify a --trial-delivery package and identify the playable build")
+    parser.add_argument("--ratings", type=Path, metavar="DIR", help="with --playtest, summarize submitted gameplay ratings")
     review.add_argument("--review-results", type=Path, metavar="DIR", help="with --audit, recheck a private handoff and summarize submitted still scores only")
     review.add_argument("--review-pair", type=Path, metavar="DIR", help="with --audit, export randomized first/latest PNGs outside the project; no scoring")
     parser.add_argument("--usage", type=Path, help="optional incremental usage receipt JSON for this execution; not verified billing")
@@ -316,6 +321,8 @@ def main(args):
     try:
         opts = parser.parse_args(args.rest)
         project = opts.project.resolve()
+        if (opts.playtest and not opts.audit) or (opts.ratings and not opts.playtest):
+            raise UsageError("playable ratings require --audit --playtest RELEASE")
         if opts.review_results is not None and not opts.audit:
             raise UsageError("--review-results requires --audit")
         if opts.review_pair is not None and not opts.audit:
@@ -334,7 +341,7 @@ def main(args):
             if not isinstance(seed, dict) or not all(isinstance(seed.get(k), str) for k in ("version", "request_sha256")):
                 raise UsageError("invalid archived version or request identity")
             reports = history(project, seed["request_sha256"], seed["version"])
-            return audit_summary(project, project, reports, opts.review_pair, opts.review_results)
+            return audit_summary(project, project, reports, opts.review_pair, opts.review_results, opts.playtest, opts.ratings)
         if opts.status and opts.usage:
             raise UsageError("--status cannot record usage")
         if not opts.audit and not opts.status and not opts.replay:
@@ -357,7 +364,7 @@ def main(args):
             raise UsageError("trial output must be a local project directory")
         reports = history(root, key, version)
         if opts.audit:
-            return audit_summary(project, root, reports, opts.review_pair, opts.review_results)
+            return audit_summary(project, root, reports, opts.review_pair, opts.review_results, opts.playtest, opts.ratings)
         if opts.status:
             view = describe_history(root, reports, replay_hash)
             return summary("trial", "observed" if view["selected_attempts"] else "empty", 0, **view)
