@@ -81,4 +81,14 @@ nova package D:/work/mygame --verify-replay tests/press.json --verify-replay tes
 - 文件名由项目选择。用项目内、`.nova` 外的相对路径，格式与 [trial](trial-evidence.md) 的 v1 回放相同。每个文件至少一个事件和一个断言，最后一次检查不早于最后一次操作。不要只测“程序没退出”，应检查用户能观察到的实际状态。可使用项目自己的 `seed`。不需要 `brief.json` 或参考图。
 - 参数可重复，隐含 `--verify`，不与 `--soak` 合用。先做普通启动检查，再逐个从全新临时副本、独立用户目录启动，按回放末帧截取引擎内部图像。使用无窗口路径，不能视作窗口、手柄硬件或其他设备实测。不会向项目补写 `trial` 尝试，不能把发行复验当成首次候选。
 - 回放验证不代替着色器录制。若操作触发了额外变体，项目可在 `package.record` 添加 `["input=tests/press.json"]` 并给足 `--frames`。录制时未执行完输入或检查，即使预览进程退出 0 也会停止打包。验证用的临时输入不注入 `game.pak`；原有文件仍按常规打包规则处理，私有断言建议放在默认排除的 `tests/` 下，检查 `include` 没把它们重新加入。
-- 读取命令最后一行 JSON 的 `verify.smoke_ok` 和按命令顺序的 `verify.replays[]`。逐条核对 `replay_sha256`、`replay_receipt`、`findings`、`screenshot` 与 `capture_sha256`。`shot` 是临时路径；保留的是包外同级 `*.verify.replay-N.png`，重跑同名输出会覆盖，需归档时自行保存。断言或程序检查失败返回 2，其他回放仍会执行。诊断中可能含项目内部信息，不要把报告当成公开盲评包。
+- 读取命令最后一行 JSON 的 `verify.smoke_ok` 和按命令顺序的 `verify.replays[]`。逐条核对 `replay_sha256`、`replay_receipt`、`findings`、`screenshot` 与 `capture_sha256`。`shot` 是引擎临时路径。v3.23 起按 `verify.evidence_dir` 查包外独立运行目录，其中 `screenshot` 指向保留的截图，重复执行保留旧证据。断言或程序检查失败返回 2，其他回放仍会执行。诊断中可能含项目内部信息，不要把报告当成公开盲评包。
+
+## 重复生成与可追溯验证（v3.23.0）
+
+`--out` 可以选择项目内或项目外的新目录。已有空目录和含同名可执行文件、NPK1 档案的发行目录允许重新生成。普通非空目录会被拒绝，错误发生在构建与录制之前。输出不能覆盖项目根、入口源文件、仓库、Shipping 运行库或临时录制目录，名字需为合法 Windows 文件名。符号链接和重解析输出明确报错。旧发行目录内额外放入的文件仍会随重打包删除，资料应放在输出目录之外。
+
+- 验证结果同时写入最新 `<name>.package.json`，`verification_status` 区分 `not_run`、`passed`、`failed`。未执行验证的打包成功不等于发行验证通过。
+- 每次验证在包外 `<name>.verify/run-*/` 创建新目录。顶层 `report.json` 是本次验证结论，`package-files.json` 记录本次包内全部文件的字节数与 SHA-256。每个临时运行副本在启动前与清单比对，最后检查原包是否改变。清单不能证明作者身份、驱动或机器环境可信，也不记录期间改变后又恢复的文件。
+- `smoke/` 与每个 `replay-N/` 留下完整 `engine.json`、`arguments.json`、`stdout.txt`、`stderr.txt`、引擎 `logs/`、截图与该次报告，回放另保留执行的 `input.json`。失败也留下记录。进程未启动或证据 I/O 出错时可能只有异常报告，不能描述为完整运行证据。
+- 输出包、符号、验证目录和最新报告不会被下一次打包重新收进档案，即使 `include` 范围命中这些路径。反复验证会增加开发机证据占用，用户可按项目需求归档或删除。引擎不把这些图像与断言加入基础分发或新项目。
+- 本地记录可含用户需求、路径、内部断言和源码信息，不能直接作为公开评审材料。它们不证明独立评审、首轮作品质量或照片级画质。复核首轮候选与交付继续使用 [trial](trial-evidence.md)。

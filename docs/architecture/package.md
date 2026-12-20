@@ -99,3 +99,9 @@ const preset = applyQuality(renderer, "auto", scene);   // "low" | "medium" | "h
 ## 没有交付的可选模块（ADR 0017）
 
 XeSS、dav1d 视频播放、GameNetworkingSockets、OpenUSD 导入是计划里的**可选**模块；P14 没有交付，原因和重启办法见 ADR 0017。
+
+## 重复输出与验证记录
+
+v3.23.0 按 [ADR 0139](../decisions/0139-package-evidence-and-destinations.md) 在构建前检查输出路径，删除已有发行目录前再次检查。项目入口、录制目录、仓库和运行库不得被覆盖，普通非空目录拒绝删除。输出、符号、报告与逐次证据从下一次项目文件收集及显式 `include` 中排除。
+
+发行验证在包外 `<name>.verify/run-*/` 留下文件清单、完整运行输出、回放与截图，独立目录保留历次成功和失败。每份副本启动前检查文件清单，全部运行后检查原包变化。最新包报告持久保存验证状态与证据路径。运行副本与项目临时输入仍删除。证据增加开发机磁盘使用，不增加玩家档案或基础引擎内容，不构成独立质量评价。详见 [操作说明](../howto/package-and-release.md)。

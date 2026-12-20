@@ -18,6 +18,8 @@ import hashlib
 import json
 import math
 import os
+import re
+import stat
 import shutil
 import subprocess
 import sys
@@ -29,6 +31,7 @@ from . import exe_resources
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import flip_compare, last_json
 from .pak_writer import write_pak
+from .project_inputs import file_digest
 
 SHIPPING_BIN = REPO / "build" / "shipping" / "bin"
 SKIP_DIRS = {".nova", ".git", "node_modules", "golden", "tests", "docs", "__pycache__"}
@@ -111,11 +114,13 @@ def run_exe(exe, args, env=None, timeout=600, cwd=None):
     return proc.returncode, last_json(proc.stdout), proc.stdout, proc.stderr
 
 
-def project_files(project, extra_exclude):
+def project_files(project, extra_exclude, *, exclude=()):
     """The project's data files for the archive: everything except sources, dev folders and the excluded patterns."""
     files = {}
     for path in sorted(project.rglob("*")):
         if path.is_dir():
+            continue
+        if any(path == root or path.is_relative_to(root) for root in exclude):
             continue
         rel = path.relative_to(project)
         if any(part in SKIP_DIRS for part in rel.parts[:-1]) or path.name in SKIP_NAMES or path.suffix.lower() in SKIP_SUFFIXES:
@@ -222,12 +227,90 @@ def read_bakes(bakes_file, project):
     return table, files
 
 
+def reject_linked_path(path):
+    """Check the lexical path before resolving it, including Windows junctions."""
+    for part in (path, *path.parents):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise ValueError("package output cannot follow a symbolic link or reparse point: " + str(part))
+
+
+def destination(opts, spec):
+    """Resolve the explicitly selected output before building or deleting anything."""
+    project = opts["project"].resolve()
+    name = opts["name"] if opts["name"] is not None else spec.get("name", project.name)
+    reserved = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", *[f"COM{i}" for i in range(1, 10)],
+                *[f"LPT{i}" for i in range(1, 10)], *[f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "¹²³"]}
+    if (not isinstance(name, str) or not name or name in (".", "..") or name.rstrip(" .") != name
+            or re.search(r'[<>:"/\\|?*\x00-\x1f]', name) or name.split(".")[0].upper() in reserved):
+        raise ValueError("package name must be one valid Windows file name")
+    raw = Path(os.path.abspath(opts["out"])) if opts["out"] else project / ".nova/package" / name
+    reject_linked_path(raw)
+    out = raw.resolve()
+    stage = project / ".nova/package-stage"
+    reject_linked_path(stage)
+    entry = (project / spec.get("entry", "src/main.ts")).resolve()
+    if (out == out.parent or project.is_relative_to(out) or REPO.is_relative_to(out)
+            or entry.is_relative_to(out) or out.is_relative_to(stage) or stage.is_relative_to(out)
+            or out.is_relative_to(SHIPPING_BIN) or SHIPPING_BIN.is_relative_to(out)):
+        raise ValueError("package output overlaps project sources, staging, repository or runtime: " + str(out))
+    for suffix in (".symbols", ".verify", ".package.json"):
+        sidecar = out.parent / (name + suffix)
+        reject_linked_path(sidecar)
+        if entry.is_relative_to(sidecar) or project.is_relative_to(sidecar):
+            raise ValueError("package sidecar overlaps project input: " + str(sidecar))
+        if sidecar == out or sidecar.is_relative_to(out) or out.is_relative_to(sidecar):
+            raise ValueError("package output overlaps its report, evidence or symbols: " + str(out))
+    if out.exists():
+        if not out.is_dir():
+            raise ValueError("package output must be a directory: " + str(out))
+        if any(out.iterdir()):
+            archive = out / "data/game.pak"
+            executable = out / (name + ".exe")
+            reject_linked_path(archive)
+            reject_linked_path(executable)
+            if not archive.is_file() or not executable.is_file():
+                raise ValueError("nonempty output is not an existing package; existing files preserved: " + str(out))
+            with archive.open("rb") as source:
+                if source.read(4) != b"NPK1":
+                    raise ValueError("output has no valid package marker; existing files preserved: " + str(out))
+    return out, name
+
+
+def write_report(path, value):
+    """Replace a JSON report only after its complete UTF-8 serialization succeeds."""
+    raw = (json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf8")
+    temporary = path.with_name(path.name + ".tmp")
+    reject_linked_path(path)
+    reject_linked_path(temporary)
+    temporary.write_bytes(raw)
+    temporary.replace(path)
+
+
+def package_inventory(root):
+    """Describe all shipped file bytes. This is local provenance, without a trust claim."""
+    result = {}
+    def failed(error):
+        raise error
+    for current, directories, names in os.walk(root, followlinks=False, onerror=failed):
+        for name in [*directories, *names]:
+            reject_linked_path(Path(current) / name)
+        for name in sorted(names):
+            path = Path(current) / name
+            if not path.is_file():
+                raise ValueError("package evidence needs regular files: " + str(path))
+            result[path.relative_to(root).as_posix()] = {"bytes": path.stat().st_size, "sha256": file_digest(path)}
+    return dict(sorted(result.items()))
+
+
 def package(opts):
     project = opts["project"]
     spec = json.loads((project / "nova.json").read_text(encoding="utf-8"))
-    name = opts["name"] or spec.get("name") or project.name
+    out, name = destination(opts, spec)
     pkg = spec.get("package", {})
-    out = Path(opts["out"]).resolve() if opts["out"] else project / ".nova" / "package" / name
     stage = project / ".nova" / "package-stage"
     stage.mkdir(parents=True, exist_ok=True)
     started = time.time()
@@ -242,10 +325,11 @@ def package(opts):
 
     log("bundling ...")
     bundle(project, spec.get("entry", "src/main.ts"), stage / "main.js")
-    files = {k: v for k, v in project_files(project, pkg.get("exclude", [])).items()}
+    excluded = (out, out.parent / f"{name}.symbols", out.parent / f"{name}.verify", out.parent / f"{name}.package.json", out.parent / f"{name}.package.json.tmp")
+    files = project_files(project, pkg.get("exclude", []), exclude=excluded)
     for pattern in pkg.get("include", []):
         for path in project.glob(pattern):
-            if path.is_file():
+            if path.is_file() and not any(path == root or path.is_relative_to(root) for root in excluded):
                 files[path.relative_to(project).as_posix()] = path
     files["main.js"] = stage / "main.js"
 
@@ -266,7 +350,9 @@ def package(opts):
     report["baked_models"] = len(bakes_table)
 
     # Assemble the package folder.
-    shutil.rmtree(out, ignore_errors=True)
+    destination(opts, spec)  # Recheck immediately before the recursive removal.
+    if out.exists():
+        shutil.rmtree(out)
     (out / "data").mkdir(parents=True)
     for source, rel in runtime_files():
         target = out / rel
@@ -302,12 +388,14 @@ def package(opts):
     # The PDB stays out of the package: it symbolizes crash reports (nova crash symbolize).
     symbols = out.parent / f"{name}.symbols"
     symbols.mkdir(exist_ok=True)
+    reject_linked_path(symbols / f"{name}.pdb")
     shutil.copyfile(SHIPPING_BIN / "nova.pdb", symbols / f"{name}.pdb")
 
     total = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     report.update({"size_mb": round(total / 1e6, 1), "files": sum(1 for p in out.rglob("*") if p.is_file()), "seconds": round(time.time() - started, 1),
                    "exe": str(exe), "symbols": str(symbols / f"{name}.pdb")})
-    (out.parent / f"{name}.package.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    report["verification_status"] = "not_run"
+    write_report(out.parent / f"{name}.package.json", report)
     return report, spec
 
 
@@ -349,12 +437,14 @@ def verification_inputs(project, files):
     return probes
 
 
-def verify_run(report, args, suffix, probe=None):
-    """One fresh game copy and user directory per run. Keep only the observed capture outside the game."""
+def verify_run(report, args, suffix, probe=None, *, evidence, manifest):
+    """One fresh copy and user directory per run, with retained local execution evidence."""
     out = Path(report["out"])
     with tempfile.TemporaryDirectory(prefix="nova-package-verify-") as tmp:
         target = Path(tmp) / "game"
         shutil.copytree(out, target)
+        if manifest is not None and package_inventory(target) != manifest:
+            raise RuntimeError("verification copy differs from the recorded package")
         exe = target / Path(report["exe"]).name
         run_dir = Path(tmp) / "user"
         if probe:
@@ -363,9 +453,19 @@ def verify_run(report, args, suffix, probe=None):
             replay.write_bytes(raw)
             args = [f"input={replay}", f"frames={frames}", f"autoshot={frames}"]
         started = time.time()
-        rc, result, _, err = run_exe(exe, ["headless=1", "hot=0", f"run-dir={run_dir}", *args],
+        executed = ["headless=1", "hot=0", f"run-dir={run_dir}", *args]
+        rc, result, stdout, err = run_exe(exe, executed,
                                      env={**clean_env(), "NOVA_WARM_WAIT": "1"}, cwd=target)
         result = result or {}
+        evidence.mkdir(parents=True, exist_ok=True)
+        (evidence / "stdout.txt").write_text(stdout, encoding="utf8", newline="\n")
+        (evidence / "stderr.txt").write_text(err, encoding="utf8", newline="\n")
+        write_report(evidence / "engine.json", result)
+        write_report(evidence / "arguments.json", executed)
+        if probe:
+            (evidence / "input.json").write_bytes(raw)
+        if (run_dir / "logs").exists():
+            shutil.copytree(run_dir / "logs", evidence / "logs")
         logs = sorted(run_dir.glob("logs/run-*.jsonl"))
         text = "".join(path.read_text(encoding="utf-8", errors="replace") for path in logs)
         shots = [Path(s) for s in result.get("shots", []) if isinstance(s, str) and s.endswith(".png")]
@@ -380,7 +480,7 @@ def verify_run(report, args, suffix, probe=None):
                "errors": text.count('"lvl":"error"') + text.count('"lvl":"fatal"'), "shot": str(shot) if captured else "",
                "gpu_command_errors": result.get("gpu_command_errors"), "replay_receipt": dispatch}
         if captured:
-            keep = out.parent / f"{report['name']}.verify{suffix}.png"
+            keep = evidence / "capture.png"
             shutil.copyfile(shot, keep)
             row.update(screenshot=str(keep), capture_sha256=hashlib.sha256(keep.read_bytes()).hexdigest())
         ok = (rc == 0 and result.get("result") == "ok" and result.get("exit") == 0 and captured and not compilers
@@ -395,7 +495,8 @@ def verify_run(report, args, suffix, probe=None):
             ok = ok and not findings
         if not ok and not result:
             row["message"] = err[-1000:] or "missing engine summary"
-        row["ok"] = ok
+        row.update(ok=ok, evidence_dir=str(evidence), engine_summary=str(evidence / "engine.json"))
+        write_report(evidence / "report.json", row)
         return row
 
 
@@ -403,7 +504,28 @@ def verify(report, spec, probes=()):
     """Clean-copy smoke test, optional project image regression, then all explicitly requested gameplay probes."""
     golden = spec.get("golden") or {}
     frame = int(golden.get("frame", 30))
-    results = verify_run(report, ["seed=1", f"autoshot={frame}", *golden.get("args", [])], "")
+    out = Path(report["out"])
+    base = out.parent / f"{report['name']}.verify"
+    reject_linked_path(base)
+    base.mkdir(parents=True, exist_ok=True)
+    evidence = Path(tempfile.mkdtemp(prefix="run-", dir=base))
+    try:
+        manifest = package_inventory(out)
+    except (OSError, ValueError) as exc:
+        failure = {"ok": False, "message": str(exc), "evidence_dir": str(evidence), "independent_evaluation": False}
+        write_report(evidence / "report.json", failure)
+        return failure
+    write_report(evidence / "package-files.json", manifest)
+    def run(args, label, probe=None):
+        folder = evidence / label
+        try:
+            return verify_run(report, args, label, probe, evidence=folder, manifest=manifest)
+        except (OSError, RuntimeError, ValueError) as exc:
+            folder.mkdir(parents=True, exist_ok=True)
+            row = {"ok": False, "message": str(exc), "evidence_dir": str(folder)}
+            write_report(folder / "report.json", row)
+            return row
+    results = run(["seed=1", f"autoshot={frame}", *golden.get("args", [])], "smoke")
     reference = Path(report["project"]) / "golden" / "default.png"
     if results.get("screenshot") and reference.exists():
         try:
@@ -418,8 +540,16 @@ def verify(report, spec, probes=()):
             results.update(flip_error=str(exc), ok=False)
     if probes:
         results["smoke_ok"] = results["ok"]
-        results["replays"] = [verify_run(report, [], f".replay-{i}", probe) for i, probe in enumerate(probes, 1)]
+        results["replays"] = [run([], f"replay-{i}", probe) for i, probe in enumerate(probes, 1)]
         results["ok"] = results["smoke_ok"] and all(row["ok"] for row in results["replays"])
+    try:
+        stable = package_inventory(out) == manifest
+    except (OSError, ValueError) as exc:
+        stable = False
+        results["package_error"] = str(exc)
+    results.update(ok=results["ok"] and stable, stable_package_inputs=stable, evidence_dir=str(evidence),
+                   package_manifest=str(evidence / "package-files.json"), independent_evaluation=False)
+    write_report(evidence / "report.json", results)
     return results
 
 
@@ -463,4 +593,10 @@ def main(args):
             report["verify"] = {"ok": False, "message": str(exc)}
         if not report["verify"]["ok"]:
             code = 2
+    if opts["verify"]:
+        report["verification_status"] = "passed" if code == 0 else "failed"
+    try:
+        write_report(Path(report["out"]).parent / f"{report['name']}.package.json", report)
+    except (OSError, ValueError) as exc:
+        return summary("package", "error", EXIT_ERROR, message="cannot retain package report: " + str(exc), **report)
     return summary("package", "ok" if code == 0 else "verify-failed", code, **report)

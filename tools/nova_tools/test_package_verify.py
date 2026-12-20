@@ -95,3 +95,57 @@ class PackageVerificationTests(unittest.TestCase):
                 self.assertFalse(pkg.verify(self.report, {})["ok"])
             with patch.object(pkg, "flip_compare", return_value={"mean": 0.001}):
                 self.assertTrue(pkg.verify(self.report, {})["ok"])
+
+
+    def test_verification_keeps_distinct_complete_records(self):
+        with patch.object(pkg, "run_exe", side_effect=self.launch):
+            a = pkg.verify(self.report, {}, pkg.verification_inputs(self.project, ["tests/press.json"]))
+            folder_a = Path(a["evidence_dir"])
+            before = (folder_a / "report.json").read_bytes()
+            b = pkg.verify(self.report, {})
+        self.assertNotEqual(a["evidence_dir"], b["evidence_dir"])
+        self.assertEqual((folder_a / "report.json").read_bytes(), before)
+        self.assertTrue((folder_a / "smoke/engine.json").is_file())
+        self.assertTrue((folder_a / "smoke/logs/run-1.jsonl").is_file())
+        self.assertEqual((folder_a / "replay-1/input.json").read_bytes(), self.path.read_bytes())
+        self.assertTrue(Path(a["screenshot"]).is_relative_to(folder_a))
+        self.assertFalse(a["independent_evaluation"])
+        self.assertEqual(json.loads(before)["ok"], True)
+
+    def test_failed_verification_keeps_engine_result_and_logs(self):
+        self.receipt["failed"] = 1
+        with patch.object(pkg, "run_exe", side_effect=self.launch):
+            result = pkg.verify(self.report, {})
+        self.assertFalse(result["ok"])
+        folder = Path(result["evidence_dir"])
+        self.assertEqual(json.loads((folder / "smoke/engine.json").read_bytes())["replay"]["failed"], 1)
+        self.assertFalse(json.loads((folder / "report.json").read_bytes())["ok"])
+
+    def test_copy_input_change_is_detected(self):
+        src = Path(self.report["out"]) / "game.exe"
+        src.write_bytes(b"before")
+        def changed(*args, **kwargs):
+            src.write_bytes(b"after")
+            return self.launch(*args, **kwargs)
+        with patch.object(pkg, "run_exe", side_effect=changed):
+            result = pkg.verify(self.report, {})
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["stable_package_inputs"])
+
+    def test_cli_persists_success_and_failure_in_latest_report(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        (self.project / 'nova.json').write_text('{}', encoding='utf8')
+        for failed in [0, 1]:
+            self.receipt["failed"] = failed
+            report = dict(self.report)
+            with patch.object(pkg, "package", return_value=(report, {})), patch.object(pkg, "run_exe", side_effect=self.launch):
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    code = pkg.main(SimpleNamespace(rest=[str(self.project), "--verify"]))
+            saved = json.loads((Path(report["out"]).parent / "game.package.json").read_bytes())
+            self.assertEqual(code, 2 if failed else 0)
+            self.assertEqual(saved["verify"]["ok"], not failed)
+            self.assertEqual(saved["verification_status"], "failed" if failed else "passed")
+            self.assertEqual(saved["verify"], json.loads(stdout.getvalue().splitlines()[-1])["verify"])
