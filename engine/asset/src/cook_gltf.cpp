@@ -608,7 +608,6 @@ json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t inde
         if (ext.contains("KHR_materials_anisotropy")) {
             const json& e = ext["KHR_materials_anisotropy"];
             out["anisotropy"] = {{"strength", e.value("anisotropyStrength", 0.0)}, {"rotation", e.value("anisotropyRotation", 0.0)}};
-            warnTexture(doc, name, "KHR_materials_anisotropy", e, "anisotropyTexture");
         }
         if (ext.contains("KHR_materials_iridescence")) {
             const json& e = ext["KHR_materials_iridescence"];
@@ -669,6 +668,8 @@ json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t inde
                            {info("KHR_materials_specular", "specularTexture"), 3, 3}}, false);
         packSlot("sheen", {{info("KHR_materials_sheen", "sheenColorTexture"), 0, 0}, {info("KHR_materials_sheen", "sheenColorTexture"), 1, 1},
                            {info("KHR_materials_sheen", "sheenColorTexture"), 2, 2}, {info("KHR_materials_sheen", "sheenRoughnessTexture"), 3, 3}}, true);
+        if (const auto* direction = info("KHR_materials_anisotropy", "anisotropyTexture"))
+            put("anisotropy", *direction, false, TextureUse::Data);
     }
     out["textures"] = slots;
 
@@ -967,7 +968,8 @@ std::string hashSourceFiles(const fs::path& source, const CookOptions& options) 
     // 9: COLOR_0 with optional extra color words for skinned primitives
     // 10: external file contents and reload dependencies, including GLB
     // 11: record the expected blob length for local cache reuse
-    const uint32_t formatVersion = 11;
+    // 12: keep linear direction and strength textures for anisotropic materials
+    const uint32_t formatVersion = 12;
     mix(reinterpret_cast<const uint8_t*>(&formatVersion), sizeof(formatVersion));
     const uint32_t textureKey = kTextureCookVersion * 2 + (options.compressTextures ? 1u : 0u);
     mix(reinterpret_cast<const uint8_t*>(&textureKey), sizeof(textureKey));

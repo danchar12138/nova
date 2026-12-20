@@ -43,7 +43,7 @@ interface BakedMaterial {
     dispersion?: number;
     coatNormalScale?: number;
     /** `coat`: r clearcoat, g clearcoat roughness; `layer`: r transmission, b iridescence, a specular; `sheen`: rgb sheen color, a sheen roughness (channel packed by the cooker). */
-    textures: { baseColor?: BakedSlot; metalRough?: BakedSlot; normal?: BakedSlot; occlusion?: BakedSlot; emissive?: BakedSlot; coat?: BakedSlot; coatNormal?: BakedSlot; layer?: BakedSlot; sheen?: BakedSlot };
+    textures: { baseColor?: BakedSlot; metalRough?: BakedSlot; normal?: BakedSlot; occlusion?: BakedSlot; emissive?: BakedSlot; coat?: BakedSlot; coatNormal?: BakedSlot; layer?: BakedSlot; sheen?: BakedSlot; anisotropy?: BakedSlot };
 }
 interface BakedTexture {
     name: string; width: number; height: number; mips: number; srgb: boolean; offset: number; size: number; format?: "rgba8" | "bc7" | "bc5" | "bc4";
@@ -244,6 +244,7 @@ export class GLTFLoader {
                     std.clearcoatNormalScale = m.coatNormalScale ?? 1;
                     std.layerMap = withTransform(m.textures.layer);
                     std.sheenMap = withTransform(m.textures.sheen);
+                    std.anisotropyMap = withTransform(m.textures.anisotropy);
                     if (m.volume) {
                         std.thickness = m.volume.thickness;
                         std.attenuationDistance = m.volume.attenuationDistance > 0 ? m.volume.attenuationDistance : Infinity;

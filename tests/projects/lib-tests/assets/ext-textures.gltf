@@ -8,6 +8,7 @@
   "KHR_materials_sheen",
   "KHR_materials_transmission",
   "KHR_materials_specular",
+  "KHR_materials_anisotropy",
   "KHR_materials_dispersion",
   "KHR_texture_transform"
  ],
@@ -111,6 +112,14 @@
      "specularFactor": 1,
      "specularTexture": {
       "index": 4
+     }
+    },
+    "KHR_materials_anisotropy": {
+     "anisotropyStrength": 0.75,
+     "anisotropyRotation": 0.25,
+     "anisotropyTexture": {
+      "index": 2,
+      "extensions": { "KHR_texture_transform": { "rotation": 0.375, "scale": [2, 2], "offset": [0.125, 0.25] } }
      }
     },
     "KHR_materials_dispersion": {

@@ -803,6 +803,20 @@ void applyMaterialExt(MaterialData m, float3 tangent, float3 bitangent, inout Su
     s.modelParams = m.modelParams;
 }
 
+#ifdef NOVA_MATERIAL_ANISOTROPY_TEXTURE
+// Rotate in the authored (possibly left-handed) tangent frame, not around the mapped normal.
+void applyAnisotropyMap(MaterialData m, float3 texel, float3 t, float3 b, inout Surface s)
+{
+    s.anisotropy *= saturate(texel.b);
+    float2 d = texel.rg * 2.0 - 1.0;
+    if (s.anisotropy > 0.0 && dot(d, d) > 1e-8)
+    {
+        float angle = m.layerA.z + atan2(d.y, d.x);
+        s.tangent = normalize(t * cos(angle) + b * sin(angle));
+    }
+}
+#endif
+
 float4 layerSample(MaterialData m, uint slot, float4 uv, float4 duvdx, float4 duvdy)
 {
     return texture2D(m.tex[slot]).SampleGrad(samplerState(m.sampler[slot]), matSlotUv(m, slot, uv), matSlotDuv(m, slot, duvdx), matSlotDuv(m, slot, duvdy));

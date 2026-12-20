@@ -47,6 +47,14 @@ describe("GLTFLoader material extensions", () => {
         expect([sheen[0], sheen[1], sheen[2], sheen[3]]).toEqual([255, 128, 0, 204]);
         const layer = m.layerMap!.data as Uint8Array;
         expect([layer[0], layer[1], layer[2], layer[3]]).toEqual([200, 255, 255, 100]);
+        near(m.anisotropy, 0.75); near(m.anisotropyRotation, 0.25);
+        expect(m.anisotropyMap).not.toBeNull();
+        expect(Array.from((m.anisotropyMap!.data as Uint8Array).slice(0, 3))).toEqual([255, 128, 0]);
+        expect(model.validation.some(f => f.code === "unsupported-extension")).toBe(false);
+        near(m.anisotropyMap!.rotation, 0.375);
+        expect(m.anisotropyMap!.repeat).toEqual([2, 2]);
+        expect(m.anisotropyMap!.offset).toEqual([0.125, 0.25]);
+        expect(m.anisotropyMap!.colorSpace).toBe("linear");
         expect(m.sheenMap!.colorSpace).toBe("srgb");
         expect(m.layerMap!.colorSpace).toBe("linear");
     });

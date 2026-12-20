@@ -1,3 +1,4 @@
+import { linearSceneRgb } from "./linear-scene-rgb";
 import {
     Color, DataTexture, Group, InstancedMesh, Material, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial,
     OpenPBRMaterial, PerspectiveCamera, PlaneGeometry, PointLight, Renderer, Scene, SlangMaterial,
@@ -70,6 +71,8 @@ it("material support > verifies reported losses against actual GPU material pack
         expect(packed[83]).toBe(0x3f800000); packed[83] = initial[83]!;
         expect(packed[126]! > 0).toBe(true); expect(packed[127]).toBe(0x3f800000);
         packed[126] = initial[126]!; packed[127] = initial[127]!; expect(packed).toEqual(initial);
+        const packWithoutMap = pack(material); material.anisotropyMap = texture(); const mapped = pack(material);
+        expect(mapped[87]! > 0).toBe(true); mapped[87] = 0; expect(mapped).toEqual(packWithoutMap);
         material.normalMap = texture(); const normal = pack(material); material.normalScale.y = 5; const independent = pack(material);
         expect(independent[18] === normal[18]).toBe(false); independent[18] = normal[18]; expect(independent).toEqual(normal);
         material.roughnessMap = texture(); material.metalnessMap = texture(); const shared = pack(material);
@@ -103,4 +106,36 @@ it("material support > measures the reference custom-shader fallback with real r
         expect(pixels[0]!.every(value => Number.isFinite(value) && value > 0)).toBe(true); expect(worst < 1e-6).toBe(true);
         expect(renderer.inspectMaterials(scene).materials[0]!.rayHit).toBe("builtin"); expect(renderer.mode).toBe("reference");
     } finally { renderer.dispose(); }
+});
+
+it("material support > anisotropy texture rotates the highlight and modulates its strength", async () => {
+    const scene = new Scene(), camera = new PerspectiveCamera(0.01, 1, 0.01, 10);
+    scene.background = new Color(0, 0, 0); camera.position.z = 1;
+    const material = new MeshPhysicalMaterial({ roughness: 0.45, metalness: 1, color: 0xffffff });
+    const lamp = new PointLight(0xffffff, 4 * Math.PI, 0); lamp.position.set(0.8, 0, 2);
+    scene.add(new Mesh(new PlaneGeometry(4, 4), material), lamp);
+    const rows: object[] = [];
+    for (const mode of ["raster", "hybrid", "pt", "reference"] as const) {
+        async function measure(strength: number, rotation: number, blue?: number): Promise<number> {
+            const renderer = new Renderer({ width: 16, height: 16, present: false, upscaler: "off" });
+            try {
+                renderer.mode = mode; renderer.antialiasing = "none"; renderer.autoExposure = false;
+                renderer.gi.enabled = renderer.ao.enabled = renderer.caustics.enabled = renderer.radianceCache.enabled = renderer.rayTracedGi = false;
+                renderer.reference.maxRadiance = renderer.reference.maxBounces = 0;
+                renderer.reference.spp = renderer.reference.samplesPerFrame = 4;
+                material.anisotropy = strength; material.anisotropyRotation = rotation;
+                material.anisotropyMap = blue === undefined ? null : new DataTexture(new Float32Array([1, 1, blue, 1]), 1, 1, "rgba32f");
+                renderer.render(scene, camera);
+                const rgb = await linearSceneRgb(renderer);
+                return rgb.reduce((a, b) => a + b, 0) / rgb.length;
+            } finally { renderer.dispose(); }
+        }
+        const base = await measure(0.8, 0), rotated = await measure(0.8, Math.PI / 2), isotropic = await measure(0, 0);
+        const mapped = await measure(1, Math.PI / 4, 0.8), masked = await measure(1, Math.PI / 4, 0);
+        rows.push({ mode, base, rotated, isotropic, mapped, masked });
+        writeFile(".nova/anisotropy.json", JSON.stringify(rows));
+        expect(Math.abs(base - rotated) > 0.05).toBe(true);
+        expect(Math.abs(mapped - rotated)).toBeLessThan(0.001);
+        expect(Math.abs(masked - isotropic)).toBeLessThan(0.001);
+    }
 });

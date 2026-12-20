@@ -406,6 +406,9 @@ export class GpuSceneResources {
         out[f + 80] = transmission; out[f + 81] = thickness; out[f + 82] = attenuationDistance;
         out[f + 83] = material instanceof MeshPhysicalMaterial ? material.dispersion : 0;
         out.set([...attenuationColor, 0], f + 84);
+        // Reuse the reserved attenuation word, with zero denoting no view (same convention as coat normal).
+        if ((material instanceof MeshPhysicalMaterial || material instanceof OpenPBRMaterial) && material.anisotropyMap)
+            outU[f + 87] = this.textureView(material.anisotropyMap) + 1;
         out.set(sheen, f + 88);
         out.set([sheenRoughness, anisotropy, anisotropyAngle, thinFilm], f + 92);
         out.set([thinFilmIor, thinMin, thinMax, specularWeight], f + 96);

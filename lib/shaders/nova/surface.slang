@@ -301,6 +301,14 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     o.s.ior = m.ior;
     o.s.opacity = base.a;
     applyMaterialExt(m, t, bt, o.s);
+#ifdef NOVA_MATERIAL_ANISOTROPY_TEXTURE
+    if (m.layerA.y > 0.0 && asuint(m.attenuationColor.w) != 0u)
+    {
+        MaterialData direction = matFrameView(m, asuint(m.attenuationColor.w));
+        float3 texel = sampleSlot(direction, kTexNormal, uvPair, dxPair, dyPair, float4(1, 0.5, 1, 1)).rgb;
+        applyAnisotropyMap(m, texel, t, bt, o.s);
+    }
+#endif
     applyAutomaticDetail(m, position, max(length(dpdx), length(dpdy)), o.s);
     applyInstanceTint(inst, m, o.s);
     applyGroundContact(inst, m, position.y, o.s);

@@ -31,6 +31,7 @@ async function capture(mode: "raster" | "hybrid" | "pt" | "reference", slot: str
         material.emissive.setRGB(1,1,1); material.emissiveMap = map;
         camera.fov = 40; camera.updateProjectionMatrix();
     }
+    else if (slot === "anisotropy") { material.anisotropy = 0.9; material.anisotropyMap = map; }
     else if (slot === "rough") material.roughnessMap = map;
     else if (slot === "metal") material.metalnessMap = map;
     else if (slot === "emission") { material.emissive.setRGB(1, 1, 1); material.emissiveMap = map; }
@@ -61,7 +62,7 @@ async function capture(mode: "raster" | "hybrid" | "pt" | "reference", slot: str
 it("texture UV > selects independent UV1 in four modes and the forward pass", async () => {
     const rows: object[] = [], failed: string[] = [];
     for (const mode of ["raster", "hybrid", "pt", "reference"] as const) for (const forward of mode === "raster" ? [false, true] : [false]) {
-        for (const slot of ["base", "rough", "metal", "emission", "coat", "sheen", "normal", "coatNormal", "normal-rotated", "coatNormal-rotated", "alpha", "minified", "detail", "detail-rotated"]) {
+        for (const slot of ["base", "rough", "anisotropy", "metal", "emission", "coat", "sheen", "normal", "coatNormal", "normal-rotated", "coatNormal-rotated", "alpha", "minified", "detail", "detail-rotated"]) {
             if (forward && slot.startsWith("detail")) continue;
             const actual = await capture(mode, slot, true, forward), expected = await capture(mode, slot, false, forward);
             const worst = Math.max(...actual.map((value, i) => Math.abs(value - expected[i]!)));

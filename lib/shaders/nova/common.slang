@@ -110,7 +110,7 @@ struct MaterialData
     uint sampler[10];
     float4 uvTransform[10];  // scale.xy, offset.xy per slot (rotation baked into the matrix below when needed)
     float4 transmission;     // x: transmission weight, y: thickness (m), z: attenuation distance (m, 0 = none), w: dispersion (20 / Abbe number)
-    float4 attenuationColor; // rgb: color the light takes on after the attenuation distance
+    float4 attenuationColor; // rgb: color the light takes on after the attenuation distance; w: one-based anisotropy texture view (bits)
     float4 sheen;            // rgb: fuzz (sheen) color, w: weight
     float4 layerA;           // x: sheen roughness, y: specular anisotropy (0..1), z: anisotropy direction (radians in the uv plane), w: thin film weight
     float4 layerB;           // x: thin film ior, y: thin film thickness min (nm), z: max (nm), w: specular weight
@@ -178,10 +178,10 @@ bool matHasCoatNormal(MaterialData m)
     return false;
 #endif
 }
-MaterialData matCoatNormalData(MaterialData m)
+// Project an optional view onto the normal slot of a local copy, preserving the caller's material.
+MaterialData matFrameView(MaterialData m, uint oneBased)
 {
-#ifdef NOVA_COAT_NORMAL
-    ByteAddressBuffer view = rawBuffer(asuint(m.uvRot[2].z) - 1u);
+    ByteAddressBuffer view = rawBuffer(oneBased - 1u);
     m.tex[kTexNormal] = view.Load(0);
     m.sampler[kTexNormal] = view.Load(4);
     m.uvTransform[kTexNormal] = asfloat(view.Load4(8));
@@ -189,8 +189,15 @@ MaterialData matCoatNormalData(MaterialData m)
 #ifdef NOVA_MATERIAL_UV1
     m.flags = (m.flags & ~(1u << (16u + kTexNormal))) | ((view.Load(28) & 1u) << (16u + kTexNormal));
 #endif
-#endif
     return m;
+}
+MaterialData matCoatNormalData(MaterialData m)
+{
+#ifdef NOVA_COAT_NORMAL
+    return matFrameView(m, asuint(m.uvRot[2].z));
+#else
+    return m;
+#endif
 }
 /// The uv of texture slot `slot`: glTF KHR_texture_transform (offset + rotation * (scale * uv)).
 float2 matSlotUv(MaterialData m, uint slot, float2 uv)

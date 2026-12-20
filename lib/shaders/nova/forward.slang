@@ -283,6 +283,14 @@ struct StandardMaterial : IMaterial
             bb = cross(i.normal, tt);
         }
         applyMaterialExt(m, tt, bb, s);
+#ifdef NOVA_MATERIAL_ANISOTROPY_TEXTURE
+        if (m.layerA.y > 0.0 && asuint(m.attenuationColor.w) != 0u)
+        {
+            MaterialData direction = matFrameView(m, asuint(m.attenuationColor.w));
+            float3 texel = sampleSlotPs(direction, kTexNormal, uvPair, dxPair, dyPair, float4(1, 0.5, 1, 1)).rgb;
+            applyAnisotropyMap(m, texel, tt, bb, s);
+        }
+#endif
         applyMaterialLayerTextures(m, uvPair, dxPair, dyPair, s);
         return s;
     }

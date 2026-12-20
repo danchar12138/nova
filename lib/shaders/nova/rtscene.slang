@@ -391,6 +391,14 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
     h.s.ior = m.ior;
     h.s.opacity = base.a;
     applyMaterialExt(m, tangent, bitangent, h.s);
+#ifdef NOVA_MATERIAL_ANISOTROPY_TEXTURE
+    if (m.layerA.y > 0.0 && asuint(m.attenuationColor.w) != 0u)
+    {
+        MaterialData direction = matFrameView(m, asuint(m.attenuationColor.w));
+        float3 texel = sampleSlot0(direction, kTexNormal, uvPair, float4(1, 0.5, 1, 1)).rgb;
+        applyAnisotropyMap(m, texel, tangent, bitangent, h.s);
+    }
+#endif
     // Ray hits lack screen derivatives. A conservative angular footprint damps unresolved detail.
     applyAutomaticDetail(m, h.position, hit.t * 0.001, h.s);
     applyInstanceTint(inst, m, h.s);

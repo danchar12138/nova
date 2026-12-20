@@ -146,7 +146,7 @@
 - **素材生成与验证**：`nova asset gen <mock|comfyui|image3d|路径> <request.json> [--project 目录]` 走插件协议（stdin 请求 JSON → 生成器写文件 → stdout 最后一行 JSON 清单 → 导入 `assets/generated/<id>/` + 验证）；`nova asset validate <文件|目录>` 只验证（glTF/PNG/WAV 的规则清单见 procgen.md）。验证有错误时退出码 2。
 - **偏离**：没有 Steam Audio（自己的光线追踪声学，离线）；SDF 提取在 CPU；ComfyUI 和图生 3D 适配器需要外部服务，不在自动验收里。见 `docs/decisions/0016-p13-procedural-assets.md`。
 
-**glTF 材质扩展贴图**：清漆/清漆粗糙度、光泽色/粗糙度、透射、镜面强度、虹彩的贴图打包成 `clearcoatMap`、`sheenMap`、`layerMap` 并渲染；`KHR_materials_dispersion` 导入为 `dispersion`（暂不渲染）；`KHR_texture_transform` 任意角度旋转都渲染（`Texture.rotation`）。
+**glTF 材质扩展贴图**：清漆/清漆粗糙度、光泽色/粗糙度、透射、镜面强度、虹彩的贴图打包成 `clearcoatMap`、`sheenMap`、`layerMap` 并渲染；各向异性方向和强度使用独立线性 `anisotropyMap`；`KHR_materials_dispersion` 导入为 `dispersion`（reference 支持三通道近似，可玩路径仍为单 IOR）；`KHR_texture_transform` 任意角度旋转都渲染（`Texture.rotation`）。
 
 **纹理压缩**：glTF 和 `TextureLoader` 加载的贴图默认烘焙成块压缩（颜色/数据 BC7，只被法线槽用的法线图 BC5，z 在着色器里重建），不小于 256×256 且边长是 4 的倍数才压；`new GLTFLoader().compress = false`、`TextureLoader.compress = false`、nova.json `"assets": { "compressTextures": false }` 或 `nova cook <项目> compress=0` 关闭；自己做的 `DataTexture` 用 `compressTexture(tex)`。自研编码器在 `engine/asset/src/bcn.cpp`，策略和测量见 `docs/architecture/asset.md`、`docs/decisions/0024-block-compressed-textures.md`。
 

@@ -62,8 +62,10 @@ glTF 里**同一张图被多个槽读**时（常见的 ORM 打包、同一张图
 | `KHR_lights_punctual` | 灯光列表 | `DirectionalLight`、`PointLight`、`SpotLight` |
 | `KHR_mesh_quantization` | 访问器解码（归一化整数） | — |
 
+**方向贴图**：`KHR_materials_anisotropy.anisotropyTexture` 作为独立线性数据贴图导入 `MeshPhysicalMaterial.anisotropyMap`。RG 从 [0,1] 映射到 [-1,1] 后在网格切线平面内叠加 `anisotropyRotation`（弧度），B 乘 `anisotropy`。`OpenPBRMaterial.anisotropyMap` 对应 `anisotropyAngle` 和 `specularRoughnessAnisotropy`。UV 变换只改变采样位置，不旋转网格切线。见 [ADR 0150](../decisions/0150-anisotropy-texture.md)。
+
 **扩展贴图**：贴图槽之外多三个打包槽，烘焙时把几张扩展贴图的通道拼成一张 RGBA8 再走 BC7（数据贴图线性，`sheen` 槽 sRGB，alpha 线性）：`coat`（r 清漆权重、g 清漆粗糙度）→ `MeshPhysicalMaterial.clearcoatMap`；`layer`（r 透射、b 虹彩、a 镜面强度）→ `layerMap`；`sheen`（rgb 光泽色、a 光泽粗糙度）→ `sheenMap`。着色器槽 `kTexCoat/kTexLayer/kTexSheen`（`MaterialData.tex[5/8/9]`），在 `pbr.slang` 的 `applyMaterialLayerTextures` 里把因子逐像素相乘（光栅 resolve、混合/路径追踪命中、前向遍都调用）。同一组里 uv 集或变换不同的贴图放不进一个槽，丢掉并警告。贴图尺寸不同时按最近邻取样到最大尺寸。**`KHR_materials_dispersion`** 导入为 `MeshPhysicalMaterial.dispersion`（reference 支持三通道色散，见 ADR 0103，可玩路径尚未对等）。**`KHR_texture_transform`** 任意角度的旋转都渲染：`MaterialData.uvRot`（每槽一个弧度）与缩放、偏移一起按 glTF 的顺序 `offset + R(rotation) * (scale * uv)` 应用（`common.slang` 的 `matSlotUv/matSlotDuv`，所有采样处共用），`Texture.rotation` 就是这个角度；不再有 `texture-rotation` 警告。烘焙格式版本 4→5。
-**不支持的部分**，烘焙时都给 `unsupported-extension` 警告（每个扩展一条，写明材质名）而不是静默丢弃：`KHR_materials_diffuse_transmission`、`KHR_materials_volume_scatter`、`KHR_materials_pbrSpecularGlossiness`、`KHR_materials_variants`、`KHR_draco_mesh_compression`、`EXT_meshopt_compression` 等任何不在上表里的扩展；以及没有槽的扩展贴图（`thicknessTexture`、`specularColorTexture`、`anisotropyTexture`、`iridescenceThicknessTexture`）：只导入因子，警告里写明是哪张贴图。
+**不支持的部分**，烘焙时都给 `unsupported-extension` 警告（每个扩展一条，写明材质名）而不是静默丢弃：`KHR_materials_diffuse_transmission`、`KHR_materials_volume_scatter`、`KHR_materials_pbrSpecularGlossiness`、`KHR_materials_variants`、`KHR_draco_mesh_compression`、`EXT_meshopt_compression` 等任何不在上表里的扩展；以及没有槽的扩展贴图（`thicknessTexture`、`specularColorTexture`、`iridescenceThicknessTexture`）：只导入因子，警告里写明是哪张贴图。
 
 ## 网格顺序优化
 

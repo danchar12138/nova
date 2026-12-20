@@ -267,6 +267,11 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     iridescenceThicknessRange: [number, number] = [100, 400];
     anisotropy = 0;
     anisotropyRotation = 0;
+    /** Linear glTF anisotropy texture. R/G encode the tangent-space direction from [0, 1] to [-1, 1], B multiplies `anisotropy`.
+     * @example
+     * const brushedMetal = new MeshPhysicalMaterial({ anisotropy: 0.8, anisotropyMap: directionTexture });
+     */
+    anisotropyMap: Texture | null = null;
     /**
      * Unitless glTF dispersion (20 / Abbe number). Positive values on transmissive glass with ior > 1
      * enable three RGB paths per camera sample in reference. Zero disables dispersion. Playable modes use one IOR.
@@ -302,6 +307,8 @@ export class OpenPBRMaterial extends Material {
     specularIor = 1.5;
     /** 0..1: stretches the highlight along `anisotropyAngle` (OpenPBR specular_roughness_anisotropy). */
     specularRoughnessAnisotropy = 0;
+    /** Linear texture with glTF anisotropy direction in R/G and strength in B. Values are unitless. */
+    anisotropyMap: Texture | null = null;
     /** Direction of the stretch, radians in the uv plane (0 = along the u axis / the tangent). */
     anisotropyAngle = 0;
     /** glTF-style metallic-roughness texture: roughness in G, metalness in B. */
