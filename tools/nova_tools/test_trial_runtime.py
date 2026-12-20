@@ -59,7 +59,7 @@ class TrialRuntime(unittest.TestCase):
         self.assertEqual(code, 0)
         report = Path(value["report"])
         row = json.loads(report.read_bytes())
-        self.assertEqual(row["schema"], 3)
+        self.assertEqual(row["schema"], 4)
         self.assertEqual(row["runtime_sha256"], runtime_identity(row["runtime"]))
         self.assertEqual((report.parent / "runtime/library/shaders/probe.slang").read_bytes(), b"original shader")
         self.assertTrue(row["stable_runtime_inputs"])
@@ -143,3 +143,126 @@ class TrialRuntime(unittest.TestCase):
         revision = status["replay_revisions"][0]["runtime_revisions"][0]
         self.assertIsNone(revision["runtime_sha256"])
         self.assertFalse(revision["coverage_known"])
+
+    def test_audit_traces_declared_links_and_unmapped_requirements(self):
+        brief = self.project / "brief.json"
+        task = json.loads(brief.read_bytes())
+        task["requirements"].append({"id": "other", "text": "runtime", "origin": "user"})
+        brief.write_bytes(json.dumps(task).encode())
+        self.plan["checks"][0]["requirement_ids"] = ["user-request"]
+        (self.project / "input.json").write_bytes(json.dumps(self.plan).encode())
+        self.assertEqual(self.invoke()[0], 0)
+        (self.project / "src/main.ts").write_bytes(b"a real edit")
+        self.assertEqual(self.invoke("--replay", "input.json", "--final")[0], 0)
+        (self.project / "input.json").unlink()
+        with patch("nova_tools.cmd_trial.exe_path", side_effect=AssertionError("engine accessed")):
+            code, report = self.invoke("--audit")
+        self.assertEqual(code, 0)
+        self.assertEqual(report["first_to_latest_delivery"]["changed_outside_replay"], ["src/main.ts"])
+        self.assertTrue(report["first_to_latest_delivery"]["same_ordered_checks"])
+        self.assertEqual([r["check_indices"] for r in report["attempts"][0]["requirements"]], [[0], []])
+        self.assertEqual(report["attempts"][0]["unlinked_requirements"], ["other"])
+        self.assertFalse(report["independent_evaluation"])
+        self.assertEqual(report["usage"]["missing_attempts"], [1, 2])
+
+    def test_unknown_or_duplicate_requirement_is_not_a_link(self):
+        for links in (["absent"], ["user-request", "user-request"], "user-request", [True]):
+            self.plan["checks"][0]["requirement_ids"] = links
+            (self.project / "input.json").write_bytes(json.dumps(self.plan).encode())
+            self.assertEqual(self.invoke()[0], 5)
+        self.assertFalse((self.project / ".nova").exists())
+
+    def test_optional_receipts_are_incremental_and_never_merged_across_currencies(self):
+        path = self.root / "usage.json"
+        def record(ident, amount, currency):
+            path.write_bytes(json.dumps(dict(id=ident, currency=currency, amount_micros=amount,
+                                             source="test fixture", tool_calls=1)).encode())
+            return self.invoke("--replay", "input.json", "--usage", str(path))[0]
+        for invalid in [False, -1, 1.5, "1"]:
+            self.assertEqual(record("a", invalid, "USD"), 5)
+        self.assertEqual(record("a", 10, "USD"), 0)
+        self.assertEqual(record("a", 5, "EUR"), 5)
+        self.assertEqual(record("b", 0, "EUR"), 0)
+        self.assertEqual(record("c", 5, "USD"), 0)
+        path.unlink()
+        usage = self.invoke("--audit")[1]["usage"]
+        self.assertTrue(usage["all_attempts_reported"])
+        self.assertEqual(usage["reported_micros_by_currency"], {"USD": 15, "EUR": 0})
+
+    def test_audit_cannot_hide_attempts_or_change_history(self):
+        for flags in [("--final",), ("--replay", "input.json"), ("--status",), ("--usage", "no-file")]:
+            self.assertEqual(self.invoke("--audit", *flags)[0], 5)
+        self.assertEqual(self.invoke("--audit")[1]["attempts"], [])
+        self.assertFalse((self.project / ".nova").exists())
+
+    def test_inconsistent_result_delivery_or_log_is_rejected(self):
+        path = Path(self.invoke()[1]["report"])
+        original = path.read_bytes()
+        for updates in [dict(passed=False), dict(delivery=True, final_requested=True), dict(first_runnable=9), dict(plan_attempt=4),
+                        dict(runtime_matches_first_in_plan=True), dict(replay_revision=2),
+                        dict(findings=[{"kind": "script_fault"}]), dict(schema=9)]:
+            path.write_bytes(json.dumps({**json.loads(original), **updates}).encode())
+            self.assertEqual(self.invoke("--audit")[0], 5)
+        path.write_bytes(original)
+        (path.parent / "engine.log").write_bytes(b"changed log")
+        self.assertEqual(self.invoke("--status")[0], 5)
+
+    def test_schema_three_history_checks_outcome_and_source_inventory(self):
+        path = Path(self.invoke()[1]["report"])
+        row = json.loads(path.read_bytes()); row["schema"] = 3
+        for key in ("declared_usage", "final_requested", "log_sha256"):
+            del row[key]
+        path.write_bytes(json.dumps(row).encode())
+        self.assertEqual(self.invoke("--audit")[0], 0)
+        extra = path.parent / "source/added.ts"
+        extra.write_bytes(b"extra")
+        self.assertEqual(self.invoke("--status")[0], 5)
+        extra.unlink()
+        row["delivery"] = True
+        path.write_bytes(json.dumps(row).encode())
+        self.assertEqual(self.invoke("--audit")[0], 5)
+
+    def test_archive_has_no_dependency_on_original_project_or_active_version(self):
+        import shutil
+        report = Path(self.invoke()[1]["report"])
+        copied = self.root / "relocated"
+        shutil.copytree(report.parent.parent, copied)
+        (self.project / "brief.json").unlink()
+        output = io.StringIO()
+        with patch("nova_tools.cmd_trial.source_version", side_effect=AssertionError("version accessed")), \
+             patch("nova_tools.cmd_trial.exe_path", side_effect=AssertionError("engine accessed")), redirect_stdout(output):
+            self.assertEqual(main(SimpleNamespace(rest=[str(copied), "--audit", "--archive"])), 0)
+        view = json.loads(output.getvalue())
+        self.assertEqual(view["recorded_version"], "test")
+        self.assertEqual(Path(view["attempts"][0]["report"]).parent.parent, copied)
+        self.assertEqual(self.invoke("--archive")[0], 5)
+
+    def test_check_diff_preserves_multiplicity_and_value_types(self):
+        from .trial_audit import check_changes
+        from .cmd_trial import same_value
+        check = self.plan["checks"][0]
+        other = {**check, "equals": 1}
+        diff = check_changes({**self.plan, "checks": [check, check]}, {**self.plan, "checks": [other]})
+        self.assertEqual(diff["removed"], [{"count": 2, "check": check}])
+        self.assertEqual(diff["added"], [{"count": 1, "check": other}])
+        self.assertFalse(same_value({"a": [True]}, {"a": [1]}))
+        self.assertTrue(same_value({"a": [1.0]}, {"a": [1]}))
+
+    def test_mismatched_actual_with_ok_flag_cannot_count_as_a_pass(self):
+        path = Path(self.invoke()[1]["report"])
+        row = json.loads(path.read_bytes())
+        row["result"]["replay"]["results"][0]["actual"] = 1
+        path.write_bytes(json.dumps(row).encode())
+        self.assertEqual(self.invoke("--audit")[0], 5)
+
+    def test_timeout_is_not_lost_before_first_candidate(self):
+        with patch("nova_tools.cmd_trial.run_engine", return_value=(124, None, "timeout")):
+            self.assertEqual(self.invoke()[0], 2)
+        self.assertEqual(self.invoke()[0], 0)
+        view = self.invoke("--audit")[1]
+        self.assertEqual(view["failed_attempts"], [1])
+        self.assertEqual(view["first_runnable"], 2)
+        self.assertEqual(view["first_passed"], 2)
+        self.assertIsNone(view["first_to_latest_delivery"])
+        self.assertIsNone(view["attempts"][0]["capture"])
+        self.assertGreaterEqual(view["recorded_trial_elapsed_s"], 0)

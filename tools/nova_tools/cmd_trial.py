@@ -12,6 +12,7 @@ from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, summary
 from .engine_run import exe_path, run_engine
 from .project_inputs import EXCLUDED_ROOTS, file_digest, inventory
 from .task_brief import validate_task
+from .trial_audit import audit, validate_links, validate_usage
 from .version import source_version
 
 
@@ -41,6 +42,17 @@ def replay_frames(plan):
     return end
 
 
+def same_value(left, right):
+    """Match JSON types recursively; the engine treats numeric 1 and 1.0 alike, but not true and 1."""
+    if type(left) is not type(right):
+        return type(left) in (float, int) and type(right) in (float, int) and left == right
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(same_value(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(same_value(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def coverage(plan, result):
     """Match ordered assertions, including multiple checks in one frame and typed values."""
     report = result.get("replay")
@@ -48,14 +60,16 @@ def coverage(plan, result):
         return False
     actual = report.get("results")
     wanted = plan["checks"]
-    if not isinstance(actual, list) or len(actual) != len(wanted) or report.get("checks") != len(wanted):
+    if (not isinstance(actual, list) or len(actual) != len(wanted) or type(report.get("checks")) is not int
+            or report["checks"] != len(wanted)):
         return False
     for row, check in zip(actual, wanted):
-        if (not isinstance(row, dict) or row.get("frame") != check["frame"] or row.get("eval") != check["eval"]
+        if (not isinstance(row, dict) or type(row.get("frame")) is not int or row["frame"] != check["frame"] or row.get("eval") != check["eval"]
                 or "expected" not in row or "actual" not in row or row.get("ok") is not True
+                or not same_value(row["actual"], row["expected"])
                 or json.dumps(row["expected"], sort_keys=True) != json.dumps(check["equals"], sort_keys=True)):
             return False
-    return report.get("failed") == 0
+    return type(report.get("failed")) is int and report["failed"] == 0
 
 
 def snapshot(project, replay, folder=None):
@@ -101,25 +115,36 @@ def history(root, key, version):
         index = len(reports) + 1
         if path.name != f"{index:06d}" or path.resolve() != path:
             raise UsageError("inconsistent trial history numbering or linked directory")
+        if (path / "report.json").resolve() != path / "report.json":
+            raise UsageError("trial report cannot follow a link")
         row = read_json(path / "report.json")
-        if (not isinstance(row, dict) or row.get("attempt") != index or row.get("request_sha256") != key
+        if (not isinstance(row, dict) or type(row.get("attempt")) is not int or row["attempt"] != index or row.get("request_sha256") != key
                 or row.get("version") != version or not isinstance(row.get("replay_sha256"), str)):
             raise UsageError("inconsistent trial history")
-        if row["runnable"]:
-            if digest((path / "capture.png").read_bytes()) != row["capture_sha256"]:
+        schema = row.get("schema", 1)
+        if type(schema) is not int or schema not in (1, 2, 3, 4):
+            raise UsageError("unknown trial history schema")
+        if row["runnable"] or schema >= 3:
+            shot = path / "capture.png"
+            if (shot.resolve() != shot or (file_digest(shot) if shot.exists() else None) != row.get("capture_sha256")
+                    or (row["runnable"] and not shot.is_file())):
                 raise UsageError("previous capture has changed")
-        if row["runnable"] or row.get("schema") in (2, 3):
-            source = path / "source"
+        source = path / "source"
+        if schema >= 3:
+            if source.resolve() != source or inventory(source) != row["source"]:
+                raise UsageError("previous source inventory has changed")
+        elif row["runnable"] or schema == 2:
             for name, expected in row["source"].items():
                 saved = (source / name).resolve()
                 if not saved.is_relative_to(source) or file_digest(saved) != expected:
                     raise UsageError("previous source snapshot has changed")
-        if row.get("schema") in (2, 3):
+        if schema >= 2:
             replay = row.get("replay_path")
             if not isinstance(replay, str) or row["source"].get(replay) != row["replay_sha256"]:
                 raise UsageError("previous replay provenance has changed")
-        if row.get("schema") == 3:
+        if schema >= 3:
             verify_saved_runtime(path, row)
+            verify_attempt(path, row, reports)
         reports.append(row)
     return reports
 
@@ -151,6 +176,56 @@ def diagnostics(plan, result, code, frames, stable, captured, *, runtime_stable=
     if not coverage(plan, result) and not any(issue["kind"] == "replay_check" for issue in issues):
         issues.append({"kind": "replay_coverage", "actual": result.get("replay")})
     return issues
+
+
+def outcome(plan, result, code, frames, stable, captured):
+    runnable = (code in (0, 2) and result.get("frames") == frames and result.get("script", {}).get("faulted") is False
+                and captured and stable)
+    passed = (runnable and code == 0 and result.get("exit") == 0 and result.get("result") == "ok"
+              and result.get("deterministic") is True and result.get("validation", {}).get("errors") == 0
+              and coverage(plan, result))
+    return runnable, passed
+
+
+def verify_attempt(folder, row, previous):
+    """Reconcile recorded outcome and diagnostics with retained inputs; not a signature or re-execution."""
+    source = folder / "source"
+    brief = read_json(source / "brief.json")
+    if validate_task(brief) or digest(brief["request"].encode("utf8")) != row["request_sha256"]:
+        raise UsageError("previous trial brief does not match the request")
+    plan = read_json(source / row["replay_path"])
+    frames = replay_frames(plan)
+    if not all(type(row.get(k)) is bool for k in ("stable_project_inputs", "stable_runtime_inputs")):
+        raise UsageError("invalid trial stability observations")
+    if row["schema"] == 4:
+        validate_links(plan, brief)
+        if row["declared_usage"] is not None:
+            validate_usage(row["declared_usage"], previous)
+        log = folder / "engine.log"
+        if log.resolve() != log or file_digest(log) != row["log_sha256"]:
+            raise UsageError("previous trial log has changed")
+        if type(row.get("final_requested")) is not bool or row["delivery"] != (row["passed"] and row["final_requested"]):
+            raise UsageError("previous trial delivery contradicts the request")
+    stable = row["stable_project_inputs"] and row["stable_runtime_inputs"]
+    shot = folder / "capture.png"
+    captured = shot.is_file() and shot.stat().st_size > 0
+    args = (plan, row["result"], row["engine_exit"], frames, stable, captured)
+    runnable, passed = outcome(*args)
+    first = next((r["attempt"] for r in previous if r["runnable"]), None)
+    same_plan = [r for r in previous if r["replay_sha256"] == row["replay_sha256"]]
+    same = next((r["attempt"] for r in same_plan if r["runnable"]), None)
+    replay_ids = list(dict.fromkeys(r["replay_sha256"] for r in [*previous, row]))
+    baseline = previous[same - 1].get("runtime_sha256") if same is not None else None
+    matches = row["runtime_sha256"] == baseline if baseline else None
+    if (row["runnable"] is not runnable or row["passed"] is not passed or row["stable_inputs"] is not stable
+            or type(row["delivery"]) is not bool or (row["delivery"] and not passed)
+            or ((row["delivery"] or row.get("final_requested")) and same is None)
+            or row["runtime_matches_first_in_plan"] is not matches
+            or row["plan_attempt"] != len(same_plan) + 1 or row["replay_revision"] != replay_ids.index(row["replay_sha256"]) + 1
+            or row["first_runnable"] != (first or (row["attempt"] if runnable else None))
+            or row["first_runnable_in_plan"] != (same or (row["attempt"] if runnable else None))
+            or row["findings"] != diagnostics(*args, runtime_stable=row["stable_runtime_inputs"])):
+        raise UsageError("previous trial outcome contradicts retained evidence")
 
 
 def describe_history(root, reports, replay_hash=None):
@@ -195,18 +270,37 @@ def describe_history(root, reports, replay_hash=None):
             "replay_revisions": [group for key, group in groups.items() if replay_hash is None or key == replay_hash],
             "latest": latest, "independent_evaluation": False}
 
+
 def main(args):
     parser = Parser(prog="nova trial", description=__doc__)
     parser.add_argument("project", type=Path)
     parser.add_argument("--replay", type=Path, help="project-relative input replay with assertions, required for execution")
     parser.add_argument("--status", action="store_true", help="inspect recorded attempts without running the engine, optionally filter by --replay")
+    parser.add_argument("--archive", action="store_true", help="with --audit, read a copied request directory instead of a project")
+    parser.add_argument("--audit", action="store_true", help="compare the retained first candidate, deliveries, checks and declared usage without launching the engine")
+    parser.add_argument("--usage", type=Path, help="optional incremental usage receipt JSON for this execution; not verified billing")
     parser.add_argument("--final", action="store_true", help="record delivery only after a runnable candidate and complete successful checks")
     try:
         opts = parser.parse_args(args.rest)
         project = opts.project.resolve()
         if opts.status and opts.final:
             raise UsageError("--status cannot record --final")
-        if not opts.status and not opts.replay:
+        if opts.audit and (opts.status or opts.final or opts.replay or opts.usage):
+            raise UsageError("--audit reads the entire request history and takes no execution or filtering options")
+        if opts.archive:
+            if not opts.audit:
+                raise UsageError("--archive is read-only and requires --audit")
+            initial = project / "000001/report.json"
+            if initial.resolve() != initial or not initial.is_file():
+                raise UsageError("select a retained request directory containing 000001/report.json")
+            seed = read_json(initial)
+            if not isinstance(seed, dict) or not all(isinstance(seed.get(k), str) for k in ("version", "request_sha256")):
+                raise UsageError("invalid archived version or request identity")
+            reports = history(project, seed["request_sha256"], seed["version"])
+            return summary("trial", "observed", 0, **audit(project, reports))
+        if opts.status and opts.usage:
+            raise UsageError("--status cannot record usage")
+        if not opts.audit and not opts.status and not opts.replay:
             raise UsageError("execution requires --replay")
         replay = (project / opts.replay).resolve() if opts.replay else None
         if replay and (not replay.is_relative_to(project) or replay.suffix.lower() != ".json" or ".nova" in replay.relative_to(project).parts):
@@ -225,9 +319,13 @@ def main(args):
         if root.resolve() != root:
             raise UsageError("trial output must be a local project directory")
         reports = history(root, key, version)
+        if opts.audit:
+            return summary("trial", "observed" if reports else "empty", 0, **audit(root, reports))
         if opts.status:
             view = describe_history(root, reports, replay_hash)
             return summary("trial", "observed" if view["selected_attempts"] else "empty", 0, **view)
+        validate_links(plan, brief)
+        usage = validate_usage(read_json(opts.usage), reports) if opts.usage else None
         if not exe_path().is_file():
             return summary("trial", "not-built", EXIT_ENV)
         binary = json.loads(subprocess.check_output([str(exe_path()), "version"], timeout=15))
@@ -268,13 +366,10 @@ def main(args):
         except (OSError, ValueError):
             runtime_stable = False
         stable = project_stable and runtime_stable
-        runnable = (code in (0, 2) and result.get("frames") == frames and result.get("script", {}).get("faulted") is False
-                    and shot.is_file() and shot.stat().st_size > 0 and stable)
-        passed = (runnable and code == 0 and result.get("exit") == 0 and result.get("result") == "ok"
-                  and result.get("deterministic") is True and result.get("validation", {}).get("errors") == 0
-                  and coverage(plan, result))
+        runnable, passed = outcome(plan, result, code, frames, stable, shot.is_file() and shot.stat().st_size > 0)
         delivered = passed and opts.final
-        record = {"schema": 3, "source_scope": "project-owned files", "excluded_roots": list(EXCLUDED_ROOTS), "version": version, "attempt": attempt, "binary_sha256": binary_hash,
+        record = {"schema": 4, "final_requested": opts.final, "declared_usage": usage,
+                  "log_sha256": file_digest(folder / "engine.log"), "source_scope": "project-owned files", "excluded_roots": list(EXCLUDED_ROOTS), "version": version, "attempt": attempt, "binary_sha256": binary_hash,
                   "runtime": runtime, "runtime_sha256": runtime_hash,
                   "runtime_scope": "executable bytes and public lib tree, installed packages, DLLs, compiler and driver are not sealed",
                   "stable_project_inputs": project_stable, "stable_runtime_inputs": runtime_stable,
@@ -296,6 +391,7 @@ def main(args):
                        first_runnable=record["first_runnable"], first_runnable_in_plan=record["first_runnable_in_plan"],
                        replay_revision=record["replay_revision"], plan_attempt=record["plan_attempt"],
                        attempt=attempt, delivery=delivered, findings=record["findings"],
+                       declared_usage=usage, independent_evaluation=False,
                        runtime_sha256=runtime_hash, stable_runtime_inputs=runtime_stable,
                        expected_checks=len(plan["checks"]), executed_checks=result.get("replay", {}).get("checks", 0),
                        total_elapsed_s=round(sum(t["elapsed_s"] for t in [*reports, record]), 4))

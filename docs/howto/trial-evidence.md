@@ -29,3 +29,30 @@ python tools/nova.py trial D:/work/mygame --replay input.json --final
 nova trial --status 在每个回放修订内展示 runtime_revisions。旧记录缺失这些信息时 coverage_known 为 false，不推断与新运行时一致。查询只读，不需要当前已编译的引擎，也不会访问当前 lib。
 
 两次执行间可以修改引擎，首次候选与原始失败继续保留。runtime_matches_first_in_plan 公布交付与首次候选是否使用相同的已记录运行时，条件未知时返回 null。它没有引入新的 --final 前置要求。安装包、任意外部文件、DLL、编译器和驱动仍未完整封存，没有签名或独立时间戳，不能把这些记录视为完整的可复现环境或独立验收。
+
+## 比较首次候选与每次交付（v3.5 起）
+
+```powershell
+python tools/nova.py trial D:/work/mygame --audit
+python tools/nova.py trial D:/evidence/copied-request --audit --archive
+```
+
+第一条读取当前版本、当前委托的完整本地历史。第二条接收复制出来的单个需求目录，目录应直接包含 `000001/report.json` 和后续尝试。无需原工程、当前版本相同或已构建引擎，不运行项目代码。保留的原始 `report.json` 内可能仍是旧路径，以 `attempts` 中相对新根目录定位的源码、截图、日志和报告为准。归档可能包括项目私有文本、资产和绝对路径，仅在允许的范围内传递。此命令不做匿名化。
+
+- 先看 `first_runnable`、`first_passed`、`failed_attempts`、`deliveries` 和 `after_latest_delivery`。运行过不等于检查通过，检查通过也不等于主动交付。跨回放保留原始编号，审计不能用 `--replay` 隐去某次失败。
+- `first_to_each_delivery` 对比首次可运行和每次交付的源文件、回放、输入事件、断言、运行时和截图摘要。`removed` / `added` 保留重复次数；只改期望值也会显示。`same_ordered_checks` 还检查顺序。`changed_outside_replay` 仅排除双方同一路径的回放，其他改动可能是简报、测试、资产或代码。画面摘要相同不能说明交互相同。没有对应交付时 `first_to_latest_delivery` 为 null。
+- `recorded_trial_elapsed_s` 是已记录尝试的局部耗时合计，不是开发总工时。工具不知道未执行 trial 的修改、模型调用或人工干预，不据此认定一次生成或首轮完成度。
+
+### 自选需求关联和用量记录
+
+在回放的每条 `checks` 中可选填 `requirement_ids`，例如 `{"frame":8,"eval":"state.finished","equals":true,"requirement_ids":["user-request"]}`。ID 必须在同次保存的 `brief.json` 的 `requirements` 中，且每条断言内不重复。不要求绑定，绑定也不改变运行结果。`requirements` 按原始文本列出关联的零基断言编号和失败或未执行的编号；`unlinked_requirements`、`unmapped_checks` 分别列出无关联要求、无关联断言。作者声明的对应关系不能证明需求满足。schema 3 无关联记录，schema 1、2 的对比覆盖未知。
+
+执行时可追加 `--usage D:/evidence/increment.json`，路径相对调用目录或为绝对路径。建议放在项目外，避免作为项目改动。文件示例仅说明格式，不是实际费用：
+
+```json
+{"id":"step-02","source":"adapter export","currency":"USD","amount_micros":12500,"input_tokens":2500,"output_tokens":800,"tool_calls":3}
+```
+
+`id`、`source`、三位大写 `currency`、非负整数 `amount_micros` 必填；金额为货币单位的百万分之一。其余三个非负整数可省略。每次提供未记过的增量，不传累计账单，不包含密钥。`id` 在同版本同委托内唯一，执行失败也保留增量。`usage.reported_micros_by_currency` 分币种列已报小计，`missing_attempts` 列缺报尝试；即使每次都有记录也不是已核实的实际账单。旧 `model_cost` 仍为未知。
+
+新记录为 schema 4，增加交付请求、日志摘要和可选增量。读取 schema 3/4 时复核已有范围内的源码清单、运行时、截图、回放与执行结论，拒绝矛盾记录。报错应检查原始归档，不能通过改写旧结果修复。没有签名、可信时间戳或独立身份验证，不能排除整体替换、截断尾部或漏记尝试。`independent_evaluation` 始终为 false。
