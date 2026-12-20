@@ -245,24 +245,13 @@ Result<std::string> assetCook(const std::string& path, double scale, bool compre
         }
         return makeError(err::ASSET_1, "the packaged game has no baked version of " + path + " (archive key \"" + bakeKey(p, options.scale, compress) + "\"; nova package bakes the models the recording run loads)");
     }
-    const fs::path out = cacheDir / (p.stem().string() + "-" + asset::hashSourceFiles(p, options) + ".nbake");
-    std::error_code ec;
-    // nova package runs the game once with NOVA_RECORD_BAKES set: every model the game cooks is listed there and shipped baked.
-    auto record = [&] {
-        if (const char* file = std::getenv("NOVA_RECORD_BAKES"); file && *file) {
-            std::ofstream list(file, std::ios::app);
-            list << bakeKey(p, options.scale, compress) << "\t" << out.generic_string() << "\n";
-        }
-    };
-    if (fs::exists(out, ec)) {
-        record();
-        return out.generic_string();
-    }
-    auto report = asset::cookGltf(p, out, options);
-    if (!report) return report.error();
-    record();
-    for (const asset::CookFinding& f : report.value().findings) {
-        log::write(log::Level::Warn, "asset", &err::ASSET_4, std::format("{} [{}] {}: {}", p.filename().string(), f.code, f.where, f.message));
+    auto result = asset::cookGltfCached(p, cacheDir, options);
+    if (!result) return result.error();
+    const auto& out = result.value().path;
+    // Record only validated hits and successful cooks. GLTFLoader reports findings from the same baked header.
+    if (const char* file = std::getenv("NOVA_RECORD_BAKES"); file && *file) {
+        std::ofstream list(file, std::ios::app);
+        list << bakeKey(p, options.scale, compress) << "\t" << out.generic_string() << "\n";
     }
     return out.generic_string();
 }

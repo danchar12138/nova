@@ -110,31 +110,24 @@ int runCook(const std::vector<std::string>& args) {
             entry += ",\"status\":\"missing\",\"hint\":\"run `nova fetch --bench` for bench: assets\"}";
             ++failed;
         } else {
-            const fs::path out = cacheDir / (source.stem().string() + "-" + asset::hashSourceFiles(source, options) + ".nbake");
-            if (fs::exists(out, ec)) {
-                entry += ",\"status\":\"cached\"}";
-                ++cached;
+            auto result = asset::cookGltfCached(source, cacheDir, options);
+            if (!result) {
+                entry += ",\"status\":\"failed\",\"error\":" + quote(result.error().message) + "}";
+                ++failed;
             } else {
-                auto report = asset::cookGltf(source, out, options);
-                if (!report) {
-                    entry += ",\"status\":\"failed\",\"error\":" + quote(report.error().message) + "}";
-                    ++failed;
-                } else {
-                    const auto& r = report.value();
-                    int errorsHere = 0;
-                    entry += ",\"status\":\"cooked\",\"meshes\":" + std::to_string(r.meshes) + ",\"triangles\":" + std::to_string(r.triangles) +
-                             ",\"textures\":" + std::to_string(r.textures) + ",\"bytes\":" + std::to_string(r.bytes) + ",\"findings\":[";
-                    for (size_t i = 0; i < r.findings.size(); ++i) {
-                        const auto& f = r.findings[i];
-                        if (f.severity == "error") ++errorsHere;
-                        ++warnings;
-                        entry += (i ? "," : "") + std::string("{\"severity\":") + quote(f.severity) + ",\"code\":" + quote(f.code) +
-                                 ",\"where\":" + quote(f.where) + ",\"message\":" + quote(f.message) + "}";
-                    }
-                    entry += "]}";
-                    (void)errorsHere;
-                    ++cooked;
+                const auto& r = result.value().report;
+                if (result.value().cached) ++cached;
+                else ++cooked;
+                entry += ",\"status\":" + quote(result.value().cached ? "cached" : "cooked") + ",\"meshes\":" + std::to_string(r.meshes) +
+                         ",\"triangles\":" + std::to_string(r.triangles) + ",\"textures\":" + std::to_string(r.textures) +
+                         ",\"bytes\":" + std::to_string(r.bytes) + ",\"findings\":[";
+                for (size_t i = 0; i < r.findings.size(); ++i) {
+                    const auto& f = r.findings[i];
+                    ++warnings;
+                    entry += (i ? "," : "") + std::string("{\"severity\":") + quote(f.severity) + ",\"code\":" + quote(f.code) +
+                             ",\"where\":" + quote(f.where) + ",\"message\":" + quote(f.message) + "}";
                 }
+                entry += "]}";
             }
         }
         files += (files.empty() ? "" : ",") + entry;

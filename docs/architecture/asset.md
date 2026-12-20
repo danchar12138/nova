@@ -14,6 +14,8 @@
 
 缓存文件在 `<项目>/.nova/cache/<名字>-<内容哈希>.nbake`。本地 FNV-1a 风格缓存键纳入源文件字节、缩放、烘焙键版本、纹理编码版本与压缩开关，不含引擎版本。版本 9 增加 COLOR_0，版本 10 同时解析 `.gltf` 和 `.glb` 的外部缓冲与图片，按去重排序后的 URI 读取实际内容，每次使用 64 KiB 分块，区分空文件与缺失。NBK1 文件头仍为 1，可选 `externalUris` 供热更新使用。只改时间不失效；等长、同时间的改动也重新烘焙。旧 Sponza 约 6 ms 属于旧协议，不适用于现行全内容读取。详见 [ADR 0126](../decisions/0126-gltf-external-dependencies.md)。
 
+[ADR 0127](../decisions/0127-cached-model-report.md) 将键升至 11，报告增加 `blobBytes`。CLI 与开发运行时通过 `cookGltfCached` 读取本地 NBK1 的前缀、描述和验证报告，核对文件总长，不重复读二进制载荷。无效或截断时从源重建，重建失败不返回旧条目。此检查不覆盖等长载荷损坏。发行包不依赖源文件，不执行本地修复。
+
 `nova cook <项目> [资源...] [scale=<倍数>]` 烘焙命令行给出的资源，没给时烘焙项目里所有 glTF 加上 TS 源码里写到的 `bench:` / `engine:` 资源；最后一行 JSON 汇总包含每个文件的 `cooked`/`cached` 状态和验证发现。
 
 ## 纹理压缩（BC7 / BC5 / BC4）

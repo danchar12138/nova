@@ -103,6 +103,41 @@ TEST_CASE("cook validation stays quiet for a sane asset") {
     fs::remove_all(dir);
 }
 
+TEST_CASE("cached glTF preserves the report and rebuilds malformed local entries") {
+    const auto dir = fs::temp_directory_path() / "nova-asset-tests-cache-report";
+    fs::remove_all(dir);
+    const auto source = writeTriangle(dir, 5000.0f, R"("materials":[{}])");
+    auto load = [&] { return asset::cookGltfCached(source, dir / "cache"); };
+    const auto first = load();
+    REQUIRE(first.ok());
+    CHECK_FALSE(first.value().cached);
+    const auto path = first.value().path;
+    const auto length = fs::file_size(path);
+    const auto& original = first.value().report;
+    REQUIRE(hasFinding(original, "scale-large"));
+    auto check = [&](bool cached) {
+        const auto result = load();
+        REQUIRE(result.ok());
+        CHECK(result.value().cached == cached);
+        const auto& r = result.value().report;
+        CHECK(r.findings.size() == original.findings.size());
+        CHECK(hasFinding(r, "scale-large"));
+        CHECK(r.boundsMax[0] == original.boundsMax[0]);
+        CHECK(r.bytes == original.bytes);
+        CHECK(r.triangles == original.triangles);
+        CHECK(fs::file_size(path) == length);
+    };
+    check(true);
+    fs::resize_file(path, length - 1);
+    check(false);
+    fs::resize_file(path, 7);
+    check(false);
+    std::fstream(path, std::ios::binary | std::ios::in | std::ios::out).seekp(12).put('!');
+    check(false);
+    check(true);
+    fs::remove_all(dir);
+}
+
 // ---- block compression (BC7 / BC5 / BC4) ------------------------------------------------------------------------------------
 
 namespace {

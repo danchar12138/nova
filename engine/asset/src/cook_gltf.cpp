@@ -8,6 +8,7 @@
 #include <format>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <limits>
 #include <meshoptimizer.h>
 #include <nlohmann/json.hpp>
@@ -965,7 +966,8 @@ std::string hashSourceFiles(const fs::path& source, const CookOptions& options) 
     // 8: reject invalid sampler references and numeric values before narrowing
     // 9: COLOR_0 with optional extra color words for skinned primitives
     // 10: external file contents and reload dependencies, including GLB
-    const uint32_t formatVersion = 10;
+    // 11: record the expected blob length for local cache reuse
+    const uint32_t formatVersion = 11;
     mix(reinterpret_cast<const uint8_t*>(&formatVersion), sizeof(formatVersion));
     const uint32_t textureKey = kTextureCookVersion * 2 + (options.compressTextures ? 1u : 0u);
     mix(reinterpret_cast<const uint8_t*>(&textureKey), sizeof(textureKey));
@@ -1261,7 +1263,7 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
                        {"meshes", meshes}, {"materials", materials}, {"textures", textures}, {"nodes", nodes}, {"scenes", scenes},
                        {"skins", skins}, {"animations", animations},
                        {"scene", doc.root.value("scene", 0)}, {"lights", lights},
-                       {"report", {{"vertices", report.vertices}, {"triangles", report.triangles}, {"findings", findings},
+                       {"report", {{"blobBytes", report.bytes}, {"vertices", report.vertices}, {"triangles", report.triangles}, {"findings", findings},
                                    {"min", {boundsMin[0], boundsMin[1], boundsMin[2]}}, {"max", {boundsMax[0], boundsMax[1], boundsMax[2]}}}}};
         const auto dependencies = externalUris(doc.root);
         if (!dependencies.empty()) header["externalUris"] = dependencies;
@@ -1293,6 +1295,57 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
         return makeError(err::ASSET_1, std::format("{}: {}", source.string(), e.what()));
     }
     return report;
+}
+
+namespace {
+// Only read metadata here. A length mismatch detects a truncated upload without scanning the payload on a hit.
+std::optional<CookReport> cachedReport(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return {};
+    const std::streamoff size = in.tellg();
+    if (size < 12) return {};
+    in.seekg(0);
+    char magic[4];
+    uint32_t length = 0, offset = 0;
+    if (!in.read(magic, 4) || std::memcmp(magic, "NBK1", 4) || !in.read(reinterpret_cast<char*>(&length), 4) ||
+        !in.read(reinterpret_cast<char*>(&offset), 4) || 12ull + length != offset || offset % 16 || offset > size) return {};
+    try {
+        std::string text(length, '\0');
+        if (!in.read(text.data(), length)) return {};
+        const json header = json::parse(text);
+        if (header.at("version") != 1) return {};
+        const auto& data = header.at("report");
+        CookReport r;
+        r.bytes = static_cast<uint64_t>(size - offset);
+        if (!data.at("blobBytes").is_number_unsigned() || data.at("blobBytes") != r.bytes || !data.at("vertices").is_number_unsigned() ||
+            !data.at("triangles").is_number_unsigned() || !data.at("findings").is_array()) return {};
+        r.vertices = data.at("vertices").get<uint64_t>();
+        r.triangles = data.at("triangles").get<uint64_t>();
+        auto count = [&](const char* key) { return static_cast<uint32_t>(header.at(key).get_ref<const json::array_t&>().size()); };
+        r.meshes = count("meshes");
+        r.materials = count("materials");
+        r.textures = count("textures");
+        for (int i = 0; i < 3; ++i) {
+            r.boundsMin[i] = data.at("min").at(i).get<float>();
+            r.boundsMax[i] = data.at("max").at(i).get<float>();
+        }
+        for (const auto& f : data.at("findings")) {
+            r.findings.push_back({f.at("severity").get<std::string>(), f.at("code").get<std::string>(),
+                                  f.at("where").get<std::string>(), f.at("message").get<std::string>()});
+        }
+        return r;
+    } catch (const json::exception&) {
+        return {};
+    }
+}
+}  // namespace
+
+Result<CachedGltf> cookGltfCached(const fs::path& source, const fs::path& cacheDir, const CookOptions& options) {
+    const fs::path path = cacheDir / (source.stem().string() + "-" + hashSourceFiles(source, options) + ".nbake");
+    if (auto report = cachedReport(path)) return CachedGltf{path, std::move(*report), true};
+    auto result = cookGltf(source, path, options);
+    if (!result) return result.error();
+    return CachedGltf{path, result.takeValue(), false};
 }
 
 }  // namespace nova::asset

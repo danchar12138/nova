@@ -48,6 +48,16 @@ bool projectCompressTextures(const std::filesystem::path& projectDir);
 /// Cooks `source` (.gltf or .glb) into `output`. The report is also embedded in the baked file.
 Result<CookReport> cookGltf(const std::filesystem::path& source, const std::filesystem::path& output, const CookOptions& options = {});
 
+struct CachedGltf {
+    std::filesystem::path path;
+    CookReport report;
+    bool cached = false;
+};
+
+/// Loads a local baked header or rebuilds from source. Both paths return the same findings and blob size in bytes.
+/// Example: auto result = cookGltfCached("scene.gltf", ".nova/cache");
+Result<CachedGltf> cookGltfCached(const std::filesystem::path& source, const std::filesystem::path& cacheDir, const CookOptions& options = {});
+
 /// Content hash of a source file (including external buffers and images of both .gltf and .glb), used as the cache key.
 std::string hashSourceFiles(const std::filesystem::path& source, const CookOptions& options);
 
