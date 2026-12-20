@@ -2465,6 +2465,28 @@ void fn_imageCook(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_imageMipChain(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 4) {
+        typeError(c, "imageMipChain(rgba, width, height, filter) needs 4 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::span<const uint8_t> a0{};
+    if (!fromJs(c, args[0], a0, "imageMipChain(rgba)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "imageMipChain(width)")) return;
+    uint32_t a2{};
+    if (!fromJs(c, args[2], a2, "imageMipChain(height)")) return;
+    std::string a3{};
+    if (!fromJs(c, args[3], a3, "imageMipChain(filter)")) return;
+    auto r = api::imageMipChain(a0, a1, a2, a3);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 void fn_imageCompress(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 6) {
@@ -5071,6 +5093,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "fsList"), v8::Function::New(context, fn_fsList).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "imageDecode"), v8::Function::New(context, fn_imageDecode).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "imageCook"), v8::Function::New(context, fn_imageCook).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "imageMipChain"), v8::Function::New(context, fn_imageMipChain).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "imageCompress"), v8::Function::New(context, fn_imageCompress).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "assetCook"), v8::Function::New(context, fn_assetCook).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgSetBackend"), v8::Function::New(context, fn_vgSetBackend).ToLocalChecked()).Check();

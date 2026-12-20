@@ -3,6 +3,8 @@
 import {
     BufferUsage, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createSampler, createTexture, rayTracingSupported,
 } from "../gpu";
+import { buildMipChainRgba8 } from "../assets/mips";
+import { NovaError } from "../errors";
 import { Matrix4 } from "../math";
 import type { BufferGeometry } from "../scene/geometry";
 import {
@@ -191,68 +193,41 @@ export class GpuSceneResources {
         if (!t.data) return null;
         const existing = this.textures.get(t.id);
         if (existing && existing.version === t.version) return existing.gpu;
-        existing?.gpu.dispose();
-        if (t.format === "bc7" || t.format === "bc5" || t.format === "bc4") return this.uploadCompressed(t);
-        const format = t.format === "rgba16f" ? "rgba16float" : t.format === "rgba32f" ? "rgba32float" : t.format === "r8" ? "r8unorm" : t.colorSpace === "srgb" ? "rgba8srgb" : "rgba8unorm";
-        const bytesPerTexel = t.format === "rgba16f" ? 8 : t.format === "rgba32f" ? 16 : t.format === "r8" ? 1 : 4;
-        const levels = t.mipLevels > 1 ? t.mipLevels : t.generateMipmaps && t.format === "rgba8" ? Math.floor(Math.log2(Math.max(t.width, t.height))) + 1 : 1;
-        const gpu = createTexture({
-            width: t.width, height: t.height, format, mipLevels: levels, usage: TextureUsage.Sampled | TextureUsage.CopyDst,
-            name: t.name || t.source || `texture#${t.id}`,
-        });
-        let bytes = new Uint8Array(t.data.buffer, t.data.byteOffset, t.data.byteLength);
-        if (t.mipLevels > 1) {
-            let offset = 0, w = t.width, h = t.height;
-            for (let level = 0; level < levels; level++) {
-                const size = w * h * bytesPerTexel;
-                gpu.write(bytes.subarray(offset, offset + size), { mip: level });
-                offset += size;
-                w = Math.max(1, w >> 1);
-                h = Math.max(1, h >> 1);
-            }
-        } else {
-            gpu.write(bytes, { mip: 0 });
-            if (levels > 1) {
-                let w = t.width, h = t.height;
-                let src = bytes;
-                for (let level = 1; level < levels; level++) {
-                    const nw = Math.max(1, w >> 1), nh = Math.max(1, h >> 1);
-                    const dst = new Uint8Array(nw * nh * 4);
-                    for (let y = 0; y < nh; y++) {
-                        for (let x = 0; x < nw; x++) {
-                            const x0 = Math.min(w - 1, x * 2), x1 = Math.min(w - 1, x * 2 + 1), y0 = Math.min(h - 1, y * 2), y1 = Math.min(h - 1, y * 2 + 1);
-                            for (let c = 0; c < 4; c++) {
-                                dst[(y * nw + x) * 4 + c] = (src[(y0 * w + x0) * 4 + c] + src[(y0 * w + x1) * 4 + c] + src[(y1 * w + x0) * 4 + c] + src[(y1 * w + x1) * 4 + c] + 2) >> 2;
-                            }
-                        }
-                    }
-                    gpu.write(dst, { mip: level });
-                    src = dst; w = nw; h = nh;
-                }
-            }
+        const maxLevels = Math.floor(Math.log2(Math.max(t.width, t.height))) + 1;
+        if (!Number.isInteger(t.width) || !Number.isInteger(t.height) || t.width < 1 || t.height < 1 ||
+            !Number.isInteger(t.mipLevels) || t.mipLevels < 1 || t.mipLevels > maxLevels) {
+            throw new NovaError("NV-ASSET-0001", `invalid texture ${t.width}x${t.height} with ${t.mipLevels} mip levels`);
         }
-        this.textures.set(t.id, { gpu, version: t.version });
-        return gpu;
-    }
-
-    /** Block-compressed texture (BC7, BC5, BC4): `t.data` is the whole encoded mip chain; each level is 4x4 blocks, rows of blocks back to back. */
-    private uploadCompressed(t: Texture): GpuTexture {
-        const format = t.format === "bc7" ? (t.colorSpace === "srgb" ? "bc7srgb" : "bc7unorm") : t.format === "bc5" ? "bc5unorm" : "bc4unorm";
-        const blockBytes = t.format === "bc4" ? 8 : 16;
-        const levels = Math.max(1, t.mipLevels);
-        const gpu = createTexture({
-            width: t.width, height: t.height, format, mipLevels: levels, usage: TextureUsage.Sampled | TextureUsage.CopyDst,
-            name: t.name || t.source || `texture#${t.id}`,
-        });
-        const bytes = new Uint8Array(t.data!.buffer, t.data!.byteOffset, t.data!.byteLength);
-        let offset = 0, w = t.width, h = t.height;
-        for (let level = 0; level < levels; level++) {
-            const size = Math.ceil(w / 4) * Math.ceil(h / 4) * blockBytes;
-            gpu.write(bytes.subarray(offset, offset + size), { mip: level });
-            offset += size;
+        const srgb = t.colorSpace === "srgb";
+        const format = t.format === "bc7" ? (srgb ? "bc7srgb" : "bc7unorm") : t.format === "bc5" ? "bc5unorm" : t.format === "bc4" ? "bc4unorm"
+            : t.format === "rgba16f" ? "rgba16float" : t.format === "rgba32f" ? "rgba32float" : t.format === "r8" ? "r8unorm" : srgb ? "rgba8srgb" : "rgba8unorm";
+        const block = t.format === "bc7" || t.format === "bc5" || t.format === "bc4" ? 4 : 1;
+        const stride = block === 4 ? (t.format === "bc4" ? 8 : 16) : t.format === "rgba16f" ? 8 : t.format === "rgba32f" ? 16 : t.format === "r8" ? 1 : 4;
+        const generate = t.mipLevels === 1 && t.generateMipmaps && t.format === "rgba8" && maxLevels > 1;
+        const levels = generate ? maxLevels : t.mipLevels;
+        const source = new Uint8Array(t.data.buffer, t.data.byteOffset, t.data.byteLength);
+        const bytes = generate ? buildMipChainRgba8(source, t.width, t.height, t.colorSpace) : source;
+        // Validate all levels before replacing a live texture, including partial 4x4 BC blocks.
+        const offsets = [0];
+        let w = t.width, h = t.height, total = 0;
+        for (let level = 0; level < levels; ++level) {
+            total += Math.ceil(w / block) * Math.ceil(h / block) * stride;
+            if (total > bytes.byteLength) throw new NovaError("NV-ASSET-0001", `truncated ${t.format} mip ${level}: need ${total} bytes, got ${bytes.byteLength}`);
+            offsets.push(total);
             w = Math.max(1, w >> 1);
             h = Math.max(1, h >> 1);
         }
+        const gpu = createTexture({
+            width: t.width, height: t.height, format, mipLevels: levels, usage: TextureUsage.Sampled | TextureUsage.CopyDst,
+            name: t.name || t.source || `texture#${t.id}`,
+        });
+        try {
+            for (let mip = 0; mip < levels; ++mip) gpu.write(bytes.subarray(offsets[mip], offsets[mip + 1]), { mip });
+        } catch (error) {
+            gpu.dispose();
+            throw error;
+        }
+        existing?.gpu.dispose();
         this.textures.set(t.id, { gpu, version: t.version });
         return gpu;
     }

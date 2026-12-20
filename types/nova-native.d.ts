@@ -869,6 +869,11 @@ export interface Native {
    */
   imageCook(path: string, use: string, srgb: boolean, format: string): CookedImage;
   /**
+   * Full uncompressed RGBA8 mip chain including the original level. Filter is linear, srgb or normal.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  imageMipChain(rgba: ArrayBufferView | ArrayBuffer, width: number, height: number, filter: string): ArrayBuffer;
+  /**
    * Cooks RGBA8 pixels from memory (no mips, tightly packed) like imageCook does for a file; not cached.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */

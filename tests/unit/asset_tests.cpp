@@ -230,6 +230,52 @@ TEST_CASE("BC4 and BC5 reproduce flat blocks exactly and gradients closely") {
     }
 }
 
+TEST_CASE("RGBA8 mip levels conserve odd borders and linear light") {
+    const uint8_t pair[]{0, 255, 0, 0, 255, 0, 0, 255};
+    const auto encoded = asset::buildMipChainRgba8(pair, 2, 1, true, nullptr);
+    REQUIRE(encoded.size() == 12);
+    CHECK(encoded[8] == 188);
+    CHECK(encoded[9] == 188);
+    CHECK(encoded[10] == 0);
+    CHECK(encoded[11] == 128);
+
+    // Compare every footprint with a separate continuous box/texel intersection calculation.
+    for (uint32_t w = 1; w <= 11; ++w) {
+        for (uint32_t h = 1; h <= 11; ++h) {
+            const auto pixels = testImage(w, h, false);
+            uint32_t levels = 0;
+            const auto chain = asset::buildMipChainRgba8(pixels.data(), w, h, false, &levels);
+            REQUIRE(std::equal(pixels.begin(), pixels.end(), chain.begin()));
+            size_t offset = 0;
+            uint32_t sw = w, sh = h;
+            for (uint32_t level = 1; level < levels; ++level) {
+                const uint32_t dw = std::max(1u, sw / 2), dh = std::max(1u, sh / 2);
+                const size_t next = offset + size_t(sw) * sh * 4;
+                for (uint32_t y = 0; y < dh; ++y) {
+                    for (uint32_t x = 0; x < dw; ++x) {
+                        double sum[4]{};
+                        const double dx = double(sw) / dw, dy = double(sh) / dh;
+                        for (uint32_t j = 0; j < sh; ++j) {
+                            const double sy = std::max(0.0, std::min((y + 1) * dy, j + 1.0) - std::max(y * dy, double(j)));
+                            for (uint32_t i = 0; i < sw; ++i) {
+                                const double sx = std::max(0.0, std::min((x + 1) * dx, i + 1.0) - std::max(x * dx, double(i)));
+                                for (int c = 0; c < 4; ++c) sum[c] += sx * sy * chain[offset + (j * sw + i) * 4 + c];
+                            }
+                        }
+                        for (int c = 0; c < 4; ++c) {
+                            CHECK(chain[next + (y * dw + x) * 4 + c] == std::floor(sum[c] / (dx * dy) + 0.500000001));
+                        }
+                    }
+                }
+                sw = dw;
+                sh = dh;
+                offset = next;
+            }
+            CHECK(offset + 4 == chain.size());
+        }
+    }
+}
+
 TEST_CASE("the mip chain encoder lays levels out back to back, the normal-map chain renormalises") {
     const uint32_t w = 100, h = 60;
     const auto src = testImage(w, h, false);

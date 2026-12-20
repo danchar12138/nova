@@ -36,6 +36,9 @@ export class Texture {
     wrapT: WrapMode = "repeat";
     magFilter: FilterMode = "linear";
     minFilter: FilterMode = "linear";
+    /** Build missing RGBA8 levels on upload. RGB averages in linear light for sRGB textures;
+     * alpha is linear. Explicit chains (mipLevels > 1) are not regenerated. For normal vectors
+     * provide a chain generated with buildMipChainRgba8(..., "normal"). */
     generateMipmaps = true;
     /** Maximum anisotropy, 1..16. */
     anisotropy = 16;

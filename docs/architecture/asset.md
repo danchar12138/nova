@@ -77,3 +77,7 @@ KHR_texture_basisu/webp/avif 不支持（BCn 用自带编码器压缩，见上�
 - 写到一半或损坏的文件：保留旧内容，记 `[assets] could not reload` 警告并回调 `ok: false`，最多每 300 ms 重试 5 次；之后再保存会再试。
 - `onAssetReload(cb)` 通知游戏；`reloadAsset(path)` 手动触发（测试、游戏自己写文件后；`"*"` 全部）；`nova ctl reload what=assets` 现在是原地重载全部已加载资产（不再重跑脚本）。
 - 限制：`.nova/` 下的文件不被监视（测试用 `reloadAsset`）；glTF 先改 `.gltf` 再改 `.bin` 会连续重载两次；材质上被游戏换过的贴图/网格不保留。示例 `examples/48-asset-reload`（改 `assets/paint.bmp`、`quad.gltf`/`quad.bin`），已用运行中的窗口和截图验证贴图与模型都变；测试 `tests/projects/lib-tests/tests/asset-reload.test.ts`。
+
+### 公共 mip 工具（v3.6）
+
+从 `nova/assets` 或 `nova` 导入 `buildMipChainRgba8`。长度单位为 texel，源为 RGBA8 单层，结果含原始层及到 1×1 的连续字节。可选 `linear`、`srgb`、`normal`，每级宽高各向下折半且至少为 1。运行时 RGBA8 自动链与资产烘焙共用它的原生实现，奇数边缘按 box 面积纳入。显式 mip 不改写，压缩链截短会报错并保留旧资源以便重试。详见 [ADR 0107](../decisions/0107-shared-linear-light-mips.md)。

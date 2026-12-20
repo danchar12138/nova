@@ -1,6 +1,6 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 576 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 577 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
 
 ## `anim.ts`
 
@@ -61,6 +61,12 @@
 |---|---|---|
 | `MaterialXDocument` | interface | The result of `MaterialXLoader.load`. |
 | `MaterialXLoader` | class | Imports MaterialX (.mtlx) documents into OpenPBRMaterial objects: `load(path)` reads a file, `parse(text, baseDir)` takes the XML text. |
+
+## `assets/mips.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `buildMipChainRgba8` | function | Builds a tightly packed RGBA8 chain including the original level. |
 
 ## `assets/textures.ts`
 

@@ -59,6 +59,10 @@ Result<ImageData> imageDecode(const std::string& path);
 Result<CookedImage> imageCook(const std::string& path, const std::string& use, bool srgb, const std::string& format);
 
 // @fn
+/// Full uncompressed RGBA8 mip chain including the original level. Filter is linear, srgb or normal.
+Result<std::vector<uint8_t>> imageMipChain(std::span<const uint8_t> rgba, uint32_t width, uint32_t height, const std::string& filter);
+
+// @fn
 /// Cooks RGBA8 pixels from memory (no mips, tightly packed) like imageCook does for a file; not cached.
 Result<CookedImage> imageCompress(std::span<const uint8_t> rgba, uint32_t width, uint32_t height, const std::string& use, bool srgb, const std::string& format);
 

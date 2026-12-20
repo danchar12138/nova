@@ -357,6 +357,14 @@ Result<CookedImage> imageCook(const std::string& path, const std::string& use, b
     return result;
 }
 
+Result<std::vector<uint8_t>> imageMipChain(std::span<const uint8_t> rgba, uint32_t width, uint32_t height, const std::string& filter) {
+    if (width == 0 || height == 0 || size_t(width) * height > rgba.size() / 4)
+        return makeError(err::ASSET_1, "imageMipChain: expected one nonempty RGBA8 level");
+    if (filter == "normal") return asset::buildMipChainNormalRgba8(rgba.data(), width, height, nullptr);
+    if (filter != "srgb" && filter != "linear") return makeError(err::ASSET_1, "imageMipChain: expected linear, srgb or normal");
+    return asset::buildMipChainRgba8(rgba.data(), width, height, filter == "srgb", nullptr);
+}
+
 Result<CookedImage> imageCompress(std::span<const uint8_t> rgba, uint32_t width, uint32_t height, const std::string& use, bool srgb, const std::string& format) {
     asset::TextureCookRequest request;
     if (!parseUse(use, request.use)) return makeError(err::ASSET_1, "imageCompress: use must be \"color\", \"data\", \"normal\" or \"mask\"");
