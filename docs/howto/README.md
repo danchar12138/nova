@@ -21,6 +21,7 @@
 | [record-video-mp4.md](record-video-mp4.md) | 录像（PNG 序列、拼图、mp4）和确定性回放 |
 | [package-and-release.md](package-and-release.md) | 打包、自检、崩溃符号化、依赖审计、再分发许可 |
 | [assets-gltf-procedural-ai.md](assets-gltf-procedural-ai.md) | glTF 导入与烘焙、程序化素材、AI 素材生成插件、音频格式 |
+| [blender-headless.md](blender-headless.md) | 用项目可选的 Blender 后台脚本生成模型，输出后由 Nova 校验和烘焙 |
 | [gameplay-recipes.md](gameplay-recipes.md) | 输入、物理、导航、动画、音频、界面、存档、确定性的短配方 |
 
 ## 渲染与 GPU

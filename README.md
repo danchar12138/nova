@@ -44,6 +44,7 @@ nova.cmd capabilities           # 查公共工具和源码，不是设备探测
 nova.cmd new my-game           # 空白项目，自主创作
 nova.cmd check my-game
 nova.cmd run my-game
+nova.cmd blender tools\make_model.py --project my-game --out my-game\assets\generated\parts  # 可选 Blender 无头建模，需本机安装 Blender
 ```
 
 项目呈现画面后，另开终端运行 `nova.cmd inspect graphics my-game` 和 `nova.cmd inspect scene my-game`。多模式发行声明、厂商运行库裁剪和诊断范围见 [ADR 0153](docs/decisions/0153-observable-graphics-delivery.md)。
