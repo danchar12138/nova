@@ -8,7 +8,7 @@ from .common import EXIT_ERROR, EXIT_USAGE, summary
 PLANNED = {}
 
 
-PASSTHROUGH = ("inspect", "capabilities", "trial", "run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review", "shots", "look", "brief", "explain", "world", "cinema", "gate", "lookbench", "blender")
+PASSTHROUGH = ("inspect", "capabilities", "trial", "run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review", "shots", "look", "brief", "explain", "world", "cinema", "gate", "lookbench")
 
 
 def build_parser():
