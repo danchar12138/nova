@@ -13,6 +13,7 @@ TOPICS = {
     "geometry": ("procgen/editable", "EditableMesh.extrude", "EditableMesh.face", "EditableMesh.extrudeFace", "EditableMesh.insetFace",
                  "EditableMesh.bevelFace", "EditableMesh.toGeometry", "EditableMesh.toStaticMesh"),
     "collision": ("physics", "Physics.sweepSphere", "Physics.sweepPath", "Physics.limitCamera", "Physics.onContact"),
+    "audio": ("audio", "AudioSystem.current", "AudioSystem.render", "AudioSystem.renderedFrames", "stereoLevels"),
     "debug": ("debugview", "DebugView"),
 }
 
@@ -24,4 +25,4 @@ def main(args):
                for topic, (file, *api) in TOPICS.items() if not args.rest or topic in args.rest}
     return summary("capabilities", "ok", 0, version=source_version(), device_probed=False, topics=entries,
                    modes=["raster", "hybrid", "pt", "reference"], requires_dxr=["hybrid", "pt", "reference"],
-                   commands=["doctor", "inspect graphics", "inspect scene", "ctl graph.get", "ctl perf.get", "package --verify"])
+                   commands=["doctor", "inspect graphics", "inspect scene", "ctl graph.get", "ctl perf.get", "record audio=1", "job", "package --verify"])

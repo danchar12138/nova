@@ -23,6 +23,7 @@ type FrameCallback = (dt: number) => void;
 
 const startCallbacks: Array<() => void> = [];
 const frameCallbacks = new Set<FrameCallback>();
+const endCallbacks = new Set<FrameCallback>();
 const fixedCallbacks = new Set<FrameCallback>();
 let fixedAccumulator = 0;
 let started = false;
@@ -60,6 +61,17 @@ export function onStart(callback: () => void): void {
 export function onFrame(callback: FrameCallback): () => void {
     frameCallbacks.add(callback);
     return () => void frameCallbacks.delete(callback);
+}
+
+/**
+ * Runs after all ordinary frame callbacks, before rendering. `dt` is in seconds.
+ * Returns a function that removes the callback. Use this to sample a completed simulation step.
+ * @example
+ * const stop = onFrameEnd(() => console.log(time.frame));
+ */
+export function onFrameEnd(callback: FrameCallback): () => void {
+    endCallbacks.add(callback);
+    return () => void endCallbacks.delete(callback);
 }
 
 /**
@@ -116,6 +128,7 @@ Object.assign(hooks, {
         if (steps === maxFixedStepsPerFrame) fixedAccumulator = 0;
 
         for (const callback of [...frameCallbacks]) callback(dt);
+        if (endCallbacks.size) for (const callback of [...endCallbacks]) callback(dt);
 
         if (!releasedOldGeneration) {
             releasedOldGeneration = true;

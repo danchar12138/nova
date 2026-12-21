@@ -1,6 +1,6 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 581 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 582 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
 
 ## `anim.ts`
 
@@ -26,6 +26,7 @@
 | `quit` | function | Ends the game after the current frame (the process exits with code 0). |
 | `onStart` | function | Registers a callback that runs once, right before the first frame of this script version. |
 | `onFrame` | function | Registers a per-frame callback. |
+| `onFrameEnd` | function | Runs after all ordinary frame callbacks, before rendering. |
 | `onFixedUpdate` | function | Registers a fixed-rate callback (`time.fixedDelta`, 60 Hz by default). |
 | `setFixedRate` | function | Sets the fixed update rate in Hz (1..1000). |
 | `onDispose` | function | Runs `callback` when this version of the script is replaced by a hot reload or the engine shuts down. |

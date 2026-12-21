@@ -11,6 +11,17 @@ const rms = (x: Float32Array, from = 0, to = x.length / 2): number => {
 const settle = (audio: AudioSystem): void => { audio.update(); audio.render(RATE / 2); };   // let 20 ms ramps finish
 
 describe("audio buses", () => {
+    it("tracks offline advances of the current mixer in stereo frames", () => {
+        const a = new AudioSystem({ device: false });
+        expect(AudioSystem.current === a).toBe(true);
+        expect(a.renderedFrames).toBe(0);
+        a.render(800);
+        a.render(137);
+        expect(a.renderedFrames).toBe(937);
+        const b = new AudioSystem({ device: false });
+        expect(AudioSystem.current === b).toBe(true);
+        expect(b.renderedFrames).toBe(0);
+    });
     it("volume and mute scale a bus and leave the others alone", () => {
         const audio = new AudioSystem({ device: false });
         const tone = audio.createTone(220, 5);

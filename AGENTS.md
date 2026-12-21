@@ -53,7 +53,8 @@
 | `nova ctl [--project <dir>] <方法> [key=value]` | 控制正在运行的游戏：eval、screenshot、capture、time.*、param.*、scene.*、perf.get、state.hash…（`nova ctl list`；详见 `docs/architecture/ctl.md`）。`nova ctl set <名>=<值> ...` 是 `param.set` 的简写；渲染器的设置是参数 `render.*`（`render.mode=pt`、`render.debug=normal`、`render.gi/ao/ssr/fog/rtShadows/...`，`nova ctl param.list` 列出全部） |
 | `nova trial <项目> --replay FILE [--final]` | 可选的本地玩法验证，使用项目自己的回放记录首次候选和交付版本，详见 ADR 0076 |
 | `nova test [<项目>] [--filter X] [--golden] [--update-golden]` | C++ 单元测试、项目的 TS 测试（`nova/test`）、FLIP 黄金图 |
-| `nova record <项目> frames=N` | PNG 序列 + 连续帧拼图 + H.264 `video.mp4`（`build/<配置>/bin/nova_mp4.exe`，Windows Media Foundation 编码，源码 `tools/mp4`，不需要 ffmpeg；PATH 上有 ffmpeg 时改用它） |
+| `nova job <项目> <ID> <命令> ...` | 后台单次执行；同 ID 用 `status` 或 `wait 30` 取回；`running` 不算通过。代码或输入变化须用新 ID。[用法](docs/howto/new-project-and-iterate.md) |
+| `nova record <项目> frames=N [audio=1] [audio-checks=文件]` | 可选同步离线混音、音量断言与 `review.html`； PNG 序列 + 连续帧拼图 + H.264 `video.mp4`（`build/<配置>/bin/nova_mp4.exe`，Windows Media Foundation 编码，源码 `tools/mp4`，不需要 ffmpeg；PATH 上有 ffmpeg 时改用它） |
 | `nova shots <项目> [--plan FILE]` / `nova look <图片或截图清单> [--ref 图]` | 固定机位成片、灰模和诊断数据；按区域测量、与参考图做统计对比。见 [标准机位与画质测量](docs/howto/shots-and-look.md) |
 | `nova brief <项目> <原话>` / `nova brief <项目> --check` / `nova explain <症状或指标>` | 从一句需求生成视觉简报并检查施工覆盖；从区域分数回查原因和复测办法。见 [视觉工作台](docs/look/README.md) |
 | `nova bench <项目> [runs=3] [frames=300] [windowed=1]` | 帧时间分布、各 pass GPU 耗时、显存；`windowed=1` 在真实窗口里运行并报告渲染帧率、显示帧率（帧生成）和 Reflex 延迟 |

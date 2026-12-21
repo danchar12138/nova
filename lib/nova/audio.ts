@@ -217,6 +217,15 @@ export class AudioSource {
 
 /** The audio engine of an application: one per process. */
 export class AudioSystem {
+    private static latest?: AudioSystem;
+    private mixed = 0;
+
+    /** Last initialized process mixer, or undefined before initialization. Example: `AudioSystem.current?.hasDevice`. */
+    static get current(): AudioSystem | undefined { return AudioSystem.latest; }
+
+    /** Stereo sample frames already advanced by render(), not device output. Example: `audio.renderedFrames / audio.sampleRate` (seconds). */
+    get renderedFrames(): number { return this.mixed; }
+
     readonly sampleRate = 48000;
     private readonly physics: Physics | undefined;
     private readonly occlusionMask: number | undefined;
@@ -232,6 +241,7 @@ export class AudioSystem {
         this.physics = options.physics;
         this.occlusionMask = options.occlusionMask;
         native.audioInit({ device: options.device ?? !isDeterministic, sampleRate: this.sampleRate });
+        AudioSystem.latest = this;
         const master = new AudioBus(this, "master", 0, null);
         this.buses.set("master", master);
         for (const [i, name] of ["music", "sfx", "voice"].entries()) this.buses.set(name, new AudioBus(this, name, i + 1, master));
@@ -432,6 +442,7 @@ export class AudioSystem {
     render(frames: number): Float32Array {
         const out = new Float32Array(frames * 2);
         const n = native.audioRender(frames, out);
+        this.mixed += n;
         return out.subarray(0, n * 2);
     }
 }

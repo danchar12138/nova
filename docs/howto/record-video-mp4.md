@@ -8,6 +8,23 @@
 
 从实际操作中选一小段能触发问题的回放。先保存需要保留的上次输出，`nova record` 会重建 `.nova/record/` 并清理 `.nova/shots/contact*.png`。回放中的断言和事件应与片段长度相符。用 `fps=60` 观察原速，逐帧看动作开始、接触、离开和恢复。若机位遮挡，保留玩家视角后再加诊断机位。只看状态值容易漏掉方向相反、挂点漂移和 UI 提示过期。
 
+使用已有 `AudioSystem` 时，无须改游戏入口：
+
+```
+nova job D:/work/mygame clip-1 record frames=90 input=replays/probe.json audio=1
+nova job D:/work/mygame clip-1 wait 30
+```
+
+打开 `.nova/jobs/job-clip-1/record/review.html`，使用同一轮的 `mix.wav` 与 PNG 逐帧查看或慢放。直接 `nova record` 则输出到 `.nova/record/`。`mix.json` 记录量化前逐帧线性 RMS 和绝对峰值，WAV 为 48 kHz 双声道 PCM16，每帧每声道 800 个样本。音频录制要求 60 Hz、默认速度、原项目入口、无设备且没有其他手动 `render()`。通过 `onFrameEnd` 在普通帧回调结束后读取一次混音；项目仍负责更新音频。录制入口在 `.nova` 内临时生成。
+
+若要验证声音，用 `audio-checks=replays/levels.json` 代替 `audio=1`。如下仅是某项目的示例，各区间从 1 起、两端包含，逐帧检查，阈值由项目自定：
+
+```json
+[{"start":20,"end":20,"minRms":0.1}, {"start":35,"end":49,"maxPeak":0}, {"start":50,"end":50,"minRms":0.01}]
+```
+
+音量条件支持 `minRms`、`maxRms`、`maxPeak`。录制完成但操作断言失败、回放未播完或音量越界，退出 2；播放器可跳到失败的操作帧或每条音频检查的首次失败帧。先检查 `replay.complete`、`replay.results` 以及 `audio.failed`。编码失败退出 1，保留已经生成的 PNG 和混音。只录片段时应提供对应片段的回放。
+
 MP4 由图像序列编码，不带音轨。使用 `AudioSystem` 的项目可在确定性、无输出设备的测试副本中，在每次 `audio.update()` 后读取一次混音。以 48 kHz、每秒 60 步为例，每步读取 800 个立体声采样帧。读取会推进混音，已有读取逻辑时复用同一缓冲。以下片段用于项目已有的 `audio` 实例，完整测试见 [音频示例](../../examples/23-audio/tests/audio.test.ts)。
 
 ```ts

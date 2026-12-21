@@ -8,7 +8,7 @@ from .common import EXIT_ERROR, EXIT_USAGE, summary
 PLANNED = {}
 
 
-PASSTHROUGH = ("inspect", "capabilities", "trial", "run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review", "shots", "look", "brief", "explain", "world", "cinema", "gate", "lookbench")
+PASSTHROUGH = ("job", "inspect", "capabilities", "trial", "run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review", "shots", "look", "brief", "explain", "world", "cinema", "gate", "lookbench")
 
 
 def build_parser():
@@ -46,13 +46,14 @@ def build_parser():
     p = sub.add_parser("check", help="type check a project (tsc) and validate nova.json: nova check <project>")
     p.add_argument("rest", nargs=argparse.REMAINDER)
 
-    for name, text in (("capabilities", "discover public tools and source files (not a device probe)"),
+    for name, text in (("job", "run once and retrieve later: nova job PROJECT ID COMMAND ... | status | wait [SECONDS]"),
+                       ("capabilities", "discover public tools and source files (not a device probe)"),
                        ("inspect", "query a running project: nova inspect graphics|scene <project> [offset=N limit=N]"),
                        ("trial", "record local gameplay evidence: nova trial <project> --replay FILE [--final] [--usage FILE] | --status | --audit [--archive] [--review-pair DIR | --review-results DIR | --playtest RELEASE [--ratings DIR]]"),
                        ("run", "run the engine on a project: nova run [--config X] <project> [key=value ...]"),
                        ("ctl", "control a running game: nova ctl [--project <dir>] <method> [key=value ...]"),
                        ("test", "run TS tests and golden images: nova test [<project>] [--filter X] [--golden] [--update-golden]"),
-                       ("record", "record a PNG sequence and contact sheet: nova record <project> frames=N [fps=60]"),
+                       ("record", "record a PNG sequence and contact sheet: nova record <project> frames=N [fps=60] [audio=1] [audio-checks=FILE]"),
                        ("cinema", "render a fixed-time photo or movie: nova cinema <project> --out DIR [--frames N --video --resume --timeout SEC]"),
                        ("gate", "validate the visual workflow: nova gate <project> --shots MANIFEST"),
                        ("lookbench", "V9 independent benchmark: nova lookbench prompts|capture|pack|score"),

@@ -40,6 +40,18 @@ nova run D:/work/mygame headless=1 frames=3
 5. **热重载**：游戏运行中直接保存 `.ts`、`.json` 或 `.slang` 文件，约 0.1 秒内替换脚本/着色器，不用重启。打包失败（语法错误）时保留旧脚本继续跑。想让 ctl 能看到的东西：`(globalThis as any).x = x`，数值开关用 `param("名", 初值, { min, max })`，需要进确定性哈希的状态用 `registerState`。
 6. **AI 的迭代循环**：改代码 → `nova check` → `nova run ... headless=1 frames=N autoshot=K` 或后台运行 + `ctl screenshot` → **打开截图看** → `ctl eval`/`perf.get`/`log.tail` 查数值 → 稳定后写成测试或回放（见 [screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md)、[record-video-mp4.md](record-video-mp4.md)）。只验证改动的那条路径，完整验收留到阶段末。
 
+## 后台执行与取回
+
+```
+nova job D:/work/mygame candidate-1 package --verify
+nova job D:/work/mygame candidate-1 status
+nova job D:/work/mygame candidate-1 wait 30
+```
+
+- `ID` 用 1–64 个小写字母、数字、`-` 或 `_`，首字符用字母或数字。支持 `check test record review trial package shots bench`，项目参数只写一次。仅用于可信项目。`wait` 默认等 30 秒，上限 3600 秒。超时返回 `running`，退出 0 表示查询成功，不是任务通过。只有 `finished` 才有命令的退出码、`outcome` 和 `report`。进度看 `tail`、`progress_age_s` 和录制时的 `captured_frames`。
+- `.nova/jobs/job-ID/` 留存命令、进度、标准输出与结果。`elapsed_s` 是执行时间；`ready` 是报告写好时间；`pickup_s` 是从报告写好到第一次观察完成的秒数，不代表模型思考时间。命令行和日志会保留，不传秘密。录制媒体在该 ID 下；普通发行目录会被之后的打包更新，需要保全的副本另存项目外。
+- 相同项目、工作目录、ID、参数只取回原任务，不检查源码变化。修改后另起 ID。同一项目同时只允许运行一个 `job`，不要另开直接命令写同一项目。`interrupted` 表示执行者消失且无完成回执，先核对残留进程与文件，再决定是否用新 ID；不会自动续跑或重复打包。
+
 ## 怎么确认成功
 
 - `nova check` 最后一行 `{"nova":"check","result":"ok","exit":0,"errors":0,...}`。

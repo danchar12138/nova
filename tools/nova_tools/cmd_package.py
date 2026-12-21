@@ -421,6 +421,7 @@ def package(opts):
     notice.parent.mkdir(parents=True)
     notice.write_text(third_party_notice(name), encoding="utf-8", newline="\n")
 
+    log("writing game.pak ...")
     pak_path = out / "data" / "game.pak"
     report["pak"] = write_pak(pak_path, files)
 
@@ -669,6 +670,7 @@ def main(args):
     code = 0
     if opts["verify"]:
         try:
+            log(f"verifying clean copy and {len(probes)} replay(s) ...")
             checked = report["verify"] = verify(report, spec, probes)
             if binding and checked["ok"]:
                 if (delivery_inputs(opts["project"]) != binding or not any(
