@@ -4,6 +4,24 @@
 
 把游戏某一段确定地录成逐帧 PNG、一张带帧号的拼图（给 AI 一眼看完）和一个 H.264 `video.mp4`（给人看）；用输入回放让同样的操作每次得到同样的画面；在打包后的游戏里重放同一份回放。
 
+## 用短片检查动作与声音
+
+从实际操作中选一小段能触发问题的回放。先保存需要保留的上次输出，`nova record` 会重建 `.nova/record/` 并清理 `.nova/shots/contact*.png`。回放中的断言和事件应与片段长度相符。用 `fps=60` 观察原速，逐帧看动作开始、接触、离开和恢复。若机位遮挡，保留玩家视角后再加诊断机位。只看状态值容易漏掉方向相反、挂点漂移和 UI 提示过期。
+
+MP4 由图像序列编码，不带音轨。使用 `AudioSystem` 的项目可在确定性、无输出设备的测试副本中，在每次 `audio.update()` 后读取一次混音。以 48 kHz、每秒 60 步为例，每步读取 800 个立体声采样帧。读取会推进混音，已有读取逻辑时复用同一缓冲。以下片段用于项目已有的 `audio` 实例，完整测试见 [音频示例](../../examples/23-audio/tests/audio.test.ts)。
+
+```ts
+const samples = audio.render(audio.sampleRate / 60);
+let peak = 0, sum = 0;
+for (const x of samples) {
+    peak = Math.max(peak, Math.abs(x));
+    sum += x * x;
+}
+console.log(JSON.stringify({ peak, rms: Math.sqrt(sum / samples.length) }));
+```
+
+将模拟帧号和触发事件一起记录，比较触发前后、静音稳定后和恢复后的线性峰值及均方根。存在背景声时可加一组不触发事件的同输入对照。单次总混音增大无法识别具体声源。设备延迟、听感和真实时间的音画同步要另测。
+
 ## 前置
 
 - 引擎已构建，含 `build/dev/bin/nova_mp4.exe`（`nova build` 生成；源码 `tools/mp4`，用 Windows Media Foundation 编码，**不需要 ffmpeg**；PATH 上有 ffmpeg 时 `nova record` 改用它，`libx264 yuv420p`）。
