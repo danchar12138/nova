@@ -1,0 +1,151 @@
+import { EditableMesh, Mesh, Physics, Raycaster, Vector3 } from "nova";
+import { describe, expect, it } from "nova/test";
+
+function box(x: number, y: number, w: number, h = w): [number, number][] {
+    return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+}
+
+// Check directed incidence by shared ID (never weld positions), and compare each render
+// triangle against the exact collider triangle, including orientation and corner attributes.
+function volume(mesh: EditableMesh): number {
+    const { vertices, indices } = mesh.toStaticMesh(), geometry = mesh.toGeometry();
+    const pos = geometry.getAttribute("position")!, normal = geometry.getAttribute("normal")!;
+    const render = geometry.index!.array, edges = new Set<string>();
+    expect(render.length).toBe(indices.length);
+    expect(geometry.getAttribute("uv")!.array.every(Number.isFinite)).toBe(true);
+    const point = (i: number) => new Vector3(vertices[i * 3], vertices[i * 3 + 1], vertices[i * 3 + 2]);
+    let sum = 0;
+    for (let i = 0; i < indices.length; i += 3) {
+        const a = point(indices[i]), b = point(indices[i + 1]), c = point(indices[i + 2]);
+        const cross = b.sub(a).cross(c.sub(a));
+        sum += a.dot(cross);
+        expect(cross.length() > 0).toBe(true);
+        cross.normalize();
+        for (let j = 0; j < 3; j++) {
+            const id = indices[i + j], next = indices[i + (j + 1) % 3], k = render[i + j];
+            expect(geometry.getAttribute("vertexId")!.getX(k)).toBe(id);
+            edges.add(`${id}:${next}`);
+            expect(point(id).distanceTo(new Vector3(pos.getX(k), pos.getY(k), pos.getZ(k)))).toBe(0);
+            expect(cross.distanceTo(new Vector3(normal.getX(k), normal.getY(k), normal.getZ(k)))).toBeCloseTo(0, 4);
+        }
+    }
+    expect(edges.size).toBe(indices.length);
+    for (const edge of edges) expect(edges.has(edge.split(":").reverse().join(":"))).toBe(true);
+    return sum / 6;
+}
+
+describe("editable solids", () => {
+    it("keeps collinear corners and opposite-winding holes in a concave outline", () => {
+        const outer = [[0,0],[4,0],[8,0],[8,3],[3,3],[3,7],[0,7]] as const;
+        const holes = [box(1,1,1), box(5,1,1).reverse(), box(1,4,1)];
+        const make = () => EditableMesh.extrude([...outer].reverse(), 2, { holes });
+        const mesh = make();
+        expect(mesh.vertexCount).toBe(38);
+        expect(mesh.face(0).rings.length).toBe(4);
+        expect(mesh.toStaticMesh()).toEqual(make().toStaticMesh());
+        expect(volume(mesh)).toBeCloseTo(66);
+        mesh.insetFace(1, 0.1);
+        expect(volume(mesh)).toBeCloseTo(66);
+    });
+
+    it("edits any planar face, keeps IDs and returns detached snapshots", () => {
+        const mesh = EditableMesh.extrude(box(0, 0, 4, 3), 2);
+        const front = mesh.face(0), before = mesh.toStaticMesh();
+        expect(mesh.insetFace(2, 0.5)).toEqual([6, 7, 8, 9]);
+        mesh.extrudeFace(2, 1);
+        expect(volume(mesh)).toBeCloseTo(27);
+        expect(mesh.face(0)).toEqual(front);
+        front.rings[0][0] = -1;
+        mesh.vertex(0).x = 100;
+        expect(mesh.vertex(0).x).toBe(0);
+        expect(mesh.face(0).rings[0][0]).toBe(4);
+        expect(before.vertices.length).toBe(24);
+        mesh.bevelFace(2, 0.25, 0.5);
+        expect(volume(mesh)).toBeCloseTo(27 + 0.5 * (3 - 1 + 0.25 / 3), 5);
+    });
+
+    it("maps a picked triangle back to a polygon and edits it without changing the old snapshot", () => {
+        const mesh = EditableMesh.extrude(box(0, 0, 3), 2);
+        const view = new Mesh(mesh.toGeometry());
+        const ray = new Raycaster(new Vector3(5, 1.2, 1), new Vector3(-1, 0, 0));
+        const hit = ray.intersectObject(view)[0];
+        const polygon = view.geometry.getAttribute("faceId")!.getX(hit.face.a);
+        expect(polygon).toBe(3);
+        mesh.insetFace(polygon, 0.25);
+        mesh.extrudeFace(polygon, 0.5);
+        expect(ray.intersectObject(view)[0].distance).toBeCloseTo(2);
+        view.geometry = mesh.toGeometry();
+        const updated = ray.intersectObject(view)[0];
+        expect(updated.distance).toBeCloseTo(1.5);
+        expect(view.geometry.getAttribute("faceId")!.getX(updated.face.b)).toBe(polygon);
+    });
+
+    it("bevels outer and inner walls together at different scales", () => {
+        for (const s of [0.001, 1, 1000]) {
+            const mesh = EditableMesh.extrude(box(-3*s, -3*s, 6*s), 2*s, { holes: [box(-s,-s,2*s)] });
+            const rim = mesh.bevelFace(0, 0.5*s, s);
+            expect(rim.length).toBe(8);
+            expect(volume(mesh) / s ** 3).toBeCloseTo(64 + 24, 4);
+            mesh.extrudeFace(rim[0], 0.05*s);
+            expect(volume(mesh) / s ** 3 > 88).toBe(true);
+        }
+    });
+
+    it("rejects invalid loops, touching, overlapping, nested holes and float collapse", () => {
+        for (const outline of [[], [[0,0],[0,1],[0,1]], [[0,0],[3,2],[0,3],[2,0]],
+            box(NaN,0,1), box(1e9,0,1)] as [number, number][][]) {
+            expect(() => EditableMesh.extrude(outline, 1)).toThrow("NV-GEOMETRY-0001");
+        }
+        for (const holes of [[box(0,1,1)], [box(5,1,1)], [box(1,1,2),box(2,2,1.5)], [box(1,1,2),box(1.5,1.5,1)]]) {
+            expect(() => EditableMesh.extrude(box(0,0,4), 1, { holes })).toThrow("NV-GEOMETRY-0001");
+        }
+    });
+
+    it("preserves the last valid state on rejected edits", () => {
+        const mesh = EditableMesh.extrude(box(0,0,4), 1, { holes: [box(1,1,2)] });
+        const before = mesh.toStaticMesh();
+        expect(() => mesh.insetFace(0, 0.55)).toThrow("face 0");
+        expect(() => mesh.extrudeFace(-1, 1)).toThrow("face -1");
+        expect(() => mesh.extrudeFace(0, 1e-8)).toThrow("float32");
+        expect(() => mesh.bevelFace(1, 2, 1)).toThrow("collapses");
+        expect(() => mesh.extrudeFace(0, Infinity)).toThrow("distance");
+        expect(mesh.toStaticMesh()).toEqual(before);
+        mesh.extrudeFace(0, 1);
+        expect(volume(mesh)).toBeCloseTo(24);
+    });
+
+    it("rejects contact and tunnelling across a hole before committing the edit", () => {
+        const mesh = EditableMesh.extrude(box(-3,-3,6), 1, { holes: [box(-1,-1,2)] });
+        // A full wall would overlap the two adjacent walls. Isolate a smaller patch first.
+        expect(() => mesh.extrudeFace(6, 0.2)).toThrow("obstructed");
+        mesh.insetFace(6, 0.1);
+        const before = mesh.toStaticMesh();
+        for (const distance of [2, 2.5]) {
+            expect(() => mesh.extrudeFace(6, distance)).toThrow("obstructed by face 8");
+            expect(mesh.toStaticMesh()).toEqual(before);
+        }
+        mesh.extrudeFace(6, 1.5);
+        expect(volume(mesh)).toBeCloseTo(32 + 1.5 * 1.8 * 0.8);
+    });
+
+    it("preserves all through-holes in an aligned grid", () => {
+        const holes = Array.from({ length: 16 }, (_, i) => box(2 * (i % 4) + 0.5, 2 * Math.floor(i / 4) + 0.5, 1));
+        const mesh = EditableMesh.extrude(box(0,0,8), 0.5, { holes });
+        expect(volume(mesh)).toBeCloseTo(24);
+    });
+
+    it("changes real ray and sphere clearance from the same opening parameter", () => {
+        for (const r of [0.25, 0.75]) {
+            const mesh = EditableMesh.extrude(box(-2,-2,4), 0.4, { holes: [box(-r,-r,2*r)] });
+            mesh.bevelFace(0, 0.08, 0.1);
+            const world = new Physics({ autoStep: false });
+            try {
+                world.addBody(mesh.toStaticMesh());
+                expect(world.raycast([0,0,2], [0,0,-1], 4)).toBe(null);
+                expect(world.raycast([1.5,0,2], [0,0,-1], 4)!.distance).toBeCloseTo(1.5);
+                expect(world.raycast([0,0,0.2], [1,0,0], 2)!.distance).toBeCloseTo(r);
+                expect(world.sweepSphere([0,0,2], [0,0,-1], 4, 0.4) === null).toBe(r > 0.4);
+            } finally { world.dispose(); }
+        }
+    });
+});

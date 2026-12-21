@@ -1,6 +1,6 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 580 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 581 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
 
 ## `anim.ts`
 
@@ -535,6 +535,12 @@
 | `GaitOptions` | interface | Options of {@link ProceduralGait}. |
 | `Foot` | interface | State of one foot. |
 | `ProceduralGait` | class | A procedural gait: feet stay where they land; when the body leaves a foot's rest position by more than `stepDistance` and the neighbouring leg is pla… |
+
+## `procgen/editable.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `EditableMesh` | class | Editable polygon solid in local metres. |
 
 ## `procgen/gpucheck.ts`
 

@@ -2,6 +2,7 @@
 export * from "./noise";
 export * from "./sdf";
 export * from "./meshes";
+export * from "./editable";
 export * from "./scatter";
 export * from "./animation";
 export * from "./textures";

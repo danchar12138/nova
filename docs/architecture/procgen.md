@@ -19,6 +19,26 @@ const h = noise.fbm3(x * 0.01, 0, z * 0.01, { seed: 7, octaves: 5 });   // -1..1
 
 `triangulate`（耳切法，凹多边形可用）、`extrude(轮廓, 深度)`（沿 +z 拉伸，侧面平直，带盖）、`lathe(剖面, 段数)`（绕 y 轴旋转，剖面点 `[半径, 高]` 由下到上）、`loft(环列表)`、`tube(路径, 半径, 边数)`、`lsystem(公理, 规则, 次数)` + `turtle`/`lsystemGeometry`（F 前进，`+ -` 偏航，`& ^` 俯仰，`\ /` 滚转，`[ ]` 入栈出栈，`L` 记录叶子位置；返回的几何带 `.leaves`）、`mergeGeometries`（合并几何；输入必须有 position，缺 normal/uv 补零）。
 
+## 可编辑实体与碰撞
+
+```ts
+import { EditableMesh, Mesh, Physics } from "nova";
+const plate = EditableMesh.extrude([[-2,-1],[2,-1],[2,1],[-2,1]], 0.3, {
+    holes: [[[-0.5,-0.5],[0.5,-0.5],[0.5,0.5],[-0.5,0.5]]],
+});
+const slopes = plate.bevelFace(0, 0.06, 0.04);
+plate.insetFace(0, 0.03);
+plate.extrudeFace(0, 0.02);
+const mesh = new Mesh(plate.toGeometry());
+const world = new Physics({ autoStep: false });
+world.addBody(plate.toStaticMesh());
+world.dispose(); // 使用结束后
+```
+
+- 长度用米。XY 轮廓沿 +Z 挤出；首尾不重复，内孔不可相交、相切或嵌套。面 0 为前盖，1 为后盖，侧壁按外环、孔环顺序追加。`face(id).rings` 返回顶点 ID；`vertex(id)` 读坐标。相邻面按反向边配对，不焊接同位置顶点。编辑保留选中面的 ID，返回新增面 ID，可继续编辑或分组着色。
+- `toGeometry()` 为每个面角拆点，给出平法线、局部平面 UV（1 次/米）、`faceId` 和 `vertexId`。用 `mesh.geometry.getAttribute("faceId")!.getX(hit.face.a)` 把 `Raycaster` 命中映射回多边形，不能把三角形序号当面 ID。`toStaticMesh()` 按共享顶点导出相同三角形。两者都是快照；修改后替换网格、移除旧静态刚体并添加新刚体，应用相同位姿。
+- `insetFace` 同时向内收外环、向外扩孔；`bevelFace` 是向外加高并收边，不削切旧侧壁。仅支持不改变环拓扑的斜接偏移。向外挤出和倒角都要求原面直扫范围无遮挡。失败抛出 `NV-GEOMETRY-0001`（`face`、`reason`），不提交部分修改。[边界与精度](../decisions/0155-editable-solids.md)。
+
 ## 散布与放置
 
 `poissonDisk(宽, 高, 最小距离, 种子)` 和 `scatter({ area, spacing, seed, height, rules, exclude })`：泊松圆盘点依次过规则（高度范围、坡度范围、`density(x,z)` 概率、`accept` 自定义判断、缩放范围、`alignToGround`），多条规则都接受时按 `weight` 抽签；`exclude` 是 `[x, z, 半径]` 的禁入圆。结果 `Placement{rule, position, yaw, scale, normal}`，同一种子完全确定。用 `InstancedMesh` 显示大量放置。**实例矩阵的变化不会进光追结构，大批实例设 `mesh.traced = false`**（见 pitfalls 72）。
