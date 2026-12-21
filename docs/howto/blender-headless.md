@@ -15,7 +15,28 @@ nova cook .
 
 Nova 设置两个环境变量供脚本读取：`NOVA_OUTPUT_DIR` 始终存在，`NOVA_PROJECT_DIR` 仅在提供 `--project` 时存在。生成脚本应将交付文件写入输出目录。Nova 汇总文件数量并校验目录内的 `.gltf`／`.glb`。几何诊断有错误时命令返回 2，脚本异常返回 1，找不到 Blender 返回 4。
 
-示例建模脚本由项目自行维护。Nova 仓库只规定 `NOVA_OUTPUT_DIR` 与可选的 `NOVA_PROJECT_DIR` 环境契约，不内置 `bpy` 脚本。若项目会发布调用 Blender Python API 的脚本，请为脚本选择与 Blender GPL 要求相容的许可；Nova 的外部进程启动器本身不链接 Blender。
+```python
+# tools/make_model.py
+import os
+import bpy
+
+out_dir = os.environ["NOVA_OUTPUT_DIR"]
+bpy.ops.object.select_all(action="SELECT")
+bpy.ops.object.delete(use_global=False)
+bpy.ops.mesh.primitive_cube_add(size=1.0)
+bpy.ops.export_scene.gltf(
+    filepath=os.path.join(out_dir, "part.glb"),
+    export_format="GLB",
+    export_apply=True,
+)
+```
+
+运行脚本：
+
+```powershell
+nova blender tools\make_model.py --project . --out assets\generated\parts
+```
+
 Blender 可执行文件版本由项目／开发者选择，不在命令中固定。该命令目前只执行用户提供的 Python 脚本并验证导出的 glTF；它不提供自然语言到模型的生成器，也不会自动转换 Blender 特有材质、模拟器或程序节点。模型依赖的纹理等资源应一并导出到输出目录并检查 glTF 引用。
 
 ## 状态
