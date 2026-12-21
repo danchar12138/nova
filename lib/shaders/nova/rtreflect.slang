@@ -248,7 +248,7 @@ float4 traceDiffuseGi(RtScene sc, float3 position, float3 geometricNormal, float
 
 /// Visibility of one local light from `origin` by a shadow ray toward a random point of its emitter (rectangle area or sphere), so penumbrae follow
 /// the light size. 1 = visible, 0 = blocked (or facing away).
-float traceLightVisibility(RtScene sc, LightData light, float3 origin, float3 geometricNormal, inout Rng rng)
+float traceLightVisibility(RtScene sc, LightData light, float3 position, float3 geometricNormal, bool leaf, inout Rng rng)
 {
     float3 target = light.position;
     if (light.type == 3)
@@ -258,6 +258,11 @@ float traceLightVisibility(RtScene sc, LightData light, float3 origin, float3 ge
         float3 d = float3(nextFloat(rng), nextFloat(rng), nextFloat(rng)) * 2.0 - 1.0;
         target += (dot(d, d) > 1.0 ? normalize(d) : d) * light.radius;
     }
+#ifdef NOVA_REFERENCE_LEAVES
+    if (leaf && dot(target - position, geometricNormal) < 0.0)
+        geometricNormal = -geometricNormal;
+#endif
+    float3 origin = offsetOrigin(position, geometricNormal);
     float3 toLight = target - origin;
     float dist = length(toLight);
     float3 l = toLight / max(dist, 1e-4);
@@ -269,7 +274,7 @@ float traceLightVisibility(RtScene sc, LightData light, float3 origin, float3 ge
 /// Shadow visibility of the local lights that cast shadows (LightData.flags bit 1), with no cap on their number: see nova/lightshadow. The lights of
 /// the pixel's cluster that reach it are weighted by their contribution (the heaviest kShadowCandidates are kept); at most kLocalShadowRays rays go to the
 /// heavy ones and to stratified draws among the rest.
-LocalShadowSet traceLocalShadows(RtScene sc, float3 position, float3 geometricNormal, float3 normal, uint2 pixel, FrameData f)
+LocalShadowSet traceLocalShadows(RtScene sc, float3 position, float3 geometricNormal, float3 normal, uint2 pixel, FrameData f, bool leaf)
 {
     LocalShadowSet set = emptyShadowSet();
     set.active = 1u;
@@ -315,14 +320,13 @@ LocalShadowSet traceLocalShadows(RtScene sc, float3 position, float3 geometricNo
     if (casters == 0)
         return set;
     Rng rng = makeRng(pixel, f.frameIndex * 7u + 13u);
-    float3 origin = offsetOrigin(position, geometricNormal);
     if (casters <= kLocalShadowRays)
     {
         // Everything that reaches the pixel fits in the budget: trace every light (exact).
         for (uint c = 0; c < casters; c++)
         {
             set.idx[set.count] = candIndex[c];
-            set.fac[set.count] = traceLightVisibility(sc, sc.lights[candIndex[c]], origin, geometricNormal, rng);
+            set.fac[set.count] = traceLightVisibility(sc, sc.lights[candIndex[c]], position, geometricNormal, leaf, rng);
             set.traced |= 1u << set.count;
             set.count++;
         }
@@ -341,7 +345,7 @@ LocalShadowSet traceLocalShadows(RtScene sc, float3 position, float3 geometricNo
         {
             isCertain[c] = true;
             set.idx[set.count] = candIndex[c];
-            set.fac[set.count] = traceLightVisibility(sc, sc.lights[candIndex[c]], origin, geometricNormal, rng);
+            set.fac[set.count] = traceLightVisibility(sc, sc.lights[candIndex[c]], position, geometricNormal, leaf, rng);
             set.traced |= 1u << set.count;
             set.count++;
             certain++;
@@ -368,7 +372,7 @@ LocalShadowSet traceLocalShadows(RtScene sc, float3 position, float3 geometricNo
             if ((float(nextDraw) + firstTarget) / float(draws) * poolWeight >= lo)
             {
                 set.idx[set.count] = candIndex[c];
-                set.fac[set.count] = traceLightVisibility(sc, sc.lights[candIndex[c]], origin, geometricNormal, rng) * poolWeight / (float(draws) * w);
+                set.fac[set.count] = traceLightVisibility(sc, sc.lights[candIndex[c]], position, geometricNormal, leaf, rng) * poolWeight / (float(draws) * w);
                 set.count++;
             }
             nextDraw++;

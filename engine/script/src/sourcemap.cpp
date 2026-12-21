@@ -1,10 +1,30 @@
 #include "nova/script/sourcemap.h"
 
 #include <algorithm>
+#include <charconv>
 #include <nlohmann/json.hpp>
 
 namespace nova::script {
 namespace {
+
+// esbuild encodes non-ASCII and reserved characters in source URLs. Decode once for local diagnostics.
+std::string sourcePath(const std::string& url) {
+    std::string path;
+    for (size_t i = 0; i < url.size(); ++i) {
+        if (url[i] == '%' && i + 2 < url.size()) {
+            unsigned int byte = 0;
+            const char* start = url.data() + i + 1;
+            const auto result = std::from_chars(start, start + 2, byte, 16);
+            if (result.ec == std::errc{} && result.ptr == start + 2 && byte != 0) {
+                path.push_back(static_cast<char>(byte));
+                i += 2;
+                continue;
+            }
+        }
+        path.push_back(url[i]);
+    }
+    return path;
+}
 
 int base64Value(char c) {
     if (c >= 'A' && c <= 'Z') return c - 'A';
@@ -47,7 +67,7 @@ bool SourceMap::parse(const std::string& json, const std::filesystem::path& base
     std::string sourceRoot = doc.value("sourceRoot", std::string());
     if (doc.contains("sources")) {
         for (const auto& s : doc["sources"]) {
-            std::filesystem::path p = std::filesystem::path(sourceRoot) / s.get<std::string>();
+            std::filesystem::path p = std::filesystem::path(sourcePath(sourceRoot)) / sourcePath(s.get<std::string>());
             if (p.is_relative()) p = baseDir / p;
             sources_.push_back(p.lexically_normal().generic_string());
         }

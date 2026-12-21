@@ -54,6 +54,11 @@ def check_nova_json(project):
     if not isinstance(doc, dict):
         problems.append("nova.json must contain a JSON object")
     else:
+        from .cmd_package import graphics_config
+        try:
+            graphics_config(doc)
+        except ValueError as exc:
+            problems.append(str(exc))
         entry = doc.get("entry", "src/main.ts")
         if not isinstance(entry, str):
             problems.append("nova.json: 'entry' must be a string")

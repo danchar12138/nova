@@ -327,6 +327,13 @@ function ctl(method: string, rawParams: unknown): unknown {
             const result = (0, eval)(code);
             return toPlain(result);
         }
+        case "graphics.get":
+            return (globalThis as { __novaGraphics?: unknown }).__novaGraphics ?? null;
+        case "scene.render": {
+            const renderer = (globalThis as { __novaPresented?: import("./render/renderer").Renderer }).__novaPresented;
+            if (!renderer) throw new NovaError("NV-CTL-0001", "no live presenting renderer");
+            return renderer.sceneSnapshot(params.offset as number | undefined, params.limit as number | undefined);
+        }
         case "scene.dump": {
             const depth = typeof params["depth"] === "number" ? (params["depth"] as number) : 4;
             if (typeof params["root"] === "string") {

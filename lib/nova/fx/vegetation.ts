@@ -187,6 +187,8 @@ interface SpeciesState {
     farMesh: InstancedMesh;
     /** Ray proxies (one per near part and one for the far mesh); empty when the vegetation is not traced. */
     rayNear: InstancedMesh[];
+    raySources: number[];
+    swaying: boolean;
     rayFar: InstancedMesh | null;
     /** Plants placed by hand: x, y, z, yaw, scale, phase. */
     pinned: Float32Array;
@@ -327,7 +329,7 @@ export class Vegetation extends Object3D {
         }
         const tile = Math.max(16, sp.spacing * 8);
         this.states.push({
-            species: sp, tile, nearMeshes, farMesh, rayNear, rayFar, pinned: new Float32Array(0), nearData: new Float32Array(sp.capacity * 6), nearCount: 0, windCount: 0, tiles: new Map(), lastCenter: [1e9, 1e9], seed,
+            species: sp, tile, nearMeshes, farMesh, rayNear, rayFar, raySources: [], swaying: false, pinned: new Float32Array(0), nearData: new Float32Array(sp.capacity * 6), nearCount: 0, windCount: 0, tiles: new Map(), lastCenter: [1e9, 1e9], seed,
         });
     }
 
@@ -484,17 +486,38 @@ export class Vegetation extends Object3D {
         };
         const lod = sp.lodDistance * this.range;
         const nearChosen = pick(near, nearCount, Math.min(ray2, lod * lod));
-        fill(st.rayNear, near, nearChosen);
+        st.raySources = nearChosen;
+        for (const proxy of st.rayNear) proxy.count = nearChosen.length;
+        this.syncWind(st, true);
         if (st.rayFar) fill([st.rayFar], far, pick(far, farCount, ray2));
         // The ray traced sun sees the near plants through their proxies only when every one of them has one: then the shadow maps do not draw them again.
         const covered = st.rayNear.length > 0 && rayD >= lod && nearChosen.length === nearCount;
         for (const m of st.nearMeshes) m.shadowFromProxy = covered && m.castShadow;
     }
 
+    // Budget sorting can reorder the ray instances. Copy the drawn transform, including wind, by source index.
+    private syncWind(st: SpeciesState, all: boolean): void {
+        if (!st.rayNear.length) return;
+        const src = st.nearMeshes[0]!.instanceMatrix;
+        for (const proxy of st.rayNear) {
+            let changed = false;
+            for (let j = 0; j < st.raySources.length; ++j) {
+                const i = st.raySources[j]!;
+                if (!all && i >= st.windCount) continue;
+                proxy.instanceMatrix.set(src.subarray(i * 16, i * 16 + 16), j * 16);
+                if (!all) proxy.addUpdateRange(j);
+                changed = true;
+            }
+            if (all) proxy.allUpdated = true;
+            if (changed || all) proxy.instanceMatrixNeedsUpdate = true;
+        }
+    }
+
     /** Writes the matrices of the near instances; the swaying ones every frame, the others only when `all` is set. */
     private sway(st: SpeciesState, time: number, all: boolean): void {
         const sp = st.species;
         const lean = sp.windLean;
+        st.swaying = lean > 0 && this.wind.speed > 0;
         const first = st.nearMeshes[0]!;
         const dst = first.instanceMatrix;
         const w = this.scratch;
@@ -519,6 +542,7 @@ export class Vegetation extends Object3D {
             else { m.addUpdateRange(0, end); }
             m.instanceMatrixNeedsUpdate = true;
         }
+        if (!all) this.syncWind(st, false);
     }
 
     /**
@@ -543,15 +567,16 @@ export class Vegetation extends Object3D {
         const p = camera.position;
         // At most one species is placed anew per frame (each placement changes the instance count, which makes the renderer pack the layout again).
         let rebuilt = false;
+        const start = this.turn;
         for (let k = 0; k < this.states.length; k++) {
-            const st = this.states[(k + this.turn) % this.states.length]!;
+            const st = this.states[(k + start) % this.states.length]!;
             const moved = Math.hypot(p.x - st.lastCenter[0], p.z - st.lastCenter[1]);
             const threshold = Math.max(st.tile / 3, 6);
             if (!rebuilt && (moved > threshold || st.lastCenter[0] > 1e8)) {
                 if (this.rebuild(st, p.x, p.z, time)) st.lastCenter = [p.x, p.z];
                 rebuilt = true;
                 this.turn = (this.turn + k + 1) % this.states.length;
-            } else if (st.windCount > 0 && st.species.windLean > 0 && this.wind.speed > 0) this.sway(st, time, false);
+            } else if (st.windCount > 0 && (st.swaying || (st.species.windLean > 0 && this.wind.speed > 0))) this.sway(st, time, false);
         }
     }
 

@@ -2,7 +2,7 @@
 
 nova 是一个只面向 Windows PC 的高性能游戏引擎：
 
-- **画质与性能**：实时路径追踪、混合光追、光栅三种模式，虚拟化几何，DLSS 4（超分、光线重建、多帧生成、Reflex）。
+- **画质与性能**：实时路径追踪、混合光追、光栅与离线 reference，虚拟化几何，DLSS 4（超分、光线重建、多帧生成、Reflex）。
 - **AI 易用性**：纯 CLI；Three.js 风格的 TypeScript API；AI 可以运行、截图、实时操作和验证游戏。
 - **透明与自由**：C++ 核心 + 明文 TS / Slang 主体；除厂商闭源组件外全部源码可读；浅框架、无特权接口。
 
@@ -40,9 +40,13 @@ git clone --recurse-submodules <仓库地址>
 cd nova
 nova.cmd fetch    # 从 third_party/vendor/ 解压预编译依赖（V8、Streamline、Slang……），不需要联网
 nova.cmd build    # 构建引擎
-nova.cmd run examples/05-pbr-spheres
-nova.cmd new 3d my-game   # 新建游戏项目
+nova.cmd capabilities           # 查公共工具和源码，不是设备探测
+nova.cmd new my-game           # 空白项目，自主创作
+nova.cmd check my-game
+nova.cmd run my-game
 ```
+
+项目呈现画面后，另开终端运行 `nova.cmd inspect graphics my-game` 和 `nova.cmd inspect scene my-game`。多模式发行声明、厂商运行库裁剪和诊断范围见 [ADR 0153](docs/decisions/0153-observable-graphics-delivery.md)。
 
 只写 TypeScript 的游戏不需要装 Visual Studio，但需要有人给你编译好的 `nova.exe`。
 

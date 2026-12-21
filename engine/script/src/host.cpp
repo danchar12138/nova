@@ -106,6 +106,8 @@ struct Host::Impl {
     std::unordered_map<std::string, SourceMap> maps;
     platform::FileWatcher watcher;
     bool faulted = false;
+    std::vector<v8::Global<v8::Promise>> rejected;
+    std::string lastCallbackFailure = "null";
     uint64_t loads = 0;
     int64_t lastLoadMs = 0;
     fs::path bundlePath;
@@ -187,6 +189,10 @@ std::string reportException(Host::Impl& impl, v8::TryCatch& tryCatch, const Erro
     if (!stack.empty()) data["stack"] = stack;
     if (!codeText.empty()) data["scriptCode"] = codeText;
     log::write(log::Level::Error, "script", code, full, code->hint, src, data.empty() ? std::string() : data.dump());
+    if (label == "frame callback" || label == "timer callback" || label == "asset reload") {
+        impl.lastCallbackFailure =
+            nlohmann::json({{"code", code->str()}, {"stage", label}, {"message", text}, {"location", src}}).dump();
+    }
     return full;
 }
 
@@ -308,9 +314,12 @@ void importMetaCallback(v8::Local<v8::Context> context, v8::Local<v8::Module>, v
 
 void promiseRejectCallback(v8::PromiseRejectMessage message) {
     if (message.GetEvent() != v8::kPromiseRejectWithNoHandler) return;
-    Host::Impl& impl = *g_impl;
+    // A catch handler can be attached later in the same microtask checkpoint.
+    g_impl->rejected.emplace_back(g_impl->isolate, message.GetPromise());
+}
+
+void reportRejection(Host::Impl& impl, v8::Local<v8::Value> reason) {
     v8::Isolate* isolate = impl.isolate;
-    v8::Local<v8::Value> reason = message.GetValue();
     v8::HandleScope scope(isolate);
     v8::Local<v8::Context> ctx = isolate->GetCurrentContext();
     std::string text, stack, codeText;
@@ -331,6 +340,9 @@ void promiseRejectCallback(v8::PromiseRejectMessage message) {
     if (open != std::string::npos && close != std::string::npos) src = stack.substr(open + 1, close - open - 1);
     nlohmann::json data;
     if (!stack.empty()) data["stack"] = stack;
+    impl.faulted = true;
+    impl.lastCallbackFailure =
+        nlohmann::json({{"code", code->str()}, {"stage", "promise"}, {"message", text}, {"location", src}}).dump();
     log::write(log::Level::Error, "script", code, "unhandled promise rejection: " + text, code->hint, src,
                data.empty() ? std::string() : data.dump());
 }
@@ -585,6 +597,7 @@ void reloadScripts(Host::Impl& impl) {
         }
     }
     if (impl.inspector && !impl.context.IsEmpty()) impl.inspector->contextDestroyed(impl.context.Get(impl.isolate));
+    impl.rejected.clear();
     impl.context.Reset();
     impl.nativeModule.Reset();
     impl.nativeObj.Reset();
@@ -616,6 +629,7 @@ Host::~Host() {
     api::simReset();
     api::appReset();
     if (impl_) {
+        impl_->rejected.clear();
         impl_->inspector.reset();
         impl_->context.Reset();
         impl_->nativeObj.Reset();
@@ -734,7 +748,10 @@ void Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson) 
         for (const std::string& path : impl.pendingAssets) list.push_back(path);
         impl.pendingAssets.clear();
         log::info("script", "asset reload: {}", list.dump());
-        callGlobal(impl, "__nova.assetsChanged", {fromUtf8(impl.isolate, list.dump())}, "asset reload");
+        if (!callGlobal(impl, "__nova.assetsChanged", {fromUtf8(impl.isolate, list.dump())}, "asset reload")) {
+            impl.faulted = true;
+            return;
+        }
     }
     v8::Local<v8::Value> dt = v8::Number::New(impl.isolate, dtSeconds);
     v8::Local<v8::Value> frameValue = v8::Number::New(impl.isolate, static_cast<double>(frame));
@@ -749,6 +766,13 @@ void Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson) 
     // Foreground tasks V8 posted itself: FinalizationRegistry cleanups (leak reports), async compilation results.
     while (v8::platform::PumpMessageLoop(g_platform.get(), impl.isolate)) {
     }
+    std::vector<v8::Global<v8::Promise>> pending;
+    pending.swap(impl.rejected);
+    for (auto& entry : pending) {
+        auto promise = entry.Get(impl.isolate);
+        if (!promise->HasHandler())
+            reportRejection(impl, promise->Result());
+    }
 }
 
 void Host::requestAssetReload() {
@@ -760,6 +784,10 @@ void Host::requestReload() {
     impl_->pendingScript = true;
     impl_->firstEventUnixMs = unixMillis();
     impl_->lastEvent = std::chrono::steady_clock::now();
+}
+
+std::string Host::lastCallbackFailure() const {
+    return impl_->lastCallbackFailure;
 }
 
 bool Host::faulted() const { return impl_->faulted; }

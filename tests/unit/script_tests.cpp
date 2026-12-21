@@ -31,6 +31,9 @@ TEST_CASE("source maps decode VLQ mappings") {
     CHECK(second->column == 7);
     CHECK(second->name == "a");
     CHECK_FALSE(map.lookup(5, 1).has_value());
+    REQUIRE(map.parse(R"({"sources":["%E6%A3%AE%20%2520.ts"],"mappings":"AAAA"})", "C:/proj/out"));
+    const auto encoded = map.lookup(1, 1);
+    CHECK((encoded && encoded->file == "C:/proj/out/森 %20.ts"));
     script::SourceMap bad;
     CHECK_FALSE(bad.parse("not json", "."));
 }
@@ -66,6 +69,13 @@ TEST_CASE("script host evaluates JavaScript with the standard globals") {
     REQUIRE_FALSE(thrown.ok());
     CHECK(thrown.error().message.find("RangeError: boom") != std::string::npos);
 
+    REQUIRE(host->eval("Promise.reject('handled').catch(() => {})").ok());
+    host->tick(0.01, 1);
+    CHECK_FALSE(host->faulted());
+    REQUIRE(host->eval("Promise.reject('unhandled')").ok());
+    host->tick(0.01, 2);
+    CHECK(host->faulted());
+    CHECK(host->lastCallbackFailure().find("unhandled") != std::string::npos);
     auto syntax = host->eval("let = ;");
     CHECK_FALSE(syntax.ok());
     std::error_code ec;

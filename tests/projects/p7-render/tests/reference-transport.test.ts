@@ -155,6 +155,34 @@ describe("reference orthographic projection", () => {
     });
 });
 
+describe("playable leaf transport", () => {
+    for (const mode of ["raster", "hybrid", "pt"] as const) it(`${mode} transmits the sun and respects blockers`, async () => {
+        const f = fixture(), r = f.renderer;
+        try {
+            r.mode = mode;
+            r.gi.enabled = false; r.ao.enabled = false; r.antialiasing = "none";
+            f.scene.children[0]!.receiveShadow = true;
+            r.rayTracedShadows = true;
+            const sun = new DirectionalLight(0xffffff, Math.PI);
+            sun.position.set(0, 0, -1); sun.castShadow = true;
+            f.scene.add(sun);
+            const read = async () => {
+                r.render(f.scene, f.camera);
+                const shot = await r.sceneColor.read(), data = new DataView(shot.data);
+                return [0, 1, 2].map(c => decodeHalf(data.getUint16(8 * shot.rowPitch + 64 + c * 2, true)));
+            };
+            const lit = await read();
+            f.scene.add(blocker(-0.05));
+            const blocked = await read();
+            console.log(JSON.stringify({ mode, lit, blocked }));
+            for (let i = 0; i < 3; ++i) {
+                expect(Math.abs(lit[i]! - transmittance[i]!)).toBeLessThan(0.001);
+                expect(Math.abs(blocked[i]!)).toBeLessThan(0.001);
+            }
+        } finally { r.dispose(); }
+    });
+});
+
 describe("reference leaf transport", () => {
     it("matches an oblique sun on either face and respects a back-side occluder", async () => {
         const f = fixture();

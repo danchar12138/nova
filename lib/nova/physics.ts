@@ -319,6 +319,42 @@ export class Physics {
         return this.toHit(native.physicsSweepSphere(origin, direction, maxDistance, radius, options.layerMask ?? 0xffff, options.ignore?.id ?? 0));
     }
 
+    /** First impact along an ordered polyline, sweeping a sphere of radius metres. Returns cumulative distance in metres,
+     * segment index and interpolant. Sample a rotating socket at simulation substeps; chords are not a swept blade volume.
+     * @example const hit = physics.sweepPath([previousTip, tip], 0.02, { ignore: owner });
+     */
+    sweepPath(points: readonly Vec3[], radius: number, options: { layerMask?: number; ignore?: RigidBody } = {}):
+        (Hit & { segment: number; fraction: number }) | null {
+        if (!Number.isFinite(radius) || radius <= 0 || points.some(p => !p.every(Number.isFinite))) {
+            throw new RangeError("expected finite waypoints and positive radius");
+        }
+        let distance = 0;
+        for (let i = 1; i < points.length; ++i) {
+            const a = points[i - 1]!, b = points[i]!;
+            const d: Vec3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            const length = Math.hypot(...d);
+            if (!length) continue;
+            const hit = this.sweepSphere(a, [d[0] / length, d[1] / length, d[2] / length], length, radius, options);
+            if (hit) return { ...hit, segment: i - 1, fraction: hit.distance / length, distance: distance + hit.distance };
+            distance += length;
+        }
+        return null;
+    }
+
+    /** Limit a camera boom by sphere cast from a clear pivot. All distances in metres. Does not depenetrate a blocked pivot.
+     * @example const { position } = physics.limitCamera(pivot, desired, 0.12, { ignore: player });
+     */
+    limitCamera(pivot: Vec3, desired: Vec3, radius: number, options: { layerMask?: number; ignore?: RigidBody; margin?: number } = {}):
+        { position: Vec3; hit: Hit | null } {
+        const margin = options.margin ?? 0;
+        if (!Number.isFinite(margin) || margin < 0) throw new RangeError("expected nonnegative camera margin");
+        const hit = this.sweepPath([pivot, desired], radius, options);
+        if (!hit) return { position: [...desired], hit };
+        const distance = Math.hypot(desired[0] - pivot[0], desired[1] - pivot[1], desired[2] - pivot[2]);
+        const t = Math.max(0, hit.distance - margin) / distance;
+        return { position: pivot.map((x, i) => x + (desired[i]! - x) * t) as Vec3, hit };
+    }
+
     /** The bodies that overlap a sphere. */
     overlapSphere(center: Vec3, radius: number, layerMask = 0xffff): RigidBody[] {
         const out: RigidBody[] = [];

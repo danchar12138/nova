@@ -12,6 +12,28 @@ function halfToFloat(value: number): number {
 }
 
 describe("FFT ocean receiver lighting", () => {
+    it("disturbance changes the water and expires at the authored time", async () => {
+        const renderer = new Renderer({ width: 32, height: 32, present: false, upscaler: "off" });
+        const ocean = renderer.effects.add(new Ocean()), scene = new Scene(), camera = new PerspectiveCamera(50, 1, 0.1, 100);
+        camera.position.set(0, 2, 1); camera.lookAt(0, 0, 0);
+        const sun = new DirectionalLight(0xffffff, 5); sun.position.set(0, 2, -1); scene.add(sun);
+        ocean.waveScale = ocean.choppy = ocean.timeScale = ocean.caustics = ocean.foam = 0;
+        ocean.seaLevel = 0;
+        expect(ocean.wetnessAt(0.1, 0.2)).toBe(0.5);
+        const sample = async () => {
+            renderer.render(scene, camera);
+            const image = await renderer.outputTexture.read();
+            return JSON.stringify(Array.from(new Uint8Array(image.data)));
+        };
+        try {
+            const still = await sample();
+            ocean.disturb(0, 0, 0.12, 0.25, 1, 1);
+            ocean.waveTime = 0.4;
+            expect((await sample()) !== still).toBe(true);
+            ocean.waveTime = 1;
+            expect(await sample() === still).toBe(true);
+        } finally { renderer.dispose(); }
+    });
     it("transmits sun at oblique angles, preserves ambient light and emission, and respects receiver shadows", async () => {
         if (!rayTracingSupported()) return;
         const renderer = new Renderer({ width: 64, height: 64, present: false });

@@ -154,6 +154,7 @@ export const renderConfig: {
     /** True when DLSS ray reconstruction can run (an RTX GPU with DLSS running): request denoiser="rr" to use it. */
     readonly rayReconstruction: boolean;
     /** `mode=` (raster, reference, pt, hybrid), `spp=` and `spf=` of the run, and nova.json's "render" section as written (`extra`). */
+    readonly packageModes: readonly string[];
     readonly mode: string; readonly spp: number; readonly spf: number;
     /** `view=` of the run: the name of a camera position the project defines (benchmark scenes: "a", "b", "c"); empty when not given. */
     readonly view: string; readonly extra: Readonly<Record<string, unknown>>;
@@ -171,6 +172,7 @@ export const renderConfig: {
     frameGeneration: (renderHost.frameGeneration as number | undefined) ?? 1,
     reflex: !!renderHost.reflex,
     rayReconstruction: !!renderHost.rr,
+    packageModes: Object.freeze((renderHost.packageModes as string[] | undefined) ?? []),
     mode: (renderHost.mode as string | undefined) ?? "raster",
     spp: (renderHost.spp as number | undefined) ?? 0,
     spf: (renderHost.spf as number | undefined) ?? 0,

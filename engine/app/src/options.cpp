@@ -1,11 +1,11 @@
 #include "nova/app/options.h"
 
-#include <nlohmann/json.hpp>
-
+#include <algorithm>
 #include <charconv>
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <nlohmann/json.hpp>
 #include <sstream>
 
 #include "nova/core/pak.h"
@@ -124,6 +124,20 @@ Result<void> loadProjectFile(const std::filesystem::path& file, RunOptions& opti
     try {
         options.projectName = doc.value("name", options.projectName);
         options.entry = doc.value("entry", options.entry);
+        if (pak::mounted()) {
+            const auto graphics = doc.value("graphics", nlohmann::json::object());
+            const auto pkg = doc.value("package", nlohmann::json::object());
+            if (graphics.contains("modes")) {
+                options.packageModes = graphics.at("modes").get<std::vector<std::string>>();
+                if (options.packageModes.empty())
+                    return makeError(err::APP_2, "empty graphics.modes");
+            }
+            if (pkg.contains("runtime")) {
+                const auto backends = pkg.at("runtime").get<std::vector<std::string>>();
+                options.packageDlss = std::ranges::find(backends, "streamline") != backends.end();
+                options.packageFsr = std::ranges::find(backends, "fsr") != backends.end();
+            }
+        }
         if (doc.contains("window")) {
             const auto& w = doc["window"];
             options.width = w.value("width", options.width);
@@ -389,6 +403,17 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
     }
     if (options.autoshot != 0 && options.frames != 0 && options.frames < options.autoshot) {
         return usage("frames must be >= autoshot");
+    }
+    if (!options.packageModes.empty() &&
+        std::ranges::find(options.packageModes, options.renderMode) == options.packageModes.end()) {
+        return usage("mode=" + options.renderMode + " was not shipped; check graphics.modes");
+    }
+    if (!options.packageDlss && (options.upscaler == UpscalerMode::Dlss || options.frameGeneration > 1 ||
+                                 options.reflex || options.denoiser == "rr")) {
+        return usage("Streamline was not shipped; check package.runtime");
+    }
+    if (!options.packageFsr && options.upscaler == UpscalerMode::Fsr) {
+        return usage("FSR was not shipped; check package.runtime");
     }
     if (options.frameGeneration > 1 && options.reflexExplicit && !options.reflex) {
         return usage("frame generation requires Reflex; remove reflex=off or explicitly disable frame generation");

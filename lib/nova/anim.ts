@@ -291,14 +291,49 @@ export class Animator {
         }
     }
 
+    private readonly markers = new Set<{ clip: AnimationClip; time: number; notify: (crossings: number) => void }>();
+
+    /** Register a clip marker at (0, duration] seconds. Active target layers notify after posing, once per update
+     * with signed crossing count (negative for reverse playback). Returns an unsubscribe function.
+     * @example const stop = animator.onMarker("lift", 0.25, count => console.log(count));
+     */
+    onMarker(clip: string | AnimationClip, seconds: number, notify: (crossings: number) => void): () => void {
+        const c = this.clipOf(clip);
+        if (!Number.isFinite(seconds) || seconds <= 0 || seconds > c.duration || c.skeleton !== this.skeleton) {
+            throw new RangeError("marker must belong to this rig and lie within (0, clip.duration]");
+        }
+        const marker = { clip: c, time: seconds, notify };
+        this.markers.add(marker);
+        return () => { this.markers.delete(marker); };
+    }
+
+    /** World position of a bone-local offset in metres, after the last pose evaluation. Supply the rig's world transform.
+     * @example const tip = animator.socketPosition("hand", root.matrixWorld, new Vector3(0, 0, 1));
+     */
+    socketPosition(node: string | number, world: Matrix4, offset = new Vector3()): [number, number, number] {
+        const point = offset.clone().applyMatrix4(this.boneMatrix(node, scratchMatrix)).applyMatrix4(world);
+        return [point.x, point.y, point.z];
+    }
+
     /** Advances the layers by `dt` seconds and poses the skeleton. */
     update(dt: number): void {
         const step = dt * this.speed;
+        const events: Array<() => void> = [];
         for (const l of this.layers) {
             if (!l.finished) {
+                const previous = l.time;
                 l.time += step * l.speed;
                 const d = l.clip.duration;
                 if (d > 0) {
+                    if (l.targetWeight > 0) for (const marker of this.markers) {
+                        if (marker.clip !== l.clip) continue;
+                        const t = marker.time, end = l.time;
+                        // Include the arriving boundary, not the departing one, even when a step spans multiple loops.
+                        const count = !l.loop ? Number(end >= t) - Number(previous >= t) : end >= previous
+                            ? Math.floor((end - t) / d) - Math.floor((previous - t) / d)
+                            : Math.ceil((end - t) / d) - Math.ceil((previous - t) / d);
+                        if (count) events.push(() => marker.notify(count));
+                    }
                     if (l.loop) { l.time %= d; if (l.time < 0) l.time += d; }
                     else if (l.time >= d) { l.time = d; l.finished = true; this.onFinished?.(l.name); }
                 }
@@ -320,6 +355,7 @@ export class Animator {
         native.animEvaluate(this.instance, layers, ik);
         this.frame++;
         this.modelDirty = true;
+        for (const notify of events) notify();
     }
 
     /** Skin matrices (joint model matrix x inverse bind, 16 floats per joint, column-major) of the last `update`. */
@@ -364,6 +400,7 @@ export class Animator {
     dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
+        this.markers.clear();
         native.animDestroyInstance(this.instance);
     }
 }

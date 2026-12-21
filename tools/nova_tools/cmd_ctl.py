@@ -26,6 +26,8 @@ METHODS = {
     "time.step": "frames=N  advance exactly N simulation frames, then stay paused",
     "time.scale": "value=<0..100>  simulation speed",
     "time.get": "frame, paused, scale",
+    "graphics.get": "last presented renderer settings and workload",
+    "scene.render": "[offset=0] [limit=100]  packed objects, source attributes and material limitations",
     "scene.dump": "[root=<path>] [depth=N]  registered objects as a tree",
     "scene.query": "name=<n> | type=<t> | tag=<t>  find registered objects",
     "param.list": "all registered parameters",

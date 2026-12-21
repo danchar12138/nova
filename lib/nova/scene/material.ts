@@ -178,8 +178,8 @@ export class MeshStandardMaterial extends Material {
 
 /**
  * A two-sided diffuse sheet for leaves. In `reference`, `color` is diffuse reflectance and
- * `diffuseTransmittance` is diffuse transmission. Both are linear RGB fractions. Other modes
- * currently use the inherited opaque shading. Model the leaf with a single layer of triangles.
+ * `diffuseTransmittance` is diffuse transmission. Both are linear RGB fractions. Playable opaque paths share the direct sun and punctual-light law;
+ * area lights and indirect lighting remain approximations. Model the leaf with a single layer of triangles.
  *
  * @example
  * const leaf = new LeafMaterial({

@@ -1,5 +1,25 @@
-import { NovaError, Renderer, nativeService, param, renderConfig } from "nova";
+import { Scene, PerspectiveCamera, Mesh, PlaneGeometry, NovaError, Renderer, nativeService, param, renderConfig } from "nova";
 import { expect, it } from "nova/test";
+
+it("exact graphics > reports submitted frames and retains pixel identity across scene edits", async () => {
+    const renderer = new Renderer({ width: 16, height: 16, present: false, upscaler: "off" });
+    const scene = new Scene(), camera = new PerspectiveCamera(50, 1, 0.01, 10), mesh = new Mesh(new PlaneGeometry(2, 2));
+    camera.position.z = 1;
+    try {
+        expect(renderer.graphicsSnapshot()).toBeNull();
+        scene.add(mesh);
+        renderer.render(scene, camera);
+        expect(renderer.graphicsSnapshot()?.instances).toBe(1);
+        expect(renderer.sceneSnapshot().total).toBe(1);
+        const pending = renderer.inspectPixel(8, 8);
+        scene.remove(mesh);
+        renderer.render(scene, camera);
+        const pixel = await pending;
+        expect(pixel.objectId).toBe(mesh.id);
+        expect(pixel.materialId).toBe(mesh.material.id);
+        expect((await renderer.inspectPixel(8, 8)).kind).toBe("empty");
+    } finally { renderer.dispose(); }
+});
 
 function codeOf(fn: () => void): string {
     try { fn(); } catch (e) { if (e instanceof NovaError) return e.code; throw e; }

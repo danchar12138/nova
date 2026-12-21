@@ -350,6 +350,11 @@ int runProject(const std::vector<std::string>& args) {
     }
     std::unique_ptr<FrameRenderer> renderer = rendererResult.takeValue();
 
+    // Continuous watched sessions (including headless ctl) may repair the script. Batch jobs must fail, even during
+    // holdExit.
+    const bool recoverScript = options.hotReload && !options.packaged && !options.frames && !options.autoshot &&
+                               !options.hasShots && !options.simRun && options.inputFile.empty() &&
+                               (!options.headless || options.ctlEnabled);
     Error scriptStartupError;
     if (hasScript) {
         script::HostConfig hc;
@@ -370,6 +375,7 @@ int runProject(const std::vector<std::string>& args) {
             auto cfg = nlohmann::json::parse(upscaling->configJson(), nullptr, false);
             if (!cfg.is_object()) cfg = nlohmann::json::object();
             cfg["mode"] = options.renderMode;
+            cfg["packageModes"] = options.packageModes;
             cfg["hdrFormat"] = hdrPq ? "pq" : "scrgb";
             cfg["displayPeakNits"] = displayPeakNits;
             cfg["spp"] = options.spp;
@@ -404,7 +410,8 @@ int runProject(const std::vector<std::string>& args) {
         }
         scriptHost = h.takeValue();
         // A watched project can recover after an edit. Non-watching runs return the load error after normal teardown.
-        if (auto loaded = scriptHost->load(); !loaded && !hc.watch) scriptStartupError = loaded.error();
+        if (auto loaded = scriptHost->load(); !loaded && !recoverScript)
+            scriptStartupError = loaded.error();
     }
 
     // ---- control pipe, time control, input replay, shots -----------------------------------------------------------
@@ -701,8 +708,9 @@ int runProject(const std::vector<std::string>& args) {
         auto params = nlohmann::json::parse(req.paramsJson, nullptr, false);
         if (params.is_discarded() || params.is_null()) params = nlohmann::json::object();
         auto bad = [&](const std::string& message) { req.fail(-32602, message, err::CTL_1.str()); };
-        static const char* readOnlyMethods[] = {"screenshot", "capture", "perf.get", "graph.get", "log.tail", "state.hash", "time.get",
-                                                "scene.dump", "scene.query", "param.list", "param.get"};
+        static const char* readOnlyMethods[] = {
+            "screenshot",   "capture",      "perf.get",   "graph.get",   "log.tail",   "state.hash", "time.get",
+            "graphics.get", "scene.render", "scene.dump", "scene.query", "param.list", "param.get"};
         if (ctlReadOnly && std::none_of(std::begin(readOnlyMethods), std::end(readOnlyMethods), [&](const char* r) { return m == r; })) {
             req.fail(-32000, "this build is read-only for ctl (Profile configuration); '" + m + "' needs a Dev or Debug build", err::CTL_1.str());
             return;
@@ -799,8 +807,9 @@ int runProject(const std::vector<std::string>& args) {
             }
             if ((what == "shaders" || what == "all") && gpuLayer) { gpuLayer->reloadAllShaders(); out["reloaded"].push_back("shaders"); }
             req.respond(out.dump());
-        } else if (m == "eval" || m == "scene.dump" || m == "scene.query" || m == "param.list" || m == "param.get" ||
-                   m == "param.set" || m == "graph.get" || m == "state.hash") {
+        } else if (m == "eval" || m == "graphics.get" || m == "scene.render" || m == "scene.dump" ||
+                   m == "scene.query" || m == "param.list" || m == "param.get" || m == "param.set" ||
+                   m == "graph.get" || m == "state.hash") {
             auto r = scriptCtl(m, params.dump());
             if (!r) {
                 req.fail(-32000, r.error().message, r.error().code ? r.error().code->str() : err::CTL_1.str());
@@ -929,6 +938,8 @@ int runProject(const std::vector<std::string>& args) {
                 uint64_t t0 = nowNs();
                 if (sl) sl->marker(render::Streamline::Marker::SimulationStart, loopFrame);
                 scriptHost->tick(dt, simFrame, input::toJson(frameInput));
+                if (scriptHost->faulted() && !recoverScript)
+                    quitRequested = true;
                 if (options.simRun && scriptHost->simFinished()) quitRequested = true;   // nova sim: the game decided the run is over
                 if (stateLog.is_open()) {
                     auto hash = scriptCtl("state.hash", "{}");
@@ -1059,8 +1070,15 @@ int runProject(const std::vector<std::string>& args) {
     for (auto& job : captures) {
         if (!job->done && job->req) job->req->fail(-32000, "the engine exited before the capture finished", err::CTL_1.str());
     }
+    nlohmann::json graphics = nullptr;
     std::string stateHash;
     if (scriptHost && !scriptHost->faulted()) {
+        auto active = scriptHost->eval("JSON.stringify(globalThis.__novaGraphics ?? null)", "graphics.snapshot");
+        if (active) {
+            auto snapshot = nlohmann::json::parse(active.value(), nullptr, false);
+            if (snapshot.is_object())
+                graphics = std::move(snapshot);
+        }
         auto hash = scriptCtl("state.hash", "{}");
         if (hash) {
             auto j = nlohmann::json::parse(hash.value(), nullptr, false);
@@ -1101,6 +1119,7 @@ int runProject(const std::vector<std::string>& args) {
     }
     uint64_t scriptLoads = scriptHost ? scriptHost->loadCount() : 0;
     bool scriptFaulted = scriptHost ? scriptHost->faulted() : false;
+    const auto lastFailure = scriptHost ? scriptHost->lastCallbackFailure() : "null";
     scriptHost.reset();
     renderer.reset();
     const uint64_t commandErrors = gpuLayer ? gpuLayer->commandErrorCount() : 0;
@@ -1133,6 +1152,7 @@ int runProject(const std::vector<std::string>& args) {
         windowClosed ? "true" : "false", scriptLoads, scriptFaulted ? "true" : "false", stateHash, deterministic ? "true" : "false",
         log::jsonEscape(contactPath), replayEventsPlanned, replayEventsQueued, replayChecksPlanned, replayComplete ? "true" : "false",
         checkResults.size(), failedChecks, checkArray.dump(), simJson.empty() ? std::string("null") : simJson);
+    extra += std::format(R"(,"graphics":{},"lastCallbackFailure":{})", graphics.dump(), lastFailure);
     log::shutdown();
     if (graphicsError.code) {
         extra += std::format(",\"error\":\"{}\",\"message\":\"{}\"", graphicsError.code->str(), log::jsonEscape(graphicsError.message));
@@ -1142,6 +1162,13 @@ int runProject(const std::vector<std::string>& args) {
     if (scriptStartupError.code) {
         extra += std::format(",\"error\":\"{}\",\"message\":\"{}\"", scriptStartupError.code->str(),
                              log::jsonEscape(scriptStartupError.message));
+        return printSummary("script-error", 1, extra);
+    }
+    if (scriptFaulted) {
+        const auto callback = nlohmann::json::parse(lastFailure, nullptr, false);
+        const auto code = callback.is_object() ? callback.value("code", err::SCRIPT_3.str()) : err::SCRIPT_3.str();
+        extra += std::format(R"(,"error":"{}","message":"unrecovered script failure; see lastCallbackFailure and log")",
+                             code);
         return printSummary("script-error", 1, extra);
     }
     if (commandErrors > 0) {

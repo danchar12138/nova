@@ -30,7 +30,7 @@ import { RestirDI, type EmissiveMaterial, type RestirSettings } from "./restir";
 import { LightCloud } from "../scene/lightcloud";
 import { CASCADES, CascadedShadows } from "./shadows";
 import { ReferenceTracer } from "./reference";
-import { inspectSceneMaterials, type SceneMaterialSupport } from "./material-support";
+import { inspectMaterialSupport, inspectSceneMaterials, type SceneMaterialSupport } from "./material-support";
 import { SceneAccel, type ReferenceMesh } from "./accel";
 import { GlobalIllumination } from "./ddgi";
 import { DecalSystem } from "./decals";
@@ -285,7 +285,7 @@ export class Renderer {
     private hairTraceReset = false;
     private hairTraceHalf = 0;
     private hasSkin = false;
-    private hasReferenceLeaves = false;
+    private hasLeaves = false;
     private hasReferenceDispersion = false;
     /** Some material of the scene uses the hair / eye shading model (once true, stays true: the resolve variant that has the model's code is kept, no flapping recompiles). */
     private hasHair = false;
@@ -816,6 +816,79 @@ export class Renderer {
     inspectMaterials(scene: Scene): SceneMaterialSupport { return inspectSceneMaterials(scene, this.modeName); }
 
 
+    private lastGraphics: Record<string, unknown> | null = null;
+    private lastDrawables: Mesh[] = [];
+
+    /** Last submitted graph, not GPU completion. Sizes in pixels; frame budget in ms. Null before first render.
+     * @example console.log(renderer.graphicsSnapshot());
+     */
+    graphicsSnapshot(): Record<string, unknown> | null { return this.lastGraphics && { ...this.lastGraphics }; }
+
+    /** Inspect current objects of the last packed mesh list. Attribute presence describes source data, not generated GPU defaults.
+     * @example console.log(renderer.sceneSnapshot(0, 20));
+     */
+    sceneSnapshot(offset = 0, limit = 100): Record<string, unknown> {
+        if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 500) {
+            throw new NovaError("NV-RENDER-0001", "expected nonnegative offset and limit 1..500");
+        }
+        return { total: this.lastDrawables.length, offset, meshes: this.lastDrawables.slice(offset, offset + limit).map((mesh, i) => {
+            const slot = this.slots[offset + i]!, mat = mesh.material;
+            return { id: mesh.id, name: mesh.name, geometry: mesh.geometry.id, attributes: Object.keys(mesh.geometry.attributes),
+                material: inspectMaterialSupport(mat), textures: Object.keys(mat).filter(key => /^(map|.*Map)$/.test(key) && !!Reflect.get(mat, key)),
+                transparent: mat.transparent, alphaTest: mat.alphaTest, castShadow: slot.caster, rayOnly: mesh.rayOnly,
+                rayEligible: this.lastGraphics?.reference === true || slot.traced, instanceStart: slot.start, instances: slot.count };
+        }) };
+    }
+
+    /** Read one opaque visibility winner at integer render pixels (origin top left). Diagnostic full-buffer readback;
+     * excludes forward overlays, UI and post. Returns raw page IDs for virtual geometry. Call after render and keep ticking.
+     * @example renderer.inspectPixel(0, 0).then(console.log);
+     */
+    async inspectPixel(x: number, y: number): Promise<Record<string, unknown>> {
+        const frame = this.frameIndex;
+        if (this.disposed || !this.lastGraphics || this.lastGraphics.reference || this.modeName !== this.lastGraphics.mode ||
+            this.renderWidth !== this.lastGraphics.renderWidth || this.renderHeight !== this.lastGraphics.renderHeight) {
+            throw new NovaError("NV-RENDER-0001", "inspectPixel needs a current raster, hybrid or pt visibility buffer");
+        }
+        if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || x < 0 || y < 0 || x >= this.renderWidth || y >= this.renderHeight) {
+            throw new RangeError("pixel outside render resolution");
+        }
+        // Snapshot before awaiting: refills, disposals and new frames can all change the mapping during the copy.
+        const ranges = this.lastDrawables.map((mesh, i) => ({ start: this.slots[i]!.start, count: this.slots[i]!.count,
+            objectId: mesh.id, materialId: mesh.material.id, geometryId: mesh.geometry.id }));
+        const image = await this.visibility.read();
+        const view = new DataView(image.data, y * image.rowPitch + x * 8, 8);
+        const tag = view.getUint32(0, true), triangle = view.getUint32(4, true);
+        if (!tag) return { frame, kind: "empty" };
+        if (tag & 0x80000000) return { frame, kind: "virtual", tag, triangle };
+        const range = ranges.find(r => tag - 1 >= r.start && tag - 1 < r.start + r.count);
+        if (!range) throw new NovaError("NV-RENDER-0001", "visibility index not present in submitted instances");
+        return { frame, kind: "mesh", triangle, instance: tag - 1 - range.start, ...range };
+    }
+
+    private publishGraphics(): void {
+        const reference = this.modeName === "reference";
+        const vendor = this.upscalerName === "dlss" || this.upscalerName === "fsr";
+        this.lastGraphics = { ...this.info, requestedMode: renderConfig.mode, mode: this.modeName, packageModes: renderConfig.packageModes,
+            upscaler: reference || this.lookData ? "off" : vendor ? this.upscalerName : this.temporal ? "taa" : this.upscaling ? "spatial" : "off",
+            denoiser: this.hybridLike ? (this.rayReconstruction ? "rr" : "nrd") : null,
+            requestedPreset: renderConfig.preset, debugView: this.debugView, exposureScale: this.exposureScale,
+            quality: this.qualityName, renderScale: this.scale, frameBudgetMs: this.frameBudget,
+            width: this.width, height: this.height, renderWidth: this.renderWidth, renderHeight: this.renderHeight,
+            rayTracingSupported: SceneAccel.supported, reference, rayTracedShadows: reference ? null : this.sunRayActive,
+            rayTracedReflections: reference ? null : this.reflectionsActive, rayTracedGi: reference ? null : this.rtGiActive,
+            restir: !reference && this.restirDI.ran, ssr: !reference && this.ssrActive,
+            volumetricFog: reference || this.lookData ? null : !!this.fogState?.enabled,
+            rayTracedFog: reference || this.lookData ? null : this.fogRayActive,
+            fogSunRays: reference || this.lookData ? null : this.fogRayActive && this.fogSunRt && !!(this.fogState?.reference || this.fogState?.rayTracedSun),
+            fogLocalRays: reference || this.lookData ? null : this.fogRayActive && !!this.fogState?.localShadows };
+        if (this.presenting) {
+            const host = globalThis as { __novaGraphics?: Record<string, unknown>; __novaPresented?: Renderer };
+            host.__novaGraphics = this.lastGraphics;
+            host.__novaPresented = this;
+        }
+    }
+
     /**
      * See {@link RenderMode}. The reference renders at output resolution without upscaling or temporal anti-aliasing.
      * Leaving it discards the accumulated samples and GPU resources, not the settings on {@link reference}.
@@ -824,9 +897,11 @@ export class Renderer {
      * renderer.mode = "reference";
      * renderer.reference.spp = 1024;   // collect 1024 samples per pixel, then hold the image
      */
-
     get mode(): RenderMode { return this.modeName; }
     set mode(value: RenderMode) {
+        if (renderConfig.packageModes.length && !renderConfig.packageModes.includes(value)) {
+            throw new NovaError("NV-RENDER-0001", `mode=${value} was not shipped; check graphics.modes`);
+        }
         if (value === this.modeName) return;
         if ((value === "hybrid" || value === "pt") && !SceneAccel.supported) {
             throw new NovaError("NV-RENDER-0001", `renderer.mode = "${value}" needs a GPU with DXR 1.1 ray queries; this one has none (run nova doctor)`);
@@ -970,6 +1045,7 @@ export class Renderer {
         this.graph.execute();
         this.frameIndex++;
         this.info.frame = this.frameIndex;
+        this.publishGraphics();
     }
 
     dispose(): void {
@@ -977,7 +1053,9 @@ export class Renderer {
         this.disposed = true;
         this.stopParams?.();
         this.stopParams = null;
-        const host = globalThis as { __novaRenderer?: Renderer };
+        this.lastDrawables = [];
+        const host = globalThis as { __novaRenderer?: Renderer; __novaPresented?: Renderer };
+        if (host.__novaPresented === this) delete host.__novaPresented;
         if (host.__novaRenderer === this) delete host.__novaRenderer;
         this.setAnimationLoop(null);
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
@@ -1191,7 +1269,7 @@ export class Renderer {
             if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
         }
         this.hasReferenceDispersion = reference && materials.some((m) => m instanceof MeshPhysicalMaterial && m.transmission > 0 && m.dispersion > 0 && m.ior > 1);
-        this.hasReferenceLeaves = reference && materials.some((m) => m instanceof LeafMaterial);
+        this.hasLeaves = materials.some((m) => m instanceof LeafMaterial);
         this.hasSkin = materials.some((m) => (m as { shadingModel?: string }).shadingModel === "skin" && ((m as { subsurfaceWeight?: number }).subsurfaceWeight ?? 0) > 0);
         for (const m of materials) {
             const model = (m as { shadingModel?: string }).shadingModel;
@@ -1625,6 +1703,7 @@ export class Renderer {
             this.trackPathState(lightFloats, lightCount, camera.projectionMatrix.elements);
         }
 
+        this.lastDrawables = drawables;
         this.info.drawCalls = this.instanceCount;
         this.info.triangles = triangles;
         this.info.instances = this.instanceCount;
@@ -1867,7 +1946,6 @@ export class Renderer {
         this.updateAccel();
         const defines = this.detailDefines();
         if (this.hasReferenceDispersion) defines.push("NOVA_REFERENCE_DISPERSION");
-        if (this.hasReferenceLeaves) defines.push("NOVA_REFERENCE_LEAVES");
         if (this.glassSeen) defines.push("NOVA_REFERENCE_REFRACTIVE_MEDIA");
         this.reference.render(this.accel, this.referenceKey, {
             frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
@@ -1999,6 +2077,7 @@ export class Renderer {
 
     private detailDefines(): string[] {
         const features: string[] = [...BUILTIN_MATERIAL_DEFINES, ...this.rayDefines];
+        if (this.hasLeaves) features.push("NOVA_REFERENCE_LEAVES");
         if (this.resources.hasSurfaceDetail) features.push("NOVA_SURFACE_DETAIL");
         if (this.resources.hasAntiTile) features.push("NOVA_ANTITILE");
         if (this.instanceTintSeen) features.push("NOVA_INSTANCE_TINT");

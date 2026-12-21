@@ -11,7 +11,8 @@ import { PostEffect, type PostContext } from "../render/post";
 const N = 256;
 const CAUSTIC_DEPTHS = 8;
 const CAUSTIC_CELL = 0.5;
-const PARAM_FLOATS = 24;
+const MAX_IMPULSES = 16;
+const PARAM_FLOATS = 24 + MAX_IMPULSES * 8;
 
 interface Cascade {
     h0: GpuTexture;
@@ -71,6 +72,29 @@ export class Ocean extends PostEffect {
     /** Wave animation speed multiplier. */
     timeScale = 1;
 
+    private impulses: number[][] = [];
+    /** Add a radial wave to the visible height and normal field. World x/z, amplitude and width in metres, speed in m/s,
+     * lifetime in wave seconds. Keeps the most recent 16 impulses. Does not change physics or photon caustics.
+     * @example ocean.disturb(0, 1, 0.04, 0.3, 1.5, 2);
+     */
+    disturb(x: number, z: number, amplitude: number, width: number, speed: number, lifetime: number): void {
+        if (![x, z, amplitude, width, speed, lifetime].every(Number.isFinite) || width <= 0 || speed < 0 || lifetime <= 0) {
+            throw new RangeError("invalid ocean disturbance");
+        }
+        this.impulses.push([x, z, amplitude, this.clock, width, speed, lifetime, 0]);
+        if (this.impulses.length > MAX_IMPULSES) this.impulses.shift();
+    }
+
+    /** Unitless smooth wetness mask at world elevation y, between sea level and dryHeight metres above it.
+     * The project chooses receivers and material response. This samples mean water level, not the FFT surface.
+     * @example const wet = ocean.wetnessAt(ground.position.y, 0.2);
+     */
+    wetnessAt(y: number, dryHeight: number): number {
+        if (!Number.isFinite(y) || !Number.isFinite(dryHeight) || dryHeight <= 0) throw new RangeError("invalid shoreline height");
+        const t = Math.min(1, Math.max(0, (y - this.seaLevel) / dryHeight));
+        return 1 - t * t * (3 - 2 * t);
+    }
+
     private cascades: Cascade[] = [];
     private params: GpuBuffer | null = null;
     private causticMap: GpuTexture | null = null;
@@ -87,7 +111,7 @@ export class Ocean extends PostEffect {
     private pipe(file: string, entry: string, trace = false, rayDefines: readonly string[] = []): ComputePipeline {
         const key = `${file}:${entry}:${trace}:${rayDefines.join("+")}`;
         let p = this.pipes.get(key);
-        if (!p) { p = createComputePipeline({ file, entry, name: `nova ${file.replace("nova/", "").replace(".slang", "")} ${entry}`, ...(trace ? { defines: [...BUILTIN_MATERIAL_DEFINES, ...rayDefines, "NOVA_OCEAN_SHADOWS"] } : {}) }); this.pipes.set(key, p); }
+        if (!p) { p = createComputePipeline({ file, entry, name: `nova ${file.replace("nova/", "").replace(".slang", "")} ${entry}`, defines: trace ? [...BUILTIN_MATERIAL_DEFINES, ...rayDefines, "NOVA_OCEAN_SHADOWS"] : [...rayDefines] }); this.pipes.set(key, p); }
         return p;
     }
 
@@ -173,6 +197,11 @@ export class Ocean extends PostEffect {
         s.set([ctx.focal[0], ctx.focal[1], CAUSTIC_CELL, this.clock], 12);
         s.set([this.shoreFoamDepth, this.shallowDepth, this.caustics, this.causticsScale], 16);
         s.set([this.glintRoughness, this.underwaterVisibility, this.maxDistance, this.foamBrightness], 20);
+        if (this.impulses.length) {
+            this.impulses = this.impulses.filter(v => this.clock - v[3]! < v[6]!);
+            s.fill(0, 24);
+            this.impulses.forEach((v, i) => s.set(v, 24 + i * 8));
+        }
         this.params!.write(s);
         if (receivers) {
             this.pipe("nova/ocean_render.slang", "receivers", true, rays?.rayDefines).dispatchThreads({
@@ -181,7 +210,9 @@ export class Ocean extends PostEffect {
             }, [input.width, input.height]);
         }
         const output = ctx.acquire(input.width, input.height);
-        this.pipe("nova/ocean_render.slang", "main", shadeReceivers, rays?.rayDefines).dispatchThreads({
+        const ripple = this.impulses.length > 0;
+        const defines = ripple ? [...(rays?.rayDefines ?? []), "NOVA_OCEAN_IMPULSES"] : rays?.rayDefines;
+        this.pipe("nova/ocean_render.slang", "main", shadeReceivers, defines).dispatchThreads({
             ...(shadeReceivers ? { scene: this.causticScene! } : {}),
             frame: ctx.frameBuffer, ocean: this.params!, disp0: c0.disp, disp1: c1.disp, slope0: c0.slope, slope1: c1.slope, linearDepth: ctx.linearDepth(),
             causticMap: this.causticMap!, input, output: output.uav, exposureState: ctx.exposure, env: ctx.env, samp: this.sampler!, size: [input.width, input.height],

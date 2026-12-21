@@ -55,7 +55,7 @@ def verify(output, config="dev"):
         if version.get("version") != source_version():
             raise ValueError("source and binary versions differ")
         result.update(binary_sha256=file_digest(binary), source_sha256=source_hashes())
-        with tempfile.TemporaryDirectory(prefix="nova-startup-probe-") as td:
+        with tempfile.TemporaryDirectory(prefix="nova 运行 🌱-") as td:
             project = Path(td)
             spec = dict(name="StartupProbe", entry="main.ts", window=dict(width=32, height=32))
             (project / "nova.json").write_text(json.dumps(spec), encoding="utf8")
@@ -70,6 +70,20 @@ def verify(output, config="dev"):
                     (output / (name + ".stderr.txt")).write_text(stderr, encoding="utf8")
                     result["checks"].append(dict(name=name, exit=code, engine=summary, seconds=time.monotonic()-started))
                     check_failure(code, summary, stderr, error, diagnostic, require_audit)
+            entry = project / "帧 回调.ts"
+            for hot, stage, source in [(0, "frame callback", 'import {onFrame} from "nova"; onFrame(() => {throw Error("FRAME");});'),
+                                       (1, "timer callback", 'setTimeout(() => {throw Error("TIMER");}, 0);'),
+                                       (0, "promise", 'Promise.reject(Error("ASYNC"));')]:
+                main.write_text('import "./帧 回调";', encoding="utf8")
+                entry.write_text(source, encoding="utf8")
+                code, summary, stderr = run_engine(project, ["headless=1", f"hot={hot}", "frames=4", validation], config=config, timeout=60)
+                result["checks"].append(dict(name=stage, exit=code, engine=summary))
+                callback = (summary or {}).get("lastCallbackFailure") or {}
+                if (code != 1 or summary["result"] != "script-error" or not summary["script"]["faulted"] or
+                        callback.get("stage") != stage or callback.get("code") != summary.get("error") or
+                        (stage == "frame callback" and "帧 回调.ts" not in callback.get("location", ""))):
+                    raise ValueError("missing callback failure: " + stage)
+                check_audit(summary, require_audit)
             main.write_text('import "nova/app"; globalThis.__startupProbe = 41;\n', encoding="utf8")
             code, summary, stderr = run_engine(project, ["headless=1", "hot=0", "frames=2", validation], config=config)
             result["checks"].append(dict(name="repaired-entry", exit=code, engine=summary))

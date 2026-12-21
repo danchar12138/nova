@@ -18,6 +18,7 @@ struct OceanParams
     float4 view;     // focal x, focal y, caustic texel size (m), time (s)
     float4 shore;    // shore foam depth (m), shallow flatten depth (m), caustics strength, caustics scale (1/m)
     float4 misc;     // sun glint roughness, underwater visibility cap (m), max distance (m), foam brightness
+    float4 impulses[32]; // pairs of (xz, amplitude, start) and (width, speed, lifetime, reserved)
 };
 
 struct Params
@@ -43,6 +44,27 @@ struct Params
 ConstantBuffer<Params> p : register(b0);
 
 static const float kOceanPi = 3.14159265358979;
+
+#ifdef NOVA_OCEAN_IMPULSES
+// Height and its analytic gradient from the same moving Gaussian ring.
+float3 rippleAt(OceanParams o, float2 xz)
+{
+    float3 sum = float3(0, 0, 0);
+    [loop] for (int i = 0; i < 16; ++i)
+    {
+        float4 a = o.impulses[2 * i], b = o.impulses[2 * i + 1];
+        float age = o.view.w - a.w;
+        if (b.z <= 0.0) break;
+        if (age < 0.0 || age >= b.z) continue;
+        float2 delta = xz - a.xy;
+        float r = length(delta);
+        float x = (r - b.y * age) / b.x;
+        float h = a.z * exp(-x * x) * (1.0 - age / b.z);
+        sum += float3(h, delta * (-2.0 * x * h / (b.x * max(r, 1e-5))));
+    }
+    return sum;
+}
+#endif
 
 float3 displacementAt(OceanParams o, float2 xz, float lod)
 {
@@ -275,11 +297,18 @@ void main(uint3 id : SV_DispatchThreadID)
             for (int j = 0; j < 2; j++)
                 q = P.xz - displacementAt(o, q, lod).xz;
             float h = displacementAt(o, q, lod).y;
+#ifdef NOVA_OCEAN_IMPULSES
+            float3 ripple = rippleAt(o, P.xz);
+            h += ripple.x;
+#endif
             float tNew = (sea + h - origin.y) / d.y;
             t = (it < 3) ? tNew : t;
             if (it == 3)
             {
                 float4 sf = slopeFoamAt(o, q, lod);
+#ifdef NOVA_OCEAN_IMPULSES
+                sf.xy += ripple.yz;
+#endif
                 N = normalize(float3(-sf.x, 1.0, -sf.y));
                 foam = sf.z;
                 P = origin + d * t;

@@ -48,6 +48,37 @@ class PackageVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "last input"):
             pkg.verification_inputs(self.project, ["tests/press.json"])
 
+    def test_graphics_declaration_is_strict_and_empty_runtime_removes_vendor_dlls(self):
+        for modes in [[], ["raster", "raster"], ["pt"], "pt", ["raster", {}]]:
+            with self.assertRaises(ValueError):
+                pkg.graphics_config({"graphics": {"modes": modes}})
+        with self.assertRaises(ValueError):
+            pkg.graphics_config({"package": {"runtime": ["unknown"]}})
+        with patch.object(pkg, "SHIPPING_BIN", Path(self.report["out"])):
+            for dll in ("sl.common", "nvngx_dlss", "amd_fidelityfx_loader", "v8"):
+                (pkg.SHIPPING_BIN / (dll + ".dll")).touch()
+            self.assertEqual([p.name for p, _ in pkg.runtime_files([])], ["v8.dll"])
+            self.assertEqual(len(pkg.runtime_files()), 4)
+
+    def test_modes_record_separately_and_reject_substitution_in_clean_copy(self):
+        spec = {"graphics": {"modes": ["pt", "hybrid", "raster"]}, "render": {"mode": "pt"},
+                "package": {"record": [["input=tests/press.json"]]}}
+        def launch(exe, args, **kwargs):
+            mode = next((arg[5:] for arg in args if arg.startswith("mode=")), "pt")
+            return 0, {"graphics": {"mode": mode}, "replay": self.receipt}, "", ""
+        with patch.object(pkg, "run_exe", side_effect=launch):
+            _, _, report = pkg.record_runs(self.project, spec, self.project, 3)
+        self.assertEqual([r["args"] for r in report["runs"]], [[], ["input=tests/press.json"], ["mode=hybrid"], ["mode=raster"]])
+        def substituted(*args, **kwargs):
+            rc, result, out, err = self.launch(*args, **kwargs)
+            result["graphics"] = {"mode": "pt"}
+            return rc, result, out, err
+        with patch.object(pkg, "run_exe", side_effect=substituted):
+            result = pkg.verify(self.report, spec)
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["modes"]["pt"]["ok"])
+        self.assertFalse(result["modes"]["hybrid"]["ok"])
+
     def test_zero_exit_partial_recording_is_not_success(self):
         for change in [dict(complete=False), dict(protocol=True), dict(checks=0), dict(events_queued=False),
                        dict(results=[]), dict(failed=1), dict(events_planned=2)]:

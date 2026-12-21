@@ -141,15 +141,21 @@ def project_files(project, extra_exclude, *, exclude=()):
     return files
 
 
-def runtime_files():
+def runtime_files(runtime=None):
     """(source, relative target) of every runtime file of the Shipping build that a player needs."""
+    runtime = set(("streamline", "fsr") if runtime is None else runtime)
+    excluded = set(RUNTIME_EXCLUDE)
+    if "streamline" not in runtime:
+        excluded.update(("nvngx", "sl."))
+    if "fsr" not in runtime:
+        excluded.add("amd_fidelityfx")
     items = []
     for path in sorted(SHIPPING_BIN.rglob("*")):
         if path.is_dir():
             continue
         rel = path.relative_to(SHIPPING_BIN)
         lower = rel.as_posix().lower()
-        if any(lower.startswith(prefix) or ("/" + prefix) in lower for prefix in RUNTIME_EXCLUDE):
+        if any(lower.startswith(prefix) or ("/" + prefix) in lower for prefix in excluded):
             continue
         if path.suffix.lower() in (".pdb", ".ilk", ".exp", ".lib", ".exe") or path.suffix.lower() == ".txt":
             continue
@@ -180,6 +186,23 @@ def third_party_notice(name):
     return "\n".join(lines)
 
 
+def graphics_config(spec):
+    if not isinstance(spec, dict):
+        raise ValueError("nova.json must contain a JSON object")
+    graphics, pkg, render = (spec.get(k, {}) for k in ("graphics", "package", "render"))
+    if not all(isinstance(section, dict) for section in (graphics, pkg, render)):
+        raise ValueError("graphics, package and render must be objects")
+    modes = graphics.get("modes", [])
+    default = render.get("mode", "raster")
+    if (not isinstance(modes, list) or any(m not in ("raster", "hybrid", "pt", "reference") for m in modes)
+            or len(set(modes)) != len(modes) or ("modes" in graphics and default not in modes)):
+        raise ValueError("graphics.modes must be unique raster/hybrid/pt/reference entries including render.mode (default raster)")
+    runtime = pkg.get("runtime", ["streamline", "fsr"])
+    if (not isinstance(runtime, list) or any(r not in ("streamline", "fsr") for r in runtime) or len(set(runtime)) != len(runtime)):
+        raise ValueError("package.runtime must list unique streamline and/or fsr entries")
+    return {"modes": modes, "default": default, "runtime": runtime}
+
+
 def record_runs(project, spec, stage, frames):
     """Runs the game from source with the Shipping executable: fills stage/rec/shadercache and stage/bakes.txt."""
     exe = SHIPPING_BIN / "nova.exe"
@@ -188,6 +211,10 @@ def record_runs(project, spec, stage, frames):
     bakes = stage / "bakes.txt"
     bakes.unlink(missing_ok=True)
     sets = [[]] + [list(s) for s in (spec.get("package", {}).get("record") or [])]
+    config = graphics_config(spec)
+    for mode in config["modes"]:
+        if mode != config["default"] and ["mode=" + mode] not in sets:
+            sets.append(["mode=" + mode])
     golden = spec.get("golden")
     if golden:
         sets.append(["headless=1"] + list(golden.get("args", [])))
@@ -202,6 +229,11 @@ def record_runs(project, spec, stage, frames):
         if rc != 0:
             raise RuntimeError(f"recording run {' '.join(extra) or '(default)'} failed (exit {rc}): {(err or out)[-1500:]}")
         row = {"args": extra, "seconds": round(time.time() - started, 1)}
+        if config["modes"]:
+            expected = next((arg[5:] for arg in reversed(extra) if arg.startswith("mode=")), config["default"])
+            row["graphics"] = (result or {}).get("graphics")
+            if expected not in config["modes"] or (row["graphics"] or {}).get("mode") != expected:
+                raise RuntimeError(f"graphics.modes: expected {expected} during recording; got {row['graphics']}")
         if any(arg.startswith("input=") for arg in extra):
             row["replay"] = checked_dispatch(result or {})
             if row["replay"] is None or row["replay"]["failed"]:
@@ -313,12 +345,16 @@ def package_inventory(root):
 def package(opts):
     project = opts["project"]
     spec = json.loads((project / "nova.json").read_text(encoding="utf-8"))
+    config = graphics_config(spec)
     out, name = destination(opts, spec)
     pkg = spec.get("package", {})
+    runtime = config["runtime"]
+    if config["modes"]:
+        opts["verify"] = True
     stage = project / ".nova" / "package-stage"
     stage.mkdir(parents=True, exist_ok=True)
     started = time.time()
-    report = {"name": name, "project": str(project), "out": str(out)}
+    report = {"name": name, "project": str(project), "out": str(out), "graphics": config}
 
     if not (SHIPPING_BIN / "nova.exe").exists():
         from . import cmd_build
@@ -327,11 +363,12 @@ def package(opts):
         if code != 0:
             raise RuntimeError("the Shipping build failed: " + details.get("log_tail", ""))
 
-    if opts.get("trial_delivery"):
+    if opts.get("trial_delivery") or config["modes"] or "runtime" in pkg:
         from .version import source_version
         version = json.loads(subprocess.check_output([str(SHIPPING_BIN / "nova.exe"), "version"], timeout=15))
         if version.get("version") != source_version() or version.get("config") != "shipping":
-            raise ValueError("rebuild Shipping for this trial version: nova build --config shipping")
+            raise ValueError("rebuild Shipping for this version: nova build --config shipping")
+    if opts.get("trial_delivery"):
         # Record the delivery input as well as the project's own sets, without changing nova.json.
         runs = list(pkg.get("record") or [])
         extra = ["input=" + opts["delivery_replay"]]
@@ -374,7 +411,7 @@ def package(opts):
     if out.exists():
         shutil.rmtree(out)
     (out / "data").mkdir(parents=True)
-    for source, rel in runtime_files():
+    for source, rel in runtime_files(runtime):
         target = out / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
@@ -494,7 +531,7 @@ def verify_run(report, args, suffix, probe=None, *, evidence, manifest):
         compilers = [p.name for p in target.rglob("*") if p.is_file() and p.suffix.lower() == ".dll"
                      and p.name.lower().startswith(("slang", "dxcompiler", "dxil."))]
         dispatch = checked_dispatch(result)
-        row = {"exit": rc, "seconds": round(time.time() - started, 1), "frames": result.get("frames"),
+        row = {"graphics": result.get("graphics"), "exit": rc, "seconds": round(time.time() - started, 1), "frames": result.get("frames"),
                "slang_free": not any(p.lower().startswith("slang") for p in compilers), "compiler_dlls": sorted(compilers),
                "compiled_pipelines": text.count("(compiled)"), "warm_up": "shader warm-up finished" in text,
                "errors": text.count('"lvl":"error"') + text.count('"lvl":"fatal"'), "shot": str(shot) if captured else "",
@@ -558,6 +595,20 @@ def verify(report, spec, probes=()):
             results.update(flip_mean=mean, flip_limit=limit, ok=results["ok"] and mean <= limit)
         except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
             results.update(flip_error=str(exc), ok=False)
+    config = graphics_config(spec)
+    modes = config["modes"]
+    if modes:
+        variants = {}
+        for mode in modes:
+            # The unmodified smoke run already exercises the default. Keep an independent row (no self-reference).
+            if mode == config["default"] and not golden.get("args"):
+                row = dict(results)
+            else:
+                row = run(["seed=1", f"autoshot={frame}", "mode=" + mode], "mode-" + mode)
+            if (row.get("graphics") or {}).get("mode") != mode:
+                row.update(ok=False, mode_error="expected presented mode=" + mode)
+            variants[mode] = row
+        results.update(modes=variants, ok=results["ok"] and all(row["ok"] for row in variants.values()))
     if probes:
         results["smoke_ok"] = results["ok"]
         results["replays"] = [run([], f"replay-{i}", probe) for i, probe in enumerate(probes, 1)]

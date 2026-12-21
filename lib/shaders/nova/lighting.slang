@@ -41,6 +41,26 @@ float3 hairEnvironment(EnvData env, BsdfInputs b)
     return sum * (0.15 * (2.0 * kPi / 12.0));
 }
 
+// The visible face and the lit face may differ. The shadow ray must start on the lit side.
+float3 sunOffsetNormal(Surface s, float3 l)
+{
+#ifdef NOVA_REFERENCE_LEAVES
+    if (s.model == kModelLeaf && dot(s.geometricNormal, l) < 0.0)
+        return -s.geometricNormal;
+#endif
+    return s.geometricNormal;
+}
+
+#ifdef NOVA_REFERENCE_LEAVES
+float3 leafDirect(Surface s, float3 l, float3 irradiance)
+{
+    float cosine = dot(l, s.geometricNormal);
+    float3 r = saturate(s.baseColor);
+    float3 t = min(saturate(s.modelParams.rgb), 1.0 - r);
+    return (cosine >= 0.0 ? r : t) * irradiance * (abs(cosine) / kPi);
+}
+#endif
+
 /// Radiance (before exposure) leaving `position` toward the camera. `receiveShadow` enables sun visibility; resolve gates the local shadow set separately. `reflection` is the ray traced
 /// incoming radiance along the reflection direction (rgb) with its weight (a); weight 0 uses the environment, probes and ambient occlusion instead.
 float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShadow, uint2 pixel, FrameData f, LightingResources r, float4 reflection, LocalShadowSet lightShadow, float sunRay)
@@ -60,14 +80,19 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
         else if (receiveShadow)
         {
             ShadowData sd = r.shadow[0];
-            visibility = sunShadow(sd, position, s.geometricNormal, -mul(f.view, float4(position, 1.0)).z, float2(pixel), f.frameIndex, f.sunDirection.w);
+            visibility = sunShadow(sd, position, sunOffsetNormal(s, f.sunDirection.xyz), -mul(f.view, float4(position, 1.0)).z, float2(pixel), f.frameIndex, f.sunDirection.w);
             if (visibility > 0.0 && sd.extra.x > 0.0 && env.linearDepth != kInvalid)
             {
                 Texture2D<float> linearDepth = DescriptorHandle<Texture2D<float>>(uint2(env.linearDepth, 0));
-                visibility *= contactShadow(linearDepth, f, position, s.geometricNormal, f.sunDirection.xyz, sd.extra.x, sd.extra.y, float2(pixel));
+                visibility *= contactShadow(linearDepth, f, position, sunOffsetNormal(s, f.sunDirection.xyz), f.sunDirection.xyz, sd.extra.x, sd.extra.y, float2(pixel));
             }
         }
-        color += evalDirect(b, f.sunDirection.xyz, f.sunRadiance.rgb) * visibility;
+#ifdef NOVA_REFERENCE_LEAVES
+        if (s.model == kModelLeaf)
+            color += leafDirect(s, f.sunDirection.xyz, f.sunRadiance.rgb) * visibility;
+        else
+#endif
+            color += evalDirect(b, f.sunDirection.xyz, f.sunRadiance.rgb) * visibility;
     }
     // Local lights.
 #ifndef NOVA_NO_LOCAL_LIGHTS
@@ -106,6 +131,10 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
         {
             if (light.type != 2 && light.radius > 0.0)
                 color += evalSphereLight(b, position, light.position, light.radius, light.color * atten);
+#ifdef NOVA_REFERENCE_LEAVES
+            else if (s.model == kModelLeaf)
+                color += leafDirect(s, l, light.color * atten);
+#endif
             else
                 color += evalDirect(b, l, light.color * atten);
         }
@@ -194,10 +223,17 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
         else if (receiveShadow)
         {
             ShadowData sd = r.shadow[0];
-            visibility = sunShadow(sd, position, s.geometricNormal, -mul(f.view, float4(position, 1.0)).z, float2(pixel), f.frameIndex, f.sunDirection.w);
+            visibility = sunShadow(sd, position, sunOffsetNormal(s, f.sunDirection.xyz), -mul(f.view, float4(position, 1.0)).z, float2(pixel), f.frameIndex, f.sunDirection.w);
         }
         float3 d, sp;
         evalDirectSplit(b, f.sunDirection.xyz, f.sunRadiance.rgb, d, sp);
+#ifdef NOVA_REFERENCE_LEAVES
+        if (s.model == kModelLeaf)
+        {
+            crispLights += leafDirect(s, f.sunDirection.xyz, f.sunRadiance.rgb) * visibility;
+            d = sp = float3(0, 0, 0);
+        }
+#endif
         if (receiveShadow && sunRay >= 0.0)
         {
             crispLights += (d + sp) * visibility;   // traced sun: a hard shadow edge (the disc is 0.5 degrees wide), not worth denoising
@@ -257,6 +293,13 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
                     {
                         float3 d, sp;
                         evalDirectSplit(b, l, light.color * atten, d, sp);
+#ifdef NOVA_REFERENCE_LEAVES
+                        if (s.model == kModelLeaf)
+                        {
+                            d = leafDirect(s, l, light.color * atten);
+                            sp = float3(0, 0, 0);
+                        }
+#endif
                         total = d + sp;
                         spec = sp;
                     }

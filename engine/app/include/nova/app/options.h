@@ -45,6 +45,9 @@ struct RunOptions {
     double paperWhiteNits = 0;           // paper-white=N and peak-nits=N: HDR output luminances in nits, override nova.json render.paperWhiteNits / peakNits (0: not set)
     double peakNits = 0;
     std::string giMode;                  // gi=on|off: switches the dynamic global illumination (empty: the project decides)
+    std::vector<std::string> packageModes;
+    bool packageDlss = true;
+    bool packageFsr = true;
     std::string renderMode = "raster";   // raster | reference | pt | hybrid (mode=); the renderer in lib/nova/render decides what it supports
     uint32_t spp = 0;                    // spp=N: samples per pixel the reference renderer converges to (0 = keep accumulating)
     std::string view;                    // view=<name>: a camera position defined by the project (renderConfig.view); benchmark scenes define a, b, c

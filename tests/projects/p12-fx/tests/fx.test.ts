@@ -1,6 +1,6 @@
 // CPU side of the P12 environment systems: Voronoi fracture, terrain height and chunk selection, vegetation placement.
 import { createSpecies, legacySpecies, legacyStyle } from "../../../fixtures/vegetation";
-import { Destructible, MeshStandardMaterial, Object3D, PerspectiveCamera, Physics, Terrain, Vegetation, Mesh, voronoiFracture } from "nova";
+import { InstancedMesh, Destructible, MeshStandardMaterial, Object3D, PerspectiveCamera, Physics, Terrain, Vegetation, Mesh, voronoiFracture } from "nova";
 import { describe, expect, it } from "nova/test";
 
 describe("fx", () => {
@@ -65,9 +65,20 @@ describe("fx", () => {
         const flat = { height: { size: 100 }, heightAt: () => 0, normalAt: (): [number, number, number] => [0, 1, 0] };
         const camera = new PerspectiveCamera(60, 1, 0.5, 500);
         camera.position.set(0, 2, 10);
-        const v = new Vegetation({ ...legacyStyle(), terrain: flat, species: [createSpecies("broadleaf", { probability: 0 })], plants: [{ species: "broadleaf", x: 3, z: -4, scale: 1.2 }, { species: "broadleaf", x: -2, z: -6 }] });
+        const v = new Vegetation({ ...legacyStyle(), variation: false, terrain: flat, species: [createSpecies("broadleaf", { probability: 0 })], plants: [{ species: "broadleaf", x: 3, z: -4, scale: 1.2 }, { species: "broadleaf", x: -2, z: -6 }] });
         v.prewarm(camera);
         expect(v.instanceCount).toBe(2);
+        const parts = v.children.filter((m): m is InstancedMesh => m instanceof InstancedMesh && m.count === 2);
+        const drawn = parts.find(m => !m.rayOnly)!, proxy = parts.find(m => m.rayOnly)!;
+        const initial = Array.from(proxy.instanceMatrix.slice(0, 32));
+        expect(initial).toEqual(Array.from(drawn.instanceMatrix.slice(0, 32)));
+        v.update(camera, 2);
+        expect(JSON.stringify(initial) !== JSON.stringify(Array.from(proxy.instanceMatrix.slice(0, 32)))).toBe(true);
+        expect(Array.from(proxy.instanceMatrix.slice(0, 32))).toEqual(Array.from(drawn.instanceMatrix.slice(0, 32)));
+        v.wind.speed = 0;
+        v.update(camera, 3);
+        expect(proxy.instanceMatrix[4]).toBe(0);
+        expect(drawn.instanceMatrix[4]).toBe(0);
     });
 
     it("a destructible breaks the same way for the same seed (no Math.random)", () => {
