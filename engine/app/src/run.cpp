@@ -399,6 +399,7 @@ int runProject(const std::vector<std::string>& args) {
         hc.exposeGc = true;
 #endif
         script::HostServices services;
+        services.window = window.get();
         services.gpu = gpuLayer.get();
         services.projectDir = options.project;
         services.engineDir = engineRoot;  // packaged: the executable directory (models of the engine repository are baked into the archive under "@engine/")
@@ -620,6 +621,16 @@ int runProject(const std::vector<std::string>& args) {
                 // The OS's own count of presented frames: independent of what Streamline reports.
                 j["os_present_fps"] = static_cast<double>(presentLast - presentFirst) / (static_cast<double>(rateLastNs - rateStartNs) / 1.0e9);
             }
+        }
+        if (window) {
+            const auto state = window->state();
+            j["window"] = {{"width", state.width},
+                           {"height", state.height},
+                           {"fullscreen", state.fullscreen},
+                           {"desktopWidth", state.desktopWidth},
+                           {"desktopHeight", state.desktopHeight},
+                           {"pending", state.pending},
+                           {"error", state.error}};
         }
         if (render::Streamline* sl = upscaling->streamline()) {
             const render::LatencyReport lat = sl->latency();
@@ -892,8 +903,9 @@ int runProject(const std::vector<std::string>& args) {
 
         FramePacket packet;
         packet.frame = loopFrame;
-        packet.width = window ? window->width() : options.width;
-        packet.height = window ? window->height() : options.height;
+        const auto observed = window ? window->state() : platform::WindowState{};
+        packet.width = window ? observed.width : options.width;
+        packet.height = window ? observed.height : options.height;
         if (window && (packet.width == 0 || packet.height == 0)) {
             // Minimised: nothing to draw, but keep pumping events.
             std::this_thread::sleep_for(std::chrono::milliseconds(16));

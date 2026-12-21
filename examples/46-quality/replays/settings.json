@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "seed": 1,
+  "events": [
+    {"frame": 2, "type": "key", "key": "F10", "down": true},
+    {"frame": 3, "type": "key", "key": "F10", "down": false},
+    {"frame": 4, "type": "key", "key": "1", "down": true},
+    {"frame": 5, "type": "key", "key": "1", "down": false},
+    {"frame": 6, "type": "key", "key": "F10", "down": true},
+    {"frame": 7, "type": "key", "key": "F10", "down": false},
+    {"frame": 8, "type": "key", "key": "F10", "down": true},
+    {"frame": 9, "type": "key", "key": "F10", "down": false}
+  ],
+  "checks": [
+    {"frame": 1, "eval": "settings().visible", "equals": false},
+    {"frame": 3, "eval": "settings().uiMatches", "equals": true},
+    {"frame": 5, "eval": "settings().applied === 'low' && !renderer.ao.enabled", "equals": true},
+    {"frame": 7, "eval": "!settings().visible && renderer.ui === null", "equals": true},
+    {"frame": 9, "eval": "settings().uiMatches && settings().applied === 'low'", "equals": true}
+  ]
+}

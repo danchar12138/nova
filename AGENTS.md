@@ -141,6 +141,8 @@
 - **烟火与破坏**：`new GasSimulation({ position, size, resolution })` + `addEmitter` / `explode`（`renderer.effects.add`）；`new Destructible(...)`（盒体 Voronoi 碎块 + Jolt）。示例 `41-volumes`、`42-destruction`。
 - **性能要点**：大量会变化的实例用 `mesh.traced = false` 留出光追结构（`Vegetation` 的绘制网格如此，光线经它的有预算的简化代理看到植物），否则每次实例数变化都整个重建 TLAS；地形着色有每帧时间预算。设计与偏离（无 NanoVDB、无 impostor/OMM、无网格粒子/粒子光源、地形不是 GPU RVT）见 `docs/decisions/0015-p12-environment-fx.md`、`docs/architecture/environment.md`。
 
+**运行时显示**：`display` 是启动值，`windowState()` 是实时像素和全屏状态，`requestFullscreen` 异步请求；`Renderer.resize`、相机投影、`UI.resize` 由项目显式协调。`examples/46-quality` 的 F10 菜单与两条回放演示运行时切换和偏好恢复，见[显示与设置](docs/howto/package-and-release.md)。
+
 **打包与画质（P14）**：`nova package <项目> --verify` 做出 `.nova/package/<name>/`（可发给别人的文件夹；包里没有 `.ts`/`.slang`/`.pdb`，没有编译器）。打包版本 `data/game.pak` 存在即进入打包模式：写入只能到用户数据目录，着色器从档案预编译、后台预热。`nova.json` 的 `package` 段（版本、公司、图标、`record` 参数组）。`import { applyQuality, detectQuality, qualityPresets } from "nova"`：`applyQuality(renderer, "auto", scene)`，四档 low/medium/high/ultra；档位参数固定，不按硬件自动降档，`auto` 未指定时为 high；FPS 预算/动态分辨率不由 preset 启用。`preset=` 命令行或 `render.preset` 可显式覆盖。渲染模式须单独显式设置；显式请求但设备不支持时失败，不回退。`crash-test=<kind>` 选项故意崩溃。完整说明、与计划的偏离（zlib 档案、无加密、可选模块未交付）见 `docs/architecture/package.md` 和 `docs/decisions/0017-p14-packaging.md`；示例 `46-quality`。
 
 **程序化与 AI 素材管线（P13）**：`import { noise, sdf, sdfToGeometry, extrude, lathe, lsystem, lsystemGeometry, mergeGeometries, scatter, poissonDisk, bakeTexture, patterns, Synth, synthPresets, roomImpulse, rt60, convolve, compareNoise, ProceduralGait, Spring } from "nova"`。完整说明 `docs/architecture/procgen.md`。

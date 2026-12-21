@@ -50,15 +50,29 @@ void Window::threadMain(const WindowDesc& desc) {
     SDL_InitSubSystem(SDL_INIT_GAMEPAD);   // no controller support is not an error
     SDL_PropertiesID props = SDL_GetWindowProperties(handle);
     hwnd_ = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
-    int w = 0, h = 0;
-    SDL_GetWindowSizeInPixels(handle, &w, &h);
-    width_ = static_cast<uint32_t>(w);
-    height_ = static_cast<uint32_t>(h);
+    observeWindow();
     report(0, {});
 
     // The message loop: wakes on every event, and every few milliseconds to see whether the window is being destroyed.
     SDL_Event event;
     while (!stop_.load()) {
+        if (fullscreenDirty_.exchange(false)) {
+            bool target = false;
+            {
+                std::lock_guard lock(stateMutex_);
+                target = desiredFullscreen_;
+            }
+            // Never hold the state lock across SDL calls: the game thread keeps running.
+            if (SDL_SetWindowFullscreen(handle, target)) {
+                fullscreenDeadline_ = SDL_GetTicks() + 5000;
+            } else {
+                std::lock_guard lock(stateMutex_);
+                state_.error = SDL_GetError();
+                state_.pending = false;
+            }
+        }
+        if (fullscreenDeadline_ != 0)
+            observeWindow();
         if (mouseDirty_.exchange(false)) {
             SDL_SetWindowRelativeMouseMode(handle, mouseRelative_.load());
             if (mouseVisible_.load() || mouseRelative_.load()) SDL_ShowCursor();
@@ -103,14 +117,15 @@ void Window::handleEvent(const void* raw) {
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
             closeRequested_ = true;
             break;
-        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
-            int w = 0, h = 0;
-            SDL_GetWindowSizeInPixels(window_, &w, &h);
-            width_ = static_cast<uint32_t>(w);
-            height_ = static_cast<uint32_t>(h);
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
             resized_ = true;
+            observeWindow();
             break;
-        }
+        case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+        case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+        case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+            observeWindow();
+            break;
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
             if (!event.key.repeat) {
@@ -226,11 +241,61 @@ void* Window::nativeHandle() const {
 }
 
 uint32_t Window::width() const {
-    return width_.load();
+    return state().width;
 }
 
 uint32_t Window::height() const {
-    return height_.load();
+    return state().height;
+}
+
+WindowState Window::state() const {
+    std::lock_guard lock(stateMutex_);
+    return state_;
+}
+
+bool Window::requestFullscreen(bool on) {
+    std::lock_guard lock(stateMutex_);
+    if (state_.pending)
+        return false;
+    state_.error.clear();
+    if (state_.fullscreen == on)
+        return true;
+    desiredFullscreen_ = on;
+    state_.pending = true;
+    fullscreenDirty_ = true;
+    return true;
+}
+
+void Window::observeWindow() {
+    int w = 0, h = 0;
+    if (!SDL_GetWindowSizeInPixels(window_, &w, &h)) {
+        std::lock_guard lock(stateMutex_);
+        state_.error = SDL_GetError();
+        if (fullscreenDeadline_) {
+            state_.pending = false;
+            fullscreenDeadline_ = 0;
+        }
+        return;
+    }
+    const auto* desktop = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(window_));
+    const bool fullscreen = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
+    const uint64_t now = SDL_GetTicks();
+    std::lock_guard lock(stateMutex_);
+    state_.width = static_cast<uint32_t>(w);
+    state_.height = static_cast<uint32_t>(h);
+    state_.desktopWidth = desktop ? static_cast<uint32_t>(desktop->w) : 0;
+    state_.desktopHeight = desktop ? static_cast<uint32_t>(desktop->h) : 0;
+    state_.fullscreen = fullscreen;
+    if (fullscreenDeadline_ == 0)
+        return;
+    const bool matches =
+        fullscreen == desiredFullscreen_ && (!fullscreen || !desktop || (w == desktop->w && h == desktop->h));
+    if (!matches && now < fullscreenDeadline_)
+        return;
+    if (!matches)
+        state_.error = "fullscreen change was not confirmed within 5 seconds";
+    state_.pending = false;
+    fullscreenDeadline_ = 0;
 }
 
 bool Window::consumeResized() {

@@ -40,6 +40,13 @@ struct WindowDesc {
     WindowMode mode = WindowMode::Windowed;
 };
 
+/// A coherent observation, not the requested dimensions. Desktop pixels are zero if unknown.
+struct WindowState {
+    uint32_t width = 0, height = 0, desktopWidth = 0, desktopHeight = 0;
+    bool fullscreen = false, pending = false;
+    std::string error;
+};
+
 class Window {
 public:
     /// Initialises SDL video and creates the window. Fails with NV-PLATFORM-0001 / 0002 and never shows a dialog.
@@ -60,6 +67,9 @@ public:
     /// Turns text input on or off (SDL_StartTextInput / SDL_StopTextInput on the window thread, applied within a few milliseconds). SDL3 sends no text events
     /// (and no IME composition) until it is on; key events keep arriving either way. Off by default.
     void setTextInput(bool on);
+    /// Enqueue a desktop fullscreen change, rejected if another request is outstanding.
+    bool requestFullscreen(bool on);
+    WindowState state() const;
 
     /// Native HWND as an opaque pointer (the rhi layer casts it).
     void* nativeHandle() const;
@@ -87,7 +97,12 @@ private:
     std::atomic<bool> mouseDirty_{false}, mouseRelative_{false}, mouseVisible_{true};
     std::atomic<bool> textDirty_{false}, textWanted_{false};
     std::vector<void*> gamepads_;   // SDL_Gamepad* in connection order (window thread only)
-    std::atomic<uint32_t> width_{0}, height_{0};
+    void observeWindow();
+    mutable std::mutex stateMutex_;
+    WindowState state_;
+    bool desiredFullscreen_ = false;
+    std::atomic<bool> fullscreenDirty_{false};
+    uint64_t fullscreenDeadline_ = 0;  // only used on the SDL thread
     std::mutex mutex_;
     std::vector<InputEvent> input_;
     // Hand-over of the creation result from the window thread.

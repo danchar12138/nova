@@ -1694,6 +1694,16 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   windowSetTextInput(on: boolean): void;
+  /**
+   * Returns the current window and desktop pixel extents and fullscreen request state as JSON, or null without a window.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  windowState(): string;
+  /**
+   * Requests desktop fullscreen or restores the previous window. False if headless or already switching.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  windowFullscreen(on: boolean): boolean;
   /** Writes a log record. level: 1 debug, 2 info, 3 warn, 4 error. */
   log(level: number, text: string): void;
   /** Monotonic milliseconds since the process started. */

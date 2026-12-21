@@ -12,6 +12,22 @@
 - Shipping 配置没构建时 `nova package` 会先构建（`nova build --config shipping`）。
 - 不要在 `--soak` 期间重新打包同一个项目（会覆盖正在跑的 exe，坑 90）。
 
+## 先验证实际显示与设置
+
+要求桌面全屏时，在项目 `nova.json` 配置 `"window": {"mode":"fullscreen", "width":1280, "height":720}`。不要把无边框窗口当作全屏。窗口尺寸是请求，不是验收结果。`display` 仍是启动值；运行时用 `windowState()` 读取客户区和桌面像素，或核对摘要 `display.window` 与 `graphics` 的输出／内部尺寸。无窗口时返回 `null`，不能用无窗口回放证明全屏正常。
+
+```
+nova run examples/46-quality view=settings window=fullscreen
+nova run examples/46-quality window=windowed res=800x600 view=settings input=replays/fullscreen.json frames=60
+nova package examples/46-quality --verify-replay replays/settings.json
+```
+
+[示例源码](../../examples/46-quality/src/main.ts)：F10 开关菜单、F11 切换桌面全屏、菜单内 1–4 调 `applyQuality`、S 保存。普通有窗口启动读取上次保存的设置；`view=reset window=windowed` 忽略已保存偏好，确定性回放不读写偏好。示例选择的键位、UI 比例和偏好优先级不是引擎默认。高档位有硬件要求；为实际交付的菜单、档位与路径配置 `package.record` 并用发行副本复查。
+
+- `requestFullscreen(on)` 只表示受理，切换中或无窗口返回 `false`。后续帧检查 `pending`、`error`、`fullscreen` 与实际尺寸，确认后再保存。出错时显示原因并允许重新选择，不能把请求值当作已生效。
+- 非零客户区改变后，按项目需要调用 `renderer.resize(w.width, w.height)`，更新相机宽高比和投影，调用 `ui.resize(width, height, scale)`，再 `ui.frame(dt)` 和渲染。UI 文档和事件保留，尺寸变化后重新读取 `ui.texture`。`element.box` 单位是 dp，模拟鼠标像素坐标需乘 `ui.scale`。
+- 示例的 `fullscreen.json` 要求真实桌面、800×600 初始窗口、设置菜单打开，检查全屏和恢复。`settings.json` 检查菜单与低画质切换，可用于无窗口发行验证。两者不能互相替代。
+
 ## 步骤
 
 最短配方：

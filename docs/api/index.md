@@ -1,6 +1,6 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 582 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 585 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
 
 ## `anim.ts`
 
@@ -32,6 +32,9 @@
 | `onDispose` | function | Runs `callback` when this version of the script is replaced by a hot reload or the engine shuts down. |
 | `isDeterministic` | const | True when the engine runs in deterministic mode (`seed=`, `deterministic=1` or an input replay). |
 | `display` | const | The window the game runs in: client size in pixels, and whether the engine was asked to present HDR (`hdr=on`). |
+| `WindowState` | interface | Current client and desktop sizes in pixels. |
+| `windowState` | function | Reads actual window state, or null in a headless run. |
+| `requestFullscreen` | function | Requests desktop fullscreen or restores the previous window. |
 | `renderConfig` | const | What the engine resolved at startup from `upscaler=`, `quality=`, `framegen=`, `reflex=` (or nova.json "render") and from the GPU: `upscaler` is the… |
 | `holdExit` | function | Asks the engine to wait: while held, the run does not end at `frames=N` and does not take the `autoshot=N` screenshot. |
 

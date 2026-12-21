@@ -154,6 +154,39 @@ export const display: { readonly width: number; readonly height: number; readonl
     hdr: !!hostConfig.hdr,
 };
 
+/** Current client and desktop sizes in pixels. Unknown desktop dimensions are zero. See `windowState()`. */
+export interface WindowState {
+    readonly width: number;
+    readonly height: number;
+    readonly desktopWidth: number;
+    readonly desktopHeight: number;
+    readonly fullscreen: boolean;
+    /** An accepted change has not yet been confirmed. */
+    readonly pending: boolean;
+    /** Last window error, or empty on success. A new accepted request clears it. */
+    readonly error: string;
+}
+
+/**
+ * Reads actual window state, or null in a headless run. `display` retains the startup configuration.
+ * @example
+ * const w = windowState();
+ * if (w && w.width && w.height) renderer.resize(w.width, w.height);
+ */
+export function windowState(): WindowState | null {
+    return JSON.parse(native.windowState());
+}
+
+/**
+ * Requests desktop fullscreen or restores the previous window. False when headless or already switching.
+ * Confirm the result with `windowState()` on subsequent frames before saving it.
+ * @example
+ * if (input.wasPressed("F11")) requestFullscreen(!windowState()?.fullscreen);
+ */
+export function requestFullscreen(on: boolean): boolean {
+    return native.windowFullscreen(on);
+}
+
 type UpscalerName = "dlss" | "fsr" | "taa" | "off";
 type UpscalerQuality = "dlaa" | "quality" | "balanced" | "performance" | "ultra";
 const renderHost = ((native as unknown as { config?: { render?: Record<string, unknown> } }).config ?? {}).render ?? {};

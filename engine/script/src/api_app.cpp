@@ -1,8 +1,11 @@
 // Implementations of the native application API declared in api/app_api.h.
 
-#include "../api/app_api.h"
-
 #include <atomic>
+#include <nlohmann/json.hpp>
+
+#include "../api/app_api.h"
+#include "host_internal.h"
+#include "nova/platform/window.h"
 
 namespace nova::script::api {
 namespace {
@@ -29,6 +32,25 @@ Result<void> windowSetTextInput(bool on) {
     g_textDirty = true;
     return {};
 }
+Result<std::string> windowState() {
+    const auto* services = bindingContext().services;
+    if (!services || !services->window)
+        return std::string("null");
+    const auto state = services->window->state();
+    return nlohmann::json{{"width", state.width},
+                          {"height", state.height},
+                          {"fullscreen", state.fullscreen},
+                          {"desktopWidth", state.desktopWidth},
+                          {"desktopHeight", state.desktopHeight},
+                          {"pending", state.pending},
+                          {"error", state.error}}
+        .dump();
+}
+Result<bool> windowFullscreen(bool on) {
+    const auto* services = bindingContext().services;
+    return services && services->window && services->window->requestFullscreen(on);
+}
+
 bool takeTextInputRequest(bool& on) {
     if (!g_textDirty.exchange(false)) return false;
     on = g_textOn.load();

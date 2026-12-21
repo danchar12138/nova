@@ -12,6 +12,10 @@
 
 #include "nova/core/result.h"
 
+namespace nova::platform {
+class Window;
+}
+
 namespace nova::gpu {
 class Gpu;
 }
@@ -38,6 +42,7 @@ struct HostConfig {
 };
 
 struct HostServices {
+    platform::Window* window = nullptr;
     gpu::Gpu* gpu = nullptr;
     std::filesystem::path projectDir;   // sandbox root for fs/asset calls
     std::filesystem::path engineDir;    // engine repository root (read only)

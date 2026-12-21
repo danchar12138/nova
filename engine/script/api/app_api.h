@@ -3,6 +3,7 @@
 // Native application API as seen by scripts (see gpu_api.h for the annotation rules): quitting the game and the mouse mode of the window.
 
 #include <cstdint>
+#include <string>
 
 #include "nova/core/result.h"
 
@@ -21,6 +22,14 @@ Result<void> windowSetMouse(bool relative, bool visible);
 /// Turns text input of the window on or off. SDL3 sends no typed text (and no IME composition) until it is on; key events arrive either way. `UI` does this
 /// by itself while a text field has the focus, so a script only needs it for its own text entry. Ignored without a window.
 Result<void> windowSetTextInput(bool on);
+
+// @fn
+/// Returns the current window and desktop pixel extents and fullscreen request state as JSON, or null without a window.
+Result<std::string> windowState();
+
+// @fn
+/// Requests desktop fullscreen or restores the previous window. False if headless or already switching.
+Result<bool> windowFullscreen(bool on);
 
 /// Read by the app each frame.
 bool appQuitRequested();

@@ -11,6 +11,7 @@
 // `ui.frame(dt)` forwards the mouse and keyboard, advances animations, draws, and installs the result as `renderer.ui`
 // (so the upscaler and frame generation see it as a separate layer). Call it before `renderer.render`.
 
+import { NovaError } from "./errors";
 import { native } from "nova-native";
 import type { UiBatch } from "nova-native";
 import { input, setUiTextFocus, type InputEvent } from "./input";
@@ -134,8 +135,7 @@ export class UI {
         this.forward = options.forwardInput ?? true;
         native.uiInit({ width: this.width, height: this.height, dpRatio: this.scale });
         this.sampler = createSampler({ filter: "linear", address: "clamp", name: "ui sampler" });
-        this.premult = createTexture({ width: this.width, height: this.height, format: "rgba8unorm", usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "ui premultiplied" });
-        this.layer = createTexture({ width: this.width, height: this.height, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "ui layer" });
+        [this.premult, this.layer] = this.createLayers(this.width, this.height);
         this.whiteTexture = createTexture({ width: 1, height: 1, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst, name: "ui white" });
         this.whiteTexture.write(new Uint8Array([255, 255, 255, 255]));
         if (this.forward) this.unsubscribe = input.onEvent((e) => this.onInput(e));
@@ -178,10 +178,47 @@ export class UI {
         return doc;
     }
 
+    private createLayers(width: number, height: number): [GpuTexture, GpuTexture] {
+        const premult = createTexture({ width, height, format: "rgba8unorm", usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "ui premultiplied" });
+        try {
+            const layer = createTexture({ width, height, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "ui layer" });
+            return [premult, layer];
+        } catch (error) {
+            premult.dispose();
+            throw error;
+        }
+    }
+
+    /**
+     * Resize output in pixels and optionally change pixels per dp. Keeps documents and handlers; `texture` changes on resize.
+     * Call before ui.frame() and rendering. Example: `ui.resize(renderer.width, renderer.height, 1.5)`.
+     */
+    resize(width: number, height: number, scale = this.scale): void {
+        if (this.disposed || !Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
+            width > 16384 || height > 16384 || !Number.isFinite(scale) || scale <= 0) {
+            throw new NovaError("NV-UI-0001", "UI.resize needs a live UI, valid pixel dimensions and positive scale");
+        }
+        const changed = width !== this.width || height !== this.height;
+        if (!changed && scale === this.scale) return;
+        const next = changed ? this.createLayers(width, height) : null;
+        try {
+            native.uiResize({ width, height, dpRatio: scale });
+        } catch (error) {
+            next?.forEach(t => t.dispose());
+            throw error;
+        }
+        if (next) {
+            if (this.renderer.ui === this.layer) this.renderer.ui = null;
+            this.premult.dispose();
+            this.layer.dispose();
+            [this.premult, this.layer] = next;
+        }
+        Object.assign(this, { width, height, scale });
+    }
+
     /** Changes the density-independent pixel ratio (layout and glyphs are redone). */
     setScale(scale: number): void {
-        (this as { scale: number }).scale = scale;
-        native.uiResize({ width: this.width, height: this.height, dpRatio: scale });
+        this.resize(this.width, this.height, scale);
     }
 
     /**
@@ -284,6 +321,7 @@ export class UI {
     dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
+        if (this.renderer.ui === this.layer) this.renderer.ui = null;
         this.unsubscribe?.();
         if (this.forward) setUiTextFocus(false);
         for (const t of this.textures.values()) t.dispose();

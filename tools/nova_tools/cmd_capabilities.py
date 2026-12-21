@@ -13,6 +13,9 @@ TOPICS = {
     "geometry": ("procgen/editable", "EditableMesh.extrude", "EditableMesh.face", "EditableMesh.extrudeFace", "EditableMesh.insetFace",
                  "EditableMesh.bevelFace", "EditableMesh.toGeometry", "EditableMesh.toStaticMesh"),
     "collision": ("physics", "Physics.sweepSphere", "Physics.sweepPath", "Physics.limitCamera", "Physics.onContact"),
+    "display": ("app", "windowState", "requestFullscreen", "display"),
+    "quality": ("quality", "applyQuality", "qualityPresets"),
+    "ui": ("ui", "UI.resize", "UI.setScale", "UI.load"),
     "audio": ("audio", "AudioSystem.current", "AudioSystem.render", "AudioSystem.renderedFrames", "stereoLevels"),
     "debug": ("debugview", "DebugView"),
 }

@@ -5319,6 +5319,36 @@ void fn_windowSetTextInput(const v8::FunctionCallbackInfo<v8::Value>& args) {
     }
 }
 
+void fn_windowState(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 0) {
+        typeError(c, "windowState() needs 0 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    auto r = api::windowState();
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_windowFullscreen(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "windowFullscreen(on) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    bool a0{};
+    if (!fromJs(c, args[0], a0, "windowFullscreen(on)")) return;
+    auto r = api::windowFullscreen(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 }  // namespace
 
 void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Object> native) {
@@ -5513,6 +5543,8 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "appQuit"), v8::Function::New(context, fn_appQuit).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "windowSetMouse"), v8::Function::New(context, fn_windowSetMouse).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "windowSetTextInput"), v8::Function::New(context, fn_windowSetTextInput).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "windowState"), v8::Function::New(context, fn_windowState).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "windowFullscreen"), v8::Function::New(context, fn_windowFullscreen).ToLocalChecked()).Check();
 }
 
 }  // namespace nova::script
