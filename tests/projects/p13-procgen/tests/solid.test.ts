@@ -70,6 +70,43 @@ describe("editable solids", () => {
         }
     });
 
+    it("handles coincident, edge-touching and corner-touching operands", () => {
+        const base = EditableMesh.extrude(box(0, 0, 2), 2);
+        const coincident = EditableMesh.extrude(box(0, 0, 2), 2);
+        expect(volume(base.boolean(coincident, "union"))).toBeCloseTo(8);
+        expect(volume(base.boolean(coincident, "intersect"))).toBeCloseTo(8);
+        expect(volume(base.boolean(coincident, "subtract"))).toBeCloseTo(0);
+
+        const edgeTouch = EditableMesh.extrude(box(2, 0, 2), 2);
+        const cornerTouch = EditableMesh.extrude(box(2, 2, 2), 2);
+        for (const touching of [edgeTouch, cornerTouch]) {
+            expect(volume(base.boolean(touching, "union"))).toBeCloseTo(16);
+            expect(volume(base.boolean(touching, "intersect"))).toBeCloseTo(0);
+            expect(volume(base.boolean(touching, "subtract"))).toBeCloseTo(8);
+        }
+    });
+
+    it("preserves normalized boolean volumes and closed topology across scales", () => {
+        for (const scale of [0.01, 1, 100]) {
+            const left = EditableMesh.extrude(box(0, 0, 2 * scale), 2 * scale);
+            const right = EditableMesh.extrude(box(scale, 0, 2 * scale), 2 * scale);
+            expect(volume(left.boolean(right, "union")) / scale ** 3).toBeCloseTo(12);
+            expect(volume(left.boolean(right, "subtract")) / scale ** 3).toBeCloseTo(4);
+            expect(volume(left.boolean(right, "intersect")) / scale ** 3).toBeCloseTo(4);
+        }
+    });
+
+    it("keeps a perforated multi-face cutter closed through a larger boolean", () => {
+        const holes = Array.from({ length: 36 }, (_, i) =>
+            box(0.5 + (i % 6), 0.5 + Math.floor(i / 6), 0.5));
+        const cutter = EditableMesh.extrude(box(0, 0, 7), 4, { holes });
+        const target = EditableMesh.extrude(box(-1, -1, 9), 2);
+        const result = target.boolean(cutter, "subtract");
+        expect(volume(result)).toBeCloseTo(162 - (49 - 9) * 2);
+        expect(result.faceCount > 100).toBe(true);
+        expect(result.toStaticMesh().indices.length > 300).toBe(true);
+    });
+
     it("keeps collinear corners and opposite-winding holes in a concave outline", () => {
         const outer = [[0,0],[4,0],[8,0],[8,3],[3,3],[3,7],[0,7]] as const;
         const holes = [box(1,1,1), box(5,1,1).reverse(), box(1,4,1)];
