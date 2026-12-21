@@ -280,6 +280,19 @@ export interface VgRaySource {
   indices?: ArrayBuffer;
 }
 
+export interface GeometryBooleanData {
+  /** XYZ triples in metres */
+  positions?: number[];
+  /** triangle indices */
+  indices?: number[];
+  /** 0 for the first input, 1 for the second input */
+  sourceMeshes?: number[];
+  /** source face id for each output triangle */
+  sourceFaces?: number[];
+  /** cubic metres */
+  volume?: number;
+}
+
 export interface VtBakeResult {
   /** the container written (the name carries a hash of the sources) */
   path?: string;
@@ -1013,6 +1026,13 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   vgClose(id: number): void;
+  /**
+   * Combines two closed triangle meshes using a manifold Boolean. `positions` contains XYZ triples in metres,
+   * `indices` contains triangles, and `faceIds` has one source face ID per triangle. `operation` is `union`,
+   * `subtract` or `intersect`. Returns triangle provenance for source-face material assignment.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  geometryBoolean(firstPositions: number[], firstIndices: number[], firstFaceIds: number[], secondPositions: number[], secondIndices: number[], secondFaceIds: number[], operation: string): GeometryBooleanData;
   /**
    * Bakes virtual textures into one container under <project>/.nova/: texture i of the container is source i, except that a procedural source
    * makes three consecutive textures (colour, normal, ORM). Skips the work when the container for these sources exists. The arrays have one element

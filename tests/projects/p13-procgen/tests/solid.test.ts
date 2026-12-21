@@ -35,6 +35,41 @@ function volume(mesh: EditableMesh): number {
 }
 
 describe("editable solids", () => {
+    it("combines overlapping solids with source-face provenance and a closed collider", () => {
+        const left = EditableMesh.extrude(box(0, 0, 2), 2);
+        const right = EditableMesh.extrude(box(1, 0, 2), 2);
+        const joined = left.boolean(right, "union");
+        const removed = left.boolean(right, "subtract");
+        const common = left.boolean(right, "intersect");
+        expect(volume(joined)).toBeCloseTo(12);
+        expect(volume(removed)).toBeCloseTo(4);
+        expect(volume(common)).toBeCloseTo(4);
+        for (const mesh of [joined, removed, common]) {
+            const geometry = mesh.toGeometry();
+            const sourceMesh = geometry.getAttribute("sourceMesh")!;
+            const sourceFaceId = geometry.getAttribute("sourceFaceId")!;
+            expect(sourceMesh.count).toBe(geometry.vertexCount);
+            expect(sourceFaceId.count).toBe(geometry.vertexCount);
+            expect(Array.from(sourceMesh.array).every(value => value === 0 || value === 1)).toBe(true);
+            for (let i = 0; i < sourceMesh.count; i++)
+                expect(sourceFaceId.getX(i) < (sourceMesh.getX(i) === 0 ? left.faceCount : right.faceCount)).toBe(true);
+            const world = new Physics({ autoStep: false });
+            world.addBody(mesh.toStaticMesh());
+            world.dispose();
+        }
+    });
+
+    it("matches analytic volumes across shifted, touching and disjoint boxes", () => {
+        const left = EditableMesh.extrude(box(0, 0, 2), 2);
+        for (const offset of [-1.5, -0.5, 0, 0.5, 1, 2, 3]) {
+            const right = EditableMesh.extrude(box(offset, 0, 2), 2);
+            const overlap = Math.max(0, Math.min(2, offset + 2) - Math.max(0, offset)) * 4;
+            expect(volume(left.boolean(right, "intersect"))).toBeCloseTo(overlap);
+            expect(volume(left.boolean(right, "subtract"))).toBeCloseTo(8 - overlap);
+            expect(volume(left.boolean(right, "union"))).toBeCloseTo(16 - overlap);
+        }
+    });
+
     it("keeps collinear corners and opposite-winding holes in a concave outline", () => {
         const outer = [[0,0],[4,0],[8,0],[8,3],[3,3],[3,7],[0,7]] as const;
         const holes = [box(1,1,1), box(5,1,1).reverse(), box(1,4,1)];

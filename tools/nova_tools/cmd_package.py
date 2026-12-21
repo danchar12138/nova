@@ -41,7 +41,7 @@ SKIP_NAMES = {"tsconfig.json", "package.json", "package-lock.json"}
 RUNTIME_EXCLUDE = ("slang", "dxcompiler", "dxil", "d3d12sdklayers", "nova_tests", "nova_flip", "nova_gpu_probe", "nrd.lib")
 LICENSE_DIRS = {"SDL3": "sdl", "NVRHI": "nvrhi", "enkiTS": "enkits", "efsw": "efsw", "nlohmann/json": "json", "stb": "stb", "Jolt Physics": "jolt",
                 "Recast & Detour": "recast", "FreeType": "freetype", "RmlUi": "rmlui", "miniaudio": "miniaudio", "meshoptimizer": "meshoptimizer",
-                "NRD": "nrd", "DirectX-Headers": "directx-headers"}
+                "NRD": "nrd", "DirectX-Headers": "directx-headers", "Manifold": "manifold"}
 
 
 def parse(argv):

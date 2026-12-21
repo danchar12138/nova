@@ -1,5 +1,6 @@
 // A face owns its oriented rings and face-corner data. Vertex IDs, not positions or UVs,
 // define adjacency. Triangles only index the flattened rings of a single face.
+import { native } from "nova-native";
 import { Vector3 } from "../math/vector";
 import { BufferAttribute, BufferGeometry } from "../scene/geometry";
 import { area2, invalid, offsetLoop, triangulateFace } from "./polygon";
@@ -13,6 +14,8 @@ interface Face {
     v: Vector3;
     uv: XY[];
     triangles: number[];
+    sourceMesh: number;
+    sourceFace: number;
 }
 
 function positive(value: number, face: number | null, name: string): void {
@@ -41,7 +44,7 @@ function makeFace(vertices: Vector3[], rings: number[][], normal: Vector3, id: n
         const area = b.clone().sub(a).cross(c.clone().sub(a)).dot(normal);
         if (!(area > 0 && Number.isFinite(area))) invalid(id, `triangle ${i / 3} collapses or flips at float32 precision`);
     }
-    return { rings, normal, u, v, uv, triangles };
+    return { rings, normal, u, v, uv, triangles, sourceMesh: 0, sourceFace: id };
 }
 
 function walls(vertices: Vector3[], bottom: number[][], top: number[][], firstId: number): Face[] {
@@ -114,8 +117,10 @@ function checkClearance(vertices: Vector3[], faces: Face[], id: number, height: 
  * panel.extrudeFace(0, 0.02);
  * const geometry = panel.toGeometry();
  * const source = geometry.getAttribute("faceId")!.getX(geometry.index!.array[0]); // polygon of triangle 0
+ * const cutter = EditableMesh.extrude([[-0.3,-0.3],[0.3,-0.3],[0.3,0.3],[-0.3,0.3]], 0.5);
+ * const cut = panel.boolean(cutter, "subtract");
  * const world = new Physics({ autoStep: false });
- * world.addBody(panel.toStaticMesh());
+ * world.addBody(cut.toStaticMesh());
  * world.dispose();
  */
 export class EditableMesh {
@@ -138,6 +143,34 @@ export class EditableMesh {
         const front = makeFace(vertices, top, new Vector3(0, 0, 1), 0);
         const back = makeFace(vertices, bottom.map(ring => [...ring].reverse()), new Vector3(0, 0, -1), 1);
         return new EditableMesh(vertices, [front, back, ...walls(vertices, bottom, top, 2)]);
+    }
+
+    /** Combine this closed solid with another using a robust manifold Boolean. Returns a new mesh and leaves both inputs unchanged.
+     * Supported operations are `union`, `subtract` (this minus other) and `intersect`. Every resulting face records its
+     * source mesh and source face in `toGeometry()` attributes, so a project can reapply its own material assignments.
+     * The result supports the same render and static-collision snapshots as an extruded mesh. */
+    boolean(other: EditableMesh, operation: "union" | "subtract" | "intersect"): EditableMesh {
+        const first = this.toStaticMesh(), second = other.toStaticMesh();
+        const firstFaceIds: number[] = [], secondFaceIds: number[] = [];
+        for (let id = 0; id < this.faces.length; id++)
+            for (let i = 0; i < this.faces[id].triangles.length; i += 3) firstFaceIds.push(id);
+        for (let id = 0; id < other.faces.length; id++)
+            for (let i = 0; i < other.faces[id].triangles.length; i += 3) secondFaceIds.push(id);
+        const result = native.geometryBoolean(first.vertices, first.indices, firstFaceIds,
+            second.vertices, second.indices, secondFaceIds, operation);
+        const vertices: Vector3[] = [];
+        for (let i = 0; i < result.positions!.length; i += 3)
+            vertices.push(new Vector3(result.positions![i], result.positions![i + 1], result.positions![i + 2]));
+        const faces: Face[] = [];
+        for (let i = 0; i < result.indices!.length; i += 3) {
+            const ids = result.indices!.slice(i, i + 3), a = vertices[ids[0]], b = vertices[ids[1]], c = vertices[ids[2]];
+            const normal = b.clone().sub(a).cross(c.clone().sub(a)).normalize();
+            const id = faces.length, face = makeFace(vertices, [ids], normal, id);
+            face.sourceMesh = result.sourceMeshes![id];
+            face.sourceFace = result.sourceFaces![id];
+            faces.push(face);
+        }
+        return new EditableMesh(vertices, faces);
     }
 
     /** Number of shared vertices; IDs are zero-based and append-only. */
@@ -207,16 +240,18 @@ export class EditableMesh {
     }
 
     /** Render snapshot. One vertex per polygon corner, flat normals, planar UVs (one repeat/m).
-     * Uint32 faceId and vertexId map each render corner back to the editable topology.
+     * Uint32 faceId and vertexId map each render corner back to the editable topology. Boolean results also carry sourceMesh and sourceFaceId.
      * For a Raycaster hit, read faceId at hit.face.a. Regenerate the snapshot after editing. */
     toGeometry(): BufferGeometry {
         const positions: number[] = [], normals: number[] = [], uv: number[] = [], indices: number[] = [];
-        const faceIds: number[] = [], vertexIds: number[] = [];
+        const faceIds: number[] = [], vertexIds: number[] = [], sourceMeshes: number[] = [], sourceFaces: number[] = [];
         for (const [id, f] of this.faces.entries()) {
             const base = positions.length / 3;
             for (const i of f.rings.flat()) {
                 faceIds.push(id);
                 vertexIds.push(i);
+                sourceMeshes.push(f.sourceMesh);
+                sourceFaces.push(f.sourceFace);
                 this.vertices[i].toArray(positions, positions.length);
                 f.normal.toArray(normals, normals.length);
             }
@@ -229,6 +264,8 @@ export class EditableMesh {
         g.setAttribute("uv", new BufferAttribute(new Float32Array(uv), 2));
         g.setAttribute("faceId", new BufferAttribute(new Uint32Array(faceIds), 1));
         g.setAttribute("vertexId", new BufferAttribute(new Uint32Array(vertexIds), 1));
+        g.setAttribute("sourceMesh", new BufferAttribute(new Uint32Array(sourceMeshes), 1));
+        g.setAttribute("sourceFaceId", new BufferAttribute(new Uint32Array(sourceFaces), 1));
         g.setIndex(indices);
         return g;
     }

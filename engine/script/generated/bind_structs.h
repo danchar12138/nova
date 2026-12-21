@@ -8,6 +8,7 @@
 #include "nova/gpu/gpu.h"
 #include "../api/asset_api.h"
 #include "../api/vgeo_api.h"
+#include "../api/geometry_api.h"
 #include "../api/vtex_api.h"
 #include "nova/physics/physics.h"
 #include "nova/nav/nav.h"
@@ -63,6 +64,8 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgRayRemap& out, const 
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgRayRemap& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgRaySource& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgRaySource& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::GeometryBooleanData& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::GeometryBooleanData& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VtBakeResult& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::VtBakeResult& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VtOpenInfo& out, const std::string& what);

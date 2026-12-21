@@ -246,3 +246,20 @@ block(SCOPE_FOR VARIABLES)
   set(NRD_SHADERS_PATH "${CMAKE_CURRENT_BINARY_DIR}/nrd_shaders" CACHE STRING "" FORCE)
   add_subdirectory(nrd EXCLUDE_FROM_ALL)
 endblock()
+
+# --- Manifold (MIT, v3.5.5; ADR 0156) -------------------------------------------------------------------------
+block(SCOPE_FOR VARIABLES)
+  set(MANIFOLD_CROSS_SECTION OFF CACHE BOOL "" FORCE)
+  set(MANIFOLD_TEST OFF CACHE BOOL "" FORCE)
+  set(MANIFOLD_PYBIND OFF CACHE BOOL "" FORCE)
+  set(MANIFOLD_PAR OFF CACHE BOOL "" FORCE)
+  set(MANIFOLD_DOWNLOADS OFF CACHE BOOL "" FORCE)
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+  set(MANIFOLD_OPTIMIZED ON CACHE BOOL "" FORCE)
+  add_subdirectory(manifold EXCLUDE_FROM_ALL)
+  set_property(TARGET manifold PROPERTY INTERFACE_INCLUDE_DIRECTORIES "")
+  target_include_directories(manifold SYSTEM PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/manifold/include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/manifold/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+endblock()

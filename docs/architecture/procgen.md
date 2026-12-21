@@ -1,6 +1,6 @@
 # procgen：程序化库、程序化音频与素材管线（P13）
 
-全部在 TS（`lib/nova/procgen/`、`lib/nova/synth.ts`、`lib/shaders/nova/{noise,procmat}.slang`）和 Python 工具（`tools/nova_tools/{cmd_asset,asset_validate}.py`、`tools/asset_gen/`）里，没有新增 C++。`import { ... } from "nova"` 即可。
+主要在 TS（`lib/nova/procgen/`、`lib/nova/synth.ts`、`lib/shaders/nova/{noise,procmat}.slang`）和 Python 工具（`tools/nova_tools/{cmd_asset,asset_validate}.py`、`tools/asset_gen/`）里实现。可编辑实体的网格布尔由静态链接的 Manifold C++ 库执行，项目无需安装外部创作软件。`import { ... } from "nova"` 即可。
 
 ## 噪声：CPU 与 GPU 一致
 
@@ -37,6 +37,7 @@ world.dispose(); // 使用结束后
 
 - 长度用米。XY 轮廓沿 +Z 挤出；首尾不重复，内孔不可相交、相切或嵌套。面 0 为前盖，1 为后盖，侧壁按外环、孔环顺序追加。`face(id).rings` 返回顶点 ID；`vertex(id)` 读坐标。相邻面按反向边配对，不焊接同位置顶点。编辑保留选中面的 ID，返回新增面 ID，可继续编辑或分组着色。
 - `toGeometry()` 为每个面角拆点，给出平法线、局部平面 UV（1 次/米）、`faceId` 和 `vertexId`。用 `mesh.geometry.getAttribute("faceId")!.getX(hit.face.a)` 把 `Raycaster` 命中映射回多边形，不能把三角形序号当面 ID。`toStaticMesh()` 按共享顶点导出相同三角形。两者都是快照；修改后替换网格、移除旧静态刚体并添加新刚体，应用相同位姿。
+- `a.boolean(b, "union" | "subtract" | "intersect")` 返回新快照，不修改输入。布尔输入必须是封闭、有效的三角网格。结果可直接送入 `toGeometry()` 与 `toStaticMesh()`；渲染几何附带 `sourceMesh`（0 为左输入，1 为右输入）和 `sourceFaceId`，项目可按自己的需要恢复材质。当前布尔结果以每个输出三角形作为一个可编辑面，面数和后续局部编辑成本随网格复杂度增长。错误使用 `NV-GEOMETRY-0001` 或 `NV-GEOMETRY-0002`。实现与适用边界见 [ADR 0156](../decisions/0156-native-mesh-booleans.md)。
 - `insetFace` 同时向内收外环、向外扩孔；`bevelFace` 是向外加高并收边，不削切旧侧壁。仅支持不改变环拓扑的斜接偏移。向外挤出和倒角都要求原面直扫范围无遮挡。失败抛出 `NV-GEOMETRY-0001`（`face`、`reason`），不提交部分修改。[边界与精度](../decisions/0155-editable-solids.md)。
 
 ## 散布与放置

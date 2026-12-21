@@ -3,6 +3,7 @@
 #include "../api/gpu_api.h"
 #include "../api/asset_api.h"
 #include "../api/vgeo_api.h"
+#include "../api/geometry_api.h"
 #include "../api/vtex_api.h"
 #include "../api/physics_api.h"
 #include "../api/nav_api.h"
@@ -759,6 +760,36 @@ v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgRaySource& v) {
     setField(c, obj, "normals", toJs(c, v.normals));
     setField(c, obj, "uvs", toJs(c, v.uvs));
     setField(c, obj, "indices", toJs(c, v.indices));
+    return obj;
+}
+
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::GeometryBooleanData& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"positions", "indices", "sourceMeshes", "sourceFaces", "volume"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "positions")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.positions, what + ".positions")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "indices")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.indices, what + ".indices")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "sourceMeshes")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.sourceMeshes, what + ".sourceMeshes")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "sourceFaces")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.sourceFaces, what + ".sourceFaces")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "volume")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.volume, what + ".volume")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const script::api::GeometryBooleanData& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "positions", toJs(c, v.positions));
+    setField(c, obj, "indices", toJs(c, v.indices));
+    setField(c, obj, "sourceMeshes", toJs(c, v.sourceMeshes));
+    setField(c, obj, "sourceFaces", toJs(c, v.sourceFaces));
+    setField(c, obj, "volume", toJs(c, v.volume));
     return obj;
 }
 
@@ -2986,6 +3017,34 @@ void fn_vgClose(const v8::FunctionCallbackInfo<v8::Value>& args) {
         throwResultError(c, r.error());
         return;
     }
+}
+
+void fn_geometryBoolean(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 7) {
+        typeError(c, "geometryBoolean(firstPositions, firstIndices, firstFaceIds, secondPositions, secondIndices, secondFaceIds, operation) needs 7 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::vector<double> a0{};
+    if (!fromJs(c, args[0], a0, "geometryBoolean(firstPositions)")) return;
+    std::vector<uint32_t> a1{};
+    if (!fromJs(c, args[1], a1, "geometryBoolean(firstIndices)")) return;
+    std::vector<uint32_t> a2{};
+    if (!fromJs(c, args[2], a2, "geometryBoolean(firstFaceIds)")) return;
+    std::vector<double> a3{};
+    if (!fromJs(c, args[3], a3, "geometryBoolean(secondPositions)")) return;
+    std::vector<uint32_t> a4{};
+    if (!fromJs(c, args[4], a4, "geometryBoolean(secondIndices)")) return;
+    std::vector<uint32_t> a5{};
+    if (!fromJs(c, args[5], a5, "geometryBoolean(secondFaceIds)")) return;
+    std::string a6{};
+    if (!fromJs(c, args[6], a6, "geometryBoolean(operation)")) return;
+    auto r = api::geometryBoolean(a0, a1, a2, a3, a4, a5, a6);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
 void fn_vtBake(const v8::FunctionCallbackInfo<v8::Value>& args) {
@@ -5321,6 +5380,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "vgPoll"), v8::Function::New(context, fn_vgPoll).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgPending"), v8::Function::New(context, fn_vgPending).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgClose"), v8::Function::New(context, fn_vgClose).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "geometryBoolean"), v8::Function::New(context, fn_geometryBoolean).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vtBake"), v8::Function::New(context, fn_vtBake).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vtProceduralImage"), v8::Function::New(context, fn_vtProceduralImage).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vtOpen"), v8::Function::New(context, fn_vtOpen).ToLocalChecked()).Check();

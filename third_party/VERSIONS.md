@@ -38,3 +38,4 @@
 | NVIDIA Streamline | 2.14.16 | 清单与 sha256 见 `third_party/downloads.json`（`streamline`，手动条目；压缩包在 `third_party/vendor/`） | MIT（SDK）/ NVIDIA 许可（DLL） | 头文件和 `sl.*.dll`、`nvngx_dlss*.dll`；DLSS 超分、帧生成、Reflex（ADR 0008） | P5 |
 | AMD FidelityFX ffx-api | 提交 7539ae8b6568ad29ed78a753404351daf3b5cca7 | 逐文件 sha256 见 `third_party/downloads.json`（`fidelityfx`） | MIT | 头文件加 `amd_fidelityfx_loader_dx12.dll`、`amd_fidelityfx_upscaler_dx12.dll`；FSR 3.1 超分（ADR 0008） | P5 |
 | Streamline DLSS-RR 文件 | 2.14.16 | `tools/fetch_streamline_rr.py`（从 SDK zip 中按范围取 22 MB） | NVIDIA 许可 | sl.dlss_d.dll、nvngx_dlssd.dll | P9 |
+| Manifold | v3.5.5 (32271a1a999ce721ffaf5ab10e9746ceeb696547) | git 子模块 `third_party/manifold` | MIT | 稳健封闭三角网格布尔运算（`engine/script`） | v3.40 |
