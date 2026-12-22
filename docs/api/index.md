@@ -1,6 +1,6 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 585 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 588 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
 
 ## `anim.ts`
 
@@ -1058,6 +1058,14 @@
 | `CircleGeometry` | class | A flat disc in the XY plane facing +Z. |
 | `RingGeometry` | class | A flat ring (annulus) in the XY plane facing +Z. |
 | `TorusKnotGeometry` | class | A (p, q) torus knot: the tube follows a curve that winds `p` times around its axis and `q` times through the hole (Three.js constructor). |
+
+## `scene/geometry-audit.ts`
+
+| 名字 | 种类 | 说明 |
+|---|---|---|
+| `GeometryAudit` | interface | Counts and first zero-based locations in source data. |
+| `geometrySource` | function |  |
+| `auditGeometry` | function | Inspect local triangle data without mutation, GPU readback or materializing baked attributes. |
 
 ## `scene/geometry.ts`
 

@@ -98,3 +98,11 @@ const prompt = () => input.actions.sources("use").join(" / ");
 ```
 
 在 `nova inspect scene <项目>` 里也能看 `imageAxes`（首三角形）。右是 +x，下是 +y。应正读的图文看 U 是否向右、V 是否向下；双轴都反时 `mirrored` 仍为 false。可将项目自己的判据放进回放。检查其他三角形用 `renderer.imageAxes(mesh, triangle)`；`null` 不是通过。只分析普通刚体 Mesh 的 Basic/Standard 系列主贴图，含 UV 通道、重复缩放和旋转，取投影三角形重心处的局部方向，不判断包裹、裁切、遮挡、字形或自定义着色器。用 `inspectPixel` 核对不透明物体身份，再看实际截图。切换设备或改键后重新读取按钮来源，图标和本地化由项目决定。
+
+## 定位近景破面、翻面和异常着色
+
+运行项目后 `nova inspect scene <项目> offset=0 limit=10 audit=true`。按对象 `id`、`name` 和 `geometry` 定位，`audit` 记录每类问题的数量、第一处位置 `first`（从 0 开始）及单位 `unit`（顶点或三角形）。默认不扫描；大模型先缩小页大小，或生成后、上传前直接在测试里用 `auditGeometry(mesh.geometry)`。一次查询只对本页每份几何扫描一次，不跨帧缓存。
+
+- 先看 `layoutErrors`，布局错时不继续读三角形。`channels` 为参与检查的存储通道；烘焙缓冲可能填默认值，不能据此推断原文件有哪些属性。`invalidIndex` 按问题三角形计；位置、法线、切线、UV0 的非法值按顶点计。`invalidTangent` 包含零向量、非 ±1 符号、与法线明显不垂直。
+- `opposedNormals` 是几何法线与三顶点法线之和反向的三角形数，结合 `normalsCompared` 看覆盖量。法线缺失、无效或相互抵消时不能证明方向。`degenerate` 是相对于边长的退化面，`collapsedUv` 是非退化面上 UV0 面积为零。某些折叠、双面着色、故意共用 UV 也会触发，不要一键翻转或当成画质分数。
+- `attributes` 来源为普通网格，`baked` 为烘焙缓冲，`bindPose` 只看变形前的数据。局部诊断不含对象/实例镜像、光照、着色器、虚拟页和最终 GPU 形变。看实际机位，必要时像 `tests/projects/p7-render/tests/character-contact.test.ts` 一样读回已渲染的蒙皮顶点。

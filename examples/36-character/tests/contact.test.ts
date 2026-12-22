@@ -1,4 +1,4 @@
-import { createHumanoid, fs, FullBodyIK, Group, Quaternion, qfromTo, qrot, Vector3 } from "nova";
+import { auditGeometry, createHumanoid, fs, FullBodyIK, Group, Hair, Quaternion, qfromTo, qrot, Vector3 } from "nova";
 import { expect, it } from "nova/test";
 
 it("contact > looking aside does not dislodge a reachable hand", () => {
@@ -102,12 +102,15 @@ it("contact > reports missed targets, fades pelvis shift, rejects singular roots
 });
 
 it("character mesh > outward face winding agrees with skin normals on both detail levels", () => {
+    const audits = [];
     const counts: { crowd: boolean; triangles: number; inward: number }[] = [];
     for (const crowd of [false, true]) {
         const hero = createHumanoid({ crowd, eyes: false, clips: false });
         let triangles = 0, inward = 0;
         try {
             for (const mesh of hero.meshes) {
+                const audit = auditGeometry(mesh.deformedGeometry);
+                audits.push({ crowd, name: mesh.name, ...audit });
                 const { bakedVertices: vertices, bakedIndices: indices } = mesh.deformedGeometry.source;
                 const read = (i: number, offset: number) => new Vector3().fromArray(vertices, indices[i]! * 16 + offset);
                 for (let i = 0; i < indices.length; i += 3) {
@@ -120,9 +123,30 @@ it("character mesh > outward face winding agrees with skin normals on both detai
             counts.push({ crowd, triangles, inward });
         } finally { hero.dispose(); }
     }
+    fs.writeFile(".nova/skin-audits.json", JSON.stringify(audits));
+    for (const audit of audits) {
+        expect(audit.source).toBe("bindPose");
+        expect(audit.normalsCompared).toBe(audit.triangles);
+        expect(audit.issues).toEqual({});
+    }
     fs.writeFile(".nova/winding.json", JSON.stringify(counts));
     for (const row of counts) {
         expect(row.triangles).toBeGreaterThan(1000);
         expect(row.inward).toBe(0);
     }
+});
+
+it("character mesh > strand tubes point out on all LODs and reject overflowing joint ids", () => {
+    const hero = createHumanoid({ eyes: false, clips: false });
+    try {
+        const hair = new Hair(hero, { strands: 128, guides: 12, segments: 1 });
+        try {
+            for (const mesh of hair.meshes) {
+                const audit = auditGeometry(mesh.deformedGeometry);
+                expect(audit.normalsCompared).toBe(audit.triangles);
+                expect(audit.issues).toEqual({});
+            }
+        } finally { hair.dispose(); }
+        expect(() => new Hair(hero, { strands: 16, guides: 40, segments: 6 })).toThrow("255");
+    } finally { hero.dispose(); }
 });

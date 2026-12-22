@@ -4,6 +4,7 @@ export { Camera, PerspectiveCamera, OrthographicCamera } from "./camera";
 export { Light, DirectionalLight, PointLight, SpotLight, AmbientLight, HemisphereLight, RectAreaLight } from "./light";
 export { createPhotometricPreset, type PhotometricPreset, type PhotometricPresetName } from "./photometric";
 export { LightCloud, type LightCloudOptions } from "./lightcloud";
+export { auditGeometry, type GeometryAudit } from "./geometry-audit";
 export { BufferAttribute, BufferGeometry } from "./geometry";
 export { BoxGeometry, PlaneGeometry, SphereGeometry, CylinderGeometry, ConeGeometry, TorusGeometry, TorusKnotGeometry, CapsuleGeometry, CircleGeometry, RingGeometry } from "./geometries";
 export {

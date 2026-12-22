@@ -48,7 +48,7 @@ def build_parser():
 
     for name, text in (("job", "run once and retrieve later: nova job PROJECT ID COMMAND ... | status | wait [SECONDS]"),
                        ("capabilities", "discover public tools and source files (not a device probe)"),
-                       ("inspect", "query a running project: nova inspect graphics|scene <project> [offset=N limit=N]"),
+                       ("inspect", "query a running project: nova inspect graphics|scene <project> [offset=N limit=N audit=true]"),
                        ("trial", "record local gameplay evidence: nova trial <project> --replay FILE [--final] [--usage FILE] | --status | --audit [--archive] [--review-pair DIR | --review-results DIR | --playtest RELEASE [--ratings DIR]]"),
                        ("run", "run the engine on a project: nova run [--config X] <project> [key=value ...]"),
                        ("ctl", "control a running game: nova ctl [--project <dir>] <method> [key=value ...]"),

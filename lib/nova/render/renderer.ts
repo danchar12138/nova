@@ -13,6 +13,7 @@ import {
     AmbientLight, RectAreaLight, DirectionalLight, HemisphereLight, Light, PointLight, SpotLight,
 } from "../scene/light";
 import { LeafMaterial, Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, SlangMaterial } from "../scene/material";
+import { auditGeometry, geometrySource, type GeometryAudit } from "../scene/geometry-audit";
 import { InstancedMesh, Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
 import { VirtualMesh } from "../scene/virtualmesh";
@@ -835,13 +836,16 @@ export class Renderer {
         const map = mat instanceof MeshBasicMaterial || mat instanceof MeshStandardMaterial ? mat.map : null;
         if (!this.lastGraphics || this.disposed || !map || mesh instanceof InstancedMesh || "isSkinnedMesh" in mesh ||
             !Number.isSafeInteger(triangle) || triangle < 0 || triangle * 3 + 2 >= g.indexCount) return null;
-        const pos = g.getAttribute("position"), uv = g.getAttribute(map.channel === 0 ? "uv" : "uv1");
+        const data = geometrySource(g), pos = data.position, uv = map.channel === 0 ? data.uv : data.uv1;
         if (!pos || !uv || (map.channel !== 0 && map.channel !== 1)) return null;
         mesh.updateWorldMatrix(true, false);
         const mvp = new Matrix4().multiplyMatrices(this.prevViewProj, mesh.matrixWorld);
-        const index = (i: number) => g.index?.getX(triangle * 3 + i) ?? triangle * 3 + i;
+        const index = (i: number) => data.indices?.[triangle * 3 + i] ?? triangle * 3 + i;
         const a = index(0), b = index(1), c = index(2);
-        const clip = (i: number) => new Vector4(pos.getX(i), pos.getY(i), pos.getZ(i), 1).applyMatrix4(mvp);
+        const clip = (i: number) => {
+            const j = pos.offset + pos.stride * i;
+            return new Vector4(pos.array[j], pos.array[j + 1], pos.array[j + 2], 1).applyMatrix4(mvp);
+        };
         const p = clip(a), q = clip(b), r = clip(c);
         const center = p.clone().add(q).add(r).multiplyScalar(1 / 3);
         if (!(center.w > 0 && center.z >= 0 && center.z <= center.w)) return null;
@@ -851,7 +855,8 @@ export class Renderer {
         const ab = screen(q.sub(p)), ac = screen(r.sub(p));
         const cos = Math.cos(map.rotation), sin = Math.sin(map.rotation);
         const delta = (i: number) => {
-            const x = (uv.getX(i) - uv.getX(a)) * map.repeat[0], y = (uv.getY(i) - uv.getY(a)) * map.repeat[1];
+            const j = uv.offset + uv.stride * i, start = uv.offset + uv.stride * a;
+            const x = (uv.array[j] - uv.array[start]) * map.repeat[0], y = (uv.array[j + 1] - uv.array[start + 1]) * map.repeat[1];
             return new Vector2(cos * x - sin * y, sin * x + cos * y);
         };
         const d = delta(b), e = delta(c), det = d.x * e.y - e.x * d.y;
@@ -863,16 +868,20 @@ export class Renderer {
     }
 
     /** Inspect current objects of the last packed mesh list. `imageAxes` samples triangle zero only.
-     * Attribute presence describes source data, not generated GPU defaults.
+     * Attributes list materialized arrays. Optional `audit` scans source triangles once per geometry on this page.
      * @example console.log(renderer.sceneSnapshot(0, 20));
      */
-    sceneSnapshot(offset = 0, limit = 100): Record<string, unknown> {
+    sceneSnapshot(offset = 0, limit = 100, audit = false): Record<string, unknown> {
         if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 500) {
             throw new NovaError("NV-RENDER-0001", "expected nonnegative offset and limit 1..500");
         }
+        if (typeof audit !== "boolean") throw new NovaError("NV-RENDER-0001", "expected boolean audit");
+        const reports = new Map<number, GeometryAudit>();
         return { total: this.lastDrawables.length, offset, meshes: this.lastDrawables.slice(offset, offset + limit).map((mesh, i) => {
             const slot = this.slots[offset + i]!, mat = mesh.material;
-            return { id: mesh.id, name: mesh.name, geometry: mesh.geometry.id, attributes: Object.keys(mesh.geometry.attributes), imageAxes: this.imageAxes(mesh),
+            if (audit && !reports.has(mesh.geometry.id)) reports.set(mesh.geometry.id, auditGeometry(mesh.geometry));
+            return { ...(audit ? { audit: reports.get(mesh.geometry.id) } : {}),
+                id: mesh.id, name: mesh.name, geometry: mesh.geometry.id, attributes: Object.keys(mesh.geometry.attributes), imageAxes: this.imageAxes(mesh),
                 material: inspectMaterialSupport(mat), textures: Object.keys(mat).filter(key => /^(map|.*Map)$/.test(key) && !!Reflect.get(mat, key)),
                 transparent: mat.transparent, alphaTest: mat.alphaTest, castShadow: slot.caster, rayOnly: mesh.rayOnly,
                 rayEligible: this.lastGraphics?.reference === true || slot.traced, instanceStart: slot.start, instances: slot.count };

@@ -29,7 +29,7 @@ export interface HairOptions {
     color?: number;
     /** Strands rendered at the highest LOD (default 1200). */
     strands?: number;
-    /** Guide strands that are simulated (default 36; at most 40: the skin has 8 bit joint indices). */
+    /** Guide strands that are simulated (default 36; at most 40, and guides × (segments + 1) must fit in 255 joints). */
     guides?: number;
     /** Segments per strand (default 6). */
     segments?: number;
@@ -100,24 +100,30 @@ function makeStrands(count: number, guides: number, segments: number, style: Hai
     return { strands, guideStrands };
 }
 
-function buildGeometry(strands: Strand[], segments: number, radius: number, guidesCount: number): BakedGeometry {
+function buildGeometry(strands: Strand[], segments: number, radius: number): BakedGeometry {
     const verts: number[] = [], indices: number[] = [];
     const scratch = new DataView(new ArrayBuffer(4));
     const bits = (a: number[]): number => { let v = 0; for (let k = 0; k < 4; k++) v |= (a[k] ?? 0) << (8 * k); return v >>> 0; };
     const asFloat = (u: number): number => { scratch.setUint32(0, u, true); return scratch.getFloat32(0, true); };
-    void guidesCount;
     for (const s of strands) {
         const base = verts.length / 16;
+        let previous: { t: V3; u: V3 } | undefined;
         const q = s.weights.map((w) => Math.round(w * 255));
         q[0] = q[0]! + (255 - q.reduce((a, b) => a + b, 0));
         for (let r = 0; r <= segments; r++) {
             const p = s.points[r]!;
-            const t = norm(sub(s.points[Math.min(r + 1, segments)]!, s.points[Math.max(r - 1, 0)]!));
-            let u = cross(t, [0, 0, 1]);
-            if (len(u) < 0.2) u = cross(t, [1, 0, 0]);
-            u = norm(u);
-            const v = cross(t, u);
-            const radiusHere = radius * (1 - 0.6 * (r / segments));      // tapers to the tip
+            // Bisect unit directions: scalp projection can make consecutive segments very different lengths.
+            const incoming = r ? sub(p, s.points[r - 1]!) : sub(s.points[1]!, p);
+            const outgoing = r < segments ? sub(s.points[r + 1]!, p) : incoming;
+            const t = norm(add(norm(incoming), norm(outgoing)));
+            // Carry the cross-section along the strand. Picking a fresh axis at every ring twists the tube near poles.
+            const start = previous ? qrot(qfromTo(previous.t, t), previous.u) : cross(t, Math.abs(t[2]) < 0.98 ? [0, 0, 1] : [1, 0, 0]);
+            const v = norm(cross(t, start)), u = cross(v, t);
+            previous = { t, u };
+            // At tight bends keep each tilted ring on its own side of both adjacent segment midpoints.
+            const tilt = len(cross(t, norm(incoming)));
+            const clearance = tilt > 0 ? 0.5 * Math.min(len(incoming), len(outgoing)) / tilt : Infinity;
+            const radiusHere = Math.min(radius * (1 - 0.6 * (r / segments)), clearance);
             const jointIds = s.guides.map((g) => 1 + g * (segments + 1) + r);
             for (let k = 0; k < 3; k++) {
                 const phi = (k / 3) * Math.PI * 2 + Math.PI / 2;
@@ -130,7 +136,7 @@ function buildGeometry(strands: Strand[], segments: number, radius: number, guid
             for (let k = 0; k < 3; k++) {
                 const k1 = (k + 1) % 3;
                 const a = base + r * 3 + k, b = base + r * 3 + k1, c = base + (r + 1) * 3 + k, d = base + (r + 1) * 3 + k1;
-                indices.push(a, c, b, b, c, d);
+                indices.push(a, b, c, b, d, c);
             }
         }
     }
@@ -178,9 +184,13 @@ export class Hair {
 
     constructor(private readonly h: Humanoid, options: HairOptions = {}) {
         const segments = this.segments = options.segments ?? 6;
-        const guides = this.guideCount = Math.min(40, options.guides ?? 36);
+        const guides = this.guideCount = options.guides ?? 36;
+        const strandsCount = options.strands ?? 1200;
+        if (![segments, guides, strandsCount].every(v => Number.isSafeInteger(v) && v > 0) || guides > 40 || guides * (segments + 1) > 255) {
+            throw new RangeError("Hair needs positive integer counts, guides <= 40 and guides * (segments + 1) <= 255 for packed joint IDs");
+        }
         const rnd = rng(options.seed ?? 7);
-        const { strands, guideStrands } = makeStrands(options.strands ?? 1200, guides, segments, options.style ?? "bob", rnd, options.sweepBack ?? 0);
+        const { strands, guideStrands } = makeStrands(strandsCount, guides, segments, options.style ?? "bob", rnd, options.sweepBack ?? 0);
         this.restPoints = guideStrands.map((g) => g.points);
         this.restLen = this.restPoints.map((pts) => pts.slice(1).map((q, i) => len(sub(q, pts[i]!))));
         this.p = this.restPoints.map((pts) => pts.map((q) => [...q] as V3));
@@ -210,7 +220,7 @@ export class Hair {
         const levels: Array<[number, number]> = [[1, 0.0011], [4, 0.0024], [16, 0.006]];
         for (const [stride, radius] of levels) {
             const subset = strands.filter((_, i) => i % stride === 0);
-            const geometry = new DeformedGeometry(buildGeometry(subset, segments, radius, guides), null, 0.4);
+            const geometry = new DeformedGeometry(buildGeometry(subset, segments, radius), null, 0.4);
             const mesh = new SkinnedMesh(geometry, material, this.animator, skin);
             mesh.name = `hair lod${this.meshes.length}`;
             mesh.castShadow = mesh.receiveShadow = true;   // the strands shadow each other and the head

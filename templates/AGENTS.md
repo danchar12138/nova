@@ -19,7 +19,7 @@
 
 ## 按需查找
 
-- `nova capabilities` 查部分公共入口和源码，不是能力上限。运行时用 `nova inspect graphics <项目>` 核对请求与实际路径，`nova inspect scene <项目>` 查对象、源属性和材质限制。需要交付多模式时显式声明 `graphics.modes` 并核对包外结果，见 [发行与诊断]({{engine}}/docs/decisions/0153-observable-graphics-delivery.md)。
+- `nova capabilities` 查部分公共入口和源码，不是能力上限。运行时用 `nova inspect graphics <项目>` 核对请求与实际路径，`nova inspect scene <项目>` 查对象、已展开属性和材质限制。近景漏面或明暗异常用 `nova inspect scene <项目> audit=true limit=10` 或 `auditGeometry` 查源网格绕序、退化、UV 和切线；绑定姿态不代表最终蒙皮。需要交付多模式时显式声明 `graphics.modes` 并核对包外结果，见 [发行与诊断]({{engine}}/docs/decisions/0153-observable-graphics-delivery.md)。
 - 导出和单位见 [API]({{engine}}/docs/api/index.md) 与 `{{engine}}/lib/nova` 源码。模块说明见 `{{engine}}/docs/architecture`。可以直接阅读、修改和扩展实现。
 - `nova brief <项目> "用户原话"` 可选，要求、假设与证据分开记录。`--check` 只检查结构。
 - `nova check <项目>` 检查类型。`nova run <项目>` 运行。`nova run <项目> headless=1 frames=60 autoshot=30` 仅在已有画面输出时用于引擎截图。禁止截桌面。

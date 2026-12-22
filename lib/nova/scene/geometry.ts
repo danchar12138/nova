@@ -126,7 +126,11 @@ export class BufferGeometry {
             n3.set(nrm.getX(i), nrm.getY(i), nrm.getZ(i));
             t3.set(tan[i * 3], tan[i * 3 + 1], tan[i * 3 + 2]);
             t3.addScaledVector(n3, -n3.dot(t3));
-            if (t3.lengthSq() < 1e-12) t3.set(1, 0, 0).addScaledVector(n3, -n3.x);
+            if (t3.lengthSq() < 1e-12) {
+                // Collapsed UV or unused pole: project an axis not parallel to the normal.
+                if (Math.abs(n3.x) < 0.9) t3.set(1, 0, 0).addScaledVector(n3, -n3.x);
+                else t3.set(0, 1, 0).addScaledVector(n3, -n3.y);
+            }
             t3.normalize();
             b3.set(bit[i * 3], bit[i * 3 + 1], bit[i * 3 + 2]);
             const w = new Vector3().crossVectors(n3, t3).dot(b3) < 0 ? -1 : 1;

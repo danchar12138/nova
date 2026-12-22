@@ -333,7 +333,7 @@ function ctl(method: string, rawParams: unknown): unknown {
         case "scene.render": {
             const renderer = (globalThis as { __novaPresented?: import("./render/renderer").Renderer }).__novaPresented;
             if (!renderer) throw new NovaError("NV-CTL-0001", "no live presenting renderer");
-            return renderer.sceneSnapshot(params.offset as number | undefined, params.limit as number | undefined);
+            return renderer.sceneSnapshot(params.offset as number | undefined, params.limit as number | undefined, params.audit as boolean | undefined);
         }
         case "scene.dump": {
             const depth = typeof params["depth"] === "number" ? (params["depth"] as number) : 4;

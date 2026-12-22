@@ -1,4 +1,4 @@
-import { DoubleSide, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, TextureLoader } from "nova";
+import { BakedGeometry, DoubleSide, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, TextureLoader } from "nova";
 import { expect, it } from "nova/test";
 import { writeFile } from "nova/fs";
 import { linearSceneRgb } from "./linear-scene-rgb";
@@ -84,5 +84,28 @@ it("image axes > distinguishes vertical inversion, back-side reflection, both ax
         expect(renderer.imageAxes(panel, 2)).toBe(null);
         map.repeat[1] = 0;
         expect(renderer.imageAxes(panel)).toBe(null);
+    } finally { renderer.dispose(); }
+});
+
+it("image axes > optional scene audit and mapped UV1 read baked buffers without splitting them", () => {
+    const renderer = new Renderer({ width: 32, height: 32, present: false, upscaler: "off" });
+    try {
+        const scene = new Scene(), camera = new PerspectiveCamera(45, 1), map = corners();
+        const vertices = new Float32Array(3 * 16);
+        for (let i = 0; i < 3; i++) {
+            const x = i === 1 ? 1 : 0, y = i === 2 ? 1 : 0;
+            vertices.set([x - 0.5, y - 0.5, 0, 0, 0, 1, x, y, 1, 0, 0, 1, x, 1 - y], i * 16);
+        }
+        const g = new BakedGeometry(vertices, new Uint32Array([0,2,1]), [-0.5,-0.5,0], [0.5,0.5,0]);
+        map.channel = 1;
+        const panel = new Mesh(g, new MeshBasicMaterial({ map, side: DoubleSide }));
+        scene.add(panel); camera.position.z = 2;
+        renderer.render(scene, camera);
+        expect(renderer.imageAxes(panel)!.v.y).toBeCloseTo(1, 5);
+        expect("audit" in (renderer.sceneSnapshot().meshes as object[])[0]!).toBe(false);
+        const rows = renderer.sceneSnapshot(0, 1, true).meshes as { audit: unknown }[];
+        expect(rows[0]!.audit).toEqual({source:"baked", vertices:3, triangles:1, channels:["position","normal","tangent","uv"],
+            layoutErrors:[], normalsCompared:1, issues:{opposedNormals:{count:1, unit:"triangle", first:0}}});
+        expect(Object.keys(g.attributes)).toEqual([]);
     } finally { renderer.dispose(); }
 });

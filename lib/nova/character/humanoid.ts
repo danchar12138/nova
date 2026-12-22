@@ -142,7 +142,8 @@ function addEllipsoid(mb: MeshBuilder, scratch: DataView, joint: string, center:
     for (let i = 0; i < lat; i++) {
         for (let k = 0; k < lon; k++) {
             const a = base + i * (lon + 1) + k, b = a + 1, c = a + lon + 1, d = c + 1;
-            mb.indices.push(a, c, b, b, c, d);
+            if (i > 0) mb.indices.push(a, c, b);
+            if (i < lat - 1) mb.indices.push(b, c, d);
         }
     }
 }

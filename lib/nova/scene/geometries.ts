@@ -219,7 +219,8 @@ export class CapsuleGeometry extends BufferGeometry {
         for (let iy = 0; iy < rows - 1; iy++) {
             for (let ix = 0; ix < radialSegments; ix++) {
                 const a = grid[iy][ix], bb = grid[iy + 1][ix], c = grid[iy + 1][ix + 1], d = grid[iy][ix + 1];
-                b.indices.push(a, bb, d, bb, c, d);
+                if (iy > 0) b.indices.push(a, bb, d);
+                if (iy < rows - 2) b.indices.push(bb, c, d);
             }
         }
         b.apply(this);
