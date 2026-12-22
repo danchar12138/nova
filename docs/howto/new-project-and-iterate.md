@@ -58,7 +58,8 @@ nova job D:/work/mygame candidate-1 wait 30
 - `nova run ... frames=N` 的摘要里 `"result":"ok"`、`frames` 等于 N、`script.faulted:false`（无脚本异常）、`validation.errors` 为 0。
 - 热重载：`.nova/logs/latest.jsonl` 里出现 `hot reload complete in N ms`，运行结束摘要的 `script.loads` 变成 2（实测，1 次初始加载 + 1 次重载）。
 - `ctl screenshot` 返回的 `path` 存在，打开能看到预期画面；`ctl eval` 返回的数值与预期一致。
-- 新建的 `3d` 项目实测：`nova test <项目>` 报告 2 passed。
+- `nova test <项目> --filter "IK anchor"` 按名称选取项目 TS 测试。看 `ts.passed`、`ts.failed`、`ts.skipped`；找不到测试文件（`discovery`）、没有匹配或全部跳过（`selection`）都不是通过。默认空白项目没有测试，按实际需求添加。
+- 无窗口测试不能启动项目指定的 DLSS 时，保留启动失败。只验证逻辑可显式用 `nova test <项目> --test-upscaler taa` 或 `off`，仅这次启动生效。检查 `test_upscaler_override` 和 `ts.startupUpscaler` 是否一致。这不是每个渲染器的实际路径，更不是原画质验证；黄金图不接受覆盖。另用有窗口实机和 `nova inspect graphics <项目>` 确认实际画质。
 
 ## 失败时看哪里
 

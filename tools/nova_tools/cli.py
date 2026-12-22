@@ -52,7 +52,7 @@ def build_parser():
                        ("trial", "record local gameplay evidence: nova trial <project> --replay FILE [--final] [--usage FILE] | --status | --audit [--archive] [--review-pair DIR | --review-results DIR | --playtest RELEASE [--ratings DIR]]"),
                        ("run", "run the engine on a project: nova run [--config X] <project> [key=value ...]"),
                        ("ctl", "control a running game: nova ctl [--project <dir>] <method> [key=value ...]"),
-                       ("test", "run TS tests and golden images: nova test [<project>] [--filter X] [--golden] [--update-golden]"),
+                       ("test", "run TS tests and golden images: nova test [<project>] [--filter X] [--test-upscaler taa|off] [--golden] [--update-golden]"),
                        ("record", "record a PNG sequence and contact sheet: nova record <project> frames=N [fps=60] [audio=1] [audio-checks=FILE]"),
                        ("cinema", "render a fixed-time photo or movie: nova cinema <project> --out DIR [--frames N --video --resume --timeout SEC]"),
                        ("gate", "validate the visual workflow: nova gate <project> --shots MANIFEST"),

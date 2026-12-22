@@ -410,7 +410,8 @@ Result<void> Animator::evaluate(uint32_t instance, const std::vector<AnimLayer>&
         const float l1 = len(b - a), l2 = len(e - b);
         if (l1 < 1e-5f || l2 < 1e-5f) continue;
         V3 toTarget = target - a;
-        float dist = std::clamp(len(toTarget), std::abs(l1 - l2) + 1e-4f, l1 + l2 - 1e-4f);
+        const float margin = std::min(1e-4f, 0.5f * std::min(l1, l2));
+        const float dist = std::clamp(len(toTarget), std::abs(l1 - l2) + margin, l1 + l2 - margin);
         const V3 dir = norm(toTarget);
         // Elbow position: along dir by x, off-axis by h toward the pole.
         const float x = (l1 * l1 - l2 * l2 + dist * dist) / (2.0f * dist);
@@ -418,6 +419,9 @@ Result<void> Animator::evaluate(uint32_t instance, const std::vector<AnimLayer>&
         V3 poleDir = V3{c.pole[0], c.pole[1], c.pole[2]} - a;
         poleDir = poleDir - dir * dot(poleDir, dir);
         if (len(poleDir) < 1e-5f) poleDir = (b - a) - dir * dot(b - a, dir);
+        // A straight chain and collinear pole supply no bend plane. A fixed fallback (e.g. +Y) can itself be parallel.
+        if (len(poleDir) < 1e-5f)
+            poleDir = cross(dir, std::abs(dir.z) < 0.9f ? V3{0, 0, 1} : V3{1, 0, 0});
         poleDir = norm(poleDir);
         const V3 newB = a + dir * x + poleDir * h;
         const V3 newE = a + dir * dist;

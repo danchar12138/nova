@@ -102,11 +102,11 @@ def main(out_path):
             base = len(arm_pos)
             for (px, py, pz), x in ((a, xs[r]), (b, xs[r]), (b, xs[r + 1]), (a, xs[r + 1])):
                 arm_pos.append((x, 1.6 + py * 0.05, pz * 0.05)); arm_nrm.append(nrm_dir)
-            arm_idx += [base, base + 1, base + 2, base, base + 2, base + 3]
+            arm_idx += [base, base + 2, base + 1, base, base + 3, base + 2]
     base = len(arm_pos)
     for py, pz in ((-1, 1), (1, 1), (1, -1), (-1, -1)):
         arm_pos.append((0.85, 1.6 + py * 0.05, pz * 0.05)); arm_nrm.append((1, 0, 0))
-    arm_idx += [base, base + 1, base + 2, base, base + 2, base + 3]
+    arm_idx += [base, base + 2, base + 1, base, base + 3, base + 2]
     def arm_assign(v):
         t = max(0.0, min(1.0, (v[0] - 0.45) / 0.2))
         return (3, 4, 0, 0), (1 - t, t, 0, 0)

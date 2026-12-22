@@ -8,7 +8,7 @@
 //       it("survives a frame", async () => { await nextFrame(); expect(time.frame).toBeGreaterThan(0); });
 //   });
 
-import { onFrame } from "./app";
+import { onFrame, renderConfig } from "./app";
 import { NovaError } from "./errors";
 import { toPlain } from "./debug";
 
@@ -194,6 +194,8 @@ export interface TestResult {
 
 /** Result of a whole run; published on `globalThis.__novaTests` for `nova test`. */
 export interface TestReport {
+    /** Actual startup upscaler, not a claim about the renderer used in any test. */
+    startupUpscaler?: string;
     done: boolean;
     passed: number;
     failed: number;
@@ -201,7 +203,7 @@ export interface TestReport {
     tests: TestResult[];
 }
 
-const report: TestReport = { done: false, passed: 0, failed: 0, skipped: 0, tests: [] };
+const report: TestReport = { startupUpscaler: renderConfig.upscaler, done: false, passed: 0, failed: 0, skipped: 0, tests: [] };
 (globalThis as unknown as { __novaTests: TestReport }).__novaTests = report;
 
 function firstFrame(error: unknown): string | undefined {

@@ -23,5 +23,5 @@
 - 导出和单位见 [API]({{engine}}/docs/api/index.md) 与 `{{engine}}/lib/nova` 源码。模块说明见 `{{engine}}/docs/architecture`。可以直接阅读、修改和扩展实现。
 - `nova brief <项目> "用户原话"` 可选，要求、假设与证据分开记录。`--check` 只检查结构。
 - `nova check <项目>` 检查类型。`nova run <项目>` 运行。`nova run <项目> headless=1 frames=60 autoshot=30` 仅在已有画面输出时用于引擎截图。禁止截桌面。
-- `nova ctl list` 查询运行中项目的控制能力。`nova test <项目>` 执行项目测试。`nova trial <项目> --replay FILE [--final]` 保存候选和交付回放。
+- `nova ctl list` 查询运行中项目的控制能力。`nova test <项目>` 执行项目测试，核对执行数；无窗口 DLSS 启动失败时可显式用 `--test-upscaler taa` 检查逻辑，不算原画质通过。`nova trial <项目> --replay FILE [--final]` 保存候选和交付回放。
 - `nova review <项目>` 提供诊断，结合项目意图核实适用性。`nova package <项目> --verify` 验证分发。命令末行 stdout 为 JSON，错误码见 [错误说明]({{engine}}/docs/errors.md)。

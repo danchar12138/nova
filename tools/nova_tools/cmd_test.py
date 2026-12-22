@@ -5,6 +5,7 @@
     nova test <project> --golden           compare the project's golden screenshot with FLIP (exit 2 on a difference)
     nova test --golden                     every example that declares "golden" in its nova.json
     nova test <project> --update-golden    write the reference image
+    --test-upscaler taa|off               explicit startup override for headless project tests only, never golden images
     options: --config dev|debug|...  (default dev)
 
 Golden images: nova.json has  "golden": {"frame": 30, "flip_max": 0.01}  and the reference is <project>/golden/default.png.
@@ -27,12 +28,17 @@ LIB_TESTS = "tests/projects/lib-tests"
 
 
 def parse(rest):
-    opts = {"project": None, "filter": "", "golden": False, "update": False, "config": "dev"}
+    opts = {"project": None, "filter": "", "golden": False, "update": False, "config": "dev", "upscaler": None}
     i = 0
     while i < len(rest):
         a = rest[i]
         if a == "--filter" and i + 1 < len(rest):
             opts["filter"] = rest[i + 1]
+            i += 1
+        elif a == "--test-upscaler" and i + 1 < len(rest):
+            if opts["upscaler"] is not None or rest[i + 1] not in ("taa", "off"):
+                raise ValueError("specify --test-upscaler taa|off once")
+            opts["upscaler"] = rest[i + 1]
             i += 1
         elif a == "--golden":
             opts["golden"] = True
@@ -51,6 +57,10 @@ def parse(rest):
         i += 1
     if opts["config"] not in CONFIGS:
         raise ValueError(f"--config must be one of {', '.join(CONFIGS)}")
+    if opts["upscaler"] and (opts["golden"] or not opts["project"]):
+        raise ValueError("--test-upscaler is only for project TS tests, never golden images")
+    if opts["filter"] and opts["golden"]:
+        raise ValueError("--filter only selects TS tests, not golden images")
     return opts
 
 
@@ -59,12 +69,14 @@ def find_tests(project):
     return sorted(tests.rglob("*.test.ts")) if tests.is_dir() else []
 
 
-def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=180):
+def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=180, *, upscaler=None):
     """Runs the project's TS tests in the engine. Returns {"passed","failed","skipped","tests":[...]} or {"error": ...}."""
     project = Path(project).resolve()
+    if upscaler not in (None, "taa", "off"):
+        raise ValueError("expected test upscaler taa or off")
     files = find_tests(project)
     if not files:
-        return {"passed": 0, "failed": 0, "skipped": 0, "tests": [], "note": "no tests/**/*.test.ts"}
+        return {"error": "no tests/**/*.test.ts", "phase": "discovery", "filter": text_filter}
     entry_dir = project / ".nova" / "test"
     entry_dir.mkdir(parents=True, exist_ok=True)
     lines = [f'import "{Path("../../") .as_posix()}/{f.relative_to(project).as_posix()}";' for f in files]
@@ -72,11 +84,16 @@ def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=180):
     lines.append(f"(globalThis as unknown as {{ __novaTestFilter: string }}).__novaTestFilter = {json.dumps(text_filter)};")
     lines.append("void runAll();")
     (entry_dir / "entry.ts").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    flags = ["entry=.nova/test/entry.ts", "headless=1", "hot=0", "seed=1"]
+    if upscaler:
+        flags.append(f"upscaler={upscaler}")
     try:
-        engine = RunningEngine(project, ["entry=.nova/test/entry.ts", "headless=1", "hot=0", "seed=1"], root, config)
+        engine = RunningEngine(project, flags, root, config)
     except EngineStartError as e:
         err = project / ".nova" / "run.stderr.txt"
         diagnostic = err.read_text(encoding="utf-8", errors="replace")[-4000:] if err.exists() else ""
+        if not upscaler and e.result.get("error") == "NV-UPSCALE-0003" and "upscaler=dlss" in diagnostic:
+            diagnostic += "\nFor logic tests only, explicitly retry with --test-upscaler taa. This does not verify DLSS."
         return {"error": f"the engine did not start ({e})\n{diagnostic}", "phase": "startup",
                 "engine_exit": e.code, "engine": e.result}
     except Exception as e:
@@ -111,6 +128,12 @@ def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=180):
     if code != 0:
         return {"error": f"the engine exited unsuccessfully after reporting tests (exit {code})\n{engine.stderr_text()[-1500:]}",
                 "phase": "shutdown", "engine_exit": code, "engine": final, "test_report": report}
+    if upscaler and report.get("startupUpscaler") != upscaler:
+        return {"error": f"expected startup upscaler {upscaler}, got {report.get('startupUpscaler')}",
+                "phase": "configuration", "test_report": report}
+    if not report.get("passed") and not report.get("failed"):
+        return {"error": f"no TS tests executed (filter={text_filter!r}, skipped={report.get('skipped', 0)})",
+                "phase": "selection", "filter": text_filter, "test_report": report}
     return report
 
 
@@ -205,10 +228,13 @@ def main(args):
                 log(f"  FAIL golden {r['project']}: {detail}")
         out["golden"] = results
     elif opts["project"]:
-        report = run_ts_tests(opts["project"], REPO, config, opts["filter"])
+        if opts["upscaler"]:
+            out["test_upscaler_override"] = opts["upscaler"]
+            log(f"explicit headless test override: upscaler={opts['upscaler']}; not a project graphics verification")
+        report = run_ts_tests(opts["project"], REPO, config, opts["filter"], upscaler=opts["upscaler"])
         if "error" in report:
             log(report["error"])
-            return summary("test", "error", 1, **report)
+            return summary("test", "error", 1, **out, **report)
         print_ts_report(report, f"{Path(opts['project']).name}")
         failed = report["failed"] > 0
         out["ts"] = report
@@ -223,7 +249,7 @@ def main(args):
         report = run_ts_tests(REPO / LIB_TESTS, REPO, config, opts["filter"])
         if "error" in report:
             log(report["error"])
-            return summary("test", "error", 1, **report)
+            return summary("test", "error", 1, **out, **report)
         print_ts_report(report, "lib tests")
         out["ts"] = report
         failed = failed or report["failed"] > 0

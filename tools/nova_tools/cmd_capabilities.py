@@ -10,7 +10,7 @@ TOPICS = {
     "lighting": ("scene/material", "LeafMaterial", "MeshPhysicalMaterial", "SlangMaterial", "OpenPBRMaterial"),
     "water": ("fx/ocean", "Ocean", "Ocean.disturb", "Ocean.wetnessAt"),
     "vegetation": ("fx/vegetation", "Vegetation.prewarm", "Vegetation.update", "WindField"),
-    "animation": ("anim", "Animator.onMarker", "Animator.boneMatrix", "Animator.socketPosition", "SkinnedMesh"),
+    "animation": ("anim", "Animator.onMarker", "Animator.boneMatrix", "Animator.setIk", "Animator.socketPosition", "SkinnedMesh"),
     "motion": ("character/index", "FullBodyIK", "FullBodyIK.contact", "FullBodyIK.contactError", "MotionMatcher", "Cloth", "AnimationStateMachine"),
     "mesh": ("scene/geometry-audit", "auditGeometry", "GeometryAudit"),
     "geometry": ("procgen/editable", "EditableMesh.extrude", "EditableMesh.face", "EditableMesh.extrudeFace", "EditableMesh.insetFace",

@@ -3,12 +3,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from .cmd_test import run_ts_tests
+from .cmd_test import parse, run_ts_tests
 from .engine_run import EngineStartError
 
 
 class TypeScriptRunnerFailures(unittest.TestCase):
-    def run_case(self, engine, timeout=1000, startup=None):
+    def run_case(self, engine, timeout=1000, startup=None, **options):
         with tempfile.TemporaryDirectory() as td:
             project = Path(td)
             (project / "tests").mkdir()
@@ -17,7 +17,7 @@ class TypeScriptRunnerFailures(unittest.TestCase):
                 (project / ".nova").mkdir()
                 (project / ".nova/run.stderr.txt").write_text("Original compiler location tests/unit.test.ts:2:3", encoding="utf8")
             with patch("nova_tools.cmd_test.RunningEngine", return_value=engine, side_effect=startup):
-                return run_ts_tests(project, timeout=timeout)
+                return run_ts_tests(project, timeout=timeout, **options)
 
     def fake(self, stderr="", exit_code=0, report=None):
         engine = Mock()
@@ -93,3 +93,23 @@ class TypeScriptRunnerFailures(unittest.TestCase):
         self.assertIn("did not finish", result["error"])
         self.assertEqual(wait.call_args.kwargs["timeout"], 1234)
         engine.finish.assert_called_once()
+
+    def test_empty_filter_result_and_all_skipped_are_not_passes(self):
+        for skip in (0, 1):
+            report = {"done": True, "passed": 0, "failed": 0, "skipped": skip, "tests": []}
+            result = self.run_case(self.fake(report=report), text_filter="typo")
+            self.assertEqual(result["phase"], "selection")
+            self.assertEqual(result["test_report"], report)
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(run_ts_tests(td)["phase"], "discovery")
+
+    def test_headless_override_is_explicit_and_checked(self):
+        report = {"done": True, "passed": 1, "failed": 0, "skipped": 0, "tests": [], "startupUpscaler": "off"}
+        result = self.run_case(self.fake(report=report), upscaler="taa")
+        self.assertEqual(result["phase"], "configuration")
+        self.assertEqual(self.run_case(self.fake(report=report), upscaler="off"), report)
+        self.assertIsNone(parse(["project"])["upscaler"])
+        self.assertEqual(parse(["project", "--test-upscaler", "taa"])["upscaler"], "taa")
+        for args in (["project", "--golden"], ["project", "--update-golden"], [], ["project", "--test-upscaler", "taa"]):
+            with self.assertRaises(ValueError):
+                parse([*args, "--test-upscaler", "off"])

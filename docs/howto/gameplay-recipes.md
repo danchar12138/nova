@@ -57,6 +57,18 @@ animator.update(time.delta);
 ```
 确认：`DebugView.skeleton(animator, 矩阵)` 画骨架；`nova ctl screenshot`；`examples/21-animation/tests/animation.test.ts` 无窗口检查姿态。
 
+**导入骨架跟随旋转手柄**：以下替换上面的固定目标与 `update`。先更新场景物体，再把手柄的局部握点转到动画模型空间。这里 `root` 是示例 21 的 `gltf.scene`，手关节正好在接触中心。
+
+```ts
+const goal = root.worldToLocal(handle.localToWorld(new Vector3(0, 0.06, 0)));
+animator.setIk("reach", released ? null : { root: "upperArm", mid: "foreArm", end: "hand",
+    target: [goal.x, goal.y, goal.z], pole: [0.5, 1, -1] });
+animator.update(time.delta);
+const handWorld = animator.socketPosition("hand", root.matrixWorld);
+```
+
+`pole` 是模型空间中的点，应明确肘部弯向，不要依赖共线时的备用方向。不同模型要核对骨链、坐标系、实际握点偏移与权重；这里只约束末端位置。`nova test examples/21-animation --filter "IK anchor"` 对照运动轨迹、GPU 蒙皮和可见端面，不能凭关节坐标推断表面可见。
+
 **手脚跟随场景物体**：让真正运动的节点提供目标，不用第二个时钟。以 `createHumanoid()` 的 `hero` 和场景中的 `rail` 为例：
 
 ```ts

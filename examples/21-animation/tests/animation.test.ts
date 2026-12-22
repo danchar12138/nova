@@ -1,6 +1,6 @@
 // Animation checks that need no window: the rest pose gives identity skin matrices, clips move the right bones, an override layer
 // with a mask leaves the rest alone, crossfades blend, and two-bone IK puts the hand on a reachable target.
-import { AnimationStateMachine, Animator, GLTFLoader, Matrix4, Quaternion, SkinnedMesh, Vector3 } from "nova";
+import { AnimationStateMachine, Animator, auditGeometry, fs, GLTFLoader, Group, Matrix4, PerspectiveCamera, Quaternion, Renderer, Scene, Skeleton, SkinnedMesh, Vector3 } from "nova";
 import { describe, expect, it } from "nova/test";
 import { loadCharacters } from "../src/scene";
 
@@ -109,4 +109,85 @@ describe("animation", () => {
         expect(mesh.morphWeights[0]!).toBeLessThan(0.001);
         target.dispose();
     });
+});
+
+it("IK anchor > a straight vertical chain can bend even when its pole is on the target axis", () => {
+    const joint = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1];
+    const bone = [0, 0.3, 0, 0, 0, 0, 1, 1, 1, 1];
+    const rig = new Skeleton(["base", "elbow", "tip"], [-1, 0, 1], [...joint, ...bone, ...bone]);
+    const anim = new Animator(rig);
+    try {
+        const target: [number, number, number] = [0, 0.36, 0];
+        anim.setIk("hold", { root: 0, mid: 1, end: 2, target, pole: [0, 1, 0] });
+        anim.update(0);
+        expect(anim.bonePosition(2).distanceTo(new Vector3(...target))).toBeLessThan(0.001);
+    } finally { anim.dispose(); rig.dispose(); }
+});
+
+it("IK anchor > imported hand follows an independent rotating handle through clip blending and release", async () => {
+    const { scene: root, animator: anim } = (await loadCharacters(undefined, 1))[0]!;
+    const stage = new Group(), handle = new Group();
+    stage.add(root, handle);
+    root.position.set(-0.2, 0.1, 0.1);
+    handle.position.set(0.40, 1.5, 0.30);
+    const grip = new Vector3(0, 0.06, 0);
+    const scene = new Scene(), camera = new PerspectiveCamera(50, 1, 0.01, 20);
+    scene.add(stage);
+    const skins: SkinnedMesh[] = [];
+    root.traverse(node => { if (node instanceof SkinnedMesh) skins.push(node); });
+    const mesh = skins[0]!, geo = mesh.deformedGeometry;
+    // The authored end of this GLB is a square cap at x=0.85. Its centre coincides with the hand joint at rest.
+    const cap: number[] = [], v = geo.source.bakedVertices;
+    for (let i = 0; i < v.length; i += 16) if (Math.abs(v[i]! - 0.85) < 1e-5 && v[i+3]! > 0.99) cap.push(i);
+    expect(cap.length).toBe(4);
+    const renderer = new Renderer({ width: 64, height: 64, present: false, upscaler: "off" });
+    const skinErrors: number[] = [];
+    let worst = 0, free = 0, samples = 0;
+    try {
+        // Look down the arm from outside: the winning triangle must belong to the end cap, not the torso behind it.
+        renderer.mode = "raster"; renderer.antialiasing = "none";
+        anim.update(0);
+        camera.position.set(1, 1.7, 0.1); camera.lookAt(0.65, 1.7, 0.1);
+        renderer.render(scene, camera);
+        const pixel = await renderer.inspectPixel(32, 32);
+        const triangle = pixel.triangle as number;
+        const capVisible = pixel.objectId === mesh.id && [0,1,2].every(j => cap.includes(geo.source.bakedIndices[triangle * 3 + j]! * 16));
+        camera.position.set(1, 1.5, 5); camera.lookAt(1, 1.5, 0);
+        anim.play("idle");
+        for (let i = 0; i < 90; i++) {
+            const phase = i * Math.PI / 24;
+            stage.position.set(1, 0.1, Math.sin(phase));
+            stage.rotation.y = phase / 5;
+            handle.rotation.x = phase;
+            root.position.y = 0.1 + Math.sin(phase) * 0.02;
+            if (i === 30) anim.play("walk", { fade: 0.2 });
+            const goal = root.worldToLocal(handle.localToWorld(grip.clone()));
+            const released = i >= 50 && i < 60;
+            anim.setIk("hold", released ? null : { root: "upperArm", mid: "foreArm", end: "hand",
+                target: [goal.x, goal.y, goal.z], pole: [0.5, 1, -1] });
+            anim.update(1 / 60);
+            const hand = new Vector3(...anim.socketPosition("hand", root.matrixWorld));
+            const expected = new Vector3(0.40, 1.5 + 0.06 * Math.cos(phase), 0.30 + 0.06 * Math.sin(phase));
+            const error = stage.worldToLocal(hand).distanceTo(expected);
+            if ([0, 35, 49, 55, 60, 89].includes(i)) {
+                renderer.render(scene, camera);
+                const data = new Float32Array(await geo.deformed!.read());
+                const centre = new Vector3();
+                for (const j of cap) centre.add(new Vector3().fromArray(data, j));
+                const actual = stage.worldToLocal(mesh.localToWorld(centre.multiplyScalar(1 / cap.length)));
+                if (released) expect(actual.distanceTo(expected)).toBeGreaterThan(0.05);
+                else skinErrors.push(actual.distanceTo(expected));
+            }
+            if (released) free = Math.max(free, error);
+            else { worst = Math.max(worst, error); samples++; }
+        }
+        fs.writeFile(".nova/ik-anchor.json", JSON.stringify({ worst, free, samples, skinErrors, capVisible, triangle, audit: auditGeometry(geo) }));
+        expect(capVisible).toBe(true);
+        expect(auditGeometry(geo).issues.opposedNormals).toBe(undefined);
+        expect(skinErrors.length).toBe(5);
+        expect(Math.max(...skinErrors)).toBeLessThan(0.001);
+        expect(samples).toBe(80);
+        expect(free).toBeGreaterThan(0.05);
+        expect(worst).toBeLessThan(0.001);
+    } finally { renderer.dispose(); geo.dispose(); anim.dispose(); }
 });
