@@ -5,6 +5,8 @@ from .version import source_version
 
 TOPICS = {
     "render": ("render/renderer", "Renderer.graphicsSnapshot", "Renderer.sceneSnapshot", "Renderer.inspectPixel", "Renderer.inspectMaterials", "Renderer.debugView"),
+    "images": ("scene/geometries", "PlaneGeometry.image", "Renderer.imageAxes", "TextureLoader"),
+    "input": ("input", "input.actions.bind", "input.actions.sources", "input.actions.pressed", "input.actions.bindAxis"),
     "lighting": ("scene/material", "LeafMaterial", "MeshPhysicalMaterial", "SlangMaterial", "OpenPBRMaterial"),
     "water": ("fx/ocean", "Ocean", "Ocean.disturb", "Ocean.wetnessAt"),
     "vegetation": ("fx/vegetation", "Vegetation.prewarm", "Vegetation.update", "WindField"),

@@ -736,8 +736,8 @@
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
-| `FOG_VOLUME_FLOATS` | const |  |
-| `packFogVolume` | function |  |
+| `FOG_VOLUME_FLOATS` | const | Size of one shared fog record in float32 elements. |
+| `packFogVolume` | function | Pack a volume at float offset o for the froxel grid and offline integrator. |
 | `FogDensityGrid` | class | Immutable, cell-centered relative extinction in [0,1], X fastest then Y then Z. |
 | `FogStorage` | class |  |
 
@@ -1049,7 +1049,7 @@
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `BoxGeometry` | class | An axis-aligned box centered at the origin. |
-| `PlaneGeometry` | class | A rectangle in the XY plane facing +Z. |
+| `PlaneGeometry` | class | An XY rectangle facing +Z, top edge V=1. |
 | `SphereGeometry` | class | A UV sphere (poles on the Y axis). |
 | `CylinderGeometry` | class | A cylinder along the Y axis (different top and bottom radii give a cone frustum). |
 | `ConeGeometry` | class | A cone along the Y axis (apex up). |

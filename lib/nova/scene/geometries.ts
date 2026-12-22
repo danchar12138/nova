@@ -56,8 +56,17 @@ export class BoxGeometry extends BufferGeometry {
     }
 }
 
-/** A rectangle in the XY plane facing +Z. */
+/** An XY rectangle facing +Z, top edge V=1. For top-row-first images use `PlaneGeometry.image`. */
 export class PlaneGeometry extends BufferGeometry {
+    /** A +Z-facing rectangle in metres with (0,0) at the top left as viewed from +Z.
+     * Use with an unflipped TextureLoader image or top-row-first DataTexture. The back still reads mirrored.
+     * @example const panel = new Mesh(PlaneGeometry.image(2, 1), new MeshBasicMaterial({ map }));
+     */
+    static image(width = 1, height = 1): PlaneGeometry {
+        const plane = new PlaneGeometry(width, height);
+        plane.setAttribute("uv", new BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), 2));
+        return plane.computeTangents();
+    }
     constructor(public width = 1, public height = 1, public widthSegments = 1, public heightSegments = 1) {
         super();
         this.type = "PlaneGeometry";

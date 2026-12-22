@@ -81,3 +81,20 @@ nova job D:/work/mygame candidate-1 wait 30
 - 第三方：[v8](../third-party/v8.md)、[js-toolchain](../third-party/js-toolchain.md)、[slang](../third-party/slang.md)、[sdl3](../third-party/sdl3.md)
 
 本地回放可用 `nova trial <项目> --status` 查询失败断言和交付状态。回放修订可继续运行并保留原历史，见 [回放证据指南](trial-evidence.md)。
+
+## 在玩家机位检查场景图文与提示
+
+`new PlaneGeometry` 延用顶边 V=1。图片首行在上时，从 `+Z` 看正面用 `PlaneGeometry.image(宽米, 高米)`。不改图片、不再翻 UV。要让两面都能读，分别布置正面朝外、避免共面的两个面片；双面材质的背面会镜像。
+
+```ts
+const panel = new Mesh(PlaneGeometry.image(2, 1), new MeshBasicMaterial({ map }));
+scene.add(panel);
+// 从实际机位 render 之后，移动对象之前：
+const axes = renderer.imageAxes(panel);
+console.log(axes?.u.x, axes?.v.y, axes?.mirrored);
+input.actions.bind("use", ["F", "pad:x"]);
+const prompt = () => input.actions.sources("use").join(" / ");
+// 以 prompt() 生成提示；同一动作由 input.actions.pressed("use") 触发。
+```
+
+在 `nova inspect scene <项目>` 里也能看 `imageAxes`（首三角形）。右是 +x，下是 +y。应正读的图文看 U 是否向右、V 是否向下；双轴都反时 `mirrored` 仍为 false。可将项目自己的判据放进回放。检查其他三角形用 `renderer.imageAxes(mesh, triangle)`；`null` 不是通过。只分析普通刚体 Mesh 的 Basic/Standard 系列主贴图，含 UV 通道、重复缩放和旋转，取投影三角形重心处的局部方向，不判断包裹、裁切、遮挡、字形或自定义着色器。用 `inspectPixel` 核对不透明物体身份，再看实际截图。切换设备或改键后重新读取按钮来源，图标和本地化由项目决定。

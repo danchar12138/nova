@@ -64,6 +64,7 @@ export class Object3D {
             if (object === this) throw new Error("Object3D.add: an object cannot be added to itself");
             object.removeFromParent();
             object.parent = this;
+            object.matrixWorldNeedsUpdate = true;
             this.children.push(object);
         }
         return this;
@@ -71,7 +72,7 @@ export class Object3D {
     remove(...objects: Object3D[]): this {
         for (const object of objects) {
             const i = this.children.indexOf(object);
-            if (i >= 0) { object.parent = null; this.children.splice(i, 1); }
+            if (i >= 0) { object.parent = null; object.matrixWorldNeedsUpdate = true; this.children.splice(i, 1); }
         }
         return this;
     }
@@ -190,25 +191,33 @@ export class Object3D {
         this.matrix.compose(p, q, s);
         this.matrixWorldNeedsUpdate = true;
     }
+    // Queries and render traversal must publish the same version. Otherwise an attachment query can
+    // consume a transform before the renderer sees it, leaving the GPU instance at the previous pose.
+    private recomputeWorld(): void {
+        const e = this.matrixWorld.elements;
+        for (let i = 0; i < 16; i++) scratchBefore[i] = e[i];
+        if (this.parent) this.matrixWorld.multiplyMatrices(this.parent.matrixWorld, this.matrix);
+        else this.matrixWorld.copy(this.matrix);
+        for (let i = 0; i < 16; i++) if (scratchBefore[i] !== e[i]) {
+            this.worldVersion++;
+            this.matrixWorldNeedsUpdate = true; // keep propagation to unqueried children pending
+            break;
+        }
+    }
     /** Recomputes `matrixWorld` for this subtree; `force` recomputes even unchanged nodes. */
     updateMatrixWorld(force = false): void {
         if (this.matrixAutoUpdate) this.updateMatrix();
         if (this.matrixWorldNeedsUpdate || force) {
-            const e = this.matrixWorld.elements;
-            for (let i = 0; i < 16; i++) scratchBefore[i] = e[i];
-            if (this.parent) this.matrixWorld.multiplyMatrices(this.parent.matrixWorld, this.matrix);
-            else this.matrixWorld.copy(this.matrix);
+            this.recomputeWorld();
             this.matrixWorldNeedsUpdate = false;
             force = true;
-            for (let i = 0; i < 16; i++) if (scratchBefore[i] !== e[i]) { this.worldVersion++; break; }
         }
         for (const child of this.children) child.updateMatrixWorld(force);
     }
     updateWorldMatrix(updateParents: boolean, updateChildren: boolean): void {
         if (updateParents && this.parent) this.parent.updateWorldMatrix(true, false);
         if (this.matrixAutoUpdate) this.updateMatrix();
-        if (this.parent) this.matrixWorld.multiplyMatrices(this.parent.matrixWorld, this.matrix);
-        else this.matrixWorld.copy(this.matrix);
+        this.recomputeWorld();
         if (updateChildren) for (const child of this.children) child.updateWorldMatrix(false, true);
     }
 

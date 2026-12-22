@@ -1,7 +1,25 @@
-import { AnimationClip, Animator, Matrix4, Physics, Skeleton, Vector3 } from "nova";
+import { AnimationClip, Animator, Group, Matrix4, Physics, Skeleton, Vector3 } from "nova";
 import { describe, expect, it } from "nova/test";
 
 describe("motion queries", () => {
+    it("world queries publish each change once and do not skip siblings or reparented descendants", () => {
+        const scene = new Group(), a = new Group(), b = new Group(), tip = new Group(), other = new Group();
+        scene.add(a, b); a.add(tip, other); b.position.x = -3;
+        scene.updateMatrixWorld();
+        const version = tip.worldVersion;
+        a.position.x = 2;
+        expect(tip.getWorldPosition().x).toBe(2);
+        expect(tip.worldVersion).toBe(version + 1);
+        scene.updateMatrixWorld();
+        expect(tip.worldVersion).toBe(version + 1);
+        expect(other.matrixWorld.elements[12]).toBe(2);
+        b.add(tip);
+        scene.updateMatrixWorld();
+        expect(tip.matrixWorld.elements[12]).toBe(-3);
+        tip.removeFromParent(); tip.updateMatrixWorld();
+        expect(tip.matrixWorld.elements[12]).toBe(0);
+        expect(tip.worldVersion).toBe(version + 3);
+    });
     it("poses before marker callbacks and counts wrapped and reverse crossings", () => {
         const rig = new Skeleton(["hand"], [-1], [0, 0, 0, 0, 0, 0, 1, 1, 1, 1]);
         const clip = new AnimationClip(rig, "move", 1, [{ node: 0, path: "translation", times: [0, 1], values: [0, 0, 0, 4, 0, 0] }]);

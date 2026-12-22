@@ -2,9 +2,14 @@ import { BufferUsage, GpuBuffer, createBuffer } from "../gpu";
 import { NovaError } from "../errors";
 import type { FogVolume } from "./fog";
 
+/** Size of one shared fog record in float32 elements.
+ * @example const row = new Float32Array(FOG_VOLUME_FLOATS);
+ */
 export const FOG_VOLUME_FLOATS = 20;
 
-// Shared by the froxel grid and the offline integrator. Rows transform the world to the unit box/ellipsoid.
+/** Pack a volume at float offset o for the froxel grid and offline integrator. Rows map world metres to the unit box/ellipsoid.
+ * @example packFogVolume(volume, new Float32Array(FOG_VOLUME_FLOATS), 0);
+ */
 export function packFogVolume(v: FogVolume, s: Float32Array, o: number): void {
     const c = Math.cos(v.rotationY), sn = Math.sin(v.rotationY);
     const hx = Math.max(v.size[0] / 2, 1e-3), hy = Math.max(v.size[1] / 2, 1e-3), hz = Math.max(v.size[2] / 2, 1e-3);

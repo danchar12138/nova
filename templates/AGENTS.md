@@ -11,6 +11,7 @@
 ## 首次可玩时
 
 - 从用户要求中选最容易失败的一段实际体验。先看玩家画面，按需比对提示与输入、显示与保存设置、近景文字方向、动作接触和声音。确认主要占位能否达到要求，再扩大内容。使用 `nova trial` 归档时，先创建 `brief.json`，保留首次候选。
+- 场景图文用 `PlaneGeometry.image` 让顶行对齐，正面朝观察者。`nova inspect scene` 的 `imageAxes` 查 U/V 方向，仍需从实际机位核对遮挡与可读性。提示从 `input.actions.sources` 读取当前绑定，改键后重读并试按。见[方向与输入]({{engine}}/docs/howto/new-project-and-iterate.md)。
 - 有窗口交付先确认用户期望的启动模式。桌面全屏用 `window.mode: "fullscreen"`；实时读 `windowState()`，核对 `requestFullscreen` 结果、相机、`renderer.resize`、`ui.resize` 与保存恢复。按需组合 `applyQuality`，在发行副本实测。见[显示与设置]({{engine}}/docs/howto/package-and-release.md)。
 - 写自定义实现前先查公共能力，记录适用性和缺口。运动问题可用 `nova record <项目> frames=90 fps=60 input=<短回放>` 查看连续帧。使用 AudioSystem 的项目加 `audio=1`，打开 `review.html` 逐帧复核；用 `audio-checks=文件` 验证事件和静音，MP4 本身无声。见 [录制与混音检查]({{engine}}/docs/howto/record-video-mp4.md)。
 - 长任务用 `nova job <项目> <ID> package --verify` 等，原 ID 加 `wait 30` 或 `status` 查进度与结果。`running` 不等于通过，变更后用新 ID。等候时查现有报告，区分执行完成与取回结果的时间。旧发行副本和验收输出放在打包输入之外。交付时分开说明运行、体验与未测目标。

@@ -179,6 +179,13 @@ export const input = {
         bind(action: string, sources: string[]): void {
             actionSources.set(action, sources);
         },
+        /** A snapshot of the current button sources, in binding order, or [] when unbound.
+         * Format device labels in the project; read again after rebinding.
+         * @example const hint = input.actions.sources("jump").join(" / ");
+         */
+        sources(action: string): string[] {
+            return actionSources.get(action)?.slice() ?? [];
+        },
         /** Binds an axis: `negative` and `positive` are sources that read -1 and +1; `pad` is a controller axis name ("leftx") that is added. */
         bindAxis(axis: string, binding: AxisBinding): void {
             axisBindings.set(axis, binding);

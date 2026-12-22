@@ -114,6 +114,7 @@ export function param(name: string, initial: boolean, options?: ParamOptions): P
 export function param(name: string, initial: string, options?: ParamOptions): Param<string>;
 /** Registers an explicitly typed parameter. Runtime ctl validates primitive type and numeric range, while union choices are a TypeScript constraint. @example const mode = param<"a" | "b">("mode", "a"); */
 export function param<T extends number | boolean | string>(name: string, initial: T, options?: ParamOptions): Param<T>;
+/** Registers or retrieves a typed, named runtime parameter; numeric units are project-defined. */
 export function param<T extends number | boolean | string>(name: string, initial: T, options: ParamOptions = {}): Param<T> {
     const existing = params.get(name);
     if (existing) {

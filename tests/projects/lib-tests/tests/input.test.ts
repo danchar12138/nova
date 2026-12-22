@@ -36,6 +36,22 @@ describe("controllers and actions", () => {
         expect(input.actions.down("jump")).toBe(false);
     });
 
+    it("prompt sources follow rebinding and cannot change the active controls", () => {
+        const hint = () => input.actions.sources("use").join(" / ");
+        expect(hint()).toBe("");
+        input.actions.bind("use", ["E", "mouse:1"]);
+        expect(hint()).toBe("E / mouse:1");
+        input.actions.bind("use", ["B", "pad0:x"]);
+        input.actions.sources("use")[0] = "E";
+        expect(hint()).toBe("B / pad0:x");
+        frame([{ type: "key", key: "E", down: true }]);
+        expect(input.actions.pressed("use")).toBe(false);
+        frame([{ type: "key", key: "E", down: false }, { type: "key", key: "B", down: true }]);
+        expect(input.actions.pressed("use")).toBe(true);
+        frame([{ type: "key", key: "B", down: false }]);
+        input.actions.bind("use", []);
+    });
+
     it("an axis combines key pairs and a stick and is clamped", () => {
         input.actions.bindAxis("move.x", { negative: ["A"], positive: ["D"], pad: "leftx" });
         frame([{ type: "key", key: "D", down: true }]);
