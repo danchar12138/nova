@@ -1,6 +1,0 @@
-{
-  "name": "v8-flight",
-  "entry": "src/main.ts",
-  "window": { "width": 640, "height": 360, "title": "V8 flight" },
-  "render": { "mode": "raster" }
-}

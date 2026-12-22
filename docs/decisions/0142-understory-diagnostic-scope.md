@@ -1,5 +1,7 @@
 # ADR 0142：林下对照拆分范围与证据等级
 
+> 历史版本记录。作品、旧工具和资源入口已撤销；现行边界见 [ADR 0165](0165-creation-boundary.md)。
+
 日期：2026-12-20
 状态：已采用
 版本：v3.26.0
@@ -21,7 +23,7 @@ ADR 0141 根据三个机位的单点最大误差，把闭合水体列为优先�
 
 ## 验证
 
-- 恢复原始 `rig.ts` 与 `transport.test.ts` 后，重新运行 `python tools/nova.py test bench/scenes/reference-understory --filter "reference understory"`，1 项通过，约 45.9 秒。
+- 恢复原始 `rig.ts` 与 `transport.test.ts` 后，重新运行 历史专项运行，1 项通过，约 45.9 秒。
 - 已复核独立整帧旧收据、无水与几何消融收据，并核对原始场景几何的导出记录。
 - 诊断期间没有通过标准的引擎修复，没有执行正式 `accept`，没有运行 clang。没有新增盲评、实拍或外部任务证据。
 

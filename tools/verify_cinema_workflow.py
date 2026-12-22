@@ -38,7 +38,7 @@ def verify(output):
             instantiate("blank", project)
             config = json.loads((project / "nova.json").read_bytes())
             config.update(cinema=True, render={"reference": {"maxRadiance": 0, "maxBounces": 12}})
-            config["window"].update(width=32, height=24)
+            config["window"] = dict(width=32, height=24)
             (project / "nova.json").write_bytes(json.dumps(config).encode("utf8"))
             (project / "custom.bin").write_bytes(b"project-owned input")
             code = "\n".join([

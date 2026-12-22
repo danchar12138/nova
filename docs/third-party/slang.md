@@ -5,7 +5,7 @@
 |---|---|
 | 版本 | v2026.23.1（`include/slang-tag-version.h`：`SLANG_TAG_VERSION "2026.23.1"`），GitHub 发布包 `slang-2026.23.1-windows-x86_64.zip` |
 | 锁定位置 | `third_party/downloads.json` 条目 `slang`（url、sha256、`vendor_sha256`）；压缩包 `third_party/vendor/slang.zip`；解压到 `third_party/_downloads/slang/`；`third_party/VERSIONS.md` 的 Slang 行。DXIL 后端是另一个条目 `dxc`（v1.10.2611，`dxcompiler.dll`/`dxil.dll`） |
-| 本文依据 | `third_party/_downloads/slang/include/{slang.h,slang-tag-version.h}`、`.../share/doc/slang/user-guide/{03-convenience-features,04-modules-and-access-control,08-compiling,09-reflection}.md`、`.../share/doc/slang/{command-line-slangc-reference,target-compatibility}.md`；`engine/gpu/src/{shader_compiler.cpp,gpu.cpp,shader_cache.cpp}`、`engine/gpu/include/nova/gpu/{shader_compiler.h,gpu.h}`、`third_party/CMakeLists.txt`、`lib/nova/gpu.ts`、`lib/shaders/**/*.slang`、`examples/{01-compute-pattern,02-mesh-shader-triangle}/shaders/` |
+| 本文依据 | `third_party/_downloads/slang/include/{slang.h,slang-tag-version.h}`、`.../share/doc/slang/user-guide/{03-convenience-features,04-modules-and-access-control,08-compiling,09-reflection}.md`、`.../share/doc/slang/{command-line-slangc-reference,target-compatibility}.md`；`engine/gpu/src/{shader_compiler.cpp,gpu.cpp,shader_cache.cpp}`、`engine/gpu/include/nova/gpu/{shader_compiler.h,gpu.h}`、`third_party/CMakeLists.txt`、`lib/nova/gpu.ts`、`lib/shaders/**/*.slang`、项目专项输入 |
 | 许可 | Apache-2.0 WITH LLVM-exception（包内 `LICENSE`、`LICENSES/`、`third-party-notices/`） |
 | 引擎里的位置 | `engine/gpu/src/shader_compiler.cpp`（`ShaderCompiler`）、`engine/gpu/src/gpu.cpp`（`buildPipeline`、`shadersChanged`、`reloadAllShaders`）、`engine/gpu/src/shader_cache.cpp`；TS 侧参数打包 `lib/nova/gpu.ts`；引擎自带着色器 `lib/shaders/`（`blit.slang`、`debugdraw.slang`、`nova/*.slang`） |
 
@@ -40,7 +40,6 @@
 - `slang::createGlobalSession` / `IGlobalSession::createSession(SessionDesc)` / `findProfile("sm_6_6")`：`slang.h`；`shader_compiler.cpp`。
 - `ISession::loadModuleFromSourceString(name, path, source, &diag)`、`IModule::findAndCheckEntryPoint(name, SlangStage, &entry, &diag)`、`createCompositeComponentType`、`IComponentType::link`、`getEntryPointCode`、`getLayout`：编译主链。
 - 反射：`ProgramLayout::getParameterByIndex/getGlobalParamsVarLayout/getEntryPointByIndex`、`TypeLayoutReflection::getKind/getFieldByIndex/getSize(SLANG_PARAMETER_CATEGORY_UNIFORM)/getMatrixLayoutMode`；`DescriptorHandle<T>` 的 kind 落到 `default` 分支，当作 8 字节 `{堆下标, 0}`。
-- 着色器写法（样例）：计算 `examples/01-compute-pattern/shaders/pattern.slang`（`DescriptorHandle<RWTexture2D<float4>> output` + `[numthreads]`）；图形 `lib/shaders/blit.slang`（`[shader("vertex")]`/`[shader("pixel")]`）；mesh `examples/02-mesh-shader-triangle/shaders/triangle.slang`（`[outputtopology("triangle")]`、`SetMeshOutputCounts`）；NonUniform 的堆下标访问 `lib/shaders/nova/common.slang` 的 `rawBuffer/texture2D/samplerState`（`DescriptorHandle<T>(uint2(NonUniformResourceIndex(i), 0))`）。
 - 入口属性：`[shader("compute"|"vertex"|"pixel"|"mesh"|"amplification")]`；`stageName`/`ShaderStage` 在 `shader_compiler.h`。
 - 命令行（排查用，不需要经过引擎）：`third_party/_downloads/slang/bin/slangc.exe <文件> -target dxil -profile sm_6_6 -entry <名> -stage compute -I lib/shaders`；选项见 `share/doc/slang/command-line-slangc-reference.md`（`-D`、`-I`、`-entry`、`-profile`、`-stage`、`-target`、`-matrix-layout-column-major`、`-reflection-json`、`-dump-ir` 均存在）。该命令本文没有实际运行过，未验证。
 
@@ -76,5 +75,5 @@
 2. `third_party/CMakeLists.txt` 第 214 行 `NOVA_SLANG_STD_MODULE_DIR` 写死了目录名 `slang-standard-module-2026.23.1`（随版本变），以及 `NOVA_RUNTIME_DLLS_LIST` 里的 DLL 清单；用新包 `bin/` 核对。
 3. 同步 `third_party/VERSIONS.md` 的 Slang 行、本文 marker 与版本行、`docs/decisions/0005` 引用处、`docs/architecture/gpu.md`。
 4. API 回归点：`shader_compiler.cpp` 里的 `SessionDesc` 字段、`TypeReflection::Kind`（`DescriptorHandle` 是否仍落在 default 分支）、`findAndCheckEntryPoint`、诊断文本格式 `--> 文件:行:列`（`diagnosticSource` 的正则依赖它）。
-5. 重新验收：`nova test`（含黄金图）、`nova accept P2`（Slang 编译/热重载）、`examples/01`、`02`（mesh）、`16-custom-pass`、`09-slang-material`；`compareNoise`（CPU/GPU 噪声）；`nova package --verify` 一个带光追的演示以重建着色器缓存；`nova lint`。
+5. 重新验收：`nova test`、项目专项回归（Slang 编译/热重载）、项目的计算、网格与自定义材质；`compareNoise`（CPU/GPU 噪声）；`nova package <项目> --verify` 一个带光追的演示以重建着色器缓存；`nova lint`。
 6. 用 `validation=gbv` 跑一遍光追与 bindless 的场景，确认新版本没有改变 `DescriptorHandle` 的降级（尤其 NonUniform 访问）。

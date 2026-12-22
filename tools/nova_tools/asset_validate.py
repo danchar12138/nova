@@ -482,7 +482,7 @@ def validate_texture(path, report, where=None, normal_map=None):
             data = None
             if depth == 8 and interlace == 0 and color in (2, 6) and width * height <= 1024 * 1024:
                 import numpy as np
-                from .accept_p1 import decode_png
+                from .pngio import decode_png
                 width, height, channels, rows = decode_png(str(path))
                 data = np.frombuffer(b"".join(bytes(r) for r in rows), dtype=np.uint8).reshape(height, width, channels).astype(np.float32) / 255.0
         else:

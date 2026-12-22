@@ -28,7 +28,7 @@ export interface ParticleOptions {
     name?: string;
     /** Pool size: the most particles alive at once (the oldest are overwritten when more are emitted). Default 100000. */
     capacity?: number;
-    /** Particles emitted per second. Default 100. */
+    /** Particles emitted per second. Default 0 (no automatic emission). */
     rate?: number;
     /** Emitter shape: "point", "sphere" (volume, radius `size[0]`), "box" (half extents `size`), "disc" (xz plane, radius `size[0]`). Default "point". */
     shape?: "point" | "sphere" | "box" | "disc";
@@ -191,9 +191,8 @@ let systemCounter = 0;
  * A GPU particle system. Add it to `renderer.effects` (after the fog, which is where the sky and the fog are already applied):
  *
  * @example
- * const sparks = new ParticleSystem({ rate: 2000, position: [0, 1, 0], speed: [3, 6], spread: 40, lifetime: [0.5, 1.2], sizeStart: 0.03, sizeEnd: 0.01,
- *     colorStart: [8, 3, 0.6, 1], colorEnd: [1, 0.2, 0, 0], streak: 0.04, collision: { ground: 0, restitution: 0.4 } });
- * renderer.effects.add(sparks);
+ * const particles = new ParticleSystem({ rate, position, lifetime, colorStart, colorEnd });
+ * renderer.effects.add(particles);
  */
 export class ParticleSystem extends PostEffect {
     readonly name: string;
@@ -264,7 +263,7 @@ export class ParticleSystem extends PostEffect {
         super();
         this.name = options.name ?? (systemCounter++ === 0 ? "particles" : `particles-${systemCounter - 1}`);
         this.capacity = Math.max(64, Math.floor(options.capacity ?? 100000));
-        this.rate = options.rate ?? 100;
+        this.rate = options.rate ?? 0;
         this.shape = options.shape ?? "point";
         this.position = [...(options.position ?? [0, 0, 0])] as [number, number, number];
         this.size = [...(options.size ?? [0.5, 0.5, 0.5])] as [number, number, number];

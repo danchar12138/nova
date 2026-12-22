@@ -1,6 +1,6 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。示例索引见 [examples.md](examples.md)，模块设计见 `docs/architecture/`。 共 588 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。参数、单位与限制见对应源码。 共 543 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
 
 ## `anim.ts`
 
@@ -83,12 +83,6 @@
 | `HDRLoader` | class | Loads a Radiance `.hdr` image as an equirectangular environment map (RGBA32F, linear). |
 | `RGBELoader` | const | Three.js name of {@link HDRLoader}. |
 
-## `assets/virtualtextures.ts`
-
-| 名字 | 种类 | 说明 |
-|---|---|---|
-| `residentMaterial` | function | The same procedural material as `VirtualTextureSet.bake` makes, as ordinary resident textures (BC7 colour and ORM, BC5 normal, full mip chain): the f… |
-
 ## `audio.ts`
 
 | 名字 | 种类 | 说明 |
@@ -120,50 +114,13 @@
 | `SphereCollider` | interface | A sphere the cloth is pushed out of: `center` in world space and `radius`, both in m. |
 | `ClothOptions` | interface | Options of a {@link Cloth}: size, grid resolution, material and where it hangs. |
 | `Cloth` | class | A position based dynamics cloth on a `columns` x `rows` particle grid; add `mesh` to the scene, pin some particles and call `update(dt)` every frame. |
-| `createCape` | function | A cape hanging from the shoulders of a humanoid: it is pinned along the line between the shoulders, collides with the torso and the head, and follows… |
-
-## `character/face.ts`
-
-| 名字 | 种类 | 说明 |
-|---|---|---|
-| `Expression` | type | Named facial expressions for `FaceRig.setExpression`. |
-| `Viseme` | type | Mouth shapes of speech sounds for `FaceRig.say`; `rest` is the closed neutral mouth. |
-| `FaceRig` | class | Weights of the face morph targets of a humanoid, with expression blending, visemes, blinks and eye movement. |
 
 ## `character/hair.ts`
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
-| `HairStyle` | type | Hairstyle presets of {@link Hair}; they differ in strand length (about 0.07, 0.17 and 0.3 m). |
-| `HairOptions` | interface | Options of a {@link Hair}: style, color and the strand, guide and segment counts. |
-| `Hair` | class | Strand hair on a humanoid's head with a guide simulation and three LODs. |
-
-## `character/humanoid.ts`
-
-| 名字 | 种类 | 说明 |
-|---|---|---|
-| `HUMANOID_JOINTS` | const | Names of the joints (the order of the skeleton nodes). |
-| `FACE_SHAPES` | const | The face: morph target names of the head (see FaceRig). |
-| `FaceShape` | type | Name of one face morph target of the humanoid head, weight 0..1 (see FaceRig). |
-| `HEAD_CENTER` | const | Center of the head ellipsoid in the humanoid's rest pose, model space (m). |
-| `HEAD_RADII` | const | Semi-axes (x, y, z) in m of the head ellipsoid centered at {@link HEAD_CENTER}. |
-| `ClipInfo` | interface | Forward speed (m/s along +z, the character's facing) of the clips `createHumanoid` builds; the controller moves the character at this speed. |
-| `createLocomotionClips` | function | The locomotion clips (and their speed profiles) built for `skeleton`. |
-| `HumanoidOptions` | interface | Options of {@link createHumanoid}: body materials, crowd mode, clips and eyes. |
-| `Humanoid` | interface | A humanoid and what is needed to drive it. |
-| `humanoidRest` | function | Rest pose of the humanoid skeleton as 10 numbers per joint (translation xyz, rotation quaternion xyzw, scale xyz), joints in skeleton order. |
-| `createHumanoid` | function | Builds a humanoid with its own deformed mesh buffers. |
-| `HUMANOID_LOCAL` | const | Local rest translations of the joints (parents precede children) and their parent indices: the data of the humanoid skeleton. |
-| `HUMANOID_PARENT` | const | Parent joint index of every humanoid joint (-1 for the root); parents precede their children. |
-| `humanoidJoint` | function | Index of a joint of the humanoid by name. |
-| `HUMANOID_REST_HEAD` | const | Rest (bind) position of the head joint, model space. |
-
-## `character/ik.ts`
-
-| 名字 | 种类 | 说明 |
-|---|---|---|
-| `EffectorName` | type | The end effectors of {@link FullBodyIK}: the hands and feet, named after the joints they move. |
-| `FullBodyIK` | class | Full-body IK for a humanoid: `reach` sets hand and foot targets, `look` sets a head target and `solve()` poses the limbs, pelvis and spine. |
+| `HairOptions` | interface | Equal-length polylines in local metres. |
+| `Hair` | class | Simulates project-supplied strands in local space. |
 
 ## `character/motionmatching.ts`
 
@@ -175,26 +132,13 @@
 | `MatchQuery` | interface | What a query asks for: the speed and yaw rate of the character now and as the input wants it to be. |
 | `MatchResult` | interface | Result of `MotionMatcher.search`: the best database `frame` with its `cost`, and the cost of staying on the running clip (`stayCost`, Infinity when t… |
 | `MotionMatcher` | class | Searches a MotionDatabase for the frame that best continues the current pose toward the wanted motion. |
-| `FootLock` | class | Pins the feet that stand on the ground at the place they touched down, so crossfades, speed changes and curves do not slide them: the pelvis drops wh… |
-| `CharacterControllerOptions` | interface | Options of a {@link CharacterController}: steering, search and crossfade timing, speed scaling, foot lock and start pose. |
-| `CharacterController` | class | Drives a humanoid with motion matching: you give it the wanted velocity, it picks the clips, moves the character and locks the feet. |
-| `humanoidMotionDatabase` | function | The motion database of a procedural humanoid's own locomotion clips (idle, walks, run, stops). |
 
 ## `character/physical.ts`
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
+| `JointSpring` | interface | Per-joint spring stiffness (s^-2), impulse gain and limit (rad). |
 | `PhysicalAnimation` | class | Spring driven reactions laid over the animation: `hit` kicks a joint chain, `setRootAcceleration` feeds in the body's motion and `update(dt)` applies… |
-
-## `character/proctex.ts`
-
-| 名字 | 种类 | 说明 |
-|---|---|---|
-| `createIrisTexture` | function | Iris, pupil and sclera in planar uv: the iris is centered at (0.5, 0.5) with radius 0.22 (the EyeMaterial default `irisRadius`). |
-| `createEyeballGeometry` | function | An eyeball sphere (looks along +z) with planar uv: the iris texture is projected along z, so `EyeMaterial` finds the iris at the front. |
-| `createPoreNormalMap` | function | A tiling skin pore detail normal map (tangent space). |
-| `TearMeniscusOptions` | interface | Options of {@link createTearMeniscus}. |
-| `createTearMeniscus` | function | The tear meniscus of an eye: the wet line of liquid where the lids meet the eyeball, a thin tube (thicker at the lower lid) along the almond shaped o… |
 
 ## `character/qmath.ts`
 
@@ -318,16 +262,10 @@
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
-| `TerrainOptions` | interface | Options of {@link TerrainHeight} and {@link Terrain}. |
-| `TerrainHeight` | class | The height of the terrain as a function of x and z: a heightmap of continents and mountains sampled at 4 m (computed once, bilinear) plus fine detail… |
-| `terrainColor` | function | The terrain layer blend (height, slope = 1 - normal.y, position): returns an sRGB color. |
+| `TerrainSource` | type | Project height input: size and coordinates in metres, centred at the origin. |
+| `TerrainOptions` | type | Project albedo callback (sRGB 0..1) and optional project-owned virtual texture. |
+| `TerrainHeight` | class | Height and finite difference normals for a project field (metres). |
 | `Terrain` | class | The terrain object. |
-
-## `fx/terrainvt.ts`
-
-| 名字 | 种类 | 说明 |
-|---|---|---|
-| `TerrainPageGenerator` | class | Generates the pages of a terrain colour virtual texture of `texels` x `texels` (a power of two from 128) covering the whole terrain. |
 
 ## `fx/trails.ts`
 
@@ -354,10 +292,7 @@
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `WeatherState` | interface | The numbers a weather type consists of. |
-| `WEATHER_PRESETS` | const | Built-in weather types for {@link Weather.setWeather} and {@link Weather.transitionTo}. |
-| `WeatherName` | type | Name of a built-in weather in {@link WEATHER_PRESETS}. |
-| `WeatherOptions` | interface | Options of a {@link Weather}. |
-| `Weather` | class | Day-night and weather controller. |
+| `Weather` | class | Smooth transitions between explicit numeric states, without changing any renderer settings. |
 
 ## `fx/worlddebris.ts`
 
@@ -538,7 +473,7 @@
 | `SpringVec3` | class | A spring on three numbers (a position, a color ...). |
 | `GaitOptions` | interface | Options of {@link ProceduralGait}. |
 | `Foot` | interface | State of one foot. |
-| `ProceduralGait` | class | A procedural gait: feet stay where they land; when the body leaves a foot's rest position by more than `stepDistance` and the neighbouring leg is pla… |
+| `ProceduralGait` | class | Project foot positions and step parameters drive a ground-contact solver. |
 
 ## `procgen/editable.ts`
 
@@ -611,8 +546,6 @@
 | `BakeOptions` | interface | Options of {@link bakeTexture}. |
 | `bakeTexture` | function | Evaluates `fn` at the center of every texel and returns the texture. |
 | `tileable` | function | Makes a 2D function periodic with period `p` in u and v (the blend of four shifted samples): the texture tiles without a seam. |
-| `wearMask` | function | Wear mask 0..1: high on edges-like noise ridges, for scuffed paint and worn stone. |
-| `patterns` | const | Ready made seamless patterns: each returns a color for (u, v) in 0..1 that tiles. |
 
 ## `quality.ts`
 
@@ -712,8 +645,6 @@
 | `EnvironmentGpu` | interface | An environment ready for shading. |
 | `ReferenceEnvironmentInputs` | interface | Resources for unbiased, high-resolution environment sampling in the offline reference integrator. |
 | `EnvironmentCache` | class | Owns the environment GPU resources of a Renderer. |
-| `SkyOptions` | interface | Options of {@link createSkyTexture}. |
-| `createSkyTexture` | function | A procedural equirectangular sky (rgba32f): a gradient from horizon to zenith, a ground color below the horizon and a sun glow. |
 
 ## `render/exposure.ts`
 
@@ -1119,9 +1050,9 @@
 | `MeshPhongMaterial` | class | Blinn-Phong style material (Three.js `MeshPhongMaterial`) mapped onto the PBR model: `shininess` (default 30) sets the roughness (roughness = sqrt(2… |
 | `MeshPhysicalMaterial` | class | MeshStandardMaterial plus the extended layers (clear coat, sheen, transmission, iridescence, anisotropy); all of them are rendered (OpenPBR coat, fuz… |
 | `OpenPBRMaterial` | class | OpenPBR (names follow the OpenPBR 1.1 specification, camelCased): base (diffuse + metal), specular with anisotropy, coat, fuzz, thin film, subsurface… |
-| `SkinMaterial` | class | Human skin: subsurface scattering (red scatters farthest), a glossier oily coat, and optional pore-sized detail normals. |
+| `SkinMaterial` | class | Subsurface transport with project-supplied reflectance and scattering color. |
 | `HairMaterial` | class | Hair fibre (shading model hair): Marschner style R, TT and TRT lobes. |
-| `EyeMaterial` | class | Eye (shading model eye) for the mesh of `createEyeball`: planar uv with the iris at the center of the texture. |
+| `EyeMaterial` | class | Refractive cornea shading on planar UVs. |
 | `ClothMaterial` | class | Cloth: a fuzz layer (velvet, cotton, wool) on a rough dielectric base. |
 | `RaySurfaceOptions` | interface | An explicit opaque ray-hit program. |
 | `SlangMaterialOptions` | interface | Parameters of the shader entry points of a SlangMaterial. |
@@ -1142,14 +1073,6 @@
 | `Object3D` | class | Base class of everything in the scene graph: a node with a local transform, a parent and children. |
 | `Group` | class | A container for grouping objects. |
 | `Scene` | class | The root of a scene graph, plus scene-wide environment settings. |
-
-## `scene/photometric.ts`
-
-| 名字 | 种类 | 说明 |
-|---|---|---|
-| `PhotometricPresetName` | type | Lighting conditions with representative photometric starting points, not site or fixture specifications. |
-| `PhotometricPreset` | interface | Key light and exposure for a new scene using physical light values throughout. |
-| `createPhotometricPreset` | function | Builds a light rig using lux for directional/ambient, cd/m2 for a window emitter, and candela for a street lamp. |
 
 ## `scene/raycaster.ts`
 
@@ -1173,7 +1096,6 @@
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
-| `ProceduralMeshSource` | interface | Description of a procedural mesh baked by {@link VirtualGeometry.bake}. |
 | `VirtualMeshInfo` | interface | Summary of one mesh of a container. |
 | `VirtualGeometry` | class | A container (`.nvg`) of meshes stored as cluster hierarchies: every mesh is a DAG of clusters of up to 128 triangles whose coarser levels are simplif… |
 | `VirtualMesh` | class | Instances of one mesh of a {@link VirtualGeometry}. |
@@ -1183,8 +1105,7 @@
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `VirtualTextureGenerator` | interface | Produces the pages of a runtime generated virtual texture (the terrain colour, see `Terrain.virtualTexture`) instead of reading them from a baked con… |
-| `VirtualTextureSource` | interface | One procedural PBR material to bake (or a source image): see {@link VirtualTextureSet.bake}. |
-| `VirtualMaterialMaps` | interface | The three maps of a procedural material of a set (see {@link VirtualTextureSet.material}). |
+| `VirtualTextureSource` | interface | One project image per texture, in container order. |
 | `VirtualTexture` | class | A texture whose pages are streamed in on demand: assign it to `material.map`, `normalMap`, `roughnessMap`/`metalnessMap`, `aoMap` or `emissiveMap` li… |
 | `VtHandle` | class |  |
 | `VirtualTextureSet` | class | A container of virtual textures (a `.nvt` file under `.nova/`): BC7 pages of 128 x 128 texels with the whole mip pyramid, baked once and streamed by… |
@@ -1221,7 +1142,6 @@
 | `SynthInput` | type | A value that is constant (a number) or comes from another node. |
 | `SynthNode` | class | One node of the synthesis graph. |
 | `Synth` | class | The synthesis graph and its clock. |
-| `synthPresets` | const | Ready made sound effects built from the nodes (each returns mono samples at 48 kHz). |
 | `RoomImpulseOptions` | interface | Options of {@link roomImpulse}. |
 | `roomImpulse` | function | Ray traced room acoustics: rays leave the source in all directions and bounce specularly off the physics geometry; every time a ray passes through th… |
 | `rt60` | function | Reverberation time (seconds for the energy to fall by 60 dB) of an impulse response, from Schroeder backward integration (-5 to -25 dB, extrapolated). |

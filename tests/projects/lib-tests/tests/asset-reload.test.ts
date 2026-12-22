@@ -1,5 +1,5 @@
 // Asset hot reload: a texture, a glTF model (with its external buffer) and a sound are loaded from files, the files are rewritten, and `reloadAsset` swaps the
-// new content into the objects the game already holds. (The file watcher calls the same function; see examples/48-asset-reload for the live run.)
+// new content into the objects the game already holds. (The file watcher calls the same function.)
 import { AudioSystem, BufferGeometry, GLTFLoader, Mesh, MeshStandardMaterial, TextureLoader, fs, reloadAsset } from "nova";
 import { describe, expect, it } from "nova/test";
 

@@ -1,49 +1,45 @@
-"""Create an empty project. Archived test inputs are only for explicit legacy replay."""
+"""Create a content-free workspace from a closed set of text files."""
+import json
 import re
-import shutil
 from pathlib import Path
 
 from .common import EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 
-TEMPLATES = REPO / "templates"
-TEXT_SUFFIXES = {".json", ".ts", ".md", ".rml", ".rcss", ".slang", ".txt"}
-FIXTURES = ("3d", "third-person", "fps", "2d", "sim")
-LEGACY = REPO / "tests" / "fixtures" / "templates"
+# There is no source directory to copy, overlay or restore. These are the entire starter.
+ENTRY = 'import { onFrame } from "nova";\n\nonFrame(() => {});\n'
+GUIDE = """# 开放创作
 
+项目拥有所有内容与设计。保留用户原话，明确区分假设、实现、证据与限制。
 
-def fill(text, name, engine, template):
-    return text.replace("{{name}}", name).replace("{{engine}}", engine).replace("{{template}}", template)
+引擎命令：`{{engine}}/nova.cmd`。接口清单：`{{engine}}/docs/api/index.md`；用 `nova capabilities` 定位公共源码、参数和单位。
+
+- `nova brief . "用户原话"` 可选，`nova brief . --check` 只验证结构。
+- `nova check .`，`nova run .`，运行时 `nova inspect graphics .`、`nova inspect scene .`。
+- `nova test .`；按需求自定机位、输入与断言。`nova record . frames=60 audio=1` 录制音画，`probe=0:60:5` 可选帧。只使用引擎内部截图。
+- `nova trial . --status`、`nova trial . --audit` 核对首轮与交付；`nova package . --verify` 实测发行。自测不是独立评审。
+"""
 
 
 def instantiate(template, target, name=None):
-    """Copies a template into `target` (must not exist or be empty). Returns the list of created files (relative paths)."""
-    if template != "blank" and template not in FIXTURES:
-        raise ValueError("unknown project seed")
-    source = (TEMPLATES if template == "blank" else LEGACY) / template
-    if not (source / "nova.json").is_file():
-        raise FileNotFoundError(f"missing project source: {source}")
+    if template != "blank":
+        raise ValueError("only blank projects are supported")
     target = Path(target).resolve()
-    name = name or re.sub(r"[^A-Za-z0-9_.-]+", "-", target.name) or template
     if target.exists() and any(target.iterdir()):
         raise FileExistsError(f"{target} exists and is not empty")
-    engine = REPO.as_posix()
-    created = []
-    for path in sorted(source.rglob("*")):
-        if path.is_dir() or ".nova" in path.parts:
-            continue
-        rel = path.relative_to(source)
-        out = target / rel
+    name = name or re.sub(r"[^A-Za-z0-9_.-]+", "-", target.name) or "project"
+    pending = {
+        "nova.json": json.dumps({"name": name, "entry": "src/main.ts"}, ensure_ascii=False, indent=2) + "\n",
+        "tsconfig.json": json.dumps({"extends": (REPO / "lib/tsconfig.base.json").as_posix(),
+                                     "include": ["src", "tests"]}, indent=2) + "\n",
+        "src/main.ts": ENTRY,
+        "AGENTS.md": GUIDE.replace("{{engine}}", REPO.as_posix()),
+    }
+    for dest, text in pending.items():
+        out = target / dest
         out.parent.mkdir(parents=True, exist_ok=True)
-        if path.suffix.lower() in TEXT_SUFFIXES:
-            out.write_text(fill(path.read_text(encoding="utf-8"), name, engine, template), encoding="utf-8", newline="\n")
-        else:
-            shutil.copyfile(path, out)
-        created.append(rel.as_posix())
-    guide = TEMPLATES / "AGENTS.md"
-    if "AGENTS.md" not in created and guide.exists():
-        (target / "AGENTS.md").write_text(fill(guide.read_text(encoding="utf-8"), name, engine, template), encoding="utf-8", newline="\n")
-        created.append("AGENTS.md")
-    return created
+        with out.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+    return list(pending)
 
 
 def main(args):
@@ -61,22 +57,19 @@ def main(args):
         else:
             positional.append(rest[i])
             i += 1
-    if len(positional) == 1 and positional[0] not in ("blank", *FIXTURES) and not positional[0].startswith("-"):
+    if len(positional) == 1 and positional[0] != "blank" and not positional[0].startswith("-"):
         template, target = "blank", positional[0]
-    elif len(positional) == 2 and positional[0] == "blank":
+    elif len(positional) == 2 and positional[0] == "blank" and not positional[1].startswith("-"):
         template, target = positional
-    elif len(positional) == 3 and positional[0] == "--legacy-fixture" and positional[1] in FIXTURES:
-        template, target = positional[1:]
-        log("historical test input only; not a production starting point")
     else:
         log("usage: nova new [blank] <dir> [--name NAME]")
         return summary("new", "usage-error", EXIT_USAGE)
     try:
         created = instantiate(template, target, name)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         log(str(exc))
         return summary("new", "error", EXIT_ERROR, message=str(exc))
     target = Path(target).resolve()
-    log(f"created {target} from template '{template}' ({len(created)} files)")
-    log(f"next: nova check {target} && nova run {target}")
+    log(f"created {target} as an empty project ({len(created)} files)")
+    log(f'next: nova check "{target}"; nova run "{target}"')
     return summary("new", "ok", 0, template=template, path=str(target), files=created)

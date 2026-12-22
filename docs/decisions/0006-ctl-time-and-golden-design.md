@@ -1,5 +1,7 @@
 # 0006：ctl 传输与分发、时间控制、确定性、FLIP 黄金图
 
+> 历史版本记录。作品、旧工具和资源入口已撤销；现行边界见 [ADR 0165](0165-creation-boundary.md)。
+
 | 项 | 内容 |
 |---|---|
 | 状态 | 采纳 |
@@ -14,9 +16,9 @@
 3. **循环帧与模拟帧分开。** 暂停时主循环继续运行，窗口用 `hold` 包重新呈现上一幅画面；`frames=`、`autoshot=`、`shots=`、回放帧号、`time.frame` 都按模拟帧计。
 4. **确定性模式由 `seed=`、`deterministic=1`、`input=` 任一个触发**：固定 1/60 s 步长，`Math.random` / `Date.now` 被替换；状态哈希覆盖显式登记的状态、帧号和 `nova.random` 状态。
 5. **FLIP 用 NVIDIA 的单头文件 C++ 实现，复制进 `third_party/flip/FLIP.h`**（BSD-3，提交 d3ab02a4，约 127 KB），封装成 `tools/flip` 的 `nova_flip.exe`。不用 pip 的 flip-evaluator：机器的默认 Python 是别的项目的虚拟环境，没有 pip，而且引擎工具链约定只依赖标准库。LDR-FLIP，默认观看条件（0.7 m、3840 px、0.7 m 宽的显示器，约 67 PPD）。
-6. **黄金图参考图提交进仓库**（`examples/*/golden/default.png`，PLAN 允许的唯一截图例外），在同一台机器和驱动上比较，阈值取平均 FLIP ≤ 0.01。
+6. **黄金图参考图提交进仓库**（旧用例 */golden/default.png，PLAN 允许的唯一截图例外），在同一台机器和驱动上比较，阈值取平均 FLIP ≤ 0.01。
 7. **每个 pass 的 GPU 时间用首尾相接的计时查询**：新 pass 的开始先于上一个 pass 的结束写入，pass 之和因而等于帧总时间（相邻的独立 begin/end 对之间有约 4–5 微秒间隙，轻载帧里会占到 20–40%）。引擎自己的清屏和拷贝到交换链也算 pass。
-8. **AI 任务由全新的子智能体会话完成**：给它仓库路径和任务说明，不给本会话的上下文；`check.py` 自动判定，结果记录在 `bench/ai-tasks/results.json`。
+8. **AI 任务由全新的子智能体会话完成**：给它仓库路径和任务说明，不给本会话的上下文；`check.py` 自动判定，结果记录在 旧用例 ai-tasks/results.json。
 
 ## 后果
 

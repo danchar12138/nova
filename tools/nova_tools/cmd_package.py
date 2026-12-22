@@ -252,8 +252,6 @@ def read_bakes(bakes_file, project):
             if "\t" not in line:
                 continue
             key, _, baked = line.partition("\t")
-            # A packaged game's project directory and engine directory are the same folder: both name a model by its relative path.
-            key = key.removeprefix("@engine/")
             path = Path(baked)
             if not path.exists():
                 continue
@@ -659,7 +657,7 @@ def main(args):
                 log(f"{exe.parent} is not a complete package (no data\game.pak): run nova package {project} again")
                 return summary("package", "error", EXIT_ERROR, message=f"{exe.parent} is incomplete")
             exes.append(exe)
-        result = package_soak.soak(exes, opts["soak"], opts["segment"], opts["result"] or REPO / "docs" / "acceptance" / "P14-soak.json", clean_env(), opts["merge"])
+        result = package_soak.soak(exes, opts["soak"], opts["segment"], opts["result"] or REPO / "build" / "soak.json", clean_env(), opts["merge"])
         ok = result["crashes"] == 0 and (result["max_private_growth_pct"] or 0) < 2 and (result["max_vram_growth_pct"] or 0) < 2
         return summary("package", "soak-ok" if ok else "soak-failed", 0 if ok else 2, **{k: v for k, v in result.items() if k != "segments"})
     try:

@@ -180,7 +180,9 @@ export class Sound {
     }
 }
 
-/** A playing sound. */
+/** A playing sound.
+ * @example const source: AudioSource = audio.play(sound);
+ */
 export class AudioSource {
     private stopped = false;
     private pos: Vec3 | null;
@@ -447,7 +449,9 @@ export class AudioSystem {
     }
 }
 
-/** Root-mean-square level of the left and right channel of interleaved stereo samples (tests and tools). */
+/** Root-mean-square level of the left and right channel of interleaved stereo samples (tests and tools).
+ * @example const levels = stereoLevels(new Float32Array([1, 0, 0, 1]));
+ */
 export function stereoLevels(samples: Float32Array): { left: number; right: number } {
     let l = 0, r = 0;
     const n = samples.length >> 1;

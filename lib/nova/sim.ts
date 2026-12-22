@@ -13,7 +13,9 @@ import { native } from "nova-native";
 import { isDeterministic } from "./app";
 import { simulating } from "./random";
 
-/** Batch simulation interface: `report` the result of a run, `finish` it (only under `nova sim`), `active`, `seeded`. */
+/** Batch simulation interface: `report` the result of a run, `finish` it (only under `nova sim`), `active`, `seeded`.
+ * @example sim.report({ iterations: 1 });
+ */
 export const sim = {
     /** The run's result so far. Call it as often as you like; the last call counts. */
     report(result: Record<string, unknown>): void {

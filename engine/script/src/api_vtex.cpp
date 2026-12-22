@@ -134,19 +134,22 @@ uint64_t hashMix(uint64_t h, const void* data, size_t n) {
 
 }  // namespace
 
-Result<VtBakeResult> vtBake(const std::string& path, const std::vector<std::string>& kinds, const std::vector<std::string>& files, const std::vector<std::string>& usages,
-                            const std::vector<uint32_t>& seeds, const std::vector<uint32_t>& widths, const std::vector<uint32_t>& heights, const std::vector<uint32_t>& wraps,
+Result<VtBakeResult> vtBake(const std::string& path, const std::vector<std::string>& files,
+                            const std::vector<std::string>& usages, const std::vector<uint32_t>& wraps,
                             uint32_t quality) {
     struct VtSource {
-        std::string kind, file, usage;
-        uint32_t seed, width, height;
+        std::string file, usage;
         bool wrap;
     };
-    const size_t count = kinds.size();
-    if (files.size() != count || usages.size() != count || seeds.size() != count || widths.size() != count || heights.size() != count || wraps.size() != count)
-        return makeError(err::ASSET_1, "vtBake: kinds, files, usages, seeds, widths, heights and wraps need one element per source");
+    const size_t count = files.size();
+    if (usages.size() != count || wraps.size() != count)
+        return makeError(err::ASSET_1, "vtBake: files, usages and wraps need one element per source");
     std::vector<VtSource> sources;
-    for (size_t i = 0; i < count; ++i) sources.push_back({kinds[i], files[i], usages[i], seeds[i], widths[i], heights[i], wraps[i] != 0});
+    for (size_t i = 0; i < count; ++i) {
+        if (usages[i] != "color" && usages[i] != "normal" && usages[i] != "data")
+            return makeError(err::ASSET_1, "vtBake: invalid usage");
+        sources.push_back({files[i], usages[i], wraps[i] != 0});
+    }
     const HostServices* s = bindingContext().services;
     fs::path out = projectPath(path);
     const bool inUserDir = s && !s->userDir.empty() && out.generic_string().rfind(s->userDir.generic_string(), 0) == 0;
@@ -161,67 +164,36 @@ Result<VtBakeResult> vtBake(const std::string& path, const std::vector<std::stri
     constexpr uint32_t kFormat = 3;   // container format version (vtex_file.cpp)
     hash = hashMix(hash, &kFormat, sizeof(kFormat));
     std::vector<asset::VtBakeTexture> textures;
-    std::vector<std::string> imageFiles;
     for (const VtSource& src : sources) {
-        hash = hashMix(hash, src.kind.data(), src.kind.size());
         hash = hashMix(hash, src.usage.data(), src.usage.size());
-        hash = hashMix(hash, &src.seed, 4);
-        hash = hashMix(hash, &src.width, 4);
-        hash = hashMix(hash, &src.height, 4);
         hash = hashMix(hash, &src.wrap, 1);
         const uint32_t wrapFlag = src.wrap ? asset::kVtFlagWrap : 0;
-        if (src.kind == "image") {
-            const fs::path file = projectPath(src.file);
-            std::error_code ec;
-            const auto size = fs::file_size(file, ec);
-            if (ec) return makeError(err::ASSET_1, "vtBake: cannot read " + src.file);
-            const auto mtime = fs::last_write_time(file, ec).time_since_epoch().count();
-            hash = hashMix(hash, src.file.data(), src.file.size());
-            hash = hashMix(hash, &size, sizeof(size));
-            hash = hashMix(hash, &mtime, sizeof(mtime));
-            auto decoded = asset::decodeImageFile(file);
-            if (!decoded) return decoded.error();
-            const uint32_t w = decoded.value().width, h = decoded.value().height;
-            const bool color = src.usage == "color";
-            asset::VtBakeTexture t;
-            t.width = w;
-            t.height = h;
-            t.flags = wrapFlag | (color ? asset::kVtFlagSrgb : 0);
-            t.use = color ? asset::TextureUse::Color : src.usage == "normal" ? asset::TextureUse::Normal : asset::TextureUse::Data;
-            auto image = std::make_shared<asset::DecodedImage>(decoded.takeValue());
-            if (image->hdr) return makeError(err::ASSET_1, "vtBake: HDR images are not supported");
-            t.pixels = [image]() -> Result<std::vector<uint8_t>> { return std::move(image->data); };
-            textures.push_back(std::move(t));
-        } else {
-            // The three maps of a material come from one generation: the first one asked for makes all of them, the others take theirs.
-            struct Shared {
-                std::mutex m;
-                bool made = false;
-                asset::ProceduralMaterial mat;
-                std::string error;
-            };
-            auto shared = std::make_shared<Shared>();
-            const std::string kind = src.kind;
-            const uint32_t seed = src.seed, w = src.width, h = src.height;
-            for (int j = 0; j < 3; ++j) {
-                asset::VtBakeTexture t;
-                t.width = w;
-                t.height = h;
-                t.flags = wrapFlag | (j == 0 ? asset::kVtFlagSrgb : 0);
-                t.use = j == 0 ? asset::TextureUse::Color : j == 1 ? asset::TextureUse::Normal : asset::TextureUse::Data;
-                t.pixels = [shared, kind, seed, w, h, j]() -> Result<std::vector<uint8_t>> {
-                    std::lock_guard lock(shared->m);
-                    if (!shared->made) {
-                        auto m = asset::generateProceduralMaterial(kind, seed, w, h);
-                        if (!m) return m.error();
-                        shared->mat = m.takeValue();
-                        shared->made = true;
-                    }
-                    return std::move(j == 0 ? shared->mat.color : j == 1 ? shared->mat.normal : shared->mat.orm);
-                };
-                textures.push_back(std::move(t));
-            }
-        }
+        const fs::path file = projectPath(src.file);
+        std::error_code ec;
+        const auto size = fs::file_size(file, ec);
+        if (ec)
+            return makeError(err::ASSET_1, "vtBake: cannot read " + src.file);
+        const auto mtime = fs::last_write_time(file, ec).time_since_epoch().count();
+        hash = hashMix(hash, src.file.data(), src.file.size());
+        hash = hashMix(hash, &size, sizeof(size));
+        hash = hashMix(hash, &mtime, sizeof(mtime));
+        auto decoded = asset::decodeImageFile(file);
+        if (!decoded)
+            return decoded.error();
+        const uint32_t w = decoded.value().width, h = decoded.value().height;
+        const bool color = src.usage == "color";
+        asset::VtBakeTexture t;
+        t.width = w;
+        t.height = h;
+        t.flags = wrapFlag | (color ? asset::kVtFlagSrgb : 0);
+        t.use = color                   ? asset::TextureUse::Color
+                : src.usage == "normal" ? asset::TextureUse::Normal
+                                        : asset::TextureUse::Data;
+        auto image = std::make_shared<asset::DecodedImage>(decoded.takeValue());
+        if (image->hdr)
+            return makeError(err::ASSET_1, "vtBake: HDR images are not supported");
+        t.pixels = [image]() -> Result<std::vector<uint8_t>> { return std::move(image->data); };
+        textures.push_back(std::move(t));
     }
     out.replace_filename(out.stem().string() + std::format("-{:08x}", static_cast<uint32_t>(hash ^ (hash >> 32))) + out.extension().string());
     VtBakeResult result;
@@ -241,15 +213,6 @@ Result<VtBakeResult> vtBake(const std::string& path, const std::vector<std::stri
     result.bytes = static_cast<double>(fs::file_size(out, ec));
     result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
     return result;
-}
-
-Result<std::vector<uint8_t>> vtProceduralImage(const std::string& kind, uint32_t seed, uint32_t width, uint32_t height, const std::string& part) {
-    auto m = asset::generateProceduralMaterial(kind, seed, width, height);
-    if (!m) return m.error();
-    if (part == "color") return std::move(m.value().color);
-    if (part == "normal") return std::move(m.value().normal);
-    if (part == "orm") return std::move(m.value().orm);
-    return makeError(err::ASSET_1, "vtProceduralImage: part is color, normal or orm");
 }
 
 Result<VtOpenInfo> vtOpen(const std::string& path) {

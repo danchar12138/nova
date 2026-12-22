@@ -1,18 +1,12 @@
 # vtex：虚拟纹理与烘焙位移（lib/nova/render/vtex.ts、lib/nova/scene/virtualtexture.ts、lib/nova/scene/displace.ts、lib/shaders/nova/vtex.slang）
 
-虚拟纹理（VT）让场景里的大纹理（4096² 到 32768²）只占固定大小的显存页池：屏幕需要哪些 128×128 的页，就把哪些页从烘焙文件（颜色/ORM 是 BC7，法线是 BC5）流进池里，没到的页用更粗的 mip 顶上，不会出现黑块。材质像用普通纹理一样用它（`material.map = set.texture(0)`）。示例：`examples/50-virtual-textures`；基准：`bench/scenes/q-vt`（`python tools/nova_tools/vt_suite.py`）。决策与实测数据：ADR 0032。
-
-```ts
-const set = VirtualTextureSet.bake(".nova/vt/materials.nvt", [{ kind: "brick", seed: 1 }, { kind: "wood", seed: 2 }]);   // 程序化 PBR 材质，每个 3 张 4096² 贴图
-const brick = set.material(0);                                                                                              // { map, normalMap, ormMap }
-scene.add(new Mesh(geometry, new MeshStandardMaterial({ map: brick.map, normalMap: brick.normalMap, roughnessMap: brick.ormMap, metalnessMap: brick.ormMap, aoMap: brick.ormMap })));
-```
+虚拟纹理（VT）让场景里的大纹理（4096² 到 32768²）只占固定大小的显存页池：屏幕需要哪些 128×128 的页，就把哪些页从烘焙文件（颜色/ORM 是 BC7，法线是 BC5）流进池里，没到的页用更粗的 mip 顶上，不会出现黑块。材质像用普通纹理一样用它（`material.map = set.texture(0)`）。参见[项目输入](../howto/virtual-textures.md)。
 
 ## 容器（NVT1，engine/asset/include/nova/asset/vtex.h）
 
 `header(64 B) | 目录（每张纹理 64 B）| 每张纹理：尾部 5488 B + 页数据`（版本 3）。页 = 144×144 texel 的 BC7 或 BC5（128 内部 + 每边 8 texel 边框，边框从相邻页复制，`wrap` 纹理绕回；BC5 的块也是 16 B，布局与 BC7 相同），36×36 个块，每个块行存 **768 B**（576 B 补到 256 B 对齐）——DirectStorage 的 texture region 请求和 D3D12 拷贝都要求 256 B 行距，不补会让每行错位（第一版踩过：横向条纹）。每页 27648 B；法线贴图烘成 BC5（目录标志位 4）：BC7 编码的法线在 FLIP 里比常驻 BC5 差得多；级别从细到粗、每级行优先。小于一页的层级（< 128 texel）不分页：每张纹理一个 64×64 的 BC7 **尾部**（7 级 mip，5488 B）永远常驻。纹理边长必须是 2 的幂（128–32768）。
 
-烘焙（`vtBake`，多线程）：生成/读入图像 → 整个 mip 链（法线用重归一化的链）→ 每级整张 BC7 编码（`bcEncodeLevel`）→ 切成 36×36 块的页（边框来自整级编码后的相邻块，所以相邻页边界的双线性/各向异性采样是连续的）。文件名带内容哈希，源没变就跳过。程序化材质（石头、砖、木头、金属、苔藓、沙、瓷砖、熔岩、雪）是可平铺的 fbm 噪声：颜色（sRGB）、法线、ORM。
+烘焙（`vtBake`，多线程）：读入项目图像 → 整个 mip 链（法线用重归一化的链）→ 每级整张 BC7 编码（`bcEncodeLevel`）→ 切成 36×36 块的页（边框来自整级编码后的相邻块，所以相邻页边界的双线性/各向异性采样是连续的）。文件名带内容哈希，源没变就跳过。
 
 ## 运行时（`VirtualTextureSystem`，`renderer.virtualTextures`）
 
@@ -25,9 +19,9 @@ scene.add(new Mesh(geometry, new MeshStandardMaterial({ map: brick.map, normalMa
 - **流送**：LRU 淘汰 `evictAfterFrames` 帧没用的页，淘汰前先把它和依赖它的细页的表项回退到父级。后端 `auto`：DirectStorage（texture region 请求直接写进池纹理，池用 `TextureUsage.Streaming` 创建，保持 COMMON 状态）或 CPU（3 个工作线程读页，`CmdWriteTexture` 写到 144² 暂存纹理再区域拷贝进池）。页表用脏块（64 项）上传。
 - **回退**：页没到 → 更粗的祖先（最粗的一级钉住）→ 尾部（永远在）。统计 `coarse`（用了更粗级别的像素比例）和 `none`（只有尾部的比例）。
 
-## 地形的 GPU 虚拟纹理
+## 项目生成的 GPU 页
 
-`new Terrain({ virtualTexture: true })`：整块地形的反照率是一张 16384²（0.25 m/texel，4 km 地形）的虚拟纹理，页**由 GPU 现算**（`terrain_vt.slang`：`terrainColor` 的 Slang 移植，同一个整数哈希噪声，高度 = 4 m 高度图缓冲 + 细节噪声），写进 RGBA8 池（第三个系统，`VirtualTextureSystem.generated`，页由 `VirtualTextureGenerator` 生成而不是从文件读）。页表、钉住、粗祖先回退、反馈、LRU 与文件 VT 完全相同；区别只是"加载"= 一次 144² 的 compute dispatch，同一帧内完成。地形块的 uv 改成世界坐标（`(x+half)/size`），所有块共用一个材质贴图对象，不再每块生成 128² 的 CPU 纹理。默认关闭，`examples/40-terrain` 不变。
+`VirtualTextureGenerator` 由项目实现 `generate` 和 `tail`。生成器按页写入 RGBA8 页池，同时提供常驻 mip 尾部；反馈、寻址和回退复用流送系统。
 
 ## 位移（烘焙进虚拟几何）
 

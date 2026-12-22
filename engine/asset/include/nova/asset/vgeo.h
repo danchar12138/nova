@@ -149,12 +149,6 @@ private:
     std::vector<VgPageEntry> pages_;
 };
 
-// ---- procedural meshes (the benchmark scene B3 and the tests) -------------------------------------------------------------------
-
-/// Kinds: "rock" (noisy sphere), "knot" (a tube along a torus knot with fractal bumps), "terrain" (a height field patch with overhang-free
-/// ridges). The mesh has about `triangles` triangles, is watertight where the kind is closed, and is fully determined by `seed`.
-Result<VgSource> makeProceduralMesh(const std::string& kind, uint32_t seed, uint32_t triangles);
-
 /// A coarse version of a mesh for the ray tracer: about `targetTriangles` triangles (the simplifier decides), vertices compacted. Normals are kept when given.
 /// When supplied, sourceVertices is replaced with the original vertex index of each compacted vertex, in output vertex order.
 VgSource simplifyForProxy(const VgSource& mesh, uint32_t targetTriangles, std::vector<uint32_t>* sourceVertices = nullptr);

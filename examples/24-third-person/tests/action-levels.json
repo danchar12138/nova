@@ -1,7 +1,0 @@
-[
-    { "start": 79, "end": 79, "maxPeak": 0 },
-    { "start": 80, "end": 84, "minRms": 0.01 },
-    { "start": 85, "end": 179, "maxPeak": 0 },
-    { "start": 180, "end": 186, "minRms": 0.01 },
-    { "start": 188, "end": 200, "maxPeak": 0 }
-]

@@ -9,7 +9,9 @@ import { Random } from "../random";
 /** A point set sample from {@link poissonDisk}. */
 export type Point2 = [number, number];
 
-/** Bridson's Poisson disk sampling in the rectangle [0, width] x [0, height]: no two points closer than `minDistance`. */
+/** Bridson's Poisson disk sampling in the rectangle [0, width] x [0, height]: no two points closer than `minDistance`.
+ * @example const points = poissonDisk(2, 2, 0.1);
+ */
 export function poissonDisk(width: number, height: number, minDistance: number, seed = 1, maxPoints = 200000, attempts = 24): Point2[] {
     const rng = new Random(seed);
     const cell = minDistance / Math.SQRT2;

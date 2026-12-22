@@ -11,7 +11,7 @@ from nova_tools.cmd_test import run_ts_tests, print_ts_report
 from verify_reference_combined import register_leaf, nova_source_hash
 
 ROOT = Path(__file__).resolve().parents[1]
-PROJECT = ROOT / "bench/scenes/reference-understory"
+PROJECT: Path
 OUTPUT = ROOT / "build/quality/reference-understory"
 LIMIT = 0.006
 VIEWS = ("hero", "shore", "underleaf")
@@ -53,7 +53,7 @@ def error_distribution(actual, expected, limit):
 def fingerprint():
     h = hashlib.sha256(nova_source_hash().encode("ascii"))
     for path in sorted([PROJECT / "nova.json", *list((PROJECT / "src").glob("*.ts")), *list((PROJECT / "tests").glob("*.ts"))]):
-        h.update(path.relative_to(ROOT).as_posix().encode("ascii"))
+        h.update(path.relative_to(PROJECT).as_posix().encode("ascii"))
         h.update(path.read_bytes())
     return h.hexdigest()
 
@@ -127,13 +127,17 @@ def scene(mi, rig, view, scale):
 
 
 def main():
-    global OUTPUT
+    global OUTPUT, PROJECT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reuse-nova", action="store_true")
     parser.add_argument("--world-scale", type=float, default=100)
     parser.add_argument("--spp", type=int, default=131072)
     parser.add_argument("--output", type=Path, default=OUTPUT, help="directory for the complete local receipt and arrays")
+    parser.add_argument("--project", required=True, type=Path, help="external reference capture project")
     args = parser.parse_args()
+    PROJECT = args.project.resolve()
+    if not (PROJECT / "nova.json").is_file() or PROJECT.is_relative_to(ROOT):
+        parser.error("provide a capture project outside the engine checkout")
     OUTPUT = args.output if args.output.is_absolute() else ROOT / args.output
     if not math.isfinite(args.world_scale) or args.world_scale <= 0 or args.spp <= 0:
         parser.error("positive finite scale and sample count required")

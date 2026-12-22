@@ -2,7 +2,6 @@
 export { Object3D, Group, Scene } from "./object3d";
 export { Camera, PerspectiveCamera, OrthographicCamera } from "./camera";
 export { Light, DirectionalLight, PointLight, SpotLight, AmbientLight, HemisphereLight, RectAreaLight } from "./light";
-export { createPhotometricPreset, type PhotometricPreset, type PhotometricPresetName } from "./photometric";
 export { LightCloud, type LightCloudOptions } from "./lightcloud";
 export { auditGeometry, type GeometryAudit } from "./geometry-audit";
 export { BufferAttribute, BufferGeometry } from "./geometry";
@@ -15,8 +14,8 @@ export { Texture, DataTexture, type ColorSpace, type WrapMode, type FilterMode, 
 export { Mesh, InstancedMesh, type GroundContact } from "./mesh";
 export { WorldPartition, type WorldCell, type CellLoader, type WorldPartitionOptions, type WorldPartitionStats } from "./worldpartition";
 export { WorldPages, type WorldPageBatch, type WorldPagesOptions } from "./worldpages";
-export { VirtualGeometry, VirtualMesh, type ProceduralMeshSource, type VirtualMeshInfo } from "./virtualmesh";
-export { VirtualTexture, VirtualTextureSet, isVirtualTexture, type VirtualTextureSource, type VirtualMaterialMaps, type VirtualTextureGenerator } from "./virtualtexture";
+export { VirtualGeometry, VirtualMesh, type VirtualMeshInfo } from "./virtualmesh";
+export { VirtualTexture, VirtualTextureSet, isVirtualTexture, type VirtualTextureSource, type VirtualTextureGenerator } from "./virtualtexture";
 export { displaceGeometry, type DisplaceOptions, type DisplaceStats, type HeightImage, type HeightFunction } from "./displace";
 export { Clock } from "./clock";
 export { Raycaster, type Intersection } from "./raycaster";

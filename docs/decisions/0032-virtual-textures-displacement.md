@@ -1,6 +1,8 @@
 # ADR 0032：虚拟纹理、地形 GPU 虚拟纹理与烘焙位移（Q9）
 
-状态：已决定（AI 作为项目开发者，ADR 0001/0004）。对应 `docs/roadmap-quality.md` 的 Q9。显存、GPU 时间、位移 FLIP、快速飞行的 pop-in 达标；静止机位的 FLIP 对常驻 BC7 没有全部达到 0.02（见"未达标的项"）。
+> 历史版本记录。作品、旧工具和资源入口已撤销；现行边界见 [ADR 0165](0165-creation-boundary.md)。
+
+状态：已决定（AI 作为项目开发者，ADR 0001/0004）。对应 当时的画质路线 的 Q9。显存、GPU 时间、位移 FLIP、快速飞行的 pop-in 达标；静止机位的 FLIP 对常驻 BC7 没有全部达到 0.02（见"未达标的项"）。
 
 ## 背景
 
@@ -10,9 +12,9 @@
 
 ## 度量先行
 
-- `bench/scenes/q-vt`：长走廊，200 张材质（每张 3 张 4096² 贴图，共用 16 套烘焙文件，每个材质有自己的纹理对象、页表项和池页），视角 near（2 texel/像素）、close（1 texel/像素）、far（所有 mip，掠射墙）、floor（各向异性）、fly（飞行 14 m/s）。同一场景用 `res` 标志换成完全常驻的 BC7/BC5 纹理当参照。`python tools/nova_tools/vt_suite.py`。
-- `bench/scenes/q-vt-terrain`：地形 GPU 虚拟纹理对每块 CPU 纹理（`chunks`）。
-- `bench/scenes/q-displace`：位移的墙（4×3 m，起伏 0.3 m），虚拟网格对稠密普通网格（`dense`）、对参考追踪器、对未位移的墙（`flat`，对照）。`python tools/nova_tools/displace_suite.py`。
+- 旧用例 scenes/q-vt：长走廊，200 张材质（每张 3 张 4096² 贴图，共用 16 套烘焙文件，每个材质有自己的纹理对象、页表项和池页），视角 near（2 texel/像素）、close（1 texel/像素）、far（所有 mip，掠射墙）、floor（各向异性）、fly（飞行 14 m/s）。同一场景用 `res` 标志换成完全常驻的 BC7/BC5 纹理当参照。旧版工具。
+- 旧用例 scenes/q-vt-terrain：地形 GPU 虚拟纹理对每块 CPU 纹理（`chunks`）。
+- 旧用例 scenes/q-displace：位移的墙（4×3 m，起伏 0.3 m），虚拟网格对稠密普通网格（`dense`）、对参考追踪器、对未位移的墙（`flat`，对照）。旧版工具。
 
 ## 决定
 
@@ -48,7 +50,7 @@
 
 - **显存**：纹理系统（BC7/BC5 池 + 页表 + 反馈缓冲）实测 `stats.memoryMB` 约 150 MB（`poolMB` 默认 192 是上限，池按 2/3、1/3 分），在选定的 300 MB 预算内；它与场景里有多少张纹理无关。进程显存常驻参照 2473 MB、VT 1449 MB：差值 1.0 GB 是常驻参照里 16 套共享贴图的 BC7/BC5（含 mip）；参照让 200 个材质共享这 16 套贴图，而 VT 的 200 个材质每个有自己的纹理对象，若 600 张都常驻要 12.8 GB（200×3×21.3 MB 的推算，放不进显存，所以没有这样的参照）。
 - **GPU**：+0.36 到 +0.67 ms，满足 ≤ 1 ms。
-- **静止 FLIP**：far/floor 0.012 达标；near/close 0.032–0.035，**没有达到 0.02**。做过一次有边界的诊断（`bench/scenes/q-vt` 的 `res`/`raw` 标志、near 机位，FLIP 对象见括号）：
+- **静止 FLIP**：far/floor 0.012 达标；near/close 0.032–0.035，**没有达到 0.02**。做过一次有边界的诊断（旧用例 scenes/q-vt 的 `res`/`raw` 标志、near 机位，FLIP 对象见括号）：
   - 对照与 VT 用同一份数据：程序化图像、`buildMipChainRgba8`/`buildMipChainNormalRgba8`、`bcEncodeLevel` 质量 1 都是同一套代码；唯一的区别是 VT 的页（边框、36 块行）。常驻 BC7/BC5 对未压缩常驻（`raw`）本身就是 0.017：目标 0.02 离 BC 编码噪声底线只差 0.003，VT 对 `raw` 是 0.038。
   - 分项（VT 对常驻 BC，near）：只有颜色贴图 0.0068；颜色 + ORM 0.0093；颜色 + 法线 0.0160；全开 0.032（光照对法线和粗糙度的非线性放大）。颜色和 ORM 的采样没有问题，差异几乎全在法线贴图。
   - 各向异性不是主因：两边都关各向异性全开 0.0275（开着 0.032）；VT 各向异性 4/8 结果相同（场景的各向异性比 ≤ 4），常驻 4/8/16 也相同。sRGB 过滤顺序不是原因（两边都设线性，0.036）。
@@ -89,6 +91,6 @@
 
 - 新 API：`VirtualTextureSet`/`VirtualTexture`（`scene/virtualtexture.ts`）、`VirtualTextureGenerator`、`Terrain({ virtualTexture })`、`displaceGeometry`、`VirtualGeometry.bakeDisplaced`、`residentMaterial`；容器 NVT1 版本 3；着色器 `vtex.slang`、`vt_feedback.slang`、`vt_compact.slang`、`terrain_vt.slang`。
 - 全部是选用的：没有虚拟纹理的项目没有任何开销，所有黄金图不变（`40-terrain` 的 `virtualTexture` 默认关）。
-- 新示例 `examples/50-virtual-textures`；设计文档 `docs/architecture/vtex.md`；howto `docs/howto/virtual-textures.md`。
+- 新示例 旧用例 50-virtual-textures；设计文档 `docs/architecture/vtex.md`；howto `docs/howto/virtual-textures.md`。
 
 **对账（2026-12-08，最终状态）**：静止对常驻 BC7 的 FLIP near 0.0322 → 0.0267、close 0.0350 → 0.0291、far 0.0109、floor 0.0104（仍高于 0.02 的两项原因同上），GPU 差 +0.30/+0.06/+0.02/+0.38 ms，显存 2466 → 1443 MB，飞行 none 0、`recover` 26 帧、飞行 FLIP 0.0266。位移套件的 0.0136/0.0176 是 `errorPixels = 0.25`（`displace_suite.py --err 25`）的值；套件原来的默认 `--err 0` 用渲染器默认的 1 像素，face 为 0.0518（Hill 色调映射 0.0647，即上文的 0.0647），不是回归，已把 `--err` 的默认值改成 25：现为 face 0.0114、edge 0.0152（Hill 下 0.0136/0.0176 精确还原）。

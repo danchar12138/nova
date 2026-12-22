@@ -84,6 +84,6 @@
 1. 读新旧版本之间的 `CHANGELOG.md`；特别看 `rcConfig`、`dtNavMeshCreateParams`、`dtCrowdAgentParams` 字段增删（`bakeTile` 用聚合初始化 `rcConfig cfg{}` 并逐个赋值）。
 2. 确认 `third_party/CMakeLists.txt` 的 glob 路径（`Recast/Source`、`Detour/Source`、`DetourCrowd/Source`）和 include 路径未变（新版若拆目录要同步）。
 3. 更新子模块与 `third_party/VERSIONS.md`（版本 + 提交哈希），写 ADR。
-4. 编译 `engine/nav`（`/W4 /WX`）；跑示例 20（路径、门重烘焙、离网连接、群体）和 `templates/third-person` 的敌人追击。
+4. 编译 `engine/nav`（`/W4 /WX`）；用项目输入验证路径、局部重烘焙、离网连接和群体。
 5. 比较 `crowd.stateHash()`：升级前后哈希可能变化（算法细节改动），黄金回放需重录；单版本内多次运行必须一致。
 6. 同步本文件版本号、marker 和 [nav.md](../architecture/nav.md)。

@@ -69,7 +69,7 @@
 | 阴影半影比 DLSS-RR 路径软 | 没有 SIGMA，阴影进了漫反射通道（ADR 0012 第 4 条） | 已知限制；要消除需集成 `SIGMA_SHADOW` 并给它单独的阴影信号 |
 | 画面发黑/过暗或高光漂移 | 法线/粗糙度编码与 `NRD_NORMAL_ENCODING` 不一致，或 viewZ 符号反了（NRD 要负的向前 z、天空 1e30） | 对照 `hybrid.slang` 的 `nrdPackNormalRoughness` 与 `NRD.hlsli`；pitfalls #55 |
 | 阴影被糊开 | 漫反射命中距离在无 GI 样本时必须固定 0.05，否则降噪核太大 | pitfalls #55 |
-| 同一场景两次运行不逐像素一致 | 光源格网用 `InterlockedAdd` 填充，顺序随线程变化（ADR 0012 第 9 条） | 正常；示例 32 的黄金图容差 0.09 |
+| 同一场景两次运行不逐像素一致 | 光源格网用 `InterlockedAdd` 填充，顺序随线程变化（ADR 0012 第 9 条） | 正常；项目的黄金图容差 0.09 |
 | 构建 NRD 时 ShaderMake 报找不到编译器/签名失败 | `DXC_PATH` 指向的 `dxc.exe` 旁没有 `dxil.dll`，或 `third_party/_downloads/dxc` 缺失 | `nova fetch`；见 `docs/third-party/dxc.md` |
 | 非 NVIDIA 显卡上混合模式不能运行 | 参考机 AMD Radeon 610M 没有 Mesh Shader，不满足 PLAN §2.2（P9-4 待设备） | 未验证；NRD 路径只在 NVIDIA 卡上有黄金图 |
 
@@ -88,5 +88,5 @@
 2. 读 `third_party/nrd/UPDATE.md` 里新版本的小节：设置结构体字段改名、`ResourceType` 增减、`CommonSettings` 新字段（默认值是否仍合适）、`InstanceDesc` 的 space/register 规则。
 3. 同步 `engine/render/src/nrd.cpp`：`toNvrhi(nrd::Format)` 是否覆盖了新格式；`external()` 是否覆盖新的输入类型；`CommonSettings` 字段是否改名；`/W4 /WX` 零警告。
 4. 若 `NormalEncoding`/`RoughnessEncoding`/`ReblurHitDistanceParameters` 默认值变了：同步 `hybrid.slang` 的 `nrdPackNormalRoughness`、`nrdNormHitDist` 与 `third_party/CMakeLists.txt`。
-5. 跑：`nova build`（NRD 着色器重编）、`nova accept P9`（P9-3 降噪稳定 FLIP ≤ 0.01、P9-8 零验证错误）、示例 32 的黄金图（`denoiser=nrd`，容差 0.09）、`nova test --golden`。
+5. 跑：`nova build`（NRD 着色器重编）、项目专项回归（P9-3 降噪稳定 FLIP ≤ 0.01、P9-8 零验证错误）、项目的黄金图（`denoiser=nrd`，容差 0.09）、`nova test <项目> --golden`。
 6. 同步本文：三个 `version=`、"版本"、"本文依据"，确认 `values[73]` 布局和"信号约定"仍成立。

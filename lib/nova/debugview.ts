@@ -19,7 +19,9 @@ import type { Renderer } from "./render";
 import { Matrix4, Vector3 } from "./math";
 import type { Camera } from "./scene";
 
-/** Draws debug lines in world space into the renderer's UI layer. */
+/** Draws debug lines in world space into the renderer's UI layer.
+ * @example const view = new DebugView(renderer);
+ */
 export class DebugView {
     readonly draw: DebugDraw;
     private readonly maxLines: number;

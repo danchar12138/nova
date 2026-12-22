@@ -1,5 +1,0 @@
-{
-  "name": "q-displace",
-  "entry": "src/main.ts",
-  "window": { "width": 1280, "height": 720, "title": "Q-Displace displacement baked into virtual geometry" }
-}

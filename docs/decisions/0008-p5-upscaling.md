@@ -1,5 +1,7 @@
 # ADR 0008：P5 超分、帧生成与低延迟的实现选择
 
+> 历史版本记录。作品、旧工具和资源入口已撤销；现行边界见 [ADR 0165](0165-creation-boundary.md)。
+
 状态：已决定（AI 作为项目开发者，ADR 0001/0004）。
 
 ## 背景
@@ -17,7 +19,7 @@ PLAN §12.8 的 P5 要求 Streamline（DLSS 超分、DLAA、Reflex、帧生成�
 7. **UI 层**：`renderer.ui = texture` 把应用自己绘制的界面（rgba8unorm，sRGB，直通 alpha）在色调映射之后合成到最终画面；有 UI 层时场景先写入独立的 HUD-less 目标，再合成。HUD-less 图像和 UI 颜色+透明度在同一帧交给 DLSS-G（`enableUserInterfaceRecomposition`）。
 8. **动态分辨率**：`renderer.frameBudget = ms`。渲染器每隔一帧读取引擎的逐帧 GPU 计时（`gpu.timing` 服务），平滑后把 `renderScale` 以 1/64 为步长移向预算的 97.5%（死区 3%，下限 `minRenderScale`），重新分配渲染分辨率目标而不重置时间累积（历史在显示分辨率）。为此 GPU 层把"已释放但命令已录制"的缓冲和纹理在退役窗口内保持可解析（否则已排队的帧会报 `NV-HANDLE-0001`）。
 9. **色调映射的抖动噪声固定在屏幕上**（不随帧变化）。逐帧变化的噪声会让静态相机下相邻帧的 FLIP 就有 0.01（P5-2 的上限），而且会干扰帧生成。所有黄金图因此重新生成（只差噪声）。
-10. **P5-6 按 PLAN 附录 B 的勘误处理**：两条回退路径（自研 TAA、FSR 3.1）在 NVIDIA 上用黄金图验证（`examples/05-pbr-spheres` 的 `golden/default.png` 和 `golden/fsr.png`），真实的非 NVIDIA 硬件部分标为"待设备"，不用 WARP 替代。
+10. **P5-6 按 PLAN 附录 B 的勘误处理**：两条回退路径（自研 TAA、FSR 3.1）在 NVIDIA 上用黄金图验证（旧用例 05-pbr-spheres 的 `golden/default.png` 和 `golden/fsr.png`），真实的非 NVIDIA 硬件部分标为"待设备"，不用 WARP 替代。
 11. **允许的 Streamline 提示**（验收时的白名单，都是 Streamline 自己的信息、不受引擎控制）：`Seems like some DX/VK APIs were invoked before slInit()`（接口代理在设备之前加载，是 Streamline 要求的顺序）、`Invalid backbuffer resource extent`（DLSS-G 对自己持有的后缓冲区的范围提示）、`unsupported alignment ... dlfg-output`（帧生成输出克隆的对齐，只记录一次）。其他任何警告都会使 P5-4 / P5-5 失败。
 
 ## 后果

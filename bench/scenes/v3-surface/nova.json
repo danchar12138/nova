@@ -1,6 +1,0 @@
-{
-  "name": "v3-surface",
-  "entry": "src/main.ts",
-  "window": {"width": 1280, "height": 720, "title": "V3 surface detail comparison"},
-  "render": {"mode": "raster", "upscaler": "taa"}
-}

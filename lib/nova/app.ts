@@ -78,6 +78,7 @@ export function onFrameEnd(callback: FrameCallback): () => void {
  * Registers a fixed-rate callback (`time.fixedDelta`, 60 Hz by default). It runs zero or more times per frame so that
  * simulated time matches game time.
  * @returns a function that removes the callback.
+ * @example const unsubscribe = onFixedUpdate(dt => { elapsed += dt; });
  */
 export function onFixedUpdate(callback: FrameCallback): () => void {
     fixedCallbacks.add(callback);
@@ -95,7 +96,9 @@ export function setFixedRate(hz: number): void {
     time.fixedDelta = 1 / hz;
 }
 
-/** Runs `callback` when this version of the script is replaced by a hot reload or the engine shuts down. */
+/** Runs `callback` when this version of the script is replaced by a hot reload or the engine shuts down.
+ * @example onDispose(() => renderer.dispose());
+ */
 export function onDispose(callback: () => void): void {
     import.meta.hot?.dispose(() => callback());
 }

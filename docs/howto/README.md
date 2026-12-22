@@ -1,6 +1,6 @@
 # 怎么做：任务向指南
 
-每篇是一个任务的最短可用做法：目标、前置、步骤（命令可直接复制）、怎么确认成功、失败时看哪里。命令、选项和 API 名都对照过代码；文中标"未验证"的是没有实际确认过的。设计原因看 `docs/architecture/` 和 `docs/decisions/`；依赖库本身的行为看 [docs/third-party/](../third-party/README.md)。
+命令中的目录、机位、回放与测量条件由项目提供。设计原因看 `docs/architecture/` 和 `docs/decisions/`；依赖库本身的行为看 [docs/third-party/](../third-party/README.md)。
 
 ## 先读这个
 
@@ -17,11 +17,10 @@
 | [trial-evidence.md](trial-evidence.md) | 查询本地失败断言、保留回放修订和首次候选、记录交付 |
 | [new-project-and-iterate.md](new-project-and-iterate.md) | 新建项目、热重载、用 `nova ctl` 实时操作和验证 |
 | [screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md) | 截图、黄金图、FLIP 阈值，什么时候可以重新生成黄金图 |
-| [shots-and-look.md](shots-and-look.md) | 标准机位、灰模、按区域画质测量、照片统计对比 |
+| [shots-and-look.md](shots-and-look.md) | 项目机位、连续帧与自选统计区间 |
 | [record-video-mp4.md](record-video-mp4.md) | 录像（PNG 序列、拼图、mp4）和确定性回放 |
 | [package-and-release.md](package-and-release.md) | 打包、自检、崩溃符号化、依赖审计、再分发许可 |
 | [assets-gltf-procedural-ai.md](assets-gltf-procedural-ai.md) | glTF 导入与烘焙、程序化素材、AI 素材生成插件、音频格式 |
-| [gameplay-recipes.md](gameplay-recipes.md) | 输入、物理、导航、动画、音频、界面、存档、确定性的短配方 |
 
 ## 渲染与 GPU
 

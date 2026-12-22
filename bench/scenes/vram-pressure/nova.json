@@ -1,6 +1,0 @@
-{
-  "name": "vram-pressure",
-  "entry": "src/main.ts",
-  "window": { "width": 2560, "height": 1440, "title": "Video memory pressure" },
-  "render": { "vramBudget": 6144 }
-}

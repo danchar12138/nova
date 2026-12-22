@@ -1,4 +1,4 @@
-import { BufferAttribute, SphereGeometry, VirtualGeometry, VirtualMesh } from "nova";
+import { BufferAttribute, PlaneGeometry, SphereGeometry, VirtualGeometry, VirtualMesh } from "nova";
 import { native } from "nova-native";
 import { describe, expect, it } from "nova/test";
 
@@ -17,27 +17,18 @@ function verifyTerrain(mesh: VirtualMesh): void {
 
 describe("virtual ray sources", () => {
     it("preserves analytic terrain UVs for full and reduced ray geometry", () => {
-        const geo = VirtualGeometry.bake(".nova/vg/terrain117.nvg", [{ kind: "terrain", seed: 3, triangles: 512 }], { threads: 1 });
+        const grid = new PlaneGeometry(2, 2, 16, 16);
+        const uv = grid.getAttribute("uv")!, pos = grid.getAttribute("position")!;
+        for (let i = 0; i < pos.count; ++i) {
+            pos.array.set([2 * uv.getX(i) - 1, 0, 2 * uv.getY(i) - 1], 3 * i);
+            grid.getAttribute("normal")!.array.set([0, 1, 0], 3 * i);
+        }
+        const geo = VirtualGeometry.bakeMeshes(".nova/vg/grid117.nvg", [grid], { threads: 1 });
         try {
             const mesh = new VirtualMesh(geo, 0);
             mesh.rayLodTriangles = [72];
             verifyTerrain(mesh);
         } finally { geo.dispose(); }
-    });
-    it("returns coherent procedural streams and retains the legacy individual fields", () => {
-        for (const kind of ["rock", "terrain", "knot"]) {
-            const packed = native.vgRaySource(kind, 31, 1024);
-            for (const part of ["positions", "normals", "indices", "uvs"] as const) {
-                const old = native.vgProxyMesh(kind, 31, 1024, part);
-                expect(Array.from(new Uint8Array(packed[part]!))).toEqual(Array.from(new Uint8Array(old)));
-            }
-            const vertices = packed.positions!.byteLength / 12;
-            const uv = new Float32Array(packed.uvs!);
-            expect(uv.length).toBe(vertices * 2);
-            expect(uv.every((v) => Number.isFinite(v) && v >= 0 && v <= 1)).toBe(true);
-            expect(Math.max(...uv)).toBeGreaterThan(0.5);
-            expect(new Uint32Array(packed.indices!).every((v) => v < vertices)).toBe(true);
-        }
     });
     it("remaps arbitrary authored attributes once and matches individual compacted outputs", () => {
         const source = new SphereGeometry(1, 20, 16);
@@ -63,8 +54,6 @@ describe("virtual ray sources", () => {
     it("rejects invalid combined requests and allows corrected retry", () => {
         const positions = new Float32Array([0,0,0, 1,0,0, 0,1,0]);
         const indices = new Uint32Array([0, 1, 2]);
-        expect(() => native.vgRaySource("invalid", 3, 16)).toThrow("unknown procedural mesh kind");
-        expect(() => native.vgRaySource("terrain", 3, 7)).toThrow("at least 8");
         expect(() => native.vgRayRemap(positions, indices, 0)).toThrow("positive");
         expect(() => native.vgRayRemap(positions, new Uint32Array([0, 1, 3]), 1)).toThrow("beyond");
         expect(() => native.vgRayRemap(positions, new Uint32Array(0), 1)).toThrow("triples");

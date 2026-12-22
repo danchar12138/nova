@@ -1,6 +1,8 @@
 # ADR 0028：无上限的带阴影局部灯（Q7）与 ReSTIR GI（Q2）
 
-状态：已决定（AI 作为项目开发者，ADR 0001/0004）。对应 `docs/roadmap-quality.md` 的 Q7 和 Q2。Q7 做完（两项数字目标有一项没达到，见下）；Q2 做完并经度量，**默认关闭**，因为目标没有全部达到。
+> 历史版本记录。作品、旧工具和资源入口已撤销；现行边界见 [ADR 0165](0165-creation-boundary.md)。
+
+状态：已决定（AI 作为项目开发者，ADR 0001/0004）。对应 当时的画质路线 的 Q7 和 Q2。Q7 做完（两项数字目标有一项没达到，见下）；Q2 做完并经度量，**默认关闭**，因为目标没有全部达到。
 
 ## 背景
 
@@ -19,7 +21,7 @@
 - **无光追的光栅回退**：回退只有太阳的 CSM + PCSS，**没有点光/聚光阴影图，局部灯不被遮挡**。这是文档化的限制（`docs/known-gaps.md`）；无光追硬件上带阴影的局部灯数量不再有"前 8 盏"概念，而是全都不投影。
 - 旁带修复（影响 Q7/Q2 的度量）：GI 射线未命中时的天空取样原先读 `envSpecular(env, dir, 0.6)`（偏亮的模糊天空 mip），改成 0.0，混合间接光偏暗的约 1.5% 由此回来。
 
-**度量**（`bench/scenes/q-lights`：64 盏带阴影聚光灯的广场 `plaza` 和庭院 `court`，加柱子、箱子、雕像；参考 `bench/reference/q-lights-{plaza,court}.png`，16384 spp；`python tools/nova_tools/quality_suite.py --scene lights`，RTX 5070 Ti Laptop，无头 1280x720）：
+**度量**（旧用例 scenes/q-lights：64 盏带阴影聚光灯的广场 `plaza` 和庭院 `court`，加柱子、箱子、雕像；参考 旧用例 reference/q-lights-{plaza,court}.png，16384 spp；旧版工具，RTX 5070 Ti Laptop，无头 1280x720）：
 
 | 机位 | hybrid FLIP | pt FLIP（静止累积 256 帧） | hybrid GPU | pt GPU |
 |---|---|---|---|---|
@@ -46,10 +48,10 @@
 
 （ADR 0026 只记了均值，没有分机位的 hybrid/pt 基线。）pt 的 stab（相邻帧 FLIP）：关 0.0019 / 0.0009 / 0.0007，开 0.0015 / 0.0005 / 0.0005，更稳；GPU：关 6.2 / 6.2 / 5.8 ms，开 7.6 / 7.4 / 7.1 ms（+1.3 ms）。封闭炉能量误差 1.22%，白炉 0.19%。
 
-**B2（examples/10-city）**：
+**B2（历史负载 10-city）**：
 
-- hybrid，窗口 + DLSS 性能档：0.069 / 0.073 / 0.098（与 ADR 0026 相同，ReSTIR 在混合里关）；`nova bench` 渲染 107 fps（≥ 62 达到）；B4（`bench/scenes/b4-lights`）118 fps（达到）。
-- pt，无头 NRD、256 帧累积（`bench/reference/b2-{a,b,c}.png`）：基线与 ReSTIR 关 0.0430 / 0.0408 / 0.0576；**ReSTIR 开 0.0582 / 0.0545 / 0.0706（+35%，退化）**。
+- hybrid，窗口 + DLSS 性能档：0.069 / 0.073 / 0.098（与 ADR 0026 相同，ReSTIR 在混合里关）；`nova bench` 渲染 107 fps（≥ 62 达到）；B4（旧用例 scenes/b4-lights）118 fps（达到）。
+- pt，无头 NRD、256 帧累积（旧用例 reference/b2-{a,b,c}.png）：基线与 ReSTIR 关 0.0430 / 0.0408 / 0.0576；**ReSTIR 开 0.0582 / 0.0545 / 0.0706（+35%，退化）**。
 
 **为什么默认关**：目标是 Q-GI 视图和 B2 相机的 FLIP 都比 ADR 0026 低 ≥ 20%，且 a/b/c 不超过 0.10、稳定性不退化、hybrid B2/B4 ≥ 62 fps。达到的：pt 的 Q-GI 三个机位都 −21% 到 −27%、稳定性更好、fps 达标。没达到的：
 
@@ -65,17 +67,12 @@
 - 无光追的光栅没有局部灯阴影（文档化限制）。
 - 每像素 4 条阴影射线，候选 32 盏；够得着像素的灯远多于此时噪声较大，由降噪/累积处理。
 - Q2 目标未全部达到：默认关（上文），不改变任何现有画面。
-- 黄金图：ReSTIR 默认关，因此 Q2 不改变黄金图。Q7（精确直接光不降噪、天空 mip 修复）改变了混合画面：`examples/32-hybrid` 0.0376 ≤ 0.09，`35-materials` 0.0082 ≤ 0.05，`13-point-lights` 0.0193 ≤ 0.02，`33-rt-reflections`、`34-path-tracing`、`10-city`、`28-area-lights`、`46-quality`、`43-village` 近 0，都在容差内，没有重生成任何黄金图。`demos/open-world`（0.118 > 0.04，raster 变体也 0.059 > 0.03，来自云的改动）和 `demos/hero-combat`（0.114 > 0.09，混合 + 雾）超限，但属于体积（雾、云）的改动范围，这一波没有重生成，留给负责体积的人在其改动稳定后重生成。
+- 黄金图：ReSTIR 默认关，因此 Q2 不改变黄金图。Q7（精确直接光不降噪、天空 mip 修复）改变了混合画面：旧用例 32-hybrid 0.0376 ≤ 0.09，`35-materials` 0.0082 ≤ 0.05，`13-point-lights` 0.0193 ≤ 0.02，`33-rt-reflections`、`34-path-tracing`、`10-city`、`28-area-lights`、`46-quality`、`43-village` 近 0，都在容差内，没有重生成任何黄金图。旧用例 open-world（0.118 > 0.04，raster 变体也 0.059 > 0.03，来自云的改动）和 旧用例 hero-combat（0.114 > 0.09，混合 + 雾）超限，但属于体积（雾、云）的改动范围，这一波没有重生成，留给负责体积的人在其改动稳定后重生成。
 - 调试层：q-lights hybrid/pt（ReSTIR 开）、q-gi hybrid（ReSTIR 开）validation 0 错误。
 
 ## 复现
 
-```
-python tools/nova_tools/quality_suite.py --modes hybrid,pt                # Q-GI，默认
-python tools/nova_tools/quality_suite.py --modes pt --flags restir        # Q-GI，ReSTIR 开
-python tools/nova_tools/quality_suite.py --scene lights --modes hybrid,pt # Q-Lights
-python tools/nova.py bench examples/10-city mode=hybrid windowed=1 upscaler=dlss quality=performance
-```
+旧场景的复现命令已随工作负载移除。
 
 **对账（2026-12-08，最终状态）**：q-lights hybrid 0.0593/0.0725、pt 0.0275/0.0323，Q-GI 均值 pt 0.0412、hybrid 0.0483，FLIP 与上文一致。pt Q-GI（ReSTIR 关）GPU 现为 7.3 / 7.0 / 6.8 ms，高于上文的 6.2 / 6.2 / 5.8 ms（+1.0 ms，`resolve` 5.4 ms 稳定，重复三次 ±0.02）：没有版本控制无法逐个二分，已排除焦散（把 `causticMapOn` 固定为假只少 0.2 ms）；hybrid 各机位相对记录的变化 ≤ 0.4 ms，所以这是 pt 路径上 Q8–Q11 共享着色器的累计增长，未处理，见 roadmap-quality 的遗留。
 

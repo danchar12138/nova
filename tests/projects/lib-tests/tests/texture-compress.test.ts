@@ -1,5 +1,5 @@
 // Block-compressed textures: images of at least 256 x 256 texels are cooked to BC7 (BC5 / BC4 on request) with their whole mip chain, by
-// TextureLoader, GLTFLoader and compressTexture; `compress = false` keeps rgba8. The GPU upload of these formats is covered by the examples' goldens.
+// TextureLoader, GLTFLoader and compressTexture; `compress = false` keeps rgba8.
 import { DataTexture, GLTFLoader, Mesh, MeshStandardMaterial, TextureLoader, compressTexture, fs } from "nova";
 import { describe, expect, it } from "nova/test";
 

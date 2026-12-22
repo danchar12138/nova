@@ -3,17 +3,17 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
-from . import accept_p3
+from . import timing_checks
 
 
 class PerfAvailabilityTests(TestCase):
     def check_samples(self, samples):
         engine = Mock()
         engine.ctl.call.side_effect = samples
-        with patch.object(accept_p3, "need_build", return_value=(True, None)), \
-             patch.object(accept_p3, "RunningEngine", return_value=engine), \
-             patch.object(accept_p3.time, "sleep"):
-            result = accept_p3.check_perf(SimpleNamespace(clone=Path(".")))
+        with patch.object(timing_checks, "need_build", return_value=(True, None)), \
+             patch.object(timing_checks, "RunningEngine", return_value=engine), \
+             patch.object(timing_checks.time, "sleep"):
+            result = timing_checks.check_perf(SimpleNamespace(clone=Path(".")))
         engine.finish.assert_called_once()
         return result
 
@@ -25,12 +25,12 @@ class PerfAvailabilityTests(TestCase):
 
     def test_unavailable_is_failure_without_numeric_exception(self):
         result = self.check_samples([self.sample(False)] * 15)
-        self.assertEqual(result[0], accept_p3.FAIL)
+        self.assertEqual(result[0], timing_checks.FAIL)
 
     def test_complete_measurements_recover_after_unavailability(self):
         result = self.check_samples([self.sample(False)] * 3 + [self.sample(True)] * 12)
-        self.assertEqual(result[0], accept_p3.PASS)
+        self.assertEqual(result[0], timing_checks.PASS)
 
     def test_complete_measurements_keep_original_ten_percent_gate(self):
         result = self.check_samples([self.sample(False)] * 3 + [self.sample(True, 3.0)] * 12)
-        self.assertEqual(result[0], accept_p3.FAIL)
+        self.assertEqual(result[0], timing_checks.FAIL)

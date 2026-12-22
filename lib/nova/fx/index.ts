@@ -2,9 +2,9 @@
 export { ParticleSystem, type ParticleOptions } from "./particles";
 export { RibbonTrails, RibbonTrail, type TrailOptions } from "./trails";
 export { VolumetricClouds } from "./clouds";
-export { Weather, WEATHER_PRESETS, type WeatherState, type WeatherName, type WeatherOptions } from "./weather";
+export { Weather, type WeatherState } from "./weather";
 export { Ocean } from "./ocean";
-export { Terrain, TerrainHeight, terrainColor, type TerrainOptions } from "./terrain";
+export { Terrain, TerrainHeight, type TerrainSource, type TerrainOptions } from "./terrain";
 export { WorldMaps, type WorldMapField } from "./worldmaps";
 export { createWorldWater } from "./worldwater";
 export { settleWorldDebris, type DebrisRock, type SettledRock } from "./worlddebris";

@@ -1,16 +1,6 @@
-// Cloth simulation (PLAN P11): position based dynamics on a grid of particles with stretch, shear and bend constraints, pinned edges, sphere colliders
-// and wind; the result is a normal mesh with a ClothMaterial. `createCape` hangs a cape from a humanoid's shoulders.
-//
-//   const cape = createCape(hero);                      // a Cloth; add cape.mesh to the scene
-//   scene.add(cape.mesh);
-//   onFrame(() => { hero.animator.update(dt); cape.update(dt); });
-//
-// The simulation runs on the CPU in world space (a 24 x 24 grid costs about 0.3 ms). The mesh is rebuilt every frame, so the ray traced modes refit it
-// like any dynamic mesh. This is not Jolt soft body or GPU PBD: it is a self-contained solver with the interface of the character system.
-import { BufferAttribute, BufferGeometry, ClothMaterial, DoubleSide, Mesh } from "../scene";
+import { BufferAttribute, BufferGeometry, Mesh } from "../scene";
 import type { Material } from "../scene";
-import { Color, Vector3 } from "../math";
-import type { Humanoid } from "./humanoid";
+import { Vector3 } from "../math";
 
 /** A sphere the cloth is pushed out of: `center` in world space and `radius`, both in m. */
 export interface SphereCollider { center: [number, number, number]; radius: number }
@@ -22,7 +12,7 @@ export interface ClothOptions {
     height: number;
     columns?: number;
     rows?: number;
-    material?: Material;
+    material: Material;
     /** Place of the top left corner (world, m); the cloth hangs down from there in the plane facing +z. */
     origin?: [number, number, number];
 }
@@ -31,10 +21,8 @@ export interface ClothOptions {
  * A position based dynamics cloth on a `columns` x `rows` particle grid; add `mesh` to the scene, pin some particles and call `update(dt)` every frame.
  *
  * @example
- * const flag = new Cloth({ width: 2, height: 1.2, columns: 24, rows: 16, origin: [0, 3, 0] });
- * flag.pinTopRow((i) => [(i / 23) * 2, 3, 0]);   // hang it from its top edge
- * scene.add(flag.mesh);
- * onFrame(() => flag.update(time.delta));
+ * const grid = new Cloth({ width: 1, height: 1, material });
+ * grid.pin(0, [0, 0, 0]);
  */
 export class Cloth {
     readonly mesh: Mesh;
@@ -61,6 +49,8 @@ export class Cloth {
 
     constructor(options: ClothOptions) {
         const cols = this.columns = options.columns ?? 24, rows = this.rows = options.rows ?? 24;
+        if (!options.material || ![rows, cols].every(n => Number.isInteger(n) && n >= 2) ||
+            ![options.width, options.height].every(x => Number.isFinite(x) && x > 0)) throw new RangeError("expected material and positive cloth dimensions on at least a 2x2 grid");
         const n = cols * rows;
         this.positions = new Float32Array(n * 3);
         this.previous = new Float32Array(n * 3);
@@ -101,8 +91,7 @@ export class Cloth {
             }
         }
         this.geometry.setIndex(idx);
-        const material = options.material ?? new ClothMaterial({ baseColor: new Color(0x8a1c1c), side: DoubleSide });
-        material.side = DoubleSide;
+        const material = options.material;
         this.mesh = new Mesh(this.geometry, material);
         this.mesh.name = "cloth";
         this.mesh.castShadow = true;
@@ -179,54 +168,4 @@ export class Cloth {
         this.geometry.boundingBox = null;
         this.geometry.boundingSphere = null;
     }
-}
-
-/**
- * A cape hanging from the shoulders of a humanoid: it is pinned along the line between the shoulders, collides with the torso and the head, and
- * follows the character's movement. Call `update(dt)` after the pose of the humanoid is final (`cape.update` reads the bones).
- */
-export function createCape(h: Humanoid, options: { material?: Material; width?: number; height?: number; columns?: number; rows?: number } = {}): Cloth & { update(dt: number): void } {
-    const width = options.width ?? 0.42, height = options.height ?? 0.9;
-    const cloth = new Cloth({ width, height, columns: options.columns ?? 14, rows: options.rows ?? 20, material: options.material });
-    const v = new Vector3();
-    const world = (x: number, y: number, z: number, out: [number, number, number]): [number, number, number] => {
-        v.set(x, y, z).applyMatrix4(h.root.matrixWorld);
-        out[0] = v.x; out[1] = v.y; out[2] = v.z;
-        return out;
-    };
-    const left = new Vector3(), right = new Vector3(), chest = new Vector3();
-    const pins = Array.from({ length: cloth.columns }, (): [number, number, number] => [0, 0, 0]);
-    const init: [number, number, number] = [0, 0, 0];
-    const colliderJoints = ["chest", "spine1", "spine", "hips", "head", "neck"];
-    const colliders = [0.17, 0.16, 0.16, 0.17, 0.1, 0.07].map((radius): SphereCollider => ({ radius, center: [0, 0, 0] }));
-    const base = cloth.update.bind(cloth);
-    let first = true;
-    const apply = (dt: number): void => {
-        h.root.updateWorldMatrix(true, false);
-        h.animator.bonePosition("shoulder.L", left);
-        h.animator.bonePosition("shoulder.R", right);
-        h.animator.bonePosition("chest", chest);
-        const cols = cloth.columns;
-        for (let i = 0; i < cols; i++) {
-            const t = i / (cols - 1);
-            cloth.pin(i, world(left.x + (right.x - left.x) * t, left.y - 0.02, chest.z - 0.095, pins[i]!));
-        }
-        if (first) {
-            // start hanging straight down from the pins
-            first = false;
-            for (let j = 0; j < cloth.rows; j++) {
-                for (let i = 0; i < cols; i++) {
-                    const w = world(left.x + (right.x - left.x) * (i / (cols - 1)), left.y - 0.02 - (j / (cloth.rows - 1)) * height, chest.z - 0.11, init);
-                    cloth.positions.set(w, (j * cols + i) * 3);
-                }
-            }
-        }
-        for (let i = 0; i < colliders.length; i++) {
-            h.animator.bonePosition(colliderJoints[i]!, right);
-            world(right.x, right.y, right.z, colliders[i]!.center);
-        }
-        cloth.colliders = colliders;
-        base(dt);
-    };
-    return Object.assign(cloth, { update: apply });
 }

@@ -14,7 +14,9 @@ const SHAPE_SIZE = 128, DETAIL_SIZE = 32, WEATHER_SIZE = 256;
 /** Cells of the light cache (kMsXZ, kMsY in lib/shaders/nova/cloudcommon.slang). */
 const CACHE_XZ = 128, CACHE_Y = 24;
 
-/** Cloud layer settings; every field can be changed at any time (a {@link Weather} controller animates them). */
+/** Cloud layer settings; every field can be changed at any time (a {@link Weather} controller animates them).
+ * @example const volume = new VolumetricClouds();
+ */
 export class VolumetricClouds extends PostEffect {
     readonly name = "clouds";
     /** Altitude of the bottom and the top of the layer above the y = 0 plane, meters. */
@@ -100,7 +102,7 @@ export class VolumetricClouds extends PostEffect {
     lightCacheIterations = 12;
     /**
      * Offline ground truth: replaces the cloud march by a Monte Carlo volume path tracer (delta tracking, every scattering order, the sun, the sky and
-     * the ground as lights), averaged over the frames of a static camera. Slow; for measuring the march against it (bench/scenes/q-fog).
+     * the ground as lights), averaged over the frames of a static camera. Slow; for measuring the march against it.
      */
     reference = false;
     /** Paths per pixel and frame of the ground truth. */

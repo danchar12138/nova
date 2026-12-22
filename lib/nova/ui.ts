@@ -83,7 +83,9 @@ export class UIElement {
     }
 }
 
-/** A loaded RML document. */
+/** A loaded RML document.
+ * @example const document: UIDocument = ui.loadFile("ui/input.rml");
+ */
 export class UIDocument {
     private readonly handlers: Array<{ type: string; element: string | null; callback: (event: UIEvent) => void }> = [];
     constructor(readonly ui: UI, readonly id: number) {}

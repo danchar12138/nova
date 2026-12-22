@@ -12,7 +12,6 @@ import type { Color } from "../math";
 import { BufferAttribute, BufferGeometry } from "../scene/geometry";
 import type { MeshStandardMaterial } from "../scene/material";
 import { InstancedMesh } from "../scene/mesh";
-import type { WorldMaps } from "./worldmaps";
 import { Object3D } from "../scene/object3d";
 import type { Camera } from "../scene/camera";
 import type { Terrain } from "./terrain";
@@ -69,8 +68,8 @@ export interface VegetationPart {
 /** Placement and drawing rules of one kind of plant. */
 export interface VegetationSpecies {
     name: string;
-    /** Offline density channel used to thin this species when world maps are supplied. */
-    densityLayer?: "canopy" | "subcanopy" | "shrubs" | "herbs" | "groundcover" | "litter";
+    /** Project-defined probability multiplier [0, 1] at world x,z (meters), instead of noise clustering. */
+    densityAt?: (x: number, z: number) => number;
     /** Parts drawn within `lodDistance` (e.g. trunk and foliage). */
     near: VegetationPart[];
     /** One mesh drawn between `lodDistance` and `maxDistance`. */
@@ -205,11 +204,9 @@ interface SpeciesState {
 export interface VegetationOptions {
     /** The ground the plants grow on: a {@link Terrain}, or anything with a size, heights and normals (see {@link VegetationGround}). */
     terrain: VegetationGround;
-    /** Shared baked environment and species-group density fields; preserves existing placement when omitted. */
-    maps?: WorldMaps;
     /** Project-defined geometry, materials and placement rules. An explicit empty array places nothing. */
     species: readonly VegetationSpecies[];
-    /** Wind field; default a new one (connect it to a Weather with `weather.wind = vegetation.wind` or share one). */
+    /** Wind field; default a new one. */
     wind?: WindField;
     /** Random seed of the placement. Default 1. */
     seed?: number;
@@ -219,7 +216,7 @@ export interface VegetationOptions {
     contactColor?: Color | null;
     /** Multiplier of every species' distances (quality setting). Default 1. */
     range?: number;
-    /** Water level in meters: nothing grows within 1.2 m above it or below it. Defaults to `terrain.seaLevel` (omit both for dry ground). */
+    /** Water level in meters: lower bound for placement, in addition to the project minimum height. Defaults to `terrain.seaLevel` (omit both for dry ground). */
     seaLevel?: number;
     /**
      * Whether rays (hybrid and path tracing: reflections, global illumination, the shadows of local lights and of the sun) see the plants. On by default:
@@ -252,7 +249,6 @@ export class Vegetation extends Object3D {
     private readonly range: number;
     private readonly seaLevel: number;
     private readonly traced: boolean;
-    private readonly maps: WorldMaps | undefined;
     private readonly variation: boolean;
     private readonly contactColor: Color | null;
     private readonly scratch: [number, number] = [0, 0];
@@ -262,7 +258,6 @@ export class Vegetation extends Object3D {
         super();
         this.type = "Vegetation";
         this.terrain = options.terrain;
-        this.maps = options.maps;
         this.wind = options.wind ?? new WindField();
         this.range = options.range ?? 1;
         this.seaLevel = options.seaLevel ?? options.terrain.seaLevel ?? -Infinity;
@@ -335,7 +330,6 @@ export class Vegetation extends Object3D {
 
     private generateTile(st: SpeciesState, tx: number, tz: number): Float32Array {
         const sp = st.species;
-        const layer = sp.densityLayer;
         const out: number[] = [];
         const x0 = tx * st.tile, z0 = tz * st.tile;
         const n = Math.max(1, Math.floor(st.tile / sp.spacing));
@@ -344,11 +338,13 @@ export class Vegetation extends Object3D {
             for (let i = 0; i < n; i++) {
                 const key = (tx * 73856093) ^ (tz * 19349663) ^ (i * 83492791) ^ (j * 2654435);
                 const r0 = hash(key, 1, st.seed), r1 = hash(key, 2, st.seed), r2 = hash(key, 3, st.seed), r3 = hash(key, 4, st.seed), r4 = hash(key, 5, st.seed);
-                if (r0 > sp.probability) continue;
+                if (r0 >= sp.probability) continue;
                 const x = x0 + (i + r1) * sp.spacing, z = z0 + (j + r2) * sp.spacing;
                 if (Math.abs(x) > half || Math.abs(z) > half) continue;
-                if (this.maps && layer) {
-                    if (r4 > this.maps.sample(layer, x, z)) continue;
+                if (sp.densityAt) {
+                    const density = sp.densityAt(x, z);
+                    if (!(density >= 0 && density <= 1)) throw new Error("Vegetation densityAt must return a probability in [0, 1]");
+                    if (r4 >= density) continue;
                 } else if (sp.clusterThreshold > 0) {
                     const c = clusterNoise(x / sp.clusterScale, z / sp.clusterScale, st.seed);
                     if (c < sp.clusterThreshold) continue;
@@ -356,7 +352,7 @@ export class Vegetation extends Object3D {
                     if (r4 > 0.25 + (c - sp.clusterThreshold) * 3) continue;
                 }
                 const y = this.terrain.heightAt(x, z);
-                if (y < Math.max(sp.minHeight ?? -Infinity, this.seaLevel + 1.2) || y > sp.maxHeight) continue;
+                if (y < Math.max(sp.minHeight ?? -Infinity, this.seaLevel) || y > sp.maxHeight) continue;
                 if (this.terrain.normalAt(x, z)[1] < sp.minNormalY) continue;
                 out.push(x, y - (sp.sink ?? 0), z, r3 * Math.PI * 2, sp.scale[0] + (sp.scale[1] - sp.scale[0]) * r4 * r4 * 0.5 + (sp.scale[1] - sp.scale[0]) * 0.5 * hash(key, 6, st.seed), hash(key, 7, st.seed) * 6.28);
             }

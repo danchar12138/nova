@@ -69,13 +69,6 @@ Result<std::string> vgSetBackend(uint32_t id, const std::string& backend, uint64
 Result<VgBenchResult> vgBenchLoad(uint32_t id, uint64_t poolBuffer, uint32_t count, uint32_t poolSlots, const std::string& backend);
 
 // @fn
-/// Bakes procedural meshes (kind "rock" | "knot" | "terrain", see nova/asset/vgeo.h) into one container file under <project>/.nova/.
-/// The three arrays have one element per mesh. The actual file path in the result includes a key for the ordered inputs and compression.
-/// Identical requests reuse that file. `threads` 0 = all cores, bounded by mesh count.
-Result<VgBakeResult> vgBakeProcedural(const std::string& path, const std::vector<std::string>& kinds, const std::vector<uint32_t>& seeds,
-                                      const std::vector<uint32_t>& triangles, bool compress, uint32_t threads);
-
-// @fn
 /// Bakes authored meshes into one container under <project>/.nova/. `positions` (float3), `normals` (float3, or empty for none), `uvs` (float2, or empty)
 /// and `indices` (uint32) hold all meshes one after the other; `vertexCounts` and `indexCounts` cut them. The container name gets a hash of the
 /// raster data, mesh boundaries and compression appended. The real path is in the result. Identical requests reuse that file.
@@ -98,33 +91,16 @@ struct VgRayRemap {
     std::vector<uint8_t> indices;          // uint32 triangle indices into the compacted vertices
 };
 
-// @struct
-struct VgRaySource {
-    std::vector<uint8_t> positions;   // float3, metres
-    std::vector<uint8_t> normals;     // float3, empty when computed from the triangles by the caller
-    std::vector<uint8_t> uvs;         // float2, unitless UV0
-    std::vector<uint8_t> indices;     // uint32 triangle indices
-};
-
 // @fn
 /// Simplifies one authored mesh once, returning the matching compacted vertex mapping and triangle indices.
 /// Positions are float3 in metres. Indices are uint32 triples. Use the map to preserve any project vertex attributes.
 Result<VgRayRemap> vgRayRemap(std::span<const uint8_t> positions, std::span<const uint8_t> indices, uint32_t targetTriangles);
 
 // @fn
-/// Generates one procedural ray mesh with its original UV0 and indices in one call, using the same inputs as vgBakeProcedural.
-Result<VgRaySource> vgRaySource(const std::string& kind, uint32_t seed, uint32_t triangles);
-
-// @fn
 /// A coarse version of an authored mesh (about `targetTriangles` triangles) for the ray tracer. `part` is "positions", "normals", "indices"
 /// or "sourceVertices" (uint32 original vertex index per compacted vertex, for retaining arbitrary vertex attributes).
 Result<std::vector<uint8_t>> vgSimplifyMesh(std::span<const uint8_t> positions, std::span<const uint8_t> normals, std::span<const uint8_t> indices,
                                             uint32_t targetTriangles, const std::string& part);
-
-// @fn
-/// One part ("positions" float3, "normals" float3 or empty, "uvs" float2, "indices" uint32) of a procedural mesh of about `triangles` triangles: the stand-in the
-/// ray tracer uses for a virtual mesh (a coarse version of the same shape; see VirtualMesh.rayProxy).
-Result<std::vector<uint8_t>> vgProxyMesh(const std::string& kind, uint32_t seed, uint32_t triangles, const std::string& part);
 
 // @fn
 /// Opens a container; the tables are read into memory.

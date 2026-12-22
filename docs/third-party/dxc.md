@@ -59,7 +59,7 @@ nova 没有直接使用 DXC 的 API，以下只是它对外提供的东西，供
 | 创建管线报着色器无效/未签名 | `dxil.dll` 不在 exe 旁（或与 `dxcompiler.dll` 版本不配对） | 保证两个 DLL 是同一个包里的一对；不要混用别处的 `dxil.dll`（**未验证**具体报错文本） |
 | CMake 配置失败 "Slang or DXC not found" | `third_party/_downloads/dxc` 没取 | `nova fetch` |
 | NRD 着色器编译报 DXC/签名错 | `dxc.exe` 旁缺 `dxil.dll`，或 `DXC_PATH` 错 | 用 `_downloads/dxc/bin/x64` 里的三件套（`dxc.exe`、`dxcompiler.dll`、`dxil.dll`），见 `nrd.md` |
-| 发行包里出现 `dxcompiler.dll` | `RUNTIME_EXCLUDE` 被改 | `nova package --verify` / `accept_p14` 的检查会失败 |
+| 发行包里出现 `dxcompiler.dll` | `RUNTIME_EXCLUDE` 被改 | `nova package <项目> --verify` / `accept_p14` 的检查会失败 |
 | 打包版着色器编译失败 | 打包版根本不编译（预编译 + PSO 缓存，ADR 0017 第 6 条） | 查包内的着色器缓存是否完整，而不是找 DXC |
 | 想用 `dxcapi.h` 直接编译 HLSL | 引擎的着色器语言是 Slang | 不要新增 DXC 直接调用；需要时先写 ADR（`AGENTS.md` 规则 1） |
 
@@ -74,7 +74,7 @@ nova 没有直接使用 DXC 的 API，以下只是它对外提供的东西，供
 
 1. 取新发布包：改 `downloads.json` 的 `dxc`（URL、`sha256`、`vendor_sha256`，`nova fetch --vendor`）；改 `VERSIONS.md`；写 ADR。
 2. 同时看 Slang 版本：`cmp third_party/_downloads/slang/bin/dxcompiler.dll third_party/_downloads/dxc/bin/x64/dxcompiler.dll` 不再相同时，确认 Slang 与新 DXC 兼容（Slang 的发布说明或实际编译全部着色器）。
-3. 全量编译所有着色器：`nova test`（含着色器编译测试）、`nova accept P2`、`nova accept P5`、`nova accept P9`、`nova package --verify`（预编译着色器与 PSO 缓存重新生成）。
+3. 全量编译所有着色器：`nova test`（含着色器编译测试）、项目专项回归、`nova package <项目> --verify`（预编译着色器与 PSO 缓存重新生成）。
 4. 重建 NRD 着色器（清掉 `nrd_shaders` 后 `nova build`），确认 `dxil.dll` 与 `dxc.exe` 同目录。
 5. `nova lint`：`third-party-docs` 检查要求 `downloads.json` 的 `dxc` 条目含新版本号。
 6. 同步本文的 `version=`、"版本"、"本文依据"、"版本相关事实"；检查 `cmd_package.py`/`cmd_audit.py` 的排除清单是否仍匹配 DLL 名。

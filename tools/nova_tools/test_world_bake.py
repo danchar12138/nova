@@ -23,13 +23,14 @@ class WorldBakeTests(unittest.TestCase):
                 self.fail("drainage has a cycle")
         self.assertAlmostEqual(float(thermal(height, 1, .67).sum()), 0)
 
-    def test_ecology_uses_real_masks_and_treeline(self):
-        z, x = np.mgrid[0:41, 0:41]
-        height = 2400 + x*7 + z*.8
-        road = np.zeros_like(height, dtype=float)
-        road[:, 4] = 1
-        maps = bake(height, 10, steps=0, road=road, treeline=2550)
-        self.assertGreater(maps["canopy"].sum(), 0)
-        self.assertEqual(maps["canopy"][height > 2600].max(), 0)
-        self.assertEqual(maps["canopy"][:, 4].max(), 0)
-        self.assertEqual(maps["herbs"][:, 4].max(), 0)
+    def test_bake_has_no_authored_biome_or_implicit_placement(self):
+        height = np.arange(25).reshape(5, 5)
+        road = np.eye(5)
+        maps = bake(height, 2, steps=0, road=road)
+        self.assertEqual(tuple(maps), ("height", "slope", "aspect", "curvature", "area", "water_depth",
+                                       "road", "building", "sediment", "flow_x", "flow_z"))
+        np.testing.assert_array_equal(maps["height"], height)
+        np.testing.assert_array_equal(maps["road"], road)
+        self.assertFalse(maps["building"].any())
+        with self.assertRaises(ValueError):
+            bake(height, 2, building=np.ones((3, 3)))

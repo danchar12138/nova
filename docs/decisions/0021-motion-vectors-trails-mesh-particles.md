@@ -1,5 +1,7 @@
 # ADR 0021：虚拟几何体与粒子的运动矢量、带状拖尾、网格粒子
 
+> 历史版本记录。作品、旧工具和资源入口已撤销；现行边界见 [ADR 0165](0165-creation-boundary.md)。
+
 状态：已决定（AI 作为项目开发者，ADR 0001/0004）。
 
 ## 背景
@@ -14,7 +16,7 @@ ADR 0011 第 7 条和 ADR 0019 列出：虚拟几何体实例的"上一帧世界
 4. **网格粒子**是 `ParticleSystem` 的选项 `mesh`，而不是 `InstancedMesh` 加 CPU 模拟：`InstancedMesh` 没有逐实例颜色，上一帧矩阵等于当前矩阵（运动矢量同样缺），改它要动 `renderer.ts`、`gpuscene.ts`、`surface.slang`；而粒子池已经在 GPU 上（发射、力、碰撞、深度碰撞都可以复用）。所以写了一个 compute 软件光栅（`particle_mesh.slang`）：32 位原子的两遍可见度（`InterlockedMax` 写 1/视深度的位模式，再重跑一遍让赢家着色并写自己的运动矢量），不需要 64 位原子。代价：不透明、不投影也不接收阴影、不写深度缓冲（DLSS 看到的深度仍是背后的表面，运动矢量是对的）、每个粒子最多 512 个三角形。
 5. **着色器参数块变化**：`ParticleParams` 新增 `motionAccum`、`motion`、`mesh`，`ParticleSettings` 新增 `meshInfo`（100 个 float）。自定义阶段（示例 37 的三个）不受影响。`particle_render.slang` 的 `resolve` 现在经 `particlesplat.slang` 的 `particleResolve`；加性（光学深度趋近 0）时直接取辐射之和。
 
-6. **站立转身踏步**（ADR 0014 第 11 条）：`FootLock` 记下每只脚落地时的朝向；两脚都着地且某只脚的朝向差超过 `stepAngle`（0.45 rad）时，那只脚在 `stepTime`（0.22 s）里从原位摆到当前动画脚的位置（抬高 9 cm）再钉住，两脚轮流；`CharacterController` 在站立（速度 < 0.3 m/s）时把转身速度限制在 `standingTurnRate`（2.2 rad/s，选项），让脚跟得上。原地转 180°（输入 (0, −0.06)）：6 步，着地脚的最大扭转 0.95 rad（原来整个 3.1 rad）；行走的脚滑动测试（< 2 cm）通过且 36 号示例黄金图 FLIP 0.0047（阈值 0.03）。行走中的转弯没有改（只在两脚都着地时触发）。新测试 `examples/36-character/tests/locomotion.test.ts`。
+6. **站立转身踏步**（ADR 0014 第 11 条）：`FootLock` 记下每只脚落地时的朝向；两脚都着地且某只脚的朝向差超过 `stepAngle`（0.45 rad）时，那只脚在 `stepTime`（0.22 s）里从原位摆到当前动画脚的位置（抬高 9 cm）再钉住，两脚轮流；`CharacterController` 在站立（速度 < 0.3 m/s）时把转身速度限制在 `standingTurnRate`（2.2 rad/s，选项），让脚跟得上。原地转 180°（输入 (0, −0.06)）：6 步，着地脚的最大扭转 0.95 rad（原来整个 3.1 rad）；行走的脚滑动测试（< 2 cm）通过且 36 号示例黄金图 FLIP 0.0047（阈值 0.03）。行走中的转弯没有改（只在两脚都着地时触发）。新测试 旧用例 36-character/tests/locomotion.test.ts。
 
 ## 黄金图
 

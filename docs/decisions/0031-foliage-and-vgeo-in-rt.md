@@ -1,6 +1,8 @@
 # ADR 0031：植被与虚拟网格进光追（Q3）
 
-状态：已决定（AI 作为项目开发者，ADR 0001/0004）。对应 `docs/roadmap-quality.md` 的 Q3。FLIP 目标（每机位 ≤ 0.08）和 B7 开销目标（≤ +1 ms）都达到；Mega Geometry 式簇 BLAS 评估后不做，理由和数据见下。
+> 历史版本记录。作品、旧工具和资源入口已撤销；现行边界见 [ADR 0165](0165-creation-boundary.md)。
+
+状态：已决定（AI 作为项目开发者，ADR 0001/0004）。对应 当时的画质路线 的 Q3。FLIP 目标（每机位 ≤ 0.08）和 B7 开销目标（≤ +1 ms）都达到；Mega Geometry 式簇 BLAS 评估后不做，理由和数据见下。
 
 ## 背景
 
@@ -10,7 +12,7 @@
 
 ## 度量先行
 
-新场景 `bench/scenes/q-foliage`（程序化、确定性、手放植物，风速 0）：`mirror`（镜面旁的树和草丛）、`lamp`（点光源在树叶上投影）、`bleed`（树冠下的颜色渗透）、`dapple`（树冠透下的光斑）、`rock`（铜色金属虚拟网格岩石在镜子里的轮廓）、`rock2`（磨砂岩石，镜头贴近镜面）。参考 `bench/reference/q-foliage-<机位>.png`（16384 spp，`render.mode=reference`），接入 `python tools/nova_tools/quality_suite.py --scene foliage`，每机位上限 0.08。`old` 标志复现旧行为（`traced:false` 的植物，`rayLodTriangles=[8192]`）。
+新场景 旧用例 scenes/q-foliage（程序化、确定性、手放植物，风速 0）：`mirror`（镜面旁的树和草丛）、`lamp`（点光源在树叶上投影）、`bleed`（树冠下的颜色渗透）、`dapple`（树冠透下的光斑）、`rock`（铜色金属虚拟网格岩石在镜子里的轮廓）、`rock2`（磨砂岩石，镜头贴近镜面）。参考 旧用例 reference/q-foliage-<机位>.png（16384 spp，`render.mode=reference`），接入 旧版工具，每机位上限 0.08。`old` 标志复现旧行为（`traced:false` 的植物，`rayLodTriangles=[8192]`）。
 
 ## 决定
 
@@ -36,7 +38,7 @@
 
 ## 度量
 
-RTX 5070 Ti Laptop，无头 1280x720，`python tools/nova_tools/quality_suite.py --scene foliage --modes hybrid`（NRD，90 帧）：
+RTX 5070 Ti Laptop，无头 1280x720，旧版工具（NRD，90 帧）：
 
 | 机位 | 旧（`old`） | 之后 | 稳定性 | GPU ms |
 |---|---|---|---|---|
@@ -49,7 +51,7 @@ RTX 5070 Ti Laptop，无头 1280x720，`python tools/nova_tools/quality_suite.py
 
 平均 0.0477。每机位 ≤ 0.08：达到。中间尝试（岩石机位，无剔除 / 剔除加 CCW 标志 / 最终）：rock 0.0584 / 0.0718 / 0.0519，rock2 0.0846 / 0.1044 / 0.0621。
 
-**B7 帧时间**（`nova bench bench/scenes/b7-world runs=3 frames=300 mode=hybrid`，交替跑两轮；`view=notrace` 是旧行为，植被不进光追）：
+**B7 帧时间**（历史专项运行，交替跑两轮；`view=notrace` 是旧行为，植被不进光追）：
 
 | | GPU p50 | GPU p95 | 渲染线程 CPU p50 | 游戏线程 p50 |
 |---|---|---|---|---|
@@ -74,15 +76,10 @@ RTX 5070 Ti Laptop，无头 1280x720，`python tools/nova_tools/quality_suite.py
 
 ## 黄金图
 
-跑了所有可能受影响的项目：`31-virtual-geometry` 0.0003、`ai-game` 0.0140、`08-sponza` 0.0114、`10-city` 0.0115、`32-hybrid` 0.0599（≤ 0.09）、`34-path-tracing` 0.0132、`13-point-lights` 0.0194、`33-rt-reflections` 0.0000、`43-village` 0.00001、`46-quality` ≤ 0.0013，均在容差内。两项因植被绕序修正（树变亮，旧图偏暗）超限，已用 `--update-golden` 重新生成：**`examples/40-terrain`**（FLIP 0.2765 > 0.03）、**`demos/open-world`**（default 0.3397、raster 0.3456、hybrid 0.3397、pt 0.3429，限 0.03 到 0.05）。没有动 `hero-combat`、`35-materials`、`36-character`、`b6-characters`。
+跑了所有可能受影响的项目：`31-virtual-geometry` 0.0003、`ai-game` 0.0140、`08-sponza` 0.0114、`10-city` 0.0115、`32-hybrid` 0.0599（≤ 0.09）、`34-path-tracing` 0.0132、`13-point-lights` 0.0194、`33-rt-reflections` 0.0000、`43-village` 0.00001、`46-quality` ≤ 0.0013，均在容差内。两项因植被绕序修正（树变亮，旧图偏暗）超限，已用 `--update-golden` 重新生成：**旧用例 40-terrain**（FLIP 0.2765 > 0.03）、**旧用例 open-world**（default 0.3397、raster 0.3456、hybrid 0.3397、pt 0.3429，限 0.03 到 0.05）。没有动 `hero-combat`、`35-materials`、`36-character`、`b6-characters`。
 
 ## 复现
 
-```
-python tools/nova_tools/quality_suite.py --scene foliage --modes hybrid            # 之后
-python tools/nova_tools/quality_suite.py --scene foliage --modes hybrid --flags old # 旧行为
-python tools/nova_tools/quality_suite.py --scene foliage --make-reference           # 重新生成参考
-python tools/nova.py bench bench/scenes/b7-world runs=3 frames=300 mode=hybrid view=notrace   # B7 旧行为
-```
+旧场景的复现命令已随工作负载移除。
 
 **对账（2026-12-08，最终状态）**：mirror 0.0455 → 0.0510、rock 0.0519 → 0.0487、rock2 0.0621 → 0.0524（lamp 0.0390、bleed 0.0528、dapple 0.0350 不变），均值 0.0465，全部 ≤ 0.08；pt 0.0427/0.0367/0.0515/0.0364/0.0407/0.0527。原因：mirror（镜面水池）、rock、rock2（镜面墙）是 Q11 的焦散投射体，参考追踪器与混合现在都有焦散光，而这三张参考图是 Q11 之前出的，对旧参考混合 mirror 0.0945、rock 0.0594、rock2 0.1210；加 `-nocaustic` 视图标志（新）关焦散后对旧参考恰好回到 0.0455/0.0514/0.0621，确认不是植被代理的回归。三张参考在当前状态下重出（新参考里镜面墙把太阳反射成地面上的亮矩形，岩石在其中有投影，没有噪点）。GPU（ms）3.6/4.5/4.0/3.5/4.4/5.6 → 4.0/4.7/4.1/3.7/4.8/6.1，焦散在这三个机位上占 0.1–0.4 ms。

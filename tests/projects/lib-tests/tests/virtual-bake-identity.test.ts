@@ -18,28 +18,20 @@ function fails(fn: () => unknown): void {
 }
 
 describe("virtual bake identity", () => {
-    it("distinguishes kind, seed, triangle request, compression and order but not worker count", () => {
-        const path = ".nova/vg/identity116.nvg";
-        const request = (kinds: string[], seeds: number[], triangles: number[], compress: boolean, threads: number) =>
-            native.vgBakeProcedural(path, kinds, seeds, triangles, compress, threads);
-        const a = request(["rock", "terrain"], [7, 2], [512, 128], false, 1);
-        const again = request(["rock", "terrain"], [7, 2], [512, 128], false, 2);
-        expect(again.cached).toBe(true);
-        expect(again.path).toBe(a.path);
-        const variants = [a, request(["terrain", "rock"], [2, 7], [128, 512], false, 1),
-            request(["rock", "terrain"], [8, 2], [512, 128], false, 1),
-            request(["knot", "terrain"], [7, 2], [512, 128], false, 1),
-            request(["rock", "terrain"], [7, 2], [512, 128], true, 1),
-            request(["rock", "terrain"], [7, 2], [1024, 128], false, 1)];
-        expect(new Set(variants.map((v) => v.path)).size).toBe(variants.length);
-        fails(() => request(["invalid", "terrain"], [7, 2], [512, 128], false, 1));
-        fails(() => request(["rock", "terrain"], [7, 2], [1, 128], false, 1));
-        expect(request(["rock", "terrain"], [7, 2], [512, 128], false, 1).cached).toBe(true);
+    it("keys ordered meshes and the actual input positions", () => {
+        const a = new PlaneGeometry(1, 1), b = new PlaneGeometry(2, 2);
+        function key(first: PlaneGeometry, second: PlaneGeometry): string {
+            const geometry = VirtualGeometry.bakeMeshes(".nova/vg/order.nvg", [first, second]);
+            try { return geometry.path; } finally { geometry.dispose(); }
+        }
+        const first = key(a, b), swapped = key(b, a);
+        a.getAttribute("position")!.array[0] = 0.25;
+        expect(new Set([first, swapped, key(a, b)]).size).toBe(3);
     });
     it("keeps the raster table and the actual generated ray source together after an edit", () => {
         const path = ".nova/vg/reuse116.nvg";
-        const first = VirtualGeometry.bake(path, [{ kind: "rock", seed: 2, triangles: 128 }]);
-        const edited = VirtualGeometry.bake(path, [{ kind: "rock", seed: 3, triangles: 2048 }]);
+        const first = VirtualGeometry.bakeMeshes(path, [new PlaneGeometry(2, 2, 8, 8)]);
+        const edited = VirtualGeometry.bakeMeshes(path, [new PlaneGeometry(2, 2, 32, 32)]);
         try {
             expect(first.meshes[0]!.triangles).toBeLessThan(edited.meshes[0]!.triangles);
             expect(new VirtualMesh(edited, 0).referenceMesh()!.geometry.indexCount).toBe(edited.meshes[0]!.triangles * 3);
@@ -66,21 +58,15 @@ describe("virtual bake identity", () => {
             expect(raw.path).toBe(again.path);
         } finally { raw.dispose(); packed.dispose(); again.dispose(); }
     });
-    it("rejects invalid requests before a cached hit or integer conversion", () => {
-        const path = ".nova/vg/invalid116.nvg";
-        const call = (seed: number, triangles: number) => VirtualGeometry.bake(path, [{ kind: "terrain", seed, triangles }], { threads: 1 }).dispose();
-        call(2, 128);
-        for (const seed of [NaN, Infinity, -1, 2.5, 0x100000002]) fails(() => call(seed, 128));
-        for (const triangles of [0, 2, NaN, 99.5, Infinity, 0x100000080]) fails(() => call(2, triangles));
-        fails(() => VirtualGeometry.bake(path, [], {threads: 1}).dispose());
-        call(2, 128);
-    });
     it("cleans failed staging files and allows a corrected request", () => {
         const path = ".nova/vg/retry116.nvg";
-        fails(() => native.vgBakeProcedural(path, ["rock", "bad"], [2, 3], [128, 128], false, 2));
+        const pos = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+        const empty = new Float32Array(0);
+        const request = (last: number) => native.vgBakeMeshes(path, pos, empty, empty, new Uint32Array([0, 1, last]), [3], [3], false, 1);
+        fails(() => request(3));
         expect(list(".nova/vg").filter((name) => name.startsWith("retry116-") && name.endsWith(".tmp"))).toEqual([]);
-        const result = native.vgBakeProcedural(path, ["rock", "knot"], [2, 3], [128, 128], false, 2);
-        expect(result.meshes).toBe(2);
+        expect(request(2).meshes).toBe(1);
+        expect(request(2).cached).toBe(true);
     });
     it("rejects malformed UV streams before packing and permits repair", () => {
         const g = new PlaneGeometry(1, 1);

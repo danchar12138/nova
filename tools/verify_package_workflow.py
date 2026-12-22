@@ -36,13 +36,17 @@ def verify(output):
         with tempfile.TemporaryDirectory(prefix="nova-package-workflow-") as tmp:
             project = Path(tmp).resolve() / "project"
             instantiate("blank", project)
+            vector = REPO / "tests/projects/lib-tests/assets/transmission.gltf"
+            (project / "inputs").mkdir()
+            (project / "inputs/triangle.gltf").write_bytes(vector.read_bytes())
             spec = json.loads((project / "nova.json").read_bytes())
             spec["name"] = "ReleaseProbe"
-            spec["window"].update(width=64, height=64)
+            spec["window"] = dict(width=64, height=64)
             spec["package"] = {"frames": 2, "record": [], "include": ["dist/**/*"]}
             (project / "nova.json").write_text(json.dumps(spec), encoding="utf8")
             (project / "src/main.ts").write_text('\n'.join([
-                'import { Color, input, onFrame, PerspectiveCamera, Renderer, Scene } from "nova";',
+                'import { GLTFLoader, Color, input, onFrame, PerspectiveCamera, Renderer, Scene } from "nova";',
+                'new GLTFLoader().load("inputs/triangle.gltf");',
                 'const renderer = new Renderer({ width: 64, height: 64, upscaler: "off" });',
                 'renderer.mode = "raster"; renderer.antialiasing = "none"; renderer.autoExposure = false;',
                 'renderer.gi.enabled = renderer.ao.enabled = false;',
@@ -120,6 +124,9 @@ def verify(output):
                                                                "--verify-replay", "tests/release.json"], 0)
             require(len({r["verify"]["evidence_dir"] for r in [a, b, c]}) == 3, "each verification retains a separate directory")
             archive = read_pak(out / "data/game.pak")
+            keys = json.loads(archive["bakes.json"])
+            require(len(keys) == 1 and next(iter(keys)).startswith("inputs/triangle.gltf|")
+                    and next(iter(keys.values())) in archive, "project-relative baked triangle in rebuilt archive")
             require(not any(key.startswith("dist/") for key in archive), "output, symbols, reports and evidence never enter the next archive, even via include")
             require("tests/press.json" not in archive and "tests/bad.json" not in archive, "private assertions remain outside the release")
             for r in [a, b, c]:

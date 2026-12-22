@@ -38,9 +38,9 @@
 34. **测量性能必须带 `seed=1`**：不带种子的 `nova run` 用真实时间步长，一帧慢了下一帧的 dt 变大、模拟步数变多，越来越慢（死亡螺旋）；`nova bench` 总是带种子。
 35. **`nova sim` 并行运行不能共享脚本打包缓存**：每个运行用自己的 `run-dir=`，否则一个进程在写 `main.js` 时另一个在读。
 36. **`InstancedMesh.instanceMatrixNeedsUpdate = true` 而没有 `addUpdateRange` 表示整块重读**（5 万个实例每帧全部重打包）；只改了几个实例时用 `addUpdateRange(start, count)`。
-37. **回放的断言表达式要返回布尔值**（`equals` 是 JSON 相等比较）；`sim.finish()` 只在 `nova sim`（`sim=1`）下结束运行，所以游戏要提供重开一局的办法（模板的 `restart()` 和 R 键），长回放才不会提前结束。
+37. **回放的断言表达式要返回布尔值**（`equals` 是 JSON 相等比较）；`sim.finish()` 只在 `nova sim`（`sim=1`）下结束运行，所以游戏要提供重开一局的办法，长回放才不会提前结束。
 38. **导航群体的目标必须在网格 2 米以内**：玩家跳上物体或掉出边缘时 `setTarget` 抛异常；先 `nav.nearest(位置)` 再设目标。
-39. **`templates/*/tsconfig.json` 含 `{{engine}}` 占位符**：直接对模板目录运行 `nova check` 必然失败；用 `nova new` 生成实例后再检查。
+39. **配置路径**：项目的 `tsconfig.json` 指向引擎源码，移动后更新 `extends`。
 40. **测试里不要依赖墙钟时间（`performance.now`）**，也不要在热路径里 `console.log`；性能数字来自运行摘要的 `perf.game_ms_*`。
 41. **DDGI 探针网格不能落在整数坐标上**：场景按整数搭建，y = 0 的地面会穿过探针，探针用自己的射线照亮地面，留下规则的星形亮斑。网格偏移 (0.31, 0.37, 0.43) 个格子（`kDdgiGridOffset`）。
 42. **参考模式必须带 `frames=2 autoshot=2`**（例如 `mode=reference spp=N frames=2 autoshot=2`），否则引擎一直累积不退出；两次互相独立的估计用 `render.sampleOffset`（nova.json），不要把偏移加进 `firstSample`（会破坏累积平均）。
@@ -88,7 +88,7 @@
 83. **验证里的 PNG 内容检查只解码 8 位 RGB/RGBA、非交错、≤ 1024²**：其他布局只检查尺寸和压缩流是否完整（调色板和灰度图不会被误报成 `bad-texture`，但也不做空白和法线图检查）。
 84. **打包版本里 `.nova/…` 和 `saves/…` 的写入被映射到用户数据目录**：`fs.write(".nova/x")` 在包里写到 `%LOCALAPPDATA%\<name>\x`，读取同样映射；所以档案里**不能**把要读的文件放在 `.nova/` 下（烘焙模型因此放在 `baked/`）。游戏自己的存档用 `saves/…`。
 85. **着色器缓存的完整性取决于记录运行**：打包时只有记录运行里创建过的管线才在包里；游戏里“要按某个键才出现”的管线（切换渲染模式、画质、升采样器）必须靠 `package.record` 的参数组或更长的 `package.frames` 覆盖，否则包里运行到那里会得到一个脚本可见的错误（`is not in the packaged shader cache`），而不是卡顿。`nova package --verify` 只验证黄金帧用到的那些。
-86. **打包版本的项目目录和引擎目录是同一个文件夹**：`engine:`/`bench:` 前缀的路径在包里解析到 exe 目录，档案按相对路径查；所以 `bakes.json` 的键去掉了 `@engine/`。想在包里读引擎仓库的文件（不是烘焙过的模型），要自己把它放进项目的数据目录。
+86. **打包资源**：交付时使用项目相对路径；不要依赖开发仓库的目录布局。
 87. **改完 Slang 着色器要重新记录**：开发缓存按依赖文件的内容哈希自动失效，打包缓存不会——`nova package` 每次默认重新记录（`--no-record` 只在确知着色器没变时用）。
 88. **`nova.exe` 对 `slang.dll` 是延迟加载**：包里没有 slang*.dll，任何会创建 Slang 编译器的路径（缓存缺失时的回退）在包里都会失败；所有走 `Gpu::create` 的代码必须在 `packagedShaders` 时不创建编译器。新增依赖 Slang 的功能要先看 `engine/gpu/src/gpu.cpp` 的 `buildPipeline`。
 89. **崩溃报告的符号化靠 PDB 的 GUID 和 age**：Shipping 的 PDB 每次链接都变；`nova package` 在打包时把当时的 PDB 复制到 `<name>.symbols/`，之后重新构建 Shipping 不会改动它。发布给玩家的每个版本都要留下对应的 `.symbols`，否则崩溃报告只能看到 `模块+偏移`。

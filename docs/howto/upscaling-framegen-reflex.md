@@ -18,7 +18,7 @@
 1. 命令行选择（也可以写进 nova.json 的 `render` 段，键名见第 2 步）：
 
    ```
-   python tools/nova.py run examples/17-upscaling-hud upscaler=dlss quality=balanced framegen=2x reflex=on
+   python tools/nova.py run D:/work/mygame upscaler=dlss quality=balanced framegen=2x reflex=on
    ```
 
    取值（`engine/app/src/options.cpp`）：`upscaler=auto|dlss|fsr|taa|off`，`quality=dlaa|quality|balanced|performance|ultra`，`framegen=off|2x|3x|4x`（也接受 `1x`），`reflex=on|off`。`auto` 固定为 TAA，不按设备选后端。`quality=dlaa` 以原生分辨率做 DLAA；FSR 的渲染比例是 1/1.5、1/1.7、1/2、1/3（quality 到 ultra）。
@@ -38,7 +38,7 @@
    renderer.frameGeneration = 3;           // 运行时改倍数；已知不可用会抛错，迟到的上限会使运行失败
    ```
 
-4. 动态分辨率（示例 18）：
+4. 动态分辨率：
 
    ```ts
    renderer.frameBudget = 1000 / 60;   // GPU 毫秒；0 = 关
@@ -46,7 +46,7 @@
    ```
 
    只有项目显式设置正预算时才启用按 GPU 时间调整。预算必须是有限非负毫秒值，最小比例必须是有限的 0.25..1，非法值以 `NV-UPSCALE-0003` 拒绝且不改旧值。四档画质预设都使用预算 0 和内部比例 1，因此不会因设备速度自动降分辨率。显式预算会改变比例，需作为单独性能折衷记录。渲染器每隔一帧读 GPU 计时，以 1/64 步长把 `renderScale` 移向预算的 97.5%（死区 3%）。手动固定比例用 `nova ctl set render.scale=0.7`。
-5. 界面层（示例 17）：自己画一张 `rgba8unorm`、输出尺寸、sRGB、直通 alpha 的纹理，每帧在 `renderer.render` 之前画好，然后 `renderer.ui = hud`。有 UI 层时场景先写入 HUD-less 目标（`renderer.hudlessTexture`），再合成，帧生成才能把界面和场景分开处理。
+5. 界面层：自己画一张 `rgba8unorm`、输出尺寸、sRGB、直通 alpha 的纹理，每帧在 `renderer.render` 之前画好，然后 `renderer.ui = hud`。有 UI 层时场景先写入 HUD-less 目标（`renderer.hudlessTexture`），再合成，帧生成才能把界面和场景分开处理。
 
 ## 怎么确认成功
 
@@ -56,7 +56,7 @@
 - `nova run` 的最后一行 JSON 有 `upscaling`（`requested`、`streamline`、`fsr`、`features`）和 `display`。
 - `python tools/nova.py bench <项目> runs=1 frames=600 windowed=1 upscaler=dlss framegen=2x reflex=on`：结果里 `display.render_fps`、`display.display_fps`、`display.os_present_fps`；帧生成真的在出帧时 `display_fps` ≈ 倍数 × `render_fps`，且与 `os_present_fps`（DXGI PresentCount）一致（pitfalls 27）。`latency_ms` 给 Reflex 延迟。
 - `nova doctor` 末尾：`Streamline <版本>: DLSS yes, frame generation yes, Reflex yes` 和 `FSR 3.1 super resolution: yes`。
-- 动态分辨率：`renderScale` 在 `minRenderScale` 和 1 之间变化，约十几帧内稳定（示例 18 每 10 帧打印一行 `DYN`）。
+- 动态分辨率：`renderScale` 在 `minRenderScale` 和 1 之间变化，约十几帧内稳定。
 
 **允许出现的 Streamline 信息**（ADR 0008 第 11 条，验收白名单 `tools/nova_tools/accept_p5.py` 的 `BENIGN_STREAMLINE`）：`cat: "streamline"` 且消息含 `Seems like some DX/VK APIs were invoked before slInit()`、`Invalid backbuffer resource extent`、`unsupported alignment ... dlfg-output`。验收里 d3d12 类的 `CheckFeatureSupport is superseded` 也被忽略。另有 ADR 0019 第 4 条的 `nv.sl.*` 屏障警告（见 gpu-device-removed-and-validation.md）。除此以外的 warn/error 都应该当问题。Streamline 的警告和错误统一带 `NV-UPSCALE-0002`。
 
@@ -83,4 +83,3 @@ FSR 帧生成没有做（ADR 0008 第 4 条）；DLSS-G 在 HDR 交换链（scRG
 - `docs/decisions/0008-p5-upscaling.md`、`docs/decisions/0019-post-1.0-fixes.md`
 - `docs/errors.md`（`NV-UPSCALE-0001..0003`、`NV-APP-0002`）、`docs/architecture/pitfalls.md`（23 到 27、29、57）
 - `docs/third-party/streamline.md`、`docs/third-party/fidelityfx.md`
-- 示例 `examples/17-upscaling-hud`、`examples/18-dynamic-resolution`

@@ -34,36 +34,27 @@ bool isInside(const fs::path& path, const fs::path& root) {
     return true;
 }
 
-// The archive name of a path inside the project directory ("" when it is outside, or when no archive is mounted).
-std::string pakName(const fs::path& p) {
+// Baked assets use project-relative keys. Only the packaged game mounts an archive.
+std::string projectName(const fs::path& p) {
     const HostServices* s = bindingContext().services;
-    if (!s || !pak::mounted()) return {};
+    if (!s)
+        return {};
     std::error_code ec;
     const fs::path rel = fs::relative(p, s->projectDir, ec);
     if (ec || rel.empty() || *rel.begin() == "..") return {};
     return pak::normalize(rel.generic_string());
 }
 
-// The key of a source model in bakes.json: its path relative to the project, or "@engine/<path>" for a file of the engine repository.
+std::string pakName(const fs::path& p) {
+    return pak::mounted() ? projectName(p) : std::string{};
+}
+
 std::string bakeKey(const fs::path& p, float scale, bool compress) {
-    const HostServices* s = bindingContext().services;
-    std::error_code ec;
-    fs::path rel = fs::relative(p, s->projectDir, ec);
-    std::string name;
-    if (!ec && !rel.empty() && *rel.begin() != "..") {
-        name = rel.generic_string();
-    } else {
-        rel = fs::relative(p, s->engineDir, ec);
-        name = "@engine/" + rel.generic_string();
-    }
-    return pak::normalize(name) + "|" + std::format("{}", scale) + (compress ? "" : "|raw");
+    return projectName(p) + "|" + std::format("{}", scale) + (compress ? "" : "|raw");
 }
 
 fs::path resolve(const std::string& path) {
     const HostServices* s = bindingContext().services;
-    // "bench:<path>" is a downloaded benchmark/sample asset (nova fetch --bench), "engine:<path>" a file of the engine repository.
-    if (s && path.rfind("bench:", 0) == 0) return s->engineDir / "third_party" / "_downloads" / "bench" / pathFromUtf8(path.substr(6));
-    if (s && path.rfind("engine:", 0) == 0) return s->engineDir / pathFromUtf8(path.substr(7));
     fs::path p = pathFromUtf8(path);
     if (p.is_relative() && s) p = s->projectDir / p;
     return mapUserPath(p);
@@ -71,7 +62,7 @@ fs::path resolve(const std::string& path) {
 
 bool canRead(const fs::path& p) {
     const HostServices* s = bindingContext().services;
-    return s && (isInside(p, s->projectDir) || isInside(p, s->engineDir) || (!s->userDir.empty() && isInside(p, s->userDir)));
+    return s && (isInside(p, s->projectDir) || (!s->userDir.empty() && isInside(p, s->userDir)));
 }
 
 bool canWrite(const fs::path& p) {
@@ -82,7 +73,11 @@ bool canWrite(const fs::path& p) {
 }
 
 Error denied(const std::string& path, const char* what) {
-    return makeError(err::ASSET_2, std::format("{} '{}' is outside the sandbox (allowed: the project directory, the engine library; writes: .nova/ and saves/)", what, path));
+    return makeError(
+        err::ASSET_2,
+        std::format(
+            "{} '{}' is outside the sandbox (allowed: the project directory and user data; writes: .nova/ and saves/)",
+            what, path));
 }
 
 
@@ -265,12 +260,7 @@ Result<CookedImage> imageCook(const std::string& path, const std::string& use, b
     if (!validFormat(format)) return makeError(err::ASSET_1, "imageCook: format must be \"auto\", \"rgba8\", \"bc7\", \"bc5\" or \"bc4\"");
     request.srgb = srgb;
     request.format = format;
-    std::error_code ec;
-    const std::string key = [&] {
-        const fs::path rel = fs::relative(p, s->projectDir, ec);
-        const std::string name = (ec || rel.empty() || *rel.begin() == "..") ? "@engine/" + fs::relative(p, s->engineDir, ec).generic_string() : rel.generic_string();
-        return pak::normalize(name) + "|tex:" + use + ":" + (srgb ? "s" : "l") + ":" + format;
-    }();
+    const std::string key = projectName(p) + "|tex:" + use + ":" + (srgb ? "s" : "l") + ":" + format;
     if (pak::mounted()) {
         // A packaged game ships its cooked textures: bakes.json maps the key to the cooked file inside the archive.
         if (auto text = pak::mounted()->read("bakes.json"); text) {
@@ -315,6 +305,7 @@ Result<CookedImage> imageCook(const std::string& path, const std::string& use, b
             list << key << "\t" << out.generic_string() << "\n";
         }
     };
+    std::error_code ec;
     if (fs::exists(out, ec)) {
         std::ifstream in(out, std::ios::binary);
         const std::vector<uint8_t> cachedBytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());

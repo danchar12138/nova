@@ -714,7 +714,9 @@ class PipelineLayout {
     }
 }
 
-/** A compiled Slang compute shader. Its shader file is watched: edits recompile it in place (hot reload). */
+/** A compiled Slang compute shader. Its shader file is watched: edits recompile it in place (hot reload).
+ * @example const kernel: ComputePipeline = createComputePipeline({ file: "input.slang", entry: "main" });
+ */
 export class ComputePipeline extends GpuObject {
     private readonly tracked: PipelineLayout;
 

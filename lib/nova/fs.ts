@@ -1,5 +1,4 @@
-// nova/fs: sandboxed file access. Paths are relative to the project directory (or absolute inside it, or inside the
-// engine library). Reads are limited to those roots; writes only go under `.nova/` and `saves/`.
+// Project files and mapped user data only. Writes go under `.nova/` and `saves/`.
 import { native } from "nova-native";
 
 /**
@@ -33,7 +32,9 @@ export function readJson<T = unknown>(path: string): T {
     return JSON.parse(readText(path)) as T;
 }
 
-/** True when the file or directory exists. */
+/** True when the file or directory exists.
+ * @example const found = fs.exists("nova.json");
+ */
 export function exists(path: string): boolean {
     return native.fsExists(path);
 }

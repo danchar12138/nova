@@ -46,8 +46,7 @@ world.dispose(); // 使用结束后
 
 ## 程序化材质
 
-- **GPU**：`lib/shaders/nova/procmat.slang`（`import nova.procmat;`）：`procTriplanarWeights`、`procNoiseLayers`（按噪声分层混合）、`procWear`（边缘磨损掩码）、`procChecker`、`procBricks`。
-- **CPU 烘焙**：`bakeTexture(宽, 高, (u, v) => [r, g, b])` 得到 `DataTexture`；现成的无缝图案 `patterns.{bricks,planks,roofTiles,stone,grass,plaster,dirt}`；`tileable(fn, x, y, 周期)` 把任意 2D 函数变成可平铺；`wearMask`。贴图烘焙一次，之后就是普通材质（`MeshStandardMaterial({ map })`），所以程序化材质在四种渲染模式下一致。
+`bakeTexture` 接收项目采样函数，`tileable` 周期化坐标。`nova.procmat` 只提供三平面投影和噪声分层原语，纹理、颜色与覆盖由项目定义。
 
 ## 程序化动画辅助
 
@@ -55,7 +54,7 @@ world.dispose(); // 使用结束后
 
 ## 程序化音频与光线追踪声学
 
-`new Synth()` 是一个节点图：`osc(波形, 频率)`、`noise("white"|"pink", 种子)`、`adsr({attack,decay,sustain,release,hold})`、`decay(秒)`、`ramp(a, b, 秒)`、`add/mul/mix`、`lowpass/highpass/bandpass`、`delay`、`reverb`、`softClip`、`custom(fn)`；`synth.render(节点, 秒)` 得到 `Float32Array`（`synth.sampleRate` 默认 48000）。每个节点每个样本只算一次（备忘），所以同一个节点接到几个地方不会重复计算。预设 `synthPresets.{footstep,explosion,laser,wind,bell}`。结果用 `new AudioSystem().createSound(samples, rate, 1, name)` 变成可播放的声音。
+`new Synth()` 是一个节点图：`osc(波形, 频率)`、`noise("white"|"pink", 种子)`、`adsr({attack,decay,sustain,release,hold})`、`decay(秒)`、`ramp(a, b, 秒)`、`add/mul/mix`、`lowpass/highpass/bandpass`、`delay`、`reverb`、`softClip`、`custom(fn)`；`synth.render(节点, 秒)` 得到 `Float32Array`（`synth.sampleRate` 默认 48000）。每个节点每个样本只算一次（备忘），所以同一个节点接到几个地方不会重复计算。结果用 `new AudioSystem().createSound(samples, rate, 1, name)` 变成可播放的声音。
 
 `roomImpulse(physics, 声源, 听者, { rays, bounces, absorption, seconds })`：从声源向各方向发射射线，在物理几何上镜面反弹，每次射线穿过听者球就把剩余能量按到达时间（路程 / 343 m/s）记进回声图；回声图再调制噪声得到脉冲响应（先直达声、早期反射、然后混响尾）。`rt60(ir, 采样率)` 用 Schroeder 反向积分求混响时间（跳过直达声）；`convolve(干声, ir)`（FFT）得到湿声。小石室 rt60 约 0.4–0.5 s，大厅约 1.5–2 s（吸收系数不变）。这是**离线**计算（几千条射线几十毫秒到几百毫秒），不是每帧实时的；偏离 PLAN 里的 Steam Audio 见 ADR 0016。物理世界是单例，建几个房间要依次建、`physics.dispose()`。
 
@@ -66,12 +65,11 @@ nova asset gen <生成器> <request.json> [--project <目录>] [--out <目录>] 
 nova asset validate <文件|目录> ... [--report out.json]
 ```
 
-**插件协议（PLAN §7.5）**：生成器是任何能运行的程序（`.py` 用当前 Python，其他直接执行；也可以写 `mock`、`comfyui`、`image3d` 这样的名字，对应 `tools/asset_gen/`）。
+**插件协议（PLAN §7.5）**：生成器是任何能运行的程序（`.py` 用当前 Python，其他直接执行；也可以写 `comfyui`、`image3d` 这样的名字，对应 `tools/asset_gen/`）。
 
 - 请求（`request.json`）：`{"id": "crate1", "type": "texture|model|audio", "prompt": "...", "seed": 3, "params": {...}}`；`id` 只能是字母数字、`-`、`_`，`prompt` 非空，否则 `bad-request`（退出码 1）。
 - 引擎把请求加上 `output_dir`（绝对路径）从 **stdin** 交给生成器，生成器把文件写进 `output_dir`，并在 **stdout 的最后一行**打印清单：`{"ok": true, "generator": "...", "files": [{"path": "crate1.glb", "kind": "model"}], "meta": {...}}`，失败是 `{"ok": false, "error": "..."}`。其余输出忽略（日志写 stderr）。
 - `nova asset gen` 检查清单里的每个路径都在 `output_dir` 里且是文件（防止越界写），然后导入到 `<项目>/assets/generated/<id>/`，写出来源记录 `<id>.meta.json`（请求、生成器、耗时、时间），有 glTF 且引擎已编译时运行 `nova cook`，最后对导入的每个文件做**验证**，写 `<id>.validation.json`。验证有错误时退出码 2，最后一行 JSON：`{"nova":"asset gen","result":"ok|failed-validation|generator-failed|...","errors":N,"warnings":N,...}`。
-- 自带的生成器：`mock`（`mock_generator.py`：纯 Python 合成贴图/模型/声音，无模型无网络，是协议的参考实现和验收用）、`comfyui`（`comfyui_adapter.py`：把 `texture` 请求交给本地 ComfyUI 的 API 工作流）、`image3d`（`image_to_3d_adapter.py`：把图片 POST 给一个返回 GLB 的图生 3D 服务，`NOVA_IMAGE3D_URL`）。后两个需要外部服务，自动验收只测它们在服务不可用时给出 `{"ok": false}` 的干净失败；协议本身由 mock 覆盖。
 
 ### 验证规则
 

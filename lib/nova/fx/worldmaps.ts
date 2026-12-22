@@ -1,13 +1,14 @@
 import { NovaError } from "../errors";
 import { readFile } from "../fs";
 
-const layout = ["height", "slope", "aspect", "curvature", "area", "waterDepth", "wetness", "sunHours", "soil", "lithology", "biome",
-    "road", "building", "sediment", "flowX", "flowZ", "canopy", "subcanopy", "shrubs", "herbs", "groundcover", "litter"] as const;
+const layout = ["height", "slope", "aspect", "curvature", "area", "waterDepth", "road", "building", "sediment", "flowX", "flowZ"] as const;
 
-/** Baked map channel. Height, waterDepth, soil and sediment are in m, area in m², slope/aspect in radians and curvature in 1/m. */
+/** Baked map channel. Height, waterDepth and sediment are in m, area in m², slope/aspect in radians and curvature in 1/m. */
 export type WorldMapField = typeof layout[number];
 
-/** Metric square raster read from `nova world bake`. East is +X, south is +Z, and the grid is centered on the origin. */
+/** Metric square raster read from `nova world bake`. East is +X, south is +Z, and the grid is centered on the origin.
+ * @example const grid = WorldMaps.load("assets/input.nwm");
+ */
 export class WorldMaps {
     private constructor(readonly resolution: number, readonly cellMeters: number,
                         private readonly channels: Map<WorldMapField, Float32Array>) {}
@@ -26,9 +27,9 @@ export class WorldMaps {
         if (file.byteLength < 16) throw new NovaError("NV-ASSET-0001", `Incomplete world map header: ${path}`);
         const header = new DataView(file);
         const n = header.getUint32(4, true), cell = header.getFloat32(8, true);
-        if (header.getUint32(0, true) !== 0x314d574e || n < 3 || n > 1025 || !(cell >= 0.09999999 && cell <= 1000) ||
+        if (header.getUint32(0, true) !== 0x324d574e || n < 3 || n > 1025 || !(cell >= 0.09999999 && cell <= 1000) ||
             header.getUint32(12, true) !== layout.length || file.byteLength !== 16 + 4 * layout.length * n * n) {
-            throw new NovaError("NV-ASSET-0001", `Invalid NWM1 world map: ${path}`);
+            throw new NovaError("NV-ASSET-0001", `Invalid NWM2 world map: ${path}`);
         }
         const channels = new Map<WorldMapField, Float32Array>();
         layout.forEach((key, i) => {
@@ -45,12 +46,12 @@ export class WorldMaps {
         return this.channels.get(field)![Math.max(0, Math.min(last, row)) * this.resolution + Math.max(0, Math.min(last, col))]!;
     }
 
-    /** Samples a scalar channel at world (x,z) in meters. Angles and categorical fields use the nearest sample. */
+    /** Samples a scalar channel at world (x,z) in meters. Angles and flow directions use the nearest sample. */
     sample(field: WorldMapField, x: number, z: number): number {
         const last = this.resolution - 1, half = this.size / 2;
         const gx = Math.min(last, Math.max(0, (x + half) / this.cellMeters));
         const gz = Math.min(last, Math.max(0, (z + half) / this.cellMeters));
-        if (field === "aspect" || field === "lithology" || field === "biome" || field === "flowX" || field === "flowZ") {
+        if (field === "aspect" || field === "flowX" || field === "flowZ") {
             return this.at(field, Math.round(gx), Math.round(gz));
         }
         const i = Math.floor(gx), j = Math.floor(gz), a = gx - i, b = gz - j;

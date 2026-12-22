@@ -1,5 +1,7 @@
 # 0059：平面镜焦散的独立高位深能量校准
 
+> 历史版本记录。作品、旧工具和资源入口已撤销；现行边界见 [ADR 0165](0165-creation-boundary.md)。
+
 | 项 | 内容 |
 |---|---|
 | 状态 | 已决定 |
@@ -21,7 +23,7 @@ ADR 0058 的探索对照把 `nocaustic` 错当成“无焦散”基线。实际�
 
 ## 决定
 
-采用第二项，不改焦散输运算法或 Q11 正式参考。`bench/scenes/q-mirror` 的 `caustic-flat` 现在用 `OpenPBRMaterial` 的 `specularWeight: 0` 作为纯漫反射接收面；`nomirror` 移除镜面投射体，产生真正的直射控制。`nocaustic` 保留原语义，并在夹具注释中明确它不是直射基线。
+采用第二项，不改焦散输运算法或 Q11 正式参考。旧用例 scenes/q-mirror 的 `caustic-flat` 现在用 `OpenPBRMaterial` 的 `specularWeight: 0` 作为纯漫反射接收面；`nomirror` 移除镜面投射体，产生真正的直射控制。`nocaustic` 保留原语义，并在夹具注释中明确它不是直射基线。
 
 定义四态线性差分：
 
@@ -47,22 +49,7 @@ Nova `mode=reference`、4096 spp、种子 1 的同帧 `f0060` 四态差分得到
 
 从仓库根目录用已构建的 Dev 版本依次抓取四态。
 
-```powershell
-$captures = 'build/quality/caustic-calibrated-f0060'
-$views = [ordered]@{
-    'mirror-sun' = 'caustic-flat-linear'
-    'mirror-sun0' = 'caustic-flat-linear-sun0'
-    'no-mirror-sun' = 'caustic-flat-linear-nomirror'
-    'no-mirror-sun0' = 'caustic-flat-linear-sun0-nomirror'
-}
-foreach ($case in $views.GetEnumerator()) {
-    .\build\dev\bin\nova.exe run bench/scenes/q-mirror headless=1 hot=0 ctl=0 hdr=on upscaler=off framegen=off seed=1 res=256x144 mode=reference spp=4096 frames=60 autoshot=60 "view=$($case.Value)" "run-dir=$captures/$($case.Key)"
-    if ($LASTEXITCODE -ne 0) { throw "Capture failed for $($case.Key)" }
-}
-python -m venv build/quality/caustic-venv
-.\build\quality\caustic-venv\Scripts\python.exe -m pip install numpy==2.4.6 mitsuba==3.9.0
-.\build\quality\caustic-venv\Scripts\python.exe tools/caustic_ptracer_probe.py --nova-captures $captures --frame f0060
-```
+旧场景的复现命令已随工作负载移除。
 
 已有 NumPy 时可加 `--nova-only` 核对 Nova EXR，无需加载 Mitsuba。`autoshot` 可能因 reference 尚在累积而顺延，脚本在四态缺少请求帧时退出。
 

@@ -81,5 +81,5 @@ RmlUi 只做 **版面、样式、事件和命令合并**，FreeType（经 RmlUi 
 2. 确认 `Source/Core` 目录结构未变（`third_party/CMakeLists.txt` 的 glob 依赖它）；新增源码目录要加入 glob。
 3. FreeType 升级：确认 `FT_DISABLE_*` 选项名未变；`FT_LOAD_COLOR` 行为不变。
 4. 更新 `third_party/VERSIONS.md` 的两行（版本 + 提交哈希），写 ADR。
-5. 跑 `examples/22-ui` 的黄金图（含 4 倍缩放）和模板的 `ui/hud.rml`；中英数字混排要检查字距（字形度量随 FreeType 版本可能有 1 像素变化，需 FLIP 复核）。
+5. 跑 项目的界面回归（含 4 倍缩放）；中英数字混排要检查字距（字形度量随 FreeType 版本可能有 1 像素变化，需 FLIP 复核）。
 6. 同步本文件两个 marker 与 [ui.md](../architecture/ui.md)。

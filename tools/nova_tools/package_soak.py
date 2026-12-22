@@ -1,9 +1,9 @@
 """Soak test of packaged games (PLAN P14-3, section 11.4): `nova package <project> --soak SECONDS [--also <project>] [--segment SECONDS]`.
 
-The packaged games run one after the other (B2 and B7 alternate) in segments; the window of each is closed at the end of its segment and the
+The packaged games run one after the other in segments; the window of each is closed at the end of its segment and the
 process must exit with code 0. The engine logs its private memory, working set and video memory every 30 seconds ("stats:" lines); the growth of
 a counter is the median of its last quarter against the median of its second quarter (the first quarter is start-up). The result is written
-as JSON (docs/acceptance/P14-soak.json by default) and checked by the P14 acceptance suite.
+as JSON (build/soak.json by default).
 """
 import ctypes
 import json

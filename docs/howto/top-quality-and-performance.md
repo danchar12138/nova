@@ -62,9 +62,9 @@ Nova 不以捆绑扫描资产库换取开箱内容。它通过简报、领域方
 | 展示、宣传截图、过场 | `pt`（路径追踪，静止 48 帧后累积收敛） | `mode=pt`；相机一动回到降噪图像 |
 | 同引擎图像回归（非独立真值） | `reference` | `nova run <项目> mode=reference spp=256 frames=2 autoshot=2`（必须带 `frames`/`autoshot`） |
 
-验证天空或空气透视时，把与游戏相同的 `Atmosphere` 赋给 `renderer.atmosphere` 并保持 `lightScene=true`：`reference` 将追踪球壳与层外太阳，不使用实时天空贴图或空气透视后效。雾场另设 `renderer.reference.fog = renderer.fog`（可运行示例：`examples/27-fog`）。从 v2.2.0 起，reference 默认不截断样本亮度。定量测量可用 `await renderer.reference.readRadiance()` 读取曝光前的 float32 RGB，保留超过半浮点范围的数值并检查失效样本。`sceneColor` 含曝光且为半浮点，测量报告需要说明处理阶段。离线序列可保存 HDR 并恢复已完成帧，见 [场景线性测量与离线输出](reference-radiance-and-cinema.md)。
+验证天空或空气透视时，把与游戏相同的 `Atmosphere` 赋给 `renderer.atmosphere` 并保持 `lightScene=true`：`reference` 将追踪球壳与层外太阳，不使用实时天空贴图或空气透视后效。雾场另设 `renderer.reference.fog = renderer.fog`。从 v2.2.0 起，reference 默认不截断样本亮度。定量测量可用 `await renderer.reference.readRadiance()` 读取曝光前的 float32 RGB，保留超过半浮点范围的数值并检查失效样本。`sceneColor` 含曝光且为半浮点，测量报告需要说明处理阶段。离线序列可保存 HDR 并恢复已完成帧，见 [场景线性测量与离线输出](reference-radiance-and-cinema.md)。
 
-hybrid 与 raster 的差别：hybrid 有光追的一次漫反射反弹、光泽反射和软阴影，由 NRD 或 DLSS-RR 降噪，并支持 `LightCloud` 与自发光面板（ReSTIR）；raster 的光追阴影/反射需由档位和设备能力分别启用，间接光来自探针（DDGI）。历史测量：本机（RTX 5070 Ti Laptop）的 `3d` 模板 1080p 无头 raster GPU p50 5.2 ms、hybrid 4.7 ms；模式和硬件不同，数字不能视为普遍预算。详见 [render-modes-and-denoisers.md](render-modes-and-denoisers.md)。
+hybrid 与 raster 的差别：hybrid 有光追的一次漫反射反弹、光泽反射和软阴影，由 NRD 或 DLSS-RR 降噪，并支持 `LightCloud` 与自发光面板（ReSTIR）；raster 的光追阴影/反射需由档位和设备能力分别启用，间接光来自探针（DDGI）。历史测量：本机（RTX 5070 Ti Laptop）的 历史三维负载 1080p 无头 raster GPU p50 5.2 ms、hybrid 4.7 ms；模式和硬件不同，数字不能视为普遍预算。详见 [render-modes-and-denoisers.md](render-modes-and-denoisers.md)。
 
 ### 将项目自己的体密度交给两条路径
 
@@ -94,7 +94,7 @@ renderer.reference.fog = renderer.fog;
 | 60 fps | 16.7 ms | 14 ms | 4 ms | 8 ms |
 | 120 fps | 8.3 ms | 7 ms | 2 ms | 4 ms |
 
-GPU 和 CPU 线程并行，一帧的长度是它们中较大的一个。表格是项目自行声明性能目标时的预算换算参考，`applyQuality` 不设置这些预算；如启用 `frameBudget` 动态分辨率，它是显式的独立用户选择，且不得改变当前质量档记录。参考量级（历史测量，本机，1080p，无头）：`3d` 模板 GPU p50 约 5 ms，`2d` 模板约 1.4 ms；窗口 + DLSS + RR 的 `3d` 模板 GPU p50 7.6 ms、游戏线程 0.7 ms。不同超分器/分辨率的结果不可直接当成同一画面条件比较。
+GPU 和 CPU 线程并行，一帧的长度是它们中较大的一个。表格是项目自行声明性能目标时的预算换算参考，`applyQuality` 不设置这些预算；如启用 `frameBudget` 动态分辨率，它是显式的独立用户选择，且不得改变当前质量档记录。参考量级（历史测量，本机，1080p，无头）：历史三维负载 GPU p50 约 5 ms，历史二维负载约 1.4 ms；窗口 + DLSS + RR 的 历史三维负载 GPU p50 7.6 ms、游戏线程 0.7 ms。不同超分器/分辨率的结果不可直接当成同一画面条件比较。
 
 角色特写开了 `renderer.hairTracing.skin` 时，可用 `budgetMs` 调节 `resolve` 的开销。`budgetMs = 0` 以 5 ms 为目标，也可填写正数指定目标毫秒。预算模式复用上一帧的有效结果，眼睛和侧脸的收敛变慢。云的 `marchDivisor` 默认为 1，设为 2–4 可以降低积分分辨率，场景表面落在云层内部时仍按实际深度积分。用同一机位、分辨率和帧数对照画质与 GPU 时间。
 
@@ -128,7 +128,7 @@ nova review <项目> [frames=120] [--strict] [--no-run] [key=value...]
 2. **调试视图**：`nova ctl set render.debug=gi`（还有 `ao`、`normal`、`albedo`、`roughness`、`metalness`、`depth`，`off` 关闭）看是不是某一层坏了。
 3. **量**：`nova bench <项目> runs=3 frames=300`（无头）和 `windowed=1`（窗口，含 DLSS、帧生成、Reflex 延迟）；`nova.json` 的 `bench` 红线超限退出码 3。
 4. **FLIP 对比**：固定机位可把当前路径追踪收敛结果用作同引擎回归基准，不能用它单独证明物理正确或照片级：`nova run <项目> mode=reference spp=256 frames=2 autoshot=2` 得 `.nova/shots/` 里的图，再用 `build/dev/bin/nova_flip.exe <真值.png> <实时.png> [热图.png]` 比较（输出 JSON 的 `mean`；经验：混合模式对参考约 0.05 到 0.1）。回归用黄金图：`nova.json` 写 `"golden": { "frame": 60, "flip_max": 0.03 }`，确认画面好看后 `nova test <项目> --golden --update-golden`，之后 `nova test <项目> --golden` 失败时看 `.nova/golden/diff.png`（见 [screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md)）。
-5. **HDR 输出和色调映射**：默认色调映射是 ACES 2.0（高饱和高亮不偏色、高光不过早削平，依据见 ADR 0034），不用调。要 HDR：`nova.json` 的 `render` 写 `"hdr": "on"`（scRGB）或 `"pq"`（HDR10），纸白 `"paperWhiteNits": 203`、峰值 `"peakNits": "auto"`（显示器报告的值，没有就 1000）；曝光不用为 HDR 重调。用 `nova run <项目> hdr=pq headless=1 autoshot=30` 得 `.nova/shots/f0030.pq.png`（16 位 PQ PNG）；颜色和亮度的数值验证见 `python tools/nova_tools/tonemap_suite.py --hdr`，真实 HDR 显示器上的观感要人眼看（本机没有验证）。
+5. **HDR 输出和色调映射**：默认色调映射是 ACES 2.0（高饱和高亮不偏色、高光不过早削平，依据见 ADR 0034），不用调。要 HDR：`nova.json` 的 `render` 写 `"hdr": "on"`（scRGB）或 `"pq"`（HDR10），纸白 `"paperWhiteNits": 203`、峰值 `"peakNits": "auto"`（显示器报告的值，没有就 1000）；曝光不用为 HDR 重调。用 `nova run <项目> hdr=pq headless=1 autoshot=30` 得 `.nova/shots/f0030.pq.png`（16 位 PQ PNG）；颜色和亮度的数值验证见 项目 HDR 离屏测量，真实 HDR 显示器上的观感要人眼看（本机没有验证）。
 6. **打包前**：`nova review <项目> --strict` 无 error/warn，`nova test <项目>`，`nova package <项目> --verify`（`package.record` 要列出游戏的模式/画质组合，见 [package-and-release.md](package-and-release.md)）。
 
 ## 失败时看哪里
@@ -146,7 +146,6 @@ nova review <项目> [frames=120] [--strict] [--no-run] [key=value...]
 
 - [new-project-and-iterate.md](new-project-and-iterate.md)、[performance-and-vram.md](performance-and-vram.md)、[render-modes-and-denoisers.md](render-modes-and-denoisers.md)、[upscaling-framegen-reflex.md](upscaling-framegen-reflex.md)、[screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md)
 - `docs/architecture/{render,post,atmosphere}.md`、`docs/decisions/0008-p5-upscaling.md`（升采样器与动态分辨率）、`0017-p14-packaging.md`（画质预设）、`0022-best-by-default-and-review.md`（本清单的默认值为什么这样选、`nova review` 的设计）
-- 示例：`examples/46-quality`（四档预设）、`examples/26-atmosphere`、`examples/25-post-effects`
 
 ## 检查焦散请求和雾场历史（v3.19.1）
 

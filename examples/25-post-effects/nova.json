@@ -1,6 +1,0 @@
-{
-  "name": "25-post-effects",
-  "entry": "src/main.ts",
-  "window": { "width": 1280, "height": 720, "title": "25 Post effects" },
-  "golden": { "frame": 60, "flip_max": 0.02, "args": ["res=1280x720"] }
-}

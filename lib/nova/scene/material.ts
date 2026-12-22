@@ -92,14 +92,15 @@ export class Material {
         }
         this.version++;
     }
+    /** Required constructor inputs for cloning; optional material properties are copied below. */
+    protected cloneArguments(): unknown[] { return []; }
     clone(): this {
-        const m = this instanceof SlangMaterial ? new (this.constructor as new (options: SlangMaterialOptions) => this)(this)
-            : new (this.constructor as new () => this)();
+        const m = new (this.constructor as new (...args: unknown[]) => this)(...this.cloneArguments());
         for (const [k, v] of Object.entries(this)) {
             if (k === "id") continue;
             const target = m as unknown as Record<string, unknown>;
             if (v instanceof Color || v instanceof Vector2) (target[k] as Color | Vector2).copy(v as never);
-            else target[k] = v;
+            else target[k] = k === "modelParams" && Array.isArray(v) ? v.slice() : v;
         }
         return m;
     }
@@ -363,40 +364,34 @@ export class OpenPBRMaterial extends Material {
 }
 
 /**
- * Human skin: subsurface scattering (red scatters farthest), a glossier oily coat, and optional pore-sized detail normals.
- *
- * @example
- * const skin = new SkinMaterial({ color: 0xb98165 });
+ * Subsurface transport with project-supplied reflectance and scattering color.
+ * @example const m = new SkinMaterial({ baseColor, subsurfaceColor, subsurfaceRadius });
  */
 export class SkinMaterial extends OpenPBRMaterial {
     readonly isSkinMaterial = true;
-    /** Alias for `baseColor` (linear RGB components; hex and CSS strings are sRGB). After mutating it, set `needsUpdate = true`. */
-    get color(): Color { return this.baseColor; }
-    constructor(parameters?: MaterialParameters<SkinMaterial>) {
-        const { color, ...openPbr } = parameters ?? {};
-        super({
-            baseColor: openPbr.baseColor ?? color ?? new Color(0.78, 0.55, 0.45), specularRoughness: 0.45, specularIor: 1.4,
-            subsurfaceWeight: 0.8, subsurfaceColor: new Color(0.9, 0.45, 0.3), subsurfaceRadius: 0.004,
-            coatWeight: 0.35, coatRoughness: 0.25, coatIor: 1.4,
-        });
+    protected override cloneArguments(): unknown[] { return [{ baseColor: this.baseColor, subsurfaceColor: this.subsurfaceColor }]; }
+    constructor(parameters: MaterialParameters<SkinMaterial> & { baseColor: Color; subsurfaceColor: Color }) {
+        if (parameters?.baseColor == null || parameters.subsurfaceColor == null) throw new Error("SkinMaterial requires baseColor and subsurfaceColor");
+        super({ subsurfaceWeight: 1, specularIor: 1.4, ...parameters });
         this.type = "SkinMaterial";
         this.shadingModel = "skin";
-        this.setValues(openPbr);
     }
 }
 
 /**
  * Hair fibre (shading model hair): Marschner style R, TT and TRT lobes. `baseColor` is the hair color (absorption), `specularRoughness` the width of
- * the highlights, `cuticleTilt` the tilt of the scales in radians (shifts the highlights along the strand). Use it on HairStrands.
+ * the highlights, `cuticleTilt` the tilt of the scales in radians (shifts the highlights along the strand). Use it on project strands.
  *
  * @example
- * const hair = new HairMaterial({ baseColor: new Color(0x3a2418), specularRoughness: 0.35, cuticleTilt: 0.07 });
+ * const hair = new HairMaterial({ baseColor, specularRoughness: 0.35, cuticleTilt: 0.07 });
  */
 export class HairMaterial extends OpenPBRMaterial {
     readonly isHairMaterial = true;
-    constructor(parameters?: MaterialParameters<HairMaterial> & { cuticleTilt?: number }) {
-        const { cuticleTilt, ...rest } = (parameters ?? {}) as Record<string, unknown> & { cuticleTilt?: number };
-        super({ baseColor: new Color(0.32, 0.18, 0.1), specularRoughness: 0.35, specularIor: 1.55 });
+    protected override cloneArguments(): unknown[] { return [{ baseColor: this.baseColor }]; }
+    constructor(parameters: MaterialParameters<HairMaterial> & { baseColor: Color; cuticleTilt?: number }) {
+        if (parameters?.baseColor == null) throw new Error("HairMaterial requires baseColor");
+        const { cuticleTilt, ...rest } = parameters as Record<string, unknown> & { cuticleTilt?: number };
+        super({ specularIor: 1.55 });
         this.type = "HairMaterial";
         this.shadingModel = "hair";
         this.side = DoubleSide;
@@ -406,22 +401,21 @@ export class HairMaterial extends OpenPBRMaterial {
 }
 
 /**
- * Eye (shading model eye) for the mesh of `createEyeball`: planar uv with the iris at the center of the texture. The iris is seen refracted through the cornea
- * (parallax by `irisDepth`, refracted at a cornea curved more than the eyeball, index 1.376), the light the cornea focuses lands on the iris as a caustic
- * (a bright crescent opposite the light, in every render mode: the path tracers evaluate the same function), a smooth cornea coat and a wet, glossy sclera
- * (`specularRoughness` 0.2) reflect the surroundings. Add {@link createTearMeniscus} for the wet edge along the lids.
- *
- * @example
- * const eye = new Mesh(createEyeballGeometry(0.0125), new EyeMaterial({ baseColorMap: createIrisTexture(0x4a7a9a), irisDepth: 0.06 }));
+ * Refractive cornea shading on planar UVs. Project provides the texture, iris depth and radius in UV units.
+ * @example const m = new EyeMaterial({ baseColorMap, irisDepth, irisRadius });
  */
 export class EyeMaterial extends OpenPBRMaterial {
     readonly isEyeMaterial = true;
-    constructor(parameters?: MaterialParameters<EyeMaterial> & { irisDepth?: number; irisRadius?: number }) {
-        const { irisDepth, irisRadius, ...rest } = (parameters ?? {}) as Record<string, unknown> & { irisDepth?: number; irisRadius?: number };
+    protected override cloneArguments(): unknown[] { return [{ baseColorMap: this.baseColorMap, irisDepth: this.modelParams[0], irisRadius: this.modelParams[1] }]; }
+    constructor(parameters: MaterialParameters<EyeMaterial> & { baseColorMap: Texture; irisDepth: number; irisRadius: number }) {
+        if (!parameters?.baseColorMap || !Number.isFinite(parameters.irisDepth) || !Number.isFinite(parameters.irisRadius) || parameters.irisRadius <= 0) {
+            throw new Error("EyeMaterial requires baseColorMap, irisDepth and positive irisRadius");
+        }
+        const { irisDepth, irisRadius, ...rest } = parameters;
         super({ baseColor: new Color(1, 1, 1), specularRoughness: 0.2, specularIor: 1.336, coatWeight: 1, coatRoughness: 0.02, coatIor: 1.376 });
         this.type = "EyeMaterial";
         this.shadingModel = "eye";
-        this.modelParams = [irisDepth ?? 0.06, irisRadius ?? 0.22, 1.376, 0];
+        this.modelParams = [irisDepth, irisRadius, 1.376, 0];
         this.setValues(rest);
     }
 }
@@ -507,6 +501,7 @@ export class SlangMaterial extends Material {
         this.#rayBinding = bindRaySurface({ ...this.#rayBinding, params });
         this.needsUpdate = true;
     }
+    protected override cloneArguments(): unknown[] { return [this]; }
     constructor(options: SlangMaterialOptions) {
         super();
         this.type = "SlangMaterial";

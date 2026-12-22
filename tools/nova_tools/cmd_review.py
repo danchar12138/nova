@@ -20,8 +20,7 @@ from pathlib import Path
 
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import EngineStartError, RunningEngine, exe_path
-from .cmd_look import cohort_files
-from .visual_review import brief_findings, runtime_findings, shot_findings, terrain_source_findings
+from .visual_review import brief_findings, runtime_findings, shot_findings
 
 EXIT_REVIEW = 3
 SEVERITY_ORDER = {"error": 0, "warn": 1, "info": 2}
@@ -30,7 +29,7 @@ DOC_TOP = "docs/howto/top-quality-and-performance.md"
 DOC_MODES = "docs/howto/render-modes-and-denoisers.md"
 DOC_UPSCALE = "docs/howto/upscaling-framegen-reflex.md"
 DOC_GOLDEN = "docs/howto/screenshots-goldens-and-flip.md"
-DOC_PLAY = "docs/howto/gameplay-recipes.md"
+DOC_PLAY = "docs/howto/new-project-and-iterate.md"
 DOC_ASSETS = "docs/howto/assets-gltf-procedural-ai.md"
 
 BYTES_PER_TEXEL = {"rgba8": 4, "rgba16f": 8, "rgba32f": 16, "r8": 1}
@@ -115,7 +114,7 @@ def project_sources(project):
 
 FRAME_CALLBACK = re.compile(r"\b(onFrame|onFixedUpdate|setAnimationLoop|onUpdate)\s*\(")
 ALLOC_VECTORS = re.compile(r"\bnew\s+(Vector2|Vector3|Vector4|Matrix3|Matrix4|Quaternion|Euler|Box3|Sphere|Color)\s*\(")
-ALLOC_GPU = re.compile(r"\bnew\s+(Mesh|SkinnedMesh|InstancedMesh|\w*Geometry|\w+Material|\w*Texture|DataTexture)\s*\(|\b(bakeTexture|createSkyTexture|createTexture|createBuffer)\s*\(")
+ALLOC_GPU = re.compile(r"\bnew\s+(Mesh|SkinnedMesh|InstancedMesh|\w*Geometry|\w+Material|\w*Texture|DataTexture)\s*\(|\b(bakeTexture|createTexture|createBuffer)\s*\(")
 
 
 def frame_bodies(code):
@@ -193,7 +192,6 @@ def static_scan(project, review, config):
     two_d = "OrthographicCamera" in all_code and "PerspectiveCamera" not in all_code
     review.metrics["source_files"] = len(sources)
     review.metrics["two_d"] = two_d
-    terrain_source_findings(review, [(rel(f), source) for f, source in code.items()])
 
     # Source strings cannot tell us which backend will run. Record only explicit declarations;
     # an omitted preset, stock renderer or FPS target is not evidence of a defect.
@@ -238,20 +236,13 @@ def static_scan(project, review, config):
                    "`import { random } from \"nova\"; random.next()` (0..1), `random.range(a, b)`, `random.int(a, b)`", DOC_PLAY, where=hits[:8])
 
     # Per-frame allocations.
-    vec_hits, gpu_hits, cape_hits = [], [], []
+    vec_hits, gpu_hits = [], []
     for f, c in code.items():
         for start, body in frame_bodies(c):
             for m in ALLOC_VECTORS.finditer(body):
                 vec_hits.append(f"{rel(f)}:{line_of(c, start + m.start())}")
             for m in ALLOC_GPU.finditer(body):
                 gpu_hits.append(f"{rel(f)}:{line_of(c, start + m.start())}")
-            for m in re.finditer(r"\bcreateCape\s*\(", body):
-                cape_hits.append(f"{rel(f)}:{line_of(c, start + m.start())}")
-    if cape_hits:
-        review.add("NR-P030", "warn", "createCape is called inside a per-frame callback",
-                   "constructing cloth allocates particles, constraints and a dynamic mesh; simulation and vertex uploads also scale with grid size",
-                   "construct one cape per nearby character outside the frame callback; update the same cape and reduce rows/columns before adding crowds",
-                   DOC_PERF, where=cape_hits)
     if gpu_hits:
         review.add("NR-A002", "error", f"{len(gpu_hits)} GPU object(s) (mesh, geometry, material or texture) created inside a per-frame callback",
                    "every frame allocates new GPU resources and BLAS/pipelines: memory climbs, the TLAS rebuilds, `NV-LEAK-0001` at exit",
@@ -341,42 +332,13 @@ const s=globalThis.__reviewScene; if(!s) return out;
 const st={meshes:0,instanced:0,instances:0,untraced:0,castShadow:0,transparent:0,dir:0,point:0,spot:0,rect:0,cloud:0,otherLight:0,shadowDir:0,shadowLocal:0,
  hasEnvironment:!!s.environment,hasBackground:!!s.background,textures:0,textureMB:0,bigTextures:0,materials:0,biggest:[]};
 const geo=new Map(), mats=new Set(), texs=new Set();
-const visual=out.visual={badAlbedo:[],badLight:[],floating:[],clones:[],uniformPlanting:[],requirements:Object.create(null)};
-const countedAnchors=new Set();
+const visual=out.visual={badAlbedo:[],badLight:[],floating:[]};
 const label=(o)=>`${o.name||o.type||"object"} (#${o.id})`;
 s.traverseVisible(o=>{
  if(o.rayOnly||o.isInstancedMesh&&o.count===0) return;
- if((o.isMesh&&o.geometry?.vertexCount>0)||o.isVirtualMesh||o.isLight||o.isLightCloud){
-  for(let anchor=o;anchor&&anchor!==s&&!countedAnchors.has(anchor);anchor=anchor.parent){
-   countedAnchors.add(anchor);
-   for(const t of new Set(anchor.tags)) if(typeof t==="string"&&t.startsWith("look:")&&t.length<=72){
-    const k=t.slice(5); if(/^[a-z][a-z0-9-]*$/.test(k)) visual.requirements[k]=(visual.requirements[k]||0)+1;
-   }
-  }
- }
  if(o.isMesh&&!o.rayOnly){
   if(o.isInstancedMesh){
    st.instanced++;st.instances+=o.count;if(o.traced===false)st.untraced++;
-   const ecology=o.tags?.includes("look:clustered-vegetation")||o.parent?.tags?.includes("look:clustered-vegetation");
-   if(ecology&&o.count>=24){
-    const samples=Math.min(o.count,512), n=new Map(), xy=[];
-    for(let j=0;j<samples;j++){
-     const i=16*Math.floor(j*o.count/samples), m=o.instanceMatrix;
-     const orient=[0,1,2,4,5,6,8,9,10].map(k=>Math.round(m[i+k]*1000)).join(",");
-     n.set(orient,(n.get(orient)||0)+1); xy.push([m[i+12],m[i+14]]);
-    }
-    if(Math.max(...n.values())>=0.9*samples&&visual.clones.length<12)
-     visual.clones.push(`${label(o)} identical orientation/scale in ${Math.max(...n.values())}/${samples} samples`);
-    if(samples>=48){
-     const x=xy.map(v=>v[0]), z=xy.map(v=>v[1]), lx=Math.min(...x), hx=Math.max(...x), lz=Math.min(...z), hz=Math.max(...z);
-     if(hx-lx>3&&hz-lz>3){
-      const bins=[0,0,0,0];
-      for(const [px,pz] of xy) bins[Number(px>0.5*(lx+hx))+2*Number(pz>0.5*(lz+hz))]++;
-      if(Math.max(...bins.map(v=>Math.abs(v-samples/4)))<=0.8*Math.sqrt(samples)&&visual.uniformPlanting.length<12)
-       visual.uniformPlanting.push(`${label(o)} equal-area quadrant counts ${bins.join(",")} (${samples} samples)`);
-     }
-    }
-   }
   }
   else{st.meshes++;geo.set(o.geometry,(geo.get(o.geometry)||0)+1);}
   if(o.castShadow)st.castShadow++;
@@ -588,7 +550,7 @@ def analyse(project, review, config, result, state, samples, extra, frames):
         review.add("NR-L003", "info", f"{st['shadowDir']} directional lights cast shadows", "directional shadows can add cascade work", "verify each light against the intended lighting rig", DOC_PERF)
     # Built-in observations do not cover project shaders, baked lighting or replacement passes.
     if st and not two_d:
-        runtime_findings(review, state.get("visual", {}), state.get("autoExposure"), review.metrics.get("brief"))
+        runtime_findings(review, state.get("visual", {}))
         lights = st.get("dir", 0) + st.get("point", 0) + st.get("spot", 0) + st.get("rect", 0) + st.get("cloud", 0) + st.get("otherLight", 0)
         if not st.get("hasEnvironment") and not state.get("atmosphere") and lights == 0 and st.get("meshes", 0) + st.get("instanced", 0) > 0:
             review.add("NR-V001", "info", "no built-in lights, sky or environment observed", "surfaces relying on incident light may be dark",
@@ -654,8 +616,8 @@ def main(args):
             shots = Path(path).resolve()
         elif a == "--cohort":
             cohort = next(it, "")
-            if cohort not in cohort_files():
-                return summary("review", "usage-error", EXIT_USAGE, message=f"available cohorts: {', '.join(cohort_files())}")
+            if not Path(cohort).is_file():
+                return summary("review", "usage-error", EXIT_USAGE, message="expected metric limits JSON file")
         elif a.startswith("--"):
             return summary("review", "usage-error", EXIT_USAGE, message=f"unknown option {a}")
         else:

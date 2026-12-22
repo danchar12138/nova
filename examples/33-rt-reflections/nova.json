@@ -1,6 +1,0 @@
-{
-  "name": "33-rt-reflections",
-  "entry": "src/main.ts",
-  "window": { "width": 1280, "height": 720, "title": "33 Ray traced reflections on the raster renderer" },
-  "golden": { "frame": 30, "flip_max": 0.02 }
-}

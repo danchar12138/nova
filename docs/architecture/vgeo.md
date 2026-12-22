@@ -1,11 +1,6 @@
 # vgeo：虚拟化几何与流送（lib/nova/render/vgeo.ts、lib/nova/scene/virtualmesh.ts、engine/asset/src/vgeo_*.cpp）
 
-`VirtualGeometry` 是一个 `.nvg` 容器（一批网格，每个网格是一个簇 LOD 的 DAG），`VirtualMesh` 是它的实例（和 `InstancedMesh` 一样可以带多个矩阵）。渲染器把虚拟网格画进和普通网格同一张可见度缓冲（`rg32uint`，x 的最高位为 1 表示虚拟几何），材质解算（`resolve.slang`）读回三角形的三个顶点，所以光照、后处理、DLSS 与普通网格一致。示例：`examples/31-virtual-geometry`；基准：`bench/scenes/b3-geometry`、`world-stream`、`vram-pressure`、`stream-bench`。
-
-```ts
-const geometry = VirtualGeometry.bake(".nova/vg/rocks.nvg", [{ kind: "rock", seed: 1, triangles: 1_000_000 }]);   // 程序化；按有序输入与压缩选择复用，实际路径读 geometry.path
-scene.add(new VirtualMesh(geometry, 0, new MeshStandardMaterial(), 100));                                          // 100 个实例
-```
+`VirtualGeometry` 是一个 `.nvg` 容器（一批网格，每个网格是一个簇 LOD 的 DAG），`VirtualMesh` 是它的实例（和 `InstancedMesh` 一样可以带多个矩阵）。渲染器把虚拟网格画进和普通网格同一张可见度缓冲（`rg32uint`，x 的最高位为 1 表示虚拟几何），材质解算（`resolve.slang`）读回三角形的三个顶点，所以光照、后处理、DLSS 与普通网格一致。参见[项目输入](../howto/virtual-geometry.md)。
 
 ## 容器（NVG1）
 
@@ -39,7 +34,7 @@ beginFrame → seed（视锥测试，根簇入队） → 逐层 { prepare, trave
 ## 页流送与显存
 
 - 默认后端 **DirectStorage**（`dstorage.dll` 在 exe 旁，运行时加载；没有就退回 CPU）：每个请求直接把一页（GDeflate 由 DirectStorage 在 GPU 上解压）写进页池缓冲，批次用围栏确认完成，再按独立状态槽判断成败。页池缓冲带 `BufferUsage.Streaming`：它在两个命令列表之间停在 COMMON 状态，DirectStorage 才能写。CPU 后端：两个工作线程读文件解压，`vgPollResults` 在脚本线程把成功页录成 `CmdWriteBuffer`，不上传短读或解压失败的数据。`settings.backend` 可选 `"auto" | "directstorage" | "cpu"`；DirectStorage 报错的批次逐页用 CPU 重读同一数据；最终失败不上页表。立即复用刚绘制的粗页槽时使用按图形命令排序的上传。
-- 吞吐（`bench/scenes/stream-bench`）：GDeflate 容器，1.5 GB 解压数据，DirectStorage 约 9 GB/s，CPU 路径（4 线程）约 0.7 GB/s。
+- 吞吐（历史测量 stream-bench）：GDeflate 容器，1.5 GB 解压数据，DirectStorage 约 9 GB/s，CPU 路径（4 线程）约 0.7 GB/s。
 - **页池大小**：`settings.poolMB`，0（默认）= 显存预算 − 当前使用 − 1 GB 余量，最多 4 GB − 128 KB（32767 页，着色器里用 32 位地址）和容器大小。
 - **显存预算管理器**（`renderer.vramBudget`，nova.json `render.vramBudget`，0 = OS 允许的 80%）：每 16 帧查询 DXGI；预算用于初始自动定页池；运行中超出只报告，不因压力主动缩池、降低分辨率或改变 LOD。可比测试应固定页池大小并记录驻留情况。`renderer.videoMemory` 是最近一次的读数。
 

@@ -9,7 +9,7 @@
 //   [shader("vertex")] VsOut vsMain(uint id : SV_VertexID) { return forwardVertex(p.engine, id); }
 //   [shader("pixel")] float4 psMain(VsOut i, bool front : SV_IsFrontFace) : SV_Target { MyMaterial m; return forwardPixel(p.engine, m, i, front); }
 //
-// See docs/architecture/render.md and examples/09-slang-material.
+// See docs/architecture/render.md.
 __exported import nova.common;
 import nova.vtex;
 __exported import nova.pbr;

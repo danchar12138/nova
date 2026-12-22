@@ -1,14 +1,13 @@
 # post：后处理栈（lib/nova/render/post.ts、lib/nova/render/post/*）
 
-后处理效果是互相独立的 pass 对象（`PostEffect` 子类），按顺序放在渲染器的两个栈里，全部只用公共 API 写成（示例 16 是用户自己的 pass，示例 25 开启所有内置效果）。
+后处理效果是互相独立的 pass 对象（`PostEffect` 子类），按顺序放在渲染器的两个栈里，全部只用公共 API 写成。
 
 ## 色调映射
 
 `renderer.toneMapping`（Three.js 常量，数值与 Three.js 一致）：**`ACES2ToneMapping`**（nova 自己的常量 8，**默认**，ADR 0034）、`ACESFilmicToneMapping`（Hill 拟合，老的默认）、`AgXToneMapping`、`NeutralToneMapping`（Khronos PBR Neutral）、`LinearToneMapping` / `NoToneMapping`（不做色调映射：SDR 截断，HDR 原样输出场景色）。也可以在 nova.json 写 `"render": { "toneMapping": "aces" }`（`aces`、`aces2`、`agx`、`neutral`、`linear`、`none`），运行中 `nova ctl set render.toneMapping=aces`，命令行 `tonemap=agx`（只覆盖这一次运行，工具用）。
 
-**为什么默认是 ACES 2.0（ADR 0034，数据在 `bench/tonemap/`）**：对比 ACES（Hill）/ ACES 2.0 / AgX / Khronos Neutral，度量是色相偏移（OKLab）、过曝区细节、中灰与肤色的 ΔE00（`tools/nova_tools/tonemap_suite.py`；不用 FLIP 对参考，因为参考也要过同一个色调映射）。合成刺激上：高饱和高亮的色相偏移均值 ACES 2.0 2.2°、Neutral 3.0°、AgX 11.3°、Hill 12.8°（Hill 把亮红偏向橙黄、亮蓝偏向紫青，最大 62°）；中性高亮渐变 Hill 在 4.35 档（约 20 倍漫反射白）处削平，AgX 4.0 档，Neutral 3.8 档，ACES 2.0 在 6 档内不削平（且每档码值数最多）；把中灰曝光对齐后的肤色 ΔE00 和色相偏移 ACES 2.0 4.1 / 0.2°，Hill 4.7 / 5.5°。代价：2560x1440 约 +0.3 ms；漫反射白 1.0 显示线性 0.46（Hill 0.62），要同样亮度就加曝光。
+**为什么默认是 ACES 2.0（ADR 0034）**：对比 ACES（Hill）/ ACES 2.0 / AgX / Khronos Neutral，度量是色相偏移（OKLab）、过曝区细节、中灰与肤色的 ΔE00（`tools/nova_tools/tonemap_suite.py`；不用 FLIP 对参考，因为参考也要过同一个色调映射）。合成刺激上：高饱和高亮的色相偏移均值 ACES 2.0 2.2°、Neutral 3.0°、AgX 11.3°、Hill 12.8°（Hill 把亮红偏向橙黄、亮蓝偏向紫青，最大 62°）；中性高亮渐变 Hill 在 4.35 档（约 20 倍漫反射白）处削平，AgX 4.0 档，Neutral 3.8 档，ACES 2.0 在 6 档内不削平（且每档码值数最多）；把中灰曝光对齐后的肤色 ΔE00 和色相偏移 ACES 2.0 4.1 / 0.2°，Hill 4.7 / 5.5°。代价：2560x1440 约 +0.3 ms；漫反射白 1.0 显示线性 0.46（Hill 0.62），要同样亮度就加曝光。
 
-**ACES 2.0 输出变换**（`tonemap.slang` 的 `aces2`，模式 4）：Hellwig 2022 JMh 外观模型（ACES 观看条件 L_A = 100、Y_b = 20、dim 周边）→ 在明度 J 上做 Daniele 色调曲线（参数同官方：g 1.15、c_d 10.013、t_1 0.04；中灰 0.18 映射到 0.10，即 10 尼特）→ 色度压缩（toe 函数、按色相的归一化、reach 色域上限）→ 对 Rec.709 的色域压缩（双曲线滚降，边界用二分法求）→ sRGB。特点：色相保持，中性灰逐位保持中性，高亮度的饱和色朝白色去饱和（不像 Hill 拟合那样偏色），曲线单调。输入是曝光后的线性 Rec.709（1.0 = 漫反射白），输出 0..1。**没有大 LUT**：只有一个 72 项的 reach 表和几个 3x3 矩阵，都在着色器里；`tools/aces2_reference.py` 是同一算法的 numpy 参考（`--tables` 打印着色器常量），`tonemap_suite.py --card` 把四个算子的 numpy 版与 GPU 在 96 个色块上比，最大差 0.3/255。偏离官方：没有读到官方 CTL（离线），是按公开的结构和常数重写的；输入输出都是 Rec.709（没有 AP0/AP1 一步，白点 D65）；色域边界用二分法代替尖点表；SDR 的曲线只有 100 尼特一档（HDR 见下）。
 
 ## HDR 输出（scRGB / HDR10 PQ，ADR 0034）
 
@@ -19,7 +18,7 @@
 - **曝光适配**：曝光（`toneMappingExposure`、物理相机、自动曝光）在色调映射之前、按场景线性值施加，对 SDR 和 HDR 完全一样；自动曝光仍把 0.18 的键值定在中灰，所以 SDR 与 HDR 的画面在膝点以下一致，纸白和峰值只改变绝对亮度（0.18 在 203 尼特纸白下约 20 尼特）和高光的余量，不需要为 HDR 重调曝光。
 - **UI**：UI 层（`renderer.ui`）的 sRGB 颜色在线性光里与场景混合，UI 的白 = 纸白（scRGB：`paperWhiteNits / 80`；PQ：先把场景的码值解成尼特再混合，再编码）。
 - **截图与录像**：`scrgb` 写 EXR（半精度，scRGB 值，`nova ctl screenshot hdr=true` 的 `exr`）；`pq` 写 `<名>.pq.png`：16 位 RGB PNG，10 位码值按位复制扩成 16 位，带 `cICP` 块（BT.2020、PQ、全范围），HDR 感知的看图软件按 HDR10 显示；`nova ctl screenshot` 的返回值里是 `hdr` 键。`nova record` 与普通的 PNG 序列只用 SDR 画面（`video.mp4` 是 SDR，H.264）；HDR 录像要抓 EXR / PQ PNG 序列自己编码（HEVC Main10 + PQ），引擎不编码 HDR 视频。
-- **验证**：`tests/projects/lib-tests/tests/hdr.test.ts`（PQ 已知值与往返、BT.2020 矩阵、HDR 曲线性质，以及 GPU 的 `tonemap.slang` / `uicomposite.slang` 在已知输入上与 CPU 公式一致）；`python tools/nova_tools/tonemap_suite.py --hdr`（离屏 R10G10B10A2 目标 + 16 位 PNG 读回，码值与解析公式最大差 0.7 个 10 位码）。真实 HDR10 显示器上的观感需要外部条件（本机显示器 HDR 关闭，只验证了 `hdr=pq` 的交换链能创建并呈现、无校验错误）。
+- **验证**：`tests/projects/lib-tests/tests/hdr.test.ts`（PQ 已知值与往返、BT.2020 矩阵、HDR 曲线性质，以及 GPU 的 `tonemap.slang` / `uicomposite.slang` 在已知输入上与 CPU 公式一致）；项目 HDR 离屏测量（离屏 R10G10B10A2 目标 + 16 位 PNG 读回，码值与解析公式最大差 0.7 个 10 位码）。真实 HDR10 显示器上的观感需要外部条件（本机显示器 HDR 关闭，只验证了 `hdr=pq` 的交换链能创建并呈现、无校验错误）。
 
 ## 栈的概念
 

@@ -100,5 +100,5 @@ CMake（`third_party/CMakeLists.txt`，全部 `FORCE`；`Jolt/Build` 默认值�
 2. 更新子模块和 `third_party/VERSIONS.md` 的版本与提交哈希，写 ADR。
 3. 检查 `third_party/CMakeLists.txt` 里每个选项在新版 `Build/CMakeLists.txt` 里仍存在、含义不变；`CROSS_PLATFORM_DETERMINISTIC` 必须仍为 ON。
 4. 编译 `engine/physics`（`/W4 /WX`，`Jolt` 目标为 SYSTEM）；确认 `physics.cpp` 的 include 路径和类名未变。
-5. 跑示例 19 的单线程/多线程哈希一致测试、示例 24 的 1 万帧回放 3 次逐帧哈希、`bench/scenes/b5-object-stress`（游戏线程中位数 ≤ 8 ms）。
+5. 对项目执行单线程/多线程哈希一致测试、 1 万帧回放 3 次逐帧哈希、项目专项输入（游戏线程中位数 ≤ 8 ms）。
 6. 更新本文件的版本号、`marker` 和"本文依据"，并同步 [physics.md](../architecture/physics.md)。

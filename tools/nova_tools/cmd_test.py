@@ -3,7 +3,6 @@
     nova test                              C++ unit tests + the library's own TS tests (tests/projects/lib-tests)
     nova test <project> [--filter text]    the project's tests/**/*.test.ts, run inside the engine (headless)
     nova test <project> --golden           compare the project's golden screenshot with FLIP (exit 2 on a difference)
-    nova test --golden                     every example that declares "golden" in its nova.json
     nova test <project> --update-golden    write the reference image
     --test-upscaler taa|off               explicit startup override for headless project tests only, never golden images
     options: --config dev|debug|...  (default dev)
@@ -185,7 +184,7 @@ def run_golden(project, root=REPO, config="dev", update=False, variant=None):
         shutil.copyfile(shot, reference)
         return {"project": label, "ok": True, "updated": str(reference)}
     if not reference.exists():
-        return {"project": label, "ok": False, "error": f"no reference image {reference}; for repository fixtures run nova fetch --test-data golden; only create a new project baseline deliberately with --update-golden"}
+        return {"project": label, "ok": False, "error": f"no reference image {reference}; only create a new project baseline deliberately with --update-golden"}
     heat = project / ".nova" / "golden" / "diff.png"
     flip = flip_compare(reference, shot, heat, root, config)
     if flip.get("result") != "ok":
@@ -193,10 +192,6 @@ def run_golden(project, root=REPO, config="dev", update=False, variant=None):
     ok = flip["mean"] <= limit
     return {"project": label, "ok": ok, "flip_mean": flip["mean"], "flip_max_pixel": flip["max"], "limit": limit,
             "screenshot": str(shot), "reference": str(reference), "heatmap": str(heat) if not ok else ""}
-
-
-def golden_projects():
-    return [p.parent for p in sorted((REPO / "examples").glob("*/nova.json")) if golden_spec(p.parent)]
 
 
 def main(args):
@@ -213,7 +208,9 @@ def main(args):
     out = {}
 
     if opts["golden"]:
-        projects = [Path(opts["project"])] if opts["project"] else golden_projects()
+        if not opts["project"]:
+            return summary("test", "usage-error", EXIT_USAGE, message="--golden requires an explicit project")
+        projects = [Path(opts["project"])]
         if not flip_path(REPO, config).exists():
             log("nova_flip.exe is missing; run nova build")
             return summary("test", "not-built", EXIT_ENV)

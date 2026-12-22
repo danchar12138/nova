@@ -88,13 +88,13 @@
 | 锁定位置 | 复制进 `third_party/flip/FLIP.h`（不是子模块，ADR 0006）；VERSIONS.md "NVIDIA FLIP" 行 |
 | 本文依据 | `third_party/flip/FLIP.h` 文件头、`tools/flip/main.cpp`、`tools/flip/CMakeLists.txt`、`tools/nova_tools/cmd_test.py`、`tools/nova_tools/engine_run.py`、`docs/decisions/0006-ctl-time-and-golden-design.md` |
 | 许可 | BSD-3-Clause（`third_party/flip/LICENSE`） |
-| 引擎里的位置 | `tools/flip/main.cpp` → `nova_flip.exe`（`build/<配置>/bin/`）；`nova test --golden` 经 `flip_compare` 调用；不随包发布 |
+| 引擎里的位置 | `tools/flip/main.cpp` → `nova_flip.exe`（`build/<配置>/bin/`）；`nova test <项目> --golden` 经 `flip_compare` 调用；不随包发布 |
 
-**做什么**：比较渲染结果和参考 PNG，平均 FLIP 超限则 `nova test --golden` 退出码 2。**接法**：`nova_flip <reference.png> <test.png> [heatmap.png] [--ref-scale N]`，两图都是 sRGB，转线性后做 LDR-FLIP，最后一行 JSON：`{"result":"ok","mean":…,"max":…,"width":…,"height":…}`；尺寸不同报错；`--ref-scale N` 把 N 倍超采样的参考图在线性光下盒式降采样后再比较。
+**做什么**：比较渲染结果和参考 PNG，平均 FLIP 超限则 `nova test <项目> --golden` 退出码 2。**接法**：`nova_flip <reference.png> <test.png> [heatmap.png] [--ref-scale N]`，两图都是 sRGB，转线性后做 LDR-FLIP，最后一行 JSON：`{"result":"ok","mean":…,"max":…,"width":…,"height":…}`；尺寸不同报错；`--ref-scale N` 把 N 倍超采样的参考图在线性光下盒式降采样后再比较。
 **参数**：项目 `nova.json` 的 `golden: {"frame": 30, "flip_max": 0.01}`，参考图 `<项目>/golden/default.png`；`variants`（如 `fsr`）有各自的 `args` 和 `flip_max`；`--update-golden` 重写参考图。观看条件用 FLIP 默认值（0.7 m、3840 px、0.7 m 宽，约 67 PPD，ADR 0006）。**API**：`FLIP::image<color3>`、`color3::sRGBToLinearRGB`（`FLIP.h`）。
 **常见现象**：
 - 静态画面相邻帧就有 FLIP 0.01：着色器里的逐帧抖动噪声（pitfalls 第 28 条），噪声必须固定。
 - 混合模式黄金图要留容差（FLIP 0.09）：ReSTIR 的结果不逐像素确定（pitfalls 第 58 条）。
 - 换驱动或显卡后黄金图失败：参考图只在同一台机器和驱动上比较（ADR 0006 第 6 条）；非 NVIDIA 硬件验证未做。
 - 报 "image sizes differ"：窗口/渲染分辨率与参考图不一致；`--ref-scale` 只用于超采样参考。
-**版本事实**：单头文件，没有发布标签，靠提交哈希锁定；只用 LDR 路径，HDR-FLIP 未接入。**升级**：替换 `FLIP.h` 后所有黄金图的 FLIP 数值可能变化，要用旧参考图重跑 `nova test --golden` 并复核阈值；更新 VERSIONS.md 与 marker。
+**版本事实**：单头文件，没有发布标签，靠提交哈希锁定；只用 LDR 路径，HDR-FLIP 未接入。**升级**：替换 `FLIP.h` 后所有黄金图的 FLIP 数值可能变化，要用旧参考图重跑 `nova test <项目> --golden` 并复核阈值；更新 VERSIONS.md 与 marker。

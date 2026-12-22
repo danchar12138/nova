@@ -3,8 +3,6 @@
 //
 //   const follow = new SpringVec3([0, 0, 0], { frequency: 4, damping: 0.7 });
 //   onFrame(() => { follow.update(time.delta, target.position.toArray()); mesh.position.fromArray(follow.value); });
-//   const gait = new ProceduralGait({ legs: [{ x: -0.3, z: 0.4 }, { x: 0.3, z: 0.4 }, { x: -0.3, z: -0.4 }, { x: 0.3, z: -0.4 }] });
-//   gait.update(dt, bodyPosition, bodyYaw, groundHeight);   // gait.feet[i].position is where leg i's foot should be
 
 /** Options of springs. */
 export interface SpringOptions {
@@ -90,14 +88,14 @@ export class SpringVec3 {
 export interface GaitOptions {
     /** Rest position of every foot in the body's local frame (x right, z forward, meters). */
     legs: readonly { x: number; z: number }[];
-    /** A foot steps when it is farther than this from its rest position (default 0.35). */
-    stepDistance?: number;
-    /** Height of the swing arc, meters (default 0.15). */
-    stepHeight?: number;
-    /** Duration of one step, seconds (default 0.25). */
-    stepDuration?: number;
-    /** How far past the rest position a step lands in the moving direction, as a fraction of the step distance (default 0.8). */
-    overshoot?: number;
+    /** A foot steps when it is farther than this from its rest position. */
+    stepDistance: number;
+    /** Height of the swing arc, meters. */
+    stepHeight: number;
+    /** Duration of one step, seconds. */
+    stepDuration: number;
+    /** How far past the rest position a step lands in the moving direction, as a fraction of the step distance. */
+    overshoot: number;
 }
 
 /** State of one foot. */
@@ -112,11 +110,9 @@ export interface Foot {
 }
 
 /**
- * A procedural gait: feet stay where they land; when the body leaves a foot's rest position by more than `stepDistance` and the neighbouring leg is
- * planted, the foot swings (smooth arc) to a spot ahead of the body. Legs alternate by always asking whether diagonal legs are planted.
- *
+ * Project foot positions and step parameters drive a ground-contact solver. At most half the legs (rounded up) swing at a time.
  * @example
- * const gait = new ProceduralGait({ legs: [{ x: -0.3, z: 0.4 }, { x: 0.3, z: 0.4 }, { x: -0.3, z: -0.4 }, { x: 0.3, z: -0.4 }] });
+ * const gait = new ProceduralGait({ legs, stepDistance, stepHeight, stepDuration, overshoot });
  * gait.update(time.delta, [body.x, body.y, body.z], yaw);
  * const [fx, fy, fz] = gait.feet[0]!.position;   // where to put the first foot
  */
@@ -125,11 +121,13 @@ export class ProceduralGait {
     private readonly o: Required<Omit<GaitOptions, "legs">>;
     private readonly legs: GaitOptions["legs"];
     private last: [number, number, number] | null = null;
-    /** Body height offset to apply: the body sinks a little when feet are far from the rest pose and bobs while walking. */
-    bob = 0;
     constructor(options: GaitOptions) {
         this.legs = options.legs;
-        this.o = { stepDistance: options.stepDistance ?? 0.35, stepHeight: options.stepHeight ?? 0.15, stepDuration: options.stepDuration ?? 0.25, overshoot: options.overshoot ?? 0.8 };
+        const { stepDistance, stepHeight, stepDuration, overshoot } = options;
+        if (![stepDistance, stepHeight, stepDuration, overshoot].every(Number.isFinite) || stepDuration <= 0 || stepDistance <= 0) {
+            throw new RangeError("provide finite gait parameters and positive step duration and distance");
+        }
+        this.o = { stepDistance, stepHeight, stepDuration, overshoot };
         this.feet = options.legs.map(() => ({ position: [0, 0, 0] as [number, number, number], planted: true, progress: 0, from: [0, 0, 0] as [number, number, number], to: [0, 0, 0] as [number, number, number] }));
     }
 
@@ -175,6 +173,5 @@ export class ProceduralGait {
                 swinging++;
             }
         }
-        this.bob = swinging > 0 ? -0.02 * Math.min(1, speed) : 0;
     }
 }

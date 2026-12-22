@@ -1,20 +1,16 @@
-// `nova cook <project> [asset ...]`: cooks the glTF assets of a project into <project>/.nova/cache ahead of time, using the same
-// cache key as the runtime loader (GLTFLoader), so a run afterwards finds everything cooked. Assets are the explicit arguments,
-// or when none are given every .gltf/.glb inside the project plus the "bench:" / "engine:" assets its TypeScript sources name.
+// `nova cook <project> [asset ...]`: cooks the glTF assets of a project into <project>/.nova/cache ahead of time, using
+// the same cache key as the runtime loader (GLTFLoader), so a run afterwards finds everything cooked. Assets are the
+// explicit arguments, or when none are given every .gltf/.glb inside the project.
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
-#include <regex>
-#include <sstream>
 #include <string>
 #include <vector>
 
 #include "nova/app/run.h"
 #include "nova/asset/cook.h"
 #include "nova/core/log.h"
-#include "nova/platform/system.h"
 
 namespace fs = std::filesystem;
 
@@ -26,19 +22,7 @@ std::string pathToUtf8(const fs::path& p) { const auto u = p.generic_u8string();
 namespace nova::app {
 namespace {
 
-fs::path engineRootOf() {
-    std::error_code ec;
-    fs::path dir = platform::exeDir();
-    for (int i = 0; i < 6 && !dir.empty(); ++i) {
-        if (fs::exists(dir / "lib" / "nova" / "index.ts", ec)) return dir;
-        dir = dir.parent_path();
-    }
-    return {};
-}
-
-fs::path resolveAsset(const std::string& spec, const fs::path& project, const fs::path& engineRoot) {
-    if (spec.rfind("bench:", 0) == 0) return engineRoot / "third_party" / "_downloads" / "bench" / spec.substr(6);
-    if (spec.rfind("engine:", 0) == 0) return engineRoot / spec.substr(7);
+fs::path resolveAsset(const std::string& spec, const fs::path& project) {
     fs::path p = pathFromUtf8(spec);
     return p.is_absolute() ? p : project / p;
 }
@@ -58,14 +42,6 @@ void collectProjectAssets(const fs::path& project, std::vector<std::string>& spe
             continue;
         }
         if (it->is_regular_file(ec) && isGltf(it->path())) specs.push_back(pathToUtf8(it->path()));
-        if (it->is_regular_file(ec) && it->path().extension() == ".ts") {
-            std::ifstream in(it->path(), std::ios::binary);
-            std::stringstream buffer;
-            buffer << in.rdbuf();
-            const std::string text = buffer.str();
-            static const std::regex pattern(R"(["'`]((?:bench|engine):[^"'`]+\.(?:gltf|glb))["'`])", std::regex::icase);
-            for (std::sregex_iterator m(text.begin(), text.end(), pattern), last; m != last; ++m) specs.push_back((*m)[1].str());
-        }
     }
 }
 
@@ -86,7 +62,6 @@ int runCook(const std::vector<std::string>& args) {
     const fs::path project = fs::absolute(pathFromUtf8(args[0]));
     std::error_code ec;
     if (!fs::is_directory(project, ec)) return finish("usage-error", 5, "\"message\":" + quote("not a directory: " + project.string()));
-    const fs::path engineRoot = engineRootOf();
 
     asset::CookOptions options;
     options.compressTextures = asset::projectCompressTextures(project);
@@ -104,10 +79,10 @@ int runCook(const std::vector<std::string>& args) {
     int cooked = 0, cached = 0, failed = 0, warnings = 0;
     std::string files;
     for (const std::string& spec : specs) {
-        const fs::path source = resolveAsset(spec, project, engineRoot);
+        const fs::path source = resolveAsset(spec, project);
         std::string entry = "{\"source\":" + quote(spec);
         if (!fs::exists(source, ec)) {
-            entry += ",\"status\":\"missing\",\"hint\":\"run `nova fetch --bench` for bench: assets\"}";
+            entry += ",\"status\":\"missing\",\"hint\":\"check the project asset path\"}";
             ++failed;
         } else {
             auto result = asset::cookGltfCached(source, cacheDir, options);

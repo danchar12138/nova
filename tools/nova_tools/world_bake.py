@@ -8,9 +8,7 @@ import tempfile
 import numpy as np
 
 
-FIELDS = ("height", "slope", "aspect", "curvature", "area", "water_depth", "wetness", "sun_hours",
-          "soil", "lithology", "biome", "road", "building", "sediment", "flow_x", "flow_z",
-          "canopy", "subcanopy", "shrubs", "herbs", "groundcover", "litter")
+FIELDS = ("height", "slope", "aspect", "curvature", "area", "water_depth", "road", "building", "sediment", "flow_x", "flow_z")
 NEIGHBORS = ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, -1), (-1, 1))
 
 
@@ -83,32 +81,10 @@ def thermal(height, cell, talus):
     return change
 
 
-def ecology(height, slope, dz, water, wetness, sun, soil, blocked, cell, treeline):
-    """Return normalized relative densities for six strata from the same environment raster."""
-    rz, rx = np.indices(height.shape) * cell
-    # Overlapping seed patches at distinct scales leave openings and diffuse edges.
-    seeds = .51 + .19*np.sin(rx/62 + .7*np.cos(rz/94)) + .19*np.cos(rz/43 - rx/76) + .13*np.sin((rx + rz)/27)
-    groves = np.clip((seeds-.27)*1.7, 0, 1)
-    line = treeline + 170*np.clip(dz, -1, 1)
-    altitude = np.clip((line-height)/120, 0, 1)
-    plantable = (1-blocked) * np.clip(1-water/.22, 0, 1)
-    rooted = np.clip((soil-.08)/.36, 0, 1) * np.clip((.95-slope)/.6, 0, 1)
-    canopy = plantable * rooted * altitude * groves * (.32 + .68*wetness)
-    shade = np.clip(canopy*1.4, 0, 1)
-    edge = 4*shade*(1-shade)
-    subcanopy = plantable * rooted * altitude * np.clip(.16+.45*edge+.2*wetness-.25*shade, 0, 1)
-    shrubs = plantable * np.clip((1.05-slope) * (.25+.36*edge+.3*wetness) * (1-.5*shade), 0, 1)
-    herbs = plantable * rooted * np.clip(.16+.05*sun-.68*shade, 0, 1)
-    groundcover = plantable * wetness * (.45+.55*shade)
-    litter = plantable * np.clip(.11+.77*shade+.1*edge, 0, 1)
-    return canopy, subcanopy, shrubs, herbs, groundcover, litter
-
-
-def bake(source, cell, steps=4, road=None, building=None, treeline=2550):
+def bake(source, cell, steps=4, road=None, building=None):
     height = np.array(source, dtype=np.float64, copy=True)
     if (height.ndim != 2 or height.shape[0] != height.shape[1] or not 3 <= len(height) <= 1025 or
-            not np.isfinite(height).all() or np.max(np.abs(height)) > 100_000 or not 0.1 <= cell <= 1000 or not 0 <= steps <= 64 or
-            not -500 <= treeline <= 9000):
+            not np.isfinite(height).all() or np.max(np.abs(height)) > 100_000 or not 0.1 <= cell <= 1000 or not 0 <= steps <= 64):
         raise ValueError("expected a finite square height grid (3..1025 samples, ±100 km elevation), a 0.1..1000 m cell and 0..64 steps")
     n = len(height)
     sediment = np.zeros_like(height)
@@ -132,13 +108,6 @@ def bake(source, cell, steps=4, road=None, building=None, treeline=2550):
     flow_x = (downstream % n - ids % n).reshape(height.shape)
     flow_z = (downstream//n - ids//n).reshape(height.shape)
     water_depth = filled - height
-    wetness = np.clip((np.log1p(area) - 1) / 8 - np.tan(slope) * .38 + water_depth / cell, 0, 1)
-    # Hours proxy for a 12 h day in the northern hemisphere. Terrain shadowing is unmodeled.
-    sun = np.clip(8 + 8 * dz - 2 * np.abs(dx), 0, 12)
-    soil = np.clip(.25 + .9 * sediment / cell + .8 * wetness - .8 * np.tan(slope), .02, 1.5)
-    lithology = (np.cos(height * .09 + np.indices(height.shape)[1] * .034) > 0).astype(float)
-    biome = np.where(water_depth > .15, 0, np.where(slope > .65, 1, np.where(wetness > .65, 2, 3)))
-
     def mask(values):
         if values is None:
             return np.zeros_like(height)
@@ -148,9 +117,8 @@ def bake(source, cell, steps=4, road=None, building=None, treeline=2550):
         return values
 
     road, building = mask(road), mask(building)
-    strata = ecology(height, slope, dz, water_depth, wetness, sun, soil, np.maximum(road, building), cell, treeline)
     return dict(zip(FIELDS, (height, slope, np.arctan2(-dx, -dz), curvature, area * cell**2, water_depth,
-                             wetness, sun, soil, lithology, biome, road, building, sediment, flow_x, flow_z, *strata)))
+                             road, building, sediment, flow_x, flow_z), strict=True))
 
 
 def statistics(height, cell):
@@ -168,48 +136,13 @@ def statistics(height, cell):
             "curvature_fraction": (np.histogram(curvature, [-np.inf, -.02, -.005, .005, .02, np.inf])[0] / curvature.size).tolist()}
 
 
-def ecology_statistics(height, maps, cell, treeline, seed=23):
-    """Measure a sampled canopy pattern against a same-count uniform control on the same extent."""
-    rng = np.random.default_rng(seed)
-    weights = maps["canopy"][1:-1, 1:-1]
-    rows, cols = np.where(rng.random(weights.shape) < weights)
-    pos = (np.column_stack((cols, rows)) + rng.random((len(rows), 2))) * cell
-    rng_count = min(len(pos), 3000)
-    if rng_count < 2:
-        return {"sample_count": int(len(pos)), "pair_ratio": None, "north_line_m": None, "south_line_m": None}
-    pos = pos[rng.choice(len(pos), rng_count, replace=False)]
-    control = rng.random((rng_count, 2)) * ((len(height) - 2) * cell)
-    edges = np.array([0, 20, 45, 90, 180], dtype=float)
-
-    def pairs(points):
-        totals = np.zeros(len(edges)-1, dtype=np.int64)
-        for i in range(0, len(points), 128):
-            distance = np.linalg.norm(points[i:i+128, None, :] - points[None, :, :], axis=2)
-            upper = np.arange(len(points))[None, :] > np.arange(i, min(i+128, len(points)))[:, None]
-            totals += np.histogram(distance[upper], bins=edges)[0]
-        return totals
-
-    seen, random = pairs(pos), pairs(control)
-    dz, _, _, _ = derivatives(height, cell)
-    # Range of actual nonzero mapped density on slopes facing each of the two opposite aspects.
-    canopy = maps["canopy"] > .01
-    north = height[canopy & (dz > .12)]
-    south = height[canopy & (dz < -.12)]
-    configured = treeline + 170*np.clip(dz, -1, 1)
-    return {"sample_count": int(len(pos)), "bins_m": edges.tolist(),
-            "pair_ratio": [float(s/r) if r else None for s, r in zip(seen, random)],
-            "north_line_m": float(np.quantile(north, .98)) if north.size else None,
-            "south_line_m": float(np.quantile(south, .98)) if south.size else None,
-            "density_beyond_aspect_line": int(np.count_nonzero(canopy & (height >= configured)))}
-
-
 def write_world(path, cell, maps):
     """Atomically replace an output after all channels have been processed."""
     n = len(maps["height"])
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
         name = tmp.name
         try:
-            tmp.write(struct.pack("<4sIfI", b"NWM1", n, cell, len(FIELDS)))
+            tmp.write(struct.pack("<4sIfI", b"NWM2", n, cell, len(FIELDS)))
             for field in FIELDS:
                 tmp.write(maps[field].astype("<f4", copy=False).tobytes(order="C"))
             tmp.close()

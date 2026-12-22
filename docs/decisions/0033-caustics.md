@@ -1,6 +1,8 @@
 # ADR 0033：焦散（Q11）：光子图，混合与光栅模式的第一块焦散
 
-状态：已决定（AI 作为项目开发者，ADR 0001/0004）。对应 `docs/roadmap-quality.md` 的 Q11。FLIP 目标（四个新机位混合 ≤ 0.08）达到；已有机位不退化；GPU 开销目标（有投射体的场景 ≤ +1.0 ms @1440p，没有则 0）在多数机位达到，铬球 + 漫反射地板、水池两个机位没有达到（+1.3 到 +2.1 ms），见下；FFT 海洋（屏幕空间后效）没有覆盖，见"没有做的"。
+> 历史版本记录。作品、旧工具和资源入口已撤销；现行边界见 [ADR 0165](0165-creation-boundary.md)。
+
+状态：已决定（AI 作为项目开发者，ADR 0001/0004）。对应 当时的画质路线 的 Q11。FLIP 目标（四个新机位混合 ≤ 0.08）达到；已有机位不退化；GPU 开销目标（有投射体的场景 ≤ +1.0 ms @1440p，没有则 0）在多数机位达到，铬球 + 漫反射地板、水池两个机位没有达到（+1.3 到 +2.1 ms），见下；FFT 海洋（屏幕空间后效）没有覆盖，见"没有做的"。
 
 ## 背景
 
@@ -35,7 +37,7 @@
 
 ## 度量
 
-`bench/scenes/q-mirror` 新增四个机位（`caustic-chrome`、`caustic-mirror`、`caustic-glass`、`caustic-pool`），参考 `bench/reference/q-mirror-caustic-*.png`（参考追踪器 16384 spp），`tools/nova_tools/quality_suite.py --scene mirror` 已接入，每个新机位限 0.08。场景是代码生成的、确定的：
+旧用例 scenes/q-mirror 新增四个机位（`caustic-chrome`、`caustic-mirror`、`caustic-glass`、`caustic-pool`），参考 旧用例 reference/q-mirror-caustic-*.png（参考追踪器 16384 spp），旧版工具 已接入，每个新机位限 0.08。场景是代码生成的、确定的：
 
 - `caustic-chrome`：旧 chrome 机位的几何与完整的 5 lux 太阳，地板改成缎面瓷砖（粗糙金属地板不是漫反射接收面；太阳经粗糙度 0.25 的金属地板弹到墙上的光是 GI 不是焦散，见 known-gaps）。
 - `caustic-mirror`：走廊（去掉了末端的墙，朝天开口）、斜射的 6 lux 太阳（左镜把光斑扔到地板和右镜上）、相机身后的点灯（点光自己的光晕会在镜中出现，所以放在所有画面之外）。
@@ -93,23 +95,18 @@
 
 ## 黄金图
 
-全部带黄金图的示例与演示（demos/hero-combat 除外，不碰）跑了一遍。55 个黄金图（含变体）中 53 个在限内，不需要更新。两个因真焦散而变化，已用 `nova test <project> --update-golden` 重新生成：
+全部带黄金图的示例与演示（历史负载 hero-combat 除外，不碰）跑了一遍。55 个黄金图（含变体）中 53 个在限内，不需要更新。两个因真焦散而变化，已用 `nova test <project> --update-golden` 重新生成：
 
 | 项目 | 更新前 FLIP（限 0.02） | 原因 | 关焦散（`render.caustics=false`）对旧黄金图 |
 |---|---|---|---|
-| examples/28-area-lights | 0.0392 | 粗糙度 0.12 的铬球把点灯/聚光聚到地板上（真焦散） | 0.0033 |
-| examples/30-refraction | 0.0261 | 玻璃球与玻璃盒在地板上的焦散，球体里太阳高光改由图给出 | 0.0101 |
+| 历史负载 28-area-lights | 0.0392 | 粗糙度 0.12 的铬球把点灯/聚光聚到地板上（真焦散） | 0.0033 |
+| 历史负载 30-refraction | 0.0261 | 玻璃球与玻璃盒在地板上的焦散，球体里太阳高光改由图给出 | 0.0101 |
 
 关焦散时两张都回到旧黄金图附近，所以变化全部来自本任务。更新后复查 FLIP 0.00000。
 
 ## 复现
 
-```
-python tools/nova_tools/quality_suite.py --scene mirror --modes hybrid,pt            # 八个机位，新的四个限 0.08
-python tools/nova_tools/quality_suite.py --scene mirror --make-reference caustic-chrome caustic-mirror caustic-glass caustic-pool
-python tools/nova_tools/quality_suite.py --scene mirror --views caustic-pool --flags nocaustic   # 关图（暴力）
-python tools/nova_tools/quality_suite.py --scene mirror --modes hybrid --extra res=2560x1440     # 1440p 的 gpu_ms（FLIP 在此分辨率无意义）
-```
+旧场景的复现命令已随工作负载移除。
 
 机位的旗标（`view=caustic-pool-<flag>`）：`nocaustic`（关图）、`pathonly`（关图并去掉参考的萤火虫夹子：暴力对照）、`cellN`（体素 N 毫米）、`phN`（光子 N × 1024 / 帧）、`hisN`（历史帧数）、`lodN`、`stN`（驱逐帧数）、`capN`（容量 N × 1024）、`linear`（不做色调曲线，用于测量）、`sunN`（水池：太阳 N/10 lux）、`flat`（水池：无波浪）；`caustic-flat` 是解析检查机位（`sun0` 无太阳，`water` 换成水片）。运行时开关：`renderer.caustics.enabled`、nova.json `render.caustics`、ctl `render.caustics`。
 
@@ -174,7 +171,7 @@ Commit 110629d forward-projects sunlight through the displaced FFT wave surface.
 Field-generation tests establish flat-water conservation, sinusoidal focusing, agreement with a separate continuous CPU wave integral, and pre-entry DXR occlusion. Final scene composition still combines the legacy procedural modulation with focus minus one and modulates already-shaded receiver radiance. Separating solar direct irradiance from ambient/indirect/emissive terms, receiver orientation, and underwater receiver-to-wave visibility remains outstanding. The independent wave-field tests alone do not establish full-scene reference agreement.
 
 - `nova test tests/projects/p12-fx` passed all seven tests. Flat-water error was below 0.001, focused irradiance exceeded 1.3 and fell below 0.8, mean energy error was below 0.02, RMS against the independent CPU integral was below 0.06, and shadowed DXR flux was below 0.001.
-- `nova test examples/39-ocean --golden` measured FLIP 0.019296 against the 0.03 limit. Raster/hybrid/pt each ran 420 frames with validation enabled across the underwater transition. All reported zero validation errors, zero live objects, audited=true, and script faulted=false.
+- 历史专项运行 measured FLIP 0.019296 against the 0.03 limit. Raster/hybrid/pt each ran 420 frames with validation enabled across the underwater transition. All reported zero validation errors, zero live objects, audited=true, and script faulted=false.
 - Four alternating 2560x1440 hybrid caustic-on/off pairs measured GPU p50 increments of +0.290/+0.292/+0.065/+0.368 ms, median +0.291 ms. This establishes the ocean field cost for that configuration.
 
 ## Photon lookup and redundant glass shading experiments (2026-12-09 Pacific)
@@ -195,7 +192,7 @@ An early hybrid glass-camera-path return skips shading work whose result was sub
 4. 减去原先空气侧已经算进 HDR 的直接太阳项（同一个材质，沿原太阳方向的可见度；hybrid/pt 用光线，raster 用 CSM 与接触阴影），**只返回差值**乘以 `Ocean.caustics`；unlit/背面跳过；
 5. 水下相机看海底和水上相机经折射看海底两处使用同一份结果。
 
-**独立 pass**：这段代码最初写在 `main`（全屏水着色器）里，1440p 混合配对增量中位 +0.956 ms、单组最高 +1.043 ms，超过 +1.0 ms。消融（examples/39-ocean，接收面像素只占画面一小块）：去掉两处遮挡查询 +1.05（没变）、去掉前向场的水下遮挡查询 +0.99（−0.06）、**代码留在 main 但永不执行 +0.45，整段 `return` 在最前面 −0.13**、返回在取材质之后 +0.41。即成本主要是这段代码把全屏水着色器的寄存器占用顶高，不是接收面的计算。于是拆成 `receivers` 入口：先对全屏跑一遍，没有接收面的像素直接写零，有的写差值，结果放在一张 `ctx.acquire` 的临时贴图里（索引放进接收面场景表的第 8 项），`main` 只在原来的两处读它。拆开后五组交替配对增量 +0.694/+0.581/+0.666/+0.911/+0.661 ms，**中位 +0.666 ms，最高 +0.911 ms**（1440p 混合，`examples/39-ocean`，120 帧，开 − 关 `ocean.caustics`）。限制：这个视角里接收面像素很少；水下相机贴着海底、画面大半是接收面时，成本会随接收面像素数增长，没有为这种最坏情形单独测。
+**独立 pass**：这段代码最初写在 `main历史专项运行return` 在最前面 −0.13**、返回在取材质之后 +0.41。即成本主要是这段代码把全屏水着色器的寄存器占用顶高，不是接收面的计算。于是拆成 `receivers` 入口：先对全屏跑一遍，没有接收面的像素直接写零，有的写差值，结果放在一张 `ctx.acquire` 的临时贴图里（索引放进接收面场景表的第 8 项），`main` 只在原来的两处读它。拆开后五组交替配对增量 +0.694/+0.581/+0.666/+0.911/+0.661 ms，**中位 +0.666 ms，最高 +0.911 ms**（1440p 混合，旧用例 39-ocean，120 帧，开 − 关 `ocean.caustics`）。限制：这个视角里接收面像素很少；水下相机贴着海底、画面大半是接收面时，成本会随接收面像素数增长，没有为这种最坏情形单独测。
 
 **前向场的遮挡**：每条折射光子沿路径做一次最近水下 blocker 查询，blocker 之前的深度片照常累计；接收面所在的那个深度片之后才被挡掉，避免相邻两片插值时把接收面自己压暗（blockerDistance + 0.02 < travel 才跳过）。
 
@@ -203,7 +200,7 @@ An early hybrid glass-camera-path return skips shading work whose result was sub
 
 **独立数值测试**（`tests/projects/p12-fx/tests/ocean-receiver.test.ts`，加上 `ocean-caustics.test.ts` 新增的水下 blocker 用例；`nova test tests/projects/p12-fx` 8 个全过）：平水、无吸收/散射/泡沫时开/关焦散的 HDR 比值是精确 Fresnel 透射（误差 < 0.003）；斜入射太阳；倾斜接收面朝向；环境光不变；换成 MeshBasicMaterial 后自发光不变（< 0.001）；吸收随深度；接收面被水下物体遮挡时直接项为零。
 
-**黄金图**：`examples/39-ocean` 对旧图 FLIP 0.131（> 0.03）。看了旧图、新图、热图和桥墩放大对照：差异在近处水体（旧图整体更亮更青：G 通道均值近景 0.483 → 0.355，中景 0.349 → 0.288；天空和远景不变）和桥墩水下部分（旧图出现青色亮条，新图没有）。原因：旧图把程序化焦散图样（`causticPattern * 4`）乘在已被完整太阳照亮、也没有经过水吸收的 -14 m 海底和桥墩水下部分上；新图里这些表面只剩折射并被水吸收后的太阳加原有环境光，水体更暗更偏蓝绿，是预期的物理变化，不是放大环境光或自发光。已更新基线（`--update-golden`，复测 FLIP 0.00000）。`examples/40-terrain` 0.00093、`demos/open-world` 默认/raster/hybrid/pt 0.00159/0.00106/0.00118/0.00140，均未变。`examples/39-ocean` raster/hybrid/pt 各 420 帧 `validation=on`（含水下过渡）：0 错误、0 存活对象，脚本无故障。
+**黄金图**：旧用例 39-ocean 对旧图 FLIP 0.131（> 0.03）。看了旧图、新图、热图和桥墩放大对照：差异在近处水体（旧图整体更亮更青：G 通道均值近景 0.483 → 0.355，中景 0.349 → 0.288；天空和远景不变）和桥墩水下部分（旧图出现青色亮条，新图没有）。原因：旧图把程序化焦散图样（`causticPattern * 4`）乘在已被完整太阳照亮、也没有经过水吸收的 -14 m 海底和桥墩水下部分上；新图里这些表面只剩折射并被水吸收后的太阳加原有环境光，水体更暗更偏蓝绿，是预期的物理变化，不是放大环境光或自发光。已更新基线（`--update-golden`，复测 FLIP 0.00000）。旧用例 40-terrain 0.00093、旧用例 open-world 默认/raster/hybrid/pt 0.00159/0.00106/0.00118/0.00140，均未变。旧用例 39-ocean raster/hybrid/pt 各 420 帧 `validation=on`（含水下过渡）：0 错误、0 存活对象，脚本无故障。
 
 **仍未做**：多解输运只有标量聚焦，没有方向分布（用平水折射方向对接收面着色）；深度片之间的短查询是近似；原太阳项用光线可见度，与 raster CSM 的细节会有差别；FFT 海洋仍不在 TLAS 和参考追踪器里，没有对真值的 FLIP；没有水下相机贴海底的最坏情形性能数据。
 

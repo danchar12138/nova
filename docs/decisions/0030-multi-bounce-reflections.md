@@ -1,6 +1,8 @@
 # ADR 0030：镜面套镜面的多次反弹反射（Q8）与度量套件 Q-Mirror
 
-状态：已决定（AI 作为项目开发者，ADR 0001/0004）。对应 `docs/roadmap-quality.md` 的 Q8。FLIP 目标（每机位 ≤ 0.08）达到；GPU 开销目标（≤ +1.0 ms @1440p）在一般场景达到，在镜面占满画面的 Q-Mirror 机位没有达到（+2.5 到 +6.3 ms），见下。
+> 历史版本记录。作品、旧工具和资源入口已撤销；现行边界见 [ADR 0165](0165-creation-boundary.md)。
+
+状态：已决定（AI 作为项目开发者，ADR 0001/0004）。对应 当时的画质路线 的 Q8。FLIP 目标（每机位 ≤ 0.08）达到；GPU 开销目标（≤ +1.0 ms @1440p）在一般场景达到，在镜面占满画面的 Q-Mirror 机位没有达到（+2.5 到 +6.3 ms），见下。
 
 ## 背景
 
@@ -35,13 +37,13 @@
 
 ### 4. 度量套件 Q-Mirror
 
-`bench/scenes/q-mirror`（程序化、确定性）：`corridor`（两面相对的镜子，其中一面偏 2°，镜像的隧道弯曲，红球/绿箱/蓝柱）、`chrome`（铬球站在粗糙度 0.25 的拉丝金属地板上，彩色墙）、`glass`（镜子墙前的玻璃球、玻璃盒、铬球）、`gallery`（两面镜子夹角，抛光金属地板上的粗糙金（0.35）、铜（0.15）球和铬球）。参考 `bench/reference/q-mirror-<机位>.png`（16384 spp）。`python tools/nova_tools/quality_suite.py --scene mirror [--modes hybrid,pt] [--flags rb0|rbN|live|bN|refbN]`；`rb0` 是基线（旧行为）。
+旧用例 scenes/q-mirror（程序化、确定性）：`corridor`（两面相对的镜子，其中一面偏 2°，镜像的隧道弯曲，红球/绿箱/蓝柱）、`chrome`（铬球站在粗糙度 0.25 的拉丝金属地板上，彩色墙）、`glass`（镜子墙前的玻璃球、玻璃盒、铬球）、`gallery`（两面镜子夹角，抛光金属地板上的粗糙金（0.35）、铜（0.15）球和铬球）。参考 旧用例 reference/q-mirror-<机位>.png（16384 spp）。旧版工具；`rb0` 是基线（旧行为）。
 
 **场景设计的说明（不是为了凑数）**：混合模式没有焦散——太阳光经镜子或铬球弹到漫反射表面（太阳盘是 δ 光源，只有光路恰好撞上太阳盘才有贡献）；参考追踪器暴力收敛得到它们，混合没有。第一版场景里这部分能量占墙面亮度的 7–13%，使 FLIP 的下限与反射无关：`chrome` 在太阳 5 lux 时混合 0.101（墙面比参考暗 6–10%，实测），改为太阳 2.5 lux 后 0.0776；`corridor` 的太阳与镜面平行（x 分量 0）、去掉了点光（它的泛光在镜像里和参考不同）。这是已知限制，写在 known-gaps.md。
 
 ## 度量
 
-RTX 5070 Ti Laptop，无头 1280x720，`python tools/nova_tools/quality_suite.py --scene mirror`（hybrid：NRD，90 帧；pt：静止累积 256 帧）。
+RTX 5070 Ti Laptop，无头 1280x720，旧版工具（hybrid：NRD，90 帧；pt：静止累积 256 帧）。
 
 | 机位 | hybrid 基线（rb0） | hybrid 之后（默认 8） | stab | pt（3 次反弹 + 免费镜面步） |
 |---|---|---|---|---|
@@ -60,9 +62,9 @@ RTX 5070 Ti Laptop，无头 1280x720，`python tools/nova_tools/quality_suite.py
 | chrome | 4.46 → 5.11 | 14.88 → 17.34（+2.5 ms） |
 | glass | 4.23 → 4.94 | 13.65 → 16.12（+2.5 ms） |
 | gallery | 4.59 → 5.49 | 15.18 → 18.26（+3.1 ms） |
-| examples/10-city（B2） | | 15.81 → 16.40（+0.6 ms） |
-| examples/33-rt-reflections | | 8.71 → 9.42（+0.7 ms） |
-| examples/35-materials | | 10.34 → 11.28（+0.9 ms） |
+| 历史负载 10-city（B2） | | 15.81 → 16.40（+0.6 ms） |
+| 历史负载 33-rt-reflections | | 8.71 → 9.42（+0.7 ms） |
+| 历史负载 35-materials | | 10.34 → 11.28（+0.9 ms） |
 | q-gi room | | 17.99 → 18.30（+0.3 ms） |
 
 结论：没有镜面/金属占大块画面的一般场景 +0.3 到 +0.9 ms，达到 ≤ +1.0 ms；Q-Mirror 机位里几乎每个像素都是镜面链，+2.5 到 +6.3 ms，**没有达到**。已做的削减：重要性门限（电介质像素不跑链）、光滑镜面命中点不做直接光、玻璃用界面链而不是 4 次反弹的完整路径（resolve 在 glass 机位 +7.3 → +2.5 ms）、GI 链只 2 段。剩下的是射线和命中点着色本身（每段一条射线加材质读取），镜面占满画面时不可避免；`reflectionBounces` 是显式旋钮（预算紧的项目调到 2–3，`0` 关闭）。
@@ -75,13 +77,8 @@ RTX 5070 Ti Laptop，无头 1280x720，`python tools/nova_tools/quality_suite.py
 
 ## 黄金图
 
-跑了全部带黄金图的示例和演示（`hero-combat` 按要求没动，`demos/*` 与 `examples/01` 到 `47`）。只有 **`examples/33-rt-reflections`** 超限（FLIP 0.0352 > 0.02），已用 `nova test examples/33-rt-reflections --update-golden` 重新生成：旧图里三个金属球互相是黑的、地板上球的倒影是黑的，新图里球里有另外两个球和地板，地板倒影有金、银、蓝的颜色（正是 Q8 要修的缺口），变化合理。其余都在容差内：`32-hybrid` 0.0493（≤ 0.09）、`13-point-lights` 0.0194（≤ 0.02）、`10-city` 0.0115、`08-sponza` 0.0114、`34-path-tracing` 0.0132、`35-materials` 0.0127、`open-world` hybrid 0.0031 / pt 0.0012、`ai-game` 0.0140，其他 ≤ 0.02。
+跑了全部带黄金图的示例和演示（`hero-combat` 按要求没动，旧用例 * 与 旧用例 01 到 `47`）。只有 **旧用例 33-rt-reflections** 超限（FLIP 0.0352 > 0.02），已用 历史专项运行 重新生成：旧图里三个金属球互相是黑的、地板上球的倒影是黑的，新图里球里有另外两个球和地板，地板倒影有金、银、蓝的颜色（正是 Q8 要修的缺口），变化合理。其余都在容差内：`32-hybrid` 0.0493（≤ 0.09）、`13-point-lights` 0.0194（≤ 0.02）、`10-city` 0.0115、`08-sponza` 0.0114、`34-path-tracing` 0.0132、`35-materials` 0.0127、`open-world` hybrid 0.0031 / pt 0.0012、`ai-game` 0.0140，其他 ≤ 0.02。
 
 ## 复现
 
-```
-python tools/nova_tools/quality_suite.py --scene mirror --modes hybrid,pt --flags rb0   # 基线（旧行为）
-python tools/nova_tools/quality_suite.py --scene mirror --modes hybrid,pt               # 之后
-python tools/nova_tools/quality_suite.py --scene mirror --make-reference                # 重新生成参考
-python tools/nova_tools/quality_suite.py --scene mirror --modes hybrid --flags rb8 --extra res=2560x1440   # 1440p 的 GPU 时间（FLIP 因尺寸不同无效）
-```
+旧场景的复现命令已随工作负载移除。

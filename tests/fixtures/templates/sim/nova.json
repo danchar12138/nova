@@ -1,8 +1,0 @@
-{
-  "name": "{{name}}",
-  "entry": "src/main.ts",
-  "window": { "width": 960, "height": 960, "title": "{{name}}" },
-  "render": { "gi": { "enabled": false }, "ao": { "enabled": false }, "rtShadows": false, "rtReflections": false },
-  "golden": { "frame": 200, "flip_max": 0.03 },
-  "sim": { "frames": 3000 }
-}

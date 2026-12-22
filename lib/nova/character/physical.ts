@@ -1,23 +1,11 @@
-// Physical animation blend (PLAN P11): joints that react to hits and to the motion of the body like springs, laid over the animation.
-//
-//   const phys = new PhysicalAnimation(hero);
-//   phys.hit("chest", [0, 0, -1], 3);          // an impulse (strength ~ rad/s): the chest rocks back and the head follows
-//   hero.animator.update(dt); phys.update(dt); // after the clips and IK
-//
-// Every driven joint has a rotation offset on top of the animated rotation. The offset is a damped spring (stiffness `stiffness`, damping ratio
-// `damping`) that is pushed by impulses, and by the acceleration of the character (`setRootAcceleration`); it is blended in by `weight` (0 = pure animation, 1 = full offsets). It is a PD driven approximation, not a Jolt rigid body ragdoll.
-import type { Humanoid } from "./humanoid";
+import type { Animator } from "../anim";
 import { add, cross, len, mul, qmul } from "./qmath";
 import type { Q4, V3 } from "./qmath";
 
 interface Driven { node: number; offset: V3; velocity: V3; stiffness: number; inertia: number; limit: number }
 
-/** Joint chains with their stiffness: the spine and head are stiffer than the arms. */
-const DEFAULT: Array<[string, number, number, number]> = [
-    ["spine", 90, 0.35, 0.5], ["spine1", 80, 0.5, 0.6], ["chest", 70, 0.7, 0.7], ["neck", 60, 0.9, 0.8], ["head", 50, 1.0, 0.9],
-    ["upperarm.L", 40, 1.2, 1.2], ["upperarm.R", 40, 1.2, 1.2], ["forearm.L", 30, 1.4, 1.4], ["forearm.R", 30, 1.4, 1.4],
-    ["thigh.L", 120, 0.2, 0.3], ["thigh.R", 120, 0.2, 0.3],
-];
+/** Per-joint spring stiffness (s^-2), impulse gain and limit (rad). */
+export interface JointSpring { name: string; stiffness: number; inertia: number; limit: number }
 
 /** Spring driven reactions laid over the animation: `hit` kicks a joint chain, `setRootAcceleration` feeds in the body's motion and `update(dt)` applies the offsets. */
 export class PhysicalAnimation {
@@ -29,17 +17,20 @@ export class PhysicalAnimation {
     damping = 0.35;
     private local = new Float32Array(0);
 
-    constructor(private readonly h: Humanoid, joints: string[] = DEFAULT.map((d) => d[0])) {
-        this.local = new Float32Array(h.skeleton.names.length * 10);
-        for (const name of joints) {
-            const d = DEFAULT.find((x) => x[0] === name) ?? [name, 60, 0.8, 0.8] as [string, number, number, number];
-            this.joints.push({ node: h.skeleton.nodeIndex(name), offset: [0, 0, 0], velocity: [0, 0, 0], stiffness: d[1], inertia: d[2], limit: 0.9 });
+    constructor(private readonly animator: Animator, joints: readonly JointSpring[]) {
+        this.local = new Float32Array(animator.skeleton.names.length * 10);
+        for (const { name, stiffness, inertia, limit } of joints) {
+            const node = animator.skeleton.nodeIndex(name);
+            if (![stiffness, inertia, limit].every(x => Number.isFinite(x) && x >= 0) || this.joints.some(j => j.node === node)) {
+                throw new RangeError(`invalid or repeated spring: ${name}`);
+            }
+            this.joints.push({ node, offset: [0, 0, 0], velocity: [0, 0, 0], stiffness, inertia, limit });
         }
     }
 
     /** Kicks the joint chain: `direction` (model space, unit) is where the hit pushes, `strength` the angular speed in rad/s of the joint it lands on. The joints above it follow with a delay. */
     hit(joint: string, direction: V3, strength: number): void {
-        const node = this.h.skeleton.nodeIndex(joint);
+        const node = this.animator.skeleton.nodeIndex(joint);
         const axis = cross([0, 1, 0], direction);     // pushing a standing body along `direction` rotates it about up x direction
         const a = len(axis) > 1e-5 ? mul(axis, 1 / len(axis)) : [1, 0, 0] as V3;
         for (const j of this.joints) {
@@ -51,7 +42,7 @@ export class PhysicalAnimation {
     }
 
     private isDescendant(node: number, ancestor: number): boolean {
-        const p = this.h.skeleton.parents;
+        const p = this.animator.skeleton.parents;
         for (let n = p[node]!; n >= 0; n = p[n]!) if (n === ancestor) return true;
         return false;
     }
@@ -61,7 +52,7 @@ export class PhysicalAnimation {
 
     /** Steps the springs and writes the pose. Call after the animator (and IK) have posed the skeleton. */
     update(dt: number): void {
-        const an = this.h.animator;
+        const an = this.animator;
         an.readLocal(this.local);
         const l = this.local;
         const steps = Math.max(1, Math.ceil(dt / (1 / 120)));

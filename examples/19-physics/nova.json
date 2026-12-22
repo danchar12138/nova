@@ -1,6 +1,0 @@
-{
-  "name": "19-physics",
-  "entry": "src/main.ts",
-  "window": { "width": 1280, "height": 720, "title": "19 Physics" },
-  "golden": { "frame": 240, "flip_max": 0.02 }
-}

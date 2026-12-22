@@ -736,33 +736,6 @@ v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgRayRemap& v) {
     return obj;
 }
 
-bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgRaySource& out, const std::string& what) {
-    if (v->IsUndefined()) return true;
-    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
-    v8::Local<v8::Object> obj = v.As<v8::Object>();
-    static const char* const known[] = {"positions", "normals", "uvs", "indices"};
-    if (!checkKnownFields(c, obj, known, what)) return false;
-    v8::Local<v8::Value> f;
-    if (!obj->Get(c.context, fromUtf8(c.isolate, "positions")).ToLocal(&f)) return false;
-    if (!f->IsUndefined() && !fromJs(c, f, out.positions, what + ".positions")) return false;
-    if (!obj->Get(c.context, fromUtf8(c.isolate, "normals")).ToLocal(&f)) return false;
-    if (!f->IsUndefined() && !fromJs(c, f, out.normals, what + ".normals")) return false;
-    if (!obj->Get(c.context, fromUtf8(c.isolate, "uvs")).ToLocal(&f)) return false;
-    if (!f->IsUndefined() && !fromJs(c, f, out.uvs, what + ".uvs")) return false;
-    if (!obj->Get(c.context, fromUtf8(c.isolate, "indices")).ToLocal(&f)) return false;
-    if (!f->IsUndefined() && !fromJs(c, f, out.indices, what + ".indices")) return false;
-    return true;
-}
-
-v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgRaySource& v) {
-    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
-    setField(c, obj, "positions", toJs(c, v.positions));
-    setField(c, obj, "normals", toJs(c, v.normals));
-    setField(c, obj, "uvs", toJs(c, v.uvs));
-    setField(c, obj, "indices", toJs(c, v.indices));
-    return obj;
-}
-
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::GeometryBooleanData& out, const std::string& what) {
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
@@ -2701,32 +2674,6 @@ void fn_vgBenchLoad(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
-void fn_vgBakeProcedural(const v8::FunctionCallbackInfo<v8::Value>& args) {
-    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 6) {
-        typeError(c, "vgBakeProcedural(path, kinds, seeds, triangles, compress, threads) needs 6 argument(s), got " + std::to_string(args.Length()));
-        return;
-    }
-    std::string a0{};
-    if (!fromJs(c, args[0], a0, "vgBakeProcedural(path)")) return;
-    std::vector<std::string> a1{};
-    if (!fromJs(c, args[1], a1, "vgBakeProcedural(kinds)")) return;
-    std::vector<uint32_t> a2{};
-    if (!fromJs(c, args[2], a2, "vgBakeProcedural(seeds)")) return;
-    std::vector<uint32_t> a3{};
-    if (!fromJs(c, args[3], a3, "vgBakeProcedural(triangles)")) return;
-    bool a4{};
-    if (!fromJs(c, args[4], a4, "vgBakeProcedural(compress)")) return;
-    uint32_t a5{};
-    if (!fromJs(c, args[5], a5, "vgBakeProcedural(threads)")) return;
-    auto r = api::vgBakeProcedural(a0, a1, a2, a3, a4, a5);
-    if (!r) {
-        throwResultError(c, r.error());
-        return;
-    }
-    args.GetReturnValue().Set(toJs(c, r.value()));
-}
-
 void fn_vgBakeMeshes(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 9) {
@@ -2815,26 +2762,6 @@ void fn_vgRayRemap(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
-void fn_vgRaySource(const v8::FunctionCallbackInfo<v8::Value>& args) {
-    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 3) {
-        typeError(c, "vgRaySource(kind, seed, triangles) needs 3 argument(s), got " + std::to_string(args.Length()));
-        return;
-    }
-    std::string a0{};
-    if (!fromJs(c, args[0], a0, "vgRaySource(kind)")) return;
-    uint32_t a1{};
-    if (!fromJs(c, args[1], a1, "vgRaySource(seed)")) return;
-    uint32_t a2{};
-    if (!fromJs(c, args[2], a2, "vgRaySource(triangles)")) return;
-    auto r = api::vgRaySource(a0, a1, a2);
-    if (!r) {
-        throwResultError(c, r.error());
-        return;
-    }
-    args.GetReturnValue().Set(toJs(c, r.value()));
-}
-
 void fn_vgSimplifyMesh(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 5) {
@@ -2852,28 +2779,6 @@ void fn_vgSimplifyMesh(const v8::FunctionCallbackInfo<v8::Value>& args) {
     std::string a4{};
     if (!fromJs(c, args[4], a4, "vgSimplifyMesh(part)")) return;
     auto r = api::vgSimplifyMesh(a0, a1, a2, a3, a4);
-    if (!r) {
-        throwResultError(c, r.error());
-        return;
-    }
-    args.GetReturnValue().Set(toJs(c, r.value()));
-}
-
-void fn_vgProxyMesh(const v8::FunctionCallbackInfo<v8::Value>& args) {
-    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 4) {
-        typeError(c, "vgProxyMesh(kind, seed, triangles, part) needs 4 argument(s), got " + std::to_string(args.Length()));
-        return;
-    }
-    std::string a0{};
-    if (!fromJs(c, args[0], a0, "vgProxyMesh(kind)")) return;
-    uint32_t a1{};
-    if (!fromJs(c, args[1], a1, "vgProxyMesh(seed)")) return;
-    uint32_t a2{};
-    if (!fromJs(c, args[2], a2, "vgProxyMesh(triangles)")) return;
-    std::string a3{};
-    if (!fromJs(c, args[3], a3, "vgProxyMesh(part)")) return;
-    auto r = api::vgProxyMesh(a0, a1, a2, a3);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -3049,53 +2954,21 @@ void fn_geometryBoolean(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_vtBake(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 9) {
-        typeError(c, "vtBake(path, kinds, files, usages, seeds, widths, heights, wraps, quality) needs 9 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 5) {
+        typeError(c, "vtBake(path, files, usages, wraps, quality) needs 5 argument(s), got " + std::to_string(args.Length()));
         return;
     }
     std::string a0{};
     if (!fromJs(c, args[0], a0, "vtBake(path)")) return;
     std::vector<std::string> a1{};
-    if (!fromJs(c, args[1], a1, "vtBake(kinds)")) return;
+    if (!fromJs(c, args[1], a1, "vtBake(files)")) return;
     std::vector<std::string> a2{};
-    if (!fromJs(c, args[2], a2, "vtBake(files)")) return;
-    std::vector<std::string> a3{};
-    if (!fromJs(c, args[3], a3, "vtBake(usages)")) return;
-    std::vector<uint32_t> a4{};
-    if (!fromJs(c, args[4], a4, "vtBake(seeds)")) return;
-    std::vector<uint32_t> a5{};
-    if (!fromJs(c, args[5], a5, "vtBake(widths)")) return;
-    std::vector<uint32_t> a6{};
-    if (!fromJs(c, args[6], a6, "vtBake(heights)")) return;
-    std::vector<uint32_t> a7{};
-    if (!fromJs(c, args[7], a7, "vtBake(wraps)")) return;
-    uint32_t a8{};
-    if (!fromJs(c, args[8], a8, "vtBake(quality)")) return;
-    auto r = api::vtBake(a0, a1, a2, a3, a4, a5, a6, a7, a8);
-    if (!r) {
-        throwResultError(c, r.error());
-        return;
-    }
-    args.GetReturnValue().Set(toJs(c, r.value()));
-}
-
-void fn_vtProceduralImage(const v8::FunctionCallbackInfo<v8::Value>& args) {
-    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 5) {
-        typeError(c, "vtProceduralImage(kind, seed, width, height, part) needs 5 argument(s), got " + std::to_string(args.Length()));
-        return;
-    }
-    std::string a0{};
-    if (!fromJs(c, args[0], a0, "vtProceduralImage(kind)")) return;
-    uint32_t a1{};
-    if (!fromJs(c, args[1], a1, "vtProceduralImage(seed)")) return;
-    uint32_t a2{};
-    if (!fromJs(c, args[2], a2, "vtProceduralImage(width)")) return;
-    uint32_t a3{};
-    if (!fromJs(c, args[3], a3, "vtProceduralImage(height)")) return;
-    std::string a4{};
-    if (!fromJs(c, args[4], a4, "vtProceduralImage(part)")) return;
-    auto r = api::vtProceduralImage(a0, a1, a2, a3, a4);
+    if (!fromJs(c, args[2], a2, "vtBake(usages)")) return;
+    std::vector<uint32_t> a3{};
+    if (!fromJs(c, args[3], a3, "vtBake(wraps)")) return;
+    uint32_t a4{};
+    if (!fromJs(c, args[4], a4, "vtBake(quality)")) return;
+    auto r = api::vtBake(a0, a1, a2, a3, a4);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -5395,13 +5268,10 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "assetCook"), v8::Function::New(context, fn_assetCook).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgSetBackend"), v8::Function::New(context, fn_vgSetBackend).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgBenchLoad"), v8::Function::New(context, fn_vgBenchLoad).ToLocalChecked()).Check();
-    native->Set(context, fromUtf8(isolate, "vgBakeProcedural"), v8::Function::New(context, fn_vgBakeProcedural).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgBakeMeshes"), v8::Function::New(context, fn_vgBakeMeshes).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgBakeMeshStreams"), v8::Function::New(context, fn_vgBakeMeshStreams).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgRayRemap"), v8::Function::New(context, fn_vgRayRemap).ToLocalChecked()).Check();
-    native->Set(context, fromUtf8(isolate, "vgRaySource"), v8::Function::New(context, fn_vgRaySource).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgSimplifyMesh"), v8::Function::New(context, fn_vgSimplifyMesh).ToLocalChecked()).Check();
-    native->Set(context, fromUtf8(isolate, "vgProxyMesh"), v8::Function::New(context, fn_vgProxyMesh).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgOpen"), v8::Function::New(context, fn_vgOpen).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgTable"), v8::Function::New(context, fn_vgTable).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgLoadPages"), v8::Function::New(context, fn_vgLoadPages).ToLocalChecked()).Check();
@@ -5412,7 +5282,6 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "vgClose"), v8::Function::New(context, fn_vgClose).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "geometryBoolean"), v8::Function::New(context, fn_geometryBoolean).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vtBake"), v8::Function::New(context, fn_vtBake).ToLocalChecked()).Check();
-    native->Set(context, fromUtf8(isolate, "vtProceduralImage"), v8::Function::New(context, fn_vtProceduralImage).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vtOpen"), v8::Function::New(context, fn_vtOpen).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vtDirectory"), v8::Function::New(context, fn_vtDirectory).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vtTail"), v8::Function::New(context, fn_vtTail).ToLocalChecked()).Check();

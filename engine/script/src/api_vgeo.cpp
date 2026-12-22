@@ -154,9 +154,9 @@ struct BakeKey {
         number(data.size());
         for (uint8_t b : data) value = (value ^ b) * 1099511628211ull;
     }
-    fs::path file(fs::path base, bool compress, bool procedural) {
+    fs::path file(fs::path base, bool compress) {
         number(compress);
-        const auto suffix = std::format("-vg3-{}-{:016x}", procedural ? "p" : "m", value);
+        const auto suffix = std::format("-vg3-m-{:016x}", value);
         fs::path name = base.stem();
         name += suffix;
         name += base.extension();
@@ -249,26 +249,6 @@ Result<VgBakeResult> bakeContainer(const fs::path& out, uint32_t meshCount, cons
 
 }  // namespace
 
-Result<VgBakeResult> vgBakeProcedural(const std::string& path, const std::vector<std::string>& kinds, const std::vector<uint32_t>& seeds,
-                                      const std::vector<uint32_t>& triangles, bool compress, uint32_t threads) {
-    const HostServices* s = bindingContext().services;
-    const fs::path out = projectPath(path);
-    const bool inUserDir = s && !s->userDir.empty() && out.generic_string().rfind(s->userDir.generic_string(), 0) == 0;
-    if (!s || (!inUserDir && out.generic_string().find("/.nova/") == std::string::npos))
-        return makeError(err::ASSET_2, "virtual geometry containers are written under <project>/.nova/ (got '" + path + "')");
-    if (kinds.empty() || kinds.size() != seeds.size() || kinds.size() != triangles.size())
-        return makeError(err::ASSET_1, "vgBakeProcedural: kinds, seeds and triangles need one element per mesh");
-    BakeKey key;
-    key.number(kinds.size());
-    for (size_t i = 0; i < kinds.size(); ++i) {
-        key.bytes({reinterpret_cast<const uint8_t*>(kinds[i].data()), kinds[i].size()});
-        key.number(seeds[i]);
-        key.number(triangles[i]);
-    }
-    return bakeContainer(key.file(out, compress, true), static_cast<uint32_t>(kinds.size()),
-                         [&](uint32_t i) { return asset::makeProceduralMesh(kinds[i], seeds[i], triangles[i]); }, compress, threads);
-}
-
 Result<VgBakeResult> vgBakeMeshes(const std::string& path, std::span<const uint8_t> positions, std::span<const uint8_t> normals, std::span<const uint8_t> uvs,
                                   std::span<const uint8_t> indices, const std::vector<uint32_t>& vertexCounts, const std::vector<uint32_t>& indexCounts,
                                   bool compress, uint32_t threads) {
@@ -316,7 +296,7 @@ Result<VgBakeResult> vgBakeMeshStreams(const std::string& path, std::span<const 
         for (uint32_t mask : masks) key.number(mask);
         key.bytes(attributes);
     }
-    out = key.file(out, compress, false);
+    out = key.file(out, compress);
     std::vector<uint64_t> vertexStart(vertexCounts.size() + 1, 0), indexStart(vertexCounts.size() + 1, 0);
     for (size_t i = 0; i < vertexCounts.size(); ++i) {
         vertexStart[i + 1] = vertexStart[i] + vertexCounts[i];
@@ -401,23 +381,6 @@ Result<VgContainerInfo> vgOpen(const std::string& path) {
     std::error_code ec;
     info.fileBytes = static_cast<double>(fs::file_size(c.value()->path(), ec));
     return info;
-}
-
-Result<VgRaySource> vgRaySource(const std::string& kind, uint32_t seed, uint32_t triangles) {
-    auto generated = asset::makeProceduralMesh(kind, seed, triangles);
-    if (!generated) return generated.error();
-    const auto& src = generated.value();
-    return VgRaySource{bytesOf(src.positions), bytesOf(src.normals), bytesOf(src.uvs), bytesOf(src.indices)};
-}
-
-Result<std::vector<uint8_t>> vgProxyMesh(const std::string& kind, uint32_t seed, uint32_t triangles, const std::string& part) {
-    auto src = asset::makeProceduralMesh(kind, seed, triangles);
-    if (!src) return src.error();
-    if (part == "positions") return bytesOf(src.value().positions);
-    if (part == "normals") return bytesOf(src.value().normals);
-    if (part == "indices") return bytesOf(src.value().indices);
-    if (part == "uvs") return bytesOf(src.value().uvs);
-    return makeError(err::ASSET_1, "vgProxyMesh: part is positions, normals, uvs or indices");
 }
 
 Result<std::vector<uint8_t>> vgTable(uint32_t id, const std::string& name) {

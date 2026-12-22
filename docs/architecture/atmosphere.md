@@ -1,6 +1,6 @@
 # atmosphere：物理大气、天空与体积雾（lib/nova/render/atmosphere.ts、fog.ts）
 
-`renderer.atmosphere = new Atmosphere()` 打开物理天空（Hillaire 2020），`renderer.fog.enabled = true` 打开体积雾。两者都只用公共 API：天空在渲染图里是一个 `sky` pass，空气透视和雾是 `renderer.effects` 里的两个 `PostEffect`（`aerial-perspective`、`fog`，顺序固定：空气透视在前，雾在后）。着色器在 `lib/shaders/nova/`：`atmosphere`（共享代码）、`atmo_lut`、`atmo_sky`、`atmo_aerial`、`atmo_apply`、`atmo_env`、`fogdata`、`fog_inject`、`fog_integrate`、`fog_apply`。示例：`examples/26-atmosphere`（昼夜循环）、`examples/27-fog`（光柱）。
+`renderer.atmosphere = new Atmosphere()` 打开物理天空（Hillaire 2020），`renderer.fog.enabled = true` 打开体积雾。两者都只用公共 API：天空在渲染图里是一个 `sky` pass，空气透视和雾是 `renderer.effects` 里的两个 `PostEffect`（`aerial-perspective`、`fog`，顺序固定：空气透视在前，雾在后）。着色器在 `lib/shaders/nova/`：`atmosphere`（共享代码）、`atmo_lut`、`atmo_sky`、`atmo_aerial`、`atmo_apply`、`atmo_env`、`fogdata`、`fog_inject`、`fog_integrate`、`fog_apply`。
 
 ## 大气管线
 
@@ -27,7 +27,7 @@
 
 ## 参数与单位
 
-- 太阳：`sunDirection`（指向太阳的单位向量）、`setTimeOfDay(小时, {latitude, dayOfYear, northAngle})`、`setSunElevation(仰角°, 方位角°)`；东 = +X，北 = −Z，上 = +Y。`sunIntensity` 是大气顶的照度，场景单位（默认 4.5，正午地面约 3.6，与 `createSkyTexture` 配 3 勒克斯的方向光时亮度相近）。
+- 太阳：`sunDirection`（指向太阳的单位向量）、`setTimeOfDay(小时, {latitude, dayOfYear, northAngle})`、`setSunElevation(仰角°, 方位角°)`；东 = +X，北 = −Z，上 = +Y。`sunIntensity` 是大气顶的照度，场景单位（默认 4.5，正午地面约 3.6）。
 - 大气：`planetRadius`（km，6360）、`atmosphereHeight`（km，100）、`rayleigh`（倍数）、`turbidity`（米氏密度倍数，1 = 晴朗）、`mieAnisotropy`（0.8）、`ozone`、`rayleighScaleHeight` / `mieScaleHeight`（km）、`multipleScattering`、`groundAlbedo`、`groundHeight`（世界 y = 0 的海拔，米）。
 - 空气透视：`aerialPerspective`、`aerialScale`（距离夸张倍数；物理值 1 时几百米的场景几乎看不到，几公里外的山才明显）、`aerialDistance`（最后一个切片，km，默认 64，更远处沿用最后一个切片）。
 - 夜晚：`nightSky`（夜空辉光 RGB）、`starBrightness`、`moonDirection` / `moonRadiance` / `moonAngularDiameter`（只设这些时月亮只画圆盘，不照亮场景）。月光见下面“月光”。
@@ -45,7 +45,7 @@ froxel 体积 160×90×64（`resolution` 可改），深度按指数切片，从
 
 `NOVA_FOG_ORTHOGRAPHIC` 根据偏心投影为各像素计算不同起点，共用相机朝向。体素沿轴向截到近裁面，重投影用上一帧逆深度映射，不把固定的齐次 w 当作距离。逐像素从正交近裁面出发，透视则从眼点出发。体素仍从正距离 `fog.near` 起算，正交负近裁面之前的行为不能按透视体素类推。透明层可在正交体素雾中按自身深度取样；逐像素诊断无积分体可供前向透明物体采样。
 
-**可玩诊断与离线传输分开**：`renderer.fog.reference = true` 是每像素沿视线步进的游戏后效（每帧 `referenceSteps` 个分层随机样本），可对静止画面多帧平均。Q6 的 `bench/scenes/q-fog` 与 `tools/nova_tools/fog_suite.py` 是内部比较，不是真值。`renderer.mode = "reference"` 配合 `renderer.reference.fog = renderer.fog` 才是追踪介质事件的离线路径。
+**可玩诊断与离线传输分开**：`renderer.fog.reference = true` 是每像素沿视线步进的游戏后效（每帧 `referenceSteps` 个分层随机样本），可对静止画面多帧平均。Q6 的 历史测量 q-fog 与 `tools/nova_tools/fog_suite.py` 是内部比较，不是真值。`renderer.mode = "reference"` 配合 `renderer.reference.fog = renderer.fog` 才是追踪介质事件的离线路径。
 
 两种游戏积分都在光线进入散射点之前求局部消光；太阳可穿过视野外体积，有限灯在灯心处截止。硬边均匀段使用交长，软边和三线性密度场用各交段的 `lightSteps` 个中点，默认 8。重叠光深相加，活动局部消光编译 `NOVA_FOG_LOCAL_EXTINCTION`，有网格时另加 `NOVA_FOG_GRID`。不同预算不复用旧历史。两种方法都累加视线光深并用气体共用的解析段积分，避免薄雾相消；`coverSky=false` 不再让逐像素诊断给天空上雾。限制和实测见 [ADR 0137](../decisions/0137-incident-fog.md)。
 

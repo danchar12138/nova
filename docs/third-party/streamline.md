@@ -94,6 +94,6 @@
 1. 取新 SDK 的 `include/` 与 `bin/x64`（development、production）、RR 的 4 个文件；更新 `third_party/downloads.json` 的逐文件 sha256 和 `vendor_sha256`，`nova fetch --vendor` 重打压缩包；改 `tools/fetch_streamline_rr.py` 的 `URL`；改 `VERSIONS.md` 两行；写 ADR。
 2. 对比 `sl_result.h`，同步 `streamlineResultName` 的名字表；检查 `sl.h`/`sl_core_types.h` 里 `Preferences`、`PreferenceFlags`、`Constants`、`ResourceTag` 的新字段与默认值；`sl::kSDKVersion` 不再匹配旧 DLL 时 `slInit` 会失败，所有 DLL 必须同版本。
 3. 对比 `sl_dlss.h`、`sl_dlss_d.h`、`sl_dlss_g.h`、`sl_reflex.h`、`sl_pcl.h` 的 Options/State 与枚举（`DLSSMode`、`DLSSGMode`、`DLSSGStatus`、`PCLMarker`）；`UpscaleQuality` 的数值必须仍与 `DLSSMode` 对齐。
-4. `nova build` 零警告（`/W4 /WX`）；`nova.exe streamline`；重跑 `nova accept P5`（DLSS、帧生成 2x/4x、Reflex、UI 标记，窗口模式，须独占 GPU）和 `nova accept P9`（RR 路径）。
+4. `nova build` 零警告（`/W4 /WX`）；`nova.exe streamline`；重跑 项目专项回归（DLSS、帧生成 2x/4x、Reflex、UI 标记，窗口模式，须独占 GPU）和 项目专项回归（RR 路径）。
 5. 重新检查 `nv.sl.` 屏障过滤是否仍需要（去掉过滤后用 RR + `frameBudget` 跑一遍调试层）；检查 `BENIGN_STREAMLINE` 白名单是否有新增或可删的提示。
 6. 同步改本文：开头的 `version=`、"版本"、"本文依据"、"版本相关事实"；检查 `docs/architecture/pitfalls.md` #23–#27、#56 是否仍成立。

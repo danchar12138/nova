@@ -1,5 +1,7 @@
 # ADR 0013：P10 实时路径追踪的实现选择与偏离
 
+> 历史版本记录。作品、旧工具和资源入口已撤销；现行边界见 [ADR 0165](0165-creation-boundary.md)。
+
 状态：已决定（AI 作为项目开发者，ADR 0001/0004）。
 
 ## 背景
@@ -15,7 +17,7 @@ PLAN §12.13 的 P10 要求：实时 PT 模式（ReSTIR PT / ReSTIR GI + ReSTIR 
 5. **没有光源 BVH**：ReSTIR DI 的相机居中格网（ADR 0012）已经给 10 万盏灯提供了有界的候选集；二次顶点只对 `LightData` 的灯做 NEE（≤ 8 盏有阴影射线，更多时随机取一盏）。
 6. **参考路径追踪器与实时 PT 共用代码做到了；"支持全部材质"没有做**：`ptcore.slang` 提供 `ptSampleBsdf`/`ptPath`，`pathtrace.slang`（参考）和 `resolve.slang`（实时）都只调它们；材质仍是 P4 的子集（金属-粗糙度 PBR + 发光 + alpha 测试），没有透射/折射/涂层的路径追踪。
 7. **P10-2 的判定口径**：PT 静止累积 256 帧（`renderer.pt.bounces` 默认 3，参考用 8；两者的差异就是截断的间接光）后与 B2 参考图比较：机位 a 0.046、b 0.047、c 0.060，**每个机位都 ≤ 0.08**（不像 P9-2 需要取平均）。无头、NRD 路径（累积后降噪不参与）。
-8. **P10-3 的验证方式**：代码审查式的静态检查（`pathtrace.slang` 与 `resolve.slang` 导入 `nova.ptcore`，BSDF 采样函数只在 `ptcore.slang` 里定义，另外两处没有 `sampleGgxVndf`/`cosineHemisphere`）加白炉测试 `bench/scenes/furnace`（四个球：粗糙电介质、纯漫反射、粗糙金属 F0=1、光滑金属；均匀天空 L=1）：两种模式下每个球的像素值都等于背景（206，±1），参考与实时 PT 相差 < 0.3%。
+8. **P10-3 的验证方式**：代码审查式的静态检查（`pathtrace.slang` 与 `resolve.slang` 导入 `nova.ptcore`，BSDF 采样函数只在 `ptcore.slang` 里定义，另外两处没有 `sampleGgxVndf`/`cosineHemisphere`）加白炉测试 旧用例 scenes/furnace（四个球：粗糙电介质、纯漫反射、粗糙金属 F0=1、光滑金属；均匀天空 L=1）：两种模式下每个球的像素值都等于背景（206，±1），参考与实时 PT 相差 < 0.3%。
 9. **P10-4 不适用**：NRC、Mega Geometry、OMM、SER 都没有实现，所以不存在"关闭后再比较"的两条路径；PT 在没有它们的情况下运行的黄金图（示例 34）是唯一路径的证据。性能差异无从记录。
 10. **P10-5**：`renderer.mode` 的设置器原有 raster/hybrid/reference 的资源切换（P9 起），P10 加入 pt；验收脚本经 ctl 在运行中循环切换 20 次（调试层开启），要求零验证错误、零存活对象。
 11. **多帧生成**：P5 的 DLSS-G 在 PT 模式下直接可用，B2 PT + 4 倍多帧生成（DLSS 性能档 1440p + RR）显示帧率 220 fps、渲染帧率 55 fps（目标 ≥ 100 显示）。

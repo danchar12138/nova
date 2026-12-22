@@ -79,7 +79,7 @@
 ## 升级检查清单
 
 1. Agility：改 `downloads.json` 的 `agility`（URL 里的版本、`sha256`、`vendor_sha256`，`nova fetch --vendor`）、`VERSIONS.md`（"1.621.0（SDKVersion 621）"）；同时改 `main.cpp` 的 `D3D12SDKVersion` 与 `third_party/CMakeLists.txt` 的 `NOVA_AGILITY_SDK_VERSION`；`tools/nova_tools/cmd_audit.py` 里写死了 "D3D12 Agility SDK 1.621.0" 一行，也要改；写 ADR。
-2. 读新版 `README.md` 更新日志：调试层新增/变严的验证规则会让"零验证错误"的验收变红；对照 `nova accept` 的全部阶段（尤其 P1、P7、P9、P10 的零错误项）。
+2. 读新版 `README.md` 更新日志：调试层新增/变严的验证规则会让"零验证错误"的验收变红；对照 实际项目的 GPU 日志与工程验收结果。
 3. DirectX-Headers：升级要与 NVRHI 的期望 tag（`third_party/nvrhi/CMakeLists.txt` 的 `NVRHI_DIRECTX_HEADERS_GIT_TAG`，现为 `v1.717.0-preview`）核对；改 `VERSIONS.md` 一行；`nova build` 零警告。
-4. 验证：`nova doctor`（能力检查）、`nova run <项目> validation=gbv`、`nova accept P1`（`inject=device-removed` 触发 `removeDeviceForTest` 并检查 DRED 报告）、`nova package --verify`（`D3D12/D3D12Core.dll` 在包里、`d3d12SDKLayers.dll` 不在）。
+4. 验证：`nova doctor`（能力检查）、`nova run <项目> validation=gbv`、项目专项回归（`inject=device-removed` 触发 `removeDeviceForTest` 并检查 DRED 报告）、`nova package <项目> --verify`（`D3D12/D3D12Core.dll` 在包里、`d3d12SDKLayers.dll` 不在）。
 5. 同步本文的 `version=`、"版本"、"本文依据"、"版本相关事实"；DRED 操作类型编号有变就更新 `directstorage.md`。

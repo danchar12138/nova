@@ -14,19 +14,7 @@
 
 ## 先验证实际显示与设置
 
-要求桌面全屏时，在项目 `nova.json` 配置 `"window": {"mode":"fullscreen", "width":1280, "height":720}`。不要把无边框窗口当作全屏。窗口尺寸是请求，不是验收结果。`display` 仍是启动值；运行时用 `windowState()` 读取客户区和桌面像素，或核对摘要 `display.window` 与 `graphics` 的输出／内部尺寸。无窗口时返回 `null`，不能用无窗口回放证明全屏正常。
-
-```
-nova run examples/46-quality view=settings window=fullscreen
-nova run examples/46-quality window=windowed res=800x600 view=settings input=replays/fullscreen.json frames=60
-nova package examples/46-quality --verify-replay replays/settings.json
-```
-
-[示例源码](../../examples/46-quality/src/main.ts)：F10 开关菜单、F11 切换桌面全屏、菜单内 1–4 调 `applyQuality`、S 保存。普通有窗口启动读取上次保存的设置；`view=reset window=windowed` 忽略已保存偏好，确定性回放不读写偏好。示例选择的键位、UI 比例和偏好优先级不是引擎默认。高档位有硬件要求；为实际交付的菜单、档位与路径配置 `package.record` 并用发行副本复查。
-
-- `requestFullscreen(on)` 只表示受理，切换中或无窗口返回 `false`。后续帧检查 `pending`、`error`、`fullscreen` 与实际尺寸，确认后再保存。出错时显示原因并允许重新选择，不能把请求值当作已生效。
-- 非零客户区改变后，按项目需要调用 `renderer.resize(w.width, w.height)`，更新相机宽高比和投影，调用 `ui.resize(width, height, scale)`，再 `ui.frame(dt)` 和渲染。UI 文档和事件保留，尺寸变化后重新读取 `ui.texture`。`element.box` 单位是 dp，模拟鼠标像素坐标需乘 `ui.scale`。
-- 示例的 `fullscreen.json` 要求真实桌面、800×600 初始窗口、设置菜单打开，检查全屏和恢复。`settings.json` 检查菜单与低画质切换，可用于无窗口发行验证。两者不能互相替代。
+在真实桌面运行 `nova run <项目> window=fullscreen` 和 `nova run <项目> window=windowed res=800x600`。运行中用 `nova inspect graphics <项目>` 核实实际尺寸、模式和设备；由项目定义切换操作、偏好与 UI。用 `package.record` 显式覆盖所支持的组合，并在发行副本复查。无头测试不验证桌面切换。
 
 ## 步骤
 
@@ -45,23 +33,23 @@ nova package D:/work/mygame --verify
                 "include": ["data/**"], "exclude": ["notes/**"] }
    ```
    - `frames`：每次记录运行的帧数（默认 90）；游戏里较晚才出现的东西要更长。
-   - **`record` 参数组**：打包时用 Shipping 引擎从源码把游戏跑若干次（默认参数一次，加上 `record` 的每一组，加上 `golden` 的参数/变体），**只有跑到过的着色器管线才进包**。游戏里有"渲染模式/画质/升采样器"开关或"按某键才出现"的效果，就把各种组合写进 `record`（例子：`demos/hero-combat/nova.json` 写了 `mode=raster`、`mode=pt`、`view=autoplay`、`input=replays/showcase.json`）。漏了的组合在包里会报脚本可见的错误 `is not in the packaged shader cache`，不会静默卡顿（坑 85）。
+   - **`record` 参数组**：打包时用 Shipping 引擎从源码把游戏跑若干次（默认参数一次，加上 `record` 的每一组，加上 `golden` 的参数/变体），**只有跑到过的着色器管线才进包**。游戏里有"渲染模式/画质/升采样器"开关或"按某键才出现"的效果，就把各种组合写进 `record`。漏了的组合在包里会报脚本可见的错误 `is not in the packaged shader cache`，不会静默卡顿（坑 85）。
    - `include`/`exclude` 是 fnmatch，相对项目目录。默认不进档案：`.ts`、`.slang`、`.md`、`tsconfig.json`、`golden/`、`tests/`、`.nova/`。
 2. **打包**：`nova package <项目> [--out 目录] [--name 名字] [--frames N] [--no-record] [--verify] [--verify-replay 文件]`。`--no-record` 复用上次的着色器缓存，**改过 Slang 着色器后不要用**（坑 87）。
 3. **`--verify`**：把包复制到临时目录，PATH 只含系统目录，按可选 `golden` 参数运行、截图。要求正常退出、有截图、预热完成、无运行时编译、编译器 DLL、错误日志、脚本故障、GPU 指令或验证错误，回放调度完整。有 `golden/default.png` 时还必须成功计算 FLIP 并在限值内。
-4. **包里有什么**（实测 3d 模板，约 250 MB，26 个文件）：`<name>.exe`、`data/game.pak`（脚本、数据、着色器缓存、V8 代码缓存）、`v8*.dll`/`icudtl.dat` 等、`D3D12/D3D12Core.dll`、`sl.*.dll`、`nvngx_dlss*.dll`、`amd_fidelityfx_*.dll`、`dstorage*.dll`、`licenses/THIRD_PARTY.txt`。**不会有** `.ts`/`.slang`/`.pdb`/`slang*.dll`/`dxcompiler.dll`/`d3d12SDKLayers.dll`。包外同级：`<name>.symbols/<name>.pdb`（**不要发给玩家，要自己留存**）、`<name>.package.json`（打包报告）。
+4. **包里有什么**：`<name>.exe`、`data/game.pak`（脚本、数据、着色器缓存、V8 代码缓存）、`v8*.dll`/`icudtl.dat` 等、`D3D12/D3D12Core.dll`、`sl.*.dll`、`nvngx_dlss*.dll`、`amd_fidelityfx_*.dll`、`dstorage*.dll`、`licenses/THIRD_PARTY.txt`。**不会有** `.ts`/`.slang`/`.pdb`/`slang*.dll`/`dxcompiler.dll`/`d3d12SDKLayers.dll`。包外同级：`<name>.symbols/<name>.pdb`（**不要发给玩家，要自己留存**）、`<name>.package.json`（打包报告）。
 5. **崩溃报告**：包里的游戏崩溃时写 `%LOCALAPPDATA%\<name>\crash\crash-<时间>.txt` 和同名 `.dmp`（minidump，可用 Visual Studio/WinDbg + PDB 打开）。包里没有 PDB，调用栈只有 `模块+偏移`，用保留的符号文件还原：
    ```
    nova crash symbolize <crash-*.txt> --pdb <name>.symbols [--out FILE]
    ```
    会核对报告头里的 `pdb-guid` 和 `age`，不匹配就拒绝。**发出的每个版本都要留住对应的 `.symbols`**（坑 89）。想演练：`nova run <项目> headless=1 frames=30 crash-test=abort`（还有 `access-violation|terminate|assert|fatal`），报告在 `<项目>/.nova/crash/`。
-6. **审计**：`nova audit --package <包目录> --out D:/work/audit.md`。**一定要带 `--out`**，否则默认覆盖仓库里的 `docs/acceptance/P15-audit.md`。每个文件归类 built/prebuilt/closed/data，检查子模块源码都在；有未分类文件、空子模块或开发专用文件（`slang*`、`dxc*`、`*.pdb`）混入就退出码 1。
+6. **审计**：`nova audit --package <包目录> --out D:/work/audit.md`。未指定 `--out` 时写入 `build/audit.md`。每个文件归类 built/prebuilt/closed/data，检查子模块源码都在；有未分类文件、空子模块或开发专用文件（`slang*`、`dxc*`、`*.pdb`）混入就退出码 1。
 7. **许可核对（发行前必做）**：包里的闭源再分发件是 DLSS 模型（`nvngx_dlss*.dll`）、D3D12 Agility SDK（`D3D12Core.dll`）、DirectStorage（`dstorage*.dll`，`dstoragecore.dll`）。`third_party/VERSIONS.md` 明确警告：这些以及 `third_party/vendor/` 里的压缩包**在仓库公开发布前必须先核对许可**；Streamline 的 `sl.*.dll` 是 NVIDIA 许可，NRD 是 NVIDIA RTX SDK 许可，FreeType 是 FTL。`licenses/THIRD_PARTY.txt` 会随包带出（含 DLSS/Reflex 的许可文本），不要删。
-8. **浸泡测试（只在发布前、人工决定时做）**：`nova package <项目> --soak 7300 [--also <另一个项目>] [--segment 1200]`，运行 2 小时以上，结果写 `docs/acceptance/P14-soak.json`。通过标准：无崩溃、内存/显存增长 < 2%。**会话里不要跑**。
+8. **浸泡测试（只在发布前、人工决定时做）**：`nova package <项目> --soak 7300 [--also <另一个项目>] [--segment 1200]`，运行 2 小时以上，结果写 `build/soak.json`。通过标准：无崩溃、内存/显存增长 < 2%。**会话里不要跑**。
 
 ## 怎么确认成功
 
-- 最后一行 JSON `{"nova":"package","result":"ok","exit":0,...,"verify":{"ok":true,"slang_free":true,"compiled_pipelines":0,"warm_up":true,"errors":0,"flip_mean":...,"flip_limit":...}}`（本文流程在 3d 模板的临时副本上实测：`--frames 10 --verify`，约 47 秒，`flip_mean` 0.0）。
+- 最后一行 JSON `{"nova":"package","result":"ok","exit":0,...,"verify":{"ok":true,"slang_free":true,"compiled_pipelines":0,"warm_up":true,"errors":0,"flip_mean":...,"flip_limit":...}}`。
 - 在包目录里直接运行 `mygame.exe headless=1 seed=1 frames=20` 退出码 0（实测）；注意它把日志写到 `%LOCALAPPDATA%\<name>\`，不是项目目录。
 - `nova audit` 摘要 `"result":"ok"`、`unclassified: []`、`forbidden: []`。
 - 崩溃演练：`nova crash symbolize` 输出 `resolved: N`，调用栈里出现函数名和 `engine\...cpp:行`（实测 dev 构建 9 帧全部还原）。
@@ -85,7 +73,6 @@ nova package D:/work/mygame --verify
 
 - [docs/architecture/package.md](../architecture/package.md)（NPK1 档案、着色器缓存与预热、崩溃报告、浸泡、画质预设）、[pitfalls.md](../architecture/pitfalls.md)（84–90）
 - [docs/decisions/0017-p14-packaging.md](../decisions/0017-p14-packaging.md)（偏离：zlib 档案、无加密、无 V8 快照）、[0019-post-1.0-fixes.md](../decisions/0019-post-1.0-fixes.md)（预编译二进制入库、许可提醒）、`third_party/VERSIONS.md`
-- 示例：`demos/*/nova.json`（`package` 段）、`examples/46-quality`（画质预设 `preset=`）
 - 第三方：[streamline](../third-party/streamline.md)、[fidelityfx](../third-party/fidelityfx.md)、[nrd](../third-party/nrd.md)、[agility-sdk](../third-party/agility-sdk.md)、[directstorage](../third-party/directstorage.md)、[v8](../third-party/v8.md)、[dxc](../third-party/dxc.md)、[slang](../third-party/slang.md)、[small-libs](../third-party/small-libs.md)
 
 ## 复查实际发行版操作（v3.20.0）

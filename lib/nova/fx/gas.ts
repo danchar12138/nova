@@ -43,9 +43,9 @@ export interface GasOptions {
  * A gas simulation (smoke / fire / explosion) with its renderer. Add it to `renderer.effects`.
  *
  * @example
- * const fire = new GasSimulation({ position: [0, 3, 0], size: 6 });
- * fire.addEmitter({ position: [0, 0.4, 0], radius: 0.5, smoke: 2, temperature: 1, fuel: 3 });
- * renderer.effects.add(fire);
+ * const gas = new GasSimulation(options);
+ * gas.addEmitter(source);
+ * renderer.effects.add(gas);
  */
 export class GasSimulation extends PostEffect {
     readonly name: string;
@@ -119,11 +119,6 @@ export class GasSimulation extends PostEffect {
     addEmitter(emitter: GasEmitter): GasEmitter {
         this.emitters.push(emitter);
         return emitter;
-    }
-
-    /** An explosion: a ball of hot fuel with an upward push for `seconds` (the emitter switches itself off afterwards). */
-    explode(position: [number, number, number], radius = 0.8, seconds = 0.25, power = 1): GasEmitter {
-        return this.addEmitter({ position, radius, smoke: 30 * power, temperature: 1, fuel: 120 * power, velocity: [0, 4 * power, 0], duration: seconds });
     }
 
     /** Replaces smoke density and zeroes heat and fuel. X fastest, then Y, then Z; resolution³ finite values in [0, 65504] (unitless).

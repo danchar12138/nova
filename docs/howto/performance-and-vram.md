@@ -18,8 +18,8 @@
 1. 跑基准（前 8 帧预热不计，多次运行取中位数，结果追加到 `<项目>/.nova/bench/history.jsonl`）：
 
    ```
-   python tools/nova.py bench examples/10-city runs=3 frames=300
-   python tools/nova.py bench bench/scenes/b4-lights runs=1 frames=600 windowed=1 upscaler=dlss quality=quality
+   python tools/nova.py bench D:/work/mygame runs=3 frames=300
+   python tools/nova.py bench D:/work/mygame runs=1 frames=600 windowed=1 upscaler=dlss quality=quality
    ```
 
    其余 `key=value` 原样传给 `nova run`（`res=`、`validation=`、`mode=`、`upscaler=` ...）。stderr 每次运行一行 `game thread p50 … render thread cpu p50 … gpu p50 … gpu p95 …`，最后一行 stdout 是 JSON。
@@ -46,7 +46,7 @@
 
    `perf.get` 返回 `cpu_ms{script,render_thread}`、`gpu_ms`、`passes[{name,gpu_ms}]`、`passes_gpu_ms_sum`、`passes_available`、`passes_frame`、`vram_mb`、`memory_mb`、`gpu_objects`、`display`。`graph`（`graph.get`）列出每个 `RenderGraph` 的 pass，带 `gpu_ms` 和 `gpu_ms_total`；pass 之和等于帧总时间（pitfalls 17 的修复）。脚本里 `renderer.info` 有 `drawCalls`、`triangles`、`instances`、`lights`。`nova run` 结束时最后一行 JSON 的 `perf` 也有 `game_ms_p50/p95/p99`、`gpu_ms_p50/p95/p99`、`frame_ms_p99`、`frame_ms_max`。
 5. 渲染端两个常见陷阱：
-   - **`InstancedMesh` 只改了一部分实例**：对每个改过的实例 `mesh.addUpdateRange(i)`（或 `(start, count)`），再 `mesh.instanceMatrixNeedsUpdate = true`。不写范围就整块重读，5 万个实例每帧要几毫秒（pitfalls 36；`bench/scenes/b5-object-stress/src/main.ts`）。
+   - **`InstancedMesh` 只改了一部分实例**：对每个改过的实例 `mesh.addUpdateRange(i)`（或 `(start, count)`），再 `mesh.instanceMatrixNeedsUpdate = true`。不写范围就整块重读，5 万个实例每帧要几毫秒（pitfalls 36）。
    - **每隔几帧数量就变的大批实例**（植被、粒子网格）：设 `mesh.traced = false`，它仍被光栅化并投阴影贴图，但不进光追结构，否则实例数一变就整个重建 TLAS，3.5 万实例要 50 ms 以上（pitfalls 72）。判断办法：`renderer.render` 耗时远大于 GPU 耗时时，`nova ctl eval code="__novaRenderer.accelStats"` 看 `tlas` 是不是每帧都是 `"build"`。`Vegetation` 的绘制网格一直是 `traced = false`，光线通过它的**光追代理**看到植物（ADR 0031）：每个物种最近的 `rayBudget`（默认 1024）棵、`rayDistance` 以内、简化过的 `rayOnly` 实例，随光栅列表一起重填，TLAS 只多这几千个实例；`new Vegetation({ terrain, species, traced: false })` 关掉代理（光线穿过植物，太阳阴影靠补充阴影图）。自己的会变的大批实例要进光追：另建 `rayOnly = true; rayProxy = true` 的简化 `InstancedMesh`，限制数量，别让原网格进 TLAS。
 6. 想看 CPU 函数级细节：`python tools/nova.py build --config profile`，再 `python tools/nova.py run --config profile <项目>`。Profile 配置才启用 Tracy（`TRACY_ENABLE`）；ctl 在 Profile 下只读（`perf.get`、`graph.get`、`log.tail` 等可用，`param.set` 不可用）。当前只埋了 6 个 `NOVA_ZONE`（`FrameRenderer::render`、`present`、`parallelFor`、`Streamline::create/record`、`Device::create`），没有 `FrameMark`；Tracy 查看器不在仓库里，连接方式未验证。
 7. 贴图显存：glTF 和 `TextureLoader` 的贴图默认是 BC7/BC5 块压缩（约 RGBA8 的 1/4，含 mip）；`vram_mb` 异常大时先看是不是被 `compress = false` 或 nova.json `assets.compressTextures: false` 关掉了，或贴图不是 4 的倍数 / 小于 256（不压缩）。
@@ -82,7 +82,6 @@
 - `docs/decisions/0009-p6-gameplay.md`、`0011-p8-virtual-geometry.md`、`0012-p9-hybrid-rt.md`、`0015-p12-environment-fx.md`、`0018-p15-release.md`
 - `docs/architecture/pitfalls.md`（17、33、34、36、72、95）
 - `docs/third-party/nvrhi.md`、`docs/third-party/streamline.md`
-- 基准场景 `bench/scenes/{b3-geometry,b4-lights,b5-object-stress,b7-world,vram-pressure}`
 
 
 ### 计时查询容量

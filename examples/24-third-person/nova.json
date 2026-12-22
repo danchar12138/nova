@@ -1,7 +1,0 @@
-{
-  "name": "24-third-person",
-  "entry": "src/main.ts",
-  "window": { "width": 1280, "height": 720, "title": "24-third-person" },
-  "golden": { "frame": 90, "flip_max": 0.03 },
-  "sim": { "frames": 3600 }
-}

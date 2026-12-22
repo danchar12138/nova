@@ -76,8 +76,7 @@ export interface SkyInputs {
 
 /**
  * Physically based atmosphere: sky, sun disc, stars, moon, aerial perspective and sky lighting. Assign it with `renderer.atmosphere = atmosphere`.
- * Radiance is in the engine's scene units (diffuse white lit by an illuminance of E has radiance E / pi, before exposure); the default sun
- * illuminance gives roughly the look of {@link createSkyTexture} at noon. Lengths of the atmosphere are in kilometers, the scene is in meters.
+ * Radiance is in the engine's scene units (diffuse white lit by an illuminance of E has radiance E / pi, before exposure). Lengths of the atmosphere are in kilometers, the scene is in meters.
  *
  * Set the sun with {@link setTimeOfDay}, {@link setSunElevation} or {@link sunDirection}; tie a scene light to it with {@link sun}:
  *

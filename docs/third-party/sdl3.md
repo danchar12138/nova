@@ -76,5 +76,5 @@ SDL3 只负责三件事：创建窗口并给出 HWND（交换链用）、把键�
 1. `git -C third_party/sdl fetch --tags && git checkout <新标签>`，提交子模块指针；同步 `third_party/VERSIONS.md` 的 SDL3 行（版本、提交哈希）、本文 marker 与“版本”行、提交日期。
 2. 核对 `SDL_version.h` 的 `SDL_MAJOR/MINOR/MICRO_VERSION`。重新读 `SDL_keyboard.h`（文本输入线程要求）、`SDL_events.h`（`SDL_WaitEventTimeout` 线程要求）、`SDL_hints.h`（默认值是否变了：相对鼠标、后台手柄事件、消息循环）。
 3. 编译 `engine/platform`（`/W4 /WX`，SDL 事件结构体字段改名会直接报错）；检查 `SDL_EVENT_*` 枚举、`SDL_GetKeyName`、`SDL_SetWindowRelativeMouseMode` 签名。
-4. 验收：`nova accept P1`（窗口、`inject=sdl-error`、无对话框）、`nova test`、在装有钩子类软件的机器上跑 B7（最长帧 ≤ 33 ms）确认窗口线程仍然隔离消息循环卡顿（ADR 0018 第 8 条）；手柄、鼠标捕获用 `examples/` 或 `demos/` 实机各试一次（手柄/鼠标捕获没有自动化验收：未验证）。
+4. 验收：项目专项回归（窗口、`inject=sdl-error`、无对话框）、`nova test`、在装有钩子类软件的机器上跑 B7（最长帧 ≤ 33 ms）确认窗口线程仍然隔离消息循环卡顿（ADR 0018 第 8 条）；手柄、鼠标捕获用外部项目实机各试一次（手柄/鼠标捕获没有自动化验收：未验证）。
 5. 写 ADR（升级依赖必须）；若新版本改变了线程要求，同步更新 `window.h` 顶部注释、`docs/architecture/platform.md` 和 pitfalls 95。

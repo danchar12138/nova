@@ -53,7 +53,9 @@ import {
     FRAME_DATA_FLOATS, type GpuGeometry, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, isRefractive, packInstance,
 } from "./gpuscene";
 
-/** Three.js tone mapping constants 0 to 4 (values match Three.js; modes nova does not have render as the ACES Hill fit); assign one to `Renderer.toneMapping`. */
+/** Three.js tone mapping constants 0 to 4 (values match Three.js; modes nova does not have render as the ACES Hill fit); assign one to `Renderer.toneMapping`.
+ * @example renderer.toneMapping = NoToneMapping;
+ */
 export const NoToneMapping = 0, LinearToneMapping = 1, ReinhardToneMapping = 2, CineonToneMapping = 3, ACESFilmicToneMapping = 4;
 /**
  * Three.js tone mapping constants 5 to 7 (Custom, AgX, Neutral); Custom is not implemented and renders as ACES.
@@ -122,7 +124,7 @@ export interface RendererOptions {
     /** Accepted for Three.js compatibility and ignored: the renderer always anti-aliases (TAA) and has no canvas element. */
     /**
      * Show the finished image in the window (default true). Pass false to add your own passes after the renderer: render the scene, run a
-     * RenderGraph that reads `outputTexture` (or `sceneColor`) and present its result yourself (see examples/16-custom-pass).
+     * RenderGraph that reads `outputTexture` (or `sceneColor`) and present its result yourself.
      */
     present?: boolean;
     antialias?: boolean;

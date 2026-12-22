@@ -121,7 +121,9 @@ export function fbm3(x: number, y: number, z: number, options: FractalOptions = 
     return sum / norm;
 }
 
-/** Ridged multifractal: sharp crests (0..1). */
+/** Ridged multifractal: sharp crests (0..1).
+ * @example const value = ridged3(0.1, 0.5, 0.7, { seed: 2 });
+ */
 export function ridged3(x: number, y: number, z: number, options: FractalOptions = {}): number {
     const seed = options.seed ?? 0, octaves = options.octaves ?? 5, lac = options.lacunarity ?? 2, gain = options.gain ?? 0.5;
     let sum = 0, amp = 1, norm = 0, f = 1;

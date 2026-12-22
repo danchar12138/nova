@@ -68,10 +68,14 @@ def main():
     steps = [
         ('dev', dev),
         ('lint', lambda: contracts(base)),
+        ('api', lambda: counted([sys.executable, 'tools/nova_tools/api_coverage.py'], r'(\d+) exports;')),
         ('cpp', lambda: counted([str(REPO / 'build/dev/bin/nova_tests.exe')],
                                 r'\[doctest\] test cases:\s+(\d+)\s+\|\s+\1 passed \| 0 failed \| 0 skipped')),
         ('library', lambda: ts(LIB_TESTS)),
         ('fixedGraphics', lambda: ts('tests/projects/p7-render', 'exact graphics')),
+        ('deformation', lambda: ts('tests/projects/p7-render', 'project deformation')),
+        ('fx', lambda: ts('tests/projects/p12-fx')),
+        ('procedural', lambda: ts('tests/projects/p13-procgen')),
         ('tools', lambda: counted([sys.executable, '-m', 'unittest', 'discover', '-s', 'tools/nova_tools',
                                    '-t', 'tools', '-p', 'test_*.py'], r'Ran (\d+) tests? in .*\s+OK\s*$')),
     ]

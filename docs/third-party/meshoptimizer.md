@@ -87,6 +87,6 @@ glTF 重排（`cook_gltf.cpp`）：`meshopt_optimizeVertexCache(indices, indices
 1. 读 `meshoptimizer.h` 中上述函数的头文件注释，对照新旧版本的签名和选项枚举（枚举值是位标志，新增项通常不改旧值）。
 2. 簇划分、分组、简化的算法改动会改变烘焙出的 DAG：升级后所有 `.nvg`（NVG1）和 glTF `.nbake` 缓存要重烘；NBK 的格式版本在 `cook_gltf.cpp` `hashSourceFiles` 注释处递增并更新 asset.md。
 3. 编译 `engine/asset`（`/W4 /WX`）；`nova_meshopt` 以 `/w` 编译，`src/*.cpp` 的 glob 要覆盖新文件。
-4. 跑 `vgeo_tests.cpp`（`tests/unit`）、`examples/31-virtual-geometry` 黄金图（LOD 过渡 FLIP）和 `bench/scenes/b3-geometry`（≥ 160 fps 1440p DLSS 质量，见 ADR 0011）。
+4. 跑 `vgeo_tests.cpp`（`tests/unit`）、项目专项输入 黄金图（LOD 过渡 FLIP）和 项目专项输入（≥ 160 fps 1440p DLSS 质量，见 ADR 0011）。
 5. 检查光追代理（`bakeMeshes` 路径）的三角形数没有显著变化。
 6. 更新 `third_party/VERSIONS.md`（版本 + 提交哈希）、写 ADR，同步本文件版本和 marker。

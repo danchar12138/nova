@@ -6,7 +6,7 @@ from .common import EXIT_ERROR, EXIT_USAGE, log, summary
 
 
 def main(args):
-    from .world_bake import bake, ecology_statistics, statistics, write_world
+    from .world_bake import bake, statistics, write_world
     import numpy as np
     from PIL import Image
 
@@ -19,8 +19,6 @@ def main(args):
         if verb == "bake":
             command.add_argument("--out", type=Path, required=True)
             command.add_argument("--steps", type=int, default=4)
-            command.add_argument("--treeline", type=float, default=2550, help="baseline treeline elevation in meters")
-            command.add_argument("--ecology-stats", action="store_true", help="sample canopy pair counts and aspect-conditioned treeline")
             command.add_argument("--road", type=Path, help="2-D .npy road mask (0..1)")
             command.add_argument("--building", type=Path, help="2-D .npy building mask (0..1)")
     try:
@@ -44,12 +42,11 @@ def main(args):
         target = opts.out.resolve()
         if target in {source, *(p.resolve() for p in (opts.road, opts.building) if p)}:
             raise ValueError("output must be separate from all inputs")
-        maps = bake(height, opts.cell, opts.steps, road=road, building=building, treeline=opts.treeline)
+        maps = bake(height, opts.cell, opts.steps, road=road, building=building)
         info = statistics(maps["height"], opts.cell)
         target.parent.mkdir(parents=True, exist_ok=True)
         write_world(target, opts.cell, maps)
-        ecology = ecology_statistics(maps["height"], maps, opts.cell, opts.treeline) if opts.ecology_stats else None
-        return summary("world", "ok", 0, output=str(target), size=len(height), statistics=info, ecology=ecology)
+        return summary("world", "ok", 0, output=str(target), size=len(height), statistics=info)
     except (OSError, ValueError, TypeError) as exc:
         log(str(exc))
         return summary("world", "error", EXIT_ERROR)

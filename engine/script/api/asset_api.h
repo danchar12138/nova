@@ -1,7 +1,7 @@
 #pragma once
 
-// Native file-system and asset API as seen by scripts (see gpu_api.h for the annotation rules). Paths are relative to the
-// project directory; absolute paths must lie inside the sandbox (project directory, engine library, cache). Writes are
+// Native file-system and asset API as seen by scripts (see gpu_api.h for the annotation rules). Paths are relative to
+// the project directory; absolute paths must lie inside the sandbox (project directory and user data). Writes are
 // limited to <project>/.nova/ and <project>/saves/.
 
 #include <cstdint>

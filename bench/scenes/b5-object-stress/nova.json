@@ -1,6 +1,0 @@
-{
-  "name": "b5-object-stress",
-  "entry": "src/main.ts",
-  "window": { "width": 2560, "height": 1440, "title": "B5 object stress" },
-  "bench": { "game_ms_p50": 8 }
-}

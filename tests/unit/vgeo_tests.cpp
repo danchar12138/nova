@@ -17,16 +17,33 @@ namespace {
 float dist(const float* a, const float* b) {
     return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
 }
+
+VgSource testGrid(uint32_t n, uint32_t frequency) {
+    VgSource mesh;
+    const float f = static_cast<float>(frequency);
+    for (uint32_t j = 0; j <= n; ++j) {
+        for (uint32_t i = 0; i <= n; ++i) {
+            const float u = static_cast<float>(i) / static_cast<float>(n),
+                        v = static_cast<float>(j) / static_cast<float>(n);
+            mesh.positions.insert(mesh.positions.end(),
+                                  {2 * u - 1, 0.1f * std::sin(f * u) * std::cos(f * v), 2 * v - 1});
+            mesh.uvs.insert(mesh.uvs.end(), {u, v});
+            if (i < n && j < n) {
+                const uint32_t a = j * (n + 1) + i, b = a + n + 1;
+                mesh.indices.insert(mesh.indices.end(), {a, b, a + 1, a + 1, b, b + 1});
+            }
+        }
+    }
+    return mesh;
+}
 }  // namespace
 
 TEST_CASE("virtual geometry: the cluster DAG is a consistent LOD hierarchy (P8)") {
-    for (const char* kind : {"rock", "knot", "terrain"}) {
-        auto src = makeProceduralMesh(kind, 7, 60000);
-        REQUIRE(src.ok());
-        auto built = buildVgMesh(src.value());
+    for (uint32_t frequency : {1u, 3u, 7u}) {
+        auto built = buildVgMesh(testGrid(174, frequency));
         REQUIRE(built.ok());
         const VgBuiltMesh& m = built.value();
-        CAPTURE(kind);
+        CAPTURE(frequency);
         CHECK(m.mesh.levels >= 4);
         CHECK(m.mesh.triangles >= 50000);
         // One root; every other cluster was consumed by a group whose output includes the cluster's parent.
@@ -69,9 +86,7 @@ TEST_CASE("virtual geometry: containers round-trip through a file") {
     {
         VgWriter w(path, false);
         for (uint32_t s = 0; s < 3; ++s) {
-            auto src = makeProceduralMesh("rock", s, 20000);
-            REQUIRE(src.ok());
-            auto built = buildVgMesh(src.value());
+            auto built = buildVgMesh(testGrid(100, s + 1));
             REQUIRE(built.ok());
             auto idx = w.add(built.takeValue());
             REQUIRE(idx.ok());
@@ -95,9 +110,7 @@ TEST_CASE("virtual geometry: containers round-trip through a file") {
 }
 
 TEST_CASE("virtual geometry: proxy compaction reports each original vertex") {
-    auto generated = makeProceduralMesh("knot", 113, 3000);
-    REQUIRE(generated.ok());
-    VgSource& source = generated.value();
+    auto source = testGrid(40, 3);
     source.normals.resize(source.positions.size());
     for (size_t i = 0; i < source.normals.size(); ++i) source.normals[i] = static_cast<float>(i % 7) / 7.0f;
     for (uint32_t target : {1u, 120u, 10000u}) {
@@ -176,9 +189,7 @@ TEST_CASE("virtual geometry: reject incomplete streams and unrepresentable UV in
 }
 
 TEST_CASE("virtual geometry: optional vertex streams follow the selected vertex at every level") {
-    auto source = makeProceduralMesh("terrain", 27, 16000);
-    REQUIRE(source.ok());
-    auto& mesh = source.value();
+    auto mesh = testGrid(90, 3);
     mesh.attributeMask = kVgUv1 | kVgColor | kVgTangent;
     for (size_t i = 0; i < mesh.positions.size(); i += 3) {
         const float x = mesh.positions[i], z = mesh.positions[i + 2];

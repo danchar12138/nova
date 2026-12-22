@@ -62,8 +62,6 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgBenchResult& out, con
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgBenchResult& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgRayRemap& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgRayRemap& v);
-bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VgRaySource& out, const std::string& what);
-v8::Local<v8::Value> toJs(Ctx& c, const script::api::VgRaySource& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::GeometryBooleanData& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const script::api::GeometryBooleanData& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, script::api::VtBakeResult& out, const std::string& what);

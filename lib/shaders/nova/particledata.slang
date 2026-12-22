@@ -1,6 +1,6 @@
 // nova/particledata: the contract of the GPU particle system (lib/nova/fx/particles.ts). Every stage of a ParticleSystem (emit, update, render
 // splat) is a compute shader that imports this module and declares `ConstantBuffer<ParticleParams> p : register(b0);`. A project can replace any
-// stage with its own shader (ParticleSystem `shaders` option) as long as it keeps this parameter block; see examples/37-particles.
+// stage with its own shader (ParticleSystem `shaders` option) as long as it keeps this parameter block.
 __exported import nova.common;
 __exported import nova.envlight;
 

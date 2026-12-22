@@ -1,6 +1,6 @@
 # render：内置渲染管线（lib/nova/render + lib/shaders/nova）
 
-内置管线完全用公共 API 写成（PLAN D4）：`Renderer` 是一个 TypeScript 类，用 `RenderGraph`、`ComputePipeline`、`GraphicsPipeline` 和纹理搭起来；着色器是 `lib/shaders/nova/*.slang`。`nova lint` 的 `open-pipeline` 规则保证 `lib/nova/render` 不引用 `nova-native`，引擎 C++ 不点名着色器文件。游戏代码能写出同样的管线（示例 16 在内置管线之后加了自己的后处理 pass）。
+内置管线完全用公共 API 写成（PLAN D4）：`Renderer` 是一个 TypeScript 类，用 `RenderGraph`、`ComputePipeline`、`GraphicsPipeline` 和纹理搭起来；着色器是 `lib/shaders/nova/*.slang`。`nova lint` 的 `open-pipeline` 规则保证 `lib/nova/render` 不引用 `nova-native`，引擎 C++ 不点名着色器文件。游戏代码能写出同样的管线。
 
 ## 约定
 
@@ -113,7 +113,7 @@
 
 **bindless UAV 规则**：只通过堆索引使用的资源要有一次"touch"派发（`touch.slang` 管 SRV 状态，`hybrid_touch.slang` 用具名 RW 参数管 UAV 状态），否则 GPU 层不知道它们被用到。
 
-**已知限制**：NRD 路径没有 SIGMA，太阳阴影半影比 RR 路径软；光源网格由原子操作填充，列表顺序每次不同，所以混合模式的两次运行不逐像素一致（示例 32 的黄金图容差 0.09）；ReSTIR 只做直接光，间接光来自 DDGI + 一条漫反射射线；虚拟网格不进光追。
+**已知限制**：NRD 路径没有 SIGMA，太阳阴影半影比 RR 路径软；光源网格由原子操作填充，列表顺序每次不同，所以混合模式的两次运行不逐像素一致；ReSTIR 只做直接光，间接光来自 DDGI + 一条漫反射射线；虚拟网格不进光追。
 
 ## 实时路径追踪（P10，ADR 0013）
 
@@ -128,7 +128,7 @@
 
 **一帧里的位置**：… → resolve → ptaccum → hybrid（降噪）→ ptshow → sky → forward → …
 
-**白炉测试**（`bench/scenes/furnace`）：均匀天空 L = 1 里的白色粗糙/光滑电介质与金属球，能量守恒时和背景一样亮；两种模式在四个球上都等于背景（206/206，容差 ±1）。**已知限制**：二次顶点对发光网格没有 NEE。路径在最大反弹处曾经直接截断（间接光偏暗），Q1 起终止在辐射缓存里（见下一节，ADR 0026）；`renderer.radianceCache.enabled = false` 回到截断。
+**白炉测试**（历史测量 furnace）：均匀天空 L = 1 里的白色粗糙/光滑电介质与金属球，能量守恒时和背景一样亮；两种模式在四个球上都等于背景（206/206，容差 ±1）。**已知限制**：二次顶点对发光网格没有 NEE。路径在最大反弹处曾经直接截断（间接光偏暗），Q1 起终止在辐射缓存里（见下一节，ADR 0026）；`renderer.radianceCache.enabled = false` 回到截断。
 
 
 ## 辐射缓存（Q1，ADR 0026）
@@ -149,7 +149,6 @@
 - **重要性门限**：`reflectionImportance`（接收像素的菲涅尔反射率）× 吞吐量 < 0.1 时不再继续：电介质地板不为镜子的反射付费。光滑镜面命中点（`roughness ≤ 0.15`、金属样）只加自发光，不做阴影射线。玻璃命中点按 `ptSampleDielectric` 在界面反射/折射继续（带吸收，界面不收集光）。降噪的命中距离是有限线段的总长。
 - **穿过金属**（`specchain.slang`：`bsdfIsMetalLike`、`sampleSpecularDirection`）：漫反射 GI 射线命中金属时沿它的镜面瓣继续一条链（≤ 2 段）；辐射缓存的路径遇到金属顶点不插入体素，经镜面瓣通过，回溯用镜面方向反照率，所以缓存里含经金属弹来的光。
 - **pt 与参考**（`ptcore.slang::ptPathEx`）：在光滑表面（alpha ≤ 0.04）的镜面方向反射、玻璃界面事件不消耗 `maxBounces`（每条路径最多 `3 × maxBounces` 个免费步）；预算末端遇到光滑表面多采样一次，镜面继续则免费，否则照旧终止在缓存（`ptCacheTail`）。参考 maxBounces 8 与 30 逐位相同。
-- **度量**：`bench/scenes/q-mirror`（corridor、chrome、glass、gallery，以及 Q11 的 caustic-chrome、caustic-mirror、caustic-glass、caustic-pool），`quality_suite.py --scene mirror`；结果与 1440p GPU 开销见 ADR 0030，焦散见下一节与 ADR 0033。
 
 ### 焦散（Q11，ADR 0033）
 
@@ -189,7 +188,7 @@
 
 ## 虚拟纹理与位移（Q9，ADR 0032）
 
-软件虚拟纹理（`render/vtex.ts`，`lib/shaders/nova/vtex.slang`，`vt_feedback.slang`，`vt_compact.slang`）：材质槽 0–4 的纹理字 `0xC0000000 | id` 表示虚拟纹理，`sampler[slot]` 是该系统页表的堆索引；`surface.slang::sampleSlot`、`forward.slang::sampleSlotPs`、`rtscene.slang::sampleSlot0` 各有一个分支。每帧渲染图里 `vtfeedback`（可见度缓冲之后）和 `vtstream` 两个节点对 `VirtualTextureSystem.all`（`shared` BC7、`normals` BC5、`generated` RGBA8）逐个执行；法线 BC5 只存 RG，着色器用 `kMatNormalRG` 重建 z。`Terrain({ virtualTexture: true })` 的页由 `terrain_vt.slang` 现算（`fx/terrainvt.ts`）。位移在 TS 里烘焙（`scene/displace.ts`），进虚拟几何的簇层级，渲染路径上没有改动。全部选用：没有虚拟纹理的场景不创建系统，不跑这两个节点的工作。设计与限制见 `docs/architecture/vtex.md`。
+软件虚拟纹理（`render/vtex.ts`，`lib/shaders/nova/vtex.slang`，`vt_feedback.slang`，`vt_compact.slang`）：材质槽 0–4 的纹理字 `0xC0000000 | id` 表示虚拟纹理，`sampler[slot]` 是该系统页表的堆索引；`surface.slang::sampleSlot`、`forward.slang::sampleSlotPs`、`rtscene.slang::sampleSlot0` 各有一个分支。每帧渲染图里 `vtfeedback`（可见度缓冲之后）和 `vtstream` 两个节点对 `VirtualTextureSystem.all`（`shared` BC7、`normals` BC5、`generated` RGBA8）逐个执行；法线 BC5 只存 RG，着色器用 `kMatNormalRG` 重建 z。运行时生成的页由项目提供 `VirtualTextureGenerator`。位移在 TS 里烘焙（`scene/displace.ts`），进虚拟几何的簇层级，渲染路径上没有改动。全部选用：没有虚拟纹理的场景不创建系统，不跑这两个节点的工作。设计与限制见 `docs/architecture/vtex.md`。
 
 ## 完整 OpenPBR 与材质（P11，ADR 0014）
 
@@ -203,15 +202,14 @@
 | 皮肤（光栅） | `lighting.slang` | 次表面的包裹漫反射，宽度随 `subsurfaceRadius`；皮肤有第二个更光滑的镜面瓣（涂层）。 |
 | MaterialX 导入 | `assets/materialx.ts` | `MaterialXLoader.load/parse` → `OpenPBRMaterial`：open_pbr_surface、standard_surface、gltf_pbr、UsdPreviewSurface，常量、image/tiledimage、normalmap、multiply；节点图里的噪声和数学节点跳过并给警告（**不生成 Slang**，ADR 0014）。 |
 | 分层与混合 | `scene/layered.ts` | `mixMaterials(a, b, t, { map })`、`layerMaterials(base, [{ material, coverage }])`：在参数上插值，结果是一个 OpenPBRMaterial（四种模式都能渲染）。 |
-| CPU 参考 | `tools/nova_tools/openpbr_ref.py` | B8 用：均匀天空 L = 1 下的球 + 可选太阳；天空项用方向反照率表，太阳项闭式，玻璃用解析的折射树；与参考路径追踪器比较（`flip_compare`）。 |
 
-**B8**（`bench/scenes/b8-materials`）：九个球（漫反射、电介质、金属、各向异性、清漆、绒面、薄膜、透射、次表面），`nova.json` 的 `render` 里 `material` 选序号、`mtlx` 指向目录（每个材质一个 `.mtlx`）。**变形网格的 BLAS**：只有这一帧被蒙皮的网格才 refit（`GpuGeometry.skinStamp`），`SkinnedMesh.updateInterval` 让远处的群众隔帧蒙皮。
+**B8**（历史测量 b8-materials）：九个球（漫反射、电介质、金属、各向异性、清漆、绒面、薄膜、透射、次表面），`nova.json` 的 `render` 里 `material` 选序号、`mtlx` 指向目录（每个材质一个 `.mtlx`）。**变形网格的 BLAS**：只有这一帧被蒙皮的网格才 refit（`GpuGeometry.skinStamp`），`SkinnedMesh.updateInterval` 让远处的群众隔帧蒙皮。
 
 P12 的环境与特效（粒子、云、天气、海洋、地形、植被、气体、破坏）是 `renderer.effects` 里的屏幕空间效果和场景对象，见 [environment.md](environment.md)。
 
 ## 分簇灯光、前向运动向量与自定义材质（ADR 0023）
 
-**分簇灯光**（`lights.ts`、`lightcull.slang`、`lightgrid.slang`、`lighting.slang`）：光栅和混合模式里 resolve 与 forward 的局部灯循环原来对每个像素遍历全部灯。现在 `lightcull` pass 把视锥切成 32 像素的屏幕块 × 32 个指数深度片（近平面到 `max(64×near, min(far, 250))` m，最后一片到无穷），每个簇按灯的编号升序列出射程够得着它的灯（无射程的方向光/矩形光/`range=0` 的灯进每个簇）；像素按自己的簇读列表，丢掉的灯贡献恰好为零，所以**结果与逐灯循环逐位相同**（B9 场景关闭/开启的 FLIP 均值 0.0、最大 0.0；示例 13、05、14、09、30、32 强制分簇后黄金图 FLIP 不变）。设置：`renderer.lightCulling = "auto" | "clustered" | "off"`（参数 `render.lightCulling`，nova.json `render.lightCulling`），`auto` 在灯数 ≥ `lightCullingMinLights`（16）时开启；正交相机或超过 16384 盏灯用普通循环。列表放不下的簇（容量约 `簇数×24` 条，至少 26 万条）标记为“用全部灯”，仍然正确只是慢。资源经 `EnvData.lightGrid`（槽 25）传递。**测量（RTX 5070 Ti Laptop，2560x1440，`bench/scenes/b9-clustered-lights`，4 m 射程的点灯）**：500 灯 GPU 32.7 → 6.9 ms，1500 灯 82.0 → 8.1 ms（resolve 79.1 → 4.9，lightcull 0.24），2000 灯 116.2 → 8.5 ms（lightcull 0.34）。光追阴影的局部灯不再有 8 盏上限（见阴影一行与「无上限的带阴影灯」）；**聚光灯按锥体分簇**（`lightcull` 用簇包围球对灯的锥体做保守测试，结果仍与逐灯循环相同）；雾注入、ReSTIR、光追命中点的着色仍遍历全部灯（命中点的直接光 `directLight` 在灯数 > 8 时用 8 个均匀候选的重采样重要性抽样选一盏，参考追踪器共用同一份代码）。
+**分簇灯光**（`lights.ts`、`lightcull.slang`、`lightgrid.slang`、`lighting.slang`）：光栅和混合模式里 resolve 与 forward 的局部灯循环原来对每个像素遍历全部灯。现在 `lightcull` pass 把视锥切成 32 像素的屏幕块 × 32 个指数深度片（近平面到 `max(64×near, min(far, 250))` m，最后一片到无穷），每个簇按灯的编号升序列出射程够得着它的灯（无射程的方向光/矩形光/`range=0` 的灯进每个簇）；像素按自己的簇读列表，丢掉的灯贡献恰好为零，所以**结果与逐灯循环逐位相同**（B9 场景关闭/开启的 FLIP 均值 0.0、最大 0.0；示例 13、05、14、09、30、32 强制分簇后黄金图 FLIP 不变）。设置：`renderer.lightCulling = "auto" | "clustered" | "off"`（参数 `render.lightCulling`，nova.json `render.lightCulling`），`auto` 在灯数 ≥ `lightCullingMinLights`（16）时开启；正交相机或超过 16384 盏灯用普通循环。列表放不下的簇（容量约 `簇数×24` 条，至少 26 万条）标记为“用全部灯”，仍然正确只是慢。资源经 `EnvData.lightGrid`（槽 25）传递。**测量（RTX 5070 Ti Laptop，2560x1440，历史测量 b9-clustered-lights，4 m 射程的点灯）**：500 灯 GPU 32.7 → 6.9 ms，1500 灯 82.0 → 8.1 ms（resolve 79.1 → 4.9，lightcull 0.24），2000 灯 116.2 → 8.5 ms（lightcull 0.34）。光追阴影的局部灯不再有 8 盏上限（见阴影一行与「无上限的带阴影灯」）；**聚光灯按锥体分簇**（`lightcull` 用簇包围球对灯的锥体做保守测试，结果仍与逐灯循环相同）；雾注入、ReSTIR、光追命中点的着色仍遍历全部灯（命中点的直接光 `directLight` 在灯数 > 8 时用 8 个均匀候选的重采样重要性抽样选一盏，参考追踪器共用同一份代码）。
 
 **前向物体的运动向量**：`forward.slang` 的 `forwardPixel` 在 `kMotionFlag` 下只输出运动（uv 单位）和权重；渲染器在颜色绘制之后，按同样的顺序用 rg16float 的运动目标（alpha 混合，深度只测不写）再画一遍。权重 = `smoothstep(0.4, 0.6, 不透明度 × (1 − transmission))`：表面占像素亮度超过一半的地方接管运动向量，否则保留背后不透明物体的（混合两个向量对两边都不对，取占优者再让 TAA/DLSS 夹取）。`SlangMaterial` 不用改写，因为同一个 `psMain` 在另一条管线里换了输出。折射玻璃（transmission 1）不写运动，保留背景的。**验证**：TAA 下移动的半透明板，运动缓冲只在板的范围内非零（703..937 × 255..467，约 5 万像素），画面条纹清晰；DLSS 下没有在窗口里验证。Streamline 2.14.16 的 `sl_core_types.h` 有 `kBufferTypeTransparencyHint`、`kBufferTypeBiasCurrentColorHint` 等标记，但 `sl_dlss.h` 没有说明超分是否使用，当前 `streamline.cpp` 也不传，所以没有走提示路线（与 ADR 0021 一致）。
 

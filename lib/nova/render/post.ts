@@ -2,7 +2,7 @@
 // stacks: `renderer.effects` runs on the HDR scene at render resolution before anti-aliasing and upscaling (fog, aerial perspective,
 // refraction), `renderer.post` runs on the anti-aliased HDR image at output resolution before tone mapping (bloom, depth of field,
 // motion blur, lens effects, grading). Effects can be added, removed, replaced and reordered through the stack; user code can write its own
-// by extending PostEffect with the public API only (see examples/16-custom-pass).
+// by extending PostEffect with the public API only.
 import {
     GpuBuffer, GpuTexture, TextureUsage, copyTexture, createComputePipeline, createTexture, type ComputePipeline, type GpuAccelStruct, type GpuSampler,
 } from "../gpu";

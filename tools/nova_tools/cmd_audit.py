@@ -7,7 +7,7 @@ Every file of a package (the folder `nova package` made) is assigned to a class:
              and the binary archive itself is kept in the repository (third_party/vendor, ADR 0019);
   closed     closed source: only what PLAN section 10.3 lists (DLSS models, platform layer: D3D12 Agility SDK, DirectStorage);
   data       the game's own data (data/game.pak) and the license notice.
-A file that fits no class fails the audit. The report is Markdown (docs/acceptance/P15-audit.md by default); the last stdout line is the JSON summary.
+A file that fits no class fails the audit. The report is Markdown (build/audit.md by default); the last stdout line is the JSON summary.
 """
 import fnmatch
 import json
@@ -114,6 +114,6 @@ def main(args):
     if not package or not Path(package).is_dir():
         log("usage: nova audit --package <package folder> [--out FILE]")
         return summary("audit", "usage-error", EXIT_USAGE)
-    result = audit(package, out or REPO / "docs" / "acceptance" / "P15-audit.md")
+    result = audit(package, out or REPO / "build" / "audit.md")
     ok = not result["unclassified"] and not result["empty_submodules"] and not result["forbidden"]
     return summary("audit", "ok" if ok else "failed", 0 if ok else EXIT_ERROR, **result)

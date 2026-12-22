@@ -35,7 +35,7 @@
 | `NV-TEST-0001` | Test failed | A nova/test assertion failed; the report names the test, the expectation and the TS line. |
 | `NV-TEST-0002` | Golden image differs from the reference | The FLIP score is above the limit. Open the heat map written next to the screenshot; if the change is intended, rerun with --update-golden. |
 | `NV-ASSET-0001` | Asset import failed | The source file could not be parsed or references missing data. The message names the file and the glTF element; fix the file or re-export it. |
-| `NV-ASSET-0002` | File access outside the project sandbox | Scripts may read the project directory, the engine library and the cache, and write under the project's .nova/ or saves/ directories. Use a path inside those. |
+| `NV-ASSET-0002` | File access outside the project sandbox | Scripts may read the project directory and user data, and write under the project's .nova/ or saves/ directories. Use a path inside those. |
 | `NV-ASSET-0003` | Baked asset is invalid or from another version | Delete the .nova/cache directory (it is rebuilt automatically) or run `nova cook` again. |
 | `NV-ASSET-0004` | Asset validation warning | The model has a likely authoring problem (scale, PBR values, missing textures). The report in .nova/cache lists each finding; fix the source or add an override in the .meta.json file. |
 | `NV-UPSCALE-0001` | Streamline could not be initialised or a feature is unavailable | Run `nova doctor` to see which Streamline features this GPU and driver support (DLSS needs an RTX GPU, frame generation needs hardware-accelerated GPU scheduling). Explicit feature requests fail rather than switching backends. |

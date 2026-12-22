@@ -1,7 +1,7 @@
 """nova ctl: control a running game (PLAN section 8.3).
 
     nova ctl [--project <dir>] <method> [key=value ...]
-    nova ctl --project examples/04-ctl-closed-loop eval code="obj.x = 400"
+    nova ctl --project <project> eval code="obj.x = 400"
     nova ctl time.step frames=10
     nova ctl set render.mode=pt render.debug=normal     (shorthand for param.set; `nova ctl param.list` shows the names)
     nova ctl list

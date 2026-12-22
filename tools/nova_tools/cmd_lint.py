@@ -92,13 +92,48 @@ def check_hygiene(root, findings):
 
 
 def check_content_boundary(root, findings):
-    """Keep the runtime and starter distribution free of bundled image content."""
-    from .test_data import SUFFIXES as suffixes
-    for name in ("engine", "lib", "templates"):
-        base = root / name
-        for path in sorted(base.rglob("*")) if base.exists() else []:
-            if path.is_file() and path.suffix.lower() in suffixes and not {".nova", "node_modules", "__pycache__"}.intersection(path.relative_to(base).parts):
-                findings.append(("base-content", f"{path.relative_to(root).as_posix()}: bundled images are outside the base engine contract; use project-selected or generated resources"))
+    """ADR 0165: enforce structure here; semantic review still applies to code and instructions."""
+    def reject(item):
+        findings.append(("base-content", item))
+
+    for rel in ("examples", "demos", "bench", "templates", "docs/look", "tests/fixtures", "tests/data/manifest.json",
+                "tools/nova_tools/test_data.py", "tools/nova_tools/openpbr_ref.py", "tools/nova_tools/cmd_lookbench.py", "tools/gen_test_character.py", "tools/asset_gen/grammar_generator.py"):
+        if (root / rel).exists() or (root / rel).is_symlink():
+            reject(f"{rel}: retired content or restoration path")
+    # Test vectors are individually reviewed; a new source asset requires an explicit decision.
+    vectors = {"tests/projects/lib-tests/" + name for name in ("tone48k.ogg", "assets/ext-textures.gltf", "assets/transmission.gltf")}
+    media = set(".png .tga .jpg .jpeg .gif .bmp .webp .exr .dds .hdr .ktx .ktx2 .svg .glb .gltf .fbx .obj .blend .nwm .nvg .nvt .ogg .flac .wav .mp3 .mp4 .mov .webm .zip .pak".split())
+    allowed = {name for names in BINARY_ROWS.values() for name in names}
+    archives = {f"third_party/vendor/{name}.zip" for name in allowed if name != "streamline"}
+    archives.update({"third_party/vendor/streamline.zip.part000", "third_party/vendor/streamline.zip.part001"})
+    for path in repo_files(root):
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith("third_party/vendor/"):
+            if rel not in archives:
+                reject(f"{rel}: unlisted dependency archive")
+        elif path.suffix.lower() in media and rel not in vectors:
+            reject(f"{rel}: project media does not belong in the engine")
+    manifest = root / "third_party/downloads.json"
+    if manifest.is_file():
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        names = [entry.get("name") for entry in data["downloads"]]
+        if set(data) - {"downloads", "_comment"} or set(names) != allowed or len(names) != len(allowed):
+            reject("third_party/downloads.json: only pinned toolchain/runtime dependencies are allowed")
+    allowed_suffixes = CPP_SUFFIXES | {".ts", ".js", ".slang", ".hlsl", ".txt", ".md", ".json", ".manifest", ".def"}
+    retired = re.compile(r"\b(densityLayer|procBricks|procWear|createHumanoid|createCape|createSkyTexture|createIrisTexture|createEyeballGeometry|createTearMeniscus|wearMask|synthPresets|vgBakeProcedural|vgRaySource|vgProxyMesh|vtProceduralImage|residentMaterial|makeProceduralMesh|generateProceduralMaterial)\b")
+    external = re.compile(r'''(?:from\s*|import\s*\(?\s*|require\s*\(\s*|#include\s*)["'<](?:\.\.?/)*(?:examples|demos|bench|templates|tests|tools)/''')
+    for folder in ("engine", "lib", "types"):
+        for path in (root / folder).rglob("*"):
+            rel = path.relative_to(root).as_posix()
+            if path.is_symlink() or path.resolve() != path.absolute():
+                reject(f"{rel}: linked runtime input")
+            elif path.is_file() and path.name != ".gitkeep":
+                if path.suffix.lower() not in allowed_suffixes or path.name == "nova.json":
+                    reject(f"{rel}: runtime accepts source and configuration, not project content")
+                    continue
+                text = path.read_text(encoding="utf-8", errors="replace")
+                if "\0" in text or retired.search(text) or external.search(text):
+                    reject(f"{rel}: embedded data, retired generator or dependency on non-runtime sources")
 
 
 def check_typescript(root, skipped):
@@ -129,7 +164,7 @@ def check_bindings(root):
 
 # Files that may use the private host interface: the public API modules wrap it, the render library never does (PLAN D4, P4-6).
 PIPELINE_DIRS = ("lib/nova/render/", "lib/shaders/nova/")
-SHADER_HOMES = ("lib/shaders/", "examples/", "tests/", "third_party/", "build/")
+SHADER_HOMES = ("lib/shaders/", "tests/", "third_party/", "build/")
 
 
 def check_open_pipeline(root, findings):
@@ -143,10 +178,7 @@ def check_open_pipeline(root, findings):
             if re.search(r"from\s+[\"']nova-native[\"']", path.read_text(encoding="utf-8", errors="replace")):
                 findings.append(("open-pipeline", f"{rel} imports nova-native; render code must use the public API only"))
         if path.suffix in (".slang", ".hlsl") and not rel.startswith(SHADER_HOMES):
-            project = re.match(r"^(bench/scenes/[^/]+|demos/[^/]+)/shaders/", rel)
-            if project and (root / project[1] / "nova.json").is_file():
-                continue
-            findings.append(("open-pipeline", f"{rel}: shaders belong in lib/shaders (engine), the project's shaders/ or an example"))
+            findings.append(("open-pipeline", f"{rel}: shaders belong in lib/shaders (engine), or technical tests"))
         if rel.startswith("engine/") and path.suffix in CPP_SUFFIXES and not rel.startswith(("engine/gpu/", "engine/script/")):
             if re.search(r'"[\w/]+\.slang"', path.read_text(encoding="utf-8", errors="replace")):
                 findings.append(("open-pipeline", f"{rel} names a shader file; render passes are written in lib/nova/render, not in C++"))
@@ -214,6 +246,7 @@ def lint(root=None, report=None, **options):
     root = root or REPO
     cpp = check_cpp(root, report if report is not None else {}, **options)
     if options.get("staged"):
+        check_content_boundary(root, cpp)  # working tree; acceptance checks a clean snapshot
         return cpp, []
     findings, skipped = [], []
     layers = load_modules(root)

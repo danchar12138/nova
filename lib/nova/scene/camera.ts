@@ -3,7 +3,9 @@
 import { Matrix4, Vector3 } from "../math";
 import { Object3D } from "./object3d";
 
-/** Base class of cameras. A camera looks down its local -Z axis. */
+/** Base class of cameras. A camera looks down its local -Z axis.
+ * @example const camera: Camera = new PerspectiveCamera();
+ */
 export class Camera extends Object3D {
     readonly isCamera = true;
     /** World -> view. Valid after `updateMatrixWorld()`. */

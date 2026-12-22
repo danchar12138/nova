@@ -9,8 +9,8 @@
 只想定位操作问题时，给 `record` 加 `probe=起始:结束:步长`，帧号从 1 开始，区间含两端，结束不超过 `frames`，保持默认 `fps=60`。例如在仓库根目录：
 
 ```
-nova job examples/24-third-person jump-1 record frames=200 input=replays/walk-jump-attack.json audio-checks=tests/action-levels.json probe=70:190:10
-nova job examples/24-third-person jump-1 wait 30
+nova job D:/work/mygame probe-1 record frames=200 input=replays/probe.json audio=1 probe=70:190:10
+nova job D:/work/mygame probe-1 wait 30
 ```
 
 - **执行 200 步，只存 13 张图**。在任务目录 `record` 里看 `contact.png` 和原帧号 `frame-0070.png` 至 `frame-0190.png`；不编码 MP4，`video` 为空。`frames` 是模拟步数，`captured_frames` 是截图数，`probe.last` 是实际最后一张的帧号。项目画质、操作断言和可选的离线混音不抽样。示例的音量条件只针对这个回放，不是通用标准。
@@ -38,7 +38,7 @@ nova job D:/work/mygame clip-1 wait 30
 
 音量条件支持 `minRms`、`maxRms`、`maxPeak`。录制完成但操作断言失败、回放未播完或音量越界，退出 2；播放器可跳到失败的操作帧或每条音频检查的首次失败帧。先检查 `replay.complete`、`replay.results` 以及 `audio.failed`。编码失败退出 1，保留已经生成的 PNG 和混音。只录片段时应提供对应片段的回放。
 
-MP4 由图像序列编码，不带音轨。使用 `AudioSystem` 的项目可在确定性、无输出设备的测试副本中，在每次 `audio.update()` 后读取一次混音。以 48 kHz、每秒 60 步为例，每步读取 800 个立体声采样帧。读取会推进混音，已有读取逻辑时复用同一缓冲。以下片段用于项目已有的 `audio` 实例，完整测试见 [音频示例](../../examples/23-audio/tests/audio.test.ts)。
+MP4 由图像序列编码，不带音轨。使用 `AudioSystem` 的项目可在确定性、无输出设备的测试副本中，在每次 `audio.update()` 后读取一次混音。以 48 kHz、每秒 60 步为例，每步读取 800 个立体声采样帧。读取会推进混音，已有读取逻辑时复用同一缓冲。以下片段用于项目已有的 `audio` 实例。
 
 ```ts
 const samples = audio.render(audio.sampleRate / 60);
@@ -84,13 +84,13 @@ nova record D:/work/mygame frames=120 fps=30
    ```
    <游戏>.exe input=replays/showcase.json seed=1 frames=600
    ```
-   把回放放在 exe 旁的 `replays\` 也行（`demos/hero-combat/README.md` 记录了这样跑 1500 帧、断言全过）。本文未重新打包验证这一步（见 [package-and-release.md](package-and-release.md)）。
+   把回放放在 exe 旁的 `replays\` 也行。本文未重新打包验证这一步（见 [package-and-release.md](package-and-release.md)）。
 
 ## 怎么确认成功
 
 - 摘要 `{"nova":"record","result":"ok","frames":N,"dir":...,"contact":...,"video":".../video.mp4"}`，`video` 非空。
 - `ls .nova/record` 有 N 张 `frame-*.png`、`contact.png`、`video.mp4`。
-- `nova_mp4.exe --verify .nova/record/video.mp4` 返回 `"result":"ok"` 且 `frames` = N（实测：3d 模板 12 帧、`examples/04-ctl-closed-loop`（带回放，fps=30）120 帧，时长 3.967 s）。
+- `nova_mp4.exe --verify .nova/record/video.mp4` 返回 `"result":"ok"` 且 `frames` = N。
 - 确定性：同一命令跑两次，`nova run ... seed=1` 摘要里的 `state_hash` 相同（登记了 `registerState` 才有意义）。
 
 ## 失败时看哪里
@@ -112,6 +112,5 @@ nova record D:/work/mygame frames=120 fps=30
 
 - [docs/architecture/ctl.md](../architecture/ctl.md)（回放格式、`shots=`、`nova record`）、[input.md](../architecture/input.md)（事件、手柄进回放）、[package.md](../architecture/package.md)（打包版命令行与回放）
 - [docs/decisions/0006-ctl-time-and-golden-design.md](../decisions/0006-ctl-time-and-golden-design.md)、[0019-post-1.0-fixes.md](../decisions/0019-post-1.0-fixes.md)（mp4 的来历）
-- 示例：`examples/04-ctl-closed-loop/replays/move-right.json`、`tests/fixtures/templates/third-person/replays/walk-jump-attack.json`、`demos/hero-combat/replays/showcase.json`
 - 同目录：[screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md)、[new-project-and-iterate.md](new-project-and-iterate.md)
 - 第三方：[sdl3](../third-party/sdl3.md)、[small-libs](../third-party/small-libs.md)

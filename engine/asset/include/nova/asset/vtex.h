@@ -95,11 +95,4 @@ struct VtBakeTexture {
 /// Bakes the textures into one container (written to `path.tmp`, then renamed). `quality` is the BC7 encoder quality (0..2).
 Result<void> bakeVtContainer(const std::filesystem::path& path, std::vector<VtBakeTexture> textures, int quality);
 
-/// Procedural tileable PBR material of the given kind ("stone", "brick", "wood", "metal", "moss", "sand", "tile", "lava", "snow"): base colour (sRGB),
-/// tangent-space normal and ORM (r occlusion, g roughness, b metalness), each width x height RGBA8. The same (kind, seed, size) always gives the same pixels.
-struct ProceduralMaterial {
-    std::vector<uint8_t> color, normal, orm;
-};
-Result<ProceduralMaterial> generateProceduralMaterial(const std::string& kind, uint32_t seed, uint32_t width, uint32_t height);
-
 }  // namespace nova::asset

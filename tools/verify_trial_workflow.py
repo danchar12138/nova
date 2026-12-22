@@ -67,7 +67,7 @@ def verify(output):
             project = Path(tmp).resolve() / "project"
             instantiate("blank", project)
             config = json.loads((project / "nova.json").read_bytes())
-            config["window"].update(width=64, height=64)
+            config["window"] = dict(width=64, height=64)
             (project / "nova.json").write_bytes(json.dumps(config).encode("utf8"))
             (project / "brief.json").write_bytes(json.dumps(compile_task("Activate once when W is released, not when pressed.")).encode("utf8"))
             (project / "src/main.ts").write_bytes(b'\n'.join([

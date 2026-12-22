@@ -38,7 +38,9 @@ function checksum(text: string): string {
     return h.toString(16).padStart(8, "0");
 }
 
-/** Save slots on disk (JSON with a version number and checksum); old versions are migrated on load. */
+/** Save slots on disk (JSON with a version number and checksum); old versions are migrated on load.
+ * @example const saves = new SaveGames();
+ */
 export class SaveGames {
     private readonly version: number;
     private readonly migrations: Record<number, (data: any) => any>;

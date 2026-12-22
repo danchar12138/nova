@@ -1,5 +1,7 @@
 # ADR 0020：任务向指南、第三方组件速查与缺口登记
 
+> 历史版本记录。作品、旧工具和资源入口已撤销；现行边界见 [ADR 0165](0165-creation-boundary.md)。
+
 状态：已决定（AI 作为项目开发者，ADR 0001/0004）。
 
 ## 背景
@@ -16,7 +18,7 @@ v1.0.1 把 V8、Streamline、FidelityFX、Slang、DXC、Agility SDK、DirectStor
 
 ## 写文档时发现并改正的不一致
 
-- AGENTS.md、`docs/architecture/vgeo.md` 写"虚拟网格不进光追"，实际上光追模式经 `rayProxy()` 看到粗代理；`app.md` 写阶段选项会被拒绝、`nova.json` 只解析少数键、运行摘要的脚本字段，都与代码不符；`core.md` 对 Tracy 打点的描述过满；AGENTS.md 与 `templates/AGENTS.md` 写 `nova check` 退出码 2，实际是 1。均已按代码改正。
+- AGENTS.md、`docs/architecture/vgeo.md` 写"虚拟网格不进光追"，实际上光追模式经 `rayProxy()` 看到粗代理；`app.md` 写阶段选项会被拒绝、`nova.json` 只解析少数键、运行摘要的脚本字段，都与代码不符；`core.md` 对 Tracy 打点的描述过满；AGENTS.md 与 旧用例 AGENTS.md 写 `nova check` 退出码 2，实际是 1。均已按代码改正。
 - ADR 0009 第 5 条写"UI 文字输入没有接到界面"：事件链其实已接好，但全仓没有调用 `SDL_StartTextInput`，SDL3 默认不发文本事件，所以真实窗口里仍然收不到文字。这是缺口登记里的开放项。
 - Tracy 只有 6 处 `NOVA_ZONE`，没有 `FrameMark`，抓取看不到帧边界。
 - DirectStorage 的许可在 VERSIONS.md（微软可再分发）和 downloads.json（MIT）里写法不一致，公开发布前一并核对。

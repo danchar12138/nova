@@ -20,7 +20,9 @@ export type Rgba = readonly [number, number, number, number];
 
 const floatsPerLine = 12;
 
-/** Collects debug lines and draws them with a compute shader. Call dispose() when done. */
+/** Collects debug lines and draws them with a compute shader. Call dispose() when done.
+ * @example const draw = new DebugDraw({ maxLines: 32 });
+ */
 export class DebugDraw {
     private readonly data: Float32Array;
     private readonly buffer: GpuBuffer;

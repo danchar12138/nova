@@ -1,7 +1,0 @@
-{
-  "name": "v5-forest",
-  "entry": "src/main.ts",
-  "window": {"width": 2560, "height": 1440, "title": "V5 GPU forest"},
-  "render": {"mode": "raster", "upscaler": "off"},
-  "bench": {"gpu_ms_p95": 16.6}
-}

@@ -9,7 +9,6 @@ from pathlib import Path
 from .common import CONFIGS, EXIT_ENV, EXIT_ERROR, EXIT_USAGE, log, summary
 from .engine_run import exe_path, run_engine
 
-ROLES = {"hero", "establishing", "eye-level", "detail", "backlit", "alternate-light"}
 DIAGNOSTICS = {"normal", "roughness", "ao", "instance", "albedo", "look-depth-ao", "look-instance", "look-material"}
 
 
@@ -31,27 +30,23 @@ def read_plan(path):
 
 
 def validate_plan(plan):
-    if not isinstance(plan, dict) or type(plan.get("version")) is not int or plan["version"] not in (1, 2) or not isinstance(plan.get("shots"), list):
-        raise UsageError("expected a version 1 or 2 shot plan with a shots array")
-    standard = plan["version"] == 1
+    if not isinstance(plan, dict) or type(plan.get("version")) is not int or plan["version"] != 2 or not isinstance(plan.get("shots"), list):
+        raise UsageError("expected a version 2 shot plan with a shots array")
     shots = plan["shots"]
-    seen, roles = set(), set()
+    seen = set()
     for shot in shots:
         if not isinstance(shot, dict):
             raise UsageError("each shot must be an object")
         name, view, role = (shot.get(k) for k in ("id", "view", "role"))
         if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", name) or name in seen:
             raise UsageError(f"invalid or duplicate shot id: {name!r}")
-        if not isinstance(view, str) or not view.strip() or not isinstance(role, str) or not role.strip() or (standard and role not in ROLES):
-            raise UsageError(f"{name}: expected a project view name and " + (f"one of {', '.join(sorted(ROLES))}" if standard else "a nonempty project-defined role"))
+        if not isinstance(view, str) or not view.strip() or not isinstance(role, str) or not role.strip():
+            raise UsageError(f"{name}: expected a project view name and a nonempty project-defined role")
         if type(shot.get("frame", 30)) is not int or not 1 <= shot.get("frame", 30) <= 100000:
             raise UsageError(f"{name}: frame must be an integer in 1..100000")
         seen.add(name)
-        roles.add(role)
     if not shots:
         raise UsageError("shot plan needs at least one authored view")
-    if standard and (roles != ROLES or sum(s["role"] == "hero" for s in shots) < 2):
-        raise UsageError("shot plan needs two hero shots and all five other standard roles")
     return shots
 
 

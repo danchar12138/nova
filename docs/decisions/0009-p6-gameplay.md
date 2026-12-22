@@ -1,10 +1,12 @@
 # ADR 0009：P6 玩法系统的实现选择与偏离
 
+> 历史版本记录。作品、旧工具和资源入口已撤销；现行边界见 [ADR 0165](0165-creation-boundary.md)。
+
 状态：已决定（AI 作为项目开发者，ADR 0001/0004）。
 
 ## 背景
 
-PLAN §12.9 的 P6 要求物理（Jolt）、导航（Recast/Detour）、动画（ozz-animation）、音频（miniaudio + Steam Audio）、UI（RmlUi + FreeType + msdfgen + HarfBuzz）、存档、批量模拟、四个模板和 B5 性能。冻结的计划正文不改；与计划字面不同的实现选择都记录在这里，验收报告（`docs/acceptance/P06-notes.md`）逐条引用。
+PLAN §12.9 的 P6 要求物理（Jolt）、导航（Recast/Detour）、动画（ozz-animation）、音频（miniaudio + Steam Audio）、UI（RmlUi + FreeType + msdfgen + HarfBuzz）、存档、批量模拟、四个模板和 B5 性能。冻结的计划正文不改；与计划字面不同的实现选择都记录在这里，验收报告（历史记录 P06-notes.md）逐条引用。
 
 ## 与计划字面不同的地方
 

@@ -11,7 +11,7 @@
 
 ## 它在 nova 里做什么
 
-只做 **FSR 3.1 超分**（同分辨率的 `quality=dlaa` 也走这里，比例 1.0）。**不做 FSR 帧生成**（ADR 0008 第 4 条，需要自己的交换链代理和一块非 NVIDIA 显卡来验证）。用途：显式要求 `upscaler=fsr`。FSR 路径不需要 Streamline；在 NVIDIA 卡上它也能跑，黄金图 `examples/05-pbr-spheres/golden/fsr.png` 就是在 N 卡上生成的。真实的非 NVIDIA 硬件上的运行验证是"待设备"（`docs/acceptance/P05-notes.md`，P5-6），所以 AMD/Intel 显卡上的行为**未验证**。
+只做 **FSR 3.1 超分**（同分辨率的 `quality=dlaa` 也走这里，比例 1.0）。**不做 FSR 帧生成**（ADR 0008 第 4 条，需要自己的交换链代理和一块非 NVIDIA 显卡来验证）。用途：显式要求 `upscaler=fsr`。FSR 路径不需要 Streamline；在 NVIDIA 卡上它也能跑。真实的非 NVIDIA 硬件上的运行验证是"待设备"，所以 AMD/Intel 显卡上的行为**未验证**。
 
 ## 引擎怎么接它
 
@@ -73,5 +73,5 @@
 1. 换提交：改 `downloads.json` 的 `fidelityfx` 条目（每个文件 URL 里的提交哈希、sha256、`vendor_sha256`），`nova fetch --vendor` 重打 `fidelityfx.zip`；`COMMIT` 文件应与新提交一致；改 `VERSIONS.md` 该行的版本列（写成 `提交 <40 位哈希>`，lint 取其中的哈希去 `downloads.json` 里找）；写 ADR。
 2. 对比 `ffx_upscale.h` 中 `ffxCreateContextDescUpscale`/`ffxDispatchDescUpscale` 的字段、`FfxApiCreateContextUpscaleFlags` 位、`FFX_UPSCALER_VERSION_*`；对比 `ffx_api.h` 的返回码；`fsr.cpp` 必须零警告编译（`/W4 /WX`）。
 3. 对比 `ffxQueryDescUpscaleGetUpscaleRatioFromQualityMode` 的比例与 `Fsr::ratio`/`FSR_SCALE` 是否仍一致（AMD 改过比例才需要动）。
-4. 跑 `nova accept P5`（`upscaler=fsr` 黄金图 `examples/05-pbr-spheres/golden/fsr.png`，FLIP 阈值内）；如果画面有意变化，用 `nova test --update-golden` 更新并在 ADR 里说明。
+4. 跑 项目专项回归（`upscaler=fsr` 黄金图 项目专项输入，FLIP 阈值内）；如果画面有意变化，用 `nova test <项目> --update-golden` 更新并在 ADR 里说明。
 5. 同步本文：开头的 `version=`、"版本"、"本文依据"；有了非 NVIDIA 设备就把"未验证"改成事实。

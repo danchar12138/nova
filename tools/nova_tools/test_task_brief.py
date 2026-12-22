@@ -16,7 +16,7 @@ from . import cmd_brief, cmd_look, cmd_new, cmd_shots
 from .cmd_new import instantiate
 from .cmd_review import Review
 from .cmd_shots import UsageError, validate_plan
-from .look_brief import compile_brief, validate
+from .task_brief import compile_task as compile_brief, validate_task as validate
 from .visual_review import brief_findings
 
 
@@ -47,7 +47,7 @@ class TaskBriefTests(unittest.TestCase):
 
     def test_arbitrary_requests_preserved_without_catalog(self):
         for request in ("A playable impossible four-dimensional orchestra", "可自由驾驶的轨道空间站", "森林游戏"):
-            with self.subTest(request=request), patch("nova_tools.look_brief.catalog", side_effect=AssertionError("domain catalog must be opt-in")):
+            with self.subTest(request=request):
                 brief = compile_brief(request)
                 self.assertEqual(validate(brief), [])
                 self.assertEqual(brief["request"], request)
@@ -58,22 +58,9 @@ class TaskBriefTests(unittest.TestCase):
                     self.assertNotIn(key, brief)
                 self.assertEqual(brief["performance"], {})
 
-    def test_explicit_guidance_retains_legacy_validation(self):
-        brief = compile_brief("a forest", guidance="domains")
-        self.assertEqual(brief["version"], 1)
-        self.assertEqual(validate(brief), [])
-        brief["shots"] = brief["shots"][:1]
-        self.assertTrue(validate(brief))
-
-    def test_explicit_domain_is_opt_in(self):
-        brief = compile_brief("an orbital habitat", ["indoor"])
-        self.assertEqual(brief["version"], 1)
-        self.assertEqual(brief["domains"], ["indoor"])
-        self.assertEqual(validate(brief), [])
-
-    def test_guided_unknown_domain_still_rejected(self):
-        with self.assertRaises(UsageError):
-            compile_brief("a quantum orchestra", guidance="domains")
+    def test_removed_guidance_has_no_fallback(self):
+        for flag in ("--domain", "--guidance"):
+            self.assertEqual(invoke(cmd_brief, ".", "request", flag, "domains")[0], 5)
 
     def test_model_assumptions_do_not_become_user_requirements(self):
         brief = compile_brief("an orchestra")
@@ -175,9 +162,9 @@ class TaskBriefTests(unittest.TestCase):
             save(project / "brief.json", compile_brief("an orchestra"))
             review = Review()
             result = brief_findings(project, review)
-            self.assertEqual(result, {"valid": True, "scene_requirements": [], "requires_locked_exposure": False})
+            self.assertEqual(result, {"valid": True})
             from .visual_review import runtime_findings
-            runtime_findings(review, {}, True, result)
+            runtime_findings(review, {})
             self.assertEqual(review.findings, [])
 
     def test_look_accepts_no_palette_for_open_brief(self):

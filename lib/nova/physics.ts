@@ -54,7 +54,9 @@ export interface Hit {
     normal: Vec3;
 }
 
-/** A body in the world. Created by `Physics.addBody`. */
+/** A body in the world. Created by `Physics.addBody`.
+ * @example const body: RigidBody = physics.addBody();
+ */
 export class RigidBody {
     /** @internal */
     constructor(readonly world: Physics, readonly id: number, readonly motion: MotionType, readonly userData: number, public object: Object3D | undefined) {}
@@ -104,7 +106,9 @@ export class RigidBody {
     }
 }
 
-/** A character controller (capsule). Created by `Physics.addCharacter`. */
+/** A character controller (capsule). Created by `Physics.addCharacter`.
+ * @example const controller: Character = physics.addCharacter();
+ */
 export class Character {
     /** Position of the feet in metres after the last `move`. */
     readonly position: Vec3;

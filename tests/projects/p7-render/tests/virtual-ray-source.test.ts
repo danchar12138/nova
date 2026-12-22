@@ -3,7 +3,7 @@ import { BufferAttribute, Color, DataTexture, DoubleSide, InstancedMesh, Mesh, M
 import { writeFile } from "nova/fs";
 import { expect, it } from "nova/test";
 
-// The generated patch spans x = [-1,1] with u = (x+1)/2. The camera at x = +/-0.5 sees the red or green half. The GGX lobe has finite width.
+// The grid patch spans x = [-1,1] with u = (x+1)/2. The camera at x = +/-0.5 sees the red or green half. The GGX lobe has finite width.
 async function sample(geo: VirtualGeometry, mode: "reference" | "hybrid" | "pt" | "raster", x: number, mirror: boolean, control = false): Promise<number[]> {
     const renderer = new Renderer({ width: 16, height: 16, present: false, upscaler: "off" });
     renderer.mode = mode;
@@ -39,9 +39,15 @@ async function sample(geo: VirtualGeometry, mode: "reference" | "hybrid" | "pt" 
     } finally { renderer.dispose(); }
 }
 
-it("virtual ray sources > uses the generated terrain UV for both the visible surface and the mirror", async () => {
+it("virtual ray sources > uses the project grid UV for both the visible surface and the mirror", async () => {
     const rows: object[] = [], failures: string[] = [];
-    const geo = VirtualGeometry.bake(".nova/vg/terrain117.nvg", [{ kind: "terrain", seed: 3, triangles: 512 }], { threads: 1 });
+    const grid = new PlaneGeometry(2, 2, 16, 16);
+    const uv = grid.getAttribute("uv")!, pos = grid.getAttribute("position")!;
+    for (let i = 0; i < pos.count; ++i) {
+        pos.array.set([2 * uv.getX(i) - 1, 0, 2 * uv.getY(i) - 1], 3 * i);
+        grid.getAttribute("normal")!.array.set([0, 1, 0], 3 * i);
+    }
+    const geo = VirtualGeometry.bakeMeshes(".nova/vg/grid117.nvg", [grid], { threads: 1 });
     try {
         for (const mode of ["raster", "hybrid", "pt", "reference"] as const) for (const mirror of [false, true]) for (const x of [-0.5, 0.5]) {
             if (mode === "raster" && mirror) continue;

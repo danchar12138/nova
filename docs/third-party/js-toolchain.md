@@ -7,7 +7,7 @@
 |---|---|
 | 版本 | esbuild 0.28.2；Node.js（便携）24.15.0；TypeScript 6.0.3（与 `third_party/VERSIONS.md` 三行一致） |
 | 锁定位置 | `third_party/downloads.json` 条目 `esbuild`（npm `@esbuild/win32-x64-0.28.2.tgz`）、`node`（`node-v24.15.0-win-x64.zip`）、`typescript`（npm `typescript-6.0.3.tgz`），各有 `sha256` 和 `vendor_sha256`；压缩包 `third_party/vendor/{esbuild,node,typescript}.zip`；解压到 `third_party/_downloads/{esbuild/package/esbuild.exe, node/node-v24.15.0-win-x64/node.exe, typescript/package/bin/tsc}` |
-| 本文依据 | `esbuild.exe --version`（0.28.2）与 `--help`、`node.exe --version`（v24.15.0）、`third_party/_downloads/typescript/package/{package.json,lib/_tsc.js}`（选项表与弃用检查）、`engine/script/src/host.cpp`（`bundleProject`）、`engine/app/src/run.cpp`、`tools/nova_tools/{cmd_check,cmd_lint,cmd_package,cmd_doctor,cmd_test}.py`、`tsconfig.base.json`、`lib/tsconfig*.json`、`lib/nova/env.d.ts`、`templates/*/tsconfig.json` |
+| 本文依据 | `esbuild.exe --version`（0.28.2）与 `--help`、`node.exe --version`（v24.15.0）、`third_party/_downloads/typescript/package/{package.json,lib/_tsc.js}`（选项表与弃用检查）、`engine/script/src/host.cpp`（`bundleProject`）、`engine/app/src/run.cpp`、`tools/nova_tools/{cmd_check,cmd_lint,cmd_package,cmd_doctor,cmd_test}.py`、`tsconfig.base.json`、`lib/tsconfig*.json`、`lib/nova/env.d.ts`、`tools/nova_tools/cmd_new.py` |
 | 许可 | esbuild MIT；Node.js MIT（只做开发工具，不进发行包）；TypeScript Apache-2.0 |
 | 引擎里的位置 | 打包：`engine/script/src/host.cpp` 的 `bundleProject`（C++ 起子进程）与 `tools/nova_tools/cmd_package.py` 的 `bundle()`；类型检查：`tools/nova_tools/cmd_check.py` 的 `run_tsc`（`nova check`、`nova lint`、验收脚本共用）；配置：`lib/tsconfig.base.json`（项目 `extends` 它）、`lib/tsconfig.json`（`nova lint` 检查引擎库）、根 `tsconfig*.json` |
 
@@ -24,7 +24,7 @@
 3. 打包版本：`nova package` 用 `cmd_package.py` 的 `bundle()`，同样的参数加 `--minify`、去掉 source map，输出 `main.js` 进 `game.pak`；运行时不再起 esbuild（`pak::mounted()->exists("main.js")`）。
 4. `nova check <项目>`（`cmd_check.py`）：先校验 `nova.json`（合法 JSON、`entry` 存在），再要求项目有 `tsconfig.json`，然后 `node.exe tsc -p <项目>/tsconfig.json --noEmit --pretty false`，用正则 `file(line,col): error TSnnnn: msg` 解析为 `file:line:col` 诊断。找不到便携 Node/TypeScript 时退出码 4（`nova fetch`）；有 TS 错误时代码返回 1（`cmd_check.py` 文档和 P2-5 验收都按 1；`AGENTS.md` 命令表写的是 2，以代码为准）；用法错误 5。
 5. `nova lint` 的 `check_typescript`：对 `lib/tsconfig.json`（`include: ["nova"]`）跑同一个 `run_tsc`；工具链缺失时记入 skipped 而不是失败。lint 的 `third-party-docs` 规则还会核对本文 marker 与 `VERSIONS.md`、`downloads.json` 是否一致。
-6. 项目的 `tsconfig.json` 是 `{"extends": "<引擎>/lib/tsconfig.base.json", "include": ["src"]}`（模板里的 `{{engine}}` 由 `nova new` 替换，pitfalls 39）；`lib/tsconfig.base.json` 里的 `paths` 把 `nova`、`nova/*`、`three`、`nova-native` 映射到 `lib/nova/*` 与 `types/nova-native.d.ts`，和 esbuild 的 `--alias` 对应。
+6. 项目的 `tsconfig.json` 是 `{"extends": "<引擎>/lib/tsconfig.base.json", "include": ["src"]}`；`lib/tsconfig.base.json` 里的 `paths` 把 `nova`、`nova/*`、`three`、`nova-native` 映射到 `lib/nova/*` 与 `types/nova-native.d.ts`，和 esbuild 的 `--alias` 对应。
 
 ## 开关与参数（nova.json / 命令行 / CMake 选项 / 宏）
 
@@ -52,7 +52,6 @@
 | `nova run` 正常但 `nova check` 报 TS 错误 | esbuild 不检查类型 | 以 `nova check` 为准；发布前和每次大改后跑一次 |
 | `NV-SCRIPT-0001` TypeScript bundling failed | esbuild 语法错误或导入路径不存在，日志里是 esbuild 输出（file:line） | 改源码保存，热重载自动重试；旧脚本继续跑 |
 | `nova check` 退出码 4 | 便携 Node 或 TypeScript 没解压到 `third_party/_downloads` | `nova fetch`（优先用 `third_party/vendor/*.zip`，无需网络） |
-| 对 `templates/*` 直接 `nova check` 失败 | `tsconfig.json` 里有 `{{engine}}` 占位符（pitfalls 39） | 先 `nova new <模板> <目录>` 再检查 |
 | 局部变量与成员重名，渲染什么也不画且没有任何报错 | TS 里变量遮蔽不是错误（pitfalls 47） | 新写的渲染 pass 先看截图，再跑 `nova bench` |
 | `nova lint` 报换行/编码问题 | 工具写出了 CRLF（pitfalls 69、94） | 脚本用 `open(p, "w", encoding="utf-8", newline="\n")`，或 `sed -i 's/\r$//'` |
 | 开发时保存存档导致游戏反复重载 | 项目里的 `.json` 变化触发热重载（pitfalls 91） | 存档写 `.nova/saves/…`，或 `hot=0` |
@@ -74,7 +73,7 @@
 
 1. `third_party/downloads.json`：对应条目的 `url`（版本号在路径里）、`sha256`、`license` 字符串；`nova fetch --vendor` 重写 `third_party/vendor/*.zip` 并更新 `vendor_sha256`；**删掉旧的 `_downloads/node/node-<旧版本>` 目录**。
 2. 同步 `third_party/VERSIONS.md` 的 esbuild、Node.js（便携）、TypeScript 三行，以及本文三个 marker 和版本行；`nova lint` 的 `third-party-docs` 规则会在版本不一致时失败。
-3. esbuild 升级：对照 `--help` 确认 nova 用到的所有参数还在（尤其 `--alias`、`--tsconfig-raw`、`--sources-content`），重跑 `nova accept P2`（热重载 < 1 s、source map、断点），`nova package --verify`（`--minify` 产物）。
-4. TypeScript 升级：对 `lib/` 跑 `nova lint`，对 `examples/*`、`demos/*`、各模板生成的项目跑 `nova check`；重点看新弃用选项（参考 `_tsc.js` 的 `verifyDeprecatedCompilerOptions`）和 `lib/nova/env.d.ts` 里手写的全局声明与新 `lib.*.d.ts` 是否冲突。
+3. esbuild 升级：对照 `--help` 确认 nova 用到的所有参数还在（尤其 `--alias`、`--tsconfig-raw`、`--sources-content`），重跑 项目专项回归（热重载 < 1 s、source map、断点），`nova package <项目> --verify`（`--minify` 产物）。
+4. TypeScript 升级：对 `lib/` 跑 `nova lint`，对 仓库外项目与库测试跑 `nova check`；重点看新弃用选项（参考 `_tsc.js` 的 `verifyDeprecatedCompilerOptions`）和 `lib/nova/env.d.ts` 里手写的全局声明与新 `lib.*.d.ts` 是否冲突。
 5. Node 升级：只需确认 `node.exe` 路径通配仍然匹配；tsc 对 Node 的最低版本要求以新 `package.json` 的 `engines` 为准。
 6. 升级依赖必须写 ADR（`third_party/VERSIONS.md` 开头的规则）；ADR 0005 第 2 条列的是这三项的来源。

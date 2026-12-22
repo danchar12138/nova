@@ -18,7 +18,7 @@ v3.16 起导入带颜色的 BLEND 或有正阈值的 MASK 图元时，在独立�
 
 [ADR 0127](../decisions/0127-cached-model-report.md) 将键升至 11，报告增加 `blobBytes`。CLI 与开发运行时通过 `cookGltfCached` 读取本地 NBK1 的前缀、描述和验证报告，核对文件总长，不重复读二进制载荷。无效或截断时从源重建，重建失败不返回旧条目。此检查不覆盖等长载荷损坏。发行包不依赖源文件，不执行本地修复。
 
-`nova cook <项目> [资源...] [scale=<倍数>]` 烘焙命令行给出的资源，没给时烘焙项目里所有 glTF 加上 TS 源码里写到的 `bench:` / `engine:` 资源；最后一行 JSON 汇总包含每个文件的 `cooked`/`cached` 状态和验证发现。
+`nova cook <项目> [资源...] [scale=<倍数>]` 烘焙命令行给出的资源，没给时烘焙项目里所有 glTF，不扫描脚本中的资源别名；最后一行 JSON 汇总包含每个文件的 `cooked`/`cached` 状态和验证发现。
 
 ## 纹理压缩（BC7 / BC5 / BC4）
 
@@ -90,7 +90,7 @@ glTF 的依赖来自烘焙头，按模型目录解析百分号和相对路径。
 - `AudioSystem.load` 的 `Sound`：`audioReplaceSound` 重新解码，句柄不变，正在播放的声源用旧采样播完。
 - 写到一半或损坏的文件：保留旧内容，记 `[assets] could not reload` 警告并回调 `ok: false`，最多每 300 ms 重试 5 次；之后再保存会再试。
 - `onAssetReload(cb)` 通知游戏；`reloadAsset(path)` 手动触发（测试、游戏自己写文件后；`"*"` 全部）；`nova ctl reload what=assets` 现在是原地重载全部已加载资产（不再重跑脚本）。
-- 限制：`.nova/` 下的文件不被监视（测试用 `reloadAsset`）；glTF 先改 `.gltf` 再改 `.bin` 会连续重载两次；材质上被游戏换过的贴图/网格不保留。示例 `examples/48-asset-reload`（改 `assets/paint.bmp`、`quad.gltf`/`quad.bin`），已用运行中的窗口和截图验证贴图与模型都变；测试 `tests/projects/lib-tests/tests/asset-reload.test.ts`。
+- 限制：`.nova/` 下的文件不被监视（测试用 `reloadAsset`）；glTF 先改 `.gltf` 再改 `.bin` 会连续重载两次；材质上被游戏换过的贴图/网格不保留。
 
 ### 公共 mip 工具（v3.6）
 

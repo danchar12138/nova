@@ -68,7 +68,7 @@
 | `NV-ASSET-0001` "DirectStorage is not available (dstorage.dll missing or no GPU device)" | 显式 `directstorage` 但 exe 旁没有 `dstorage.dll`/`dstoragecore.dll`，或页池缓冲没有原生资源 | `engine/app/CMakeLists.txt` 会复制这两个 DLL；`auto` 则静默走 CPU |
 | 日志 `NV-IO-0001` "DirectStorage request failed: 0x…" | 请求失败（文件被占用、偏移越界、数据损坏）；GPU 解压不会报坏数据的错而是直接 TDR（1.3 更新日志），CPU 解压才报 | 页自动回退 CPU；检查容器文件是否被重烘焙/截断 |
 | 页池缓冲上调试层报状态错误 | 页池缓冲不是 `BufferUsage.Streaming`（DirectStorage 写时必须是 COMMON） | 保持 `Streaming` 用途 |
-| 打包后流送退回 CPU | 包里缺 `dstorage*.dll`（`runtime_files`）或在无 GPU 设备的环境 | `nova package --verify`；`docs/architecture/package.md` |
+| 打包后流送退回 CPU | 包里缺 `dstorage*.dll`（`runtime_files`）或在无 GPU 设备的环境 | `nova package <项目> --verify`；`docs/architecture/package.md` |
 | `vgeo` 烘焙出的容器没有压缩 | 烘焙时 `dstorage.dll` 不在 exe 旁（`compress` 回退为原样存储） | 确认 exe 旁有 DLL；`vgCodecAvailable()` |
 | 非 NVIDIA 显卡上的 DirectStorage 路径/CPU 回退性能 | 只在 RTX 5070 Ti Laptop + NVMe 上测过（P08-notes） | 未验证 |
 
@@ -86,8 +86,8 @@
 ## 升级检查清单
 
 1. 取新 NuGet 包：改 `downloads.json` 的 `directstorage`（URL、`sha256`、`vendor_sha256`，`nova fetch --vendor`）、`VERSIONS.md`；写 ADR。
-2. 读新包 `README.md` 更新日志：看有没有关于 GDeflate GPU 解压、元命令、屏障、TDR 的修复。**这是目前唯一可能消除操作类型 36 挂起的途径**，有的话要用显存预算场景（`nova accept P15`）连续跑多次判断，不能靠一次通过下结论；若确认修复，更新 ADR 并考虑把 `vgBackend` 默认值保持 `auto`。
+2. 读新包 `README.md` 更新日志：看有没有关于 GDeflate GPU 解压、元命令、屏障、TDR 的修复。**这是目前唯一可能消除操作类型 36 挂起的途径**，有的话要用显存预算场景（项目专项回归）连续跑多次判断，不能靠一次通过下结论；若确认修复，更新 ADR 并考虑把 `vgBackend` 默认值保持 `auto`。
 3. 对比 `dstorage.h` 里 `DSTORAGE_REQUEST`、`DSTORAGE_QUEUE_DESC`、`DSTORAGE_SDK_VERSION` 是否变化；`vg_directstorage.cpp` 必须零警告（`/W4 /WX`）。
 4. 重新核对 DRED 里 GDeflate 元命令的操作类型编号，更新本文、`agility-sdk.md` 和 ADR 里的 "36"。
-5. 跑：`nova accept P8`（P8-4 吞吐 ≥ 2 GB/s、P8-8 零验证错误）、`nova accept P15`、`examples` 里虚拟几何示例的黄金图；`nova package --verify`（DLL 在包里）。
+5. 跑：项目专项回归（P8-4 吞吐 ≥ 2 GB/s、P8-8 零验证错误）、项目专项回归、项目的虚拟几何跨帧对照；`nova package <项目> --verify`（DLL 在包里）。
 6. 同步本文开头的 `version=`、"版本"、"本文依据"、"版本相关事实"。

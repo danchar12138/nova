@@ -1,6 +1,0 @@
-{
-  "name": "21-animation",
-  "entry": "src/main.ts",
-  "window": { "width": 1280, "height": 720, "title": "21 Animation" },
-  "golden": { "frame": 150, "flip_max": 0.02 }
-}

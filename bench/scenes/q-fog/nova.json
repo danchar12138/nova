@@ -1,5 +1,0 @@
-{
-  "name": "q-fog",
-  "entry": "src/main.ts",
-  "window": { "width": 1280, "height": 720, "title": "Q-Fog quality suite" }
-}

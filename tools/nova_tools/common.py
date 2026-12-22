@@ -107,5 +107,5 @@ def version_tuple(text):
 def repo_files(root=None):
     """All files git tracks or would add (respecting .gitignore), as absolute paths."""
     root = root or REPO
-    rc, out = run(["git", "ls-files", "-co", "--exclude-standard"], cwd=root)
-    return [root / p for p in out.splitlines() if p.strip()] if rc == 0 else []
+    rc, out = run(["git", "ls-files", "-z", "-co", "--exclude-standard"], cwd=root)
+    return [root / p for p in out.split("\0") if p] if rc == 0 else []

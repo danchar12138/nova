@@ -1,6 +1,8 @@
 # ADR 0034：成像管线（Q10）：默认色调映射改为 ACES 2.0，HDR10 PQ 完整路径
 
-状态：已决定（AI 作为项目开发者，ADR 0001/0004）。对应 `docs/roadmap-quality.md` 的 Q10。默认选择有数据依据（本文和 `bench/tonemap/`），HDR 路径通过自动化验证（`hdr.test.ts`、`tools/nova_tools/tonemap_suite.py --hdr`）；真实 HDR10 显示器上的观感需要外部条件，没有验证。
+> 历史版本记录。作品、旧工具和资源入口已撤销；现行边界见 [ADR 0165](0165-creation-boundary.md)。
+
+状态：已决定（AI 作为项目开发者，ADR 0001/0004）。对应 当时的画质路线 的 Q10。默认选择有数据依据（本文和 旧用例 tonemap/），HDR 路径通过自动化验证（`hdr.test.ts`、旧版工具）；真实 HDR10 显示器上的观感需要外部条件，没有验证。
 
 ## 背景
 
@@ -9,13 +11,13 @@
 
 ## 选项（默认色调映射）
 
-对比对象：ACES（Hill 拟合）、ACES 2.0（自研解析版）、AgX（Troy Sobotka 的解析版，引擎已有）、Khronos PBR Neutral（引擎已有，便宜）。四个算子都有 numpy 版（`tonemap_suite.py`），`--card` 用 `bench/scenes/q-tonemap`（96 个自发光色块，场景线性值已知）逐个算子渲染并与 numpy 比：最大差 0.29/255，所以下面的数字就是着色器的数字。**不用 FLIP 对参考比色调映射**：参考路径追踪器的输出也要过同一个色调映射，FLIP 比的是光照而不是算子。度量：
+对比对象：ACES（Hill 拟合）、ACES 2.0（自研解析版）、AgX（Troy Sobotka 的解析版，引擎已有）、Khronos PBR Neutral（引擎已有，便宜）。四个算子都有 numpy 版（`tonemap_suite.py`），`--card` 用 旧用例 scenes/q-tonemap（96 个自发光色块，场景线性值已知）逐个算子渲染并与 numpy 比：最大差 0.29/255，所以下面的数字就是着色器的数字。**不用 FLIP 对参考比色调映射**：参考路径追踪器的输出也要过同一个色调映射，FLIP 比的是光照而不是算子。度量：
 
 - (a) 色相偏移：OKLab 色相角，输出对输入，高饱和高亮（36 个色相 × 0..6 档亮度）；
 - (b) 过曝区细节：1x 到 64x 的渐变是否单调、1x–16x 之间有多少个不同的 8 位码、8x 处每档的码值斜率、第一个削平（任一通道 255）的位置；
 - (c) 中灰与肤色：18% 灰的显示值与中性轴的色度，ColorChecker 24 色块和 4 个另加肤色的 ΔE00（对"色度学"画面，即色块自己的 sRGB 值），原始的，和把中灰曝光对齐之后的（先去掉亮度整体偏移，只看色彩保真）。
 
-合成刺激（`bench/tonemap/synthetic.json`）：
+合成刺激（旧用例 tonemap/synthetic.json）：
 
 | 度量 | ACES (Hill) | **ACES 2.0** | AgX | Neutral |
 |---|---|---|---|---|
@@ -33,7 +35,7 @@
 
 读法：ACES 2.0 的色相保持和高光细节明显最好（Hill 把亮红推向橙黄、亮蓝推向紫，AgX 也推蓝和橙，Neutral 只在蓝上有 13–20°）；肤色色相几乎不动。原始 ΔE00 里 ACES 2.0 最差，是因为它的曲线本来就比 sRGB 暗、对比高（漫反射白 1.0 → 显示线性 0.46，Hill 0.62），这是亮度整体偏移而不是色彩失真：把中灰曝光对齐后，肤色 ΔE00 ACES 2.0 4.1，优于 Hill 和 AgX（4.7），只有 Neutral 3.8 略低（Neutral 的代价是 3.8 档就削平、高光细节只有 16 个码）。Hill 在原始值上看着不错，是因为它在中间调抬得更亮；它的问题在高饱和高亮（偏色）和 4 档之后的削平。
 
-场景（`bench/tonemap/scenes.json`，`scenes.png` 每行一个场景、四列依次 ACES / ACES 2.0 / AgX / Neutral，场景线性 HDR 取自 `hdr=on tonemap=none paper-white=80` 的 EXR，光栅模式 960x540）：
+场景（旧用例 tonemap/scenes.json，`scenes.png` 每行一个场景、四列依次 ACES / ACES 2.0 / AgX / Neutral，场景线性 HDR 取自 `hdr=on tonemap=none paper-white=80` 的 EXR，光栅模式 960x540）：
 
 每格：高饱和高亮（输入亮度 > 1、OKLab 色度 > 0.05）的平均色相偏移 / 高光像素（亮度 > 1）里削平（8 位码 ≥ 254）的比例 / 高光的不同 8 位码个数。`—`：该场景没有足够的高饱和高光像素（< 100 个）。没列出的 8 个场景（q-gi corridor、q-skin profile、q-foliage dapple、q-fog hall、q-mirror corridor/chrome、26 sunrise/noon）高光很少，结果在 `scenes.json` 里，趋势一致。`scenes.png` 的行依次是 q-skin face、q-foliage lamp、q-fog shafts (sunset)、q-lights plaza (night)、b4-lights (neon city)、26 sunset、26 dusk、15 highlight ramp、14 material gallery、q-gi room（四列依次 ACES / ACES 2.0 / AgX / Neutral）。
 
@@ -69,7 +71,7 @@
 - 默认选择及依据：本文。
 - HDR 通过自动化验证：
   - `tests/projects/lib-tests/tests/hdr.test.ts`（`nova test`）：PQ 已知值（0.1 nit … 10000 nit，203 nit = 0.5807、1000 nit = 0.7518）与往返、BT.2020 矩阵、HDR 曲线性质（膝点以下等于 SDR、斜率连续、严格单调、渐近峰值、无余量时回到 SDR）；GPU：`tonemap.slang` 在四个算子上的灰阶梯与 CPU 曲线一致（相对 1% + 0.004）、颜色保持色相和 SDR 画面、`None` 的 PQ 编码对 BT.2020 公式 ≤ 1.5 个 10 位码、PQ 与 scRGB 画面一致、峰值/纸白参数生效；`uicomposite.slang`：UI 白在 scRGB 和 PQ 里都是纸白，PQ 里在线性光混合。
-  - `python tools/nova_tools/tonemap_suite.py --hdr`：`hdr=pq` 的离屏 R10G10B10A2 目标渲染 q-tonemap 卡片，读回 16 位 PNG：`none` 与解析公式最大差 0.7 个 10 位码；ACES / ACES 2.0 的灰阶与解析 HDR 曲线最大差 0.6 / 0.5 个码；有 `cICP 9,16,0,1`；无 EXR。
+  - 旧版工具：`hdr=pq` 的离屏 R10G10B10A2 目标渲染 q-tonemap 卡片，读回 16 位 PNG：`none` 与解析公式最大差 0.7 个 10 位码；ACES / ACES 2.0 的灰阶与解析 HDR 曲线最大差 0.6 / 0.5 个码；有 `cICP 9,16,0,1`；无 EXR。
   - 窗口模式 `hdr=pq` 与 `hdr=on`：交换链创建、设色彩空间、呈现 30 帧，校验层 0 个错误（本机显示器 HDR 关闭，系统把它合成到 SDR）。
 - 真实显示器上的峰值/纸白观感、DLSS-G 在 HDR 交换链上的行为：需要外部条件（HDR10 显示器），登记在 `docs/known-gaps.md`。
 
@@ -93,6 +95,6 @@
 - ACES 2.0 的偏离（没读到官方 CTL、Rec.709 输入输出、二分法求色域边界、SDR 只有 100 尼特一档）仍在 `known-gaps.md`；HDR 不用官方的 1000 尼特档，而是上面第 4 条的肩部（用 SDR 算子的画面当膝点以下，之上自己定义）。
 - `hdr=pq` 的 DLSS-G / Streamline 行为没有验证（HDR 交换链格式是 R10G10B10A2，Streamline 的 HUD-less 标签格式仍是 rgba16f 画布）。
 
-**对账（2026-12-08）**：默认色调映射改变后，参考图 `bench/reference/b2-{a,b,c}.png`（2026-12-05，Hill 拟合）没有跟着重出，B2 pt 对它们变成 0.251/0.123/0.190；改用 `tonemap=aces` 重跑恰好是 0.0430/0.0407/0.0576（改变前的值），所以只是参考过期。已在默认 ACES 2.0 下重出（`tools/make_reference.py`），新值 pt 0.0362/0.0367/0.0490。q-gi/fog/foliage/lights/mirror/skin 的场景固定 `ACESFilmicToneMapping`，对应的参考图是 Hill 拟合出的，没有变化。
+**对账（2026-12-08）**：默认色调映射改变后，参考图 旧用例 reference/b2-{a,b,c}.png（2026-12-05，Hill 拟合）没有跟着重出，B2 pt 对它们变成 0.251/0.123/0.190；改用 `tonemap=aces` 重跑恰好是 0.0430/0.0407/0.0576（改变前的值），所以只是参考过期。已在默认 ACES 2.0 下重出（旧版工具），新值 pt 0.0362/0.0367/0.0490。q-gi/fog/foliage/lights/mirror/skin 的场景固定 `ACESFilmicToneMapping`，对应的参考图是 Hill 拟合出的，没有变化。
 
-**post-1.0 更新（2026-12-09，性能收尾）**：实现保持“解析、无 LUT”，没有改。tonemap 的 ACES 2.0 是 0.17 ms（Hill 0.06），B2 的 P15-1 帧时间余量改由 DDGI 混合 pass 补回（`ddgi_blend.slang` 的光线方向每线程组算一次，B2 89.6 → 98.8 fps，见 `docs/known-gaps.md`“性能回退与修复”），所以没有为 0.1 ms 引入查表。若以后要查表，约束是：输出与解析版最大差 ≤ 1/255、FLIP ≤ 0.001（`tools/aces2_reference.py` 是数值参考，`tonemap_suite.py --card/--hdr` 与 `hdr.test.ts` 逐像素对照），表 ≤ 256 项的 1D 或 ≤ 64×64 的 2D；`acesNl` 及其逆的粗表误差会进入色度，建议只表化 J 的色调曲线（J → Jts），或者对色域边界做“保守下界表”（Mc / 0.75 小于下界的像素跳过当前的探测，其余走现有路径，结果与解析版逐位相同）。
+**post-1.0 更新（2026-12-09，性能收尾）**：实现保持“解析、无 LUT”，没有改。tonemap 的 ACES 2.0 是 0.17 ms（Hill 0.06），B2 的 P15-1 帧时间余量改由 DDGI 混合 pass 补回（`ddgi_blend.slang` 的光线方向每线程组算一次，B2 89.6 → 98.8 fps，见 `docs/known-gaps.md`“性能回退与修复”），所以没有为 0.1 ms 引入查表。若以后要查表，约束是：输出与解析版最大差 ≤ 1/255、FLIP ≤ 0.001（`tools/aces2_reference.py` 是数值参考，历史专项运行 与 `hdr.test.ts` 逐像素对照），表 ≤ 256 项的 1D 或 ≤ 64×64 的 2D；`acesNl` 及其逆的粗表误差会进入色度，建议只表化 J 的色调曲线（J → Jts），或者对色域边界做“保守下界表”（Mc / 0.75 小于下界的像素跳过当前的探测，其余走现有路径，结果与解析版逐位相同）。

@@ -23,29 +23,14 @@ export interface VirtualTextureGenerator {
     tail(): Uint8Array;
 }
 
-/** One procedural PBR material to bake (or a source image): see {@link VirtualTextureSet.bake}. */
+/** One project image per texture, in container order. */
 export interface VirtualTextureSource {
-    /** "stone" | "brick" | "wood" | "metal" | "moss" | "sand" | "tile" | "lava" | "snow" (procedural material: three textures colour, normal, ORM) or "image" (one texture from `file`). */
-    kind: string;
     /** Image sources: project relative path of a PNG/JPG/TGA/BMP with power of two sides from 128 to 32768 texels. */
-    file?: string;
+    file: string;
     /** Image sources: "color" (sRGB), "data" (linear) or "normal" (tangent space normal map). Default "color". */
     usage?: "color" | "data" | "normal";
-    /** Procedural: random seed. Default 1. */
-    seed?: number;
-    /** Procedural: texels per side (power of two, 128 to 32768). Default 4096. */
-    width?: number;
-    height?: number;
     /** The texture repeats (page borders wrap around). Default true. */
     wrap?: boolean;
-}
-
-/** The three maps of a procedural material of a set (see {@link VirtualTextureSet.material}). */
-export interface VirtualMaterialMaps {
-    map: VirtualTexture;
-    normalMap: VirtualTexture;
-    /** R occlusion, G roughness, B metalness: set it as `roughnessMap`, `metalnessMap` and `aoMap`. */
-    ormMap: VirtualTexture;
 }
 
 /**
@@ -53,7 +38,7 @@ export interface VirtualMaterialMaps {
  * other texture (virtual textures are opaque: use them on materials without alpha test or blending). Get them from a {@link VirtualTextureSet}.
  *
  * @example
- * const set = VirtualTextureSet.bake(".nova/vt/rock.nvt", [{ kind: "stone", seed: 3, width: 4096, height: 4096 }]);
+ * const set = VirtualTextureSet.bake(".nova/vt/maps.nvt", [{ file: "assets/input.png" }]);
  * const material = new MeshStandardMaterial({ map: set.texture(0) });   // 4096 x 4096 colour map that costs a few MB of video memory
  */
 export class VirtualTexture extends Texture {
@@ -137,9 +122,7 @@ export class VtHandle {
  * the renderer within a fixed video memory pool (`renderer.virtualTextures.settings.poolMB`). Textures need power of two sides from 128 to 32768 texels.
  *
  * @example
- * const set = VirtualTextureSet.bake(".nova/vt/materials.nvt", [{ kind: "brick", seed: 1 }, { kind: "wood", seed: 2 }]);   // two 4096 x 4096 PBR materials
- * const brick = set.material(0);                                                                                              // { map, normalMap, ormMap }
- * const mat = new MeshStandardMaterial({ map: brick.map, normalMap: brick.normalMap, roughnessMap: brick.ormMap, metalnessMap: brick.ormMap, aoMap: brick.ormMap });
+ * const set = VirtualTextureSet.bake(".nova/vt/maps.nvt", [{ file: "assets/input.png" }]);
  */
 export class VirtualTextureSet {
     readonly id: number;
@@ -174,28 +157,20 @@ export class VirtualTextureSet {
 
     /**
      * Bakes the sources into one container (multi-threaded BC7 encoding; a few seconds per 4096 x 4096 map; skipped when the container for these sources
-     * exists) and opens it. Texture `i` of the set is source `i`, except that a procedural source makes three consecutive textures (see {@link material}).
+     * exists) and opens it. Texture `i` of the set is source `i`.
      * `path` must be under `<project>/.nova/`; the real file name has a hash of the sources appended.
      *
      * @example
-     * const set = VirtualTextureSet.bake(".nova/vt/ground.nvt", [{ kind: "sand", seed: 5, width: 2048, height: 2048 }, { kind: "image", file: "assets/mask.png", usage: "data" }]);
+     * const set = VirtualTextureSet.bake(".nova/vt/maps.nvt", [{ file: "assets/input.png" }]);
      */
     static bake(path: string, sources: readonly VirtualTextureSource[], options: { quality?: 0 | 1 | 2 } = {}): VirtualTextureSet {
         if (sources.length === 0) throw new NovaError("NV-ASSET-0001", "VirtualTextureSet.bake needs at least one source");
         const result = native.vtBake(
-            path, sources.map((s) => s.kind), sources.map((s) => s.file ?? ""), sources.map((s) => s.usage ?? "color"), sources.map((s) => s.seed ?? 1),
-            sources.map((s) => s.width ?? 4096), sources.map((s) => s.height ?? s.width ?? 4096), sources.map((s) => (s.wrap ?? true) ? 1 : 0), options.quality ?? 1,
+            path, sources.map((s) => s.file), sources.map((s) => s.usage ?? "color"),
+            sources.map((s) => (s.wrap ?? true) ? 1 : 0), options.quality ?? 1,
         );
         if (!result.cached) console.log(`virtual textures: baked ${result.textures} textures, ${(result.bytes! / 1e6).toFixed(0)} MB in ${result.seconds!.toFixed(1)} s`);
         return new VirtualTextureSet(result.path!);
-    }
-
-    /** The three textures of procedural source `source` (texture indices 3 * source + 0..2); only valid when every source before it is procedural too. */
-    material(source: number): VirtualMaterialMaps {
-        const t = this.textures;
-        const i = source * 3;
-        if (i + 2 >= t.length) throw new NovaError("NV-ASSET-0001", `VirtualTextureSet.material(${source}): the set has ${t.length} textures`);
-        return { map: t[i]!, normalMap: t[i + 1]!, ormMap: t[i + 2]! };
     }
 
     /** Texture `index` of the container. */

@@ -1,4 +1,0 @@
-{
-  "extends": "C:/Users/60459/Desktop/Sudio-Project/nova/lib/tsconfig.base.json",
-  "include": ["src", "tests"]
-}

@@ -15,7 +15,7 @@
 1. 开调试层并让运行带审计：
 
    ```
-   python tools/nova.py run examples/05-pbr-spheres validation=1 headless=1 frames=300
+   python tools/nova.py run D:/work/mygame validation=1 headless=1 frames=300
    ```
 
    `validation=0|1|gbv`（也接受 `on`/`off`）。显式要求验证而调试层不可用时，引擎以**退出码 4** 失败，日志 `NV-ENV-0001` 加上 Graphics Tools 的提示，不会给出"零错误"的假报告（pitfalls 8）。
@@ -41,7 +41,7 @@
 
 ## 已知的间歇挂起：DirectStorage GDeflate（ADR 0018、0019）
 
-显存预算场景（`bench/scenes/vram-pressure`）曾在第 470 帧左右设备被移除，DRED 的未完成操作是 `type 36`（`EXECUTEMETACOMMAND`，DirectStorage 的 GPU 解压元命令）；GPU 利用率 100%，帧时间已在 20 到 50 ms。出现与否随机器状态变化，根因没有确认。规避：
+显存预算场景曾在第 470 帧左右设备被移除，DRED 的未完成操作是 `type 36`（`EXECUTEMETACOMMAND`，DirectStorage 的 GPU 解压元命令）；GPU 利用率 100%，帧时间已在 20 到 50 ms。出现与否随机器状态变化，根因没有确认。规避：
 
 ```json
 "render": { "vgBackend": "cpu" }

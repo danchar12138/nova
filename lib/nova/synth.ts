@@ -203,41 +203,6 @@ export class Synth {
     }
 }
 
-/** Ready made sound effects built from the nodes (each returns mono samples at 48 kHz). */
-export const synthPresets = {
-    /** A footstep on a hard floor: a low thump and a short noise click. */
-    footstep(seed = 1): Float32Array {
-        const s = new Synth();
-        const thump = s.mul(s.osc("sine", s.ramp(140, 55, 0.12)), s.decay(0.05));
-        const click = s.mul(s.bandpass(s.noise("white", seed), 1800, 1.2), s.decay(0.012));
-        return s.render(s.softClip(s.mix([thump, 0.9], [click, 0.5])), 0.3);
-    },
-    /** An explosion: filtered noise with a falling pitch rumble. */
-    explosion(seed = 1): Float32Array {
-        const s = new Synth();
-        const rumble = s.lowpass(s.noise("brown", seed), s.ramp(900, 90, 1.6), 0.8);
-        const boom = s.mul(s.osc("sine", s.ramp(90, 30, 0.8)), s.decay(0.35));
-        return s.render(s.softClip(s.mul(s.mix([rumble, 2.5], [boom, 1]), s.mul(s.decay(0.6), s.adsr({ attack: 0.002, decay: 0.01, sustain: 1, hold: 2, release: 0.1 }))), 1.5), 2.2);
-    },
-    /** A laser zap: a falling square wave with a little noise. */
-    laser(): Float32Array {
-        const s = new Synth();
-        return s.render(s.mul(s.mix([s.osc("square", s.ramp(1800, 200, 0.25)), 0.5], [s.noise("white", 3), 0.05]), s.decay(0.12)), 0.35);
-    },
-    /** Wind: slowly moving band-passed noise. */
-    wind(seconds = 4, seed = 1): Float32Array {
-        const s = new Synth();
-        const sweep = s.add(500, s.mul(s.osc("sine", 0.3), 300));
-        return s.render(s.mul(s.bandpass(s.noise("pink", seed), sweep, 1.5), 1.8), seconds);
-    },
-    /** A bell tone: inharmonic partials with exponential decays. */
-    bell(frequency = 440): Float32Array {
-        const s = new Synth();
-        const partials = [1, 2.0, 2.76, 5.4, 8.93].map((r, i) => s.mul(s.osc("sine", frequency * r), s.mul(s.decay(1.4 / (1 + i * 0.7)), 1 / (1 + i * 0.6))));
-        return s.render(s.mul(s.mix(...partials), 0.4), 3);
-    },
-};
-
 /** Options of {@link roomImpulse}. */
 export interface RoomImpulseOptions {
     /** Rays traced from the source (default 4000). */

@@ -1,16 +1,16 @@
 import { BufferAttribute, BufferGeometry } from "../scene/geometry";
 import { Mesh } from "../scene/mesh";
-import { MeshPhysicalMaterial } from "../scene/material";
+import type { Material } from "../scene/material";
 import type { WorldMaps } from "./worldmaps";
 
 /**
  * Extracts lake cells and river reaches from an offline drainage raster. Coordinates are in meters and use the same origin as Terrain.
  * The upstream-area threshold is in square meters. Flow lines are D8 reaches; each reach carries downstream UVs.
  * @example
- * const terrain = new Terrain({ maps });
- * scene.add(terrain, createWorldWater(maps, 16000));
+ * const terrain = new Terrain({ maps, albedo });
+ * scene.add(terrain, createWorldWater(maps, material, 16000));
  */
-export function createWorldWater(maps: WorldMaps, minCatchmentArea = 12_000): Mesh {
+export function createWorldWater(maps: WorldMaps, material: Material, minCatchmentArea: number): Mesh {
     const pos: number[] = [], uv: number[] = [], index: number[] = [];
     const cell = maps.cellMeters, half = maps.size/2, n = maps.resolution;
     const quad = (a: number[], b: number[], c: number[], d: number[]): void => {
@@ -50,8 +50,7 @@ export function createWorldWater(maps: WorldMaps, minCatchmentArea = 12_000): Me
         .setAttribute("position", new BufferAttribute(Float32Array.from(pos), 3))
         .setAttribute("uv", new BufferAttribute(Float32Array.from(uv), 2))
         .setIndex(index).computeVertexNormals();
-    const water = new Mesh(geometry, new MeshPhysicalMaterial({ color: 0x386467, roughness: .12, transmission: .76, ior: 1.333 }));
+    const water = new Mesh(geometry, material);
     water.name = "Baked drainage";
-    water.tags.push("look:drainage", "look:water-body");
     return water;
 }

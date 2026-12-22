@@ -1,6 +1,8 @@
 # ADR 0026：辐射缓存（Q1）与画质度量套件 Q-GI
 
-状态：已决定（AI 作为项目开发者，ADR 0001/0004）。对应 `docs/roadmap-quality.md` 的波次 W1（Q-GI 套件 + Q1）。
+> 历史版本记录。作品、旧工具和资源入口已撤销；现行边界见 [ADR 0165](0165-creation-boundary.md)。
+
+状态：已决定（AI 作为项目开发者，ADR 0001/0004）。对应 当时的画质路线 的波次 W1（Q-GI 套件 + Q1）。
 
 ## 背景
 
@@ -10,9 +12,9 @@ ADR 0013 第 2 条记录了路径追踪在最大反弹处截断（间接光偏�
 
 ### 度量（阶段 A）
 
-- `bench/scenes/q-gi`：一个程序化项目（无外部素材，确定性），`view=` 选机位：`room`（封闭房间，窗户 + 太阳斑，红墙的颜色溢出）、`leak`（5 cm 薄墙隔开两个房间，太阳斑紧贴墙的另一侧，相机在暗侧顺墙看，只有远处一个门洞透光：任何穿墙采样都会在墙上出现亮带）、`corridor`（红绿两面墙、天花板天窗的太阳斑，颜色只靠多次反弹到达走廊深处）、`furnace`（球形封闭壳，反照率 0.8、均匀自发光，收敛辐射 = E/(1−0.8)，这是球体白炉测不到的反弹截断能量测试）。`view` 可带后缀 `-live`（路径追踪不累积，测时间稳定性）、`-bN`（N 次反弹）、`-nocache`（关缓存）。
-- 参考图 `bench/reference/q-gi-{room,leak,corridor}.png`：`render.mode=reference` 16384 spp，1280x720，`frames=2 autoshot=2`，由 `python tools/nova_tools/quality_suite.py --make-reference` 生成。
-- `tools/nova_tools/quality_suite.py`：每个机位 × 每个模式渲染并打印 FLIP（pt：静止累积 256 帧；hybrid：90 帧，NRD，无头）、相邻帧 FLIP（`stab`，不累积）、GPU 毫秒、封闭炉和 P10 白炉（`bench/scenes/furnace`）的能量误差。后续各波复用（`--modes`、`--views`、`--flags`、`--windowed`）。
+- 旧用例 scenes/q-gi：一个程序化项目（无外部素材，确定性），`view=` 选机位：`room`（封闭房间，窗户 + 太阳斑，红墙的颜色溢出）、`leak`（5 cm 薄墙隔开两个房间，太阳斑紧贴墙的另一侧，相机在暗侧顺墙看，只有远处一个门洞透光：任何穿墙采样都会在墙上出现亮带）、`corridor`（红绿两面墙、天花板天窗的太阳斑，颜色只靠多次反弹到达走廊深处）、`furnace`（球形封闭壳，反照率 0.8、均匀自发光，收敛辐射 = E/(1−0.8)，这是球体白炉测不到的反弹截断能量测试）。`view` 可带后缀 `-live`（路径追踪不累积，测时间稳定性）、`-bN`（N 次反弹）、`-nocache`（关缓存）。
+- 参考图 旧用例 reference/q-gi-{room,leak,corridor}.png：`render.mode=reference` 16384 spp，1280x720，`frames=2 autoshot=2`，由 旧版工具 生成。
+- 旧版工具：每个机位 × 每个模式渲染并打印 FLIP（pt：静止累积 256 帧；hybrid：90 帧，NRD，无头）、相邻帧 FLIP（`stab`，不累积）、GPU 毫秒、封闭炉和 P10 白炉（旧用例 scenes/furnace）的能量误差。后续各波复用（`--modes`、`--views`、`--flags`、`--windowed`）。
 
 ### 基线（阶段 A，缓存关闭，RTX 5070 Ti Laptop，无头 1280x720）
 
@@ -55,10 +57,10 @@ ADR 0013 第 2 条记录了路径追踪在最大反弹处截断（间接光偏�
 
 | 项目 | 旧黄金图对新输出的 FLIP | 限值 | 处理 |
 |---|---|---|---|
-| `examples/32-hybrid` | 0.1120 | 0.09 | 重新生成（墙面和反射里多了真实的间接光；新图自检 0.043，混合模式本身不逐像素确定） |
-| `examples/34-path-tracing` | 0.0509 | 0.05 | 重新生成（房间不再因截断偏暗；新图重跑 0.00000） |
+| 旧用例 32-hybrid | 0.1120 | 0.09 | 重新生成（墙面和反射里多了真实的间接光；新图自检 0.043，混合模式本身不逐像素确定） |
+| 旧用例 34-path-tracing | 0.0509 | 0.05 | 重新生成（房间不再因截断偏暗；新图重跑 0.00000） |
 
-未超限、没有改：`35-materials` 0.0082（限 0.05）、`demos/open-world` hybrid 0.0313（限 0.04）/ pt 0.0021、`demos/hero-combat` 0.0595（限 0.09）；光栅黄金图（`10-city`、`07-shadows`、`14-material-gallery`、`33-rt-reflections`）FLIP ≤ 0.002，默认的光栅路径没有变化。
+未超限、没有改：`35-materials` 0.0082（限 0.05）、旧用例 open-world hybrid 0.0313（限 0.04）/ pt 0.0021、旧用例 hero-combat 0.0595（限 0.09）；光栅黄金图（`10-city`、`07-shadows`、`14-material-gallery`、`33-rt-reflections`）FLIP ≤ 0.002，默认的光栅路径没有变化。
 
 ## 与计划/路线图的偏离与限制
 
@@ -71,7 +73,7 @@ ADR 0013 第 2 条记录了路径追踪在最大反弹处截断（间接光偏�
 
 ## 验证
 
-- `python tools/nova_tools/quality_suite.py`（全部机位、pt 与 hybrid、稳定性、能量）；`--flags nocache` 复现基线。
-- B2：`nova bench examples/10-city mode=hybrid|pt windowed=1 upscaler=dlss quality=performance`；相机 FLIP 用 `accept_p9.check_quality` 的流程。
+- 旧版工具（全部机位、pt 与 hybrid、稳定性、能量）；`--flags nocache` 复现基线。
+- B2：历史专项运行；相机 FLIP 用 `accept_p9.check_quality` 的流程。
 
-**对账（2026-12-08，Q1–Q11 最终状态）**：Q-GI pt 0.0609/0.0366/0.0261、hybrid 0.0724/0.0443/0.0282（均值 0.0412/0.0483），封闭炉 1.22%、白炉 0.13%，与记录一致。B2 三个参考图在 ADR 0034 把默认色调映射改成 ACES 2.0 之后过期（相同的 pt 对旧参考 0.251/0.123/0.190，对 `tonemap=aces` 重跑恰好还原为 0.0430/0.0407/0.0576，没有渲染回归），已在当前默认下用 `tools/make_reference.py` 重出（16384 spp）；新口径（无头 NRD、256 帧）pt 0.0362/0.0367/0.0490，hybrid 0.0478/0.0613/0.0799。
+**对账（2026-12-08，Q1–Q11 最终状态）**：Q-GI pt 0.0609/0.0366/0.0261、hybrid 0.0724/0.0443/0.0282（均值 0.0412/0.0483），封闭炉 1.22%、白炉 0.13%，与记录一致。B2 三个参考图在 ADR 0034 把默认色调映射改成 ACES 2.0 之后过期（相同的 pt 对旧参考 0.251/0.123/0.190，对 `tonemap=aces` 重跑恰好还原为 0.0430/0.0407/0.0576，没有渲染回归），已在当前默认下用 旧版工具 重出（16384 spp）；新口径（无头 NRD、256 帧）pt 0.0362/0.0367/0.0490，hybrid 0.0478/0.0613/0.0799。

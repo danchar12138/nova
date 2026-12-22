@@ -82,5 +82,5 @@
 1. miniaudio：读 `miniaudio.h` 开头版本说明和 `CHANGES.md`；确认 `ma_engine_config.noDevice`、`ma_sound_init_from_data_source`、`ma_audio_buffer_config_init`、`ma_pan_mode_pan` 仍存在。
 2. stb：只升 `stb_vorbis.c`/`stb_image*.h` 时分别核对它们首行版本号；新版 `stb_image.h` 的 `STBI_ONLY_PNG`/`STB_IMAGE_STATIC` 语义不变。
 3. 编译 `nova_miniaudio`、`nova_stb`（第三方 TU 不进 `/WX`）和 `engine/audio`（`/W4 /WX`）。
-4. 回归：示例 23（音频日志数值）、示例 24、`tests/unit` 里 app/asset 相关测试；用一个 OGG、一个 WAV 各验证解码时长；截图 PNG 往返；`nova package --verify` 的 pak 解压。
+4. 回归：示例 23（音频日志数值）、示例 24、`tests/unit` 里 app/asset 相关测试；用一个 OGG、一个 WAV 各验证解码时长；截图 PNG 往返；`nova package <项目> --verify` 的 pak 解压。
 5. 更新 `third_party/VERSIONS.md` 两行（版本 + 提交哈希）与开头的 `stb_vorbis` 说明，同步本文件版本、两个 marker 和 [audio.md](../architecture/audio.md)。

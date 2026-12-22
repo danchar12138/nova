@@ -54,16 +54,6 @@ function concatFloats(parts: readonly Float32Array[]): Float32Array {
     return out;
 }
 
-/** Description of a procedural mesh baked by {@link VirtualGeometry.bake}. */
-export interface ProceduralMeshSource {
-    /** "rock" (noisy sphere), "knot" (torus knot) or "terrain" (height field patch). */
-    kind: "rock" | "knot" | "terrain";
-    /** Unsigned 32-bit generation seed. */
-    seed: number;
-    /** Requested finest triangles, an integer from 8 to 4294967295. The generated count can differ. */
-    triangles: number;
-}
-
 /** Summary of one mesh of a container. */
 export interface VirtualMeshInfo {
     center: [number, number, number];
@@ -87,7 +77,7 @@ export interface VirtualMeshInfo {
  * simplified merges of the finer ones, stored in 128 KB pages that are streamed on demand. Containers live under `<project>/.nova/`.
  *
  * @example
- * const geo = VirtualGeometry.bake(".nova/vg/rocks.nvg", [{ kind: "rock", seed: 1, triangles: 500_000 }]);
+ * const geo = VirtualGeometry.bakeMeshes(".nova/vg/input.nvg", [new PlaneGeometry(2, 2)]);
  * scene.add(new VirtualMesh(geo, 0, new MeshStandardMaterial()));
  */
 export class VirtualGeometry {
@@ -102,8 +92,6 @@ export class VirtualGeometry {
     readonly triangles: number;
     readonly fileBytes: number;
     readonly meshes: VirtualMeshInfo[];
-    /** The procedural meshes this container was baked from by {@link bake} in this session (the ray tracer's proxies are built from them); empty after {@link open}. */
-    sources: readonly ProceduralMeshSource[] = [];
     /** @internal The authored meshes this container was baked from by {@link bakeMeshes} in this session (the ray tracer's proxies are simplified from them). */
     authored: readonly ({ positions: Float32Array; indices: Uint32Array; normals: Float32Array | null; attributes?: Readonly<Record<string, BufferAttribute>> } | undefined)[] = [];
     private open = true;
@@ -134,31 +122,10 @@ export class VirtualGeometry {
 
     /**
      * Opens existing NVG1 raster data. The file has no full ray source. For reference, hybrid or pt rendering use the
-     * container returned by {@link bakeMeshes} or {@link bake} with the project's source data instead.
+     * container returned by {@link bakeMeshes} with the project's source data instead.
      */
     static open(path: string): VirtualGeometry {
         return new VirtualGeometry(path);
-    }
-
-    /**
-     * Builds procedural meshes and opens the content-keyed container. Use the returned `path` for the actual file.
-     * The key includes the ordered kinds, seeds, triangle requests and compression, but not the worker count.
-     * `path` must be under `<project>/.nova/`.
-     */
-    static bake(path: string, sources: readonly ProceduralMeshSource[], options: { compress?: boolean; threads?: number } = {}): VirtualGeometry {
-        for (const [i, source] of sources.entries()) {
-            if (!Number.isInteger(source.seed) || source.seed < 0 || source.seed > 0xffffffff ||
-                !Number.isInteger(source.triangles) || source.triangles < 8 || source.triangles > 0xffffffff) {
-                throw new NovaError("NV-ASSET-0001", `VirtualGeometry.bake: source ${i} needs a uint32 seed and a uint32 triangle target of at least 8`);
-            }
-        }
-        const result = native.vgBakeProcedural(
-            path, sources.map((s) => s.kind), sources.map((s) => s.seed), sources.map((s) => s.triangles), options.compress ?? true, options.threads ?? 0,
-        );
-        if (!result.cached) console.log(`virtual geometry: baked ${result.meshes} meshes, ${(result.triangles! / 1e6).toFixed(1)}M triangles, ${(result.bytes! / 1e6).toFixed(0)} MB in ${result.seconds!.toFixed(1)} s`);
-        const geometry = new VirtualGeometry(result.path!);
-        geometry.sources = sources.map((x) => ({ ...x }));
-        return geometry;
     }
 
     /**
@@ -355,61 +322,47 @@ export class VirtualMesh extends Object3D {
         if (!Number.isSafeInteger(requested) || requested < 1) {
             throw new NovaError("NV-RENDER-0003", `VirtualMesh: ray triangle target must be a positive integer, got ${requested}`);
         }
-        const full = this.geometry.sources[this.meshIndex]?.triangles ?? (this.geometry.authored[this.meshIndex]?.indices.length ?? 0) / 3;
+        const full = (this.geometry.authored[this.meshIndex]?.indices.length ?? 0) / 3;
         return Math.min(requested, full);
     }
 
     /** The geometry of a stand-in with about `maxTriangles` triangles (all of them when null: the real mesh); null when the container's source is unknown. */
     private standIn(maxTriangles: number | null): BufferGeometry | null {
-        const source = this.geometry.sources[this.meshIndex];
         const authored = this.geometry.authored[this.meshIndex];
-        if (!source && !authored) return null;
+        if (!authored) return null;
         const geometry = new BufferGeometry();
-        if (!source && authored) {
-            const attributes: Record<string, BufferAttribute> = {
-                ...authored.attributes,
-                position: new BufferAttribute(authored.positions, 3),
-            };
-            if (authored.normals) attributes.normal = new BufferAttribute(authored.normals, 3);
-            if (maxTriangles === null || maxTriangles * 3 >= authored.indices.length) {
-                for (const [name, attribute] of Object.entries(attributes)) geometry.setAttribute(name, new BufferAttribute(attribute.array, attribute.itemSize, attribute.normalized));
-                geometry.setIndex(new BufferAttribute(authored.indices, 1));
-            } else {
-                const remap = native.vgRayRemap(authored.positions, authored.indices, maxTriangles);
-                const vertices = new Uint32Array(remap.sourceVertices!);
-                const indices = new Uint32Array(remap.indices!);
-                if (vertices.length === 0 || indices.length === 0) {
-                    throw new NovaError("NV-RENDER-0003", `VirtualMesh: simplifying mesh ${this.meshIndex} to ${maxTriangles} triangles produced an empty ray proxy. Request a larger target or use the full source.`);
-                }
-                geometry.setIndex(new BufferAttribute(indices, 1));
-                for (const [name, attribute] of Object.entries(attributes)) {
-                    const values = new (attribute.array.constructor as new (length: number) => TypedArray)(vertices.length * attribute.itemSize);
-                    for (let i = 0; i < vertices.length; i++) {
-                        const start = vertices[i]! * attribute.itemSize;
-                        values.set(attribute.array.subarray(start, start + attribute.itemSize), i * attribute.itemSize);
-                    }
-                    geometry.setAttribute(name, new BufferAttribute(values, attribute.itemSize, attribute.normalized));
-                }
+        const attributes: Record<string, BufferAttribute> = {
+            ...authored.attributes,
+            position: new BufferAttribute(authored.positions, 3),
+        };
+        if (authored.normals) attributes.normal = new BufferAttribute(authored.normals, 3);
+        if (maxTriangles === null || maxTriangles * 3 >= authored.indices.length) {
+            for (const [name, attribute] of Object.entries(attributes)) geometry.setAttribute(name, new BufferAttribute(attribute.array, attribute.itemSize, attribute.normalized));
+            geometry.setIndex(new BufferAttribute(authored.indices, 1));
+        } else {
+            const remap = native.vgRayRemap(authored.positions, authored.indices, maxTriangles);
+            const vertices = new Uint32Array(remap.sourceVertices!);
+            const indices = new Uint32Array(remap.indices!);
+            if (vertices.length === 0 || indices.length === 0) {
+                throw new NovaError("NV-RENDER-0003", `VirtualMesh: simplifying mesh ${this.meshIndex} to ${maxTriangles} triangles produced an empty ray proxy. Request a larger target or use the full source.`);
             }
-            if (!geometry.hasAttribute("normal")) geometry.computeVertexNormals();
-            return geometry;
+            geometry.setIndex(new BufferAttribute(indices, 1));
+            for (const [name, attribute] of Object.entries(attributes)) {
+                const values = new (attribute.array.constructor as new (length: number) => TypedArray)(vertices.length * attribute.itemSize);
+                for (let i = 0; i < vertices.length; i++) {
+                    const start = vertices[i]! * attribute.itemSize;
+                    values.set(attribute.array.subarray(start, start + attribute.itemSize), i * attribute.itemSize);
+                }
+                geometry.setAttribute(name, new BufferAttribute(values, attribute.itemSize, attribute.normalized));
+            }
         }
-        const triangles = maxTriangles === null ? source!.triangles : Math.min(source!.triangles, maxTriangles);
-        const generated = native.vgRaySource(source!.kind, source!.seed, triangles);
-        const positions = new Float32Array(generated.positions!);
-        const indices = new Uint32Array(generated.indices!);
-        geometry.setAttribute("position", new BufferAttribute(positions, 3));
-        geometry.setIndex(new BufferAttribute(indices, 1));
-        if (generated.uvs!.byteLength) geometry.setAttribute("uv", new BufferAttribute(new Float32Array(generated.uvs!), 2));
-        const normals = generated.normals!;
-        if (normals.byteLength === positions.byteLength) geometry.setAttribute("normal", new BufferAttribute(new Float32Array(normals), 3));
-        else geometry.computeVertexNormals();
+        if (!geometry.hasAttribute("normal")) geometry.computeVertexNormals();
         return geometry;
     }
 
     /**
      * The mesh the ray tracer traces for this one (hybrid and path tracing modes): a coarse version of the same shape (about `maxTriangles`
-     * triangles, built from the procedural source the container was baked from), instanced like this object, never rasterized. Null when the
+     * triangles, built from the project source the container was baked from), instanced like this object, never rasterized. Null when the
      * container was opened from a file (the source is unknown). One level for every instance; the renderer uses {@link rayProxies} instead.
      * Changing the positive integer target takes effect on the next call. Empty simplification results raise NV-RENDER-0003.
      */
@@ -455,8 +408,8 @@ export class VirtualMesh extends Object3D {
      */
     rayProxies(x: number, y: number, z: number): InstancedMesh[] {
         this.syncSource();
-        if (!this.geometry.sources[this.meshIndex] && !this.geometry.authored[this.meshIndex]) return [];
-        const full = this.geometry.sources[this.meshIndex]?.triangles ?? (this.geometry.authored[this.meshIndex]!.indices.length / 3);
+        if (!this.geometry.authored[this.meshIndex]) return [];
+        const full = (this.geometry.authored[this.meshIndex]!.indices.length / 3);
         const original = this.rayLodTriangles.length;
         if (original === 0) throw new NovaError("NV-RENDER-0003", "VirtualMesh: rayLodTriangles needs at least one positive triangle target");
         const targets = Array.from(this.rayLodTriangles, (t) => this.rayTarget(t));

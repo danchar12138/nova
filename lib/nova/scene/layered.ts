@@ -19,7 +19,9 @@ export interface MixOptions {
 
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 
-/** Blends two OpenPBR materials: numbers, colors and vectors are interpolated by `t` (0 = `a`, 1 = `b`); textures and the shading model come from the nearer one. */
+/** Blends two OpenPBR materials: numbers, colors and vectors are interpolated by `t` (0 = `a`, 1 = `b`); textures and the shading model come from the nearer one.
+ * @example const m = mixMaterials(new OpenPBRMaterial(), new OpenPBRMaterial(), 0.5);
+ */
 export function mixMaterials(a: OpenPBRMaterial, b: OpenPBRMaterial, t: number, options: MixOptions = {}): OpenPBRMaterial {
     const out = new OpenPBRMaterial();
     const near = t < 0.5 ? a : b;

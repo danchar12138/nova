@@ -269,17 +269,6 @@ export interface VgRayRemap {
   indices?: ArrayBuffer;
 }
 
-export interface VgRaySource {
-  /** float3, metres */
-  positions?: ArrayBuffer;
-  /** float3, empty when computed from the triangles by the caller */
-  normals?: ArrayBuffer;
-  /** float2, unitless UV0 */
-  uvs?: ArrayBuffer;
-  /** uint32 triangle indices */
-  indices?: ArrayBuffer;
-}
-
 export interface GeometryBooleanData {
   /** XYZ triples in metres */
   positions?: number[];
@@ -945,13 +934,6 @@ export interface Native {
    */
   vgBenchLoad(id: number, poolBuffer: number, count: number, poolSlots: number, backend: string): VgBenchResult;
   /**
-   * Bakes procedural meshes (kind "rock" | "knot" | "terrain", see nova/asset/vgeo.h) into one container file under <project>/.nova/.
-   * The three arrays have one element per mesh. The actual file path in the result includes a key for the ordered inputs and compression.
-   * Identical requests reuse that file. `threads` 0 = all cores, bounded by mesh count.
-   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
-   */
-  vgBakeProcedural(path: string, kinds: string[], seeds: number[], triangles: number[], compress: boolean, threads: number): VgBakeResult;
-  /**
    * Bakes authored meshes into one container under <project>/.nova/. `positions` (float3), `normals` (float3, or empty for none), `uvs` (float2, or empty)
    * and `indices` (uint32) hold all meshes one after the other; `vertexCounts` and `indexCounts` cut them. The container name gets a hash of the
    * raster data, mesh boundaries and compression appended. The real path is in the result. Identical requests reuse that file.
@@ -972,22 +954,11 @@ export interface Native {
    */
   vgRayRemap(positions: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, targetTriangles: number): VgRayRemap;
   /**
-   * Generates one procedural ray mesh with its original UV0 and indices in one call, using the same inputs as vgBakeProcedural.
-   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
-   */
-  vgRaySource(kind: string, seed: number, triangles: number): VgRaySource;
-  /**
    * A coarse version of an authored mesh (about `targetTriangles` triangles) for the ray tracer. `part` is "positions", "normals", "indices"
    * or "sourceVertices" (uint32 original vertex index per compacted vertex, for retaining arbitrary vertex attributes).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   vgSimplifyMesh(positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, targetTriangles: number, part: string): ArrayBuffer;
-  /**
-   * One part ("positions" float3, "normals" float3 or empty, "uvs" float2, "indices" uint32) of a procedural mesh of about `triangles` triangles: the stand-in the
-   * ray tracer uses for a virtual mesh (a coarse version of the same shape; see VirtualMesh.rayProxy).
-   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
-   */
-  vgProxyMesh(kind: string, seed: number, triangles: number, part: string): ArrayBuffer;
   /**
    * Opens a container; the tables are read into memory.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
@@ -1034,20 +1005,10 @@ export interface Native {
    */
   geometryBoolean(firstPositions: number[], firstIndices: number[], firstFaceIds: number[], secondPositions: number[], secondIndices: number[], secondFaceIds: number[], operation: string): GeometryBooleanData;
   /**
-   * Bakes virtual textures into one container under <project>/.nova/: texture i of the container is source i, except that a procedural source
-   * makes three consecutive textures (colour, normal, ORM). Skips the work when the container for these sources exists. The arrays have one element
-   * per source: `kinds` is "image" (the file `files[i]`: a PNG/JPG/TGA/BMP with power of two sides from 128 to 32768 texels, `usages[i]` is "color"
-   * (sRGB), "data" (linear) or "normal") or a procedural material (stone, brick, wood, metal, moss, sand, tile, lava, snow; `seeds`, `widths` and
-   * `heights` in texels), `wraps[i]` 1 = the texture repeats (page borders wrap around). `quality` is the BC7 encoder quality 0..2 (0 is fastest).
+   * Bakes project image files in order. One usage (color, data or normal) and wrap flag per file; quality 0..2.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  vtBake(path: string, kinds: string[], files: string[], usages: string[], seeds: number[], widths: number[], heights: number[], wraps: number[], quality: number): VtBakeResult;
-  /**
-   * The pixels of a procedural material (the same ones `vtBake` bakes) as RGBA8, width x height x 4 bytes: `part` is "color" (sRGB), "normal" or "orm".
-   * For resident (non virtual) textures of the same content: the reference the virtual textures are compared with.
-   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
-   */
-  vtProceduralImage(kind: string, seed: number, width: number, height: number, part: string): ArrayBuffer;
+  vtBake(path: string, files: string[], usages: string[], wraps: number[], quality: number): VtBakeResult;
   /**
    * Opens a container; the directory is read into memory.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.

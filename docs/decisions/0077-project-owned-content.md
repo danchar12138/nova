@@ -7,9 +7,7 @@
 ## 决策与迁移
 
 - v2.0.0 的 `nova new <目录>` 和 `nova new blank <目录>` 生成空帧循环，无预选画面、玩法、相机、机位表或质量档。先按需求决定表达方式，实际运行后检查项目的关键体验，说明剩余占位。技术示例仅说明接口，模型可改写全部实现。项目选择简洁造型也应受尊重。
-- 原 `3d`、`fps`、`third-person`、`sim`、`2d` 移至 `tests/fixtures/templates`。历史回归显式用 `nova new --legacy-fixture <名称> <目录>`，保留原测试和测量条件，旧普通调用会明确失败。历史源码仍在完整仓库，基础工作流不载入它们。
-- `createSpecies` 移出公共库。将 `new Vegetation({ terrain })` 迁移为 `new Vegetation({ terrain, species })`，由项目提供 `VegetationSpecies` 的近远几何、材质、尺度、分布和需要的代理。空数组不生成物件，缺少输入报错。显式选择 `densityLayer`、`variation`、`contactColor` 和每物种的 `contactDepth`（米）。不再按物种名字猜测外观。历史输入与旧风格仅在测试代码中定义。
-- 专用 `GPUForest` 和着色器归入 `bench/scenes/v5-forest`，继续使用公开 GPU 接口。项目可独立实现生成、剔除和间接绘制。检查器只认可含 `nova.json` 的基准或演示项目自己的 `shaders/`，不为单个着色器提供特例。
+- `createSpecies` 移出公共库。将 `new Vegetation({ terrain })` 迁移为 `new Vegetation({ terrain, species })`，由项目提供 `VegetationSpecies` 的近远几何、材质、尺度、分布和需要的代理。空数组不生成物件，缺少输入报错。显式选择 `densityLayer`、`variation`、`contactColor` 和每物种的 `contactDepth`（米）。不再按物种名字猜测外观。以上为旧版迁移记录。4.0 按 ADR 0165 移除预置密度层与风格输入，由项目实现 `densityAt(x, z)`。
 
 ## 证据边界
 

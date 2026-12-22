@@ -1,18 +1,18 @@
-"""API documentation coverage of lib/nova (PLAN P15 deliverable 4: every public API has JSDoc and an example).
+"""API documentation coverage of lib/nova (static evidence only).
 
 Rules, applied to every `export` of every .ts file under lib/nova (recursively, .d.ts excluded):
   JSDoc     the declaration is directly preceded by a /** ... */ comment;
   example   functions, classes, constants and enums only (types and interfaces are shown through the function that uses them): the name is used in
-            examples/, templates/, bench/, demos/, tests/ or a lib/**/tests/ file, OR the declaration's JSDoc has an @example tag.
+            tests/ or a lib/**/tests/ file, OR the declaration's JSDoc has an @example tag.
 
-`python tools/nova_tools/api_coverage.py` prints the missing items; the acceptance suite (P15-7) calls `coverage(root)`.
+`python tools/nova_tools/api_coverage.py` prints the missing items; engineering acceptance invokes this command.
 """
 import re
 import sys
 from pathlib import Path
 
 EXPORT_RE = re.compile(r"^export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(function|class|const|interface|type|enum)\s+(\w+)", re.MULTILINE)
-EXAMPLE_DIRS = ("examples", "templates", "bench", "demos", "tests")
+EXAMPLE_DIRS = ("tests",)
 VALUE_KINDS = ("function", "class", "const", "enum")
 
 
@@ -24,7 +24,7 @@ def example_words(root):
         if not base.exists():
             continue
         for p in base.rglob("*"):
-            if p.suffix in (".ts", ".json", ".md") and p.is_file() and not ({"node_modules", ".nova"} & set(p.parts)) and p.stat().st_size < 2_000_000:
+            if p.suffix == ".ts" and p.is_file() and not ({"node_modules", ".nova"} & set(p.parts)) and p.stat().st_size < 2_000_000:
                 chunks.append(p.read_text(encoding="utf-8", errors="ignore"))
     for p in (root / "lib").rglob("tests/*.ts"):
         chunks.append(p.read_text(encoding="utf-8", errors="ignore"))

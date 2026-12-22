@@ -1,5 +1,0 @@
-{
-  "name": "world-stream",
-  "entry": "src/main.ts",
-  "window": { "width": 2560, "height": 1440, "title": "World streaming flythrough" }
-}

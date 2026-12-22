@@ -4,7 +4,7 @@
     nova asset validate <file|dir> ... [--report out.json]
     nova asset doctor <file|dir> ... [--report out.json]
 
-`gen` runs a generator (a path to a script/executable, or a name found in tools/asset_gen/: `mock`, `comfyui`, `image3d`) with the request JSON on stdin,
+`gen` runs a generator (a path to a script/executable, or a name found in tools/asset_gen/: `comfyui`, `image3d`) with the request JSON on stdin,
 reads the JSON manifest on the last stdout line, checks that every listed file stays inside the output directory, imports the files into
 <project>/assets/generated/<id>/ with a provenance file, cooks glTF models when the engine is built, and validates everything. The exit code is
 2 when the validation report has errors. `validate` only reports. The last stdout line is a JSON summary; the full report is printed to stderr

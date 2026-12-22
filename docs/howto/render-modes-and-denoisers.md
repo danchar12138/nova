@@ -15,11 +15,11 @@
 1. 选模式（启动时）：
 
    ```
-   python tools/nova.py run examples/32-hybrid mode=hybrid denoiser=nrd
-   python tools/nova.py run examples/34-path-tracing mode=pt
+   python tools/nova.py run D:/work/mygame mode=hybrid denoiser=nrd
+   python tools/nova.py run D:/work/mygame mode=pt
    ```
 
-   `mode=raster|hybrid|pt|reference`。写进 nova.json：`"render": { "mode": "pt", "denoiser": "nrd" }`（示例 32、34 就是这样）。
+   `mode=raster|hybrid|pt|reference`。写进 nova.json：`"render": { "mode": "pt", "denoiser": "nrd" }`。
 2. 运行中切换（四种模式互切不泄漏资源，ADR 0013 第 10 条）：
 
    ```
@@ -29,11 +29,11 @@
 
    脚本里 `renderer.mode = "pt"`。
 3. hybrid 和 pt 用 `denoiser=auto|rr|nrd`，nova.json 键同名，运行时 `nova ctl set render.denoiser=nrd`。`auto` 固定 NRD。`rr` 需要 `upscaler=dlss` 和光线重建支持；条件不足时启动退出 4 或运行时拒绝更改（`NV-RENDER-0004`）。
-4. 辐射缓存：`renderer.radianceCache.enabled`（默认开，pt 与 hybrid；ctl `render.radianceCache`）、`cellSize`（0.2 m）、`lodDistance`（12 m）、`capacity`（2^20 项 = 40 MB）；画质度量套件 `python tools/nova_tools/quality_suite.py`（`bench/scenes/q-gi`）。
+4. 辐射缓存：`renderer.radianceCache.enabled`（默认开，pt 与 hybrid；ctl `render.radianceCache`）、`cellSize`（0.2 m）、`lodDistance`（12 m）、`capacity`（2^20 项 = 40 MB）。
 5. 路径追踪参数：`renderer.pt.bounces`（默认 3，范围 1 到 16 经 ctl）、`renderer.pt.accumulate`（默认开）、`accumulateAfter`（48 帧）。nova.json：`ptBounces`、`ptAccumulate`、`ptAccumulateAfter`。`nova ctl set render.pt.bounces=5`。
-5b. 镜子、铬球、金属地板里的反射（Q8，ADR 0030）：hybrid 和带光追反射的 raster 里，反射射线命中光滑表面会继续（镜面套镜面），段数 `renderer.reflectionBounces`（默认 8；nova.json `render.reflectionBounces`；ctl `render.reflectionBounces`；0 回到旧的单次命中）。只有镜面/金属占大块画面的场景才有可见开销（1440p 实测 +2.5 到 +6.3 ms），预算紧时调到 2–3。焦散（太阳或灯经镜子、铬球、玻璃、水面网格聚到漫反射面的光）由光子图画（Q11，ADR 0033，见 5c）。度量：`python tools/nova_tools/quality_suite.py --scene mirror`（`bench/scenes/q-mirror`，`--flags rb0` 是旧行为）。
-5c. 焦散（Q11，ADR 0033）：场景里有光滑金属（`metalness > 0.5` 且 `roughness ≤ 0.15`）或透射（`transmission > 0.5`，水用折射网格：`transmission: 1`、`ior: 1.33`）的网格时自动启用，hybrid、光追光栅、pt、reference 都有；没有这类网格的场景没有任何开销。`renderer.caustics.enabled`（默认 true；nova.json `render.caustics`；ctl `render.caustics`）、`photons`（每帧 131072，调大更平滑）、`cellSize`（0.03 m，水池这类细焦散线调到 0.02 到 0.025）、`history`（32 帧，动态灯/投射体的焦散拖尾）。开销 1440p 实测 +0.5 到 +2.1 ms（光子 pass 0.2 到 0.7 ms 加每个漫反射像素读图）；预算紧时调小 `photons` 或 `renderer.caustics.enabled = false`。FFT `Ocean` 后效不在光追场景里，没有焦散光子（它自带解析的海底焦散图样）；要水池式的真焦散就用折射网格。度量：`quality_suite.py --scene mirror` 的 `caustic-chrome/-mirror/-glass/-pool` 四个机位。
-5a. 皮肤与头发（ADR 0029）：`SkinMaterial` 在 raster/hybrid 里走屏幕空间次表面，`renderer.subsurface.enabled`（默认开）、`scale`（默认 1，剖面宽度倍数），ctl `render.sss`；关掉退回 BSDF 的包裹漫反射。pt 与参考不用它，走体积随机游走。发丝用 `HairMaterial` + `Hair`；厘米级的场景（头、手）把 `renderer.ao.radius` 设成几厘米。度量：`python tools/nova_tools/quality_suite.py --scene skin`（机位 face、eye、hair、profile）。
+5b. 镜子、铬球、金属地板里的反射（Q8，ADR 0030）：hybrid 和带光追反射的 raster 里，反射射线命中光滑表面会继续（镜面套镜面），段数 `renderer.reflectionBounces`（默认 8；nova.json `render.reflectionBounces`；ctl `render.reflectionBounces`；0 回到旧的单次命中）。只有镜面/金属占大块画面的场景才有可见开销（1440p 实测 +2.5 到 +6.3 ms），预算紧时调到 2–3。焦散（太阳或灯经镜子、铬球、玻璃、水面网格聚到漫反射面的光）由光子图画（Q11，ADR 0033，见 5c）。
+5c. 焦散（Q11，ADR 0033）：场景里有光滑金属（`metalness > 0.5` 且 `roughness ≤ 0.15`）或透射（`transmission > 0.5`，水用折射网格：`transmission: 1`、`ior: 1.33`）的网格时自动启用，hybrid、光追光栅、pt、reference 都有；没有这类网格的场景没有任何开销。`renderer.caustics.enabled`（默认 true；nova.json `render.caustics`；ctl `render.caustics`）、`photons`（每帧 131072，调大更平滑）、`cellSize`（0.03 m，水池这类细焦散线调到 0.02 到 0.025）、`history`（32 帧，动态灯/投射体的焦散拖尾）。开销 1440p 实测 +0.5 到 +2.1 ms（光子 pass 0.2 到 0.7 ms 加每个漫反射像素读图）；预算紧时调小 `photons` 或 `renderer.caustics.enabled = false`。FFT `Ocean` 后效不在光追场景里，没有焦散光子（它自带解析的海底焦散图样）；要水池式的真焦散就用折射网格。
+5a. 皮肤与头发（ADR 0029）：`SkinMaterial` 在 raster/hybrid 里走屏幕空间次表面，`renderer.subsurface.enabled`（默认开）、`scale`（默认 1，剖面宽度倍数），ctl `render.sss`；关掉退回 BSDF 的包裹漫反射。pt 与参考不用它，走体积随机游走。发丝用 `HairMaterial` + `Hair`；厘米级的场景（头、手）把 `renderer.ao.radius` 设成几厘米。
 6. 单项开关（`nova ctl param.list` 列出全部 `render.*`）：
 
    ```
@@ -82,4 +82,3 @@
 - `docs/decisions/0010-p7-render.md`、`0012-p9-hybrid-rt.md`、`0013-p10-path-tracing.md`、`0018-p15-release.md`、`0019-post-1.0-fixes.md`
 - `docs/errors.md`（`NV-RENDER-0001`、`NV-RENDER-0004`、`NV-CTL-0001`）
 - `docs/third-party/nrd.md`、`docs/third-party/streamline.md`、`docs/third-party/nvrhi.md`
-- 示例 `examples/32-hybrid`、`33-rt-reflections`、`34-path-tracing`、`46-quality`，演示 `demos/open-world`（按 1/2/3 切换三种模式）

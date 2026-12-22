@@ -1,9 +1,0 @@
-{
-  "name": "48-asset-reload",
-  "entry": "src/main.ts",
-  "window": {
-    "width": 960,
-    "height": 540,
-    "title": "48 asset reload"
-  }
-}

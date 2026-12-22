@@ -1,59 +1,33 @@
-import { createHumanoid, fs, FullBodyIK, Group, PerspectiveCamera, Quaternion, Renderer, Scene, Vector3 } from "nova";
+import { Animator, BakedGeometry, DeformedGeometry, MeshBasicMaterial, PerspectiveCamera, Renderer, Scene, Skeleton, Skin, SkinnedMesh, Vector3 } from "nova";
 import { expect, it } from "nova/test";
 
-it("posed character > eyes are visible in front of the correctly culled face", async () => {
-    const hero = createHumanoid({ clips: false }), scene = new Scene(), camera = new PerspectiveCamera(30, 1, 0.01, 10);
-    const r = new Renderer({width:64, height:64, present:false, upscaler:"off"});
+it("project deformation > GPU skin follows a two-link IK target, offsets and normals", async () => {
+    const joint = (x: number) => [x, 0, 0, 0, 0, 0, 1, 1, 1, 1];
+    const rig = new Skeleton(["a", "b", "c"], [-1, 0, 1], [...joint(0), ...joint(1), ...joint(1)]);
+    const animator = new Animator(rig);
+    const skin = new Skin(rig, [2], new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, -2,0,0,1]));
+    const offsets = [new Vector3(), new Vector3(0.1, 0, 0), new Vector3(0, 0.1, 0)];
+    const vertices = new Float32Array(48), words = new Uint32Array(vertices.buffer);
+    offsets.forEach((p, i) => {
+        vertices.set([2 + p.x, p.y, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1], 16 * i);
+        words[16 * i + 15] = 255;
+    });
+    const geo = new DeformedGeometry(new BakedGeometry(vertices, new Uint32Array([0, 1, 2]), [2, 0, 0], [2.1, 0.1, 0]), null, 3);
+    const scene = new Scene(), camera = new PerspectiveCamera(60, 1), r = new Renderer({width:32, height:32, present:false, upscaler:"off"});
     try {
         r.mode = "raster"; r.antialiasing = "none";
-        scene.add(hero.root); hero.animator.update(0); hero.update();
-        expect(hero.eyes.length).toBe(2);
-        for (const eye of hero.eyes) {
-            camera.position.copy(eye.position); camera.position.z += 0.5;
+        scene.add(new SkinnedMesh(geo, new MeshBasicMaterial(), animator, skin));
+        camera.position.set(0, 0, 4);
+        for (const z of [0, 0.35, -0.4]) {
+            animator.setIk("constraint", {root: 0, mid: 1, end: 2, target: [1, 1, z], pole: [0, 1, 0]}).update(0);
             r.render(scene, camera);
-            expect((await r.inspectPixel(32, 32)).objectId).toBe(eye.id);
-        }
-    } finally { r.dispose(); hero.dispose(); }
-});
-
-it("posed character > GPU palm and sole vertices follow offset and rotated targets, not just IK goals", async () => {
-    const hero = createHumanoid({ clips: false, eyes: false }), scene = new Scene(), camera = new PerspectiveCamera(50, 1);
-    const ik = new FullBodyIK(hero), r = new Renderer({width:64, height:64, present:false, upscaler:"off"});
-    try {
-        r.mode = "raster"; r.antialiasing = "none";
-        scene.add(hero.root); hero.animator.update(0);
-        camera.position.set(0, 1, 3);
-        const probes = [
-            { name: "hand.L", part: "skin", socket: new Vector3(0.055, -0.022, 0.005), center: new Vector3(0.2,1.3,0.32) },
-            { name: "foot.R", part: "shoes", socket: new Vector3(0,-0.035,0.04), center: new Vector3(-0.12,0.22,0.08) },
-        ] as const;
-        const samples: number[] = [];
-        for (const { name, part, socket, center } of probes) {
-            const target = new Group(); target.position.copy(center); scene.add(target);
-            const geo = hero.meshes.find(m => m.name === `humanoid ${part}`)!.deformedGeometry;
-            // Find the actual surface point in the bind mesh, independently of the runtime IK solution.
-            hero.animator.update(0);
-            const rest = socket.clone().applyMatrix4(hero.animator.boneMatrix(name));
-            const v = geo.source.bakedVertices;
-            let index = -1;
-            for (let j = 0; j < v.length; j += 16) if (new Vector3().fromArray(v, j).distanceTo(rest) < 1e-5) { index = j; break; }
-            expect(index).toBeGreaterThanOrEqual(0);
-            const point = new Vector3(0, 0.04, 0);
-            ik.contact(name, target, { point, socket, rotation: new Quaternion() });
-            for (const angle of [0, 0.35, -0.4]) {
-                target.rotation.x = angle;
-                hero.animator.update(0); ik.solve();
-                r.render(scene, camera);
-                const data = new Float32Array(await geo.deformed!.read());
-                const vertex = new Vector3().fromArray(data, index);
-                const error = vertex.distanceTo(target.localToWorld(point.clone()));
-                samples.push(error);
-                const normal = new Vector3().fromArray(data, index + 3);
-                expect(normal.dot(new Vector3(0,-1,0).applyQuaternion(target.quaternion))).toBeGreaterThan(0.999);
+            const data = new Float32Array(await geo.deformed!.read()), bone = animator.boneMatrix(2);
+            expect(new Vector3().fromArray(data).distanceTo(new Vector3(1, 1, z))).toBeLessThan(0.001);
+            for (const [i, offset] of offsets.entries()) {
+                expect(new Vector3().fromArray(data, i * 16).distanceTo(offset.clone().applyMatrix4(bone))).toBeLessThan(0.001);
+                const normal = new Vector3().fromArray(data, i * 16 + 3);
+                expect(normal.dot(new Vector3().fromArray(bone.elements, 8))).toBeGreaterThan(0.999);
             }
-            ik.clear();
         }
-        fs.writeFile(".nova/skin-contact.json", JSON.stringify(samples));
-        expect(Math.max(...samples)).toBeLessThan(0.001);
-    } finally { r.dispose(); hero.dispose(); }
+    } finally { r.dispose(); geo.dispose(); animator.dispose(); rig.dispose(); }
 });

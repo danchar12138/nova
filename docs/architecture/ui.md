@@ -1,6 +1,6 @@
 # 界面（engine/ui，lib/nova/ui.ts，lib/shaders/nova/ui.slang、uiresolve.slang）
 
-RmlUi 6.3（HTML/CSS 风格的 `.rml` 文档）+ FreeType 2.14.3。示例 `examples/22-ui`（含 4 倍缩放的黄金图），模板的 `ui/hud.rml`。
+RmlUi 6.3（HTML/CSS 风格的 `.rml` 文档）+ FreeType 2.14.3。
 
 ```ts
 const ui = new UI(renderer, { scale: renderer.height / 720 });   // scale = 每 dp 多少像素

@@ -11,11 +11,12 @@ from .common import REPO
 
 
 class EngineeringTests(unittest.TestCase):
-    def test_default_and_historical_protocols(self):
+    def test_engineering_only(self):
         parser = cli.build_parser()
         self.assertEqual(parser.parse_args(['accept']).phase, 'engineering')
         for phase in ['P7', 'V9']:
-            self.assertEqual(parser.parse_args(['accept', phase]).phase, phase)
+            with self.assertRaises(SystemExit):
+                parser.parse_args(['accept', phase])
 
     def test_empty_or_skipped_is_not_green(self):
         for result in [{'passed': 0, 'failed': 0, 'skipped': 0}, {'passed': 2, 'failed': 0, 'skipped': 1}]:

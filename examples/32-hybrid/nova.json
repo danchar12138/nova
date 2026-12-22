@@ -1,7 +1,0 @@
-{
-  "name": "32-hybrid",
-  "entry": "src/main.ts",
-  "window": { "width": 1280, "height": 720, "title": "32 Hybrid ray tracing" },
-  "render": { "mode": "hybrid", "denoiser": "nrd" },
-  "golden": { "frame": 90, "flip_max": 0.09 }
-}

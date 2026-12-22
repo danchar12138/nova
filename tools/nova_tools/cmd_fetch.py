@@ -109,16 +109,6 @@ def _sha256(path):
 
 
 def main(args):
-    if getattr(args, "test_data", None):
-        from .test_data import restore
-        if getattr(args, "vendor", False) or getattr(args, "bench", False):
-            from .common import EXIT_USAGE
-            return summary("fetch", "usage-error", EXIT_USAGE, message="--test-data is an independent local operation; omit --vendor and --bench")
-        try:
-            report = restore(REPO, args.test_data)
-            return summary("fetch", "ok", EXIT_OK, **report)
-        except (OSError, ValueError, RuntimeError) as exc:
-            return summary("fetch", "failed", EXIT_ERROR, error=str(exc))
     fetched, up_to_date, manual_missing = [], [], []
 
     if (REPO / ".gitmodules").exists():
@@ -133,8 +123,6 @@ def main(args):
         written = vendor_all(entries)
         return summary("fetch", "ok", EXIT_OK, vendored=written)
     for entry in entries:
-        if entry.get("bench") and not args.bench:
-            continue
         dest = DEST_ROOT / entry["dest"]
         if "files" in entry:
             have = [(dest / item["path"]).exists() and _sha256(dest / item["path"]) == item["sha256"] for item in entry["files"]]
@@ -156,7 +144,7 @@ def main(args):
                 up_to_date.append(entry["name"])
             continue
         if "files" in entry:
-            # A set of individual files (benchmark scenes): each is verified by sha256 and skipped when already present.
+            # A set of individual files: each is verified by sha256 and skipped when already present.
             missing = 0
             for item in entry["files"]:
                 target = dest / item["path"]

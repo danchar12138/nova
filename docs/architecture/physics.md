@@ -1,6 +1,6 @@
 # 物理（engine/physics，lib/nova/physics.ts）
 
-Jolt Physics 5.7.0 的封装。一个进程一个世界，只在游戏线程使用；脚本通过 `engine/script/api/physics_api.h` 的绑定访问。示例 `examples/19-physics`，演示 `examples/24-third-person`（角色控制器），基准 `bench/scenes/b5-object-stress`。
+Jolt Physics 5.7.0 的封装。一个进程一个世界，只在游戏线程使用；脚本通过 `engine/script/api/physics_api.h` 的绑定访问。
 
 ## 用法
 
@@ -16,12 +16,12 @@ const hit = physics.raycast(origin, direction, 100, { layerMask });
 - 形状：box、sphere、capsule、cylinder、凸包（hull）、三角网格（mesh，只能是静态）。运动类型 static / kinematic / dynamic。约束：fixed、point、hinge、distance、slider。碰撞图层 0–15，`setLayerCollision(a, b, collide)`。
 - 事件：`contactEvents: true` 的物体和传感器（`sensor: true`）报告开始/结束，`onContact` 收到；事件按（种类、a、b、点）排序后交给脚本，所以顺序与线程数无关。
 - 批量：`addBodies(options, transforms)` 一次创建上万个同形状的刚体（`transforms` 是每个 7 个 float：位置 + 四元数）；`bulkRead(callback)` 读出这一步动过的刚体的位姿（醒着的，加上刚刚睡着的）。
-- **角色是物理世界里的一个物体（Jolt 的 CharacterVirtual）**：它有胶囊，射线会打到它。射击、视线、音频遮挡的射线要用 `layerMask` 排除角色所在的图层（`addCharacter({ layer })`），见 fps 模板。
+- **角色是物理世界里的一个物体（Jolt 的 CharacterVirtual）**：它有胶囊，射线会打到它。射击、视线、音频遮挡的射线要用 `layerMask` 排除角色所在的图层（`addCharacter({ layer })`）。
 - 限制在 `WorldDesc`：`maxBodies`（默认 65536）、`maxBodyPairs`、`maxContactConstraints`；临时内存按这些上限推出（约每个接触 0.5 KB），超过 4 GB 报 `NV-PHYSICS-0001`。
 
 ## 确定性
 
-Jolt 以 `CROSS_PLATFORM_DETERMINISTIC` 编译（无 FMA，浮点按精确模式），固定步长，接触事件排序后交付；`physics.stateHash()` 是所有刚体位姿和速度的哈希。同一场景、同一输入、同一步长，任意线程数下哈希一致（示例 19 的测试用 1 个和多个线程都验证了）。第三人称演示用 1 万帧随机输入回放跑 3 次，每帧哈希逐帧一致（P6-2）。**不要在步进之间改变创建物体的顺序**：物体的内部顺序就是创建顺序。
+Jolt 以 `CROSS_PLATFORM_DETERMINISTIC` 编译（无 FMA，浮点按精确模式），固定步长，接触事件排序后交付；`physics.stateHash()` 是所有刚体位姿和速度的哈希。同一场景、同一输入、同一步长，任意线程数下哈希一致。第三人称演示用 1 万帧随机输入回放跑 3 次，每帧哈希逐帧一致（P6-2）。**不要在步进之间改变创建物体的顺序**：物体的内部顺序就是创建顺序。
 
 ## 性能
 

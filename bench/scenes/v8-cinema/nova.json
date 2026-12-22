@@ -1,7 +1,0 @@
-{
-  "name": "v8-cinema",
-  "entry": "src/main.ts",
-  "window": { "width": 640, "height": 360, "title": "V8 cinema" },
-  "cinema": true,
-  "render": { "mode": "auto" }
-}

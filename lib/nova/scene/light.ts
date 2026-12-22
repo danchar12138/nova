@@ -4,7 +4,9 @@ import { Color, Vector2, Vector3 } from "../math";
 import type { GpuTexture } from "../gpu";
 import { Object3D } from "./object3d";
 
-/** Base class of lights. A light faces its local -Z axis. */
+/** Base class of lights. A light faces its local -Z axis.
+ * @example const source: Light = new PointLight(0xffffff, 1);
+ */
 export class Light extends Object3D {
     readonly isLight = true;
     color: Color;

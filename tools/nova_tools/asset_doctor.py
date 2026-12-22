@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .asset_validate import ERROR, WARNING, INFO, Report, validate
 
-DOC = "docs/look/operators/asset-doctor.md"
+DOC = "docs/howto/assets-gltf-procedural-ai.md"
 FIX = {
     "unreadable": "Re-export the asset and ensure all buffers and images are present.",
     "pivot": "Move the model so its intended ground contact is at local y = 0, then apply transforms and re-export.",

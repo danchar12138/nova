@@ -82,6 +82,6 @@ NVRHI 是引擎和 D3D12 之间唯一的资源层：所有缓冲、纹理、管�
 1. `git -C third_party/nvrhi fetch && git checkout <提交>`，在主仓库提交子模块指针；同步 `third_party/VERSIONS.md` 的 NVRHI 行（第三列提交哈希；第二列保持包含 `main`，否则要同时改本文 marker）、本文“版本”行与提交日期。
 2. 先看 `third_party/nvrhi/CMakeLists.txt` 有没有新增选项会触发联网（FetchContent）；`third_party/CMakeLists.txt` 的强制选项要补上。DirectX-Headers 版本（`NVRHI_DIRECTX_HEADERS_GIT_TAG` 默认 v1.717.0-preview）要与 `third_party/directx-headers` 子模块一致。
 3. 编译 `engine/rhi`、`engine/gpu`、`engine/render`（`/W4 /WX`，接口变化会直接报错）；重点对照：`DeviceDesc` 字段、`BindlessLayoutDesc::LayoutType`、`resizeDescriptorTable` 语义、`rt::` 命名空间、`ResourceStates` 枚举。
-4. 验收：`nova test`（含黄金图）、`nova run examples/<光追示例> validation=gbv`（零验证错误）、`nova accept P1`（设备、验证审计、DRED）、`nova accept P9`/`P10`（TLAS 原地更新、蒙皮 refit）、`nova bench` 的 pass 计时。
+4. 验收：`nova test`、`nova run <项目> validation=gbv`（零验证错误）、项目专项回归（设备、验证审计、DRED）、项目专项回归（TLAS 原地更新、蒙皮 refit）、`nova bench` 的 pass 计时。
 5. 重新检查 pitfalls 9、10、19、24、30、46、49、59 对应的行为是否仍成立；特别是 `resizeDescriptorTable(…, false)` 之后的容量、`writeDescriptorTable` 对 `RayTracingAccelStruct` 的处理（也许可以删掉 `writeAccelStructDescriptor`）。
 6. 写 ADR（升级依赖必须）。

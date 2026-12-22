@@ -3,7 +3,7 @@
 The request's `params.workflow` is a ComfyUI API-format workflow (a JSON object); "{prompt}" and "{seed}" inside its strings are replaced by the
 request's prompt and seed. The server address is `params.server` or the environment variable NOVA_COMFYUI_URL (default http://127.0.0.1:8188).
 The first image of the finished job is saved as <id>.png. When the server cannot be reached the manifest is {"ok": false, "error": ...}.
-This adapter needs a running ComfyUI and is not part of the automatic acceptance (the protocol itself is covered by the mock generator).
+This adapter needs a running ComfyUI and is not part of the automatic acceptance.
 """
 import json
 import os

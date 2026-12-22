@@ -1,5 +1,5 @@
 // Procedural audio: the synthesis graph produces the expected spectrum and envelope; ray traced room impulses depend on the room.
-import { Physics, Synth, convolve, roomImpulse, rt60, synthPresets } from "nova";
+import { Physics, Synth, convolve, roomImpulse, rt60 } from "nova";
 import { describe, expect, it } from "nova/test";
 
 function dominantFrequency(x: Float32Array, sr: number): number {
@@ -26,15 +26,6 @@ describe("synth", () => {
         const rms = (x: Float32Array): number => Math.sqrt(x.reduce((a, v) => a + v * v, 0) / x.length);
         const low = rms(s.render(s.lowpass(s.osc("sine", 200), 1000), 0.3)), high = rms(s.render(s.lowpass(s.osc("sine", 8000), 1000), 0.3));
         expect(low > 0.6 && high < 0.05).toBe(true);
-    });
-
-    it("presets render finite, non-silent sounds", () => {
-        for (const [name, fn] of Object.entries(synthPresets)) {
-            const x = (fn as () => Float32Array)();
-            let peak = 0;
-            for (const v of x) { expect(Number.isFinite(v)).toBe(true); peak = Math.max(peak, Math.abs(v)); }
-            expect(`${name} ${peak > 0.05 && peak <= 1.2}`).toBe(`${name} true`);
-        }
     });
 
     it("convolution with a delayed impulse delays the signal", () => {

@@ -71,7 +71,9 @@ function dirname(path: string): string {
     return i < 0 ? "" : path.slice(0, i + 1);
 }
 
-/** Imports MaterialX (.mtlx) documents into OpenPBRMaterial objects: `load(path)` reads a file, `parse(text, baseDir)` takes the XML text. */
+/** Imports MaterialX (.mtlx) documents into OpenPBRMaterial objects: `load(path)` reads a file, `parse(text, baseDir)` takes the XML text.
+ * @example const document = new MaterialXLoader().load("assets/input.mtlx");
+ */
 export class MaterialXLoader {
     /** Reads and imports the file. */
     load(path: string): MaterialXDocument {

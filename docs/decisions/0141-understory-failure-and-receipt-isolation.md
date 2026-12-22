@@ -1,5 +1,7 @@
 # ADR 0141：metre-scale understory 对照失败保持为门禁并隔离收据
 
+> 历史版本记录。作品、旧工具和资源入口已撤销；现行边界见 [ADR 0165](0165-creation-boundary.md)。
+
 日期：2026-12-20
 状态：已采用
 版本：v3.25.0
@@ -19,8 +21,8 @@ v3.24.0 的 32×32 叶片、浅水与雾夹具通过了独立整帧比较。现�
 
 ## 验证
 
-- Nova 捕获：`python tools/nova.py test bench/scenes/reference-understory --filter "reference understory"`
-- 独立对照：`build/quality/caustic-venv/Scripts/python.exe tools/verify_reference_understory.py --spp 131072 --world-scale 100 --output build/quality/v3-25-0-understory-audit-1`
+- Nova 捕获：历史专项运行
+- 独立对照：历史专项运行
 - Nova 测试：1 通过，0 失败，约 45.7 秒
 - 独立结果：`failed`
 - 收据：`build/quality/v3-25-0-understory-audit-1/comparison.json`

@@ -7,30 +7,22 @@ from pathlib import Path
 from .cmd_shots import Parser, UsageError, read_json
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_TARGET_MISSED, EXIT_USAGE, REPO, log, summary
 
-CALIBRATION = REPO / "docs" / "look" / "metrics" / "v1-photo-statistics.json"
-PRIMARY_COHORT = "north-american-nature-sdr"
-
-
-def cohort_files():
-    extras = CALIBRATION.parent / "cohorts"
-    return {**{p.stem: p for p in sorted(extras.glob("*.json"))}, PRIMARY_COHORT: CALIBRATION}
-
-
 def cohort_limits(cohort):
-    path = cohort_files().get(cohort)
-    if not path:
-        raise UsageError(f"unknown committed cohort {cohort}")
-    data = read_json(path)
+    """Read only project-selected metric intervals. No default content or target."""
+    data = read_json(Path(cohort))
     limits = data.get("limits") if isinstance(data, dict) else None
-    base = read_json(CALIBRATION)["limits"]
-    if not isinstance(limits, dict) or data.get("cohort") != cohort or limits.keys() != base.keys():
-        raise UsageError(f"cohort {cohort} must define the original complete metric set")
-    for metric, limits_pair in limits.items():
-        if (not isinstance(limits_pair, list) or len(limits_pair) != 2 or limits_pair == [None, None]
-            or any(v is not None and (type(v) not in (int, float) or not math.isfinite(v)) for v in limits_pair)
-            or [b is None for b in limits_pair] != [b is None for b in base[metric]]
-            or (None not in limits_pair and limits_pair[0] > limits_pair[1])):
-            raise UsageError(f"cohort {cohort} contains malformed bounds")
+    if not isinstance(limits, dict) or not limits:
+        raise UsageError("provide nonempty metric limits")
+    from .look_image import SCALES
+    metrics = {"spectrum_slope", "repeat_score", "black_clip", "white_clip", "channel_high_clip", "saturation_p95"}
+    metrics.update(f"detail_{step}px_p20" for step in SCALES)
+    for metric, pair in limits.items():
+        if metric not in metrics:
+            raise UsageError(f"unsupported metric: {metric}")
+        if (not isinstance(pair, list) or len(pair) != 2 or pair == [None, None]
+                or any(v is not None and (type(v) not in (int, float) or not math.isfinite(v)) for v in pair)
+                or (None not in pair and pair[0] > pair[1])):
+            raise UsageError(f"malformed bounds for {metric}")
     return limits
 
 
@@ -63,8 +55,8 @@ def inputs(target, only):
             raise UsageError("--only needs a shots manifest")
         return [{"id": target.stem, "images": {"beauty": target.name}}], None
     manifest = read_json(target)
-    if not isinstance(manifest, dict) or type(manifest.get("version")) is not int or manifest["version"] not in (1, 2):
-        raise UsageError("expected version 1 or 2 shots capture manifest")
+    if not isinstance(manifest, dict) or type(manifest.get("version")) is not int or manifest["version"] != 2:
+        raise UsageError("expected version 2 shots capture manifest")
     size, shots = manifest.get("size"), manifest.get("shots")
     if not isinstance(size, list) or len(size) != 2 or any(type(x) is not int or not 64 <= x <= 4096 for x in size):
         raise UsageError("shot manifest requires the original image dimensions")
@@ -111,8 +103,8 @@ def main(args):
     p.add_argument("--out", type=Path, help="write full JSON report here (otherwise included in stdout summary)")
     p.add_argument("--table", type=Path, help="also write the self-assessment as Markdown")
     p.add_argument("--only", action="append", help="analyze selected manifest shot(s)")
-    p.add_argument("--brief", type=Path, help='JSON brief containing "palette": ["#RRGGBB", ...]')
-    p.add_argument("--cohort", choices=tuple(cohort_files()), help="enable photo-calibrated comparisons for this domain")
+    p.add_argument("--brief", type=Path, help='JSON brief containing "extensions.palette": ["#RRGGBB", ...]')
+    p.add_argument("--cohort", help="path to explicit project metric limits JSON")
     p.add_argument("--strict", action="store_true", help="exit 3 when a selected calibrated metric is outside its interval or unavailable")
     p.add_argument("--frames", type=Path, help="nova record directory (consecutive frame-NNNN.png, one shot only)")
     p.add_argument("--fps", type=float, default=60, help="actual cadence of the sequence in frames per second")
@@ -124,13 +116,12 @@ def main(args):
         shots, size = inputs(target, opts.only)
         brief = read_json(opts.brief) if opts.brief else {}
         palette = brief.get("palette") if isinstance(brief, dict) else None
-        if opts.brief and isinstance(brief, dict) and brief.get("version") == 2:
-            from .look_brief import validate
-            problems = validate(brief)
+        if opts.brief:
+            from .task_brief import validate_task
+            problems = validate_task(brief)
             if problems:
-                raise UsageError("invalid task brief: " + "; ".join(problems))
-        elif opts.brief and palette is None:
-            raise UsageError("legacy brief palette must be a nonempty array of #RRGGBB swatches")
+                raise UsageError("; ".join(problems))
+            palette = brief.get("extensions", {}).get("palette")
         if palette is not None and (not isinstance(palette, list) or not palette or any(not isinstance(c, str) or
                             not re.fullmatch(r"#[0-9a-fA-F]{6}", c) for c in palette)):
             raise UsageError("brief palette must be a nonempty array of #RRGGBB swatches")

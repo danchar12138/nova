@@ -191,7 +191,7 @@ export class VolumetricFog extends PostEffect {
     private incidentSamples = 8;
     /**
      * Static diagnostic: replaces the froxel volume by a brute force march per pixel with sampled ray traced visibility for every sample, averaged
-     * over the frames of a static camera (`referenceSteps` samples per pixel and frame). Needs ray queries. Used by bench/scenes/q-fog.
+     * over the frames of a static camera (`referenceSteps` samples per pixel and frame). Needs ray queries.
      */
     reference = false;
     /** Samples per pixel and frame of the per-pixel march (integer 1..8388608, default 48). */
