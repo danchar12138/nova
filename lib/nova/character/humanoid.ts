@@ -92,6 +92,7 @@ function addTube(mb: MeshBuilder, scratch: DataView, t: Tube, radial: number, ri
     const ia = idx[t.a]!, ib = idx[t.b]!;
     const A = REST_POS[ia]!, B = REST_POS[ib]!;
     const axis = norm(sub(B, A));
+    const slope = (t.rb - t.ra) / len(sub(B, A));
     let u = cross(axis, [0, 0, 1]);
     if (len(u) < 0.2) u = cross(axis, [1, 0, 0]);
     u = norm(u);
@@ -109,15 +110,16 @@ function addTube(mb: MeshBuilder, scratch: DataView, t: Tube, radial: number, ri
             const phi = (k / radial) * Math.PI * 2;
             const d = add(mul(u, Math.cos(phi) * t.xs), mul(v, Math.sin(phi) * t.zs));
             const p = add(center, mul(d, radius));
-            const n = norm(d);
-            pushVertex(mb, scratch, p, n, [k / radial, s], u, [ia, ib, pj], [1 - wc - wp, wc, wp]);
+            const tangent = norm(add(mul(u, -Math.sin(phi) * t.xs), mul(v, Math.cos(phi) * t.zs)));
+            const n = norm(cross(tangent, add(axis, mul(d, slope))));
+            pushVertex(mb, scratch, p, n, [k / radial, s], tangent, [ia, ib, pj], [1 - wc - wp, wc, wp]);
         }
     }
     for (let r = 0; r < rings; r++) {
         for (let k = 0; k < radial; k++) {
             const k1 = (k + 1) % radial;
             const a = base + r * radial + k, bq = base + r * radial + k1, c = base + (r + 1) * radial + k, d = base + (r + 1) * radial + k1;
-            mb.indices.push(a, c, bq, bq, c, d);
+            mb.indices.push(a, bq, c, bq, d, c);
         }
     }
 }
@@ -133,14 +135,14 @@ function addEllipsoid(mb: MeshBuilder, scratch: DataView, joint: string, center:
             const dir: V3 = [Math.sin(th) * Math.sin(ph), Math.cos(th), Math.sin(th) * Math.cos(ph)];
             const p = add(center, [dir[0] * radii[0], dir[1] * radii[1], dir[2] * radii[2]]);
             const n = norm([dir[0] / radii[0], dir[1] / radii[1], dir[2] / radii[2]]);
-            const tg = norm([Math.cos(ph), 0, -Math.sin(ph)]);
+            const tg = norm([radii[0] * Math.cos(ph), 0, -radii[2] * Math.sin(ph)]);
             pushVertex(mb, scratch, p, n, [k / lon, 1 - i / lat], tg, [ij, 0, 0], [1, 0, 0]);
         }
     }
     for (let i = 0; i < lat; i++) {
         for (let k = 0; k < lon; k++) {
             const a = base + i * (lon + 1) + k, b = a + 1, c = a + lon + 1, d = c + 1;
-            mb.indices.push(a, b, c, b, d, c);
+            mb.indices.push(a, c, b, b, c, d);
         }
     }
 }
@@ -578,6 +580,10 @@ export function createHumanoid(options: HumanoidOptions = {}): Humanoid {
             eyes.push(eye);
         }
     }
+    // Place the eye centres 8 mm behind the ellipsoid surface so the front of the iris remains visible.
+    const eyeX = 0.034, eyeY = 0.12;
+    const dy = eyeY - (HEAD_CENTER[1] - HUMANOID_REST_HEAD[1]);
+    const eyeZ = HEAD_CENTER[2] - HUMANOID_REST_HEAD[2] + HEAD_RADII[2] * Math.sqrt(1 - (eyeX / HEAD_RADII[0]) ** 2 - (dy / HEAD_RADII[1]) ** 2) - 0.008;
     const headM = new Matrix4();
     const lookQ = new Quaternion();
     const humanoid: Humanoid = {
@@ -591,7 +597,7 @@ export function createHumanoid(options: HumanoidOptions = {}): Humanoid {
             for (const eye of eyes) {
                 const x = eye.userData.eyeSide as number;
                 const e = headM.elements;
-                const px = 0.034 * x, py = 0.12, pz = 0.074;
+                const px = eyeX * x, py = eyeY, pz = eyeZ;
                 eye.position.set(e[0]! * px + e[4]! * py + e[8]! * pz + e[12]!, e[1]! * px + e[5]! * py + e[9]! * pz + e[13]!, e[2]! * px + e[6]! * py + e[10]! * pz + e[14]!);
                 eye.quaternion.setFromRotationMatrix(headM).multiply(lookQ);
             }

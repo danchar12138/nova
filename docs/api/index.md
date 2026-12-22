@@ -213,7 +213,7 @@
 | `qinv` | const | Inverse of a unit quaternion (its conjugate). |
 | `qaxis` | const | Quaternion for a rotation of `angle` radians about the unit vector `axis`. |
 | `qrot` | const | Rotates the vector `v` by the quaternion `q`. |
-| `qfromTo` | const | Shortest rotation that turns the direction `a` into the direction `b` (inputs are normalized; for opposite directions a half turn about x). |
+| `qfromTo` | const | Shortest rotation that turns the direction `a` into the direction `b` (inputs are normalized; for opposite directions a half turn about a perpendicul… |
 | `smooth` | const | Smoothstep: 0 at or below `a`, 1 at or above `b`, a smooth cubic ramp between. |
 
 ## `clock.ts`

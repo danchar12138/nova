@@ -58,7 +58,7 @@ export const qrot = (q: Q4, v: V3): V3 => {
     return add(add(v, mul(t, q[3])), cross(u, t));
 };
 /**
- * Shortest rotation that turns the direction `a` into the direction `b` (inputs are normalized; for opposite directions a half turn about x).
+ * Shortest rotation that turns the direction `a` into the direction `b` (inputs are normalized; for opposite directions a half turn about a perpendicular axis).
  *
  * @example
  * const q = qfromTo([0, 0, 1], [1, 0, 0]);   // turns +Z onto +X
@@ -66,11 +66,13 @@ export const qrot = (q: Q4, v: V3): V3 => {
 export const qfromTo = (a: V3, b: V3): Q4 => {
     a = norm(a); b = norm(b);
     const d = dot(a, b);
-    if (d < -0.999999) return [1, 0, 0, 0];
+    if (d <= -1 + 1e-12) {
+        const axis = norm(Math.abs(a[0]) > Math.abs(a[2]) ? [-a[1], a[0], 0] : [0, -a[2], a[1]]);
+        return [axis[0], axis[1], axis[2], 0];
+    }
     const c = cross(a, b);
     const l = Math.hypot(c[0], c[1], c[2], 1 + d);
     return [c[0] / l, c[1] / l, c[2] / l, (1 + d) / l];
 };
 /** Smoothstep: 0 at or below `a`, 1 at or above `b`, a smooth cubic ramp between. */
 export const smooth = (a: number, b: number, x: number): number => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-

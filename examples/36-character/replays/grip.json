@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "seed": 1,
+  "events": [
+    {"frame": 1, "type": "key", "key": "G", "down": true},
+    {"frame": 2, "type": "key", "key": "G", "down": false},
+    {"frame": 30, "type": "key", "key": "Space", "down": true},
+    {"frame": 45, "type": "key", "key": "Space", "down": false},
+    {"frame": 88, "type": "key", "key": "G", "down": true},
+    {"frame": 89, "type": "key", "key": "G", "down": false}
+  ],
+  "checks": [
+    {"frame": 20, "eval": "grip().active && grip().heldFrames === 20 && grip().worst < 0.001", "equals": true},
+    {"frame": 35, "eval": "grip().released && grip().left === null && grip().right !== null && grip().right < 0.001", "equals": true},
+    {"frame": 46, "eval": "!grip().released && grip().left !== null && grip().left < 0.001", "equals": true},
+    {"frame": 87, "eval": "grip().heldFrames === 72 && grip().worst < 0.001", "equals": true},
+    {"frame": 90, "eval": "!grip().active && grip().left === null && grip().right === null", "equals": true}
+  ]
+}

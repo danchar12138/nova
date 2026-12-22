@@ -57,6 +57,27 @@ animator.update(time.delta);
 ```
 确认：`DebugView.skeleton(animator, 矩阵)` 画骨架；`nova ctl screenshot`；`examples/21-animation/tests/animation.test.ts` 无窗口检查姿态。
 
+**手脚跟随场景物体**：让真正运动的节点提供目标，不用第二个时钟。以 `createHumanoid()` 的 `hero` 和场景中的 `rail` 为例：
+
+```ts
+const ik = new FullBodyIK(hero);
+ik.contact("hand.L", rail, {
+    point: new Vector3(0.235, 0.02, 0),       // 横杆局部坐标，米
+    socket: new Vector3(0.055, -0.022, 0.005), // 手关节局部坐标，米
+    rotation: new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), -Math.PI / 2),
+});
+// 每帧先移动角色和横杆，再做动画、IK、附件更新、渲染。
+hero.animator.update(dt);
+ik.solve();
+hero.update();
+const gap = ik.contactError("hand.L"); // 此时实际骨骼挂点到目标的世界距离，米
+// 放开时 ik.contact("hand.L", null)，gap 查询返回 null；恢复时重新绑定。
+```
+
+偏移和旋转按值复制，节点每次求解重新读取。`rotation` 是关节相对目标的方向，要求相对角色的坐标轴正交且不镜像；省略时保留动画方向。角色根必须可逆。`weight` 在 0–1，0 释放；`reach` 和 `contact` 对同一肢体互相覆盖。超出骨长不保证到达，若后续有物理或姿态修改，应在修改后再量距离。这里限定内置 Humanoid 的骨链；任意 glTF 先确认关节名、骨长和局部轴，再用上面的 `Animator.setIk` 与 `socketPosition`。不模拟手指、握力或碰撞。
+
+示例 36 按 G 切近景、按住空格放开左手、松开恢复。`nova record examples/36-character frames=90 fps=60 input=replays/grip.json` 看连续画面；`nova test examples/36-character` 对比有符号轨迹与反向反例；`nova test tests/projects/p7-render --filter "posed character"` 读回实际蒙皮顶点。骨骼断言不代替观察皮肤和动作。
+
 ### 5. 空间音频（`examples/23-audio/src/scene.ts`、`tests/fixtures/templates/third-person/src/main.ts`）
 ```ts
 const audio = new AudioSystem({ physics });          // 传入物理世界后，被墙挡住的声音衰减

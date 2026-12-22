@@ -11,7 +11,7 @@ TOPICS = {
     "water": ("fx/ocean", "Ocean", "Ocean.disturb", "Ocean.wetnessAt"),
     "vegetation": ("fx/vegetation", "Vegetation.prewarm", "Vegetation.update", "WindField"),
     "animation": ("anim", "Animator.onMarker", "Animator.boneMatrix", "Animator.socketPosition", "SkinnedMesh"),
-    "motion": ("character/index", "FullBodyIK", "MotionMatcher", "Cloth", "AnimationStateMachine"),
+    "motion": ("character/index", "FullBodyIK", "FullBodyIK.contact", "FullBodyIK.contactError", "MotionMatcher", "Cloth", "AnimationStateMachine"),
     "geometry": ("procgen/editable", "EditableMesh.extrude", "EditableMesh.face", "EditableMesh.extrudeFace", "EditableMesh.insetFace",
                  "EditableMesh.bevelFace", "EditableMesh.toGeometry", "EditableMesh.toStaticMesh"),
     "collision": ("physics", "Physics.sweepSphere", "Physics.sweepPath", "Physics.limitCamera", "Physics.onContact"),
