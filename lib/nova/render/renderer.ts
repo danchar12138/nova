@@ -212,9 +212,6 @@ export class Renderer {
     /** Anti-aliasing: "taa" (temporal, with a sub-pixel jitter of the projection) or "none". */
     antialiasing: "taa" | "none" = "taa";
     autoExposure = false;
-    /** Opt in to procedural colour, roughness and normal variation on eligible matte surfaces. Off by default. Independent of authored instance tint and ground contact. */
-    surfaceDetail = renderConfig.extra.surfaceDetail === true;
-    private instanceTintSeen = false;
     private groundContactSeen = false;
     autoExposureSpeed = 2;
     /** Limits of the automatic exposure multiplier. */
@@ -328,11 +325,6 @@ export class Renderer {
     readonly effects = new PostStack();
     /** Effects on the anti-aliased HDR image at output resolution, before tone mapping (bloom, depth of field, motion blur, grading). */
     readonly post = new PostStack();
-    /**
-     * Surface weather of the whole scene: `wetness` darkens and glosses surfaces (puddles on flat ground), `snow` covers upward facing
-     * surfaces, `rain` is only for effects that read it. Usually driven by a {@link Weather} controller. All 0..1.
-     */
-    readonly surfaceWeather = { wetness: 0, snow: 0, rain: 0 };
     /** Lens and sensor numbers: exposure (when `physicalExposure` is on), depth of field and motion blur follow from them. */
     readonly physicalCamera: PhysicalCameraSettings = { focalLength: 35, aperture: 8, shutter: 1 / 125, iso: 100, focusDistance: 10, sensorWidth: 36 };
     private readonly postResources = new PostResources();
@@ -494,7 +486,7 @@ export class Renderer {
     readonly virtualGeometry = new VirtualGeometrySystem();
     /** Virtual textures (Q9, ADR 0032): the page pool shared by every renderer, its settings and statistics. */
     readonly virtualTextures = VirtualTextureSystem.shared;
-    /** Runtime generated virtual textures (the terrain colour, `Terrain.virtualTexture`): the same system with its own pool of RGBA8 pages. */
+    /** Runtime generated virtual textures from project page callbacks: the same system with its own pool of RGBA8 pages. */
     readonly generatedVirtualTextures = VirtualTextureSystem.generated;
     private envBuffer: GpuBuffer | null = null;
     private readonly envData = new Float32Array(ENV_DATA_BYTES / 4);
@@ -646,7 +638,6 @@ export class Renderer {
                 this.lightCulling = v;
             }, options: { description: "local light lookup: auto | clustered | off (plain loop over every light)" } },
             flag("render.autoExposure", () => this.autoExposure, (v) => { this.autoExposure = v; }, "automatic exposure"),
-            flag("render.surfaceDetail", () => this.surfaceDetail, (v) => { this.surfaceDetail = v; }, "automatic matte surface detail"),
             flag("render.gi", () => this.giState?.enabled ?? GlobalIllumination.initialEnabled(), (v) => { this.gi.enabled = v; }, "DDGI probe global illumination"),
             flag("render.ao", () => this.aoState?.enabled ?? extra["ao"]?.enabled ?? true, (v) => { this.ao.enabled = v; }, "ambient occlusion (GTAO)"),
             flag("render.ssr", () => this.ssr.enabled, (v) => { this.ssr.enabled = v; }, "screen space reflections (fallback)"),
@@ -1272,7 +1263,6 @@ export class Renderer {
         this.hasDeformed = deformedNow;
         // Every visible mesh becomes one or more instances in the GPU scene; culling happens on the GPU (nova/cull.slang).
         const drawables: Mesh[] = [];
-        this.instanceTintSeen = false;
         this.groundContactSeen = false;
         let contactSignature = "";
         let total = 0;
@@ -1297,11 +1287,7 @@ export class Renderer {
                 const color = contact.color;
                 contactSignature += `${mesh.id}:${contact.depth},${contact.groundY},${contact.offset},${color.r},${color.g},${color.b};`;
             }
-            if (instanced) {
-                const seed = instanced.instanceVariationSeed;
-                if (seed !== null && instanced.count > 0) this.instanceTintSeen = true;
-                layoutHash = (Math.imul(layoutHash, 33) ^ instanced.count ^ (seed === null ? 0 : Math.imul(seed, 131) + 1)) | 0;
-            }
+            if (instanced) layoutHash = (Math.imul(layoutHash, 33) ^ instanced.count) | 0;
         }
         const layoutSignature = `${layoutHash}:${total}:${drawables.length}:${contactSignature}`;
         let incremental = layoutSignature === this.instanceSignature && !!this.instanceBuffer;
@@ -1309,7 +1295,7 @@ export class Renderer {
         // Materials.
         const materials: Material[] = [];
         const slotOfMaterial = new Map<number, number>();
-        let signature = this.surfaceDetail ? "detail:" : "plain:";
+        let signature = "materials:";
         for (const mesh of drawables) {
             const m = mesh.material;
             if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
@@ -1331,14 +1317,13 @@ export class Renderer {
         const materialFloats = new Float32Array(Math.max(1, materials.length) * MATERIAL_FLOATS);
         const materialUints = new Uint32Array(materialFloats.buffer);
         if (signature !== this.materialSignature || !this.materialBuffer) {
-            this.resources.hasSurfaceDetail = false;
             this.resources.hasAntiTile = false;
             const programs = rayPrograms(materials);
             if (programs.defines.length || this.rayDefines.length) {
                 this.giState?.reset(); this.radianceCache.reset(); this.caustics.reset();
             }
             this.rayDefines = programs.defines;
-            materials.forEach((m, i) => this.resources.packMaterial(m, materialFloats, materialUints, i, this.surfaceDetail,
+            materials.forEach((m, i) => this.resources.packMaterial(m, materialFloats, materialUints, i,
                 m instanceof SlangMaterial && m.raySurface ? programs.tags.get(m.raySurface.entry) : 0));
             this.sceneChanges++;
             this.layoutChanges++;
@@ -1723,7 +1708,6 @@ export class Renderer {
             new Uint32Array(this.envData.buffer)[31] = h.texture.uavIndex;
         } else new Uint32Array(this.envData.buffer)[31] = 0xffffffff;
         new Uint32Array(this.envData.buffer)[17] = this.refractive ? this.refraction.ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
-        new Uint32Array(this.envData.buffer)[23] = (Math.round(Math.min(1, Math.max(0, this.surfaceWeather.wetness)) * 65535) | (Math.round(Math.min(1, Math.max(0, this.surfaceWeather.snow)) * 65535) << 16)) >>> 0;
         // Clustered light culling (raster and hybrid lighting): the grid is filled by the `lightcull` pass before resolve.
         this.lightGridActive = this.lightCulling !== "off" && this.perspective && this.modeName !== "reference" && lightCount <= MAX_CULLED_LIGHTS
             && lightCount >= (this.lightCulling === "clustered" ? 1 : Math.max(1, this.lightCullingMinLights)) && (this.instanceCount > 0 || this.forwardList.length > 0 || this.virtualGeometry.active);
@@ -1743,7 +1727,6 @@ export class Renderer {
         u[113] = this.frameIndex;
         u[114] = this.lookData || Math.max(0, DEBUG_VIEWS.indexOf(this.debugView));
         f[115] = time.elapsed;
-        f.set([this.surfaceWeather.wetness, this.surfaceWeather.snow, this.surfaceWeather.rain, 0], 120);
         this.frameBuffer = growBuffer(this.frameBuffer, f.byteLength, "nova frame", FRAME_DATA_FLOATS * 4);
         this.frameBuffer.write(f);
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr" || renderConfig.frameGeneration > 1) this.packUpscalerConstants(camera, viewProj, cam);
@@ -2128,9 +2111,7 @@ export class Renderer {
     private detailDefines(): string[] {
         const features: string[] = [...BUILTIN_MATERIAL_DEFINES, ...this.rayDefines];
         if (this.hasLeaves) features.push("NOVA_REFERENCE_LEAVES");
-        if (this.resources.hasSurfaceDetail) features.push("NOVA_SURFACE_DETAIL");
         if (this.resources.hasAntiTile) features.push("NOVA_ANTITILE");
-        if (this.instanceTintSeen) features.push("NOVA_INSTANCE_TINT");
         if (this.groundContactSeen) features.push("NOVA_GROUND_CONTACT");
         return features;
     }

@@ -104,7 +104,7 @@ describe("fx", () => {
         const flat = { height: { size: 100 }, heightAt: () => 0, normalAt: (): [number, number, number] => [0, 1, 0] };
         const camera = new PerspectiveCamera(60, 1, 0.5, 500);
         camera.position.set(0, 2, 10);
-        const v = new Vegetation({ variation: false, terrain: flat, species: [sample(0)], plants: [{ species: "sample", x: 3, z: -4, scale: 1.2 }, { species: "sample", x: -2, z: -6 }] });
+        const v = new Vegetation({ terrain: flat, species: [sample(0)], plants: [{ species: "sample", x: 3, z: -4, scale: 1.2 }, { species: "sample", x: -2, z: -6 }] });
         v.prewarm(camera);
         expect(v.instanceCount).toBe(2);
         const parts = v.children.filter((m): m is InstancedMesh => m instanceof InstancedMesh && m.count === 2);

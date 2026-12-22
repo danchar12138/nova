@@ -74,6 +74,7 @@ def main():
         ('library', lambda: ts(LIB_TESTS)),
         ('fixedGraphics', lambda: ts('tests/projects/p7-render', 'exact graphics')),
         ('deformation', lambda: ts('tests/projects/p7-render', 'project deformation')),
+        ('authoredAlbedo', lambda: ts('tests/projects/p7-render', 'repeated authored albedo')),
         ('fx', lambda: ts('tests/projects/p12-fx')),
         ('procedural', lambda: ts('tests/projects/p13-procgen')),
         ('tools', lambda: counted([sys.executable, '-m', 'unittest', 'discover', '-s', 'tools/nova_tools',

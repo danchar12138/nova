@@ -6,9 +6,9 @@ import { Object3D } from "./object3d";
 
 /** Ground material at a mesh's known point of contact. */
 export interface GroundContact {
-    /** Vertical width of the transition above the ground in meters. A root or small prop typically uses 0.05–0.25 m. */
+    /** Vertical width of the transition above the ground in meters. */
     readonly depth: number;
-    /** Local receiver tint in linear RGB, for example from Terrain.contactColorAt. */
+    /** Project-supplied contact color in linear RGB. */
     readonly color: Color;
     /** Ground plane elevation in world meters. With no explicit elevation, use the instance pivot. */
     readonly groundY?: number;
@@ -22,10 +22,10 @@ export class Mesh extends Object3D {
     geometry: BufferGeometry;
     material: Material;
     /**
-     * Low-strength ground tint and contact AO at the base of opaque meshes. Null when no ground support is known.
+     * Blend from the supplied ground color to the base color over the specified depth. Disabled when null.
      *
      * @example
-     * prop.groundContact = { depth: 0.12, groundY: terrain.heightAt(x, z), color: terrain.contactColorAt(x, z) };
+     * prop.groundContact = { depth: 0.12, groundY: terrain.heightAt(x, z), color: contactColor };
      */
     groundContact: GroundContact | null = null;
     /** The mesh is traced by the ray tracing modes (hybrid, pt) but not drawn by the raster passes and not in shadow maps. */
@@ -76,8 +76,6 @@ export class Mesh extends Object3D {
 /** `count` copies of one geometry/material with per-instance matrices (`setMatrixAt`). */
 export class InstancedMesh extends Mesh {
     readonly isInstancedMesh = true;
-    /** A stable integer seed for subtle, position-keyed opaque instance tint. Default null (identical authored colors). */
-    instanceVariationSeed: number | null = null;
     /** Column-major matrices, 16 floats per instance. */
     instanceMatrix: Float32Array;
     /** How many instances are drawn (<= the constructor's count). */

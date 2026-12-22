@@ -29,7 +29,6 @@ struct FrameData
     uint flags;
     uint pad0;
     float4 ambientGround;   // rgb = ambient illuminance arriving from below (the ambient term blends ground -> sky by normal.y); w = texture LOD scale (render / display width)
-    float4 weather;         // x = surface wetness 0..1, y = snow cover 0..1, z = rain intensity 0..1 (renderer.weather; see nova/weatherfx.slang)
 };
 
 // ---- scene instances (StructuredBuffer<InstanceData>) ----------------------------------------------------------------
@@ -48,7 +47,7 @@ struct InstanceData
     uint flags;             // bit 0: double sided, bit 1: mirrored (negative determinant), bit 2: back side only
     uint pad0;
     uint prevVertexBuffer;  // srv index of the previous frame's deformed positions (float4 per vertex) of a skinned / morphed mesh; kInvalid: none (motion = prevWorld x current position)
-    uint instanceTintSeed;  // position-keyed, shared by vegetation LODs and proxies; zero disables tint
+    uint pad1;
 };
 static const uint kInstanceDoubleSided = 1u;
 static const uint kInstanceMirrored = 2u;
@@ -298,7 +297,6 @@ void matTriangleUvFrame(float3 n, float3 e1, float3 e2, float2 d1, float2 d2, ou
 static const uint kMatVertexColors = 4u;
 static const uint kMatCoatNormalRG = 256u; // independent BC5 decoding for the clear coat
 static const uint kMatNormalRG = 8u;   // the normal map is BC5: only x and y are stored, z is rebuilt
-static const uint kMatSurfaceDetail = 16u;
 static const uint kMatAntiTile = 32u;
 /// Tangent-space normal of a normal-map sample (rgb as read). BC5 maps (kMatNormalRG) have no blue channel: z = sqrt(1 - x^2 - y^2).
 float3 matNormalFromSample(MaterialData m, float3 texel)

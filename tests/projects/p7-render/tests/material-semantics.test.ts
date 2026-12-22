@@ -34,7 +34,7 @@ it("material semantics > samples independent channels, samplers and UV transform
     try {
         rows.forEach((row, i) => {
             const material = new MeshPhysicalMaterial({ roughness: 0.6, metalness: 0.8 }); material.roughnessMap = row.rough; material.metalnessMap = row.metal;
-            material.normalScale.set(2, -3); resources.packMaterial(material, packed, new Uint32Array(packed.buffer), i, false); uvs.set(row.uv, i * 4);
+            material.normalScale.set(2, -3); resources.packMaterial(material, packed, new Uint32Array(packed.buffer), i); uvs.set(row.uv, i * 4);
         });
         materials.write(new Uint8Array(packed.buffer)); coordinates.write(new Uint8Array(uvs.buffer));
         pipeline.dispatchThreads({ materials, uvs: coordinates, output: output.uav }, [rows.length]);

@@ -10,7 +10,6 @@ it("reference surface origin > preserves a submerged absorber ten micrometres be
     const renderer = new Renderer({ width: 4, height: 4, present: false });
     renderer.mode = "reference";
     renderer.caustics.enabled = false;
-    renderer.surfaceDetail = false;
     renderer.reference.maxRadiance = 0;
     renderer.reference.maxBounces = 8;
     renderer.reference.spp = renderer.reference.samplesPerFrame = 131072;

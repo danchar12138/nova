@@ -117,14 +117,14 @@ it("texture UV > rejects unsupported channels in main and independent texture vi
     try {
         for (const value of [-1,2,0.5,NaN,Infinity]) {
             tex.channel = value;
-            expect(() => resources.packMaterial(material,buffer,words,0,false)).toThrow("texture.channel");
+            expect(() => resources.packMaterial(material,buffer,words,0)).toThrow("texture.channel");
         }
         material.map = null; material.roughnessMap = texture(0); material.metalnessMap = tex;
-        expect(() => resources.packMaterial(material,buffer,words,0,false)).toThrow("texture.channel");
+        expect(() => resources.packMaterial(material,buffer,words,0)).toThrow("texture.channel");
         material.metalnessMap = null; material.clearcoat = 1; material.clearcoatNormalMap = tex;
-        expect(() => resources.packMaterial(material,buffer,words,0,false)).toThrow("texture.channel");
+        expect(() => resources.packMaterial(material,buffer,words,0)).toThrow("texture.channel");
         tex.channel = 1;
-        resources.packMaterial(material,buffer,words,0,false);
+        resources.packMaterial(material,buffer,words,0);
         expect(tex.clone().channel).toBe(1);
     } finally { resources.dispose(); }
 });
@@ -151,7 +151,7 @@ it("texture UV > preserves each slot and both independent views in packed GPU re
             else if(i<20)material.sheenMap=tex;
             else if(i<22){material.roughnessMap=texture(0);material.metalnessMap=tex;}
             else {material.clearcoat=1;material.clearcoatNormalMap=tex;}
-            resources.packMaterial(material,packed,words,i,false);
+            resources.packMaterial(material,packed,words,i);
         }
         materials.write(packed);pipeline.dispatchThreads({materials,output:output.uav},[24]);
         const actual = new Float32Array(await output.read());
@@ -163,4 +163,18 @@ it("texture UV > preserves each slot and both independent views in packed GPU re
         writeFile(".nova/texture-uv-slots.json",JSON.stringify({rows,failed}));
         expect(failed).toEqual([]);
     } finally { resources.dispose();materials.dispose();output.dispose();pipeline.dispose(); }
+});
+
+it("texture UV > repeated authored albedo is unchanged unless stochastic sampling is explicit", () => {
+    const resources = new GpuSceneResources(), buffer = new Float32Array(MATERIAL_FLOATS), words = new Uint32Array(buffer.buffer);
+    const map = texture(0), material = new MeshPhysicalMaterial({map, roughness: 0.6, metalness: 0});
+    map.repeat = [8, 8];
+    const flags = () => { resources.packMaterial(material, buffer, words, 0); return words[16]! & 48; };
+    try {
+        expect(flags()).toBe(0);
+        material.stochasticAlbedo = true;
+        expect(flags()).toBe(32);
+        material.normalMap = texture(0, true);
+        expect(flags()).toBe(0);
+    } finally { resources.dispose(); }
 });

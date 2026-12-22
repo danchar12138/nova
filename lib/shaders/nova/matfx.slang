@@ -64,52 +64,16 @@ float3 matDetailNormal(MaterialData m, float2 uv, float2 duvdx, float2 duvdy, fl
     return normalize(float3(nTangent.xy + d.xy * m.detail.y, nTangent.z));
 }
 
-/// Bounded world-space frequencies, attenuated as the projected footprint grows. Existing normal/roughness maps take precedence.
-void applyAutomaticDetail(MaterialData m, float3 p, float pixelMeters, inout Surface s)
-{
-#ifdef NOVA_SURFACE_DETAIL
-    if ((m.flags & kMatSurfaceDetail) == 0u || s.metalness >= 0.25 || s.roughness < 0.45)
-        return;
-    float3x3 basis = float3x3(float3(0.35, 0.73, -0.58), float3(-0.92, 0.18, -0.36), float3(-0.18, 0.66, 0.73));
-    float3 phase = mul(basis, p);
-    float macro = dot(sin(phase * float3(0.67, 0.92, 1.19)), float3(0.5, 0.32, 0.18)) * saturate(1.0 - pixelMeters * 0.4);
-    s.baseColor = saturate(s.baseColor * (1.0 + macro * float3(0.065, 0.05, 0.04)));
-    if (m.tex[kTexMetalRough] == kInvalid)
-        s.roughness = saturate(s.roughness + 0.035 * macro);
-    if (m.tex[kTexNormal] == kInvalid && m.tex[kTexDetailNormal] == kInvalid && pixelMeters < 0.022)
-    {
-        float3 gradient = mul(cos(phase * float3(210.0, 277.0, 367.0)), basis);
-        gradient -= s.normal * dot(gradient, s.normal);
-        s.normal = normalize(s.normal + gradient * (0.018 * saturate(1.0 - pixelMeters / 0.022)));
-    }
-#endif
-}
-
-void applyInstanceTint(InstanceData inst, MaterialData m, inout Surface s)
-{
-#ifdef NOVA_INSTANCE_TINT
-    if (inst.instanceTintSeed == 0u || (m.flags & 3u) != 0u || m.model != 0u) return;
-    uint h = inst.instanceTintSeed * 747796405u + 2891336453u;
-    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
-    h = (h >> 22u) ^ h;
-    float brightness = 0.93 + 0.14 * float(h & 255u) / 255.0;
-    float hue = 0.055 * (2.0 * float((h >> 8u) & 255u) / 255.0 - 1.0);
-    s.baseColor = saturate(s.baseColor * (brightness + hue * float3(1.0, 0.1, -0.6)));
-#endif
-}
-
 void applyGroundContact(InstanceData inst, MaterialData m, float y, inout Surface s)
 {
 #ifdef NOVA_GROUND_CONTACT
     float depth = inst.normalRow1.w;
-    if (depth <= 0.0 || (m.flags & 3u) != 0u || m.model != 0u || s.metalness >= 0.25) return;
+    if (depth <= 0.0 || (m.flags & 3u) != 0u || m.model != 0u) return;
     float above = y - inst.normalRow0.w;
     float mask = (1.0 - smoothstep(0.0, depth, above)) * smoothstep(-depth, -0.3 * depth, above);
     uint packed = asuint(inst.normalRow2.w);
     float3 tint = float3(packed & 1023u, (packed >> 10u) & 1023u, (packed >> 20u) & 1023u) / 1023.0;
-    s.baseColor = lerp(s.baseColor, tint, 0.36 * mask);
-    s.occlusion *= 1.0 - 0.15 * mask;
-    s.roughness = lerp(s.roughness, 0.85, 0.18 * mask);
+    s.baseColor = lerp(s.baseColor, tint, mask);
 #endif
 }
 

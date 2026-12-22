@@ -11,7 +11,7 @@ import type { BufferGeometry } from "../scene/geometry";
 import {
     Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, LeafMaterial, OpenPBRMaterial, SlangMaterial, DoubleSide, BackSide,
 } from "../scene/material";
-import { InstancedMesh, type Mesh } from "../scene/mesh";
+import type { Mesh } from "../scene/mesh";
 import type { Texture } from "../scene/texture";
 import { isVirtualTexture, type VirtualTexture } from "../scene/virtualtexture";
 import { VirtualTextureSystem } from "./vtex";
@@ -22,7 +22,7 @@ import { VirtualTextureSystem } from "./vtex";
  * @example
  * const frame = new Float32Array(FRAME_DATA_FLOATS);   // FrameData of nova/common.slang
  */
-export const FRAME_DATA_FLOATS = 124;
+export const FRAME_DATA_FLOATS = 120;
 /**
  * Size in floats of one packed instance (InstanceData in nova/common.slang).
  *
@@ -139,8 +139,6 @@ function packGeometry(g: BufferGeometry): { vertices: Float32Array; indices: Uin
 export class GpuSceneResources {
     /** A material has been packed with a virtual texture slot (Q9): the resolve pass then needs the virtual texture sampling code (it is compiled out otherwise). Sticky. */
     hasVirtualSlots = false;
-    /** Current material buffer includes opaque dielectrics that can use automatic surface detail. */
-    hasSurfaceDetail = false;
     /** Current material buffer contains a repeated albedo eligible for stochastic resampling. */
     hasAntiTile = false;
     private readonly geometries = new Map<number, GpuGeometry>();
@@ -256,9 +254,9 @@ export class GpuSceneResources {
 
     /** Packs a material into `out` at `index`. Pass the matching unitless rayPrograms tag for a project ray surface.
      * @example
-     * resources.packMaterial(material, floats, words, 0, false, programs.tags.get(material.raySurface!.entry));
+     * resources.packMaterial(material, floats, words, 0, programs.tags.get(material.raySurface!.entry));
      */
-    packMaterial(material: Material, out: Float32Array, outU: Uint32Array, index: number, surfaceDetail: boolean, rayProgram = 0): void {
+    packMaterial(material: Material, out: Float32Array, outU: Uint32Array, index: number, rayProgram = 0): void {
         const f = index * MATERIAL_FLOATS;
         out.fill(0, f, f + MATERIAL_FLOATS);
         const slots = new Array<Texture | null>(TEX_SLOTS).fill(null);
@@ -359,14 +357,11 @@ export class GpuSceneResources {
             if (coat?.format === "bc5" || (isVirtualTexture(coat) && (coat as VirtualTexture).pageFormat === "bc5")) flags |= 256;
         }
         if (slots[TEX_NORMAL]?.format === "bc5" || (isVirtualTexture(slots[TEX_NORMAL]) && (slots[TEX_NORMAL] as VirtualTexture).pageFormat === "bc5")) flags |= 8;   // kMatNormalRG: the shader rebuilds z of the two-channel normal map
-        if (surfaceDetail && material.surfaceDetail && !material.transparent && material.alphaTest === 0 && model === 0 &&
-            transmission === 0 && !slots[TEX_LAYER] && roughness >= 0.45 && metalness < 0.25 &&
-            (material instanceof MeshStandardMaterial || material instanceof OpenPBRMaterial)) {
-            flags |= 16;   // kMatSurfaceDetail
-            this.hasSurfaceDetail = true;
+        if (material.stochasticAlbedo && !material.transparent && material.alphaTest === 0 && model === 0 &&
+            transmission === 0 && (material instanceof MeshStandardMaterial || material instanceof OpenPBRMaterial)) {
             const albedo = slots[TEX_BASE_COLOR];
             if (albedo && !isVirtualTexture(albedo) && albedo.wrapS === "repeat" && albedo.wrapT === "repeat" &&
-                Math.min(...albedo.repeat.map(Math.abs)) >= 3 && slots.slice(1).every((t) => t === null)) {
+                slots.slice(1).every((t) => t === null)) {
                 flags |= 32;   // kMatAntiTile
                 this.hasAntiTile = true;
             }
@@ -472,8 +467,7 @@ export function packInstance(
     outU[f + 51] = geo.indexCount;
     const material = mesh.material;
     outU[f + 52] = (material.side === DoubleSide ? 1 : 0) | (det < 0 ? 2 : 0) | (material.side === BackSide ? 4 : 0) | (mesh.receiveShadow ? 8 : 0) | (mesh.receiveLocalShadow === false ? 512 : 0) | extraFlags;
-    const seed = mesh instanceof InstancedMesh ? mesh.instanceVariationSeed : null;
     outU[f + 53] = 0;
     outU[f + 54] = geo.prevVertices ? geo.prevVertices.srvIndex : 0xffffffff;
-    outU[f + 55] = seed === null ? 0 : ((Math.imul(Math.round(e[12]! * 100), 73856093) ^ Math.imul(Math.round(e[14]! * 100), 19349663) ^ Math.imul(seed, 83492791)) | 1);
+    outU[f + 55] = 0;
 }

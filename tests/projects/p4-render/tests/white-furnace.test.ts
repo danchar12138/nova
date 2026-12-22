@@ -30,7 +30,6 @@ describe("white furnace", () => {
                 const camera = new PerspectiveCamera(30, 1, 0.1, 50);
                 camera.position.set(0, 0, 6);
                 const renderer = new Renderer({ width: 128, height: 128 });
-                renderer.surfaceDetail = false;
                 renderer.antialiasing = "none";
                 renderer.render(scene, camera);
                 await waitFrames(3);
@@ -71,7 +70,6 @@ describe("white furnace", () => {
         const camera = new PerspectiveCamera(30, 1, 0.1, 50);
         camera.position.z = 6;
         const renderer = new Renderer({ width: 128, height: 128 });
-        renderer.surfaceDetail = false;
         renderer.antialiasing = "none";
         try {
             renderer.render(scene, camera);

@@ -6,7 +6,6 @@ import nova.envlight;
 import nova.decals;
 import nova.vgeo;
 import nova.matfx;
-import nova.weatherfx;
 import nova.vtex;
 
 struct Barycentrics
@@ -309,16 +308,12 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
         applyAnisotropyMap(m, texel, t, bt, o.s);
     }
 #endif
-    applyAutomaticDetail(m, position, max(length(dpdx), length(dpdy)), o.s);
-    applyInstanceTint(inst, m, o.s);
     applyGroundContact(inst, m, position.y, o.s);
     if (isEyeModel(m.model))
         o.s.eyeInfo = float4(eyeOffset, eyeHanded, 0);
     if (isHairModel(m.model))
         o.s.modelParams.w = interp2(v0.uv1, v1.uv1, v2.uv1, bary.lambda).x;   // the fibre radius (HairStrands writes it into uv1.x)
     float layerTransmission = applyMaterialLayerTextures(m, uvPair, dxPair, dyPair, o.s);
-    if ((m.flags & 2u) == 0)
-        applyWeather(f.weather, position, o.s);
     o.s.transmission = layerTransmission;
     o.position = position;
     o.viewDir = viewDir;

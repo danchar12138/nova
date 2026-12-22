@@ -61,7 +61,7 @@ it("material support > groups identity and follows visibility, empty sets and re
 it("material support > verifies reported losses against actual GPU material packing", () => {
     const resources = new GpuSceneResources();
     const pack = (material: Material) => {
-        const floats = new Float32Array(MATERIAL_FLOATS); resources.packMaterial(material, floats, new Uint32Array(floats.buffer), 0, false);
+        const floats = new Float32Array(MATERIAL_FLOATS); resources.packMaterial(material, floats, new Uint32Array(floats.buffer), 0);
         return Array.from(new Uint32Array(floats.buffer));
     };
     try {

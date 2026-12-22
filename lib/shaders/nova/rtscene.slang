@@ -6,7 +6,6 @@ import nova.envlight;
 import nova.lightfn;
 import nova.lightshadow;
 import nova.matfx;
-import nova.weatherfx;
 import nova.caustic;
 import nova.vtex;
 #ifdef NOVA_RAY_MODULES
@@ -399,13 +398,8 @@ SurfaceHit shadeAt(RtScene sc, HitInfo hit, float3 rayDir)
         applyAnisotropyMap(m, texel, tangent, bitangent, h.s);
     }
 #endif
-    // Ray hits lack screen derivatives. A conservative angular footprint damps unresolved detail.
-    applyAutomaticDetail(m, h.position, hit.t * 0.001, h.s);
-    applyInstanceTint(inst, m, h.s);
     applyGroundContact(inst, m, h.position.y, h.s);
     float layerTransmission = applyMaterialLayerTextures(m, uvPair, float4(0), float4(0), h.s);
-    if (!h.unlit)
-        applyWeather(float4(float(sc.env[0].weather & 0xffffu) / 65535.0, float(sc.env[0].weather >> 16) / 65535.0, 0, 0), h.position, h.s);
     h.s.transmission = layerTransmission;
 #ifdef NOVA_REFERENCE_DISPERSION
     // KHR_materials_dispersion: Abbe number = 20 / dispersion. Apply the same band to entry,
@@ -800,4 +794,3 @@ float3 directLightTransport(RtScene sc, BsdfInputs b, SurfaceHit h, FrameData f,
 #endif
     return color;
 }
-

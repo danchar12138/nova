@@ -120,7 +120,7 @@ def check_content_boundary(root, findings):
         if set(data) - {"downloads", "_comment"} or set(names) != allowed or len(names) != len(allowed):
             reject("third_party/downloads.json: only pinned toolchain/runtime dependencies are allowed")
     allowed_suffixes = CPP_SUFFIXES | {".ts", ".js", ".slang", ".hlsl", ".txt", ".md", ".json", ".manifest", ".def"}
-    retired = re.compile(r"\b(densityLayer|procBricks|procWear|createHumanoid|createCape|createSkyTexture|createIrisTexture|createEyeballGeometry|createTearMeniscus|wearMask|synthPresets|vgBakeProcedural|vgRaySource|vgProxyMesh|vtProceduralImage|residentMaterial|makeProceduralMesh|generateProceduralMaterial)\b")
+    retired = re.compile(r"\b(applyWeather|surfaceWeather|weatherfx|applyAutomaticDetail|surfaceDetail|applyInstanceTint|instanceVariationSeed|densityLayer|procBricks|procWear|createHumanoid|createCape|createSkyTexture|createIrisTexture|createEyeballGeometry|createTearMeniscus|wearMask|synthPresets|vgBakeProcedural|vgRaySource|vgProxyMesh|vtProceduralImage|residentMaterial|makeProceduralMesh|generateProceduralMaterial)\b")
     external = re.compile(r'''(?:from\s*|import\s*\(?\s*|require\s*\(\s*|#include\s*)["'<](?:\.\.?/)*(?:examples|demos|bench|templates|tests|tools)/''')
     for folder in ("engine", "lib", "types"):
         for path in (root / folder).rglob("*"):

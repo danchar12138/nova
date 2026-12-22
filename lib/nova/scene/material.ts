@@ -61,8 +61,10 @@ export class Material {
      * const material = new MeshStandardMaterial({ vertexAlpha: true, alphaTest: 0.5 });
      */
     vertexAlpha = false;
-    /** Allow procedural variation only when the renderer opts in. Set false to exclude this material. After changing it, set `needsUpdate = true`. */
-    surfaceDetail = true;
+    /** Explicit stochastic sampling of the project's repeating albedo (opaque standard/OpenPBR, no other maps, no VT).
+     * Off by default. After changing it, set `needsUpdate = true`.
+     */
+    stochasticAlbedo = false;
     visible = true;
     depthTest = true;
     depthWrite = true;

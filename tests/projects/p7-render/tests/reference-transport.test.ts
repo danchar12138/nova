@@ -319,7 +319,6 @@ describe("reference environment importance sampling", () => {
 
             // A large absorbing slab crosses both the camera ray and the environment shadow ray.
             const density = 8, thickness = 0.06;
-            f.renderer.surfaceDetail = false;
             f.renderer.fog.enabled = true;
             f.renderer.fog.density = 0;
             f.renderer.fog.add(new FogVolume({ position: [0, 0, 0.08], size: [20, 20, thickness], density, edge: 0, color: [0, 0, 0] }));
@@ -349,7 +348,6 @@ describe("reference finite sun penumbra", () => {
         const width = 64, height = 64;
         const renderer = new Renderer({ width, height, present: false });
         renderer.mode = "reference";
-        renderer.surfaceDetail = false;
         renderer.reference.maxRadiance = 0;
         renderer.reference.maxBounces = 0;
         renderer.reference.spp = renderer.reference.samplesPerFrame = 8192;
@@ -665,7 +663,6 @@ describe("reference fog transport", () => {
             scene.add(receiver);
             camera.position.set(0.3, 0, 0);
             camera.lookAt(1.5, 0, 0);
-            renderer.surfaceDetail = false;
             renderer.caustics.referencePhotons = 262144;
             renderer.caustics.referenceBurst = 2048;
             renderer.caustics.referenceCapacity = 1 << 18;

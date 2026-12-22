@@ -91,7 +91,7 @@ export class Terrain extends Object3D {
     readonly stats = { chunks: 0, visible: 0, triangles: 0, built: 0, textured: 0 };
     private readonly chunks = new Map<string, Chunk>();
     private frame = 0;
-    /** The GPU virtual texture of the terrain colour (null unless the terrain was made with `virtualTexture: true`): shared by every chunk, its uv are world positions. */
+    /** Optional project-supplied virtual texture shared by all chunks. UVs span the terrain extent from 0 to 1. */
     readonly virtualTexture: VirtualTexture | null = null;
     /** Chunks built per frame while the view changes slowly: a split builds its 4 children over 2 frames and the parent stays visible until they all exist. */
     buildsPerFrame = 2;

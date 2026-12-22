@@ -1,7 +1,6 @@
 import { BufferUsage, createBuffer, createComputePipeline, createSampler, createTexture, GpuAccelStruct, rayTracingSupported, TextureUsage } from "nova";
 import { describe, expect, it } from "nova/test";
-
-const FRAME_DATA_FLOATS = 124; // nova/common.slang FrameData
+import { FRAME_DATA_FLOATS } from "nova/render/gpuscene";
 
 const size = 256;
 const depth = 16;
