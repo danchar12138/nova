@@ -12,11 +12,11 @@
 
 ## 它在 nova 里做什么
 
-- **miniaudio**：`ma_engine`（混音 + 设备输出）、`ma_decode_memory`（wav/mp3/flac 解码）、`ma_audio_buffer` + `ma_sound`（一个播放实例）。3D 空间化**不用** miniaudio 的空间化（`MA_SOUND_FLAG_NO_SPATIALIZATION`），nova 自己算方位/仰角/距离/遮挡，只把结果写成 `ma_sound_set_volume/pan/pitch`（ADR 0009 第 4 条，[audio.md](../architecture/audio.md)）。
-- **stb_vorbis**（OGG Vorbis 解码，ADR 0019）：miniaudio 自带路径需要 libvorbis，所以 `loadSound` 检测 `OggS` 魔数后走 `stb_vorbis_decode_memory`。
+- **miniaudio**：`ma_engine`（混音 + 设备输出）、`ma_decode_memory`（wav/mp3/flac 解码）、`ma_audio_buffer` + `ma_sound`（一个播放实例）。3D 空间化**不用** miniaudio 的空间化（`MA_SOUND_FLAG_NO_SPATIALIZATION`），nova 自己算方位/仰角/距离/遮挡，只把结果写成 `ma_sound_set_volume/pan/pitch`。
+- **stb_vorbis**：miniaudio 自带路径需要 libvorbis，所以 `loadSound` 检测 `OggS` 魔数后走 `stb_vorbis_decode_memory`。
 - **stb_image / stb_image_write**：截图和黄金图的 PNG 写入/读取（`engine/core/src/image_io.cpp`）、`.pak` 的 zlib 解压（`stbi_zlib_decode_buffer`，`pak.cpp`）、资产图像解码（`engine/asset/src/image.cpp`，含 HDR）。
 
-**没有集成**：miniaudio 的编码器与波形发生器（`MA_NO_ENCODING`、`MA_NO_GENERATION`）、资源管理器、节点图、3D 空间化/多普勒、麦克风采集；Steam Audio / HRTF；音频总线与混响区（ADR 0019 列为未做；声学用 `roomImpulse` 自己做，ADR 0016）；其他 stb 头（`stb_truetype`、`stb_rect_pack` 等，仓库有但没编译）；`stb_vorbis` 的流式/pushdata API（只用整段解码）。
+**没有集成**：miniaudio 的编码器与波形发生器（`MA_NO_ENCODING`、`MA_NO_GENERATION`）、资源管理器、节点图、3D 空间化/多普勒、麦克风采集；Steam Audio / HRTF；音频总线与混响区；其他 stb 头（`stb_truetype`、`stb_rect_pack` 等，仓库有但没编译）；`stb_vorbis` 的流式/pushdata API（只用整段解码）。
 
 ## 引擎怎么接它
 
@@ -54,14 +54,14 @@
 - `ma_sound_init_from_data_source(&engine, &buffer, MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr, &sound)`：`play`；`ma_sound_set_pan_mode(…, ma_pan_mode_pan)`。
 - `ma_sound_at_end`：判断一次性声音是否结束（用于回收槽位和 `SourceInfo.playing`）。
 - `stbi_write_png`、`stbi_load`、`stbi_failure_reason`：`engine/core/src/image_io.cpp`；`stbi_zlib_decode_buffer`：`pak.cpp`；`stbi_loadf_from_memory`、`stbi_load_from_memory`、`stbi_is_hdr_from_memory`、`stbi_image_free`：`engine/asset/src/image.cpp`。
-- `Audio::info(source)` → `SourceInfo{bearing,elevation,distance,attenuation,occlusion,gain,pan}`：日志里的 P6-6 数值来源。
+- `Audio::info(source)` → `SourceInfo{bearing,elevation,distance,attenuation,occlusion,gain,pan}`：日志里的  数值来源。
 
 ## 常见现象 → 原因 → 怎么办
 
 | 现象 | 原因 | 怎么办 |
 |---|---|---|
-| 没有声音但没有报错 | 没声卡，或确定性运行（`seed=`/`deterministic=1`/`input=`）默认 `device: false`，进入静默模式（ADR 0009） | `audio.hasDevice` 看是否有设备；要听声显式传 `device: true`；日志里的数值照常输出，`audio.render(frames)` 取混音（测试用） |
-| `NV-AUDIO-0001` 警告 "no usable sound device" | 设备打不开（无声卡、独占占用、远程会话） | 引擎已退回静默模式继续运行；真实声卡上的听感**未验证**（ADR 0009 "后果与未验证"） |
+| 没有声音但没有报错 | 没声卡，或确定性运行（`seed=`/`deterministic=1`/`input=`）默认 `device: false`，进入静默模式 | `audio.hasDevice` 看是否有设备；要听声显式传 `device: true`；日志里的数值照常输出，`audio.render(frames)` 取混音（测试用） |
+| `NV-AUDIO-0001` 警告 "no usable sound device" | 设备打不开（无声卡、独占占用、远程会话） | 引擎已退回静默模式继续运行；真实声卡上的听感**未验证** |
 | `cannot decode sound '...'` | 不是 wav/mp3/flac/ogg，或 OGG 损坏 | 检查文件；OGG 走 stb_vorbis，要求合法 Vorbis（OggS 容器里装 Opus/FLAC 等其他编码的行为：未验证） |
 | 声音被墙挡住没变闷 | 没传 `physics`，或射线图层掩码把墙排除了 | `new AudioSystem({physics, occlusionMask})`；遮挡由 TS 沿声源→听者的线段数表面（最多 4 个，每个 60%），C++ 只接收 0..1 的值 |
 | 链接时 stb_image 符号重复 | `nova_core` 与 `nova_asset` 各有一份 stb_image | asset 那份是 `STB_IMAGE_STATIC`，不要去掉；core 那份只读 PNG，别用它读 JPEG/HDR |

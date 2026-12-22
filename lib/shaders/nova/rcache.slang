@@ -1,4 +1,4 @@
-// nova/rcache: a world-space hashed radiance cache (SHaRC style, written for nova; ADR 0026). The cache stores, per voxel, the radiance that arrives at a
+// nova/rcache: a world-space hashed radiance cache . The cache stores, per voxel, the radiance that arrives at a
 // surface from the hemisphere above it (cosine weighted, the "E / pi" a Lambertian surface multiplies with its albedo). Voxels are keyed by their
 // position quantised with a cell size that grows with the distance from the camera, and by the dominant axis of the surface normal (six buckets, so the
 // two faces of a thin wall never share a voxel). The path tracer ends a path in the cache instead of cutting it off (nova/ptcore, `IRcQuery`); the

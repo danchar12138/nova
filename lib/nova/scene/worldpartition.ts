@@ -1,4 +1,4 @@
-// World partition (PLAN 12.11 P8): a grid of cells around the camera that are built and released as it moves, with the work spread over frames.
+// World partition: a grid of cells around the camera that are built and released as it moves, with the work spread over frames.
 import { Group } from "./object3d";
 
 /** One cell of a {@link WorldPartition}. */

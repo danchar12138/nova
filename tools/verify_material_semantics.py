@@ -12,13 +12,13 @@ from nova_tools.engine_run import exe_path
 from nova_tools.project_inputs import file_digest, inventory
 from nova_tools.version import source_version
 
-PROJECT = REPO / "tests/projects/p7-render"
+PROJECT = REPO / "tests/projects/render"
 SOURCES = (
     "VERSION", "engine/gpu/src/gpu.cpp", "engine/gpu/include/nova/gpu/gpu.h", "engine/script/generated/bindings.cpp",
     "lib/nova/render/gpuscene.ts", "lib/nova/render/renderer.ts", "lib/nova/render/reference.ts", "lib/nova/render/ddgi.ts",
     "lib/nova/render/caustics.ts", "lib/nova/render/material-defines.ts", "lib/shaders/nova/common.slang",
     "lib/shaders/nova/surface.slang", "lib/shaders/nova/forward.slang", "lib/shaders/nova/rtscene.slang",
-    "tests/projects/p7-render/tests/material-semantics.test.ts", "tests/projects/p7-render/shaders/material-semantics-probe.slang",
+    "tests/projects/render/tests/material-semantics.test.ts", "tests/projects/render/shaders/material-semantics-probe.slang",
     "tools/verify_material_semantics.py",
 )
 # Independent G * 0.6 and B * 0.8 products at the selected texels. Missing multipliers are one.

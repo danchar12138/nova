@@ -507,7 +507,7 @@ bool runBundle(Host::Impl& impl) {
     }
     std::string name = scriptUrl(impl.bundlePath);
     v8::ScriptOrigin origin(fromUtf8(isolate, name), 0, 0, false, -1, v8::Local<v8::Value>(), false, false, true);
-    // The V8 code cache of a packaged game (PLAN P14): compiled once while packaging (NOVA_CODE_CACHE_OUT), consumed at start.
+    // The V8 code cache of a packaged game: compiled once while packaging (NOVA_CODE_CACHE_OUT), consumed at start.
     v8::ScriptCompiler::CachedData* cachedData =
         codeCache.empty() ? nullptr : new v8::ScriptCompiler::CachedData(codeCache.data(), static_cast<int>(codeCache.size()), v8::ScriptCompiler::CachedData::BufferNotOwned);
     v8::ScriptCompiler::Source scriptSource(fromUtf8(isolate, source), origin, cachedData);

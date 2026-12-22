@@ -1,9 +1,9 @@
 #pragma once
 
-// Navigation meshes and crowds on Recast / Detour (PLAN section 12.9, ADR 0009). Navmeshes are baked from triangle soups in
-// world space (metres, +Y up), stored as tiles so that a region can be re-baked at run time, and queried for paths. Crowds
-// (DetourCrowd) move many agents along those paths with local avoidance. Game thread only.
-// Structs marked `// @struct` are the script-visible types (tools/bindgen).
+// Navigation meshes and crowds on Recast / Detour. Navmeshes are baked from triangle soups in
+// world space (metres, +Y up), stored as tiles so that a region can be re-baked at run time, and queried for paths.
+// Crowds (DetourCrowd) move many agents along those paths with local avoidance. Game thread only. Structs marked `//
+// @struct` are the script-visible types (tools/bindgen).
 
 #include <array>
 #include <cstdint>

@@ -1,4 +1,4 @@
-// Navigation (PLAN section 12.9): navigation meshes baked from scene geometry, path queries and crowds of agents, on Recast / Detour.
+// Navigation: navigation meshes baked from scene geometry, path queries and crowds of agents, on Recast / Detour.
 //
 //   const nav = NavMesh.fromObjects([ground, walls], { agentRadius: 0.4, agentHeight: 1.8 });
 //   const path = nav.findPath([0, 0, 0], [20, 0, 15]);          // { found, points: [[x, y, z], ...], length }

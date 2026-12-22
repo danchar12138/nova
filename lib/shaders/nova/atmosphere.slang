@@ -18,8 +18,6 @@ struct AtmosphereData
     float4 radii;        // x = planet radius km, y = top of atmosphere radius km, z = distance of the last aerial perspective slice km, w = world y = 0 altitude in meters
     float4 sun;          // xyz = unit direction toward the sun, w = cos of the sun's angular radius
     float4 sunE;         // rgb = illuminance at the top of the atmosphere (scene units), w = sun disc radiance limit
-    float4 moon;         // xyz = unit direction toward the moon, w = cos of its angular radius (> 1: no moon)
-    float4 moonE;        // rgb = radiance of the moon disc, w = star radiance
     float4 night;        // rgb = radiance of the night sky, w = km of aerial perspective per scene meter
     float4 reserved;    // x = 1 - cos(sun angular radius), computed without cancellation for the reference sun
 };
@@ -298,29 +296,4 @@ float3 viewRayForUv(float2 uv, float2 focal)
 float3 viewToWorldDir(FrameData f, float3 v)
 {
     return mul(v, (float3x3)f.view);
-}
-
-// Cheap hash for stars.
-float3 hash33(float3 p)
-{
-    p = frac(p * float3(0.1031, 0.1030, 0.0973));
-    p += dot(p, p.yxz + 33.33);
-    return frac((p.xxy + p.yxx) * p.zyx);
-}
-
-// Radiance of the stars in direction `d`: small points on a sparse grid on the sphere (about one pixel wide at 60 degrees and 1080p).
-float starField(float3 d, float radiance)
-{
-    float3 p = d * 48.0;
-    float3 cell = floor(p);
-    float3 f = frac(p);
-    float3 h = hash33(cell);
-    if (h.x < 0.965)
-        return 0.0;
-    float3 c = 0.25 + 0.5 * hash33(cell + 7.0);
-    float dist = length(f - c);
-    float size = 0.10;
-    float v = saturate(1.0 - dist / size);
-    // Brightness varies from star to star.
-    return radiance * v * v * (0.15 + 3.0 * h.y * h.y * h.y);
 }

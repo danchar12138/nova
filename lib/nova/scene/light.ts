@@ -1,4 +1,4 @@
-// Lights with physical units (PLAN 4.5): directional = illuminance in lux, point/spot = luminous intensity in candela
+// Lights with physical units: directional = illuminance in lux, point/spot = luminous intensity in candela
 // (`power` in lumens is an alternative), ambient/hemisphere = illuminance in lux of a uniform sky.
 import { Color, Vector2, Vector3 } from "../math";
 import type { GpuTexture } from "../gpu";
@@ -161,7 +161,7 @@ export class HemisphereLight extends Light {
 /**
  * A rectangular area light that emits from one side (or both with `twoSided`): `intensity` is the luminance of the surface in nits
  * (cd/m2, like Three.js RectAreaLight); `power` converts from lumens. The light faces its local -Z axis; `width` runs along local X,
- * `height` along local Y. Shading is exact for diffuse and a representative point approximation for specular (docs/decisions/0010).
+ * `height` along local Y. Shading is exact for diffuse and a representative point approximation for specular.
  */
 export class RectAreaLight extends Light {
     readonly isRectAreaLight = true;

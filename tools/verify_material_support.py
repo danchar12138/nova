@@ -13,11 +13,11 @@ from nova_tools.engine_run import exe_path
 from nova_tools.project_inputs import file_digest, inventory
 from nova_tools.version import source_version
 
-PROJECT = REPO / "tests/projects/p7-render"
+PROJECT = REPO / "tests/projects/render"
 SOURCES = ("VERSION", "lib/nova/render/material-support.ts", "lib/nova/render/renderer.ts",
            "lib/nova/render/gpuscene.ts", "lib/nova/scene/material.ts", "tools/verify_material_support.py",
-           "tests/projects/p7-render/tests/material-support.test.ts", "tests/projects/p7-render/tests/custom-ray.test.ts",
-           "tests/projects/p7-render/shaders/probeEmission.slang", "tests/projects/p7-render/shaders/probeDiffuse.slang")
+           "tests/projects/render/tests/material-support.test.ts", "tests/projects/render/tests/custom-ray.test.ts",
+           "tests/projects/render/shaders/probeEmission.slang", "tests/projects/render/shaders/probeDiffuse.slang")
 
 
 def evaluate(value):

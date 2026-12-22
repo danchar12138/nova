@@ -1,6 +1,6 @@
 #pragma once
 
-// Result<T>: success value or Error. Engine code does not use exceptions (PLAN section 3.8).
+// Result<T>: success value or Error. Engine code does not use exceptions.
 
 #include <string>
 #include <utility>

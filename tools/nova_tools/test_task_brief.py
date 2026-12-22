@@ -163,8 +163,6 @@ class TaskBriefTests(unittest.TestCase):
             review = Review()
             result = brief_findings(project, review)
             self.assertEqual(result, {"valid": True})
-            from .visual_review import runtime_findings
-            runtime_findings(review, {})
             self.assertEqual(review.findings, [])
 
     def test_look_accepts_no_palette_for_open_brief(self):

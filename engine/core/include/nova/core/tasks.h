@@ -1,6 +1,6 @@
 #pragma once
 
-// Task system on top of enkiTS (PLAN section 3.4): worker threads shared by culling, skinning, physics, recording, ...
+// Task system on top of enkiTS: worker threads shared by culling, skinning, physics, recording, ...
 
 #include <cstdint>
 #include <functional>

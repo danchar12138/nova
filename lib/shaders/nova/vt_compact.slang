@@ -1,4 +1,4 @@
-// Virtual texture feedback collection (Q9, ADR 0032): one thread per page table word; the words nova/vt_feedback marked are cleared and their
+// Virtual texture feedback collection : one thread per page table word; the words nova/vt_feedback marked are cleared and their
 // indices appended to a list. Word 0 of the list buffer is the count (it keeps counting past the capacity), the indices follow.
 import nova.common;
 

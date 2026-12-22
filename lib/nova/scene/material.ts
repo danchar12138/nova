@@ -1,5 +1,5 @@
 // Materials. MeshStandardMaterial / MeshPhysicalMaterial keep the Three.js parameter names and map onto the OpenPBR subset
-// the renderer implements (PLAN 4.6.4); OpenPBRMaterial exposes the OpenPBR names directly; SlangMaterial runs your Slang code.
+// the renderer implements; OpenPBRMaterial exposes the OpenPBR names directly; SlangMaterial runs your Slang code.
 import { NovaError } from "../errors";
 import { Color, Vector2 } from "../math";
 import type { ParamValues } from "../gpu";

@@ -1,4 +1,4 @@
-// Radiance cache resolve (nova/rcache, ADR 0026): one thread per voxel merges the samples of the frame into the running average (the history is capped at
+// Radiance cache resolve : one thread per voxel merges the samples of the frame into the running average (the history is capped at
 // `history` samples, so the cache follows changes within a few frames), clears the accumulator and evicts voxels that nothing updated for `stale` frames.
 struct Params
 {

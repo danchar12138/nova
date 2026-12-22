@@ -1,4 +1,4 @@
-// nova/restirgi: ReSTIR GI (Q2, ADR 0028) shared pieces. Reference: Ouyang et al. 2021, "ReSTIR GI: Path Resampling for Real-Time Path Tracing".
+// nova/restirgi: ReSTIR GI  shared pieces. Reference: Ouyang et al. 2021, "ReSTIR GI: Path Resampling for Real-Time Path Tracing".
 // The resolve pass traces one cosine weighted bounce per pixel (hybrid: a ray whose hit is shaded with direct light and the radiance cache; pt: a
 // whole path) and writes it as an initial reservoir: the *sample* is the hit point xs, its normal ns and the radiance L that arrives from there.
 // The temporal and spatial passes resample these reservoirs between neighbouring pixels and frames. A sample made at one pixel is reused at

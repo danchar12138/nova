@@ -1,5 +1,5 @@
 import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
-// Dynamic diffuse global illumination (PLAN 12.10, P7): a grid of light probes around the camera, updated every frame with DXR inline ray
+// Dynamic diffuse global illumination: a grid of light probes around the camera, updated every frame with DXR inline ray
 // queries. Probes store cosine convolved radiance and distance moments in octahedral atlases; the lighting pass reads them for diffuse
 // indirect light and sky visibility. Shaders: nova/ddgidata (layout and lookup), ddgi_trace, ddgi_blend. `renderer.gi` configures it.
 import {

@@ -1,6 +1,6 @@
 #pragma once
 
-// GPU adapter enumeration and selection (PLAN sections 2.2, 2.3 and 12.4). The same physical GPU can enumerate twice
+// GPU adapter enumeration and selection. The same physical GPU can enumerate twice
 // with different LUIDs on hybrid laptops (see docs/architecture/pitfalls.md): duplicates are marked and never selected.
 
 #include <cstdint>
@@ -26,7 +26,7 @@ struct AdapterInfo {
     bool d3d12 = false;          // a D3D12 device could be created
     int featureLevel = 0;        // highest supported D3D_FEATURE_LEVEL (0xc200 = 12_2)
     int shaderModel = 0;         // highest supported shader model (0x66 = 6.6)
-    std::vector<std::string> missingRequired;  // PLAN section 2.2 required capabilities that are not met
+    std::vector<std::string> missingRequired;  // the required D3D12 capability checks
 
     bool meetsRequirements() const { return probed && d3d12 && !software && missingRequired.empty(); }
 };
@@ -49,9 +49,9 @@ struct AdapterRequest {
 /// Parses "auto", "discrete", "integrated" or a decimal index.
 Result<AdapterRequest> parseAdapterRequest(const std::string& text);
 
-/// Picks an adapter. Auto and Discrete choose the first non-duplicate hardware adapter that meets PLAN section 2.2.
-/// If the request resolves to an adapter that does not meet the requirements, returns NV-ENV-0001 listing what is
-/// missing: the engine refuses to run on unsupported GPUs (PLAN section 2.2).
+/// Picks an adapter. Auto and Discrete choose the first non-duplicate hardware adapter that meets the required D3D12
+/// capability checks If the request resolves to an adapter that does not meet the requirements, returns NV-ENV-0001
+/// listing what is missing: the engine refuses to run on unsupported GPUs.
 Result<AdapterInfo> selectAdapter(std::vector<AdapterInfo>& adapters, const AdapterRequest& request);
 
 }  // namespace nova::platform

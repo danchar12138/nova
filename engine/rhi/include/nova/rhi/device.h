@@ -1,6 +1,6 @@
 #pragma once
 
-// D3D12 device on top of NVRHI (PLAN section 12.4): Agility SDK, debug layer / GPU-based validation routed into the
+// D3D12 device on top of NVRHI: Agility SDK, debug layer / GPU-based validation routed into the
 // JSONL log, DRED device-removed reports, frame fence, and live-object accounting for the clean-exit check.
 
 #include <nvrhi/d3d12.h>

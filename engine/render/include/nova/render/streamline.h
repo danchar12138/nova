@@ -1,11 +1,12 @@
 #pragma once
 
-// NVIDIA Streamline (PLAN sections 4.6.9, 4.7 and 12.8): DLSS super resolution / DLAA, DLSS frame generation (2x to 4x), Reflex
-// markers and low-latency sleep. The interposer DLL is loaded at run time so that a machine without it (or without an NVIDIA
-// GPU) still runs: `create` then reports why Streamline is off and explicit requests fail.
+// NVIDIA Streamline: DLSS super resolution / DLAA, DLSS frame generation (2x to 4x), Reflex
+// markers and low-latency sleep. The interposer DLL is loaded at run time so that a machine without it (or without an
+// NVIDIA GPU) still runs: `create` then reports why Streamline is off and explicit requests fail.
 //
-// Order of calls:  create (before the D3D12 device)  ->  rhi::Device::create with createFactory()/createDevice()  ->  attach.
-// Threads: beginFrame / sleep / marker work from any thread; evaluate and the option setters run on the render thread.
+// Order of calls:  create (before the D3D12 device)  ->  rhi::Device::create with createFactory()/createDevice()  ->
+// attach. Threads: beginFrame / sleep / marker work from any thread; evaluate and the option setters run on the render
+// thread.
 
 #include <nvrhi/nvrhi.h>
 
@@ -135,7 +136,7 @@ public:
     const Error& presentationError() const;
     LatencyReport latency();
 
-    /// First step of the exit sequence (PLAN appendix A.2): turns frame generation off. The caller then presents a few more frames
+    /// First step of the exit sequence: turns frame generation off. The caller then presents a few more frames
     /// and finally destroys this object.
     void beginShutdown();
 

@@ -1,6 +1,6 @@
 #pragma once
 
-// Process-level setup: no dialogs ever (PLAN D9), crash reports with call stacks, executable location.
+// Process-level setup: no dialogs ever, crash reports with call stacks, executable location.
 
 #include <filesystem>
 #include <string>

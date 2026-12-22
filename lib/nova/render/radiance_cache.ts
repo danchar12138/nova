@@ -1,5 +1,5 @@
 import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
-// World-space hashed radiance cache (Q1, ADR 0026): the path tracer ends its paths in it instead of cutting them off, so the indirect light has no
+// World-space hashed radiance cache : the path tracer ends its paths in it instead of cutting them off, so the indirect light has no
 // bounce limit and costs a handful of rays per pixel. Shaders: lib/shaders/nova/rcache*.slang. The cache is fed by a sparse set of short paths
 // (`update`), merged with its history (`resolve`) and read by the path vertices of the resolve pass.
 import { renderConfig } from "../app";

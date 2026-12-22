@@ -24,7 +24,7 @@ class TypeScriptRunnerFailures(unittest.TestCase):
         engine.alive.return_value = True
         engine.stderr_text.return_value = stderr
         engine.finish.return_value = (exit_code, {"exit": exit_code})
-        engine.ctl.call.side_effect = lambda method, params: report if params["code"] == "globalThis.__novaTests" else bool(report)
+        engine.ctl.call.side_effect = lambda method, params: report if params["code"] == "globalThis.__novaTests" else ({"done": True} if report else None)
         return engine
 
     def test_startup_failure_retains_structured_engine_error_and_source(self):
@@ -80,7 +80,7 @@ class TypeScriptRunnerFailures(unittest.TestCase):
 
     def test_report_read_failure_still_finishes_and_keeps_the_original_error(self):
         engine = self.fake()
-        engine.ctl.call.side_effect = [True, RuntimeError("report pipe closed")]
+        engine.ctl.call.side_effect = [{"done": True}, RuntimeError("report pipe closed")]
         result = self.run_case(engine)
         self.assertEqual(result["phase"], "report")
         self.assertIn("report pipe closed", result["error"])
@@ -113,3 +113,21 @@ class TypeScriptRunnerFailures(unittest.TestCase):
         for args in (["project", "--golden"], ["project", "--update-golden"], [], ["project", "--test-upscaler", "taa"]):
             with self.assertRaises(ValueError):
                 parse([*args, "--test-upscaler", "off"])
+
+    def test_execution_budget_is_explicit_and_validated(self):
+        self.assertEqual(parse(["project", "--timeout", "600"])["timeout"], 600)
+        self.assertEqual(parse(["project"])["timeout"], 180)
+        for value in ("0", "-1", "nan", "inf", "no"):
+            with self.assertRaises(ValueError):
+                parse(["project", "--timeout", value])
+
+    def test_timeout_retains_partial_progress(self):
+        engine = self.fake()
+        progress = {"done": False, "passed": 3, "failed": 1, "current": "pending"}
+        engine.ctl.call.return_value = progress
+        engine.ctl.call.side_effect = None
+        with patch("nova_tools.cmd_test.wait_for", side_effect=lambda predicate, **kw: predicate()):
+            result = self.run_case(engine, timeout=10)
+        self.assertEqual(result["phase"], "timeout")
+        self.assertEqual(result["progress"], progress)
+        self.assertEqual(result["timeout_seconds"], 10)

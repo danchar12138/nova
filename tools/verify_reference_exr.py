@@ -12,9 +12,9 @@ from nova_tools.engine_run import exe_path
 from nova_tools.project_inputs import file_digest, inventory
 from nova_tools.version import source_version
 
-PROJECT = REPO / "tests/projects/p7-render"
+PROJECT = REPO / "tests/projects/render"
 SOURCES = ("VERSION", "lib/nova/image.ts", "lib/nova/index.ts", "lib/nova/render/reference.ts",
-           "tests/projects/p7-render/tests/exr-float.test.ts", "tools/verify_reference_exr.py")
+           "tests/projects/render/tests/exr-float.test.ts", "tools/verify_reference_exr.py")
 VALUE_BITS = [0x80000000, 0, 0x3f800000, 0xc0000000, 0x477fe000, 0x47800000,
               0x48000000, 1, 0x7f7fffff, 0x00800000, 0x80000001, 0xff7fffff,
               0x3eaaaaab, 0x3f000000, 0x3fc00000, 0x40400000, 0x40800000, 0x40a00000]

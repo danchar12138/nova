@@ -1,6 +1,6 @@
 #pragma once
 
-// Real-time control protocol server (PLAN section 8.3): JSON-RPC 2.0 over the Windows named pipe \\.\pipe\nova-<pid>,
+// Real-time control protocol server: JSON-RPC 2.0 over the Windows named pipe \\.\pipe\nova-<pid>,
 // one JSON object per line. A background thread owns the pipe and the framing; requests are handed to the game thread
 // through poll(), and the connection thread waits until the game thread answers (immediately or a few frames later).
 

@@ -1,6 +1,6 @@
 #pragma once
 
-// Fatal errors and assertions. Nothing here ever shows a dialog (PLAN D9): a fatal error is written to the log and to
+// Fatal errors and assertions. Nothing here ever shows a dialog: a fatal error is written to the log and to
 // a crash report, then the process exits with a non-zero code. The platform layer installs the real handler (crash
 // report with call stack, summary line on stdout); core falls back to log + abort so it works standalone in tests.
 

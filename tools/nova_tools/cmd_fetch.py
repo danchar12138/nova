@@ -1,4 +1,4 @@
-"""nova fetch: initialise source submodules and download prebuilt dependencies (PLAN sections 8.1 and 10).
+"""nova fetch: initialise source submodules and download prebuilt dependencies.
 
 Prebuilt downloads are described in third_party/downloads.json (name, url, sha256, dest, phase) and go to
 third_party/_downloads/, which is not tracked by git. Every entry is also vendored in the repository as third_party/vendor/<name>.zip (split into

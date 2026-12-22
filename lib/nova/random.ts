@@ -1,4 +1,4 @@
-// Seeded random numbers (PLAN section 3.10). `nova.random` is the generator games should use; in deterministic mode
+// Seeded random numbers. `nova.random` is the generator games should use; in deterministic mode
 // (`seed=`, `deterministic=1` or an input replay) Math.random and Date.now are replaced so that they repeat as well.
 
 import { native } from "nova-native";

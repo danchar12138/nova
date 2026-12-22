@@ -1,4 +1,4 @@
-// nova/caustic (Q11, ADR 0033): the photon map of caustics. Light that a mirror, a polished metal or a glass body focuses or spreads onto a diffuse surface
+// nova/caustic : the photon map of caustics. Light that a mirror, a polished metal or a glass body focuses or spreads onto a diffuse surface
 // cannot be found by shadow rays (the light is a delta source behind a specular chain), so the photon pass (caustic_photons.slang) sends photons from the
 // sun and the point/spot lights through those chains and deposits their flux where they land. The map is a hash of world-space voxels, like the radiance cache
 // (nova/rcache): a voxel is keyed by its position quantised with a cell size that grows with the distance from the camera and by the dominant axis of the

@@ -16,6 +16,8 @@ class ContentBoundaryTests(unittest.TestCase):
                               ("docs/acceptance/out.mp4", ""), ("tests/projects/new/asset.gltf", ""), ("tools/a.zip", ""),
                               ("lib/a.ts", 'import "../../tests/scene";'), ("engine/r.cpp", "void makeProceduralMesh();"),
                               ("lib/a.slang", "void applyAutomaticDetail();"), ("lib/b.ts", "const surfaceWeather = {};"),
+                              ("engine/a.cpp", "void withDefaultStyle();"), ("lib/night.slang", "float starField();"),
+                              ("lib/nova/quality.ts", ""), ("tools/asset_gen/provider.py", ""),
                               ("templates/blank/extra.ts", ""), ("examples/old", ""), ("tests/data/manifest.json", ""),
                               ("third_party/vendor/sample.zip.part000", ""), ("third_party/misc/scene.zip", ""),
                               ("third_party/downloads.json", '{"downloads":[{"name":"sample"}]}')]:

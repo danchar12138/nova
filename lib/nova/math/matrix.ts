@@ -226,7 +226,7 @@ export class Matrix4 {
         const c = -(far + near) / (far - near), d = (-2 * far * near) / (far - near);
         return this.set(x, 0, a, 0, 0, y, b, 0, 0, 0, c, d, 0, 0, -1, 0);
     }
-    /** nova's projection (PLAN 4.5): infinite far plane, reverse Z (near = 1, far = 0), clip z in [0, 1]. */
+    /** nova's projection: infinite far plane, reverse Z (near = 1, far = 0), clip z in [0, 1]. */
     makePerspectiveInfiniteReverseZ(fovYRadians: number, aspect: number, near: number): this {
         const f = 1 / Math.tan(fovYRadians / 2);
         return this.set(f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, 0, near, 0, 0, -1, 0);

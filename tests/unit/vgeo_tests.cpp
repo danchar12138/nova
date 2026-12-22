@@ -38,7 +38,7 @@ VgSource testGrid(uint32_t n, uint32_t frequency) {
 }
 }  // namespace
 
-TEST_CASE("virtual geometry: the cluster DAG is a consistent LOD hierarchy (P8)") {
+TEST_CASE("virtual geometry: the cluster DAG is a consistent LOD hierarchy") {
     for (uint32_t frequency : {1u, 3u, 7u}) {
         auto built = buildVgMesh(testGrid(174, frequency));
         REQUIRE(built.ok());

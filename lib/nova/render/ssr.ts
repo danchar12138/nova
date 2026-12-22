@@ -1,4 +1,4 @@
-// Hierarchical screen space reflections (PLAN 12.10 P7), the fallback of the ray traced reflections: a Hi-Z pyramid of the depth buffer
+// Hierarchical screen space reflections, the fallback of the ray traced reflections: a Hi-Z pyramid of the depth buffer
 // (shader hiz.slang) and a copy of the previous frame's image, both read by the resolve pass (nova/ssr.slang).
 import { renderConfig } from "../app";
 import { BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createTexture } from "../gpu";

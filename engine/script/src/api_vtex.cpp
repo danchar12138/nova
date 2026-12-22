@@ -1,4 +1,4 @@
-// Virtual texture natives declared in api/vtex_api.h: baking, container directory and asynchronous page loading (Q9, ADR 0032).
+// Virtual texture natives declared in api/vtex_api.h: baking, container directory and asynchronous page loading .
 
 #include "../api/vtex_api.h"
 

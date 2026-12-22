@@ -1,4 +1,4 @@
-// Audio (PLAN section 12.9): sounds, sources with 3D position, distance attenuation, panning and occlusion by geometry.
+// Audio: sounds, sources with 3D position, distance attenuation, panning and occlusion by geometry.
 //
 //   const audio = new AudioSystem({ physics });                  // physics: walls between source and listener muffle the sound
 //   const step = audio.load("sounds/step.wav");                  // wav, mp3, flac or ogg (project path)

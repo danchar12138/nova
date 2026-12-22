@@ -61,7 +61,7 @@ void probeCapabilities(IDXGIAdapter1* adapter, AdapterInfo& info) {
         info.integrated = arch.UMA == TRUE && !info.software;
     }
 
-    // PLAN section 2.2 required capabilities.
+    // Required D3D12 capabilities.
     if (info.featureLevel < D3D_FEATURE_LEVEL_12_2) info.missingRequired.push_back("Feature Level 12_2");
     if (info.shaderModel < D3D_SHADER_MODEL_6_6) info.missingRequired.push_back("Shader Model 6.6");
     D3D12_FEATURE_DATA_D3D12_OPTIONS o0;
@@ -213,8 +213,8 @@ Result<AdapterInfo> selectAdapter(std::vector<AdapterInfo>& adapters, const Adap
         for (const std::string& m : chosen->missingRequired) {
             missing += (missing.empty() ? "" : ", ") + m;
         }
-        return makeError(err::ENV_1, std::format("adapter {} '{}' does not meet the minimum requirements (PLAN 2.2); missing: {}",
-                                                chosen->index, chosen->name, missing));
+        return makeError(err::ENV_1, std::format("adapter {} '{}' does not meet the minimum requirements; missing: {}",
+                                                 chosen->index, chosen->name, missing));
     }
     return *chosen;
 }

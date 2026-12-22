@@ -251,8 +251,7 @@ float3 refAtmoSolarRadiance(AtmosphereData a, float3 dir)
 
 float3 refAtmoOuterRadiance(AtmosphereData a, float3 dir, bool sunByHit, float solarScale = 1.0)
 {
-    float night = saturate((0.05 - a.sun.y) / 0.2);
-    float3 color = a.night.rgb + starField(dir, a.moonE.w) * (night * night * smoothstep(0.0, 0.15, dir.y));
+    float3 color = a.night.rgb;
     if (sunByHit)
         color += refAtmoSolarRadiance(a, dir) * solarScale;
     return color;

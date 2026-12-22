@@ -132,7 +132,7 @@ Result<void> Upscaling::attach(rhi::Device& device) {
         return f ? featureReason : streamlineError_.empty() ? std::string("Streamline is off") : streamlineError_;
     };
 
-    // Like preset=auto, upscaler=auto is a stable default, not hardware selection.
+    // upscaler=auto selects the documented stable backend independently of hardware.
     effective_ = options_.upscaler == UpscalerMode::Auto ? "taa" : upscalerName(options_.upscaler);
     if (effective_ == "dlss" && (!f || !f->dlss)) {
         return makeError(err::UPSCALE_3, std::format("upscaler=dlss is not available ({})", why(f ? f->dlssReason : "")));

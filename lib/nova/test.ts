@@ -1,4 +1,4 @@
-// In-engine test framework (PLAN section 8.5): describe / it / expect, Vitest style. Tests run inside the engine, so
+// In-engine test framework: describe / it / expect, Vitest style. Tests run inside the engine, so
 // they can use every API (GPU, scene, input). `nova test <project>` bundles tests/**/*.test.ts, runs them headless
 // and reports each test with its TS line.
 //
@@ -197,6 +197,8 @@ export interface TestReport {
     /** Actual startup upscaler, not a claim about the renderer used in any test. */
     startupUpscaler?: string;
     done: boolean;
+    /** Currently running test, including its cleanup hooks. */
+    current?: string;
     passed: number;
     failed: number;
     skipped: number;
@@ -234,11 +236,22 @@ export async function runAll(): Promise<TestReport> {
                 report.tests.push({ name, status: "skipped", ms: 0 });
                 continue;
             }
+            report.current = name;
             const start = performance.now();
+            let failure: unknown;
+            let failed = false;
             try {
                 for (const f of suite.before) await f();
                 await t.fn();
-                for (const f of suite.after) await f();
+            } catch (error) { failed = true; failure = error; }
+            for (const f of suite.after) {
+                try { await f(); } catch (error) {
+                    if (!failed) { failure = error; failed = true; }
+                    else failure = new Error(`${String(failure)}; cleanup failed: ${String(error)}`);
+                }
+            }
+            try {
+                if (failed) throw failure;
                 report.passed++;
                 report.tests.push({ name, status: "passed", ms: performance.now() - start });
             } catch (error) {
@@ -254,6 +267,7 @@ export async function runAll(): Promise<TestReport> {
             }
         }
     }
+    delete report.current;
     report.done = true;
     return report;
 }

@@ -137,7 +137,7 @@ function packGeometry(g: BufferGeometry): { vertices: Float32Array; indices: Uin
  * resources.dispose();
  */
 export class GpuSceneResources {
-    /** A material has been packed with a virtual texture slot (Q9): the resolve pass then needs the virtual texture sampling code (it is compiled out otherwise). Sticky. */
+    /** A material has been packed with a virtual texture slot: the resolve pass then needs the virtual texture sampling code (it is compiled out otherwise). Sticky. */
     hasVirtualSlots = false;
     /** Current material buffer contains a repeated albedo eligible for stochastic resampling. */
     hasAntiTile = false;
@@ -379,7 +379,7 @@ export class GpuSceneResources {
         outU[f + 16] = flags; outU[f + 17] = model; out[f + 18] = normalScaleY; outU[f + 19] = metalnessView;
         for (let slot = 0; slot < TEX_SLOTS; slot++) {
             const tex = slots[slot];
-            // A virtual texture (Q9) puts its slot word (0xC0000000 | id) where the srv index goes and the heap index of the virtual texture table where the sampler goes.
+            // A virtual texture puts its slot word (0xC0000000 | id) where the srv index goes and the heap index of the virtual texture table where the sampler goes.
             const virt = slot <= TEX_EMISSIVE && !(material.alphaTest > 0) && isVirtualTexture(tex) ? VirtualTextureSystem.of(tex).slotWord(tex) : null;
             if (virt !== null) this.hasVirtualSlots = true;
             const gpu = tex && virt === null ? this.getTexture(tex) : null;

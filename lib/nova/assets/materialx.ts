@@ -1,4 +1,4 @@
-// MaterialX import (PLAN 12.14, a subset): reads a .mtlx document and builds OpenPBRMaterial objects from its surface shaders.
+// MaterialX import: reads a .mtlx document and builds OpenPBRMaterial objects from its surface shaders.
 //
 //   const mx = new MaterialXLoader().load("assets/gold.mtlx");
 //   mesh.material = mx.materials.get("gold")!;       // by the name of the <surfacematerial> (or of the shader when the file has no material)
@@ -7,7 +7,7 @@
 // Shaders: open_pbr_surface, standard_surface, gltf_pbr, UsdPreviewSurface. Inputs may be constants, `image` / `tiledimage` nodes (also inside a
 // <nodegraph>), a `multiply` of an image and a constant, a `normalmap` node, a `constant` node. Roughness and metalness images are packed into the
 // glTF-style metal-roughness texture. Every other node (noise, math graphs, ...) is skipped with a warning naming it: the engine does not generate
-// Slang from node graphs (docs/decisions/0014-p11-materials-characters.md); write those as a SlangMaterial.
+// Slang from node graphs; write those as a SlangMaterial.
 import { Color } from "../math";
 import { OpenPBRMaterial } from "../scene/material";
 import { Texture } from "../scene/texture";

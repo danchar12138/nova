@@ -1,4 +1,4 @@
-// Procedural generation (PLAN section 7.4): noise (CPU and GPU identical), SDF modeling, mesh builders, scattering, procedural animation helpers.
+// Procedural generation: noise (CPU and GPU identical), SDF modeling, mesh builders, scattering, procedural animation helpers.
 export * from "./noise";
 export * from "./sdf";
 export * from "./meshes";

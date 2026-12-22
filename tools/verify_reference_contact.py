@@ -117,7 +117,7 @@ def main():
         receipt["independent_implementation_sha256"] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
 
         source = nova_source_hash()
-        fixture = REPO / "tests/projects/p7-render/tests/reference-origin.test.ts"
+        fixture = REPO / "tests/projects/render/tests/reference-origin.test.ts"
         receipt["nova_source_sha256"] = source
         receipt["fixture_sha256"] = hashlib.sha256(fixture.read_bytes()).hexdigest()
         receipt["verifier_inputs_sha256"] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()

@@ -1,4 +1,4 @@
-// Rigid-body physics (PLAN section 12.9), on Jolt. Units are metres, kilograms and seconds; rotations are quaternions.
+// Rigid-body physics, on Jolt. Units are metres, kilograms and seconds; rotations are quaternions.
 //
 //   const physics = new Physics({ gravity: [0, -9.81, 0] });                       // steps at the fixed rate automatically
 //   physics.addBody({ shape: "box", halfExtents: [20, 0.5, 20], motion: "static", position: [0, -0.5, 0] });

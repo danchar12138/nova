@@ -1,4 +1,4 @@
-// Radiance cache update (nova/rcache, ADR 0026): one short path per block of pixels, started at the first surface the camera sees. Every vertex gets a
+// Radiance cache update : one short path per block of pixels, started at the first surface the camera sees. Every vertex gets a
 // voxel; walking back from the end of the path, the radiance that left the next vertex towards the previous one is the sample for the previous vertex's
 // voxel: sample(i) = emission(i+1) + direct(i+1) + albedo(i+1) * sample(i+1). The last vertex asks the cache itself (so the cache feeds on its own
 // previous frame and the bounce count grows without bound over time), or the sky when the path escapes.
@@ -96,7 +96,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 gn = dot(h.s.geometricNormal, dir) < 0.0 ? h.s.geometricNormal : -h.s.geometricNormal;
         uint index, key;
         rc.voxel(f, h.position, gn, index, key);
-        bool metal = false;   // a metal or mirror vertex is not a cache voxel: the path goes through it by its specular lobe (ADR 0030)
+        bool metal = false;   // a metal or mirror vertex is not a cache voxel: the path goes through it by its specular lobe
         albedo[n] = float3(0, 0, 0);
         direct[n] = float3(0, 0, 0);
         if (b > 0 || b == maxVertices - 1)

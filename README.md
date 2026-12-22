@@ -1,4 +1,4 @@
-# Nova 4.0
+# Nova 5.0
 
 Windows PC 游戏引擎。C++ 负责平台、GPU 与高频运算，TypeScript 和 Slang 负责可组合的公共表达。**引擎提供工具，项目决定作品。** [长期设计边界](docs/decisions/0165-creation-boundary.md) · [唯一现行路线](docs/roadmap-look.md) · [已知限制](docs/known-gaps.md)
 
@@ -20,6 +20,6 @@ Windows PC 游戏引擎。C++ 负责平台、GPU 与高频运算，TypeScript �
 
 ## 兼容边界
 
-4.0 是破坏兼容版本，不是画质认证。停止分发作品、模板、历史素材恢复和旧阶段验收。角色、环境、合成音与材质不再提供成套造型或演出；虚拟几何接收项目网格，虚拟纹理接收项目图片或生成回调。旧调用需迁移到显式输入，不自动替换。简报和镜头计划只使用 v2。`nova accept` 仅验证[工程范围](docs/acceptance/README.md)。
+5.0 删除旧内容生成入口、固定质量组合和隐式界面样式。项目需显式提供内容与样式，缺失资源和不支持的请求应保留错误证据。当前工程检查与画质验证的范围分别记录，不能从版本号推断完成度。
 
 自有代码使用 MIT 许可；第三方许可与版本见 [依赖说明](docs/third-party/README.md) 及 `third_party/VERSIONS.md`。

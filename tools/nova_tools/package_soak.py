@@ -1,9 +1,9 @@
-"""Soak test of packaged games (PLAN P14-3, section 11.4): `nova package <project> --soak SECONDS [--also <project>] [--segment SECONDS]`.
+"""Soak test of packaged games: `nova package <project> --soak SECONDS [--also <project>] [--segment SECONDS]`.
 
 The packaged games run one after the other in segments; the window of each is closed at the end of its segment and the
-process must exit with code 0. The engine logs its private memory, working set and video memory every 30 seconds ("stats:" lines); the growth of
-a counter is the median of its last quarter against the median of its second quarter (the first quarter is start-up). The result is written
-as JSON (build/soak.json by default).
+process must exit with code 0. Memory counters are sampled every 30 seconds. After the fixed 600-second warm-up,
+growth compares medians of the first and last quarters, requiring at least eight post-warm-up samples.
+Missing measurements remain null. The report records observations without imposing a universal memory growth limit.
 """
 import ctypes
 import json
@@ -19,7 +19,7 @@ from .common import log
 from .engine_run import last_json
 
 STATS_RE = re.compile(r"stats: frame (\d+) private_mb ([\d.]+) working_set_mb ([\d.]+) vram_mb ([\d.]+)(?: v8_mb ([\d.]+) gpu_objects (\d+))?")
-# The first minutes fill the caches (terrain, vegetation, pipelines, streaming pools): growth is measured after this many seconds of a segment.
+# Sampling protocol, reported with the measurements. Projects assess whether this warm-up fits their workload.
 WARMUP_SECONDS = 600
 
 
@@ -127,7 +127,8 @@ def soak(exes, total_seconds, segment_seconds, result_file, env, merge=()):
     rows = merged + rows
     private = [r["private_growth_pct"] for r in rows if r["private_growth_pct"] is not None]
     vram = [r["vram_growth_pct"] for r in rows if r["vram_growth_pct"] is not None]
-    result = {"total_seconds": sum(r["seconds"] for r in rows), "run_seconds": round(time.time() - started), "merged_segments": len(merged), "segments": rows,
+    result = {"protocol": {"warmup_seconds": WARMUP_SECONDS, "min_post_warmup_samples": 8, "sample_seconds": 30},
+              "total_seconds": sum(r["seconds"] for r in rows), "run_seconds": round(time.time() - started), "merged_segments": len(merged), "segments": rows,
               "crashes": sum(1 for r in rows if r["exit"] != 0 or r["crash_report"] or r["ended_early"]),
               "max_private_growth_pct": max(private) if private else None, "max_vram_growth_pct": max(vram) if vram else None,
               "games": sorted({Path(e).name for e in exes} | {r["exe"] for r in merged}), "finished": time.strftime("%Y-%m-%d %H:%M:%S")}

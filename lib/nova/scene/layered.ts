@@ -1,4 +1,4 @@
-// Layered materials and material blending (PLAN P11): `mixMaterials` interpolates two OpenPBR materials, `layerMaterials` stacks materials with a
+// Layered materials and material blending: `mixMaterials` interpolates two OpenPBR materials, `layerMaterials` stacks materials with a
 // coverage each (paint over metal, dirt over stone, wet over dry).
 //
 //   const rusty = mixMaterials(steel, rust, 0.6);                       // 60 % rust

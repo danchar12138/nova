@@ -1,18 +1,19 @@
 #pragma once
 
-// Virtualized geometry (PLAN 12.11): cluster LOD DAGs baked with meshoptimizer and the container file that holds them.
+// Virtualized geometry: cluster LOD DAGs baked with meshoptimizer and the container file that holds them.
 //
-// A mesh is split into clusters of at most 128 triangles. Groups of about four clusters are merged, simplified to half the triangles with
-// their border locked (so neighbouring groups never open cracks), and split into new clusters; repeating that gives a DAG whose last level
-// is a single root cluster. Every cluster remembers the group that produced it (`lodError`, `lodSphere`: the error of drawing this cluster
-// instead of the finer clusters of that group, and the sphere the error is measured at) and the clusters that group consumed (`children`).
-// Errors never decrease and spheres never shrink from child to parent, so a screen space test on (error, sphere) is the same for every
-// cluster of a group: cluster C is drawn when its producer group is accurate enough, and the traversal only gets to C when the group that
-// consumed C was not. See docs/architecture/vgeo.md.
+// A mesh is split into clusters of at most 128 triangles. Groups of about four clusters are merged, simplified to half
+// the triangles with their border locked (so neighbouring groups never open cracks), and split into new clusters;
+// repeating that gives a DAG whose last level is a single root cluster. Every cluster remembers the group that produced
+// it (`lodError`, `lodSphere`: the error of drawing this cluster instead of the finer clusters of that group, and the
+// sphere the error is measured at) and the clusters that group consumed (`children`). Errors never decrease and spheres
+// never shrink from child to parent, so a screen space test on (error, sphere) is the same for every cluster of a
+// group: cluster C is drawn when its producer group is accurate enough, and the traversal only gets to C when the group
+// that consumed C was not. See docs/architecture/vgeo.md.
 //
-// Container file (NVG1): header | page data | tables (meshes, clusters, children, page directory). Cluster geometry lives in fixed size
-// pages (the streaming unit); all the clusters consumed by one group are in the same page, so a group can be refined when one page is
-// resident. The cluster tables are small and always resident on the GPU.
+// Container file (NVG1): header | page data | tables (meshes, clusters, children, page directory). Cluster geometry
+// lives in fixed size pages (the streaming unit); all the clusters consumed by one group are in the same page, so a
+// group can be refined when one page is resident. The cluster tables are small and always resident on the GPU.
 
 #include <cstdint>
 #include <filesystem>

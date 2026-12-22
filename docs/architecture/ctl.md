@@ -19,7 +19,7 @@
 | `input.send` | `events` | 事件在下一模拟帧生效 |
 | `input.replay` | `file` | 从当前帧开始播放回放文件 |
 | `time.pause/resume/step/scale/get` | `frames` / `value` | `{frame, paused, scale, deterministic}`；`step` 自动暂停并在跑完指定帧数后返回 |
-| `scene.dump` / `scene.query` | `root?, depth?` / `name\|type\|tag` | 通过 `debugScene.register` 登记的对象；P4 起改为真实场景图 |
+| `scene.dump` / `scene.query` | `root?, depth?` / `name\|type\|tag` | 通过 `debugScene.register` 登记的对象 |
 | `param.list/get/set` | `key, value` | 通过 `param()` 注册的参数（带类型和范围检查）。命令行简写 `nova ctl set <名>=<值> ...`。第一个 `Renderer` 自动登记 `render.*`：`render.mode`（raster/hybrid/pt/reference）、`render.debug`（调试视图名，`off` 关闭）、`render.denoiser`、`render.scale`、`render.exposure`、`render.gi/ao/ssr/fog/rtShadows/rtReflections/rtGi/taa/autoExposure/frustumCulling`、`render.reflectionBounces`（镜面套镜面的段数，0 关闭）、`render.pt.bounces/accumulate`、`render.post.<效果名>`；脚本直接改 `renderer.*` 后，参数在下一帧跟上（`param.list` 最多晚一帧） |
 | `perf.get` | | CPU 分段、每个 pass 的 GPU 耗时（和同一帧的 `gpu_ms` 总时间）、显存、内存、GPU 对象数 |
 | `graph.get` | | 所有 `RenderGraph` 及其 pass |
@@ -33,7 +33,7 @@
 - **循环帧**（内部，用于 GPU 围栏和包号）与**模拟帧**（`time.frame`、`frames=`、`autoshot=`、`shots=`、回放帧号）是分开的。暂停时循环照常运行、窗口保持显示上一幅画面（`FramePacket.hold`：不清屏不执行命令，只重新呈现），模拟帧不增加；`time.step` 让模拟帧前进指定数量。
 - 脚本看到的 `time.delta`：非确定性模式下是真实帧间隔乘 `time.scale`（上限 0.25 s）；确定性模式固定 1/60 s。
 
-## 确定性（PLAN §3.10）
+## 确定性
 
 `seed=N`、`deterministic=1` 或 `input=<回放>` 任意一个都开启确定性模式：固定 1/60 s 步长；`Math.random` 和 `Date.now` 被带种子/按帧推进的实现替换；`nova.random`（`Random` 类，xoshiro128**）用同一个种子。`state.hash` 在退出时写进摘要 `state_hash`。保证范围：同一构建、同一机器、同一种子、同一输入回放 → 同一个状态哈希；渲染结果不保证逐像素一致（但黄金图要求 FLIP ≤ 0.01）。
 
@@ -73,14 +73,15 @@
 ## 已知限制
 
 - 手柄、动作映射、鼠标锁定、`quit()` 已有，见 [input.md](input.md)。
-- `screenshot` 的 `debug` 参数（调试视图）在 P4 的渲染层加入后才有意义；`hdr` 只在 `hdr=on` 运行时额外输出 EXR。
-- `scene.*` 目前基于手动登记的对象；P4 起读取真实场景图。
+- `scene.*` 目前基于手动登记的对象。
 - 暂停期间调用 `capture` 会一直等到模拟继续（它按模拟帧计）。
 
-## 可编辑参数（v3.8.2）
+## 可编辑参数
 
 `param("speed", 5)` 返回 `Param<number>`，布尔和字符串初值也推导为相应可编辑类型。`param<"low" | "high">("mode", "low")` 可让项目代码保留联合约束，ctl 仍只验证原始类型与数值范围。参数单位由项目在 description 中公开。
 
-初值、脚本赋值和 ctl 赋值均检查原始类型、有限数字及已声明范围。错误初值不会残留注册，可修正重试。同名同类型返回既有对象及值，同名不同类型失败。重复注册不覆盖范围。热重载仍恢复符合新范围的旧值。min/max/step 元数据有效性和运行时字符串 choices 约束仍开放。见 [ADR 0111](../decisions/0111-editable-parameter-types.md)。
+初值、脚本赋值和 ctl 赋值均检查原始类型、有限数字及已声明范围。错误初值不会残留注册，可修正重试。同名同类型返回既有对象及值，同名不同类型失败。重复注册不覆盖范围。热重载仍恢复符合新范围的旧值。min/max/step 元数据有效性和运行时字符串 choices 约束仍开放。
 
-v3.12.1 的回放断言独立使用脚本 `replay.check`，成功返回单字段 `{value}`，失败返回 `{error}`，不调用观察用的 `toPlain`。替换控制钩子的项目应保留这一协议。进程 `replay.protocol=1` 记录累计计划、排队和执行计数；运行中换回放不抹去前一次未执行部分。详见 [ADR 0119](../decisions/0119-replay-value-evidence.md)。
+回放断言独立使用脚本 `replay.check`，成功返回单字段 `{value}`，失败返回 `{error}`，不调用观察用的 `toPlain`。替换控制钩子的项目应保留这一协议。进程 `replay.protocol=1` 记录累计计划、排队和执行计数；运行中换回放不抹去前一次未执行部分。
+
+控制客户端以非阻塞字节管道执行读写，超时预算涵盖请求写入与响应等待。回复按 JSON-RPC id 匹配，超时请求的迟到响应不能满足新请求。部分请求未写完即超时会关闭连接，避免复用损坏的消息流。

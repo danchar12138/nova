@@ -4,14 +4,14 @@
 | 项 | 内容 |
 |---|---|
 | 版本 | v5.7.0 (cf16769bb0ede9c45d57d06068ff0689e9702f5c)，与 `third_party/VERSIONS.md` 一致；`Jolt/Core/Core.h` 里 `JPH_VERSION_MAJOR/MINOR/PATCH` = 5/7/0 |
-| 锁定位置 | git 子模块 `third_party/jolt`；`third_party/VERSIONS.md` 的 "Jolt Physics" 行（引入阶段 P6，ADR 0009） |
+| 锁定位置 | git 子模块 `third_party/jolt`；`third_party/VERSIONS.md` 的 "Jolt Physics" 行 |
 | 本文依据 | `third_party/CMakeLists.txt`（Jolt 段）、`third_party/jolt/Build/CMakeLists.txt`、`third_party/jolt/Jolt/Jolt.cmake`、`third_party/jolt/Jolt/Core/Core.h`、`third_party/jolt/Jolt/Physics/PhysicsSettings.h`、`third_party/jolt/Jolt/Physics/Character/CharacterVirtual.h`、`third_party/jolt/Docs/ReleaseNotes.md`（v5.7.0 一节）；`engine/physics/include/nova/physics/physics.h`、`engine/physics/src/physics.cpp`、`engine/script/api/physics_api.h`、`engine/script/src/api_physics.cpp`、`lib/nova/physics.ts` |
 | 许可 | MIT（`third_party/jolt/LICENSE`） |
 | 引擎里的位置 | `engine/physics`（`nova_physics` 静态库，链接 `Jolt`；层级 9）；脚本绑定 `engine/script/src/api_physics.cpp`；TS 封装 `lib/nova/physics.ts`；调试线框 `lib/nova/debugview.ts` |
 
 ## 它在 nova 里做什么
 
-刚体模拟（box/sphere/capsule/cylinder/hull/静态 mesh）、约束（fixed/point/hinge/distance/slider）、`CharacterVirtual` 角色控制器、射线/球扫/球重叠查询、接触和传感器事件、状态哈希（确定性回放检查）、调试线框。音频的声学射线（`roomImpulse`，ADR 0016）和音频遮挡射线也用这个世界做几何。**没有集成**：布料、布娃娃、车辆、软体、`HeightFieldShape`、`SaveBinaryState`（ADR 0019 把"布料/布娃娃用 Jolt"列为未做）。2d 模板不用 Jolt（ADR 0009 第 7 条）。设计文档：[docs/architecture/physics.md](../architecture/physics.md)，[ADR 0009](../decisions/0009-p6-gameplay.md)。
+刚体模拟（box/sphere/capsule/cylinder/hull/静态 mesh）、约束（fixed/point/hinge/distance/slider）、`CharacterVirtual` 角色控制器、射线/球扫/球重叠查询、接触和传感器事件、状态哈希（确定性回放检查）、调试线框。音频的声学射线和音频遮挡射线也用这个世界做几何。**没有集成**：布料、布娃娃、车辆、软体、`HeightFieldShape`、`SaveBinaryState`。2d 模板不用 Jolt。设计文档：[docs/architecture/physics.md](../architecture/physics.md)，。
 
 ## 引擎怎么接它
 
@@ -41,7 +41,7 @@ CMake（`third_party/CMakeLists.txt`，全部 `FORCE`；`Jolt/Build` 默认值�
 | `INTERPROCEDURAL_OPTIMIZATION` | OFF | 关 LTO |
 | `ENABLE_ALL_WARNINGS` | OFF | 第三方警告不进 `/WX` |
 | `ENABLE_OBJECT_STREAM` | OFF | 不编 ObjectStream/RTTI 序列化 |
-| `DEBUG_RENDERER_IN_DISTRIBUTION` | ON | 所有配置都带 `DebugRenderer`（线框可视化是 P6 交付物） |
+| `DEBUG_RENDERER_IN_DISTRIBUTION` | ON | 所有配置都带 `DebugRenderer` |
 | `PROFILER_IN_DEBUG_AND_RELEASE` | OFF | 不启用 Jolt 自带 profiler |
 | `FLOATING_POINT_EXCEPTIONS_ENABLED` | OFF | 不开浮点异常 |
 | `JPH_USE_DX12/VK/MTL/CPU_COMPUTE` | OFF | 不用 GPU/CPU 计算（头发等） |
@@ -77,7 +77,7 @@ CMake（`third_party/CMakeLists.txt`，全部 `FORCE`；`Jolt/Build` 默认值�
 
 | 现象 | 原因 | 怎么办 |
 |---|---|---|
-| 物理每步突然很慢（几十到几百 ms） | 费用随**醒着的刚体数**增长，不随总数（ADR 0009 第 6 条）：1.5k 约 1 ms，5k 约 1.2–1.6 ms，12.5k 约 10 ms，25k 30–60 ms，5 万全醒 250 ms 以上；堆叠连成一个岛，一碰全醒；线程 4→28 只快约 1/3 | 看 `physics.stats().activeBodies`；让物体睡着（`allowSleeping` 保持 true）；把盒子摆成互不接触的列（B5 做法）；换更简单的形状或拆世界 |
+| 物理步进变慢 | 活动刚体、接触、约束和连通岛决定求解成本，总数不足以描述负载 | 记录 `physics.stats().activeBodies`、输入形状、线程配置与当前项目步进耗时，再定位瓶颈 |
 | 射击/视线/遮挡射线总是打到玩家自己 | `CharacterVirtual` 有内部刚体，射线会命中 | `addCharacter({layer})` 放专用层，射线传 `layerMask` 排除；或传 `ignore` |
 | 射线穿过触发区 | `QueryBodyFilter` 故意跳过传感器 | 要检测触发区用 `sensor: true` 的 `onContact` 或 `overlapSphere` |
 | 同一输入两次运行状态哈希不同 | 改变了物体创建顺序（内部顺序即创建顺序）；或步长不固定；或在步进之间改了不该改的状态 | 保持创建顺序；用固定 `time.fixedDelta`（`step` 的 dt 建议 ≤ 1/30 s，API 上限 0.1 s）；用 `state-log=<文件>` 逐帧比哈希 |
@@ -88,7 +88,6 @@ CMake（`third_party/CMakeLists.txt`，全部 `FORCE`；`Jolt/Build` 默认值�
 
 ## 版本相关事实
 
-- v5.7.0 的发布说明（`Docs/ReleaseNotes.md`）：MSVC Build Tools 14.52 配合 `/fp:fast` 会破坏 `Quat` 乘法和 `FlipSign`，整体模拟出错。nova 开启了 `CROSS_PLATFORM_DETERMINISTIC`（精确浮点），升级编译器时要重跑 P6-2 的确定性回放。
 - v5.7.0 修复了"用差别很大的 dt 更新时热启动冲量比例爆炸"，但文档仍建议固定步长。
 - v5.7.0 新增 64 位 `ObjectLayer` 选项（nova 没用，`ObjectLayer` 仍是默认 16 位，用户层 + 静态位 0x100 恰好放得下）。
 - 确定性的保证范围：同一构建、同一输入；`CROSS_PLATFORM_DETERMINISTIC` 让不同平台理论上一致，但 nova 只在 Windows x64 验证（跨平台未验证）。
@@ -97,7 +96,6 @@ CMake（`third_party/CMakeLists.txt`，全部 `FORCE`；`Jolt/Build` 默认值�
 ## 升级检查清单
 
 1. 读 `Docs/ReleaseNotes.md` 和 `Docs/APIChanges.md` 中新旧版本之间的条目；重点看 `CharacterVirtual`、`PhysicsSettings`、`BodyCreationSettings` 字段名变化。
-2. 更新子模块和 `third_party/VERSIONS.md` 的版本与提交哈希，写 ADR。
 3. 检查 `third_party/CMakeLists.txt` 里每个选项在新版 `Build/CMakeLists.txt` 里仍存在、含义不变；`CROSS_PLATFORM_DETERMINISTIC` 必须仍为 ON。
 4. 编译 `engine/physics`（`/W4 /WX`，`Jolt` 目标为 SYSTEM）；确认 `physics.cpp` 的 include 路径和类名未变。
 5. 对项目执行单线程/多线程哈希一致测试、 1 万帧回放 3 次逐帧哈希、项目专项输入（游戏线程中位数 ≤ 8 ms）。

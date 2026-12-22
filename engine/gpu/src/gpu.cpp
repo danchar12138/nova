@@ -587,9 +587,9 @@ struct Gpu::Impl {
         return p.generic_string();
     }
 
-    // ---- pipeline cache and warm-up (PLAN P14) ----------------------------------------------------------------------
-    // Hands out the pipeline the warm-up thread built (waiting for it when it is building exactly this one right now). When there is none, the caller builds
-    // it and must call endGameBuild(line) once it has logged it (see GameBuild).
+    // ---- pipeline cache and warm-up ----------------------------------------------------------------------
+    // Hands out the pipeline the warm-up thread built (waiting for it when it is building exactly this one right now).
+    // When there is none, the caller builds it and must call endGameBuild(line) once it has logged it (see GameBuild).
     bool takePrebuilt(const std::string& line, PipelineRes& out) {
         std::unique_lock lock(prebuiltMutex);
         for (;;) {
@@ -1696,7 +1696,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 call.textures.push_back(texture);
             }
             it->second(call);
-            // The handler recorded raw D3D12 commands behind NVRHI's back: its cached state is no longer valid (PLAN appendix A.1).
+            // The handler recorded raw D3D12 commands behind NVRHI's back: its cached state is no longer valid.
             cmd->clearState();
         } else if constexpr (std::is_same_v<T, CmdPresent>) {
             nvrhi::ITexture* src = textureOf(c.texture);

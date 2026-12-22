@@ -1,8 +1,8 @@
 #pragma once
 
-// AMD FidelityFX Super Resolution 3.1 through the ffx-api DLLs (PLAN sections 4.7 and 12.8): the upscaler for GPUs without DLSS.
-// The loader DLL is opened at run time, so a machine without the FidelityFX DLLs still runs: `create` reports why FSR is off and
-// the engine uses its own TAA. Runs on the render thread. FSR frame generation is not used (ADR 0008).
+// AMD FidelityFX Super Resolution 3.1 through the ffx-api DLLs: the upscaler for GPUs without DLSS.
+// The loader DLL is opened at run time, so a machine without the FidelityFX DLLs still runs: `create` reports why FSR
+// is off and the engine uses its own TAA. Runs on the render thread. FSR frame generation is not used.
 
 #include <nvrhi/nvrhi.h>
 

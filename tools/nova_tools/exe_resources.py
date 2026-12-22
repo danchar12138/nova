@@ -1,9 +1,6 @@
-"""Icon and version information of a packaged game's executable (UpdateResource through ctypes) and a generated default icon."""
-import colorsys
+"""Icon and version information of a packaged game's executable (UpdateResource through ctypes)."""
 import ctypes
-import hashlib
 import struct
-import zlib
 from pathlib import Path
 
 RT_ICON, RT_GROUP_ICON, RT_VERSION = 3, 14, 16
@@ -34,42 +31,6 @@ def version_info(version, strings):
     string_info = _block("StringFileInfo", children=[table], text=True)
     var_info = _block("VarFileInfo", children=[_block("Translation", struct.pack("<HH", 0x0409, 0x04B0), 4)], text=True)
     return _block("VS_VERSION_INFO", fixed, len(fixed), children=[string_info, var_info])
-
-
-def _png(width, height, rgba):
-    def chunk(kind, body):
-        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
-
-    raw = b"".join(b"\0" + rgba[y * width * 4:(y + 1) * width * 4] for y in range(height))
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
-
-
-def default_icon(name):
-    """A .ico (PNG entries) with a rounded gradient tile whose colour comes from the project name."""
-    digest = hashlib.sha256(name.encode("utf-8")).digest()
-    hue = digest[0] / 255.0
-    entries = []
-    for size in (256, 64, 32, 16):
-        pixels = bytearray()
-        radius = size * 0.22
-        for y in range(size):
-            for x in range(size):
-                # distance to the rounded square's edge
-                dx = max(abs(x + 0.5 - size / 2) - (size / 2 - radius), 0.0)
-                dy = max(abs(y + 0.5 - size / 2) - (size / 2 - radius), 0.0)
-                inside = (dx * dx + dy * dy) ** 0.5 <= radius
-                t = y / max(size - 1, 1)
-                r, g, b = colorsys.hsv_to_rgb(hue, 0.55, 0.95 - 0.45 * t)
-                pixels += bytes((int(r * 255), int(g * 255), int(b * 255), 255 if inside else 0))
-        entries.append((size, _png(size, size, bytes(pixels))))
-    header = struct.pack("<HHH", 0, 1, len(entries))
-    offset = 6 + 16 * len(entries)
-    directory = b""
-    data = b""
-    for size, png in entries:
-        directory += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(png), offset + len(data))
-        data += png
-    return header + directory + data
 
 
 def apply(exe, icon_bytes=None, version=None, strings=None):

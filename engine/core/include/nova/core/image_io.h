@@ -1,6 +1,6 @@
 #pragma once
 
-// Image output for screenshots: PNG (8-bit RGBA) and EXR (16-bit float RGBA, uncompressed; see ADR 0003).
+// Image output for screenshots: PNG (8-bit RGBA) and EXR .
 
 #include <cstdint>
 #include <filesystem>
@@ -40,7 +40,7 @@ struct ContactCell {
 };
 
 /// Arranges the images in a grid (`columns` per row, each scaled to `cellWidth` pixels wide, aspect kept), writes a
-/// label on each cell and saves the result as a PNG (PLAN section 8.4).
+/// label on each cell and saves the result as a PNG.
 Result<void> writeContactSheet(const std::filesystem::path& out, const std::vector<ContactCell>& cells, uint32_t columns,
                                uint32_t cellWidth);
 

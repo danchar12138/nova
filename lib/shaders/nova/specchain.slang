@@ -1,4 +1,4 @@
-// nova/specchain (ADR 0030): the two small decisions of a specular chain, shared by the ray traced reflections (rtreflect), the diffuse bounce's shading of
+// nova/specchain : the two small decisions of a specular chain, shared by the ray traced reflections (rtreflect), the diffuse bounce's shading of
 // metal hits (rtreflect::traceDiffuseGiSample) and the radiance cache's paths (rcache_update): which surfaces are mirror or metal like (their light leaves
 // in the specular lobe, so a diffuse sample at them carries nothing) and where the specular lobe sends a ray.
 import nova.common;

@@ -1,6 +1,6 @@
 // Ocean surface, drawn in `renderer.effects` by ray marching the FFT height field (no ocean mesh): every pixel whose view ray meets the displaced water
 // surface before the scene surface gets the water shading: Fresnel reflection of the sky (+ sun glint), refraction of the scene behind with depth
-// dependent absorption, in-scattered body color, subsurface glow on crests, foam from the wave Jacobian and along shores, caustics on the sea floor.
+// dependent absorption, in-scattered body color, subsurface glow on crests, foam from the wave Jacobian, caustics on the sea floor.
 // With the camera below the surface the whole image gets the underwater absorption and scattering and the surface seen from below (Snell's window).
 import nova.common;
 import nova.envlight;
@@ -16,7 +16,7 @@ struct OceanParams
     float4 absorb;   // absorption rgb (1/m), foam intensity
     float4 scatter;  // body scatter color rgb, subsurface strength
     float4 view;     // focal x, focal y, caustic texel size (m), time (s)
-    float4 shore;    // shore foam depth (m), shallow flatten depth (m), caustics strength, caustics scale (1/m)
+    float4 shore;    // reserved, shallow flatten depth (m), caustics strength, reserved
     float4 misc;     // sun glint roughness, underwater visibility cap (m), max distance (m), foam brightness
     float4 impulses[32]; // pairs of (xz, amplitude, start) and (width, speed, lifetime, reserved)
 };
@@ -29,7 +29,9 @@ struct Params
     DescriptorHandle<Texture2D<float4>> disp1;
     DescriptorHandle<Texture2D<float4>> slope0;
     DescriptorHandle<Texture2D<float4>> slope1;
+#ifdef NOVA_OCEAN_SHADOWS
     DescriptorHandle<Texture3D<float>> causticMap;
+#endif
     DescriptorHandle<Texture2D<float>> linearDepth;
     DescriptorHandle<Texture2D<float4>> input;
     DescriptorHandle<RWTexture2D<float4>> output;
@@ -78,23 +80,6 @@ float4 slopeFoamAt(OceanParams o, float2 xz, float lod)
     float4 a = p.slope0.SampleLevel(p.samp, xz / o.sea.z, lod);
     float4 b = p.slope1.SampleLevel(p.samp, xz / o.sea.w, max(lod - 3.0, 0.0));
     return float4((a.xy + b.xy) * o.sea.y, max(a.z, b.z), 0);
-}
-
-float causticPattern(float2 xz, float time, float scale)
-{
-    float2 pp = xz * scale;
-    float2 i = pp;
-    float c = 1.0;
-    float inten = 0.005;
-    for (int n = 0; n < 4; n++)
-    {
-        float t = time * (1.0 - 3.5 / float(n + 1));
-        i = pp + float2(cos(t - i.x) + sin(t + i.y), sin(t - i.y) + cos(t + i.x));
-        c += 1.0 / max(length(float2(pp.x / (sin(i.x + t) / inten), pp.y / (cos(i.y + t) / inten))), 1e-4);
-    }
-    c /= 4.0;
-    c = 1.17 - pow(c, 1.4);
-    return pow(saturate(abs(c)), 8.0);
 }
 
 float oceanCaustic(Texture3D<float> map, float2 xz, float depth, float2 camera, float cell, float3 sun, SamplerState samp)
@@ -224,20 +209,6 @@ float3 receiverDelta(uint2 pixel)
 }
 #endif
 
-float hash12(float2 p2)
-{
-    float3 p3 = frac(float3(p2.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return frac((p3.x + p3.y) * p3.z);
-}
-
-float noise2(float2 x)
-{
-    float2 i = floor(x), f = frac(x);
-    f = f * f * (3.0 - 2.0 * f);
-    return lerp(lerp(hash12(i), hash12(i + float2(1, 0)), f.x), lerp(hash12(i + float2(0, 1)), hash12(i + float2(1, 1)), f.x), f.y);
-}
-
 float3 skyRadiance(EnvData e, FrameData f, float3 dir, float roughness)
 {
     if (e.present != 0)
@@ -252,7 +223,6 @@ void main(uint3 id : SV_DispatchThreadID)
     if (id.x >= p.size.x || id.y >= p.size.y)
         return;
     Texture2D<float4> inputTex = p.input;
-    Texture3D<float> causticTex = p.causticMap;
     float4 color = inputTex.Load(int3(id.xy, 0));
     OceanParams o = p.ocean[0];
     FrameData f = p.frame[0];
@@ -342,15 +312,8 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 lit = color.rgb;
         if (causticsOn && sceneDepth > 0.0 && !surfaceVisible)
         {
-            float3 Q = origin + d * tScene;
 #ifdef NOVA_OCEAN_SHADOWS
             lit = max(lit + receiverDelta(id.xy) * exposure, 0.0);
-#else
-            float below = max(sea - Q.y, 0.0);
-            float legacy = causticPattern(Q.xz, o.view.w, o.shore.w) * 4.0;
-            float focus = oceanCaustic(causticTex, Q.xz, below, origin.xz, o.view.z, sunDir, p.samp);
-            float cs = (legacy + (focus - 1.0)) * o.shore.z * exp(-absorb.g * below) * saturate(sunDir.y * 3.0);
-            lit *= max(1.0 + cs, 0.0);
 #endif
         }
         color.rgb = lit * Tr + inscatter * exposure;
@@ -405,12 +368,6 @@ void main(uint3 id : SV_DispatchThreadID)
         {
 #ifdef NOVA_OCEAN_SHADOWS
             behind = max(behind + receiverDelta(useRefracted ? uint2(refrPix) : id.xy) * exposure, 0.0);
-#else
-            float below = sea - Q.y;
-            float legacy = causticPattern(Q.xz, o.view.w, o.shore.w) * 4.0;
-            float focus = oceanCaustic(causticTex, Q.xz, below, origin.xz, o.view.z, sunDir, p.samp);
-            float cs = (legacy + (focus - 1.0)) * o.shore.z * exp(-absorb.g * below) * saturate(sunDir.y * 3.0);
-            behind *= max(1.0 + cs, 0.0);
 #endif
         }
     }
@@ -423,13 +380,9 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 water = behind * Tr + body;
     water = lerp(water, reflection * exposure, F) + glint * exposure;
 
-    // Foam: wave breaking (Jacobian) and shores (shallow water with moving noise).
-    float2 fx = P.xz;
-    float foamNoise = noise2(fx * 1.7 + o.view.w * 0.3) * 0.6 + noise2(fx * 5.3 - o.view.w * 0.5) * 0.4;
-    float shoreFoam = (1.0 - smoothstep(0.0, o.shore.x, verticalDepth)) * smoothstep(0.25, 0.75, foamNoise + 0.15 * (1.0 - verticalDepth / max(o.shore.x, 0.01)));
-    float foamMask = saturate(foam * o.absorb.w * (0.5 + foamNoise) + shoreFoam);
+    float foamMask = saturate(foam * o.absorb.w);
     float3 foamColor = (skyAmbient * 0.9 + sunRad * (NoL / kOceanPi) * 0.8) * o.misc.w * exposure;
-    water = lerp(water, foamColor, foamMask * 0.9);
+    water = lerp(water, foamColor, foamMask);
 
     // Fade into the scene where the water gets very shallow (no hard edge at the shore line).
     float alpha = saturate(verticalDepth * 6.0 + foamMask * 0.5);

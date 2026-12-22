@@ -31,7 +31,7 @@ function wav(seconds: number): Uint8Array {
 }
 
 /** A glTF with one mesh that has `quads` quads (4 vertices, 6 indices each), the geometry in a separate .bin, and a red or green material. */
-function writeModel(quads: number, green: boolean): void {
+function writeModel(quads: number, green: boolean | null, stem = "quads"): void {
     const positions: number[] = [], indices: number[] = [];
     for (let q = 0; q < quads; q++) {
         positions.push(q, 0, 0, q + 1, 0, 0, q + 1, 1, 0, q, 1, 0);
@@ -41,22 +41,31 @@ function writeModel(quads: number, green: boolean): void {
     const bin = new Uint8Array(pos.byteLength + Math.ceil(idx.byteLength / 4) * 4);
     bin.set(new Uint8Array(pos.buffer), 0);
     bin.set(new Uint8Array(idx.buffer), pos.byteLength);
-    fs.writeFile(`${DIR}/quads.bin`, bin);
+    fs.writeFile(`${DIR}/${stem}.bin`, bin);
     const gltf = {
         asset: { version: "2.0" }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ name: "Quads", mesh: 0 }],
-        meshes: [{ name: "Quads", primitives: [{ attributes: { POSITION: 0 }, indices: 1, material: 0 }] }],
+        meshes: [{ name: "Quads", primitives: [{ attributes: { POSITION: 0 }, indices: 1, material: green === null ? undefined : 0 }] }],
         materials: [{ name: "Paint", pbrMetallicRoughness: { baseColorFactor: green ? [0, 1, 0, 1] : [1, 0, 0, 1], metallicFactor: 0, roughnessFactor: 0.5 } }],
-        buffers: [{ uri: "quads.bin", byteLength: bin.byteLength }],
+        buffers: [{ uri: `${stem}.bin`, byteLength: bin.byteLength }],
         bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: pos.byteLength }, { buffer: 0, byteOffset: pos.byteLength, byteLength: idx.byteLength }],
         accessors: [
             { bufferView: 0, componentType: 5126, count: positions.length / 3, type: "VEC3", min: [0, 0, 0], max: [quads, 1, 0] },
             { bufferView: 1, componentType: 5123, count: indices.length, type: "SCALAR" },
         ],
     };
-    fs.writeFile(`${DIR}/quads.gltf`, JSON.stringify(gltf));
+    fs.writeFile(`${DIR}/${stem}.gltf`, JSON.stringify(gltf));
 }
 
 describe("asset hot reload", () => {
+    it("uses glTF defaults when the primitive omits material, even if another material exists", async () => {
+        writeModel(1, null, "no-material");
+        const model = await new GLTFLoader().loadAsync(`${DIR}/no-material.gltf`);
+        const found: MeshStandardMaterial[] = [];
+        model.scene.traverse(o => { if (o instanceof Mesh) found.push(o.material as MeshStandardMaterial); });
+        expect(found.length).toBe(1);
+        const { color, metalness, roughness } = found[0]!;
+        expect([color.r, color.g, color.b, metalness, roughness]).toEqual([1, 1, 1, 1, 1]);
+    });
     it("a texture keeps its object and gets the new pixels and size; materials that use it are refreshed", () => {
         fs.writeFile(`${DIR}/paint.bmp`, bmp(2, 255, 0, 0));
         const tex = new TextureLoader().load(`${DIR}/paint.bmp`);

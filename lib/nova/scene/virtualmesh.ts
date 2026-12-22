@@ -1,4 +1,4 @@
-// Virtualized geometry in the scene (PLAN 12.11 P8): a container of cluster DAGs (`VirtualGeometry`) and instances of its meshes (`VirtualMesh`).
+// Virtualized geometry in the scene: a container of cluster DAGs (`VirtualGeometry`) and instances of its meshes (`VirtualMesh`).
 import { native } from "nova-native";
 import type { VgBenchResult } from "nova-native";
 import type { GpuBuffer } from "../gpu";
@@ -190,7 +190,7 @@ export class VirtualGeometry {
     }
 
     /**
-     * Displacement baked into virtual geometry (Q9, ADR 0032): subdivides every geometry where its edges are longer than `displacement.maxEdge`, moves the
+     * Displacement baked into virtual geometry : subdivides every geometry where its edges are longer than `displacement.maxEdge`, moves the
      * vertices along their normals by the height field ({@link displaceGeometry}) and bakes the result into clusters, so a flat wall with a few triangles becomes
      * millions of real triangles of relief that the cluster hierarchy streams and levels of detail as usual. Mesh `i` of the container is `items[i]`; `stats` of the
      * result lists what the subdivision made per item. The container name carries a hash of the final triangles, so a changed height bakes a new file.

@@ -1,4 +1,4 @@
-// ReSTIR GI (Q2, ADR 0028): spatiotemporal reuse of the one-bounce indirect light of the hybrid and path tracing modes. The resolve pass traces one
+// ReSTIR GI : spatiotemporal reuse of the one-bounce indirect light of the hybrid and path tracing modes. The resolve pass traces one
 // cosine weighted bounce per pixel and writes it as a reservoir (shaders: lib/shaders/nova/restirgi*.slang); two compute passes after it resample the
 // reservoirs over time (temporal) and over neighbouring pixels (spatial) and correct the lighting the resolve pass wrote.
 import { renderConfig } from "../app";
@@ -11,14 +11,14 @@ import { BufferUsage, ComputePipeline, GpuBuffer, GpuTexture, createBuffer, crea
  *
  * @example
  * renderer.mode = "hybrid";
- * renderer.restirGi.enabled = true;        // off by default (ADR 0028): better Q-GI in mode=pt, but worse B2 city views; false is the plain one-sample estimate
+ * renderer.restirGi.enabled = true;        // off by default : better Q-GI in mode=pt, but worse B2 city views; false is the plain one-sample estimate
  * renderer.restirGi.hybrid = true;         // also in mode=hybrid (off by default: no measurable gain there)
  * renderer.restirGi.spatialNeighbors = 5;  // neighbouring reservoirs merged per pixel and frame (0: temporal reuse only)
  */
 export class RestirGi {
-    /** Reuse the indirect bounce samples in `mode=pt` (and in `mode=hybrid` when {@link hybrid} is set); ctl `render.restirGi`, nova.json `render.restirGi`. Off by default: it lowers the Q-GI error of `mode=pt` by 24% but raises the B2 city pt error by 35% (ADR 0028). */
+    /** Reuse the indirect bounce samples in `mode=pt` (and in `mode=hybrid` when {@link hybrid} is set); ctl `render.restirGi`, nova.json `render.restirGi`. Off by default: it lowers the Q-GI error of `mode=pt` by 24% but raises the B2 city pt error by 35% . */
     enabled = (renderConfig.extra.restirGi as boolean | undefined) ?? false;
-    /** Also reuse in `mode=hybrid` (default false: there the one traced ray plus the radiance cache is already low-noise and the measurements of ADR 0028 show no gain; `render.restirGiHybrid`). */
+    /** Also reuse in `mode=hybrid` . */
     hybrid = (renderConfig.extra.restirGiHybrid as boolean | undefined) ?? false;
     /** Temporal reuse: merge with the reservoir of the previous frame (default true). */
     temporal = true;

@@ -1,8 +1,9 @@
 #pragma once
 
-// NVIDIA Real-Time Denoisers (PLAN sections 4.6 and 12.12): REBLUR for the diffuse and specular signals of the hybrid renderer. NRD hands out compute
-// dispatches (DXIL pipelines, resource lists, constants); this wrapper turns them into NVRHI pipelines and records them (no NRI). Runs on the render
-// thread. The signals are demodulated by the caller (radiance / albedo), the hit distance is normalised with the NRD parameters (see nova/hybrid.slang).
+// NVIDIA Real-Time Denoisers: REBLUR for the diffuse and specular signals of the hybrid renderer. NRD hands out compute
+// dispatches (DXIL pipelines, resource lists, constants); this wrapper turns them into NVRHI pipelines and records them
+// (no NRI). Runs on the render thread. The signals are demodulated by the caller (radiance / albedo), the hit distance
+// is normalised with the NRD parameters (see nova/hybrid.slang).
 
 #include <nvrhi/nvrhi.h>
 

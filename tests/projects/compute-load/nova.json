@@ -1,0 +1,5 @@
+{
+  "name": "compute-load",
+  "entry": "src/main.ts",
+  "window": { "width": 1280, "height": 720 }
+}

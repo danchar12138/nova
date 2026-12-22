@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PROJECT = ROOT / "tests" / "projects" / "p7-render"
+PROJECT = ROOT / "tests" / "projects" / "render"
 WATER_CAUSTIC_TEST = "through a closed absorbing water body"
 PENUMBRA_TEST = "reference finite sun penumbra"
 LIMIT = 0.006

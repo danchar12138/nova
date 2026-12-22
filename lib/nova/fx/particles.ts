@@ -1,4 +1,4 @@
-// GPU particle system (PLAN 12.15, P12). A ParticleSystem owns a ring pool of particles on the GPU (48 bytes each) and three compute stages:
+// GPU particle system. A ParticleSystem owns a ring pool of particles on the GPU (48 bytes each) and three compute stages:
 // emit (initialize new particles), update (forces, drag, turbulence, wind, collisions with a ground plane, spheres and the depth buffer) and
 // render (every live particle is splatted into an additive accumulation buffer, depth tested against the scene, then applied to the scene color).
 // Each stage is a Slang shader sharing one parameter block (lib/shaders/nova/particledata.slang), and any of them can be replaced by a project

@@ -1,4 +1,4 @@
-// The hybrid renderer's targets and passes (PLAN 12.12 P9): raster visibility buffer + ray traced shadows / reflections, the lighting split into a
+// The hybrid renderer's targets and passes: raster visibility buffer + ray traced shadows / reflections, the lighting split into a
 // diffuse and a specular signal (resolve.slang writes them through the table of nova/hybrid.slang), denoised by NVIDIA NRD (REBLUR), recombined
 // with the material factors (hybrid_composite.slang) before the forward pass, the upscaler and the post stack.
 import {

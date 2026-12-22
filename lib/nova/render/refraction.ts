@@ -1,4 +1,4 @@
-// Screen space refraction (PLAN 12.10 P7): before the refractive materials are drawn, the opaque scene color is copied into a chain of
+// Screen space refraction: before the refractive materials are drawn, the opaque scene color is copied into a chain of
 // progressively blurred levels. A refractive material (MeshPhysicalMaterial.transmission > 0) looks up the chain at the refracted
 // position, picking the level by its roughness (nova/forward.slang). Objects behind it that are themselves transparent are not seen.
 import { BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createTexture } from "../gpu";

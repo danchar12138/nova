@@ -675,7 +675,7 @@ json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t inde
 
     // Unlit colors are output multipliers, not reflectance. Do not diagnose them as PBR mistakes.
     if (out["unlit"].get<bool>()) return out;
-    // Validation (PLAN 7.2): values that are probably authoring mistakes.
+    // Validation: values that are probably authoring mistakes.
     const json bc = out["baseColor"];
     const double lum = 0.2126 * bc[0].get<double>() + 0.7152 * bc[1].get<double>() + 0.0722 * bc[2].get<double>();
     const bool hasBase = slots.contains("baseColor");
@@ -1252,7 +1252,9 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
             if (largest < 0.01f) report.findings.push_back({"warning", "scale-small", "scene", std::format("the model is {:.4f} m across; it is probably exported in kilometers or has a wrong scale", largest)});
             if (ez > 0 && ey / std::max({ex, ez}) > 8.0f) report.findings.push_back({"warning", "axis", "scene", "the model is far taller than wide; check that Y is up (glTF is Y-up)"});
         }
-        if (report.triangles > 20000000) report.findings.push_back({"warning", "triangles", "scene", std::format("{} triangles; consider simplifying (P8 virtualized geometry handles large counts)", report.triangles)});
+        if (report.triangles > 20000000)
+            report.findings.push_back(
+                {"warning", "triangles", "scene", std::format("{} triangles; consider simplifying", report.triangles)});
 
         report.meshes = static_cast<uint32_t>(meshes.size());
         report.materials = static_cast<uint32_t>(materials.size());

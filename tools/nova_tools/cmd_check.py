@@ -1,7 +1,7 @@
-"""nova check <project>: TypeScript type check (tsc) and nova.json validation (PLAN section 8.1).
+"""nova check <project>: TypeScript type check (tsc) and nova.json validation.
 
 Diagnostics are printed as `file:line:col: error TSnnnn: message` on stderr and listed in the JSON summary. Exit code 1
-when anything is wrong (PLAN P2-5), 4 when the portable Node/TypeScript download is missing, 5 on usage errors.
+when anything is wrong, 4 when the portable Node/TypeScript download is missing, 5 on usage errors.
 """
 import json
 import re

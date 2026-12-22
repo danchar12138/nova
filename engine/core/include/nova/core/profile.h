@@ -1,6 +1,6 @@
 #pragma once
 
-// Tracy instrumentation (PLAN section 3.11): active only in the Profile configuration, free otherwise.
+// Tracy instrumentation: active only in the Profile configuration, free otherwise.
 //   NOVA_ZONE("name")  scoped CPU zone      NOVA_FRAME_MARK()  frame boundary
 
 #if defined(NOVA_CONFIG_PROFILE)

@@ -1,6 +1,6 @@
 # reference 相机曝光轨迹
 
-从 v2.3.0 起，离线 reference 可以在每条相机射线的快门时刻采样位置、目标方向、up 和垂直 FOV。场景内容与表现方向由项目定义。
+从 ，离线 reference 可以在每条相机射线的快门时刻采样位置、目标方向、up 和垂直 FOV。场景内容与表现方向由项目定义。
 
 ## 使用项目序列
 
@@ -44,4 +44,4 @@ shutterOpen 与 shutterClose 是项目秒数，采样采用均匀快门响应，
 - 尚无滚动快门、非均匀快门曲线或完整场景时间维度光传输。
 - readRadiance 的 cameraMotion 描述本次估计的时间区间、编码 key 数和宽高比，不代表物理或作品质量验收通过。
 
-可运行回归在 tests/projects/p7-render/tests/reference-camera-motion.test.ts，使用解析覆盖概率、吸收与 GPU 方向探针，不需要预置图片。设计和具体容差依据见 ADR 0087。
+可运行回归在 tests/projects/render/tests/reference-camera-motion.test.ts，使用解析覆盖概率、吸收与 GPU 方向探针，不需要预置图片。设计和具体容差依据

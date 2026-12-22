@@ -15,7 +15,7 @@ console.log(image.maxBounces, image.maxRadiance, image.pixels[0]);
 
 返回 row-major、RGB 交错的 Float32Array，没有 alpha 或行填充，数值为曝光和色调映射前的场景线性均值。调用者等待 Promise 后再渲染或释放。可读取部分完成的估计，samples 表示本次读回的实际样本数，不能把它自动称为已经收敛。
 
-从 v2.2.0 起 maxRadiance 默认 0。显式截断改变估计能量，记录中保留其设置。项目可以在代码里设定，也可以使用配置。
+从  maxRadiance 默认 0。显式截断改变估计能量，记录中保留其设置。项目可以在代码里设定，也可以使用配置。
 
 ```json
 "render": {
@@ -56,7 +56,7 @@ python tools/verify_trial_workflow.py --output build/quality/my-trial-check
 
 ## 曝光前 FLOAT EXR
 
-v2.4.0 新增 encodeExrFloat。项目可将 readRadiance 返回的曝光前 RGB 直接编码，无需经过场景显示纹理。它保留输入的 float32 位型，不进行色彩空间、单位、曝光或色调映射转换。结果为无压缩三通道文件，默认 cinema 的 PNG/scRGB EXR 继续保留原行为。
+新增 encodeExrFloat。项目可将 readRadiance 返回的曝光前 RGB 直接编码，无需经过场景显示纹理。它保留输入的 float32 位型，不进行色彩空间、单位、曝光或色调映射转换。结果为无压缩三通道文件，默认 cinema 的 PNG/scRGB EXR 继续保留原行为。
 
 下面代码放在项目自己的相机与 renderer 初始化之后，spp 需要由项目设置为正数。项目可自行选择文件名和保存时机。
 

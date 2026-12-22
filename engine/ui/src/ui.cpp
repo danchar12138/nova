@@ -300,39 +300,6 @@ Result<void> Ui::loadFont(const std::string& path, const std::string& family, bo
     return {};
 }
 
-namespace {
-// RmlUi elements are inline by default; documents expect the usual block elements and a readable default font.
-const char* const kDefaultStyle =
-    "<style>"
-    "body, div, p, h1, h2, h3, h4, h5, h6, ul, ol, li, form, fieldset, section, header, footer, nav, article, aside, pre { display: block; }"
-    "body { width: 100%; height: 100%; font-family: \"Segoe UI\"; font-size: 16dp; color: #ffffff; }"
-    "h1 { font-size: 2em; font-weight: bold; } h2 { font-size: 1.5em; font-weight: bold; } h3 { font-size: 1.17em; font-weight: bold; }"
-    "em { font-style: italic; } strong { font-weight: bold; }"
-    "table { box-sizing: border-box; display: table; } tr { box-sizing: border-box; display: table-row; } td { box-sizing: border-box; display: table-cell; }"
-    "thead, tbody, tfoot { display: table-row-group; } select { text-align: left; }"
-    "</style>";
-
-std::string withDefaultStyle(std::string rml) {
-    auto findCi = [&](const char* needle) -> size_t {
-        const std::string n = needle;
-        for (size_t i = 0; i + n.size() <= rml.size(); ++i) {
-            size_t k = 0;
-            while (k < n.size() && std::tolower(static_cast<unsigned char>(rml[i + k])) == n[k]) ++k;
-            if (k == n.size()) return i;
-        }
-        return std::string::npos;
-    };
-    if (size_t h = findCi("<head>"); h != std::string::npos) {
-        rml.insert(h + 6, kDefaultStyle);
-    } else if (size_t b = findCi("<body"); b != std::string::npos) {
-        rml.insert(b, std::string("<head>") + kDefaultStyle + "</head>");
-    } else if (size_t r = findCi("<rml>"); r != std::string::npos) {
-        rml.insert(r + 5, std::string("<head>") + kDefaultStyle + "</head>");
-    }
-    return rml;
-}
-}  // namespace
-
 Result<uint32_t> Ui::loadDocument(const std::string& source, bool isPath) {
     Impl& d = *impl_;
     std::string text = source;
@@ -341,7 +308,8 @@ Result<uint32_t> Ui::loadDocument(const std::string& source, bool isPath) {
         if (!bytes) return makeError(err::UI_1, std::format("cannot read the UI document '{}': {}", source, bytes.error().message));
         text.assign(bytes.value().begin(), bytes.value().end());
     }
-    Rml::ElementDocument* doc = d.context->LoadDocumentFromMemory(withDefaultStyle(std::move(text)), isPath ? source : std::string("[document from memory]"));
+    Rml::ElementDocument* doc =
+        d.context->LoadDocumentFromMemory(text, isPath ? source : std::string("[document from memory]"));
     if (!doc) return makeError(err::UI_1, isPath ? std::format("cannot parse the UI document '{}' (see the log for the parse error)", source) : "cannot parse the UI document (see the log for the parse error)");
     for (const char* type : {"click", "dblclick", "change", "submit", "keydown", "focus", "blur"}) doc->AddEventListener(type, &d);
     doc->Show();

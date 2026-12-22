@@ -1,4 +1,4 @@
-"""nova package <project> [options]: turns a project into a folder that runs on a machine without any development tools (PLAN P14).
+"""nova package <project> [options]: turns a project into a folder that runs on a machine without any development tools.
 
 What it does:
   1. builds the Shipping configuration if it is missing;
@@ -435,11 +435,11 @@ def package(opts):
 
     version = str(pkg.get("version", spec.get("version", "1.0.0")))
     icon_path = pkg.get("icon")
-    icon = (project / icon_path).read_bytes() if icon_path else exe_resources.default_icon(name)
+    icon = (project / icon_path).read_bytes() if icon_path else None
     exe_resources.apply(exe, icon, version, {
         "ProductName": spec.get("window", {}).get("title", name), "FileDescription": pkg.get("description", name), "CompanyName": pkg.get("company", ""),
         "FileVersion": version, "ProductVersion": version, "InternalName": name, "OriginalFilename": f"{name}.exe",
-        "LegalCopyright": pkg.get("copyright", ""), "Comments": "Made with the nova engine"})
+        "LegalCopyright": pkg.get("copyright", "")})
 
     # The PDB stays out of the package: it symbolizes crash reports (nova crash symbolize).
     symbols = out.parent / f"{name}.symbols"
@@ -658,8 +658,9 @@ def main(args):
                 return summary("package", "error", EXIT_ERROR, message=f"{exe.parent} is incomplete")
             exes.append(exe)
         result = package_soak.soak(exes, opts["soak"], opts["segment"], opts["result"] or REPO / "build" / "soak.json", clean_env(), opts["merge"])
-        ok = result["crashes"] == 0 and (result["max_private_growth_pct"] or 0) < 2 and (result["max_vram_growth_pct"] or 0) < 2
-        return summary("package", "soak-ok" if ok else "soak-failed", 0 if ok else 2, **{k: v for k, v in result.items() if k != "segments"})
+        completed = result["crashes"] == 0
+        return summary("package", "soak-recorded" if completed else "soak-failed", 0 if completed else 2,
+                       memory_acceptance="not-evaluated", **{k: v for k, v in result.items() if k != "segments"})
     try:
         report, spec = package(opts)
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:

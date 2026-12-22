@@ -1,5 +1,0 @@
-{
-  "name": "p12-fx",
-  "entry": "src/main.ts",
-  "window": { "width": 256, "height": 256 }
-}

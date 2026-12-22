@@ -1,4 +1,4 @@
-// NVT1 virtual texture container: pyramid arithmetic, the reader and the baker (Q9, ADR 0032).
+// NVT1 virtual texture container: pyramid arithmetic, the reader and the baker .
 
 #include <algorithm>
 #include <chrono>

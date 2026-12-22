@@ -1,4 +1,4 @@
-// Draws the sky where nothing was drawn (reversed z depth == 0): sky view LUT, sun disc, moon and stars. Runs between the resolve and the
+// Draws the sky where nothing was drawn (reversed z depth == 0): sky view LUT, solar disc. Runs between the resolve and the
 // forward pass, so transparent objects blend over the sky. Writes exposed radiance, like the resolve pass.
 import nova.common;
 import nova.atmosphere;
@@ -46,26 +46,12 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 disc = float3(0, 0, 0);
     if (!hitsGround)
     {
-        // Stars fade in when the sun is well below the horizon and out toward the horizon (they are seen through the atmosphere).
-        float nightFade = saturate((0.05 - a.sun.y) / 0.2);
-        nightFade *= nightFade;
-        if (nightFade > 0.0 && a.moonE.w > 0.0)
-            extra += starField(V, a.moonE.w) * tView * nightFade * smoothstep(0.0, 0.15, V.y);
         float cosSun = dot(V, a.sun.xyz);
         if (cosSun > a.sun.w)
         {
             float solid = 2.0 * kAtmPi * (1.0 - a.sun.w);
             float edge = saturate((cosSun - a.sun.w) / (0.3 * (1.0 - a.sun.w)));
             disc += a.sunE.rgb * tView / solid * edge;
-        }
-        if (a.moon.w < 1.0)
-        {
-            float cosMoon = dot(V, a.moon.xyz);
-            if (cosMoon > a.moon.w)
-            {
-                float edge = saturate((cosMoon - a.moon.w) / (0.3 * (1.0 - a.moon.w)));
-                disc += a.moonE.rgb * tView * edge;
-            }
         }
     }
     // The disc is limited after exposure so the half float image (and the temporal filter) never sees an infinite value.

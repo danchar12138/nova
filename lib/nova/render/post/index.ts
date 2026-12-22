@@ -1,4 +1,4 @@
-// The built-in post processing effects (PLAN 12.10 P7-6) and the function that puts them in a renderer's stacks.
+// The built-in post processing effects and the function that puts them in a renderer's stacks.
 import type { PostStack } from "../post";
 import { Bloom } from "./bloom";
 import { ChromaticAberration } from "./chromatic";

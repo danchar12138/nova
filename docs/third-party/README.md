@@ -13,9 +13,8 @@
 ## 升级一个依赖时
 
 1. 改 `third_party/downloads.json`（预编译件：新 URL、`sha256`；`nova fetch --vendor` 把新压缩包收进 `third_party/vendor/` 并写 `vendor_sha256`）或子模块指针。
-2. 改 `third_party/VERSIONS.md` 对应的行，并写 ADR（`docs/decisions/NNNN-…md`，升级必须有）。
-3. 打开对应的 `docs/third-party/<名>.md`，按"升级检查清单"一节逐项处理；把"版本相关事实"、"常见现象"里已经不成立的删掉，把新版本的变化补上；最后改文档开头的 `version="…"`、表里的"版本"和"本文依据"。
-4. `python tools/nova.py lint` 通过后，再跑受影响阶段的验收（文档里的清单会说明是哪些）。
+2. 打开对应的 `docs/third-party/<名>.md`，按"升级检查清单"一节逐项处理；把"版本相关事实"、"常见现象"里已经不成立的删掉，把新版本的变化补上；最后改文档开头的 `version="…"`、表里的"版本"和"本文依据"。
+3. `python tools/nova.py lint` 通过后，再运行受影响接口的专项回归，报告实际执行范围。
 
 文档里"未验证"的条目表示作者没有在这个版本上实际确认；确认之后把"未验证"改成事实。
 

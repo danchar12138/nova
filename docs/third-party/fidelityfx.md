@@ -11,7 +11,7 @@
 
 ## 它在 nova 里做什么
 
-只做 **FSR 3.1 超分**（同分辨率的 `quality=dlaa` 也走这里，比例 1.0）。**不做 FSR 帧生成**（ADR 0008 第 4 条，需要自己的交换链代理和一块非 NVIDIA 显卡来验证）。用途：显式要求 `upscaler=fsr`。FSR 路径不需要 Streamline；在 NVIDIA 卡上它也能跑。真实的非 NVIDIA 硬件上的运行验证是"待设备"，所以 AMD/Intel 显卡上的行为**未验证**。
+只做 **FSR 3.1 超分**（同分辨率的 `quality=dlaa` 也走这里，比例 1.0）。**不做 FSR 帧生成**。用途：显式要求 `upscaler=fsr`。FSR 路径不需要 Streamline；在 NVIDIA 卡上它也能跑。真实的非 NVIDIA 硬件上的运行验证是"待设备"，所以 AMD/Intel 显卡上的行为**未验证**。
 
 ## 引擎怎么接它
 
@@ -31,7 +31,7 @@
 
 | 位置 | 键 | 默认 | 效果 |
 |---|---|---|---|
-| `nova run` / nova.json `render.upscaler` | `upscaler=fsr` | `taa` | `auto` 固定 TAA（ADR 0097） |
+| `nova run` / nova.json `render.upscaler` | `upscaler=fsr` | `taa` | `auto` 固定 TAA |
 | 同上 | `quality=dlaa\|quality\|balanced\|performance\|ultra` | `quality` | 每维缩放比：dlaa 1.0、quality 1.5、balanced 1.7、performance 2.0、ultra 3.0。比例写了两处，必须同步：C++ `Fsr::ratio`（另有 `UltraQuality` 1.3，`quality=` 不暴露）和 TS `FSR_SCALE`（`renderer.ts`） |
 | `nova run` | `framegen=` | `off` | FSR 路径下只有 NVIDIA 卡上的 DLSS-G 能帧生成：`fsr.frame` 处理器在 `frameGeneration_ > 1` 时再调 `Streamline::record`（`upscale=false`）给 DLSS-G 提供常量和标记 |
 | TS | `renderer.quality`、`renderer.frameBudget`、`minRenderScale` | — | 改质量/动态分辨率会改渲染尺寸；FSR 上下文以输出尺寸为最大渲染尺寸，所以动态分辨率不重建上下文，只有输出尺寸变才重建 |
@@ -56,10 +56,10 @@
 | `NV-UPSCALE-0001`："cannot load ...amd_fidelityfx_loader_dx12.dll: FSR is not available" | 两个 DLL 不在 exe 旁 | `nova build` 的 `nova_copy_fidelityfx` 会复制；检查 `third_party/_downloads/fidelityfx/bin/`，缺则 `nova fetch` |
 | `NV-UPSCALE-0001`："does not export the ffx-api entry points" | loader DLL 版本太旧或不是 ffx-api 版本 | 用 `downloads.json` 锁定的那一对 DLL，不要换成驱动/游戏自带的 |
 | `NV-UPSCALE-0002`："FidelityFX context creation failed (ffx return code N)" | N 对照 `FFX_API_RETURN_*`：4（无提供者）通常是 `amd_fidelityfx_upscaler_dx12.dll` 没找到 | 两个 DLL 必须同目录；6 检查尺寸是否为 0 |
-| `NV-UPSCALE-0002`："dispatch failed" | 资源缺失（color/depth/motion/output 任一为空）或状态不对（pitfalls #24：FFX 写原生命令，之后 NVRHI 状态缓存失效） | 原生调用返回失败时运行退出 1；确认调用前 `setTextureState`+`commitBarriers`，调用后 `clearState()` |
+| `NV-UPSCALE-0002`："dispatch failed" | 资源缺失（color/depth/motion/output 任一为空）或状态不对（FFX 写原生命令后，NVRHI 状态缓存需要失效） | 原生调用返回失败时运行退出 1；确认调用前 `setTextureState`+`commitBarriers`，调用后 `clearState()` |
 | 画面发糊/拖影 | 运动矢量尺度错（引擎是 uv 空间，所以 `motionVectorScale = 渲染尺寸`）、`reset` 没在镜头切换时置位、反向深度标志与 near/far 约定不一致 | 对照上面固定参数；镜头瞬移后调用 `renderer.resetTemporal()` |
 | 改了 `quality` 的缩放比但渲染尺寸没变 | 比例分别写在 C++ `Fsr::ratio` 与 TS `FSR_SCALE`，只改了一处 | 两处同时改；FSR 渲染尺寸由 TS 的 `computeScale` 用 `FSR_SCALE` 算，不问 DLL |
-| 非 NVIDIA 机器上 FSR 结果"不对" | 没有真实非 NVIDIA 设备验证过（P5-6 待设备） | 报告时写"未验证"，不要用 WARP 代替（ADR 0008 第 10 条） |
+| 非 NVIDIA 机器上 FSR 结果"不对" | 没有真实非 NVIDIA 设备验证过 | 报告时写"未验证"，不要用 WARP 代替 |
 
 ## 版本相关事实
 
@@ -70,8 +70,7 @@
 
 ## 升级检查清单
 
-1. 换提交：改 `downloads.json` 的 `fidelityfx` 条目（每个文件 URL 里的提交哈希、sha256、`vendor_sha256`），`nova fetch --vendor` 重打 `fidelityfx.zip`；`COMMIT` 文件应与新提交一致；改 `VERSIONS.md` 该行的版本列（写成 `提交 <40 位哈希>`，lint 取其中的哈希去 `downloads.json` 里找）；写 ADR。
 2. 对比 `ffx_upscale.h` 中 `ffxCreateContextDescUpscale`/`ffxDispatchDescUpscale` 的字段、`FfxApiCreateContextUpscaleFlags` 位、`FFX_UPSCALER_VERSION_*`；对比 `ffx_api.h` 的返回码；`fsr.cpp` 必须零警告编译（`/W4 /WX`）。
 3. 对比 `ffxQueryDescUpscaleGetUpscaleRatioFromQualityMode` 的比例与 `Fsr::ratio`/`FSR_SCALE` 是否仍一致（AMD 改过比例才需要动）。
-4. 跑 项目专项回归（`upscaler=fsr` 黄金图 项目专项输入，FLIP 阈值内）；如果画面有意变化，用 `nova test <项目> --update-golden` 更新并在 ADR 里说明。
+4. 运行项目专项回归，覆盖 `upscaler=fsr` 的项目输入与图像限值。有意更新基线时使用 `nova test <项目> --update-golden`，在项目变更记录中说明依据。
 5. 同步本文：开头的 `version=`、"版本"、"本文依据"；有了非 NVIDIA 设备就把"未验证"改成事实。

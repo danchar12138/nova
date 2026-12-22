@@ -1,8 +1,5 @@
 import { BUILTIN_MATERIAL_DEFINES } from "../render/material-defines";
-// FFT ocean (PLAN 12.15, P12): two cascades of Tessendorf's Phillips spectrum evolved in time and inverse transformed on the GPU every frame
-// (displacement, slopes, foam from the Jacobian), drawn by a PostEffect that ray marches the height field in `renderer.effects` (works in every
-// render mode, no ocean mesh). Shading: Fresnel sky reflection and sun glint, refraction with depth absorption of whatever is behind the water,
-// shallow water, shore foam, caustics, and an underwater view when the camera is below the surface. Shaders: nova/ocean_fft, nova/ocean_render.
+import { NovaError } from "../errors";
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createSampler, createTexture,
 } from "../gpu";
@@ -25,14 +22,25 @@ interface Cascade {
     key: string;
 }
 
-/** Ocean settings. */
+/** Perspective height field from two GPU FFT cascades. Project supplies wind (m/s, degrees from +x toward +z),
+ * absorption (1/m RGB) and linear scattered light colour. Disturbances affect surface shading, not ray transport.
+ */
 export class Ocean extends PostEffect {
     readonly name = "ocean";
     /** Height of the mean sea level (y), meters. */
     seaLevel = 0;
-    /** Wind speed (m/s) and direction (degrees from +x toward +z) that raise the waves. */
-    windSpeed = 12;
-    windDirection = 30;
+    constructor(public windSpeed: number, public windDirection: number, public absorption: [number, number, number],
+        public scatterColor: [number, number, number]) {
+        super();
+        this.validate();
+    }
+
+    private validate(): void {
+        if (![this.absorption, this.scatterColor].every(rgb => Array.isArray(rgb) && rgb.length === 3 && [0, 1, 2].every(i => Number.isFinite(rgb[i]) && rgb[i]! >= 0))
+            || !Number.isFinite(this.windDirection) || ![this.windSpeed, this.caustics, this.foam].every(v => Number.isFinite(v) && v >= 0)) {
+            throw new NovaError("NV-RENDER-0001", "Ocean requires finite wind direction, nonnegative wind speed, absorption RGB, scatter RGB, foam and caustics");
+        }
+    }
     /** Multiplier of the wave height and slope (1 = what the wind speed gives). */
     waveScale = 1;
     /** Horizontal choppiness (sharper crests), 0..2. */
@@ -43,26 +51,21 @@ export class Ocean extends PostEffect {
     depth = 500;
     /** Random seed of the wave spectrum. */
     seed = 7;
-    /** Absorption of light in the water, 1/m per color channel (clear ocean: red goes first). */
-    absorption: [number, number, number] = [0.32, 0.055, 0.03];
-    /** Color of the light scattered back by the water body (linear), and the strength of the glow through crests. */
-    scatterColor: [number, number, number] = [0.02, 0.2, 0.22];
-    subsurface = 1;
-    /** Foam amount from breaking waves, the depth along shores where foam forms (m), foam brightness. */
-    foam = 1.6;
+    /** Crest subsurface intensity. */
+    subsurface = 0;
+    /** Foam intensity from the wave Jacobian. Zero disables foam. */
+    foam = 0;
     foamThreshold = 0.82;
     foamDecay = 0.9;
-    shoreFoamDepth = 0.8;
     foamBrightness = 0.8;
     /** Depth over which waves flatten toward the shore (m). */
     shallowDepth = 2.5;
     /**
      * Strength of the direct solar transmission correction on underwater receivers (0 disables it, 1 is physical strength).
      * FFT waves focus sunlight with Fresnel loss and absorption. Geometry queries preserve the receiver BRDF and indirect/emissive light.
-     * Without ray query shading resources, `causticsScale` controls the fallback procedural pattern in 1/m.
+     * Requires a ray scene with receiver shading resources.
      */
-    caustics = 1;
-    causticsScale = 0.45;
+    caustics = 0;
     /** Roughness of the sun glint. */
     glintRoughness = 0.07;
     /** How far underwater you can see at most, meters (the fog saturates there). */
@@ -74,15 +77,16 @@ export class Ocean extends PostEffect {
 
     private impulses: number[][] = [];
     /** Add a radial wave to the visible height and normal field. World x/z, amplitude and width in metres, speed in m/s,
-     * lifetime in wave seconds. Keeps the most recent 16 impulses. Does not change physics or photon caustics.
+     * lifetime in wave seconds. At most 16 live impulses; overflow throws. Does not change physics or photon caustics.
      * @example ocean.disturb(0, 1, 0.04, 0.3, 1.5, 2);
      */
     disturb(x: number, z: number, amplitude: number, width: number, speed: number, lifetime: number): void {
         if (![x, z, amplitude, width, speed, lifetime].every(Number.isFinite) || width <= 0 || speed < 0 || lifetime <= 0) {
             throw new RangeError("invalid ocean disturbance");
         }
+        this.impulses = this.impulses.filter(v => this.clock - v[3]! < v[6]!);
+        if (this.impulses.length >= MAX_IMPULSES) throw new RangeError(`Ocean supports ${MAX_IMPULSES} live impulses`);
         this.impulses.push([x, z, amplitude, this.clock, width, speed, lifetime, 0]);
-        if (this.impulses.length > MAX_IMPULSES) this.impulses.shift();
     }
 
     /** Unitless smooth wetness mask at world elevation y, between sea level and dryHeight metres above it.
@@ -132,7 +136,6 @@ export class Ocean extends PostEffect {
         }
         this.params = createBuffer({ size: PARAM_FLOATS * 4, stride: PARAM_FLOATS * 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova ocean params" });
         this.sampler = createSampler({ filter: "linear", address: "repeat", name: "nova ocean sampler" });
-        this.causticMap = createTexture({ width: N, height: N, depth: CAUSTIC_DEPTHS, format: "r16float", usage, name: "nova ocean caustics" });
     }
 
     private fftBlock(i: number, dt: number): Record<string, unknown> {
@@ -148,7 +151,12 @@ export class Ocean extends PostEffect {
     }
 
     apply(ctx: PostContext, input: GpuTexture): GpuTexture {
-        if (!ctx.perspective) return input;
+        this.validate();
+        if (!ctx.perspective) throw new NovaError("NV-RENDER-0001", "Ocean requires a perspective camera");
+        const rays = this.caustics > 0 ? ctx.rayScene?.() : null;
+        if (this.caustics > 0 && !(rays?.dfg && rays.linearClamp)) {
+            throw new NovaError("NV-RENDER-0001", "Ocean caustics require ray queries, scene instances and receiver shading resources");
+        }
         this.ensure();
         const dt = ctx.frame !== this.lastFrame ? Math.min(Math.max(ctx.deltaTime, 0), 0.1) * this.timeScale : 0;
         if (ctx.frame !== this.lastFrame) { this.clock += dt; this.lastFrame = ctx.frame; }
@@ -166,7 +174,6 @@ export class Ocean extends PostEffect {
             this.pipe("nova/ocean_fft.slang", "foam").dispatchThreads(block, [N, N]);
         }
         const [c0, c1] = this.cascades as [Cascade, Cascade];
-        const rays = this.caustics > 0 ? ctx.rayScene?.() : null;
         const shadeReceivers = !!(rays?.dfg && rays.linearClamp);
         let receivers: GpuTexture | null = null;
         if (rays?.dfg && rays.linearClamp) {
@@ -177,6 +184,8 @@ export class Ocean extends PostEffect {
             this.causticScene.write(this.sceneIndices);
         }
         if (this.caustics > 0) {
+            this.causticMap ??= createTexture({ width: N, height: N, depth: CAUSTIC_DEPTHS, format: "r16float",
+                usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova ocean caustics" });
             const voxels = N * N * CAUSTIC_DEPTHS;
             this.causticFlux ??= createBuffer({ size: voxels * 4, stride: 4, usage: BufferUsage.Storage, name: "nova ocean caustic flux" });
             const params = {
@@ -195,7 +204,7 @@ export class Ocean extends PostEffect {
         s.set([...this.absorption, this.foam], 4);
         s.set([...this.scatterColor, this.subsurface], 8);
         s.set([ctx.focal[0], ctx.focal[1], CAUSTIC_CELL, this.clock], 12);
-        s.set([this.shoreFoamDepth, this.shallowDepth, this.caustics, this.causticsScale], 16);
+        s.set([0, this.shallowDepth, this.caustics, 0], 16);
         s.set([this.glintRoughness, this.underwaterVisibility, this.maxDistance, this.foamBrightness], 20);
         if (this.impulses.length) {
             this.impulses = this.impulses.filter(v => this.clock - v[3]! < v[6]!);
@@ -213,11 +222,11 @@ export class Ocean extends PostEffect {
         const ripple = this.impulses.length > 0;
         const defines = ripple ? [...(rays?.rayDefines ?? []), "NOVA_OCEAN_IMPULSES"] : rays?.rayDefines;
         this.pipe("nova/ocean_render.slang", "main", shadeReceivers, defines).dispatchThreads({
-            ...(shadeReceivers ? { scene: this.causticScene! } : {}),
+            ...(shadeReceivers ? { scene: this.causticScene!, causticMap: this.causticMap! } : {}),
             frame: ctx.frameBuffer, ocean: this.params!, disp0: c0.disp, disp1: c1.disp, slope0: c0.slope, slope1: c1.slope, linearDepth: ctx.linearDepth(),
-            causticMap: this.causticMap!, input, output: output.uav, exposureState: ctx.exposure, env: ctx.env, samp: this.sampler!, size: [input.width, input.height],
+            input, output: output.uav, exposureState: ctx.exposure, env: ctx.env, samp: this.sampler!, size: [input.width, input.height],
         }, [input.width, input.height]);
-        if (receivers) ctx.release(receivers);   // back to the stack's pool (it was acquired every frame and never returned: 2c63bc4 leaked a texture per frame)
+        if (receivers) ctx.release(receivers);
         return output;
     }
 

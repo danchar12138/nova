@@ -1,8 +1,9 @@
 #pragma once
 
-// SDL3 window (PLAN section 12.4). The window lives on its own thread, which creates it and runs the OS message loop: third-party software that hooks
-// window messages (audio enhancers, overlays, capture tools) can stall a message pump for 100 ms or more (found in P15 with Nahimic), and a stalled
-// pump on the game thread is a hitch for the player. The game thread only reads what the window thread collected. Headless runs never create one.
+// SDL3 window. The window lives on its own thread, which creates it and runs the OS message loop: third-party software
+// that hooks window messages (audio enhancers, overlays, capture tools) can stall a message pump for 100 ms or more
+// (found in P15 with Nahimic), and a stalled pump on the game thread is a hitch for the player. The game thread only
+// reads what the window thread collected. Headless runs never create one.
 
 #include <atomic>
 #include <cstdint>
@@ -21,7 +22,7 @@ namespace nova::platform {
 
 enum class WindowMode { Windowed, Borderless, Fullscreen };
 
-/// A keyboard or mouse event, in the form scripts, ctl and replay files use (PLAN section 8.3).
+/// A keyboard or mouse event, in the form scripts, ctl and replay files use.
 struct InputEvent {
     enum class Type { Key, MouseMove, MouseButton, Wheel, Text, GamepadButton, GamepadAxis };
     Type type = Type::Key;

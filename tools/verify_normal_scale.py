@@ -13,12 +13,12 @@ from nova_tools.engine_run import exe_path
 from nova_tools.project_inputs import file_digest, inventory
 from nova_tools.version import source_version
 
-PROJECT = REPO / "tests/projects/p7-render"
+PROJECT = REPO / "tests/projects/render"
 CASES = [(0, 0), (1, 1), (1, 0), (0, 1), (1, 2), (-1, -2), (2, 1), (3, 0.25)]
 SOURCES = ("VERSION", "lib/nova/render/reference.ts", "lib/nova/render/gpuscene.ts",
            "lib/nova/render/material-support.ts", "lib/shaders/nova/common.slang", "lib/shaders/nova/rtscene.slang",
            "lib/shaders/nova/surface.slang", "lib/shaders/nova/forward.slang", "tools/verify_normal_scale.py",
-           "tests/projects/p7-render/tests/reference-normal-scale.test.ts")
+           "tests/projects/render/tests/reference-normal-scale.test.ts")
 
 
 def evaluate(value, *, require_xy=True):

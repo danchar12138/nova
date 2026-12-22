@@ -7,22 +7,6 @@ from .cmd_look import cohort_limits, inputs
 DOC = "docs/howto/README.md"
 
 
-def runtime_findings(review, visual):
-    if visual.get("badAlbedo"):
-        review.add("NR-V101", "error", "one or more reflective material inputs are outside linear RGB [0, 1]",
-                   "negative or greater-than-unit reflectance breaks energy accounting; emission is a separate input",
-                   "fix the base color/weight; put HDR light values in emission instead", DOC, where=visual["badAlbedo"])
-    if visual.get("badLight"):
-        review.add("NR-V102", "error", "a light has negative/non-finite intensity or a non-positive emitter area",
-                   "the intensity cannot represent a physical light source in its declared unit",
-                   "set a non-negative finite intensity (lux for ambient/directional, cd for point/spot, cd/m2 for rectangles) and positive emitter dimensions",
-                   DOC, where=visual["badLight"])
-    if visual.get("floating"):
-        review.add("NR-V108", "warn", "an object stands above its own declared receiver plane",
-                   "the observed gap exceeds contact tolerance", "check pivot and scale at the declared contact",
-                   DOC, where=visual["floating"])
-
-
 def brief_findings(project, review):
     path = project / "brief.json"
     if not path.is_file():
@@ -42,7 +26,7 @@ def brief_findings(project, review):
 
 
 def shot_findings(project, manifest, review, cohort):
-    """Recompute, rather than trusting arbitrary numbers in a user-supplied report."""
+    """Recompute metrics from project-selected images and limits."""
     from .look_image import exposure, grid, LUMA, read_image, repetition
     from .look_scene import axial_depth, read_data
 
@@ -64,13 +48,13 @@ def shot_findings(project, manifest, review, cohort):
         clipping = [f"{k}={v:.3%} (limit {limits[k][1]:.3%})" for k, v in values.items() if k in limits and limits[k][1] is not None and v > limits[k][1]]
         if clipping:
             review.add("NR-V105", "warn", "shot exceeds the project's clipping interval",
-                       "flat clipped areas lose texture; weather, silhouettes and visible emitters can also account for this",
-                       "check the brightest/darkest region with nova look, then adjust fixed exposure and light intensity if the clipping is not intentional",
+                       "the measured clipping fraction exceeds a project-defined limit",
+                       "compare the measured region with the project requirement and retain the chosen exposure for paired measurements",
                        DOC, where=[shot["id"] + ": " + ", ".join(clipping)])
         if "repeat_score" in limits and limits["repeat_score"][1] is not None and peak > limits["repeat_score"][1]:
             review.add("NR-V106", "info", "a shot region exceeds the project's repetition interval",
-                       "it can indicate repeated UV tiles or cloned silhouettes, but repeated architectural rhythm is not necessarily a defect",
-                       "compare the same region in beauty and clay; break material tiling or vary instance shape depending on which image repeats",
+                       "the measured repetition score exceeds a project-defined limit",
+                       "inspect the same region against the declared project requirement",
                        DOC, where=[f"{shot['id']}: {box}, repeat_score={peak:.3f}"])
         if shot.get("depth_edges_m"):
             edges = shot.get("depth_edges_m")

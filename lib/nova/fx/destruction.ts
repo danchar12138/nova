@@ -1,4 +1,4 @@
-// Destruction (PLAN 12.15, P12): precomputed Voronoi fracture of a box into convex pieces, simulated by Jolt as convex hull rigid bodies. The fracture
+// Destruction: precomputed Voronoi fracture of a box into convex pieces, simulated by Jolt as convex hull rigid bodies. The fracture
 // (`voronoiFracture`) is a pure function: random sites inside the box (optionally clustered around a focus point), each cell is the box clipped by the
 // bisector planes of its nearest neighbor sites; all faces use the object's material (cut faces get a coarser uv scale).
 // `Destructible` shows the intact object until `shatter()` (or a hard enough impact) swaps it for the pieces.

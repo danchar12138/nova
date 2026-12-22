@@ -1,4 +1,4 @@
-// Immediate-mode debug lines (PLAN section 12.6). Collect lines during the frame, then draw them into a texture:
+// Immediate-mode debug lines. Collect lines during the frame, then draw them into a texture:
 //
 //   const dbg = new DebugDraw();
 //   onFrame(() => {

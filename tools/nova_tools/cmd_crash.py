@@ -1,5 +1,5 @@
 """nova crash symbolize <report.txt> --pdb <file.pdb | directory> [--out FILE]: turns the module+offset frames of a crash report of a packaged
-game into function names and source lines (PLAN P14, "crash report symbolization").
+game into function names and source lines.
 
 A packaged game ships without its PDB. Its crash report names the executable (base address, PDB GUID and age) and every frame as module+offset.
 `nova package` keeps the PDB of the build next to the package (<name>.symbols/); this command loads it with dbghelp, checks that GUID and age

@@ -1,4 +1,4 @@
-// Virtual texture feedback (Q9, ADR 0032): every 4th pixel in each direction (a different one each frame) looks up its triangle in the visibility
+// Virtual texture feedback : every 4th pixel in each direction (a different one each frame) looks up its triangle in the visibility
 // buffer, rebuilds the uv and its screen space derivatives like the material resolve, and marks the page each virtual texture slot of its material
 // needs at the mip level the hardware would pick. nova/vt_compact collects the marks; lib/nova/render/vtex.ts streams the pages in.
 import nova.common;

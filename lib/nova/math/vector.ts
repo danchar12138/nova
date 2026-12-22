@@ -1,4 +1,4 @@
-// Vector2 / Vector3 / Vector4 with the Three.js method names. Units follow PLAN section 4.5 (meters, radians).
+// Vector2 / Vector3 / Vector4 with the Three.js method names. Units are meters and radians.
 import type { Matrix3, Matrix4 } from "./matrix";
 import type { Quaternion } from "./quaternion";
 

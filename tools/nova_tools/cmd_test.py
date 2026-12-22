@@ -1,10 +1,11 @@
-"""nova test: C++ unit tests, TypeScript tests (nova/test) and golden-image tests (PLAN section 8.5).
+"""nova test: C++ unit tests, TypeScript tests (nova/test) and golden-image tests.
 
     nova test                              C++ unit tests + the library's own TS tests (tests/projects/lib-tests)
     nova test <project> [--filter text]    the project's tests/**/*.test.ts, run inside the engine (headless)
     nova test <project> --golden           compare the project's golden screenshot with FLIP (exit 2 on a difference)
     nova test <project> --update-golden    write the reference image
     --test-upscaler taa|off               explicit startup override for headless project tests only, never golden images
+    --timeout SECONDS                    TS execution budget including shader compilation (default 180)
     options: --config dev|debug|...  (default dev)
 
 Golden images: nova.json has  "golden": {"frame": 30, "flip_max": 0.01}  and the reference is <project>/golden/default.png.
@@ -13,6 +14,7 @@ with extra engine arguments, for example another upscaler.
 The run is deterministic (seed=1: fixed 1/60 s steps), headless, on the same machine and driver the reference came from.
 """
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -27,7 +29,7 @@ LIB_TESTS = "tests/projects/lib-tests"
 
 
 def parse(rest):
-    opts = {"project": None, "filter": "", "golden": False, "update": False, "config": "dev", "upscaler": None}
+    opts = {"project": None, "filter": "", "golden": False, "update": False, "config": "dev", "upscaler": None, "timeout": 180}
     i = 0
     while i < len(rest):
         a = rest[i]
@@ -38,6 +40,15 @@ def parse(rest):
             if opts["upscaler"] is not None or rest[i + 1] not in ("taa", "off"):
                 raise ValueError("specify --test-upscaler taa|off once")
             opts["upscaler"] = rest[i + 1]
+            i += 1
+        elif a == "--timeout" and i + 1 < len(rest):
+            try:
+                seconds = float(rest[i + 1])
+            except ValueError as exc:
+                raise ValueError("--timeout requires finite positive seconds") from exc
+            if not math.isfinite(seconds) or seconds <= 0:
+                raise ValueError("--timeout requires finite positive seconds")
+            opts["timeout"] = seconds
             i += 1
         elif a == "--golden":
             opts["golden"] = True
@@ -58,6 +69,8 @@ def parse(rest):
         raise ValueError(f"--config must be one of {', '.join(CONFIGS)}")
     if opts["upscaler"] and (opts["golden"] or not opts["project"]):
         raise ValueError("--test-upscaler is only for project TS tests, never golden images")
+    if opts["golden"] and "--timeout" in rest:
+        raise ValueError("--timeout applies to TS tests")
     if opts["filter"] and opts["golden"]:
         raise ValueError("--filter only selects TS tests, not golden images")
     return opts
@@ -71,6 +84,8 @@ def find_tests(project):
 def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=180, *, upscaler=None):
     """Runs the project's TS tests in the engine. Returns {"passed","failed","skipped","tests":[...]} or {"error": ...}."""
     project = Path(project).resolve()
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("expected finite positive test timeout")
     if upscaler not in (None, "taa", "off"):
         raise ValueError("expected test upscaler taa or off")
     files = find_tests(project)
@@ -99,12 +114,21 @@ def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=180, 
         return {"error": f"the engine did not start ({e})", "phase": "startup"}
     report = None
     read_error = None
+    progress = None
+    last_log = time.monotonic() - 30
+    log(f"test: {project.name}, TS execution budget {timeout:g}s")
     try:
         def done():
+            nonlocal progress, last_log
             if not engine.alive():
                 return "exited"
             try:
-                return "done" if engine.ctl.call("eval", {"code": "globalThis.__novaTests && globalThis.__novaTests.done"}) else None
+                progress = engine.ctl.call("eval", {"code": "(()=>{const r=globalThis.__novaTests;return r?{done:r.done,passed:r.passed,failed:r.failed,skipped:r.skipped,current:r.current}:null})()"})
+                now = time.monotonic()
+                if isinstance(progress, dict) and now - last_log >= 30:
+                    log(f"test: {project.name}, {progress.get('passed', 0)} passed, {progress.get('failed', 0)} failed, current {progress.get('current') or 'none'}")
+                    last_log = now
+                return "done" if isinstance(progress, dict) and progress.get("done") else None
             except Exception:
                 return None
         state = wait_for(done, timeout=timeout, interval=0.1)
@@ -123,7 +147,7 @@ def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=180, 
         phase = "report" if state == "done" else "timeout" if state is None else "execution"
         detail = f" ({read_error})" if read_error else ""
         return {"error": f"the engine did not finish the tests (exit {code}){detail}\n{tail}",
-                "phase": phase, "engine_exit": code, "engine": final}
+                "phase": phase, "engine_exit": code, "engine": final, "timeout_seconds": timeout, "progress": progress}
     if code != 0:
         return {"error": f"the engine exited unsuccessfully after reporting tests (exit {code})\n{engine.stderr_text()[-1500:]}",
                 "phase": "shutdown", "engine_exit": code, "engine": final, "test_report": report}
@@ -228,7 +252,7 @@ def main(args):
         if opts["upscaler"]:
             out["test_upscaler_override"] = opts["upscaler"]
             log(f"explicit headless test override: upscaler={opts['upscaler']}; not a project graphics verification")
-        report = run_ts_tests(opts["project"], REPO, config, opts["filter"], upscaler=opts["upscaler"])
+        report = run_ts_tests(opts["project"], REPO, config, opts["filter"], timeout=opts["timeout"], upscaler=opts["upscaler"])
         if "error" in report:
             log(report["error"])
             return summary("test", "error", 1, **out, **report)
@@ -243,7 +267,7 @@ def main(args):
             log("C++ unit tests: " + (tail[0] if tail else "no summary") + (" (FAILED)" if proc.returncode else ""))
             out["cpp"] = {"exit": proc.returncode}
             failed = failed or proc.returncode != 0
-        report = run_ts_tests(REPO / LIB_TESTS, REPO, config, opts["filter"])
+        report = run_ts_tests(REPO / LIB_TESTS, REPO, config, opts["filter"], timeout=opts["timeout"])
         if "error" in report:
             log(report["error"])
             return summary("test", "error", 1, **out, **report)

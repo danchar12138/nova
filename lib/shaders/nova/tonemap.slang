@@ -1,5 +1,5 @@
 // Tone mapping and output encoding: exposed linear Rec.709 HDR -> display-referred image.
-// mode 0: clamp, 1: ACES (Hill fit of RRT+ODT), 2: AgX, 3: Khronos PBR Neutral, 4: ACES 2.0 style output transform (Hellwig JMh, see aces2 below).
+// mode 0: clamp, 1: ACES (Hill fit of RRT+ODT), 2: AgX, 3: Khronos PBR Neutral, 4: ACES 2.0 style output transform (Hellwig JMh, see aces2 below), 5: Reinhard, 6: Cineon.
 // output 0: SDR sRGB (written to an rgba8unorm target), 1: scRGB linear (rgba16f, 1.0 = 80 nit), 2: HDR10 PQ Rec.2020 code values (hdr=pq: stored in an rgba16f
 // canvas and blitted to the R10G10B10A2 swap chain / screenshot target).
 // HDR (outputs 1 and 2) uses its own curve above the knee, see hdrExtend below; mode 0 (no tone mapping) is the scene colour unchanged.
@@ -219,6 +219,13 @@ float3 aces2(float3 rgbIn)
 }
 
 // Neutral axis of the SDR operator: display fraction (1.0 = diffuse white shown at paper white) of a grey of scene luminance y.
+float3 cineon(float3 color)
+{
+    float3 x = max(color - 0.004, 0.0);
+    // Return display linear; the shared output stage applies the transfer function once.
+    return pow((x * (6.2 * x + 0.5)) / (x * (6.2 * x + 1.7) + 0.06), 2.2);
+}
+
 float neutralCurve(uint mode, float y)
 {
     if (mode == 1)
@@ -229,6 +236,8 @@ float neutralCurve(uint mode, float y)
     }
     if (mode == 2) return agx(float3(y, y, y)).y;
     if (mode == 3) return neutral(float3(y, y, y)).y;
+    if (mode == 5) return y / (1.0 + y);
+    if (mode == 6) return cineon(float3(y, y, y)).y;
     if (mode == 4) return min(acesToneScale(y), 1.0);
     return saturate(y);
 }
@@ -278,6 +287,8 @@ void main(uint3 id : SV_DispatchThreadID)
     else if (p.mode == 2) mapped = agx(hdr);
     else if (p.mode == 3) mapped = neutral(hdr);
     else if (p.mode == 4) mapped = aces2(hdr);
+    else if (p.mode == 5) mapped = hdr / (1.0 + hdr);
+    else if (p.mode == 6) mapped = cineon(hdr);
     else mapped = saturate(hdr);
 
     // HDR: the SDR look up to the knee, the extended shoulder above it (hdrExtend); no tone mapping passes the scene colour through.

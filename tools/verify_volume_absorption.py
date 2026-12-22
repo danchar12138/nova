@@ -14,7 +14,7 @@ from nova_tools.engine_run import exe_path
 from nova_tools.project_inputs import file_digest, inventory
 from nova_tools.version import source_version
 
-PROJECT = REPO / "tests/projects/p7-render"
+PROJECT = REPO / "tests/projects/render"
 RELATIVE_LIMIT, ABSOLUTE_LIMIT = 2e-5, 1e-37
 IMAGES = [("near black and zero", [1e-6, 1e-5, 0], 1, 1, 1),
           ("half distance", [1e-8, 0.25, 1], 2, 1, 1),
@@ -26,8 +26,8 @@ MATERIALS = [([0, 1e-6, 1], 1), ([0.25, 0.5, 0.75], 2), ([1e-30, 1e-20, 1e-10], 
 PROBES = [(color, depth, distance) for color, depth in MATERIALS for distance in (0, 0.5, 1, 2, None)]
 SOURCES = ("VERSION", "lib/shaders/nova/pbr.slang", "lib/shaders/nova/ptcore.slang", "lib/shaders/nova/forward.slang",
            "lib/shaders/nova/rtreflect.slang", "lib/shaders/nova/caustic_photons.slang", "lib/nova/scene/material.ts",
-           "tests/projects/p7-render/tests/reference-absorption.test.ts", "tests/projects/p7-render/tests/absorption-shared.test.ts",
-           "tests/projects/p7-render/tests/absorption-modes.test.ts", "tests/projects/p7-render/shaders/absorption-probe.slang",
+           "tests/projects/render/tests/reference-absorption.test.ts", "tests/projects/render/tests/absorption-shared.test.ts",
+           "tests/projects/render/tests/absorption-modes.test.ts", "tests/projects/render/shaders/absorption-probe.slang",
            "tools/verify_volume_absorption.py")
 
 

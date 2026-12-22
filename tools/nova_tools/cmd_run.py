@@ -1,4 +1,4 @@
-"""nova run: launch the engine executable on a project (PLAN section 8.1).
+"""nova run: launch the engine executable on a project.
 
 The engine prints its own one-line JSON summary as the last line of stdout, so this command forwards the
 process output unchanged and returns its exit code.

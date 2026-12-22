@@ -275,7 +275,7 @@ export class GLTFLoader {
             if (m.doubleSided) mat.side = DoubleSide;
             return mat;
         });
-        const fallback = new MeshStandardMaterial({ color: 0xcccccc, roughness: 1, metalness: 0 });
+        const fallback = new MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 1 });
 
         // One geometry per primitive; every node that uses the mesh shares it (instances).
         const colored = new Map<Material, Material>();

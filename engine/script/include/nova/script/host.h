@@ -1,6 +1,6 @@
 #pragma once
 
-// V8 script host (PLAN sections 5.1 and 12.5): one isolate on the game thread, ES modules bundled by esbuild, source
+// V8 script host: one isolate on the game thread, ES modules bundled by esbuild, source
 // maps so errors name TS lines, console routed to the JSONL log, hot reload that never takes the engine down.
 
 #include <cstdint>
@@ -32,7 +32,7 @@ struct HostConfig {
     bool exposeGc = false;              // adds a global gc() for leak tests (Debug and Dev only)
     bool watch = true;                  // hot reload
     int inspectPort = 0;                // V8 inspector port, 0 = off
-    bool deterministic = false;         // seeded Math.random, deterministic Date.now (PLAN section 3.10)
+    bool deterministic = false;         // seeded Math.random, deterministic Date.now
     uint64_t seed = 0;                  // seed of nova.random / Math.random in deterministic mode
     bool simRun = false;                // started by `nova sim` (native.config.sim)
     bool hdr = false;                   // the HDR render path is on (native.config.hdr)
@@ -45,7 +45,8 @@ struct HostServices {
     platform::Window* window = nullptr;
     gpu::Gpu* gpu = nullptr;
     std::filesystem::path projectDir;   // sandbox root for fs/asset calls
-    /// Packaged game (PLAN P14): files are read from the mounted game archive first, and `.nova/` and `saves/` live in this writable user directory instead of next to the executable.
+    /// Packaged game: files are read from the mounted game archive first, and `.nova/` and `saves/` live in this
+    /// writable user directory instead of next to the executable.
     std::filesystem::path userDir;
     /// Called with the changed .slang / .slangh files so the GPU layer can recompile affected shaders.
     std::function<void(const std::vector<std::filesystem::path>&)> shadersChanged;

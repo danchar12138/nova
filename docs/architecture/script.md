@@ -28,7 +28,7 @@
 
 ## 绑定
 
-`engine/script/api/gpu_api.h` 中带 `// @fn` 的声明和 `engine/gpu/include/nova/gpu/gpu.h` 中带 `// @struct` 的结构由 `tools/bindgen/bindgen.py` 生成 `engine/script/generated/bindings.cpp`、`bind_structs.h` 和 `types/nova-native.d.ts`（`///` 注释变成 JSDoc）。`nova lint` 用 `bindgen.py --check` 保证它们和声明一致（P2-9）。支持的类型：bool、整数、float/double、`std::string`、`std::vector<T>`、`std::array<T,N>`、`std::span<const uint8_t>`（ArrayBuffer/类型化数组）、`@struct` 结构。JS 对象的未知属性直接报 TypeError 并列出合法字段，数值类型和范围都校验。`Result<T>` 失败转成带 `code` 的 JS 异常。
+`engine/script/api/gpu_api.h` 中带 `// @fn` 的声明和 `engine/gpu/include/nova/gpu/gpu.h` 中带 `// @struct` 的结构由 `tools/bindgen/bindgen.py` 生成 `engine/script/generated/bindings.cpp`、`bind_structs.h` 和 `types/nova-native.d.ts`（`///` 注释变成 JSDoc）。`nova lint` 用 `bindgen.py --check` 保证它们和声明一致。支持的类型：bool、整数、float/double、`std::string`、`std::vector<T>`、`std::array<T,N>`、`std::span<const uint8_t>`（ArrayBuffer/类型化数组）、`@struct` 结构。JS 对象的未知属性直接报 TypeError 并列出合法字段，数值类型和范围都校验。`Result<T>` 失败转成带 `code` 的 JS 异常。
 
 ## Inspector
 
@@ -41,8 +41,8 @@ VS Code 附加（`.vscode/launch.json`）：
   "sourceMaps": true, "restart": true, "continueOnAttach": false }
 ```
 
-验收（P2-10）用自带的 CDP 客户端（`tools/nova_tools/cdp.py`）验证了协议全链路：附加、解析 source map、在 TS 行设断点并命中、求值、继续。没有用 VS Code 界面实测。
+验收用自带的 CDP 客户端（`tools/nova_tools/cdp.py`）验证了协议全链路：附加、解析 source map、在 TS 行设断点并命中、求值、继续。没有用 VS Code 界面实测。
 
 ## 版本与依赖
 
-V8 13.0.245.25（NuGet `v8-v143-x64` + `v8.redist-v143-x64` 的 MSVC v143 预编译组件库，动态 CRT；见 ADR 0005）。必须定义 `V8_COMPRESS_POINTERS`、`V8_ENABLE_SANDBOX`、`V8_31BIT_SMIS_ON_64BIT_ARCH`。ICU 数据 `icudtl.dat` 放在 `nova.exe` 旁。
+V8 13.0.245.25。必须定义 `V8_COMPRESS_POINTERS`、`V8_ENABLE_SANDBOX`、`V8_31BIT_SMIS_ON_64BIT_ARCH`。ICU 数据 `icudtl.dat` 放在 `nova.exe` 旁。

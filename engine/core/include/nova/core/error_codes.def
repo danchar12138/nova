@@ -1,4 +1,4 @@
-// Central table of engine error codes (PLAN section 3.8). Format: NOVA_ERROR(CATEGORY, number, "message", "hint").
+// Central table of engine error codes. Format: NOVA_ERROR(CATEGORY, number, "message", "hint").
 // The code string is NV-<CATEGORY>-<number zero-padded to 4 digits>; in C++ it is nova::err::<CATEGORY>_<number>.
 // docs/errors.md is generated from this file by `nova docs`; `nova lint` fails when they differ.
 // Add new codes at the END of their category and never reuse a number.
@@ -6,7 +6,7 @@
 NOVA_ERROR(HANDLE, 1, "Invalid or stale object handle", "The object was disposed or never created. Check that dispose() is not called before the last use; the log entry names the object type, its name and where it was created.")
 NOVA_ERROR(LEAK, 1, "Object garbage-collected without dispose()", "Call dispose() on Geometry, Material, Texture and other GPU-backed objects when they are no longer needed. The log entry shows where the object was created.")
 NOVA_ERROR(SCRIPT, 3, "Uncaught script exception", "The script is paused and the engine keeps running. Fix the TS source at the reported file and line; hot reload resumes the script automatically.")
-NOVA_ERROR(ENV, 1, "Environment or hardware requirement not met", "Run `nova doctor` to see which requirement from PLAN section 2.2 or 2.4 is missing. The log entry names the adapter and the missing capabilities.")
+NOVA_ERROR(ENV, 1, "Environment or hardware requirement not met", "Run `nova doctor` to see which runtime requirement is missing. The log entry names the adapter and the missing capabilities.")
 NOVA_ERROR(APP, 1, "Invalid command line", "Run `nova run` with a project directory followed by key=value options; the error message lists the valid keys.")
 NOVA_ERROR(APP, 2, "Project not found or nova.json invalid", "Check that the project directory exists and that nova.json is valid JSON with the documented fields.")
 NOVA_ERROR(ASSERT, 1, "Assertion failed", "An engine invariant was violated. The crash report in .nova/crash/ contains the expression, location and call stack.")
@@ -29,7 +29,7 @@ NOVA_ERROR(SHADER, 2, "Shader file or entry point not found", "Check the path (r
 NOVA_ERROR(GPU, 7, "Invalid argument to a GPU API call", "The message names the parameter and the allowed values; check the JSDoc of the function for units and ranges.")
 NOVA_ERROR(SCRIPT, 5, "Script warning (console.warn)", "Raised by console.warn in script code; the log entry's src field points at the TS line that called it.")
 NOVA_ERROR(SCRIPT, 6, "Script error (console.error)", "Raised by console.error in script code; the log entry's src field points at the TS line that called it.")
-NOVA_ERROR(CTL, 1, "Control request failed", "The JSON-RPC error object names the method and the reason; `nova ctl` prints it. Check the method name and parameters against PLAN section 8.3.")
+NOVA_ERROR(CTL, 1, "Control request failed", "The JSON-RPC error object names the method and the reason; `nova ctl` prints it. Check the method name and parameters using `nova ctl list`.")
 NOVA_ERROR(CTL, 2, "Input replay file invalid or a replay check failed", "Check the replay JSON against docs/architecture/ctl.md: events need a frame and a type, checks need frame, eval and equals. The log entry shows the first failing check.")
 NOVA_ERROR(TEST, 1, "Test failed", "A nova/test assertion failed; the report names the test, the expectation and the TS line.")
 NOVA_ERROR(TEST, 2, "Golden image differs from the reference", "The FLIP score is above the limit. Open the heat map written next to the screenshot; if the change is intended, rerun with --update-golden.")

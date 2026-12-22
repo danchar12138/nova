@@ -5,7 +5,7 @@
 
 #include "nova/app/run.h"
 
-// Use the discrete GPU on hybrid-graphics laptops (PLAN section 12.4).
+// Use the discrete GPU on hybrid-graphics laptops.
 extern "C" {
 __declspec(dllexport) extern const DWORD NvOptimusEnablement = 0x00000001;
 __declspec(dllexport) extern const int AmdPowerXpressRequestHighPerformance = 1;

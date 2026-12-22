@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PROJECT = ROOT / "tests/projects/p7-render"
+PROJECT = ROOT / "tests/projects/render"
 OUTPUT = ROOT / "build/quality/reference-combined"
 LIMIT = 0.006
 

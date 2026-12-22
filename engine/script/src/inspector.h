@@ -1,6 +1,6 @@
 #pragma once
 
-// V8 Inspector over the Chrome DevTools protocol (PLAN P2-10): `nova run <project> inspect=9229` listens on
+// V8 Inspector over the Chrome DevTools protocol: `nova run <project> inspect=9229` listens on
 // 127.0.0.1:<port>, answers the HTTP discovery endpoints VS Code and Chrome use (/json/version, /json/list) and speaks
 // CDP over a WebSocket. The network thread only moves bytes; every V8 call happens on the game thread in pump(), or
 // inside runMessageLoopOnPause while a breakpoint holds the game thread.

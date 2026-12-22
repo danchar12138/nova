@@ -1,5 +1,5 @@
 import { BUILTIN_MATERIAL_DEFINES, rayPrograms } from "./material-defines";
-// The built-in raster renderer (PLAN 4.6): visibility buffer -> material resolve -> HDR -> tone mapping -> present.
+// The built-in raster renderer: visibility buffer -> material resolve -> HDR -> tone mapping -> present.
 // Everything here is public API of nova: the passes are ordinary RenderGraph passes and the shaders live in lib/shaders/nova.
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createComputePipeline,
@@ -53,38 +53,40 @@ import {
     FRAME_DATA_FLOATS, type GpuGeometry, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, isRefractive, packInstance,
 } from "./gpuscene";
 
-/** Three.js tone mapping constants 0 to 4 (values match Three.js; modes nova does not have render as the ACES Hill fit); assign one to `Renderer.toneMapping`.
- * @example renderer.toneMapping = NoToneMapping;
- */
-export const NoToneMapping = 0, LinearToneMapping = 1, ReinhardToneMapping = 2, CineonToneMapping = 3, ACESFilmicToneMapping = 4;
-/**
- * Three.js tone mapping constants 5 to 7 (Custom, AgX, Neutral); Custom is not implemented and renders as ACES.
- *
- * @example
- * renderer.toneMapping = AgXToneMapping;
- * renderer.toneMapping = CustomToneMapping;   // accepted, but renders as ACES
- */
-export const CustomToneMapping = 5, AgXToneMapping = 6, NeutralToneMapping = 7;
-/**
- * nova's own tone mapping constant 8: the ACES 2.0 output transform (Hellwig JMh appearance model, tone scale on lightness, chroma compression and
- * gamut mapping, see docs/architecture/post.md). **The default** since ADR 0034 (it keeps the hue of saturated highlights and does not clip them early; the Hill fit
- * {@link ACESFilmicToneMapping} is the one to ask for to get the old look); about 0.3 ms dearer at 2560x1440. HDR outputs extend it with a shoulder to the display peak.
- * `nova.json` `"render": { "toneMapping": "aces" }` and `nova ctl set render.toneMapping=aces` select the others (names: aces, aces2, agx, neutral, linear, none).
- *
- * @example
- * renderer.toneMapping = ACES2ToneMapping;
- */
+/** Pass through exposed scene colour (SDR clamps to [0,1]). */
+export const NoToneMapping = 0;
+/** Linear mapping, equivalent to NoToneMapping. */
+export const LinearToneMapping = 1;
+/** Per-channel Reinhard curve, x / (1 + x). */
+export const ReinhardToneMapping = 2;
+/** Optimized filmic curve with a 0.004 linear toe. */
+export const CineonToneMapping = 3;
+/** ACES Hill fit. */
+export const ACESFilmicToneMapping = 4;
+/** AgX output transform. */
+export const AgXToneMapping = 6;
+/** Khronos PBR Neutral. */
+export const NeutralToneMapping = 7;
+/** ACES 2 style JMh transform (default); HDR extends the shoulder toward display peak. */
 export const ACES2ToneMapping = 8;
 /** A luminance setting in nits from a config value or parameter: a finite number clamped to [min, max], else the fallback. */
 function clampNits(value: unknown, fallback: number, min: number, max: number): number {
     return typeof value === "number" && Number.isFinite(value) ? Math.min(Math.max(value, min), max) : fallback;
 }
-/** The tone mapping names of `nova.json` and the `render.toneMapping` parameter, with their constants. */
-const TONE_MAPPING_NAMES: Record<string, number> = {
-    aces: ACESFilmicToneMapping, aces2: ACES2ToneMapping, agx: AgXToneMapping, neutral: NeutralToneMapping, linear: LinearToneMapping, none: NoToneMapping,
-};
-/** A tone mapping mode: one of the Three.js constants such as {@link ACESFilmicToneMapping}, assigned to `Renderer.toneMapping`. */
-export type ToneMapping = number;
+// Keep the shader codes in sync with nova/tonemap.slang. No unknown value maps to a default.
+const TONES = [
+    ["none", NoToneMapping, 0], ["linear", LinearToneMapping, 0], ["aces", ACESFilmicToneMapping, 1],
+    ["agx", AgXToneMapping, 2], ["neutral", NeutralToneMapping, 3], ["aces2", ACES2ToneMapping, 4],
+    ["reinhard", ReinhardToneMapping, 5], ["cineon", CineonToneMapping, 6],
+] as const;
+/** Supported constants for Renderer.toneMapping. */
+export type ToneMapping = typeof TONES[number][1];
+function tone(value: unknown) {
+    const name = typeof value === "string" ? value.toLowerCase() : value;
+    const op = TONES.find(([k, id]) => name === k || name === id);
+    if (!op) throw new NovaError("NV-RENDER-0001", `toneMapping: expected ${TONES.map(t => t[0]).join(", ")}, got ${String(value)}`);
+    return op;
+}
 
 /** Instance flag (render-side only): casts a shadow but is not in the ray tracing structure (`Mesh.traced = false`); the shadow maps of the ray traced sun only draw these. */
 const INSTANCE_UNTRACED_CASTER = 128;
@@ -202,7 +204,10 @@ export class Renderer {
     private scale = 1;
     private upscalerName: Upscaler = "taa";
     private qualityName: UpscalerQuality = "quality";
-    toneMapping: ToneMapping = TONE_MAPPING_NAMES[String(renderConfig.extra.toneMapping ?? renderConfig.extra.tonemapping ?? "aces2").toLowerCase()] ?? ACES2ToneMapping;
+    private toneOp = tone(renderConfig.extra.toneMapping === undefined ? ACES2ToneMapping : renderConfig.extra.toneMapping);
+    /** Output transform. Invalid choices throw before changing the current operator. */
+    get toneMapping(): ToneMapping { return this.toneOp[1]; }
+    set toneMapping(value: ToneMapping) { this.toneOp = tone(value); }
     /** Multiplier applied to scene radiance before tone mapping (Three.js `toneMappingExposure`). */
     toneMappingExposure = 1;
     /**
@@ -231,7 +236,7 @@ export class Renderer {
         return this.toneMappingExposure * 2 ** (13 - ev100);
     }
     /**
-     * Debug view (PLAN 4.10): "" (final image), "normal", "albedo", "material" (roughness, metalness, occlusion), "position",
+     * Debug view: "" (final image), "normal", "albedo", "material" (roughness, metalness, occlusion), "position",
      * "uv", "instance", "triangle", "geometric-normal", "gi" (probe light), "gi-coverage", "ao", "emission", "depth", "motion", "decals", "clay" (18% linear opaque albedo),
      * "roughness", "metalness", "occlusion" (material occlusion), "opacity" (base color alpha). The first renderer also exposes it as the
      * parameter `render.debug` (`nova ctl set render.debug=normal`; `off` clears it).
@@ -253,18 +258,18 @@ export class Renderer {
     /** Settings of the real-time path tracer (`mode=pt`): bounces per path and the static accumulation. */
     readonly pt = new PtSettings();
     private readonly ptAccum = new PtAccumulator();
-    /** The radiance cache the path tracer ends its paths in (`mode=pt`): `enabled`, voxel size, capacity… (ADR 0026). */
+    /** The radiance cache the path tracer ends its paths in (`mode=pt`): `enabled`, voxel size, capacity… . */
     readonly radianceCache = new RadianceCache();
-    /** The photon map of caustics (mirrors, polished metal, glass and water focusing the sun and the lamps onto diffuse surfaces; Q11, ADR 0033): automatic, only for scenes that have a caster. */
+    /** The photon map of caustics : automatic, only for scenes that have a caster. */
     readonly caustics = new Caustics();
     private causticWanted = false;
     private causticEmitters = false;
     private causticKey = "";
     private causticIdle = 0;
-    /** ReSTIR GI: spatiotemporal reuse of the indirect bounce in `mode=hybrid` and `mode=pt` (ADR 0028). */
+    /** ReSTIR GI: spatiotemporal reuse of the indirect bounce in `mode=hybrid` and `mode=pt` . */
     readonly restirGi = new RestirGi();
     /**
-     * Screen space subsurface scattering of skin materials (raster and hybrid modes, ADR 0029): the diffuse irradiance of `SkinMaterial` pixels is blurred with the
+     * Screen space subsurface scattering of skin materials : the diffuse irradiance of `SkinMaterial` pixels is blurred with the
      * profile of the material (separable Gaussian sum, per colour channel); the path tracers walk through the volume instead. `enabled` (default true), `scale` of the profile width.
      *
      * @example
@@ -273,7 +278,7 @@ export class Renderer {
      */
     readonly subsurface = new SubsurfaceScattering();
     /**
-     * Strand hair of the rasterizer and the hybrid renderer (ADR 0029, round 4): every hair pixel is shaded with a path traced fibre sample (the first vertex of the path tracer, at least 8 bounces)
+     * Strand hair of the rasterizer and the hybrid renderer : every hair pixel is shaded with a path traced fibre sample (the first vertex of the path tracer, at least 8 bounces)
      * and accumulated over frames with the motion vectors, outside the denoiser. `enabled` (default true; needs ray tracing hardware and a scene with a `HairMaterial`), `frames` of the average.
      *
      * @example
@@ -353,7 +358,7 @@ export class Renderer {
      * Segments a traced reflection ray follows through smooth surfaces (hybrid, raster with ray traced reflections): 0 is the old single hit shaded from
      * the radiance cache only, 1 adds the specular fallback at that hit, each further one lets a hit on a surface smoother than roughness 0.5 reflect on (mirror on mirror, a rough metal
      * floor in a chrome ball). Rougher hits and the last segment's hit fall back to the radiance cache, glass hits are followed through their interfaces (refraction, Fresnel). Costs
-     * nothing where no smooth surface is seen in a reflection. Default 8 (ADR 0030); mode `pt` uses `pt.bounces`.
+     * nothing where no smooth surface is seen in a reflection. Default 8 ; mode `pt` uses `pt.bounces`.
      *
      * @example
      * renderer.reflectionBounces = 6;   // a hall of mirrors
@@ -484,7 +489,7 @@ export class Renderer {
     private readonly cullPlanes = new Float32Array((1 + CASCADES) * 24);
     /** Virtualized geometry (`VirtualMesh`): settings and statistics. */
     readonly virtualGeometry = new VirtualGeometrySystem();
-    /** Virtual textures (Q9, ADR 0032): the page pool shared by every renderer, its settings and statistics. */
+    /** Virtual textures : the page pool shared by every renderer, its settings and statistics. */
     readonly virtualTextures = VirtualTextureSystem.shared;
     /** Runtime generated virtual textures from project page callbacks: the same system with its own pool of RGBA8 pages. */
     readonly generatedVirtualTextures = VirtualTextureSystem.generated;
@@ -623,11 +628,8 @@ export class Renderer {
                 this.denoiser = v;
             }, options: { description: "hybrid/pt denoiser: auto | rr | nrd" } },
             { name: "render.scale", get: () => this.renderScale, set: (v: number) => { this.renderScale = v; }, options: { min: 0.25, max: 1, step: 0.05, description: "fraction of the output resolution the scene renders at" } },
-            { name: "render.toneMapping", get: () => Object.keys(TONE_MAPPING_NAMES).find((k) => TONE_MAPPING_NAMES[k] === this.toneMapping) ?? "aces2", set: (v: string) => {
-                const t = TONE_MAPPING_NAMES[String(v).toLowerCase()];
-                if (t === undefined) throw new NovaError("NV-CTL-0001", `render.toneMapping: expected ${Object.keys(TONE_MAPPING_NAMES).join(", ")}, got '${v}'`);
-                this.toneMapping = t;
-            }, options: { description: "tone mapping: aces2 (default, ACES 2.0 output transform) | aces (Hill fit) | agx | neutral | linear | none" } },
+            { name: "render.toneMapping", get: () => this.toneOp[0], set: (v: string) => { this.toneOp = tone(v); },
+                options: { description: `tone mapping: ${TONES.map(t => t[0]).join(" | ")}` } },
             { name: "render.paperWhiteNits", get: () => this.paperWhiteNits, set: (v: number) => { this.paperWhiteNits = clampNits(v, 203, 20, 1000); }, options: { min: 20, max: 1000, step: 1, description: "HDR output: luminance of diffuse white and the UI in nits (203 = BT.2408)" } },
             { name: "render.peakNits", get: () => this.peakNits, set: (v: number) => { this.peakNits = clampNits(v, 1000, 80, 10000); }, options: { min: 80, max: 10000, step: 10, description: "HDR output: peak luminance in nits the highlights roll off toward" } },
             { name: "render.exposure", get: () => this.toneMappingExposure, set: (v: number) => { this.toneMappingExposure = v; }, options: { min: 0, max: 64, step: 0.1, description: "exposure multiplier before tone mapping" } },
@@ -715,7 +717,7 @@ export class Renderer {
     /**
      * Explicit project performance target for opt-in dynamic resolution, measured in GPU milliseconds. 0 (the default) disables adaptation.
      * A positive budget allows GPU timing to change {@link renderScale}, so use it only when the project deliberately accepts that tradeoff.
-     * Quality presets leave it disabled. Values must be finite and non-negative.
+     * Values must be finite and non-negative.
      *
      * @example
      * renderer.frameBudget = 1000 / 60;   // Explicitly trade internal resolution for a 16.7 ms GPU target.
@@ -910,10 +912,10 @@ export class Renderer {
     private publishGraphics(): void {
         const reference = this.modeName === "reference";
         const vendor = this.upscalerName === "dlss" || this.upscalerName === "fsr";
-        this.lastGraphics = { ...this.info, requestedMode: renderConfig.mode, mode: this.modeName, packageModes: renderConfig.packageModes,
+        this.lastGraphics = { ...this.info, toneMapping: this.toneOp[0], requestedMode: renderConfig.mode, mode: this.modeName, packageModes: renderConfig.packageModes,
             upscaler: reference || this.lookData ? "off" : vendor ? this.upscalerName : this.temporal ? "taa" : this.upscaling ? "spatial" : "off",
             denoiser: this.hybridLike ? (this.rayReconstruction ? "rr" : "nrd") : null,
-            requestedPreset: renderConfig.preset, debugView: this.debugView, exposureScale: this.exposureScale,
+            debugView: this.debugView, exposureScale: this.exposureScale,
             quality: this.qualityName, renderScale: this.scale, frameBudgetMs: this.frameBudget,
             width: this.width, height: this.height, renderWidth: this.renderWidth, renderHeight: this.renderHeight,
             rayTracingSupported: SceneAccel.supported, reference, rayTracedShadows: reference ? null : this.sunRayActive,
@@ -1049,8 +1051,8 @@ export class Renderer {
     get upscaling(): boolean { return this.renderWidth !== this.width || this.renderHeight !== this.height; }
 
     private updateRenderSize(): void {
-        this.renderWidth = Math.max(16, Math.min(this.width, Math.round(this.width * this.scale)));
-        this.renderHeight = Math.max(16, Math.min(this.height, Math.round(this.height * this.scale)));
+        this.renderWidth = Math.min(this.width, Math.max(16, Math.round(this.width * this.scale)));
+        this.renderHeight = Math.min(this.height, Math.max(16, Math.round(this.height * this.scale)));
     }
 
     private disposeRenderTargets(): void {
@@ -2495,9 +2497,8 @@ export class Renderer {
     }
 
     private runTonemap(): void {
-        const t = this.toneMapping;
+        const mode = this.toneOp[2];
         const source = this.postResult ?? this.sceneColor;
-        const mode = t === NoToneMapping || t === LinearToneMapping ? 0 : t === AgXToneMapping ? 2 : t === NeutralToneMapping ? 3 : t === ACES2ToneMapping ? 4 : 1;
         this.tonemapPipeline.dispatchThreads({
             input: source, output: (this.uiLayer && !this.lookData ? this.hudlessTarget(false) : this.canvas).uav, size: [this.width, this.height], mode, outputMode: 0, paperWhiteNits: 203, peakNits: 203, frame: this.modeName === "reference" ? 0 : this.frameIndex,
         }, [this.width, this.height]);

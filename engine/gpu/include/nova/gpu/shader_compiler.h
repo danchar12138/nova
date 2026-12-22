@@ -1,6 +1,6 @@
 #pragma once
 
-// Runtime Slang compilation to DXIL (PLAN sections 3.5 and 12.5). Shader files are re-read on every compile so hot
+// Runtime Slang compilation to DXIL. Shader files are re-read on every compile so hot
 // reload sees edits; failures return the compiler's diagnostics and never touch a previously compiled shader.
 
 #include <cstdint>

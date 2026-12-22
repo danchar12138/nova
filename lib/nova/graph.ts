@@ -1,4 +1,4 @@
-// Minimal render graph (PLAN section 12.5): an ordered list of compute, raster and present passes recorded per frame.
+// Minimal render graph: an ordered list of compute, raster and present passes recorded per frame.
 // Barriers come from the resources each pass binds; passes run in declaration order.
 //
 //   const graph = new RenderGraph();

@@ -45,7 +45,7 @@
 namespace nova::app {
 namespace {
 
-// Hand-off between the game thread and the render thread: the game thread may run at most one frame ahead (PLAN 3.4).
+// Hand-off between the game thread and the render thread: the game thread may run at most one frame ahead.
 class PacketQueue {
 public:
     void push(FramePacket packet) {
@@ -113,7 +113,7 @@ int printSummary(const std::string& result, int exitCode, const std::string& ext
     return exitCode;
 }
 
-// Failure injection for the acceptance tests of PLAN P1-4 and P1-5. Present only in Debug and Dev builds.
+// Failure injection for startup and recovery tests. Present only in Debug and Dev builds.
 void injectAtStart(const RunOptions& options, rhi::Device* device) {
     const std::string& kind = options.inject;
     if (kind.empty()) return;
@@ -192,7 +192,7 @@ int runProject(const std::vector<std::string>& args) {
         replay = loaded.takeValue();
         replayLoaded = true;
     }
-    // seed= and input= both imply deterministic mode (PLAN 3.10): fixed 1/60 s steps and seeded randomness.
+    // seed= and input= both imply deterministic mode: fixed 1/60 s steps and seeded randomness.
     const bool deterministic = options.deterministic || options.seedSet || replayLoaded;
     const uint64_t seed = options.seedSet ? options.seed : (replayLoaded && replay.hasSeed ? replay.seed : 0);
 
@@ -236,7 +236,7 @@ int runProject(const std::vector<std::string>& args) {
         injectAtStart(options, nullptr);
     }
 
-    // Streamline must load before the device: it proxies D3D12 and DXGI (PLAN section 4.7).
+    // Streamline must load before the device: it proxies D3D12 and DXGI.
     std::unique_ptr<Upscaling> upscaling = Upscaling::create(options, adapter, platform::exeDir());
     rhi::DeviceDesc dd;
     dd.adapter = adapter;
@@ -381,7 +381,6 @@ int runProject(const std::vector<std::string>& args) {
             cfg["spp"] = options.spp;
             cfg["spf"] = options.spf;
             cfg["view"] = options.view;
-            cfg["preset"] = options.preset.empty() ? "auto" : options.preset;
             cfg["adapter"] = {{"name", adapter.name}, {"vendorId", adapter.vendorId}, {"vramMB", adapter.dedicatedVramMB}, {"integrated", adapter.integrated}, {"software", adapter.software}};
             auto extra = nlohmann::json::parse(options.renderSection.empty() ? "{}" : options.renderSection, nullptr, false);
             cfg["extra"] = extra.is_object() ? extra : nlohmann::json::object();
@@ -428,7 +427,7 @@ int runProject(const std::vector<std::string>& args) {
     }
 #endif
 #if defined(NOVA_CONFIG_PROFILE)
-    const bool ctlReadOnly = true;  // PLAN 8.3: Profile builds expose observation only
+    const bool ctlReadOnly = true;  // Profile builds expose observation only
 #else
     const bool ctlReadOnly = false;
 #endif
@@ -834,7 +833,7 @@ int runProject(const std::vector<std::string>& args) {
                 req.respond(r.takeValue());
             }
         } else {
-            req.fail(-32601, "unknown method '" + m + "'; see PLAN section 8.3 or `nova ctl list`", err::CTL_1.str());
+            req.fail(-32601, "unknown method '" + m + "'; see `nova ctl list`", err::CTL_1.str());
         }
     };
 
@@ -910,7 +909,7 @@ int runProject(const std::vector<std::string>& args) {
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
             continue;
         }
-        // Reflex (PLAN 3.5): sleep until the frame should start, then mark the simulation.
+        // Reflex: sleep until the frame should start, then mark the simulation.
         render::Streamline* sl = upscaling->streamline();
         if (sl) sl->sleep(loopFrame);
         std::vector<platform::InputEvent> liveInput = window ? window->drainInput() : std::vector<platform::InputEvent>{};
@@ -1048,7 +1047,7 @@ int runProject(const std::vector<std::string>& args) {
     queue.close();
     renderThread.join();
     if (render::Streamline* sl = upscaling->streamline()) {
-        // PLAN appendix A.2: turn frame generation off, present a few more frames, then release Streamline.
+        // turn frame generation off, present a few more frames, then release Streamline.
         sl->beginShutdown();
         for (uint64_t i = 1; i <= 4; ++i) {
             FramePacket idle;

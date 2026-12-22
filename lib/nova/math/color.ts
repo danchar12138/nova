@@ -1,4 +1,4 @@
-// Color: stored as linear Rec.709 floats (PLAN 4.5). Hex values and CSS strings are interpreted as sRGB and converted,
+// Color: stored as linear Rec.709 floats. Hex values and CSS strings are interpreted as sRGB and converted,
 // like Three.js ColorManagement.
 
 const srgbToLinear = (c: number): number => (c < 0.04045 ? c * (1 / 12.92) : Math.pow((c + 0.055) / 1.055, 2.4));

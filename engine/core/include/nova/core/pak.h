@@ -1,10 +1,12 @@
 #pragma once
 
-// Read-only game archive (PLAN P14): `data/game.pak` next to a packaged executable holds the minified script bundle, the shader cache, baked assets and
-// the project's data files. Entries are stored raw or zlib deflated. Paths use forward slashes and are relative to the project directory.
+// Read-only game archive: `data/game.pak` next to a packaged executable holds the minified script bundle, the shader
+// cache, baked assets and the project's data files. Entries are stored raw or zlib deflated. Paths use forward slashes
+// and are relative to the project directory.
 //
-// File layout: "NPK1" | u32 version (1) | u64 indexOffset | u64 indexSize | u32 count | u32 reserved | data ... | index.
-// Index entry: u16 pathLength | path (UTF-8) | u64 offset | u64 size | u64 storedSize | u32 flags (bit 0: zlib) | u32 crc32 of the raw bytes.
+// File layout: "NPK1" | u32 version (1) | u64 indexOffset | u64 indexSize | u32 count | u32 reserved | data ... |
+// index. Index entry: u16 pathLength | path (UTF-8) | u64 offset | u64 size | u64 storedSize | u32 flags (bit 0: zlib)
+// | u32 crc32 of the raw bytes.
 
 #include <cstdint>
 #include <filesystem>

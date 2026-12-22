@@ -1,4 +1,4 @@
-// Volumetric fog (PLAN 12.10, P7): a froxel volume (160 x 90 x 64 cells in the camera frustum, exponential depth slices) holds the density of a
+// Volumetric fog: a froxel volume (160 x 90 x 64 cells in the camera frustum, exponential depth slices) holds the density of a
 // global exponential height fog plus local fog volumes and the light that medium scatters toward the camera: the sun through its cascaded
 // shadow maps (light shafts), the sky, and the point and spot lights. The volume is jittered and blended with the reprojected previous frame,
 // integrated front to back, and applied to the scene in `renderer.effects` (after the aerial perspective). `renderer.fog` configures it;

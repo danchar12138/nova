@@ -14,14 +14,14 @@ from nova_tools.project_inputs import file_digest, inventory
 from nova_tools.version import source_version
 from verify_volume_absorption import compare, f32
 
-PROJECT = REPO / "tests/projects/p7-render"
+PROJECT = REPO / "tests/projects/render"
 CASES = [("air", [1, 1, 1], False, False, False), ("clear dielectric", [1, 1, 1], True, False, False),
          ("gray dielectric", [0.5, 0.5, 0.5], True, False, False), ("colored dielectric", [0.25, 0.5, 0.75], True, False, False),
          ("near black dielectric", [1e-4, 1e-6, 0], True, False, False),
          ("clear dielectric displaces air", [1, 1, 1], True, True, False),
          ("clear standard surface", [1, 1, 1], True, False, True), ("gray standard surface", [0.5, 0.5, 0.5], True, False, True)]
 SOURCES = ("VERSION", "lib/shaders/nova/ptcore.slang", "lib/shaders/nova/rtscene.slang", "lib/shaders/nova/pbr.slang",
-           "lib/nova/render/reference.ts", "tests/projects/p7-render/tests/reference-medium-direct.test.ts",
+           "lib/nova/render/reference.ts", "tests/projects/render/tests/reference-medium-direct.test.ts",
            "tools/verify_medium_direct.py", "tools/verify_volume_absorption.py")
 
 

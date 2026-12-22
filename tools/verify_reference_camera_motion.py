@@ -13,7 +13,7 @@ from nova_tools.engine_run import exe_path
 from nova_tools.project_inputs import file_digest, inventory
 from nova_tools.version import source_version
 
-PROJECT = REPO / "tests/projects/p7-render"
+PROJECT = REPO / "tests/projects/render"
 FIXTURE = {"widthMetres": 1, "heightMetres": 10, "cameraDistanceMetres": 1, "fovDegrees": 0.01}
 ORACLES = {"translation": (0.5, 0, 1, 2), "pan": (0.5, 0, 1, 2),
            "piecewise timing": (0.25, 0, 1, 4), "held endpoint": (0.75, -0.5, 0.5, 3),
@@ -22,8 +22,8 @@ ORACLES = {"translation": (0.5, 0, 1, 2), "pan": (0.5, 0, 1, 2),
 SOURCES = ("tools/verify_reference_camera_motion.py", "tools/nova_tools/cmd_test.py", "tools/nova_tools/engine_run.py",
            "lib/nova/render/camera-motion.ts", "lib/nova/render/cinema.ts", "lib/nova/render/reference.ts",
            "lib/shaders/nova/refcamera.slang", "lib/shaders/nova/pathtrace.slang",
-           "tests/projects/p7-render/tests/reference-camera-motion.test.ts",
-           "tests/projects/p7-render/shaders/camera-motion-probe.slang")
+           "tests/projects/render/tests/reference-camera-motion.test.ts",
+           "tests/projects/render/shaders/camera-motion-probe.slang")
 
 
 def number(value):

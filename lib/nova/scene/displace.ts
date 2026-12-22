@@ -1,4 +1,4 @@
-// Displacement baked into geometry (Q9, ADR 0032): subdivides a mesh where its edges are long and moves the vertices along their normals by a height
+// Displacement baked into geometry : subdivides a mesh where its edges are long and moves the vertices along their normals by a height
 // function or a height image. The result is an ordinary BufferGeometry with real triangles; `VirtualGeometry.bakeDisplaced` turns it into clusters.
 import { BufferAttribute, BufferGeometry } from "./geometry";
 import { NovaError } from "../errors";

@@ -1,8 +1,9 @@
 #pragma once
 
-// Audio (PLAN section 12.9, ADR 0009): sounds are decoded or synthesized PCM; sources are playing instances. Spatialization is computed
-// here (bearing, elevation, distance attenuation, occlusion supplied by the caller) and applied as gain and pan, so the values can be
-// logged and checked against the geometry. Game thread only. Structs marked `// @struct` are script-visible (tools/bindgen).
+// Audio: sounds are decoded or synthesized PCM; sources are playing instances. Spatialization is computed
+// here (bearing, elevation, distance attenuation, occlusion supplied by the caller) and applied as gain and pan, so the
+// values can be logged and checked against the geometry. Game thread only. Structs marked `// @struct` are
+// script-visible (tools/bindgen).
 
 #include <array>
 #include <cstdint>

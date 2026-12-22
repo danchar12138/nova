@@ -1,7 +1,7 @@
-// GPU gas simulation and volume rendering (PLAN 12.15, P12): smoke, fire and explosions as an Eulerian fluid on a dense 3D grid (stable fluids:
+// GPU gas simulation and volume rendering: smoke, fire and explosions as an Eulerian fluid on a dense 3D grid (stable fluids:
 // buoyancy, emitters, semi-Lagrangian advection, Jacobi pressure projection, combustion of fuel) inside a world space box, ray marched in
 // `renderer.effects` (fire emits blackbody-like light, smoke scatters the sun and the sky). This is the engine's own dense grid volume: the NanoVDB
-// library is not used (ADR 0015); `loadDensity()` fills the grid from your own data for static volumes. Shaders: nova/gas_sim, nova/gas_render.
+// library is not used ; `loadDensity()` fills the grid from your own data for static volumes. Shaders: nova/gas_sim, nova/gas_render.
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createSampler, createTexture,
 } from "../gpu";

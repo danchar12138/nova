@@ -1,6 +1,6 @@
 #pragma once
 
-// Flip-model swap chain (PLAN section 12.4): tearing support for vsync-off, back buffers wrapped as NVRHI textures,
+// Flip-model swap chain: tearing support for vsync-off, back buffers wrapped as NVRHI textures,
 // HDR capability detection for the display the window is on.
 
 #include <nvrhi/nvrhi.h>

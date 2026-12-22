@@ -1,8 +1,8 @@
 #pragma once
 
-// User interface (PLAN section 12.9, ADR 0009): RmlUi documents with FreeType text. The module lays the documents out and turns
-// each frame into one vertex list, one index list and a list of batches (texture + scissor); drawing is done by lib/nova/ui.ts.
-// Game thread only. Structs marked `// @struct` are script-visible (tools/bindgen).
+// User interface: RmlUi documents with FreeType text. The module lays the documents out and turns
+// each frame into one vertex list, one index list and a list of batches (texture + scissor); drawing is done by
+// lib/nova/ui.ts. Game thread only. Structs marked `// @struct` are script-visible (tools/bindgen).
 
 #include <cstdint>
 #include <functional>

@@ -17,7 +17,7 @@ TOPICS = {
                  "EditableMesh.bevelFace", "EditableMesh.toGeometry", "EditableMesh.toStaticMesh"),
     "collision": ("physics", "Physics.sweepSphere", "Physics.sweepPath", "Physics.limitCamera", "Physics.onContact"),
     "display": ("app", "windowState", "requestFullscreen", "display"),
-    "quality": ("quality", "applyQuality", "qualityPresets"),
+    "quality": ("render/renderer", "Renderer.graphicsSnapshot", "Renderer.renderScale", "Renderer.frameBudget"),
     "ui": ("ui", "UI.resize", "UI.setScale", "UI.load"),
     "audio": ("audio", "AudioSystem.current", "AudioSystem.render", "AudioSystem.renderedFrames", "stereoLevels"),
     "debug": ("debugview", "DebugView"),
@@ -27,8 +27,18 @@ TOPICS = {
 def main(args):
     if args.rest and (len(args.rest) != 1 or args.rest[0] not in TOPICS):
         return summary("capabilities", "usage-error", EXIT_USAGE, topics=list(TOPICS))
+    from .ts_exports import exported_declarations
+    from .common import REPO
+    sources = exported_declarations((REPO / "lib/nova").rglob("*.ts"))
+    declarations = {}
+    for path, rows in sources.items():
+        for row in rows:
+            declarations.setdefault(row["name"], []).append(path.relative_to(REPO).as_posix())
     entries = {topic: {"source": "lib/nova/" + file + ".ts", "api": api}
                for topic, (file, *api) in TOPICS.items() if not args.rest or topic in args.rest}
+    for entry in entries.values():
+        entry["declarations"] = {api: declarations.get(api.split(".")[0], []) for api in entry["api"]}
+        entry.pop("source")
     return summary("capabilities", "ok", 0, version=source_version(), device_probed=False, topics=entries,
                    modes=["raster", "hybrid", "pt", "reference"], requires_dxr=["hybrid", "pt", "reference"],
                    commands=["doctor", "inspect graphics", "inspect scene", "ctl graph.get", "ctl perf.get", "record audio=1", "job", "package --verify"])

@@ -1,4 +1,4 @@
-// Virtual textures in the scene (Q9, ADR 0032): a container of BC7 page pyramids (`VirtualTextureSet`) and the textures it holds (`VirtualTexture`),
+// Virtual textures in the scene : a container of BC7 page pyramids (`VirtualTextureSet`) and the textures it holds (`VirtualTexture`),
 // which go into material slots like any other `Texture`. The renderer streams the pages the screen needs (lib/nova/render/vtex.ts).
 import { native } from "nova-native";
 import { NovaError } from "../errors";

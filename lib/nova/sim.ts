@@ -1,4 +1,4 @@
-// Headless simulations for `nova sim` (PLAN section 12.9): a game that wants to be run many times reports its result with `sim.report`
+// Headless simulations for `nova sim`: a game that wants to be run many times reports its result with `sim.report`
 // and ends the run with `sim.finish`; `nova sim <project> --runs=100 --speed=max` runs it with seeds 1..100 and prints statistics.
 //
 //   import { sim, random, onFixedUpdate } from "nova";

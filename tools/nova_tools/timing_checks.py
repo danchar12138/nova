@@ -18,7 +18,7 @@ def check_perf(ctx):
     ok, err = need_build(ctx, "dev")
     if err:
         return err
-    engine = RunningEngine(ctx.clone / "tests" / "projects" / "p3-load", ["headless=1", "fps=60", "hot=0"], ctx.clone, "dev")
+    engine = RunningEngine(ctx.clone / "tests" / "projects" / "compute-load", ["headless=1", "fps=60", "hot=0"], ctx.clone, "dev")
     samples, names = [], set()
     try:
         time.sleep(1.2)
@@ -44,7 +44,7 @@ def check_graph_json(ctx):
     ok, err = need_build(ctx, "dev")
     if err:
         return err
-    engine = RunningEngine(ctx.clone / "tests/projects/p4-render", ["headless=1", "hot=0", "fps=60"], ctx.clone, "dev")
+    engine = RunningEngine(ctx.clone / "tests/projects/gpu-render", ["headless=1", "hot=0", "fps=60"], ctx.clone, "dev")
     try:
         time.sleep(1.5)
         graphs = engine.ctl.call("graph.get")

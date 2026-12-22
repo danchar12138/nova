@@ -7,15 +7,10 @@ import numpy as np
 from PIL import Image
 
 from .cmd_review import Review
-from .visual_review import runtime_findings, shot_findings
+from .visual_review import shot_findings
 
 
 class VisualReviewTests(unittest.TestCase):
-    def test_runtime_guardrails_need_observed_scene_evidence(self):
-        review = Review()
-        runtime_findings(review, {"floating": ["a"], "badAlbedo": ["b"], "badLight": ["c"]})
-        self.assertEqual({f.id for f in review.findings}, {"NR-V101", "NR-V102", "NR-V108"})
-
     def test_unknown_limits_are_not_silently_ignored(self):
         from .cmd_look import cohort_limits, UsageError
         with tempfile.TemporaryDirectory() as tmp:

@@ -41,7 +41,7 @@ fs::path writeTriangle(const fs::path& dir, float size, const std::string& mater
 }
 }  // namespace
 
-TEST_CASE("cook validation reports a wrong scale and implausible PBR values (P4-9)") {
+TEST_CASE("cook validation reports a wrong scale and implausible PBR values") {
     const fs::path dir = fs::temp_directory_path() / "nova-asset-tests-bad";
     fs::remove_all(dir);
     const fs::path source = writeTriangle(

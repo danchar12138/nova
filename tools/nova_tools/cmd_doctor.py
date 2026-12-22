@@ -1,7 +1,6 @@
-"""nova doctor: environment and hardware self-check (PLAN sections 2 and 8.1).
+"""nova doctor: environment and hardware self-check.
 
-Reports OS, toolchain versions against the minimums in PLAN section 2.4, every GPU adapter with the D3D12 capabilities of
-PLAN section 2.2 (required and optional), HDR displays, storage type and the state of vendor SDK downloads.
+Reports OS, required toolchain versions, required and optional GPU features, HDR displays, storage type and the state of vendor SDK downloads.
 Exit code 4 when a required item is missing on the primary adapter or in the toolchain.
 """
 import json
@@ -141,7 +140,7 @@ def upscaling_info(primary):
     creates a headless device through Streamline. FSR 3.1 runs on any adapter that meets the engine requirements."""
     exe = exe_path(REPO)
     info = {"fsr": {"supported": bool(primary and primary["meets_requirements"]),
-                    "note": "FSR 3.1 super resolution; frame generation is not used (ADR 0008)"}}
+                    "note": "FSR 3.1 super resolution; frame generation is not used "}}
     if not exe.exists():
         info["streamline"] = {"streamline": False, "reason": "the engine is not built (run nova build), Streamline was not probed"}
         return info

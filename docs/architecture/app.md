@@ -1,10 +1,10 @@
 # app：`nova run` 与主循环
 
-层级 5，依赖 core、platform、rhi。入口在 `engine/app/src/main.cpp`，可执行文件 `nova.exe`。
+模块依赖与层级以 `engine/modules.json` 和 CMake 为准。入口在 `engine/app/src/main.cpp`，可执行文件 `nova.exe`。
 
 ## 命令行
 
-`nova.exe version` 和 `nova.exe run <项目目录> key=value ...`。Python 的 `nova run [--config X] <项目> ...` 只是转发到 `build/<配置>/bin/nova.exe`。退出码和摘要规则见 PLAN §8.2：stdout 的最后一行永远是一行 JSON。
+`nova.exe version` 和 `nova.exe run <项目目录> key=value ...`。Python 的 `nova run [--config X] <项目> ...` 只是转发到 `build/<配置>/bin/nova.exe`。stdout 的最后一行是一行 JSON 摘要，退出码见 `tools/nova.py`。
 
 | 选项 | 含义 |
 |---|---|
@@ -31,7 +31,7 @@
 
 - **游戏线程**：处理窗口事件，产出 `FramePacket`（帧号、清屏色、是否截图），放入 `PacketQueue`（1 帧容量，满了就阻塞，即 1 帧领先）。
 - **渲染线程**：消费 packet，录制并提交命令，呈现，读回截图。最多 2 帧在飞，用围栏同步；NVRHI 定时查询给出每帧 GPU 时间。
-- 脚本：P2 起游戏线程每帧运行 `script::Host::tick`（TS 回调），脚本录制的 GPU 命令随 `FramePacket.commands` 交给渲染线程，在清屏之后、拷贝到交换链之前执行；渲染线程等 `frame-2` 的围栏后调用 `Gpu::frameCompleted`。
+- 脚本：游戏线程每帧运行 `script::Host::tick`（TS 回调），脚本录制的 GPU 命令随 `FramePacket.commands` 交给渲染线程，在清屏之后、拷贝到交换链之前执行；渲染线程等 `frame-2` 的围栏后调用 `Gpu::frameCompleted`。
 - 退出：先关闭脚本宿主，再关闭渲染器，最后 `Gpu` 和设备；游戏线程关闭队列，渲染线程排空后 join，随后设备 `shutdown()` 审计，最后输出摘要。
 
 ## 摘要字段

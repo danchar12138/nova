@@ -1,4 +1,4 @@
-// Traced strand hair for the rasterizer and the hybrid renderer (ADR 0029, round 4): the resolve pass shades every hair pixel with the same first vertex as the path
+// Traced strand hair for the rasterizer and the hybrid renderer : the resolve pass shades every hair pixel with the same first vertex as the path
 // tracer (a sample of the fibre BSDF followed by a path of at least 8 bounces, nova/ptcore ptHairSample) and accumulates the result over frames itself, with the motion vectors,
 // instead of handing the noisy sample to the denoiser (which smears the strand structure away). The accumulation lives in one texture of twice the render width: the
 // frame's two halves swap every frame (the pass reads the other half through the motion vector).

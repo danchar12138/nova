@@ -1,4 +1,4 @@
-// nova/vtex: sampling of virtual textures (Q9, ADR 0032, lib/nova/render/vtex.ts).
+// nova/vtex: sampling of virtual textures .
 //
 // A material texture slot holds 0xC0000000 | id instead of an srv index when the texture is virtual, and the matching `sampler` word holds the
 // heap index of the virtual texture table (a ByteAddressBuffer). Pages of 128 x 128 texels (with an 8 texel border) of all virtual textures

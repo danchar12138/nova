@@ -1,4 +1,4 @@
-// Debug and observation API (PLAN sections 8.3 and 12.6): registered parameters, a scene registry for ctl scene.*,
+// Debug and observation API: registered parameters, a scene registry for ctl scene.*,
 // state hashes for determinism checks, and the dispatcher behind `nova ctl`.
 //
 //   import { param, debugScene, registerState } from "nova";
@@ -153,7 +153,7 @@ export interface DebugObject {
 
 const roots = new Set<DebugObject>();
 
-/** Registry of observable objects. P4 replaces the manual registration with the real scene graph. */
+/** Registry of observable objects. Objects are explicitly registered and removed by their owner. */
 export const debugScene = {
     /** Adds a root object. @returns a function that removes it. */
     register(object: DebugObject): () => void {

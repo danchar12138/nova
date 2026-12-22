@@ -1,11 +1,14 @@
 #pragma once
 
-// Persistent cache of compiled Slang programs (PLAN P14, "PSO cache workflow"). A program is the DXIL of its entry points plus the parameter block layout;
-// the key names the shader file, entry points and defines. Three uses:
-//   - during development the cache lives in <project>/.nova/shadercache and saves the Slang compile on every start (entries are validated against the content
+// Persistent cache of compiled Slang programs. A program is the DXIL of its entry points plus the parameter block
+// layout; the key names the shader file, entry points and defines. Three uses:
+//   - during development the cache lives in <project>/.nova/shadercache and saves the Slang compile on every start
+//   (entries are validated against the content
 //     of the source files they were built from, so edits recompile);
-//   - the recording run of `nova package` fills a cache directory and a pipeline manifest (every pipeline the game created);
-//   - a packaged game reads both from its archive (`shadercache/` entries): no Slang compiler is loaded and no shader source exists on disk.
+//   - the recording run of `nova package` fills a cache directory and a pipeline manifest (every pipeline the game
+//   created);
+//   - a packaged game reads both from its archive (`shadercache/` entries): no Slang compiler is loaded and no shader
+//   source exists on disk.
 
 #include <filesystem>
 #include <mutex>

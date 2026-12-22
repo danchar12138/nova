@@ -1,4 +1,4 @@
-// Physically based sky and aerial perspective (PLAN 12.10, P7), after Hillaire 2020, "A Scalable and Production Ready Sky and Atmosphere
+// Physically based sky and aerial perspective, after Hillaire 2020, "A Scalable and Production Ready Sky and Atmosphere
 // Rendering Technique": transmittance and multiple scattering LUTs (rebuilt when the settings change), a sky view LUT and an aerial perspective
 // froxel volume (rebuilt every frame for the current camera and sun), Rayleigh + Mie + ozone. `renderer.atmosphere = new Atmosphere()` draws the
 // sky where nothing is drawn, applies aerial perspective to the opaque scene in `renderer.effects`, and renders the sky into the environment map
@@ -12,7 +12,7 @@ import type { DirectionalLight } from "../scene/light";
 import type { EnvironmentCache, EnvironmentGpu } from "./environment";
 import { PostEffect, type PostContext } from "./post";
 
-const DATA_FLOATS = 48;
+const DATA_FLOATS = 40;
 const TRANSMITTANCE_SIZE: [number, number] = [256, 64];
 const MULTISCATTER_SIZE = 32;
 const SKYVIEW_SIZE: [number, number] = [192, 108];
@@ -44,22 +44,6 @@ export interface TimeOfDayOptions {
     northAngle?: number;
 }
 
-/**
- * Moonlight of an {@link Atmosphere} (`atmosphere.moon = {...}`).
- *
- * @example
- * atmosphere.moonDirection = new Vector3(-0.4, 0.6, 0.3).normalize();
- * atmosphere.moon = { intensity: 0.03, color: [0.7, 0.8, 1], phase: 0.5 };   // full moon, bluish light
- */
-export interface MoonLightOptions {
-    /** Illuminance of the full moon high in the sky, scene units (the sun at noon is about 3.6; physically the moon is ~1e-5 of that, a night-scale value is kept visible for exposure compensation). Default 0.03. */
-    intensity?: number;
-    /** Color of the moonlight, linear RGB (only the hue matters: it is normalized). Default (0.75, 0.85, 1). */
-    color?: [number, number, number];
-    /** Phase as a fraction of the lunar cycle: 0 = new moon, 0.5 = full moon, 1 = new moon again. Scales the light and the disc by the lit fraction. Default 0.5. */
-    phase?: number;
-}
-
 /** What the renderer gives the atmosphere for drawing the sky. */
 export interface SkyInputs {
     /** HDR scene color (rgba16float, Storage) the sky is written into where depth is 0. */
@@ -75,21 +59,11 @@ export interface SkyInputs {
 }
 
 /**
- * Physically based atmosphere: sky, sun disc, stars, moon, aerial perspective and sky lighting. Assign it with `renderer.atmosphere = atmosphere`.
+ * Physically based atmosphere: solar scattering, sun disc, aerial perspective and sky lighting. Assign it with `renderer.atmosphere = atmosphere`.
  * Radiance is in the engine's scene units (diffuse white lit by an illuminance of E has radiance E / pi, before exposure). Lengths of the atmosphere are in kilometers, the scene is in meters.
  *
- * Set the sun with {@link setTimeOfDay}, {@link setSunElevation} or {@link sunDirection}; tie a scene light to it with {@link sun}:
- *
- * @example
- * const atmosphere = new Atmosphere();
- * const sun = new DirectionalLight(0xffffff, 3);
- * scene.add(sun);
- * atmosphere.sun = sun;            // the light follows the sun position and takes its color from the atmosphere
- * renderer.atmosphere = atmosphere;
- * renderer.setAnimationLoop((t) => {
- *     atmosphere.setTimeOfDay(6 + (t / 1000) % 12);   // hours, sunrise to sunset
- *     renderer.render(scene, camera);
- * });
+ * Project specifies solar direction and radiance. Assign with renderer.atmosphere.
+ * @example renderer.atmosphere = new Atmosphere();
  */
 export class Atmosphere {
     /** Whether the sky, aerial perspective and sky lighting are active. */
@@ -106,22 +80,8 @@ export class Atmosphere {
     sun: DirectionalLight | null = null;
     /** Distance of the following light from its target, meters. */
     sunLightDistance = 100;
-    /** Direction toward the moon (unit vector) or null for no moon. The disc is drawn from it; the moonlight needs {@link moon} as well. */
-    moonDirection: Vector3 | null = null;
-    /** Radiance of the moon disc, scene units (before exposure). */
-    moonRadiance = 0.35;
-    /** Angular diameter of the moon disc in radians. */
-    moonAngularDiameter = 0.0093;
-    /**
-     * Moonlight (off when null, the default): when set, the light linked with {@link sun} turns to {@link moonDirection} and takes the moon's
-     * color and illuminance while the sun is below the horizon and the moon above it, so the key light (with its shadows) follows whichever
-     * of the two is brighter. Needs `sun` and `moonDirection`. See {@link MoonLightOptions}.
-     */
-    moon: MoonLightOptions | null = null;
-    /** Radiance of the brightest stars, scene units (0 = no stars). Stars only show when the sun is well below the horizon. */
-    starBrightness = 0.3;
-    /** Radiance of the night sky glow, linear RGB, scene units. */
-    nightSky: [number, number, number] = [0.0006, 0.0009, 0.002];
+    /** External boundary radiance, linear RGB scene units. Zero by default. */
+    nightSky: [number, number, number] = [0, 0, 0];
 
     /** Radius of the planet, kilometers. */
     planetRadius = 6360;
@@ -235,62 +195,6 @@ export class Atmosphere {
         return [this.sunIntensity * t[0] * fade, this.sunIntensity * t[1] * fade, this.sunIntensity * t[2] * fade];
     }
 
-    /** Fraction of the moon's disc that is lit for a phase (0 = new, 0.5 = full, 1 = new again). */
-    private moonLitFraction(): number {
-        return 0.5 - 0.5 * Math.cos(2 * Math.PI * (this.moon?.phase ?? 0.5));
-    }
-
-    /**
-     * Illuminance of the moonlight on the ground (linear RGB, scene units); zero while {@link moon} is null, without a {@link moonDirection},
-     * with the moon below the horizon (it fades in over its first 9 degrees of elevation, where the air still dims it) and with the sun up (it
-     * fades in as the sun goes from the horizon to 6 degrees below it). Scaled by the lit fraction of the phase.
-     *
-     * @example
-     * atmosphere.moon = { intensity: 0.03 };
-     * const [r, g, b] = atmosphere.moonColor();
-     */
-    moonColor(): [number, number, number] {
-        const moon = this.moon, dir = this.moonDirection;
-        if (!moon || !dir) return [0, 0, 0];
-        const smooth = (x: number): number => { const t = Math.min(1, Math.max(0, x)); return t * t * (3 - 2 * t); };
-        const night = smooth(-this.sunDirection.y / Math.sin(6 * DEG));
-        const up = smooth(dir.y / Math.sin(9 * DEG));
-        const e = (moon.intensity ?? 0.03) * this.moonLitFraction() * night * up;
-        const hue = moon.color ?? [0.75, 0.85, 1];
-        const h = Math.max(hue[0], hue[1], hue[2], 1e-6);
-        return [e * hue[0] / h, e * hue[1] / h, e * hue[2] / h];
-    }
-
-    /**
-     * An exposure multiplier for `renderer.toneMappingExposure` that follows the daylight: 1 at noon, rising as the sun sets so the dusk stays
-     * visible (the way eyes and cameras adapt) but not fully, so night still looks dark. A smooth function of the sun elevation only (the
-     * measured fall of the horizontal illuminance from full sun to night), so a day/night cycle has no adaptation lag and no flicker; use it
-     * instead of `autoExposure` when the result must be deterministic.
-     *
-     * @param compensation Fraction of the light loss (in orders of magnitude) the exposure makes up: 0 keeps the exposure at 1, 1 keeps
-     *   the image equally bright all day. Default 0.75.
-     * @param maxExposure Largest multiplier. Default 48.
-     *
-     * @example
-     * renderer.toneMappingExposure = atmosphere.suggestedExposure();   // every frame, after moving the sun
-     */
-    suggestedExposure(compensation = 0.75, maxExposure = 48): number {
-        // Horizontal illuminance relative to the sun high in the sky (log10), after the CIE / Schlyter measurements of the sky by sun elevation.
-        const table: ReadonlyArray<readonly [number, number]> = [
-            [-18, -8], [-12, -6.9], [-9, -5.7], [-6, -4.5], [-3, -3.3], [0, -2.4], [3, -1.7], [6, -1.2], [10, -0.8], [20, -0.35], [35, -0.1], [60, 0], [90, 0],
-        ];
-        const e = this.sunElevation;
-        let log = table[0]![1];
-        if (e >= table[table.length - 1]![0]) log = 0;
-        else if (e > table[0]![0]) {
-            let i = 1;
-            while (table[i]![0] < e) i++;
-            const [e0, l0] = table[i - 1]!, [e1, l1] = table[i]!;
-            log = l0 + ((l1 - l0) * (e - e0)) / (e1 - e0);
-        }
-        return Math.min(maxExposure, Math.pow(10, -log * compensation));
-    }
-
     /**
      * Points a directional light at the sun and sets its color and intensity to the sunlight the ground receives ({@link sunColor}); the light's
      * `color` is the normalized hue and `intensity` the illuminance. Done every frame automatically for {@link sun}.
@@ -300,14 +204,7 @@ export class Atmosphere {
      */
     applyTo(light: DirectionalLight, distance = this.sunLightDistance, altitude = 0): void {
         const target = light.target.getWorldPosition(new Vector3());
-        let c = this.sunColor(altitude);
-        let direction = this.sunDirection;
-        // With moonlight enabled the key light switches to the moon once the moon is the brighter of the two (night).
-        const moonLight = this.moonColor();
-        if (Math.max(moonLight[0], moonLight[1], moonLight[2]) > Math.max(c[0], c[1], c[2])) {
-            c = moonLight;
-            direction = this.moonDirection!;
-        }
+        const c = this.sunColor(altitude), direction = this.sunDirection;
         light.position.copy(target).addScaledVector(direction, distance);
         const m = Math.max(c[0], c[1], c[2]);
         if (m > 1e-6) light.color.setRGB(c[0] / m, c[1] / m, c[2] / m); else light.color.setRGB(1, 1, 1);
@@ -379,21 +276,16 @@ export class Atmosphere {
         const s = this.sunDirection;
         f.set([s.x, s.y, s.z, Math.cos(this.sunAngularDiameter / 2)], 24);
         f.set([this.sunIntensity, this.sunIntensity, this.sunIntensity, this.sunDiscLimit], 28);
-        const m = this.moonDirection;
-        if (m) f.set([m.x, m.y, m.z, Math.cos(this.moonAngularDiameter / 2)], 32); else f.set([0, 1, 0, 2], 32);
-        const disc = this.moon ? Math.max(0.02, this.moonLitFraction()) * this.moonRadiance : this.moonRadiance;   // the phase dims the disc with moonlight on
-        f.set([disc, disc, disc, this.starBrightness], 36);
-        f.set([this.nightSky[0], this.nightSky[1], this.nightSky[2], 0.001 * this.aerialScale], 40);
-        f[44] = 2 * Math.sin(this.sunAngularDiameter / 4) ** 2;  // 1 - cos(radius), without cancellation for a small disc
+        f.set([this.nightSky[0], this.nightSky[1], this.nightSky[2], 0.001 * this.aerialScale], 32);
+        f[36] = 2 * Math.sin(this.sunAngularDiameter / 4) ** 2;  // 1 - cos(radius), without cancellation for a small disc
         this.data.write(f);
     }
 
     /** @internal Upload the same medium without allocating realtime sky or aerial LUTs. */
     packReference(): ReferenceAtmosphereInputs {
         const fail = (message: string): never => { throw new NovaError("NV-RENDER-0001", `reference atmosphere: ${message}`); };
-        if (this.moonDirection || this.moon) fail("moon emission/transport is not yet supported");
         if (this.planetRadius <= 0 || this.atmosphereHeight <= 0 || this.rayleighScaleHeight <= 0 || this.mieScaleHeight <= 0 ||
-            this.rayleigh < 0 || this.turbidity < 0 || this.ozone < 0 || this.sunIntensity < 0 || this.starBrightness < 0 ||
+            this.rayleigh < 0 || this.turbidity < 0 || this.ozone < 0 || this.sunIntensity < 0 ||
             this.groundAlbedo.some((v) => v < 0 || v > 1) || this.nightSky.some((v) => v < 0) ||
             Math.abs(this.mieAnisotropy) > 0.99 || this.sunAngularDiameter < 1e-4 || this.sunAngularDiameter > Math.PI ||
             Math.abs(this.sunDirection.lengthSq() - 1) > 1e-5) {

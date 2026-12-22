@@ -1,4 +1,4 @@
-"""nova bench <project> [runs=3] [frames=300] [key=value ...]: frame time distribution, pass times and VRAM (PLAN section 8.1).
+"""nova bench <project> [runs=3] [frames=300] [key=value ...]: frame time distribution, pass times and VRAM.
 
 Each run is a headless, uncapped run of `frames` frames (the first 8 are warm-up and not counted). The result is the
 median over the runs; every result is appended to <project>/.nova/bench/history.jsonl. Extra key=value arguments are

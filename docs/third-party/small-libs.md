@@ -33,7 +33,7 @@
 **参数**：CMake `BUILD_SHARED_LIBS` OFF、`BUILD_STATIC_LIBS` ON、`BUILD_AGENT` OFF、`EFSW_INSTALL` OFF。`host.cpp` 的 `config.watch`（运行选项 `hot=0|1`，默认开）决定是否监视；忽略路径含 `/.nova/`、`/.git/`、`/node_modules/`；`.ts/.tsx/.js/.mjs/.json` 触发脚本重载，`.slang/.slangh/.hlsl` 触发着色器重载；15 ms 静默后才处理（编辑器常写两次）。
 **API**：`addWatch(directory, listener, recursive[, options])`、`removeWatch`、`watch()`、`FileWatchListener::handleFileAction(watchid, dir, filename, action, oldFilename)`、`Actions::{Add=1,Delete=2,Modified=3,Moved=4}`（`efsw.hpp`）。nova 没传 `WatcherOption`，`followSymlinks` 保持默认关闭。
 **常见现象**：
-- 游戏每次存档都重新加载脚本：存档写进了被监视的项目目录里的 `.json`（pitfalls 第 91 条）；用 `.nova/saves/…` 或 `hot=0`。
+- 游戏每次存档都重新加载脚本：存档写进了被监视的项目目录里的 `.json`（pitfalls）；用 `.nova/saves/…` 或 `hot=0`。
 - 保存一次文件触发多次事件：编辑器常写两次（`host.cpp` 注释），所以有 15 ms 去抖。
 - `watch()` 返回 false：目录不存在或不可监视，宿主不报错、只是没有热重载；未验证网络盘/映射盘的行为。
 - 打包版本没有热重载：`run.cpp` 里 `hc.watch = options.hotReload && !options.packaged`，打包运行不监视。
@@ -75,7 +75,7 @@
 **常见现象**：
 - 想只跑一个用例：`nova_tests.exe -tc=<名字片段>`；`nova test --filter` 是给 TS 测试用的，不传给 doctest。
 - GPU 相关测试在 `gpu_tests.cpp`（链接 `nova_gpu`）；并发使用 GPU 曾导致运行崩溃，别与别的 GPU 任务同时跑；没有 GPU 的机器上的结果：未验证。
-- ASan 下泄漏检测不可用（`ASAN_OPTIONS=detect_leaks=0`，pitfalls 第 93 条）。
+- ASan 下泄漏检测不可用（`ASAN_OPTIONS=detect_leaks=0`，pitfalls）。
 - 新测试文件没被编译：要把它加进 `tests/CMakeLists.txt` 的 `add_executable` 列表。
 **版本事实**：`CHANGELOG.md` 首条是 v2.5.0（2026-03-26），而头文件版本宏是 2.5.3：以头文件宏为准。**升级**：重编 `nova_tests` 并全部通过（含 Asan 构建）；更新 VERSIONS.md 与 marker。
 
@@ -85,16 +85,15 @@
 | 项 | 内容 |
 |---|---|
 | 版本 | 提交 d3ab02a4425eb167d8a4021b382a2bafc6e6c838（`FLIP.h`，LDR-FLIP） |
-| 锁定位置 | 复制进 `third_party/flip/FLIP.h`（不是子模块，ADR 0006）；VERSIONS.md "NVIDIA FLIP" 行 |
-| 本文依据 | `third_party/flip/FLIP.h` 文件头、`tools/flip/main.cpp`、`tools/flip/CMakeLists.txt`、`tools/nova_tools/cmd_test.py`、`tools/nova_tools/engine_run.py`、`docs/decisions/0006-ctl-time-and-golden-design.md` |
+| 锁定位置 | 复制进 `third_party/flip/FLIP.h`；VERSIONS.md "NVIDIA FLIP" 行 |
 | 许可 | BSD-3-Clause（`third_party/flip/LICENSE`） |
 | 引擎里的位置 | `tools/flip/main.cpp` → `nova_flip.exe`（`build/<配置>/bin/`）；`nova test <项目> --golden` 经 `flip_compare` 调用；不随包发布 |
 
 **做什么**：比较渲染结果和参考 PNG，平均 FLIP 超限则 `nova test <项目> --golden` 退出码 2。**接法**：`nova_flip <reference.png> <test.png> [heatmap.png] [--ref-scale N]`，两图都是 sRGB，转线性后做 LDR-FLIP，最后一行 JSON：`{"result":"ok","mean":…,"max":…,"width":…,"height":…}`；尺寸不同报错；`--ref-scale N` 把 N 倍超采样的参考图在线性光下盒式降采样后再比较。
-**参数**：项目 `nova.json` 的 `golden: {"frame": 30, "flip_max": 0.01}`，参考图 `<项目>/golden/default.png`；`variants`（如 `fsr`）有各自的 `args` 和 `flip_max`；`--update-golden` 重写参考图。观看条件用 FLIP 默认值（0.7 m、3840 px、0.7 m 宽，约 67 PPD，ADR 0006）。**API**：`FLIP::image<color3>`、`color3::sRGBToLinearRGB`（`FLIP.h`）。
+**参数**：项目 `nova.json` 的 `golden: {"frame": 30, "flip_max": 0.01}`，参考图 `<项目>/golden/default.png`；`variants`（如 `fsr`）有各自的 `args` 和 `flip_max`；`--update-golden` 重写参考图。观看条件用 FLIP 默认值。**API**：`FLIP::image<color3>`、`color3::sRGBToLinearRGB`（`FLIP.h`）。
 **常见现象**：
-- 静态画面相邻帧就有 FLIP 0.01：着色器里的逐帧抖动噪声（pitfalls 第 28 条），噪声必须固定。
-- 混合模式黄金图要留容差（FLIP 0.09）：ReSTIR 的结果不逐像素确定（pitfalls 第 58 条）。
-- 换驱动或显卡后黄金图失败：参考图只在同一台机器和驱动上比较（ADR 0006 第 6 条）；非 NVIDIA 硬件验证未做。
+- 静态画面相邻帧就有 FLIP 0.01：着色器里的逐帧抖动噪声（pitfalls），噪声必须固定。
+- 混合模式黄金图要留容差（FLIP 0.09）：ReSTIR 的结果不逐像素确定（pitfalls）。
+- 换驱动或显卡后黄金图失败：参考图只在同一台机器和驱动上比较；非 NVIDIA 硬件验证未做。
 - 报 "image sizes differ"：窗口/渲染分辨率与参考图不一致；`--ref-scale` 只用于超采样参考。
 **版本事实**：单头文件，没有发布标签，靠提交哈希锁定；只用 LDR 路径，HDR-FLIP 未接入。**升级**：替换 `FLIP.h` 后所有黄金图的 FLIP 数值可能变化，要用旧参考图重跑 `nova test <项目> --golden` 并复核阈值；更新 VERSIONS.md 与 marker。

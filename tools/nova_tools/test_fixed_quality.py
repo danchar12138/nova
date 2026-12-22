@@ -89,9 +89,42 @@ class FixedQuality(unittest.TestCase):
             cmd_review.analyse(project, review, {}, {}, {"scene": {"meshes": 1}}, [], {}, 20)
             ids = {f.id for f in review.findings}
             self.assertFalse(ids.intersection({"NR-Q001", "NR-Q002", "NR-Q003", "NR-Q004"}))
-            self.assertTrue({"NR-V001", "NR-V004"}.issubset(ids))
-            self.assertTrue(all(f.severity == "info" for f in review.findings if f.id in ("NR-V001", "NR-V004")))
+            self.assertFalse(ids.intersection({"NR-V001", "NR-V002", "NR-V003", "NR-V004", "NR-X003", "NR-X004"}))
 
     def test_bench_invalid_counts_never_start(self):
         for arg in ("runs=0", "frames=-1", "frames=abc"):
             self.bench([], 5, "runs=1", arg)
+
+    def test_source_patterns_do_not_invent_resource_or_design_defects(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder)
+            (project / "src").mkdir()
+            (project / "src/main.ts").write_text(
+                'onFrame(() => { const m = new Mesh(g, material); m.dispose(); Math.random(); });'
+                'for (let i = 0; i < 1000; i++) { const m = new Mesh(g, material); }',
+                encoding="utf-8")
+            review = cmd_review.Review()
+            cmd_review.static_scan(project, review, {"render": {"mode": "pt", "ptBounces": 5}})
+            self.assertEqual(review.findings, [])
+            self.assertEqual(review.metrics["source_files"], 1)
+            self.assertEqual(review.metrics["declared_render"], {"mode": "pt", "ptBounces": 5})
+            self.assertNotIn("texture_files_mb", review.metrics)
+            self.assertEqual(review.metrics["image_files"], [])
+
+    def test_image_inventory_does_not_invent_gpu_residency(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder)
+            (project / "texture.png").write_bytes(b"image")
+            (project / ".nova").mkdir()
+            (project / ".nova/cache.png").write_bytes(b"cache")
+            review = cmd_review.Review()
+            with patch.object(cmd_review, "image_size", return_value=(8192, 4096)):
+                cmd_review.static_scan(project, review, {})
+            self.assertEqual(review.metrics["image_files"], [{"path": "texture.png", "width": 8192, "height": 4096}])
+            self.assertEqual(review.findings, [])
+
+    def test_review_keeps_driver_warnings(self):
+        review = cmd_review.Review()
+        with patch.object(cmd_review, "parse_log", return_value=[("warn", "NV-UPSCALE-0002", "already created", 1)]):
+            cmd_review.analyse(Path("."), review, {}, {}, None, [], {}, 24)
+        self.assertEqual([(f.id, f.severity) for f in review.findings], [("NR-V012", "warn")])

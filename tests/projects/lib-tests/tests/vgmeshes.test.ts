@@ -24,7 +24,7 @@ describe("VirtualGeometry.bakeMeshes", () => {
         again.dispose();
     });
 
-    it("ray proxies take a finer level for the near instance than for the far one, and the reference gets the full mesh (ADR 0031)", () => {
+    it("ray proxies take a finer level for the near instance than for the far one, and the reference gets the full mesh ", () => {
         const sphere = new SphereGeometry(1, 96, 64);
         const geo = VirtualGeometry.bakeMeshes(".nova/vg/test-meshes.nvg", [sphere], { threads: 2 });
         const mesh = new VirtualMesh(geo, 0, new MeshStandardMaterial(), 2);

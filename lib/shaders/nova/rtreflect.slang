@@ -34,14 +34,14 @@ bool chainOffPossible()
 #endif
 }
 
-/// The chain of ADR 0030: radiance arriving along the ray (origin, dir) with the weight `throughput` already applied, through smooth surfaces. A hit shades with
+/// The chain of : radiance arriving along the ray (origin, dir) with the weight `throughput` already applied, through smooth surfaces. A hit shades with
 /// its emission, direct light and diffuse indirect light (radiance cache), and where the hit is smooth (roughness <= 0.5) and `maxSegments` allows, the ray
 /// goes on with one GGX sample of the hit's specular lobe weighted by its directional albedo: mirror on mirror, a chrome ball standing on a metal floor.
 /// A rough hit or the last segment's hit instead reflects what the cache knows of its surroundings (specular albedo times the cached radiance). A glass hit
 /// hands the rest of the ray to the path tracer. `blur` is the roughness of the sky lookup so far. `travelled`: the length of the finite segments.
 /// `importance` (0..1) is how much of the chain's radiance reaches the pixel (the receiving surface's reflectance): a chain only goes on while
 /// importance * throughput is worth a ray, so a dielectric floor that reflects 4 % of a mirror image does not pay for the mirror's own reflections.
-/// `EnvData.reflectBounces` = 0 turns the chain off (the single hit shaded from the cache only: the behaviour before ADR 0030).
+/// `EnvData.reflectBounces` = 0 turns the chain off .
 float3 traceSpecularChain(RtScene sc, float3 origin, float3 dir, float3 throughput, float importance, uint maxSegments, float blur, inout Rng rng, FrameData f,
                           DdgiData dd, RcView rc, Texture2D<float4> dfg, SamplerState samp, out float travelled)
 {
@@ -221,7 +221,7 @@ float4 traceDiffuseGiSample(RtScene sc, float3 position, float3 geometricNormal,
             radiance = hitRadianceRcBsdf(sc, h, dir, f, dd, rc, rng, hb, hitIndirect);
             float3 specWeight = hb.specAlbedo + hb.fmsEms;
             float3 next, nextOrigin;
-            // A metal or mirror hit sends its light out through the specular lobe: the diffuse bounce sees what that lobe reflects (ADR 0030).
+            // A metal or mirror hit sends its light out through the specular lobe: the diffuse bounce sees what that lobe reflects .
             if (!h.unlit && bsdfIsMetalLike(hb) && sampleSpecularDirection(h, dir, rng, next, nextOrigin))
             {
                 float travelledGi;

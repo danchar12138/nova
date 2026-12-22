@@ -1,4 +1,4 @@
-// Cameras. The projection is nova's: infinite far plane, reverse Z (PLAN 4.5). `far` exists for Three.js compatibility
+// Cameras. The projection is nova's: infinite far plane, reverse Z. `far` exists for Three.js compatibility
 // and only limits culling.
 import { Matrix4, Vector3 } from "../math";
 import { Object3D } from "./object3d";

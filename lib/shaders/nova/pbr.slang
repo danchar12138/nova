@@ -1,7 +1,7 @@
 // nova/pbr: the OpenPBR BSDF used by every render mode: Lambert diffuse (with a subsurface wrap), GGX specular (height-correlated Smith, isotropic or
 // anisotropic, optionally with thin film interference), a clear coat on top, a fuzz (sheen) layer on top of that, multiple-scattering energy
 // compensation from a precomputed DFG table, and a hair model (shading model 2). The path tracers add transmission and the random walk subsurface
-// scattering on top (nova/ptcore). All quantities are linear, units follow PLAN 4.5 (lux, candela, nit).
+// scattering on top (nova/ptcore). All quantities are linear, photometric units are lux, candela and nit.
 import nova.common;
 
 static const float kPi = 3.14159265358979;
@@ -627,7 +627,7 @@ float3 hairEval(HairSetup hs, float3 l)
 }
 
 /// The sun's share of the multiple scattering of a head of hair (the part of the hair model that the rasterizer and the hybrid mode do not trace): color
-/// `baseColor ^ kHairSunMsPow` (more passes through the fibres saturate it), weight `kHairSunMsScale`. Fitted against the 8 bounce reference (ADR 0029, round 3).
+/// `baseColor ^ kHairSunMsPow` (more passes through the fibres saturate it), weight `kHairSunMsScale`. Fitted against the 8 bounce reference .
 static const float kHairSunMsPow = 0.6;
 static const float kHairSunMsScale = 0.7;
 void evalHairLobes(BsdfInputs b, float3 l, out float3 diffuse, out float3 specular)

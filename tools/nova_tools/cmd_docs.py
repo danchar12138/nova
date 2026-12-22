@@ -1,13 +1,13 @@
 """Generate error and API indices."""
 import re
 
+from .ts_exports import exported_declarations
 from .common import EXIT_OK, REPO, summary
 
 ERROR_DEF = REPO / "engine" / "core" / "include" / "nova" / "core" / "error_codes.def"
 ERRORS_MD = REPO / "docs" / "errors.md"
 API_INDEX_MD = REPO / "docs" / "api" / "index.md"
 ENTRY_RE = re.compile(r'^NOVA_ERROR\((\w+),\s*(\d+),\s*"((?:[^"\\]|\\.)*)",\s*"((?:[^"\\]|\\.)*)"\)\s*$', re.MULTILINE)
-EXPORT_RE = re.compile(r"^export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(function|class|const|interface|type|enum)\s+(\w+)", re.MULTILINE)
 
 
 def render_errors_md(root=REPO):
@@ -41,28 +41,8 @@ def first_sentence(text, limit=150):
 
 
 def module_exports(path):
-    """[(kind, name, first JSDoc sentence)] of the declarations exported by one .ts file, in source order, with function overloads grouped."""
-    text = path.read_text(encoding="utf-8")
-    found = []
-    functions = {}
-    for match in EXPORT_RE.finditer(text):
-        before = text[: match.start()].rstrip()
-        doc = ""
-        if before.endswith("*/"):
-            start = before.rfind("/**")
-            if start >= 0:
-                doc = first_sentence(before[start + 3 : -2])
-        kind, name = match.group(1), match.group(2)
-        if kind == "function" and name in functions:
-            index = functions[name]
-            if not found[index][3] and doc:
-                position, old_kind, old_name, _ = found[index]
-                found[index] = (position, old_kind, old_name, doc)
-            continue
-        if kind == "function":
-            functions[name] = len(found)
-        found.append((match.start(), kind, name, doc))
-    return [(kind, name, doc) for _, kind, name, doc in found]
+    """Declaration entries; overloads grouped, each variable included, own JSDoc only."""
+    return [(r["kind"], r["name"], first_sentence(r["doc"])) for r in exported_declarations([path])[path.resolve()]]
 
 
 def render_api_index(root=REPO):
@@ -72,19 +52,23 @@ def render_api_index(root=REPO):
            "> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from \"nova\"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。"
            "下表只列声明所在的文件和 JSDoc 的第一句。参数、单位与限制见对应源码。", ""]
     count = 0
+    paths = [p for p in lib.rglob("*.ts") if not p.name.endswith(".d.ts")]
+    inventory = exported_declarations(paths)
     for path in sorted(lib.rglob("*.ts"), key=lambda p: p.relative_to(lib).as_posix()):
         rel = path.relative_to(lib).as_posix()
         if path.name.endswith(".d.ts") or "tests" in path.relative_to(lib).parts:
             continue
-        items = module_exports(path)
+        items = [(r["kind"], r["name"], first_sentence(r["doc"])) for r in inventory[path.resolve()]]
         if not items:
             continue
-        out += [f"## `{rel}`", "", "| 名字 | 种类 | 说明 |", "|---|---|---|"]
+        module = "nova/" + (rel[:-9] if rel.endswith("/index.ts") else rel[:-3])
+        if rel == "index.ts": module = "nova"
+        out += [f"## `{module}`", f"\n声明位于 `lib/nova/{rel}`。", "", "| 名字 | 种类 | 说明 |", "|---|---|---|"]
         for kind, name, doc in items:
             out.append(f"| `{name}` | {kind} | {doc} |")
             count += 1
         out.append("")
-    out[2] += f" 共 {count} 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。"
+    out[2] += f" 共 {count} 个有名顶层导出声明，重载合并、多变量逐个计数。成员方法见类定义，重导出与别名见各模块源码。本索引不声称导出均可从根模块导入。"
     return "\n".join(out) + "\n"
 
 

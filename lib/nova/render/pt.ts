@@ -1,4 +1,4 @@
-// Real-time path tracer settings and the static accumulation (PLAN 12.13 P10). `renderer.mode = "pt"`: the hybrid pipeline (visibility buffer,
+// Real-time path tracer settings and the static accumulation. `renderer.mode = "pt"`: the hybrid pipeline (visibility buffer,
 // ReSTIR DI for the light cloud, a denoiser) with multi bounce paths in place of the one bounce of diffuse GI and of the mirror reflections. The
 // path code is lib/shaders/nova/ptcore.slang, the same the reference path tracer runs. While the view stands still the noisy frames are summed up and,
 // once `accumulateAfter` of them are there, their average replaces the denoised image: the picture converges to the reference.

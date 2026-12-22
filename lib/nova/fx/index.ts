@@ -1,4 +1,4 @@
-// Environment and effects (P12): particles, clouds, weather, ocean, terrain, vegetation, volumes, destruction.
+// Environment and effects: particles, clouds, weather, ocean, terrain, vegetation, volumes, destruction.
 export { ParticleSystem, type ParticleOptions } from "./particles";
 export { RibbonTrails, RibbonTrail, type TrailOptions } from "./trails";
 export { VolumetricClouds } from "./clouds";

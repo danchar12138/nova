@@ -69,7 +69,7 @@ void genH0(uint3 id : SV_DispatchThreadID)
     RWTexture2D<float4> h0 = p.h0;
     float2 k = kOf(id.xy);
     float kLen = length(k);
-    if (kLen < 1e-5 || id.x == 0 || id.y == 0)
+    if (p.windSpeed <= 0.0 || kLen < 1e-5 || id.x == 0 || id.y == 0)
     {
         h0[id.xy] = float4(0, 0, 0, 0);
         return;

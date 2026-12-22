@@ -1,5 +1,5 @@
 import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
-// Virtual texture runtime (Q9, docs/architecture/vtex.md, ADR 0032): a fixed pool of physical BC7 pages, a page table that maps every page of every virtual
+// Virtual texture runtime : a fixed pool of physical BC7 pages, a page table that maps every page of every virtual
 // texture to a pool tile (or to its nearest resident coarser page), a feedback pass that tells which pages the screen needs, and the streaming that loads them.
 import { renderConfig } from "../app";
 import { NovaError } from "../errors";
@@ -40,7 +40,7 @@ export class VirtualTextureSettings {
     evictAfterFrames = 24;
     /** Anisotropic filtering of the pool sampler (1..8; the page border of 8 texels allows 8). */
     anisotropy = 8;
-    /** Added to the mip level the shader picks (log2 units; positive = blurrier). 0.5 makes the sharpness match the hardware sampler on q-vt but lowers the FLIP only from 0.032 to 0.030 near and raises it far (ADR 0032), so the default is 0. */
+    /** Added to the mip level the shader picks (log2 units; positive = blurrier). 0.5 makes the sharpness match the hardware sampler on q-vt but lowers the FLIP only from 0.032 to 0.030 near and raises it far , so the default is 0. */
     lodBias = 0;
     /** Pixels between two feedback samples in each direction (1, 2, 4, 8). */
     feedbackStep = 4;

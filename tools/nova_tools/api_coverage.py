@@ -7,13 +7,17 @@ Rules, applied to every `export` of every .ts file under lib/nova (recursively, 
 
 `python tools/nova_tools/api_coverage.py` prints the missing items; engineering acceptance invokes this command.
 """
+if __package__ in (None, ""):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from nova_tools.ts_exports import exported_declarations
 import re
 import sys
 from pathlib import Path
 
-EXPORT_RE = re.compile(r"^export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(function|class|const|interface|type|enum)\s+(\w+)", re.MULTILINE)
 EXAMPLE_DIRS = ("tests",)
-VALUE_KINDS = ("function", "class", "const", "enum")
+VALUE_KINDS = ("function", "class", "const", "variable", "enum")
 
 
 def example_words(root):
@@ -37,22 +41,20 @@ def coverage(root):
     words = example_words(root)
     total = 0
     no_doc, no_example = [], []
-    for path in sorted((root / "lib" / "nova").rglob("*.ts")):
+    paths = [p for p in sorted((root / "lib" / "nova").rglob("*.ts")) if not p.name.endswith(".d.ts")]
+    inventory = exported_declarations(paths)
+    for path in paths:
         if path.name.endswith(".d.ts"):
             continue
-        text = path.read_text(encoding="utf-8")
         rel = path.relative_to(root / "lib" / "nova").as_posix()
-        for m in EXPORT_RE.finditer(text):
+        for item in inventory[path.resolve()]:
             total += 1
-            kind, name = m[1], m[2]
-            before = text[:m.start()].rstrip()
-            if not before.endswith("*/"):
+            kind, name, doc = item["kind"], item["name"], item["doc"]
+            if not doc.strip():
                 no_doc.append(f"{rel}: {name}")
                 continue
-            if kind in VALUE_KINDS and name not in words:
-                doc = before[before.rfind("/**"):]
-                if "@example" not in doc and "@internal" not in doc:   # @internal: engine helpers shared between lib modules, not game API
-                    no_example.append(f"{rel}: {name}")
+            if kind in VALUE_KINDS and name not in words and "@example" not in doc and "@internal" not in doc:
+                no_example.append(f"{rel}: {name}")
     return total, no_doc, no_example
 
 

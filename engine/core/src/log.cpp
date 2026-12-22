@@ -149,7 +149,7 @@ void write(Level level, std::string_view category, const ErrorCode* code, std::s
     std::string line = std::format("{{\"t\":{:.3f},\"f\":{},\"lvl\":\"{}\",\"cat\":\"{}\"", t,
                                    s.frame.load(std::memory_order_relaxed), levelName(level), jsonEscape(category));
     if (level >= Level::Warn && !code) {
-        // Warn and above must carry a code (PLAN section 8.2): never emit a record without one.
+        // Warn and above must carry a code: never emit a record without one.
         code = &err::LOG_1;
     }
     if (code) {

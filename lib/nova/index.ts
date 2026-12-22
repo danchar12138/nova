@@ -22,7 +22,6 @@ export * from "./math";
 export { OrbitControls } from "./controls";
 export * from "./scene";
 export * from "./render";
-export * from "./quality";
 export * from "./fx";
 export * from "./procgen";
 export * from "./assets";

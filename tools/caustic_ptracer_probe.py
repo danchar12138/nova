@@ -1,6 +1,6 @@
 """Mitsuba oracle and optional Nova HDR comparison for the Q-Mirror flat-mirror fixture.
 
-See ADR 0059 for the four Nova capture commands and comparison procedure.
+See  for the four Nova capture commands and comparison procedure.
 """
 import argparse
 import hashlib

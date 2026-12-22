@@ -1,4 +1,4 @@
-// Photon pass of the caustic map (nova/caustic, Q11, ADR 0033): one thread per photon. A photon starts at a light (a point of the sun's emission plane, or
+// Photon pass of the caustic map : one thread per photon. A photon starts at a light (a point of the sun's emission plane, or
 // the light's position) towards one of the casters (mirrors, polished metals, glass and water: `CausticEmitter`), follows the chain of specular events
 // (reflection off a smooth metal, reflection or refraction at a dielectric interface with the Fresnel probability, absorption inside the glass) and deposits
 // its flux where it first lands on a surface that scatters diffusely. A photon whose first hit is not a caster is the direct light the shadow rays already

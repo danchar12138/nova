@@ -18,7 +18,7 @@ struct LightingResources
     DescriptorHandle<SamplerState> linearClamp;
 };
 
-/// The environment seen through the lobes of a hair fibre (ADR 0029): the fibre BSDF integrated against the (prefiltered) environment over the cone of
+/// The environment seen through the lobes of a hair fibre : the fibre BSDF integrated against the (prefiltered) environment over the cone of
 /// directions around the fibre where its lobes R, TT and TRT live, `d(omega) = cos(theta) dtheta dphi`, theta measured from the plane perpendicular to the strand.
 /// Replaces the single reflection lookup of the other models, which sees none of the sky's glints on the strands.
 float3 hairEnvironment(EnvData env, BsdfInputs b)

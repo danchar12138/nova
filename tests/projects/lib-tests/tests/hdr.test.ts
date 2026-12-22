@@ -1,4 +1,4 @@
-// HDR output (ADR 0034): the PQ transfer functions and BT.2020 matrix against their definitions, and the GPU tone mapping and UI composite (tonemap.slang,
+// HDR output : the PQ transfer functions and BT.2020 matrix against their definitions, and the GPU tone mapping and UI composite (tonemap.slang,
 // uicomposite.slang) against the CPU reference in lib/nova/render/hdr.ts on known inputs. Real HDR10 display output needs an HDR display (docs/known-gaps.md).
 import {
     GpuTexture, TextureUsage, createComputePipeline, createTexture, hdrToneCurve, neutralCurve, pqDecode, pqEncode, rec2020ToRec709, rec709ToRec2020, HDR_KNEE,

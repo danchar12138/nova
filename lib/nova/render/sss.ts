@@ -1,4 +1,4 @@
-// Separable screen space subsurface scattering of the skin shading model (ADR 0029, Q4): the rasterizer and the hybrid renderer blur the diffuse irradiance of
+// Separable screen space subsurface scattering of the skin shading model : the rasterizer and the hybrid renderer blur the diffuse irradiance of
 // skin pixels with the diffusion profile of the material (sss.slang); the path tracers do not need it, they walk through the volume.
 import { ComputePipeline, GpuTexture, TextureUsage, createComputePipeline, createTexture } from "../gpu";
 

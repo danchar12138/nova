@@ -1,4 +1,4 @@
-// nova/restirdata: ReSTIR DI (PLAN 12.12 P9) shared pieces. The light set (a cloud of point lights and the triangles of emissive meshes), the
+// nova/restirdata: ReSTIR DI shared pieces. The light set (a cloud of point lights and the triangles of emissive meshes), the
 // camera centered grid that bounds which lights reach a point (each cell lists the lights whose range overlaps it), the reservoirs and the
 // light evaluation used by the temporal / spatial passes. Reference: Bitterli et al. 2020, "Spatiotemporal reservoir resampling for
 // real-time ray tracing with dynamic direct lighting"; the grid replaces the presampled light tiles of RTXDI so 10^5 short range lights stay cheap.

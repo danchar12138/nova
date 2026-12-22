@@ -1,5 +1,5 @@
 // LightCloud: a large set of small point lights stored as plain typed arrays (up to hundreds of thousands), for the hybrid renderer's ReSTIR DI
-// (PLAN 12.12 P9). Scripts move or recolor the lights by writing the arrays and calling `markDirty()`; there is one object, not one per light.
+//. Scripts move or recolor the lights by writing the arrays and calling `markDirty()`; there is one object, not one per light.
 import { Object3D } from "./object3d";
 
 /** Constructor options of {@link LightCloud}. */

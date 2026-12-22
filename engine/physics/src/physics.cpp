@@ -1,4 +1,4 @@
-// Jolt-backed rigid-body world (see physics.h and ADR 0009).
+// Jolt-backed rigid-body world (see physics.h).
 
 #include "nova/physics/physics.h"
 

@@ -1,10 +1,10 @@
-"""nova asset gen|validate: AI and procedural asset generation through generator plugins, and the asset validation report (PLAN 7.2, 7.5).
+"""nova asset gen|validate: AI and procedural asset generation through generator plugins, and the asset validation report.
 
     nova asset gen <generator> <request.json> [--project <dir>] [--out <dir>] [--timeout S]
     nova asset validate <file|dir> ... [--report out.json]
     nova asset doctor <file|dir> ... [--report out.json]
 
-`gen` runs a generator (a path to a script/executable, or a name found in tools/asset_gen/: `comfyui`, `image3d`) with the request JSON on stdin,
+`gen` runs a project-provided generator script or executable with the request JSON on stdin,
 reads the JSON manifest on the last stdout line, checks that every listed file stays inside the output directory, imports the files into
 <project>/assets/generated/<id>/ with a provenance file, cooks glTF models when the engine is built, and validates everything. The exit code is
 2 when the validation report has errors. `validate` only reports. The last stdout line is a JSON summary; the full report is printed to stderr
@@ -20,18 +20,12 @@ from pathlib import Path
 from .asset_validate import collect, validate
 from .common import EXIT_CHECK_FAILED, EXIT_ERROR, EXIT_OK, EXIT_USAGE, REPO, log, summary
 
-GEN_DIR = REPO / "tools" / "asset_gen"
 KINDS = ("texture", "model", "audio")
 
 
 def find_generator(name):
     p = Path(name)
-    if p.exists():
-        return p
-    for candidate in (GEN_DIR / f"{name}.py", GEN_DIR / f"{name}_generator.py", GEN_DIR / f"{name}_adapter.py", GEN_DIR / f"{name.replace('image3d', 'image_to_3d')}_adapter.py"):
-        if candidate.exists():
-            return candidate
-    return None
+    return p.resolve() if p.is_file() else None
 
 
 def check_request(req):

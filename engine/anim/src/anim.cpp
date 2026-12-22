@@ -1,4 +1,4 @@
-// Skeletal animation runtime (see anim.h and ADR 0009).
+// Skeletal animation runtime (see anim.h).
 
 #include "nova/anim/anim.h"
 

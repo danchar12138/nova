@@ -1,4 +1,4 @@
-// Clustered decals (PLAN 12.10 P7): every frame the CPU bins the decal boxes into 16x16 pixel screen tiles and uploads the decals and
+// Clustered decals: every frame the CPU bins the decal boxes into 16x16 pixel screen tiles and uploads the decals and
 // the per-tile lists in one raw buffer; the resolve pass (nova/decals.slang) reads the list of its tile and projects each decal onto
 // the surface it shades. Layout (bytes): header 16 | decals count*128 | tiles tilesX*tilesY*8 (offset, count) | indices (uint).
 import { Matrix4 } from "../math";

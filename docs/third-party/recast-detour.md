@@ -4,14 +4,14 @@
 | 项 | 内容 |
 |---|---|
 | 版本 | v1.6.0 (6dc1667f580357e8a2154c28b7867bea7e8ad3a7)，与 `third_party/VERSIONS.md` 一致；`third_party/recast/CMakeLists.txt` 里 `LIB_VERSION 1.6.0` |
-| 锁定位置 | git 子模块 `third_party/recast`；`third_party/VERSIONS.md` 的 "Recast & Detour" 行（引入阶段 P6，ADR 0009） |
+| 锁定位置 | git 子模块 `third_party/recast`；`third_party/VERSIONS.md` 的 "Recast & Detour" 行 |
 | 本文依据 | `third_party/CMakeLists.txt`（recast 段）、`third_party/recast/Recast/Include/Recast.h`、`Detour/Include/DetourNavMesh.h`、`DetourCrowd/Include/DetourCrowd.h`、`third_party/recast/CHANGELOG.md`（1.6.0 一节）；`engine/nav/include/nova/nav/nav.h`、`engine/nav/src/nav.cpp`、`engine/script/api/nav_api.h`、`engine/script/src/api_nav.cpp`、`lib/nova/nav.ts` |
 | 许可 | zlib（`third_party/recast/License.txt`） |
 | 引擎里的位置 | `engine/nav`（`nova_nav` 静态库，私有链接 `nova_recast`）；`nova_recast` 由 `third_party/CMakeLists.txt` 直接编译 `Recast/Source`、`Detour/Source`、`DetourCrowd/Source` 的全部 `.cpp`（不用上游 CMake） |
 
 ## 它在 nova 里做什么
 
-把世界空间的三角形汤烘焙成分块（tiled）导航网格，提供寻路、最近点、沿网格射线、随机点查询，以及 DetourCrowd 群体（本地避让 + 分离）。设计文档：[docs/architecture/nav.md](../architecture/nav.md)，[ADR 0009](../decisions/0009-p6-gameplay.md)。
+把世界空间的三角形汤烘焙成分块（tiled）导航网格，提供寻路、最近点、沿网格射线、随机点查询，以及 DetourCrowd 群体（本地避让 + 分离）。设计文档：[docs/architecture/nav.md](../architecture/nav.md)，。
 
 **没有集成**：`DetourTileCache`（子模块里有 `DetourTileCache/` 但不在 CMake 的 glob 里，不会被编译；动态障碍 `NavMesh.addObstacle` 已用「烘焙时标记不可走区域 + 重烘焙受影响的块」实现，没用 TileCache）、`DebugUtils`（调试线框是 `Nav::debugLines` 自己遍历多边形画的）、`RecastDemo`、多区域类型的过滤器（只有一种可走标志）、多个 `dtQueryFilter` 类型（群体只用 `getFilter(0)`）、障碍避让参数集（`obstacleAvoidanceType = 0`）、`Convex volume`/区域标记。门的开关靠 `NavMesh.rebuild` 或 `addObstacle/removeObstacle` 重烘焙受影响的块，不靠 TileCache。
 
@@ -65,7 +65,7 @@
 | 现象 | 原因 | 怎么办 |
 |---|---|---|
 | `NV-NAV-0001` "no walkable area was found" | 三角形绕序错误（应从上方看逆时针）、代理比通道大、坡度限制太严 | 检查法线朝上；减小 `agentRadius`；放宽 `agentMaxSlope`；用 `debugLines` 看 |
-| `setTarget` 抛 `NV-NAV-0001` "more than 2 m from the navigation mesh" | 玩家跳上物体或掉出边缘（pitfalls 第 38 条） | 先 `nav.nearest(pos)`，再设目标；为 null 时跳过 |
+| `setTarget` 抛 `NV-NAV-0001` "more than 2 m from the navigation mesh" | 玩家跳上物体或掉出边缘（pitfalls） | 先 `nav.nearest(pos)`，再设目标；为 null 时跳过 |
 | 敌人穿不过门或绕远路 | 门关闭后没有重烘焙，或烘焙时门的几何仍在 | `nav.rebuild(geometry, min, max)`：只烘焙包围盒覆盖的块再外扩 1 块（示例 20：16 块里只重烘几块）；传**新的完整几何** |
 | 敌人不会推开刚体、被动态物体挡住不绕 | 群体只认导航网格，不知道物理世界 | 设计上如此（nav.md）；需要避让动态物体时在脚本里改目标或用 `setVelocity` |
 | 击退/冲刺中的代理回到旧路线 | `setTarget` 设的目标会被 `setVelocity` 清除，反之亦然 | 击退后每步衰减速度，结束时再 `setTarget`；`stop` 停下 |
@@ -75,7 +75,7 @@
 ## 版本相关事实
 
 - v1.6.0（2023-05-21）：加入 CMake 构建、`dtTileCache` 的 AABB/OBB 障碍和分时更新、带距离的 `findNearestPoly` 变体、`getPathFromDijkstraSearch` 等（`CHANGELOG.md`）。nova 没有用任何这些新增项，也没有用 TileCache。
-- `dtCrowd::requestMoveVelocity` 在 v1.6.0 的 `DetourCrowd.h` 中存在，对应 `DT_CROWDAGENT_TARGET_VELOCITY`；nova 在 1.0 后（ADR 0019）才暴露为 `Crowd.setVelocity`。
+- `dtCrowd::requestMoveVelocity` 在 v1.6.0 的 `DetourCrowd.h` 中存在，对应 `DT_CROWDAGENT_TARGET_VELOCITY`；nova 通过 `Crowd.setVelocity` 暴露此接口。
 - 浮点：Recast 用 `float`，烘焙结果在同一编译器/同一构建下与线程数无关（块序号串行装入）；跨编译器一致性未验证。
 - 库里 `DT_VERTS_PER_POLYGON = 6`，`maxVertsPerPoly` 不能大于它。
 
@@ -83,7 +83,6 @@
 
 1. 读新旧版本之间的 `CHANGELOG.md`；特别看 `rcConfig`、`dtNavMeshCreateParams`、`dtCrowdAgentParams` 字段增删（`bakeTile` 用聚合初始化 `rcConfig cfg{}` 并逐个赋值）。
 2. 确认 `third_party/CMakeLists.txt` 的 glob 路径（`Recast/Source`、`Detour/Source`、`DetourCrowd/Source`）和 include 路径未变（新版若拆目录要同步）。
-3. 更新子模块与 `third_party/VERSIONS.md`（版本 + 提交哈希），写 ADR。
 4. 编译 `engine/nav`（`/W4 /WX`）；用项目输入验证路径、局部重烘焙、离网连接和群体。
 5. 比较 `crowd.stateHash()`：升级前后哈希可能变化（算法细节改动），黄金回放需重录；单版本内多次运行必须一致。
 6. 同步本文件版本号、marker 和 [nav.md](../architecture/nav.md)。

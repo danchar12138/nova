@@ -14,7 +14,7 @@ console.log(JSON.stringify(renderer.inspectMaterials(scene)));
 
 `custom-ray-surface` 表示显式选择了项目射线表面函数，不代表已编译或核实与前向外观一致。
 
-目前可发现的损失包括自定义 Slang 未声明射线表面时使用默认材质、未知材质类使用默认编码、保留但未渲染的色散与独立清漆法线。v2.11 已停止产生旧版的 `shared-metal-roughness-texture` 和 `scalar-normal-scale` 提示，原有代码值为读取历史报告保留。报告列出属性、影响的渲染操作和实际行为，不规定题材、资产来源、审美或替换方案。
+目前可发现的损失包括自定义 Slang 未声明射线表面时使用默认材质、未知材质类使用默认编码、保留但未渲染的色散与独立清漆法线。已停止产生旧版的 `shared-metal-roughness-texture` 和 `scalar-normal-scale` 提示，原有代码值为读取历史报告保留。报告列出属性、影响的渲染操作和实际行为，不规定题材、资产来源、审美或替换方案。
 
 场景报告遍历 Mesh、InstancedMesh 和 VirtualMesh，排除不可见子树、不可见材质和空实例集。reference 排除 rayProxy。它没有执行视锥剔除、射线可见性或虚拟页加载，不能作为某像素实际使用了哪些材质的证明。它读取当前 CPU 对象，未设置 needsUpdate 的修改也会出现在报告里，实际上传仍遵守既有版本规则。
 
@@ -55,7 +55,7 @@ void probeReflectance(inout RaySurface hit)
 }
 ```
 
-在已有项目前向材质上声明入口。这里的前向文件见 `tests/projects/p7-render/shaders/graphics-variant.slang`，只测宏隔离，不是与射线匹配的外观。
+在已有项目前向材质上声明入口。这里的前向文件见 `tests/projects/render/shaders/graphics-variant.slang`，只测宏隔离，不是与射线匹配的外观。
 
 ```ts
 import { SlangMaterial, inspectMaterialSupport } from "nova";

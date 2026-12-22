@@ -1,4 +1,4 @@
-// Save games (PLAN section 12.9): named slots stored as JSON under `saves/` in the project, with a format version, migrations
+// Save games: named slots stored as JSON under `saves/` in the project, with a format version, migrations
 // from older versions, and a checksum that catches truncated or edited files.
 //
 //   const saves = new SaveGames({ version: 2, migrations: { 1: (d) => ({ ...d, gold: 0 }) } });   // 1 -> 2 adds `gold`

@@ -1,6 +1,6 @@
 #pragma once
 
-// Asset cooking (PLAN 7.2): glTF 2.0 -> the baked format read by lib/nova/assets (NBK1).
+// Asset cooking: glTF 2.0 -> the baked format read by lib/nova/assets (NBK1).
 //
 // File layout: "NBK1" | u32 jsonBytes | u32 blobOffset | json (UTF-8, padded to 16) | blob.
 // The JSON describes meshes, materials, textures and nodes; the blob holds ready-to-upload vertex data (64 bytes per

@@ -1,4 +1,4 @@
-// Application lifecycle (PLAN section 12.5): per-frame callbacks, a fixed-rate update and the game clock.
+// Application lifecycle: per-frame callbacks, a fixed-rate update and the game clock.
 //
 //   import { onStart, onFrame, onFixedUpdate, time } from "nova";
 //   onFrame((dt) => { ... });   // dt in seconds
@@ -207,8 +207,6 @@ export const renderConfig: {
     readonly mode: string; readonly spp: number; readonly spf: number;
     /** `view=` of the run: the name of a camera position the project defines (benchmark scenes: "a", "b", "c"); empty when not given. */
     readonly view: string; readonly extra: Readonly<Record<string, unknown>>;
-    /** `preset=` of the run (or nova.json "render.preset"): "auto", "low", "medium", "high" or "ultra" (see `quality.ts`). */
-    readonly preset: string;
     /** HDR output encoding: "scrgb" (`hdr=on`: RGBA16F, linear Rec.709, 1.0 = 80 nits) or "pq" (`hdr=pq`: HDR10, ST.2084 PQ, Rec.2020). Only meaningful when `display.hdr`. */
     readonly hdrFormat: "scrgb" | "pq";
     /** Peak luminance in nits the display reports (DXGI `MaxLuminance`) when it is in HDR10 mode; 0 when unknown (HDR off, headless). */
@@ -227,7 +225,6 @@ export const renderConfig: {
     spf: (renderHost.spf as number | undefined) ?? 0,
     view: (renderHost.view as string | undefined) ?? "",
     extra: (renderHost.extra as Record<string, unknown> | undefined) ?? {},
-    preset: (renderHost.preset as string | undefined) ?? "auto",
     hdrFormat: renderHost.hdrFormat === "pq" ? "pq" : "scrgb",
     displayPeakNits: (renderHost.displayPeakNits as number | undefined) ?? 0,
     adapter: (renderHost.adapter as { name: string; vendorId: number; vramMB: number; integrated: boolean; software: boolean } | undefined)

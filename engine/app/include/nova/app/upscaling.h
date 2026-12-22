@@ -1,7 +1,8 @@
 #pragma once
 
-// Upscaler, frame generation and low-latency configuration of a run (PLAN sections 4.7 and 12.8): decides which of DLSS, FSR 3.1
-// or the engine's own TAA runs, owns the Streamline instance and exposes them to scripts through gpu services and native handlers.
+// Upscaler, frame generation and low-latency configuration of a run: decides which of DLSS, FSR 3.1
+// or the engine's own TAA runs, owns the Streamline instance and exposes them to scripts through gpu services and
+// native handlers.
 
 #include <atomic>
 #include <cstdint>

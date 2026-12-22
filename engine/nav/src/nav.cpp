@@ -1,4 +1,4 @@
-// Recast / Detour navigation (see nav.h and ADR 0009).
+// Recast / Detour navigation (see nav.h).
 
 #include "nova/nav/nav.h"
 

@@ -1,4 +1,4 @@
-// Screen space ambient occlusion with bent normals (GTAO, PLAN 12.10 P7). Runs between the visibility pass and the lighting pass; the
+// Screen space ambient occlusion with bent normals (GTAO). Runs between the visibility pass and the lighting pass; the
 // lighting multiplies the diffuse and specular ambient terms with it. Shaders: gtao_depth, gtao, gtao_blur.
 import { renderConfig } from "../app";
 import {

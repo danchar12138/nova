@@ -1,4 +1,4 @@
-// Skeletal animation (PLAN section 12.9): skeletons, clips, an Animator that blends clips with crossfades, additive and masked
+// Skeletal animation: skeletons, clips, an Animator that blends clips with crossfades, additive and masked
 // override layers and two-bone IK, and GPU skinning with morph targets (SkinnedMesh). Units are metres and seconds.
 //
 //   const gltf = await new GLTFLoader().loadAsync("assets/hero.glb");

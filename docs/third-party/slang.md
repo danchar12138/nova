@@ -11,7 +11,7 @@
 
 ## 它在 nova 里做什么
 
-脚本调用 `new ComputePipeline({ file })`/`GraphicsPipeline` 时，C++ 的 `ShaderCompiler` 用 Slang 的 COM API 把 `.slang` 编成 **SM 6.6 的 DXIL**（Slang 经 DXC 的 `dxcompiler.dll`/`dxil.dll` 出 DXIL 并签名），同时用反射把参数块（`ConstantBuffer<Params> p : register(b0)`）描述成 JSON，TS 侧据此打包。资源通过 SM 6.6 的 `DescriptorHandle<T>` 以堆下标访问（bindless，见 [ADR 0005](../decisions/0005-v8-prebuilt-and-bindless-model.md) 第 3 条、[gpu.md](../architecture/gpu.md)）。打包版本（`data/game.pak`）**不加载 Slang**：直接读档案里预编译的 DXIL（pitfalls 88、[package.md](../architecture/package.md)）。
+脚本调用 `new ComputePipeline({ file })`/`GraphicsPipeline` 时，C++ 的 `ShaderCompiler` 用 Slang 的 COM API 把 `.slang` 编成 **SM 6.6 的 DXIL**（Slang 经 DXC 的 `dxcompiler.dll`/`dxil.dll` 出 DXIL 并签名），同时用反射把参数块（`ConstantBuffer<Params> p : register(b0)`）描述成 JSON，TS 侧据此打包。资源通过 SM 6.6 的 `DescriptorHandle<T>` 以堆下标访问（bindless，见、[gpu.md](../architecture/gpu.md)）。打包版本（`data/game.pak`）**不加载 Slang**：直接读档案里预编译的 DXIL（、[package.md](../architecture/package.md)）。
 
 ## 引擎怎么接它（调用链）
 
@@ -20,7 +20,7 @@
 3. `ShaderCompiler::compile`（每次都重新读文件）：`SessionDesc`（目标 `SLANG_DXIL`、profile `sm_6_6`、`defaultMatrixLayoutMode = SLANG_MATRIX_LAYOUT_COLUMN_MAJOR`、`searchPaths` = 引擎库目录 + 项目 shaders + 该文件所在目录、`preprocessorMacros` = 管线的 `defines`）→ `loadModuleFromSourceString(模块名=文件名去扩展名, 路径, 源码)` → 每个入口 `findAndCheckEntryPoint` → `createCompositeComponentType` → `link` → `getEntryPointCode(i, 0)` → `getLayout(0)`。
 4. 反射 `describeParameters`：先找 `ConstantBuffer<…>` 全局参数，否则取隐式 `$Globals`；`describeType` 递归输出 `struct/array/vector/matrix/scalar/handle` 的 size、offset、stride、`columnMajor`。`getComputeThreadGroupSize` 给 `threadGroupSize`。依赖集合 = 文件本身 + `module->getDependencyFilePath(i)`（所有 import 过的文件），热重载靠它判断哪些管线受影响。
 5. `Gpu::shadersChanged(files)`（宿主在 `.slang/.slangh/.hlsl` 变化 15 ms 静默后调用）：只重建依赖命中的管线，成功才替换，失败写 `NV-SHADER-0001`（`src` 从 `--> 文件:行:列` 提取，`diagnosticSource`），旧管线继续跑。`ctl reload what=shaders` 走 `reloadAllShaders`。
-6. TS：`lib/nova/gpu.ts` 按 `PipelineInfo.layoutJson` 写参数块；`uint2` 字段接受资源对象（`DescriptorHandle<T>` 在反射里就是 `uint2`，pitfalls 11）；读写视图要传 `.uav`（pitfalls 19）。
+6. TS：`lib/nova/gpu.ts` 按 `PipelineInfo.layoutJson` 写参数块；`uint2` 字段接受资源对象（`DescriptorHandle<T>` 在反射里就是 `uint2`，）；读写视图要传 `.uav`。
 
 ## 开关与参数（nova.json / 命令行 / CMake 选项 / 宏）
 
@@ -29,11 +29,11 @@
 | `ComputePipelineDesc.defines`（TS，字符串数组） | `[]` | 作为预处理宏传给 Slang；`"A=3"` 给值，不带 `=` 的值为 `"1"`。渲染器在 `SceneAccel.supported`（DXR 1.1）时定义 `NOVA_RT`。**只对计算管线生效**，图形管线的 `defines` 恒为空（`buildPipeline`） |
 | 目标 profile | 固定 `sm_6_6` | 改它要同时看 `DescriptorHandle` 的 `_sm_6_6` 能力门槛（见版本相关事实） |
 | 矩阵布局 | 固定列主序 | `SessionDesc.defaultMatrixLayoutMode`；TS 侧打包按反射的 `columnMajor` 决定摆放，`Matrix4.elements` 直接可传 |
-| 参数块上限 | `kMaxParamBytes = 128` | root constants；超过要把数据放进缓冲再用句柄访问（EnvData 的做法，pitfalls 43）；push constants 大小必须与着色器声明一致（pitfalls 10） |
+| 参数块上限 | `kMaxParamBytes = 128` | root constants；超过要把数据放进缓冲再用句柄访问（EnvData 的做法，）；push constants 大小必须与着色器声明一致 |
 | 着色器目录 | 项目 `shaders/` + 引擎 `lib/shaders/` | `import nova.common;` 从 `lib/shaders/nova/common.slang` 找 |
-| `nova run ... validation=gbv` | 关 | 排查描述符类型和状态错误（pitfalls 19 的做法） |
+| `nova run ... validation=gbv` | 关 | 排查描述符类型和状态错误（ 的做法） |
 | 运行库 | `NOVA_RUNTIME_DLLS_LIST` | `slang-compiler.dll slang-rt.dll slang.dll slang-glsl-module.dll slang-glslang.dll dxcompiler.dll dxil.dll`，加整个目录 `slang-standard-module-2026.23.1/` 都要在 `nova.exe` 旁（`nova_copy_runtime_dlls`） |
-| 开发缓存 | `<项目>/.nova/shadercache` | 按依赖文件内容哈希校验，编辑后自动失效；打包缓存**不会**自动失效，改了着色器要重新 `nova package`（pitfalls 87） |
+| 开发缓存 | `<项目>/.nova/shadercache` | 按依赖文件内容哈希校验，编辑后自动失效；打包缓存**不会**自动失效，改了着色器要重新 `nova package` |
 
 ## 关键 API 速查
 
@@ -50,14 +50,14 @@
 | 日志 `NV-SHADER-0001`，文本形如 `error[E30015]: … --> 文件:行:列` | Slang 报语法/类型错（E30015 是 gpu.md 记录的未定义标识符例子） | 按 `--> 文件:行:列` 改；热重载失败会保留旧管线，改好保存即可 |
 | `NV-SHADER-0002` | 文件或入口点找不到（路径相对 `shaders/`，入口名要与 `[shader(...)]` 函数同名） | 查路径和 `entry`，入口名区分大小写 |
 | `NV-GPU-0007` "graphics pipeline needs exactly one of vertexEntry or meshEntry" | 图形管线 `vertexEntry` 与 `meshEntry` 同时给或都没给（`buildPipeline`） | 二选一；mesh 管线再配 `pixelEntry`，可选 `amplificationEntry` |
-| 缓冲写了但下一次 dispatch 读不到，或偶发 `DXGI_ERROR_DEVICE_HUNG` | 读写缓冲参数传了普通 `GpuBuffer`，拿到 SRV 下标，图没有放 UAV 屏障（pitfalls 19） | 参数里传 `.uav`；`validation=gbv` 会报 "Descriptor type doesn't match shader register type" |
-| 调试层报资源状态错误，白图/黑图 | 资源只经堆下标被读（如 `texture2D(i)`），GPU 层不知道它被用（pitfalls 46） | 把它作为一个不使用的参数绑定一次（touch 技巧；`touch.slang`、`hybrid_touch.slang`） |
+| 缓冲写了但下一次 dispatch 读不到，或偶发 `DXGI_ERROR_DEVICE_HUNG` | 读写缓冲参数传了普通 `GpuBuffer`，拿到 SRV 下标，图没有放 UAV 屏障 | 参数里传 `.uav`；`validation=gbv` 会报 "Descriptor type doesn't match shader register type" |
+| 调试层报资源状态错误，白图/黑图 | 资源只经堆下标被读（如 `texture2D(i)`），GPU 层不知道它被用 | 把它作为一个不使用的参数绑定一次（touch 技巧；`touch.slang`、`hybrid_touch.slang`） |
 | `NV-GPU-0007` "parameter … is a resource handle" 或字段长度/类型错误 | `DescriptorHandle<T>` 反射为 `uint2`，TS 按字段路径校验 | 传 `GpuTexture/GpuBuffer/GpuSampler`（读写用 `.uav`）；字段名要与 Slang 结构一致 |
-| mesh shader 管线 "Failed to create a meshlet pipeline state object" | 像素着色器读 `SV_PrimitiveID`，mesh 着色器没把它当图元属性输出（pitfalls 48） | `out primitives PrimOut prims[]`，`prims[t].id = t`；`SetMeshOutputCounts` 只调用一次 |
-| 打包版运行时报 "is not in the packaged shader cache" | 记录运行没有创建过这条管线；包里没有 Slang（pitfalls 85、88） | 用 `package.record` 参数组或更长 `package.frames` 覆盖；新功能要看 `buildPipeline` 的 `packagedShaders` 分支 |
-| 改了 `.slang` 但打包版画面没变 | 打包缓存不随源码失效（pitfalls 87） | 重新 `nova package`（默认重新记录） |
+| mesh shader 管线 "Failed to create a meshlet pipeline state object" | 像素着色器读 `SV_PrimitiveID`，mesh 着色器没把它当图元属性输出 | `out primitives PrimOut prims[]`，`prims[t].id = t`；`SetMeshOutputCounts` 只调用一次 |
+| 打包版运行时报 "is not in the packaged shader cache" | 记录运行没有创建过这条管线；包里没有 Slang | 用 `package.record` 参数组或更长 `package.frames` 覆盖；新功能要看 `buildPipeline` 的 `packagedShaders` 分支 |
+| 改了 `.slang` 但打包版画面没变 | 打包缓存不随源码失效 | 重新 `nova package`（默认重新记录） |
 | 新 `.slang` 文件 `import nova.xxx` 找不到 | 引擎库文件放在 `lib/shaders/nova/`，模块名 = 目录.文件名 | 与现有文件一致：`import nova.post_common;` 对应 `post_common.slang`（官方文档称标识符语法会把 `_` 译成 `-`，但仓库里下划线写法实测可用，原因未验证） |
-| CPU 与 GPU 噪声不一致 | 32 位整数运算语义不同（pitfalls 81） | JS 用 `Math.imul`/`>>> 0`；同时改 `noise.ts` 和 `noise.slang`，跑 `compareNoise` |
+| CPU 与 GPU 噪声不一致 | 32 位整数运算语义不同 | JS 用 `Math.imul`/`>>> 0`；同时改 `noise.ts` 和 `noise.slang`，跑 `compareNoise` |
 
 ## 版本相关事实
 
@@ -73,7 +73,6 @@
 
 1. `third_party/downloads.json` 的 `slang`：`url`（版本号出现在路径和文件名里）、`sha256`、`license` 字符串；同时确认 `dxc` 条目是否要随之升级（Slang 的 DXIL 后端依赖它）；`nova fetch --vendor` 重写 `third_party/vendor/slang.zip` 并更新 `vendor_sha256`。
 2. `third_party/CMakeLists.txt` 第 214 行 `NOVA_SLANG_STD_MODULE_DIR` 写死了目录名 `slang-standard-module-2026.23.1`（随版本变），以及 `NOVA_RUNTIME_DLLS_LIST` 里的 DLL 清单；用新包 `bin/` 核对。
-3. 同步 `third_party/VERSIONS.md` 的 Slang 行、本文 marker 与版本行、`docs/decisions/0005` 引用处、`docs/architecture/gpu.md`。
 4. API 回归点：`shader_compiler.cpp` 里的 `SessionDesc` 字段、`TypeReflection::Kind`（`DescriptorHandle` 是否仍落在 default 分支）、`findAndCheckEntryPoint`、诊断文本格式 `--> 文件:行:列`（`diagnosticSource` 的正则依赖它）。
 5. 重新验收：`nova test`、项目专项回归（Slang 编译/热重载）、项目的计算、网格与自定义材质；`compareNoise`（CPU/GPU 噪声）；`nova package <项目> --verify` 一个带光追的演示以重建着色器缓存；`nova lint`。
 6. 用 `validation=gbv` 跑一遍光追与 bindless 的场景，确认新版本没有改变 `DescriptorHandle` 的降级（尤其 NonUniform 访问）。

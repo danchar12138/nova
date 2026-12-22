@@ -13,7 +13,7 @@ from nova_tools.engine_run import exe_path
 from nova_tools.project_inputs import file_digest, inventory
 from nova_tools.version import source_version
 
-PROJECT = REPO / "tests/projects/p7-render"
+PROJECT = REPO / "tests/projects/render"
 CASES = [("point no AO", None, False, False, 0, 16), ("point black AO", 0, False, False, 0, 16),
          ("point fractional AO", 64, False, False, 0, 16), ("point white AO", 255, False, False, 0, 16),
          ("blocked black AO", 0, False, True, 0, 16), ("blocked white AO", 255, False, True, 0, 16),
@@ -21,7 +21,7 @@ CASES = [("point no AO", None, False, False, 0, 16), ("point black AO", 0, False
          ("environment continued black AO", 0, True, False, 1, 16384)]
 SOURCES = ("VERSION", "lib/nova/render/reference.ts", "lib/nova/scene/material.ts", "lib/shaders/nova/ptcore.slang",
            "lib/shaders/nova/rtscene.slang", "lib/shaders/nova/refenv.slang", "tools/verify_geometric_occlusion.py",
-           "tests/projects/p7-render/tests/reference-occlusion.test.ts")
+           "tests/projects/render/tests/reference-occlusion.test.ts")
 
 
 def evaluate(value, *, require_geometry=True):

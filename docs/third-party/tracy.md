@@ -4,14 +4,14 @@
 | 项 | 内容 |
 |---|---|
 | 版本 | v0.15.0 (f2a4f2529e7e71844c9e434b877770a21ecf7587)，与 `third_party/VERSIONS.md` 一致；`third_party/tracy/public/common/TracyVersion.hpp` 为 0.15.0，`NEWS` 首节 "v0.15.0 (2026-11-05)"；网络协议版本 `ProtocolVersion = 83`（`public/common/TracyProtocol.hpp`） |
-| 锁定位置 | git 子模块 `third_party/tracy`；`third_party/VERSIONS.md` 的 "Tracy" 行（"仅 Profile 配置启用"，引入阶段 P1） |
+| 锁定位置 | git 子模块 `third_party/tracy`；`third_party/VERSIONS.md` 的 "Tracy" 行（"仅 Profile 配置启用"） |
 | 本文依据 | `third_party/CMakeLists.txt`（Tracy 段）、`CMakeLists.txt`（配置与 `NOVA_CONFIG_*`）、`CMakePresets.json`、`engine/core/include/nova/core/profile.h`、`engine/core/CMakeLists.txt`；`third_party/tracy/NEWS`、`public/common/TracyVersion.hpp`、`public/common/TracyProtocol.hpp`、`public/client/TracyProfiler.cpp`、`third_party/tracy/CMakeLists.txt`（`TRACY_*` 选项列表）；对全仓 `NOVA_ZONE` / `NOVA_FRAME_MARK` 的 grep |
 | 许可 | BSD-3-Clause（`third_party/tracy/LICENSE`） |
 | 引擎里的位置 | `engine/core/include/nova/core/profile.h`（宏）；`nova_tracy` 静态库由 `third_party/CMakeLists.txt` 编译 `tracy/public/TracyClient.cpp`；`nova_core` 公有链接 `nova_tracy`，所以所有引擎模块都能包含 `nova/core/profile.h` |
 
 ## 它在 nova 里做什么
 
-只有**客户端**：`TracyClient.cpp` 编进 Profile 配置的可执行文件，运行时向分析器 GUI 推送 CPU 区间（zone）。分析器 GUI、`capture` 命令行抓取工具不在 nova 构建里（`third_party/tracy/profiler`、`capture` 只是源码）。引擎的帧时间统计和各 pass 的 GPU 耗时不走 Tracy，用自己的 GPU 时间戳和 `perf.get`/`nova bench`（见 [gpu.md](../architecture/gpu.md)、[ctl.md](../architecture/ctl.md)）。计划书把"使用 Profile 配置构建"列为性能测量条件（PLAN 测量条件表）。
+只有**客户端**：`TracyClient.cpp` 编进 Profile 配置的可执行文件，运行时向分析器 GUI 推送 CPU 区间（zone）。分析器 GUI、`capture` 命令行抓取工具不在 nova 构建里（`third_party/tracy/profiler`、`capture` 只是源码）。引擎的帧时间统计和各 pass 的 GPU 耗时不走 Tracy，用自己的 GPU 时间戳和 `perf.get`/`nova bench`（见 [gpu.md](../architecture/gpu.md)、[ctl.md](../architecture/ctl.md)）。计划书把"使用 Profile 配置构建"列为性能测量条件。
 
 **没有集成**：GPU 区间（`TracyD3D12.hpp` 存在于 `public/tracy/`，nova 没用）、`FrameMark`（见下"常见现象"）、内存分配跟踪（`TracyAlloc`）、锁/互斥量打点（`TracyLockable`）、纤程、`TracyPlot`、`TracyMessage`、按需模式（`TRACY_ON_DEMAND`）、TS 脚本里的区间。**当前全仓只有 6 个 `NOVA_ZONE`，没有任何 `NOVA_FRAME_MARK()` 调用。**
 
@@ -55,7 +55,7 @@
 | 非 Profile 配置里找不到任何区间 | 设计如此：宏展开为空 | 用 `nova build --config profile` |
 | 分析器连不上 | 版本不匹配（协议 83 属于 0.15.x）；或防火墙挡了 8086 | 下载与 v0.15.0 对应的分析器；本机用 `127.0.0.1` 手动连接 |
 | 区间太少、看不到 GPU | 只有 6 个手写区间，GPU 耗时由引擎自己的时间戳统计 | 看 `nova bench` 的各 pass GPU 耗时；需要更多 CPU 区间就在热点处加 `NOVA_ZONE` |
-| 在 Profile 下数字与 Dev 不一致 | Profile 和 Dev 同为 `/O2 /Zi`，但 Profile 有打点开销（采样、上下文切换、网络线程） | 做定量对比时两边用同一配置；基准结论按 PLAN 的测量条件在 Profile 配置下取得 |
+| 在 Profile 下数字与 Dev 不一致 | Profile 和 Dev 同为 `/O2 /Zi`，但 Profile 有打点开销（采样、上下文切换、网络线程） | 做定量对比时两边用同一配置；基准结论按本次声明的测量条件在 Profile 配置下取得 |
 | 链接报 `ws2_32`/`dbghelp` 未解析 | 删了 `nova_tracy` 的 `target_link_libraries` | 保持 `ws2_32 dbghelp` |
 
 ## 版本相关事实

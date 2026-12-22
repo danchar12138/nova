@@ -1,81 +1,44 @@
-> 根目录 `brief.json` 默认不随游戏分发。如确有运行需要，由项目通过 `package.include` 指定。`package.version` 表示游戏版本，独立于引擎版本。
+# 打包与发布
 
-# 打包与发布：package、verify、崩溃符号化、审计
+`nova package` 生成独立发行目录，并可在无开发工具的临时副本中验证启动与项目回放。`package.version` 是项目版本，独立于引擎版本。根目录 `brief.json` 默认不随游戏分发，运行确需该文件时由项目通过 `package.include` 指定。
 
-## 目标
+## 生成发行包
 
-把项目做成一个可以直接发给别人的文件夹（在没有编译器、Node、Slang 的电脑上双击就能运行），自检它，留下符号文件以便还原玩家的崩溃报告，并在发行前做依赖审计和许可核对。
+先运行 `nova check <项目>`。缺少 Shipping 构建时，打包工具会自动构建。
 
-## 前置
-
-- 项目 `nova check` 通过，`nova.json` 里有 `name`（决定 exe 名和文件夹名），无需提供成品图；项目已有像素回归时可选用 `golden` 参数和自己的基线。
-- Shipping 配置没构建时 `nova package` 会先构建（`nova build --config shipping`）。
-- 不要在 `--soak` 期间重新打包同一个项目（会覆盖正在跑的 exe，坑 90）。
-
-## 先验证实际显示与设置
-
-在真实桌面运行 `nova run <项目> window=fullscreen` 和 `nova run <项目> window=windowed res=800x600`。运行中用 `nova inspect graphics <项目>` 核实实际尺寸、模式和设备；由项目定义切换操作、偏好与 UI。用 `package.record` 显式覆盖所支持的组合，并在发行副本复查。无头测试不验证桌面切换。
-
-## 步骤
-
-最短配方：
-
-```
+```powershell
 nova package D:/work/mygame --verify
-# → D:/work/mygame/.nova/package/mygame/mygame.exe   （发这个文件夹）
 ```
 
-1. **（可选）填 `nova.json` 的 `package` 段**，全部可选：
-   ```json
-   "package": { "version": "0.3.0", "company": "Orbit Studio", "description": "...", "copyright": "...",
-                "icon": "assets/icon.ico", "frames": 120,
-                "record": [["mode=hybrid"], ["upscaler=dlss"]],
-                "include": ["data/**"], "exclude": ["notes/**"] }
-   ```
-   - `frames`：每次记录运行的帧数（默认 90）；游戏里较晚才出现的东西要更长。
-   - **`record` 参数组**：打包时用 Shipping 引擎从源码把游戏跑若干次（默认参数一次，加上 `record` 的每一组，加上 `golden` 的参数/变体），**只有跑到过的着色器管线才进包**。游戏里有"渲染模式/画质/升采样器"开关或"按某键才出现"的效果，就把各种组合写进 `record`。漏了的组合在包里会报脚本可见的错误 `is not in the packaged shader cache`，不会静默卡顿（坑 85）。
-   - `include`/`exclude` 是 fnmatch，相对项目目录。默认不进档案：`.ts`、`.slang`、`.md`、`tsconfig.json`、`golden/`、`tests/`、`.nova/`。
-2. **打包**：`nova package <项目> [--out 目录] [--name 名字] [--frames N] [--no-record] [--verify] [--verify-replay 文件]`。`--no-record` 复用上次的着色器缓存，**改过 Slang 着色器后不要用**（坑 87）。
-3. **`--verify`**：把包复制到临时目录，PATH 只含系统目录，按可选 `golden` 参数运行、截图。要求正常退出、有截图、预热完成、无运行时编译、编译器 DLL、错误日志、脚本故障、GPU 指令或验证错误，回放调度完整。有 `golden/default.png` 时还必须成功计算 FLIP 并在限值内。
-4. **包里有什么**：`<name>.exe`、`data/game.pak`（脚本、数据、着色器缓存、V8 代码缓存）、`v8*.dll`/`icudtl.dat` 等、`D3D12/D3D12Core.dll`、`sl.*.dll`、`nvngx_dlss*.dll`、`amd_fidelityfx_*.dll`、`dstorage*.dll`、`licenses/THIRD_PARTY.txt`。**不会有** `.ts`/`.slang`/`.pdb`/`slang*.dll`/`dxcompiler.dll`/`d3d12SDKLayers.dll`。包外同级：`<name>.symbols/<name>.pdb`（**不要发给玩家，要自己留存**）、`<name>.package.json`（打包报告）。
-5. **崩溃报告**：包里的游戏崩溃时写 `%LOCALAPPDATA%\<name>\crash\crash-<时间>.txt` 和同名 `.dmp`（minidump，可用 Visual Studio/WinDbg + PDB 打开）。包里没有 PDB，调用栈只有 `模块+偏移`，用保留的符号文件还原：
-   ```
-   nova crash symbolize <crash-*.txt> --pdb <name>.symbols [--out FILE]
-   ```
-   会核对报告头里的 `pdb-guid` 和 `age`，不匹配就拒绝。**发出的每个版本都要留住对应的 `.symbols`**（坑 89）。想演练：`nova run <项目> headless=1 frames=30 crash-test=abort`（还有 `access-violation|terminate|assert|fatal`），报告在 `<项目>/.nova/crash/`。
-6. **审计**：`nova audit --package <包目录> --out D:/work/audit.md`。未指定 `--out` 时写入 `build/audit.md`。每个文件归类 built/prebuilt/closed/data，检查子模块源码都在；有未分类文件、空子模块或开发专用文件（`slang*`、`dxc*`、`*.pdb`）混入就退出码 1。
-7. **许可核对（发行前必做）**：包里的闭源再分发件是 DLSS 模型（`nvngx_dlss*.dll`）、D3D12 Agility SDK（`D3D12Core.dll`）、DirectStorage（`dstorage*.dll`，`dstoragecore.dll`）。`third_party/VERSIONS.md` 明确警告：这些以及 `third_party/vendor/` 里的压缩包**在仓库公开发布前必须先核对许可**；Streamline 的 `sl.*.dll` 是 NVIDIA 许可，NRD 是 NVIDIA RTX SDK 许可，FreeType 是 FTL。`licenses/THIRD_PARTY.txt` 会随包带出（含 DLSS/Reflex 的许可文本），不要删。
-8. **浸泡测试（只在发布前、人工决定时做）**：`nova package <项目> --soak 7300 [--also <另一个项目>] [--segment 1200]`，运行 2 小时以上，结果写 `build/soak.json`。通过标准：无崩溃、内存/显存增长 < 2%。**会话里不要跑**。
+默认输出到 `<项目>/.nova/package/<name>/`。项目可在 `nova.json` 的 `package` 对象中显式设置版本信息、`icon`、`frames`、`record`、`include` 与 `exclude`。未指定图标时不会生成引擎图标，也不注入引擎宣传文字。字段校验以 `tools/nova_tools/cmd_check.py` 与 `cmd_package.py` 为准。
 
-## 怎么确认成功
+- `frames` 指每次管线录制的帧数，默认 90。录制长度由项目所需路径决定。
+- `record` 是启动参数数组的数组。除默认启动外，工具执行这些参数组、项目声明的画面模式及 golden 变体。只有实际执行过的管线进入包。遗漏路径会报 `is not in the packaged shader cache`。输入回放未执行完也会使录制失败。
+- `include` 与 `exclude` 按项目相对路径执行 fnmatch。默认排除 `.ts`、`.slang`、`.md`、`tsconfig.json`、`golden/`、`tests/` 和 `.nova/`。检查显式 include 是否重新加入私有断言或文档。
+- `--no-record` 复用上次着色器缓存。只有确认缓存覆盖当前源码与运行路径时才适用。
 
-- 最后一行 JSON `{"nova":"package","result":"ok","exit":0,...,"verify":{"ok":true,"slang_free":true,"compiled_pipelines":0,"warm_up":true,"errors":0,"flip_mean":...,"flip_limit":...}}`。
-- 在包目录里直接运行 `mygame.exe headless=1 seed=1 frames=20` 退出码 0（实测）；注意它把日志写到 `%LOCALAPPDATA%\<name>\`，不是项目目录。
-- `nova audit` 摘要 `"result":"ok"`、`unclassified: []`、`forbidden: []`。
-- 崩溃演练：`nova crash symbolize` 输出 `resolved: N`，调用栈里出现函数名和 `engine\...cpp:行`（实测 dev 构建 9 帧全部还原）。
+发行目录包含 exe、`data/game.pak`、运行库及 `licenses/THIRD_PARTY.txt`。源码、着色器编译器、验证层与 PDB 不进入发行目录。包外保留 `<name>.symbols/` 与 `<name>.package.json`。保留每次发行对应的符号文件，供崩溃还原使用。
 
-## 失败时看哪里
+## 验证范围
 
-| 现象 | 原因 | 处理 |
-|---|---|---|
-| `verify.ok:false`，`compiled_pipelines` > 0 | 黄金帧用到了记录运行没走到的管线 | 把对应参数写进 `package.record` 或加大 `package.frames`，重新打包 |
-| 运行包时报 `is not in the packaged shader cache` | 同上，玩家路径上有没记录的组合 | 补 `record` 组合；普通 `--verify` 不覆盖其他操作（坑 85），另用 `--verify-replay` 复验 |
-| `verify` 的 FLIP 超限 | 打包版画面与基线不同 | 先 `nova test <项目> --golden` 看开发版是否也失败；见 [screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md) |
-| 包里读不到 `.nova/…` 下的数据 | 打包版把 `.nova/`、`saves/` 的读写映射到用户数据目录 | 只读资源别放 `.nova/` 下（坑 84） |
-| 包里 `inspect=`/`ctl=` 报错 | Shipping 没有这些选项 | 调试用开发构建；包里只有 `input=`、`seed=`、`frames=` 等 |
-| 报 `slang.dll` 之类找不到 | 新功能在包里走了 Slang 回退（坑 88） | 让该管线进记录运行，或不要在包里创建新管线 |
-| `nova crash symbolize` 拒绝 | PDB 的 GUID/age 与报告不符 | 用打包当时留下的 `.symbols`，不是重新构建后的 PDB |
-| 报告只有 `模块+偏移` | 没传 `--pdb` | 加 `--pdb <name>.symbols` |
-| `nova audit` 失败 | 未分类文件、子模块未检出 | 看摘要的 `unclassified`/`empty_submodules`，`nova fetch` |
-| 打包很久/反复重打 | 每次默认重新记录 | 只改了脚本且未改着色器才用 `--no-record` |
+`--verify` 在 PATH 仅含系统目录的临时副本中启动发行程序。检查退出状态、截图、预热、运行时编译、编译器 DLL、脚本与 GPU 错误和回放调度。有项目 golden 时，图像差异也必须成功计算并满足项目限值。核对最后一行 JSON 的 `verify`，文件生成成功不能单独证明可交付性。
 
-## 相关文档
+实际桌面模式应使用 `nova run <项目> window=fullscreen` 及项目支持的窗口参数运行，再用 `nova inspect graphics <项目>` 核对尺寸、模式和设备。项目定义切换操作、偏好及设置界面，并用 `package.record` 覆盖支持的组合。无头验证不覆盖桌面切换或硬件输入。
 
-- [docs/architecture/package.md](../architecture/package.md)（NPK1 档案、着色器缓存与预热、崩溃报告、浸泡、画质预设）、[pitfalls.md](../architecture/pitfalls.md)（84–90）
-- [docs/decisions/0017-p14-packaging.md](../decisions/0017-p14-packaging.md)（偏离：zlib 档案、无加密、无 V8 快照）、[0019-post-1.0-fixes.md](../decisions/0019-post-1.0-fixes.md)（预编译二进制入库、许可提醒）、`third_party/VERSIONS.md`
-- 第三方：[streamline](../third-party/streamline.md)、[fidelityfx](../third-party/fidelityfx.md)、[nrd](../third-party/nrd.md)、[agility-sdk](../third-party/agility-sdk.md)、[directstorage](../third-party/directstorage.md)、[v8](../third-party/v8.md)、[dxc](../third-party/dxc.md)、[slang](../third-party/slang.md)、[small-libs](../third-party/small-libs.md)
+长时间运行可使用 `nova package <项目> --soak SECONDS [--also <另一个项目>] [--segment SECONDS]`。工具的内置判定和采样范围见 [打包架构](../architecture/package.md)。时长与报告必须随结论披露，短时运行不能证明长期稳定性。运行期间重新打包同一输出可能覆盖被测文件。
 
-## 复查实际发行版操作（v3.20.0）
+## 崩溃、审计与许可
+
+发行程序将日志与崩溃文件写入 `%LOCALAPPDATA%/<name>/`。崩溃文本中的模块偏移可以用对应 PDB 还原，工具核对 PDB GUID 与 age。
+
+```powershell
+nova crash symbolize <crash.txt> --pdb <name>.symbols
+nova audit --package <包目录> --out D:/work/audit.md
+```
+
+审计检查文件归类、缺失子模块及开发专用文件。它不授予再分发权。核对 `third_party/VERSIONS.md`、随包许可及适用的第三方再分发条款，保留 `licenses/THIRD_PARTY.txt`。相关依赖说明见 [第三方索引](../third-party/README.md)。
+
+## 复查实际发行版操作
 
 ```powershell
 nova package D:/work/mygame --verify-replay tests/press.json --verify-replay tests/release.json
@@ -84,9 +47,9 @@ nova package D:/work/mygame --verify-replay tests/press.json --verify-replay tes
 - 文件名由项目选择。用项目内、`.nova` 外的相对路径，格式与 [trial](trial-evidence.md) 的 v1 回放相同。每个文件至少一个事件和一个断言，最后一次检查不早于最后一次操作。不要只测“程序没退出”，应检查用户能观察到的实际状态。可使用项目自己的 `seed`。不需要 `brief.json` 或参考图。
 - 参数可重复，隐含 `--verify`，不与 `--soak` 合用。先做普通启动检查，再逐个从全新临时副本、独立用户目录启动，按回放末帧截取引擎内部图像。使用无窗口路径，不能视作窗口、手柄硬件或其他设备实测。不会向项目补写 `trial` 尝试，不能把发行复验当成首次候选。
 - 回放验证不代替着色器录制。若操作触发了额外变体，项目可在 `package.record` 添加 `["input=tests/press.json"]` 并给足 `--frames`。录制时未执行完输入或检查，即使预览进程退出 0 也会停止打包。验证用的临时输入不注入 `game.pak`；原有文件仍按常规打包规则处理，私有断言建议放在默认排除的 `tests/` 下，检查 `include` 没把它们重新加入。
-- 读取命令最后一行 JSON 的 `verify.smoke_ok` 和按命令顺序的 `verify.replays[]`。逐条核对 `replay_sha256`、`replay_receipt`、`findings`、`screenshot` 与 `capture_sha256`。`shot` 是引擎临时路径。v3.23 起按 `verify.evidence_dir` 查包外独立运行目录，其中 `screenshot` 指向保留的截图，重复执行保留旧证据。断言或程序检查失败返回 2，其他回放仍会执行。诊断中可能含项目内部信息，不要把报告当成公开盲评包。
+- 读取命令最后一行 JSON 的 `verify.smoke_ok` 和按命令顺序的 `verify.replays[]`。逐条核对 `replay_sha256`、`replay_receipt`、`findings`、`screenshot` 与 `capture_sha256`。`shot` 是引擎临时路径。按 `verify.evidence_dir` 查包外独立运行目录，其中 `screenshot` 指向保留的截图，重复执行保留旧证据。断言或程序检查失败返回 2，其他回放仍会执行。诊断中可能含项目内部信息，不要把报告当成公开盲评包。
 
-## 重复生成与可追溯验证（v3.23.0）
+## 重复生成与可追溯验证
 
 `--out` 可以选择项目内或项目外的新目录。已有空目录和含同名可执行文件、NPK1 档案的发行目录允许重新生成。普通非空目录会被拒绝，错误发生在构建与录制之前。输出不能覆盖项目根、入口源文件、仓库、Shipping 运行库或临时录制目录，名字需为合法 Windows 文件名。符号链接和重解析输出明确报错。旧发行目录内额外放入的文件仍会随重打包删除，资料应放在输出目录之外。
 

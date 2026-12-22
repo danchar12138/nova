@@ -4,7 +4,6 @@
 #include <charconv>
 #include <cstdlib>
 #include <fstream>
-#include <map>
 #include <nlohmann/json.hpp>
 #include <sstream>
 
@@ -14,16 +13,10 @@
 namespace nova::app {
 namespace {
 
-// Options that exist in PLAN section 8.1 but are delivered in a later phase.
-const std::map<std::string, std::string>& futureOptions() {
-    static const std::map<std::string, std::string> table = {
-        {"scene", "the scene format ships"},
-    };
-    return table;
-}
-
 const char* kValidKeys =
-    "autoshot, frames, preset, shots, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, quality, framegen, reflex, inject, clear, inspect, hot, fps, ctl, speed, seed, deterministic, input, record-input, run-dir, state-log, sim, mode, spp, spf, view, denoiser, debug, gi, tonemap, paper-white, peak-nits";
+    "autoshot, frames, shots, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, quality, "
+    "framegen, reflex, inject, clear, inspect, hot, fps, ctl, speed, seed, deterministic, input, record-input, "
+    "run-dir, state-log, sim, mode, spp, spf, view, denoiser, debug, gi, tonemap, paper-white, peak-nits";
 
 bool parseUpscaler(const std::string& v, UpscalerMode& out) {
     if (v == "auto") out = UpscalerMode::Auto;
@@ -152,12 +145,8 @@ Result<void> loadProjectFile(const std::filesystem::path& file, RunOptions& opti
             if (r.contains("upscaler") && !parseUpscaler(r["upscaler"].get<std::string>(), options.upscaler)) {
                 return makeError(err::APP_2, "render.upscaler in nova.json must be auto, dlss, fsr, taa or off");
             }
-            if (r.contains("preset")) {
-                options.preset = r["preset"].get<std::string>();
-                if (options.preset != "auto" && options.preset != "low" && options.preset != "medium" && options.preset != "high" && options.preset != "ultra") {
-                    return makeError(err::APP_2, "render.preset in nova.json must be auto, low, medium, high or ultra");
-                }
-            }
+            if (r.contains("preset"))
+                return makeError(err::APP_2, "render.preset was removed; configure render parameters explicitly");
             if (r.contains("quality")) {
                 options.quality = r["quality"].get<std::string>();
                 if (!parseQuality(options.quality)) return makeError(err::APP_2, "render.quality in nova.json must be dlaa, quality, balanced, performance or ultra");
@@ -274,9 +263,6 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             else return usage("hdr must be auto, on, pq or off");
         } else if (key == "upscaler") {
             if (!parseUpscaler(value, options.upscaler)) return usage("upscaler must be auto, dlss, fsr, taa or off");
-        } else if (key == "preset") {
-            if (value != "auto" && value != "low" && value != "medium" && value != "high" && value != "ultra") return usage("preset must be auto, low, medium, high or ultra");
-            options.preset = value;
         } else if (key == "quality") {
             if (!parseQuality(value)) return usage("quality must be dlaa, quality, balanced, performance or ultra");
             options.quality = value;
@@ -291,7 +277,9 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
         } else if (key == "debug") {
             options.debugView = value;
         } else if (key == "tonemap") {
-            if (value != "aces" && value != "aces2" && value != "agx" && value != "neutral" && value != "linear" && value != "none") return usage("tonemap must be aces, aces2, agx, neutral, linear or none");
+            if (value != "aces" && value != "aces2" && value != "reinhard" && value != "cineon" && value != "agx" &&
+                value != "neutral" && value != "linear" && value != "none")
+                return usage("tonemap must be aces, aces2, reinhard, cineon, agx, neutral, linear or none");
             options.toneMapping = value;
         } else if (key == "paper-white" || key == "peak-nits") {
             double nits = 0;
@@ -392,8 +380,6 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             options.hotReload = flag;
         } else if (key == "clear") {
             if (auto r = parseClear(value, options.clearColor); !r) return r.error();
-        } else if (auto it = futureOptions().find(key); it != futureOptions().end()) {
-            return usage("option '" + key + "' is not available until " + it->second);
         } else {
             return usage("unknown option '" + key + "'");
         }

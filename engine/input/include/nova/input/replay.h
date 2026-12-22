@@ -1,11 +1,11 @@
 #pragma once
 
-// Input events as JSON, input recording and replay (PLAN sections 3.10, 8.3 and 12.6).
+// Input events as JSON, input recording and replay.
 //
 // Replay file:
 //   { "version": 1, "seed": 7,
-//     "events": [ {"frame": 3, "type": "key", "key": "W", "down": true}, {"frame": 9, "type": "mouse_move", "x": 10, "y": 20} ],
-//     "checks": [ {"frame": 120, "eval": "player.x", "equals": 4.5} ] }
+//     "events": [ {"frame": 3, "type": "key", "key": "W", "down": true}, {"frame": 9, "type": "mouse_move", "x": 10,
+//     "y": 20} ], "checks": [ {"frame": 120, "eval": "player.x", "equals": 4.5} ] }
 // `frame` is the 1-based simulation frame in which the script first sees the event; a check runs after that frame.
 
 #include <cstdint>

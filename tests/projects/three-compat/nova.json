@@ -1,5 +1,0 @@
-{
-  "name": "three-compat",
-  "entry": "src/main.ts",
-  "window": { "width": 640, "height": 360 }
-}

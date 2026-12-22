@@ -1,12 +1,13 @@
 #pragma once
 
-// Virtual texture container (NVT1, Q9, ADR 0032): BC7 pages of 128 x 128 texels with an 8 texel border (so the GPU's bilinear and
-// anisotropic filters never leave a page), one mip pyramid per texture, plus a small always-resident "tail" (64 x 64 with its own mips) for
-// the levels below one page. The pages are the streaming unit: lib/nova/render/vtex.ts decides which pages the screen needs, this file
-// only knows how to bake and read them.
+// Virtual texture container : BC7 pages of 128 x 128 texels with an 8 texel border (so the GPU's bilinear and
+// anisotropic filters never leave a page), one mip pyramid per texture, plus a small always-resident "tail" (64 x 64
+// with its own mips) for the levels below one page. The pages are the streaming unit: lib/nova/render/vtex.ts decides
+// which pages the screen needs, this file only knows how to bake and read them.
 //
-// File: header (64 B) | directory (one 64 B entry per texture) | per texture: tail, pages. A page is addressed by (level, x, y): pages of
-// the finest level first, row by row; `vtPageIndex` gives the running index and the byte offset is `pageOffset + index * kVtPageBytes`.
+// File: header (64 B) | directory (one 64 B entry per texture) | per texture: tail, pages. A page is addressed by
+// (level, x, y): pages of the finest level first, row by row; `vtPageIndex` gives the running index and the byte offset
+// is `pageOffset + index * kVtPageBytes`.
 
 #include <cstdint>
 #include <filesystem>

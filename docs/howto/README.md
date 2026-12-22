@@ -1,12 +1,12 @@
 # 怎么做：任务向指南
 
-命令中的目录、机位、回放与测量条件由项目提供。设计原因看 `docs/architecture/` 和 `docs/decisions/`；依赖库本身的行为看 [docs/third-party/](../third-party/README.md)。
+命令中的目录、机位、回放与测量条件由项目提供。技术设计看 `docs/architecture/`，长期边界见 `docs/decisions/0165-creation-boundary.md`；依赖库本身的行为看 [docs/third-party/](../third-party/README.md)。
 
 ## 先读这个
 
 | 指南 | 什么时候看 |
 |---|---|
-| [top-quality-and-performance.md](top-quality-and-performance.md) | 按项目需要查询固定档位、渲染参数与可选性能测量，不规定创作方向 |
+| [top-quality-and-performance.md](top-quality-and-performance.md) | 核对实际渲染参数、输出与成本 |
 
 ## 开发流程
 
@@ -20,7 +20,7 @@
 | [shots-and-look.md](shots-and-look.md) | 项目机位、连续帧与自选统计区间 |
 | [record-video-mp4.md](record-video-mp4.md) | 录像（PNG 序列、拼图、mp4）和确定性回放 |
 | [package-and-release.md](package-and-release.md) | 打包、自检、崩溃符号化、依赖审计、再分发许可 |
-| [assets-gltf-procedural-ai.md](assets-gltf-procedural-ai.md) | glTF 导入与烘焙、程序化素材、AI 素材生成插件、音频格式 |
+| [assets-gltf-procedural-ai.md](assets-gltf-procedural-ai.md) | glTF 导入与烘焙、项目程序化输入、外部生成协议和音频格式 |
 
 ## 渲染与 GPU
 

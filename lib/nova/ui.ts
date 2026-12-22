@@ -1,13 +1,4 @@
-// User interface (PLAN section 12.9): HTML/CSS-like documents (RML, RmlUi) with FreeType text, drawn into the renderer's UI layer.
-// Chinese, English and digits mix freely; `scale` multiplies every size and re-rasterizes the glyphs, so text stays sharp at 4x.
-//
-//   const ui = new UI(renderer, { scale: 1 });
-//   ui.loadDefaultFonts();                                   // Segoe UI + Microsoft YaHei from the Windows font folder
-//   const hud = ui.load(`<rml><head><style>body { font-family: "Segoe UI"; color: white; } #hp { font-size: 20dp; }</style></head>
-//                        <body><div id="hp">HP 100 生命值</div><button id="start">开始游戏</button></body></rml>`);
-//   hud.on("click", "start", () => startGame());
-//   onFrame(() => { hud.element("hp").text = `HP ${player.hp}`; ui.frame(time.delta); renderer.render(scene, camera); });
-//
+// User interface: HTML/CSS-like documents (RML, RmlUi) with FreeType text, drawn into the renderer's UI layer.
 // `ui.frame(dt)` forwards the mouse and keyboard, advances animations, draws, and installs the result as `renderer.ui`
 // (so the upscaler and frame generation see it as a separate layer). Call it before `renderer.render`.
 
@@ -157,15 +148,6 @@ export class UI {
     loadFont(path: string, options: FontOptions): void {
         native.uiLoadFont(path, options.family, options.fallback ?? false, options.bold ?? false, options.italic ?? false);
     }
-    /** Loads "Segoe UI" (regular, bold, italic) for Latin text and digits and Microsoft YaHei as the fallback for Chinese. */
-    loadDefaultFonts(): void {
-        this.loadFont("system:segoeui.ttf", { family: "Segoe UI" });
-        this.loadFont("system:segoeuib.ttf", { family: "Segoe UI", bold: true });
-        this.loadFont("system:segoeuii.ttf", { family: "Segoe UI", italic: true });
-        this.loadFont("system:msyh.ttc", { family: "Microsoft YaHei", fallback: true });
-        this.loadFont("system:msyhbd.ttc", { family: "Microsoft YaHei", fallback: true, bold: true });
-    }
-
     /** Loads a document from RML text. */
     load(rml: string): UIDocument {
         return this.register(native.uiLoadDocument(rml, false));

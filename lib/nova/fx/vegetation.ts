@@ -1,9 +1,9 @@
-// Vegetation (PLAN 12.15, P12): procedural placement of trees, grass and rocks on a Terrain, drawn as GPU instanced meshes with a wind field.
+// Vegetation: procedural placement of trees, grass and rocks on a Terrain, drawn as GPU instanced meshes with a wind field.
 // Placement is a pure function of the tile (deterministic jittered grid + density / slope / height rules), instances are generated per tile on demand
 // and cached; the instanced meshes are refilled when the camera has moved a quarter of a tile. Every species has a detailed mesh for the near
-// distance and a few triangles for the rest (geometric level of detail; octahedral impostors are not implemented, see ADR 0015). Instances near the
+// distance and a few triangles for the rest . Instances near the
 // camera sway with the wind (a shear of the instance matrix, updated every frame for the nearest ones only).
-// Ray tracing (hybrid and path tracing modes) sees the plants through ray proxies (ADR 0031): per species a few simplified instanced meshes that hold
+// Ray tracing (hybrid and path tracing modes) sees the plants through ray proxies : per species a few simplified instanced meshes that hold
 // only the nearest `rayBudget` plants within `rayDistance`, refilled together with the raster lists, so reflections, global illumination and the shadows
 // of local lights see the foliage while the acceleration structure stays small. The raster meshes themselves stay out of the structures.
 import { native } from "nova-native";
@@ -35,10 +35,10 @@ function hash(i: number, j: number, seed: number): number {
  */
 export class WindField {
     /** Mean wind speed, m/s, and direction (x, z; need not be unit). */
-    speed = 5;
-    direction: [number, number] = [1, 0.3];
+    speed = 0;
+    direction: [number, number] = [1, 0];
     /** Strength of the gusts relative to the mean (0..1) and their wave length, meters. */
-    gustiness = 0.5;
+    gustiness = 0;
     gustSize = 60;
 
     sample(x: number, z: number, t: number, out: [number, number] = [0, 0]): [number, number] {

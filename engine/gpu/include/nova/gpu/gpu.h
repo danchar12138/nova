@@ -1,6 +1,6 @@
 #pragma once
 
-// L1 GPU layer (PLAN sections 3.5 and 12.5): resources, Slang pipelines, bindless descriptors and a per-frame command
+// L1 GPU layer: resources, Slang pipelines, bindless descriptors and a per-frame command
 // stream. The game thread (scripts) creates resources and records commands; the render thread executes them.
 //
 // Bindless model: every buffer and texture gets descriptor slots in one shader-visible table, every sampler one in the

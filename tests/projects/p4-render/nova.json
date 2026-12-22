@@ -1,5 +1,0 @@
-{
-  "name": "p4-render",
-  "entry": "src/main.ts",
-  "window": { "width": 256, "height": 256 }
-}

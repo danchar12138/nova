@@ -19,20 +19,20 @@ python tools/nova.py trial D:/work/mygame --replay input.json --final
 
 记录在项目的 `.nova/trials/<源码版本>/<需求摘要>/<顺序号>/`，包含执行记录、日志、引擎内部截图和范围内源码快照。查询只覆盖当前源码版本与原话对应的记录。旧记录没有诊断或二进制摘要时维持未知，新格式也核实失败尝试的快照。当前工作文件可以修改，保存的旧快照改变会拒绝读取。该检查没有签名或外部时间戳，不是防篡改审计。
 
-从 v2.2.0 起快照覆盖项目自有普通文件，包括自定义目录内的几何、贴图、关卡和其他数据。根目录 `.git`、`.nova`、`node_modules`、`saves` 排除，链接输入会明确报错。安装包与其他外部依赖尚未完整封存，不能声明完整依赖闭包。本地回放通过仅证明本次执行的声明，不代表画面、物理模型或独立首轮评估通过。图片留在项目本地，不加入基础引擎。标准修订方法见 [ADR 0084](../decisions/0084-versioned-criteria-and-trial-feedback.md)。
+从 快照覆盖项目自有普通文件，包括自定义目录内的几何、贴图、关卡和其他数据。根目录 `.git`、`.nova`、`node_modules`、`saves` 排除，链接输入会明确报错。安装包与其他外部依赖尚未完整封存，不能声明完整依赖闭包。本地回放通过仅证明本次执行的声明，不代表画面、物理模型或独立首轮评估通过。图片留在项目本地，不加入基础引擎。标准修订方法
 
 开发者可运行 `python tools/verify_trial_workflow.py --output build/quality/<新目录>` 复验完整状态转换。工具只使用仓库外临时项目和本地引擎，截图及快照保留在指定输出目录，不代表独立模型评估。
 
 
 ## 运行时条件
 
-从 v2.5.0 起，新尝试使用 schema 3，在本地 runtime/library 保存执行时的公共 TS/shader 库，并记录 exe、版本与库的运行时标识。stable_project_inputs 和 stable_runtime_inputs 分别记录执行前后是否一致，运行时变化会留下 runtime_inputs_changed，不能计为有效候选或交付。
+从 ，新尝试使用 schema 3，在本地 runtime/library 保存执行时的公共 TS/shader 库，并记录 exe、版本与库的运行时标识。stable_project_inputs 和 stable_runtime_inputs 分别记录执行前后是否一致，运行时变化会留下 runtime_inputs_changed，不能计为有效候选或交付。
 
 nova trial --status 在每个回放修订内展示 runtime_revisions。旧记录缺失这些信息时 coverage_known 为 false，不推断与新运行时一致。查询只读，不需要当前已编译的引擎，也不会访问当前 lib。
 
 两次执行间可以修改引擎，首次候选与原始失败继续保留。runtime_matches_first_in_plan 公布交付与首次候选是否使用相同的已记录运行时，条件未知时返回 null。它没有引入新的 --final 前置要求。安装包、任意外部文件、DLL、编译器和驱动仍未完整封存，没有签名或独立时间戳，不能把这些记录视为完整的可复现环境或独立验收。
 
-## 比较首次候选与每次交付（v3.5 起）
+## 比较首次候选与每次交付
 
 ```powershell
 python tools/nova.py trial D:/work/mygame --audit
@@ -59,7 +59,7 @@ python tools/nova.py trial D:/evidence/copied-request --audit --archive
 
 新记录为 schema 4，增加交付请求、日志摘要和可选增量。读取 schema 3/4 时复核已有范围内的源码清单、运行时、截图、回放与执行结论，拒绝矛盾记录。报错应检查原始归档，不能通过改写旧结果修复。没有签名、可信时间戳或独立身份验证，不能排除整体替换、截断尾部或漏记尝试。`independent_evaluation` 始终为 false。
 
-## 区分调试输出和断言值（v3.12.1）
+## 区分调试输出和断言值
 
 `nova ctl eval` 可以为了看清复杂对象而显示简写；回放检查不再用这种显示结果作比较。断言表达式应返回 JSON 数据：有限数、字符串、布尔值、实际的 null、密集数组或普通对象。有限数值的类型数组可以直接比较为数组。嵌套容器上限 128 层。需要验证 Map、类实例、异步结果等对象时，项目自行选出要检查的数据，不能用调试摘要代替。
 
@@ -72,7 +72,7 @@ python tools/nova.py trial D:/evidence/copied-request --audit --archive
 
 新记录为 schema 5。执行摘要、`--status` 的 latest 和 `--audit` 的每个 attempt 都有 `replay_receipt`，列出协议、计划事件数、进入帧输入队列的事件数、计划与执行的断言数、调度是否完整。`complete` 为真仍可能断言失败；队列计数不能证明游戏回应、交互正确或画面可信。调度缺报或计数不匹配时看 `replay_dispatch`，不能算通过或交付。主动用 `nova run ... frames=1` 做局部预览是允许的，它的退出码 0 不等同完整回放通过。旧归档按原记录读取，收据显示 null，不补发新证明。
 
-## 交给他人看：首次候选与最近交付（v3.14.0）
+## 交给他人看：首次候选与最近交付
 
 ```powershell
 python tools/nova.py trial D:/work/mygame --audit --review-pair D:/handoff/run01
@@ -86,7 +86,7 @@ python tools/nova.py trial D:/archives/copied-request --archive --audit --review
 3. **检查实际画面**中的署名、时间、游戏内文字、敏感信息和资产授权。确认可分享后只发 `pair.zip`，不发外层目录。包内只有 `A.png`、`B.png` 和 `pair.json`，不含源码、答案、原名或原图文本元数据。8 位普通 RGB 或不透明 RGBA 的 RGB 通道原尺寸保留；拒绝有透明度、多帧、额外色彩配置或朝向覆盖等不适用输入。图中已有水印或构图暗示不会被自动遮挡。
 4. 请独立评审者按实际委托事先约定的维度记录编号、判断、依据与不确定项，再由保管人核对摘要和对应关系。没有默认构图、品味、参考图、胜方或分数。包只提供两张静帧，不能测操作、运动、稳定性或证明独立性。`scores: null` 不是零分，`independent_evaluation: false` 不因导出而改变。
 
-### 核对收回的静帧评分（v3.18.0）
+### 核对收回的静帧评分
 
 在发包前由项目与评审方约定**一个**问题、整数尺度、数值方向、收集方式和参与者。每人只收到公开包和答题要求，独立记录回答。单独保存导出收据，尤其是 `private_sha256`，不要公开对应关系。每份回答是 UTF-8 JSON 对象，以下字段全部必填且不加其他字段：
 
@@ -106,9 +106,9 @@ python tools/nova.py trial D:/archives/copied-request --archive --audit --review
 
 `review_results` 包含答卷数、各文件摘要、原对照条件与 `scores`。和原导出收据核对两个摘要；没有回答时 `responses: 0, scores: null`。有回答时 `first_mean`、`delivery_mean` 是按私有映射还原的首次候选与最近交付均值，`paired_delta_mean` 是每人交付减首次的差再取平均，另列数字较高的一方和相等次数，不判胜负。题目或尺度混用、重复代号、错包、缺项、交接后有新交付时拒绝整批，不输出部分均值。若原导出后只是新增失败等非交付尝试，保留全历史并允许核验。回收需能复现相同的 PNG 与 ZIP 字节，编码环境变化时用原环境和原文件核对，不能重发新包冒充原包。
 
-审计结果仍为私有信息。工具不识别代号背后的人，不证明独立性、盲法、回答完整性或真实情境；图像相同或条件不同时尤其不能把数值解释为画质进步。见 [ADR 0131](../decisions/0131-trial-review-results.md)。
+审计结果仍为私有信息。工具不识别代号背后的人，不证明独立性、盲法、回答完整性或真实情境；图像相同或条件不同时尤其不能把数值解释为画质进步。
 
-## 图形命令是否真的执行（v3.14.2）
+## 图形命令是否真的执行
 
 `nova run` 正常收尾的摘要含 `gpu_command_errors`。例如 `nativePass` 提交了未注册的处理器，即使 JS 断言全过、图形调试层报告 0，运行仍会报告 `render-error`、`NV-GPU-0007` 和退出码 1。若同时有已报告的图形后端或脚本启动故障，优先保留原错误。先在引擎日志按帧查明缺少的资源或处理器，修复项目或扩展，不要以降低画质替代。
 
@@ -127,4 +127,4 @@ nova trial D:/work/mygame --audit --playtest D:/work/mygame/.nova/package/Demo -
 - 第一步复查项目输入与开发运行时，核对 Shipping 版本，重新录制并复跑交付的交互。未指定 `--frames` 时录制长度至少覆盖末次断言，显式指定过短则不通过。`--verify-replay` 可额外指定其他任务。项目改动后需重新记录交付。该功能不要求项目使用任何指定画面或交互形式。
 - 第二步只读，复核发行目录的相对文件名、字节数和 SHA-256 与交付记录，返回 `playtest.playtest_id`。可连同同级 `Demo.package.json` 私下归档，在 `trial <归档> --archive --audit` 下复核。保留原始发行目录不动，在副本上试玩。只发审核过的游戏副本、编号和约定要求，不发送私有报告、试运行历史或简报。分发前检查项目自选数据和授权。
 - 第三步读取独立目录中每位评审的一份 UTF-8 JSON。字段恰为：`schema` 整数 1、`playtest_id`、`reviewer`（同静帧匿名代号）、`rubric`（事先约定的评分说明或版本号，单行 1–500 字符）、`scale`（0–100 内两个递增整数）、`scores`（只含 `gameplay` 玩法、`controls` 操控、`visuals` 画面、`stability` 稳定性、`requirements` 需求符合度五个界内整数）。操作环境、参与方式、时长、缺席及异议另记。错包、混量表、重复代号、缺维度均不输出部分均分。
-- 没有答卷时 `responses=0, scores=null`。有答卷时按维度分别给算术均值，不给总分、胜负、AAA 或照片级判断。答卷不证明评审身份、实际游玩、独立性或盲法。费用沿用 `audit.usage` 的自报范围；缺报不是免费。详见 [ADR 0151](../decisions/0151-playable-delivery.md)。
+- 没有答卷时 `responses=0, scores=null`。有答卷时按维度分别给算术均值，不给总分、胜负、AAA 或照片级判断。答卷不证明评审身份、实际游玩、独立性或盲法。费用沿用 `audit.usage` 的自报范围；缺报不是免费。详

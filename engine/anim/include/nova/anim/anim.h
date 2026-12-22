@@ -1,7 +1,8 @@
 #pragma once
 
-// Skeletal animation runtime (PLAN section 12.9, ADR 0009): skeletons, sampled clips, layered blending (blend, override with a joint
-// mask, additive), morph target weights, two-bone IK, and skin matrices for GPU skinning. Game thread only. Structs marked
+// Skeletal animation runtime: skeletons, sampled clips, layered blending (blend, override with a joint
+// mask, additive), morph target weights, two-bone IK, and skin matrices for GPU skinning. Game thread only. Structs
+// marked
 // `// @struct` are the script-visible types (tools/bindgen).
 
 #include <array>

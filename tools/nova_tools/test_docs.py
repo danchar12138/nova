@@ -43,3 +43,16 @@ export function second(): void {}
 export function first(): void {}
 """
         self.assertEqual([(kind, name) for kind, name, _ in self.exports(source)], [("function", "first"), ("const", "middle"), ("function", "second")])
+
+    def test_all_variables_and_binding_names_are_indexed(self):
+        rows = self.exports("/** Units in metres. */ export const first = 1, second = 2; export const { x, y: z } = value;")
+        self.assertEqual([r[1] for r in rows], ["first", "second", "x", "z"])
+        self.assertEqual([r[2] for r in rows[:2]], ["Units in metres."] * 2)
+
+    def test_plain_comment_does_not_inherit_an_earlier_jsdoc(self):
+        rows = self.exports("/** Documented. */ export const first = 1;\n/* ordinary */ export const next = 2;")
+        self.assertEqual(rows[-1], ("const", "next", ""))
+
+    def test_export_words_in_strings_and_comments_are_not_declarations(self):
+        rows = self.exports('const text = "export const Fake = 1"; /* export class Other {} */')
+        self.assertEqual(rows, [])

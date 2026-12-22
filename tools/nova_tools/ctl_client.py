@@ -1,5 +1,6 @@
-"""Client for the nova ctl protocol: JSON-RPC 2.0, one JSON object per line over \\\\.\\pipe\\nova-<pid> (PLAN section 8.3)."""
+"""Client for the nova ctl protocol: JSON-RPC 2.0, one JSON object per line over \\\\.\\pipe\\nova-<pid>."""
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -14,11 +15,15 @@ class CtlError(Exception):
 
 class CtlClient:
     def __init__(self, pipe, timeout=30.0):
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("control timeout must be finite and positive")
         self.pipe = pipe
         self.timeout = timeout
         self._next_id = 1
         self._buffer = b""
         self._file = None
+        self._kernel = None
+        self._handle = None
 
     @staticmethod
     def pipe_for_project(project):
@@ -49,11 +54,66 @@ class CtlClient:
     def open(self):
         # buffering=0: raw pipe handle; reads return whatever is available.
         self._file = open(self.pipe, "r+b", buffering=0)
+        try:
+            if os.name == "nt":
+                import ctypes
+                import msvcrt
+                from ctypes import wintypes
+                kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+                set_mode = kernel.SetNamedPipeHandleState
+                set_mode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p, ctypes.c_void_p]
+                set_mode.restype = wintypes.BOOL
+                kernel.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+                kernel.ReadFile.restype = wintypes.BOOL
+                kernel.WriteFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+                kernel.WriteFile.restype = wintypes.BOOL
+                self._handle = msvcrt.get_osfhandle(self._file.fileno())
+                mode = wintypes.DWORD(1)  # PIPE_NOWAIT, byte read mode
+                if not set_mode(self._handle, ctypes.byref(mode), None, None):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                self._kernel = kernel
+            else:
+                os.set_blocking(self._file.fileno(), False)
+            self._buffer = b""
+        except Exception:
+            self.close()
+            raise
 
     def close(self):
         if self._file:
             self._file.close()
             self._file = None
+        self._kernel = None
+        self._handle = None
+
+    def _read(self):
+        if self._kernel is None:
+            return self._file.read(65536)
+        import ctypes
+        from ctypes import wintypes
+        data = ctypes.create_string_buffer(65536)
+        count = wintypes.DWORD()
+        if not self._kernel.ReadFile(self._handle, data, len(data), ctypes.byref(count), None):
+            error = ctypes.get_last_error()
+            if error == 232:  # ERROR_NO_DATA for an empty non-blocking pipe
+                return None
+            if error == 109:  # ERROR_BROKEN_PIPE
+                return b""
+            raise ctypes.WinError(error)
+        return data.raw[:count.value]
+
+    def _write(self, data):
+        if self._kernel is None:
+            return self._file.write(data)
+        import ctypes
+        from ctypes import wintypes
+        count = wintypes.DWORD()
+        if not self._kernel.WriteFile(self._handle, data, len(data), ctypes.byref(count), None):
+            error = ctypes.get_last_error()
+            if error == 232:
+                return None
+            raise ctypes.WinError(error)
+        return count.value
 
     def __enter__(self):
         if not self._file:
@@ -64,26 +124,81 @@ class CtlClient:
         self.close()
 
     def call(self, method, params=None):
-        """Sends one request and returns its `result`; raises CtlError for a JSON-RPC error."""
-        request = {"jsonrpc": "2.0", "id": self._next_id, "method": method}
+        """One bounded JSON-RPC exchange, matching replies to their request IDs."""
+        if self._file is None:
+            raise CtlError(-3, "the control pipe is closed")
+        request_id = self._next_id
+        request = {"jsonrpc": "2.0", "id": request_id, "method": method}
         self._next_id += 1
         if params is not None:
             request["params"] = params
-        self._file.write((json.dumps(request) + "\n").encode("utf-8"))
-        deadline = time.time() + self.timeout
-        while b"\n" not in self._buffer:
-            if time.time() > deadline:
-                raise CtlError(-2, f"timeout waiting for the answer to {method}")
-            chunk = self._file.read(65536)
-            if not chunk:
-                raise CtlError(-3, "the engine closed the control pipe")
-            self._buffer += chunk
-        line, self._buffer = self._buffer.split(b"\n", 1)
-        response = json.loads(line.decode("utf-8"))
-        if "error" in response:
-            e = response["error"]
-            raise CtlError(e.get("code", -1), e.get("message", "error"), (e.get("data") or {}).get("code", ""))
-        return response.get("result")
+        payload = (json.dumps(request) + "\n").encode("utf-8")
+        deadline = time.monotonic() + self.timeout
+        offset = 0
+        while offset < len(payload):
+            if time.monotonic() >= deadline:
+                # An incomplete JSON line cannot be reused for another request.
+                self.close()
+                raise CtlError(-2, f"timeout writing request to {method}")
+            try:
+                written = self._write(payload[offset:])
+            except OSError as exc:
+                if isinstance(exc, BlockingIOError) or getattr(exc, "winerror", None) == 232:
+                    written = None
+                else:
+                    self.close()
+                    raise CtlError(-3, f"cannot write the control pipe: {exc}") from exc
+            if written:
+                offset += written
+            else:
+                time.sleep(min(0.005, max(0, deadline - time.monotonic())))
+        while time.monotonic() < deadline:
+            if b"\n" not in self._buffer:
+                try:
+                    chunk = self._read()
+                except OSError as exc:
+                    if isinstance(exc, BlockingIOError) or getattr(exc, "winerror", None) == 232:
+                        chunk = None
+                    else:
+                        self.close()
+                        raise CtlError(-3, f"cannot read the control pipe: {exc}") from exc
+                if chunk is None:
+                    time.sleep(min(0.005, max(0, deadline - time.monotonic())))
+                    continue
+                if not chunk:
+                    self.close()
+                    raise CtlError(-3, "the engine closed the control pipe")
+                self._buffer += chunk
+                if b"\n" not in self._buffer:
+                    continue
+            line, self._buffer = self._buffer.split(b"\n", 1)
+            try:
+                response = json.loads(line.decode("utf-8"))
+            except (UnicodeError, ValueError) as exc:
+                self.close()
+                raise CtlError(-4, "invalid JSON in the control reply") from exc
+            if not isinstance(response, dict) or response.get("jsonrpc") != "2.0" or type(response.get("id")) is not int:
+                self.close()
+                raise CtlError(-4, "invalid JSON-RPC control reply")
+            if response["id"] < request_id:
+                continue  # A late answer to a timed-out request cannot satisfy this request.
+            if response["id"] != request_id:
+                self.close()
+                raise CtlError(-4, f"unexpected control reply id {response['id']}, expected {request_id}")
+            if ("error" in response) == ("result" in response):
+                self.close()
+                raise CtlError(-4, "control reply must contain exactly one of result or error")
+            if "error" in response:
+                error = response["error"]
+                if (not isinstance(error, dict) or type(error.get("code")) is not int
+                        or not isinstance(error.get("message"), str)):
+                    self.close()
+                    raise CtlError(-4, "invalid error object in the control reply")
+                data = error.get("data")
+                nv_code = data.get("code", "") if isinstance(data, dict) else ""
+                raise CtlError(error["code"], error["message"], nv_code)
+            return response["result"]
+        raise CtlError(-2, f"timeout waiting for the answer to {method}")
 
 
 def parse_params(pairs):

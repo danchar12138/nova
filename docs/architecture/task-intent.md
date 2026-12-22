@@ -1,6 +1,6 @@
 # 开放任务简报 v2
 
-依据 [ADR 0074](../decisions/0074-open-engine-and-model-workflow.md)，`nova brief` 默认生成 v2 明文 JSON。生成器不调用模型、不访问网络、不读取领域词表，也不导入任何图片。字段语义以公共 Python 实现 `tools/nova_tools/task_brief.py` 和回归测试为准，模型适配器可以自行生成或修改相同格式。
+`nova brief` 默认生成 v2 明文 JSON。生成器不调用模型、不访问网络、不读取领域词表，也不导入任何图片。字段语义以公共 Python 实现 `tools/nova_tools/task_brief.py` 和回归测试为准，模型适配器可以自行生成或修改相同格式。
 
 ## 核心字段
 
@@ -28,8 +28,8 @@
 
 ## 兼容与边界
 
-只接受 v2。项目定义参考、选用资产和测量条件。`nova lint` 检查结构性内容回流，语义仍须按 [ADR 0165](../decisions/0165-creation-boundary.md) 审查。
+只接受 v2。项目定义参考、选用资产和测量条件。`nova lint` 检查结构性内容回流，语义仍须按  审查。
 
 ## 可选的本地玩法验证
 
-先运行 `nova trial <项目> --replay replays/input.json` 留存首次可运行的候选。查看结果中的 `report`，修正后追加 `--final` 再运行同一回放。依据项目定义的输入与断言判定行为。记录范围、快照和限制见 [ADR 0076](../decisions/0076-local-gameplay-trials.md)。
+先运行 `nova trial <项目> --replay replays/input.json` 留存首次可运行的候选。查看结果中的 `report`，修正后追加 `--final` 再运行同一回放。依据项目定义的输入与断言判定行为。记录范围、快照和限制

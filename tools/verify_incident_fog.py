@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-PROJECT = ROOT / "tests/projects/p7-render"
+PROJECT = ROOT / "tests/projects/render"
 SEEDS = (7, 41)
 SPP = 16384
 LIMIT = 0.004  # froxel discretization; same bound as the per-channel fixture

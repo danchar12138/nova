@@ -33,5 +33,5 @@ enkiTS 的薄封装：`TaskSystem::init/shutdown`、`parallelFor`。默认线程
 
 - `clock.h`：单调时钟（微秒/毫秒）。
 - `profile.h`：Tracy 宏，仅 Profile 配置启用，其他配置展开为空。目前只有少量 `NOVA_ZONE` 打点（没有 `FrameMark`），要看全帧分解用 `nova ctl graph` 的逐 pass `gpu_ms`。
-- `image_io.h`：PNG（stb）和自写的无压缩 half-float EXR 写入器（ADR 0003；P4 起换 OpenEXR）。
+- `image_io.h`：PNG（stb）和自写的无压缩 half-float EXR 写入器。
 - `version.h`：版本与配置名。

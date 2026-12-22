@@ -1,8 +1,9 @@
 #pragma once
 
-// Rigid-body physics on Jolt (PLAN section 12.9, ADR 0009). One `World` per process, used from the game thread only. Bodies are
-// addressed by 32-bit handles (generation in the top 8 bits, never 0), so a stale handle is detected instead of hitting another
-// body. Structs marked `// @struct` are the script-visible types (tools/bindgen); units are SI (metres, kilograms, seconds, radians).
+// Rigid-body physics on Jolt. One `World` per process, used from the game thread only. Bodies are
+// addressed by 32-bit handles (generation in the top 8 bits, never 0), so a stale handle is detected instead of hitting
+// another body. Structs marked `// @struct` are the script-visible types (tools/bindgen); units are SI (metres,
+// kilograms, seconds, radians).
 
 #include <array>
 #include <cstdint>

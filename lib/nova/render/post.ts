@@ -1,4 +1,4 @@
-// Post processing stack (PLAN 12.10 P7-6): every effect is an independent pass object in lib/nova/render/post/. The renderer owns two ordered
+// Post processing stack: every effect is an independent pass object in lib/nova/render/post/. The renderer owns two ordered
 // stacks: `renderer.effects` runs on the HDR scene at render resolution before anti-aliasing and upscaling (fog, aerial perspective,
 // refraction), `renderer.post` runs on the anti-aliased HDR image at output resolution before tone mapping (bloom, depth of field,
 // motion blur, lens effects, grading). Effects can be added, removed, replaced and reordered through the stack; user code can write its own

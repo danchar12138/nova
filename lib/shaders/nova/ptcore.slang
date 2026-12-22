@@ -1,4 +1,4 @@
-// nova/ptcore (PLAN 12.13 P10, 12.14 P11): the path sampling shared by the reference path tracer (pathtrace.slang) and the real-time path tracer
+// nova/ptcore: the path sampling shared by the reference path tracer (pathtrace.slang) and the real-time path tracer
 // (the resolve pass in mode=pt): lobe selection (base specular, coat, diffuse with the fuzz), GGX visible normal sampling (anisotropic), the throughput
 // update, transmission through dielectric interfaces with Beer-Lambert absorption, the random walk of the subsurface scattering, next event estimation
 // for the sun and the local lights (directLight) and Russian roulette. One implementation, two drivers: the reference accumulates thousands of paths
@@ -556,7 +556,7 @@ float3 ptPathEx<C : IRcQuery>(RtScene sc, float3 origin, float3 dir, inout Rng r
     bool inMedium = false;
     float3 sigmaA = float3(0, 0, 0);
 #endif
-    // Caustics of the path tracers (Q11, ADR 0033): the shadow rays of next event estimation cannot reach the sun through glass, so a path whose last event was a
+    // Caustics of the path tracers : the shadow rays of next event estimation cannot reach the sun through glass, so a path whose last event was a
     // refraction counts the sun's disc when it escapes into it (the photon map of the hybrid mode does that job where it is on: sc.env[0].caustic).
     bool sunByHit = false;
     float previousEnvironmentPdf = 0.0;

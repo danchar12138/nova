@@ -7,7 +7,7 @@ namespace nova {
 /// Semantic version of the engine, e.g. "1.3.0".
 const char* versionString();
 
-/// Build configuration name: "debug", "dev", "profile" or "shipping" (PLAN section 3.11).
+/// Build configuration name: "debug", "dev", "profile" or "shipping".
 const char* buildConfigName();
 
 }  // namespace nova

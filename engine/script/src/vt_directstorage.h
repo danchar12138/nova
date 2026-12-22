@@ -1,7 +1,8 @@
 #pragma once
 
-// DirectStorage path of the virtual texture page streaming (Q9): the runtime reads BC7 tiles of a container file straight into regions of the
-// page pool texture. dstorage.dll is loaded at run time; without it create() returns null and the CPU path runs.
+// DirectStorage path of the virtual texture page streaming: the runtime reads BC7 tiles of a container file straight
+// into regions of the page pool texture. dstorage.dll is loaded at run time; without it create() returns null and the
+// CPU path runs.
 
 #include <cstdint>
 #include <filesystem>

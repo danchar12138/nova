@@ -1,4 +1,4 @@
-"""Asset validation report (PLAN 7.2 / P13): checks glTF/GLB models, PNG textures and WAV sounds for the mistakes authors (and generators) make.
+"""Asset validation report: checks glTF/GLB models, PNG textures and WAV sounds for the mistakes authors (and generators) make.
 
     python tools/nova.py asset validate <file|dir> ... [--json] [--report out.json]
 
@@ -294,7 +294,7 @@ def validate_gltf(path, report, doctor_geometry=False):
             if first:
                 total_tris += tris
                 if tris > 1_000_000:
-                    report.add("triangles", where, f"{tris} triangles in one primitive; consider simplifying (P8 virtualized geometry handles large counts)")
+                    report.add("triangles", where, f"{tris} triangles in one primitive; consider simplifying")
                 if "NORMAL" not in attrs:
                     report.add("missing-normals", where, "no NORMAL attribute")
                 mat = prim.get("material")

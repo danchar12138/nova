@@ -77,7 +77,7 @@ nova record D:/work/mygame frames=120 fps=30
    build/dev/bin/nova_mp4.exe --verify <video.mp4>      # 用 MF 解码器读回整个文件，打印帧数/尺寸/时长
    ```
    奇数尺寸会补 1 像素；默认码率约 0.12 bit/像素/帧，至少 4 Mbit/s。
-4. **录下一段真实操作变成回放**：`nova run <项目> record-input=.nova/rec.json`（相对项目目录；退出时写文件）。录到的是脚本实际看到的事件，包含 `ctl input.send` 注入的键盘/鼠标/手柄事件；`checks` 是空的，需要自己加断言（`{"frame":60,"eval":"表达式","equals":值}`，表达式要返回 JSON 可比较的值，布尔最稳，坑 37）。
+4. **录下一段真实操作变成回放**：`nova run <项目> record-input=.nova/rec.json`（相对项目目录；退出时写文件）。录到的是脚本实际看到的事件，包含 `ctl input.send` 注入的键盘/鼠标/手柄事件；`checks` 是空的，需要自己加断言（`{"frame":60,"eval":"表达式","equals":值}`，表达式要返回 JSON 可比较的值，布尔值可直接比较）。
 5. **用回放录像**：`nova record <项目> frames=120 input=replays/move-right.json`。`input=` 本身就会开启确定性模式；回放文件里的 `seed` 字段与命令行 `seed=` 谁优先未验证。回放事件帧号是模拟帧，从 1 开始。
 6. **纯检查回放（不录像）**：`nova run <项目> headless=1 input=replays/x.json`。没给 `frames=` 时跑到最后一个事件/断言所在帧就退出；任一断言失败写 `NV-CTL-0002`，摘要 `"result":"replay-failed"`，退出码 2，`replay.results` 逐条列出 `actual`/`expected`。
 7. **打包后的游戏重放**：发行文件夹里的 exe 把每个参数都当 `key=value` 选项，回放从 `data/game.pak` 里读（`replays/*.json` 打包时自动进档案）：
@@ -111,6 +111,6 @@ nova record D:/work/mygame frames=120 fps=30
 ## 相关文档
 
 - [docs/architecture/ctl.md](../architecture/ctl.md)（回放格式、`shots=`、`nova record`）、[input.md](../architecture/input.md)（事件、手柄进回放）、[package.md](../architecture/package.md)（打包版命令行与回放）
-- [docs/decisions/0006-ctl-time-and-golden-design.md](../decisions/0006-ctl-time-and-golden-design.md)、[0019-post-1.0-fixes.md](../decisions/0019-post-1.0-fixes.md)（mp4 的来历）
+- 、（mp4 的来历）
 - 同目录：[screenshots-goldens-and-flip.md](screenshots-goldens-and-flip.md)、[new-project-and-iterate.md](new-project-and-iterate.md)
 - 第三方：[sdl3](../third-party/sdl3.md)、[small-libs](../third-party/small-libs.md)

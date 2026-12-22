@@ -1,4 +1,4 @@
-// Reference path tracer (PLAN 4.9, P7): unidirectional path tracing with next event estimation for the sun and the local lights,
+// Reference path tracer: unidirectional path tracing with next event estimation for the sun and the local lights,
 // GGX VNDF + cosine mixture sampling of the same BSDF the raster resolve evaluates (nova/pbr), the environment map and the uniform
 // ambient as sky light. Rays are DXR 1.1 inline ray queries against the TLAS the renderer builds from the scene instances.
 // One dispatch adds `sampleCount` samples per pixel to a running sum; the average (times the exposure) goes to `output`.

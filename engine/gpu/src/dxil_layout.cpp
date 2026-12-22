@@ -66,7 +66,7 @@ bool resolveMembers(json& node, ID3D12ShaderReflectionType* type, bool inArray =
 
 bool resolveDxilOffsets(json& params, const std::vector<CompiledEntryPoint>& entries) {
     if (!hasNarrowMatrix(params)) return true;
-    // DXC can reserve more space than Slang reports for the final vector of a half matrix (ADR 0132).
+    // DXC can reserve more space than Slang reports for the final vector of a half matrix.
     // Use the same compiler DLL already used for Slang's DXIL output, never a load-time dependency.
     static const auto create = [] {
         HMODULE dll = LoadLibraryExW(L"dxcompiler.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR);

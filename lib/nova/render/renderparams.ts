@@ -1,4 +1,4 @@
-// Renderer settings as ctl parameters (PLAN 4.1 / 8.3): `nova ctl set render.mode=pt`, `render.debug=normal`, `param.list`.
+// Renderer settings as ctl parameters: `nova ctl set render.mode=pt`, `render.debug=normal`, `param.list`.
 import { onFrame } from "../app";
 import { param, type ParamOptions } from "../debug";
 

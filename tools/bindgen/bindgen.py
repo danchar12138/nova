@@ -1,4 +1,4 @@
-"""bindgen: generates the V8 bindings and types/nova-native.d.ts from annotated C++ headers (PLAN section 5.6).
+"""bindgen: generates the V8 bindings and types/nova-native.d.ts from annotated C++ headers.
 
 Annotations (one per declaration, on the line above it):
     // @struct   a plain struct whose fields are bool, integers, float, double, std::string, std::vector<T>, std::array<T, N>

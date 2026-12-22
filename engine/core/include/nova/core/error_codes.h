@@ -6,7 +6,7 @@
 
 namespace nova {
 
-/// One entry of the central error table (PLAN section 3.8).
+/// One entry of the central error table.
 struct ErrorCode {
     const char* category;
     int number;

@@ -1,7 +1,7 @@
 #pragma once
 
 // P1 frame renderer: clears the scene color target, copies it to the swap chain, and reads it back for screenshots.
-// It runs on the render thread. P2 replaces it with the Render Graph (PLAN section 12.5).
+// It runs on the render thread..
 
 #include <nvrhi/nvrhi.h>
 

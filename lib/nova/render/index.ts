@@ -1,7 +1,7 @@
 // nova/render: the built-in raster renderer.
 export {
     Renderer, Renderer as WebGLRenderer, type RendererOptions, type RendererInfo, type ToneMapping, type RenderMode,
-    NoToneMapping, LinearToneMapping, ReinhardToneMapping, CineonToneMapping, ACESFilmicToneMapping, CustomToneMapping, AgXToneMapping, NeutralToneMapping, ACES2ToneMapping,
+    NoToneMapping, LinearToneMapping, ReinhardToneMapping, CineonToneMapping, ACESFilmicToneMapping, AgXToneMapping, NeutralToneMapping, ACES2ToneMapping,
 } from "./renderer";
 export { pqEncode, pqDecode, rec709ToRec2020, rec2020ToRec709, neutralCurve, hdrToneCurve, HDR_KNEE, type ToneMode, type Rgb } from "./hdr";
 export { ReferenceTracer } from "./reference";
@@ -23,7 +23,7 @@ export { HistogramExposure } from "./exposure";
 export type { ExposureUpdate } from "./exposure";
 export { IesProfile, parseIes } from "./ies";
 export { LightGrid, MAX_CULLED_LIGHTS, type LightCullingMode } from "./lights";
-export { Atmosphere, AerialPerspective, type TimeOfDayOptions, type MoonLightOptions, type SkyInputs } from "./atmosphere";
+export { Atmosphere, AerialPerspective, type TimeOfDayOptions, type SkyInputs } from "./atmosphere";
 export { FogDensityGrid } from "./fogpack";
 export { VolumetricFog, FogVolume, MAX_FOG_VOLUMES, type FogVolumeOptions, type FogInputs } from "./fog";
 export { VirtualTextureSystem, VirtualTextureSettings, type VirtualTextureStats } from "./vtex";

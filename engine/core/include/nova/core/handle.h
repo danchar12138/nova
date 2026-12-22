@@ -1,6 +1,6 @@
 #pragma once
 
-// Generational handles (PLAN section 3.6). Script code and other long-lived references hold a Handle, never a
+// Generational handles. Script code and other long-lived references hold a Handle, never a
 // pointer: a stale handle fails validation instead of dereferencing freed memory.
 
 #include <cstdint>

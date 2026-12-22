@@ -1,11 +1,11 @@
-"""nova audit [--package <dir>] [--out FILE]: the dependency and transparency audit (PLAN P15-6, section 10.3).
+"""nova audit [--package <dir>] [--out FILE]: the dependency and transparency audit.
 
 Every file of a package (the folder `nova package` made) is assigned to a class:
   built      compiled from this repository's source (engine/);
   source     open source built from a git submodule of this repository (listed in third_party/VERSIONS.md, the source is in the repository);
   prebuilt   open source upstream, shipped as a prebuilt binary whose version and hash are pinned (third_party/downloads.json); the upstream source is public
-             and the binary archive itself is kept in the repository (third_party/vendor, ADR 0019);
-  closed     closed source: only what PLAN section 10.3 lists (DLSS models, platform layer: D3D12 Agility SDK, DirectStorage);
+             and the binary archive itself is kept in the repository ;
+  closed     closed source: only pinned redistributables (DLSS models, platform layer: D3D12 Agility SDK, DirectStorage);
   data       the game's own data (data/game.pak) and the license notice.
 A file that fits no class fails the audit. The report is Markdown (build/audit.md by default); the last stdout line is the JSON summary.
 """
@@ -28,11 +28,11 @@ RULES = [
     ("third_party_abseil-cpp_*.dll", "prebuilt", "Abseil (V8 redistributable)", "Apache-2.0; part of the V8 package"),
     ("third_party_zlib.dll", "prebuilt", "zlib (V8 redistributable)", "zlib license; part of the V8 package"),
     ("icudtl.dat", "prebuilt", "ICU data (V8 redistributable)", "Unicode license; part of the V8 package"),
-    ("amd_fidelityfx_*.dll", "prebuilt", "AMD FidelityFX ffx-api (FSR 3.1)", "MIT; pinned by commit and sha256 (ADR 0008)"),
-    ("sl.*.dll", "prebuilt", "NVIDIA Streamline 2.14.16", "MIT (source public); pinned by sha256 (ADR 0008)"),
-    ("nvngx_dlss*.dll", "closed", "NVIDIA DLSS models (super resolution, ray reconstruction, frame generation)", "NVIDIA license; PLAN 10.3 closed list; fallback: own TAA, FSR 3.1, NRD"),
-    ("D3D12/D3D12Core.dll", "closed", "D3D12 Agility SDK 1.621.0", "Microsoft redistributable terms; PLAN 10.3 platform layer"),
-    ("dstorage*.dll", "closed", "DirectStorage 1.4.0", "Microsoft redistributable terms; PLAN 10.3 platform layer"),
+    ("amd_fidelityfx_*.dll", "prebuilt", "AMD FidelityFX ffx-api (FSR 3.1)", "MIT; pinned by commit and sha256 "),
+    ("sl.*.dll", "prebuilt", "NVIDIA Streamline 2.14.16", "MIT (source public); pinned by sha256 "),
+    ("nvngx_dlss*.dll", "closed", "NVIDIA DLSS models (super resolution, ray reconstruction, frame generation)", "NVIDIA license; pinned dependency list list; fallback: own TAA, FSR 3.1, NRD"),
+    ("D3D12/D3D12Core.dll", "closed", "D3D12 Agility SDK 1.621.0", "Microsoft redistributable terms; runtime redistribution"),
+    ("dstorage*.dll", "closed", "DirectStorage 1.4.0", "Microsoft redistributable terms; runtime redistribution"),
 ]
 
 DEV_ONLY = ["slang*.dll", "dxcompiler.dll", "dxil.dll", "d3d12SDKLayers.dll", "*.pdb"]
@@ -74,21 +74,21 @@ def audit(package, out):
     counts = {}
     for r in rows:
         counts[r[2]] = counts.get(r[2], 0) + 1
-    lines = ["# 依赖审计报告（P15-6）", "", f"审计对象：`{package}`（{len(rows)} 个文件）。分类见 `tools/nova_tools/cmd_audit.py`；偏离见 `docs/decisions/0018-p15-release.md`。", "",
+    lines = ["# 依赖审计报告", "", f"审计对象：`{package}`（{len(rows)} 个文件）。分类见 `tools/nova_tools/cmd_audit.py`。", "",
              "## 汇总", "", "| 类别 | 含义 | 文件数 |", "|---|---|---|",
              f"| built | 由本仓库源码编译（engine/） | {counts.get('built', 0)} |",
-             f"| prebuilt | 开源上游的预编译二进制，版本与哈希锁定，上游源码公开，二进制压缩包放在仓库的 third_party/vendor（见 ADR 0019） | {counts.get('prebuilt', 0)} |",
-             f"| closed | 闭源，且正好是 PLAN §10.3 列出的（DLSS 模型、D3D12 Agility SDK、DirectStorage） | {counts.get('closed', 0)} |",
+             f"| prebuilt | 开源上游的预编译二进制，版本与哈希锁定，上游源码公开，二进制压缩包放在仓库的 third_party/vendor | {counts.get('prebuilt', 0)} |",
+             f"| closed | 闭源，且已锁定清单列出的（DLSS 模型、D3D12 Agility SDK、DirectStorage） | {counts.get('closed', 0)} |",
              f"| data | 游戏数据与许可声明 | {counts.get('data', 0)} |", "", "## 逐文件", "", "| 文件 | 大小 | 类别 | 组件 | 许可/依据 |", "|---|---|---|---|---|"]
     for rel, size, kind, component, basis in rows:
         lines.append(f"| `{rel}` | {size / 1e6:.2f} MB | {kind} | {component} | {basis} |")
     lines += ["", "## 静态链接的开源依赖（源码在本仓库的 git 子模块里）", "", "| 子模块 | 上游 | 已检出文件数 |", "|---|---|---|"]
     for path, url, count in subs:
         lines.append(f"| `{path}` | {url} | {count} |")
-    lines += ["", "## 不在包里的开发工具", "", "Slang、DXC、esbuild、Node（便携）、TypeScript、MSVC：只在开发和打包时使用，`nova package` 不复制它们（P14-5 检查）。",
+    lines += ["", "## 不在包里的开发工具", "", "Slang、DXC、esbuild、Node（便携）、TypeScript、MSVC：只在开发和打包时使用，`nova package` 不复制它们。",
               "", "## §10.3 闭源清单对照", "", "| §10.3 条目 | 本构建 |", "|---|---|",
-              "| DLSS 模型 | 在包里（nvngx_dlss*.dll），有开源回退：自研 TAA、FSR 3.1、NRD（P5/P9 验收） |",
-              "| NRC 库 | 没有使用（SHaRC 推迟，ADR 0013） |", "| XeSS 运行时 | 没有使用（可选模块未交付，ADR 0017） |", "| NVAPI | 没有使用 |",
+              "| DLSS 模型 | 在包里（nvngx_dlss*.dll），有开源回退：自研 TAA、FSR 3.1、NRD |",
+              "| NRC 库 | 没有使用 |", "| XeSS 运行时 | 没有使用 |", "| NVAPI | 没有使用 |",
               "| Nsight Aftermath | 没有使用（崩溃报告用 minidump + 自己的符号化） |", "| D3D12 / Agility SDK / DirectStorage | 平台层，在包里 |", "| MSVC、PIX、Nsight | 开发工具，不进包 |"]
     if unclassified:
         lines += ["", "## 未分类（审计失败）", ""] + [f"- `{u}`" for u in unclassified]

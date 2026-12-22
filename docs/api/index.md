@@ -1,8 +1,10 @@
 # API 索引（`lib/nova`）
 
-> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。参数、单位与限制见对应源码。 共 543 个导出声明（`index.ts` 里的 `export ... from` 不重复列出，见声明所在的文件）。
+> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。参数、单位与限制见对应源码。 共 552 个有名顶层导出声明，重载合并、多变量逐个计数。成员方法见类定义，重导出与别名见各模块源码。本索引不声称导出均可从根模块导入。
 
-## `anim.ts`
+## `nova/anim`
+
+声明位于 `lib/nova/anim.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -19,7 +21,9 @@
 | `PoseCorrective` | interface | An authored target index and its joint-local unit quaternion, with activation radius in radians. |
 | `lerp` | const | Linear blend of two floats; handy for blend-tree style code (`anim.setLayer("lean", clip, { weight: lerp(a, b, t) })`). |
 
-## `app.ts`
+## `nova/app`
+
+声明位于 `lib/nova/app.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -38,7 +42,9 @@
 | `renderConfig` | const | What the engine resolved at startup from `upscaler=`, `quality=`, `framegen=`, `reflex=` (or nova.json "render") and from the GPU: `upscaler` is the… |
 | `holdExit` | function | Asks the engine to wait: while held, the run does not end at `frames=N` and does not take the `autoshot=N` screenshot. |
 
-## `assets/gltf.ts`
+## `nova/assets/gltf`
+
+声明位于 `lib/nova/assets/gltf.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -46,7 +52,9 @@
 | `GLTF` | interface | What GLTFLoader returns (Three.js-compatible subset). |
 | `GLTFLoader` | class | Loads glTF 2.0 files (`.gltf` and `.glb`). |
 
-## `assets/hot.ts`
+## `nova/assets/hot`
+
+声明位于 `lib/nova/assets/hot.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -59,20 +67,26 @@
 | `touchMaterialsUsing` | function | Engine internal: the materials that use `texture` get a new version, so the renderer packs their texture slots again (the texture's GPU copy is new). |
 | `copyMaterialInto` | function | Engine internal: copies the parameters of `src` into `dst` (same class) so references to `dst` stay valid. |
 
-## `assets/materialx.ts`
+## `nova/assets/materialx`
+
+声明位于 `lib/nova/assets/materialx.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `MaterialXDocument` | interface | The result of `MaterialXLoader.load`. |
 | `MaterialXLoader` | class | Imports MaterialX (.mtlx) documents into OpenPBRMaterial objects: `load(path)` reads a file, `parse(text, baseDir)` takes the XML text. |
 
-## `assets/mips.ts`
+## `nova/assets/mips`
+
+声明位于 `lib/nova/assets/mips.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `buildMipChainRgba8` | function | Builds a tightly packed RGBA8 chain including the original level. |
 
-## `assets/textures.ts`
+## `nova/assets/textures`
+
+声明位于 `lib/nova/assets/textures.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -83,7 +97,9 @@
 | `HDRLoader` | class | Loads a Radiance `.hdr` image as an equirectangular environment map (RGBA32F, linear). |
 | `RGBELoader` | const | Three.js name of {@link HDRLoader}. |
 
-## `audio.ts`
+## `nova/audio`
+
+声明位于 `lib/nova/audio.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -99,7 +115,9 @@
 | `AudioSystem` | class | The audio engine of an application: one per process. |
 | `stereoLevels` | function | Root-mean-square level of the left and right channel of interleaved stereo samples (tests and tools). |
 
-## `character/animationgraph.ts`
+## `nova/character/animationgraph`
+
+声明位于 `lib/nova/character/animationgraph.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -107,7 +125,9 @@
 | `AnimationState` | interface | Ordered outgoing transitions. |
 | `AnimationStateMachine` | class | Controls the locomotion blends of an animator. |
 
-## `character/cloth.ts`
+## `nova/character/cloth`
+
+声明位于 `lib/nova/character/cloth.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -115,14 +135,18 @@
 | `ClothOptions` | interface | Options of a {@link Cloth}: size, grid resolution, material and where it hangs. |
 | `Cloth` | class | A position based dynamics cloth on a `columns` x `rows` particle grid; add `mesh` to the scene, pin some particles and call `update(dt)` every frame. |
 
-## `character/hair.ts`
+## `nova/character/hair`
+
+声明位于 `lib/nova/character/hair.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `HairOptions` | interface | Equal-length polylines in local metres. |
 | `Hair` | class | Simulates project-supplied strands in local space. |
 
-## `character/motionmatching.ts`
+## `nova/character/motionmatching`
+
+声明位于 `lib/nova/character/motionmatching.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -133,14 +157,18 @@
 | `MatchResult` | interface | Result of `MotionMatcher.search`: the best database `frame` with its `cost`, and the cost of staying on the running clip (`stayCost`, Infinity when t… |
 | `MotionMatcher` | class | Searches a MotionDatabase for the frame that best continues the current pose toward the wanted motion. |
 
-## `character/physical.ts`
+## `nova/character/physical`
+
+声明位于 `lib/nova/character/physical.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `JointSpring` | interface | Per-joint spring stiffness (s^-2), impulse gain and limit (rad). |
 | `PhysicalAnimation` | class | Spring driven reactions laid over the animation: `hit` kicks a joint chain, `setRootAcceleration` feeds in the body's motion and `update(dt)` applies… |
 
-## `character/qmath.ts`
+## `nova/character/qmath`
+
+声明位于 `lib/nova/character/qmath.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -160,19 +188,25 @@
 | `qfromTo` | const | Shortest rotation that turns the direction `a` into the direction `b` (inputs are normalized; for opposite directions a half turn about a perpendicul… |
 | `smooth` | const | Smoothstep: 0 at or below `a`, 1 at or above `b`, a smooth cubic ramp between. |
 
-## `clock.ts`
+## `nova/clock`
+
+声明位于 `lib/nova/clock.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `time` | const | The game clock. |
 
-## `controls.ts`
+## `nova/controls`
+
+声明位于 `lib/nova/controls.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `OrbitControls` | class | Orbit, pan and dolly a camera around `target` with the mouse (Three.js `OrbitControls`; angles in radians, distances in meters). |
 
-## `debug.ts`
+## `nova/debug`
+
+声明位于 `lib/nova/debug.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -186,7 +220,9 @@
 | `stateHash` | function | Hash of the registered states, the frame number and the state of `nova.random` (same build, machine, seed and input: same hash). |
 | `registerGraph` | function | Engine internal: lets `ctl graph.get` list a render graph. |
 
-## `debugdraw.ts`
+## `nova/debugdraw`
+
+声明位于 `lib/nova/debugdraw.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -194,20 +230,26 @@
 | `Rgba` | type | Linear RGBA, each 0..1. |
 | `DebugDraw` | class | Collects debug lines and draws them with a compute shader. |
 
-## `debugview.ts`
+## `nova/debugview`
+
+声明位于 `lib/nova/debugview.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `DebugView` | class | Draws debug lines in world space into the renderer's UI layer. |
 
-## `errors.ts`
+## `nova/errors`
+
+声明位于 `lib/nova/errors.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `NovaError` | class | An error raised by the nova library. |
 | `callerLocation` | function | Returns "file:line:col" of the first stack frame outside the nova library: where user code made the call. |
 
-## `fs.ts`
+## `nova/fs`
+
+声明位于 `lib/nova/fs.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -218,13 +260,17 @@
 | `writeFile` | function | Writes a file (strings are UTF-8) under `.nova/` or `saves/`. |
 | `list` | function | Names of the entries in a directory; sub-directories end with "/". |
 
-## `fx/clouds.ts`
+## `nova/fx/clouds`
+
+声明位于 `lib/nova/fx/clouds.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `VolumetricClouds` | class | Cloud layer settings; every field can be changed at any time (a {@link Weather} controller animates them). |
 
-## `fx/destruction.ts`
+## `nova/fx/destruction`
+
+声明位于 `lib/nova/fx/destruction.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -233,7 +279,9 @@
 | `DestructibleOptions` | interface | Options of a {@link Destructible}. |
 | `Destructible` | class | A box that breaks into Voronoi pieces. |
 
-## `fx/gas.ts`
+## `nova/fx/gas`
+
+声明位于 `lib/nova/fx/gas.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -241,13 +289,17 @@
 | `GasOptions` | interface | Options of a {@link GasSimulation}. |
 | `GasSimulation` | class | A gas simulation (smoke / fire / explosion) with its renderer. |
 
-## `fx/ocean.ts`
+## `nova/fx/ocean`
+
+声明位于 `lib/nova/fx/ocean.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
-| `Ocean` | class | Ocean settings. |
+| `Ocean` | class | Perspective height field from two GPU FFT cascades. |
 
-## `fx/particles.ts`
+## `nova/fx/particles`
+
+声明位于 `lib/nova/fx/particles.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -258,7 +310,9 @@
 | `releaseAccum` | function |  |
 | `ParticleSystem` | class | A GPU particle system. |
 
-## `fx/terrain.ts`
+## `nova/fx/terrain`
+
+声明位于 `lib/nova/fx/terrain.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -267,7 +321,9 @@
 | `TerrainHeight` | class | Height and finite difference normals for a project field (metres). |
 | `Terrain` | class | The terrain object. |
 
-## `fx/trails.ts`
+## `nova/fx/trails`
+
+声明位于 `lib/nova/fx/trails.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -275,7 +331,9 @@
 | `RibbonTrail` | class | One ribbon of a {@link RibbonTrails}: call `setPosition` every frame (or give it a `target` object to follow) and the ribbon grows behind it. |
 | `RibbonTrails` | class | A set of ribbon trails sharing one look. |
 
-## `fx/vegetation.ts`
+## `nova/fx/vegetation`
+
+声明位于 `lib/nova/fx/vegetation.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -287,14 +345,18 @@
 | `VegetationOptions` | interface | Options of {@link Vegetation}. |
 | `Vegetation` | class | Plants on a terrain. |
 
-## `fx/weather.ts`
+## `nova/fx/weather`
+
+声明位于 `lib/nova/fx/weather.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `WeatherState` | interface | The numbers a weather type consists of. |
 | `Weather` | class | Smooth transitions between explicit numeric states, without changing any renderer settings. |
 
-## `fx/worlddebris.ts`
+## `nova/fx/worlddebris`
+
+声明位于 `lib/nova/fx/worlddebris.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -302,20 +364,26 @@
 | `SettledRock` | interface | Settled rock pose, with an awake flag to identify a bake that needs more steps. |
 | `settleWorldDebris` | function | Drops sphere collision proxies onto the baked terrain in Jolt and returns their positions and rotations. |
 
-## `fx/worldmaps.ts`
+## `nova/fx/worldmaps`
+
+声明位于 `lib/nova/fx/worldmaps.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `WorldMapField` | type | Baked map channel. |
 | `WorldMaps` | class | Metric square raster read from `nova world bake`. |
 
-## `fx/worldwater.ts`
+## `nova/fx/worldwater`
+
+声明位于 `lib/nova/fx/worldwater.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `createWorldWater` | function | Extracts lake cells and river reaches from an offline drainage raster. |
 
-## `gpu.ts`
+## `nova/gpu`
+
+声明位于 `lib/nova/gpu.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -353,20 +421,26 @@
 | `nativeService` | function | Calls a synchronous native service (for example "upscaler") with a JSON-compatible request and returns its reply. |
 | `videoMemory` | function | Video memory of the primary adapter as the OS reports it: what this process uses, what it may use (the budget) and the adapter's total, in MB. |
 
-## `graph.ts`
+## `nova/graph`
+
+声明位于 `lib/nova/graph.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `RenderGraph` | class | An ordered list of compute, raster and present passes that is recorded every frame with execute(). |
 
-## `image.ts`
+## `nova/image`
+
+声明位于 `lib/nova/image.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `FloatRgbImage` | interface | A row-major, tightly packed float32 RGB image. |
 | `encodeExrFloat` | function | Encode finite RGB values as an uncompressed, single-part scanline OpenEXR with FLOAT channels. |
 
-## `input.ts`
+## `nova/input`
+
+声明位于 `lib/nova/input.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -376,32 +450,42 @@
 | `input` | const | Input state of the current frame. |
 | `beginInputFrame` | function | Engine internal: applies the events of a new frame (JSON array text) and resets the per-frame state. |
 
-## `math/color.ts`
+## `nova/math/color`
+
+声明位于 `lib/nova/math/color.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `Color` | class | An RGB color; `r`, `g`, `b` are linear floats (not clamped to 1, so HDR emissive colors work). |
 
-## `math/half.ts`
+## `nova/math/half`
+
+声明位于 `lib/nova/math/half.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `packFiniteHalf` | function | Encode a finite float32 value as binary16 bits, nearest with ties to even, saturating overflow at ±65504. |
 
-## `math/index.ts`
+## `nova/math`
+
+声明位于 `lib/nova/math/index.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `MathUtils` | const | Scalar helpers (Three.js `MathUtils`). |
 
-## `math/matrix.ts`
+## `nova/math/matrix`
+
+声明位于 `lib/nova/math/matrix.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `Matrix3` | class | A 3x3 matrix (normal matrices, UV transforms). |
 | `Matrix4` | class | A 4x4 transform matrix. |
 
-## `math/quaternion.ts`
+## `nova/math/quaternion`
+
+声明位于 `lib/nova/math/quaternion.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -409,7 +493,9 @@
 | `Quaternion` | class | A unit quaternion (x, y, z, w). |
 | `Euler` | class | Euler angles in radians with a rotation order. |
 
-## `math/shapes.ts`
+## `nova/math/shapes`
+
+声明位于 `lib/nova/math/shapes.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -419,13 +505,17 @@
 | `Ray` | class | A ray with a unit `direction`. |
 | `Frustum` | class | The six planes of a view frustum (normals point inward). |
 
-## `math/spherical.ts`
+## `nova/math/spherical`
+
+声明位于 `lib/nova/math/spherical.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `Spherical` | class | Spherical coordinates: `radius`, polar angle `phi` from +Y (0..pi) and azimuth `theta` around Y from +Z (Three.js convention). |
 
-## `math/vector.ts`
+## `nova/math/vector`
+
+声明位于 `lib/nova/math/vector.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -433,7 +523,9 @@
 | `Vector3` | class | A 3D vector (+X right, +Y up, -Z forward). |
 | `Vector4` | class | A 4D vector. |
 
-## `nav.ts`
+## `nova/nav`
+
+声明位于 `lib/nova/nav.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -447,7 +539,9 @@
 | `AgentState` | type | What `Crowd.agent` returns. |
 | `Crowd` | class | Agents that walk over a navigation mesh with local avoidance (DetourCrowd). |
 
-## `physics.ts`
+## `nova/physics`
+
+声明位于 `lib/nova/physics.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -463,7 +557,9 @@
 | `PhysicsOptions` | interface | Options of the `Physics` constructor. |
 | `Physics` | class | The physics world. |
 
-## `procgen/animation.ts`
+## `nova/procgen/animation`
+
+声明位于 `lib/nova/procgen/animation.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -475,20 +571,26 @@
 | `Foot` | interface | State of one foot. |
 | `ProceduralGait` | class | Project foot positions and step parameters drive a ground-contact solver. |
 
-## `procgen/editable.ts`
+## `nova/procgen/editable`
+
+声明位于 `lib/nova/procgen/editable.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `EditableMesh` | class | Editable polygon solid in local metres. |
 
-## `procgen/gpucheck.ts`
+## `nova/procgen/gpucheck`
+
+声明位于 `lib/nova/procgen/gpucheck.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `NoiseComparison` | interface | Result of {@link compareNoise}: the largest absolute CPU-GPU difference per function and the largest value seen (to judge the scale). |
 | `compareNoise` | function | Evaluates the noise functions on the GPU at `count` pseudo random points (coordinates in -64..64) and compares with the CPU results. |
 
-## `procgen/meshes.ts`
+## `nova/procgen/meshes`
+
+声明位于 `lib/nova/procgen/meshes.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -504,7 +606,9 @@
 | `lsystemGeometry` | function | Builds the branches of an L-system string as one geometry (tubes) and returns the leaf placements. |
 | `mergeGeometries` | function | Concatenates geometries (position, normal and uv are copied; all inputs need those attributes). |
 
-## `procgen/noise.ts`
+## `nova/procgen/noise`
+
+声明位于 `lib/nova/procgen/noise.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -517,7 +621,9 @@
 | `ridged3` | function | Ridged multifractal: sharp crests (0..1). |
 | `noise` | const | The noise functions in one object: `noise.fbm3(...)`. |
 
-## `procgen/scatter.ts`
+## `nova/procgen/scatter`
+
+声明位于 `lib/nova/procgen/scatter.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -528,7 +634,9 @@
 | `ScatterOptions` | interface | Options of {@link scatter}. |
 | `scatter` | function | Places things on a height field: Poisson disk points are tested against the rules (height, slope, density, custom) and given scale and yaw. |
 
-## `procgen/sdf.ts`
+## `nova/procgen/sdf`
+
+声明位于 `lib/nova/procgen/sdf.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -537,7 +645,9 @@
 | `SdfMeshOptions` | interface | Options of {@link sdfToGeometry}. |
 | `sdfToGeometry` | function | Extracts the surface of an SDF as a mesh (surface nets: one vertex per cell the surface crosses, placed at the mean of the edge crossings; normals fr… |
 
-## `procgen/textures.ts`
+## `nova/procgen/textures`
+
+声明位于 `lib/nova/procgen/textures.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -547,18 +657,9 @@
 | `bakeTexture` | function | Evaluates `fn` at the center of every texel and returns the texture. |
 | `tileable` | function | Makes a 2D function periodic with period `p` in u and v (the blend of four shifted samples): the texture tiles without a seam. |
 
-## `quality.ts`
+## `nova/random`
 
-| 名字 | 种类 | 说明 |
-|---|---|---|
-| `QualityPreset` | type | The four fixed quality tiers. |
-| `QualitySettings` | interface | What a preset sets. |
-| `qualityPresets` | const | The fixed preset table. |
-| `QualityDetection` | interface | Stable default tier result. |
-| `detectQuality` | function | Returns the stable default tier. |
-| `applyQuality` | function | Applies a fixed preset to a renderer (and, when `scene` is given, to the shadow settings of its sun lights). |
-
-## `random.ts`
+声明位于 `lib/nova/random.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -567,7 +668,9 @@
 | `Random` | class | A xoshiro128** generator. |
 | `random` | const | The shared generator. |
 
-## `render/accel.ts`
+## `nova/render/accel`
+
+声明位于 `lib/nova/render/accel.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -575,24 +678,29 @@
 | `PackHints` | interface | What the renderer knows about the packing of its instance records this frame (see {@link SceneAccel.update}). |
 | `SceneAccel` | class | The BLASes and the TLAS of the scene, shared by every ray traced feature of one renderer. |
 
-## `render/ao.ts`
+## `nova/render/ao`
+
+声明位于 `lib/nova/render/ao.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `AmbientOcclusion` | class | Settings of the ambient occlusion (`renderer.ao`). |
 
-## `render/atmosphere.ts`
+## `nova/render/atmosphere`
+
+声明位于 `lib/nova/render/atmosphere.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `ReferenceAtmosphereInputs` | interface |  |
 | `TimeOfDayOptions` | interface | Options of {@link Atmosphere.setTimeOfDay}. |
-| `MoonLightOptions` | interface | Moonlight of an {@link Atmosphere} (`atmosphere.moon = {...}`). |
 | `SkyInputs` | interface | What the renderer gives the atmosphere for drawing the sky. |
-| `Atmosphere` | class | Physically based atmosphere: sky, sun disc, stars, moon, aerial perspective and sky lighting. |
+| `Atmosphere` | class | Physically based atmosphere: solar scattering, sun disc, aerial perspective and sky lighting. |
 | `AerialPerspective` | class | The post effect that applies the aerial perspective of an {@link Atmosphere} (named "aerial-perspective" in `renderer.effects`). |
 
-## `render/camera-motion.ts`
+## `nova/render/camera-motion`
+
+声明位于 `lib/nova/render/camera-motion.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -602,7 +710,9 @@
 | `PackedReferenceCameraMotion` | interface |  |
 | `packReferenceCameraMotion` | function |  |
 
-## `render/caustics.ts`
+## `nova/render/caustics`
+
+声明位于 `lib/nova/render/caustics.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -615,28 +725,36 @@
 | `isCausticCaster` | function | Whether a material makes a mesh a caster: a mirror like metal (`metalness` > 0.5, `roughness` ≤ 0.15) or a transmissive material (`transmission` > 0.… |
 | `Caustics` | class | The photon map of caustics (`renderer.caustics`): active in `mode=hybrid`, in `mode=raster` with ray tracing and in the path tracers (`pt`, `referenc… |
 
-## `render/cinema.ts`
+## `nova/render/cinema`
+
+声明位于 `lib/nova/render/cinema.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `CinemaKey` | interface | A sequencer key: seconds, world metres, and vertical field of view in degrees. |
 | `CinemaSequence` | class | Fixed-time camera sequence for `nova cinema`. |
 
-## `render/ddgi.ts`
+## `nova/render/ddgi`
+
+声明位于 `lib/nova/render/ddgi.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `DdgiInputs` | interface | GPU resources the probe update reads (all owned by the renderer). |
 | `GlobalIllumination` | class | Settings of the probe grid (`renderer.gi`). |
 
-## `render/decals.ts`
+## `nova/render/decals`
+
+声明位于 `lib/nova/render/decals.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `MAX_DECALS` | const | Decals the renderer draws per frame (the nearest ones in `order` are kept). |
 | `DecalSystem` | class | Packs the decals of the scene for the resolve pass. |
 
-## `render/environment.ts`
+## `nova/render/environment`
+
+声明位于 `lib/nova/render/environment.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -646,14 +764,18 @@
 | `ReferenceEnvironmentInputs` | interface | Resources for unbiased, high-resolution environment sampling in the offline reference integrator. |
 | `EnvironmentCache` | class | Owns the environment GPU resources of a Renderer. |
 
-## `render/exposure.ts`
+## `nova/render/exposure`
+
+声明位于 `lib/nova/render/exposure.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `ExposureUpdate` | interface | Settings of one auto exposure update (see {@link HistogramExposure.run}). |
 | `HistogramExposure` | class | Auto exposure from a 256 bin histogram of log2 luminance (-9 .. |
 
-## `render/fog.ts`
+## `nova/render/fog`
+
+声明位于 `lib/nova/render/fog.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -663,7 +785,9 @@
 | `FogInputs` | interface | GPU buffers of the scene the fog lights itself with (set by the renderer every frame). |
 | `VolumetricFog` | class | Volumetric fog and light shafts. |
 
-## `render/fogpack.ts`
+## `nova/render/fogpack`
+
+声明位于 `lib/nova/render/fogpack.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -672,7 +796,9 @@
 | `FogDensityGrid` | class | Immutable, cell-centered relative extinction in [0,1], X fastest then Y then Z. |
 | `FogStorage` | class |  |
 
-## `render/gpuscene.ts`
+## `nova/render/gpuscene`
+
+声明位于 `lib/nova/render/gpuscene.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -683,23 +809,38 @@
 | `LIGHT_FLOATS` | const | Size in floats of one packed light (LightData in nova/common.slang). |
 | `VERTEX_FLOATS` | const | Size in floats of one packed vertex (Vertex in nova/common.slang). |
 | `TEX_BASE_COLOR` | const | Texture slot numbers of a material (the order of its texture table); the table has 10 slots. |
+| `TEX_METAL_ROUGH` | const | Texture slot numbers of a material (the order of its texture table); the table has 10 slots. |
+| `TEX_NORMAL` | const | Texture slot numbers of a material (the order of its texture table); the table has 10 slots. |
+| `TEX_OCCLUSION` | const | Texture slot numbers of a material (the order of its texture table); the table has 10 slots. |
+| `TEX_EMISSIVE` | const | Texture slot numbers of a material (the order of its texture table); the table has 10 slots. |
+| `TEX_COAT` | const | Texture slot numbers of a material (the order of its texture table); the table has 10 slots. |
+| `TEX_HEIGHT` | const | Texture slot numbers of a material (the order of its texture table); the table has 10 slots. |
+| `TEX_DETAIL_NORMAL` | const | Texture slot numbers of a material (the order of its texture table); the table has 10 slots. |
+| `TEX_LAYER` | const | Texture slot numbers of a material (the order of its texture table); the table has 10 slots. |
+| `TEX_SHEEN` | const | Texture slot numbers of a material (the order of its texture table); the table has 10 slots. |
 | `GpuGeometry` | interface | GPU copy of a BufferGeometry. |
 | `GpuSceneResources` | class | Per-frame cache of GPU geometry, textures, samplers and materials. |
 | `packInstance` | function | Packs per-instance data for one mesh into `out`/`outU` at `index`. |
 
-## `render/hairtrace.ts`
+## `nova/render/hairtrace`
+
+声明位于 `lib/nova/render/hairtrace.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `HairTracing` | class | Settings and the accumulation texture of the traced hair and skin of the rasterizer and the hybrid renderer (`renderer.hairTracing`). |
 
-## `render/haze.ts`
+## `nova/render/haze`
+
+声明位于 `lib/nova/render/haze.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `ForwardHaze` | class | The table of shader resources the forward pass reads to apply fog and aerial perspective (layout: nova/forward.slang `applyHaze`). |
 
-## `render/hdr.ts`
+## `nova/render/hdr`
+
+声明位于 `lib/nova/render/hdr.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -713,21 +854,27 @@
 | `HDR_KNEE` | const | The scene luminance below which the HDR output is the SDR picture unchanged (`knee` of tonemap.slang). |
 | `hdrToneCurve` | function | The HDR tone curve on the neutral axis: display fraction (1 = paper white) of a grey of scene luminance `y` for a display that reaches `headroom` tim… |
 
-## `render/hybrid.ts`
+## `nova/render/hybrid`
+
+声明位于 `lib/nova/render/hybrid.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `HybridCamera` | interface | Camera state NRD needs from the renderer (matrices column-major, as three.js stores them; the projections are not jittered). |
 | `HybridTargets` | class | The textures and compute passes of the hybrid renderer: the diffuse and specular signals, their guide buffers, the NRD denoise and the recombination;… |
 
-## `render/ies.ts`
+## `nova/render/ies`
+
+声明位于 `lib/nova/render/ies.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `IesProfile` | class | A parsed IES profile; assign it to `light.ies`. |
 | `parseIes` | function | Parses the text of an IES file (LM-63-1995/2002, photometric type C, TILT=NONE) into a texture. |
 
-## `render/lights.ts`
+## `nova/render/lights`
+
+声明位于 `lib/nova/render/lights.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -735,14 +882,18 @@
 | `LightCullingMode` | type | How the lighting loops find the local lights of a pixel. |
 | `LightGrid` | class | The clustered light lists of one renderer: the buffer the culling pass fills and the lighting shaders read (EnvData.lightGrid). |
 
-## `render/material-defines.ts`
+## `nova/render/material-defines`
+
+声明位于 `lib/nova/render/material-defines.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `BUILTIN_MATERIAL_DEFINES` | const | Compile-time material features for public pipelines that consume GpuSceneResources records. |
 | `rayPrograms` | function | Assemble the scene's ray variant without compiling it. |
 
-## `render/material-support.ts`
+## `nova/render/material-support`
+
+声明位于 `lib/nova/render/material-support.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -753,7 +904,9 @@
 | `SceneMaterialSupport` | interface | Material observations grouped by visible scene objects. |
 | `inspectSceneMaterials` | function | Inspect visible Mesh, InstancedMesh and VirtualMesh materials in traversal order, grouped by identity. |
 
-## `render/post.ts`
+## `nova/render/post`
+
+声明位于 `lib/nova/render/post.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -763,31 +916,41 @@
 | `PostStack` | class | An ordered list of effects. |
 | `PostResources` | class | Pool of scratch textures and the per-frame helper textures of a stack. |
 
-## `render/post/bloom.ts`
+## `nova/render/post/bloom`
+
+声明位于 `lib/nova/render/post/bloom.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `Bloom` | class | Physically motivated bloom: a fraction `intensity` of the light of every pixel is scattered over the neighbourhood (lens and eye glare), the rest sta… |
 
-## `render/post/chromatic.ts`
+## `nova/render/post/chromatic`
+
+声明位于 `lib/nova/render/post/chromatic.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `ChromaticAberration` | class | Lateral chromatic aberration of a simple lens: red and blue are magnified differently, so colored fringes appear that grow toward the image edges. |
 
-## `render/post/colorgrade.ts`
+## `nova/render/post/colorgrade`
+
+声明位于 `lib/nova/render/post/colorgrade.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `ColorGrade` | class | Color grading of the linear HDR image before tone mapping: `exposure` (stops), `contrast` about mid grey 0.18, `saturation`, then a lookup table. |
 
-## `render/post/dof.ts`
+## `nova/render/post/dof`
+
+声明位于 `lib/nova/render/post/dof.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `DepthOfField` | class | Depth of field from the physical camera (`renderer.physicalCamera`): the circle of confusion of a point at distance S2 is `c = f^2 / (N (S1 - f)) * \… |
 
-## `render/post/grading.ts`
+## `nova/render/post/grading`
+
+声明位于 `lib/nova/render/post/grading.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -806,50 +969,66 @@
 | `OcioChain` | interface | Result of {@link parseOcio}. |
 | `parseOcio` | function | Reads the color transforms of a minimal OpenColorIO (`.ocio`) config and returns them as one chain in document order. |
 
-## `render/post/grain.ts`
+## `nova/render/post/grain`
+
+声明位于 `lib/nova/render/post/grain.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `FilmGrain` | class | Film grain: noise that is multiplicative in stops (exposure), so it is invisible in pure black and scales with brightness, with a response that peaks… |
 
-## `render/post/index.ts`
+## `nova/render/post`
+
+声明位于 `lib/nova/render/post/index.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `installDefaultPostEffects` | function | Adds the built-in effects to `renderer.post`, all disabled, in this order: "motion-blur", "depth-of-field", "bloom", "lens-flare", "chromatic-aberrat… |
 
-## `render/post/lensflare.ts`
+## `nova/render/post/lensflare`
+
+声明位于 `lib/nova/render/post/lensflare.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `LensFlare` | class | Lens flare in image space: the radiance above `threshold` is extracted at quarter resolution, then copies of it ("ghosts", the reflections between le… |
 
-## `render/post/motionblur.ts`
+## `nova/render/post/motionblur`
+
+声明位于 `lib/nova/render/post/motionblur.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `MotionBlur` | class | Motion blur of moving objects and of camera motion, using the per-pixel motion vectors of the scene. |
 
-## `render/post/vignette.ts`
+## `nova/render/post/vignette`
+
+声明位于 `lib/nova/render/post/vignette.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `Vignette` | class | Darkening toward the image corners. |
 
-## `render/pt.ts`
+## `nova/render/pt`
+
+声明位于 `lib/nova/render/pt.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `PtSettings` | class | Settings of the real-time path tracer (`renderer.pt`). |
 | `PtAccumulator` | class | Static accumulation of the real-time path tracer. |
 
-## `render/radiance_cache.ts`
+## `nova/render/radiance_cache`
+
+声明位于 `lib/nova/render/radiance_cache.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `RadianceCache` | class | The radiance cache of the path tracer (`renderer.radianceCache`): a hash of voxels, each holding the radiance that arrives at a surface from its hemi… |
 
-## `render/reference.ts`
+## `nova/render/reference`
+
+声明位于 `lib/nova/render/reference.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -858,21 +1037,30 @@
 | `ReferenceFogInputs` | interface |  |
 | `ReferenceTracer` | class | Settings and state of the reference path tracer (`renderer.reference`). |
 
-## `render/refraction.ts`
+## `nova/render/refraction`
+
+声明位于 `lib/nova/render/refraction.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `REFRACTION_LEVELS` | const | Number of blur levels (level 0 is the sharp copy). |
 | `RefractionSource` | class | The chain of progressively blurred copies of the opaque scene color that refractive materials sample; `ensure` allocates it and `capture` fills it ea… |
 
-## `render/renderer.ts`
+## `nova/render/renderer`
+
+声明位于 `lib/nova/render/renderer.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
-| `NoToneMapping` | const | Three.js tone mapping constants 0 to 4 (values match Three.js; modes nova does not have render as the ACES Hill fit); assign one to `Renderer.toneMap… |
-| `CustomToneMapping` | const | Three.js tone mapping constants 5 to 7 (Custom, AgX, Neutral); Custom is not implemented and renders as ACES. |
-| `ACES2ToneMapping` | const | nova's own tone mapping constant 8: the ACES 2.0 output transform (Hellwig JMh appearance model, tone scale on lightness, chroma compression and gamu… |
-| `ToneMapping` | type | A tone mapping mode: one of the Three.js constants such as {@link ACESFilmicToneMapping}, assigned to `Renderer.toneMapping`. |
+| `NoToneMapping` | const | Pass through exposed scene colour (SDR clamps to [0,1]). |
+| `LinearToneMapping` | const | Linear mapping, equivalent to NoToneMapping. |
+| `ReinhardToneMapping` | const | Per-channel Reinhard curve, x / (1 + x). |
+| `CineonToneMapping` | const | Optimized filmic curve with a 0.004 linear toe. |
+| `ACESFilmicToneMapping` | const | ACES Hill fit. |
+| `AgXToneMapping` | const | AgX output transform. |
+| `NeutralToneMapping` | const | Khronos PBR Neutral. |
+| `ACES2ToneMapping` | const | ACES 2 style JMh transform (default); HDR extends the shoulder toward display peak. |
+| `ToneMapping` | type | Supported constants for Renderer.toneMapping. |
 | `Upscaler` | type | The upscaler that turns the render-resolution frame into the output image: DLSS (NVIDIA RTX), FSR (any GPU), the engine's own TAA, or none. |
 | `UpscalerQuality` | type | Quality preset of the upscaler: `dlaa` renders at the output resolution; the others render at a fraction of it (see {@link Renderer.renderScale}). |
 | `RendererOptions` | interface | Constructor options of {@link Renderer}. |
@@ -880,14 +1068,18 @@
 | `RendererInfo` | interface | Per-frame statistics, like Three.js `renderer.info.render`. |
 | `Renderer` | class | Draws a Scene as seen by a Camera into an image that is presented in the window. |
 
-## `render/renderparams.ts`
+## `nova/render/renderparams`
+
+声明位于 `lib/nova/render/renderparams.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `RenderParamBinding` | interface | One renderer setting exposed as a parameter: how to read it, how to apply a value, and its limits. |
 | `registerRenderParams` | function | Registers `bindings` as parameters and keeps them in step with the renderer: a `param.set` calls `set`, and a change made by script code (`renderer.m… |
 
-## `render/restir.ts`
+## `nova/render/restir`
+
+声明位于 `lib/nova/render/restir.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -895,33 +1087,43 @@
 | `RestirSettings` | class | Settings of ReSTIR DI (`renderer.restir`). |
 | `RestirDI` | class | ReSTIR direct lighting for very many small lights: `update` gathers the lights, `run` resamples them with ray traced shadows and `outputs` gives the… |
 
-## `render/restirgi.ts`
+## `nova/render/restirgi`
+
+声明位于 `lib/nova/render/restirgi.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `RestirGi` | class | Settings and resources of ReSTIR GI (`renderer.restirGi`): the reservoirs of the indirect bounce, resampled over time and over neighbouring pixels wi… |
 
-## `render/shadows.ts`
+## `nova/render/shadows`
+
+声明位于 `lib/nova/render/shadows.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `CASCADES` | const | Number of shadow cascades of the sun. |
 | `CascadedShadows` | class | Cascaded shadow maps of the sun: `update` fits the cascades to the camera frustum, `render` draws the casters of one cascade and `dataBuffer` is what… |
 
-## `render/ssr.ts`
+## `nova/render/ssr`
+
+声明位于 `lib/nova/render/ssr.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `ScreenSpaceReflections` | class | Settings of the screen space reflections (`renderer.ssr`). |
 
-## `render/sss.ts`
+## `nova/render/sss`
+
+声明位于 `lib/nova/render/sss.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `SSS_WEIGHTS` | const | Weights of the unblurred irradiance and of the four Gaussian levels of the profile (sums to 1; fit of the Christensen-Burley diffusion profile, see s… |
 | `SubsurfaceScattering` | class | The textures and passes of the screen space subsurface scattering: `ensure` allocates the two targets the resolve pass writes the skin pixels into, `… |
 
-## `render/vgeo.ts`
+## `nova/render/vgeo`
+
+声明位于 `lib/nova/render/vgeo.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -929,7 +1131,9 @@
 | `VirtualGeometryStats` | interface | What the last completed frame did (read back about two frames late). |
 | `VirtualGeometrySystem` | class | Runtime of virtualized geometry: streams cluster pages into a GPU pool, culls and selects clusters on the GPU and rasterizes them into the visibility… |
 
-## `render/vtex.ts`
+## `nova/render/vtex`
+
+声明位于 `lib/nova/render/vtex.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -937,14 +1141,18 @@
 | `VirtualTextureStats` | interface | What the system did (about three frames late, see `feedback`). |
 | `VirtualTextureSystem` | class | The virtual texture runtime: one per process (`VirtualTextureSystem.shared`, also `renderer.virtualTextures`). |
 
-## `save.ts`
+## `nova/save`
+
+声明位于 `lib/nova/save.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `SaveOptions` | interface | Options of `SaveGames`: data version, migrations between versions and the save directory. |
 | `SaveGames` | class | Save slots on disk (JSON with a version number and checksum); old versions are migrated on load. |
 
-## `scene/camera.ts`
+## `nova/scene/camera`
+
+声明位于 `lib/nova/scene/camera.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -953,19 +1161,25 @@
 | `OrthographicCamera` | class | An orthographic camera; `left/right/top/bottom` are view-space extents in meters. |
 | `cameraPosition` | function | World-space position of a camera. |
 
-## `scene/clock.ts`
+## `nova/scene/clock`
+
+声明位于 `lib/nova/scene/clock.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `Clock` | class | Three.js `Clock` on nova's game clock (deterministic runs and `time.scale` apply). |
 
-## `scene/decal.ts`
+## `nova/scene/decal`
+
+声明位于 `lib/nova/scene/decal.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `Decal` | class | A decal: the box `width` x `height` x `depth` meters around the object's position projects `map` along its local -Z axis onto every opaque surface in… |
 
-## `scene/displace.ts`
+## `nova/scene/displace`
+
+声明位于 `lib/nova/scene/displace.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -975,7 +1189,9 @@
 | `DisplaceStats` | interface | What {@link displaceGeometry} did (`stats` of the result, for tests and logs). |
 | `displaceGeometry` | function | Subdivides `source` until no edge is longer than `options.maxEdge` (a split edge gets the same new vertex in both triangles that share it, so there a… |
 
-## `scene/geometries.ts`
+## `nova/scene/geometries`
+
+声明位于 `lib/nova/scene/geometries.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -990,7 +1206,9 @@
 | `RingGeometry` | class | A flat ring (annulus) in the XY plane facing +Z. |
 | `TorusKnotGeometry` | class | A (p, q) torus knot: the tube follows a curve that winds `p` times around its axis and `q` times through the hole (Three.js constructor). |
 
-## `scene/geometry-audit.ts`
+## `nova/scene/geometry-audit`
+
+声明位于 `lib/nova/scene/geometry-audit.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -998,7 +1216,9 @@
 | `geometrySource` | function |  |
 | `auditGeometry` | function | Inspect local triangle data without mutation, GPU readback or materializing baked attributes. |
 
-## `scene/geometry.ts`
+## `nova/scene/geometry`
+
+声明位于 `lib/nova/scene/geometry.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -1006,7 +1226,9 @@
 | `BufferAttribute` | class | A typed array interpreted as items of `itemSize` numbers. |
 | `BufferGeometry` | class | Vertex and index data of a mesh. |
 
-## `scene/layered.ts`
+## `nova/scene/layered`
+
+声明位于 `lib/nova/scene/layered.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -1014,7 +1236,9 @@
 | `mixMaterials` | function | Blends two OpenPBR materials: numbers, colors and vectors are interpolated by `t` (0 = `a`, 1 = `b`); textures and the shading model come from the ne… |
 | `layerMaterials` | function | Stacks `layers` over `base`: each layer replaces the material below it by its `coverage` (0..1), applied from the first to the last. |
 
-## `scene/light.ts`
+## `nova/scene/light`
+
+声明位于 `lib/nova/scene/light.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -1026,18 +1250,24 @@
 | `HemisphereLight` | class | Sky/ground ambient light: surfaces facing up receive `color`, facing down `groundColor`. |
 | `RectAreaLight` | class | A rectangular area light that emits from one side (or both with `twoSided`): `intensity` is the luminance of the surface in nits (cd/m2, like Three.j… |
 
-## `scene/lightcloud.ts`
+## `nova/scene/lightcloud`
+
+声明位于 `lib/nova/scene/lightcloud.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `LightCloudOptions` | interface | Constructor options of {@link LightCloud}. |
 | `LightCloud` | class | Many point lights in one object. |
 
-## `scene/material.ts`
+## `nova/scene/material`
+
+声明位于 `lib/nova/scene/material.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `FrontSide` | const | Face culling sides (Three.js values): 0 draws the front faces, 1 the back faces, 2 both. |
+| `BackSide` | const | Face culling sides (Three.js values): 0 draws the front faces, 1 the back faces, 2 both. |
+| `DoubleSide` | const | Face culling sides (Three.js values): 0 draws the front faces, 1 the back faces, 2 both. |
 | `Side` | type | A face side: {@link FrontSide} (0), {@link BackSide} (1) or {@link DoubleSide} (2). |
 | `MaterialParameters` | type | Constructor parameters: any public property of the material class. |
 | `ShadingModel` | type | The shading models of the engine (MaterialData.model): `standard` is OpenPBR; the others add what a body part needs. |
@@ -1058,7 +1288,9 @@
 | `SlangMaterialOptions` | interface | Parameters of the shader entry points of a SlangMaterial. |
 | `SlangMaterial` | class | A material written in Slang, drawn in the forward pass with your pixel shader. |
 
-## `scene/mesh.ts`
+## `nova/scene/mesh`
+
+声明位于 `lib/nova/scene/mesh.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -1066,7 +1298,9 @@
 | `Mesh` | class | A geometry drawn with a material. |
 | `InstancedMesh` | class | `count` copies of one geometry/material with per-instance matrices (`setMatrixAt`). |
 
-## `scene/object3d.ts`
+## `nova/scene/object3d`
+
+声明位于 `lib/nova/scene/object3d.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -1074,14 +1308,18 @@
 | `Group` | class | A container for grouping objects. |
 | `Scene` | class | The root of a scene graph, plus scene-wide environment settings. |
 
-## `scene/raycaster.ts`
+## `nova/scene/raycaster`
+
+声明位于 `lib/nova/scene/raycaster.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `Intersection` | interface | One hit of {@link Raycaster.intersectObject}. |
 | `Raycaster` | class | Casts a ray (from `origin` and `direction`, or from a camera through a point) and returns the meshes it hits, nearest first, between `near` and `far`. |
 
-## `scene/texture.ts`
+## `nova/scene/texture`
+
+声明位于 `lib/nova/scene/texture.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -1092,7 +1330,9 @@
 | `Texture` | class | A 2D image with sampling settings. |
 | `DataTexture` | class | A texture made from raw texel data: `new DataTexture(new Uint8Array(w * h * 4), w, h)`. |
 
-## `scene/virtualmesh.ts`
+## `nova/scene/virtualmesh`
+
+声明位于 `lib/nova/scene/virtualmesh.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -1100,7 +1340,9 @@
 | `VirtualGeometry` | class | A container (`.nvg`) of meshes stored as cluster hierarchies: every mesh is a DAG of clusters of up to 128 triangles whose coarser levels are simplif… |
 | `VirtualMesh` | class | Instances of one mesh of a {@link VirtualGeometry}. |
 
-## `scene/virtualtexture.ts`
+## `nova/scene/virtualtexture`
+
+声明位于 `lib/nova/scene/virtualtexture.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -1111,7 +1353,9 @@
 | `VirtualTextureSet` | class | A container of virtual textures (a `.nvt` file under `.nova/`): BC7 pages of 128 x 128 texels with the whole mip pyramid, baked once and streamed by… |
 | `isVirtualTexture` | function | True for a {@link VirtualTexture}. |
 
-## `scene/worldpages.ts`
+## `nova/scene/worldpages`
+
+声明位于 `lib/nova/scene/worldpages.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -1119,7 +1363,9 @@
 | `WorldPagesOptions` | interface | Grid and data suppliers for `WorldPages`. |
 | `WorldPages` | class | A budgeted page cache of edge-matched terrain and contiguous static instance payloads. |
 
-## `scene/worldpartition.ts`
+## `nova/scene/worldpartition`
+
+声明位于 `lib/nova/scene/worldpartition.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -1129,13 +1375,17 @@
 | `WorldPartitionStats` | interface | Counters of the partition. |
 | `WorldPartition` | class | A grid of cells around the camera. |
 
-## `sim.ts`
+## `nova/sim`
+
+声明位于 `lib/nova/sim.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
 | `sim` | const | Batch simulation interface: `report` the result of a run, `finish` it (only under `nova sim`), `active`, `seeded`. |
 
-## `synth.ts`
+## `nova/synth`
+
+声明位于 `lib/nova/synth.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -1147,7 +1397,9 @@
 | `rt60` | function | Reverberation time (seconds for the energy to fall by 60 dB) of an impulse response, from Schroeder backward integration (-5 to -25 dB, extrapolated). |
 | `convolve` | function | Convolves a dry signal with an impulse response (FFT based); the result has `dry.length + ir.length - 1` samples. |
 
-## `test.ts`
+## `nova/test`
+
+声明位于 `lib/nova/test.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
@@ -1164,7 +1416,9 @@
 | `TestReport` | interface | Result of a whole run; published on `globalThis.__novaTests` for `nova test`. |
 | `runAll` | function | Runs every registered test in order (engine internal: `nova test` calls it from the generated entry module). |
 
-## `ui.ts`
+## `nova/ui`
+
+声明位于 `lib/nova/ui.ts`。
 
 | 名字 | 种类 | 说明 |
 |---|---|---|

@@ -1,4 +1,4 @@
-// Volumetric clouds (PLAN 12.15, P12): a cloud layer between two altitudes, ray marched per pixel in `renderer.effects` (so it works in every render
+// Volumetric clouds: a cloud layer between two altitudes, ray marched per pixel in `renderer.effects` (so it works in every render
 // mode and in the sky as well as in front of distant scenery). A procedural weather map (coverage, cloud type) drifts with the wind; the density
 // comes from tiling Perlin-Worley / Worley noise textures generated on the GPU; the lighting is the sun through the layer plus the sky ambient. The
 // sun and the sky come from the renderer (use an Atmosphere: the sun color and the ambient follow the time of day, so the clouds turn orange at
@@ -74,10 +74,10 @@ export class VolumetricClouds extends PostEffect {
     groundAlbedo = 0.3;
     /**
      * Light cache: the multiple scattering of the sun in the layer (the light that has scattered two or more times inside the clouds) on a 128 x 24 x 128
-     * grid that follows the camera, solved as a diffusion (P1 approximation) with a few Jacobi iterations per frame that continue from the last frame's
+     * grid that follows the camera, solved as a diffusion with a few Jacobi iterations per frame that continue from the last frame's
      * result. It replaces the multiple scattering octaves of the sun near the camera: the clouds are brighter inside and in the shadow of the sun. With
      * it on, lower {@link skyFloor} to 0.33, {@link skyExtinction} to 0.016 and {@link skyGlow} to 0.12 (the cache carries the fill the sky light's
-     * floor stood in for). Off by default: on the q-fog clouds view it lowers the FLIP against the ground truth from 0.096 to 0.0875 for about +0.35 ms (ADR 0027,
+     * floor stood in for). Off by default: on the q-fog clouds view it lowers the FLIP against the ground truth from 0.096 to 0.0875 for about +0.35 ms (,
      * sections Q6 rounds two and three). Nothing is built when it is off or when there are no clouds.
      */
     lightCache = false;

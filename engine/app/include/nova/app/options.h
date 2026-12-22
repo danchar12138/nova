@@ -1,6 +1,6 @@
 #pragma once
 
-// `nova run <project> key=value ...` options (PLAN section 8.1) and the minimal P1 subset of nova.json.
+// `nova run <project> key=value ...` options and settings from nova.json.
 
 #include <array>
 #include <cstdint>
@@ -33,15 +33,16 @@ struct RunOptions {
     bool validationExplicit = false;  // set by validation=...; the build default silently degrades, an explicit request does not
     HdrMode hdr = HdrMode::Auto;
     bool vsync = false;
-    UpscalerMode upscaler = UpscalerMode::Taa;   // default keeps the native-resolution TAA; auto is a stable alias for TAA (ADR 0097)
-    std::string preset;                  // preset=<auto|low|medium|high|ultra>: graphics quality preset (lib/nova/quality.ts); empty = the game's choice, "auto" by default
+    UpscalerMode upscaler =
+        UpscalerMode::Taa;  // default keeps the native-resolution TAA; auto is a stable alias for TAA
     std::string quality = "quality";             // dlaa | quality | balanced | performance | ultra
     uint32_t frameGeneration = 1;                // frames shown per rendered frame: 1 = off, 2..4
     bool reflex = false;
     bool reflexExplicit = false;
     std::string denoiser;                // denoiser= (auto | rr | nrd) overrides nova.json render.denoiser; empty: not set
     std::string debugView;               // debug=<view>: starts with a debug view (normal, albedo, gi, ...; see Renderer.debugView); empty: final image
-    std::string toneMapping;             // tonemap=aces|aces2|agx|neutral|linear|none: overrides nova.json render.toneMapping (empty: the project decides)
+    std::string toneMapping;  // tonemap=aces|aces2|reinhard|cineon|agx|neutral|linear|none: overrides nova.json
+                              // render.toneMapping (empty: the project decides)
     double paperWhiteNits = 0;           // paper-white=N and peak-nits=N: HDR output luminances in nits, override nova.json render.paperWhiteNits / peakNits (0: not set)
     double peakNits = 0;
     std::string giMode;                  // gi=on|off: switches the dynamic global illumination (empty: the project decides)

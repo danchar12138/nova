@@ -1,4 +1,4 @@
-// Virtualized geometry runtime (PLAN 12.11 P8, docs/architecture/vgeo.md): residency of the streamed cluster pages, the GPU traversal of the
+// Virtualized geometry runtime: residency of the streamed cluster pages, the GPU traversal of the
 // cluster DAGs, the mesh shader raster pass that writes the renderer's visibility buffer, and the table the material resolve reads.
 import { renderConfig } from "../app";
 import { NovaError } from "../errors";
@@ -43,7 +43,7 @@ export class VirtualGeometrySettings {
     /**
      * How pages reach the pool: "auto" (DirectStorage when it is available, else the CPU), "directstorage" or "cpu".
      * nova.json: `"render": { "vgBackend": "cpu" }`. "cpu" avoids the GPU decompression meta command, a workaround for the rare device removal
-     * seen under VRAM pressure (ADR 0018, known issues) at a lower page throughput.
+     * seen under VRAM pressure  at a lower page throughput.
      */
     backend: "auto" | "directstorage" | "cpu" = (renderConfig.extra.vgBackend as "auto" | "directstorage" | "cpu" | undefined) ?? "auto";
     /** Turns the whole system off (virtual meshes are not drawn). */

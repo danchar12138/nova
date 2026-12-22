@@ -1,4 +1,4 @@
-// L1 GPU API (PLAN section 12.5): typed wrappers over the native GPU layer. Resources are bindless: a shader reaches a
+// L1 GPU API: typed wrappers over the native GPU layer. Resources are bindless: a shader reaches a
 // texture, buffer or sampler through a `DescriptorHandle<T>` field of its parameter block, and `dispatch` / `draw` pack
 // plain JS values into that block using the layout the Slang compiler reported.
 //

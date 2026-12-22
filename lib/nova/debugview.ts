@@ -1,4 +1,4 @@
-// Debug visualization of the gameplay systems (PLAN section 12.9): physics shapes, navigation meshes, skeletons and audio sources are
+// Debug visualization of the gameplay systems: physics shapes, navigation meshes, skeletons and audio sources are
 // drawn as lines over the finished image. The lines go into the renderer's UI layer, so they stay crisp under upscaling.
 //
 //   const view = new DebugView(renderer);

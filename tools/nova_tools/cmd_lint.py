@@ -2,6 +2,8 @@
 import json
 import re
 import sys
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from .clang_checks import check_cpp
 from .common import EXIT_CHECK_FAILED, EXIT_OK, REPO, log, repo_files, run, summary
@@ -29,7 +31,7 @@ def check_modules(root, layers, findings):
 
 
 def check_dependencies(root, layers, findings):
-    """A module may only use modules with a strictly lower layer (PLAN section 3.2)."""
+    """A module may only use modules with a strictly lower layer."""
     engine = root / "engine"
     for module in sorted(layers):
         mod_dir = engine / module
@@ -66,8 +68,39 @@ def check_error_table(root, findings):
         findings.append(("errors-table", "docs/errors.md is out of date: run `nova docs`"))
 
 
+def check_current_docs(root, findings):
+    """Local navigation must resolve, generated inventories must match and retired plans stay removed."""
+    from .cmd_docs import render_api_index
+    root = Path(root).resolve()
+    paths = [*root.glob("*.md"), *(root / "docs").rglob("*.md"), *(root / "engine").glob("*/README.md")]
+    retired = re.compile(r"(?:decisions/0(?!165)\d{3}|\bADR\s+0(?!165)\d{3}|\bPLAN\s+(?:section|§|[DPQ]\d)|(?m:^#{1,4} +v[0-9]+[.]))")
+    link = re.compile(r'(?<!!)\[[^\]\n]+\]\(([^\s)]+)(?:\s+"[^"\n]*")?\)')
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        rel = path.relative_to(root).as_posix()
+        if retired.search(text):
+            findings.append(("current-docs", f"{rel}: retired decision or historical phase instruction"))
+        for match in link.finditer(text):
+            url = urlsplit(match[1])
+            if url.scheme or url.netloc or not url.path:
+                continue
+            raw = unquote(url.path)
+            target = root / raw.lstrip("/") if raw.startswith("/") else path.parent / raw
+            if not target.exists():
+                findings.append(("doc-link", f"{rel}: unresolved local link {match[1]}"))
+    if (root / "docs/PLAN.md").exists():
+        findings.append(("current-docs", "docs/PLAN.md: consolidate current contracts in AGENTS and the creation boundary"))
+    decisions = root / "docs/decisions"
+    for path in decisions.glob("*.md"):
+        if path.name != "0165-creation-boundary.md":
+            findings.append(("current-docs", f"{path.relative_to(root).as_posix()}: keep current contracts in place, not another history entry"))
+    api = root / "docs/api/index.md"
+    if (root / "lib/nova").is_dir() and (not api.is_file() or api.read_text(encoding="utf-8") != render_api_index(root)):
+        findings.append(("api-index", "docs/api/index.md is out of date; run nova docs"))
+
+
 def check_hygiene(root, findings):
-    """UTF-8 without BOM; LF line endings except .cmd/.bat (PLAN section 13.1)."""
+    """UTF-8 without BOM; LF line endings except .cmd/.bat."""
     for path in repo_files(root):
         if not path.is_file() or path.suffix.lower() in {".png", ".jpg", ".exr", ".ktx2", ".glb", ".wav", ".ogg",
                                                        ".ttf", ".otf", ".ico", ".dll", ".exe", ".mp4", ".bmp", ".bin"}:
@@ -97,7 +130,7 @@ def check_content_boundary(root, findings):
         findings.append(("base-content", item))
 
     for rel in ("examples", "demos", "bench", "templates", "docs/look", "tests/fixtures", "tests/data/manifest.json",
-                "tools/nova_tools/test_data.py", "tools/nova_tools/openpbr_ref.py", "tools/nova_tools/cmd_lookbench.py", "tools/gen_test_character.py", "tools/asset_gen/grammar_generator.py"):
+                "tools/nova_tools/test_data.py", "tools/nova_tools/openpbr_ref.py", "tools/nova_tools/cmd_lookbench.py", "tools/gen_test_character.py", "tools/asset_gen", "tests/projects/three-compat", "lib/nova/quality.ts"):
         if (root / rel).exists() or (root / rel).is_symlink():
             reject(f"{rel}: retired content or restoration path")
     # Test vectors are individually reviewed; a new source asset requires an explicit decision.
@@ -120,7 +153,7 @@ def check_content_boundary(root, findings):
         if set(data) - {"downloads", "_comment"} or set(names) != allowed or len(names) != len(allowed):
             reject("third_party/downloads.json: only pinned toolchain/runtime dependencies are allowed")
     allowed_suffixes = CPP_SUFFIXES | {".ts", ".js", ".slang", ".hlsl", ".txt", ".md", ".json", ".manifest", ".def"}
-    retired = re.compile(r"\b(applyWeather|surfaceWeather|weatherfx|applyAutomaticDetail|surfaceDetail|applyInstanceTint|instanceVariationSeed|densityLayer|procBricks|procWear|createHumanoid|createCape|createSkyTexture|createIrisTexture|createEyeballGeometry|createTearMeniscus|wearMask|synthPresets|vgBakeProcedural|vgRaySource|vgProxyMesh|vtProceduralImage|residentMaterial|makeProceduralMesh|generateProceduralMaterial)\b")
+    retired = re.compile(r"\b(loadDefaultFonts|withDefaultStyle|starField|starBrightness|suggestedExposure|MoonLightOptions|CustomToneMapping|detectQuality|applyQuality|qualityPresets|causticsScale|shoreFoamDepth|applyWeather|surfaceWeather|weatherfx|applyAutomaticDetail|surfaceDetail|applyInstanceTint|instanceVariationSeed|densityLayer|procBricks|procWear|createHumanoid|createCape|createSkyTexture|createIrisTexture|createEyeballGeometry|createTearMeniscus|wearMask|synthPresets|vgBakeProcedural|vgRaySource|vgProxyMesh|vtProceduralImage|residentMaterial|makeProceduralMesh|generateProceduralMaterial)\b")
     external = re.compile(r'''(?:from\s*|import\s*\(?\s*|require\s*\(\s*|#include\s*)["'<](?:\.\.?/)*(?:examples|demos|bench|templates|tests|tools)/''')
     for folder in ("engine", "lib", "types"):
         for path in (root / folder).rglob("*"):
@@ -154,7 +187,7 @@ def check_typescript(root, skipped):
 
 
 def check_bindings(root):
-    """The generated bindings and nova-native.d.ts must match the annotated C++ headers (PLAN P2-9)."""
+    """The generated bindings and nova-native.d.ts must match the annotated C++ headers."""
     rc, out = run([sys.executable, str(root / "tools" / "bindgen" / "bindgen.py"), "--check"], cwd=root)
     if rc == 0:
         return []
@@ -162,14 +195,14 @@ def check_bindings(root):
     return [("bindings", f"generated bindings are out of date ({stale}): run `python tools/bindgen/bindgen.py`")]
 
 
-# Files that may use the private host interface: the public API modules wrap it, the render library never does (PLAN D4, P4-6).
+# Files that may use the private host interface: the public API modules wrap it, the render library never does.
 PIPELINE_DIRS = ("lib/nova/render/", "lib/shaders/nova/")
 SHADER_HOMES = ("lib/shaders/", "tests/", "third_party/", "build/")
 
 
 def check_open_pipeline(root, findings):
     """The built-in render pipeline is open: it lives in lib/nova/render and lib/shaders/nova, uses only the public API
-    (no `nova-native` import) and no shader exists in engine C++ code (PLAN P4-6, D4)."""
+    (no `nova-native` import) and no shader exists in engine C++ code."""
     for path in repo_files(root):
         rel = path.relative_to(root).as_posix()
         if rel.startswith("third_party/vendor/"):
@@ -256,6 +289,7 @@ def lint(root=None, report=None, **options):
     check_open_pipeline(root, findings)
     check_third_party_docs(root, findings)
     check_hygiene(root, findings)
+    check_current_docs(root, findings)
     check_content_boundary(root, findings)
     from .version import source_version
     try:

@@ -1,4 +1,4 @@
-// nova_gpu_probe: enumerates DXGI adapters and reports the D3D12 capabilities that PLAN section 2.2
+// nova_gpu_probe: enumerates DXGI adapters and reports the D3D12 capabilities that the engine
 // requires or uses. Prints a single JSON document to stdout. Used by `nova doctor`; never shows a dialog.
 //
 // Values are numeric tiers as defined by the D3D12 headers (for example raytracing tier 11 = DXR 1.1,
@@ -199,7 +199,7 @@ std::string probeAdapter(IDXGIAdapter1* adapter, UINT index) {
 }  // namespace
 
 int main() {
-    // Never show a dialog from this tool (PLAN D9).
+    // Never show a dialog from this tool.
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 
     ComPtr<IDXGIFactory6> factory;

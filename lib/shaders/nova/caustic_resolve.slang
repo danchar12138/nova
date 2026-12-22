@@ -1,4 +1,4 @@
-// Caustic map resolve (nova/caustic, Q11, ADR 0033): one thread per voxel merges the irradiance the photons of this frame brought into the running average
+// Caustic map resolve : one thread per voxel merges the irradiance the photons of this frame brought into the running average
 // (the history is capped at `history` frames, so the map follows moving lights and casters within that many frames), clears the accumulator and evicts
 // voxels that no photon reached for `stale` frames. A frame without photons is a sample of zero: the average fades out by itself. The result goes into one
 // record per voxel (irradiance and key together: a lookup is one fetch) and the blocks around every live voxel are stamped in the block mask, which lets a

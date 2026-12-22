@@ -1,6 +1,6 @@
 #pragma once
 
-// Structured JSONL logging (PLAN section 8.2). One JSON object per line:
+// Structured JSONL logging. One JSON object per line:
 //   {"t":12.345,"f":740,"lvl":"error","cat":"gpu","code":"NV-GPU-0002","msg":"...","hint":"...","src":"...","data":{...}}
 // `code` and `hint` are always present for warn and above. Logging never shows a dialog and never throws.
 

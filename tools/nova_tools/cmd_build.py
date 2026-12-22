@@ -1,4 +1,4 @@
-"""nova build: configure and build the engine with CMake + Ninja under MSVC (PLAN section 3.11)."""
+"""nova build: configure and build the engine with CMake + Ninja under MSVC."""
 import re
 import time
 
@@ -41,6 +41,6 @@ def main(args):
         return summary("build", "usage-error", 5)
     code, details = build(args.config, args.target)
     if code == EXIT_OK and details["warnings"] > 0:
-        log(f"build produced {details['warnings']} warnings; engine code must be warning-free (PLAN section 11.4)")
+        log(f"build produced {details['warnings']} warnings; engine code must be warning-free")
         return summary("build", "warnings", 2, **details)
     return summary("build", "ok" if code == EXIT_OK else "failed", code, **details)

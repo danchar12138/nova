@@ -1,5 +1,5 @@
 import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
-// The reference path tracer driver (PLAN 4.9, P7): builds the acceleration structures of the scene and accumulates samples with
+// The reference path tracer driver: builds the acceleration structures of the scene and accumulates samples with
 // lib/shaders/nova/pathtrace.slang. Public API of nova: `renderer.mode = "reference"` selects it, `renderer.reference` configures it.
 import { holdExit, renderConfig } from "../app";
 import {

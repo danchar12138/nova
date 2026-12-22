@@ -180,3 +180,25 @@ class PackageVerificationTests(unittest.TestCase):
             self.assertEqual(saved["verify"]["ok"], not failed)
             self.assertEqual(saved["verification_status"], "failed" if failed else "passed")
             self.assertEqual(saved["verify"], json.loads(stdout.getvalue().splitlines()[-1])["verify"])
+
+    def test_soak_does_not_turn_missing_measurements_into_a_pass(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from . import package_soak
+        (self.project / "nova.json").write_text('{"name":"game"}', encoding="utf-8")
+        directory = self.project / ".nova/package/game"
+        (directory / "data").mkdir(parents=True)
+        (directory / "game.exe").touch()
+        (directory / "data/game.pak").touch()
+        for crashes, growth in [(0, None), (0, 50), (1, None)]:
+            result = dict(crashes=crashes, max_private_growth_pct=growth, max_vram_growth_pct=growth, segments=[])
+            with patch.object(package_soak, "soak", return_value=result):
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    code = pkg.main(SimpleNamespace(rest=[str(self.project), "--soak", "1"]))
+            row = json.loads(stdout.getvalue().splitlines()[-1])
+            self.assertEqual(code, 2 if crashes else 0)
+            self.assertEqual(row["result"], "soak-failed" if crashes else "soak-recorded")
+            self.assertEqual(row["memory_acceptance"], "not-evaluated")
+            self.assertEqual(row["max_private_growth_pct"], growth)

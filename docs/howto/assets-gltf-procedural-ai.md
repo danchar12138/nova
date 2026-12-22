@@ -6,7 +6,7 @@
 
 ## 直接控制纹理采样
 
-纹理数据、颜色空间、过滤与寻址由项目决定。v3.6 的 `buildMipChainRgba8` 可生成线性、sRGB 或 normal 链，v3.7 的采样设置按轴和用途分别生效。下面只演示公共接口，纹理内容由项目提供。
+纹理数据、颜色空间、过滤与寻址由项目决定。 `buildMipChainRgba8` 可生成线性、sRGB 或 normal 链，采样设置按轴和用途分别生效。下面只演示公共接口，纹理内容由项目提供。
 
 ```ts
 import { TextureLoader, createSampler } from "nova";
@@ -23,9 +23,9 @@ sampler.dispose();
 
 各向异性上限只用于 min/mag/mip 全线性组合，显式最近点保留基础过滤。它不按显卡强弱改变配置。需要逐 texel 数据时也可在项目着色器中显式读取指定层。射线内置材质目前固定读 mip 0，此处不承诺消除所有移动闪烁。
 
-## 检查 glTF 顶点色（v3.15 起）
+## 检查 glTF 顶点色
 
-`GLTFLoader` 为有 `COLOR_0` 的图元单独启用 `material.vertexColors`。颜色是线性乘数，不转换 sRGB，不把不带颜色的同材质图元染色。支持密集 VEC3、VEC4，分量为 `[0,1]` 的浮点或归一化无符号 8/16 位整数。无效颜色看验证报告中的 `vertex-color`。自 v3.16 起，BLEND 与正裁切阈值 MASK 的顶点 alpha 自动参与覆盖，OPAQUE 不受影响。程序化材质的 `vertexColors` 仍只控制 RGB；如需透明覆盖，另设 `vertexAlpha: true` 和 `alphaTest` 或 `transparent`。`KHR_materials_unlit` 是无光照输出，不再套用反射率等 PBR 诊断。
+`GLTFLoader` 为有 `COLOR_0` 的图元单独启用 `material.vertexColors`。颜色是线性乘数，不转换 sRGB，不把不带颜色的同材质图元染色。支持密集 VEC3、VEC4，分量为 `[0,1]` 的浮点或归一化无符号 8/16 位整数。无效颜色看验证报告中的 `vertex-color`。BLEND 模式及正裁切阈值 MASK 的顶点 alpha 自动参与覆盖，OPAQUE 不受影响。程序化材质的 `vertexColors` 仍只控制 RGB；如需透明覆盖，另设 `vertexAlpha: true` 和 `alphaTest` 或 `transparent`。`KHR_materials_unlit` 是无光照输出，不再套用反射率等 PBR 诊断。
 
 ```ts
 import { GLTFLoader, Mesh, SkinnedMesh } from "nova";
