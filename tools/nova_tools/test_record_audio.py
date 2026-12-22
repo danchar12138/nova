@@ -59,7 +59,7 @@ class RecordAudio(unittest.TestCase):
             shots = project / '.nova' / 'shots'
             shots.mkdir(exist_ok=True)
             (shots / 'contact-0001.png').write_bytes(b'frame')
-            return rc, dict(result=result, replay=dict(complete=complete)), ''
+            return rc, dict(result=result, sim_frames=1, replay=dict(complete=complete)), ''
         for rc, result, complete, expected in ((2, 'replay-failed', True, 'replay-failed'),
                                                (0, 'ok', False, 'replay-incomplete')):
             with patch.object(record, 'exe_path', return_value=self.root), patch.object(record, 'run_engine', run), \
@@ -68,7 +68,49 @@ class RecordAudio(unittest.TestCase):
             self.assertEqual(json.loads(out.getvalue())['result'], expected)
             self.assertEqual((self.root / '.nova/record/frame-0001.png').read_bytes(), b'frame')
 
+    def test_probe_keeps_full_timeline_and_flags_failure_between_images(self):
+        (self.root / 'src').mkdir()
+        (self.root / 'src/main.ts').touch()
+        (self.root / 'limits.json').write_text('[{"start":3,"end":4,"minRms":0.5}]')
+
+        def run(project, args):
+            self.assertIn('frames=6', args)
+            self.assertIn('shots=2:5:2', args)
+            entry = next(a[6:] for a in args if a.startswith('entry='))
+            (project / entry).with_name('6.f32').write_bytes(bytes(audio.BLOCK.size * 6))
+            shots = project / '.nova/shots'
+            shots.mkdir()
+            (shots / 'contact-0001.png').write_bytes(b'F2')
+            (shots / 'contact-0002.png').write_bytes(b'F4')
+            return 0, dict(sim_frames=6, replay=dict(complete=True)), ''
+        with patch.object(record, 'exe_path', return_value=self.root), patch.object(record, 'run_engine', run), \
+                patch.object(record, 'encode_mp4') as encode, redirect_stdout(StringIO()) as out:
+            self.assertEqual(record.record([str(self.root), 'frames=6', 'probe=2:5:2', 'audio-checks=limits.json']), 2)
+        encode.assert_not_called()
+        result = json.loads(out.getvalue())
+        self.assertEqual(result['first_failure'], dict(frame=3, captured=False, retry='probe=1:6:1'))
+        self.assertEqual(result['audio']['samples_per_channel'], 4800)
+        self.assertEqual(result['probe']['last'], 4)
+        target = Path(result['dir'])
+        self.assertEqual((target / 'frame-0004.png').read_bytes(), b'F4')
+        self.assertFalse((target / 'frame-0003.png').exists())
+        self.assertIn('"held": 2, "sound": true', (target / 'review.html').read_text(encoding='utf-8'))
+
+    def test_probe_rejects_short_run_or_missing_ordinal_even_if_count_matches(self):
+        def run(project, args):
+            shots = project / '.nova/shots'
+            shots.mkdir(exist_ok=True)
+            (shots / 'contact-0001.png').touch()
+            (shots / f'contact-{last:04d}.png').touch()
+            return 0, dict(sim_frames=steps), ''
+        for steps, last in ((4, 2), (5, 3)):
+            with patch.object(record, 'exe_path', return_value=self.root), patch.object(record, 'run_engine', run), \
+                    redirect_stdout(StringIO()) as out:
+                self.assertEqual(record.record([str(self.root), 'frames=5', 'probe=2:4:2']), 1)
+            self.assertEqual(json.loads(out.getvalue())['result'], 'incomplete')
+
     def test_reject_conflicting_options(self):
-        for option in ('fps=30', 'entry=manual.ts', 'speed=max', 'shots=1', 'headless=0'):
+        for option in ('fps=30', 'entry=manual.ts', 'speed=max', 'shots=1', 'headless=0', 'frames=9',
+                       'probe=1:2', 'probe=0:2:1', 'probe=1:3:1', 'probe=1:2:0', 'probe=2:1:1'):
             with redirect_stdout(StringIO()):
                 self.assertEqual(record.record([str(self.root), 'frames=2', 'audio=1', option]), 5)

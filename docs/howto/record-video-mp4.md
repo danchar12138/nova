@@ -4,6 +4,19 @@
 
 把游戏某一段确定地录成逐帧 PNG、一张带帧号的拼图（给 AI 一眼看完）和一个 H.264 `video.mp4`（给人看）；用输入回放让同样的操作每次得到同样的画面；在打包后的游戏里重放同一份回放。
 
+## 先快速定位，再看连续帧
+
+只想定位操作问题时，给 `record` 加 `probe=起始:结束:步长`，帧号从 1 开始，区间含两端，结束不超过 `frames`，保持默认 `fps=60`。例如在仓库根目录：
+
+```
+nova job examples/24-third-person jump-1 record frames=200 input=replays/walk-jump-attack.json audio-checks=tests/action-levels.json probe=70:190:10
+nova job examples/24-third-person jump-1 wait 30
+```
+
+- **执行 200 步，只存 13 张图**。在任务目录 `record` 里看 `contact.png` 和原帧号 `frame-0070.png` 至 `frame-0190.png`；不编码 MP4，`video` 为空。`frames` 是模拟步数，`captured_frames` 是截图数，`probe.last` 是实际最后一张的帧号。项目画质、操作断言和可选的离线混音不抽样。示例的音量条件只针对这个回放，不是通用标准。
+- 看 `report.json` 的 `replay`、`audio` 与失败时的 `first_failure`。例如第 80 帧应有跳跃声却为静音，若 `captured:false`，保留相同输入、帧数和音量条件，换新任务 ID，把选项替换成 `first_failure.retry`（这里为 `probe=77:83:1`）。这会另跑一轮，不会从旧录制中补出画面。要观察没有断言的反转、闪烁或滑动，主动选步长 1，或去掉 `probe` 录全段。
+- 混音复核页可跳转到失败帧；没有截图时明确标注沿用哪张图，前后按钮只切实际截图。全段波形、音量检查和回放结果不能证明未截图时的视觉效果。
+
 ## 用短片检查动作与声音
 
 从实际操作中选一小段能触发问题的回放。先保存需要保留的上次输出，`nova record` 会重建 `.nova/record/` 并清理 `.nova/shots/contact*.png`。回放中的断言和事件应与片段长度相符。用 `fps=60` 观察原速，逐帧看动作开始、接触、离开和恢复。若机位遮挡，保留玩家视角后再加诊断机位。只看状态值容易漏掉方向相反、挂点漂移和 UI 提示过期。
