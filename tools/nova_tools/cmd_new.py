@@ -7,10 +7,6 @@ from .common import EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 
 # There is no source directory to copy, overlay or restore. These are the entire starter.
 ENTRY = 'import { onFrame } from "nova";\n\nonFrame(() => {});\n'
-# A blank project contains only executable configuration and an empty entry point.
-# API contracts live in the public TypeScript source and runtime diagnostics.
-
-
 
 def instantiate(template, target, name=None, *, engine=REPO):
     if template != "blank":
@@ -19,11 +15,15 @@ def instantiate(template, target, name=None, *, engine=REPO):
     if target.exists() and any(target.iterdir()):
         raise FileExistsError(f"{target} exists and is not empty")
     name = name or re.sub(r"[^A-Za-z0-9_.-]+", "-", target.name) or "project"
+    guide = engine / "ENGINE-GUIDE.md"
+    if not guide.is_absolute():
+        guide = target / guide
     pending = {
         "nova.json": json.dumps({"name": name, "entry": "src/main.ts"}, ensure_ascii=False, indent=2) + "\n",
         "tsconfig.json": json.dumps({"extends": (engine / "lib/tsconfig.base.json").as_posix(),
                                      "include": ["src", "tests"]}, indent=2) + "\n",
         "src/main.ts": ENTRY,
+        "ENGINE-GUIDE.md": guide.read_text(encoding="utf-8"),
     }
     for dest, text in pending.items():
         out = target / dest
@@ -61,7 +61,7 @@ def main(args):
         log(str(exc))
         return summary("new", "error", EXIT_ERROR, message=str(exc))
     target = Path(target).resolve()
-    log(f"created {target} as an empty project ({len(created)} files)")
+    log(f"created {target} as a blank project with the Nova guide ({len(created)} files)")
     log(f'next: nova check "{target}"; nova run "{target}"')
-    return summary("new", "ok", 0, template=template, path=str(target), files=created,
+    return summary("new", "ok", 0, template=template, path=str(target), files=created, guide="ENGINE-GUIDE.md",
                    api="nova api <symbol>", source=str(REPO / "lib/nova/index.ts"))

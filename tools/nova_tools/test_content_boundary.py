@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from . import cmd_lint
 from .cmd_lint import check_content_boundary
 from .cmd_new import instantiate
 from .common import REPO
@@ -27,7 +28,7 @@ class ContentBoundaryTests(unittest.TestCase):
                 file.parent.mkdir(parents=True)
                 file.write_text(content)
                 errors = []
-                with patch("nova_tools.cmd_lint.repo_files", return_value=[file]):
+                with patch.object(cmd_lint, "repo_files", return_value=[file]):
                     check_content_boundary(root, errors)
                 self.assertTrue(errors)
 
@@ -36,7 +37,7 @@ class ContentBoundaryTests(unittest.TestCase):
             project = Path(tmp) / "empty"
             instantiate("blank", project, 'a"b')
             self.assertEqual({p.relative_to(project).as_posix() for p in project.rglob("*") if p.is_file()},
-                             {"nova.json", "tsconfig.json", "src/main.ts"})
+                             {"nova.json", "tsconfig.json", "src/main.ts", "ENGINE-GUIDE.md"})
             self.assertEqual((project / "src/main.ts").read_text(), 'import { onFrame } from "nova";\n\nonFrame(() => {});\n')
             self.assertEqual(json.loads((project / "nova.json").read_text()), {"entry": "src/main.ts", "name": 'a"b'})
             self.assertEqual(json.loads((project / "tsconfig.json").read_text()),

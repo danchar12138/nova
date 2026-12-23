@@ -69,7 +69,8 @@ class AssessmentTests(unittest.TestCase):
             root = Path(temporary) / "project"
             instantiate("blank", root)
             self.assertFalse((root / "AGENTS.md").exists())
-            self.assertEqual(len([p for p in root.rglob("*") if p.is_file()]), 3)
+            self.assertEqual(len([p for p in root.rglob("*") if p.is_file()]), 4)
+            self.assertTrue((root / "ENGINE-GUIDE.md").is_file())
 
     def test_package_verification_report_keeps_its_technical_scope(self):
         with tempfile.TemporaryDirectory() as temporary:

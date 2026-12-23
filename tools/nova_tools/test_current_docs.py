@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from .cmd_docs import ERROR_DEF, error_catalog
+from . import cmd_lint
 from .cmd_lint import check_current_docs
 
 
@@ -16,18 +17,28 @@ class CurrentDocumentationTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text, encoding="utf-8")
             errors = []
-            with patch("nova_tools.cmd_lint.repo_files", return_value=[root / f for f in files]):
+            with patch.object(cmd_lint, "repo_files", return_value=[root / f for f in files]):
                 check_current_docs(root, errors)
             return errors
 
-    def test_single_guide_and_source_links(self):
-        self.assertTrue(self.scan({}))
-        self.assertTrue(self.scan({"AGENTS.md": "[gone](missing.ts)"}))
-        self.assertFalse(self.scan({"AGENTS.md": "[ok](lib/a%20b.ts#anchor)", "lib/a b.ts": "", "LICENSE.md": "license"}))
-        for other in ("docs/history.txt", "engine/ctl/README.md", "tools/notes.MD", "PLAN.rst"):
-            self.assertTrue(self.scan({"AGENTS.md": "current", other: "other"}), other)
+    def test_exact_three_documents_and_source_links(self):
+        docs = {"AGENTS.md": "[route](DEVELOPMENT-ROADMAP.md) [guide](ENGINE-GUIDE.md)",
+                "DEVELOPMENT-ROADMAP.md": "[guide](ENGINE-GUIDE.md)", "ENGINE-GUIDE.md": "[api](lib/nova/index.ts)",
+                "lib/nova/index.ts": "", "LICENSE.md": "license"}
+        self.assertFalse(self.scan(docs))
+        for other in ("docs/history.txt", "engine/ctl/README.md", "tools/notes.MD", "PLAN.rst", "fourth.md"):
+            extra = dict(docs)
+            extra[other] = "other"
+            self.assertTrue(self.scan(extra), other)
+        for missing in ("AGENTS.md", "DEVELOPMENT-ROADMAP.md", "ENGINE-GUIDE.md"):
+            incomplete = dict(docs)
+            incomplete.pop(missing)
+            self.assertTrue(self.scan(incomplete), missing)
+        broken = dict(docs)
+        broken["ENGINE-GUIDE.md"] = "[missing](not-here.ts)"
+        self.assertTrue(self.scan(broken))
         for text in ("ADR 0034", "PLAN section 8.3", "### v2.0 regression"):
-            self.assertTrue(self.scan({"AGENTS.md": text}))
+            self.assertTrue(self.scan({**docs, "DEVELOPMENT-ROADMAP.md": text}))
 
     def test_live_error_registry_rejects_malformed_and_duplicate_entries(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -58,17 +58,28 @@ def check_dependencies(root, layers, findings):
 
 
 def check_current_docs(root, findings):
-    guide = root / "AGENTS.md"
-    if not guide.is_file() or not guide.read_text(encoding="utf-8").strip():
-        findings.append(("current-docs", "missing AGENTS.md"))
-    for path in repo_files(root):
-        if not path.is_file():
+    allowed = {"AGENTS.md", "DEVELOPMENT-ROADMAP.md", "ENGINE-GUIDE.md"}
+    root = root.resolve()
+    tracked = repo_files(root)
+    for required in sorted(allowed):
+        if not (root / required).is_file():
+            findings.append(("current-docs", f"missing required document {required}"))
+    if (root / "docs").exists():
+        findings.append(("current-docs", "docs/: remove the scattered documentation tree"))
+    paths = []
+    documentation_suffixes = {".md", ".markdown", ".mdx", ".rst", ".adoc", ".txt"}
+    for path in tracked:
+        if not path.is_file() or path.suffix.lower() not in documentation_suffixes:
             continue
         rel = path.relative_to(root).as_posix()
-        if path != guide and (rel.startswith("docs/") or path.suffix.lower() in {".md", ".markdown", ".mdx", ".rst", ".adoc"}):
-            if not path.stem.upper().startswith(("LICENSE", "LICENCE", "NOTICE", "COPYING")):
-                findings.append(("current-docs", f"{rel}: keep one AGENTS.md; put contracts beside their implementation"))
-    paths = [guide] if guide.is_file() else []
+        if path.name.upper().startswith(("LICENSE", "LICENCE", "NOTICE", "COPYING")):
+            continue
+        if path.name.lower() == "cmakelists.txt":
+            continue
+        if rel not in allowed:
+            findings.append(("current-docs", f"{rel}: only AGENTS.md, DEVELOPMENT-ROADMAP.md and ENGINE-GUIDE.md are maintained documents"))
+        else:
+            paths.append(path)
     retired = re.compile(r"(?:decisions/0\d{3}|\bADR\s+0\d{3}|\bPLAN\s+(?:section|§|[DPQ]\d)|(?m:^#{1,4} +v[0-9]+[.]))")
     link = re.compile(r'(?<!!)\[[^\]\n]+\]\(([^\s)]+)(?:\s+"[^"\n]*")?\)')
     for path in paths:

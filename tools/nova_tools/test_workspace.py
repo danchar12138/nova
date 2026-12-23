@@ -11,11 +11,15 @@ from .cmd_new import instantiate
 class WorkspaceTests(unittest.TestCase):
     def test_blank_project_uses_relative_runtime_path(self):
         with tempfile.TemporaryDirectory() as root:
+            runtime = Path(root) / "runtime"
+            runtime.mkdir()
+            (runtime / "ENGINE-GUIDE.md").write_text("canonical guide", encoding="utf-8")
             project = Path(root) / "project"
             instantiate("blank", project, engine=Path("../runtime"))
             config = (project / "tsconfig.json").read_text(encoding="utf-8")
             self.assertIn("../runtime/lib/tsconfig.base.json", config)
-            self.assertEqual({p.name for p in project.iterdir()}, {"nova.json", "tsconfig.json", "src"})
+            self.assertEqual({p.name for p in project.iterdir()}, {"nova.json", "tsconfig.json", "src", "ENGINE-GUIDE.md"})
+            self.assertEqual((project / "ENGINE-GUIDE.md").read_text(encoding="utf-8"), "canonical guide")
 
     def test_api_lookup_is_part_of_the_clean_runtime(self):
         tools = {path.as_posix() for path in cmd_workspace.tool_files()}
@@ -25,7 +29,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("engine/core/include/nova/core/error_codes.def", sources)
         self.assertIn("tools/nova_tools/cmd_docs.py", sources)
         self.assertIn("third_party/components.json", sources)
-        self.assertFalse(any(p.startswith("docs/") or p == "AGENTS.md" for p in sources))
+        self.assertIn("ENGINE-GUIDE.md", sources)
+        self.assertFalse(any(p.startswith("docs/") or p in {"AGENTS.md", "DEVELOPMENT-ROADMAP.md"} for p in sources))
 
     def test_runtime_payload_excludes_unrelated_build_products(self):
         with tempfile.TemporaryDirectory() as root:
