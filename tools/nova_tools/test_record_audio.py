@@ -95,6 +95,68 @@ class RecordAudio(unittest.TestCase):
         for name in ('frame-0001.png', 'video.mp4'):
             self.assertEqual((old / name).read_bytes(), b'old')
 
+    def test_retry_uses_saved_frames_without_launch_or_overwriting_success(self):
+        (self.root / 'src').mkdir()
+        (self.root / 'src/main.ts').touch()
+        old = self.root / '.nova/record/video.mp4'
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b'previous success')
+
+        def source(project, args):
+            entry = next(a[6:] for a in args if a.startswith('entry='))
+            (project / entry).with_name('2.f32').write_bytes(bytes(audio.BLOCK.size * 2))
+            shots = project / '.nova/shots'
+            shots.mkdir()
+            for index in (1, 2):
+                (shots / f'contact-{index:04d}.png').write_bytes(bytes([index]))
+            return 0, dict(sim_frames=2, replay=dict(complete=True)), ''
+
+        def retry(folder, fps, audio_path):
+            self.assertEqual(fps, 60)
+            self.assertEqual((folder / 'frame-0002.png').read_bytes(), bytes([2]))
+            self.assertEqual(audio_path.read_bytes(), (failed / 'mix.wav').read_bytes())
+            video = folder / 'video.mp4'
+            video.write_bytes(b'encoded')
+            return str(video), '', dict(frames=2, has_audio=True)
+
+        def invoke(args):
+            with redirect_stdout(StringIO()) as out:
+                rc = record.record(args)
+            return rc, json.loads(out.getvalue())
+
+        exe = self.root / 'nova_mp4.exe'
+        exe.touch()
+        with patch.object(record, 'exe_path', return_value=exe), patch.object(record, 'run_engine', side_effect=source) as engine:
+            with patch.object(record, 'encode_mp4', return_value=('', 'mux failed', None)):
+                rc, result = invoke([str(self.root), 'frames=2', 'audio=1'])
+            self.assertNotEqual(rc, 0)
+            failed = Path(result['dir'])
+            args = result['retry_args'][1:]
+            self.assertEqual(args, [str(self.root), 'retry=' + failed.name])
+            with patch.object(record, 'encode_mp4', side_effect=retry) as encoder:
+                for bad in ('../record', 'record', failed.name + '/..', ''):
+                    self.assertNotEqual(invoke([str(self.root), 'retry=' + bad])[0], 0)
+                self.assertNotEqual(invoke([*args, 'audio=0'])[0], 0)
+                wav = failed / 'mix.wav'
+                data = wav.read_bytes()
+                wav.unlink()
+                self.assertNotEqual(invoke(args)[0], 0)
+                wav.write_bytes(data)
+                frame = failed / 'frame-0001.png'
+                frame.unlink()
+                self.assertNotEqual(invoke(args)[0], 0)
+                frame.write_bytes(bytes([1]))
+                encoder.assert_not_called()
+                rc, result = invoke(args)
+                self.assertEqual(rc, 0, result)
+                self.assertEqual(result['scope'], 'encode-only')
+                self.assertEqual(Path(result['video']), failed / 'video.mp4')
+                self.assertEqual(Path(result['video']).read_bytes(), b'encoded')
+                self.assertNotEqual(invoke(args)[0], 0)
+                self.assertEqual(encoder.call_count, 1)
+            self.assertEqual(engine.call_count, 1)
+            self.assertEqual(old.read_bytes(), b'previous success')
+
     def test_chunk_boundary_and_first_missed_event(self):
         (self.root / '60.f32').write_bytes(bytes(audio.BLOCK.size * 60))
         (self.root / '61.f32').write_bytes(audio.BLOCK.pack(*([0.5, -0.5] * 800)))

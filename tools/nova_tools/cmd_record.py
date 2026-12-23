@@ -1,6 +1,8 @@
 """Full recordings and sampled probes are separate evidence. Audio uses the same 60 Hz simulation."""
 import json
 import math
+import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -99,10 +101,77 @@ def publish_capture(stage, target):
     backup.rmdir()
 
 
+def encode_capture(folder, fps, frames, audio):
+    try:
+        video, why, media = encode_mp4(folder, fps, folder / 'mix.wav' if audio else None)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return '', str(exc), None
+    if video and audio and (not media or media.get('frames') != frames):
+        return '', 'decoded MP4 frame count differs from recording', media
+    return video, why, media
+
+
+def retry_encoding(project, name):
+    """Re-encode a failed capture without launching the game or replacing a later recording."""
+    if not re.fullmatch(r'record-failed-[a-z0-9_]+', name):
+        raise ValueError('retry requires the record-failed-... directory name from encode-error')
+    folder = project / '.nova' / name
+    if folder.resolve() != folder or not folder.is_dir():
+        raise ValueError('expected an unlinked failed recording directory')
+
+    def source(filename):
+        path = folder / filename
+        if path.resolve() != path or not path.is_file():
+            raise ValueError(f'missing or linked recording input: {path}')
+        return path
+
+    target = folder / 'video.mp4'
+    if target.exists() or target.is_symlink():
+        raise ValueError(f'refusing to replace existing video: {target}')
+    config = json.loads(source('capture.json').read_text(encoding='utf-8'))
+    if not isinstance(config, dict):
+        raise ValueError('invalid recording metadata')
+    frames, fps, audio = (config.get(key) for key in ('frames', 'fps', 'audio'))
+    if (type(frames) is not int or frames < 1 or type(fps) is not int or fps < 1
+            or type(audio) is not bool or (audio and fps != 60)):
+        raise ValueError('invalid recording frame count, fps or audio mode')
+    if audio and not exe_path(REPO).with_name('nova_mp4.exe').is_file():
+        return summary('record', 'not-built', EXIT_ENV, message='nova_mp4.exe is required; run nova build')
+    # Only supply the exact sequence to the encoder; never include stray frames from a later run.
+    wav = source('mix.wav') if audio else None
+    retry_args = ['record', str(project), 'retry=' + name]
+    with tempfile.TemporaryDirectory(dir=folder, prefix='encode-') as work:
+        stage = Path(work)
+
+        def link(path):
+            try:
+                os.link(path, stage / path.name)
+            except OSError:
+                shutil.copyfile(path, stage / path.name)
+
+        if wav:
+            link(wav)
+        for index in range(1, frames + 1):
+            link(source(f'frame-{index:04d}.png'))
+        log(f'encoding {frames} saved frames without simulation ...')
+        video, why, media = encode_capture(stage, fps, frames, audio)
+        if not video:
+            return summary('record', 'encode-error', EXIT_ERROR, scope='encode-only', message=why,
+                           dir=str(folder), retry_args=retry_args)
+        # Publish only the finished file, never a partial stream. Windows rename refuses an existing target.
+        (stage / 'video.mp4').rename(target)
+    return summary('record', 'ok', 0, scope='encode-only', dir=str(folder), video=str(target),
+                   frames=frames, fps=fps, audio_requested=audio, decoded=media)
+
+
 def capture(rest, destination):
     if not rest or '=' in rest[0]:
         raise ValueError('nova record PROJECT frames=N [fps=60] [audio=1] [audio-checks=FILE] [probe=START:END:STEP]')
     project = Path(rest[0]).resolve()
+    if any(a.startswith('retry=') for a in rest[1:]):
+        if destination is not None or len(rest) != 2:
+            raise ValueError('retry uses the saved recording settings; pass only PROJECT retry=NAME')
+        return retry_encoding(project, rest[1][6:])
     opts, passthrough = {}, []
     for arg in rest[1:]:
         key, sep, value = arg.partition('=')
@@ -177,16 +246,12 @@ def capture(rest, destination):
         verified_media = None
         if not probe:
             log('encoding video ...')
-            try:
-                video, why, verified_media = encode_mp4(stage, fps, stage / 'mix.wav' if mix else None)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                video, why = '', str(exc)
-            if video and mix and (not verified_media or verified_media.get('frames') != frames):
-                video, why = '', 'decoded MP4 frame count differs from recording'
+            video, why, verified_media = encode_capture(stage, fps, frames, audio)
         if not probe and not video:
             # A failed or unverifiable bitstream must not look like a finished recording.
             (stage / 'video.mp4').unlink(missing_ok=True)
             out = Path(tempfile.mkdtemp(dir=base, prefix='record-failed-'))
+            (stage / 'capture.json').write_text(json.dumps(dict(frames=frames, fps=fps, audio=audio)), encoding='utf-8')
         publish_capture(stage, out)
         if video:
             video = str(out / 'video.mp4')
@@ -219,7 +284,8 @@ def capture(rest, destination):
                                              retry=f'probe={max(1, first-3)}:{min(frames, first+3)}:1')
     elif not video:
         log(f'the mp4 was not written: {why}')
-        return summary('record', 'encode-error', EXIT_ERROR, message=why, **evidence)
+        return summary('record', 'encode-error', EXIT_ERROR, message=why,
+                       retry_args=['record', str(project), 'retry=' + out.name], **evidence)
     elif not audio:
         log('silent MP4; use audio=1 for a project with AudioSystem at 60 Hz')
     if rc or replay.get('failed'):
