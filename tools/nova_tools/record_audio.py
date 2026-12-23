@@ -34,7 +34,7 @@ def checks_for(project, name, frames):
     return checks
 
 
-def entry_option(project, temp, frames):
+def entry_option(project, temp, frames, optional=False):
     config = json.loads((project / 'nova.json').read_text(encoding='utf-8-sig'))
     entry = (project / config.get('entry', 'src/main.ts')).resolve()
     if not entry.is_relative_to(project) or not entry.is_file():
@@ -62,7 +62,7 @@ onFrameEnd((dt) => {{
         previous = audio;
     }} else {{
         chunk.fill(0, offset, offset + 1600);
-        if (time.frame === {frames}) throw new Error("record audio=1 needs an AudioSystem");
+        if (time.frame === {frames} && {"false" if optional else "true"}) throw new Error("record audio=1 needs an AudioSystem");
     }}
     if (time.frame % 60 === 0 || time.frame === {frames}) {{
         writeFile("{folder}/" + time.frame + ".f32", chunk.subarray(0, offset + 1600));

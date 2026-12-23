@@ -23,6 +23,27 @@ class RecordAudio(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         (self.root / 'nova.json').write_text('{}')
 
+    def test_auto_never_guesses_when_mixer_evidence_is_missing_or_incomplete(self):
+        exe = self.root / 'nova_mp4.exe'
+        exe.touch()
+        (self.root / 'src').mkdir()
+        (self.root / 'src/main.ts').touch()
+        shots = self.root / '.nova/shots'
+        shots.mkdir(parents=True)
+        old = self.root / '.nova/record/video.mp4'
+        old.parent.mkdir()
+        old.write_bytes(b'previous')
+        for usage in ({}, dict(initializations=1, offline_sample_frames=0), dict(initializations=0, offline_sample_frames=800)):
+            def run(project, args):
+                (shots / 'contact-0001.png').write_bytes(b'frame')
+                return 0, dict(sim_frames=1, audio_usage=usage), ''
+            with patch.object(record, 'exe_path', return_value=exe), patch.object(record, 'run_engine', side_effect=run) as engine,                     patch.object(record, 'encode_mp4') as encoder, redirect_stdout(StringIO()) as out:
+                self.assertNotEqual(record.record([str(self.root), 'frames=1', 'audio=auto']), 0)
+            self.assertEqual(json.loads(out.getvalue())['result'], 'mix-error')
+            engine.assert_called_once()
+            encoder.assert_not_called()
+            self.assertEqual(old.read_bytes(), b'previous')
+
     def test_missing_audio_verifier_preserves_recording_without_launch(self):
         exe = self.root / 'nova.exe'
         exe.touch()
@@ -334,6 +355,46 @@ class RecordAudio(unittest.TestCase):
         bad = run('frames', 'short.mp4', '--fps', '30', '--audio', wav.name)
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn('mix length', bad.stdout)
+
+    @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe').is_file()
+                         and (Path(__file__).resolve().parents[2] / 'build/dev/bin/nova.exe').is_file(), 'build Nova first')
+    def test_auto_audio_observes_real_late_mixer_silence_and_absence(self):
+        (self.root / 'nova.json').write_text(json.dumps(dict(name='capture', entry='src/main.ts', window=dict(width=64, height=64))))
+        entry = self.root / 'src/main.ts'
+        entry.parent.mkdir()
+        entry.write_text('import { AudioSystem, onFrameEnd, time } from "nova"; onFrameEnd(() => {'
+                         'if (time.frame === 31) {const a=new AudioSystem({device:false});a.play(a.createTone(440,1));}});')
+        args = [str(self.root), 'frames=60', 'seed=42']
+
+        def invoke(*options):
+            with redirect_stdout(StringIO()) as out:
+                rc = record.record([*args, *options])
+            result = json.loads(out.getvalue())
+            self.assertEqual(rc, 0, result)
+            return result
+
+        probe = invoke('probe=1:60:30')
+        self.assertEqual(probe['audio_recording_args'], ['record', *args, 'audio=1'])
+        self.assertEqual(probe['mix_signal'], 'not-requested')
+        self.assertNotIn('audio_recording_args', invoke('probe=1:60:30', 'audio=0'))
+        active = invoke('audio=auto')
+        self.assertEqual(active['mix_signal'], 'nonzero')
+        self.assertEqual(active['audio']['silent_frames'], 30)
+        self.assertEqual(active['audio']['samples_per_channel'], 48000)
+        self.assertTrue(active['media']['video_has_audio'])
+        self.assertGreater(active['media']['audio_peak'], 0.1)
+        entry.write_text('import { AudioSystem } from "nova"; new AudioSystem({device:false});')
+        quiet = invoke('audio=auto', 'probe=1:60:30')
+        self.assertEqual(quiet['mix_signal'], 'silent')
+        self.assertIsNone(quiet['media']['video_has_audio'])
+        self.assertTrue(Path(quiet['audio']['wav']).is_file())
+        entry.write_text('export {};')
+        absent = invoke('audio=auto')
+        self.assertEqual(absent['mix_signal'], 'no-mixer')
+        self.assertEqual(absent['script']['entry_source'], 'offline-mix-wrapper')
+        self.assertFalse(absent['media']['video_has_audio'])
+        self.assertFalse((Path(absent['dir']) / 'mix.wav').exists())
+        self.assertIsNone(absent['audio'])
 
     def test_reject_conflicting_options(self):
         for option in ('fps=30', 'entry=manual.ts', 'speed=max', 'shots=1', 'headless=0', 'frames=9',
