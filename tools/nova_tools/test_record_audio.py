@@ -235,6 +235,70 @@ class RecordAudio(unittest.TestCase):
             self.assertEqual(old.read_bytes(), b'prior')
             engine.assert_called_once()
 
+    def test_local_loss_uses_video_pts_and_checks_channels_separately(self):
+        path = self.root / 'mix.wav'
+        with wave.open(str(path), 'wb') as sink:
+            sink.setparams((2, 2, 48000, 0, 'NONE', 'not compressed'))
+            sink.writeframesraw(audio.PCM.pack(*([255, -256] * 800)))
+            sink.writeframesraw(audio.PCM.pack(*([256, 0] * 800)))
+        for offset in (-500001, -500000, 500000, 500001):
+            data = dict(frames=2, video_pts_100ns=[0, 2000000],
+                        pcm_windows=[[83333, 0, 1], [2083333 + offset, 1, 0]])
+            error = record.check_audio_windows(path, data)
+            self.assertEqual(bool(error), abs(offset) > 500000)
+            self.assertEqual(data['audio_windows']['checked_channel_frames'], 2)
+            if error:
+                self.assertEqual(data['audio_windows']['first_missing'], dict(frame=2, channel='left'))
+        for broken in ({}, dict(frames=2, video_pts_100ns=[0, 0], pcm_windows=[[0, 1, 1]]),
+                       dict(frames=2, video_pts_100ns=[0, 1], pcm_windows=[[0, True, 0]])):
+            self.assertTrue(record.check_audio_windows(path, broken))
+
+    @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe').is_file(),
+                         'build nova_mp4 first')
+    def test_timed_aac_omission_and_displacement_fail_even_with_matching_durations(self):
+        mp4 = Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe'
+        events = (16, 91, 166)
+        for i in range(1, 181):
+            Image.new('RGB', (64, 64), 'white' if i in events else 'black').save(self.root / f'frame-{i:04d}.png')
+        tone = b''.join(struct.pack('<hh', *([round(12000 * math.sin(2 * math.pi * 600 * n / 48000))] * 2))
+                        for n in range(800))
+
+        def track(name, markers):
+            with wave.open(str(self.root / name), 'wb') as sink:
+                sink.setparams((2, 2, 48000, 0, 'NONE', 'not compressed'))
+                for frame in range(1, 181):
+                    sink.writeframesraw(tone if frame in markers else bytes(3200))
+
+        track('mix.wav', events)
+        # Fault injection changes the mux input only. The verifier still compares with the original WAV.
+        original = subprocess.run
+
+        def mux(args, **kwargs):
+            if '--audio' in args:
+                args = [x if x != 'mix.wav' else 'mux.wav' for x in args]
+            return original(args, **kwargs)
+
+        with (patch.object(record.shutil, 'which', return_value=None),
+              patch.object(record, 'exe_path', return_value=mp4), patch.object(record.subprocess, 'run', side_effect=mux)):
+            for markers in (events, (16, 166), (16, 104, 166), (16, 91, 179)):
+                track('mux.wav', markers)
+                (self.root / 'video.mp4').unlink(missing_ok=True)
+                video, why, media = record.encode_capture(self.root, 60, 180, True)
+                self.assertIsNotNone(media, why)
+                self.assertLess(abs(media['av_delta_s']), 0.05)
+                self.assertGreater(media['audio_peak'], 0.1)
+                self.assertNotIn('pcm_windows', media)
+                self.assertNotIn('video_pts_100ns', media)
+                report = media['audio_windows']
+                self.assertEqual(report['checked_channel_frames'], 6)
+                if markers == events:
+                    self.assertTrue(video, why)
+                    self.assertEqual(report['missing_channel_frames'], 0)
+                else:
+                    self.assertFalse(video, why)
+                    self.assertEqual(report['missing_channel_frames'], 2)
+                    self.assertEqual(report['first_missing']['frame'], 91 if 91 not in markers else 166)
+
     def test_chunk_boundary_and_first_missed_event(self):
         (self.root / '60.f32').write_bytes(bytes(audio.BLOCK.size * 60))
         (self.root / '61.f32').write_bytes(audio.BLOCK.pack(*([0.5, -0.5] * 800)))

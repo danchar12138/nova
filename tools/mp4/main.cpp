@@ -1,6 +1,6 @@
 // nova_mp4: encodes a PNG sequence as an H.264 mp4 with the Windows Media Foundation encoder (no ffmpeg needed).
 //   nova_mp4 <frames-dir> <out.mp4> [--fps N] [--kbps N] [--prefix frame-] [--audio mix.wav]
-//   nova_mp4 --verify <video.mp4>     decodes video and any audio to verify the delivered streams
+//   nova_mp4 --verify <video.mp4> [--timeline]   optional video timestamps and per-channel PCM peaks in 100 ns time
 // The frames are the PNG files of the folder whose names start with the prefix (default "frame-"), in name order. Odd
 // sizes are padded by one pixel (H.264 needs even sizes). The default bitrate is about 0.12 bits per pixel and frame,
 // at least 4 Mbit/s. Prints one JSON line; exit code 0 on success.
@@ -65,7 +65,7 @@ HRESULT audioType(IMFMediaType* type, bool compressed) {
 
 }  // namespace
 
-int verify(const std::string& path) {
+int verify(const std::string& path, bool timeline) {
     CHECK(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "CoInitializeEx");
     CHECK(MFStartup(MF_VERSION), "MFStartup");
     ComPtr<IMFAttributes> readerAttrs;
@@ -101,6 +101,13 @@ int verify(const std::string& path) {
     size_t frames = 0;
     uint64_t pcmFrames = 0;
     int peak = 0;
+    struct AudioWindow {
+        LONGLONG stamp;
+        int left;
+        int right;
+    };
+    std::vector<AudioWindow> windows;
+    std::vector<LONGLONG> videoTimes;
     LONGLONG lastTime = 0, videoStart = 0, videoEnd = 0, audioStart = 0, audioEnd = 0;
     // Read in presentation order so the reader doesn't queue an entire stream while decoding the other.
     bool videoDone = false, audioDone = !nativeAudio;
@@ -128,13 +135,29 @@ int verify(const std::string& path) {
             DWORD size = 0;
             CHECK(buffer->Lock(&bytes, nullptr, &size), "audio lock");
             const auto* pcm = reinterpret_cast<const int16_t*>(bytes);
-            for (size_t i = 0; i < size / sizeof(int16_t); ++i)
-                peak = std::max(peak, std::abs(static_cast<int>(pcm[i])));
+            const size_t count = size / sizeof(int16_t);
+            if (timeline && channels == 2) {
+                // Keep decoder timestamps, including AAC priming. Never accumulate a rounded frame duration.
+                for (size_t start = 0; start < count / 2; start += 800) {
+                    const size_t end = std::min(start + 800, count / 2);
+                    AudioWindow window{stamp + static_cast<LONGLONG>(start + end) * 5'000'000 / audioRate, 0, 0};
+                    for (size_t i = start; i < end; ++i) {
+                        window.left = std::max(window.left, std::abs(static_cast<int>(pcm[i * 2])));
+                        window.right = std::max(window.right, std::abs(static_cast<int>(pcm[i * 2 + 1])));
+                    }
+                    peak = std::max(peak, std::max(window.left, window.right));
+                    windows.push_back(window);
+                }
+            } else {
+                for (size_t i = 0; i < count; ++i) peak = std::max(peak, std::abs(static_cast<int>(pcm[i])));
+            }
             CHECK(buffer->Unlock(), "audio unlock");
             pcmFrames += size / sizeof(int16_t) / channels;
         } else {
             if (!frames)
                 videoStart = stamp;
+            if (timeline)
+                videoTimes.push_back(stamp);
             ++frames;
             lastTime = stamp;
             videoEnd = stamp + duration;
@@ -145,16 +168,27 @@ int verify(const std::string& path) {
     const double audioDuration = static_cast<double>(audioEnd - audioStart) / 1e7;
     std::printf(R"({"result":"ok","frames":%zu,"width":%u,"height":%u,"last_s":%.6f,"video_duration_s":%.6f,)"
                 R"("has_audio":%s,"audio_pcm_frames":%llu,"audio_rate":%u,"audio_channels":%u,"audio_peak":%.6f,)"
-                R"("audio_duration_s":%.6f,"av_delta_s":%.6f,"av_start_delta_s":%.6f})"
-                "\n",
+                R"("audio_duration_s":%.6f,"av_delta_s":%.6f,"av_start_delta_s":%.6f)",
                 frames, w, h, static_cast<double>(lastTime) / 1e7, videoDuration, pcmFrames ? "true" : "false",
                 static_cast<unsigned long long>(pcmFrames), audioRate, channels, peak / 32768.0, audioDuration,
                 audioDuration - videoDuration, static_cast<double>(audioStart - videoStart) / 1e7);
+    if (timeline) {
+        std::printf(",\"video_pts_100ns\":[");
+        for (size_t i = 0; i < videoTimes.size(); ++i) std::printf("%s%lld", i ? "," : "", videoTimes[i] - videoStart);
+        std::printf("],\"pcm_windows\":[");
+        for (size_t i = 0; i < windows.size(); ++i) {
+            const auto& window = windows[i];
+            std::printf("%s[%lld,%d,%d]", i ? "," : "", window.stamp - videoStart, window.left, window.right);
+        }
+        std::printf("]");
+    }
+    std::printf("}\n");
     return frames > 0 ? 0 : 1;
 }
 
 int main(int argc, char** argv) {
-    if (argc == 3 && std::string(argv[1]) == "--verify") return verify(argv[2]);
+    if ((argc == 3 || (argc == 4 && std::string(argv[3]) == "--timeline")) && std::string(argv[1]) == "--verify")
+        return verify(argv[2], argc == 4);
     std::vector<std::string> positional;
     unsigned fps = 60, kbps = 0;
     std::string prefix = "frame-", audioPath;

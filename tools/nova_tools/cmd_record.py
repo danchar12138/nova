@@ -1,5 +1,8 @@
 """Full recordings and sampled probes are separate evidence. Audio uses the same 60 Hz simulation."""
+from array import array
+from bisect import bisect_left
 import json
+import sys
 import math
 import os
 import re
@@ -14,6 +17,51 @@ from .assessment import run_coverage
 
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import exe_path, run_engine
+
+
+def check_audio_windows(path, media):
+    """Compare PCM16 activity with decoded windows on the actual video clock. Not a fidelity test."""
+    stamps = media.pop('video_pts_100ns', None)
+    windows = media.pop('pcm_windows', None)
+    if (not isinstance(stamps, list) or not stamps or len(stamps) != media.get('frames')
+            or not all(type(t) is int for t in stamps) or stamps[0] != 0
+            or any(a >= b for a, b in zip(stamps, stamps[1:]))
+            or not isinstance(windows, list) or not windows):
+        return 'missing or invalid decoded audio/video timeline; run nova build'
+    active = [[], []]
+    for row in windows:
+        if (not isinstance(row, list) or len(row) != 3 or not all(type(x) is int for x in row)
+                or not all(0 <= x <= 32768 for x in row[1:])):
+            return 'invalid decoded PCM window'
+        for channel in range(2):
+            if row[channel + 1]:
+                active[channel].append(row[0])
+    for times in active:
+        times.sort()
+    report = dict(peak_floor_pcm16=256, tolerance_ms=50, checked_channel_frames=0, missing_channel_frames=0)
+    media['audio_windows'] = report
+    with wave.open(str(path), 'rb') as wav:
+        for frame, pts in enumerate(stamps, 1):
+            samples = array('h', wav.readframes(800))
+            if len(samples) != 1600:
+                return f'mix.wav shorter than decoded video at frame {frame}'
+            if sys.byteorder != 'little':
+                samples.byteswap()
+            # Compare centres of 1/60 s source frames and <=800-sample decoded blocks.
+            centre = pts + 83333
+            for channel, times in enumerate(active):
+                if not any(abs(x) >= report['peak_floor_pcm16'] for x in samples[channel::2]):
+                    continue
+                report['checked_channel_frames'] += 1
+                index = bisect_left(times, centre - 500000)
+                if index == len(times) or times[index] > centre + 500000:
+                    report['missing_channel_frames'] += 1
+                    report.setdefault('first_missing', dict(frame=frame, channel=('left', 'right')[channel]))
+    if report['missing_channel_frames']:
+        first = report['first_missing']
+        return (f"decoded audio silent within 50 ms of video frame {first['frame']} ({first['channel']}) "
+                'despite mix.wav activity; inspect event timing or retry')
+    return ''
 
 
 def encode_mp4(out, fps, audio_path=None):
@@ -44,7 +92,7 @@ def encode_mp4(out, fps, audio_path=None):
     media = None
     if audio_path:
         log('decoding MP4 to verify audio and video ...')
-        checked = subprocess.run([str(mp4), "--verify", target.name], cwd=out, timeout=300,
+        checked = subprocess.run([str(mp4), "--verify", target.name, "--timeline"], cwd=out, timeout=300,
                                  capture_output=True, encoding="utf-8", errors="replace")
         try:
             media = json.loads(checked.stdout)
@@ -58,6 +106,14 @@ def encode_mp4(out, fps, audio_path=None):
             value = media.get(key)
             if not isinstance(value, (float, int)) or not math.isfinite(value) or abs(value) > 0.05:
                 return "", f"audio/video mismatch: {key}={value} (limit 0.05s)", media
+        # Preserve the stronger whole-track test in encode_capture, including tiny PCM signals.
+        if media.get('audio_peak'):
+            problem = check_audio_windows(audio_path, media)
+            if problem:
+                return '', problem, media
+        else:
+            media.pop('video_pts_100ns', None)
+            media.pop('pcm_windows', None)
     return str(target), (proc.stderr.strip() or proc.stdout.strip())[:300], media
 
 
@@ -145,7 +201,7 @@ def encode_capture(folder, fps, frames, audio):
 
 def encoding_evidence(media):
     # Never echo untrusted decoder values (for example NaN) into JSON on failure.
-    return {key: media[key] for key in ('pcm_signal', 'decoded_signal') if media and key in media}
+    return {key: media[key] for key in ('pcm_signal', 'decoded_signal', 'audio_windows') if media and key in media}
 
 
 def retry_encoding(project, name):
