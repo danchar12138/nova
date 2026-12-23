@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import wave
 from pathlib import Path
 
 from . import record_audio
@@ -101,14 +102,50 @@ def publish_capture(stage, target):
     backup.rmdir()
 
 
+def pcm_signal(path, frames):
+    """Check the actual 16-bit encoder input, not the pre-quantization float mix or playback calls."""
+    with wave.open(str(path), 'rb') as wav:
+        if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth(), wav.getnframes()) != (48000, 2, 2, frames * 800):
+            raise ValueError('expected stereo 48 kHz PCM16 mix.wav with 800 samples per channel per frame')
+        remaining = frames * 800
+        signal = False
+        while remaining:
+            count = min(48000, remaining)
+            block = wav.readframes(count)
+            if len(block) != count * 4:
+                raise ValueError('truncated mix.wav')
+            if not signal and block.count(0) != len(block):
+                signal = True
+            remaining -= count
+        return 'nonzero' if signal else 'silent'
+
+
 def encode_capture(folder, fps, frames, audio):
     try:
+        if audio:
+            try:
+                source_signal = pcm_signal(folder / 'mix.wav', frames)
+            except (wave.Error, EOFError, ValueError) as exc:
+                return '', f'invalid mix.wav: {exc}', None
         video, why, media = encode_mp4(folder, fps, folder / 'mix.wav' if audio else None)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return '', str(exc), None
     if video and audio and (not media or media.get('frames') != frames):
         return '', 'decoded MP4 frame count differs from recording', media
+    if video and audio:
+        peak, samples = media.get('audio_peak'), media.get('audio_pcm_frames')
+        if (type(peak) not in (int, float) or not math.isfinite(peak) or peak < 0
+                or type(samples) is not int or samples <= 0):
+            return '', 'cannot verify decoded MP4 audio peak or PCM frame count', None
+        media = dict(media, pcm_signal=source_signal, decoded_signal='nonzero' if peak else 'silent')
+        if source_signal == 'nonzero' and not peak:
+            return '', 'decoded MP4 audio is silent despite nonzero mix.wav; check AAC encoding or retry', media
     return video, why, media
+
+
+def encoding_evidence(media):
+    # Never echo untrusted decoder values (for example NaN) into JSON on failure.
+    return {key: media[key] for key in ('pcm_signal', 'decoded_signal') if media and key in media}
 
 
 def retry_encoding(project, name):
@@ -157,7 +194,7 @@ def retry_encoding(project, name):
         video, why, media = encode_capture(stage, fps, frames, audio)
         if not video:
             return summary('record', 'encode-error', EXIT_ERROR, scope='encode-only', message=why,
-                           dir=str(folder), retry_args=retry_args)
+                           dir=str(folder), retry_args=retry_args, encoding_evidence=encoding_evidence(media))
         # Publish only the finished file, never a partial stream. Windows rename refuses an existing target.
         (stage / 'video.mp4').rename(target)
     return summary('record', 'ok', 0, scope='encode-only', dir=str(folder), video=str(target),
@@ -286,6 +323,7 @@ def capture(rest, destination):
     if video and verified_media:
         media.update({k: verified_media.get(k) for k in ('video_duration_s', 'audio_duration_s', 'av_delta_s',
                       'av_start_delta_s', 'audio_rate', 'audio_channels', 'audio_pcm_frames', 'audio_peak')})
+        media.update(encoding_evidence(verified_media))
         if media['audio_peak'] == 0:
             log('decoded audio track is silent; check project playback, routing and the capture interval')
     evidence = dict(frames=frames, dir=str(out), contact=str(out / 'contact.png') if contact.exists() else '', media=media,
@@ -318,7 +356,8 @@ def capture(rest, destination):
     elif not video:
         log(f'the mp4 was not written: {why}')
         return summary('record', 'encode-error', EXIT_ERROR, message=why,
-                       retry_args=['record', str(project), 'retry=' + out.name], **evidence)
+                       retry_args=['record', str(project), 'retry=' + out.name],
+                       encoding_evidence=encoding_evidence(verified_media), **evidence)
     elif optional and not audio:
         log('audio=auto: no AudioSystem initialized; MP4 has no audio track')
     if rc or replay.get('failed'):

@@ -138,7 +138,7 @@ class RecordAudio(unittest.TestCase):
             self.assertEqual(audio_path.read_bytes(), (failed / 'mix.wav').read_bytes())
             video = folder / 'video.mp4'
             video.write_bytes(b'encoded')
-            return str(video), '', dict(frames=2, has_audio=True)
+            return str(video), '', dict(frames=2, has_audio=True, audio_peak=0.0, audio_pcm_frames=1600)
 
         def invoke(args):
             with redirect_stdout(StringIO()) as out:
@@ -178,6 +178,63 @@ class RecordAudio(unittest.TestCase):
             self.assertEqual(engine.call_count, 1)
             self.assertEqual(old.read_bytes(), b'previous success')
 
+    def test_lost_encoded_signal_protects_previous_video_and_retry_checks_saved_pcm(self):
+        exe = self.root / 'nova_mp4.exe'
+        exe.touch()
+        (self.root / 'src').mkdir()
+        (self.root / 'src/main.ts').touch()
+        old = self.root / '.nova/record/video.mp4'
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b'prior')
+
+        def source(project, args):
+            entry = next(a[6:] for a in args if a.startswith('entry='))
+            # Signal in only the last stereo sample, after a full silent second.
+            (project / entry).with_name('60.f32').write_bytes(bytes(audio.BLOCK.size * 60))
+            (project / entry).with_name('61.f32').write_bytes(audio.BLOCK.pack(*([0.0] * 1599 + [-0.5])))
+            shots = project / '.nova/shots'
+            shots.mkdir(parents=True)
+            for i in range(1, 62):
+                (shots / f'contact-{i:04d}.png').write_bytes(b'image')
+            return 0, dict(sim_frames=61, replay=dict(complete=True)), ''
+
+        def encode(folder, fps, audio_path):
+            target = folder / 'video.mp4'
+            target.write_bytes(b'encoded')
+            return str(target), '', dict(frames=61, has_audio=True, audio_peak=peak, audio_pcm_frames=48800)
+
+        def invoke(args):
+            with redirect_stdout(StringIO()) as out:
+                rc = record.record(args)
+            return rc, json.loads(out.getvalue())
+
+        with (patch.object(record, 'exe_path', return_value=exe),
+              patch.object(record, 'run_engine', side_effect=source) as engine,
+              patch.object(record, 'encode_mp4', side_effect=encode)):
+            peak = 0.0
+            rc, result = invoke([str(self.root), 'frames=61', 'audio=1'])
+            self.assertNotEqual(rc, 0)
+            self.assertEqual(result['result'], 'encode-error')
+            self.assertIn('silent', result['message'])
+            self.assertEqual(result['mix_signal'], 'nonzero')
+            self.assertEqual(result['encoding_evidence']['pcm_signal'], 'nonzero')
+            self.assertEqual(result['encoding_evidence']['decoded_signal'], 'silent')
+            folder = Path(result['dir'])
+            self.assertTrue((folder / 'frame-0061.png').exists())
+            self.assertTrue((folder / 'mix.wav').exists())
+            args = result['retry_args'][1:]
+            for peak in (0.0, None, -1, True, float('nan'), float('inf')):
+                rc, result = invoke(args)
+                self.assertEqual(result['result'], 'encode-error')
+                self.assertNotEqual(rc, 0)
+                self.assertFalse((folder / 'video.mp4').exists())
+            peak = 0.4
+            rc, result = invoke(args)
+            self.assertEqual(rc, 0, result)
+            self.assertEqual(result['decoded']['decoded_signal'], 'nonzero')
+            self.assertEqual(old.read_bytes(), b'prior')
+            engine.assert_called_once()
+
     def test_chunk_boundary_and_first_missed_event(self):
         (self.root / '60.f32').write_bytes(bytes(audio.BLOCK.size * 60))
         (self.root / '61.f32').write_bytes(audio.BLOCK.pack(*([0.5, -0.5] * 800)))
@@ -198,6 +255,16 @@ class RecordAudio(unittest.TestCase):
             self.assertEqual(stream.getparams()[:4], (2, 2, 48000, 61 * 800))
             stream.setpos(60 * 800)
             self.assertEqual(audio.PCM.unpack(stream.readframes(800))[:2], (16384, -16384))
+
+    def test_pcm_signal_is_measured_after_quantization_and_detects_truncated_tail(self):
+        (self.root / '1.f32').write_bytes(audio.BLOCK.pack(*([1e-9] * 1600)))
+        mix = audio.measure(self.root, self.root, 1, [])
+        self.assertGreater(mix['peak'], 0)
+        path = Path(mix['wav'])
+        self.assertEqual(record.pcm_signal(path, 1), 'silent')
+        path.write_bytes(path.read_bytes()[:-1])
+        with self.assertRaisesRegex(ValueError, 'truncated'):
+            record.pcm_signal(path, 1)
 
     def test_bad_sample_data(self):
         for data in (b'bad', audio.BLOCK.pack(*([float('nan')] * 1600))):
@@ -298,7 +365,8 @@ class RecordAudio(unittest.TestCase):
         def encode(out, fps, audio_path=None):
             self.assertEqual(fps, 60)
             self.assertEqual(Path(audio_path), out / 'mix.wav')
-            return str(out / 'video.mp4'), '', dict(frames=2, has_audio=True, video_duration_s=2 / 60,
+            return str(out / 'video.mp4'), '', dict(frames=2, has_audio=True, audio_peak=0.0, audio_pcm_frames=1600,
+                                                   video_duration_s=2 / 60,
                                                    audio_duration_s=2 / 60, av_delta_s=0.0, audio_rate=48000, audio_channels=2)
 
         with patch.object(record, 'exe_path', return_value=self.root / 'nova_mp4.exe'), patch.object(record, 'run_engine', run), \
@@ -312,6 +380,8 @@ class RecordAudio(unittest.TestCase):
         self.assertTrue(result['media']['video_has_audio'])
         self.assertEqual(result['audio']['samples_per_channel'], 1600)
         self.assertEqual(result['media']['av_delta_s'], 0.0)
+        self.assertEqual(result['media']['decoded_signal'], 'silent')
+        self.assertEqual(result['media']['pcm_signal'], 'silent')
 
     @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe').is_file(),
                          'build nova_mp4 first')
@@ -383,6 +453,8 @@ class RecordAudio(unittest.TestCase):
         self.assertEqual(active['audio']['samples_per_channel'], 48000)
         self.assertTrue(active['media']['video_has_audio'])
         self.assertGreater(active['media']['audio_peak'], 0.1)
+        self.assertEqual(active['media']['pcm_signal'], 'nonzero')
+        self.assertEqual(active['media']['decoded_signal'], 'nonzero')
         entry.write_text('import { AudioSystem } from "nova"; new AudioSystem({device:false});')
         quiet = invoke('audio=auto', 'probe=1:60:30')
         self.assertEqual(quiet['mix_signal'], 'silent')
