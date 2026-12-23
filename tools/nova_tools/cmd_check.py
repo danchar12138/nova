@@ -84,12 +84,26 @@ def parse_tsc_output(out, cwd, tsconfig):
     return diagnostics
 
 
-def check_nova_json(project):
+def project_context(project):
+    """One compact static snapshot. Relative paths use the indicated root, never the caller's cwd."""
+    version = REPO / 'VERSION'
+    return dict(scope='static-check', engine_root=REPO.resolve().as_posix(),
+                version=version.read_text(encoding='utf-8').strip() if version.is_file() else None,
+                cli='tools/nova.py', project_root=project.as_posix(),
+                config='nova.json' if (project / 'nova.json').is_file() else None,
+                tsconfig='tsconfig.json' if (project / 'tsconfig.json').is_file() else None,
+                entry=None, entry_source=None, entry_is_file=None)
+
+
+def check_nova_json(project, context=None):
     path = project / "nova.json"
     if not path.exists():
         return []
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError) as exc:
+        return [{"file": path.as_posix(), "line": 1, "column": 1, "severity": "error", "code": "NOVA-JSON",
+                 "message": f"cannot read nova.json as UTF-8: {exc}"}]
     except json.JSONDecodeError as exc:
         return [{"file": path.as_posix(), "line": exc.lineno, "column": exc.colno, "severity": "error", "code": "NOVA-JSON",
                  "message": f"nova.json is not valid JSON: {exc.msg}"}]
@@ -105,8 +119,21 @@ def check_nova_json(project):
         entry = doc.get("entry", "src/main.ts")
         if not isinstance(entry, str):
             problems.append("nova.json: 'entry' must be a string")
-        elif not (project / entry).exists():
-            problems.append(f"nova.json: entry '{entry}' does not exist")
+        elif not entry or chr(0) in entry:
+            problems.append("nova.json: 'entry' must be a non-empty file path without NUL")
+        else:
+            target = project / entry
+            try:
+                is_file = target.is_file()
+                if not is_file:
+                    reason = 'is not a file' if target.exists() else 'does not exist'
+                    problems.append(f"nova.json: entry '{entry}' {reason}")
+            except (OSError, ValueError) as exc:
+                is_file = False
+                problems.append(f"nova.json: cannot inspect entry '{entry}': {exc}")
+            if context is not None:
+                context.update(entry=entry, entry_source='nova.json' if 'entry' in doc else 'default',
+                               entry_is_file=is_file)
     return [{"file": path.as_posix(), "line": 1, "column": 1, "severity": "error", "code": "NOVA-JSON", "message": m}
             for m in problems]
 
@@ -120,17 +147,18 @@ def main(args):
     if not project.is_dir():
         log(f"project directory does not exist: {project}")
         return summary("check", "usage-error", EXIT_USAGE, message=f"no such directory: {project}")
-    diagnostics = check_nova_json(project)
+    context = project_context(project)
+    diagnostics = check_nova_json(project, context)
     tsconfig = project / "tsconfig.json"
-    if not tsconfig.exists():
+    if not tsconfig.is_file():
         diagnostics.append({"file": project.as_posix(), "line": 1, "column": 1, "severity": "error", "code": "NOVA-TSCONFIG",
-                            "message": "tsconfig.json is missing (it should extend lib/tsconfig.base.json of the engine)"})
+                            "message": "tsconfig.json is missing or not a file (it should extend lib/tsconfig.base.json of the engine)"})
     else:
         try:
             rc, found, raw = run_tsc(tsconfig, project)
         except RuntimeError as exc:
             log(str(exc))
-            return summary("check", "environment", EXIT_ENV, message=str(exc))
+            return summary("check", "environment", EXIT_ENV, message=str(exc), context=context, diagnostics=diagnostics)
         diagnostics.extend(found)
         if rc != 0 and not found:
             diagnostics.append({"file": tsconfig.as_posix(), "line": 1, "column": 1, "severity": "error", "code": "TSC",
@@ -141,5 +169,5 @@ def main(args):
         log(f"{location}: {d['severity']} {d['code']}: {d['message']}")
     errors = [d for d in diagnostics if d["severity"] == "error"]
     if errors:
-        return summary("check", "failed", EXIT_ERROR, errors=len(errors), diagnostics=diagnostics)
-    return summary("check", "ok", EXIT_OK, errors=0, diagnostics=diagnostics)
+        return summary("check", "failed", EXIT_ERROR, errors=len(errors), diagnostics=diagnostics, context=context)
+    return summary("check", "ok", EXIT_OK, errors=0, diagnostics=diagnostics, context=context)

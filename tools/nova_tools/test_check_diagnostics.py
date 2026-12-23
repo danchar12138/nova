@@ -60,3 +60,74 @@ class CheckDiagnostics(unittest.TestCase):
             self.assertEqual(found[9]['code'], 'TS2345')
             self.assertNotIn('distanceMeters', found[9]['message'])
             self.assertNotIn('Renderer', found[9]['message'])
+
+class CheckProjectContext(unittest.TestCase):
+    @unittest.skipUnless(cmd_check.node_exe() and cmd_check.tsc_js(), 'fetch portable TypeScript first')
+    def test_recover_project_from_unrelated_directory_without_launch(self):
+        with TemporaryDirectory(prefix='nova-context-') as directory:
+            cwd = Path(directory).resolve()
+            project = cwd / 'new project'
+            src = project / 'src'
+            src.mkdir(parents=True)
+            (src / 'main.ts').write_text('export {};', encoding='utf-8')
+            custom = src / 'other.ts'
+            custom.write_text('export {};', encoding='utf-8')
+            config = project / 'nova.json'
+            tsconfig = project / 'tsconfig.json'
+            tsconfig.write_text(json.dumps({'extends': (REPO / 'lib/tsconfig.base.json').as_posix(),
+                                            'include': ['src']}), encoding='utf-8')
+
+            def invoke(expected):
+                result = subprocess.run([sys.executable, str(REPO / 'tools/nova.py'), 'check', project.name],
+                                        cwd=cwd, text=True, encoding='utf-8', capture_output=True, timeout=60)
+                self.assertEqual(result.returncode, expected, result.stderr[-700:])
+                report = json.loads(result.stdout)
+                context = report['context']
+                self.assertEqual(context['engine_root'], REPO.resolve().as_posix())
+                self.assertEqual(context['project_root'], project.as_posix())
+                self.assertEqual(context['version'], (REPO / 'VERSION').read_text().strip())
+                self.assertEqual(context['scope'], 'static-check')
+                self.assertFalse((project / '.nova').exists())
+                return report, context
+
+            config.write_text('{"name":"minimal"}', encoding='utf-8')
+            _, context = invoke(0)
+            self.assertEqual(context['entry'], 'src/main.ts')
+            self.assertEqual(context['entry_source'], 'default')
+            self.assertTrue(context['entry_is_file'])
+            self.assertEqual(context['config'], 'nova.json')
+            self.assertEqual(context['tsconfig'], 'tsconfig.json')
+            self.assertTrue((REPO / context['cli']).is_file())
+            config.write_text('{"name":"minimal","entry":"src/other.ts"}', encoding='utf-8')
+            custom.write_text('const n: number = "wrong";', encoding='utf-8')
+            report, context = invoke(1)
+            self.assertEqual(context['entry'], 'src/other.ts')
+            self.assertEqual(context['entry_source'], 'nova.json')
+            self.assertEqual(report['diagnostics'][0]['code'], 'TS2322')
+            self.assertNotIn('run_args', context)
+            custom.write_text('export {};', encoding='utf-8')
+            config.write_text('{"name":"minimal","entry":"src"}', encoding='utf-8')
+            report, context = invoke(1)
+            self.assertFalse(context['entry_is_file'])
+            self.assertIn('file', report['diagnostics'][0]['message'])
+            self.assertEqual(report['diagnostics'][0]['code'], 'NOVA-JSON')
+            config.write_text('{', encoding='utf-8')
+            tsconfig.unlink()
+            report, context = invoke(1)
+            self.assertIsNone(context['entry'])
+            self.assertIsNone(context['entry_source'])
+            self.assertIsNone(context['tsconfig'])
+            self.assertEqual(report['errors'], 2)
+            config.unlink()
+            _, context = invoke(1)
+            self.assertIsNone(context['config'])
+            self.assertIsNone(context['entry'])
+
+    def test_invalid_entry_is_a_config_diagnostic_not_a_traceback(self):
+        with TemporaryDirectory(prefix='nova-invalid-entry-') as directory:
+            project = Path(directory).resolve()
+            for entry in ('', 'bad' + chr(0) + 'entry', 5, 'missing.ts'):
+                with self.subTest(entry=entry):
+                    (project / 'nova.json').write_text(json.dumps({'entry': entry}), encoding='utf-8')
+                    found = cmd_check.check_nova_json(project)
+                    self.assertEqual(found[0]['code'], 'NOVA-JSON')
