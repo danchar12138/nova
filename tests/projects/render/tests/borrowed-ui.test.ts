@@ -131,3 +131,69 @@ it("UI > RmlUi and a project GPU layer composite over the same rendered scene", 
         }
     } finally { ui.dispose(); renderer.dispose(); projectLayer.dispose(); }
 });
+
+it("UI > mismatched project layers fail before blit and remain project owned", async () => {
+    const renderer = new Renderer({ width: 16, height: 16, present: false, upscaler: "off" });
+    const scene = new Scene(), camera = new PerspectiveCamera(45, 1, 0.01, 10);
+    const layer = createTexture({ width: 16, height: 16, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst });
+    const pixels = new Uint8Array(16 * 16 * 4);
+    pixels.set([255, 0, 0, 255], pixels.length - 4);
+    layer.write(pixels);
+    try {
+        renderer.ui = layer;
+        for (const width of [24, 8]) {
+            renderer.resize(width, 16);
+            expect(() => renderer.render(scene, camera)).toThrow("NV-UI-0001");
+            expect(renderer.ui).toBe(layer);
+            expect(layer.disposed).toBe(false);
+        }
+        renderer.resize(16, 16);
+        renderer.render(scene, camera);
+        const shot = await renderer.outputTexture.read();
+        const data = new Uint8Array(shot.data), edge = 15 * shot.rowPitch + 15 * 4;
+        expect(data[edge]!).toBeGreaterThan(250);
+        expect(data[edge + 1]!).toBeLessThan(4);
+    } finally { renderer.dispose(); layer.dispose(); }
+});
+
+it("UI > automatic documents follow renderer size without stretching or a second resize", async () => {
+    const renderer = new Renderer({ width: 16, height: 16, present: false, upscaler: "off" });
+    const scene = new Scene(), camera = new PerspectiveCamera(45, 1, 0.01, 10);
+    scene.background = new Color(0);
+    const ui = new UI(renderer, { forwardInput: false });
+    try {
+        const doc = ui.load('<rml><head><style>div{display:block;width:4dp;height:4dp;background-color:#fff;}</style></head><body><div id="marker"></div></body></rml>');
+        for (const [width, height] of [[16, 16], [32, 24], [24, 16]] as const) {
+            await nextFrame();
+            const before = ui.texture;
+            renderer.resize(width, height);
+            renderer.render(scene, camera);
+            expect(ui.texture.width).toBe(width);
+            expect(ui.texture.height).toBe(height);
+            expect(renderer.ui).toBe(ui.texture);
+            if (width !== 16) expect(before.disposed).toBe(true);
+            expect(doc.element("marker").box.width).toBe(4);
+            const shot = await renderer.outputTexture.read();
+            const bytes = new Uint8Array(shot.data);
+            expect(bytes[3 * shot.rowPitch + 3 * 4]!).toBeGreaterThan(245);
+            expect(bytes[3 * shot.rowPitch + 4 * 4]!).toBeLessThan(8);
+        }
+    } finally { ui.dispose(); renderer.dispose(); }
+});
+
+it("UI > explicit document dimensions stay under project control", async () => {
+    const renderer = new Renderer({ width: 16, height: 16, present: false, upscaler: "off" });
+    const ui = new UI(renderer, { width: 16, height: 16, forwardInput: false });
+    const layer = ui.texture;
+    const scene = new Scene(), camera = new PerspectiveCamera(45, 1, 0.01, 10);
+    try {
+        renderer.resize(24, 16);
+        expect(() => renderer.render(scene, camera)).toThrow("NV-UI-0001");
+        expect(ui.texture).toBe(layer);
+        expect(layer.disposed).toBe(false);
+        ui.resize(24, 16);
+        await nextFrame();
+        renderer.render(scene, camera);
+        expect(renderer.ui).toBe(ui.texture);
+    } finally { ui.dispose(); renderer.dispose(); }
+});

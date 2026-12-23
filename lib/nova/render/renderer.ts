@@ -1018,6 +1018,8 @@ export class Renderer {
     /**
      * User interface layer composed over the finished image: an `rgba8unorm` texture of the output size ({@link width} x {@link height}) with
      * `Sampled` usage, sRGB encoded, straight (non-premultiplied) alpha. Draw the interface into it every frame before {@link render}.
+     * After resizing, supply an output-sized layer or set null before rendering. A mismatch raises NV-UI-0001 rather than
+     * implicitly cropping, stretching or passing an invalid extent to frame generation. The project owns the texture.
      * With a layer the scene is tone mapped into its own "HUD-less" image first, which frame generation interpolates separately from the
      * interface, so text stays sharp and does not ghost while the camera moves. Set `null` to remove the layer.
      */
@@ -1035,6 +1037,10 @@ export class Renderer {
 
     private frameAttachedUi(): void {
         for (const callback of [...this.uiFrameHooks]) callback();
+        const layer = this.uiLayer;
+        if (layer && (layer.width !== this.width || layer.height !== this.height)) {
+            throw new NovaError("NV-UI-0001", `renderer.ui is ${layer.width}x${layer.height}; expected ${this.width}x${this.height}. Resize or replace the layer before render(), or set renderer.ui = null.`);
+        }
     }
 
     /** The tone mapped scene without the user interface (the image frame generation interpolates); null without a {@link ui} layer. */

@@ -27,6 +27,9 @@ export interface UIOptions {
     forwardInput?: boolean;
     /** Default true. Disable to schedule frame(dt) or update/draw and compositing entirely in the project. */
     autoFrame?: boolean;
+    /** Reflow before automatic frames when the renderer changes size. Defaults to true if neither pixel dimension was supplied.
+     * Set false for project-managed dimensions. Explicit frame/update/draw never resize the document. */
+    followRendererSize?: boolean;
 }
 
 /** Options of `UI.loadFont`: font family, fallback for missing glyphs, bold and italic. */
@@ -140,9 +143,19 @@ export class UI {
         this.whiteTexture = createTexture({ width: 1, height: 1, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst, name: "ui white" });
         this.whiteTexture.write(new Uint8Array([255, 255, 255, 255]));
         if (this.forward) this.unsubscribe = input.onEvent((e) => this.onInput(e));
+        const follow = options.followRendererSize ?? (options.width === undefined && options.height === undefined);
         if (options.autoFrame !== false) this.detachRendererFrame = renderer.attachUiFrame(() => {
-            if (this.lastAppFrame === time.frame || (renderer.ui && renderer.ui !== this.layer)) return;
-            this.frame(time.delta);
+            if (renderer.ui && renderer.ui !== this.layer) return;
+            if (follow && (renderer.width !== this.width || renderer.height !== this.height)) {
+                this.resize(renderer.width, renderer.height);
+                if (this.lastAppFrame === time.frame) {
+                    // Repaint new targets without advancing animations or delivering input twice.
+                    this.draw();
+                    renderer.ui = this.layer;
+                    return;
+                }
+            }
+            if (this.lastAppFrame !== time.frame) this.frame(time.delta);
         });
     }
 
@@ -188,7 +201,7 @@ export class UI {
 
     /**
      * Resize output in pixels and optionally change pixels per dp. Keeps documents and handlers; `texture` changes on resize.
-     * Call before ui.frame() and rendering. Example: `ui.resize(renderer.width, renderer.height, 1.5)`.
+     * For manual sizing set followRendererSize: false and call before ui.frame() and rendering. Example: `ui.resize(renderer.width, renderer.height, 1.5)`.
      */
     resize(width: number, height: number, scale = this.scale): void {
         if (this.disposed || !Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
