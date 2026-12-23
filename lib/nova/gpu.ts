@@ -204,6 +204,10 @@ export interface TextureDesc {
 
 /** A GPU texture (2D, array or 3D). Call dispose() when done. */
 export class GpuTexture extends GpuObject {
+    /** Depth in texels, one for 2D textures. */
+    readonly depth: number;
+    /** Number of layers, one for non-array textures. */
+    readonly arrayLayers: number;
     readonly width: number;
     readonly height: number;
     readonly format: string;
@@ -217,6 +221,8 @@ export class GpuTexture extends GpuObject {
         super("GpuTexture", info.id!, desc.name ?? "texture");
         this.width = desc.width;
         this.height = desc.height;
+        this.depth = desc.depth ?? 1;
+        this.arrayLayers = desc.arrayLayers ?? 1;
         this.format = desc.format ?? "rgba8unorm";
         this.srvIndex = info.srvIndex!;
         this.uavIndex = info.uavIndex!;
@@ -954,4 +960,47 @@ export function nativeService(name: string, request: Record<string, unknown>): R
 export function videoMemory(): { usageMB: number; budgetMB: number; totalMB: number } {
     const info = native.gpuVideoMemory();
     return { usageMB: info.usageMB!, budgetMB: info.budgetMB!, totalMB: info.totalMB! };
+}
+
+/**
+ * Standalone area downsampling of 2D RGBA data (mip zero). One compute pass, no history, no implicit present.
+ * Call before presenting a smaller target. Weights are exact texel overlap; arithmetic is float32 in the supplied
+ * numeric space. Use linear-light, premultiplied input for color with transparency. No transfer or alpha conversion.
+ * At most 16x reduction per axis per call (up to 17 x 17 source loads per output pixel); use intermediate targets
+ * for larger ratios. Reuse the pass across frames; the caller owns both textures and disposes the pass.
+ * @example
+ * ```ts
+ * const reduce = new AreaDownsample();
+ * reduce.dispatch(sceneColor, smallerTarget); // Sampled source, Storage target; add Sampled to present it
+ * reduce.dispose();
+ * ```
+ */
+export class AreaDownsample {
+    private readonly pipeline = createComputePipeline({ file: "nova/area_downsample.slang", entry: "main", name: "nova area downsample" });
+
+    /** Average the full source into a different, caller-owned texture. Both axes must be equal or smaller. */
+    dispatch(source: GpuTexture, output: GpuTexture): void {
+        if (source === output || source.disposed || output.disposed || this.pipeline.disposed) {
+            throw new NovaError("NV-GPU-0007", "AreaDownsample requires a live pass and two distinct live textures");
+        }
+        const { width, height } = output;
+        if (width > source.width || height > source.height || source.width > width * 16 || source.height > height * 16) {
+            throw new NovaError("NV-GPU-0007", `AreaDownsample: ${source.width}x${source.height} to ${width}x${height} needs 1..16x reduction per axis`);
+        }
+        for (const texture of [source, output]) {
+            if (texture.depth !== 1 || texture.arrayLayers !== 1) {
+                throw new NovaError("NV-GPU-0007", "AreaDownsample requires non-array 2D textures");
+            }
+            if (texture.format !== "rgba8unorm" && texture.format !== "rgba16float" && texture.format !== "rgba32float") {
+                throw new NovaError("NV-GPU-0007", `AreaDownsample: expected rgba8unorm, rgba16float or rgba32float, got ${texture.format}`);
+            }
+        }
+        this.pipeline.dispatchThreads({
+            source, output: output.uav, sourceSize: [source.width, source.height], outputSize: [width, height],
+            unpackBytes: source.format === "rgba8unorm" ? 1 : 0, packBytes: output.format === "rgba8unorm" ? 1 : 0,
+        }, [width, height]);
+    }
+
+    /** Release the compute pipeline without touching the source or destination. */
+    dispose(): void { if (!this.pipeline.disposed) this.pipeline.dispose(); }
 }

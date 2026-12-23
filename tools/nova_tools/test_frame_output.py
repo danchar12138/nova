@@ -64,6 +64,23 @@ class FrameOutputTests(unittest.TestCase):
             self.assertEqual(overridden['configured_entry'], 'src/alternate.ts')
             self.assertEqual(json.loads(config.read_text(encoding='utf-8'))['entry'], 'src/alternate.ts')
 
+    def test_custom_gpu_area_reduction_across_three_stripe_phases(self):
+        source = (
+            'import { AreaDownsample } from "nova"; const pass=new AreaDownsample(); '
+            'const input=createTexture({width:192,height:192,format:"rgba8unorm",'
+            'usage:TextureUsage.Sampled|TextureUsage.CopyDst}); '
+            'const output=createTexture({width:64,height:64,format:"rgba8unorm",'
+            'usage:TextureUsage.Sampled|TextureUsage.Storage}); '
+            'const data=new Uint8Array(192*192*4);const graph=new RenderGraph().present(output); '
+            'let phase=0;onFrame(()=>{for(let y=0;y<192;y++)for(let x=0;x<192;x++){'
+            'const k=4*(y*192+x);data[k]=(x+phase)%3===1?255:0;data[k+1]=(x+y+phase)%2===0?255:0;data[k+3]=255;}'
+            'input.write(data);pass.dispatch(input,output);graph.execute();phase++;});')
+        for frames in (1, 2, 3):
+            display, pixel = self.capture(source, frames)
+            self.assertEqual(pixel, (85, 142 if frames % 2 else 113, 0))
+            self.assertFalse(display['present']['sdr']['scaled'])
+            self.assertEqual(display['output']['last']['dispatches'], 1)
+
     def test_clear_and_offscreen_do_not_claim_output(self):
         display, _ = self.capture('onFrame(() => {});')
         trace = display['output']
