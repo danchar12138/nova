@@ -9,7 +9,7 @@
 // sphere the error is measured at) and the clusters that group consumed (`children`). Errors never decrease and spheres
 // never shrink from child to parent, so a screen space test on (error, sphere) is the same for every cluster of a
 // group: cluster C is drawn when its producer group is accurate enough, and the traversal only gets to C when the group
-// that consumed C was not. See docs/architecture/vgeo.md.
+// that consumed C was not.
 //
 // Container file (NVG1): header | page data | tables (meshes, clusters, children, page directory). Cluster geometry
 // lives in fixed size pages (the streaming unit); all the clusters consumed by one group are in the same page, so a

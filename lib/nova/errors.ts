@@ -1,8 +1,8 @@
-// Errors the script library raises itself. They carry a `code` property (see docs/errors.md), and their stack starts at
+// Errors the script library raises itself. They carry a `code` property (run `nova docs NV-...`), and their stack starts at
 // the caller's line instead of inside the library.
 
 /**
- * An error raised by the nova library. `code` is an error code from docs/errors.md (for example `NV-HANDLE-0001`).
+ * An error raised by the nova library. `code` is an error code from the engine registry (for example `NV-HANDLE-0001`).
  *
  * @example
  * throw new NovaError("NV-HANDLE-0001", "the buffer was used after dispose()");   // message: "NV-HANDLE-0001: ..."

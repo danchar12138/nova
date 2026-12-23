@@ -29,7 +29,7 @@ struct CompiledEntryPoint {
 
 struct CompiledProgram {
     std::vector<CompiledEntryPoint> entryPoints;
-    /// JSON description of the parameter block (see docs/architecture/gpu.md): field names, offsets, sizes and kinds.
+    /// JSON description of the parameter block: field names, offsets, sizes and kinds.
     std::string layoutJson;
     /// Source files the program was built from (the file itself and every module it imported), absolute paths.
     std::vector<std::filesystem::path> dependencies;

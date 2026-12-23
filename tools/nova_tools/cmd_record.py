@@ -122,6 +122,8 @@ def capture(rest, destination):
         log('encoding video ...')
         video, why = encode_mp4(out, fps)
     evidence = dict(frames=frames, dir=str(out), contact=str(out / 'contact.png') if contact.exists() else '',
+                    media=dict(capture='sampled-frames' if probe else 'frame-sequence', video_fps=fps if video else None,
+                               video_has_audio=False if video else None, audio='separate-offline-mix' if mix else None),
                     video=video, audio=mix, coverage=run_coverage(result), replay=replay, captured_frames=len(selected),
                     state_hash=result.get('state_hash'), gpu_command_errors=result.get('gpu_command_errors'))
     if probe:

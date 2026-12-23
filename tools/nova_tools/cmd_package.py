@@ -167,12 +167,9 @@ def runtime_files(runtime=None):
 def third_party_notice(name):
     """The text of licenses/THIRD_PARTY.txt: every shipped component, its version and license text."""
     lines = [f"{name} is built with nova (https://github.com/nova-engine) and the following third-party components.", ""]
-    table = (REPO / "third_party" / "VERSIONS.md").read_text(encoding="utf-8")
-    for row in table.splitlines():
-        cells = [c.strip() for c in row.strip().strip("|").split("|")]
-        if len(cells) < 6 or cells[0] in ("名称", "---") or cells[0].startswith("-"):
-            continue
-        component, version, license_name = cells[0], cells[1], cells[3]
+    components = json.loads((REPO / "third_party" / "components.json").read_text(encoding="utf-8"))
+    for row in components:
+        component, version, license_name = row["name"], row["version"], row["license"]
         if component in ("Tracy", "doctest", "esbuild", "Node.js（便携）", "TypeScript", "NVIDIA FLIP", "ShaderMake", "MathLib", "DirectX Shader Compiler", "Slang"):
             continue  # development tools: not part of a package
         lines += ["=" * 78, f"{component} {version}", f"License: {license_name}", ""]

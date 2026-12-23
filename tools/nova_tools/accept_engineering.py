@@ -2,6 +2,7 @@
 import json
 import re
 import sys
+import time
 
 from .cmd_build import build
 from .cmd_lint import lint
@@ -62,6 +63,7 @@ def ts(project, text_filter=''):
 
 
 def main():
+    begin = time.perf_counter()
     path = REPO / 'build/accept/engineering.json'
     checks = {}
     head = None
@@ -74,6 +76,7 @@ def main():
                                 r'\[doctest\] test cases:\s+(\d+)\s+\|\s+\1 passed \| 0 failed \| 0 skipped')),
         ('library', lambda: ts(LIB_TESTS)),
         ('fixedGraphics', lambda: ts('tests/projects/render', 'exact graphics')),
+        ('uiOutput', lambda: ts('tests/projects/render', 'UI >')),
         ('deformation', lambda: ts('tests/projects/render', 'project deformation')),
         ('authoredAlbedo', lambda: ts('tests/projects/render', 'repeated authored albedo')),
         ('fx', lambda: ts('tests/projects/fx')),
@@ -94,11 +97,15 @@ def main():
                 base = commit
         for name, action in steps:
             log(f'engineering: {name}')
+            started = time.perf_counter()
             try:
                 ok, details = action()
             except (OSError, ValueError, RuntimeError, KeyError, IndexError) as exc:
                 ok, details = False, {'error': str(exc)}
-            checks[name] = {'status': 'passed' if ok else 'failed', **details}
+            elapsed = round(time.perf_counter() - started, 3)
+            status = 'passed' if ok else 'failed'
+            checks[name] = {'status': status, **details, 'elapsedSeconds': elapsed}
+            log(f'engineering: {name} {status} in {elapsed:.3f}s')
             if not ok and name == 'dev':
                 break  # do not exercise stale binaries
         if snapshot() != head:
@@ -108,8 +115,9 @@ def main():
         checks['snapshot'] = {'status': 'failed', 'error': str(exc)}
     passed = all(check['status'] == 'passed' for check in checks.values())
     report = dict(phase='engineering', head=head, passed=passed, checks=checks, scope='in-place Dev',
-                  assessment=technical_assessment(),
-                  notEvaluated=['creative quality', 'photo realism', 'blind review', 'FPS', 'historical P/V suites'])
+                  elapsedSeconds=round(time.perf_counter() - begin, 3), assessment=technical_assessment(),
+                  notEvaluated=['creative quality', 'photo realism', 'continuous video review', 'speaker audio audition',
+                                'manual keyboard/mouse play', 'blind review', 'independent external review', 'FPS', 'historical P/V suites'])
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
     if passed:

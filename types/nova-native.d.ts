@@ -131,7 +131,7 @@ export interface ResourceInfo {
 export interface PipelineInfo {
   /** opaque object id; stale ids are rejected */
   id?: number;
-  /** parameter block layout, see docs/architecture/gpu.md */
+  /** parameter block layout */
   layoutJson?: string;
   /** compute only: threads per group */
   threadGroup?: [number, number, number];
@@ -864,8 +864,8 @@ export interface Native {
    */
   gpuPassBeginTagged(name: string, timingKey: string): void;
   /**
-   * Runs a native handler (registered by the application, e.g. "streamline.frame") at this point of the frame. `textures` are passed
-   * through as NVRHI textures (0 = none); `values` is handler specific. See docs/architecture/render.md for the handlers.
+   * Runs a native handler (registered by the application, e.g. "streamline.frame") at this point of the frame.
+   * `textures` are passed through as NVRHI textures (0 = none); `values` is handler specific.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   gpuNative(args: NativeArgs): void;

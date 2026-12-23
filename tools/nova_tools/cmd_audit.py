@@ -2,7 +2,7 @@
 
 Every file of a package (the folder `nova package` made) is assigned to a class:
   built      compiled from this repository's source (engine/);
-  source     open source built from a git submodule of this repository (listed in third_party/VERSIONS.md, the source is in the repository);
+  source     open source built from a git submodule of this repository (listed in third_party/components.json, the source is in the repository);
   prebuilt   open source upstream, shipped as a prebuilt binary whose version and hash are pinned (third_party/downloads.json); the upstream source is public
              and the binary archive itself is kept in the repository ;
   closed     closed source: only pinned redistributables (DLSS models, platform layer: D3D12 Agility SDK, DirectStorage);

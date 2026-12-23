@@ -24,7 +24,7 @@ export type { ColorOp, CubeLut, OcioChain } from "./grading";
  * Adds the built-in effects to `renderer.post`, all disabled, in this order: "motion-blur", "depth-of-field", "bloom", "lens-flare",
  * "chromatic-aberration", "vignette", "film-grain", "color-grade". The renderer calls it once in its constructor. Enable one with
  * `renderer.post.get("bloom")!.enabled = true`, remove one with `renderer.post.remove("bloom")`, put your own in its place with
- * `renderer.post.replace("bloom", myBloom)` (see docs/architecture/post.md).
+ * `renderer.post.replace("bloom", myBloom)`.
  *
  * @example
  * ```ts

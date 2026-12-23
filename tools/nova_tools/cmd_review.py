@@ -16,8 +16,8 @@ from .visual_review import brief_findings, shot_findings
 
 EXIT_REVIEW = 3
 SEVERITY_ORDER = {"error": 0, "warn": 1, "info": 2}
-DOC_PERF = "docs/howto/performance-and-vram.md"
-DOC_TOP = "docs/howto/top-quality-and-performance.md"
+DOC_PERF = "tools/nova_tools/cmd_bench.py"
+DOC_TOP = "tools/nova_tools/cmd_review.py"
 
 
 class Finding:
@@ -139,7 +139,7 @@ def failed_run(review, code, result):
     review.metrics["engine_failure"] = {"exit": code, "error": result.get("error"), "message": result.get("message")}
     if (result.get("script") or {}).get("faulted"):
         review.add("NR-V011", "error", "a script callback threw (script.faulted)", "the run is not valid performance evidence",
-                   "read the first script exception in the project log", "docs/errors.md")
+                   "read the first script exception in the project log", "engine/core/include/nova/core/error_codes.def")
         return False
     review.add("NR-E006", "error", f"engine failed (exit {code}): {result.get('error', '')} {result.get('message', '')}",
                "failed runs are not performance measurements", "check the requested profile and environment; do not substitute a different backend", DOC_TOP)
@@ -235,16 +235,16 @@ def analyse(project, review, config, result, state, samples, extra, frames):
     validation = result.get("validation") or {}
     if validation.get("errors"):
         review.add("NR-V010", "error", f"{validation['errors']} GPU validation error(s) in the run", "the debug layer found API misuse: it can become a device removal or black output on other drivers",
-                   "run with `validation=1` and read the first message in `.nova/logs/latest.jsonl` (docs/howto/gpu-device-removed-and-validation.md)", "docs/howto/gpu-device-removed-and-validation.md")
+                   "run with `validation=1` and read the first message in `.nova/logs/latest.jsonl`", "engine/core/include/nova/core/error_codes.def")
     script = result.get("script") or {}
     if script.get("faulted"):
         review.add("NR-V011", "error", "a script callback threw and the script was paused (script.faulted)", "the game stopped updating after the first exception",
-                   "`nova ctl log.tail level=error` shows `NV-SCRIPT-0003` with file:line; fix it (docs/errors.md)", "docs/errors.md")
+                   "`nova ctl log.tail level=error` shows `NV-SCRIPT-0003` with file:line; fix it", "engine/core/include/nova/core/error_codes.def")
     logs = parse_log(result.get("log", ""))
     if logs:
         review.add("NR-V012", "warn" if all(l[0] == "warn" for l in logs) else "error", f"{len(logs)} distinct warning/error message(s) in the log",
                    "inspect the original engine diagnostics and their codes",
-                   "look the `NV-...` code up in docs/errors.md", "docs/errors.md", where=[f"{c or lvl}: {m} (x{n})" for lvl, c, m, n in logs[:8]])
+                   "run `nova docs NV-...` with the logged code", "engine/core/include/nova/core/error_codes.def", where=[f"{c or lvl}: {m} (x{n})" for lvl, c, m, n in logs[:8]])
 
     # Frame time and the dominant pass.
     if budget is not None and (gpu50 > budget or gpu95 > budget):
@@ -324,12 +324,12 @@ def main(args):
         log(f"    fix:  {f.fix}")
         for w in f.where[:6]:
             log(f"    at:   {w}")
-        log(f"    docs: {f.doc}")
+        log(f"    source: {f.doc}")
     m = review.metrics
     if ran and m.get("gpu_ms_p50") is not None:
         log(f"review: gpu p50 {m['gpu_ms_p50']:.2f} ms / p95 {m['gpu_ms_p95']:.2f} ms, game {m['game_ms_p50']:.2f} ms, render thread {m['cpu_ms_p50']:.2f} ms, "
             f"vram {m['vram_mb']} MB; top passes " + ", ".join(f"{n} {v}" for n, v in m["top_passes"][:3]))
-    log(f"review: {counts['error']} error(s), {counts['warn']} warning(s), {counts['info']} note(s) in {time.time() - t0:.1f} s ({DOC_TOP})")
+    log(f"review: {counts['error']} error(s), {counts['warn']} warning(s), {counts['info']} note(s) in {time.time() - t0:.1f} s")
     if "engine_failure" in m:
         code = m["engine_failure"]["exit"]
         return summary("review", "environment" if code == EXIT_ENV else "error", EXIT_ENV if code == EXIT_ENV else EXIT_ERROR,

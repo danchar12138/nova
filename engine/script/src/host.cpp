@@ -404,7 +404,7 @@ Result<void> bundleProject(Host::Impl& impl) {
         "--main-fields=module,main", "--sourcemap=linked", "--sources-content=false",
         "--outfile=" + impl.bundlePath.string(), "--external:nova-native",
         "--alias:nova=" + (cfg.libDir / "nova").string(),
-        // Three.js import paths resolve to nova so Three-style scripts run unmodified (docs/api/three-differences.md).
+        // Three.js aliases resolve to the Nova API subset, not the upstream library.
         "--alias:three=" + (cfg.libDir / "nova").string(),
         "--alias:three/addons/controls/OrbitControls.js=" + (cfg.libDir / "nova" / "controls").string(),
         "--alias:three/examples/jsm/controls/OrbitControls.js=" + (cfg.libDir / "nova" / "controls").string(),

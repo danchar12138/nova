@@ -1,7 +1,7 @@
 // nova/particlesplat: the accumulation helpers shared by the splat based stages (particle_render.slang, trail_render.slang): radiance and optical depth go
 // into `ParticleParams.accum` (4 uint per pixel), the motion of what was drawn goes into `ParticleParams.motionAccum` (3 int per pixel: weighted motion x, y,
 // weight); `particleResolve` applies both to the scene color and to the motion vectors of the frame (so DLSS and TAA follow the particles instead of the
-// surface behind them). See docs/architecture/environment.md.
+// surface behind them).
 __exported import nova.particledata;
 
 static const float kMotionScale = 16384.0;   // fixed point of the weighted motion sums (motion in uv units, |motion| clamped to 0.25)

@@ -216,7 +216,7 @@ export class MeshLambertMaterial extends MeshStandardMaterial {
 
 /**
  * Blinn-Phong style material (Three.js `MeshPhongMaterial`) mapped onto the PBR model: `shininess` (default 30) sets the roughness
- * (roughness = sqrt(2 / (shininess + 2))); `specular` is ignored. Look: close, not identical, see docs/api/three-differences.md.
+ * (roughness = sqrt(2 / (shininess + 2))); `specular` is ignored. Look: close, not identical.
  */
 export class MeshPhongMaterial extends MeshStandardMaterial {
     readonly isMeshPhongMaterial = true;
@@ -296,7 +296,7 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
 /**
  * OpenPBR (names follow the OpenPBR 1.1 specification, camelCased): base (diffuse + metal), specular with anisotropy, coat, fuzz, thin film,
  * subsurface, transmission and emission, rendered identically by the four render modes (subsurface and transmission are paths in the path tracing
- * modes; the rasterizer approximates them, see docs/architecture/render.md). Not implemented: dispersion, thin walled geometry, coat darkening.
+ * modes; the rasterizer approximates them. Not implemented: dispersion, thin walled geometry, coat darkening.
  */
 export class OpenPBRMaterial extends Material {
     readonly isOpenPBRMaterial = true;
@@ -461,7 +461,7 @@ function bindRaySurface({ module, entry, params = [0, 0, 0, 0] }: RaySurfaceOpti
 
 /** Parameters of the shader entry points of a SlangMaterial. */
 export interface SlangMaterialOptions {
-    /** Path of the Slang file (relative to the project's shaders/ directory). It must define the entry points listed in docs/architecture/render.md. */
+    /** Path of the Slang file (relative to the project's shaders/ directory). It must define `vsMain` and `psMain` (see `Renderer` forward pass). */
     file: string;
     /** Optional project function at committed ray hits; separate from the forward pixel shader. */
     raySurface?: RaySurfaceOptions;

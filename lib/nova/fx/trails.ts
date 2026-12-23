@@ -1,4 +1,4 @@
-// Ribbon trails (docs/architecture/environment.md): camera facing strips that follow moving points (sword swings, projectiles, speed lines). A `RibbonTrails`
+// Ribbon trails: camera facing strips that follow moving points (sword swings, projectiles, speed lines). A `RibbonTrails`
 // object is one PostEffect that draws many ribbons with the same look; each ribbon is a `RibbonTrail` you move. The points are kept on the CPU (a few hundred
 // floats per frame); the GPU rasterizes the strips (shaders/trail_render.slang) into the same accumulation buffer the particles use, so trails are depth tested
 // and soft against the scene and write their motion into the motion vectors (DLSS and TAA do not smear them).

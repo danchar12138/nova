@@ -434,7 +434,7 @@ std::unique_ptr<Inspector> Inspector::create(v8::Isolate* isolate, int port, con
     d.listener = listener;
     d.inspector = v8_inspector::V8Inspector::create(isolate, &d);
     d.acceptThread = std::thread([&d] { d.acceptLoop(); });
-    log::info("script", "inspector listening on 127.0.0.1:{} (attach a Node.js debugger to this port; see docs/architecture/script.md)", port);
+    log::info("script", "inspector listening on 127.0.0.1:{} (attach a Node.js debugger to this port)", port);
     return self;
 }
 

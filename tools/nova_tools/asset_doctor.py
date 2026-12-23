@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .asset_validate import ERROR, WARNING, INFO, Report, validate
 
-DOC = "docs/howto/assets-gltf-procedural-ai.md"
+DOC = "tools/nova_tools/asset_doctor.py"
 FIX = {
     "unreadable": "Re-export the asset and ensure all buffers and images are present.",
     "missing-normals": "Recalculate outward normals before export; preserve sharp edges where intended.",

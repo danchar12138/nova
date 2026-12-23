@@ -1,7 +1,7 @@
 #pragma once
 
 // GPU adapter enumeration and selection. The same physical GPU can enumerate twice
-// with different LUIDs on hybrid laptops (see docs/architecture/pitfalls.md): duplicates are marked and never selected.
+// with different LUIDs on hybrid laptops: duplicates are marked and never selected.
 
 #include <cstdint>
 #include <string>

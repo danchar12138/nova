@@ -1,5 +1,5 @@
-import { Mesh, MeshPhysicalMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, TextureUsage, UI, createTexture } from "nova";
-import { expect, it } from "nova/test";
+import { Color, Mesh, MeshPhysicalMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, TextureUsage, UI, createTexture } from "nova";
+import { expect, it, nextFrame } from "nova/test";
 
 it("borrowed UI > releases owned HUD-less targets but not a project layer during fog and refraction teardown", async () => {
     const renderer = new Renderer({ width: 16, height: 16, present: false });
@@ -21,16 +21,59 @@ it("borrowed UI > releases owned HUD-less targets but not a project layer during
     } finally { renderer.dispose(); if (!layer.disposed) layer.dispose(); }
 });
 
-
-it("UI > attaches to the renderer and submits its current document automatically", () => {
+it("UI > submits a sized element once per frame and composites actual pixels", async () => {
     const renderer = new Renderer({ width: 16, height: 16, present: false, upscaler: "off" });
-    const scene = new Scene();
+    const scene = new Scene(); scene.background = new Color(0);
     const camera = new PerspectiveCamera(45, 1, 0.01, 10);
     const ui = new UI(renderer, { forwardInput: false });
-    const doc = ui.load("<rml><head><style>div{width:4dp;height:4dp;background-color:#fff;}</style></head><body><div id=\"marker\"></div></body></rml>");
-    doc.show();
-    try {
+    const pixel = async () => {
         renderer.render(scene, camera);
+        const shot = await renderer.outputTexture.read();
+        return new Uint8Array(shot.data)[2 * shot.rowPitch + 2 * 4]!;
+    };
+    try {
+        const doc = ui.load('<rml><head><style>div{width:4dp;height:4dp;background-color:#fff;}</style></head><body><div id="marker"></div></body></rml>');
+        const marker = doc.element("marker");
+        expect(await pixel()).toBeLessThan(8);
+        expect(marker.box.width).toBe(0); // no browser default stylesheet
+        expect(ui.lastFrame.vertices).toBe(0);
+        marker.style("display", "block");
+        await nextFrame();
+        expect(await pixel()).toBeGreaterThan(245);
+        expect(marker.box.width).toBe(4);
+        expect(ui.lastFrame.vertices).toBeGreaterThan(0);
         expect(renderer.ui).toBe(ui.texture);
+        doc.hide();
+        await nextFrame();
+        expect(await pixel()).toBeLessThan(8);
+        renderer.resize(24, 24); ui.resize(24, 24); doc.show();
+        await nextFrame();
+        expect(await pixel()).toBeGreaterThan(245);
+        ui.dispose();
+        expect(await pixel()).toBeLessThan(8);
+        expect(renderer.ui).toBe(null);
     } finally { ui.dispose(); renderer.dispose(); }
+});
+
+it("UI > respects project textures and explicit scheduling", () => {
+    const renderer = new Renderer({ width: 16, height: 16, present: false, upscaler: "off" });
+    const scene = new Scene(), camera = new PerspectiveCamera(45, 1, 0.01, 10);
+    const layer = createTexture({ width: 16, height: 16, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst });
+    layer.write(new Uint8Array(16 * 16 * 4));
+    try {
+        for (const autoFrame of [true, false]) {
+            const ui = new UI(renderer, { autoFrame, forwardInput: false });
+            try {
+                const previous = autoFrame ? layer : null;
+                renderer.ui = previous;
+                renderer.render(scene, camera);
+                expect(renderer.ui).toBe(previous);
+                ui.frame(0);
+                const submitted = ui.lastFrame;
+                renderer.render(scene, camera); renderer.render(scene, camera);
+                expect(ui.lastFrame).toBe(submitted);
+                expect(renderer.ui).toBe(ui.texture);
+            } finally { ui.dispose(); }
+        }
+    } finally { renderer.dispose(); layer.dispose(); }
 });

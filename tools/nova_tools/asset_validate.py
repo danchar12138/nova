@@ -4,7 +4,7 @@
 
 Every finding has a severity (error, warning, info), a rule code, the place it was found
 (file, mesh, material, texture ...) and a message with the measured number. The glTF rule codes that the engine's baker already reports
-(`nova cook`, docs/architecture/asset.md) keep their names; this validator adds the geometry, UV/tangent, texture and sound rules.
+(`nova cook`) keep their names; this validator adds the geometry, UV/tangent, texture and sound rules.
 """
 import json
 import math
@@ -14,7 +14,7 @@ from pathlib import Path
 
 ERROR, WARNING, INFO = "error", "warning", "info"
 
-# rule code -> (default severity, one line description); the table is also the documentation of the rules (docs/architecture/asset.md)
+# rule code -> (default severity, one line description); the table is also the documentation of the rules
 RULES = {
     "unreadable": (ERROR, "the file cannot be parsed"),
     "no-geometry": (ERROR, "a model without any triangle"),

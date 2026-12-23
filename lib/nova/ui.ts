@@ -1,6 +1,6 @@
 // User interface: HTML/CSS-like documents (RML, RmlUi) with FreeType text, drawn into the renderer's UI layer.
 // `ui.frame(dt)` forwards the mouse and keyboard, advances animations, draws, and installs the result as `renderer.ui`
-// (so the upscaler and frame generation see it as a separate layer). Call it before `renderer.render`.
+// (so the upscaler and frame generation see it as a separate layer). Automatic before `renderer.render` unless already submitted this frame.
 
 import { NovaError } from "./errors";
 import { native } from "nova-native";
@@ -15,7 +15,7 @@ import type { Renderer } from "./render";
 
 /**
  * A project-owned UI layer. Creating it attaches it to the renderer, so its current documents are updated and submitted
- * automatically immediately before `renderer.render(...)`. Call `frame(dt)` yourself only for a custom render schedule.
+ * before `renderer.render(...)` by default. A separate project texture in `renderer.ui` takes priority.
  */
 export interface UIOptions {
     /** Render target size in pixels; default the renderer's output size. */
@@ -25,6 +25,8 @@ export interface UIOptions {
     scale?: number;
     /** Forward the engine's mouse and keyboard to the UI each frame (default true). */
     forwardInput?: boolean;
+    /** Default true. Disable to schedule frame(dt) or update/draw and compositing entirely in the project. */
+    autoFrame?: boolean;
 }
 
 /** Options of `UI.loadFont`: font family, fallback for missing glyphs, bold and italic. */
@@ -138,8 +140,9 @@ export class UI {
         this.whiteTexture = createTexture({ width: 1, height: 1, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst, name: "ui white" });
         this.whiteTexture.write(new Uint8Array([255, 255, 255, 255]));
         if (this.forward) this.unsubscribe = input.onEvent((e) => this.onInput(e));
-        this.detachRendererFrame = renderer.attachUiFrame(() => {
-            if (this.lastAppFrame !== time.frame) this.frame(time.delta);
+        if (options.autoFrame !== false) this.detachRendererFrame = renderer.attachUiFrame(() => {
+            if (this.lastAppFrame === time.frame || (renderer.ui && renderer.ui !== this.layer)) return;
+            this.frame(time.delta);
         });
     }
 
@@ -157,7 +160,8 @@ export class UI {
     loadFont(path: string, options: FontOptions): void {
         native.uiLoadFont(path, options.family, options.fallback ?? false, options.bold ?? false, options.italic ?? false);
     }
-    /** Loads a document from RML text. */
+    /** Loads and shows RML without a browser stylesheet. Set display:block for a sized div; inline elements may have zero width.
+     * Inspect document.element(id).box after layout and lastFrame after drawing. */
     load(rml: string): UIDocument {
         return this.register(native.uiLoadDocument(rml, false));
     }
@@ -236,7 +240,7 @@ export class UI {
         }
     }
 
-    /** Advances and draws the UI. The renderer calls this automatically once per engine frame before render(). */
+    /** Advances, draws and explicitly sets renderer.ui to this texture. Suppresses autoFrame for this engine frame. */
     frame(dt: number): void {
         this.lastAppFrame = time.frame;
         this.update(dt);

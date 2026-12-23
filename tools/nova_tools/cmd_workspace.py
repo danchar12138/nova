@@ -1,4 +1,4 @@
-"""Prepare a separate local copy of the creation tools and a four-file project."""
+"""Prepare a separate local copy of the creation tools and a blank project."""
 import json
 import os
 from pathlib import Path
@@ -50,7 +50,7 @@ def runtime_files(config):
 
 def sources():
     for name in ("VERSION", "nova.cmd", "types/nova-native.d.ts",
-                 "third_party/VERSIONS.md", "lib/tsconfig.base.json", *tool_files()):
+                 "third_party/components.json", "engine/core/include/nova/core/error_codes.def", "lib/tsconfig.base.json", *tool_files()):
         yield REPO / name
     # Ignore untracked local experiments and build caches, even under the public source tree.
     raw = subprocess.check_output(["git", "ls-files", "-z", "--", "lib/nova", "lib/shaders"], cwd=REPO)

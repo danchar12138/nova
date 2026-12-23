@@ -1,8 +1,9 @@
-// BC7 / BC5 / BC4 encoders. See include/nova/asset/bcn.h and docs/architecture/asset.md for the design and measured quality.
+// BC7 / BC5 / BC4 encoders. See include/nova/asset/bcn.h.
 //
-// BC7 uses three of the eight modes: 6 (one RGBA line, 4-bit indices; the workhorse), 5 (RGB line + separate alpha line with a channel
-// rotation: uncorrelated data such as occlusion/roughness/metalness packs) and 1 (two RGB subsets out of the 64 partitions: edges between
-// two colours; opaque blocks only). Mode 6 always runs; the others only when its error is above a gate, so smooth content stays cheap.
+// BC7 uses three of the eight modes: 6 (one RGBA line, 4-bit indices; the workhorse), 5 (RGB line + separate alpha line
+// with a channel rotation: uncorrelated data such as occlusion/roughness/metalness packs) and 1 (two RGB subsets out of
+// the 64 partitions: edges between two colours; opaque blocks only). Mode 6 always runs; the others only when its error
+// is above a gate, so smooth content stays cheap.
 
 #include "nova/asset/bcn.h"
 
@@ -21,8 +22,8 @@ constexpr uint8_t kW2[4] = {0, 21, 43, 64};
 constexpr uint8_t kW3[8] = {0, 9, 18, 27, 37, 46, 55, 64};
 constexpr uint8_t kW4[16] = {0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64};
 
-// The 64 two-subset partitions: bit i set = texel i belongs to subset 1 (texel 0 is always in subset 0). `kAnchor2` is the texel
-// of subset 1 whose index loses its top bit. Both tables were read back from a conforming decoder (see docs/architecture/asset.md).
+// The 64 two-subset partitions: bit i set = texel i belongs to subset 1 (texel 0 is always in subset 0). `kAnchor2` is
+// the texel of subset 1 whose index loses its top bit. Both tables were read back from a conforming decoder.
 constexpr uint16_t kPartition2[64] = {
     0xcccc, 0x8888, 0xeeee, 0xecc8, 0xc880, 0xfeec, 0xfec8, 0xec80, 0xc800, 0xffec, 0xfe80, 0xe800, 0xffe8, 0xff00, 0xfff0, 0xf000,
     0xf710, 0x008e, 0x7100, 0x08ce, 0x008c, 0x7310, 0x3100, 0x8cce, 0x088c, 0x3110, 0x6666, 0x366c, 0x17e8, 0x0ff0, 0x718e, 0x399c,

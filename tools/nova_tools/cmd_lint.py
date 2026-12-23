@@ -2,7 +2,6 @@
 import json
 import re
 import sys
-from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from .clang_checks import check_cpp
@@ -25,9 +24,6 @@ def check_modules(root, layers, findings):
         findings.append(("module-table", f"engine/{name} is not listed in engine/modules.json"))
     for name in sorted(set(layers) - on_disk):
         findings.append(("module-table", f"engine/modules.json lists '{name}' but engine/{name}/ does not exist"))
-    for name in sorted(on_disk & set(layers)):
-        if not (engine / name / "README.md").exists():
-            findings.append(("module-readme", f"engine/{name}/README.md is missing"))
 
 
 def check_dependencies(root, layers, findings):
@@ -61,19 +57,19 @@ def check_dependencies(root, layers, findings):
                                                  f"nova/{dep}/ (layer {layers[dep]})"))
 
 
-def check_error_table(root, findings):
-    from .cmd_docs import render_errors_md
-    errors_md = root / "docs" / "errors.md"
-    if not errors_md.exists() or errors_md.read_text(encoding="utf-8") != render_errors_md(root):
-        findings.append(("errors-table", "docs/errors.md is out of date: run `nova docs`"))
-
-
 def check_current_docs(root, findings):
-    """Local navigation must resolve, generated inventories must match and retired plans stay removed."""
-    from .cmd_docs import render_api_index
-    root = Path(root).resolve()
-    paths = [*root.glob("*.md"), *(root / "docs").rglob("*.md"), *(root / "engine").glob("*/README.md")]
-    retired = re.compile(r"(?:decisions/0(?!165)\d{3}|\bADR\s+0(?!165)\d{3}|\bPLAN\s+(?:section|§|[DPQ]\d)|(?m:^#{1,4} +v[0-9]+[.]))")
+    guide = root / "AGENTS.md"
+    if not guide.is_file() or not guide.read_text(encoding="utf-8").strip():
+        findings.append(("current-docs", "missing AGENTS.md"))
+    for path in repo_files(root):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root).as_posix()
+        if path != guide and (rel.startswith("docs/") or path.suffix.lower() in {".md", ".markdown", ".mdx", ".rst", ".adoc"}):
+            if not path.stem.upper().startswith(("LICENSE", "LICENCE", "NOTICE", "COPYING")):
+                findings.append(("current-docs", f"{rel}: keep one AGENTS.md; put contracts beside their implementation"))
+    paths = [guide] if guide.is_file() else []
+    retired = re.compile(r"(?:decisions/0\d{3}|\bADR\s+0\d{3}|\bPLAN\s+(?:section|§|[DPQ]\d)|(?m:^#{1,4} +v[0-9]+[.]))")
     link = re.compile(r'(?<!!)\[[^\]\n]+\]\(([^\s)]+)(?:\s+"[^"\n]*")?\)')
     for path in paths:
         text = path.read_text(encoding="utf-8")
@@ -88,15 +84,6 @@ def check_current_docs(root, findings):
             target = root / raw.lstrip("/") if raw.startswith("/") else path.parent / raw
             if not target.exists():
                 findings.append(("doc-link", f"{rel}: unresolved local link {match[1]}"))
-    if (root / "docs/PLAN.md").exists():
-        findings.append(("current-docs", "docs/PLAN.md: consolidate current contracts in AGENTS and the creation boundary"))
-    decisions = root / "docs/decisions"
-    for path in decisions.glob("*.md"):
-        if path.name != "0165-creation-boundary.md":
-            findings.append(("current-docs", f"{path.relative_to(root).as_posix()}: keep current contracts in place, not another history entry"))
-    api = root / "docs/api/index.md"
-    if (root / "lib/nova").is_dir() and (not api.is_file() or api.read_text(encoding="utf-8") != render_api_index(root)):
-        findings.append(("api-index", "docs/api/index.md is out of date; run nova docs"))
 
 
 def check_hygiene(root, findings):
@@ -125,7 +112,7 @@ def check_hygiene(root, findings):
 
 
 def check_content_boundary(root, findings):
-    """ADR 0165: enforce structure here; semantic review still applies to code and instructions."""
+    """Enforce structure here; semantic review still applies to code and instructions."""
     def reject(item):
         findings.append(("base-content", item))
 
@@ -217,61 +204,38 @@ def check_open_pipeline(root, findings):
                 findings.append(("open-pipeline", f"{rel} names a shader file; render passes are written in lib/nova/render, not in C++"))
 
 
-# VERSIONS.md rows whose binary is pinned in third_party/downloads.json: the version in the row must be the version of the pinned files.
+# Each binary dependency must agree with its download pins.
 BINARY_ROWS = {
     "V8": ("v8", "v8-redist"), "Slang": ("slang",), "DirectX Shader Compiler": ("dxc",), "esbuild": ("esbuild",),
-    "Node.js": ("node",), "TypeScript": ("typescript",), "DirectStorage": ("directstorage",),
-    "D3D12 Agility SDK": ("agility",), "NVIDIA Streamline": ("streamline",), "AMD FidelityFX": ("fidelityfx",),
+    "Node.js（便携）": ("node",), "TypeScript": ("typescript",), "DirectStorage": ("directstorage",),
+    "D3D12 Agility SDK": ("agility",), "NVIDIA Streamline": ("streamline",), "AMD FidelityFX ffx-api": ("fidelityfx",),
 }
-DOC_MARKER_RE = re.compile(r'<!--\s*nova-third-party:\s*row="([^"]+)"\s*version="([^"]+)"\s*-->')
 
 
-def versions_rows(root):
-    """(name, version cell) for every dependency row of third_party/VERSIONS.md."""
-    rows = []
-    for line in (root / "third_party" / "VERSIONS.md").read_text(encoding="utf-8").splitlines():
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if line.startswith("|") and len(cells) >= 3 and cells[0] not in ("名称", "") and not set(cells[0]) <= {"-"}:
-            rows.append((cells[0], cells[1]))
-    return rows
-
-
-def check_third_party_docs(root, findings):
-    """docs/third-party/*.md summarise the dependencies at the exact pinned version. Every doc carries
-    `<!-- nova-third-party: row="..." version="..." -->` markers that must match third_party/VERSIONS.md, every row of
-    VERSIONS.md must be covered by a doc, and a binary's version must be the one pinned in third_party/downloads.json.
-    Upgrading a dependency therefore fails lint until its summary is revisited (docs/third-party/README.md)."""
-    rows = versions_rows(root)
-    docs_dir = root / "docs" / "third-party"
-    covered = set()
-    for path in sorted(docs_dir.glob("*.md")) if docs_dir.is_dir() else []:
-        if path.name == "README.md":
+def check_components(root, findings):
+    third = root / "third_party"
+    rows = json.loads((third / "components.json").read_text(encoding="utf-8"))
+    from .cmd_package import LICENSE_DIRS
+    seen = set()
+    manifest = json.loads((third / "downloads.json").read_text(encoding="utf-8"))["downloads"]
+    for row in rows:
+        if not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k].strip()
+                                                for k in ("name", "version", "license", "pin", "source")):
+            findings.append(("components", f"invalid dependency: {row}"))
             continue
-        rel = path.relative_to(root).as_posix()
-        markers = DOC_MARKER_RE.findall(path.read_text(encoding="utf-8"))
-        if not markers:
-            findings.append(("third-party-docs", f"{rel}: no `<!-- nova-third-party: row=\"...\" version=\"...\" -->` marker"))
-        for row, version in markers:
-            match = [r for r in rows if r[0].startswith(row)]
-            if not match:
-                findings.append(("third-party-docs", f"{rel}: marker row \"{row}\" matches no row of third_party/VERSIONS.md"))
-                continue
-            name, pinned = match[0]
-            covered.add(name)
-            if version not in pinned:
-                findings.append(("third-party-docs", f"{rel}: documents {row} {version} but third_party/VERSIONS.md pins \"{pinned}\"; update the doc (see docs/third-party/README.md)"))
-    for name, _ in rows:
-        if name not in covered:
-            findings.append(("third-party-docs", f"third_party/VERSIONS.md row \"{name}\" has no summary in docs/third-party/ (add a marker to the doc that covers it)"))
-    manifest = json.loads((root / "third_party" / "downloads.json").read_text(encoding="utf-8"))["downloads"]
-    for name, pinned in rows:
+        if row["name"] in seen:
+            findings.append(("components", f"duplicate dependency: {row['name']}"))
+        seen.add(row["name"])
+        name, pinned = row["name"], row["version"]
         entries = BINARY_ROWS.get(name)
         if not entries:
             continue
-        text = json.dumps([e for e in manifest if e["name"] in entries])
         token = pinned.replace("提交 ", "").split("（")[0].split(" ")[0].lstrip("v")
-        if token not in text:
-            findings.append(("third-party-docs", f"third_party/VERSIONS.md says {name} {pinned} but third_party/downloads.json pins other files ({'/'.join(entries)}); the two must agree"))
+        for entry in entries:
+            if not any(e["name"] == entry and token in json.dumps(e) for e in manifest):
+                findings.append(("components", f"{name} {pinned} disagrees with downloads.json: {entry}"))
+    for missing in sorted((BINARY_ROWS.keys() | LICENSE_DIRS.keys()) - seen):
+        findings.append(("components", f"missing dependency: {missing}"))
 
 
 def lint(root=None, report=None, **options):
@@ -279,15 +243,20 @@ def lint(root=None, report=None, **options):
     root = root or REPO
     cpp = check_cpp(root, report if report is not None else {}, **options)
     if options.get("staged"):
+        check_current_docs(root, cpp)
         check_content_boundary(root, cpp)  # working tree; acceptance checks a clean snapshot
         return cpp, []
     findings, skipped = [], []
     layers = load_modules(root)
     check_modules(root, layers, findings)
     check_dependencies(root, layers, findings)
-    check_error_table(root, findings)
+    from .cmd_docs import error_catalog
+    try:
+        error_catalog(root)
+    except ValueError as exc:
+        findings.append(("error-codes", str(exc)))
     check_open_pipeline(root, findings)
-    check_third_party_docs(root, findings)
+    check_components(root, findings)
     check_hygiene(root, findings)
     check_current_docs(root, findings)
     check_content_boundary(root, findings)

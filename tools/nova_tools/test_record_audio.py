@@ -91,6 +91,8 @@ class RecordAudio(unittest.TestCase):
         self.assertEqual(result['first_failure'], dict(frame=3, captured=False, retry='probe=1:6:1'))
         self.assertEqual(result['audio']['samples_per_channel'], 4800)
         self.assertEqual(result['probe']['last'], 4)
+        self.assertEqual(result['media'], dict(capture='sampled-frames', video_fps=None, video_has_audio=None,
+                                               audio='separate-offline-mix'))
         target = Path(result['dir'])
         self.assertEqual((target / 'frame-0004.png').read_bytes(), b'F4')
         self.assertFalse((target / 'frame-0003.png').exists())

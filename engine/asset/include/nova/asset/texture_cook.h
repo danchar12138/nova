@@ -1,7 +1,7 @@
 #pragma once
 
-// Texture cooking policy: which GPU format a decoded image gets, and the mip chain in that format. Shared by the glTF cooker and by
-// standalone images (`TextureLoader`, `compressTexture`), so both follow one rule. See docs/architecture/asset.md.
+// Texture cooking policy: which GPU format a decoded image gets, and the mip chain in that format. Shared by the glTF
+// cooker and by standalone images (`TextureLoader`, `compressTexture`), so both follow one rule.
 
 #include <cstdint>
 #include <string>

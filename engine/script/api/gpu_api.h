@@ -141,8 +141,8 @@ void gpuPassBegin(std::string name);
 void gpuPassBeginTagged(std::string name, std::string timingKey);
 
 // @fn
-/// Runs a native handler (registered by the application, e.g. "streamline.frame") at this point of the frame. `textures` are passed
-/// through as NVRHI textures (0 = none); `values` is handler specific. See docs/architecture/render.md for the handlers.
+/// Runs a native handler (registered by the application, e.g. "streamline.frame") at this point of the frame.
+/// `textures` are passed through as NVRHI textures (0 = none); `values` is handler specific.
 Result<void> gpuNative(const gpu::NativeArgs& args);
 
 // @fn

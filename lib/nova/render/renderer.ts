@@ -444,7 +444,7 @@ export class Renderer {
      */
     paperWhiteNits = clampNits(renderConfig.extra.paperWhiteNits, 203, 20, 1000);
     /**
-     * Peak brightness in nits that HDR highlights roll off toward (the HDR tone curve, `docs/architecture/post.md`). Default: the display's reported peak when it is in HDR10 mode,
+     * Peak brightness in nits that HDR highlights roll off toward. Default: the display's reported peak when it is in HDR10 mode,
      * else 1000. `nova.json` `"render": { "peakNits": 1500 }` (or `"auto"`), `nova ctl set render.peakNits=1500`. Values at or below `paperWhiteNits` leave no headroom (the SDR curve).
      *
      * @example
@@ -664,7 +664,7 @@ export class Renderer {
         return bindings;
     }
 
-    // ---- Three.js compatibility (WebGLRenderer names; see docs/api/three-differences.md) ---------------------------------------------
+    // ---- Three.js compatibility (WebGLRenderer names) ---------------------------------------------
 
     /** Three.js `setPixelRatio`: accepted and ignored (nova renders at the window's pixel size). */
     setPixelRatio(_ratio: number): void {}

@@ -149,8 +149,7 @@ set(NOVA_DSTORAGE_BIN_DIR "${NOVA_DSTORAGE_DIR}/bin/x64" CACHE INTERNAL "")
 
 # --- V8 (prebuilt MSVC v143 component build, downloaded by `nova fetch`) ----------------------------------------
 # The package is built with pointer compression and the V8 sandbox: the embedder must define the same macros.
-# The V8 DLLs use the dynamic CRT while the engine uses the static one; no CRT-owned object crosses the boundary
-# (see docs/architecture/script.md).
+# The V8 DLLs use the dynamic CRT while the engine uses the static one; no CRT-owned object crosses the boundary.
 set(NOVA_V8_DIR "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/v8")
 set(NOVA_V8_REDIST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/v8-redist/lib/Release")
 if(NOT EXISTS "${NOVA_V8_DIR}/include/v8.h")
@@ -178,7 +177,7 @@ target_link_libraries(nova_slang INTERFACE slang.lib)
 # configuration except Shipping, which gets the signed production set.
 set(NOVA_STREAMLINE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/streamline" CACHE INTERNAL "")
 if(NOT EXISTS "${NOVA_STREAMLINE_DIR}/include/sl.h")
-  message(FATAL_ERROR "Streamline SDK not found in third_party/_downloads/streamline: run `nova fetch` (see docs/decisions/0008-p5-upscaling.md).")
+  message(FATAL_ERROR "Streamline SDK not found in third_party/_downloads/streamline: run `nova fetch`.")
 endif()
 add_library(nova_streamline INTERFACE)
 target_include_directories(nova_streamline SYSTEM INTERFACE "${NOVA_STREAMLINE_DIR}/include")
@@ -192,7 +191,7 @@ endfunction()
 # --- AMD FidelityFX ffx-api (FSR 3.1 super resolution for GPUs without DLSS): headers and the two signed DLLs in _downloads/fidelityfx (ADR 0008) ---
 set(NOVA_FIDELITYFX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/_downloads/fidelityfx" CACHE INTERNAL "")
 if(NOT EXISTS "${NOVA_FIDELITYFX_DIR}/Kits/FidelityFX/api/include/ffx_api.h")
-  message(FATAL_ERROR "FidelityFX ffx-api not found in third_party/_downloads/fidelityfx: run `nova fetch` (see docs/decisions/0008-p5-upscaling.md).")
+  message(FATAL_ERROR "FidelityFX ffx-api not found in third_party/_downloads/fidelityfx: run `nova fetch`.")
 endif()
 add_library(nova_fidelityfx INTERFACE)
 target_include_directories(nova_fidelityfx SYSTEM INTERFACE "${NOVA_FIDELITYFX_DIR}/Kits/FidelityFX/api/include" "${NOVA_FIDELITYFX_DIR}/Kits/FidelityFX/upscalers/include")
@@ -221,7 +220,7 @@ function(nova_copy_runtime_dlls target)
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${NOVA_SLANG_STD_MODULE_DIR}" "$<TARGET_FILE_DIR:${target}>/slang-standard-module-2026.23.1")
 endfunction()
 
-# --- NVIDIA FLIP (BSD-3, single header, vendored: see VERSIONS.md) -------------------------------------------------
+# --- NVIDIA FLIP (BSD-3, single header, vendored: see components.json) -------------------------------------------------
 add_library(nova_flip_header INTERFACE)
 target_include_directories(nova_flip_header SYSTEM INTERFACE flip)
 

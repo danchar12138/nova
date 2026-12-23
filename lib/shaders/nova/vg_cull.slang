@@ -1,4 +1,4 @@
-// Virtualized geometry traversal (see docs/architecture/vgeo.md). Every visible virtual instance starts with the root cluster of its mesh in a
+// Virtualized geometry traversal. Every visible virtual instance starts with the root cluster of its mesh in a
 // queue; one pass per DAG level pops the clusters of a queue, drops the ones outside the frustum or hidden behind the depth pyramid, and decides
 // by the screen space error of the producer group: accurate enough -> the cluster is drawn (appended to `visible`), otherwise the clusters the
 // group consumed (the finer level) go to the next queue. The first output cluster of a group expands it, so every group is expanded once. A group

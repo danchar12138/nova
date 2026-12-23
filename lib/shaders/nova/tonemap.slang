@@ -79,7 +79,7 @@ float3 neutral(float3 color)
 // by tools/aces2_reference.py, which is also the numpy reference of this whole function), and the display gamut boundary is found by bisection
 // instead of the reference's cusp tables. SDR only: peak 100 nit, input Rec.709 linear where 1.0 is diffuse white, output Rec.709 linear in 0..1
 // (1.0 = display peak). Mid grey 0.18 maps to 0.10 (10 nit) like the reference; neutral colours stay neutral; hue is preserved except inside the
-// gamut compression. For the HDR outputs the SDR rendition is used up to diffuse white and the shoulder below extends it (docs/architecture/post.md).
+// gamut compression. For the HDR outputs the SDR rendition is used up to diffuse white and the shoulder below extends it.
 static const float3x3 kAcesCone = float3x3(0.31033153, 0.61743835, 0.07221231, 0.15129194, 0.76473838, 0.08398343, 0.02579023, 0.13631775, 0.83809220);
 static const float3x3 kAcesConeInv = float3x3(5.31386371, -4.28526469, -0.02843974, -1.05210296, 2.17986766, -0.12778783, 0.00760600, -0.22269230, 1.21484631);
 static const float3x3 kAcesOpponentInv = float3x3(0.32786885, 0.32145403, 0.20527441, 0.32786885, -0.63506771, -0.18602994, 0.32786885, -0.15680684, -4.49037776);

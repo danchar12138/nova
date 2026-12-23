@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from .cmd_docs import module_exports
+from .ts_exports import exported_declarations
 
 
 class ExportDocumentationTests(unittest.TestCase):
@@ -10,7 +10,7 @@ class ExportDocumentationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="nova-docs-") as directory:
             path = Path(directory) / "api.ts"
             path.write_text(source, encoding="utf-8")
-            return module_exports(path)
+            return [(r["kind"], r["name"], r["doc"].strip()) for r in exported_declarations([path])[path.resolve()]]
 
     def test_function_overloads_share_one_documented_entry(self):
         source = """/** Registers a value. */

@@ -63,4 +63,5 @@ def main(args):
     target = Path(target).resolve()
     log(f"created {target} as an empty project ({len(created)} files)")
     log(f'next: nova check "{target}"; nova run "{target}"')
-    return summary("new", "ok", 0, template=template, path=str(target), files=created)
+    return summary("new", "ok", 0, template=template, path=str(target), files=created,
+                   api="nova api <symbol>", source=str(REPO / "lib/nova/index.ts"))

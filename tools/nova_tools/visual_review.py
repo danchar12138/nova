@@ -4,7 +4,7 @@ from pathlib import Path
 
 from .cmd_look import cohort_limits, inputs
 
-DOC = "docs/howto/README.md"
+DOC = "tools/nova_tools/visual_review.py"
 
 
 def brief_findings(project, review):

@@ -37,8 +37,8 @@ struct CookReport {
 struct CookOptions {
     /// Uniform scale applied to the whole model (cooked meshes are in meters).
     float scale = 1.0f;
-    /// Cook the textures of the model block-compressed (BC7 colour and data, BC5 normals, BC4 occlusion masks) when they qualify
-    /// (docs/architecture/asset.md); false keeps RGBA8 + mips. nova.json: `assets.compressTextures`.
+    /// Cook the textures of the model block-compressed (BC7 colour and data, BC5 normals, BC4 occlusion masks) when
+    /// they qualify. Disabled compression keeps RGBA8 + mips. nova.json: `assets.compressTextures`.
     bool compressTextures = true;
 };
 

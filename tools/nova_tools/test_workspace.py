@@ -22,8 +22,10 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("tools/nova_tools/cmd_api.py", tools)
         self.assertIn("tools/nova_tools/api_lookup.cjs", tools)
         sources = {path.relative_to(cmd_workspace.REPO).as_posix() for path in cmd_workspace.sources()}
-        self.assertNotIn("docs/api/index.md", sources)
-        self.assertNotIn("docs/errors.md", sources)
+        self.assertIn("engine/core/include/nova/core/error_codes.def", sources)
+        self.assertIn("tools/nova_tools/cmd_docs.py", sources)
+        self.assertIn("third_party/components.json", sources)
+        self.assertFalse(any(p.startswith("docs/") or p == "AGENTS.md" for p in sources))
 
     def test_runtime_payload_excludes_unrelated_build_products(self):
         with tempfile.TemporaryDirectory() as root:

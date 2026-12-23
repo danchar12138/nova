@@ -4,7 +4,7 @@ import sys
 
 from .common import EXIT_ERROR, EXIT_USAGE, LOCAL_TOOLS, summary
 
-PASSTHROUGH = ("job", "inspect", "capabilities", "api", "trial", "run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review", "shots", "look", "brief", "world", "cinema")
+PASSTHROUGH = ("job", "inspect", "capabilities", "api", "docs", "trial", "run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review", "shots", "look", "brief", "world", "cinema")
 
 
 def build_parser():
@@ -31,8 +31,6 @@ def build_parser():
         scope.add_argument("--staged", action="store_true", help="check staged C++ and the working-tree content boundary (pre-commit)")
         p.add_argument("--full-tidy", action="store_true", help="analyze all Dev translation units")
 
-        sub.add_parser("docs", help="generate docs/errors.md (and API docs)")
-
         p = sub.add_parser("accept", help="engineering checks")
         p.add_argument("phase", nargs="?", choices=("engineering",), default="engineering")
 
@@ -44,13 +42,14 @@ def build_parser():
 
     for name, text in (("job", "run once and retrieve later: nova job PROJECT ID COMMAND ... | status | wait [SECONDS]"),
                        ("capabilities", "discover public tools and source files (not a device probe)"),
+                       ("docs", "read a live error hint or API declaration: nova docs NV-... | SYMBOL"),
                        ("api", "look up a public API symbol, class member or search phrase"),
                        ("inspect", "query a running project: nova inspect graphics|scene <project> [offset=N limit=N audit=true]"),
                        ("trial", "record local gameplay evidence: nova trial <project> --replay FILE [--final] [--usage FILE] | --status | --audit [--archive] [--review-pair DIR | --review-results DIR | --playtest RELEASE [--ratings DIR]]"),
                        ("run", "run the engine on a project: nova run [--config X] <project> [key=value ...]"),
                        ("ctl", "control a running game: nova ctl [--project <dir>] <method> [key=value ...]"),
                        ("test", "run TS tests and golden images: nova test [<project>] [--filter X] [--timeout SECONDS] [--test-upscaler taa|off] [--golden] [--update-golden]"),
-                       ("record", "record a PNG sequence and contact sheet: nova record <project> frames=N [input=FILE] [fps=60] [audio=1] [audio-checks=FILE] [probe=START:END:STEP]"),
+                       ("record", "capture PNGs and silent MP4 (probe: sampled PNGs only; audio=1: separate offline mix): nova record <project> frames=N [input=FILE] [fps=60] [audio=1] [audio-checks=FILE] [probe=START:END:STEP]"),
                        ("cinema", "render a fixed-time photo or movie: nova cinema <project> --out DIR [--frames N --video --resume --timeout SEC]"),
                        ("shots", "capture project-defined beauty, clay and diagnostic views: nova shots <project>"),
                        ("look", "measure screen regions and compare statistical features: nova look <image|shots.json> [--ref IMAGE]"),
@@ -67,6 +66,10 @@ def build_parser():
                        ("new", "create an empty project: nova new [blank] <dir> [--name N]")):
         p = sub.add_parser(name, help=text, description=text + "\nAll checks provide technical and engineering diagnostics. "
                            "The working model independently judges product quality using actual output and the request.")
+        if name in ("run", "record", "review", "trial"):
+            p.epilog = ('Replay JSON (frames start at 1): {"version":1,"events":[{"frame":1,"type":"key",'
+                        '"key":"A","down":true}]}. Optional checks: frame, eval, equals. '
+                        'Capture actual input with nova run PROJECT record-input=FILE.')
         p.add_argument("rest", nargs=argparse.REMAINDER)
 
     return parser

@@ -1,4 +1,4 @@
-// nova/vgeo: virtualized geometry data shared by the traversal, the raster pass and the material resolve (see docs/architecture/vgeo.md).
+// nova/vgeo: virtualized geometry data shared by the traversal, the raster pass and the material resolve.
 // Layouts match engine/asset/include/nova/asset/vgeo.h (VgCluster 64 bytes, VgMesh 80 bytes).
 import nova.common;
 

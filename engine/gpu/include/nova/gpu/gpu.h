@@ -145,7 +145,7 @@ struct ResourceInfo {
 // @struct
 struct PipelineInfo {
     uint64_t id = 0;     // opaque object id; stale ids are rejected
-    std::string layoutJson;           // parameter block layout, see docs/architecture/gpu.md
+    std::string layoutJson;                           // parameter block layout
     std::array<uint32_t, 3> threadGroup = {1, 1, 1};  // compute only: threads per group
 };
 
