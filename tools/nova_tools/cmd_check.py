@@ -45,17 +45,43 @@ def run_tsc(tsconfig, cwd):
     if not node or not tsc:
         raise RuntimeError("portable Node/TypeScript not found in third_party/_downloads: run `nova fetch`")
     rc, out = run([str(node), str(tsc), "-p", str(tsconfig), "--noEmit", "--pretty", "false"], cwd=cwd, timeout=300)
+    return rc, parse_tsc_output(out, cwd, tsconfig), out
+
+
+def parse_tsc_output(out, cwd, tsconfig):
+    """Group pretty=false diagnostic chains without treating overloads as additional errors."""
     diagnostics = []
+    details = []
+
+    def finish():
+        if details:
+            diagnostics[-1]['message'] = '\n'.join(details)
+            details.clear()
+
     for line in out.splitlines():
+        if line.startswith((' ', '\t')) and details:
+            details.append(line)
+            continue
+        finish()
         m = TSC_LINE.match(line.strip())
         if not m:
+            # Unlocated option and project errors can accompany ordinary source errors.
+            # The config is the invocation context, not a compiler-provided source span.
+            global_error = re.fullmatch(r'(error|warning) (TS[0-9]+): (.*)', line.strip())
+            if global_error:
+                severity, code, message = global_error.groups()
+                diagnostics.append({'file': Path(tsconfig).resolve().as_posix(), 'line': 1, 'column': 1,
+                                    'scope': 'compiler', 'severity': severity, 'code': code, 'message': message})
+                details.append(message)
             continue
         file = Path(m["file"])
         if not file.is_absolute():
             file = Path(cwd) / file
         diagnostics.append({"file": file.resolve().as_posix(), "line": int(m["line"]), "column": int(m["col"]),
                             "severity": m["sev"], "code": m["code"], "message": m["msg"]})
-    return rc, diagnostics, out
+        details.append(m['msg'])
+    finish()
+    return diagnostics
 
 
 def check_nova_json(project):
@@ -111,7 +137,8 @@ def main(args):
                                 "message": raw.strip()[-800:] or f"tsc exited with code {rc}"})
         diagnostics.extend(check_text_damage(project))
     for d in diagnostics:
-        log(f"{d['file']}:{d['line']}:{d['column']}: {d['severity']} {d['code']}: {d['message']}")
+        location = 'compiler' if d.get('scope') == 'compiler' else f"{d['file']}:{d['line']}:{d['column']}"
+        log(f"{location}: {d['severity']} {d['code']}: {d['message']}")
     errors = [d for d in diagnostics if d["severity"] == "error"]
     if errors:
         return summary("check", "failed", EXIT_ERROR, errors=len(errors), diagnostics=diagnostics)
