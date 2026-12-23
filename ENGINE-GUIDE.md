@@ -19,7 +19,7 @@
 - 以当前 `nova` 导入、TypeScript 签名、重载、JSDoc、单位与诊断为准。`nova api Renderer.render` 精确查找，`nova api search words` 按词查询，`nova docs NV-…` 查看实际错误定义。命令参数先看对应 CLI 帮助。
 - 公开 API 不等于完整 Three.js 兼容。可直接编写 Slang、GPU pass、材质和完整管线；检查其实际执行路径。项目对自动调度和资源层的显式接管优先。
 - `script.entry` 是本次选择的入口，`entry_source` 区分默认、配置、覆盖或归档；覆盖时 `configured_entry` 保留原入口。有声录制的临时包装脚本不应拿来重跑。结合 `loads` 与 `faulted` 判断加载与故障，不能仅凭路径断言运行成功。
-- `display.present` 报告实际 blit 的源/目标尺寸和缩放；`display.upscaler` 是配置值，不保证自定义 GPU `present()` 使用该重建算法。 `display.output` 统计成功返回的非暂停渲染帧。`first_blit` 是首次含项目呈现命令的帧及其返回时距进程启动的毫秒数，`first_swapchain_blit` 只计匹配窗口目标的帧；空值表示未观察到。`last` 按帧列绘制、计算、纹理清屏、原生调用和呈现次数，不能证明实际显示或内容有效。`display.output.capture` 只统计本次 `shots` 或录制实际读回的 SDR PNG；`first_sdr_blit` 和 `first_without_sdr_blit` 是模拟帧号，不是图片序号。`hdr_only_frames` 表示只有 HDR 提交，不能当作 SDR 视频内容。
+- `display.present` 报告实际 blit 的源/目标尺寸和缩放。`sdr`、`hdr` 分别保留最后有效 blit 的 `source_id`、`source_name` 和 `trace`，从最终纹理反查同包最近写入和直接绑定的输入纹理（`inputs` 是从 0 开始的步骤索引，最多 12 步、2048 次命令检查，`trace_truncated` 表示截断）。`unresolved` 不推断历史；原生访问不猜读写方向。绑定和调度不证明着色器分支或像素覆盖。`display.upscaler` 是配置值，不保证自定义 GPU `present()` 使用该重建算法。 `display.output` 统计成功返回的非暂停渲染帧。`first_blit` 是首次含项目呈现命令的帧及其返回时距进程启动的毫秒数，`first_swapchain_blit` 只计匹配窗口目标的帧；空值表示未观察到。`last` 按帧列绘制、计算、纹理清屏、原生调用和呈现次数，不能证明实际显示或内容有效。`display.output.capture` 只统计本次 `shots` 或录制实际读回的 SDR PNG；`first_sdr_blit` 和 `first_without_sdr_blit` 是模拟帧号，不是图片序号。`hdr_only_frames` 表示只有 HDR 提交，不能当作 SDR 视频内容。
 
 ## 观察与验收
 

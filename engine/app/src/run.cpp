@@ -718,7 +718,23 @@ int runProject(const std::vector<std::string>& args) {
             auto describe = [](const gpu::Gpu::Presentation::Blit& b) -> nlohmann::json {
                 if (!b.count)
                     return nullptr;
-                return {{"blits", b.count},
+                auto steps = nlohmann::json::array();
+                for (const auto& step : b.producers) {
+                    nlohmann::json item = {{"texture", std::to_string(step.texture)}, {"op", step.operation}};
+                    if (!step.shader.empty())
+                        item["shader"] = step.shader;
+                    if (!step.entry.empty())
+                        item["entry"] = step.entry;
+                    if (!step.inputs.empty())
+                        item["inputs"] = step.inputs;
+                    steps.push_back(std::move(item));
+                }
+                return {{"source_id", std::to_string(b.source)},
+                        {"source_name", b.sourceName},
+                        {"trace_scope", "same-packet-last-writer-direct-texture-bindings"},
+                        {"trace_truncated", b.truncated},
+                        {"trace", std::move(steps)},
+                        {"blits", b.count},
                         {"last_frame", b.frame},
                         {"source_px", {b.width, b.height}},
                         {"target_px", {b.targetWidth, b.targetHeight}},

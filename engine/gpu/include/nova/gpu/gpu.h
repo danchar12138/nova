@@ -369,9 +369,18 @@ public:
     uint64_t commandErrorCount() const;
     /// Render-thread blits recorded by present(), not proof of image content or OS display.
     struct Presentation {
+        struct TextureStep {
+            Id texture = 0;
+            std::string operation, shader, entry;
+            std::vector<size_t> inputs;  // indices in this trace, not resource ids (the same texture can be reused)
+        };
         struct Blit {
             uint64_t count = 0, frame = 0;
             uint32_t width = 0, height = 0, targetWidth = 0, targetHeight = 0;
+            Id source = 0;
+            std::string sourceName;
+            std::vector<TextureStep> producers;
+            bool truncated = false;
         } sdr, hdr;
         uint64_t skippedNoTarget = 0;
     };

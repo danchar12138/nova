@@ -144,6 +144,39 @@ class FrameOutputTests(unittest.TestCase):
             self.assertEqual(pixel, (85, 142 if frames % 2 else 113, 0))
             self.assertFalse(display['present']['sdr']['scaled'])
             self.assertEqual(display['output']['last']['dispatches'], 1)
+            path = display['present']['sdr']
+            self.assertEqual([s['op'] for s in path['trace']], ['dispatch', 'upload'])
+            self.assertTrue(path['trace'][0]['shader'].endswith('area_downsample.slang'))
+            self.assertEqual(path['trace'][0]['texture'], path['source_id'])
+            self.assertEqual(path['trace'][0]['inputs'], [1])
+            self.assertFalse(path['trace_truncated'])
+
+    def test_last_submission_tracks_dependencies_not_merely_configured_upscaler(self):
+        for mode in ('taa', 'off'):
+            display, _ = self.capture(
+                'const r=new Renderer({width:64,height:64,upscaler:' + json.dumps(mode) + '});'
+                'const s=new Scene(), c=new PerspectiveCamera();onFrame(()=>r.render(s,c));', 2)
+            trace = display['present']['sdr']['trace']
+            self.assertTrue(trace[0]['shader'].endswith('tonemap.slang'), trace)
+            shaders = [Path(s.get('shader', '')).name for s in trace]
+            self.assertEqual('taa.slang' in shaders, mode == 'taa', trace)
+            for step in trace:
+                for index in step.get('inputs', []):
+                    self.assertLess(index, len(trace))
+
+    def test_last_blit_excludes_unrelated_work_and_does_not_reuse_previous_packet_writes(self):
+        source = ('const t=createTexture({width:64,height:64,format:"rgba8unorm",name:"project final",'
+                  'usage:TextureUsage.Storage|TextureUsage.Sampled}); const graph=new RenderGraph().present(t);'
+                  'const r=new Renderer({width:64,height:64,upscaler:"taa"});const s=new Scene(),c=new PerspectiveCamera();'
+                  'let n=0;onFrame(()=>{r.render(s,c);if(++n===1)t.clear([1,0,0,1]);graph.execute();});')
+        for frame, op in ((1, 'clear'), (2, 'unresolved')):
+            display, pixel = self.capture(source, frame)
+            self.assertEqual(pixel, (255, 0, 0))
+            self.assertGreater(display['output']['last']['dispatches'], 0)
+            final = display['present']['sdr']
+            self.assertEqual(final['source_name'], 'project final')
+            self.assertEqual(final['blits'], 2 * frame)
+            self.assertEqual(final['trace'], [dict(texture=final['source_id'], op=op)])
 
     def test_clear_and_offscreen_do_not_claim_output(self):
         display, _ = self.capture('onFrame(() => {});')
