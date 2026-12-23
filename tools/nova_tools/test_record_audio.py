@@ -23,6 +23,20 @@ class RecordAudio(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         (self.root / 'nova.json').write_text('{}')
 
+    def test_missing_audio_verifier_preserves_recording_without_launch(self):
+        exe = self.root / 'nova.exe'
+        exe.touch()
+        video = self.root / '.nova/record/video.mp4'
+        video.parent.mkdir(parents=True)
+        video.write_bytes(b'previous')
+        with patch.object(record, 'exe_path', return_value=exe), patch.object(record, 'run_engine') as run, \
+                patch.object(audio, 'entry_option') as entry, redirect_stdout(StringIO()) as out:
+            self.assertEqual(record.record([str(self.root), 'frames=600', 'audio=1']), record.EXIT_ENV)
+        run.assert_not_called()
+        entry.assert_not_called()
+        self.assertIn('nova_mp4.exe', json.loads(out.getvalue())['message'])
+        self.assertEqual(video.read_bytes(), b'previous')
+
     def test_chunk_boundary_and_first_missed_event(self):
         (self.root / '60.f32').write_bytes(bytes(audio.BLOCK.size * 60))
         (self.root / '61.f32').write_bytes(audio.BLOCK.pack(*([0.5, -0.5] * 800)))
@@ -126,6 +140,7 @@ class RecordAudio(unittest.TestCase):
 
 
     def test_audio_passes_the_measured_mix_to_encoder(self):
+        (self.root / 'nova_mp4.exe').touch()
         (self.root / 'src').mkdir()
         (self.root / 'src/main.ts').touch()
 
@@ -144,7 +159,7 @@ class RecordAudio(unittest.TestCase):
             return str(out / 'video.mp4'), '', dict(frames=2, has_audio=True, video_duration_s=2 / 60,
                                                    audio_duration_s=2 / 60, av_delta_s=0.0, audio_rate=48000, audio_channels=2)
 
-        with patch.object(record, 'exe_path', return_value=self.root), patch.object(record, 'run_engine', run), \
+        with patch.object(record, 'exe_path', return_value=self.root / 'nova_mp4.exe'), patch.object(record, 'run_engine', run), \
                 patch.object(record, 'encode_mp4', side_effect=encode), redirect_stdout(StringIO()) as out:
             self.assertEqual(record.record([str(self.root), 'frames=2', 'audio=1']), 0)
         result = json.loads(out.getvalue())

@@ -90,7 +90,9 @@ def capture(rest, destination):
     if frames < 1 or fps < 1 or opts.get('audio', '0') not in ('0', '1'):
         raise ValueError('expected positive frames and fps; audio=0 or 1')
     audio = opts.get('audio') == '1' or 'audio-checks' in opts
-    if audio and (fps != 60 or opts.get('audio') == '0' or any(a.startswith(('speed=', 'entry=')) for a in passthrough)):
+    if audio and opts.get('audio') == '0':
+        raise ValueError('audio-checks requires audio; omit audio=0')
+    if audio and (fps != 60 or any(a.startswith(('speed=', 'entry=')) for a in passthrough)):
         raise ValueError('audio capture requires fps=60, default speed and the project entry')
     probe = 'probe' in opts
     start, end, step = 1, frames, 1
@@ -105,6 +107,10 @@ def capture(rest, destination):
     checks = record_audio.checks_for(project, opts.get('audio-checks'), frames)
     if not exe_path(REPO).exists():
         return summary('record', 'not-built', EXIT_ENV)
+    # Audio probes only write a WAV. Full audio recordings require native verification even with ffmpeg.
+    if audio and not probe and not exe_path(REPO).with_name('nova_mp4.exe').is_file():
+        return summary('record', 'not-built', EXIT_ENV,
+                       message='nova_mp4.exe is required to verify the audio stream; run nova build')
     base = project / '.nova'
     shots = base / 'shots'
     out = destination or base / ('probe' if probe else 'record')
