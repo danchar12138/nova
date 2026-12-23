@@ -22,7 +22,7 @@
 
 1. **最早反馈和透明度：进行中。** 现有真实 `present` 尺寸证据、脚本/帧/GPU 等工程报告仍须通过陌生项目验证并确保请求值与生效值分开。针对证据完善 `nova check`：保留标准 TS 原诊断，基于实际声明为可信 Nova API 误用附真实签名、定义位置和可验证候选；没有证据时不猜。
 2. **自审媒介：进行中。** 让同一次运行的连续画面、时间化输入/状态、音频和工程证据便于工作模型检查；不得把“文件存在”伪装成看过、听过、试玩或达标。先评估当前 MP4 与音频时间线的审阅可用性，再做最少改动。
-3. **通用底层证伪。** 以受控最小项目对比引擎内置 Renderer 与自定义 GPU present，采集不同尺寸/比例/运动场景，区分项目着色器采样、缩放、渲染分辨率和引擎责任。随后优先验证可复现的显示/窗口配置、字体/文本传递、资源生命周期、输入/物理和音频问题。不以猜测全局强制后处理或删除 API。
+3. **通用底层证伪。** 以受控最小项目对比引擎内置 Renderer 与自定义 GPU present，采集不同尺寸/比例/运动场景，区分项目着色器采样、缩放、渲染分辨率和引擎责任。随后优先验证可复现的显示/窗口配置、字体/文本传递、资源生命周期、输入/物理和音频问题。不以猜测全局强制后处理或删除 API。 UI boundary measured: under the same scene and resolution, a 4x4 RmlUi element and a project GPU layer differed by less than 3 output channel values. Keep RmlUi and the replaceable texture path. This verifies screen-layer compositing only; world-depth occlusion, motion continuity, lighting integration, and visual cohesion remain unverified.
 4. **陌生盲复测和速度。** 新任务在空白外部工作区冻结原始要求与首个候选，记录首次可见结果及模型思考、工具、编译、启动、观察、返工各阶段时间；工作模型逐项对照原要求审查，未观察项列未知，独立评审单独记录。高影响失败回流前三项。
 
 ## 迭代门槛

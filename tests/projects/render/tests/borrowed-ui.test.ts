@@ -77,3 +77,42 @@ it("UI > respects project textures and explicit scheduling", () => {
         }
     } finally { renderer.dispose(); layer.dispose(); }
 });
+
+it("UI > RmlUi and a project GPU layer composite over the same rendered scene", async () => {
+    const renderer = new Renderer({ width: 16, height: 16, present: false, upscaler: "off" });
+    const scene = new Scene(); scene.background = new Color(0.12, 0.24, 0.36);
+    const camera = new PerspectiveCamera(45, 1, 0.01, 10);
+    const ui = new UI(renderer, { forwardInput: false });
+    const projectLayer = createTexture({ width: 16, height: 16, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst });
+    const projectPixels = new Uint8Array(16 * 16 * 4);
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+        const i = (y * 16 + x) * 4;
+        projectPixels.set([255, 255, 255, 255], i);
+    }
+    projectLayer.write(projectPixels);
+    const image = async () => {
+        renderer.render(scene, camera);
+        return new Uint8Array((await renderer.outputTexture.read()).data);
+    };
+    try {
+        const doc = ui.load('<rml><head><style>div{width:4dp;height:4dp;background-color:#fff;}</style></head><body><div id="marker"></div></body></rml>');
+        doc.element("marker").style("display", "block");
+        await nextFrame();
+        const rmlImage = await image();
+        expect(rmlImage[(12 * 16 + 12) * 4]!).toBeGreaterThan(15);
+        expect(rmlImage[(12 * 16 + 12) * 4]!).toBeLessThan(100);
+        expect(rmlImage[0]!).toBeGreaterThan(245);
+        expect(rmlImage[3]!).toBeGreaterThan(245);
+
+        ui.dispose();
+        renderer.ui = projectLayer;
+        const projectImage = await image();
+        expect(projectImage[(12 * 16 + 12) * 4]!).toBeGreaterThan(15);
+        expect(projectImage[(12 * 16 + 12) * 4]!).toBeLessThan(100);
+        expect(projectImage[0]!).toBeGreaterThan(245);
+        expect(projectImage[3]!).toBeGreaterThan(245);
+        let maxDifference = 0;
+        for (let i = 0; i < rmlImage.length; i++) maxDifference = Math.max(maxDifference, Math.abs(rmlImage[i]! - projectImage[i]!));
+        expect(maxDifference).toBeLessThan(3);
+    } finally { ui.dispose(); renderer.dispose(); projectLayer.dispose(); }
+});
