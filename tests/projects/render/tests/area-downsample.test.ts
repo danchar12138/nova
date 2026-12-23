@@ -61,3 +61,72 @@ it("exact graphics > area reduction keeps signed and high dynamic range float va
         expect(values[3]!).toBe(0.5);
     } finally { src.dispose(); dst.dispose(); pass.dispose(); }
 });
+
+it("exact graphics > area color transfer and alpha are opt-in and do not leak between dispatches", async () => {
+    const pass = new AreaDownsample();
+    const src = createTexture({ width: 2, height: 2, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst });
+    const dst = createTexture({ width: 1, height: 1, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.CopySrc });
+    try {
+        // Opaque black + white over invisible red. Invisible RGB must not tint straight-alpha output.
+        src.write(new Uint8Array([0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0]));
+        const verify = async (expected: number[]) => {
+            const pixel = new Uint8Array((await dst.read()).data);
+            for (let c = 0; c < 4; c++) expect(Math.abs(pixel[c]! - expected[c]!)).toBeLessThan(0.51);
+        };
+        pass.dispatch(src, dst, { colorSpace: "srgb", alpha: "straight" });
+        await verify([188, 188, 188, 127.5]);
+        pass.dispatch(src, dst, { alpha: "straight" });
+        await verify([127.5, 127.5, 127.5, 127.5]);
+        pass.dispatch(src, dst, { colorSpace: "srgb" });
+        await verify([225, 137, 137, 127.5]);
+        pass.dispatch(src, dst);
+        await verify([191, 64, 64, 127.5]);
+        src.write(new Uint8Array([255, 0, 255, 0, 255, 255, 255, 0, 30, 64, 95, 0, 255, 0, 0, 0]));
+        pass.dispatch(src, dst, { colorSpace: "srgb", alpha: "straight" });
+        await verify([0, 0, 0, 0]);
+        expect(() => pass.dispatch(src, dst, { colorSpace: "bad" as "srgb" })).toThrow("NV-GPU-0007");
+        expect(() => pass.dispatch(src, dst, { alpha: "bad" as "straight" })).toThrow("NV-GPU-0007");
+    } finally { src.dispose(); dst.dispose(); pass.dispose(); }
+});
+
+it("exact graphics > area color transfer tracks moving 3:2 footprints against a linear-light reference", async () => {
+    const pass = new AreaDownsample();
+    const src = createTexture({ width: 96, height: 54, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst });
+    const dst = createTexture({ width: 64, height: 36, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.CopySrc });
+    const decode = (v: number) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    const encode = (v: number) => v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055;
+    const input = new Uint8Array(96 * 54 * 4);
+    try {
+        for (let frame = 0; frame < 6; frame++) {
+            for (let y = 0; y < 54; y++) for (let x = 0; x < 96; x++) {
+                const i = 4 * (y * 96 + x), phase = x + frame;
+                input[i] = phase % 3 === 1 ? 255 : 0;
+                input[i + 1] = (phase + y) % 2 === 0 ? 255 : 0;
+                input[i + 2] = (phase * 37 + y * 13) % 256;
+                input[i + 3] = (phase + 2 * y) % 4 * 85;
+            }
+            src.write(input);
+            pass.dispatch(src, dst, { colorSpace: "srgb", alpha: "straight" });
+            const shot = await dst.read(), data = new Uint8Array(shot.data);
+            let maxError = 0;
+            // Integrate on a half-source-texel lattice, independently of shader overlap arithmetic.
+            for (let y = 0; y < 36; y++) for (let x = 0; x < 64; x++) {
+                const sum = [0, 0, 0];
+                let alpha = 0;
+                for (let v = 0; v < 3; v++) for (let u = 0; u < 3; u++) {
+                    const i = 4 * (96 * Math.floor((3 * y + v) / 2) + Math.floor((3 * x + u) / 2));
+                    const a = input[i + 3]!;
+                    alpha += a;
+                    for (let c = 0; c < 3; c++) sum[c] = sum[c]! + a * decode(input[i + c]! / 255);
+                }
+                const offset = y * shot.rowPitch + 4 * x;
+                for (let c = 0; c < 3; c++) {
+                    const expected = alpha ? 255 * encode(sum[c]! / alpha) : 0;
+                    maxError = Math.max(maxError, Math.abs(data[offset + c]! - expected));
+                }
+                maxError = Math.max(maxError, Math.abs(data[offset + 3]! - alpha / 9));
+            }
+            expect(maxError).toBeLessThan(0.51);
+        }
+    } finally { src.dispose(); dst.dispose(); pass.dispose(); }
+});

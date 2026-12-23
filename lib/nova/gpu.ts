@@ -965,13 +965,16 @@ export function videoMemory(): { usageMB: number; budgetMB: number; totalMB: num
 /**
  * Standalone area downsampling of 2D RGBA data (mip zero). One compute pass, no history, no implicit present.
  * Call before presenting a smaller target. Weights are exact texel overlap; arithmetic is float32 in the supplied
- * numeric space. Use linear-light, premultiplied input for color with transparency. No transfer or alpha conversion.
+ * numeric space by default. For sRGB-encoded RGBA8 images, colorSpace: "srgb" decodes RGB before averaging
+ * and encodes the result. For straight alpha, alpha: "straight" weights RGB by coverage and returns straight RGB
+ * (zero for zero coverage). Use independent channels for data or already premultiplied linear color.
  * At most 16x reduction per axis per call (up to 17 x 17 source loads per output pixel); use intermediate targets
  * for larger ratios. Reuse the pass across frames; the caller owns both textures and disposes the pass.
  * @example
  * ```ts
  * const reduce = new AreaDownsample();
  * reduce.dispatch(sceneColor, smallerTarget); // Sampled source, Storage target; add Sampled to present it
+ * reduce.dispatch(ui.texture, smallUi, { colorSpace: "srgb", alpha: "straight" });
  * reduce.dispose();
  * ```
  */
@@ -979,7 +982,22 @@ export class AreaDownsample {
     private readonly pipeline = createComputePipeline({ file: "nova/area_downsample.slang", entry: "main", name: "nova area downsample" });
 
     /** Average the full source into a different, caller-owned texture. Both axes must be equal or smaller. */
-    dispatch(source: GpuTexture, output: GpuTexture): void {
+    dispatch(source: GpuTexture, output: GpuTexture, options: {
+        /** Numeric averaging (default), or linear-light filtering between two sRGB-encoded rgba8unorm textures. */
+        colorSpace?: "numeric" | "srgb";
+        /** Independent channels (default), or coverage-weighted straight alpha with alpha in [0, 1]. */
+        alpha?: "independent" | "straight";
+    } = {}): void {
+        const { colorSpace = "numeric", alpha = "independent" } = options;
+        if (colorSpace !== "numeric" && colorSpace !== "srgb") {
+            throw new NovaError("NV-GPU-0007", "AreaDownsample: colorSpace must be numeric or srgb");
+        }
+        if (alpha !== "independent" && alpha !== "straight") {
+            throw new NovaError("NV-GPU-0007", "AreaDownsample: alpha must be independent or straight");
+        }
+        if (colorSpace === "srgb" && (source.format !== "rgba8unorm" || output.format !== "rgba8unorm")) {
+            throw new NovaError("NV-GPU-0007", "AreaDownsample: srgb needs rgba8unorm source and output; use numeric for linear HDR");
+        }
         if (source === output || source.disposed || output.disposed || this.pipeline.disposed) {
             throw new NovaError("NV-GPU-0007", "AreaDownsample requires a live pass and two distinct live textures");
         }
@@ -997,6 +1015,7 @@ export class AreaDownsample {
         }
         this.pipeline.dispatchThreads({
             source, output: output.uav, sourceSize: [source.width, source.height], outputSize: [width, height],
+            srgb: colorSpace === "srgb" ? 1 : 0, straight: alpha === "straight" ? 1 : 0,
             unpackBytes: source.format === "rgba8unorm" ? 1 : 0, packBytes: output.format === "rgba8unorm" ? 1 : 0,
         }, [width, height]);
     }
