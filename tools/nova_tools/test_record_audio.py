@@ -271,7 +271,8 @@ class RecordAudio(unittest.TestCase):
             shots.mkdir(parents=True)
             (shots / 'contact-0001.png').write_bytes(b'frame')
             (shots / 'contact-0002.png').write_bytes(b'frame')
-            return 0, dict(sim_frames=2, replay=dict(complete=True, results=[])), ''
+            return 0, dict(sim_frames=2, replay=dict(complete=True, results=[]),
+                           script=dict(entry=entry, entry_source='override', configured_entry='src/main.ts', loads=1)), ''
 
         def encode(out, fps, audio_path=None):
             self.assertEqual(fps, 60)
@@ -283,6 +284,10 @@ class RecordAudio(unittest.TestCase):
                 patch.object(record, 'encode_mp4', side_effect=encode), redirect_stdout(StringIO()) as out:
             self.assertEqual(record.record([str(self.root), 'frames=2', 'audio=1']), 0)
         result = json.loads(out.getvalue())
+        self.assertEqual(result['script']['entry_source'], 'offline-mix-wrapper')
+        self.assertTrue(result['script']['temporary'])
+        self.assertEqual(result['script']['configured_entry'], 'src/main.ts')
+        self.assertEqual(result['script']['loads'], 1)
         self.assertTrue(result['media']['video_has_audio'])
         self.assertEqual(result['audio']['samples_per_channel'], 1600)
         self.assertEqual(result['media']['av_delta_s'], 0.0)

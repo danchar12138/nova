@@ -57,6 +57,8 @@ struct RunOptions {
     std::string inject;                  // failure injection for tests (Debug and Dev builds only)
     std::array<float, 4> clearColor = {0.1f, 0.1f, 0.12f, 1.0f};
     std::string entry = "src/main.ts";   // script entry module, relative to the project (nova.json "entry")
+    std::string entrySource = "default";
+    std::string configuredEntry;         // before the first command-line override
     int inspectPort = 0;                 // V8 inspector (Chrome DevTools protocol) port, 0 = off
     uint32_t fps = 0;                    // frame rate cap, 0 = uncapped
     bool ctlEnabled = true;              // the control pipe (ctl=0 turns it off)

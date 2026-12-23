@@ -117,6 +117,8 @@ Result<void> loadProjectFile(const std::filesystem::path& file, RunOptions& opti
     try {
         options.projectName = doc.value("name", options.projectName);
         options.entry = doc.value("entry", options.entry);
+        if (doc.contains("entry"))
+            options.entrySource = "nova.json";
         if (pak::mounted()) {
             const auto graphics = doc.value("graphics", nlohmann::json::object());
             const auto pkg = doc.value("package", nlohmann::json::object());
@@ -327,6 +329,9 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             options.fps = static_cast<uint32_t>(number);
         } else if (key == "entry") {
             if (value.empty()) return usage("entry must be a script path relative to the project");
+            if (options.entrySource != "override")
+                options.configuredEntry = options.entry;
+            options.entrySource = "override";
             options.entry = value;
         } else if (key == "ctl") {
 #if defined(NOVA_CONFIG_SHIPPING)

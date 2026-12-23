@@ -715,6 +715,16 @@ int runProject(const std::vector<std::string>& args) {
         return j;
     };
 
+    // Selection is not proof of execution: a clear-only project may have no script host.
+    auto scriptJson = [&]() -> nlohmann::json {
+        nlohmann::json script = {{"entry", options.packaged ? "main.js" : options.entry},
+                                 {"entry_source", options.packaged ? "archive" : options.entrySource},
+                                 {"loads", scriptHost ? scriptHost->loadCount() : 0},
+                                 {"faulted", scriptHost && scriptHost->faulted()}};
+        if (!options.packaged && options.entrySource == "override")
+            script["configured_entry"] = options.configuredEntry;
+        return script;
+    };
     auto perfJson = [&] {
         double renderCpu, gpuTotal, scriptMs;
         {
@@ -747,6 +757,7 @@ int runProject(const std::vector<std::string>& args) {
             {"passes_frame", passesAvailable ? nlohmann::json(timings.frame) : nlohmann::json(nullptr)},
             {"passes_gpu_ms_sum", passesAvailable ? nlohmann::json(sum) : nlohmann::json(nullptr)},
             {"display", displayRatesJson()},
+            {"script", scriptJson()},
             {"vram_mb", device->videoMemoryUsageMB()},
             {"memory_mb", static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0)},
             {"gpu_objects", gpuLayer ? gpuLayer->debugInventory().size() : 0},
@@ -1203,7 +1214,7 @@ int runProject(const std::vector<std::string>& args) {
         for (const auto& pt : gpuLayer->passTimings()) arr.push_back({{"name", pt.name}, {"gpu_ms", pt.ms}});
         finalPasses = arr.dump();
     }
-    uint64_t scriptLoads = scriptHost ? scriptHost->loadCount() : 0;
+    const std::string finalScript = scriptJson().dump();
     bool scriptFaulted = scriptHost ? scriptHost->faulted() : false;
     const auto audioUsage = scriptHost ? scriptHost->audioUsageJson() : "null";
     const auto lastFailure = scriptHost ? scriptHost->lastCallbackFailure() : "null";
@@ -1227,18 +1238,25 @@ int runProject(const std::vector<std::string>& args) {
     log::info("app", "exit: {} frames, validation errors {}, live objects {}", framesRendered, gpuErrors, audit.liveObjects);
     std::string extra = std::format(
         "\"frames\":{},\"sim_frames\":{},\"shots\":{},{},\"startup_ms\":{:.0f},"
-        "\"perf\":{{\"game_ms_p50\":{:.3f},\"game_ms_p95\":{:.3f},\"game_ms_p99\":{:.3f},\"cpu_ms_p50\":{:.3f},\"cpu_ms_p95\":{:.3f},\"cpu_ms_p99\":{:.3f},\"gpu_ms_p50\":{:.3f},\"gpu_ms_p95\":{:.3f},"
-        "\"gpu_ms_p99\":{:.3f},\"frame_ms_p50\":{:.3f},\"frame_ms_p99\":{:.3f},\"frame_ms_max\":{:.3f},\"vram_mb\":{},\"passes\":{}}},"
+        "\"perf\":{{\"game_ms_p50\":{:.3f},\"game_ms_p95\":{:.3f},\"game_ms_p99\":{:.3f},\"cpu_ms_p50\":{:.3f},\"cpu_"
+        "ms_p95\":{:.3f},\"cpu_ms_p99\":{:.3f},\"gpu_ms_p50\":{:.3f},\"gpu_ms_p95\":{:.3f},"
+        "\"gpu_ms_p99\":{:.3f},\"frame_ms_p50\":{:.3f},\"frame_ms_p99\":{:.3f},\"frame_ms_max\":{:.3f},\"vram_mb\":{},"
+        "\"passes\":{}}},"
         "\"display\":{},\"upscaling\":{},\"gpu_command_errors\":{},"
         "\"validation\":{{\"enabled\":{},\"errors\":{},\"live_objects\":{},\"audited\":{}}},\"window_closed\":{},"
-        "\"script\":{{\"loads\":{},\"faulted\":{}}},\"state_hash\":\"{}\",\"deterministic\":{},\"contact\":\"{}\","
-        "\"replay\":{{\"protocol\":1,\"events_planned\":{},\"events_queued\":{},\"checks_planned\":{},\"complete\":{},\"checks\":{},\"failed\":{},\"results\":{}}},\"sim\":{}",
-        framesRendered, simFrame, jsonPathArray(shots), summaryBase(adapter.name), firstFrameMs, percentile(gameMs, 0.5), percentile(gameMs, 0.95), percentile(gameMs, 0.99), percentile(cpuMs, 0.5),
-        percentile(cpuMs, 0.95), percentile(cpuMs, 0.99), percentile(gpuMs, 0.5), percentile(gpuMs, 0.95), percentile(gpuMs, 0.99), percentile(frameMs, 0.5), percentile(frameMs, 0.99), frameMs.empty() ? 0.0 : *std::max_element(frameMs.begin(), frameMs.end()), vramMB,
-        finalPasses, finalDisplay, finalUpscaling, commandErrors, validationOn ? "true" : "false", gpuErrors, audit.liveObjects, audit.audited ? "true" : "false",
-        windowClosed ? "true" : "false", scriptLoads, scriptFaulted ? "true" : "false", stateHash, deterministic ? "true" : "false",
-        log::jsonEscape(contactPath), replayEventsPlanned, replayEventsQueued, replayChecksPlanned, replayComplete ? "true" : "false",
-        checkResults.size(), failedChecks, checkArray.dump(), simJson.empty() ? std::string("null") : simJson);
+        "\"script\":{},\"state_hash\":\"{}\",\"deterministic\":{},\"contact\":\"{}\","
+        "\"replay\":{{\"protocol\":1,\"events_planned\":{},\"events_queued\":{},\"checks_planned\":{},\"complete\":{},"
+        "\"checks\":{},\"failed\":{},\"results\":{}}},\"sim\":{}",
+        framesRendered, simFrame, jsonPathArray(shots), summaryBase(adapter.name), firstFrameMs,
+        percentile(gameMs, 0.5), percentile(gameMs, 0.95), percentile(gameMs, 0.99), percentile(cpuMs, 0.5),
+        percentile(cpuMs, 0.95), percentile(cpuMs, 0.99), percentile(gpuMs, 0.5), percentile(gpuMs, 0.95),
+        percentile(gpuMs, 0.99), percentile(frameMs, 0.5), percentile(frameMs, 0.99),
+        frameMs.empty() ? 0.0 : *std::max_element(frameMs.begin(), frameMs.end()), vramMB, finalPasses, finalDisplay,
+        finalUpscaling, commandErrors, validationOn ? "true" : "false", gpuErrors, audit.liveObjects,
+        audit.audited ? "true" : "false", windowClosed ? "true" : "false", finalScript, stateHash,
+        deterministic ? "true" : "false", log::jsonEscape(contactPath), replayEventsPlanned, replayEventsQueued,
+        replayChecksPlanned, replayComplete ? "true" : "false", checkResults.size(), failedChecks, checkArray.dump(),
+        simJson.empty() ? std::string("null") : simJson);
     extra += std::format(R"(,"graphics":{},"lastCallbackFailure":{},"audio_usage":{})", graphics.dump(), lastFailure,
                          audioUsage);
     log::shutdown();

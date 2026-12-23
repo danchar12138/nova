@@ -30,6 +30,40 @@ class FrameOutputTests(unittest.TestCase):
                 pixel = shot.convert('RGB').getpixel((32, 32))
             return result['display'], pixel
 
+    def test_script_selection_and_load_are_distinct(self):
+        with TemporaryDirectory(prefix='nova entry ') as directory:
+            project = Path(directory).resolve()
+            (project / 'src').mkdir()
+            (project / 'tsconfig.json').write_text(json.dumps({
+                'extends': (REPO / 'lib/tsconfig.base.json').as_posix(), 'include': ['src']}), encoding='utf-8')
+            config = project / 'nova.json'
+            config.write_text('{"name":"entry"}', encoding='utf-8')
+            (project / 'src/main.ts').write_text('export {};', encoding='utf-8')
+            alternate = project / 'src/alternate.ts'
+            alternate.write_text('export {};', encoding='utf-8')
+
+            def capture(*options):
+                rc, result, err = run_engine(project, ['headless=1', 'hot=0', 'ctl=0', 'res=64x64',
+                                                       'validation=0', 'frames=1', *options])
+                self.assertEqual(rc, 0, err[-800:])
+                return result['script']
+
+            default = capture()
+            self.assertEqual(default['entry'], 'src/main.ts')
+            self.assertEqual(default['entry_source'], 'default')
+            self.assertEqual(default['loads'], 1)
+            config.write_text('{"name":"entry","entry":"src/alternate.ts"}', encoding='utf-8')
+            configured = capture()
+            self.assertEqual(configured['entry_source'], 'nova.json')
+            self.assertEqual(configured['entry'], 'src/alternate.ts')
+            self.assertEqual(configured['loads'], 1)
+            overridden = capture('entry=src/main.ts')
+            self.assertEqual(overridden['entry_source'], 'override')
+            self.assertEqual(overridden['entry'], 'src/main.ts')
+            self.assertEqual(overridden['loads'], 1)
+            self.assertEqual(overridden['configured_entry'], 'src/alternate.ts')
+            self.assertEqual(json.loads(config.read_text(encoding='utf-8'))['entry'], 'src/alternate.ts')
+
     def test_clear_and_offscreen_do_not_claim_output(self):
         display, _ = self.capture('onFrame(() => {});')
         trace = display['output']

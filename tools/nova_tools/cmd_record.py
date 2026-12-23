@@ -271,6 +271,10 @@ def capture(rest, destination):
                     state_hash=result.get('state_hash'), gpu_command_errors=result.get('gpu_command_errors'),
                     display=result.get('display'), graphics=result.get('graphics'), script=result.get('script'),
                     audio_usage=result.get('audio_usage'))
+    # The runtime override is a transient module importing the configured project entry.
+    # Preserve both paths instead of reporting the wrapper as a reusable project input.
+    if audio and evidence['script'] and evidence['script'].get('entry_source') == 'override':
+        evidence['script'] = {**evidence['script'], 'entry_source': 'offline-mix-wrapper', 'temporary': True}
     if probe:
         evidence['full_recording_args'] = ['record', *(arg for arg in rest if not arg.startswith('probe='))]
         log('sampled PNGs only; omit probe to encode MP4, use audio=1 for embedded audio')
