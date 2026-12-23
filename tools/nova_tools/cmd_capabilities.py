@@ -6,6 +6,7 @@ from .version import source_version
 TOPICS = {
     "render": ("render/renderer", "Renderer.graphicsSnapshot", "Renderer.sceneSnapshot", "Renderer.inspectPixel", "Renderer.inspectMaterials", "Renderer.debugView"),
     "images": ("scene/geometries", "PlaneGeometry.image", "Renderer.imageAxes", "TextureLoader"),
+    "camera": ("scene/camera", "Camera", "Object3D.getWorldDirection", "Object3D.worldToLocal", "Raycaster.setFromCamera"),
     "input": ("input", "input.actions.bind", "input.actions.sources", "input.actions.pressed", "input.actions.bindAxis"),
     "lighting": ("scene/material", "LeafMaterial", "MeshPhysicalMaterial", "SlangMaterial", "OpenPBRMaterial"),
     "water": ("fx/ocean", "Ocean", "Ocean.disturb", "Ocean.wetnessAt"),
@@ -15,10 +16,11 @@ TOPICS = {
     "mesh": ("scene/geometry-audit", "auditGeometry", "GeometryAudit"),
     "geometry": ("procgen/editable", "EditableMesh.extrude", "EditableMesh.face", "EditableMesh.extrudeFace", "EditableMesh.insetFace",
                  "EditableMesh.bevelFace", "EditableMesh.toGeometry", "EditableMesh.toStaticMesh"),
-    "collision": ("physics", "Physics.sweepSphere", "Physics.sweepPath", "Physics.limitCamera", "Physics.onContact"),
+    "collision": ("physics", "Physics.addBody", "Physics.addCharacter", "Character.move", "Character.teleport", "Physics.raycast",
+                  "Physics.sweepSphere", "Physics.sweepPath", "Physics.limitCamera", "Physics.onContact"),
     "display": ("app", "windowState", "requestFullscreen", "display"),
     "quality": ("render/renderer", "Renderer.graphicsSnapshot", "Renderer.renderScale", "Renderer.frameBudget"),
-    "ui": ("ui", "UI.resize", "UI.setScale", "UI.load"),
+    "ui": ("ui", "UI.resize", "UI.setScale", "UI.load", "UIDocument.element", "UIElement.box"),
     "audio": ("audio", "AudioSystem.current", "AudioSystem.render", "AudioSystem.renderedFrames", "stereoLevels"),
     "debug": ("debugview", "DebugView"),
 }

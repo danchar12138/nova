@@ -180,7 +180,7 @@ public:
     Result<uint32_t> createCharacter(const CharacterDesc& desc);
     Result<void> removeCharacter(uint32_t id);
     Result<CharacterState> updateCharacter(uint32_t id, const CharacterInput& input, float dt);
-    Result<void> teleportCharacter(uint32_t id, const std::array<float, 3>& position);
+    Result<CharacterState> teleportCharacter(uint32_t id, const std::array<float, 3>& position);
 
     /// Lines for the bodies, shapes and constraints near `center` (within `radius` metres).
     DebugLines debugLines(const std::array<float, 3>& center, float radius, bool wireframeShapes) const;

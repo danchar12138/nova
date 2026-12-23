@@ -899,7 +899,7 @@ Result<CharacterState> World::updateCharacter(uint32_t id, const CharacterInput&
     return readCharacter(*rec, d.handleOfBodyIndex);
 }
 
-Result<void> World::teleportCharacter(uint32_t id, const std::array<float, 3>& position) {
+Result<CharacterState> World::teleportCharacter(uint32_t id, const std::array<float, 3>& position) {
     Impl& d = *impl_;
     CharRec* rec = d.characters.get(id);
     if (!rec) return makeError(err::HANDLE_1, std::format("physics character {} was removed or never existed", id));
@@ -909,7 +909,7 @@ Result<void> World::teleportCharacter(uint32_t id, const std::array<float, 3>& p
     DefaultObjectLayerFilter objFilter(d.pairs, static_cast<ObjectLayer>(rec->layer));
     IgnoreSingleBodyFilter bodyFilter(rec->ch->GetInnerBodyID());
     rec->ch->RefreshContacts(bpFilter, objFilter, bodyFilter, {}, *d.temp);
-    return {};
+    return readCharacter(*rec, d.handleOfBodyIndex);
 }
 
 DebugLines World::debugLines(const std::array<float, 3>& center, float radius, bool wireframeShapes) const {

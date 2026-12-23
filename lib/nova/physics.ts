@@ -12,6 +12,7 @@ import { native } from "nova-native";
 import type { BodyDesc, CharacterDesc, CharacterInput, CharacterState, ContactEvent, RayHit, WorldDesc, WorldStats } from "nova-native";
 import { onDispose, onFixedUpdate, onFrame, time } from "./app";
 import { Object3D } from "./scene";
+import { Matrix4 } from "./math";
 
 /** A 3-vector as `[x, y, z]`. */
 export type Vec3 = [number, number, number];
@@ -106,19 +107,38 @@ export class RigidBody {
     }
 }
 
+// Check the transform before mutating native state. Character capsules stay in world metres.
+function feetTransform(object: Object3D | undefined, inverse: Matrix4): Matrix4 | undefined {
+    if (!object) return undefined;
+    if (!object.matrixAutoUpdate) throw new RangeError("linked character requires matrixAutoUpdate");
+    const parent = object.parent;
+    if (!parent) return undefined;
+    parent.updateWorldMatrix(true, false);
+    const det = parent.matrixWorld.determinant();
+    if (!Number.isFinite(det) || det === 0) throw new RangeError("character parent must be invertible");
+    return inverse.copy(parent.matrixWorld).invert();
+}
+
+function placeFeet(object: Object3D | undefined, p: Vec3, inverse?: Matrix4): void {
+    if (!object) return;
+    object.position.set(p[0], p[1], p[2]);
+    if (inverse) object.position.applyMatrix4(inverse);
+}
+
 /** A character controller (capsule). Created by `Physics.addCharacter`.
  * @example const controller: Character = physics.addCharacter();
  */
 export class Character {
-    /** Position of the feet in metres after the last `move`. */
+    private readonly inverse = new Matrix4();
+    /** World position of the feet in metres. */
     readonly position: Vec3;
-    /** State after the last `move`. */
+    /** State after the last move or teleport. */
     state: CharacterState;
 
     /** @internal */
     constructor(readonly world: Physics, readonly id: number, position: Vec3, public object: Object3D | undefined) {
         this.position = position;
-        this.state = { position, velocity: [0, 0, 0], onGround: false, slipping: false, groundNormal: [0, 1, 0], groundBody: 0 };
+        this.state = { position: [...position], velocity: [0, 0, 0], onGround: false, slipping: false, groundNormal: [0, 1, 0], groundBody: 0 };
     }
 
     /**
@@ -126,23 +146,24 @@ export class Character {
      * `input.velocity` is the wanted horizontal velocity in m/s; `input.jumpSpeed` makes it jump when it stands on ground.
      */
     move(input: CharacterInput, dt: number = time.fixedDelta): CharacterState {
-        const s = native.physicsUpdateCharacter(this.id, input, dt);
+        const inverse = feetTransform(this.object, this.inverse);
+        return this.publish(native.physicsUpdateCharacter(this.id, input, dt), inverse);
+    }
+
+    private publish(s: CharacterState, inverse?: Matrix4): CharacterState {
         this.state = s;
         const p = s.position as Vec3;
         this.position[0] = p[0];
         this.position[1] = p[1];
         this.position[2] = p[2];
-        if (this.object) this.object.position.set(p[0], p[1], p[2]);
+        placeFeet(this.object, this.position, inverse);
         return s;
     }
 
     /** Teleports the character (feet position, metres) and clears its velocity. */
     teleport(position: Vec3): void {
-        native.physicsTeleportCharacter(this.id, position);
-        this.position[0] = position[0];
-        this.position[1] = position[1];
-        this.position[2] = position[2];
-        if (this.object) this.object.position.set(position[0], position[1], position[2]);
+        const inverse = feetTransform(this.object, this.inverse);
+        this.publish(native.physicsTeleportCharacter(this.id, position), inverse);
     }
 
     /** Removes the character from the world. */
@@ -224,11 +245,17 @@ export class Physics {
         this.bodies.delete(body.id);
     }
 
-    /** Creates a character controller. */
+    /** Creates a capsule in world metres. An optional linked object supplies its initial world position
+     * unless position is explicit. The capsule drives the object origin, preserving local rotation and scale. */
     addCharacter(options: CharacterDesc & { object?: Object3D } = {}): Character {
         const { object, ...desc } = options;
-        if (object && !options.position) desc.position = [object.position.x, object.position.y, object.position.z];
+        const inverse = object && feetTransform(object, new Matrix4());
+        if (object && !options.position) {
+            const p = object.getWorldPosition();
+            desc.position = [p.x, p.y, p.z];
+        }
         const id = native.physicsCreateCharacter(desc);
+        if (options.position) placeFeet(object, options.position as Vec3, inverse);
         return new Character(this, id, [...(desc.position ?? [0, 0, 0])] as Vec3, object);
     }
 

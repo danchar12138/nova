@@ -1171,7 +1171,7 @@ export interface Native {
    * Teleports a character (feet position, metres) and clears its velocity.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  physicsTeleportCharacter(id: number, position: [number, number, number]): void;
+  physicsTeleportCharacter(id: number, position: [number, number, number]): CharacterState;
   /**
    * Wireframe lines of the bodies within `radius` metres of `center`, and of all constraints.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.

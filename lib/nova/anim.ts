@@ -43,7 +43,12 @@ export class Skeleton {
     }
     /** Index of the node called `name`; throws when there is none. */
     nodeIndex(name: string | number): number {
-        if (typeof name === "number") return name;
+        if (typeof name === "number") {
+            if (!Number.isInteger(name) || name < 0 || name >= this.rest.length / 10) {
+                throw new RangeError(`invalid skeleton node index ${name}`);
+            }
+            return name;
+        }
         const i = this.index.get(name);
         if (i === undefined) throw new Error(`skeleton has no node '${name}'. Nodes: ${this.names.slice(0, 20).join(", ")}${this.names.length > 20 ? ", ..." : ""}`);
         return i;
@@ -165,6 +170,7 @@ interface LayerState {
     name: string;
     clip: AnimationClip;
     time: number;
+    timeError: number;
     speed: number;
     loop: boolean;
     weight: number;
@@ -187,7 +193,7 @@ export class Animator {
     private readonly skinCache = new Map<number, { frame: number; data: Float32Array }>();
     private frame = 0;
     private disposed = false;
-    /** Called with the clip name when a non-looping clip reaches its end. */
+    /** Called after evaluating the terminal pose of a non-looping clip, including reverse arrival at zero. */
     onFinished: ((clip: string) => void) | null = null;
     /** Playback speed of the whole animator (default 1). */
     speed = 1;
@@ -237,7 +243,7 @@ export class Animator {
             if (fade <= 0) l.weight = 0;
         }
         this.layers.push({
-            name: c.name, clip: c, time: options.time ?? 0, speed: options.speed ?? 1, loop: options.loop ?? true,
+            name: c.name, clip: c, time: options.time ?? 0, timeError: 0, speed: options.speed ?? 1, loop: options.loop ?? true,
             weight: fade > 0 ? 0 : 1, targetWeight: 1, fadeRate: fade > 0 ? 1 / fade : Infinity, mode: "blend", maskRoot: -1, base: true, finished: false,
         });
         this.prune();
@@ -262,7 +268,7 @@ export class Animator {
         if (existing) this.layers.splice(this.layers.indexOf(existing), 1);
         const fade = options.fade ?? 0;
         this.layers.push({
-            name, clip: c, time: options.time ?? 0, speed: options.speed ?? 1, loop: options.loop ?? true, weight: fade > 0 ? 0 : weight, targetWeight: weight,
+            name, clip: c, time: options.time ?? 0, timeError: 0, speed: options.speed ?? 1, loop: options.loop ?? true, weight: fade > 0 ? 0 : weight, targetWeight: weight,
             fadeRate: fade > 0 ? 1 / fade : Infinity, mode, maskRoot, base: false, finished: false,
         });
         return this;
@@ -322,20 +328,34 @@ export class Animator {
         for (const l of this.layers) {
             if (!l.finished) {
                 const previous = l.time;
-                l.time += step * l.speed;
+                // Compensated addition keeps repeated fixed steps aligned with clip markers.
+                const delta = step * l.speed;
+                const increment = delta - l.timeError;
+                l.time = previous + increment;
+                l.timeError = (l.time - previous) - increment;
                 const d = l.clip.duration;
                 if (d > 0) {
+                    // An exact loop boundary starts a fresh sum, including backwards steps to zero.
+                    const boundary = Math.round(l.time / d) * d;
+                    if (delta !== 0 && Math.abs(l.time - boundary) <= 4 * Number.EPSILON * Math.max(d, Math.abs(l.time))) {
+                        l.time = boundary;
+                        l.timeError = 0;
+                    }
                     if (l.targetWeight > 0) for (const marker of this.markers) {
                         if (marker.clip !== l.clip) continue;
                         const t = marker.time, end = l.time;
                         // Include the arriving boundary, not the departing one, even when a step spans multiple loops.
-                        const count = !l.loop ? Number(end >= t) - Number(previous >= t) : end >= previous
-                            ? Math.floor((end - t) / d) - Math.floor((previous - t) / d)
-                            : Math.ceil((end - t) / d) - Math.ceil((previous - t) / d);
+                        const count = end >= previous
+                            ? l.loop ? Math.floor((end - t) / d) - Math.floor((previous - t) / d) : Number(previous < t && t <= end)
+                            : l.loop ? Math.ceil((end - t) / d) - Math.ceil((previous - t) / d) : -Number(end <= t && t < previous);
                         if (count) events.push(() => marker.notify(count));
                     }
                     if (l.loop) { l.time %= d; if (l.time < 0) l.time += d; }
-                    else if (l.time >= d) { l.time = d; l.finished = true; this.onFinished?.(l.name); }
+                    else if ((delta >= 0 && l.time >= d) || (delta < 0 && l.time <= 0)) {
+                        l.time = delta < 0 ? 0 : d;
+                        l.finished = true;
+                        events.push(() => this.onFinished?.(l.name));
+                    }
                 }
             }
             if (l.weight !== l.targetWeight) {

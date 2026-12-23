@@ -145,7 +145,7 @@ Result<physics::CharacterState> physicsUpdateCharacter(uint32_t id, const physic
     return g_world->updateCharacter(id, input, static_cast<float>(dt));
 }
 
-Result<void> physicsTeleportCharacter(uint32_t id, const std::array<float, 3>& position) {
+Result<physics::CharacterState> physicsTeleportCharacter(uint32_t id, const std::array<float, 3>& position) {
     NOVA_NEED_WORLD();
     return g_world->teleportCharacter(id, position);
 }

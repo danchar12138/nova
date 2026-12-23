@@ -2,6 +2,8 @@
 
 Jolt Physics 5.7.0 的封装。一个进程一个世界，只在游戏线程使用；脚本通过 `engine/script/api/physics_api.h` 的绑定访问。
 
+`Physics.addCharacter({object})` 默认从节点世界位置读取脚底，显式 `position` 会立即同步。胶囊尺寸、移动速度和传送位置使用世界空间的米和秒。`move` 和 `teleport` 把结果转换回节点父空间，保留局部朝向与缩放。父变换须可逆，节点启用 `matrixAutoUpdate`。修改父节点后在本步移动时同步。传送会刷新接触和 `state`。普通刚体的 `object` 绑定仍要求父变换为单位矩阵。
+
 ## 用法
 
 ```ts

@@ -119,7 +119,7 @@ Result<physics::CharacterState> physicsUpdateCharacter(uint32_t id, const physic
 
 // @fn
 /// Teleports a character (feet position, metres) and clears its velocity.
-Result<void> physicsTeleportCharacter(uint32_t id, const std::array<float, 3>& position);
+Result<physics::CharacterState> physicsTeleportCharacter(uint32_t id, const std::array<float, 3>& position);
 
 // @fn
 /// Wireframe lines of the bodies within `radius` metres of `center`, and of all constraints.

@@ -1,4 +1,4 @@
-import { AnimationClip, Animator, Group, Matrix4, Physics, Skeleton, Vector3 } from "nova";
+import { AnimationClip, Animator, AudioSystem, Group, Matrix4, Physics, Skeleton, Vector3 } from "nova";
 import { describe, expect, it } from "nova/test";
 
 describe("motion queries", () => {
@@ -46,5 +46,107 @@ describe("motion queries", () => {
             expect(Math.abs(camera.position[2] - 1.78)).toBeLessThan(0.001);
             expect(p.limitCamera([0, 0, 0], [0, 0, 4], 0.1, { ignore: wall }).hit).toBeNull();
         } finally { p.dispose(); }
+    });
+});
+
+describe("world space constraints", () => {
+    it("keeps linked feet and the collision capsule together through a transformed parent", () => {
+        const p = new Physics({ autoStep: false });
+        try {
+            p.addBody({ shape: "box", motion: "static", position: [0, -0.5, 0], halfExtents: [10, 0.5, 10] });
+            p.addBody({ shape: "box", motion: "static", position: [3, 1, -2], halfExtents: [1, 1, 0.02] });
+            const parent = new Group(), feet = new Group();
+            parent.position.x = 1;
+            parent.scale.set(3, 1, 2);
+            parent.rotation.y = Math.PI / 2;
+            parent.add(feet);
+            feet.position.z = 1;
+            const controller = p.addCharacter({ object: feet, radius: 0.35 });
+            expect(controller.position[0]).toBeCloseTo(3, 5);
+            for (let i = 0; i < 60; ++i) {
+                if (i === 10) parent.rotation.y += 0.7;
+                controller.move({ velocity: [0, 0, -6] }, 1 / 60);
+                p.step(1 / 60);
+                const world = feet.getWorldPosition();
+                expect(world.x).toBeCloseTo(controller.position[0], 5);
+                expect(world.z).toBeCloseTo(controller.position[2], 5);
+            }
+            expect(Math.abs(controller.position[2] + 1.63)).toBeLessThan(0.06);
+            controller.teleport([4, 3, 2]);
+            expect(feet.getWorldPosition().distanceTo(new Vector3(4, 3, 2))).toBeLessThan(0.00001);
+        } finally { p.dispose(); }
+    });
+    it("publishes a fresh pose and velocity at teleport without changing earlier snapshots", () => {
+        const p = new Physics({ autoStep: false });
+        try {
+            const feet = new Group();
+            const controller = p.addCharacter({ object: feet, position: [1, 2, 3] });
+            const before = controller.move({ velocity: [3, 0, 0] }, 1 / 60);
+            controller.teleport([7, 4, 2]);
+            expect(controller.state.position).toEqual([7, 4, 2]);
+            expect(controller.state.velocity).toEqual([0, 0, 0]);
+            expect(before.position![0]! < 2).toBe(true);
+        } finally { p.dispose(); }
+    });
+    it("synchronizes an explicit spawn immediately and rejects singular parent transforms before moving", () => {
+        const p = new Physics({ autoStep: false });
+        try {
+            const parent = new Group(), feet = new Group();
+            parent.add(feet);
+            const controller = p.addCharacter({ object: feet, position: [1, 2, 3] });
+            expect(feet.position.x).toBe(1);
+            parent.scale.x = 0;
+            expect(() => controller.teleport([4, 5, 6])).toThrow("invertible");
+            expect(controller.position).toEqual([1, 2, 3]);
+        } finally { p.dispose(); }
+    });
+    it("rejects out-of-range and fractional node indices before reading a bone transform", () => {
+        const rig = new Skeleton(["n"], [-1], [0, 0, 0, 0, 0, 0, 1, 1, 1, 1]);
+        const animator = new Animator(rig, []);
+        try {
+            for (const index of [-1, 1, NaN, 0.5]) {
+                expect(() => animator.socketPosition(index, new Matrix4())).toThrow("node");
+            }
+        } finally { animator.dispose(); rig.dispose(); }
+    });
+});
+
+describe("clip timing", () => {
+    it("mixes the marker on its exact 60 Hz block across repeated loops", () => {
+        const rig = new Skeleton(["n"], [-1], [0, 0, 0, 0, 0, 0, 1, 1, 1, 1]);
+        const clip = new AnimationClip(rig, "c", 1, [{ node: 0, path: "translation", times: [0, 1], values: [0, 0, 0, 4, 0, 0] }]);
+        const animator = new Animator(rig, [clip]);
+        const audio = new AudioSystem({ device: false });
+        const tone = audio.createTone(440, 0.005);
+        try {
+            const sounding: number[] = [];
+            animator.onMarker("c", 0.5, () => audio.play(tone));
+            animator.play("c");
+            for (let frame = 1; frame <= 180; ++frame) {
+                animator.update(1 / 60);
+                if (audio.render(800).some(x => x !== 0)) sounding.push(frame);
+            }
+            expect(sounding).toEqual([30, 90, 150]);
+        } finally { animator.dispose(); rig.dispose(); }
+    });
+    it("fires non-looping reverse arrivals once and publishes the endpoint before callbacks", () => {
+        const rig = new Skeleton(["n"], [-1], [0, 0, 0, 0, 0, 0, 1, 1, 1, 1]);
+        const clip = new AnimationClip(rig, "c", 1, [{ node: 0, path: "translation", times: [0, 1], values: [0, 0, 0, 4, 0, 0] }]);
+        const animator = new Animator(rig, [clip]);
+        try {
+            const events: number[] = [];
+            animator.onMarker("c", 0.5, n => events.push(n));
+            animator.onFinished = () => events.push(animator.bonePosition(0).x);
+            animator.play("c", { loop: false, time: 1, speed: -1 });
+            animator.update(0.5);
+            expect(events).toEqual([-1]);
+            animator.update(0.6);
+            animator.update(0.1);
+            expect(events).toEqual([-1, 0]);
+            expect(animator.progress).toBe(0);
+            animator.play("c", { loop: false, restart: true, fade: 0 });
+            animator.update(1);
+            expect(events).toEqual([-1, 0, 1, 4]);
+        } finally { animator.dispose(); rig.dispose(); }
     });
 });

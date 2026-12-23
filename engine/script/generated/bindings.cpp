@@ -3550,6 +3550,7 @@ void fn_physicsTeleportCharacter(const v8::FunctionCallbackInfo<v8::Value>& args
         throwResultError(c, r.error());
         return;
     }
+    args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
 void fn_physicsDebugLines(const v8::FunctionCallbackInfo<v8::Value>& args) {

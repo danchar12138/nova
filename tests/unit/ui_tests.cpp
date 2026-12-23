@@ -33,3 +33,27 @@ TEST_CASE("UI preserves project layout without injecting style or requesting fon
     CHECK(authoredB.y >= authoredA.y + authoredA.height);
     CHECK(reads == 0);
 }
+
+TEST_CASE("UI layout queries keep dp and pixel dimensions distinct after resizing") {
+    ui::Ui context({160, 80, 1.0f}, [](const std::string&) -> Result<std::vector<uint8_t>> {
+        return makeError(err::UI_1, "no external inputs");
+    });
+    auto doc = context.loadDocument(
+        R"(<rml><head></head><body><div id="a" style="display:block;width:40dp;height:12dp;"></div><div id="b" style="display:block;width:40px;height:12px;"></div></body></rml>)",
+        false);
+    REQUIRE(doc.ok());
+    for (const float ratio : {1.0f, 2.0f, 1.5f, 1.0f}) {
+        context.resize({320, 160, ratio});
+        context.update(0);
+        const auto a = context.box(doc.value(), "a");
+        const auto b = context.box(doc.value(), "b");
+        REQUIRE(a.found);
+        REQUIRE(b.found);
+        CHECK(a.width == doctest::Approx(40));
+        CHECK(a.height == doctest::Approx(12));
+        CHECK(b.width * ratio == doctest::Approx(40));
+        CHECK(b.height * ratio == doctest::Approx(12));
+        CHECK(b.y == doctest::Approx(a.y + a.height));
+        CHECK_FALSE(context.box(doc.value(), "missing").found);
+    }
+}

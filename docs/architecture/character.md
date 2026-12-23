@@ -6,4 +6,6 @@
 - `Cloth` 由项目提供约束和材质。`Hair` 需要 `strands` 折线、`guideCount`、`radius` 与 `material`，可传碰撞投影 `project`。求解和 LOD 只作用于输入，不生成头皮或发型。
 - `SkinMaterial` 需要基础色与次表面色，`HairMaterial` 需要基础色，`EyeMaterial` 需要贴图和虹膜深度、半径。单位与限制见 [API](../api/index.md)。
 
+`Animator.onMarker` 在本次姿态求值后通知，到达标记时计入，离开时不重复计入。倒放返回负穿越次数。非循环片段倒放需指定起始 `time`，抵达零时结束。`onFinished` 可读取结束姿态。一个更新跨过多次标记时计数合并，未提供帧内采样调度。
+
 技术测试分别检查权重、绕序、克隆、约束及 GPU 顶点与法线。带动作的项目还要比较连续帧中的运动方向、接触点偏差和事件时刻；数值测试不能替代观看。
