@@ -2,6 +2,8 @@
 
 > 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from "nova"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。下表只列声明所在的文件和 JSDoc 的第一句。参数、单位与限制见对应源码。 共 552 个有名顶层导出声明，重载合并、多变量逐个计数。成员方法见类定义，重导出与别名见各模块源码。本索引不声称导出均可从根模块导入。
 
+`nova api Physics.addCharacter` / `nova api NavMesh.build` 按需返回签名、完整 JSDoc 与来源行。查询范围为 `nova` 根导出，其他模块仍可从下表定位。导入别名从实际 tsconfig 读取。
+
 ## `nova/anim`
 
 声明位于 `lib/nova/anim.ts`。

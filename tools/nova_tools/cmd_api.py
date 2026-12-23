@@ -29,9 +29,12 @@ def main(args):
         print("usage: nova api <symbol | Class.member | search words>\nExact symbols return signature, source and full JSDoc. Other text returns up to 20 matches.")
         return 0 if rest else summary("api", "usage-error", EXIT_USAGE)
     query = " ".join(rest).strip()
+    if not query:
+        print("usage: nova api <symbol | Class.member | search words>")
+        return summary("api", "usage-error", EXIT_USAGE)
     try:
         result = lookup(query)
         return summary("api", "ok" if result["matches"] else "no-match", 0,
-                       query=query, mode=result["mode"], matches=result["matches"])
+                       **result)
     except (OSError, ValueError, KeyError, json.JSONDecodeError, subprocess.SubprocessError) as exc:
         return summary("api", "error", EXIT_ERROR, message=str(exc))

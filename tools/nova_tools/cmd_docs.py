@@ -51,6 +51,8 @@ def render_api_index(root=REPO):
     out = ["# API 索引（`lib/nova`）", "",
            "> 由 `nova docs` 生成，请勿手工修改。`import { 名字 } from \"nova\"`；每一项的完整说明（含单位和示例）是源码里的 JSDoc，类型来自同一份源码。"
            "下表只列声明所在的文件和 JSDoc 的第一句。参数、单位与限制见对应源码。", ""]
+    out += ["`nova api Physics.addCharacter` / `nova api NavMesh.build` \u6309\u9700\u8fd4\u56de\u7b7e\u540d\u3001\u5b8c\u6574 JSDoc \u4e0e\u6765\u6e90\u884c\u3002"
+            "\u67e5\u8be2\u8303\u56f4\u4e3a `nova` \u6839\u5bfc\u51fa\uff0c\u5176\u4ed6\u6a21\u5757\u4ecd\u53ef\u4ece\u4e0b\u8868\u5b9a\u4f4d\u3002\u5bfc\u5165\u522b\u540d\u4ece\u5b9e\u9645 tsconfig \u8bfb\u53d6\u3002", ""]
     count = 0
     paths = [p for p in lib.rglob("*.ts") if not p.name.endswith(".d.ts")]
     inventory = exported_declarations(paths)
