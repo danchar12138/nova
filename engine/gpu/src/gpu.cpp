@@ -1394,8 +1394,12 @@ static void setParams(nvrhi::ICommandList* cmd, const void* data, size_t size) {
     cmd->setPushConstants(words, kMaxParamBytes);
 }
 
-void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* sdrTarget, nvrhi::ITexture* hdrTarget) {
+void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* sdrTarget,
+                  nvrhi::ITexture* hdrTarget, FrameActivity* activity) {
     Impl& d = *impl_;
+    FrameActivity local{};
+    auto& recorded = activity ? *activity : local;
+    recorded = {};
     if (frame.list.empty()) return;
     nvrhi::IDevice* dev = d.device;
 
@@ -1467,6 +1471,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
         } else if constexpr (std::is_same_v<T, CmdClearTexture>) {
             if (nvrhi::ITexture* t = textureOf(c.texture)) {
                 const nvrhi::FormatInfo& info = nvrhi::getFormatInfo(t->getDesc().format);
+                ++recorded.textureClears;
                 if (info.hasDepth) {
                     cmd->clearDepthStencilTexture(t, nvrhi::AllSubresources, true, c.depth, false, 0);
                 } else if (info.kind == nvrhi::FormatKind::Integer) {
@@ -1501,6 +1506,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             } else {
                 cmd->dispatch(c.x, c.y, c.z);
             }
+            ++recorded.dispatches;
         } else if constexpr (std::is_same_v<T, CmdDraw>) {
             nvrhi::GraphicsPipelineHandle gp;
             nvrhi::MeshletPipelineHandle mp;
@@ -1580,6 +1586,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                     cmd->dispatchMesh(c.groupsX, c.groupsY, c.groupsZ);
                 }
             }
+            ++recorded.draws;
         } else if constexpr (std::is_same_v<T, CmdBuildAccel>) {
             auto a = accelOf(c.as);
             if (!a) {
@@ -1702,11 +1709,13 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 call.textures.push_back(texture);
             }
             it->second(call);
+            ++recorded.nativeCalls;
             // The handler recorded raw D3D12 commands behind NVRHI's back: its cached state is no longer valid.
             cmd->clearState();
         } else if constexpr (std::is_same_v<T, CmdPresent>) {
             nvrhi::ITexture* src = textureOf(c.texture);
             if (!src) {
+                ++recorded.rejectedBlits;
                 missing("present", c.texture);
                 return;
             }
@@ -1714,6 +1723,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             nvrhi::ITexture* colorTarget = toHdr ? hdrTarget : sdrTarget;
             if (!colorTarget) {
                 std::lock_guard lock(d.mutex);
+                ++recorded.rejectedBlits;
                 ++d.presentation.skippedNoTarget;
                 return;
             }
@@ -1728,6 +1738,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             }
             if (srvIndex == kInvalidIndex) {
                 d.commandErrors.fetch_add(1, std::memory_order_relaxed);
+                ++recorded.rejectedBlits;
                 log::warn(err::GPU_7, "gpu", "frame {}: present(texture) needs the Sampled usage bit, command skipped", frame.frame);
                 return;
             }
@@ -1749,6 +1760,10 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             nvrhi::DrawArguments args;
             args.vertexCount = 3;
             cmd->draw(args);
+            if (toHdr)
+                ++recorded.hdrBlits;
+            else
+                ++recorded.sdrBlits;
             const auto& source = src->getDesc();
             std::lock_guard lock(d.mutex);
             auto& blit = toHdr ? d.presentation.hdr : d.presentation.sdr;

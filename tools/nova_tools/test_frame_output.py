@@ -1,0 +1,79 @@
+"""Exercise actual headless submissions without inferring visibility from image brightness."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import json
+import unittest
+
+from .common import REPO
+from .engine_run import run_engine
+
+
+@unittest.skipUnless((REPO / 'build/dev/bin/nova.exe').is_file()
+                     and (REPO / 'third_party/_downloads/esbuild/package/esbuild.exe').is_file(),
+                     'build Nova and fetch esbuild first')
+class FrameOutputTests(unittest.TestCase):
+    def capture(self, source, frames=1):
+        with TemporaryDirectory(prefix='nova-frame-') as directory:
+            project = Path(directory)
+            (project / 'src').mkdir()
+            (project / 'nova.json').write_text('{"name":"output","entry":"src/main.ts"}', encoding='utf-8')
+            (project / 'tsconfig.json').write_text(json.dumps({
+                'extends': (REPO / 'lib/tsconfig.base.json').as_posix(), 'include': ['src']}), encoding='utf-8')
+            (project / 'src/main.ts').write_text(
+                'import { Renderer, Scene, PerspectiveCamera, RenderGraph, TextureUsage, createTexture, onFrame } from "nova"; '
+                + source, encoding='utf-8')
+            rc, result, err = run_engine(project, ['headless=1', 'hot=0', 'ctl=0', 'res=64x64', 'validation=0',
+                                                    f'frames={frames}', f'shots={frames}:{frames}:1'])
+            self.assertEqual(rc, 0, err[-900:])
+            from PIL import Image
+            with Image.open(project / '.nova/shots/contact-0001.png') as shot:
+                pixel = shot.convert('RGB').getpixel((32, 32))
+            return result['display'], pixel
+
+    def test_clear_and_offscreen_do_not_claim_output(self):
+        display, _ = self.capture('onFrame(() => {});')
+        trace = display['output']
+        self.assertEqual(trace['engine_clear_frames'], 1)
+        self.assertEqual(trace['work_without_blit_frames'], 0)
+        self.assertIsNone(trace['first_blit'])
+        self.assertEqual(trace['last']['dispatches'], 0)
+        display, _ = self.capture(self.scene(False))
+        trace = display['output']
+        self.assertEqual(trace['work_without_blit_frames'], 1)
+        self.assertGreater(trace['last']['dispatches'], 0)
+        self.assertIsNone(trace['first_blit'])
+
+    @staticmethod
+    def scene(present):
+        return ('const scene = new Scene(), camera = new PerspectiveCamera(45,1,0.01,10); '
+                'const renderer = new Renderer({width:64,height:64,upscaler:"off",present:'
+                + json.dumps(present) + '}); onFrame(() => renderer.render(scene,camera));')
+
+    def test_renderer_submission_is_not_display_confirmation(self):
+        display, _ = self.capture(self.scene(True))
+        trace = display['output']
+        self.assertEqual(trace['first_blit']['frame'], 1)
+        self.assertGreater(trace['first_blit']['elapsed_ms'], 0)
+        self.assertEqual(trace['last']['sdr_blits'], 1)
+        self.assertGreater(trace['last']['dispatches'], 0)
+        self.assertIsNone(trace['first_swapchain_blit'])
+        self.assertEqual(trace['swapchain'], 'none')
+
+    def test_delayed_project_color_and_black_are_counted_by_frame(self):
+        for color, expected in [('1,0,0,1', (255, 0, 0)), ('0,0,0,1', (0, 0, 0))]:
+            with self.subTest(color=color):
+                display, pixel = self.capture(
+                    'const t=createTexture({width:64,height:64,format:"rgba8unorm",'
+                    'usage:TextureUsage.Storage|TextureUsage.Sampled}); '
+                    'const graph=new RenderGraph().present(t); let n=0; '
+                    'onFrame(()=>{if(++n===3){t.clear([' + color + ']);graph.execute();graph.execute();}});', 3)
+                self.assertEqual(pixel, expected)
+                trace = display['output']
+                self.assertEqual(trace['first_blit']['frame'], 3)
+                self.assertEqual(trace['blit_frames'], 1)
+                self.assertEqual(trace['engine_clear_frames'], 3)
+                self.assertEqual(trace['last']['frame'], 3)
+                self.assertEqual(trace['last']['sdr_blits'], 2)
+                self.assertEqual(trace['last']['texture_clears'], 1)
+                self.assertEqual(trace['last']['draws'], 0)
+                self.assertEqual(display['present']['sdr']['blits'], 2)

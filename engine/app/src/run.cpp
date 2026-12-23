@@ -505,6 +505,16 @@ int runProject(const std::vector<std::string>& args) {
     std::mutex statsMutex;
     uint64_t framesRendered = 0;
     double firstFrameMs = 0.0;
+    // Published only after render() succeeds. No readback, GPU wait or pixel heuristic.
+    const bool hasSwapChain = swapChain != nullptr;
+    const bool showsHdr = hasSwapChain && swapChain->hdr();
+    struct Milestone {
+        uint64_t frame = 0;
+        double elapsedMs = 0;
+    };
+    Milestone firstBlit, firstSwapChainBlit;
+    gpu::Gpu::FrameActivity lastActivity{};
+    uint64_t lastPacket = 0, blitFrames = 0, workWithoutBlit = 0, rejectedBlits = 0;
     double lastGpuMs = 0.0, lastRenderCpuMs = 0.0, lastScriptMs = 0.0;
     // Frame rate bookkeeping after warm-up: rendered frames, frames the display showed (frame generation), and the wall time between.
     uint64_t rateStartNs = 0, rateLastNs = 0, rateFrames = 0, rateShown = 0;
@@ -546,6 +556,23 @@ int runProject(const std::vector<std::string>& args) {
                 continue;
             }
             ++framesRendered;
+            lastActivity = stats.activity;
+            lastPacket = packet.frame;
+            rejectedBlits += lastActivity.rejectedBlits;
+            if (lastActivity.sdrBlits || lastActivity.hdrBlits) {
+                ++blitFrames;
+                const bool copied = hasSwapChain && (showsHdr ? lastActivity.hdrBlits : lastActivity.sdrBlits);
+                if (!firstBlit.frame || (copied && !firstSwapChainBlit.frame)) {
+                    const Milestone milestone{packet.frame, millisecondsSinceStart()};
+                    if (!firstBlit.frame)
+                        firstBlit = milestone;
+                    if (copied)
+                        firstSwapChainBlit = milestone;
+                }
+            } else if (lastActivity.draws || lastActivity.dispatches || lastActivity.textureClears ||
+                       lastActivity.nativeCalls) {
+                ++workWithoutBlit;
+            }
             if (framesRendered == 1) {
                 device->waitIdle();
                 firstFrameMs = millisecondsSinceStart();
@@ -617,6 +644,34 @@ int runProject(const std::vector<std::string>& args) {
         }
         nlohmann::json j = {{"render_fps", renderFps}, {"display_fps", displayFps}, {"upscaler", upscaling->effective()}};
         j["upscaler_scope"] = "configuration-only";
+        {
+            std::lock_guard lock(statsMutex);
+            auto describeMilestone = [](const Milestone& point) -> nlohmann::json {
+                if (!point.frame)
+                    return nullptr;
+                return {{"frame", point.frame}, {"elapsed_ms", point.elapsedMs}};
+            };
+            const auto& activity = lastActivity;
+            j["output"] = {{"scope", "successful-render-packets-not-display-confirmation"},
+                           {"swapchain", hasSwapChain ? (showsHdr ? "hdr" : "sdr") : "none"},
+                           {"engine_clear_frames", framesRendered},
+                           {"blit_frames", blitFrames},
+                           {"work_without_blit_frames", workWithoutBlit},
+                           {"rejected_blits", rejectedBlits},
+                           {"first_blit", describeMilestone(firstBlit)},
+                           {"first_swapchain_blit", describeMilestone(firstSwapChainBlit)},
+                           {"last", nullptr}};
+            if (lastPacket) {
+                j["output"]["last"] = {{"frame", lastPacket},
+                                       {"draws", activity.draws},
+                                       {"dispatches", activity.dispatches},
+                                       {"texture_clears", activity.textureClears},
+                                       {"native_calls", activity.nativeCalls},
+                                       {"sdr_blits", activity.sdrBlits},
+                                       {"hdr_blits", activity.hdrBlits},
+                                       {"rejected_blits", activity.rejectedBlits}};
+            }
+        }
         if (gpuLayer) {
             const auto stats = gpuLayer->presentation();
             auto describe = [](const gpu::Gpu::Presentation::Blit& b) -> nlohmann::json {

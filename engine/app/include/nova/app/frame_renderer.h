@@ -32,6 +32,7 @@ struct FramePacket {
 };
 
 struct FrameStats {
+    gpu::Gpu::FrameActivity activity{};
     double cpuMs = 0.0;                       // render-thread time to record and submit the frame
     uint64_t shotTag = 0;                     // set when this frame wrote screenshot files (then `shots` lists them)
     double gpuMs = -1.0;                      // GPU time of an earlier frame (timer queries lag), -1 if not ready

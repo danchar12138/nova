@@ -344,8 +344,14 @@ public:
     void reloadAllShaders();
 
     // ---- render thread -----------------------------------------------------------------------------------------
+    /// Commands actually recorded for one packet, excluding the engine clear and the blit triangle itself.
+    struct FrameActivity {
+        uint64_t draws = 0, dispatches = 0, textureClears = 0, nativeCalls = 0;
+        uint64_t sdrBlits = 0, hdrBlits = 0, rejectedBlits = 0;
+    };
     /// Records every command of the frame into `cmd` (which is open). `colorTarget` receives CmdPresent of 8-bit textures, `hdrTarget` (rgba16f, optional) that of rgba16float textures.
-    void execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* colorTarget, nvrhi::ITexture* hdrTarget = nullptr);
+    void execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::ITexture* colorTarget,
+                 nvrhi::ITexture* hdrTarget = nullptr, FrameActivity* activity = nullptr);
     /// Per-pass GPU timing: call beginFramePasses once per frame before the first passBegin; passBegin ends the
     /// previous pass and starts timing `name`; passEnd ends the last one. execute() also starts a pass per CmdPassBegin.
     /// Exhaustion invalidates the full frame's pass timings and logs a warning, without changing GPU commands.

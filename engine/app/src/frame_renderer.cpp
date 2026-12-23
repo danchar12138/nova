@@ -132,7 +132,7 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
             cmd->clearTextureFloat(hdrColor_, nvrhi::AllSubresources, clear);
         }
         if (desc_.gpu && packet.commands) {
-            desc_.gpu->execute(*packet.commands, cmd, color_, hdrColor_);
+            desc_.gpu->execute(*packet.commands, cmd, color_, hdrColor_, stats ? &stats->activity : nullptr);
         }
     }
     if (!hold && desc_.gpu) desc_.gpu->passBegin(cmd, "engine: copy to swap chain");
