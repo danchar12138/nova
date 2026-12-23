@@ -37,6 +37,64 @@ class RecordAudio(unittest.TestCase):
         self.assertIn('nova_mp4.exe', json.loads(out.getvalue())['message'])
         self.assertEqual(video.read_bytes(), b'previous')
 
+    def test_encode_failure_keeps_previous_and_reports_separate_retry_frames(self):
+        old = self.root / '.nova/record'
+        old.mkdir(parents=True)
+        names = ('video.mp4', 'frame-0001.png', 'frame-0002.png', 'mix.wav', 'mix.json', 'review.html', 'contact.png', 'notes.bin')
+        for name in names:
+            (old / name).write_bytes(b'previous')
+
+        def run(project, args):
+            shots = project / '.nova/shots'
+            shots.mkdir(exist_ok=True)
+            (shots / 'contact-0001.png').write_bytes(b'new frame')
+            return 0, dict(sim_frames=1), ''
+
+        def encode(folder, fps, audio_path=None):
+            target = folder / 'video.mp4'
+            target.write_bytes(b'partial' if fail else b'new video')
+            return ('', 'encoder failed', None) if fail else (str(target), '', None)
+
+        with patch.object(record, 'exe_path', return_value=self.root), patch.object(record, 'run_engine', run), \
+                patch.object(record, 'encode_mp4', side_effect=encode):
+            fail = True
+            with redirect_stdout(StringIO()) as out:
+                self.assertNotEqual(record.record([str(self.root), 'frames=1']), 0)
+            for name in names:
+                self.assertEqual((old / name).read_bytes(), b'previous')
+            failed = Path(json.loads(out.getvalue())['dir'])
+            self.assertNotEqual(failed, old)
+            self.assertEqual((failed / 'frame-0001.png').read_bytes(), b'new frame')
+            self.assertFalse((failed / 'video.mp4').exists())
+            fail = False
+            with redirect_stdout(StringIO()) as out:
+                self.assertEqual(record.record([str(self.root), 'frames=1']), 0)
+            self.assertEqual(Path(json.loads(out.getvalue())['dir']), old)
+            self.assertEqual((old / 'video.mp4').read_bytes(), b'new video')
+            self.assertEqual((old / 'frame-0001.png').read_bytes(), b'new frame')
+            self.assertEqual((old / 'notes.bin').read_bytes(), b'previous')
+            self.assertEqual({p.name for p in old.iterdir()}, {'video.mp4', 'frame-0001.png', 'notes.bin'})
+
+    def test_publish_error_rolls_back_managed_files(self):
+        old = self.root / 'record'
+        stage = self.root / 'stage'
+        old.mkdir()
+        stage.mkdir()
+        for name in ('frame-0001.png', 'video.mp4'):
+            (old / name).write_bytes(b'old')
+            (stage / name).write_bytes(b'new')
+        replace = Path.replace
+
+        def locked(path, target):
+            if path == stage / 'video.mp4':
+                raise PermissionError('video locked')
+            return replace(path, target)
+
+        with patch.object(Path, 'replace', locked), self.assertRaises(PermissionError):
+            record.publish_capture(stage, old)
+        for name in ('frame-0001.png', 'video.mp4'):
+            self.assertEqual((old / name).read_bytes(), b'old')
+
     def test_chunk_boundary_and_first_missed_event(self):
         (self.root / '60.f32').write_bytes(bytes(audio.BLOCK.size * 60))
         (self.root / '61.f32').write_bytes(audio.BLOCK.pack(*([0.5, -0.5] * 800)))

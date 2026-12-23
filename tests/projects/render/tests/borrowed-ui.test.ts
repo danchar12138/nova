@@ -101,23 +101,33 @@ it("UI > RmlUi and a project GPU layer composite over the same rendered scene", 
     try {
         const baseline = await image();
         expect(baseline[0]!).toBeLessThan(240);
-        ui.load('<rml><head><style>div{display:block;width:4dp;height:4dp;background-color:#fff;}</style></head><body><div id="marker"></div></body></rml>');
-        ui.update(0);
-        ui.draw();
-        expect(renderer.ui).toBe(null);
-        renderer.ui = ui.texture;
-        const rmlImage = await image();
-        renderer.ui = projectLayer;
-        ui.draw();
-        expect(renderer.ui).toBe(projectLayer);
-        const projectImage = await image();
-        let maxDifference = 0, maxError = 0;
-        for (let i = 0; i < baseline.length; i++) {
-            const expected = projectPixels[i] === 255 ? 255 : baseline[i]!;
-            maxError = Math.max(maxError, Math.abs(rmlImage[i]! - expected), Math.abs(projectImage[i]! - expected));
-            maxDifference = Math.max(maxDifference, Math.abs(rmlImage[i]! - projectImage[i]!));
+        const doc = ui.load('<rml><head><style>div{display:block;width:4dp;height:4dp;background-color:#fff;}</style></head><body><div id="marker"></div></body></rml>');
+        for (const opacity of [255, 128]) {
+            if (opacity === 128) {
+                await nextFrame();
+                doc.element("marker").style("background-color", "#ffffff80");
+                for (let i = 3; i < projectPixels.length; i += 4) if (projectPixels[i]) projectPixels[i] = opacity;
+                projectLayer.write(projectPixels);
+                renderer.ui = null;
+            }
+            ui.update(0);
+            ui.draw();
+            expect(renderer.ui).toBe(null);
+            renderer.ui = ui.texture;
+            const rmlImage = await image();
+            renderer.ui = projectLayer;
+            ui.draw();
+            expect(renderer.ui).toBe(projectLayer);
+            const projectImage = await image();
+            let maxDifference = 0, maxError = 0;
+            for (let i = 0; i < baseline.length; i++) {
+                const alpha = projectPixels[i - i % 4 + 3]! / 255;
+                const expected = i % 4 === 3 ? 255 : Math.round(255 * alpha + baseline[i]! * (1 - alpha));
+                maxError = Math.max(maxError, Math.abs(rmlImage[i]! - expected), Math.abs(projectImage[i]! - expected));
+                maxDifference = Math.max(maxDifference, Math.abs(rmlImage[i]! - projectImage[i]!));
+            }
+            expect(maxError).toBeLessThan(3);
+            expect(maxDifference).toBeLessThan(3);
         }
-        expect(maxError).toBeLessThan(3);
-        expect(maxDifference).toBeLessThan(3);
     } finally { ui.dispose(); renderer.dispose(); projectLayer.dispose(); }
 });

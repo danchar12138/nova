@@ -71,6 +71,34 @@ def record(rest, destination=None):
         return summary('record', 'error', EXIT_ERROR, message=str(exc))
 
 
+def publish_capture(stage, target):
+    """Replace only recorder-owned files. Keep backups outside auto-cleanup if rollback itself fails."""
+    if target.resolve() != target or stage.resolve() != stage:
+        raise ValueError('expected unlinked recording directories')
+    target.mkdir(parents=True, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(dir=target.parent, prefix='capture-backup-'))
+    previous, published = [], []
+    try:
+        for pattern in ('frame-*.png', 'contact.png', 'video.mp4', 'mix.wav', 'mix.json', 'review.html'):
+            for old in target.glob(pattern):
+                if not old.is_file() or old.is_symlink():
+                    raise ValueError(f'not a regular recording file: {old}')
+                previous.append(old.replace(backup / old.name))
+        # The MP4 is the last file to become visible.
+        for item in sorted(stage.iterdir(), key=lambda path: path.name == 'video.mp4'):
+            published.append(item.replace(target / item.name))
+    except BaseException:
+        for item in reversed(published):
+            item.replace(stage / item.name)
+        for saved in previous:
+            saved.replace(target / saved.name)
+        backup.rmdir()
+        raise
+    for saved in previous:
+        saved.unlink()
+    backup.rmdir()
+
+
 def capture(rest, destination):
     if not rest or '=' in rest[0]:
         raise ValueError('nova record PROJECT frames=N [fps=60] [audio=1] [audio-checks=FILE] [probe=START:END:STEP]')
@@ -137,23 +165,34 @@ def capture(rest, destination):
                 or any(p.name != f'contact-{i:04d}.png' for i, p in enumerate(frames_written, 1))):
             return summary('record', 'incomplete', EXIT_ERROR, expected=frames, frames=result.get('sim_frames'),
                            expected_images=len(selected), captured_frames=len(frames_written))
-        out.mkdir(parents=True, exist_ok=True)
-        for pattern in ('frame-*.png', 'contact.png', 'video.mp4', 'mix.wav', 'mix.json', 'review.html'):
-            for old in out.glob(pattern):
-                old.unlink()
+        stage = temp / 'media'
+        stage.mkdir()
         for i, p in zip(selected, frames_written):
-            shutil.copyfile(p, out / f'frame-{i:04d}.png')
+            shutil.copyfile(p, stage / f'frame-{i:04d}.png')
         contact = shots / 'contact.png'
         if contact.exists():
-            shutil.copyfile(contact, out / 'contact.png')
-        mix = record_audio.measure(temp, out, frames, checks, replay.get('results', []), selected) if audio else None
-    video = ''
-    verified_media = None
-    if not probe:
-        log('encoding video ...')
-        video, why, verified_media = encode_mp4(out, fps, out / 'mix.wav' if mix else None)
-        if video and mix and (not verified_media or verified_media.get('frames') != frames):
-            video, why = '', 'decoded MP4 frame count differs from recording'
+            shutil.copyfile(contact, stage / 'contact.png')
+        mix = record_audio.measure(temp, stage, frames, checks, replay.get('results', []), selected) if audio else None
+        video = ''
+        verified_media = None
+        if not probe:
+            log('encoding video ...')
+            try:
+                video, why, verified_media = encode_mp4(stage, fps, stage / 'mix.wav' if mix else None)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                video, why = '', str(exc)
+            if video and mix and (not verified_media or verified_media.get('frames') != frames):
+                video, why = '', 'decoded MP4 frame count differs from recording'
+        if not probe and not video:
+            # A failed or unverifiable bitstream must not look like a finished recording.
+            (stage / 'video.mp4').unlink(missing_ok=True)
+            out = Path(tempfile.mkdtemp(dir=base, prefix='record-failed-'))
+        publish_capture(stage, out)
+        if video:
+            video = str(out / 'video.mp4')
+        if mix:
+            for key in ('wav', 'timeline', 'review'):
+                mix[key] = str(out / Path(mix[key]).name)
     media = dict(capture='sampled-frames' if probe else 'frame-sequence', video_fps=fps if video else None,
                  video_has_audio=verified_media.get('has_audio', False) if verified_media else (False if video else None),
                  audio=('aac-and-offline-mix' if video else 'separate-offline-mix') if mix else None)
