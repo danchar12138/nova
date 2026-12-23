@@ -200,7 +200,11 @@ export class GpuSceneResources {
         const generate = t.mipLevels === 1 && t.generateMipmaps && t.format === "rgba8" && maxLevels > 1;
         const levels = generate ? maxLevels : t.mipLevels;
         const source = new Uint8Array(t.data.buffer, t.data.byteOffset, t.data.byteLength);
-        const bytes = generate ? buildMipChainRgba8(source, t.width, t.height, t.colorSpace) : source;
+        if (generate && t.mipContent === "normal" && srgb) {
+            throw new NovaError("NV-ASSET-0001", `texture ${t.name || t.source || t.id}: normal mip generation requires linear colorSpace`);
+        }
+        const filter = t.mipContent === "normal" ? "normal" : t.colorSpace;
+        const bytes = generate ? buildMipChainRgba8(source, t.width, t.height, filter) : source;
         // Validate all levels before replacing a live texture, including partial 4x4 BC blocks.
         const offsets = [0];
         let w = t.width, h = t.height, total = 0;

@@ -1,3 +1,4 @@
+import { NovaError } from "../errors";
 // CPU-side texture descriptions. The Renderer creates the GPU texture (with mips) the first time a texture is used and
 // re-uploads it when `needsUpdate` is set.
 
@@ -29,7 +30,7 @@ export class Texture {
     format: TextureFormat;
     /** Tightly packed rows, mip 0 first. */
     data: ArrayBufferView | null;
-    /** Number of mip levels already present in `data`; 1 means the renderer generates the rest when `generateMipmaps` is set (never for block-compressed formats, which carry their whole chain). */
+    /** Number of mip levels already present in `data`; 1 allows `generateMipmaps` to build the remaining levels for RGBA8 only. */
     mipLevels = 1;
     colorSpace: ColorSpace = "linear";
     wrapS: WrapMode = "repeat";
@@ -42,10 +43,24 @@ export class Texture {
      * texture.wrapS = "repeat"; texture.wrapT = "clamp"; texture.mipFilter = "nearest";
      */
     mipFilter: FilterMode = "linear";
-    /** Build missing RGBA8 levels on upload. RGB averages in linear light for sRGB textures;
-     * alpha is linear. Explicit chains (mipLevels > 1) are not regenerated. For normal vectors
-     * provide a chain generated with buildMipChainRgba8(..., "normal"). */
+    /** Build missing RGBA8 levels on upload. Explicit chains (mipLevels > 1) are never regenerated. */
     generateMipmaps = true;
+    private generatedContent: "channels" | "normal" = "channels";
+    /** Filter for automatically generated RGBA8 mips. "channels" averages each channel independently
+     * (sRGB RGB in linear light, alpha always linear). "normal" renormalizes XYZ, requires linear
+     * colorSpace and writes opaque alpha in generated levels. Changing this invalidates the upload,
+     * not the source data. Disabled generation and supplied chains bypass the filter.
+     * @example
+     * const texture = new DataTexture(pixels, width, height);
+     * texture.mipContent = "normal";
+     */
+    get mipContent(): "channels" | "normal" { return this.generatedContent; }
+    set mipContent(value: "channels" | "normal") {
+        if (value !== "channels" && value !== "normal") throw new NovaError("NV-ASSET-0001", `invalid texture mipContent: ${value}`);
+        if (this.generatedContent === value) return;
+        this.generatedContent = value;
+        this.needsUpdate = true;
+    }
     /** Unitless anisotropy cap, 1..16. Only all-linear min/mag/mip filtering uses multiple taps. */
     anisotropy = 16;
     /** Equirectangular environment maps: the HDR image is used as a spherical panorama. */
@@ -81,6 +96,7 @@ export class Texture {
         const t = new Texture(this.data, this.width, this.height, this.format);
         t.name = this.name; t.mipLevels = this.mipLevels; t.colorSpace = this.colorSpace;
         t.wrapS = this.wrapS; t.wrapT = this.wrapT; t.magFilter = this.magFilter; t.minFilter = this.minFilter; t.mipFilter = this.mipFilter;
+        t.generatedContent = this.generatedContent;
         t.generateMipmaps = this.generateMipmaps; t.anisotropy = this.anisotropy; t.mapping = this.mapping;
         t.offset = [...this.offset]; t.rotation = this.rotation; t.repeat = [...this.repeat]; t.channel = this.channel; t.source = this.source;
         return t;

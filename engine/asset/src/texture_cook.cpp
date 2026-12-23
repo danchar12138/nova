@@ -1,6 +1,7 @@
 #include "nova/asset/texture_cook.h"
 
 #include <format>
+#include <utility>
 
 namespace nova::asset {
 
@@ -39,14 +40,18 @@ Result<CookedTexture> cookTexture(const DecodedImage& image, const TextureCookRe
     out.srgb = request.srgb;
     out.format = chooseTextureFormat(image, request);
     uint32_t levels = 1;
+    // The image semantics determine filtering, not the compression threshold or alignment.
+    std::vector<uint8_t> chain;
+    if (request.use == TextureUse::Normal) {
+        chain = buildMipChainNormalRgba8(image.data.data(), image.width, image.height, &levels);
+    } else {
+        chain = buildMipChainRgba8(image.data.data(), image.width, image.height, request.srgb, &levels);
+    }
     if (out.format == "rgba8") {
-        out.data = buildMipChainRgba8(image.data.data(), image.width, image.height, request.srgb, &levels);
+        out.data = std::move(chain);
     } else {
         BcFormat f = BcFormat::Bc7;
         bcFromName(out.format, f);
-        std::vector<uint8_t> chain = (f == BcFormat::Bc5 && request.use == TextureUse::Normal)
-                                         ? buildMipChainNormalRgba8(image.data.data(), image.width, image.height, &levels)
-                                         : buildMipChainRgba8(image.data.data(), image.width, image.height, request.srgb, &levels);
         out.data = bcEncodeChain(f, chain.data(), image.width, image.height, levels, options);
     }
     out.levels = levels;

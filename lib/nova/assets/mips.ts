@@ -5,7 +5,8 @@ import { NovaError } from "../errors";
  * Builds a tightly packed RGBA8 chain including the original level. Dimensions use texels.
  * Each level halves each axis (round down, minimum 1). The source view is not modified.
  * "srgb" averages RGB in linear light, alpha stays linear. "normal" filters tangent-space
- * XYZ vectors and normalizes them. Generated levels have opaque alpha. No block compression.
+ * XYZ vectors and normalizes them. Only normal filtering makes generated levels opaque.
+ * For automatic normal mips on upload use `texture.mipContent = "normal"`. No block compression.
  *
  * @example
  * const bytes = buildMipChainRgba8(new Uint8Array([0, 0, 0, 255, 255, 255, 255, 255]), 2, 1, "srgb");

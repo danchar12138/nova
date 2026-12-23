@@ -77,6 +77,7 @@ def main():
         ('library', lambda: ts(LIB_TESTS)),
         ('fixedGraphics', lambda: ts('tests/projects/render', 'exact graphics')),
         ('uiOutput', lambda: ts('tests/projects/render', 'UI >')),
+        ('textureMips', lambda: ts('tests/projects/render', 'texture mip energy')),
         ('deformation', lambda: ts('tests/projects/render', 'project deformation')),
         ('authoredAlbedo', lambda: ts('tests/projects/render', 'repeated authored albedo')),
         ('fx', lambda: ts('tests/projects/fx')),

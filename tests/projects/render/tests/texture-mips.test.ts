@@ -3,7 +3,7 @@ import { GpuSceneResources } from "nova/render/gpuscene";
 import { writeFile } from "nova/fs";
 import { expect, it } from "nova/test";
 
-it("texture mip energy > preserves linear light, odd edges and supplied levels on the GPU", async () => {
+it("texture mip energy > preserves linear light, normal directions, odd edges and supplied levels on the GPU", async () => {
     const resources = new GpuSceneResources();
     const output = createBuffer({ size: 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopySrc });
     const pipeline = createComputePipeline({ file: "mip-probe.slang", entry: "main" });
@@ -34,8 +34,27 @@ it("texture mip energy > preserves linear light, odd edges and supplied levels o
             tex.colorSpace = "srgb"; tex.needsUpdate = true;
             await check(`sRGB ${w}x${h}`, tex, level, target);
         }
+        // Two unit normals (+X and +Y) average to a diagonal, not a vector of length 0.707.
+        const normals = new DataTexture(new Uint8Array([255, 128, 128, 255, 128, 255, 128, 255]), 2, 1);
+        await check("independent channels", normals, 1, [0.75, 0.75, 0.5, 1]);
+        normals.mipContent = "normal";
+        await check("unit diagonal", normals, 1, [0.5 + Math.SQRT1_2 / 2, 0.5 + Math.SQRT1_2 / 2, 0.5, 1]);
+        await check("unchanged normal base", normals, 0, [1, 128 / 255, 128 / 255, 1]);
+        expect(normals.clone().mipContent).toBe("normal");
+        const version = normals.version;
+        normals.mipContent = "normal";
+        expect(() => { normals.mipContent = "other" as "normal"; }).toThrow("NV-ASSET-0001");
+        expect(normals.version).toBe(version);
+        const live = resources.getTexture(normals)!;
+        normals.colorSpace = "srgb"; normals.needsUpdate = true;
+        expect(() => resources.getTexture(normals)).toThrow("NV-ASSET-0001");
+        expect(live.disposed).toBe(false);
+        normals.generateMipmaps = false;
+        await check("disabled mip generation: width, height, levels", normals, 0xffffffff, [2, 1, 1, 0]);
+        normals.colorSpace = "linear"; normals.generateMipmaps = true; normals.mipContent = "channels";
+        await check("restored independent channels", normals, 1, [0.75, 0.75, 0.5, 1]);
         const supplied = new DataTexture(new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 255, 255]), 2, 1);
-        supplied.mipLevels = 2;
+        supplied.mipLevels = 2; supplied.mipContent = "normal";
         await check("supplied level", supplied, 1, [1, 0, 1, 1]);
         writeFile(".nova/texture-mips.json", JSON.stringify({ rows, failures }));
         expect(failures).toEqual([]);

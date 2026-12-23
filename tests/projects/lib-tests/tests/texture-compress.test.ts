@@ -85,24 +85,53 @@ describe("block-compressed textures", () => {
         expect(odd.format).toBe("rgba8");
         const forced = compressTexture(new DataTexture(new Uint8Array(64 * 64 * 4), 64, 64), { format: "bc7" });
         expect(forced.format).toBe("bc7");
+        const normals = new DataTexture(new Uint8Array(256 * 256 * 4), 256, 256);
+        normals.mipContent = "normal";
+        expect(compressTexture(normals).format).toBe("bc5");
+        const tiny = new DataTexture(new Uint8Array(2 * 2 * 4), 2, 2);
+        compressTexture(tiny, { format: "bc5" });
+        expect(tiny.format).toBe("rgba8");
+        expect(tiny.mipContent).toBe("normal");
+        tiny.colorSpace = "srgb";
+        expect(() => compressTexture(tiny)).toThrow("NV-ASSET-0001");
+        const truncated = new DataTexture(new Uint8Array(24).subarray(4, 16), 2, 2);
+        expect(() => compressTexture(truncated, { format: "bc5" })).toThrow("NV-ASSET-0001");
+        expect(truncated.mipContent).toBe("channels");
     });
 
-    it("GLTFLoader cooks the textures of a model to BC7 unless asked not to", async () => {
+    it("GLTFLoader filters normal mips independently of the color compression policy", async () => {
         fs.writeFile(`${DIR}/m/tex.bmp`, bmp(256));
+        const normals = bmp(2);
+        for (const offset of [54, 62]) normals.set([128, 128, 255, 128, 255, 128], offset);
+        fs.writeFile(`${DIR}/m/normals.bmp`, normals);
         fs.writeFile(`${DIR}/m/tri.bin`, new Uint8Array(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer));
         fs.writeFile(`${DIR}/m/tri.gltf`, new TextEncoder().encode(JSON.stringify({
             asset: { version: "2.0" }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
             meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }],
-            materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }],
-            textures: [{ source: 0 }], images: [{ uri: "tex.bmp" }],
+            materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } }, normalTexture: { index: 1 } }],
+            textures: [{ source: 0 }, { source: 1 }], images: [{ uri: "tex.bmp" }, { uri: "normals.bmp" }],
             accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0] }],
             bufferViews: [{ buffer: 0, byteLength: 36 }], buffers: [{ uri: "tri.bin", byteLength: 36 }],
         })));
         const mapOf = (gltf: { scene: { traverse(f: (o: object) => void): void } }) => {
             let map: { format: string; mipLevels: number } | null = null;
-            gltf.scene.traverse((o) => { if (o instanceof Mesh) map = (o.material as MeshStandardMaterial).map as typeof map; });
+            gltf.scene.traverse((o) => {
+                if (!(o instanceof Mesh)) return;
+                const material = o.material as MeshStandardMaterial;
+                map = material.map as typeof map;
+                const normal = material.normalMap!;
+                expect(normal.format).toBe("rgba8");
+                expect(normal.mipLevels).toBe(2);
+                expect(Array.from((normal.data as Uint8Array).slice(-4))).toEqual([218, 218, 128, 255]);
+            });
             return map as { format: string; mipLevels: number } | null;
         };
+        const fallback = new TextureLoader();
+        fallback.compress = "bc5";
+        const tiny = fallback.load(`${DIR}/m/normals.bmp`);
+        expect(tiny.format).toBe("rgba8");
+        expect(tiny.colorSpace).toBe("linear");
+        expect(tiny.mipContent).toBe("normal");
         const on = mapOf(await new GLTFLoader().loadAsync(`${DIR}/m/tri.gltf`));
         expect(on?.format).toBe("bc7");
         expect(on?.mipLevels).toBe(9);

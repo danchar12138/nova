@@ -1,6 +1,7 @@
 // Image loaders: TextureLoader (PNG, JPG, TGA, BMP) and HDRLoader (Radiance .hdr environment maps).
 import { native } from "nova-native";
 import { Texture } from "../scene/texture";
+import { NovaError } from "../errors";
 import { touchMaterialsUsing, trackAsset } from "./hot";
 
 /** Block compression request of a loader: true = by policy (BC7 for images of at least 256 x 256 texels with sides that are multiples of 4), false = never, or a format to force. */
@@ -46,23 +47,24 @@ function reloadTexture(t: Texture, url: string, srgb: boolean, compress: Compres
  * @example
  * const loader = new TextureLoader();
  * const albedo = loader.load("textures/brick.png");     // BC7 sRGB when the image is large enough
- * loader.srgb = false;                                  // data textures are linear
  * loader.compress = "bc5";                              // a tangent-space normal map: two channels, z rebuilt in the shader
  * const normal = loader.load("textures/brick_normal.png");
  */
 export class TextureLoader {
-    /** Interpret loaded images as sRGB color data (true) or linear data such as normal maps (false). */
+    /** Interpret images as sRGB (default) or linear. A BC5 normal request always selects linear XYZ,
+     * including RGBA8 fallback for dimensions not divisible by four. */
     srgb = true;
     /** Block compression: `true` by policy (default), `false` never, `"bc7"` / `"bc5"` (normal maps, material `normalMap` only) / `"bc4"` (one channel, red) to force a format. */
     compress: CompressOption = true;
 
     load(url: string, onLoad?: (t: Texture) => void): Texture {
-        const srgb = this.srgb, compress = this.compress;
+        const compress = this.compress, srgb = compress === "bc5" ? false : this.srgb;
         const t = new Texture(null, 1, 1, "rgba8");
         fillTexture(t, url, srgb, compress);
         t.name = url;
         t.source = url;
         t.colorSpace = srgb ? "srgb" : "linear";
+        if (compress === "bc5") t.mipContent = "normal";
         t.needsUpdate = true;
         trackAsset("texture", url, [], t, (tex) => reloadTexture(tex, url, srgb, compress));
         onLoad?.(t);
@@ -75,14 +77,17 @@ export class TextureLoader {
 
 /** Options of {@link compressTexture}. */
 export interface CompressTextureOptions {
-    /** `"auto"` (default): BC7 when the texture is at least 256 x 256 texels with sides that are multiples of 4, otherwise unchanged; or force `"bc7"`, `"bc5"` (normal map) or `"bc4"` (red channel). */
+    /** `"auto"` (default): BC7 (BC5 for normal mips) when the texture is at least 256 x 256 texels with sides that are multiples of 4, otherwise unchanged; or force `"bc7"`, `"bc5"` (normal map) or `"bc4"` (red channel). */
     format?: "auto" | "bc7" | "bc5" | "bc4";
 }
 
 /**
  * Block-compresses an rgba8 texture you made yourself (`DataTexture`, `bakeTexture`, a canvas readback) in place: the texture gets its
  * whole mip chain as BC7 (colour: sRGB when `colorSpace` is "srgb"), BC5 or BC4, a quarter of the memory of rgba8 with mips.
- * Encoding runs on the CPU, multithreaded (a 1024 x 1024 image takes about 50 ms; not cached), so do it once at load time. Textures that do not qualify (size, format) are returned unchanged.
+ * Encoding runs on the CPU, multithreaded (a 1024 x 1024 image takes about 50 ms; not cached), so do it once at load time.
+ * Linear `mipContent = "normal"` selects BC5 under auto (XY only, positive Z reconstructed); force BC7 to store XYZ.
+ * BC5 marks the texture as normal even when alignment requires RGBA8. Normal mips cannot use sRGB or BC4.
+ * Compression rebuilds the mip chain from level zero; ineligible sizes keep their source bytes.
  *
  * @example
  * const tex = new DataTexture(pixels, 1024, 1024);   // rgba8, tightly packed rows
@@ -95,9 +100,19 @@ export function compressTexture(texture: Texture, options: CompressTextureOption
     if (texture.format !== "rgba8" || !texture.data) return texture;
     const format = options.format ?? "auto";
     const srgb = texture.colorSpace === "srgb";
-    const use = format === "bc5" ? "normal" : format === "bc4" ? "mask" : srgb ? "color" : "data";
-    const bytes = new Uint8Array(texture.data.buffer, texture.data.byteOffset, texture.width * texture.height * 4);
+    const normal = texture.mipContent === "normal" || format === "bc5";
+    if (normal && (srgb || format === "bc4")) {
+        throw new NovaError("NV-ASSET-0001", "normal mip compression requires linear colorSpace and auto, bc5 or bc7 format");
+    }
+    const use = normal ? "normal" : format === "bc4" ? "mask" : srgb ? "color" : "data";
+    const { width, height, data } = texture;
+    const required = width * height * 4;
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || required > data.byteLength) {
+        throw new NovaError("NV-ASSET-0001", `compressTexture: ${width}x${height} needs positive integer dimensions and ${required} RGBA8 bytes, got ${data.byteLength}`);
+    }
+    const bytes = new Uint8Array(data.buffer, data.byteOffset, required);
     const cooked = native.imageCompress(bytes, texture.width, texture.height, use, srgb, format);
+    if (normal) texture.mipContent = "normal";
     if (cooked.format === "rgba8" || !cooked.data) return texture;
     texture.data = new Uint8Array(cooked.data);
     texture.format = cooked.format as "bc7" | "bc5" | "bc4";

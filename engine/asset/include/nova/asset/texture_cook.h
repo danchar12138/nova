@@ -14,7 +14,7 @@
 namespace nova::asset {
 
 /// Bumped when the encoder's output or the format policy changes; part of every cache key that holds cooked textures.
-constexpr uint32_t kTextureCookVersion = 2;
+constexpr uint32_t kTextureCookVersion = 3;
 
 /// What the texture is used for: selects the format (colour and data: BC7; normal: BC5; mask: BC4) and how mips are filtered.
 enum class TextureUse : uint8_t { Color, Data, Normal, Mask };
