@@ -422,6 +422,7 @@ export class Renderer {
     private canvas!: GpuTexture;
     private canvasHdr: GpuTexture | null = null;
     private uiLayer: GpuTexture | null = null;
+    private readonly uiFrameHooks = new Set<() => void>();
     private hudless: GpuTexture | null = null;
     private hudlessHdr: GpuTexture | null = null;
     private uiPipeline: ComputePipeline | null = null;
@@ -1026,6 +1027,16 @@ export class Renderer {
         if (texture && !this.uiPipeline) this.uiPipeline = createComputePipeline({ file: "nova/uicomposite.slang", entry: "main", name: "nova ui composite" });
     }
 
+    /** @internal Registers a UI layer owner. The owner is framed automatically immediately before render(). */
+    attachUiFrame(callback: () => void): () => void {
+        this.uiFrameHooks.add(callback);
+        return () => void this.uiFrameHooks.delete(callback);
+    }
+
+    private frameAttachedUi(): void {
+        for (const callback of [...this.uiFrameHooks]) callback();
+    }
+
     /** The tone mapped scene without the user interface (the image frame generation interpolates); null without a {@link ui} layer. */
     get hudlessTexture(): GpuTexture | null { return this.uiLayer ? this.hudlessTarget(false) : null; }
 
@@ -1076,6 +1087,7 @@ export class Renderer {
     /** Renders `scene` as seen by `camera` and presents the result. */
     render(scene: Scene, camera: Camera): void {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
+        this.frameAttachedUi();
         if (this.modeName !== "reference" && this.upscalerName === "dlss" && this.qualityName !== renderConfig.quality) {
             throw new NovaError("NV-UPSCALE-0003", "DLSS quality is shared; synchronize renderers before rendering");
         }

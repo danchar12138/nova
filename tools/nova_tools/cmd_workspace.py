@@ -49,7 +49,7 @@ def runtime_files(config):
 
 
 def sources():
-    for name in ("VERSION", "nova.cmd", "types/nova-native.d.ts", "docs/api/index.md", "docs/errors.md",
+    for name in ("VERSION", "nova.cmd", "types/nova-native.d.ts",
                  "third_party/VERSIONS.md", "lib/tsconfig.base.json", *tool_files()):
         yield REPO / name
     # Ignore untracked local experiments and build caches, even under the public source tree.

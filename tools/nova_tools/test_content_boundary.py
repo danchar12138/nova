@@ -36,7 +36,7 @@ class ContentBoundaryTests(unittest.TestCase):
             project = Path(tmp) / "empty"
             instantiate("blank", project, 'a"b')
             self.assertEqual({p.relative_to(project).as_posix() for p in project.rglob("*") if p.is_file()},
-                             {"AGENTS.md", "nova.json", "tsconfig.json", "src/main.ts"})
+                             {"nova.json", "tsconfig.json", "src/main.ts"})
             self.assertEqual((project / "src/main.ts").read_text(), 'import { onFrame } from "nova";\n\nonFrame(() => {});\n')
             self.assertEqual(json.loads((project / "nova.json").read_text()), {"entry": "src/main.ts", "name": 'a"b'})
             self.assertEqual(json.loads((project / "tsconfig.json").read_text()),

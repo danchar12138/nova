@@ -6,13 +6,17 @@ import { NovaError } from "./errors";
 import { native } from "nova-native";
 import type { UiBatch } from "nova-native";
 import { input, setUiTextFocus, type InputEvent } from "./input";
+import { time } from "./clock";
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createComputePipeline,
     createSampler, createTexture,
 } from "./gpu";
 import type { Renderer } from "./render";
 
-/** Options of `UI`: render size, dp scale (pixels per dp) and input forwarding. */
+/**
+ * A project-owned UI layer. Creating it attaches it to the renderer, so its current documents are updated and submitted
+ * automatically immediately before `renderer.render(...)`. Call `frame(dt)` yourself only for a custom render schedule.
+ */
 export interface UIOptions {
     /** Render target size in pixels; default the renderer's output size. */
     width?: number;
@@ -115,6 +119,8 @@ export class UI {
     private indexBytes = new Uint8Array(0);
     private whiteTexture: GpuTexture;
     private unsubscribe: (() => void) | null = null;
+    private detachRendererFrame: (() => void) | null = null;
+    private lastAppFrame = -1;
     private disposed = false;
     private forward: boolean;
     /** Batches and vertices of the last frame (for tests and statistics). */
@@ -132,6 +138,9 @@ export class UI {
         this.whiteTexture = createTexture({ width: 1, height: 1, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst, name: "ui white" });
         this.whiteTexture.write(new Uint8Array([255, 255, 255, 255]));
         if (this.forward) this.unsubscribe = input.onEvent((e) => this.onInput(e));
+        this.detachRendererFrame = renderer.attachUiFrame(() => {
+            if (this.lastAppFrame !== time.frame) this.frame(time.delta);
+        });
     }
 
     /** The finished UI image (rgba8, sRGB encoded, straight alpha): what `renderer.ui` shows. */
@@ -227,8 +236,9 @@ export class UI {
         }
     }
 
-    /** Advances the UI by `dt` seconds, delivers events to the `on` handlers, draws, and installs the result as `renderer.ui`. */
+    /** Advances and draws the UI. The renderer calls this automatically once per engine frame before render(). */
     frame(dt: number): void {
+        this.lastAppFrame = time.frame;
         this.update(dt);
         this.draw();
         this.renderer.ui = this.layer;
@@ -307,6 +317,8 @@ export class UI {
         this.disposed = true;
         if (this.renderer.ui === this.layer) this.renderer.ui = null;
         this.unsubscribe?.();
+        this.detachRendererFrame?.();
+        this.detachRendererFrame = null;
         if (this.forward) setUiTextFocus(false);
         for (const t of this.textures.values()) t.dispose();
         this.textures.clear();

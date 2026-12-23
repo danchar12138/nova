@@ -22,9 +22,9 @@ Windows PC 游戏引擎。C++ 负责平台、GPU 与高频运算，TypeScript �
 .\nova.cmd run ..\work
 ```
 
-`new` 只写 `nova.json`、`tsconfig.json`、空的 `src/main.ts` 帧回调和 `AGENTS.md` 技术指引。不会创建相机、灯光、材质、角色、界面、玩法、机位表或审美目标。启动后没有作品是正常的。`workspace` 需要本机已有 Dev 和 Shipping 构建、便携 Node/TypeScript 及 esbuild。
+`new` 只写 `nova.json`、`tsconfig.json` 和空的 `src/main.ts` 帧回调。不会创建相机、灯光、材质、角色、界面、玩法、机位表、审美目标或项目说明文件。启动后没有作品是正常的。`workspace` 需要本机已有 Dev 和 Shipping 构建、便携 Node/TypeScript 及 esbuild。
 
-用 `nova capabilities` 定位接口与单位，按需查 [公共 API](docs/api/index.md)、[操作指南](docs/howto/README.md) 和 [错误码](docs/errors.md)。项目可用 `brief` 保留原话，`inspect` 检查实际显示与场景，`test`、`record` 验证行为与音画，`trial` 分开首轮和交付证据，`package --verify` 验证发行。所有内容都由项目输入。
+用 `nova capabilities` 定位能力与单位，用 `nova api 名称` 从 `lib/nova` 的真实源码按需取得签名、JSDoc、来源和导入形式。运行时用 `inspect`、`ctl` 和日志查看实际状态。项目可用 `brief` 保留原话，`test`、`record` 验证行为与音画，`trial` 分开首轮和交付证据，`package --verify` 验证发行。创作工作区不依赖 Markdown 手册，所有内容都由项目输入。
 
 ## 成品质量由工作模型自主审查
 

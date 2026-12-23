@@ -64,15 +64,12 @@ class AssessmentTests(unittest.TestCase):
                     self.assertIn("technical and engineering diagnostics", " ".join(out.getvalue().split()))
                     self.assertIn("working model", " ".join(out.getvalue().split()))
 
-    def test_new_workspace_assigns_quality_review_to_the_model(self):
+    def test_new_workspace_is_only_the_executable_starter(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "project"
             instantiate("blank", root)
-            guide = (root / "AGENTS.md").read_text(encoding="utf-8")
-            self.assertIn("probe=1:60:5", guide)
-            self.assertIn("自主审查", guide)
-            self.assertIn("技术和工程诊断", guide)
-            self.assertEqual(len([p for p in root.rglob("*") if p.is_file()]), 4)
+            self.assertFalse((root / "AGENTS.md").exists())
+            self.assertEqual(len([p for p in root.rglob("*") if p.is_file()]), 3)
 
     def test_package_verification_report_keeps_its_technical_scope(self):
         with tempfile.TemporaryDirectory() as temporary:

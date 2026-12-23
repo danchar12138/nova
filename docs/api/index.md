@@ -1424,7 +1424,7 @@
 
 | 名字 | 种类 | 说明 |
 |---|---|---|
-| `UIOptions` | interface | Options of `UI`: render size, dp scale (pixels per dp) and input forwarding. |
+| `UIOptions` | interface | A project-owned UI layer. |
 | `FontOptions` | interface | Options of `UI.loadFont`: font family, fallback for missing glyphs, bold and italic. |
 | `UIEvent` | interface | An event raised by a UI document (click, change, submit, key, focus) for `on(...)` handlers. |
 | `UIElement` | class | An element of a document, addressed by id. |

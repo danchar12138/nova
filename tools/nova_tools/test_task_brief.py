@@ -198,9 +198,7 @@ class TaskBriefTests(unittest.TestCase):
             target = Path(temp) / "project"
             files = instantiate("blank", target)
             self.assertFalse(any(Path(f).suffix.lower() in (".png", ".jpg", ".jpeg", ".exr", ".webp") for f in files))
-            guide = (target / "AGENTS.md").read_text(encoding="utf-8")
-            self.assertIn("开放创作", guide)
-            self.assertNotIn("按 L0–L9 构建内容", guide)
+            self.assertFalse((target / "AGENTS.md").exists())
 
 
 if __name__ == "__main__":
