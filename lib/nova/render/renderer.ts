@@ -4,6 +4,7 @@ import { BUILTIN_MATERIAL_DEFINES, rayPrograms } from "./material-defines";
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createComputePipeline,
     createGraphicsPipeline, createSampler, createTexture, nativePass, nativeService, videoMemory,
+    UiComposite,
 } from "../gpu";
 import { RenderGraph } from "../graph";
 import { Frustum, Matrix4, Vector2, Vector3, Vector4 } from "../math";
@@ -425,7 +426,10 @@ export class Renderer {
     private readonly uiFrameHooks = new Set<() => void>();
     private hudless: GpuTexture | null = null;
     private hudlessHdr: GpuTexture | null = null;
-    private uiPipeline: ComputePipeline | null = null;
+    private uiPipeline: UiComposite | null = null;
+    /** SDR composition only: blend encoded sRGB bytes (default), or decode both inputs and blend in linear light.
+     * HDR output always uses linear light. Example: `renderer.uiBlendSpace = "linear"`. */
+    uiBlendSpace: "encoded" | "linear" = "encoded";
     private motion!: GpuTexture;
     private taaTextures: GpuTexture[] = [];
     private taaPipeline!: ComputePipeline;
@@ -1026,7 +1030,7 @@ export class Renderer {
     get ui(): GpuTexture | null { return this.uiLayer; }
     set ui(texture: GpuTexture | null) {
         this.uiLayer = texture;
-        if (texture && !this.uiPipeline) this.uiPipeline = createComputePipeline({ file: "nova/uicomposite.slang", entry: "main", name: "nova ui composite" });
+        if (texture && !this.uiPipeline) this.uiPipeline = new UiComposite();
     }
 
     /** @internal Registers a UI layer owner. The owner is framed automatically immediately before render(). */
@@ -2424,9 +2428,16 @@ export class Renderer {
     private runUi(): void {
         if (this.lookData) return;
         if (!this.uiLayer || !this.uiPipeline) return;
-        this.uiPipeline.dispatchThreads({ scene: this.hudlessTarget(false), ui: this.uiLayer, output: this.canvas.uav, size: [this.width, this.height], outputMode: 0, paperWhiteNits: 203 }, [this.width, this.height]);
+        if (this.uiBlendSpace !== "encoded" && this.uiBlendSpace !== "linear") {
+            throw new NovaError("NV-UI-0001", "renderer.uiBlendSpace must be encoded or linear");
+        }
+        this.uiPipeline.dispatch(this.hudlessTarget(false), this.uiLayer, this.canvas, {
+            mode: this.uiBlendSpace === "linear" ? "sdr-linear" : "sdr",
+        });
         if (this.canvasHdr) {
-            this.uiPipeline.dispatchThreads({ scene: this.hudlessTarget(true), ui: this.uiLayer, output: this.canvasHdr.uav, size: [this.width, this.height], outputMode: this.hdrFormat === "pq" ? 2 : 1, paperWhiteNits: this.paperWhiteNits }, [this.width, this.height]);
+            this.uiPipeline.dispatch(this.hudlessTarget(true), this.uiLayer, this.canvasHdr, {
+                mode: this.hdrFormat === "pq" ? "pq" : "scrgb", paperWhiteNits: this.paperWhiteNits,
+            });
         }
     }
 

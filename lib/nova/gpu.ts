@@ -1023,3 +1023,50 @@ export class AreaDownsample {
     /** Release the compute pipeline without touching the source or destination. */
     dispose(): void { if (!this.pipeline.disposed) this.pipeline.dispose(); }
 }
+
+/**
+ * Composite an sRGB-encoded, straight-alpha rgba8unorm layer over an opaque scene without a Renderer.
+ * One compute dispatch, mip zero, no scaling, scheduling, allocation of targets or presentation. Both inputs need
+ * Sampled usage. Supply a distinct Storage target matching the scene format and dimensions; all textures remain yours.
+ * @example
+ * ```ts
+ * const blend = new UiComposite();
+ * blend.dispatch(sceneColor, overlay, result, { mode: "sdr-linear" });
+ * blend.dispose();
+ * ```
+ */
+export class UiComposite {
+    private readonly pipeline = createComputePipeline({ file: "nova/uicomposite.slang", entry: "main", name: "nova ui composite" });
+
+    /** Output alpha is one. SDR modes take sRGB bytes; scRGB and PQ blend in linear light at the supplied paper white. */
+    dispatch(scene: GpuTexture, layer: GpuTexture, output: GpuTexture, options: {
+        /** sdr: blend encoded bytes (Renderer default); sdr-linear: decode before blending. Both require rgba8unorm.
+         * scrgb: linear Rec.709, 1 = 80 nits; pq: PQ Rec.2020. Both use rgba16float. */
+        mode?: "sdr" | "sdr-linear" | "scrgb" | "pq";
+        /** HDR layer white in nits, default 203. */
+        paperWhiteNits?: number;
+    } = {}): void {
+        const { mode = "sdr", paperWhiteNits = 203 } = options;
+        const outputMode = mode === "sdr" ? 0 : mode === "scrgb" ? 1 : mode === "pq" ? 2 : mode === "sdr-linear" ? 3 : -1;
+        if (outputMode < 0 || !Number.isFinite(paperWhiteNits) || paperWhiteNits <= 0) {
+            throw new NovaError("NV-GPU-0007", "UiComposite needs mode sdr, sdr-linear, scrgb or pq and positive finite paperWhiteNits");
+        }
+        if (this.pipeline.disposed || scene.disposed || layer.disposed || output.disposed || output === scene || output === layer) {
+            throw new NovaError("NV-GPU-0007", "UiComposite requires a live pass, live inputs and a separate live output");
+        }
+        const format = mode === "scrgb" || mode === "pq" ? "rgba16float" : "rgba8unorm";
+        if (scene.format !== format || output.format !== format || layer.format !== "rgba8unorm") {
+            throw new NovaError("NV-GPU-0007", `UiComposite ${mode} requires ${format} scene/output and rgba8unorm layer; got ${scene.format}/${output.format} and ${layer.format}`);
+        }
+        const { width, height } = output;
+        for (const texture of [scene, layer, output]) {
+            if (texture.depth !== 1 || texture.arrayLayers !== 1 || texture.width !== width || texture.height !== height) {
+                throw new NovaError("NV-GPU-0007", `UiComposite requires non-array 2D textures of ${width}x${height}; got ${texture.name} ${texture.width}x${texture.height}`);
+            }
+        }
+        this.pipeline.dispatchThreads({ scene, ui: layer, output: output.uav, size: [width, height], outputMode, paperWhiteNits }, [width, height]);
+    }
+
+    /** Release the pass without disposing any supplied texture. */
+    dispose(): void { if (!this.pipeline.disposed) this.pipeline.dispose(); }
+}

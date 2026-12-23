@@ -1,7 +1,7 @@
 // Composes the application's user interface layer over the tone mapped scene (the scene alone is the "HUD-less" image that frame
 // generation interpolates). The UI texture is rgba8unorm, sRGB encoded, straight (non-premultiplied) alpha.
 // output 0: SDR sRGB image, 1: scRGB (linear Rec.709, 1.0 = 80 nit; the UI is linearised and scaled to the paper white),
-// 2: HDR10 (the scene holds PQ code values of Rec.2020; both are decoded to nits, blended in linear light, and encoded again: UI white = paper white).
+// 3: SDR sRGB image with linear-light mixing, 2: HDR10 (the scene holds PQ code values of Rec.2020; both are decoded to nits, blended in linear light, and encoded again: UI white = paper white).
 import nova.common;
 import nova.hdr;
 
@@ -22,6 +22,15 @@ void main(uint3 id : SV_DispatchThreadID)
     if (any(id.xy >= p.size)) return;
     float4 base = p.scene[id.xy];
     float4 ui = p.ui[id.xy];
+    // Mode 3: sRGB storage with linear-light blending. Preserve exact endpoints.
+    if (p.outputMode == 3)
+    {
+        float3 color = ui.a == 0.0 ? base.rgb : ui.rgb;
+        if (ui.a > 0.0 && ui.a < 1.0)
+            color = linearToSrgb(lerp(srgbToLinear(base.rgb), srgbToLinear(ui.rgb), ui.a));
+        p.output[id.xy] = float4(round(saturate(color) * 255.0) / 255.0, 1.0);
+        return;
+    }
     float3 rgb = ui.rgb;
     if (p.outputMode == 1) rgb = srgbToLinear(rgb) * (p.paperWhiteNits / 80.0);
     if (p.outputMode == 2)
@@ -31,5 +40,7 @@ void main(uint3 id : SV_DispatchThreadID)
         p.output[id.xy] = float4(pqEncode(lerp(sceneNits, uiNits, ui.a)), 1.0);
         return;
     }
-    p.output[id.xy] = float4(lerp(base.rgb, rgb, ui.a), 1.0);
+    float3 mixed = lerp(base.rgb, rgb, ui.a);
+    if (p.outputMode == 0) mixed = round(saturate(mixed) * 255.0) / 255.0;
+    p.output[id.xy] = float4(mixed, 1.0);
 }
