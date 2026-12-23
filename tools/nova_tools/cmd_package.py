@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 from . import exe_resources
+from .assessment import run_coverage, technical_assessment
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import flip_compare, last_json
 from .pak_writer import write_pak
@@ -361,11 +362,10 @@ def package(opts):
         if code != 0:
             raise RuntimeError("the Shipping build failed: " + details.get("log_tail", ""))
 
-    if opts.get("trial_delivery") or config["modes"] or "runtime" in pkg:
-        from .version import source_version
-        version = json.loads(subprocess.check_output([str(SHIPPING_BIN / "nova.exe"), "version"], timeout=15))
-        if version.get("version") != source_version() or version.get("config") != "shipping":
-            raise ValueError("rebuild Shipping for this version: nova build --config shipping")
+    from .version import source_version
+    version = json.loads(subprocess.check_output([str(SHIPPING_BIN / "nova.exe"), "version"], timeout=15))
+    if version.get("version") != source_version() or version.get("config") != "shipping":
+        raise ValueError("rebuild Shipping for this version: nova build --config shipping")
     if opts.get("trial_delivery"):
         # Record the delivery input as well as the project's own sets, without changing nova.json.
         runs = list(pkg.get("record") or [])
@@ -451,6 +451,7 @@ def package(opts):
     report.update({"size_mb": round(total / 1e6, 1), "files": sum(1 for p in out.rglob("*") if p.is_file()), "seconds": round(time.time() - started, 1),
                    "exe": str(exe), "symbols": str(symbols / f"{name}.pdb")})
     report["verification_status"] = "not_run"
+    report["assessment"] = technical_assessment()
     write_report(out.parent / f"{name}.package.json", report)
     return report, spec
 
@@ -530,7 +531,8 @@ def verify_run(report, args, suffix, probe=None, *, evidence, manifest):
         compilers = [p.name for p in target.rglob("*") if p.is_file() and p.suffix.lower() == ".dll"
                      and p.name.lower().startswith(("slang", "dxcompiler", "dxil."))]
         dispatch = checked_dispatch(result)
-        row = {"graphics": result.get("graphics"), "exit": rc, "seconds": round(time.time() - started, 1), "frames": result.get("frames"),
+        row = {"assessment": technical_assessment(), "coverage": run_coverage(result),
+               "graphics": result.get("graphics"), "exit": rc, "seconds": round(time.time() - started, 1), "frames": result.get("frames"),
                "slang_free": not any(p.lower().startswith("slang") for p in compilers), "compiler_dlls": sorted(compilers),
                "compiled_pipelines": text.count("(compiled)"), "warm_up": "shader warm-up finished" in text,
                "errors": text.count('"lvl":"error"') + text.count('"lvl":"fatal"'), "shot": str(shot) if captured else "",
@@ -568,7 +570,7 @@ def verify(report, spec, probes=()):
     try:
         manifest = package_inventory(out)
     except (OSError, ValueError) as exc:
-        failure = {"ok": False, "message": str(exc), "evidence_dir": str(evidence), "independent_evaluation": False}
+        failure = {"ok": False, "message": str(exc), "evidence_dir": str(evidence), "independent_evaluation": False, "assessment": technical_assessment()}
         write_report(evidence / "report.json", failure)
         return failure
     write_report(evidence / "package-files.json", manifest)
@@ -578,7 +580,7 @@ def verify(report, spec, probes=()):
             return verify_run(report, args, label, probe, evidence=folder, manifest=manifest)
         except (OSError, RuntimeError, ValueError) as exc:
             folder.mkdir(parents=True, exist_ok=True)
-            row = {"ok": False, "message": str(exc), "evidence_dir": str(folder)}
+            row = {"ok": False, "message": str(exc), "evidence_dir": str(folder), "assessment": technical_assessment()}
             write_report(folder / "report.json", row)
             return row
     results = run(["seed=1", f"autoshot={frame}", *golden.get("args", [])], "smoke")
@@ -618,7 +620,12 @@ def verify(report, spec, probes=()):
         stable = False
         results["package_error"] = str(exc)
     results.update(ok=results["ok"] and stable, stable_package_inputs=stable, evidence_dir=str(evidence),
-                   package_manifest=str(evidence / "package-files.json"), independent_evaluation=False)
+                   package_manifest=str(evidence / "package-files.json"), independent_evaluation=False,
+                   assessment=technical_assessment(),
+                   verification_scope={"startup_attempted": "engine_summary" in results, "project_replays": len(probes),
+                                       "project_replays_with_receipt": sum(row.get("replay_receipt") is not None for row in results.get("replays", [])),
+                                       "golden_compared": "flip_mean" in results,
+                                       "golden_image": reference.exists(), "windowed": False, "hardware_audio": False})
     write_report(evidence / "report.json", results)
     return results
 
@@ -679,9 +686,10 @@ def main(args):
                     manifest = json.loads(Path(checked["package_manifest"]).read_bytes())
                     report["trial_delivery"] = {**binding, "package_sha256": runtime_identity(manifest)}
         except (OSError, RuntimeError, ValueError) as exc:
-            report["verify"] = {"ok": False, "message": str(exc)}
+            report["verify"] = {"ok": False, "message": str(exc), "assessment": technical_assessment()}
         if not report["verify"]["ok"]:
             code = 2
+    report["assessment"] = technical_assessment()
     if opts["verify"]:
         report["verification_status"] = "passed" if code == 0 else "failed"
     try:

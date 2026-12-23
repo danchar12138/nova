@@ -1,15 +1,21 @@
 // Implementations of the native audio API declared in api/audio_api.h.
 
-#include "../api/audio_api.h"
-
 #include <cstring>
+#include <format>
 #include <memory>
 
+#include "../api/audio_api.h"
 #include "host_internal.h"
 
 namespace nova::script::api {
 namespace {
 std::unique_ptr<audio::Audio> g_audio;
+struct AudioUsage {
+    uint64_t initializations = 0;
+    uint64_t plays = 0;
+    uint64_t offlineFrames = 0;
+};
+AudioUsage g_usage;
 
 template <typename F>
 auto withAudio(F&& call) -> decltype(call(std::declval<audio::Audio&>())) {
@@ -18,11 +24,20 @@ auto withAudio(F&& call) -> decltype(call(std::declval<audio::Audio&>())) {
 }
 }  // namespace
 
-void audioShutdown() { g_audio.reset(); }
+void audioShutdown() {
+    g_audio.reset();
+    g_usage = {};
+}
+
+std::string audioUsageJson() {
+    return std::format(R"({{"initializations":{},"plays":{},"offline_sample_frames":{},"device_open":{}}})",
+                       g_usage.initializations, g_usage.plays, g_usage.offlineFrames, g_audio && g_audio->hasDevice());
+}
 
 Result<void> audioInit(const audio::AudioDesc& desc) {
     g_audio.reset();
     g_audio = std::make_unique<audio::Audio>(desc);
+    ++g_usage.initializations;
     return {};
 }
 Result<bool> audioHasDevice() { return withAudio([&](audio::Audio& a) -> Result<bool> { return a.hasDevice(); }); }
@@ -37,7 +52,12 @@ Result<double> audioReplaceSound(uint32_t sound, std::span<const uint8_t> bytes,
 }
 Result<void> audioDestroySound(uint32_t sound) { return withAudio([&](audio::Audio& a) { return a.destroySound(sound); }); }
 Result<double> audioSoundDuration(uint32_t sound) { return withAudio([&](audio::Audio& a) { return a.soundDuration(sound); }); }
-Result<uint32_t> audioPlay(const audio::PlayDesc& desc) { return withAudio([&](audio::Audio& a) { return a.play(desc); }); }
+Result<uint32_t> audioPlay(const audio::PlayDesc& desc) {
+    auto result = withAudio([&](audio::Audio& a) { return a.play(desc); });
+    if (result)
+        ++g_usage.plays;
+    return result;
+}
 Result<void> audioStop(uint32_t source) { return withAudio([&](audio::Audio& a) { return a.stop(source); }); }
 Result<void> audioSetPosition(uint32_t source, const std::array<float, 3>& position) { return withAudio([&](audio::Audio& a) { return a.setPosition(source, position); }); }
 Result<void> audioSetOcclusion(uint32_t source, double occlusion) { return withAudio([&](audio::Audio& a) { return a.setOcclusion(source, static_cast<float>(occlusion)); }); }
@@ -59,6 +79,7 @@ Result<uint32_t> audioRender(uint32_t frames, std::span<uint8_t> out) {
         std::vector<float> scratch(out.size() / 4);   // the span may be unaligned
         auto r = a.render(frames, scratch.data(), scratch.size());
         if (!r) return r.error();
+        g_usage.offlineFrames += r.value();
         std::memcpy(out.data(), scratch.data(), static_cast<size_t>(r.value()) * 2 * sizeof(float));
         return r.value();
     });

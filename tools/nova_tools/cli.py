@@ -45,7 +45,7 @@ def build_parser():
                        ("run", "run the engine on a project: nova run [--config X] <project> [key=value ...]"),
                        ("ctl", "control a running game: nova ctl [--project <dir>] <method> [key=value ...]"),
                        ("test", "run TS tests and golden images: nova test [<project>] [--filter X] [--timeout SECONDS] [--test-upscaler taa|off] [--golden] [--update-golden]"),
-                       ("record", "record a PNG sequence and contact sheet: nova record <project> frames=N [fps=60] [audio=1] [audio-checks=FILE] [probe=START:END:STEP]"),
+                       ("record", "record a PNG sequence and contact sheet: nova record <project> frames=N [input=FILE] [fps=60] [audio=1] [audio-checks=FILE] [probe=START:END:STEP]"),
                        ("cinema", "render a fixed-time photo or movie: nova cinema <project> --out DIR [--frames N --video --resume --timeout SEC]"),
                        ("shots", "capture project-defined beauty, clay and diagnostic views: nova shots <project>"),
                        ("look", "measure screen regions and compare statistical features: nova look <image|shots.json> [--ref IMAGE]"),
@@ -53,13 +53,15 @@ def build_parser():
                        ("brief", "record a project brief: nova brief <project> <request> or nova brief <project> --check"),
                        ("bench", "performance benchmark: nova bench <project> [runs=3] [frames=N]"),
                        ("sim", "headless simulations with statistics: nova sim <project> [--runs=N] [--speed=max] [--frames=N]"),
-                       ("review", "report measurable project diagnostics (static scan + headless run): nova review <project> [frames=120] [--strict]"),
+                       ("review", "report measurable project diagnostics (static scan + headless run): nova review <project> [input=FILE] [frames=N] [--strict]"),
                        ("audit", "dependency and transparency audit of a package: nova audit --package <dir> [--out FILE]"),
                        ("crash", "symbolize a crash report of a packaged game: nova crash symbolize <report.txt> --pdb <file.pdb|dir>"),
                        ("package", "make a distributable game folder: nova package <project> [--out DIR] [--verify] [--trial-delivery] [--verify-replay FILE] [--soak SECONDS]"),
-                       ("asset", "generate and validate assets: nova asset gen <generator> <request.json> | nova asset validate <file|dir>"),
+                       ("cook", "cook project glTF files into a cache: nova cook <project> [asset ...] [scale=N]"),
+                       ("asset", "nova asset inspect FILE [--report out.json] | nova asset gen <generator> <request.json> [--doctor] | nova asset validate|doctor <file|dir> [--report out.json]"),
                        ("new", "create an empty project: nova new [blank] <dir> [--name N]")):
-        p = sub.add_parser(name, help=text)
+        p = sub.add_parser(name, help=text, description=text + "\nAll checks provide technical and engineering diagnostics. "
+                           "The working model independently judges product quality using actual output and the request.")
         p.add_argument("rest", nargs=argparse.REMAINDER)
 
     return parser
@@ -69,6 +71,8 @@ def main(argv):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
+    if argv and argv[0] in PASSTHROUGH and "--help" in argv[1:]:
+        build_parser().parse_args([argv[0], "--help"])
     if argv and argv[0] in PASSTHROUGH:
         # Everything after these commands is theirs; argparse would reject options such as --config.
         import importlib

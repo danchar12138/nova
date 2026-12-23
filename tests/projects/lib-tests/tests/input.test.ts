@@ -75,3 +75,65 @@ describe("controllers and actions", () => {
         expect(input.mouse.dy).toBe(-10);
     });
 });
+
+
+describe("keyboard aliases and modifier groups", () => {
+    it("maps Enter and Esc without rewriting listener events", () => {
+        const names: string[] = [];
+        const stop = input.onEvent(event => { if (event.type === "key") names.push(event.key); });
+        for (const [canonical, alias] of [["Return", "Enter"], ["Escape", "Esc"]]) {
+            frame([{ type: "key", key: canonical, down: true }]);
+            expect(input.isDown(alias!)).toBe(true);
+            expect(input.wasPressed(alias!)).toBe(true);
+            frame([]);
+            expect(input.isDown(alias!)).toBe(true);
+            expect(input.wasPressed(alias!)).toBe(false);
+            frame([{ type: "key", key: alias, down: false }]);
+            expect(input.isDown(canonical!)).toBe(false);
+            expect(input.wasReleased(canonical!)).toBe(true);
+        }
+        stop();
+        expect(names.join(",")).toBe("Return,Enter,Escape,Esc");
+    });
+
+    for (const [group, left, right] of [["Shift", "Left Shift", "Right Shift"], ["Control", "Left Ctrl", "Right Ctrl"], ["Alt", "Left Alt", "Right Alt"]]) {
+        it(`aggregates ${group} edges across overlapping sides`, () => {
+            input.actions.bind("test.modifier", [group!]);
+            frame([{ type: "key", key: left, down: true }]);
+            expect(input.isDown(group!)).toBe(true);
+            expect(input.wasPressed(group!)).toBe(true);
+            expect(input.actions.pressed("test.modifier")).toBe(true);
+            expect(input.isDown(right!)).toBe(false);
+            frame([{ type: "key", key: right, down: true }, { type: "key", key: left, down: true }]);
+            expect(input.wasPressed(group!)).toBe(false);
+            expect(input.wasPressed(right!)).toBe(true);
+            expect(input.actions.pressed("test.modifier")).toBe(false);
+            frame([{ type: "key", key: left, down: false }]);
+            expect(input.isDown(group!)).toBe(true);
+            expect(input.wasReleased(group!)).toBe(false);
+            expect(input.wasReleased(left!)).toBe(true);
+            frame([{ type: "key", key: right, down: false }]);
+            expect(input.isDown(group!)).toBe(false);
+            expect(input.wasReleased(group!)).toBe(true);
+            frame([]);
+            expect(input.wasReleased(group!)).toBe(false);
+            input.actions.bind("test.modifier", []);
+        });
+    }
+
+    it("supports synthetic group events, axis aliases and same-frame taps", () => {
+        input.actions.bindAxis("test.alias-axis", { negative: ["Esc"], positive: ["Enter"] });
+        frame([{ type: "key", key: "Return", down: true }]);
+        expect(input.actions.axis("test.alias-axis")).toBe(1);
+        frame([{ type: "key", key: "Return", down: false }, { type: "key", key: "Shift", down: true }, { type: "key", key: "Shift", down: false }]);
+        expect(input.isDown("Shift")).toBe(false);
+        expect(input.wasPressed("Shift")).toBe(true);
+        expect(input.wasReleased("Shift")).toBe(true);
+        expect(input.isDown("toString")).toBe(false);
+        expect(input.isDown("constructor")).toBe(false);
+        expect(input.isDown("unknown key")).toBe(false);
+        frame([]);
+        expect(input.wasPressed("Shift")).toBe(false);
+        expect(input.wasReleased("Shift")).toBe(false);
+    });
+});

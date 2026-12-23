@@ -402,7 +402,7 @@ export class AudioSystem {
     /** Once per frame: moves the listener to the camera, recomputes occlusion, frees finished sources. */
     update(): void {
         if (this.camera) {
-            this.camera.updateMatrixWorld();
+            this.camera.updateWorldMatrix(true, false);
             const e = this.camera.matrixWorld.elements;
             this.setListener([e[12]!, e[13]!, e[14]!], [-e[8]!, -e[9]!, -e[10]!], [e[4]!, e[5]!, e[6]!]);
         }

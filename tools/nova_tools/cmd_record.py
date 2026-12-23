@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 from . import record_audio
+from .assessment import run_coverage
 
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import exe_path, run_engine
@@ -121,7 +122,7 @@ def capture(rest, destination):
         log('encoding video ...')
         video, why = encode_mp4(out, fps)
     evidence = dict(frames=frames, dir=str(out), contact=str(out / 'contact.png') if contact.exists() else '',
-                    video=video, audio=mix, replay=replay, captured_frames=len(selected),
+                    video=video, audio=mix, coverage=run_coverage(result), replay=replay, captured_frames=len(selected),
                     state_hash=result.get('state_hash'), gpu_command_errors=result.get('gpu_command_errors'))
     if probe:
         evidence['probe'] = dict(start=start, end=end, step=step, last=selected[-1])

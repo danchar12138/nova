@@ -15,6 +15,7 @@
 namespace nova::script::api {
 
 void audioShutdown();
+std::string audioUsageJson();
 
 // @fn
 /// Starts the audio engine. `desc.device` false runs without a sound card (the mix is produced by audioRender only).

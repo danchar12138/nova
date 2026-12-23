@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .assessment import technical_assessment
+
 REPO = Path(__file__).resolve().parents[2]
 
 EXIT_OK, EXIT_ERROR, EXIT_CHECK_FAILED, EXIT_TARGET_MISSED, EXIT_ENV, EXIT_USAGE = 0, 1, 2, 3, 4, 5
@@ -23,6 +25,9 @@ def summary(command, result, exit_code, **extra):
     """Print the final one-line JSON summary on stdout and return the exit code."""
     payload = {"nova": command, "result": result, "exit": exit_code}
     payload.update(extra)
+    if command.split()[0] in {"check", "test", "review", "record", "trial", "package", "accept", "lint", "doctor",
+                   "audit", "look", "shots", "cinema", "bench", "sim", "asset", "brief", "inspect", "run", "cook"}:
+        payload["assessment"] = technical_assessment()
     print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), flush=True)
     return exit_code
 

@@ -5,7 +5,7 @@ The last stdout line is the engine's JSON summary.
 """
 import subprocess
 
-from .common import EXIT_ENV, REPO, log, summary
+from .common import EXIT_ENV, EXIT_ERROR, REPO, log, summary
 from .engine_run import exe_path, last_json
 
 
@@ -16,7 +16,10 @@ def main(args):
         return summary("cook", "not-built", EXIT_ENV)
     proc = subprocess.run([str(exe), "cook", *args.rest], capture_output=True, encoding="utf-8", errors="replace")
     result = last_json(proc.stdout)
-    print(proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else summary("cook", "error", 1))
     if proc.stderr.strip():
         log(proc.stderr.strip()[-400:])
-    return proc.returncode
+    if not isinstance(result, dict):
+        return summary("cook", "error", proc.returncode or EXIT_ERROR, message="missing engine summary")
+    result.pop("nova", None)
+    result.pop("exit", None)
+    return summary("cook", result.pop("result", "error"), proc.returncode, **result)

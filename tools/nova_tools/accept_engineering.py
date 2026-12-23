@@ -8,6 +8,7 @@ from .cmd_lint import lint
 from .cmd_test import LIB_TESTS, run_ts_tests
 from .common import EXIT_CHECK_FAILED, REPO, log, run, summary
 from .version import source_version
+from .assessment import technical_assessment
 
 
 def snapshot():
@@ -107,6 +108,7 @@ def main():
         checks['snapshot'] = {'status': 'failed', 'error': str(exc)}
     passed = all(check['status'] == 'passed' for check in checks.values())
     report = dict(phase='engineering', head=head, passed=passed, checks=checks, scope='in-place Dev',
+                  assessment=technical_assessment(),
                   notEvaluated=['creative quality', 'photo realism', 'blind review', 'FPS', 'historical P/V suites'])
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')

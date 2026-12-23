@@ -41,4 +41,4 @@ def main(args):
         entry.pop("source")
     return summary("capabilities", "ok", 0, version=source_version(), device_probed=False, topics=entries,
                    modes=["raster", "hybrid", "pt", "reference"], requires_dxr=["hybrid", "pt", "reference"],
-                   commands=["doctor", "inspect graphics", "inspect scene", "ctl graph.get", "ctl perf.get", "record audio=1", "job", "package --verify"])
+                   commands=["doctor", "inspect graphics", "inspect scene", "asset inspect FILE", "ctl graph.get", "ctl perf.get", "record audio=1", "job", "package --verify"])

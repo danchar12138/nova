@@ -792,6 +792,9 @@ std::string Host::lastCallbackFailure() const {
 
 bool Host::faulted() const { return impl_->faulted; }
 uint64_t Host::loadCount() const { return impl_->loads; }
+std::string Host::audioUsageJson() const {
+    return api::audioUsageJson();
+}
 std::string Host::simResult() const { return api::simResultJson(); }
 bool Host::simFinished() const { return api::simFinished(); }
 bool Host::simHeld() const { return api::simHeld(); }

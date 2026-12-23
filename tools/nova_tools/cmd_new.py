@@ -13,10 +13,12 @@ GUIDE = """# 开放创作
 
 引擎命令：`{{engine}}/nova.cmd`。接口清单：`{{engine}}/docs/api/index.md`；用 `nova capabilities` 定位公共源码、参数和单位。
 
+成品质量由工作模型结合用户原话与实际音画、交互和完整流程自主审查。所有检查、`review`、`trial` 与 `package` 仅提供技术和工程诊断，`ok`、`passed` 不证明成品满足需求。按项目需要使用录制、回放和状态观测，披露未观察范围，自审与独立外部评审分开。创作内容与审美由项目决定。
+
 - `nova brief . "用户原话"` 可选，`nova brief . --check` 只验证结构。
-- `nova check .`，`nova run .`，运行时 `nova inspect graphics .`、`nova inspect scene .`。
-- `nova test .`；按需求自定机位、输入与断言。`nova record . frames=60 audio=1` 录制音画，`probe=0:60:5` 可选帧。只使用引擎内部截图。
-- `nova trial . --status`、`nova trial . --audit` 核对首轮与交付；`nova package . --verify` 实测发行。自测不是独立评审。
+- `nova asset inspect 文件 --report .nova/structure.json` 查静态结构。`nova check .`，`nova run .`，运行时 `nova inspect graphics .`、`nova inspect scene .`。
+- `nova test .`；按需求自定机位、输入与断言。`nova record . frames=60 audio=1` 录制音画，`probe=1:60:5` 可选帧，`input=文件` 复用项目回放。只使用引擎内部截图。
+- `nova trial . --status`、`nova trial . --audit` 核对首轮与交付；`nova package . --verify` 检查发行启动，`--verify-replay 文件` 复验项目输入和断言。自测不是独立评审。
 """
 
 

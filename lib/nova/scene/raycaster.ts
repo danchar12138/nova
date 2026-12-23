@@ -33,7 +33,7 @@ export class Raycaster {
     set(origin: Vector3, direction: Vector3): void { this.ray.set(origin, direction); }
     /** `coords` are normalized device coordinates: x and y in -1..1, y up. */
     setFromCamera(coords: Vector2 | { x: number; y: number }, camera: Camera): void {
-        camera.updateMatrixWorld();
+        camera.updateWorldMatrix(true, false);
         if (camera instanceof PerspectiveCamera) {
             this.ray.origin.setFromMatrixPosition(camera.matrixWorld);
             const inv = new Matrix4().copy(camera.projectionMatrixInverse);

@@ -7,6 +7,7 @@ import subprocess
 import time
 import tempfile
 
+from .assessment import technical_assessment, run_coverage
 from .cmd_shots import Parser, UsageError, read_json
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, summary
 from .engine_run import exe_path, run_engine
@@ -413,7 +414,8 @@ def main(args):
         execution = (plan, result, code, frames, stable, shot.is_file() and shot.stat().st_size > 0)
         runnable, passed = outcome(*execution, strict=True)
         delivered = passed and opts.final
-        record = {"schema": 5, "final_requested": opts.final, "declared_usage": usage,
+        record = {"schema": 5, "assessment": technical_assessment(), "coverage": run_coverage(result),
+                  "final_requested": opts.final, "declared_usage": usage,
                   "log_sha256": file_digest(folder / "engine.log"), "source_scope": "project-owned files", "excluded_roots": list(EXCLUDED_ROOTS), "version": version, "attempt": attempt, "binary_sha256": binary_hash,
                   "runtime": runtime, "runtime_sha256": runtime_hash,
                   "runtime_scope": "executable bytes and public lib tree, installed packages, DLLs, compiler and driver are not sealed",
@@ -435,7 +437,7 @@ def main(args):
         return summary("trial", "ok" if passed else "failed", 0 if passed else 2, report=str(destination / report.name),
                        first_runnable=record["first_runnable"], first_runnable_in_plan=record["first_runnable_in_plan"],
                        replay_revision=record["replay_revision"], plan_attempt=record["plan_attempt"],
-                       attempt=attempt, delivery=delivered, findings=record["findings"],
+                       attempt=attempt, delivery=delivered, findings=record["findings"], coverage=record["coverage"],
                        declared_usage=usage, independent_evaluation=False, gpu_command_errors=result.get("gpu_command_errors"), replay_receipt=replay_receipt(record),
                        runtime_sha256=runtime_hash, stable_runtime_inputs=runtime_stable,
                        expected_checks=len(plan["checks"]), executed_checks=result.get("replay", {}).get("checks", 0),

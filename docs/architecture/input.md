@@ -2,6 +2,8 @@
 
 模块：`engine/input`（层级 9）。输入来源在 `engine/platform`（`Window::drainInput()` 把 SDL 事件转成 `InputEvent`），脚本侧在 `lib/nova/input.ts`。回放文件格式、ctl 注入、确定性模式的完整说明见 [ctl.md](ctl.md)。
 
+相机沿局部 −Z 看向前方。`camera.getWorldDirection()` 返回世界方向，`Raycaster.setFromCamera({x: 0, y: 0}, camera)` 取中心射线，屏幕坐标用 NDC，Y 向上。嵌套节点移动后，投射射线、音频监听器跟随和调试投影在查询时刷新祖先变换。移动平面、模型正面和输入方向由项目声明。
+
 ## 数据流
 
 1. 平台层每个循环迭代取出 SDL 键盘、鼠标事件，转成 `InputEvent`。
@@ -19,7 +21,7 @@
 ## 约定
 
 - 帧号是**模拟帧**（暂停时不前进），从 1 开始。
-- 键名使用 SDL 键名，不区分大小写。
+- 键名使用 SDL 键名，不区分大小写。查询与动作支持 `Enter`/`Return`、`Esc`/`Escape` 别名。`Shift`、`Ctrl`/`Control`、`Alt` 聚合左右键，组首次按下产生 pressed，最后一侧松开产生 released。同帧完整按下再松开可同时产生两个边沿。`Left Shift` 等精确名称仍区分左右。录制和监听保留原始事件名称，拼写错误的未知名称仍返回 false，尚无未知键诊断。
 - 回放的 `checks` 在该帧脚本回调之后求值，失败时退出码 2。
 - 手柄事件 `gamepad_button {pad?, button, down}`、`gamepad_axis {pad?, axis, value}` 和键鼠事件一样可录制、回放、由 ctl `input.send` 注入；`pad` 缺省为 0。
 

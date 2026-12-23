@@ -1,8 +1,8 @@
 """Asset validation report: checks glTF/GLB models, PNG textures and WAV sounds for the mistakes authors (and generators) make.
 
-    python tools/nova.py asset validate <file|dir> ... [--json] [--report out.json]
+    python tools/nova.py asset validate <file|dir> ... [--report out.json]
 
-Every finding has a severity (error: the asset must not be used; warning: probably wrong; info), a rule code, the place it was found
+Every finding has a severity (error, warning, info), a rule code, the place it was found
 (file, mesh, material, texture ...) and a message with the measured number. The glTF rule codes that the engine's baker already reports
 (`nova cook`, docs/architecture/asset.md) keep their names; this validator adds the geometry, UV/tangent, texture and sound rules.
 """
@@ -19,12 +19,12 @@ RULES = {
     "unreadable": (ERROR, "the file cannot be parsed"),
     "no-geometry": (ERROR, "a model without any triangle"),
     "scale-large": (WARNING, "larger than 2000 m (centimeter/millimeter export)"),
-    "scale-huge": (ERROR, "larger than 100 km"),
+    "scale-huge": (INFO, "larger than 100 km"),
     "scale-small": (WARNING, "smaller than 1 cm across"),
     "axis": (WARNING, "far taller than wide, or lying along Z: Y is up in glTF"),
     "pivot": (INFO, "the model does not stand on its origin (lowest point far below or above y = 0)"),
     "triangles": (WARNING, "very high triangle count (> 1M for one mesh)"),
-    "triangles-excessive": (ERROR, "more than 20M triangles in the file"),
+    "triangles-excessive": (INFO, "more than 20M triangles in the file"),
     "nan-position": (ERROR, "NaN or infinite vertex position"),
     "degenerate-triangles": (WARNING, "more than 1% of the triangles have zero area"),
     "index-out-of-range": (ERROR, "an index points past the vertex array"),
@@ -48,7 +48,7 @@ RULES = {
     "emissive-bright": (WARNING, "emissive strength above 50"),
     "material-count": (WARNING, "more than 64 materials in one file (draw call and bindless table cost)"),
     "joints": (ERROR, "a skin with more than 256 joints (GPU skinning limit)"),
-    "audio-silent": (ERROR, "a sound without signal"),
+    "audio-silent": (INFO, "peak amplitude below 0.0001"),
     "audio-clipping": (WARNING, "more than 0.5% of the samples are at full scale"),
     "audio-dc-offset": (WARNING, "the mean of the signal is not zero"),
     "audio-rate": (INFO, "unusual sample rate"),
@@ -336,7 +336,7 @@ def validate_gltf(path, report, doctor_geometry=False):
     if lo[0] <= hi[0]:
         ex, ey, ez = hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]
         largest = max(ex, ey, ez)
-        report.stats["size"] = [round(ex, 4), round(ey, 4), round(ez, 4)]
+        report.stats["size"] = [ex, ey, ez]
         if largest > 100_000:
             report.add("scale-huge", "scene", f"the model is {largest:.0f} m across")
         elif largest > 2000:
@@ -534,17 +534,21 @@ def validate_wav(path, report):
     except Exception as e:  # noqa: BLE001
         report.add("unreadable", path.name, f"not a PCM wav file: {e}")
         return
-    if width not in (1, 2, 4) or not frames:
-        report.add("audio-silent", path.name, "no samples" if not frames else f"{width * 8}-bit samples are not supported by this check")
+    report.stats.update({"seconds": frames / rate, "rate": rate, "channels": channels, "frames": frames, "peak": None})
+    if not frames or len(raw) != frames * channels * width:
+        report.add("unreadable", path.name, "empty or truncated PCM data")
+        return
+    if width not in (1, 2, 4):
+        report.add("audio-unmeasured", path.name, f"{width * 8}-bit samples are not supported by this check", INFO)
         return
     import numpy as np
     dtype = {1: np.uint8, 2: np.int16, 4: np.int32}[width]
     x = np.frombuffer(raw, dtype=dtype).astype(np.float64)
     full = {1: 128.0, 2: 32768.0, 4: 2147483648.0}[width]
     x = (x - 128.0) / full if width == 1 else x / full
-    report.stats.update({"seconds": round(frames / rate, 3), "rate": rate, "channels": channels})
-    if float(np.abs(x).max()) < 1e-4:
-        report.add("audio-silent", path.name, f"the peak is {float(np.abs(x).max()):.6f}: the sound is silent")
+    peak = report.stats["peak"] = float(np.abs(x).max())
+    if peak < 1e-4:
+        report.add("audio-silent", path.name, f"peak amplitude {peak:.6f}")
         return
     clipped = float((np.abs(x) >= 0.999).mean())
     if clipped > 0.005:

@@ -107,8 +107,11 @@ std::filesystem::path findEngineRoot() {
 }
 
 int printSummary(const std::string& result, int exitCode, const std::string& extra) {
-    std::printf("{\"nova\":\"run\",\"result\":\"%s\",\"exit\":%d%s%s}\n", result.c_str(), exitCode,
-                extra.empty() ? "" : ",", extra.c_str());
+    std::printf(
+        "{\"nova\":\"run\",\"result\":\"%s\",\"exit\":%d,"
+        "\"assessment\":{\"scope\":\"technical-engineering\",\"product_quality_assessed\":false,"
+        "\"product_quality_reviewer\":\"working-model\"}%s%s}\n",
+        result.c_str(), exitCode, extra.empty() ? "" : ",", extra.c_str());
     std::fflush(stdout);
     return exitCode;
 }
@@ -1129,6 +1132,7 @@ int runProject(const std::vector<std::string>& args) {
     }
     uint64_t scriptLoads = scriptHost ? scriptHost->loadCount() : 0;
     bool scriptFaulted = scriptHost ? scriptHost->faulted() : false;
+    const auto audioUsage = scriptHost ? scriptHost->audioUsageJson() : "null";
     const auto lastFailure = scriptHost ? scriptHost->lastCallbackFailure() : "null";
     scriptHost.reset();
     renderer.reset();
@@ -1162,7 +1166,8 @@ int runProject(const std::vector<std::string>& args) {
         windowClosed ? "true" : "false", scriptLoads, scriptFaulted ? "true" : "false", stateHash, deterministic ? "true" : "false",
         log::jsonEscape(contactPath), replayEventsPlanned, replayEventsQueued, replayChecksPlanned, replayComplete ? "true" : "false",
         checkResults.size(), failedChecks, checkArray.dump(), simJson.empty() ? std::string("null") : simJson);
-    extra += std::format(R"(,"graphics":{},"lastCallbackFailure":{})", graphics.dump(), lastFailure);
+    extra += std::format(R"(,"graphics":{},"lastCallbackFailure":{},"audio_usage":{})", graphics.dump(), lastFailure,
+                         audioUsage);
     log::shutdown();
     if (graphicsError.code) {
         extra += std::format(",\"error\":\"{}\",\"message\":\"{}\"", graphicsError.code->str(), log::jsonEscape(graphicsError.message));

@@ -4,7 +4,7 @@
 
 ## 生成发行包
 
-先运行 `nova check <项目>`。缺少 Shipping 构建时，打包工具会自动构建。
+先运行 `nova check <项目>`。缺少 Shipping 构建时，打包工具会自动构建。已有构建的版本或配置不匹配时需运行 `nova build --config shipping`。
 
 ```powershell
 nova package D:/work/mygame --verify
@@ -26,6 +26,8 @@ nova package D:/work/mygame --verify
 实际桌面模式应使用 `nova run <项目> window=fullscreen` 及项目支持的窗口参数运行，再用 `nova inspect graphics <项目>` 核对尺寸、模式和设备。项目定义切换操作、偏好及设置界面，并用 `package.record` 覆盖支持的组合。无头验证不覆盖桌面切换或硬件输入。
 
 长时间运行可使用 `nova package <项目> --soak SECONDS [--also <另一个项目>] [--segment SECONDS]`。工具的内置判定和采样范围见 [打包架构](../architecture/package.md)。时长与报告必须随结论披露，短时运行不能证明长期稳定性。运行期间重新打包同一输出可能覆盖被测文件。
+
+所有发行检查均为技术和工程诊断。结果中的 `assessment` 明确成品质量未经工具评定，`verify.verification_scope` 记录启动、项目回放数量、参考图及窗口与硬件音频的覆盖。`verify.coverage` 记录启动运行，逐条回放的帧数、输入投递、断言和音频调用见 `verify.replays[].coverage`。`project_replays` 为请求数，`project_replays_with_receipt` 为取得完整执行回执的数量。零回放仍可用于启动验证，不能推断玩家能正常操作。成品质量由工作模型结合需求与实际音画、交互自主审查。
 
 ## 崩溃、审计与许可
 

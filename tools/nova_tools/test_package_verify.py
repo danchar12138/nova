@@ -102,6 +102,8 @@ class PackageVerificationTests(unittest.TestCase):
         with patch.object(pkg, "run_exe", side_effect=self.launch) as run:
             good = pkg.verify(self.report, {}, probes)
             self.assertTrue(good["ok"])
+            self.assertEqual(good["verification_scope"]["project_replays_with_receipt"], 1)
+            self.assertEqual(good["replays"][0]["coverage"]["assertions_executed"], 1)
             self.assertEqual(good["replays"][0]["replay_sha256"], hashlib.sha256(self.path.read_bytes()).hexdigest())
             self.assertIn("autoshot=4", run.call_args.args[1])
             self.assertFalse(any(a.startswith("seed=") for a in run.call_args.args[1]))

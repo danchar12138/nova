@@ -119,7 +119,7 @@ export class DebugView {
             this.renderer.ui = this.texture;
             t = this.texture;
         }
-        camera.updateMatrixWorld();
+        camera.updateWorldMatrix(true, false);
         const v = camera.matrixWorldInverse.elements;
         const p = camera.projectionMatrix.elements;
         const m = new Array<number>(16);

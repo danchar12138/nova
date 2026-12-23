@@ -2,6 +2,7 @@
 
     nova asset gen <generator> <request.json> [--project <dir>] [--out <dir>] [--timeout S]
     nova asset validate <file|dir> ... [--report out.json]
+    nova asset inspect <file.glb|file.gltf> [--report out.json]
     nova asset doctor <file|dir> ... [--report out.json]
 
 `gen` runs a project-provided generator script or executable with the request JSON on stdin,
@@ -12,11 +13,13 @@ as text and written with --report.
 """
 import json
 import shutil
+import struct
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+from .assessment import technical_assessment
 from .asset_validate import collect, validate
 from .common import EXIT_CHECK_FAILED, EXIT_ERROR, EXIT_OK, EXIT_USAGE, REPO, log, summary
 
@@ -62,6 +65,30 @@ def print_report(reports):
                 log(f"    fix: {f['fix']} ({f['doc']})")
 
 
+def cmd_inspect(rest):
+    from .asset_structure import describe
+    command = "asset inspect"
+    if len(rest) != 1 and not (len(rest) == 3 and rest[1] == "--report"):
+        return summary(command, "usage-error", EXIT_USAGE, message="nova asset inspect FILE [--report out.json]")
+    try:
+        path = Path(rest[0])
+        data = describe(path)
+        encoded = json.dumps({"assessment": technical_assessment(), **data}, allow_nan=False, indent=1)
+        if len(rest) == 3:
+            output = Path(rest[2])
+            if output.resolve() == path.resolve() or output.suffix.lower() != ".json":
+                raise ValueError("report must be a separate JSON file")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(encoded, encoding="utf-8", newline="\n")
+            data.update(report=str(output), nodes=len(data["nodes"]), meshes=len(data["meshes"]),
+                        skins=[len(s["joints"]) for s in data["skins"]], materials=len(data["materials"]))
+            for scene in data["scenes"]:
+                del scene["instances"], scene["roots"]
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, struct.error) as exc:
+        return summary(command, "error", EXIT_ERROR, message=str(exc))
+    return summary(command, "ok", EXIT_OK, **data)
+
+
 def cmd_validate(rest, extended=False):
     report_path = None
     paths = []
@@ -89,7 +116,7 @@ def cmd_validate(rest, extended=False):
         check = doctor
     reports = [check(f) for f in files]
     print_report(reports)
-    out = {"files": [r.to_json() for r in reports]}
+    out = {"assessment": technical_assessment(), "files": [r.to_json() for r in reports]}
     out["errors"] = sum(len(r.errors) for r in reports)
     out["warnings"] = sum(1 for r in reports for f in r.findings if f["severity"] == "warning")
     if report_path:
@@ -121,7 +148,7 @@ def cmd_gen(rest):
         return summary("asset", "usage-error", EXIT_USAGE)
     generator = find_generator(positional[0])
     if generator is None:
-        log(f"generator '{positional[0]}' not found (a path, or a name in tools/asset_gen/)")
+        log(f"generator '{positional[0]}' not found (provide the project generator path)")
         return summary("asset gen", "no-generator", EXIT_ERROR)
     try:
         req = json.loads(Path(positional[1]).read_text(encoding="utf-8"))
@@ -176,12 +203,12 @@ def cmd_gen(rest):
         from .asset_doctor import doctor
         kind_files = {"model": (".gltf", ".glb"), "texture": (".png", ".jpg", ".jpeg"), "audio": (".wav",)}
         primary = sorted(p for p in asset_files if p.suffix.lower() in kind_files[req["type"]])
-        unlisted = [p.name for p in primary if p.with_name(p.name + ".asset.json").resolve() not in manifested]
+        unlisted = [p.name for p in primary if p.with_name(p.name + ".asset.json").exists() and p.with_name(p.name + ".asset.json").resolve() not in manifested]
         checked = [doctor(p) for p in primary]
         print_report(checked)
         errors = sum(len(r.errors) for r in checked)
         if not primary or unlisted or errors:
-            return summary("asset gen", "failed-doctor", EXIT_CHECK_FAILED, errors=errors, missing_declarations=unlisted,
+            return summary("asset gen", "failed-doctor", EXIT_CHECK_FAILED, errors=errors, unlisted_declarations=unlisted,
                            staging=str(root))
     dest = project_dir / "assets" / "generated" / req["id"]
     if dest.exists():
@@ -210,7 +237,7 @@ def cmd_gen(rest):
                 log("cook failed: " + (cp.stdout.strip().splitlines() or cp.stderr.strip().splitlines() or [""])[-1])
     reports = [validate(p) for p in imported if p.suffix.lower() not in (".json", ".bin")]
     print_report(reports)
-    full = {"request": req["id"], "files": [r.to_json() for r in reports]}
+    full = {"assessment": technical_assessment(), "request": req["id"], "files": [r.to_json() for r in reports]}
     (dest / f"{req['id']}.validation.json").write_text(json.dumps(full, indent=1), encoding="utf-8")
     errors = sum(len(r.errors) for r in reports)
     warnings = sum(1 for r in reports for f in r.findings if f["severity"] == "warning")
@@ -221,11 +248,13 @@ def cmd_gen(rest):
 
 def main(args):
     rest = list(args.rest)
+    if rest and rest[0] == "inspect":
+        return cmd_inspect(rest[1:])
     if rest and rest[0] == "gen":
         return cmd_gen(rest[1:])
     if rest and rest[0] == "validate":
         return cmd_validate(rest[1:])
     if rest and rest[0] == "doctor":
         return cmd_validate(rest[1:], extended=True)
-    log("usage: nova asset gen <generator> <request.json> [...] | nova asset validate|doctor <file|dir> ...")
+    log("usage: nova asset gen <generator> <request.json> [...] | nova asset inspect FILE | nova asset validate|doctor <file|dir> ...")
     return summary("asset", "usage-error", EXIT_USAGE)

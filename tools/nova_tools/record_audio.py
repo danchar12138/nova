@@ -4,6 +4,8 @@ import math
 import struct
 import wave
 
+from .assessment import technical_assessment
+
 
 SAMPLES = 800 * 2
 BLOCK = struct.Struct('<1600f')
@@ -58,7 +60,10 @@ onFrameEnd((dt) => {{
         chunk.set(samples, offset);
         expected += 800;
         previous = audio;
-    }} else if (time.frame === {frames}) throw new Error("record audio=1 needs an AudioSystem");
+    }} else {{
+        chunk.fill(0, offset, offset + 1600);
+        if (time.frame === {frames}) throw new Error("record audio=1 needs an AudioSystem");
+    }}
     if (time.frame % 60 === 0 || time.frame === {frames}) {{
         writeFile("{folder}/" + time.frame + ".f32", chunk.subarray(0, offset + 1600));
     }}
@@ -93,7 +98,7 @@ def measure(temp, out, frames, checks, replay_results=(), selected=None):
                 failures.append(dict(check=i, **row))
                 break
     path = out / 'mix.json'
-    path.write_text(json.dumps(dict(sample_rate=48000, channels=2, fps=60, checks=checks, failures=failures,
+    path.write_text(json.dumps(dict(assessment=technical_assessment(), sample_rate=48000, channels=2, fps=60, checks=checks, failures=failures,
                                     levels=rows), allow_nan=False) + '\n', encoding='utf-8', newline='\n')
     review = out / 'review.html'
     # Only numeric indices from the replay may enter the HTML (never the project's expressions or values).

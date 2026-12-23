@@ -9,8 +9,9 @@ import struct
 import time
 from pathlib import Path
 
+from .assessment import run_coverage
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
-from .engine_run import EngineStartError, RunningEngine, exe_path
+from .engine_run import EngineStartError, RunningEngine, exe_path, run_engine
 from .visual_review import brief_findings, shot_findings
 
 EXIT_REVIEW = 3
@@ -107,11 +108,8 @@ return {mode:r.mode,upscaler:r.upscaler,quality:r.quality,denoiser:r.denoiser,fr
 
 def poll_frame(ctl, target, deadline):
     while time.time() < deadline:
-        try:
-            if ctl.call("time.get").get("frame", 0) >= target:
-                return True
-        except Exception:
-            return False
+        if ctl.call("time.get").get("frame", 0) >= target:
+            return True
         time.sleep(0.05)
     return False
 
@@ -153,6 +151,30 @@ def dynamic_review(project, review, config, frames, passthrough):
         review.add("NR-E001", "info", "engine not built: only the static scan ran", "the headless run needs build/dev/bin/nova.exe",
                    "`nova build`, then run `nova review` again", DOC_TOP)
         return False
+    if any(arg.startswith("input=") for arg in passthrough):
+        # A short replay can end before the first ctl connection. Use the final engine receipt.
+        args = ["headless=1", "hot=0", "ctl=0", *passthrough]
+        if frames is not None:
+            args.append(f"frames={frames}")
+        length = f"{frames} frames" if frames else "replay length"
+        log(f"review: replaying {project.name} headless ({length}) ...")
+        code, result, stderr = run_engine(project, args, timeout=120)
+        if not result:
+            return failed_run(review, code or EXIT_ERROR, {"message": stderr[-600:] or "missing engine summary"})
+        review.metrics.update(coverage=run_coverage(result), graphics=result.get("graphics"), live_snapshot=False)
+        if code or result.get("exit") or result.get("result") != "ok" or (result.get("script") or {}).get("faulted"):
+            return failed_run(review, code or result.get("exit") or EXIT_ERROR, result)
+        receipt = result.get("replay") or {}
+        if (receipt.get("complete") is not True or receipt.get("failed") != 0
+                or (frames is not None and result.get("sim_frames") != frames)):
+            review.metrics["engine_failure"] = {"exit": code, "error": "incomplete-replay"}
+            review.add("NR-E007", "error", "incomplete replay or frame count mismatch",
+                       "the requested inputs, checks or simulation interval did not finish",
+                       "compare metrics.coverage with the replay and requested frames", DOC_TOP)
+            return False
+        analyse(project, review, config, result, None, [], {}, frames)
+        return True
+    frames = frames or 120
     log(f"review: running {project.name} headless for {frames} frames (ctl open) ...")
     try:
         engine = RunningEngine(project, ["headless=1", "hot=0", "seed=1", *passthrough])
@@ -169,7 +191,7 @@ def dynamic_review(project, review, config, frames, passthrough):
         reached = poll_frame(ctl, frames, deadline)
         if not reached:
             review.add("NR-E003", "warn", f"the project did not reach frame {frames} within 120 s",
-                       "the game is far too slow headless, or it blocks (a loop that never returns, a promise that never resolves)",
+                       "the requested measurement window was not reached",
                        "run `nova bench <project> frames=60` and look at game_ms / passes_gpu_ms", DOC_PERF)
         state = ctl.call("eval", {"code": GATHER})
         for _ in range(10):   # a few consecutive frames: is the TLAS rebuilt over and over?
@@ -189,6 +211,7 @@ def dynamic_review(project, review, config, frames, passthrough):
         review.add("NR-E005", "error", f"the run produced no summary (exit {code})", "the engine crashed or was killed",
                    "run `nova run <project> headless=1 frames=60` and read stderr", DOC_TOP)
         return False
+    review.metrics["coverage"] = run_coverage(result)
     if code or result.get("exit") or result.get("result") != "ok" or (result.get("script") or {}).get("faulted"):
         return failed_run(review, code or result.get("exit") or EXIT_ERROR, result)
     analyse(project, review, config, result, state, samples, extra, frames)
@@ -253,7 +276,7 @@ def main(args):
     if not (project / "nova.json").exists():
         log(f"{project} has no nova.json")
         return summary("review", "usage-error", EXIT_USAGE, message="no nova.json")
-    frames, passthrough, shots, cohort = 120, [], None, None
+    frames, passthrough, shots, cohort = None, [], None, None
     it = iter(rest)
     for a in it:
         if a.startswith("frames="):

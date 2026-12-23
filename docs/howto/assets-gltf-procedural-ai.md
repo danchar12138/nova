@@ -4,6 +4,10 @@
 
 程序生成时向 `bakeTexture` 传入项目采样函数，或组合几何与噪声；`Synth` 接收项目定义的节点图。音频支持 WAV、MP3、FLAC 和 Ogg Vorbis。`nova asset gen` 使用项目指定的外部程序或适配器；项目提供请求、工作流和输入，自己核实生成结果与许可。[接口协议](../architecture/procgen.md)。
 
+`nova asset inspect 文件 --report .nova/structure.json` 输出各场景根节点数、网格节点数、按节点累计的三角形数和动画时间范围。报告保留节点、材质索引、骨架关节和包围盒。`largestAxisGapMeters` 是静态包围盒投影在各轴上最大的空白区间，零间隙不证明几何接触。范围来自文件声明和节点变换，缺失或归一化的范围记为 `null`。没有解码顶点、计算动画、蒙皮、变形或扩展实例。运行时还需观察实际姿态和空间关系。
+
+`nova asset doctor 文件` 检查格式和几何。可选的 `<文件>.asset.json` 使用 `schema: "nova.asset-doctor/1"`，按需声明 `heightMeters`、`triangleBudget`、`baseTexelsPerMeter`、从细到粗的 `lods` 和 `rayTracing`。高度取场景静态包围盒，三角预算对场景引用的网格去重计数。来源和许可由项目核实，声明不证明授权。静音记录峰值，无法测量时为 `null`。
+
 ## 直接控制纹理采样
 
 纹理数据、颜色空间、过滤与寻址由项目决定。 `buildMipChainRgba8` 可生成线性、sRGB 或 normal 链，采样设置按轴和用途分别生效。下面只演示公共接口，纹理内容由项目提供。

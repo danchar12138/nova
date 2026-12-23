@@ -4,6 +4,7 @@
 //   onFrame(() => { if (input.isDown("W")) player.z -= 1; if (input.wasPressed("Space")) jump(); });
 //
 // Key names are SDL key names: "A".."Z", "0".."9", "Space", "Return", "Escape", "Left Shift", "Up", "Down", "F1", ...
+// Enter/Esc alias Return/Escape. Shift/Ctrl/Control/Alt aggregate both sides, with group transition edges.
 // Names are compared case-insensitively. Mouse buttons are 1 (left), 2 (middle), 3 (right).
 //
 // Game controllers (SDL gamepad names): `input.gamepad(0).isDown("a")`, `.axis("leftx")` (sticks -1..1 with a dead zone, triggers 0..1), `.wasPressed("start")`.
@@ -23,6 +24,26 @@ export type InputEvent =
     | { type: "text"; text: string }
     | { type: "gamepad_button"; pad?: number; button: string; down: boolean }
     | { type: "gamepad_axis"; pad?: number; axis: string; value: number };
+
+const modifierKeys: Record<string, readonly string[]> = {
+    shift: ["shift", "left shift", "right shift"],
+    ctrl: ["ctrl", "left ctrl", "right ctrl"],
+    alt: ["alt", "left alt", "right alt"],
+};
+const aliases: Record<string, string> = { enter: "return", esc: "escape", control: "ctrl" };
+const modifierPressed = new Set<string>();
+const modifierReleased = new Set<string>();
+function keyName(key: string): string {
+    const lower = key.toLowerCase();
+    return Object.hasOwn(aliases, lower) ? aliases[lower]! : lower;
+}
+function keyState(state: Set<string>, key: string): boolean {
+    const name = keyName(key);
+    if (!Object.hasOwn(modifierKeys, name)) return state.has(name);
+    if (state === pressed) return modifierPressed.has(name);
+    if (state === released) return modifierReleased.has(name);
+    return modifierKeys[name]!.some(side => state.has(side));
+}
 
 const down = new Set<string>();
 const pressed = new Set<string>();
@@ -95,7 +116,7 @@ function sourceHeld(source: string, edge: boolean): boolean {
         const test = (p: Gamepad | undefined): boolean => (p ? (edge ? p.wasPressed(button) : p.isDown(button)) : false);
         return which === "" ? pads.some(test) : test(pads[Number(which)]);
     }
-    return (edge ? pressed : down).has(lower);
+    return keyState(edge ? pressed : down, source);
 }
 const isHeld = (source: string): boolean => sourceHeld(source, false);
 const isPressed = (source: string): boolean => sourceHeld(source, true);
@@ -125,17 +146,17 @@ export function setUiTextFocus(focused: boolean): void {
 
 /** Input state of the current frame. */
 export const input = {
-    /** True while the key is held. */
+    /** True while the key is held. Enter/Esc alias Return/Escape; Shift/Ctrl/Control/Alt match either side. */
     isDown(key: string): boolean {
-        return down.has(key.toLowerCase());
+        return keyState(down, key);
     },
-    /** True in the frame in which the key went down. */
+    /** True on a key press. For Shift/Ctrl/Control/Alt, true only when the group first becomes held. */
     wasPressed(key: string): boolean {
-        return pressed.has(key.toLowerCase());
+        return keyState(pressed, key);
     },
-    /** True in the frame in which the key went up. */
+    /** True on a key release. For Shift/Ctrl/Control/Alt, true only when the last held side is released. */
     wasReleased(key: string): boolean {
-        return released.has(key.toLowerCase());
+        return keyState(released, key);
     },
     /** True while the mouse button (1 left, 2 middle, 3 right) is held. */
     isMouseDown(button: number): boolean {
@@ -224,6 +245,8 @@ export const input = {
 export function beginInputFrame(eventsJson: string): void {
     pressed.clear();
     released.clear();
+    modifierPressed.clear();
+    modifierReleased.clear();
     pressedButtons.clear();
     for (const p of pads) p?._frame();
     mouseState.dx = 0;
@@ -235,13 +258,20 @@ export function beginInputFrame(eventsJson: string): void {
     for (const event of events) {
         switch (event.type) {
             case "key": {
-                const key = event.key.toLowerCase();
+                const key = keyName(event.key);
+                const group = Object.keys(modifierKeys).find(name => modifierKeys[name]!.includes(key));
+                const wasHeld = group ? keyState(down, group) : false;
                 if (event.down) {
                     if (!down.has(key)) pressed.add(key);
                     down.add(key);
                 } else {
                     down.delete(key);
                     released.add(key);
+                }
+                if (group) {
+                    const held = keyState(down, group);
+                    if (held && !wasHeld) modifierPressed.add(group);
+                    if (!held && wasHeld) modifierReleased.add(group);
                 }
                 break;
             }
