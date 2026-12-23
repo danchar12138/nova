@@ -10,9 +10,7 @@ import shutil
 import subprocess
 import sys
 
-from .cmd_build import build
-from .clang_checks import locate
-from .common import EXIT_ENV, EXIT_OK, REPO, log, msvc_env, run, summary, tool_version, version_tuple
+from .common import LOCAL_TOOLS, EXIT_ENV, EXIT_OK, REPO, log, msvc_env, run, summary, tool_version, version_tuple
 from .engine_run import exe_path
 
 # (name, minimum version, required, version arguments)
@@ -56,7 +54,8 @@ def probe_gpu(build_if_missing=True):
                 return exe
         return None
     exe = find()
-    if exe is None and build_if_missing:
+    if exe is None and build_if_missing and not LOCAL_TOOLS:
+        from .cmd_build import build
         log("building nova_gpu_probe (dev) ...")
         code, details = build("dev", "nova_gpu_probe", quiet=True)
         if code != 0:
@@ -94,6 +93,12 @@ def os_info():
 
 
 def tools_info():
+    if LOCAL_TOOLS:
+        from .cmd_check import node_exe, tsc_js
+        from .cmd_package import find_esbuild
+        return [{"name": name, "version": "local", "minimum": None, "required": True, "ok": bool(path)}
+                for name, path in (("node", node_exe()), ("tsc", tsc_js()), ("esbuild", find_esbuild()))]
+    from .clang_checks import locate
     items = []
     msvc = msvc_env()
     cl_version = None
@@ -126,6 +131,8 @@ def storage_info():
 
 
 def vendor_sdks():
+    if LOCAL_TOOLS:
+        return {"scope": "runtime binaries only"}
     downloads = REPO / "third_party" / "_downloads"
     return {"streamline": {"status": "installed" if (downloads / "streamline").exists() else "not-installed",
                            "needed_from": "P5"},

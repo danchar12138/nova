@@ -1,0 +1,66 @@
+from pathlib import Path
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from . import cmd_workspace
+from .cmd_new import instantiate
+
+
+class WorkspaceTests(unittest.TestCase):
+    def test_blank_project_uses_relative_runtime_path(self):
+        with tempfile.TemporaryDirectory() as root:
+            project = Path(root) / "project"
+            instantiate("blank", project, engine=Path("../runtime"))
+            config = (project / "tsconfig.json").read_text(encoding="utf-8")
+            guide = (project / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertIn("../runtime/lib/tsconfig.base.json", config)
+            self.assertIn("../runtime/nova.cmd", guide)
+            self.assertEqual({p.name for p in project.iterdir()}, {"nova.json", "tsconfig.json", "src", "AGENTS.md"})
+
+    def test_runtime_payload_excludes_unrelated_build_products(self):
+        with tempfile.TemporaryDirectory() as root:
+            bindir = Path(root) / "build/dev/bin"
+            bindir.mkdir(parents=True)
+            for name in ("nova.exe", "D3D12/D3D12Core.dll", "dxcompiler.dll", "v8.dll", "nova_tests.exe", "stray.dll"):
+                path = bindir / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"payload")
+            with patch.object(cmd_workspace, "REPO", Path(root)):
+                rows = {p.relative_to(Path(root)).as_posix() for p in cmd_workspace.runtime_files("dev")}
+            self.assertIn("build/dev/bin/nova.exe", rows)
+            self.assertIn("build/dev/bin/D3D12/D3D12Core.dll", rows)
+            self.assertNotIn("build/dev/bin/nova_tests.exe", rows)
+            self.assertNotIn("build/dev/bin/stray.dll", rows)
+
+    def test_identical_configuration_payload_is_linked_only_inside_copy(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root) / "source"
+            tools = Path(root) / "copy"
+            shipping = repo / "build/shipping/bin/shared.dll"
+            dev = repo / "build/dev/bin/shared.dll"
+            shipping.parent.mkdir(parents=True)
+            dev.parent.mkdir(parents=True)
+            shipping.write_bytes(b"same")
+            dev.write_bytes(b"same")
+            with patch.object(cmd_workspace, "REPO", repo):
+                cmd_workspace.copy_input(dev, tools)
+                copied, shared = cmd_workspace.copy_input(shipping, tools)
+            target = tools / "build/shipping/bin/shared.dll"
+            twin = tools / "build/dev/bin/shared.dll"
+            self.assertEqual((copied, shared), (0, 4))
+            self.assertTrue(os.path.samefile(target, twin))
+            self.assertFalse(os.path.samefile(target, shipping))
+            target.unlink()
+            self.assertTrue(shipping.exists())
+
+    def test_destination_rejects_existing_and_source_tree_paths(self):
+        with tempfile.TemporaryDirectory() as root:
+            existing = Path(root) / "existing"
+            existing.mkdir()
+            with patch.object(cmd_workspace, "REPO", Path(root) / "nova"):
+                with self.assertRaises(ValueError):
+                    cmd_workspace.destination(existing)
+                with self.assertRaises(ValueError):
+                    cmd_workspace.destination(Path(root) / "nova" / "workspace")

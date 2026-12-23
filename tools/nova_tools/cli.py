@@ -2,7 +2,7 @@
 import argparse
 import sys
 
-from .common import EXIT_ERROR, EXIT_USAGE, summary
+from .common import EXIT_ERROR, EXIT_USAGE, LOCAL_TOOLS, summary
 
 PASSTHROUGH = ("job", "inspect", "capabilities", "trial", "run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review", "shots", "look", "brief", "world", "cinema")
 
@@ -12,28 +12,32 @@ def build_parser():
     parser.add_argument("--version", action="store_true", help="print the source engine version as JSON")
     sub = parser.add_subparsers(dest="command", metavar="<command>")
 
-    p = sub.add_parser("fetch", help="initialise submodules and download prebuilt dependencies")
-    p.add_argument("--vendor", action="store_true", help="write third_party/vendor/*.zip from third_party/_downloads (maintainers)")
+    if not LOCAL_TOOLS:
+        p = sub.add_parser("workspace", help="prepare a local runtime copy and blank project outside this checkout")
+        p.add_argument("directory")
+        p.add_argument("--name")
+        p = sub.add_parser("fetch", help="initialise submodules and download prebuilt dependencies")
+        p.add_argument("--vendor", action="store_true", help="write third_party/vendor/*.zip from third_party/_downloads (maintainers)")
 
-    p = sub.add_parser("build", help="build the engine and tools")
-    p.add_argument("--config", default="dev", help="debug | dev | profile | shipping (default dev)")
-    p.add_argument("--target", help="build a single CMake target")
+        p = sub.add_parser("build", help="build the engine and tools")
+        p.add_argument("--config", default="dev", help="debug | dev | profile | shipping (default dev)")
+        p.add_argument("--target", help="build a single CMake target")
 
-    p = sub.add_parser("lint", help="engineering contracts, incremental clang-format and clang-tidy")
-    p.add_argument("--fix", action="store_true", help="apply formatting to changed C++ lines")
-    scope = p.add_mutually_exclusive_group()
-    scope.add_argument("--base", default="HEAD", help="compare the working tree against this commit")
-    scope.add_argument("--all", action="store_true", help="check all owned C++ files, including historical formatting")
-    scope.add_argument("--staged", action="store_true", help="check staged C++ and the working-tree content boundary (pre-commit)")
-    p.add_argument("--full-tidy", action="store_true", help="analyze all Dev translation units")
+        p = sub.add_parser("lint", help="engineering contracts, incremental clang-format and clang-tidy")
+        p.add_argument("--fix", action="store_true", help="apply formatting to changed C++ lines")
+        scope = p.add_mutually_exclusive_group()
+        scope.add_argument("--base", default="HEAD", help="compare the working tree against this commit")
+        scope.add_argument("--all", action="store_true", help="check all owned C++ files, including historical formatting")
+        scope.add_argument("--staged", action="store_true", help="check staged C++ and the working-tree content boundary (pre-commit)")
+        p.add_argument("--full-tidy", action="store_true", help="analyze all Dev translation units")
+
+        sub.add_parser("docs", help="generate docs/errors.md (and API docs)")
+
+        p = sub.add_parser("accept", help="engineering checks")
+        p.add_argument("phase", nargs="?", choices=("engineering",), default="engineering")
 
     p = sub.add_parser("doctor", help="environment and hardware self-check")
     p.add_argument("--json", action="store_true", help="print the full report as JSON")
-
-    sub.add_parser("docs", help="generate docs/errors.md (and API docs)")
-
-    p = sub.add_parser("accept", help="engineering checks")
-    p.add_argument("phase", nargs="?", choices=("engineering",), default="engineering")
 
     p = sub.add_parser("check", help="type check a project (tsc) and validate nova.json: nova check <project>")
     p.add_argument("rest", nargs=argparse.REMAINDER)
@@ -91,7 +95,5 @@ def main(argv):
     if not args.command:
         parser.print_help(sys.stderr)
         return summary("nova", "usage-error", EXIT_USAGE)
-    from . import cmd_accept, cmd_build, cmd_check, cmd_docs, cmd_doctor, cmd_fetch, cmd_lint
-    handlers = {"fetch": cmd_fetch, "build": cmd_build, "lint": cmd_lint, "doctor": cmd_doctor,
-                "docs": cmd_docs, "accept": cmd_accept, "check": cmd_check}
-    return handlers[args.command].main(args)
+    import importlib
+    return importlib.import_module(f".cmd_{args.command}", __package__).main(args)

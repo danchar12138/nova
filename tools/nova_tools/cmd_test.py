@@ -21,7 +21,7 @@ import sys
 import time
 from pathlib import Path
 
-from .common import ALL_CONFIGS as CONFIGS, EXIT_ENV, EXIT_USAGE, REPO, log, summary
+from .common import LOCAL_TOOLS, ALL_CONFIGS as CONFIGS, EXIT_ENV, EXIT_USAGE, REPO, log, summary
 from .engine_run import EngineStartError, RunningEngine, exe_path, flip_compare, flip_path, run_engine, wait_for
 
 EXIT_FAILED = 2
@@ -224,6 +224,8 @@ def main(args):
     except ValueError as e:
         log(str(e))
         return summary("test", "usage-error", EXIT_USAGE)
+    if LOCAL_TOOLS and not opts["project"]:
+        return summary("test", "usage-error", EXIT_USAGE, message="select the project to test")
     config = opts["config"]
     if not exe_path(REPO, config).exists():
         log(f"{exe_path(REPO, config)} does not exist; build it first: nova build --config {config}")

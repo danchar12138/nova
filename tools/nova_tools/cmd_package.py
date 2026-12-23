@@ -29,7 +29,7 @@ from pathlib import Path
 
 from . import exe_resources
 from .assessment import run_coverage, technical_assessment
-from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
+from .common import LOCAL_TOOLS, EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import flip_compare, last_json
 from .pak_writer import write_pak
 from .project_inputs import file_digest
@@ -356,6 +356,8 @@ def package(opts):
     report = {"name": name, "project": str(project), "out": str(out), "graphics": config}
 
     if not (SHIPPING_BIN / "nova.exe").exists():
+        if LOCAL_TOOLS:
+            raise ValueError("missing local Shipping executable")
         from . import cmd_build
         log("building the Shipping configuration ...")
         code, details = cmd_build.build("shipping")

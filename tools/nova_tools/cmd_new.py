@@ -22,7 +22,7 @@ GUIDE = """# 开放创作
 """
 
 
-def instantiate(template, target, name=None):
+def instantiate(template, target, name=None, *, engine=REPO):
     if template != "blank":
         raise ValueError("only blank projects are supported")
     target = Path(target).resolve()
@@ -31,10 +31,10 @@ def instantiate(template, target, name=None):
     name = name or re.sub(r"[^A-Za-z0-9_.-]+", "-", target.name) or "project"
     pending = {
         "nova.json": json.dumps({"name": name, "entry": "src/main.ts"}, ensure_ascii=False, indent=2) + "\n",
-        "tsconfig.json": json.dumps({"extends": (REPO / "lib/tsconfig.base.json").as_posix(),
+        "tsconfig.json": json.dumps({"extends": (engine / "lib/tsconfig.base.json").as_posix(),
                                      "include": ["src", "tests"]}, indent=2) + "\n",
         "src/main.ts": ENTRY,
-        "AGENTS.md": GUIDE.replace("{{engine}}", REPO.as_posix()),
+        "AGENTS.md": GUIDE.replace("{{engine}}", engine.as_posix()),
     }
     for dest, text in pending.items():
         out = target / dest
