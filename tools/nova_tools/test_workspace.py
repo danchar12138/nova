@@ -17,7 +17,13 @@ class WorkspaceTests(unittest.TestCase):
             guide = (project / "AGENTS.md").read_text(encoding="utf-8")
             self.assertIn("../runtime/lib/tsconfig.base.json", config)
             self.assertIn("../runtime/nova.cmd", guide)
+            self.assertIn("nova api ", guide)
             self.assertEqual({p.name for p in project.iterdir()}, {"nova.json", "tsconfig.json", "src", "AGENTS.md"})
+
+    def test_api_lookup_is_part_of_the_clean_runtime(self):
+        tools = {path.as_posix() for path in cmd_workspace.tool_files()}
+        self.assertIn("tools/nova_tools/cmd_api.py", tools)
+        self.assertIn("tools/nova_tools/api_lookup.cjs", tools)
 
     def test_runtime_payload_excludes_unrelated_build_products(self):
         with tempfile.TemporaryDirectory() as root:

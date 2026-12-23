@@ -4,7 +4,7 @@ import sys
 
 from .common import EXIT_ERROR, EXIT_USAGE, LOCAL_TOOLS, summary
 
-PASSTHROUGH = ("job", "inspect", "capabilities", "trial", "run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review", "shots", "look", "brief", "world", "cinema")
+PASSTHROUGH = ("job", "inspect", "capabilities", "api", "trial", "run", "ctl", "test", "record", "bench", "cook", "sim", "new", "asset", "package", "crash", "audit", "review", "shots", "look", "brief", "world", "cinema")
 
 
 def build_parser():
@@ -44,6 +44,7 @@ def build_parser():
 
     for name, text in (("job", "run once and retrieve later: nova job PROJECT ID COMMAND ... | status | wait [SECONDS]"),
                        ("capabilities", "discover public tools and source files (not a device probe)"),
+                       ("api", "look up a public API symbol, class member or search phrase"),
                        ("inspect", "query a running project: nova inspect graphics|scene <project> [offset=N limit=N audit=true]"),
                        ("trial", "record local gameplay evidence: nova trial <project> --replay FILE [--final] [--usage FILE] | --status | --audit [--archive] [--review-pair DIR | --review-results DIR | --playtest RELEASE [--ratings DIR]]"),
                        ("run", "run the engine on a project: nova run [--config X] <project> [key=value ...]"),

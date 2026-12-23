@@ -11,7 +11,7 @@ GUIDE = """# 开放创作
 
 项目拥有所有内容与设计。保留用户原话，明确区分假设、实现、证据与限制。
 
-引擎命令：`{{engine}}/nova.cmd`。接口清单：`{{engine}}/docs/api/index.md`；用 `nova capabilities` 定位公共源码、参数和单位。
+引擎命令：`{{engine}}/nova.cmd`。接口索引：`{{engine}}/docs/api/index.md`；先用 `nova api 名称` 或 `nova api 类名.成员` 按需查询真实签名、JSDoc、来源与单位，再用 `nova capabilities` 定位相关能力。
 
 成品质量由工作模型结合用户原话与实际音画、交互和完整流程自主审查。所有检查、`review`、`trial` 与 `package` 仅提供技术和工程诊断，`ok`、`passed` 不证明成品满足需求。按项目需要使用录制、回放和状态观测，披露未观察范围，自审与独立外部评审分开。创作内容与审美由项目决定。
 
