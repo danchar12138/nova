@@ -49,7 +49,7 @@ def build_parser():
                        ("run", "run the engine on a project: nova run [--config X] <project> [key=value ...]"),
                        ("ctl", "control a running game: nova ctl [--project <dir>] <method> [key=value ...]"),
                        ("test", "run TS tests and golden images: nova test [<project>] [--filter X] [--timeout SECONDS] [--test-upscaler taa|off] [--golden] [--update-golden]"),
-                       ("record", "capture PNGs and silent MP4 (probe: sampled PNGs only; audio=1: separate offline mix): nova record <project> frames=N [input=FILE] [fps=60] [audio=1] [audio-checks=FILE] [probe=START:END:STEP]"),
+                       ("record", "nova record <project> frames=N [input=FILE] [fps=60] [audio=1] [audio-checks=FILE] [probe=START:END:STEP]. Full: PNGs + MP4 in .nova/record (silent unless audio requested). audio=1: AudioSystem at 60 Hz, embedded AAC + WAV + levels. Probe: sampled PNGs in .nova/probe, optional WAV, NO video."),
                        ("cinema", "render a fixed-time photo or movie: nova cinema <project> --out DIR [--frames N --video --resume --timeout SEC]"),
                        ("shots", "capture project-defined beauty, clay and diagnostic views: nova shots <project>"),
                        ("look", "measure screen regions and compare statistical features: nova look <image|shots.json> [--ref IMAGE]"),

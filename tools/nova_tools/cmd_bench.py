@@ -90,7 +90,8 @@ def main(args):
         def dmed(key):
             values = [d[key] for d in displays if d.get(key) is not None]
             return statistics.median(values) if values else None
-        out["display"] = {"upscaler": displays[0].get("upscaler"), "frame_generation": displays[0].get("frame_generation"),
+        out["display"] = {"upscaler": displays[0].get("upscaler"), "upscaler_scope": displays[0].get("upscaler_scope"),
+                          "frame_generation": displays[0].get("frame_generation"),
                           "reflex": displays[0].get("reflex"), "render_fps": dmed("render_fps"), "display_fps": dmed("display_fps"),
                           "os_present_fps": dmed("os_present_fps")}
         latency = {}

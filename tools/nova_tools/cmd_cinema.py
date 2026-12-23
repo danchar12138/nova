@@ -191,7 +191,7 @@ def main(args):
             save_manifest(out, manifest)
             log(f"cinema {index + 1}/{opts.frames} at {seconds}s, completed evidence saved")
         if opts.video and not manifest.get("video"):
-            video, why = encode_mp4(out, opts.fps)
+            video, why, _ = encode_mp4(out, opts.fps)
             if not video:
                 raise OSError("video encoding failed: " + why)
             manifest["video"] = {"file": "video.mp4", "sha256": file_digest(Path(video))}

@@ -25,6 +25,7 @@ class WorkspaceTests(unittest.TestCase):
         tools = {path.as_posix() for path in cmd_workspace.tool_files()}
         self.assertIn("tools/nova_tools/cmd_api.py", tools)
         self.assertIn("tools/nova_tools/api_lookup.cjs", tools)
+        self.assertIn("tools/nova_tools/text_damage.cjs", tools)
         sources = {path.relative_to(cmd_workspace.REPO).as_posix() for path in cmd_workspace.sources()}
         self.assertIn("engine/core/include/nova/core/error_codes.def", sources)
         self.assertIn("tools/nova_tools/cmd_docs.py", sources)

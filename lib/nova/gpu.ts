@@ -888,8 +888,9 @@ export function copyTexture(src: GpuTexture, dst: GpuTexture): void {
 }
 
 /**
- * Shows a texture in the window: at the end of the frame it is drawn over the whole render target. The last present of a
- * frame wins. In headless runs it is what screenshots capture.
+ * Draws a sampled texture over the whole target with linear filtering. Different aspect ratios stretch.
+ * This blit adds no temporal AA or vendor upscaling. Apply any reconstruction before present(). Last blit per
+ * target wins; rgba16float requires the HDR target. Check display.present for actual source and target sizes.
  */
 export function present(texture: GpuTexture): void {
     texture["alive"]("present");

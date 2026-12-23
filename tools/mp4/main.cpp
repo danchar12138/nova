@@ -1,8 +1,9 @@
 // nova_mp4: encodes a PNG sequence as an H.264 mp4 with the Windows Media Foundation encoder (no ffmpeg needed).
-//   nova_mp4 <frames-dir> <out.mp4> [--fps N] [--kbps N] [--prefix frame-]
-//   nova_mp4 --verify <video.mp4>     decodes the whole file with the Media Foundation decoder and prints the frame count
-// The frames are the PNG files of the folder whose names start with the prefix (default "frame-"), in name order. Odd sizes are padded by one pixel
-// (H.264 needs even sizes). The default bitrate is about 0.12 bits per pixel and frame, at least 4 Mbit/s. Prints one JSON line; exit code 0 on success.
+//   nova_mp4 <frames-dir> <out.mp4> [--fps N] [--kbps N] [--prefix frame-] [--audio mix.wav]
+//   nova_mp4 --verify <video.mp4>     decodes video and any audio to verify the delivered streams
+// The frames are the PNG files of the folder whose names start with the prefix (default "frame-"), in name order. Odd
+// sizes are padded by one pixel (H.264 needs even sizes). The default bitrate is about 0.12 bits per pixel and frame,
+// at least 4 Mbit/s. Prints one JSON line; exit code 0 on success.
 #include <windows.h>
 
 #include <mfapi.h>
@@ -42,6 +43,26 @@ std::string hex(HRESULT hr) {
     return buf;
 }
 
+constexpr DWORD audioId = static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+constexpr DWORD videoId = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+
+HRESULT audioType(IMFMediaType* type, bool compressed) {
+    HRESULT hr = type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+    if (SUCCEEDED(hr))
+        hr = type->SetGUID(MF_MT_SUBTYPE, compressed ? MFAudioFormat_AAC : MFAudioFormat_PCM);
+    if (SUCCEEDED(hr))
+        hr = type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+    if (SUCCEEDED(hr))
+        hr = type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
+    if (SUCCEEDED(hr))
+        hr = type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2);
+    if (SUCCEEDED(hr) && compressed)
+        hr = type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 16000);
+    if (SUCCEEDED(hr) && compressed)
+        hr = type->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0);
+    return hr;
+}
+
 }  // namespace
 
 int verify(const std::string& path) {
@@ -61,21 +82,74 @@ int verify(const std::string& path) {
     reader->GetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), &got);
     UINT32 w = 0, h = 0;
     MFGetAttributeSize(got.Get(), MF_MT_FRAME_SIZE, &w, &h);
+    ComPtr<IMFMediaType> nativeAudio;
+    const HRESULT audioStatus = reader->GetNativeMediaType(audioId, 0, &nativeAudio);
+    if (audioStatus != MF_E_INVALIDSTREAMNUMBER)
+        CHECK(audioStatus, "query audio stream");
+    UINT32 audioRate = 0, channels = 0;
+    if (nativeAudio) {
+        ComPtr<IMFMediaType> pcm, decoded;
+        CHECK(MFCreateMediaType(&pcm), "PCM type");
+        CHECK(audioType(pcm.Get(), false), "PCM format");
+        CHECK(reader->SetCurrentMediaType(audioId, nullptr, pcm.Get()), "decode audio to PCM");
+        CHECK(reader->GetCurrentMediaType(audioId, &decoded), "decoded audio type");
+        CHECK(decoded->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &audioRate), "audio rate");
+        CHECK(decoded->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels), "audio channels");
+        if (!channels || !audioRate)
+            return fail("invalid decoded audio format");
+    }
     size_t frames = 0;
-    LONGLONG lastTime = 0;
-    for (;;) {
+    uint64_t pcmFrames = 0;
+    int peak = 0;
+    LONGLONG lastTime = 0, videoStart = 0, videoEnd = 0, audioStart = 0, audioEnd = 0;
+    // Read in presentation order so the reader doesn't queue an entire stream while decoding the other.
+    bool videoDone = false, audioDone = !nativeAudio;
+    while (!videoDone || !audioDone) {
+        const bool readAudio = videoDone || (!audioDone && audioEnd < videoEnd);
         DWORD flags = 0;
         ComPtr<IMFSample> sample;
         LONGLONG stamp = 0;
-        CHECK(reader->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr, &flags, &stamp, &sample), "ReadSample");
-        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
-        if (sample) {
+        CHECK(reader->ReadSample(readAudio ? audioId : videoId, 0, nullptr, &flags, &stamp, &sample), "ReadSample");
+        if (flags & MF_SOURCE_READERF_ERROR)
+            return fail("media decoder error");
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM)
+            (readAudio ? audioDone : videoDone) = true;
+        if (!sample)
+            continue;
+        LONGLONG duration = 0;
+        CHECK(sample->GetSampleDuration(&duration), "decoded duration");
+        if (readAudio) {
+            if (!pcmFrames)
+                audioStart = stamp;
+            audioEnd = stamp + duration;
+            ComPtr<IMFMediaBuffer> buffer;
+            CHECK(sample->ConvertToContiguousBuffer(&buffer), "decoded audio buffer");
+            BYTE* bytes = nullptr;
+            DWORD size = 0;
+            CHECK(buffer->Lock(&bytes, nullptr, &size), "audio lock");
+            const auto* pcm = reinterpret_cast<const int16_t*>(bytes);
+            for (size_t i = 0; i < size / sizeof(int16_t); ++i)
+                peak = std::max(peak, std::abs(static_cast<int>(pcm[i])));
+            CHECK(buffer->Unlock(), "audio unlock");
+            pcmFrames += size / sizeof(int16_t) / channels;
+        } else {
+            if (!frames)
+                videoStart = stamp;
             ++frames;
             lastTime = stamp;
+            videoEnd = stamp + duration;
         }
     }
     MFShutdown();
-    std::printf("{\"result\":\"ok\",\"frames\":%zu,\"width\":%u,\"height\":%u,\"last_s\":%.3f}\n", frames, w, h, static_cast<double>(lastTime) / 1.0e7);
+    const double videoDuration = static_cast<double>(videoEnd - videoStart) / 1e7;
+    const double audioDuration = static_cast<double>(audioEnd - audioStart) / 1e7;
+    std::printf(R"({"result":"ok","frames":%zu,"width":%u,"height":%u,"last_s":%.6f,"video_duration_s":%.6f,)"
+                R"("has_audio":%s,"audio_pcm_frames":%llu,"audio_rate":%u,"audio_channels":%u,"audio_peak":%.6f,)"
+                R"("audio_duration_s":%.6f,"av_delta_s":%.6f,"av_start_delta_s":%.6f})"
+                "\n",
+                frames, w, h, static_cast<double>(lastTime) / 1e7, videoDuration, pcmFrames ? "true" : "false",
+                static_cast<unsigned long long>(pcmFrames), audioRate, channels, peak / 32768.0, audioDuration,
+                audioDuration - videoDuration, static_cast<double>(audioStart - videoStart) / 1e7);
     return frames > 0 ? 0 : 1;
 }
 
@@ -83,15 +157,18 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--verify") return verify(argv[2]);
     std::vector<std::string> positional;
     unsigned fps = 60, kbps = 0;
-    std::string prefix = "frame-";
+    std::string prefix = "frame-", audioPath;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--fps" && i + 1 < argc) fps = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--kbps" && i + 1 < argc) kbps = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--prefix" && i + 1 < argc) prefix = argv[++i];
+        else if (a == "--audio" && i + 1 < argc)
+            audioPath = argv[++i];
         else positional.push_back(a);
     }
-    if (positional.size() != 2 || fps == 0) return fail("usage: nova_mp4 <frames-dir> <out.mp4> [--fps N] [--kbps N] [--prefix frame-]");
+    if (positional.size() != 2 || fps == 0)
+        return fail("usage: nova_mp4 <frames-dir> <out.mp4> [--fps N] [--kbps N] [--prefix frame-] [--audio mix.wav]");
     std::vector<fs::path> files;
     for (const auto& e : fs::directory_iterator(positional[0])) {
         const std::string name = e.path().filename().string();
@@ -110,7 +187,9 @@ int main(int argc, char** argv) {
     MFCreateAttributes(&attrs, 2);
     attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
     attrs->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, 1);
-    fs::create_directories(fs::path(positional[1]).parent_path());
+    const auto parent = fs::path(positional[1]).parent_path();
+    if (!parent.empty())
+        fs::create_directories(parent);
     ComPtr<IMFSinkWriter> writer;
     CHECK(MFCreateSinkWriterFromURL(fs::path(positional[1]).wstring().c_str(), nullptr, attrs.Get(), &writer), "MFCreateSinkWriterFromURL");
 
@@ -138,11 +217,25 @@ int main(int argc, char** argv) {
     MFSetAttributeRatio(in.Get(), MF_MT_FRAME_RATE, fps, 1);
     MFSetAttributeRatio(in.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
     CHECK(writer->SetInputMediaType(stream, in.Get(), nullptr), "SetInputMediaType");
+    DWORD audioStream = 0;
+    ComPtr<IMFSourceReader> audio;
+    if (!audioPath.empty()) {
+        CHECK(MFCreateSourceReaderFromURL(fs::path(audioPath).wstring().c_str(), nullptr, &audio), "open mix");
+        ComPtr<IMFMediaType> pcm, aac;
+        CHECK(MFCreateMediaType(&pcm), "create PCM type");
+        CHECK(MFCreateMediaType(&aac), "create AAC type");
+        CHECK(audioType(pcm.Get(), false), "PCM format");
+        CHECK(audioType(aac.Get(), true), "AAC format");
+        CHECK(audio->SetCurrentMediaType(audioId, nullptr, pcm.Get()), "read stereo 48 kHz PCM");
+        CHECK(writer->AddStream(aac.Get(), &audioStream), "add AAC stream");
+        CHECK(writer->SetInputMediaType(audioStream, pcm.Get(), nullptr), "PCM to AAC");
+    }
     CHECK(writer->BeginWriting(), "BeginWriting");
 
-    const LONGLONG duration = 10'000'000LL / fps;
-    LONGLONG time = 0;
+    LONGLONG frame = 0, pcmFrames = 0;
     for (const fs::path& file : files) {
+        const LONGLONG time = frame * 10'000'000LL / fps;
+        const LONGLONG next = ++frame * 10'000'000LL / fps;
         auto read = nova::readPng(file);
         if (!read) return fail("cannot read " + file.string());
         const nova::Image& img = read.value();
@@ -170,10 +263,31 @@ int main(int argc, char** argv) {
         MFCreateSample(&sample);
         sample->AddBuffer(buffer.Get());
         sample->SetSampleTime(time);
-        sample->SetSampleDuration(duration);
+        sample->SetSampleDuration(next - time);
         CHECK(writer->WriteSample(stream, sample.Get()), "WriteSample");
-        time += duration;
+        while (audio && (pcmFrames * fps < frame * 48000 || static_cast<size_t>(frame) == files.size())) {
+            DWORD flags = 0;
+            ComPtr<IMFSample> block;
+            CHECK(audio->ReadSample(audioId, 0, nullptr, &flags, nullptr, &block), "read PCM");
+            if (flags & MF_SOURCE_READERF_ERROR)
+                return fail("PCM read failed");
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM)
+                audio.Reset();
+            if (!block)
+                continue;
+            DWORD size = 0;
+            CHECK(block->GetTotalLength(&size), "PCM size");
+            if (size % 4)
+                return fail("partial stereo PCM frame");
+            const LONGLONG start = pcmFrames * 10'000'000LL / 48000;
+            pcmFrames += size / 4;
+            CHECK(block->SetSampleTime(start), "PCM timestamp");
+            CHECK(block->SetSampleDuration(pcmFrames * 10'000'000LL / 48000 - start), "PCM duration");
+            CHECK(writer->WriteSample(audioStream, block.Get()), "write AAC");
+        }
     }
+    if (!audioPath.empty() && pcmFrames * fps != frame * 48000)
+        return fail("mix length differs from frame sequence");
     CHECK(writer->Finalize(), "Finalize");
     MFShutdown();
     std::error_code ec;

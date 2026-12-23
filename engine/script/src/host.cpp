@@ -118,6 +118,7 @@ struct Host::Impl {
     std::string pendingFile;
     // Changed asset files (images, glTF and its buffers, sounds) as project-relative paths; "*" means every tracked asset (ctl reload what=assets).
     std::set<std::string> pendingAssets;
+    std::set<fs::path> scriptJsonInputs;
     std::chrono::steady_clock::time_point lastAssetEvent;
     std::unique_ptr<Inspector> inspector;
 };
@@ -399,6 +400,7 @@ Result<void> bundleProject(Host::Impl& impl) {
         return makeError(err::SCRIPT_1, "entry file does not exist: " + entry.string());
     }
     impl.bundlePath = (cfg.cacheDir / "main.js").lexically_normal();
+    const fs::path metafilePath = cfg.cacheDir / "metafile.json";
     std::vector<std::string> args = {
         entry.string(), "--bundle", "--format=esm", "--target=es2023", "--platform=neutral",
         "--main-fields=module,main", "--sourcemap=linked", "--sources-content=false",
@@ -412,9 +414,24 @@ Result<void> bundleProject(Host::Impl& impl) {
         "--alias:three/examples/jsm/loaders/GLTFLoader.js=" + (cfg.libDir / "nova" / "assets").string(),
         "--log-level=error", "--color=false", "--log-limit=0",
         "--tsconfig-raw={\"compilerOptions\":{\"useDefineForClassFields\":true}}"};
+    if (cfg.watch)
+        args.push_back("--metafile=" + metafilePath.string());
     platform::ProcessResult result = platform::runProcess(cfg.esbuildExe, args, cfg.projectDir, 30000);
     if (result.exitCode != 0) {
         return makeError(err::SCRIPT_1, result.output.empty() ? "esbuild exited with code " + std::to_string(result.exitCode) : result.output);
+    }
+    if (cfg.watch) {
+        const auto metadata = nlohmann::json::parse(readFile(metafilePath), nullptr, false);
+        if (!metadata.contains("inputs") || !metadata.at("inputs").is_object()) {
+            return makeError(err::SCRIPT_1, "missing or invalid hot-reload dependencies: " + metafilePath.string());
+        }
+        impl.scriptJsonInputs.clear();
+        for (const auto& [name, _] : metadata.at("inputs").items()) {
+            const fs::path input(std::u8string(name.begin(), name.end()));
+            if (hasExtension(input, {".json"})) {
+                impl.scriptJsonInputs.insert((cfg.projectDir / input).lexically_normal());
+            }
+        }
     }
     bool ok = false;
     std::string mapText = readFile(impl.bundlePath.string() + ".map", &ok);
@@ -703,17 +720,25 @@ void Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson) 
     // Collect file changes. Editors often write a file twice; wait until the burst is over.
     if (impl.cfg.watch) {
         for (const platform::FileChange& change : impl.watcher.drain()) {
-            std::string generic = change.path.generic_string();
+            const auto utf8 = change.path.generic_u8string();
+            const std::string generic(utf8.begin(), utf8.end());
             if (generic.find("/.nova/") != std::string::npos || generic.find("/.git/") != std::string::npos ||
                 generic.find("/node_modules/") != std::string::npos) {
                 continue;
             }
-            if (hasExtension(change.path, {".ts", ".tsx", ".js", ".mjs", ".json"})) {
+            const fs::path changedPath = change.path.lexically_normal();
+            const bool codeChanged = hasExtension(changedPath, {".ts", ".tsx", ".js", ".mjs"});
+            // JSON written at runtime is data, not source. Failed initial builds still need a recovery path.
+            const bool importedJsonChanged =
+                hasExtension(changedPath, {".json"}) &&
+                (impl.scriptJsonInputs.contains(changedPath) || (impl.faulted && !impl.loads));
+            if (codeChanged || importedJsonChanged) {
                 if (!impl.pendingScript) impl.firstEventUnixMs = unixMillis();
                 impl.pendingScript = true;
                 impl.pendingFile = generic;
                 impl.lastEvent = std::chrono::steady_clock::now();
-            } else if (hasExtension(change.path, {".png", ".jpg", ".jpeg", ".tga", ".bmp", ".hdr", ".gltf", ".glb", ".bin", ".wav", ".mp3", ".flac", ".ogg"})) {
+            } else if (hasExtension(change.path, {".png", ".jpg", ".jpeg", ".tga", ".bmp", ".hdr", ".gltf", ".glb",
+                                                  ".bin", ".wav", ".mp3", ".flac", ".ogg"})) {
                 std::error_code ec;
                 const fs::path rel = fs::relative(change.path, impl.cfg.projectDir, ec);
                 const std::string relText = rel.generic_string();

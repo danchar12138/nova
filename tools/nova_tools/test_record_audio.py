@@ -1,11 +1,16 @@
 """Deterministic replay capture contracts without a device or graphics hardware."""
 from contextlib import redirect_stdout
+import math
 from io import StringIO
 import json
+import struct
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+
+from PIL import Image
 import wave
 
 from . import cmd_record as record, record_audio as audio
@@ -32,6 +37,8 @@ class RecordAudio(unittest.TestCase):
         self.assertNotIn('untrusted', html)
         self.assertIn('"game": true', html)
         self.assertIn('"sound": true', html)
+        self.assertIn('回放复核', html)
+        self.assertNotIn(chr(0xfffd), html)
         with wave.open(mix['wav']) as stream:
             self.assertEqual(stream.getparams()[:4], (2, 2, 48000, 61 * 800))
             stream.setpos(60 * 800)
@@ -63,12 +70,15 @@ class RecordAudio(unittest.TestCase):
         for rc, result, complete, expected in ((2, 'replay-failed', True, 'replay-failed'),
                                                (0, 'ok', False, 'replay-incomplete')):
             with patch.object(record, 'exe_path', return_value=self.root), patch.object(record, 'run_engine', run), \
-                    patch.object(record, 'encode_mp4', return_value=('video.mp4', '')), redirect_stdout(StringIO()) as out:
+                    patch.object(record, 'encode_mp4', return_value=('video.mp4', '', None)), redirect_stdout(StringIO()) as out:
                 self.assertEqual(record.record([str(self.root), 'frames=1']), 2)
             self.assertEqual(json.loads(out.getvalue())['result'], expected)
             self.assertEqual((self.root / '.nova/record/frame-0001.png').read_bytes(), b'frame')
 
     def test_probe_keeps_full_timeline_and_flags_failure_between_images(self):
+        video = self.root / '.nova/record/video.mp4'
+        video.parent.mkdir(parents=True)
+        video.write_bytes(b'previous full recording')
         (self.root / 'src').mkdir()
         (self.root / 'src/main.ts').touch()
         (self.root / 'limits.json').write_text('[{"start":3,"end":4,"minRms":0.5}]')
@@ -79,7 +89,7 @@ class RecordAudio(unittest.TestCase):
             entry = next(a[6:] for a in args if a.startswith('entry='))
             (project / entry).with_name('6.f32').write_bytes(bytes(audio.BLOCK.size * 6))
             shots = project / '.nova/shots'
-            shots.mkdir()
+            shots.mkdir(parents=True)
             (shots / 'contact-0001.png').write_bytes(b'F2')
             (shots / 'contact-0002.png').write_bytes(b'F4')
             return 0, dict(sim_frames=6, replay=dict(complete=True)), ''
@@ -94,6 +104,9 @@ class RecordAudio(unittest.TestCase):
         self.assertEqual(result['media'], dict(capture='sampled-frames', video_fps=None, video_has_audio=None,
                                                audio='separate-offline-mix'))
         target = Path(result['dir'])
+        self.assertEqual(target, self.root / '.nova/probe')
+        self.assertEqual(video.read_bytes(), b'previous full recording')
+        self.assertEqual(result['full_recording_args'], ['record', str(self.root), 'frames=6', 'audio-checks=limits.json'])
         self.assertEqual((target / 'frame-0004.png').read_bytes(), b'F4')
         self.assertFalse((target / 'frame-0003.png').exists())
         self.assertIn('"held": 2, "sound": true', (target / 'review.html').read_text(encoding='utf-8'))
@@ -110,6 +123,77 @@ class RecordAudio(unittest.TestCase):
                     redirect_stdout(StringIO()) as out:
                 self.assertEqual(record.record([str(self.root), 'frames=5', 'probe=2:4:2']), 1)
             self.assertEqual(json.loads(out.getvalue())['result'], 'incomplete')
+
+
+    def test_audio_passes_the_measured_mix_to_encoder(self):
+        (self.root / 'src').mkdir()
+        (self.root / 'src/main.ts').touch()
+
+        def run(project, args):
+            entry = next(a[6:] for a in args if a.startswith('entry='))
+            (project / entry).with_name('2.f32').write_bytes(bytes(audio.BLOCK.size * 2))
+            shots = project / '.nova' / 'shots'
+            shots.mkdir(parents=True)
+            (shots / 'contact-0001.png').write_bytes(b'frame')
+            (shots / 'contact-0002.png').write_bytes(b'frame')
+            return 0, dict(sim_frames=2, replay=dict(complete=True, results=[])), ''
+
+        def encode(out, fps, audio_path=None):
+            self.assertEqual(fps, 60)
+            self.assertEqual(Path(audio_path), out / 'mix.wav')
+            return str(out / 'video.mp4'), '', dict(frames=2, has_audio=True, video_duration_s=2 / 60,
+                                                   audio_duration_s=2 / 60, av_delta_s=0.0, audio_rate=48000, audio_channels=2)
+
+        with patch.object(record, 'exe_path', return_value=self.root), patch.object(record, 'run_engine', run), \
+                patch.object(record, 'encode_mp4', side_effect=encode), redirect_stdout(StringIO()) as out:
+            self.assertEqual(record.record([str(self.root), 'frames=2', 'audio=1']), 0)
+        result = json.loads(out.getvalue())
+        self.assertTrue(result['media']['video_has_audio'])
+        self.assertEqual(result['audio']['samples_per_channel'], 1600)
+        self.assertEqual(result['media']['av_delta_s'], 0.0)
+
+    @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe').is_file(),
+                         'build nova_mp4 first')
+    def test_native_mp4_mux_and_silent_modes_have_expected_streams(self):
+        mp4 = Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe'
+        frames = self.root / 'frames'
+        frames.mkdir()
+        for index in range(60):
+            Image.new('RGB', (64, 64), ((index * 3) % 255, 70, 120)).save(frames / f'frame-{index + 1:04}.png')
+        wav = self.root / 'tone.wav'
+        with wave.open(str(wav), 'wb') as stream:
+            stream.setparams((2, 2, 48000, 0, 'NONE', 'not compressed'))
+            for start in range(0, 48000, 800):
+                block = []
+                for sample in range(start, min(48000, start + 800)):
+                    value = round(7000 * math.sin(2 * math.pi * 440 * sample / 48000))
+                    block.extend((value, value))
+                stream.writeframesraw(struct.pack('<' + 'h' * len(block), *block))
+
+        def run(*args):
+            return subprocess.run([str(mp4), *args], cwd=self.root, capture_output=True, text=True, timeout=120)
+
+        encoded = run('frames', 'silent.mp4', '--fps', '60')
+        self.assertEqual(encoded.returncode, 0, encoded.stdout + encoded.stderr)
+        silent = run('--verify', 'silent.mp4')
+        self.assertEqual(silent.returncode, 0, silent.stdout + silent.stderr)
+        self.assertFalse(json.loads(silent.stdout)['has_audio'])
+
+        encoded = run('frames', 'muxed.mp4', '--fps', '60', '--audio', wav.name)
+        self.assertEqual(encoded.returncode, 0, encoded.stdout + encoded.stderr)
+        checked = run('--verify', 'muxed.mp4')
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        media = json.loads(checked.stdout)
+        self.assertTrue(media['has_audio'])
+        self.assertEqual((media['audio_rate'], media['audio_channels']), (48000, 2))
+        self.assertGreater(media['audio_pcm_frames'], 47000)
+        self.assertGreater(media['audio_peak'], 0.1)
+        self.assertEqual(media['frames'], 60)
+        self.assertLess(abs(media['av_start_delta_s']), 0.05)
+        self.assertLess(abs(media['av_delta_s']), 0.05)
+        bad = run('frames', 'short.mp4', '--fps', '30', '--audio', wav.name)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn('mix length', bad.stdout)
 
     def test_reject_conflicting_options(self):
         for option in ('fps=30', 'entry=manual.ts', 'speed=max', 'shots=1', 'headless=0', 'frames=9',

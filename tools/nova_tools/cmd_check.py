@@ -22,6 +22,23 @@ def tsc_js():
     return path if path.exists() else None
 
 
+def check_text_damage(project):
+    node = node_exe()
+    tsc = tsc_js()
+    if not node or not tsc:
+        return []
+    script = Path(__file__).with_name("text_damage.cjs")
+    rc, out = run([str(node), str(script), str(tsc.parent.parent / "lib" / "typescript.js"), str(project)], cwd=project, timeout=60)
+    if rc:
+        return [{"file": str(project / "tsconfig.json"), "line": 1, "column": 1, "severity": "warning",
+                 "code": "NOVA-TEXT-SCAN", "message": "source text scan unavailable: " + out.strip()[-300:]}]
+    try:
+        return json.loads(out)
+    except json.JSONDecodeError:
+        return [{"file": str(project / "tsconfig.json"), "line": 1, "column": 1, "severity": "warning",
+                 "code": "NOVA-TEXT-SCAN", "message": "source text scan returned invalid data"}]
+
+
 def run_tsc(tsconfig, cwd):
     """Returns (exit code, diagnostics list, raw output) or raises RuntimeError when the toolchain is missing."""
     node, tsc = node_exe(), tsc_js()
@@ -92,6 +109,7 @@ def main(args):
         if rc != 0 and not found:
             diagnostics.append({"file": tsconfig.as_posix(), "line": 1, "column": 1, "severity": "error", "code": "TSC",
                                 "message": raw.strip()[-800:] or f"tsc exited with code {rc}"})
+        diagnostics.extend(check_text_damage(project))
     for d in diagnostics:
         log(f"{d['file']}:{d['line']}:{d['column']}: {d['severity']} {d['code']}: {d['message']}")
     errors = [d for d in diagnostics if d["severity"] == "error"]

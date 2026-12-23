@@ -21,7 +21,8 @@ project_inputs record_audio task_brief trial_audit trial_pair trial_playtest ts_
 
 def tool_files():
     modules = [*SUPPORT, "cmd_check", "cmd_doctor", *("cmd_" + name for name in PASSTHROUGH)]
-    return [Path(f"tools/nova_tools/{m}.py") for m in modules] + [Path("tools/nova_tools/ts_exports.cjs"), Path("tools/nova_tools/api_lookup.cjs"), Path("tools/nova.py")]
+    return [Path(f"tools/nova_tools/{m}.py") for m in modules] + [Path("tools/nova_tools/ts_exports.cjs"),
+        Path("tools/nova_tools/api_lookup.cjs"), Path("tools/nova_tools/text_damage.cjs"), Path("tools/nova.py")]
 
 
 def runtime_files(config):

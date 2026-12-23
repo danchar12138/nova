@@ -1,10 +1,6 @@
-"""nova record <project> frames=N [fps=60] [audio=1] [audio-checks=FILE] [probe=START:END:STEP] [key=value ...]: a PNG sequence, a contact sheet (for AI reviewers) and an H.264 mp4 (for people).
-
-Runs the engine headless and deterministic (seed=1, fixed 1/60 s steps) so a recording is repeatable. Output goes to
-<project>/.nova/record/: frame-0001.png ..., contact.png (every frame as a labelled grid) and video.mp4 (encoded by nova_mp4.exe with the Windows Media Foundation H.264 encoder; ffmpeg is used instead when it is on PATH).
-probe captures selected frames without encoding video. It keeps the complete simulation, checks and optional audio.
-Extra key=value arguments are passed to `nova run` (for example input=replays/move-right.json).
-"""
+"""Full recordings and sampled probes are separate evidence. Audio uses the same 60 Hz simulation."""
+import json
+import math
 import shutil
 import subprocess
 import tempfile
@@ -17,21 +13,49 @@ from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import exe_path, run_engine
 
 
-def encode_mp4(out, fps):
-    """Encode the existing frame-%04d.png sequence; return (path or empty, diagnostic)."""
+def encode_mp4(out, fps, audio_path=None):
+    """Return path, error and optional decoded media measurements."""
     target = out / "video.mp4"
     ffmpeg = shutil.which("ffmpeg")
     mp4 = exe_path(REPO).with_name("nova_mp4.exe")
+    if audio_path and not mp4.is_file():
+        return "", "nova_mp4.exe is required to verify the audio stream; run nova build", None
     if ffmpeg:
-        cmd = [ffmpeg, "-y", "-loglevel", "error", "-framerate", str(fps), "-i", "frame-%04d.png",
-               "-c:v", "libx264", "-pix_fmt", "yuv420p", target.name]
+        cmd = [ffmpeg, "-y", "-loglevel", "error", "-framerate", str(fps), "-i", "frame-%04d.png"]
+        if audio_path:
+            cmd += ["-i", Path(audio_path).name, "-map", "0:v:0", "-map", "1:a:0"]
+        cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
+        if audio_path:
+            cmd += ["-c:a", "aac"]
+        cmd.append(target.name)
     elif mp4.exists():
         # The native encoder accepts narrow argv. Keep Unicode directory names out of it.
         cmd = [str(mp4), ".", "./" + target.name, "--fps", str(fps)]
+        if audio_path:
+            cmd += ["--audio", Path(audio_path).name]
     else:
-        return "", "nova_mp4.exe is missing; run nova build"
+        return "", "nova_mp4.exe is missing; run nova build", None
     proc = subprocess.run(cmd, cwd=out, timeout=300, capture_output=True, encoding="utf-8", errors="replace")
-    return (str(target) if proc.returncode == 0 and target.is_file() else ""), (proc.stderr.strip() or proc.stdout.strip() or f"encoder exit {proc.returncode}; check output file")[:300]
+    if proc.returncode != 0 or not target.is_file():
+        return "", (proc.stderr.strip() or proc.stdout.strip() or f"encoder exit {proc.returncode}; check output file")[:300], None
+    media = None
+    if audio_path:
+        log('decoding MP4 to verify audio and video ...')
+        checked = subprocess.run([str(mp4), "--verify", target.name], cwd=out, timeout=300,
+                                 capture_output=True, encoding="utf-8", errors="replace")
+        try:
+            media = json.loads(checked.stdout)
+        except json.JSONDecodeError:
+            media = None
+        if checked.returncode or not isinstance(media, dict) or media.get("result") != "ok":
+            return "", (checked.stderr.strip() or checked.stdout.strip() or "cannot verify encoded MP4")[:300], None
+        if not media.get("has_audio") or (media.get('audio_rate'), media.get('audio_channels')) != (48000, 2):
+            return "", "expected decodable stereo 48 kHz MP4 audio", media
+        for key in ('av_delta_s', 'av_start_delta_s'):
+            value = media.get(key)
+            if not isinstance(value, (float, int)) or not math.isfinite(value) or abs(value) > 0.05:
+                return "", f"audio/video mismatch: {key}={value} (limit 0.05s)", media
+    return str(target), (proc.stderr.strip() or proc.stdout.strip())[:300], media
 
 
 def main(args):
@@ -83,7 +107,7 @@ def capture(rest, destination):
         return summary('record', 'not-built', EXIT_ENV)
     base = project / '.nova'
     shots = base / 'shots'
-    out = destination or base / 'record'
+    out = destination or base / ('probe' if probe else 'record')
     if not (project / 'nova.json').is_file() or shots.resolve() != shots or out.resolve() != out:
         raise ValueError('expected project and unlinked recording directories')
     base.mkdir(exist_ok=True)
@@ -118,15 +142,28 @@ def capture(rest, destination):
             shutil.copyfile(contact, out / 'contact.png')
         mix = record_audio.measure(temp, out, frames, checks, replay.get('results', []), selected) if audio else None
     video = ''
+    verified_media = None
     if not probe:
         log('encoding video ...')
-        video, why = encode_mp4(out, fps)
-    evidence = dict(frames=frames, dir=str(out), contact=str(out / 'contact.png') if contact.exists() else '',
-                    media=dict(capture='sampled-frames' if probe else 'frame-sequence', video_fps=fps if video else None,
-                               video_has_audio=False if video else None, audio='separate-offline-mix' if mix else None),
+        video, why, verified_media = encode_mp4(out, fps, out / 'mix.wav' if mix else None)
+        if video and mix and (not verified_media or verified_media.get('frames') != frames):
+            video, why = '', 'decoded MP4 frame count differs from recording'
+    media = dict(capture='sampled-frames' if probe else 'frame-sequence', video_fps=fps if video else None,
+                 video_has_audio=verified_media.get('has_audio', False) if verified_media else (False if video else None),
+                 audio=('aac-and-offline-mix' if video else 'separate-offline-mix') if mix else None)
+    if verified_media:
+        media.update({k: verified_media.get(k) for k in ('video_duration_s', 'audio_duration_s', 'av_delta_s',
+                      'av_start_delta_s', 'audio_rate', 'audio_channels', 'audio_pcm_frames', 'audio_peak')})
+        if media['audio_peak'] == 0:
+            log('decoded audio track is silent; check project playback, routing and the capture interval')
+    evidence = dict(frames=frames, dir=str(out), contact=str(out / 'contact.png') if contact.exists() else '', media=media,
                     video=video, audio=mix, coverage=run_coverage(result), replay=replay, captured_frames=len(selected),
-                    state_hash=result.get('state_hash'), gpu_command_errors=result.get('gpu_command_errors'))
+                    state_hash=result.get('state_hash'), gpu_command_errors=result.get('gpu_command_errors'),
+                    display=result.get('display'), graphics=result.get('graphics'), script=result.get('script'),
+                    audio_usage=result.get('audio_usage'))
     if probe:
+        evidence['full_recording_args'] = ['record', *(arg for arg in rest if not arg.startswith('probe='))]
+        log('sampled PNGs only; omit probe to encode MP4, use audio=1 for embedded audio')
         evidence['probe'] = dict(start=start, end=end, step=step, last=selected[-1])
         failures = [r['frame'] for r in replay.get('results', []) if not r['ok']]
         if mix and mix['failed']:
@@ -138,6 +175,8 @@ def capture(rest, destination):
     elif not video:
         log(f'the mp4 was not written: {why}')
         return summary('record', 'encode-error', EXIT_ERROR, message=why, **evidence)
+    elif not audio:
+        log('silent MP4; use audio=1 for a project with AudioSystem at 60 Hz')
     if rc or replay.get('failed'):
         return summary('record', 'replay-failed', 2, **evidence)
     if replay.get('complete') is False:

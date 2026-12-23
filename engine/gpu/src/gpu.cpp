@@ -268,6 +268,7 @@ struct Gpu::Impl {
     std::vector<Command> recording;
     uint64_t currentFrame = 0;
     std::atomic<uint64_t> commandErrors{0};
+    Presentation presentation;
     uint64_t nextTicket = 1;
     std::vector<PendingReadback> pendingReadbacks;
     std::vector<ReadbackResult> completedReadbacks;
@@ -1285,6 +1286,11 @@ uint64_t Gpu::commandErrorCount() const {
     return impl_->commandErrors.load(std::memory_order_relaxed);
 }
 
+Gpu::Presentation Gpu::presentation() const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->presentation;
+}
+
 std::vector<PassTiming> Gpu::passTimings() const {
     std::lock_guard lock(impl_->mutex);
     return impl_->latestTimings;
@@ -1706,7 +1712,11 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             }
             const bool toHdr = src->getDesc().format == nvrhi::Format::RGBA16_FLOAT;
             nvrhi::ITexture* colorTarget = toHdr ? hdrTarget : sdrTarget;
-            if (!colorTarget) return;   // e.g. an HDR texture presented while the HDR path is off
+            if (!colorTarget) {
+                std::lock_guard lock(d.mutex);
+                ++d.presentation.skippedNoTarget;
+                return;
+            }
             nvrhi::FramebufferHandle& blitFb = toHdr ? d.blitFramebufferHdr : d.blitFramebuffer;
             nvrhi::ITexture*& blitFbTarget = toHdr ? d.blitFramebufferHdrTarget : d.blitFramebufferTarget;
             cmd->setTextureState(src, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource);
@@ -1739,6 +1749,10 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             nvrhi::DrawArguments args;
             args.vertexCount = 3;
             cmd->draw(args);
+            const auto& source = src->getDesc();
+            std::lock_guard lock(d.mutex);
+            auto& blit = toHdr ? d.presentation.hdr : d.presentation.sdr;
+            blit = {blit.count + 1, frame.frame, source.width, source.height, ct.width, ct.height};
         }
       }, command);
     }

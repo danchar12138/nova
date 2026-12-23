@@ -616,6 +616,24 @@ int runProject(const std::vector<std::string>& args) {
             }
         }
         nlohmann::json j = {{"render_fps", renderFps}, {"display_fps", displayFps}, {"upscaler", upscaling->effective()}};
+        j["upscaler_scope"] = "configuration-only";
+        if (gpuLayer) {
+            const auto stats = gpuLayer->presentation();
+            auto describe = [](const gpu::Gpu::Presentation::Blit& b) -> nlohmann::json {
+                if (!b.count)
+                    return nullptr;
+                return {{"blits", b.count},
+                        {"last_frame", b.frame},
+                        {"source_px", {b.width, b.height}},
+                        {"target_px", {b.targetWidth, b.targetHeight}},
+                        {"scaled", b.width != b.targetWidth || b.height != b.targetHeight},
+                        {"aspect_changed", uint64_t(b.width) * b.targetHeight != uint64_t(b.height) * b.targetWidth}};
+            };
+            j["present"] = {{"stage", "linear-blit"},
+                            {"sdr", describe(stats.sdr)},
+                            {"hdr", describe(stats.hdr)},
+                            {"skipped_no_target", stats.skippedNoTarget}};
+        }
         {
             std::lock_guard lock(statsMutex);
             if (presentLast > presentFirst && rateLastNs > rateStartNs) {

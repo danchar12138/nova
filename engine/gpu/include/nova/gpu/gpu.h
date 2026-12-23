@@ -361,6 +361,15 @@ public:
     std::vector<PassTiming> passTimings() const;
     /// Cumulative command execution failures detected by the engine, independent of the graphics debug layer.
     uint64_t commandErrorCount() const;
+    /// Render-thread blits recorded by present(), not proof of image content or OS display.
+    struct Presentation {
+        struct Blit {
+            uint64_t count = 0, frame = 0;
+            uint32_t width = 0, height = 0, targetWidth = 0, targetHeight = 0;
+        } sdr, hdr;
+        uint64_t skippedNoTarget = 0;
+    };
+    Presentation presentation() const;
     /// The renderer reports the GPU time of a whole frame here (a few frames after it ran).
     void recordFrameTime(uint64_t frame, double ms);
     /// The newest frame for which both times are known. False after incomplete pass timing until a complete frame finishes.
