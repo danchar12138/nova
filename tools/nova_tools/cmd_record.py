@@ -349,7 +349,18 @@ def capture(rest, destination):
                            audio_mode=mode, audio_required=required, audio_usage=(result or {}).get('audio_usage'),
                            message=(result or {}).get('message') or err[-900:])
         # The runtime names shots by ordinal, not simulation frame. Never shift a missing shot onto a later event.
-        frames_written = sorted(shots.glob('contact-*.png'), key=lambda p: int(p.stem.split('-')[1]))
+        # HDR10 sidecars (contact-NNNN.pq.png) are not additional SDR video frames.
+        frames_written = sorted((p for p in shots.glob('contact-*.png') if not p.name.endswith('.pq.png')),
+                                key=lambda p: int(p.stem.split('-')[1]))
+        output = (result.get('display') or {}).get('output') or {}
+        capture_stats = output.get('capture')
+        if capture_stats and capture_stats.get('scope') == 'shots-sdr-png-readbacks':
+            if capture_stats.get('frames') != len(selected) or capture_stats.get('first_shifted_request') is not None:
+                return summary('record', 'incomplete', EXIT_ERROR, expected_images=len(selected),
+                               captured_frames=len(frames_written), capture=capture_stats,
+                               message='SDR readback count or simulation frame differs from requested capture')
+            if capture_stats.get('sdr_blit_frames') == 0:
+                log('no project SDR blit in captured frames; check present() and display.output.capture')
         if (result.get('sim_frames') != frames or len(frames_written) != len(selected)
                 or any(p.name != f'contact-{i:04d}.png' for i, p in enumerate(frames_written, 1))):
             return summary('record', 'incomplete', EXIT_ERROR, expected=frames, frames=result.get('sim_frames'),

@@ -30,6 +30,70 @@ class FrameOutputTests(unittest.TestCase):
                 pixel = shot.convert('RGB').getpixel((32, 32))
             return result['display'], pixel
 
+    def test_record_matches_only_sampled_sdr_submissions_not_neighbouring_frames(self):
+        from contextlib import redirect_stdout, redirect_stderr
+        from io import StringIO
+        import subprocess
+        from PIL import Image
+        from .cmd_record import record
+        with TemporaryDirectory(prefix='nova-capture-') as directory:
+            project = Path(directory).resolve()
+            (project / 'src').mkdir()
+            (project / 'nova.json').write_text('{"name":"frames","entry":"src/main.ts","window":{"width":64,"height":64}}')
+            entry = project / 'src/main.ts'
+            entry.write_text(
+                'import { RenderGraph, TextureUsage, createTexture, onFrame } from "nova"; '
+                'const t=createTexture({width:64,height:64,format:"rgba8unorm",usage:TextureUsage.Storage|TextureUsage.Sampled}); '
+                'const graph=new RenderGraph().present(t);let n=0;onFrame(()=>{++n;if(n===2||n===4){'
+                't.clear([0,n===4?1:0,0,1]);graph.execute();graph.execute();}});', encoding='utf-8')
+
+            def run(*options, blits=2):
+                with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+                    rc = record([str(project), 'frames=5', *options])
+                result = json.loads(out.getvalue())
+                self.assertEqual(rc, 0, result)
+                output = result['display']['output']
+                self.assertEqual(output['blit_frames'], blits)
+                stats = output['capture']
+                self.assertIsNone(stats['first_shifted_request'])
+                self.assertEqual(stats['rejected_blit_frames'], 0)
+                return stats, Path(result['dir']), err.getvalue()
+
+            missed, _, warning = run('probe=1:5:2')
+            self.assertIn('no project SDR blit', warning)
+            self.assertEqual(missed['no_blit_frames'], 3)
+            self.assertIsNone(missed['first_sdr_blit'])
+            self.assertEqual(missed['first_without_sdr_blit'], 1)
+            hit, folder, log = run('probe=2:5:2', 'hdr=pq')
+            self.assertNotIn('no project SDR blit', log)
+            self.assertEqual(hit['frames'], 2)
+            self.assertEqual(hit['sdr_blit_frames'], 2)
+            self.assertEqual(hit['hdr_only_frames'], 0)
+            self.assertEqual(hit['first_sdr_blit'], 2)
+            self.assertIsNone(hit['first_without_sdr_blit'])
+            for number, green in ((2, 0), (4, 255)):
+                with Image.open(folder / f'frame-{number:04d}.png') as image:
+                    self.assertEqual(image.convert('RGB').getpixel((32, 32)), (0, green, 0))
+            full, folder, _ = run()
+            self.assertEqual(full['frames'], 5)
+            self.assertEqual(full['sdr_blit_frames'], 2)
+            self.assertEqual(full['no_blit_frames'], 3)
+            decoded = subprocess.run([str(REPO / 'build/dev/bin/nova_mp4.exe'), '--verify', 'video.mp4', '--markers'],
+                                     cwd=folder, check=True, capture_output=True, timeout=60)
+            markers = json.loads(decoded.stdout)['video_green8']
+            self.assertEqual(len(markers), 5)
+            self.assertLess(markers[1], 12)
+            self.assertGreater(markers[3], 243)
+            entry.write_text(entry.read_text(encoding='utf-8').replace('rgba8unorm', 'rgba16float'), encoding='utf-8')
+            hdr, _, warning = run('probe=2:5:2', 'hdr=pq')
+            self.assertIn('no project SDR blit', warning)
+            self.assertEqual(hdr['hdr_only_frames'], 2)
+            self.assertEqual(hdr['no_blit_frames'], 0)
+            entry.write_text('export {};', encoding='utf-8')
+            empty, _, warning = run('probe=1:5:1', blits=0)
+            self.assertEqual(empty['no_blit_frames'], 5)
+            self.assertIn('no project SDR blit', warning)
+
     def test_script_selection_and_load_are_distinct(self):
         with TemporaryDirectory(prefix='nova entry ') as directory:
             project = Path(directory).resolve()
@@ -122,6 +186,8 @@ class FrameOutputTests(unittest.TestCase):
                 trace = display['output']
                 self.assertEqual(trace['first_blit']['frame'], 3)
                 self.assertEqual(trace['blit_frames'], 1)
+                self.assertEqual(trace['capture']['frames'], 1)
+                self.assertEqual(trace['capture']['first_sdr_blit'], 3)
                 self.assertEqual(trace['engine_clear_frames'], 3)
                 self.assertEqual(trace['last']['frame'], 3)
                 self.assertEqual(trace['last']['sdr_blits'], 2)

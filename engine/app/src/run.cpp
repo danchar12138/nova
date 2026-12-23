@@ -513,6 +513,11 @@ int runProject(const std::vector<std::string>& args) {
         double elapsedMs = 0;
     };
     Milestone firstBlit, firstSwapChainBlit;
+    // Only shots= packets with completed SDR readback. Count PNGs, not commands or extra HDR files.
+    struct CaptureStats {
+        uint64_t count = 0, sdr = 0, hdrOnly = 0, rejected = 0;
+        uint64_t firstSdr = 0, firstWithoutSdr = 0, firstShifted = 0, shiftedTo = 0;
+    } captured;
     gpu::Gpu::FrameActivity lastActivity{};
     uint64_t lastPacket = 0, blitFrames = 0, workWithoutBlit = 0, rejectedBlits = 0;
     double lastGpuMs = 0.0, lastRenderCpuMs = 0.0, lastScriptMs = 0.0;
@@ -559,6 +564,25 @@ int runProject(const std::vector<std::string>& args) {
             lastActivity = stats.activity;
             lastPacket = packet.frame;
             rejectedBlits += lastActivity.rejectedBlits;
+            if (packet.requestedCaptureFrame && stats.shotTag && !frameShots.empty()) {
+                ++captured.count;
+                if (lastActivity.sdrBlits) {
+                    ++captured.sdr;
+                    if (!captured.firstSdr)
+                        captured.firstSdr = packet.capturedSimFrame;
+                } else {
+                    if (lastActivity.hdrBlits)
+                        ++captured.hdrOnly;
+                    if (!captured.firstWithoutSdr)
+                        captured.firstWithoutSdr = packet.capturedSimFrame;
+                }
+                if (lastActivity.rejectedBlits)
+                    ++captured.rejected;
+                if (packet.capturedSimFrame != packet.requestedCaptureFrame && !captured.firstShifted) {
+                    captured.firstShifted = packet.requestedCaptureFrame;
+                    captured.shiftedTo = packet.capturedSimFrame;
+                }
+            }
             if (lastActivity.sdrBlits || lastActivity.hdrBlits) {
                 ++blitFrames;
                 const bool copied = hasSwapChain && (showsHdr ? lastActivity.hdrBlits : lastActivity.sdrBlits);
@@ -661,6 +685,23 @@ int runProject(const std::vector<std::string>& args) {
                            {"first_blit", describeMilestone(firstBlit)},
                            {"first_swapchain_blit", describeMilestone(firstSwapChainBlit)},
                            {"last", nullptr}};
+            if (options.hasShots) {
+                auto frameOrNull = [](uint64_t n) -> nlohmann::json {
+                    if (!n)
+                        return nullptr;
+                    return n;
+                };
+                j["output"]["capture"] = {{"scope", "shots-sdr-png-readbacks"},
+                                          {"frames", captured.count},
+                                          {"sdr_blit_frames", captured.sdr},
+                                          {"hdr_only_frames", captured.hdrOnly},
+                                          {"no_blit_frames", captured.count - captured.sdr - captured.hdrOnly},
+                                          {"rejected_blit_frames", captured.rejected},
+                                          {"first_sdr_blit", frameOrNull(captured.firstSdr)},
+                                          {"first_without_sdr_blit", frameOrNull(captured.firstWithoutSdr)},
+                                          {"first_shifted_request", frameOrNull(captured.firstShifted)},
+                                          {"shifted_to", frameOrNull(captured.shiftedTo)}};
+            }
             if (lastPacket) {
                 j["output"]["last"] = {{"frame", lastPacket},
                                        {"draws", activity.draws},
@@ -1081,7 +1122,10 @@ int runProject(const std::vector<std::string>& args) {
                 if (job->done || job->next >= job->frames.size() || simFrame < job->frames[job->next].first) continue;
                 if (packet.screenshot) continue;  // one screenshot per packet; the capture catches up on the next frame
                 auto [frameNo, label] = job->frames[job->next++];
-                (void)frameNo;
+                if (!job->req) {
+                    packet.requestedCaptureFrame = frameNo;
+                    packet.capturedSimFrame = simFrame;
+                }
                 ++job->outstanding;
                 CaptureJob* jp = job.get();
                 std::filesystem::path base = job->sheet.parent_path() / (job->sheet.stem().string() + std::format("-{:04d}", job->next));

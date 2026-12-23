@@ -26,6 +26,8 @@ struct FramePacket {
     uint32_t height = 0;
     bool hold = false;                        // paused: show the previous picture again without clearing or running commands
     bool screenshot = false;
+    // CLI shots= only. Simulation time can diverge from the render loop while held.
+    uint64_t requestedCaptureFrame = 0, capturedSimFrame = 0;
     uint64_t shotTag = 0;                     // identifies the screenshot request; reported back in FrameStats::shotTag
     std::filesystem::path screenshotBase;     // path without extension; .png (and .exr when hdr, .pq.png for hdr=pq) are appended
     std::shared_ptr<gpu::FrameCommands> commands;  // GPU commands the scripts recorded for this frame (may be null)
