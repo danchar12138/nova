@@ -138,7 +138,7 @@ class RecordAudio(unittest.TestCase):
             self.assertEqual(audio_path.read_bytes(), (failed / 'mix.wav').read_bytes())
             video = folder / 'video.mp4'
             video.write_bytes(b'encoded')
-            return str(video), '', dict(frames=2, has_audio=True, audio_peak=0.0, audio_pcm_frames=1600)
+            return str(video), '', dict(frames=2, video_pts_100ns=[0, 166667], has_audio=True, audio_peak=0.0, audio_pcm_frames=1600)
 
         def invoke(args):
             with redirect_stdout(StringIO()) as out:
@@ -201,7 +201,8 @@ class RecordAudio(unittest.TestCase):
         def encode(folder, fps, audio_path):
             target = folder / 'video.mp4'
             target.write_bytes(b'encoded')
-            return str(target), '', dict(frames=61, has_audio=True, audio_peak=peak, audio_pcm_frames=48800)
+            return str(target), '', dict(frames=61, has_audio=True, audio_peak=peak, audio_pcm_frames=48800,
+                                          video_pts_100ns=[round(i * 1e7 / 60) for i in range(61)])
 
         def invoke(args):
             with redirect_stdout(StringIO()) as out:
@@ -298,6 +299,48 @@ class RecordAudio(unittest.TestCase):
                     self.assertFalse(video, why)
                     self.assertEqual(report['missing_channel_frames'], 2)
                     self.assertEqual(report['first_missing']['frame'], 91 if 91 not in markers else 166)
+
+    @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe').is_file(),
+                         'build nova_mp4 first')
+    def test_native_frame_order_crosses_decimal_width_without_reordering_pixels(self):
+        mp4 = Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe'
+        levels = [20, 85, 150, 220]
+        for frame, value in zip([9998, 9999, 10000, 10001], levels):
+            Image.new('RGB', (64, 64), (value,) * 3).save(self.root / f'frame-{frame:04d}.png')
+        subprocess.run([str(mp4), '.', 'order.mp4', '--fps', '60'], cwd=self.root,
+                       check=True, capture_output=True, timeout=60)
+        result = subprocess.run([str(mp4), '--verify', 'order.mp4', '--markers'], cwd=self.root,
+                                check=True, capture_output=True, timeout=60)
+        decoded = json.loads(result.stdout)
+        self.assertEqual(decoded['frames'], 4)
+        actual = decoded['video_green8']
+        self.assertEqual(len(actual), 4)
+        self.assertTrue(all(abs(x - y) < 12 for x, y in zip(actual, levels)), actual)
+
+    @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe').is_file(),
+                         'build nova_mp4 first')
+    def test_silent_capture_decodes_count_and_cadence_before_publication(self):
+        for i in range(1, 7):
+            Image.new('RGB', (64, 64), 'black').save(self.root / f'frame-{i:04d}.png')
+        for fps in (24, 30, 60):
+            for expected in (7, 6):
+                (self.root / 'video.mp4').unlink(missing_ok=True)
+                video, why, media = record.encode_capture(self.root, fps, expected, False)
+                self.assertIsNotNone(media, why)
+                self.assertNotIn('video_pts_100ns', media)
+                if expected == 7:
+                    self.assertFalse(video)
+                    self.assertIn('frame count', why)
+                else:
+                    self.assertTrue(video, why)
+                    self.assertTrue(media['video_timing_checked'])
+                    self.assertFalse(media['has_audio'])
+        for timestamps in ([0, 166667, 166667, 500000], [0, 166667, 420000, 500000], None):
+            evidence = dict(frames=4, video_pts_100ns=timestamps)
+            with patch.object(record, 'encode_mp4', return_value=('video.mp4', '', evidence)):
+                video, why, _ = record.encode_capture(self.root, 60, 4, False)
+            self.assertFalse(video)
+            self.assertIn('time' if timestamps is None else 'frame 3', why)
 
     def test_chunk_boundary_and_first_missed_event(self):
         (self.root / '60.f32').write_bytes(bytes(audio.BLOCK.size * 60))
@@ -429,7 +472,7 @@ class RecordAudio(unittest.TestCase):
         def encode(out, fps, audio_path=None):
             self.assertEqual(fps, 60)
             self.assertEqual(Path(audio_path), out / 'mix.wav')
-            return str(out / 'video.mp4'), '', dict(frames=2, has_audio=True, audio_peak=0.0, audio_pcm_frames=1600,
+            return str(out / 'video.mp4'), '', dict(frames=2, video_pts_100ns=[0, 166667], has_audio=True, audio_peak=0.0, audio_pcm_frames=1600,
                                                    video_duration_s=2 / 60,
                                                    audio_duration_s=2 / 60, av_delta_s=0.0, audio_rate=48000, audio_channels=2)
 
@@ -529,6 +572,7 @@ class RecordAudio(unittest.TestCase):
         self.assertEqual(absent['mix_signal'], 'no-mixer')
         self.assertEqual(absent['script']['entry_source'], 'offline-mix-wrapper')
         self.assertFalse(absent['media']['video_has_audio'])
+        self.assertTrue(absent['media']['video_timing_checked'])
         self.assertFalse((Path(absent['dir']) / 'mix.wav').exists())
         self.assertIsNone(absent['audio'])
 

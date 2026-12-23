@@ -21,7 +21,7 @@ from .engine_run import exe_path, run_engine
 
 def check_audio_windows(path, media):
     """Compare PCM16 activity with decoded windows on the actual video clock. Not a fidelity test."""
-    stamps = media.pop('video_pts_100ns', None)
+    stamps = media.get('video_pts_100ns')
     windows = media.pop('pcm_windows', None)
     if (not isinstance(stamps, list) or not stamps or len(stamps) != media.get('frames')
             or not all(type(t) is int for t in stamps) or stamps[0] != 0
@@ -90,8 +90,8 @@ def encode_mp4(out, fps, audio_path=None):
     if proc.returncode != 0 or not target.is_file():
         return "", (proc.stderr.strip() or proc.stdout.strip() or f"encoder exit {proc.returncode}; check output file")[:300], None
     media = None
-    if audio_path:
-        log('decoding MP4 to verify audio and video ...')
+    if mp4.is_file():
+        log('decoding MP4 to verify audio and video ...' if audio_path else 'decoding MP4 to verify video ...')
         checked = subprocess.run([str(mp4), "--verify", target.name, "--timeline"], cwd=out, timeout=300,
                                  capture_output=True, encoding="utf-8", errors="replace")
         try:
@@ -100,6 +100,11 @@ def encode_mp4(out, fps, audio_path=None):
             media = None
         if checked.returncode or not isinstance(media, dict) or media.get("result") != "ok":
             return "", (checked.stderr.strip() or checked.stdout.strip() or "cannot verify encoded MP4")[:300], None
+        if not audio_path:
+            if media.get('has_audio') is not False:
+                return '', 'unexpected or unknown audio stream in silent MP4', None
+            media.pop('pcm_windows', None)
+            return str(target), '', media
         if not media.get("has_audio") or (media.get('audio_rate'), media.get('audio_channels')) != (48000, 2):
             return "", "expected decodable stereo 48 kHz MP4 audio", media
         for key in ('av_delta_s', 'av_start_delta_s'):
@@ -112,7 +117,6 @@ def encode_mp4(out, fps, audio_path=None):
             if problem:
                 return '', problem, media
         else:
-            media.pop('video_pts_100ns', None)
             media.pop('pcm_windows', None)
     return str(target), (proc.stderr.strip() or proc.stdout.strip())[:300], media
 
@@ -186,8 +190,23 @@ def encode_capture(folder, fps, frames, audio):
         video, why, media = encode_mp4(folder, fps, folder / 'mix.wav' if audio else None)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return '', str(exc), None
-    if video and audio and (not media or media.get('frames') != frames):
-        return '', 'decoded MP4 frame count differs from recording', media
+    # Timelines are verifier scratch data, even when an earlier stream check failed.
+    if media is not None:
+        stamps = media.pop('video_pts_100ns', None)
+        media.pop('pcm_windows', None)
+    if video and media is not None:
+        if type(media.get('frames')) is not int or media['frames'] != frames:
+            return '', f"decoded MP4 frame count {media.get('frames')} differs from recording ({frames})", media
+        if (not isinstance(stamps, list) or len(stamps) != frames or not all(type(t) is int for t in stamps)
+                or stamps[0] != 0):
+            return '', 'missing or invalid decoded video timestamps; run nova build', media
+        # Times are 100 ns relative to first video PTS. Allow container rounding up to 1 ms.
+        for index, stamp in enumerate(stamps):
+            if (index and stamp <= stamps[index - 1]) or abs(stamp * fps - index * 10000000) > fps * 10000:
+                return '', f'decoded MP4 timing differs at frame {index + 1} (expected {fps} fps)', media
+        media['video_timing_checked'] = True
+    if video and audio and media is None:
+        return '', 'missing decoded MP4 evidence', None
     if video and audio:
         peak, samples = media.get('audio_peak'), media.get('audio_pcm_frames')
         if (type(peak) not in (int, float) or not math.isfinite(peak) or peak < 0
@@ -380,8 +399,16 @@ def capture(rest, destination):
         media.update({k: verified_media.get(k) for k in ('video_duration_s', 'audio_duration_s', 'av_delta_s',
                       'av_start_delta_s', 'audio_rate', 'audio_channels', 'audio_pcm_frames', 'audio_peak')})
         media.update(encoding_evidence(verified_media))
-        if media['audio_peak'] == 0:
+        if not audio:
+            for key in ('audio_duration_s', 'av_delta_s', 'av_start_delta_s', 'audio_rate', 'audio_channels',
+                        'audio_pcm_frames', 'audio_peak'):
+                media.pop(key, None)
+        if audio and media['audio_peak'] == 0:
             log('decoded audio track is silent; check project playback, routing and the capture interval')
+    if video:
+        media['video_timing_checked'] = bool(verified_media and verified_media.get('video_timing_checked'))
+        if not media['video_timing_checked']:
+            log('MP4 not decoded: build nova_mp4 to verify silent video timing and frame count')
     evidence = dict(frames=frames, dir=str(out), contact=str(out / 'contact.png') if contact.exists() else '', media=media,
                     video=video, audio=mix, coverage=run_coverage(result), replay=replay, captured_frames=len(selected),
                     state_hash=result.get('state_hash'), gpu_command_errors=result.get('gpu_command_errors'),

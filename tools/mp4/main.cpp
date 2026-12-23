@@ -1,15 +1,15 @@
 // nova_mp4: encodes a PNG sequence as an H.264 mp4 with the Windows Media Foundation encoder (no ffmpeg needed).
 //   nova_mp4 <frames-dir> <out.mp4> [--fps N] [--kbps N] [--prefix frame-] [--audio mix.wav]
-//   nova_mp4 --verify <video.mp4> [--timeline]   optional video timestamps and per-channel PCM peaks in 100 ns time
-// The frames are the PNG files of the folder whose names start with the prefix (default "frame-"), in name order. Odd
-// sizes are padded by one pixel (H.264 needs even sizes). The default bitrate is about 0.12 bits per pixel and frame,
-// at least 4 Mbit/s. Prints one JSON line; exit code 0 on success.
-#include <windows.h>
-
+//   nova_mp4 --verify <video.mp4> [--timeline|--markers]   video and PCM times (100 ns); markers also read the first
+//   RGB32 green byte
+// The frames are the PNG files of the folder whose names start with the prefix (default "frame-"), in numeric suffix
+// order, then name order. Odd sizes are padded by one pixel (H.264 needs even sizes). The default bitrate is about 0.12
+// bits per pixel and frame, at least 4 Mbit/s. Prints one JSON line; exit code 0 on success.
 #include <mfapi.h>
+#include <mferror.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
-#include <mferror.h>
+#include <windows.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "nova/core/image_io.h"
@@ -65,7 +66,7 @@ HRESULT audioType(IMFMediaType* type, bool compressed) {
 
 }  // namespace
 
-int verify(const std::string& path, bool timeline) {
+int verify(const std::string& path, bool timeline, bool markers) {
     CHECK(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "CoInitializeEx");
     CHECK(MFStartup(MF_VERSION), "MFStartup");
     ComPtr<IMFAttributes> readerAttrs;
@@ -108,6 +109,7 @@ int verify(const std::string& path, bool timeline) {
     };
     std::vector<AudioWindow> windows;
     std::vector<LONGLONG> videoTimes;
+    std::vector<unsigned> videoGreen;
     LONGLONG lastTime = 0, videoStart = 0, videoEnd = 0, audioStart = 0, audioEnd = 0;
     // Read in presentation order so the reader doesn't queue an entire stream while decoding the other.
     bool videoDone = false, audioDone = !nativeAudio;
@@ -158,6 +160,19 @@ int verify(const std::string& path, bool timeline) {
                 videoStart = stamp;
             if (timeline)
                 videoTimes.push_back(stamp);
+            if (markers) {
+                // A single decoded RGB32 marker for controlled sequence tests, not an image-quality metric.
+                ComPtr<IMFMediaBuffer> buffer;
+                CHECK(sample->GetBufferByIndex(0, &buffer), "decoded video buffer");
+                BYTE* bytes = nullptr;
+                DWORD size = 0;
+                CHECK(buffer->Lock(&bytes, nullptr, &size), "video lock");
+                const unsigned green = size >= 4 ? bytes[1] : 0;
+                CHECK(buffer->Unlock(), "video unlock");
+                if (size < 4)
+                    return fail("short decoded video buffer");
+                videoGreen.push_back(green);
+            }
             ++frames;
             lastTime = stamp;
             videoEnd = stamp + duration;
@@ -175,6 +190,9 @@ int verify(const std::string& path, bool timeline) {
     if (timeline) {
         std::printf(",\"video_pts_100ns\":[");
         for (size_t i = 0; i < videoTimes.size(); ++i) std::printf("%s%lld", i ? "," : "", videoTimes[i] - videoStart);
+        if (markers)
+            std::printf("],\"video_green8\":[");
+        for (size_t i = 0; i < videoGreen.size(); ++i) std::printf("%s%u", i ? "," : "", videoGreen[i]);
         std::printf("],\"pcm_windows\":[");
         for (size_t i = 0; i < windows.size(); ++i) {
             const auto& window = windows[i];
@@ -187,8 +205,9 @@ int verify(const std::string& path, bool timeline) {
 }
 
 int main(int argc, char** argv) {
-    if ((argc == 3 || (argc == 4 && std::string(argv[3]) == "--timeline")) && std::string(argv[1]) == "--verify")
-        return verify(argv[2], argc == 4);
+    if ((argc == 3 || (argc == 4 && (std::string(argv[3]) == "--timeline" || std::string(argv[3]) == "--markers"))) &&
+        std::string(argv[1]) == "--verify")
+        return verify(argv[2], argc == 4, argc == 4 && std::string(argv[3]) == "--markers");
     std::vector<std::string> positional;
     unsigned fps = 60, kbps = 0;
     std::string prefix = "frame-", audioPath;
@@ -208,7 +227,24 @@ int main(int argc, char** argv) {
         const std::string name = e.path().filename().string();
         if (e.is_regular_file() && e.path().extension() == ".png" && name.rfind(prefix, 0) == 0) files.push_back(e.path());
     }
-    std::sort(files.begin(), files.end());
+    // %04d specifies a minimum width. Lexical order moves frame-10000 ahead of frame-9999.
+    // Compare decimal suffixes without integer conversion; other names retain lexical order after numbered frames.
+    const auto number = [&prefix](std::string_view stem) {
+        const auto digits = stem.substr(prefix.size());
+        if (digits.empty() || digits.find_first_not_of("0123456789") != std::string_view::npos)
+            return std::string_view{};
+        const auto firstDigit = digits.find_first_not_of('0');
+        return digits.substr(firstDigit == std::string_view::npos ? digits.size() - 1 : firstDigit);
+    };
+    std::sort(files.begin(), files.end(), [&](const fs::path& a, const fs::path& b) {
+        const auto left = a.stem().string(), right = b.stem().string();
+        const auto x = number(left), y = number(right);
+        if (x.empty() != y.empty())
+            return !x.empty();
+        if (x.size() != y.size())
+            return x.size() < y.size();
+        return x != y ? x < y : left < right;
+    });
     if (files.empty()) return fail("no PNG frames with the prefix '" + prefix + "' in " + positional[0]);
     auto first = nova::readPng(files[0]);
     if (!first) return fail("cannot read " + files[0].string());
