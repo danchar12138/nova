@@ -16,7 +16,7 @@ def lookup(query):
                           "tsconfig": str((REPO / "lib" / "tsconfig.base.json").resolve()),
                           "repoRoot": str(REPO.resolve())})
     script = Path(__file__).with_name("api_lookup.cjs")
-    result = subprocess.run([str(node), str(script), str(tsc.parent.parent / "lib" / "typescript.js")],
+    result = subprocess.run([str(node), str(script), str(tsc)],
                             input=payload, encoding="utf-8", capture_output=True, timeout=60)
     if result.returncode:
         raise ValueError(result.stderr.strip() or f"TypeScript API lookup exited {result.returncode}")

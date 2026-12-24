@@ -25,12 +25,14 @@ class WorkspaceTests(unittest.TestCase):
         tools = {path.as_posix() for path in cmd_workspace.tool_files()}
         self.assertIn("tools/nova_tools/cmd_api.py", tools)
         self.assertIn("tools/nova_tools/api_lookup.cjs", tools)
-        self.assertIn("tools/nova_tools/text_damage.cjs", tools)
+        self.assertIn("tools/nova_tools/check_project.cjs", tools)
         sources = {path.relative_to(cmd_workspace.REPO).as_posix() for path in cmd_workspace.sources()}
         self.assertIn("engine/core/include/nova/core/error_codes.def", sources)
         self.assertIn("tools/nova_tools/cmd_docs.py", sources)
         self.assertIn("third_party/components.json", sources)
         self.assertIn("ENGINE-GUIDE.md", sources)
+        self.assertIn("third_party/_downloads/typescript/package/lib/typescript.js", sources)
+        self.assertFalse(any(p.endswith(("/tsc", "/tsc.js", "/_tsc.js")) for p in sources))
         self.assertFalse(any(p.startswith("docs/") or p in {"AGENTS.md", "DEVELOPMENT-ROADMAP.md"} for p in sources))
 
     def test_runtime_payload_excludes_unrelated_build_products(self):

@@ -22,7 +22,7 @@ project_inputs record_audio task_brief trial_audit trial_pair trial_playtest ts_
 def tool_files():
     modules = [*SUPPORT, "cmd_check", "cmd_doctor", *("cmd_" + name for name in PASSTHROUGH)]
     return [Path(f"tools/nova_tools/{m}.py") for m in modules] + [Path("tools/nova_tools/ts_exports.cjs"),
-        Path("tools/nova_tools/api_lookup.cjs"), Path("tools/nova_tools/text_damage.cjs"), Path("tools/nova.py")]
+        Path("tools/nova_tools/api_lookup.cjs"), Path("tools/nova_tools/check_project.cjs"), Path("tools/nova.py")]
 
 
 def runtime_files(config):
@@ -69,8 +69,6 @@ def sources():
     yield tsc
     package = tsc.parent.parent
     yield package / "package.json"
-    for name in ("tsc.js", "_tsc.js", "typescript.js"):
-        yield package / "lib" / name
     yield from (package / "lib").glob("*.d.ts")
     third = REPO / "third_party"
     yield third / "_downloads/esbuild/package/esbuild.exe"

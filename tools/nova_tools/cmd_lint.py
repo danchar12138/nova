@@ -174,13 +174,11 @@ def check_typescript(root, skipped):
         skipped.append("tsc: lib/tsconfig.json does not exist")
         return []
     try:
-        rc, diagnostics, raw = run_tsc(root / "lib" / "tsconfig.json", root / "lib")
+        diagnostics = run_tsc(root / "lib" / "tsconfig.json", root / "lib")
     except RuntimeError as exc:
         skipped.append(f"tsc: {exc}")
         return []
     findings = [("tsc", f"{d['file']}:{d['line']}:{d['column']}: {d['code']}: {d['message']}") for d in diagnostics]
-    if rc != 0 and not findings:
-        findings.append(("tsc", raw.strip()[-800:] or f"tsc exited with code {rc}"))
     return findings
 
 

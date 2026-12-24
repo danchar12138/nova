@@ -10,21 +10,19 @@ from . import cmd_check
 
 
 class CheckDiagnostics(unittest.TestCase):
-    def test_raw_compiler_output_keeps_global_and_located_errors_separate(self):
-        root = Path.cwd().resolve()
-        raw = ("error TS1234: Global problem.\r\n"
-               "src/main.ts(4,8): error TS2769: No overload matches this call.\r\n"
-               "  Overload 1 of 2, '(value: number): void', gave the following error.\r\n"
-               "    Type 'boolean' is not assignable to type 'number'.\r\n"
-               "src/main.ts(9,5): error TS2554: Expected 2 arguments, but got 1.\r\n"
-               "error TS5678: Another global problem.\r\n")
-        found = cmd_check.parse_tsc_output(raw, root, root / 'tsconfig.json')
-        self.assertEqual([d['code'] for d in found], ['TS1234', 'TS2769', 'TS2554', 'TS5678'])
-        self.assertEqual(found[0]['scope'], 'compiler')
-        self.assertEqual(found[1]['message'], '\n'.join(raw.splitlines()[1:4]).split('TS2769: ')[1])
-        self.assertEqual((found[1]['line'], found[1]['column']), (4, 8))
-        self.assertEqual(found[2]['message'], 'Expected 2 arguments, but got 1.')
-        self.assertEqual(found[3]['message'], 'Another global problem.')
+    @unittest.skipUnless(cmd_check.node_exe() and cmd_check.tsc_js(), 'fetch portable TypeScript first')
+    def test_compiler_reports_global_and_located_errors_even_when_config_disables_checking(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            config = root / 'tsconfig.json'
+            config.write_text(json.dumps({'compilerOptions': {'types': ['nova-test-missing-type'], 'noCheck': True},
+                                          'files': ['main.ts']}), encoding='utf-8')
+            (root / 'main.ts').write_text('const n: number = "bad";', encoding='utf-8')
+            found = {d['code']: d for d in cmd_check.run_tsc(config, root)}
+            self.assertEqual(found['TS2688']['scope'], 'compiler')
+            self.assertIn('nova-test-missing-type', found['TS2688']['message'])
+            self.assertEqual(found['TS2322']['file'], (root / 'main.ts').as_posix())
+            self.assertEqual(found['TS2322']['column'], 7)
 
     @unittest.skipUnless(cmd_check.node_exe() and cmd_check.tsc_js(), 'fetch portable TypeScript first')
     def test_real_check_preserves_overloads_nested_errors_and_local_symbols(self):
@@ -57,9 +55,44 @@ class CheckDiagnostics(unittest.TestCase):
             self.assertIn('distanceMeters: number', result.stderr)
             self.assertIn('resize', found[4]['message'])
             self.assertEqual(found[3]['code'], 'TS2554')
+            api = found[3]['api']
+            self.assertEqual(api['name'], 'Renderer.resize')
+            self.assertIn('height: number', api['signature'])
+            source = (REPO / api['file']).read_text(encoding='utf-8').splitlines()[api['line'] - 1]
+            self.assertTrue(source[api['column'] - 1:].startswith('resize('))
+            self.assertTrue(found[4]['api']['candidate'])
+            self.assertNotIn('signature', found[4]['api'])
+            self.assertEqual(result.stderr.count('height: number'), 1)
+            self.assertNotIn('api', found[7])
+            self.assertNotIn('api', found[9])
             self.assertEqual(found[9]['code'], 'TS2345')
             self.assertNotIn('distanceMeters', found[9]['message'])
             self.assertNotIn('Renderer', found[9]['message'])
+
+    @unittest.skipUnless(cmd_check.node_exe() and cmd_check.tsc_js(), 'fetch portable TypeScript first')
+    def test_units_and_verified_candidates_only_for_actual_engine_symbols(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            config = root / 'tsconfig.json'
+            config.write_text(json.dumps({'extends': (REPO / 'lib/tsconfig.base.json').as_posix(),
+                                          'files': ['main.ts']}), encoding='utf-8')
+            (root / 'main.ts').write_text(
+                'import { Renderer as R, PerspectiveCamera as Lens, onFrame as tick } from "nova";\n'
+                'declare const view: R; view.reszie(1,2);\n'
+                'new Lens("bad");\ntick(4);\nview.notARealMethod();\n'
+                'const local = { resize(w: number) {} }; local.reszie(1);\n'
+                'tick(new Lens());\nlocal.resize(new Lens());\n', encoding='utf-8')
+            found = {d['line']: d for d in cmd_check.run_tsc(config, root, inspect=True)}
+            self.assertTrue(found[2]['api']['candidate'])
+            self.assertIn('width: number', found[2]['api']['signature'])
+            self.assertIn('degrees', found[3]['api']['note'])
+            self.assertIn('meters', found[3]['api']['note'])
+            self.assertIn('seconds', found[4]['api']['note'])
+            self.assertNotIn('api', found[5])
+            self.assertNotIn('api', found[6])
+            self.assertEqual(found[7]['api']['name'], 'onFrame')
+            self.assertNotIn('api', found[8])
+
 
 class CheckProjectContext(unittest.TestCase):
     @unittest.skipUnless(cmd_check.node_exe() and cmd_check.tsc_js(), 'fetch portable TypeScript first')
@@ -111,6 +144,11 @@ class CheckProjectContext(unittest.TestCase):
             self.assertFalse(context['entry_is_file'])
             self.assertIn('file', report['diagnostics'][0]['message'])
             self.assertEqual(report['diagnostics'][0]['code'], 'NOVA-JSON')
+            (project / 'ignored.ts').write_text('const n: number = false;', encoding='utf-8')
+            config.write_text('{"name":"minimal","entry":"ignored.ts"}', encoding='utf-8')
+            report, context = invoke(1)
+            self.assertTrue(context['entry_is_file'])
+            self.assertIn('NOVA-ENTRY-UNCHECKED', {d['code'] for d in report['diagnostics']})
             config.write_text('{', encoding='utf-8')
             tsconfig.unlink()
             report, context = invoke(1)

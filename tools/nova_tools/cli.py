@@ -37,7 +37,7 @@ def build_parser():
     p = sub.add_parser("doctor", help="environment and hardware self-check")
     p.add_argument("--json", action="store_true", help="print the full report as JSON")
 
-    p = sub.add_parser("check", help="type check a project (tsc) and validate nova.json: nova check <project>")
+    p = sub.add_parser("check", help="check TypeScript, entry coverage and nova.json; show resolved Nova declarations: nova check <project>")
     p.add_argument("rest", nargs=argparse.REMAINDER)
 
     for name, text in (("job", "run once and retrieve later: nova job PROJECT ID COMMAND ... | status | wait [SECONDS]"),

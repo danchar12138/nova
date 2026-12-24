@@ -1,10 +1,9 @@
 import json
 from pathlib import Path
-import subprocess
 import tempfile
 import unittest
 
-from .cmd_check import node_exe, tsc_js
+from .cmd_check import node_exe, tsc_js, run_tsc
 
 
 class TextDamageTests(unittest.TestCase):
@@ -17,9 +16,7 @@ class TextDamageTests(unittest.TestCase):
             (root / "nova.json").write_text('{"name":"demo ?????"}', encoding="utf-8")
             (root / "src/main.ts").write_text(
                 '// ????? comment\nconst fallback = null ?? "fine";\nconst label = "???? bad";\nconst mark = "�";\n', encoding="utf-8")
-            result = subprocess.run([str(node_exe()), str(Path(__file__).with_name("text_damage.cjs")),
-                                     str(tsc_js().parent.parent / "lib/typescript.js"), str(root)],
-                                    capture_output=True, text=True, encoding="utf-8", check=True)
-            found = json.loads(result.stdout)
+            diagnostics = run_tsc(root / "tsconfig.json", root, inspect=True)
+            found = [d for d in diagnostics if d["code"] == "NOVA-TEXT-ENCODING"]
             self.assertEqual([(Path(d["file"]).name, d["line"]) for d in found],
                              [("main.ts", 3), ("main.ts", 4), ("nova.json", 1)])
