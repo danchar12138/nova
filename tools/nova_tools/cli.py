@@ -121,7 +121,8 @@ def contract(command, rest, parser):
             data['options'] = options
             data['bindings'] = {k: option_rule(v) for k, v in options.items()}
             if name == 'record':
-                data['bindings']['frames']['required_unless'] = ['retry', 'recover']
+                for key, detail in module.BINDINGS.items():
+                    data['bindings'][key].update(detail)
                 lines.append('Supply frames=N, or use retry=NAME or recover alone.')
             syntax = ['key=value', '--key=value', '--key value']
             if machine:

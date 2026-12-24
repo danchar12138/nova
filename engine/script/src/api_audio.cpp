@@ -1,5 +1,7 @@
 // Implementations of the native audio API declared in api/audio_api.h.
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <format>
 #include <memory>
@@ -17,6 +19,17 @@ struct AudioUsage {
 };
 AudioUsage g_usage;
 
+// One game-thread tap at the actual render boundary, including direct native calls and module initialization.
+constexpr uint32_t kBlock = 48000 / 60;
+struct AudioCapture {
+    bool enabled = false;
+    bool incompatible = false;
+    uint64_t pending = 0;
+    uint64_t filled = 0;
+    std::array<float, kBlock * 2> samples{};
+};
+AudioCapture g_capture;
+
 template <typename F>
 auto withAudio(F&& call) -> decltype(call(std::declval<audio::Audio&>())) {
     if (!g_audio) return makeError(err::AUDIO_1, "audio is not started: call audioInit first (new AudioSystem() in lib/nova/audio.ts does)");
@@ -27,16 +40,50 @@ auto withAudio(F&& call) -> decltype(call(std::declval<audio::Audio&>())) {
 void audioShutdown() {
     g_audio.reset();
     g_usage = {};
+    g_capture = {};
+}
+
+void beginAudioCapture() {
+    g_capture.enabled = true;
+}
+
+Result<std::span<const float>> finishAudioFrame(double dt) {
+    auto& c = g_capture;
+    if (!g_audio)
+        return std::span<const float>{};
+    if (c.incompatible)
+        return makeError(err::AUDIO_1, "capture requires a 48000 Hz offline mixer (device:false)");
+    if (!std::isfinite(dt) || std::abs(dt - 1.0 / 60.0) > 1e-7)
+        return makeError(err::AUDIO_1, "capture requires 60 Hz simulation");
+    if (c.pending > kBlock)
+        return makeError(err::AUDIO_1, std::format("project rendered {} sample frames, capture allows {} per step",
+                                                   c.pending, kBlock));
+    const auto missing = kBlock - static_cast<uint32_t>(c.pending);
+    if (missing) {
+        auto r = g_audio->render(missing, c.samples.data() + 2 * c.pending, 2 * missing);
+        if (!r)
+            return r.error();
+        if (r.value() != missing)
+            return makeError(err::AUDIO_1, "short offline audio block");
+        g_usage.offlineFrames += missing;
+        c.filled += missing;
+    }
+    c.pending = 0;
+    return std::span<const float>(c.samples);
 }
 
 std::string audioUsageJson() {
-    return std::format(R"({{"initializations":{},"plays":{},"offline_sample_frames":{},"device_open":{}}})",
-                       g_usage.initializations, g_usage.plays, g_usage.offlineFrames, g_audio && g_audio->hasDevice());
+    return std::format(
+        R"({{"initializations":{},"plays":{},"offline_sample_frames":{},"capture_fill_frames":{},"device_open":{}}})",
+        g_usage.initializations, g_usage.plays, g_usage.offlineFrames, g_capture.filled,
+        g_audio && g_audio->hasDevice());
 }
 
 Result<void> audioInit(const audio::AudioDesc& desc) {
     g_audio.reset();
     g_audio = std::make_unique<audio::Audio>(desc);
+    if (g_capture.enabled && (g_audio->hasDevice() || g_audio->sampleRate() != 48000))
+        g_capture.incompatible = true;
     ++g_usage.initializations;
     return {};
 }
@@ -79,6 +126,12 @@ Result<uint32_t> audioRender(uint32_t frames, std::span<uint8_t> out) {
         std::vector<float> scratch(out.size() / 4);   // the span may be unaligned
         auto r = a.render(frames, scratch.data(), scratch.size());
         if (!r) return r.error();
+        if (g_capture.enabled) {
+            auto& c = g_capture;
+            if (c.pending + r.value() <= kBlock)
+                std::copy_n(scratch.data(), 2 * r.value(), c.samples.data() + 2 * c.pending);
+            c.pending += r.value();
+        }
         g_usage.offlineFrames += r.value();
         std::memcpy(out.data(), scratch.data(), static_cast<size_t>(r.value()) * 2 * sizeof(float));
         return r.value();

@@ -11,7 +11,9 @@ from .common import ALL_CONFIGS as CONFIGS, EXIT_ENV, EXIT_USAGE, REPO, log, sum
 RESERVED = set()
 EXTRA = {}
 FLAGS = {'config': '|'.join(CONFIGS)}
-HELP = 'autoshot=N saves frame N and ends the run unless frames=M is set. Do not overlap shots. Use res=1280x720.'
+HELP = ('autoshot=N saves frame N and ends the run unless frames=M is set. Do not overlap shots. Use res=1280x720. '
+        'mix=1 writes interleaved stereo float32 mix.f32 at 48 kHz in a fresh shots-dir when a mixer exists. '
+        'Use shots, frames, hot=0, seed or input and speed=1|max. For MP4 use record.')
 
 
 def main(args):

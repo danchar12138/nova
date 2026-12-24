@@ -225,7 +225,8 @@ export class AudioSystem {
     /** Last initialized process mixer, or undefined before initialization. Example: `AudioSystem.current?.hasDevice`. */
     static get current(): AudioSystem | undefined { return AudioSystem.latest; }
 
-    /** Stereo sample frames already advanced by render(), not device output. Example: `audio.renderedFrames / audio.sampleRate` (seconds). */
+    /** Sample frames returned by this instance's render() calls. Excludes device output and recorder fill.
+     * Example: `audio.renderedFrames / audio.sampleRate` (seconds). */
     get renderedFrames(): number { return this.mixed; }
 
     readonly sampleRate = 48000;
@@ -440,7 +441,9 @@ export class AudioSystem {
         }
     }
 
-    /** Without a sound card: mixes `frames` stereo frames and returns them interleaved (left, right, left, ...). */
+    /** Mixes offline stereo frames interleaved L,R. During `nova record` the native tap reuses these samples
+     * before any project postprocessing. Render up to 800 frames per simulation step at 60 Hz. The recorder
+     * fills any remainder. Inspect audio_usage.capture_fill_frames, or pass audio=0 for independent clocks. */
     render(frames: number): Float32Array {
         const out = new Float32Array(frames * 2);
         const n = native.audioRender(frames, out);

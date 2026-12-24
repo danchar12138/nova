@@ -25,6 +25,92 @@ function annulus() {
 }
 
 describe("refinement", () => {
+    it("matches Loop stencils at boundaries, extraordinary vertices, interior edges and fixed corners", () => {
+        const open = subdivideGeometry(triangle(),{scheme:"loop"});
+        expect(Array.from(open.attributes.position.array)).toEqual([0.125,0.125,0, 0.75,0.125,0, 0.125,0.75,0, 0.5,0,0, 0.5,0.5,0, 0,0.5,0]);
+        const tetra = new BufferGeometry().setAttribute("position",new BufferAttribute(new Float32Array([
+            1,1,1, 1,-1,-1, -1,1,-1, -1,-1,1]),3)).setIndex([0,1,2, 0,3,1, 0,2,3, 1,3,2]);
+        const smooth = subdivideGeometry(tetra,{scheme:"loop"});
+        expect(Array.from(smooth.attributes.position.array.slice(0,3))).toEqual([0.25,0.25,0.25]);
+        expect(Array.from(smooth.attributes.position.array.slice(12,15))).toEqual([0.5,0,0]);
+        const sharp = subdivideGeometry(tetra,{scheme:"loop",creaseAngle:1});
+        expect(sharp.subdivisionStats.creases.length).toBe(12);
+        expect(sharp.vertexCount).toBe(24);
+        expect(new Set(sharp.attributes.vertexId.array).size).toBe(10);
+        expect(EditableMesh.fromGeometry(sharp).isClosed).toBe(true);
+        expect(Array.from(sharp.attributes.position.array.slice(0,3))).toEqual([1,1,1]);
+        expect(Array.from(sharp.attributes.position.array.slice(12,15))).toEqual([1,0,0]);
+        expect(tetra.vertexCount).toBe(4);
+        expect(tetra.hasAttribute("vertexId")).toBe(false);
+    });
+
+    it("keeps explicit creases editable across levels and splits only their shading fans", () => {
+        const fold = new BufferGeometry().setAttribute("position",new BufferAttribute(new Float32Array([
+            0,0,0, 1,0,0, 0,1,0, 0,0,1]),3)).setIndex([0,1,2,1,0,3]);
+        fold.setAttribute("mask",new BufferAttribute(new Uint8Array([1,9,17,25]),1,true));
+        const opt = {scheme:"loop",creases:[[0,1]]} as const;
+        const partial = subdivideGeometry(fold,{...opt,levels:2,maxTriangles:8});
+        expect(partial.subdivisionStats.nextTriangles).toBe(32);
+        expect(partial.subdivisionStats.creases.length).toBe(2);
+        const continued = subdivideGeometry(partial,{scheme:"loop",creases:partial.subdivisionStats.creases});
+        const direct = subdivideGeometry(fold,{...opt,levels:2});
+        expect(direct.subdivisionStats.creases.length).toBe(4);
+        const corners = (g: BufferGeometry) => Array.from(g.index!.array,i=>[g.attributes.mask.getX(i),
+            ...Array.from(g.attributes.position.array.slice(3*i,3*i+3)),...Array.from(g.attributes.normal.array.slice(3*i,3*i+3))]);
+        expect(corners(continued)).toEqual(corners(direct));
+        const ridge = corners(direct).filter(([,x,y,z])=>x===0.5 && y===0 && z===0);
+        expect(new Set(ridge.map(c=>c[0])).size).toBe(1);
+        expect(ridge[0][0]).toBe(5);
+        expect(new Set(ridge.map(c=>c[5])).size).toBe(2);
+        expect(EditableMesh.fromGeometry(direct.clone().deleteAttribute("mask"),{allowBoundary:true}).boundaryLoops().length).toBe(1);
+    });
+
+    it("smooths through UV seams and preserves face labels and topology at angle-selected creases", () => {
+        const box = new BoxGeometry(), original = box.attributes.position.array.slice();
+        const rounded = subdivideGeometry(box,{scheme:"loop",levels:3});
+        expect(rounded.subdivisionStats.triangles).toBe(768);
+        expect(rounded.subdivisionStats.creases.length).toBe(0);
+        expect(rounded.attributes.position.getX(0) < 0.5).toBe(true);
+        expect(box.attributes.position.array).toEqual(original);
+        const byId = new Map<number,number[]>();
+        for (const [i,id] of rounded.attributes.vertexId.array.entries()) {
+            const n = Array.from(rounded.attributes.normal.array.slice(i*3,i*3+3));
+            if (byId.has(id)) expect(n).toEqual(byId.get(id));
+            byId.set(id,n);
+        }
+        expect(byId.size).toBe(386);
+        const hard = subdivideGeometry(box,{scheme:"loop",levels:2,creaseAngle:Math.PI/2});
+        expect(hard.subdivisionStats.creases.length).toBe(48);
+        expect(hard.attributes.position.array.slice(0,original.length)).toEqual(original);
+        const solid = annulus(), parts = [...solid.toMaterialGroups().values()];
+        const ring = mergeGeometries(parts,{sharedIds:true});
+        const controls = {scheme:"loop",levels:2,creaseAngle:1} as const;
+        expect(() => subdivideGeometry(ring,controls)).toThrow("collapses");
+        const refined = subdivideGeometry(ring,{...controls,strength:0.5});
+        expect(ray(0.7,0.27).intersectObject(new Mesh(refined,new MeshBasicMaterial()))[0].materialId).toBe(5);
+        for (const g of [rounded,hard,refined,subdivideGeometry(new SphereGeometry(),{scheme:"loop"})]) {
+            expect(JSON.stringify(auditGeometry(g).issues)).toBe("{}");
+            expect(EditableMesh.fromGeometry(g).isClosed).toBe(true);
+        }
+    });
+
+    it("rejects non-manifold fans, ambiguous directions and invalid Loop controls before publication", () => {
+        const opt = {scheme:"loop"} as const;
+        const g = new BufferGeometry().setAttribute("position",new BufferAttribute(new Float32Array([
+            0,0,0,1,0,0,0,1,0,0,0,1,-1,0,0]),3));
+        expect(() => subdivideGeometry(g.setIndex([0,1,2,0,3,4]),opt)).toThrow("fan");
+        expect(() => subdivideGeometry(g.setIndex([0,1,2,0,1,3]),opt)).toThrow("edge");
+        expect(() => subdivideGeometry(g.setIndex([0,1,2,1,0,3,0,1,3]),opt)).toThrow("edge");
+        expect(() => subdivideGeometry(triangle(),{...opt,maxEdge:1})).toThrow("levels");
+        expect(() => subdivideGeometry(triangle(),{...opt,strength:1.1})).toThrow("strength");
+        expect(() => subdivideGeometry(triangle(),{...opt,creaseAngle:4})).toThrow("radians");
+        expect(() => subdivideGeometry(triangle(),{...opt,creases:[[1,4]],maxTriangles:1})).toThrow("missing crease");
+        expect(() => subdivideGeometry(triangle(),{creases:[]})).toThrow("loop");
+        const limited = subdivideGeometry(triangle(),{...opt,maxTriangles:1});
+        expect(limited.attributes.position.array).toEqual(triangle().attributes.position.array);
+        expect(limited.subdivisionStats.nextTriangles).toBe(4);
+    });
+
     it("preserves exact primitive seams, hard edges and orthogonal tangents through refinement", () => {
         const closed: BufferGeometry[] = [new BoxGeometry(1,1,1,2,3,4),new SphereGeometry(),new CylinderGeometry(),new ConeGeometry(),
             new TorusGeometry(),new TorusKnotGeometry(),new CapsuleGeometry()];

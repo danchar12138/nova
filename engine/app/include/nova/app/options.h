@@ -72,6 +72,7 @@ struct RunOptions {
     std::filesystem::path recordInputFile;  // record-input=<out.json>
     std::filesystem::path
         shotsDir;  // shots-dir= overrides the contact sequence directory only; relative to the project.
+    bool mix = false;                    // capture offline stereo blocks alongside deterministic shots
     bool hasShots = false;               // shots=start:end:every (simulation frames, inclusive; frame 0 means the first frame)
     uint64_t shotsStart = 0, shotsEnd = 0, shotsEvery = 1;
     bool engineCache = true;             // engine-cache=0 restricts shader caching to this project.

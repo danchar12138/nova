@@ -430,6 +430,11 @@ onFrame(() => {
             self.assertEqual(overridden['loads'], 1)
             self.assertEqual(overridden['configured_entry'], 'src/alternate.ts')
             self.assertEqual(json.loads(config.read_text(encoding='utf-8'))['entry'], 'src/alternate.ts')
+            alternate.unlink()
+            rc, failed, _ = run_engine(project, ['headless=1', 'hot=0', 'ctl=0', 'res=64x64', 'frames=1'])
+            self.assertEqual((rc, failed['result']), (1, 'script-error'))
+            self.assertIn('src/alternate.ts', failed['message'])
+            self.assertEqual(failed['script']['loads'], 0)
 
     def test_custom_gpu_area_reduction_across_three_stripe_phases(self):
         source = (

@@ -496,6 +496,10 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
                 options.recordInputFile = value;
                 break;
             }
+            case Option::Mix: {
+                options.mix = flag;
+                break;
+            }
             case Option::ShotsDir: {
                 if (value.empty())
                     return usage("shots-dir requires a directory for shots=start:end:every");
@@ -536,6 +540,9 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
     for (std::filesystem::path* f : {&options.inputFile, &options.recordInputFile}) {
         if (!f->empty() && f->is_relative()) *f = std::filesystem::absolute(options.project / *f, ec).lexically_normal();
     }
+    if (options.mix && (options.shotsDir.empty() || !options.frames || options.hotReload || options.speed != 1 ||
+                        !(options.deterministic || options.seedSet || !options.inputFile.empty())))
+        return usage("mix=1 needs shots-dir, frames, hot=0, speed=1|max and deterministic=1, seed or input");
     if (!options.shotsDir.empty() && !options.hasShots)
         return usage("shots-dir requires shots=start:end:every");
     if (options.hasShots && options.autoshot >= options.shotsStart && options.autoshot <= options.shotsEnd &&

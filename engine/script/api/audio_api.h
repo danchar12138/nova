@@ -15,6 +15,8 @@
 namespace nova::script::api {
 
 void audioShutdown();
+void beginAudioCapture();
+Result<std::span<const float>> finishAudioFrame(double dt);
 std::string audioUsageJson();
 
 // @fn

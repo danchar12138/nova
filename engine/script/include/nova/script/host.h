@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -81,7 +82,10 @@ public:
     /// JSON for the last callback failure, retained even after hot recovery (null when none).
     std::string lastCallbackFailure() const;
     // Native mixer activity since the latest script load. No device output measurement.
-    std::string audioUsageJson() const;
+    static std::string audioUsageJson();
+    // Start before module initialization. Read once after all script work for each 60 Hz step.
+    void beginAudioCapture();
+    Result<std::span<const float>> finishAudioFrame(double dt);
     /// `nova sim`: the result the script reported with sim.report (JSON object text, empty when none) and whether it called sim.finish().
     std::string simResult() const;
     bool simFinished() const;

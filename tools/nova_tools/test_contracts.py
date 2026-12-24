@@ -53,6 +53,13 @@ class Discovery(unittest.TestCase):
         self.assertIn('replay seed', recording['text'])
         self.assertIn('audio=auto', recording['text'])
         self.assertIn('key=value', recording['syntax'])
+        rule = recording['bindings']['audio']
+        self.assertEqual(rule['default'], 'auto')
+        self.assertEqual(rule['mix']['speed'], ['1', 'max'])
+        self.assertEqual(rule['mix']['sample_frames_per_step'] * rule['mix']['fps'], rule['mix']['sample_rate'])
+        self.assertNotIn('mix', recording['options'])
+        symbol, = self.invoke(*rule['lookup_args'])['matches']
+        self.assertIn('capture_fill_frames', symbol['doc'])
 
     def test_unrelated_command_is_not_imported_and_invalid_routes_do_not_succeed(self):
         with patch.dict('sys.modules', {'nova_tools.cmd_world': None, 'nova_tools.cmd_job': None}):
@@ -199,8 +206,9 @@ print(json.dumps(list(root['commands'])))
             job = self.invoke('record', str(project), '--async', 'frames=3', 'res=64x64', 'audio=1')
             result = self.invoke(*job['wait_args'], '45', expected=1)
             self.assertTrue(result['terminal'])
-            self.assertEqual(result['outcome'], 'error')
+            self.assertEqual(result['outcome'], 'mix-error')
             self.assertIn('AudioSystem', result['message'])
             self.assertEqual(result['next']['audio'], ['api', 'AudioSystem'])
-            self.assertTrue(result['lastCallbackFailure']['location'])
+            self.assertNotIn('lastCallbackFailure', result)
+            self.assertEqual(json.loads(Path(result['report']).read_bytes())['audio_usage']['initializations'], 0)
             self.assertEqual(result['message'], json.loads(Path(result['report']).read_text(encoding='utf-8'))['message'])

@@ -189,13 +189,24 @@ def encode_mp4(out, fps, audio_path=None):
     return str(target), (proc.stderr.strip() or proc.stdout.strip())[:300], media
 
 
-RESERVED = set('headless hot ctl shots shots-dir run-dir autoshot deterministic'.split())
+RESERVED = set('headless hot ctl shots shots-dir mix run-dir autoshot deterministic'.split())
 RESULT_FIELDS = dict(manifest='attempt or published capture JSON', video='MP4 when encoded, see media for verification',
-                     dir='capture directory', audio='offline mix when requested', lastCallbackFailure='script failure if observed',
+                     dir='capture directory', audio='offline mix when available', mix_signal='nonzero, silent, no-mixer or not-requested', lastCallbackFailure='script failure if observed',
                      rerun_args='repeat from frame 1', retry_args='retry saved frames', full_recording_args='encode from a fresh full run')
 EXTRA = {'audio': 'auto|1|0', 'audio-checks': 'FILE', 'probe': 'FIRST:LAST:STEP', 'retry': 'NAME', 'fps': 'uint:1..1000'}
-HELP = ('Default silent. audio=auto mixes an initialized AudioSystem, 1 requires it, 0 forces silence. '
-        'Mix requires 60 Hz and default entry/speed. Full recording writes PNG, MP4 and capture.json, '
+DEFAULT_AUDIO = 'auto'
+MIX_SPEEDS = ('1', 'max')
+BINDINGS = {'frames': dict(required_unless=['retry', 'recover']),
+            'fps': dict(default=record_audio.FPS),
+            'audio': dict(default=DEFAULT_AUDIO, lookup_args=['api', 'AudioSystem.render'],
+                          mix=dict(fps=record_audio.FPS, speed=MIX_SPEEDS, sample_rate=record_audio.RATE,
+                                   sample_frames_per_step=record_audio.STEP, channels=2, device=False)),
+            'audio-checks': dict(requires_audio=True)}
+MIX_CONTRACT = (f"Mix requires fps={record_audio.FPS}, speed={'|'.join(MIX_SPEEDS)} and an offline "
+                f"{record_audio.RATE} Hz mixer. Use audio=0 for other rates.")
+HELP = (f'Default audio={DEFAULT_AUDIO} mixes an initialized AudioSystem, 1 requires it, 0 forces silence. '
+        f'{MIX_CONTRACT} Up to {record_audio.STEP} stereo sample frames per step are reused. Capture fills the remainder. '
+        'Full recording writes PNG, MP4 and capture.json, '
         'plus WAV and embedded AAC with mixing. Probe writes samples only. Recover rolls back interrupted '
         'publication. retry=NAME reuses saved frames after encoding failure.')
 
@@ -466,18 +477,23 @@ def capture(rest, destination):
             opts[key] = value
         else:
             passthrough.append(arg)
-    frames, fps = int(opts.get('frames', 0)), int(opts.get('fps', 60))
-    mode = opts.get('audio', 'default')
-    if frames < 1 or fps < 1 or ('audio' in opts and mode not in ('0', '1', 'auto')):
+    frames, fps = int(opts.get('frames', 0)), int(opts.get('fps', record_audio.FPS))
+    mode = opts.get('audio', DEFAULT_AUDIO)
+    if frames < 1 or fps < 1 or mode not in EXTRA['audio'].split('|'):
         raise ValueError('expected positive frames and fps; audio=auto, 0 or 1')
     if 'audio-checks' in opts and mode == '0':
         raise ValueError('audio-checks requires audio; omit audio=0')
     required = mode == '1' or 'audio-checks' in opts
     optional = mode == 'auto' and not required
     audio = required or optional
-    compatible = fps == 60 and not any(a.startswith(('speed=', 'entry=')) for a in passthrough)
-    if audio and not compatible:
-        raise ValueError('audio capture requires fps=60, default speed and the project entry')
+    speed = next((a[6:] for a in passthrough if a.startswith('speed=')), '1')
+    if audio and (fps != record_audio.FPS or (speed not in MIX_SPEEDS and float(speed) != float(MIX_SPEEDS[0]))):
+        raise ValueError(MIX_CONTRACT)
+    for arg in passthrough:
+        if arg.startswith('entry='):
+            path = (project / arg[6:]).resolve()
+            if not path.is_relative_to(project) or not path.is_file():
+                raise ValueError('entry needs a local project file')
     probe = 'probe' in opts
     start, end, step = 1, frames, 1
     if probe:
@@ -501,7 +517,7 @@ def capture(rest, destination):
     base.mkdir(exist_ok=True)
     with capture_folder(base) as temp:
         if audio:
-            passthrough.append(record_audio.entry_option(project, temp, frames, optional=optional))
+            passthrough.append('mix=1')
         # Keep caches and logs in place, but never enumerate or delete another run's screenshots.
         shots = temp / 'images'
         stage = temp / 'media'
@@ -513,8 +529,6 @@ def capture(rest, destination):
             snapshot = stage / 'capture-input.json'
             shutil.copyfile(original, snapshot)
             passthrough.append('input=' + snapshot.relative_to(project).as_posix())
-        if not audio and mode == 'default' and compatible:
-            log('default: silent; audio=auto includes an available AudioSystem, audio=1 requires it')
         # Save the plan BEFORE starting the child. A hard kill can leave partial files but no receipt.
         plan = temp / 'attempt.json'
         frozen = {}
@@ -541,7 +555,7 @@ def capture(rest, destination):
             update = temp / 'attempt.tmp'
             update.write_text(json.dumps(evidence, ensure_ascii=False, allow_nan=False), encoding='utf-8')
             update.replace(plan)
-            links = {'audio': ['api', 'AudioSystem']} if audio and 'AudioSystem' in details.get('message', '') else {}
+            links = {'audio': ['api', 'AudioSystem']} if status == 'mix-error' or 'AudioSystem' in details.get('message', '') else {}
             return summary('record', status, code, manifest=str(plan), rerun_args=rerun_args, next=links,
                            image_files=evidence['image_files'], elapsed_s=evidence['elapsed_s'], **details)
 
@@ -564,7 +578,8 @@ def capture(rest, destination):
             reason = err.splitlines()[0] if rc == 124 and err.startswith('timeout after') else f'engine exited ({rc})'
             if err:
                 reason += '; see engine.stderr.log next to attempt.json'
-            return failed('error', 2 if rc == 2 else EXIT_ERROR, engine_exit=rc,
+            return failed('mix-error' if (result or {}).get('result') == 'mix-error' else 'error',
+                           2 if rc == 2 else EXIT_ERROR, engine_exit=rc, script=(result or {}).get('script'),
                            lastCallbackFailure=(result or {}).get('lastCallbackFailure'),
                            error=(result or {}).get('error'), display=(result or {}).get('display'),
                            input_source=opts.get('input'), input=(result or {}).get('input'),
@@ -588,15 +603,22 @@ def capture(rest, destination):
             return failed('incomplete', expected=frames, frames=result.get('sim_frames'),
                            expected_images=len(selected), captured_frames=len(frames_written))
         usage = result.get('audio_usage') or {}
-        if optional:
-            # A missing report or an initialized but unobserved mixer is not evidence of a silent project.
+        if audio:
             initializations = usage.get('initializations')
             rendered = usage.get('offline_sample_frames')
-            if type(initializations) is int and type(rendered) is int and initializations == rendered == 0:
-                audio = False
-            elif not (type(initializations) is int and initializations > 0 and type(rendered) is int and rendered > 0):
-                return failed('mix-error', audio_mode=mode, audio_usage=usage,
-                               message='cannot confirm AudioSystem usage for audio=auto; check offline mixing or request audio=0')
+            failure = None
+            if type(initializations) is not int or type(rendered) is not int:
+                failure = 'missing native AudioSystem usage for capture'
+            elif initializations == rendered == 0 and not (shots / 'mix.f32').exists():
+                if required:
+                    failure = 'audio=1 or audio-checks requires an AudioSystem'
+                else:
+                    audio = False
+            elif initializations < 1 or not 0 < rendered <= frames * record_audio.STEP or rendered % record_audio.STEP:
+                failure = 'inconsistent AudioSystem usage for capture'
+            if failure:
+                return failed('mix-error', audio_mode=mode, audio_required=required, audio_usage=usage,
+                              script=result.get('script'), message=failure)
         hdr = {}
         for i, p in zip(selected, frames_written):
             p.replace(stage / f'frame-{i:04d}.png')
@@ -610,7 +632,7 @@ def capture(rest, destination):
         if (shots / 'contact.png').exists():
             (shots / 'contact.png').replace(contact)
         try:
-            mix = record_audio.measure(temp, stage, frames, checks, replay.get('results', []), selected) if audio else None
+            mix = record_audio.measure(shots, stage, frames, checks, replay.get('results', []), selected) if audio else None
         except OSError as exc:
             return failed('mix-error', audio_mode=mode, audio_required=required,
                            audio_usage=usage, message=str(exc))
@@ -654,16 +676,6 @@ def capture(rest, destination):
         # Suggested reruns consume the frozen plan, not an input file that may have changed since the probe.
         rerun = [str(project), *('input=' + (out / 'capture-input.json').relative_to(project).as_posix()
                                 if a.startswith('input=') else a for a in rest[1:] if not a.startswith('probe='))]
-        if mode == 'default' and not audio and usage.get('plays', 0) > 0:
-            if compatible:
-                evidence['audio_recording_args'] = ['record', *rerun, 'audio=1']
-                log('project requested playback but no audio was captured; use audio_recording_args for a new run')
-            else:
-                log('project requested playback; recording audio needs fps=60, default speed and the project entry')
-        # The runtime override is a transient module importing the configured project entry.
-        # Preserve both paths instead of reporting the wrapper as a reusable project input.
-        if (required or optional) and evidence['script'] and evidence['script'].get('entry_source') == 'override':
-            evidence['script'] = {**evidence['script'], 'entry_source': 'offline-mix-wrapper', 'temporary': True}
         if probe:
             evidence['full_recording_args'] = ['record', *rerun]
             log('sampled PNGs only; use full_recording_args to encode MP4 in a new run')

@@ -379,7 +379,10 @@ int runProject(const std::vector<std::string>& args) {
     const bool recoverScript = options.hotReload && !options.packaged && !options.frames && !options.autoshot &&
                                !options.hasShots && !options.simRun && options.inputFile.empty() &&
                                (!options.headless || options.ctlEnabled);
-    Error scriptStartupError;
+    Error scriptStartupError, mixError;
+    std::ofstream mixStream;
+    if (!hasScript && !options.packaged && options.entrySource != "default")
+        scriptStartupError = makeError(err::SCRIPT_3, "missing entry: " + options.entry);
     if (hasScript) {
         script::HostConfig hc;
         hc.projectDir = options.project;
@@ -432,6 +435,8 @@ int runProject(const std::vector<std::string>& args) {
             fatal(*h.error().code, "script", h.error().message);
         }
         scriptHost = h.takeValue();
+        if (options.mix)
+            scriptHost->beginAudioCapture();
         // A watched project can recover after an edit. Non-watching runs return the load error after normal teardown.
         if (auto loaded = scriptHost->load(); !loaded && !recoverScript)
             scriptStartupError = loaded.error();
@@ -1346,6 +1351,32 @@ int runProject(const std::vector<std::string>& args) {
                     }
                     checkResults.push_back(std::move(result));
                 }
+                if (options.mix && !scriptHost->faulted() && !mixError.code) {
+                    auto block = scriptHost->finishAudioFrame(dt);
+                    if (!block) {
+                        mixError = makeError(*block.error().code,
+                                             std::format("frame {}: {}", simFrame, block.error().message));
+                    } else if (!block.value().empty()) {
+                        if (!mixStream.is_open()) {
+                            std::filesystem::create_directories(options.shotsDir, ec);
+                            const auto path = options.shotsDir / "mix.f32";
+                            if (ec || std::filesystem::exists(path, ec) || ec) {
+                                mixError = makeError(err::IO_1, "mix=1 needs a fresh shots-dir for mix.f32");
+                            } else {
+                                mixStream.open(path, std::ios::binary);
+                                // A late mixer leaves silence before the first active frame.
+                                mixStream.seekp(
+                                    static_cast<std::streamoff>((simFrame - 1) * block.value().size_bytes()));
+                            }
+                        }
+                        if (!mixError.code &&
+                            !mixStream.write(reinterpret_cast<const char*>(block.value().data()),
+                                             static_cast<std::streamsize>(block.value().size_bytes())))
+                            mixError = makeError(err::IO_1, "cannot write mix.f32");
+                    }
+                    if (mixError.code)
+                        quitRequested = true;
+                }
             }
             if (interactiveReplay && activeReplay && simFrame >= replayBase + activeReplay->lastFrame()) {
                 activeReplay = nullptr;
@@ -1421,6 +1452,11 @@ int runProject(const std::vector<std::string>& args) {
             (options.autoshot == 0 || autoshotTaken)) {
             break;
         }
+    }
+    if (mixStream.is_open()) {
+        mixStream.close();
+        if (!mixStream && !mixError.code)
+            mixError = makeError(err::IO_1, "cannot finish mix.f32");
     }
     queue.close();
     renderThread.join();
@@ -1512,7 +1548,7 @@ int runProject(const std::vector<std::string>& args) {
     }
     const std::string finalScript = scriptJson().dump();
     bool scriptFaulted = scriptHost ? scriptHost->faulted() : false;
-    const auto audioUsage = scriptHost ? scriptHost->audioUsageJson() : "null";
+    const auto audioUsage = script::Host::audioUsageJson();
     const auto lastFailure = scriptHost ? scriptHost->lastCallbackFailure() : "null";
     scriptHost.reset();
     renderer.reset();
@@ -1575,6 +1611,11 @@ int runProject(const std::vector<std::string>& args) {
                                                 : "unrecovered script failure";
         extra += std::format(R"(,"error":"{}","message":"{}")", log::jsonEscape(code), log::jsonEscape(cause));
         return printSummary("script-error", 1, extra);
+    }
+    if (mixError.code) {
+        extra +=
+            std::format(R"(,"error":"{}","message":"{}")", mixError.code->str(), log::jsonEscape(mixError.message));
+        return printSummary("mix-error", 1, extra);
     }
     if (commandErrors > 0) {
         extra += std::format(",\"error\":\"{}\",\"message\":\"{} GPU command(s) could not execute; see the engine log\"", err::GPU_7.str(), commandErrors);

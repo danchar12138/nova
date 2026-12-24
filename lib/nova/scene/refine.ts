@@ -87,8 +87,17 @@ export function mergeGeometries(geometries: readonly BufferGeometry[], options: 
     return out;
 }
 
-/** Linear triangle refinement. Select a level count or a maximum edge length. */
+/** Triangle refinement for {@link subdivideGeometry}. */
 export interface SubdivisionOptions {
+    /** Default linear preserves planes. Loop smooths an oriented manifold triangle surface using uniform levels. */
+    scheme?: "linear" | "loop";
+    /** Loop only. Per-level position blend from linear (0) to full Loop (1, default). Reduce for narrow faces near pinned corners. */
+    strength?: number;
+    /** Loop only. Sharp edge endpoints use vertexId, or vertex indices if absent. Boundaries are always sharp.
+     * Two sharp edges smooth along a crease, three or more pin the corner. An isolated end smooths normally. */
+    creases?: readonly (readonly [number, number])[];
+    /** Loop only. Also mark interior edges whose original face normals differ by at least this angle in radians (0, pi]. */
+    creaseAngle?: number;
     /** Uniform splits, each level quadruples triangle count. Default one when maxEdge is absent. */
     levels?: number;
     /** Split only edges longer than this in local metres. Mutually exclusive with levels. */
@@ -102,6 +111,9 @@ export interface SubdivisionOptions {
 
 /** Actual refinement before any displacement, including the exact cost of a refused pass. */
 export interface SubdivisionStats {
+    scheme: "linear" | "loop";
+    /** Explicit and angle-selected interior creases after completed levels, reusable with the returned mesh. */
+    creases: readonly (readonly [number, number])[];
     /** Input triangle count. */
     sourceTriangles: number;
     triangles: number;
@@ -125,13 +137,14 @@ function key(a: number, b: number): number | string {
     return b < 0x4000000 ? a*0x4000000+b : `${a}:${b}`;
 }
 
-function refined(source: BufferGeometry, edges: number[], indices: Uint16Array | Uint32Array, rules: SubdivisionOptions["interpolate"]) {
+function refined(source: BufferGeometry, edges: number[], indices: Uint16Array | Uint32Array, rules: SubdivisionOptions["interpolate"], smooth: boolean) {
     const count = source.vertexCount, out = new BufferGeometry().setIndex(new BufferAttribute(indices,1));
     const topology = source.attributes.vertexId;
     const newIds = new Map<number | string, number>();
     const used = topology && new Set(topology.array);
     let free = 0;
     for (const [name,attr] of Object.entries(source.attributes)) {
+        if (smooth && (name === "normal" || name === "tangent")) continue;
         const n = attr.itemSize, size = count + edges.length/2;
         const dest = name === "vertexId" ? new BufferAttribute(new Uint32Array(size),1) : allocate(attr,size);
         const data = dest.array, input = attr.array, rule = rules && Object.hasOwn(rules,name) ? rules[name] : undefined;
@@ -168,6 +181,11 @@ function refined(source: BufferGeometry, edges: number[], indices: Uint16Array |
         }
         out.setAttribute(name,dest);
     }
+    if (smooth && !topology) {
+        const ids = new Uint32Array(count + edges.length/2);
+        for (let i = 0; i < ids.length; i++) ids[i] = i;
+        out.setAttribute("vertexId",new BufferAttribute(ids,1));
+    }
     const {normal,tangent} = out.attributes;
     if (normal && tangent) {
         const t = new Vector3(), n = new Vector3();
@@ -183,21 +201,189 @@ function refined(source: BufferGeometry, edges: number[], indices: Uint16Array |
     return out;
 }
 
-/** Linear subdivision (网格细分, 自适应细分) with shared midpoints, separate UV corners and stable face labels.
- * Preserves the piecewise planar surface. No smoothing of positions. Supply vertexId to link topology across seams.
+type Creases = NonNullable<SubdivisionOptions["creases"]>;
+const after = (i: number) => i%3 === 2 ? i-2 : i+1;
+const before = (i: number) => i%3 === 0 ? i+2 : i-1;
+
+// A fan is a connected set of triangle corners at a topology vertex. Never infer connectivity from coordinates.
+function fans(size: number) {
+    const parent = new Uint32Array(size);
+    for (let i = 0; i < size; i++) parent[i] = i;
+    function root(i: number): number {
+        while (i !== parent[i]) { parent[i] = parent[parent[i]]; i = parent[i]; }
+        return i;
+    }
+    return {root, join(a: number,b: number) { parent[root(a)] = root(b); }};
+}
+
+// Pair oriented sides first. A second use with the same orientation, a third side or disconnected fans
+// cannot define a Loop stencil. Resolve all adjacent positions from the old level before writing the new one.
+function loopStep(g: BufferGeometry, creases: Creases, angle: number | undefined, strength: number, out?: BufferGeometry, edges: number[] = []): Creases {
+    const index = g.index?.array, p = g.attributes.position.array, ids = g.attributes.vertexId?.array;
+    const id = (i: number) => ids ? ids[i] : i, vertex = (i: number) => index ? index[i] : i;
+    const at = (i: number) => id(vertex(i)), size = g.indexCount;
+    const sides = new Map<number|string,number>(), mate = new Int32Array(size).fill(-1), fan = fans(size);
+    const first = new Map<number,number>();
+    for (let i = 0; i < size; i++) {
+        const a = at(i), b = at(after(i)), k = key(a,b), j = sides.get(k);
+        if (!first.has(a)) first.set(a,i);
+        if (j === undefined) { sides.set(k,i); continue; }
+        if (mate[j] >= 0 || at(j) === a || at(before(j)) === at(before(i))) invalid(`non-manifold or inconsistent edge ${a}-${b}`);
+        mate[i] = j; mate[j] = i;
+        fan.join(i,after(j)); fan.join(j,after(i));
+    }
+    for (let i = 0; i < size; i++) if (fan.root(i) !== fan.root(first.get(at(i))!)) invalid(`disconnected fan at vertex ${at(i)}`);
+    const sharp = new Set<number|string>();
+    for (const pair of creases) {
+        if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(x => Number.isInteger(x) && x >= 0 && x <= 0xffffffff))
+            invalid("expected crease pairs of unsigned vertex IDs");
+        const k = key(pair[0],pair[1]);
+        if (!sides.has(k)) invalid(`missing crease edge ${pair[0]}-${pair[1]}`);
+        sharp.add(k);
+    }
+    const hard = new Uint32Array(size);
+    function add(a: number,b: number, crease: boolean) {
+        const i = first.get(a)!;
+        if (!crease && hard[i] >= 2) return;
+        const j = 3*vertex(first.get(b)!);
+        for (let d = 0; d < 3; d++) sum[3*i+d] += p[j+d];
+        count[i]++;
+    }
+    const u = new Vector3(), v = new Vector3(), w = new Vector3(), n = new Vector3(), m = new Vector3();
+    function normal(i: number, target: Vector3) {
+        w.fromArray(p,3*vertex(i));
+        return target.crossVectors(u.fromArray(p,3*vertex(after(i))).sub(w),v.fromArray(p,3*vertex(before(i))).sub(w)).normalize();
+    }
+    const result: [number,number][] = [];
+    for (const [k,i] of sides) {
+        const j = mate[i], a = at(i), b = at(after(i));
+        if (j >= 0 && angle !== undefined) {
+            normal(i,n); normal(j,m);
+            if (Math.atan2(w.crossVectors(n,m).length(),n.dot(m)) >= angle) sharp.add(k);
+        }
+        if (j < 0) sharp.delete(k); // boundaries are implicit
+        if (sharp.has(k) && !out) result.push([a,b]);
+        if (j < 0 || sharp.has(k)) { hard[first.get(a)!]++; hard[first.get(b)!]++; }
+    }
+    if (!out) return result;
+    const sum = new Float64Array(size*3), count = new Uint32Array(size);
+    for (const [k,i] of sides) {
+        const a = at(i), b = at(after(i)), crease = mate[i] < 0 || sharp.has(k);
+        add(a,b,crease); add(b,a,crease);
+    }
+    const dest = out.attributes.position.array, newIds = out.attributes.vertexId.array;
+    for (let r = 0; r < g.vertexCount; r++) {
+        const i = first.get(id(r));
+        if (i === undefined || hard[i] >= 3) continue;
+        const degree = count[i];
+        const beta = strength * (hard[i] === 2 ? 1/8 : (5/8 - (3/8 + Math.cos(2*Math.PI/degree)/4)**2)/degree);
+        for (let d = 0; d < 3; d++) dest[3*r+d] = (1-degree*beta)*p[3*r+d] + beta*sum[3*i+d];
+    }
+    const seen = new Set<number>();
+    for (let e = 0; e < edges.length; e+=2) {
+        const a = edges[e], b = edges[e+1], k = key(id(a),id(b)), i = sides.get(k)!, j = mate[i];
+        if (j < 0) continue;
+        const r = g.vertexCount + e/2;
+        if (sharp.has(k)) {
+            const mid = newIds[r];
+            if (!seen.has(mid)) { result.push([id(a),mid],[mid,id(b)]); seen.add(mid); }
+        } else {
+            const c = vertex(before(i)), d = vertex(before(j));
+            for (let t = 0; t < 3; t++) dest[3*r+t] = ((4-strength)*(p[3*a+t]+p[3*b+t]) + strength*(p[3*c+t]+p[3*d+t]))/8;
+        }
+    }
+    return result;
+}
+
+// Join normals across UV and label seams. Only split a render vertex if it actually spans different shading fans.
+function shadeLoop(g: BufferGeometry, creases: Creases): void {
+    const idx = g.index!.array, ids = g.attributes.vertexId.array, p = g.attributes.position.array;
+    const sharp = new Set(creases.map(([a,b]) => key(a,b))), ends = new Set(creases.flat());
+    const fan = fans(idx.length), first = new Map<number,number>(), paired = new Map<number|string,number>();
+    for (let i = 0; i < idx.length; i++) {
+        const a = ids[idx[i]], b = ids[idx[after(i)]], j = first.get(a);
+        if (j === undefined) first.set(a,i);
+        else if (!ends.has(a)) fan.join(i,j);
+        if (!ends.has(a) && !ends.has(b)) continue;
+        const k = key(a,b);
+        if (sharp.has(k)) continue;
+        const other = paired.get(k);
+        if (other === undefined) paired.set(k,i);
+        else { fan.join(i,after(other)); fan.join(other,after(i)); paired.delete(k); }
+    }
+    const sum = new Float64Array(idx.length*3);
+    const a = new Vector3(), u = new Vector3(), v = new Vector3(), normal = new Vector3();
+    for (let i = 0; i < idx.length; i++) {
+        a.fromArray(p,3*idx[i]);
+        u.fromArray(p,3*idx[after(i)]).sub(a); v.fromArray(p,3*idx[before(i)]).sub(a);
+        const len = normal.crossVectors(u,v).length(), weight = Math.atan2(len,u.dot(v))/len, k = 3*fan.root(i);
+        sum[k] += normal.x*weight; sum[k+1] += normal.y*weight; sum[k+2] += normal.z*weight;
+    }
+    const count = g.vertexCount, group = new Int32Array(count).fill(-1), copies: number[] = [], extra = new Map<number|string,number>();
+    let remap = idx;
+    for (let i = 0; i < idx.length; i++) {
+        const r = idx[i], root = fan.root(i);
+        if (group[r] === -1) group[r] = root;
+        if (group[r] === root) continue;
+        const k = key(r,count+root);
+        if (!extra.has(k)) { extra.set(k,count+copies.length); copies.push(r); }
+        if (count+copies.length > 65536 && remap instanceof Uint16Array) remap = new Uint32Array(remap);
+        remap[i] = extra.get(k)!;
+    }
+    if (copies.length) {
+        for (const [name,attr] of Object.entries(g.attributes)) {
+            const dst = allocate(attr,count+copies.length), n = attr.itemSize;
+            dst.array.set(attr.array);
+            for (let i = 0; i < copies.length; i++) dst.array.set(attr.array.subarray(copies[i]*n,(copies[i]+1)*n),(count+i)*n);
+            g.setAttribute(name,dst);
+        }
+        g.setIndex(new BufferAttribute(remap,1));
+    }
+    const normals = new BufferAttribute(new Float32Array(g.vertexCount*3),3);
+    for (let i = 0; i < remap.length; i++) {
+        const r = remap[i];
+        normal.fromArray(sum,3*fan.root(i)).normalize();
+        if (!normal.lengthSq()) invalid(`undefined loop normal at vertex ${r}`);
+        normals.setXYZ(r,normal.x,normal.y,normal.z);
+    }
+    for (let i = 0; i < count; i++) if (group[i] === -1) {
+        const corner = first.get(ids[i]);
+        if (corner !== undefined) normals.setXYZ(i,normals.getX(remap[corner]),normals.getY(remap[corner]),normals.getZ(remap[corner]));
+    }
+    g.setAttribute("normal",normals);
+}
+
+/** Triangle subdivision (网格细分, 自适应细分, 平滑细分, 折痕). Linear by default. Choose scheme:"loop" for
+ * smooth positions, angle-weighted normals and rebuilt tangents (if present, requires UV). Use levels with Loop.
+ * Link UV or material seams by vertexId. UVs and custom data stay face-local. Use creases or creaseAngle for hard edges.
+ * Loop depends on triangle diagonals and may shrink or skew the shape. Each level rejects flipped or collapsed
+ * children. Global intersections and the limit surface are not evaluated.
  * Inspect subdivisionStats.limited and nextTriangles before using a budget-limited result. Inputs are unchanged.
  * See {@link displaceGeometry} for relief or {@link EditableMesh.fromGeometry} for local edits.
+ * @example const smooth = subdivideGeometry(g, {scheme:"loop", levels:2, creaseAngle:Math.PI/3});
  * @example const finer = subdivideGeometry(mesh.geometry, {maxEdge:0.05, maxTriangles:200000});
  */
 export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOptions = {}): BufferGeometry & { subdivisionStats: SubdivisionStats } {
     validate(source);
     const {maxEdge, levels, maxTriangles = 8000000, interpolate} = options;
+    const {scheme = "linear", creaseAngle, strength = 1} = options;
+    const smooth = scheme === "loop";
+    if (!smooth && scheme !== "linear") invalid("unknown subdivision scheme");
+    if (!smooth && (options.creases !== undefined || creaseAngle !== undefined || options.strength !== undefined))
+        invalid("creases, creaseAngle and strength require scheme loop");
+    if (!Number.isFinite(strength) || strength < 0 || strength > 1) invalid("strength must be in [0,1]");
+    if (smooth && maxEdge !== undefined) invalid("loop needs uniform levels, remove maxEdge");
+    if (creaseAngle !== undefined && !(creaseAngle > 0 && creaseAngle <= Math.PI && Number.isFinite(creaseAngle)))
+        invalid("creaseAngle must be in (0, pi] radians");
+    let creases = options.creases ?? [];
     if (levels !== undefined && maxEdge !== undefined) invalid("choose levels or maxEdge, not both");
     if (levels !== undefined && (!Number.isSafeInteger(levels) || levels < 0)) invalid("levels must be a nonnegative integer");
     if (maxEdge !== undefined && (!(maxEdge > 0) || !Number.isFinite(maxEdge))) invalid("maxEdge must be finite and positive");
     const sourceTriangles = source.indexCount/3;
     if (!Number.isSafeInteger(maxTriangles) || maxTriangles < sourceTriangles || maxTriangles < 1) invalid(`maxTriangles must fit ${sourceTriangles} source triangles`);
     const {normal,tangent,position} = source.attributes;
+    const uv = source.attributes.uv;
+    if (smooth && tangent && (!uv || uv.itemSize !== 2 || uv.normalized)) invalid("loop tangents need raw two-component UVs");
     if (!(position.array instanceof Float32Array)) invalid("subdivision needs float32 positions");
     for (const [attr,width] of [[normal,3],[tangent,4]] as const) if (attr && (!(attr.array instanceof Float32Array) || attr.itemSize !== width || attr.normalized))
         invalid(`expected ${width}-component float32 direction channel`);
@@ -232,15 +418,21 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
                 edges.push(Math.min(a,b),Math.max(a,b));
             }
         }
+        if (smooth && !passes && (total === size/3 || total > maxTriangles))
+            creases = loopStep(mesh,creases,creaseAngle,strength);
         if (total === size/3) break;
         if (total > maxTriangles) { nextTriangles = total; break; }
         if (total*3 > 0xffffffff) invalid("subdivision exceeds index capacity");
         const indices = mesh.vertexCount+edges.length/2 > 65536 ? new Uint32Array(total*3) : new Uint16Array(total*3);
-        const next = refined(mesh,edges,indices,interpolate), pos = next.attributes.position.array;
+        const next = refined(mesh,edges,indices,interpolate,smooth), pos = next.attributes.position.array;
+        if (smooth) creases = loopStep(mesh,creases,passes ? undefined : creaseAngle,strength,next,edges);
         const mid = (a: number,b: number) => split.get(key(a,b)) ?? -1;
         let cursor = 0;
         const emit = (a: number,b: number,c: number) => {
-            if (!(orientedArea(pos,a,b,c,child).dot(parent) > 0)) invalid(`triangle ${cursor/3} collapses or flips at float32 precision`);
+            if (!(orientedArea(pos,a,b,c,child).dot(parent) > 0)) {
+                if (smooth) invalid(`Loop level ${passes+1}, parent ${Math.floor(cursor/12)}, child ${cursor/3} collapses or flips. Check creases or reduce strength`);
+                invalid(`triangle ${cursor/3} collapses or flips at float32 precision`);
+            }
             indices[cursor++] = a; indices[cursor++] = b; indices[cursor++] = c;
         };
         const two = (a: number,b: number,c: number,ab: number,bc: number) => {
@@ -268,7 +460,11 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
         for (const [name,attr] of Object.entries(source.attributes)) mesh.setAttribute(name,attr.clone());
         if (source.index) mesh.setIndex(source.index.clone());
     }
+    if (smooth && passes) {
+        shadeLoop(mesh,creases);
+        if (tangent) mesh.computeTangents();
+    }
     mesh.name = source.name;
-    const stats = {sourceTriangles, triangles:mesh.indexCount/3, vertices:mesh.vertexCount, passes, longestEdge:Math.sqrt(longest), limited:nextTriangles !== undefined, nextTriangles};
+    const stats: SubdivisionStats = {scheme, creases, sourceTriangles, triangles:mesh.indexCount/3, vertices:mesh.vertexCount, passes, longestEdge:Math.sqrt(longest), limited:nextTriangles !== undefined, nextTriangles};
     return Object.assign(mesh,{subdivisionStats:stats});
 }
