@@ -28,7 +28,8 @@ def capture_folder(base):
     try:
         yield temp
     finally:
-        if temp.resolve() == temp and temp.parent == base and not (temp / 'attempt.json').exists():
+        if (temp.resolve() == temp and temp.parent == base and not (temp / 'attempt.json').exists()
+                and not (temp / 'publish.json').exists()):
             shutil.rmtree(temp)
 
 
@@ -159,11 +160,80 @@ def record(rest, destination=None):
         return summary('record', 'error', EXIT_ERROR, message=str(exc))
 
 
+def capture_files(folder):
+    owned = {'contact.png', 'video.mp4', 'mix.wav', 'mix.json', 'review.html', 'capture.json', 'capture-input.json'}
+    files = {}
+    for path in folder.iterdir():
+        if path.name not in owned and not re.fullmatch(r'(?:frame-[0-9]{4,}\.png|hdr-[0-9]{4,}\.(?:pq\.png|exr))', path.name):
+            continue
+        if not path.is_file() or path.is_symlink():
+            raise ValueError(f'not a regular recording file: {path}')
+        info = path.stat()
+        files[path.name] = [info.st_ino, info.st_size, info.st_mtime_ns]
+    return files
+
+
+def publication_order(name):
+    # Readers must not see a success receipt until the referenced files have arrived.
+    return {'video.mp4': 1, 'capture.json': 2}.get(name, 0)
+
+
+def rollback_capture(journal):
+    """Undo only known renames. A second interruption can restart this same operation."""
+    folder = journal.parent
+    base = folder.parent
+    if journal.resolve() != journal or not re.fullmatch(r'capture-[a-z0-9_]+', folder.name):
+        raise ValueError(f'invalid recording journal: {journal}')
+    plan = json.loads(journal.read_bytes())
+    if not isinstance(plan, dict) or plan.get('target') not in ('record', 'probe'):
+        raise ValueError(f'invalid recording journal: {journal}')
+    target, stage, backup = base / plan['target'], folder / 'media', folder / 'previous'
+    if any(path.resolve() != path or not path.is_dir() for path in (target, stage, backup)):
+        raise ValueError(f'missing or linked recording directory: {journal}')
+    current, pending, saved = map(capture_files, (target, stage, backup))
+    # Validate both generations before moving anything. Never use paths supplied by a journal.
+    for key, partial in [('new', pending), ('old', saved)]:
+        expected = plan.get(key)
+        if (not isinstance(expected, dict) or not partial.keys() <= expected.keys()
+                or any(partial.get(k, current.get(k)) != v or v is None for k, v in expected.items())):
+            raise ValueError(f'changed {key} recording; preserve files and inspect {journal}')
+    installed = plan['new'].keys() - pending.keys()
+    if (saved.keys() & current.keys()) - installed:
+        raise ValueError(f'conflicting recording files; inspect {journal}')
+    for name in sorted(installed, key=publication_order, reverse=True):
+        (target / name).replace(stage / name)
+    for name in sorted(saved, key=publication_order):
+        (backup / name).replace(target / name)
+    journal.unlink()
+    log(f'restored {target}; interrupted media retained in {stage}')
+    return dict(restored=str(target), interrupted_media=str(stage))
+
+
+@contextmanager
+def capture_writer(base):
+    from .cmd_job import lease
+    lock = base / 'record.lock'
+    if lock.resolve() != lock:
+        raise ValueError(f'linked recording lock: {lock}')
+    with lease(lock) as acquired:
+        if not acquired:
+            raise OSError(f'recording publication in progress: {base}')
+        yield [rollback_capture(p) for p in base.glob('capture-*/publish.json')]
+
+
 def publish_capture(stage, target):
-    """Replace only recorder-owned files. Keep backups outside auto-cleanup if rollback itself fails."""
+    """Caller holds capture_writer. A new job or failed encode has its own fresh destination."""
     if target.resolve() != target or stage.resolve() != stage:
         raise ValueError('expected unlinked recording directories')
-    target.mkdir(parents=True, exist_ok=True)
+    if not target.exists():
+        stage.rename(target)
+        return
+    if target.name.startswith('record-failed-'):
+        target.rmdir()  # empty, privately allocated by this attempt
+        stage.rename(target)
+        return
+    if target.name not in ('record', 'probe') or stage.parent.parent != target.parent or stage.name != 'media':
+        raise ValueError('expected a local recording stage and destination')
     # These names were previously unreserved. Don't adopt unrelated user files on the first recording.
     meta = target / 'capture.json'
     if meta.exists() or (target / 'capture-input.json').exists():
@@ -172,29 +242,23 @@ def publish_capture(stage, target):
         prior = json.loads(meta.read_bytes())
         if not isinstance(prior, dict) or prior.get('schema') != 1 or not isinstance(prior.get('evidence'), dict):
             raise ValueError(f'not a Nova recording: {meta}')
-    backup = Path(tempfile.mkdtemp(dir=target.parent, prefix='capture-backup-'))
-    previous, published = [], []
+    previous, incoming = capture_files(target), capture_files(stage)
+    backup = stage.parent / 'previous'
+    backup.mkdir()
+    journal = stage.parent / 'publish.json'
+    tmp = journal.with_suffix('.tmp')
+    tmp.write_text(json.dumps(dict(target=target.name, old=previous, new=incoming)), encoding='utf-8')
+    tmp.replace(journal)
     try:
-        owned = {'contact.png', 'video.mp4', 'mix.wav', 'mix.json', 'review.html', 'capture.json', 'capture-input.json'}
-        for old in list(target.iterdir()):
-            if old.name not in owned and not re.fullmatch(r'(?:frame-[0-9]{4,}\.png|hdr-[0-9]{4,}\.(?:pq\.png|exr))', old.name):
-                continue
-            if not old.is_file() or old.is_symlink():
-                raise ValueError(f'not a regular recording file: {old}')
-            previous.append(old.replace(backup / old.name))
-        # The MP4 is the last file to become visible.
-        for item in sorted(stage.iterdir(), key=lambda path: path.name == 'video.mp4'):
-            published.append(item.replace(target / item.name))
+        for name in sorted(previous, key=publication_order, reverse=True):
+            (target / name).replace(backup / name)
+        for name in sorted(incoming, key=publication_order):
+            (stage / name).replace(target / name)
+        journal.unlink()  # commit; capture_folder removes the private backup only after success
     except BaseException:
-        for item in reversed(published):
-            item.replace(stage / item.name)
-        for saved in previous:
-            saved.replace(target / saved.name)
-        backup.rmdir()
+        if journal.exists():
+            rollback_capture(journal)
         raise
-    for saved in previous:
-        saved.unlink()
-    backup.rmdir()
 
 
 def pcm_signal(path, frames):
@@ -323,6 +387,15 @@ def capture(rest, destination):
     if not rest or '=' in rest[0]:
         raise ValueError('nova record PROJECT frames=N [fps=60] [audio=auto|1|0] [audio-checks=FILE] [probe=START:END:STEP]')
     project = Path(rest[0]).resolve()
+    base = project / '.nova'
+    if base.resolve() != base or not (project / 'nova.json').is_file():
+        raise ValueError('expected project and unlinked recording directories')
+    recover = rest[1:] == ['recover'] and destination is None
+    if recover or (base.is_dir() and any(base.glob('capture-*/publish.json'))):
+        base.mkdir(exist_ok=True)
+        with capture_writer(base) as restored:
+            if recover:
+                return summary('record', 'ok', 0, scope='recover-publication', recovered=restored)
     if any(a.startswith('retry=') for a in rest[1:]):
         if destination is not None or len(rest) != 2:
             raise ValueError('retry uses the saved recording settings; pass only PROJECT retry=NAME')
@@ -367,9 +440,8 @@ def capture(rest, destination):
     if audio and not probe and not exe_path(REPO).with_name('nova_mp4.exe').is_file():
         return summary('record', 'not-built', EXIT_ENV,
                        message='nova_mp4.exe is required to verify the audio stream; run nova build')
-    base = project / '.nova'
     out = destination or base / ('probe' if probe else 'record')
-    if not (project / 'nova.json').is_file() or out.resolve() != out:
+    if out.resolve() != out:
         raise ValueError('expected project and unlinked recording directories')
     base.mkdir(exist_ok=True)
     with capture_folder(base) as temp:
@@ -568,6 +640,7 @@ def capture(rest, destination):
                         assessment=technical_assessment(), evidence=evidence)
         (stage / 'capture.json').write_text(json.dumps(manifest, ensure_ascii=False, allow_nan=False) + '\n',
                                             encoding='utf-8', newline='\n')
-        publish_capture(stage, out)
+        with capture_writer(base):
+            publish_capture(stage, out)
         plan.unlink()
     return summary('record', status, code, **evidence)

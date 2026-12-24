@@ -5,6 +5,7 @@ from io import StringIO
 import json
 import struct
 import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -102,9 +103,9 @@ class RecordAudio(unittest.TestCase):
 
     def test_publish_error_rolls_back_managed_files(self):
         old = self.root / 'record'
-        stage = self.root / 'stage'
+        stage = self.root / 'capture-test/media'
         old.mkdir()
-        stage.mkdir()
+        stage.mkdir(parents=True)
         for name in ('frame-0001.png', 'video.mp4'):
             (old / name).write_bytes(b'old')
             (stage / name).write_bytes(b'new')
@@ -119,6 +120,83 @@ class RecordAudio(unittest.TestCase):
             record.publish_capture(stage, old)
         for name in ('frame-0001.png', 'video.mp4'):
             self.assertEqual((old / name).read_bytes(), b'old')
+
+    def test_publication_process_death_and_interrupted_rollback_preserve_both_generations(self):
+        script = """
+import os, sys
+from pathlib import Path
+from nova_tools import cmd_record as record
+base = Path(sys.argv[1])
+target, stage = base / 'record', base / 'capture-test/media'
+replace = Path.replace
+def interrupt(src, dst):
+    result = replace(src, dst)
+    if src == base / sys.argv[2]:
+        os._exit(73)  # no except, finally or cleanup
+    return result
+Path.replace = interrupt
+with record.capture_writer(base):
+    if sys.argv[3] == 'publish':
+        record.publish_capture(stage, target)
+"""
+        base = self.root / '.nova'
+        target, stage = base / 'record', base / 'capture-test/media'
+        target.mkdir(parents=True)
+        stage.mkdir(parents=True)
+        (target / 'notes.bin').write_bytes(b'user')
+        old = {'frame-0001.png': b'old', 'video.mp4': b'original', 'mix.wav': b'old mix'}
+        new = {'frame-0001.png': b'new', 'video.mp4': b'replacement', 'capture-input.json': b'{}', 'capture.json': b'{}'}
+        for folder, files in ((target, old), (stage, new)):
+            for name, data in files.items():
+                (folder / name).write_bytes(data)
+
+        def interrupt(path, mode):
+            child = subprocess.run([sys.executable, '-c', script, str(base), path, mode],
+                                   cwd=Path(__file__).resolve().parents[1], timeout=15)
+            self.assertEqual(child.returncode, 73)
+
+        def recover():
+            with redirect_stdout(StringIO()) as out, patch.object(record, 'run_engine') as engine:
+                self.assertEqual(record.record([str(self.root), 'recover']), 0)
+                engine.assert_not_called()
+            return json.loads(out.getvalue())['recovered']
+
+        interrupt('capture-test/media/video.mp4', 'publish')
+        self.assertEqual((target / 'video.mp4').read_bytes(), new['video.mp4'])
+        self.assertFalse((target / 'capture.json').exists())
+        interrupt('record/video.mp4', 'recover')
+        self.assertFalse((target / 'video.mp4').exists())
+        self.assertEqual(recover(), [dict(restored=str(target), interrupted_media=str(stage))])
+        self.assertEqual(recover(), [])
+        self.assertEqual({p.name: p.read_bytes() for p in target.iterdir()}, {**old, 'notes.bin': b'user'})
+        self.assertEqual({p.name: p.read_bytes() for p in stage.iterdir()}, new)
+
+    def test_automatic_recovery_precedes_replay_and_refuses_changed_files(self):
+        base = self.root / '.nova'
+        target, temp = base / 'probe', base / 'capture-test'
+        stage, backup = temp / 'media', temp / 'previous'
+        for path in (target, stage, backup):
+            path.mkdir(parents=True)
+        (backup / 'frame-0001.png').write_bytes(b'old')
+        (target / 'capture-input.json').write_bytes(b'{"seed":73}')
+        journal = temp / 'publish.json'
+        journal.write_text(json.dumps(dict(target='probe', old=record.capture_files(backup), new=record.capture_files(target))))
+        (backup / 'frame-0001.png').rename(backup / 'keep')
+        (backup / 'frame-0001.png').write_bytes(b'wrong')
+        args = [str(self.root), 'frames=1', 'input=.nova/capture-test/media/capture-input.json']
+        with patch.object(record, 'exe_path', return_value=self.root), patch.object(record, 'run_engine') as engine, \
+                redirect_stdout(StringIO()):
+            self.assertNotEqual(record.record(args), 0)
+            engine.assert_not_called()
+            self.assertTrue(journal.exists())
+            self.assertTrue((target / 'capture-input.json').exists())
+            (backup / 'keep').replace(backup / 'frame-0001.png')
+            engine.return_value = 1, {}, 'stop after launch'
+            self.assertNotEqual(record.record(args), 0)
+            engine.assert_called_once()
+        self.assertEqual((target / 'frame-0001.png').read_bytes(), b'old')
+        self.assertEqual((stage / 'capture-input.json').read_bytes(), b'{"seed":73}')
+        self.assertFalse(journal.exists())
 
     def test_retry_uses_saved_frames_without_launch_or_overwriting_success(self):
         (self.root / 'src').mkdir()
