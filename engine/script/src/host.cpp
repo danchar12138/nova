@@ -560,7 +560,8 @@ bool runBundle(Host::Impl& impl) {
 }
 
 // Calls a global function if it exists. Returns false when it threw.
-bool callGlobal(Host::Impl& impl, const char* path, std::initializer_list<v8::Local<v8::Value>> args, const char* label) {
+bool callGlobal(Host::Impl& impl, const char* path, std::initializer_list<v8::Local<v8::Value>> args, const char* label,
+                bool* acknowledged = nullptr) {
     v8::Isolate* isolate = impl.isolate;
     v8::Local<v8::Context> ctx = isolate->GetCurrentContext();
     v8::Local<v8::Value> target = ctx->Global();
@@ -581,10 +582,13 @@ bool callGlobal(Host::Impl& impl, const char* path, std::initializer_list<v8::Lo
     if (!target->IsFunction()) return true;
     std::vector<v8::Local<v8::Value>> argv(args);
     v8::TryCatch tryCatch(isolate);
-    if (target.As<v8::Function>()->Call(ctx, holder, static_cast<int>(argv.size()), argv.data()).IsEmpty()) {
+    v8::Local<v8::Value> returned;
+    if (!target.As<v8::Function>()->Call(ctx, holder, static_cast<int>(argv.size()), argv.data()).ToLocal(&returned)) {
         reportException(impl, tryCatch, err::SCRIPT_3, label);
         return false;
     }
+    if (acknowledged)
+        *acknowledged = returned->IsTrue();
     return true;
 }
 
@@ -705,7 +709,7 @@ Result<void> Host::load() {
     return {};
 }
 
-void Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson) {
+bool Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson) {
     Impl& impl = *impl_;
     v8::Isolate::Scope isolateScope(impl.isolate);
     v8::HandleScope handles(impl.isolate);
@@ -758,7 +762,8 @@ void Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson) 
         reloadScripts(impl);
     }
 
-    if (impl.faulted || impl.context.IsEmpty()) return;
+    if (impl.faulted || impl.context.IsEmpty())
+        return false;
     v8::Local<v8::Context> ctx = impl.context.Get(impl.isolate);
     v8::Context::Scope scope(ctx);
     // Changed asset files: let the script reload the textures, models and sounds it loaded from them, in place. Waits for the writer to finish (100 ms quiet).
@@ -769,17 +774,18 @@ void Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson) 
         log::info("script", "asset reload: {}", list.dump());
         if (!callGlobal(impl, "__nova.assetsChanged", {fromUtf8(impl.isolate, list.dump())}, "asset reload")) {
             impl.faulted = true;
-            return;
+            return false;
         }
     }
     v8::Local<v8::Value> dt = v8::Number::New(impl.isolate, dtSeconds);
     v8::Local<v8::Value> frameValue = v8::Number::New(impl.isolate, static_cast<double>(frame));
     v8::Local<v8::Value> inputValue = fromUtf8(impl.isolate, inputJson.empty() ? std::string("[]") : inputJson);
+    bool acknowledged = false;
     if (!callGlobal(impl, "__novaTick", {dt}, "timer callback") ||
-        !callGlobal(impl, "__nova.frame", {dt, frameValue, inputValue}, "frame callback")) {
+        !callGlobal(impl, "__nova.frame", {dt, frameValue, inputValue}, "frame callback", &acknowledged)) {
         impl.faulted = true;
         log::warn(err::SCRIPT_3, "script", "script callbacks are paused until the source is fixed and saved");
-        return;
+        return false;
     }
     impl.isolate->PerformMicrotaskCheckpoint();
     // Foreground tasks V8 posted itself: FinalizationRegistry cleanups (leak reports), async compilation results.
@@ -792,6 +798,7 @@ void Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson) 
         if (!promise->HasHandler())
             reportRejection(impl, promise->Result());
     }
+    return acknowledged;
 }
 
 void Host::requestAssetReload() {

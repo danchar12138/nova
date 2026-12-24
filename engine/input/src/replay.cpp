@@ -1,9 +1,10 @@
 #include "nova/input/replay.h"
 
-#include <nlohmann/json.hpp>
-
 #include <algorithm>
+#include <cmath>
 #include <fstream>
+#include <limits>
+#include <nlohmann/json.hpp>
 #include <sstream>
 
 namespace nova::input {
@@ -32,16 +33,27 @@ json toJsonValue(const platform::InputEvent& e) {
         case Type::MouseMove:
             j["x"] = e.x;
             j["y"] = e.y;
-            if (e.dx != 0 || e.dy != 0) {
+            if (e.hasDelta) {
                 j["dx"] = e.dx;
                 j["dy"] = e.dy;
             }
             break;
-        case Type::MouseButton: j["button"] = e.button; j["down"] = e.down; j["x"] = e.x; j["y"] = e.y; break;
+        case Type::MouseButton:
+            j["button"] = e.button;
+            j["down"] = e.down;
+            if (e.hasPosition) {
+                j["x"] = e.x;
+                j["y"] = e.y;
+            }
+            break;
         case Type::Wheel: j["x"] = e.x; j["y"] = e.y; break;
         case Type::Text: j["text"] = e.key; break;
         case Type::GamepadButton: j["pad"] = e.pad; j["button"] = e.key; j["down"] = e.down; break;
         case Type::GamepadAxis: j["pad"] = e.pad; j["axis"] = e.key; j["value"] = e.x; break;
+    }
+    if (e.clientWidth && e.clientHeight) {
+        j["clientWidth"] = e.clientWidth;
+        j["clientHeight"] = e.clientHeight;
     }
     return j;
 }
@@ -58,18 +70,39 @@ Result<platform::InputEvent> eventFromValue(const json& j, const std::string& wh
         e.type = Type::Key;
         e.key = j["key"].get<std::string>();
         e.down = j.value("down", true);
-    } else if (type == "mouse_move") {
-        e.type = Type::MouseMove;
-        e.x = j.value("x", 0.0f);
-        e.y = j.value("y", 0.0f);
-        e.dx = j.value("dx", 0.0f);
-        e.dy = j.value("dy", 0.0f);
-    } else if (type == "mouse_button") {
-        e.type = Type::MouseButton;
-        e.button = j.value("button", 1);
-        e.down = j.value("down", true);
-        e.x = j.value("x", 0.0f);
-        e.y = j.value("y", 0.0f);
+    } else if (type == "mouse_move" || type == "mouse_button") {
+        const bool move = type == "mouse_move";
+        e.type = move ? Type::MouseMove : Type::MouseButton;
+        if (move) {
+            e.hasDelta = j.contains("dx") || j.contains("dy");
+            e.dx = j.value("dx", 0.0f);
+            e.dy = j.value("dy", 0.0f);
+        } else {
+            e.button = j.value("button", 1);
+            e.down = j.value("down", true);
+        }
+        e.hasPosition = j.contains("x") && j.contains("y");
+        if (!e.hasPosition && (move || j.contains("x") || j.contains("y")))
+            return makeError(
+                err::CTL_2,
+                where + ": " + type + " needs both x and y in client pixels; omit both on a button to keep the cursor");
+        if (e.hasPosition) {
+            e.x = j.at("x").get<float>();
+            e.y = j.at("y").get<float>();
+        }
+        if (!std::isfinite(e.x) || !std::isfinite(e.y) || !std::isfinite(e.dx) || !std::isfinite(e.dy))
+            return makeError(err::CTL_2, where + ": mouse coordinates and deltas must be finite");
+        if (j.contains("clientWidth") || j.contains("clientHeight")) {
+            auto dimension = [&](const char* key) {
+                return j.contains(key) && j[key].is_number_unsigned() && j[key] > 0 &&
+                       j[key] <= std::numeric_limits<uint32_t>::max();
+            };
+            if (!e.hasPosition || !dimension("clientWidth") || !dimension("clientHeight"))
+                return makeError(err::CTL_2,
+                                 where + ": provide x/y and positive integer clientWidth/clientHeight together");
+            e.clientWidth = j["clientWidth"].get<uint32_t>();
+            e.clientHeight = j["clientHeight"].get<uint32_t>();
+        }
     } else if (type == "wheel") {
         e.type = Type::Wheel;
         e.x = j.value("x", 0.0f);

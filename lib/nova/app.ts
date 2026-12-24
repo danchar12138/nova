@@ -104,12 +104,12 @@ export function onDispose(callback: () => void): void {
 }
 
 interface NovaHooks {
-    frame(dt: number, frame: number, inputJson: string): void;
+    frame(dt: number, frame: number, inputJson: string): true;
 }
 
 const hooks = ((globalThis as unknown as { __nova?: Record<string, unknown> }).__nova ??= {});
 Object.assign(hooks, {
-    frame(dt: number, frame: number, inputJson: string): void {
+    frame(dt: number, frame: number, inputJson: string): true {
         time.delta = dt;
         time.elapsed += dt;
         time.frame = frame;
@@ -137,6 +137,7 @@ Object.assign(hooks, {
             releasedOldGeneration = true;
             native.gpuReleaseBefore(generation);
         }
+        return true; // Acknowledge the batch only after input listeners and frame callbacks returned.
     },
 } satisfies NovaHooks);
 

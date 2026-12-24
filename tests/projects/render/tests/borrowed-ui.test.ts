@@ -1,4 +1,4 @@
-import { Color, Mesh, MeshPhysicalMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, TextureUsage, UI, createTexture } from "nova";
+import { beginInputFrame, Color, Mesh, MeshPhysicalMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, TextureUsage, UI, createTexture } from "nova";
 import { expect, it, nextFrame } from "nova/test";
 
 it("borrowed UI > releases owned HUD-less targets but not a project layer during fog and refraction teardown", async () => {
@@ -196,4 +196,56 @@ it("UI > explicit document dimensions stay under project control", async () => {
         renderer.render(scene, camera);
         expect(renderer.ui).toBe(ui.texture);
     } finally { ui.dispose(); renderer.dispose(); }
+});
+
+it("UI > local input remains independent of client input and matches clipped pixels at changing scales", async () => {
+    const renderer = new Renderer({ width: 32, height: 32, present: false, upscaler: "off" });
+    const ui = new UI(renderer, { width: 48, height: 32, forwardInput: false, autoFrame: false });
+    try {
+        const doc = ui.load('<rml><head><style>div{display:block;width:8dp;height:8dp;overflow:hidden;}#target{width:12dp;height:12dp;background-color:#fff;}</style></head><body><div><div id="target"></div></div></body></rml>');
+        let hits = 0;
+        doc.on("click", "target", () => hits++);
+        const click = (x: number, y: number) => {
+            ui.forwardEvent({ type: "mouse_move", x, y });
+            for (const down of [true, false]) ui.forwardEvent({ type: "mouse_button", button: 1, down });
+            ui.update(0);
+        };
+        for (const scale of [1, 1.5, 2]) {
+            ui.setScale(scale);
+            ui.update(0); ui.draw();
+            const image = await ui.texture.read(), pixels = new Uint8Array(image.data);
+            const before = hits, edge = 8 * scale;
+            expect(doc.element("target").box.width).toBe(12);
+            beginInputFrame(JSON.stringify([true, false].map(down => ({type:"mouse_button", button:1, down, x:1, y:1}))));
+            ui.update(0);
+            expect(hits).toBe(before);
+            for (const [x, y] of [[edge, 1], [1, edge], [edge - 1, edge - 1]] as const) {
+                const visible = x < edge && y < edge;
+                expect(pixels[y * image.rowPitch + x * 4 + 3]).toBe(visible ? 255 : 0);
+                click(x, y);
+                expect(hits).toBe(before + (visible ? 1 : 0));
+            }
+        }
+        expect(renderer.ui).toBe(null);
+        expect(() => ui.forwardEvent({ type: "mouse_button", button: 1, down: true, x: 2 })).toThrow("NV-UI-0001");
+    } finally { ui.dispose(); renderer.dispose(); }
+});
+
+it("UI > replacing automatic output also bypasses its input listener", () => {
+    const renderer = new Renderer({ width: 16, height: 16, present: false });
+    const ui = new UI(renderer);
+    const replacement = createTexture({width:16,height:16,format:"rgba8unorm",usage:TextureUsage.Sampled});
+    try {
+        const doc = ui.load('<rml><head><style>div{display:block;width:8dp;height:8dp;}</style></head><body><div id="t"></div></body></rml>');
+        let clicks = 0;
+        doc.on("click", "t", () => clicks++);
+        ui.update(0);
+        const click = JSON.stringify([true, false].map(down => ({type:"mouse_button", button:1, down, x:3, y:3})));
+        renderer.ui = replacement;
+        beginInputFrame(click); ui.update(0);
+        expect(clicks).toBe(0);
+        renderer.ui = null;
+        beginInputFrame(click); ui.update(0);
+        expect(clicks).toBe(1);
+    } finally { ui.dispose(); renderer.dispose(); replacement.dispose(); }
 });

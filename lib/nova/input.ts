@@ -15,11 +15,14 @@
 
 import { native } from "nova-native";
 
-/** One input event, as recorded in replay files and sent with ctl `input.send`. */
+/** One input event, as recorded in replay files and sent with ctl `input.send`.
+ * Mouse positions are source client pixels from the top left (+y down), not render pixels or dp.
+ * Runtime adds the source clientWidth/clientHeight when absent, so recordings retain their coordinates.
+ * A button without x/y uses the last cursor position. Explicit (0,0) moves to the origin. */
 export type InputEvent =
     | { type: "key"; key: string; down: boolean }
-    | { type: "mouse_move"; x: number; y: number; dx?: number; dy?: number }
-    | { type: "mouse_button"; button: number; down: boolean; x?: number; y?: number }
+    | { type: "mouse_move"; x: number; y: number; dx?: number; dy?: number; clientWidth?: number; clientHeight?: number }
+    | { type: "mouse_button"; button: number; down: boolean; x?: number; y?: number; clientWidth?: number; clientHeight?: number }
     | { type: "wheel"; x: number; y: number }
     | { type: "text"; text: string }
     | { type: "gamepad_button"; pad?: number; button: string; down: boolean }
@@ -51,7 +54,7 @@ const released = new Set<string>();
 const buttonsDown = new Set<number>();
 const listeners = new Set<(event: InputEvent) => void>();
 
-const mouseState = { x: 0, y: 0, dx: 0, dy: 0, wheelX: 0, wheelY: 0 };
+const mouseState = { x: 0, y: 0, clientWidth: 0, clientHeight: 0, dx: 0, dy: 0, wheelX: 0, wheelY: 0 };
 
 /** Sticks inside this radius read as zero; the rest is rescaled so the output still reaches 1. */
 const STICK_DEAD_ZONE = 0.15;
@@ -162,7 +165,8 @@ export const input = {
     isMouseDown(button: number): boolean {
         return buttonsDown.has(button);
     },
-    /** Mouse position in pixels, movement since the last frame and wheel scroll of this frame. */
+    /** Last position in source client pixels, source dimensions (zero if unknown), frame movement and scroll.
+     * Buttons with coordinates update position without synthesizing motion. */
     mouse: mouseState as Readonly<typeof mouseState>,
     /**
      * Captures the mouse (a first or third person camera): the cursor is hidden and stays in the window, `input.mouse.dx/dy` keep reporting movement.
@@ -235,6 +239,13 @@ export const input = {
     },
 };
 
+function setPointer(event: Extract<InputEvent, { type: "mouse_move" | "mouse_button" }>): void {
+    mouseState.x = event.x!;
+    mouseState.y = event.y!;
+    mouseState.clientWidth = event.clientWidth ?? 0;
+    mouseState.clientHeight = event.clientHeight ?? 0;
+}
+
 /**
  * Engine internal: applies the events of a new frame (JSON array text) and resets the per-frame state.
  *
@@ -279,10 +290,10 @@ export function beginInputFrame(eventsJson: string): void {
                 // A captured mouse reports its movement itself (the position does not change), otherwise it is the difference of positions.
                 mouseState.dx += event.dx ?? event.x - mouseState.x;
                 mouseState.dy += event.dy ?? event.y - mouseState.y;
-                mouseState.x = event.x;
-                mouseState.y = event.y;
+                setPointer(event);
                 break;
             case "mouse_button":
+                if (event.x !== undefined && event.y !== undefined) setPointer(event);
                 if (event.down) { if (!buttonsDown.has(event.button)) pressedButtons.add(event.button); buttonsDown.add(event.button); }
                 else buttonsDown.delete(event.button);
                 break;

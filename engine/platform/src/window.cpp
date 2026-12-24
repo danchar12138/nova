@@ -109,6 +109,11 @@ bool Window::pumpEvents() {
 void Window::handleEvent(const void* raw) {
     const SDL_Event& event = *static_cast<const SDL_Event*>(raw);
     auto push = [this](InputEvent&& e) {
+        if (e.type == InputEvent::Type::MouseMove || e.hasPosition) {
+            const auto client = state();
+            e.clientWidth = client.width;
+            e.clientHeight = client.height;
+        }
         std::lock_guard lock(mutex_);
         input_.push_back(std::move(e));
     };
@@ -139,6 +144,7 @@ void Window::handleEvent(const void* raw) {
         case SDL_EVENT_MOUSE_MOTION: {
             InputEvent e;
             e.type = InputEvent::Type::MouseMove;
+            e.hasDelta = true;
             e.x = event.motion.x;
             e.y = event.motion.y;
             e.dx = event.motion.xrel;
@@ -152,6 +158,7 @@ void Window::handleEvent(const void* raw) {
             e.type = InputEvent::Type::MouseButton;
             e.button = event.button.button;
             e.down = event.button.down;
+            e.hasPosition = true;
             e.x = event.button.x;
             e.y = event.button.y;
             push(std::move(e));

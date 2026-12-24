@@ -85,6 +85,7 @@ class ReplayEvidence(unittest.TestCase):
         result = deepcopy(self.result)
         result.update(frames=20, script={"faulted": False}, result="ok", exit=0,
                       deterministic=True, validation={"errors": 0})
+        result["replay"].update(protocol=1, complete=True, events_planned=1, events_queued=1, events_frame_ack=1, checks_planned=2)
         self.assertEqual(diagnostics(self.plan, result, 0, 20, True, True), [])
         result["replay"]["results"][0].update(ok=False, actual=False)
         result["replay"]["results"].pop()

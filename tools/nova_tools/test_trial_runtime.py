@@ -46,7 +46,7 @@ class TrialRuntime(unittest.TestCase):
         check = {"frame": 2, "eval": "ready", "expected": True, "actual": True, "ok": True}
         return 0, {"frames": 2, "shots": [str(shot)], "script": {"faulted": False}, "exit": 0, "result": "ok",
                    "deterministic": True, "validation": {"errors": 0},
-                   "replay": {"protocol": 1, "events_planned": 1, "events_queued": 1, "checks_planned": 1,
+                   "replay": {"protocol": 1, "events_planned": 1, "events_queued": 1, "events_frame_ack": 1, "checks_planned": 1,
                               "complete": True, "checks": 1, "failed": 0, "results": [check]}}, "unit engine log"
 
     def invoke(self, *flags):
@@ -59,7 +59,7 @@ class TrialRuntime(unittest.TestCase):
         from .cmd_trial import outcome
         _, engine, _ = self.engine(self.project, [], 60)
         def check():
-            return outcome(self.plan, engine, 0, 2, True, True, strict=True)
+            return outcome(self.plan, engine, 0, 2, True, True)
         self.assertEqual(check(), (True, True))  # previous engine without a receipt
         for count in [1, -1, 0.0, False, "0", None]:
             engine["gpu_command_errors"] = count
@@ -204,7 +204,7 @@ class TrialRuntime(unittest.TestCase):
         self.assertEqual(code, 0)
         report = Path(value["report"])
         row = json.loads(report.read_bytes())
-        self.assertEqual(row["schema"], 5)
+        self.assertEqual(row["schema"], 6)
         self.assertEqual(row["runtime_sha256"], runtime_identity(row["runtime"]))
         self.assertEqual((report.parent / "runtime/library/shaders/probe.slang").read_bytes(), b"original shader")
         self.assertTrue(row["stable_runtime_inputs"])
@@ -403,7 +403,7 @@ class TrialRuntime(unittest.TestCase):
     def test_incomplete_dispatch_never_certifies_delivery_even_with_passing_checks(self):
         self.assertEqual(self.invoke()[0], 0)
         for name, value in [("protocol", None), ("complete", 1), ("events_queued", True), ("events_queued", 0),
-                            ("events_planned", 2), ("checks_planned", 2)]:
+                            ("events_frame_ack", 0), ("events_frame_ack", True), ("events_planned", 2), ("checks_planned", 2)]:
             code, result, log = self.engine(self.project, [], 0)
             result["replay"][name] = value
             with patch("nova_tools.cmd_trial.run_engine", return_value=(code, result, log)):
@@ -424,7 +424,7 @@ class TrialRuntime(unittest.TestCase):
         path = Path(self.invoke()[1]["report"])
         row = json.loads(path.read_bytes())
         row["schema"] = 4
-        for key in ("protocol", "complete", "events_planned", "events_queued", "checks_planned"):
+        for key in ("protocol", "complete", "events_planned", "events_queued", "events_frame_ack", "checks_planned"):
             del row["result"]["replay"][key]
         path.write_bytes(json.dumps(row).encode())
         self.assertIsNone(self.invoke("--status")[1]["latest"]["replay_receipt"])

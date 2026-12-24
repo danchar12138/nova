@@ -65,7 +65,8 @@ public:
 
     /// Per-frame work on the game thread: hot reload, timers, microtasks and the script's frame callbacks.
     /// `inputJson` is a JSON array of the input events of this frame (see nova/input/replay.h), empty for none.
-    void tick(double dtSeconds, uint64_t frame, const std::string& inputJson = {});
+    /// True only for an explicit acknowledgement from the completed script frame, not gameplay evidence.
+    bool tick(double dtSeconds, uint64_t frame, const std::string& inputJson = {});
 
     /// Rebundles and reloads the entry module at the next tick, as if a source file had changed.
     void requestReload();

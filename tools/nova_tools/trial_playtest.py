@@ -21,7 +21,7 @@ def delivery_inputs(project):
         raise UsageError("cannot follow a linked trial history")
     reports = history(root, key, version)
     row = next((r for r in reversed(reports) if r["delivery"]), None)
-    if not row or row.get("schema") != 5:
+    if not row or row.get("schema") != 6:
         raise UsageError("record a current trial --final delivery before packaging")
     if inventory(project) != row["source"] or runtime_identity(runtime_snapshot()) != row["runtime_sha256"]:
         raise UsageError("project or development runtime differs from latest delivery; record a new trial")

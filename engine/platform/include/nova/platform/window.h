@@ -31,6 +31,9 @@ struct InputEvent {
     bool down = false;   // Key, MouseButton
     float x = 0, y = 0;  // MouseMove: pixel position; Wheel: scroll amounts; GamepadAxis: x is the value (sticks -1..1, triggers 0..1)
     float dx = 0, dy = 0;  // MouseMove: movement since the previous event (what a captured mouse reports)
+    bool hasPosition = false;  // MouseButton: omitted x/y leave the cursor where it is, including on replay.
+    bool hasDelta = false;     // MouseMove: explicit zero movement is not a position delta.
+    uint32_t clientWidth = 0, clientHeight = 0;  // Source client pixels for positioned mouse events.
     int pad = 0;         // GamepadButton, GamepadAxis: index of the controller (in the order they were connected)
 };
 

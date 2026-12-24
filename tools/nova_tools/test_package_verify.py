@@ -23,7 +23,7 @@ class PackageVerificationTests(unittest.TestCase):
         self.path.parent.mkdir()
         self.path.write_bytes(json.dumps(self.plan).encode())
         self.cmd = [str(self.project), "--verify-replay", "tests/press.json"]
-        self.receipt = dict(protocol=1, complete=True, events_planned=1, events_queued=1, checks_planned=1,
+        self.receipt = dict(protocol=1, complete=True, events_planned=1, events_queued=1, events_frame_ack=1, checks_planned=1,
                             checks=1, failed=0, results=[dict(frame=4, eval="ready", expected=True, actual=True, ok=True)])
 
     def test_repeated_probes_imply_verification_and_snapshot_before_build(self):
@@ -87,7 +87,7 @@ class PackageVerificationTests(unittest.TestCase):
 
     def test_zero_exit_partial_recording_is_not_success(self):
         for change in [dict(complete=False), dict(protocol=True), dict(checks=0), dict(events_queued=False),
-                       dict(results=[]), dict(failed=1), dict(events_planned=2)]:
+                       dict(events_frame_ack=0), dict(events_frame_ack=True), dict(results=[]), dict(failed=1), dict(events_planned=2)]:
             result = {"replay": dict(self.receipt, **change)}
             with patch.object(pkg, "run_exe", return_value=(0, result, "", "")), self.assertRaisesRegex(RuntimeError, "incomplete"):
                 pkg.record_runs(self.project, {"package": {"record": [["input=tests/press.json"]]}}, self.project, 3)

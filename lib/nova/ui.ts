@@ -1,5 +1,5 @@
 // User interface: HTML/CSS-like documents (RML, RmlUi) with FreeType text, drawn into the renderer's UI layer.
-// `ui.frame(dt)` forwards the mouse and keyboard, advances animations, draws, and installs the result as `renderer.ui`
+// `ui.frame(dt)` advances animations, draws, and installs the result as `renderer.ui`
 // (so the upscaler and frame generation see it as a separate layer). Automatic before `renderer.render` unless already submitted this frame.
 
 import { NovaError } from "./errors";
@@ -23,7 +23,8 @@ export interface UIOptions {
     height?: number;
     /** Density-independent pixel ratio: 1 dp is `scale` pixels. Use 2 or 4 for high-resolution output. Default 1. */
     scale?: number;
-    /** Forward the engine's mouse and keyboard to the UI each frame (default true). */
+    /** Forward engine input as it arrives (default true). Full-client mouse positions map to the UI texture.
+     * For scene surfaces or viewports set false and use ui.forwardEvent with texture-local pixels. */
     forwardInput?: boolean;
     /** Default true. Disable to schedule frame(dt) or update/draw and compositing entirely in the project. */
     autoFrame?: boolean;
@@ -142,9 +143,13 @@ export class UI {
         [this.premult, this.layer] = this.createLayers(this.width, this.height);
         this.whiteTexture = createTexture({ width: 1, height: 1, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst, name: "ui white" });
         this.whiteTexture.write(new Uint8Array([255, 255, 255, 255]));
-        if (this.forward) this.unsubscribe = input.onEvent((e) => this.onInput(e));
+        const automatic = options.autoFrame !== false;
+        if (this.forward) this.unsubscribe = input.onEvent(e => {
+            if (automatic && renderer.ui && renderer.ui !== this.layer) return;
+            this.forwardEvent(e);
+        });
         const follow = options.followRendererSize ?? (options.width === undefined && options.height === undefined);
-        if (options.autoFrame !== false) this.detachRendererFrame = renderer.attachUiFrame(() => {
+        if (automatic) this.detachRendererFrame = renderer.attachUiFrame(() => {
             if (renderer.ui && renderer.ui !== this.layer) return;
             if (follow && (renderer.width !== this.width || renderer.height !== this.height)) {
                 this.resize(renderer.width, renderer.height);
@@ -240,12 +245,27 @@ export class UI {
     /** True while the mouse is over an element of the UI: the game should not also react to the click. */
     get hovering(): boolean { return native.uiHovering(); }
 
-    private onInput(e: InputEvent): void {
+    /** Send one event to this UI only. Use texture pixels from the top left (not dp), or include clientWidth/clientHeight
+     * to map the full source client to this texture. Omit both button coordinates to keep the UI cursor.
+     * @example ui.forwardEvent({type:"mouse_move", x:u * ui.width, y:v * ui.height});
+     */
+    forwardEvent(e: InputEvent): void {
+        if (this.disposed) throw new NovaError("NV-UI-0001", "Cannot send input to a disposed UI");
+        if (e.type === "mouse_move" || e.type === "mouse_button") {
+            const w = e.clientWidth ?? this.width, h = e.clientHeight ?? this.height;
+            if ((e.clientWidth === undefined) !== (e.clientHeight === undefined) || !Number.isInteger(w) || w <= 0 || !Number.isInteger(h) || h <= 0) {
+                throw new NovaError("NV-UI-0001", "Expected positive integer clientWidth and clientHeight together");
+            }
+            if (e.type === "mouse_move" || e.x !== undefined || e.y !== undefined || e.clientWidth !== undefined) {
+                if (e.x === undefined || e.y === undefined || !Number.isFinite(e.x) || !Number.isFinite(e.y)) {
+                    throw new NovaError("NV-UI-0001", "Expected finite x and y together, or neither on a button");
+                }
+                native.uiMouseMove(Math.floor(e.x * this.width / w), Math.floor(e.y * this.height / h));
+            }
+        }
         switch (e.type) {
-            case "mouse_move": native.uiMouseMove(Math.round(e.x), Math.round(e.y)); break;
             case "mouse_button":
-                if (e.x !== undefined && e.y !== undefined) native.uiMouseMove(Math.round(e.x), Math.round(e.y));
-                native.uiMouseButton(e.button === 1 ? 0 : e.button === 3 ? 1 : 2, e.down);
+                native.uiMouseButton(e.button === 3 ? 1 : e.button === 2 ? 2 : e.button - 1, e.down);
                 break;
             case "wheel": native.uiMouseWheel(-e.y); break;
             case "key": native.uiKey(e.key, e.down); break;

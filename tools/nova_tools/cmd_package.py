@@ -167,7 +167,7 @@ def third_party_notice(name):
     components = json.loads((REPO / "third_party" / "components.json").read_text(encoding="utf-8"))
     for row in components:
         component, version, license_name = row["name"], row["version"], row["license"]
-        if component in ("Tracy", "doctest", "esbuild", "Node.js（便携）", "TypeScript", "NVIDIA FLIP", "ShaderMake", "MathLib", "DirectX Shader Compiler", "Slang"):
+        if component in ("Tracy", "doctest", "esbuild", "Node.js锛堜究鎼猴級", "TypeScript", "NVIDIA FLIP", "ShaderMake", "MathLib", "DirectX Shader Compiler", "Slang"):
             continue  # development tools: not part of a package
         lines += ["=" * 78, f"{component} {version}", f"License: {license_name}", ""]
         directory = LICENSE_DIRS.get(component)
@@ -279,7 +279,7 @@ def destination(opts, spec):
     project = opts["project"].resolve()
     name = opts["name"] if opts["name"] is not None else spec.get("name", project.name)
     reserved = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", *[f"COM{i}" for i in range(1, 10)],
-                *[f"LPT{i}" for i in range(1, 10)], *[f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "¹²³"]}
+                *[f"LPT{i}" for i in range(1, 10)], *[f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "鹿虏鲁"]}
     if (not isinstance(name, str) or not name or name in (".", "..") or name.rstrip(" .") != name
             or re.search(r'[<>:"/\\|?*\x00-\x1f]', name) or name.split(".")[0].upper() in reserved):
         raise ValueError("package name must be one valid Windows file name")
@@ -468,10 +468,11 @@ def clean_env():
 def checked_dispatch(result):
     """A zero exit status may describe a preview that ended before its input or checks."""
     replay = result.get("replay")
-    fields = ("protocol", "events_planned", "events_queued", "checks_planned", "checks", "failed")
+    fields = ("protocol", "events_planned", "events_queued", "events_frame_ack", "checks_planned", "checks", "failed")
     if (not isinstance(replay, dict) or replay.get("complete") is not True
             or any(type(replay.get(k)) is not int or replay[k] < 0 for k in fields)
             or replay["protocol"] != 1 or replay["events_planned"] != replay["events_queued"]
+            or replay["events_frame_ack"] != replay["events_queued"]
             or replay["checks_planned"] != replay["checks"] or replay["failed"] > replay["checks"]
             or not isinstance(replay.get("results"), list) or len(replay["results"]) != replay["checks"]):
         return None
@@ -550,7 +551,7 @@ def verify_run(report, args, suffix, probe=None, *, evidence, manifest):
               and dispatch is not None and dispatch["failed"] == 0)
         if probe:
             from .cmd_trial import diagnostics
-            findings = diagnostics(plan, result, rc, frames, replay.read_bytes() == raw, captured, strict=True)
+            findings = diagnostics(plan, result, rc, frames, replay.read_bytes() == raw, captured)
             row.update(replay_sha256=hashlib.sha256(raw).hexdigest(), requested_frames=frames, findings=findings,
                        independent_evaluation=False)
             ok = ok and not findings

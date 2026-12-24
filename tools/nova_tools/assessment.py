@@ -5,7 +5,8 @@ def run_coverage(result):
     """Keep unknown measurements distinct from an observed zero."""
     replay = result.get("replay") or {}
     return {"frames": result.get("frames"), "simulation_frames": result.get("sim_frames"),
-            "replay_events_queued": replay.get("events_queued"), "assertions_executed": replay.get("checks"),
+            "replay_events_queued": replay.get("events_queued"), "replay_events_frame_ack": replay.get("events_frame_ack"),
+            "assertions_executed": replay.get("checks"),
             "assertions_failed": replay.get("failed"), "replay_complete": replay.get("complete"),
             "audio_usage": result.get("audio_usage")}
 

@@ -99,7 +99,7 @@ def verify(output):
             require(first["attempt"] == first["first_runnable"] == first["first_runnable_in_plan"] == 1, "first runnable preserved despite assertion failure")
             require(any(row["kind"] == "replay_check" and row["expected"] is False and row["observed"]["actual"] is True
                         for row in first["findings"]), "failed assertion exposes actual and expected")
-            require(first["replay_receipt"] == {"protocol": 1, "events_planned": 2, "events_queued": 2, "checks_planned": 2,
+            require(first["replay_receipt"] == {"protocol": 1, "events_planned": 2, "events_queued": 2, "events_frame_ack": 2, "checks_planned": 2,
                                                 "checks": 2, "complete": True}, "complete dispatch does not imply passing assertions")
             first_record = Path(first["report"])
             frozen = hashlib.sha256(first_record.read_bytes()).hexdigest()
@@ -163,7 +163,7 @@ def verify(output):
                 row = json.loads((folder / "report.json").read_bytes())
                 require((folder / "source/custom/level.bin").read_bytes() == b"project-owned content"
                         and "custom/level.bin" in row["source"], "project-owned content snapshot " + folder.name)
-                require(row["binary_sha256"] == binary_hash and row["schema"] == 5, "binary identity " + folder.name)
+                require(row["binary_sha256"] == binary_hash and row["schema"] == 6, "binary identity " + folder.name)
                 require(row["runtime"]["library"] == inventory(REPO / "lib")
                         and row["runtime_sha256"] == runtime_identity(row["runtime"])
                         and inventory(folder / "runtime/library") == row["runtime"]["library"],

@@ -38,7 +38,7 @@ def validate_links(plan, brief):
 def usage_summary(rows):
     amounts, missing = Counter(), []
     for row in rows:
-        value = row.get("declared_usage") if row.get("schema") in (4, 5) else None
+        value = row.get("declared_usage") if row.get("schema") in (4, 5, 6) else None
         if value is None:
             missing.append(row["attempt"])
         else:
@@ -80,12 +80,15 @@ def compare(first, target, plans):
 
 def replay_receipt(row):
     """Runtime-observed dispatch counts, not proof that gameplay reacted to the input."""
-    if row.get("schema") != 5:
+    if row.get("schema") not in (5, 6):
         return None
     report = row["result"].get("replay")
     if not isinstance(report, dict):
         return None
-    return {key: report.get(key) for key in ("protocol", "events_planned", "events_queued", "checks_planned", "checks", "complete")}
+    fields = ("protocol", "events_planned", "events_queued", "checks_planned", "checks", "complete")
+    if row["schema"] >= 6:
+        fields += ("events_frame_ack",)
+    return {key: report.get(key) for key in fields}
 
 
 def audit(root, reports):
@@ -104,9 +107,9 @@ def audit(root, reports):
                     report=str(folder / "report.json"), report_sha256=file_digest(folder / "report.json"),
                     capture=str(folder / "capture.png") if row.get("capture_sha256") else None,
                     requirements=None, unmapped_checks=None, unlinked_requirements=None)
-        if row.get("schema") not in (4, 5):
+        if row.get("schema") not in (4, 5, 6):
             item["declared_usage"] = None
-        if row.get("schema") in (3, 4, 5):
+        if row.get("schema") in (3, 4, 5, 6):
             source = folder / "source"
             plan = plans[number] = read_json(source / row["replay_path"])
             brief = read_json(source / "brief.json")

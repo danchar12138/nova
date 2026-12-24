@@ -43,6 +43,93 @@ class FrameOutputTests(unittest.TestCase):
             bundle(project, 'src/main.ts', packed)
             subprocess.run([str(node_exe()), str(packed)], cwd=project, check=True, timeout=15)
 
+    def test_pointer_replay_matches_visible_texels_across_client_sizes(self):
+        with TemporaryDirectory(prefix='nova-pointer-') as directory:
+            project = Path(directory)
+            (project / 'nova.json').write_text('{"name":"pointer","entry":"main.ts"}', encoding='utf-8')
+            (project / 'main.ts').write_text('''
+import { UI, Renderer, input, fs, onFrame, time } from "nova";
+const renderer = new Renderer({width:64,height:48,present:false,upscaler:"off"});
+const ui = new UI(renderer, {scale:2});
+const doc = ui.load('<rml><head><style>div{display:block;position:absolute;left:10dp;top:6dp;width:4dp;height:4dp;background-color:#fff;}</style></head><body><div id="t"></div></body></rml>');
+const clicks: number[] = [], positions: number[][] = [];
+doc.on("click", "t", () => clicks.push(time.frame));
+onFrame(() => {
+    ui.update(0);
+    if(time.frame === 1) {
+        ui.draw();
+        ui.texture.read().then(shot => {
+            const alpha = (x:number,y:number) => new Uint8Array(shot.data)[y*shot.rowPitch+x*4+3];
+            fs.writeFile(".nova/alpha.json", JSON.stringify([alpha(19,12),alpha(20,12),alpha(27,19),alpha(28,19)]));
+        });
+    }
+    const {x,y,dx,dy,clientWidth,clientHeight} = input.mouse;
+    positions.push([x,y,dx,dy,clientWidth,clientHeight]);
+    if(time.frame === 9) fs.writeFile(".nova/trace.json", JSON.stringify({clicks,positions,box:doc.element("t").box}));
+});
+''', encoding='utf-8')
+            events = []
+            for frame, (x, y) in enumerate([(48, 32), (24, 16), (48, 32), (0, 0), (39.9, 24), (40, 24), (55.9, 39.9), (56, 38)], 2):
+                pos = dict(x=x, y=y)
+                if frame == 4:
+                    events.append(dict(frame=frame, type='mouse_move', dx=0, dy=0, **pos))
+                    pos = {}
+                for down in [True, False]:
+                    events.append(dict(frame=frame, type='mouse_button', button=1, down=down, **pos))
+            (project / 'in.json').write_text(json.dumps(dict(version=1, events=events)), encoding='utf-8')
+            for args in [['res=128x96', 'input=in.json', 'record-input=out.json'], ['res=80x144', 'input=out.json']]:
+                rc, result, err = run_engine(project, ['headless=1', 'ctl=0', 'hot=0', 'frames=10', 'validation=1', *args])
+                self.assertEqual(rc, 0, err[-900:])
+                self.assertEqual(result['input']['replay'], dict(queued=len(events), frame_ack=len(events)))
+                self.assertEqual(result['replay']['events_frame_ack'], len(events))
+                self.assertTrue(result['replay']['complete'])
+                trace = json.loads((project / '.nova/trace.json').read_bytes())
+                self.assertEqual(trace['box'], dict(x=10, y=6, width=4, height=4, found=True))
+                self.assertEqual(json.loads((project / '.nova/alpha.json').read_bytes()), [0, 255, 255, 0])
+                self.assertEqual(trace['clicks'], [2, 4, 7, 8])
+                self.assertEqual(trace['positions'][1:5], [[x, y, 0, 0, 128, 96] for x, y in [(48, 32), (24, 16), (48, 32), (0, 0)]])
+                (project / '.nova/trace.json').unlink()
+                (project / '.nova/alpha.json').unlink()
+            recorded = json.loads((project / 'out.json').read_bytes())['events']
+            self.assertNotIn('x', recorded[5])
+            self.assertNotIn('y', recorded[6])
+            self.assertEqual(recorded[7]['x'], 0)
+
+    def test_queued_events_are_not_frame_acknowledgements(self):
+        from .engine_run import RunningEngine
+        from .ctl_client import CtlError
+        with TemporaryDirectory(prefix='nova-input-') as directory:
+            project = Path(directory)
+            (project / 'nova.json').write_text('{"name":"input","entry":"main.ts"}', encoding='utf-8')
+            event = dict(type='key', key='W', down=True)
+            (project / 'in.json').write_text(json.dumps(dict(version=1, events=[dict(frame=1, **event)])), encoding='utf-8')
+            flags = ['headless=1', 'hot=0', 'res=64x64']
+            for source in ['globalThis.empty = true;', 'import {input} from "nova"; input.onEvent(() => {throw Error("interrupted")});']:
+                (project / 'main.ts').write_text(source, encoding='utf-8')
+                rc, result, err = run_engine(project, [*flags, 'ctl=0', 'input=in.json', 'frames=2'])
+                self.assertIsNotNone(result, err[-900:])
+                self.assertEqual(result['replay']['events_queued'], 1)
+                self.assertEqual(result['replay']['events_frame_ack'], 0)
+                self.assertFalse(result['replay']['complete'])
+            (project / 'main.ts').write_text('import {input} from "nova"; globalThis.held = () => input.isDown("W");', encoding='utf-8')
+            engine = RunningEngine(project, [*flags, 'ctl=1'])
+            try:
+                call = engine.ctl.call
+                call('time.pause')
+                for invalid in [dict(x=4), dict(x=1, y=2, clientWidth=3), dict(x=1, y=2, clientWidth=0, clientHeight=1)]:
+                    with self.assertRaises(CtlError):
+                        call('input.send', dict(events=[event, dict(type='mouse_button', **invalid)]))
+                call('input.send', dict(events=[event]))
+                self.assertEqual(call('perf.get')['input']['injected'], dict(queued=1, pending=1, frame_ack=0))
+                self.assertIs(call('eval', dict(code='held()')), False)
+                call('time.step', dict(frames=1))
+                self.assertIs(call('eval', dict(code='held()')), True)
+                self.assertEqual(call('perf.get')['input']['injected'], dict(queued=1, pending=0, frame_ack=1))
+            finally:
+                rc, result = engine.finish()
+            self.assertEqual(rc, 0)
+            self.assertEqual(result['input']['injected'], dict(queued=1, pending=0, frame_ack=1))
+
     def test_project_hdr_composition_matches_renderer_before_and_after_resize(self):
         import math
         import struct

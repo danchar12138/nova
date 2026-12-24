@@ -482,6 +482,19 @@ int runProject(const std::vector<std::string>& args) {
     size_t replayEventIndex = 0, replayCheckIndex = 0;
     uint64_t replayBase = 0;
     size_t replayEventsPlanned = replay.events.size(), replayChecksPlanned = replay.checks.size(), replayEventsQueued = 0;
+    size_t replayFrameAck = 0, injectedQueued = 0, injectedFrameAck = 0, liveQueued = 0, liveFrameAck = 0;
+    size_t livePaused = 0, liveSuppressed = 0;
+    auto inputReport = [&]() -> nlohmann::json {
+        return {{"stage", "script-frame-returned"},
+                {"replay", {{"queued", replayEventsQueued}, {"frame_ack", replayFrameAck}}},
+                {"injected",
+                 {{"queued", injectedQueued}, {"pending", injectedInput.size()}, {"frame_ack", injectedFrameAck}}},
+                {"live",
+                 {{"queued", liveQueued},
+                  {"frame_ack", liveFrameAck},
+                  {"discarded_paused", livePaused},
+                  {"discarded_replay", liveSuppressed}}}};
+    };
     struct CheckResult {
         uint64_t frame;
         std::string eval;
@@ -903,6 +916,7 @@ int runProject(const std::vector<std::string>& args) {
             {"passes_gpu_ms_sum", passesAvailable ? nlohmann::json(sum) : nlohmann::json(nullptr)},
             {"display", displayRatesJson()},
             {"script", scriptJson()},
+            {"input", inputReport()},
             {"vram_mb", device->videoMemoryUsageMB()},
             {"memory_mb", static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0)},
             {"gpu_objects", gpuLayer ? gpuLayer->debugInventory().size() : 0},
@@ -1013,6 +1027,7 @@ int runProject(const std::vector<std::string>& args) {
             auto events = input::parseEvents(params.contains("events") ? params["events"].dump() : "null");
             if (!events) return bad(events.error().message);
             for (auto& e : events.value()) injectedInput.push_back(e);
+            injectedQueued += events.value().size();
             req.respond(std::format("{{\"queued\":{}}}", events.value().size()));
         } else if (m == "input.replay") {
             if (!params.contains("file") || !params["file"].is_string()) return bad("input.replay needs {\"file\": path}");
@@ -1147,6 +1162,10 @@ int runProject(const std::vector<std::string>& args) {
         std::vector<platform::InputEvent> liveInput = window ? window->drainInput() : std::vector<platform::InputEvent>{};
 
         const bool advance = !timeState.paused || timeState.stepRemaining > 0;
+        if (!advance)
+            livePaused += liveInput.size();
+        else if (activeReplay)
+            liveSuppressed += liveInput.size();
         if (advance) {
             if (timeState.stepRemaining > 0) --timeState.stepRemaining;
             ++simFrame;
@@ -1168,7 +1187,18 @@ int runProject(const std::vector<std::string>& args) {
                 } else {
                     frameInput = std::move(liveInput);
                 }
+                const size_t replayCount = activeReplay ? frameInput.size() : 0;
+                const size_t liveCount = frameInput.size() - replayCount;
+                const size_t injectedCount = injectedInput.size();
+                liveQueued += liveCount;
                 frameInput.insert(frameInput.end(), injectedInput.begin(), injectedInput.end());
+                for (auto& e : frameInput) {
+                    if ((e.type == platform::InputEvent::Type::MouseMove || e.hasPosition) &&
+                        (!e.clientWidth || !e.clientHeight)) {
+                        e.clientWidth = packet.width;
+                        e.clientHeight = packet.height;
+                    }
+                }
                 injectedInput.clear();
                 if (!options.recordInputFile.empty()) recorder.add(simFrame, frameInput);
 
@@ -1179,7 +1209,11 @@ int runProject(const std::vector<std::string>& args) {
                 double dt = std::min(baseDt * timeState.scale * (options.speedMax ? 1.0 : options.speed), 0.25);
                 uint64_t t0 = nowNs();
                 if (sl) sl->marker(render::Streamline::Marker::SimulationStart, loopFrame);
-                scriptHost->tick(dt, simFrame, input::toJson(frameInput));
+                if (scriptHost->tick(dt, simFrame, input::toJson(frameInput))) {
+                    replayFrameAck += replayCount;
+                    injectedFrameAck += injectedCount;
+                    liveFrameAck += liveCount;
+                }
                 if (scriptHost->faulted() && !recoverScript)
                     quitRequested = true;
                 if (options.simRun && scriptHost->simFinished()) quitRequested = true;   // nova sim: the game decided the run is over
@@ -1345,7 +1379,7 @@ int runProject(const std::vector<std::string>& args) {
         checkArray.push_back({{"frame", c.frame}, {"eval", c.eval}, {"expected", c.expected}, {"actual", c.actual}, {"ok", c.ok}});
         if (!c.error.empty()) checkArray.back()["evaluation_error"] = c.error;
     }
-    const bool replayComplete = replayEventsQueued == replayEventsPlanned && checkResults.size() == replayChecksPlanned;
+    const bool replayComplete = replayFrameAck == replayEventsPlanned && checkResults.size() == replayChecksPlanned;
     std::string contactPath;
     for (auto& job : captures) if (job->done && !job->cells.empty()) contactPath = job->sheet.string();
 
@@ -1395,7 +1429,8 @@ int runProject(const std::vector<std::string>& args) {
         "\"display\":{},\"upscaling\":{},\"gpu_command_errors\":{},"
         "\"validation\":{{\"enabled\":{},\"errors\":{},\"live_objects\":{},\"audited\":{}}},\"window_closed\":{},"
         "\"script\":{},\"state_hash\":\"{}\",\"deterministic\":{},\"contact\":\"{}\","
-        "\"replay\":{{\"protocol\":1,\"events_planned\":{},\"events_queued\":{},\"checks_planned\":{},\"complete\":{},"
+        "\"replay\":{{\"protocol\":1,\"events_planned\":{},\"events_queued\":{},\"events_frame_ack\":{},\"checks_"
+        "planned\":{},\"complete\":{},"
         "\"checks\":{},\"failed\":{},\"results\":{}}},\"sim\":{}",
         framesRendered, simFrame, jsonPathArray(shots), summaryBase(adapter.name), firstFrameMs,
         percentile(gameMs, 0.5), percentile(gameMs, 0.95), percentile(gameMs, 0.99), percentile(cpuMs, 0.5),
@@ -1405,8 +1440,9 @@ int runProject(const std::vector<std::string>& args) {
         finalUpscaling, commandErrors, validationOn ? "true" : "false", gpuErrors, audit.liveObjects,
         audit.audited ? "true" : "false", windowClosed ? "true" : "false", finalScript, stateHash,
         deterministic ? "true" : "false", log::jsonEscape(contactPath), replayEventsPlanned, replayEventsQueued,
-        replayChecksPlanned, replayComplete ? "true" : "false", checkResults.size(), failedChecks, checkArray.dump(),
-        simJson.empty() ? std::string("null") : simJson);
+        replayFrameAck, replayChecksPlanned, replayComplete ? "true" : "false", checkResults.size(), failedChecks,
+        checkArray.dump(), simJson.empty() ? std::string("null") : simJson);
+    extra += std::format(R"(,"input":{})", inputReport().dump());
     extra += std::format(R"(,"graphics":{},"lastCallbackFailure":{},"audio_usage":{})", graphics.dump(), lastFailure,
                          audioUsage);
     log::shutdown();
