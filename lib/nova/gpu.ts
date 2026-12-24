@@ -728,6 +728,8 @@ export class ComputePipeline extends GpuObject {
 
     /** Threads per group declared by `[numthreads(x, y, z)]` (updated by shader hot reloads). */
     get threadGroup(): readonly [number, number, number] {
+        this.alive("threadGroup");
+        this.tracked.current();
         return this.tracked.threadGroup;
     }
 
@@ -742,9 +744,17 @@ export class ComputePipeline extends GpuObject {
      * Resources passed through `.uav` count as written, all other resources as read (for barriers).
      */
     dispatch(params: ParamValues | undefined, groups: readonly [number, number?, number?]): void {
+        this.recordDispatch(params, groups, false);
+    }
+
+    private recordDispatch(params: ParamValues | undefined, counts: readonly [number, number?, number?], threads: boolean): void {
         this.alive("dispatch");
         const packed = packParams(this.tracked.current(), params);
-        native.gpuDispatch(this.id, packed.bytes, groups[0], groups[1] ?? 1, groups[2] ?? 1, packed.reads, packed.writes);
+        // The layout and thread dimensions must come from the same pipeline version, even on the first dispatch after a reload.
+        const [x, y = 1, z = 1] = counts;
+        const [gx, gy, gz] = this.tracked.threadGroup;
+        native.gpuDispatch(this.id, packed.bytes, threads ? Math.ceil(x / gx) : x, threads ? Math.ceil(y / gy) : y,
+            threads ? Math.ceil(z / gz) : z, packed.reads, packed.writes);
     }
 
     /**
@@ -760,12 +770,7 @@ export class ComputePipeline extends GpuObject {
 
     /** Like dispatch, but takes the number of threads (texels) to cover and rounds the group count up. */
     dispatchThreads(params: ParamValues | undefined, threads: readonly [number, number?, number?]): void {
-        const [gx, gy, gz] = this.threadGroup;
-        this.dispatch(params, [
-            Math.ceil(threads[0] / gx),
-            Math.ceil((threads[1] ?? 1) / gy),
-            Math.ceil((threads[2] ?? 1) / gz),
-        ]);
+        this.recordDispatch(params, threads, true);
     }
 }
 

@@ -32,7 +32,7 @@ def check_audit(result, require_audit):
 def check_failure(code, result, stderr, error, diagnostic, require_audit):
     if code != 1 or not isinstance(result, dict) or result.get("result") != "script-error" or result.get("error") != error:
         raise ValueError("script startup failure was not reported")
-    if result.get("script") != {"loads": 0, "faulted": True} or result.get("frames") != 0:
+    if result.get("script") != {"entry": "main.ts", "entry_source": "nova.json", "loads": 0, "faulted": True} or result.get("frames") != 0:
         raise ValueError("failed startup entered the frame loop")
     if diagnostic not in stderr or "__nova is not defined" in stderr or "NV-LEAK-0001" in stderr:
         raise ValueError("original diagnostic missing or repeated control errors detected")
@@ -87,13 +87,13 @@ def verify(output, config="dev"):
             main.write_text('import "nova/app"; globalThis.__startupProbe = 41;\n', encoding="utf8")
             code, summary, stderr = run_engine(project, ["headless=1", "hot=0", "frames=2", validation], config=config)
             result["checks"].append(dict(name="repaired-entry", exit=code, engine=summary))
-            if code or summary.get("gpu_command_errors") != 0 or summary.get("script") != {"loads": 1, "faulted": False}:
+            if code or summary.get("gpu_command_errors") != 0 or summary.get("script") != {"entry": "main.ts", "entry_source": "nova.json", "loads": 1, "faulted": False}:
                 raise ValueError("repaired project did not load")
             check_audit(summary, require_audit)
             main.write_text("globalThis.__startupProbe = 41;\n", encoding="utf8")
             code, summary, stderr = run_engine(project, ["headless=1", "hot=0", "frames=2", validation], config=config)
             result["checks"].append(dict(name="no-optional-controls", exit=code, engine=summary))
-            if code or "__nova is not defined" in stderr or summary.get("script") != {"loads": 1, "faulted": False}:
+            if code or "__nova is not defined" in stderr or summary.get("script") != {"entry": "main.ts", "entry_source": "nova.json", "loads": 1, "faulted": False}:
                 raise ValueError("an entry without optional controls could not shut down cleanly")
             check_audit(summary, require_audit)
             main.write_text('import { onFrame, nativePass } from "nova"; onFrame(() => nativePass("probe.absent", [], []));\n', encoding="utf8")

@@ -48,7 +48,7 @@ import { LightGrid, MAX_CULLED_LIGHTS, type LightCullingMode } from "./lights";
 import { installDefaultPostEffects } from "./post/index";
 import { HistogramExposure } from "./exposure";
 import { VirtualTextureSystem } from "./vtex";
-import { registerRenderParams, type RenderParamBinding } from "./renderparams";
+import { bindParams, type ParamBinding } from "../debug";
 import { PerspectiveCamera } from "../scene/camera";
 import {
     FRAME_DATA_FLOATS, type GpuGeometry, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, isRefractive, packInstance,
@@ -114,7 +114,7 @@ export type UpscalerQuality = "dlaa" | "quality" | "balanced" | "performance" | 
 /** Fraction of the output resolution each FSR quality preset renders at (FSR 3.1 ratios); DLSS reports its own through the driver. */
 const FSR_SCALE: Record<UpscalerQuality, number> = { dlaa: 1, quality: 1 / 1.5, balanced: 1 / 1.7, performance: 1 / 2, ultra: 1 / 3 };
 
-const rendererKeys = { width: true, height: true, quality: true, upscaler: true, present: true } satisfies Record<keyof RendererOptions, true>;
+const rendererKeys = { width: true, height: true, quality: true, upscaler: true, present: true, controls: true } satisfies Record<keyof RendererOptions, true>;
 
 function checkOutputSize(width: number, height: number): void {
     if (![width, height].every(v => Number.isInteger(v) && v >= 1 && v <= 16384)) {
@@ -139,6 +139,8 @@ export interface RendererOptions {
      * RenderGraph that reads `outputTexture`, `hdrOutputTexture` or `sceneColor` and present its result yourself.
      */
     present?: boolean;
+    /** First participating renderer exposes live render.* parameters to ctl. Set false to own the namespace or skip registration. */
+    controls?: boolean;
 }
 
 /**
@@ -570,6 +572,7 @@ export class Renderer {
             if (!Object.hasOwn(rendererKeys, key)) throw new NovaError("NV-RENDER-0001", `Unknown Renderer option '${key}'; expected ${Object.keys(rendererKeys).join(", ")}`);
         }
         if (options.present !== undefined && typeof options.present !== "boolean") throw new NovaError("NV-RENDER-0001", "Renderer.present must be boolean");
+        if (options.controls !== undefined && typeof options.controls !== "boolean") throw new NovaError("NV-RENDER-0001", "Renderer.controls must be boolean");
         if (renderConfig.mode === "reference") {
             if (ReferenceTracer.supported) this.modeName = "reference";
             else throw new NovaError("NV-RENDER-0001", "mode=reference needs a GPU with DXR 1.1 ray queries; rendering will not fall back to raster mode (run `nova doctor`)");
@@ -630,18 +633,21 @@ export class Renderer {
             this.graph.present(() => this.canvas);
             if (this.canvasHdr) this.graph.present(() => this.canvasHdr!);
         }
-        // The first renderer (the one `nova ctl` reaches as `__novaRenderer`) exposes its settings as parameters: `nova ctl set render.mode=pt`.
-        (globalThis as { __novaRenderer?: Renderer }).__novaRenderer ??= this;
-        if ((globalThis as { __novaRenderer?: Renderer }).__novaRenderer === this) this.stopParams = registerRenderParams(this.paramBindings());
+        const host = globalThis as { __novaRenderer?: Renderer };
+        if (options.controls !== false && !host.__novaRenderer) {
+            try { this.stopParams = bindParams(this.paramBindings()); }
+            catch (error) { this.dispose(); throw error; }
+            host.__novaRenderer = this;
+        }
     }
 
     private stopParams: (() => void) | null = null;
 
     /** The settings `nova ctl param.set` can change (names `render.*`); reading never creates lazily built subsystems. */
-    private paramBindings(): RenderParamBinding[] {
+    private paramBindings(): ParamBinding[] {
         const extra = renderConfig.extra as Record<string, { enabled?: boolean } | undefined>;
-        const flag = (name: string, get: () => boolean, set: (v: boolean) => void, description: string): RenderParamBinding => ({ name, get, set, options: { description } });
-        const bindings: RenderParamBinding[] = [
+        const flag = (name: string, get: () => boolean, set: (v: boolean) => void, description: string): ParamBinding => ({ name, get, set, options: { description } });
+        const bindings: ParamBinding[] = [
             { name: "render.mode", get: () => this.mode, set: (v: string) => { this.mode = v as RenderMode; },
                 options: { description: "raster | hybrid | pt | reference (hybrid, pt and reference need DXR 1.1)" } },
             { name: "render.debug", get: () => this.debugView || "off", set: (v: string) => {
@@ -684,7 +690,11 @@ export class Renderer {
         ];
         for (const effect of this.post.effects) {
             const name = effect.name;
-            bindings.push(flag(`render.post.${name}`, () => this.post.get(name)?.enabled ?? false, (v) => { const e = this.post.get(name); if (e) e.enabled = v; }, `post effect ${name}`));
+            bindings.push(flag(`render.post.${name}`, () => this.post.get(name)?.enabled ?? false, (v) => {
+                const effect = this.post.get(name);
+                if (!effect) throw new NovaError("NV-CTL-0001", `Post effect '${name}' is no longer registered`);
+                effect.enabled = v;
+            }, `post effect ${name}`));
         }
         return bindings;
     }
@@ -729,7 +739,7 @@ export class Renderer {
     }
 
     /**
-     * Explicit project performance target for opt-in dynamic resolution, measured in GPU milliseconds. 0 (the default) disables adaptation.
+     * Explicit project performance target for opt-in dynamic resolution, measured in GPU milliseconds. 0 (the default) restores the explicit renderScale or the backend scale.
      * A positive budget allows GPU timing to change {@link renderScale}, so use it only when the project deliberately accepts that tradeoff.
      * Values must be finite and non-negative.
      *
@@ -740,6 +750,9 @@ export class Renderer {
     set frameBudget(milliseconds: number) {
         if (!Number.isFinite(milliseconds) || milliseconds < 0) {
             throw new NovaError("NV-UPSCALE-0003", "frameBudget must be finite and non-negative (0 disables dynamic resolution)");
+        }
+        if (milliseconds === 0 && this.budgetMs > 0 && this.modeName !== "reference") {
+            this.applyScale(this.scaleOverride ?? this.computeScale());
         }
         this.budgetMs = milliseconds;
         this.dynEma = 0;

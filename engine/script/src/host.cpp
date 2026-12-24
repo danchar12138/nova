@@ -112,6 +112,8 @@ struct Host::Impl {
     int64_t lastLoadMs = 0;
     fs::path bundlePath;
     bool pendingScript = false;
+    uint64_t reloadAttempts = 0;
+    nlohmann::json lastReload;
     std::vector<fs::path> pendingShaders;
     std::chrono::steady_clock::time_point lastEvent;
     int64_t firstEventUnixMs = 0;
@@ -595,11 +597,25 @@ bool callGlobal(Host::Impl& impl, const char* path, std::initializer_list<v8::Lo
 // Rebuilds the bundle and swaps the running script for the new one. The old script keeps running when the new
 // source does not even bundle.
 void reloadScripts(Host::Impl& impl) {
-    log::info("script", "hot reload: {} changed, rebuilding", impl.pendingFile);
+    const auto started = std::chrono::steady_clock::now();
+    ++impl.reloadAttempts;
+    auto finish = [&](const char* status, const ErrorCode* error = nullptr) {
+        const double elapsed =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+        impl.lastReload = {{"attempt", impl.reloadAttempts},
+                           {"status", status},
+                           {"source", impl.pendingFile},
+                           {"loads", impl.loads},
+                           {"elapsed_ms", elapsed}};
+        if (error)
+            impl.lastReload["error"] = error->str();
+    };
+    log::info("script", "hot reload: rebuilding {} ({})", impl.cfg.entry, impl.pendingFile);
     auto bundled = bundleProject(impl);
     if (!bundled) {
         log::write(log::Level::Error, "script", &err::SCRIPT_1, "bundling failed:\n" + bundled.error().message, err::SCRIPT_1.hint,
                    impl.pendingFile);
+        finish(impl.loads && !impl.faulted ? "previous-active" : "inactive", &err::SCRIPT_1);
         return;
     }
     v8::Isolate* isolate = impl.isolate;
@@ -618,17 +634,23 @@ void reloadScripts(Host::Impl& impl) {
     impl.nativeObj.Reset();
     if (!createContext(impl)) {
         impl.faulted = true;
+        finish("inactive", &err::SCRIPT_2);
         return;
     }
     bool ok = runBundle(impl);
     impl.faulted = !ok;
-    if (ok) {
-        ++impl.loads;
-        impl.lastLoadMs = unixMillis();
-        nlohmann::json data = {{"unix_ms", impl.lastLoadMs}, {"changed_unix_ms", impl.firstEventUnixMs}, {"file", impl.pendingFile}};
-        log::write(log::Level::Info, "script", nullptr,
-                   std::format("hot reload complete in {} ms", impl.lastLoadMs - impl.firstEventUnixMs), {}, {}, data.dump());
+    if (!ok) {
+        finish("inactive", &err::SCRIPT_3);
+        return;
     }
+    ++impl.loads;
+    finish("loaded");
+    impl.lastLoadMs = unixMillis();
+    nlohmann::json data = {
+        {"unix_ms", impl.lastLoadMs}, {"changed_unix_ms", impl.firstEventUnixMs}, {"file", impl.pendingFile}};
+    log::write(log::Level::Info, "script", nullptr,
+               std::format("hot reload complete in {} ms", impl.lastLoadMs - impl.firstEventUnixMs), {}, {},
+               data.dump());
 }
 
 }  // namespace
@@ -806,10 +828,23 @@ void Host::requestAssetReload() {
     impl_->lastAssetEvent = std::chrono::steady_clock::now() - std::chrono::seconds(1);
 }
 
-void Host::requestReload() {
-    impl_->pendingScript = true;
-    impl_->firstEventUnixMs = unixMillis();
+uint64_t Host::requestReload() {
+    if (!impl_->pendingScript) {
+        impl_->firstEventUnixMs = unixMillis();
+        impl_->pendingFile = "ctl";
+        impl_->pendingScript = true;
+    }
     impl_->lastEvent = std::chrono::steady_clock::now();
+    return impl_->reloadAttempts + 1;
+}
+
+std::string Host::reloadJson() const {
+    if (!impl_->pendingScript && !impl_->reloadAttempts)
+        return {};
+    nlohmann::json result = {{"last", impl_->lastReload}, {"pending", nullptr}};
+    if (impl_->pendingScript)
+        result["pending"] = {{"attempt", impl_->reloadAttempts + 1}, {"source", impl_->pendingFile}};
+    return result.dump();
 }
 
 std::string Host::lastCallbackFailure() const {

@@ -358,9 +358,12 @@ public:
     Result<std::string> callService(const std::string& name, const std::string& requestJson);
 
     // ---- shader hot reload (game thread) -----------------------------------------------------------------------
-    void shadersChanged(const std::vector<std::filesystem::path>& files);
+    struct ReloadStats {
+        uint64_t matched = 0, installed = 0, failed = 0;
+    };
+    ReloadStats shadersChanged(const std::vector<std::filesystem::path>& files);
     /// Recompiles every pipeline (ctl reload shaders).
-    void reloadAllShaders();
+    ReloadStats reloadAllShaders();
 
     // ---- render thread -----------------------------------------------------------------------------------------
     struct NativeSample {

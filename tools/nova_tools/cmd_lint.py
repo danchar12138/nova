@@ -203,6 +203,8 @@ def check_open_pipeline(root, findings):
         rel = path.relative_to(root).as_posix()
         if rel.startswith("third_party/vendor/"):
             continue   # vendored binary archives (zip and .partNNN pieces)
+        if not path.is_file():
+            continue  # An unstaged deletion is still listed in the index.
         if rel.startswith("lib/nova/render/") and path.suffix == ".ts":
             if re.search(r"from\s+[\"']nova-native[\"']", path.read_text(encoding="utf-8", errors="replace")):
                 findings.append(("open-pipeline", f"{rel} imports nova-native; render code must use the public API only"))

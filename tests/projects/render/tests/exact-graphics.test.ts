@@ -1,5 +1,5 @@
 import { ACESFilmicToneMapping, NoToneMapping, LinearToneMapping, AgXToneMapping, NeutralToneMapping, ACES2ToneMapping, Atmosphere, WindField, Color, ReinhardToneMapping, CineonToneMapping, Scene, PerspectiveCamera, Mesh, PlaneGeometry, NovaError, Renderer, nativeService, param, renderConfig } from "nova";
-import { expect, it } from "nova/test";
+import { expect, it, nextFrame } from "nova/test";
 
 it("exact graphics > reports submitted frames and retains pixel identity across scene edits", async () => {
     const renderer = new Renderer({ width: 16, height: 16, present: false, upscaler: "off" });
@@ -69,6 +69,49 @@ it("exact graphics > validates every native field before committing even one cha
     if (before.upscaler !== "dlss") {
         expect(nativeService("upscaler", { op: "optimal", width: 64, height: 32 }).error).toBe("NV-UPSCALE-0003");
     }
+});
+
+it("exact graphics > GPU adaptation never turns a measured render scale into a project request", async () => {
+    const r = new Renderer({ width: 64, height: 48, upscaler: "off", present: false });
+    const scene = new Scene(), camera = new PerspectiveCamera();
+    try {
+        const scale = param("render.scale", 1);
+        r.renderScale = 0.625;
+        r.minRenderScale = 0.375;
+        r.frameBudget = 0.0001;
+        for (let i = 0; i < 32 && r.renderScale !== 0.375; ++i) {
+            r.render(scene, camera);
+            await nextFrame();
+        }
+        expect(r.renderScale).toBe(0.375);
+        expect(scale.value).toBe(0.375);
+        r.render(scene, camera);
+        expect(r.graphicsSnapshot()!.requestedScale).toBe(0.625);
+        expect(r.renderWidth).toBe(24);
+        r.frameBudget = 0;
+        expect([r.renderWidth, scale.value]).toEqual([40, 0.625]);
+        r.resize(80, 64);
+        expect([r.renderWidth, scale.value]).toEqual([50, 0.625]);
+        r.quality = r.quality;
+        expect([r.renderWidth, scale.value]).toEqual([80, 1]);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > ctl can skip an auxiliary renderer and observes changes without another frame", () => {
+    const auxiliary = new Renderer({ width: 32, height: 32, upscaler: "off", present: false, controls: false });
+    const target = new Renderer({ width: 32, height: 32, upscaler: "off", present: false });
+    try {
+        const exposure = param("render.exposure", 1);
+        target.toneMappingExposure = 3;
+        expect(exposure.value).toBe(3);
+        exposure.value = 2;
+        expect(target.toneMappingExposure).toBe(2);
+        expect(auxiliary.toneMappingExposure).toBe(1);
+        const bounces = param("render.pt.bounces", 1);
+        bounces.value = 2.4;
+        expect(bounces.value).toBe(2);
+        expect(target.pt.bounces).toBe(2);
+    } finally { target.dispose(); auxiliary.dispose(); }
 });
 
 it("exact graphics > rejects invalid explicit resolution budgets without changing fixed settings", () => {

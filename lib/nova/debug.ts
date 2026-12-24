@@ -25,6 +25,15 @@ export interface ParamOptions {
     description?: string;
 }
 
+type ParamValue = number | boolean | string;
+type Binding<T extends ParamValue> = { name: string; get: () => T; set: (value: T) => void; options?: ParamOptions };
+
+/** One live ctl parameter. get reads the current value; only explicit writes call set. Limits constrain writes. */
+export type ParamBinding = Binding<number> | Binding<boolean> | Binding<string>;
+
+const live = new WeakMap<object, ParamBinding>();
+const edits = new WeakMap<object, ParamValue>();
+
 // Shared validation keeps construction independent of overridable assignment methods.
 function validateParamValue(name: string, current: unknown, next: unknown, options: ParamOptions): void {
     if (typeof current !== "number" && typeof current !== "boolean" && typeof current !== "string") {
@@ -61,13 +70,17 @@ export class Param<T extends number | boolean | string> {
 
     /** The current value. Assigning validates type and range and notifies listeners. */
     get value(): T {
-        return this.current;
+        const binding = live.get(this);
+        if (!binding) return this.current;
+        const actual = binding.get();
+        validateParamValue(this.name, this.current, actual, {});
+        return actual as T;
     }
     set value(next: T) {
         this.assign(next);
     }
 
-    /** Calls `callback` after every change. @returns a function that unsubscribes. */
+    /** Calls `callback` after assignment with the effective value. Live sources are not polled for changes. Returns an unsubscribe function. */
     onChange(callback: (value: T) => void): () => void {
         this.listeners.add(callback);
         return () => void this.listeners.delete(callback);
@@ -77,23 +90,75 @@ export class Param<T extends number | boolean | string> {
     assign(next: unknown): void {
         validateParamValue(this.name, this.current, next, this.options);
         const previous = this.current;
-        this.current = next as T;
+        const binding = live.get(this);
+        if (binding) {
+            binding.set(next as never); // The primitive type was checked against the registration above.
+            this.current = this.value;
+            edits.set(this, this.current);
+        } else this.current = next as T;
         try {
             for (const listener of [...this.listeners]) listener(this.current);
         } catch (error) {
-            // A binding can reject an otherwise well-typed request (e.g. unsupported hardware).
-            // Restore the reported value; arbitrary side effects of other listeners cannot be undone.
-            this.current = previous;
+            // A project setter may have external effects. Never pretend they rolled back.
+            if (!binding) this.current = previous;
             throw error;
         }
     }
 }
 
-const params = new Map<string, Param<number | boolean | string>>();
-const savedParams = (import.meta.hot?.data["novaParams"] ?? {}) as Record<string, number | boolean | string>;
-import.meta.hot?.dispose((data) => {
-    data["novaParams"] = Object.fromEntries([...params].map(([name, p]) => [name, p.value]));
+const registry = new Map<string, Param<number | boolean | string>>();
+const savedParams = new Map<string, ParamValue>(import.meta.hot?.data["novaParams"] as [string, ParamValue][] | undefined);
+const savedEdits = new Map<string, ParamValue>(import.meta.hot?.data["novaEdits"] as [string, ParamValue][] | undefined);
+import.meta.hot?.dispose(data => {
+    const values: [string, ParamValue][] = [], overrides: [string, ParamValue][] = [];
+    for (const [name, p] of registry) {
+        if (!live.has(p)) values.push([name, p.value]);
+        else if (edits.has(p)) {
+            try {
+                const value = p.value;
+                if (value === edits.get(p)) overrides.push([name, value]);
+            } catch (error) { console.warn(`NV-CTL-0001: cannot save '${name}': ${error}`); }
+        }
+    }
+    data["novaParams"] = values;
+    data["novaEdits"] = overrides;
 });
+
+function restore(p: Param<ParamValue>, saved: Map<string, ParamValue>): void {
+    const value = saved.get(p.name);
+    if (value === undefined) return;
+    saved.delete(p.name);
+    try { p.assign(value); }
+    catch (error) { console.warn(`NV-CTL-0001: could not restore '${p.name}' = ${value}: ${error}`); }
+}
+
+/**
+ * Exposes project-owned properties through param.get/list/set without copying them each frame. Only explicit
+ * assignments still matching the live value are restored on hot reload. Duplicate names are rejected as a group.
+ * Returns a detach function; detached handles no longer write to the project or appear in ctl.
+ * @example
+ * const stop = bindParams([{ name: "simulation.rate", get: () => rate, set: (v: number) => { rate = v; }, options: {min: 0} }]);
+ * stop();
+ */
+export function bindParams(bindings: readonly ParamBinding[]): () => void {
+    const entries = new Map<string, Param<ParamValue>>();
+    for (const binding of bindings) {
+        const { name } = binding;
+        if (registry.has(name) || entries.has(name)) throw new NovaError("NV-CTL-0001", `param '${name}' is already registered; detach it or choose a different name`);
+        const p = new Param<ParamValue>(name, binding.get(), binding.options);
+        live.set(p, binding);
+        entries.set(name, p);
+    }
+    for (const [name, p] of entries) registry.set(name, p);
+    for (const p of entries.values()) restore(p, savedEdits);
+    return () => {
+        for (const [name, p] of entries) {
+            live.delete(p);
+            registry.delete(name);
+        }
+        entries.clear();
+    };
+}
 
 /**
  * Registers a parameter that ctl (and later the editor UI) can read and write. Registering the same name again returns
@@ -116,23 +181,18 @@ export function param(name: string, initial: string, options?: ParamOptions): Pa
 export function param<T extends number | boolean | string>(name: string, initial: T, options?: ParamOptions): Param<T>;
 /** Registers or retrieves a typed, named runtime parameter; numeric units are project-defined. */
 export function param<T extends number | boolean | string>(name: string, initial: T, options: ParamOptions = {}): Param<T> {
-    const existing = params.get(name);
+    const existing = registry.get(name);
     if (existing) {
-        if (typeof existing.value !== typeof initial) {
-            throw new NovaError("NV-CTL-0001", `param '${name}' is already registered as ${typeof existing.value}, got ${typeof initial}`);
+        const type = typeof existing.value;
+        if (type !== typeof initial) {
+            throw new NovaError("NV-CTL-0001", `param '${name}' is already registered as ${type}, got ${typeof initial}`);
         }
         return existing as unknown as Param<T>;
     }
     const created = new Param<T>(name, initial, options);
-    const saved = savedParams[name];
-    if (saved !== undefined && typeof saved === typeof initial) {
-        try {
-            created.assign(saved as T);
-        } catch {
-            // the new limits no longer allow the saved value: keep the initial one
-        }
-    }
-    params.set(name, created as unknown as Param<number | boolean | string>);
+    const entry = created as unknown as Param<ParamValue>;
+    restore(entry, savedParams);
+    registry.set(name, entry);
     return created;
 }
 
@@ -362,18 +422,16 @@ function ctl(method: string, rawParams: unknown): unknown {
             return matches;
         }
         case "param.list":
-            return [...params_()].map((p) => ({ name: p.name, value: p.value, type: typeof p.value, ...p.options }));
-        case "param.get": {
-            const key = need<string>(params, "key", "string");
-            const p = params_().find((x) => x.name === key);
-            if (!p) throw new NovaError("NV-CTL-0001", `param.get: no parameter '${key}'. Registered: ${params_().map((x) => x.name).join(", ") || "(none)"}`);
-            return p.value;
-        }
+            return [...registry.values()].map(p => {
+                const value = p.value;
+                return { ...p.options, name: p.name, value, type: typeof value, live: live.has(p) };
+            });
+        case "param.get":
         case "param.set": {
             const key = need<string>(params, "key", "string");
-            const p = params_().find((x) => x.name === key);
-            if (!p) throw new NovaError("NV-CTL-0001", `param.set: no parameter '${key}'. Registered: ${params_().map((x) => x.name).join(", ") || "(none)"}`);
-            p.assign(params["value"]);
+            const p = registry.get(key);
+            if (!p) throw new NovaError("NV-CTL-0001", `${method}: no parameter '${key}'. Use param.list to inspect live bindings.`);
+            if (method === "param.set") p.assign(params["value"]);
             return p.value;
         }
         case "graph.get":
@@ -383,10 +441,6 @@ function ctl(method: string, rawParams: unknown): unknown {
         default:
             throw new NovaError("NV-CTL-0001", `unknown script ctl method '${method}'`);
     }
-}
-
-function params_(): Array<Param<number | boolean | string>> {
-    return [...params.values()];
 }
 
 (globalThis as unknown as { __nova: Record<string, unknown> }).__nova ??= {};

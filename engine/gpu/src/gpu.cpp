@@ -539,6 +539,7 @@ struct Gpu::Impl {
             if (!compiler) {
                 return makeError(err::GPU_7, "the shader " + file.generic_string() + " (" + cacheKey + ") is not in the packaged shader cache; run the game's recording pass again with `nova package`");
             }
+            log::info("shader", "cache miss: compiling {}", file.filename().string());
             compiled = compiler->compile(file, requests, defines);
             if (compiled && shaderCache) shaderCache->store(cacheKey, compiled.value());
         }
@@ -1268,7 +1269,7 @@ uint32_t Gpu::pipelineVersion(Id id) {
     return p ? p->version : 0;
 }
 
-void Gpu::reloadAllShaders() {
+Gpu::ReloadStats Gpu::reloadAllShaders() {
     std::vector<fs::path> all;
     {
         std::lock_guard lock(impl_->mutex);
@@ -1277,10 +1278,11 @@ void Gpu::reloadAllShaders() {
             if (p) all.insert(all.end(), p->deps.begin(), p->deps.end());
         }
     }
-    shadersChanged(all);
+    return shadersChanged(all);
 }
 
-void Gpu::shadersChanged(const std::vector<fs::path>& files) {
+Gpu::ReloadStats Gpu::shadersChanged(const std::vector<fs::path>& files) {
+    ReloadStats stats;
     Impl& d = *impl_;
     std::vector<std::string> changed;
     for (const fs::path& f : files) changed.push_back(normalizeKey(f));
@@ -1299,6 +1301,7 @@ void Gpu::shadersChanged(const std::vector<fs::path>& files) {
             }
         }
     }
+    stats.matched = affected.size();
     for (Id id : affected) {
         PipelineRes copy;
         {
@@ -1314,6 +1317,7 @@ void Gpu::shadersChanged(const std::vector<fs::path>& files) {
         auto built = d.buildPipeline(fresh);
         const std::string file = fresh.isGraphics ? fresh.graphics.file : fresh.compute.file;  // copy: fresh is moved below
         if (!built) {
+            ++stats.failed;
             log::write(log::Level::Error, "shader", &err::SHADER_1,
                        std::format("hot reload of '{}' failed, the previous version keeps running:\n{}", file, built.error().message),
                        err::SHADER_1.hint, diagnosticSource(built.error().message));
@@ -1329,12 +1333,15 @@ void Gpu::shadersChanged(const std::vector<fs::path>& files) {
                 r.keep = std::make_unique<PipelineRes>(*p);
                 d.retired.push_back(std::move(r));
                 *p = std::move(fresh);
-            }
+                ++stats.installed;
+            } else
+                continue;
         }
         double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
         nlohmann::json data = {{"unix_ms", unixMillis()}, {"file", file}, {"compile_ms", ms}};
         log::write(log::Level::Info, "shader", nullptr, std::format("shader '{}' reloaded in {:.0f} ms", file, ms), {}, {}, data.dump());
     }
+    return stats;
 }
 
 // ---- render thread ----------------------------------------------------------------------------------------------------

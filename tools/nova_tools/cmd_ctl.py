@@ -36,7 +36,7 @@ METHODS = {
     "perf.get": "CPU segments, GPU time per pass, memory, input queues and script frame acknowledgements (not gameplay)",
     "graph.get": "render graphs and their passes",
     "log.tail": "[n=20] [level=info]  recent log records",
-    "reload": "what=ts|shaders|assets|all",
+    "reload": "what=ts|shaders|assets|all; queued changes need simulation ticks. Check perf.get script.reload, log.tail for assets",
     "state.hash": "hash of the registered simulation state",
     "quit": "exit the engine normally",
 }

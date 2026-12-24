@@ -1,5 +1,5 @@
 // Tests of the nova script library that run inside the engine: `nova test` (no arguments) runs them.
-import { Random, debugScene, input, Param, param, registerState, stateHash, time, toPlain } from "nova";
+import { Random, bindParams, debugScene, input, Param, param, registerState, stateHash, time, toPlain } from "nova";
 import { describe, expect, it, nextFrame } from "nova/test";
 
 describe("Random", () => {
@@ -25,6 +25,37 @@ describe("Random", () => {
 });
 
 describe("param", () => {
+    it("reads project values on demand and separates writes, observed values and ownership", async () => {
+        let reads = 0, writes = 0, level = 1;
+        const binding = {name: "live.level", get: () => { reads++; return level; },
+            set: (v: number) => { writes++; level = Math.round(v); }, options: {min: 0, max: 8}};
+        const detach = bindParams([binding]);
+        const p = param("live.level", 1);
+        try {
+            const before = reads;
+            level = 3;
+            await nextFrame(); await nextFrame();
+            expect([reads, writes]).toEqual([before, 0]);
+            expect(p.value).toBe(3);
+            let notified = 0;
+            p.onChange(v => { notified = v; });
+            p.value = 4.7;
+            expect([level, p.value, writes, notified]).toEqual([5, 5, 1, 5]);
+            expect(() => { p.value = 10; }).toThrow("NV-CTL-0001");
+            expect(writes).toBe(1);
+            const other = {...binding, name: "live.other"};
+            expect(() => bindParams([other, binding])).toThrow("already registered");
+            bindParams([other])();
+        } finally { detach(); }
+        const replacement = bindParams([binding]);
+        try {
+            detach();
+            p.value = 6;
+            expect(level).toBe(5);
+            param("live.level", 1).value = 7;
+            expect(level).toBe(7);
+        } finally { replacement(); }
+    });
     it("validates direct construction without calling an override during construction", () => {
         class ProjectParam extends Param<number> {
             override assign(_value: unknown): void { throw new Error("project override"); }

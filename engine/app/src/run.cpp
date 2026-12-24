@@ -881,6 +881,10 @@ int runProject(const std::vector<std::string>& args) {
                                  {"faulted", scriptHost && scriptHost->faulted()}};
         if (!options.packaged && options.entrySource == "override")
             script["configured_entry"] = options.configuredEntry;
+        if (scriptHost) {
+            if (auto reload = scriptHost->reloadJson(); !reload.empty())
+                script["reload"] = nlohmann::json::parse(reload);
+        }
         return script;
     };
     auto perfJson = [&] {
@@ -1050,18 +1054,40 @@ int runProject(const std::vector<std::string>& args) {
             req.respond(logTail(params.value("n", 20), params.value("level", "info")));
         } else if (m == "reload") {
             std::string what = params.value("what", "all");
-            nlohmann::json out = {{"reloaded", nlohmann::json::array()}, {"skipped", nlohmann::json::array()}};
+            nlohmann::json out = {{"queued", nlohmann::json::array()},
+                                  {"reloaded", nlohmann::json::array()},
+                                  {"skipped", nlohmann::json::array()}};
             if (what != "ts" && what != "shaders" && what != "assets" && what != "all") return bad("reload.what must be ts, shaders, assets or all");
             // Assets are reloaded in place by the script runtime (lib/nova/assets/hot.ts); the file watcher does the same for every changed file by itself.
-            if ((what == "ts" || what == "all") && scriptHost) {
-                scriptHost->requestReload();
-                out["reloaded"].push_back("ts");
+            if (what == "ts" || what == "all") {
+                if (scriptHost) {
+                    out["ts_attempt"] = scriptHost->requestReload();
+                    out["queued"].push_back("ts");
+                    out["observe"] = "perf.get script.reload after a simulation tick; loaded does not confirm a frame";
+                } else
+                    out["skipped"].push_back("ts");
             }
-            if ((what == "assets" || what == "all") && scriptHost) {
-                scriptHost->requestAssetReload();
-                out["reloaded"].push_back("assets (textures, models and sounds are reloaded in place)");
+            if (what == "assets" || what == "all") {
+                if (scriptHost) {
+                    scriptHost->requestAssetReload();
+                    out["queued"].push_back("assets");
+                } else
+                    out["skipped"].push_back("assets");
             }
-            if ((what == "shaders" || what == "all") && gpuLayer) { gpuLayer->reloadAllShaders(); out["reloaded"].push_back("shaders"); }
+            if (what == "shaders" || what == "all") {
+                if (gpuLayer) {
+                    const auto stats = gpuLayer->reloadAllShaders();
+                    out["shaders"] = {
+                        {"matched", stats.matched}, {"installed", stats.installed}, {"failed", stats.failed}};
+                    if (stats.matched && stats.matched == stats.installed)
+                        out["reloaded"].push_back("shaders");
+                    else if (!stats.matched)
+                        out["skipped"].push_back("shaders");
+                } else
+                    out["skipped"].push_back("shaders");
+            }
+            if (!out["queued"].empty())
+                out["paused"] = timeState.paused;
             req.respond(out.dump());
         } else if (m == "eval" || m == "graphics.get" || m == "scene.render" || m == "scene.dump" ||
                    m == "scene.query" || m == "param.list" || m == "param.get" || m == "param.set" ||

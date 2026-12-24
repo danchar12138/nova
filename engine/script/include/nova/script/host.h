@@ -69,7 +69,10 @@ public:
     bool tick(double dtSeconds, uint64_t frame, const std::string& inputJson = {});
 
     /// Rebundles and reloads the entry module at the next tick, as if a source file had changed.
-    void requestReload();
+    /// Returns the next attempt number; requests before the next tick coalesce.
+    uint64_t requestReload();
+    /// Latest attempt and pending script rebuild, or empty before the first reload request.
+    std::string reloadJson() const;
     /// Asks the script to reload every asset (texture, glTF model, sound) it loaded from a file, in place (`ctl reload what=assets`). Changed files are found by the watcher on their own.
     void requestAssetReload();
 
