@@ -77,10 +77,15 @@ uint hybridTableOf()
 #endif
 }
 
+// Exclude unreachable path integrators before Slang inlines them, not after code generation.
+#if !defined(NOVA_RASTER) && !defined(NOVA_NO_PT)
+#define NOVA_RESOLVE_PT
+#endif
+
 /// Path tracing (mode=pt): the indirect light and the reflections are multi bounce paths.
 bool pathTracingOn()
 {
-#if defined(NOVA_RASTER) || defined(NOVA_NO_PT)
+#ifndef NOVA_RESOLVE_PT
     return false;
 #else
     return (p.flags & 128u) != 0;
@@ -452,8 +457,8 @@ void main(uint3 id : SV_DispatchThreadID)
     }
 #endif
 
-#ifdef NOVA_RT
-    if (hy != kInvalid && glassPossible() && s.transmission > 0.0)
+#if defined(NOVA_RT) && !defined(NOVA_RASTER) && !defined(NOVA_NO_GLASS)
+    if (hy != kInvalid && s.transmission > 0.0)
     {
         // Follow the complete transmissive camera path before evaluating the opaque AO, shadows, reflection, and GI signals.
         RtScene ts;
@@ -560,6 +565,7 @@ void main(uint3 id : SV_DispatchThreadID)
         StructuredBuffer<DdgiData> rtDdgi = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(p.env[0].ddgi, 0));
         Texture2D<float4> rtDfg = p.dfg;
         SamplerState rtSampler = p.linearClamp;
+#if defined(NOVA_HAIR_TRACE) || defined(NOVA_RESOLVE_PT)
         if (hairTraced)
         {
             // The shading multiplies the reflection with the hair's specular albedo (kHairSpecAlbedo): the fibre weight is divided by it here.
@@ -567,9 +573,13 @@ void main(uint3 id : SV_DispatchThreadID)
             reflection = ptHairSample(sc, position, hb, s.modelParams.w, id.xy, f, rtDfg, rtSampler, max(p.env[0].ptBounces, kPtHairMinBounces) - 1u, makeRcView(), reflectionDistance);
             reflection.rgb /= kHairSpecAlbedo;
         }
-        else if (pathTracingOn())
+        else
+#endif
+#ifdef NOVA_RESOLVE_PT
+        if (pathTracingOn())
             reflection = ptSpecular(sc, position, geometricNormal, s.normal, viewDir, s.roughness, id.xy, f, rtDfg, rtSampler, p.env[0].ptBounces - 1u, makeRcView(), reflectionDistance);
         else
+#endif
             reflection = traceReflectionEx(sc, position, geometricNormal, s.normal, viewDir, s.roughness, reflectionImportance(s, viewDir), id.xy, f, rtDdgi[0], makeRcView(), rtDfg, rtSampler, reflectionDistance);
         if (hy == kInvalid && !hairTraced)
             reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);   // rough surfaces fade to the probes and the environment
@@ -584,6 +594,7 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     LightingResources res;
     res.lights = p.lights; res.env = p.env; res.shadow = p.shadow; res.dfg = p.dfg; res.linearClamp = p.linearClamp;
+#ifndef NOVA_RASTER
     if (hy != kInvalid)
     {
         // Hybrid renderer: the lighting comes out as a diffuse and a specular signal, divided by the material factors so the denoiser sees
@@ -606,12 +617,14 @@ void main(uint3 id : SV_DispatchThreadID)
             StructuredBuffer<DdgiData> giDdgi = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(p.env[0].ddgi, 0));
             Texture2D<float4> giDfg = p.dfg;
             SamplerState giSampler = p.linearClamp;
+#ifdef NOVA_RESOLVE_PT
             if (pathTracingOn())
             {
                 giSample = ptDiffuseSample(gs, position, geometricNormal, s.normal, id.xy, f, giDfg, giSampler, p.env[0].ptBounces - 1u, makeRcView(), giDistance, giHitPosition, giHitNormal, giSky);
                 giTraced = true;
             }
             else
+#endif
             {
                 // Far from the camera a voxel of the radiance cache is only a few pixels wide: its radiance is the whole indirect light of the surface, without
                 // the noise of a traced ray. Near the camera (and where the cache knows nothing) one cosine ray gathers the hit's direct light and cached bounces.
@@ -708,6 +721,8 @@ void main(uint3 id : SV_DispatchThreadID)
         p.output[id.xy] = float4((diffuse + specular + hs.emission * exposure), 1.0);
         return;
     }
+#endif
+#ifndef NOVA_NO_SKIN
     if (sssSkin)
     {
         // Skin of the rasterizer: the scattered share of the diffuse light goes to the blur pass, which adds albedo * blurred irradiance to the image.
@@ -721,6 +736,7 @@ void main(uint3 id : SV_DispatchThreadID)
         p.output[id.xy] = float4(rest * exposure, 1.0);
         return;
     }
+#endif
     float3 color = shadeSurface(s, viewDir, position, (ss.instanceFlags & kInstanceReceiveShadow) != 0, id.xy, f, res, reflection, lightShadow, sunRay);
     if (causticMapPossible() && s.transmission <= 0.0)
     {

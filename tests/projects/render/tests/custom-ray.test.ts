@@ -110,10 +110,21 @@ it("custom ray > project emission reaches playable mirrors without a forward dra
         blocker.position.z = 1.5; blocker.material.side = DoubleSide; scene.add(blocker);
         try {
             expect(blocker.traced).toBe(false);
-            renderer.render(scene, camera);
-            const image = await renderer.sceneColor.read(), view = new DataView(image.data);
-            expect(image.format).toBe("RGBA16_FLOAT");
-            const channels = [0, 2, 4].map(c => view.getUint16(8 * image.rowPitch + 64 + c, true));
+            async function sample(reflections: boolean) {
+                renderer.rayTracedReflections = reflections;
+                renderer.render(scene, camera);
+                const image = await renderer.sceneColor.read(), view = new DataView(image.data);
+                expect(image.format).toBe("RGBA16_FLOAT");
+                expect(renderer.graphicsSnapshot()?.rayTracedReflections).toBe(reflections);
+                return [0, 2, 4].map(c => view.getUint16(8 * image.rowPitch + 64 + c, true));
+            }
+            if (mode === "raster") {
+                // Same scene, same renderer. Only the RT dispatch changes, not the SSR variant.
+                renderer.ssr.enabled = renderer.gi.enabled = renderer.rayTracedShadows = false;
+                expect(await sample(false)).toEqual([0, 0, 0]);
+            }
+            const channels = await sample(true);
+            if (mode === "raster") expect(await sample(false)).toEqual([0, 0, 0]);
             cases.push({ mode, channels }); writeFile(".nova/custom-ray-playable.json", JSON.stringify(cases));
             // Half-float exponents are one step apart for the emitter's 1:2:4 spectrum.
             expect(channels[0]! > 0x3800 && channels[2]! < 0x4900).toBe(true);
