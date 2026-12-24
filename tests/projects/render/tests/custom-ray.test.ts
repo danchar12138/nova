@@ -47,9 +47,10 @@ it("custom ray > dispatches two project modules, edits numeric inputs and remove
         await check("diffuse", [0.125, 0.25, 0.5]);
         other.visible = false; await check("remove program", [0.125, 0.25, 0.5]);
         plane.material = new SlangMaterial({ file });
-        expect(inspectMaterialSupport(plane.material).rayHit).toBe("default-material");
-        renderer.render(scene, camera); const fallback = await renderer.reference.readRadiance();
-        expect(fallback.pixels.every(x => x > 0.9)).toBe(true);
+        expect(inspectMaterialSupport(plane.material).rayHit).toBe("unsupported");
+        expect(() => renderer.render(scene, camera)).toThrow("reference requires SlangMaterial.raySurface");
+        plane.material = a;
+        expect(plane.traced).toBe(true);
     } finally { renderer.dispose(); }
 });
 
@@ -104,7 +105,11 @@ it("custom ray > project emission reaches playable mirrors without a forward dra
         const mirror = new Mesh(new PlaneGeometry(4, 4), new MeshPhysicalMaterial({ color: 0xffffff, metalness: 1, roughness: 0 }));
         const source = new Mesh(new PlaneGeometry(40, 40), project(emit, [1, 2, 4, 1]));
         source.rayOnly = true; source.position.z = 2; source.material.side = DoubleSide; scene.add(mirror, source);
+        // A forward-only surface between the mirror and the emitter must not become a white blocker.
+        const blocker = new Mesh(source.geometry, new SlangMaterial({ file }));
+        blocker.position.z = 1.5; blocker.material.side = DoubleSide; scene.add(blocker);
         try {
+            expect(blocker.traced).toBe(false);
             renderer.render(scene, camera);
             const image = await renderer.sceneColor.read(), view = new DataView(image.data);
             expect(image.format).toBe("RGBA16_FLOAT");
@@ -113,6 +118,10 @@ it("custom ray > project emission reaches playable mirrors without a forward dra
             // Half-float exponents are one step apart for the emitter's 1:2:4 spectrum.
             expect(channels[0]! > 0x3800 && channels[2]! < 0x4900).toBe(true);
             expect(Math.abs(channels[1]! - channels[0]! - 1024) < 32 && Math.abs(channels[2]! - channels[1]! - 1024) < 32).toBe(true);
+            blocker.traced = true;
+            expect(() => renderer.render(scene, camera)).toThrow("traced=true requires SlangMaterial.raySurface");
+            blocker.traced = false; blocker.rayOnly = true;
+            expect(() => renderer.render(scene, camera)).toThrow("rayOnly requires SlangMaterial.raySurface");
         } finally { renderer.dispose(); }
     }
 });

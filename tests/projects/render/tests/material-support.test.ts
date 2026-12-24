@@ -27,8 +27,15 @@ it("material support > exposes custom forward versus ray handling without execut
     const material = new SlangMaterial({ file: "not-compiled.slang", params: () => { calls++; return {}; } });
     const version = material.version;
     const report = inspectMaterialSupport(material);
-    expect(report.primary).toEqual({ raster: "custom-forward", hybrid: "custom-forward", pt: "custom-forward", reference: "default-material" });
-    expect(report.rayHit).toBe("default-material"); expect(codes(material)).toEqual(["custom-shader-ray-fallback"]);
+    expect(report.primary).toEqual({ raster: "custom-forward", hybrid: "custom-forward", pt: "custom-forward", reference: "unsupported" });
+    expect(report.rayHit).toBe("unsupported"); expect(codes(material)).toEqual(["forward-only"]);
+    const mesh = new Mesh(new PlaneGeometry(1, 1), material);
+    expect(mesh.traced).toBe(false);
+    mesh.traced = false;
+    const copy = mesh.clone(); copy.material = new MeshStandardMaterial();
+    expect(copy.traced).toBe(false);
+    copy.traced = undefined;
+    expect(copy.traced).toBe(true);
     expect(calls).toBe(0); expect(material.version).toBe(version);
 });
 
@@ -65,6 +72,9 @@ it("material support > verifies reported losses against actual GPU material pack
         return Array.from(new Uint32Array(floats.buffer));
     };
     try {
+        expect(() => pack(new Material())).toThrow("no built-in GPU encoding");
+        expect(() => pack(new SlangMaterial({ file: "graphics-variant.slang",
+            raySurface: { module: "probeEmission", entry: "probeEmit" } }))).toThrow("rayPrograms tag");
         const material = new MeshPhysicalMaterial({ clearcoat: 1 });
         const initial = pack(material); material.dispersion = 1; material.clearcoatNormalMap = texture();
         const packed = pack(material);
@@ -82,19 +92,22 @@ it("material support > verifies reported losses against actual GPU material pack
     } finally { resources.dispose(); }
 });
 
-it("material support > measures the reference custom-shader fallback with real ray hits", async () => {
+it("material support > compares a project ray surface with equivalent explicit emission, never a fallback", async () => {
     const renderer = new Renderer({ width: 16, height: 16, present: false });
     renderer.mode = "reference"; renderer.autoExposure = false; renderer.caustics.enabled = false;
     renderer.reference.maxRadiance = 0; renderer.reference.maxBounces = 0;
     renderer.reference.spp = renderer.reference.samplesPerFrame = 16;
     const scene = new Scene(); scene.background = new Color(0, 0, 0);
     const camera = new PerspectiveCamera(0.001, 1, 0.0001, 100); camera.position.z = 0.25;
-    const custom = new SlangMaterial({ file: "not-compiled.slang" });
-    const receiver = new Mesh(new PlaneGeometry(2, 2), custom);
-    const lamp = new PointLight(0xffffff, 4 * Math.PI, 0); lamp.position.z = 2; scene.add(receiver, lamp);
+    const custom = new SlangMaterial({ file: "graphics-variant.slang",
+        raySurface: { module: "probeEmission", entry: "probeEmit", params: [0.25, 0.5, 1, 1] } });
+    const receiver = new Mesh(new PlaneGeometry(2, 2), new SlangMaterial({ file: "forward-only.slang" }));
+    scene.add(receiver);
     const captures: unknown[] = [], pixels: Float32Array[] = [];
     try {
-        for (const material of [custom, new MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 })]) {
+        expect(() => renderer.render(scene, camera)).toThrow("raySurface for forward-only.slang");
+        expect(receiver.traced).toBe(false);
+        for (const material of [custom, new MeshBasicMaterial({ color: new Color(0.25, 0.5, 1) })]) {
             receiver.material = material; renderer.render(scene, camera);
             const image = await renderer.reference.readRadiance(); const report = renderer.inspectMaterials(scene);
             pixels.push(image.pixels);
@@ -103,7 +116,7 @@ it("material support > measures the reference custom-shader fallback with real r
         let worst = 0;
         for (let i = 0; i < pixels[0]!.length; i++) worst = Math.max(worst, Math.abs(pixels[0]![i]! - pixels[1]![i]!));
         writeFile(".nova/material-support-captures.json", JSON.stringify({ schema: 1, cases: captures, absoluteLimit: 1e-6, worst }));
-        expect(pixels[0]!.every(value => Number.isFinite(value) && value > 0)).toBe(true); expect(worst < 1e-6).toBe(true);
+        expect(pixels[0]!.every((value, i) => value === [0.25, 0.5, 1][i % 3])).toBe(true); expect(worst < 1e-6).toBe(true);
         expect(renderer.inspectMaterials(scene).materials[0]!.rayHit).toBe("builtin"); expect(renderer.mode).toBe("reference");
     } finally { renderer.dispose(); }
 });

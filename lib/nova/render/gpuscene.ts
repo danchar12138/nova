@@ -261,6 +261,14 @@ export class GpuSceneResources {
      * resources.packMaterial(material, floats, words, 0, programs.tags.get(material.raySurface!.entry));
      */
     packMaterial(material: Material, out: Float32Array, outU: Uint32Array, index: number, rayProgram = 0): void {
+        const projectRay = material instanceof SlangMaterial && material.raySurface;
+        if (projectRay ? !Number.isInteger(rayProgram) || rayProgram < 1 || rayProgram > 0xffffff : rayProgram !== 0) {
+            throw new NovaError("NV-RENDER-0001", `material ${material.id}: expected ${projectRay ? "the rayPrograms tag for " + projectRay.entry : "rayProgram 0 without raySurface"}`);
+        }
+        if (!(material instanceof MeshBasicMaterial || material instanceof MeshStandardMaterial ||
+              material instanceof OpenPBRMaterial || material instanceof SlangMaterial)) {
+            throw new NovaError("NV-RENDER-0001", `no built-in GPU encoding for ${material.type} ${material.id}; supply a supported material or a project pipeline`);
+        }
         const f = index * MATERIAL_FLOATS;
         out.fill(0, f, f + MATERIAL_FLOATS);
         const slots = new Array<Texture | null>(TEX_SLOTS).fill(null);

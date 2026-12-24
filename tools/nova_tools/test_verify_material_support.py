@@ -7,11 +7,11 @@ from verify_material_support import evaluate, evaluate_rays
 def fixture():
     cases = []
     for custom in (True, False):
-        implementation = "default-material" if custom else "builtin"
-        cases.append(dict(width=16, height=16, samples=16, pixels=[1.0] * 768,
+        implementation = "custom-ray-surface" if custom else "builtin"
+        cases.append(dict(width=16, height=16, samples=16, pixels=[0.25, 0.5, 1.0] * 256,
                           report=dict(schema=1, mode="reference", scope="visible-scene-materials", materials=[
                               dict(primary=dict(reference=implementation), rayHit=implementation,
-                                   limitations=[dict(code="custom-shader-ray-fallback")] if custom else [])])))
+                                   limitations=[])])))
     return dict(schema=1, cases=cases, worst=0, absoluteLimit=1e-6)
 
 
@@ -23,6 +23,12 @@ class MaterialSupportOracleTests(unittest.TestCase):
         value = fixture(); value["cases"][0]["pixels"][0] = 1.001
         value.update(worst=0, absoluteLimit=100)
         self.assertEqual(evaluate(value)["result"], "failed")
+
+    def test_two_identical_white_fallbacks_are_not_the_requested_spectrum(self):
+        value = fixture()
+        for row in value['cases']:
+            row['pixels'] = [1.0] * 768
+        self.assertEqual(evaluate(value)['result'], 'failed')
 
     def test_rejects_invalid_captures(self):
         changes = [
@@ -39,7 +45,7 @@ class MaterialSupportOracleTests(unittest.TestCase):
             lambda v: v["cases"][0]["report"].update(scope="all-scene"),
             lambda v: v["cases"][0]["report"].update(materials=[]),
             lambda v: v["cases"][0]["report"]["materials"][0].update(rayHit="builtin"),
-            lambda v: v["cases"][0]["report"]["materials"][0].update(limitations=[]),
+            lambda v: v["cases"][0]["report"]["materials"][0].update(limitations=[dict(code="forward-only")]),
         ]
         for change in changes:
             with self.subTest(change=changes.index(change)):

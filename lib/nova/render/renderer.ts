@@ -1317,9 +1317,15 @@ export class Renderer {
         let layoutHash = (shadowsOn ? 17 : 13) + (reference ? 1000 : 0);
         for (const mesh of meshes) {
             const material = mesh.material;
-            if (!material.visible || mesh.geometry.vertexCount === 0) continue;
-            drawables.push(mesh);
             const instanced = mesh instanceof InstancedMesh ? mesh : null;
+            if (!material.visible || mesh.geometry.vertexCount === 0 || instanced?.count === 0) continue;
+            // The indexed source of a forward VirtualMesh is marked rayOnly for other consumers.
+            const rayOnly = mesh.rayOnly && virtualRoles?.get(mesh) !== "forward";
+            if (material instanceof SlangMaterial && !material.raySurface && (reference || mesh.traced || rayOnly)) {
+                const path = reference ? "reference" : rayOnly ? "rayOnly" : "traced=true";
+                throw new NovaError("NV-RENDER-0001", `${path} requires SlangMaterial.raySurface for ${material.file} (mesh ${mesh.id}); forward shaders cannot shade ray hits`);
+            }
+            drawables.push(mesh);
             total += instanced ? instanced.count : 1;
             layoutHash = (Math.imul(layoutHash, 31) + mesh.id) | 0;
             layoutHash = (Math.imul(layoutHash, 31) + material.id * 7 + material.version) | 0;

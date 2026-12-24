@@ -1,7 +1,7 @@
 // Mesh, InstancedMesh.
 import { Box3, Color, Matrix4, Sphere } from "../math";
 import { BufferGeometry } from "./geometry";
-import { Material, MeshStandardMaterial } from "./material";
+import { Material, MeshStandardMaterial, SlangMaterial } from "./material";
 import { Object3D } from "./object3d";
 
 /** Ground material at a mesh's known point of contact. */
@@ -30,8 +30,16 @@ export class Mesh extends Object3D {
     groundContact: GroundContact | null = null;
     /** The mesh is traced by the ray tracing modes (hybrid, pt) but not drawn by the raster passes and not in shadow maps. */
     rayOnly = false;
-    /** False keeps the mesh out of the ray tracing structures: it is drawn and casts shadow maps but rays pass through it. Big, constantly changing sets (foliage) use this: the TLAS then does not need a rebuild whenever their count changes. Default true. */
-    traced = true;
+    private traceOverride?: boolean;
+    /** Include in playable ray tracing. Defaults to true except for forward-only SlangMaterial.
+     * Setting true requires a ray surface. Set undefined to follow the material again. Reference always traces visible non-proxies.
+     * @example
+     * mesh.traced = false; // visible in the forward pass, skipped by playable rays
+     */
+    get traced(): boolean {
+        return this.traceOverride ?? (!(this.material instanceof SlangMaterial) || !!this.material.raySurface);
+    }
+    set traced(value: boolean | undefined) { this.traceOverride = value; }
     /**
      * The mesh is a coarse stand-in for something else in the ray tracing structure (foliage proxies, the levels of detail of a `VirtualMesh`; always together with
      * `rayOnly`). The reference path tracer traces the real thing and leaves stand-ins out.
@@ -69,6 +77,11 @@ export class Mesh extends Object3D {
         this.geometry = source.geometry;
         this.material = source.material;
         this.groundContact = source.groundContact;
+        this.traceOverride = source.traceOverride;
+        this.rayOnly = source.rayOnly;
+        this.rayProxy = source.rayProxy;
+        this.shadowFromProxy = source.shadowFromProxy;
+        this.rayCullBack = source.rayCullBack;
         return this;
     }
 }

@@ -6,12 +6,12 @@ import { VirtualMesh } from "../scene/virtualmesh";
 import type { RenderMode } from "./renderer";
 
 /** A selected shading implementation, without a claim of completeness or physical accuracy. */
-export type MaterialImplementation = "builtin" | "custom-forward" | "custom-ray-surface" | "default-material";
+export type MaterialImplementation = "builtin" | "custom-forward" | "custom-ray-surface" | "unsupported";
 
 /** A currently observed loss or semantic difference in the built-in renderer. */
 export interface MaterialLimitation {
     /** Stable machine-readable identifier. */
-    code: "custom-shader-ray-fallback" | "unrecognized-material" | "dispersion-not-rendered";
+    code: "forward-only" | "unrecognized-material" | "dispersion-not-rendered";
     /** Public properties involved in the observation. */
     properties: string[];
     /** Rendering operations affected, independent of whether this project enables them. */
@@ -28,7 +28,7 @@ export interface MaterialSupport {
     /** Primary-surface implementation in each mode. Other ray hits can use a different implementation. */
     primary: Record<RenderMode, MaterialImplementation>;
     /** Implementation used when a built-in ray hits this material. */
-    rayHit: "builtin" | "custom-ray-surface" | "default-material";
+    rayHit: "builtin" | "custom-ray-surface" | "unsupported";
     limitations: MaterialLimitation[];
 }
 
@@ -38,18 +38,18 @@ export interface MaterialSupport {
  * This is an extensible diagnostic, with no score, quality gate or automatic replacement.
  * @example
  * const material = new SlangMaterial({ file: "surface.slang" });
- * console.log(JSON.stringify(inspectMaterialSupport(material))); // custom forward, default material at ray hits
+ * console.log(JSON.stringify(inspectMaterialSupport(material))); // custom forward, no ray implementation
  */
 export function inspectMaterialSupport(material: Material): MaterialSupport {
     const custom = material instanceof SlangMaterial;
     const builtin = material instanceof MeshBasicMaterial || material instanceof MeshStandardMaterial || material instanceof OpenPBRMaterial;
-    const primary = custom ? "custom-forward" : builtin ? "builtin" : "default-material";
-    const rayHit = builtin ? "builtin" : custom && material.raySurface ? "custom-ray-surface" : "default-material";
+    const primary = custom ? "custom-forward" : builtin ? "builtin" : "unsupported";
+    const rayHit = builtin ? "builtin" : custom && material.raySurface ? "custom-ray-surface" : "unsupported";
     const limitations: MaterialLimitation[] = [];
-    if (custom && !material.raySurface) limitations.push({ code: "custom-shader-ray-fallback", properties: ["file", "defines", "params"], affects: "ray-hits",
-        detail: "Slang entry points run in the forward pass. Built-in ray hits use the default packed material, including reference primary rays." });
+    if (custom && !material.raySurface) limitations.push({ code: "forward-only", properties: ["raySurface"], affects: "ray-hits",
+        detail: "Forward only. Supply raySurface for reference, rayOnly or traced=true. Playable rays skip this material by default." });
     else if (!custom && !builtin) limitations.push({ code: "unrecognized-material", properties: [], affects: "all-builtin-surfaces",
-        detail: "The built-in material encoder does not recognize this class. It retains base Material flags and uses default packed shading values." });
+        detail: "No built-in GPU encoding for this class. Use a supported material or a project pipeline." });
     if (material instanceof MeshPhysicalMaterial) {
         if (material.dispersion !== 0) limitations.push({ code: "dispersion-not-rendered", properties: ["dispersion"], affects: "playable-builtin-surfaces",
             detail: "Playable modes use a single IOR. Reference approximates positive dispersion with three RGB indices on transmissive dielectric paths, not continuous spectra." });

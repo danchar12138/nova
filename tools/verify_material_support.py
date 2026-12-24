@@ -1,4 +1,4 @@
-"""Verify public material observations against retained real-engine fallback and project ray captures."""
+"""Verify public material observations against retained real-engine built-in and project ray captures."""
 import argparse
 import json
 import math
@@ -39,13 +39,16 @@ def evaluate(value):
         if not isinstance(materials, list) or len(materials) != 1:
             raise ValueError("one receiver material required")
         material = materials[0]
-        implementation = "default-material" if index == 0 else "builtin"
+        implementation = "custom-ray-surface" if index == 0 else "builtin"
         if material.get("rayHit") != implementation or material.get("primary", {}).get("reference") != implementation:
             raise ValueError("observation does not match reference encoding")
         codes = [row.get("code") for row in material.get("limitations", [])]
-        if codes != (["custom-shader-ray-fallback"] if index == 0 else []):
+        if codes:
             raise ValueError("missing or unexpected limitation")
-    worst = max(abs(a - b) for a, b in zip(cases[0]["pixels"], cases[1]["pixels"]))
+    expected = [0.25, 0.5, 1.0] * 256
+    worst = max(abs(a - b) for left, right in ((cases[0]["pixels"], cases[1]["pixels"]),
+                                               (cases[0]["pixels"], expected), (cases[1]["pixels"], expected))
+                for a, b in zip(left, right))
     # Recompute the declared comparison. Do not trust the capture's own limit or worst value.
     return dict(result="passed" if worst < 1e-6 else "failed", images=2, worst=worst, absolute_limit=1e-6)
 
@@ -115,7 +118,7 @@ def verify(output):
         result["ray_comparison"] = evaluate_rays(*(json.loads((output / name).read_bytes()) for name in files[1:]))
         result["comparison"] = evaluate(json.loads((output / "captures.json").read_bytes()))
         tests = result["tests"]
-        if tests.get("failed") or tests.get("passed") != 6 or "error" in tests:
+        if tests.get("failed") or tests.get("passed", 0) < 9 or tests.get("skipped") or "error" in tests:
             raise ValueError("material observation tests failed")
         if sources != {path: file_digest(REPO / path) for path in SOURCES} or library != inventory(REPO / "lib") or binary_hash != file_digest(exe_path()):
             raise ValueError("implementation changed during capture")

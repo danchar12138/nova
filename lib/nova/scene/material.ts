@@ -432,7 +432,7 @@ function bindRaySurface({ module, entry, params = [0, 0, 0, 0] }: RaySurfaceOpti
 export interface SlangMaterialOptions {
     /** Path of the Slang file (relative to the project's shaders/ directory). It must define `vsMain` and `psMain` (see `Renderer` forward pass). */
     file: string;
-    /** Optional project function at committed ray hits; separate from the forward pixel shader. */
+    /** Omit for forward only (no ray hits). Required for reference rendering or explicitly traced meshes. */
     raySurface?: RaySurfaceOptions;
     /** Parameter values for the shader's `MaterialParams` block (up to 64 bytes), re-read every frame when a function. */
     params?: ParamValues | (() => ParamValues);
@@ -447,7 +447,7 @@ export interface SlangMaterialOptions {
 /**
  * A material written in Slang, drawn in the forward pass with your pixel shader.
  * Supply raySurface to derive opaque BSDF inputs at ray hits (including reference primary rays).
- * Without it the default packed surface is used. The forward shader never becomes a ray BSDF implicitly.
+ * Without it, Mesh.traced defaults to false. Reference, rayOnly and explicit traced=true require raySurface.
  */
 export class SlangMaterial extends Material {
     readonly isSlangMaterial = true;
