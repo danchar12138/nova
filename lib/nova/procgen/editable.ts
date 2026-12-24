@@ -16,6 +16,7 @@ interface Face {
     imported?: boolean;
     texcoords?: XY[];
     cornerNormals?: Vector3[];
+    tangents?: number[];
     materialId: number;
     triangles: number[];
     sourceMesh: number;
@@ -66,7 +67,7 @@ function uint(value: number, field: string): number {
     return value;
 }
 
-// At each vertex the incident faces must form one cycle, even at a UV seam.
+// Around a vertex require a single cycle (interior) or single chain (boundary).
 function adjacency(faces: Face[], vertexCount: number) {
     const numeric = Number.isSafeInteger(vertexCount * vertexCount);
     const key = (a: number, b: number) => numeric ? a * vertexCount + b : `${a}:${b}`;
@@ -81,18 +82,40 @@ function adjacency(faces: Face[], vertexCount: number) {
             degree[a]++;
         }
     }
+    const boundary = new Map<number,number>();
+    for (const f of faces) for (const ring of f.rings) for (const [i,a] of ring.entries()) {
+        const b = ring[(i+1) % ring.length];
+        if (edges.has(key(b,a))) continue;
+        if (boundary.has(a)) invalid(null, `non-manifold boundary at vertex ${a}`);
+        boundary.set(a,b);
+    }
     for (let a = 0; a < vertexCount; a++) {
         if (!degree[a]) continue;
-        let b = first[a], count = 0;
-        do {
+        const start = boundary.get(a) ?? first[a];
+        let b = start, count = 0;
+        while (count < degree[a]) {
             const side = edges.get(key(a,b));
-            if (!side) invalid(null, `open edge ${a}-${b}, supply vertexId for split seams or close the surface`);
+            if (!side) break;
             b = side.previous;
             count++;
-        } while (b !== first[a] && count <= degree[a]);
-        if (count !== degree[a]) invalid(null, `non-manifold vertex ${a}`);
+            if (b === start) break;
+        }
+        if (count !== degree[a] || (boundary.has(a) ? edges.has(key(a,b)) : b !== start)) invalid(null, `non-manifold vertex ${a}`);
     }
-    return (a: number, b: number) => edges.get(key(b,a))!.face;
+    const loops: number[][] = [];
+    for (const start of boundary.keys()) {
+        const loop: number[] = [];
+        let a = start;
+        do {
+            const b = boundary.get(a);
+            if (b === undefined) invalid(null, `broken boundary at vertex ${a}`);
+            boundary.delete(a);
+            loop.push(a);
+            a = b;
+        } while (a !== start);
+        loops.push(loop);
+    }
+    return { loops, neighbour: (a: number, b: number) => edges.get(key(b,a))?.face ?? -1 };
 }
 
 // Imported attributes live on triangle corners. Interpolate in the source plane, never
@@ -193,7 +216,7 @@ function checkClearance(vertices: Vector3[], faces: Face[], id: number, height: 
 }
 
 /**
- * Editable polygon solid in local metres (局部编辑, 区域挤出). For extrude(), face 0 is the +Z cap, 1 the -Z cap, then one wall per
+ * Editable polygon mesh in local metres (局部编辑, 区域挤出). For extrude(), face 0 is the +Z cap, 1 the -Z cap, then one wall per
  * edge (outer first, then holes). Edits keep the selected face ID and append new walls, in ring
  * order. Snapshots are independent. Invalid operations throw NV-GEOMETRY-0001 without mutation.
  *
@@ -214,28 +237,32 @@ function checkClearance(vertices: Vector3[], faces: Face[], id: number, height: 
  * world.dispose();
  */
 export class EditableMesh {
-    private constructor(private vertices: Vector3[], private faces: Face[]) {}
+    private constructor(private vertices: Vector3[], private faces: Face[], private withTangents = false) {}
     private neighbours?: ReturnType<typeof adjacency>;
 
     private topology() {
         return this.neighbours ??= adjacency(this.faces, this.vertices.length);
     }
 
-    /** Import closed triangle geometry (扫掠, 放样, 网格编辑). One editable face per triangle, in index order.
+    /** Import triangle geometry (扫掠, 放样, 网格编辑). One editable face per triangle, in index order.
      * Shares topology by vertexId or index, never by position. Split seams need explicit vertexId, supplied by
      * sweep, tube, loft, lathe and extrude. IDs are compacted. UVs, normals, material and source IDs are copied.
-     * Rejects unsupported channels, open or non-manifold connectivity. Supply outward winding and check self-intersection.
+     * Imported tangents are copied. New or reshaped faces and Boolean cuts rebuild tangents from UVs.
+     * Set allowBoundary for open sheets (开放曲面). Inspect {@link EditableMesh.boundaryLoops} or close a planar
+     * opening with {@link EditableMesh.fillBoundary}. Rejects unsupported channels and non-manifold connectivity.
+     * Supply consistent outward winding and check self-intersection. See {@link subdivideGeometry} for linear refinement.
      * Use {@link EditableMesh.coplanarFaces} and {@link EditableMesh.extrudeRegion} for a triangulated cap.
      * @example const solid = EditableMesh.fromGeometry(tube([[0,0,0],[0,0,1]], 0.2));
      */
-    static fromGeometry(geometry: BufferGeometry): EditableMesh {
-        const widths = new Map(Object.entries({position:3, normal:3, uv:2, vertexId:1, faceId:1, materialId:1, sourceMesh:1, sourceFaceId:1}));
+    static fromGeometry(geometry: BufferGeometry, options: {allowBoundary?: boolean} = {}): EditableMesh {
+        const widths = new Map(Object.entries({position:3, normal:3, tangent:4, uv:2, vertexId:1, faceId:1, materialId:1, sourceMesh:1, sourceFaceId:1}));
         for (const [key, attribute] of Object.entries(geometry.attributes)) {
             if (!widths.has(key)) invalid(null, `unsupported attribute ${key}, remove explicitly before import`);
             if (attribute.count !== geometry.vertexCount || widths.get(key) !== attribute.itemSize || attribute.normalized)
                 invalid(null, `invalid ${key} layout, expected ${widths.get(key)} raw components per vertex`);
         }
-        const {position, vertexId, normal, uv} = geometry.attributes, index = geometry.index;
+        const {position, vertexId, normal, tangent, uv} = geometry.attributes, index = geometry.index;
+        if (tangent && (!normal || !uv)) invalid(null,"editable tangents require normals and UVs");
         if (!position || geometry.indexCount % 3 || (index && (index.itemSize !== 1 || index.normalized))) invalid(null, "expected XYZ triangle geometry");
         const vertices: Vector3[] = [], faces: Face[] = [], ids = new Map<number, number>();
         const shared = (i: number) => {
@@ -270,6 +297,15 @@ export class EditableMesh {
                 if (!Number.isFinite(len) || !len) invalid(id, `invalid normal at vertex ${k}`);
                 return n;
             });
+            if (tangent) {
+                face.tangents = [];
+                for (const k of corners) {
+                    const x = tangent.getX(k), y = tangent.getY(k), z = tangent.getZ(k), w = tangent.array[k*4+3];
+                    const length = Math.fround(Math.hypot(x,y,z));
+                    if (!length || !Number.isFinite(length) || Math.abs(w) !== 1) invalid(id,`invalid tangent at vertex ${k}`);
+                    face.tangents.push(x,y,z,w);
+                }
+            }
             if (uv) face.texcoords = corners.map(k => {
                 const x = uv.getX(k), y = uv.getY(k);
                 if (!Number.isFinite(Math.fround(x)) || !Number.isFinite(Math.fround(y))) invalid(id, `invalid UV at vertex ${k}`);
@@ -277,8 +313,9 @@ export class EditableMesh {
             });
             faces.push(face);
         }
-        const solid = new EditableMesh(vertices, faces);
-        solid.topology();
+        const solid = new EditableMesh(vertices, faces, !!tangent);
+        const [loop] = solid.topology().loops;
+        if (loop && !options.allowBoundary) invalid(null, `open edge ${loop[0]}-${loop[1]}, supply vertexId for split seams or set allowBoundary for a sheet`);
         return solid;
     }
 
@@ -303,6 +340,7 @@ export class EditableMesh {
      * Positions stay double precision during solving. A triangle lost or flipped when converted to
      * float32 for rendering and collision throws NV-GEOMETRY-0001 instead of silently disappearing. */
     boolean(other: EditableMesh, operation: "union" | "subtract" | "intersect"): EditableMesh {
+        if (!this.isClosed || !other.isClosed) invalid(null, "Boolean operands must be closed, inspect boundaryLoops() before cutting");
         const first = this.triangleData("solver"), second = other.triangleData("solver");
         const result = native.geometryBoolean(first.vertices, first.indices, first.faceIds,
             second.vertices, second.indices, second.faceIds, operation);
@@ -320,7 +358,52 @@ export class EditableMesh {
             transfer(face, [a,b,c], source, operand.vertices[source.rings[0][0]]);
             faces.push(face);
         }
-        return new EditableMesh(vertices, faces);
+        return new EditableMesh(vertices, faces, this.withTangents || other.withTangents);
+    }
+
+    /** True when all directed edges have reverse partners. Does not test global intersections. */
+    get isClosed(): boolean { return !this.topology().loops.length; }
+
+    /** Directed boundary vertex IDs (边界环), without repeated endpoints. Returns detached copies. */
+    boundaryLoops(): number[][] { return this.topology().loops.map(ring => [...ring]); }
+
+    /** Fill a simple planar boundary (封孔, 补面) selected by any one of its vertex IDs. Supply one vertex
+     * per inner loop for holes. Winding follows the existing adjacent faces. Returns the new face ID.
+     * Plane tolerance is in metres, default float32 roundoff. UVs use the selected first edge as the U axis.
+     * @example for (const loop of sheet.boundaryLoops()) sheet.fillBoundary(loop[0]);
+     */
+    fillBoundary(vertex: number, options: {holes?: readonly number[]; materialId?: number; tolerance?: number} = {}): number {
+        const loops = this.topology().loops, id = this.faces.length, used = new Set<number[]>();
+        const rings = [vertex,...(options.holes ?? [])].map(k => {
+            const loop = loops.find(r => r.includes(k));
+            if (!loop || used.has(loop)) invalid(null, `expected a distinct boundary at vertex ${k}`);
+            used.add(loop);
+            const i = loop.indexOf(k);
+            return [k,...loop.slice(0,i).reverse(),...loop.slice(i+1).reverse()];
+        });
+        const origin = this.vertices[vertex], normal = new Vector3(), outer = rings[0];
+        for (let i = 2; i < outer.length; i++) {
+            const a = this.vertices[outer[i-1]].clone().sub(origin), b = this.vertices[outer[i]].clone().sub(origin);
+            normal.add(a.cross(b));
+        }
+        if (!normal.lengthSq()) invalid(id,"boundary has no oriented area");
+        normal.normalize();
+        if (options.tolerance !== undefined && (!Number.isFinite(options.tolerance) || options.tolerance < 0)) invalid(id,"invalid plane tolerance");
+        for (const ring of rings) for (const k of ring) {
+            const p = this.vertices[k], delta = p.clone().sub(origin);
+            const tolerance = options.tolerance ?? (p.length()+origin.length())*2**-23;
+            if (Math.abs(delta.dot(normal)) > tolerance + 64*Number.EPSILON*delta.length()) invalid(id,`non-planar boundary at vertex ${k}`);
+        }
+        for (const ring of rings) for (const [i,k] of ring.entries()) {
+            const adjacent = this.topology().neighbour(k,ring[(i+1)%ring.length]);
+            if (this.faces[adjacent].normal.dot(normal) <= -1 + 64*Number.EPSILON)
+                invalid(id,`cap would overlap adjacent face ${adjacent}`);
+        }
+        const face = makeFace(this.vertices,rings,normal,id);
+        face.materialId = uint(options.materialId ?? 0,"materialId");
+        this.faces.push(face);
+        this.neighbours = undefined;
+        return id;
     }
 
     /** Number of shared vertices; IDs are zero-based and append-only. */
@@ -361,7 +444,7 @@ export class EditableMesh {
      * Use 0 for strict comparison. Faces must agree in orientation within 0.01 radians.
      * Pass the returned IDs to {@link EditableMesh.extrudeRegion} or {@link EditableMesh.setMaterial}. */
     coplanarFaces(id: number, tolerance?: number): number[] {
-        const seed = this.getFace(id), neighbour = this.topology();
+        const seed = this.getFace(id), neighbour = this.topology().neighbour;
         // A picked sliver can have a noisy normal. Walk to a wider adjacent reference
         // that contains the seed, then flood from the pick against this fixed plane.
         let reference = id;
@@ -370,7 +453,7 @@ export class EditableMesh {
             for (const current of queue) for (const ring of this.faces[current].rings) {
                 for (const [i,a] of ring.entries()) {
                     const other = neighbour(a,ring[(i+1) % ring.length]);
-                    if (seen.has(other)) continue;
+                    if (other < 0 || seen.has(other)) continue;
                     seen.add(other);
                     const f = this.faces[other], plane = this.faces[reference];
                     if (refine && span(f) > span(plane) && this.inPlane(f,seed,tolerance) && this.inPlane(f,this.faces[current],tolerance)) {
@@ -409,7 +492,7 @@ export class EditableMesh {
         const first = ids.reduce((best,i) => span(this.getFace(i)) > span(this.getFace(best)) ? i : best);
         const seed = this.getFace(first);
         positive(distance, first, "distance");
-        const boundary = new Map<number, {b:number; parent:Face}>(), neighbour = this.topology();
+        const boundary = new Map<number, {b:number; parent:Face}>(), neighbour = this.topology().neighbour;
         const moves = new Set<number>();
         for (const id of ids) {
             const f = this.getFace(id);
@@ -438,6 +521,7 @@ export class EditableMesh {
             cap.imported = old.imported;
             cap.texcoords = old.texcoords;
             cap.cornerNormals = old.cornerNormals;
+            cap.tangents = old.tangents;
             faces[id] = cap;
         }
         for (const [a, {b,parent}] of boundary) {
@@ -490,6 +574,7 @@ export class EditableMesh {
         cap.imported = f.imported;
         cap.texcoords = f.texcoords;
         cap.cornerNormals = f.cornerNormals;
+        if (!width) cap.tangents = f.tangents;
         const first = this.faces.length, sides = walls(vertices, f.rings, top, first, f);
         this.neighbours = undefined;
         this.vertices = vertices;
@@ -554,7 +639,17 @@ export class EditableMesh {
             }
             for (const j of f.triangles) indices[index++] = base + j;
         }
-        return g.setIndex(new BufferAttribute(indices,1));
+        g.setIndex(new BufferAttribute(indices,1));
+        if (this.withTangents) {
+            const tangents = g.computeTangents().attributes.tangent.array;
+            let offset = 0;
+            for (let i = 0; i < count; i++) {
+                const f = this.faces[ids ? ids[i] : i];
+                if (f.tangents) tangents.set(f.tangents,offset);
+                offset += f.uv.length*4;
+            }
+        }
+        return g;
     }
 
     /** Physics.addBody snapshot: shared XYZ vertices (metres), same float32 triangles and order as toGeometry. */

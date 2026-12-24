@@ -2,6 +2,7 @@
 // function or a height image. The result is an ordinary BufferGeometry with real triangles; `VirtualGeometry.bakeDisplaced` turns it into clusters.
 import { BufferAttribute, BufferGeometry } from "./geometry";
 import { NovaError } from "../errors";
+import { subdivideGeometry, type SubdivisionOptions, type SubdivisionStats } from "./refine";
 
 /** A height field as an image: `data` holds `width * height * channels` values, 0..255 for a Uint8Array and 0..1 for anything else. */
 export interface HeightImage {
@@ -29,23 +30,28 @@ export interface DisplaceOptions {
     bias?: number;
     /** Edges longer than this are split until none is (default: a tenth of the largest side of the bounding box). Smaller values give finer relief and more triangles. */
     maxEdge?: number;
-    /** Stops subdividing at this many triangles (default 8 million). */
+    /** Complete refinement passes within this budget (default 8 million triangles). */
     maxTriangles?: number;
+    /** Raw custom channel midpoint rules as in {@link subdivideGeometry}. */
+    interpolate?: SubdivisionOptions["interpolate"];
+    /** Conflicting targets at the same vertexId throw by default. Choose average to take the mean
+     * over rendered copies or supply a function returning one local XYZ position per conflict. */
+    seams?: "reject" | "average" | ((vertexId: number, targets: readonly (readonly [number, number, number])[]) => readonly [number, number, number]);
 }
 
-/** What {@link displaceGeometry} did (`stats` of the result, for tests and logs). */
-export interface DisplaceStats {
-    sourceTriangles: number;
-    triangles: number;
-    vertices: number;
-    passes: number;
-    /** The triangle budget stopped the subdivision before every edge was short enough. */
-    limited: boolean;
+/** Refinement statistics before displacement, plus the number of conflicting shared targets resolved. */
+export interface DisplaceStats extends SubdivisionStats {
+    /** Number of distinct vertexId conflicts resolved by the project rule. */
+    resolvedSeams: number;
 }
+
+function fail(message: string): never { throw new NovaError("NV-ASSET-0001", `displaceGeometry: ${message}`); }
 
 function sampler(image: HeightImage): (u: number, v: number) => number {
     const { width: w, height: h } = image;
     const channels = image.channels ?? 1, channel = image.channel ?? 0, wrap = image.wrap ?? true;
+    if (![w,h,channels].every(v => Number.isSafeInteger(v) && v > 0) || !Number.isInteger(channel) || channel < 0 || channel >= channels)
+        fail("expected positive image dimensions, channel count and a valid channel index");
     const norm = image.data instanceof Uint8Array || image.data instanceof Uint8ClampedArray ? 1 / 255 : 1;
     if (image.data.length < w * h * channels) throw new NovaError("NV-ASSET-0001", `displaceGeometry: height image of ${w} x ${h} x ${channels} needs ${w * h * channels} values, got ${image.data.length}`);
     const at = (x: number, y: number): number => {
@@ -60,160 +66,103 @@ function sampler(image: HeightImage): (u: number, v: number) => number {
     };
 }
 
-/**
- * Subdivides `source` until no edge is longer than `options.maxEdge` (a split edge gets the same new vertex in both triangles that share it, so there are
- * no cracks), then moves every vertex along its normal by `(height - bias) * scale` and recomputes smooth normals from the new surface. Needs `position`
- * and an index; `uv` is needed for image heights (and passed to height functions); `normal` is computed when missing. Bake the result with
- * {@link VirtualGeometry.bakeMeshes} or use {@link VirtualGeometry.bakeDisplaced}, which does both and keeps the work out of the frame.
- * With uv seams, give the height a continuous value at the seam (a repeating image or a function of the position) so the two sides move together.
- *
- * @example
- * const wall = displaceGeometry(new PlaneGeometry(4, 3, 4, 3), { height: (u, v) => Math.sin(u * 40) * Math.sin(v * 30) * 0.5 + 0.5, scale: 0.08, maxEdge: 0.02 });
- * scene.add(new Mesh(wall, new MeshStandardMaterial()));   // about 120 000 triangles of real relief
+// Recompute the area-weighted normals only across explicit topology with matching
+// original shading. Two nearby points, or two faces at a crease, never imply a weld.
+function updateNormals(mesh: BufferGeometry, shading?: BufferAttribute): void {
+    const {position,vertexId} = mesh.attributes, index = mesh.index?.array;
+    const group = new Uint32Array(mesh.vertexCount), keys = new Map<string,number>();
+    for (let i = 0; i < group.length; i++) {
+        if (!vertexId) { group[i] = i; continue; }
+        const id = vertexId.getX(i);
+        const key = shading ? `${id}:${shading.getX(i)}:${shading.getY(i)}:${shading.getZ(i)}` : String(id);
+        if (!keys.has(key)) keys.set(key,keys.size);
+        group[i] = keys.get(key)!;
+    }
+    const sum = new Float64Array((vertexId ? keys.size : group.length)*3);
+    for (let t = 0; t < mesh.indexCount; t+=3) {
+        const a = index ? index[t] : t, b = index ? index[t+1] : t+1, c = index ? index[t+2] : t+2;
+        const x = position.getX(a), y = position.getY(a), z = position.getZ(a);
+        const ux = position.getX(b)-x, uy = position.getY(b)-y, uz = position.getZ(b)-z;
+        const vx = position.getX(c)-x, vy = position.getY(c)-y, vz = position.getZ(c)-z;
+        const nx = uy*vz-uz*vy, ny = uz*vx-ux*vz, nz = ux*vy-uy*vx;
+        if (!(nx || ny || nz)) fail(`collapsed triangle ${t/3}`);
+        for (const i of [a,b,c]) {
+            const offset = group[i]*3;
+            sum[offset] += nx; sum[offset+1] += ny; sum[offset+2] += nz;
+        }
+    }
+    const normals = new Float32Array(mesh.vertexCount*3);
+    for (let i = 0; i < group.length; i++) {
+        const k = group[i]*3, length = Math.hypot(sum[k],sum[k+1],sum[k+2]);
+        if (!length) fail(`undefined normal at vertex ${i}`);
+        for (let j = 0; j < 3; j++) normals[i*3+j] = sum[k+j]/length;
+    }
+    mesh.setAttribute("normal",new BufferAttribute(normals,3));
+}
+
+/** Adaptive surface displacement (置换, 高度图). Refines with {@link subdivideGeometry}, then moves vertices
+ * by (height - bias) * scale along unit normals. Image heights require UVs. Function heights get zero UVs if absent.
+ * Sharp normals remain split. Share vertexId across UV seams and choose a seams rule for conflicting targets.
+ * Returns a new mesh. Inspect displaceStats.limited before baking with {@link VirtualGeometry.bakeMeshes}.
+ * @example const g = displaceGeometry(new PlaneGeometry(4,3), {height:(u,v)=>u*v, scale:0.08, maxEdge:0.02});
  */
 export function displaceGeometry(source: BufferGeometry, options: DisplaceOptions): BufferGeometry & { displaceStats: DisplaceStats } {
-    const position = source.getAttribute("position");
-    if (!position || position.itemSize !== 3) throw new NovaError("NV-ASSET-0001", "displaceGeometry: the geometry has no position attribute");
-    const count = position.count;
-    const srcIndex = source.index ? Uint32Array.from(source.index.array as ArrayLike<number>) : Uint32Array.from({ length: count }, (_, k) => k);
-    if (!source.getAttribute("normal")) source = source.clone().computeVertexNormals();
-    const normalAttr = source.getAttribute("normal")!;
-    const uvAttr = source.getAttribute("uv");
-    if (typeof options.height !== "function" && !uvAttr) throw new NovaError("NV-ASSET-0001", "displaceGeometry: an image height needs a uv attribute");
-    const height = typeof options.height === "function" ? options.height : (() => { const s = sampler(options.height as HeightImage); return (u: number, v: number) => s(u, v); })();
-    const bias = options.bias ?? 0.5;
-
-    const bounds = source.computeBoundingBox();
-    const sizeMax = Math.max(bounds.max.x - bounds.min.x, bounds.max.y - bounds.min.y, bounds.max.z - bounds.min.z);
-    const maxEdge = options.maxEdge ?? sizeMax / 10;
-    if (!(maxEdge > 0)) throw new NovaError("NV-ASSET-0001", "displaceGeometry: maxEdge must be positive");
-    const maxTriangles = options.maxTriangles ?? 8_000_000;
-    const maxEdge2 = maxEdge * maxEdge;
-
-    // Growable vertex arrays (position, normal, uv).
-    let capacity = Math.max(count * 2, 1024);
-    let pos = new Float32Array(capacity * 3), nor = new Float32Array(capacity * 3), uv = new Float32Array(capacity * 2);
-    let vcount = count;
-    for (let i = 0; i < count; i++) {
-        pos[i * 3] = position.getX(i); pos[i * 3 + 1] = position.getY(i); pos[i * 3 + 2] = position.getZ(i);
-        nor[i * 3] = normalAttr.getX(i); nor[i * 3 + 1] = normalAttr.getY(i); nor[i * 3 + 2] = normalAttr.getZ(i);
-        if (uvAttr) { uv[i * 2] = uvAttr.getX(i); uv[i * 2 + 1] = uvAttr.getY(i); }
-    }
-    const grow = (): void => {
-        capacity *= 2;
-        const p = new Float32Array(capacity * 3), n = new Float32Array(capacity * 3), t = new Float32Array(capacity * 2);
-        p.set(pos); n.set(nor); t.set(uv);
-        pos = p; nor = n; uv = t;
-    };
-    const mid = (a: number, b: number): number => {
-        if (vcount >= capacity) grow();
-        const m = vcount++;
-        for (let k = 0; k < 3; k++) { pos[m * 3 + k] = (pos[a * 3 + k]! + pos[b * 3 + k]!) * 0.5; nor[m * 3 + k] = nor[a * 3 + k]! + nor[b * 3 + k]!; }
-        const l = Math.hypot(nor[m * 3]!, nor[m * 3 + 1]!, nor[m * 3 + 2]!) || 1;
-        nor[m * 3] = nor[m * 3]! / l; nor[m * 3 + 1] = nor[m * 3 + 1]! / l; nor[m * 3 + 2] = nor[m * 3 + 2]! / l;
-        uv[m * 2] = (uv[a * 2]! + uv[b * 2]!) * 0.5; uv[m * 2 + 1] = (uv[a * 2 + 1]! + uv[b * 2 + 1]!) * 0.5;
-        return m;
-    };
-    const len2 = (a: number, b: number): number => {
-        const dx = pos[a * 3]! - pos[b * 3]!, dy = pos[a * 3 + 1]! - pos[b * 3 + 1]!, dz = pos[a * 3 + 2]! - pos[b * 3 + 2]!;
-        return dx * dx + dy * dy + dz * dz;
-    };
-
-    let tris: number[] = Array.from(srcIndex);
-    const sourceTriangles = tris.length / 3;
-    let passes = 0, limited = false;
-    for (; passes < 24; passes++) {
-        const splits = new Map<number, number>();   // edge (smaller index * 2^26 + larger, vertices stay below 2^26) -> midpoint, only edges that are too long
-        const key = (a: number, b: number): number => (a < b ? a * 67108864 + b : b * 67108864 + a);
-        let marked = 0;
-        for (let t = 0; t < tris.length; t += 3) {
-            for (let e = 0; e < 3; e++) {
-                const a = tris[t + e]!, b = tris[t + (e + 1) % 3]!;
-                const k = key(a, b);
-                if (!splits.has(k) && len2(a, b) > maxEdge2) { splits.set(k, -1); marked++; }
-            }
+    const {scale,bias = 0.5,seams = "reject",height} = options;
+    if (!Number.isFinite(scale) || !Number.isFinite(bias)) fail("expected finite scale and bias");
+    if (typeof seams !== "function" && seams !== "reject" && seams !== "average") fail("unknown seams rule");
+    const uv = source.attributes.uv;
+    if (uv && (uv.itemSize !== 2 || uv.normalized)) fail("expected raw two-component UVs");
+    if (typeof height !== "function" && !uv) fail("an image height needs a uv attribute");
+    if (source.attributes.tangent && !uv) fail("updating tangents needs a uv attribute");
+    const sample = typeof height === "function" ? height : sampler(height);
+    let maxEdge = options.maxEdge;
+    if (maxEdge === undefined) {
+        const p = source.getAttribute("position");
+        if (!p || p.itemSize !== 3) fail("expected XYZ positions");
+        let extent = 0;
+        for (let j = 0; j < 3; j++) {
+            let lo = Infinity, hi = -Infinity;
+            for (let k = j; k < p.array.length; k+=3) { lo = Math.min(lo,p.array[k]); hi = Math.max(hi,p.array[k]); }
+            extent = Math.max(extent,hi-lo);
         }
-        if (marked === 0) break;
-        // The triangles each split edge adds are at most one per marked edge side: stop when the budget would be passed.
-        if (tris.length / 3 + marked * 2 > maxTriangles) { limited = true; break; }
-        const next: number[] = [];
-        const m = (a: number, b: number): number => {
-            const k = key(a, b);
-            let v = splits.get(k);
-            if (v === undefined) return -1;
-            if (v < 0) { v = mid(a, b); splits.set(k, v); }
-            return v;
-        };
-        for (let t = 0; t < tris.length; t += 3) {
-            const a = tris[t]!, b = tris[t + 1]!, c = tris[t + 2]!;
-            const ab = m(a, b), bc = m(b, c), ca = m(c, a);
-            const mask = (ab >= 0 ? 1 : 0) | (bc >= 0 ? 2 : 0) | (ca >= 0 ? 4 : 0);
-            switch (mask) {
-                case 0: next.push(a, b, c); break;
-                case 7: next.push(a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca); break;
-                case 1: next.push(a, ab, c, ab, b, c); break;
-                case 2: next.push(a, b, bc, a, bc, c); break;
-                case 4: next.push(a, b, ca, ca, b, c); break;
-                // Two edges: one corner triangle and a quad split along its shorter diagonal.
-                case 3: // ab, bc: corner b
-                    next.push(ab, b, bc);
-                    if (len2(a, bc) < len2(ab, c)) next.push(a, ab, bc, a, bc, c); else next.push(a, ab, c, ab, bc, c);
-                    break;
-                case 6: // bc, ca: corner c
-                    next.push(bc, c, ca);
-                    if (len2(b, ca) < len2(a, bc)) next.push(a, b, ca, b, bc, ca); else next.push(a, b, bc, a, bc, ca);
-                    break;
-                default: // 5: ca, ab: corner a
-                    next.push(ca, a, ab);
-                    if (len2(b, ca) < len2(c, ab)) next.push(ab, b, ca, b, c, ca); else next.push(ab, b, c, ab, c, ca);
-                    break;
-            }
+        maxEdge = extent/10;
+    }
+    const result = subdivideGeometry(source,{maxEdge,maxTriangles:options.maxTriangles,interpolate:options.interpolate});
+    if (!result.attributes.normal) updateNormals(result);
+    const {position,normal,uv:tex,vertexId} = result.attributes;
+    const targets = new Float32Array(result.vertexCount*3), first = new Map<number,number>();
+    const conflicts = new Map<number,number[]>();
+    for (let i = 0; i < position.count; i++) {
+        const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
+        const amount = (sample(tex?.getX(i) ?? 0,tex?.getY(i) ?? 0,x,y,z)-bias)*scale;
+        const length = Math.hypot(normal.getX(i),normal.getY(i),normal.getZ(i));
+        if (!length || !Number.isFinite(amount)) fail(`invalid height or normal at vertex ${i}`);
+        for (let j = i*3; j < i*3+3; j++) {
+            targets[j] = position.array[j]+normal.array[j]/length*amount;
+            if (!Number.isFinite(targets[j])) fail(`position exceeds float32 at vertex ${i}`);
         }
-        tris = next;
-        if (vcount >= 67108864) throw new NovaError("NV-ASSET-0001", "displaceGeometry: more than 67 million vertices");
+        if (!vertexId) continue;
+        const id = vertexId.getX(i), other = first.get(id);
+        if (other === undefined) first.set(id,i);
+        else if (targets[3*i] !== targets[3*other] || targets[3*i+1] !== targets[3*other+1] || targets[3*i+2] !== targets[3*other+2]) {
+            if (seams === "reject") fail(`conflicting displacement on vertexId ${id}, supply a seams rule`);
+            if (!conflicts.has(id)) conflicts.set(id,[]);
+        }
     }
-
-    // Displacement along the original normals.
-    const out = new Float32Array(vcount * 3);
-    for (let i = 0; i < vcount; i++) {
-        const x = pos[i * 3]!, y = pos[i * 3 + 1]!, z = pos[i * 3 + 2]!;
-        const d = (height(uv[i * 2]!, uv[i * 2 + 1]!, x, y, z) - bias) * options.scale;
-        out[i * 3] = x + nor[i * 3]! * d; out[i * 3 + 1] = y + nor[i * 3 + 1]! * d; out[i * 3 + 2] = z + nor[i * 3 + 2]! * d;
+    if (conflicts.size) {
+        for (let i = 0; i < position.count; i++) conflicts.get(vertexId.getX(i))?.push(i);
+        for (const [id,indices] of conflicts) {
+            const points = indices.map(i => [targets[i*3],targets[i*3+1],targets[i*3+2]] as const);
+            const point = typeof seams === "function" ? seams(id,points)
+                : [0,1,2].map(j => points.reduce((s,p) => s+p[j],0)/points.length);
+            if (point?.length !== 3 || !point.every(v => Number.isFinite(Math.fround(v)))) fail(`invalid seam target for vertexId ${id}`);
+            for (const i of indices) targets.set(point,3*i);
+        }
     }
-    // Smooth normals of the new surface; vertices at the same place (uv seams) share the sum so the shading has no seam.
-    const sum = new Float32Array(vcount * 3);
-    for (let t = 0; t < tris.length; t += 3) {
-        const a = tris[t]!, b = tris[t + 1]!, c = tris[t + 2]!;
-        const ux = out[b * 3]! - out[a * 3]!, uy = out[b * 3 + 1]! - out[a * 3 + 1]!, uz = out[b * 3 + 2]! - out[a * 3 + 2]!;
-        const vx = out[c * 3]! - out[a * 3]!, vy = out[c * 3 + 1]! - out[a * 3 + 1]!, vz = out[c * 3 + 2]! - out[a * 3 + 2]!;
-        const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-        for (const i of [a, b, c]) { sum[i * 3] = sum[i * 3]! + nx; sum[i * 3 + 1] = sum[i * 3 + 1]! + ny; sum[i * 3 + 2] = sum[i * 3 + 2]! + nz; }
+    if (targets.some((v,i) => v !== position.array[i])) {
+        result.setAttribute("position",new BufferAttribute(targets,3));
+        updateNormals(result,normal);
+        if (result.attributes.tangent) result.computeTangents();
     }
-    const weld = new Map<string, number>();
-    const q = 1 / Math.max(maxEdge * 1e-3, 1e-7);
-    const cell = (i: number): string => `${Math.round(pos[i * 3]! * q)},${Math.round(pos[i * 3 + 1]! * q)},${Math.round(pos[i * 3 + 2]! * q)}`;
-    const groups: number[][] = [];
-    const groupOf = new Int32Array(vcount);
-    for (let i = 0; i < vcount; i++) {
-        const k = cell(i);
-        let g = weld.get(k);
-        if (g === undefined) { g = groups.length; groups.push([0, 0, 0]); weld.set(k, g); }
-        groupOf[i] = g;
-        const s = groups[g]!;
-        s[0] = s[0]! + sum[i * 3]!; s[1] = s[1]! + sum[i * 3 + 1]!; s[2] = s[2]! + sum[i * 3 + 2]!;
-    }
-    const normals = new Float32Array(vcount * 3);
-    for (let i = 0; i < vcount; i++) {
-        const s = groups[groupOf[i]!]!;
-        const l = Math.hypot(s[0]!, s[1]!, s[2]!) || 1;
-        normals[i * 3] = s[0]! / l; normals[i * 3 + 1] = s[1]! / l; normals[i * 3 + 2] = s[2]! / l;
-    }
-
-    const result = new BufferGeometry() as BufferGeometry & { displaceStats: DisplaceStats };
-    result.setAttribute("position", new BufferAttribute(out, 3));
-    result.setAttribute("normal", new BufferAttribute(normals, 3));
-    if (uvAttr) result.setAttribute("uv", new BufferAttribute(uv.slice(0, vcount * 2), 2));
-    result.setIndex(vcount > 65535 ? new Uint32Array(tris) : new Uint16Array(tris));
-    result.displaceStats = { sourceTriangles, triangles: tris.length / 3, vertices: vcount, passes, limited };
-    return result;
+    return Object.assign(result,{displaceStats:{...result.subdivisionStats,resolvedSeams:conflicts.size}});
 }

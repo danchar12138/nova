@@ -1,4 +1,5 @@
-import { BufferAttribute, BufferGeometry } from "../scene/geometry";
+import { mergeGeometries } from "../scene/refine";
+import { BufferGeometry } from "../scene/geometry";
 import { tube } from "./surfaces";
 export * from "./surfaces";
 
@@ -89,30 +90,4 @@ export function lsystemGeometry(program: string, options: TurtleOptions = {}): B
     const merged = mergeGeometries(parts) as BufferGeometry & { leaves: TurtleResult["leaves"] };
     merged.leaves = result.leaves;
     return merged;
-}
-
-/** Concatenates geometries (position, normal and uv are copied; all inputs need those attributes). */
-export function mergeGeometries(geometries: readonly BufferGeometry[]): BufferGeometry {
-    const out = new BufferGeometry();
-    if (geometries.length === 0) return out;
-    let vertices = 0, indices = 0;
-    for (const g of geometries) { vertices += g.vertexCount; indices += g.indexCount; }
-    const pos = new Float32Array(vertices * 3), nor = new Float32Array(vertices * 3), uv = new Float32Array(vertices * 2);
-    const idx = new Uint32Array(indices);
-    let vo = 0, io = 0;
-    for (const g of geometries) {
-        const p = g.getAttribute("position")!, n = g.getAttribute("normal"), t = g.getAttribute("uv");
-        pos.set(p.array as Float32Array, vo * 3);
-        if (n) nor.set(n.array as Float32Array, vo * 3);
-        if (t) uv.set(t.array as Float32Array, vo * 2);
-        if (g.index) for (let i = 0; i < g.index.count; i++) idx[io + i] = g.index.array[i]! + vo;
-        else for (let i = 0; i < g.vertexCount; i++) idx[io + i] = vo + i;
-        vo += g.vertexCount;
-        io += g.indexCount;
-    }
-    out.setAttribute("position", new BufferAttribute(pos, 3));
-    out.setAttribute("normal", new BufferAttribute(nor, 3));
-    out.setAttribute("uv", new BufferAttribute(uv, 2));
-    out.setIndex(new BufferAttribute(idx, 1));
-    return out;
 }

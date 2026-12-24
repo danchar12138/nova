@@ -16,6 +16,7 @@ export { WorldPartition, type WorldCell, type CellLoader, type WorldPartitionOpt
 export { WorldPages, type WorldPageBatch, type WorldPagesOptions } from "./worldpages";
 export { VirtualGeometry, VirtualMesh, type VirtualMeshInfo } from "./virtualmesh";
 export { VirtualTexture, VirtualTextureSet, isVirtualTexture, type VirtualTextureSource, type VirtualTextureGenerator } from "./virtualtexture";
+export { mergeGeometries, subdivideGeometry, type SubdivisionOptions, type SubdivisionStats } from "./refine";
 export { displaceGeometry, type DisplaceOptions, type DisplaceStats, type HeightImage, type HeightFunction } from "./displace";
 export { Clock } from "./clock";
 export { Raycaster, type Intersection } from "./raycaster";

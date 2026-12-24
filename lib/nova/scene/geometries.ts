@@ -6,7 +6,18 @@ class Builder {
     normals: number[] = [];
     uvs: number[] = [];
     indices: number[] = [];
+    private ids: number[] = [];
+    // Share only the corners declared by the parameterization. Reuse exact coordinates
+    // at periodic endpoints despite sin(2π) and retain separate UVs and hard normals.
+    share(i: number, other: number, smooth = true): void {
+        this.ids[i] = this.ids[other];
+        for (let k = 0; k < 3; k++) {
+            this.positions[3*i+k] = this.positions[3*other+k];
+            if (smooth) this.normals[3*i+k] = this.normals[3*other+k];
+        }
+    }
     vertex(px: number, py: number, pz: number, nx: number, ny: number, nz: number, u: number, v: number): number {
+        this.ids.push(this.ids.length);
         this.positions.push(px, py, pz);
         this.normals.push(nx, ny, nz);
         this.uvs.push(u, v);
@@ -16,6 +27,7 @@ class Builder {
         g.setAttribute("position", new BufferAttribute(new Float32Array(this.positions), 3));
         g.setAttribute("normal", new BufferAttribute(new Float32Array(this.normals), 3));
         g.setAttribute("uv", new BufferAttribute(new Float32Array(this.uvs), 2));
+        g.setAttribute("vertexId", new BufferAttribute(new Uint32Array(this.ids), 1));
         g.setIndex(this.indices);
         g.computeTangents();
     }
@@ -27,6 +39,7 @@ export class BoxGeometry extends BufferGeometry {
         super();
         this.type = "BoxGeometry";
         const b = new Builder();
+        const lattice = new Map<string,number>(), steps = [widthSegments,heightSegments,depthSegments];
         const plane = (u: 0 | 1 | 2, v: 0 | 1 | 2, w: 0 | 1 | 2, udir: number, vdir: number, w_: number, h_: number, d_: number, gx: number, gy: number) => {
             const segW = w_ / gx, segH = h_ / gy, hw = w_ / 2, hh = h_ / 2, hd = d_ / 2;
             const start = b.positions.length / 3;
@@ -36,7 +49,16 @@ export class BoxGeometry extends BufferGeometry {
                     const x = ix * segW - hw;
                     const p = [0, 0, 0], n = [0, 0, 0];
                     p[u] = x * udir; p[v] = y * vdir; p[w] = hd; n[w] = d_ > 0 ? 1 : -1;
-                    b.vertex(p[0], p[1], p[2], n[0], n[1], n[2], ix / gx, 1 - iy / gy);
+                    const id = b.vertex(p[0], p[1], p[2], n[0], n[1], n[2], ix / gx, 1 - iy / gy);
+                    if (ix === 0 || ix === gx || iy === 0 || iy === gy) {
+                        const cell = [0,0,0];
+                        cell[u] = udir > 0 ? ix : gx-ix;
+                        cell[v] = vdir > 0 ? iy : gy-iy;
+                        cell[w] = d_ > 0 ? steps[w] : 0;
+                        const key = cell.join(","), previous = lattice.get(key);
+                        if (previous === undefined) lattice.set(key,id);
+                        else b.share(id,previous,false);
+                    }
                 }
             }
             for (let iy = 0; iy < gy; iy++) {
@@ -102,6 +124,8 @@ export class SphereGeometry extends BufferGeometry {
                 const z = radius * Math.sin(phiStart + u * phiLength) * Math.sin(thetaStart + v * thetaLength);
                 const l = Math.hypot(x, y, z) || 1;
                 row.push(b.vertex(x, y, z, x / l, y / l, z / l, u, 1 - v));
+                if ((iy === 0 && thetaStart === 0) || (iy === h && thetaStart+thetaLength === Math.PI) ||
+                    (ix === w && phiLength === 2*Math.PI)) b.share(row[ix],row[0]);
             }
             grid.push(row);
         }
@@ -130,6 +154,8 @@ export class CylinderGeometry extends BufferGeometry {
                 const u = ix / radialSegments, theta = u * thetaLength + thetaStart, s = Math.sin(theta), c = Math.cos(theta);
                 const nl = Math.hypot(s, slope, c);
                 row.push(b.vertex(r * s, -v * height + height / 2, r * c, s / nl, slope / nl, c / nl, u, 1 - v));
+                if (ix === radialSegments && thetaLength === 2*Math.PI) b.share(row[ix],row[0]);
+                else if (r === 0) b.share(row[ix],row[0],false);
             }
             grid.push(row);
         }
@@ -150,6 +176,7 @@ export class CylinderGeometry extends BufferGeometry {
                 for (let ix = 0; ix <= radialSegments; ix++) {
                     const theta = (ix / radialSegments) * thetaLength + thetaStart, s = Math.sin(theta), c = Math.cos(theta);
                     ring.push(b.vertex(radius * s, y, radius * c, 0, sign, 0, c * 0.5 + 0.5, s * 0.5 * sign + 0.5));
+                    b.share(ring[ix],grid[top ? 0 : heightSegments][ix],false);
                 }
                 for (let ix = 0; ix < radialSegments; ix++) {
                     if (top) b.indices.push(ring[ix], ring[ix + 1], center);
@@ -181,7 +208,9 @@ export class TorusGeometry extends BufferGeometry {
                 const x = (radius + tube * Math.cos(v)) * Math.cos(u), y = (radius + tube * Math.cos(v)) * Math.sin(u), z = tube * Math.sin(v);
                 const cx = radius * Math.cos(u), cy = radius * Math.sin(u);
                 const nx = x - cx, ny = y - cy, nz = z, l = Math.hypot(nx, ny, nz) || 1;
-                b.vertex(x, y, z, nx / l, ny / l, nz / l, i / tubularSegments, j / radialSegments);
+                const id = b.vertex(x, y, z, nx / l, ny / l, nz / l, i / tubularSegments, j / radialSegments);
+                if (j === radialSegments) b.share(id,i);
+                else if (i === tubularSegments && arc === 2*Math.PI) b.share(id,id-i);
             }
         }
         for (let j = 1; j <= radialSegments; j++) {
@@ -213,6 +242,7 @@ export class CapsuleGeometry extends BufferGeometry {
             for (let ix = 0; ix <= radialSegments; ix++) {
                 const phi = (ix / radialSegments) * Math.PI * 2, s = Math.sin(phi), c = Math.cos(phi);
                 row.push(b.vertex(ring * s, y, ring * c, Math.sin(t) * s, Math.cos(t), Math.sin(t) * c, ix / radialSegments, 1 - arc / total));
+                if (iy === 0 || iy === rows-1 || ix === radialSegments) b.share(row[ix],row[0]);
             }
             grid.push(row);
         }
@@ -239,6 +269,7 @@ export class CircleGeometry extends BufferGeometry {
             const a = thetaStart + (i / n) * thetaLength, x = radius * Math.cos(a), y = radius * Math.sin(a);
             b.vertex(x, y, 0, 0, 0, 1, (x / radius + 1) / 2, (y / radius + 1) / 2);
         }
+        if (thetaLength === 2*Math.PI) b.share(n+1,1);
         for (let i = 1; i <= n; i++) b.indices.push(i, i + 1, 0);
         b.apply(this);
     }
@@ -255,7 +286,8 @@ export class RingGeometry extends BufferGeometry {
             const r = innerRadius + j * step;
             for (let i = 0; i <= thetaSegments; i++) {
                 const a = thetaStart + (i / thetaSegments) * thetaLength, x = r * Math.cos(a), y = r * Math.sin(a);
-                b.vertex(x, y, 0, 0, 0, 1, (x / outerRadius + 1) / 2, (y / outerRadius + 1) / 2);
+                const id = b.vertex(x, y, 0, 0, 0, 1, (x / outerRadius + 1) / 2, (y / outerRadius + 1) / 2);
+                if (i === thetaSegments && thetaLength === 2*Math.PI) b.share(id,id-i);
             }
         }
         for (let j = 0; j < phiSegments; j++) {
@@ -299,7 +331,9 @@ export class TorusKnotGeometry extends BufferGeometry {
                 const cx = -tube * Math.cos(v), cy = tube * Math.sin(v);
                 const x = p1[0] + cx * n[0] + cy * bi[0], y = p1[1] + cx * n[1] + cy * bi[1], z = p1[2] + cx * n[2] + cy * bi[2];
                 const nn = norm([x - p1[0], y - p1[1], z - p1[2]]);
-                b.vertex(x, y, z, nn[0], nn[1], nn[2], i / tubularSegments, j / radialSegments);
+                const id = b.vertex(x, y, z, nn[0], nn[1], nn[2], i / tubularSegments, j / radialSegments);
+                if (i === tubularSegments && Number.isInteger(p) && Number.isInteger(q)) b.share(id,j);
+                else if (j === radialSegments) b.share(id,id-j);
             }
         }
         for (let j = 1; j <= tubularSegments; j++) {
