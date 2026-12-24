@@ -22,11 +22,17 @@ void main(uint3 id : SV_DispatchThreadID)
     if (any(id.xy >= p.size)) return;
     float4 base = p.scene[id.xy];
     float4 ui = p.ui[id.xy];
+    // A transparent layer must not re-encode the scene (in particular PQ black).
+    if (ui.a == 0.0)
+    {
+        p.output[id.xy] = float4(base.rgb, 1.0);
+        return;
+    }
     // Mode 3: sRGB storage with linear-light blending. Preserve exact endpoints.
     if (p.outputMode == 3)
     {
-        float3 color = ui.a == 0.0 ? base.rgb : ui.rgb;
-        if (ui.a > 0.0 && ui.a < 1.0)
+        float3 color = ui.rgb;
+        if (ui.a < 1.0)
             color = linearToSrgb(lerp(srgbToLinear(base.rgb), srgbToLinear(ui.rgb), ui.a));
         p.output[id.xy] = float4(round(saturate(color) * 255.0) / 255.0, 1.0);
         return;

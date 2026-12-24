@@ -129,8 +129,13 @@ export class UI {
     private lastAppFrame = -1;
     private disposed = false;
     private forward: boolean;
-    /** Batches and vertices of the last frame (for tests and statistics). */
-    lastFrame = { vertices: 0, indices: 0, batches: 0 };
+    /** How overlapping document fragments blend, independent of the final scene composite.
+     * null follows renderer.uiBlendSpace in SDR and uses linear light when HDR is active. The shared layer remains
+     * straight sRGB bytes. Linear uses an 8-byte/px intermediate instead of 4; a mode switch replaces only that target and its pipeline.
+     * For manual composition set e.g. `ui.blendSpace = "linear"` before draw(). */
+    blendSpace: "encoded" | "linear" | null = null;
+    /** Last submitted document draw, not a presentation receipt. Space is null before the first draw. */
+    lastFrame = { vertices: 0, indices: 0, batches: 0, blendSpace: null as UI["blendSpace"] };
 
     constructor(renderer: Renderer, options: UIOptions = {}) {
         this.renderer = renderer;
@@ -193,8 +198,19 @@ export class UI {
         return doc;
     }
 
+    private get linearLight(): boolean {
+        const space = this.blendSpace === null ? (this.renderer.hdrOutput ? "linear" : this.renderer.uiBlendSpace) : this.blendSpace;
+        if (space !== "linear" && space !== "encoded") throw new NovaError("NV-UI-0001", "UI blend space must be linear or encoded");
+        return space === "linear";
+    }
+
+    private intermediate(width: number, height: number, linear: boolean): GpuTexture {
+        return createTexture({ width, height, format: linear ? "rgba16float" : "rgba8unorm",
+            usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "ui premultiplied" });
+    }
+
     private createLayers(width: number, height: number): [GpuTexture, GpuTexture] {
-        const premult = createTexture({ width, height, format: "rgba8unorm", usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "ui premultiplied" });
+        const premult = this.intermediate(width, height, this.linearLight);
         try {
             const layer = createTexture({ width, height, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "ui layer" });
             return [premult, layer];
@@ -224,6 +240,10 @@ export class UI {
         }
         if (next) {
             if (this.renderer.ui === this.layer) this.renderer.ui = null;
+            if (this.premult.format !== next[0].format) {
+                this.pipeline?.dispose();
+                this.pipeline = null;
+            }
             this.premult.dispose();
             this.layer.dispose();
             [this.premult, this.layer] = next;
@@ -311,12 +331,20 @@ export class UI {
 
     /** Draws the documents into the UI layer (called by `frame`). */
     draw(): void {
+        if (this.disposed) throw new NovaError("NV-UI-0001", "Cannot draw a disposed UI");
+        const linearLight = this.linearLight ? 1 : 0;
+        if ((this.premult.format === "rgba16float") !== !!linearLight) {
+            const next = this.intermediate(this.width, this.height, !!linearLight);
+            this.premult.dispose();
+            this.premult = next;
+            this.pipeline?.dispose();
+            this.pipeline = null;
+        }
         const frame = native.uiRender();
         this.uploadTextures();
         const vertexCount = frame.vertexCount ?? 0, indexCount = frame.indexCount ?? 0;
         const batches = (frame.batches ?? []) as UiBatch[];
-        this.lastFrame = { vertices: vertexCount, indices: indexCount, batches: batches.length };
-        this.pipeline ??= new GraphicsPipeline({ file: "nova/ui.slang", vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: ["rgba8unorm"], blend: "alpha", cull: "none", name: "nova ui" });
+        this.pipeline ??= new GraphicsPipeline({ file: "nova/ui.slang", vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: [this.premult.format], blend: "alpha", cull: "none", name: "nova ui" });
         this.resolve ??= createComputePipeline({ file: "nova/uiresolve.slang", entry: "main", name: "nova ui resolve" });
         if (vertexCount === 0) {
             this.premult.clear([0, 0, 0, 0]);
@@ -340,13 +368,14 @@ export class UI {
                 const tex = b.texture ? this.textures.get(b.texture) : undefined;
                 this.pipeline.draw({
                     vertices: this.vertexBuffer, indices: this.indexBuffer, tex: tex ?? this.whiteTexture, samp: this.sampler,
-                    indexStart: b.indexStart ?? 0, textured: tex ? 1 : 0, hasScissor: b.scissor ? 1 : 0, pad: 0,
+                    indexStart: b.indexStart ?? 0, textured: tex ? 1 : 0, hasScissor: b.scissor ? 1 : 0, linearLight,
                     viewport: [this.width, this.height], pad2: [0, 0], scissor: [b.x ?? 0, b.y ?? 0, b.width ?? 0, b.height ?? 0],
                 }, { targets: [this.premult], vertexCount: b.indexCount ?? 0, ...(first ? { clearColor: [0, 0, 0, 0] as const } : {}) });
                 first = false;
             }
         }
-        this.resolve.dispatchThreads({ source: this.premult, output: this.layer.uav, size: [this.width, this.height] }, [this.width, this.height]);
+        this.resolve.dispatchThreads({ source: this.premult, output: this.layer.uav, size: [this.width, this.height], linearLight }, [this.width, this.height]);
+        this.lastFrame = { vertices: vertexCount, indices: indexCount, batches: batches.length, blendSpace: linearLight ? "linear" : "encoded" };
     }
 
     dispose(): void {

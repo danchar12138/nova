@@ -2,6 +2,8 @@
 // premultiplied; uint32 indices); one draw per batch, vertex pulling by SV_VertexID. The pixel shader outputs un-premultiplied
 // colour so that the pipeline's alpha blend (src alpha, 1 - src alpha; alpha: one, 1 - src alpha) leaves premultiplied colour
 // in the target. The scissor rectangle is tested in the pixel shader.
+import nova.common;
+
 struct Params
 {
     DescriptorHandle<ByteAddressBuffer> vertices;
@@ -11,7 +13,7 @@ struct Params
     uint indexStart;
     uint textured;
     uint hasScissor;
-    uint pad;
+    uint linearLight;
     float2 viewport;
     float2 pad2;
     int4 scissor;   // x, y, width, height in pixels
@@ -53,5 +55,5 @@ float4 psMain(VsOut i) : SV_Target
         c *= p.tex.Sample(p.samp, i.uv);
     // c is premultiplied; hand the blender straight colour.
     float3 rgb = c.a > 0.0 ? c.rgb / c.a : float3(0, 0, 0);
-    return float4(rgb, c.a);
+    return float4(p.linearLight != 0 ? srgbToLinear(rgb) : rgb, c.a);
 }

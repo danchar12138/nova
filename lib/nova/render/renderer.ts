@@ -442,8 +442,9 @@ export class Renderer {
     private hudless: GpuTexture | null = null;
     private hudlessHdr: GpuTexture | null = null;
     private uiPipeline: UiComposite | null = null;
-    /** SDR composition only: blend encoded sRGB bytes (default), or decode both inputs and blend in linear light.
-     * HDR output always uses linear light. Example: `renderer.uiBlendSpace = "linear"`. */
+    /** SDR scene composition: blend encoded sRGB bytes (default), or decode both inputs and blend in linear light.
+     * Attached UI documents follow this for overlaps unless overridden via UI.blendSpace or HDR is active.
+     * HDR scene composition always uses linear light. Example: `renderer.uiBlendSpace = "linear"`. */
     uiBlendSpace: "encoded" | "linear" = "encoded";
     private motion!: GpuTexture;
     private taaTextures: GpuTexture[] = [];
