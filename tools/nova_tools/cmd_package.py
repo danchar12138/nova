@@ -9,7 +9,7 @@ What it does:
   4. packs data/game.pak (project data, bundle, baked models, shader cache) and runs the packaged game once to produce the V8 code cache;
   5. copies the runtime DLLs (no compiler, no validation layer, no PDB), sets icon and version information, writes
      licenses/THIRD_PARTY.txt; the PDB goes next to the package (<out>.symbols/) for `nova crash symbolize`.
-Options: --out DIR, --name NAME, --frames N, --no-record (reuse the shader cache of the last recording), --verify (run the finished package
+Options: --out DIR, --name NAME, --frames N, --no-record (reuse only an intact recording with matching game, runtime and shader inputs), --verify (run the finished package
 in a clean copy with no dev tools on PATH and compare its picture with an optional golden image), --verify-replay FILE (also execute a project-authored gameplay replay), --soak SECONDS (long run, writes the result file).
 The last stdout line is the JSON summary.
 """
@@ -171,7 +171,7 @@ def third_party_notice(name):
     components = json.loads((REPO / "third_party" / "components.json").read_text(encoding="utf-8"))
     for row in components:
         component, version, license_name = row["name"], row["version"], row["license"]
-        if component in ("Tracy", "doctest", "esbuild", "Node.js锛堜究鎼猴級", "TypeScript", "NVIDIA FLIP", "ShaderMake", "MathLib", "DirectX Shader Compiler", "Slang"):
+        if component in ("Tracy", "doctest", "esbuild", "Node.js（便携）", "TypeScript", "NVIDIA FLIP", "ShaderMake", "MathLib", "DirectX Shader Compiler", "Slang"):
             continue  # development tools: not part of a package
         lines += ["=" * 78, f"{component} {version}", f"License: {license_name}", ""]
         directory = LICENSE_DIRS.get(component)
@@ -209,13 +209,7 @@ def graphics_config(spec):
     return {"modes": modes, "default": default, "runtime": runtime}
 
 
-def record_runs(project, spec, stage, frames, probes=()):
-    """Runs the game from source with the Shipping executable: fills stage/rec/shadercache and stage/bakes.txt."""
-    exe = SHIPPING_BIN / "nova.exe"
-    rec = stage / "rec"
-    shutil.rmtree(rec, ignore_errors=True)
-    bakes = stage / "bakes.txt"
-    bakes.unlink(missing_ok=True)
+def recording_sets(spec):
     sets = [[]] + [list(s) for s in (spec.get("package", {}).get("record") or [])]
     config = graphics_config(spec)
     for mode in config["modes"]:
@@ -226,6 +220,16 @@ def record_runs(project, spec, stage, frames, probes=()):
         sets.append(["headless=1"] + list(golden.get("args", [])))
         for variant in (golden.get("variants") or {}).values():
             sets.append(["headless=1"] + list(golden.get("args", [])) + list(variant.get("args", [])))
+    return sets
+
+
+def record_runs(project, spec, stage, frames, probes=()):
+    """Record into a new, private generation. No previous cache or bake list is modified."""
+    exe = SHIPPING_BIN / "nova.exe"
+    rec = stage / "rec"
+    bakes = stage / "bakes.txt"
+    sets = recording_sets(spec)
+    config = graphics_config(spec)
     env = dict(os.environ, NOVA_RECORD_BAKES=str(bakes))
     stats = []
 
@@ -270,21 +274,98 @@ def record_runs(project, spec, stage, frames, probes=()):
     return rec / "shadercache", bakes, {"runs": stats, "pipelines": pipelines}
 
 
-def read_bakes(bakes_file, project):
-    """bakes.json (source|scale -> baked file relative to the project) and the baked files to pack."""
-    table, files = {}, {}
-    if bakes_file.exists():
-        for line in bakes_file.read_text(encoding="utf-8").splitlines():
-            if "\t" not in line:
-                continue
-            key, _, baked = line.partition("\t")
+def recording_inputs(project, spec, resources):
+    # Verification-only tests do not invalidate the recorded game. Project-authored recording inputs do.
+    paths = {**resources, '/shipping': SHIPPING_BIN / 'nova.exe', 'nova.json': project / 'nova.json'}
+    for args in recording_sets(spec):
+        for arg in args:
+            if arg.startswith('input='):
+                paths['/record/' + arg[6:]] = project / arg[6:]
+    for root, prefix in [(REPO / 'lib/shaders', '/engine/'), (project / 'shaders', 'shaders/')]:
+        for path in root.rglob('*'):
+            if path.is_file():
+                paths[prefix + path.relative_to(root).as_posix()] = path
+    return {key: file_digest(path) for key, path in paths.items()}
+
+
+def recorded_files(take, project):
+    # NSC2 prefixes each entry with the byte length of the portable image, excluding local source paths.
+    files = {}
+    cache = take / 'rec/shadercache'
+    for path in sorted(cache.iterdir()):
+        if path.name == 'pipelines.txt':
+            files['shadercache/pipelines.txt'] = path.read_bytes()
+        elif path.suffix == '.nsc':
+            data = path.read_bytes()
+            end = int.from_bytes(data[4:8], 'little')
+            if data[:4] != b'NSC2' or not 8 < end < len(data):
+                raise ValueError('invalid recorded shader: ' + str(path))
+            files['shadercache/' + path.name] = data[:end]
+    if not files:
+        raise ValueError('no recorded shader cache: ' + str(cache))
+    table = {}
+    bakes = take / 'bakes.txt'
+    if bakes.exists():
+        for line in bakes.read_text(encoding='utf-8').splitlines():
+            key, _, baked = line.partition('\t')
             path = Path(baked)
-            if not path.exists():
-                continue
-            rel = f"baked/{path.name}"  # not under .nova/: the packaged game maps that folder to the user's data directory
-            table[key] = rel
+            if (not key or not path.is_file() or path.resolve().parent != project / '.nova/cache'
+                    or path.suffix not in ('.nbake', '.nbtex')):
+                raise ValueError('invalid or missing recorded bake: ' + line)
+            rel = 'baked/' + path.name
+            if table.setdefault(key, rel) != rel:
+                raise ValueError('inconsistent recording for ' + key)
             files[rel] = path
-    return table, files
+    files['bakes.json'] = json.dumps(table, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+    return files, len(table)
+
+
+def require_matching(expected, actual):
+    if not isinstance(expected, dict):
+        raise ValueError('invalid recording manifest')
+    for key in sorted(expected.keys() | actual.keys()):
+        if expected.get(key) != actual.get(key):
+            raise ValueError('changed recording input or output: ' + key)
+
+
+def recording(opts, spec, stage, resources, probes):
+    # Commit exactly one pointer after all runs succeed. A failed or killed run cannot mix two generations.
+    project = opts['project']
+    pointer = stage / 'recording.json'
+    fresh = opts['record']
+    inputs = recording_inputs(project, spec, resources)
+    if fresh:
+        take = Path(tempfile.mkdtemp(dir=stage, prefix='take-'))
+        (take / '.recording').touch()
+        log('recording shaders and models ...')
+        _, _, stats = record_runs(project, spec, take, opts['frames'], probes)
+        require_matching(inputs, recording_inputs(project, spec, resources))
+    try:
+        if not fresh:
+            manifest = json.loads(pointer.read_bytes())
+            if not isinstance(manifest, dict) or not re.fullmatch(r'take-[a-z0-9_]+', str(manifest.get('take'))):
+                raise ValueError('invalid recording pointer')
+            take = stage / manifest['take']
+            stats = manifest['stats']
+            require_matching(manifest['inputs'], inputs)
+        reject_linked_path(take)
+        files, count = recorded_files(take, project)
+        outputs = {key: file_digest(value) if isinstance(value, Path) else hashlib.sha256(value).hexdigest()
+                   for key, value in files.items()}
+        if fresh:
+            write_report(pointer, dict(take=take.name, inputs=inputs, outputs=outputs, stats=stats))
+            # Only private recording scratch may be collected. Do not follow a relocated directory.
+            for old in stage.glob('take-*/.recording'):
+                if (old.parent != take and old.resolve() == old and old.parent.parent == stage.resolve()
+                        and re.fullmatch(r'take-[a-z0-9_]+', old.parent.name)):
+                    shutil.rmtree(old.parent, ignore_errors=True)
+        else:
+            require_matching(manifest['outputs'], outputs)
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        if fresh:
+            raise
+        raise ValueError(f'cannot reuse recording: {exc}; run without --no-record') from exc
+    return files, count, dict(stats, reused=not fresh, manifest=str(pointer), generation=take.name), {**inputs, **outputs}
 
 
 def reject_linked_path(path):
@@ -397,7 +478,10 @@ def package(opts, probes=()):
     excluded = (out, out.parent / f"{name}.symbols", out.parent / f"{name}.verify", out.parent / f"{name}.package.json", out.parent / f"{name}.package.json.tmp")
     # Verification inputs are development data even when outside tests/. Explicit package.include still owns the choice.
     private = tuple((project / item).resolve() for item in opts["replays"])
-    files = project_files(project, pkg.get("exclude", []), exclude=excluded + private)
+    excluded += (stage, *out.parent.glob('.nova-candidate-*'), *out.parent.glob('.nova-previous-*'))
+    resources = project_files(project, [], exclude=excluded + private)
+    files = {key: path for key, path in resources.items()
+             if not any(fnmatch.fnmatch(key, pattern) for pattern in pkg.get('exclude', []))}
     for pattern in pkg.get("include", []):
         for path in project.glob(pattern):
             if path.is_file() and not any(path == root or path.is_relative_to(root) for root in excluded):
@@ -405,28 +489,16 @@ def package(opts, probes=()):
     if opts.get("trial_delivery") and any(key.casefold().startswith(".nova/") for key in files):
         raise ValueError("--trial-delivery cannot ship private .nova history via package.include")
     files["main.js"] = stage / "main.js"
+    resources.update(files)
 
-    if opts["record"]:
-        log("recording the shaders and models the game uses ...")
-        cache_dir, bakes_file, record = record_runs(project, spec, stage, opts["frames"], probes)
-        report["recording"] = record
-        shutil.rmtree(stage / "shadercache", ignore_errors=True)
-        shutil.copytree(cache_dir, stage / "shadercache")
-    cache_dir = stage / "shadercache"
-    if not cache_dir.exists():
-        raise RuntimeError("no shader cache: run without --no-record at least once")
-    for path in sorted(cache_dir.iterdir()):
-        files[f"shadercache/{path.name}"] = path
-    bakes_table, baked_files = read_bakes(stage / "bakes.txt", project)
-    files.update(baked_files)
-    files["bakes.json"] = json.dumps(bakes_table, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    report["baked_models"] = len(bakes_table)
+    recorded, report['baked_models'], report['recording'], expected = recording(opts, spec, stage, resources, probes)
+    files.update(recorded)
 
     # Run the candidate before touching a previous build. A sibling directory permits same-volume renames.
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=".nova-candidate-") as temp:
         candidate = Path(temp) / "game"
-        assemble(candidate, project, name, spec, stage, files, report)
+        assemble(candidate, project, name, spec, stage, files, report, expected)
         symbols = out.parent / f"{name}.symbols" / f"{name}.pdb"
         symbols.parent.mkdir(exist_ok=True)
         reject_linked_path(symbols)
@@ -468,7 +540,7 @@ def publish_package(candidate, out, pdb, symbols, receipt, report):
         shutil.rmtree(backup)
 
 
-def assemble(out, project, name, spec, stage, files, report):
+def assemble(out, project, name, spec, stage, files, report, expected):
     pkg = spec.get("package", {})
     runtime = report["graphics"]["runtime"]
     (out / "data").mkdir(parents=True)
@@ -484,7 +556,7 @@ def assemble(out, project, name, spec, stage, files, report):
 
     log("writing game.pak ...")
     pak_path = out / "data" / "game.pak"
-    report["pak"] = write_pak(pak_path, files)
+    report["pak"] = write_pak(pak_path, files, expected=expected)
 
     # The V8 code cache needs a run of the packaged game; the archive is written a second time with it.
     cache_file = stage / "main.jscache"
@@ -492,10 +564,10 @@ def assemble(out, project, name, spec, stage, files, report):
     env = dict(os.environ, NOVA_CODE_CACHE_OUT=str(cache_file))
     rc, result, text, err = run_exe(exe, ["frames=30", "hot=0", "seed=1", f"run-dir={stage / 'run-cache'}"], env=env, cwd=out)
     if rc != 0 or not cache_file.is_file() or (result or {}).get('result') != 'ok':
-        cause = (result or {}).get("message") or (err or text)[-1200:] or "no code cache produced"
+        cause = "\n".join(filter(None, [(result or {}).get("message"), (err or text)[-1200:]])) or "no code cache produced"
         raise RuntimeError(f"the packaged game failed its first run (exit {rc}); candidate not published: {cause}")
     files["main.jscache"] = cache_file
-    report["pak"] = write_pak(pak_path, files)
+    report["pak"] = write_pak(pak_path, files, expected=expected)
 
     version = str(pkg.get("version", spec.get("version", "1.0.0")))
     icon_path = pkg.get("icon")
@@ -691,7 +763,6 @@ def main(args):
         binding = None
         if opts["trial_delivery"]:
             from .trial_playtest import delivery_inputs
-            from .cmd_trial import runtime_identity
             binding = delivery_inputs(opts["project"])
             if binding["replay_path"] not in opts["replays"]:
                 opts["replays"].append(binding["replay_path"])
@@ -721,13 +792,26 @@ def main(args):
         return summary("package", "soak-recorded" if completed else "soak-failed", 0 if completed else 2,
                        memory_acceptance="not-evaluated", **{k: v for k, v in result.items() if k != "segments"})
     try:
-        report, spec = package(opts, probes)
+        from .cmd_job import lease
+        lock = opts['project'] / '.nova/package-stage/writer.lock'
+        reject_linked_path(lock)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with lease(lock) as acquired:
+            if not acquired:
+                raise ValueError('another package writer is active: ' + str(lock))
+            return deliver(opts, probes, binding)
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         log(str(exc))
         message = str(exc)
         if len(message) > 1800:
             message = message[:600] + " ... " + message[-1200:]
         return summary("package", "error", EXIT_ERROR, message=message)
+
+
+def deliver(opts, probes, binding):
+    from .cmd_trial import runtime_identity
+    from .trial_playtest import delivery_inputs
+    report, spec = package(opts, probes)
     code = 0
     if opts["verify"]:
         try:

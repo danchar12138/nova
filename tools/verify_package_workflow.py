@@ -113,6 +113,14 @@ def verify(output):
             evidence = Path(a["verify"]["evidence_dir"])
             original = file_digest(evidence / "report.json")
             require(a["verification_status"] == "passed" and a["verify"]["stable_package_inputs"], "verified release status persisted")
+            override = project / 'shaders/nova/dfg.slang'
+            override.parent.mkdir(parents=True)
+            override.write_bytes((REPO / 'lib/shaders/nova/dfg.slang').read_bytes().replace(b'1024;', b'128;'))
+            before = file_digest(out / 'data/game.pak')
+            stale = run('reject changed shader with the same pipeline key', ['--no-record'], 1)
+            require('shaders/nova/dfg.slang' in stale['message'] and file_digest(out / 'data/game.pak') == before,
+                    'report the changed shader before touching the release')
+            override.unlink()
             bad = json.loads(json.dumps(plan))
             bad["checks"][0]["equals"] = False
             (project / "tests/bad.json").write_text(json.dumps(bad), encoding="utf8")
@@ -129,6 +137,10 @@ def verify(output):
                                                                "--verify-replay", "tests/release.json"], 0)
             require(len({r["verify"]["evidence_dir"] for r in [a, b, c]}) == 3, "each verification retains a separate directory")
             archive = read_pak(out / "data/game.pak")
+            require(not a['recording']['reused'] and c['recording']['reused']
+                    and a['recording']['generation'] == c['recording']['generation'], 'replay checks reuse the recorded game')
+            require(not any(str(REPO).encode() in value or project.as_posix().encode() in value for value in archive.values()),
+                    'no build paths in shader or script caches')
             keys = json.loads(archive["bakes.json"])
             require(len(keys) == 1 and next(iter(keys)).startswith("inputs/triangle.gltf|")
                     and next(iter(keys.values())) in archive, "project-relative baked triangle in rebuilt archive")

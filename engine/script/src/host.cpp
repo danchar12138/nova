@@ -518,7 +518,7 @@ bool runBundle(Host::Impl& impl) {
         log::error(err::SCRIPT_2, "script", "cannot read bundle {}", impl.bundlePath.string());
         return false;
     }
-    std::string name = scriptUrl(impl.bundlePath);
+    std::string name = pak::mounted() ? "nova-pak:///main.js" : scriptUrl(impl.bundlePath);
     v8::ScriptOrigin origin(fromUtf8(isolate, name), 0, 0, false, -1, v8::Local<v8::Value>(), false, false, true);
     // The V8 code cache of a packaged game: compiled once while packaging (NOVA_CODE_CACHE_OUT), consumed at start.
     v8::ScriptCompiler::CachedData* cachedData =

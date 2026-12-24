@@ -3,6 +3,7 @@
 Layout: 32-byte header ("NPK1", u32 version, u64 index offset, u64 index size, u32 entry count, u32 reserved), the entry data, the index.
 Index entry: u16 path length, path (UTF-8), u64 offset, u64 size, u64 stored size, u32 flags (bit 0: zlib stream), u32 CRC-32 of the raw data.
 """
+import hashlib
 import struct
 import zlib
 from pathlib import Path
@@ -27,7 +28,7 @@ def normalize(name):
     return "/".join(parts)
 
 
-def write_pak(path, files):
+def write_pak(path, files, *, expected=None):
     """Writes `files` (a dict archive name -> bytes or a Path to read) as an archive. Returns a dict with the counts."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -39,6 +40,8 @@ def write_pak(path, files):
         for name in sorted(files):
             source = files[name]
             raw = Path(source).read_bytes() if isinstance(source, (str, Path)) else bytes(source)
+            if expected is not None and name in expected and hashlib.sha256(raw).hexdigest() != expected[name]:
+                raise ValueError('package input changed after recording: ' + name)
             key = normalize(name)
             packed = zlib.compress(raw, 9) if raw and Path(key).suffix.lower() not in STORED_SUFFIXES else raw
             compressed = len(packed) < len(raw) * 0.95

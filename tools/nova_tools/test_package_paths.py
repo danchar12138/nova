@@ -89,6 +89,54 @@ class PackageDestinationTests(unittest.TestCase):
         for path in [candidate / 'game.exe', pdb, receipt]:
             self.assertEqual(path.read_bytes(), b'new')
 
+    def test_recording_generation_is_complete_or_unchanged(self):
+        opts = pkg.parse([str(self.project)])
+        stage = self.project / '.nova/package-stage'
+        stage.mkdir(parents=True)
+        baked = self.project / '.nova/cache/item.nbake'
+        baked.parent.mkdir()
+        baked.write_bytes(b'model')
+        runtime = self.root / 'bin'
+        runtime.mkdir()
+        (runtime / 'nova.exe').write_bytes(b'engine')
+        self.enterContext(patch.object(pkg, 'SHIPPING_BIN', runtime))
+        shader = self.project / 'shaders/main.slang'
+        shader.parent.mkdir()
+        shader.write_bytes(b'red')
+        resources = {'main.js': self.project / 'src/main.ts'}
+        spec = {'package': {'record': [['input=tests/input.json']]}}
+        event = self.project / 'tests/input.json'
+        event.parent.mkdir()
+        event.write_bytes(b'input')
+
+        def record(project, config, take, frames, probes):
+            cache = take / 'rec/shadercache'
+            cache.mkdir(parents=True)
+            (cache / 'x.nsc').write_bytes(b'NSC2' + (12).to_bytes(4, 'little') + b'DXILprivate')
+            (take / 'bakes.txt').write_text('asset|1\t' + str(baked), encoding='utf8')
+            return cache, None, {'runs': []}
+
+        def run(fresh):
+            return pkg.recording(dict(opts, record=fresh), spec, stage, resources, ())
+
+        with patch.object(pkg, 'record_runs', record):
+            files, count, info, _ = run(True)
+        self.assertEqual(files['shadercache/x.nsc'][-4:], b'DXIL')
+        self.assertEqual(count, 1)
+        with patch.object(pkg, 'record_runs', side_effect=RuntimeError('interrupted')), self.assertRaises(RuntimeError):
+            run(True)
+        self.assertEqual(run(False)[2]['generation'], info['generation'])
+        take = stage / info['generation']
+        for path in (shader, baked, take / 'rec/shadercache/x.nsc', resources['main.js'], runtime / 'nova.exe', event):
+            original = path.read_bytes()
+            path.write_bytes(original.replace(b'DXIL', b'EDIT') if path.suffix == '.nsc' else b'changed')
+            with self.assertRaisesRegex(ValueError, 'without --no-record'):
+                run(False)
+            path.write_bytes(original)
+        baked.unlink()
+        with self.assertRaisesRegex(ValueError, 'missing recorded bake'):
+            run(False)
+
     def test_runtime_and_sidecar_collisions_are_rejected(self):
         for out in [pkg.SHIPPING_BIN, self.root / "Game.symbols", self.root / "Game.verify", self.root / "Game.package.json"]:
             with self.subTest(out=out): self.reject(out)

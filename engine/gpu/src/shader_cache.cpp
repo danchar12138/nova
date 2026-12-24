@@ -11,9 +11,9 @@ namespace nova::gpu {
 
 namespace {
 
-constexpr char kMagic[4] = {'N', 'S', 'C', '1'};
+constexpr char kMagic[4] = {'N', 'S', 'C', '2'};
 // Bump when the serialized layout or the compiler options change.
-constexpr const char* kCacheVersion = "nova-shader-cache-2-dxil";
+constexpr const char* kCacheVersion = "nova-shader-cache-3-dxil";
 
 uint64_t fnv1a(const void* data, size_t size, uint64_t h = 1469598103934665603ull) {
     const auto* p = static_cast<const uint8_t*>(data);
@@ -113,6 +113,8 @@ std::optional<CompiledProgram> ShaderCache::load(const std::string& key, const s
     char magic[4];
     for (char& c : magic) c = static_cast<char>(r.get<uint8_t>());
     if (!r.ok || std::memcmp(magic, kMagic, 4) != 0) return std::nullopt;
+    // NSC2: the first u32 after the magic bounds the complete, independently readable release image.
+    const uint32_t portable = r.get<uint32_t>();
     if (r.str() != key) return std::nullopt;
     CompiledProgram program;
     const uint32_t entries = r.get<uint32_t>();
@@ -127,13 +129,19 @@ std::optional<CompiledProgram> ShaderCache::load(const std::string& key, const s
         program.entryPoints.push_back(std::move(e));
     }
     program.layoutJson = r.str();
+    if (!r.ok || static_cast<size_t>(r.p - blob.data()) != portable)
+        return std::nullopt;
+    if (archive_) {
+        if (r.p != r.end)
+            return std::nullopt;
+        return program;
+    }
     const uint32_t deps = r.get<uint32_t>();
-    if (!archive_ && deps == 0)
+    if (deps == 0)
         return std::nullopt;
     for (uint32_t i = 0; i < deps && r.ok; ++i) {
         const std::string path = r.str();
         const uint64_t hash = r.get<uint64_t>();
-        if (archive_) continue;  // a packaged game has no sources to compare with
         const std::filesystem::path dep(std::u8string(path.begin(), path.end()));
         // A project may have introduced an override since the cache was written. The old file can still exist
         // unchanged.
@@ -154,6 +162,7 @@ void ShaderCache::store(const std::string& key, const CompiledProgram& program,
     if (archive_ || dir_.empty()) return;
     Writer w;
     w.raw(kMagic, 4);
+    w.put<uint32_t>(0);
     w.str(key);
     w.put<uint32_t>(static_cast<uint32_t>(program.entryPoints.size()));
     for (const CompiledEntryPoint& e : program.entryPoints) {
@@ -164,6 +173,9 @@ void ShaderCache::store(const std::string& key, const CompiledProgram& program,
         w.raw(e.dxil.data(), e.dxil.size());
     }
     w.str(program.layoutJson);
+    const auto portable = static_cast<uint32_t>(w.bytes.size());
+    std::memcpy(w.bytes.data() + sizeof(kMagic), &portable, sizeof(portable));
+    // Only local readers need the private dependency paths and their hashes.
     w.put<uint32_t>(static_cast<uint32_t>(program.dependencies.size()));
     for (const auto& dep : program.dependencies) {
         const std::u8string u8 = dep.u8string();
