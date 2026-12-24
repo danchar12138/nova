@@ -14,10 +14,9 @@ from PIL import Image
 
 from . import cmd_brief, cmd_look, cmd_new, cmd_shots
 from .cmd_new import instantiate
-from .cmd_review import Review
+from . import cmd_review
 from .cmd_shots import UsageError, validate_plan
 from .task_brief import compile_task as compile_brief, validate_task as validate
-from .visual_review import brief_findings
 
 
 def invoke(module, *args):
@@ -156,14 +155,16 @@ class TaskBriefTests(unittest.TestCase):
             self.assertEqual(brief["references"], [{"id": "user-reference", "source": "project-owned-source", "status": "unverified"}])
             self.assertEqual(brief["evidence"], [])
 
-    def test_neutral_brief_has_no_mandatory_scene_layers_in_review(self):
+    def test_review_does_not_require_or_validate_trial_inputs(self):
         with tempfile.TemporaryDirectory(prefix="nova-review-") as temp:
             project = Path(temp)
-            save(project / "brief.json", compile_brief("an orchestra"))
-            review = Review()
-            result = brief_findings(project, review)
-            self.assertEqual(result, {"valid": True})
-            self.assertEqual(review.findings, [])
+            instantiate("blank", project)
+            before = invoke(cmd_review, project, "--no-run")
+            (project / "brief.json").write_text("not JSON", encoding="utf-8")
+            code, result, _ = invoke(cmd_review, project, "--no-run")
+            self.assertEqual(code, 0, result)
+            self.assertEqual(result["findings"], before[1]["findings"])
+            self.assertNotIn("brief", result["metrics"])
 
     def test_look_accepts_no_palette_for_open_brief(self):
         with tempfile.TemporaryDirectory(prefix="nova-measure-") as temp:

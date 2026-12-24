@@ -235,6 +235,9 @@ Result<void> Recorder::save(const std::filesystem::path& file, bool hasSeed, uin
     std::ofstream out(file, std::ios::binary);
     if (!out) return makeError(err::IO_1, "cannot write " + file.string());
     out << doc.dump(2) << "\n";
+    out.close();
+    if (!out)
+        return makeError(err::IO_1, "cannot finish writing " + file.string());
     return {};
 }
 

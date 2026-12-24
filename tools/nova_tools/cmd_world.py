@@ -5,11 +5,7 @@ from pathlib import Path
 from .common import EXIT_ERROR, EXIT_USAGE, log, summary
 
 
-def main(args):
-    from .world_bake import bake, statistics, write_world
-    import numpy as np
-    from PIL import Image
-
+def command_parser():
     parser = argparse.ArgumentParser(prog="nova world")
     sub = parser.add_subparsers(dest="verb", required=True)
     for verb in ("stats", "bake"):
@@ -21,6 +17,15 @@ def main(args):
             command.add_argument("--steps", type=int, default=4)
             command.add_argument("--road", type=Path, help="2-D .npy road mask (0..1)")
             command.add_argument("--building", type=Path, help="2-D .npy building mask (0..1)")
+    return parser
+
+
+def main(args):
+    from .world_bake import bake, statistics, write_world
+    import numpy as np
+    from PIL import Image
+
+    parser = command_parser()
     try:
         opts = parser.parse_args(args.rest)
     except SystemExit as exc:

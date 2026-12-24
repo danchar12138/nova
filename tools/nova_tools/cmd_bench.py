@@ -20,7 +20,7 @@ EXIT_BENCH = 3
 
 def main(args):
     rest = list(args.rest)
-    if not rest or "=" in rest[0]:
+    if not rest or ("=" in rest[0] and not Path(rest[0]).is_dir()):
         log("usage: nova bench <project> [runs=3] [frames=300] [key=value ...]")
         return summary("bench", "usage-error", EXIT_USAGE)
     project = Path(rest.pop(0)).resolve()
@@ -36,6 +36,8 @@ def main(args):
             else:
                 frames = value
         elif a.startswith("windowed="):
+            if a.split("=", 1)[1] not in ("0", "false", "off", "1", "true", "on"):
+                return summary("bench", "usage-error", EXIT_USAGE, message="windowed needs 0 or 1")
             windowed = a.split("=", 1)[1] not in ("0", "false", "off")
         else:
             passthrough.append(a)

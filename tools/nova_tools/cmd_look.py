@@ -96,8 +96,8 @@ def markdown(report):
     return "\n".join(lines)
 
 
-def main(args):
-    p = Parser(prog="nova look", description=__doc__)
+def command_parser():
+    p = Parser(prog="nova look", description=__doc__, allow_abbrev=False)
     p.add_argument("input", type=Path, help="an SDR image or a nova shots capture manifest")
     p.add_argument("--ref", type=Path, help="SDR reference photo; only compare shared statistics")
     p.add_argument("--out", type=Path, help="write full JSON report here (otherwise included in stdout summary)")
@@ -108,6 +108,11 @@ def main(args):
     p.add_argument("--strict", action="store_true", help="exit 3 when a selected calibrated metric is outside its interval or unavailable")
     p.add_argument("--frames", type=Path, help="nova record directory (consecutive frame-NNNN.png, one shot only)")
     p.add_argument("--fps", type=float, default=60, help="actual cadence of the sequence in frames per second")
+    return p
+
+
+def main(args):
+    p = command_parser()
     try:
         opts = p.parse_args(args.rest)
         if opts.strict and not opts.cohort:

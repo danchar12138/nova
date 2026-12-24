@@ -11,8 +11,8 @@ from pathlib import Path
 
 from .assessment import run_coverage
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
-from .engine_run import EngineStartError, RunningEngine, exe_path, run_engine
-from .visual_review import brief_findings, shot_findings
+from .engine_run import EngineStartError, RunningEngine, default_seed, exe_path, run_engine
+from .visual_review import shot_findings
 
 EXIT_REVIEW = 3
 SEVERITY_ORDER = {"error": 0, "warn": 1, "info": 2}
@@ -177,7 +177,7 @@ def dynamic_review(project, review, config, frames, passthrough):
     frames = frames or 120
     log(f"review: running {project.name} headless for {frames} frames (ctl open) ...")
     try:
-        engine = RunningEngine(project, ["headless=1", "hot=0", "seed=1", *passthrough])
+        engine = RunningEngine(project, ["headless=1", "hot=0", *default_seed(passthrough), *passthrough])
     except EngineStartError as exc:
         return failed_run(review, exc.code, exc.result)
     except Exception as exc:
@@ -244,7 +244,7 @@ def analyse(project, review, config, result, state, samples, extra, frames):
     if logs:
         review.add("NR-V012", "warn" if all(l[0] == "warn" for l in logs) else "error", f"{len(logs)} distinct warning/error message(s) in the log",
                    "inspect the original engine diagnostics and their codes",
-                   "run `nova docs NV-...` with the logged code", "engine/core/include/nova/core/error_codes.def", where=[f"{c or lvl}: {m} (x{n})" for lvl, c, m, n in logs[:8]])
+                   "run `nova api NV-...` with the logged code", "engine/core/include/nova/core/error_codes.def", where=[f"{c or lvl}: {m} (x{n})" for lvl, c, m, n in logs[:8]])
 
     # Frame time and the dominant pass.
     if budget is not None and (gpu50 > budget or gpu95 > budget):
@@ -269,7 +269,7 @@ def main(args):
     strict = "--strict" in rest
     no_run = "--no-run" in rest
     rest = [a for a in rest if a not in ("--strict", "--no-run")]
-    if not rest or "=" in rest[0] or rest[0].startswith("-"):
+    if not rest or ("=" in rest[0] and not Path(rest[0]).is_dir()) or rest[0].startswith("-"):
         log("usage: nova review <project> [frames=120] [--strict] [--no-run] [key=value ...]")
         return summary("review", "usage-error", EXIT_USAGE)
     project = Path(rest.pop(0)).resolve()
@@ -309,7 +309,6 @@ def main(args):
     t0 = time.time()
     review = Review()
     static_scan(project, review, config)
-    review.metrics["brief"] = brief_findings(project, review)
     if shots:
         try:
             shot_findings(project, shots, review, cohort)

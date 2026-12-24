@@ -1,4 +1,6 @@
 """Exercise the actual incremental Clang workflow outside the working checkout."""
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import shutil
 import tempfile
@@ -16,8 +18,9 @@ class EngineeringTests(unittest.TestCase):
         parser = cli.build_parser()
         self.assertEqual(parser.parse_args(['accept']).phase, 'engineering')
         for phase in ['P7', 'V9']:
-            with self.assertRaises(SystemExit):
-                parser.parse_args(['accept', phase])
+            with redirect_stdout(StringIO()) as out:
+                self.assertEqual(cli.main(['accept', phase]), 5)
+            self.assertEqual(json.loads(out.getvalue())['result'], 'usage-error')
 
     def test_empty_or_skipped_is_not_green(self):
         for result in [{'passed': 0, 'failed': 0, 'skipped': 0}, {'passed': 2, 'failed': 0, 'skipped': 1}]:

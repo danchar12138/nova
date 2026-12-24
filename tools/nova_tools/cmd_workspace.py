@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 
-from .cli import PASSTHROUGH
+from .cli import PASSTHROUGH, SUBTOOLS
 from .cmd_check import node_exe, tsc_js
 from .cmd_new import instantiate
 from .common import EXIT_ERROR, REPO, summary
@@ -20,7 +20,7 @@ project_inputs record_audio task_brief trial_audit trial_pair trial_playtest ts_
 
 
 def tool_files():
-    modules = [*SUPPORT, "cmd_check", "cmd_doctor", *("cmd_" + name for name in PASSTHROUGH)]
+    modules = [*SUPPORT, "cmd_docs", "cmd_cook", "cmd_doctor", *("cmd_" + name for name in (*PASSTHROUGH, *SUBTOOLS.values()))]
     return [Path(f"tools/nova_tools/{m}.py") for m in modules] + [Path("tools/nova_tools/ts_exports.cjs"),
         Path("tools/nova_tools/api_lookup.cjs"), Path("tools/nova_tools/check_project.cjs"), Path("tools/nova.py")]
 
@@ -51,7 +51,7 @@ def runtime_files(config):
 
 def sources():
     for name in ("VERSION", "nova.cmd", "types/nova-native.d.ts",
-                 "third_party/components.json", "engine/core/include/nova/core/error_codes.def", "lib/tsconfig.base.json",
+                 "third_party/components.json", "engine/core/include/nova/core/error_codes.def", "engine/app/src/run_options.def", "lib/tsconfig.base.json",
                  "ENGINE-GUIDE.md", *tool_files()):
         yield REPO / name
     # Ignore untracked local experiments and build caches, even under the public source tree.
@@ -108,10 +108,24 @@ def copy_input(path, tools):
     return dest.stat().st_size, 0
 
 
+def check_runtime(root, version):
+    for config in ("dev", "shipping"):
+        exe = root / "build" / config / "bin/nova.exe"
+        try:
+            data = json.loads(subprocess.check_output([str(exe), "version"], cwd=root, timeout=30))
+            if data.get("version") == version and data.get("config") == config:
+                continue
+            reason = f"found {data.get('config')} {data.get('version')}"
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            reason = str(exc)
+        raise ValueError(f"expected {config} {version}, {reason}; run nova build --config {config}")
+
+
 def prepare(target, name):
     target = destination(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     version = source_version()
+    check_runtime(REPO, version)
     total = shared = 0
     # Publish only after validating both copies. The generated project points to its final location.
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".nova-work-") as tmp:
@@ -121,16 +135,13 @@ def prepare(target, name):
             copied, linked = copy_input(path, tools)
             total += copied
             shared += linked
-        for config in ("dev", "shipping"):
-            exe = tools / "build" / config / "bin/nova.exe"
-            data = json.loads(subprocess.check_output([str(exe), "version"], cwd=tools, timeout=30))
-            if data.get("version") != version or data.get("config") != config:
-                raise ValueError(f"rebuild {config} for version {version}")
+        check_runtime(tools, version)
         info = dict(version=version, local_use_only=True, filesystem_isolation=False, copied_bytes=total, shared_bytes=shared)
         (tools / "local-tools.json").write_text(json.dumps(info), encoding="utf-8", newline="\n")
         instantiate("blank", stage / "project", name, engine=Path("../runtime"))
         stage.rename(target)
-    return {**info, "project": str(target / "project"), "launcher": str(target / "runtime/nova.cmd")}
+    return {**info, "project": str(target / "project"), "launcher": str(target / "runtime/nova.cmd"),
+            "guide": str(target / "project/ENGINE-GUIDE.md"), "discover": ["--help", "--json"]}
 
 
 def main(args):

@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -55,7 +56,7 @@ class AssessmentTests(unittest.TestCase):
 
     def test_command_help_never_launches_or_packages_a_project(self):
         for command in cli.PASSTHROUGH:
-            for arguments in ([command, "--help"], [command, "project", "--help"]):
+            for arguments in ([command, "-h"], [command, "--help"], [command, "project", "-h"], [command, "project", "--help"]):
                 with self.subTest(arguments=arguments), contextlib.redirect_stdout(io.StringIO()) as out:
                     with patch("importlib.import_module", side_effect=AssertionError("help must not execute a command")):
                         with self.assertRaises(SystemExit) as stopped:
@@ -63,6 +64,43 @@ class AssessmentTests(unittest.TestCase):
                     self.assertEqual(stopped.exception.code, 0)
                     self.assertIn("technical and engineering diagnostics", " ".join(out.getvalue().split()))
                     self.assertIn("working model", " ".join(out.getvalue().split()))
+
+    def test_runtime_contract_matches_native_parser_and_cli(self):
+        source = (cli.REPO / "engine/app/src/options.cpp").read_text(encoding="utf-8")
+        native = set(re.findall(r'key == "([\w-]+)"', source))
+        self.assertEqual(set(cli.runtime_options("run")), native)
+        self.assertEqual(cli.normalize("run", ["--frames", "4", "--autoshot=2", "res=64x64"]),
+                         ["frames=4", "autoshot=2", "res=64x64"])
+        for args in (["--frames"], ["frames=4", "--frames=3"], ["--width", "8"], ["--bad=1"]):
+            with self.assertRaises(ValueError):
+                cli.normalize("run", args)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main(["record", "--help", "--json"]), 0)
+        options = json.loads(output.getvalue())["options"]
+        self.assertIn("audio", options)
+        self.assertNotIn("autoshot", options)
+
+    def test_implicit_project_and_background_command_share_one_route(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp) / "a=b"
+            instantiate("blank", project)
+            with patch.object(Path, "cwd", return_value=project), patch("nova_tools.cmd_job.main", return_value=0) as job:
+                for prefix in ([], [str(project)]):
+                    self.assertEqual(cli.main(["record", *prefix, "--frames", "3", "--async"]), 0)
+                    root, key, *args = job.call_args.args[0].rest
+                    self.assertEqual(root, str(project))
+                    self.assertRegex(key, "^[0-9a-f]{12}$")
+                    self.assertEqual(args, ["record", "frames=3"])
+            self.assertFalse((project / ".nova").exists())
+
+    def test_error_lookups_do_not_diagnose_bad_parameters_as_gpu_failures(self):
+        for spelling in ("docs", "api"):
+            for code, expected in (("0001", "input"), ("0006", "GPU")):
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(cli.main([spelling, "NV-RENDER-" + code]), 0)
+                report = json.loads(output.getvalue())
+                self.assertEqual(report["nova"], "api")
+                self.assertIn(expected, report["message"])
 
     def test_new_workspace_is_only_the_executable_starter(self):
         with tempfile.TemporaryDirectory() as temporary:

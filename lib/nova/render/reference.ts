@@ -260,7 +260,7 @@ export class ReferenceTracer {
     render(accel: SceneAccel, key: number, inputs: ReferenceInputs, output: GpuTexture, size: [number, number], frameIndex: number, detailDefines: string[] = []): void {
         this.validateSettings();
         if (!ReferenceTracer.supported) {
-            throw new NovaError("NV-RENDER-0001", "renderer.mode = \"reference\" needs a GPU with DXR 1.1 ray queries; this one has none (use mode=raster)");
+            throw new NovaError("NV-RENDER-0006", "renderer.mode = \"reference\" needs a GPU with DXR 1.1 ray queries; this one has none (use mode=raster)");
         }
         const motion = this.cameraMotion ? packReferenceCameraMotion(this.cameraMotion) : null;
         if (motion && inputs.projection === "orthographic") throw new NovaError("NV-RENDER-0001", "reference cameraMotion currently requires a perspective projection");

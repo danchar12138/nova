@@ -576,10 +576,10 @@ export class Renderer {
         if (options.controls !== undefined && typeof options.controls !== "boolean") throw new NovaError("NV-RENDER-0001", "Renderer.controls must be boolean");
         if (renderConfig.mode === "reference") {
             if (ReferenceTracer.supported) this.modeName = "reference";
-            else throw new NovaError("NV-RENDER-0001", "mode=reference needs a GPU with DXR 1.1 ray queries; rendering will not fall back to raster mode (run `nova doctor`)");
+            else throw new NovaError("NV-RENDER-0006", "mode=reference needs a GPU with DXR 1.1 ray queries; rendering will not fall back to raster mode (run `nova doctor`)");
         } else if (renderConfig.mode === "hybrid" || renderConfig.mode === "pt") {
             if (SceneAccel.supported) this.modeName = renderConfig.mode;
-            else throw new NovaError("NV-RENDER-0001", `mode=${renderConfig.mode} needs a GPU with DXR 1.1 ray queries; rendering will not fall back to raster mode (run nova doctor)`);
+            else throw new NovaError("NV-RENDER-0006", `mode=${renderConfig.mode} needs a GPU with DXR 1.1 ray queries; rendering will not fall back to raster mode (run nova doctor)`);
         }
         this.outputWidth = options.width === undefined ? display.width : options.width;
         this.outputHeight = options.height === undefined ? display.height : options.height;
@@ -976,10 +976,10 @@ export class Renderer {
         }
         if (value === this.modeName) return;
         if ((value === "hybrid" || value === "pt") && !SceneAccel.supported) {
-            throw new NovaError("NV-RENDER-0001", `renderer.mode = "${value}" needs a GPU with DXR 1.1 ray queries; this one has none (run nova doctor)`);
+            throw new NovaError("NV-RENDER-0006", `renderer.mode = "${value}" needs a GPU with DXR 1.1 ray queries; this one has none (run nova doctor)`);
         }
         if (value === "reference" && !ReferenceTracer.supported) {
-            throw new NovaError("NV-RENDER-0001", "renderer.mode = \"reference\" needs a GPU with DXR 1.1 ray queries; this one has none (run `nova doctor`)");
+            throw new NovaError("NV-RENDER-0006", "renderer.mode = \"reference\" needs a GPU with DXR 1.1 ray queries; this one has none (run `nova doctor`)");
         }
         if (value !== "raster" && value !== "hybrid" && value !== "pt" && value !== "reference") {
             throw new NovaError("NV-RENDER-0001", `unknown renderer mode: ${value}`);
@@ -1151,8 +1151,11 @@ export class Renderer {
         this.stopParams?.();
         this.stopParams = null;
         this.lastDrawables = [];
-        const host = globalThis as { __novaRenderer?: Renderer; __novaPresented?: Renderer };
-        if (host.__novaPresented === this) delete host.__novaPresented;
+        const host = globalThis as { __novaRenderer?: Renderer; __novaPresented?: Renderer; __novaGraphics?: unknown };
+        if (host.__novaPresented === this) {
+            delete host.__novaPresented;
+            delete host.__novaGraphics;
+        }
         if (host.__novaRenderer === this) delete host.__novaRenderer;
         this.setAnimationLoop(null);
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();

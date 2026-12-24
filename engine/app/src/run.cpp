@@ -448,36 +448,49 @@ int runProject(const std::vector<std::string>& args) {
     const bool ctlReadOnly = false;
 #endif
 
-    struct ShotCallback { std::function<void(bool, const std::vector<std::filesystem::path>&)> done; };
+    struct ShotCallback {
+        std::function<void(const std::string&, const std::vector<std::filesystem::path>&)> done;
+    };
+    struct ShotResult {
+        uint64_t tag;
+        std::vector<std::filesystem::path> files;
+        std::string error;
+    };
+    std::string outputError;
+    bool autoshotWritten = false;
     std::unordered_map<uint64_t, ShotCallback> shotCallbacks;
     uint64_t nextShotTag = 1;
-    std::vector<std::pair<uint64_t, std::vector<std::filesystem::path>>> completedShots;  // render thread -> game thread
+    std::vector<ShotResult> completedShots;  // render thread -> game thread
 
     struct StepWait { uint64_t target; ctl::Request req; };
     std::vector<StepWait> stepWaits;
 
     // One contact-sheet capture: `shots=` on the command line or `capture` over ctl.
     struct CaptureJob {
-        std::vector<std::pair<uint64_t, std::string>> frames;  // simulation frame to capture, label
-        size_t next = 0;
+        uint64_t start = 0, every = 0, count = 0, next = 0;
         size_t outstanding = 0;
         std::vector<ContactCell> cells;
         std::filesystem::path sheet;
         std::optional<ctl::Request> req;
         bool done = false;
+        bool written = false;
+        std::string error;
     };
     std::vector<std::unique_ptr<CaptureJob>> captures;
-    auto addCapture = [&](uint64_t start, uint64_t end, uint64_t every, const std::filesystem::path& sheet,
+    auto addCapture = [&](uint64_t start, uint64_t count, uint64_t every, const std::filesystem::path& sheet,
                           std::optional<ctl::Request> req) {
         auto job = std::make_unique<CaptureJob>();
-        for (uint64_t f = start; f <= end; f += every) job->frames.emplace_back(std::max<uint64_t>(f, 1), std::format("F{}", f));
+        job->start = start;
+        job->count = count;
+        job->every = every;
         job->sheet = sheet;
         job->req = std::move(req);
         captures.push_back(std::move(job));
     };
     if (options.hasShots) {
         const auto dir = options.shotsDir.empty() ? options.novaDir() / "shots" : options.shotsDir;
-        addCapture(options.shotsStart, options.shotsEnd, options.shotsEvery, dir / "contact.png", std::nullopt);
+        addCapture(options.shotsStart, 1 + (options.shotsEnd - options.shotsStart) / options.shotsEvery,
+                   options.shotsEvery, dir / "contact.png", std::nullopt);
     }
 
     struct TimeState {
@@ -488,6 +501,7 @@ int runProject(const std::vector<std::string>& args) {
 
     std::vector<platform::InputEvent> injectedInput;
     input::Recorder recorder;
+    bool interactiveReplay = false;
     input::Replay* activeReplay = replayLoaded ? &replay : nullptr;
     size_t replayEventIndex = 0, replayCheckIndex = 0;
     uint64_t replayBase = 0;
@@ -496,6 +510,9 @@ int runProject(const std::vector<std::string>& args) {
     size_t livePaused = 0, liveSuppressed = 0;
     auto inputReport = [&]() -> nlohmann::json {
         return {{"stage", "script-frame-returned"},
+                {"replay_active", activeReplay != nullptr},
+                {"replay_last_frame",
+                 activeReplay ? nlohmann::json(replayBase + activeReplay->lastFrame()) : nlohmann::json(nullptr)},
                 {"startup_seed",
                  {{"source", seedSource}, {"value", deterministic ? nlohmann::json(seed) : nlohmann::json(nullptr)}}},
                 {"replay", {{"queued", replayEventsQueued}, {"frame_ack", replayFrameAck}}},
@@ -582,6 +599,7 @@ int runProject(const std::vector<std::string>& args) {
             }
             auto r = renderer->render(packet, &stats, &frameShots);
             upscaling->checkPresentedFrame();
+            std::string shotError;
             if (!r) {
                 std::filesystem::path report;
                 if (r.error().code == &err::GPU_3 || device->checkDeviceRemoved(&report)) {
@@ -589,14 +607,18 @@ int runProject(const std::vector<std::string>& args) {
                     fatal(err::GPU_3, "gpu", std::format("the GPU device was removed during frame {}; DRED report: {}",
                                                          packet.frame, report.string()));
                 }
-                fatal(*r.error().code, "gpu", r.error().message);
+                if (!packet.screenshot || r.error().code != &err::IO_1)
+                    fatal(*r.error().code, "gpu", r.error().message);
+                shotError = r.error().message;
+                log::error(err::IO_1, "app", "{}", shotError);
             }
             std::lock_guard lock(statsMutex);
-            if (packet.hold) {
-                if (stats.shotTag != 0) completedShots.emplace_back(stats.shotTag, frameShots);
+            if (packet.screenshot) {
+                completedShots.push_back({packet.shotTag, frameShots, shotError});
                 shots.insert(shots.end(), frameShots.begin(), frameShots.end());
-                continue;
             }
+            if (packet.hold)
+                continue;
             ++framesRendered;
             lastActivity = std::move(stats.activity);
             for (const auto& native : lastActivity.native) {
@@ -697,12 +719,10 @@ int runProject(const std::vector<std::string>& args) {
                 if (framesRendered > kWarmupFrames) gpuMs.push_back(stats.gpuMs);
                 lastGpuMs = stats.gpuMs;
             }
-            if (stats.shotTag != 0) completedShots.emplace_back(stats.shotTag, frameShots);
-            shots.insert(shots.end(), frameShots.begin(), frameShots.end());
         }
     });
 
-    uint64_t lastFrame = options.autoshot ? options.autoshot : options.frames;
+    uint64_t lastFrame = options.frames ? options.frames : options.autoshot;
     if (lastFrame == 0 && activeReplay) lastFrame = std::max<uint64_t>(1, activeReplay->lastFrame());
     if (lastFrame == 0 && options.hasShots) lastFrame = std::max<uint64_t>(1, options.shotsEnd);
     uint64_t simFrame = 0;
@@ -1019,26 +1039,36 @@ int runProject(const std::vector<std::string>& args) {
             if (base.extension() == ".png") base.replace_extension();
             if (base.is_relative()) base = std::filesystem::absolute(options.project / base, ec).lexically_normal();
             auto holder = std::make_shared<ctl::Request>(std::move(req));
-            pendingShots.push_back({base, {[holder](bool ok, const std::vector<std::filesystem::path>& files) {
-                if (!ok || files.empty()) {
-                    holder->fail(-32000, "the engine exited before the screenshot was taken", err::CTL_1.str());
-                    return;
-                }
-                nlohmann::json out = {{"path", files[0].string()}};
-                if (files.size() > 1) out[files[1].extension() == ".exr" ? "exr" : "hdr"] = files[1].string();
-                holder->respond(out.dump());
-            }}});
+            pendingShots.push_back(
+                {base, {[holder](const std::string& error, const std::vector<std::filesystem::path>& files) {
+                     if (!error.empty()) {
+                         holder->fail(-32000, error, err::IO_1.str());
+                         return;
+                     }
+                     if (files.empty()) {
+                         holder->fail(-32000, "the engine exited before the screenshot was taken", err::CTL_1.str());
+                         return;
+                     }
+                     nlohmann::json out = {{"path", files[0].string()}};
+                     if (files.size() > 1)
+                         out[files[1].extension() == ".exr" ? "exr" : "hdr"] = files[1].string();
+                     holder->respond(out.dump());
+                 }}});
         } else if (m == "capture") {
-            uint64_t frames = params.value("frames", 0), every = params.value("every", 1);
-            if (frames == 0 || every == 0) return bad("capture needs {\"frames\": N >= 1, \"every\": M >= 1}");
+            if (!params.contains("frames") || !params["frames"].is_number_unsigned() ||
+                (params.contains("every") && !params["every"].is_number_unsigned()))
+                return bad("capture requires positive integer frames and every");
+            const auto frames = params["frames"].get<uint64_t>();
+            const uint64_t every = params.value("every", uint64_t{1});
+            if (frames == 0 || every == 0 || frames - 1 > (UINT64_MAX - simFrame - 1) / every)
+                return bad("capture needs positive frames and every within the simulation frame range");
+            if (timeState.paused && timeState.stepRemaining == 0)
+                return bad("capture needs advancing frames; resume or use screenshot while paused");
             std::filesystem::path sheet = params.contains("path") && params["path"].is_string()
                                               ? std::filesystem::path(params["path"].get<std::string>())
                                               : options.novaDir() / "shots" / std::format("contact-{:04d}.png", nextShotTag);
             if (sheet.is_relative()) sheet = std::filesystem::absolute(options.project / sheet, ec).lexically_normal();
-            addCapture(simFrame + 1, simFrame + 1 + frames, every, sheet, std::move(req));
-            // Labels count from the start of the capture.
-            auto& frameList = captures.back()->frames;
-            for (size_t i = 0; i < frameList.size(); ++i) frameList[i].second = std::format("F{}", i * every);
+            addCapture(simFrame + 1, frames, every, sheet, std::move(req));
         } else if (m == "input.send") {
             auto events = input::parseEvents(params.contains("events") ? params["events"].dump() : "null");
             if (!events) return bad(events.error().message);
@@ -1051,8 +1081,10 @@ int runProject(const std::vector<std::string>& args) {
             if (file.is_relative()) file = std::filesystem::absolute(options.project / file, ec);
             auto loaded = loadReplayAny(file);
             if (!loaded) return bad(loaded.error().message);
+            if (activeReplay)
+                return bad("a replay is already active; see perf.get input.replay_last_frame");
+            interactiveReplay = true;
             replay = loaded.takeValue();
-            replayLoaded = true;
             activeReplay = &replay;
             replayEventIndex = replayCheckIndex = 0;
             replayBase = simFrame;
@@ -1123,15 +1155,27 @@ int runProject(const std::vector<std::string>& args) {
     };
 
     auto finishContactSheet = [&](CaptureJob& job) {
+        auto fail = [&](const std::string& reason) {
+            if (job.req)
+                job.req->fail(-32000, reason, err::IO_1.str());
+            else
+                outputError = reason;
+        };
+        if (!job.error.empty())
+            return fail(job.error);
+        if (job.cells.size() != job.count)
+            return fail(
+                std::format("{}: captured {} of {} requested frames", job.sheet.string(), job.cells.size(), job.count));
         const uint32_t n = static_cast<uint32_t>(job.cells.size());
         uint32_t columns = 1;
         while (columns * columns < n) ++columns;
         auto written = writeContactSheet(job.sheet, job.cells, columns, std::clamp(1920u / columns, 96u, 480u));
         if (!written) {
             log::error(*written.error().code, "app", "contact sheet failed: {}", written.error().message);
-            if (job.req) job.req->fail(-32000, written.error().message, err::CTL_1.str());
+            fail(job.sheet.string() + ": " + written.error().message);
             return;
         }
+        job.written = true;
         log::info("app", "contact sheet written: {} ({} frames)", job.sheet.string(), n);
         if (job.req) {
             nlohmann::json cells = nlohmann::json::array();
@@ -1171,17 +1215,17 @@ int runProject(const std::vector<std::string>& args) {
             if (scriptHost->quitRequested()) quitRequested = true;   // the game called quit()
         }
         if (quitRequested || upscaling->failure()) break;
-        std::vector<std::pair<uint64_t, std::vector<std::filesystem::path>>> finishedShots;
+        std::vector<ShotResult> finishedShots;
         {
             std::lock_guard lock(statsMutex);
             finishedShots.swap(completedShots);
         }
-        for (auto& [tag, files] : finishedShots) {
+        for (auto& [tag, files, error] : finishedShots) {
             auto it = shotCallbacks.find(tag);
             if (it == shotCallbacks.end()) continue;
             auto cb = std::move(it->second);
             shotCallbacks.erase(it);
-            cb.done(true, files);
+            cb.done(error, files);
         }
 
         FramePacket packet;
@@ -1211,7 +1255,12 @@ int runProject(const std::vector<std::string>& args) {
             const bool scriptHeld = scriptHost && scriptHost->simHeld();
             if (options.autoshot != 0 && !autoshotTaken && simFrame >= options.autoshot && !scriptHeld) {
                 autoshotTaken = true;
-                requestShot(packet, options.novaDir() / "shots" / std::format("f{:04d}", simFrame), {[&](bool, const std::vector<std::filesystem::path>&) {}});
+                requestShot(packet, options.novaDir() / "shots" / std::format("f{:04d}", simFrame),
+                            {[&](const std::string& error, const auto& files) {
+                                autoshotWritten = error.empty() && !files.empty();
+                                if (!error.empty())
+                                    outputError = error;
+                            }});
             }
             if (scriptHost) {
                 // Input of this frame: replayed events, events injected over ctl, and (when not replaying) live events.
@@ -1294,10 +1343,23 @@ int runProject(const std::vector<std::string>& args) {
                     checkResults.push_back(std::move(result));
                 }
             }
+            if (interactiveReplay && activeReplay && simFrame >= replayBase + activeReplay->lastFrame()) {
+                activeReplay = nullptr;
+                interactiveReplay = false;
+            }
             for (auto& job : captures) {
-                if (job->done || job->next >= job->frames.size() || simFrame < job->frames[job->next].first) continue;
-                if (packet.screenshot) continue;  // one screenshot per packet; the capture catches up on the next frame
-                auto [frameNo, label] = job->frames[job->next++];
+                if (job->done || job->next >= job->count)
+                    continue;
+                const auto frameNo = job->start + job->next * job->every;
+                if (simFrame < frameNo)
+                    continue;
+                if (packet.screenshot || simFrame != frameNo) {
+                    job->error = std::format("capture frame {} unavailable; avoid overlapping screenshots", frameNo);
+                    job->next = job->count;
+                    continue;
+                }
+                ++job->next;
+                const auto label = std::format("F{}", frameNo);
                 if (!job->req) {
                     packet.requestedCaptureFrame = frameNo;
                     packet.capturedSimFrame = simFrame;
@@ -1305,10 +1367,14 @@ int runProject(const std::vector<std::string>& args) {
                 ++job->outstanding;
                 CaptureJob* jp = job.get();
                 std::filesystem::path base = job->sheet.parent_path() / (job->sheet.stem().string() + std::format("-{:04d}", job->next));
-                requestShot(packet, base, {[jp, label](bool ok, const std::vector<std::filesystem::path>& files) {
-                    --jp->outstanding;
-                    if (ok && !files.empty()) jp->cells.push_back({files[0], label});
-                }});
+                requestShot(packet, base,
+                            {[jp, label](const std::string& error, const std::vector<std::filesystem::path>& files) {
+                                --jp->outstanding;
+                                if (!error.empty() && jp->error.empty())
+                                    jp->error = error;
+                                if (error.empty() && !files.empty())
+                                    jp->cells.push_back({files[0], label});
+                            }});
             }
         } else {
             packet.hold = true;
@@ -1332,7 +1398,8 @@ int runProject(const std::vector<std::string>& args) {
         }
         // Contact sheets are finished when every requested frame has been captured and written.
         for (auto& job : captures) {
-            if (job->done || job->next < job->frames.size() || job->outstanding != 0) continue;
+            if (job->done || job->next < job->count || job->outstanding != 0)
+                continue;
             job->done = true;
             finishContactSheet(*job);
         }
@@ -1365,22 +1432,22 @@ int runProject(const std::vector<std::string>& args) {
     }
     log::setFrame(simFrame);
     // Screenshots finished by the last packets.
-    for (auto& [tag, files] : completedShots) {
+    for (auto& [tag, files, error] : completedShots) {
         auto it = shotCallbacks.find(tag);
         if (it == shotCallbacks.end()) continue;
         auto cb = std::move(it->second);
         shotCallbacks.erase(it);
-        cb.done(true, files);
+        cb.done(error, files);
     }
     completedShots.clear();
     for (auto& job : captures) {
-        if (!job->done && job->outstanding == 0 && !job->cells.empty()) {
+        if (!job->done && job->outstanding == 0) {
             job->done = true;
             finishContactSheet(*job);
         }
     }
     // Requests still waiting when the engine leaves get an error instead of a hung client.
-    for (auto& [tag, cb] : shotCallbacks) cb.done(false, {});
+    for (auto& [tag, cb] : shotCallbacks) cb.done("screenshot request did not finish", {});
     shotCallbacks.clear();
     for (auto& w : stepWaits) w.req.fail(-32000, "the engine exited before the requested frames ran", err::CTL_1.str());
     stepWaits.clear();
@@ -1405,6 +1472,7 @@ int runProject(const std::vector<std::string>& args) {
     std::string simJson = scriptHost ? scriptHost->simResult() : std::string();
     if (!options.recordInputFile.empty()) {
         if (auto saved = recorder.save(options.recordInputFile, deterministic, seed); !saved) {
+            outputError = saved.error().message;
             log::error(*saved.error().code, "app", "{}", saved.error().message);
         } else {
             log::info("app", "input recording written: {} ({} events)", options.recordInputFile.string(), recorder.size());
@@ -1419,7 +1487,9 @@ int runProject(const std::vector<std::string>& args) {
     }
     const bool replayComplete = replayFrameAck == replayEventsPlanned && checkResults.size() == replayChecksPlanned;
     std::string contactPath;
-    for (auto& job : captures) if (job->done && !job->cells.empty()) contactPath = job->sheet.string();
+    for (auto& job : captures)
+        if (job->written)
+            contactPath = job->sheet.string();
 
     // ---- teardown and audit ------------------------------------------------------------------------------------
     if (cpuMs.empty()) cpuMs = cpuAll;
@@ -1505,6 +1575,14 @@ int runProject(const std::vector<std::string>& args) {
         extra += std::format(",\"error\":\"{}\",\"message\":\"{} GPU command(s) could not execute; see the engine log\"", err::GPU_7.str(), commandErrors);
         return printSummary("render-error", 1, extra);
     }
+    if (options.autoshot && !autoshotWritten && outputError.empty())
+        outputError = "autoshot frame was not reached";
+    if (!outputError.empty()) {
+        extra += std::format(R"(,"error":"{}","message":"{}")", err::IO_1.str(), log::jsonEscape(outputError));
+        return printSummary("output-error", 1, extra);
+    }
+    if (!replayComplete)
+        return printSummary("replay-incomplete", 2, extra);
     if (failedChecks > 0) return printSummary("replay-failed", 2, extra);
     return printSummary(failed ? "validation-errors" : "ok", failed ? 1 : 0, extra);
 }

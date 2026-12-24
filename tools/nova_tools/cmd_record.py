@@ -426,7 +426,7 @@ def retry_encoding(project, name):
 
 
 def capture(rest, destination):
-    if not rest or '=' in rest[0]:
+    if not rest or ("=" in rest[0] and not Path(rest[0]).is_dir()):
         raise ValueError('nova record PROJECT frames=N [fps=60] [audio=auto|1|0] [audio-checks=FILE] [probe=START:END:STEP]')
     project = Path(rest[0]).resolve()
     base = project / '.nova'
@@ -443,13 +443,15 @@ def capture(rest, destination):
             raise ValueError('retry uses the saved recording settings; pass only PROJECT retry=NAME')
         return retry_encoding(project, rest[1][6:])
     opts, passthrough = {}, []
+    seen = set()
     for arg in rest[1:]:
         key, sep, value = arg.partition('=')
         if not sep or key in ('headless', 'hot', 'ctl', 'shots', 'shots-dir', 'run-dir', 'autoshot', 'deterministic'):
             raise ValueError('invalid or reserved recording option: ' + arg)
+        if key in seen:
+            raise ValueError('duplicate recording option: ' + key)
+        seen.add(key)
         if key in ('frames', 'fps', 'audio', 'audio-checks', 'probe', 'input'):
-            if key in opts:
-                raise ValueError('duplicate recording option: ' + key)
             opts[key] = value
         else:
             passthrough.append(arg)
@@ -544,7 +546,7 @@ def capture(rest, destination):
             return failed('error', message=str(exc))
         # Failed assertions still produce useful, complete frames and mix data.
         replay = (result or {}).get('replay') or {}
-        if not result or (rc and not (rc == 2 and result.get('result') == 'replay-failed')):
+        if not result or (rc and not (rc == 2 and result.get('result') in ('replay-failed', 'replay-incomplete'))):
             if err:
                 (temp / 'engine.stderr.log').write_text(err, encoding='utf-8', newline='')
             reason = err.splitlines()[0] if rc == 124 and err.startswith('timeout after') else f'engine exited ({rc})'
@@ -672,10 +674,10 @@ def capture(rest, destination):
             status, code = 'encode-error', EXIT_ERROR
             evidence.update(message=why, retry_args=['record', str(project), 'retry=' + out.name],
                             encoding_evidence=encoding_evidence(verified_media))
+        elif replay.get('complete') is False or result.get('result') == 'replay-incomplete':
+            status, code = 'replay-incomplete', 2
         elif rc or replay.get('failed'):
             status, code = 'replay-failed', 2
-        elif replay.get('complete') is False:
-            status, code = 'replay-incomplete', 2
         elif mix and mix['failed']:
             status, code = 'audio-check-failed', 2
         manifest = dict(schema=1, frames=frames, fps=fps, audio=audio, args=rest[1:], result=status,

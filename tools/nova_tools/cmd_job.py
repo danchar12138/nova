@@ -130,8 +130,10 @@ def inspect(root, request, seconds=0):
     if free:
         return 'interrupted', EXIT_ERROR, data
     if data['task'] == 'record' and 'capturing ' in data.get('tail', ''):
-        shots = root.parents[1] / 'shots'
-        data['captured_frames'] = sum(1 for _ in shots.glob('contact-*.png'))
+        pending = re.search(r'pending: \.nova[/\\](capture-[\w-]+)[/\\]attempt.json', data['tail'])
+        if pending:
+            shots = root.parents[1] / pending[1] / 'images'
+            data['captured_frames'] = sum(1 for p in shots.glob('contact-*.png') if p.stem[8:].isdigit())
     return 'running', 0, data
 
 
@@ -177,7 +179,8 @@ def main(args):
         if action in COMMANDS and (saved['command'] != [action, *rest] or saved['cwd'] != os.getcwd()):
             raise ValueError('ID already bound to a different command or working directory; use a new ID')
         state, code, details = inspect(root, saved, seconds)
-        return summary('job', state, code, id=key, reused=reused, **details)
+        return summary('job', state, code, id=key, reused=reused, **details,
+                       status_args=['job', str(project), key, 'status'], wait_args=['job', str(project), key, 'wait'])
     except ValueError as exc:
         return summary('job', 'usage-error', EXIT_USAGE, message=str(exc))
     except (OSError, RuntimeError) as exc:

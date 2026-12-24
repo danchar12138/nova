@@ -4,7 +4,7 @@
 
 Every finding has a severity (error, warning, info), a rule code, the place it was found
 (file, mesh, material, texture ...) and a message with the measured number. The glTF rule codes that the engine's baker already reports
-(`nova cook`) keep their names; this validator adds the geometry, UV/tangent, texture and sound rules.
+(`nova asset cook`) keep their names; this validator adds the geometry, UV/tangent, texture and sound rules.
 """
 import json
 import math

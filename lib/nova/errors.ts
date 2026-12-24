@@ -1,4 +1,4 @@
-// Errors the script library raises itself. They carry a `code` property (run `nova docs NV-...`), and their stack starts at
+// Errors the script library raises itself. They carry a `code` property (run `nova api NV-...`), and their stack starts at
 // the caller's line instead of inside the library.
 
 /**

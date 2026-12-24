@@ -26,17 +26,10 @@ def error_catalog(root):
     return rows
 
 
-def main(args):
-    query = " ".join(args.rest).strip()
-    if not query:
-        return summary("docs", "ok", EXIT_OK, usage="nova docs NV-... | nova api <symbol or search words>",
-                       sources=[ERROR_DEF, "lib/nova/index.ts"], written=[])
-    if not query.upper().startswith("NV-"):
-        from .cmd_api import main as api
-        return api(args)
+def explain(query):
     try:
         row = error_catalog(REPO).get(query.upper())
     except (OSError, ValueError) as exc:
-        return summary("docs", "error", EXIT_ERROR, message=str(exc))
-    return summary("docs", "ok" if row else "no-match", EXIT_OK if row else EXIT_ERROR,
+        return summary("api", "error", EXIT_ERROR, message=str(exc))
+    return summary("api", "ok" if row else "no-match", EXIT_OK if row else EXIT_ERROR, mode="error-code",
                    code=query.upper(), **(row or {}))

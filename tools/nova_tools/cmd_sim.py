@@ -65,7 +65,7 @@ def aggregate(results):
 
 def main(args):
     rest = list(args.rest)
-    if not rest or rest[0].startswith("-") or "=" in rest[0]:
+    if not rest or rest[0].startswith("-") or ("=" in rest[0] and not Path(rest[0]).is_dir()):
         log("usage: nova sim <project> [--runs=N] [--speed=max] [--frames=N] [--seed=S] [--jobs=J] [--out=file.json] [key=value ...]")
         return summary("sim", "usage-error", EXIT_USAGE)
     project = Path(rest.pop(0)).resolve()
@@ -88,19 +88,21 @@ def main(args):
             return summary("sim", "usage-error", EXIT_USAGE)
         else:
             passthrough.append(a)
-    if runs < 1:
-        log("--runs must be at least 1")
-        return summary("sim", "usage-error", EXIT_USAGE)
+    if runs < 1 or seed0 < 0 or (frames is not None and frames < 1) or (jobs is not None and jobs < 1):
+        return summary("sim", "usage-error", EXIT_USAGE, message="positive runs, jobs and frames and nonnegative seed required")
     if not exe_path(REPO).exists():
         log("build the engine first: nova build")
         return summary("sim", "not-built", EXIT_ENV)
-    cfg = {}
     try:
         cfg = json.loads((project / "nova.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as exc:
+        return summary("sim", "usage-error", EXIT_USAGE, message=str(exc))
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("sim", {}), dict):
+        return summary("sim", "usage-error", EXIT_USAGE, message="expected nova.json and sim to be objects")
     if frames is None:
-        frames = int((cfg.get("sim") or {}).get("frames", 3600))
+        frames = cfg.get("sim", {}).get("frames", 3600)
+        if type(frames) is not int or frames < 1:
+            return summary("sim", "usage-error", EXIT_USAGE, message="sim.frames must be a positive integer")
     jobs = jobs or max(1, min(8, (os.cpu_count() or 4) // 2))
     work = Path(tempfile.mkdtemp(prefix="nova-sim-"))
     started = time.time()

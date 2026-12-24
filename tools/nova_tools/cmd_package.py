@@ -8,7 +8,7 @@ What it does:
      every model it cooks is listed (bakes.json);
   4. packs data/game.pak (project data, bundle, baked models, shader cache) and runs the packaged game once to produce the V8 code cache;
   5. copies the runtime DLLs (no compiler, no validation layer, no PDB), sets icon and version information, writes
-     licenses/THIRD_PARTY.txt; the PDB goes next to the package (<out>.symbols/) for `nova crash symbolize`.
+     licenses/THIRD_PARTY.txt; the PDB goes next to the package (<out>.symbols/) for `nova package crash symbolize`.
 Options: --out DIR, --name NAME, --frames N, --no-record (reuse only an intact recording with matching game, runtime and shader inputs), --verify (run the finished package
 in a clean copy with no dev tools on PATH and compare its picture with an optional golden image), --verify-replay FILE (also execute a project-authored gameplay replay), --soak SECONDS (long run, writes the result file).
 The last stdout line is the JSON summary.

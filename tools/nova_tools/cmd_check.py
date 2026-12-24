@@ -91,9 +91,9 @@ def check_nova_json(project, context=None):
 
 def main(args):
     rest = list(args.rest)
-    if not rest or rest[0].startswith("-"):
+    if len(rest) != 1 or rest[0].startswith("-"):
         log("usage: nova check <project>")
-        return summary("check", "usage-error", EXIT_USAGE)
+        return summary("check", "usage-error", EXIT_USAGE, message="expected one project directory")
     project = Path(rest[0]).resolve()
     if not project.is_dir():
         log(f"project directory does not exist: {project}")

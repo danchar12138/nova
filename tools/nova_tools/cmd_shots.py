@@ -67,8 +67,8 @@ def instance_density(source, target):
     preview.save(target)
 
 
-def main(args):
-    p = Parser(prog="nova shots", description=__doc__)
+def command_parser():
+    p = Parser(prog="nova shots", description=__doc__, allow_abbrev=False)
     p.add_argument("project", type=Path)
     p.add_argument("--plan", type=Path, help="shot plan (default: <project>/shots.json)")
     p.add_argument("--out", type=Path, help="output parent (default: <project>/.nova/look-shots)")
@@ -79,6 +79,11 @@ def main(args):
     p.add_argument("--only", action="append", help="capture named shot(s); omitted captures all roles")
     p.add_argument("--diagnostic", action="append", choices=sorted(DIAGNOSTICS), help="replace default diagnostic list")
     p.add_argument("--reference-spp", type=int, default=0, help="also render with mode=reference; static scenes only")
+    return p
+
+
+def main(args):
+    p = command_parser()
     try:
         opts = p.parse_args(args.rest)
         project = opts.project.resolve()
@@ -140,7 +145,7 @@ def main(args):
                         engine_args.append(f"spp={opts.reference_spp}")
                     rc, result, err = run_engine(project, engine_args, config=opts.config, timeout=900)
                     found = result.get("shots", []) if result else []
-                    if rc or not found or result.get("script", {}).get("faulted") or "NV-RENDER-0001" in err:
+                    if rc or not found or result.get("script", {}).get("faulted") or "NV-RENDER-0001" in err or "NV-RENDER-0006" in err:
                         raise RuntimeError(f"{name}/{variant}: capture failed (engine exit {rc})\n{err[-2000:]}")
                     target = folder / f"{variant}.png"
                     shutil.copyfile(found[-1], target)

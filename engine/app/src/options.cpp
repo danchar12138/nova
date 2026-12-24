@@ -14,11 +14,10 @@ namespace nova::app {
 namespace {
 
 const char* kValidKeys =
-    "autoshot, frames, shots, shots-dir, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, "
-    "quality, "
-    "framegen, reflex, inject, clear, inspect, hot, engine-cache, fps, ctl, speed, seed, deterministic, input, "
-    "record-input, "
-    "run-dir, state-log, sim, mode, spp, spf, view, denoiser, debug, gi, tonemap, paper-white, peak-nits";
+#define NOVA_RUN_OPTION(name, domain) name "=" domain " "
+#include "run_options.def"
+#undef NOVA_RUN_OPTION
+    ;
 
 bool parseUpscaler(const std::string& v, UpscalerMode& out) {
     if (v == "auto") out = UpscalerMode::Auto;
@@ -255,6 +254,8 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             return usage("option '" + arg + "' is not in key=value form");
         }
         std::string key = arg.substr(0, eq), value = arg.substr(eq + 1);
+        if (value.empty() && (key == "input" || key == "record-input" || key == "state-log" || key == "run-dir"))
+            return usage(key + " requires a path");
         uint64_t number = 0;
         bool flag = false;
         if (key == "autoshot") {
@@ -317,11 +318,8 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             options.denoiser = value;
         } else if (key == "spp" || key == "spf") {
             uint64_t n = 0;
-            for (char ch : value) {
-                if (ch < '0' || ch > '9' || n > 100000000ull) return usage(key + " must be a positive integer");
-                n = n * 10 + static_cast<uint64_t>(ch - '0');
-            }
-            if (value.empty() || n > 1000000ull) return usage(key + " must be a positive integer (at most 1000000)");
+            if (!parseUint(value, n) || n > 1000000ull)
+                return usage(key + " must be an integer in 0..1000000 (0 selects automatic sampling)");
             (key == "spp" ? options.spp : options.spf) = static_cast<uint32_t>(n);
         } else if (key == "reflex") {
             if (value != "on" && value != "off") return usage("reflex must be on or off");
@@ -397,9 +395,11 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             // start:end:every, all simulation frames
             uint64_t a = 0, b = 0, c = 0;
             size_t p1 = value.find(':'), p2 = p1 == std::string::npos ? p1 : value.find(':', p1 + 1);
-            if (p2 == std::string::npos || !parseUint(value.substr(0, p1), a) || !parseUint(value.substr(p1 + 1, p2 - p1 - 1), b) ||
-                !parseUint(value.substr(p2 + 1), c) || c == 0 || b < a) {
-                return usage("shots must look like start:end:every (frames, every >= 1, end >= start), got '" + value + "'");
+            if (p2 == std::string::npos || !parseUint(value.substr(0, p1), a) ||
+                !parseUint(value.substr(p1 + 1, p2 - p1 - 1), b) || !parseUint(value.substr(p2 + 1), c) || a == 0 ||
+                c == 0 || b < a) {
+                return usage("shots must look like start:end:every (start and every >= 1, end >= start), got '" +
+                             value + "'");
             }
             options.hasShots = true;
             options.shotsStart = a;
@@ -423,6 +423,9 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
     }
     if (!options.shotsDir.empty() && !options.hasShots)
         return usage("shots-dir requires shots=start:end:every");
+    if (options.hasShots && options.autoshot >= options.shotsStart && options.autoshot <= options.shotsEnd &&
+        (options.autoshot - options.shotsStart) % options.shotsEvery == 0)
+        return usage("autoshot overlaps a requested shots frame; use the frame from shots");
     if (options.autoshot != 0 && options.frames != 0 && options.frames < options.autoshot) {
         return usage("frames must be >= autoshot");
     }

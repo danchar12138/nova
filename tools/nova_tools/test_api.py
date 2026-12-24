@@ -88,12 +88,49 @@ class ApiLookupTests(unittest.TestCase):
         self.assertIn("input", result["matches"][0]["doc"])
         self.assertNotIn("domElement", result["matches"][0]["signature"])
 
-    def test_missing_query_reports_usage(self):
+    def test_no_arguments_discovers_live_exports(self):
         output = io.StringIO()
         with redirect_stdout(output):
             code = main(SimpleNamespace(rest=[]))
-        self.assertEqual(code, 5)
-        self.assertIn("usage: nova api", output.getvalue())
+        self.assertEqual(code, 0)
+        data = json.loads(output.getvalue())
+        self.assertEqual(data['mode'], 'catalog')
+        self.assertEqual(data['symbols'] + data['native_types'], sum(data['modules'].values()))
+        self.assertIn('physics', data['modules'])
+        self.assertIn('nova api', data['usage'])
+
+    def test_search_and_native_contracts_in_one_compiler_pass(self):
+        result = lookup(['search xxx', 'search render scene', 'search 灯光', 'search 碰撞', 'search 水波',
+                         'Character.move', 'CharacterInput', 'CharacterInput.velocity', 'Renderer.renderScale',
+                         'GpuTexture.width', 'RendererOptions.present'])
+        unknown, render, lights, collision, waves, move, params, velocity, scale, width, present = result['results']
+        self.assertEqual((unknown['matches'], unknown['total']), ([], 0))
+
+        def names(result):
+            return [r['name'] for r in result['matches']]
+
+        self.assertIn('Renderer.render', names(render)[:3])
+        self.assertIn('PointLight', names(lights))
+        self.assertIn('DirectionalLight', names(lights))
+        self.assertTrue(collision['matches'])
+        self.assertIn('Ocean', names(waves))
+        self.assertIn('CharacterInput', move['matches'][0]['related'])
+        self.assertIn('velocity', params['matches'][0]['members'])
+        field = velocity['matches'][0]
+        self.assertEqual(field['module'], 'nova-native')
+        self.assertIn('m/s', field['doc'])
+        self.assertIn('velocity?', field['signature'])
+        self.assertIn('set renderScale', scale['matches'][0]['signature'])
+        self.assertIn('readonly width', width['matches'][0]['signature'])
+        self.assertIn('present?', present['matches'][0]['signature'])
+
+    def test_source_filter_and_paging_do_not_lose_exports(self):
+        first = lookup('', module='scene', limit=3)
+        page = lookup('', module='scene', limit=3, offset=first['next_offset'])
+        self.assertEqual(page['offset'], 3)
+        self.assertEqual(page['total'], first['total'])
+        self.assertEqual(len({r['name'] for r in first['matches'] + page['matches']}), 6)
+        self.assertTrue(all('/scene/' in r['source'] for r in page['matches']))
 
     def test_unknown_query_is_a_clean_no_match(self):
         self.assertEqual(lookup("qzxv_nonexistent_api_934")["matches"], [])

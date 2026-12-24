@@ -7,24 +7,6 @@ from .cmd_look import cohort_limits, inputs
 DOC = "tools/nova_tools/visual_review.py"
 
 
-def brief_findings(project, review):
-    path = project / "brief.json"
-    if not path.is_file():
-        return None
-    from .task_brief import validate_task as validate
-    try:
-        brief = json.loads(path.read_text(encoding="utf-8-sig"))
-        errors = validate(brief)
-    except (OSError, ValueError) as exc:
-        errors = [str(exc)]
-    if errors:
-        review.add("NR-V104", "error", "the task brief is invalid",
-                   "a requirement that is missing from the plan cannot be checked in the resulting scene",
-                   "run nova brief <project> --check, fix the reported structure and verify project-selected evidence",
-                   DOC, where=errors[:8])
-    return {"valid": not errors}
-
-
 def shot_findings(project, manifest, review, cohort):
     """Recompute metrics from project-selected images and limits."""
     from .look_image import exposure, grid, LUMA, read_image, repetition

@@ -214,7 +214,7 @@ Result<void> FrameRenderer::readback(bool half, const std::filesystem::path& bas
     }
     device_->nvrhi()->unmapStagingTexture(staging);
     if (!result) {
-        return makeError(err::GPU_5, result.error().message);
+        return makeError(err::IO_1, "cannot write " + path.string() + ": " + result.error().message);
     }
     std::error_code ec;
     if (shots) shots->push_back(std::filesystem::absolute(path, ec));

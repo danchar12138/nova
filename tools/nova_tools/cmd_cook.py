@@ -1,4 +1,4 @@
-"""nova cook <project> [asset ...] [scale=<factor>]: cooks the project's glTF assets into <project>/.nova/cache ahead of time.
+"""nova asset cook <project> [asset ...] [scale=<factor>]: cooks the project's glTF assets into <project>/.nova/cache ahead of time.
 
 Without asset arguments it cooks every .gltf/.glb in the project. The cache key is the content hash, so a second run with nothing changed only hashes the sources and returns.
 The last stdout line is the engine's JSON summary.

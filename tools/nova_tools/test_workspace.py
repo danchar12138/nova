@@ -28,12 +28,22 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("tools/nova_tools/check_project.cjs", tools)
         sources = {path.relative_to(cmd_workspace.REPO).as_posix() for path in cmd_workspace.sources()}
         self.assertIn("engine/core/include/nova/core/error_codes.def", sources)
+        self.assertIn("engine/app/src/run_options.def", sources)
         self.assertIn("tools/nova_tools/cmd_docs.py", sources)
         self.assertIn("third_party/components.json", sources)
         self.assertIn("ENGINE-GUIDE.md", sources)
         self.assertIn("third_party/_downloads/typescript/package/lib/typescript.js", sources)
         self.assertFalse(any(p.endswith(("/tsc", "/tsc.js", "/_tsc.js")) for p in sources))
         self.assertFalse(any(p.startswith("docs/") or p in {"AGENTS.md", "DEVELOPMENT-ROADMAP.md"} for p in sources))
+
+    def test_version_mismatch_precedes_copy(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(cmd_workspace, "sources") as sources, \
+                patch.object(cmd_workspace.subprocess, "check_output", return_value=b'{"version":"old","config":"dev"}'):
+            target = Path(root) / "new"
+            with self.assertRaisesRegex(ValueError, "nova build --config dev"):
+                cmd_workspace.prepare(target, None)
+            sources.assert_not_called()
+            self.assertFalse(target.exists())
 
     def test_runtime_payload_excludes_unrelated_build_products(self):
         with tempfile.TemporaryDirectory() as root:

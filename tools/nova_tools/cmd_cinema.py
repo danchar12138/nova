@@ -84,8 +84,8 @@ def capture_files(project, result, hdr, resolution):
     return {kind: path for kind, path in selected.items() if kind == "png" or hdr == "scrgb"}
 
 
-def main(args):
-    parser = Parser(prog="nova cinema", description=__doc__)
+def command_parser():
+    parser = Parser(prog="nova cinema", description=__doc__, allow_abbrev=False)
     parser.add_argument("project", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--frames", type=int, default=1)
@@ -98,6 +98,11 @@ def main(args):
     parser.add_argument("--timeout", type=float, default=0, help="per-frame wall-clock timeout in seconds, 0 means unlimited")
     parser.add_argument("--resume", action="store_true", help="verify inputs and existing captures before continuing this exact job")
     parser.add_argument("--video", action="store_true")
+    return parser
+
+
+def main(args):
+    parser = command_parser()
     if args.rest in (["-h"], ["--help"]):
         parser.print_help(file=sys.stderr)
         return summary("cinema", "help", 0)

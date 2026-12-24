@@ -95,6 +95,61 @@ onFrame(() => {
             self.assertNotIn('y', recorded[6])
             self.assertEqual(recorded[7]['x'], 0)
 
+    def test_output_failures_run_length_and_live_recovery(self):
+        from .engine_run import RunningEngine
+        from .ctl_client import CtlError
+        with TemporaryDirectory(prefix='nova-out-') as directory:
+            project = Path(directory)
+            (project / 'nova.json').write_text('{"name":"output","entry":"main.ts"}', encoding='utf-8')
+            (project / 'main.ts').write_text('import {onFrame} from "nova"; onFrame(()=>{});', encoding='utf-8')
+            (project / 'blocked').write_text('keep')
+            (project / 'in.json').write_text(json.dumps(dict(version=1, events=[], seed=321,
+                checks=[dict(frame=3, eval='1', equals=1)])), encoding='utf-8')
+            flags = ['headless=1', 'hot=0', 'res=64x64', 'validation=0']
+            for extra, code, status in [(['record-input=blocked/replay.json'], 1, 'output-error'),
+                                        (['shots=1:2:1', 'shots-dir=blocked'], 1, 'output-error'),
+                                        (['input=in.json'], 2, 'replay-incomplete'),
+                                        (['autoshot=1'], 0, 'ok')]:
+                rc, result, err = run_engine(project, [*flags, 'ctl=0', 'frames=2', *extra])
+                self.assertIsNotNone(result, err[-900:])
+                self.assertEqual((rc, result['result'], result['sim_frames']), (code, status, 2), result)
+                if not code:
+                    self.assertEqual(Path(result['shots'][0]).name, 'f0001.png')
+                elif code == 1:
+                    self.assertIn('blocked', result['message'])
+                    self.assertEqual(result['error'], 'NV-IO-0001')
+                else:
+                    self.assertFalse(result['replay']['complete'])
+                    self.assertEqual(result['input']['startup_seed']['value'], 321)
+            engine = RunningEngine(project, [*flags, 'ctl=1'])
+            try:
+                call = engine.ctl.call
+                call('time.pause')
+                before = call('time.get')['frame']
+                with self.assertRaises(CtlError) as failed:
+                    call('screenshot', dict(path='blocked/screen.png'))
+                self.assertIn('blocked', str(failed.exception))
+                self.assertEqual(failed.exception.nv_code, 'NV-IO-0001')
+                self.assertEqual(call('time.get')['frame'], before)
+                self.assertTrue(Path(call('screenshot', dict(path='retry.png'))['path']).is_file())
+                with self.assertRaisesRegex(CtlError, 'advancing frames'):
+                    call('capture', dict(frames=1))
+                call('input.replay', dict(file='in.json'))
+                self.assertTrue(call('perf.get')['input']['replay_active'])
+                call('time.step', dict(frames=3))
+                self.assertFalse(call('perf.get')['input']['replay_active'])
+                call('time.resume')
+                with self.assertRaises(CtlError):
+                    call('capture', dict(frames=-1))
+                cells = call('capture', dict(frames=2, every=3))['cells']
+                self.assertEqual(len(cells), 2)
+                self.assertEqual(int(cells[1]['label'][1:]) - int(cells[0]['label'][1:]), 3)
+                self.assertTrue(all(Path(cell['path']).is_file() for cell in cells))
+            finally:
+                rc, result = engine.finish()
+            self.assertEqual(rc, 0, result)
+            self.assertEqual((project / 'blocked').read_text(), 'keep')
+
     def test_queued_events_are_not_frame_acknowledgements(self):
         from .engine_run import RunningEngine
         from .ctl_client import CtlError

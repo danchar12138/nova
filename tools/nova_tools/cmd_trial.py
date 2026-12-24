@@ -308,8 +308,8 @@ def audit_summary(project, root, reports, destination, results=None, release=Non
     return summary("trial", "observed" if reports else "empty", 0, **view)
 
 
-def main(args):
-    parser = Parser(prog="nova trial", description=__doc__)
+def command_parser():
+    parser = Parser(prog="nova trial", description=__doc__, allow_abbrev=False)
     parser.add_argument("project", type=Path)
     parser.add_argument("--replay", type=Path, help="project-relative input replay with assertions, required for execution")
     parser.add_argument("--status", action="store_true", help="inspect recorded attempts without running the engine, optionally filter by --replay")
@@ -322,6 +322,11 @@ def main(args):
     review.add_argument("--review-pair", type=Path, metavar="DIR", help="with --audit, export randomized first/latest PNGs outside the project; no scoring")
     parser.add_argument("--usage", type=Path, help="optional incremental usage receipt JSON for this execution; not verified billing")
     parser.add_argument("--final", action="store_true", help="record delivery only after a runnable candidate and complete successful checks")
+    return parser
+
+
+def main(args):
+    parser = command_parser()
     try:
         opts = parser.parse_args(args.rest)
         project = opts.project.resolve()

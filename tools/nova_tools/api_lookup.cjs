@@ -82,7 +82,14 @@ function signatureFor(symbol, declaration, displayName, role) {
         const signatures = type.getConstructSignatures();
         return signatures.length ? signatures.map(sig => short(`constructor${signatureText(sig, declaration || entry)}`)).join("\n") : "constructor()";
     }
-    if (declaration && (ts.isGetAccessor(declaration) || ts.isSetAccessor(declaration))) return declarationHeader(declaration);
+    if (declaration && (ts.isGetAccessor(declaration) || ts.isSetAccessor(declaration))) {
+        return declarationsOf(symbol).filter(d => !isHidden(d) && (ts.isGetAccessor(d) || ts.isSetAccessor(d)))
+            .map(declarationHeader).join("\n");
+    }
+    if (role !== "root" && declaration) {
+        const readonly = ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Readonly;
+        displayName = (readonly ? "readonly " : "") + displayName + (declaration.questionToken ? "?" : "");
+    }
     const type = symbolType(symbol, declaration);
     const calls = type.getCallSignatures();
     if (calls.length) {
@@ -121,6 +128,10 @@ function addRecord(name, symbol, declaration, parent = "", role = "root") {
         doc: declarationDocs(symbol, declaration, role !== "constructor"),
         import: importFor(name, parent, declaration, symbol)
     };
+    if (source.isDeclarationFile && record.source === "types/nova-native.d.ts") {
+        record.module = "nova-native";
+        record.import = `import type { ${qualified.split(".")[0]} } from "nova-native"`;
+    }
     rows.push(record);
     return record;
 }
@@ -172,34 +183,90 @@ for (const exported of checker.getExportsOfModule(rootSymbol)) {
     }
 }
 
-const queryText = String(input.query || "").trim();
-const query = queryText.toLowerCase();
-const tokens = query.split(/[^a-z0-9_$]+/i).filter(Boolean);
-const exact = rows.filter(row => row.name === queryText);
-const folded = exact.length ? exact : rows.filter(row => row.name.toLowerCase() === query);
-let matches;
-let mode;
-if (folded.length) {
-    mode = "exact";
-    matches = folded;
-} else {
-    mode = "search";
-    const scored = rows.map(row => {
-        const haystack = `${row.name} ${row.doc} ${row.signature}`.toLowerCase();
-        const score = tokens.reduce((sum, token) => sum + (haystack.includes(token) ? 1 : 0), 0);
-        return { row, score };
-    }).filter(item => item.score > 0)
-      .sort((a, b) => b.score - a.score || a.row.name.localeCompare(b.row.name));
-    matches = scored.slice(0, 20).map(({ row }) => ({
-        name: row.name,
-        kind: row.kind,
-        module: row.module,
-        source: row.source,
-        line: row.line,
-        signature: row.signature.length > 400 ? row.signature.slice(0, 397) + "..." : row.signature,
-        signature_truncated: row.signature.length > 400,
-        summary: row.doc.split(/\r?\n|(?<=[.!?])\s/)[0]
-    }));
+// Native parameter/result types are part of the reachable contract, not root value exports.
+const roots = new Set(rows.filter(r => !r.name.includes(".")).map(r => r.name));
+const nativeFile = program.getSourceFile(path.join(rootPath, "types/nova-native.d.ts"));
+const native = nativeFile && checker.getSymbolAtLocation(nativeFile);
+const dependencies = new Map();
+if (native) for (const symbol of checker.getExportsOfModule(native)) {
+    const decl = primaryDeclaration(symbol);
+    if (decl && (ts.isInterfaceDeclaration(decl) || ts.isTypeAliasDeclaration(decl)) && !isHidden(decl))
+        dependencies.set(symbol.getName(), symbol);
 }
-process.stdout.write(JSON.stringify({ query: queryText, mode, matches,
-    scope: "nova-root-exports", typescript_version: ts.version }));
+const references = text => [...new Set(text.match(/[A-Za-z_$][\w$]*/g) || [])];
+const seen = new Set();
+for (const row of rows) {
+    for (const name of references(row.signature)) {
+        if (!dependencies.has(name) || roots.has(name) || seen.has(name)) continue;
+        seen.add(name);
+        const symbol = dependencies.get(name), decl = primaryDeclaration(symbol);
+        addRecord(name, symbol, decl);
+        if (ts.isInterfaceDeclaration(decl)) addMembers(name, checker.getDeclaredTypeOfSymbol(symbol), "member");
+    }
+}
+function group(row) {
+    if (row.module === "nova-native") return row.module;
+    const relative = row.source.replace(/^lib\/nova\//, "").replace(/\.ts$/, "");
+    return relative.split("/")[0];
+}
+function catalog() {
+    const modules = {};
+    for (const row of rows) {
+        if (row.name.includes(".")) continue;
+        const key = group(row);
+        modules[key] = (modules[key] || 0) + 1;
+    }
+    return {mode: "catalog", modules, symbols: roots.size, native_types: seen.size,
+        scope: "nova-root-exports", typescript_version: ts.version};
+}
+function detail(row) {
+    const related = references(row.signature).filter(n => n !== row.name && (seen.has(n) || (roots.has(n) && /^[A-Z]/.test(n))));
+    const result = {...row, related};
+    if (row.kind === "InterfaceDeclaration") {
+        const fields = rows.filter(r => r.name.startsWith(row.name + "."));
+        result.members = fields.map(r => r.name.slice(row.name.length + 1));
+        if (fields.length <= 12) result.fields = fields.map(r => ({signature:r.signature, doc:r.doc}));
+    }
+    return result;
+}
+const hints = {"碰撞":"collision", "水波":"ocean", "灯光":"light", "光照":"light", "动画":"animation",
+    "物理":"physics", "输入":"input", "声音":"audio", "材质":"material", "渲染":"render", "相机":"camera", lighting:"light"};
+function query(text) {
+    const raw = text.trim();
+    const search = /^search(?:\s|$)/i.test(raw);
+    const phrase = raw.replace(/^search(?:\s+|$)/i, "");
+    const q = phrase.toLowerCase();
+    const pool = input.module ? rows.filter(r => group(r) === input.module) : rows;
+    let matches = search ? [] : pool.filter(r => r.name === phrase);
+    if (!search && !matches.length) matches = pool.filter(r => r.name.toLowerCase() === q);
+    const scope = matches.some(r => r.module === "nova-native") || input.module === "nova-native" ? "nova-native-types" : "nova-root-exports";
+    const base = {query: raw, scope, typescript_version: ts.version};
+    if (matches.length) return {...base, mode:"exact", total: matches.length, matches:matches.map(detail)};
+    const tokens = (q.match(/[\p{L}\p{N}_$]+/gu) || []).map(t => Object.hasOwn(hints,t) ? hints[t] : t);
+    const scored = [];
+    for (const row of pool) {
+        if (row.module === "nova-native" && input.module !== "nova-native") continue;
+        if (!tokens.length && (phrase || !input.module || row.name.includes("."))) continue;
+        const name = row.name.toLowerCase(), leaf = name.split(".").at(-1);
+        const signature = row.signature.toLowerCase(), doc = row.doc.toLowerCase();
+        const scores = tokens.map(t => leaf === t ? 32 : leaf.startsWith(t) ? 14 : leaf.includes(t) ? 10 :
+            name.includes(t) ? 7 : signature.includes(t) ? 4 : doc.includes(t) ? 1 : 0);
+        if (scores.includes(0)) continue;
+        const rootMatch = !row.name.includes(".") && tokens.some(t => leaf.includes(t));
+        const concrete = row.kind === "ClassDeclaration" || row.kind === "FunctionDeclaration";
+        scored.push({row, score:scores.reduce((a,b) => a+b,0) + (rootMatch && concrete ? 9 : 0)});
+    }
+    scored.sort((a,b) => b.score - a.score || a.row.name.localeCompare(b.row.name));
+    const offset = input.offset ?? 0, limit = input.limit ?? 20;
+    matches = scored.slice(offset, offset + limit).map(({row}) => ({
+        name: row.name, kind: row.kind, module: row.module, source: row.source, line: row.line,
+        signature: row.signature.length > 400 ? row.signature.slice(0,397) + "..." : row.signature,
+        signature_truncated: row.signature.length > 400,
+        summary: row.doc.split(/\r?\n|(?<=[.!?])\s/)[0].slice(0,180)
+    }));
+    return {...base, mode:"search", total:scored.length, offset, limit, tokens, matches,
+        next_offset:offset + limit < scored.length ? offset + limit : null};
+}
+const result = Array.isArray(input.query) ? {mode:"batch", results: input.query.map(query)} :
+    input.query || input.module ? query(input.query || "") : catalog();
+process.stdout.write(JSON.stringify(result));

@@ -17,14 +17,19 @@ def markdown(b):
     return markdown_task(b, cell)
 
 
-def main(args):
-    p = Parser(prog="nova brief", description=__doc__)
+def command_parser():
+    p = Parser(prog="nova trial brief", description=__doc__, allow_abbrev=False)
     p.add_argument("project", type=Path)
     p.add_argument("request", nargs="?", help="quote the original one-sentence request")
     p.add_argument("--input-file", type=Path, help="read the request from a UTF-8 file")
     p.add_argument("--reference", help="record a user-provided reference path or source, without claiming measured statistics")
     p.add_argument("--check", action="store_true", help="validate existing brief.json without changing files")
     p.add_argument("--force", action="store_true", help="replace existing brief files")
+    return p
+
+
+def main(args):
+    p = command_parser()
     checking = False
     try:
         opts = p.parse_args(args.rest)

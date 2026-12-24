@@ -1,4 +1,4 @@
-"""nova crash symbolize <report.txt> --pdb <file.pdb | directory> [--out FILE]: turns the module+offset frames of a crash report of a packaged
+"""nova package crash symbolize <report.txt> --pdb <file.pdb | directory> [--out FILE]: turns the module+offset frames of a crash report of a packaged
 game into function names and source lines.
 
 A packaged game ships without its PDB. Its crash report names the executable (base address, PDB GUID and age) and every frame as module+offset.
@@ -147,7 +147,7 @@ def symbolize(report_text, pdb_spec):
 def main(args):
     rest = list(args.rest)
     if not rest or rest[0] != "symbolize":
-        log("usage: nova crash symbolize <report.txt> --pdb <file.pdb | directory> [--out FILE]")
+        log("usage: nova package crash symbolize <report.txt> --pdb <file.pdb | directory> [--out FILE]")
         return summary("crash", "usage-error", EXIT_USAGE)
     rest = rest[1:]
     report = pdb = out = None
@@ -166,7 +166,7 @@ def main(args):
             log(f"unexpected argument {rest[i]}")
             return summary("crash", "usage-error", EXIT_USAGE)
     if not report or not pdb or not Path(report).exists():
-        log("usage: nova crash symbolize <report.txt> --pdb <file.pdb | directory> [--out FILE]")
+        log("usage: nova package crash symbolize <report.txt> --pdb <file.pdb | directory> [--out FILE]")
         return summary("crash", "usage-error", EXIT_USAGE)
     text, resolved, error = symbolize(Path(report).read_text(encoding="utf-8", errors="replace"), pdb)
     if error:

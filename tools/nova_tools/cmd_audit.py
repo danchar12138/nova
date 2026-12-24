@@ -1,4 +1,4 @@
-"""nova audit [--package <dir>] [--out FILE]: the dependency and transparency audit.
+"""nova package audit [--package <dir>] [--out FILE]: the dependency and transparency audit.
 
 Every file of a package (the folder `nova package` made) is assigned to a class:
   built      compiled from this repository's source (engine/);
@@ -109,10 +109,10 @@ def main(args):
             out = rest[i + 1]
             i += 2
         else:
-            log("usage: nova audit --package <package folder> [--out FILE]")
+            log("usage: nova package audit --package <package folder> [--out FILE]")
             return summary("audit", "usage-error", EXIT_USAGE)
     if not package or not Path(package).is_dir():
-        log("usage: nova audit --package <package folder> [--out FILE]")
+        log("usage: nova package audit --package <package folder> [--out FILE]")
         return summary("audit", "usage-error", EXIT_USAGE)
     result = audit(package, out or REPO / "build" / "audit.md")
     ok = not result["unclassified"] and not result["empty_submodules"] and not result["forbidden"]

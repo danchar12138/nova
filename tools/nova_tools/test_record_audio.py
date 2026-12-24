@@ -532,6 +532,7 @@ with record.capture_writer(base):
             (shots / 'contact-0001.png').write_bytes(b'frame')
             return rc, dict(result=result, sim_frames=1, replay=dict(complete=complete)), ''
         for rc, result, complete, expected in ((2, 'replay-failed', True, 'replay-failed'),
+                                               (2, 'replay-incomplete', False, 'replay-incomplete'),
                                                (0, 'ok', False, 'replay-incomplete')):
             with patch.object(record, 'exe_path', return_value=self.root), patch.object(record, 'run_engine', run), \
                     patch.object(record, 'encode_mp4', return_value=('video.mp4', '', None)), redirect_stdout(StringIO()) as out:

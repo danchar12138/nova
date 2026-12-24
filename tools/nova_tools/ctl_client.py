@@ -208,6 +208,8 @@ def parse_params(pairs):
         if "=" not in pair:
             raise ValueError(f"parameter '{pair}' is not in key=value form")
         key, value = pair.split("=", 1)
+        if not key or key in params:
+            raise ValueError(f"empty or duplicate parameter {key!r}")
         try:
             params[key] = json.loads(value)
         except ValueError:

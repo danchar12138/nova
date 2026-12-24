@@ -288,7 +288,7 @@ export class VolumetricFog extends PostEffect {
     get wantsRays(): boolean {
         const requested = this.enabled && (this.reference || this.rayTracedSun || this.localShadows);
         if (requested && !rayTracingSupported()) {
-            throw new NovaError("NV-RENDER-0001", "fog.reference, fog.rayTracedSun and fog.localShadows require ray queries; disable explicitly for map-only fog");
+            throw new NovaError("NV-RENDER-0006", "fog.reference, fog.rayTracedSun and fog.localShadows require ray queries; disable explicitly for map-only fog");
         }
         return requested;
     }
