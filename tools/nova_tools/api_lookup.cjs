@@ -268,6 +268,10 @@ function localTypes(row, fields) {
 }
 function detail(row) {
     const related = references(row.signature).filter(n => n !== row.name && (seen.has(n) || (roots.has(n) && /^[A-Z]/.test(n))));
+    // Follow declaration-local JSDoc links only when the target is actually queryable.
+    for (const [, name] of row.doc.matchAll(/\{@link(?:code|plain)?\s+([\w$.]+)(?=[\s|}])/g)) {
+        if (name !== row.name && byName.has(name) && !related.includes(name)) related.push(name);
+    }
     const owner = ownerOf(row.name), fields = children.get(row.name) || [];
     const next = {module:["api", "--module", group(row)]};
     if (row.name === "InputEvent" || group(row) === "input") next.replay = ["run", "input", "-h", "--json"];

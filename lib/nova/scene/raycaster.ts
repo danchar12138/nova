@@ -1,5 +1,5 @@
 // Raycaster (Three.js API): picks meshes with a ray. Triangles are tested exactly (Moller-Trumbore) after a bounding sphere test.
-import { Matrix4, Ray, Vector2, Vector3 } from "../math";
+import { Matrix3, Matrix4, Ray, Vector2, Vector3 } from "../math";
 import type { Camera } from "./camera";
 import { PerspectiveCamera } from "./camera";
 import { BackSide, DoubleSide } from "./material";
@@ -14,6 +14,10 @@ export interface Intersection {
     object: Mesh;
     /** Index of the triangle in the geometry's index list. */
     faceIndex: number;
+    /** Editable polygon and project material IDs when the triangle has uniform faceId/materialId attributes. */
+    faceId?: number;
+    /** Project-defined material slot, independent of GPU packing. */
+    materialId?: number;
     face: { a: number; b: number; c: number; normal: Vector3 };
     uv: { x: number; y: number } | null;
     /** For InstancedMesh: which instance was hit. */
@@ -81,6 +85,8 @@ export class Raycaster {
         const pos = geometry.getAttribute("position");
         if (!pos) return;
         const uv = geometry.getAttribute("uv");
+        const faceIds = geometry.getAttribute("faceId"), materials = geometry.getAttribute("materialId");
+        const normalMatrix = new Matrix3().getNormalMatrix(world);
         const index = geometry.index;
         const triCount = (index ? index.count : pos.count) / 3;
         const side = mesh.material.side;
@@ -92,7 +98,7 @@ export class Raycaster {
             e1.subVectors(b, a); e2.subVectors(c, a);
             p.crossVectors(d, e2);
             const det = e1.dot(p);
-            if (Math.abs(det) < 1e-12) continue;
+            if (Math.abs(det) <= Number.EPSILON * 8 * Math.sqrt(e1.lengthSq() * e2.lengthSq())) continue;
             if (side !== DoubleSide && ((side === BackSide) ? det > 0 : det < 0)) continue;   // det > 0 when the ray hits the counter-clockwise (front) side
             const inv = 1 / det;
             t.subVectors(o, a);
@@ -107,7 +113,7 @@ export class Raycaster {
             const point = hitLocal.clone().applyMatrix4(world);
             const distance = point.distanceTo(this.ray.origin);
             if (distance < this.near || distance > this.far) continue;
-            const normal = new Vector3().crossVectors(e1, e2).normalize().transformDirection(world);
+            const normal = new Vector3().crossVectors(e1, e2).applyMatrix3(normalMatrix).normalize();
             let uvOut: { x: number; y: number } | null = null;
             if (uv) {
                 const w = 1 - u - v;
@@ -117,6 +123,8 @@ export class Raycaster {
                 };
             }
             const hit: Intersection = { distance, point, object: mesh, faceIndex: f, face: { a: i0, b: i1, c: i2, normal }, uv: uvOut };
+            if (faceIds && faceIds.getX(i0) === faceIds.getX(i1) && faceIds.getX(i0) === faceIds.getX(i2)) hit.faceId = faceIds.getX(i0);
+            if (materials && materials.getX(i0) === materials.getX(i1) && materials.getX(i0) === materials.getX(i2)) hit.materialId = materials.getX(i0);
             if (instanced) hit.instanceId = instanceId;
             out.push(hit);
         }

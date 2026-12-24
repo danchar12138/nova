@@ -12,7 +12,11 @@ interface Face {
     normal: Vector3;
     u: Vector3;
     v: Vector3;
-    uv: XY[];
+    uv: XY[]; // face-local metric plane used for editing, independent of texture coordinates
+    imported?: boolean;
+    texcoords?: XY[];
+    cornerNormals?: Vector3[];
+    materialId: number;
     triangles: number[];
     sourceMesh: number;
     sourceFace: number;
@@ -36,7 +40,9 @@ function makeFace(vertices: Vector3[], rings: number[][], normal: Vector3, id: n
         if (!Number.isFinite(Math.fround(x)) || !Number.isFinite(Math.fround(y))) invalid(id, `invalid UV at vertex ${i}`);
         return uv.push([x, y]) - 1;
     }));
-    const triangles = triangulateFace(uv, local, id);
+    // Keep the input winding and corner order on triangles. The orientation check below
+    // also covers zero-area triangles without a second triangulation.
+    const triangles = uv.length === 3 ? [0,1,2] : triangulateFace(uv, local, id);
     // Both consumers use float positions. Reject a lost feature before committing the edit.
     const points = rings.flat().map(i => rounded(vertices[i]));
     for (let i = 0; i < triangles.length; i += 3) {
@@ -44,16 +50,92 @@ function makeFace(vertices: Vector3[], rings: number[][], normal: Vector3, id: n
         const area = b.clone().sub(a).cross(c.clone().sub(a)).dot(normal);
         if (!(area > 0 && Number.isFinite(area))) invalid(id, `triangle ${i / 3} collapses or flips at float32 precision`);
     }
-    return { rings, normal, u, v, uv, triangles, sourceMesh: 0, sourceFace: id };
+    return { rings, normal, u, v, uv, triangles, materialId: 0, sourceMesh: 0, sourceFace: id };
 }
 
-function walls(vertices: Vector3[], bottom: number[][], top: number[][], firstId: number): Face[] {
+// Twice area divided by the longest edge gives the minimum altitude, a measure of
+// how much rounding a position can rotate a triangle's normal.
+function span(face: Face): number {
+    if (face.uv.length !== 3) return Infinity;
+    const [, [b], [x,y]] = face.uv;
+    return b * y / Math.max(b, Math.hypot(x,y), Math.hypot(x-b,y));
+}
+
+function uint(value: number, field: string): number {
+    if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) invalid(null, `invalid ${field} ${value}, expected uint32`);
+    return value;
+}
+
+// At each vertex the incident faces must form one cycle, even at a UV seam.
+function adjacency(faces: Face[], vertexCount: number) {
+    const numeric = Number.isSafeInteger(vertexCount * vertexCount);
+    const key = (a: number, b: number) => numeric ? a * vertexCount + b : `${a}:${b}`;
+    const edges = new Map<string | number, { face: number; previous: number }>();
+    const first = new Uint32Array(vertexCount), degree = new Uint32Array(vertexCount);
+    for (const [face, f] of faces.entries()) for (const ring of f.rings) {
+        for (const [i, a] of ring.entries()) {
+            const b = ring[(i+1) % ring.length], k = key(a,b);
+            if (edges.has(k)) invalid(face, `duplicate directed edge ${a}-${b}`);
+            edges.set(k, {face, previous:ring[(i + ring.length - 1) % ring.length]});
+            first[a] = b;
+            degree[a]++;
+        }
+    }
+    for (let a = 0; a < vertexCount; a++) {
+        if (!degree[a]) continue;
+        let b = first[a], count = 0;
+        do {
+            const side = edges.get(key(a,b));
+            if (!side) invalid(null, `open edge ${a}-${b}, supply vertexId for split seams or close the surface`);
+            b = side.previous;
+            count++;
+        } while (b !== first[a] && count <= degree[a]);
+        if (count !== degree[a]) invalid(null, `non-manifold vertex ${a}`);
+    }
+    return (a: number, b: number) => edges.get(key(b,a))!.face;
+}
+
+// Imported attributes live on triangle corners. Interpolate in the source plane, never
+// across a UV seam. Procedural polygon faces have an affine metric projection instead.
+function transfer(face: Face, corners: Vector3[], source: Face, origin: Vector3): void {
+    face.materialId = source.materialId;
+    const sign = face.normal.dot(source.normal) < 0 ? -1 : 1;
+    if (source.cornerNormals) face.cornerNormals = [];
+    face.texcoords = corners.map(point => {
+        const delta = point.clone().sub(origin), x = delta.dot(source.u), y = delta.dot(source.v);
+        if (!source.texcoords && !source.cornerNormals) return [x,y];
+        const [,b,c] = source.uv, w = y / c[1], v = (x - c[0]*w) / b[0], u = 1-v-w;
+        if (source.cornerNormals) {
+            const [a,b,c] = source.cornerNormals;
+            const normal = a.clone().multiplyScalar(u).addScaledVector(b,v).addScaledVector(c,w);
+            if (!(normal.lengthSq() > 0)) invalid(face.sourceFace, "undefined interpolated normal");
+            face.cornerNormals!.push(normal.normalize().multiplyScalar(sign));
+        }
+        if (!source.texcoords) return [x,y];
+        const [p,q,r] = source.texcoords;
+        return [u*p[0]+v*q[0]+w*r[0], u*p[1]+v*q[1]+w*r[1]];
+    });
+}
+
+function wall(vertices: Vector3[], a: number, b: number, c: number, d: number, id: number, parent?: Face): Face {
+    const normal = vertices[b].clone().sub(vertices[a]).cross(vertices[d].clone().sub(vertices[a])).normalize();
+    const face = makeFace(vertices, [[a, b, c, d]], normal, id);
+    if (parent) inherit(face, parent);
+    return face;
+}
+
+function inherit(face: Face, parent: Face): void {
+    face.sourceMesh = parent.sourceMesh;
+    face.sourceFace = parent.sourceFace;
+    face.materialId = parent.materialId;
+}
+
+function walls(vertices: Vector3[], bottom: number[][], top: number[][], firstId: number, parent?: Face): Face[] {
     const sides: Face[] = [];
     for (const [l, ring] of bottom.entries()) {
         for (const [i, a] of ring.entries()) {
             const j = (i + 1) % ring.length, b = ring[j], c = top[l][j], d = top[l][i];
-            const normal = vertices[b].clone().sub(vertices[a]).cross(vertices[d].clone().sub(vertices[a])).normalize();
-            sides.push(makeFace(vertices, [[a, b, c, d]], normal, firstId + sides.length));
+            sides.push(wall(vertices, a,b,c,d, firstId + sides.length, parent));
         }
     }
     return sides;
@@ -73,27 +155,35 @@ function clip(poly: Vector3[], distance: (p: Vector3) => number): Vector3[] {
 
 // Require free space for the full straight sweep, even for a narrower chamfer. Clip against
 // each cap triangle rather than a convex hull so space inside holes stays available.
-function checkClearance(vertices: Vector3[], faces: Face[], id: number, height: number): void {
+function checkClearance(vertices: Vector3[], faces: Face[], id: number, height: number, selected?: Set<number>): void {
     const f = faces[id], origin = vertices[f.rings[0][0]];
     const points = vertices.map(p => {
         const d = p.clone().sub(origin);
         return new Vector3(d.dot(f.u), d.dot(f.v), d.dot(f.normal));
     });
+    // Roundoff between triangles of a common imported plane must not turn their own
+    // boundary into an obstacle. Project only the actual shared IDs, never nearby walls.
+    if (selected) for (const k of selected) for (const ring of faces[k].rings) for (const i of ring) points[i].z = 0;
     const scale = f.uv.reduce((s, [x, y]) => Math.max(s, Math.abs(x), Math.abs(y)), height);
     const eps = scale * 1e-12;
     if (points.every(p => p.z <= eps)) return;
+    const triangles: Vector3[] = [];
+    for (const index of selected ?? [id]) {
+        const face = faces[index], ids = face.rings.flat();
+        for (const k of face.triangles) triangles.push(points[ids[k]]);
+    }
     for (const [other, face] of faces.entries()) {
-        if (other === id) continue;
+        if (other === id || selected?.has(other)) continue;
         const corners = face.rings.flat().map(i => points[i]);
         if (corners.every(p => p.z <= eps) || corners.every(p => p.z > height + eps)) continue;
         for (let i = 0; i < face.triangles.length; i += 3) {
             const tri = face.triangles.slice(i, i + 3).map(k => corners[k]);
             const slab = clip(clip(tri, p => p.z), p => height + eps - p.z);
             if (slab.every(p => p.z <= eps)) continue;
-            for (let j = 0; j < f.triangles.length; j += 3) {
+            for (let j = 0; j < triangles.length; j += 3) {
                 let poly = slab;
                 for (let k = 0; k < 3 && poly.length; k++) {
-                    const [x, y] = f.uv[f.triangles[j + k]], [u, v] = f.uv[f.triangles[j + (k + 1) % 3]];
+                    const {x,y} = triangles[j+k], {x:u,y:v} = triangles[j+(k+1)%3];
                     poly = clip(poly, p => (u - x) * (p.y - y) - (v - y) * (p.x - x));
                 }
                 if (poly.some(p => p.z > eps)) invalid(id, `sweep obstructed by face ${other}`);
@@ -103,7 +193,7 @@ function checkClearance(vertices: Vector3[], faces: Face[], id: number, height: 
 }
 
 /**
- * Editable polygon solid in local metres. Face 0 is the +Z cap, 1 the -Z cap, then one wall per
+ * Editable polygon solid in local metres (局部编辑, 区域挤出). For extrude(), face 0 is the +Z cap, 1 the -Z cap, then one wall per
  * edge (outer first, then holes). Edits keep the selected face ID and append new walls, in ring
  * order. Snapshots are independent. Invalid operations throw NV-GEOMETRY-0001 without mutation.
  *
@@ -125,6 +215,72 @@ function checkClearance(vertices: Vector3[], faces: Face[], id: number, height: 
  */
 export class EditableMesh {
     private constructor(private vertices: Vector3[], private faces: Face[]) {}
+    private neighbours?: ReturnType<typeof adjacency>;
+
+    private topology() {
+        return this.neighbours ??= adjacency(this.faces, this.vertices.length);
+    }
+
+    /** Import closed triangle geometry (扫掠, 放样, 网格编辑). One editable face per triangle, in index order.
+     * Shares topology by vertexId or index, never by position. Split seams need explicit vertexId, supplied by
+     * sweep, tube, loft, lathe and extrude. IDs are compacted. UVs, normals, material and source IDs are copied.
+     * Rejects unsupported channels, open or non-manifold connectivity. Supply outward winding and check self-intersection.
+     * Use {@link EditableMesh.coplanarFaces} and {@link EditableMesh.extrudeRegion} for a triangulated cap.
+     * @example const solid = EditableMesh.fromGeometry(tube([[0,0,0],[0,0,1]], 0.2));
+     */
+    static fromGeometry(geometry: BufferGeometry): EditableMesh {
+        const widths = new Map(Object.entries({position:3, normal:3, uv:2, vertexId:1, faceId:1, materialId:1, sourceMesh:1, sourceFaceId:1}));
+        for (const [key, attribute] of Object.entries(geometry.attributes)) {
+            if (!widths.has(key)) invalid(null, `unsupported attribute ${key}, remove explicitly before import`);
+            if (attribute.count !== geometry.vertexCount || widths.get(key) !== attribute.itemSize || attribute.normalized)
+                invalid(null, `invalid ${key} layout, expected ${widths.get(key)} raw components per vertex`);
+        }
+        const {position, vertexId, normal, uv} = geometry.attributes, index = geometry.index;
+        if (!position || geometry.indexCount % 3 || (index && (index.itemSize !== 1 || index.normalized))) invalid(null, "expected XYZ triangle geometry");
+        const vertices: Vector3[] = [], faces: Face[] = [], ids = new Map<number, number>();
+        const shared = (i: number) => {
+            if (!Number.isInteger(i) || i < 0 || i >= position.count) invalid(null, `invalid render index ${i}`);
+            const key = vertexId ? uint(vertexId.getX(i), "vertexId") : i;
+            const point = new Vector3().fromBufferAttribute(position, i), id = ids.get(key);
+            if (!Number.isFinite(rounded(point).lengthSq())) invalid(null, `invalid position at vertex ${i}`);
+            if (id === undefined) {
+                ids.set(key, vertices.length);
+                return vertices.push(point) - 1;
+            }
+            if (vertices[id].distanceToSquared(point) !== 0) invalid(null, `conflicting positions for vertexId ${key}`);
+            return id;
+        };
+        for (let i = 0; i < geometry.indexCount; i += 3) {
+            const corners = [i,i+1,i+2].map(k => index ? index.array[k] : k), ring = corners.map(shared);
+            const [a,b,c] = ring.map(k => vertices[k]), id = faces.length;
+            const face = makeFace(vertices, [ring], b.clone().sub(a).cross(c.clone().sub(a)).normalize(), id);
+            const scalar = (key: string, fallback: number) => {
+                const attr = geometry.getAttribute(key);
+                if (!attr) return fallback;
+                const value = uint(attr.getX(corners[0]), key);
+                if (corners.some(k => attr.getX(k) !== value)) invalid(id, `inconsistent ${key} within triangle`);
+                return value;
+            };
+            face.imported = true;
+            face.materialId = scalar("materialId", 0);
+            face.sourceMesh = scalar("sourceMesh", 0);
+            face.sourceFace = scalar("sourceFaceId", scalar("faceId", id));
+            if (normal) face.cornerNormals = corners.map(k => {
+                const n = new Vector3().fromBufferAttribute(normal, k), len = rounded(n).lengthSq();
+                if (!Number.isFinite(len) || !len) invalid(id, `invalid normal at vertex ${k}`);
+                return n;
+            });
+            if (uv) face.texcoords = corners.map(k => {
+                const x = uv.getX(k), y = uv.getY(k);
+                if (!Number.isFinite(Math.fround(x)) || !Number.isFinite(Math.fround(y))) invalid(id, `invalid UV at vertex ${k}`);
+                return [x,y];
+            });
+            faces.push(face);
+        }
+        const solid = new EditableMesh(vertices, faces);
+        solid.topology();
+        return solid;
+    }
 
     /** Sweep a simple XY boundary and disjoint, strictly interior through-holes along +Z (metres).
      * Rings omit the repeated endpoint. Either winding is accepted and normalized around vertex 0. */
@@ -141,7 +297,8 @@ export class EditableMesh {
 
     /** Combine this closed solid with another using a robust manifold Boolean. Returns a new mesh and leaves both inputs unchanged.
      * Supported operations are `union`, `subtract` (this minus other) and `intersect`. Every resulting face records its
-     * source mesh and source face in `toGeometry()` attributes, so a project can reapply its own material assignments.
+     * source mesh and source face in `toGeometry()` attributes, with the material slot and corner UVs inherited from that operand.
+     * Triangle normals interpolate within the source face and reverse on cut surfaces.
      * An empty result (faceCount === 0) can participate on either side of another Boolean.
      * Positions stay double precision during solving. A triangle lost or flipped when converted to
      * float32 for rendering and collision throws NV-GEOMETRY-0001 instead of silently disappearing. */
@@ -159,6 +316,8 @@ export class EditableMesh {
             const id = faces.length, face = makeFace(vertices, [ids], normal, id);
             face.sourceMesh = result.sourceMeshes![id];
             face.sourceFace = result.sourceFaces![id];
+            const operand = face.sourceMesh ? other : this, source = operand.getFace(face.sourceFace);
+            transfer(face, [a,b,c], source, operand.vertices[source.rings[0][0]]);
             faces.push(face);
         }
         return new EditableMesh(vertices, faces);
@@ -180,11 +339,115 @@ export class EditableMesh {
         return this.faces[id];
     }
 
-    /** Snapshot: unit outward normal and vertex ID rings (outer, then holes). Each consecutive
-     * pair, including last to first, is a directed edge; its neighbour has the reverse pair. */
-    face(id: number): { normal: Vector3; rings: number[][] } {
+    /** Snapshot of normal, oriented vertex loops, project material and face provenance.
+     * The reverse of each edge belongs to the neighbour. sourceMesh/sourceFaceId refer to the most
+     * recent Boolean operands or original face. New walls inherit the edited face's provenance. */
+    face(id: number): { normal: Vector3; rings: number[][]; materialId: number; sourceMesh: number; sourceFaceId: number } {
         const f = this.getFace(id);
-        return { normal: f.normal.clone(), rings: f.rings.map(ring => [...ring]) };
+        return { normal: f.normal.clone(), rings: f.rings.map(ring => [...ring]),
+            materialId:f.materialId, sourceMesh:f.sourceMesh, sourceFaceId:f.sourceFace };
+    }
+
+    /** Assign a project-owned uint32 material slot (材质分组) to faces. See {@link EditableMesh.toMaterialGroups} for drawing. */
+    setMaterial(ids: readonly number[], materialId: number): this {
+        uint(materialId, "materialId");
+        const faces = ids.map(id => this.getFace(id));
+        for (const face of faces) face.materialId = materialId;
+        return this;
+    }
+
+    /** Edge-connected coplanar selection (共面选区) from a picked faceId. Tolerance in metres.
+     * Defaults to float32 coordinate precision for imported surfaces, otherwise arithmetic roundoff.
+     * Use 0 for strict comparison. Faces must agree in orientation within 0.01 radians.
+     * Pass the returned IDs to {@link EditableMesh.extrudeRegion} or {@link EditableMesh.setMaterial}. */
+    coplanarFaces(id: number, tolerance?: number): number[] {
+        const seed = this.getFace(id), neighbour = this.topology();
+        // A picked sliver can have a noisy normal. Walk to a wider adjacent reference
+        // that contains the seed, then flood from the pick against this fixed plane.
+        let reference = id;
+        const flood = (refine: boolean) => {
+            const queue = [id], seen = new Set(queue);
+            for (const current of queue) for (const ring of this.faces[current].rings) {
+                for (const [i,a] of ring.entries()) {
+                    const other = neighbour(a,ring[(i+1) % ring.length]);
+                    if (seen.has(other)) continue;
+                    seen.add(other);
+                    const f = this.faces[other], plane = this.faces[reference];
+                    if (refine && span(f) > span(plane) && this.inPlane(f,seed,tolerance) && this.inPlane(f,this.faces[current],tolerance)) {
+                        reference = other;
+                    } else if (!this.inPlane(plane,f,tolerance)) continue;
+                    queue.push(other);
+                }
+            }
+            return queue;
+        };
+        const initial = flood(true);
+        return reference === id ? initial : flood(false);
+    }
+
+    private inPlane(seed: Face, candidate: Face, tolerance?: number): boolean {
+        if (tolerance !== undefined && (!Number.isFinite(tolerance) || tolerance < 0)) invalid(null, "expected nonnegative plane tolerance in metres");
+        if (candidate.normal.dot(seed.normal) < Math.cos(0.01)) return false;
+        const origin = this.vertices[seed.rings[0][0]];
+        const roundoff = (p: Vector3) => Math.abs(p.x*seed.normal.x) + Math.abs(p.y*seed.normal.y) + Math.abs(p.z*seed.normal.z);
+        return candidate.rings.every(ring => ring.every(i => {
+            const p = this.vertices[i], delta = p.clone().sub(origin);
+            const eps = tolerance ?? (seed.imported ? (roundoff(p) + roundoff(origin)) * 2**-23 : 0);
+            return Math.abs(delta.dot(seed.normal)) <= eps + 64 * Number.EPSILON * delta.length();
+        }));
+    }
+
+    /** Extrude a coplanar selection by positive metres along its most stable face normal (区域挤出).
+     * Shared interior edges stay internal. New walls inherit boundary material and provenance, with metric UVs.
+     * Keeps selected face IDs, UVs and corner normals. Returns wall IDs. Plane tolerance as in coplanarFaces.
+     * Use {@link EditableMesh.setMaterial} for surface slots and {@link EditableMesh.toStaticMesh} for collision.
+     * @example const ids = solid.coplanarFaces(hit.faceId!); solid.extrudeRegion(ids, 0.02);
+     */
+    extrudeRegion(ids: readonly number[], distance: number, tolerance?: number): number[] {
+        const selected = new Set(ids);
+        if (!ids.length || selected.size !== ids.length) invalid(null, "expected distinct region faces");
+        const first = ids.reduce((best,i) => span(this.getFace(i)) > span(this.getFace(best)) ? i : best);
+        const seed = this.getFace(first);
+        positive(distance, first, "distance");
+        const boundary = new Map<number, {b:number; parent:Face}>(), neighbour = this.topology();
+        const moves = new Set<number>();
+        for (const id of ids) {
+            const f = this.getFace(id);
+            if (!this.inPlane(seed, f, tolerance)) invalid(id, "region faces must be coplanar");
+            for (const ring of f.rings) for (const [i,a] of ring.entries()) {
+                moves.add(a);
+                const b = ring[(i+1) % ring.length];
+                if (selected.has(neighbour(a,b))) continue;
+                if (boundary.has(a)) invalid(id, `pinched region at vertex ${a}`);
+                boundary.set(a, {b, parent:f});
+            }
+        }
+        if (!boundary.size) invalid(first, "region needs a boundary");
+        checkClearance(this.vertices, this.faces, first, distance, selected);
+        const vertices = this.vertices.slice(), moved = new Map<number, number>();
+        for (const a of moves) {
+            const k = boundary.has(a) ? vertices.length : a;
+            vertices[k] = vertices[a].clone().addScaledVector(seed.normal, distance);
+            moved.set(a,k);
+        }
+        const faces = this.faces.slice(), sides: number[] = [];
+        for (const id of ids) {
+            const old = faces[id], rings = old.rings.map(r => r.map(k => moved.get(k)!));
+            const cap = makeFace(vertices, rings, old.normal, id);
+            inherit(cap, old);
+            cap.imported = old.imported;
+            cap.texcoords = old.texcoords;
+            cap.cornerNormals = old.cornerNormals;
+            faces[id] = cap;
+        }
+        for (const [a, {b,parent}] of boundary) {
+            sides.push(faces.length);
+            faces.push(wall(vertices, a,b,moved.get(b)!,moved.get(a)!,faces.length,parent));
+        }
+        this.neighbours = undefined;
+        this.vertices = vertices;
+        this.faces = faces;
+        return sides;
     }
 
     /** Advance a face along its outward normal by positive metres. Returns the new wall IDs. */
@@ -223,42 +486,75 @@ export class EditableMesh {
             });
         });
         const cap = makeFace(vertices, top, f.normal, id);
-        const first = this.faces.length, sides = walls(vertices, f.rings, top, first);
+        inherit(cap, f);
+        cap.imported = f.imported;
+        cap.texcoords = f.texcoords;
+        cap.cornerNormals = f.cornerNormals;
+        const first = this.faces.length, sides = walls(vertices, f.rings, top, first, f);
+        this.neighbours = undefined;
         this.vertices = vertices;
         this.faces[id] = cap;
         for (const side of sides) this.faces.push(side);
         return sides.map((_, i) => first + i);
     }
 
-    /** Render snapshot. One vertex per polygon corner, flat normals, planar UVs (one repeat/m).
+    /** One independent geometry per project material slot. Use new Mesh(geometry, materials[slot]).
+     * Global faceId and vertexId survive partitioning. Empty solids return an empty map. */
+    toMaterialGroups(): Map<number, BufferGeometry> {
+        const groups = new Map<number, number[]>();
+        for (const [i,f] of this.faces.entries()) {
+            const ids = groups.get(f.materialId);
+            if (ids) ids.push(i);
+            else groups.set(f.materialId,[i]);
+        }
+        const result = new Map<number, BufferGeometry>();
+        for (const [slot, ids] of groups) result.set(slot, this.snapshot(ids));
+        return result;
+    }
+
+    /** Render snapshot. One vertex per polygon corner. Imported normals and UVs survive edits.
+     * New walls have flat normals and planar UVs (one repeat/m). materialId is the project slot, default 0.
      * Uint32 faceId and vertexId map each render corner back to the editable topology. Boolean results also carry sourceMesh and sourceFaceId.
-     * For a Raycaster hit, read faceId at hit.face.a. Regenerate the snapshot after editing. */
-    toGeometry(): BufferGeometry {
-        const positions: number[] = [], normals: number[] = [], uv: number[] = [], indices: number[] = [];
-        const faceIds: number[] = [], vertexIds: number[] = [], sourceMeshes: number[] = [], sourceFaces: number[] = [];
-        for (const [id, f] of this.faces.entries()) {
-            const base = positions.length / 3;
-            for (const i of f.rings.flat()) {
-                faceIds.push(id);
-                vertexIds.push(i);
-                sourceMeshes.push(f.sourceMesh);
-                sourceFaces.push(f.sourceFace);
-                this.vertices[i].toArray(positions, positions.length);
-                f.normal.toArray(normals, normals.length);
-            }
-            for (const [u, v] of f.uv) uv.push(u, v);
-            for (const i of f.triangles) indices.push(base + i);
+     * Raycaster returns hit.faceId and hit.materialId. Regenerate the snapshot after editing. */
+    toGeometry(): BufferGeometry { return this.snapshot(); }
+
+    private snapshot(ids?: number[]): BufferGeometry {
+        const count = ids?.length ?? this.faces.length;
+        let size = 0, elements = 0;
+        for (let i = 0; i < count; i++) {
+            const f = this.faces[ids ? ids[i] : i];
+            size += f.uv.length;
+            elements += f.triangles.length;
         }
         const g = new BufferGeometry();
-        g.setAttribute("position", new BufferAttribute(new Float32Array(positions), 3));
-        g.setAttribute("normal", new BufferAttribute(new Float32Array(normals), 3));
-        g.setAttribute("uv", new BufferAttribute(new Float32Array(uv), 2));
-        g.setAttribute("faceId", new BufferAttribute(new Uint32Array(faceIds), 1));
-        g.setAttribute("vertexId", new BufferAttribute(new Uint32Array(vertexIds), 1));
-        g.setAttribute("sourceMesh", new BufferAttribute(new Uint32Array(sourceMeshes), 1));
-        g.setAttribute("sourceFaceId", new BufferAttribute(new Uint32Array(sourceFaces), 1));
-        g.setIndex(indices);
-        return g;
+        const channel = (key: string, components = 1) => {
+            const array = components === 1 ? new Uint32Array(size) : new Float32Array(size * components);
+            g.setAttribute(key, new BufferAttribute(array, components));
+            return array;
+        };
+        const positions = channel("position",3), normals = channel("normal",3), uv = channel("uv",2);
+        const materials = channel("materialId"), faceIds = channel("faceId"), vertexIds = channel("vertexId");
+        const sourceMeshes = channel("sourceMesh"), sourceFaces = channel("sourceFaceId");
+        const indices = size > 65536 ? new Uint32Array(elements) : new Uint16Array(elements);
+        let cursor = 0, index = 0;
+        for (let i = 0; i < count; i++) {
+            const id = ids ? ids[i] : i, f = this.faces[id], base = cursor;
+            for (const ring of f.rings) for (const k of ring) {
+                const corner = cursor - base, t = (f.texcoords ?? f.uv)[corner];
+                materials[cursor] = f.materialId;
+                faceIds[cursor] = id;
+                vertexIds[cursor] = k;
+                sourceMeshes[cursor] = f.sourceMesh;
+                sourceFaces[cursor] = f.sourceFace;
+                const p = this.vertices[k], n = f.cornerNormals?.[corner] ?? f.normal;
+                positions[3*cursor] = p.x; positions[3*cursor+1] = p.y; positions[3*cursor+2] = p.z;
+                normals[3*cursor] = n.x; normals[3*cursor+1] = n.y; normals[3*cursor+2] = n.z;
+                uv[2*cursor] = t[0]; uv[2*cursor+1] = t[1];
+                cursor++;
+            }
+            for (const j of f.triangles) indices[index++] = base + j;
+        }
+        return g.setIndex(new BufferAttribute(indices,1));
     }
 
     /** Physics.addBody snapshot: shared XYZ vertices (metres), same float32 triangles and order as toGeometry. */

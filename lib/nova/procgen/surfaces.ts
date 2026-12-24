@@ -19,7 +19,11 @@ class Surface {
     private normals: Vector3[] = [];
     private indices: number[] = [];
 
-    vertex(p: Vector3, u: number, v: number, smoothWith?: number): number {
+    // Topology is independent of UV or normal splits, including at poles and hard edges.
+    private topology: number[] = [];
+
+    vertex(p: Vector3, u: number, v: number, vertexId: number, smoothWith?: number): number {
+        this.topology.push(vertexId);
         const id = this.normals.length;
         this.positions.push(p.x, p.y, p.z);
         this.uv.push(u, v);
@@ -70,6 +74,7 @@ class Surface {
             normals[3*i] = n.x * scale; normals[3*i+1] = n.y * scale; normals[3*i+2] = n.z * scale;
         }
         return new BufferGeometry().setAttribute("position", new BufferAttribute(positions, 3))
+            .setAttribute("vertexId", new BufferAttribute(new Uint32Array(this.topology), 1))
             .setAttribute("normal", new BufferAttribute(normals, 3)).setAttribute("uv", new BufferAttribute(uv, 2)).setIndex(ids);
     }
 }
@@ -98,7 +103,7 @@ function planar(g: Surface, ids: number[], tri: number[], flip: boolean): void {
 }
 
 /** Extrude an XY polygon along +Z by positive metres (挤出, 通孔). Rings omit the repeated end.
- * Flat walls use perimeter and depth in metres. Caps default on and use XY. For editable faces use EditableMesh.extrude.
+ * Flat walls use perimeter and depth in metres. Caps default on and use XY. For editable faces use {@link EditableMesh.extrude}.
  * @example const g = extrude([[0,0],[3,0],[3,3],[0,3]], 0.2, { holes: [[[1,1],[2,1],[1,2]]] });
  */
 export function extrude(outline: Outline, depth: number, options: { caps?: boolean; holes?: readonly Outline[] } = {}): BufferGeometry {
@@ -108,16 +113,18 @@ export function extrude(outline: Outline, depth: number, options: { caps?: boole
     for (const loop of loops) {
         let u = 0;
         for (const [i, id] of loop.entries()) {
-            const [x, y] = points[id], [s, t] = points[loop[(i + 1) % loop.length]];
+            const j = loop[(i + 1) % loop.length];
+            const [x, y] = points[id], [s, t] = points[j];
             const next = u + Math.hypot(s - x, t - y);
-            const a = g.vertex(new Vector3(x, y, 0), u, 0), b = g.vertex(new Vector3(s, t, 0), next, 0);
-            const c = g.vertex(new Vector3(s, t, depth), next, depth), d = g.vertex(new Vector3(x, y, depth), u, depth);
+            const a = g.vertex(new Vector3(x, y, 0), u, 0, id), b = g.vertex(new Vector3(s, t, 0), next, 0, j);
+            const c = g.vertex(new Vector3(s, t, depth), next, depth, points.length + j);
+            const d = g.vertex(new Vector3(x, y, depth), u, depth, points.length + id);
             g.triangle(a, b, c); g.triangle(a, c, d);
             u = next;
         }
     }
     if (options.caps !== false) for (const z of [0, depth]) {
-        planar(g, points.map(([x,y]) => g.vertex(new Vector3(x,y,z), x, y)), triangles, z === 0);
+        planar(g, points.map(([x,y], i) => g.vertex(new Vector3(x,y,z), x, y, z ? points.length + i : i)), triangles, z === 0);
     }
     return g.finish();
 }
@@ -132,7 +139,8 @@ function fractions(points: Vector3[], loop: boolean): number[] {
     return d.map(x => x / d[d.length - 1]);
 }
 
-function cap(g: Surface, ring: Vector3[], end: boolean): void {
+function cap(g: Surface, ring: Vector3[], row: number): void {
+    const end = row > 0;
     const normal = new Vector3(), local = ring.map(p => p.clone().sub(ring[0]));
     let size = 0;
     for (let i = 1; i < ring.length; i++) {
@@ -147,7 +155,7 @@ function cap(g: Surface, ring: Vector3[], end: boolean): void {
         return [p.dot(u), p.dot(v)];
     });
     const tri = triangulateFace(xy, [xy.map((_, i) => i)], end ? 1 : 0);
-    planar(g, xy.map(([x,y], i) => g.vertex(ring[i], x, y)), tri, end);
+    planar(g, xy.map(([x,y], i) => g.vertex(ring[i], x, y, row * ring.length + i)), tri, end);
 }
 
 // Each column is a profile corner. A seam splits UVs, a crease additionally splits normals.
@@ -162,17 +170,18 @@ function grid(g: Surface, u: number[], v: number[], sample: (r: number, c: numbe
         const row: number[] = [];
         const add = (c: number): number => {
             const j = closed && c === last ? 0 : c;
-            const p = sample(loop && r === steps ? 0 : r, j);
+            const k = loop && r === steps ? 0 : r;
+            const p = sample(k, j);
             if (poles.includes(c)) {
                 // A single triangle per angular sector, with its pole UV at the middle of the sector.
                 const s = c === 0 ? r - 1 : r;
                 if (s < 0 || s === steps) return -1;
-                const id = g.vertex(p, u[c], (s + 0.5) / steps, loop && s ? first[row.length] : undefined);
+                const id = g.vertex(p, u[c], (s + 0.5) / steps, c, loop && s ? first[row.length] : undefined);
                 if (!s) first[row.length] = id;
                 return id;
             }
             const shared = loop && r === steps ? first[row.length] : closed && c === last && !crease.has(0) ? row[0] : undefined;
-            const id = g.vertex(p, u[c], v[r], shared);
+            const id = g.vertex(p, u[c], v[r], k * (closed ? last : last + 1) + j, shared);
             if (!r) first[row.length] = id;
             return id;
         };
@@ -193,6 +202,7 @@ function grid(g: Surface, u: number[], v: number[], sample: (r: number, c: numbe
 /** Revolve (radius, height) in metres around +Y (旋转体, 车削), from +Z towards +X.
  * Radii are positive except at either endpoint. Start and length are radians, default one full turn.
  * `sharp` lists profile indices for hard edges. Partial turns have open ends. UV uses angle then profile arc length.
+ * Use {@link EditableMesh.fromGeometry} for local edits of closed solids.
  * @example const g = lathe([[0,0],[1,0],[1,2],[0,2]], 64, { sharp: [1,2] });
  */
 export function lathe(profile: Outline, segments = 24, options: { phiStart?: number; phiLength?: number; sharp?: readonly number[] } = {}): BufferGeometry {
@@ -224,6 +234,7 @@ export function lathe(profile: Outline, segments = 24, options: { phiStart?: num
  * last row to first, without repeating endpoints. `caps` requires planar simple end rings and no loop.
  * Capped solids face out. Open side winding follows path tangent × profile edge. U follows the first
  * profile's arc length, V the row fraction. `sharp` lists hard profile corners. No global intersection test.
+ * Use {@link EditableMesh.fromGeometry} for local edits of closed solids.
  * @example const g = loft([[[0,0,0],[1,0,0]], [[0,1,0],[1,1,1]]], {closed:false});
  */
 export function loft(rings: readonly (readonly XYZ[])[], options: { closed?: boolean; caps?: boolean; loop?: boolean; sharp?: readonly number[] } = {}): BufferGeometry {
@@ -238,8 +249,8 @@ export function loft(rings: readonly (readonly XYZ[])[], options: { closed?: boo
     const v = Array.from({length: steps + 1}, (_, i) => i / steps);
     grid(g, fractions(rows[0], closed), v, (i, j) => rows[i][j], closed, loop, options.sharp);
     if (options.caps) {
-        cap(g, rows[0], false);
-        cap(g, rows[steps], true);
+        cap(g, rows[0], 0);
+        cap(g, rows[steps], steps);
     }
     return g.finish(options.caps || (closed && loop));
 }
@@ -265,7 +276,7 @@ export interface SweepOptions {
  * bisectors of adjacent unit directions. Samples occur at path vertices. Side UVs use normalized
  * profile and path distances. Caps use local metric XY. Reversals and collapsed triangles throw
  * NV-GEOMETRY-0001. Supply enough path samples for the twist and check clearance for self-intersections.
- * Use loft for direct control of every corner.
+ * Use loft for direct control of every corner. {@link EditableMesh.fromGeometry} reads the shared vertexId channel for local edits.
  * @example const g = sweep([[-1,-1],[1,-1],[1,1],[-1,1]], [[0,0,0],[0,0,4]], {sharp:[0,1,2,3], scale:t=>1-t/2});
  */
 export function sweep(profile: Outline, path: readonly XYZ[], options: SweepOptions = {}): BufferGeometry {
@@ -307,13 +318,13 @@ export function sweep(profile: Outline, path: readonly XYZ[], options: SweepOpti
     const g = new Surface();
     grid(g, u, v, sample, true, loop, options.sharp, [], area2(profile) > 0);
     if (caps) for (const i of [0,n-1]) {
-        planar(g, profile.map(([a,b], j) => g.vertex(sample(i,j), a * scales[i], b * scales[i])), tri, i === 0);
+        planar(g, profile.map(([a,b], j) => g.vertex(sample(i,j), a * scales[i], b * scales[i], i * profile.length + j)), tri, i === 0);
     }
     return g.finish();
 }
 
 /** Circular sweep (管道). Radius in positive metres, constant or sampled at normalized arc length.
- * Open paths have caps by default. Use sweep for custom profiles and twist.
+ * Open paths have caps by default. Use {@link sweep} for custom profiles and twist. Edit capped tubes with {@link EditableMesh.fromGeometry}.
  * @example const g = tube([[0,0,0],[0,1,0],[1,2,0]], t => 0.2 - 0.1*t, 32);
  */
 export function tube(path: readonly XYZ[], radius: number | ((t: number) => number), sides = 8,

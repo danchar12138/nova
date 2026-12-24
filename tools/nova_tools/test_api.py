@@ -133,13 +133,16 @@ class ApiLookupTests(unittest.TestCase):
         self.assertTrue(all('/scene/' in r['source'] for r in page['matches']))
 
     def test_sweep_signature_follows_nested_local_aliases_without_phantom_exports(self):
-        sweep, options = lookup(['sweep', 'SweepOptions'])['results']
+        sweep, options, edit, region = lookup(['sweep', 'SweepOptions', 'EditableMesh.fromGeometry', 'EditableMesh.extrudeRegion'])['results']
         row = sweep['matches'][0]
         types = {t['name']: t for t in row['local_types']}
         self.assertEqual(set(types), {'Outline', 'XY', 'XYZ'})
         self.assertIn('readonly [number, number]', types['XY']['signature'])
         self.assertEqual(types['XY']['source'], 'lib/nova/procgen/polygon.ts')
         self.assertIn('SweepOptions', row['next']['related'])
+        self.assertIn('EditableMesh.fromGeometry', row['next']['related'])
+        self.assertIn('EditableMesh.extrudeRegion', edit['matches'][0]['next']['related'])
+        self.assertIn('EditableMesh.toStaticMesh', region['matches'][0]['next']['related'])
         self.assertNotIn('Outline', row['related'])
         self.assertEqual(options['matches'][0]['local_types'][0]['name'], 'XYZ')
 
