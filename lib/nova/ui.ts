@@ -23,7 +23,7 @@ export interface UIOptions {
     height?: number;
     /** Density-independent pixel ratio: 1 dp is `scale` pixels. Use 2 or 4 for high-resolution output. Default 1. */
     scale?: number;
-    /** Forward engine input as it arrives (default true). Full-client mouse positions map to the UI texture.
+    /** Forward engine input as it arrives (default true with renderer, false standalone). Full-client mouse positions map to the UI texture.
      * For scene surfaces or viewports set false and use ui.forwardEvent with texture-local pixels. */
     forwardInput?: boolean;
     /** Default true. Disable to schedule frame(dt) or update/draw and compositing entirely in the project. */
@@ -63,23 +63,23 @@ export interface UIEvent {
 export class UIElement {
     constructor(readonly document: UIDocument, readonly id: string) {}
     /** The RML content (set it to replace the content; plain text works, `<`, `&` need escaping). */
-    get html(): string { return native.uiGetInnerRml(this.document.id, this.id); }
-    set html(rml: string) { native.uiSetInnerRml(this.document.id, this.id, rml); }
+    get html(): string { return native.uiGetInnerRml(this.document.ui.surface, this.document.id, this.id); }
+    set html(rml: string) { native.uiSetInnerRml(this.document.ui.surface, this.document.id, this.id, rml); }
     /** Plain text content (escaped for you). */
     set text(value: string | number) {
-        native.uiSetInnerRml(this.document.id, this.id, String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"));
+        native.uiSetInnerRml(this.document.ui.surface, this.document.id, this.id, String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"));
     }
     get text(): string { return this.html.replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"); }
     /** Value of an input, select or textarea. */
-    get value(): string { return native.uiGetValue(this.document.id, this.id); }
-    set value(v: string) { native.uiSetValue(this.document.id, this.id, v); }
+    get value(): string { return native.uiGetValue(this.document.ui.surface, this.document.id, this.id); }
+    set value(v: string) { native.uiSetValue(this.document.ui.surface, this.document.id, this.id, v); }
     /** Sets an inline style (`el.style("width", "300dp")`); an empty value removes it. */
-    style(name: string, value: string): this { native.uiSetProperty(this.document.id, this.id, name, value); return this; }
-    attr(name: string, value: string): this { native.uiSetAttribute(this.document.id, this.id, name, value); return this; }
-    class(name: string, on = true): this { native.uiSetClass(this.document.id, this.id, name, on); return this; }
+    style(name: string, value: string): this { native.uiSetProperty(this.document.ui.surface, this.document.id, this.id, name, value); return this; }
+    attr(name: string, value: string): this { native.uiSetAttribute(this.document.ui.surface, this.document.id, this.id, name, value); return this; }
+    class(name: string, on = true): this { native.uiSetClass(this.document.ui.surface, this.document.id, this.id, name, on); return this; }
     /** Border box in density-independent pixels; `found` is false when the element does not exist. */
     get box(): { x: number; y: number; width: number; height: number; found: boolean } {
-        const b = native.uiBox(this.document.id, this.id);
+        const b = native.uiBox(this.document.ui.surface, this.document.id, this.id);
         return { x: b.x ?? 0, y: b.y ?? 0, width: b.width ?? 0, height: b.height ?? 0, found: !!b.found };
     }
 }
@@ -96,21 +96,35 @@ export class UIDocument {
         this.handlers.push({ type, element, callback });
         return this;
     }
-    show(): void { native.uiShowDocument(this.id, true); }
-    hide(): void { native.uiShowDocument(this.id, false); }
-    close(): void { native.uiCloseDocument(this.id); this.ui["documents"].delete(this.id); }
+    show(): void { native.uiShowDocument(this.ui.surface, this.id, true); }
+    hide(): void { native.uiShowDocument(this.ui.surface, this.id, false); }
+    close(): void { native.uiCloseDocument(this.ui.surface, this.id); this.ui["documents"].delete(this.id); }
     /** @internal */
     dispatch(e: UIEvent): void {
         for (const h of this.handlers) if (h.type === e.type && (h.element === null || h.element === e.element)) h.callback(e);
     }
 }
 
-/** The user interface of an application: one per process. */
+const automaticLayers = new WeakSet<Renderer>();
+const textSurfaces = new Set<number>();
+
+/** Independent UI surface. Document ids, layout, input, time and GPU storage belong to the surface.
+ * Font registrations are shared until the last surface closes. Dispose each surface when done.
+ * @example
+ * ```ts
+ * const screen = new UI(renderer); // one automatic layer per renderer
+ * const panel = new UI({ width: 512, height: 256 }); // no renderer or window input required
+ * panel.load(markup);
+ * panel.frame(dt); // sample panel.texture or pass it to UiComposite; forwardEvent takes local pixels
+ * ```
+ */
 export class UI {
     readonly width: number;
     readonly height: number;
     readonly scale: number;
-    private readonly renderer: Renderer;
+    /** Borrowed native context handle for low-level ui* calls. UI.dispose() owns its lifetime. */
+    readonly surface: number;
+    private readonly renderer: Renderer | null;
     private readonly documents = new Map<number, UIDocument>();
     private readonly textures = new Map<number, GpuTexture>();
     private readonly texturePixelCounts = new Map<number, number>();
@@ -130,31 +144,54 @@ export class UI {
     private disposed = false;
     private forward: boolean;
     /** How overlapping document fragments blend, independent of the final scene composite.
-     * null follows renderer.uiBlendSpace in SDR and uses linear light when HDR is active. The shared layer remains
+     * null follows renderer.uiBlendSpace in SDR, linear light in HDR, encoded when standalone. The shared layer remains
      * straight sRGB bytes. Linear uses an 8-byte/px intermediate instead of 4; a mode switch replaces only that target and its pipeline.
      * For manual composition set e.g. `ui.blendSpace = "linear"` before draw(). */
     blendSpace: "encoded" | "linear" | null = null;
     /** Last submitted document draw, not a presentation receipt. Space is null before the first draw. */
     lastFrame = { vertices: 0, indices: 0, batches: 0, blendSpace: null as UI["blendSpace"] };
 
-    constructor(renderer: Renderer, options: UIOptions = {}) {
-        this.renderer = renderer;
-        this.width = options.width ?? renderer.width;
-        this.height = options.height ?? renderer.height;
-        this.scale = options.scale ?? 1;
-        this.forward = options.forwardInput ?? true;
-        native.uiInit({ width: this.width, height: this.height, dpRatio: this.scale });
-        this.sampler = createSampler({ filter: "linear", address: "clamp", name: "ui sampler" });
-        [this.premult, this.layer] = this.createLayers(this.width, this.height);
-        this.whiteTexture = createTexture({ width: 1, height: 1, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst, name: "ui white" });
-        this.whiteTexture.write(new Uint8Array([255, 255, 255, 255]));
-        const automatic = options.autoFrame !== false;
+    constructor(renderer: Renderer, options?: UIOptions);
+    constructor(options: Pick<UIOptions, "scale" | "forwardInput"> & { width: number; height: number });
+    constructor(target: Renderer | UIOptions, options?: UIOptions) {
+        const renderer = this.renderer = "attachUiFrame" in target ? target : null;
+        if (!renderer && options) throw new NovaError("NV-UI-0001", "Pass one options object for a standalone UI");
+        const config: UIOptions = "attachUiFrame" in target ? options ?? {} : target;
+        const automatic = config.autoFrame ?? !!renderer;
+        if (!renderer && (automatic || config.followRendererSize)) throw new NovaError("NV-UI-0001", "Automatic UI needs a renderer");
+        if (renderer && automatic && automaticLayers.has(renderer)) {
+            throw new NovaError("NV-UI-0001", "Renderer already has an automatic UI. Load another document, or use new UI({width, height}) for a separate surface.");
+        }
+        this.width = config.width ?? renderer?.width ?? 0;
+        this.height = config.height ?? renderer?.height ?? 0;
+        this.scale = config.scale ?? 1;
+        this.forward = config.forwardInput ?? !!renderer;
+        if (!Number.isInteger(this.width) || !Number.isInteger(this.height) || this.width < 1 || this.height < 1 ||
+            this.width > 16384 || this.height > 16384 || !Number.isFinite(this.scale) || this.scale <= 0) {
+            throw new NovaError("NV-UI-0001", "UI needs integer width and height in 1..16384 pixels and positive finite scale");
+        }
+        this.surface = native.uiInit({ width: this.width, height: this.height, dpRatio: this.scale });
+        const allocated: (GpuTexture | GpuSampler)[] = [];
+        try {
+            this.sampler = createSampler({ filter: "linear", address: "clamp", name: "ui sampler" });
+            allocated.push(this.sampler);
+            [this.premult, this.layer] = this.createLayers(this.width, this.height);
+            allocated.push(this.premult, this.layer);
+            this.whiteTexture = createTexture({ width: 1, height: 1, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst, name: "ui white" });
+            allocated.push(this.whiteTexture);
+            this.whiteTexture.write(new Uint8Array([255, 255, 255, 255]));
+        } catch (error) {
+            for (const resource of allocated) resource.dispose();
+            native.uiDispose(this.surface);
+            throw error;
+        }
+        if (automatic && renderer) automaticLayers.add(renderer);
         if (this.forward) this.unsubscribe = input.onEvent(e => {
-            if (automatic && renderer.ui && renderer.ui !== this.layer) return;
+            if (automatic && renderer?.ui && renderer.ui !== this.layer) return;
             this.forwardEvent(e);
         });
-        const follow = options.followRendererSize ?? (options.width === undefined && options.height === undefined);
-        if (automatic) this.detachRendererFrame = renderer.attachUiFrame(() => {
+        const follow = config.followRendererSize ?? (config.width === undefined && config.height === undefined);
+        if (automatic && renderer) this.detachRendererFrame = renderer.attachUiFrame(() => {
             if (renderer.ui && renderer.ui !== this.layer) return;
             if (follow && (renderer.width !== this.width || renderer.height !== this.height)) {
                 this.resize(renderer.width, renderer.height);
@@ -181,16 +218,16 @@ export class UI {
 
     /** Loads a font. `path` is a project file, or `system:<file>` for a file of the Windows font folder. */
     loadFont(path: string, options: FontOptions): void {
-        native.uiLoadFont(path, options.family, options.fallback ?? false, options.bold ?? false, options.italic ?? false);
+        native.uiLoadFont(this.surface, path, options.family, options.fallback ?? false, options.bold ?? false, options.italic ?? false);
     }
     /** Loads and shows RML without a browser stylesheet. Set display:block for a sized div; inline elements may have zero width.
      * Inspect document.element(id).box after layout and lastFrame after drawing. */
     load(rml: string): UIDocument {
-        return this.register(native.uiLoadDocument(rml, false));
+        return this.register(native.uiLoadDocument(this.surface, rml, false));
     }
     /** Loads a document from a project file. */
     loadFile(path: string): UIDocument {
-        return this.register(native.uiLoadDocument(path, true));
+        return this.register(native.uiLoadDocument(this.surface, path, true));
     }
     private register(id: number): UIDocument {
         const doc = new UIDocument(this, id);
@@ -199,7 +236,7 @@ export class UI {
     }
 
     private get linearLight(): boolean {
-        const space = this.blendSpace === null ? (this.renderer.hdrOutput ? "linear" : this.renderer.uiBlendSpace) : this.blendSpace;
+        const space = this.blendSpace === null ? (this.renderer?.hdrOutput ? "linear" : this.renderer?.uiBlendSpace ?? "encoded") : this.blendSpace;
         if (space !== "linear" && space !== "encoded") throw new NovaError("NV-UI-0001", "UI blend space must be linear or encoded");
         return space === "linear";
     }
@@ -233,13 +270,13 @@ export class UI {
         if (!changed && scale === this.scale) return;
         const next = changed ? this.createLayers(width, height) : null;
         try {
-            native.uiResize({ width, height, dpRatio: scale });
+            native.uiResize(this.surface, { width, height, dpRatio: scale });
         } catch (error) {
             next?.forEach(t => t.dispose());
             throw error;
         }
         if (next) {
-            if (this.renderer.ui === this.layer) this.renderer.ui = null;
+            if (this.renderer?.ui === this.layer) this.renderer.ui = null;
             if (this.premult.format !== next[0].format) {
                 this.pipeline?.dispose();
                 this.pipeline = null;
@@ -260,10 +297,10 @@ export class UI {
      * True while a text field (`<input type="text|password|number">`, `<textarea>`) has the focus. The window then delivers typed text to it automatically;
      * a game should ignore letter keys (WASD, shortcuts) while this is true, because the key events arrive as well.
      */
-    get wantsTextInput(): boolean { return native.uiWantsText(); }
+    get wantsTextInput(): boolean { return native.uiWantsText(this.surface); }
 
     /** True while the mouse is over an element of the UI: the game should not also react to the click. */
-    get hovering(): boolean { return native.uiHovering(); }
+    get hovering(): boolean { return native.uiHovering(this.surface); }
 
     /** Send one event to this UI only. Use texture pixels from the top left (not dp), or include clientWidth/clientHeight
      * to map the full source client to this texture. Omit both button coordinates to keep the UI cursor.
@@ -280,48 +317,53 @@ export class UI {
                 if (e.x === undefined || e.y === undefined || !Number.isFinite(e.x) || !Number.isFinite(e.y)) {
                     throw new NovaError("NV-UI-0001", "Expected finite x and y together, or neither on a button");
                 }
-                native.uiMouseMove(Math.floor(e.x * this.width / w), Math.floor(e.y * this.height / h));
+                native.uiMouseMove(this.surface, Math.floor(e.x * this.width / w), Math.floor(e.y * this.height / h));
             }
         }
         switch (e.type) {
             case "mouse_button":
-                native.uiMouseButton(e.button === 3 ? 1 : e.button === 2 ? 2 : e.button - 1, e.down);
+                native.uiMouseButton(this.surface, e.button === 3 ? 1 : e.button === 2 ? 2 : e.button - 1, e.down);
                 break;
-            case "wheel": native.uiMouseWheel(-e.y); break;
-            case "key": native.uiKey(e.key, e.down); break;
-            case "text": native.uiText(e.text); break;
+            case "wheel": native.uiMouseWheel(this.surface, -e.y); break;
+            case "key": native.uiKey(this.surface, e.key, e.down); break;
+            case "text": native.uiText(this.surface, e.text); break;
         }
     }
 
-    /** Advances, draws and explicitly sets renderer.ui to this texture. Suppresses autoFrame for this engine frame. */
+    /** Advances, draws and, when attached, explicitly sets renderer.ui to this texture. Suppresses autoFrame for this engine frame. */
     frame(dt: number): void {
         this.lastAppFrame = time.frame;
         this.update(dt);
+        if (this.disposed) return; // An event handler may close its own surface.
         this.draw();
-        this.renderer.ui = this.layer;
+        if (this.renderer) this.renderer.ui = this.layer;
     }
 
     /** Advances animations and layout, and delivers the events of the elements. */
     update(dt: number): void {
-        native.uiUpdate(dt);
-        for (const e of native.uiPollEvents()) {
+        native.uiUpdate(this.surface, dt);
+        for (const e of native.uiPollEvents(this.surface)) {
             const doc = this.documents.get(e.document ?? 0);
             if (!doc) continue;
             doc.dispatch({ type: e.type as UIEvent["type"], element: e.element ?? "", value: e.value ?? "", document: doc });
         }
-        if (this.forward) setUiTextFocus(native.uiWantsText());
+        if (this.forward && !this.disposed) {
+            if (this.wantsTextInput) textSurfaces.add(this.surface);
+            else textSurfaces.delete(this.surface);
+            setUiTextFocus(textSurfaces.size > 0);
+        }
     }
 
     private uploadTextures(): void {
-        for (const id of native.uiReleasedTextures()) {
+        for (const id of native.uiReleasedTextures(this.surface)) {
             this.textures.get(id)?.dispose();
             this.textures.delete(id);
             this.texturePixelCounts.delete(id);
         }
-        for (const t of native.uiNewTextures()) {
+        for (const t of native.uiNewTextures(this.surface)) {
             const w = t.width!, h = t.height!;
             const bytes = new Uint8Array(w * h * 4);
-            native.uiReadTexture(t.id!, bytes);
+            native.uiReadTexture(this.surface, t.id!, bytes);
             const tex = createTexture({ width: w, height: h, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst, name: `ui texture ${t.id}` });
             tex.write(bytes);
             this.textures.set(t.id!, tex);
@@ -340,7 +382,7 @@ export class UI {
             this.pipeline?.dispose();
             this.pipeline = null;
         }
-        const frame = native.uiRender();
+        const frame = native.uiRender(this.surface);
         this.uploadTextures();
         const vertexCount = frame.vertexCount ?? 0, indexCount = frame.indexCount ?? 0;
         const batches = (frame.batches ?? []) as UiBatch[];
@@ -351,8 +393,8 @@ export class UI {
         } else {
             if (this.vertexBytes.length < vertexCount * 20) this.vertexBytes = new Uint8Array(Math.max(vertexCount * 20, this.vertexBytes.length * 2));
             if (this.indexBytes.length < indexCount * 4) this.indexBytes = new Uint8Array(Math.max(indexCount * 4, this.indexBytes.length * 2));
-            native.uiReadVertices(this.vertexBytes);
-            native.uiReadIndices(this.indexBytes);
+            native.uiReadVertices(this.surface, this.vertexBytes);
+            native.uiReadIndices(this.surface, this.indexBytes);
             if (!this.vertexBuffer || this.vertexBuffer.size < this.vertexBytes.length) {
                 this.vertexBuffer?.dispose();
                 this.vertexBuffer = createBuffer({ size: this.vertexBytes.length, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "ui vertices" });
@@ -381,11 +423,14 @@ export class UI {
     dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
-        if (this.renderer.ui === this.layer) this.renderer.ui = null;
+        if (this.renderer?.ui === this.layer) this.renderer.ui = null;
         this.unsubscribe?.();
+        if (this.detachRendererFrame && this.renderer) automaticLayers.delete(this.renderer);
         this.detachRendererFrame?.();
         this.detachRendererFrame = null;
-        if (this.forward) setUiTextFocus(false);
+        if (textSurfaces.delete(this.surface)) setUiTextFocus(textSurfaces.size > 0);
+        this.documents.clear();
+        native.uiDispose(this.surface);
         for (const t of this.textures.values()) t.dispose();
         this.textures.clear();
         this.texturePixelCounts.clear();

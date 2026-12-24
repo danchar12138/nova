@@ -4250,17 +4250,35 @@ void fn_uiInit(const v8::FunctionCallbackInfo<v8::Value>& args) {
         throwResultError(c, r.error());
         return;
     }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_uiDispose(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "uiDispose(surface) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiDispose(surface)")) return;
+    auto r = api::uiDispose(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
 }
 
 void fn_uiResize(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 1) {
-        typeError(c, "uiResize(desc) needs 1 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 2) {
+        typeError(c, "uiResize(surface, desc) needs 2 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    ui::UiDesc a0{};
-    if (!fromJs(c, args[0], a0, "uiResize(desc)")) return;
-    auto r = api::uiResize(a0);
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiResize(surface)")) return;
+    ui::UiDesc a1{};
+    if (!fromJs(c, args[1], a1, "uiResize(desc)")) return;
+    auto r = api::uiResize(a0, a1);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4269,21 +4287,23 @@ void fn_uiResize(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiLoadFont(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 5) {
-        typeError(c, "uiLoadFont(path, family, fallback, bold, italic) needs 5 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 6) {
+        typeError(c, "uiLoadFont(surface, path, family, fallback, bold, italic) needs 6 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    std::string a0{};
-    if (!fromJs(c, args[0], a0, "uiLoadFont(path)")) return;
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiLoadFont(surface)")) return;
     std::string a1{};
-    if (!fromJs(c, args[1], a1, "uiLoadFont(family)")) return;
-    bool a2{};
-    if (!fromJs(c, args[2], a2, "uiLoadFont(fallback)")) return;
+    if (!fromJs(c, args[1], a1, "uiLoadFont(path)")) return;
+    std::string a2{};
+    if (!fromJs(c, args[2], a2, "uiLoadFont(family)")) return;
     bool a3{};
-    if (!fromJs(c, args[3], a3, "uiLoadFont(bold)")) return;
+    if (!fromJs(c, args[3], a3, "uiLoadFont(fallback)")) return;
     bool a4{};
-    if (!fromJs(c, args[4], a4, "uiLoadFont(italic)")) return;
-    auto r = api::uiLoadFont(a0, a1, a2, a3, a4);
+    if (!fromJs(c, args[4], a4, "uiLoadFont(bold)")) return;
+    bool a5{};
+    if (!fromJs(c, args[5], a5, "uiLoadFont(italic)")) return;
+    auto r = api::uiLoadFont(a0, a1, a2, a3, a4, a5);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4292,15 +4312,17 @@ void fn_uiLoadFont(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiLoadDocument(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 2) {
-        typeError(c, "uiLoadDocument(source, isPath) needs 2 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 3) {
+        typeError(c, "uiLoadDocument(surface, source, isPath) needs 3 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    std::string a0{};
-    if (!fromJs(c, args[0], a0, "uiLoadDocument(source)")) return;
-    bool a1{};
-    if (!fromJs(c, args[1], a1, "uiLoadDocument(isPath)")) return;
-    auto r = api::uiLoadDocument(a0, a1);
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiLoadDocument(surface)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "uiLoadDocument(source)")) return;
+    bool a2{};
+    if (!fromJs(c, args[2], a2, "uiLoadDocument(isPath)")) return;
+    auto r = api::uiLoadDocument(a0, a1, a2);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4310,15 +4332,17 @@ void fn_uiLoadDocument(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiShowDocument(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 2) {
-        typeError(c, "uiShowDocument(doc, show) needs 2 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 3) {
+        typeError(c, "uiShowDocument(surface, doc, show) needs 3 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    uint32_t a0{};
-    if (!fromJs(c, args[0], a0, "uiShowDocument(doc)")) return;
-    bool a1{};
-    if (!fromJs(c, args[1], a1, "uiShowDocument(show)")) return;
-    auto r = api::uiShowDocument(a0, a1);
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiShowDocument(surface)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "uiShowDocument(doc)")) return;
+    bool a2{};
+    if (!fromJs(c, args[2], a2, "uiShowDocument(show)")) return;
+    auto r = api::uiShowDocument(a0, a1, a2);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4327,13 +4351,15 @@ void fn_uiShowDocument(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiCloseDocument(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 1) {
-        typeError(c, "uiCloseDocument(doc) needs 1 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 2) {
+        typeError(c, "uiCloseDocument(surface, doc) needs 2 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    uint32_t a0{};
-    if (!fromJs(c, args[0], a0, "uiCloseDocument(doc)")) return;
-    auto r = api::uiCloseDocument(a0);
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiCloseDocument(surface)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "uiCloseDocument(doc)")) return;
+    auto r = api::uiCloseDocument(a0, a1);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4342,13 +4368,15 @@ void fn_uiCloseDocument(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiUpdate(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 1) {
-        typeError(c, "uiUpdate(dt) needs 1 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 2) {
+        typeError(c, "uiUpdate(surface, dt) needs 2 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    double a0{};
-    if (!fromJs(c, args[0], a0, "uiUpdate(dt)")) return;
-    auto r = api::uiUpdate(a0);
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiUpdate(surface)")) return;
+    double a1{};
+    if (!fromJs(c, args[1], a1, "uiUpdate(dt)")) return;
+    auto r = api::uiUpdate(a0, a1);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4357,11 +4385,13 @@ void fn_uiUpdate(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiRender(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 0) {
-        typeError(c, "uiRender() needs 0 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 1) {
+        typeError(c, "uiRender(surface) needs 1 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    auto r = api::uiRender();
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiRender(surface)")) return;
+    auto r = api::uiRender(a0);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4371,13 +4401,15 @@ void fn_uiRender(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiReadVertices(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 1) {
-        typeError(c, "uiReadVertices(out) needs 1 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 2) {
+        typeError(c, "uiReadVertices(surface, out) needs 2 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    std::span<uint8_t> a0{};
-    if (!fromJs(c, args[0], a0, "uiReadVertices(out)")) return;
-    auto r = api::uiReadVertices(a0);
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiReadVertices(surface)")) return;
+    std::span<uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "uiReadVertices(out)")) return;
+    auto r = api::uiReadVertices(a0, a1);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4387,13 +4419,15 @@ void fn_uiReadVertices(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiReadIndices(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 1) {
-        typeError(c, "uiReadIndices(out) needs 1 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 2) {
+        typeError(c, "uiReadIndices(surface, out) needs 2 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    std::span<uint8_t> a0{};
-    if (!fromJs(c, args[0], a0, "uiReadIndices(out)")) return;
-    auto r = api::uiReadIndices(a0);
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiReadIndices(surface)")) return;
+    std::span<uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "uiReadIndices(out)")) return;
+    auto r = api::uiReadIndices(a0, a1);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4403,11 +4437,13 @@ void fn_uiReadIndices(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiNewTextures(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 0) {
-        typeError(c, "uiNewTextures() needs 0 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 1) {
+        typeError(c, "uiNewTextures(surface) needs 1 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    auto r = api::uiNewTextures();
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiNewTextures(surface)")) return;
+    auto r = api::uiNewTextures(a0);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4417,11 +4453,13 @@ void fn_uiNewTextures(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiReleasedTextures(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 0) {
-        typeError(c, "uiReleasedTextures() needs 0 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 1) {
+        typeError(c, "uiReleasedTextures(surface) needs 1 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    auto r = api::uiReleasedTextures();
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiReleasedTextures(surface)")) return;
+    auto r = api::uiReleasedTextures(a0);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4431,15 +4469,17 @@ void fn_uiReleasedTextures(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiReadTexture(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 2) {
-        typeError(c, "uiReadTexture(id, out) needs 2 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 3) {
+        typeError(c, "uiReadTexture(surface, id, out) needs 3 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    uint32_t a0{};
-    if (!fromJs(c, args[0], a0, "uiReadTexture(id)")) return;
-    std::span<uint8_t> a1{};
-    if (!fromJs(c, args[1], a1, "uiReadTexture(out)")) return;
-    auto r = api::uiReadTexture(a0, a1);
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiReadTexture(surface)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "uiReadTexture(id)")) return;
+    std::span<uint8_t> a2{};
+    if (!fromJs(c, args[2], a2, "uiReadTexture(out)")) return;
+    auto r = api::uiReadTexture(a0, a1, a2);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4449,15 +4489,17 @@ void fn_uiReadTexture(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiMouseMove(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 2) {
-        typeError(c, "uiMouseMove(x, y) needs 2 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 3) {
+        typeError(c, "uiMouseMove(surface, x, y) needs 3 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    int32_t a0{};
-    if (!fromJs(c, args[0], a0, "uiMouseMove(x)")) return;
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiMouseMove(surface)")) return;
     int32_t a1{};
-    if (!fromJs(c, args[1], a1, "uiMouseMove(y)")) return;
-    auto r = api::uiMouseMove(a0, a1);
+    if (!fromJs(c, args[1], a1, "uiMouseMove(x)")) return;
+    int32_t a2{};
+    if (!fromJs(c, args[2], a2, "uiMouseMove(y)")) return;
+    auto r = api::uiMouseMove(a0, a1, a2);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4466,15 +4508,17 @@ void fn_uiMouseMove(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiMouseButton(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 2) {
-        typeError(c, "uiMouseButton(button, down) needs 2 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 3) {
+        typeError(c, "uiMouseButton(surface, button, down) needs 3 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    int32_t a0{};
-    if (!fromJs(c, args[0], a0, "uiMouseButton(button)")) return;
-    bool a1{};
-    if (!fromJs(c, args[1], a1, "uiMouseButton(down)")) return;
-    auto r = api::uiMouseButton(a0, a1);
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiMouseButton(surface)")) return;
+    int32_t a1{};
+    if (!fromJs(c, args[1], a1, "uiMouseButton(button)")) return;
+    bool a2{};
+    if (!fromJs(c, args[2], a2, "uiMouseButton(down)")) return;
+    auto r = api::uiMouseButton(a0, a1, a2);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4483,13 +4527,15 @@ void fn_uiMouseButton(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiMouseWheel(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 1) {
-        typeError(c, "uiMouseWheel(dy) needs 1 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 2) {
+        typeError(c, "uiMouseWheel(surface, dy) needs 2 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    double a0{};
-    if (!fromJs(c, args[0], a0, "uiMouseWheel(dy)")) return;
-    auto r = api::uiMouseWheel(a0);
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiMouseWheel(surface)")) return;
+    double a1{};
+    if (!fromJs(c, args[1], a1, "uiMouseWheel(dy)")) return;
+    auto r = api::uiMouseWheel(a0, a1);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4498,15 +4544,17 @@ void fn_uiMouseWheel(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiKey(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 2) {
-        typeError(c, "uiKey(name, down) needs 2 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 3) {
+        typeError(c, "uiKey(surface, name, down) needs 3 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    std::string a0{};
-    if (!fromJs(c, args[0], a0, "uiKey(name)")) return;
-    bool a1{};
-    if (!fromJs(c, args[1], a1, "uiKey(down)")) return;
-    auto r = api::uiKey(a0, a1);
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiKey(surface)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "uiKey(name)")) return;
+    bool a2{};
+    if (!fromJs(c, args[2], a2, "uiKey(down)")) return;
+    auto r = api::uiKey(a0, a1, a2);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4515,13 +4563,15 @@ void fn_uiKey(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiText(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 1) {
-        typeError(c, "uiText(utf8) needs 1 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 2) {
+        typeError(c, "uiText(surface, utf8) needs 2 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    std::string a0{};
-    if (!fromJs(c, args[0], a0, "uiText(utf8)")) return;
-    auto r = api::uiText(a0);
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiText(surface)")) return;
+    std::string a1{};
+    if (!fromJs(c, args[1], a1, "uiText(utf8)")) return;
+    auto r = api::uiText(a0, a1);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4530,11 +4580,13 @@ void fn_uiText(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiPollEvents(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 0) {
-        typeError(c, "uiPollEvents() needs 0 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 1) {
+        typeError(c, "uiPollEvents(surface) needs 1 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    auto r = api::uiPollEvents();
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiPollEvents(surface)")) return;
+    auto r = api::uiPollEvents(a0);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4544,17 +4596,19 @@ void fn_uiPollEvents(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiSetInnerRml(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 3) {
-        typeError(c, "uiSetInnerRml(doc, id, rml) needs 3 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 4) {
+        typeError(c, "uiSetInnerRml(surface, doc, id, rml) needs 4 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    uint32_t a0{};
-    if (!fromJs(c, args[0], a0, "uiSetInnerRml(doc)")) return;
-    std::string a1{};
-    if (!fromJs(c, args[1], a1, "uiSetInnerRml(id)")) return;
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiSetInnerRml(surface)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "uiSetInnerRml(doc)")) return;
     std::string a2{};
-    if (!fromJs(c, args[2], a2, "uiSetInnerRml(rml)")) return;
-    auto r = api::uiSetInnerRml(a0, a1, a2);
+    if (!fromJs(c, args[2], a2, "uiSetInnerRml(id)")) return;
+    std::string a3{};
+    if (!fromJs(c, args[3], a3, "uiSetInnerRml(rml)")) return;
+    auto r = api::uiSetInnerRml(a0, a1, a2, a3);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4563,15 +4617,17 @@ void fn_uiSetInnerRml(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiGetInnerRml(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 2) {
-        typeError(c, "uiGetInnerRml(doc, id) needs 2 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 3) {
+        typeError(c, "uiGetInnerRml(surface, doc, id) needs 3 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    uint32_t a0{};
-    if (!fromJs(c, args[0], a0, "uiGetInnerRml(doc)")) return;
-    std::string a1{};
-    if (!fromJs(c, args[1], a1, "uiGetInnerRml(id)")) return;
-    auto r = api::uiGetInnerRml(a0, a1);
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiGetInnerRml(surface)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "uiGetInnerRml(doc)")) return;
+    std::string a2{};
+    if (!fromJs(c, args[2], a2, "uiGetInnerRml(id)")) return;
+    auto r = api::uiGetInnerRml(a0, a1, a2);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4581,19 +4637,21 @@ void fn_uiGetInnerRml(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiSetProperty(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 4) {
-        typeError(c, "uiSetProperty(doc, id, name, value) needs 4 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 5) {
+        typeError(c, "uiSetProperty(surface, doc, id, name, value) needs 5 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    uint32_t a0{};
-    if (!fromJs(c, args[0], a0, "uiSetProperty(doc)")) return;
-    std::string a1{};
-    if (!fromJs(c, args[1], a1, "uiSetProperty(id)")) return;
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiSetProperty(surface)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "uiSetProperty(doc)")) return;
     std::string a2{};
-    if (!fromJs(c, args[2], a2, "uiSetProperty(name)")) return;
+    if (!fromJs(c, args[2], a2, "uiSetProperty(id)")) return;
     std::string a3{};
-    if (!fromJs(c, args[3], a3, "uiSetProperty(value)")) return;
-    auto r = api::uiSetProperty(a0, a1, a2, a3);
+    if (!fromJs(c, args[3], a3, "uiSetProperty(name)")) return;
+    std::string a4{};
+    if (!fromJs(c, args[4], a4, "uiSetProperty(value)")) return;
+    auto r = api::uiSetProperty(a0, a1, a2, a3, a4);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4602,19 +4660,21 @@ void fn_uiSetProperty(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiSetAttribute(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 4) {
-        typeError(c, "uiSetAttribute(doc, id, name, value) needs 4 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 5) {
+        typeError(c, "uiSetAttribute(surface, doc, id, name, value) needs 5 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    uint32_t a0{};
-    if (!fromJs(c, args[0], a0, "uiSetAttribute(doc)")) return;
-    std::string a1{};
-    if (!fromJs(c, args[1], a1, "uiSetAttribute(id)")) return;
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiSetAttribute(surface)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "uiSetAttribute(doc)")) return;
     std::string a2{};
-    if (!fromJs(c, args[2], a2, "uiSetAttribute(name)")) return;
+    if (!fromJs(c, args[2], a2, "uiSetAttribute(id)")) return;
     std::string a3{};
-    if (!fromJs(c, args[3], a3, "uiSetAttribute(value)")) return;
-    auto r = api::uiSetAttribute(a0, a1, a2, a3);
+    if (!fromJs(c, args[3], a3, "uiSetAttribute(name)")) return;
+    std::string a4{};
+    if (!fromJs(c, args[4], a4, "uiSetAttribute(value)")) return;
+    auto r = api::uiSetAttribute(a0, a1, a2, a3, a4);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4623,19 +4683,21 @@ void fn_uiSetAttribute(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiSetClass(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 4) {
-        typeError(c, "uiSetClass(doc, id, cls, on) needs 4 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 5) {
+        typeError(c, "uiSetClass(surface, doc, id, cls, on) needs 5 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    uint32_t a0{};
-    if (!fromJs(c, args[0], a0, "uiSetClass(doc)")) return;
-    std::string a1{};
-    if (!fromJs(c, args[1], a1, "uiSetClass(id)")) return;
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiSetClass(surface)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "uiSetClass(doc)")) return;
     std::string a2{};
-    if (!fromJs(c, args[2], a2, "uiSetClass(cls)")) return;
-    bool a3{};
-    if (!fromJs(c, args[3], a3, "uiSetClass(on)")) return;
-    auto r = api::uiSetClass(a0, a1, a2, a3);
+    if (!fromJs(c, args[2], a2, "uiSetClass(id)")) return;
+    std::string a3{};
+    if (!fromJs(c, args[3], a3, "uiSetClass(cls)")) return;
+    bool a4{};
+    if (!fromJs(c, args[4], a4, "uiSetClass(on)")) return;
+    auto r = api::uiSetClass(a0, a1, a2, a3, a4);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4644,15 +4706,17 @@ void fn_uiSetClass(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiGetValue(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 2) {
-        typeError(c, "uiGetValue(doc, id) needs 2 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 3) {
+        typeError(c, "uiGetValue(surface, doc, id) needs 3 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    uint32_t a0{};
-    if (!fromJs(c, args[0], a0, "uiGetValue(doc)")) return;
-    std::string a1{};
-    if (!fromJs(c, args[1], a1, "uiGetValue(id)")) return;
-    auto r = api::uiGetValue(a0, a1);
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiGetValue(surface)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "uiGetValue(doc)")) return;
+    std::string a2{};
+    if (!fromJs(c, args[2], a2, "uiGetValue(id)")) return;
+    auto r = api::uiGetValue(a0, a1, a2);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4662,17 +4726,19 @@ void fn_uiGetValue(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiSetValue(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 3) {
-        typeError(c, "uiSetValue(doc, id, value) needs 3 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 4) {
+        typeError(c, "uiSetValue(surface, doc, id, value) needs 4 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    uint32_t a0{};
-    if (!fromJs(c, args[0], a0, "uiSetValue(doc)")) return;
-    std::string a1{};
-    if (!fromJs(c, args[1], a1, "uiSetValue(id)")) return;
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiSetValue(surface)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "uiSetValue(doc)")) return;
     std::string a2{};
-    if (!fromJs(c, args[2], a2, "uiSetValue(value)")) return;
-    auto r = api::uiSetValue(a0, a1, a2);
+    if (!fromJs(c, args[2], a2, "uiSetValue(id)")) return;
+    std::string a3{};
+    if (!fromJs(c, args[3], a3, "uiSetValue(value)")) return;
+    auto r = api::uiSetValue(a0, a1, a2, a3);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4681,15 +4747,17 @@ void fn_uiSetValue(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiBox(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 2) {
-        typeError(c, "uiBox(doc, id) needs 2 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 3) {
+        typeError(c, "uiBox(surface, doc, id) needs 3 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    uint32_t a0{};
-    if (!fromJs(c, args[0], a0, "uiBox(doc)")) return;
-    std::string a1{};
-    if (!fromJs(c, args[1], a1, "uiBox(id)")) return;
-    auto r = api::uiBox(a0, a1);
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiBox(surface)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "uiBox(doc)")) return;
+    std::string a2{};
+    if (!fromJs(c, args[2], a2, "uiBox(id)")) return;
+    auto r = api::uiBox(a0, a1, a2);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4699,11 +4767,13 @@ void fn_uiBox(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiHovering(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 0) {
-        typeError(c, "uiHovering() needs 0 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 1) {
+        typeError(c, "uiHovering(surface) needs 1 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    auto r = api::uiHovering();
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiHovering(surface)")) return;
+    auto r = api::uiHovering(a0);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -4713,11 +4783,13 @@ void fn_uiHovering(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_uiWantsText(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 0) {
-        typeError(c, "uiWantsText() needs 0 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 1) {
+        typeError(c, "uiWantsText(surface) needs 1 argument(s), got " + std::to_string(args.Length()));
         return;
     }
-    auto r = api::uiWantsText();
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "uiWantsText(surface)")) return;
+    auto r = api::uiWantsText(a0);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -5356,6 +5428,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "animNodeIndex"), v8::Function::New(context, fn_animNodeIndex).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "animClipDuration"), v8::Function::New(context, fn_animClipDuration).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "uiInit"), v8::Function::New(context, fn_uiInit).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "uiDispose"), v8::Function::New(context, fn_uiDispose).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "uiResize"), v8::Function::New(context, fn_uiResize).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "uiLoadFont"), v8::Function::New(context, fn_uiLoadFont).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "uiLoadDocument"), v8::Function::New(context, fn_uiLoadDocument).ToLocalChecked()).Check();

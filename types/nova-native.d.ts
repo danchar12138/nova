@@ -1364,150 +1364,155 @@ export interface Native {
    */
   animClipDuration(clip: number): number;
   /**
-   * Creates the UI context for a render target of `desc.width` x `desc.height` pixels.
+   * Creates a surface and returns its handle. Use it for all UI calls. Fonts are shared until the last surface closes.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiInit(desc: UiDesc): void;
+  uiInit(desc: UiDesc): number;
+  /**
+   * Releases a surface and its documents; reusing the handle is an error. Script reload releases all surfaces.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  uiDispose(surface: number): void;
   /**
    * Changes the render target size and the density-independent pixel ratio (layout and text are redone at the new size).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiResize(desc: UiDesc): void;
+  uiResize(surface: number, desc: UiDesc): void;
   /**
    * Loads a font file (ttf, otf, ttc). A path starting with "system:" names a file of the Windows font folder (for example "system:msyh.ttc").
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiLoadFont(path: string, family: string, fallback: boolean, bold: boolean, italic: boolean): void;
+  uiLoadFont(surface: number, path: string, family: string, fallback: boolean, bold: boolean, italic: boolean): void;
   /**
    * Loads an RML document from text, or from a project path when `isPath`, and shows it. Returns the document id.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiLoadDocument(source: string, isPath: boolean): number;
+  uiLoadDocument(surface: number, source: string, isPath: boolean): number;
   /**
    * Shows or hides a document.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiShowDocument(doc: number, show: boolean): void;
+  uiShowDocument(surface: number, doc: number, show: boolean): void;
   /**
    * Closes a document.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiCloseDocument(doc: number): void;
+  uiCloseDocument(surface: number, doc: number): void;
   /**
    * Advances UI time (animations, transitions) by `dt` seconds and lays the documents out.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiUpdate(dt: number): void;
+  uiUpdate(surface: number, dt: number): void;
   /**
    * Collects the draw data of this frame (counts and batches); read the vertices and indices with uiReadVertices / uiReadIndices.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiRender(): UiFrame;
+  uiRender(surface: number): UiFrame;
   /**
    * Copies the frame's vertices (20 bytes each) into `out`; returns the number of vertices written.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiReadVertices(out: ArrayBufferView | ArrayBuffer): number;
+  uiReadVertices(surface: number, out: ArrayBufferView | ArrayBuffer): number;
   /**
    * Copies the frame's uint32 indices into `out`; returns the number of indices written.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiReadIndices(out: ArrayBufferView | ArrayBuffer): number;
+  uiReadIndices(surface: number, out: ArrayBufferView | ArrayBuffer): number;
   /**
    * Textures created since the last call (font atlases, images): rgba8, premultiplied alpha; fetch the pixels with uiReadTexture.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiNewTextures(): UiTexture[];
+  uiNewTextures(surface: number): UiTexture[];
   /**
    * Ids of the textures that are no longer used.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiReleasedTextures(): number[];
+  uiReleasedTextures(surface: number): number[];
   /**
    * Copies the pixels of texture `id` into `out`; returns the byte count.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiReadTexture(id: number, out: ArrayBufferView | ArrayBuffer): number;
+  uiReadTexture(surface: number, id: number, out: ArrayBufferView | ArrayBuffer): number;
   /**
    * Mouse position in pixels of the render target.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiMouseMove(x: number, y: number): void;
+  uiMouseMove(surface: number, x: number, y: number): void;
   /**
    * Mouse button 0 (left), 1 (right), 2 (middle) pressed or released.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiMouseButton(button: number, down: boolean): void;
+  uiMouseButton(surface: number, button: number, down: boolean): void;
   /**
    * Mouse wheel, positive scrolls down.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiMouseWheel(dy: number): void;
+  uiMouseWheel(surface: number, dy: number): void;
   /**
    * Key pressed or released, by SDL key name ("A", "Return", "Escape", "Left", ...).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiKey(name: string, down: boolean): void;
+  uiKey(surface: number, name: string, down: boolean): void;
   /**
    * Typed text (UTF-8) for the focused input element.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiText(utf8: string): void;
+  uiText(surface: number, utf8: string): void;
   /**
    * Events since the last call: click, dblclick, change, submit, keydown, focus, blur on elements that have an id.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiPollEvents(): UiEvent[];
+  uiPollEvents(surface: number): UiEvent[];
   /**
    * Replaces the content of an element with RML (an empty id means the document itself).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiSetInnerRml(doc: number, id: string, rml: string): void;
+  uiSetInnerRml(surface: number, doc: number, id: string, rml: string): void;
   /**
    * The RML content of an element.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiGetInnerRml(doc: number, id: string): string;
+  uiGetInnerRml(surface: number, doc: number, id: string): string;
   /**
    * Sets an inline style property (for example "width", "300dp"); an empty value removes it.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiSetProperty(doc: number, id: string, name: string, value: string): void;
+  uiSetProperty(surface: number, doc: number, id: string, name: string, value: string): void;
   /**
    * Sets an attribute of an element.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiSetAttribute(doc: number, id: string, name: string, value: string): void;
+  uiSetAttribute(surface: number, doc: number, id: string, name: string, value: string): void;
   /**
    * Adds or removes a class of an element.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiSetClass(doc: number, id: string, cls: string, on: boolean): void;
+  uiSetClass(surface: number, doc: number, id: string, cls: string, on: boolean): void;
   /**
    * The value of a form control (input, select, textarea).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiGetValue(doc: number, id: string): string;
+  uiGetValue(surface: number, doc: number, id: string): string;
   /**
    * Sets the value of a form control.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiSetValue(doc: number, id: string, value: string): void;
+  uiSetValue(surface: number, doc: number, id: string, value: string): void;
   /**
    * The border box of an element in density-independent pixels (`found` is false when there is no such element).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiBox(doc: number, id: string): UiBox;
+  uiBox(surface: number, doc: number, id: string): UiBox;
   /**
    * True while the mouse is over an element of the UI (the game should then ignore the click).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiHovering(): boolean;
+  uiHovering(surface: number): boolean;
   /**
    * True while a text field (input of a text type, textarea) of the UI has the focus: typed text will go there, so the game should not also act on letter keys.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  uiWantsText(): boolean;
+  uiWantsText(surface: number): boolean;
   /**
    * Starts the audio engine. `desc.device` false runs without a sound card (the mix is produced by audioRender only).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.

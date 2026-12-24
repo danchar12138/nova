@@ -628,6 +628,7 @@ void reloadScripts(Host::Impl& impl) {
         }
     }
     if (impl.inspector && !impl.context.IsEmpty()) impl.inspector->contextDestroyed(impl.context.Get(impl.isolate));
+    api::uiShutdown();
     impl.rejected.clear();
     impl.context.Reset();
     impl.nativeModule.Reset();

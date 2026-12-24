@@ -18,6 +18,9 @@ class JsonHotReloadTests(unittest.TestCase):
             (project / 'nova.json').write_text('{"name":"reload","entry":"main.ts"}', encoding='utf-8')
             entry = project / 'main.ts'
             source = '''import {bindParams, param} from "nova";
+import {native} from "nova-native";
+globalThis.surface = native.uiInit({width:16, height:16});
+globalThis.live = id => { try { native.uiHovering(id); return true; } catch { return false; } };
 const values = {exposure:1, scale:1, limit:1};
 globalThis.values = values;
 param("ordinary", 3);
@@ -55,11 +58,15 @@ bindParams(Object.keys(values).map(name => ({name, get:()=>values[name], set:(v:
                     self.assertGreater(actual['elapsed_ms'], 0)
                     return actual
 
+                original = call('eval', dict(code='surface'))
                 failed = reload('const syntax = ;', 1)
+                self.assertTrue(call('eval', dict(code=f'live({original})')))
                 self.assertEqual((failed['status'], failed['loads'], failed['error']), ('previous-active', 1, 'NV-SCRIPT-0001'))
                 self.assertEqual(call('param.get', dict(key='exposure')), 2)
                 fixed = reload(source.replace('? 10 :', '? 4 :'), 2)
                 self.assertEqual((fixed['status'], fixed['loads']), ('loaded', 2))
+                self.assertFalse(call('eval', dict(code=f'live({original})')))
+                self.assertTrue(call('eval', dict(code='live(surface)')))
                 self.assertEqual(call('eval', dict(code='values')), dict(exposure=1, scale=0.5, limit=1))
                 self.assertEqual(call('param.get', dict(key='ordinary')), 5)
                 self.assertIn("could not restore 'limit'", engine.stderr_text())

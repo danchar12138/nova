@@ -74,6 +74,7 @@ public:
     Ui(const Ui&) = delete;
     Ui& operator=(const Ui&) = delete;
 
+    bool valid() const;
     void resize(const UiDesc& desc);
     Result<void> loadFont(const std::string& path, const std::string& family, bool fallback, bool bold, bool italic);
     /// `source` is RML text, or a path when `isPath`. Returns the document id.
@@ -112,6 +113,7 @@ public:
 
 private:
     struct Impl;
+    Impl& active() const;
     std::unique_ptr<Impl> impl_;
 };
 

@@ -56,9 +56,86 @@ Rml::Input::KeyIdentifier keyOf(const std::string& n) {
     return K::KI_UNKNOWN;
 }
 
+// RmlUi installs system and file services once. Unlike per-surface geometry, font data must outlive
+// all contexts. On the game thread each call selects its own clock and file reader before entering RmlUi.
+struct Services : Rml::SystemInterface, Rml::FileInterface {
+    const FileReader* reader = nullptr;
+    double elapsed = 0;
+    size_t users = 0;
+    // Files and fonts.
+    struct OpenFile {
+        std::vector<uint8_t> data;
+        size_t pos = 0;
+    };
+    std::unordered_map<uintptr_t, OpenFile> files;
+    uintptr_t nextFile = 1;
+    std::vector<std::vector<uint8_t>> fontData;  // FreeType keeps pointers into the font files
+
+    // ---- Rml::SystemInterface ----
+    double GetElapsedTime() override { return elapsed; }
+    bool LogMessage(Rml::Log::Type type, const Rml::String& message) override {
+        switch (type) {
+            case Rml::Log::LT_ERROR:
+            case Rml::Log::LT_ASSERT:
+                log::error(err::UI_1, "ui", "{}", message);
+                break;
+            case Rml::Log::LT_WARNING:
+                log::warn(err::UI_1, "ui", "{}", message);
+                break;
+            default:
+                log::info("ui", "{}", message);
+                break;
+        }
+        return true;
+    }
+
+    // ---- Rml::FileInterface ----
+    Rml::FileHandle Open(const Rml::String& path) override {
+        if (!reader)
+            return 0;
+        auto bytes = (*reader)(path);
+        if (!bytes)
+            return 0;
+        const uintptr_t h = nextFile++;
+        files[h] = OpenFile{std::move(bytes.value()), 0};
+        return static_cast<Rml::FileHandle>(h);
+    }
+    void Close(Rml::FileHandle file) override { files.erase(static_cast<uintptr_t>(file)); }
+    size_t Read(void* buffer, size_t size, Rml::FileHandle file) override {
+        auto it = files.find(static_cast<uintptr_t>(file));
+        if (it == files.end())
+            return 0;
+        OpenFile& f = it->second;
+        const size_t n = std::min(size, f.data.size() - f.pos);
+        std::memcpy(buffer, f.data.data() + f.pos, n);
+        f.pos += n;
+        return n;
+    }
+    bool Seek(Rml::FileHandle file, long offset, int origin) override {
+        auto it = files.find(static_cast<uintptr_t>(file));
+        if (it == files.end())
+            return false;
+        OpenFile& f = it->second;
+        long base = origin == SEEK_SET   ? 0
+                    : origin == SEEK_CUR ? static_cast<long>(f.pos)
+                                         : static_cast<long>(f.data.size());
+        const long target = base + offset;
+        if (target < 0 || target > static_cast<long>(f.data.size()))
+            return false;
+        f.pos = static_cast<size_t>(target);
+        return true;
+    }
+    size_t Tell(Rml::FileHandle file) override {
+        auto it = files.find(static_cast<uintptr_t>(file));
+        return it == files.end() ? 0 : it->second.pos;
+    }
+};
+
+std::unique_ptr<Services> services;
 }  // namespace
 
-struct Ui::Impl : Rml::RenderInterface, Rml::SystemInterface, Rml::FileInterface, Rml::EventListener {
+struct Ui::Impl : Rml::RenderInterface, Rml::EventListener {
+    std::string name;
     UiDesc desc;
     FileReader reader;
     Rml::Context* context = nullptr;
@@ -77,12 +154,6 @@ struct Ui::Impl : Rml::RenderInterface, Rml::SystemInterface, Rml::FileInterface
     std::vector<OutVertex> outVertices;
     std::vector<uint32_t> outIndices;
     std::vector<UiBatch> batches;
-
-    // Files and fonts.
-    struct OpenFile { std::vector<uint8_t> data; size_t pos = 0; };
-    std::unordered_map<uintptr_t, OpenFile> files;
-    uintptr_t nextFile = 1;
-    std::vector<std::vector<uint8_t>> fontData;   // FreeType keeps pointers into the font files
 
     // Documents and events.
     std::map<uint32_t, Rml::ElementDocument*> documents;
@@ -187,51 +258,6 @@ struct Ui::Impl : Rml::RenderInterface, Rml::SystemInterface, Rml::FileInterface
         if (t) std::memcpy(transform, t->data(), sizeof(transform));
     }
 
-    // ---- Rml::SystemInterface ----
-    double GetElapsedTime() override { return elapsed; }
-    bool LogMessage(Rml::Log::Type type, const Rml::String& message) override {
-        switch (type) {
-            case Rml::Log::LT_ERROR:
-            case Rml::Log::LT_ASSERT: log::error(err::UI_1, "ui", "{}", message); break;
-            case Rml::Log::LT_WARNING: log::warn(err::UI_1, "ui", "{}", message); break;
-            default: log::info("ui", "{}", message); break;
-        }
-        return true;
-    }
-
-    // ---- Rml::FileInterface ----
-    Rml::FileHandle Open(const Rml::String& path) override {
-        auto bytes = reader(path);
-        if (!bytes) return 0;
-        const uintptr_t h = nextFile++;
-        files[h] = OpenFile{std::move(bytes.value()), 0};
-        return static_cast<Rml::FileHandle>(h);
-    }
-    void Close(Rml::FileHandle file) override { files.erase(static_cast<uintptr_t>(file)); }
-    size_t Read(void* buffer, size_t size, Rml::FileHandle file) override {
-        auto it = files.find(static_cast<uintptr_t>(file));
-        if (it == files.end()) return 0;
-        OpenFile& f = it->second;
-        const size_t n = std::min(size, f.data.size() - f.pos);
-        std::memcpy(buffer, f.data.data() + f.pos, n);
-        f.pos += n;
-        return n;
-    }
-    bool Seek(Rml::FileHandle file, long offset, int origin) override {
-        auto it = files.find(static_cast<uintptr_t>(file));
-        if (it == files.end()) return false;
-        OpenFile& f = it->second;
-        long base = origin == SEEK_SET ? 0 : origin == SEEK_CUR ? static_cast<long>(f.pos) : static_cast<long>(f.data.size());
-        const long target = base + offset;
-        if (target < 0 || target > static_cast<long>(f.data.size())) return false;
-        f.pos = static_cast<size_t>(target);
-        return true;
-    }
-    size_t Tell(Rml::FileHandle file) override {
-        auto it = files.find(static_cast<uintptr_t>(file));
-        return it == files.end() ? 0 : it->second.pos;
-    }
-
     // ---- Rml::EventListener ----
     void ProcessEvent(Rml::Event& event) override {
         Rml::Element* target = event.GetTargetElement();
@@ -260,48 +286,79 @@ Ui::Ui(const UiDesc& desc, FileReader reader) : impl_(std::make_unique<Impl>()) 
     Impl& d = *impl_;
     d.desc = desc;
     d.reader = std::move(reader);
-    Rml::SetSystemInterface(&d);
-    Rml::SetRenderInterface(&d);
-    Rml::SetFileInterface(&d);
-    if (!Rml::Initialise()) log::error(err::UI_1, "ui", "RmlUi failed to initialise");
-    d.context = Rml::CreateContext("nova", Rml::Vector2i(static_cast<int>(desc.width), static_cast<int>(desc.height)));
-    d.context->SetDensityIndependentPixelRatio(desc.dpRatio);
+    if (!services) {
+        services = std::make_unique<Services>();
+        Rml::SetSystemInterface(services.get());
+        Rml::SetFileInterface(services.get());
+        if (!Rml::Initialise()) {
+            log::error(err::UI_1, "ui", "RmlUi failed to initialise");
+            Rml::SetSystemInterface(nullptr);
+            Rml::SetFileInterface(nullptr);
+            services.reset();
+            return;
+        }
+    }
+    ++services->users;
+    active();
+    static uint64_t serial = 0;
+    d.name = std::format("nova-{}", ++serial);
+    d.context =
+        Rml::CreateContext(d.name, Rml::Vector2i(static_cast<int>(desc.width), static_cast<int>(desc.height)), &d);
+    if (d.context)
+        d.context->SetDensityIndependentPixelRatio(desc.dpRatio);
+}
+
+bool Ui::valid() const {
+    return impl_->context != nullptr;
+}
+
+Ui::Impl& Ui::active() const {
+    services->reader = &impl_->reader;
+    services->elapsed = impl_->elapsed;
+    return *impl_;
 }
 
 Ui::~Ui() {
-    Impl& d = *impl_;
-    if (d.context) {
-        Rml::RemoveContext("nova");
-        d.context = nullptr;
+    if (!services)
+        return;
+    Impl& d = active();
+    if (d.context)
+        Rml::RemoveContext(d.name);
+    if (--services->users == 0) {
+        Rml::Shutdown();
+        services.reset();
+    } else {
+        // Drop callbacks referencing this surface before its render interface is destroyed.
+        Rml::ReleaseRenderManagers();
+        services->reader = nullptr;
     }
-    Rml::Shutdown();
 }
 
 void Ui::resize(const UiDesc& desc) {
-    Impl& d = *impl_;
+    Impl& d = active();
     d.desc = desc;
     d.context->SetDimensions(Rml::Vector2i(static_cast<int>(desc.width), static_cast<int>(desc.height)));
     d.context->SetDensityIndependentPixelRatio(desc.dpRatio);
 }
 
 Result<void> Ui::loadFont(const std::string& path, const std::string& family, bool fallback, bool bold, bool italic) {
-    Impl& d = *impl_;
+    Impl& d = active();
     auto bytes = d.reader(path);
     if (!bytes) return makeError(err::UI_1, std::format("cannot read font '{}': {}", path, bytes.error().message));
-    d.fontData.push_back(std::move(bytes.value()));
-    const auto& data = d.fontData.back();
+    services->fontData.push_back(std::move(bytes.value()));
+    const auto& data = services->fontData.back();
     const bool ok = Rml::LoadFontFace(Rml::Span<const Rml::byte>(reinterpret_cast<const Rml::byte*>(data.data()), data.size()), family,
                                       italic ? Rml::Style::FontStyle::Italic : Rml::Style::FontStyle::Normal,
                                       bold ? Rml::Style::FontWeight::Bold : Rml::Style::FontWeight::Normal, fallback);
     if (!ok) {
-        d.fontData.pop_back();
+        services->fontData.pop_back();
         return makeError(err::UI_1, std::format("'{}' is not a usable font file", path));
     }
     return {};
 }
 
 Result<uint32_t> Ui::loadDocument(const std::string& source, bool isPath) {
-    Impl& d = *impl_;
+    Impl& d = active();
     std::string text = source;
     if (isPath) {
         auto bytes = d.reader(source);
@@ -319,14 +376,14 @@ Result<uint32_t> Ui::loadDocument(const std::string& source, bool isPath) {
 }
 
 Result<void> Ui::showDocument(uint32_t doc, bool show) {
-    auto it = impl_->documents.find(doc);
+    auto it = active().documents.find(doc);
     if (it == impl_->documents.end()) return makeError(err::HANDLE_1, std::format("UI document {} does not exist", doc));
     if (show) it->second->Show(); else it->second->Hide();
     return {};
 }
 
 Result<void> Ui::closeDocument(uint32_t doc) {
-    auto it = impl_->documents.find(doc);
+    auto it = active().documents.find(doc);
     if (it == impl_->documents.end()) return makeError(err::HANDLE_1, std::format("UI document {} does not exist", doc));
     it->second->Close();
     impl_->documents.erase(it);
@@ -335,11 +392,11 @@ Result<void> Ui::closeDocument(uint32_t doc) {
 
 void Ui::update(double dt) {
     impl_->elapsed += dt;
-    impl_->context->Update();
+    active().context->Update();
 }
 
 UiFrame Ui::render() {
-    Impl& d = *impl_;
+    Impl& d = active();
     d.outVertices.clear();
     d.outIndices.clear();
     d.batches.clear();
@@ -386,17 +443,29 @@ Result<uint32_t> Ui::readTexture(uint32_t id, uint8_t* out, size_t capacity) con
     return static_cast<uint32_t>(n);
 }
 
-void Ui::mouseMove(int x, int y) { impl_->context->ProcessMouseMove(x, y, 0); }
-void Ui::mouseButton(int button, bool down) {
-    if (down) impl_->context->ProcessMouseButtonDown(button, 0); else impl_->context->ProcessMouseButtonUp(button, 0);
+void Ui::mouseMove(int x, int y) {
+    active().context->ProcessMouseMove(x, y, 0);
 }
-void Ui::mouseWheel(float dy) { impl_->context->ProcessMouseWheel(dy, 0); }
+void Ui::mouseButton(int button, bool down) {
+    if (down)
+        active().context->ProcessMouseButtonDown(button, 0);
+    else
+        active().context->ProcessMouseButtonUp(button, 0);
+}
+void Ui::mouseWheel(float dy) {
+    active().context->ProcessMouseWheel(dy, 0);
+}
 void Ui::key(const std::string& name, bool down) {
     const auto k = keyOf(name);
     if (k == Rml::Input::KI_UNKNOWN) return;
-    if (down) impl_->context->ProcessKeyDown(k, 0); else impl_->context->ProcessKeyUp(k, 0);
+    if (down)
+        active().context->ProcessKeyDown(k, 0);
+    else
+        active().context->ProcessKeyUp(k, 0);
 }
-void Ui::text(const std::string& utf8) { impl_->context->ProcessTextInput(utf8); }
+void Ui::text(const std::string& utf8) {
+    active().context->ProcessTextInput(utf8);
+}
 
 std::vector<UiEvent> Ui::pollEvents() {
     std::vector<UiEvent> out;
@@ -405,43 +474,43 @@ std::vector<UiEvent> Ui::pollEvents() {
 }
 
 Result<void> Ui::setInnerRml(uint32_t doc, const std::string& id, const std::string& rml) {
-    Rml::Element* e = impl_->element(doc, id);
+    Rml::Element* e = active().element(doc, id);
     if (!e) return makeError(err::UI_1, std::format("UI document {} has no element '{}'", doc, id));
     e->SetInnerRML(rml);
     return {};
 }
 Result<std::string> Ui::getInnerRml(uint32_t doc, const std::string& id) const {
-    Rml::Element* e = impl_->element(doc, id);
+    Rml::Element* e = active().element(doc, id);
     if (!e) return makeError(err::UI_1, std::format("UI document {} has no element '{}'", doc, id));
     return e->GetInnerRML();
 }
 Result<void> Ui::setProperty(uint32_t doc, const std::string& id, const std::string& name, const std::string& value) {
-    Rml::Element* e = impl_->element(doc, id);
+    Rml::Element* e = active().element(doc, id);
     if (!e) return makeError(err::UI_1, std::format("UI document {} has no element '{}'", doc, id));
     if (value.empty()) e->RemoveProperty(name);
     else if (!e->SetProperty(name, value)) return makeError(err::UI_1, std::format("'{}: {}' is not a valid style", name, value));
     return {};
 }
 Result<void> Ui::setAttribute(uint32_t doc, const std::string& id, const std::string& name, const std::string& value) {
-    Rml::Element* e = impl_->element(doc, id);
+    Rml::Element* e = active().element(doc, id);
     if (!e) return makeError(err::UI_1, std::format("UI document {} has no element '{}'", doc, id));
     e->SetAttribute(name, value);
     return {};
 }
 Result<void> Ui::setClass(uint32_t doc, const std::string& id, const std::string& cls, bool on) {
-    Rml::Element* e = impl_->element(doc, id);
+    Rml::Element* e = active().element(doc, id);
     if (!e) return makeError(err::UI_1, std::format("UI document {} has no element '{}'", doc, id));
     e->SetClass(cls, on);
     return {};
 }
 Result<std::string> Ui::getValue(uint32_t doc, const std::string& id) const {
-    Rml::Element* e = impl_->element(doc, id);
+    Rml::Element* e = active().element(doc, id);
     if (!e) return makeError(err::UI_1, std::format("UI document {} has no element '{}'", doc, id));
     if (auto* c = dynamic_cast<Rml::ElementFormControl*>(e)) return c->GetValue();
     return e->GetAttribute<Rml::String>("value", "");
 }
 Result<void> Ui::setValue(uint32_t doc, const std::string& id, const std::string& value) {
-    Rml::Element* e = impl_->element(doc, id);
+    Rml::Element* e = active().element(doc, id);
     if (!e) return makeError(err::UI_1, std::format("UI document {} has no element '{}'", doc, id));
     if (auto* c = dynamic_cast<Rml::ElementFormControl*>(e)) c->SetValue(value);
     else e->SetAttribute("value", value);
@@ -449,7 +518,7 @@ Result<void> Ui::setValue(uint32_t doc, const std::string& id, const std::string
 }
 UiBox Ui::box(uint32_t doc, const std::string& id) const {
     UiBox b;
-    Rml::Element* e = impl_->element(doc, id);
+    Rml::Element* e = active().element(doc, id);
     if (!e) return b;
     b.found = true;
     const float s = impl_->desc.dpRatio > 0 ? impl_->desc.dpRatio : 1.0f;
@@ -460,14 +529,14 @@ UiBox Ui::box(uint32_t doc, const std::string& id) const {
     return b;
 }
 bool Ui::hovering() const {
-    Rml::Element* hover = impl_->context->GetHoverElement();
+    Rml::Element* hover = active().context->GetHoverElement();
     if (!hover) return false;
     // The document element itself (the empty background) does not count; any element inside it does.
     return hover->GetParentNode() != nullptr && hover->GetTagName() != "body";
 }
 
 bool Ui::wantsTextInput() const {
-    Rml::Element* f = impl_->context->GetFocusElement();
+    Rml::Element* f = active().context->GetFocusElement();
     if (!f) return false;
     if (auto* c = dynamic_cast<Rml::ElementFormControl*>(f); c && c->IsDisabled()) return false;
     if (f->HasAttribute("readonly")) return false;

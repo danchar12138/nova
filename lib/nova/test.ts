@@ -130,7 +130,7 @@ export interface Matchers {
     /** Array contains the item, or string contains the substring. */
     toContain(item: unknown): void;
     toHaveLength(length: number): void;
-    /** The function throws; `match` is a substring of the message or a RegExp. */
+    /** The function throws; `match` is an exact error code, message substring or message RegExp. */
     toThrow(match?: string | RegExp): void;
     readonly not: Matchers;
 }
@@ -164,9 +164,11 @@ function makeMatchers(actual: unknown, negate: boolean): Matchers {
                 thrown = error;
             }
             const message = thrown instanceof Error ? thrown.message : String(thrown);
-            const matches = didThrow && (match === undefined || (typeof match === "string" ? message.includes(match) : match.test(message)));
+            const code = (thrown as { code?: unknown } | null)?.code;
+            const matches = didThrow && (match === undefined || (typeof match === "string" ? code === match || message.includes(match) : match.test(message)));
+            const detail = typeof code === "string" && !message.includes(code) ? `${code}: ${message}` : message;
             if (matches === negate) {
-                throw new NovaError("NV-TEST-0001", `expected the function ${negate ? "not " : ""}to throw${match !== undefined ? ` ${String(match)}` : ""}, ${didThrow ? `it threw: ${message}` : "it did not throw"}`);
+                throw new NovaError("NV-TEST-0001", `expected the function ${negate ? "not " : ""}to throw${match !== undefined ? ` ${String(match)}` : ""}, ${didThrow ? `it threw: ${detail}` : "it did not throw"}`);
             }
         },
         get not(): Matchers {

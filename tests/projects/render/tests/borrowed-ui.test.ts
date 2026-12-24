@@ -249,3 +249,47 @@ it("UI > replacing automatic output also bypasses its input listener", () => {
         expect(clicks).toBe(1);
     } finally { ui.dispose(); renderer.dispose(); replacement.dispose(); }
 });
+
+it("UI > standalone and attached surfaces isolate same-id documents, events, pixels and stale handles", async () => {
+    const renderer = new Renderer({ width: 32, height: 32, present: false, upscaler: "off" });
+    const screen = new UI(renderer, { forwardInput: false });
+    const panel = new UI({ width: 48, height: 24, scale: 2 });
+    const load = (ui: UI, width: number, color: string) => ui.load(`<rml><head><style>
+        div{display:block;width:${width}dp;height:8dp;background-color:${color};}
+    </style></head><body><div id="item"></div></body></rml>`);
+    const pixel = async (ui: UI, x: number) => {
+        const shot = await ui.texture.read();
+        return Array.from(new Uint8Array(shot.data, shot.rowPitch + x * 4, 4)).join(",");
+    };
+    try {
+        expect(() => new UI(renderer)).toThrow("NV-UI-0001");
+        let left = 0, right = 0;
+        const a = load(screen, 7, "#ff0000").on("click", "item", () => left++);
+        screen.frame(0);
+        const b = load(panel, 13, "#00ff00").on("click", "item", () => right++);
+        panel.frame(0);
+        expect(renderer.ui).toBe(screen.texture);
+        expect(a.element("item").box.width).toBe(7);
+        expect(b.element("item").box.width).toBe(13);
+        expect(await pixel(screen, 6)).toBe("255,0,0,255");
+        expect(await pixel(screen, 7)).toBe("0,0,0,0");
+        expect(await pixel(panel, 25)).toBe("0,255,0,255");
+        for (const down of [true, false]) panel.forwardEvent({ type: "mouse_button", x: 20, y: 1, button: 1, down });
+        screen.update(0); panel.update(0);
+        expect(left).toBe(0); expect(right).toBe(1);
+        screen.dispose();
+        const replacement = new UI(renderer, { forwardInput: false });
+        try {
+            load(replacement, 3, "#0000ff"); replacement.frame(0);
+            expect(() => a.hide()).toThrow("NV-HANDLE-0001");
+            expect(() => a.element("item").style("width", "20dp")).toThrow("NV-HANDLE-0001");
+            panel.resize(32, 16, 1);
+            b.element("item").style("width", "9dp"); panel.frame(0);
+            expect(await pixel(panel, 8)).toBe("0,255,0,255");
+            expect(await pixel(panel, 9)).toBe("0,0,0,0");
+            panel.dispose(); replacement.frame(0);
+            expect(await pixel(replacement, 2)).toBe("0,0,255,255");
+            expect(await pixel(replacement, 3)).toBe("0,0,0,0");
+        } finally { replacement.dispose(); }
+    } finally { screen.dispose(); panel.dispose(); renderer.dispose(); }
+});

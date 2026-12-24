@@ -66,6 +66,14 @@ public:
         return true;
     }
 
+    /// Drop live objects without making old handles valid on the next allocation.
+    void clear() {
+        for (uint32_t i = 0; i < slots_.size(); ++i) {
+            if (slots_[i].alive)
+                destroy({i + 1, slots_[i].generation});
+        }
+    }
+
     size_t liveCount() const { return liveCount_; }
 
 private:

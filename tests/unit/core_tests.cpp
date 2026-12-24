@@ -58,6 +58,13 @@ TEST_CASE("generational handles reject stale references") {
     CHECK(table.get(a) == nullptr);
     CHECK(*table.get(b) == 9);
     CHECK(TestHandle::fromBits(b.bits()) == b);
+    const TestHandle c = table.create(10);
+    table.clear();
+    CHECK(table.liveCount() == 0);
+    table.create(11);
+    table.create(12);
+    CHECK(table.get(b) == nullptr);
+    CHECK(table.get(c) == nullptr);
 }
 
 TEST_CASE("jsonEscape produces valid JSON strings") {
