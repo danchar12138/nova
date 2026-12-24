@@ -249,7 +249,7 @@ class RecordAudio(unittest.TestCase):
             sink.writeframesraw(audio.PCM.pack(*([256, 0] * 800)))
         for offset in (-500001, -500000, 500000, 500001):
             data = dict(frames=2, video_pts_100ns=[0, 2000000],
-                        pcm_windows=[[83333, 0, 1], [2083333 + offset, 1, 0]])
+                        pcm_windows=[[83333, 0, 256], [2083333 + offset, 256, 0]])
             error = record.check_audio_windows(path, data)
             self.assertEqual(bool(error), abs(offset) > 500000)
             self.assertEqual(data['audio_windows']['checked_channel_frames'], 2)
@@ -304,6 +304,35 @@ class RecordAudio(unittest.TestCase):
                     self.assertFalse(video, why)
                     self.assertEqual(report['missing_channel_frames'], 2)
                     self.assertEqual(report['first_missing']['frame'], 91 if 91 not in markers else 166)
+
+            # Reuse the same source block, now with a low bed in both channels throughout.
+            # Swapping channels must not pass merely because both have nonzero decoded PCM.
+            samples = audio.PCM.unpack(tone)
+            bed = audio.PCM.pack(*(v // 32 for v in samples))
+            left = audio.PCM.pack(*(v if i % 2 == 0 else v // 32 for i, v in enumerate(samples)))
+            right = audio.PCM.pack(*(v if i % 2 else v // 32 for i, v in enumerate(samples)))
+
+            def stereo(name, middle):
+                with wave.open(str(self.root / name), 'wb') as sink:
+                    sink.setparams((2, 2, 48000, 0, 'NONE', 'not compressed'))
+                    for frame in range(1, 181):
+                        sink.writeframesraw({16: right, 91: middle, 166: left}.get(frame, bed))
+
+            stereo('mix.wav', left)
+            for middle in (left, bed, right):
+                stereo('mux.wav', middle)
+                (self.root / 'video.mp4').unlink(missing_ok=True)
+                video, why, media = record.encode_capture(self.root, 60, 180, True)
+                self.assertIsNotNone(media, why)
+                report = media['audio_windows']
+                self.assertEqual(report['checked_channel_frames'], 360)
+                self.assertEqual(report['missing_channel_frames'], 0)
+                self.assertEqual(bool(video), middle == left, why)
+                if not video:
+                    loss = report['first_attenuated']
+                    self.assertEqual((loss['frame'], loss['channel']), (91, 'left'))
+                    self.assertGreater(loss['decoded_peak'], 0)
+                    self.assertEqual(loss['opposite_peak'] > 6000, middle == right)
 
     @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe').is_file(),
                          'build nova_mp4 first')
@@ -442,6 +471,50 @@ class RecordAudio(unittest.TestCase):
         self.assertEqual((target / 'frame-0004.png').read_bytes(), b'F4')
         self.assertFalse((target / 'frame-0003.png').exists())
         self.assertIn('"held": 2, "sound": true', (target / 'review.html').read_text(encoding='utf-8'))
+
+    def test_capture_interruption_keeps_partial_evidence_and_reruns_frozen_inputs_from_start(self):
+        old = self.root / '.nova/record/video.mp4'
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b'previous')
+        (self.root / 'src').mkdir()
+        (self.root / 'src/main.ts').touch()
+        events, checks = self.root / 'events.json', self.root / 'limits.json'
+        events.write_text('{"seed":73}')
+        checks.write_text('[{"start":1,"end":3,"maxPeak":0}]')
+
+        def run(project, args):
+            shots = capture_dir(project, args)
+            pending = json.loads((shots.parent / 'attempt.json').read_bytes())
+            self.assertEqual(pending['result'], 'unconfirmed')
+            self.assertEqual(pending['images'], dict(first=1, step=2, expected=2))
+            replay = project / next(a[6:] for a in args if a.startswith('input='))
+            self.assertEqual(json.loads(replay.read_bytes()), dict(seed=73))
+            (shots / 'contact-0001.png').write_bytes(b'first')
+            (shots / 'contact-0001.pq.png').touch()
+            if events.exists():
+                raise KeyboardInterrupt
+            (shots / 'contact-0002.png').write_bytes(b'last')
+            (shots.parent / '3.f32').write_bytes(bytes(audio.BLOCK.size * 3))
+            return 0, dict(sim_frames=3), ''
+
+        def invoke(args, code):
+            with patch.object(record, 'exe_path', return_value=self.root), patch.object(record, 'run_engine', run), \
+                    redirect_stdout(StringIO()) as out:
+                self.assertEqual(record.record(args), code)
+            return json.loads(out.getvalue())
+
+        failed = invoke([str(self.root), 'frames=3', 'probe=1:3:2', 'audio-checks=limits.json', 'input=events.json'], 130)
+        plan = Path(failed['manifest'])
+        self.assertEqual(failed['image_files'], 1)
+        self.assertEqual(json.loads(plan.read_bytes())['result'], 'interrupted')
+        self.assertFalse((self.root / '.nova/probe').exists())
+        checks.unlink()
+        events.unlink()
+        completed = invoke(failed['rerun_args'][1:], 0)
+        self.assertEqual(completed['audio']['checks'], 1)
+        self.assertEqual((Path(completed['dir']) / 'frame-0003.png').read_bytes(), b'last')
+        self.assertEqual(list(old.parent.parent.glob('capture-*/attempt.json')), [plan])
+        self.assertEqual(old.read_bytes(), b'previous')
 
     def test_probe_rejects_short_run_or_missing_ordinal_even_if_count_matches(self):
         def run(project, args):

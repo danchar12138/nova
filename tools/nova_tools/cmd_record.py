@@ -1,6 +1,7 @@
 """Full recordings and sampled probes are separate evidence. Audio uses the same 60 Hz simulation."""
 from array import array
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
+from contextlib import contextmanager
 import json
 import sys
 import math
@@ -9,6 +10,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import wave
 from pathlib import Path
 
@@ -17,6 +20,36 @@ from .assessment import run_coverage, technical_assessment
 
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import default_seed, exe_path, run_engine
+
+
+@contextmanager
+def progress(phase, detail=None, interval=10):
+    """Only slow stages get periodic stderr. File presence is not proof of successful capture."""
+    start = time.monotonic()
+    stop = threading.Event()
+
+    def report():
+        while not stop.wait(interval):
+            log(f'{phase}: {time.monotonic() - start:.1f}s elapsed' + (f', {detail()}' if detail else ''))
+
+    worker = threading.Thread(target=report, daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        worker.join()
+
+
+@contextmanager
+def capture_folder(base):
+    """A pending attempt survives cancellation. Only clean a private, finished staging folder."""
+    temp = Path(tempfile.mkdtemp(dir=base, prefix='capture-'))
+    try:
+        yield temp
+    finally:
+        if temp.resolve() == temp and temp.parent == base and not (temp / 'attempt.json').exists():
+            shutil.rmtree(temp)
 
 
 def check_audio_windows(path, media):
@@ -28,17 +61,15 @@ def check_audio_windows(path, media):
             or any(a >= b for a, b in zip(stamps, stamps[1:]))
             or not isinstance(windows, list) or not windows):
         return 'missing or invalid decoded audio/video timeline; run nova build'
-    active = [[], []]
     for row in windows:
         if (not isinstance(row, list) or len(row) != 3 or not all(type(x) is int for x in row)
                 or not all(0 <= x <= 32768 for x in row[1:])):
             return 'invalid decoded PCM window'
-        for channel in range(2):
-            if row[channel + 1]:
-                active[channel].append(row[0])
-    for times in active:
-        times.sort()
-    report = dict(peak_floor_pcm16=256, tolerance_ms=50, checked_channel_frames=0, missing_channel_frames=0)
+    windows.sort()
+    times = [row[0] for row in windows]
+    # Conservative peak bound, not waveform identity: nearby events can mask each other.
+    report = dict(peak_floor_pcm16=256, tolerance_ms=50, min_peak_ratio=0.125,
+                  checked_channel_frames=0, missing_channel_frames=0, attenuated_channel_frames=0)
     media['audio_windows'] = report
     with wave.open(str(path), 'rb') as wav:
         for frame, pts in enumerate(stamps, 1):
@@ -49,18 +80,30 @@ def check_audio_windows(path, media):
                 samples.byteswap()
             # Compare centres of 1/60 s source frames and <=800-sample decoded blocks.
             centre = pts + 83333
-            for channel, times in enumerate(active):
-                if not any(abs(x) >= report['peak_floor_pcm16'] for x in samples[channel::2]):
+            radius = report['tolerance_ms'] * 10000
+            nearby = windows[bisect_left(times, centre - radius):bisect_right(times, centre + radius)]
+            peaks = [max((row[i] for row in nearby), default=0) for i in (1, 2)]
+            for channel, name in enumerate(('left', 'right')):
+                source = max(map(abs, samples[channel::2]))
+                if source < report['peak_floor_pcm16']:
                     continue
                 report['checked_channel_frames'] += 1
-                index = bisect_left(times, centre - 500000)
-                if index == len(times) or times[index] > centre + 500000:
+                if not peaks[channel]:
                     report['missing_channel_frames'] += 1
-                    report.setdefault('first_missing', dict(frame=frame, channel=('left', 'right')[channel]))
+                    report.setdefault('first_missing', dict(frame=frame, channel=name))
+                elif peaks[channel] < source * report['min_peak_ratio']:
+                    report['attenuated_channel_frames'] += 1
+                    report.setdefault('first_attenuated', dict(frame=frame, channel=name, source_peak=source,
+                                      decoded_peak=peaks[channel], opposite_peak=peaks[1 - channel]))
     if report['missing_channel_frames']:
         first = report['first_missing']
         return (f"decoded audio silent within 50 ms of video frame {first['frame']} ({first['channel']}) "
                 'despite mix.wav activity; inspect event timing or retry')
+    if report['attenuated_channel_frames']:
+        first = report['first_attenuated']
+        return (f"decoded {first['channel']} peak {first['decoded_peak']} within 50 ms of video frame {first['frame']} "
+                f"below 1/8 of mix.wav peak {first['source_peak']} (opposite peak {first['opposite_peak']}); "
+                'check encoding, timing and channel routing')
     return ''
 
 
@@ -86,14 +129,16 @@ def encode_mp4(out, fps, audio_path=None):
             cmd += ["--audio", Path(audio_path).name]
     else:
         return "", "nova_mp4.exe is missing; run nova build", None
-    proc = subprocess.run(cmd, cwd=out, timeout=300, capture_output=True, encoding="utf-8", errors="replace")
+    with progress('MP4 encode'):
+        proc = subprocess.run(cmd, cwd=out, timeout=300, capture_output=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0 or not target.is_file():
         return "", (proc.stderr.strip() or proc.stdout.strip() or f"encoder exit {proc.returncode}; check output file")[:300], None
     media = None
     if mp4.is_file():
         log('decoding MP4 to verify audio and video ...' if audio_path else 'decoding MP4 to verify video ...')
-        checked = subprocess.run([str(mp4), "--verify", target.name, "--timeline"], cwd=out, timeout=300,
-                                 capture_output=True, encoding="utf-8", errors="replace")
+        with progress('MP4 decode'):
+            checked = subprocess.run([str(mp4), "--verify", target.name, "--timeline"], cwd=out, timeout=300,
+                                     capture_output=True, encoding="utf-8", errors="replace")
         try:
             media = json.loads(checked.stdout)
         except json.JSONDecodeError:
@@ -347,8 +392,7 @@ def capture(rest, destination):
     if not (project / 'nova.json').is_file() or out.resolve() != out:
         raise ValueError('expected project and unlinked recording directories')
     base.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=base, prefix='capture-') as work:
-        temp = Path(work)
+    with capture_folder(base) as temp:
         if audio:
             passthrough.append(record_audio.entry_option(project, temp, frames, optional=optional))
         # Keep caches and logs in place, but never enumerate or delete another run's screenshots.
@@ -364,36 +408,75 @@ def capture(rest, destination):
             passthrough.append('input=' + snapshot.relative_to(project).as_posix())
         if not audio and mode == 'default' and compatible:
             log('default: silent; audio=auto includes an available AudioSystem, audio=1 requires it')
-        log(f'capturing {len(selected)} images over {frames} frames' + (' with offline mix' if audio else ''))
-        rc, result, err = run_engine(project, ['headless=1', 'hot=0', 'ctl=0', *default_seed(passthrough),
-                                              f'shots={start}:{end}:{step}', 'shots-dir=' + shots.relative_to(project).as_posix(),
-                                              f'frames={frames}', *passthrough])
+        # Save the plan BEFORE starting the child. A hard kill can leave partial files but no receipt.
+        plan = temp / 'attempt.json'
+        frozen = {}
+        if 'input' in opts:
+            frozen['input'] = snapshot
+        if checks:
+            frozen['audio-checks'] = temp / 'checks.json'
+            frozen['audio-checks'].write_text(json.dumps(checks), encoding='utf-8')
+        rerun_args = ['record', str(project)]
+        for arg in rest[1:]:
+            key = arg.partition('=')[0]
+            rerun_args.append(key + '=' + frozen[key].relative_to(project).as_posix() if key in frozen else arg)
+        attempt = dict(scope='rerun-from-start', result='unconfirmed', rerun_args=rerun_args,
+                       images=dict(first=start, step=step, expected=len(selected)))
+        plan.write_text(json.dumps(attempt, ensure_ascii=False), encoding='utf-8')
+        started = time.monotonic()
+
+        def images():
+            return [p for p in shots.glob('contact-*.png') if re.fullmatch(r'contact-[0-9]{4,}\.png', p.name)]
+
+        def failed(status, code=EXIT_ERROR, **details):
+            evidence = dict(attempt, result=status, elapsed_s=round(time.monotonic() - started, 3),
+                            image_files=len(images()) + sum(1 for _ in stage.glob('frame-*.png')), **details)
+            update = temp / 'attempt.tmp'
+            update.write_text(json.dumps(evidence, ensure_ascii=False, allow_nan=False), encoding='utf-8')
+            update.replace(plan)
+            return summary('record', status, code, manifest=str(plan), rerun_args=rerun_args,
+                           image_files=evidence['image_files'], elapsed_s=evidence['elapsed_s'], **details)
+
+        log(f'capturing {len(selected)} images over {frames} frames' + (' with offline mix' if audio else '')
+            + f'; pending: {plan.relative_to(project).as_posix()}')
+        try:
+            with progress('capture', lambda: f'{len(images())}/{len(selected)} SDR files present'):
+                rc, result, err = run_engine(project, ['headless=1', 'hot=0', 'ctl=0', *default_seed(passthrough),
+                                                      f'shots={start}:{end}:{step}', 'shots-dir=' + shots.relative_to(project).as_posix(),
+                                                      f'frames={frames}', *passthrough])
+        except KeyboardInterrupt:
+            return failed('interrupted', 130, message='capture interrupted; rerun starts at frame 1')
+        except (OSError, subprocess.SubprocessError) as exc:
+            return failed('error', message=str(exc))
         # Failed assertions still produce useful, complete frames and mix data.
         replay = (result or {}).get('replay') or {}
         if not result or (rc and not (rc == 2 and result.get('result') == 'replay-failed')):
-            log(err[-900:])
-            return summary('record', 'error', 2 if rc == 2 else EXIT_ERROR, engine_exit=rc,
+            if err:
+                (temp / 'engine.stderr.log').write_text(err, encoding='utf-8', newline='')
+            reason = err.splitlines()[0] if rc == 124 and err.startswith('timeout after') else f'engine exited ({rc})'
+            if err:
+                reason += '; see engine.stderr.log next to attempt.json'
+            return failed('error', 2 if rc == 2 else EXIT_ERROR, engine_exit=rc,
                            error=(result or {}).get('error'), display=(result or {}).get('display'),
                            input_source=opts.get('input'), input=(result or {}).get('input'),
                            gpu_command_errors=(result or {}).get('gpu_command_errors'),
                            audio_mode=mode, audio_required=required, audio_usage=(result or {}).get('audio_usage'),
-                           message=(result or {}).get('message') or err[-900:])
+                           message=(result or {}).get('message') or reason)
         # The runtime names shots by ordinal, not simulation frame. Never shift a missing shot onto a later event.
         # HDR10 sidecars (contact-NNNN.pq.png) are not additional SDR video frames.
-        frames_written = sorted((p for p in shots.glob('contact-*.png') if not p.name.endswith('.pq.png')),
-                                key=lambda p: int(p.stem.split('-')[1]))
+        frames_written = sorted(images(), key=lambda p: int(p.stem.split('-')[1]))
         output = (result.get('display') or {}).get('output') or {}
         capture_stats = output.get('capture')
         if capture_stats and capture_stats.get('scope') == 'shots-sdr-png-readbacks':
             if capture_stats.get('frames') != len(selected) or capture_stats.get('first_shifted_request') is not None:
-                return summary('record', 'incomplete', EXIT_ERROR, expected_images=len(selected),
+                return failed('incomplete', expected_images=len(selected),
                                captured_frames=len(frames_written), capture=capture_stats,
                                message='SDR readback count or simulation frame differs from requested capture')
             if capture_stats.get('sdr_blit_frames') == 0:
                 log('no project SDR blit in captured frames; check present() and display.output.capture')
         if (result.get('sim_frames') != frames or len(frames_written) != len(selected)
                 or any(p.name != f'contact-{i:04d}.png' for i, p in enumerate(frames_written, 1))):
-            return summary('record', 'incomplete', EXIT_ERROR, expected=frames, frames=result.get('sim_frames'),
+            return failed('incomplete', expected=frames, frames=result.get('sim_frames'),
                            expected_images=len(selected), captured_frames=len(frames_written))
         usage = result.get('audio_usage') or {}
         if optional:
@@ -403,7 +486,7 @@ def capture(rest, destination):
             if type(initializations) is int and type(rendered) is int and initializations == rendered == 0:
                 audio = False
             elif not (type(initializations) is int and initializations > 0 and type(rendered) is int and rendered > 0):
-                return summary('record', 'mix-error', EXIT_ERROR, audio_mode=mode, audio_usage=usage,
+                return failed('mix-error', audio_mode=mode, audio_usage=usage,
                                message='cannot confirm AudioSystem usage for audio=auto; check offline mixing or request audio=0')
         hdr = {}
         for i, p in zip(selected, frames_written):
@@ -420,7 +503,7 @@ def capture(rest, destination):
         try:
             mix = record_audio.measure(temp, stage, frames, checks, replay.get('results', []), selected) if audio else None
         except OSError as exc:
-            return summary('record', 'mix-error', EXIT_ERROR, audio_mode=mode, audio_required=required,
+            return failed('mix-error', audio_mode=mode, audio_required=required,
                            audio_usage=usage, message=str(exc))
         video = ''
         verified_media = None
@@ -506,4 +589,5 @@ def capture(rest, destination):
         (stage / 'capture.json').write_text(json.dumps(manifest, ensure_ascii=False, allow_nan=False) + '\n',
                                             encoding='utf-8', newline='\n')
         publish_capture(stage, out)
+        plan.unlink()
     return summary('record', status, code, **evidence)
