@@ -59,6 +59,27 @@ function triangulateFace(points: XY[], loops: number[][], face: number): number[
         const t = turn(a, b, c);
         return Math.abs(t) <= areaEps ? 0 : Math.sign(t);
     };
+    // A long fan makes nearly every cap triangle overlap the other operand's bounds.
+    // Split by index to keep most diagonals local. Strict left turns alone admit stars:
+    // rays from corner 0 must also sweep once, in order, within the first half-plane.
+    const ring = loops[0], n = ring.length;
+    if (loops.length === 1 && n > 4 && ring.every((id, i) => {
+        const a = points[id], b = points[ring[(i + 1) % n]], c = points[ring[(i + 2) % n]];
+        return Math.hypot(b[0] - a[0], b[1] - a[1]) > eps && orient(a, b, c) > 0
+            && (i < 2 || orient(points[ring[0]], points[ring[1]], a) > 0)
+            && (i === 0 || i === n - 1 || orient(points[ring[0]], a, b) > 0);
+    })) {
+        const indices: number[] = [];
+        const split = (a: number, b: number): void => {
+            if (b - a < 2) return;
+            const mid = Math.floor((a + b) / 2);
+            indices.push(ring[a], ring[mid], ring[b]);
+            split(a, mid);
+            split(mid, b);
+        };
+        split(0, n - 1);
+        return indices;
+    }
     // Inclusive: touching, crossing and collinear overlap are all invalid between independent loops.
     const intersects = (a: XY, b: XY, c: XY, d: XY): boolean => {
         for (const k of [0, 1]) {

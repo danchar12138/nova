@@ -148,16 +148,13 @@ export class EditableMesh {
     /** Combine this closed solid with another using a robust manifold Boolean. Returns a new mesh and leaves both inputs unchanged.
      * Supported operations are `union`, `subtract` (this minus other) and `intersect`. Every resulting face records its
      * source mesh and source face in `toGeometry()` attributes, so a project can reapply its own material assignments.
-     * The result supports the same render and static-collision snapshots as an extruded mesh. */
+     * An empty result (faceCount === 0) can participate on either side of another Boolean.
+     * Positions stay double precision during solving. A triangle lost or flipped when converted to
+     * float32 for rendering and collision throws NV-GEOMETRY-0001 instead of silently disappearing. */
     boolean(other: EditableMesh, operation: "union" | "subtract" | "intersect"): EditableMesh {
-        const first = this.toStaticMesh(), second = other.toStaticMesh();
-        const firstFaceIds: number[] = [], secondFaceIds: number[] = [];
-        for (let id = 0; id < this.faces.length; id++)
-            for (let i = 0; i < this.faces[id].triangles.length; i += 3) firstFaceIds.push(id);
-        for (let id = 0; id < other.faces.length; id++)
-            for (let i = 0; i < other.faces[id].triangles.length; i += 3) secondFaceIds.push(id);
-        const result = native.geometryBoolean(first.vertices, first.indices, firstFaceIds,
-            second.vertices, second.indices, secondFaceIds, operation);
+        const first = this.triangleData("solver"), second = other.triangleData("solver");
+        const result = native.geometryBoolean(first.vertices, first.indices, first.faceIds,
+            second.vertices, second.indices, second.faceIds, operation);
         const vertices: Vector3[] = [];
         for (let i = 0; i < result.positions!.length; i += 3)
             vertices.push(new Vector3(result.positions![i], result.positions![i + 1], result.positions![i + 2]));
@@ -272,12 +269,18 @@ export class EditableMesh {
 
     /** Physics.addBody snapshot: shared XYZ vertices (metres), same float32 triangles and order as toGeometry. */
     toStaticMesh(): { shape: "mesh"; motion: "static"; vertices: number[]; indices: number[] } {
-        const vertices: number[] = [], indices: number[] = [];
-        for (const p of this.vertices) rounded(p).toArray(vertices, vertices.length);
-        for (const f of this.faces) {
+        const { vertices, indices } = this.triangleData("snapshot");
+        return { shape: "mesh", motion: "static", vertices, indices };
+    }
+
+    private triangleData(target: "solver" | "snapshot") {
+        const vertices: number[] = [], indices: number[] = [], faceIds: number[] = [];
+        for (const p of this.vertices) (target === "solver" ? p : rounded(p)).toArray(vertices, vertices.length);
+        for (const [id, f] of this.faces.entries()) {
             const ids = f.rings.flat();
             for (const i of f.triangles) indices.push(ids[i]);
+            if (target === "solver") for (let i = 0; i < f.triangles.length; i += 3) faceIds.push(id);
         }
-        return { shape: "mesh", motion: "static", vertices, indices };
+        return { vertices, indices, faceIds };
     }
 }

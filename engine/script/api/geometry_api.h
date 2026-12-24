@@ -20,7 +20,8 @@ struct GeometryBooleanData {
 // @fn
 /// Combines two closed triangle meshes using a manifold Boolean. `positions` contains XYZ triples in metres,
 /// `indices` contains triangles, and `faceIds` has one source face ID per triangle. `operation` is `union`,
-/// `subtract` or `intersect`. Returns triangle provenance for source-face material assignment.
+/// `subtract` or `intersect`. Use three empty arrays for an empty solid on either side. Positions stay
+/// double precision. Returns triangle provenance for source-face material assignment.
 Result<GeometryBooleanData> geometryBoolean(const std::vector<double>& firstPositions,
                                             const std::vector<uint32_t>& firstIndices,
                                             const std::vector<uint32_t>& firstFaceIds,

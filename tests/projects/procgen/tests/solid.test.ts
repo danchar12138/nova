@@ -86,8 +86,54 @@ describe("editable solids", () => {
         }
     });
 
+    it("composes empty solids without aliasing either operand or losing source IDs", () => {
+        const a = EditableMesh.extrude(box(0, 0, 1), 1), empty = a.boolean(a, "subtract");
+        for (const op of ["union", "subtract", "intersect"] as const) {
+            expect(empty.boolean(empty, op).faceCount).toBe(0);
+            for (const side of [0, 1]) {
+                const result = side ? empty.boolean(a, op) : a.boolean(empty, op);
+                const remains = op === "union" || (op === "subtract" && side === 0);
+                expect(volume(result)).toBeCloseTo(remains ? 1 : 0);
+                if (!remains) continue;
+                const g = result.toGeometry();
+                expect(g.getAttribute("sourceMesh")!.array.every(id => id === side)).toBe(true);
+                expect(new Set(g.getAttribute("sourceFaceId")!.array).size).toBe(a.faceCount);
+                result.extrudeFace(0, 1);
+                expect(a.faceCount).toBe(6);
+            }
+        }
+        expect(() => empty.boolean(empty, "invalid" as "union")).toThrow("operation");
+    });
+
+    it("solves thin overlaps before rounding and reports an unrepresentable float32 result", () => {
+        const base = EditableMesh.extrude(box(0, 0, 1), 1);
+        const overlap = (width: number) => base.boolean(EditableMesh.extrude(box(1 - width, 0, 1), 1), "intersect");
+        expect(overlap(0).faceCount).toBe(0);
+        expect(() => overlap(1e-8)).toThrow("float32");
+        const thin = overlap(1e-7);
+        let min = Infinity;
+        for (let i = 0; i < thin.vertexCount; i++) min = Math.min(min, thin.vertex(i).x);
+        expect(Math.abs(min - (1 - 1e-7)) < 1e-14).toBe(true);
+        expect(volume(thin) > 0).toBe(true);
+    });
+
+    it("keeps dense convex caps local and closed without accepting a multiply wound star", () => {
+        const ring = (n: number, radius: number, step = 1) => Array.from({ length: n }, (_, i) => {
+            const angle = 2 * Math.PI * step * i / n;
+            return [radius * Math.cos(angle), radius * Math.sin(angle)] as const;
+        });
+        expect(() => EditableMesh.extrude(ring(7, 1, 2), 1)).toThrow("intersecting edges");
+        const n = 1024, outer = EditableMesh.extrude(ring(n, 2), 1);
+        const inner = EditableMesh.extrude(ring(n, 1).reverse(), 1);
+        const cap = outer.toStaticMesh().indices.slice(0, 3 * (n - 2));
+        const incidence = new Map<number, number>();
+        for (const v of cap) incidence.set(v, 1 + (incidence.get(v) ?? 0));
+        expect(Math.max(...incidence.values()) < 32).toBe(true);
+        expect(volume(outer.boolean(inner, "subtract"))).toBeCloseTo(1.5 * n * Math.sin(2 * Math.PI / n), 5);
+    });
+
     it("preserves normalized boolean volumes and closed topology across scales", () => {
-        for (const scale of [0.01, 1, 100]) {
+        for (const scale of [1e-9, 0.01, 1, 100, 1e9]) {
             const left = EditableMesh.extrude(box(0, 0, 2 * scale), 2 * scale);
             const right = EditableMesh.extrude(box(scale, 0, 2 * scale), 2 * scale);
             expect(volume(left.boolean(right, "union")) / scale ** 3).toBeCloseTo(12);

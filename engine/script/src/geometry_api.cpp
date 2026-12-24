@@ -13,6 +13,8 @@ namespace {
 
 Result<manifold::Manifold> inputMesh(const std::vector<double>& positions, const std::vector<uint32_t>& indices,
                                      const std::vector<uint32_t>& faceIds, uint32_t originalId) {
+    if (positions.empty() && indices.empty() && faceIds.empty())
+        return manifold::Manifold{};
     if (positions.empty() || positions.size() % 3 != 0 || indices.empty() || indices.size() % 3 != 0 ||
         faceIds.size() != indices.size() / 3)
         return makeError(err::GEOMETRY_1,
@@ -65,6 +67,8 @@ Result<GeometryBooleanData> geometryBoolean(const std::vector<double>& firstPosi
         return makeError(err::GEOMETRY_2,
                          "manifold Boolean failed (status " + std::to_string(static_cast<int>(result.Status())) + ")");
 
+    if (result.IsEmpty())
+        return GeometryBooleanData{};
     const auto mesh = result.GetMeshGL64();
     GeometryBooleanData out;
     out.positions = mesh.vertProperties;
