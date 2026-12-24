@@ -7,12 +7,15 @@
 // sampler table. Shaders reach them through `DescriptorHandle<T>` fields of a parameter block of at most 128 bytes,
 // which is passed as root constants. Anything larger lives in buffers addressed by handle.
 
+#include <nvrhi/nvrhi.h>
+
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -20,8 +23,6 @@
 #include <unordered_map>
 #include <variant>
 #include <vector>
-
-#include <nvrhi/nvrhi.h>
 
 #include "nova/core/handle.h"
 #include "nova/core/result.h"
@@ -257,6 +258,12 @@ struct NativeCall {
     std::vector<nvrhi::ITexture*> textures;
     const std::vector<double>* values = nullptr;
     mutable NativeResult result;
+    /// Call before recording GPU work. This declares intent, not success or a change in content.
+    void declareOutputs(std::initializer_list<size_t> slots) const {
+        if (observeOutput)
+            for (size_t slot : slots) observeOutput(slot);
+    }
+    std::function<void(size_t)> observeOutput;
 };
 using NativeHandler = std::function<void(const NativeCall&)>;
 /// Synchronous request from scripts (game thread): JSON in, JSON out.
@@ -285,6 +292,9 @@ struct GpuDesc {
     /// A packaged game: shaders and the pipeline list come from the game archive (`shadercache/`), no Slang compiler is loaded, and the pipelines of the
     /// list are built on a background thread at start.
     bool packagedShaders = false;
+    /// Per-run limits for native output comparisons (both copies, aligned row pitches). Zero disables probing.
+    uint32_t nativeProbeLimit = 0;
+    uint64_t nativeProbeBytes = 0;
 };
 
 class Gpu {
@@ -353,10 +363,21 @@ public:
     void reloadAllShaders();
 
     // ---- render thread -----------------------------------------------------------------------------------------
+    struct NativeSample {
+        std::string name, format;
+        uint64_t frame, callIndex;
+        size_t slot;
+        Id texture;
+        std::string state = "pending";
+    };
+    /// Call after the last submission. Waits for idle only if there are outstanding comparisons.
+    void finishNativeProbes();
+    std::vector<NativeSample> nativeSamples() const;
     struct NativeActivity {
         std::string name;
         enum class State { MissingHandler, MissingTexture, Unknown, ReturnedOk, Failed };
         State state = State::MissingHandler;
+        uint64_t unsupported = 0, notSampled = 0;
         std::string error;
     };
     /// Commands actually recorded for one packet, excluding the engine clear and the blit triangle itself.

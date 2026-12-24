@@ -331,6 +331,10 @@ int runProject(const std::vector<std::string>& args) {
         gd.shaderDir = options.project / "shaders";
         gd.engineShaderDir = engineRoot / "lib" / "shaders";
         gd.packagedShaders = options.packaged;
+        if (options.hasShots || options.autoshot || effectiveValidation != rhi::ValidationMode::Off) {
+            gd.nativeProbeLimit = 8;
+            gd.nativeProbeBytes = 128ull * 1024 * 1024;
+        }
         if (!options.packaged) gd.shaderCacheDir = options.novaDir() / "shadercache";
         auto g = gpu::Gpu::create(gd);
         if (!g) {
@@ -521,6 +525,7 @@ int runProject(const std::vector<std::string>& args) {
     struct NativeSummary {
         uint64_t requested = 0, missing = 0, invalid = 0, unknown = 0, ok = 0, failed = 0;
         uint64_t firstFrame = 0, lastFrame = 0, firstFailure = 0;
+        uint64_t unsupported = 0, notSampled = 0;
         std::string error;
     };
     std::map<std::string, NativeSummary> nativeSummary;
@@ -577,6 +582,8 @@ int runProject(const std::vector<std::string>& args) {
                 }
                 auto& summary = nativeSummary[native.name];
                 ++summary.requested;
+                summary.unsupported += native.unsupported;
+                summary.notSampled += native.notSampled;
                 using State = gpu::Gpu::NativeActivity::State;
                 switch (native.state) {
                     case State::MissingHandler:
@@ -747,6 +754,7 @@ int runProject(const std::vector<std::string>& args) {
             if (!nativeSummary.empty()) {
                 auto& native = j["output"]["native"];
                 native = nlohmann::json::array();
+                const auto samples = gpuLayer->nativeSamples();
                 for (const auto& [name, summary] : nativeSummary) {
                     auto& row = native.emplace_back();
                     row["name"] = name;
@@ -763,6 +771,21 @@ int runProject(const std::vector<std::string>& args) {
                         row["first_failure_frame"] = summary.firstFailure;
                         row["error"] = summary.error;
                     }
+                    auto evidence = nlohmann::json::array();
+                    for (const auto& sample : samples) {
+                        if (sample.name != name)
+                            continue;
+                        evidence.push_back({{"frame", sample.frame},
+                                            {"call_index", sample.callIndex},
+                                            {"slot", sample.slot},
+                                            {"texture", std::to_string(sample.texture)},
+                                            {"format", sample.format},
+                                            {"state", sample.state}});
+                    }
+                    if (!evidence.empty() || summary.unsupported || summary.notSampled)
+                        row["content"] = {{"samples", std::move(evidence)},
+                                          {"unsupported", summary.unsupported},
+                                          {"not_sampled", summary.notSampled}};
                 }
                 if (omittedNativeRequests)
                     j["output"]["omitted_native_requests"] = omittedNativeRequests;
@@ -1330,6 +1353,8 @@ int runProject(const std::vector<std::string>& args) {
     if (cpuMs.empty()) cpuMs = cpuAll;
     if (gpuMs.empty()) gpuMs = gpuAll;
     uint64_t vramMB = device->videoMemoryUsageMB();
+    if (gpuLayer)
+        gpuLayer->finishNativeProbes();
     const std::string finalDisplay = displayRatesJson().dump();
     const std::string finalUpscaling = upscaling->reportJson();
     const Error graphicsError = upscaling->failure() ? *upscaling->failure() : Error{};

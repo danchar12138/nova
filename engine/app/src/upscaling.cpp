@@ -260,6 +260,9 @@ void Upscaling::registerWith(gpu::Gpu& gpu) {
             return report("streamline", call, makeError(err::UPSCALE_3, "Streamline was not initialized"));
         if (!parseFrame(call, in))
             return report("streamline", call, makeError(err::UPSCALE_2, "incomplete frame inputs or RR guides"));
+        // Frame generation/tagging alone does not write the upscaled output. Only DLSS/RR evaluation owns slot 3.
+        if (in.upscale || in.denoise)
+            call.declareOutputs({frame_textures::Output});
         if (auto r = streamline_->record(call.cmd, in); !r)
             return report("streamline", call, r.error());
         // A Streamline call can be tagging only or a no-op during shutdown. Do not claim output from its return code.
@@ -306,6 +309,7 @@ void Upscaling::registerWith(gpu::Gpu& gpu) {
             in.viewToClip[i] = static_cast<float>(v[41 + i]);
             in.viewToClipPrev[i] = static_cast<float>(v[57 + i]);
         }
+        call.declareOutputs({5, 6});
         if (auto r = nrd_->denoise(call.cmd, in); !r)
             return report("nrd", call, r.error());
         call.result.status = gpu::NativeResult::Status::ReturnedOk;
@@ -318,6 +322,7 @@ void Upscaling::registerWith(gpu::Gpu& gpu) {
             return report("fsr", call, makeError(err::UPSCALE_3, "FSR was not initialized"));
         if (!parseFrame(call, in) || in.denoise)
             return report("fsr", call, makeError(err::UPSCALE_2, "invalid FSR frame inputs"));
+        call.declareOutputs({frame_textures::Output});
         if (auto r = fsr_->dispatch(call.cmd, in); !r)
             return report("fsr", call, r.error());
         // Frame generation (DLSS-G) still needs the camera constants and tags of this frame.

@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "nova/app/frame_renderer.h"
 #include "nova/gpu/shader_compiler.h"
 #include "nova/platform/system.h"
 
@@ -57,4 +58,74 @@ TEST_CASE("Slang reports file, line and message for compile errors") {
     auto missing = compiler.value()->compile(dataDir() / "nope.slang", {{"main", gpu::ShaderStage::Compute}});
     REQUIRE_FALSE(missing.ok());
     CHECK(missing.error().code == &err::SHADER_2);
+}
+
+TEST_CASE("Native output probes distinguish GPU changes from returns without stealing readback tickets") {
+    auto adapters = platform::enumerateAdapters();
+    auto selected = platform::selectAdapter(adapters, {});
+    REQUIRE(selected.ok());
+    rhi::DeviceDesc dd;
+    dd.adapter = selected.takeValue();
+    dd.validation = rhi::ValidationMode::Layer;
+    auto created = rhi::Device::create(dd);
+    REQUIRE_MESSAGE(created.ok(), (created.ok() ? "" : created.error().message));
+    auto device = created.takeValue();
+    gpu::GpuDesc gd;
+    gd.device = device.get();
+    gd.engineShaderDir = dataDir().parent_path().parent_path() / "lib/shaders";
+    gd.nativeProbeLimit = 3;
+    gd.nativeProbeBytes = 3 * 2 * 256 * 5;
+    auto layer = gpu::Gpu::create(gd);
+    REQUIRE_MESSAGE(layer.ok(), (layer.ok() ? "" : layer.error().message));
+    auto gpu = layer.takeValue();
+    app::FrameRenderer::Desc rd;
+    rd.gpu = gpu.get();
+    auto renderer = app::FrameRenderer::create(*device, nullptr, 64, 64, rd);
+    REQUIRE(renderer.ok());
+    gpu::TextureDesc td;
+    td.width = 17;  // force row padding; not a UAV
+    td.height = 5;
+    td.usage = gpu::TextureUsage::RenderTarget | gpu::TextureUsage::CopySrc;
+    auto texture = gpu->createTexture(td);
+    REQUIRE(texture.ok());
+    const auto id = texture.value().id;
+    gpu->registerNative("test", [](const gpu::NativeCall& call) {
+        const auto state = call.cmd->getTextureSubresourceState(call.textures[0], 0, 0);
+        call.declareOutputs({0});
+        CHECK(call.cmd->getTextureSubresourceState(call.textures[0], 0, 0) == state);
+        if (call.values->front() == 1)
+            call.cmd->clearTextureFloat(call.textures[0], nvrhi::AllSubresources, nvrhi::Color(1, 0, 0, 1));
+        using Status = gpu::NativeResult::Status;
+        call.result.status = call.values->front() == 2 ? Status::Failed : Status::ReturnedOk;
+    });
+    app::FramePacket packet;
+    packet.frame = 1;
+    packet.commands = std::make_shared<gpu::FrameCommands>();
+    packet.commands->frame = 1;
+    packet.commands->list = {gpu::CmdClearTexture{id, {0, 0, 0, 1}, 1}, gpu::CmdNative{"test", {id}, {0}},
+                             gpu::CmdNative{"test", {id}, {1}},         gpu::CmdNative{"test", {id}, {2}},
+                             gpu::CmdNative{"test", {id}, {0}},         gpu::CmdReadTexture{id, 42}};
+    app::FrameStats stats;
+    REQUIRE(renderer.value()->render(packet, &stats, nullptr).ok());
+    REQUIRE(stats.activity.native.size() == 4);
+    CHECK(stats.activity.native.back().notSampled == 1);
+    gpu->finishNativeProbes();
+    const auto samples = gpu->nativeSamples();
+    REQUIRE(samples.size() == 3);
+    CHECK(samples[0].state == "unchanged");
+    CHECK(samples[1].state == "changed");
+    CHECK(samples[1].callIndex == 1);
+    CHECK(samples[2].state == "callback_failed");
+    CHECK(gpu->pollReadbacks().empty());
+    gpu->frameCompleted(1);
+    const auto tickets = gpu->pollReadbacks();
+    REQUIRE(tickets.size() == 1);
+    CHECK(tickets.front().ticket == 42);
+    REQUIRE_FALSE(tickets.front().data.empty());
+    CHECK(tickets.front().data.front() == 255);
+    renderer.value().reset();
+    gpu.reset();
+    const auto audit = device->shutdown();
+    CHECK(audit.validationErrors == 0);
+    CHECK(audit.liveObjects == 0);
 }

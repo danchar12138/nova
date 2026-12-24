@@ -111,6 +111,54 @@ struct Retired {
     std::vector<uint32_t> samplerSlots;
 };
 
+// Keep paired staging resources out of the project's ticket queue. Compare only valid texels, never row padding.
+struct NativeProbe {
+    Gpu::NativeSample sample;
+    nvrhi::StagingTextureHandle before, after;
+    size_t rowBytes;
+    uint32_t height;
+
+    static bool snapshot(nvrhi::ICommandList* cmd, nvrhi::ITexture* source, nvrhi::IStagingTexture* target) {
+        const auto previous = cmd->getTextureSubresourceState(source, 0, 0);
+        if (previous == nvrhi::ResourceStates::Unknown)
+            return false;
+        cmd->setTextureState(source, nvrhi::AllSubresources, nvrhi::ResourceStates::CopySource);
+        cmd->commitBarriers();
+        cmd->copyTexture(target, nvrhi::TextureSlice(), source, nvrhi::TextureSlice());
+        cmd->setTextureState(source, nvrhi::AllSubresources, previous);
+        cmd->commitBarriers();
+        return true;
+    }
+
+    void complete(nvrhi::IDevice* device) {
+        if (sample.state == "pending") {
+            size_t aPitch = 0, bPitch = 0;
+            auto map = [&](nvrhi::IStagingTexture* t, size_t& pitch) {
+                return static_cast<const uint8_t*>(
+                    device->mapStagingTexture(t, {}, nvrhi::CpuAccessMode::Read, &pitch));
+            };
+            const auto* a = map(before, aPitch);
+            const auto* b = map(after, bPitch);
+            sample.state = "readback_failed";
+            if (a && b && aPitch >= rowBytes && bPitch >= rowBytes) {
+                sample.state = "unchanged";
+                for (size_t y = 0; y < height; ++y) {
+                    if (std::memcmp(a + y * aPitch, b + y * bPitch, rowBytes) != 0) {
+                        sample.state = "changed";
+                        break;
+                    }
+                }
+            }
+            if (a)
+                device->unmapStagingTexture(before);
+            if (b)
+                device->unmapStagingTexture(after);
+        }
+        before = nullptr;
+        after = nullptr;
+    }
+};
+
 struct PendingReadback {
     uint64_t ticket = 0;
     uint64_t frame = 0;
@@ -271,6 +319,14 @@ struct Gpu::Impl {
     Presentation presentation;
     uint64_t nextTicket = 1;
     std::vector<PendingReadback> pendingReadbacks;
+    std::vector<NativeProbe> probes;
+    size_t completedProbes = 0;
+    uint64_t probeBytes = 0;
+
+    void completeProbes(uint64_t frame) {
+        while (completedProbes < probes.size() && probes[completedProbes].sample.frame <= frame)
+            probes[completedProbes++].complete(device);
+    }
     std::vector<ReadbackResult> completedReadbacks;
 
     // Per-pass GPU timing: three frame slots of timer queries, filled by execute and read by frameCompleted.
@@ -782,6 +838,7 @@ void Gpu::shutdown() {
     if (d.warmThread.joinable()) d.warmThread.join();
     std::lock_guard lock(d.mutex);
     d.pendingReadbacks.clear();
+    d.probes.clear();
     for (auto& timers : d.passTimers) timers.clear();
     d.recording.clear();
     d.slots.clear();
@@ -1316,6 +1373,22 @@ bool Gpu::latestFrameTimings(FrameTimings& out) const {
     return false;
 }
 
+void Gpu::finishNativeProbes() {
+    Impl& d = *impl_;
+    std::lock_guard lock(d.mutex);
+    if (d.completedProbes == d.probes.size())
+        return;
+    d.desc.device->waitIdle();
+    d.completeProbes(UINT64_MAX);
+}
+
+std::vector<Gpu::NativeSample> Gpu::nativeSamples() const {
+    std::lock_guard lock(impl_->mutex);
+    std::vector<NativeSample> samples;
+    for (const auto& probe : impl_->probes) samples.push_back(probe.sample);
+    return samples;
+}
+
 void Gpu::frameCompleted(uint64_t completedFrame) {
     Impl& d = *impl_;
     std::lock_guard lock(d.mutex);
@@ -1352,6 +1425,7 @@ void Gpu::frameCompleted(uint64_t completedFrame) {
         d.freeSamplerSlots.insert(d.freeSamplerSlots.end(), r.samplerSlots.begin(), r.samplerSlots.end());
         d.retired.pop_front();
     }
+    d.completeProbes(completedFrame);
     auto it = d.pendingReadbacks.begin();
     while (it != d.pendingReadbacks.end()) {
         if (it->frame > completedFrame) {
@@ -1838,6 +1912,42 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                 }
                 call.textures.push_back(texture);
             }
+            std::vector<NativeProbe> probes;
+            if (d.desc.nativeProbeLimit && d.desc.nativeProbeBytes) {
+                call.observeOutput = [&](size_t slot) {
+                    auto* texture = slot < call.textures.size() ? call.textures[slot] : nullptr;
+                    if (!texture) {
+                        ++native.unsupported;
+                        return;
+                    }
+                    auto td = texture->getDesc();
+                    const auto& fi = nvrhi::getFormatInfo(td.format);
+                    if (td.dimension != nvrhi::TextureDimension::Texture2D || td.arraySize != 1 || td.mipLevels != 1 ||
+                        td.sampleCount != 1 || fi.blockSize != 1 || !fi.bytesPerBlock || fi.hasDepth || fi.hasStencil) {
+                        ++native.unsupported;
+                        return;
+                    }
+                    const size_t rowBytes = size_t(td.width) * fi.bytesPerBlock;
+                    const uint64_t bytes = ((rowBytes + 255) / 256) * 256 * td.height * 2;
+                    if (d.probes.size() + probes.size() >= d.desc.nativeProbeLimit ||
+                        bytes > d.desc.nativeProbeBytes - d.probeBytes) {
+                        ++native.notSampled;
+                        return;
+                    }
+                    d.probeBytes += bytes;
+                    auto& p = probes.emplace_back();
+                    p.sample = {c.name, fi.name, frame.frame, recorded.native.size() - 1, slot, c.textures[slot]};
+                    p.rowBytes = rowBytes;
+                    p.height = td.height;
+                    td.isRenderTarget = td.isUAV = false;
+                    td.initialState = nvrhi::ResourceStates::CopyDest;
+                    td.keepInitialState = true;
+                    p.before = dev->createStagingTexture(td, nvrhi::CpuAccessMode::Read);
+                    p.after = dev->createStagingTexture(td, nvrhi::CpuAccessMode::Read);
+                    if (!p.before || !p.after || !NativeProbe::snapshot(cmd, texture, p.before))
+                        p.sample.state = "readback_failed";
+                };
+            }
             it->second(call);
             ++recorded.nativeCalls;
             switch (call.result.status) {
@@ -1852,10 +1962,21 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
                     native.error = call.result.error;
                     break;
             }
-            nativeResults.emplace(&c, std::move(call.result));
-            writers.push_back(&command);
             // The handler recorded raw D3D12 commands behind NVRHI's back: its cached state is no longer valid.
             cmd->clearState();
+            if (!probes.empty()) {
+                for (auto& p : probes) {
+                    if (call.result.status == NativeResult::Status::Failed)
+                        p.sample.state = "callback_failed";
+                    else if (p.sample.state == "pending" &&
+                             !NativeProbe::snapshot(cmd, call.textures[p.sample.slot], p.after))
+                        p.sample.state = "readback_failed";
+                }
+                std::lock_guard lock(d.mutex);
+                for (auto& p : probes) d.probes.push_back(std::move(p));
+            }
+            nativeResults.emplace(&c, std::move(call.result));
+            writers.push_back(&command);
         } else if constexpr (std::is_same_v<T, CmdPresent>) {
             nvrhi::ITexture* src = textureOf(c.texture);
             if (!src) {
