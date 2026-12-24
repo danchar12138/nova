@@ -1,10 +1,13 @@
 """Shared helpers: repo paths, process execution, MSVC environment, JSON summary output."""
+from contextlib import contextmanager
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 from .assessment import technical_assessment
@@ -20,6 +23,25 @@ ALL_CONFIGS = CONFIGS + ("asan",)  # asan: Dev instrumented with AddressSanitize
 def log(msg=""):
     """Human-readable progress goes to stderr so stdout stays machine-readable."""
     print(msg, file=sys.stderr, flush=True)
+
+
+@contextmanager
+def progress(phase, detail=None, interval=10):
+    """Only slow stages get periodic stderr. Keep stdout reserved for the result."""
+    start = time.monotonic()
+    stop = threading.Event()
+
+    def report():
+        while not stop.wait(interval):
+            log(f'{phase}: {time.monotonic() - start:.1f}s elapsed' + (f', {detail()}' if detail else ''))
+
+    worker = threading.Thread(target=report, daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        worker.join()
 
 
 def summary(command, result, exit_code, **extra):

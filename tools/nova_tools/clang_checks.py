@@ -6,7 +6,7 @@ import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .common import msvc_env, run, tool_version
+from .common import msvc_env, progress, run, tool_version
 
 SOURCES = {'.cc', '.cpp', '.cxx'}
 HEADERS = {'.h', '.hpp', '.hh', '.inl', '.hxx'}
@@ -98,7 +98,7 @@ def analyze(root, exe, files, full, report):
 
     report['translationUnits'] = len(selected)
     count = min(4, len(selected))
-    with ThreadPoolExecutor(max_workers=count) as pool:
+    with ThreadPoolExecutor(max_workers=count) as pool, progress(f'clang-tidy: {len(selected)} units, {count} batches'):
         return [error for error in pool.map(check, [selected[i::count] for i in range(count)]) if error]
 
 

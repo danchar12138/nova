@@ -10,7 +10,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import threading
 import time
 import wave
 from pathlib import Path
@@ -18,27 +17,8 @@ from pathlib import Path
 from . import record_audio
 from .assessment import run_coverage, technical_assessment
 
-from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
+from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, progress, summary
 from .engine_run import default_seed, exe_path, run_engine
-
-
-@contextmanager
-def progress(phase, detail=None, interval=10):
-    """Only slow stages get periodic stderr. File presence is not proof of successful capture."""
-    start = time.monotonic()
-    stop = threading.Event()
-
-    def report():
-        while not stop.wait(interval):
-            log(f'{phase}: {time.monotonic() - start:.1f}s elapsed' + (f', {detail()}' if detail else ''))
-
-    worker = threading.Thread(target=report, daemon=True)
-    worker.start()
-    try:
-        yield
-    finally:
-        stop.set()
-        worker.join()
 
 
 @contextmanager

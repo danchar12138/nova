@@ -1,13 +1,15 @@
 """Engineering checks on a committed checkout. Never restore image data or score a game."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
+import subprocess
 import sys
 import time
 
 from .cmd_build import build
 from .cmd_lint import lint
 from .cmd_test import LIB_TESTS, run_ts_tests
-from .common import EXIT_CHECK_FAILED, REPO, log, run, summary
+from .common import EXIT_CHECK_FAILED, REPO, log, progress, run, summary
 from .version import source_version
 from .assessment import technical_assessment
 
@@ -43,6 +45,10 @@ def contracts(base):
 
 def counted(command, pattern):
     code, out = run(command, cwd=REPO, timeout=600)
+    return count_result(code, out, pattern)
+
+
+def count_result(code, out, pattern):
     match = re.search(pattern, out)
     count = int(match[1]) if match else 0
     ok = not code and count > 0
@@ -50,6 +56,28 @@ def counted(command, pattern):
     if not ok:
         details['error'] = out.strip()[-2200:]
     return ok, details
+
+
+def tool_tests():
+    # A separate process owns discovery and all test patches. Do not run tests in the lint process.
+    command = [sys.executable, '-u', '-m', 'unittest', 'discover', '-v', '-s', 'tools/nova_tools',
+               '-t', 'tools', '-p', 'test_*.py']
+    path = REPO / 'build/accept/tools.log'
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    def latest():
+        text = path.read_text(encoding='utf-8', errors='replace')
+        starts = re.findall(r'^test_\w+ \(([^)]+)\)', text, re.M)
+        return f'{len(starts)} started, last: {starts[-1]}' if starts else 'waiting for first test'
+
+    with path.open('wb') as sink, progress('engineering: tools', latest):
+        try:
+            code = subprocess.run(command, cwd=REPO, timeout=600, stdout=sink, stderr=subprocess.STDOUT).returncode
+        except subprocess.TimeoutExpired:
+            return False, {'error': 'tool tests timed out after 600s', 'log': str(path)}
+    out = path.read_text(encoding='utf-8', errors='replace')
+    ok, details = count_result(code, out, r'Ran (\d+) tests? in .*\s+OK\s*$')
+    return ok, dict(details, log=str(path))
 
 
 def ts(project, text_filter=''):
@@ -83,8 +111,7 @@ def main():
         ('authoredAlbedo', lambda: ts('tests/projects/render', 'repeated authored albedo')),
         ('fx', lambda: ts('tests/projects/fx')),
         ('procedural', lambda: ts('tests/projects/procgen')),
-        ('tools', lambda: counted([sys.executable, '-m', 'unittest', 'discover', '-s', 'tools/nova_tools',
-                                   '-t', 'tools', '-p', 'test_*.py'], r'Ran (\d+) tests? in .*\s+OK\s*$')),
+        ('tools', tool_tests),
     ]
     for name, _ in steps:
         checks[name] = {'status': 'not-run'}
@@ -97,7 +124,8 @@ def main():
             if (re.fullmatch('[0-9a-f]{40,64}', commit) and commit != head
                     and run(['git', 'merge-base', '--is-ancestor', commit, head], cwd=REPO)[0] == 0):
                 base = commit
-        for name, action in steps:
+
+        def measure(name, action):
             log(f'engineering: {name}')
             started = time.perf_counter()
             try:
@@ -106,10 +134,19 @@ def main():
                 ok, details = False, {'error': str(exc)}
             elapsed = round(time.perf_counter() - started, 3)
             status = 'passed' if ok else 'failed'
-            checks[name] = {'status': status, **details, 'elapsedSeconds': elapsed}
             log(f'engineering: {name} {status} in {elapsed:.3f}s')
-            if not ok and name == 'dev':
-                break  # do not exercise stale binaries
+            return {'status': status, **details, 'elapsedSeconds': elapsed}
+
+        # Only independent temporary projects overlap. Keep all in-tree TS runs serialized:
+        # multiple filters share the same project's control pipe, caches and logs.
+        actions = dict(steps)
+        checks['dev'] = measure('dev', actions.pop('dev'))
+        if checks['dev']['status'] == 'passed':
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                tools = pool.submit(measure, 'tools', actions.pop('tools'))
+                for name, action in actions.items():
+                    checks[name] = measure(name, action)
+                checks['tools'] = tools.result()
         if snapshot() != head:
             raise ValueError('HEAD changed during acceptance')
         checks['snapshot'] = {'status': 'passed'}
