@@ -5,7 +5,7 @@
     nova test <project> --golden           compare the project's golden screenshot with FLIP (exit 2 on a difference)
     nova test <project> --update-golden    write the reference image
     --test-upscaler taa|off               explicit startup override for headless project tests only, never golden images
-    --timeout SECONDS                    TS execution budget including shader compilation (default 180)
+    --timeout SECONDS                    TS process budget including startup and shader compilation (default 180)
     options: --config dev|debug|...  (default dev)
 
 Golden images: nova.json has  "golden": {"frame": 30, "flip_max": 0.01}  and the reference is <project>/golden/default.png.
@@ -17,12 +17,11 @@ import json
 import math
 import shutil
 import subprocess
-import sys
-import time
+import tempfile
 from pathlib import Path
 
-from .common import LOCAL_TOOLS, ALL_CONFIGS as CONFIGS, EXIT_ENV, EXIT_USAGE, REPO, log, summary
-from .engine_run import default_seed, EngineStartError, RunningEngine, exe_path, flip_compare, flip_path, run_engine, wait_for
+from .common import LOCAL_TOOLS, ALL_CONFIGS as CONFIGS, EXIT_ENV, EXIT_USAGE, REPO, log, progress, summary
+from .engine_run import default_seed, exe_path, flip_compare, flip_path, run_engine
 
 EXIT_FAILED = 2
 LIB_TESTS = "tests/projects/lib-tests"
@@ -91,65 +90,64 @@ def run_ts_tests(project, root=REPO, config="dev", text_filter="", timeout=180, 
     files = find_tests(project)
     if not files:
         return {"error": "no tests/**/*.test.ts", "phase": "discovery", "filter": text_filter}
-    entry_dir = project / ".nova" / "test"
-    entry_dir.mkdir(parents=True, exist_ok=True)
-    lines = [f'import "{Path("../../") .as_posix()}/{f.relative_to(project).as_posix()}";' for f in files]
-    lines.append('import { runAll } from "nova/test";')
-    lines.append(f"(globalThis as unknown as {{ __novaTestFilter: string }}).__novaTestFilter = {json.dumps(text_filter)};")
-    lines.append("void runAll();")
-    (entry_dir / "entry.ts").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    flags = ["entry=.nova/test/entry.ts", "headless=1", "hot=0", "seed=1"]
-    if upscaler:
-        flags.append(f"upscaler={upscaler}")
-    try:
-        engine = RunningEngine(project, flags, root, config)
-    except EngineStartError as e:
-        err = project / ".nova" / "run.stderr.txt"
-        diagnostic = err.read_text(encoding="utf-8", errors="replace")[-4000:] if err.exists() else ""
-        if not upscaler and e.result.get("error") == "NV-UPSCALE-0003" and "upscaler=dlss" in diagnostic:
-            diagnostic += "\nFor logic tests only, explicitly retry with --test-upscaler taa. This does not verify DLSS."
-        return {"error": f"the engine did not start ({e})\n{diagnostic}", "phase": "startup",
-                "engine_exit": e.code, "engine": e.result}
-    except Exception as e:
-        return {"error": f"the engine did not start ({e})", "phase": "startup"}
-    report = None
-    read_error = None
-    progress = None
-    last_log = time.monotonic() - 30
-    log(f"test: {project.name}, TS execution budget {timeout:g}s")
-    try:
-        def done():
-            nonlocal progress, last_log
-            if not engine.alive():
-                return "exited"
+    base = project / ".nova"
+    if base.resolve() != base:
+        return {"error": "expected unlinked .nova directory", "phase": "discovery"}
+    base.mkdir(exist_ok=True)
+    # One process, one private receipt. No ctl/eval polling or startup handshake (absent in Shipping).
+    with tempfile.TemporaryDirectory(dir=base, prefix="test-") as work:
+        folder = Path(work)
+        relative = folder.relative_to(project).as_posix()
+        lines = [f'import {json.dumps("../../" + f.relative_to(project).as_posix())};' for f in files]
+        lines += ['import { runAll } from "nova/test";', 'import { writeFile } from "nova/fs";',
+                  'import { quit } from "nova/app";',
+                  f'globalThis.__novaTestFilter = {json.dumps(text_filter)};',
+                  f'const dir = "{relative}/";',
+                  'void runAll(({passed,failed,skipped,current}) => writeFile(dir+"progress.json",',
+                  '  JSON.stringify({passed,failed,skipped,current}))).then(report => {',
+                  '  writeFile(dir+"report.json",JSON.stringify(report)); quit(); });']
+        (folder / "entry.ts").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        flags = [f"entry={relative}/entry.ts", "headless=1", "hot=0", "seed=1"]
+        if upscaler:
+            flags.append(f"upscaler={upscaler}")
+
+        def last_progress():
             try:
-                progress = engine.ctl.call("eval", {"code": "(()=>{const r=globalThis.__novaTests;return r?{done:r.done,passed:r.passed,failed:r.failed,skipped:r.skipped,current:r.current}:null})()"})
-                now = time.monotonic()
-                if isinstance(progress, dict) and now - last_log >= 30:
-                    log(f"test: {project.name}, {progress.get('passed', 0)} passed, {progress.get('failed', 0)} failed, current {progress.get('current') or 'none'}")
-                    last_log = now
-                return "done" if isinstance(progress, dict) and progress.get("done") else None
-            except Exception:
+                return json.loads((folder / "progress.json").read_bytes())
+            except (OSError, ValueError):
                 return None
-        state = wait_for(done, timeout=timeout, interval=0.1)
-        if state == "done":
-            try:
-                report = engine.ctl.call("eval", {"code": "globalThis.__novaTests"})
-            except Exception as exc:
-                read_error = str(exc)
-    finally:
-        code, final = engine.finish()
-    if report is None and isinstance(final, dict) and final.get("result") == "script-error":
-        return {"error": f"the test entry failed ({final.get('error')})\n{engine.stderr_text()[-4000:]}",
-                "phase": "startup", "engine_exit": code, "engine": final}
-    if report is None:
-        tail = engine.stderr_text()[-1500:]
-        phase = "report" if state == "done" else "timeout" if state is None else "execution"
-        detail = f" ({read_error})" if read_error else ""
-        return {"error": f"the engine did not finish the tests (exit {code}){detail}\n{tail}",
-                "phase": phase, "engine_exit": code, "engine": final, "timeout_seconds": timeout, "progress": progress}
-    if code != 0:
-        return {"error": f"the engine exited unsuccessfully after reporting tests (exit {code})\n{engine.stderr_text()[-1500:]}",
+
+        def describe():
+            state = last_progress() or {}
+            return (f"{state.get('passed', 0)} passed, {state.get('failed', 0)} failed, "
+                    f"current {state.get('current', 'starting')}")
+
+        log(f"test: {project.name}, {config} process budget {timeout:g}s")
+        try:
+            with progress(f"test: {project.name}", describe):
+                code, final, err = run_engine(project, flags, root, config, timeout=timeout)
+        except OSError as exc:
+            return {"error": f"the engine did not start ({exc})", "phase": "startup"}
+        (base / "run.stderr.txt").write_text(err, encoding="utf-8")
+        path = folder / "report.json"
+        if not path.is_file():
+            phase = "timeout" if code == 124 else "execution"
+            if isinstance(final, dict) and final.get("result") in ("script-error", "usage-error", "error"):
+                phase = "startup" if not last_progress() else "execution"
+            diagnostic = err[-4000:]
+            if not upscaler and (final or {}).get("error") == "NV-UPSCALE-0003" and "upscaler=dlss" in diagnostic:
+                diagnostic += "\nFor logic tests only, explicitly retry with --test-upscaler taa. This does not verify DLSS."
+            return {"error": f"the engine did not finish the tests (exit {code}): {(final or {}).get('message', '')}\n{diagnostic}",
+                    "phase": phase, "engine_exit": code, "engine": final, "timeout_seconds": timeout, "progress": last_progress()}
+        try:
+            report = json.loads(path.read_bytes())
+            if (not isinstance(report, dict) or report.get('done') is not True or not isinstance(report.get('tests'), list)
+                    or any(type(report.get(k)) is not int or report[k] < 0 for k in ('passed', 'failed', 'skipped'))):
+                raise ValueError('incomplete test report')
+        except (OSError, ValueError) as exc:
+            return {"error": f"cannot read test report: {exc}", "phase": "report", "engine_exit": code, "engine": final}
+    if code != 0 or not isinstance(final, dict) or final.get("exit") != 0:
+        return {"error": f"the engine exited unsuccessfully after reporting tests (exit {code})\n{err[-1500:]}",
                 "phase": "shutdown", "engine_exit": code, "engine": final, "test_report": report}
     if upscaler and report.get("startupUpscaler") != upscaler:
         return {"error": f"expected startup upscaler {upscaler}, got {report.get('startupUpscaler')}",
@@ -199,7 +197,7 @@ def run_golden(project, root=REPO, config="dev", update=False, variant=None):
         args += extra.get("args", [])
         limit = float(extra.get("flip_max", limit))
     reference = project / "golden" / f"{variant or 'default'}.png"
-    rc, result, err = run_engine(project, ["headless=1", "hot=0", "ctl=0", *default_seed(args), f"autoshot={frame}", *args], root, config)
+    rc, result, err = run_engine(project, ["headless=1", "hot=0", *([] if config == "shipping" else ["ctl=0"]), *default_seed(args), f"autoshot={frame}", *args], root, config)
     if rc != 0 or not result or not result.get("shots"):
         return {"project": label, "ok": False, "error": f"the engine run failed (exit {rc}): {err[-400:]}"}
     shot = Path(next(s for s in result["shots"] if s.endswith(".png")))
@@ -227,11 +225,16 @@ def main(args):
     if LOCAL_TOOLS and not opts["project"]:
         return summary("test", "usage-error", EXIT_USAGE, message="select the project to test")
     config = opts["config"]
+    if not opts["project"] and not opts["golden"] and config == "shipping":
+        from .cmd_build import build
+        code, details = build(config, "all")
+        if code or details["warnings"]:
+            return summary("test", "build-error", code or EXIT_FAILED, build=details)
     if not exe_path(REPO, config).exists():
         log(f"{exe_path(REPO, config)} does not exist; build it first: nova build --config {config}")
         return summary("test", "not-built", EXIT_ENV, config=config)
     failed = False
-    out = {}
+    out = {"config": config}
 
     if opts["golden"]:
         if not opts["project"]:
@@ -263,12 +266,13 @@ def main(args):
         out["ts"] = report
     else:
         tests_exe = REPO / "build" / config / "bin" / "nova_tests.exe"
-        if tests_exe.exists():
-            proc = subprocess.run([str(tests_exe)], capture_output=True, encoding="utf-8", errors="replace", timeout=600)
-            tail = [ln for ln in proc.stdout.splitlines() if ln.startswith("[doctest]")]
-            log("C++ unit tests: " + (tail[0] if tail else "no summary") + (" (FAILED)" if proc.returncode else ""))
-            out["cpp"] = {"exit": proc.returncode}
-            failed = failed or proc.returncode != 0
+        if not tests_exe.is_file():
+            return summary("test", "not-built", EXIT_ENV, config=config, message=f"missing native tests; nova build --config {config} --target nova_tests")
+        proc = subprocess.run([str(tests_exe)], capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+        totals = next((ln for ln in proc.stdout.splitlines() if ln.startswith("[doctest] test cases:")), None)
+        log("C++ unit tests: " + (totals or "no summary") + (" (FAILED)" if proc.returncode else ""))
+        out["cpp"] = {"exit": proc.returncode, "totals": totals}
+        failed = not totals or proc.returncode != 0
         report = run_ts_tests(REPO / LIB_TESTS, REPO, config, opts["filter"], timeout=opts["timeout"])
         if "error" in report:
             log(report["error"])

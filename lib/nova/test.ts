@@ -219,13 +219,14 @@ function firstFrame(error: unknown): string | undefined {
 }
 
 /**
- * Runs every registered test in order (engine internal: `nova test` calls it from the generated entry module).
+ * Runs registered tests in order. Optional synchronous observer receives the current test before each start.
+ * The returned report includes all outcomes and cleanup errors, even without an interactive control pipe.
  *
  * @example
  * const report = await runAll();
  * console.log(report.passed, report.failed, report.skipped);
  */
-export async function runAll(): Promise<TestReport> {
+export async function runAll(onStart?: (state: Readonly<TestReport>) => void): Promise<TestReport> {
     const filter = String((globalThis as unknown as { __novaTestFilter?: string }).__novaTestFilter ?? "");
     for (const suite of suites) {
         for (const t of suite.tests) {
@@ -237,6 +238,7 @@ export async function runAll(): Promise<TestReport> {
                 continue;
             }
             report.current = name;
+            onStart?.(report);
             const start = performance.now();
             let failure: unknown;
             let failed = false;

@@ -21,7 +21,7 @@ def build_parser():
 
         p = sub.add_parser("build", help="build the engine and tools")
         p.add_argument("--config", default="dev", help="debug | dev | profile | shipping (default dev)")
-        p.add_argument("--target", help="build a single CMake target")
+        p.add_argument("--target", help="CMake target (default all; shipping builds runtime and tools, --target all includes native tests)")
 
         p = sub.add_parser("lint", help="engineering contracts, incremental clang-format and clang-tidy")
         p.add_argument("--fix", action="store_true", help="apply formatting to changed C++ lines")
@@ -48,7 +48,7 @@ def build_parser():
                        ("trial", "record local gameplay evidence: nova trial <project> --replay FILE [--final] [--usage FILE] | --status | --audit [--archive] [--review-pair DIR | --review-results DIR | --playtest RELEASE [--ratings DIR]]"),
                        ("run", "run the engine on a project: nova run [--config X] <project> [key=value ...] (engine-cache=0: project-only shader cache)"),
                        ("ctl", "control a running game: nova ctl [--project <dir>] <method> [key=value ...]"),
-                       ("test", "run TS tests and golden images: nova test [<project>] [--filter X] [--timeout SECONDS] [--test-upscaler taa|off] [--golden] [--update-golden]"),
+                       ("test", "run TS tests and golden images: nova test [<project>] [--config dev|shipping|debug|profile|asan] [--filter X] [--timeout SECONDS] [--test-upscaler taa|off] [--golden] [--update-golden]"),
                        ("record", "nova record <project> frames=N [input=FILE] [fps=60] [audio=auto|1|0] [audio-checks=FILE] [probe=START:END:STEP]. Interrupted publication: next record rolls back automatically; nova record <project> recover restores without replay. Interrupted capture: .nova/capture-*/attempt.json has rerun_args from frame 1, not a partial video. On encode-error: nova record <project> retry=NAME reuses saved frames/settings without replay. Full: PNGs + MP4 in .nova/record (silent unless audio requested). capture.json keeps settings, replay receipt, final state hash and media evidence; capture-input.json is the actual replay. audio=auto: capture AudioSystem if initialized; 1 or audio-checks: require it; 0: explicit silence. Mixing: 60 Hz, default entry/speed, embedded AAC + WAV + levels. Decode checks same-channel peaks (PCM16 >=256: at least 1/8 within 50 ms), not waveform identity. Probe: sampled PNGs in .nova/probe, optional WAV, NO video."),
                        ("cinema", "render a fixed-time photo or movie: nova cinema <project> --out DIR [--frames N --video --resume --timeout SEC]"),
                        ("shots", "capture project-defined beauty, clay and diagnostic views: nova shots <project>"),
@@ -66,6 +66,10 @@ def build_parser():
                        ("new", "create an empty project: nova new [blank] <dir> [--name N]")):
         p = sub.add_parser(name, help=text, description=text + "\nAll checks provide technical and engineering diagnostics. "
                            "The working model independently judges product quality using actual output and the request.")
+        if name == "test":
+            p.epilog = ("Timeout covers the entire TS process including startup; progress reports the current test. "
+                        + ("Select a project in this workspace." if LOCAL_TOOLS else
+                           "Without a project: native and library tests. Shipping first builds all targets."))
         if name in ("run", "record", "review", "trial"):
             p.epilog = ('Replay JSON (frames start at 1): {"version":1,"events":[{"frame":1,"type":"key",'
                         '"key":"A","down":true}]}. Optional checks: frame, eval, equals. '

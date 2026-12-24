@@ -1,8 +1,9 @@
 """nova build: configure and build the engine with CMake + Ninja under MSVC."""
+from contextlib import nullcontext
 import re
 import time
 
-from .common import ALL_CONFIGS as CONFIGS, EXIT_ENV, EXIT_ERROR, EXIT_OK, REPO, log, msvc_env, run, summary
+from .common import ALL_CONFIGS as CONFIGS, EXIT_ENV, EXIT_ERROR, EXIT_OK, REPO, log, msvc_env, progress, run, summary
 
 WARNING_RE = re.compile(r"\bwarning (?:C|LNK|D|MSB)\d+", re.IGNORECASE)
 
@@ -16,13 +17,15 @@ def build(config="dev", target=None, root=None, quiet=False):
                                    "or install Visual Studio Build Tools"}
     started = time.time()
     build_dir = root / "build" / config
-    steps = [["cmake", "--preset", config],
-             ["cmake", "--build", str(build_dir)] + (["--target", target] if target else [])]
+    # Shipping's LTCG test binary costs more than the runtime. Build it on demand for the full test command.
+    targets = [target] if target else (["nova", "nova_flip", "nova_mp4", "nova_gpu_probe"] if config == "shipping" else ["all"])
+    steps = [["cmake", "--preset", config], ["cmake", "--build", str(build_dir), "--target", *targets]]
     warnings = 0
     for step in steps:
         if not quiet:
             log("> " + " ".join(step))
-        rc, out = run(step, cwd=root, env=env)
+        with nullcontext() if quiet else progress(" ".join(step)):
+            rc, out = run(step, cwd=root, env=env)
         # Only the engine's own warnings count; third-party code is built with its own flags.
         warnings += sum(1 for line in out.splitlines()
                         if WARNING_RE.search(line) and "third_party" not in line.replace("/", "\\").lower())
@@ -31,7 +34,7 @@ def build(config="dev", target=None, root=None, quiet=False):
                 log(out[-6000:])
             return EXIT_ERROR, {"config": config, "warnings": warnings, "log_tail": out[-3000:],
                                 "seconds": round(time.time() - started, 1)}
-    return EXIT_OK, {"config": config, "bin": str(build_dir / "bin"), "warnings": warnings,
+    return EXIT_OK, {"config": config, "targets": targets, "bin": str(build_dir / "bin"), "warnings": warnings,
                      "seconds": round(time.time() - started, 1)}
 
 
