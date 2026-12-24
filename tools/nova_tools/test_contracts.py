@@ -43,6 +43,17 @@ class Discovery(unittest.TestCase):
             for method in cmd_ctl.methods():
                 self.assertIn(('ctl', method, '-h', '--json'), visited)
 
+    def test_machine_help_preserves_constraints_without_repeating_the_method_table(self):
+        catalog = self.invoke('ctl', '-h', '--json')
+        method = self.invoke(*catalog['help_args']['time.step'])
+        self.assertNotIn(method['description'], catalog['text'])
+        self.assertEqual(catalog['methods']['time.step'], method['description'])
+        recording = self.invoke('record', '-h', '--json')
+        self.assertIn('job list', recording['text'])
+        self.assertIn('replay seed', recording['text'])
+        self.assertIn('audio=auto', recording['text'])
+        self.assertIn('key=value', recording['syntax'])
+
     def test_unrelated_command_is_not_imported_and_invalid_routes_do_not_succeed(self):
         with patch.dict('sys.modules', {'nova_tools.cmd_world': None, 'nova_tools.cmd_job': None}):
             self.invoke('api', '-h', '--json')
@@ -133,12 +144,13 @@ print(json.dumps(list(root['commands'])))
             self.invoke('job', str(project), 'invalid', 'record', '--fps', '1001', expected=5)
 
     def test_declaration_navigation_and_misses(self):
-        result = cmd_api.lookup(['PointLight', 'SpotLight.angle', 'search 键盘', 'search 射线', 'search 照明', 'PointLight.unknown'])
+        result = cmd_api.lookup(['PointLight', 'SpotLight.angle', 'search 键盘', 'search 射线', 'search 照明', 'search 聚光灯', 'PointLight.unknown'])
         light, angle, *rest = result['results']
         nav = light['matches'][0]['next']
         self.assertEqual(nav['constructor'], ['api', 'PointLight.constructor'])
         self.assertIn('radians', angle['matches'][0]['owner_summary'])
         self.assertTrue(all(row['total'] for row in rest[:-1]))
+        self.assertEqual(rest[-2]['matches'][0]['lookup_args'], ['api', 'SpotLight'])
         self.assertEqual(rest[-1]['next']['members'], nav['members'])
         first = self.invoke(*nav['members'], '--limit', '2')
         second = self.invoke(*first['next']['page'])

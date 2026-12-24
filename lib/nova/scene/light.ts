@@ -61,7 +61,7 @@ export class Light extends Object3D {
     }
 }
 
-/** Light from infinitely far away (the sun). `intensity` is illuminance in lux; direct sun is about 100000. Shines from its position toward `target`. */
+/** Light from infinitely far away (directional, 方向光, 平行光). `intensity` is illuminance in lux; direct sun is about 100000. Shines from its position toward `target`. */
 export class DirectionalLight extends Light {
     readonly isDirectionalLight = true;
     target = new Object3D();
@@ -93,7 +93,7 @@ export class DirectionalLight extends Light {
     }
 }
 
-/** A point light (光源, 照明). `intensity` is in candela; setting `power` converts from lumens (power = 4 pi * intensity, e.g. 800 lm is about 64 cd isotropic). */
+/** A point light (点光源, 照明). `intensity` is in candela; setting `power` converts from lumens (power = 4 pi * intensity, e.g. 800 lm is about 64 cd isotropic). */
 export class PointLight extends Light {
     readonly isPointLight = true;
     /** Light is cut off beyond this distance in meters; 0 means no cutoff (physical inverse-square falloff only). */
@@ -113,7 +113,7 @@ export class PointLight extends Light {
     set power(lumens: number) { this.intensity = lumens / (4 * Math.PI); }
 }
 
-/** A spot light: `intensity` in candela (e.g. 750 cd gives about 21 lx at 6 m on-axis), `angle` is the cone half-angle in radians. */
+/** A spot light (聚光灯, 光锥半角). `intensity` in candela (e.g. 750 cd gives about 21 lx at 6 m on-axis), `angle` is the cone half-angle in radians. */
 export class SpotLight extends Light {
     readonly isSpotLight = true;
     target = new Object3D();
@@ -138,7 +138,7 @@ export class SpotLight extends Light {
     set power(lumens: number) { this.intensity = lumens / (Math.PI * 4); }
 }
 
-/** Uniform ambient light; `intensity` is the illuminance in lux of a uniform sky (use an environment map for realistic ambient). */
+/** Uniform ambient light (环境光). `intensity` is the illuminance in lux of a uniform sky (use an environment map for realistic ambient). */
 export class AmbientLight extends Light {
     readonly isAmbientLight = true;
     constructor(color: number | string | Color = 0xffffff, intensity = 1) {
@@ -147,7 +147,7 @@ export class AmbientLight extends Light {
     }
 }
 
-/** Sky/ground ambient light: surfaces facing up receive `color`, facing down `groundColor`. */
+/** Sky/ground ambient light (半球光). surfaces facing up receive `color`, facing down `groundColor`. */
 export class HemisphereLight extends Light {
     readonly isHemisphereLight = true;
     groundColor: Color;
@@ -159,7 +159,7 @@ export class HemisphereLight extends Light {
 }
 
 /**
- * A rectangular area light that emits from one side (or both with `twoSided`): `intensity` is the luminance of the surface in nits
+ * A rectangular area light (矩形面光源) that emits from one side (or both with `twoSided`): `intensity` is the luminance of the surface in nits
  * (cd/m2, like Three.js RectAreaLight); `power` converts from lumens. The light faces its local -Z axis; `width` runs along local X,
  * `height` along local Y. Shading is exact for diffuse and a representative point approximation for specular.
  */

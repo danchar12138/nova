@@ -84,6 +84,7 @@ def build_parser():
 
 
 def contract(command, rest, parser):
+    machine = '--json' in rest
     path = [command]
     words = [v for v in rest if v not in ('--help', '-h', '--json')]
     name = SUBTOOLS.get((command, words[0] if words else ''), command)
@@ -107,7 +108,8 @@ def contract(command, rest, parser):
             branches['recover'] = help_args(command, 'recover')
         if words and words[-1] == 'input':
             data.update(replay_help())
-            lines += [data['note'], json.dumps(data['example']), json.dumps(data['schema'])]
+            if not machine:
+                lines += [data['note'], json.dumps(data['example']), json.dumps(data['schema'])]
             branches = {}
         elif name == 'record' and words[-1:] == ['recover']:
             parser = Parser(prog='nova record', description='Roll back interrupted publication in the selected project.')
@@ -121,8 +123,13 @@ def contract(command, rest, parser):
             if name == 'record':
                 data['bindings']['frames']['required_unless'] = ['retry', 'recover']
                 lines.append('Supply frames=N, or use retry=NAME or recover alone.')
-            lines += ['Use key=value, --key=value or --key value. ' + ' '.join(f'{k}={v}' for k, v in options.items()),
-                      f'Replay format and valid JSON: nova {command} input -h. Frames start at 1. spf=0 adapts sampling.']
+            syntax = ['key=value', '--key=value', '--key value']
+            if machine:
+                data['syntax'] = syntax
+            else:
+                lines.append('Use ' + ', '.join(syntax) + '. ' + ' '.join(f'{k}={v}' for k, v in options.items()))
+                lines.append(f'Replay format and valid JSON: nova {command} input -h.')
+            lines.append('Frames start at 1. spf=0 adapts sampling.')
             if name != 'sim':
                 lines.append('input=FILE uses the replay seed unless seed=N overrides it.')
     elif module:
@@ -145,18 +152,30 @@ def contract(command, rest, parser):
     if module and hasattr(module, 'RESULT_FIELDS'):
         data.setdefault('outputs', module.RESULT_FIELDS)
     if name in PROJECT:
-        lines.append('PROJECT defaults to the working directory containing nova.json. Explicit PROJECT comes first.')
+        if not machine:
+            lines.append('PROJECT defaults to the working directory containing nova.json. Explicit PROJECT comes first.')
         if 'project' in data['parameters']:
             data['parameters']['project'].update(required=False, default='cwd with nova.json')
     if name in BACKGROUND and not (name == 'record' and 'options' not in data):
         data['parameters']['--async'] = dict(type='flag', required=False, default=False)
-        lines.append('--async returns status_args and wait_args. Background recordings stay in the job directory.')
+        lines.append('--async returns status_args and wait_args. Recover lost IDs with nova job list.')
+        if name == 'record':
+            lines.append('Background recordings stay in the job directory.')
         branches['--async'] = help_args('job', 'wait')
     if branches:
         data['help_args'] = branches
-        if 'methods' not in data:
+        if not machine and 'methods' not in data:
             lines.append('Details: ' + ', '.join('nova ' + ' '.join(v[:-1]) for v in branches.values()))
-    return dict(text='\n\n'.join([parser.format_help().strip(), *lines, SCOPE]), **data)
+    if machine:
+        # Keep only context not already carried by parameter, action or method records.
+        if 'schema' in data:
+            return dict(text=data['note'], **data)
+        if 'methods' in data or 'method' in data:
+            lines = []
+        parts = [parser.format_usage().strip(), parser.description, *lines, parser.epilog]
+    else:
+        parts = [parser.format_help().strip(), *lines, SCOPE]
+    return dict(text='\n\n'.join(filter(None, parts)), **data)
 
 
 def normalize(command, rest):
@@ -260,11 +279,6 @@ def main(argv):
             else:
                 raise ValueError(f'unknown command {name}')
             if '--json' in argv:
-                if 'schema' in info:
-                    info['text'] = info['note']
-                if 'bindings' in info:
-                    info['text'] = info['text'].split('Use key=value,')[0].strip()
-                    info['syntax'] = ['key=value', '--key=value', '--key value']
                 if name in commands:
                     info['next'] = {'tools': ['--help', '--json']}
                 return summary('nova' if name.startswith('-') else name, 'help', 0, **info)
