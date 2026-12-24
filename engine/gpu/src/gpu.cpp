@@ -63,6 +63,7 @@ struct TextureRes {
     nvrhi::Format format = nvrhi::Format::UNKNOWN;
     uint32_t srv = kInvalidIndex;
     uint32_t uav = kInvalidIndex;
+    uint32_t srgb = kInvalidIndex;
 };
 
 struct AccelRes {
@@ -446,6 +447,8 @@ struct Gpu::Impl {
         } else if (auto* t = std::get_if<TextureRes>(&s->value)) {
             if (t->srv != kInvalidIndex) r.resourceSlots.push_back(t->srv);
             if (t->uav != kInvalidIndex) r.resourceSlots.push_back(t->uav);
+            if (t->srgb != kInvalidIndex)
+                r.resourceSlots.push_back(t->srgb);
             r.keep = std::make_unique<TextureRes>(std::move(*t));
         } else if (auto* a = std::get_if<AccelRes>(&s->value)) {
             if (a->srv != kInvalidIndex) r.resourceSlots.push_back(a->srv);
@@ -975,6 +978,9 @@ Result<ResourceInfo> Gpu::createTexture(const TextureDesc& desc) {
                    : desc.arrayLayers > 1 ? nvrhi::TextureDimension::Texture2DArray
                                           : nvrhi::TextureDimension::Texture2D;
     td.isRenderTarget = (desc.usage & (TextureUsage::RenderTarget | TextureUsage::DepthStencil)) != 0;
+    if (desc.srgbView && (format != nvrhi::Format::RGBA8_UNORM || !(desc.usage & TextureUsage::Sampled)))
+        return makeError(err::GPU_7, "srgbView requires rgba8unorm with Sampled usage");
+    td.isTypeless = desc.srgbView;
     td.isUAV = (desc.usage & TextureUsage::Storage) != 0;
     td.initialState = initialStateFor(desc.usage, true);
     td.keepInitialState = true;
@@ -987,21 +993,36 @@ Result<ResourceInfo> Gpu::createTexture(const TextureDesc& desc) {
     res.desc = desc;
     res.format = format;
     ResourceInfo info;
-    if (desc.usage & TextureUsage::Sampled) {
-        auto srv = d.allocResourceSlot();
-        if (!srv) return srv.error();
-        res.srv = srv.value();
-        d.device->writeDescriptorTable(d.resourceTable, nvrhi::BindingSetItem::Texture_SRV(res.srv, texture));
+    // Reserve all views before publishing any of them. A near-full heap must not leak the first slot.
+    const bool sampled = (desc.usage & TextureUsage::Sampled) != 0;
+    const size_t count = size_t(sampled) + size_t(td.isUAV) + size_t(desc.srgbView);
+    if (d.freeResourceSlots.size() + kResourceCapacity - d.nextResourceSlot < count)
+        return makeError(err::GPU_7, std::format("texture '{}' needs {} free descriptors", desc.name, count));
+    if (sampled)
+        res.srv = d.allocResourceSlot().value();
+    if (td.isUAV)
+        res.uav = d.allocResourceSlot().value();
+    if (desc.srgbView)
+        res.srgb = d.allocResourceSlot().value();
+    nvrhi::TextureSubresourceSet mip0(0, 1, 0, nvrhi::TextureSubresourceSet::AllArraySlices);
+    if ((sampled &&
+         !d.device->writeDescriptorTable(d.resourceTable, nvrhi::BindingSetItem::Texture_SRV(res.srv, texture))) ||
+        (td.isUAV && !d.device->writeDescriptorTable(
+                         d.resourceTable, nvrhi::BindingSetItem::Texture_UAV(res.uav, texture, format, mip0))) ||
+        (desc.srgbView &&
+         !d.device->writeDescriptorTable(
+             d.resourceTable, nvrhi::BindingSetItem::Texture_SRV(res.srgb, texture, nvrhi::Format::SRGBA8_UNORM)))) {
+        for (uint32_t index : {res.srv, res.uav, res.srgb})
+            if (index != kInvalidIndex)
+                d.freeResourceSlots.push_back(index);
+        return makeError(err::GPU_7, "cannot create texture views for " + desc.name);
+    }
+    if (sampled)
         info.srvIndex = d.resourceBase + res.srv;
-    }
-    if (desc.usage & TextureUsage::Storage) {
-        auto uav = d.allocResourceSlot();
-        if (!uav) return uav.error();
-        res.uav = uav.value();
-        nvrhi::TextureSubresourceSet mip0(0, 1, 0, nvrhi::TextureSubresourceSet::AllArraySlices);
-        d.device->writeDescriptorTable(d.resourceTable, nvrhi::BindingSetItem::Texture_UAV(res.uav, texture, format, mip0));
+    if (td.isUAV)
         info.uavIndex = d.resourceBase + res.uav;
-    }
+    if (desc.srgbView)
+        info.srgbIndex = d.resourceBase + res.srgb;
     Slot slot;
     slot.value = std::move(res);
     info.id = d.allocate(std::move(slot), generation_.load());

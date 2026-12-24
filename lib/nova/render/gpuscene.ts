@@ -182,8 +182,20 @@ export class GpuSceneResources {
         return s;
     }
 
-    /** Uploads (or refreshes) a Texture. Returns the GPU texture, or null when the texture has no data yet. */
+    /** Project images referenced by the current material table. Attach them to the table buffer's sampledTextures. */
+    readonly materialImages = new Set<GpuTexture>();
+    private materialImage(t: Texture): GpuTexture | null {
+        const image = this.getTexture(t);
+        if (image && t.gpuSource) this.materialImages.add(image);
+        return image;
+    }
+
+    /** Borrows a GPU image or uploads (or refreshes) a CPU Texture. Returns the GPU texture, or null when the texture has no data yet. */
     getTexture(t: Texture): GpuTexture | null {
+        if (t.gpuSource) {
+            t.sampledIndex(t.gpuSource);
+            return t.gpuSource;
+        }
         if (!t.data) return null;
         const existing = this.textures.get(t.id);
         if (existing && existing.version === t.version) return existing.gpu;
@@ -239,10 +251,10 @@ export class GpuSceneResources {
     private textureView(texture: Texture): number {
         this.validateUvChannel(texture);
         const virt = isVirtualTexture(texture) ? VirtualTextureSystem.of(texture).slotWord(texture) : null;
-        const gpu = virt === null ? this.getTexture(texture) : null;
+        const gpu = virt === null ? this.materialImage(texture) : null;
         if (virt !== null) this.hasVirtualSlots = true;
         const words = new Uint32Array(8), floats = new Float32Array(words.buffer);
-        words[0] = virt !== null ? virt : gpu ? gpu.srvIndex : INVALID;
+        words[0] = virt !== null ? virt : gpu ? texture.sampledIndex(gpu) : INVALID;
         words[1] = virt !== null ? VirtualTextureSystem.of(texture as VirtualTexture).tableIndex : gpu ? this.getSampler(texture).index : 0;
         floats.set([...texture.repeat, ...texture.offset], 2); floats[6] = texture.rotation; words[7] = texture.channel;
         let entry = this.textureViews.get(texture.id);
@@ -409,8 +421,8 @@ export class GpuSceneResources {
             // A virtual texture puts its slot word (0xC0000000 | id) where the srv index goes and the heap index of the virtual texture table where the sampler goes.
             const virt = slot <= TEX_EMISSIVE && !(material.alphaTest > 0) && isVirtualTexture(tex) ? VirtualTextureSystem.of(tex).slotWord(tex) : null;
             if (virt !== null) this.hasVirtualSlots = true;
-            const gpu = tex && virt === null ? this.getTexture(tex) : null;
-            outU[f + 20 + slot] = virt !== null ? virt : gpu ? gpu.srvIndex : INVALID;
+            const gpu = tex && virt === null ? this.materialImage(tex) : null;
+            outU[f + 20 + slot] = virt !== null ? virt : tex && gpu ? tex.sampledIndex(gpu) : INVALID;
             outU[f + 30 + slot] = virt !== null ? VirtualTextureSystem.of(tex as VirtualTexture).tableIndex : tex && gpu ? this.getSampler(tex).index : 0;
             const o = f + 40 + slot * 4;
             if (tex && (gpu || virt !== null)) {
@@ -452,6 +464,7 @@ export class GpuSceneResources {
         for (const s of this.samplers.values()) s.dispose();
         for (const entry of this.textureViews.values()) entry.gpu.dispose();
         this.textureViews.clear();
+        this.materialImages.clear();
         this.geometries.clear(); this.textures.clear(); this.samplers.clear(); this.materialIndex.clear();
     }
 }

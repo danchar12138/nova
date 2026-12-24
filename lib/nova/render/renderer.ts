@@ -1369,6 +1369,8 @@ export class Renderer {
         const materialFloats = new Float32Array(Math.max(1, materials.length) * MATERIAL_FLOATS);
         const materialUints = new Uint32Array(materialFloats.buffer);
         if (signature !== this.materialSignature || !this.materialBuffer) {
+            this.materialSignature = "";
+            this.resources.materialImages.clear();
             this.resources.hasAntiTile = false;
             const programs = rayPrograms(materials);
             if (programs.defines.length || this.rayDefines.length) {
@@ -1380,8 +1382,13 @@ export class Renderer {
             this.sceneChanges++;
             this.layoutChanges++;
             this.materialBuffer = growBuffer(this.materialBuffer, materialFloats.byteLength, "nova materials", MATERIAL_FLOATS * 4);
+            this.materialBuffer.sampledTextures = [...this.resources.materialImages];
             this.materialBuffer.write(materialFloats);
             this.materialSignature = signature;
+        }
+
+        for (const image of this.materialBuffer.sampledTextures) {
+            if (image.disposed) throw new NovaError("NV-HANDLE-0001", `Disposed material image '${image.name}'; replace the map and set material.needsUpdate`);
         }
 
         // Instances.
@@ -1806,6 +1813,8 @@ export class Renderer {
         const capacity = FRAME_DATA_FLOATS + lights.length + env.length + 4;
         let changed = this.pathState.length !== capacity;
         if (changed) this.pathState = new Uint32Array(capacity);
+        // A borrowed image may be written by a project pass without changing its descriptor or material version.
+        changed ||= this.resources.materialImages.size > 0;
         const previous = this.pathState;
         let cursor = 0;
         const compare = (word: number): void => {

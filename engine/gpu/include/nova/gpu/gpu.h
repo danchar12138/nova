@@ -62,6 +62,7 @@ struct TextureDesc {
     std::string format = "rgba8unorm";
     uint32_t usage = TextureUsage::Sampled;  // TextureUsage bits
     std::string name;
+    bool srgbView = false;  // additional hardware sRGB-decoding SRV on sampled rgba8unorm, including UAV sources
 };
 
 // @struct
@@ -141,6 +142,7 @@ struct ResourceInfo {
     uint64_t id = 0;     // opaque object id; stale ids are rejected
     uint32_t srvIndex = kInvalidIndex;  // heap index for ResourceDescriptorHeap
     uint32_t uavIndex = kInvalidIndex;
+    uint32_t srgbIndex = kInvalidIndex;  // additional sRGB view, only for TextureDesc.srgbView
 };
 
 // @struct

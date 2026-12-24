@@ -206,7 +206,8 @@ export class UI {
         });
     }
 
-    /** The finished UI image (rgba8, sRGB encoded, straight alpha): what `renderer.ui` shows. */
+    /** Straight-alpha sRGB bytes for renderer.ui. For a scene material use Texture.fromGpu(ui.texture, "srgb");
+     * replace the map after resizing. Standalone layers always expose the additional sRGB view. */
     get texture(): GpuTexture { return this.layer; }
 
     /** Total number of texels of the glyph atlases and images the UI holds (grows with the scale: glyphs are re-rasterized). */
@@ -249,7 +250,7 @@ export class UI {
     private createLayers(width: number, height: number): [GpuTexture, GpuTexture] {
         const premult = this.intermediate(width, height, this.linearLight);
         try {
-            const layer = createTexture({ width, height, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "ui layer" });
+            const layer = createTexture({ width, height, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, srgbView: true, name: "ui layer" });
             return [premult, layer];
         } catch (error) {
             premult.dispose();

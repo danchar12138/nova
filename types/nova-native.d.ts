@@ -24,6 +24,8 @@ export interface TextureDesc {
   /** TextureUsage bits */
   usage?: number;
   name?: string;
+  /** additional hardware sRGB-decoding SRV on sampled rgba8unorm, including UAV sources */
+  srgbView?: boolean;
 }
 
 export interface SamplerDesc {
@@ -126,6 +128,8 @@ export interface ResourceInfo {
   /** heap index for ResourceDescriptorHeap */
   srvIndex?: number;
   uavIndex?: number;
+  /** additional sRGB view, only for TextureDesc.srgbView */
+  srgbIndex?: number;
 }
 
 export interface PipelineInfo {

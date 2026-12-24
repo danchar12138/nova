@@ -1,4 +1,5 @@
-import { beginInputFrame, Color, Mesh, MeshPhysicalMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, TextureUsage, UI, createTexture } from "nova";
+import { linearSceneRgb } from "./linear-scene-rgb";
+import { Texture, DataTexture, beginInputFrame, Color, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, TextureUsage, UI, createTexture } from "nova";
 import { expect, it, nextFrame } from "nova/test";
 
 it("borrowed UI > releases owned HUD-less targets but not a project layer during fog and refraction teardown", async () => {
@@ -292,4 +293,64 @@ it("UI > standalone and attached surfaces isolate same-id documents, events, pix
             expect(await pixel(replacement, 3)).toBe("0,0,0,0");
         } finally { replacement.dispose(); }
     } finally { screen.dispose(); panel.dispose(); renderer.dispose(); }
+});
+
+it("UI > incompatible sampled images fail at the source", () => {
+    const storage = createTexture({ width: 4, height: 4, usage: TextureUsage.Storage });
+    const array = createTexture({ width: 4, height: 4, arrayLayers: 2, usage: TextureUsage.Sampled });
+    try {
+        expect(() => Texture.fromGpu(storage)).toThrow("NV-ASSET-0001");
+        expect(() => Texture.fromGpu(array)).toThrow("NV-ASSET-0001");
+        expect(() => createTexture({ width: 4, height: 4, format: "rgba16float", srgbView: true, usage: TextureUsage.Sampled })).toThrow("NV-GPU-0007");
+    } finally { storage.dispose(); array.dispose(); }
+});
+
+it("UI > same-frame GPU surface and CPU sRGB reference agree in perspective across updates and resize", async () => {
+    const renderer = new Renderer({ width: 64, height: 64, present: false, upscaler: "off" });
+    renderer.autoExposure = false; renderer.antialiasing = "none";
+    renderer.rayTracedReflections = renderer.rayTracedShadows = renderer.gi.enabled = renderer.ssr.enabled = false;
+    const panel = new UI({width: 16, height: 16});
+    const doc = panel.load(`<rml><head><style>div{display:block;width:24px;height:24px;background-color:#804020;}</style></head><body><div id="t"></div></body></rml>`);
+    const material = new MeshBasicMaterial({color: 0xffffff});
+    const scene = new Scene(), camera = new PerspectiveCamera(45, 1, 0.01, 20);
+    camera.position.z = 2;
+    scene.add(new Mesh(new PlaneGeometry(1, 1), material));
+    const bind = (map: Texture) => { material.map = map; material.needsUpdate = true; };
+    const draw = () => { renderer.render(scene, camera); return linearSceneRgb(renderer); };
+    const mid = (32 * 64 + 32) * 3;
+    let released = false;
+    try {
+        const reference = new DataTexture(new Uint8Array([128,64,32,255]), 1, 1);
+        reference.colorSpace = "srgb";
+        bind(reference);
+        const baseline = await draw();
+        expect(Math.abs(baseline[mid]! - 0.216)).toBeLessThan(0.003);
+        const view = Texture.fromGpu(panel.texture, "srgb");
+        expect(view.clone().gpuSource).toBe(panel.texture);
+        bind(view); panel.frame(0);
+        const actual = await draw();
+        expect(Math.max(...actual.map((v,i) => Math.abs(v - baseline[i]!)))).toBeLessThan(0.001);
+        doc.element("t").style("background-color", "#208040"); panel.frame(0);
+        const changed = await draw();
+        expect(Math.abs(changed[mid + 1]! - baseline[mid]!)).toBeLessThan(0.001);
+        expect(changed[mid]!).toBeLessThan(0.02);
+        panel.resize(24, 24); panel.frame(0);
+        expect(() => renderer.render(scene, camera)).toThrow("NV-HANDLE-0001");
+        bind(Texture.fromGpu(panel.texture, "linear"));
+        const raw = await draw();
+        expect(Math.abs(raw[mid + 1]! - 128 / 255)).toBeLessThan(0.002);
+        const image = createTexture({width: 1, height: 1, usage: TextureUsage.Sampled | TextureUsage.CopyDst});
+        try {
+            expect(() => Texture.fromGpu(image, "srgb")).toThrow("NV-ASSET-0001");
+            bind(Texture.fromGpu(image));
+            image.write(new Uint8Array([255, 0, 0, 255]));
+            expect((await draw())[mid]).toBe(1);
+            image.write(new Uint8Array([0, 0, 255, 255]));
+            expect((await draw())[mid + 2]).toBe(1);
+            renderer.dispose(); released = true;
+            expect(image.disposed).toBe(false);
+        } finally { image.dispose(); }
+        expect(panel.texture.disposed).toBe(false);
+        panel.frame(0);
+    } finally { if (!released) renderer.dispose(); panel.dispose(); }
 });

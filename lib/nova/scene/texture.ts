@@ -1,3 +1,4 @@
+import type { GpuTexture } from "../gpu";
 import { NovaError } from "../errors";
 // CPU-side texture descriptions. The Renderer creates the GPU texture (with mips) the first time a texture is used and
 // re-uploads it when `needsUpdate` is set.
@@ -21,6 +22,43 @@ export type TextureFormat = "rgba8" | "rgba16f" | "rgba32f" | "r8" | "bc7" | "bc
 
 /** A 2D image with sampling settings. Create one from raw data, or load one with `TextureLoader` / `GLTFLoader`. */
 export class Texture {
+    private borrowed: GpuTexture | null = null;
+    /** Borrow a live, sampled 2D image for scene material maps. No CPU copy, generated mips or ownership transfer.
+     * The default uses the GPU format. For sRGB data in rgba8unorm create the image with srgbView:true and select "srgb".
+     * Borrowed maps are treated as dynamic: they reset static path accumulation every frame. Use CPU data for static maps.
+     * Draw the producer first. Rebind a replacement with material.needsUpdate=true; in-place updates need no rebind.
+     * @example
+     * material.map = Texture.fromGpu(panel.texture, "srgb");
+     * material.needsUpdate = true;
+     */
+    static fromGpu(image: GpuTexture, colorSpace?: ColorSpace): Texture {
+        const formats: Record<string, TextureFormat> = { rgba8unorm: "rgba8", rgba8srgb: "rgba8", rgba16float: "rgba16f",
+            rgba32float: "rgba32f", r8unorm: "r8", bc7unorm: "bc7", bc7srgb: "bc7", bc5unorm: "bc5", bc4unorm: "bc4" };
+        const format = formats[image.format];
+        if (!format || image.depth !== 1 || image.arrayLayers !== 1 || image.srvIndex === 0xffffffff)
+            throw new NovaError("NV-ASSET-0001", `Texture.fromGpu requires a sampled 2D material image; got ${image.format} '${image.name}'`);
+        const t = new Texture(null, image.width, image.height, format);
+        t.borrowed = image;
+        t.colorSpace = colorSpace ?? (image.format.endsWith("srgb") ? "srgb" : "linear");
+        t.generateMipmaps = false;
+        t.mipLevels = image.mipLevels;
+        t.name = image.name;
+        t.sampledIndex(image);
+        return t;
+    }
+    /** Live project image or null for CPU textures. */
+    get gpuSource(): GpuTexture | null { return this.borrowed; }
+    /** @internal Select the actual sampled descriptor for a material. */
+    sampledIndex(image: GpuTexture): number {
+        if (!this.borrowed) return image.srvIndex;
+        if (image.disposed) throw new NovaError("NV-HANDLE-0001", `Disposed material image '${image.name}'; replace the map and set material.needsUpdate`);
+        if (this.data || this.generateMipmaps || this.mipLevels !== image.mipLevels || this.width !== image.width || this.height !== image.height)
+            throw new NovaError("NV-ASSET-0001", `Borrowed '${image.name}' takes its data, dimensions and mip chain from the GPU image`);
+        if (this.colorSpace === "srgb" && image.srgbIndex !== null) return image.srgbIndex;
+        if (this.colorSpace !== (image.format.endsWith("srgb") ? "srgb" : "linear"))
+            throw new NovaError("NV-ASSET-0001", `No ${this.colorSpace} view of ${image.format} '${image.name}'; use srgbView:true for sRGB on rgba8unorm`);
+        return image.srvIndex;
+    }
     readonly isTexture = true;
     readonly id = nextTextureId++;
     name = "";
@@ -94,6 +132,7 @@ export class Texture {
     }
     clone(): Texture {
         const t = new Texture(this.data, this.width, this.height, this.format);
+        t.borrowed = this.borrowed;
         t.name = this.name; t.mipLevels = this.mipLevels; t.colorSpace = this.colorSpace;
         t.wrapS = this.wrapS; t.wrapT = this.wrapT; t.magFilter = this.magFilter; t.minFilter = this.minFilter; t.mipFilter = this.mipFilter;
         t.generatedContent = this.generatedContent;

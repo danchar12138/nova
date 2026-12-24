@@ -47,7 +47,7 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::TextureDesc& out, const std::st
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
     v8::Local<v8::Object> obj = v.As<v8::Object>();
-    static const char* const known[] = {"width", "height", "depth", "arrayLayers", "mipLevels", "format", "usage", "name"};
+    static const char* const known[] = {"width", "height", "depth", "arrayLayers", "mipLevels", "format", "usage", "name", "srgbView"};
     if (!checkKnownFields(c, obj, known, what)) return false;
     v8::Local<v8::Value> f;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "width")).ToLocal(&f)) return false;
@@ -66,6 +66,8 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::TextureDesc& out, const std::st
     if (!f->IsUndefined() && !fromJs(c, f, out.usage, what + ".usage")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "name")).ToLocal(&f)) return false;
     if (!f->IsUndefined() && !fromJs(c, f, out.name, what + ".name")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "srgbView")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.srgbView, what + ".srgbView")) return false;
     return true;
 }
 
@@ -79,6 +81,7 @@ v8::Local<v8::Value> toJs(Ctx& c, const gpu::TextureDesc& v) {
     setField(c, obj, "format", toJs(c, v.format));
     setField(c, obj, "usage", toJs(c, v.usage));
     setField(c, obj, "name", toJs(c, v.name));
+    setField(c, obj, "srgbView", toJs(c, v.srgbView));
     return obj;
 }
 
@@ -302,7 +305,7 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::ResourceInfo& out, const std::s
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
     v8::Local<v8::Object> obj = v.As<v8::Object>();
-    static const char* const known[] = {"id", "srvIndex", "uavIndex"};
+    static const char* const known[] = {"id", "srvIndex", "uavIndex", "srgbIndex"};
     if (!checkKnownFields(c, obj, known, what)) return false;
     v8::Local<v8::Value> f;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "id")).ToLocal(&f)) return false;
@@ -311,6 +314,8 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, gpu::ResourceInfo& out, const std::s
     if (!f->IsUndefined() && !fromJs(c, f, out.srvIndex, what + ".srvIndex")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "uavIndex")).ToLocal(&f)) return false;
     if (!f->IsUndefined() && !fromJs(c, f, out.uavIndex, what + ".uavIndex")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "srgbIndex")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.srgbIndex, what + ".srgbIndex")) return false;
     return true;
 }
 
@@ -319,6 +324,7 @@ v8::Local<v8::Value> toJs(Ctx& c, const gpu::ResourceInfo& v) {
     setField(c, obj, "id", toJs(c, v.id));
     setField(c, obj, "srvIndex", toJs(c, v.srvIndex));
     setField(c, obj, "uavIndex", toJs(c, v.uavIndex));
+    setField(c, obj, "srgbIndex", toJs(c, v.srgbIndex));
     return obj;
 }
 

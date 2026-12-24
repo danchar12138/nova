@@ -151,6 +151,9 @@ export interface BufferDesc {
  * counts.write(new Uint32Array(256));
  */
 export class GpuBuffer extends GpuObject {
+    /** Additional textures read through indices in this buffer. Borrowed; replace the list when rewriting the table.
+     * Binding this buffer as an SRV records those dependencies for barriers and frame tracing. */
+    sampledTextures: readonly GpuTexture[] = [];
     readonly size: number;
     readonly usage: number;
     /** Heap index of the read-only view. */
@@ -197,6 +200,8 @@ export interface TextureDesc {
     mipLevels?: number;
     /** For example "rgba8unorm", "rgba16float", "r32float", "d32float". */
     format?: string;
+    /** Also create an sRGB-decoding view of a sampled rgba8unorm texture (one extra descriptor, no copy). */
+    srgbView?: boolean;
     /** TextureUsage bits; defaults to Sampled. */
     usage?: number;
     name?: string;
@@ -211,6 +216,9 @@ export class GpuTexture extends GpuObject {
     readonly width: number;
     readonly height: number;
     readonly format: string;
+    readonly mipLevels: number;
+    /** Additional sRGB-decoding sampled view, null unless requested via srgbView. */
+    readonly srgbIndex: number | null;
     /** Heap index of the sampled view. */
     readonly srvIndex: number;
     /** Heap index of the storage view (only when created with TextureUsage.Storage). */
@@ -224,6 +232,8 @@ export class GpuTexture extends GpuObject {
         this.depth = desc.depth ?? 1;
         this.arrayLayers = desc.arrayLayers ?? 1;
         this.format = desc.format ?? "rgba8unorm";
+        this.mipLevels = desc.mipLevels ?? 1;
+        this.srgbIndex = desc.srgbView ? info.srgbIndex! : null;
         this.srvIndex = info.srvIndex!;
         this.uavIndex = info.uavIndex!;
     }
@@ -440,6 +450,11 @@ function packHandle(view: DataView, offset: number, value: unknown, path: string
             throw new NovaError("NV-GPU-0007", `parameter '${path}': '${value.name}' has no read-only view`);
         }
         ctx.reads.add(value.id);
+        if (value instanceof GpuBuffer) for (const texture of value.sampledTextures) {
+            texture["alive"](`sample through ${path}`);
+            if (texture.srvIndex === 0xffffffff) throw new NovaError("NV-GPU-0007", `texture '${texture.name}' in '${path}' requires Sampled usage`);
+            ctx.reads.add(texture.id);
+        }
     }
     view.setUint32(offset, index, true);
     view.setUint32(offset + 4, 0, true);
@@ -540,6 +555,8 @@ function packParams(layout: LayoutNode, values: ParamValues | undefined): Packed
     const buffer = new ArrayBuffer(size);
     const ctx: PackContext = { reads: new Set(), writes: new Set() };
     if (values !== undefined) packNode(new DataView(buffer), 0, layout, values, "", ctx);
+    for (const id of ctx.writes) if (ctx.reads.has(id))
+        throw new NovaError("NV-GPU-0007", `Resource ${id} is both sampled and writable in one pass; use separate images or a single storage view`);
     return { bytes: new Uint8Array(buffer), reads: [...ctx.reads], writes: [...ctx.writes] };
 }
 
@@ -842,7 +859,10 @@ export class GraphicsPipeline extends GpuObject {
     draw(params: ParamValues | undefined, options: DrawOptions): void {
         this.alive("draw");
         const packed = packParams(this.tracked.current(), params);
-        for (const target of options.targets) target["alive"]("draw target");
+        for (const target of options.targets) {
+            target["alive"]("draw target");
+            if (packed.reads.includes(target.id)) throw new NovaError("NV-GPU-0007", `Cannot sample draw target '${target.name}' in the same pass`);
+        }
         options.depth?.["alive"]("draw depth target");
         const groups = options.groups ?? [1, 1, 1];
         native.gpuDraw(

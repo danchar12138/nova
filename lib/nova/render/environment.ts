@@ -3,6 +3,7 @@
 import {
     BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createSampler, createTexture,
 } from "../gpu";
+import { NovaError } from "../errors";
 import { Texture } from "../scene/texture";
 
 /**
@@ -107,6 +108,7 @@ export class EnvironmentCache {
 
     /** The GPU resources for `texture` (created on first use, rebuilt when `texture.version` changes). Call `build` before shading. */
     acquire(texture: Texture): EnvironmentGpu | null {
+        if (texture.gpuSource) throw new NovaError("NV-RENDER-0001", "Environment prefilter needs CPU data; Texture.fromGpu is for material maps");
         if (!texture.data) return null;
         let e = this.entries.get(texture.id);
         if (e && e.version === texture.version) return e;

@@ -1,3 +1,4 @@
+import { NovaError } from "../errors";
 // Clustered decals: every frame the CPU bins the decal boxes into 16x16 pixel screen tiles and uploads the decals and
 // the per-tile lists in one raw buffer; the resolve pass (nova/decals.slang) reads the list of its tile and projects each decal onto
 // the surface it shades. Layout (bytes): header 16 | decals count*128 | tiles tilesX*tilesY*8 (offset, count) | indices (uint).
@@ -48,6 +49,7 @@ export class DecalSystem {
             const o = i * (DECAL_BYTES / 4);
             for (let r = 0; r < 3; r++) f.set([inv[r]!, inv[4 + r]!, inv[8 + r]!, inv[12 + r]!], o + r * 4);
             f.set([d.color.r, d.color.g, d.color.b, d.opacity], o + 12);
+            if (d.map?.gpuSource || d.normalMap?.gpuSource) throw new NovaError("NV-RENDER-0001", "Borrowed images require a material map; decals do not track GPU producers");
             const albedo = d.map ? resources.getTexture(d.map) : null;
             const normal = d.normalMap ? resources.getTexture(d.normalMap) : null;
             u[o + 16] = albedo ? albedo.srvIndex : NONE;
