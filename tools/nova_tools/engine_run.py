@@ -26,6 +26,11 @@ def last_json(text):
     return None
 
 
+def default_seed(args):
+    """Never mask the input file's seed (or the runtime's unseeded-replay default)."""
+    return [] if any(a.startswith(("input=", "seed=")) for a in args) else ["seed=1"]
+
+
 def run_engine(project, args, root=REPO, config="dev", timeout=300):
     """Runs `nova run` to completion. Returns (exit code, summary dict or None, stderr text)."""
     try:

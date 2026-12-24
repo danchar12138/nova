@@ -30,7 +30,7 @@ from pathlib import Path
 from . import exe_resources
 from .assessment import run_coverage, technical_assessment
 from .common import LOCAL_TOOLS, EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
-from .engine_run import flip_compare, last_json
+from .engine_run import default_seed, flip_compare, last_json
 from .pak_writer import write_pak
 from .project_inputs import file_digest
 
@@ -227,7 +227,7 @@ def record_runs(project, spec, stage, frames):
     for extra in sets:
         n = frames if frames else int(spec.get("package", {}).get("frames", 90))
         started = time.time()
-        rc, result, out, err = run_exe(exe, ["run", str(project), f"frames={n}", "hot=0", "seed=1", f"run-dir={rec}", *extra], env=env)
+        rc, result, out, err = run_exe(exe, ["run", str(project), f"frames={n}", "hot=0", *default_seed(extra), f"run-dir={rec}", *extra], env=env)
         if rc != 0:
             raise RuntimeError(f"recording run {' '.join(extra) or '(default)'} failed (exit {rc}): {(err or out)[-1500:]}")
         row = {"args": extra, "seconds": round(time.time() - started, 1)}
@@ -587,7 +587,8 @@ def verify(report, spec, probes=()):
             row = {"ok": False, "message": str(exc), "evidence_dir": str(folder), "assessment": technical_assessment()}
             write_report(folder / "report.json", row)
             return row
-    results = run(["seed=1", f"autoshot={frame}", *golden.get("args", [])], "smoke")
+    smoke_args = golden.get("args", [])
+    results = run([*default_seed(smoke_args), f"autoshot={frame}", *smoke_args], "smoke")
     reference = Path(report["project"]) / "golden" / "default.png"
     if results.get("screenshot") and reference.exists():
         try:

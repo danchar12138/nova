@@ -14,7 +14,8 @@ namespace nova::app {
 namespace {
 
 const char* kValidKeys =
-    "autoshot, frames, shots, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, quality, "
+    "autoshot, frames, shots, shots-dir, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, "
+    "quality, "
     "framegen, reflex, inject, clear, inspect, hot, engine-cache, fps, ctl, speed, seed, deterministic, input, "
     "record-input, "
     "run-dir, state-log, sim, mode, spp, spf, view, denoiser, debug, gi, tonemap, paper-white, peak-nits";
@@ -388,6 +389,10 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             options.stateLogFile = std::filesystem::absolute(value);
         } else if (key == "record-input") {
             options.recordInputFile = value;
+        } else if (key == "shots-dir") {
+            if (value.empty())
+                return usage("shots-dir requires a directory for shots=start:end:every");
+            options.shotsDir = (options.project / value).lexically_normal();
         } else if (key == "shots") {
             // start:end:every, all simulation frames
             uint64_t a = 0, b = 0, c = 0;
@@ -416,6 +421,8 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
     for (std::filesystem::path* f : {&options.inputFile, &options.recordInputFile}) {
         if (!f->empty() && f->is_relative()) *f = std::filesystem::absolute(options.project / *f, ec).lexically_normal();
     }
+    if (!options.shotsDir.empty() && !options.hasShots)
+        return usage("shots-dir requires shots=start:end:every");
     if (options.autoshot != 0 && options.frames != 0 && options.frames < options.autoshot) {
         return usage("frames must be >= autoshot");
     }

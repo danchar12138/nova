@@ -46,17 +46,18 @@ def verify(output):
             (project / "nova.json").write_text(json.dumps(spec), encoding="utf8")
             (project / "src/main.ts").write_text('\n'.join([
                 'import { GLTFLoader, Color, input, onFrame, PerspectiveCamera, Renderer, Scene } from "nova";',
+                'import { native } from "nova-native";',
                 'new GLTFLoader().load("inputs/triangle.gltf");',
                 'const renderer = new Renderer({ width: 64, height: 64, upscaler: "off" });',
                 'renderer.mode = "raster"; renderer.antialiasing = "none"; renderer.autoExposure = false;',
                 'renderer.gi.enabled = renderer.ao.enabled = false;',
                 'const scene = new Scene(), camera = new PerspectiveCamera();',
                 'const probe = { activated: false }; (globalThis as any).releaseProbe = probe;',
-                'onFrame(() => { probe.activated = input.isDown("w");',
+                'onFrame(() => { probe.activated = input.isDown("w") && (native as any).config.seed === 73;',
                 'scene.background = new Color(probe.activated ? 0xff0000 : 0x0000ff); renderer.render(scene, camera); });',
                 '']), encoding="utf8", newline="\n")
             (project / "tests").mkdir()
-            plan = {"version": 1, "events": [{"frame": 1, "type": "key", "key": "w", "down": True}],
+            plan = {"version": 1, "seed": 73, "events": [{"frame": 1, "type": "key", "key": "w", "down": True}],
                     "checks": [{"frame": 4, "eval": "releaseProbe.activated", "equals": True}]}
             (project / "tests/press.json").write_text(json.dumps(plan), encoding="utf8")
             out = project / "dist/ReleaseProbe"

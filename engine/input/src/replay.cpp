@@ -174,6 +174,8 @@ Result<Replay> parseReplay(const std::string& text, const std::string& name) {
     Replay replay;
     try {
         if (doc.contains("seed")) {
+            if (!doc["seed"].is_number_unsigned())
+                return makeError(err::CTL_2, "'seed' must be a non-negative integer");
             replay.hasSeed = true;
             replay.seed = doc["seed"].get<uint64_t>();
         }

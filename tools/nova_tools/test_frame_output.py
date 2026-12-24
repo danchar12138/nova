@@ -253,6 +253,11 @@ onFrame(() => {
                 self.assertEqual(stats['rejected_blit_frames'], 0)
                 return stats, Path(result['dir']), err.getvalue()
 
+            shots = project / '.nova/shots'
+            shots.mkdir(parents=True)
+            before = {'contact-user.png': b'private', 'contact.png': b'previous', 'contact-0001.png': b'old'}
+            for name, data in before.items():
+                (shots / name).write_bytes(data)
             missed, _, warning = run('probe=1:5:2')
             self.assertIn('no project SDR blit', warning)
             self.assertEqual(missed['no_blit_frames'], 3)
@@ -268,7 +273,10 @@ onFrame(() => {
             for number, green in ((2, 0), (4, 255)):
                 with Image.open(folder / f'frame-{number:04d}.png') as image:
                     self.assertEqual(image.convert('RGB').getpixel((32, 32)), (0, green, 0))
-            full, folder, _ = run()
+            self.assertEqual(sorted(x.name for x in folder.glob('hdr-*')), ['hdr-0002.pq.png', 'hdr-0004.pq.png'])
+            full, folder, _ = run('hdr=pq')
+            self.assertEqual({f.name: f.read_bytes() for f in shots.iterdir()}, before)
+            self.assertEqual(len(list(folder.glob('hdr-*.pq.png'))), 5)
             self.assertEqual(full['frames'], 5)
             self.assertEqual(full['sdr_blit_frames'], 2)
             self.assertEqual(full['no_blit_frames'], 3)

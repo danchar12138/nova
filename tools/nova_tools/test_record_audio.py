@@ -16,6 +16,12 @@ import wave
 from . import cmd_record as record, record_audio as audio
 
 
+def capture_dir(project, args):
+    shots = project / next(a.partition('=')[2] for a in args if a.startswith('shots-dir='))
+    shots.mkdir(parents=True)
+    return shots
+
+
 class RecordAudio(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory(prefix='回放-')
@@ -28,13 +34,12 @@ class RecordAudio(unittest.TestCase):
         exe.touch()
         (self.root / 'src').mkdir()
         (self.root / 'src/main.ts').touch()
-        shots = self.root / '.nova/shots'
-        shots.mkdir(parents=True)
         old = self.root / '.nova/record/video.mp4'
-        old.parent.mkdir()
+        old.parent.mkdir(parents=True)
         old.write_bytes(b'previous')
         for usage in ({}, dict(initializations=1, offline_sample_frames=0), dict(initializations=0, offline_sample_frames=800)):
             def run(project, args):
+                shots = capture_dir(project, args)
                 (shots / 'contact-0001.png').write_bytes(b'frame')
                 return 0, dict(sim_frames=1, audio_usage=usage), ''
             with patch.object(record, 'exe_path', return_value=exe), patch.object(record, 'run_engine', side_effect=run) as engine,                     patch.object(record, 'encode_mp4') as encoder, redirect_stdout(StringIO()) as out:
@@ -66,8 +71,7 @@ class RecordAudio(unittest.TestCase):
             (old / name).write_bytes(b'previous')
 
         def run(project, args):
-            shots = project / '.nova/shots'
-            shots.mkdir(exist_ok=True)
+            shots = capture_dir(project, args)
             (shots / 'contact-0001.png').write_bytes(b'new frame')
             return 0, dict(sim_frames=1), ''
 
@@ -94,7 +98,7 @@ class RecordAudio(unittest.TestCase):
             self.assertEqual((old / 'video.mp4').read_bytes(), b'new video')
             self.assertEqual((old / 'frame-0001.png').read_bytes(), b'new frame')
             self.assertEqual((old / 'notes.bin').read_bytes(), b'previous')
-            self.assertEqual({p.name for p in old.iterdir()}, {'video.mp4', 'frame-0001.png', 'notes.bin'})
+            self.assertEqual({p.name for p in old.iterdir()}, {'video.mp4', 'frame-0001.png', 'notes.bin', 'capture.json'})
 
     def test_publish_error_rolls_back_managed_files(self):
         old = self.root / 'record'
@@ -126,8 +130,7 @@ class RecordAudio(unittest.TestCase):
         def source(project, args):
             entry = next(a[6:] for a in args if a.startswith('entry='))
             (project / entry).with_name('2.f32').write_bytes(bytes(audio.BLOCK.size * 2))
-            shots = project / '.nova/shots'
-            shots.mkdir()
+            shots = capture_dir(project, args)
             for index in (1, 2):
                 (shots / f'contact-{index:04d}.png').write_bytes(bytes([index]))
             return 0, dict(sim_frames=2, replay=dict(complete=True)), ''
@@ -171,6 +174,9 @@ class RecordAudio(unittest.TestCase):
                 rc, result = invoke(args)
                 self.assertEqual(rc, 0, result)
                 self.assertEqual(result['scope'], 'encode-only')
+                report = json.loads(Path(result['manifest']).read_bytes())
+                self.assertEqual(report['retry']['scope'], 'encode-only')
+                self.assertEqual(report['result'], 'encode-error')
                 self.assertEqual(Path(result['video']), failed / 'video.mp4')
                 self.assertEqual(Path(result['video']).read_bytes(), b'encoded')
                 self.assertNotEqual(invoke(args)[0], 0)
@@ -192,8 +198,7 @@ class RecordAudio(unittest.TestCase):
             # Signal in only the last stereo sample, after a full silent second.
             (project / entry).with_name('60.f32').write_bytes(bytes(audio.BLOCK.size * 60))
             (project / entry).with_name('61.f32').write_bytes(audio.BLOCK.pack(*([0.0] * 1599 + [-0.5])))
-            shots = project / '.nova/shots'
-            shots.mkdir(parents=True)
+            shots = capture_dir(project, args)
             for i in range(1, 62):
                 (shots / f'contact-{i:04d}.png').write_bytes(b'image')
             return 0, dict(sim_frames=61, replay=dict(complete=True)), ''
@@ -392,8 +397,7 @@ class RecordAudio(unittest.TestCase):
 
     def test_failed_and_incomplete_replays_keep_images(self):
         def run(project, args):
-            shots = project / '.nova' / 'shots'
-            shots.mkdir(exist_ok=True)
+            shots = capture_dir(project, args)
             (shots / 'contact-0001.png').write_bytes(b'frame')
             return rc, dict(result=result, sim_frames=1, replay=dict(complete=complete)), ''
         for rc, result, complete, expected in ((2, 'replay-failed', True, 'replay-failed'),
@@ -417,8 +421,7 @@ class RecordAudio(unittest.TestCase):
             self.assertIn('shots=2:5:2', args)
             entry = next(a[6:] for a in args if a.startswith('entry='))
             (project / entry).with_name('6.f32').write_bytes(bytes(audio.BLOCK.size * 6))
-            shots = project / '.nova/shots'
-            shots.mkdir(parents=True)
+            shots = capture_dir(project, args)
             (shots / 'contact-0001.png').write_bytes(b'F2')
             (shots / 'contact-0002.png').write_bytes(b'F4')
             return 0, dict(sim_frames=6, replay=dict(complete=True)), ''
@@ -442,8 +445,7 @@ class RecordAudio(unittest.TestCase):
 
     def test_probe_rejects_short_run_or_missing_ordinal_even_if_count_matches(self):
         def run(project, args):
-            shots = project / '.nova/shots'
-            shots.mkdir(exist_ok=True)
+            shots = capture_dir(project, args)
             (shots / 'contact-0001.png').touch()
             (shots / f'contact-{last:04d}.png').touch()
             return 0, dict(sim_frames=steps), ''
@@ -462,8 +464,7 @@ class RecordAudio(unittest.TestCase):
         def run(project, args):
             entry = next(a[6:] for a in args if a.startswith('entry='))
             (project / entry).with_name('2.f32').write_bytes(bytes(audio.BLOCK.size * 2))
-            shots = project / '.nova' / 'shots'
-            shots.mkdir(parents=True)
+            shots = capture_dir(project, args)
             (shots / 'contact-0001.png').write_bytes(b'frame')
             (shots / 'contact-0002.png').write_bytes(b'frame')
             return 0, dict(sim_frames=2, replay=dict(complete=True, results=[]),
@@ -539,7 +540,10 @@ class RecordAudio(unittest.TestCase):
         (self.root / 'nova.json').write_text(json.dumps(dict(name='capture', entry='src/main.ts', window=dict(width=64, height=64))))
         entry = self.root / 'src/main.ts'
         entry.parent.mkdir()
-        entry.write_text('import { AudioSystem, onFrameEnd, time } from "nova"; onFrameEnd(() => {'
+        entry.write_text('import { AudioSystem, onFrameEnd, time, createTexture, TextureUsage, present, input } from "nova"; '
+                         'import { native } from "nova-native"; globalThis.activeSeed=native.config.seed;'
+                         'const t=createTexture({width:64,height:64,format:"rgba8unorm",usage:TextureUsage.Storage|TextureUsage.Sampled});'
+                         'onFrameEnd(() => {globalThis.held=input.isDown("w");t.clear([0,globalThis.held?1:0,0,1]);present(t);'
                          'if (time.frame === 31) {const a=new AudioSystem({device:false});a.play(a.createTone(440,1));}});')
         args = [str(self.root), 'frames=60', 'seed=42']
 
@@ -554,7 +558,27 @@ class RecordAudio(unittest.TestCase):
         self.assertEqual(probe['audio_recording_args'], ['record', *args, 'audio=1'])
         self.assertEqual(probe['mix_signal'], 'not-requested')
         self.assertNotIn('audio_recording_args', invoke('probe=1:60:30', 'audio=0'))
-        active = invoke('audio=auto')
+        plan = self.root / 'events.json'
+        source = dict(seed=73, events=[dict(frame=31, type='key', key='w', down=True)],
+                      checks=[dict(frame=2, eval='activeSeed', equals=73), dict(frame=30, eval='held', equals=False),
+                              dict(frame=31, eval='held', equals=True)])
+        plan.write_text(json.dumps(source))
+        args.pop()  # no explicit seed: record must not override the replay
+        active = invoke('audio=auto', 'input=events.json')
+        self.assertEqual(active['input']['startup_seed'], dict(source='replay', value=73))
+        self.assertEqual(active['input']['replay'], dict(queued=1, frame_ack=1))
+        self.assertEqual(active['replay']['checks'], 3)
+        manifest = Path(active['manifest'])
+        saved = manifest.read_bytes()
+        self.assertEqual(json.loads(saved)['evidence']['replay'], active['replay'])
+        plan.write_text('{}')
+        self.assertEqual(json.loads(Path(active['input_snapshot']).read_bytes()), source)
+        decoded = subprocess.run([str(record.exe_path().with_name('nova_mp4.exe')), '--verify', 'video.mp4', '--markers'],
+                                 cwd=active['dir'], check=True, capture_output=True, timeout=60)
+        markers = json.loads(decoded.stdout)
+        self.assertEqual([v > 128 for v in markers['video_green8']], [False] * 30 + [True] * 30)
+        onset = next(t for t, left, right in markers['pcm_windows'] if max(left, right) > 256)
+        self.assertLessEqual(abs(onset - markers['video_pts_100ns'][30]), 500000)
         self.assertEqual(active['mix_signal'], 'nonzero')
         self.assertEqual(active['audio']['silent_frames'], 30)
         self.assertEqual(active['audio']['samples_per_channel'], 48000)
@@ -564,11 +588,13 @@ class RecordAudio(unittest.TestCase):
         self.assertEqual(active['media']['decoded_signal'], 'nonzero')
         entry.write_text('import { AudioSystem } from "nova"; new AudioSystem({device:false});')
         quiet = invoke('audio=auto', 'probe=1:60:30')
+        self.assertEqual(manifest.read_bytes(), saved)
         self.assertEqual(quiet['mix_signal'], 'silent')
         self.assertIsNone(quiet['media']['video_has_audio'])
         self.assertTrue(Path(quiet['audio']['wav']).is_file())
         entry.write_text('export {};')
         absent = invoke('audio=auto')
+        self.assertFalse(Path(active['input_snapshot']).exists())
         self.assertEqual(absent['mix_signal'], 'no-mixer')
         self.assertEqual(absent['script']['entry_source'], 'offline-mix-wrapper')
         self.assertFalse(absent['media']['video_has_audio'])

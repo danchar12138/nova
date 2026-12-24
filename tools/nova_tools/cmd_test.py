@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 from .common import LOCAL_TOOLS, ALL_CONFIGS as CONFIGS, EXIT_ENV, EXIT_USAGE, REPO, log, summary
-from .engine_run import EngineStartError, RunningEngine, exe_path, flip_compare, flip_path, run_engine, wait_for
+from .engine_run import default_seed, EngineStartError, RunningEngine, exe_path, flip_compare, flip_path, run_engine, wait_for
 
 EXIT_FAILED = 2
 LIB_TESTS = "tests/projects/lib-tests"
@@ -199,7 +199,7 @@ def run_golden(project, root=REPO, config="dev", update=False, variant=None):
         args += extra.get("args", [])
         limit = float(extra.get("flip_max", limit))
     reference = project / "golden" / f"{variant or 'default'}.png"
-    rc, result, err = run_engine(project, ["headless=1", "hot=0", "ctl=0", "seed=1", f"autoshot={frame}", *args], root, config)
+    rc, result, err = run_engine(project, ["headless=1", "hot=0", "ctl=0", *default_seed(args), f"autoshot={frame}", *args], root, config)
     if rc != 0 or not result or not result.get("shots"):
         return {"project": label, "ok": False, "error": f"the engine run failed (exit {rc}): {err[-400:]}"}
     shot = Path(next(s for s in result["shots"] if s.endswith(".png")))

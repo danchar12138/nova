@@ -199,6 +199,11 @@ int runProject(const std::vector<std::string>& args) {
     const bool deterministic = options.deterministic || options.seedSet || replayLoaded;
     const uint64_t seed = options.seedSet ? options.seed : (replayLoaded && replay.hasSeed ? replay.seed : 0);
 
+    // A later ctl replay can replace the input stream, not the startup random state.
+    const char* seedSource = options.seedSet                  ? "option"
+                             : replayLoaded && replay.hasSeed ? "replay"
+                             : deterministic                  ? "default"
+                                                              : "clock";
     auto summaryBase = [&](const std::string& adapterName) {
         return std::format("\"log\":\"{}\",\"adapter\":\"{}\"", log::jsonEscape(log::runLogPath().string()),
                            log::jsonEscape(adapterName));
@@ -471,7 +476,8 @@ int runProject(const std::vector<std::string>& args) {
         captures.push_back(std::move(job));
     };
     if (options.hasShots) {
-        addCapture(options.shotsStart, options.shotsEnd, options.shotsEvery, options.novaDir() / "shots" / "contact.png", std::nullopt);
+        const auto dir = options.shotsDir.empty() ? options.novaDir() / "shots" : options.shotsDir;
+        addCapture(options.shotsStart, options.shotsEnd, options.shotsEvery, dir / "contact.png", std::nullopt);
     }
 
     struct TimeState {
@@ -490,6 +496,8 @@ int runProject(const std::vector<std::string>& args) {
     size_t livePaused = 0, liveSuppressed = 0;
     auto inputReport = [&]() -> nlohmann::json {
         return {{"stage", "script-frame-returned"},
+                {"startup_seed",
+                 {{"source", seedSource}, {"value", deterministic ? nlohmann::json(seed) : nlohmann::json(nullptr)}}},
                 {"replay", {{"queued", replayEventsQueued}, {"frame_ack", replayFrameAck}}},
                 {"injected",
                  {{"queued", injectedQueued}, {"pending", injectedInput.size()}, {"frame_ack", injectedFrameAck}}},

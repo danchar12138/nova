@@ -49,7 +49,7 @@ def build_parser():
                        ("run", "run the engine on a project: nova run [--config X] <project> [key=value ...] (engine-cache=0: project-only shader cache)"),
                        ("ctl", "control a running game: nova ctl [--project <dir>] <method> [key=value ...]"),
                        ("test", "run TS tests and golden images: nova test [<project>] [--filter X] [--timeout SECONDS] [--test-upscaler taa|off] [--golden] [--update-golden]"),
-                       ("record", "nova record <project> frames=N [input=FILE] [fps=60] [audio=auto|1|0] [audio-checks=FILE] [probe=START:END:STEP]. On encode-error: nova record <project> retry=NAME reuses saved frames/settings without replay. Full: PNGs + MP4 in .nova/record (silent unless audio requested). audio=auto: capture AudioSystem if initialized; 1 or audio-checks: require it; 0: explicit silence. Mixing: 60 Hz, default entry/speed, embedded AAC + WAV + levels. Probe: sampled PNGs in .nova/probe, optional WAV, NO video."),
+                       ("record", "nova record <project> frames=N [input=FILE] [fps=60] [audio=auto|1|0] [audio-checks=FILE] [probe=START:END:STEP]. On encode-error: nova record <project> retry=NAME reuses saved frames/settings without replay. Full: PNGs + MP4 in .nova/record (silent unless audio requested). capture.json keeps settings, replay receipt, final state hash and media evidence; capture-input.json is the actual replay. audio=auto: capture AudioSystem if initialized; 1 or audio-checks: require it; 0: explicit silence. Mixing: 60 Hz, default entry/speed, embedded AAC + WAV + levels. Probe: sampled PNGs in .nova/probe, optional WAV, NO video."),
                        ("cinema", "render a fixed-time photo or movie: nova cinema <project> --out DIR [--frames N --video --resume --timeout SEC]"),
                        ("shots", "capture project-defined beauty, clay and diagnostic views: nova shots <project>"),
                        ("look", "measure screen regions and compare statistical features: nova look <image|shots.json> [--ref IMAGE]"),
@@ -69,7 +69,7 @@ def build_parser():
         if name in ("run", "record", "review", "trial"):
             p.epilog = ('Replay JSON (frames start at 1): {"version":1,"events":[{"frame":1,"type":"key",'
                         '"key":"A","down":true}]}. Optional checks: frame, eval, equals. '
-                        'Capture actual input with nova run PROJECT record-input=FILE.')
+                        'Capture actual input with nova run PROJECT record-input=FILE. With input=FILE its seed applies unless explicitly overridden by seed=N; see input.startup_seed.')
         p.add_argument("rest", nargs=argparse.REMAINDER)
 
     return parser

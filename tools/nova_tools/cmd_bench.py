@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
-from .engine_run import exe_path, run_engine
+from .engine_run import default_seed, exe_path, run_engine
 
 EXIT_BENCH = 3
 
@@ -46,7 +46,7 @@ def main(args):
         return summary("bench", "not-built", EXIT_ENV)
     results = []
     for i in range(runs):
-        rc, result, err = run_engine(project, [*([] if windowed else ["headless=1"]), "hot=0", "ctl=0", "seed=1", f"frames={frames}", *passthrough])
+        rc, result, err = run_engine(project, [*([] if windowed else ["headless=1"]), "hot=0", "ctl=0", *default_seed(passthrough), f"frames={frames}", *passthrough])
         if rc or not result or result.get("result") != "ok" or result.get("exit") != 0 or result.get("script", {}).get("faulted"):
             log(f"run {i + 1} failed (exit {rc}): {err[-400:]}")
             reason = result or {}
@@ -56,6 +56,9 @@ def main(args):
                            engine_exit=rc, error=reason.get("error"), message=reason.get("message"), run=i + 1)
         if result.get("frames") != frames:
             return summary("bench", "incomplete", EXIT_ERROR, run=i + 1, expected=frames, actual=result.get("frames"))
+        if any(a.startswith("input=") for a in passthrough) and (result.get("replay") or {}).get("complete") is not True:
+            return summary("bench", "incomplete", EXIT_ERROR, run=i + 1, replay=result.get("replay"),
+                           message="input replay unfinished; increase frames before benchmarking")
         if results and any(result.get(k) != results[0].get(k) for k in ("adapter", "upscaling")):
             return summary("bench", "profile-mismatch", EXIT_ERROR, run=i + 1,
                            message="adapter or engine upscaling configuration changed; no median recorded")
@@ -84,6 +87,7 @@ def main(args):
         "vram_mb": med("vram_mb"),
         "adapter": results[0].get("adapter", ""),
         "engine_upscaling": results[0].get("upscaling"),
+        "input": results[0].get("input"),
     }
     displays = [r["display"] for r in results if r.get("display")]
     if displays:
