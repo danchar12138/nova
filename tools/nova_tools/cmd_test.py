@@ -27,45 +27,24 @@ EXIT_FAILED = 2
 LIB_TESTS = "tests/projects/lib-tests"
 
 
+def command_parser():
+    from .contracts import Parser
+    p = Parser(prog='nova test', description='Without PROJECT in a checkout, run engine tests. Timeout covers the TS process.')
+    p.add_argument('project', nargs='?')
+    p.add_argument('--filter', default='')
+    p.add_argument('--test-upscaler', dest='upscaler', choices=['taa', 'off'])
+    p.add_argument('--timeout', type=float, default=180, help='positive seconds')
+    p.add_argument('--config', choices=CONFIGS, default='dev')
+    p.add_argument('--golden', action='store_true')
+    p.add_argument('--update-golden', dest='update', action='store_true')
+    return p
+
+
 def parse(rest):
-    opts = {"project": None, "filter": "", "golden": False, "update": False, "config": "dev", "upscaler": None, "timeout": 180}
-    i = 0
-    while i < len(rest):
-        a = rest[i]
-        if a == "--filter" and i + 1 < len(rest):
-            opts["filter"] = rest[i + 1]
-            i += 1
-        elif a == "--test-upscaler" and i + 1 < len(rest):
-            if opts["upscaler"] is not None or rest[i + 1] not in ("taa", "off"):
-                raise ValueError("specify --test-upscaler taa|off once")
-            opts["upscaler"] = rest[i + 1]
-            i += 1
-        elif a == "--timeout" and i + 1 < len(rest):
-            try:
-                seconds = float(rest[i + 1])
-            except ValueError as exc:
-                raise ValueError("--timeout requires finite positive seconds") from exc
-            if not math.isfinite(seconds) or seconds <= 0:
-                raise ValueError("--timeout requires finite positive seconds")
-            opts["timeout"] = seconds
-            i += 1
-        elif a == "--golden":
-            opts["golden"] = True
-        elif a == "--update-golden":
-            opts["update"] = True
-            opts["golden"] = True
-        elif a == "--config" and i + 1 < len(rest):
-            opts["config"] = rest[i + 1]
-            i += 1
-        elif a.startswith("--"):
-            raise ValueError(f"unknown option {a}")
-        elif opts["project"] is None:
-            opts["project"] = a
-        else:
-            raise ValueError(f"unexpected argument {a}")
-        i += 1
-    if opts["config"] not in CONFIGS:
-        raise ValueError(f"--config must be one of {', '.join(CONFIGS)}")
+    opts = vars(command_parser().parse_args(rest))
+    if not math.isfinite(opts['timeout']) or opts['timeout'] <= 0:
+        raise ValueError('--timeout requires finite positive seconds')
+    opts['golden'] |= opts['update']
     if opts["upscaler"] and (opts["golden"] or not opts["project"]):
         raise ValueError("--test-upscaler is only for project TS tests, never golden images")
     if opts["golden"] and "--timeout" in rest:

@@ -1,5 +1,6 @@
 """One-shot project jobs. The worker owns both the command and its OS file locks."""
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import argparse
 import json
 import math
 import os
@@ -12,17 +13,62 @@ import traceback
 
 from .common import EXIT_ERROR, EXIT_USAGE, REPO, summary
 from .engine_run import last_json
+from .contracts import BACKGROUND as COMMANDS, Parser, children, help_args
 
 
-COMMANDS = ('check', 'test', 'record', 'review', 'trial', 'package', 'shots', 'bench')
-USAGE = 'nova job PROJECT ID <record|test|check|review|trial|package|shots|bench> [ARGS...] | status | wait [SECONDS]'
+RESULT_FIELDS = dict(result=['running', 'finished', 'interrupted'], terminal='no further polling required',
+                     outcome='command result on completion', exit='command exit on completion', report='full command result JSON',
+                     wait_args='repeat to wait again', status_args='poll without waiting')
+WAIT_DEFAULT, WAIT_MAX = 30, 3600
+USAGE = 'nova job PROJECT ID <' + '|'.join(COMMANDS) + '> [ARGS...] | status | wait [SECONDS]'
+
+
+def list_parser():
+    p = Parser(prog='nova job list', description='Find recent local jobs without polling or marking them observed. '
+               'Use status_args to confirm an unfinished job.')
+    p.add_argument('project', nargs='?', default='.')
+    p.add_argument('--limit', type=int, default=10, help='number of recent jobs, 1..100')
+    return p
+
+
+def help_topic(words, parser):
+    if words[:1] == ['list']:
+        return list_parser(), dict(outputs=dict(total='local job count', jobs='recent jobs with status_args and wait_args')), {}, []
+    actions = children(parser)
+    if not words:
+        return parser, {}, {k: help_args('job', k) for k in ['list', *actions]}, []
+    key = words[2] if len(words) >= 3 else words[0]
+    if key not in actions:
+        raise ValueError(f'unknown job action {key}')
+    return actions[key], {}, ({key: help_args(key)} if key in COMMANDS else {}), []
+
+
+def command_parser():
+    p = Parser(prog='nova job', description='Use nova job list [PROJECT] to recover IDs. Wait returns running on timeout. Repeat wait_args or status_args. '
+               'On completion inspect outcome, exit and report. Reuse an ID only for the original command and directory.')
+    p.add_argument('project')
+    p.add_argument('id')
+    actions = p.add_subparsers(dest='action', required=True)
+    actions.add_parser('status')
+    wait = actions.add_parser('wait', description=p.description)
+    wait.add_argument('seconds', nargs='?', default=WAIT_DEFAULT, type=float, help=f'0..{WAIT_MAX}, default {WAIT_DEFAULT}')
+    for name in COMMANDS:
+        actions.add_parser(name).add_argument('args', nargs=argparse.REMAINDER)
+    return p
+
+
+def storage(project):
+    root = project / '.nova' / 'jobs'
+    if not (project / 'nova.json').is_file() or root.resolve() != root:
+        raise ValueError('expected a Nova project with unlinked local job storage')
+    return root
 
 
 def directory(project, key):
     if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', key):
         raise ValueError('use a lowercase job ID: a-z, 0-9, - or _ (1..64 characters)')
-    root = project / '.nova' / 'jobs' / ('job-' + key)
-    if not (project / 'nova.json').is_file() or root.resolve() != root:
+    root = storage(project) / ('job-' + key)
+    if root.resolve() != root:
         raise ValueError('expected a Nova project with unlinked local job storage')
     return root
 
@@ -118,6 +164,20 @@ def inspect(root, request, seconds=0):
         data['progress_age_s'] = round(max(0, now - progress.stat().st_mtime), 3)
     if done.exists():
         data.update(read(done), report=str(root / 'report.json'))
+        report = read(root / 'report.json')
+        if not isinstance(report, dict) or report.get('exit') != data['command_exit'] or report.get('result') != data['outcome']:
+            raise RuntimeError(f'inconsistent job report: {root / "report.json"}')
+        promoted = {'message', 'error'}
+        if data['task'] == 'record':
+            from .cmd_record import RESULT_FIELDS as recording
+            promoted.update(recording.keys() - {'audio'})
+        for key in sorted(promoted):
+            if report.get(key) is not None:
+                data[key] = report[key]
+        if isinstance(report.get('diagnostics'), list) and report['diagnostics']:
+            data['first_diagnostic'] = report['diagnostics'][0]
+        if report.get('next'):
+            data['next'] = report['next']
         # The first observed completion must not drift on subsequent polls.
         observed = root / 'observed'
         try:
@@ -154,23 +214,60 @@ def launch(root, project, key, command):
         time.sleep(0.025)
 
 
+def actions_for(project, key):
+    return dict(status_args=['job', str(project), key, 'status'], wait_args=['job', str(project), key, 'wait'])
+
+
+def recent(args):
+    project = Path(args.project).resolve()
+    if not 1 <= args.limit <= 100:
+        raise ValueError('limit must be 1..100')
+    jobs = []
+    for root in storage(project).glob('job-*'):
+        key = root.name[4:]
+        request = root / 'request.json'
+        if root.resolve() != root or request.resolve() != request or not request.is_file():
+            continue
+        jobs.append((request.stat().st_mtime_ns, key))
+    rows = []
+    for _, key in sorted(jobs, reverse=True)[:args.limit]:
+        try:
+            root = directory(project, key)
+            saved = read(root / 'request.json')
+            row = dict(id=key, task=saved['command'][0], started=saved['started'], state='unconfirmed', **actions_for(project, key))
+            done = root / 'done.json'
+            if done.resolve() == done and done.is_file():
+                result = read(done)
+                row.update(state='finished', outcome=result['outcome'], exit=result['command_exit'])
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+            row = dict(id=key, state='unreadable', message=str(exc))
+        rows.append(row)
+    return summary('job', 'ok', 0, jobs=rows, total=len(jobs))
+
+
 def main(args):
     try:
-        if len(args.rest) < 3:
-            raise ValueError(USAGE)
-        name, key, action, *rest = args.rest
+        if list(args.rest[:1]) == ['list'] and (len(args.rest) < 3 or args.rest[2] not in (*COMMANDS, 'wait', 'status')):
+            return recent(list_parser().parse_args(args.rest[1:]))
+        launching = len(args.rest) >= 3 and args.rest[2] in COMMANDS
+        parsed = command_parser().parse_args(args.rest[:3] if launching else args.rest)
+        name, key, action = parsed.project, parsed.id, parsed.action
+        rest = list(args.rest[3:]) if launching else []
         project = Path(name).resolve()
         root = directory(project, key)
         request = root / 'request.json'
         seconds = 0
         reused = request.exists()
+        if action == 'record':
+            from .cli import normalize
+            rest = normalize(action, [str(project), *rest])[1:]
         if action in COMMANDS:
             if not reused:
                 launch(root, project, key, [action, *rest])
-        elif action == 'wait' and len(rest) <= 1:
-            seconds = float(rest[0]) if rest else 30
-            if not math.isfinite(seconds) or not 0 <= seconds <= 3600:
-                raise ValueError('wait seconds must be 0..3600')
+        elif action == 'wait':
+            seconds = parsed.seconds
+            if not math.isfinite(seconds) or not 0 <= seconds <= WAIT_MAX:
+                raise ValueError(f'wait seconds must be 0..{WAIT_MAX}')
         elif action != 'status' or rest:
             raise ValueError(USAGE)
         if not request.exists():
@@ -179,8 +276,8 @@ def main(args):
         if action in COMMANDS and (saved['command'] != [action, *rest] or saved['cwd'] != os.getcwd()):
             raise ValueError('ID already bound to a different command or working directory; use a new ID')
         state, code, details = inspect(root, saved, seconds)
-        return summary('job', state, code, id=key, reused=reused, **details,
-                       status_args=['job', str(project), key, 'status'], wait_args=['job', str(project), key, 'wait'])
+        return summary('job', state, code, id=key, reused=reused, terminal=state != 'running', **details,
+                       **actions_for(project, key))
     except ValueError as exc:
         return summary('job', 'usage-error', EXIT_USAGE, message=str(exc))
     except (OSError, RuntimeError) as exc:

@@ -16,8 +16,9 @@ REPO = Path(__file__).resolve().parents[2]
 LOCAL_TOOLS = (REPO / "local-tools.json").is_file()
 
 EXIT_OK, EXIT_ERROR, EXIT_CHECK_FAILED, EXIT_TARGET_MISSED, EXIT_ENV, EXIT_USAGE = 0, 1, 2, 3, 4, 5
-CONFIGS = ("debug", "dev", "profile", "shipping")
-ALL_CONFIGS = CONFIGS + ("asan",)  # asan: Dev instrumented with AddressSanitizer, only for nova test
+WORKSPACE_CONFIGS = ("dev", "shipping")
+CONFIGS = WORKSPACE_CONFIGS if LOCAL_TOOLS else ("debug", "dev", "profile", "shipping")
+ALL_CONFIGS = CONFIGS if LOCAL_TOOLS else CONFIGS + ("asan",)
 
 
 def log(msg=""):
@@ -48,7 +49,21 @@ def summary(command, result, exit_code, **extra):
     """Print the final one-line JSON summary on stdout and return the exit code."""
     payload = {"nova": command, "result": result, "exit": exit_code}
     payload.update(extra)
-    if command.split()[0] in {"check", "test", "review", "record", "trial", "package", "accept", "lint", "doctor",
+    if result != 'help':
+        links = payload.setdefault('next', {})
+        links.setdefault('tools', ['--help', '--json'])
+        if command in ('new', 'workspace', 'check', 'api'):
+            links.setdefault('catalog', ['api'])
+        if command in ('run', 'record', 'trial', 'sim', 'review', 'bench'):
+            links.setdefault('replay', ['run', 'input', '-h', '--json'])
+        if command == 'ctl' and payload.get('method'):
+            links['method'] = ['ctl', payload['method'], '-h', '--json']
+        code = payload.get('error') or payload.get('code')
+        if isinstance(code, str) and code.startswith('NV-'):
+            links['error'] = ['api', code]
+        if result == 'usage-error' and payload.get('help') != 'nova --help':
+            links['help'] = links['tools'] if command == 'nova' else [*command.split(), '-h', '--json']
+    if command.partition(' ')[0] in {"check", "test", "review", "record", "trial", "package", "accept", "lint", "doctor",
                    "audit", "look", "shots", "cinema", "bench", "sim", "asset", "brief", "inspect", "run", "cook"}:
         payload["assessment"] = technical_assessment()
     print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), flush=True)

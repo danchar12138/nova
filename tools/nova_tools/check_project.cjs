@@ -68,7 +68,8 @@ function apiHint(d) {
         (owner ? owner + "." : "") + (decl.name?.getText() || "");
     if (!name) return;
     const at = location(file, decl.getStart());
-    const hint = { ...at, file: relative, name };
+    const symbol = ts.isConstructorDeclaration(decl) ? `${owner}.constructor` : name;
+    const hint = { ...at, file: relative, name, lookup_args: ["api", symbol] };
     if (d.code === 2551) hint.candidate = true;
     if (!shown.has(decl)) {
         shown.add(decl);

@@ -3,7 +3,7 @@ import html
 import json
 from pathlib import Path
 
-from .cmd_shots import Parser, UsageError, read_json
+from .contracts import Parser, UsageError, read_json
 from .common import EXIT_ERROR, EXIT_TARGET_MISSED, EXIT_USAGE, log, summary
 from .task_brief import compile_task, validate_task as validate
 

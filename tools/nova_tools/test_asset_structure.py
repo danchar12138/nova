@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from .asset_structure import describe
-from .cmd_asset import cmd_inspect
+from . import cli
 from .test_asset_doctor import model
 
 
@@ -56,7 +56,7 @@ class AssetStructureTests(unittest.TestCase):
         self.read()
         target = self.path.with_suffix(".json")
         with contextlib.redirect_stdout(io.StringIO()) as stream:
-            self.assertEqual(cmd_inspect([str(self.path), "--report", str(target)]), 0)
+            self.assertEqual(cli.main(["asset", "inspect", "--report", str(target), str(self.path)]), 0)
         brief = json.loads(stream.getvalue())
         data = json.loads(target.read_bytes())
         self.assertEqual(data["assessment"], brief["assessment"])

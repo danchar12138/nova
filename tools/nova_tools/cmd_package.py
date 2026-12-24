@@ -45,44 +45,29 @@ LICENSE_DIRS = {"SDL3": "sdl", "NVRHI": "nvrhi", "enkiTS": "enkits", "efsw": "ef
                 "NRD": "nrd", "DirectX-Headers": "directx-headers", "Manifold": "manifold"}
 
 
+def command_parser():
+    from .contracts import Parser
+    p = Parser(prog='nova package', description='Verify replays through the final check. Use audit or crash for distribution diagnostics.')
+    p.add_argument('project', type=Path)
+    p.add_argument('--config', default='shipping', choices=['shipping'])
+    for name in ('--out', '--name', '--result'):
+        p.add_argument(name)
+    p.add_argument('--frames', type=int)
+    p.add_argument('--soak', type=int, default=0)
+    p.add_argument('--segment', type=int, default=600)
+    for name in ('--also', '--merge'):
+        p.add_argument(name, action='append', default=[])
+    p.add_argument('--verify-replay', dest='replays', action='append', default=[], metavar='FILE')
+    p.add_argument('--trial-delivery', action='store_true')
+    p.add_argument('--verify', action='store_true')
+    p.add_argument('--no-record', action='store_false', dest='record', help='reuse only intact recordings with matching inputs')
+    return p
+
+
 def parse(argv):
-    opts = {"trial_delivery": False, "replays": [], "merge": [], "also": [], "segment": 600, "result": None, "project": None, "out": None, "name": None, "frames": None, "record": True, "verify": False, "soak": 0, "config": "shipping"}
-    i = 0
-    while i < len(argv):
-        a = argv[i]
-        if a in ("--out", "--name", "--frames", "--soak", "--config", "--also", "--segment", "--result", "--merge"):
-            if i + 1 >= len(argv):
-                raise ValueError(f"{a} needs a value")
-            value = argv[i + 1]
-            i += 1
-            key = a[2:]
-            if key in ("also", "merge"):
-                opts[key].append(value)
-            else:
-                opts[key] = int(value) if key in ("frames", "soak", "segment") else value
-        elif a == "--verify-replay":
-            i += 1
-            if i == len(argv) or argv[i].startswith("--"):
-                raise ValueError("--verify-replay needs a project-relative JSON file")
-            opts["replays"].append(argv[i])
-            opts["verify"] = True
-        elif a == "--trial-delivery":
-            opts["trial_delivery"] = opts["verify"] = True
-        elif a == "--no-record":
-            opts["record"] = False
-        elif a == "--verify":
-            opts["verify"] = True
-        elif a.startswith("-"):
-            raise ValueError(f"unknown option {a}")
-        elif opts["project"] is None:
-            opts["project"] = Path(a).resolve()
-        else:
-            raise ValueError(f"unexpected argument {a}")
-        i += 1
-    if opts["project"] is None:
-        raise ValueError("usage: nova package <project> [--out DIR] [--name NAME] [--frames N] [--no-record] [--verify] [--trial-delivery] [--verify-replay FILE] [--soak SECONDS]")
-    if opts["config"] != "shipping":
-        raise ValueError("package always runs Shipping; omit --config or use --config shipping")
+    opts = vars(command_parser().parse_args(argv))
+    opts['project'] = opts['project'].resolve()
+    opts['verify'] |= opts['trial_delivery'] or bool(opts['replays'])
     if opts["frames"] is not None and opts["frames"] < 1:
         raise ValueError("--frames must be positive")
     if opts["trial_delivery"] and (not opts["record"] or opts["soak"] or opts["out"]):
@@ -784,7 +769,7 @@ def main(args):
                 log(f"{exe} does not exist: run nova package {project} first")
                 return summary("package", "error", EXIT_ERROR, message=f"{exe} is missing")
             if not (exe.parent / "data" / "game.pak").exists():
-                log(f"{exe.parent} is not a complete package (no data\game.pak): run nova package {project} again")
+                log(f"{exe.parent} is not a complete package (no data/game.pak): run nova package {project} again")
                 return summary("package", "error", EXIT_ERROR, message=f"{exe.parent} is incomplete")
             exes.append(exe)
         result = package_soak.soak(exes, opts["soak"], opts["segment"], opts["result"] or REPO / "build" / "soak.json", clean_env(), opts["merge"])

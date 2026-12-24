@@ -1,12 +1,12 @@
 """nova world bake|stats: metric height-field preparation."""
-import argparse
+from .contracts import Parser
 from pathlib import Path
 
-from .common import EXIT_ERROR, EXIT_USAGE, log, summary
+from .common import EXIT_ERROR, log, summary
 
 
 def command_parser():
-    parser = argparse.ArgumentParser(prog="nova world")
+    parser = Parser(prog="nova world")
     sub = parser.add_subparsers(dest="verb", required=True)
     for verb in ("stats", "bake"):
         command = sub.add_parser(verb)
@@ -21,15 +21,11 @@ def command_parser():
 
 
 def main(args):
+    opts = command_parser().parse_args(args.rest)
     from .world_bake import bake, statistics, write_world
     import numpy as np
     from PIL import Image
 
-    parser = command_parser()
-    try:
-        opts = parser.parse_args(args.rest)
-    except SystemExit as exc:
-        return summary("world", "usage-error" if exc.code else "help", EXIT_USAGE if exc.code else 0)
     try:
         source = opts.source.resolve()
         if source.suffix.lower() == ".npy":
@@ -54,4 +50,4 @@ def main(args):
         return summary("world", "ok", 0, output=str(target), size=len(height), statistics=info)
     except (OSError, ValueError, TypeError) as exc:
         log(str(exc))
-        return summary("world", "error", EXIT_ERROR)
+        return summary("world", "error", EXIT_ERROR, message=str(exc))

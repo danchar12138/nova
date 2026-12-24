@@ -3,7 +3,7 @@ from collections import Counter
 import json
 import re
 
-from .cmd_shots import UsageError, read_json
+from .contracts import UsageError, read_json
 from .project_inputs import file_digest
 
 

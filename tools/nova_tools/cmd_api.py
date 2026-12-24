@@ -23,7 +23,30 @@ def lookup(query, **options):
     return json.loads(result.stdout)
 
 
-USAGE = "nova api [SYMBOL | NV-... | search WORDS | batch SYMBOL ...] [--module NAME] [--offset N] [--limit 1..100]"
+MODES = {'batch': 'Resolve up to 32 symbols in one compiler pass.', 'search': 'Match all words in names, signatures and declarations.'}
+
+
+def command_parser(mode=''):
+    from .contracts import Parser
+    p = Parser(prog=('nova api ' + mode).strip(), description=MODES.get(mode,
+               'No arguments lists live modules. Query SYMBOL, Class.member, NV-... or use search / batch.'))
+    p.add_argument('words', nargs='+' if mode else '*', metavar='SYMBOL' if mode != 'search' else 'WORD')
+    if not mode:
+        p.add_argument('--members', metavar='SYMBOL', help='page through direct members, including inherited API')
+    p.add_argument('--module', metavar='NAME')
+    p.add_argument('--limit', type=int, help='1..100, default 20')
+    p.add_argument('--offset', type=int, help='zero-based result offset')
+    return p
+
+
+USAGE = command_parser().format_usage().strip()
+
+
+def help_topic(words, parser):
+    from .contracts import help_args
+    if words and words[0] in MODES:
+        return command_parser(words[0]), {}, {}, []
+    return parser, {}, {k: help_args('api', k) for k in MODES}, []
 
 
 def main(args):
@@ -32,28 +55,22 @@ def main(args):
         from .cmd_docs import explain
         return explain(rest[0])
     try:
-        options, words = {}, []
-        it = iter(rest)
-        for arg in it:
-            if not arg.startswith('-'):
-                words.append(arg)
-                continue
-            if arg not in ('--limit', '--offset', '--module') or arg[2:] in options:
-                raise ValueError(f'unknown or duplicate option {arg}')
-            value = next(it, '')
-            if not value or value.startswith('-'):
-                raise ValueError(f'{arg} requires a value')
-            options[arg[2:]] = value if arg == '--module' else int(value)
+        mode = rest.pop(0) if rest and rest[0] in MODES else ''
+        opts = vars(command_parser(mode).parse_intermixed_args(rest))
+        words = opts.pop('words')
+        options = {k: v for k, v in opts.items() if v is not None}
         if not 1 <= options.get('limit', 20) <= 100 or not 0 <= options.get('offset', 0) <= 2**31 - 1:
             raise ValueError(USAGE)
+        if 'members' in options and (words or 'module' in options):
+            raise ValueError('--members takes one symbol and optional pagination')
         query = ' '.join(words).strip()
-        if words and (not query or query.lower() in ('search', 'batch')):
-            raise ValueError(USAGE)
-        if words and words[0] == 'batch':
-            query = words[1:]
-            if len(query) > 32:
-                raise ValueError('batch accepts at most 32 symbols')
-        if not query and options and 'module' not in options:
+        if mode == 'batch':
+            if len(words) > 32:
+                raise ValueError(MODES[mode])
+            query = words
+        elif mode == 'search':
+            query = 'search ' + query
+        if not query and options and not (options.get('module') or options.get('members')):
             raise ValueError(USAGE)
     except ValueError as exc:
         return summary('api', 'usage-error', EXIT_USAGE, message=str(exc), usage=USAGE)
@@ -61,7 +78,9 @@ def main(args):
         result = lookup(query, **options)
         if result['mode'] == 'catalog':
             result.update(usage=USAGE, tools='nova --help --json', runtime='nova ctl list',
-                          example='nova api --module scene', guide='ENGINE-GUIDE.md')
-        return summary('api', 'no-match' if result.get('total') == 0 else 'ok', 0, **result)
+                          example='nova api --module scene', guide='ENGINE-GUIDE.md',
+                          expand='nova api --module NAME | --members SYMBOL | SYMBOL | search WORDS | batch SYMBOL ...')
+        status = result.pop('status', 'no-match' if result.get('total') == 0 else 'ok')
+        return summary('api', status, 0, **result)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         return summary('api', 'error', EXIT_ERROR, message=str(exc))

@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
+#include <format>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <sstream>
@@ -14,10 +16,53 @@ namespace nova::app {
 namespace {
 
 const char* kValidKeys =
-#define NOVA_RUN_OPTION(name, domain) name "=" domain " "
+#define NOVA_RUN_OPTION(id, name, domain) name "=" domain " "
 #include "run_options.def"
 #undef NOVA_RUN_OPTION
     ;
+
+enum class Option {
+#define NOVA_RUN_OPTION(id, name, domain) id,
+#include "run_options.def"
+#undef NOVA_RUN_OPTION
+};
+struct Binding {
+    Option id;
+    std::string_view name, domain;
+};
+constexpr Binding bindings[] = {
+#define NOVA_RUN_OPTION(id, name, domain) {Option::id, name, domain},
+#include "run_options.def"
+#undef NOVA_RUN_OPTION
+};
+
+bool accepts(std::string_view domain, std::string_view value) {
+    while (true) {
+        const auto end = domain.find('|');
+        if (domain.substr(0, end) == value)
+            return true;
+        if (end == std::string_view::npos)
+            return false;
+        domain.remove_prefix(end + 1);
+    }
+}
+
+template <class T>
+bool bounded(std::string_view domain, std::string_view value, T& out) {
+    auto read = [](std::string_view text, T& number) {
+        const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), number);
+        return ec == std::errc() && end == text.data() + text.size();
+    };
+    const auto range = domain.substr(domain.find(':') + 1);
+    const auto split = range.find("..");
+    T lower{}, upper{};
+    return split != std::string_view::npos && read(value, out) && read(range.substr(0, split), lower) && out >= lower &&
+           (split + 2 == range.size() || (read(range.substr(split + 2), upper) && out <= upper));
+}
+
+const Binding& binding(Option option) {
+    return bindings[static_cast<size_t>(option)];
+}
 
 bool parseUpscaler(const std::string& v, UpscalerMode& out) {
     if (v == "auto") out = UpscalerMode::Auto;
@@ -43,18 +88,17 @@ bool parseHdr(const std::string& value, HdrMode& out) {
 }
 
 bool validNits(bool paper, double nits) {
-    return paper ? nits >= 20 && nits <= 1000 : nits >= 80 && nits <= 10000;
+    double parsed = 0;
+    return bounded(binding(paper ? Option::PaperWhite : Option::PeakNits).domain, std::format("{}", nits), parsed);
 }
 
 bool parseQuality(const std::string& v) {
-    return v == "dlaa" || v == "quality" || v == "balanced" || v == "performance" || v == "ultra";
+    return accepts(binding(Option::Quality).domain, v);
 }
 bool parseFrameGeneration(const std::string& v, uint32_t& out) {
-    if (v == "off" || v == "1x") out = 1;
-    else if (v == "2x") out = 2;
-    else if (v == "3x") out = 3;
-    else if (v == "4x") out = 4;
-    else return false;
+    if (!accepts(binding(Option::Framegen).domain, v))
+        return false;
+    out = v == "off" ? 1u : static_cast<uint32_t>(v.front() - '0');
     return true;
 }
 
@@ -65,12 +109,6 @@ Error usage(const std::string& message) {
 bool parseUint(const std::string& text, uint64_t& out) {
     auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), out);
     return ec == std::errc() && end == text.data() + text.size() && !text.empty();
-}
-
-bool parseBool(const std::string& text, bool& out) {
-    if (text == "1" || text == "on" || text == "true") { out = true; return true; }
-    if (text == "0" || text == "off" || text == "false") { out = false; return true; }
-    return false;
 }
 
 Result<void> parseResolution(const std::string& text, uint32_t& w, uint32_t& h) {
@@ -173,7 +211,8 @@ Result<void> loadProjectFile(const std::filesystem::path& file, RunOptions& opti
                 if (!parseQuality(options.quality)) return makeError(err::APP_2, "render.quality in nova.json must be dlaa, quality, balanced, performance or ultra");
             }
             if (r.contains("frameGeneration") && !parseFrameGeneration(r["frameGeneration"].get<std::string>(), options.frameGeneration)) {
-                return makeError(err::APP_2, "render.frameGeneration in nova.json must be off, 2x, 3x or 4x");
+                return makeError(err::APP_2, "render.frameGeneration in nova.json expects " +
+                                                 std::string(binding(Option::Framegen).domain));
             }
             if (r.contains("mode")) {
                 const auto& v = r["mode"];
@@ -254,168 +293,244 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             return usage("option '" + arg + "' is not in key=value form");
         }
         std::string key = arg.substr(0, eq), value = arg.substr(eq + 1);
-        if (value.empty() && (key == "input" || key == "record-input" || key == "state-log" || key == "run-dir"))
-            return usage(key + " requires a path");
+        const auto spec = std::ranges::find(bindings, key, &Binding::name);
+        if (spec == std::end(bindings))
+            return usage("unknown option '" + key + "'");
+        const auto domain = spec->domain;
+        const auto invalid = [&] { return usage(key + " expects " + std::string(domain) + ", got '" + value + "'"); };
+        if (value.empty())
+            return invalid();
         uint64_t number = 0;
-        bool flag = false;
-        if (key == "autoshot") {
-            if (!parseUint(value, number) || number == 0) return usage("autoshot must be a frame number >= 1");
-            options.autoshot = number;
-        } else if (key == "frames") {
-            if (!parseUint(value, number) || number == 0) return usage("frames must be a number >= 1");
-            options.frames = number;
-        } else if (key == "headless") {
-            if (!parseBool(value, flag)) return usage("headless must be 0 or 1");
-            options.headless = flag;
-        } else if (key == "adapter") {
-            if (auto r = platform::parseAdapterRequest(value); !r) return r.error();
-            options.adapter = value;
-        } else if (key == "res") {
-            if (auto r = parseResolution(value, options.width, options.height); !r) return r.error();
-        } else if (key == "window") {
-            if (auto r = parseWindowMode(value, options.window); !r) return r.error();
-        } else if (key == "validation") {
-            options.validationExplicit = true;
-            if (value == "0" || value == "off") options.validation = rhi::ValidationMode::Off;
-            else if (value == "1" || value == "on") options.validation = rhi::ValidationMode::Layer;
-            else if (value == "gbv") options.validation = rhi::ValidationMode::GpuBased;
-            else return usage("validation must be 0, 1 or gbv");
-        } else if (key == "hdr") {
-            if (!parseHdr(value, options.hdr))
-                return usage("hdr must be auto, on, pq or off");
-        } else if (key == "upscaler") {
-            if (!parseUpscaler(value, options.upscaler)) return usage("upscaler must be auto, dlss, fsr, taa or off");
-        } else if (key == "quality") {
-            if (!parseQuality(value)) return usage("quality must be dlaa, quality, balanced, performance or ultra");
-            options.quality = value;
-        } else if (key == "framegen") {
-            if (!parseFrameGeneration(value, options.frameGeneration)) return usage("framegen must be off, 2x, 3x or 4x");
-        } else if (key == "view") {
-            if (value.empty()) return usage("view needs a name");
-            options.view = value;
-        } else if (key == "mode") {
-            if (value != "raster" && value != "reference" && value != "pt" && value != "hybrid") return usage("mode must be raster, reference, pt or hybrid");
-            options.renderMode = value;
-        } else if (key == "debug") {
-            options.debugView = value;
-        } else if (key == "tonemap") {
-            if (value != "aces" && value != "aces2" && value != "reinhard" && value != "cineon" && value != "agx" &&
-                value != "neutral" && value != "linear" && value != "none")
-                return usage("tonemap must be aces, aces2, reinhard, cineon, agx, neutral, linear or none");
-            options.toneMapping = value;
-        } else if (key == "paper-white" || key == "peak-nits") {
-            double nits = 0;
-            const bool paper = key == "paper-white";
-            const auto [end, status] = std::from_chars(value.data(), value.data() + value.size(), nits);
-            if (status != std::errc() || end != value.data() + value.size() || !validNits(paper, nits))
-                return usage(paper ? "paper-white must be 20..1000 nits" : "peak-nits must be 80..10000 nits");
-            (paper ? options.paperWhiteNits : options.peakNits) = nits;
-        } else if (key == "gi") {
-            if (value != "on" && value != "off") return usage("gi must be on or off");
-            options.giMode = value;
-        } else if (key == "denoiser") {
-            if (value != "auto" && value != "rr" && value != "nrd") return usage("denoiser must be auto, rr or nrd");
-            options.denoiser = value;
-        } else if (key == "spp" || key == "spf") {
-            uint64_t n = 0;
-            if (!parseUint(value, n) || n > 1000000ull)
-                return usage(key + " must be an integer in 0..1000000 (0 selects automatic sampling)");
-            (key == "spp" ? options.spp : options.spf) = static_cast<uint32_t>(n);
-        } else if (key == "reflex") {
-            if (value != "on" && value != "off") return usage("reflex must be on or off");
-            options.reflex = value == "on";
-            options.reflexExplicit = true;
-        } else if (key == "vsync") {
-            if (!parseBool(value, flag)) return usage("vsync must be 0 or 1");
-            options.vsync = flag;
-        } else if (key == "inject") {
+        double decimal = 0;
+        if (domain.starts_with("uint:") && !bounded(domain, value, number))
+            return invalid();
+        if (domain.starts_with("number:") && !bounded(domain, value, decimal))
+            return invalid();
+        if (domain.find('|') != std::string_view::npos && spec->id != Option::Speed && !accepts(domain, value))
+            return invalid();
+        const bool flag = value == "1" || value == "on" || value == "true";
+        switch (spec->id) {
+            case Option::Autoshot: {
+                options.autoshot = number;
+                break;
+            }
+            case Option::Frames: {
+                options.frames = number;
+                break;
+            }
+            case Option::Headless: {
+                options.headless = flag;
+                break;
+            }
+            case Option::Adapter: {
+                if (auto r = platform::parseAdapterRequest(value); !r)
+                    return r.error();
+                options.adapter = value;
+                break;
+            }
+            case Option::Res: {
+                if (auto r = parseResolution(value, options.width, options.height); !r)
+                    return r.error();
+                break;
+            }
+            case Option::Window: {
+                if (auto r = parseWindowMode(value, options.window); !r)
+                    return r.error();
+                break;
+            }
+            case Option::Validation: {
+                options.validationExplicit = true;
+                if (value == "0" || value == "off")
+                    options.validation = rhi::ValidationMode::Off;
+                else if (value == "1" || value == "on")
+                    options.validation = rhi::ValidationMode::Layer;
+                else if (value == "gbv")
+                    options.validation = rhi::ValidationMode::GpuBased;
+                else
+                    return usage("validation must be 0, 1 or gbv");
+                break;
+            }
+            case Option::Hdr: {
+                if (!parseHdr(value, options.hdr))
+                    return usage("hdr must be auto, on, pq or off");
+                break;
+            }
+            case Option::Upscaler: {
+                if (!parseUpscaler(value, options.upscaler))
+                    return usage("upscaler must be auto, dlss, fsr, taa or off");
+                break;
+            }
+            case Option::Quality: {
+                options.quality = value;
+                break;
+            }
+            case Option::Framegen: {
+                if (!parseFrameGeneration(value, options.frameGeneration))
+                    return invalid();
+                break;
+            }
+            case Option::View: {
+                if (value.empty())
+                    return usage("view needs a name");
+                options.view = value;
+                break;
+            }
+            case Option::Mode: {
+                options.renderMode = value;
+                break;
+            }
+            case Option::Debug: {
+                options.debugView = value;
+                break;
+            }
+            case Option::Tonemap: {
+                options.toneMapping = value;
+                break;
+            }
+            case Option::PaperWhite:
+            case Option::PeakNits: {
+                (spec->id == Option::PaperWhite ? options.paperWhiteNits : options.peakNits) = decimal;
+                break;
+            }
+            case Option::Gi: {
+                options.giMode = value;
+                break;
+            }
+            case Option::Denoiser: {
+                options.denoiser = value;
+                break;
+            }
+            case Option::Spp:
+            case Option::Spf: {
+                (spec->id == Option::Spp ? options.spp : options.spf) = static_cast<uint32_t>(number);
+                break;
+            }
+            case Option::Reflex: {
+                options.reflex = value == "on";
+                options.reflexExplicit = true;
+                break;
+            }
+            case Option::Vsync: {
+                options.vsync = flag;
+                break;
+            }
+            case Option::Inject: {
 #if defined(NOVA_CONFIG_DEBUG) || defined(NOVA_CONFIG_DEV)
             options.inject = value;
 #else
             return usage("inject is only available in Debug and Dev builds");
 #endif
-        } else if (key == "crash-test") {
-            if (value != "access-violation" && value != "abort" && value != "terminate" && value != "assert" && value != "fatal") return usage("crash-test must be access-violation, abort, terminate, assert or fatal");
-            options.crashTest = value;
-        } else if (key == "inspect") {
+            break;
+            }
+            case Option::CrashTest: {
+                options.crashTest = value;
+                break;
+            }
+            case Option::Inspect: {
 #if defined(NOVA_CONFIG_SHIPPING)
             return usage("inspect is not available in Shipping builds");
 #endif
-            if (!parseUint(value, number) || number < 1024 || number > 65535) return usage("inspect must be a TCP port between 1024 and 65535");
             options.inspectPort = static_cast<int>(number);
-        } else if (key == "fps") {
-            if (!parseUint(value, number) || number > 1000) return usage("fps must be a number between 0 (uncapped) and 1000");
-            options.fps = static_cast<uint32_t>(number);
-        } else if (key == "entry") {
-            if (value.empty()) return usage("entry must be a script path relative to the project");
-            if (options.entrySource != "override")
-                options.configuredEntry = options.entry;
-            options.entrySource = "override";
-            options.entry = value;
-        } else if (key == "ctl") {
+            break;
+            }
+            case Option::Fps: {
+                options.fps = static_cast<uint32_t>(number);
+                break;
+            }
+            case Option::Entry: {
+                if (value.empty())
+                    return usage("entry must be a script path relative to the project");
+                if (options.entrySource != "override")
+                    options.configuredEntry = options.entry;
+                options.entrySource = "override";
+                options.entry = value;
+                break;
+            }
+            case Option::Ctl: {
 #if defined(NOVA_CONFIG_SHIPPING)
             return usage("ctl is not available in Shipping builds");
 #endif
-            if (!parseBool(value, flag)) return usage("ctl must be 0 or 1");
             options.ctlEnabled = flag;
-        } else if (key == "deterministic") {
-            if (!parseBool(value, flag)) return usage("deterministic must be 0 or 1");
-            options.deterministic = flag;
-        } else if (key == "seed") {
-            if (!parseUint(value, number)) return usage("seed must be a non-negative integer");
-            options.seed = number;
-            options.seedSet = true;
-        } else if (key == "speed") {
-            if (value == "max") {
-                options.speedMax = true;
-            } else {
-                double v = 0;
-                auto [end, ec2] = std::from_chars(value.data(), value.data() + value.size(), v);
-                if (ec2 != std::errc() || end != value.data() + value.size() || v <= 0 || v > 1000) {
-                    return usage("speed must be max or a number between 0 and 1000");
+            break;
+            }
+            case Option::Deterministic: {
+                options.deterministic = flag;
+                break;
+            }
+            case Option::Seed: {
+                options.seed = number;
+                options.seedSet = true;
+                break;
+            }
+            case Option::Speed: {
+                if (value == "max") {
+                    options.speedMax = true;
+                } else {
+                    double v = 0;
+                    auto [end, ec2] = std::from_chars(value.data(), value.data() + value.size(), v);
+                    if (ec2 != std::errc() || end != value.data() + value.size() || !std::isfinite(v) || v <= 0 ||
+                        v > 1000) {
+                        return usage("speed must be max or a number between 0 and 1000");
+                    }
+                    options.speed = v;
                 }
-                options.speed = v;
+                break;
             }
-        } else if (key == "input") {
-            options.inputFile = value;
-        } else if (key == "run-dir") {
-            options.runDir = std::filesystem::absolute(value);
-        } else if (key == "sim") {
-            if (!parseBool(value, flag)) return usage("sim must be 0 or 1");
-            options.simRun = flag;
-        } else if (key == "state-log") {
-            options.stateLogFile = std::filesystem::absolute(value);
-        } else if (key == "record-input") {
-            options.recordInputFile = value;
-        } else if (key == "shots-dir") {
-            if (value.empty())
-                return usage("shots-dir requires a directory for shots=start:end:every");
-            options.shotsDir = (options.project / value).lexically_normal();
-        } else if (key == "shots") {
-            // start:end:every, all simulation frames
-            uint64_t a = 0, b = 0, c = 0;
-            size_t p1 = value.find(':'), p2 = p1 == std::string::npos ? p1 : value.find(':', p1 + 1);
-            if (p2 == std::string::npos || !parseUint(value.substr(0, p1), a) ||
-                !parseUint(value.substr(p1 + 1, p2 - p1 - 1), b) || !parseUint(value.substr(p2 + 1), c) || a == 0 ||
-                c == 0 || b < a) {
-                return usage("shots must look like start:end:every (start and every >= 1, end >= start), got '" +
-                             value + "'");
+            case Option::Input: {
+                options.inputFile = value;
+                break;
             }
-            options.hasShots = true;
-            options.shotsStart = a;
-            options.shotsEnd = b;
-            options.shotsEvery = c;
-        } else if (key == "engine-cache") {
-            if (!parseBool(value, flag))
-                return usage("engine-cache must be 0 (project only) or 1 (reuse engine shaders)");
-            options.engineCache = flag;
-        } else if (key == "hot") {
-            if (!parseBool(value, flag)) return usage("hot must be 0 or 1");
-            options.hotReload = flag;
-        } else if (key == "clear") {
-            if (auto r = parseClear(value, options.clearColor); !r) return r.error();
-        } else {
-            return usage("unknown option '" + key + "'");
+            case Option::RunDir: {
+                options.runDir = std::filesystem::absolute(value);
+                break;
+            }
+            case Option::Sim: {
+                options.simRun = flag;
+                break;
+            }
+            case Option::StateLog: {
+                options.stateLogFile = std::filesystem::absolute(value);
+                break;
+            }
+            case Option::RecordInput: {
+                options.recordInputFile = value;
+                break;
+            }
+            case Option::ShotsDir: {
+                if (value.empty())
+                    return usage("shots-dir requires a directory for shots=start:end:every");
+                options.shotsDir = (options.project / value).lexically_normal();
+                break;
+            }
+            case Option::Shots: {
+                // start:end:every, all simulation frames
+                uint64_t a = 0, b = 0, c = 0;
+                size_t p1 = value.find(':'), p2 = p1 == std::string::npos ? p1 : value.find(':', p1 + 1);
+                if (p2 == std::string::npos || !parseUint(value.substr(0, p1), a) ||
+                    !parseUint(value.substr(p1 + 1, p2 - p1 - 1), b) || !parseUint(value.substr(p2 + 1), c) || a == 0 ||
+                    c == 0 || b < a) {
+                    return usage("shots must look like start:end:every (start and every >= 1, end >= start), got '" +
+                                 value + "'");
+                }
+                options.hasShots = true;
+                options.shotsStart = a;
+                options.shotsEnd = b;
+                options.shotsEvery = c;
+                break;
+            }
+            case Option::EngineCache: {
+                options.engineCache = flag;
+                break;
+            }
+            case Option::Hot: {
+                options.hotReload = flag;
+                break;
+            }
+            case Option::Clear: {
+                if (auto r = parseClear(value, options.clearColor); !r)
+                    return r.error();
+                break;
+            }
         }
     }
     for (std::filesystem::path* f : {&options.inputFile, &options.recordInputFile}) {

@@ -1,28 +1,15 @@
 """Capture an authored shot plan using isolated deterministic engine runs."""
-import argparse
 import json
 import re
 import shutil
 import tempfile
 from pathlib import Path
 
+from .contracts import Parser, UsageError, read_json
 from .common import CONFIGS, EXIT_ENV, EXIT_ERROR, EXIT_USAGE, log, summary
 from .engine_run import exe_path, run_engine
 
 DIAGNOSTICS = {"normal", "roughness", "ao", "instance", "albedo", "look-depth-ao", "look-instance", "look-material"}
-
-
-class UsageError(ValueError):
-    pass
-
-
-class Parser(argparse.ArgumentParser):
-    def error(self, message):
-        raise UsageError(message)
-
-
-def read_json(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
 def read_plan(path):

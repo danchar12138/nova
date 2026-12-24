@@ -10,7 +10,7 @@ import sys
 import time
 
 from .cmd_record import encode_mp4
-from .cmd_shots import Parser, UsageError, read_json
+from .contracts import Parser, UsageError, read_json
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 from .engine_run import exe_path, run_engine
 from .project_inputs import EXCLUDED_ROOTS, file_digest, inventory

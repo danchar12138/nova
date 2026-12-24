@@ -81,6 +81,20 @@ class WorkspaceTests(unittest.TestCase):
             target.unlink()
             self.assertTrue(shipping.exists())
 
+    def test_publication_retries_short_windows_lock_but_never_replaces_a_target(self):
+        locked = PermissionError('busy')
+        locked.winerror = 5
+        with tempfile.TemporaryDirectory() as temp, patch.object(cmd_workspace.time, 'sleep') as wait:
+            stage, target = Path(temp) / 'stage', Path(temp) / 'target'
+            with patch.object(Path, 'rename', side_effect=[locked, None]) as rename:
+                cmd_workspace.publish(stage, target)
+                self.assertEqual(rename.call_count, 2)
+                wait.assert_called_once()
+            target.mkdir()
+            with patch.object(Path, 'rename', side_effect=locked) as rename, self.assertRaises(PermissionError):
+                cmd_workspace.publish(stage, target)
+            rename.assert_called_once()
+
     def test_destination_rejects_existing_and_source_tree_paths(self):
         with tempfile.TemporaryDirectory() as root:
             existing = Path(root) / "existing"

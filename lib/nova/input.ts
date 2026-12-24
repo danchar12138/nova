@@ -147,7 +147,7 @@ export function setUiTextFocus(focused: boolean): void {
     applyTextInput();
 }
 
-/** Input state of the current frame. */
+/** Current frame input state, including keyboard (键盘), mouse and gamepad. */
 export const input = {
     /** True while the key is held. Enter/Esc alias Return/Escape; Shift/Ctrl/Control/Alt match either side. */
     isDown(key: string): boolean {

@@ -7,7 +7,7 @@ import re
 import secrets
 import zipfile
 
-from .cmd_shots import UsageError
+from .contracts import UsageError
 
 
 def _sha(data):

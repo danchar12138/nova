@@ -189,6 +189,17 @@ def encode_mp4(out, fps, audio_path=None):
     return str(target), (proc.stderr.strip() or proc.stdout.strip())[:300], media
 
 
+RESERVED = set('headless hot ctl shots shots-dir run-dir autoshot deterministic'.split())
+RESULT_FIELDS = dict(manifest='attempt or published capture JSON', video='MP4 when encoded, see media for verification',
+                     dir='capture directory', audio='offline mix when requested', lastCallbackFailure='script failure if observed',
+                     rerun_args='repeat from frame 1', retry_args='retry saved frames', full_recording_args='encode from a fresh full run')
+EXTRA = {'audio': 'auto|1|0', 'audio-checks': 'FILE', 'probe': 'FIRST:LAST:STEP', 'retry': 'NAME', 'fps': 'uint:1..1000'}
+HELP = ('Default silent. audio=auto mixes an initialized AudioSystem, 1 requires it, 0 forces silence. '
+        'Mix requires 60 Hz and default entry/speed. Full recording writes PNG, MP4 and capture.json, '
+        'plus WAV and embedded AAC with mixing. Probe writes samples only. Recover rolls back interrupted '
+        'publication. retry=NAME reuses saved frames after encoding failure.')
+
+
 def main(args):
     return record(list(args.rest))
 
@@ -446,7 +457,7 @@ def capture(rest, destination):
     seen = set()
     for arg in rest[1:]:
         key, sep, value = arg.partition('=')
-        if not sep or key in ('headless', 'hot', 'ctl', 'shots', 'shots-dir', 'run-dir', 'autoshot', 'deterministic'):
+        if not sep or key in RESERVED:
             raise ValueError('invalid or reserved recording option: ' + arg)
         if key in seen:
             raise ValueError('duplicate recording option: ' + key)
@@ -530,7 +541,8 @@ def capture(rest, destination):
             update = temp / 'attempt.tmp'
             update.write_text(json.dumps(evidence, ensure_ascii=False, allow_nan=False), encoding='utf-8')
             update.replace(plan)
-            return summary('record', status, code, manifest=str(plan), rerun_args=rerun_args,
+            links = {'audio': ['api', 'AudioSystem']} if audio and 'AudioSystem' in details.get('message', '') else {}
+            return summary('record', status, code, manifest=str(plan), rerun_args=rerun_args, next=links,
                            image_files=evidence['image_files'], elapsed_s=evidence['elapsed_s'], **details)
 
         log(f'capturing {len(selected)} images over {frames} frames' + (' with offline mix' if audio else '')
@@ -553,6 +565,7 @@ def capture(rest, destination):
             if err:
                 reason += '; see engine.stderr.log next to attempt.json'
             return failed('error', 2 if rc == 2 else EXIT_ERROR, engine_exit=rc,
+                           lastCallbackFailure=(result or {}).get('lastCallbackFailure'),
                            error=(result or {}).get('error'), display=(result or {}).get('display'),
                            input_source=opts.get('input'), input=(result or {}).get('input'),
                            gpu_command_errors=(result or {}).get('gpu_command_errors'),

@@ -3,7 +3,7 @@ import json
 import re
 from pathlib import Path
 
-from .common import EXIT_ERROR, EXIT_USAGE, REPO, log, summary
+from .common import LOCAL_TOOLS, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
 
 # There is no source directory to copy, overlay or restore. These are the entire starter.
 ENTRY = 'import { onFrame } from "nova";\n\nonFrame(() => {});\n'
@@ -33,28 +33,29 @@ def instantiate(template, target, name=None, *, engine=REPO):
     return list(pending)
 
 
+def command_parser():
+    from .contracts import Parser
+    p = Parser(prog='nova new')
+    p.add_argument('directory')
+    p.add_argument('--name')
+    if not LOCAL_TOOLS:
+        p.add_argument('--workspace', action='store_true', help='copy a standalone runtime and empty project outside the checkout')
+    return p
+
+
 def main(args):
     rest = list(args.rest)
-    name = None
-    positional = []
-    i = 0
-    while i < len(rest):
-        if rest[i] == "--name" and i + 1 < len(rest):
-            name = rest[i + 1]
-            i += 2
-        elif rest[i].startswith("--name="):
-            name = rest[i].split("=", 1)[1]
-            i += 1
-        else:
-            positional.append(rest[i])
-            i += 1
-    if len(positional) == 1 and positional[0] != "blank" and not positional[0].startswith("-"):
-        template, target = "blank", positional[0]
-    elif len(positional) == 2 and positional[0] == "blank" and not positional[1].startswith("-"):
-        template, target = positional
-    else:
-        log("usage: nova new [blank] <dir> [--name NAME]")
-        return summary("new", "usage-error", EXIT_USAGE)
+    if rest[:1] == ['blank'] and len(rest) > 1:
+        rest.pop(0)
+    try:
+        opts = command_parser().parse_args(rest)
+    except ValueError as exc:
+        log(str(exc))
+        return summary('new', 'usage-error', EXIT_USAGE, message=str(exc))
+    if getattr(opts, 'workspace', False):
+        from .cmd_workspace import main as workspace
+        return workspace(opts)
+    template, target, name = 'blank', opts.directory, opts.name
     try:
         created = instantiate(template, target, name)
     except (OSError, ValueError) as exc:

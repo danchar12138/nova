@@ -144,27 +144,19 @@ def symbolize(report_text, pdb_spec):
     return "\n".join(out) + "\n", resolved, ""
 
 
+def command_parser():
+    from .contracts import Parser
+    p = Parser(prog='nova package crash')
+    sub = p.add_subparsers(required=True).add_parser('symbolize')
+    sub.add_argument('report')
+    sub.add_argument('--pdb', required=True, metavar='FILE_OR_DIR')
+    sub.add_argument('--out')
+    return p
+
+
 def main(args):
-    rest = list(args.rest)
-    if not rest or rest[0] != "symbolize":
-        log("usage: nova package crash symbolize <report.txt> --pdb <file.pdb | directory> [--out FILE]")
-        return summary("crash", "usage-error", EXIT_USAGE)
-    rest = rest[1:]
-    report = pdb = out = None
-    i = 0
-    while i < len(rest):
-        if rest[i] == "--pdb" and i + 1 < len(rest):
-            pdb = rest[i + 1]
-            i += 2
-        elif rest[i] == "--out" and i + 1 < len(rest):
-            out = rest[i + 1]
-            i += 2
-        elif report is None and not rest[i].startswith("-"):
-            report = rest[i]
-            i += 1
-        else:
-            log(f"unexpected argument {rest[i]}")
-            return summary("crash", "usage-error", EXIT_USAGE)
+    opts = command_parser().parse_args(args.rest)
+    report, pdb, out = opts.report, opts.pdb, opts.out
     if not report or not pdb or not Path(report).exists():
         log("usage: nova package crash symbolize <report.txt> --pdb <file.pdb | directory> [--out FILE]")
         return summary("crash", "usage-error", EXIT_USAGE)

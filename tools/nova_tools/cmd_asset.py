@@ -61,17 +61,15 @@ def print_report(reports):
                 log(f"    fix: {f['fix']} ({f['doc']})")
 
 
-def cmd_inspect(rest):
+def cmd_inspect(opts):
     from .asset_structure import describe
     command = "asset inspect"
-    if len(rest) != 1 and not (len(rest) == 3 and rest[1] == "--report"):
-        return summary(command, "usage-error", EXIT_USAGE, message="nova asset inspect FILE [--report out.json]")
     try:
-        path = Path(rest[0])
+        path = Path(opts.file)
         data = describe(path)
         encoded = json.dumps({"assessment": technical_assessment(), **data}, allow_nan=False, indent=1)
-        if len(rest) == 3:
-            output = report_target(rest[2], [path])
+        if opts.report is not None:
+            output = report_target(opts.report, [path])
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(encoded, encoding="utf-8", newline="\n")
             data.update(report=str(output), nodes=len(data["nodes"]), meshes=len(data["meshes"]),
@@ -84,22 +82,8 @@ def cmd_inspect(rest):
 
 
 def cmd_validate(rest, extended=False):
-    report_path = None
-    paths = []
+    paths, report_path = rest.paths, rest.report
     command = "asset doctor" if extended else "asset validate"
-    it = iter(rest)
-    for a in it:
-        if a == "--report" and report_path is None:
-            report_path = next(it, "")
-            if not report_path or report_path.startswith("--"):
-                return summary(command, "usage-error", EXIT_USAGE, message="--report needs a path")
-        elif a.startswith("-"):
-            return summary(command, "usage-error", EXIT_USAGE, message=f"unknown option {a}")
-        else:
-            paths.append(a)
-    if not paths:
-        log(f"usage: nova {command} <file|dir> ... [--report out.json]")
-        return summary(command, "usage-error", EXIT_USAGE)
     files = collect(paths)
     if not files:
         log("no glTF, PNG, JPEG or WAV files found")
@@ -126,9 +110,6 @@ def cmd_validate(rest, extended=False):
                    **({"findings": out["files"]} if extended else {}))
 
 
-GEN_OPTIONS = {"--project": "DIR", "--out": "NEW-STAGING-DIR", "--timeout": "SECONDS", "--doctor": None}
-
-
 def cmd_gen(rest):
     try:
         return generate(rest)
@@ -139,44 +120,33 @@ def cmd_gen(rest):
 
 
 def generate(rest):
-    positional, options = [], {}
-    it = iter(rest)
-    for a in it:
-        if not a.startswith("-"):
-            positional.append(a)
-            continue
-        if a not in GEN_OPTIONS or a in options:
-            raise ValueError(f"unknown or duplicate generator option {a}")
-        value = next(it, "") if GEN_OPTIONS[a] else True
-        if not value or (isinstance(value, str) and value.startswith("--")):
-            raise ValueError(f"{a} needs {GEN_OPTIONS[a]}")
-        options[a] = value
-    timeout = float(options.get("--timeout", 600))
+    timeout = float(rest.timeout)
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("--timeout needs positive finite seconds")
-    gate = "--doctor" in options
-    if len(positional) != 2:
+    gate = bool(rest.doctor)
+    generator, request_path = rest.generator, rest.request
+    if not generator or not request_path:
         raise ValueError("expected generator and request.json; see nova asset gen --help")
-    generator = find_generator(positional[0])
+    generator = find_generator(generator)
     if generator is None:
-        log(f"generator '{positional[0]}' not found (provide the project generator path)")
+        log(f"generator '{rest.generator}' not found (provide the project generator path)")
         return summary("asset gen", "no-generator", EXIT_ERROR)
     try:
-        req = json.loads(Path(positional[1]).read_text(encoding="utf-8"))
+        req = json.loads(Path(request_path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         log(f"cannot read the request: {e}")
         return summary("asset gen", "bad-request", EXIT_ERROR)
     problems = check_request(req)
     if problems:
-        for p in problems:
-            log(f"request: {p}")
+        for problem in problems:
+            log(f"request: {problem}")
         return summary("asset gen", "bad-request", EXIT_ERROR, problems=problems)
-    project_dir = Path(options.get("--project", Path(positional[1]).resolve().parent)).resolve()
+    project_dir = Path(rest.project or Path(request_path).resolve().parent).resolve()
     dest = project_dir / "assets" / "generated" / req["id"]
     if dest.resolve() != dest or dest.exists():
         raise ValueError(f"asset destination already exists or is linked: {dest}; choose a new request id")
-    if "--out" in options:
-        work = Path(os.path.abspath(options["--out"]))
+    if rest.out:
+        work = Path(os.path.abspath(rest.out))
         if work != work.resolve() or work.exists() or work.is_relative_to(dest) or dest.is_relative_to(work):
             raise ValueError(f"--out must be a new unlinked staging directory separate from {dest}: {work}")
         work.mkdir(parents=True)
@@ -291,22 +261,42 @@ def import_generated(generator, req, project_dir, dest, work, timeout, gate):
                    errors=errors, warnings=warnings, cooked=cooked)
 
 
+def command_parser():
+    from .contracts import Parser
+    p = Parser(prog='nova asset')
+    actions = p.add_subparsers(dest='verb', required=True)
+    inspect = actions.add_parser('inspect')
+    inspect.add_argument('file')
+    inspect.add_argument('--report')
+    check = actions.add_parser('validate')
+    check.add_argument('paths', nargs='+')
+    check.add_argument('--doctor', action='store_true')
+    check.add_argument('--report')
+    cook = actions.add_parser('cook')
+    cook.add_argument('project')
+    cook.add_argument('assets', nargs='*', help='project-relative assets and optional scale=N')
+    gen = actions.add_parser('gen', description='Trusted generator reads stdin JSON with id, type (model|texture|audio), prompt and output_dir. '
+                             'Print {"ok":true,"files":[{"path":"relative-file"}]} last. Use fresh staging and assets/generated/ID directories.')
+    gen.add_argument('generator')
+    gen.add_argument('request')
+    gen.add_argument('--project', metavar='DIR')
+    gen.add_argument('--out', metavar='NEW-STAGING-DIR')
+    gen.add_argument('--timeout', type=float, default=600, metavar='SECONDS')
+    gen.add_argument('--doctor', action='store_true')
+    return p
+
+
 def main(args):
     rest = list(args.rest)
-    if rest and rest[0] == "cook":
+    if rest[:1] == ['doctor']:
+        rest = ['validate', '--doctor', *rest[1:]]
+    opts = command_parser().parse_args(rest)
+    if opts.verb == 'cook':
         from .cmd_cook import main as cook
         args.rest = rest[1:]
         return cook(args)
-    if rest and rest[0] == "inspect":
-        return cmd_inspect(rest[1:])
-    if rest and rest[0] == "gen":
-        return cmd_gen(rest[1:])
-    if rest and rest[0] == "validate":
-        deep = "--doctor" in rest
-        if deep:
-            rest.remove("--doctor")
-        return cmd_validate(rest[1:], extended=deep)
-    if rest and rest[0] == "doctor":
-        return cmd_validate(rest[1:], extended=True)
-    log("usage: nova asset --help")
-    return summary("asset", "usage-error", EXIT_USAGE)
+    if opts.verb == 'gen':
+        return cmd_gen(opts)
+    if opts.verb == 'inspect':
+        return cmd_inspect(opts)
+    return cmd_validate(opts, extended=opts.doctor)

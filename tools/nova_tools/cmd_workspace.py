@@ -1,28 +1,38 @@
 """Prepare a separate local copy of the creation tools and a blank project."""
+import ast
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 
+from .contracts import CONTROL, NATIVE_FILES, REPLAY, native_fields, native_options
 from .cli import PASSTHROUGH, SUBTOOLS
 from .cmd_check import node_exe, tsc_js
 from .cmd_new import instantiate
-from .common import EXIT_ERROR, REPO, summary
+from .common import EXIT_ERROR, REPO, WORKSPACE_CONFIGS, summary
 from .project_inputs import file_digest
 from .version import source_version
 
 
-SUPPORT = """__init__ assessment asset_doctor asset_structure asset_validate cli common ctl_client
-engine_run exe_resources look_image look_report look_scene package_soak pak_writer pngio
-project_inputs record_audio task_brief trial_audit trial_pair trial_playtest ts_exports version visual_review world_bake""".split()
-
-
 def tool_files():
-    modules = [*SUPPORT, "cmd_docs", "cmd_cook", "cmd_doctor", *("cmd_" + name for name in (*PASSTHROUGH, *SUBTOOLS.values()))]
-    return [Path(f"tools/nova_tools/{m}.py") for m in modules] + [Path("tools/nova_tools/ts_exports.cjs"),
-        Path("tools/nova_tools/api_lookup.cjs"), Path("tools/nova_tools/check_project.cjs"), Path("tools/nova.py")]
+    # Start with public dispatch roots, follow local imports (including lazy ones).
+    pending = {'__init__', 'cli', 'cmd_doctor', *('cmd_' + k for k in (*PASSTHROUGH, *SUBTOOLS.values()))}
+    checkout_only = {'cmd_workspace', 'cmd_build', 'clang_checks'}
+    modules = set()
+    while pending:
+        name = pending.pop()
+        if name in modules or name in checkout_only:
+            continue
+        modules.add(name)
+        tree = ast.parse(Path(__file__).with_name(name + '.py').read_text(encoding='utf-8'))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.level == 1:
+                pending.update([node.module] if node.module else [a.name for a in node.names])
+    return [Path(f'tools/nova_tools/{m}.py') for m in sorted(modules)] + [
+        Path('tools/nova_tools/api_lookup.cjs'), Path('tools/nova_tools/check_project.cjs'), Path('tools/nova.py')]
 
 
 def runtime_files(config):
@@ -51,7 +61,7 @@ def runtime_files(config):
 
 def sources():
     for name in ("VERSION", "nova.cmd", "types/nova-native.d.ts",
-                 "third_party/components.json", "engine/core/include/nova/core/error_codes.def", "engine/app/src/run_options.def", "lib/tsconfig.base.json",
+                 "third_party/components.json", "engine/core/include/nova/core/error_codes.def", *NATIVE_FILES, "lib/tsconfig.base.json",
                  "ENGINE-GUIDE.md", *tool_files()):
         yield REPO / name
     # Ignore untracked local experiments and build caches, even under the public source tree.
@@ -59,7 +69,7 @@ def sources():
     for name in raw.decode("utf-8").split("\0"):
         if name.endswith((".ts", ".slang")):
             yield REPO / name
-    for config in ("dev", "shipping"):
+    for config in WORKSPACE_CONFIGS:
         yield from runtime_files(config)
     node, tsc = node_exe(), tsc_js()
     if not node or not tsc:
@@ -109,16 +119,32 @@ def copy_input(path, tools):
 
 
 def check_runtime(root, version):
-    for config in ("dev", "shipping"):
+    for config in WORKSPACE_CONFIGS:
         exe = root / "build" / config / "bin/nova.exe"
         try:
-            data = json.loads(subprocess.check_output([str(exe), "version"], cwd=root, timeout=30))
+            data = json.loads(subprocess.check_output([str(exe), "version", "--contracts"], cwd=root, timeout=30))
             if data.get("version") == version and data.get("config") == config:
-                continue
+                expected = dict(options=native_options(root), methods=native_fields(CONTROL, root), replay=native_fields(REPLAY, root))
+                stale = [key for key in expected if data.get(key) != expected[key]]
+                if not stale:
+                    continue
+                raise ValueError('binary differs from source contracts: ' + ', '.join(stale))
             reason = f"found {data.get('config')} {data.get('version')}"
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             reason = str(exc)
         raise ValueError(f"expected {config} {version}, {reason}; run nova build --config {config}")
+
+
+def publish(stage, target):
+    # Windows can briefly retain a handle after probing the staged executables.
+    for delay in (0.05, 0.1, 0.2, 0.4, None):
+        try:
+            stage.rename(target)
+            return
+        except PermissionError as exc:
+            if delay is None or getattr(exc, 'winerror', None) not in (5, 32) or target.exists():
+                raise
+            time.sleep(delay)
 
 
 def prepare(target, name):
@@ -139,7 +165,7 @@ def prepare(target, name):
         info = dict(version=version, local_use_only=True, filesystem_isolation=False, copied_bytes=total, shared_bytes=shared)
         (tools / "local-tools.json").write_text(json.dumps(info), encoding="utf-8", newline="\n")
         instantiate("blank", stage / "project", name, engine=Path("../runtime"))
-        stage.rename(target)
+        publish(stage, target)
     return {**info, "project": str(target / "project"), "launcher": str(target / "runtime/nova.cmd"),
             "guide": str(target / "project/ENGINE-GUIDE.md"), "discover": ["--help", "--json"]}
 

@@ -264,6 +264,12 @@ def analyse(project, review, config, result, state, samples, extra, frames):
     review.metrics["resource_observations"] = extra
 
 
+RESERVED = {'headless', 'hot', 'ctl', 'shots', 'shots-dir'}
+EXTRA = {}
+FLAGS = {'strict': None, 'no-run': None, 'shots': 'FILE', 'cohort': 'FILE'}
+HELP = 'Use --shots with --cohort to measure project-declared budgets.'
+
+
 def main(args):
     rest = list(args.rest)
     strict = "--strict" in rest

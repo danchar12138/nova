@@ -1,7 +1,8 @@
 #include "nova/app/run.h"
-#include "graph_timing.h"
 
-#include <map>
+#include <d3d12.h>
+#include <psapi.h>
+
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -10,20 +11,22 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <thread>
 #include <unordered_map>
 
-#include <nlohmann/json.hpp>
-
+#include "graph_timing.h"
 #include "nova/app/frame_renderer.h"
 #include "nova/app/options.h"
 #include "nova/app/upscaling.h"
 #include "nova/core/clock.h"
-#include "nova/core/image_io.h"
 #include "nova/core/fatal.h"
+#include "nova/core/fields.h"
+#include "nova/core/image_io.h"
 #include "nova/core/log.h"
 #include "nova/core/pak.h"
 #include "nova/core/profile.h"
@@ -38,9 +41,6 @@
 #include "nova/rhi/device.h"
 #include "nova/rhi/swapchain.h"
 #include "nova/script/host.h"
-
-#include <d3d12.h>
-#include <psapi.h>
 
 namespace nova::app {
 namespace {
@@ -106,9 +106,17 @@ std::filesystem::path findEngineRoot() {
     return {};
 }
 
+const nlohmann::json& controlMethods() {
+    static const auto methods = nlohmann::json::parse(
+#include "ctl.def"
+    );
+    return methods;
+}
+
 int printSummary(const std::string& result, int exitCode, const std::string& extra) {
     std::printf(
         "{\"nova\":\"run\",\"result\":\"%s\",\"exit\":%d,"
+        R"("next":{"tools":["--help","--json"],"help":["run","-h","--json"],"runtime":["ctl","list"],"replay":["run","input","-h","--json"]},)"
         "\"assessment\":{\"scope\":\"technical-engineering\",\"product_quality_assessed\":false,"
         "\"product_quality_reviewer\":\"working-model\"}%s%s}\n",
         result.c_str(), exitCode, extra.empty() ? "" : ",", extra.c_str());
@@ -999,10 +1007,17 @@ int runProject(const std::vector<std::string>& args) {
         auto params = nlohmann::json::parse(req.paramsJson, nullptr, false);
         if (params.is_discarded() || params.is_null()) params = nlohmann::json::object();
         auto bad = [&](const std::string& message) { req.fail(-32602, message, err::CTL_1.str()); };
-        static const char* readOnlyMethods[] = {
-            "screenshot",   "capture",      "perf.get",   "graph.get",   "log.tail",   "state.hash", "time.get",
-            "graphics.get", "scene.render", "scene.dump", "scene.query", "param.list", "param.get"};
-        if (ctlReadOnly && std::none_of(std::begin(readOnlyMethods), std::end(readOnlyMethods), [&](const char* r) { return m == r; })) {
+        const auto& methods = controlMethods();
+        if (!methods.contains(m)) {
+            req.fail(-32601, "unknown method '" + m + "'; see `nova ctl list`", err::CTL_1.str());
+            return;
+        }
+        const auto& method = methods.at(m);
+        if (params.size() < method.value("minFields", size_t{0}))
+            return bad(method.at("description").get<std::string>());
+        if (auto error = validateFields(method.at("fields"), params); !error.empty())
+            return bad(m + ": " + error);
+        if (ctlReadOnly && !method.at("readOnly").get<bool>()) {
             req.fail(-32000, "this build is read-only for ctl (Profile configuration); '" + m + "' needs a Dev or Debug build", err::CTL_1.str());
             return;
         }
@@ -1020,15 +1035,10 @@ int runProject(const std::vector<std::string>& args) {
         } else if (m == "time.get") {
             req.respond(timeJson());
         } else if (m == "time.scale") {
-            if (!params.contains("value") || !params["value"].is_number() || params["value"].get<double>() < 0 ||
-                params["value"].get<double>() > 100) {
-                return bad("time.scale needs {\"value\": number between 0 and 100}");
-            }
             timeState.scale = params["value"].get<double>();
             req.respond(timeJson());
         } else if (m == "time.step") {
-            uint64_t n = params.value("frames", 1);
-            if (n == 0 || n > 100000) return bad("time.step needs {\"frames\": integer between 1 and 100000}");
+            const auto n = params.at("frames").get<uint64_t>();
             timeState.paused = true;
             timeState.stepRemaining += n;
             stepWaits.push_back({simFrame + timeState.stepRemaining, std::move(req)});
@@ -1055,11 +1065,8 @@ int runProject(const std::vector<std::string>& args) {
                      holder->respond(out.dump());
                  }}});
         } else if (m == "capture") {
-            if (!params.contains("frames") || !params["frames"].is_number_unsigned() ||
-                (params.contains("every") && !params["every"].is_number_unsigned()))
-                return bad("capture requires positive integer frames and every");
             const auto frames = params["frames"].get<uint64_t>();
-            const uint64_t every = params.value("every", uint64_t{1});
+            const uint64_t every = params.at("every").get<uint64_t>();
             if (frames == 0 || every == 0 || frames - 1 > (UINT64_MAX - simFrame - 1) / every)
                 return bad("capture needs positive frames and every within the simulation frame range");
             if (timeState.paused && timeState.stepRemaining == 0)
@@ -1095,13 +1102,12 @@ int runProject(const std::vector<std::string>& args) {
         } else if (m == "perf.get") {
             req.respond(perfJson());
         } else if (m == "log.tail") {
-            req.respond(logTail(params.value("n", 20), params.value("level", "info")));
+            req.respond(logTail(params.at("n").get<size_t>(), params.at("level").get<std::string>()));
         } else if (m == "reload") {
-            std::string what = params.value("what", "all");
+            std::string what = params.at("what").get<std::string>();
             nlohmann::json out = {{"queued", nlohmann::json::array()},
                                   {"reloaded", nlohmann::json::array()},
                                   {"skipped", nlohmann::json::array()}};
-            if (what != "ts" && what != "shaders" && what != "assets" && what != "all") return bad("reload.what must be ts, shaders, assets or all");
             // Assets are reloaded in place by the script runtime (lib/nova/assets/hot.ts); the file watcher does the same for every changed file by itself.
             if (what == "ts" || what == "all") {
                 if (scriptHost) {
@@ -1133,9 +1139,7 @@ int runProject(const std::vector<std::string>& args) {
             if (!out["queued"].empty())
                 out["paused"] = timeState.paused;
             req.respond(out.dump());
-        } else if (m == "eval" || m == "graphics.get" || m == "scene.render" || m == "scene.dump" ||
-                   m == "scene.query" || m == "param.list" || m == "param.get" || m == "param.set" ||
-                   m == "graph.get" || m == "state.hash") {
+        } else if (method.at("script").get<bool>()) {
             auto r = scriptCtl(m, params.dump());
             if (!r) {
                 req.fail(-32000, r.error().message, r.error().code ? r.error().code->str() : err::CTL_1.str());
@@ -1567,8 +1571,9 @@ int runProject(const std::vector<std::string>& args) {
     if (scriptFaulted) {
         const auto callback = nlohmann::json::parse(lastFailure, nullptr, false);
         const auto code = callback.is_object() ? callback.value("code", err::SCRIPT_3.str()) : err::SCRIPT_3.str();
-        extra += std::format(R"(,"error":"{}","message":"unrecovered script failure; see lastCallbackFailure and log")",
-                             code);
+        const auto cause = callback.is_object() ? callback.value("message", "unrecovered script failure")
+                                                : "unrecovered script failure";
+        extra += std::format(R"(,"error":"{}","message":"{}")", log::jsonEscape(code), log::jsonEscape(cause));
         return printSummary("script-error", 1, extra);
     }
     if (commandErrors > 0) {
@@ -1608,6 +1613,19 @@ int runCommandLine(const std::vector<std::string>& args) {
         return runProject(packagedArgs);
     }
 
+    if (args.size() == 2 && args[0] == "version" && args[1] == "--contracts") {
+        nlohmann::json options = nlohmann::json::object();
+#define NOVA_RUN_OPTION(id, name, domain) options[name] = domain;
+#include "run_options.def"
+#undef NOVA_RUN_OPTION
+        const nlohmann::json data = {{"version", versionString()},
+                                     {"config", buildConfigName()},
+                                     {"options", options},
+                                     {"methods", controlMethods()},
+                                     {"replay", nlohmann::json::parse(input::replayContract())}};
+        std::printf("%s\n", data.dump().c_str());
+        return 0;
+    }
     if (args.empty() || args[0] == "version") {
         std::printf("{\"nova\":\"version\",\"result\":\"ok\",\"exit\":0,\"version\":\"%s\",\"config\":\"%s\"}\n",
                     versionString(), buildConfigName());

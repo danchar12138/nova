@@ -18,6 +18,11 @@ from .engine_run import default_seed, exe_path, run_engine
 EXIT_BENCH = 3
 
 
+RESERVED = {'headless', 'hot', 'ctl'}
+EXTRA = {'runs': 'uint:1..', 'windowed': '0|1|true|false|on|off'}
+HELP = 'Defaults to three runs of 300 frames each.'
+
+
 def main(args):
     rest = list(args.rest)
     if not rest or ("=" in rest[0] and not Path(rest[0]).is_dir()):

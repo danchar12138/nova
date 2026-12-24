@@ -1,0 +1,194 @@
+"""Follow public routes and compare their claims with real consumers."""
+import contextlib
+import io
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from . import cli, cmd_api, cmd_ctl, cmd_job, cmd_workspace, contracts
+from .common import REPO
+from .engine_run import exe_path, run_engine
+
+
+class Discovery(unittest.TestCase):
+    def invoke(self, *args, expected=0):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main(list(args)), expected, (args, output.getvalue()))
+        result = json.loads(output.getvalue())
+        self.assertEqual(result['exit'], expected)
+        return result
+
+    def test_every_disclosed_help_path_is_executable_without_dispatch(self):
+        with patch.object(cli, 'dispatch', side_effect=AssertionError('help dispatched')):
+            root = self.invoke('--help', '--json')
+            self.assertEqual(root['commands'].keys(), root['help_args'].keys())
+            queue = list(root['help_args'].values())
+            visited = set()
+            while queue:
+                args = queue.pop()
+                if tuple(args) in visited:
+                    continue
+                visited.add(tuple(args))
+                result = self.invoke(*args)
+                self.assertEqual(result['result'], 'help')
+                self.assertIsInstance(result['parameters'], dict)
+                self.assertEqual(result['next']['tools'], ['--help', '--json'])
+                queue.extend(result.get('help_args', {}).values())
+            for method in cmd_ctl.methods():
+                self.assertIn(('ctl', method, '-h', '--json'), visited)
+
+    def test_unrelated_command_is_not_imported_and_invalid_routes_do_not_succeed(self):
+        with patch.dict('sys.modules', {'nova_tools.cmd_world': None, 'nova_tools.cmd_job': None}):
+            self.invoke('api', '-h', '--json')
+            self.invoke('run', '-h', '--json')
+        for path in [('ctl', 'missing'), ('asset', 'missing'), ('world', 'missing'), ('package', 'crash', 'oops'), ('job', 'oops')]:
+            error = self.invoke(*path, '-h', '--json', expected=5)
+            self.assertEqual(self.invoke(*error['next']['help'])['result'], 'help')
+        typo = self.invoke('recrod', expected=5)
+        self.assertEqual(typo['help'], 'nova --help')
+        self.assertIn('record', self.invoke(*typo['next']['tools'])['commands'])
+
+    def test_control_registry_reaches_native_and_script_handlers(self):
+        registry = cmd_ctl.methods()
+        source = (REPO / 'engine/app/src/run.cpp').read_text(encoding='utf-8')
+        native = source.split('auto handleCtl =', 1)[1].split('method.at("script")', 1)[0]
+        script = (REPO / 'lib/nova/debug.ts').read_text(encoding='utf-8')
+        self.assertEqual({k for k, v in registry.items() if not v['script']}, set(re.findall(r'm == "([\w.]+)"', native)))
+        self.assertEqual({k for k, v in registry.items() if v['script']}, set(re.findall(r'case "([\w.]+)":', script)) - {'replay.check'})
+        for method, spec in registry.items():
+            self.assertEqual(self.invoke('ctl', method, '-h', '--json')['fields'], spec['fields'])
+            for key, rule in spec['fields'].items():
+                if 'default' in rule:
+                    contracts.validate(key, rule['default'], rule)
+        with patch.object(cmd_ctl.CtlClient, 'connect_project', side_effect=AssertionError('connected')):
+            for args in [('scene.render', 'limit=501'), ('time.step', 'frames=0'), ('time.scale', 'value=true'),
+                         ('param.set', 'key=x'), ('graphics.get', 'foo=1'), ('reload', 'what=wrong')]:
+                self.invoke('ctl', *args, expected=5)
+
+    def test_named_blank_and_workspace_use_the_same_parser(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'space name'
+            self.invoke('new', str(path), '--name', 'trial')
+            self.assertEqual(json.loads((path / 'nova.json').read_text())['name'], 'trial')
+            with patch.object(cmd_workspace, 'prepare', return_value={}) as prepare:
+                self.invoke('new', '--workspace', str(path), '--name', 'trial')
+                prepare.assert_called_once_with(str(path), 'trial')
+            self.invoke('new', str(path), '--typo', expected=5)
+
+    def test_copy_has_self_contained_public_help(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for rel in [*cmd_workspace.tool_files(), *contracts.NATIVE_FILES]:
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPO / rel, root / rel)
+            (root / 'local-tools.json').write_text('{}')
+            # Isolate the interpreter from the checkout, site packages and PYTHONPATH.
+            script = """
+import sys, json, io, contextlib
+sys.path.insert(0, 'tools')
+from nova_tools import cli
+with contextlib.redirect_stdout(io.StringIO()) as out:
+    assert cli.main(['-h', '--json']) == 0
+root = json.loads(out.getvalue())
+for route in root['help_args'].values():
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        assert cli.main(route) == 0, route
+    info = json.loads(out.getvalue())
+    assert info['result'] == 'help'
+    if route[0] in ('run', 'test', 'shots'):
+        assert info['parameters']['--config']['choices'] == ['dev', 'shipping']
+print(json.dumps(list(root['commands'])))
+"""
+            names = json.loads(subprocess.check_output([sys.executable, '-IS', '-c', script], cwd=root))
+            self.assertEqual(set(names), {'doctor', *cli.TOOLS})
+            self.assertFalse((root / '.nova').exists())
+
+    def test_job_list_recovers_local_requests_without_observing_or_launching(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(cmd_job, 'launch', side_effect=AssertionError('launched')):
+            project = Path(temp).resolve() / 'probe'
+            self.invoke('new', str(project))
+            listing = ['job', 'list', str(project)]
+            self.assertEqual(self.invoke(*listing)['total'], 0)
+            self.assertFalse((project / '.nova').exists())
+            root = cmd_job.directory(project, 'probe')
+            root.mkdir(parents=True)
+            cmd_job.publish(root / 'request.json', dict(command=['check'], pid=1234, started=1))
+            self.assertEqual(self.invoke(*listing)['jobs'][0]['state'], 'unconfirmed')
+            cmd_job.publish(root / 'report.json', dict(result='ok', exit=0))
+            cmd_job.publish(root / 'done.json', dict(finished=2, outcome='ok', command_exit=0))
+            row = self.invoke(*listing, '--limit', '1')['jobs'][0]
+            self.assertEqual(row['state'], 'finished')
+            self.assertFalse((root / 'observed').exists())
+            self.assertEqual(self.invoke(*row['status_args'])['id'], 'probe')
+            self.assertTrue((root / 'observed').exists())
+            cmd_job.publish(root / 'report.json', dict(result='error', exit=1))
+            self.invoke(*row['wait_args'], expected=1)
+            self.invoke(*listing, '--limit', '0', expected=5)
+            self.invoke('job', str(project), 'invalid', 'record', '--fps', '1001', expected=5)
+
+    def test_declaration_navigation_and_misses(self):
+        result = cmd_api.lookup(['PointLight', 'SpotLight.angle', 'search 键盘', 'search 射线', 'search 照明', 'PointLight.unknown'])
+        light, angle, *rest = result['results']
+        nav = light['matches'][0]['next']
+        self.assertEqual(nav['constructor'], ['api', 'PointLight.constructor'])
+        self.assertIn('radians', angle['matches'][0]['owner_summary'])
+        self.assertTrue(all(row['total'] for row in rest[:-1]))
+        self.assertEqual(rest[-1]['next']['members'], nav['members'])
+        first = self.invoke(*nav['members'], '--limit', '2')
+        second = self.invoke(*first['next']['page'])
+        self.assertEqual(second['offset'], 2)
+        self.assertEqual(self.invoke(*first['matches'][0]['lookup_args'])['mode'], 'exact')
+        self.assertEqual(self.invoke('api', 'batch', 'QzxGone', 'QzxAlsoGone')['result'], 'no-match')
+
+    def test_native_contract_drift_rejected_even_at_same_version(self):
+        with patch.object(subprocess, 'check_output', return_value=b' {"version":"same","config":"dev","options":{}}'):
+            with self.assertRaisesRegex(ValueError, 'differs from source contracts'):
+                cmd_workspace.check_runtime(REPO, 'same')
+
+    @unittest.skipUnless(exe_path().exists(), 'requires the development binary')
+    def test_advertised_replay_and_option_boundaries_reach_the_engine(self):
+        compiled = json.loads(subprocess.check_output([exe_path(), 'version', '--contracts'], timeout=20))
+        self.assertEqual(compiled['options'], cli.runtime_options('run'))
+        self.assertEqual(compiled['methods'], cmd_ctl.methods())
+        sample = self.invoke(*self.invoke('record', '-h', '--json')['help_args']['input'])
+        self.assertEqual(compiled['replay'], sample['schema'])
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp) / 'probe'
+            self.invoke('new', str(project))
+            path = project / 'probe.json'
+            path.write_text(json.dumps(sample['example']))
+            args = ['headless=1', 'res=64x64', 'frames=3', 'ctl=0', 'hot=0', 'input=probe.json']
+            code, run, _ = run_engine(project, [*args, 'framegen=1x'])
+            self.assertEqual(code, 0, run)
+            self.assertEqual(run['replay']['events_frame_ack'], len(sample['example']['events']))
+            self.assertTrue(run['replay']['complete'])
+            for option in ['fps=1001', 'framegen=5x', 'paper-white=nan', 'spp=1000001']:
+                self.invoke('run', str(project), option, expected=5)
+                code, result, _ = run_engine(project, [*args, option])
+                self.assertEqual(code, 5)
+                self.assertIn(option.partition('=')[0], result['message'])
+            sample['example']['events'][0]['frame'] = 0
+            path.write_text(json.dumps(sample['example']))
+            code, result, _ = run_engine(project, args)
+            self.assertEqual(code, 5)
+            self.assertIn('events[0]', result['message'])
+
+    @unittest.skipUnless(exe_path().exists(), 'requires the development binary')
+    def test_wait_reports_first_failure_and_preserves_command_evidence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp) / 'probe'
+            self.invoke('new', str(project))
+            job = self.invoke('record', str(project), '--async', 'frames=3', 'res=64x64', 'audio=1')
+            result = self.invoke(*job['wait_args'], '45', expected=1)
+            self.assertTrue(result['terminal'])
+            self.assertEqual(result['outcome'], 'error')
+            self.assertIn('AudioSystem', result['message'])
+            self.assertEqual(result['next']['audio'], ['api', 'AudioSystem'])
+            self.assertTrue(result['lastCallbackFailure']['location'])
+            self.assertEqual(result['message'], json.loads(Path(result['report']).read_text(encoding='utf-8'))['message'])

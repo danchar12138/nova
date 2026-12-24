@@ -4,7 +4,7 @@ import math
 import re
 from pathlib import Path
 
-from .cmd_shots import Parser, UsageError, read_json
+from .contracts import Parser, UsageError, read_json
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_TARGET_MISSED, EXIT_USAGE, REPO, log, summary
 
 def cohort_limits(cohort):

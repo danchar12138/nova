@@ -1,7 +1,7 @@
 """Bind an opt-in playable release to a recorded delivery. No launch, upload or quality verdict during audit."""
 import re
 
-from .cmd_shots import UsageError, read_json
+from .contracts import UsageError, read_json
 from .cmd_trial import digest, history, runtime_identity, runtime_snapshot
 from .project_inputs import file_digest, inventory
 from .trial_pair import _document

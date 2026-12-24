@@ -8,6 +8,12 @@ import subprocess
 from .common import ALL_CONFIGS as CONFIGS, EXIT_ENV, EXIT_USAGE, REPO, log, summary
 
 
+RESERVED = set()
+EXTRA = {}
+FLAGS = {'config': '|'.join(CONFIGS)}
+HELP = 'autoshot=N saves frame N and ends the run unless frames=M is set. Do not overlap shots. Use res=1280x720.'
+
+
 def main(args):
     rest = list(args.rest)
     config = "dev"
@@ -18,7 +24,7 @@ def main(args):
         config = rest[1]
         rest = rest[2:]
     if not rest:
-        log("usage: nova run [--config debug|dev|profile|shipping] <project-dir> [key=value ...]")
+        log(f"usage: nova run [--config {FLAGS['config']}] <project-dir> [key=value ...]")
         return summary("run", "usage-error", EXIT_USAGE)
     exe = REPO / "build" / config / "bin" / "nova.exe"
     if not exe.exists():

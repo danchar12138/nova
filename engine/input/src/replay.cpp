@@ -7,11 +7,20 @@
 #include <nlohmann/json.hpp>
 #include <sstream>
 
+#include "nova/core/fields.h"
+
 namespace nova::input {
 namespace {
 
 using nlohmann::json;
 using Type = platform::InputEvent::Type;
+
+const json& schema() {
+    static const auto contract = json::parse(
+#include "replay.def"
+    );
+    return contract;
+}
 
 const char* typeName(Type t) {
     switch (t) {
@@ -59,17 +68,22 @@ json toJsonValue(const platform::InputEvent& e) {
 }
 
 // Reads one event object; the nlohmann exceptions of type mismatches are caught by the caller.
-Result<platform::InputEvent> eventFromValue(const json& j, const std::string& where) {
+Result<platform::InputEvent> eventFromValue(json j, const std::string& where) {
     if (!j.is_object() || !j.contains("type") || !j["type"].is_string()) {
-        return makeError(err::CTL_2, where + ": an event needs a string 'type' (key, mouse_move, mouse_button, wheel)");
+        return makeError(err::CTL_2, where + ": an event needs a string 'type'");
     }
     platform::InputEvent e;
     const std::string type = j["type"].get<std::string>();
+    j.erase("type");
+    const auto& types = schema().at("events");
+    if (!types.contains(type))
+        return makeError(err::CTL_2, where + ": unknown event type '" + type + "'");
+    if (auto error = validateFields(types.at(type), j); !error.empty())
+        return makeError(err::CTL_2, where + ": " + error);
     if (type == "key") {
-        if (!j.contains("key") || !j["key"].is_string()) return makeError(err::CTL_2, where + ": a key event needs a string 'key'");
         e.type = Type::Key;
         e.key = j["key"].get<std::string>();
-        e.down = j.value("down", true);
+        e.down = j.at("down").get<bool>();
     } else if (type == "mouse_move" || type == "mouse_button") {
         const bool move = type == "mouse_move";
         e.type = move ? Type::MouseMove : Type::MouseButton;
@@ -78,8 +92,8 @@ Result<platform::InputEvent> eventFromValue(const json& j, const std::string& wh
             e.dx = j.value("dx", 0.0f);
             e.dy = j.value("dy", 0.0f);
         } else {
-            e.button = j.value("button", 1);
-            e.down = j.value("down", true);
+            e.button = j.at("button").get<int>();
+            e.down = j.at("down").get<bool>();
         }
         e.hasPosition = j.contains("x") && j.contains("y");
         if (!e.hasPosition && (move || j.contains("x") || j.contains("y")))
@@ -93,11 +107,7 @@ Result<platform::InputEvent> eventFromValue(const json& j, const std::string& wh
         if (!std::isfinite(e.x) || !std::isfinite(e.y) || !std::isfinite(e.dx) || !std::isfinite(e.dy))
             return makeError(err::CTL_2, where + ": mouse coordinates and deltas must be finite");
         if (j.contains("clientWidth") || j.contains("clientHeight")) {
-            auto dimension = [&](const char* key) {
-                return j.contains(key) && j[key].is_number_unsigned() && j[key] > 0 &&
-                       j[key] <= std::numeric_limits<uint32_t>::max();
-            };
-            if (!e.hasPosition || !dimension("clientWidth") || !dimension("clientHeight"))
+            if (!e.hasPosition || !j.contains("clientWidth") || !j.contains("clientHeight"))
                 return makeError(err::CTL_2,
                                  where + ": provide x/y and positive integer clientWidth/clientHeight together");
             e.clientWidth = j["clientWidth"].get<uint32_t>();
@@ -109,24 +119,30 @@ Result<platform::InputEvent> eventFromValue(const json& j, const std::string& wh
         e.y = j.value("y", 0.0f);
     } else if (type == "gamepad_button") {
         e.type = Type::GamepadButton;
-        e.pad = j.value("pad", 0);
-        e.key = j.value("button", std::string());
-        e.down = j.value("down", true);
+        e.pad = j.at("pad").get<int>();
+        e.key = j.at("button").get<std::string>();
+        e.down = j.at("down").get<bool>();
     } else if (type == "gamepad_axis") {
         e.type = Type::GamepadAxis;
-        e.pad = j.value("pad", 0);
-        e.key = j.value("axis", std::string());
-        e.x = j.value("value", 0.0f);
+        e.pad = j.at("pad").get<int>();
+        e.key = j.at("axis").get<std::string>();
+        e.x = j.at("value").get<float>();
     } else if (type == "text") {
         e.type = Type::Text;
-        e.key = j.value("text", std::string());
+        e.key = j.at("text").get<std::string>();
     } else {
         return makeError(err::CTL_2, where + ": unknown event type '" + type + "' (key, mouse_move, mouse_button, wheel, text, gamepad_button, gamepad_axis)");
     }
+    if (!std::isfinite(e.x) || !std::isfinite(e.y))
+        return makeError(err::CTL_2, where + ": coordinates must be finite");
     return e;
 }
 
 }  // namespace
+
+std::string replayContract() {
+    return schema().dump();
+}
 
 uint64_t Replay::lastFrame() const {
     uint64_t last = 0;
@@ -173,6 +189,8 @@ Result<Replay> parseReplay(const std::string& text, const std::string& name) {
     if (doc.is_discarded() || !doc.is_object()) return makeError(err::CTL_2, name + " is not a JSON object");
     Replay replay;
     try {
+        if (auto error = validateFields(schema().at("file"), doc); !error.empty())
+            return makeError(err::CTL_2, name + ": " + error);
         if (doc.contains("seed")) {
             if (!doc["seed"].is_number_unsigned())
                 return makeError(err::CTL_2, "'seed' must be a non-negative integer");
@@ -184,10 +202,15 @@ Result<Replay> parseReplay(const std::string& text, const std::string& name) {
             if (!events.is_array()) return makeError(err::CTL_2, "'events' must be an array");
             for (size_t i = 0; i < events.size(); ++i) {
                 const std::string where = file.filename().string() + ": events[" + std::to_string(i) + "]";
-                if (!events[i].is_object() || !events[i].contains("frame") || !events[i]["frame"].is_number_unsigned()) {
-                    return makeError(err::CTL_2, where + " needs an unsigned integer 'frame' (1-based simulation frame)");
+                json timing = json::object();
+                json event = events[i];
+                if (event.contains("frame")) {
+                    timing["frame"] = event.at("frame");
+                    event.erase("frame");
                 }
-                auto e = eventFromValue(events[i], where);
+                if (auto error = validateFields(schema().at("timing"), timing); !error.empty())
+                    return makeError(err::CTL_2, where + ": " + error);
+                auto e = eventFromValue(std::move(event), where);
                 if (!e) return e.error();
                 replay.events.push_back({events[i]["frame"].get<uint64_t>(), e.takeValue()});
             }
@@ -196,12 +219,10 @@ Result<Replay> parseReplay(const std::string& text, const std::string& name) {
             const json& checks = doc["checks"];
             if (!checks.is_array()) return makeError(err::CTL_2, "'checks' must be an array");
             for (size_t i = 0; i < checks.size(); ++i) {
-                const json& c = checks[i];
-                if (!c.is_object() || !c.contains("frame") || !c.contains("eval") || !c.contains("equals") ||
-                    !c["frame"].is_number_unsigned() || !c["eval"].is_string()) {
-                    return makeError(err::CTL_2, file.filename().string() + ": checks[" + std::to_string(i) +
-                                                     "] needs 'frame' (integer), 'eval' (script expression) and 'equals' (JSON value)");
-                }
+                auto c = checks[i];
+                if (auto error = validateFields(schema().at("check"), c); !error.empty())
+                    return makeError(err::CTL_2,
+                                     file.filename().string() + ": checks[" + std::to_string(i) + "]: " + error);
                 replay.checks.push_back({c["frame"].get<uint64_t>(), c["eval"].get<std::string>(), c["equals"].dump()});
             }
         }

@@ -93,7 +93,7 @@ export class DirectionalLight extends Light {
     }
 }
 
-/** A point light. `intensity` is in candela; setting `power` converts from lumens (power = 4 pi * intensity, e.g. 800 lm is about 64 cd isotropic). */
+/** A point light (光源, 照明). `intensity` is in candela; setting `power` converts from lumens (power = 4 pi * intensity, e.g. 800 lm is about 64 cd isotropic). */
 export class PointLight extends Light {
     readonly isPointLight = true;
     /** Light is cut off beyond this distance in meters; 0 means no cutoff (physical inverse-square falloff only). */

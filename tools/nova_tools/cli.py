@@ -1,65 +1,50 @@
 """One command registry for local copies, shell dispatch and progressive help."""
 import argparse
 import importlib
+import json
 from pathlib import Path
-import re
 import sys
 import uuid
 
 from .common import EXIT_ERROR, EXIT_USAGE, LOCAL_TOOLS, REPO, summary
-from .cmd_job import COMMANDS as BACKGROUND
+from .contracts import (BACKGROUND, RUN, Parser, children, help_args, native_options, option_rule,
+                        parameters, replay_help, validate_options)
 
-# Public command, purpose and invocation. Detailed argparse contracts come from the command itself.
+# Public names and short purposes only. Load a single handler for the next level.
 TOOLS = {
-    "api": ("Discover modules, symbols, parameters and error codes", ""),
-    "new": ("Create a blank project", "DIR [--name NAME]"),
-    "check": ("Check project configuration and TypeScript", "[PROJECT]"),
-    "run": ("Run or capture a frame", "[--config CONFIG] [PROJECT] [key=value ...]"),
-    "ctl": ("List methods or control a running project", "[--project DIR | --pipe NAME] [list | METHOD key=value ...]"),
-    "asset": ("Inspect, validate, generate or cook assets", "inspect FILE [--report JSON] | validate PATH ... [--doctor] [--report JSON] | cook PROJECT [ASSET ...] [scale=N]"),
-    "world": ("Bake or measure height fields", "bake|stats"),
-    "record": ("Capture replay video, mix audio or sample frames", "[PROJECT] frames=N [audio=auto|1|0] [audio-checks=FILE] [probe=FIRST:LAST:STEP] | retry=NAME | recover"),
-    "shots": ("Capture project-defined views", ""),
-    "cinema": ("Render at fixed times", ""),
-    "look": ("Measure images or recorded frames", ""),
-    "bench": ("Benchmark project performance", "[PROJECT] [runs=N] [frames=N] [windowed=0|1]"),
-    "sim": ("Run deterministic simulations", "[PROJECT] [runs=N] [frames=N] [jobs=N] [seed=N] [speed=max] [out=FILE]"),
-    "test": ("Run TypeScript or golden image tests", "[PROJECT] [--config CONFIG] [--filter X] [--timeout SECONDS] [--test-upscaler taa|off] [--golden] [--update-golden]"),
-    "review": ("Measure project diagnostics", "[PROJECT] [frames=N] [--strict] [--no-run] [--shots FILE] [--cohort FILE]"),
-    "trial": ("Record and audit project evidence; brief manages optional task input", ""),
-    "package": ("Build, verify, audit or diagnose a distribution", "[PROJECT] [--out DIR] [--name NAME] [--frames N] [--also FILE] [--merge FILE] [--segment N] [--result FILE] [--verify] [--trial-delivery] [--verify-replay FILE] [--no-record] [--soak SECONDS]"),
-    "job": ("Start once or retrieve a background result", "PROJECT ID COMMAND ... | status | wait [SECONDS]"),
+    'api': 'Discover modules, symbols, parameters and error codes',
+    'new': 'Create a blank project',
+    'check': 'Check project configuration and TypeScript',
+    'run': 'Run or capture a frame',
+    'ctl': 'List methods or control a running project',
+    'asset': 'Inspect, validate, generate or cook assets',
+    'world': 'Bake or measure height fields',
+    'record': 'Capture replay video, mix audio or sample frames',
+    'shots': 'Capture project-defined views',
+    'cinema': 'Render at fixed times',
+    'look': 'Measure images or recorded frames',
+    'bench': 'Benchmark project performance',
+    'sim': 'Run deterministic simulations',
+    'test': 'Run TypeScript or golden image tests',
+    'review': 'Measure project diagnostics',
+    'trial': 'Record and audit project evidence; brief manages optional task input',
+    'package': 'Build, verify, audit or diagnose a distribution',
+    'job': 'Start, list or retrieve background jobs',
 }
 PASSTHROUGH = tuple(TOOLS)
-SUBTOOLS = {("package", "audit"): "audit", ("package", "crash"): "crash", ("trial", "brief"): "brief"}
-PROJECT = set(BACKGROUND) | {"run", "sim", "cinema"}
-RUNTIME = {
-    "run": set(),
-    "record": set("headless hot ctl shots shots-dir run-dir autoshot deterministic".split()),
-    "bench": {"headless", "hot", "ctl"},
-    "review": {"headless", "hot", "ctl", "shots", "shots-dir"},
-    "sim": {"headless", "hot", "ctl", "sim", "run-dir"},
-}
-EXTRA = {
-    "record": {"audio": "auto|1|0", "audio-checks": "FILE", "probe": "FIRST:LAST:STEP", "retry": "NAME", "fps": "1..1000"},
-    "bench": {"runs": "N", "windowed": "0|1"},
-    "sim": {"runs": "N", "jobs": "N", "out": "FILE"},
-}
-PROJECT_HINT = "PROJECT defaults to the current directory when it contains nova.json. Explicit PROJECT comes first."
-SCOPE = "All checks provide technical and engineering diagnostics. The working model judges product quality from the request and actual output."
+SUBTOOLS = {('package', 'audit'): 'audit', ('package', 'crash'): 'crash', ('trial', 'brief'): 'brief'}
+PROJECT = set(BACKGROUND) | {'run', 'sim', 'cinema'}
+RUNTIME = {'run', 'record', 'bench', 'review', 'sim'}
+SCOPE = 'All checks provide technical and engineering diagnostics. The working model judges product quality from the request and actual output.'
+
+
+def handler(name):
+    return importlib.import_module('.cmd_' + name, __package__)
 
 
 def runtime_options(command):
-    source = (REPO / 'engine/app/src/run_options.def').read_text(encoding='utf-8')
-    options = dict(re.findall(r'^NOVA_RUN_OPTION\("([\w-]+)", "([^"]+)"\)$', source, re.M))
-    if not options:
-        raise ValueError('missing native run option contracts')
-    return {k: v for k, v in options.items() if k not in RUNTIME[command]} | EXTRA.get(command, {})
-
-
-class Parser(argparse.ArgumentParser):
-    def error(self, message):
-        raise ValueError(message)
+    module = handler(command)
+    return {k: v for k, v in native_options().items() if k not in module.RESERVED} | module.EXTRA
 
 
 def build_parser():
@@ -92,75 +77,86 @@ def build_parser():
     p = register("doctor", help="environment and hardware self-check")
     p.add_argument("--json", action="store_true", help="print the full report as JSON")
 
-    for name, (purpose, usage) in TOOLS.items():
-        p = register(name, help=purpose, usage="nova " + name + " " + usage)
+    for name, purpose in TOOLS.items():
+        p = register(name, help=purpose)
         p.add_argument("rest", nargs=argparse.REMAINDER)
     return parser
 
 
-def children(parser):
-    action = next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
-    return action.choices if action else {}
-
-
 def contract(command, rest, parser):
-    from .cmd_api import USAGE
-    from .cmd_asset import GEN_OPTIONS
-    from .cmd_ctl import METHODS
-    from .cmd_cinema import command_parser as cinema
-    from .cmd_look import command_parser as look
-    from .cmd_shots import command_parser as shots
-    from .cmd_world import command_parser as world
-    from .cmd_trial import command_parser as trial
-    from .cmd_brief import command_parser as brief
-    factories = dict(cinema=cinema, look=look, shots=shots, world=world, trial=trial, brief=brief)
-    name = SUBTOOLS.get((command, rest[0] if rest else ''), command)
-    lines = []
-    if name in factories:
-        p = factories[name]()
-        if rest and rest[0] in children(p):
-            p = children(p)[rest[0]]
-        lines.append(p.format_help().strip())
-    elif command == 'api':
-        lines.append(USAGE + '\nNo arguments lists live modules. Search requires every word. Batch resolves up to 32 symbols in one compiler pass.')
-    else:
-        lines.append(parser.format_usage().strip())
-    data = {}
-    if command in PROJECT and name == command:
-        lines.append(PROJECT_HINT)
-    if command in BACKGROUND and name == command:
-        lines.append('--async starts a job and returns status_args and wait_args. Background recordings stay in the job directory.')
-    if command in RUNTIME:
-        data['options'] = runtime_options(command)
-        lines.append('key=value, --key=value or --key value. ' + ' '.join(f'{k}={v}' for k,v in data['options'].items()))
-        lines.append('spf=0 adapts sampling. Replay frames start at 1. ' +
-                     ('Simulation varies the seed from seed=N (default 1).' if command == 'sim' else
-                      'input=FILE uses the replay seed unless seed=N overrides it.'))
-    if command == 'ctl':
-        data['methods'] = METHODS
-        lines.extend(f'{k}  {v}' for k,v in METHODS.items())
-    if command == 'asset':
-        lines.append('nova asset gen GENERATOR REQUEST.json ' + ' '.join(f'[{k} {v}]' if v else f'[{k}]' for k,v in GEN_OPTIONS.items()))
-        lines.append('Use a trusted generator. Request JSON needs id, type (model|texture|audio) and prompt. '
-                     'Read stdin JSON including output_dir. Print {"ok":true,"files":[{"path":"relative-file"}]} last. '
-                     'Only new staging and assets/generated/ID directories are accepted. Staging is retained.')
-    if command == 'new' and not LOCAL_TOOLS:
-        lines.append('nova new --workspace DIR [--name NAME] copies a local runtime and empty project outside this checkout.')
-    if command == 'trial':
-        lines.append('nova trial brief PROJECT REQUEST | --input-file FILE | --check. Trial history uses brief.json.')
-    if command == 'package':
-        lines.append('nova package audit --package DIR [--out FILE] | nova package crash symbolize REPORT --pdb FILE_OR_DIR [--out FILE]')
-        lines.append('--no-record reuses only intact recordings with matching inputs. Replay verification records through the last check.')
-    if command == 'run':
-        lines.append('autoshot=N saves frame N. frames=M sets the end, otherwise autoshot ends the run. '
-                     'shots cannot overlap autoshot. For a window size use res=1280x720.')
-    if command == 'job':
-        lines.append('Supported commands: ' + ', '.join(BACKGROUND))
-    if command == 'record':
-        lines.append('Default silent. audio=auto mixes an initialized AudioSystem, 1 requires it, 0 forces silence. Mix requires 60 Hz and default entry/speed. Full recording writes PNG, MP4 and capture.json, plus WAV and embedded AAC with mixing. Probe writes samples only. Recover rolls back interrupted publication. retry=NAME reuses saved frames after encoding failure.')
-    if command == 'test':
-        lines.append('Timeout covers the whole TS process. ' + ('Select a project.' if LOCAL_TOOLS else 'Outside a project no argument runs engine tests.'))
-    return dict(text='\n\n'.join(lines + [SCOPE]), **data)
+    path = [command]
+    words = [v for v in rest if v not in ('--help', '-h', '--json')]
+    name = SUBTOOLS.get((command, words[0] if words else ''), command)
+    branches = {key: help_args(command, key) for parent, key in SUBTOOLS if parent == command}
+    if name != command:
+        path.append(words.pop(0))
+        branches = {}
+    module = handler(name) if name in TOOLS or name in SUBTOOLS.values() else None
+    data, lines = {}, []
+    if module:
+        data['source'] = Path(module.__file__).relative_to(REPO).as_posix()
+    if name in RUNTIME:
+        parser = Parser(prog='nova ' + command, description=module.HELP)
+        parser.add_argument('project', nargs='?')
+        for key, domain in getattr(module, 'FLAGS', {}).items():
+            parser.add_argument('--' + key, **({'action': 'store_true'} if not domain else
+                {'choices': domain.split('|')} if '|' in domain else {'metavar': domain}))
+        options = runtime_options(name)
+        branches['input'] = help_args(command, 'input')
+        if name == 'record':
+            branches['recover'] = help_args(command, 'recover')
+        if words and words[-1] == 'input':
+            data.update(replay_help())
+            lines += [data['note'], json.dumps(data['example']), json.dumps(data['schema'])]
+            branches = {}
+        elif name == 'record' and words[-1:] == ['recover']:
+            parser = Parser(prog='nova record', description='Roll back interrupted publication in the selected project.')
+            parser.add_argument('project', nargs='?')
+            parser.add_argument('action', choices=['recover'])
+            branches = {}
+        else:
+            data['contract_source'] = RUN
+            data['options'] = options
+            data['bindings'] = {k: option_rule(v) for k, v in options.items()}
+            if name == 'record':
+                data['bindings']['frames']['required_unless'] = ['retry', 'recover']
+                lines.append('Supply frames=N, or use retry=NAME or recover alone.')
+            lines += ['Use key=value, --key=value or --key value. ' + ' '.join(f'{k}={v}' for k, v in options.items()),
+                      f'Replay format and valid JSON: nova {command} input -h. Frames start at 1. spf=0 adapts sampling.']
+            if name != 'sim':
+                lines.append('input=FILE uses the replay seed unless seed=N overrides it.')
+    elif module:
+        parser = module.command_parser()
+        if hasattr(module, 'help_topic'):
+            parser, topic, topics, lines = module.help_topic(words, parser)
+            data.update(topic)
+            branches.update(topics)
+        else:
+            if hasattr(module, 'action_path'):
+                words = module.action_path(words)
+            while children(parser) and words:
+                key = words.pop(0)
+                if key not in children(parser):
+                    raise ValueError(f'unknown {parser.prog} action {key}')
+                path.append(key)
+                parser = children(parser)[key]
+            branches.update({key: help_args(*path, key) for key in children(parser)})
+    data['parameters'] = parameters(parser)
+    if module and hasattr(module, 'RESULT_FIELDS'):
+        data.setdefault('outputs', module.RESULT_FIELDS)
+    if name in PROJECT:
+        lines.append('PROJECT defaults to the working directory containing nova.json. Explicit PROJECT comes first.')
+        if 'project' in data['parameters']:
+            data['parameters']['project'].update(required=False, default='cwd with nova.json')
+    if name in BACKGROUND and not (name == 'record' and 'options' not in data):
+        data['parameters']['--async'] = dict(type='flag', required=False, default=False)
+        lines.append('--async returns status_args and wait_args. Background recordings stay in the job directory.')
+        branches['--async'] = help_args('job', 'wait')
+    if branches:
+        data['help_args'] = branches
+        if 'methods' not in data:
+            lines.append('Details: ' + ', '.join('nova ' + ' '.join(v[:-1]) for v in branches.values()))
+    return dict(text='\n\n'.join([parser.format_help().strip(), *lines, SCOPE]), **data)
 
 
 def normalize(command, rest):
@@ -168,6 +164,8 @@ def normalize(command, rest):
     if command not in RUNTIME:
         return rest
     allowed = runtime_options(command)
+    module = handler(command)
+    flags = getattr(module, "FLAGS", {})
     seen, result = set(), []
     config = []
     it = iter(rest)
@@ -179,36 +177,30 @@ def normalize(command, rest):
         if key in seen:
             raise ValueError(f'duplicate option {key}')
         seen.add(key)
-        if command == 'review' and item in ('--strict', '--no-run'):
+        if key in flags and not flags[key] and item == '--' + key:
             result.append(item)
             continue
         if not sep:
             value = next(it, '')
         if not value or value.startswith('--'):
             raise ValueError(f'{key} needs a value')
-        if command == 'review' and key in ('shots', 'cohort'):
+        if command == 'review' and flags.get(key):
             result.extend(['--' + key, value])
             continue
         if command == 'run' and key == 'config':
+            validate_options(key, value, flags[key])
             config = ['--config', value]
             continue
         if key not in allowed:
             hint = 'use res=WIDTHxHEIGHT' if key in ('width','height') else f'see nova {command} --help'
             raise ValueError(f'unknown or reserved option {key}; {hint}')
-        prefix = '--' if command == 'sim' and key in ('frames','runs','jobs','out','seed','speed') else ''
+        validate_options(key, value, allowed[key])
+        prefix = '--' if key in getattr(module, 'PREFIXED', ()) else ''
         result.append(prefix + key + '=' + value)
     return config + result
 
 
 def dispatch(command, rest):
-    if command == 'new' and '--workspace' in rest:
-        if LOCAL_TOOLS:
-            raise ValueError('create an independent workspace from the engine checkout')
-        rest.remove('--workspace')
-        p = Parser(prog='nova new --workspace', allow_abbrev=False)
-        p.add_argument('directory')
-        p.add_argument('--name')
-        return importlib.import_module('.cmd_workspace', __package__).main(p.parse_args(rest))
     sub = SUBTOOLS.get((command, rest[0] if rest else ''))
     if sub:
         command, rest = sub, rest[1:]
@@ -229,7 +221,7 @@ def dispatch(command, rest):
             raise ValueError('provide PROJECT or run inside a directory containing nova.json')
     if asynchronous:
         command, rest = 'job', [rest[0], uuid.uuid4().hex[:12], command, *rest[1:]]
-    module = importlib.import_module(f'.cmd_{command}', __package__)
+    module = handler(command)
     return module.main(argparse.Namespace(command=command, rest=rest))
 
 
@@ -259,16 +251,22 @@ def main(argv):
         if help_requested or argv == ['--json']:
             root = build_parser()
             commands = children(root)
-            if name in TOOLS:
+            if name in commands:
                 info = contract(name, argv[1:], commands[name])
-            elif name in commands:
-                info = dict(text=commands[name].format_help())
-            elif name.startswith('-'):
+            elif name in ('--help', '-h', '--json'):
                 info = dict(commands={key: p.description for key,p in commands.items()},
+                            help_args={k: help_args(k) for k in commands},
                             guide='ENGINE-GUIDE.md', api='nova api', runtime='nova ctl list', background=list(BACKGROUND))
             else:
                 raise ValueError(f'unknown command {name}')
             if '--json' in argv:
+                if 'schema' in info:
+                    info['text'] = info['note']
+                if 'bindings' in info:
+                    info['text'] = info['text'].split('Use key=value,')[0].strip()
+                    info['syntax'] = ['key=value', '--key=value', '--key value']
+                if name in commands:
+                    info['next'] = {'tools': ['--help', '--json']}
                 return summary('nova' if name.startswith('-') else name, 'help', 0, **info)
             print(info['text'] if 'text' in info else root.format_help())
             raise SystemExit(0)
@@ -284,6 +282,6 @@ def main(argv):
             return summary('nova','usage-error',EXIT_USAGE, message='see nova --help or nova api')
         return importlib.import_module(f'.cmd_{args.command}', __package__).main(args)
     except ValueError as exc:
-        return summary(name, 'usage-error', EXIT_USAGE, message=str(exc), help=f'nova {name} --help')
+        return summary(name, 'usage-error', EXIT_USAGE, message=str(exc), help=f'nova {name} --help' if name in TOOLS else 'nova --help')
     except (OSError, ImportError) as exc:
         return summary(name, 'error', EXIT_ERROR, message=str(exc))

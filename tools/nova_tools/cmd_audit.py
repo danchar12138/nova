@@ -97,20 +97,17 @@ def audit(package, out):
     return {"files": len(rows), "classes": counts, "unclassified": unclassified, "submodules": len(subs), "empty_submodules": [s[0] for s in empty], "forbidden": forbidden}
 
 
+def command_parser():
+    from .contracts import Parser
+    p = Parser(prog='nova package audit')
+    p.add_argument('--package', required=True)
+    p.add_argument('--out')
+    return p
+
+
 def main(args):
-    rest = list(args.rest)
-    package = out = None
-    i = 0
-    while i < len(rest):
-        if rest[i] == "--package" and i + 1 < len(rest):
-            package = rest[i + 1]
-            i += 2
-        elif rest[i] == "--out" and i + 1 < len(rest):
-            out = rest[i + 1]
-            i += 2
-        else:
-            log("usage: nova package audit --package <package folder> [--out FILE]")
-            return summary("audit", "usage-error", EXIT_USAGE)
+    opts = command_parser().parse_args(args.rest)
+    package, out = opts.package, opts.out
     if not package or not Path(package).is_dir():
         log("usage: nova package audit --package <package folder> [--out FILE]")
         return summary("audit", "usage-error", EXIT_USAGE)

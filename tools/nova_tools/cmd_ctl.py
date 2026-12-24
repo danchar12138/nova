@@ -9,73 +9,87 @@
 The project directory is where the game was started (the pipe name is in <project>/.nova/ctl.json); it defaults to the
 current directory. The answer is the last stdout line: {"nova":"ctl","result":"ok","method":...,"value":...}.
 """
-import json
 
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, log, summary
 from .ctl_client import CtlClient, CtlError, parse_params
+from .contracts import CONTROL, Parser, native_fields, validate
 
-METHODS = {
-    "eval": "code=<js>  run a script snippet in the game thread; returns the JSON-serialised value",
-    "screenshot": "[path=<file>]  save the current frame, including HDR when available",
-    "capture": "frames=N every=M [path=<contact.png>]  N images from the next advancing frame, spaced M simulation frames apart",
-    "input.send": "events=[{...}]  queue for next simulation frame; mouse x/y are client pixels, omit both on a button to keep position; see perf.get input",
-    "input.replay": "file=<replay.json>  play once, then release live input; see perf.get input.replay_active",
-    "time.pause": "stop simulation (the picture stays)",
-    "time.resume": "continue simulation",
-    "time.step": "frames=N  advance exactly N simulation frames, then stay paused",
-    "time.scale": "value=<0..100>  simulation speed",
-    "time.get": "frame, paused, scale",
-    "graphics.get": "last presented renderer settings and workload",
-    "scene.render": "[audit=true] [offset=0] [limit=100]  packed objects, source attributes and material limitations",
-    "scene.dump": "[root=<path>] [depth=N]  registered objects as a tree",
-    "scene.query": "name=<n> | type=<t> | tag=<t>  find registered objects",
-    "param.list": "all registered parameters",
-    "param.get": "key=<name>",
-    "param.set": "key=<name> value=<v>   (shorthand: nova ctl set <name>=<v> ...)",
-    "perf.get": "CPU segments, GPU time per pass, memory, input queues and script frame acknowledgements (not gameplay)",
-    "graph.get": "render graphs and their passes",
-    "log.tail": "[n=20] [level=info]  recent log records",
-    "reload": "what=ts|shaders|assets|all; queued changes need simulation ticks. Check perf.get script.reload, log.tail for assets",
-    "state.hash": "hash of the registered simulation state",
-    "quit": "exit the engine normally",
-}
+
+RESULT_FIELDS = dict(method='invoked method', value='live method result', rpc_code='remote error when available')
+
+
+def command_parser():
+    p = Parser(prog='nova ctl', description='Offline list or live control. Use nova ctl METHOD -h for the fields.')
+    target = p.add_mutually_exclusive_group()
+    target.add_argument('--project', default='.')
+    target.add_argument('--pipe')
+    p.add_argument('method', nargs='?', default='list')
+    p.add_argument('params', nargs='*', metavar='key=value')
+    return p
+
+
+def methods():
+    return native_fields(CONTROL)
+
+
+def help_topic(words, parser):
+    import json
+    from .contracts import help_args
+    data, branches, lines = {'contract_source': CONTROL}, {}, []
+    catalog = methods()
+    opts = parser.parse_args(words)
+    method = {'graph': 'graph.get', 'set': 'param.set'}.get(opts.method, opts.method)
+    if method == 'list':
+        data['methods'] = {k: v['description'] for k, v in catalog.items()}
+        branches.update({k: help_args('ctl', k) for k in catalog})
+        lines += [k + '  ' + v for k, v in data['methods'].items()]
+    elif method in catalog:
+        spec = catalog[method]
+        data.update(method=method, **spec)
+        lines += [method + '  ' + spec['description'], json.dumps(spec['fields'])]
+        if method.startswith('input.'):
+            branches['replay'] = help_args('run', 'input')
+    else:
+        raise ValueError(f'unknown method {method}, see nova ctl list')
+    return parser, data, branches, lines
+
+
+def validate_method(method, params):
+    spec = methods().get(method)
+    if not spec:
+        raise ValueError(f'unknown method {method}, see nova ctl list')
+    fields = spec['fields']
+    if len(params) < spec.get('minFields', 0):
+        raise ValueError(spec['description'])
+    for key, value in params.items():
+        if key not in fields:
+            raise ValueError(f'{method}: unknown field {key}')
+        validate(key, value, fields[key])
+    for key, rule in fields.items():
+        if key not in params and not rule.get('optional') and 'default' not in rule:
+            raise ValueError(f'{method} requires {key}')
 
 
 def main(args):
-    rest = list(args.rest)
-    project = "."
-    pipe = None
-    if rest.count("--project") + rest.count("--pipe") > 1:
-        return summary("ctl", "usage-error", EXIT_USAGE, message="select one project or pipe")
-    while rest and rest[0].startswith("--"):
-        flag = rest.pop(0)
-        if flag == "--project" and rest:
-            project = rest.pop(0)
-        elif flag == "--pipe" and rest:
-            pipe = rest.pop(0)
-        else:
-            log(f"unknown option {flag}")
-            return summary("ctl", "usage-error", EXIT_USAGE)
-    if not rest:
-        rest.append("list")
-    method = rest.pop(0)
-    method = {"graph": "graph.get"}.get(method, method)   # command alias `nova ctl graph`
-    if method == "list":
-        if rest:
-            return summary("ctl", "usage-error", EXIT_USAGE, message="list takes no arguments")
-        return summary("ctl", "ok", 0, methods=list(METHODS), contracts=METHODS, connected=False)
+    method = None
     try:
-        params = parse_params(rest)
-        if method == "graphics.get" and params:
-            raise ValueError("graphics.get takes no parameters")
-        if method == "scene.render":
-            if set(params) - {"offset", "limit", "audit"} or not isinstance(params.get("audit", False), bool):
-                raise ValueError("scene.render takes offset=N limit=N audit=true|false")
-            for name, minimum in (("offset", 0), ("limit", 1)):
-                if name in params and (type(params[name]) is not int or params[name] < minimum):
-                    raise ValueError(f"{name} must be an integer >= {minimum}")
+        opts = command_parser().parse_args(args.rest)
+        project, pipe = opts.project, opts.pipe
+        method = {'graph': 'graph.get'}.get(opts.method, opts.method)
+        if method == 'list':
+            if opts.params:
+                raise ValueError('list takes no parameters')
+            catalog = methods()
+            return summary('ctl', 'ok', 0, methods=list(catalog), connected=False,
+                           contracts={k: v['description'] for k, v in catalog.items()},
+                           help_args={k: ['ctl', k, '-h', '--json'] for k in catalog})
+        params = parse_params(opts.params)
+        if method != 'set':
+            validate_method(method, params)
+        elif not params:
+            raise ValueError('expected parameter assignments')
     except ValueError as e:
-        return summary("ctl", "usage-error", EXIT_USAGE, message=str(e))
+        return summary('ctl', 'usage-error', EXIT_USAGE, message=str(e), method=method if method in methods() else None)
     try:
         if pipe:
             client = CtlClient(pipe)
@@ -84,9 +98,6 @@ def main(args):
             client = CtlClient.connect_project(project, wait=3.0)
         with client:
             if method == "set":   # `nova ctl set a=1 b=x`: one param.set per pair; the value maps each name to its new value
-                if not params:
-                    log("usage: nova ctl set <name>=<value> [...]")
-                    return summary("ctl", "usage-error", EXIT_USAGE)
                 value = {key: client.call("param.set", {"key": key, "value": v}) for key, v in params.items()}
             else:
                 value = client.call(method, params or None)

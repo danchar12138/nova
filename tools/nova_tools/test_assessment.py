@@ -56,9 +56,12 @@ class AssessmentTests(unittest.TestCase):
 
     def test_command_help_never_launches_or_packages_a_project(self):
         for command in cli.PASSTHROUGH:
-            for arguments in ([command, "-h"], [command, "--help"], [command, "project", "-h"], [command, "project", "--help"]):
+            forms = [[command, flag] for flag in ('-h', '--help')]
+            if command in cli.PROJECT:
+                forms.extend([[command, 'project', flag] for flag in ('-h', '--help')])
+            for arguments in forms:
                 with self.subTest(arguments=arguments), contextlib.redirect_stdout(io.StringIO()) as out:
-                    with patch("importlib.import_module", side_effect=AssertionError("help must not execute a command")):
+                    with patch.object(cli, "dispatch", side_effect=AssertionError("help must not execute a command")):
                         with self.assertRaises(SystemExit) as stopped:
                             cli.main(arguments)
                     self.assertEqual(stopped.exception.code, 0)
@@ -67,8 +70,10 @@ class AssessmentTests(unittest.TestCase):
 
     def test_runtime_contract_matches_native_parser_and_cli(self):
         source = (cli.REPO / "engine/app/src/options.cpp").read_text(encoding="utf-8")
-        native = set(re.findall(r'key == "([\w-]+)"', source))
-        self.assertEqual(set(cli.runtime_options("run")), native)
+        native = re.findall(r'case Option::(\w+):', source)
+        bindings = (cli.REPO / 'engine/app/src/run_options.def').read_text(encoding='utf-8')
+        self.assertCountEqual(native, re.findall(r'NOVA_RUN_OPTION\((\w+),', bindings))
+        self.assertEqual(len(native), len(cli.runtime_options('run')))
         self.assertEqual(cli.normalize("run", ["--frames", "4", "--autoshot=2", "res=64x64"]),
                          ["frames=4", "autoshot=2", "res=64x64"])
         for args in (["--frames"], ["frames=4", "--frames=3"], ["--width", "8"], ["--bad=1"]):

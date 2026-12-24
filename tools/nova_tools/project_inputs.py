@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import shutil
 
-from .cmd_shots import UsageError
+from .contracts import UsageError
 
 # Runtime output and installed packages remain outside the inventory coverage.
 EXCLUDED_ROOTS = (".git", ".nova", "node_modules", "saves")

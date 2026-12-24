@@ -219,12 +219,33 @@ function catalog() {
     return {mode: "catalog", modules, symbols: roots.size, native_types: seen.size,
         scope: "nova-root-exports", typescript_version: ts.version};
 }
+const byName = new Map(rows.map(r => [r.name, r]));
+const ownerOf = name => name.includes(".") ? name.slice(0, name.lastIndexOf(".")) : "";
+const children = new Map();
+for (const row of rows) {
+    const name = ownerOf(row.name);
+    if (!children.has(name)) children.set(name, []);
+    children.get(name).push(row);
+}
 function detail(row) {
     const related = references(row.signature).filter(n => n !== row.name && (seen.has(n) || (roots.has(n) && /^[A-Z]/.test(n))));
-    const result = {...row, related};
+    const owner = ownerOf(row.name), fields = children.get(row.name) || [];
+    const next = {module:["api", "--module", group(row)]};
+    if (row.name === "InputEvent" || group(row) === "input") next.replay = ["run", "input", "-h", "--json"];
+    const result = {...row, related, next};
+    if (fields.length) {
+        result.member_count = fields.length;
+        next.members = ["api", "--members", row.name];
+        if (byName.has(row.name + ".constructor")) next.constructor = ["api", row.name + ".constructor"];
+    }
+    if (owner) {
+        next.owner = ["api", owner];
+        const context = byName.get(owner)?.doc;
+        if (!row.doc && context) result.owner_summary = context.split("@example")[0].trim().slice(0, 360);
+    }
+    if (related.length) next.related = ["api", "batch", ...related.slice(0, 8)];
     if (row.kind === "InterfaceDeclaration") {
-        const fields = rows.filter(r => r.name.startsWith(row.name + "."));
-        result.members = fields.map(r => r.name.slice(row.name.length + 1));
+        if (fields.length <= 24) result.members = fields.map(r => r.name.slice(row.name.length + 1));
         if (fields.length <= 12) result.fields = fields.map(r => ({signature:r.signature, doc:r.doc}));
     }
     return result;
@@ -236,22 +257,28 @@ function query(text) {
     const search = /^search(?:\s|$)/i.test(raw);
     const phrase = raw.replace(/^search(?:\s+|$)/i, "");
     const q = phrase.toLowerCase();
-    const pool = input.module ? rows.filter(r => group(r) === input.module) : rows;
+    const pool = input.members ? (children.get(input.members) || []) : input.module ? rows.filter(r => group(r) === input.module) : rows;
     let matches = search ? [] : pool.filter(r => r.name === phrase);
     if (!search && !matches.length) matches = pool.filter(r => r.name.toLowerCase() === q);
-    const scope = matches.some(r => r.module === "nova-native") || input.module === "nova-native" ? "nova-native-types" : "nova-root-exports";
+    const scope = seen.has(input.members) || matches.some(r => r.module === "nova-native") || input.module === "nova-native" ? "nova-native-types" : "nova-root-exports";
     const base = {query: raw, scope, typescript_version: ts.version};
     if (matches.length) return {...base, mode:"exact", total: matches.length, matches:matches.map(detail)};
+    if (!search && phrase.includes(".") && children.has(ownerOf(phrase))) {
+        return {...base, mode:"search", total:0, matches:[], next:{members:["api", "--members", ownerOf(phrase)]}};
+    }
     const tokens = (q.match(/[\p{L}\p{N}_$]+/gu) || []).map(t => Object.hasOwn(hints,t) ? hints[t] : t);
-    const scored = [];
+    const scored = [], locations = new Set();
     for (const row of pool) {
-        if (row.module === "nova-native" && input.module !== "nova-native") continue;
-        if (!tokens.length && (phrase || !input.module || row.name.includes("."))) continue;
+        if (row.module === "nova-native" && input.module !== "nova-native" && !input.members) continue;
+        if (!input.members && !tokens.length && (phrase || !input.module || row.name.includes("."))) continue;
         const name = row.name.toLowerCase(), leaf = name.split(".").at(-1);
         const signature = row.signature.toLowerCase(), doc = row.doc.toLowerCase();
         const scores = tokens.map(t => leaf === t ? 32 : leaf.startsWith(t) ? 14 : leaf.includes(t) ? 10 :
             name.includes(t) ? 7 : signature.includes(t) ? 4 : doc.includes(t) ? 1 : 0);
         if (scores.includes(0)) continue;
+        const location = `${row.source}:${row.line}:${leaf}`;
+        if (search && locations.has(location)) continue;
+        locations.add(location);
         const rootMatch = !row.name.includes(".") && tokens.some(t => leaf.includes(t));
         const concrete = row.kind === "ClassDeclaration" || row.kind === "FunctionDeclaration";
         scored.push({row, score:scores.reduce((a,b) => a+b,0) + (rootMatch && concrete ? 9 : 0)});
@@ -259,14 +286,25 @@ function query(text) {
     scored.sort((a,b) => b.score - a.score || a.row.name.localeCompare(b.row.name));
     const offset = input.offset ?? 0, limit = input.limit ?? 20;
     matches = scored.slice(offset, offset + limit).map(({row}) => ({
-        name: row.name, kind: row.kind, module: row.module, source: row.source, line: row.line,
+        lookup_args: ["api", row.name], name: row.name, kind: row.kind, module: row.module, source: row.source, line: row.line,
         signature: row.signature.length > 400 ? row.signature.slice(0,397) + "..." : row.signature,
         signature_truncated: row.signature.length > 400,
         summary: row.doc.split(/\r?\n|(?<=[.!?])\s/)[0].slice(0,180)
     }));
-    return {...base, mode:"search", total:scored.length, offset, limit, tokens, matches,
-        next_offset:offset + limit < scored.length ? offset + limit : null};
+    const next_offset = offset + limit < scored.length ? offset + limit : null;
+    const next = {catalog:["api"]};
+    if (next_offset !== null) next.page = ["api", ...(input.module ? ["--module", input.module] : []),
+        ...(input.members ? ["--members", input.members] : []), ...(raw ? raw.split(/\s+/) : []),
+        "--offset", String(next_offset), "--limit", String(limit)];
+    if (!matches.length) {
+        base.modules = Object.keys(catalog().modules);
+    }
+    return {...base, mode:input.members ? "members" : "search", total:scored.length, offset, limit, tokens, matches, next_offset, next};
 }
-const result = Array.isArray(input.query) ? {mode:"batch", results: input.query.map(query)} :
-    input.query || input.module ? query(input.query || "") : catalog();
+let result;
+if (Array.isArray(input.query)) {
+    const results = input.query.map(query);
+    const unresolved = results.filter(r => r.mode !== "exact").map(r => r.query);
+    result = {mode:"batch", results, unresolved, status:!unresolved.length ? "ok" : results.every(r => !r.total) ? "no-match" : "partial"};
+} else result = input.query || input.module || input.members ? query(input.query || "") : catalog();
 process.stdout.write(JSON.stringify(result));

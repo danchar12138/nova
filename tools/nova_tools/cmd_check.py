@@ -89,12 +89,15 @@ def check_nova_json(project, context=None):
             for m in problems]
 
 
+def command_parser():
+    from .contracts import Parser
+    p = Parser(prog='nova check', description='Check configuration, entry and TypeScript. Diagnostics link to the actual declaration.')
+    p.add_argument('project', type=Path)
+    return p
+
+
 def main(args):
-    rest = list(args.rest)
-    if len(rest) != 1 or rest[0].startswith("-"):
-        log("usage: nova check <project>")
-        return summary("check", "usage-error", EXIT_USAGE, message="expected one project directory")
-    project = Path(rest[0]).resolve()
+    project = command_parser().parse_args(args.rest).project.resolve()
     if not project.is_dir():
         log(f"project directory does not exist: {project}")
         return summary("check", "usage-error", EXIT_USAGE, message=f"no such directory: {project}")
