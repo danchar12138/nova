@@ -3,7 +3,7 @@
 import { native } from "nova-native";
 import { Vector3 } from "../math/vector";
 import { BufferAttribute, BufferGeometry } from "../scene/geometry";
-import { area2, invalid, offsetLoop, triangulateFace } from "./polygon";
+import { invalid, offsetLoop, outlineLoops, triangulateFace } from "./polygon";
 import type { XY } from "./polygon";
 
 type Outline = readonly XY[];
@@ -130,15 +130,9 @@ export class EditableMesh {
      * Rings omit the repeated endpoint. Either winding is accepted and normalized around vertex 0. */
     static extrude(outline: Outline, depth: number, options: { holes?: readonly Outline[] } = {}): EditableMesh {
         positive(depth, null, "depth");
-        const vertices: Vector3[] = [];
-        const bottom = [outline, ...(options.holes ?? [])].map((ring, l) => {
-            if (ring.length < 3) invalid(0, `loop ${l} needs at least three corners`);
-            const ids = ring.map(([x, y], i) => {
-                if (!Number.isFinite(x) || !Number.isFinite(y)) invalid(0, `non-finite corner ${i} of loop ${l}`);
-                return vertices.push(new Vector3(x, y, 0)) - 1;
-            });
-            return (area2(ring) > 0) === (l === 0) ? ids : [ids[0], ...ids.slice(1).reverse()];
-        });
+        const rings = [outline, ...(options.holes ?? [])];
+        const bottom = outlineLoops(rings);
+        const vertices = rings.flat().map(([x, y]) => new Vector3(x, y, 0));
         const top = bottom.map(ring => ring.map(i => vertices.push(new Vector3(vertices[i].x, vertices[i].y, depth)) - 1));
         const front = makeFace(vertices, top, new Vector3(0, 0, 1), 0);
         const back = makeFace(vertices, bottom.map(ring => [...ring].reverse()), new Vector3(0, 0, -1), 1);

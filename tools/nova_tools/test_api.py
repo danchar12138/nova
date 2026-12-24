@@ -132,6 +132,17 @@ class ApiLookupTests(unittest.TestCase):
         self.assertEqual(len({r['name'] for r in first['matches'] + page['matches']}), 6)
         self.assertTrue(all('/scene/' in r['source'] for r in page['matches']))
 
+    def test_sweep_signature_follows_nested_local_aliases_without_phantom_exports(self):
+        sweep, options = lookup(['sweep', 'SweepOptions'])['results']
+        row = sweep['matches'][0]
+        types = {t['name']: t for t in row['local_types']}
+        self.assertEqual(set(types), {'Outline', 'XY', 'XYZ'})
+        self.assertIn('readonly [number, number]', types['XY']['signature'])
+        self.assertEqual(types['XY']['source'], 'lib/nova/procgen/polygon.ts')
+        self.assertIn('SweepOptions', row['next']['related'])
+        self.assertNotIn('Outline', row['related'])
+        self.assertEqual(options['matches'][0]['local_types'][0]['name'], 'XYZ')
+
     def test_unknown_query_is_a_clean_no_match(self):
         self.assertEqual(lookup("qzxv_nonexistent_api_934")["matches"], [])
 
@@ -172,6 +183,11 @@ export class Implicit {}
 export function choose(value: number): number;
 export function choose(value: string): string;
 export function choose(value: unknown): unknown { return value; }
+type Width = number;
+type Height = number;
+type Implementation = unknown;
+export function size(value: Width): Height;
+export function size(value: Implementation): Implementation { return value; }
 """, encoding="utf-8")
         patcher = patch.object(cmd_api, "REPO", self.root)
         patcher.start()
@@ -194,6 +210,11 @@ export function choose(value: unknown): unknown { return value; }
         match, = lookup("choose")["matches"]
         self.assertEqual(len(match["signature"].splitlines()), 2)
         self.assertNotIn("unknown", match["signature"])
+
+    def test_local_types_only_follow_public_overload_signatures(self):
+        match, = lookup("size")["matches"]
+        self.assertEqual([item["name"] for item in match["local_types"]], ["Width", "Height"])
+        self.assertNotIn("local_types_truncated", match)
 
     def test_implementation_details_do_not_leak_through_search(self):
         result = lookup("Sample")

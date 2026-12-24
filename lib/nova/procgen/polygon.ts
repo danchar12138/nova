@@ -20,6 +20,19 @@ function area2(poly: readonly XY[]): number {
     return area;
 }
 
+// Keep caller indices (outer, then holes). Reverse around corner 0 so seam placement is stable.
+function outlineLoops(rings: readonly (readonly XY[])[]): number[][] {
+    let offset = 0;
+    return rings.map((ring, l) => {
+        if (ring.length < 3) invalid(0, `loop ${l} needs at least three corners`);
+        const ids = ring.map(([x, y], i) => {
+            if (!Number.isFinite(x) || !Number.isFinite(y)) invalid(0, `non-finite corner ${i} of loop ${l}`);
+            return offset++;
+        });
+        return (area2(ring) > 0) === (l === 0) ? ids : [ids[0], ...ids.slice(1).reverse()];
+    });
+}
+
 /** Move every directed edge left by width metres, intersecting its neighbours at each corner. */
 function offsetLoop(poly: readonly XY[], width: number, face: number): XY[] {
     const directions = poly.map(([x, y], i): XY => {
@@ -163,4 +176,4 @@ function triangulateFace(points: XY[], loops: number[][], face: number): number[
 }
 
 // Module-private helpers, not re-exported by nova/procgen.
-export { type XY, area2, invalid, offsetLoop, triangulateFace };
+export { type XY, area2, invalid, offsetLoop, outlineLoops, triangulateFace };

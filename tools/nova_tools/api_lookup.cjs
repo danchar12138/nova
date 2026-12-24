@@ -20,6 +20,7 @@ if (!entry) throw new Error(`Cannot load API entry ${input.entry}`);
 const rootSymbol = checker.getSymbolAtLocation(entry);
 if (!rootSymbol) throw new Error(`Cannot resolve API exports from ${input.entry}`);
 const rows = [];
+const signatures = new WeakMap();
 const typeFlags = ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseAliasDefinedOutsideCurrentScope;
 
 function cleanDoc(node) {
@@ -132,6 +133,9 @@ function addRecord(name, symbol, declaration, parent = "", role = "root") {
         record.module = "nova-native";
         record.import = `import type { ${qualified.split(".")[0]} } from "nova-native"`;
     }
+    signatures.set(record, role === "constructor"
+        ? checker.getTypeOfSymbolAtLocation(symbol, declaration).getConstructSignatures().map(s => s.getDeclaration()).filter(Boolean)
+        : declarationsOf(symbol));
     rows.push(record);
     return record;
 }
@@ -227,12 +231,50 @@ for (const row of rows) {
     if (!children.has(name)) children.set(name, []);
     children.get(name).push(row);
 }
+// Explain local aliases in the selected signature only. Follow actual type symbols across imports,
+// never index function bodies or suggest that a non-exported alias can be imported from nova.
+function localTypes(row, fields) {
+    const result = [], visited = new Set();
+    let truncated = false;
+    function visit(node) {
+        if (!node || truncated) return;
+        if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
+            const name = node.typeName.text;
+            const ref = checker.getSymbolAtLocation(node.typeName);
+            const decl = ref && primaryDeclaration(resolveExport(ref));
+            if (decl && ts.isTypeAliasDeclaration(decl) && !isHidden(decl) && !visited.has(decl) &&
+                !roots.has(name) && !seen.has(name)) {
+                const source = decl.getSourceFile();
+                const file = path.relative(rootPath, source.fileName).replace(/\\/g, "/");
+                if (file.startsWith("lib/nova/")) {
+                    if (result.length === 8) { truncated = true; return; }
+                    visited.add(decl);
+                    const line = source.getLineAndCharacterOfPosition(decl.getStart(source)).line + 1;
+                    const text = declarationHeader(decl).replace(/^export /, "");
+                    result.push({name, source:file, line, ...(text.length <= 400 ? {signature:text} : {truncated:true})});
+                    visit(decl.type);
+                }
+            }
+        }
+        ts.forEachChild(node, visit);
+    }
+    for (const item of [row, ...fields]) for (const decl of signatures.get(item) || []) {
+        if (isHidden(decl) || (decl.body && ts.isFunctionLike(decl) && checker.isImplementationOfOverload(decl))) continue;
+        for (const t of decl.typeParameters || []) visit(t);
+        for (const p of decl.parameters || []) visit(p.type);
+        visit(decl.type);
+    }
+    return {types:result, truncated};
+}
 function detail(row) {
     const related = references(row.signature).filter(n => n !== row.name && (seen.has(n) || (roots.has(n) && /^[A-Z]/.test(n))));
     const owner = ownerOf(row.name), fields = children.get(row.name) || [];
     const next = {module:["api", "--module", group(row)]};
     if (row.name === "InputEvent" || group(row) === "input") next.replay = ["run", "input", "-h", "--json"];
     const result = {...row, related, next};
+    const {types, truncated} = localTypes(row, row.kind === "InterfaceDeclaration" && fields.length <= 12 ? fields : []);
+    if (types.length) result.local_types = types;
+    if (truncated) result.local_types_truncated = true;
     if (fields.length) {
         result.member_count = fields.length;
         next.members = ["api", "--members", row.name];
