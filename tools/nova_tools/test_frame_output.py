@@ -43,6 +43,82 @@ class FrameOutputTests(unittest.TestCase):
             bundle(project, 'src/main.ts', packed)
             subprocess.run([str(node_exe()), str(packed)], cwd=project, check=True, timeout=15)
 
+    def test_project_hdr_composition_matches_renderer_before_and_after_resize(self):
+        import math
+        import struct
+        with TemporaryDirectory(prefix='nova-hdr-') as directory:
+            project = Path(directory)
+            (project / 'src').mkdir()
+            (project / 'nova.json').write_text('{"name":"hdr","entry":"src/main.ts"}', encoding='utf-8')
+            (project / 'src/main.ts').write_text('''
+import { Renderer, Scene, PerspectiveCamera, Color, RenderGraph, UiComposite, createTexture, TextureUsage, onFrame, fs } from "nova";
+const r = new Renderer({width:32, height:32, present:false, upscaler:"off"});
+const camera = new PerspectiveCamera(), scene = new Scene(), composite = new UiComposite();
+scene.background = new Color(0);
+let count = 0;
+const graph = new RenderGraph().present(() => r.outputTexture).present(() => {count++; return r.hdrOutputTexture!;});
+const w = 35, h = 19;
+let frame = 0;
+onFrame(() => {
+    ++frame;
+    if (frame === 1) {
+        if (r.hdrHudlessTexture !== null) throw Error("unexpected layer");
+        r.render(scene, camera);
+        graph.execute();
+        return;
+    }
+    if (frame !== 2) return;
+    const old = r.hdrOutputTexture!;
+    r.resize(w, h);
+    if (!old.disposed || r.hdrOutputTexture === old) throw Error("stale output");
+    const layer = createTexture({width:w,height:h,format:"rgba8unorm",usage:TextureUsage.CopyDst|TextureUsage.Sampled});
+    const manual = createTexture({width:w,height:h,format:"rgba16float",usage:TextureUsage.Storage|TextureUsage.Sampled});
+    const pixels = new Uint8Array(w*h*4);
+    for (let i=0;i<w*h;i++) pixels.set([255,255,255,[0,128,255][i%3]],i*4);
+    layer.write(pixels); r.ui = layer;
+    r.render(scene, camera);
+    const base = r.hdrHudlessTexture!, auto = r.hdrOutputTexture!;
+    composite.dispatch(base,layer,manual,{mode:r.hdrFormat,paperWhiteNits:r.paperWhiteNits});
+    graph.describe(); graph.execute();
+    if (count !== 2) throw Error("unexpected dynamic texture access");
+    fs.writeFile(".nova/hdr.json",JSON.stringify(r.graphicsSnapshot()!.hdr));
+    for (const [name,tex] of [["auto", auto],["manual",manual],["base",base]] as const) {
+        tex.read().then(image => {
+            const bytes = new Uint8Array(image.data), rows = new Uint8Array(w*h*8);
+            for(let y=0;y<h;y++) rows.set(bytes.subarray(y*image.rowPitch,y*image.rowPitch+w*8),y*w*8);
+            fs.writeFile(`.nova/${r.hdrFormat}-${name}.bin`,rows);
+        });
+    }
+});
+''', encoding='utf-8')
+            for mode, fmt, paper in [('on', 'scrgb', 320), ('pq', 'pq', 203)]:
+                with self.subTest(mode=mode):
+                    rc, result, err = run_engine(project, ['headless=1', 'hot=0', 'ctl=0', 'res=64x64', 'validation=1',
+                                                           'frames=9', f'hdr={mode}', f'paper-white={paper}', 'peak-nits=1200'])
+                    self.assertEqual(rc, 0, err[-1400:])
+                    folder = project / '.nova'
+                    hdr = json.loads((folder / 'hdr.json').read_text('utf-8'))
+                    self.assertEqual(hdr, {'format': fmt, 'paperWhiteNits': paper, 'peakNits': 1200})
+                    self.assertEqual(result['display']['present']['hdr']['source_name'], 'nova canvas hdr')
+                    auto, manual, base = [(folder / f'{fmt}-{name}.bin').read_bytes() for name in ('auto', 'manual', 'base')]
+                    self.assertEqual(len(auto), 35 * 19 * 8)
+                    self.assertTrue(auto == manual, 'different visible bytes across the two HDR paths')
+                    self.assertNotEqual(auto, base)
+
+                    def nits(x):
+                        self.assertTrue(math.isfinite(x))
+                        if mode == 'on':
+                            return x * 80
+                        p = x ** (32 / 2523)
+                        return 10000 * (max(p - 3424 / 4096, 0) / (2413 / 128 - 2392 / 128 * p)) ** (16384 / 2610)
+                    worst = 0
+                    for i, (pixel, scene) in enumerate(zip(struct.iter_unpack('<4e', auto), struct.iter_unpack('<4e', base), strict=True)):
+                        a = (0, 128 / 255, 1)[i % 3]
+                        for value, original in zip(pixel[:3], scene[:3]):
+                            expected = nits(original) * (1 - a) + paper * a
+                            worst = max(worst, abs(nits(value) - expected))
+                    self.assertLess(worst, 1.5 if mode == 'pq' else 0.2)
+
     def capture(self, source, frames=1):
         with TemporaryDirectory(prefix='nova-frame-') as directory:
             project = Path(directory)

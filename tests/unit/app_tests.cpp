@@ -45,6 +45,25 @@ TEST_CASE("run options: key=value overrides and nova.json defaults") {
     fs::remove_all(dir, ec);
 }
 
+TEST_CASE("HDR options reject invalid modes, trailing text and out-of-range luminance before startup") {
+    auto dir = makeProject("nova-test-hdr", R"({"render":{"hdr":"pq","paperWhiteNits":250,"peakNits":"auto"}})");
+    const auto parsed = app::parseRunOptions({dir.string(), "paper-white=1000", "peak-nits=80"});
+    REQUIRE(parsed.ok());
+    CHECK(parsed.value().hdr == app::HdrMode::Pq);
+    CHECK(parsed.value().paperWhiteNits == 1000);
+    CHECK(parsed.value().peakNits == 80);
+    for (const auto* arg : {"paper-white=1001", "paper-white=203x", "peak-nits=79", "peak-nits=NaN", "hdr=unknown"})
+        CHECK_FALSE(app::parseRunOptions({dir.string(), arg}).ok());
+    for (const auto* invalid : {R"({"render":{"hdr":"unknown"}})", R"({"render":{"paperWhiteNits":1001}})",
+                                R"({"render":{"peakNits":50}})"}) {
+        makeProject("nova-test-hdr", invalid);
+        CHECK_FALSE(app::parseRunOptions({dir.string()}).ok());
+    }
+    std::error_code ec;
+    fs::remove(dir / "nova.json", ec);
+    fs::remove(dir, ec);
+}
+
 TEST_CASE("run options: invalid input fails with NV-APP codes") {
     fs::path dir = makeProject("nova-test-opts2");
     auto unknown = app::parseRunOptions({dir.string(), "bogus=1"});

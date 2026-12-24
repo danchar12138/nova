@@ -70,9 +70,11 @@ export const AgXToneMapping = 6;
 export const NeutralToneMapping = 7;
 /** ACES 2 style JMh transform (default); HDR extends the shoulder toward display peak. */
 export const ACES2ToneMapping = 8;
-/** A luminance setting in nits from a config value or parameter: a finite number clamped to [min, max], else the fallback. */
-function clampNits(value: unknown, fallback: number, min: number, max: number): number {
-    return typeof value === "number" && Number.isFinite(value) ? Math.min(Math.max(value, min), max) : fallback;
+function checkedNits(name: string, value: unknown, min: number, max: number): number {
+    if (typeof value !== "number" || !(value >= min && value <= max)) {
+        throw new NovaError("NV-RENDER-0001", `${name} must be ${min}..${max} nits`);
+    }
+    return value;
 }
 // Keep the shader codes in sync with nova/tonemap.slang. No unknown value maps to a default.
 const TONES = [
@@ -134,7 +136,7 @@ export interface RendererOptions {
     height?: number;
     /**
      * Show the finished image in the window (default true). Pass false to add your own passes after the renderer: render the scene, run a
-     * RenderGraph that reads `outputTexture` (or `sceneColor`) and present its result yourself.
+     * RenderGraph that reads `outputTexture`, `hdrOutputTexture` or `sceneColor` and present its result yourself.
      */
     present?: boolean;
 }
@@ -451,22 +453,26 @@ export class Renderer {
     /** Hdr output: true when the engine runs the HDR path (`hdr=on`, or an HDR10 display with `hdr=auto`). */
     readonly hdrOutput: boolean;
     /**
-     * Diffuse white in nits for HDR output (ITU-R BT.2408 recommends 203): where a scene luminance of 1.0 and the UI's white land. `nova.json` `"render": { "paperWhiteNits": 250 }`,
+     * Diffuse white in nits (20..1000) for HDR output (ITU-R BT.2408 recommends 203): where a scene luminance of 1.0 and the UI's white land. `nova.json` `"render": { "paperWhiteNits": 250 }`,
      * `nova ctl set render.paperWhiteNits=250`. Takes effect on the next frame; exposure is not touched (the same exposure gives the same picture relative to paper white).
      *
      * @example
      * renderer.paperWhiteNits = 300;   // a bright room: raise the paper white, keep the highlight headroom (peakNits / paperWhiteNits) in mind
      */
-    paperWhiteNits = clampNits(renderConfig.extra.paperWhiteNits, 203, 20, 1000);
+    get paperWhiteNits(): number { return this.paperWhite; }
+    set paperWhiteNits(value: number) { this.paperWhite = checkedNits("paperWhiteNits", value, 20, 1000); }
+    private paperWhite = renderConfig.extra.paperWhiteNits === undefined ? 203 : checkedNits("paperWhiteNits", renderConfig.extra.paperWhiteNits, 20, 1000);
     /**
-     * Peak brightness in nits that HDR highlights roll off toward. Default: the display's reported peak when it is in HDR10 mode,
+     * Peak brightness in nits (80..10000) that HDR highlights roll off toward. Default: the display's reported peak when it is in HDR10 mode,
      * else 1000. `nova.json` `"render": { "peakNits": 1500 }` (or `"auto"`), `nova ctl set render.peakNits=1500`. Values at or below `paperWhiteNits` leave no headroom (the SDR curve).
      *
      * @example
      * renderer.peakNits = 1500;   // an HDR display that reaches 1500 nits in a small highlight
      */
-    peakNits = renderConfig.extra.peakNits === undefined || renderConfig.extra.peakNits === "auto"
-        ? (renderConfig.displayPeakNits >= 400 ? renderConfig.displayPeakNits : 1000) : clampNits(renderConfig.extra.peakNits, 1000, 80, 10000);
+    get peakNits(): number { return this.peak; }
+    set peakNits(value: number) { this.peak = checkedNits("peakNits", value, 80, 10000); }
+    private peak = renderConfig.extra.peakNits === undefined || renderConfig.extra.peakNits === "auto"
+        ? (renderConfig.displayPeakNits >= 400 && renderConfig.displayPeakNits <= 10000 ? renderConfig.displayPeakNits : 1000) : checkedNits("peakNits", renderConfig.extra.peakNits, 80, 10000);
     /** HDR output encoding of the run: "scrgb" (default with `hdr=on`) or "pq" (`hdr=pq`, HDR10 code values of Rec.2020, 16-bit PNG screenshots). */
     readonly hdrFormat: "scrgb" | "pq" = renderConfig.hdrFormat;
     private dfg!: GpuTexture;
@@ -621,8 +627,8 @@ export class Renderer {
         installDefaultPostEffects(this);
         this.presenting = options.present !== false;
         if (this.presenting) {
-            this.graph.present(this.canvas);
-            if (this.canvasHdr) this.graph.present(this.canvasHdr);
+            this.graph.present(() => this.canvas);
+            if (this.canvasHdr) this.graph.present(() => this.canvasHdr!);
         }
         // The first renderer (the one `nova ctl` reaches as `__novaRenderer`) exposes its settings as parameters: `nova ctl set render.mode=pt`.
         (globalThis as { __novaRenderer?: Renderer }).__novaRenderer ??= this;
@@ -650,8 +656,8 @@ export class Renderer {
             { name: "render.scale", get: () => this.renderScale, set: (v: number) => { this.renderScale = v; }, options: { min: 0.25, max: 1, step: 0.05, description: "fraction of the output resolution the scene renders at" } },
             { name: "render.toneMapping", get: () => this.toneOp[0], set: (v: string) => { this.toneOp = tone(v); },
                 options: { description: `tone mapping: ${TONES.map(t => t[0]).join(" | ")}` } },
-            { name: "render.paperWhiteNits", get: () => this.paperWhiteNits, set: (v: number) => { this.paperWhiteNits = clampNits(v, 203, 20, 1000); }, options: { min: 20, max: 1000, step: 1, description: "HDR output: luminance of diffuse white and the UI in nits (203 = BT.2408)" } },
-            { name: "render.peakNits", get: () => this.peakNits, set: (v: number) => { this.peakNits = clampNits(v, 1000, 80, 10000); }, options: { min: 80, max: 10000, step: 10, description: "HDR output: peak luminance in nits the highlights roll off toward" } },
+            { name: "render.paperWhiteNits", get: () => this.paperWhiteNits, set: (v: number) => { this.paperWhiteNits = v; }, options: { min: 20, max: 1000, step: 1, description: "HDR output: luminance of diffuse white and the UI in nits (203 = BT.2408)" } },
+            { name: "render.peakNits", get: () => this.peakNits, set: (v: number) => { this.peakNits = v; }, options: { min: 80, max: 10000, step: 10, description: "HDR output: peak luminance in nits the highlights roll off toward" } },
             { name: "render.exposure", get: () => this.toneMappingExposure, set: (v: number) => { this.toneMappingExposure = v; }, options: { min: 0, max: 64, step: 0.1, description: "exposure multiplier before tone mapping" } },
             { name: "render.reflectionBounces", get: () => this.reflectionBounces, set: (v: number) => { this.reflectionBounces = Math.round(v); }, options: { min: 0, max: 16, step: 1, description: "segments of a traced reflection ray through smooth surfaces (mirror on mirror depth)" } },
             { name: "render.pt.bounces", get: () => this.pt.bounces, set: (v: number) => { this.pt.bounces = Math.round(v); }, options: { min: 1, max: 16, step: 1, description: "path tracer bounces after the first surface" } },
@@ -698,7 +704,6 @@ export class Renderer {
         this.scale = scale;
         this.updateRenderSize();
         this.createTargets();
-        this.rebuildPresent();
     }
 
     /**
@@ -925,6 +930,7 @@ export class Renderer {
             upscaler: reference || this.lookData ? "off" : vendor ? this.upscalerName : this.temporal ? "taa" : this.upscaling ? "spatial" : "off",
             denoiser: this.hybridLike ? (this.rayReconstruction ? "rr" : "nrd") : null,
             debugView: this.debugView, exposureScale: this.exposureScale,
+            hdr: this.canvasHdr ? { format: this.hdrFormat, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits } : null,
             quality: this.qualityName, renderScale: this.scale, requestedScale: this.scaleOverride ?? null, frameBudgetMs: this.frameBudget,
             width: this.width, height: this.height, renderWidth: this.renderWidth, renderHeight: this.renderHeight,
             rayTracingSupported: SceneAccel.supported, reference, rayTracedShadows: reference ? null : this.sunRayActive,
@@ -1055,6 +1061,9 @@ export class Renderer {
     /** The tone mapped scene without the user interface (the image frame generation interpolates); null without a {@link ui} layer. */
     get hudlessTexture(): GpuTexture | null { return this.uiLayer ? this.hudlessTarget(false) : null; }
 
+    /** Borrowed HDR image before UI (same encoding as hdrOutputTexture); null without HDR or a UI layer. */
+    get hdrHudlessTexture(): GpuTexture | null { return this.canvasHdr && this.uiLayer ? this.hudlessTarget(true) : null; }
+
     private hudlessTarget(hdr: boolean): GpuTexture {
         if (hdr) return this.hudlessHdr ??= createTexture({ width: this.width, height: this.height, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova hudless hdr" });
         return this.hudless ??= createTexture({ width: this.width, height: this.height, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova hudless" });
@@ -1096,10 +1105,14 @@ export class Renderer {
         if (callback) this.stopLoop = onFrame(() => this.animationLoop?.(time.elapsed * 1000));
     }
 
-    /** The image the renderer produces (rgba8, display encoded). */
+    /** Borrowed SDR output including UI (sRGB rgba8). Reacquire after resize. */
     get outputTexture(): GpuTexture { return this.canvas; }
 
-    /** Renders `scene` as seen by `camera` and presents the result. */
+    /** Borrowed HDR output including UI, or null if disabled. rgba16float encoded as hdrFormat (scRGB or PQ).
+     * Reacquire after resize. With present:false, present both SDR and HDR when capturing SDR and displaying HDR. */
+    get hdrOutputTexture(): GpuTexture | null { return this.canvasHdr; }
+
+    /** Render scene and camera. Set present:false at construction to control subsequent processing and presentation. */
     render(scene: Scene, camera: Camera): void {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
         this.frameAttachedUi();
@@ -1205,16 +1218,6 @@ export class Renderer {
         this.hdr = createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova hdr" });
         this.motion = createTexture({ width: w, height: h, format: "rg16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova motion" });
         this.taaReset = true;
-    }
-
-    private rebuildPresent(): void {
-        // The graph holds the old canvas; rebuild it so present() shows the new one.
-        if (!this.presenting) return;
-        const passes = (this.graph as unknown as { passes: unknown[] }).passes;
-        passes.pop();
-        if (this.canvasHdr) passes.pop();
-        this.graph.present(this.canvas);
-        if (this.canvasHdr) this.graph.present(this.canvasHdr);
     }
 
     // ---- per frame ------------------------------------------------------------------------------------------------

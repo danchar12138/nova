@@ -30,7 +30,8 @@ interface RasterPass {
 interface PresentPass {
     kind: "present";
     name: string;
-    texture: GpuTexture;
+    texture: GpuTexture | (() => GpuTexture);
+    lastTexture?: string;
 }
 
 interface CustomPass {
@@ -65,7 +66,7 @@ export class RenderGraph {
                 timing_key: `${this.timingId}/${index}`,
                 name: p.name,
                 kind: p.kind,
-                ...(p.kind === "present" ? { texture: p.texture.name } : p.kind === "custom" ? {} : { pipeline: p.pipeline.name }),
+                ...(p.kind === "present" ? { texture: typeof p.texture === "function" ? p.lastTexture ?? null : p.texture.name } : p.kind === "custom" ? {} : { pipeline: p.pipeline.name }),
             })),
         };
     }
@@ -99,8 +100,9 @@ export class RenderGraph {
         return this;
     }
 
-    /** Shows `texture` in the window at the end of the frame. */
-    present(texture: GpuTexture, name = "present"): this {
+    /** Record a blit to the matching SDR/HDR target. A function resolves the current texture once per execution,
+     * e.g. graph.present(() => renderer.outputTexture) survives resize. describe() never calls the function. */
+    present(texture: GpuTexture | (() => GpuTexture), name = "present"): this {
         this.passes.push({ kind: "present", name, texture });
         return this;
     }
@@ -126,9 +128,12 @@ export class RenderGraph {
                     pass.pipeline.draw(params, typeof pass.draw === "function" ? pass.draw() : pass.draw);
                     break;
                 }
-                case "present":
-                    present(pass.texture);
+                case "present": {
+                    const texture = typeof pass.texture === "function" ? pass.texture() : pass.texture;
+                    present(texture);
+                    pass.lastTexture = texture.name;
                     break;
+                }
                 case "custom":
                     pass.run();
                     break;

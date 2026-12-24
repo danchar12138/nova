@@ -27,6 +27,24 @@ bool parseUpscaler(const std::string& v, UpscalerMode& out) {
     else return false;
     return true;
 }
+bool parseHdr(const std::string& value, HdrMode& out) {
+    if (value == "auto")
+        out = HdrMode::Auto;
+    else if (value == "on")
+        out = HdrMode::On;
+    else if (value == "off")
+        out = HdrMode::Off;
+    else if (value == "pq")
+        out = HdrMode::Pq;
+    else
+        return false;
+    return true;
+}
+
+bool validNits(bool paper, double nits) {
+    return paper ? nits >= 20 && nits <= 1000 : nits >= 80 && nits <= 10000;
+}
+
 bool parseQuality(const std::string& v) {
     return v == "dlaa" || v == "quality" || v == "balanced" || v == "performance" || v == "ultra";
 }
@@ -175,10 +193,12 @@ Result<void> loadProjectFile(const std::filesystem::path& file, RunOptions& opti
                 options.reflex = v == true || v == "on";
                 options.reflexExplicit = true;
             }
-            if (r.contains("hdr")) {
-                std::string hdr = r["hdr"].get<std::string>();
-                options.hdr = hdr == "on" ? HdrMode::On : hdr == "off" ? HdrMode::Off : hdr == "pq" ? HdrMode::Pq : HdrMode::Auto;
-            }
+            if (r.contains("hdr") && !parseHdr(r["hdr"].get<std::string>(), options.hdr))
+                return makeError(err::APP_2, "render.hdr must be auto, on, pq or off");
+            if (r.contains("paperWhiteNits") && !validNits(true, r["paperWhiteNits"].get<double>()))
+                return makeError(err::APP_2, "render.paperWhiteNits must be 20..1000 nits");
+            if (r.contains("peakNits") && r["peakNits"] != "auto" && !validNits(false, r["peakNits"].get<double>()))
+                return makeError(err::APP_2, "render.peakNits must be auto or 80..10000 nits");
         }
         if (doc.contains("debug") && doc["debug"].contains("clearColor")) {
             const auto& c = doc["debug"]["clearColor"];
@@ -258,11 +278,8 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             else if (value == "gbv") options.validation = rhi::ValidationMode::GpuBased;
             else return usage("validation must be 0, 1 or gbv");
         } else if (key == "hdr") {
-            if (value == "auto") options.hdr = HdrMode::Auto;
-            else if (value == "on") options.hdr = HdrMode::On;
-            else if (value == "off") options.hdr = HdrMode::Off;
-            else if (value == "pq") options.hdr = HdrMode::Pq;
-            else return usage("hdr must be auto, on, pq or off");
+            if (!parseHdr(value, options.hdr))
+                return usage("hdr must be auto, on, pq or off");
         } else if (key == "upscaler") {
             if (!parseUpscaler(value, options.upscaler)) return usage("upscaler must be auto, dlss, fsr, taa or off");
         } else if (key == "quality") {
@@ -285,9 +302,11 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             options.toneMapping = value;
         } else if (key == "paper-white" || key == "peak-nits") {
             double nits = 0;
-            try { nits = std::stod(value); } catch (...) { return usage(key + " must be a number of nits"); }
-            if (nits < 20 || nits > 10000) return usage(key + " must be between 20 and 10000 nits");
-            (key == "paper-white" ? options.paperWhiteNits : options.peakNits) = nits;
+            const bool paper = key == "paper-white";
+            const auto [end, status] = std::from_chars(value.data(), value.data() + value.size(), nits);
+            if (status != std::errc() || end != value.data() + value.size() || !validNits(paper, nits))
+                return usage(paper ? "paper-white must be 20..1000 nits" : "peak-nits must be 80..10000 nits");
+            (paper ? options.paperWhiteNits : options.peakNits) = nits;
         } else if (key == "gi") {
             if (value != "on" && value != "off") return usage("gi must be on or off");
             options.giMode = value;

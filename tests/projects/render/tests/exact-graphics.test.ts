@@ -189,3 +189,17 @@ it("exact graphics > validates before resizing and preserves project scale acros
         expect(r.renderHeight).toBe(48);
     } finally { r.dispose(); }
 });
+
+it("exact graphics > HDR settings reject invalid changes and do not create substitute SDR targets", () => {
+    const r = new Renderer({ width: 16, height: 16, present: false });
+    try {
+        r.paperWhiteNits = 250;
+        r.peakNits = 1200;
+        for (const v of [NaN, Infinity, 19, 1001]) expect(codeOf(() => { r.paperWhiteNits = v; })).toBe("NV-RENDER-0001");
+        for (const v of [NaN, Infinity, 79, 10001]) expect(codeOf(() => { r.peakNits = v; })).toBe("NV-RENDER-0001");
+        expect(r.paperWhiteNits).toBe(250);
+        expect(r.peakNits).toBe(1200);
+        expect(r.hdrHudlessTexture).toBeNull();
+        expect(!!r.hdrOutputTexture).toBe(r.hdrOutput);
+    } finally { r.dispose(); }
+});

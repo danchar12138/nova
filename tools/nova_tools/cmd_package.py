@@ -187,6 +187,13 @@ def graphics_config(spec):
     graphics, pkg, render = (spec.get(k, {}) for k in ("graphics", "package", "render"))
     if not all(isinstance(section, dict) for section in (graphics, pkg, render)):
         raise ValueError("graphics, package and render must be objects")
+    if render.get("hdr", "auto") not in ("auto", "off", "on", "pq"):
+        raise ValueError("render.hdr must be auto, on, pq or off")
+    for key, low, high in (("paperWhiteNits", 20, 1000), ("peakNits", 80, 10000)):
+        if key not in render or (key == "peakNits" and render[key] == "auto"):
+            continue
+        if type(render[key]) not in (int, float) or not low <= render[key] <= high:
+            raise ValueError(f"render.{key} must be {low}..{high} nits" + (" or auto" if key == "peakNits" else ""))
     modes = graphics.get("modes", [])
     default = render.get("mode", "raster")
     if (not isinstance(modes, list) or any(m not in ("raster", "hybrid", "pt", "reference") for m in modes)

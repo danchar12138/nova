@@ -60,6 +60,12 @@ class PackageVerificationTests(unittest.TestCase):
             self.assertEqual([p.name for p, _ in pkg.runtime_files([])], ["v8.dll"])
             self.assertEqual(len(pkg.runtime_files()), 4)
 
+    def test_hdr_config_matches_renderer_bounds(self):
+        pkg.graphics_config({"render": {"hdr": "pq", "peakNits": "auto", "paperWhiteNits": 1000}})
+        for key, bad in [("hdr", "invalid"), ("peakNits", 79), ("paperWhiteNits", 1001), ("paperWhiteNits", "203")]:
+            with self.assertRaisesRegex(ValueError, key):
+                pkg.graphics_config({"render": {key: bad}})
+
     def test_modes_record_separately_and_reject_substitution_in_clean_copy(self):
         spec = {"graphics": {"modes": ["pt", "hybrid", "raster"]}, "render": {"mode": "pt"},
                 "package": {"record": [["input=tests/press.json"]]}}
