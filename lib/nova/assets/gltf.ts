@@ -239,7 +239,7 @@ export class GLTFLoader {
                     std.clearcoat = m.coatWeight; std.clearcoatRoughness = m.coatRoughness; std.ior = m.ior;
                     if (m.transmission) std.transmission = m.transmission.factor;
                     if (m.dispersion !== undefined) std.dispersion = m.dispersion;
-                    std.clearcoatMap = std.clearcoatRoughnessMap = withTransform(m.textures.coat);
+                    std.clearcoatMap = withTransform(m.textures.coat);
                     std.clearcoatNormalMap = withTransform(m.textures.coatNormal);
                     std.clearcoatNormalScale = m.coatNormalScale ?? 1;
                     std.layerMap = withTransform(m.textures.layer);

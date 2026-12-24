@@ -1,4 +1,4 @@
-import { Clock, HemisphereLight, MathUtils, MeshLambertMaterial, MeshPhongMaterial, OrbitControls, PerspectiveCamera, Vector2 } from "nova";
+import { Clock, HemisphereLight, MathUtils, OrbitControls, PerspectiveCamera, Vector2 } from "nova";
 import { expect, it } from "nova/test";
 
 it("math and controls > preserve numerical contracts", () => {
@@ -9,10 +9,6 @@ it("math and controls > preserve numerical contracts", () => {
     expect(clock.running).toBe(false);
     const light = new HemisphereLight(0, 0, 0);
     expect(light.intensity).toBe(0);
-    const a = new MeshLambertMaterial(), b = new MeshPhongMaterial();
-    expect(a.type).toBe("MeshLambertMaterial");
-    expect(b.type).toBe("MeshPhongMaterial");
-    a.dispose(); b.dispose();
     const camera = new PerspectiveCamera();
     camera.position.set(0, 0, 2);
     const controls = new OrbitControls(camera);

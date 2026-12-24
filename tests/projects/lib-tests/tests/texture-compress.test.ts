@@ -1,6 +1,6 @@
 // Block-compressed textures: images of at least 256 x 256 texels are cooked to BC7 (BC5 / BC4 on request) with their whole mip chain, by
 // TextureLoader, GLTFLoader and compressTexture; `compress = false` keeps rgba8.
-import { DataTexture, GLTFLoader, Mesh, MeshStandardMaterial, TextureLoader, compressTexture, fs } from "nova";
+import { DataTexture, GLTFLoader, MaterialXLoader, Mesh, MeshStandardMaterial, TextureLoader, compressTexture, fs } from "nova";
 import { describe, expect, it } from "nova/test";
 
 const DIR = ".nova/test/bc";
@@ -32,6 +32,31 @@ function chainBytes(size: number, blockBytes: number): number {
     }
     return total;
 }
+
+describe("MaterialX", () => {
+    const parse = (xml: string) => new MaterialXLoader().parse(`<materialx>${xml}</materialx>`);
+    const surface = (body: string) => `<open_pbr_surface name="a">${body}</open_pbr_surface>`;
+    it("preserves constants through node graphs and never adds emission to an empty surface", () => {
+        const doc = parse(`<nodegraph name="g"><multiply name="scale"><input name="in1" value="2"/><input name="in2" value="0.2,0.3,0.4"/></multiply>
+            <output name="rgb" nodename="scale"/></nodegraph>${surface('<input name="base_color" nodegraph="g" output="rgb"/>')}
+            <surfacematerial name="mapped"><input name="surfaceshader" nodename="a"/></surfacematerial>`);
+        const m = doc.materials.get("mapped")!;
+        expect([m.baseColor.r, m.baseColor.g, m.baseColor.b]).toEqual([0.4, 0.6, 0.8]);
+        expect(doc.warnings).toEqual([]);
+        const usd = parse('<UsdPreviewSurface name="a"/>');
+        expect(usd.materials.get("a")!.emissionLuminance).toBe(0);
+        expect(usd.warnings.length).toBe(1);
+    });
+    it("rejects broken connections, cycles and unsupported inputs without substituting an unrelated shader", () => {
+        expect(() => parse(surface('<input name="base_color" nodename="lost"/>'))).toThrow("lost");
+        expect(() => parse(surface('<input name="base_weight" value="NaN"/>'))).toThrow("NaN");
+        expect(() => parse(surface('<input name="coat_color" value="0,1,0"/>'))).toThrow("coat_color");
+        expect(() => parse(surface('<input name="specular_weight" value="1,2"/>'))).toThrow("specular_weight");
+        expect(() => parse(surface("") + '<surfacematerial name="x"><input name="surfaceshader" nodename="missing"/></surfacematerial>')).toThrow("missing");
+        expect(() => parse('<multiply name="loop"><input name="in1" nodename="loop"/></multiply>' + surface('<input name="base_color" nodename="loop"/>'))).toThrow("cyclic");
+        expect(() => parse('<open_pbr_surface name="a"></image>')).toThrow("mismatched");
+    });
+});
 
 describe("block-compressed textures", () => {
     it("TextureLoader cooks a large image to BC7 with its mip chain, and compress = false keeps rgba8", () => {

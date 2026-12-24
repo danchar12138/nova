@@ -132,7 +132,7 @@ float2 matNormalScale(MaterialData m)
 // kTexSheen: rgb sheen color, a sheen roughness (multiply the factors).
 static const uint kTexBaseColor = 0u, kTexMetalRough = 1u, kTexNormal = 2u, kTexOcclusion = 3u, kTexEmissive = 4u, kTexCoat = 5u, kTexHeight = 6u, kTexDetailNormal = 7u, kTexLayer = 8u, kTexSheen = 9u;
 // Individual roughness/metalness inputs use the existing slot for roughness and an optional bindless view for metalness.
-static const uint kMatSeparateMetalRough = 64u, kMatMetalOnly = 128u;
+static const uint kMatSeparateMetalRough = 64u, kMatMetalOnly = 128u, kMatRedScalars = 1024u;
 bool matUsesMetalOnly(MaterialData m)
 {
 #ifdef NOVA_INDEPENDENT_METALNESS_MAP
@@ -148,6 +148,14 @@ bool matUsesSeparateMetalness(MaterialData m)
 #else
     return false;
 #endif
+}
+// Resolve independent scalar maps without resampling, repacking or changing texture storage.
+float4 matMetalRoughChannels(MaterialData m, float4 first, float4 metal, float4 fallback)
+{
+    bool red = (m.flags & kMatRedScalars) != 0u;
+    first.g = matUsesMetalOnly(m) ? fallback.g : (red ? first.r : first.g);
+    first.b = red ? metal.r : metal.b;
+    return first;
 }
 MaterialData matMetalnessData(MaterialData m)
 {

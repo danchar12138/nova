@@ -54,9 +54,12 @@ float4 sampleSlotRaw(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 
 float4 sampleSlot(MaterialData m, uint slot, float4 uv, float4 duvdx, float4 duvdy, float4 fallback)
 {
     float4 value = sampleSlotRaw(m, slot, uv, duvdx, duvdy, fallback);
-    if (slot == kTexMetalRough && matUsesMetalOnly(m)) value.g = fallback.g;
-    if (slot == kTexMetalRough && matUsesSeparateMetalness(m))
-        value.b = sampleSlotRaw(matMetalnessData(m), slot, uv, duvdx, duvdy, fallback).b;
+    if (slot == kTexMetalRough)
+    {
+        float4 metal = value;
+        if (matUsesSeparateMetalness(m)) metal = sampleSlotRaw(matMetalnessData(m), slot, uv, duvdx, duvdy, fallback);
+        return matMetalRoughChannels(m, value, metal, fallback);
+    }
     return value;
 }
 float4 sampleSlot(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 duvdy, float4 fallback)

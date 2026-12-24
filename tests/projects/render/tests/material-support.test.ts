@@ -1,7 +1,7 @@
 import { linearSceneRgb } from "./linear-scene-rgb";
 import {
     Color, DataTexture, Group, InstancedMesh, Material, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial,
-    OpenPBRMaterial, PerspectiveCamera, PlaneGeometry, PointLight, Renderer, Scene, SlangMaterial,
+    MaterialXLoader, OpenPBRMaterial, PerspectiveCamera, PlaneGeometry, PointLight, Renderer, Scene, SlangMaterial,
     inspectMaterialSupport, inspectSceneMaterials,
 } from "nova";
 import { GpuSceneResources, MATERIAL_FLOATS } from "nova/render/gpuscene";
@@ -137,5 +137,69 @@ it("material support > anisotropy texture rotates the highlight and modulates it
         expect(Math.abs(base - rotated) > 0.05).toBe(true);
         expect(Math.abs(mapped - rotated)).toBeLessThan(0.001);
         expect(Math.abs(masked - isotropic)).toBeLessThan(0.001);
+    }
+});
+
+it("material support > rejects ineffective settings and conflicting layouts before GPU submission", () => {
+    for (const key of ["alphaMap", "flatShading", "envMapIntensity", "depthTest", "depthWrite", "clearcoatRoughnessMap"])
+        expect(() => new MeshPhysicalMaterial().setValues({ [key]: true })).toThrow(key);
+    expect(() => new OpenPBRMaterial().setValues({ coatColor: 0 })).toThrow("coatColor");
+    expect(new SlangMaterial({ file: "custom.slang", depthWrite: false }).clone().depthWrite).toBe(false);
+    const resources = new GpuSceneResources(), data = new Float32Array(MATERIAL_FLOATS);
+    const m = new OpenPBRMaterial({ geometryOpacity: 0.25, opacity: 0.5 });
+    const pack = () => resources.packMaterial(m, data, new Uint32Array(data.buffer), 0);
+    try {
+        pack(); expect(data[3]).toBe(0.125);
+        m.metalRoughnessMap = texture(); m.specularRoughnessMap = texture();
+        expect(pack).toThrow("metalRoughnessMap");
+    } finally { resources.dispose(); }
+});
+
+it("material support > MaterialX BC7 red scalars keep separate UVs across raster, forward and ray hits", async () => {
+    const bytes = new Uint8Array(54 + 256 * 256 * 3), header = new DataView(bytes.buffer);
+    bytes.set([66, 77]);
+    for (const [offset, value] of [[2, bytes.length], [10, 54], [14, 40], [18, 256], [22, 256]] as const)
+        header.setUint32(offset, value, true);
+    header.setUint16(26, 1, true); header.setUint16(28, 24, true);
+    for (let i = 0; i < 256 * 256; ++i) bytes.set(i % 256 < 128 ? [0, 0, 255] : [255, 255, 0], 54 + i * 3);
+    writeFile(".nova/mx.bmp", bytes);
+    const image = (name: string, u: number) => `<tiledimage name="${name}"><input name="file" value=".nova/mx.bmp"/><input name="uvoffset" value="${u},0"/></tiledimage>`;
+    const doc = new MaterialXLoader().parse(`<materialx>${image("r", -0.25)}${image("m", 0.25)}
+        <multiply name="half"><input name="in1" nodename="r"/><input name="in2" value="0.5"/></multiply>
+        <open_pbr_surface name="surface"><input name="specular_roughness" nodename="half"/><input name="base_metalness" nodename="m"/></open_pbr_surface>
+    </materialx>`);
+    const imported = doc.materials.get("surface")!;
+    expect(imported.specularRoughnessMap!.format).toBe("bc7");
+    expect(imported.baseMetalnessMap!.mipLevels).toBe(9);
+    expect(imported.specularRoughnessMap!.offset).toEqual([-0.25, 0]);
+    expect(imported.baseMetalnessMap!.offset).toEqual([0.25, 0]);
+    const scene = new Scene(), camera = new PerspectiveCamera(0.01, 1, 0.01, 10);
+    scene.background = new Color(0, 0, 0); camera.position.z = 1;
+    const mesh = new Mesh(new PlaneGeometry(4, 4), imported);
+    const lamp = new PointLight(0xffffff, 4 * Math.PI, 0); lamp.position.set(0.8, 0, 2);
+    scene.add(mesh, lamp);
+    const rows: object[] = [];
+    for (const path of ["raster", "forward", "hybrid", "pt", "reference"] as const) {
+        const capture = async (material: OpenPBRMaterial) => {
+            const r = new Renderer({ width: 16, height: 16, upscaler: "off", present: false });
+            try {
+                r.mode = path === "forward" ? "raster" : path;
+                r.antialiasing = "none"; r.autoExposure = false;
+                r.gi.enabled = r.ao.enabled = r.caustics.enabled = r.radianceCache.enabled = r.rayTracedGi = false;
+                r.reference.maxRadiance = r.reference.maxBounces = 0;
+                r.reference.spp = r.reference.samplesPerFrame = 4;
+                material.transparent = path === "forward"; mesh.material = material;
+                r.render(scene, camera);
+                return await linearSceneRgb(r);
+            } finally { r.dispose(); }
+        };
+        const expected = await capture(new OpenPBRMaterial({ specularRoughness: 0.5, baseMetalness: 0 }));
+        const wrong = await capture(new OpenPBRMaterial({ specularRoughness: 0.5, baseMetalness: 1 }));
+        const actual = await capture(imported);
+        const error = (rgb: number[]) => Math.max(...rgb.map((x, i) => Math.abs(x - expected[i]!)));
+        rows.push({ path, worst: error(actual), control: error(wrong) });
+        writeFile(".nova/materialx.json", JSON.stringify(rows));
+        expect(error(wrong) > 0.01).toBe(true);
+        expect(error(actual)).toBeLessThan(0.002);
     }
 });

@@ -38,7 +38,6 @@ describe("GLTFLoader material extensions", () => {
         near(m.clearcoatNormalScale, 0.375); near(normal.rotation, 0.25); near(normal.offset[1], 0.75);
         expect((normal.data as Uint8Array)[0]).toBe(51);
         const coat = m.clearcoatMap!;
-        expect(coat).toBe(m.clearcoatRoughnessMap);
         const px = coat.data as Uint8Array;
         expect([px[0], px[1], px[2], px[3]]).toEqual([51, 102, 255, 255]);
         near(coat.rotation, 0.5); near(coat.repeat[0], 2); near(coat.offset[1], 0.5);

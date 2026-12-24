@@ -273,6 +273,7 @@ export class GpuSceneResources {
         let specularColor: [number, number, number] = [1, 1, 1], subsurface = 0, subsurfaceColor: [number, number, number] = [1, 1, 1], subsurfaceRadius = 0.01;
         let heightScale = 0, detailScale = 1, detailTiling = 1, coatIor = 1.6;
         let modelParams: [number, number, number, number] = [0, 0, 0, 0];
+        let roughMap: Texture | null = null, metalMap: Texture | null = null;
         let metalnessView = INVALID;
         let transmission = 0, thickness = 0, attenuationDistance = 0, attenuationColor: [number, number, number] = [1, 1, 1];
         if (material instanceof MeshBasicMaterial) {
@@ -287,14 +288,7 @@ export class GpuSceneResources {
             normalScale = material.normalScale.x; normalScaleY = material.normalScale.y;
             occlusion = material.aoMap ? material.aoMapIntensity : 0;
             slots[TEX_BASE_COLOR] = material.map;
-            slots[TEX_METAL_ROUGH] = material.roughnessMap ?? material.metalnessMap;
-            if (material.roughnessMap !== material.metalnessMap) {
-                if (!material.roughnessMap) flags |= 128;   // kMatMetalOnly: use B but not G
-                else {
-                    flags |= 64;   // kMatSeparateMetalRough: absent metalness map multiplies by one
-                    if (material.metalnessMap) metalnessView = this.textureView(material.metalnessMap);
-                }
-            }
+            roughMap = material.roughnessMap; metalMap = material.metalnessMap;
             slots[TEX_NORMAL] = material.normalMap;
             slots[TEX_OCCLUSION] = material.aoMap;
             slots[TEX_EMISSIVE] = material.emissiveMap;
@@ -319,19 +313,23 @@ export class GpuSceneResources {
                 thinMin = material.iridescenceThicknessRange[0]; thinMax = material.iridescenceThicknessRange[1];
                 specularWeight = material.specularIntensity;
                 specularColor = [material.specularColor.r, material.specularColor.g, material.specularColor.b];
-                slots[TEX_COAT] = material.clearcoatMap ?? material.clearcoatRoughnessMap;
+                slots[TEX_COAT] = material.clearcoatMap;
                 slots[TEX_LAYER] = material.layerMap;
                 slots[TEX_SHEEN] = material.sheenMap;
             }
         } else if (material instanceof OpenPBRMaterial) {
-            base = [material.baseColor.r * material.baseWeight, material.baseColor.g * material.baseWeight, material.baseColor.b * material.baseWeight, material.geometryOpacity];
+            base = [material.baseColor.r * material.baseWeight, material.baseColor.g * material.baseWeight, material.baseColor.b * material.baseWeight, material.geometryOpacity * material.opacity];
             roughness = material.specularRoughness; metalness = material.baseMetalness; ior = material.specularIor;
             coatWeight = material.coatWeight; coatRoughness = material.coatRoughness; coatIor = material.coatIor;
             emission = [material.emissionColor.r * material.emissionLuminance, material.emissionColor.g * material.emissionLuminance, material.emissionColor.b * material.emissionLuminance];
             normalScale = material.normalScale; normalScaleY = material.normalScale;
             occlusion = material.occlusionMap ? 1 : 0;
             slots[TEX_BASE_COLOR] = material.baseColorMap;
-            slots[TEX_METAL_ROUGH] = material.metalRoughnessMap;
+            if (material.specularRoughnessMap || material.baseMetalnessMap) {
+                if (material.metalRoughnessMap) throw new Error("OpenPBRMaterial: choose metalRoughnessMap or separate specularRoughnessMap/baseMetalnessMap, not both");
+                roughMap = material.specularRoughnessMap; metalMap = material.baseMetalnessMap;
+                flags |= 1024; // kMatRedScalars
+            } else roughMap = metalMap = material.metalRoughnessMap;
             slots[TEX_NORMAL] = material.normalMap;
             slots[TEX_OCCLUSION] = material.occlusionMap;
             slots[TEX_EMISSIVE] = material.emissionMap;
@@ -352,6 +350,14 @@ export class GpuSceneResources {
             attenuationColor = [material.transmissionColor.r, material.transmissionColor.g, material.transmissionColor.b];
             model = SHADING_MODELS[material.shadingModel] ?? 0;
             modelParams = material.modelParams;
+        }
+        slots[TEX_METAL_ROUGH] = roughMap ?? metalMap;
+        if (roughMap !== metalMap) {
+            if (!roughMap) flags |= 128; // kMatMetalOnly
+            else {
+                flags |= 64; // kMatSeparateMetalRough: absent metalness map multiplies by one
+                if (metalMap) metalnessView = this.textureView(metalMap);
+            }
         }
         if (material.transparent) flags |= 1;
         if (material.vertexColors) flags |= 4;

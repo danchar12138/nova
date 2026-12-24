@@ -66,8 +66,6 @@ export class Material {
      */
     stochasticAlbedo = false;
     visible = true;
-    depthTest = true;
-    depthWrite = true;
     /** Incremented by setting `needsUpdate = true`; the renderer re-reads the parameters when it changes. */
     version = 1;
     userData: Record<string, unknown> = {};
@@ -129,7 +127,6 @@ export class MeshBasicMaterial extends Material {
     readonly isMeshBasicMaterial = true;
     color = new Color(0xffffff);
     map: Texture | null = null;
-    alphaMap: Texture | null = null;
     constructor(parameters?: MaterialParameters<MeshBasicMaterial>) {
         super();
         this.type = "MeshBasicMaterial";
@@ -158,13 +155,10 @@ export class MeshStandardMaterial extends Material {
     /** Baked ambient-occlusion approximation for playable modes. Reference traces geometric visibility and ignores this factor. */
     aoMap: Texture | null = null;
     aoMapIntensity = 1;
-    /** Emitted radiance: `emissive` color times `emissiveIntensity`, in nit (cd/m^2) scaled by 1 (so 1.0 is a 1 nit-scaled unit, see docs). */
+    /** Emitted radiance: `emissive` color times `emissiveIntensity`, in nit (cd/m^2). */
     emissive = new Color(0x000000);
     emissiveIntensity = 1;
     emissiveMap: Texture | null = null;
-    alphaMap: Texture | null = null;
-    envMapIntensity = 1;
-    flatShading = false;
     /** Height map for parallax occlusion mapping (r = height, 1 = the top); `heightScale` is the depth in uv units (0.05 is a deep relief). */
     heightMap: Texture | null = null;
     heightScale = 0.04;
@@ -204,42 +198,13 @@ export class LeafMaterial extends MeshStandardMaterial {
     }
 }
 
-/** Diffuse-only material (Three.js `MeshLambertMaterial`): a rough dielectric of the PBR model. */
-export class MeshLambertMaterial extends MeshStandardMaterial {
-    readonly isMeshLambertMaterial = true;
-    constructor(parameters?: MaterialParameters<MeshLambertMaterial>) {
-        super({ roughness: 1, metalness: 0 });
-        this.type = "MeshLambertMaterial";
-        this.setValues(parameters as Record<string, unknown>);
-    }
-}
-
-/**
- * Blinn-Phong style material (Three.js `MeshPhongMaterial`) mapped onto the PBR model: `shininess` (default 30) sets the roughness
- * (roughness = sqrt(2 / (shininess + 2))); `specular` is ignored. Look: close, not identical.
- */
-export class MeshPhongMaterial extends MeshStandardMaterial {
-    readonly isMeshPhongMaterial = true;
-    specular = new Color(0x111111);
-    private shininessValue = 30;
-    constructor(parameters?: MaterialParameters<MeshPhongMaterial>) {
-        super({ metalness: 0 });
-        this.type = "MeshPhongMaterial";
-        this.roughness = Math.sqrt(2 / (this.shininessValue + 2));
-        this.setValues(parameters as Record<string, unknown>);
-    }
-    get shininess(): number { return this.shininessValue; }
-    set shininess(v: number) { this.shininessValue = v; this.roughness = Math.sqrt(2 / (v + 2)); }
-}
-
 /** MeshStandardMaterial plus the extended layers (clear coat, sheen, transmission, iridescence, anisotropy); all of them are rendered (OpenPBR coat, fuzz, transmission, thin film, anisotropy). */
 export class MeshPhysicalMaterial extends MeshStandardMaterial {
     readonly isMeshPhysicalMaterial = true;
     clearcoat = 0;
     clearcoatRoughness = 0;
-    /** Clear coat texture: r multiplies `clearcoat`, g multiplies `clearcoatRoughness` (glTF packing: set both maps to the same texture, or either one). */
+    /** Clear coat texture: r multiplies `clearcoat`, g multiplies `clearcoatRoughness` (packed linear RG; use 1 for an unmodulated channel). */
     clearcoatMap: Texture | null = null;
-    clearcoatRoughnessMap: Texture | null = null;
     /** Linear tangent-space normal of the clear coat, independent of the base map. Null follows the base shading normal.
      * @example
      * const paint = new MeshPhysicalMaterial({ clearcoat: 1, clearcoatNormalMap: new DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1) });
@@ -295,7 +260,7 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
 
 /**
  * OpenPBR (names follow the OpenPBR 1.1 specification, camelCased): base (diffuse + metal), specular with anisotropy, coat, fuzz, thin film,
- * subsurface, transmission and emission, rendered identically by the four render modes (subsurface and transmission are paths in the path tracing
+ * subsurface, transmission and emission, with mode-specific transport. Subsurface and transmission are paths in the path tracing
  * modes; the rasterizer approximates them. Not implemented: dispersion, thin walled geometry, coat darkening.
  */
 export class OpenPBRMaterial extends Material {
@@ -314,7 +279,11 @@ export class OpenPBRMaterial extends Material {
     anisotropyMap: Texture | null = null;
     /** Direction of the stretch, radians in the uv plane (0 = along the u axis / the tangent). */
     anisotropyAngle = 0;
-    /** glTF-style metallic-roughness texture: roughness in G, metalness in B. */
+    /** Linear red-channel roughness multiplier. Independent UV and sampler; incompatible with metalRoughnessMap. */
+    specularRoughnessMap: Texture | null = null;
+    /** Linear red-channel metalness multiplier. Independent UV and sampler; incompatible with metalRoughnessMap. */
+    baseMetalnessMap: Texture | null = null;
+    /** Packed linear G roughness / B metalness. Do not combine with separate red-channel maps. */
     metalRoughnessMap: Texture | null = null;
     normalMap: Texture | null = null;
     normalScale = 1;
@@ -328,7 +297,6 @@ export class OpenPBRMaterial extends Material {
     detailNormalScale = 1;
     detailNormalTiling = 8;
     coatWeight = 0;
-    coatColor = new Color(1, 1, 1);
     coatRoughness = 0;
     coatIor = 1.6;
     /** Fuzz: the sheen of cloth and velvet (OpenPBR fuzz_*). */
@@ -353,6 +321,7 @@ export class OpenPBRMaterial extends Material {
     emissionColor = new Color(1, 1, 1);
     emissionLuminance = 0;
     emissionMap: Texture | null = null;
+    /** Multiplies opacity for alpha tests and transparent blending. */
     geometryOpacity = 1;
     /** Shading model: `standard`, `skin`, `hair`, `eye` or `cloth` (the characters' models; see SkinMaterial, HairMaterial, EyeMaterial, ClothMaterial). */
     shadingModel: ShadingModel = "standard";
@@ -469,6 +438,7 @@ export interface SlangMaterialOptions {
     params?: ParamValues | (() => ParamValues);
     /** Unitless NAME or NAME=value macros for the project forward variants. No engine material macros are injected. */
     defines?: readonly string[];
+    depthWrite?: boolean;
     transparent?: boolean;
     side?: Side;
     name?: string;
@@ -481,6 +451,8 @@ export interface SlangMaterialOptions {
  */
 export class SlangMaterial extends Material {
     readonly isSlangMaterial = true;
+    /** Write depth in the opaque forward color pass. Transparent and motion passes never write depth. */
+    depthWrite = true;
     file: string;
     params: ParamValues | (() => ParamValues);
     /** Immutable compile-time macros for both color and motion passes. Unitless.
@@ -511,6 +483,7 @@ export class SlangMaterial extends Material {
         this.file = options.file;
         this.params = options.params ?? {};
         this.defines = Object.freeze([...(options.defines ?? [])]);
+        this.depthWrite = options.depthWrite ?? true;
         this.transparent = options.transparent ?? false;
         this.side = options.side ?? FrontSide;
         this.name = options.name ?? options.file;

@@ -10,9 +10,8 @@ export type MaterialImplementation = "builtin" | "custom-forward" | "custom-ray-
 
 /** A currently observed loss or semantic difference in the built-in renderer. */
 export interface MaterialLimitation {
-    /** Stable machine-readable identifier. The last three codes are retained for historical reports. */
-    code: "custom-shader-ray-fallback" | "unrecognized-material" | "dispersion-not-rendered" |
-        "clearcoat-normal-not-rendered" | "shared-metal-roughness-texture" | "scalar-normal-scale";
+    /** Stable machine-readable identifier. */
+    code: "custom-shader-ray-fallback" | "unrecognized-material" | "dispersion-not-rendered";
     /** Public properties involved in the observation. */
     properties: string[];
     /** Rendering operations affected, independent of whether this project enables them. */
