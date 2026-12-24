@@ -232,6 +232,26 @@ export function size(value: Implementation): Implementation { return value; }
         match, = lookup("Implicit.constructor")["matches"]
         self.assertIn("constructor()", match["signature"])
 
+    def test_all_related_batches_are_runnable_across_the_cli_limit(self):
+        names = [f'Item{i}' for i in range(2*cmd_api.BATCH_LIMIT+1)]
+        links = ' '.join('{@link ' + name + '}' for name in names)
+        source = f'/** {links} */\nexport const entry = 1;\n'
+        source += '\n'.join(f'export const {name} = 1;' for name in names)
+        (self.root / 'lib/nova/index.ts').write_text(source, encoding='utf-8')
+        match, = lookup('entry')['matches']
+        self.assertEqual(match['related'], names)
+        reached = []
+        for key in ('related', 'related_2', 'related_3'):
+            tool, *args = match['next'][key]
+            self.assertEqual(tool, 'api')
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(main(SimpleNamespace(rest=args)), 0)
+            batch = json.loads(output.getvalue())
+            self.assertEqual(batch['unresolved'], [])
+            reached.extend(row['matches'][0]['name'] for row in batch['results'])
+        self.assertEqual(reached, names)
+
     def test_index_follows_source_bytes_new_resolution_targets_and_removals(self):
         entry = self.root / 'lib/nova/index.ts'
         entry.write_text('export * from "./parts";', encoding='utf-8')

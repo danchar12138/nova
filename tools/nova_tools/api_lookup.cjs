@@ -112,7 +112,10 @@ function detail(row) {
         const context = byName.get(owner)?.doc;
         if (!row.doc && context) result.owner_summary = context.split("@example")[0].trim().slice(0, 360);
     }
-    if (related.length) next.related = ["api", "batch", ...related.slice(0, 8)];
+    for (let start = 0; start < related.length; start += input.batchLimit) {
+        const key = start ? `related_${1 + start/input.batchLimit}` : "related";
+        next[key] = ["api", "batch", ...related.slice(start, start+input.batchLimit)];
+    }
     if (row.kind === "InterfaceDeclaration") {
         if (fields.length <= 24) result.members = fields.map(r => r.name.slice(row.name.length + 1));
         if (fields.length <= 12) result.fields = fields.map(r => ({signature:r.signature, doc:r.doc}));

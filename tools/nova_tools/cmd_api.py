@@ -7,12 +7,16 @@ from .cmd_check import node_exe, tsc_js
 from .common import EXIT_ERROR, EXIT_USAGE, REPO, summary
 
 
+BATCH_LIMIT = 32
+
+
 def lookup(query, **options):
     node, tsc = node_exe(), tsc_js()
     if not node or not tsc:
         raise ValueError("local Node and TypeScript are required for API lookup")
     library = REPO / "lib" / "nova"
-    payload = json.dumps({**options, "query": query, "entry": str((library / "index.ts").resolve()),
+    payload = json.dumps({**options, "query": query, "batchLimit": BATCH_LIMIT,
+                          "entry": str((library / "index.ts").resolve()),
                           "tsconfig": str((REPO / "lib" / "tsconfig.base.json").resolve()),
                           "repoRoot": str(REPO.resolve())})
     script = Path(__file__).with_name("api_lookup.cjs")
@@ -23,7 +27,7 @@ def lookup(query, **options):
     return json.loads(result.stdout)
 
 
-MODES = {'batch': 'Resolve up to 32 symbols in one compiler pass.', 'search': 'Match all words in names, signatures and declarations.'}
+MODES = {'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.', 'search': 'Match all words in names, signatures and declarations.'}
 
 
 def command_parser(mode=''):
@@ -65,7 +69,7 @@ def main(args):
             raise ValueError('--members takes one symbol and optional pagination')
         query = ' '.join(words).strip()
         if mode == 'batch':
-            if len(words) > 32:
+            if len(words) > BATCH_LIMIT:
                 raise ValueError(MODES[mode])
             query = words
         elif mode == 'search':
