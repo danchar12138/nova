@@ -94,6 +94,52 @@ class FrameOutputTests(unittest.TestCase):
             self.assertEqual(empty['no_blit_frames'], 5)
             self.assertIn('no project SDR blit', warning)
 
+    def native_run(self, code, mode='off'):
+        temp = TemporaryDirectory(prefix='nova-native-')
+        self.addCleanup(temp.cleanup)
+        project = Path(temp.name).resolve()
+        (project / 'src').mkdir()
+        (project / 'nova.json').write_text('{"name":"native","entry":"src/main.ts","window":{"width":64,"height":64}}')
+        (project / 'src/main.ts').write_text(
+            'import { Renderer, Scene, PerspectiveCamera, nativePass, onFrame, createTexture, TextureUsage, RenderGraph } from "nova";' + code,
+            encoding='utf-8')
+        rc, result, err = run_engine(project, ['headless=1', 'hot=0', 'ctl=0', 'res=64x64', 'frames=1',
+                                               'validation=0', 'upscaler=' + mode])
+        self.assertIsNotNone(result, err[-600:])
+        return project, rc, result
+
+    def test_missing_native_is_not_a_call_or_texture_writer_and_record_keeps_diagnostic(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from .cmd_record import record
+        project, rc, result = self.native_run(
+            'const t=createTexture({width:64,height:64,format:"rgba8unorm",usage:TextureUsage.Storage|TextureUsage.Sampled});'
+            'const g=new RenderGraph().present(t);onFrame(()=>{t.clear([0,0,0,1]);nativePass("unknown.test",[t],[]);'
+            'nativePass("unknown.test",[],[]);g.execute();});')
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(result['gpu_command_errors'], 2)
+        output = result['display']['output']
+        self.assertEqual(output['last']['native_calls'], 0)
+        row, = output['native']
+        self.assertEqual((row['name'], row['requested'], row['missing_handler'], row['handled']), ('unknown.test', 2, 2, 0))
+        self.assertEqual(row['first_failure_frame'], 1)
+        self.assertEqual(row['error'], result['error'])
+        self.assertEqual(result['display']['present']['sdr']['trace'][0]['op'], 'clear')
+        with redirect_stdout(StringIO()) as out:
+            self.assertNotEqual(record([str(project), 'frames=1', 'probe=1:1:1']), 0)
+        failed = json.loads(out.getvalue())
+        self.assertEqual(failed['error'], result['error'])
+        self.assertEqual(failed['display']['output']['native'], [row])
+
+    def test_registered_native_failure_is_not_success_or_missing(self):
+        for name in ('nrd.denoise', 'fsr.frame', 'streamline.frame'):
+            _, rc, result = self.native_run('onFrame(()=>nativePass(' + json.dumps(name) + ',[],[]));')
+            self.assertNotEqual(rc, 0, name)
+            row, = result['display']['output']['native']
+            self.assertEqual((row['requested'], row['handled'], row['failed']), (1, 1, 1))
+            self.assertEqual((row['returned_ok'], row['unknown'], row['missing_handler'], row['missing_texture']), (0, 0, 0, 0))
+            self.assertEqual((row['name'], row['first_failure_frame'], row['error']), (name, 1, result['error']))
+
     def test_script_selection_and_load_are_distinct(self):
         with TemporaryDirectory(prefix='nova entry ') as directory:
             project = Path(directory).resolve()

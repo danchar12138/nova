@@ -249,27 +249,35 @@ void Upscaling::checkPresentedFrame() {
 
 void Upscaling::registerWith(gpu::Gpu& gpu) {
     gpu.registerService("upscaler", [this](const std::string& request) { return serviceReply(request); });
-    auto report = [this](const char* what, uint64_t frame, const Error& error) {
-        fail(makeError(*error.code, std::format("{} frame {}: {}", what, frame, error.message)));
+    auto report = [this](const char* what, const gpu::NativeCall& call, const Error& error) {
+        call.result.status = gpu::NativeResult::Status::Failed;
+        call.result.error = error.code->str();
+        fail(makeError(*error.code, std::format("{} frame {}: {}", what, call.frame, error.message)));
     };
     gpu.registerNative("streamline.frame", [this, report](const gpu::NativeCall& call) {
         render::FrameInputs in;
-        if (!streamline_) return report("streamline", call.frame, makeError(err::UPSCALE_3, "Streamline was not initialized"));
-        if (!parseFrame(call, in)) return report("streamline", call.frame, makeError(err::UPSCALE_2, "incomplete frame inputs or RR guides"));
-        if (auto r = streamline_->record(call.cmd, in); !r) report("streamline", call.frame, r.error());
+        if (!streamline_)
+            return report("streamline", call, makeError(err::UPSCALE_3, "Streamline was not initialized"));
+        if (!parseFrame(call, in))
+            return report("streamline", call, makeError(err::UPSCALE_2, "incomplete frame inputs or RR guides"));
+        if (auto r = streamline_->record(call.cmd, in); !r)
+            return report("streamline", call, r.error());
+        // A Streamline call can be tagging only or a no-op during shutdown. Do not claim output from its return code.
+        call.result.status = gpu::NativeResult::Status::ReturnedOk;
     });
     gpu.registerNative("nrd.denoise", [this, report, &gpu](const gpu::NativeCall& call) {
         // textures: motion, normal+roughness, view z, diffuse in, specular in, diffuse out, specular out.
         // values: width, height, frame index, reset, frame ms, jitter (2), previous jitter (2), world->view, previous world->view, view->clip, previous view->clip.
         if (!call.values || call.values->size() < 73 || call.textures.size() < 7 ||
             std::any_of(call.textures.begin(), call.textures.begin() + 7, [](const auto& t) { return !t; })) {
-            return report("nrd", call.frame, makeError(err::RENDER_4, "incomplete denoiser inputs"));
+            return report("nrd", call, makeError(err::RENDER_4, "incomplete denoiser inputs"));
         }
         if (!nrd_) {
-            if (!gpu.rhiDevice()) return report("nrd", call.frame, makeError(err::RENDER_4, "missing RHI device"));
+            if (!gpu.rhiDevice())
+                return report("nrd", call, makeError(err::RENDER_4, "missing RHI device"));
             auto created = render::Nrd::create(*gpu.rhiDevice());
             if (!created) {
-                report("nrd", call.frame, created.error());
+                report("nrd", call, created.error());
                 return;
             }
             nrd_ = created.takeValue();
@@ -298,18 +306,29 @@ void Upscaling::registerWith(gpu::Gpu& gpu) {
             in.viewToClip[i] = static_cast<float>(v[41 + i]);
             in.viewToClipPrev[i] = static_cast<float>(v[57 + i]);
         }
-        if (auto r = nrd_->denoise(call.cmd, in); !r) report("nrd", call.frame, r.error());
+        if (auto r = nrd_->denoise(call.cmd, in); !r)
+            return report("nrd", call, r.error());
+        call.result.status = gpu::NativeResult::Status::ReturnedOk;
+        call.result.outputs = {5, 6};
+        call.result.inputs = {0, 1, 2, 3, 4};
     });
     gpu.registerNative("fsr.frame", [this, report](const gpu::NativeCall& call) {
         render::FrameInputs in;
-        if (!fsr_) return report("fsr", call.frame, makeError(err::UPSCALE_3, "FSR was not initialized"));
-        if (!parseFrame(call, in) || in.denoise) return report("fsr", call.frame, makeError(err::UPSCALE_2, "invalid FSR frame inputs"));
-        if (auto r = fsr_->dispatch(call.cmd, in); !r) return report("fsr", call.frame, r.error());
+        if (!fsr_)
+            return report("fsr", call, makeError(err::UPSCALE_3, "FSR was not initialized"));
+        if (!parseFrame(call, in) || in.denoise)
+            return report("fsr", call, makeError(err::UPSCALE_2, "invalid FSR frame inputs"));
+        if (auto r = fsr_->dispatch(call.cmd, in); !r)
+            return report("fsr", call, r.error());
         // Frame generation (DLSS-G) still needs the camera constants and tags of this frame.
         if (streamline_ && streamline_->frameGeneration() > 1) {
             in.upscale = false;
-            if (auto r = streamline_->record(call.cmd, in); !r) report("streamline", call.frame, r.error());
+            if (auto r = streamline_->record(call.cmd, in); !r)
+                return report("streamline", call, r.error());
         }
+        call.result.status = gpu::NativeResult::Status::ReturnedOk;
+        call.result.outputs = {frame_textures::Output};
+        call.result.inputs = {frame_textures::Color, frame_textures::Depth, frame_textures::Motion};
     });
 }
 

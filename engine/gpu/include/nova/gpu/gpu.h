@@ -242,12 +242,21 @@ struct DrawArgs {
     std::vector<uint64_t> writes;
 };
 
+/// Optional callback evidence, not a fence or a display confirmation. Slot numbers refer to the call's textures.
+struct NativeResult {
+    enum class Status { Unknown, ReturnedOk, Failed };
+    Status status = Status::Unknown;
+    std::string error;
+    std::vector<size_t> outputs, inputs;
+};
+
 /// Arguments of a native handler call (render thread).
 struct NativeCall {
     nvrhi::ICommandList* cmd = nullptr;
     uint64_t frame = 0;
     std::vector<nvrhi::ITexture*> textures;
     const std::vector<double>* values = nullptr;
+    mutable NativeResult result;
 };
 using NativeHandler = std::function<void(const NativeCall&)>;
 /// Synchronous request from scripts (game thread): JSON in, JSON out.
@@ -344,9 +353,16 @@ public:
     void reloadAllShaders();
 
     // ---- render thread -----------------------------------------------------------------------------------------
+    struct NativeActivity {
+        std::string name;
+        enum class State { MissingHandler, MissingTexture, Unknown, ReturnedOk, Failed };
+        State state = State::MissingHandler;
+        std::string error;
+    };
     /// Commands actually recorded for one packet, excluding the engine clear and the blit triangle itself.
     struct FrameActivity {
         uint64_t draws = 0, dispatches = 0, textureClears = 0, nativeCalls = 0;
+        std::vector<NativeActivity> native;
         uint64_t sdrBlits = 0, hdrBlits = 0, rejectedBlits = 0;
     };
     /// Records every command of the frame into `cmd` (which is open). `colorTarget` receives CmdPresent of 8-bit textures, `hdrTarget` (rgba16f, optional) that of rgba16float textures.

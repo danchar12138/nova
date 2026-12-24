@@ -926,7 +926,9 @@ export const createGraphicsPipeline = (desc: GraphicsPipelineDesc): GraphicsPipe
 /**
  * Runs a native pass registered by the engine (for example "streamline.frame", which feeds DLSS and frame generation) at this
  * point of the frame. `textures` are handed over as GPU textures; `values` is handler specific (units are the handler's).
- * A missing handler is an asynchronous execution failure, reported in `gpu_command_errors` and the engine log.
+ * `display.output.native` counts requests, skipped calls (missing_handler/missing_texture) and actual calls
+ * (handled = returned_ok + failed + unknown) per handler in successful render packets. A callback returning OK
+ * does not confirm GPU completion or screen output. Missing handlers also increment `gpu_command_errors`.
  *
  * @example
  * nativePass("streamline.frame", [hdr, depth, motion, output, null, null], values);   // `values`: the numbers that handler expects

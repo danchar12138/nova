@@ -346,6 +346,8 @@ def capture(rest, destination):
         if not result or (rc and not (rc == 2 and result.get('result') == 'replay-failed')):
             log(err[-900:])
             return summary('record', 'error', 2 if rc == 2 else EXIT_ERROR, engine_exit=rc,
+                           error=(result or {}).get('error'), display=(result or {}).get('display'),
+                           gpu_command_errors=(result or {}).get('gpu_command_errors'),
                            audio_mode=mode, audio_required=required, audio_usage=(result or {}).get('audio_usage'),
                            message=(result or {}).get('message') or err[-900:])
         # The runtime names shots by ordinal, not simulation frame. Never shift a missing shot onto a later event.

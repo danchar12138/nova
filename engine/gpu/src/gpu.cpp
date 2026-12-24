@@ -1398,7 +1398,8 @@ static void setParams(nvrhi::ICommandList* cmd, const void* data, size_t size) {
 // shader branches, previous packets, indirect descriptor tables or native output roles.
 template <typename TextureLookup, typename PipelineLookup>
 static void traceBlit(Gpu::Presentation::Blit& blit, Id source, const std::vector<const Command*>& writers,
-                      TextureLookup texture, PipelineLookup pipeline) {
+                      const std::unordered_map<const CmdNative*, NativeResult>& nativeResults, TextureLookup texture,
+                      PipelineLookup pipeline) {
     blit.source = source;
     if (const auto* t = texture(source))
         blit.sourceName = t->desc.name;
@@ -1473,7 +1474,26 @@ static void traceBlit(Gpu::Presentation::Blit& blit, Id source, const std::vecto
             } else if (const auto* native = std::get_if<CmdNative>(&command)) {
                 if (!contains(native->textures))
                     continue;
+                const auto& result = nativeResults.at(native);
                 step.operation = "native-access-unknown-role";
+                if (result.status == NativeResult::Status::Failed) {
+                    step.operation = "native-failed-unknown-write";
+                } else if (result.status == NativeResult::Status::ReturnedOk) {
+                    auto matches = [&](size_t slot) {
+                        return slot < native->textures.size() && native->textures[slot] == id;
+                    };
+                    if (std::any_of(result.outputs.begin(), result.outputs.end(), matches)) {
+                        step.operation = "native-output";
+                        for (const size_t slot : result.inputs) {
+                            if (slot < native->textures.size())
+                                input(native->textures[slot]);
+                            else
+                                blit.truncated = true;
+                        }
+                    } else if (std::any_of(result.inputs.begin(), result.inputs.end(), matches)) {
+                        continue;
+                    }
+                }
                 step.entry = native->name;
             } else {
                 continue;
@@ -1490,6 +1510,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
     auto& recorded = activity ? *activity : local;
     // Immutable packet entries, appended only after reaching command-list recording.
     std::vector<const Command*> writers;
+    std::unordered_map<const CmdNative*, NativeResult> nativeResults;
     recorded = {};
     if (frame.list.empty()) return;
     nvrhi::IDevice* dev = d.device;
@@ -1794,8 +1815,12 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             std::lock_guard lock(d.mutex);
             d.pendingReadbacks.push_back(std::move(pr));
         } else if constexpr (std::is_same_v<T, CmdNative>) {
+            auto& native = recorded.native.emplace_back();
+            native.name = c.name;
+            using State = NativeActivity::State;
             auto it = d.natives.find(c.name);
             if (it == d.natives.end()) {
+                native.error = err::GPU_7.str();
                 d.commandErrors.fetch_add(1, std::memory_order_relaxed);
                 log::warn(err::GPU_7, "gpu", "frame {}: no native handler named '{}' is registered, command skipped", frame.frame, c.name);
                 return;
@@ -1806,11 +1831,28 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             call.values = &c.values;
             for (Id id : c.textures) {
                 auto* texture = id ? textureOf(id) : nullptr;
-                if (id && !texture) return missing("native texture", id);
+                if (id && !texture) {
+                    native.state = State::MissingTexture;
+                    native.error = err::GPU_7.str();
+                    return missing("native texture", id);
+                }
                 call.textures.push_back(texture);
             }
             it->second(call);
             ++recorded.nativeCalls;
+            switch (call.result.status) {
+                case NativeResult::Status::Unknown:
+                    native.state = State::Unknown;
+                    break;
+                case NativeResult::Status::ReturnedOk:
+                    native.state = State::ReturnedOk;
+                    break;
+                case NativeResult::Status::Failed:
+                    native.state = State::Failed;
+                    native.error = call.result.error;
+                    break;
+            }
+            nativeResults.emplace(&c, std::move(call.result));
             writers.push_back(&command);
             // The handler recorded raw D3D12 commands behind NVRHI's back: its cached state is no longer valid.
             cmd->clearState();
@@ -1879,7 +1921,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             blit.producers.clear();
             blit.truncated = false;
             traceBlit(
-                blit, c.texture, writers, [&](Id id) { return d.recorded<TextureRes>(id); },
+                blit, c.texture, writers, nativeResults, [&](Id id) { return d.recorded<TextureRes>(id); },
                 [&](Id id) { return d.recorded<PipelineRes>(id); });
         }
       }, command);

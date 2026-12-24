@@ -518,6 +518,13 @@ int runProject(const std::vector<std::string>& args) {
         uint64_t count = 0, sdr = 0, hdrOnly = 0, rejected = 0;
         uint64_t firstSdr = 0, firstWithoutSdr = 0, firstShifted = 0, shiftedTo = 0;
     } captured;
+    struct NativeSummary {
+        uint64_t requested = 0, missing = 0, invalid = 0, unknown = 0, ok = 0, failed = 0;
+        uint64_t firstFrame = 0, lastFrame = 0, firstFailure = 0;
+        std::string error;
+    };
+    std::map<std::string, NativeSummary> nativeSummary;
+    uint64_t omittedNativeRequests = 0;
     gpu::Gpu::FrameActivity lastActivity{};
     uint64_t lastPacket = 0, blitFrames = 0, workWithoutBlit = 0, rejectedBlits = 0;
     double lastGpuMs = 0.0, lastRenderCpuMs = 0.0, lastScriptMs = 0.0;
@@ -561,7 +568,42 @@ int runProject(const std::vector<std::string>& args) {
                 continue;
             }
             ++framesRendered;
-            lastActivity = stats.activity;
+            lastActivity = std::move(stats.activity);
+            for (const auto& native : lastActivity.native) {
+                // A project may generate a different name for every request.
+                if (nativeSummary.size() >= 32 && !nativeSummary.contains(native.name)) {
+                    ++omittedNativeRequests;
+                    continue;
+                }
+                auto& summary = nativeSummary[native.name];
+                ++summary.requested;
+                using State = gpu::Gpu::NativeActivity::State;
+                switch (native.state) {
+                    case State::MissingHandler:
+                        ++summary.missing;
+                        break;
+                    case State::MissingTexture:
+                        ++summary.invalid;
+                        break;
+                    case State::Unknown:
+                        ++summary.unknown;
+                        break;
+                    case State::ReturnedOk:
+                        ++summary.ok;
+                        break;
+                    case State::Failed:
+                        ++summary.failed;
+                        break;
+                }
+                if (!summary.firstFrame)
+                    summary.firstFrame = packet.frame;
+                if (!summary.firstFailure && (native.state == State::Failed || native.state == State::MissingHandler ||
+                                              native.state == State::MissingTexture)) {
+                    summary.firstFailure = packet.frame;
+                    summary.error = native.error;
+                }
+                summary.lastFrame = packet.frame;
+            }
             lastPacket = packet.frame;
             rejectedBlits += lastActivity.rejectedBlits;
             if (packet.requestedCaptureFrame && stats.shotTag && !frameShots.empty()) {
@@ -701,6 +743,29 @@ int runProject(const std::vector<std::string>& args) {
                                           {"first_without_sdr_blit", frameOrNull(captured.firstWithoutSdr)},
                                           {"first_shifted_request", frameOrNull(captured.firstShifted)},
                                           {"shifted_to", frameOrNull(captured.shiftedTo)}};
+            }
+            if (!nativeSummary.empty()) {
+                auto& native = j["output"]["native"];
+                native = nlohmann::json::array();
+                for (const auto& [name, summary] : nativeSummary) {
+                    auto& row = native.emplace_back();
+                    row["name"] = name;
+                    row["requested"] = summary.requested;
+                    row["handled"] = summary.ok + summary.failed + summary.unknown;
+                    row["missing_handler"] = summary.missing;
+                    row["missing_texture"] = summary.invalid;
+                    row["returned_ok"] = summary.ok;
+                    row["failed"] = summary.failed;
+                    row["unknown"] = summary.unknown;
+                    row["first_frame"] = summary.firstFrame;
+                    row["last_frame"] = summary.lastFrame;
+                    if (summary.firstFailure) {
+                        row["first_failure_frame"] = summary.firstFailure;
+                        row["error"] = summary.error;
+                    }
+                }
+                if (omittedNativeRequests)
+                    j["output"]["omitted_native_requests"] = omittedNativeRequests;
             }
             if (lastPacket) {
                 j["output"]["last"] = {{"frame", lastPacket},
