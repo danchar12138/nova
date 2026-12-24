@@ -412,6 +412,30 @@ with record.capture_writer(base):
                     self.assertGreater(loss['decoded_peak'], 0)
                     self.assertEqual(loss['opposite_peak'] > 6000, middle == right)
 
+            # Reorder the existing test block at equal peak level. Both channels stay active.
+            alternate = samples[::4] * 2
+            stereo_pair = audio.PCM.pack(*(v for pair in zip(samples[::2], alternate) for v in pair))
+            swapped = audio.PCM.pack(*(v for pair in zip(alternate, samples[::2]) for v in pair))
+            def continuous(name, middle):
+                with wave.open(str(self.root / name), 'wb') as sink:
+                    sink.setparams((2, 2, 48000, 0, 'NONE', 'not compressed'))
+                    for frame in range(1, 181):
+                        sink.writeframesraw(middle if 80 <= frame <= 101 else stereo_pair)
+
+            continuous('mix.wav', stereo_pair)
+            for middle in (stereo_pair, swapped, tone):
+                continuous('mux.wav', middle)
+                (self.root / 'video.mp4').unlink(missing_ok=True)
+                video, why, media = record.encode_capture(self.root, 60, 180, True)
+                self.assertIsNotNone(media, why)
+                report = media['audio_windows']
+                self.assertEqual(report['attenuated_channel_frames'], 0)
+                self.assertEqual(report['missing_channel_frames'], 0)
+                self.assertEqual(bool(video), middle == stereo_pair, (why, report))
+                if not video:
+                    self.assertIn('signal', why)
+                    self.assertIn(report['first_signal_mismatch']['frame'], range(80, 102))
+
     @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe').is_file(),
                          'build nova_mp4 first')
     def test_native_frame_order_crosses_decimal_width_without_reordering_pixels(self):

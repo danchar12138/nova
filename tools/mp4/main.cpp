@@ -13,6 +13,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -106,6 +107,7 @@ int verify(const std::string& path, bool timeline, bool markers) {
         LONGLONG stamp;
         int left;
         int right;
+        int similarity[2]{};
     };
     std::vector<AudioWindow> windows;
     std::vector<LONGLONG> videoTimes;
@@ -148,6 +150,21 @@ int verify(const std::string& path, bool timeline, bool markers) {
                         window.right = std::max(window.right, std::abs(static_cast<int>(pcm[i * 2 + 1])));
                     }
                     peak = std::max(peak, std::max(window.left, window.right));
+                    // 40 samples at 48 kHz. Compare shape independently of gain and AAC priming.
+                    for (size_t channel = 0; channel < 2; ++channel) {
+                        int64_t product = 0, energy = 0;
+                        for (size_t i = start + 40; i < end; ++i) {
+                            const int64_t a = pcm[i * 2 + channel], b = pcm[(i - 40) * 2 + channel];
+                            product += a * b;
+                            energy += a * a + b * b;
+                        }
+                        // Short or quiet blocks carry no reliable shape evidence. 1001 marks unknown.
+                        window.similarity[channel] =
+                            end - start >= 400 && energy >= 2LL * 512 * 512 * static_cast<int64_t>(end - start - 40)
+                                ? static_cast<int>(
+                                      std::lround(2000.0 * static_cast<double>(product) / static_cast<double>(energy)))
+                                : 1001;
+                    }
                     windows.push_back(window);
                 }
             } else {
@@ -197,6 +214,11 @@ int verify(const std::string& path, bool timeline, bool markers) {
         for (size_t i = 0; i < windows.size(); ++i) {
             const auto& window = windows[i];
             std::printf("%s[%lld,%d,%d]", i ? "," : "", window.stamp - videoStart, window.left, window.right);
+        }
+        std::printf("],\"pcm_shape\":[");
+        for (size_t i = 0; i < windows.size(); ++i) {
+            const auto& shape = windows[i];
+            std::printf("%s[%d,%d]", i ? "," : "", shape.similarity[0], shape.similarity[1]);
         }
         std::printf("]");
     }

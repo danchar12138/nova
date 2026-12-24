@@ -37,6 +37,7 @@ def check_audio_windows(path, media):
     """Compare PCM16 activity with decoded windows on the actual video clock. Not a fidelity test."""
     stamps = media.get('video_pts_100ns')
     windows = media.pop('pcm_windows', None)
+    shape = media.pop('pcm_shape', None)
     if (not isinstance(stamps, list) or not stamps or len(stamps) != media.get('frames')
             or not all(type(t) is int for t in stamps) or stamps[0] != 0
             or any(a >= b for a, b in zip(stamps, stamps[1:]))
@@ -46,12 +47,22 @@ def check_audio_windows(path, media):
         if (not isinstance(row, list) or len(row) != 3 or not all(type(x) is int for x in row)
                 or not all(0 <= x <= 32768 for x in row[1:])):
             return 'invalid decoded PCM window'
+    if shape is not None:
+        if (not isinstance(shape, list) or len(shape) != len(windows)
+                or not all(isinstance(row, list) and len(row) == 2 and
+                           all(type(value) is int and -1000 <= value <= 1001 for value in row) for row in shape)):
+            return 'invalid decoded PCM shape'
+        windows = [row + pair for row, pair in zip(windows, shape)]
     windows.sort()
     times = [row[0] for row in windows]
     # Conservative peak bound, not waveform identity: nearby events can mask each other.
     report = dict(peak_floor_pcm16=256, tolerance_ms=50, min_peak_ratio=0.125,
                   checked_channel_frames=0, missing_channel_frames=0, attenuated_channel_frames=0)
     media['audio_windows'] = report
+    streak = [0, 0]
+    if shape is not None:
+        report.update(lag_samples=40, rms_floor_pcm16=512, minimum_run=4, signal_compared=0,
+                      signal_inconclusive=0, opposite_threshold=600)
     with wave.open(str(path), 'rb') as wav:
         for frame, pts in enumerate(stamps, 1):
             samples = array('h', wav.readframes(800))
@@ -65,7 +76,30 @@ def check_audio_windows(path, media):
             nearby = windows[bisect_left(times, centre - radius):bisect_right(times, centre + radius)]
             peaks = [max((row[i] for row in nearby), default=0) for i in (1, 2)]
             for channel, name in enumerate(('left', 'right')):
-                source = max(map(abs, samples[channel::2]))
+                values = samples[channel::2]
+                source = max(map(abs, values))
+                if shape is not None:
+                    # Gain-independent lag correlation, not a waveform identity or perceptual score.
+                    # Reject only sustained strong reversals across every usable nearby decoded block.
+                    lag = report['lag_samples']
+                    evidence = [row[3 + channel] for row in nearby if row[3 + channel] != 1001]
+                    score = None
+                    if source >= report['rms_floor_pcm16'] and len(evidence) >= 2:
+                        a, b = values[lag:], values[:-lag]
+                        energy = sum(map(int.__mul__, a, a)) + sum(map(int.__mul__, b, b))
+                        if energy >= 2 * len(a) * report['rms_floor_pcm16'] ** 2:
+                            score = round(2000 * sum(map(int.__mul__, a, b)) / energy)
+                    limit = report['opposite_threshold']
+                    if score is None or abs(score) < limit:
+                        report['signal_inconclusive'] += 1
+                        streak[channel] = 0
+                    else:
+                        report['signal_compared'] += 1
+                        opposite = max(evidence) <= -limit if score > 0 else min(evidence) >= limit
+                        streak[channel] = streak[channel] + 1 if opposite else 0
+                        if streak[channel] == report['minimum_run']:
+                            report.setdefault('first_signal_mismatch', dict(frame=frame, channel=name,
+                                              source=score, decoded_min=min(evidence), decoded_max=max(evidence)))
                 if source < report['peak_floor_pcm16']:
                     continue
                 report['checked_channel_frames'] += 1
@@ -85,6 +119,10 @@ def check_audio_windows(path, media):
         return (f"decoded {first['channel']} peak {first['decoded_peak']} within 50 ms of video frame {first['frame']} "
                 f"below 1/8 of mix.wav peak {first['source_peak']} (opposite peak {first['opposite_peak']}); "
                 'check encoding, timing and channel routing')
+    if 'first_signal_mismatch' in report:
+        first = report['first_signal_mismatch']
+        return (f"decoded {first['channel']} signal differs from mix.wav through video frame {first['frame']}; "
+                'inspect channel routing and event timing')
     return ''
 
 
@@ -130,6 +168,7 @@ def encode_mp4(out, fps, audio_path=None):
             if media.get('has_audio') is not False:
                 return '', 'unexpected or unknown audio stream in silent MP4', None
             media.pop('pcm_windows', None)
+            media.pop('pcm_shape', None)
             return str(target), '', media
         if not media.get("has_audio") or (media.get('audio_rate'), media.get('audio_channels')) != (48000, 2):
             return "", "expected decodable stereo 48 kHz MP4 audio", media
@@ -139,11 +178,14 @@ def encode_mp4(out, fps, audio_path=None):
                 return "", f"audio/video mismatch: {key}={value} (limit 0.05s)", media
         # Preserve the stronger whole-track test in encode_capture, including tiny PCM signals.
         if media.get('audio_peak'):
+            if not isinstance(media.get('pcm_shape'), list):
+                return '', 'missing decoded PCM shape; run nova build', media
             problem = check_audio_windows(audio_path, media)
             if problem:
                 return '', problem, media
         else:
             media.pop('pcm_windows', None)
+            media.pop('pcm_shape', None)
     return str(target), (proc.stderr.strip() or proc.stdout.strip())[:300], media
 
 
