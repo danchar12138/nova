@@ -5,7 +5,17 @@ class Builder {
     positions: number[] = [];
     normals: number[] = [];
     uvs: number[] = [];
-    indices: number[] = [];
+    private indices: number[] = [];
+    private faces: number[] = [];
+    face(...indices: number[]): void {
+        this.indices.push(...indices);
+        this.faces.push(indices.length/3);
+    }
+    cell(a: number, b: number, c: number, d: number, first = true, second = true): void {
+        if (first && second) this.face(a,b,d,b,c,d);
+        else if (first) this.face(a,b,d);
+        else if (second) this.face(b,c,d);
+    }
     private ids: number[] = [];
     // Share only the corners declared by the parameterization. Reuse exact coordinates
     // at periodic endpoints despite sin(2π) and retain separate UVs and hard normals.
@@ -29,6 +39,7 @@ class Builder {
         g.setAttribute("uv", new BufferAttribute(new Float32Array(this.uvs), 2));
         g.setAttribute("vertexId", new BufferAttribute(new Uint32Array(this.ids), 1));
         g.setIndex(this.indices);
+        g.polygonTriangles = Uint32Array.from(this.faces);
         g.computeTangents();
     }
 }
@@ -64,7 +75,7 @@ export class BoxGeometry extends BufferGeometry {
             for (let iy = 0; iy < gy; iy++) {
                 for (let ix = 0; ix < gx; ix++) {
                     const a = start + ix + (gx + 1) * iy, bb = start + ix + (gx + 1) * (iy + 1), c = start + ix + 1 + (gx + 1) * (iy + 1), d = start + ix + 1 + (gx + 1) * iy;
-                    b.indices.push(a, bb, d, bb, c, d);
+                    b.cell(a,bb,c,d);
                 }
             }
         };
@@ -100,7 +111,7 @@ export class PlaneGeometry extends BufferGeometry {
         for (let iy = 0; iy < gy; iy++) {
             for (let ix = 0; ix < gx; ix++) {
                 const a = ix + (gx + 1) * iy, bb = ix + (gx + 1) * (iy + 1), c = ix + 1 + (gx + 1) * (iy + 1), d = ix + 1 + (gx + 1) * iy;
-                b.indices.push(a, bb, d, bb, c, d);
+                b.cell(a,bb,c,d);
             }
         }
         b.apply(this);
@@ -132,8 +143,7 @@ export class SphereGeometry extends BufferGeometry {
         for (let iy = 0; iy < h; iy++) {
             for (let ix = 0; ix < w; ix++) {
                 const a = grid[iy][ix + 1], bb = grid[iy][ix], c = grid[iy + 1][ix], d = grid[iy + 1][ix + 1];
-                if (iy !== 0 || thetaStart > 0) b.indices.push(a, bb, d);
-                if (iy !== h - 1 || thetaStart + thetaLength < Math.PI) b.indices.push(bb, c, d);
+                b.cell(a,bb,c,d, iy !== 0 || thetaStart > 0, iy !== h - 1 || thetaStart + thetaLength < Math.PI);
             }
         }
         b.apply(this);
@@ -162,8 +172,7 @@ export class CylinderGeometry extends BufferGeometry {
         for (let ix = 0; ix < radialSegments; ix++) {
             for (let iy = 0; iy < heightSegments; iy++) {
                 const a = grid[iy][ix], bb = grid[iy + 1][ix], c = grid[iy + 1][ix + 1], d = grid[iy][ix + 1];
-                if (radiusTop > 0 || iy !== 0) b.indices.push(a, bb, d);
-                if (radiusBottom > 0 || iy !== heightSegments - 1) b.indices.push(bb, c, d);
+                b.cell(a,bb,c,d, radiusTop > 0 || iy !== 0, radiusBottom > 0 || iy !== heightSegments - 1);
             }
         }
         if (!openEnded) {
@@ -179,8 +188,8 @@ export class CylinderGeometry extends BufferGeometry {
                     b.share(ring[ix],grid[top ? 0 : heightSegments][ix],false);
                 }
                 for (let ix = 0; ix < radialSegments; ix++) {
-                    if (top) b.indices.push(ring[ix], ring[ix + 1], center);
-                    else b.indices.push(ring[ix + 1], ring[ix], center);
+                    if (top) b.face(ring[ix], ring[ix + 1], center);
+                    else b.face(ring[ix + 1], ring[ix], center);
                 }
             }
         }
@@ -216,7 +225,7 @@ export class TorusGeometry extends BufferGeometry {
         for (let j = 1; j <= radialSegments; j++) {
             for (let i = 1; i <= tubularSegments; i++) {
                 const a = (tubularSegments + 1) * j + i - 1, bb = (tubularSegments + 1) * (j - 1) + i - 1, c = (tubularSegments + 1) * (j - 1) + i, d = (tubularSegments + 1) * j + i;
-                b.indices.push(a, bb, d, bb, c, d);
+                b.cell(a,bb,c,d);
             }
         }
         b.apply(this);
@@ -249,8 +258,7 @@ export class CapsuleGeometry extends BufferGeometry {
         for (let iy = 0; iy < rows - 1; iy++) {
             for (let ix = 0; ix < radialSegments; ix++) {
                 const a = grid[iy][ix], bb = grid[iy + 1][ix], c = grid[iy + 1][ix + 1], d = grid[iy][ix + 1];
-                if (iy > 0) b.indices.push(a, bb, d);
-                if (iy < rows - 2) b.indices.push(bb, c, d);
+                b.cell(a,bb,c,d, iy > 0, iy < rows - 2);
             }
         }
         b.apply(this);
@@ -270,7 +278,7 @@ export class CircleGeometry extends BufferGeometry {
             b.vertex(x, y, 0, 0, 0, 1, (x / radius + 1) / 2, (y / radius + 1) / 2);
         }
         if (thetaLength === 2*Math.PI) b.share(n+1,1);
-        for (let i = 1; i <= n; i++) b.indices.push(i, i + 1, 0);
+        for (let i = 1; i <= n; i++) b.face(i, i + 1, 0);
         b.apply(this);
     }
 }
@@ -294,7 +302,7 @@ export class RingGeometry extends BufferGeometry {
             const base = j * (thetaSegments + 1);
             for (let i = 0; i < thetaSegments; i++) {
                 const a = base + i, bb = a + thetaSegments + 1, c = bb + 1, d = a + 1;
-                b.indices.push(a, bb, d, bb, c, d);
+                b.cell(a,bb,c,d);
             }
         }
         b.apply(this);
@@ -339,7 +347,7 @@ export class TorusKnotGeometry extends BufferGeometry {
         for (let j = 1; j <= tubularSegments; j++) {
             for (let i = 1; i <= radialSegments; i++) {
                 const a = (radialSegments + 1) * (j - 1) + (i - 1), bb = (radialSegments + 1) * j + (i - 1), c = (radialSegments + 1) * j + i, d = (radialSegments + 1) * (j - 1) + i;
-                b.indices.push(a, bb, d, bb, c, d);
+                b.cell(a,bb,c,d);
             }
         }
         b.apply(this);

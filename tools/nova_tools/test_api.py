@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -230,6 +231,37 @@ export function size(value: Implementation): Implementation { return value; }
     def test_implicit_constructor_is_available(self):
         match, = lookup("Implicit.constructor")["matches"]
         self.assertIn("constructor()", match["signature"])
+
+    def test_index_follows_source_bytes_new_resolution_targets_and_removals(self):
+        entry = self.root / 'lib/nova/index.ts'
+        entry.write_text('export * from "./parts";', encoding='utf-8')
+        folder = entry.parent / 'parts'
+        folder.mkdir()
+        original = folder / 'index.ts'
+        original.write_text('export const first = 1;', encoding='utf-8')
+        self.assertEqual(lookup('first')['mode'], 'exact')
+        cache = self.root / 'build/cache/api.idx'
+        snapshot = cache.stat().st_mtime_ns
+        self.assertEqual(lookup('first')['mode'], 'exact')
+        self.assertEqual(snapshot, cache.stat().st_mtime_ns)
+        times = original.stat()
+        original.write_text('export const other = 1;', encoding='utf-8')
+        os.utime(original, ns=(times.st_atime_ns, times.st_mtime_ns))
+        self.assertEqual(lookup('other')['mode'], 'exact')
+        preferred = entry.with_name('parts.ts')
+        preferred.write_text('export const closer = 1;', encoding='utf-8')
+        self.assertEqual(lookup('closer')['mode'], 'exact')
+        preferred.unlink()
+        self.assertEqual(lookup('other')['mode'], 'exact')
+        cache.write_bytes(b'truncated')
+        self.assertEqual(lookup('other')['mode'], 'exact')
+        original.write_text('export class Bad {', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'malformed TypeScript'):
+            lookup('other')
+
+    def test_read_only_index_location_does_not_block_discovery(self):
+        (self.root / 'build').write_text('occupied')
+        self.assertEqual(lookup('Sample.use')['mode'], 'exact')
 
     def test_malformed_source_reports_an_error(self):
         (self.root / "lib/nova/index.ts").write_text("export class Broken {", encoding="utf-8")

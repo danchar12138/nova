@@ -34,6 +34,12 @@ export class BufferGeometry {
     name = "";
     type = "BufferGeometry";
     index: BufferAttribute | null = null;
+    /** One positive triangle count per polygon in index order (多边形边界). The counts must cover the index exactly.
+     * Adjacent triangles of a polygon share render indices at internal edges. Missing means individual triangles.
+     * Set after setIndex(). Replacing indices or expanding to independent triangles clears the grouping.
+     * See {@link EditableMesh.fromGeometry} with polygons:true and {@link subdivideGeometry} with scheme:"catmull-clark".
+     * @example plane.polygonTriangles = Uint32Array.of(2); // one indexed quad */
+    polygonTriangles?: Uint32Array;
     attributes: Record<string, BufferAttribute> = {};
     boundingBox: Box3 | null = null;
     boundingSphere: Sphere | null = null;
@@ -45,6 +51,7 @@ export class BufferGeometry {
     hasAttribute(name: string): boolean { return name in this.attributes; }
     deleteAttribute(name: string): this { delete this.attributes[name]; this.version++; return this; }
     setIndex(index: BufferAttribute | ArrayLike<number> | null): this {
+        this.polygonTriangles = undefined;
         if (index === null) this.index = null;
         else if (index instanceof BufferAttribute) this.index = index;
         else {
@@ -260,6 +267,7 @@ export class BufferGeometry {
         const g = new (this.constructor as new () => BufferGeometry)();
         for (const [k, v] of Object.entries(this.attributes)) g.attributes[k] = v.clone();
         g.index = this.index?.clone() ?? null;
+        g.polygonTriangles = this.polygonTriangles?.slice();
         g.name = this.name;
         return g;
     }

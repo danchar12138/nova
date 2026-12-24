@@ -1,6 +1,7 @@
 // A face owns its oriented rings and face-corner data. Vertex IDs, not positions or UVs,
 // define adjacency. Triangles only index the flattened rings of a single face.
 import { native } from "nova-native";
+import { controlFaces } from "../scene/control-faces";
 import { Vector3 } from "../math/vector";
 import { BufferAttribute, BufferGeometry } from "../scene/geometry";
 import { invalid, offsetLoop, outlineLoops, triangulateFace } from "./polygon";
@@ -31,7 +32,7 @@ function rounded(p: Vector3): Vector3 {
     return new Vector3(Math.fround(p.x), Math.fround(p.y), Math.fround(p.z));
 }
 
-function makeFace(vertices: Vector3[], rings: number[][], normal: Vector3, id: number): Face {
+function makeFace(vertices: Vector3[], rings: number[][], normal: Vector3, id: number, original?: number[]): Face {
     const origin = vertices[rings[0][0]];
     const u = vertices[rings[0][1]].clone().sub(origin).normalize(), v = normal.clone().cross(u);
     const uv: XY[] = [];
@@ -43,7 +44,7 @@ function makeFace(vertices: Vector3[], rings: number[][], normal: Vector3, id: n
     }));
     // Keep the input winding and corner order on triangles. The orientation check below
     // also covers zero-area triangles without a second triangulation.
-    const triangles = uv.length === 3 ? [0,1,2] : triangulateFace(uv, local, id);
+    const triangles = original ?? (uv.length === 3 ? [0,1,2] : triangulateFace(uv, local, id));
     // Both consumers use float positions. Reject a lost feature before committing the edit.
     const points = rings.flat().map(i => rounded(vertices[i]));
     for (let i = 0; i < triangles.length; i += 3) {
@@ -127,15 +128,27 @@ function transfer(face: Face, corners: Vector3[], source: Face, origin: Vector3)
     face.texcoords = corners.map(point => {
         const delta = point.clone().sub(origin), x = delta.dot(source.u), y = delta.dot(source.v);
         if (!source.texcoords && !source.cornerNormals) return [x,y];
-        const [,b,c] = source.uv, w = y / c[1], v = (x - c[0]*w) / b[0], u = 1-v-w;
+        // A polygon may have a non-affine UV layout, holes or per-corner shading. Use the original
+        // triangle containing this point, choosing the closest barycentric fit at rounded cut edges.
+        let best = -Infinity, ia = 0, ib = 0, ic = 0, u = 0, v = 0, w = 0;
+        for (let k = 0; k < source.triangles.length; k+=3) {
+            const a = source.triangles[k], b = source.triangles[k+1], c = source.triangles[k+2];
+            const [ax,ay] = source.uv[a], [bx,by] = source.uv[b], [cx,cy] = source.uv[c];
+            const d = (bx-ax)*(cy-ay) - (by-ay)*(cx-ax);
+            const t = ((x-ax)*(cy-ay) - (y-ay)*(cx-ax))/d, r = ((bx-ax)*(y-ay) - (by-ay)*(x-ax))/d;
+            const score = Math.min(1-t-r,t,r);
+            if (score > best) { best = score; ia = a; ib = b; ic = c; u = 1-t-r; v = t; w = r; }
+            if (best >= 0) break;
+        }
+        if (!Number.isFinite(best)) invalid(face.sourceFace,"undefined source triangle");
         if (source.cornerNormals) {
-            const [a,b,c] = source.cornerNormals;
+            const a = source.cornerNormals[ia], b = source.cornerNormals[ib], c = source.cornerNormals[ic];
             const normal = a.clone().multiplyScalar(u).addScaledVector(b,v).addScaledVector(c,w);
             if (!(normal.lengthSq() > 0)) invalid(face.sourceFace, "undefined interpolated normal");
             face.cornerNormals!.push(normal.normalize().multiplyScalar(sign));
         }
         if (!source.texcoords) return [x,y];
-        const [p,q,r] = source.texcoords;
+        const p = source.texcoords[ia], q = source.texcoords[ib], r = source.texcoords[ic];
         return [u*p[0]+v*q[0]+w*r[0], u*p[1]+v*q[1]+w*r[1]];
     });
 }
@@ -244,7 +257,10 @@ export class EditableMesh {
         return this.neighbours ??= adjacency(this.faces, this.vertices.length);
     }
 
-    /** Import triangle geometry (扫掠, 放样, 网格编辑). One editable face per triangle, in index order.
+    /** Import triangle geometry (扫掠, 放样, 网格编辑). One face per triangle by default. Set polygons:true
+     * to recover planar faces and holes from {@link BufferGeometry.polygonTriangles}, in group order.
+     * Ungrouped triangles remain independent. Nonplanar groups require triangle editing. Preserve the original
+     * diagonals for piecewise UVs and Boolean cuts. Use {@link subdivideGeometry} for nonplanar control cages.
      * Shares topology by vertexId or index, never by position. Split seams need explicit vertexId, supplied by
      * sweep, tube, loft, lathe and extrude. IDs are compacted. UVs, normals, material and source IDs are copied.
      * Imported tangents are copied. New or reshaped faces and Boolean cuts rebuild tangents from UVs.
@@ -254,7 +270,7 @@ export class EditableMesh {
      * Use {@link EditableMesh.coplanarFaces} and {@link EditableMesh.extrudeRegion} for a triangulated cap.
      * @example const solid = EditableMesh.fromGeometry(tube([[0,0,0],[0,0,1]], 0.2));
      */
-    static fromGeometry(geometry: BufferGeometry, options: {allowBoundary?: boolean} = {}): EditableMesh {
+    static fromGeometry(geometry: BufferGeometry, options: {allowBoundary?: boolean; polygons?: boolean} = {}): EditableMesh {
         const widths = new Map(Object.entries({position:3, normal:3, tangent:4, uv:2, vertexId:1, faceId:1, materialId:1, sourceMesh:1, sourceFaceId:1}));
         for (const [key, attribute] of Object.entries(geometry.attributes)) {
             if (!widths.has(key)) invalid(null, `unsupported attribute ${key}, remove explicitly before import`);
@@ -277,15 +293,28 @@ export class EditableMesh {
             if (vertices[id].distanceToSquared(point) !== 0) invalid(null, `conflicting positions for vertexId ${key}`);
             return id;
         };
-        for (let i = 0; i < geometry.indexCount; i += 3) {
-            const corners = [i,i+1,i+2].map(k => index ? index.array[k] : k), ring = corners.map(shared);
-            const [a,b,c] = ring.map(k => vertices[k]), id = faces.length;
-            const face = makeFace(vertices, [ring], b.clone().sub(a).cross(c.clone().sub(a)).normalize(), id);
+        if (index && !index.array.every(i => Number.isInteger(i) && i >= 0 && i < position.count)) invalid(null,"invalid render index");
+        for (const {rings,normal:axis,start,end} of controlFaces(geometry,!!options.polygons)) {
+            const corners = rings.flat(), topology = rings.map(ring => ring.map(shared)), id = faces.length;
+            let triangles: number[] | undefined;
+            if (end-start > 3) {
+                const origin = vertices[topology[0][0]];
+                const local = new Map(corners.map((v,i)=>[v,i]));
+                const projected = (p: Vector3) => Math.abs(p.x*axis.x)+Math.abs(p.y*axis.y)+Math.abs(p.z*axis.z);
+                for (const ring of topology) for (const k of ring) {
+                    const delta = vertices[k].clone().sub(origin);
+                    const eps = (projected(vertices[k])+projected(origin)+delta.length()) * 2**-23;
+                    if (Math.abs(delta.dot(axis)) > eps) invalid(id, "non-planar polygon, import triangles or use subdivideGeometry");
+                }
+                triangles = [];
+                for (let j = start; j < end; j++) triangles.push(local.get(index ? index.array[j] : j)!);
+            }
+            const face = makeFace(vertices, topology, axis, id, triangles);
             const scalar = (key: string, fallback: number) => {
                 const attr = geometry.getAttribute(key);
                 if (!attr) return fallback;
                 const value = uint(attr.getX(corners[0]), key);
-                if (corners.some(k => attr.getX(k) !== value)) invalid(id, `inconsistent ${key} within triangle`);
+                if (corners.some(k => attr.getX(k) !== value)) invalid(id, `inconsistent ${key} within face`);
                 return value;
             };
             face.imported = true;
@@ -439,6 +468,31 @@ export class EditableMesh {
         return this;
     }
 
+    /** Split selected polygons into their existing render triangles (局部三角化). Useful for caps with holes
+     * before {@link subdivideGeometry}. The diagonals become editable edges. Preserves corner data, material
+     * and provenance. Returns all selected triangle IDs in input order. First triangle keeps its face ID. */
+    triangulateFaces(ids: readonly number[]): number[] {
+        const faces = this.faces.slice(), result: number[] = [];
+        for (const id of new Set(ids)) {
+            const parent = this.getFace(id), corners = parent.rings.flat();
+            if (corners.length === 3) { result.push(id); continue; }
+            for (let i = 0; i < parent.triangles.length; i+=3) {
+                const indices = parent.triangles.slice(i,i+3), target = i ? faces.length : id;
+                const face = makeFace(this.vertices, [indices.map(k=>corners[k])], parent.normal, target);
+                inherit(face,parent);
+                face.imported = parent.imported;
+                face.texcoords = indices.map(k=>(parent.texcoords ?? parent.uv)[k]);
+                if (parent.cornerNormals) face.cornerNormals = indices.map(k=>parent.cornerNormals![k]);
+                if (parent.tangents) face.tangents = indices.flatMap(k=>parent.tangents!.slice(k*4,k*4+4));
+                faces[target] = face;
+                result.push(target);
+            }
+        }
+        this.neighbours = adjacency(faces,this.vertices.length);
+        this.faces = faces;
+        return result;
+    }
+
     /** Edge-connected coplanar selection (共面选区) from a picked faceId. Tolerance in metres.
      * Defaults to float32 coordinate precision for imported surfaces, otherwise arithmetic roundoff.
      * Use 0 for strict comparison. Faces must agree in orientation within 0.01 radians.
@@ -516,7 +570,7 @@ export class EditableMesh {
         const faces = this.faces.slice(), sides: number[] = [];
         for (const id of ids) {
             const old = faces[id], rings = old.rings.map(r => r.map(k => moved.get(k)!));
-            const cap = makeFace(vertices, rings, old.normal, id);
+            const cap = makeFace(vertices, rings, old.normal, id, old.triangles);
             inherit(cap, old);
             cap.imported = old.imported;
             cap.texcoords = old.texcoords;
@@ -569,7 +623,7 @@ export class EditableMesh {
                 return vertices.push(p) - 1;
             });
         });
-        const cap = makeFace(vertices, top, f.normal, id);
+        const cap = makeFace(vertices, top, f.normal, id, width ? undefined : f.triangles);
         inherit(cap, f);
         cap.imported = f.imported;
         cap.texcoords = f.texcoords;
@@ -621,6 +675,7 @@ export class EditableMesh {
         const materials = channel("materialId"), faceIds = channel("faceId"), vertexIds = channel("vertexId");
         const sourceMeshes = channel("sourceMesh"), sourceFaces = channel("sourceFaceId");
         const indices = size > 65536 ? new Uint32Array(elements) : new Uint16Array(elements);
+        const groups = new Uint32Array(count);
         let cursor = 0, index = 0;
         for (let i = 0; i < count; i++) {
             const id = ids ? ids[i] : i, f = this.faces[id], base = cursor;
@@ -637,9 +692,11 @@ export class EditableMesh {
                 uv[2*cursor] = t[0]; uv[2*cursor+1] = t[1];
                 cursor++;
             }
+            groups[i] = f.triangles.length/3;
             for (const j of f.triangles) indices[index++] = base + j;
         }
         g.setIndex(new BufferAttribute(indices,1));
+        g.polygonTriangles = groups;
         if (this.withTangents) {
             const tangents = g.computeTangents().attributes.tangent.array;
             let offset = 0;

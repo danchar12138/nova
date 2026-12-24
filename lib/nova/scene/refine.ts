@@ -1,4 +1,5 @@
 import { BufferAttribute, BufferGeometry, type TypedArray } from "./geometry";
+import { controlFaces } from "./control-faces";
 import { Vector3 } from "../math/vector";
 import { NovaError } from "../errors";
 
@@ -83,22 +84,35 @@ export function mergeGeometries(geometries: readonly BufferGeometry[], options: 
         base += g.vertexCount;
     }
     out.setIndex(new BufferAttribute(indices,1));
+    if (parts.some(g => g.polygonTriangles)) {
+        const counts = new Uint32Array(parts.reduce((n,g)=>n+(g.polygonTriangles?.length ?? g.indexCount/3),0));
+        let face = 0;
+        for (const g of parts) {
+            if (g.polygonTriangles) {
+                if (g.polygonTriangles.some(n=>!n) || g.polygonTriangles.reduce((a,b)=>a+b,0)*3 !== g.indexCount)
+                    invalid("invalid polygonTriangles in merge input");
+                counts.set(g.polygonTriangles,face);
+                face += g.polygonTriangles.length;
+            } else { counts.fill(1,face,face+g.indexCount/3); face += g.indexCount/3; }
+        }
+        out.polygonTriangles = counts;
+    }
     if (options.sharedIds) validate(out);
     return out;
 }
 
 /** Triangle refinement for {@link subdivideGeometry}. */
 export interface SubdivisionOptions {
-    /** Default linear preserves planes. Loop smooths an oriented manifold triangle surface using uniform levels. */
-    scheme?: "linear" | "loop";
-    /** Loop only. Per-level position blend from linear (0) to full Loop (1, default). Reduce for narrow faces near pinned corners. */
+    /** Default linear preserves planes. Loop uses triangles. Catmull-Clark uses polygonTriangles, or triangles if absent. */
+    scheme?: "linear" | "loop" | "catmull-clark";
+    /** Smooth schemes only. Per-level position blend from linear (0) to full smoothing (1, default). Reduce for narrow faces near pinned corners. */
     strength?: number;
-    /** Loop only. Sharp edge endpoints use vertexId, or vertex indices if absent. Boundaries are always sharp.
+    /** Smooth schemes only. Sharp edge endpoints use vertexId, or vertex indices if absent. Boundaries are always sharp.
      * Two sharp edges smooth along a crease, three or more pin the corner. An isolated end smooths normally. */
     creases?: readonly (readonly [number, number])[];
-    /** Loop only. Also mark interior edges whose original face normals differ by at least this angle in radians (0, pi]. */
+    /** Smooth schemes only. Also mark interior edges whose original face normals differ by at least this angle in radians (0, pi]. */
     creaseAngle?: number;
-    /** Uniform splits, each level quadruples triangle count. Default one when maxEdge is absent. */
+    /** Uniform splits. Catmull-Clark emits two triangles per control corner, others quadruple triangle count. Default one when maxEdge is absent. */
     levels?: number;
     /** Split only edges longer than this in local metres. Mutually exclusive with levels. */
     maxEdge?: number;
@@ -107,11 +121,13 @@ export interface SubdivisionOptions {
     /** Per-channel midpoint rules on raw values. Float and normalized channels default to linear interpolation.
      * Varying integer labels need a rule. Position, normal, tangent and identity channels use fixed geometry rules. */
     interpolate?: Record<string, (a: readonly number[], b: readonly number[]) => readonly number[]>;
+    /** Catmull-Clark face point rules, using all raw corner values in boundary order. Defaults match interpolate. */
+    faceInterpolate?: Record<string, (corners: readonly (readonly number[])[]) => readonly number[]>;
 }
 
 /** Actual refinement before any displacement, including the exact cost of a refused pass. */
 export interface SubdivisionStats {
-    scheme: "linear" | "loop";
+    scheme: "linear" | "loop" | "catmull-clark";
     /** Explicit and angle-selected interior creases after completed levels, reusable with the returned mesh. */
     creases: readonly (readonly [number, number])[];
     /** Input triangle count. */
@@ -137,15 +153,21 @@ function key(a: number, b: number): number | string {
     return b < 0x4000000 ? a*0x4000000+b : `${a}:${b}`;
 }
 
-function refined(source: BufferGeometry, edges: number[], indices: Uint16Array | Uint32Array, rules: SubdivisionOptions["interpolate"], smooth: boolean) {
+function refined(source: BufferGeometry, edges: number[], indices: Uint16Array | Uint32Array, rules: SubdivisionOptions["interpolate"],
+                 smooth: boolean, faces: number[][] = [], faceRules?: SubdivisionOptions["faceInterpolate"]) {
     const count = source.vertexCount, out = new BufferGeometry().setIndex(new BufferAttribute(indices,1));
     const topology = source.attributes.vertexId;
     const newIds = new Map<number | string, number>();
     const used = topology && new Set(topology.array);
     let free = 0;
+    function allocateId(): number {
+        while (used.has(free)) free++;
+        if (free > 0xffffffff) invalid("vertexId capacity exhausted");
+        return free++;
+    }
     for (const [name,attr] of Object.entries(source.attributes)) {
         if (smooth && (name === "normal" || name === "tangent")) continue;
-        const n = attr.itemSize, size = count + edges.length/2;
+        const n = attr.itemSize, size = count + edges.length/2 + faces.length;
         const dest = name === "vertexId" ? new BufferAttribute(new Uint32Array(size),1) : allocate(attr,size);
         const data = dest.array, input = attr.array, rule = rules && Object.hasOwn(rules,name) ? rules[name] : undefined;
         const discrete = identifiers.has(name) || (!(input instanceof Float32Array) && !attr.normalized);
@@ -155,9 +177,7 @@ function refined(source: BufferGeometry, edges: number[], indices: Uint16Array |
             if (name === "vertexId") {
                 const edge = key(input[a],input[b]);
                 if (!newIds.has(edge)) {
-                    while (used.has(free)) free++;
-                    if (free > 0xffffffff) invalid("vertexId capacity exhausted");
-                    newIds.set(edge,free++);
+                    newIds.set(edge,allocateId());
                 }
                 data[m] = newIds.get(edge)!;
                 continue;
@@ -179,10 +199,28 @@ function refined(source: BufferGeometry, edges: number[], indices: Uint16Array |
             if (name === "position" && (!length2(data,m/3,a/3) || !length2(data,m/3,b/3)))
                 invalid(`edge ${edges[k]}-${edges[k+1]} cannot be split at float32 precision`);
         }
+        const faceRule = faceRules && Object.hasOwn(faceRules,name) ? faceRules[name] : undefined;
+        for (let f = 0; f < faces.length; f++) {
+            const corners = faces[f], offset = (count+edges.length/2+f)*n;
+            if (name === "vertexId") { data[offset] = allocateId(); continue; }
+            const values = faceRule?.(corners.map(i=>Array.from(input.subarray(i*n,i*n+n))));
+            if (faceRule && values?.length !== n) invalid(`face rule for ${name} must return ${n} components`);
+            for (let j = 0; j < n; j++) {
+                let sum = 0;
+                for (const i of corners) {
+                    if (!faceRule && discrete && input[i*n+j] !== input[corners[0]*n+j]) invalid(`ambiguous ${name} at face ${f}, supply faceInterpolate`);
+                    sum += input[i*n+j];
+                }
+                const value = values ? values[j] : sum/corners.length;
+                data[offset+j] = attr.normalized && !values ? Math.round(value) : value;
+                if (!Number.isFinite(data[offset+j]) || (values && !(data instanceof Float32Array) && data[offset+j] !== value))
+                    invalid(`invalid ${name} face point`);
+            }
+        }
         out.setAttribute(name,dest);
     }
     if (smooth && !topology) {
-        const ids = new Uint32Array(count + edges.length/2);
+        const ids = new Uint32Array(count + edges.length/2 + faces.length);
         for (let i = 0; i < ids.length; i++) ids[i] = i;
         out.setAttribute("vertexId",new BufferAttribute(ids,1));
     }
@@ -216,21 +254,22 @@ function fans(size: number) {
     return {root, join(a: number,b: number) { parent[root(a)] = root(b); }};
 }
 
-// Pair oriented sides first. A second use with the same orientation, a third side or disconnected fans
-// cannot define a Loop stencil. Resolve all adjacent positions from the old level before writing the new one.
-function loopStep(g: BufferGeometry, creases: Creases, angle: number | undefined, strength: number, out?: BufferGeometry, edges: number[] = []): Creases {
-    const index = g.index?.array, p = g.attributes.position.array, ids = g.attributes.vertexId?.array;
+// One pair of directed sides per interior edge. The same fan and crease checks serve both stencils.
+function smoothStep(g: BufferGeometry, creases: Creases, angle: number | undefined, strength: number,
+                    out?: BufferGeometry, edges: number[] = [], cage?: Cage): Creases {
+    const index = cage?.corners ?? g.index?.array, p = g.attributes.position.array, ids = g.attributes.vertexId?.array;
     const id = (i: number) => ids ? ids[i] : i, vertex = (i: number) => index ? index[i] : i;
-    const at = (i: number) => id(vertex(i)), size = g.indexCount;
+    const at = (i: number) => id(vertex(i)), size = index?.length ?? g.indexCount;
+    const next = (i: number) => cage ? cage.next[i] : after(i);
     const sides = new Map<number|string,number>(), mate = new Int32Array(size).fill(-1), fan = fans(size);
     const first = new Map<number,number>();
     for (let i = 0; i < size; i++) {
-        const a = at(i), b = at(after(i)), k = key(a,b), j = sides.get(k);
+        const a = at(i), b = at(next(i)), k = key(a,b), j = sides.get(k);
         if (!first.has(a)) first.set(a,i);
         if (j === undefined) { sides.set(k,i); continue; }
-        if (mate[j] >= 0 || at(j) === a || at(before(j)) === at(before(i))) invalid(`non-manifold or inconsistent edge ${a}-${b}`);
+        if (mate[j] >= 0 || at(j) === a || (!cage && at(before(j)) === at(before(i)))) invalid(`non-manifold or inconsistent edge ${a}-${b}`);
         mate[i] = j; mate[j] = i;
-        fan.join(i,after(j)); fan.join(j,after(i));
+        fan.join(i,next(j)); fan.join(j,next(i));
     }
     for (let i = 0; i < size; i++) if (fan.root(i) !== fan.root(first.get(at(i))!)) invalid(`disconnected fan at vertex ${at(i)}`);
     const sharp = new Set<number|string>();
@@ -251,12 +290,13 @@ function loopStep(g: BufferGeometry, creases: Creases, angle: number | undefined
     }
     const u = new Vector3(), v = new Vector3(), w = new Vector3(), n = new Vector3(), m = new Vector3();
     function normal(i: number, target: Vector3) {
+        if (cage) return target.copy(cage.normals[cage.owner[i]]);
         w.fromArray(p,3*vertex(i));
-        return target.crossVectors(u.fromArray(p,3*vertex(after(i))).sub(w),v.fromArray(p,3*vertex(before(i))).sub(w)).normalize();
+        return target.crossVectors(u.fromArray(p,3*vertex(next(i))).sub(w),v.fromArray(p,3*vertex(before(i))).sub(w)).normalize();
     }
     const result: [number,number][] = [];
     for (const [k,i] of sides) {
-        const j = mate[i], a = at(i), b = at(after(i));
+        const j = mate[i], a = at(i), b = at(next(i));
         if (j >= 0 && angle !== undefined) {
             normal(i,n); normal(j,m);
             if (Math.atan2(w.crossVectors(n,m).length(),n.dot(m)) >= angle) sharp.add(k);
@@ -268,16 +308,27 @@ function loopStep(g: BufferGeometry, creases: Creases, angle: number | undefined
     if (!out) return result;
     const sum = new Float64Array(size*3), count = new Uint32Array(size);
     for (const [k,i] of sides) {
-        const a = at(i), b = at(after(i)), crease = mate[i] < 0 || sharp.has(k);
+        const a = at(i), b = at(next(i)), crease = mate[i] < 0 || sharp.has(k);
         add(a,b,crease); add(b,a,crease);
     }
     const dest = out.attributes.position.array, newIds = out.attributes.vertexId.array;
+    const centers = g.vertexCount + edges.length/2;
+    // Catmull-Clark: (F + 2R + (n-3)P)/n = (sum(face points) + sum(neighbours))/n² + (1-2/n)P.
+    if (cage) for (let j = 0; j < size; j++) {
+        const i = first.get(at(j))!;
+        if (hard[i] >= 2) continue;
+        const center = centers + cage.owner[j];
+        for (let d = 0; d < 3; d++) sum[3*i+d] += dest[3*center+d];
+    }
     for (let r = 0; r < g.vertexCount; r++) {
         const i = first.get(id(r));
         if (i === undefined || hard[i] >= 3) continue;
         const degree = count[i];
-        const beta = strength * (hard[i] === 2 ? 1/8 : (5/8 - (3/8 + Math.cos(2*Math.PI/degree)/4)**2)/degree);
-        for (let d = 0; d < 3; d++) dest[3*r+d] = (1-degree*beta)*p[3*r+d] + beta*sum[3*i+d];
+        const polygon = cage && hard[i] < 2;
+        const beta = strength * (hard[i] === 2 ? 1/8 : polygon ? 1/(degree*degree) :
+            (5/8 - (3/8 + Math.cos(2*Math.PI/degree)/4)**2)/degree);
+        const own = 1 - (polygon ? 2 : 1)*degree*beta;
+        for (let d = 0; d < 3; d++) dest[3*r+d] = own*p[3*r+d] + beta*sum[3*i+d];
     }
     const seen = new Set<number>();
     for (let e = 0; e < edges.length; e+=2) {
@@ -287,6 +338,9 @@ function loopStep(g: BufferGeometry, creases: Creases, angle: number | undefined
         if (sharp.has(k)) {
             const mid = newIds[r];
             if (!seen.has(mid)) { result.push([id(a),mid],[mid,id(b)]); seen.add(mid); }
+        } else if (cage) {
+            const c = centers + cage.owner[i], d = centers + cage.owner[j];
+            for (let t = 0; t < 3; t++) dest[3*r+t] = ((2-strength)*(p[3*a+t]+p[3*b+t]) + strength*(dest[3*c+t]+dest[3*d+t]))/4;
         } else {
             const c = vertex(before(i)), d = vertex(before(j));
             for (let t = 0; t < 3; t++) dest[3*r+t] = ((4-strength)*(p[3*a+t]+p[3*b+t]) + strength*(p[3*c+t]+p[3*d+t]))/8;
@@ -295,8 +349,37 @@ function loopStep(g: BufferGeometry, creases: Creases, angle: number | undefined
     return result;
 }
 
+interface Cage {
+    corners: Uint32Array;
+    owner: Uint32Array;
+    next: Uint32Array;
+    rings: number[][];
+    normals: Vector3[];
+}
+
+function polygonCage(mesh: BufferGeometry): Cage {
+    // A triangulated disk with T triangles has T+2 corners. Reject holes before using a face point.
+    const count = mesh.indexCount/3 + 2*(mesh.polygonTriangles?.length ?? mesh.indexCount/3);
+    const cage: Cage = {corners:new Uint32Array(count),owner:new Uint32Array(count),next:new Uint32Array(count),rings:[],normals:[]};
+    let offset = 0;
+    for (const {rings,normal} of controlFaces(mesh)) {
+        const f = cage.rings.length, ring = rings[0];
+        if (rings.length !== 1) invalid(`Catmull-Clark polygon ${f} contains holes. Partition into simple faces first, e.g. EditableMesh.triangulateFaces`);
+        const ids = mesh.attributes.vertexId;
+        if (ids && new Set(ring.map(i=>ids.getX(i))).size !== ring.length) invalid(`repeated vertexId in polygon ${f}`);
+        cage.rings.push(ring); cage.normals.push(normal);
+        cage.corners.set(ring,offset);
+        for (let j = 0; j < ring.length; j++) {
+            cage.owner[offset+j] = f;
+            cage.next[offset+j] = offset+(j+1)%ring.length;
+        }
+        offset += ring.length;
+    }
+    return cage;
+}
+
 // Join normals across UV and label seams. Only split a render vertex if it actually spans different shading fans.
-function shadeLoop(g: BufferGeometry, creases: Creases): void {
+function shadeSurface(g: BufferGeometry, creases: Creases): void {
     const idx = g.index!.array, ids = g.attributes.vertexId.array, p = g.attributes.position.array;
     const sharp = new Set(creases.map(([a,b]) => key(a,b))), ends = new Set(creases.flat());
     const fan = fans(idx.length), first = new Map<number,number>(), paired = new Map<number|string,number>();
@@ -312,12 +395,21 @@ function shadeLoop(g: BufferGeometry, creases: Creases): void {
         else { fan.join(i,after(other)); fan.join(other,after(i)); paired.delete(k); }
     }
     const sum = new Float64Array(idx.length*3);
-    const a = new Vector3(), u = new Vector3(), v = new Vector3(), normal = new Vector3();
-    for (let i = 0; i < idx.length; i++) {
-        a.fromArray(p,3*idx[i]);
-        u.fromArray(p,3*idx[after(i)]).sub(a); v.fromArray(p,3*idx[before(i)]).sub(a);
-        const len = normal.crossVectors(u,v).length(), weight = Math.atan2(len,u.dot(v))/len, k = 3*fan.root(i);
-        sum[k] += normal.x*weight; sum[k+1] += normal.y*weight; sum[k+2] += normal.z*weight;
+    const a = new Vector3(), u = new Vector3(), v = new Vector3(), normal = new Vector3(), cross = new Vector3();
+    // Each child quad is emitted as (A,B,C), (A,C,D). Weight its four corners once, independent of the draw diagonal.
+    const quad = !!g.polygonTriangles, order = quad ? [0,1,2,5] : [0,1,2];
+    for (let base = 0; base < idx.length; base += quad ? 6 : 3) {
+        const corner = (j: number) => base+order[j%order.length];
+        u.fromArray(p,3*idx[corner(2)]).sub(a.fromArray(p,3*idx[base]));
+        v.fromArray(p,3*idx[quad ? corner(3) : base]).sub(a.fromArray(p,3*idx[corner(1)]));
+        normal.crossVectors(u,v).normalize();
+        for (let j = 0; j < order.length; j++) {
+            const i = corner(j), k = 3*fan.root(i);
+            a.fromArray(p,3*idx[i]);
+            u.fromArray(p,3*idx[corner(j+1)]).sub(a); v.fromArray(p,3*idx[corner(j+order.length-1)]).sub(a);
+            const weight = Math.atan2(cross.crossVectors(u,v).length(),u.dot(v));
+            sum[k] += normal.x*weight; sum[k+1] += normal.y*weight; sum[k+2] += normal.z*weight;
+        }
     }
     const count = g.vertexCount, group = new Int32Array(count).fill(-1), copies: number[] = [], extra = new Map<number|string,number>();
     let remap = idx;
@@ -337,13 +429,15 @@ function shadeLoop(g: BufferGeometry, creases: Creases): void {
             for (let i = 0; i < copies.length; i++) dst.array.set(attr.array.subarray(copies[i]*n,(copies[i]+1)*n),(count+i)*n);
             g.setAttribute(name,dst);
         }
+        const groups = g.polygonTriangles;
         g.setIndex(new BufferAttribute(remap,1));
+        g.polygonTriangles = groups;
     }
     const normals = new BufferAttribute(new Float32Array(g.vertexCount*3),3);
     for (let i = 0; i < remap.length; i++) {
         const r = remap[i];
         normal.fromArray(sum,3*fan.root(i)).normalize();
-        if (!normal.lengthSq()) invalid(`undefined loop normal at vertex ${r}`);
+        if (!normal.lengthSq()) invalid(`undefined surface normal at vertex ${r}`);
         normals.setXYZ(r,normal.x,normal.y,normal.z);
     }
     for (let i = 0; i < count; i++) if (group[i] === -1) {
@@ -354,12 +448,16 @@ function shadeLoop(g: BufferGeometry, creases: Creases): void {
 }
 
 /** Triangle subdivision (网格细分, 自适应细分, 平滑细分, 折痕). Linear by default. Choose scheme:"loop" for
- * smooth positions, angle-weighted normals and rebuilt tangents (if present, requires UV). Use levels with Loop.
+ * triangle cages or scheme:"catmull-clark" for polygon subdivision (多边形细分). The latter follows
+ * {@link BufferGeometry.polygonTriangles}, keeps quad groups across levels and requires simple faces without holes.
+ * Use {@link EditableMesh.triangulateFaces} to split only selected caps. Their diagonals become control edges.
+ * Smooth schemes use uniform levels, angle-weighted normals and rebuilt tangents (if present, requires UV).
  * Link UV or material seams by vertexId. UVs and custom data stay face-local. Use creases or creaseAngle for hard edges.
  * Loop depends on triangle diagonals and may shrink or skew the shape. Each level rejects flipped or collapsed
  * children. Global intersections and the limit surface are not evaluated.
  * Inspect subdivisionStats.limited and nextTriangles before using a budget-limited result. Inputs are unchanged.
  * See {@link displaceGeometry} for relief or {@link EditableMesh.fromGeometry} for local edits.
+ * @example const rounded = subdivideGeometry(new BoxGeometry(), {scheme:"catmull-clark", levels:3});
  * @example const smooth = subdivideGeometry(g, {scheme:"loop", levels:2, creaseAngle:Math.PI/3});
  * @example const finer = subdivideGeometry(mesh.geometry, {maxEdge:0.05, maxTriangles:200000});
  */
@@ -367,12 +465,12 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
     validate(source);
     const {maxEdge, levels, maxTriangles = 8000000, interpolate} = options;
     const {scheme = "linear", creaseAngle, strength = 1} = options;
-    const smooth = scheme === "loop";
+    const polygons = scheme === "catmull-clark", smooth = scheme === "loop" || polygons;
     if (!smooth && scheme !== "linear") invalid("unknown subdivision scheme");
     if (!smooth && (options.creases !== undefined || creaseAngle !== undefined || options.strength !== undefined))
-        invalid("creases, creaseAngle and strength require scheme loop");
+        invalid("creases, creaseAngle and strength require loop or catmull-clark");
     if (!Number.isFinite(strength) || strength < 0 || strength > 1) invalid("strength must be in [0,1]");
-    if (smooth && maxEdge !== undefined) invalid("loop needs uniform levels, remove maxEdge");
+    if (smooth && maxEdge !== undefined) invalid(`${scheme} needs uniform levels, remove maxEdge`);
     if (creaseAngle !== undefined && !(creaseAngle > 0 && creaseAngle <= Math.PI && Number.isFinite(creaseAngle)))
         invalid("creaseAngle must be in (0, pi] radians");
     let creases = options.creases ?? [];
@@ -383,13 +481,14 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
     if (!Number.isSafeInteger(maxTriangles) || maxTriangles < sourceTriangles || maxTriangles < 1) invalid(`maxTriangles must fit ${sourceTriangles} source triangles`);
     const {normal,tangent,position} = source.attributes;
     const uv = source.attributes.uv;
-    if (smooth && tangent && (!uv || uv.itemSize !== 2 || uv.normalized)) invalid("loop tangents need raw two-component UVs");
+    if (smooth && tangent && (!uv || uv.itemSize !== 2 || uv.normalized)) invalid(`${scheme} tangents need raw two-component UVs`);
     if (!(position.array instanceof Float32Array)) invalid("subdivision needs float32 positions");
     for (const [attr,width] of [[normal,3],[tangent,4]] as const) if (attr && (!(attr.array instanceof Float32Array) || attr.itemSize !== width || attr.normalized))
         invalid(`expected ${width}-component float32 direction channel`);
-    for (const name of Object.keys(interpolate ?? {})) {
-        if (!Object.hasOwn(source.attributes,name) || identifiers.has(name) || ["normal","position","tangent"].includes(name) || typeof interpolate![name] !== "function")
-            invalid(`invalid midpoint rule for ${name}`);
+    if (!polygons && options.faceInterpolate) invalid("faceInterpolate needs catmull-clark");
+    for (const rules of [interpolate,options.faceInterpolate]) for (const name of Object.keys(rules ?? {})) {
+        if (!Object.hasOwn(source.attributes,name) || identifiers.has(name) || ["normal","position","tangent"].includes(name) || typeof rules![name] !== "function")
+            invalid(`invalid interpolation rule for ${name}`);
     }
     const origin = new Vector3(), u = new Vector3(), v = new Vector3(), parent = new Vector3(), child = new Vector3();
     function orientedArea(pos: TypedArray, a: number, b: number, c: number, out: Vector3): Vector3 {
@@ -402,6 +501,7 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
         const tri = (i: number) => idx ? idx[i] : i;
         const split = new Map<number | string, number>();
         const edges: number[] = [];
+        const cage = polygons && (!passes || passes < (levels ?? 1)) ? polygonCage(mesh) : undefined;
         let total = size/3;
         longest = 0;
         const limit = maxEdge !== undefined ? maxEdge*maxEdge : passes < (levels ?? 1) ? 0 : Infinity;
@@ -409,7 +509,7 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
             const a = tri(t+j), b = tri(t+(j+1)%3), len = length2(p,a,b);
             if (!passes && !j && !orientedArea(p,a,b,tri(t+2),parent).lengthSq()) invalid(`degenerate source triangle ${t/3}`);
             longest = Math.max(longest,len);
-            if (len <= limit) continue;
+            if (polygons || len <= limit) continue;
             total++; // one new triangle per incident side, including boundary and seam edges
             if (total > maxTriangles) continue;
             const k = key(a,b);
@@ -418,19 +518,29 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
                 edges.push(Math.min(a,b),Math.max(a,b));
             }
         }
+        if (cage && passes < (levels ?? 1)) {
+            total = 2*cage.corners.length;
+            if (total <= maxTriangles) for (let i = 0; i < cage.corners.length; i++) {
+                const a = cage.corners[i], b = cage.corners[cage.next[i]], k = key(a,b);
+                if (!split.has(k)) {
+                    split.set(k,mesh.vertexCount + edges.length/2);
+                    edges.push(Math.min(a,b),Math.max(a,b));
+                }
+            }
+        }
         if (smooth && !passes && (total === size/3 || total > maxTriangles))
-            creases = loopStep(mesh,creases,creaseAngle,strength);
+            creases = smoothStep(mesh,creases,creaseAngle,strength,undefined,[],cage);
         if (total === size/3) break;
         if (total > maxTriangles) { nextTriangles = total; break; }
         if (total*3 > 0xffffffff) invalid("subdivision exceeds index capacity");
-        const indices = mesh.vertexCount+edges.length/2 > 65536 ? new Uint32Array(total*3) : new Uint16Array(total*3);
-        const next = refined(mesh,edges,indices,interpolate,smooth), pos = next.attributes.position.array;
-        if (smooth) creases = loopStep(mesh,creases,passes ? undefined : creaseAngle,strength,next,edges);
+        const indices = mesh.vertexCount+edges.length/2+(cage?.rings.length ?? 0) > 65536 ? new Uint32Array(total*3) : new Uint16Array(total*3);
+        const next = refined(mesh,edges,indices,interpolate,smooth,cage?.rings,options.faceInterpolate), pos = next.attributes.position.array;
+        if (smooth) creases = smoothStep(mesh,creases,passes ? undefined : creaseAngle,strength,next,edges,cage);
         const mid = (a: number,b: number) => split.get(key(a,b)) ?? -1;
-        let cursor = 0;
+        let cursor = 0, parentFace = 0;
         const emit = (a: number,b: number,c: number) => {
             if (!(orientedArea(pos,a,b,c,child).dot(parent) > 0)) {
-                if (smooth) invalid(`Loop level ${passes+1}, parent ${Math.floor(cursor/12)}, child ${cursor/3} collapses or flips. Check creases or reduce strength`);
+                if (smooth) invalid(`${scheme} level ${passes+1}, parent ${parentFace}, child ${cursor/3} collapses or flips. Check creases or reduce strength`);
                 invalid(`triangle ${cursor/3} collapses or flips at float32 precision`);
             }
             indices[cursor++] = a; indices[cursor++] = b; indices[cursor++] = c;
@@ -440,7 +550,19 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
             if (length2(pos,a,bc) < length2(pos,ab,c)) { emit(a,ab,bc); emit(a,bc,c); }
             else { emit(a,ab,c); emit(ab,bc,c); }
         };
-        for (let t = 0; t < size; t+=3) {
+        if (cage) {
+            next.polygonTriangles = new Uint32Array(total/2).fill(2);
+            for (const [f,ring] of cage.rings.entries()) {
+                parentFace = f;
+                parent.copy(cage.normals[f]);
+                const center = mesh.vertexCount + edges.length/2 + f;
+                for (let j = 0; j < ring.length; j++) {
+                    const a = ring[j], b = ring[(j+1)%ring.length], d = ring[(j+ring.length-1)%ring.length];
+                    emit(a,mid(a,b),center); emit(a,center,mid(a,d));
+                }
+            }
+        } else for (let t = 0; t < size; t+=3) {
+            parentFace = t/3;
             const a = tri(t), b = tri(t+1), c = tri(t+2), ab = mid(a,b), bc = mid(b,c), ca = mid(c,a);
             orientedArea(p,a,b,c,parent);
             if (ab >= 0 && bc >= 0 && ca >= 0) { emit(a,ab,ca); emit(ab,b,bc); emit(ca,bc,c); emit(ab,bc,ca); }
@@ -459,9 +581,10 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
         mesh = new BufferGeometry();
         for (const [name,attr] of Object.entries(source.attributes)) mesh.setAttribute(name,attr.clone());
         if (source.index) mesh.setIndex(source.index.clone());
+        mesh.polygonTriangles = source.polygonTriangles?.slice();
     }
     if (smooth && passes) {
-        shadeLoop(mesh,creases);
+        shadeSurface(mesh,creases);
         if (tangent) mesh.computeTangents();
     }
     mesh.name = source.name;

@@ -18,6 +18,12 @@ class Surface {
     private uv: number[] = [];
     private normals: Vector3[] = [];
     private indices: number[] = [];
+    private groups: number[] = [];
+    private previous = 0;
+    endFace(): void {
+        if (this.previous !== this.indices.length) this.groups.push((this.indices.length - this.previous)/3);
+        this.previous = this.indices.length;
+    }
 
     // Topology is independent of UV or normal splits, including at poles and hard edges.
     private topology: number[] = [];
@@ -73,9 +79,11 @@ class Surface {
             const scale = (flip ? -1 : 1) / length;
             normals[3*i] = n.x * scale; normals[3*i+1] = n.y * scale; normals[3*i+2] = n.z * scale;
         }
-        return new BufferGeometry().setAttribute("position", new BufferAttribute(positions, 3))
+        const geometry = new BufferGeometry().setAttribute("position", new BufferAttribute(positions, 3))
             .setAttribute("vertexId", new BufferAttribute(new Uint32Array(this.topology), 1))
             .setAttribute("normal", new BufferAttribute(normals, 3)).setAttribute("uv", new BufferAttribute(uv, 2)).setIndex(ids);
+        geometry.polygonTriangles = Uint32Array.from(this.groups);
+        return geometry;
     }
 }
 
@@ -100,6 +108,7 @@ function planar(g: Surface, ids: number[], tri: number[], flip: boolean): void {
         const a = ids[tri[i]], b = ids[tri[i+1]], c = ids[tri[i+2]];
         if (flip) g.triangle(a,c,b); else g.triangle(a,b,c);
     }
+    g.endFace();
 }
 
 /** Extrude an XY polygon along +Z by positive metres (挤出, 通孔). Rings omit the repeated end.
@@ -119,7 +128,7 @@ export function extrude(outline: Outline, depth: number, options: { caps?: boole
             const a = g.vertex(new Vector3(x, y, 0), u, 0, id), b = g.vertex(new Vector3(s, t, 0), next, 0, j);
             const c = g.vertex(new Vector3(s, t, depth), next, depth, points.length + j);
             const d = g.vertex(new Vector3(x, y, depth), u, depth, points.length + id);
-            g.triangle(a, b, c); g.triangle(a, c, d);
+            g.triangle(a, b, c); g.triangle(a, c, d); g.endFace();
             u = next;
         }
     }
@@ -194,6 +203,7 @@ function grid(g: Surface, u: number[], v: number[], sample: (r: number, c: numbe
             const a = previous[2*c], b = row[2*c], d = previous[2*c+1], e = row[2*c+1];
             if (!poles.includes(c)) g.triangle(a, flip ? d : b, flip ? b : d);
             if (!poles.includes(c+1)) g.triangle(d, flip ? e : b, flip ? b : e);
+            g.endFace();
         }
         previous = row;
     }
