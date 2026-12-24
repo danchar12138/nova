@@ -68,3 +68,26 @@ TEST_CASE("image writers report failure instead of throwing") {
     fs::remove(blocker, ec);
     CHECK_FALSE(writePng(fs::temp_directory_path() / "nova-zero.png", 0, 0, px, 0).ok());
 }
+
+TEST_CASE("incremental and file-backed contact sheets match in request order") {
+    const auto dir = fs::temp_directory_path() / "nova-contact-sheet-test";
+    ContactSheet sheet(2);
+    Image red{1, 1, {255, 0, 0, 255}}, blue{1, 1, {0, 0, 255, 255}};
+    REQUIRE(sheet.append(red, "F2").ok());
+    CHECK_FALSE(sheet.write(dir / "partial.png").ok());
+    REQUIRE(sheet.append(blue, "F9").ok());
+    CHECK_FALSE(sheet.append(blue, "F10").ok());
+    REQUIRE(sheet.write(dir / "grid.png").ok());
+    REQUIRE(writePng(dir / "r.png", 1, 1, red.rgba.data(), 4).ok());
+    const std::vector<ContactCell> cells{{dir / "r.png", "F2"}, {dir / "b.png", "F9"}};
+    CHECK_FALSE(writeContactSheet(dir / "files.png", cells).ok());
+    REQUIRE(writePng(dir / "b.png", 1, 1, blue.rgba.data(), 4).ok());
+    REQUIRE(writeContactSheet(dir / "files.png", cells).ok());
+    CHECK(readAll(dir / "files.png") == readAll(dir / "grid.png"));
+    auto grid = readPng(dir / "grid.png");
+    REQUIRE(grid.ok());
+    CHECK(grid.value().rgba[(200 * grid.value().width + 100) * 4] == 255);
+    CHECK(grid.value().rgba[(200 * grid.value().width + 600) * 4 + 2] == 255);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}

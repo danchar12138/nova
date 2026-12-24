@@ -48,6 +48,11 @@ Result<void> fsWrite(const std::string& path, std::span<const uint8_t> data);
 Result<std::vector<std::string>> fsList(const std::string& path);
 
 // @fn
+/// Encodes top-down RGBA8 bytes as PNG. rowPitch is the distance in bytes between row starts.
+Result<std::vector<uint8_t>> imageEncodePng(std::span<const uint8_t> rgba, uint32_t width, uint32_t height,
+                                            uint32_t rowPitch);
+
+// @fn
 /// Decodes a PNG, JPG, TGA, BMP or HDR file to RGBA8 (HDR files to RGBA32F), without mips.
 Result<ImageData> imageDecode(const std::string& path);
 

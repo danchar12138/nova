@@ -11,6 +11,9 @@
 
 namespace nova {
 
+/// Encodes top-down RGBA8 rows without changing alpha or color space.
+Result<std::vector<uint8_t>> encodePng(uint32_t width, uint32_t height, const uint8_t* rgba, uint32_t rowPitchBytes);
+
 /// Writes tightly packed R,G,B,A bytes (rowPitchBytes apart) as a PNG file. Creates parent directories.
 Result<void> writePng(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint8_t* rgba,
                       uint32_t rowPitchBytes);
@@ -39,10 +42,21 @@ struct ContactCell {
     std::string label;           // drawn in the top-left corner of the cell, e.g. "F120"
 };
 
-/// Arranges the images in a grid (`columns` per row, each scaled to `cellWidth` pixels wide, aspect kept), writes a
-/// label on each cell and saves the result as a PNG.
-Result<void> writeContactSheet(const std::filesystem::path& out, const std::vector<ContactCell>& cells, uint32_t columns,
-                               uint32_t cellWidth);
+/// Accumulates labeled thumbnails in capture order. Only the final grid stays resident.
+class ContactSheet {
+public:
+    explicit ContactSheet(uint64_t count) : count_(count) {}
+    Result<void> append(const Image& source, const std::string& label);
+    Result<void> write(const std::filesystem::path& out) const;
+
+private:
+    uint64_t count_, next_ = 0;
+    uint32_t columns_ = 1, cellWidth_ = 0, cellHeight_ = 0;
+    Image grid_;
+};
+
+/// File-backed capture jobs load only one source at a time.
+Result<void> writeContactSheet(const std::filesystem::path& out, const std::vector<ContactCell>& cells);
 
 /// IEEE half -> float, used to derive display-referred PNG pixels from HDR data.
 float halfToFloat(uint16_t half);

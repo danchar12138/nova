@@ -12,6 +12,23 @@ from .engine_run import run_engine
                      and (REPO / 'third_party/_downloads/esbuild/package/esbuild.exe').is_file(),
                      'build Nova and fetch esbuild first')
 class FrameOutputTests(unittest.TestCase):
+    def test_parallel_capture_does_not_publish_or_count_failed_writes(self):
+        with TemporaryDirectory() as folder:
+            project = Path(folder).resolve()
+            (project / 'src').mkdir()
+            (project / 'nova.json').write_text('{"name":"frames","entry":"src/main.ts"}')
+            (project / 'src/main.ts').write_text('export {};')
+            shots = project / '.nova/images'
+            (shots / 'contact-0002.png').mkdir(parents=True)
+            rc, result, err = run_engine(project, ['headless=1', 'hot=0', 'ctl=0', 'frames=4', 'hdr=off',
+                                                   'speed=max', 'res=64x64', 'shots=1:4:1', 'shots-dir=.nova/images'])
+            self.assertEqual(rc, 1, err)
+            self.assertEqual(result['result'], 'output-error')
+            self.assertIn('contact-0002.png', result['message'])
+            self.assertEqual(result['display']['output']['capture']['frames'], 3)
+            self.assertFalse((shots / 'contact.png').exists())
+            self.assertTrue((shots / 'contact-0004.png').is_file())
+
     def test_project_dependency_is_not_redirected_to_an_engine_subset(self):
         from .cmd_check import node_exe, run_tsc
         from .cmd_package import bundle

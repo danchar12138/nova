@@ -261,7 +261,7 @@ export class GpuTexture extends GpuObject {
         native.gpuClearTexture(this.id, color[0], color[1], color[2], color[3], depth);
     }
 
-    /** Reads the texture back (about two frames later). */
+    /** Reads the texture back (about two frames later). Pass RGBA8 results to {@link encodePng} for lossless export or cropping. */
     read(): Promise<TextureReadback> {
         this.alive("read");
         return waitReadback(native.gpuReadTexture(this.id)).then((r) => ({
@@ -274,12 +274,13 @@ export class GpuTexture extends GpuObject {
     }
 }
 
-/** The result of {@link GpuTexture.read}: raw texels with their layout. */
+/** The result of {@link GpuTexture.read}: raw texels with their layout. {@link encodePng} accepts RGBA8 directly. */
 export interface TextureReadback {
     width: number;
     height: number;
     /** Bytes between rows. */
     rowPitch: number;
+    /** Native format name, e.g. RGBA8_UNORM for rgba8unorm. */
     format: string;
     data: ArrayBuffer;
 }

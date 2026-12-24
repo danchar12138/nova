@@ -39,7 +39,7 @@ class RecordAudio(unittest.TestCase):
         old.parent.mkdir(parents=True)
         old.write_bytes(b'previous')
         for usage in ({}, dict(initializations=1, offline_sample_frames=0), dict(initializations=0, offline_sample_frames=800)):
-            def run(project, args):
+            def run(project, args, *, capture_log, timeout):
                 shots = capture_dir(project, args)
                 (shots / 'contact-0001.png').write_bytes(b'frame')
                 return 0, dict(sim_frames=1, audio_usage=usage), ''
@@ -70,7 +70,7 @@ class RecordAudio(unittest.TestCase):
         for name in names:
             (old / name).write_bytes(b'previous')
 
-        def run(project, args):
+        def run(project, args, *, capture_log, timeout):
             shots = capture_dir(project, args)
             (shots / 'contact-0001.png').write_bytes(b'new frame')
             return 0, dict(sim_frames=1), ''
@@ -204,7 +204,7 @@ with record.capture_writer(base):
         old.parent.mkdir(parents=True)
         old.write_bytes(b'previous success')
 
-        def source(project, args):
+        def source(project, args, *, capture_log, timeout):
             self.assertIn('mix=1', args)
             self.assertFalse(any(a.startswith('entry=') for a in args))
             shots = capture_dir(project, args)
@@ -271,7 +271,7 @@ with record.capture_writer(base):
         old.parent.mkdir(parents=True)
         old.write_bytes(b'prior')
 
-        def source(project, args):
+        def source(project, args, *, capture_log, timeout):
             self.assertIn('mix=1', args)
             self.assertFalse(any(a.startswith('entry=') for a in args))
             # Signal in only the last stereo sample, after a full silent second.
@@ -526,7 +526,7 @@ with record.capture_writer(base):
         self.assertEqual(audio.checks_for(self.root, path.name, 2), [check])
 
     def test_failed_and_incomplete_replays_keep_images(self):
-        def run(project, args):
+        def run(project, args, *, capture_log, timeout):
             shots = capture_dir(project, args)
             (shots / 'contact-0001.png').write_bytes(b'frame')
             return rc, dict(result=result, sim_frames=1, replay=dict(complete=complete)), ''
@@ -547,7 +547,7 @@ with record.capture_writer(base):
         (self.root / 'src/main.ts').touch()
         (self.root / 'limits.json').write_text('[{"start":3,"end":4,"minRms":0.5}]')
 
-        def run(project, args):
+        def run(project, args, *, capture_log, timeout):
             self.assertIn('frames=6', args)
             self.assertIn('shots=2:5:2', args)
             self.assertIn('mix=1', args)
@@ -565,8 +565,9 @@ with record.capture_writer(base):
         self.assertEqual(result['first_failure'], dict(frame=3, captured=False, retry='probe=1:6:1'))
         self.assertEqual(result['audio']['samples_per_channel'], 4800)
         self.assertEqual(result['probe']['last'], 4)
+        self.assertGreaterEqual(result['media']['capture_s'], 0)
         self.assertEqual(result['media'], dict(capture='sampled-frames', video_fps=None, video_has_audio=None,
-                                               audio='separate-offline-mix'))
+                                               capture_s=result['media']['capture_s'], sdr_png_bytes=4, audio='separate-offline-mix'))
         target = Path(result['dir'])
         self.assertEqual(target, self.root / '.nova/probe')
         self.assertEqual(video.read_bytes(), b'previous full recording')
@@ -585,7 +586,7 @@ with record.capture_writer(base):
         events.write_text('{"seed":73}')
         checks.write_text('[{"start":1,"end":3,"maxPeak":0}]')
 
-        def run(project, args):
+        def run(project, args, *, capture_log, timeout):
             shots = capture_dir(project, args)
             pending = json.loads((shots.parent / 'attempt.json').read_bytes())
             self.assertEqual(pending['result'], 'unconfirmed')
@@ -620,7 +621,7 @@ with record.capture_writer(base):
         self.assertEqual(old.read_bytes(), b'previous')
 
     def test_probe_rejects_short_run_or_missing_ordinal_even_if_count_matches(self):
-        def run(project, args):
+        def run(project, args, *, capture_log, timeout):
             shots = capture_dir(project, args)
             (shots / 'contact-0001.png').touch()
             (shots / f'contact-{last:04d}.png').touch()
@@ -637,7 +638,7 @@ with record.capture_writer(base):
         (self.root / 'src').mkdir()
         (self.root / 'src/main.ts').touch()
 
-        def run(project, args):
+        def run(project, args, *, capture_log, timeout):
             self.assertIn('mix=1', args)
             self.assertFalse(any(a.startswith('entry=') for a in args))
             shots = capture_dir(project, args)
@@ -771,6 +772,13 @@ with record.capture_writer(base):
         self.assertEqual(active['audio']['silent_frames'], 30)
         self.assertEqual(active['audio']['samples_per_channel'], 48000)
         self.assertTrue(active['media']['video_has_audio'])
+        capture = active['display']['output']['capture']
+        self.assertLessEqual(capture['peak_pending_png'], 8)
+        self.assertGreater(capture['peak_pending_png'], 0)
+        self.assertEqual(capture['frames'], 60)
+        self.assertEqual(active['media']['sdr_png_bytes'], sum(p.stat().st_size for p in Path(active['dir']).glob('frame-*.png')))
+        for key in ('capture_s', 'encode_s', 'decode_s'):
+            self.assertGreaterEqual(active['media'][key], 0)
         self.assertGreater(active['media']['audio_peak'], 0.1)
         self.assertEqual(active['media']['pcm_signal'], 'nonzero')
         self.assertEqual(active['media']['decoded_signal'], 'nonzero')

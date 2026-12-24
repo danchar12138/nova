@@ -2530,6 +2530,28 @@ void fn_fsList(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_imageEncodePng(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 4) {
+        typeError(c, "imageEncodePng(rgba, width, height, rowPitch) needs 4 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::span<const uint8_t> a0{};
+    if (!fromJs(c, args[0], a0, "imageEncodePng(rgba)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "imageEncodePng(width)")) return;
+    uint32_t a2{};
+    if (!fromJs(c, args[2], a2, "imageEncodePng(height)")) return;
+    uint32_t a3{};
+    if (!fromJs(c, args[3], a3, "imageEncodePng(rowPitch)")) return;
+    auto r = api::imageEncodePng(a0, a1, a2, a3);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 void fn_imageDecode(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 1) {
@@ -5340,6 +5362,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "fsExists"), v8::Function::New(context, fn_fsExists).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "fsWrite"), v8::Function::New(context, fn_fsWrite).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "fsList"), v8::Function::New(context, fn_fsList).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "imageEncodePng"), v8::Function::New(context, fn_imageEncodePng).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "imageDecode"), v8::Function::New(context, fn_imageDecode).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "imageCook"), v8::Function::New(context, fn_imageCook).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "imageMipChain"), v8::Function::New(context, fn_imageMipChain).ToLocalChecked()).Check();

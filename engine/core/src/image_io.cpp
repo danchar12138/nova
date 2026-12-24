@@ -5,6 +5,7 @@
 #include <bit>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -71,14 +72,34 @@ float halfToFloat(uint16_t h) {
     return std::bit_cast<float>(bits);
 }
 
+Result<std::vector<uint8_t>> encodePng(uint32_t width, uint32_t height, const uint8_t* rgba, uint32_t rowPitchBytes) {
+    // stb uses signed int for row offsets and compressed buffer growth.
+    if (!rgba || !width || !height || width * 4ull > rowPitchBytes || rowPitchBytes > INT32_MAX ||
+        (height - 1ull) * rowPitchBytes > INT32_MAX || (width * 4ull + 1) * height > INT32_MAX / 2)
+        return makeError(err::IO_1, "invalid PNG dimensions or RGBA8 row pitch, or filtered image exceeds 1 GiB - 1");
+    std::vector<uint8_t> bytes;
+    const auto append = [](void* context, void* data, int size) {
+        auto& dst = *static_cast<std::vector<uint8_t>*>(context);
+        const auto* src = static_cast<const uint8_t*>(data);
+        dst.insert(dst.end(), src, src + size);
+    };
+    if (!stbi_write_png_to_func(append, &bytes, static_cast<int>(width), static_cast<int>(height), 4, rgba,
+                                static_cast<int>(rowPitchBytes)))
+        return makeError(err::IO_1, "cannot encode PNG");
+    return bytes;
+}
+
 Result<void> writePng(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint8_t* rgba,
                       uint32_t rowPitchBytes) {
     if (auto r = ensureParent(path); !r) return r;
-    int ok = stbi_write_png(path.string().c_str(), static_cast<int>(width), static_cast<int>(height), 4, rgba,
-                            static_cast<int>(rowPitchBytes));
-    if (!ok) {
+    auto png = encodePng(width, height, rgba, rowPitchBytes);
+    if (!png)
+        return png.error();
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(png.value().data()), static_cast<std::streamsize>(png.value().size()));
+    out.close();
+    if (!out)
         return makeError(err::IO_1, "cannot write PNG " + path.string());
-    }
     return {};
 }
 
@@ -289,37 +310,59 @@ void drawLabel(std::vector<uint8_t>& px, uint32_t stride, uint32_t x0, uint32_t 
 
 }  // namespace
 
-Result<void> writeContactSheet(const std::filesystem::path& out, const std::vector<ContactCell>& cells, uint32_t columns,
-                               uint32_t cellWidth) {
-    if (cells.empty()) return makeError(err::IO_1, "contact sheet has no frames");
-    columns = std::max(1u, std::min<uint32_t>(columns, static_cast<uint32_t>(cells.size())));
-    std::vector<Image> images;
-    images.reserve(cells.size());
-    for (const auto& c : cells) {
-        auto img = readPng(c.png);
-        if (!img) return img.error();
-        images.push_back(img.takeValue());
+Result<void> ContactSheet::append(const Image& src, const std::string& label) {
+    constexpr uint32_t gap = 4;
+    if (next_ >= count_ || !src.width || !src.height || src.rgba.size() / 4 != uint64_t(src.width) * src.height)
+        return makeError(err::IO_1, "invalid or unexpected contact sheet frame");
+    if (!next_) {
+        // Even one row of pixels per cell must fit the PNG encoder's filtered stream.
+        if (count_ > (INT32_MAX / 2) / (96 * 4))
+            return makeError(err::IO_1, "too many contact sheet frames");
+        while (uint64_t(columns_) * columns_ < count_) ++columns_;
+        cellWidth_ = std::clamp(1920u / columns_, 96u, 480u);
+        const auto cellHeight = std::max<uint64_t>(1, uint64_t(cellWidth_) * src.height / src.width);
+        const auto rows = (count_ + columns_ - 1) / columns_;
+        grid_.width = columns_ * (cellWidth_ + gap) + gap;
+        const auto height = rows * (cellHeight + gap) + gap;
+        if (height > (INT32_MAX / 2) / (grid_.width * 4ull + 1))
+            return makeError(err::IO_1, "contact sheet exceeds PNG size limit");
+        cellHeight_ = static_cast<uint32_t>(cellHeight);
+        grid_.height = static_cast<uint32_t>(height);
+        grid_.rgba.assign(grid_.width * height * 4, 32);
     }
-    const uint32_t cellHeight = std::max(1u, static_cast<uint32_t>(static_cast<uint64_t>(cellWidth) * images[0].height / std::max(1u, images[0].width)));
-    const uint32_t rows = (static_cast<uint32_t>(cells.size()) + columns - 1) / columns;
-    const uint32_t gap = 4;
-    const uint32_t sheetW = columns * cellWidth + (columns + 1) * gap;
-    const uint32_t sheetH = rows * cellHeight + (rows + 1) * gap;
-    std::vector<uint8_t> sheet(static_cast<size_t>(sheetW) * sheetH * 4, 32);
-    for (size_t i = 0; i < cells.size(); ++i) {
-        const Image& src = images[i];
-        const uint32_t ox = gap + static_cast<uint32_t>(i % columns) * (cellWidth + gap);
-        const uint32_t oy = gap + static_cast<uint32_t>(i / columns) * (cellHeight + gap);
-        for (uint32_t y = 0; y < cellHeight; ++y) {
-            const uint32_t sy = std::min(src.height - 1, static_cast<uint32_t>(static_cast<uint64_t>(y) * src.height / cellHeight));
-            for (uint32_t x = 0; x < cellWidth; ++x) {
-                const uint32_t sx = std::min(src.width - 1, static_cast<uint32_t>(static_cast<uint64_t>(x) * src.width / cellWidth));
-                std::memcpy(&sheet[(static_cast<size_t>(oy + y) * sheetW + ox + x) * 4], &src.rgba[(static_cast<size_t>(sy) * src.width + sx) * 4], 4);
-            }
+    const uint32_t ox = gap + static_cast<uint32_t>(next_ % columns_) * (cellWidth_ + gap);
+    const uint32_t oy = gap + static_cast<uint32_t>(next_ / columns_) * (cellHeight_ + gap);
+    for (uint32_t y = 0; y < cellHeight_; ++y) {
+        const auto sy = uint64_t(y) * src.height / cellHeight_;
+        for (uint32_t x = 0; x < cellWidth_; ++x) {
+            const auto sx = uint64_t(x) * src.width / cellWidth_;
+            std::memcpy(&grid_.rgba[((oy + y) * grid_.width + ox + x) * 4], &src.rgba[(sy * src.width + sx) * 4], 4);
         }
-        drawLabel(sheet, sheetW, ox, oy, cells[i].label, std::max(1u, cellWidth / 160), ox + cellWidth, oy + cellHeight);
     }
-    return writePng(out, sheetW, sheetH, sheet.data(), sheetW * 4);
+    drawLabel(grid_.rgba, grid_.width, ox, oy, label, std::max(1u, cellWidth_ / 160), ox + cellWidth_,
+              oy + cellHeight_);
+    ++next_;
+    return {};
+}
+
+Result<void> ContactSheet::write(const std::filesystem::path& out) const {
+    if (!count_ || next_ != count_)
+        return makeError(err::IO_1, "incomplete contact sheet");
+    return writePng(out, grid_.width, grid_.height, grid_.rgba.data(), grid_.width * 4);
+}
+
+Result<void> writeContactSheet(const std::filesystem::path& out, const std::vector<ContactCell>& cells) {
+    ContactSheet sheet(cells.size());
+    for (size_t i = 0; i < cells.size(); ++i) {
+        if (i % 32 == 0 && cells.size() > 32)
+            log::info("image", "contact sheet: frame {} of {}", i + 1, cells.size());
+        auto loaded = readPng(cells[i].png);
+        if (!loaded)
+            return loaded.error();
+        if (auto added = sheet.append(loaded.value(), cells[i].label); !added)
+            return added;
+    }
+    return sheet.write(out);
 }
 
 }  // namespace nova

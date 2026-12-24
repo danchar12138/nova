@@ -896,6 +896,11 @@ export interface Native {
    */
   fsList(path: string): string[];
   /**
+   * Encodes top-down RGBA8 bytes as PNG. rowPitch is the distance in bytes between row starts.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  imageEncodePng(rgba: ArrayBufferView | ArrayBuffer, width: number, height: number, rowPitch: number): ArrayBuffer;
+  /**
    * Decodes a PNG, JPG, TGA, BMP or HDR file to RGBA8 (HDR files to RGBA32F), without mips.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */

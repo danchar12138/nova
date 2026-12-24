@@ -1,3 +1,6 @@
+import { native } from "nova-native";
+import type { TextureReadback } from "./gpu";
+import type { Texture } from "./scene/texture";
 import { NovaError } from "./errors";
 
 /** A row-major, tightly packed float32 RGB image. Dimensions count pixels.
@@ -71,4 +74,46 @@ export function encodeExrFloat(image: FloatRgbImage): Uint8Array {
         }
     }
     return result;
+}
+
+const rgba8Formats = ["rgba8", "rgba8unorm", "rgba8srgb", "RGBA8_UNORM", "SRGBA8_UNORM"] as const;
+
+/** Top-down RGBA8 rows. The distance between row starts defaults to width * 4 bytes. */
+export interface Rgba8Image {
+    width: number;
+    height: number;
+    data: Uint8Array | ArrayBuffer;
+    rowPitch?: number;
+    format?: typeof rgba8Formats[number];
+}
+
+/** Encode RGBA8 rows, an uncompressed {@link Texture} base level or a {@link GpuTexture.read} result into a lossless PNG in memory.
+ * Optional crop coordinates and dimensions are integer pixels from the top left. The encoder
+ * preserves channel values and alpha without flipping, unpremultiplying or converting color.
+ * NV-IO-0001 rejects other formats, missing pixels, invalid bounds or a filtered stream of 1 GiB or more.
+ * For float radiance use {@link encodeExrFloat} or explicitly map to RGBA8 before encoding.
+ *
+ * @example
+ * const pixels = await texture.read();
+ * writeFile("saves/crop.png", encodePng(pixels, { x: 8, y: 4, width: 80, height: 60 })); // nova/fs
+ */
+export function encodePng(image: Rgba8Image | TextureReadback | Texture,
+                          crop?: { x: number; y: number; width: number; height: number }): Uint8Array {
+    const fail = (reason: string): never => { throw new NovaError("NV-IO-0001", "encodePng " + reason); };
+    if (!image || (image.format !== undefined && !rgba8Formats.some(format => format === image.format)) ||
+        !(image.data instanceof Uint8Array || image.data instanceof ArrayBuffer)) {
+        return fail(`requires RGBA8 bytes (rgba8unorm or rgba8srgb), got ${image?.format ?? "invalid data"}. Use TextureLoader.compress = false or map explicitly`);
+    }
+    const { data, width, height } = image;
+    const rowPitch = "rowPitch" in image && image.rowPitch !== undefined ? image.rowPitch : width * 4;
+    if (![width, height, rowPitch].every(n => Number.isInteger(n) && n > 0 && n <= 0x7fffffff) ||
+        rowPitch < width * 4 || (height - 1) * rowPitch + width * 4 > data.byteLength) {
+        return fail("needs valid dimensions, rowPitch in bytes and RGBA8 data through the final pixel");
+    }
+    const { x, y, width: w, height: h } = crop ?? { x: 0, y: 0, width, height };
+    if (![x, y, w, h].every(Number.isInteger) || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > width || y + h > height) {
+        return fail("crop must be an integer rectangle inside the image");
+    }
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    return new Uint8Array(native.imageEncodePng(bytes.subarray(y * rowPitch + x * 4), w, h, rowPitch));
 }

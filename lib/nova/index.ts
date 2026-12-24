@@ -31,4 +31,4 @@ import "./webshim";
 export type { ReferenceRadiance } from "./render/reference";
 export type { ReferenceCameraKey, ReferenceCameraMotion, ReferenceCameraExposure } from "./render/camera-motion";
 
-export { encodeExrFloat, type FloatRgbImage } from "./image";
+export { encodeExrFloat, encodePng, type FloatRgbImage, type Rgba8Image } from "./image";

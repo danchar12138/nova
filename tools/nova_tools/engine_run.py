@@ -31,10 +31,45 @@ def default_seed(args):
     return [] if any(a.startswith(("input=", "seed=")) for a in args) else ["seed=1"]
 
 
-def run_engine(project, args, root=REPO, config="dev", timeout=300):
+def _run_capture(command, log_path, timeout):
+    """Watch actual simulation, completed file and sheet progress. Unrelated log traffic cannot reset the timer."""
+    with log_path.open('wb') as sink, log_path.open('rb') as events, subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=sink, encoding='utf-8', errors='replace') as proc:
+        last = time.monotonic()
+        frames = {}
+        try:
+            while True:
+                try:
+                    stdout, _ = proc.communicate(timeout=min(10, timeout))
+                    return proc.returncode, last_json(stdout), log_path.read_text(encoding='utf-8', errors='replace')
+                except subprocess.TimeoutExpired:
+                    for line in events:
+                        for prefix in (b'[info] app: stats: frame ', b'[info] image: contact sheet: frame ',
+                                       b'[info] gpu: screenshot written: '):
+                            if line.startswith(prefix):
+                                value = line[len(prefix):].split(b' ', 1)[0] if b'frame ' in prefix else line.strip()
+                                if frames.get(prefix) != value:
+                                    last = time.monotonic()
+                                    frames[prefix] = value
+                                break
+                    if time.monotonic() - last >= timeout:
+                        proc.kill()
+                        proc.communicate()
+                        text = log_path.read_text(encoding='utf-8', errors='replace')
+                        return 124, None, f'timeout after {timeout}s without observed capture progress\n{text}'
+        except BaseException:
+            proc.kill()
+            proc.communicate()
+            raise
+
+
+def run_engine(project, args, root=REPO, config="dev", timeout=300, *, capture_log=None):
     """Runs `nova run` to completion. Returns (exit code, summary dict or None, stderr text)."""
+    command = [str(exe_path(root, config)), "run", str(project), *args]
+    if capture_log is not None and timeout is not None:
+        return _run_capture(command, capture_log, timeout)
     try:
-        proc = subprocess.run([str(exe_path(root, config)), "run", str(project), *args], capture_output=True,
+        proc = subprocess.run(command, capture_output=True,
                               encoding="utf-8", errors="replace", timeout=timeout)
         return proc.returncode, last_json(proc.stdout), proc.stderr
     except subprocess.TimeoutExpired as exc:

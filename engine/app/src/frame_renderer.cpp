@@ -83,7 +83,8 @@ Result<void> FrameRenderer::createTargets(uint32_t width, uint32_t height) {
     return {};
 }
 
-Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats, std::vector<std::filesystem::path>* shots) {
+Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
+                                   std::vector<std::filesystem::path>* shots, Image* deferredPng) {
     NOVA_ZONE("FrameRenderer::render");
     uint64_t cpuStart = nowNs();
     nvrhi::IDevice* nv = device_->nvrhi();
@@ -179,7 +180,8 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
 
     if (packet.screenshot) {
         device_->waitForFence(frameFence_[slot]);
-        if (auto r = readback(false, packet.screenshotBase, shots); !r) return r;
+        if (auto r = readback(false, packet.screenshotBase, shots, deferredPng); !r)
+            return r;
         if (desc_.hdr) {
             if (auto r = readback(true, packet.screenshotBase, shots); !r) return r;
         }
@@ -192,7 +194,7 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
 }
 
 Result<void> FrameRenderer::readback(bool half, const std::filesystem::path& base,
-                                     std::vector<std::filesystem::path>* shots) {
+                                     std::vector<std::filesystem::path>* shots, Image* deferredPng) {
     nvrhi::IStagingTexture* staging = half ? stagingHdr_.Get() : staging_.Get();
     size_t pitch = 0;
     void* mapped = device_->nvrhi()->mapStagingTexture(staging, nvrhi::TextureSlice().resolve(staging->getDesc()),
@@ -208,6 +210,15 @@ Result<void> FrameRenderer::readback(bool half, const std::filesystem::path& bas
     } else if (half) {
         path += ".exr";
         result = writeExrHalf(path, width_, height_, static_cast<const uint16_t*>(mapped), static_cast<uint32_t>(pitch));
+    } else if (deferredPng) {
+        const size_t row = width_ * 4ull;
+        deferredPng->width = width_;
+        deferredPng->height = height_;
+        deferredPng->rgba.resize(row * height_);
+        for (size_t y = 0; y < height_; ++y)
+            std::memcpy(deferredPng->rgba.data() + y * row, static_cast<const uint8_t*>(mapped) + y * pitch, row);
+        device_->nvrhi()->unmapStagingTexture(staging);
+        return {};
     } else {
         path += ".png";
         result = writePng(path, width_, height_, static_cast<const uint8_t*>(mapped), static_cast<uint32_t>(pitch));

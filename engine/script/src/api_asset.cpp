@@ -1,17 +1,17 @@
 // Native file-system and asset functions declared in api/asset_api.h. Every path is checked against the sandbox.
 
-#include "../api/asset_api.h"
-
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
 
+#include "../api/asset_api.h"
 #include "host_internal.h"
 #include "nova/asset/cook.h"
 #include "nova/asset/image.h"
 #include "nova/asset/texture_cook.h"
+#include "nova/core/image_io.h"
 #include "nova/core/log.h"
 #include "nova/core/pak.h"
 
@@ -196,6 +196,13 @@ Result<std::vector<std::string>> fsList(const std::string& path) {
     }
     if (ec) return makeError(err::IO_1, "cannot list " + p.string() + ": " + ec.message());
     return names;
+}
+
+Result<std::vector<uint8_t>> imageEncodePng(std::span<const uint8_t> rgba, uint32_t width, uint32_t height,
+                                            uint32_t rowPitch) {
+    if (!width || !height || width * 4ull > rowPitch || (height - 1ull) * rowPitch + width * 4ull > rgba.size())
+        return makeError(err::IO_1, "PNG needs RGBA8 data through the last pixel of the last row");
+    return encodePng(width, height, rgba.data(), rowPitch);
 }
 
 Result<ImageData> imageDecode(const std::string& path) {

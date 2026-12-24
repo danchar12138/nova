@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "nova/core/image_io.h"
 #include "nova/core/result.h"
 #include "nova/gpu/gpu.h"
 #include "nova/render/streamline.h"
@@ -58,7 +59,9 @@ public:
                                                           uint32_t height, const Desc& desc);
     ~FrameRenderer();
 
-    Result<void> render(const FramePacket& packet, FrameStats* stats, std::vector<std::filesystem::path>* shots);
+    // With deferredPng, the caller owns encoding and reporting the SDR readback.
+    Result<void> render(const FramePacket& packet, FrameStats* stats, std::vector<std::filesystem::path>* shots,
+                        Image* deferredPng = nullptr);
 
     /// Releases GPU resources before the device is audited.
     void release();
@@ -66,7 +69,8 @@ public:
 private:
     FrameRenderer() = default;
     Result<void> createTargets(uint32_t width, uint32_t height);
-    Result<void> readback(bool half, const std::filesystem::path& base, std::vector<std::filesystem::path>* shots);
+    Result<void> readback(bool half, const std::filesystem::path& base, std::vector<std::filesystem::path>* shots,
+                          Image* deferredPng = nullptr);
 
     rhi::Device* device_ = nullptr;
     rhi::SwapChain* swapChain_ = nullptr;

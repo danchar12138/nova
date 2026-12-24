@@ -49,6 +49,10 @@ it("shadow routing > forward draws preserve ray-only and untraced shadows on opa
                 renderer.rayTracedShadows = false; blocker.castShadow = true; blocker.rayOnly = true;
                 await sample("explicit maps ignore ray only", true);
                 blocker.rayOnly = false; await sample("explicit maps include ordinary", false);
+                // The receiver is 3 m away, but sunlight reaches it from outside the camera's culling volume.
+                blocker.position.set(6000, 0, 6000); await sample("distant caster", false);
+                blocker.position.set(6000, 3, 6000); await sample("distant caster off ray", true);
+                blocker.position.set(1, 0, 1);
                 receiver.material = new MeshPhysicalMaterial({ color: 0xffffff, roughness: 1, specularIntensity: 0, transparent: true, opacity: 1 });
                 renderer.rayTracedShadows = true; await sample("forward receiver full map", false);
                 const missing = new Mesh(new PlaneGeometry(0.2, 0.2), surface);

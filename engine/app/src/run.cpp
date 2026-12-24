@@ -11,6 +11,7 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -576,6 +577,8 @@ int runProject(const std::vector<std::string>& args) {
     struct CaptureStats {
         uint64_t count = 0, sdr = 0, hdrOnly = 0, rejected = 0;
         uint64_t firstSdr = 0, firstWithoutSdr = 0, firstShifted = 0, shiftedTo = 0;
+        size_t peakPending = 0;
+        uint64_t workerNs = 0, waitNs = 0;
     } captured;
     struct NativeSummary {
         uint64_t requested = 0, missing = 0, invalid = 0, unknown = 0, ok = 0, failed = 0;
@@ -592,7 +595,69 @@ int runProject(const std::vector<std::string>& args) {
     uint64_t rateStartNs = 0, rateLastNs = 0, rateFrames = 0, rateShown = 0;
     uint32_t presentFirst = 0, presentLast = 0;   // DXGI present statistics at the start and end of the measured interval
 
+    // The CLI batch owns one sheet. Its last ordered callback hands the complete grid to the game thread.
+    const bool batch = options.hasShots && options.headless && !options.ctlEnabled && !hdr && !options.autoshot &&
+                       options.shotsEvery == 1 && !options.shotsDir.empty();
+    ContactSheet batchSheet(batch ? captures.front()->count : 0);
+    Result<void> sheetStatus;
+    auto frameLabel = [](uint64_t frame) { return std::format("F{}", frame); };
     std::thread renderThread([&] {
+        // Only offline SDR batches defer encoding. Keep GPU mappings, callbacks and statistics on their owner threads.
+        struct ShotWrite {
+            ShotResult result;
+            uint64_t requested, simulated;
+            bool sdr, hdr, rejected;
+            std::future<Result<uint64_t>> write;
+        };
+        std::deque<ShotWrite> pending;
+        auto publish = [&](ShotWrite& shot) {
+            const auto start = nowNs();
+            uint64_t workerNs = 0, waitNs = 0;
+            if (shot.write.valid()) {
+                auto written = shot.write.get();
+                waitNs = nowNs() - start;
+                if (written) {
+                    workerNs = written.value();
+                    log::info("gpu", "screenshot written: {}", shot.result.files.front().string());
+                } else {
+                    shot.result.error = written.error().message;
+                    shot.result.files.clear();
+                    log::error(err::IO_1, "app", "{}", shot.result.error);
+                }
+            }
+            std::lock_guard lock(statsMutex);
+            captured.workerNs += workerNs;
+            captured.waitNs += waitNs;
+            captured.peakPending = std::max(captured.peakPending, pending.size());
+            if (shot.requested && !shot.result.files.empty()) {
+                ++captured.count;
+                if (shot.sdr) {
+                    ++captured.sdr;
+                    if (!captured.firstSdr)
+                        captured.firstSdr = shot.simulated;
+                } else {
+                    if (shot.hdr)
+                        ++captured.hdrOnly;
+                    if (!captured.firstWithoutSdr)
+                        captured.firstWithoutSdr = shot.simulated;
+                }
+                if (shot.rejected)
+                    ++captured.rejected;
+                if (shot.simulated != shot.requested && !captured.firstShifted) {
+                    captured.firstShifted = shot.requested;
+                    captured.shiftedTo = shot.simulated;
+                }
+            }
+            shots.insert(shots.end(), shot.result.files.begin(), shot.result.files.end());
+            completedShots.push_back(std::move(shot.result));
+        };
+        auto drainTo = [&](size_t keep) {
+            while (pending.size() > keep) {
+                publish(pending.front());
+                pending.pop_front();
+            }
+        };
+        const size_t workers = std::clamp<size_t>(std::thread::hardware_concurrency(), 1, 8);
         FramePacket packet;
         while (queue.pop(packet)) {
             FrameStats stats;
@@ -610,7 +675,14 @@ int runProject(const std::vector<std::string>& args) {
                                                          packet.frame, report.string()));
                 }
             }
-            auto r = renderer->render(packet, &stats, &frameShots);
+            const bool defer = batch && packet.requestedCaptureFrame;
+            if (packet.screenshot) {
+                const size_t bytes = std::max<size_t>(1, packet.width * 4ull * packet.height);
+                const size_t limit = std::clamp<size_t>((64ull << 20) / bytes, 1, workers);
+                drainTo(defer ? limit - 1 : 0);
+            }
+            Image image;
+            auto r = renderer->render(packet, &stats, &frameShots, defer ? &image : nullptr);
             upscaling->checkPresentedFrame();
             std::string shotError;
             if (!r) {
@@ -625,11 +697,37 @@ int runProject(const std::vector<std::string>& args) {
                 shotError = r.error().message;
                 log::error(err::IO_1, "app", "{}", shotError);
             }
-            std::lock_guard lock(statsMutex);
             if (packet.screenshot) {
-                completedShots.push_back({packet.shotTag, frameShots, shotError});
-                shots.insert(shots.end(), frameShots.begin(), frameShots.end());
+                ShotWrite shot{{packet.shotTag, std::move(frameShots), std::move(shotError)},
+                               packet.requestedCaptureFrame,
+                               packet.capturedSimFrame,
+                               stats.activity.sdrBlits != 0,
+                               stats.activity.hdrBlits != 0,
+                               stats.activity.rejectedBlits != 0,
+                               {}};
+                if (defer && r) {
+                    if (sheetStatus)
+                        sheetStatus = batchSheet.append(image, frameLabel(packet.requestedCaptureFrame));
+                    auto path = packet.screenshotBase;
+                    path += ".png";
+                    std::error_code ec;
+                    shot.result.files.push_back(std::filesystem::absolute(path, ec));
+                    shot.write =
+                        std::async(std::launch::async, [path, pixels = std::move(image)]() -> Result<uint64_t> {
+                            const auto start = nowNs();
+                            auto written =
+                                writePng(path, pixels.width, pixels.height, pixels.rgba.data(), pixels.width * 4);
+                            if (!written)
+                                return written.error();
+                            return nowNs() - start;
+                        });
+                    pending.push_back(std::move(shot));
+                } else {
+                    drainTo(0);
+                    publish(shot);
+                }
             }
+            std::lock_guard lock(statsMutex);
             if (packet.hold)
                 continue;
             ++framesRendered;
@@ -673,25 +771,6 @@ int runProject(const std::vector<std::string>& args) {
             }
             lastPacket = packet.frame;
             rejectedBlits += lastActivity.rejectedBlits;
-            if (packet.requestedCaptureFrame && stats.shotTag && !frameShots.empty()) {
-                ++captured.count;
-                if (lastActivity.sdrBlits) {
-                    ++captured.sdr;
-                    if (!captured.firstSdr)
-                        captured.firstSdr = packet.capturedSimFrame;
-                } else {
-                    if (lastActivity.hdrBlits)
-                        ++captured.hdrOnly;
-                    if (!captured.firstWithoutSdr)
-                        captured.firstWithoutSdr = packet.capturedSimFrame;
-                }
-                if (lastActivity.rejectedBlits)
-                    ++captured.rejected;
-                if (packet.capturedSimFrame != packet.requestedCaptureFrame && !captured.firstShifted) {
-                    captured.firstShifted = packet.requestedCaptureFrame;
-                    captured.shiftedTo = packet.capturedSimFrame;
-                }
-            }
             if (lastActivity.sdrBlits || lastActivity.hdrBlits) {
                 ++blitFrames;
                 const bool copied = hasSwapChain && (showsHdr ? lastActivity.hdrBlits : lastActivity.sdrBlits);
@@ -712,27 +791,33 @@ int runProject(const std::vector<std::string>& args) {
                 log::info("app", "first frame rendered {:.0f} ms after process start", firstFrameMs);
             }
             cpuAll.push_back(stats.cpuMs);
-            if (framesRendered > kWarmupFrames) cpuMs.push_back(stats.cpuMs);
+            if (framesRendered > kWarmupFrames)
+                cpuMs.push_back(stats.cpuMs);
             lastRenderCpuMs = stats.cpuMs;
             if (framesRendered > kWarmupFrames) {
                 const uint64_t now = nowNs();
-                if (lastFrameNs != 0) frameMs.push_back(static_cast<double>(now - lastFrameNs) / 1e6);
+                if (lastFrameNs != 0)
+                    frameMs.push_back(static_cast<double>(now - lastFrameNs) / 1e6);
                 lastFrameNs = now;
-                if (rateStartNs == 0) rateStartNs = now;
+                if (rateStartNs == 0)
+                    rateStartNs = now;
                 rateLastNs = now;
                 ++rateFrames;
                 rateShown += stats.framesShown;
                 if (stats.presentCount != 0) {
-                    if (rateFrames == 1) presentFirst = stats.presentCount;
+                    if (rateFrames == 1)
+                        presentFirst = stats.presentCount;
                     presentLast = stats.presentCount;
                 }
             }
             if (stats.gpuMs >= 0) {
                 gpuAll.push_back(stats.gpuMs);
-                if (framesRendered > kWarmupFrames) gpuMs.push_back(stats.gpuMs);
+                if (framesRendered > kWarmupFrames)
+                    gpuMs.push_back(stats.gpuMs);
                 lastGpuMs = stats.gpuMs;
             }
         }
+        drainTo(0);
     });
 
     uint64_t lastFrame = options.frames ? options.frames : options.autoshot;
@@ -800,6 +885,9 @@ int runProject(const std::vector<std::string>& args) {
                 };
                 j["output"]["capture"] = {{"scope", "shots-sdr-png-readbacks"},
                                           {"frames", captured.count},
+                                          {"peak_pending_png", captured.peakPending},
+                                          {"png_worker_sum_ms", static_cast<double>(captured.workerNs) / 1e6},
+                                          {"png_wait_ms", static_cast<double>(captured.waitNs) / 1e6},
                                           {"sdr_blit_frames", captured.sdr},
                                           {"hdr_only_frames", captured.hdrOnly},
                                           {"no_blit_frames", captured.count - captured.sdr - captured.hdrOnly},
@@ -1175,17 +1263,16 @@ int runProject(const std::vector<std::string>& args) {
         if (job.cells.size() != job.count)
             return fail(
                 std::format("{}: captured {} of {} requested frames", job.sheet.string(), job.cells.size(), job.count));
-        const uint32_t n = static_cast<uint32_t>(job.cells.size());
-        uint32_t columns = 1;
-        while (columns * columns < n) ++columns;
-        auto written = writeContactSheet(job.sheet, job.cells, columns, std::clamp(1920u / columns, 96u, 480u));
+        if (batch && !sheetStatus)
+            return fail(sheetStatus.error().message);
+        auto written = batch ? batchSheet.write(job.sheet) : writeContactSheet(job.sheet, job.cells);
         if (!written) {
             log::error(*written.error().code, "app", "contact sheet failed: {}", written.error().message);
             fail(job.sheet.string() + ": " + written.error().message);
             return;
         }
         job.written = true;
-        log::info("app", "contact sheet written: {} ({} frames)", job.sheet.string(), n);
+        log::info("app", "contact sheet written: {} ({} frames)", job.sheet.string(), job.cells.size());
         if (job.req) {
             nlohmann::json cells = nlohmann::json::array();
             for (const auto& c : job.cells) cells.push_back({{"label", c.label}, {"path", c.png.string()}});
@@ -1394,7 +1481,7 @@ int runProject(const std::vector<std::string>& args) {
                     continue;
                 }
                 ++job->next;
-                const auto label = std::format("F{}", frameNo);
+                const auto label = frameLabel(frameNo);
                 if (!job->req) {
                     packet.requestedCaptureFrame = frameNo;
                     packet.capturedSimFrame = simFrame;

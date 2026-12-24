@@ -67,15 +67,15 @@ export class DirectionalLight extends Light {
     target = new Object3D();
     /** Angular diameter of the light source in radians (sun: 0.0093); drives shadow softness. */
     angularSize = 0.0093;
-    /** Shadow settings, used when `castShadow` is true: cascaded shadow maps for the camera view. */
+    /** Camera cascades when `castShadow` is true. Use {@link fitShadowCascades} for custom depth passes and splits. */
     shadow = {
-        /** Resolution of each cascade in texels (x = y is used). */
+        /** Square resolution of each cascade in texels, x = y >= 2. */
         mapSize: new Vector2(2048, 2048),
         /** Receiver offset along the normal, in shadow texels. */
         normalBias: 1.5,
         /** Depth offset, in shadow texels. */
         bias: 1,
-        /** Distance from the camera the shadows reach, meters. */
+        /** Far receiver depth in meters, capped by camera.far and required to exceed camera.near. */
         distance: 150,
         /** Penumbra scale: 1 = physical (PCSS, blocker distance times the light's angular size), 0 = fixed 12 tap filter. */
         softness: 1,
