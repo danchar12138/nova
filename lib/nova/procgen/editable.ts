@@ -3,7 +3,7 @@
 import { native } from "nova-native";
 import { controlFaces } from "../scene/control-faces";
 import { Vector3 } from "../math/vector";
-import { BufferAttribute, BufferGeometry } from "../scene/geometry";
+import { BufferAttribute, BufferGeometry, type TypedArray } from "../scene/geometry";
 import { invalid, offsetLoop, outlineLoops, triangulateFace } from "./polygon";
 import type { XY } from "./polygon";
 
@@ -18,10 +18,89 @@ interface Face {
     texcoords?: XY[];
     cornerNormals?: Vector3[];
     tangents?: number[];
+    data?: number[][]; // immutable raw values per face corner, shared by walls and copied caps
     materialId: number;
     triangles: number[];
     sourceMesh: number;
     sourceFace: number;
+}
+
+/** Project rules for custom attributes (自定义通道) on {@link EditableMesh.boolean} and {@link EditableMesh.fillBoundary}.
+ * Return one raw tuple of the original width and storage range. Values are detached, position is in local metres.
+ * Cuts supply three triangle corners and barycentric weights, or two empty lists for a missing operand channel.
+ * Caps supply the two adjacent boundary samples and no weights. Return null to keep the standard interpolation
+ * on existing samples, e.g. only supply a missing color on a cutting tool. */
+export type MeshAttributeRules = Record<string, (sample: {
+    values: readonly (readonly number[])[];
+    weights: readonly number[];
+    position: Vector3;
+    sourceMesh?: number;
+    sourceFaceId?: number;
+}) => readonly number[] | null>;
+
+type Layout = Map<string,{offset:number; attr:BufferAttribute}>;
+function storage(attr: BufferAttribute, count: number) {
+    const ArrayType = attr.array.constructor as new (size:number) => TypedArray;
+    return new BufferAttribute(new ArrayType(count*attr.itemSize),attr.itemSize,attr.normalized);
+}
+
+function layout(inputs: Layout[], rules?: MeshAttributeRules): Layout {
+    const result: Layout = new Map();
+    let offset = 0;
+    for (const input of inputs) for (const [name,{attr}] of input) {
+        const other = result.get(name)?.attr;
+        if (other) {
+            if (other.itemSize !== attr.itemSize || other.normalized !== attr.normalized || other.array.constructor !== attr.array.constructor)
+                invalid(null, `incompatible ${name} layout on Boolean operands`);
+        } else {
+            result.set(name,{offset,attr:storage(attr,1)});
+            offset += attr.itemSize;
+        }
+    }
+    for (const [name,rule] of Object.entries(rules ?? {})) {
+        if (!result.has(name) || typeof rule !== "function") invalid(null, `expected a rule for a custom attribute, got ${name}`);
+    }
+    return result;
+}
+
+// Caps have no interpolation domain. At a cut only corners contributing to the point matter for discrete labels.
+function sampleData(output: Layout, input: Layout, rules: MeshAttributeRules | undefined, position: Vector3,
+                    samples: number[][], weights: number[], id: number, operand?: number) {
+    const data: number[] = [];
+    for (const [name,{attr}] of output) {
+        const field = input.get(name), n = attr.itemSize;
+        const rule = rules && Object.hasOwn(rules,name) ? rules[name] : undefined;
+        let values: readonly number[] | null = null;
+        if (rule) {
+            values = rule({position:position.clone(),sourceFaceId:operand === undefined ? undefined : id,sourceMesh:operand,
+                values:field ? samples.map(s=>s.slice(field.offset,field.offset+n)) : [], weights:field ? [...weights] : []});
+            if (values !== null && values?.length !== n) invalid(id, `interpolate.${name} must return ${n} raw components`);
+        }
+        if (!values && !field) invalid(id, `operand ${operand} lacks ${name}, supply interpolate.${name}`);
+        const floating = attr.array instanceof Float32Array;
+        for (let j = 0; j < n; j++) {
+            let value = 0;
+            if (values) value = values[j];
+            else {
+                const k = field!.offset+j;
+                if (weights.length && (floating || attr.normalized)) {
+                    for (let i = 0; i < samples.length; i++) value += weights[i]*samples[i][k];
+                    if (!floating) value = Math.round(value);
+                } else {
+                    let found = false;
+                    for (let i = 0; i < samples.length; i++) if (!weights.length || weights[i] !== 0) {
+                        if (found && value !== samples[i][k]) invalid(id, `ambiguous ${name}, supply interpolate.${name}`);
+                        value = samples[i][k]; found = true;
+                    }
+                }
+            }
+            attr.array[j] = value;
+            if (!Number.isFinite(value) || !Number.isFinite(attr.array[j]) || (!floating && attr.array[j] !== value))
+                invalid(id, `invalid ${name} component ${j} for ${attr.array.constructor.name}`);
+            data.push(attr.array[j]);
+        }
+    }
+    return data;
 }
 
 function positive(value: number, face: number | null, name: string): void {
@@ -121,26 +200,26 @@ function adjacency(faces: Face[], vertexCount: number) {
 
 // Imported attributes live on triangle corners. Interpolate in the source plane, never
 // across a UV seam. Procedural polygon faces have an affine metric projection instead.
-function transfer(face: Face, corners: Vector3[], source: Face, origin: Vector3): void {
+function transfer(face: Face, corners: Vector3[], source: Face, origin: Vector3, triangle: number,
+                  output: Layout, input: Layout, rules?: MeshAttributeRules): void {
     face.materialId = source.materialId;
     const sign = face.normal.dot(source.normal) < 0 ? -1 : 1;
     if (source.cornerNormals) face.cornerNormals = [];
+    if (output.size) face.data = [];
     face.texcoords = corners.map(point => {
         const delta = point.clone().sub(origin), x = delta.dot(source.u), y = delta.dot(source.v);
-        if (!source.texcoords && !source.cornerNormals) return [x,y];
-        // A polygon may have a non-affine UV layout, holes or per-corner shading. Use the original
-        // triangle containing this point, choosing the closest barycentric fit at rounded cut edges.
-        let best = -Infinity, ia = 0, ib = 0, ic = 0, u = 0, v = 0, w = 0;
-        for (let k = 0; k < source.triangles.length; k+=3) {
-            const a = source.triangles[k], b = source.triangles[k+1], c = source.triangles[k+2];
-            const [ax,ay] = source.uv[a], [bx,by] = source.uv[b], [cx,cy] = source.uv[c];
-            const d = (bx-ax)*(cy-ay) - (by-ay)*(cx-ax);
-            const t = ((x-ax)*(cy-ay) - (y-ay)*(cx-ax))/d, r = ((bx-ax)*(y-ay) - (by-ay)*(x-ax))/d;
-            const score = Math.min(1-t-r,t,r);
-            if (score > best) { best = score; ia = a; ib = b; ic = c; u = 1-t-r; v = t; w = r; }
-            if (best >= 0) break;
+        if (!source.texcoords && !source.cornerNormals && !source.data) {
+            if (face.data) face.data.push(sampleData(output,input,rules,point,[],[],face.sourceFace,face.sourceMesh));
+            return [x,y];
         }
-        if (!Number.isFinite(best)) invalid(face.sourceFace,"undefined source triangle");
+        const ia = source.triangles[triangle], ib = source.triangles[triangle+1], ic = source.triangles[triangle+2];
+        const [ax,ay] = source.uv[ia], [bx,by] = source.uv[ib], [cx,cy] = source.uv[ic];
+        const d = (bx-ax)*(cy-ay) - (by-ay)*(cx-ax);
+        const v = ((x-ax)*(cy-ay) - (y-ay)*(cx-ax))/d, w = ((bx-ax)*(y-ay) - (by-ay)*(x-ax))/d;
+        const u = 1-v-w;
+        if (!Number.isFinite(u)) invalid(face.sourceFace,"undefined source triangle");
+        if (face.data) face.data.push(sampleData(output,input,rules,point,
+            source.data ? [source.data[ia],source.data[ib],source.data[ic]] : [], [u,v,w], face.sourceFace,face.sourceMesh));
         if (source.cornerNormals) {
             const a = source.cornerNormals[ia], b = source.cornerNormals[ib], c = source.cornerNormals[ic];
             const normal = a.clone().multiplyScalar(u).addScaledVector(b,v).addScaledVector(c,w);
@@ -153,10 +232,11 @@ function transfer(face: Face, corners: Vector3[], source: Face, origin: Vector3)
     });
 }
 
-function wall(vertices: Vector3[], a: number, b: number, c: number, d: number, id: number, parent?: Face): Face {
+function wall(vertices: Vector3[], a: number, b: number, c: number, d: number, id: number, parent?: Face, i = 0, j = 0): Face {
     const normal = vertices[b].clone().sub(vertices[a]).cross(vertices[d].clone().sub(vertices[a])).normalize();
     const face = makeFace(vertices, [[a, b, c, d]], normal, id);
     if (parent) inherit(face, parent);
+    if (parent?.data) face.data = [parent.data[i],parent.data[j],parent.data[j],parent.data[i]];
     return face;
 }
 
@@ -168,11 +248,13 @@ function inherit(face: Face, parent: Face): void {
 
 function walls(vertices: Vector3[], bottom: number[][], top: number[][], firstId: number, parent?: Face): Face[] {
     const sides: Face[] = [];
+    let offset = 0;
     for (const [l, ring] of bottom.entries()) {
         for (const [i, a] of ring.entries()) {
             const j = (i + 1) % ring.length, b = ring[j], c = top[l][j], d = top[l][i];
-            sides.push(wall(vertices, a,b,c,d, firstId + sides.length, parent));
+            sides.push(wall(vertices, a,b,c,d, firstId + sides.length, parent, offset+i, offset+j));
         }
+        offset += ring.length;
     }
     return sides;
 }
@@ -250,7 +332,7 @@ function checkClearance(vertices: Vector3[], faces: Face[], id: number, height: 
  * world.dispose();
  */
 export class EditableMesh {
-    private constructor(private vertices: Vector3[], private faces: Face[], private withTangents = false) {}
+    private constructor(private vertices: Vector3[], private faces: Face[], private withTangents = false, private channels: Layout = new Map()) {}
     private neighbours?: ReturnType<typeof adjacency>;
 
     private topology() {
@@ -265,21 +347,39 @@ export class EditableMesh {
      * sweep, tube, loft, lathe and extrude. IDs are compacted. UVs, normals, material and source IDs are copied.
      * Imported tangents are copied. New or reshaped faces and Boolean cuts rebuild tangents from UVs.
      * Set allowBoundary for open sheets (开放曲面). Inspect {@link EditableMesh.boundaryLoops} or close a planar
-     * opening with {@link EditableMesh.fillBoundary}. Rejects unsupported channels and non-manifold connectivity.
+     * opening with {@link EditableMesh.fillBoundary}. Rejects non-manifold connectivity.
+     * Copies vertex colors (顶点颜色), uv1 and custom attributes per corner, including normalized integers. Extrusion and inset
+     * copy the selected edge samples to both sides of each new wall. See {@link MeshAttributeRules} for cuts and caps.
      * Supply consistent outward winding and check self-intersection. See {@link subdivideGeometry} for linear refinement.
      * Use {@link EditableMesh.coplanarFaces} and {@link EditableMesh.extrudeRegion} for a triangulated cap.
      * @example const solid = EditableMesh.fromGeometry(tube([[0,0,0],[0,0,1]], 0.2));
      */
     static fromGeometry(geometry: BufferGeometry, options: {allowBoundary?: boolean; polygons?: boolean} = {}): EditableMesh {
         const widths = new Map(Object.entries({position:3, normal:3, tangent:4, uv:2, vertexId:1, faceId:1, materialId:1, sourceMesh:1, sourceFaceId:1}));
+        const extra: Layout = new Map();
         for (const [key, attribute] of Object.entries(geometry.attributes)) {
-            if (!widths.has(key)) invalid(null, `unsupported attribute ${key}, remove explicitly before import`);
+            if (!widths.has(key)) {
+                if (attribute.count !== geometry.vertexCount || !Number.isInteger(attribute.itemSize) || attribute.itemSize < 1 ||
+                    (attribute.array instanceof Float32Array && !attribute.array.every(Number.isFinite))) invalid(null, `invalid ${key} layout or values`);
+                extra.set(key,{offset:0,attr:attribute});
+                continue;
+            }
             if (attribute.count !== geometry.vertexCount || widths.get(key) !== attribute.itemSize || attribute.normalized)
                 invalid(null, `invalid ${key} layout, expected ${widths.get(key)} raw components per vertex`);
         }
         const {position, vertexId, normal, tangent, uv} = geometry.attributes, index = geometry.index;
         if (tangent && (!normal || !uv)) invalid(null,"editable tangents require normals and UVs");
         if (!position || geometry.indexCount % 3 || (index && (index.itemSize !== 1 || index.normalized))) invalid(null, "expected XYZ triangle geometry");
+        const channels = layout([extra]);
+        const samples = new Map<number,number[]>();
+        function readData(i: number) {
+            const cached = samples.get(i);
+            if (cached) return cached;
+            const data: number[] = [];
+            for (const {attr} of extra.values()) for (let j = 0; j < attr.itemSize; j++) data.push(attr.array[i*attr.itemSize+j]);
+            samples.set(i,data);
+            return data;
+        }
         const vertices: Vector3[] = [], faces: Face[] = [], ids = new Map<number, number>();
         const shared = (i: number) => {
             if (!Number.isInteger(i) || i < 0 || i >= position.count) invalid(null, `invalid render index ${i}`);
@@ -317,6 +417,7 @@ export class EditableMesh {
                 if (corners.some(k => attr.getX(k) !== value)) invalid(id, `inconsistent ${key} within face`);
                 return value;
             };
+            if (channels.size) face.data = corners.map(readData);
             face.imported = true;
             face.materialId = scalar("materialId", 0);
             face.sourceMesh = scalar("sourceMesh", 0);
@@ -342,7 +443,7 @@ export class EditableMesh {
             });
             faces.push(face);
         }
-        const solid = new EditableMesh(vertices, faces, !!tangent);
+        const solid = new EditableMesh(vertices, faces, !!tangent, channels);
         const [loop] = solid.topology().loops;
         if (loop && !options.allowBoundary) invalid(null, `open edge ${loop[0]}-${loop[1]}, supply vertexId for split seams or set allowBoundary for a sheet`);
         return solid;
@@ -365,11 +466,18 @@ export class EditableMesh {
      * Supported operations are `union`, `subtract` (this minus other) and `intersect`. Every resulting face records its
      * source mesh and source face in `toGeometry()` attributes, with the material slot and corner UVs inherited from that operand.
      * Triangle normals interpolate within the source face and reverse on cut surfaces.
+     * Retains source triangle boundaries for per-corner attributes, which may add triangles. Extra float and
+     * normalized channels interpolate barycentrically. Normalized integers round to storage on each cut.
+     * Varying integer labels and missing operand channels require an explicit interpolate rule where used.
+     * Same-name layouts must match. See {@link MeshAttributeRules}.
      * An empty result (faceCount === 0) can participate on either side of another Boolean.
      * Positions stay double precision during solving. A triangle lost or flipped when converted to
-     * float32 for rendering and collision throws NV-GEOMETRY-0001 instead of silently disappearing. */
-    boolean(other: EditableMesh, operation: "union" | "subtract" | "intersect"): EditableMesh {
+     * float32 for rendering and collision throws NV-GEOMETRY-0001 instead of silently disappearing.
+     * @example const cut = solid.boolean(tool, "subtract", {interpolate:{color:({values})=>values.length ? null : [1,1,1]}});
+     */
+    boolean(other: EditableMesh, operation: "union" | "subtract" | "intersect", options: {interpolate?: MeshAttributeRules} = {}): EditableMesh {
         if (!this.isClosed || !other.isClosed) invalid(null, "Boolean operands must be closed, inspect boundaryLoops() before cutting");
+        const channels = layout([this.channels,other.channels],options.interpolate);
         const first = this.triangleData("solver"), second = other.triangleData("solver");
         const result = native.geometryBoolean(first.vertices, first.indices, first.faceIds,
             second.vertices, second.indices, second.faceIds, operation);
@@ -382,12 +490,13 @@ export class EditableMesh {
             const normal = b.clone().sub(a).cross(c.clone().sub(a)).normalize();
             const id = faces.length, face = makeFace(vertices, [ids], normal, id);
             face.sourceMesh = result.sourceMeshes![id];
-            face.sourceFace = result.sourceFaces![id];
+            const input = face.sourceMesh ? second : first, key = result.sourceFaces![id];
+            face.sourceFace = input.parents[key];
             const operand = face.sourceMesh ? other : this, source = operand.getFace(face.sourceFace);
-            transfer(face, [a,b,c], source, operand.vertices[source.rings[0][0]]);
+            transfer(face,[a,b,c],source,operand.vertices[source.rings[0][0]],input.starts[key],channels,operand.channels,options.interpolate);
             faces.push(face);
         }
-        return new EditableMesh(vertices, faces, this.withTangents || other.withTangents);
+        return new EditableMesh(vertices, faces, this.withTangents || other.withTangents,channels);
     }
 
     /** True when all directed edges have reverse partners. Does not test global intersections. */
@@ -399,9 +508,11 @@ export class EditableMesh {
     /** Fill a simple planar boundary (封孔, 补面) selected by any one of its vertex IDs. Supply one vertex
      * per inner loop for holes. Winding follows the existing adjacent faces. Returns the new face ID.
      * Plane tolerance is in metres, default float32 roundoff. UVs use the selected first edge as the U axis.
+     * Copies matching custom values from the two incident boundary edges. Resolve seams with interpolate
+     * using {@link MeshAttributeRules}. No changes are committed if any channel fails.
      * @example for (const loop of sheet.boundaryLoops()) sheet.fillBoundary(loop[0]);
      */
-    fillBoundary(vertex: number, options: {holes?: readonly number[]; materialId?: number; tolerance?: number} = {}): number {
+    fillBoundary(vertex: number, options: {holes?: readonly number[]; materialId?: number; tolerance?: number; interpolate?: MeshAttributeRules} = {}): number {
         const loops = this.topology().loops, id = this.faces.length, used = new Set<number[]>();
         const rings = [vertex,...(options.holes ?? [])].map(k => {
             const loop = loops.find(r => r.includes(k));
@@ -430,6 +541,17 @@ export class EditableMesh {
         }
         const face = makeFace(this.vertices,rings,normal,id);
         face.materialId = uint(options.materialId ?? 0,"materialId");
+        if (this.channels.size || options.interpolate) {
+            const channels = layout([this.channels],options.interpolate);
+            const offsets = new Map<Face,Map<number,number>>();
+            const sample = (a:number,b:number,k:number) => {
+                const f = this.faces[this.topology().neighbour(a,b)];
+                if (!offsets.has(f)) offsets.set(f,new Map(f.rings.flat().map((v,i)=>[v,i])));
+                return f.data![offsets.get(f)!.get(k)!];
+            };
+            face.data = rings.flatMap(r=>r.map((k,i)=>sampleData(channels,this.channels,options.interpolate,this.vertices[k],
+                [sample(r[(i+r.length-1)%r.length],k,k),sample(k,r[(i+1)%r.length],k)],[],id)));
+        }
         this.faces.push(face);
         this.neighbours = undefined;
         return id;
@@ -482,6 +604,7 @@ export class EditableMesh {
                 inherit(face,parent);
                 face.imported = parent.imported;
                 face.texcoords = indices.map(k=>(parent.texcoords ?? parent.uv)[k]);
+                if (parent.data) face.data = indices.map(k=>parent.data![k]);
                 if (parent.cornerNormals) face.cornerNormals = indices.map(k=>parent.cornerNormals![k]);
                 if (parent.tangents) face.tangents = indices.flatMap(k=>parent.tangents!.slice(k*4,k*4+4));
                 faces[target] = face;
@@ -546,17 +669,21 @@ export class EditableMesh {
         const first = ids.reduce((best,i) => span(this.getFace(i)) > span(this.getFace(best)) ? i : best);
         const seed = this.getFace(first);
         positive(distance, first, "distance");
-        const boundary = new Map<number, {b:number; parent:Face}>(), neighbour = this.topology().neighbour;
+        const boundary = new Map<number, {b:number; parent:Face; i:number; j:number}>(), neighbour = this.topology().neighbour;
         const moves = new Set<number>();
         for (const id of ids) {
             const f = this.getFace(id);
             if (!this.inPlane(seed, f, tolerance)) invalid(id, "region faces must be coplanar");
-            for (const ring of f.rings) for (const [i,a] of ring.entries()) {
-                moves.add(a);
-                const b = ring[(i+1) % ring.length];
-                if (selected.has(neighbour(a,b))) continue;
-                if (boundary.has(a)) invalid(id, `pinched region at vertex ${a}`);
-                boundary.set(a, {b, parent:f});
+            let offset = 0;
+            for (const ring of f.rings) {
+                for (const [i,a] of ring.entries()) {
+                    moves.add(a);
+                    const j = (i+1) % ring.length, b = ring[j];
+                    if (selected.has(neighbour(a,b))) continue;
+                    if (boundary.has(a)) invalid(id, `pinched region at vertex ${a}`);
+                    boundary.set(a, {b, parent:f, i:offset+i, j:offset+j});
+                }
+                offset += ring.length;
             }
         }
         if (!boundary.size) invalid(first, "region needs a boundary");
@@ -572,15 +699,16 @@ export class EditableMesh {
             const old = faces[id], rings = old.rings.map(r => r.map(k => moved.get(k)!));
             const cap = makeFace(vertices, rings, old.normal, id, old.triangles);
             inherit(cap, old);
+            cap.data = old.data;
             cap.imported = old.imported;
             cap.texcoords = old.texcoords;
             cap.cornerNormals = old.cornerNormals;
             cap.tangents = old.tangents;
             faces[id] = cap;
         }
-        for (const [a, {b,parent}] of boundary) {
+        for (const [a, {b,parent,i,j}] of boundary) {
             sides.push(faces.length);
-            faces.push(wall(vertices, a,b,moved.get(b)!,moved.get(a)!,faces.length,parent));
+            faces.push(wall(vertices, a,b,moved.get(b)!,moved.get(a)!,faces.length,parent,i,j));
         }
         this.neighbours = undefined;
         this.vertices = vertices;
@@ -625,6 +753,7 @@ export class EditableMesh {
         });
         const cap = makeFace(vertices, top, f.normal, id, width ? undefined : f.triangles);
         inherit(cap, f);
+        cap.data = f.data;
         cap.imported = f.imported;
         cap.texcoords = f.texcoords;
         cap.cornerNormals = f.cornerNormals;
@@ -674,6 +803,11 @@ export class EditableMesh {
         const positions = channel("position",3), normals = channel("normal",3), uv = channel("uv",2);
         const materials = channel("materialId"), faceIds = channel("faceId"), vertexIds = channel("vertexId");
         const sourceMeshes = channel("sourceMesh"), sourceFaces = channel("sourceFaceId");
+        const attributes = Array.from(this.channels,([name,{offset,attr}])=>{
+            const dst = storage(attr,size);
+            g.setAttribute(name,dst);
+            return {dst,offset};
+        });
         const indices = size > 65536 ? new Uint32Array(elements) : new Uint16Array(elements);
         const groups = new Uint32Array(count);
         let cursor = 0, index = 0;
@@ -681,6 +815,9 @@ export class EditableMesh {
             const id = ids ? ids[i] : i, f = this.faces[id], base = cursor;
             for (const ring of f.rings) for (const k of ring) {
                 const corner = cursor - base, t = (f.texcoords ?? f.uv)[corner];
+                if (f.data) for (const {dst,offset} of attributes) {
+                    for (let j = 0; j < dst.itemSize; j++) dst.array[cursor*dst.itemSize+j] = f.data[corner][offset+j];
+                }
                 materials[cursor] = f.materialId;
                 faceIds[cursor] = id;
                 vertexIds[cursor] = k;
@@ -717,12 +854,22 @@ export class EditableMesh {
 
     private triangleData(target: "solver" | "snapshot") {
         const vertices: number[] = [], indices: number[] = [], faceIds: number[] = [];
+        const parents: number[] = [], starts: number[] = [];
         for (const p of this.vertices) (target === "solver" ? p : rounded(p)).toArray(vertices, vertices.length);
         for (const [id, f] of this.faces.entries()) {
             const ids = f.rings.flat();
             for (const i of f.triangles) indices.push(ids[i]);
-            if (target === "solver") for (let i = 0; i < f.triangles.length; i += 3) faceIds.push(id);
+            if (target !== "solver") continue;
+            // A shared solver face permits retriangulation across its diagonals. Preserve piecewise attribute
+            // domains while mapping every solver triangle back to the same public polygon ID.
+            for (let i = 0; i < f.triangles.length; i += 3) {
+                if (!i || f.texcoords || f.cornerNormals || f.data) {
+                    parents.push(id);
+                    starts.push(i);
+                }
+                faceIds.push(parents.length-1);
+            }
         }
-        return { vertices, indices, faceIds };
+        return { vertices, indices, faceIds, parents, starts };
     }
 }

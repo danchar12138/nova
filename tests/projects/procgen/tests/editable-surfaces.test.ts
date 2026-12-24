@@ -179,7 +179,7 @@ describe("editable surfaces", () => {
         const g = sweep(square,path), solid = EditableMesh.fromGeometry(g);
         g.attributes.vertexId.array[1] = g.attributes.vertexId.array[0];
         expect(() => EditableMesh.fromGeometry(g)).toThrow("conflicting positions");
-        g.setAttribute("custom",new BufferAttribute(new Uint8Array(g.vertexCount),1));
+        g.setAttribute("custom",new BufferAttribute(new Uint8Array(g.vertexCount-1),1));
         expect(() => EditableMesh.fromGeometry(g)).toThrow("custom");
         const before = solid.toStaticMesh();
         expect(() => solid.setMaterial([0,-1],4)).toThrow("unknown face");
