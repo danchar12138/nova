@@ -13,8 +13,6 @@
     "paths": {
       "nova": ["./nova/index.ts"],
       "nova/*": ["./nova/*"],
-      "three": ["./nova/index.ts"],
-      "three/addons/controls/OrbitControls.js": ["./nova/controls.ts"],
       "nova-native": ["../types/nova-native.d.ts"]
     }
   }

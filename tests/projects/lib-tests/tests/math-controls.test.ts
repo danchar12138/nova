@@ -1,10 +1,7 @@
-import * as THREE from "three";
-import { Clock, HemisphereLight, MathUtils, MeshLambertMaterial, MeshPhongMaterial, OrbitControls, PerspectiveCamera, Renderer, Vector2, Vector3 } from "nova";
+import { Clock, HemisphereLight, MathUtils, MeshLambertMaterial, MeshPhongMaterial, OrbitControls, PerspectiveCamera, Vector2 } from "nova";
 import { expect, it } from "nova/test";
 
-it("import compatibility > resolves aliases and preserves numerical contracts", () => {
-    expect(THREE.WebGLRenderer === Renderer).toBe(true);
-    expect(THREE.Vector3 === Vector3).toBe(true);
+it("math and controls > preserve numerical contracts", () => {
     expect(new Vector2(3, 4).length()).toBe(5);
     expect(MathUtils.clamp(7, 0, 2)).toBe(2);
     const clock = new Clock(false);
@@ -24,5 +21,4 @@ it("import compatibility > resolves aliases and preserves numerical contracts", 
     controls.update();
     expect(camera.position.x).toBeCloseTo(-2, 6);
     expect(camera.position.z).toBeCloseTo(0, 6);
-    controls.dispose();
 });

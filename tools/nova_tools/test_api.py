@@ -81,11 +81,12 @@ class ApiLookupTests(unittest.TestCase):
         self.assertIn("export type Point =", point["signature"])
         self.assertNotIn(": any", point["signature"])
 
-    def test_aliases_are_derived_from_the_actual_tsconfig(self):
+    def test_controls_show_the_actual_input_contract(self):
         result = lookup("OrbitControls.constructor")
         self.assertEqual(result["scope"], "nova-root-exports")
-        self.assertEqual(result["import_aliases"]["three"], ["lib/nova/index.ts"])
-        self.assertIn("ignored", result["matches"][0]["doc"])
+        self.assertNotIn("import_aliases", result)
+        self.assertIn("input", result["matches"][0]["doc"])
+        self.assertNotIn("domElement", result["matches"][0]["signature"])
 
     def test_missing_query_reports_usage(self):
         output = io.StringIO()

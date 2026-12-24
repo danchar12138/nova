@@ -12,6 +12,37 @@ from .engine_run import run_engine
                      and (REPO / 'third_party/_downloads/esbuild/package/esbuild.exe').is_file(),
                      'build Nova and fetch esbuild first')
 class FrameOutputTests(unittest.TestCase):
+    def test_project_dependency_is_not_redirected_to_an_engine_subset(self):
+        from .cmd_check import node_exe, run_tsc
+        from .cmd_package import bundle
+        import subprocess
+        with TemporaryDirectory(prefix='nova-import-') as directory:
+            project = Path(directory).resolve()
+            (project / 'src').mkdir()
+            (project / 'nova.json').write_text('{"name":"module","entry":"src/main.ts"}', encoding='utf-8')
+            config = project / 'tsconfig.json'
+            config.write_text(json.dumps({'extends': (REPO / 'lib/tsconfig.base.json').as_posix(),
+                                          'include': ['src']}), encoding='utf-8')
+            # A local fixture, not the third-party library. The runtime must preserve both root and subpath imports.
+            package = project / 'node_modules/three'
+            addon = package / 'addons/controls'
+            addon.mkdir(parents=True)
+            (package / 'package.json').write_text('{"name":"three","main":"index.js"}', encoding='utf-8')
+            for module, key in [(package / 'index', 'root'), (addon / 'OrbitControls', 'subpath')]:
+                module.with_suffix('.js').write_text(f'export const {key} = "project-{key}";', encoding='utf-8')
+                module.with_suffix('.d.ts').write_text(f'export declare const {key}: string;', encoding='utf-8')
+            (project / 'src/main.ts').write_text(
+                'import {root} from "three"; import {subpath} from "three/addons/controls/OrbitControls.js";'
+                'if (root !== "project-root" || subpath !== "project-subpath") throw Error("dependency replaced");',
+                encoding='utf-8')
+            self.assertEqual(run_tsc(config, project, inspect=True, entry='src/main.ts'), [])
+            rc, result, err = run_engine(project, ['headless=1', 'hot=0', 'ctl=0', 'res=64x64', 'frames=1'])
+            self.assertEqual(rc, 0, err[-900:])
+            self.assertEqual(result['script']['loads'], 1)
+            packed = project / 'bundle.mjs'
+            bundle(project, 'src/main.ts', packed)
+            subprocess.run([str(node_exe()), str(packed)], cwd=project, check=True, timeout=15)
+
     def capture(self, source, frames=1):
         with TemporaryDirectory(prefix='nova-frame-') as directory:
             project = Path(directory)

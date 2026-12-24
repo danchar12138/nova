@@ -201,10 +201,5 @@ if (folded.length) {
         summary: row.doc.split(/\r?\n|(?<=[.!?])\s/)[0]
     }));
 }
-const importAliases = Object.fromEntries(Object.entries(parsed.options.paths || {})
-    .filter(([name]) => name === "three" || name.startsWith("three/"))
-    .map(([name, targets]) => [name, targets.map(target =>
-        path.relative(rootPath, path.resolve(path.dirname(configPath), target)).replace(/\\/g, "/"))]));
 process.stdout.write(JSON.stringify({ query: queryText, mode, matches,
-    scope: "nova-root-exports", typescript_version: ts.version, import_aliases: importAliases,
-    import_alias_note: "Aliases select local Nova implementations. External-library compatibility is not implied." }));
+    scope: "nova-root-exports", typescript_version: ts.version }));

@@ -102,7 +102,7 @@ it("exact graphics > keeps reference at native resolution even with an explicit 
         expect(r.renderWidth).toBe(32);
         r.mode = "raster";
         expect(r.frameBudget).toBe(1);
-        r.renderScale = 0.5;
+        expect(r.renderScale).toBe(0.5);
         expect(r.renderWidth).toBe(16);
     } finally { r.dispose(); }
 });
@@ -156,4 +156,36 @@ it("exact graphics > has no authored night light, exposure schedule or wind by d
     expect(wind.sample(12, 3, 4)).toEqual([0, 0]);
     expect([NoToneMapping, LinearToneMapping, ACESFilmicToneMapping, AgXToneMapping, NeutralToneMapping, ACES2ToneMapping]).toEqual([0, 1, 4, 6, 7, 8]);
     air.dispose();
+});
+
+it("exact graphics > validates before resizing and preserves project scale across output changes", async () => {
+    const extra = { width: 32, height: 32, unknownOption: true };
+    expect(codeOf(() => new Renderer(extra).dispose())).toBe("NV-RENDER-0001");
+    expect(codeOf(() => new Renderer({ width: 3.5 }).dispose())).toBe("NV-RENDER-0001");
+    const r = new Renderer({ width: 32, height: 32, upscaler: "off", present: false });
+    const scene = new Scene(), camera = new PerspectiveCamera(45, 1, 0.01, 10);
+    scene.background = new Color(0xff0000);
+    try {
+        r.renderScale = 0.5;
+        const output = r.outputTexture;
+        for (const n of [0, -1, 0.5, 16385, NaN, Infinity]) {
+            expect(codeOf(() => r.resize(n, 64))).toBe("NV-RENDER-0001");
+            expect(codeOf(() => r.resize(64, n))).toBe("NV-RENDER-0001");
+        }
+        expect(output.disposed).toBe(false);
+        expect(r.outputTexture).toBe(output);
+        expect(r.width).toBe(32);
+        r.resize(80, 48);
+        r.render(scene, camera);
+        const shot = await r.outputTexture.read();
+        expect(shot.width).toBe(80);
+        expect(shot.height).toBe(48);
+        expect(new Uint8Array(shot.data)[47 * shot.rowPitch + 79 * 4]!).toBeGreaterThan(0);
+        expect(r.renderWidth).toBe(40);
+        expect(r.renderHeight).toBe(24);
+        expect(r.graphicsSnapshot()!.requestedScale).toBe(0.5);
+        r.quality = r.quality;
+        expect(r.renderWidth).toBe(80);
+        expect(r.renderHeight).toBe(48);
+    } finally { r.dispose(); }
 });

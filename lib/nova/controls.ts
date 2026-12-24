@@ -1,11 +1,11 @@
-// OrbitControls (Three.js API subset): orbit, pan and dolly a camera around a target with the mouse.
+// OrbitControls: orbit, pan and dolly a camera around a target with the mouse.
 //   left drag = rotate, right drag (or Shift + left drag) = pan, wheel = zoom. Call `controls.update()` once per frame.
 import { display } from "./app";
 import { Spherical, Vector3 } from "./math";
 import type { Camera } from "./scene/camera";
 import { input } from "./input";
 
-/** Orbit, pan and dolly a camera around `target` with the mouse (Three.js `OrbitControls`; angles in radians, distances in meters). Call `update()` once per frame. */
+/** Orbit, pan and dolly a camera around `target` with the mouse (angles in radians, distances in meters). Call `update()` once per frame. */
 export class OrbitControls {
     enabled = true;
     target = new Vector3();
@@ -31,8 +31,8 @@ export class OrbitControls {
     private readonly panOffset = new Vector3();
     private scale = 1;
 
-    /** `domElement` is accepted for Three.js compatibility and ignored: input comes from nova's `input`. */
-    constructor(public object: Camera, public domElement?: unknown) {
+    /** Reads Nova input on update when enabled. Disable input to supply rotate, pan and dolly yourself. */
+    constructor(public object: Camera) {
         this.update();
     }
 
@@ -78,7 +78,6 @@ export class OrbitControls {
         this.panOffset.y += m[1] * right + m[5] * up;
         this.panOffset.z += m[2] * right + m[6] * up;
     }
-    dispose(): void {}
 
     private readInput(): void {
         const m = input.mouse;

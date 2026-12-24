@@ -406,12 +406,6 @@ Result<void> bundleProject(Host::Impl& impl) {
         "--main-fields=module,main", "--sourcemap=linked", "--sources-content=false",
         "--outfile=" + impl.bundlePath.string(), "--external:nova-native",
         "--alias:nova=" + (cfg.libDir / "nova").string(),
-        // Three.js aliases resolve to the Nova API subset, not the upstream library.
-        "--alias:three=" + (cfg.libDir / "nova").string(),
-        "--alias:three/addons/controls/OrbitControls.js=" + (cfg.libDir / "nova" / "controls").string(),
-        "--alias:three/examples/jsm/controls/OrbitControls.js=" + (cfg.libDir / "nova" / "controls").string(),
-        "--alias:three/addons/loaders/GLTFLoader.js=" + (cfg.libDir / "nova" / "assets").string(),
-        "--alias:three/examples/jsm/loaders/GLTFLoader.js=" + (cfg.libDir / "nova" / "assets").string(),
         "--log-level=error", "--color=false", "--log-limit=0",
         "--tsconfig-raw={\"compilerOptions\":{\"useDefineForClassFields\":true}}"};
     if (cfg.watch)

@@ -1,6 +1,6 @@
 // nova/render: the built-in raster renderer.
 export {
-    Renderer, Renderer as WebGLRenderer, type RendererOptions, type RendererInfo, type ToneMapping, type RenderMode,
+    Renderer, type RendererOptions, type RendererInfo, type ToneMapping, type RenderMode,
     NoToneMapping, LinearToneMapping, ReinhardToneMapping, CineonToneMapping, ACESFilmicToneMapping, AgXToneMapping, NeutralToneMapping, ACES2ToneMapping,
 } from "./renderer";
 export { pqEncode, pqDecode, rec709ToRec2020, rec2020ToRec709, neutralCurve, hdrToneCurve, HDR_KNEE, type ToneMode, type Rgb } from "./hdr";

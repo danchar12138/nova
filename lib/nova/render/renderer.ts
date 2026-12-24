@@ -112,6 +112,14 @@ export type UpscalerQuality = "dlaa" | "quality" | "balanced" | "performance" | 
 /** Fraction of the output resolution each FSR quality preset renders at (FSR 3.1 ratios); DLSS reports its own through the driver. */
 const FSR_SCALE: Record<UpscalerQuality, number> = { dlaa: 1, quality: 1 / 1.5, balanced: 1 / 1.7, performance: 1 / 2, ultra: 1 / 3 };
 
+const rendererKeys = { width: true, height: true, quality: true, upscaler: true, present: true } satisfies Record<keyof RendererOptions, true>;
+
+function checkOutputSize(width: number, height: number): void {
+    if (![width, height].every(v => Number.isInteger(v) && v >= 1 && v <= 16384)) {
+        throw new NovaError("NV-RENDER-0001", `Renderer needs integer output dimensions in 1..16384 pixels, got ${width} x ${height}`);
+    }
+}
+
 /** Constructor options of {@link Renderer}. */
 export interface RendererOptions {
     /**
@@ -121,18 +129,14 @@ export interface RendererOptions {
     upscaler?: Upscaler;
     /** Quality preset when an upscaler runs. Default: `renderConfig.quality`. */
     quality?: UpscalerQuality;
-    /** Render size in pixels; defaults to the window size. */
+    /** Output size in pixels (integers in 1..16384); defaults to the window size. */
     width?: number;
     height?: number;
-    /** Accepted for Three.js compatibility and ignored: the renderer always anti-aliases (TAA) and has no canvas element. */
     /**
      * Show the finished image in the window (default true). Pass false to add your own passes after the renderer: render the scene, run a
      * RenderGraph that reads `outputTexture` (or `sceneColor`) and present its result yourself.
      */
     present?: boolean;
-    antialias?: boolean;
-    alpha?: boolean;
-    powerPreference?: string;
 }
 
 /**
@@ -196,13 +200,20 @@ interface MeshSlot {
 
 /** Draws a Scene as seen by a Camera into an image that is presented in the window. */
 export class Renderer {
-    /** Output (display) size in pixels. */
-    width: number;
-    height: number;
-    /** Size the scene is rendered at (equal to the output size at `renderScale` 1; smaller when upscaling). */
-    renderWidth: number;
-    renderHeight: number;
+    private outputWidth: number;
+    private outputHeight: number;
+    private internalWidth!: number;
+    private internalHeight!: number;
+    /** Output width in pixels. Change both dimensions with resize(width, height). */
+    get width(): number { return this.outputWidth; }
+    /** Output height in pixels. Change both dimensions with resize(width, height). */
+    get height(): number { return this.outputHeight; }
+    /** Actual scene width in pixels after scaling, rounding and minimum-size clamping. */
+    get renderWidth(): number { return this.internalWidth; }
+    /** Actual scene height in pixels after scaling, rounding and minimum-size clamping. */
+    get renderHeight(): number { return this.internalHeight; }
     private scale = 1;
+    private scaleOverride: number | undefined;
     private upscalerName: Upscaler = "taa";
     private qualityName: UpscalerQuality = "quality";
     private toneOp = tone(renderConfig.extra.toneMapping === undefined ? ACES2ToneMapping : renderConfig.extra.toneMapping);
@@ -548,6 +559,11 @@ export class Renderer {
     private resolveParams: Record<string, unknown> | null = null;
 
     constructor(options: RendererOptions = {}) {
+        if (!options || typeof options !== "object" || Array.isArray(options)) throw new NovaError("NV-RENDER-0001", "Expected a RendererOptions object");
+        for (const key of Object.keys(options)) {
+            if (!Object.hasOwn(rendererKeys, key)) throw new NovaError("NV-RENDER-0001", `Unknown Renderer option '${key}'; expected ${Object.keys(rendererKeys).join(", ")}`);
+        }
+        if (options.present !== undefined && typeof options.present !== "boolean") throw new NovaError("NV-RENDER-0001", "Renderer.present must be boolean");
         if (renderConfig.mode === "reference") {
             if (ReferenceTracer.supported) this.modeName = "reference";
             else throw new NovaError("NV-RENDER-0001", "mode=reference needs a GPU with DXR 1.1 ray queries; rendering will not fall back to raster mode (run `nova doctor`)");
@@ -555,19 +571,18 @@ export class Renderer {
             if (SceneAccel.supported) this.modeName = renderConfig.mode;
             else throw new NovaError("NV-RENDER-0001", `mode=${renderConfig.mode} needs a GPU with DXR 1.1 ray queries; rendering will not fall back to raster mode (run nova doctor)`);
         }
-        this.width = options.width ?? display.width;
-        this.height = options.height ?? display.height;
-        this.renderWidth = this.width;
-        this.renderHeight = this.height;
+        this.outputWidth = options.width === undefined ? display.width : options.width;
+        this.outputHeight = options.height === undefined ? display.height : options.height;
+        checkOutputSize(this.width, this.height);
         this.hdrOutput = display.hdr;
-        const requested = options.upscaler ?? renderConfig.upscaler;
+        const requested = options.upscaler === undefined ? renderConfig.upscaler : options.upscaler;
         if (requested !== renderConfig.upscaler && requested !== "taa" && requested !== "off") {
             throw new NovaError("NV-UPSCALE-0003", `upscaler=${requested} was not initialized at startup (active: ${renderConfig.upscaler})`);
         }
         this.upscalerName = requested;
         this.denoiser = (renderConfig.extra.denoiser as "auto" | "rr" | "nrd" | undefined) ?? "auto";
         if (this.upscalerName === "off") this.antialiasing = "none";
-        this.qualityName = options.quality ?? renderConfig.quality;
+        this.qualityName = options.quality === undefined ? renderConfig.quality : options.quality;
         this.scale = this.computeScale();
         if (requested === "dlss" && this.qualityName !== renderConfig.quality) this.setDlssQuality(this.qualityName);
         this.updateRenderSize();
@@ -668,32 +683,16 @@ export class Renderer {
         return bindings;
     }
 
-    // ---- Three.js compatibility (WebGLRenderer names) ---------------------------------------------
+    /** Directional sun shadows in playable modes. Does not control local lights or reference tracing. */
+    sunShadows = true;
 
-    /** Three.js `setPixelRatio`: accepted and ignored (nova renders at the window's pixel size). */
-    setPixelRatio(_ratio: number): void {}
-    getPixelRatio(): number { return 1; }
-    /** Three.js `setSize(width, height)`; nova ignores the `updateStyle` argument. */
-    setSize(width: number, height: number, _updateStyle?: boolean): void { this.resize(width, height); }
-    getSize(target = { x: 0, y: 0, width: 0, height: 0 }): { x: number; y: number; width: number; height: number } {
-        target.x = target.width = this.width; target.y = target.height = this.height;
-        return target;
-    }
-    /** Stand-in for the canvas element: scripts that pass it to controls or read its size keep working. */
-    readonly domElement = { width: 0, height: 0, style: {}, addEventListener(): void {}, removeEventListener(): void {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: this.width, height: this.height }) };
-    /** Shadow settings of Three.js: `enabled = false` turns every shadow off. The shadow type is ignored. */
-    shadowMap = { enabled: true, type: 0 };
-    /** Three.js `outputColorSpace`: nova always outputs sRGB (or HDR when the HDR path is on). */
-    outputColorSpace = "srgb";
-    setClearColor(): void {}
-    setClearAlpha(): void {}
-
-    /** Resizes the render targets. */
+    /** Resizes the output in pixels (integers in 1..16384), retaining an explicit renderScale. */
     resize(width: number, height: number): void {
+        checkOutputSize(width, height);
         if (width === this.width && height === this.height) return;
-        const scale = this.computeScale(this.qualityName, width, height);
-        this.width = width;
-        this.height = height;
+        const scale = this.modeName === "reference" ? 1 : this.scaleOverride ?? this.computeScale(this.qualityName, width, height);
+        this.outputWidth = width;
+        this.outputHeight = height;
         this.disposeRenderTargets();
         this.canvas.dispose(); this.canvasHdr?.dispose(); this.hudless?.dispose(); this.hudlessHdr?.dispose(); this.hudless = this.hudlessHdr = null; this.taaTextures.forEach((t) => t.dispose());
         this.scale = scale;
@@ -704,16 +703,21 @@ export class Renderer {
 
     /**
      * Fraction of the output resolution the scene is rendered at (0.25 to 1, exactly 1 in reference mode). Below 1 the temporal pass upsamples to the output size
-     * (TAAU) and textures are sampled with a matching mip bias. Changing it reallocates the render-resolution targets only.
+     * (TAAU) and textures are sampled with a matching mip bias. Output resizing preserves this choice. Assigning quality
+     * returns to the backend scale; dynamic resolution can adjust the active scale while a GPU budget is enabled.
      */
     get renderScale(): number { return this.scale; }
     set renderScale(value: number) {
         if (!Number.isFinite(value) || value < 0.25 || value > 1 || (this.modeName === "reference" && value !== 1)) {
             throw new NovaError("NV-UPSCALE-0003", "renderScale must be 0.25..1 and exactly 1 in reference mode");
         }
-        const v = value;
-        if (v === this.scale) return;
-        this.scale = v;
+        this.scaleOverride = value;
+        this.applyScale(value);
+    }
+
+    private applyScale(value: number): void {
+        if (value === this.scale) return;
+        this.scale = value;
         this.disposeRenderTargets();
         this.updateRenderSize();
         this.createRenderTargets();
@@ -804,7 +808,7 @@ export class Renderer {
     /** Changes the render scale without restarting temporal accumulation (the history lives at output resolution). */
     private setDynamicScale(value: number): void {
         const reset = this.taaReset;
-        this.renderScale = value;
+        this.applyScale(value);
         this.taaReset = reset;
     }
 
@@ -921,7 +925,7 @@ export class Renderer {
             upscaler: reference || this.lookData ? "off" : vendor ? this.upscalerName : this.temporal ? "taa" : this.upscaling ? "spatial" : "off",
             denoiser: this.hybridLike ? (this.rayReconstruction ? "rr" : "nrd") : null,
             debugView: this.debugView, exposureScale: this.exposureScale,
-            quality: this.qualityName, renderScale: this.scale, frameBudgetMs: this.frameBudget,
+            quality: this.qualityName, renderScale: this.scale, requestedScale: this.scaleOverride ?? null, frameBudgetMs: this.frameBudget,
             width: this.width, height: this.height, renderWidth: this.renderWidth, renderHeight: this.renderHeight,
             rayTracingSupported: SceneAccel.supported, reference, rayTracedShadows: reference ? null : this.sunRayActive,
             rayTracedReflections: reference ? null : this.reflectionsActive, rayTracedGi: reference ? null : this.rtGiActive,
@@ -960,7 +964,7 @@ export class Renderer {
         if (value !== "raster" && value !== "hybrid" && value !== "pt" && value !== "reference") {
             throw new NovaError("NV-RENDER-0001", `unknown renderer mode: ${value}`);
         }
-        const scale = this.computeScale(this.qualityName, this.width, this.height, value);
+        const scale = value === "reference" ? 1 : this.scaleOverride ?? this.computeScale(this.qualityName, this.width, this.height, value);
         if (this.modeName === "reference") this.refTracer?.dispose();
         this.modeName = value;
         if (value !== "hybrid" && value !== "pt") { this.hybridTargets?.dispose(); this.hybridTargets = null; }
@@ -968,7 +972,7 @@ export class Renderer {
         if (this.pathState.length && value !== "pt" && value !== "reference") this.pathState = new Uint32Array(0);
         if (value !== "pt" && value !== "hybrid") { this.radianceCache.dispose(); this.restirGi.dispose(); }
         this.hybridReset = true;
-        this.renderScale = scale;
+        this.applyScale(scale);
         this.taaReset = true;
     }
 
@@ -988,14 +992,15 @@ export class Renderer {
     /** The upscaler that runs for this renderer. */
     get upscaler(): Upscaler { return this.upscalerName; }
 
-    /** Quality preset of the upscaler. Setting it changes the render resolution. */
+    /** Assigning a quality preset clears manual renderScale and asks the active backend for its scale. */
     get quality(): UpscalerQuality { return this.qualityName; }
     set quality(value: UpscalerQuality) {
-        if (value === this.qualityName) return;
+        if (value === this.qualityName && this.scaleOverride === undefined) return;
         const scale = this.computeScale(value);
         if (this.upscalerName === "dlss") this.setDlssQuality(value);
         this.qualityName = value;
-        this.renderScale = scale;
+        this.scaleOverride = undefined;
+        this.applyScale(scale);
     }
 
     private setDlssQuality(quality: UpscalerQuality): void {
@@ -1057,7 +1062,7 @@ export class Renderer {
 
     /** Render scale the current upscaler and quality ask for at the current output size. */
     private computeScale(quality = this.qualityName, width = this.width, height = this.height, mode = this.modeName): number {
-        if (!Object.prototype.hasOwnProperty.call(FSR_SCALE, quality)) throw new NovaError("NV-UPSCALE-0003", `unknown quality: ${quality}`);
+        if (typeof quality !== "string" || !Object.prototype.hasOwnProperty.call(FSR_SCALE, quality)) throw new NovaError("NV-UPSCALE-0003", `unknown quality: ${quality}`);
         if (mode === "reference" || this.upscalerName === "off" || this.upscalerName === "taa" || quality === "dlaa") return 1;
         if (this.upscalerName === "fsr") return FSR_SCALE[quality];
         const reply = nativeService("upscaler", { op: "optimal", quality, width, height });
@@ -1072,8 +1077,8 @@ export class Renderer {
     get upscaling(): boolean { return this.renderWidth !== this.width || this.renderHeight !== this.height; }
 
     private updateRenderSize(): void {
-        this.renderWidth = Math.min(this.width, Math.max(16, Math.round(this.width * this.scale)));
-        this.renderHeight = Math.min(this.height, Math.max(16, Math.round(this.height * this.scale)));
+        this.internalWidth = Math.min(this.width, Math.max(16, Math.round(this.width * this.scale)));
+        this.internalHeight = Math.min(this.height, Math.max(16, Math.round(this.height * this.scale)));
     }
 
     private disposeRenderTargets(): void {
@@ -1236,7 +1241,7 @@ export class Renderer {
         });
 
         const sunLight = lights.find((l): l is DirectionalLight => l instanceof DirectionalLight) ?? null;
-        const shadowsOn = this.shadowMap.enabled && !!sunLight && sunLight.castShadow && camera instanceof PerspectiveCamera;
+        const shadowsOn = this.sunShadows && !!sunLight && sunLight.castShadow && camera instanceof PerspectiveCamera;
         // A cluster pixel stores one opaque winner. Forward and shadow draws need indexed geometry.
         // Roles are frame-local: never mutate the full source's rayOnly flag shared by renderers.
         const virtualRoles = virtualMeshes.length && !reference ? new Map<Mesh, "forward" | "shadow">() : null;
@@ -1633,7 +1638,7 @@ export class Renderer {
 
         this.rtSun = sunRays;
         // Ray queries also work with a parallel camera, which has no perspective shadow cascades.
-        this.fogSunRt = this.shadowMap.enabled && !!sunLight?.castShadow && this.rayTracedShadows && !reference;
+        this.fogSunRt = this.sunShadows && !!sunLight?.castShadow && this.rayTracedShadows && !reference;
         // The map multiplied into a ray result must never include traced or proxy-covered casters.
         const supplement = this.rtSun && this.untracedCasters > 0;
         const maps = shadowsOn && !reference && (!this.rtSun || supplement);
