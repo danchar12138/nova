@@ -38,6 +38,32 @@ class PackageVerificationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pkg.parse(args)
 
+    def test_variant_recording_follows_frozen_replay_not_preview_duration_or_live_file(self):
+        raw = self.path.read_bytes()
+        probes = pkg.verification_inputs(self.project, ["tests/press.json"] * 2)
+        self.path.write_bytes(b"{}")
+
+        def run(exe, args, **kwargs):
+            if "headless=1" not in args:
+                self.assertIn("frames=2", args)
+                return 0, {"frames": 2}, "", ""
+            self.assertIn("frames=4", args)
+            self.assertFalse(any(arg.startswith("seed=") for arg in args))
+            replay = Path(next(arg[6:] for arg in args if arg.startswith("input=")))
+            self.assertEqual(replay.read_bytes(), raw)
+            return 0, {"frames": 4, "replay": self.receipt}, "", ""
+
+        with patch.object(pkg, "run_exe", side_effect=run) as launch:
+            _, _, result = pkg.record_runs(self.project, {}, self.project, 2, probes)
+            self.assertEqual(launch.call_count, 2)
+            self.assertEqual(result["runs"][1]["verification_replay_sha256"], hashlib.sha256(raw).hexdigest())
+            self.receipt.update(events_planned=0, events_queued=0, events_frame_ack=0)
+            with self.assertRaisesRegex(RuntimeError, "dispatch differs"):
+                pkg.record_runs(self.project, {}, self.project, 2, probes)
+        for flags in [["--config", "dev"], ["--frames", "0"]]:
+            with self.assertRaises(ValueError):
+                pkg.parse(self.cmd + flags)
+
     def test_no_implicit_probe_or_external_project_read(self):
         self.assertEqual(pkg.verification_inputs(self.project, []), [])
         for path in ["../input.json", str(self.path), ".nova/replay.json", "input.txt"]:

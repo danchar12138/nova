@@ -60,7 +60,7 @@ def build_parser():
                        ("review", "report measurable project diagnostics (static scan + headless run): nova review <project> [input=FILE] [frames=N] [--strict]"),
                        ("audit", "dependency and transparency audit of a package: nova audit --package <dir> [--out FILE]"),
                        ("crash", "symbolize a crash report of a packaged game: nova crash symbolize <report.txt> --pdb <file.pdb|dir>"),
-                       ("package", "make a distributable game folder: nova package <project> [--out DIR] [--verify] [--trial-delivery] [--verify-replay FILE] [--soak SECONDS]"),
+                       ("package", "make a distributable game folder: nova package <project> [--out DIR] [--verify] [--trial-delivery] [--verify-replay FILE] [--soak SECONDS]. Verification replays also record shader/model variants through the last check unless --no-record (reuse previous cache)."),
                        ("cook", "cook project glTF files into a cache: nova cook <project> [asset ...] [scale=N]"),
                        ("asset", "nova asset inspect FILE [--report out.json] | nova asset gen <generator> <request.json> [--doctor] | nova asset validate|doctor <file|dir> [--report out.json]"),
                        ("new", "create an empty project: nova new [blank] <dir> [--name N]")):

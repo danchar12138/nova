@@ -45,15 +45,17 @@ def verify(output):
             spec["package"] = {"frames": 2, "record": [], "include": ["dist/**/*"]}
             (project / "nova.json").write_text(json.dumps(spec), encoding="utf8")
             (project / "src/main.ts").write_text('\n'.join([
-                'import { GLTFLoader, Color, input, onFrame, PerspectiveCamera, Renderer, Scene } from "nova";',
+                'import { createComputePipeline, GLTFLoader, Color, input, onFrame, PerspectiveCamera, Renderer, Scene } from "nova";',
                 'import { native } from "nova-native";',
                 'new GLTFLoader().load("inputs/triangle.gltf");',
                 'const renderer = new Renderer({ width: 64, height: 64, upscaler: "off" });',
                 'renderer.mode = "raster"; renderer.antialiasing = "none"; renderer.autoExposure = false;',
                 'renderer.gi.enabled = renderer.ao.enabled = false;',
                 'const scene = new Scene(), camera = new PerspectiveCamera();',
+                'let variant: ReturnType<typeof createComputePipeline> | undefined;',
                 'const probe = { activated: false }; (globalThis as any).releaseProbe = probe;',
                 'onFrame(() => { probe.activated = input.isDown("w") && (native as any).config.seed === 73;',
+                'if (probe.activated) variant ??= createComputePipeline({ file: "nova/dfg.slang", entry: "main", defines: ["REPLAY_ONLY"] });',
                 'scene.background = new Color(probe.activated ? 0xff0000 : 0x0000ff); renderer.render(scene, camera); });',
                 '']), encoding="utf8", newline="\n")
             (project / "tests").mkdir()
@@ -106,6 +108,8 @@ def verify(output):
             (project / "tests/extra.txt").write_bytes(b"later edit")
             invoke(package, "reject changed project", "--trial-delivery", expected=5)
             a = run("record and verify interaction", ["--verify-replay", "tests/press.json"], 0)
+            require(a["recording"]["runs"][-1]["verification_replay_sha256"] == a["verify"]["replays"][0]["replay_sha256"],
+                    "replay-only pipeline recorded from the same snapshot used in compiler-free verification")
             evidence = Path(a["verify"]["evidence_dir"])
             original = file_digest(evidence / "report.json")
             require(a["verification_status"] == "passed" and a["verify"]["stable_package_inputs"], "verified release status persisted")

@@ -4,7 +4,7 @@ What it does:
   1. builds the Shipping configuration if it is missing;
   2. bundles and minifies the TypeScript (esbuild) into main.js;
   3. recording runs: the game runs from source (frames=N, default configuration and the "package.record" argument sets of nova.json,
-     plus the golden arguments) so that every pipeline it creates is compiled once and recorded (shadercache/ + pipelines.txt) and
+     plus golden arguments and frozen verification replays) so that every pipeline it creates is compiled once and recorded (shadercache/ + pipelines.txt) and
      every model it cooks is listed (bakes.json);
   4. packs data/game.pak (project data, bundle, baked models, shader cache) and runs the packaged game once to produce the V8 code cache;
   5. copies the runtime DLLs (no compiler, no validation layer, no PDB), sets icon and version information, writes
@@ -81,6 +81,10 @@ def parse(argv):
         i += 1
     if opts["project"] is None:
         raise ValueError("usage: nova package <project> [--out DIR] [--name NAME] [--frames N] [--no-record] [--verify] [--trial-delivery] [--verify-replay FILE] [--soak SECONDS]")
+    if opts["config"] != "shipping":
+        raise ValueError("package always runs Shipping; omit --config or use --config shipping")
+    if opts["frames"] is not None and opts["frames"] < 1:
+        raise ValueError("--frames must be positive")
     if opts["trial_delivery"] and (not opts["record"] or opts["soak"] or opts["out"]):
         raise ValueError("--trial-delivery requires fresh recording and the default .nova package directory without --soak")
     if opts["replays"] and opts["soak"]:
@@ -205,7 +209,7 @@ def graphics_config(spec):
     return {"modes": modes, "default": default, "runtime": runtime}
 
 
-def record_runs(project, spec, stage, frames):
+def record_runs(project, spec, stage, frames, probes=()):
     """Runs the game from source with the Shipping executable: fills stage/rec/shadercache and stage/bakes.txt."""
     exe = SHIPPING_BIN / "nova.exe"
     rec = stage / "rec"
@@ -224,13 +228,19 @@ def record_runs(project, spec, stage, frames):
             sets.append(["headless=1"] + list(golden.get("args", [])) + list(variant.get("args", [])))
     env = dict(os.environ, NOVA_RECORD_BAKES=str(bakes))
     stats = []
-    for extra in sets:
-        n = frames if frames else int(spec.get("package", {}).get("frames", 90))
+
+    def collect(extra, n, snapshot=None):
         started = time.time()
         rc, result, out, err = run_exe(exe, ["run", str(project), f"frames={n}", "hot=0", *default_seed(extra), f"run-dir={rec}", *extra], env=env)
-        if rc != 0:
+        # A completed negative check is still a recording. Verify the actual archive independently.
+        negative = snapshot is not None and rc == 2 and (result or {}).get("result") == "replay-failed"
+        if rc != 0 and not negative:
             raise RuntimeError(f"recording run {' '.join(extra) or '(default)'} failed (exit {rc}): {(err or out)[-1500:]}")
-        row = {"args": extra, "seconds": round(time.time() - started, 1)}
+        row = {"args": extra, "frames": (result or {}).get("frames"), "seconds": round(time.time() - started, 1)}
+        if snapshot is not None:
+            row.update(args=["headless=1"], verification_replay_sha256=snapshot, requested_frames=n)
+            if row["frames"] != n:
+                raise RuntimeError(f"verification replay {snapshot} recorded {row['frames']} of {n} frames")
         if config["modes"]:
             expected = next((arg[5:] for arg in reversed(extra) if arg.startswith("mode=")), config["default"])
             row["graphics"] = (result or {}).get("graphics")
@@ -238,9 +248,23 @@ def record_runs(project, spec, stage, frames):
                 raise RuntimeError(f"graphics.modes: expected {expected} during recording; got {row['graphics']}")
         if any(arg.startswith("input=") for arg in extra):
             row["replay"] = checked_dispatch(result or {})
-            if row["replay"] is None or row["replay"]["failed"]:
+            if row["replay"] is None or bool(row["replay"]["failed"]) != negative:
                 raise RuntimeError(f"incomplete input replay during recording: {extra}, frames={n}; check package.record and --frames")
         stats.append(row)
+
+    for extra in sets:
+        collect(extra, frames or int(spec.get("package", {}).get("frames", 90)))
+    # Reuse exactly the requested bytes and frame range, not a second read of the mutable project file.
+    # Repeated verification still runs each time, but a repeated identical recording adds no coverage.
+    if probes:
+        with tempfile.TemporaryDirectory(prefix="nova-record-input-") as tmp:
+            frozen = Path(tmp) / "input.json"
+            from .cmd_trial import dispatch_coverage
+            for raw, (plan, n) in {raw: (plan, n) for raw, plan, n in probes}.items():
+                frozen.write_bytes(raw)
+                collect(["headless=1", f"input={frozen}"], n, hashlib.sha256(raw).hexdigest())
+                if not dispatch_coverage(plan, stats[-1], 6) or frozen.read_bytes() != raw:
+                    raise RuntimeError("verification replay changed or dispatch differs from recorded input")
     manifest = rec / "shadercache" / "pipelines.txt"
     pipelines = len(manifest.read_text(encoding="utf-8").splitlines()) if manifest.exists() else 0
     return rec / "shadercache", bakes, {"runs": stats, "pipelines": pipelines}
@@ -342,13 +366,12 @@ def package_inventory(root):
     return dict(sorted(result.items()))
 
 
-def package(opts):
+def package(opts, probes=()):
     project = opts["project"]
     spec = json.loads((project / "nova.json").read_text(encoding="utf-8"))
     config = graphics_config(spec)
     out, name = destination(opts, spec)
     pkg = spec.get("package", {})
-    runtime = config["runtime"]
     if config["modes"]:
         opts["verify"] = True
     stage = project / ".nova" / "package-stage"
@@ -369,20 +392,12 @@ def package(opts):
     version = json.loads(subprocess.check_output([str(SHIPPING_BIN / "nova.exe"), "version"], timeout=15))
     if version.get("version") != source_version() or version.get("config") != "shipping":
         raise ValueError("rebuild Shipping for this version: nova build --config shipping")
-    if opts.get("trial_delivery"):
-        # Record the delivery input as well as the project's own sets, without changing nova.json.
-        runs = list(pkg.get("record") or [])
-        extra = ["input=" + opts["delivery_replay"]]
-        if extra not in runs:
-            runs.append(extra)
-        if opts["frames"] is None:
-            opts["frames"] = max(int(pkg.get("frames", 90)), opts["delivery_frames"])
-        spec = {**spec, "package": {**pkg, "record": runs}}
-
     log("bundling ...")
     bundle(project, spec.get("entry", "src/main.ts"), stage / "main.js")
     excluded = (out, out.parent / f"{name}.symbols", out.parent / f"{name}.verify", out.parent / f"{name}.package.json", out.parent / f"{name}.package.json.tmp")
-    files = project_files(project, pkg.get("exclude", []), exclude=excluded)
+    # Verification inputs are development data even when outside tests/. Explicit package.include still owns the choice.
+    private = tuple((project / item).resolve() for item in opts["replays"])
+    files = project_files(project, pkg.get("exclude", []), exclude=excluded + private)
     for pattern in pkg.get("include", []):
         for path in project.glob(pattern):
             if path.is_file() and not any(path == root or path.is_relative_to(root) for root in excluded):
@@ -393,7 +408,7 @@ def package(opts):
 
     if opts["record"]:
         log("recording the shaders and models the game uses ...")
-        cache_dir, bakes_file, record = record_runs(project, spec, stage, opts["frames"])
+        cache_dir, bakes_file, record = record_runs(project, spec, stage, opts["frames"], probes)
         report["recording"] = record
         shutil.rmtree(stage / "shadercache", ignore_errors=True)
         shutil.copytree(cache_dir, stage / "shadercache")
@@ -407,10 +422,55 @@ def package(opts):
     files["bakes.json"] = json.dumps(bakes_table, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     report["baked_models"] = len(bakes_table)
 
-    # Assemble the package folder.
-    destination(opts, spec)  # Recheck immediately before the recursive removal.
-    if out.exists():
-        shutil.rmtree(out)
+    # Run the candidate before touching a previous build. A sibling directory permits same-volume renames.
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".nova-candidate-") as temp:
+        candidate = Path(temp) / "game"
+        assemble(candidate, project, name, spec, stage, files, report)
+        symbols = out.parent / f"{name}.symbols" / f"{name}.pdb"
+        symbols.parent.mkdir(exist_ok=True)
+        reject_linked_path(symbols)
+        pdb = Path(temp) / symbols.name
+        shutil.copyfile(SHIPPING_BIN / "nova.pdb", pdb)
+        report.update(exe=str(out / f"{name}.exe"), symbols=str(symbols), verification_status="not_run",
+                      assessment=technical_assessment(), seconds=round(time.time() - started, 1))
+        receipt = Path(temp) / "package.json"
+        write_report(receipt, report)
+        if destination(opts, spec) != (out, name):
+            raise ValueError("package destination changed during assembly")
+        publish_package(candidate, out, pdb, symbols, receipt, out.parent / f"{name}.package.json")
+    return report, spec
+
+
+def publish_package(candidate, out, pdb, symbols, receipt, report):
+    # Backups must survive even if the operating system also refuses rollback.
+    backup = Path(tempfile.mkdtemp(dir=out.parent, prefix=".nova-previous-"))
+    saved, installed = [], []
+    try:
+        for old, key in [(report, 'report'), (symbols, 'pdb'), (out, 'game')]:
+            reject_linked_path(old)
+            if old.exists():
+                if old != out and not old.is_file():
+                    raise ValueError(f"expected a regular package sidecar: {old}")
+                old.rename(backup / key)
+                saved.append((backup / key, old))
+        for source, target in [(candidate, out), (pdb, symbols), (receipt, report)]:
+            source.rename(target)
+            installed.append((target, source))
+    except BaseException:
+        for target, source in reversed(installed):
+            target.rename(source)
+        for previous, old in reversed(saved):
+            previous.rename(old)
+        backup.rmdir()
+        raise
+    if backup.resolve() == backup and backup.parent == out.parent:
+        shutil.rmtree(backup)
+
+
+def assemble(out, project, name, spec, stage, files, report):
+    pkg = spec.get("package", {})
+    runtime = report["graphics"]["runtime"]
     (out / "data").mkdir(parents=True)
     for source, rel in runtime_files(runtime):
         target = out / rel
@@ -431,8 +491,9 @@ def package(opts):
     cache_file.unlink(missing_ok=True)
     env = dict(os.environ, NOVA_CODE_CACHE_OUT=str(cache_file))
     rc, result, text, err = run_exe(exe, ["frames=30", "hot=0", "seed=1", f"run-dir={stage / 'run-cache'}"], env=env, cwd=out)
-    if rc != 0 or not cache_file.exists():
-        raise RuntimeError(f"the packaged game failed its first run (exit {rc}): {(err or text)[-1500:]}")
+    if rc != 0 or not cache_file.is_file() or (result or {}).get('result') != 'ok':
+        cause = (result or {}).get("message") or (err or text)[-1200:] or "no code cache produced"
+        raise RuntimeError(f"the packaged game failed its first run (exit {rc}); candidate not published: {cause}")
     files["main.jscache"] = cache_file
     report["pak"] = write_pak(pak_path, files)
 
@@ -444,19 +505,8 @@ def package(opts):
         "FileVersion": version, "ProductVersion": version, "InternalName": name, "OriginalFilename": f"{name}.exe",
         "LegalCopyright": pkg.get("copyright", "")})
 
-    # The PDB stays out of the package: it symbolizes crash reports (nova crash symbolize).
-    symbols = out.parent / f"{name}.symbols"
-    symbols.mkdir(exist_ok=True)
-    reject_linked_path(symbols / f"{name}.pdb")
-    shutil.copyfile(SHIPPING_BIN / "nova.pdb", symbols / f"{name}.pdb")
-
-    total = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
-    report.update({"size_mb": round(total / 1e6, 1), "files": sum(1 for p in out.rglob("*") if p.is_file()), "seconds": round(time.time() - started, 1),
-                   "exe": str(exe), "symbols": str(symbols / f"{name}.pdb")})
-    report["verification_status"] = "not_run"
-    report["assessment"] = technical_assessment()
-    write_report(out.parent / f"{name}.package.json", report)
-    return report, spec
+    entries = [p for p in out.rglob("*") if p.is_file()]
+    report.update(size_mb=round(sum(p.stat().st_size for p in entries) / 1e6, 1), files=len(entries))
 
 
 def clean_env():
@@ -643,12 +693,9 @@ def main(args):
             from .trial_playtest import delivery_inputs
             from .cmd_trial import runtime_identity
             binding = delivery_inputs(opts["project"])
-            opts["delivery_replay"] = binding["replay_path"]
             if binding["replay_path"] not in opts["replays"]:
                 opts["replays"].append(binding["replay_path"])
         probes = verification_inputs(opts["project"], opts["replays"])
-        if binding:
-            opts["delivery_frames"] = probes[opts["replays"].index(binding["replay_path"])][2]
     except (ValueError, OSError) as exc:
         log(str(exc))
         return summary("package", "usage-error", EXIT_USAGE, message=str(exc))
@@ -674,10 +721,13 @@ def main(args):
         return summary("package", "soak-recorded" if completed else "soak-failed", 0 if completed else 2,
                        memory_acceptance="not-evaluated", **{k: v for k, v in result.items() if k != "segments"})
     try:
-        report, spec = package(opts)
+        report, spec = package(opts, probes)
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         log(str(exc))
-        return summary("package", "error", EXIT_ERROR, message=str(exc)[-1500:])
+        message = str(exc)
+        if len(message) > 1800:
+            message = message[:600] + " ... " + message[-1200:]
+        return summary("package", "error", EXIT_ERROR, message=message)
     code = 0
     if opts["verify"]:
         try:
