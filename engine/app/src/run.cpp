@@ -335,7 +335,11 @@ int runProject(const std::vector<std::string>& args) {
             gd.nativeProbeLimit = 8;
             gd.nativeProbeBytes = 128ull * 1024 * 1024;
         }
-        if (!options.packaged) gd.shaderCacheDir = options.novaDir() / "shadercache";
+        if (!options.packaged) {
+            gd.shaderCacheDir = options.novaDir() / "shadercache";
+            if (options.engineCache)
+                gd.engineShaderCacheDir = engineRoot / "build" / "shadercache";
+        }
         auto g = gpu::Gpu::create(gd);
         if (!g) {
             fatal(*g.error().code, "gpu", g.error().message);

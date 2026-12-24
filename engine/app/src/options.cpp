@@ -15,7 +15,8 @@ namespace {
 
 const char* kValidKeys =
     "autoshot, frames, shots, entry, headless, adapter, res, window, validation, hdr, vsync, upscaler, quality, "
-    "framegen, reflex, inject, clear, inspect, hot, fps, ctl, speed, seed, deterministic, input, record-input, "
+    "framegen, reflex, inject, clear, inspect, hot, engine-cache, fps, ctl, speed, seed, deterministic, input, "
+    "record-input, "
     "run-dir, state-log, sim, mode, spp, spf, view, denoiser, debug, gi, tonemap, paper-white, peak-nits";
 
 bool parseUpscaler(const std::string& v, UpscalerMode& out) {
@@ -399,6 +400,10 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
             options.shotsStart = a;
             options.shotsEnd = b;
             options.shotsEvery = c;
+        } else if (key == "engine-cache") {
+            if (!parseBool(value, flag))
+                return usage("engine-cache must be 0 (project only) or 1 (reuse engine shaders)");
+            options.engineCache = flag;
         } else if (key == "hot") {
             if (!parseBool(value, flag)) return usage("hot must be 0 or 1");
             options.hotReload = flag;

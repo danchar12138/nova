@@ -5,7 +5,7 @@ import time
 import unittest
 
 from .common import REPO
-from .engine_run import RunningEngine, wait_for
+from .engine_run import RunningEngine, run_engine, wait_for
 
 
 @unittest.skipUnless((REPO / 'build/dev/bin/nova.exe').is_file()
@@ -67,6 +67,58 @@ bindParams(Object.keys(values).map(name => ({name, get:()=>values[name], set:(v:
                 code, result = engine.finish()
             self.assertEqual(code, 0)
             self.assertEqual(result['script']['reload']['last'], fixed)
+
+    def test_engine_cache_respects_project_overrides_and_macro_boundaries(self):
+        with TemporaryDirectory(prefix='nova-shader-cache-') as directory:
+            def make_project(name):
+                project = Path(directory) / name
+                (project / 'shaders/nova').mkdir(parents=True)
+                (project / 'nova.json').write_text('{"name":"probe","entry":"main.ts"}', encoding='utf8')
+                (project / 'main.ts').write_text('''import {createComputePipeline,fs} from "nova";
+const build=(name:string,defines:string[]=[])=>createComputePipeline({file:"nova/dfg.slang",entry:"main",name,defines});
+const base=build("probe-base"), one=build("probe-one",["UNUSED=1,FLAG"]), two=build("probe-two",["UNUSED=1","FLAG"]);
+globalThis.groups=()=>[base,one,two].map(p=>p.threadGroup[0]);
+fs.writeFile(".nova/groups.json",JSON.stringify(globalThis.groups()));''', encoding='utf8')
+                return project
+
+            def run(project, *options):
+                code, _, log = run_engine(project, ['headless=1', 'res=64x64', 'frames=1', 'ctl=0', 'hot=0', *options])
+                self.assertEqual(code, 0, log[-2000:])
+                self.assertEqual(json.loads((project / '.nova/groups.json').read_text()), [8, 8, 8])
+                return log
+
+            run(make_project('seed'))
+            second = make_project('shared')
+            log = run(second)
+            self.assertRegex(log, r'pipeline probe-base .*\(engine-cache\)')
+            for variant in ('one', 'two'):
+                self.assertRegex(log, rf'pipeline probe-{variant} .*\(compiled\)')
+            # The project is self-contained even with engine caching disabled on subsequent runs.
+            local = run(second, 'engine-cache=0')
+            self.assertNotIn('(compiled)', local)
+            self.assertNotIn('(engine-cache)', local)
+            self.assertRegex(run(make_project('private'), 'engine-cache=0'), r'pipeline probe-base .*\(compiled\)')
+            shader = second / 'shaders/nova/dfg.slang'
+            engine = RunningEngine(second, ['headless=1', 'hot=1', 'res=64x64', 'fps=60'])
+            try:
+                def groups():
+                    return engine.ctl.call('eval', {'code': 'groups()'})
+
+                self.assertEqual(groups(), [8, 8, 8])
+                shader.write_text('''struct Params { DescriptorHandle<RWTexture2D<float4>> output; };
+ConstantBuffer<Params> p : register(b0);
+#ifdef FLAG
+#define SIZE 5
+#else
+#define SIZE 3
+#endif
+[shader("compute")][numthreads(SIZE,1,1)] void main(uint3 id : SV_DispatchThreadID) { p.output[id.xy]=float4(1,0,0,1); }
+''', encoding='utf8')
+                self.assertTrue(wait_for(lambda: groups() == [3, 3, 5], timeout=5), groups())
+                shader.unlink()
+                self.assertTrue(wait_for(lambda: groups() == [8, 8, 8], timeout=5), groups())
+            finally:
+                engine.finish()
 
     def test_shader_reload_reports_failure_and_uses_new_thread_group_immediately(self):
         with TemporaryDirectory(prefix='nova-shader-') as directory:

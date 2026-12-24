@@ -289,6 +289,8 @@ struct GpuDesc {
     std::filesystem::path engineShaderDir;  // engine lib/shaders (Slang modules and the built-in blit)
     /// Compiled shaders and the list of created pipelines are cached here (usually <project>/.nova/shadercache); empty disables the cache.
     std::filesystem::path shaderCacheDir;
+    /// Optional second-level cache for programs sourced exclusively from engineShaderDir. No project manifest.
+    std::filesystem::path engineShaderCacheDir;
     /// A packaged game: shaders and the pipeline list come from the game archive (`shadercache/`), no Slang compiler is loaded, and the pipelines of the
     /// list are built on a background thread at start.
     bool packagedShaders = false;

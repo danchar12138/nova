@@ -91,7 +91,7 @@ struct PipelineRes {
     std::string layoutJson;
     uint32_t threadGroup[3] = {1, 1, 1};
     uint32_t version = 1;  // bumped by every successful shader hot reload
-    const char* origin = "compiled";  // "compiled", "cache" or "prebuilt" (log only)
+    const char* origin = "compiled";  // "compiled", "cache", "engine-cache" or "prebuilt" (log only)
 };
 
 struct Slot {
@@ -231,6 +231,13 @@ std::vector<std::string> splitString(const std::string& s, char sep) {
     return out;
 }
 
+bool validDefines(const std::vector<std::string>& defines) {
+    return std::all_of(defines.begin(), defines.end(), [](const auto& def) {
+        return !def.empty() && def.find_first_of("\t\r\n\x1f") == std::string::npos &&
+               def.find('\0') == std::string::npos;
+    });
+}
+
 // One line of the pipeline manifest per pipeline description (tab separated).
 std::string descLine(const ComputePipelineDesc& c) {
     return "C\t" + c.file + "\t" + c.entry + "\t" + c.name + "\t" + joinStrings(c.defines, '\x1f');
@@ -280,7 +287,7 @@ struct Gpu::Impl {
     GpuDesc desc;
     nvrhi::IDevice* device = nullptr;
     std::unique_ptr<ShaderCompiler> compiler;
-    std::unique_ptr<ShaderCache> shaderCache;
+    std::unique_ptr<ShaderCache> shaderCache, engineCache;
     mutable std::mutex mutex;
     // Serializes the NVRHI calls that create shaders and pipelines (the game thread and the warm-up thread both make them).
     std::mutex createMutex;
@@ -500,6 +507,14 @@ struct Gpu::Impl {
         return bs;
     }
 
+    bool engineSource(const fs::path& file) const {
+        if (desc.engineShaderDir.empty())
+            return false;
+        std::error_code ec;
+        const auto relative = fs::relative(file, desc.engineShaderDir, ec);
+        return !ec && !relative.empty() && *relative.begin() != "..";
+    }
+
     // Compiles and creates the NVRHI objects of a pipeline description into `out`. No locks needed.
     Result<void> buildPipeline(PipelineRes& out) {
         fs::path file = resolveShader(out.isGraphics ? out.graphics.file : out.compute.file);
@@ -519,20 +534,39 @@ struct Gpu::Impl {
         const auto& defines = out.isGraphics ? out.graphics.defines : out.compute.defines;
         std::string cacheKey = portableShaderId(out.isGraphics ? out.graphics.file : out.compute.file) + "|";
         for (const EntryPointRequest& rq : requests) cacheKey += rq.name + ":" + std::to_string(static_cast<int>(rq.stage)) + ",";
-        if (out.isGraphics && !defines.empty()) {
+        cacheKey += "|";
+        if (!defines.empty()) {
             // Length prefixes keep a comma inside a macro value distinct from two macros.
-            cacheKey += "|G:";
-            for (const auto& define : defines) {
-                cacheKey += std::to_string(define.size()) + ":" + define;
-            }
-        } else {
-            cacheKey += "|" + joinStrings(defines, ',');
+            cacheKey += out.isGraphics ? "G:" : "C:";
+            for (const auto& define : defines) cacheKey += std::to_string(define.size()) + ":" + define;
         }
         Result<CompiledProgram> compiled = makeError(err::GPU_7, "no shader compiler");
+        out.origin = "compiled";
         if (shaderCache) {
-            if (auto hit = shaderCache->load(cacheKey)) {
+            if (auto hit = shaderCache->load(cacheKey, file)) {
                 compiled = std::move(*hit);
                 out.origin = "cache";
+            }
+        }
+        // Never share project entry points, dependencies, macro values or pipeline names. Keep the local cache
+        // self-contained for package recording. The archive reader never consults either writable directory.
+        const bool share =
+            !compiled && engineCache && engineSource(file) &&
+            std::all_of(defines.begin(), defines.end(), [](const auto& flag) {
+                return flag.starts_with("NOVA_") &&
+                       flag.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == std::string::npos;
+            });
+        auto engineOnly = [&](const CompiledProgram& program) {
+            return !program.dependencies.empty() &&
+                   std::all_of(program.dependencies.begin(), program.dependencies.end(),
+                               [&](const auto& path) { return engineSource(path); });
+        };
+        const auto started = fs::file_time_type::clock::now();
+        if (share) {
+            if (auto hit = engineCache->load(cacheKey, file); hit && engineOnly(*hit)) {
+                shaderCache->store(cacheKey, *hit, started);
+                compiled = std::move(*hit);
+                out.origin = "engine-cache";
             }
         }
         if (!compiled) {
@@ -541,7 +575,11 @@ struct Gpu::Impl {
             }
             log::info("shader", "cache miss: compiling {}", file.filename().string());
             compiled = compiler->compile(file, requests, defines);
-            if (compiled && shaderCache) shaderCache->store(cacheKey, compiled.value());
+            if (compiled && shaderCache) {
+                shaderCache->store(cacheKey, compiled.value(), started);
+                if (share && engineOnly(compiled.value()))
+                    engineCache->store(cacheKey, compiled.value(), started);
+            }
         }
         if (!compiled) return compiled.error();
         CompiledProgram& program = compiled.value();
@@ -759,6 +797,8 @@ Result<std::unique_ptr<Gpu>> Gpu::create(const GpuDesc& desc) {
         d.shaderCache = std::make_unique<ShaderCache>(desc.packagedShaders ? std::filesystem::path() : desc.shaderCacheDir, desc.packagedShaders ? pak::mounted() : nullptr);
     }
     if (!desc.packagedShaders) {
+        if (d.shaderCache && !desc.engineShaderCacheDir.empty())
+            d.engineCache = std::make_unique<ShaderCache>(desc.engineShaderCacheDir, nullptr);
         auto compiler = ShaderCompiler::create(search);
         if (!compiler) return compiler.error();
         d.compiler = compiler.takeValue();
@@ -1089,6 +1129,8 @@ Result<ResourceInfo> Gpu::createAccelStruct(const AccelStructDesc& desc) {
 }
 
 Result<PipelineInfo> Gpu::createComputePipeline(const ComputePipelineDesc& desc) {
+    if (!validDefines(desc.defines))
+        return makeError(err::GPU_7, "invalid compute macro: empty or contains a manifest delimiter");
     Impl& d = *impl_;
     const auto t0 = std::chrono::steady_clock::now();
     PipelineRes res;
@@ -1114,11 +1156,8 @@ Result<PipelineInfo> Gpu::createComputePipeline(const ComputePipelineDesc& desc)
 }
 
 Result<PipelineInfo> Gpu::createGraphicsPipeline(const GraphicsPipelineDesc& desc) {
-    for (const auto& define : desc.defines) {
-        if (define.empty() || define.find_first_of("\t\r\n\x1f") != std::string::npos || define.find('\0') != std::string::npos) {
-            return makeError(err::GPU_7, "invalid graphics macro: empty or contains a manifest delimiter");
-        }
-    }
+    if (!validDefines(desc.defines))
+        return makeError(err::GPU_7, "invalid graphics macro: empty or contains a manifest delimiter");
     Impl& d = *impl_;
     const auto t0 = std::chrono::steady_clock::now();
     PipelineRes res;
@@ -1293,6 +1332,12 @@ Gpu::ReloadStats Gpu::shadersChanged(const std::vector<fs::path>& files) {
             Slot& s = d.slots[i];
             auto* p = s.alive ? std::get_if<PipelineRes>(&s.value) : nullptr;
             if (!p) continue;
+            // A newly added project override is not part of the previous program's dependencies.
+            if (!p->deps.empty() &&
+                p->deps.front() != d.resolveShader(p->isGraphics ? p->graphics.file : p->compute.file)) {
+                affected.push_back(makeId(static_cast<uint32_t>(i), s.generation));
+                continue;
+            }
             for (const fs::path& dep : p->deps) {
                 if (std::find(changed.begin(), changed.end(), normalizeKey(dep)) != changed.end()) {
                     affected.push_back(makeId(static_cast<uint32_t>(i), s.generation));

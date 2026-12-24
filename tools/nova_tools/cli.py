@@ -46,7 +46,7 @@ def build_parser():
                        ("api", "look up a public API symbol, class member or search phrase"),
                        ("inspect", "query a running project: nova inspect graphics|scene <project> [offset=N limit=N audit=true]"),
                        ("trial", "record local gameplay evidence: nova trial <project> --replay FILE [--final] [--usage FILE] | --status | --audit [--archive] [--review-pair DIR | --review-results DIR | --playtest RELEASE [--ratings DIR]]"),
-                       ("run", "run the engine on a project: nova run [--config X] <project> [key=value ...]"),
+                       ("run", "run the engine on a project: nova run [--config X] <project> [key=value ...] (engine-cache=0: project-only shader cache)"),
                        ("ctl", "control a running game: nova ctl [--project <dir>] <method> [key=value ...]"),
                        ("test", "run TS tests and golden images: nova test [<project>] [--filter X] [--timeout SECONDS] [--test-upscaler taa|off] [--golden] [--update-golden]"),
                        ("record", "nova record <project> frames=N [input=FILE] [fps=60] [audio=auto|1|0] [audio-checks=FILE] [probe=START:END:STEP]. On encode-error: nova record <project> retry=NAME reuses saved frames/settings without replay. Full: PNGs + MP4 in .nova/record (silent unless audio requested). audio=auto: capture AudioSystem if initialized; 1 or audio-checks: require it; 0: explicit silence. Mixing: 60 Hz, default entry/speed, embedded AAC + WAV + levels. Probe: sampled PNGs in .nova/probe, optional WAV, NO video."),

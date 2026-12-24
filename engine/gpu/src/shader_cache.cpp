@@ -1,5 +1,7 @@
 #include "shader_cache.h"
 
+#include <process.h>
+
 #include <cstring>
 #include <format>
 #include <fstream>
@@ -53,21 +55,30 @@ struct Reader {
     template <typename T>
     T get() {
         T v{};
-        if (p + sizeof(T) > end) { ok = false; return v; }
+        if (static_cast<size_t>(end - p) < sizeof(T)) {
+            ok = false;
+            return v;
+        }
         std::memcpy(&v, p, sizeof v);
         p += sizeof v;
         return v;
     }
     std::string str() {
         const uint32_t n = get<uint32_t>();
-        if (!ok || p + n > end) { ok = false; return {}; }
+        if (!ok || static_cast<size_t>(end - p) < n) {
+            ok = false;
+            return {};
+        }
         std::string s(reinterpret_cast<const char*>(p), n);
         p += n;
         return s;
     }
     std::vector<uint8_t> bytes() {
         const uint32_t n = get<uint32_t>();
-        if (!ok || p + n > end) { ok = false; return {}; }
+        if (!ok || static_cast<size_t>(end - p) < n) {
+            ok = false;
+            return {};
+        }
         std::vector<uint8_t> v(p, p + n);
         p += n;
         return v;
@@ -83,7 +94,7 @@ std::string ShaderCache::entryName(const std::string& key) const {
     return std::format("{:016x}{:016x}.nsc", a, b);
 }
 
-std::optional<CompiledProgram> ShaderCache::load(const std::string& key) const {
+std::optional<CompiledProgram> ShaderCache::load(const std::string& key, const std::filesystem::path& source) const {
     std::vector<uint8_t> blob;
     const std::string name = entryName(key);
     if (archive_) {
@@ -96,6 +107,8 @@ std::optional<CompiledProgram> ShaderCache::load(const std::string& key) const {
         if (!in) return std::nullopt;
         blob.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
     }
+    if (blob.size() < sizeof(kMagic))
+        return std::nullopt;
     Reader r{blob.data(), blob.data() + blob.size()};
     char magic[4];
     for (char& c : magic) c = static_cast<char>(r.get<uint8_t>());
@@ -103,6 +116,8 @@ std::optional<CompiledProgram> ShaderCache::load(const std::string& key) const {
     if (r.str() != key) return std::nullopt;
     CompiledProgram program;
     const uint32_t entries = r.get<uint32_t>();
+    if (entries == 0 || entries > 3)
+        return std::nullopt;
     for (uint32_t i = 0; i < entries && r.ok; ++i) {
         CompiledEntryPoint e;
         e.name = r.str();
@@ -113,19 +128,29 @@ std::optional<CompiledProgram> ShaderCache::load(const std::string& key) const {
     }
     program.layoutJson = r.str();
     const uint32_t deps = r.get<uint32_t>();
+    if (!archive_ && deps == 0)
+        return std::nullopt;
     for (uint32_t i = 0; i < deps && r.ok; ++i) {
         const std::string path = r.str();
         const uint64_t hash = r.get<uint64_t>();
         if (archive_) continue;  // a packaged game has no sources to compare with
+        const std::filesystem::path dep(std::u8string(path.begin(), path.end()));
+        // A project may have introduced an override since the cache was written. The old file can still exist
+        // unchanged.
+        if (i == 0 && dep.lexically_normal() != source.lexically_normal())
+            return std::nullopt;
         uint64_t now = 0;
-        if (!fileHash(std::filesystem::path(std::u8string(path.begin(), path.end())), now) || now != hash) return std::nullopt;
-        program.dependencies.push_back(std::filesystem::path(std::u8string(path.begin(), path.end())));
+        if (!fileHash(dep, now) || now != hash)
+            return std::nullopt;
+        program.dependencies.push_back(dep);
     }
-    if (!r.ok) return std::nullopt;
+    if (!r.ok || r.p != r.end)
+        return std::nullopt;
     return program;
 }
 
-void ShaderCache::store(const std::string& key, const CompiledProgram& program) const {
+void ShaderCache::store(const std::string& key, const CompiledProgram& program,
+                        std::filesystem::file_time_type started) const {
     if (archive_ || dir_.empty()) return;
     Writer w;
     w.raw(kMagic, 4);
@@ -143,18 +168,28 @@ void ShaderCache::store(const std::string& key, const CompiledProgram& program) 
     for (const auto& dep : program.dependencies) {
         const std::u8string u8 = dep.u8string();
         uint64_t hash = 0;
-        fileHash(dep, hash);
+        // Skip caching when a dependency changed during compilation or promotion.
+        std::error_code stampError;
+        if (!fileHash(dep, hash) || std::filesystem::last_write_time(dep, stampError) > started || stampError)
+            return;
         w.str(std::string(u8.begin(), u8.end()));
         w.put<uint64_t>(hash);
     }
     std::error_code ec;
     std::filesystem::create_directories(dir_, ec);
-    const std::filesystem::path tmp = dir_ / (entryName(key) + ".tmp");
-    {
-        std::ofstream out(tmp, std::ios::binary);
-        out.write(reinterpret_cast<const char*>(w.bytes.data()), static_cast<std::streamsize>(w.bytes.size()));
+    // Several independent projects may populate the same engine entry concurrently.
+    const auto name = entryName(key);
+    const auto tmp = dir_ / std::format("{}.{}.tmp", name, _getpid());
+    std::ofstream out(tmp, std::ios::binary);
+    if (!out)
+        return;
+    out.write(reinterpret_cast<const char*>(w.bytes.data()), static_cast<std::streamsize>(w.bytes.size()));
+    out.close();
+    if (!out) {
+        std::filesystem::remove(tmp, ec);
+        return;
     }
-    std::filesystem::rename(tmp, dir_ / entryName(key), ec);
+    std::filesystem::rename(tmp, dir_ / name, ec);
     if (ec) std::filesystem::remove(tmp, ec);
 }
 
