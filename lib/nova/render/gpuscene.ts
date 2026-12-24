@@ -47,7 +47,7 @@ export function isRefractive(material: Material): boolean {
  * @example
  * const materials = new Float32Array(materialCount * MATERIAL_FLOATS);
  */
-export const MATERIAL_FLOATS = 128;
+export const MATERIAL_FLOATS = 132;
 /**
  * Size in floats of one packed light (LightData in nova/common.slang).
  *
@@ -69,9 +69,9 @@ const INVALID = 0xffffffff;
  *
  * @example
  * const table = new Array<number>(10).fill(0xffffffff);
- * table[TEX_BASE_COLOR] = baseColorHeapIndex;   // the other slots: TEX_METAL_ROUGH, TEX_NORMAL, TEX_OCCLUSION, TEX_EMISSIVE, TEX_COAT, TEX_LAYER, TEX_SHEEN ...
+ * table[TEX_BASE_COLOR] = baseColorHeapIndex;   // the other slots: TEX_METAL_ROUGH, TEX_NORMAL, TEX_OCCLUSION, TEX_EMISSIVE, TEX_COAT, TEX_TRANSMISSION, TEX_SHEEN_COLOR ...
  */
-export const TEX_BASE_COLOR = 0, TEX_METAL_ROUGH = 1, TEX_NORMAL = 2, TEX_OCCLUSION = 3, TEX_EMISSIVE = 4, TEX_COAT = 5, TEX_HEIGHT = 6, TEX_DETAIL_NORMAL = 7, TEX_LAYER = 8, TEX_SHEEN = 9;
+export const TEX_BASE_COLOR = 0, TEX_METAL_ROUGH = 1, TEX_NORMAL = 2, TEX_OCCLUSION = 3, TEX_EMISSIVE = 4, TEX_COAT = 5, TEX_HEIGHT = 6, TEX_DETAIL_NORMAL = 7, TEX_TRANSMISSION = 8, TEX_SHEEN_COLOR = 9;
 const TEX_SLOTS = 10;
 const SHADING_MODELS: Record<string, number> = { standard: 0, skin: 1, hair: 2, eye: 3, cloth: 4 };
 
@@ -270,6 +270,8 @@ export class GpuSceneResources {
             throw new NovaError("NV-RENDER-0001", `no built-in GPU encoding for ${material.type} ${material.id}; supply a supported material or a project pipeline`);
         }
         const f = index * MATERIAL_FLOATS;
+        if (f < 0 || !Number.isSafeInteger(index) || f + MATERIAL_FLOATS > Math.min(out.length, outU.length))
+            throw new NovaError("NV-RENDER-0001", `packMaterial index ${index} requires ${MATERIAL_FLOATS} words per material (MATERIAL_FLOATS)`);
         out.fill(0, f, f + MATERIAL_FLOATS);
         const slots = new Array<Texture | null>(TEX_SLOTS).fill(null);
         let base: [number, number, number, number] = [1, 1, 1, 1];
@@ -322,8 +324,15 @@ export class GpuSceneResources {
                 specularWeight = material.specularIntensity;
                 specularColor = [material.specularColor.r, material.specularColor.g, material.specularColor.b];
                 slots[TEX_COAT] = material.clearcoatMap;
-                slots[TEX_LAYER] = material.layerMap;
-                slots[TEX_SHEEN] = material.sheenMap;
+                slots[TEX_TRANSMISSION] = material.transmissionMap;
+                slots[TEX_SHEEN_COLOR] = material.sheenColorMap;
+                const layers = ["clearcoatRoughnessMap", "iridescenceMap", "specularIntensityMap", "sheenRoughnessMap"] as const;
+                for (const [i, key] of layers.entries()) {
+                    const texture = material[key];
+                    if (!texture) continue;
+                    if (isVirtualTexture(texture)) throw new NovaError("NV-RENDER-0001", `material ${material.id}: ${key} requires a resident texture`);
+                    outU[f + 128 + i] = this.textureView(texture) + 1;
+                }
             }
         } else if (material instanceof OpenPBRMaterial) {
             base = [material.baseColor.r * material.baseWeight, material.baseColor.g * material.baseWeight, material.baseColor.b * material.baseWeight, material.geometryOpacity * material.opacity];
@@ -379,7 +388,7 @@ export class GpuSceneResources {
             transmission === 0 && (material instanceof MeshStandardMaterial || material instanceof OpenPBRMaterial)) {
             const albedo = slots[TEX_BASE_COLOR];
             if (albedo && !isVirtualTexture(albedo) && albedo.wrapS === "repeat" && albedo.wrapT === "repeat" &&
-                slots.slice(1).every((t) => t === null)) {
+                slots.slice(1).every((t) => t === null) && !outU.subarray(f + 128, f + 132).some(Boolean)) {
                 flags |= 32;   // kMatAntiTile
                 this.hasAntiTile = true;
             }

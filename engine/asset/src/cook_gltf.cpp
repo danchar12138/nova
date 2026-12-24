@@ -262,6 +262,35 @@ struct BakedTexture : TextureSampling {
     std::string format = "rgba8";   // "rgba8", "bc7", "bc5" or "bc4": the blob holds the whole mip chain in that format
 };
 
+// Preserve the authored resolution, sampler, color space and placement of each input.
+// Share the same mapping for compression decisions and the actual material bindings.
+struct LayerTexture {
+    const char* extension;
+    const char* input;
+    const char* slot;
+    TextureUse use;
+
+    const json* find(const json& material) const {
+        if (!material.contains("extensions"))
+            return nullptr;
+        const auto& extensions = material["extensions"];
+        if (!extensions.contains(extension) || !extensions[extension].contains(input))
+            return nullptr;
+        return &extensions[extension][input];
+    }
+};
+constexpr LayerTexture layerTextures[] = {
+    {"KHR_materials_clearcoat", "clearcoatTexture", "coat", TextureUse::Data},
+    {"KHR_materials_clearcoat", "clearcoatRoughnessTexture", "coatRoughness", TextureUse::Data},
+    {"KHR_materials_clearcoat", "clearcoatNormalTexture", "coatNormal", TextureUse::Normal},
+    {"KHR_materials_transmission", "transmissionTexture", "transmission", TextureUse::Data},
+    {"KHR_materials_iridescence", "iridescenceTexture", "iridescence", TextureUse::Data},
+    {"KHR_materials_specular", "specularTexture", "specular", TextureUse::Data},
+    {"KHR_materials_sheen", "sheenColorTexture", "sheenColor", TextureUse::Color},
+    {"KHR_materials_sheen", "sheenRoughnessTexture", "sheenRoughness", TextureUse::Data},
+    {"KHR_materials_anisotropy", "anisotropyTexture", "anisotropy", TextureUse::Data},
+};
+
 struct TextureBaker {
     Document& doc;
     Blob& blob;
@@ -270,7 +299,6 @@ struct TextureBaker {
     std::map<int, DecodedImage> decoded;                // image index -> decoded RGBA8
     bool compress = true;                                // CookOptions::compressTextures
     std::map<int, uint32_t> usage;                       // image index -> bit set of the TextureUse values its slots need
-    std::map<std::string, int> packedCache;              // channel packed extension textures (getPacked)
 
     // Check before narrowing JSON numbers. Fractional and overflowing values must not alias valid enums or indices.
     static bool nonnegativeInt(const json& value, int& result) {
@@ -311,9 +339,9 @@ struct TextureBaker {
             const json pbr = m.value("pbrMetallicRoughness", json::object());
             if (pbr.contains("baseColorTexture")) note(pbr["baseColorTexture"], TextureUse::Color);
             if (pbr.contains("metallicRoughnessTexture")) note(pbr["metallicRoughnessTexture"], TextureUse::Data);
-            if (m.contains("extensions") && m["extensions"].contains("KHR_materials_clearcoat")) {
-                const auto& coat = m["extensions"]["KHR_materials_clearcoat"];
-                if (coat.contains("clearcoatNormalTexture")) note(coat["clearcoatNormalTexture"], TextureUse::Normal);
+            for (const auto& binding : layerTextures) {
+                if (const auto* info = binding.find(m))
+                    note(*info, binding.use);
             }
             if (m.contains("normalTexture")) note(m["normalTexture"], TextureUse::Normal);
             if (m.contains("occlusionTexture")) note(m["occlusionTexture"], TextureUse::Mask);
@@ -417,13 +445,6 @@ struct TextureBaker {
         return out;
     }
 
-    bool sameSampling(const json& a, const json& b) const {
-        const auto& textures = doc.root["textures"];
-        const int i = a.value("index", -1), j = b.value("index", -1);
-        if (i < 0 || j < 0 || size_t(i) >= textures.size() || size_t(j) >= textures.size()) return false;
-        return sampling(samplerOf(textures[size_t(i)])) == sampling(samplerOf(textures[size_t(j)]));
-    }
-
     /// Cooks `image` (mips, BC format) into the blob and records it with the wrap and filter modes of glTF sampler `sampler`; -1 on failure.
     int bake(const DecodedImage& image, const std::string& name, bool srgb, TextureUse use, int sampler) {
         BakedTexture bt;
@@ -454,52 +475,6 @@ struct TextureBaker {
         return static_cast<int>(baked.size() - 1);
     }
 
-    /// One channel read of a glTF texture (`info` is the textureInfo) into channel `dst` of a packed image.
-    struct PackRead { const json* info; int src; int dst; };
-
-    /// Packs channels of up to four extension textures into one RGBA8 texture (unread channels are 255), so that a single material slot can carry
-    /// them (see the kTex* slots of nova/common.slang). Textures of different sizes are sampled nearest to the largest. The caller makes sure that
-    /// all reads share texCoord and transform. Returns the baked index or -1.
-    int getPacked(const std::string& name, const std::vector<PackRead>& reads, bool srgb) {
-        std::string key = (srgb ? "s" : "l");
-        int sampler = -1;
-        std::vector<const DecodedImage*> images;
-        uint32_t w = 0, h = 0;
-        for (const PackRead& r : reads) {
-            const int tex = (*r.info)["index"].get<int>();
-            const int source = sourceOf(tex);
-            const DecodedImage* img = source >= 0 ? loadImage(source) : nullptr;
-            if (img && img->hdr) img = nullptr;
-            images.push_back(img);
-            key += std::format("|{}.{}>{}", tex, r.src, r.dst);
-            if (img) {
-                w = std::max(w, img->width);
-                h = std::max(h, img->height);
-                const json& textures = doc.root.value("textures", json::array());
-                if (images.size() == 1) sampler = samplerOf(textures[static_cast<size_t>(tex)]);
-            }
-        }
-        if (auto it = packedCache.find(key); it != packedCache.end()) return it->second;
-        if (w == 0 || h == 0) return -1;
-        DecodedImage out;
-        out.width = w;
-        out.height = h;
-        out.data.assign(static_cast<size_t>(w) * h * 4, 255);
-        for (size_t i = 0; i < reads.size(); ++i) {
-            const DecodedImage* img = images[i];
-            if (!img) continue;
-            for (uint32_t y = 0; y < h; ++y) {
-                const uint64_t sy = static_cast<uint64_t>(y) * img->height / h;
-                for (uint32_t x = 0; x < w; ++x) {
-                    const uint64_t sx = static_cast<uint64_t>(x) * img->width / w;
-                    out.data[(static_cast<size_t>(y) * w + x) * 4 + static_cast<size_t>(reads[i].dst)] = img->data[(sy * img->width + sx) * 4 + static_cast<size_t>(reads[i].src)];
-                }
-            }
-        }
-        const int index = bake(out, name, srgb, srgb ? TextureUse::Color : TextureUse::Data, sampler);
-        if (index >= 0) packedCache[key] = index;
-        return index;
-    }
 };
 
 // ---- materials ---------------------------------------------------------------------------------------------------------------
@@ -526,16 +501,6 @@ json textureSlot(Document& doc, TextureBaker& baker, const json& info, bool srgb
     const int baked = baker.get(info["index"].get<int>(), srgb, use);
     if (baked < 0) return nullptr;
     return slotFrom(baked, info);
-}
-
-/// True when both textureInfos read the same uv set through the same transform (a requirement of packing them into one slot).
-bool samePlacement(const json& a, const json& b) {
-    auto transform = [](const json& i) { return i.contains("extensions") && i["extensions"].contains("KHR_texture_transform") ? i["extensions"]["KHR_texture_transform"] : json::object(); };
-    json ta = transform(a), tb = transform(b);
-    ta.erase("texCoord");
-    tb.erase("texCoord");
-    const int ca = a.value("texCoord", transform(a).value("texCoord", 0)), cb = b.value("texCoord", transform(b).value("texCoord", 0));
-    return ca == cb && ta == tb;
 }
 
 // glTF extensions the cooker maps (material layers: see bakeMaterial; KHR_mesh_quantization is plain accessor decoding).
@@ -631,45 +596,12 @@ json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t inde
     if (m.contains("normalTexture")) put("normal", m["normalTexture"], false, TextureUse::Normal);
     if (m.contains("occlusionTexture")) put("occlusion", m["occlusionTexture"], false, TextureUse::Mask);
     if (m.contains("emissiveTexture")) put("emissive", m["emissiveTexture"], true, TextureUse::Color);
-    // Extension textures: three packed slots (coat: r weight, g roughness; layer: r transmission, b iridescence, a specular; sheen: rgb color, a roughness).
-    if (m.contains("extensions")) {
-        const json& ext = m["extensions"];
-        auto info = [&](const char* extension, const char* key) -> const json* {
-            if (!ext.contains(extension) || !ext[extension].contains(key) || !ext[extension][key].is_object() || !ext[extension][key].contains("index")) return nullptr;
-            return &ext[extension][key];
-        };
-        auto packSlot = [&](const char* slotName, std::vector<TextureBaker::PackRead> reads, bool srgb) {
-            // Reads that use another uv set or transform than the first cannot share the slot: drop them with a warning.
-            std::vector<TextureBaker::PackRead> kept;
-            for (const auto& r : reads) {
-                if (!r.info) continue;
-                const int tex = r.info->value("index", -1);
-                const auto& textures = doc.root.value("textures", json::array());
-                if (tex >= 0 && size_t(tex) < textures.size() && !baker.sampling(TextureBaker::samplerOf(textures[size_t(tex)])).valid) {
-                    doc.warn("bad-texture", name, std::string("invalid sampler for extension texture of the '") + slotName + "' group, texture is not imported");
-                    continue;
-                }
-                if (!kept.empty() && (!samePlacement(*kept[0].info, *r.info) || !baker.sameSampling(*kept[0].info, *r.info))) {
-                    doc.warn("unsupported-extension", name, std::string("an extension texture of the '") + slotName + "' group uses another uv set, transform or sampler than its first texture and is not imported");
-                    continue;
-                }
-                kept.push_back(r);
-            }
-            if (kept.empty()) return;
-            const int baked = baker.getPacked(name + " " + slotName, kept, srgb);
-            if (baked >= 0) slots[slotName] = slotFrom(baked, *kept[0].info);
-        };
-        if (const auto* normal = info("KHR_materials_clearcoat", "clearcoatNormalTexture")) {
-            put("coatNormal", *normal, false, TextureUse::Normal);
-            out["coatNormalScale"] = normal->value("scale", 1.0);
+    for (const auto& binding : layerTextures) {
+        if (const auto* info = binding.find(m)) {
+            put(binding.slot, *info, binding.use == TextureUse::Color, binding.use);
+            if (binding.use == TextureUse::Normal)
+                out["coatNormalScale"] = info->value("scale", 1.0);
         }
-        packSlot("coat", {{info("KHR_materials_clearcoat", "clearcoatTexture"), 0, 0}, {info("KHR_materials_clearcoat", "clearcoatRoughnessTexture"), 1, 1}}, false);
-        packSlot("layer", {{info("KHR_materials_transmission", "transmissionTexture"), 0, 0}, {info("KHR_materials_iridescence", "iridescenceTexture"), 0, 2},
-                           {info("KHR_materials_specular", "specularTexture"), 3, 3}}, false);
-        packSlot("sheen", {{info("KHR_materials_sheen", "sheenColorTexture"), 0, 0}, {info("KHR_materials_sheen", "sheenColorTexture"), 1, 1},
-                           {info("KHR_materials_sheen", "sheenColorTexture"), 2, 2}, {info("KHR_materials_sheen", "sheenRoughnessTexture"), 3, 3}}, true);
-        if (const auto* direction = info("KHR_materials_anisotropy", "anisotropyTexture"))
-            put("anisotropy", *direction, false, TextureUse::Data);
     }
     out["textures"] = slots;
 
@@ -958,18 +890,8 @@ std::string hashSourceFiles(const fs::path& source, const CookOptions& options) 
     std::vector<uint8_t> bytes;
     if (readFileBytes(source, bytes)) mix(bytes.data(), bytes.size());
     mix(reinterpret_cast<const uint8_t*>(&options.scale), sizeof(float));
-    // 2: skins, animations, morph targets, joint data in vertex slots 14 and 15
-    // 3: material layer extensions (transmission, volume, sheen, specular, anisotropy, iridescence), texture rotation by pi, meshoptimizer reordering
-    // 4: block-compressed textures (BC7 colour/data, BC5 normals, BC4 masks); the texture policy and encoder version and the compress switch are part of the key
-    // 5: extension textures (packed coat / layer / sheen slots), dispersion, KHR_texture_transform rotation of any angle
-    // 6: independent coat normal texture, placement and strength
-    // 7: independent sampler filters and no-mipmap payloads, compatible packed samplers
-    // 8: reject invalid sampler references and numeric values before narrowing
-    // 9: COLOR_0 with optional extra color words for skinned primitives
-    // 10: external file contents and reload dependencies, including GLB
-    // 11: record the expected blob length for local cache reuse
-    // 12: keep linear direction and strength textures for anisotropic materials
-    const uint32_t formatVersion = 12;
+    // Bump for incompatible cook layouts, including per-texture material layer bindings.
+    const uint32_t formatVersion = 13;
     mix(reinterpret_cast<const uint8_t*>(&formatVersion), sizeof(formatVersion));
     const uint32_t textureKey = kTextureCookVersion * 2 + (options.compressTextures ? 1u : 0u);
     mix(reinterpret_cast<const uint8_t*>(&textureKey), sizeof(textureKey));

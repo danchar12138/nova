@@ -118,7 +118,7 @@ def verify(output):
         result["ray_comparison"] = evaluate_rays(*(json.loads((output / name).read_bytes()) for name in files[1:]))
         result["comparison"] = evaluate(json.loads((output / "captures.json").read_bytes()))
         tests = result["tests"]
-        if tests.get("failed") or tests.get("passed", 0) < 9 or tests.get("skipped") or "error" in tests:
+        if tests.get("failed") or tests.get("passed", 0) < 10 or tests.get("skipped") or "error" in tests:
             raise ValueError("material observation tests failed")
         if sources != {path: file_digest(REPO / path) for path in SOURCES} or library != inventory(REPO / "lib") or binary_hash != file_digest(exe_path()):
             raise ValueError("implementation changed during capture")

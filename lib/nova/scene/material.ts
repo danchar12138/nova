@@ -203,8 +203,10 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     readonly isMeshPhysicalMaterial = true;
     clearcoat = 0;
     clearcoatRoughness = 0;
-    /** Clear coat texture: r multiplies `clearcoat`, g multiplies `clearcoatRoughness` (packed linear RG; use 1 for an unmodulated channel). */
+    /** Linear red channel multiplies clearcoat. Independent placement and sampling for each layer input. */
     clearcoatMap: Texture | null = null;
+    /** Resident texture. Linear green channel multiplies clearcoatRoughness. Assign the same texture to both properties for RG. */
+    clearcoatRoughnessMap: Texture | null = null;
     /** Linear tangent-space normal of the clear coat, independent of the base map. Null follows the base shading normal.
      * @example
      * const paint = new MeshPhysicalMaterial({ clearcoat: 1, clearcoatNormalMap: new DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1) });
@@ -247,10 +249,16 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
      * const glass = new MeshPhysicalMaterial({ transmission: 1, roughness: 0, ior: 1.52, dispersion: 20 / 60 });
      */
     dispersion = 0;
-    /** Sheen texture: rgb multiplies `sheenColor`, a multiplies `sheenRoughness` (glTF `sheenColorTexture` + `sheenRoughnessTexture`). */
-    sheenMap: Texture | null = null;
-    /** Layer texture: r multiplies `transmission`, b multiplies `iridescence`, a multiplies `specularIntensity` (glTF transmission, iridescence and specular textures packed into one). */
-    layerMap: Texture | null = null;
+    /** RGB multiplies sheenColor. Use sRGB decoding for glTF color data. */
+    sheenColorMap: Texture | null = null;
+    /** Resident texture. Alpha multiplies sheenRoughness. */
+    sheenRoughnessMap: Texture | null = null;
+    /** Linear red channel multiplies transmission. */
+    transmissionMap: Texture | null = null;
+    /** Resident texture. Linear red channel multiplies iridescence. */
+    iridescenceMap: Texture | null = null;
+    /** Resident texture. Alpha multiplies specularIntensity. */
+    specularIntensityMap: Texture | null = null;
     constructor(parameters?: MaterialParameters<MeshPhysicalMaterial>) {
         super();
         this.type = "MeshPhysicalMaterial";

@@ -154,7 +154,7 @@ it("material support > anisotropy texture rotates the highlight and modulates it
 });
 
 it("material support > rejects ineffective settings and conflicting layouts before GPU submission", () => {
-    for (const key of ["alphaMap", "flatShading", "envMapIntensity", "depthTest", "depthWrite", "clearcoatRoughnessMap"])
+    for (const key of ["alphaMap", "flatShading", "envMapIntensity", "depthTest", "depthWrite", "layerMap", "sheenMap"])
         expect(() => new MeshPhysicalMaterial().setValues({ [key]: true })).toThrow(key);
     expect(() => new OpenPBRMaterial().setValues({ coatColor: 0 })).toThrow("coatColor");
     expect(new SlangMaterial({ file: "custom.slang", depthWrite: false }).clone().depthWrite).toBe(false);
@@ -215,4 +215,29 @@ it("material support > MaterialX BC7 red scalars keep separate UVs across raster
         expect(error(wrong) > 0.01).toBe(true);
         expect(error(actual)).toBeLessThan(0.002);
     }
+});
+
+
+it("material support > forward transmission uses the sampled red channel, not just the factor", async () => {
+    const scene = new Scene(), camera = new PerspectiveCamera(20, 1, 0.01, 10);
+    scene.background = new Color(0, 0, 0); camera.position.z = 1;
+    const geometry = new PlaneGeometry(2, 2);
+    const glass = new Mesh(geometry, new MeshPhysicalMaterial());
+    const behind = new Mesh(geometry, new MeshBasicMaterial({ color: new Color(0.25, 0.5, 1) }));
+    behind.position.z = -0.5; scene.add(glass, behind);
+    const renderer = new Renderer({ width: 32, height: 32, upscaler: "off", present: false });
+    renderer.mode = "raster"; renderer.autoExposure = false; renderer.antialiasing = "none";
+    renderer.gi.enabled = renderer.ao.enabled = renderer.caustics.enabled = renderer.rayTracedReflections = false;
+    try {
+        const render = async (factor: number, red?: number) => {
+            const transmissionMap = red === undefined ? null : new DataTexture(new Float32Array([red, 1, 0, 1]), 1, 1, "rgba32f");
+            glass.material = new MeshPhysicalMaterial({ color: 0xffffff, roughness: 0, specularIntensity: 0, transmission: factor, transmissionMap });
+            renderer.render(scene, camera);
+            return await linearSceneRgb(renderer);
+        };
+        const reference = await render(0.25), unmodulated = await render(1), mapped = await render(1, 0.25);
+        const difference = (rgb: number[]) => Math.max(...rgb.map((value, i) => Math.abs(value - reference[i]!)));
+        expect(difference(unmodulated) > 0.4).toBe(true);
+        expect(difference(mapped)).toBeLessThan(0.002);
+    } finally { renderer.dispose(); }
 });

@@ -105,7 +105,7 @@ struct MaterialData
     uint model;              // shading model: 0 standard, 1 skin, 2 hair, 3 eye, 4 cloth, 5 leaf (see kModel*)
     float normalScaleY;     // independent normal-map Y scale, used by NOVA_NORMAL_SCALE_XY
     uint metalnessDescriptor; // optional 32-byte view, or kInvalid
-    uint tex[10];            // baseColor, metalRoughness, normal, occlusion, emissive, coat, height, detail normal, subsurface mask, spare
+    uint tex[10];            // baseColor, metalRoughness, normal, occlusion, emissive, coat, height, detail normal, transmission, sheen color
     uint sampler[10];
     float4 uvTransform[10];  // scale.xy, offset.xy per slot (rotation baked into the matrix below when needed)
     float4 transmission;     // x: transmission weight, y: thickness (m), z: attenuation distance (m, 0 = none), w: dispersion (20 / Abbe number)
@@ -118,6 +118,7 @@ struct MaterialData
     float4 detail;           // x: height scale (uv units at full height), y: detail normal scale, z: detail uv tiling, w: coat ior
     float4 modelParams;      // shading model specific (hair: x shift, y azimuthal roughness; eye: x iris depth, y iris radius, z cornea ior)
     float4 uvRot[3];         // last zw: coat view + 1 (uint bits), scale; KHR_texture_transform rotation (radians) of slot s in uvRot[s / 4][s % 4]; 0 = none
+    uint4 layerViews;        // one-based texture views: coat roughness, iridescence, specular weight, sheen roughness
 };
 // Compile-time selection preserves declared scalar behavior in existing playable variants.
 float2 matNormalScale(MaterialData m)
@@ -128,9 +129,7 @@ float2 matNormalScale(MaterialData m)
     return float2(m.normalScale, m.normalScale);
 #endif
 }
-// kTexCoat: r clear coat weight, g clear coat roughness. kTexLayer: r transmission, b iridescence, a specular weight (all multiply the factors).
-// kTexSheen: rgb sheen color, a sheen roughness (multiply the factors).
-static const uint kTexBaseColor = 0u, kTexMetalRough = 1u, kTexNormal = 2u, kTexOcclusion = 3u, kTexEmissive = 4u, kTexCoat = 5u, kTexHeight = 6u, kTexDetailNormal = 7u, kTexLayer = 8u, kTexSheen = 9u;
+static const uint kTexBaseColor = 0u, kTexMetalRough = 1u, kTexNormal = 2u, kTexOcclusion = 3u, kTexEmissive = 4u, kTexCoat = 5u, kTexHeight = 6u, kTexDetailNormal = 7u, kTexTransmission = 8u, kTexSheenColor = 9u;
 // Individual roughness/metalness inputs use the existing slot for roughness and an optional bindless view for metalness.
 static const uint kMatSeparateMetalRough = 64u, kMatMetalOnly = 128u, kMatRedScalars = 1024u;
 bool matUsesMetalOnly(MaterialData m)

@@ -43,13 +43,24 @@ it("GLTFLoader sampler > preserves all six minification filters and explicit wra
     } finally { resources.dispose(); pipeline.dispose(); output.dispose(); }
 });
 
-it("GLTFLoader sampler > warns before incompatible extension samplers are packed", async () => {
+it("GLTFLoader sampler > keeps independent layer samplers and effective UV overrides", async () => {
     const source = JSON.parse(readText("assets/ext-textures.gltf"));
     source.samplers = [{ minFilter: 9987 }, { minFilter: 9728 }];
     source.textures[0].sampler = 0; source.textures[1].sampler = 1;
+    const layers = source.materials[0].extensions;
+    layers.KHR_materials_clearcoat.clearcoatRoughnessTexture.extensions.KHR_texture_transform = { texCoord: 1, rotation: 0.75 };
+    layers.KHR_materials_iridescence = { iridescenceFactor: 1, iridescenceTexture: { index: 0, texCoord: 1 } };
     writeFile(".nova/sampler-conflict.gltf", JSON.stringify(source));
     const result = await new GLTFLoader().loadAsync(".nova/sampler-conflict.gltf");
-    expect(result.validation.some(d => d.code === "unsupported-extension" && d.message.includes("sampler"))).toBe(true);
+    expect(result.validation.some(d => d.code === "unsupported-extension")).toBe(false);
+    let found: Mesh | undefined;
+    result.scene.traverse(o => { if (o instanceof Mesh) found = o; });
+    if (!found) throw new Error("fixture has no mesh");
+    const material = found.material as MeshPhysicalMaterial;
+    const a = material.clearcoatMap!, b = material.clearcoatRoughnessMap!;
+    expect([a.minFilter, a.channel, a.rotation]).toEqual(["linear", 0, 0.5]);
+    expect([b.minFilter, b.channel, b.rotation, b.mipLevels]).toEqual(["nearest", 1, 0.75, 1]);
+    expect([material.iridescenceMap!.channel, material.transmissionMap!.channel]).toEqual([1, 0]);
     source.samplers[1].minFilter = 9987;
     writeFile(".nova/sampler-equivalent.gltf", JSON.stringify(source));
     const equivalent = await new GLTFLoader().loadAsync(".nova/sampler-equivalent.gltf");
@@ -99,7 +110,7 @@ it("GLTFLoader sampler > diagnoses invalid sampler references and numeric modes 
     expect(failures).toEqual([]);
 });
 
-it("GLTFLoader sampler > keeps valid packed channels when another channel has an invalid sampler", async () => {
+it("GLTFLoader sampler > keeps valid texture inputs when another input has an invalid sampler", async () => {
     const source = JSON.parse(readText("assets/ext-textures.gltf"));
     source.textures[0].sampler = -1;
     writeFile(".nova/sampler-partial.gltf", JSON.stringify(source));
@@ -109,9 +120,10 @@ it("GLTFLoader sampler > keeps valid packed channels when another channel has an
     if (!found) throw new Error("fixture has no mesh");
     const material = found.material as MeshPhysicalMaterial;
     expect(result.validation.some(d => d.code === "bad-texture" && d.message.includes("sampler"))).toBe(true);
-    expect(material.clearcoatMap !== null).toBe(true);
+    expect(material.clearcoatMap).toBe(null);
+    expect(material.clearcoatRoughnessMap !== null).toBe(true);
     expect(material.clearcoatNormalMap).toBe(null);
-    expect(material.sheenMap !== null).toBe(true);
+    expect(material.sheenColorMap !== null).toBe(true);
 });
 
 

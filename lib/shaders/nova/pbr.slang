@@ -826,30 +826,29 @@ float4 layerSample(MaterialData m, uint slot, float2 uv, float2 duvdx, float2 du
     return layerSample(m, slot, float4(uv, uv), float4(duvdx, duvdx), float4(duvdy, duvdy));
 }
 
-/// The per pixel modulation of the layer factors by the layer textures (glTF extension textures; channels at kTexCoat, kTexLayer, kTexSheen in common.slang).
-/// Call after applyMaterialExt; returns the transmission of the pixel (the caller assigns it where it sets `transmission`).
-float applyMaterialLayerTextures(MaterialData m, float4 uv, float4 duvdx, float4 duvdy, inout Surface s)
+/// Project each independent view onto a local slot; all UVs, transforms and gradients follow that input.
+float4 layerViewSample(MaterialData m, uint view, float4 uv, float4 dx, float4 dy)
+{
+    return layerSample(matFrameView(m, view), kTexNormal, uv, dx, dy);
+}
+
+float applyMaterialLayerTextures(MaterialData m, float4 uv, float4 dx, float4 dy, inout Surface s)
 {
     if (m.tex[kTexCoat] != kInvalid)
-    {
-        float4 c = layerSample(m, kTexCoat, uv, duvdx, duvdy);
-        s.coatWeight *= c.r;
-        s.coatRoughness *= c.g;
-    }
+        s.coatWeight *= layerSample(m, kTexCoat, uv, dx, dy).r;
+    if (m.layerViews.x != 0u)
+        s.coatRoughness *= layerViewSample(m, m.layerViews.x, uv, dx, dy).g;
+    if (m.layerViews.y != 0u)
+        s.thinFilm *= layerViewSample(m, m.layerViews.y, uv, dx, dy).r;
+    if (m.layerViews.z != 0u)
+        s.specularWeight *= layerViewSample(m, m.layerViews.z, uv, dx, dy).a;
+    if (m.tex[kTexSheenColor] != kInvalid)
+        s.sheenColor *= layerSample(m, kTexSheenColor, uv, dx, dy).rgb;
+    if (m.layerViews.w != 0u)
+        s.sheenRoughness *= layerViewSample(m, m.layerViews.w, uv, dx, dy).a;
     float transmission = m.transmission.x;
-    if (m.tex[kTexLayer] != kInvalid)
-    {
-        float4 l = layerSample(m, kTexLayer, uv, duvdx, duvdy);
-        transmission *= l.r;
-        s.thinFilm *= l.b;
-        s.specularWeight *= l.a;
-    }
-    if (m.tex[kTexSheen] != kInvalid)
-    {
-        float4 h = layerSample(m, kTexSheen, uv, duvdx, duvdy);
-        s.sheenColor *= h.rgb;
-        s.sheenRoughness *= h.a;
-    }
+    if (m.tex[kTexTransmission] != kInvalid)
+        transmission *= layerSample(m, kTexTransmission, uv, dx, dy).r;
     return transmission;
 }
 float applyMaterialLayerTextures(MaterialData m, float2 uv, float2 duvdx, float2 duvdy, inout Surface s)

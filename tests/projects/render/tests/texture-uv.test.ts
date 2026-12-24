@@ -36,7 +36,7 @@ async function capture(mode: "raster" | "hybrid" | "pt" | "reference", slot: str
     else if (slot === "metal") material.metalnessMap = map;
     else if (slot === "emission") { material.emissive.setRGB(1, 1, 1); material.emissiveMap = map; }
     else if (slot === "coat") { material.clearcoat = 1; material.clearcoatRoughness = 0.4; material.clearcoatMap = map; }
-    else if (slot === "sheen") { material.sheen = 1; material.sheenColor.setRGB(1, 1, 1); material.sheenMap = map; }
+    else if (slot === "sheen") { material.sheen = 1; material.sheenColor.setRGB(1, 1, 1); material.sheenColorMap = map; }
     else if (slot.startsWith("detail")) material.detailNormalMap = map;
     else if (slot.startsWith("normal")) material.normalMap = map;
     else if (slot.startsWith("coatNormal")) { material.clearcoat = 1; material.clearcoatRoughness = 0.4; material.clearcoatNormalMap = map; }
@@ -130,14 +130,14 @@ it("texture UV > rejects unsupported channels in main and independent texture vi
 });
 
 
-it("texture UV > preserves each slot and both independent views in packed GPU records", async () => {
-    const resources = new GpuSceneResources(), packed = new Float32Array(24*MATERIAL_FLOATS), words = new Uint32Array(packed.buffer);
+it("texture UV > preserves each slot and independent layer views in packed GPU records", async () => {
+    const resources = new GpuSceneResources(), packed = new Float32Array(32*MATERIAL_FLOATS), words = new Uint32Array(packed.buffer);
     const materials = createBuffer({size:packed.byteLength,stride:MATERIAL_FLOATS*4,usage:BufferUsage.Storage|BufferUsage.CopyDst});
-    const output = createBuffer({size:24*16,stride:16,usage:BufferUsage.Storage|BufferUsage.CopySrc});
+    const output = createBuffer({size:32*16,stride:16,usage:BufferUsage.Storage|BufferUsage.CopySrc});
     const pipeline = createComputePipeline({file:"texture-uv-probe.slang",defines:[...BUILTIN_MATERIAL_DEFINES]});
     const rows: object[] = [], failed: number[] = [];
     try {
-        for(let i=0;i<24;i++) {
+        for(let i=0;i<32;i++) {
             const material = new MeshPhysicalMaterial(), tex = texture(i%2);
             if(i<2)material.map=tex;
             else if(i<4)material.roughnessMap=material.metalnessMap=tex;
@@ -147,15 +147,19 @@ it("texture UV > preserves each slot and both independent views in packed GPU re
             else if(i<12)material.clearcoatMap=tex;
             else if(i<14)material.heightMap=tex;
             else if(i<16)material.detailNormalMap=tex;
-            else if(i<18)material.layerMap=tex;
-            else if(i<20)material.sheenMap=tex;
+            else if(i<18)material.transmissionMap=tex;
+            else if(i<20)material.sheenColorMap=tex;
             else if(i<22){material.roughnessMap=texture(0);material.metalnessMap=tex;}
-            else {material.clearcoat=1;material.clearcoatNormalMap=tex;}
+            else if(i<24){material.clearcoat=1;material.clearcoatNormalMap=tex;}
+            else if(i<26)material.clearcoatRoughnessMap=tex;
+            else if(i<28)material.iridescenceMap=tex;
+            else if(i<30)material.specularIntensityMap=tex;
+            else material.sheenRoughnessMap=tex;
             resources.packMaterial(material,packed,words,i);
         }
-        materials.write(packed);pipeline.dispatchThreads({materials,output:output.uav},[24]);
+        materials.write(packed);pipeline.dispatchThreads({materials,output:output.uav},[32]);
         const actual = new Float32Array(await output.read());
-        for(let i=0;i<24;i++) {
+        for(let i=0;i<32;i++) {
             const expected = i%2 ? [0.8,0.7,0.6,1] : [0.1,0.2,0.3,1], value = Array.from(actual.slice(i*4,i*4+4));
             if(value.some((v,k)=>!Number.isFinite(v)||Math.abs(v-expected[k]!)>0.000002))failed.push(i);
             rows.push({i,value,expected});
@@ -177,4 +181,25 @@ it("texture UV > repeated authored albedo is unchanged unless stochastic samplin
         material.normalMap = texture(0, true);
         expect(flags()).toBe(0);
     } finally { resources.dispose(); }
+});
+
+
+it("texture UV > samples independent layer channels in one GPU material without repacking", async () => {
+    const resources = new GpuSceneResources(), packed = new Float32Array(MATERIAL_FLOATS);
+    const materials = createBuffer({size: packed.byteLength, stride: packed.byteLength, usage: BufferUsage.Storage | BufferUsage.CopyDst});
+    const output = createBuffer({size: 48, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopySrc});
+    const pipeline = createComputePipeline({file: "texture-uv-probe.slang", entry: "layers", defines: [...BUILTIN_MATERIAL_DEFINES]});
+    try {
+        const a = texture(0), b = texture(1);
+        a.data = b.data = new Float32Array([0.1,0.2,0.3,0.4, 0.8,0.7,0.6,0.5]);
+        const material = new MeshPhysicalMaterial({ clearcoat: 1, clearcoatRoughness: 1, iridescence: 1,
+            specularIntensity: 1, sheen: 1, sheenColor: 0xffffff, sheenRoughness: 1, transmission: 0.5,
+            clearcoatMap: a, clearcoatRoughnessMap: b, iridescenceMap: b, specularIntensityMap: a,
+            sheenColorMap: a, sheenRoughnessMap: b, transmissionMap: a });
+        resources.packMaterial(material, packed, new Uint32Array(packed.buffer), 0);
+        materials.write(packed); pipeline.dispatchThreads({materials, output: output.uav}, [1]);
+        const result = new Float32Array(await output.read());
+        const expected = [0.1,0.7,0.8,0.4, 0.1,0.2,0.3,0.5, 0.05,0,0,0];
+        expect(Array.from(result)).toEqual(Array.from(new Float32Array(expected)));
+    } finally { resources.dispose(); materials.dispose(); output.dispose(); pipeline.dispose(); }
 });

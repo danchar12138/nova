@@ -1,5 +1,5 @@
 // glTF material layer extensions: transmission + volume, sheen, specular, anisotropy and iridescence survive the cook and land on
-// MeshPhysicalMaterial (which the renderer maps onto OpenPBR). Extension textures are channel packed into the coat / layer / sheen maps.
+// MeshPhysicalMaterial (which the renderer maps onto OpenPBR). Each extension texture keeps its own sampler and transform.
 import { GLTFLoader, Mesh, MeshPhysicalMaterial } from "nova";
 import { describe, expect, it } from "nova/test";
 
@@ -27,25 +27,25 @@ describe("GLTFLoader material extensions", () => {
         expect(model.validation.some((f) => f.code === "unsupported-extension")).toBe(false);
     });
 
-    it("packs the extension textures and keeps a texture transform rotation of any angle", async () => {
+    it("preserves the extension textures and keeps a texture transform rotation of any angle", async () => {
         const model = await new GLTFLoader().loadAsync("assets/ext-textures.gltf");
         let mesh: Mesh | null = null;
         model.scene.traverse((o) => { if (o instanceof Mesh) mesh = o; });
         const m = (mesh as Mesh | null)?.material as MeshPhysicalMaterial;
         near(m.dispersion, 0.3);
-        // clearcoat weight (image 0, r) and roughness (image 1, g) come from two images: one packed texture
+        // clearcoat weight (image 0, r) and roughness (image 1, g) come from independent images
         const normal = m.clearcoatNormalMap!;
         near(m.clearcoatNormalScale, 0.375); near(normal.rotation, 0.25); near(normal.offset[1], 0.75);
         expect((normal.data as Uint8Array)[0]).toBe(51);
         const coat = m.clearcoatMap!;
-        const px = coat.data as Uint8Array;
-        expect([px[0], px[1], px[2], px[3]]).toEqual([51, 102, 255, 255]);
+        expect((coat.data as Uint8Array)[0]).toBe(51);
+        expect((m.clearcoatRoughnessMap!.data as Uint8Array)[1]).toBe(102);
         near(coat.rotation, 0.5); near(coat.repeat[0], 2); near(coat.offset[1], 0.5);
-        // sheen: rgb color + a roughness; layer: r transmission, a specular (b iridescence stays 255)
-        const sheen = m.sheenMap!.data as Uint8Array;
-        expect([sheen[0], sheen[1], sheen[2], sheen[3]]).toEqual([255, 128, 0, 204]);
-        const layer = m.layerMap!.data as Uint8Array;
-        expect([layer[0], layer[1], layer[2], layer[3]]).toEqual([200, 255, 255, 100]);
+        expect(Array.from((m.sheenColorMap!.data as Uint8Array).slice(0, 3))).toEqual([255, 128, 0]);
+        expect((m.sheenRoughnessMap!.data as Uint8Array)[3]).toBe(204);
+        expect((m.transmissionMap!.data as Uint8Array)[0]).toBe(200);
+        expect((m.specularIntensityMap!.data as Uint8Array)[3]).toBe(100);
+        expect(m.iridescenceMap).toBe(null);
         near(m.anisotropy, 0.75); near(m.anisotropyRotation, 0.25);
         expect(m.anisotropyMap).not.toBeNull();
         expect(Array.from((m.anisotropyMap!.data as Uint8Array).slice(0, 3))).toEqual([255, 128, 0]);
@@ -54,7 +54,8 @@ describe("GLTFLoader material extensions", () => {
         expect(m.anisotropyMap!.repeat).toEqual([2, 2]);
         expect(m.anisotropyMap!.offset).toEqual([0.125, 0.25]);
         expect(m.anisotropyMap!.colorSpace).toBe("linear");
-        expect(m.sheenMap!.colorSpace).toBe("srgb");
-        expect(m.layerMap!.colorSpace).toBe("linear");
+        expect(m.sheenColorMap!.colorSpace).toBe("srgb");
+        expect(m.sheenRoughnessMap!.colorSpace).toBe("linear");
+        expect(m.transmissionMap!.colorSpace).toBe("linear");
     });
 });

@@ -293,7 +293,7 @@ struct StandardMaterial : IMaterial
             applyAnisotropyMap(m, texel, tt, bb, s);
         }
 #endif
-        applyMaterialLayerTextures(m, uvPair, dxPair, dyPair, s);
+        s.transmission = applyMaterialLayerTextures(m, uvPair, dxPair, dyPair, s);
         return s;
     }
 };
@@ -380,8 +380,8 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
         float2 pixelNdc = v.position.xy * f.screen.zw * float2(2, -2) + float2(-1, 1);
         float2 motion = v.prevClip.w > 1e-4 ? motionVector(f, pixelNdc, v.prevClip) : float2(0, 0);
         float share = s.opacity;
-        if (md.transmission.x > 0.0 && fp.env[0].sceneColor != kInvalid)
-            share *= 1.0 - md.transmission.x;   // the transmitted share is the scene behind the glass
+        if (s.transmission > 0.0 && fp.env[0].sceneColor != kInvalid)
+            share *= 1.0 - s.transmission;   // the transmitted share is the scene behind the glass
         return float4(motion, 0.0, smoothstep(0.4, 0.6, share));
     }
     float exposure = f.environment.z > 0.5 ? fp.exposureState[0].x * f.environment.w : f.environment.w;
@@ -395,7 +395,8 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
     }
     LightingResources res;
     res.lights = fp.lights; res.env = fp.env; res.shadow = fp.shadow; res.dfg = fp.dfg; res.linearClamp = fp.linearClamp;
-    float transmission = md.transmission.x;
+    float transmission = s.transmission;
+    s.transmission = 0.0; // This pass accounts for the transmitted share below, not a second time in the BSDF.
     EnvData env = fp.env[0];
     float3 tint = s.baseColor;
     if (transmission > 0.0 && env.sceneColor != kInvalid)
