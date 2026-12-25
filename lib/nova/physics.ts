@@ -80,7 +80,9 @@ export class RigidBody {
         return native.physicsBodyState(this.handle);
     }
 
-    /** Teleports the body (metres, quaternion x y z w). */
+    /** Teleports the body (metres, quaternion x y z w). Moving a solid wakes collision-enabled neighbours
+     * near its old and new bounds. No swept contacts or travel velocity. Use {@link RigidBody.moveTo} for
+     * continuous kinematic motion, e.g. a moving support (移动平台). */
     setTransform(position: Vec3, rotation: Quat = [0, 0, 0, 1]): void {
         native.physicsSetTransform(this.handle, position, rotation);
         if (this.object) {
@@ -128,7 +130,7 @@ export class RigidBody {
         return { changedVertices: result.changedVertices!, refitTriangles: result.refitTriangles!, refitNodes: result.refitNodes!, storageBytes: result.storageBytes! };
     }
 
-    /** Removes the body from the world. */
+    /** Removes the body. Removing a solid wakes collision-enabled neighbours near its bounds. */
     remove(): void {
         this.world.removeBody(this);
     }
@@ -274,7 +276,7 @@ export class Physics {
         return b;
     }
 
-    /** Removes a body. */
+    /** Removes a body. See {@link RigidBody.remove} for sleeping neighbours. */
     removeBody(body: RigidBody): void {
         if (body.world !== this || !this.active) throw new NovaError("NV-HANDLE-0001", "body does not belong to this active physics world");
         native.physicsRemoveBody(body.id);

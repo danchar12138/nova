@@ -314,6 +314,34 @@ it("project deformation > high-valence refits skip unused vertices and recover a
     } finally { world.dispose(); }
 });
 
+it("project deformation > removing and teleporting supports wake only eligible neighbours at either endpoint", () => {
+    const world = new Physics({autoStep:false});
+    try {
+        world.setLayerCollision(3,4,false);
+        const slab = (x:number,layer:number,sensor=false) => world.addBody({shape:"box",motion:"static",layer,sensor,
+            halfExtents:[1,0.125,1],position:[x,-0.125,0]});
+        const support=slab(-6,3), middle=slab(0,1), sensor=slab(3,3,true);
+        slab(6,1);
+        const ball = (x:number,layer=0) => world.addBody({shape:"sphere",radius:0.2,position:[x,0.5,0],layer});
+        const left=ball(-6), gap=ball(0), right=ball(6), filtered=ball(6.6,4);
+        const active=()=>[left,gap,right,filtered].map(b=>b.state.active);
+        for(let i=0;i<180;i++) world.step(1/60);
+        expect(active()).toEqual([false,false,false,false]);
+        support.setTransform([-6,-0.125,0],[0,0,0,-1]);
+        sensor.setTransform([0,0,0]); sensor.remove();
+        expect(active()).toEqual([false,false,false,false]);
+        support.setTransform([6,-0.1,0]);
+        expect(active()).toEqual([true,false,true,false]);
+        middle.remove();
+        expect(active()).toEqual([true,true,true,false]);
+        for(let i=0;i<60;i++) world.step(1/60);
+        expect(left.state.position![1]!).toBeLessThan(-1);
+        expect(gap.state.position![1]!).toBeLessThan(-1);
+        expect(right.state.position![1]!).toBeGreaterThan(0.2);
+        expect(filtered.state.active).toBe(false);
+    } finally { world.dispose(); }
+});
+
 it("project deformation > rotating a refitted floor wakes supported sleeping boxes and spheres when support drops", () => {
     const world = new Physics({autoStep:false});
     try {

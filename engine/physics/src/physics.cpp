@@ -294,6 +294,21 @@ struct World::Impl : public ContactListener {
     }
     const BodyRec* rec(uint32_t handle) const { return bodies.get(handle); }
 
+    // A sleeping neighbour cannot discover that its support moved or disappeared by itself.
+    // Query each endpoint separately: teleportation does not sweep the space between them.
+    void wakeNear(BodyID id, AABox bounds) {
+        bounds.ExpandBy(Vec3::sReplicate(system.GetPhysicsSettings().mSpeculativeContactDistance));
+        const ObjectLayer layer = bi().GetObjectLayer(id);
+        bi().ActivateBodiesInAABox(bounds, DefaultBroadPhaseLayerFilter(objVsBp, layer),
+                                   DefaultObjectLayerFilter(pairs, layer));
+    }
+
+    void wakeNear(BodyID id) {
+        if (flagsOfBodyIndex[id.GetIndex()] & 2)
+            return;  // Sensors do not support bodies.
+        wakeNear(id, bi().GetShape(id)->GetLocalBounds().Transformed(bi().GetCenterOfMassTransform(id)));
+    }
+
     // --- ContactListener (runs on worker threads during step) ---
     void OnContactAdded(const Body& b1, const Body& b2, const ContactManifold& manifold, ContactSettings&) override {
         report(b1, b2, &manifold, true);
@@ -588,6 +603,7 @@ Result<void> World::removeBody(uint32_t id) {
     Impl& d = *impl_;
     const BodyRec* r = d.rec(id);
     if (!r) return makeError(err::HANDLE_1, std::format("physics body {} was removed or never existed", id));
+    d.wakeNear(r->id);
     d.bi().RemoveBody(r->id);
     d.bi().DestroyBody(r->id);
     d.unregisterBody(id);
@@ -607,17 +623,24 @@ Result<MeshUpdate> World::updateMesh(uint32_t id, const std::vector<float>& posi
     if (!result || !affected.IsValid())
         return result;
     bi.NotifyShapeChanged(r->id, shape->GetCenterOfMass(), false, EActivation::DontActivate);
-    affected = affected.Transformed(bi.GetCenterOfMassTransform(r->id));
-    affected.ExpandBy(Vec3::sReplicate(impl_->system.GetPhysicsSettings().mSpeculativeContactDistance));
-    const ObjectLayer layer = bi.GetObjectLayer(r->id);
-    bi.ActivateBodiesInAABox(affected, DefaultBroadPhaseLayerFilter(impl_->objVsBp, layer),
-                             DefaultObjectLayerFilter(impl_->pairs, layer));
+    impl_->wakeNear(r->id, affected.Transformed(bi.GetCenterOfMassTransform(r->id)));
     return result;
 }
 
 Result<void> World::setTransform(uint32_t id, const std::array<float, 3>& position, const std::array<float, 4>& rotation) {
     NOVA_BODY(id);
-    impl_->bi().SetPositionAndRotation(r->id, RVec3(position[0], position[1], position[2]), toQuat(rotation), EActivation::Activate);
+    auto& bi = impl_->bi();
+    const RVec3 target(position[0], position[1], position[2]);
+    const Quat orientation = toQuat(rotation);
+    RVec3 oldPosition;
+    Quat oldRotation;
+    bi.GetPositionAndRotation(r->id, oldPosition, oldRotation);
+    const bool changed = oldPosition != target || (oldRotation != orientation && oldRotation != -orientation);
+    if (changed)
+        impl_->wakeNear(r->id);
+    bi.SetPositionAndRotation(r->id, target, orientation, EActivation::Activate);
+    if (changed)
+        impl_->wakeNear(r->id);
     return {};
 }
 
