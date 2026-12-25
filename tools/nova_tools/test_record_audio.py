@@ -23,6 +23,13 @@ def capture_dir(project, args):
     return shots
 
 
+def publish_frame(folder, index, green):
+    # Match writePng: a live encoder may read the final name immediately after publication.
+    pending = folder / 'writing.png'
+    Image.new('RGB', (64, 64), (0, green, 0)).save(pending)
+    pending.rename(folder / f'frame-{index:04d}.png')
+
+
 class RecordAudio(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory(prefix='回放-')
@@ -261,14 +268,14 @@ for i in range(30):
         old.write_bytes(b'previous')
         script = """
 from nova_tools import cmd_record as record
-from PIL import Image
+from nova_tools.test_record_audio import publish_frame
 import os, sys
 
 def capture(project, args, **kwargs):
     shots = project / next(a.partition('=')[2] for a in args if a.startswith('shots-dir='))
     shots.mkdir(exist_ok=True)
     for i in range(1, 61):
-        Image.new('RGB', (64, 64), (0, i*3, 0)).save(shots / f'frame-{i:04d}.png')
+        publish_frame(shots, i, i * 3)
     (shots / 'mix.f32').write_bytes(bytes(record.record_audio.BLOCK.size * 60))
     return 0, dict(sim_frames=60, audio_usage=dict(initializations=1, offline_sample_frames=48000)), ''
 
@@ -1020,9 +1027,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         mp4 = record.exe_path().with_name('nova_mp4.exe')
         with record.media_process.LiveVideo(mp4, folder, 60, 8, auto=False) as live:
             for n in (2, 1, 4, 3, 5, 6, 8, 7):
-                tmp = folder / 'writing.png'
-                Image.new('RGB', (64, 64), (0, 255 if n % 2 else 0, 0)).save(tmp)
-                tmp.rename(folder / f'frame-{n:04d}.png')
+                publish_frame(folder, n, 255 if n % 2 else 0)
             live.capture_finished(time.monotonic())
             _, counters, _ = live.finish()
             self.assertEqual(counters['frame'], 8)
@@ -1050,7 +1055,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         def source(project, args, **kwargs):
             folder = capture_dir(project, args)
             for i in range(1, 31):
-                Image.new('RGB', (64, 64), (0, i*6, 0)).save(folder / f'frame-{i:04d}.png')
+                publish_frame(folder, i, i * 6)
             (folder / 'mix.f32').write_bytes(bytes(audio.BLOCK.size * 30))
             return 0, dict(sim_frames=30, audio_usage=dict(initializations=1, offline_sample_frames=24000)), ''
 
