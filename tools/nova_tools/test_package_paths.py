@@ -119,8 +119,9 @@ class PackageDestinationTests(unittest.TestCase):
             manifest = (folder/'shadercache/pipelines.txt').read_text(encoding='utf8')
             # No edits or readbacks in the observed frame. Archive all fixed cache operations
             # without activating these pipelines during ordinary development runs.
-            for shader in ('scatter', 'position_history', 'vertex_channels'):
+            for shader in ('scatter', 'position_history', 'vertex_channels', 'taa'):
                 self.assertEqual(f'\tnova/{shader}.slang\t' in manifest, recording, shader)
+            self.assertEqual(manifest.count('\tnova/exposure.slang\t'), 2 if recording else 0)
             variants = [line.split('\t')[-1].split('\x1f') for line in manifest.splitlines() if '\tnova/resolve.slang\t' in line]
             self.assertIn(submitted, variants)
             self.assertEqual(len(variants), 2 if recording else 1)

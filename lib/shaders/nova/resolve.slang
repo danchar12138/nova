@@ -330,7 +330,7 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
     if (hairTraceOn() || skinTraceOn())
         hairHistoryTexture()[uint2(((p.flags & 1024u) != 0 ? p.size.x : 0u) + id.x, id.y)] = float4(0, 0, 0, 0);   // pixels that are not hair leave no history
 #endif
-    float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
+    float exposure = sceneExposure(f, p.exposureState);
 #ifdef NOVA_LOOK_DATA
     uint3 packed = uint3(0, 0, 0);
     if (vis.x != 0)

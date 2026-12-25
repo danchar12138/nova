@@ -104,7 +104,7 @@ float3 particleTurbulence(float3 p)
 
 float exposureOf(ParticleParams p, FrameData f)
 {
-    return f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
+    return sceneExposure(f, p.exposureState);
 }
 
 /// Radiance multiplier of a lit particle (times its albedo): (sun + sky) / pi, isotropic.

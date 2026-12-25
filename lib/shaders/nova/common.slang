@@ -22,7 +22,7 @@ struct FrameData
     float4 sunDirection;    // xyz = direction TOWARD the sun (unit), w = angular radius (radians)
     float4 sunRadiance;     // rgb = illuminance (lux), w = shadow enabled
     float4 ambient;         // rgb = uniform ambient illuminance (lux)
-    float4 environment;     // x = intensity, y = srv index of the prefiltered radiance cube-like map, z = max mip, w = exposure multiplier
+    float4 environment;     // x = intensity, y = reserved, z = automatic exposure enabled, w = fixed exposure
     float4 background;      // rgb = radiance shown where nothing is drawn, a = 1 when set (else black)
     uint lightCount;
     uint frameIndex;
@@ -30,6 +30,13 @@ struct FrameData
     uint pad0;
     float4 ambientGround;   // rgb = ambient illuminance arriving from below (the ambient term blends ground -> sky by normal.y); w = texture LOD scale (min(1, render / display width))
 };
+
+// Linear scene radiance to exposed RGB. Before histogram metering x is the automatic
+// factor of this frame. After metering x targets the next frame and w retains this one.
+float sceneExposure(FrameData f, DescriptorHandle<StructuredBuffer<float4>> state)
+{
+    return f.environment.z > 0.5 ? state[0].x * f.environment.w : f.environment.w;
+}
 
 // ---- scene instances (StructuredBuffer<InstanceData>) ----------------------------------------------------------------
 struct InstanceData

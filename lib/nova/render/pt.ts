@@ -3,7 +3,7 @@
 // path code is lib/shaders/nova/ptcore.slang, the same the reference path tracer runs. While the view stands still the noisy frames are summed up and,
 // once `accumulateAfter` of them are there, their average replaces the denoised image: the picture converges to the reference.
 import { holdExit, renderConfig } from "../app";
-import type { GpuTexture } from "../gpu";
+import type { GpuBuffer, GpuTexture } from "../gpu";
 import { SpatialResolve } from "./spatial";
 
 /**
@@ -46,8 +46,10 @@ export class PtAccumulator {
         if (settings.spp > 0) holdExit(this.frames < settings.spp);
     }
 
-    add(hdr: GpuTexture): void { this.sum.add(hdr); }
-    show(hdr: GpuTexture): void { this.sum.resolve(hdr); }
+    /** See {@link SpatialResolve.add} for changing automatic exposure. */
+    add(hdr: GpuTexture, exposureState?: GpuBuffer): void { this.sum.add(hdr, exposureState); }
+    /** See {@link SpatialResolve.resolve}. Use the same state as add before metering. */
+    show(hdr: GpuTexture, exposureState?: GpuBuffer): void { this.sum.resolve(hdr, exposureState); }
 
     dispose(): void {
         this.sum.dispose();

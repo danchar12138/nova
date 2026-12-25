@@ -1,4 +1,5 @@
-import { createComputePipeline, createSampler, TextureUsage, type GpuTexture } from "../gpu";
+import { checkExposureState } from "./exposure";
+import { type GpuBuffer, createComputePipeline, createSampler, TextureUsage, type GpuTexture } from "../gpu";
 import { NovaError } from "../errors";
 
 /** Halton low-discrepancy sequence value of `index` in `base`. */
@@ -26,7 +27,7 @@ export function checkTemporalBlend(blend: number | undefined): void {
 
 /** Caller-owned 2D inputs for {@link TemporalResolve.dispatch}. Coordinates start at the top left. */
 export interface TemporalInputs {
-    /** Sampled opaque linear RGB in rgba16float. Use one exposure for current and history. */
+    /** Sampled opaque linear RGB in rgba16float. For varying exposure use historyScale or exposureState. */
     current: GpuTexture;
     /** Sampled reversed depth at current size, depth32float or r32float. Higher is nearer, zero is sky. Required with history. */
     depth?: GpuTexture;
@@ -39,6 +40,11 @@ export interface TemporalInputs {
     jitter: readonly [number, number] | "integrated";
     /** Previous sampled rgba16float output. Requires depth and motion. Omit on first frame, discontinuity, camera cut or output resize. */
     history?: GpuTexture;
+    /** Fixed exposure ratio (曝光校正), current divided by previous. Default 1. Omit history across blackouts. */
+    historyScale?: number;
+    /** Optional GPU automatic exposure, in addition to historyScale. Borrowed Storage float4 buffer from
+     * {@link HistogramExposure.run}, before metering the current frame. Reads x / w, rejects invalid ratios. */
+    exposureState?: GpuBuffer;
     /** Distinct storage rgba16float, same size as history, at least current size. Writes alpha 1. */
     output: GpuTexture;
     /** Current-frame weight at rest in [0,1], default 0.1. Motion and clipping can raise it. */
@@ -53,7 +59,8 @@ export interface TemporalInputs {
  * Foreground depth guides edge motion. For integrated inputs, four extra bilinear history reads compare the
  * local mean and first moments to the current 3x3 neighbourhood. When both the pixel and its surroundings
  * disagree, the current weight rises to limit trails. A first-moment shift with nearly stationary motion
- * can indicate a missed layer. At depth breaks, partial pixel crossings also reduce history. Slow detail
+ * can indicate a missed layer. Fractional motion raises current weight up to 0.6 before rejection to
+ * limit repeated interpolation blur. Whole-pixel reprojection skips this adjustment. Slow detail
  * may shimmer more. For jittered points,
  * when history would be clipped, up to 28 additional depth reads and four
  * color reads look for isolated nearer samples on opposite sides (3–8 render pixels). They only bound history.
@@ -81,12 +88,15 @@ export class TemporalResolve {
      * See {@link TemporalInputs}. Validates all supplied textures, even on a cut.
      * @example taa.dispatch({ current, output, jitter: [0, 0] });
      */
-    dispatch({ current, depth, motion, output, history, jitter, blend = DEFAULT_TEMPORAL_BLEND }: TemporalInputs): void {
+    dispatch({ current, depth, motion, output, history, historyScale = 1, exposureState, jitter, blend = DEFAULT_TEMPORAL_BLEND }: TemporalInputs): void {
         const fail = (reason: string): never => { throw new NovaError("NV-RENDER-0001", `TemporalResolve: ${reason}`); };
         if (this.pipeline.disposed) fail("pass disposed");
         const offset = jitter === "integrated" ? [0, 0] as const : jitter;
         checkTemporalJitter(offset);
         checkTemporalBlend(blend);
+        if (!Number.isFinite(historyScale) || !Number.isFinite(Math.fround(historyScale)) || Math.fround(historyScale) <= 0)
+            fail("historyScale needs a finite positive float32 ratio of current to previous exposure");
+        if (exposureState !== undefined) checkExposureState(exposureState);
         const check = (name: string, t: GpuTexture, size: GpuTexture, format: string, alternate?: string) => {
             const write = name === "output";
             if (!t || t.disposed || t.depth !== 1 || t.arrayLayers !== 1 || !(t.usage & (write ? TextureUsage.Storage : TextureUsage.Sampled)) ||
@@ -112,6 +122,8 @@ export class TemporalResolve {
             output: output.uav, linearClamp: this.sampler,
             size: [width, height], renderSize: [current.width, current.height],
             jitter: offset, integrated: jitter === "integrated" ? 1 : 0,
+            ...(reuse && historyScale !== 1 ? { historyScale } : {}),
+            ...(reuse && exposureState ? { autoExposure: 1, exposureState } : {}),
             blend, reset: reuse ? 0 : 1,
         }, [width, height]);
     }

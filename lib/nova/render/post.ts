@@ -27,7 +27,8 @@ export interface PostContext {
     readonly depth: GpuTexture;
     /** Motion vectors in uv units (render size): where a pixel was in the previous frame is uv + motion. */
     readonly motion: GpuTexture;
-    /** Exposure state of the auto exposure (x = multiplier). */
+    /** Borrowed auto exposure float4 when FrameData.environment.z is set. In effects, x is current and w previous.
+     * After metering (post), w is current and x is next. Multiply by FrameData.environment.w for total exposure. */
     readonly exposure: GpuBuffer;
     /** Camera focal scale (projection elements [0] and [5]) and whether it is a perspective camera. */
     readonly focal: readonly [number, number];

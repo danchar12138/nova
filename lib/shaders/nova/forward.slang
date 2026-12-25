@@ -384,7 +384,7 @@ float4 forwardPixel<M : IMaterial>(ForwardParams fp, M material, VsOut v, bool f
             share *= 1.0 - s.transmission;   // the transmitted share is the scene behind the glass
         return float4(motion, 0.0, smoothstep(0.4, 0.6, share));
     }
-    float exposure = f.environment.z > 0.5 ? fp.exposureState[0].x * f.environment.w : f.environment.w;
+    float exposure = sceneExposure(f, fp.exposureState);
     bool haze = (fp.instanceIndex & kHazeFlag) != 0;
     if ((md.flags & 2u) != 0)
     {

@@ -13,6 +13,9 @@ struct Params
     float2 jitter;   // this frame's projection jitter in render pixels: render pixel r sampled the scene at r + 0.5 - jitter
     float blend;     // weight of the current frame at rest, about 0.1
     uint integrated; // current pixels already integrate spatial samples
+    float historyScale; // fixed current exposure / exposure used for history
+    uint autoExposure;
+    DescriptorHandle<StructuredBuffer<float4>> exposureState;
     uint reset;      // 1: no valid history
 };
 ConstantBuffer<Params> p : register(b0);
@@ -49,7 +52,7 @@ float3 sampleHistory(float2 uv)
 // Check both the point residual and the spatial disagreement. A bright sample alone can be noise.
 // At native resolution, four bilinear samples at +/-2/3 reproduce the 3x3 mean and first moments
 // exactly at aligned texel centers. Between centers these are estimates, not additional scene samples.
-float integratedRejection(float2 uv, float3 delta, float3 mean, float3 variance, float3 dx, float3 dy, float speed)
+float integratedRejection(float2 uv, float3 delta, float3 mean, float3 variance, float3 dx, float3 dy, float speed, float scale)
 {
     float2 d = (2.0 / 3.0) / float2(p.renderSize);
     Texture2D<float4> history = p.history;
@@ -58,9 +61,10 @@ float integratedRejection(float2 uv, float3 delta, float3 mean, float3 variance,
     float3 tr = history.SampleLevel(s, uv + float2(d.x, -d.y), 0).rgb;
     float3 bl = history.SampleLevel(s, uv + float2(-d.x, d.y), 0).rgb;
     float3 br = history.SampleLevel(s, uv + d, 0).rgb;
-    float3 dm = mean - toYCoCg(tl + tr + bl + br) * 0.25;
-    float3 gx = dx / 9.0 - toYCoCg(tr + br - tl - bl) * 0.25;
-    float3 gy = dy / 9.0 - toYCoCg(bl + br - tl - tr) * 0.25;
+    float factor = 0.25 * scale;
+    float3 dm = mean - toYCoCg(tl + tr + bl + br) * factor;
+    float3 gx = dx / 9.0 - toYCoCg(tr + br - tl - bl) * factor;
+    float3 gy = dy / 9.0 - toYCoCg(bl + br - tl - tr) * factor;
     // Bound sensitivity in low-contrast regions by a quarter of the local mean amplitude.
     float power = max(dot(variance, float3(1)), max(dot(mean, mean) / 16.0, 1e-14));
     float drift = (dot(gx, gx) + dot(gy, gy)) / power;
@@ -111,6 +115,19 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 current = all(p.size == p.renderSize) && all(p.jitter == 0.0)
         ? cur.Load(int3(id.xy, 0)).rgb : cur.SampleLevel(p.linearClamp, sampleUV, 0).rgb;
     if (p.reset != 0 || p.blend == 1.0)
+    {
+        p.output[id.xy] = float4(clamp(current, 0.0, 65504.0), 1.0);
+        return;
+    }
+    // Reproject radiance in the same exposure space as the current measurement. The
+    // histogram has already advanced x for this frame and retained the previous x in w.
+    float scale = p.historyScale == 0.0 ? 1.0 : p.historyScale; // omitted on constant exposure
+    if (p.autoExposure != 0)
+    {
+        float4 state = p.exposureState[0];
+        scale *= state.w > 0.0 ? state.x / state.w : 0.0;
+    }
+    if (!(scale > 0.0) || !isfinite(scale))
     {
         p.output[id.xy] = float4(clamp(current, 0.0, 65504.0), 1.0);
         return;
@@ -175,6 +192,13 @@ void main(uint3 id : SV_DispatchThreadID)
             prior = p.history.Load(int3(int2(id.xy) + int2(motionPx), 0)).rgb;
         else
             prior = sampleHistory(huv);
+        // A clipped highlight has no recoverable magnitude when exposure falls.
+        if (scale < 1.0 && any(prior >= 65504.0))
+        {
+            p.output[id.xy] = float4(clamp(current, 0.0, 65504.0), 1.0);
+            return;
+        }
+        prior = min(prior * scale, 65504.0);
         if (all(prior == current))
         {
             p.output[id.xy] = float4(clamp(current, 0.0, 65504.0), 1.0);
@@ -209,12 +233,18 @@ void main(uint3 id : SV_DispatchThreadID)
         {
             // Compare neighbourhoods around the same render texel even when upscaling.
             float2 center = (float2(base) + 0.5) / float2(p.renderSize) + mv;
-            float rejection = integratedRejection(center, h - centerY, mean, variance, dx, dy, speed);
+            float rejection = integratedRejection(center, h - centerY, mean, variance, dx, dy, speed, scale);
             // At a depth break, subpixel reprojection mixes surfaces most near half a texel.
             // Only weaken history for this partial crossing. Larger changes use the residual above.
             float edge = smoothstep(0.05, 0.25, (closest - farthest) / max(closest, 1e-14));
             float crossing = smoothstep(0.25, 0.5, max(abs(motionPx.x), abs(motionPx.y))) * (1.0 - smoothstep(0.5, 1.0, speed));
-            alpha = lerp(alpha, 1.0, max(rejection, 0.5 * edge * crossing));
+            // Fractional reprojection repeatedly filters the history, even away from depth
+            // breaks. Halve its contribution per 0.2 pixel of phase, retaining at least 40%
+            // before the requested blend, motion and rejection tests. Integer shifts are exact.
+            float2 phase = abs(motionPx - round(motionPx));
+            float shift = max(phase.x, phase.y);
+            float response = min(0.6, 1.0 - exp2(-5.0 * shift));
+            alpha = lerp(max(alpha, response), 1.0, max(rejection, 0.5 * edge * crossing));
         }
         // A single fraction in linear RGB avoids losing dim HDR channels to YCoCg cancellation.
         float weight = (1.0 - alpha) * t;

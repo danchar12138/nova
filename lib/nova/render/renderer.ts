@@ -51,7 +51,7 @@ import { LightGrid, MAX_CULLED_LIGHTS, type LightCullingMode } from "./lights";
 import { installDefaultPostEffects } from "./post/index";
 import { SpatialResolve, CoverageSamples, checkShifts, type ProjectionShifts } from "./spatial";
 import { checkTemporalBlend, checkTemporalJitter, DEFAULT_TEMPORAL_BLEND, TemporalResolve } from "./temporal";
-import { HistogramExposure } from "./exposure";
+import { checkMetering, HistogramExposure } from "./exposure";
 import { VirtualTextureSystem } from "./vtex";
 import { bindParams, type ParamBinding } from "../debug";
 import { PerspectiveCamera } from "../scene/camera";
@@ -113,6 +113,7 @@ function cameraFeatures(m: Material): number {
     return mask;
 }
 
+const NEUTRAL_EXPOSURE = new Float32Array([1, 1, 1, 1]);
 const DEBUG_VIEWS = ["", "normal", "albedo", "material", "position", "uv", "instance", "triangle", "geometric-normal", "gi", "gi-coverage", "ao", "emission", "depth", "motion", "decals", "roughness", "metalness", "occlusion", "opacity"];
 const LOOK_DATA_VIEWS = ["look-depth-ao", "look-instance", "look-material"];
 
@@ -316,11 +317,12 @@ export class Renderer {
     /**
      * Adapts the exposure to the scene brightness (off by default, like Three.js). When on, `toneMappingExposure` becomes an
      * exposure compensation and the scene's average luminance is moved toward mid grey over about 1 / `autoExposureSpeed` seconds.
+     * Reference tracing keeps fixed exposure. Look data skips metering. See {@link readExposure} after render.
      */
     autoExposure = false;
     private groundContactSeen = false;
     autoExposureSpeed = 2;
-    /** Limits of the automatic exposure multiplier. */
+    /** Positive float32 limits of the automatic exposure multiplier, min <= max. */
     autoExposureRange: [number, number] = [1 / 64, 64];
     /**
      * Derives the exposure from `physicalCamera` (aperture N, shutter t in seconds, ISO S) instead of a fixed multiplier of 1:
@@ -535,6 +537,9 @@ export class Renderer {
     private readonly exposureHistogram = new HistogramExposure();
     private exposureState!: GpuBuffer;
     private exposureReset = true;
+    private autoExposureRequested = false;
+    private readonly meteringRange: [number, number] = [1, 1];
+    private meteringSpeed = 0;
     private visibility!: GpuTexture;
     private depth!: GpuTexture;
     private hdr!: GpuTexture;
@@ -555,6 +560,10 @@ export class Renderer {
     private areaReduction?: AreaDownsample;
     private largeHistory?: GpuTexture[];
     private taaHistoryBound: boolean | null = null;
+    private historyExposure = 0;
+    private historyAuto = false;
+    private historyDebug = "";
+    private taaHistoryScale: number | null = null;
     private temporalWeight?: number;
     private pointShift?: [number, number];
     private historyInput: "point" | "integrated" | null = null;
@@ -1079,6 +1088,21 @@ export class Renderer {
      */
     graphicsSnapshot(): GraphicsSnapshot | null { return this.lastGraphics && { ...this.lastGraphics }; }
 
+    /** Scene exposure (实际曝光倍率) of the latest successful render, captured when called. Fixed includes
+     * physical exposure. The automatic factor starts at 1, nextAutomatic is the histogram result for the
+     * next continuous frame. Reads 16 GPU bytes only when metering ran. Diagnostic colors, UI and custom
+     * passes may bypass these multipliers. See {@link graphicsSnapshot} for requested and active metering.
+     * @example const { frame, multiplier } = await renderer.readExposure();
+     */
+    async readExposure(): Promise<{ frame: number; fixed: number; automatic: number; multiplier: number; nextAutomatic: number }> {
+        const shot = this.lastGraphics;
+        if (!shot || this.disposed) throw new NovaError("NV-RENDER-0001", "readExposure needs a completed render on a live Renderer");
+        const fixed = shot.exposureScale;
+        const state = shot.autoExposure ? new Float32Array(await this.exposureState.read()) : NEUTRAL_EXPOSURE;
+        const automatic = state[3]!;
+        return { frame: shot.frame, fixed, automatic, multiplier: fixed * automatic, nextAutomatic: state[0]! };
+    }
+
     /** Unit directions of increasing base-map U and V in output pixels (+x right, +y down) at the
      * centroid of a rigid source triangle (zero-based). Uses the last unjittered camera and current
      * object/texture transforms, before wrapping. Null for missing, unsupported or degenerate inputs.
@@ -1311,7 +1335,14 @@ export class Renderer {
             jitterYPx: this.jitter[1],
             /** Whether {@link TemporalResolve} received a previous frame, null for other paths. Pixels may reject history. */
             taaHistoryBound: this.taaHistoryBound,
-            debugView: this.debugView, exposureScale: this.exposureScale,
+            /** Fixed exposure ratio applied to bound TAA history, null when unused. */
+            taaHistoryScale: this.taaHistoryScale,
+            /** GPU metering also adjusts bound history by current / previous automatic multiplier. */
+            taaAutoExposure: this.taaHistoryBound === true && this.historyAuto,
+            autoExposureRequested: this.autoExposureRequested,
+            /** Histogram metering used for this frame. See {@link Renderer.readExposure} for actual factors. */
+            autoExposure: !!this.frameFloats[106],
+            debugView: this.debugView, exposureScale: this.frameFloats[107]!,
             hdr: this.canvasHdr ? { format: this.hdrFormat, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits } : null,
             quality: this.qualityName, renderScale: this.scale, requestedScale: this.scaleOverride ?? null, frameBudgetMs: this.frameBudget,
             width: this.width, height: this.height, renderWidth: this.renderWidth, renderHeight: this.renderHeight,
@@ -1544,6 +1575,13 @@ export class Renderer {
     render(scene: Scene, camera: Camera): void {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
         this.lastGraphics = null;
+        this.autoExposureRequested = this.autoExposure;
+        if (this.metering) {
+            checkMetering(this.autoExposureRange, this.autoExposureSpeed);
+            this.meteringRange[0] = this.autoExposureRange[0];
+            this.meteringRange[1] = this.autoExposureRange[1];
+            this.meteringSpeed = this.autoExposureSpeed;
+        }
         this.resolveDefines = this.resolveCreateMs = this.resolvePrepared = null;
         this.beginSamples();
         this.frameAttachedUi();
@@ -1649,8 +1687,12 @@ export class Renderer {
         this.cullPipeline = createComputePipeline({ file: "nova/cull.slang", entry: "cull", name: "nova cull" });
         this.cullResetPipeline = createComputePipeline({ file: "nova/cull.slang", entry: "reset", name: "nova cull reset" });
         this.cullPlaneBuffer = createBuffer({ size: this.cullPlanes.byteLength, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova cull planes" });
-        this.exposureState = createBuffer({ size: 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova exposure state" });
-        this.exposureState.write(new Float32Array([1, 1, 1, 0]));
+        this.exposureState = createBuffer({ size: 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc, name: "nova exposure state" });
+        this.exposureState.write(NEUTRAL_EXPOSURE);
+        if (renderConfig.packageRecording && !this.lookData) {
+            this.exposureHistogram.prepare();
+            this.temporalResolve = new TemporalResolve();
+        }
         this.linearClamp = createSampler({ filter: "linear", address: "clamp", name: "nova linear clamp" });
         this.dfg = createTexture({ width: 64, height: 64, format: "rgba16float", usage: TextureUsage.Sampled | TextureUsage.Storage, name: "nova dfg" });
     }
@@ -2308,7 +2350,9 @@ export class Renderer {
         }
         f.set([ambient.x, ambient.y, ambient.z, 0], 100);
         f.set([ambientGround.x, ambientGround.y, ambientGround.z, Math.min(1, this.renderWidth / this.width)], 116);
-        f.set([scene.environmentIntensity, 0, this.autoExposure ? 1 : 0, this.exposureScale], 104);
+        const metering = this.metering;
+        if (metering && this.exposureReset) this.exposureState.write(NEUTRAL_EXPOSURE);
+        f.set([scene.environmentIntensity, 0, metering ? 1 : 0, this.exposureScale], 104);
         const env = this.referenceAtmosphere ? null
             : (this.modeName !== "reference" && atmo ? atmo.update(this.environments, cam.y) : null)
                 ?? (scene.environment ? this.environments.acquire(scene.environment) : null);
@@ -2898,13 +2942,13 @@ export class Renderer {
     private runPtAccumulate(): void {
         if (this.modeName !== "pt" || !this.pt.accumulate || !this.hasGeometry) return;
         if (this.rcActive && this.ptAccum.frames === 0 && this.rcStill < this.radianceCache.warmup) return;   // the cache is still filling in: do not sum its dark frames
-        this.ptAccum.add(this.hdr);
+        this.ptAccum.add(this.hdr, this.frameFloats[106] ? this.exposureState : undefined);
     }
 
     /** Path tracing mode: shows the average once enough frames are in the sum. */
     private runPtShow(): void {
         if (!this.ptShowing) return;
-        this.ptAccum.show(this.hdr);
+        this.ptAccum.show(this.hdr, this.frameFloats[106] ? this.exposureState : undefined);
     }
 
     /** Hybrid mode: denoises the diffuse and specular signals of the resolve pass and puts the recombined, clean lighting into `hdr`. */
@@ -3069,6 +3113,7 @@ export class Renderer {
 
     private runTaa(): void {
         this.taaHistoryBound = null;
+        this.taaHistoryScale = null;
         if (this.lookData || this.modeName === "reference") return;
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr") {
             this.runUpscale();
@@ -3090,13 +3135,23 @@ export class Renderer {
         const source = this.shifts ? "integrated" : "point";
         if (this.temporal || this.upscaling) {
             const pair = this.reducing ? (this.largeHistory ??= this.historyPair(this.renderWidth,this.renderHeight)) : this.taaTextures;
-            const history = this.temporal && this.temporalWeight !== 1 && !this.taaReset && this.historyInput === source ? pair[1 - this.taaIndex] : undefined;
+            const fixed = this.frameFloats[107]!, auto = !!this.frameFloats[106];
+            const ratio = Math.fround(fixed / this.historyExposure);
+            const compatible = this.historyAuto === auto && this.historyDebug === this.debugView &&
+                fixed > 0 && ratio > 0 && Number.isFinite(ratio) && ((this.debugView !== "gi-coverage" && this.debugView !== "ao") || (!auto && ratio === 1));
+            const history = this.temporal && this.temporalWeight !== 1 && !this.taaReset && this.historyInput === source && compatible
+                ? pair[1 - this.taaIndex] : undefined;
             resolved = pair[this.taaIndex];
             (this.temporalResolve ??= new TemporalResolve()).dispatch({
                 current: this.hdr, history, depth: this.depth, motion: this.motion, output: resolved,
+                historyScale: history ? ratio : 1, exposureState: history && auto ? this.exposureState : undefined,
                 jitter: source === "integrated" ? source : this.jitter, blend: this.temporalWeight,
             });
             this.taaHistoryBound = !!history;
+            this.taaHistoryScale = history ? ratio : null;
+            this.historyExposure = fixed;
+            this.historyAuto = auto;
+            this.historyDebug = this.debugView;
         } else this.disposeLargeHistory();
         if (this.reducing) (this.areaReduction ??= new AreaDownsample()).dispatch(resolved,out);
         this.historyInput = this.temporal ? source : null;
@@ -3116,17 +3171,18 @@ export class Renderer {
         return this.needsResolve ? this.taaTextures[1 - this.taaIndex] : this.hdr;
     }
 
+    private get metering(): boolean { return this.autoExposureRequested && !this.lookData && this.modeName !== "reference"; }
+
     private runExposure(): void {
-        if (this.lookData) return;
-        if (!this.autoExposure) {
+        if (!this.frameFloats[106]) {
             this.exposureReset = true;
             return;
         }
         // Histogram metering (40th to 90th percentile). The key includes the compensation, so `toneMappingExposure` (and the physical camera
         // when `physicalExposure` is on) shifts the exposure the auto exposure settles at.
         this.exposureHistogram.run({
-            hdr: this.hdr, state: this.exposureState!, size: [this.renderWidth, this.renderHeight], deltaTime: Math.min(time.delta, 0.25), key: 0.18 * this.exposureScale,
-            range: this.autoExposureRange, speed: this.autoExposureSpeed, reset: this.exposureReset,
+            hdr: this.hdr, state: this.exposureState!, size: [this.renderWidth, this.renderHeight], deltaTime: Math.min(time.delta, 0.25), key: 0.18 * this.frameFloats[107]!,
+            range: this.meteringRange, speed: this.meteringSpeed, reset: this.exposureReset,
         });
         this.exposureReset = false;
     }

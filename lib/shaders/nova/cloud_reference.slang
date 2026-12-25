@@ -135,7 +135,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 skyUp = e.present != 0 ? envIrradiance(e, float3(0, 1, 0)) : f.ambient.rgb * (1.0 / 3.14159265);
     float ambientScale = c.light.y * (1.0 - c.misc.y * 0.4);
     float3 groundRadiance = c.misc.z * (f.sunRadiance.rgb * c.light.x * max(sunDir.y, 0.0) * (1.0 / 3.14159265) + skyUp);
-    float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
+    float exposure = sceneExposure(f, p.exposureState);
 
     Rng rng = makeRng(id.xy, p.count * 7919u + 3u);
     float3 Lsum = float3(0, 0, 0);

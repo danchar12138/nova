@@ -1,4 +1,4 @@
-import { BufferAttribute, Color, createTexture, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, NovaError, PerspectiveCamera, PlaneGeometry,
+import { BufferAttribute, BufferUsage, Color, createBuffer, createTexture, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, NovaError, PerspectiveCamera, PlaneGeometry,
     PostEffect, Renderer, Scene, SpatialResolve, TemporalResolve, TextureUsage, type GpuTexture, type PostContext } from "nova";
 import { expect, it } from "nova/test";
 import { linearSceneRgb } from "./linear-scene-rgb";
@@ -10,7 +10,8 @@ it("exact graphics > temporal resolve preserves linear HDR and caller ownership"
     const depth = texture("r32float"), motion = texture("rg32float");
     const args = { current, output, motion, depth, jitter: [0, 0] as const };
     try {
-        for (const invalid of [{ history: output }, { output: current }, { motion: depth }, { blend: NaN }, { jitter: [1, 0] as const }]) {
+        for (const invalid of [{ historyScale: 0 }, { historyScale: 1e-60 }, { historyScale: 1e50 }, { historyScale: NaN },
+            { history: output }, { output: current }, { motion: depth }, { blend: NaN }, { jitter: [1, 0] as const }]) {
             let code = "";
             try { taa.dispatch({ ...args, ...invalid }); } catch (error) {
                 if (!(error instanceof NovaError)) throw error;
@@ -37,6 +38,69 @@ it("exact graphics > temporal resolve preserves linear HDR and caller ownership"
         taa.dispose();
         for (const t of [current, output, depth, motion, history]) t.dispose();
     }
+});
+
+it("exact graphics > temporal exposure uses both caller and GPU ratios before clipping and rejects invalid history", async () => {
+    const pass = new TemporalResolve(), width = 8, height = 8;
+    const image = (format: string) => createTexture({width,height,format,usage:TextureUsage.Sampled | TextureUsage.Storage});
+    const current = image("rgba16float"), history = image("rgba16float"), output = image("rgba16float");
+    const depth = image("r32float"), motion = image("rg32float");
+    const buffer = (stride: number) => createBuffer({size:16,stride,usage:BufferUsage.Storage | BufferUsage.CopyDst});
+    const state = buffer(16), wrong = buffer(4);
+    const args = {current,history,output,depth,motion,jitter:[0,0] as const,blend:.25};
+    const put = (t: GpuTexture, red: number) => {
+        const data = new Uint16Array(4*width*height);
+        for (let y=0;y<height;y++) data.set([red,red,red,0x3c00],4*(width*y+3));
+        t.write(data);
+    };
+    try {
+        motion.write(new Float32Array(2*width*height)); depth.write(new Float32Array(width*height).fill(.5));
+        put(current,0x3c00); put(history,0x3200); // 1 vs 0.1875
+        expect(()=>pass.dispatch({...args,exposureState:wrong})).toThrow("exposureState");
+        const center = async () => (await output.readFloats("rgb")).pixels[(3*width+3)*3];
+        state.write(Float32Array.of(1,0,0,.5));
+        pass.dispatch({...args,historyScale:2,exposureState:state});
+        expect(await center()).toBe(.8125); // .25 * 1 + .75 * (.1875 * 2 * 2)
+        pass.dispatch({...args,historyScale:4}); expect(await center()).toBe(.8125);
+        state.write(Float32Array.of(1,0,0,0));
+        pass.dispatch({...args,exposureState:state}); expect(await center()).toBe(1);
+        put(history,0x7bff); // Saturated half cannot reconstruct a dimmer exposure.
+        pass.dispatch({...args,historyScale:1/131072}); expect(await center()).toBe(1);
+        state.dispose(); expect(()=>pass.dispatch({...args,exposureState:state})).toThrow("exposureState");
+    } finally {
+        pass.dispose();
+        for (const t of [current,history,output,depth,motion,state,wrong]) if (!t.disposed) t.dispose();
+    }
+});
+
+it("exact graphics > fixed and metered exposure changes preserve a one pixel feature across blackouts and toggles", async () => {
+    const r = new Renderer({width:96,height:64,present:false,upscaler:"taa"});
+    r.mode="raster"; r.gi.enabled=r.ao.enabled=r.caustics.enabled=false;
+    const scene = new Scene(), camera = new PerspectiveCamera(90,1.5,.01,100);
+    scene.background = new Color(0);
+    const line = new Mesh(new PlaneGeometry(1,32), new MeshBasicMaterial({color:0xffffff}));
+    line.position.set(.5,0,-32); scene.add(line);
+    try {
+        for (const mode of [{jitter:[0,0]}, {coverage:SpatialResolve.rotated4(),temporalBlend:.1}] as const) {
+            r.antialiasing = mode; r.resetTemporal();
+            // Metering reads this frame and changes the next one. Fixed scale applies immediately.
+            for (const [fixed,auto,expected,ratio] of [[1,0,1,null],[4,0,4,4],[.25,0,.25,1/16],[1,0,1,4],
+                [0,0,0,null],[1,0,1,null],[1,4,1,null],[1,4,4,1],[2,4,8,2],[1,0,1,null],
+                [1,.25,1,null],[1,.25,.25,1],[1,0,1,null]] as const) {
+                r.toneMappingExposure=fixed; r.autoExposure=auto>0;
+                if (auto) r.autoExposureRange=[auto,auto];
+                r.render(scene,camera);
+                const snapshot = r.graphicsSnapshot()!;
+                expect(snapshot.autoExposure).toBe(auto>0);
+                expect(snapshot.autoExposureRequested).toBe(auto>0);
+                expect(await r.readExposure()).toEqual({frame:snapshot.frame, fixed, automatic:fixed ? expected/fixed : 1,
+                    multiplier:expected,nextAutomatic:auto || 1});
+                expect(snapshot.taaHistoryScale).toBe(ratio);
+                expect(snapshot.taaAutoExposure).toBe(auto>0 && ratio!==null);
+                expect((await linearSceneRgb(r))[3*(32*96+48)]).toBe(expected);
+            }
+        }
+    } finally { r.dispose(); }
 });
 
 it("exact graphics > stationary and translated HDR extrema survive repeated temporal reconstruction exactly", async () => {
@@ -437,4 +501,74 @@ it("exact graphics > half-pixel motion across depth layers stays close to integr
             scene.remove(lines);
         }
     } finally { r.dispose(); }
+});
+
+it("exact graphics > low rest weights preserve fractional motion of integrated strips without extra projections", async () => {
+    const r = new Renderer({width:96,height:64,present:false,upscaler:"off"});
+    r.mode="raster"; r.gi.enabled=r.ao.enabled=r.caustics.enabled=false;
+    const scene = new Scene(), camera = new PerspectiveCamera(90,1.5,.01,100);
+    const strips = new InstancedMesh(new PlaneGeometry(.55,100),new MeshBasicMaterial({color:0xffffff}),13);
+    scene.add(strips); scene.background = new Color(0);
+    const coverage = SpatialResolve.rotated4();
+    try {
+        for (const speed of [.23,-1.27]) {
+            r.antialiasing = {coverage,temporalBlend:.1}; r.resetTemporal();
+            const last = new Float64Array(96);
+            let error=0, residual=0, actual=0, expected=0;
+            for (let frame=0; frame<=40; frame++) {
+                const ideal = new Float64Array(96);
+                for (let k=0;k<13;k++) {
+                    const x = (k-6)*5.8 + (frame-20)*speed;
+                    strips.setMatrixAt(k,new Matrix4().makeTranslation(x,0,-32));
+                    for (let i=0;i<96;i++) ideal[i]+=Math.max(0,Math.min(i+1,x+48.275)-Math.max(i,x+47.725));
+                }
+                strips.visible = frame<40; r.render(scene,camera);
+                expect(r.graphicsSnapshot()?.spatialSamples).toBe(4);
+                const rgb=await linearSceneRgb(r);
+                for (let i=2;i<94;i++) {
+                    const value=rgb[3*(32*96+i)]!;
+                    if (frame===40) {expect(value).toBe(0); continue;}
+                    const d=value-ideal[i]!;
+                    if (frame>=8) {
+                        actual+=value; expected+=ideal[i]!;
+                        error+=Math.abs(d); residual+=Math.abs(d-last[i]!);
+                    }
+                    last[i]=d;
+                }
+            }
+            expect(Math.abs(actual/expected-1)).toBeLessThan(.09);
+            expect(error/(32*92)).toBeLessThan(.028);
+            expect(residual/(32*92)).toBeLessThan(.036);
+        }
+    } finally {r.dispose();}
+});
+
+it("exact graphics > delayed readback retains the frame and the two automatic exposure factors at submission", async () => {
+    const r = new Renderer({width:16,height:16,present:false,upscaler:"off"});
+    const scene = new Scene(), camera = new PerspectiveCamera(60,1,.01,100);
+    scene.background = new Color(0xffffff);
+    const unavailable = () => r.readExposure().then(() => false, e => String(e).includes("completed render"));
+    try {
+        expect(await unavailable()).toBe(true);
+        r.mode="raster"; r.autoExposure=true;
+        for (const range of [[0,1],[2,1],[1,Infinity],[1e-70,1]] as [number,number][]) {
+            r.autoExposureRange=range;
+            expect(()=>r.render(scene,camera)).toThrow("autoExposureRange");
+        }
+        r.autoExposureRange=[4,4]; r.autoExposureSpeed=-1;
+        expect(()=>r.render(scene,camera)).toThrow("autoExposureSpeed");
+        r.autoExposureSpeed=2;
+        r.render(scene,camera);
+        const first = r.readExposure();
+        r.toneMappingExposure=2; r.render(scene,camera);
+        const second = r.readExposure();
+        r.autoExposure=false; r.toneMappingExposure=.5; r.render(scene,camera);
+        expect(await first).toEqual({frame:1,fixed:1,automatic:1,multiplier:1,nextAutomatic:4});
+        expect(await second).toEqual({frame:2,fixed:2,automatic:4,multiplier:8,nextAutomatic:4});
+        expect(await r.readExposure()).toEqual({frame:3,fixed:.5,automatic:1,multiplier:.5,nextAutomatic:1});
+        r.autoExposure=true; r.autoExposureRange=[0,1];
+        expect(()=>r.render(scene,camera)).toThrow("autoExposureRange");
+        expect(await unavailable()).toBe(true);
+    } finally { r.dispose(); }
+    expect(await unavailable()).toBe(true);
 });

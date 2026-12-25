@@ -24,7 +24,7 @@ float4 skyRadiance(uint2 pixel, float4x4 invViewProj)
 {
     AtmosphereData a = p.atm[0];
     FrameData f = p.frame[0];
-    float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
+    float exposure = sceneExposure(f, p.exposureState);
     float2 pixelNdc = (float2(pixel) + 0.5) * f.screen.zw * float2(2, -2) + float2(-1, 1);
     float4 wp = mul(invViewProj, float4(pixelNdc, 0.001, 1.0));
     float3 V = normalize(wp.xyz / wp.w - f.cameraPosition.xyz);

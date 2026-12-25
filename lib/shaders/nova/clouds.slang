@@ -92,7 +92,7 @@ float4 cloudMarch(CloudParams c, FrameData f, float3 dir, float t0, float t1, fl
         skyTint += kBandW[b] * sky.band[b];
     skyTint /= max(dot(skyTint, kLum), 1e-6);
     float3 groundTint = sky.ground / max(dot(sky.ground, kLum), 1e-6);
-    float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
+    float exposure = sceneExposure(f, p.exposureState);
 
     int msFrom = max(int(c.grid.z), 1);
     int diag = int(c.grid.w);

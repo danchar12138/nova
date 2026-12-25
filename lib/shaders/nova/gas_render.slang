@@ -101,7 +101,7 @@ void main(uint3 id : SV_DispatchThreadID)
         p.output[id.xy] = color;
         return;
     }
-    float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
+    float exposure = sceneExposure(f, p.exposureState);
     EnvData e = p.env[0];
     float3 sky = e.present != 0 ? envIrradiance(e, float3(0, 1, 0)) : f.ambient.rgb * (1.0 / 3.14159265);
     float3 sunDir = f.sunDirection.xyz;

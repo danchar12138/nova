@@ -5,7 +5,7 @@
 //   resolve:   one group averages the log luminance of the bins between the 40th and 90th percentile (so very dark areas and tiny
 //              bright highlights do not steer the exposure), clears the histogram and moves the exposure toward key / average with
 //              an exponential time constant. state[0].x = exposure multiplier applied by the lighting passes; y = measured average
-//              luminance, z = target multiplier.
+//              luminance, z = target multiplier, w = multiplier used for the measured frame.
 struct Params
 {
     DescriptorHandle<Texture2D<float4>> hdr;
@@ -84,7 +84,7 @@ void resolve(uint3 gtid : SV_GroupThreadID)
     if (total < 1.0)
     {
         // Nothing measurable (black image): keep the exposure.
-        p.state[0] = float4(prev, st.y, st.z, 0.0);
+        p.state[0] = float4(prev, st.y, st.z, prev);
         return;
     }
     float low = total * p.lowPercent;
@@ -105,5 +105,5 @@ void resolve(uint3 gtid : SV_GroupThreadID)
     float k = p.reset != 0 ? 1.0 : 1.0 - exp(-p.deltaTime * p.speed);
     // Adapt in log space so brightening and darkening are symmetric.
     float e = exp2(lerp(log2(prev), log2(target), k));
-    p.state[0] = float4(e, avg, target, 0);
+    p.state[0] = float4(e, avg, target, prev);
 }

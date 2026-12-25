@@ -139,7 +139,7 @@ void main(uint3 id : SV_DispatchThreadID)
     RWTexture2D<float4> accum = p.accum;
     float4 mean = count == 0 ? fresh : lerp(accum[id.xy], fresh, 1.0 / float(count + 1));
     accum[id.xy] = mean;
-    float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
+    float exposure = sceneExposure(f, p.exposureState);
     color.rgb = color.rgb * mean.a + mean.rgb * exposure;
     p.output[id.xy] = color;
 }

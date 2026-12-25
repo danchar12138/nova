@@ -31,7 +31,7 @@ void main(uint3 id : SV_DispatchThreadID)
     if (!sky || fp.view.z > 0.5)
     {
         FrameData f = p.frame[0];
-        float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
+        float exposure = sceneExposure(f, p.exposureState);
         float2 uv = (float2(id.xy) + 0.5) / float2(p.size);
         float w = sky ? 1.0 : saturate(fogDepthToSlice(fp, d));
         float slices = fp.size.z;

@@ -33,3 +33,29 @@ it("accumulation view > mirrored camera positions cannot reuse converged pixels 
     writeFile(".nova/view133.json", JSON.stringify({ rows, failures }));
     expect(failures).toEqual([]);
 });
+
+it("accumulation view > metered pt preserves radiance across frames and reference reports fixed exposure", async () => {
+    const scene = new Scene(), camera = new PerspectiveCamera(2, 1, .001, 10);
+    camera.position.z = 1;
+    scene.add(new Mesh(new PlaneGeometry(1, 3), new MeshBasicMaterial({ color: 0xffffff })));
+    for (const mode of ["pt", "reference"] as const) {
+        const r = new Renderer({ width: 8, height: 8, present: false, upscaler: "off" });
+        try {
+            r.mode = mode; r.antialiasing = "none";
+            r.gi.enabled = r.ao.enabled = r.caustics.enabled = r.radianceCache.enabled = false;
+            r.pt.accumulate = true; r.pt.accumulateAfter = 1;
+            r.reference.samplesPerFrame = 1; r.reference.spp = 5; r.reference.maxBounces = 0;
+            r.autoExposure = true; r.autoExposureRange = [4,4];
+            for (let frame = 1; frame <= 5; ++frame) {
+                r.render(scene, camera);
+                const snapshot = r.graphicsSnapshot()!;
+                expect(snapshot.autoExposureRequested).toBe(true);
+                expect(snapshot.autoExposure).toBe(mode === "pt");
+                expect(mode === "pt" ? r.ptSamples : r.reference.samples).toBe(frame);
+                const expected = mode === "pt" && frame > 1 ? 4 : 1;
+                expect((await r.readExposure()).multiplier).toBe(expected);
+                expect((await linearSceneRgb(r)).every(v => v === expected)).toBe(true);
+            }
+        } finally { r.dispose(); }
+    }
+});

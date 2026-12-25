@@ -235,7 +235,7 @@ void main(uint3 id : SV_DispatchThreadID)
     Texture2D<float> depthTex = p.linearDepth;
     float sceneDepth = depthTex.Load(int3(id.xy, 0));
     float tScene = sceneDepth > 0.0 ? sceneDepth / max(-dirView.z, 1e-3) : 1e30;
-    float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
+    float exposure = sceneExposure(f, p.exposureState);
     float3 sunDir = f.sunDirection.xyz;
     float3 sunRad = f.sunRadiance.rgb;
     bool causticsOn = o.shore.z > 0.0 && sunDir.y > 0.001 && any(sunRad > 0.0);

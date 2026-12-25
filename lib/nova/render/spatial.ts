@@ -1,4 +1,5 @@
 import { BufferUsage, createBuffer, type GpuBuffer, createComputePipeline, createTexture, TextureUsage, type ComputePipeline, type GpuTexture } from "../gpu";
+import { checkExposureState } from "./exposure";
 import { NovaError } from "../errors";
 
 /** Same-frame supersampling (空间超采样) or accumulation across frames on a custom graph.
@@ -43,26 +44,33 @@ export class SpatialResolve {
         }
     }
 
-    /** Add a live storage 2D rgba16float or rgba32float texture. Reuse it after this call. */
-    add(hdr: GpuTexture): void {
+    /** Add a live storage 2D rgba16float or rgba32float texture. Reuse it after this call.
+     * Optional borrowed {@link HistogramExposure} state before metering removes its current multiplier
+     * (x, positive) from RGB. Keep fixed exposure constant. Clipped samples cannot be recovered. */
+    add(hdr: GpuTexture, exposureState?: GpuBuffer): void {
         this.check(hdr);
+        if (exposureState !== undefined) checkExposureState(exposureState);
         const { width, height } = hdr;
         if (this.scratch?.width !== width || this.scratch.height !== height) {
             this.scratch?.dispose();
             this.scratch = createTexture({ width, height, format: "rgba32float", usage: TextureUsage.Storage, name: "nova linear sum" });
         }
         this.accumulate ??= createComputePipeline({ file: "nova/spatial.slang", entry: "accumulate", name: "nova linear sum" });
-        this.accumulate.dispatchThreads({ hdr: hdr.uav, accum: this.scratch.uav, size: [width,height], count: this.samples }, [width,height]);
+        this.accumulate.dispatchThreads({ hdr: hdr.uav, accum: this.scratch.uav, size: [width,height], count: this.samples,
+            ...(exposureState ? { autoExposure: 1, exposureState } : {}) }, [width,height]);
         this.samples++;
     }
 
-    /** Write the mean to matching storage RGBA16F/32F, including a previous input. Keeps the sum. */
-    resolve(output: GpuTexture): void {
+    /** Write the mean to matching storage RGBA16F/32F, including a previous input. Keeps the sum.
+     * Pass the optional state from {@link add} to apply its current automatic multiplier to RGB. */
+    resolve(output: GpuTexture, exposureState?: GpuBuffer): void {
         if (!this.samples) throw new NovaError("NV-RENDER-0001", "SpatialResolve needs add() before resolve()");
         this.check(output);
+        if (exposureState !== undefined) checkExposureState(exposureState);
         this.average ??= createComputePipeline({ file: "nova/spatial.slang", entry: "show", name: "nova linear mean" });
         const size: [number, number] = [output.width, output.height];
-        this.average.dispatchThreads({ hdr: output.uav, accum: this.scratch!.uav, size, count: this.samples }, size);
+        this.average.dispatchThreads({ hdr: output.uav, accum: this.scratch!.uav, size, count: this.samples,
+            ...(exposureState ? { autoExposure: 1, exposureState } : {}) }, size);
     }
 
     /** Average equal-sized linear RGBA16F/32F images (多图合成) in one dispatch, with a 4-byte index per source.
