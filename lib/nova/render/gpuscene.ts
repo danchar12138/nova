@@ -8,7 +8,7 @@ import { buildMipChainRgba8 } from "../assets/mips";
 import { NovaError } from "../errors";
 import { packFiniteHalf } from "../math/half";
 import { Matrix4, type Sphere } from "../math";
-import { packedChannels, unpackVertexAttributes, attributeValue, collectEdits, geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
+import { packedChannels, attributeValue, collectEdits, geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
 import {
     Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, LeafMaterial, OpenPBRMaterial, SlangMaterial, DoubleSide, BackSide,
 } from "../scene/material";
@@ -203,6 +203,8 @@ export class GpuGeometryCache {
     private gathered = 0;
     private positionScratch?: GpuBuffer;
     private vertexReadback?: ArrayBuffer;
+    private xyzReadback?: ArrayBuffer;
+    private indexReadback?: ArrayBuffer;
     /** Cumulative GPU position records copied into motion history. Each record occupies 16 bytes. */
     get historyVertices(): number { return this.gathered; }
 
@@ -212,7 +214,7 @@ export class GpuGeometryCache {
     }
 
     /** @internal Extract current XYZ without touching previous-frame positions. Copies are queued before scratch reuse. */
-    readPositions(gpu: GpuGeometry, first = 0, count = gpu.vertexCount - first): Promise<ArrayBuffer> {
+    readPositions(gpu: GpuGeometry, first = 0, count = gpu.vertexCount - first, spare?: ArrayBuffer): Promise<ArrayBuffer> {
         if (!Number.isSafeInteger(first) || !Number.isSafeInteger(count) || first < 0 || count <= 0 || count > gpu.vertexCount - first)
             throw new NovaError("NV-GEOMETRY-0001", `expected a nonempty vertex range within ${gpu.vertexCount} vertices, got first=${first}, count=${count}`);
         const size = count * 12;
@@ -222,17 +224,27 @@ export class GpuGeometryCache {
             this.positionScratch = buffer;
         }
         this.gatherPositions(gpu.vertices, this.positionScratch, [{ start: first, end: first + count }], false, 12);
-        return this.positionScratch.read(0, size);
+        return spare?.byteLength === size ? this.positionScratch.readReusing(spare) : this.positionScratch.read(0, size);
     }
 
-    /** @internal Unpack into independent channels before recycling the temporary packed vertex snapshot. */
-    async readAttributes(gpu: GpuGeometry, colored: boolean) {
-        const size = gpu.vertexCount * VERTEX_FLOATS * 4;
-        const spare = this.vertexReadback;
-        const data = spare?.byteLength === size ? await gpu.vertices.readReusing(spare) : await gpu.vertices.read(0, size);
-        const attributes = unpackVertexAttributes(new Float32Array(data), colored);
-        if (!gpu.vertices.disposed && size <= 32 * 1024 * 1024) this.vertexReadback = data;
-        return attributes;
+    /** @internal Queue both GPU copies before waiting. Only private scratch may be transferred on the next read. */
+    async readPoseData(gpu: GpuGeometry, positions: boolean, reuse: boolean) {
+        const size = gpu.vertexCount * (positions ? 12 : VERTEX_FLOATS * 4), indexSize = gpu.indexCount * 4;
+        const v = positions ? this.xyzReadback : this.vertexReadback, i = this.indexReadback;
+        const vertices = positions ? this.readPositions(gpu, 0, gpu.vertexCount, reuse ? v : undefined)
+            : v?.byteLength === size ? gpu.vertices.readReusing(v) : gpu.vertices.read(0,size);
+        const indices = reuse && i?.byteLength === indexSize ? gpu.indices.readReusing(i) : gpu.indices.read(0,indexSize);
+        const [data, topology] = await Promise.all([vertices,indices]);
+        return { data, topology };
+    }
+
+    /** @internal Recycle after the consumer has copied the data, never before its continuation runs. */
+    recyclePoseData(gpu: GpuGeometry, positions: boolean, vertices: ArrayBuffer, indices?: ArrayBuffer): void {
+        if (gpu.vertices.disposed) return;
+        if (positions) {
+            if (vertices.byteLength <= 8 * 1024 * 1024) this.xyzReadback = vertices;
+        } else if (vertices.byteLength <= 32 * 1024 * 1024) this.vertexReadback = vertices;
+        if (indices && indices.byteLength <= 16 * 1024 * 1024) this.indexReadback = indices;
     }
 
     private gatherPositions(vertices: GpuBuffer, history: GpuBuffer, ranges: Range[], cpuEdit = true, stride = 16): void {
@@ -441,7 +453,7 @@ export class GpuGeometryCache {
         for (const streams of this.streams.values()) for (const stream of streams.values()) stream.buffer.dispose();
         this.geometries.clear(); this.streams.clear(); this.pendingMotion.clear();
         this.positionScratch?.dispose(); this.positionScratch = undefined;
-        this.vertexReadback = undefined;
+        this.vertexReadback = this.xyzReadback = this.indexReadback = undefined;
         this.gather?.dispose(); this.touch?.dispose();
         this.gather = this.touch = undefined;
     }

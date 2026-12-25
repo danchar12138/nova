@@ -1,11 +1,11 @@
 // Implementations of the native GPU API declared in api/gpu_api.h. Thin: validate, then forward to nova::gpu::Gpu.
 
 #include <algorithm>
-#include "../api/gpu_api.h"
-
+#include <cmath>
 #include <format>
 #include <unordered_map>
 
+#include "../api/gpu_api.h"
 #include "host_internal.h"
 
 namespace nova::script::api {
@@ -331,6 +331,13 @@ Result<void> gpuCopyTexture(uint64_t src, uint64_t dst) {
     if (auto r = requireValid(*g, dst, "copyTexture dst"); !r) return r;
     g->record(gpu::CmdCopyTexture{src, dst});
     return {};
+}
+
+Result<double> gpuSetReadbackCacheLimit(double bytes) {
+    NOVA_NEED_GPU();
+    if (!std::isfinite(bytes) || bytes < 0 || bytes > 9007199254740991.0 || std::floor(bytes) != bytes)
+        return makeError(err::GPU_7, "setReadbackCacheLimit expects a nonnegative safe integer byte count");
+    return static_cast<double>(g->setReadbackCacheLimit(static_cast<uint64_t>(bytes)));
 }
 
 Result<double> gpuReadBuffer(uint64_t buffer, uint64_t offset, uint64_t size) {

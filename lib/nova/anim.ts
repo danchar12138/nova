@@ -20,7 +20,7 @@ import {
 } from "./gpu";
 import { Box3, Matrix4, Quaternion, Sphere, Vector3 } from "./math";
 import type { GpuGeometry, GpuGeometryCache } from "./render/gpuscene";
-import { BufferAttribute, BufferGeometry, packedChannels } from "./scene/geometry";
+import { BufferAttribute, BufferGeometry, floatChannel, packedChannels, unpackVertexAttributes } from "./scene/geometry";
 import type { Material } from "./scene/material";
 import { Mesh } from "./scene/mesh";
 
@@ -447,6 +447,28 @@ export interface MorphData {
 /** Channels read from a submitted GPU pose. See {@link DeformedGeometry.readPose} for costs and CPU metadata. */
 export type PoseChannels = "all" | "positions";
 
+const readingPose = new WeakSet<BufferGeometry>();
+
+// A reusable target may have been edited between reads. Reject shared storage before writing any stream.
+function checkPoseTarget(target: BufferGeometry, source: BufferGeometry, morph: MorphData | null): void {
+    if (!(target instanceof BufferGeometry) || target.constructor !== BufferGeometry || target === source || target.bakedSkin)
+        throw new NovaError("NV-GEOMETRY-0001", "readPose target needs a separate plain BufferGeometry without skin");
+    const used = new Set(Object.values(source.attributes).map(a => a.array.buffer));
+    if (source.index) used.add(source.index.array.buffer);
+    if (source.polygonTriangles) used.add(source.polygonTriangles.buffer);
+    if (source.bakedSkin) used.add(source.bakedSkin.words.buffer);
+    if (morph) used.add(morph.deltas.buffer);
+    if ("bakedVertices" in source && "bakedIndices" in source) {
+        used.add((source.bakedVertices as Float32Array).buffer);
+        used.add((source.bakedIndices as Uint32Array).buffer);
+    }
+    for (const a of [...Object.values(target.attributes),target.index]) {
+        if (!a) continue;
+        if (used.has(a.array.buffer)) throw new NovaError("NV-GEOMETRY-0001", "readPose target needs separate buffers for each channel, index and source");
+        used.add(a.array.buffer);
+    }
+}
+
 type Pose = {
     gpu: GpuGeometry;
     presented: number;
@@ -567,7 +589,11 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
     /** Read the pose last submitted by {@link SkinnedMesh.updateSkin} on this cache. The returned frame
      * includes holds, skinFrame identifies the update. Queues GPU copies of 64 bytes per vertex and 4 bytes
      * per index before waiting. Returns editable local XYZ, normals, tangents, UV0/1 and authored color.
-     * The cache can retain one packed CPU buffer up to 32 MiB for repeated reads. Returned channels remain independent.
+     * By default each result is independent. For streaming (连续姿态回读) pass a dedicated new BufferGeometry() as target.
+     * Replaces its contents, reusing matching float channels and uint32 indices. Unchanged topology keeps picking trees.
+     * Do not share target buffers, edit during the read or use the same target concurrently. Clone to keep an old pose.
+     * The cache can retain one CPU vertex buffer up to 32 MiB and, with a target, up to 8 MiB XYZ and 16 MiB index scratch.
+     * For repeated multi-view reads, see {@link setReadbackCacheLimit} for device staging costs.
      * Copies source polygon groups and additional CPU channels (including vertexId and materialId) before waiting.
      * Extra channels remain in bind space, cost their byte lengths and are not transformed by the GPU.
      * Choose "positions" for collision or picking without shading channels. Keeps indices, polygon groups and vertexId.
@@ -578,25 +604,48 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
      * const { geometry, frame } = await mesh.deformedGeometry.readPose(cache);
      * const surface = new MeshSurfaceSampler(geometry);
      */
-    async readPose(resources: GpuGeometryCache, channels: PoseChannels = "all"): Promise<{ frame: number; skinFrame: number; geometry: BufferGeometry }> {
+    async readPose(resources: GpuGeometryCache, channels: PoseChannels = "all", target?: BufferGeometry): Promise<{ frame: number; skinFrame: number; geometry: BufferGeometry }> {
         if (channels !== "all" && channels !== "positions") throw new NovaError("NV-GEOMETRY-0001", "readPose channels must be all or positions");
         const { gpu, frame, skinFrame } = this.submittedPose(resources);
-        const colored = "bakedColors" in this.source ? !!this.source.bakedColors : this.source.hasAttribute("color");
-        const geometry = new BufferGeometry();
-        geometry.name = this.name;
-        const groups = this.source.polygonTriangles?.slice();
-        for (const [name, attr] of Object.entries(this.source.attributes)) {
-            if (channels === "positions" ? name === "vertexId" : !(packedChannels as readonly string[]).includes(name))
-                geometry.setAttribute(name, attr.clone());
+        if (target !== undefined) {
+            checkPoseTarget(target, this.source, this.morph);
+            if (readingPose.has(target)) throw new NovaError("NV-GEOMETRY-0001", "readPose target is already in use. Await it or supply another target");
+            readingPose.add(target);
         }
-        const vertices = channels === "positions"
-            ? resources.readPositions(gpu).then(data => ({ position: new BufferAttribute(new Float32Array(data), 3) }))
-            : resources.readAttributes(gpu, colored);
-        const [attributes, indices] = await Promise.all([vertices, gpu.indices.read(0, gpu.indexCount * 4)]);
-        for (const [name, attr] of Object.entries(attributes)) geometry.setAttribute(name, attr);
-        geometry.setIndex(new BufferAttribute(new Uint32Array(indices), 1));
-        geometry.polygonTriangles = groups;
-        return { frame, skinFrame, geometry };
+        try {
+            const positions = channels === "positions", name = this.name;
+            const colored = "bakedColors" in this.source ? !!this.source.bakedColors : this.source.hasAttribute("color");
+            const groups = this.source.polygonTriangles?.slice();
+            const extra: Record<string, BufferAttribute> = Object.create(null);
+            for (const [key, attr] of Object.entries(this.source.attributes)) {
+                if (positions ? key === "vertexId" : !(packedChannels as readonly string[]).includes(key)) extra[key] = attr.clone();
+            }
+            const { data, topology } = await resources.readPoseData(gpu,positions,!!target);
+            if (target) checkPoseTarget(target, this.source, this.morph);
+            const geometry = target ?? new BufferGeometry(), v = new Float32Array(data);
+            if (!positions) Object.assign(extra,unpackVertexAttributes(v,colored,target));
+            else if (!target) extra.position = new BufferAttribute(v,3);
+            else {
+                extra.position = floatChannel(target,"position",gpu.vertexCount,3);
+                extra.position.array.set(v);
+            }
+            geometry.name = name;
+            for (const key of Object.keys(geometry.attributes)) if (!Object.hasOwn(extra,key)) geometry.deleteAttribute(key);
+            for (const [key, attr] of Object.entries(extra)) {
+                if (geometry.attributes[key] === attr) attr.needsUpdate = true;
+                else geometry.setAttribute(key,attr);
+            }
+            const index = geometry.index;
+            const reuseIndex = index && index.array instanceof Uint32Array && index.itemSize === 1 && !index.normalized && index.count === gpu.indexCount;
+            if (reuseIndex) {
+                if (native.geometryUpdateIndices(topology,index.array)) index.needsUpdate = true;
+            } else geometry.setIndex(new BufferAttribute(new Uint32Array(topology),1));
+            geometry.polygonTriangles = groups;
+            if (!positions || target) resources.recyclePoseData(gpu, positions, data, reuseIndex ? topology : undefined);
+            return { frame, skinFrame, geometry };
+        } finally {
+            if (target) readingPose.delete(target);
+        }
     }
 
     /** @internal Track the exact float32 inputs per view, including changes that preserve the same bounds. */

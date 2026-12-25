@@ -215,7 +215,7 @@ export class GpuBuffer extends GpuObject {
     /** Copies `size` bytes at this command into an independent CPU snapshot after GPU completion.
      * The byte range must fit this buffer and be nonempty. Invalid ranges throw before submission.
      * Copies once from mapped GPU staging into private ArrayBuffer storage. Use {@link GpuBuffer.readReusing}
-     * to transfer a previous snapshot. Staging reuse is tracked via {@link nativeService} `gpu.resources`. */
+     * to transfer a previous snapshot. Tune idle staging with {@link setReadbackCacheLimit}. */
     read(offset = 0, size = this.size - offset): Promise<ArrayBuffer> {
         this.alive("read");
         return waitReadback(native.gpuReadBuffer(this.id, offset, size)).then((r) => r.data!);
@@ -1082,7 +1082,7 @@ export function nativePass(name: string, textures: Array<GpuTexture | null>, val
  * `gpu.resources` reports counts for the device (显存增长、帧缓冲缓存、资源释放). `cachedFramebuffers` counts render-target sets, excluding
  * display blits. `pendingRetirements` counts resources held until their last recorded GPU work completes.
  * `idleReadbackBuffers` and `idleReadbackBytes` count idle staging buffers and their logical bytes, excluding textures,
- * in-flight copies and CPU snapshots. `readbackCacheLimitBuffers` and `readbackCacheLimitBytes` cap retention. Oldest entries
+ * in-flight copies and CPU snapshots. See {@link setReadbackCacheLimit} and `readbackCacheLimitBuffers`. Oldest entries
  * expire after `readbackIdleFrames` completed frames. `readbackAllocations` and `readbackReuses` are device lifetime totals.
  * `readbackBytes` counts completed CPU snapshot bytes including row padding, `directReadbackBytes` the subset
  * written directly into caller-allocated storage (including script ArrayBuffers). Both accumulate over device lifetime.
@@ -1096,6 +1096,22 @@ export function nativePass(name: string, textures: Array<GpuTexture | null>, val
  */
 export function nativeService(name: string, request: Record<string, unknown>): Record<string, unknown> {
     return JSON.parse(native.gpuService(name, JSON.stringify(request))) as Record<string, unknown>;
+}
+
+/** Set the device-wide idle staging budget for {@link GpuBuffer.read} and {@link GpuBuffer.readReusing}
+ * (GPU 回读缓存预算). Nonnegative safe integer bytes. Returns the previous limit. Zero drains the cache and disables
+ * retention. Shrinking evicts oldest idle buffers immediately. Growing reserves nothing. Persists across script reloads
+ * on the same device. Excludes texture reads, in-flight copies and returned snapshots.
+ * For concurrent views, add the byte lengths read together. Only exact buffer sizes are reused. Check
+ * `readbackAllocations`, `readbackReuses`, `readbackCacheLimitBytes`, `readbackCacheLimitBuffers` and
+ * `readbackIdleFrames` via {@link nativeService} with `gpu.resources`.
+ * @example
+ * const previous = setReadbackCacheLimit(64 * 1024 * 1024);
+ * try { await Promise.all(buffers.map(b => b.read())); }
+ * finally { setReadbackCacheLimit(previous); }
+ */
+export function setReadbackCacheLimit(bytes: number): number {
+    return native.gpuSetReadbackCacheLimit(bytes);
 }
 
 /** Video memory of the primary adapter as the OS reports it: what this process uses, what it may use (the budget) and the adapter's total, in MB. */

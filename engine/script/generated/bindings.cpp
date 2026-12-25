@@ -2383,6 +2383,22 @@ void fn_gpuCopyTexture(const v8::FunctionCallbackInfo<v8::Value>& args) {
     }
 }
 
+void fn_gpuSetReadbackCacheLimit(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 1) {
+        typeError(c, "gpuSetReadbackCacheLimit(bytes) needs 1 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    double a0{};
+    if (!fromJs(c, args[0], a0, "gpuSetReadbackCacheLimit(bytes)")) return;
+    auto r = api::gpuSetReadbackCacheLimit(a0);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 void fn_gpuReadBuffer(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 3) {
@@ -3000,6 +3016,52 @@ void fn_vgClose(const v8::FunctionCallbackInfo<v8::Value>& args) {
         throwResultError(c, r.error());
         return;
     }
+}
+
+void fn_geometryUpdateIndices(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 2) {
+        typeError(c, "geometryUpdateIndices(submitted, previous) needs 2 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::span<const uint8_t> a0{};
+    if (!fromJs(c, args[0], a0, "geometryUpdateIndices(submitted)")) return;
+    std::span<uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "geometryUpdateIndices(previous)")) return;
+    auto r = api::geometryUpdateIndices(a0, a1);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
+void fn_geometryUnpackVertices(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 7) {
+        typeError(c, "geometryUnpackVertices(packed, position, normal, uv, uv1, tangent, color) needs 7 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::span<const uint8_t> a0{};
+    if (!fromJs(c, args[0], a0, "geometryUnpackVertices(packed)")) return;
+    std::span<uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "geometryUnpackVertices(position)")) return;
+    std::span<uint8_t> a2{};
+    if (!fromJs(c, args[2], a2, "geometryUnpackVertices(normal)")) return;
+    std::span<uint8_t> a3{};
+    if (!fromJs(c, args[3], a3, "geometryUnpackVertices(uv)")) return;
+    std::span<uint8_t> a4{};
+    if (!fromJs(c, args[4], a4, "geometryUnpackVertices(uv1)")) return;
+    std::span<uint8_t> a5{};
+    if (!fromJs(c, args[5], a5, "geometryUnpackVertices(tangent)")) return;
+    std::span<uint8_t> a6{};
+    if (!fromJs(c, args[6], a6, "geometryUnpackVertices(color)")) return;
+    auto r = api::geometryUnpackVertices(a0, a1, a2, a3, a4, a5, a6);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
 void fn_geometryBlockBounds(const v8::FunctionCallbackInfo<v8::Value>& args) {
@@ -5458,6 +5520,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "gpuDraw"), v8::Function::New(context, fn_gpuDraw).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuCopyBuffer"), v8::Function::New(context, fn_gpuCopyBuffer).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuCopyTexture"), v8::Function::New(context, fn_gpuCopyTexture).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "gpuSetReadbackCacheLimit"), v8::Function::New(context, fn_gpuSetReadbackCacheLimit).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuReadBuffer"), v8::Function::New(context, fn_gpuReadBuffer).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuReadBufferReusing"), v8::Function::New(context, fn_gpuReadBufferReusing).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuReadTexture"), v8::Function::New(context, fn_gpuReadTexture).ToLocalChecked()).Check();
@@ -5491,6 +5554,8 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "vgPoll"), v8::Function::New(context, fn_vgPoll).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgPending"), v8::Function::New(context, fn_vgPending).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgClose"), v8::Function::New(context, fn_vgClose).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "geometryUpdateIndices"), v8::Function::New(context, fn_geometryUpdateIndices).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "geometryUnpackVertices"), v8::Function::New(context, fn_geometryUnpackVertices).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "geometryBlockBounds"), v8::Function::New(context, fn_geometryBlockBounds).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "geometryTriangleOrder"), v8::Function::New(context, fn_geometryTriangleOrder).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "geometryBoolean"), v8::Function::New(context, fn_geometryBoolean).ToLocalChecked()).Check();

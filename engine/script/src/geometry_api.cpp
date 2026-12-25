@@ -14,6 +14,7 @@
 #endif
 
 #include "nova/core/error_codes.h"
+#include "nova/core/image_io.h"
 
 namespace nova::script::api {
 namespace {
@@ -59,6 +60,62 @@ uint32_t spread(double v) {
 }
 
 }  // namespace
+
+Result<bool> geometryUpdateIndices(std::span<const uint8_t> submitted, std::span<uint8_t> previous) {
+    if (submitted.size() != previous.size() || submitted.size() % sizeof(uint32_t) != 0 ||
+        overlaps(submitted, previous))
+        return makeError(err::GEOMETRY_1, "geometryUpdateIndices requires equal, non-overlapping uint32 streams");
+    if (submitted.empty() || std::memcmp(submitted.data(), previous.data(), submitted.size()) == 0)
+        return false;
+    std::memcpy(previous.data(), submitted.data(), submitted.size());
+    return true;
+}
+
+Result<bool> geometryUnpackVertices(std::span<const uint8_t> packed, std::span<uint8_t> position,
+                                    std::span<uint8_t> normal, std::span<uint8_t> uv, std::span<uint8_t> uv1,
+                                    std::span<uint8_t> tangent, std::span<uint8_t> color) {
+    constexpr size_t stride = 64;
+    const size_t n = packed.size() / stride;
+    if (packed.size() % stride != 0 || position.size() != n * 12 || normal.size() != n * 12 || uv.size() != n * 8 ||
+        uv1.size() != n * 8 || tangent.size() != n * 16 || (!color.empty() && color.size() != n * 16))
+        return makeError(err::GEOMETRY_1,
+                         "geometryUnpackVertices expects 64-byte records and matching float32 channels");
+    const std::array<std::span<const uint8_t>, 7> buffers{packed, position, normal, uv, uv1, tangent, color};
+    for (size_t i = 1; i < buffers.size(); ++i)
+        for (size_t j = 0; j < i; ++j)
+            if (overlaps(buffers[i], buffers[j]))
+                return makeError(err::GEOMETRY_1, "geometryUnpackVertices buffers overlap");
+
+    const float* lookup = nullptr;
+    if (!color.empty()) {
+        static const auto table = [] {
+            std::array<float, 65536> values{};
+            for (size_t i = 0; i < values.size(); ++i) values[i] = halfToFloat(static_cast<uint16_t>(i));
+            return values;
+        }();
+        lookup = table.data();
+    }
+    // Inputs and outputs can be byte views at arbitrary offsets. Copy the exact float bits, including signed zero.
+    uint32_t tangentBits = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const auto* src = packed.data() + stride * i;
+        std::memcpy(position.data() + 12 * i, src, 12);
+        std::memcpy(normal.data() + 12 * i, src + 12, 12);
+        std::memcpy(uv.data() + 8 * i, src + 24, 8);
+        std::memcpy(uv1.data() + 8 * i, src + 48, 8);
+        uint32_t t[4];
+        std::memcpy(t, src + 32, sizeof(t));
+        std::memcpy(tangent.data() + 16 * i, t, sizeof(t));
+        tangentBits |= t[0] | t[1] | t[2] | t[3];
+        if (lookup) {
+            uint16_t h[4];
+            std::memcpy(h, src + 56, sizeof(h));
+            const float rgba[]{lookup[h[0]], lookup[h[1]], lookup[h[2]], lookup[h[3]]};
+            std::memcpy(color.data() + 16 * i, rgba, sizeof(rgba));
+        }
+    }
+    return (tangentBits & 0x7fffffffU) != 0;
+}
 
 Result<void> geometryBlockBounds(std::span<const uint8_t> positions, uint32_t blockSize, std::span<uint8_t> out) {
     constexpr size_t stride = 3 * sizeof(float);

@@ -204,3 +204,41 @@ it("local edits > native grouping rejects malformed buffers and preserves the in
     expect(()=>native.geometryBlockBounds(p,6,new Float64Array(6))).toThrow("non-finite");
     expect(()=>native.geometryTriangleOrder(p,indices,order)).toThrow("non-finite");
 });
+
+it("local edits > unaligned vertex streams preserve float bits and reject overlap before writes", () => {
+    const n = 17;
+    function stream(bytes: number) { return new Uint8Array(bytes+2).fill(0xa5).subarray(1,bytes+1); }
+    const packed = stream(n*64), pos = stream(n*12), normal = stream(n*12), uv = stream(n*8), uv1 = stream(n*8);
+    const tangent = stream(n*16), color = stream(n*16), empty = new Uint8Array(0);
+    const src = new DataView(packed.buffer,1), rgba = new DataView(color.buffer,1);
+    for (let i=0;i<n;i++) {
+        for(let k=0;k<14;k++) src.setUint32(i*64+k*4,k>=8 && k<12 ? (k%2)*0x80000000 : 0x7fa00000+i*16+k,true);
+        for(let k=0;k<4;k++) src.setUint16(i*64+56+k*2,0x3c00+i*4+k,true);
+    }
+    const unpack = (c:Uint8Array) => native.geometryUnpackVertices(packed,pos,normal,uv,uv1,tangent,c);
+    expect(unpack(color)).toBe(false);
+    // The baked/readback integration test covers all binary16 patterns. Check offsets and channel order here.
+    for (let i=0;i<n*4;i++) expect(rgba.getFloat32(i*4,true)).toBe(1+i/1024);
+    for (const [dst,start,width] of [[pos,0,12],[normal,12,12],[uv,24,8],[uv1,48,8],[tangent,32,16]] as const) {
+        for(let i=0;i<dst.length;i++) if(dst[i]!==packed[Math.floor(i/width)*64+start+i%width]) throw new Error(`changed bits at ${start}, ${i}`);
+    }
+    src.setUint32((n-1)*64+44,1,true);
+    expect(unpack(empty)).toBe(true);
+    expect(native.geometryUnpackVertices(empty,empty,empty,empty,empty,empty,empty)).toBe(false);
+    pos.fill(42);
+    expect(()=>unpack(tangent)).toThrow("overlap");
+    expect(()=>unpack(packed.subarray(5,5+color.length))).toThrow("overlap");
+    expect(()=>unpack(color.subarray(1))).toThrow("matching");
+    expect(pos.every(v=>v===42)).toBe(true);
+    const index = stream(12), next = stream(12);
+    expect(native.geometryUpdateIndices(next,index)).toBe(false);
+    next[11] = 9;
+    expect(native.geometryUpdateIndices(next,index)).toBe(true);
+    expect(index[11]).toBe(9);
+    expect(()=>native.geometryUpdateIndices(index,index)).toThrow("overlap");
+    expect(()=>native.geometryUpdateIndices(next.subarray(1),index)).toThrow("equal");
+    for (const v of [packed,pos,normal,uv,uv1,tangent,color,index,next]) {
+        const bytes = new Uint8Array(v.buffer);
+        expect([bytes[0],bytes[bytes.length-1]]).toEqual([0xa5,0xa5]);
+    }
+});

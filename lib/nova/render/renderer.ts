@@ -1178,17 +1178,20 @@ export class Renderer {
     }
 
     /** Read the last submitted {@link SkinnedMesh} pose for this view, including a held frame. The world
-     * matrix comes from that draw. Geometry is an independent editable local-space snapshot, suitable for
+     * matrix comes from that draw. By default returns an independent editable local-space snapshot, suitable for
      * {@link Raycaster}, {@link MeshSurfaceSampler} or {@link EditableMesh.toStaticMesh}. Pass "positions" for
      * collision without shading data. Use {@link Renderer.readPosePositions} for a vertex range without topology.
-     * See {@link DeformedGeometry.readPose} for costs, retained channels and custom views.
+     * For streaming pass a dedicated new BufferGeometry() as target. Overwrites its contents on completion.
+     * Await before reuse. See {@link DeformedGeometry.readPose} for costs, retained channels and custom views.
      * No implicit readback or displacement by project shaders. NV-RENDER-0001 rejects absent or stale draws.
      * @example
      * const { geometry, matrixWorld } = await renderer.readPose(mesh);
      * const surface = new MeshSurfaceSampler(geometry, { transform: matrixWorld });
+     * // On a later frame, reuse geometry when the previous pose is no longer needed.
+     * await renderer.readPose(mesh, "all", geometry);
      */
-    async readPose(mesh: SkinnedMesh, channels: PoseChannels = "all"): Promise<{ frame: number; skinFrame: number; geometry: BufferGeometry; matrixWorld: Matrix4 }> {
-        return this.readSubmittedPose(mesh, () => mesh.deformedGeometry.readPose(this.resources, channels));
+    async readPose(mesh: SkinnedMesh, channels: PoseChannels = "all", target?: BufferGeometry): Promise<{ frame: number; skinFrame: number; geometry: BufferGeometry; matrixWorld: Matrix4 }> {
+        return this.readSubmittedPose(mesh, () => mesh.deformedGeometry.readPose(this.resources, channels, target));
     }
 
     private requireRenderPixel(query: string, x: number, y: number): void {

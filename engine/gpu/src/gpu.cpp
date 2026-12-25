@@ -162,7 +162,8 @@ struct NativeProbe {
 
 // Access under Impl::mutex. Only unmapped buffers past their submission fence can enter this cache.
 struct ReadbackCache {
-    static constexpr uint64_t maxBytes = 32ull << 20, idleFrames = 60;
+    uint64_t maxBytes = 32ull << 20;
+    static constexpr uint64_t idleFrames = 60;
     static constexpr size_t maxBuffers = 16;
     struct Entry {
         nvrhi::BufferHandle buffer;
@@ -182,7 +183,7 @@ struct ReadbackCache {
         const auto size = buffer->getDesc().byteSize;
         if (size > maxBytes)
             return;
-        while (bytes + size > maxBytes || idle.size() >= maxBuffers) discardOldest();
+        while (bytes > maxBytes - size || idle.size() >= maxBuffers) discardOldest();
         idle.push_back({std::move(buffer), frame});
         bytes += size;
     }
@@ -1347,6 +1348,15 @@ std::shared_ptr<FrameCommands> Gpu::takeFrame(uint64_t frame) {
     d.recording.clear();
     out->frame = frame;
     return out;
+}
+
+uint64_t Gpu::setReadbackCacheLimit(uint64_t bytes) {
+    std::lock_guard lock(impl_->mutex);
+    auto& cache = impl_->readbackCache;
+    const uint64_t previous = cache.maxBytes;
+    cache.maxBytes = bytes;
+    while (cache.bytes > bytes) cache.discardOldest();
+    return previous;
 }
 
 std::vector<ReadbackResult> Gpu::pollReadbacks() {

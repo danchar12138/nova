@@ -1,5 +1,4 @@
 import { native } from "nova-native";
-import { halfTable } from "../math/half";
 import { SkinBuilder } from "./skin-weights";
 // BufferGeometry and BufferAttribute (Three.js names). Attributes: "position" (3), "normal" (3), "uv" (2), "uv1" (2),
 // "tangent" (4), "color" (4 or 3). The index is a Uint16Array or Uint32Array.
@@ -122,32 +121,27 @@ export class BufferAttribute {
 /** @internal Vertex channels in the packed GPU layout, in packVertices argument order. */
 export const packedChannels = ["position", "normal", "uv", "uv1", "tangent", "color"] as const;
 
+/** @internal Reuse only exact float32 streams. The caller owns the target and publishes edits after unpacking. */
+export function floatChannel(target: BufferGeometry | undefined, name: string, count: number, width: number): BufferAttribute {
+    const old = target?.attributes[name];
+    return old && !old.normalized && old.itemSize === width && old.array instanceof Float32Array && old.count === count
+        ? old : new BufferAttribute(new Float32Array(count * width), width);
+}
+
 /** @internal Split the shared 64-byte baked and GPU skin output layout. */
-export function unpackVertexAttributes(v: Float32Array, colored: boolean): Record<string, BufferAttribute> {
+export function unpackVertexAttributes(v: Float32Array, colored: boolean, target?: BufferGeometry): Record<string, BufferAttribute> {
     const n = v.length / 16;
-    const attributes: Record<string, BufferAttribute> = {};
-    const pos = new Float32Array(n * 3), nrm = new Float32Array(n * 3), uv = new Float32Array(n * 2), tan = new Float32Array(n * 4), uv1 = new Float32Array(n * 2);
-    let hasTangent = false;
-    for (let i = 0; i < n; i++) {
-        const o = i * 16, p = i * 3, t = i * 4, u = i * 2;
-        pos[p] = v[o]; pos[p+1] = v[o+1]; pos[p+2] = v[o+2];
-        nrm[p] = v[o+3]; nrm[p+1] = v[o+4]; nrm[p+2] = v[o+5];
-        uv[u] = v[o+6]; uv[u+1] = v[o+7];
-        tan[t] = v[o+8]; tan[t+1] = v[o+9]; tan[t+2] = v[o+10]; tan[t+3] = v[o+11];
-        hasTangent ||= v[o+8] !== 0 || v[o+9] !== 0 || v[o+10] !== 0 || v[o+11] !== 0;
-        uv1[u] = v[o+12]; uv1[u+1] = v[o+13];
-    }
-    attributes.position = new BufferAttribute(pos, 3);
-    attributes.normal = new BufferAttribute(nrm, 3);
-    attributes.uv = new BufferAttribute(uv, 2);
+    if (!Number.isInteger(n)) throw new NovaError("NV-GEOMETRY-0001", "expected complete 64-byte vertices");
+    const position = floatChannel(target,"position",n,3), normal = floatChannel(target,"normal",n,3);
+    const uv = floatChannel(target,"uv",n,2), uv1 = floatChannel(target,"uv1",n,2);
+    const tangent = floatChannel(target,"tangent",n,4), color = colored ? floatChannel(target,"color",n,4) : undefined;
+    const hasTangent = native.geometryUnpackVertices(v, position.array, normal.array, uv.array, uv1.array, tangent.array,
+        color?.array ?? new Uint8Array(0));
+    const attributes: Record<string, BufferAttribute> = { position, normal, uv };
     // Unauthored tangent slots in the baked layout are all zero. Keep mixed or malformed data observable.
-    if (hasTangent) attributes.tangent = new BufferAttribute(tan, 4);
-    attributes.uv1 = new BufferAttribute(uv1, 2);
-    if (colored) {
-        const table = halfTable(), words = new Uint16Array(v.buffer, v.byteOffset, v.length * 2), colors = new Float32Array(n * 4);
-        for (let i = 0; i < n; i++) for (let c = 0; c < 4; c++) colors[i * 4 + c] = table[words[i * 32 + 28 + c]!]!;
-        attributes.color = new BufferAttribute(colors, 4);
-    }
+    if (hasTangent) attributes.tangent = tangent;
+    attributes.uv1 = uv1;
+    if (color) attributes.color = color;
     return attributes;
 }
 

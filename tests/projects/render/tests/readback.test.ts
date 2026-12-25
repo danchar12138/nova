@@ -1,4 +1,4 @@
-import { BakedGeometry, createTexture, encodeExrFloat, TextureUsage, BufferUsage, copyBuffer, createBuffer, nativeService } from "nova";
+import { BakedGeometry, createTexture, encodeExrFloat, TextureUsage, BufferUsage, copyBuffer, createBuffer, nativeService, setReadbackCacheLimit } from "nova";
 import { expect, it, waitFrames } from "nova/test";
 
 const resources = () => nativeService("gpu.resources", {}) as Record<string, number>;
@@ -80,6 +80,32 @@ it("exact graphics > staging cache bounds retained bytes and expires without mor
     await waitFrames(lifetime + 4);
     expect(resources().idleReadbackBuffers).toBe(0);
     expect(resources().idleReadbackBytes).toBe(0);
+});
+
+it("exact graphics > staging budgets trim idle buffers without losing pending reads or old snapshots", async () => {
+    const buffer = createBuffer({size:256,usage}), previous = setReadbackCacheLimit(0);
+    try {
+        buffer.write(Uint32Array.of(777));
+        const burst = () => Promise.all([buffer.read(),buffer.read(0,64),buffer.read(),buffer.read(0,64)]);
+        const first = await burst();
+        expect(resources().idleReadbackBuffers).toBe(0);
+        expect(setReadbackCacheLimit(640)).toBe(0);
+        for (const n of [-1,0.5,NaN,Infinity,2**53]) expect(()=>setReadbackCacheLimit(n)).toThrow("safe integer");
+        expect(resources().readbackCacheLimitBytes).toBe(640);
+        await burst(); const full = resources();
+        expect([full.idleReadbackBytes,full.idleReadbackBuffers]).toEqual([640,4]);
+        await burst();
+        expect(resources().readbackAllocations).toBe(full.readbackAllocations);
+        expect(resources().readbackReuses).toBe(full.readbackReuses+4);
+        expect(setReadbackCacheLimit(320)).toBe(640);
+        expect(resources().idleReadbackBytes).toBe(320);
+        buffer.write(Uint32Array.of(321)); const pending = burst();
+        expect(setReadbackCacheLimit(0)).toBe(320);
+        expect(resources().idleReadbackBytes).toBe(0);
+        for (const bytes of await pending) expect(new Uint32Array(bytes)[0]).toBe(321);
+        for (const bytes of first) expect(new Uint32Array(bytes)[0]).toBe(777);
+        expect(resources().idleReadbackBuffers).toBe(0);
+    } finally { setReadbackCacheLimit(previous); buffer.dispose(); }
 });
 
 it("exact graphics > invalid buffer ranges fail before recording and leave later reads intact", async () => {

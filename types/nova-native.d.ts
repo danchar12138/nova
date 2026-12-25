@@ -857,6 +857,11 @@ export interface Native {
    */
   gpuCopyTexture(src: number, dst: number): void;
   /**
+   * Sets the device-wide idle buffer readback limit in bytes. Zero drains and disables retention. Returns the old limit.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  gpuSetReadbackCacheLimit(bytes: number): number;
+  /**
    * Starts reading `size` bytes of a buffer back to the CPU. Returns a ticket; results arrive via gpuPollReadbacks.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
@@ -1024,6 +1029,17 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   vgClose(id: number): void;
+  /**
+   * Compare and refresh an equal-sized, distinct uint32 index stream. Returns true if connectivity changed.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  geometryUpdateIndices(submitted: ArrayBufferView | ArrayBuffer, previous: ArrayBufferView | ArrayBuffer): boolean;
+  /**
+   * Split 64-byte GPU or baked vertices into non-overlapping float32 channels (3,3,2,2,4,4 components).
+   * Pass zero color bytes to skip RGBA16F expansion. Returns true if any tangent component is nonzero.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  geometryUnpackVertices(packed: ArrayBufferView | ArrayBuffer, position: ArrayBufferView | ArrayBuffer, normal: ArrayBufferView | ArrayBuffer, uv: ArrayBufferView | ArrayBuffer, uv1: ArrayBufferView | ArrayBuffer, tangent: ArrayBufferView | ArrayBuffer, color: ArrayBufferView | ArrayBuffer): boolean;
   /**
    * Reduce consecutive float32 XYZ triples to float64 [minX,minY,minZ,maxX,maxY,maxZ] per block.
    * The final block may be short. Output must contain exactly six doubles per block and not alias input.

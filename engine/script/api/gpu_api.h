@@ -119,6 +119,10 @@ Result<void> gpuCopyBuffer(uint64_t src, uint64_t dst, uint64_t srcOffset, uint6
 Result<void> gpuCopyTexture(uint64_t src, uint64_t dst);
 
 // @fn
+/// Sets the device-wide idle buffer readback limit in bytes. Zero drains and disables retention. Returns the old limit.
+Result<double> gpuSetReadbackCacheLimit(double bytes);
+
+// @fn
 /// Starts reading `size` bytes of a buffer back to the CPU. Returns a ticket; results arrive via gpuPollReadbacks.
 Result<double> gpuReadBuffer(uint64_t buffer, uint64_t offset, uint64_t size);
 

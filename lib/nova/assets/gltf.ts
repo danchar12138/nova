@@ -86,9 +86,9 @@ export class BakedGeometry extends BufferGeometry {
     /** Splits the interleaved data into separate attributes (position, normal, uv, uv1, optional tangent and linear RGBA color) the first time one is requested. */
     materialize(): void {
         if (this.materialized) return;
-        this.materialized = true;
         Object.assign(this.attributes, unpackVertexAttributes(this.bakedVertices, this.bakedColors));
         this.index = new BufferAttribute(this.bakedIndices, 1);
+        this.materialized = true;
     }
     /** Takes the vertex data and bounds of `other` (asset hot reload): this geometry object stays valid for every mesh that uses it, and the renderer uploads the new data. */
     replaceWith(other: BakedGeometry): void {

@@ -1,4 +1,4 @@
-import { Animator, Color, MeshBasicMaterial, Skeleton, Skin, BakedGeometry, DeformedGeometry, EditableMesh, fs, GpuGeometryCache, Mesh, MeshPhysicalMaterial,
+import { Animator, BufferAttribute, BufferGeometry, Color, MeshBasicMaterial, Skeleton, Skin, BakedGeometry, DeformedGeometry, EditableMesh, fs, GpuGeometryCache, Mesh, MeshPhysicalMaterial,
     MeshSurfaceSampler, PerspectiveCamera, Physics, PlaneGeometry, Raycaster, Renderer, Scene, SkinnedMesh, surfaceAttribute, Vector3 } from "nova";
 import { expect, it } from "nova/test";
 import { linearSceneRgb } from "./linear-scene-rgb";
@@ -384,4 +384,78 @@ it("project deformation > joint and morph bounds match the current view without 
             expect(p.getX(2)).toBe(joint+8*weight);
         }
     } finally { r.dispose(); cache.dispose(); geo.dispose(); animator.dispose(); rig.dispose(); }
+});
+
+it("project deformation > reuse writes the submitted view without changing snapshots or leaking stale channels", async () => {
+    const {scene,camera,mesh,geo,weights} = fixture(0,0.25), a = view(), b = view();
+    const target = new BufferGeometry(), source = geo.source;
+    source.polygonTriangles = Uint32Array.of(1);
+    source.setAttribute("vertexId",new BufferAttribute(Uint32Array.of(7,8,9),1));
+    source.setAttribute("materialId",new BufferAttribute(Uint32Array.of(3,3,3),1));
+    const rejected = (p:Promise<unknown>) => p.then(()=>false,e=>String(e).includes("NV-GEOMETRY-0001"));
+    try {
+        a.render(scene,camera); b.render(scene,camera);
+        const old = await a.readPose(mesh);
+        const first = a.readPose(mesh,"all",target);
+        const conflict = rejected(b.readPose(mesh,"positions",target));
+        expect((await first).geometry === target).toBe(true); expect(await conflict).toBe(true);
+        const {position:p, color, tangent} = target.attributes, index = target.index!, data = p!.array;
+        expect(target.computeBoundingBox().max.z).toBe(0);
+        weights[0] = 2; mesh.position.z = 0.25; a.render(scene,camera);
+        const pending = a.readPose(mesh,"all",target);
+        mesh.position.z = 1; source.attributes.vertexId!.array[0] = 99;
+        const next = await pending;
+        expect(next.matrixWorld.elements[14]).toBe(0.25);
+        expect(target.attributes.position === p && p!.array === data && index === target.index).toBe(true);
+        expect(target.attributes.color === color && target.attributes.tangent === tangent).toBe(true);
+        expect(target.boundingBox === null).toBe(true);
+        expect(target.computeBoundingBox().max.z).toBe(0.5);
+        expect([color!.getX(0),tangent!.getX(0),target.attributes.vertexId!.getX(0),target.attributes.materialId!.getX(0)]).toEqual([0.5,1,7,3]);
+        expect(target.polygonTriangles![0]).toBe(1);
+        expect(target.polygonTriangles !== source.polygonTriangles).toBe(true);
+        target.setAttribute("other",new BufferAttribute(new Float32Array(3),1));
+        await b.readPose(mesh,"positions",target);
+        expect(Object.keys(target.attributes).sort()).toEqual(["position","vertexId"]);
+        expect(p!.getZ(0)).toBe(0);
+        expect(target.attributes.vertexId!.getX(0)).toBe(99);
+        await a.readPose(mesh,"all",target);
+        expect(target.attributes.color!.getX(0)).toBe(0.5);
+        expect(old.geometry.attributes.position!.getZ(0)).toBe(0);
+        expect(Array.from(old.geometry.index!.array)).toEqual([0,1,2]);
+        expect(await rejected(a.readPose(mesh,"all",source))).toBe(true);
+        target.setIndex(new BufferAttribute(source.bakedIndices,1));
+        expect(await rejected(a.readPose(mesh,"all",target))).toBe(true);
+        target.setIndex(index); target.setAttribute("normal",p!);
+        expect(await rejected(a.readPose(mesh,"all",target))).toBe(true);
+        target.deleteAttribute("normal");
+        const interrupted = rejected(a.readPose(mesh,"all",target));
+        target.setAttribute("position",new BufferAttribute(geo.morph!.deltas.subarray(0,9),3));
+        expect(await interrupted).toBe(true);
+        expect(geo.morph!.deltas[2]).toBe(0.25);
+        target.setAttribute("position",p!);
+        expect((await a.readPose(mesh,"all",target)).geometry.attributes.position!.getZ(0)).toBe(0.5);
+    } finally { a.dispose(); b.dispose(); geo.dispose(); }
+});
+
+it("project deformation > a streamed pose refits picking until submitted indices change", async () => {
+    const grid = new PlaneGeometry(2,2,24,24);
+    const source = new BufferGeometry().setAttribute("position",grid.attributes.position!).setIndex(grid.index);
+    const weights = [0], deltas = new Float32Array(source.vertexCount*8);
+    for (let i=2;i<deltas.length;i+=8) deltas[i] = 0.5;
+    const geo = new DeformedGeometry(source,{weights,deltas,count:1,node:-1},1), cache = new GpuGeometryCache();
+    const mesh = new SkinnedMesh(geo,new MeshBasicMaterial(),null,null), target = new BufferGeometry();
+    const ray = new Raycaster(new Vector3(0.012,0.034,3)), surface = new Mesh(target);
+    try {
+        for (let frame=1;frame<=3;frame++) {
+            weights[0] = frame-1; mesh.updateSkin(cache,frame);
+            if (frame===3) geo.gpuGeometry(cache).indices.write(Uint32Array.of(1,2,3));
+            await geo.readPose(cache,"positions",target);
+            expect(ray.intersectObject(surface)[0]!.distance).toBeCloseTo(3-(frame-1)*0.5,5);
+            expect(ray.indexBuilds).toBe(frame===2 ? 0 : 1);
+            expect(ray.refitTriangles).toBeGreaterThan(0);
+        }
+        expect(Array.from(target.index!.array.subarray(0,3))).toEqual([1,2,3]);
+        const conflict = await geo.readPose(cache,"positions",source).then(()=>false,e=>String(e).includes("NV-GEOMETRY-0001"));
+        expect(conflict).toBe(true);
+    } finally { cache.dispose(); geo.dispose(); }
 });

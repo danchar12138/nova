@@ -10,6 +10,17 @@
 namespace nova::script::api {
 
 // @fn
+/// Compare and refresh an equal-sized, distinct uint32 index stream. Returns true if connectivity changed.
+Result<bool> geometryUpdateIndices(std::span<const uint8_t> submitted, std::span<uint8_t> previous);
+
+// @fn
+/// Split 64-byte GPU or baked vertices into non-overlapping float32 channels (3,3,2,2,4,4 components).
+/// Pass zero color bytes to skip RGBA16F expansion. Returns true if any tangent component is nonzero.
+Result<bool> geometryUnpackVertices(std::span<const uint8_t> packed, std::span<uint8_t> position,
+                                    std::span<uint8_t> normal, std::span<uint8_t> uv, std::span<uint8_t> uv1,
+                                    std::span<uint8_t> tangent, std::span<uint8_t> color);
+
+// @fn
 /// Reduce consecutive float32 XYZ triples to float64 [minX,minY,minZ,maxX,maxY,maxZ] per block.
 /// The final block may be short. Output must contain exactly six doubles per block and not alias input.
 Result<void> geometryBlockBounds(std::span<const uint8_t> positions, uint32_t blockSize, std::span<uint8_t> out);

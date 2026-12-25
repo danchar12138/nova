@@ -369,6 +369,8 @@ public:
     uint64_t record(Command command);
     /// Takes everything recorded since the last call; the frame number tags retired resources.
     std::shared_ptr<FrameCommands> takeFrame(uint64_t frame);
+    /// Immediately trim idle readback buffers and return the previous device-wide byte limit.
+    uint64_t setReadbackCacheLimit(uint64_t bytes);
     /// Readbacks that finished since the last call.
     std::vector<ReadbackResult> pollReadbacks();
 
