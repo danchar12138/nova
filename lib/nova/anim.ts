@@ -449,11 +449,39 @@ type Pose = {
     presented: number;
     sourceVersion: number;
     moving: boolean;
+    weights?: Float32Array;
+    matrices?: Float32Array;
 };
+
+function matchesPose(previous: Float32Array | undefined, current: ArrayLike<number>): boolean {
+    if (!previous || previous.length !== current.length) return false;
+    for (let i = 0; i < current.length; i++) if (previous[i] !== Math.fround(current[i]!)) return false;
+    return true;
+}
+
+// Nonnegative normalized skin weights put the blend inside the union's enclosing box.
+// Transform the input box by each joint using center and absolute matrix times half-extents.
+function skinBounds(box: Box3, matrices: Float32Array): void {
+    const c = box.getCenter(), h = box.getSize().multiplyScalar(0.5);
+    const lo = new Vector3(), hi = new Vector3();
+    box.makeEmpty();
+    for (let i = 0; i < matrices.length; i += 16) {
+        for (let k = 0; k < 3; k++) {
+            const x = matrices[i+k]!, y = matrices[i+k+4]!, z = matrices[i+k+8]!;
+            const mid = x*c.x + y*c.y + z*c.z + matrices[i+k+12]!;
+            const radius = Math.abs(x)*h.x + Math.abs(y)*h.y + Math.abs(z)*h.z;
+            const axis = k === 0 ? "x" : k === 1 ? "y" : "z";
+            lo[axis] = mid - radius; hi[axis] = mid + radius;
+        }
+        box.expandByPoint(lo).expandByPoint(hi);
+    }
+}
 
 /**
  * The geometry of a SkinnedMesh: the bind pose lives in `source`, the deformed result in a GPU buffer of its own that the renderer
  * draws. Use {@link Renderer.readPose} or {@link DeformedGeometry.readPose} for a CPU snapshot.
+ * CPU geometry bounds describe the inflated bind pose. Renderer uses per-view {@link GpuGeometry.poseBounds}.
+ * The first use of each morph scans its position deltas once. Subsequent bounds use the weight and joint counts.
  *
  * @example
  * const geometry = new DeformedGeometry(baked, null, 0);   // `baked`: a BakedGeometry from the loader; no morph targets, no inflate
@@ -480,8 +508,9 @@ export class DeformedGeometry extends BufferGeometry {
     private activeWeights = new Float32Array(0);
     private activeIndices = new Uint32Array(0);
     private readonly vertices: number;
+    private readonly deltaBoxes: Box3[] = [];
 
-    constructor(readonly source: BufferGeometry & { bakedVertices: Float32Array; bakedIndices: Uint32Array; bakedColors?: boolean }, readonly morph: MorphData | null, inflate: number) {
+    constructor(readonly source: BufferGeometry & { bakedVertices: Float32Array; bakedIndices: Uint32Array; bakedColors?: boolean }, readonly morph: MorphData | null, private readonly inflate: number) {
         super();
         this.type = "DeformedGeometry";
         this.name = source.name;
@@ -489,7 +518,7 @@ export class DeformedGeometry extends BufferGeometry {
         if (morph && (!Number.isSafeInteger(morph.count) || morph.count < 0 || morph.deltas.length !== morph.count * this.vertices * 8))
             throw new NovaError("NV-GEOMETRY-0001", "expected 8 float32 deltas per morph target and vertex");
         const box = (source.boundingBox ?? source.computeBoundingBox()).clone();
-        // Animation moves vertices away from the bind pose; culling uses a generously inflated bound of it.
+        // CPU fallback before any view has computed pose bounds.
         const sphere = new Sphere().setFromBox(box);
         sphere.radius = sphere.radius * (1 + inflate) + inflate;
         this.boundingSphere = sphere;
@@ -499,7 +528,7 @@ export class DeformedGeometry extends BufferGeometry {
     get indexCount(): number { return this.source.bakedIndices.length; }
     computeBoundingBox(): Box3 { return this.boundingBox!; }
     computeBoundingSphere(): Sphere { return this.boundingSphere!; }
-    clone(): BufferGeometry { return new DeformedGeometry(this.source, this.morph, 0); }
+    clone(): BufferGeometry { return new DeformedGeometry(this.source, this.morph, this.inflate); }
 
     /** View-local 64-byte vertices and 16-byte position history, shared source indices. Call
      * {@link SkinnedMesh.updateSkin} first. The buffers live until cache release or geometry disposal. */
@@ -527,6 +556,37 @@ export class DeformedGeometry extends BufferGeometry {
         for (const [name, attr] of Object.entries(unpackVertexAttributes(new Float32Array(data), colored))) geometry.setAttribute(name, attr);
         geometry.setIndex(new BufferAttribute(new Uint32Array(indices), 1));
         return { frame, skinFrame, geometry };
+    }
+
+    /** @internal Track the exact float32 inputs per view, including changes that preserve the same bounds. */
+    updatePoseBounds(pose: Pose, weights: number[], matrices?: Float32Array): void {
+        if (matchesPose(pose.weights, weights) && (matrices ? matchesPose(pose.matrices, matrices) : !pose.matrices)) return;
+        const box = (this.source.boundingBox ?? this.source.computeBoundingBox()).clone();
+        for (let i = 0; i < weights.length; i++) {
+            const w = Math.fround(weights[i]!);
+            if (!w) continue;
+            let range = this.deltaBoxes[i];
+            if (!range) {
+                const v = new Vector3(), deltas = this.morph!.deltas;
+                range = new Box3();
+                for (let j = i * this.vertices * 8, end = j + this.vertices * 8; j < end; j += 8)
+                    range.expandByPoint(v.fromArray(deltas, j));
+                this.deltaBoxes[i] = range;
+            }
+            box.min.addScaledVector(w > 0 ? range.min : range.max, w);
+            box.max.addScaledVector(w > 0 ? range.max : range.min, w);
+        }
+        if (matrices) skinBounds(box, matrices);
+        const bounds = new Sphere().setFromBox(box);
+        bounds.radius = bounds.radius * (1 + this.inflate) + this.inflate;
+        if (!Number.isFinite(bounds.radius) || !Number.isFinite(bounds.center.lengthSq()))
+            throw new NovaError("NV-GEOMETRY-0001", "expected finite morph deltas and joint transforms");
+        (pose.weights ??= new Float32Array(weights.length)).set(weights);
+        if (!matrices) pose.matrices = undefined;
+        else if (pose.matrices?.length === matrices.length) pose.matrices.set(matrices);
+        else pose.matrices = matrices.slice();
+        pose.gpu.poseBounds = bounds;
+        pose.gpu.positionRevision = (pose.gpu.positionRevision ?? 0) + 1;
     }
 
     /** @internal Compact nonzero float32 targets in source order. One shared upload per dispatch. */
@@ -596,7 +656,7 @@ export class DeformedGeometry extends BufferGeometry {
     }
     dispose(): void {
         for (const cache of this.poses.keys()) cache.release(this);
-        this.activeBuffer?.dispose(); this.activeBuffer = undefined;
+        this.activeBuffer?.dispose(); this.activeBuffer = undefined; this.deltaBoxes.length = 0;
         this.morphBuffer?.dispose();
         this.jointBuffer?.dispose();
         this.jointBuffer = this.bindPose = this.skinInputs = this.morphBuffer = null;
@@ -696,10 +756,12 @@ export class SkinnedMesh extends Mesh {
         touchPipeline ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova touch" });
         const skinned = !!(this.skin && this.animator);
         if (colored && skinned && !g.skinInputs) throw new NovaError("NV-ASSET-0001", "a colored skin requires separate joint indices and weights");
-        const morphs = g.activeMorphs(this.morphWeights);
+        const weights = this.morphWeights;
+        const morphs = g.activeMorphs(weights);
+        const matrices = skinned ? this.animator!.skinMatrices(this.skin!) : undefined;
+        g.updatePoseBounds(pose, weights, matrices);
         let joints: GpuBuffer;
-        if (skinned) {
-            const matrices = this.animator!.skinMatrices(this.skin!);
+        if (matrices) {
             if (!g.jointBuffer || g.jointBuffer.size < matrices.byteLength) {
                 g.jointBuffer?.dispose();
                 g.jointBuffer = createBuffer({ size: Math.max(64, matrices.byteLength), stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `joints ${this.name}` });

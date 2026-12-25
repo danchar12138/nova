@@ -1540,7 +1540,7 @@ export class Renderer {
                 const casts = shadowsOn && mesh.castShadow && (main || forward || shadowOnly);
                 const supplement = shadowOnly || mesh.shadowFromProxy ? INSTANCE_PROXIED_CASTER : INSTANCE_UNTRACED_CASTER;
                 const casterFlags = casts ? 16 | (traced ? 0 : supplement) : 0;
-                const baseSphere = mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere();
+                const baseSphere = geo.poseBounds ?? mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere();
                 const instanced = mesh instanceof InstancedMesh ? mesh : null;
                 const count = instanced ? instanced.count : 1;
                 const prev = seen ? old.prev : mesh.matrixWorld.elements.slice();
@@ -1584,14 +1584,15 @@ export class Renderer {
                 let packed = false;
                 // A shared GPU entry may already carry the new revision from another slot. Check
                 // the source against this slot and merge repacking with any pending transform edit.
-                const edited = slot.geometryVersion !== mesh.geometry.version;
+                const edited = slot.geometryVersion !== mesh.geometry.version || slot.positionRevision !== slot.geo.positionRevision;
                 let repack = false;
                 if (edited) {
-                    const geo = this.resources.getGeometry(mesh.geometry, this.trackVertexMotion && !reference);
+                    const geo = slot.geometryVersion === mesh.geometry.version ? slot.geo :
+                        this.resources.getGeometry(mesh.geometry, this.trackVertexMotion && !reference);
                     if (geo !== slot.geo || geo.positionRevision !== slot.positionRevision) {
                         if (geo !== slot.geo) this.layoutChanges++;
                         slot.positionRevision = geo.positionRevision;
-                        const sphere = mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere();
+                        const sphere = geo.poseBounds ?? mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere();
                         slot.sphereCenter = sphere.center;
                         slot.sphereRadius = sphere.radius;
                         slot.geo = geo;
@@ -1630,7 +1631,7 @@ export class Renderer {
                     mesh.clearUpdates();
                 } else {
                     const changed = mesh.worldVersion !== slot.version;
-                    if (repack || changed || slot.moving) {
+                    if (repack || changed) {
                         packOne(mesh, slot, 0);
                         const me = mesh.matrixWorld.elements, prev = slot.prev;
                         for (let k = 0; k < 16; k++) prev[k] = me[k]!;
@@ -1638,6 +1639,12 @@ export class Renderer {
                         slot.version = mesh.worldVersion;
                         touchedChunks[(slot.start / INSTANCE_CHUNK) | 0] = 1;
                         packed = true;
+                    } else if (slot.moving) {
+                        // Clearing previous transforms changes motion only. Keep static ray samples.
+                        const base = slot.start * INSTANCE_FLOATS;
+                        store.copyWithin(base + 16, base, base + 16);
+                        touchedChunks[(slot.start / INSTANCE_CHUNK) | 0] = 1;
+                        slot.moving = false;
                     }
                 }
                 if (packed || edited) this.sceneChanges++;

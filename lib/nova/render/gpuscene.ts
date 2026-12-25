@@ -6,7 +6,7 @@ import {
 import { buildMipChainRgba8 } from "../assets/mips";
 import { NovaError } from "../errors";
 import { packFiniteHalf } from "../math/half";
-import { Matrix4 } from "../math";
+import { Matrix4, type Sphere } from "../math";
 import { attributeValue, collectEdits, geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
 import {
     Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, LeafMaterial, OpenPBRMaterial, SlangMaterial, DoubleSide, BackSide,
@@ -82,9 +82,13 @@ export interface GpuGeometry {
     indexCount: number;
     vertexCount: number;
     version: number;
-    /** Revision of in-place CPU position patches on stable buffers and indices. The first patch
+    /** Revision of in-place CPU position patches or changed GPU skin/morph inputs. The first CPU patch
      * enables ray structure updates. A new index stream or new GPU allocation starts a new key. */
     positionRevision?: number;
+    /** Conservative local culling sphere of the current pose in this view, including signed morph ranges,
+     * normalized joint blends and the geometry inflation. Excludes custom vertex shader displacement.
+     * See {@link DeformedGeometry.readPose} for the actual vertex surface. */
+    poseBounds?: Sphere;
     /** True when a compute pass rewrites the vertices every frame (skinned / morphed meshes): the BLAS is refitted instead of built once. */
     deformed?: boolean;
     /** Last skin update in this view. A ray pass that skipped a pose compares against its own consumed stamp. */

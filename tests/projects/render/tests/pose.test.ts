@@ -1,4 +1,4 @@
-import { BakedGeometry, DeformedGeometry, EditableMesh, fs, GpuGeometryCache, Mesh, MeshPhysicalMaterial,
+import { Animator, Color, MeshBasicMaterial, Skeleton, Skin, BakedGeometry, DeformedGeometry, EditableMesh, fs, GpuGeometryCache, Mesh, MeshPhysicalMaterial,
     MeshSurfaceSampler, PerspectiveCamera, Physics, Raycaster, Renderer, Scene, SkinnedMesh, surfaceAttribute, Vector3 } from "nova";
 import { expect, it } from "nova/test";
 import { linearSceneRgb } from "./linear-scene-rgb";
@@ -140,4 +140,52 @@ it("project deformation > preserve all active morphs, signed tiny weights and re
         weights[32] = 0; await check(0);
         weights[0] = -1; await check(-0.03125);
     } finally { cache.dispose(); geo.dispose(); base.dispose(); }
+});
+
+it("project deformation > large signed poses stay visible and only real changes reset reference accumulation", async () => {
+    const {scene,camera,mesh,geo,weights} = fixture(32), r = view(), rows: object[] = [];
+    mesh.material = new MeshBasicMaterial(); scene.background = new Color(0,0,0);
+    r.pt.accumulate = true; r.pt.accumulateAfter = 1; r.radianceCache.enabled = false;
+    r.debugView = ""; r.reference.spp = 4; r.reference.samplesPerFrame = 2; r.reference.maxBounces = 0;
+    try {
+        for (const mode of ["raster","reference","pt"] as const) {
+            r.mode = mode;
+            for (const [world,weight,samples] of [[0,0,2],[0,0,4],[0,1,2],[0,1,4],[0,0,2],[-32,1,2],[32,-1,2],[32,-1,4]] as const) {
+                mesh.position.x = world; weights[0] = weight;
+                r.render(scene,camera);
+                const rgb = await linearSceneRgb(r), red = rgb[3*(32*96+48)]!;
+                const shot = await r.readPose(mesh);
+                const x = shot.geometry.getAttribute("position")!.getX(2) + shot.matrixWorld.elements[12]!;
+                rows.push({mode,world,weight,x,red,samples:mode === "reference" ? r.reference.samples : mode === "pt" ? r.ptSamples : 0});
+                expect(x).toBe(world+32*weight);
+                expect(Math.abs(red - (x === 0 ? 1 : 0))).toBeLessThan(0.001);
+                if (mode === "reference") expect(r.reference.samples).toBe(samples);
+                if (mode === "pt") expect(r.ptSamples).toBe(samples/2);
+            }
+        }
+    } finally { r.dispose(); geo.dispose(); fs.writeFile(".nova/pose-bounds.json",JSON.stringify(rows)); }
+});
+
+it("project deformation > joint and morph bounds match the current view without GPU readback for culling", async () => {
+    const {geo,scene,camera,mesh,weights} = fixture(4), r = view(), cache = new GpuGeometryCache();
+    const rig = new Skeleton(["root"],[-1],[0,0,0,0,0,0,1,1,1,1]);
+    const animator = new Animator(rig);
+    const skin = new Skin(rig,[0],new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]));
+    const source = geo.source as BakedGeometry;
+    source.bakedSkin = Uint32Array.of(0,255,0,255,0,255);
+    const skinned = new SkinnedMesh(geo,mesh.material,animator,skin);
+    scene.remove(mesh); scene.add(skinned); skinned.position.x = -48;
+    try {
+        for (const [joint,weight,visible] of [[0,0,false],[40,1,true],[48,-1,false],[56,-1,true]] as const) {
+            animator.writeLocal(Float32Array.of(joint,0,0,0,0,0,1,2,1,1)); weights[0] = weight;
+            r.render(scene,camera);
+            const hit = await r.inspectPixel(48,32);
+            expect(hit.kind === "mesh").toBe(visible);
+            skinned.updateSkin(cache);
+            const bounds = cache.getGeometry(geo).poseBounds!;
+            const snapshot = await geo.readPose(cache), p = snapshot.geometry.getAttribute("position")!;
+            for (let i = 0; i < p.count; i++) expect(bounds.containsPoint(new Vector3().fromBufferAttribute(p,i))).toBe(true);
+            expect(p.getX(2)).toBe(joint+8*weight);
+        }
+    } finally { r.dispose(); cache.dispose(); geo.dispose(); animator.dispose(); rig.dispose(); }
 });
