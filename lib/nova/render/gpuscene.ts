@@ -557,7 +557,7 @@ export class GpuGeometryCache {
  * resources.dispose();
  */
 export class GpuSceneResources extends GpuGeometryCache {
-    /** A material has been packed with a virtual texture slot: the resolve pass then needs the virtual texture sampling code (it is compiled out otherwise). Sticky. */
+    /** A virtual texture slot was packed since this flag was cleared at the start of the material table. */
     hasVirtualSlots = false;
     /** Current material buffer contains a repeated albedo eligible for stochastic resampling. */
     hasAntiTile = false;

@@ -14,7 +14,7 @@ import type { Camera } from "../scene/camera";
 import {
     AmbientLight, RectAreaLight, DirectionalLight, HemisphereLight, Light, PointLight, SpotLight,
 } from "../scene/light";
-import { LeafMaterial, Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, SlangMaterial } from "../scene/material";
+import { LeafMaterial, Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, OpenPBRMaterial, SlangMaterial } from "../scene/material";
 import { geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
 import { auditGeometry, geometrySource, type GeometryAudit } from "../scene/geometry-audit";
 import { InstanceOrder } from "../scene/instance-order";
@@ -100,6 +100,18 @@ function tone(value: unknown) {
 const INSTANCE_UNTRACED_CASTER = 128;
 /** Instance flag (render-side only): casts a shadow, is not traced, but a ray proxy stands in for it in the ray traced sun (`Mesh.shadowFromProxy`): the supplement leaves it out. */
 const INSTANCE_PROXIED_CASTER = 256;
+
+// Camera surface features. Trace bits are also the flags consumed by nova/resolve.slang.
+const TRACE_HAIR = 512, TRACE_SKIN_EYE = 4096, SCREEN_SSS = 256, CAMERA_GLASS = 1;
+function cameraFeatures(m: Material): number {
+    let mask = isRefractive(m) ? CAMERA_GLASS : 0;
+    if (m instanceof OpenPBRMaterial) {
+        if (m.shadingModel === "hair") mask |= TRACE_HAIR;
+        if (m.shadingModel === "eye" || m.shadingModel === "skin") mask |= TRACE_SKIN_EYE;
+        if (m.shadingModel === "skin" && m.subsurfaceWeight > 0) mask |= SCREEN_SSS;
+    }
+    return mask;
+}
 
 const DEBUG_VIEWS = ["", "normal", "albedo", "material", "position", "uv", "instance", "triangle", "geometric-normal", "gi", "gi-coverage", "ao", "emission", "depth", "motion", "decals", "roughness", "metalness", "occlusion", "opacity"];
 const LOOK_DATA_VIEWS = ["look-depth-ao", "look-instance", "look-material"];
@@ -373,26 +385,18 @@ export class Renderer {
      * renderer.hairTracing.frames = 48;
      */
     readonly hairTracing = new HairTracing();
-    private hairTraceOn = false;
+    // Shader feature bits for this dispatch. The previous successful dispatch owns accumulated samples.
+    private traceModels = 0;
+    private accumulatedModels = 0;
     private hairTraceReset = false;
     private hairTraceHalf = 0;
-    private hasSkin = false;
+    private transmissionActive = false;
     private hasLeaves = false;
     private hasReferenceDispersion = false;
-    /** Some material of the scene uses the hair / eye shading model (once true, stays true: the resolve variant that has the model's code is kept, no flapping recompiles). */
     private hasHair = false;
     private hasEye = false;
-    private hasSkinModel = false;
-    /** A local light with ray traced shadows / a caustic caster has been in the scene (sticky, like hasHair): the resolve variant has that code. */
-    private localShadowsSeen = false;
-    private localLightsSeen = false;
-    private causticsSeen = false;
-    private virtualGeometrySeen = false;
-    private decalsSeen = false;
-    private ssrSeen = false;
-    private glassSeen = false;
-    /** `reflectionBounces = 0` (the single cache shaded hit of the old reflections) has been set (sticky): the resolve variant has that code (NOVA_NO_CHAIN_OFF leaves it out). */
-    private chainOffSeen = false;
+    private hasGlass = false;
+    private hasLocalLights = false;
     private sssFocal = 1;
     private sssTargets: [GpuTexture, GpuTexture] | null = null;
     private sssOn = false;
@@ -520,6 +524,8 @@ export class Renderer {
     private inspectResult?: GpuBuffer;
     /** The resolve pass per mode (a kernel pays the registers of its largest path, so each mode compiles only what it can run): "raster", "hybrid" (no multi bounce paths) or "pt", with the hair, eye and skin models, the virtual texture sampling, the local light shadow rays, the caustic map, virtual geometry, decals, screen space reflections and glass only when the scene has them. */
     private readonly resolvePipelines = new Map<string, ComputePipeline>();
+    private resolveDefines: readonly string[] | null = null;
+    private resolveCreateMs: number | null = null;
     private tonemapPipeline!: ComputePipeline;
     private dfgPipeline!: ComputePipeline;
     private readonly exposureHistogram = new HistogramExposure();
@@ -1062,7 +1068,7 @@ export class Renderer {
     private lastGraphics: Record<string, unknown> | null = null;
     private lastDrawables: Mesh[] = [];
 
-    /** Last submitted graph, not GPU completion. Sizes in pixels; frame budget in ms. Null before first render.
+    /** Last submitted graph, not GPU completion. Sizes in pixels; frame budget in ms. Null before first render or after a failed render.
      * geometryUploadBytes counts CPU payload queued by the geometry cache during this render, excluding
      * instances, materials, GPU deformation and acceleration structures. See {@link BufferAttribute.markUpdated}.
      * packedInstances counts current instance records packed on CPU, excluding history-only resets.
@@ -1087,6 +1093,11 @@ export class Renderer {
      * jitterXPx and jitterYPx are projection shifts
      * in render pixels (+right, +down). taaHistoryBound says whether
      * {@link TemporalResolve} received a previous frame, null for other paths. Individual pixels may reject history.
+     * resolveDefines lists the actual resolve pipeline switches, null in reference mode. resolveCreateMs is
+     * CPU time creating that pipeline in this render, including cache access, null on renderer reuse or no resolve.
+     * rayTracedTransmission reports the hybrid/pt camera transmission path, null in reference mode.
+     * tracedMaterials lists enabled camera-path accumulation for hair and skin/eyes. These switches do not count
+     * visible pixels, path tracing mode samples or secondary ray hits. See {@link HairTracing}.
      * @example console.log(renderer.graphicsSnapshot());
      */
     graphicsSnapshot(): Record<string, unknown> | null { return this.lastGraphics && { ...this.lastGraphics }; }
@@ -1295,7 +1306,10 @@ export class Renderer {
             hdr: this.canvasHdr ? { format: this.hdrFormat, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits } : null,
             quality: this.qualityName, renderScale: this.scale, requestedScale: this.scaleOverride ?? null, frameBudgetMs: this.frameBudget,
             width: this.width, height: this.height, renderWidth: this.renderWidth, renderHeight: this.renderHeight,
+            resolveDefines: this.resolveDefines, resolveCreateMs: this.resolveCreateMs,
+            tracedMaterials: Object.freeze([...(this.traceModels & TRACE_HAIR ? ["hair"] : []), ...(this.traceModels & TRACE_SKIN_EYE ? ["skin/eye"] : [])]),
             rayTracingSupported: SceneAccel.supported, reference, rayTracedShadows: reference ? null : this.sunRayActive,
+            rayTracedTransmission: reference ? null : this.transmissionActive,
             rayTracedReflections: reference ? null : this.reflectionsActive, rayTracedGi: reference ? null : this.rtGiActive,
             restir: !reference && this.restirDI.ran, ssr: !reference && this.ssrActive,
             volumetricFog: reference || this.lookData ? null : !!this.fogState?.enabled,
@@ -1497,6 +1511,8 @@ export class Renderer {
      * {@link GpuGeometryCache.commitMotion} is automatic here. Each render advances this renderer's history. */
     render(scene: Scene, camera: Camera): void {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
+        this.lastGraphics = null;
+        this.resolveDefines = this.resolveCreateMs = null;
         this.beginSamples();
         this.frameAttachedUi();
         if (this.modeName !== "reference" && this.upscalerName === "dlss" && this.qualityName !== renderConfig.quality) {
@@ -1509,9 +1525,9 @@ export class Renderer {
         const uploaded = this.resources.uploadedBytes;
         this.atmosphereState?.beforeRender();
         const history = this.resources.historyVertices;
-        this.lastGraphics = null;
         this.prepare(scene, camera);
         this.graph.execute();
+        this.accumulatedModels = this.traceModels;
         this.resources.commitMotion();
         this.frameIndex++;
         this.info.frame = this.frameIndex;
@@ -1703,10 +1719,8 @@ export class Renderer {
         }
         const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
         const frustum = new Frustum().setFromProjectionMatrix(viewProj);
-        this.refractive = meshes.some((m) => m.material.visible && this.refractsInForward(m.material));
+        this.refractive = false;
         if (this.shifts && virtualMeshes.length) throw new NovaError("NV-RENDER-0001", "spatial samples cannot repeat virtual geometry occlusion history");
-        if (virtualMeshes.length > 0) this.virtualGeometrySeen = true;
-        if (decals.length > 0) this.decalsSeen = true;
         this.decalIndex = this.modeName !== "reference" ? this.decalSystem.update(decals, viewProj, this.renderWidth, this.renderHeight, this.resources) : 0xffffffff;
 
         // Skinned and morphed meshes are deformed by a compute pass before anything reads their vertices.
@@ -1719,6 +1733,9 @@ export class Renderer {
         if (deformedNow) this.deformationFrame = this.frameIndex + 1;
         // Every visible mesh becomes one or more instances in the GPU scene; culling happens on the GPU (nova/cull.slang).
         const drawables: Mesh[] = [];
+        // Transmission can switch between forward and visibility without changing the material or mesh.
+        const drawsForward = (mesh: Mesh) => mesh.rayOnly ? virtualRoles?.get(mesh) === "forward" : this.needsForward(mesh.material);
+        let primary = 0;
         this.groundContactSeen = false;
         let contactSignature = "";
         let total = 0;
@@ -1736,8 +1753,13 @@ export class Renderer {
                 const path = reference ? "reference" : rayOnly ? "rayOnly" : "traced=true";
                 throw new NovaError("NV-RENDER-0001", `${path} requires SlangMaterial.raySurface for ${material.file} (mesh ${mesh.id}); forward shaders cannot shade ray hits`);
             }
+            const forward = drawsForward(mesh);
+            if (forward && this.refractsInForward(material)) this.refractive = true;
+            if (!reference && !mesh.rayOnly && !forward) {
+                primary |= cameraFeatures(material);
+            }
             const g = mesh.geometry, slot = this.slots[drawables.length];
-            if (!slot || slot.meshId !== mesh.id || slot.geometryId !== g.id || slot.count !== (instanced?.count ?? 1) ||
+            if (!slot || slot.forward !== forward || slot.meshId !== mesh.id || slot.geometryId !== g.id || slot.count !== (instanced?.count ?? 1) ||
                 (slot.geometryVersion !== g.version && (slot.geometryLayout !== geometryLayoutVersion(g) ||
                     slot.geo.vertexCount !== g.vertexCount || slot.geo.indexCount !== g.indexCount ||
                     "gpuGeometry" in g || "isBakedGeometry" in g))) sameGeometryLayout = false;
@@ -1766,29 +1788,30 @@ export class Renderer {
         let signature = "materials:";
         for (const mesh of drawables) {
             const m = mesh.material;
-            if (this.sampleRequests.size && !mesh.rayOnly && this.sampleRequests.has(m) && !this.needsForward(m)) this.sampleMaterialIds.add(m.id);
+            if (this.sampleRequests.size && this.sampleRequests.has(m) && !mesh.rayOnly && !drawsForward(mesh)) this.sampleMaterialIds.add(m.id);
             if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
         }
         for (const vm of virtualMeshes) {
             const m = vm.material;
+            primary |= cameraFeatures(m);
             if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
         }
         this.hasReferenceDispersion = reference && materials.some((m) => m instanceof MeshPhysicalMaterial && m.transmission > 0 && m.dispersion > 0 && m.ior > 1);
-        this.hasLeaves = materials.some((m) => m instanceof LeafMaterial);
-        this.hasSkin = materials.some((m) => (m as { shadingModel?: string }).shadingModel === "skin" && ((m as { subsurfaceWeight?: number }).subsurfaceWeight ?? 0) > 0);
-        for (const m of materials) {
-            const model = (m as { shadingModel?: string }).shadingModel;
-            if (isRefractive(m)) this.glassSeen = true;
-            if (model === "hair") this.hasHair = true;
-            else if (model === "eye") this.hasEye = true;
-            else if (model === "skin") this.hasSkinModel = true;
-        }
         if (signature !== this.materialSignature || !this.materialBuffer) {
+            // Derive features at the same revision as the GPU table, including ray-only materials.
+            this.hasLeaves = this.hasGlass = this.hasHair = this.hasEye = false;
+            for (const m of materials) {
+                if (m instanceof LeafMaterial) this.hasLeaves = true;
+                if (isRefractive(m)) this.hasGlass = true;
+                if (!(m instanceof OpenPBRMaterial)) continue;
+                if (m.shadingModel === "hair") this.hasHair = true;
+                if (m.shadingModel === "eye") this.hasEye = true;
+            }
             const materialFloats = new Float32Array(Math.max(1, materials.length) * MATERIAL_FLOATS);
             const materialUints = new Uint32Array(materialFloats.buffer);
             this.materialSignature = "";
             this.resources.materialImages.clear();
-            this.resources.hasAntiTile = false;
+            this.resources.hasVirtualSlots = this.resources.hasAntiTile = false;
             const programs = rayPrograms(materials);
             if (programs.defines.length || this.rayDefines.length) {
                 this.giState?.reset(); this.radianceCache.reset(); this.caustics.reset();
@@ -1909,7 +1932,7 @@ export class Renderer {
                 const old = prior.get(mesh.id);
                 const seen = old && old.geometryId === mesh.geometry.id;
                 const role = virtualRoles?.get(mesh);
-                const forward = role === "forward" || (!mesh.rayOnly && this.needsForward(mesh.material));
+                const forward = drawsForward(mesh);
                 const shadowOnly = role === "shadow";
                 // In hybrid/pt the existing ray LOD already represents the caster. Do not duplicate it in the TLAS.
                 const traced = mesh.traced && !(shadowOnly && proxyRays);
@@ -2173,9 +2196,7 @@ export class Renderer {
         this.localShadowCasters = localRays;
         const lightGeometry = hasShadowSource && proxyRays ? drawables.filter(mesh => virtualRoles!.get(mesh) !== "shadow") : drawables;
         this.causticWanted = this.prepareCaustics(lightGeometry, lightFloats, lightCount, sun);
-        if (this.localShadowCasters) this.localShadowsSeen = true;
-        if (lightCount > 0) this.localLightsSeen = true;
-        if (this.causticWanted) this.causticsSeen = true;
+        this.hasLocalLights = lightCount > 0;
         if (this.hybridLike) {
             this.restirDI.update(lightClouds, lightGeometry.filter((m) => {
                 const mat = m.material as unknown as EmissiveMaterial;
@@ -2273,22 +2294,24 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[30] = this.causticWanted ? this.caustics.tableIndex : 0xffffffff;
         new Uint32Array(this.envData.buffer)[27] = Math.max(0, Math.min(16, Math.floor(this.reflectionBounces)));
         new Uint32Array(this.envData.buffer)[20] = this.hybridLike && this.hasGeometry ? (this.hybridTargets ??= new HybridTargets()).ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
-        this.sssOn = this.sssActive;
+        this.prepareRayPasses(primary);
         if (this.shareShading && this.sssOn)
             throw new NovaError("NV-RENDER-0001", "coverage cannot share screen subsurface scattering. Set antialiasing to the shifts array for full per-sample shading");
         this.sssTargets = this.sssOn ? this.subsurface.ensure(this.renderWidth, this.renderHeight) : null;
         new Uint32Array(this.envData.buffer)[28] = this.sssTargets ? this.sssTargets[0].uavIndex : 0xffffffff;
         new Uint32Array(this.envData.buffer)[29] = this.sssTargets ? this.sssTargets[1].uavIndex : 0xffffffff;
-        const hairWasOn = this.hairTraceOn;
-        this.hairTraceOn = this.hairTraceActive;
-        if (this.shifts && this.hairTraceOn) throw new NovaError("NV-RENDER-0001", "spatial samples cannot repeat accumulated hair or skin tracing");
-        if (this.hairTraceOn) {
+        if (this.shifts && this.traceModels) throw new NovaError("NV-RENDER-0001", "spatial samples cannot repeat accumulated hair or skin tracing. Disable the active hairTracing.enabled or hairTracing.skin path, or use single-point TAA");
+        if (this.traceModels) {
             const h = this.hairTracing.ensure(this.renderWidth, this.renderHeight);
-            this.hairTraceReset = h.fresh || this.taaReset || !hairWasOn;
+            this.hairTraceReset = h.fresh || this.taaReset || this.accumulatedModels !== this.traceModels;
+            this.accumulatedModels = 0; // a failed dispatch cannot become a history source
             this.hairTracing.update(this.hairTraceReset);
             this.hairTraceHalf = this.hairTracing.flip();
             new Uint32Array(this.envData.buffer)[31] = h.texture.uavIndex;
-        } else new Uint32Array(this.envData.buffer)[31] = 0xffffffff;
+        } else {
+            this.hairTracing.dispose();
+            new Uint32Array(this.envData.buffer)[31] = 0xffffffff;
+        }
         new Uint32Array(this.envData.buffer)[17] = this.refractive ? this.refraction.ensure(this.renderWidth, this.renderHeight) : 0xffffffff;
         // Clustered light culling (raster and hybrid lighting): the grid is filled by the `lightcull` pass before resolve.
         this.lightGridActive = this.lightCulling !== "off" && this.perspective && this.modeName !== "reference" && lightCount <= MAX_CULLED_LIGHTS
@@ -2548,20 +2571,28 @@ export class Renderer {
         this.aoActive = screenAo;
     }
 
-    /** Probe update of the global illumination (before the lighting pass). */
-    private runGi(): void {
-        if (this.modeName === "reference") return;
-        const gi = this.gi;
-        const rt = SceneAccel.supported && this.instanceCount > 0;
-        const on = gi.enabled && rt;
+    // Resolve feature selection must precede history allocation and spatial validation on the very first draw.
+    private prepareRayPasses(primary: number): void {
+        const screen = !this.lookData && (this.modeName === "raster" || this.modeName === "hybrid");
+        this.sssOn = screen && this.subsurface.enabled && !!(primary & SCREEN_SSS);
+        const rt = SceneAccel.supported && this.instanceCount > 0 && this.modeName !== "reference";
         this.reflectionsActive = (this.rayTracedReflections || this.modeName === "pt") && rt;
         this.sunRayActive = this.rtSun && rt;
         this.rtGiActive = this.hybridLike && (this.rayTracedGi || this.modeName === "pt") && rt;
         this.rtaoActive = this.hybridLike && this.ao.enabled && rt && !this.rtGiActive;
-        this.traceActive = this.reflectionsActive || this.sunRayActive || this.rtaoActive || this.rtGiActive || (this.hybridLike && rt && this.restirDI.active) || (rt && this.localShadowCasters);
-        this.ssrActive = this.ssr.enabled && !this.reflectionsActive && this.perspective && this.hasGeometry;
-        if (this.ssrActive) this.ssrSeen = true;
-        if (Math.floor(this.reflectionBounces) <= 0) this.chainOffSeen = true;
+        this.transmissionActive = rt && this.hybridLike && !!(primary & CAMERA_GLASS);
+        this.traceActive = this.reflectionsActive || this.sunRayActive || this.rtaoActive || this.rtGiActive || this.transmissionActive
+            || (rt && (this.localShadowCasters || (this.hybridLike && this.restirDI.active)));
+        this.ssrActive = this.modeName !== "reference" && this.ssr.enabled && !this.reflectionsActive && this.perspective && this.hasGeometry;
+        this.traceModels = screen && this.reflectionsActive
+            ? primary & ((this.hairTracing.enabled ? TRACE_HAIR : 0) | (this.hairTracing.skin ? TRACE_SKIN_EYE : 0)) : 0;
+    }
+
+    /** Probe update of the global illumination (before the lighting pass). */
+    private runGi(): void {
+        if (this.modeName === "reference") return;
+        const gi = this.gi;
+        const on = gi.enabled && SceneAccel.supported && this.instanceCount > 0;
         // Keep requested fog visibility active across empty frames. SceneAccel also handles an empty TLAS.
         this.fogRayActive = !!this.fogState?.wantsRays;
         if (on || this.traceActive || this.fogRayActive) {
@@ -2596,7 +2627,7 @@ export class Renderer {
         this.updateAccel();
         const defines = this.detailDefines();
         if (this.hasReferenceDispersion) defines.push("NOVA_REFERENCE_DISPERSION");
-        if (this.glassSeen) defines.push("NOVA_REFERENCE_REFRACTIVE_MEDIA");
+        if (this.hasGlass) defines.push("NOVA_REFERENCE_REFRACTIVE_MEDIA");
         this.reference.render(this.accel, this.referenceKey, {
             frame: this.frameBuffer!, instances: this.instanceBuffer!, materials: this.materialBuffer!, lights: this.lightBuffer!, env: this.envBuffer!,
             dfg: this.dfg, linearClamp: this.linearClamp,
@@ -2713,18 +2744,6 @@ export class Renderer {
         }, [this.renderWidth, this.renderHeight], this.frameIndex, this.rayDefines);
     }
 
-    /** Compile time switches of the shading code the scene does not use (nova/common isHairModel and the like): pipelines that shade ray hits are compiled with them, so
-     *  a scene without hair, eyes, virtual textures or caustics does not pay their registers. Sticky (see hasHair): a feature that appeared once stays compiled in. */
-    private sceneDefines(): string[] {
-        const defines: string[] = [];
-        if (!this.hasHair) defines.push("NOVA_NO_HAIR");
-        if (!this.hasEye) defines.push("NOVA_NO_EYE");
-        if (!this.resources.hasVirtualSlots) defines.push("NOVA_NO_VT");
-        if (!this.causticsSeen) defines.push("NOVA_NO_CAUSTIC");
-        if (!this.localLightsSeen) defines.push("NOVA_NO_LOCAL_LIGHTS");
-        return defines;
-    }
-
     private detailDefines(): string[] {
         const features: string[] = [...BUILTIN_MATERIAL_DEFINES, ...this.rayDefines];
         if (this.hasLeaves) features.push("NOVA_REFERENCE_LEAVES");
@@ -2734,36 +2753,43 @@ export class Renderer {
     }
 
     private resolvePipelineFor(mode: string): ComputePipeline {
-        const traceHair = this.hasHair && this.hairTracing.enabled && mode !== "pt";
-        const traceSkin = (this.hasSkinModel || this.hasEye) && this.hairTracing.skin && mode !== "pt";
-        const traceBudgeted = (traceHair || traceSkin) && this.hairTracing.budgeted;
         // Compile only paths reachable by this dispatch. Hardware support alone does not schedule rays.
-        const rays = mode === "raster" ? this.traceActive : SceneAccel.supported;
+        const rays = this.traceActive;
         const clay = this.debugView === "clay";
         const defines = rays ? ["NOVA_RT"] : [];
         if (mode === "raster") defines.push("NOVA_RASTER");
         else if (mode === "hybrid") defines.push("NOVA_NO_PT");
-        defines.push(...this.sceneDefines());
+        if (!this.hasHair) defines.push("NOVA_NO_HAIR");
+        if (!this.hasEye) defines.push("NOVA_NO_EYE");
+        if (!this.resources.hasVirtualSlots) defines.push("NOVA_NO_VT");
+        if (!this.causticWanted) defines.push("NOVA_NO_CAUSTIC");
+        if (!this.hasLocalLights) defines.push("NOVA_NO_LOCAL_LIGHTS");
         defines.push(...this.detailDefines());
-        if (traceHair) defines.push("NOVA_HAIR_TRACE");
-        if (traceSkin) defines.push("NOVA_SKIN_TRACE");
-        if (traceHair || traceSkin) defines.push("NOVA_TRACE_ACCUM");
-        if (traceBudgeted) defines.push("NOVA_TRACE_BUDGET");
-        if (!this.hasSkinModel) defines.push("NOVA_NO_SKIN");
-        if (!this.localShadowsSeen) defines.push("NOVA_NO_LOCAL_SHADOW");
-        if (!this.virtualGeometrySeen) defines.push("NOVA_NO_VG");
-        if (!this.decalsSeen) defines.push("NOVA_NO_DECAL");
-        if (!this.ssrSeen) defines.push("NOVA_NO_SSR");
-        if (!this.glassSeen) defines.push("NOVA_NO_GLASS");
-        if (!this.chainOffSeen) defines.push("NOVA_NO_CHAIN_OFF");
+        if (this.traceModels & TRACE_HAIR) defines.push("NOVA_HAIR_TRACE");
+        if (this.traceModels & TRACE_SKIN_EYE) defines.push("NOVA_SKIN_TRACE");
+        if (this.traceModels) defines.push("NOVA_TRACE_ACCUM");
+        if (this.traceModels && this.hairTracing.budgeted) defines.push("NOVA_TRACE_BUDGET");
+        if (!this.sssOn) defines.push("NOVA_NO_SKIN");
+        if (!this.localShadowCasters) defines.push("NOVA_NO_LOCAL_SHADOW");
+        if (!this.virtualGeometry.active) defines.push("NOVA_NO_VG");
+        if (this.decalIndex === 0xffffffff) defines.push("NOVA_NO_DECAL");
+        if (!this.ssrActive) defines.push("NOVA_NO_SSR");
+        if (rays && !this.reflectionsActive) defines.push("NOVA_NO_RT_REFLECTIONS");
+        if (!this.hasGlass || !rays) defines.push("NOVA_NO_GLASS");
+        if (rays && mode === "hybrid" && !this.rtGiActive) defines.push("NOVA_NO_RT_GI");
+        // Diffuse GI also follows specular chains even with camera reflections disabled.
+        if ((!this.reflectionsActive && !this.rtGiActive) || Math.floor(this.reflectionBounces) > 0) defines.push("NOVA_NO_CHAIN_OFF");
         if (clay) defines.push("NOVA_CLAY");
         if (this.shareShading) defines.push("NOVA_COVERAGE");
         if (this.layers) defines.push("NOVA_COVERAGE_LAYERS");
         if (this.lookData) defines.push("NOVA_LOOK_DATA");
+        this.resolveDefines = Object.freeze(defines);
         const key = JSON.stringify(defines);
         let pipeline = this.resolvePipelines.get(key);
         if (!pipeline) {
+            const begin = performance.now();
             pipeline = createComputePipeline({ file: "nova/resolve.slang", entry: "main", name: `nova resolve (${mode}${rays ? "+rt" : ""})`, defines });
+            this.resolveCreateMs = performance.now() - begin;
             this.resolvePipelines.set(key, pipeline);
         }
         return pipeline;
@@ -2788,24 +2814,13 @@ export class Renderer {
             ...(this.visibilityTable ? { coverage: this.visibilityTable } : { visibility: this.visibility }),
             output: this.layers?.table ?? this.hdr.uav,
             motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
-            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.integrateSky ? 16384 : 0) | (this.sampleMaterialIds.size ? 8192 : 0) | (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? 256 : 0) | (this.hairTraceOn ? (this.hairTracing.enabled && this.hasHair ? 512 : 0) | (this.hairTracing.skin && (this.hasSkinModel || this.hasEye) ? 4096 : 0) | (this.hairTraceHalf ? 1024 : 0) | (this.hairTraceReset ? 2048 : 0) | (Math.max(1, Math.min(255, Math.round(this.hairTracing.frames))) << 16) | ((this.hairTracing.stride - 1) << 24) : 0), aoPower: this.ao.intensity,
+            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.integrateSky ? 16384 : 0) | (this.sampleMaterialIds.size ? 8192 : 0) | (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? SCREEN_SSS : 0) | (this.traceModels ? this.traceModels | (this.hairTraceHalf ? 1024 : 0) | (this.hairTraceReset ? 2048 : 0) | (Math.max(1, Math.min(255, Math.round(this.hairTracing.frames))) << 16) | ((this.hairTracing.stride - 1) << 24) : 0), aoPower: this.ao.intensity,
             ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
             size: [this.renderWidth, this.renderHeight],
         }, [this.renderWidth, this.renderHeight]);
         if (this.layers) {
             this.nextSample(this.shifts![0]!);
         }
-    }
-
-    /** Whether the resolve pass path traces and accumulates the hair strands this frame (raster and hybrid modes, ray tracing, a scene with hair; the path tracing mode traces them anyway). */
-    private get hairTraceActive(): boolean {
-        return ((this.hairTracing.enabled && this.hasHair) || (this.hairTracing.skin && (this.hasSkinModel || this.hasEye))) && SceneAccel.supported && this.traceActive && this.reflectionsActive && this.hasGeometry
-            && (this.modeName === "raster" || (this.modeName === "hybrid" && !!this.hybridTargets));
-    }
-
-    /** Whether the screen space subsurface scattering runs this frame (raster and hybrid modes, a scene with skin materials). */
-    private get sssActive(): boolean {
-        return !this.lookData && this.subsurface.enabled && this.hasSkin && this.hasGeometry && (this.modeName === "raster" || (this.modeName === "hybrid" && !!this.hybridTargets));
     }
 
     /** Blurs the irradiance of the skin pixels and adds it to the image (raster) or to the diffuse signal the denoiser takes (hybrid). */

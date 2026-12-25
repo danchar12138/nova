@@ -64,7 +64,7 @@ struct Params
 };
 ConstantBuffer<Params> p : register(b0);
 
-// Compile time variants of the mode (renderer.ts resolveVariant): the pass is one of the heaviest of the frame, and a kernel pays the registers of its largest path, so
+// Compile time variants of the mode (Renderer.resolvePipelineFor): the pass is one of the heaviest of the frame, and a kernel pays the registers of its largest path, so
 // a mode only compiles what it can run. NOVA_RASTER: the rasterizer (no denoiser table, no path tracing, no ray traced diffuse GI or AO, no radiance cache);
 // NOVA_NO_PT: raster and hybrid (everything but the multi bounce paths of mode=pt).
 #ifdef NOVA_RT
@@ -103,7 +103,7 @@ bool pathTracingOn()
 #endif
 }
 
-/// Screen space subsurface scattering of skin (nova/sss): not in a pipeline compiled with NOVA_NO_SKIN (a scene without skin materials).
+/// Screen space subsurface scattering for primary skin surfaces.
 bool sssPossible()
 {
 #ifdef NOVA_NO_SKIN
@@ -113,8 +113,7 @@ bool sssPossible()
 #endif
 }
 
-/// Shadow rays of the local lights (a pipeline compiled with NOVA_NO_LOCAL_SHADOW is for a scene that never had a local light with ray traced shadows: the candidate
-/// lists of traceLocalShadows are the biggest local state of the kernel) and the caustic map (NOVA_NO_CAUSTIC).
+/// Exclude the large candidate lists of traceLocalShadows when no local lights cast ray traced shadows.
 bool localShadowsPossible()
 {
 #ifdef NOVA_NO_LOCAL_SHADOW
@@ -124,7 +123,7 @@ bool localShadowsPossible()
 #endif
 }
 
-/// Screen space reflections (NOVA_NO_SSR: a scene whose renderer never ran them).
+/// Screen space reflections for the current draw.
 bool ssrPossible()
 {
 #ifdef NOVA_NO_SSR
@@ -576,6 +575,7 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
                 sunRay *= sunShadowLite(p.shadow, position, sunOffsetNormal(s, f.sunDirection.xyz), -mul(f.view, float4(position, 1.0)).z, float2(id.xy), f.frameIndex);
         }
     }
+#ifndef NOVA_NO_RT_REFLECTIONS
     // The raster renderer traces reflections of smooth surfaces only; the hybrid renderer has a denoiser for the noisy rough ones too.
     if (((p.flags & 2u) != 0 && s.roughness < (hy != kInvalid ? 1.01 : 0.65)) || hairTraced)
     {
@@ -609,6 +609,7 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
             reflection.a *= 1.0 - smoothstep(0.5, 0.65, s.roughness);   // rough surfaces fade to the probes and the environment
     }
 #endif
+#endif
     if (ssrPossible() && reflection.a == 0.0 && s.roughness < 0.65 && p.env[0].ssr != kInvalid)
     {
         SamplerState ssrSampler = p.linearClamp;
@@ -633,7 +634,7 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
         float giDistance = 1e4;
         float3 giHitPosition = float3(0, 0, 0), giHitNormal = float3(0, 0, 1);
         bool giSky = false, giTraced = false;
-#ifdef NOVA_RT
+#if defined(NOVA_RT) && !defined(NOVA_NO_RT_GI)
         if (rtGiOn() && !hairTraceThis)
         {
             RtScene gs;

@@ -1,4 +1,4 @@
-import { Atmosphere, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, InstancedMesh, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
+import { Atmosphere, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, HairMaterial, InstancedMesh, MeshPhysicalMaterial, SceneAccel, SkinMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
     type GpuTexture, type PostContext, PostEffect, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SpatialResolve, TextureUsage,
     createBuffer, createComputePipeline, createTexture } from "nova";
 import { expect, it } from "nova/test";
@@ -372,5 +372,92 @@ it("exact graphics > selective specular radiance tracks full shading under a mov
         expect(peak).toBeGreaterThan(1);
         expect(sharedError/peak).toBeGreaterThan(.1);
         expect(selectiveError/peak).toBeLessThan(.002);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > camera features follow the first draw, reflection switches and material roles", async () => {
+    const r = view(), clean = view(), scene = new Scene(), camera = new PerspectiveCamera(55,1,.01,20);
+    const baseColor = new Color(.32,.21,.47), hair = new HairMaterial({baseColor});
+    const skin = new SkinMaterial({baseColor,subsurfaceColor:baseColor}), plain = new MeshBasicMaterial({color:0x5588ba});
+    const panel = new Mesh(new PlaneGeometry(2,2), hair), aa = {coverage:SpatialResolve.rotated4()};
+    camera.position.z = 3; scene.background = new Color(.08,.04,.02); scene.add(panel);
+    r.rayTracedReflections = clean.rayTracedReflections = true; r.hairTracing.skin = true;
+    const draw = () => { r.render(scene,camera); return r.graphicsSnapshot()!; };
+    try {
+        r.antialiasing = aa;
+        if (SceneAccel.supported) {
+            expect(draw).toThrow("hairTracing");
+            expect(r.graphicsSnapshot()).toBeNull();
+        }
+        r.antialiasing = "none";
+        const first = draw(), traced = SceneAccel.supported;
+        expect(first.tracedMaterials).toEqual(traced ? ["hair"] : []);
+        expect((first.resolveDefines as string[]).includes("NOVA_HAIR_TRACE")).toBe(traced);
+        expect(typeof first.resolveCreateMs).toBe("number");
+        expect(Object.isFrozen(first.resolveDefines)).toBe(true);
+        await linearSceneRgb(r);
+        r.antialiasing = aa; r.rayTracedReflections = false;
+        expect(draw().tracedMaterials).toEqual([]);
+        r.rayTracedReflections = true;
+        panel.rayOnly = true;
+        const proxy = draw();
+        expect(proxy.tracedMaterials).toEqual([]);
+        expect((proxy.resolveDefines as string[]).includes("NOVA_NO_HAIR")).toBe(false);
+        panel.material = skin;
+        expect(draw().tracedMaterials).toEqual([]);
+        panel.rayOnly = false;
+        expect(draw).toThrow("subsurface");
+        r.antialiasing = "none";
+        expect(draw().tracedMaterials).toEqual(traced ? ["skin/eye"] : []);
+        panel.material = hair;
+        expect(draw().resolveCreateMs).toBeNull();
+        panel.material = new HairMaterial({baseColor,transparent:true}); r.antialiasing = aa;
+        expect(draw().tracedMaterials).toEqual([]);
+        panel.material = plain;
+        const restored = draw();
+        expect(restored.tracedMaterials).toEqual([]);
+        expect((restored.resolveDefines as string[]).includes("NOVA_NO_HAIR")).toBe(true);
+        expect((restored.resolveDefines as string[]).includes("NOVA_TRACE_ACCUM")).toBe(false);
+        clean.antialiasing = aa; clean.render(scene,camera);
+        expect(restored.resolveDefines).toEqual(clean.graphicsSnapshot()?.resolveDefines);
+        const [a,b] = await Promise.all([linearSceneRgb(r), linearSceneRgb(clean)]);
+        expect(a).toEqual(b);
+        expect(Math.max(...a)).toBeGreaterThan(.4);
+    } finally { r.dispose(); clean.dispose(); }
+});
+
+it("exact graphics > camera transmission switches between forward and ray hits with reflections disabled", async () => {
+    if (!SceneAccel.supported) return;
+    const r = view(), camera = new PerspectiveCamera(55,1,.01,20), scene = new Scene();
+    const glass = new Mesh(new PlaneGeometry(2,2),new MeshPhysicalMaterial({transmission:1,roughness:0,ior:1.01}));
+    const target = new Mesh(new PlaneGeometry(6,6),new MeshBasicMaterial({color:0xff0000}));
+    target.rayOnly = true; target.position.z = -1; camera.position.z = 3; scene.background = new Color(0); scene.add(glass,target);
+    r.antialiasing = "none"; r.rayTracedReflections = r.rayTracedGi = r.ssr.enabled = false;
+    try {
+        for (const mode of ["raster","hybrid","raster"] as const) {
+            r.mode = mode; r.render(scene,camera);
+            const snap = r.graphicsSnapshot()!, hybrid = mode === "hybrid";
+            expect(snap.rayTracedReflections).toBe(false);
+            expect(snap.rayTracedTransmission).toBe(hybrid);
+            expect((snap.resolveDefines as string[]).includes("NOVA_NO_RT_REFLECTIONS")).toBe(hybrid);
+            if (hybrid) expect(r.accelStats.tlas).toBe("build");
+            const rgb = await linearSceneRgb(r);
+            const red = rgb.filter((v,i) => i%3 === 0).reduce((a,b) => a+b,0);
+            if (hybrid) expect(red).toBeGreaterThan(100);
+            else expect(red).toBe(0);
+        }
+        r.mode = "hybrid"; r.rayTracedGi = true; r.reflectionBounces = 0;
+        r.render(scene,camera);
+        const indirect = r.graphicsSnapshot()!.resolveDefines as string[];
+        expect(indirect.includes("NOVA_NO_RT_GI")).toBe(false);
+        expect(indirect.includes("NOVA_NO_CHAIN_OFF")).toBe(false);
+        expect(indirect.includes("NOVA_NO_RT_REFLECTIONS")).toBe(true);
+        await linearSceneRgb(r);
+        r.rayTracedGi = false; glass.rayOnly = true;
+        r.mode = "hybrid"; r.render(scene,camera);
+        const proxy = r.graphicsSnapshot()!;
+        expect(proxy.rayTracedTransmission).toBe(false);
+        expect((proxy.resolveDefines as string[]).includes("NOVA_RT")).toBe(false);
+        expect(Math.max(...await linearSceneRgb(r))).toBe(0);
     } finally { r.dispose(); }
 });

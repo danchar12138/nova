@@ -12,8 +12,7 @@ import nova.rcache;
 import nova.lightgrid;
 import nova.lightshadow;
 
-/// Transmissive materials exist: a pipeline compiled with NOVA_NO_GLASS (the resolve pass of a scene that never had one, renderer.ts) leaves out the glass interfaces
-/// of the chain and of the hybrid camera ray, with their live state.
+/// NOVA_NO_GLASS removes glass interfaces from the reflection chain and the hybrid camera path.
 bool glassPossible()
 {
 #ifdef NOVA_NO_GLASS
@@ -23,8 +22,7 @@ bool glassPossible()
 #endif
 }
 
-/// `EnvData.reflectBounces = 0` (the chain off) has been set in the renderer: a pipeline compiled with NOVA_NO_CHAIN_OFF (the resolve pass of a renderer that never had it) leaves out
-/// the second copy of the hit shading that the off path needs (hitRadianceRc next to hitRadianceRcBsdf: directLight, makeBsdf and the probe lookups twice).
+/// NOVA_NO_CHAIN_OFF removes the second hit shader used only when reflection bounces are zero.
 bool chainOffPossible()
 {
 #ifdef NOVA_NO_CHAIN_OFF

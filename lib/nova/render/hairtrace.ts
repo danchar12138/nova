@@ -5,8 +5,9 @@
 import { GpuTexture, TextureUsage, createTexture, nativeService } from "../gpu";
 
 /**
- * Settings and the accumulation texture of the traced hair and skin of the rasterizer and the hybrid renderer (`renderer.hairTracing`). Used only by scenes with hair or skin
- * materials; without them the resolve pass is compiled without it and nothing is allocated.
+ * Camera-path accumulation (`renderer.hairTracing`) needs ray traced reflections and a hair, skin or eye material
+ * in the raster or hybrid visibility pass. Forward surfaces and ray-only proxies do not activate it. Active paths
+ * require single-point rendering and a 32 byte/render-pixel history. See `Renderer.graphicsSnapshot().tracedMaterials`.
  *
  * **Cost control.** With a budget, blocks of traced pixels alternate between requesting a new path and reprojecting their history. The stride follows the GPU time of the
  * resolve pass. Pixels with invalid history trace immediately, and moving pixels trace more often. Sparse updates can increase noise in close-ups.
