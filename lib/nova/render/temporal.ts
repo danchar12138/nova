@@ -31,7 +31,7 @@ export interface TemporalInputs {
  * For distant shimmer (远景闪烁) compare current to output before final scaling. See {@link AreaDownsample} for minification.
  * Foreground depth guides edge motion. When history would be clipped, up to 28 additional depth reads and four
  * color reads look for isolated nearer samples on opposite sides (3–8 render pixels). They only bound history.
- * Sparse lines may still vanish. Transparent layers and newly visible surfaces can retain history.
+ * Sparse lines may still vanish. For same-frame coverage see {@link SpatialResolve}. Transparent layers and newly visible surfaces can retain history.
  * @example
  * const taa = new TemporalResolve();
  * // Use the actual projection jitter. Omit history on a cut.

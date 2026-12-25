@@ -1,0 +1,133 @@
+import { Color, createTexture, Mesh, MeshBasicMaterial, OrthographicCamera, PerspectiveCamera, PlaneGeometry,
+    PostEffect, Renderer, Scene, SlangMaterial, SpatialResolve, TextureUsage, type GpuTexture, type PostContext } from "nova";
+import { expect, it } from "nova/test";
+import { linearSceneRgb } from "./linear-scene-rgb";
+
+it("exact graphics > custom spatial sum preserves HDR, signed channels, alpha and input ownership", async () => {
+    const sum = new SpatialResolve();
+    const texture = (width: number) => createTexture({ width, height: 1, format: "rgba32float", usage: TextureUsage.Storage | TextureUsage.CopySrc | TextureUsage.CopyDst });
+    const t = texture(1), other = texture(2);
+    const pixel = async () => Array.from(new Float32Array((await t.read()).data, 0, 4));
+    try {
+        expect(() => sum.resolve(t)).toThrow("NV-RENDER-0001");
+        t.write(new Float32Array([8,-1,0,.5])); sum.add(t);
+        expect(() => sum.add(other)).toThrow("NV-RENDER-0001");
+        expect(() => sum.resolve(other)).toThrow("NV-RENDER-0001");
+        t.write(new Float32Array([0,0,2,1])); sum.add(t); sum.resolve(t);
+        expect(await pixel()).toEqual([4,-.5,1,.75]);
+        expect(sum.count).toBe(2);
+        sum.reset(); sum.add(other); sum.resolve(other); sum.dispose();
+        expect(sum.count).toBe(0);
+        expect(other.disposed).toBe(false);
+        sum.add(t); sum.resolve(t); expect(await pixel()).toEqual([4,-.5,1,.75]);
+        other.dispose(); sum.reset();
+        expect(() => sum.add(other)).toThrow("NV-RENDER-0001");
+    } finally { sum.dispose(); t.dispose(); if (!other.disposed) other.dispose(); }
+});
+
+function raster() {
+    const r = new Renderer({ width: 32, height: 32, present: false, upscaler: "off" });
+    r.mode = "raster"; r.autoExposure = r.gi.enabled = r.ao.enabled = r.caustics.enabled = false;
+    r.antialiasing = SpatialResolve.rotated4();
+    return r;
+}
+
+it("exact graphics > spatial coverage follows moving subpixel lines on both axes with no missing or stale frames", async () => {
+    const r = raster(), scene = new Scene(); scene.background = new Color(0);
+    const line = new Mesh(new PlaneGeometry(.55,16), new MeshBasicMaterial({color:0xffffff}));
+    line.position.z = -16; scene.add(line);
+    const perspective = new PerspectiveCamera(90,1,.01,100), ortho = new OrthographicCamera(-16,16,16,-16,0,100);
+    try {
+        for (const camera of [perspective, ortho]) for (const horizontal of [false,true]) {
+            const original = camera.projectionMatrix.elements.slice();
+            line.rotation.z = horizontal ? Math.PI / 2 : 0;
+            let energy = 0, error = 0;
+            for (let f = 0; f <= 24; f++) {
+                const a = (f-12)*.15;
+                line.visible = f < 24;
+                line.position.set(horizontal ? 0 : a, horizontal ? -a : 0, -16);
+                r.render(scene,camera);
+                const pixels = await linearSceneRgb(r);
+                let total = 0;
+                for (let x = 0; x < 32; x++) {
+                    const value = pixels[3*(horizontal ? 32*x+16 : 32*16+x)]!;
+                    const coverage = Math.max(0, Math.min(x+1,16+a+.275)-Math.max(x,16+a-.275));
+                    if (line.visible) error += Math.abs(value-coverage);
+                    total += value;
+                }
+                if (line.visible) expect(total).toBeGreaterThan(.49);
+                else expect(total).toBe(0);
+                energy += total;
+            }
+            expect(Math.abs(energy/(24*.55)-1)).toBeLessThan(.04);
+            expect(error/(24*.55)).toBeLessThan(.22);
+            expect(camera.projectionMatrix.elements).toEqual(original);
+        }
+        expect(r.info.frame).toBe(100);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > spatial visibility uses last shift, composite averages linear color before one project effect", async () => {
+    const r = raster(), scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    scene.background = new Color(0,0,1);
+    const mesh = new Mesh(new PlaneGeometry(.4,4), new MeshBasicMaterial({color:0xff0000}));
+    mesh.position.set(.25,0,-16); scene.add(mesh);
+    let effects = 0, calls = 0;
+    r.effects.add(new class extends PostEffect {
+        readonly name = "spatial-probe";
+        apply(_ctx: PostContext, input: GpuTexture): GpuTexture { effects++; return input; }
+    }());
+    try {
+        const shifts: [number, number][] = [[-.25,0],[.25,0]];
+        r.antialiasing = shifts;
+        for (let i = 0; i < 2; i++) {
+            r.render(scene,camera);
+            const k = 3*(16*32+16);
+            expect((await linearSceneRgb(r)).slice(k,k+3)).toEqual([.5,0,.5]);
+            expect((await r.inspectPixel(16,16)).objectId).toBe(i ? undefined : mesh.id);
+            const snapshot = r.graphicsSnapshot()!;
+            expect(snapshot.spatialSamples).toBe(2);
+            expect(snapshot.spatialShiftsPx).toEqual(shifts);
+            expect(snapshot.jitterXPx).toBe(shifts[1]![0]);
+            shifts.reverse();
+            expect(snapshot.spatialShiftsPx).toEqual(shifts.slice().reverse());
+        }
+        const mat = new MeshBasicMaterial({ color: 0x00ff00 }); mat.transparent = true; mat.opacity = .5;
+        const front = new Mesh(new PlaneGeometry(6,6),mat); front.position.z = -8; scene.add(front);
+        r.render(scene,camera);
+        const k = 3*(16*32+16);
+        expect((await linearSceneRgb(r)).slice(k,k+3)).toEqual([.25,.5,.25]);
+        front.material = new SlangMaterial({ file: "graphics-variant.slang", params: () => { calls++; return {}; } });
+        r.resize(24,24); r.antialiasing = SpatialResolve.rotated4(); r.render(scene,camera);
+        expect(calls).toBe(1); expect(effects).toBe(4);
+        expect((await linearSceneRgb(r)).slice(3*(12*24+12),3*(12*24+13))).toEqual([1,2,0]);
+        r.antialiasing = "taa"; r.render(scene,camera);
+        expect(r.graphicsSnapshot()?.taaHistoryBound).toBe(false);
+        expect(r.graphicsSnapshot()?.spatialShiftsPx).toBeNull();
+        for (const invalid of [[], [[0,NaN]], [[.51,0]]] as [number,number][][]) {
+            r.antialiasing = invalid; expect(() => r.render(scene,camera)).toThrow("NV-RENDER-0001");
+        }
+        expect(r.info.frame).toBe(5);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > four regular shifts agree with 2x raster through HDR, crossing edges and UI", async () => {
+    const r = raster(), grid = raster(), scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    const ui = createTexture({ width: 32, height: 32, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst });
+    const mark = new Uint8Array(32*32*4); mark.set([255,0,255,255],4*33); ui.write(mark);
+    scene.background = new Color(.25,.5,1);
+    const back = new Mesh(new PlaneGeometry(13.13,9.37), new MeshBasicMaterial({color:new Color(.5,4,0)}));
+    const front = new Mesh(new PlaneGeometry(4.71,7.18), new MeshBasicMaterial({color:new Color(8,1,0),transparent:true,opacity:.5}));
+    back.position.z = -16; front.position.z = -12; scene.add(back,front);
+    try {
+        r.antialiasing = [[-.25,-.25],[.25,-.25],[-.25,.25],[.25,.25]];
+        grid.antialiasing = "none"; grid.renderScale = 2; r.ui = ui;
+        for (const x of [-6.1,-3.7,0,4.17,6.1]) {
+            front.position.x = x;
+            r.render(scene,camera); grid.render(scene,camera);
+            const [a,b,screen] = await Promise.all([linearSceneRgb(r),linearSceneRgb(grid),r.outputTexture.read()]);
+            expect(Math.max(...a.map((v,i) => Math.abs(v-b[i]!)))).toBeLessThan(.001);
+            expect([...new Uint8Array(screen.data,screen.rowPitch+4,4)]).toEqual([255,0,255,255]);
+        }
+    } finally { r.dispose(); grid.dispose(); ui.dispose(); }
+});

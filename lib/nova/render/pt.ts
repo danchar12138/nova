@@ -3,7 +3,8 @@
 // path code is lib/shaders/nova/ptcore.slang, the same the reference path tracer runs. While the view stands still the noisy frames are summed up and,
 // once `accumulateAfter` of them are there, their average replaces the denoised image: the picture converges to the reference.
 import { holdExit, renderConfig } from "../app";
-import { ComputePipeline, GpuTexture, TextureUsage, createComputePipeline, createTexture } from "../gpu";
+import type { GpuTexture } from "../gpu";
+import { SpatialResolve } from "./spatial";
 
 /**
  * Settings of the real-time path tracer (`renderer.pt`).
@@ -24,62 +25,32 @@ export class PtSettings {
     spp = renderConfig.spp;
 }
 
-/**
- * Static accumulation of the real-time path tracer.
- *
- * @example
- * const accumulator = new PtAccumulator();
- * accumulator.begin(viewKey, [width, height], renderer.pt);   // restarts the sum when `viewKey` changed
- * accumulator.add(hdr, [width, height]);
+/** Static path tracing owns convergence and exit policy. The linear sum is shared with raster and custom graphs.
+ * @example accumulator.begin(viewKey, hdr, renderer.pt); accumulator.add(hdr); accumulator.show(hdr);
  */
 export class PtAccumulator {
-    /** Frames in the sum for the current view. */
-    frames = 0;
-    private accum: GpuTexture | null = null;
-    private accumKey = "";
+    private readonly sum = new SpatialResolve();
     private lastKey = Number.NaN;
-    private accumulatePipeline: ComputePipeline | null = null;
-    private showPipeline: ComputePipeline | null = null;
+    private width = 0;
+    private height = 0;
 
-    /** True when the average (not the denoised frame) is what this frame shows. */
-    shown = false;
+    get frames(): number { return this.sum.count; }
 
-    /** Called with the frame's view key before the resolve pass: restarts the sum when anything changed. Returns the number of frames so far. */
-    begin(key: number, size: [number, number], settings: PtSettings): void {
-        const sizeKey = `${size[0]}x${size[1]}`;
-        if (!this.accum || this.accumKey !== sizeKey) {
-            this.accum?.dispose();
-            this.accum = createTexture({ width: size[0], height: size[1], format: "rgba32float", usage: TextureUsage.Storage, name: "nova pt accumulation" });
-            this.accumKey = sizeKey;
-            this.lastKey = Number.NaN;
-        }
-        if (key !== this.lastKey) {
+    begin(key: number, hdr: GpuTexture, settings: PtSettings): void {
+        if (key !== this.lastKey || this.width !== hdr.width || this.height !== hdr.height) {
             this.lastKey = key;
-            this.frames = 0;
+            this.width = hdr.width;
+            this.height = hdr.height;
+            this.sum.reset();
         }
         if (settings.spp > 0) holdExit(this.frames < settings.spp);
     }
 
-    /** Adds the frame in `hdr` (the raw noisy radiance the resolve pass wrote) to the sum. */
-    add(hdr: GpuTexture, size: [number, number]): void {
-        this.accumulatePipeline ??= createComputePipeline({ file: "nova/pt_accum.slang", entry: "accumulate", name: "nova pt accumulate" });
-        this.accumulatePipeline.dispatchThreads({ hdr: hdr.uav, accum: this.accum!.uav, size, count: this.frames }, [size[0], size[1]]);
-        this.frames++;
-    }
-
-    /** Replaces `hdr` with the average of the sum. */
-    show(hdr: GpuTexture, size: [number, number]): void {
-        this.showPipeline ??= createComputePipeline({ file: "nova/pt_accum.slang", entry: "show", name: "nova pt show" });
-        this.showPipeline.dispatchThreads({ hdr: hdr.uav, accum: this.accum!.uav, size, count: this.frames }, [size[0], size[1]]);
-    }
+    add(hdr: GpuTexture): void { this.sum.add(hdr); }
+    show(hdr: GpuTexture): void { this.sum.resolve(hdr); }
 
     dispose(): void {
-        this.accum?.dispose();
-        this.accum = null;
-        this.accumulatePipeline?.dispose(); this.showPipeline?.dispose();
-        this.accumulatePipeline = this.showPipeline = null;
-        this.frames = 0;
-        this.shown = false;
+        this.sum.dispose();
         holdExit(false);
     }
 }

@@ -49,6 +49,7 @@ import { PostResources, PostStack, type PhysicalCameraSettings, type PostContext
 import { ForwardHaze } from "./haze";
 import { LightGrid, MAX_CULLED_LIGHTS, type LightCullingMode } from "./lights";
 import { installDefaultPostEffects } from "./post/index";
+import { SpatialResolve } from "./spatial";
 import { TemporalResolve } from "./temporal";
 import { HistogramExposure } from "./exposure";
 import { VirtualTextureSystem } from "./vtex";
@@ -153,6 +154,7 @@ export type RenderMode = "raster" | "hybrid" | "pt" | "reference";
 /** Per-frame statistics, like Three.js `renderer.info.render`. */
 export interface RendererInfo {
     frame: number;
+    /** Logical instance draws before culling, counted once across spatial samples. See graphicsSnapshot().spatialSamples. */
     drawCalls: number;
     triangles: number;
     instances: number;
@@ -259,9 +261,15 @@ export class Renderer {
      * Adapts the exposure to the scene brightness (off by default, like Three.js). When on, `toneMappingExposure` becomes an
      * exposure compensation and the scene's average luminance is moved toward mid grey over about 1 / `autoExposureSpeed` seconds.
      */
-    /** Anti-aliasing: "taa" (jittered temporal reconstruction) or "none". For custom render graphs see {@link TemporalResolve}.
-     * Call {@link Renderer.resetTemporal} on a camera cut. Check submitted history via {@link Renderer.graphicsSnapshot}. */
-    antialiasing: "taa" | "none" = "taa";
+    /** "taa" uses temporal history, "none" disables it. For same-frame supersampling supply nonempty
+     * projection shifts in render pixels (+right,+down), each axis in [-0.5,0.5]. Cost scales with sample count.
+     * Raster only, without vendor upscaling, frame generation, look data, virtual geometry, accumulated hair/skin
+     * or haze before transparent surfaces. Shadows, GI and animation are shared. Virtual texture feedback uses
+     * the first sample. Linear RGBA is averaged before effects and UI. Depth, motion and picking use the last
+     * sample. See {@link SpatialResolve} for custom graphs and {@link TemporalResolve} for temporal reconstruction.
+     * @example renderer.mode = "raster"; renderer.antialiasing = SpatialResolve.rotated4();
+     */
+    antialiasing: "taa" | "none" | readonly (readonly [number, number])[] = "taa";
     autoExposure = false;
     private groundContactSeen = false;
     autoExposureSpeed = 2;
@@ -503,6 +511,10 @@ export class Renderer {
     private hasTaaOutput = false;
     private taaIndex = 0;
     private taaReset = true;
+    private readonly spatial = new SpatialResolve();
+    private shifts: [number, number][] | null = null;
+    private readonly sampleProjection = new Matrix4();
+    private readonly sampleView = new Matrix4();
     private jitter: [number, number] = [0, 0];
     private prevJitter: [number, number] = [0, 0];
     /** Hdr output: true when the engine runs the HDR path (`hdr=on`, or an HDR10 display with `hdr=auto`). */
@@ -540,7 +552,7 @@ export class Renderer {
     /** Fog and aerial perspective for blended surfaces (see haze.ts): the effects that run before them this frame, null when the frame has none. */
     private hazePrefix: Set<PostEffect> | null = null;
     private haze: ForwardHaze | null = null;
-    private forwardList: Array<{ index: number; indexCount: number; material: Material; distance: number }> = [];
+    private forwardList: Array<{ params?: Record<string, unknown>; index: number; indexCount: number; material: Material; distance: number }> = [];
     private shadows!: CascadedShadows;
     private instanceCount = 0;
     private instanceSignature = "";
@@ -674,7 +686,8 @@ export class Renderer {
             .custom("hybrid", () => this.runHybrid())
             .custom("ptshow", () => this.runPtShow())
             .custom("sky", () => this.runSky())
-            .custom("forward", () => this.runForward())
+            .custom("forward", () => { if (!this.lookData) this.drawForward(); })
+            .custom("spatial", () => this.finishSamples())
             .custom("reference", () => this.runReference())
             .custom("effects", () => this.runEffects())
             .custom(this.upscalerName === "dlss" || this.upscalerName === "fsr" ? "upscale" : "taa", () => this.runTaa())
@@ -899,6 +912,27 @@ export class Renderer {
         this.dynSkip = 2;
     }
 
+    private beginSamples(): void {
+        const aa = this.antialiasing;
+        if (aa === "taa" || aa === "none") {
+            if (this.shifts) this.spatial.dispose();
+            this.shifts = null;
+            return;
+        }
+        if (!Array.isArray(aa) || !aa.length) throw new NovaError("NV-RENDER-0001", "antialiasing needs taa, none or nonempty projection shifts");
+        if (this.modeName !== "raster" || this.lookData || this.upscalerName === "dlss" || this.upscalerName === "fsr" || renderConfig.frameGeneration > 1) {
+            throw new NovaError("NV-RENDER-0001", "spatial samples need raster without look data, DLSS, FSR or frame generation");
+        }
+        this.shifts = Array.from(aa, (shift, i): [number, number] => {
+            if (!Array.isArray(shift) || shift.length !== 2 || !Number.isFinite(shift[0]) || !Number.isFinite(shift[1]) ||
+                Math.abs(shift[0]) > .5 || Math.abs(shift[1]) > .5) {
+                throw new NovaError("NV-RENDER-0001", `antialiasing[${i}] needs two projection shifts in [-0.5,0.5] render pixels`);
+            }
+            return [shift[0], shift[1]];
+        });
+        if (aa.length === 1 && this.spatial.count) this.spatial.dispose();
+    }
+
     /** Changes the render scale without restarting temporal accumulation (the history lives at output resolution). */
     private setDynamicScale(value: number): void {
         const reset = this.taaReset;
@@ -927,7 +961,9 @@ export class Renderer {
      * aoRequested is the switch. ao identifies the submitted separate visibility path ("screen", "ray" or null).
      * aoRadiusMeters is its float32 input. A submitted pass need not affect every pixel or the final image.
      * downsample is "area" for linear HDR reduction, null otherwise. See {@link Renderer.renderScale}.
-     * jitterXPx and jitterYPx are projection shifts in render pixels (+right, +down). taaHistoryBound says whether
+     * spatialShiftsPx lists submitted projection shifts in order, null outside spatial sampling.
+     * The last shift supplies depth, motion and pixel inspection. jitterXPx and jitterYPx are projection shifts
+     * in render pixels (+right, +down). taaHistoryBound says whether
      * {@link TemporalResolve} received a previous frame, null for other paths. Individual pixels may reject history.
      * @example console.log(renderer.graphicsSnapshot());
      */
@@ -1082,6 +1118,7 @@ export class Renderer {
             upscaler: reference || this.lookData ? "off" : vendor ? this.upscalerName : this.temporal ? "taa" : this.upscaling ? "spatial" : "off",
             downsample: this.reducing ? "area" : null,
             denoiser: this.hybridLike ? (this.rayReconstruction ? "rr" : "nrd") : null,
+            spatialSamples: this.shifts?.length ?? null, spatialShiftsPx: this.shifts && Object.freeze(this.shifts.map(pair => Object.freeze(pair))),
             jitterXPx: this.jitter[0], jitterYPx: this.jitter[1], taaHistoryBound: this.taaHistoryBound,
             debugView: this.debugView, exposureScale: this.exposureScale,
             hdr: this.canvasHdr ? { format: this.hdrFormat, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits } : null,
@@ -1288,6 +1325,7 @@ export class Renderer {
      * {@link GpuGeometryCache.commitMotion} is automatic here. Each render advances this renderer's history. */
     render(scene: Scene, camera: Camera): void {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
+        this.beginSamples();
         this.frameAttachedUi();
         if (this.modeName !== "reference" && this.upscalerName === "dlss" && this.qualityName !== renderConfig.quality) {
             throw new NovaError("NV-UPSCALE-0003", "DLSS quality is shared; synchronize renderers before rendering");
@@ -1326,6 +1364,7 @@ export class Renderer {
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
         this.inspectPipeline?.dispose(); this.inspectResult?.dispose();
         this.refTracer?.dispose();
+        this.spatial.dispose();
         if (this.modeName === "pt") this.ptAccum.dispose();
         this.hybridTargets?.dispose();
         this.restirDI.dispose();
@@ -1470,6 +1509,7 @@ export class Renderer {
         const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
         const frustum = new Frustum().setFromProjectionMatrix(viewProj);
         this.refractive = meshes.some((m) => m.material.visible && this.refractsInForward(m.material));
+        if (this.shifts && virtualMeshes.length) throw new NovaError("NV-RENDER-0001", "spatial samples cannot repeat virtual geometry occlusion history");
         if (virtualMeshes.length > 0) this.virtualGeometrySeen = true;
         if (decals.length > 0) this.decalsSeen = true;
         this.decalIndex = this.modeName !== "reference" ? this.decalSystem.update(decals, viewProj, this.renderWidth, this.renderHeight, this.resources) : 0xffffffff;
@@ -1963,19 +2003,18 @@ export class Renderer {
         }
         // The GPU projection carries the sub-pixel jitter; culling, shadows and the previous-frame matrix stay unjittered.
         this.prevJitter = this.jitter;
-        this.jitter = this.temporal ? TemporalResolve.jitter(this.frameIndex, Math.max(1, this.width / this.renderWidth)) : [0, 0];
+        this.jitter = this.shifts?.[0] ?? (this.temporal ? TemporalResolve.jitter(this.frameIndex, Math.max(1, this.width / this.renderWidth)) : [0, 0]);
+        if (this.shifts) {
+            this.sampleProjection.copy(camera.projectionMatrix);
+            this.sampleView.copy(camera.matrixWorldInverse);
+        }
         const proj = this.depthProjection.copy(camera.projectionMatrix);
         this.projFocal = [proj.elements[0]!, proj.elements[5]!];
         this.perspective = proj.elements[11] === -1;
         const e = proj.elements;
         this.fogProjection = this.perspective ? [e[8]!, e[9]!, 0, 0]
             : [-e[12]!, -e[13]!, 1 / e[10]!, (e[14]! - 1) / e[10]!];
-        const jx = (2 * this.jitter[0]) / this.renderWidth, jy = (-2 * this.jitter[1]) / this.renderHeight;
-        if (proj.elements[11] === -1) { proj.elements[8] -= jx; proj.elements[9] -= jy; } else { proj.elements[12] += jx; proj.elements[13] += jy; }
-        const viewProjJ = new Matrix4().multiplyMatrices(proj, camera.matrixWorldInverse);
-        f.set(proj.elements, 16);
-        f.set(viewProjJ.elements, 32);
-        f.set(new Matrix4().copy(viewProjJ).invert().elements, 48);
+        this.projectSample(camera.matrixWorldInverse);
         f.set(this.hasPrev ? this.prevViewProj.elements : viewProj.elements, 64);
         const cam = new Vector3().setFromMatrixPosition(camera.matrixWorld);
         f.set([cam.x, cam.y, cam.z, 0.1], 80);
@@ -2016,6 +2055,7 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[29] = this.sssTargets ? this.sssTargets[1].uavIndex : 0xffffffff;
         const hairWasOn = this.hairTraceOn;
         this.hairTraceOn = this.hairTraceActive;
+        if (this.shifts && this.hairTraceOn) throw new NovaError("NV-RENDER-0001", "spatial samples cannot repeat accumulated hair or skin tracing");
         if (this.hairTraceOn) {
             const h = this.hairTracing.ensure(this.renderWidth, this.renderHeight);
             this.hairTraceReset = h.fresh || this.taaReset || !hairWasOn;
@@ -2035,6 +2075,7 @@ export class Renderer {
         }
         new Uint32Array(this.envData.buffer)[25] = this.lightGridActive ? this.lightGrid.reserve([this.renderWidth, this.renderHeight], lightCount) : 0xffffffff;
         this.hazePrefix = this.hazeEffects();
+        if (this.shifts && this.hazePrefix) throw new NovaError("NV-RENDER-0001", "spatial samples cannot repeat fog or aerial perspective before transparent surfaces");
         new Uint32Array(this.envData.buffer)[24] = this.hazePrefix ? (this.haze ??= new ForwardHaze()).tableIndex : 0xffffffff;
         this.envBuffer!.write(this.envData);
         const bg = scene.background;
@@ -2474,7 +2515,7 @@ export class Renderer {
         if (this.modeName === "reference") return;
         this.ensureDfg();
         this.environments.build();
-        if (this.modeName === "pt" && this.hasGeometry && this.pt.accumulate) this.ptAccum.begin(this.referenceKey, [this.renderWidth, this.renderHeight], this.pt);
+        if (this.modeName === "pt" && this.hasGeometry && this.pt.accumulate) this.ptAccum.begin(this.referenceKey, this.hdr, this.pt);
         if (this.hybridLike && this.hasGeometry) {
             this.hybridTargets?.publishLights(this.restirDI.ran ? this.restirDI.outputs : null);
             this.hybridTargets?.publishGi(this.restirGiActive ? this.restirGi.prepare(this.renderWidth, this.renderHeight) : null);
@@ -2537,13 +2578,13 @@ export class Renderer {
     private runPtAccumulate(): void {
         if (this.modeName !== "pt" || !this.pt.accumulate || !this.hasGeometry) return;
         if (this.rcActive && this.ptAccum.frames === 0 && this.rcStill < this.radianceCache.warmup) return;   // the cache is still filling in: do not sum its dark frames
-        this.ptAccum.add(this.hdr, [this.renderWidth, this.renderHeight]);
+        this.ptAccum.add(this.hdr);
     }
 
     /** Path tracing mode: shows the average once enough frames are in the sum. */
     private runPtShow(): void {
         if (!this.ptShowing) return;
-        this.ptAccum.show(this.hdr, [this.renderWidth, this.renderHeight]);
+        this.ptAccum.show(this.hdr);
     }
 
     /** Hybrid mode: denoises the diffuse and specular signals of the resolve pass and puts the recombined, clean lighting into `hdr`. */
@@ -2580,9 +2621,40 @@ export class Renderer {
         return p;
     }
 
-    private runForward(): void {
+    private projectSample(view: Matrix4): void {
+        const proj = this.depthProjection, f = this.frameFloats;
+        const jx = (2 * this.jitter[0]) / this.renderWidth, jy = (-2 * this.jitter[1]) / this.renderHeight;
+        if (proj.elements[11] === -1) { proj.elements[8] -= jx; proj.elements[9] -= jy; } else { proj.elements[12] += jx; proj.elements[13] += jy; }
+        const viewProjJ = new Matrix4().multiplyMatrices(proj, view);
+        f.set(proj.elements, 16);
+        f.set(viewProjJ.elements, 32);
+        f.set(new Matrix4().copy(viewProjJ).invert().elements, 48);
+    }
+
+    private finishSamples(): void {
         if (this.lookData) return;
-        this.drawForward();
+        if (this.shifts && this.shifts.length > 1) {
+            this.spatial.reset();
+            this.spatial.add(this.hdr);
+            for (let i = 1; i < this.shifts.length; i++) {
+                this.jitter = this.shifts[i]!;
+                this.depthProjection.copy(this.sampleProjection);
+                this.projectSample(this.sampleView);
+                if (this.lightGridActive) this.lightGridProjection.set(this.depthProjection.elements);
+                this.frameFloats.set(this.jitter, 88);
+                this.frameBuffer!.write(this.frameFloats);
+                // Only sample-dependent passes. The last sample leaves its projection and visibility bound.
+                this.runVisibility();
+                this.runAo();
+                this.runLightCull();
+                this.runResolve();
+                this.runSss();
+                this.runSky();
+                this.drawForward();
+                this.spatial.add(this.hdr);
+            }
+            this.spatial.resolve(this.hdr);
+        }
         if (this.ssrActive) this.ssr.capture(this.hdr, this.linearClamp);
     }
 
@@ -2592,10 +2664,10 @@ export class Renderer {
         const blended = (m: Material): boolean => m.transparent || this.refractsInForward(m);
         const list = this.forwardList.slice().sort((a, b) => Number(blended(a.material)) - Number(blended(b.material)) || (blended(a.material) ? b.distance - a.distance : a.distance - b.distance));
         let captured = false, hazed = false;
-        const paramsOf = (item: { index: number; material: Material }, instanceIndex: number): Record<string, unknown> => {
+        const paramsOf = (item: { params?: Record<string, unknown>; material: Material }, instanceIndex: number): Record<string, unknown> => {
             const params: Record<string, unknown> = { engine: { ...engine, instanceIndex: instanceIndex >>> 0 } };
             if (item.material instanceof SlangMaterial) {
-                const mp = typeof item.material.params === "function" ? item.material.params() : item.material.params;
+                const mp = item.params ??= typeof item.material.params === "function" ? item.material.params() : item.material.params;
                 if (Object.keys(mp).length > 0) params.material = mp;
             }
             return params;
@@ -2690,7 +2762,7 @@ export class Renderer {
             const history = this.temporal && !this.taaReset && this.hasTaaOutput ? pair[1 - this.taaIndex] : undefined;
             resolved = pair[this.taaIndex];
             (this.temporalResolve ??= new TemporalResolve()).dispatch({
-                current: this.hdr, history, depth: this.depth, motion: this.motion, output: resolved, jitter: this.jitter,
+                current: this.hdr, history, depth: this.depth, motion: this.motion, output: resolved, jitter: this.shifts ? [0, 0] : this.jitter,
             });
             this.taaHistoryBound = !!history;
         } else this.disposeLargeHistory();
