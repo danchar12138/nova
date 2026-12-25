@@ -76,7 +76,8 @@ def parameters(parser):
 RUN = 'engine/app/src/run_options.def'
 CONTROL = 'engine/app/src/ctl.def'
 REPLAY = 'engine/input/src/replay.def'
-NATIVE_FILES = (RUN, CONTROL, REPLAY)
+PROJECT_FIELDS = 'engine/app/src/project_options.def'
+NATIVE_FILES = (RUN, CONTROL, REPLAY, PROJECT_FIELDS)
 
 
 def native_fields(path, root=REPO):
@@ -115,8 +116,50 @@ def validate(name, value, rule):
         raise ValueError(f'{name} expects {rule}')
 
 
+def project_fields(root=REPO):
+    options = native_options(root)
+    sections = native_fields(PROJECT_FIELDS, root)
+    for fields in sections.values():
+        for rule in fields.values():
+            if 'run' in rule and 'type' not in rule:
+                rule.update(option_rule(options[rule['run']]))
+    return sections
+
+
+def validate_project(doc):
+    sections = project_fields()
+    for section, fields in sections.items():
+        values = doc.get(section, {})
+        if not isinstance(values, dict):
+            raise ValueError(f'{section} must be an object')
+        for key, value in values.items():
+            path = f'{section}.{key}'
+            if key not in fields:
+                if section == 'render':  # Script extensions are passed through renderConfig.extra.
+                    continue
+                raise ValueError(f'unknown field {path}; see nova api nova.json.{section}')
+            rule = fields[key]
+            if 'removed' in rule:
+                raise ValueError(f"{path} was removed; {rule['removed']}")
+            if ('literal' in rule and value == rule['literal']) or (rule.get('acceptBoolean') and type(value) is bool):
+                continue
+            try:
+                validate(path, value, rule)
+            except ValueError as exc:
+                raise ValueError(f'{exc}; see nova api nova.json.{path}') from exc
+    return sections
+
+
 def validate_options(key, value, domain):
     rule = option_rule(domain)
+    if domain == 'WIDTHxHEIGHT':
+        parts = value.split('x')
+        if len(parts) != 2 or any(not v.isascii() or not v.isdecimal() for v in parts):
+            raise ValueError(f'{key} expects {domain}')
+        window = project_fields()['window']
+        for axis, part in zip(('width', 'height'), parts):
+            validate(f'{key}.{axis}', int(part), window[axis])
+        return
     if rule['type'] == 'uint':
         if not value.isascii() or not value.isdecimal():
             raise ValueError(f'{key} expects {domain}')

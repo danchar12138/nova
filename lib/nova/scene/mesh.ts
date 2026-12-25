@@ -17,7 +17,7 @@ export interface GroundContact {
     readonly offset?: number;
 }
 
-/** A geometry drawn with a material. */
+/** A mesh (网格) draws geometry with a material. Use {@link EditableMesh} for topology edits. */
 export class Mesh extends Object3D {
     readonly isMesh = true;
     geometry: BufferGeometry;

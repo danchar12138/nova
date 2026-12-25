@@ -191,21 +191,17 @@ def third_party_notice(name):
 def graphics_config(spec):
     if not isinstance(spec, dict):
         raise ValueError("nova.json must contain a JSON object")
+    from .contracts import validate_project
+    fields = validate_project(spec)
     graphics, pkg, render = (spec.get(k, {}) for k in ("graphics", "package", "render"))
-    if not all(isinstance(section, dict) for section in (graphics, pkg, render)):
-        raise ValueError("graphics, package and render must be objects")
-    if render.get("hdr", "auto") not in ("auto", "off", "on", "pq"):
-        raise ValueError("render.hdr must be auto, on, pq or off")
-    for key, low, high in (("paperWhiteNits", 20, 1000), ("peakNits", 80, 10000)):
-        if key not in render or (key == "peakNits" and render[key] == "auto"):
-            continue
-        if type(render[key]) not in (int, float) or not low <= render[key] <= high:
-            raise ValueError(f"render.{key} must be {low}..{high} nits" + (" or auto" if key == "peakNits" else ""))
+    if not isinstance(graphics, dict) or not isinstance(pkg, dict):
+        raise ValueError("graphics and package must be objects")
+    choices = fields['render']['mode']['choices']
     modes = graphics.get("modes", [])
     default = render.get("mode", "raster")
-    if (not isinstance(modes, list) or any(m not in ("raster", "hybrid", "pt", "reference") for m in modes)
+    if (not isinstance(modes, list) or any(m not in choices for m in modes)
             or len(set(modes)) != len(modes) or ("modes" in graphics and default not in modes)):
-        raise ValueError("graphics.modes must be unique raster/hybrid/pt/reference entries including render.mode (default raster)")
+        raise ValueError(f"graphics.modes must be unique entries from {choices} including render.mode (default raster)")
     runtime = pkg.get("runtime", ["streamline", "fsr"])
     if (not isinstance(runtime, list) or any(r not in ("streamline", "fsr") for r in runtime) or len(set(runtime)) != len(runtime)):
         raise ValueError("package.runtime must list unique streamline and/or fsr entries")

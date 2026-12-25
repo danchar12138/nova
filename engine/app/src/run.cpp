@@ -1798,11 +1798,13 @@ int runCommandLine(const std::vector<std::string>& args) {
 #define NOVA_RUN_OPTION(id, name, domain) options[name] = domain;
 #include "run_options.def"
 #undef NOVA_RUN_OPTION
-        const nlohmann::json data = {{"version", versionString()},
-                                     {"config", buildConfigName()},
-                                     {"options", options},
-                                     {"methods", controlMethods()},
-                                     {"replay", nlohmann::json::parse(input::replayContract())}};
+        const auto project = nlohmann::json::parse(
+#include "project_options.def"
+        );
+        const nlohmann::json data = {
+            {"version", versionString()},  {"project", project},
+            {"config", buildConfigName()}, {"options", options},
+            {"methods", controlMethods()}, {"replay", nlohmann::json::parse(input::replayContract())}};
         std::printf("%s\n", data.dump().c_str());
         return 0;
     }

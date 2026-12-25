@@ -207,7 +207,7 @@ export interface TextureDesc {
     name?: string;
 }
 
-/** A GPU texture (2D, array or 3D). Call dispose() when done. */
+/** A GPU texture (GPU 纹理, 2D, array or 3D). Call dispose() when done. */
 export class GpuTexture extends GpuObject {
     /** Depth in texels, one for 2D textures. */
     readonly depth: number;

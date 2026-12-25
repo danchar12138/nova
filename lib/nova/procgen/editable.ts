@@ -311,7 +311,7 @@ function checkClearance(vertices: Vector3[], faces: Face[], id: number, height: 
 }
 
 /**
- * Editable polygon mesh in local metres (局部编辑, 区域挤出). For extrude(), face 0 is the +Z cap, 1 the -Z cap, then one wall per
+ * Editable polygon mesh in local metres (编辑网格, 局部编辑, 区域挤出). For extrude(), face 0 is the +Z cap, 1 the -Z cap, then one wall per
  * edge (outer first, then holes). Edits keep the selected face ID and append new walls, in ring
  * order. Snapshots are independent. Invalid operations throw NV-GEOMETRY-0001 without mutation.
  *

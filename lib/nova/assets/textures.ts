@@ -40,7 +40,7 @@ function reloadTexture(t: Texture, url: string, srgb: boolean, compress: Compres
 }
 
 /**
- * Loads an 8-bit image file as a Texture (sRGB by default, like Three.js `colorSpace = SRGBColorSpace` for color maps).
+ * Loads an 8-bit image file as a Texture (加载纹理, sRGB by default, like Three.js `colorSpace = SRGBColorSpace` for color maps).
  * Images of at least 256 x 256 texels whose sides are multiples of 4 are cooked to BC7 (a quarter of the memory, the mips included;
  * cached under `.nova/cache` by content hash); set `compress = false` to keep RGBA8 (for example to pass the result directly to {@link encodePng}).
  *

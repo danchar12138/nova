@@ -121,6 +121,9 @@ for route in root['help_args'].values():
     assert info['result'] == 'help'
     if route[0] in ('run', 'test', 'shots'):
         assert info['parameters']['--config']['choices'] == ['dev', 'shipping']
+with contextlib.redirect_stdout(io.StringIO()) as out:
+    assert cli.main(['api', 'nova.json.render.quality']) == 0
+assert 'balanced' in json.loads(out.getvalue())['rule']['choices']
 print(json.dumps(list(root['commands'])))
 """
             names = json.loads(subprocess.check_output([sys.executable, '-IS', '-c', script], cwd=root))
@@ -165,6 +168,74 @@ print(json.dumps(list(root['commands'])))
         self.assertEqual(self.invoke(*first['matches'][0]['lookup_args'])['mode'], 'exact')
         self.assertEqual(self.invoke('api', 'batch', 'QzxGone', 'QzxAlsoGone')['result'], 'no-match')
 
+    def test_search_routes_reach_the_declared_configuration_tool_and_api(self):
+        start = self.invoke('api')['next']['config']
+        self.assertEqual(self.invoke('run', '-h', '--json')['config_args'], start)
+        catalog = self.invoke(*start)
+        for section, row in catalog['sections'].items():
+            self.assertEqual(self.invoke(*row['lookup_args'])['fields'], contracts.project_fields()[section])
+        results = cmd_api.lookup(['search ' + word for word in ('纹理', '网格', '全屏', '录制视频')])['results']
+        for result, expected in zip(results, ('TextureLoader', 'EditableMesh', 'nova.json.window.mode', 'record')):
+            by_name = {r['name']: r for r in result['matches']}
+            info = self.invoke(*by_name[expected]['lookup_args'])
+            if expected == 'record':
+                self.assertIn('audio', info['bindings'])
+            elif expected.startswith('nova.json'):
+                self.assertIn('fullscreen', info['rule']['choices'])
+                self.assertIn('requestFullscreen', by_name)
+            else:
+                self.assertEqual(info['mode'], 'exact')
+        self.assertFalse(any(m['kind'] == 'command' for m in cmd_api.lookup('search record', module='scene')['matches']))
+        partial = self.invoke('api', 'search', '如何让游戏全屏并录制视频')
+        self.assertTrue(partial['partial'])
+        self.assertEqual({m['name']: m['matched'] for m in partial['matches']},
+                         {'record': ['录制视频'], 'nova.json.window.mode': ['全屏']})
+        page = self.invoke('api', 'search', 'nova.json', '--limit', '2')
+        self.assertEqual(self.invoke(*page['next']['page'])['offset'], 2)
+        self.assertEqual(self.invoke('api', 'nova.json.render.qlty')['result'], 'no-match')
+        for value in ('0x1', '1x16385', '-2x3', '5.5x2'):
+            with self.assertRaises(ValueError):
+                cli.normalize('run', ['res=' + value])
+
+    @unittest.skipUnless(exe_path().exists(), 'requires the development binary')
+    def test_config_check_package_and_run_use_the_same_window_and_render_domains(self):
+        from .cmd_check import check_nova_json
+        from .cmd_package import graphics_config
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp) / 'config'
+            self.assertEqual(self.invoke('new', str(project))['next']['config'], ['api', 'nova.json'])
+            path = project / 'nova.json'
+            args = ['headless=1', 'frames=1', 'hot=0', 'ctl=0']
+            for key, value in [('render.quality', 'high'), ('render.upscaler', 'bogus'), ('render.preset', 'high'),
+                               ('render.mode', 'bad'), ('render.hdr', 1), ('render.frameGeneration', '5x'),
+                               ('render.denoiser', 'bogus'), ('render.spf', -1), ('render.spp', 1000001),
+                               ('render.spf', 0.5), ('render.peakNits', 79), ('render.paperWhiteNits', True),
+                               ('render.reflex', 1), ('render.vsync', 'off'), ('window.width', 0),
+                               ('window.height', 16385), ('window.mode', 'invalid'), ('window.wdith', 800)]:
+                section, name = key.split('.')
+                spec = {section: {name: value}}
+                path.write_text(json.dumps(spec), encoding='utf8')
+                with self.subTest(key=key, value=value):
+                    self.assertIn(key, check_nova_json(project)[0]['message'])
+                    with self.assertRaisesRegex(ValueError, key):
+                        graphics_config(spec)
+                    rc, result, err = run_engine(project, args)
+                    self.assertEqual(rc, 5, err)
+                    self.assertEqual(result['error'], 'NV-APP-0002')
+                    self.assertIn(key, result['message'])
+            spec = {'window': {'width': 96, 'height': 64, 'mode': 'windowed'},
+                    'render': {'reflex': False, 'peakNits': 'auto', 'paperWhiteNits': 203.5, 'spp': 0, 'spf': 1,
+                               'vsync': True, 'quality': 'balanced', 'frameGeneration': 'off', 'myPass': {'id': 3}}}
+            path.write_text(json.dumps(spec), encoding='utf8')
+            (project / 'src/main.ts').write_text('import {renderConfig} from "nova"; '
+                'if (renderConfig.extra.myPass.id !== 3) throw Error("extension lost");', encoding='utf8')
+            self.assertEqual(check_nova_json(project), [])
+            for overrides, size, quality in [([], [96, 64], 'balanced'), (['res=64x48', 'quality=ultra'], [64, 48], 'ultra')]:
+                rc, result, err = run_engine(project, [*args, *overrides])
+                self.assertEqual(rc, 0, err[-1200:])
+                self.assertEqual(result['display']['requested']['size_px'], size)
+                self.assertEqual(result['upscaling']['quality'], quality)
+
     def test_native_contract_drift_rejected_even_at_same_version(self):
         with patch.object(subprocess, 'check_output', return_value=b' {"version":"same","config":"dev","options":{}}'):
             with self.assertRaisesRegex(ValueError, 'differs from source contracts'):
@@ -173,6 +244,7 @@ print(json.dumps(list(root['commands'])))
     @unittest.skipUnless(exe_path().exists(), 'requires the development binary')
     def test_advertised_replay_and_option_boundaries_reach_the_engine(self):
         compiled = json.loads(subprocess.check_output([exe_path(), 'version', '--contracts'], timeout=20))
+        self.assertEqual(compiled['project'], contracts.native_fields(contracts.PROJECT_FIELDS))
         self.assertEqual(compiled['options'], cli.runtime_options('run'))
         self.assertEqual(compiled['methods'], cmd_ctl.methods())
         sample = self.invoke(*self.invoke('record', '-h', '--json')['help_args']['input'])

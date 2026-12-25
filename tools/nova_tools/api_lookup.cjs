@@ -155,9 +155,34 @@ function query(text) {
         const concrete = row.kind === "ClassDeclaration" || row.kind === "FunctionDeclaration";
         scored.push({row, score:scores.reduce((a,b) => a+b,0) + (rootMatch && concrete ? 9 : 0)});
     }
+    if (search && tokens.length && input.discovery) {
+        base.scope = "nova-public";
+        for (const row of input.discovery) {
+            const name = row.name.toLowerCase(), doc = row.summary.toLowerCase(), signature = (row.signature || "").toLowerCase();
+            const scores = tokens.map(t => name === t ? 36 : name.split(".").includes(t) ? 15 : name.includes(t) ? 8 :
+                doc.includes(t) ? 6 : signature.includes(t) ? 4 : 0);
+            if (!scores.includes(0)) scored.push({row, score:scores.reduce((a,b) => a+b,0)});
+        }
+    }
+    // A longer unsegmented request may contain terms only present in declarations. Keep partial hits explicit.
+    if (search && !scored.length && /\p{Script=Han}/u.test(q)) {
+        const partial = new Set();
+        for (const row of [...pool, ...(input.discovery || [])]) {
+            if (row.module === "nova-native" && input.module !== "nova-native" && !input.members) continue;
+            const terms = (row.doc || row.summary || "").match(/\p{Script=Han}{2,}/gu) || [];
+            const matched = [...new Set(terms.filter(term => q.includes(term)))];
+            if (!matched.length) continue;
+            const location = `${row.source}:${row.line}:${row.name.split(".").at(-1)}`;
+            if (partial.has(location)) continue;
+            partial.add(location);
+            scored.push({row, matched, score:matched.reduce((n,t) => n+t.length,0)});
+        }
+        if (scored.length) base.partial = true;
+    }
     scored.sort((a,b) => b.score - a.score || a.row.name.localeCompare(b.row.name));
     const offset = input.offset ?? 0, limit = input.limit ?? 20;
-    matches = scored.slice(offset, offset + limit).map(({row}) => ({
+    matches = scored.slice(offset, offset + limit).map(({row,matched}) => row.lookup_args ? {...row,matched} : ({
+        matched,
         lookup_args: ["api", row.name], name: row.name, kind: row.kind, module: row.module, source: row.source, line: row.line,
         signature: row.signature.length > 400 ? row.signature.slice(0,397) + "..." : row.signature,
         signature_truncated: row.signature.length > 400,

@@ -19,7 +19,7 @@ TOOLS = {
     'ctl': 'List methods or control a running project',
     'asset': 'Inspect, validate, generate or cook assets',
     'world': 'Bake or measure height fields',
-    'record': 'Capture replay video, mix audio or sample frames',
+    'record': 'Capture replay video (录制视频), mix audio or sample frames',
     'shots': 'Capture project-defined views',
     'cinema': 'Render at fixed times',
     'look': 'Measure images or recorded frames',
@@ -119,6 +119,9 @@ def contract(command, rest, parser):
             branches = {}
         else:
             data['contract_source'] = RUN
+            if name == 'run':
+                data['config_args'] = ['api', 'nova.json']
+                lines.append('nova api nova.json shows project settings and runtime overrides.')
             data['options'] = options
             data['bindings'] = {k: option_rule(v) for k, v in options.items()}
             if name == 'record':

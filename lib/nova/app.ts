@@ -203,7 +203,7 @@ export function windowState(): WindowState | null {
 }
 
 /**
- * Requests desktop fullscreen or restores the previous window. False when headless or already switching.
+ * Requests desktop fullscreen (切换全屏) or restores the previous window. False when headless or already switching.
  * Confirm the result with `windowState()` on subsequent frames before saving it.
  * @example
  * if (input.wasPressed("F11")) requestFullscreen(!windowState()?.fullscreen);

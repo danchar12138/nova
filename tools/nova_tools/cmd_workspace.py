@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 
-from .contracts import CONTROL, NATIVE_FILES, REPLAY, native_fields, native_options
+from .contracts import CONTROL, NATIVE_FILES, PROJECT_FIELDS, REPLAY, native_fields, native_options
 from .cli import PASSTHROUGH, SUBTOOLS
 from .cmd_check import node_exe, tsc_js
 from .cmd_new import instantiate
@@ -124,7 +124,7 @@ def check_runtime(root, version):
         try:
             data = json.loads(subprocess.check_output([str(exe), "version", "--contracts"], cwd=root, timeout=30))
             if data.get("version") == version and data.get("config") == config:
-                expected = dict(options=native_options(root), methods=native_fields(CONTROL, root), replay=native_fields(REPLAY, root))
+                expected = dict(project=native_fields(PROJECT_FIELDS, root), options=native_options(root), methods=native_fields(CONTROL, root), replay=native_fields(REPLAY, root))
                 stale = [key for key in expected if data.get(key) != expected[key]]
                 if not stale:
                     continue

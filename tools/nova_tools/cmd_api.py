@@ -10,11 +10,56 @@ from .common import EXIT_ERROR, EXIT_USAGE, REPO, summary
 BATCH_LIMIT = 32
 
 
+def config_lookup(query):
+    from .contracts import PROJECT_FIELDS, RUN, project_fields
+    sections = project_fields()
+    path = query[len('nova.json'):].lstrip('.')
+    data = dict(mode='project-config', query=query, source=PROJECT_FIELDS, options_source=RUN,
+                scope='native window and render settings', next={'run': ['run', '-h', '--json']})
+    if not path:
+        data['sections'] = {k: dict(fields=[name for name, rule in fields.items() if 'removed' not in rule],
+                                    lookup_args=['api', f'nova.json.{k}']) for k, fields in sections.items()}
+        return data
+    section, _, key = path.partition('.')
+    fields = sections.get(section, {})
+    data['next']['config'] = ['api', 'nova.json']
+    if not fields or (key and key not in fields):
+        data.update(status='no-match', total=0)
+        if fields:
+            data['next']['section'] = ['api', f'nova.json.{section}']
+    elif key:
+        data.update(field=path, rule=fields[key])
+    else:
+        data['fields'] = fields
+    if section == 'render':
+        data['extensions'] = 'Additional keys pass through renderConfig.extra to scripts.'
+    return data
+
+
+def discovery_rows():
+    from .cli import TOOLS
+    from .contracts import PROJECT_FIELDS, help_args, project_fields
+    for key, purpose in TOOLS.items():
+        yield dict(name=key, kind='command', summary=purpose, source='tools/nova_tools/cli.py', lookup_args=help_args(key))
+    for section, fields in project_fields().items():
+        for key, rule in fields.items():
+            if 'removed' in rule:
+                continue
+            name = f'nova.json.{section}.{key}'
+            yield dict(name=name, kind='setting', summary=rule.get('description', ''), source=PROJECT_FIELDS,
+                       signature=json.dumps(rule, ensure_ascii=False), lookup_args=['api', name])
+
+
 def lookup(query, **options):
+    if isinstance(query, str) and (query == 'nova.json' or query.startswith('nova.json.')) and not options:
+        return config_lookup(query)
     node, tsc = node_exe(), tsc_js()
     if not node or not tsc:
         raise ValueError("local Node and TypeScript are required for API lookup")
     library = REPO / "lib" / "nova"
+    queries = query if isinstance(query, list) else [query]
+    if not options.get('module') and not options.get('members') and any(q.lower().startswith('search ') for q in queries):
+        options['discovery'] = list(discovery_rows())
     payload = json.dumps({**options, "query": query, "batchLimit": BATCH_LIMIT,
                           "entry": str((library / "index.ts").resolve()),
                           "tsconfig": str((REPO / "lib" / "tsconfig.base.json").resolve()),
@@ -27,13 +72,13 @@ def lookup(query, **options):
     return json.loads(result.stdout)
 
 
-MODES = {'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.', 'search': 'Match all words in names, signatures and declarations.'}
+MODES = {'batch': f'Resolve up to {BATCH_LIMIT} symbols in one compiler pass.', 'search': 'Match words across public declarations, commands and project settings.'}
 
 
 def command_parser(mode=''):
     from .contracts import Parser
     p = Parser(prog=('nova api ' + mode).strip(), description=MODES.get(mode,
-               'No arguments lists live modules. Query SYMBOL, Class.member, NV-... or use search / batch.'))
+               'No arguments lists live modules. Query nova.json[.section.field], SYMBOL, Class.member, NV-... or use search / batch.'))
     p.add_argument('words', nargs='+' if mode else '*', metavar='SYMBOL' if mode != 'search' else 'WORD')
     if not mode:
         p.add_argument('--members', metavar='SYMBOL', help='page through direct members, including inherited API')
@@ -84,7 +129,7 @@ def main(args):
             result.update(usage=USAGE, tools='nova --help --json', runtime='nova ctl list',
                           example='nova api --module scene', guide='ENGINE-GUIDE.md',
                           expand='nova api --module NAME | --members SYMBOL | SYMBOL | search WORDS | batch SYMBOL ...')
-        status = result.pop('status', 'no-match' if result.get('total') == 0 else 'ok')
+        status = result.pop('status', 'no-match' if result.get('total') == 0 else 'partial' if result.get('partial') else 'ok')
         return summary('api', status, 0, **result)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         return summary('api', 'error', EXIT_ERROR, message=str(exc))

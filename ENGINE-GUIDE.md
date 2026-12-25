@@ -10,7 +10,7 @@
 
 ## 就地发现和接管
 
-- `nova api` 从当前公开声明列出模块。`nova api search 灯光` 按词查找，`nova api --members Renderer` 展开成员，`nova api Renderer.render` 查签名与源码位置，`nova api batch Character.move CharacterInput` 一次查多个符号。`nova api NV-IO-0001` 查错误。`nova ctl` 可离线查看运行时控制方法。
+- `nova api` 列出模块，`nova api nova.json` 展开窗口和渲染配置。`nova api search 纹理` 跨声明、配置和工具查找，`nova api --members Renderer` 展开成员，`nova api Renderer.render` 查签名与源码位置，`nova api batch Character.move CharacterInput` 一次查多个符号。`nova api NV-IO-0001` 查错误。`nova ctl` 可离线查看运行时控制方法。
 - 从 `nova` 导入引擎能力。其他库由项目提供，不替换成引擎子集。可直接编写 Slang、GPU pass、材质和完整管线。检查其实际执行路径。项目对自动调度和资源层的显式接管优先。
 - `script.entry` 是本次选择的入口，`entry_source` 区分默认、配置、覆盖或归档。覆盖时 `configured_entry` 保留原入口。录制沿用同一入口选择。结合 `loads` 与 `faulted` 判断加载与故障，不能仅凭路径断言运行成功。
 - `display.requested` 对照 `display.window` 的实际客户区和 `display.output.last.target_px` 的帧尺寸。无窗口时没有 `window`。用 `onDisplayResize` 同步自绘目标与相机。

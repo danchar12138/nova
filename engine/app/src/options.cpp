@@ -87,14 +87,6 @@ bool parseHdr(const std::string& value, HdrMode& out) {
     return true;
 }
 
-bool validNits(bool paper, double nits) {
-    double parsed = 0;
-    return bounded(binding(paper ? Option::PaperWhite : Option::PeakNits).domain, std::format("{}", nits), parsed);
-}
-
-bool parseQuality(const std::string& v) {
-    return accepts(binding(Option::Quality).domain, v);
-}
 bool parseFrameGeneration(const std::string& v, uint32_t& out) {
     if (!accepts(binding(Option::Framegen).domain, v))
         return false;
@@ -111,11 +103,23 @@ bool parseUint(const std::string& text, uint64_t& out) {
     return ec == std::errc() && end == text.data() + text.size() && !text.empty();
 }
 
+const nlohmann::json& projectFields() {
+    static const auto fields = nlohmann::json::parse(
+#include "project_options.def"
+    );
+    return fields;
+}
+
+bool validDimension(const char* axis, uint64_t value) {
+    const auto& rule = projectFields().at("window").at(axis);
+    return value >= rule.at("min").get<uint64_t>() && value <= rule.at("max").get<uint64_t>();
+}
+
 Result<void> parseResolution(const std::string& text, uint32_t& w, uint32_t& h) {
     size_t x = text.find('x');
     uint64_t a = 0, b = 0;
-    if (x == std::string::npos || !parseUint(text.substr(0, x), a) || !parseUint(text.substr(x + 1), b) || a == 0 ||
-        b == 0 || a > 16384 || b > 16384) {
+    if (x == std::string::npos || !parseUint(text.substr(0, x), a) || !parseUint(text.substr(x + 1), b) ||
+        !validDimension("width", a) || !validDimension("height", b)) {
         return usage("res must look like 1920x1080, got '" + text + "'");
     }
     w = static_cast<uint32_t>(a);
@@ -150,8 +154,63 @@ Result<void> parseClear(const std::string& text, std::array<float, 4>& color) {
     return {};
 }
 
+// Convert typed project values to the same bindings as CLI overrides. Keep script-owned render keys intact.
+struct ProjectOption {
+    std::string field, argument;
+};
+
+Result<void> projectOptions(const nlohmann::json& doc, RunOptions& options, std::vector<ProjectOption>& defaults) {
+    for (const auto& [section, fields] : projectFields().items()) {
+        if (!doc.contains(section))
+            continue;
+        const auto& object = doc.at(section);
+        if (!object.is_object())
+            return makeError(err::APP_2, section + " must be an object");
+        for (const auto& [key, value] : object.items()) {
+            const auto field = section + "." + key;
+            if (!fields.contains(key)) {
+                if (section == "render")
+                    continue;
+                return makeError(err::APP_2, "unknown field " + field + "; see nova api nova.json." + section);
+            }
+            const auto& rule = fields.at(key);
+            if (rule.contains("removed"))
+                return makeError(err::APP_2, field + " was removed; " + rule.at("removed").get<std::string>());
+            if (rule.contains("literal") && value == rule.at("literal"))
+                continue;
+            if (!rule.contains("run")) {
+                if (!value.is_number_unsigned() || !validDimension(key.c_str(), value.get<uint64_t>()))
+                    return makeError(err::APP_2, field + " expects " + rule.dump());
+                (key == "width" ? options.width : options.height) = value.get<uint32_t>();
+                continue;
+            }
+            const auto name = rule.at("run").get<std::string>();
+            const auto spec = std::ranges::find(bindings, name, &Binding::name);
+            if (spec == std::end(bindings))
+                return makeError(err::APP_2, "unknown run binding for " + field);
+            const auto domain = spec->domain;
+            std::string text;
+            if (rule.value("type", "") == "boolean" || (rule.value("acceptBoolean", false) && value.is_boolean())) {
+                if (!value.is_boolean())
+                    return makeError(err::APP_2, field + " expects boolean");
+                text = value.get<bool>() ? "on" : "off";
+            } else if (domain.starts_with("uint:")     ? value.is_number_unsigned()
+                       : domain.starts_with("number:") ? value.is_number()
+                                                       : value.is_string()) {
+                text = value.is_string() ? value.get<std::string>() : value.dump();
+            } else {
+                return makeError(err::APP_2,
+                                 field + " expects " + std::string(domain) + "; see nova api nova.json." + field);
+            }
+            defaults.push_back({field, name + "=" + text});
+        }
+    }
+    return {};
+}
+
 // nlohmann::json throws on type mismatches; this function is the only place that touches it, so exceptions stop here.
-Result<void> loadProjectFile(const std::filesystem::path& file, RunOptions& options) {
+Result<void> loadProjectFile(const std::filesystem::path& file, RunOptions& options,
+                             std::vector<ProjectOption>& defaults) {
     std::string text;
     if (pak::Pak* archive = pak::mounted()) {
         // A packaged game reads its nova.json from the archive.
@@ -190,56 +249,10 @@ Result<void> loadProjectFile(const std::filesystem::path& file, RunOptions& opti
                 options.packageFsr = std::ranges::find(backends, "fsr") != backends.end();
             }
         }
-        if (doc.contains("window")) {
-            const auto& w = doc["window"];
-            options.width = w.value("width", options.width);
-            options.height = w.value("height", options.height);
-            if (w.contains("mode")) {
-                if (auto r = parseWindowMode(w["mode"].get<std::string>(), options.window); !r) return r;
-            }
-        }
-        if (doc.contains("render")) {
-            const auto& r = doc["render"];
-            options.vsync = r.value("vsync", options.vsync);
-            if (r.contains("upscaler") && !parseUpscaler(r["upscaler"].get<std::string>(), options.upscaler)) {
-                return makeError(err::APP_2, "render.upscaler in nova.json must be auto, dlss, fsr, taa or off");
-            }
-            if (r.contains("preset"))
-                return makeError(err::APP_2, "render.preset was removed; configure render parameters explicitly");
-            if (r.contains("quality")) {
-                options.quality = r["quality"].get<std::string>();
-                if (!parseQuality(options.quality)) return makeError(err::APP_2, "render.quality in nova.json must be dlaa, quality, balanced, performance or ultra");
-            }
-            if (r.contains("frameGeneration") && !parseFrameGeneration(r["frameGeneration"].get<std::string>(), options.frameGeneration)) {
-                return makeError(err::APP_2, "render.frameGeneration in nova.json expects " +
-                                                 std::string(binding(Option::Framegen).domain));
-            }
-            if (r.contains("mode")) {
-                const auto& v = r["mode"];
-                if (v != "raster" && v != "reference" && v != "pt" && v != "hybrid") return makeError(err::APP_2, "render.mode must be raster, reference, pt or hybrid");
-                options.renderMode = v.get<std::string>();
-            }
-            options.spp = r.value("spp", options.spp);
-            options.spf = r.value("spf", options.spf);
-            options.renderSection = r.dump();
-            if (r.contains("denoiser")) {
-                const auto& v = r["denoiser"];
-                if (v != "auto" && v != "rr" && v != "nrd") return makeError(err::APP_2, "render.denoiser must be auto, rr or nrd");
-                options.denoiser = v.get<std::string>();
-            }
-            if (r.contains("reflex")) {
-                const auto& v = r["reflex"];
-                if (!v.is_boolean() && v != "on" && v != "off") return makeError(err::APP_2, "render.reflex must be boolean, on or off");
-                options.reflex = v == true || v == "on";
-                options.reflexExplicit = true;
-            }
-            if (r.contains("hdr") && !parseHdr(r["hdr"].get<std::string>(), options.hdr))
-                return makeError(err::APP_2, "render.hdr must be auto, on, pq or off");
-            if (r.contains("paperWhiteNits") && !validNits(true, r["paperWhiteNits"].get<double>()))
-                return makeError(err::APP_2, "render.paperWhiteNits must be 20..1000 nits");
-            if (r.contains("peakNits") && r["peakNits"] != "auto" && !validNits(false, r["peakNits"].get<double>()))
-                return makeError(err::APP_2, "render.peakNits must be auto or 80..10000 nits");
-        }
+        if (auto result = projectOptions(doc, options, defaults); !result)
+            return result;
+        if (doc.contains("render"))
+            options.renderSection = doc.at("render").dump();
         if (doc.contains("debug") && doc["debug"].contains("clearColor")) {
             const auto& c = doc["debug"]["clearColor"];
             if (!c.is_array() || c.size() < 3 || c.size() > 4) {
@@ -274,9 +287,11 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
     if (!std::filesystem::is_directory(options.project, ec)) {
         return makeError(err::APP_2, "project directory does not exist: " + options.project.string());
     }
+    std::vector<ProjectOption> defaults;
     options.projectName = options.project.filename().string();
     if (pak::mounted() || std::filesystem::exists(options.project / "nova.json")) {
-        if (auto r = loadProjectFile(options.project / "nova.json", options); !r) return r.error();
+        if (auto r = loadProjectFile(options.project / "nova.json", options, defaults); !r)
+            return r.error();
     }
     if (pak::mounted()) {
         // A packaged game writes logs, caches, crash reports and saves to the user's data directory, never next to the executable.
@@ -286,8 +301,9 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
         options.hotReload = false;
     }
 
-    for (size_t i = 1; i < args.size(); ++i) {
-        const std::string& arg = args[i];
+    for (size_t i = 0; i < defaults.size() + args.size() - 1; ++i) {
+        const bool fromProject = i < defaults.size();
+        const auto& arg = fromProject ? defaults[i].argument : args[i - defaults.size() + 1];
         size_t eq = arg.find('=');
         if (eq == std::string::npos) {
             return usage("option '" + arg + "' is not in key=value form");
@@ -297,7 +313,14 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
         if (spec == std::end(bindings))
             return usage("unknown option '" + key + "'");
         const auto domain = spec->domain;
-        const auto invalid = [&] { return usage(key + " expects " + std::string(domain) + ", got '" + value + "'"); };
+        const auto invalid = [&] {
+            if (fromProject) {
+                const auto& field = defaults[i].field;
+                return makeError(err::APP_2, field + " expects " + std::string(domain) + ", got '" + value +
+                                                 "'; see nova api nova.json." + field);
+            }
+            return usage(key + " expects " + std::string(domain) + ", got '" + value + "'");
+        };
         if (value.empty())
             return invalid();
         uint64_t number = 0;

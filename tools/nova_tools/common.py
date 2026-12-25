@@ -54,6 +54,8 @@ def summary(command, result, exit_code, **extra):
         links.setdefault('tools', ['--help', '--json'])
         if command in ('new', 'workspace', 'check', 'api'):
             links.setdefault('catalog', ['api'])
+            if command != 'api' or payload.get('mode') == 'catalog':
+                links.setdefault('config', ['api', 'nova.json'])
         if command in ('run', 'record', 'trial', 'sim', 'review', 'bench'):
             links.setdefault('replay', ['run', 'input', '-h', '--json'])
         if command == 'ctl' and payload.get('method'):

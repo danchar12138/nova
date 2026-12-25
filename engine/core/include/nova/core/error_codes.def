@@ -8,7 +8,7 @@ NOVA_ERROR(LEAK, 1, "Object garbage-collected without dispose()", "Call dispose(
 NOVA_ERROR(SCRIPT, 3, "Uncaught script exception", "The script is paused and the engine keeps running. Fix the TS source at the reported file and line; hot reload resumes the script automatically.")
 NOVA_ERROR(ENV, 1, "Environment or hardware requirement not met", "Run `nova doctor` to see which runtime requirement is missing. The log entry names the adapter and the missing capabilities.")
 NOVA_ERROR(APP, 1, "Invalid command line", "Run `nova run` with a project directory followed by key=value options; the error message lists the valid keys.")
-NOVA_ERROR(APP, 2, "Project not found or nova.json invalid", "Check that the project directory exists and that nova.json is valid JSON with the documented fields.")
+NOVA_ERROR(APP, 2, "Project not found or nova.json invalid", "Check that the project directory exists and that nova.json is valid JSON. Inspect window and render fields with `nova api nova.json`.")
 NOVA_ERROR(ASSERT, 1, "Assertion failed", "An engine invariant was violated. The crash report in .nova/crash/ contains the expression, location and call stack.")
 NOVA_ERROR(CRASH, 1, "Unhandled native exception", "The process hit an access violation or similar fault. The crash report in .nova/crash/ contains the exception code and call stack.")
 NOVA_ERROR(PLATFORM, 1, "SDL or operating system call failed", "The message contains the SDL or Win32 error text. Check display availability, or run with headless=1.")

@@ -20,7 +20,7 @@ export type ColorSpace = "srgb" | "linear";
  */
 export type TextureFormat = "rgba8" | "rgba16f" | "rgba32f" | "r8" | "bc7" | "bc5" | "bc4";
 
-/** A 2D image with sampling settings. Create one from raw data, or load one with `TextureLoader` / `GLTFLoader`. */
+/** A 2D texture (纹理) with sampling settings. Create one from raw data, or load one with `TextureLoader` / `GLTFLoader`. */
 export class Texture {
     private borrowed: GpuTexture | null = null;
     /** Borrow a live, sampled 2D image for scene material maps. No CPU copy, generated mips or ownership transfer.
