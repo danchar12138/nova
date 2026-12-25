@@ -1,6 +1,4 @@
-// GPU skinning and morph targets (lib/nova/anim.ts): one thread per vertex reads the bind-pose vertex (16 floats: position 3, normal 3,
-// uv0 2, tangent 4, uv1 2, packed joint indices, packed weights), adds weighted morph target deltas, blends up to 4 joint
-// matrices and writes the deformed vertex. NOVA_SKIN_COLORS uses separate joint data and preserves the two color words.
+// One thread per vertex. Bind-pose words 14 and 15 always belong to color.
 struct Params
 {
     DescriptorHandle<ByteAddressBuffer> src;              // bind pose, 64 bytes per vertex
@@ -8,9 +6,7 @@ struct Params
     DescriptorHandle<RWByteAddressBuffer> prev;           // previous frame's deformed position, 16 bytes per vertex (xyz, w unused)
     DescriptorHandle<StructuredBuffer<float4>> joints;    // 4 float4 (matrix columns) per joint
     DescriptorHandle<StructuredBuffer<float4>> morph;     // per target and vertex: float4 position delta, float4 normal delta
-#ifdef NOVA_SKIN_COLORS
-    DescriptorHandle<ByteAddressBuffer> skinInputs;        // uint2 per vertex, read only for skinned primitives
-#endif
+    DescriptorHandle<ByteAddressBuffer> skinInputs; // vertexCount+1 uint offsets, then uint joint IDs, then float weights
     uint vertexCount;
     uint skinned;                                         // 0: only morph targets
     uint morphCount;                                      // number of nonzero target weights
@@ -55,29 +51,24 @@ void main(uint3 id : SV_DispatchThreadID)
 
     if (p.skinned != 0)
     {
-#ifdef NOVA_SKIN_COLORS
-        uint2 packed = p.skinInputs.Load2(v * 8);
-        uint ji = packed.x;
-        uint wi = packed.y;
-#else
-        uint ji = asuint(q3.z);
-        uint wi = asuint(q3.w);
-#endif
-        float4x4 m = float4x4(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-        for (uint k = 0; k < 4; k++)
+        uint2 range = p.skinInputs.Load2(v * 4);
+        uint jointsStart = p.vertexCount + 1;
+        uint weightsStart = jointsStart + p.skinInputs.Load(p.vertexCount * 4);
+        float4x4 m = (float4x4)0;
+        for (uint k = range.x; k < range.y; k++)
         {
-            float w = float((wi >> (8 * k)) & 0xFF) * (1.0 / 255.0);
-            if (w > 0.0)
-                m += jointMatrix((ji >> (8 * k)) & 0xFF) * w;
+            float w = asfloat(p.skinInputs.Load((weightsStart + k) * 4));
+            if (w > 0.0) m += jointMatrix(p.skinInputs.Load((jointsStart + k) * 4)) * w;
         }
         pos = mul(m, float4(pos, 1.0)).xyz;
-        nrm = normalize(mul((float3x3)m, nrm));
-        tan = mul((float3x3)m, tan);   // may be zero (no tangents in the file): no normalize
+        float3x3 linear = (float3x3)m;
+        float3x3 cofactor = float3x3(cross(linear[1], linear[2]), cross(linear[2], linear[0]), cross(linear[0], linear[1]));
+        float orientation = dot(linear[0], cofactor[0]) < 0.0 ? -1.0 : 1.0;
+        nrm = mul(cofactor, nrm) * orientation;
+        tan = mul(linear, tan);
+        q2.w *= orientation;
     }
-    else
-    {
-        nrm = normalize(nrm);
-    }
+    nrm = any(nrm != 0.0) ? normalize(nrm) : float3(0);
 
     // Keep last frame's position for the motion vectors (the same thread owns this vertex in both buffers: no hazard).
     if (p.prevMode == 1)
@@ -87,9 +78,5 @@ void main(uint3 id : SV_DispatchThreadID)
     p.dst.Store4(v * 64 + 0, asuint(float4(pos, nrm.x)));
     p.dst.Store4(v * 64 + 16, asuint(float4(nrm.y, nrm.z, q1.z, q1.w)));
     p.dst.Store4(v * 64 + 32, asuint(float4(tan, q2.w)));
-#ifdef NOVA_SKIN_COLORS
     p.dst.Store4(v * 64 + 48, asuint(q3));
-#else
-    p.dst.Store4(v * 64 + 48, asuint(float4(q3.x, q3.y, 0, 0)));
-#endif
 }

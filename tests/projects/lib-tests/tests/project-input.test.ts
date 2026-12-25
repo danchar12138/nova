@@ -15,15 +15,23 @@ it("project input > skin weights, winding and LOD use only supplied polylines", 
             expect(mesh.visible).toBe(true);
             expect(hair.meshes.filter(m => m.visible).length).toBe(1);
             const {bakedVertices: v, bakedIndices: indices} = mesh.deformedGeometry.source;
-            const bytes = new Uint8Array(v.buffer);
-            for (let i = 0; i < v.length; i += 16) {
-                const w = 4 * (i + 15);
-                expect(bytes.slice(w, w + 4).reduce((a,b) => a+b, 0)).toBe(255);
-            }
+            const { offsets, weights } = mesh.deformedGeometry.source.bakedSkin!;
+            for (let i = 0; i < v.length/16; i++)
+                expect(weights.subarray(offsets[i], offsets[i+1]).reduce((a,b) => a+b, 0)).toBeCloseTo(1,6);
             const point = (i: number) => new Vector3().fromArray(v, 16 * indices[i]!);
             const cross = point(1).sub(point(0)).cross(point(2).sub(point(0)));
             expect(cross.dot(new Vector3().fromArray(v, 3))).toBeGreaterThan(0);
         }
+    } finally { hair.dispose(); }
+});
+
+it("project input > guide indices above 255 reach the shared deformation stream", () => {
+    const strands = Array.from({length: 90}, (_, i): V3[] => [[i,0,0],[i,1,0],[i,2,0]]);
+    const hair = new Hair({strands, guideCount: 90, radius: 0.01, material: new MeshBasicMaterial()});
+    try {
+        const data = hair.meshes[0]!.deformedGeometry.source.bakedSkin!;
+        expect(data.requiredJoints).toBe(271);
+        expect(data.joints[data.joints.length-1]).toBe(270);
     } finally { hair.dispose(); }
 });
 

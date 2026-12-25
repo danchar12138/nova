@@ -1,19 +1,21 @@
 // glTF 2.0 importer and baker. See include/nova/asset/cook.h for the output format.
 
-#include <array>
-#include <functional>
+#include <meshoptimizer.h>
+
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <format>
 #include <fstream>
-#include <map>
-#include <optional>
+#include <functional>
 #include <limits>
-#include <meshoptimizer.h>
+#include <map>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string_view>
 
 #include "nova/asset/cook.h"
@@ -30,7 +32,7 @@ using json = nlohmann::json;
 
 fs::path pathFromUtf8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
 
-constexpr uint32_t kVertexFloats = 16;  // position 3, normal 3, uv0 2, tangent 4, uv1 2, packed color or skin 2
+constexpr uint32_t kVertexFloats = 16;  // position 3, normal 3, uv0 2, tangent 4, uv1 2, packed color 2
 
 // ---- file helpers ---------------------------------------------------------------------------------------------------
 
@@ -149,7 +151,10 @@ struct BufferViewData {
 };
 
 BufferViewData bufferView(Document& doc, int index) {
-    const json& v = doc.root["bufferViews"][static_cast<size_t>(index)];
+    if (index < 0 || !doc.root.contains("bufferViews") ||
+        static_cast<size_t>(index) >= doc.root.at("bufferViews").size())
+        return {};
+    const json& v = doc.root.at("bufferViews").at(static_cast<size_t>(index));
     const size_t buffer = v["buffer"].get<size_t>();
     const size_t offset = v.value("byteOffset", size_t(0));
     BufferViewData out;
@@ -175,60 +180,132 @@ size_t typeCount(const std::string& t) {
     if (t == "VEC4") return 4;
     if (t == "MAT2") return 4;
     if (t == "MAT3") return 9;
-    return 16;
+    if (t == "MAT4")
+        return 16;
+    return 0;
 }
 
-/// Reads an accessor as floats (components per element = typeCount); integer data is converted, normalized ones are scaled to 0..1 / -1..1.
+bool unsignedIndex(int type) {
+    return type == 5121 || type == 5123 || type == 5125;
+}
+
+uint32_t indexValue(const uint8_t* p, int type) {
+    uint32_t value = 0;
+    std::memcpy(&value, p, componentSize(type));
+    return value;
+}
+
+// Read the interleaved base once, then overwrite complete elements in strictly increasing index order.
+// Values use the same conversion for both paths. An absent base starts at zero.
+template <class Write>
+void readElements(Document& doc, int index, const json& a, size_t count, size_t bytes, Write write) {
+    auto fail = [&](const char* detail) { return std::runtime_error(std::format("accessor {}: {}", index, detail)); };
+    auto rows = [&](const json& part, size_t n, size_t width, bool packed) {
+        const auto view = part.value("bufferView", size_t(-1));
+        if (view > INT32_MAX)
+            throw fail("invalid bufferView");
+        auto v = bufferView(doc, static_cast<int>(view));
+        const auto offset = part.value("byteOffset", size_t{});
+        if (packed && v.stride)
+            throw fail("sparse bufferView must be tightly packed");
+        if (!v.stride)
+            v.stride = width;
+        if (!v.data || v.stride < width || offset > v.size || width > v.size - offset ||
+            n - 1 > (v.size - offset - width) / v.stride)
+            throw fail("invalid bufferView, byteOffset, byteStride or element range");
+        v.data += offset;
+        return v;
+    };
+    if (a.contains("bufferView")) {
+        const auto base = rows(a, count, bytes, false);
+        for (size_t i = 0; i < count; ++i) write(i, base.data + i * base.stride);
+    }
+    if (!a.contains("sparse"))
+        return;
+    const auto& sparse = a.at("sparse");
+    const auto n = sparse.value("count", size_t{});
+    if (!n || n > count || !sparse.contains("indices") || !sparse.contains("values"))
+        throw fail("invalid sparse count, indices or values");
+    const auto& indices = sparse.at("indices");
+    const int type = indices.value("componentType", 0);
+    if (!unsignedIndex(type))
+        throw fail("sparse indices must be unsigned bytes, shorts or ints");
+    const auto ids = rows(indices, n, componentSize(type), true);
+    const auto values = rows(sparse.at("values"), n, bytes, true);
+    uint32_t prev = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const auto id = indexValue(ids.data + i * ids.stride, type);
+        if (id >= count || (i && id <= prev))
+            throw fail("sparse indices must be strictly increasing and within the accessor");
+        write(id, values.data + i * values.stride);
+        prev = id;
+    }
+}
+
 bool readAccessorFloats(Document& doc, int index, std::vector<float>& out, size_t& components) {
-    const json& a = doc.root["accessors"][static_cast<size_t>(index)];
-    const size_t count = a["count"].get<size_t>();
-    components = typeCount(a["type"].get<std::string>());
-    const int ctype = a["componentType"].get<int>();
+    const auto& a = doc.root.at("accessors").at(static_cast<size_t>(index));
+    const auto count = a.at("count").get<size_t>();
+    components = typeCount(a.at("type").get<std::string>());
+    const int ctype = a.at("componentType").get<int>();
+    if (!components || !count || count > UINT32_MAX / components || ctype < 5120 || ctype > 5126 || ctype == 5124)
+        return false;
+    const auto csize = componentSize(ctype);
     const bool normalized = a.value("normalized", false);
     out.assign(count * components, 0.0f);
-    if (a.contains("bufferView")) {
-        const BufferViewData v = bufferView(doc, a["bufferView"].get<int>());
-        const size_t csize = componentSize(ctype);
-        const size_t stride = v.stride ? v.stride : csize * components;
-        const size_t offset = a.value("byteOffset", size_t(0));
-        if (!v.data || offset + (count ? (count - 1) * stride + csize * components : 0) > v.size) return false;
-        for (size_t i = 0; i < count; ++i) {
-            const uint8_t* p = v.data + offset + i * stride;
-            for (size_t c = 0; c < components; ++c) {
-                const uint8_t* q = p + c * csize;
-                float f = 0;
-                switch (ctype) {
-                    case 5120: { int8_t x; std::memcpy(&x, q, 1); f = normalized ? std::max(x / 127.0f, -1.0f) : static_cast<float>(x); break; }
-                    case 5121: { uint8_t x = *q; f = normalized ? x / 255.0f : static_cast<float>(x); break; }
-                    case 5122: { int16_t x; std::memcpy(&x, q, 2); f = normalized ? std::max(x / 32767.0f, -1.0f) : static_cast<float>(x); break; }
-                    case 5123: { uint16_t x; std::memcpy(&x, q, 2); f = normalized ? x / 65535.0f : static_cast<float>(x); break; }
-                    case 5125: { uint32_t x; std::memcpy(&x, q, 4); f = static_cast<float>(x); break; }
-                    default: std::memcpy(&f, q, 4); break;
+    readElements(doc, index, a, count, csize * components, [&](size_t i, const uint8_t* p) {
+        for (size_t c = 0; c < components; ++c) {
+            const uint8_t* q = p + c * csize;
+            float f = 0;
+            switch (ctype) {
+                case 5120: {
+                    int8_t x;
+                    std::memcpy(&x, q, 1);
+                    f = normalized ? std::max(x / 127.0f, -1.0f) : static_cast<float>(x);
+                    break;
                 }
-                out[i * components + c] = f;
+                case 5121: {
+                    uint8_t x = *q;
+                    f = normalized ? x / 255.0f : static_cast<float>(x);
+                    break;
+                }
+                case 5122: {
+                    int16_t x;
+                    std::memcpy(&x, q, 2);
+                    f = normalized ? std::max(x / 32767.0f, -1.0f) : static_cast<float>(x);
+                    break;
+                }
+                case 5123: {
+                    uint16_t x;
+                    std::memcpy(&x, q, 2);
+                    f = normalized ? x / 65535.0f : static_cast<float>(x);
+                    break;
+                }
+                case 5125: {
+                    uint32_t x;
+                    std::memcpy(&x, q, 4);
+                    f = static_cast<float>(x);
+                    break;
+                }
+                default:
+                    std::memcpy(&f, q, 4);
+                    break;
             }
+            out[i * components + c] = f;
         }
-    }
-    if (a.contains("sparse")) doc.warn("sparse-accessor", "accessor " + std::to_string(index), "sparse accessors are not supported; the base data is used");
+    });
     return true;
 }
 
 bool readIndices(Document& doc, int index, std::vector<uint32_t>& out) {
-    const json& a = doc.root["accessors"][static_cast<size_t>(index)];
-    const size_t count = a["count"].get<size_t>();
-    const int ctype = a["componentType"].get<int>();
-    const BufferViewData v = bufferView(doc, a["bufferView"].get<int>());
-    const size_t csize = componentSize(ctype);
-    const size_t stride = v.stride ? v.stride : csize;
-    const size_t offset = a.value("byteOffset", size_t(0));
-    if (!v.data || offset + (count ? (count - 1) * stride + csize : 0) > v.size) return false;
-    out.resize(count);
-    for (size_t i = 0; i < count; ++i) {
-        const uint8_t* p = v.data + offset + i * stride;
-        if (ctype == 5121) out[i] = *p;
-        else if (ctype == 5123) { uint16_t x; std::memcpy(&x, p, 2); out[i] = x; }
-        else { uint32_t x; std::memcpy(&x, p, 4); out[i] = x; }
-    }
+    const auto& a = doc.root.at("accessors").at(static_cast<size_t>(index));
+    const auto count = a.at("count").get<size_t>();
+    const int type = a.at("componentType").get<int>();
+    if (!count || count > UINT32_MAX || !unsignedIndex(type) || a.value("type", std::string{}) != "SCALAR" ||
+        a.value("normalized", false))
+        throw std::runtime_error(std::format("accessor {}: expected unsigned scalar triangle indices", index));
+    out.assign(count, 0);
+    readElements(doc, index, a, count, componentSize(type),
+                 [&](size_t i, const uint8_t* p) { out[i] = indexValue(p, type); });
     return true;
 }
 
@@ -630,7 +707,8 @@ struct Primitive {
     int material = -1;
     bool skinned = false;
     bool colored = false;
-    uint64_t colorOffset = 0;
+    uint64_t skinOffset = 0;
+    uint32_t influenceCount = 0, requiredJoints = 0;
     uint32_t morphCount = 0;
     uint64_t morphOffset = 0;
     float bmin[3] = {1e30f, 1e30f, 1e30f}, bmax[3] = {-1e30f, -1e30f, -1e30f};
@@ -673,9 +751,9 @@ bool bakePrimitive(Document& doc, Blob& blob, const json& prim, float scale, Pri
         indices = std::move(tris);
     }
     indices.resize(indices.size() - indices.size() % 3);
-    for (uint32_t& i : indices) {
-        if (i >= n) i = 0;
-    }
+    for (const auto i : indices)
+        if (i >= n)
+            throw std::runtime_error(std::format("{}: triangle index {} exceeds {} vertices", where, i, n));
 
     for (size_t i = 0; i < n; ++i) pos[i * 3] *= scale, pos[i * 3 + 1] *= scale, pos[i * 3 + 2] *= scale;
 
@@ -720,7 +798,14 @@ bool bakePrimitive(Document& doc, Blob& blob, const json& prim, float scale, Pri
             const float d = nx * tx + ny * ty + nz * tz;
             tx -= nx * d; ty -= ny * d; tz -= nz * d;
             float l = std::sqrt(tx * tx + ty * ty + tz * tz);
-            if (l < 1e-12f) { tx = 1; ty = 0; tz = 0; tx -= nx * nx; ty -= nx * ny; tz -= nx * nz; l = std::sqrt(tx * tx + ty * ty + tz * tz); }
+            if (l < 1e-12f) {
+                const bool useX = std::abs(nx) < 0.9f;
+                const float projection = useX ? nx : ny;
+                tx = (useX ? 1.0f : 0.0f) - projection * nx;
+                ty = (useX ? 0.0f : 1.0f) - projection * ny;
+                tz = -projection * nz;
+                l = std::sqrt(tx * tx + ty * ty + tz * tz);
+            }
             if (l > 0) { tx /= l; ty /= l; tz /= l; }
             const float cx = ny * tz - nz * ty, cy = nz * tx - nx * tz, cz = nx * ty - ny * tx;
             const float w = (cx * b3[i * 3] + cy * b3[i * 3 + 1] + cz * b3[i * 3 + 2]) < 0.0f ? -1.0f : 1.0f;
@@ -742,39 +827,63 @@ bool bakePrimitive(Document& doc, Blob& blob, const json& prim, float scale, Pri
             out.bmax[c] = std::max(out.bmax[c], v[c]);
         }
     }
-    // Skinning: four joint indices (u8 each) in float slot 14 and four weights (unorm8, summing to 255) in slot 15, as raw bits.
-    if (attrs.contains("JOINTS_0") && attrs.contains("WEIGHTS_0")) {
+    // Collect all influence sets before vertex fetch reordering. Pairs are compacted in final vertex order below.
+    struct InfluenceSet {
         std::vector<float> joints, weights;
-        size_t cj = 0, cw = 0;
-        if (readAccessorFloats(doc, attrs["JOINTS_0"].get<int>(), joints, cj) && readAccessorFloats(doc, attrs["WEIGHTS_0"].get<int>(), weights, cw) && cj == 4 && cw == 4 && joints.size() == n * 4 && weights.size() == n * 4) {
-            bool tooMany = false;
-            for (size_t i = 0; i < n; ++i) {
-                uint32_t packedJoints = 0, packedWeights = 0;
-                float sum = weights[i * 4] + weights[i * 4 + 1] + weights[i * 4 + 2] + weights[i * 4 + 3];
-                if (sum <= 0.0f) { weights[i * 4] = 1.0f; sum = 1.0f; }
-                int q[4];
-                int total = 0, biggest = 0;
-                for (int k = 0; k < 4; ++k) {
-                    q[k] = static_cast<int>(std::lround(weights[i * 4 + k] / sum * 255.0f));
-                    total += q[k];
-                    if (q[k] > q[biggest]) biggest = k;
-                    if (joints[i * 4 + k] > 255.0f) tooMany = true;
-                }
-                q[biggest] += 255 - total;   // exact sum so that the shader needs no renormalisation
-                for (int k = 0; k < 4; ++k) {
-                    packedJoints |= (static_cast<uint32_t>(std::min(joints[i * 4 + k], 255.0f)) & 0xFFu) << (8 * k);
-                    packedWeights |= (static_cast<uint32_t>(std::max(q[k], 0)) & 0xFFu) << (8 * k);
-                }
-                std::memcpy(&verts[i * kVertexFloats + 14], &packedJoints, 4);
-                std::memcpy(&verts[i * kVertexFloats + 15], &packedWeights, 4);
+    };
+    std::vector<InfluenceSet> sets;
+    std::vector<uint32_t> sourceVertices;
+    size_t attributes = 0;
+    for (const auto& [name, value] : attrs.items()) {
+        if (name.starts_with("JOINTS_") || name.starts_with("WEIGHTS_"))
+            ++attributes;
+    }
+    if (attributes) {
+        out.skinned = true;
+        sets.reserve((attributes + 1) / 2);
+        auto readSet = [&](const std::string& name, bool joints) {
+            const auto invalid = [&] {
+                return std::runtime_error(
+                    std::format("{}: expected paired consecutive JOINTS_n/WEIGHTS_n, {} must be a VEC4 matching "
+                                "POSITION (unsigned joints, float or normalized unsigned weights)",
+                                where, name));
+            };
+            if (!attrs.contains(name) || !attrs[name].is_number_unsigned())
+                throw invalid();
+            const auto index = attrs[name].get<size_t>();
+            const auto& accessors = doc.root.at("accessors");
+            if (index >= accessors.size() || index > INT32_MAX)
+                throw invalid();
+            const auto& a = accessors.at(index);
+            const auto type = a.value("componentType", 0);
+            const bool integer = type == 5121 || type == 5123;
+            const bool norm = a.value("normalized", false);
+            if (a.value("type", std::string{}) != "VEC4" || a.value("count", size_t{}) != n ||
+                (joints ? !integer || norm : !(integer && norm) && !(type == 5126 && !norm)))
+                throw invalid();
+            size_t channels = 0;
+            std::vector<float> values;
+            try {
+                if (!readAccessorFloats(doc, static_cast<int>(index), values, channels))
+                    throw invalid();
+            } catch (const std::exception& e) {
+                throw std::runtime_error(where + " " + name + ": " + e.what());
             }
-            if (tooMany) doc.warn("joints", where, "a skin with more than 256 joints is not supported by GPU skinning; joint indices are clamped");
-            out.skinned = true;
+            return values;
+        };
+        for (size_t set = 0; set * 2 < attributes; ++set) {
+            auto& data = sets.emplace_back();
+            data.joints = readSet("JOINTS_" + std::to_string(set), true);
+            data.weights = readSet("WEIGHTS_" + std::to_string(set), false);
+            for (size_t i = 0; i < data.weights.size(); ++i) {
+                const float weight = data.weights[i];
+                if (!std::isfinite(weight) || weight < 0 || weight > 1)
+                    throw std::runtime_error(std::format("{}: WEIGHTS_{} vertex {} outside [0,1]", where, set, i / 4));
+                if (weight > 0)
+                    out.requiredJoints = std::max(out.requiredJoints, static_cast<uint32_t>(data.joints[i]) + 1);
+            }
         }
     }
-    // Keep the bind pose layout for older readers. Only a primitive using both skinning and color
-    // needs a second pair of words. The meshoptimizer remap below applies to both streams.
-    std::vector<uint32_t> skinColors;
     if (attrs.contains("COLOR_0")) {
         const auto& id = attrs["COLOR_0"];
         const auto& accessors = doc.root["accessors"];
@@ -787,8 +896,9 @@ bool bakePrimitive(Document& doc, Blob& blob, const json& prim, float scale, Pri
             const auto type = a.value("type", std::string{});
             const auto& component = a["componentType"];
             const bool normalized = a.value("normalized", false);
-            if ((type != "VEC3" && type != "VEC4") || a.value("count", size_t{}) != n || a.contains("sparse") ||
-                !((component == 5126 && !normalized) || ((component == 5121 || component == 5123) && normalized))) return false;
+            if ((type != "VEC3" && type != "VEC4") || a.value("count", size_t{}) != n ||
+                !((component == 5126 && !normalized) || ((component == 5121 || component == 5123) && normalized)))
+                return false;
             return readAccessorFloats(doc, id.get<int>(), colors, channels) &&
                    std::all_of(colors.begin(), colors.end(), [](float x) { return std::isfinite(x) && x >= 0 && x <= 1; });
         };
@@ -796,16 +906,16 @@ bool bakePrimitive(Document& doc, Blob& blob, const json& prim, float scale, Pri
         size_t channels = 0;
         if (readColors(colors, channels)) {
             out.colored = true;
-            if (out.skinned) skinColors.resize(n * 2);
             for (size_t i = 0; i < n; ++i) {
                 const float* c = colors.data() + i * channels;
                 uint16_t packed[4] = {toHalf(c[0]), toHalf(c[1]), toHalf(c[2]), toHalf(channels == 4 ? c[3] : 1.0f)};
                 if (!(packed[0] | packed[1] | packed[2] | packed[3])) packed[3] = 0x8000;  // -0, not the absent sentinel
-                if (out.skinned) std::memcpy(skinColors.data() + i * 2, packed, sizeof(packed));
-                else std::memcpy(verts.data() + i * kVertexFloats + 14, packed, sizeof(packed));
+                std::memcpy(verts.data() + i * kVertexFloats + 14, packed, sizeof(packed));
             }
         } else {
-            doc.warn("vertex-color", where, "invalid or unsupported COLOR_0; expected dense linear VEC3 or VEC4 in [0,1] (float or normalized unsigned byte/short)");
+            doc.warn("vertex-color", where,
+                     "invalid or unsupported COLOR_0; expected linear VEC3 or VEC4 in [0,1] (float or normalized "
+                     "unsigned byte/short)");
         }
     }
     // Morph targets: per target and vertex a float4 position delta and a float4 normal delta (xyz, 0), scaled like the positions.
@@ -829,11 +939,12 @@ bool bakePrimitive(Document& doc, Blob& blob, const json& prim, float scale, Pri
     }
     out.material = prim.value("material", -1);
 
-    // Index and vertex order optimisation (meshoptimizer): triangles are reordered for the vertex cache and for overdraw, vertices for fetch
-    // locality. Every triangle keeps its vertices, so the picture is the same; vertices only move, so the per-vertex streams that are not
-    // in `verts` (the morph deltas) are remapped with the same table (joints and weights live in `verts` and travel with their vertex).
-    // Alpha-blended materials are drawn in index order without sorting, so their triangle order is part of the result and they are left alone.
-    // The overdraw pass uses bind-pose positions, so it is skipped for skinned and morphed meshes (their cache order is still fine).
+    // Index and vertex order optimisation (meshoptimizer): triangles are reordered for the vertex cache and for
+    // overdraw, vertices for fetch locality. Every triangle keeps its vertices, so the picture is the same; vertices
+    // only move, so the per-vertex streams that are not in `verts` (morph deltas and joint influences) use the same
+    // remap. Alpha-blended materials are drawn in index order without sorting, so their triangle order is part of the
+    // result and they are left alone. The overdraw pass uses bind-pose positions, so it is skipped for skinned and
+    // morphed meshes (their cache order is still fine).
     size_t vertexCount = n;
     const bool blended = out.material >= 0 && static_cast<size_t>(out.material) < doc.root.value("materials", json::array()).size() &&
                          doc.root["materials"][static_cast<size_t>(out.material)].value("alphaMode", std::string("OPAQUE")) == "BLEND";
@@ -848,10 +959,11 @@ bool bakePrimitive(Document& doc, Blob& blob, const json& prim, float scale, Pri
         std::vector<float> newVerts(vertexCount * kVertexFloats);
         meshopt_remapVertexBuffer(newVerts.data(), verts.data(), n, kVertexFloats * sizeof(float), remap.data());
         verts = std::move(newVerts);
-        if (!skinColors.empty()) {
-            std::vector<uint32_t> reordered(vertexCount * 2);
-            meshopt_remapVertexBuffer(reordered.data(), skinColors.data(), n, 2 * sizeof(uint32_t), remap.data());
-            skinColors = std::move(reordered);
+        if (out.skinned) {
+            sourceVertices.resize(vertexCount);
+            for (size_t i = 0; i < n; ++i)
+                if (remap[i] < vertexCount)
+                    sourceVertices[remap[i]] = static_cast<uint32_t>(i);
         }
         if (out.morphCount > 0) {
             std::vector<float> newDeltas(static_cast<size_t>(out.morphCount) * vertexCount * 8);
@@ -861,7 +973,37 @@ bool bakePrimitive(Document& doc, Blob& blob, const json& prim, float scale, Pri
             deltas = std::move(newDeltas);
         }
     }
-    if (!skinColors.empty()) out.colorOffset = blob.append(skinColors.data(), skinColors.size() * sizeof(uint32_t));
+    if (out.skinned) {
+        // One directly uploadable buffer: vertex offsets, joint indices and normalized float32 weights.
+        std::vector<uint32_t> offsets{0}, joints;
+        std::vector<float> weights;
+        offsets.reserve(vertexCount + 1);
+        for (size_t i = 0; i < vertexCount; ++i) {
+            const size_t vertex = sourceVertices.empty() ? i : sourceVertices[i];
+            double sum = 0;
+            for (const auto& set : sets) {
+                for (size_t k = 4 * vertex; k < 4 * vertex + 4; ++k) {
+                    if (set.weights[k] == 0)
+                        continue;
+                    joints.push_back(static_cast<uint32_t>(set.joints[k]));
+                    weights.push_back(set.weights[k]);
+                    sum += set.weights[k];
+                }
+            }
+            if (sum == 0)
+                throw std::runtime_error(std::format("{}: vertex {} has zero total skin weight", where, vertex));
+            for (size_t k = offsets.back(); k < weights.size(); ++k) weights[k] = static_cast<float>(weights[k] / sum);
+            if (vertexCount + 1 + 2 * joints.size() > UINT32_MAX / 4)
+                throw std::runtime_error(where + ": skin exceeds 32-bit GPU byte addressing");
+            offsets.push_back(static_cast<uint32_t>(joints.size()));
+        }
+        out.influenceCount = offsets.back();
+        out.skinOffset = blob.append(offsets.data(), offsets.size() * sizeof(uint32_t));
+        if (!joints.empty()) {
+            blob.append(joints.data(), joints.size() * sizeof(uint32_t), 4);
+            blob.append(weights.data(), weights.size() * sizeof(float), 4);
+        }
+    }
     if (out.morphCount > 0) out.morphOffset = blob.append(deltas.data(), deltas.size() * sizeof(float));
     out.vertexCount = static_cast<uint32_t>(vertexCount);
     out.indexCount = static_cast<uint32_t>(indices.size());
@@ -891,7 +1033,7 @@ std::string hashSourceFiles(const fs::path& source, const CookOptions& options) 
     if (readFileBytes(source, bytes)) mix(bytes.data(), bytes.size());
     mix(reinterpret_cast<const uint8_t*>(&options.scale), sizeof(float));
     // Bump for incompatible cook layouts, including per-texture material layer bindings.
-    const uint32_t formatVersion = 13;
+    const uint32_t formatVersion = 15;
     mix(reinterpret_cast<const uint8_t*>(&formatVersion), sizeof(formatVersion));
     const uint32_t textureKey = kTextureCookVersion * 2 + (options.compressTextures ? 1u : 0u);
     mix(reinterpret_cast<const uint8_t*>(&textureKey), sizeof(textureKey));
@@ -977,7 +1119,11 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
                                  {"min", {p.bmin[0], p.bmin[1], p.bmin[2]}}, {"max", {p.bmax[0], p.bmax[1], p.bmax[2]}}});
                 if (p.colored) {
                     prims.back()["vertexColors"] = true;
-                    if (p.skinned) prims.back()["colorOffset"] = p.colorOffset;
+                }
+                if (p.skinned) {
+                    prims.back()["skinOffset"] = p.skinOffset;
+                    prims.back()["influenceCount"] = p.influenceCount;
+                    prims.back()["requiredJoints"] = p.requiredJoints;
                 }
                 report.vertices += p.vertexCount;
                 report.triangles += p.indexCount / 3;
@@ -1012,7 +1158,18 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
             }
             if (n.contains("rotation")) out["rotation"] = n["rotation"];
             if (n.contains("scale")) out["scale"] = n["scale"];
-            if (n.contains("skin")) out["skin"] = n["skin"];
+            if (n.contains("skin")) {
+                const auto& skin = doc.root.at("skins").at(n.at("skin").get<size_t>());
+                const auto jointCount = skin.at("joints").size();
+                for (const auto& p : meshes.at(n.at("mesh").get<size_t>()).at("primitives")) {
+                    const auto required = p.value("requiredJoints", 0u);
+                    if (!required || required > jointCount)
+                        throw std::runtime_error(
+                            std::format("node {}: skin has {} joints, mesh needs JOINTS_0/WEIGHTS_0 and {} joints", i,
+                                        jointCount, required));
+                }
+                out["skin"] = n["skin"];
+            }
             if (n.contains("extensions") && n["extensions"].contains("KHR_lights_punctual")) out["light"] = n["extensions"]["KHR_lights_punctual"].value("light", -1);
             nodes.push_back(out);
         }
@@ -1032,12 +1189,17 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
             if (sk.contains("inverseBindMatrices")) {
                 std::vector<float> m;
                 size_t comps = 0;
-                if (readAccessorFloats(doc, sk["inverseBindMatrices"].get<int>(), m, comps) && comps == 16 && m.size() >= joints.size() * 16) {
-                    for (size_t j = 0; j < joints.size(); ++j) {
-                        for (int k = 0; k < 16; ++k) ibm[j * 16 + k] = m[j * 16 + k];
-                        for (int k = 12; k < 15; ++k) ibm[j * 16 + k] *= options.scale;
-                    }
-                }
+                const auto index = sk.at("inverseBindMatrices").get<size_t>();
+                const auto& a = doc.root.at("accessors").at(index);
+                if (index > INT32_MAX || a.value("normalized", false) || a.value("componentType", 0) != 5126 ||
+                    a.value("type", std::string{}) != "MAT4" || (!a.contains("bufferView") && !a.contains("sparse")) ||
+                    !readAccessorFloats(doc, static_cast<int>(index), m, comps) || m.size() < ibm.size() ||
+                    !std::all_of(m.begin(), m.end(), [](float x) { return std::isfinite(x); }))
+                    throw std::runtime_error(
+                        std::format("skin {}: inverseBindMatrices needs a finite float MAT4 per joint", skins.size()));
+                std::copy_n(m.begin(), ibm.size(), ibm.begin());
+                for (size_t j = 0; j < joints.size(); ++j)
+                    for (size_t k = 12; k < 15; ++k) ibm[j * 16 + k] *= options.scale;
             }
             const uint64_t off = blob.append(ibm.data(), ibm.size() * sizeof(float));
             skins.push_back({{"name", sk.value("name", std::string())}, {"joints", joints}, {"inverseBindOffset", off}, {"skeleton", sk.value("skeleton", -1)}});
@@ -1185,12 +1347,26 @@ Result<CookReport> cookGltf(const fs::path& source, const fs::path& output, cons
 
         json findings = json::array();
         for (const CookFinding& f : report.findings) findings.push_back({{"severity", f.severity}, {"code", f.code}, {"where", f.where}, {"message", f.message}});
-        json header = {{"version", 1}, {"source", source.filename().string()}, {"generator", "nova cook"}, {"scale", options.scale},
-                       {"meshes", meshes}, {"materials", materials}, {"textures", textures}, {"nodes", nodes}, {"scenes", scenes},
-                       {"skins", skins}, {"animations", animations},
-                       {"scene", doc.root.value("scene", 0)}, {"lights", lights},
-                       {"report", {{"blobBytes", report.bytes}, {"vertices", report.vertices}, {"triangles", report.triangles}, {"findings", findings},
-                                   {"min", {boundsMin[0], boundsMin[1], boundsMin[2]}}, {"max", {boundsMax[0], boundsMax[1], boundsMax[2]}}}}};
+        json header = {{"version", 2},
+                       {"source", source.filename().string()},
+                       {"generator", "nova cook"},
+                       {"scale", options.scale},
+                       {"meshes", meshes},
+                       {"materials", materials},
+                       {"textures", textures},
+                       {"nodes", nodes},
+                       {"scenes", scenes},
+                       {"skins", skins},
+                       {"animations", animations},
+                       {"scene", doc.root.value("scene", 0)},
+                       {"lights", lights},
+                       {"report",
+                        {{"blobBytes", report.bytes},
+                         {"vertices", report.vertices},
+                         {"triangles", report.triangles},
+                         {"findings", findings},
+                         {"min", {boundsMin[0], boundsMin[1], boundsMin[2]}},
+                         {"max", {boundsMax[0], boundsMax[1], boundsMax[2]}}}}};
         const auto dependencies = externalUris(doc.root);
         if (!dependencies.empty()) header["externalUris"] = dependencies;
         std::string text = header.dump();
@@ -1239,7 +1415,8 @@ std::optional<CookReport> cachedReport(const fs::path& path) {
         std::string text(length, '\0');
         if (!in.read(text.data(), length)) return {};
         const json header = json::parse(text);
-        if (header.at("version") != 1) return {};
+        if (header.at("version") != 2)
+            return {};
         const auto& data = header.at("report");
         CookReport r;
         r.bytes = static_cast<uint64_t>(size - offset);

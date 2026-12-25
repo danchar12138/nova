@@ -121,7 +121,8 @@ export function unpackVertexAttributes(v: Float32Array, colored: boolean): Recor
     attributes.position = new BufferAttribute(pos, 3);
     attributes.normal = new BufferAttribute(nrm, 3);
     attributes.uv = new BufferAttribute(uv, 2);
-    attributes.tangent = new BufferAttribute(tan, 4);
+    // Unauthored tangent slots in the baked layout are all zero. Keep mixed or malformed data observable.
+    if (tan.some(value => value !== 0)) attributes.tangent = new BufferAttribute(tan, 4);
     attributes.uv1 = new BufferAttribute(uv1, 2);
     if (colored) {
         const words = new Uint16Array(v.buffer, v.byteOffset, v.length * 2), colors = new Float32Array(n * 4);

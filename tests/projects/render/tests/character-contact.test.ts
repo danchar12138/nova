@@ -7,12 +7,11 @@ it("project deformation > GPU skin follows a two-link IK target, offsets and nor
     const animator = new Animator(rig);
     const skin = new Skin(rig, [2], new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, -2,0,0,1]));
     const offsets = [new Vector3(), new Vector3(0.1, 0, 0), new Vector3(0, 0.1, 0)];
-    const vertices = new Float32Array(48), words = new Uint32Array(vertices.buffer);
+    const vertices = new Float32Array(48);
     offsets.forEach((p, i) => {
         vertices.set([2 + p.x, p.y, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1], 16 * i);
-        words[16 * i + 15] = 255;
     });
-    const geo = new DeformedGeometry(new BakedGeometry(vertices, new Uint32Array([0, 1, 2]), [2, 0, 0], [2.1, 0.1, 0]), null, 3);
+    const geo = new DeformedGeometry(new BakedGeometry(vertices, new Uint32Array([0, 1, 2]), [2, 0, 0], [2.1, 0.1, 0]).setSkin([0,1,2,3], [0,0,0], [1,1,1]), null, 3);
     const scene = new Scene(), camera = new PerspectiveCamera(60, 1), r = new Renderer({width:32, height:32, present:false, upscaler:"off"});
     try {
         r.mode = "raster"; r.antialiasing = "none";

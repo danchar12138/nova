@@ -12,6 +12,7 @@
 // The pose is computed natively (engine/anim); the skin matrices go to a compute shader (nova/skin.slang) that writes the deformed
 // vertices into a per-mesh buffer, so skinned meshes cull, shadow and shade like any other mesh.
 
+import type { BakedGeometry } from "./assets/gltf";
 import { native } from "nova-native";
 import { NovaError } from "./errors";
 import type { AnimLayer, ClipChannel, TwoBoneIk } from "nova-native";
@@ -119,7 +120,8 @@ export class AnimationClip {
  * A skin: which nodes are the joints of a mesh and their inverse bind matrices.
  *
  * @example
- * const skin = new Skin(skeleton, [0, 1], new Float32Array(32));   // joint nodes and one 4x4 inverse bind matrix (16 floats) per joint
+ * const identity = new Matrix4().elements;
+ * const skin = new Skin(skeleton, [0, 1], new Float32Array([...identity, ...identity]));
  * console.log(skin.jointCount);   // 2
  */
 export class Skin {
@@ -430,7 +432,6 @@ const scratchMatrix = new Matrix4();
 
 let skinPipeline: ComputePipeline | null = null;
 let touchPipeline: ComputePipeline | null = null;
-let colorSkinPipeline: ComputePipeline | null = null;
 
 /** What a SkinnedMesh needs from the baked file besides the bind-pose geometry. */
 export interface MorphData {
@@ -510,7 +511,7 @@ export class DeformedGeometry extends BufferGeometry {
     private readonly vertices: number;
     private readonly deltaBoxes: Box3[] = [];
 
-    constructor(readonly source: BufferGeometry & { bakedVertices: Float32Array; bakedIndices: Uint32Array; bakedColors?: boolean }, readonly morph: MorphData | null, private readonly inflate: number) {
+    constructor(readonly source: BakedGeometry, readonly morph: MorphData | null, private readonly inflate: number) {
         super();
         this.type = "DeformedGeometry";
         this.name = source.name;
@@ -732,7 +733,9 @@ export class SkinnedMesh extends Mesh {
      * Custom passes use one {@link GpuGeometryCache} per independent view and consecutive positive frame
      * numbers, including held frames. Zero forces a fresh pose without history. Repeated calls in one frame
      * preserve the previous pose. See {@link SkinnedMesh.morphWeights} and {@link DeformedGeometry.readPose}.
-     * Each view owns 80 GPU bytes per vertex for current and previous data.
+     * Each view owns 80 GPU bytes per vertex for current and previous data. Skin weights come from
+     * {@link BakedGeometry.setSkin} or glTF. Normals use the inverse transpose of the blended linear map.
+     * Singular blends use the remaining oriented area, or zero when that area collapses.
      * @example
      * mesh.updateSkin(cache, frame);
      * const pose = cache.getGeometry(mesh.geometry);
@@ -750,12 +753,12 @@ export class SkinnedMesh extends Mesh {
             pose.presented = frame;
             return false;
         }
-        const colored = g.source.bakedColors === true;
-        const pipeline = colored ? (colorSkinPipeline ??= createComputePipeline({ file: "nova/skin.slang", entry: "main", name: "nova colored skin", defines: ["NOVA_SKIN_COLORS"] }))
-            : (skinPipeline ??= createComputePipeline({ file: "nova/skin.slang", entry: "main", name: "nova skin" }));
+        const pipeline = skinPipeline ??= createComputePipeline({ file: "nova/skin.slang", entry: "main", name: "nova skin" });
         touchPipeline ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova touch" });
         const skinned = !!(this.skin && this.animator);
-        if (colored && skinned && !g.skinInputs) throw new NovaError("NV-ASSET-0001", "a colored skin requires separate joint indices and weights");
+        const inputs = g.source.bakedSkin;
+        if (skinned && (!inputs || !g.skinInputs || inputs.requiredJoints > this.skin!.jointCount))
+            throw new NovaError("NV-GEOMETRY-0001", `skin has ${this.skin!.jointCount} joints, expected ${inputs?.requiredJoints ?? "influences"} from BakedGeometry.setSkin`);
         const weights = this.morphWeights;
         const morphs = g.activeMorphs(weights);
         const matrices = skinned ? this.animator!.skinMatrices(this.skin!) : undefined;
@@ -775,7 +778,7 @@ export class SkinnedMesh extends Mesh {
         // The current vertex buffer still holds the last displayed pose, even after a hold.
         const prevMode = sameFrame ? 2 : consecutive ? 1 : 0;
         pipeline.dispatchThreads({
-            ...(colored ? { skinInputs: g.skinInputs ?? g.bindPose! } : {}),
+            skinInputs: g.skinInputs ?? g.bindPose!,
             src: g.bindPose!, dst: g.deformed!.uav, prev: g.prevPositions!.uav, joints, morph: g.morphBuffer ?? g.bindPose!,
             vertexCount: g.vertexCount, skinned: skinned ? 1 : 0, ...morphs, prevMode,
         }, [g.vertexCount]);

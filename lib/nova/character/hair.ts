@@ -20,13 +20,10 @@ interface Strand { points: V3[]; guides: number[]; weights: number[] }
 
 function buildGeometry(strands: Strand[], segments: number, radius: number): BakedGeometry {
     const verts: number[] = [], indices: number[] = [];
-    const packed: number[] = [];
-    const bits = (a: number[]): number => { let v = 0; for (let k = 0; k < 4; k++) v |= (a[k] ?? 0) << (8 * k); return v >>> 0; };
+    const offsets = [0], joints: number[] = [], weights: number[] = [];
     for (const s of strands) {
         const base = verts.length / 16;
         let previous: { t: V3; u: V3 } | undefined;
-        const q = s.weights.map((w) => Math.round(w * 255));
-        q[0] = q[0]! + (255 - q.reduce((a, b) => a + b, 0));
         for (let r = 0; r <= segments; r++) {
             const p = s.points[r]!;
             // Bisect unit directions: bends can make consecutive segments very different lengths.
@@ -47,7 +44,7 @@ function buildGeometry(strands: Strand[], segments: number, radius: number): Bak
                 const nrm = add(mul(u, Math.cos(phi)), mul(v, Math.sin(phi)));
                 const pos = add(p, mul(nrm, radiusHere));
                 verts.push(pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2], k / 3, r / segments, t[0], t[1], t[2], 1, radiusHere, 0, 0, 0);
-                packed.push(bits(jointIds), bits(q));
+                joints.push(...jointIds); weights.push(...s.weights); offsets.push(joints.length);
             }
         }
         for (let r = 0; r < segments; r++) {
@@ -58,15 +55,10 @@ function buildGeometry(strands: Strand[], segments: number, radius: number): Bak
             }
         }
     }
-    const f = new Float32Array(verts), words = new Uint32Array(f.buffer);
-    // Joint bytes may look like a floating-point NaN; never convert them to JS floats.
-    for (let i = 0; i < packed.length; i += 2) {
-        words[8 * i + 14] = packed[i]!;
-        words[8 * i + 15] = packed[i + 1]!;
-    }
+    const f = new Float32Array(verts);
     const min = [1e9, 1e9, 1e9], max = [-1e9, -1e9, -1e9];
     for (let i = 0; i < f.length; i += 16) for (let c = 0; c < 3; c++) { min[c] = Math.min(min[c]!, f[i + c]!); max[c] = Math.max(max[c]!, f[i + c]!); }
-    return new BakedGeometry(f, new Uint32Array(indices), min, max);
+    return new BakedGeometry(f, new Uint32Array(indices), min, max).setSkin(offsets, joints, weights);
 }
 
 /** Simulates project-supplied strands in local space. Attach root to any node. */
@@ -103,8 +95,8 @@ export class Hair {
         const { radius, material, guideCount: guides } = options;
         const count = options.strands[0]?.length ?? 0;
         if (!material || !(radius > 0 && Number.isFinite(radius)) || count < 2 || !Number.isInteger(guides) ||
-            guides < 1 || guides > options.strands.length || guides * count > 255) {
-            throw new RangeError("expected material, radius > 0, strands and 1..255 packed guide joints");
+            guides < 1 || guides > options.strands.length) {
+            throw new RangeError("expected material, radius > 0, strands and guideCount in 1..strands.length");
         }
         this.project = options.project;
         const segments = this.segments = count - 1;

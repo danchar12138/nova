@@ -3,6 +3,7 @@
 import {
     BufferUsage, ComputePipeline, createComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createSampler, createTexture, rayTracingSupported,
 } from "../gpu";
+import type { BakedGeometry } from "../assets/gltf";
 import { buildMipChainRgba8 } from "../assets/mips";
 import { NovaError } from "../errors";
 import { packFiniteHalf } from "../math/half";
@@ -96,7 +97,7 @@ export interface GpuGeometry {
     /** Previous object positions (float4 per vertex) for GPU deformation or tracked CPU edits.
      * Absent before the first position change and after topology changes. See {@link GpuGeometryCache.commitMotion}. */
     prevVertices?: GpuBuffer;
-    /** Optional shared packed joint/weight pairs for a colored bind pose (8 bytes per vertex). */
+    /** Shared offsets, joint indices and float32 weights. See {@link BakedGeometry.setSkin}. */
     skinInputs?: GpuBuffer;
 }
 
@@ -272,7 +273,7 @@ export class GpuGeometryCache {
         if (own) return own.call(g, this);
         const previous = this.geometries.get(g.id);
         if (previous && previous.gpu.version === g.version) return previous.gpu;
-        const baked = g as unknown as { isBakedGeometry?: boolean; bakedVertices: Float32Array; bakedIndices: Uint32Array; bakedSkin?: Uint32Array };
+        const baked = g as BakedGeometry;
         const layout = geometryLayoutVersion(g);
         const channels = baked.isBakedGeometry ? undefined : vertexChannels(g);
         const versions = channels?.map(a => a?.version ?? -1) ?? [];
@@ -312,7 +313,7 @@ export class GpuGeometryCache {
             entry = { vertices: vertices ? upload("vertices", vertices, accel) : previous!.gpu.vertices,
                 indices: indices ? upload("indices", indices, accel) : previous!.gpu.indices,
                 indexCount: g.indexCount, vertexCount: g.vertexCount, version: g.version };
-            if (baked.bakedSkin) entry.skinInputs = upload("skin inputs", baked.bakedSkin);
+            if (baked.bakedSkin) entry.skinInputs = upload("skin inputs", baked.bakedSkin.words);
             if (trackMotion && keepIndices) {
                 entry.prevVertices = previous!.gpu.prevVertices;
                 if (moved && !entry.prevVertices) {

@@ -172,7 +172,7 @@ it("project deformation > joint and morph bounds match the current view without 
     const animator = new Animator(rig);
     const skin = new Skin(rig,[0],new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]));
     const source = geo.source as BakedGeometry;
-    source.bakedSkin = Uint32Array.of(0,255,0,255,0,255);
+    source.setSkin([0,1,2,3], [0,0,0], [1,1,1]);
     const skinned = new SkinnedMesh(geo,mesh.material,animator,skin);
     scene.remove(mesh); scene.add(skinned); skinned.position.x = -48;
     try {
