@@ -292,3 +292,45 @@ it("exact graphics > integrated coverage preserves the first frame and reduces d
         }
     } finally { r.dispose(); }
 });
+
+it("exact graphics > fast thin foregrounds with mixed motion retain contrast through a stop and clear on disappearance", async () => {
+    const r = new Renderer({ width: 96, height: 64, present: false, upscaler: "off" });
+    r.mode = "raster"; r.gi.enabled = r.ao.enabled = r.caustics.enabled = false;
+    const scene = new Scene(), camera = new PerspectiveCamera(90, 1.5, .01, 100);
+    const coverage = SpatialResolve.rotated4();
+    try {
+        for (const dark of [false,true]) {
+            scene.background = new Color(dark ? 0xffffff : 0);
+            const strip = new Mesh(new PlaneGeometry(.55,40), new MeshBasicMaterial({color:dark ? 0 : 0xffffff}));
+            scene.add(strip);
+            for (const temporalBlend of [undefined,.6]) {
+                r.antialiasing = {coverage,temporalBlend}; r.resetTemporal();
+                const previous = new Float64Array(96);
+                let error = 0, residual = 0, energy = 0, stopped = 0;
+                for (let frame=0;frame<=32;frame++) {
+                    const offset = (Math.min(frame,24)-12)*1.27;
+                    strip.position.set(offset,0,-32); strip.visible = frame < 32;
+                    r.render(scene,camera);
+                    const rgb = await linearSceneRgb(r);
+                    for (let x=0;x<96;x++) {
+                        const red = rgb[3*(32*96+x)]!, signal = dark ? 1-red : red;
+                        if (frame===32) { expect(Math.abs(signal)).toBeLessThan(.001); continue; }
+                        const left = x-48-offset;
+                        const area = Math.max(0,Math.min(left+1,.275)-Math.max(left,-.275));
+                        const delta = signal-area;
+                        if (frame>=4 && frame<24) {
+                            error += Math.abs(delta); energy += signal; residual += Math.abs(delta-previous[x]!);
+                        }
+                        if (frame>=25) stopped += Math.abs(delta);
+                        previous[x] = delta;
+                    }
+                }
+                expect(Math.abs(energy/(20*.55)-1)).toBeLessThan(.1);
+                expect(error/20).toBeLessThan(.15);
+                expect(residual/20).toBeLessThan(.27);
+                expect(stopped/7).toBeLessThan(.15);
+            }
+            scene.remove(strip);
+        }
+    } finally { r.dispose(); }
+});

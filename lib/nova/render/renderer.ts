@@ -280,7 +280,8 @@ export class Renderer {
      * To accumulate a pixel average across frames (空间采样与时域抗锯齿组合), add temporalBlend to coverage or
      * use {samples: shifts, temporalBlend} for full shading. This is the current frame weight at rest [0,1].
      * One extra temporal pass at native size, no automatic jitter. Vary shifts yourself if needed. A single
-     * motion vector can blur moving edges or leave trails. Compare with spatial alone. Use resetTemporal() on cuts.
+     * motion vector can blur moving edges. {@link TemporalResolve} checks the reprojected neighbourhood to
+     * limit trails. Compare with spatial alone for slow motion and fine detail. Use resetTemporal() on cuts.
      * Coverage adds 4 bytes/pixel per extra projection if instance and triangle IDs fit together in 32 bits,
      * otherwise 8. Forward draws add 12 more for color and depth. The last projection retains both full IDs.
      * See graphicsSnapshot() for spatialVisibilityInstanceBits,

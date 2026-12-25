@@ -46,6 +46,28 @@ float3 sampleHistory(float2 uv)
     return max(r / (1.0 - omitted), 0.0);
 }
 
+// Integrated samples can contain multiple moving surfaces, with only one depth and motion vector.
+// Check both the point residual and the spatial disagreement. A bright sample alone can be noise.
+// At native resolution, four bilinear samples at +/-2/3 reproduce the 3x3 mean and first moments
+// exactly at aligned texel centers. Between centers these are estimates, not additional scene samples.
+float integratedRejection(float2 uv, float3 delta, float3 mean, float3 variance, float3 dx, float3 dy)
+{
+    float2 d = (2.0 / 3.0) / float2(p.renderSize);
+    Texture2D<float4> history = p.history;
+    SamplerState s = p.linearClamp;
+    float3 tl = history.SampleLevel(s, uv - d, 0).rgb;
+    float3 tr = history.SampleLevel(s, uv + float2(d.x, -d.y), 0).rgb;
+    float3 bl = history.SampleLevel(s, uv + float2(-d.x, d.y), 0).rgb;
+    float3 br = history.SampleLevel(s, uv + d, 0).rgb;
+    float3 dm = mean - toYCoCg(tl + tr + bl + br) * 0.25;
+    float3 gx = dx / 9.0 - toYCoCg(tr + br - tl - bl) * 0.25;
+    float3 gy = dy / 9.0 - toYCoCg(bl + br - tl - tr) * 0.25;
+    // Bound sensitivity in low-contrast regions by a quarter of the local mean amplitude.
+    float power = max(dot(variance, float3(1)), max(dot(mean, mean) / 16.0, 1e-14));
+    float disagreement = sqrt((dot(dm, dm) + dot(gx, gx) + dot(gy, gy)) * dot(delta, delta)) / power;
+    return smoothstep(0.6, 1.2, disagreement);
+}
+
 // Keep only one-pixel depth runs. Radius 2 already belongs to the local neighbourhood,
 // radius 9 closes the last candidate. A solid silhouette or a screen edge has no closing gap.
 float3 thinContrast(int2 base, int2 step, float foreground, float3 mean, float3 direction)
@@ -94,6 +116,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float centerDepth = p.depth.Load(int3(base, 0));
     float closest = centerDepth;
     // Neighbourhood statistics for clipping reprojected history.
+    float3 dx = 0, dy = 0;
     float3 m1 = float3(0, 0, 0), m2 = float3(0, 0, 0);
     for (int y = -1; y <= 1; y++)
     {
@@ -104,6 +127,7 @@ void main(uint3 id : SV_DispatchThreadID)
             if (depth > closest) { closest = depth; motionPixel = r; }
             float3 c = cur.Load(int3(r, 0)).rgb;
             float3 s = toYCoCg(c);
+            if (p.integrated != 0) { dx += x * s; dy += y * s; }
             m1 += s;
             m2 += s * s;
         }
@@ -160,6 +184,12 @@ void main(uint3 id : SV_DispatchThreadID)
         float speed = length(mv * float2(p.size));
         float alpha = saturate(p.blend + speed * 0.05);
         alpha = lerp(alpha, max(alpha, 0.5), 1.0 - t);   // history was far outside: trust the current frame
+        if (p.integrated != 0)
+        {
+            // Compare neighbourhoods around the same render texel even when upscaling.
+            float2 center = (float2(base) + 0.5) / float2(p.renderSize) + mv;
+            alpha = lerp(alpha, 1.0, integratedRejection(center, h - centerY, mean, variance, dx, dy));
+        }
         result = lerp(clipped, centerY, alpha);
     }
     p.output[id.xy] = float4(clamp(fromYCoCg(result), 0.0, 65504.0), 1.0);
