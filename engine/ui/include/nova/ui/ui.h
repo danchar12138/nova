@@ -35,7 +35,7 @@ struct UiBatch {
 
 // @struct
 struct UiFrame {
-    uint32_t vertexCount = 0;               // 20 bytes each: x, y, u, v (float32), colour (rgba8, premultiplied alpha)
+    uint32_t vertexCount = 0;  // 24 bytes: homogeneous x,y, u,v (float32), premultiplied rgba8, w (float32)
     uint32_t indexCount = 0;                // uint32
     std::vector<UiBatch> batches;
 };

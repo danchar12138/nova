@@ -1,7 +1,7 @@
 // A small slice of the browser environment so Three.js-style scripts run unmodified: window size and events, a `document` whose
 // DOM calls are no-ops, and `requestAnimationFrame` driven by nova's frame loop. Installed when "nova" is first imported; it only
 // fills in names that do not exist yet. Anything else a browser provides (fetch, canvas 2D, WebGL) is not available.
-import { display, onFrame, time } from "./app";
+import { display, onDisplayResize, onFrame, time } from "./app";
 
 /* eslint-disable no-var */
 declare global {
@@ -58,11 +58,18 @@ if (g.requestAnimationFrame === undefined) {
 }
 if (g.window === undefined) {
     g.window = globalThis;
-    g.innerWidth = config?.width ?? 1280;
-    g.innerHeight = config?.height ?? 720;
+    Object.defineProperties(g, {
+        innerWidth: { configurable: true, get: () => display.width },
+        innerHeight: { configurable: true, get: () => display.height },
+    });
     g.devicePixelRatio = 1;
-    g.addEventListener = noop;
-    g.removeEventListener = noop;
+    type Listener = (event: unknown) => void;
+    const resize = new Set<Listener>();
+    g.addEventListener = (type: string, listener: Listener) => { if (type === "resize") resize.add(listener); };
+    g.removeEventListener = (type: string, listener: Listener) => { if (type === "resize") resize.delete(listener); };
+    onDisplayResize(() => {
+        for (const listener of [...resize]) listener.call(g, { type: "resize", target: g });
+    });
 }
 if (g.document === undefined) {
     g.document = { body: element(), documentElement: element(), createElement: element, createElementNS: element, addEventListener: noop, removeEventListener: noop, getElementById: () => null };

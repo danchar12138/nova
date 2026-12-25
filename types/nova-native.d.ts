@@ -640,7 +640,7 @@ export interface UiBatch {
 }
 
 export interface UiFrame {
-  /** 20 bytes each: x, y, u, v (float32), colour (rgba8, premultiplied alpha) */
+  /** 24 bytes: homogeneous x,y, u,v (float32), premultiplied rgba8, w (float32) */
   vertexCount?: number;
   /** uint32 */
   indexCount?: number;
@@ -1418,7 +1418,7 @@ export interface Native {
    */
   uiRender(surface: number): UiFrame;
   /**
-   * Copies the frame's vertices (20 bytes each) into `out`; returns the number of vertices written.
+   * Copies the frame's vertices (24 bytes each, see UiFrame) into `out`; returns the number of vertices written.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   uiReadVertices(surface: number, out: ArrayBufferView | ArrayBuffer): number;

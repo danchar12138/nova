@@ -54,7 +54,7 @@ Result<void> uiUpdate(uint64_t surface, double dt);
 Result<ui::UiFrame> uiRender(uint64_t surface);
 
 // @fn
-/// Copies the frame's vertices (20 bytes each) into `out`; returns the number of vertices written.
+/// Copies the frame's vertices (24 bytes each, see UiFrame) into `out`; returns the number of vertices written.
 Result<uint32_t> uiReadVertices(uint64_t surface, std::span<uint8_t> out);
 
 // @fn

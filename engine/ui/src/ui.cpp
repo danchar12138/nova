@@ -25,8 +25,9 @@ struct Geometry {
 struct OutVertex {
     float x, y, u, v;
     uint32_t color;
+    float w;
 };
-static_assert(sizeof(OutVertex) == 20);
+static_assert(sizeof(OutVertex) == 24);
 
 struct TextureData {
     uint32_t width = 0, height = 0;
@@ -192,14 +193,13 @@ struct Ui::Impl : Rml::RenderInterface, Rml::EventListener {
         const uint32_t base = static_cast<uint32_t>(outVertices.size());
         for (const Rml::Vertex& v : g.vertices) {
             float x = v.position.x + translation.x, y = v.position.y + translation.y;
+            // Keep homogeneous coordinates through clipping and perspective-correct texture interpolation.
+            OutVertex o{x, y, v.tex_coord.x, v.tex_coord.y, 0, 1.0f};
             if (hasTransform) {
-                // Column-major 4x4; the 2D part and the translation (perspective is ignored).
-                const float tx = transform[0] * x + transform[4] * y + transform[12];
-                const float ty = transform[1] * x + transform[5] * y + transform[13];
-                x = tx; y = ty;
+                o.x = transform[0] * x + transform[4] * y + transform[12];
+                o.y = transform[1] * x + transform[5] * y + transform[13];
+                o.w = transform[3] * x + transform[7] * y + transform[15];
             }
-            OutVertex o;
-            o.x = x; o.y = y; o.u = v.tex_coord.x; o.v = v.tex_coord.y;
             o.color = static_cast<uint32_t>(v.colour.red) | (static_cast<uint32_t>(v.colour.green) << 8) | (static_cast<uint32_t>(v.colour.blue) << 16) | (static_cast<uint32_t>(v.colour.alpha) << 24);
             outVertices.push_back(o);
         }

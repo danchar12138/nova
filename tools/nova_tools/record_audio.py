@@ -43,6 +43,7 @@ def measure(temp, out, frames, checks, replay_results=(), selected=None):
     raw = temp / 'mix.f32'
     if raw.stat().st_size != frames * BLOCK.size:
         raise OSError('unexpected length of captured 48 kHz stereo mix')
+    pcm_nonzero = False
     zero_block, zero_pcm = bytes(BLOCK.size), bytes(PCM.size)
     with raw.open('rb') as stream, wave.open(str(wav), 'wb') as sink:
         sink.setparams((2, 2, RATE, 0, 'NONE', 'not compressed'))
@@ -64,7 +65,9 @@ def measure(temp, out, frames, checks, replay_results=(), selected=None):
                     raise OSError('non-finite audio at frame ' + str(frame))
                 peak = max(map(abs, samples))
                 rows.append(dict(frame=frame, peak=peak, rms=rms))
-                sink.writeframesraw(PCM.pack(*(max(-32768, min(32767, round(x * 32768))) for x in samples)))
+                pcm = PCM.pack(*(max(-32768, min(32767, round(x * 32768))) for x in samples))
+                pcm_nonzero |= pcm != zero_pcm
+                sink.writeframesraw(pcm)
     for i, check in enumerate(checks):
         for row in rows[check['start'] - 1:check['end']]:
             if not (check.get('minRms', 0) <= row['rms'] <= check.get('maxRms', math.inf)
@@ -90,7 +93,9 @@ def measure(temp, out, frames, checks, replay_results=(), selected=None):
         if frame in audio_frames:
             row['sound'] = True
     review.write_text(PLAYER.replace('/*levels*/', json.dumps(rows)), encoding='utf-8', newline='\n')
-    return dict(wav=str(wav), timeline=str(path), review=str(review), frames=frames, samples_per_channel=frames * STEP,
+    return dict(pcm_signal='nonzero' if pcm_nonzero else 'silent',
+                quantized_to_silence=not pcm_nonzero and any(r['peak'] > 0 for r in rows),
+                wav=str(wav), timeline=str(path), review=str(review), frames=frames, samples_per_channel=frames * STEP,
                 peak=max(r['peak'] for r in rows), silent_frames=sum(r['peak'] == 0 for r in rows),
                 checks=len(checks), failed=len(failures), first_failure=min(failures, key=lambda x: x['frame'], default=None))
 

@@ -35,6 +35,7 @@ struct FramePacket {
 };
 
 struct FrameStats {
+    uint32_t targetWidth = 0, targetHeight = 0;
     gpu::Gpu::FrameActivity activity{};
     double cpuMs = 0.0;                       // render-thread time to record and submit the frame
     uint64_t captureFenceNs = 0, captureCopyNs = 0;  // deferred PNG only, CPU wait and map/copy/unmap

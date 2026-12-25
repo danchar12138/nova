@@ -20,7 +20,7 @@ import { auditGeometry, geometrySource, type GeometryAudit } from "../scene/geom
 import { InstancedMesh, Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
 import { VirtualMesh } from "../scene/virtualmesh";
-import { display, onFrame, renderConfig, time } from "../app";
+import { display, onDisplayResize, onFrame, renderConfig, time } from "../app";
 import { ENV_DATA_BYTES, EnvironmentCache, type ReferenceEnvironmentInputs } from "./environment";
 import { RadianceCache } from "./radiance_cache";
 import { Caustics, type CausticLight } from "./caustics";
@@ -116,7 +116,7 @@ export type UpscalerQuality = "dlaa" | "quality" | "balanced" | "performance" | 
 /** Fraction of the output resolution each FSR quality preset renders at (FSR 3.1 ratios); DLSS reports its own through the driver. */
 const FSR_SCALE: Record<UpscalerQuality, number> = { dlaa: 1, quality: 1 / 1.5, balanced: 1 / 1.7, performance: 1 / 2, ultra: 1 / 3 };
 
-const rendererKeys = { width: true, height: true, quality: true, upscaler: true, present: true, controls: true } satisfies Record<keyof RendererOptions, true>;
+const rendererKeys = { width: true, height: true, followDisplay: true, quality: true, upscaler: true, present: true, controls: true } satisfies Record<keyof RendererOptions, true>;
 
 function checkOutputSize(width: number, height: number): void {
     if (![width, height].every(v => Number.isInteger(v) && v >= 1 && v <= 16384)) {
@@ -133,7 +133,10 @@ export interface RendererOptions {
     upscaler?: Upscaler;
     /** Quality preset when an upscaler runs. Default: `renderConfig.quality`. */
     quality?: UpscalerQuality;
-    /** Output size in pixels (integers in 1..16384); defaults to the window size. */
+    /** Follow display pixels before frame input. Defaults on for presenting renderers without explicit dimensions.
+     * Explicit resize() takes over. Set false to keep the initial size. Cannot combine true with width or height. */
+    followDisplay?: boolean;
+    /** Initial output size in pixels (integers in 1..16384). Supplying either dimension gives the project control. */
     width?: number;
     height?: number;
     /**
@@ -599,6 +602,9 @@ export class Renderer {
             if (!Object.hasOwn(rendererKeys, key)) throw new NovaError("NV-RENDER-0001", `Unknown Renderer option '${key}'; expected ${Object.keys(rendererKeys).join(", ")}`);
         }
         if (options.present !== undefined && typeof options.present !== "boolean") throw new NovaError("NV-RENDER-0001", "Renderer.present must be boolean");
+        if (options.followDisplay !== undefined && typeof options.followDisplay !== "boolean") throw new NovaError("NV-RENDER-0001", "Renderer.followDisplay must be boolean");
+        const explicitSize = options.width !== undefined || options.height !== undefined;
+        if (options.followDisplay && explicitSize) throw new NovaError("NV-RENDER-0001", "Renderer.followDisplay needs both width and height omitted");
         if (options.controls !== undefined && typeof options.controls !== "boolean") throw new NovaError("NV-RENDER-0001", "Renderer.controls must be boolean");
         if (renderConfig.mode === "reference") {
             if (ReferenceTracer.supported) this.modeName = "reference";
@@ -666,8 +672,15 @@ export class Renderer {
             catch (error) { this.dispose(); throw error; }
             host.__novaRenderer = this;
         }
+        if (options.followDisplay ?? (this.presenting && !explicitSize)) {
+            this.stopResize = onDisplayResize((w, h) => {
+                checkOutputSize(w, h);
+                this.resizeTargets(w, h);
+            });
+        }
     }
 
+    private stopResize: (() => void) | null = null;
     private stopParams: (() => void) | null = null;
 
     /** The settings `nova ctl param.set` can change (names `render.*`); reading never creates lazily built subsystems. */
@@ -729,9 +742,15 @@ export class Renderer {
     /** Directional sun shadows in playable modes. Does not control local lights or reference tracing. */
     sunShadows = true;
 
-    /** Resizes the output in pixels (integers in 1..16384), retaining an explicit renderScale. */
+    /** Resizes the output in pixels (integers in 1..16384), retaining an explicit renderScale. Takes over display sizing even at the current size. */
     resize(width: number, height: number): void {
         checkOutputSize(width, height);
+        this.stopResize?.();
+        this.stopResize = null;
+        this.resizeTargets(width, height);
+    }
+
+    private resizeTargets(width: number, height: number): void {
         if (width === this.width && height === this.height) return;
         const scale = this.modeName === "reference" ? 1 : this.scaleOverride ?? this.computeScale(this.qualityName, width, height);
         this.outputWidth = width;
@@ -1210,6 +1229,8 @@ export class Renderer {
     dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
+        this.stopResize?.();
+        this.stopResize = null;
         this.stopParams?.();
         this.stopParams = null;
         this.lastDrawables = [];

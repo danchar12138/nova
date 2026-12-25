@@ -468,6 +468,9 @@ onFrame(() => {
             display, pixel = self.capture(source, frames)
             self.assertEqual(pixel, (85, 142 if frames % 2 else 113, 0))
             self.assertFalse(display['present']['sdr']['scaled'])
+            self.assertEqual(display['requested'], dict(mode='headless', size_px=[64, 64]))
+            self.assertNotIn('window', display)
+            self.assertEqual(display['output']['last']['target_px'], [64, 64])
             self.assertEqual(display['output']['last']['dispatches'], 1)
             path = display['present']['sdr']
             self.assertEqual([s['op'] for s in path['trace']], ['dispatch', 'upload'])

@@ -209,7 +209,7 @@ RECOVER_FIELDS = dict(recovered='rolled-back publications', pending_encodes='int
 RESULT_FIELDS = dict(manifest='attempt or published capture JSON', video='MP4 when encoded, see media for verification',
                      media='timing, verification, capture_s including sheet, prepare_frames_s, mix_review_s, sdr_png_bytes, '
                            'encoder, encode_progress/decode_progress and encode_s/decode_s',
-                     dir='capture directory', audio='offline mix when available', mix_signal='nonzero, silent, no-mixer or not-requested',
+                     dir='capture directory', audio='offline mix when available', mix_signal='float mix before quantization: nonzero, silent, no-mixer or not-requested. See audio.pcm_signal for WAV and media.decoded_signal for MP4',
                      lastCallbackFailure='script failure if observed', rerun_args='repeat from frame 1',
                      retry_args='retry saved frames', full_recording_args='encode from a fresh full run')
 EXTRA = {'audio': 'auto|1|0', 'audio-checks': 'FILE', 'probe': 'FIRST:LAST:STEP', 'retry': 'NAME', 'fps': 'uint:1..1000'}
@@ -398,6 +398,8 @@ def encode_capture(folder, fps, frames, audio):
                 or type(samples) is not int or samples <= 0):
             return '', 'cannot verify decoded MP4 audio peak or PCM frame count', None
         media = dict(media, pcm_signal=source_signal, decoded_signal='nonzero' if peak else 'silent')
+        if source_signal == 'silent' and peak:
+            return '', 'decoded MP4 has a nonzero signal despite digital silence in mix.wav', media
         if source_signal == 'nonzero' and not peak:
             return '', 'decoded MP4 audio is silent despite nonzero mix.wav; check AAC encoding or retry', media
     return video, why, media
@@ -729,6 +731,8 @@ def capture(rest, destination):
         except OSError as exc:
             return failed('mix-error', audio_mode=mode, audio_required=required,
                            audio_usage=usage, message=str(exc))
+        if mix and mix['quantized_to_silence']:
+            log('float mix is nonzero but PCM16 mix.wav is silent after quantization. Check project gain.')
         timings = dict(capture_s=round(capture_s, 3), prepare_frames_s=round(prepared - started - capture_s, 3),
                        mix_review_s=round(time.monotonic() - prepared, 3), sdr_png_bytes=png_bytes)
         video = ''

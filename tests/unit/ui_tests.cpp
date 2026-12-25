@@ -57,3 +57,33 @@ TEST_CASE("UI layout queries keep dp and pixel dimensions distinct after resizin
         CHECK_FALSE(context.box(doc.value(), "missing").found);
     }
 }
+
+TEST_CASE("UI preserves homogeneous perspective transforms") {
+    ui::Ui context({160, 80, 1.0f}, [](const std::string&) -> Result<std::vector<uint8_t>> {
+        return makeError(err::UI_1, "no external inputs");
+    });
+    auto doc = context.loadDocument(
+        R"(<rml><head></head><body><div style="display:block;width:40px;height:20px;transform:perspective(100px) rotateX(30deg);background-color:#fff;"></div></body></rml>)",
+        false);
+    REQUIRE(doc.ok());
+    context.update(0);
+    const auto frame = context.render();
+    REQUIRE(frame.vertexCount > 0);
+    struct Vertex {
+        float x, y, u, v;
+        uint32_t color;
+        float w;
+    };
+    static_assert(sizeof(Vertex) == 24);
+    std::vector<Vertex> vertices(frame.vertexCount);
+    REQUIRE(context.readVertices(reinterpret_cast<uint8_t*>(vertices.data()), vertices.size() * sizeof(Vertex)) ==
+            frame.vertexCount);
+    // Around (20,10), z = (y - 10) sin(30 deg) and w = 1 - z / 100.
+    bool nearEdge = false, farEdge = false;
+    for (const auto& v : vertices) {
+        nearEdge |= v.w == doctest::Approx(0.95f) && v.x == doctest::Approx(39.0f);
+        farEdge |= v.w == doctest::Approx(1.05f) && v.x == doctest::Approx(41.0f);
+    }
+    CHECK(nearEdge);
+    CHECK(farEdge);
+}

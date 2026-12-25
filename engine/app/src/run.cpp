@@ -93,6 +93,18 @@ std::string jsonPathArray(const std::vector<std::filesystem::path>& paths) {
     return out + "]";
 }
 
+const char* windowModeName(platform::WindowMode mode) {
+    switch (mode) {
+        case platform::WindowMode::Windowed:
+            return "windowed";
+        case platform::WindowMode::Borderless:
+            return "borderless";
+        case platform::WindowMode::Fullscreen:
+            return "fullscreen";
+    }
+    return "unknown";
+}
+
 // The engine checkout (or install) that holds lib/nova and the downloaded tools: the nearest ancestor of the executable
 // directory that contains lib/nova/index.ts.
 std::filesystem::path findEngineRoot() {
@@ -295,8 +307,9 @@ int runProject(const std::vector<std::string>& args) {
     }
     injectAtStart(options, device.get());
 
-    uint32_t width = window ? window->width() : options.width;
-    uint32_t height = window ? window->height() : options.height;
+    const auto startupWindow = window ? window->state() : platform::WindowState{};
+    const uint32_t width = window ? startupWindow.width : options.width;
+    const uint32_t height = window ? startupWindow.height : options.height;
     std::unique_ptr<rhi::SwapChain> swapChain;
     bool displayHdr = false;
     if (window) {
@@ -311,6 +324,9 @@ int runProject(const std::vector<std::string>& args) {
         swapChain = sc.takeValue();
         displayHdr = swapChain->displayIsHdr();
     }
+    log::info("presentation", "{} {}x{} -> initial target {}x{}",
+              options.headless ? "headless" : windowModeName(options.window), options.width, options.height, width,
+              height);
     bool hdr = options.hdr == HdrMode::On || options.hdr == HdrMode::Pq || (options.hdr == HdrMode::Auto && displayHdr);
     bool hdrPq = hdr && options.hdr == HdrMode::Pq;
     log::info("gpu", "display HDR10: {}, HDR render path: {}{}", displayHdr ? "yes" : "no", hdr ? "on" : "off", hdrPq ? " (HDR10 PQ)" : hdr ? " (scRGB)" : "");
@@ -591,6 +607,7 @@ int runProject(const std::vector<std::string>& args) {
     std::map<std::string, NativeSummary> nativeSummary;
     uint64_t omittedNativeRequests = 0;
     gpu::Gpu::FrameActivity lastActivity{};
+    uint32_t lastWidth = 0, lastHeight = 0;
     uint64_t lastPacket = 0, blitFrames = 0, workWithoutBlit = 0, rejectedBlits = 0;
     double lastGpuMs = 0.0, lastRenderCpuMs = 0.0, lastScriptMs = 0.0;
     // Frame rate bookkeeping after warm-up: rendered frames, frames the display showed (frame generation), and the wall time between.
@@ -788,6 +805,8 @@ int runProject(const std::vector<std::string>& args) {
                 summary.lastFrame = packet.frame;
             }
             lastPacket = packet.frame;
+            lastWidth = stats.targetWidth;
+            lastHeight = stats.targetHeight;
             rejectedBlits += lastActivity.rejectedBlits;
             if (lastActivity.sdrBlits || lastActivity.hdrBlits) {
                 ++blitFrames;
@@ -965,6 +984,7 @@ int runProject(const std::vector<std::string>& args) {
             }
             if (lastPacket) {
                 j["output"]["last"] = {{"frame", lastPacket},
+                                       {"target_px", {lastWidth, lastHeight}},
                                        {"draws", activity.draws},
                                        {"dispatches", activity.dispatches},
                                        {"texture_clears", activity.textureClears},
@@ -1014,6 +1034,8 @@ int runProject(const std::vector<std::string>& args) {
                 j["os_present_fps"] = static_cast<double>(presentLast - presentFirst) / (static_cast<double>(rateLastNs - rateStartNs) / 1.0e9);
             }
         }
+        j["requested"] = {{"mode", options.headless ? "headless" : windowModeName(options.window)},
+                          {"size_px", {options.width, options.height}}};
         if (window) {
             const auto state = window->state();
             j["window"] = {{"width", state.width},
@@ -1419,7 +1441,7 @@ int runProject(const std::vector<std::string>& args) {
                 double dt = std::min(baseDt * timeState.scale * (options.speedMax ? 1.0 : options.speed), 0.25);
                 uint64_t t0 = nowNs();
                 if (sl) sl->marker(render::Streamline::Marker::SimulationStart, loopFrame);
-                if (scriptHost->tick(dt, simFrame, input::toJson(frameInput))) {
+                if (scriptHost->tick(dt, simFrame, input::toJson(frameInput), packet.width, packet.height)) {
                     replayFrameAck += replayCount;
                     injectedFrameAck += injectedCount;
                     liveFrameAck += liveCount;

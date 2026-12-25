@@ -1,5 +1,5 @@
 import { linearSceneRgb } from "./linear-scene-rgb";
-import { Texture, DataTexture, beginInputFrame, Color, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, TextureUsage, UI, createTexture } from "nova";
+import { display, onDisplayResize, Texture, DataTexture, beginInputFrame, Color, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, PlaneGeometry, Renderer, Scene, TextureUsage, UI, createTexture } from "nova";
 import { expect, it, nextFrame } from "nova/test";
 
 it("borrowed UI > releases owned HUD-less targets but not a project layer during fog and refraction teardown", async () => {
@@ -353,4 +353,66 @@ it("UI > same-frame GPU surface and CPU sRGB reference agree in perspective acro
         expect(panel.texture.disposed).toBe(false);
         panel.frame(0);
     } finally { if (!released) renderer.dispose(); panel.dispose(); }
+});
+
+it("UI > perspective projection agrees with pointer hits at near and far edges", async () => {
+    const ui = new UI({ width: 160, height: 128 });
+    try {
+        const doc = ui.load(`<rml><head><style>div{position:absolute;display:block;left:40px;top:24px;width:80px;height:80px;
+            transform:perspective(80px) rotateX(30deg);background-color:#fff;}</style></head><body><div id="t"></div></body></rml>`);
+        let hits = 0;
+        doc.on("click", "t", () => hits++);
+        ui.frame(0);
+        const image = await ui.texture.read(), pixels = new Uint8Array(image.data);
+        // The right edge at y is x=120+(y-64)*tan(30deg)/2. Test both sides at two depths.
+        for (const [x, y, inside] of [[110, 42, true], [118, 42, false], [127, 99, true], [134, 99, false]] as const) {
+            expect(pixels[y * image.rowPitch + x * 4 + 3]).toBe(inside ? 255 : 0);
+            const before = hits;
+            for (const down of [true, false]) ui.forwardEvent({ type: "mouse_button", x, y, button: 1, down });
+            ui.update(0);
+            expect(hits - before).toBe(inside ? 1 : 0);
+        }
+    } finally { ui.dispose(); }
+});
+
+it("UI > display resize synchronizes default targets before input and respects manual takeover", () => {
+    const { width, height } = display;
+    const renderer = new Renderer({ upscaler: "off" });
+    const fixed = new Renderer({ upscaler: "off", present: false });
+    const ui = new UI(renderer);
+    const resize = (globalThis as unknown as { __nova: { resize(w: number, h: number): void } }).__nova.resize;
+    let changes = 0, browserWidth = 0;
+    const listener = () => { browserWidth = innerWidth; };
+    addEventListener("resize", listener);
+    const stop = onDisplayResize(() => changes++);
+    try {
+        const doc = ui.load(`<rml><head><style>body{display:block;width:100%;height:100%;}div{position:absolute;display:block;right:0px;top:0px;width:12px;height:12px;}</style></head><body><div id="t"></div></body></rml>`);
+        let clicks = 0;
+        doc.on("click", "t", () => clicks++);
+        ui.update(0);
+        resize(128, 96);
+        resize(128, 96);
+        expect(changes).toBe(1);
+        expect(display.width).toBe(128);
+        expect(browserWidth).toBe(128);
+        removeEventListener("resize", listener);
+        expect(renderer.width).toBe(128);
+        expect(renderer.height).toBe(96);
+        expect(fixed.width).toBe(width);
+        beginInputFrame(JSON.stringify([true, false].map(down => ({type:"mouse_button", button:1, down, x:118, y:5, clientWidth:128, clientHeight:96}))));
+        ui.update(0);
+        expect(ui.texture.width).toBe(128);
+        expect(doc.element("t").box.x).toBe(116);
+        expect(clicks).toBe(1);
+        stop();
+        renderer.resize(128, 96);
+        resize(192, 96);
+        expect(browserWidth).toBe(128);
+        expect(changes).toBe(1);
+        expect(renderer.width).toBe(128);
+        expect(() => new Renderer({ width: 128, followDisplay: true })).toThrow("NV-RENDER-0001");
+    } finally {
+        removeEventListener("resize", listener);
+        stop(); ui.dispose(); renderer.dispose(); fixed.dispose(); resize(width, height);
+    }
 });

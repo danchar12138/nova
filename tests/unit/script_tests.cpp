@@ -70,10 +70,17 @@ TEST_CASE("script host evaluates JavaScript with the standard globals") {
     CHECK(thrown.error().message.find("RangeError: boom") != std::string::npos);
 
     REQUIRE(host->eval("Promise.reject('handled').catch(() => {})").ok());
-    host->tick(0.01, 1);
+    REQUIRE(host->eval("let sizes = []; globalThis.__nova = {resize:(w,h)=>sizes.push([w,h])}; "
+                       "setTimeout(() => sizes.push('timer'), 1)")
+                .ok());
+    host->tick(0.01, 1, "[]", 840, 480);
+    host->tick(0.01, 2, "[]", 840, 480);
+    auto sizes = host->eval("JSON.stringify(sizes)");
+    REQUIRE(sizes.ok());
+    CHECK(sizes.value() == R"([[840,480],"timer"])");
     CHECK_FALSE(host->faulted());
     REQUIRE(host->eval("Promise.reject('unhandled')").ok());
-    host->tick(0.01, 2);
+    host->tick(0.01, 3);
     CHECK(host->faulted());
     CHECK(host->lastCallbackFailure().find("unhandled") != std::string::npos);
     auto syntax = host->eval("let = ;");

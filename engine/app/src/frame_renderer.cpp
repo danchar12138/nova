@@ -106,6 +106,11 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
         if (auto r = createTargets(swapChain_->width(), swapChain_->height()); !r) return r;
     }
 
+    if (stats) {
+        stats->targetWidth = width_;
+        stats->targetHeight = height_;
+    }
+
     // GPU time of the frame that last used this timer slot (it finished at least two frames ago).
     const bool hold = packet.hold;
     int timerSlot = static_cast<int>(packet.frame % rhi::kTimerSlots);

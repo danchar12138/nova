@@ -104,11 +104,19 @@ export function onDispose(callback: () => void): void {
 }
 
 interface NovaHooks {
+    resize(width: number, height: number): void;
     frame(dt: number, frame: number, inputJson: string): true;
 }
 
 const hooks = ((globalThis as unknown as { __nova?: Record<string, unknown> }).__nova ??= {});
 Object.assign(hooks, {
+    resize(width: number, height: number): void {
+        if (width === display.width && height === display.height) return;
+        Object.assign(display, { width, height });
+        for (const callback of [...resizeCallbacks]) {
+            if (resizeCallbacks.has(callback)) callback(width, height);
+        }
+    },
     frame(dt: number, frame: number, inputJson: string): true {
         time.delta = dt;
         time.elapsed += dt;
@@ -151,7 +159,20 @@ export const isDeterministic: boolean = deterministic;
 
 const hostConfig = (native as unknown as { config?: { width?: number; height?: number; hdr?: boolean } }).config ?? {};
 
-/** The window the game runs in: client size in pixels, and whether the engine was asked to present HDR (`hdr=on`). Fixed at startup. */
+type ResizeCallback = (width: number, height: number) => void;
+const resizeCallbacks = new Set<ResizeCallback>();
+
+/** Runs on output size changes before frame input and timers. Returns an unsubscribe function.
+ * Camera framing and custom targets belong to the project. Default presenting renderers follow automatically.
+ * @example
+ * const stop = onDisplayResize((w, h) => { camera.aspect = w / h; camera.updateProjectionMatrix(); });
+ */
+export function onDisplayResize(callback: ResizeCallback): () => void {
+    resizeCallbacks.add(callback);
+    return () => void resizeCallbacks.delete(callback);
+}
+
+/** Current frame output size in pixels (fixed headless), and the startup HDR render path. Read inside callbacks or use onDisplayResize. */
 export const display: { readonly width: number; readonly height: number; readonly hdr: boolean } = {
     width: hostConfig.width ?? 1280,
     height: hostConfig.height ?? 720,
@@ -172,10 +193,10 @@ export interface WindowState {
 }
 
 /**
- * Reads actual window state, or null in a headless run. `display` retains the startup configuration.
+ * Reads actual window state, or null in a headless run. `display` follows the frame being rendered and can lag this live observation.
  * @example
  * const w = windowState();
- * if (w && w.width && w.height) renderer.resize(w.width, w.height);
+ * if (w?.error) console.warn(w.error);
  */
 export function windowState(): WindowState | null {
     return JSON.parse(native.windowState());

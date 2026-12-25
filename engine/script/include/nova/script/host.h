@@ -66,8 +66,10 @@ public:
 
     /// Per-frame work on the game thread: hot reload, timers, microtasks and the script's frame callbacks.
     /// `inputJson` is a JSON array of the input events of this frame (see nova/input/replay.h), empty for none.
+    /// Pass frame target pixels to update script dimensions before timers and input. Omit both to keep the size.
     /// True only for an explicit acknowledgement from the completed script frame, not gameplay evidence.
-    bool tick(double dtSeconds, uint64_t frame, const std::string& inputJson = {});
+    bool tick(double dtSeconds, uint64_t frame, const std::string& inputJson = {}, uint32_t width = 0,
+              uint32_t height = 0);
 
     /// Rebundles and reloads the entry module at the next tick, as if a source file had changed.
     /// Returns the next attempt number; requests before the next tick coalesce.

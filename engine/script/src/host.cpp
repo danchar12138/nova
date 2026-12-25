@@ -732,12 +732,17 @@ Result<void> Host::load() {
     return {};
 }
 
-bool Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson) {
+bool Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson, uint32_t width, uint32_t height) {
     Impl& impl = *impl_;
     v8::Isolate::Scope isolateScope(impl.isolate);
     v8::HandleScope handles(impl.isolate);
     if (impl.inspector) impl.inspector->pump();
 
+    const bool resized = width && height && (width != impl.cfg.windowWidth || height != impl.cfg.windowHeight);
+    if (resized) {
+        impl.cfg.windowWidth = width;
+        impl.cfg.windowHeight = height;
+    }
     // Collect file changes. Editors often write a file twice; wait until the burst is over.
     if (impl.cfg.watch) {
         for (const platform::FileChange& change : impl.watcher.drain()) {
@@ -789,6 +794,12 @@ bool Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson) 
         return false;
     v8::Local<v8::Context> ctx = impl.context.Get(impl.isolate);
     v8::Context::Scope scope(ctx);
+    if (resized &&
+        !callGlobal(impl, "__nova.resize",
+                    {v8::Number::New(impl.isolate, width), v8::Number::New(impl.isolate, height)}, "resize callback")) {
+        impl.faulted = true;
+        return false;
+    }
     // Changed asset files: let the script reload the textures, models and sounds it loaded from them, in place. Waits for the writer to finish (100 ms quiet).
     if (!impl.pendingAssets.empty() && std::chrono::steady_clock::now() - impl.lastAssetEvent > std::chrono::milliseconds(100)) {
         nlohmann::json list = nlohmann::json::array();

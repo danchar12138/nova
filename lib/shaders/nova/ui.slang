@@ -1,5 +1,5 @@
-// User interface batches (lib/nova/ui.ts): the vertices and indices come from RmlUi (20 bytes per vertex: x, y, u, v, rgba8
-// premultiplied; uint32 indices); one draw per batch, vertex pulling by SV_VertexID. The pixel shader outputs un-premultiplied
+// User interface batches (lib/nova/ui.ts): the vertices and indices come from RmlUi (24 bytes per vertex: x, y, u, v, rgba8
+// premultiplied, homogeneous w; uint32 indices); one draw per batch, vertex pulling by SV_VertexID. The pixel shader outputs un-premultiplied
 // colour so that the pipeline's alpha blend (src alpha, 1 - src alpha; alpha: one, 1 - src alpha) leaves premultiplied colour
 // in the target. The scissor rectangle is tested in the pixel shader.
 import nova.common;
@@ -31,11 +31,12 @@ struct VsOut
 VsOut vsMain(uint vertexId : SV_VertexID)
 {
     uint index = p.indices.Load((p.indexStart + vertexId) * 4);
-    uint o = index * 20;
+    uint o = index * 24;
     float4 a = asfloat(p.vertices.Load4(o));
     uint packed = p.vertices.Load(o + 16);
     VsOut v;
-    v.position = float4(a.x / p.viewport.x * 2.0 - 1.0, 1.0 - a.y / p.viewport.y * 2.0, 0, 1);
+    float w = asfloat(p.vertices.Load(o + 20));
+    v.position = float4(a.x / p.viewport.x * 2.0 - w, w - a.y / p.viewport.y * 2.0, 0, w);
     v.uv = a.zw;
     v.color = float4(packed & 0xFF, (packed >> 8) & 0xFF, (packed >> 16) & 0xFF, (packed >> 24) & 0xFF) / 255.0;
     return v;

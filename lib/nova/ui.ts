@@ -186,11 +186,16 @@ export class UI {
             throw error;
         }
         if (automatic && renderer) automaticLayers.add(renderer);
+        const follow = config.followRendererSize ?? (config.width === undefined && config.height === undefined);
         if (this.forward) this.unsubscribe = input.onEvent(e => {
             if (automatic && renderer?.ui && renderer.ui !== this.layer) return;
+            if (automatic && follow && renderer && (renderer.width !== this.width || renderer.height !== this.height)) {
+                this.resize(renderer.width, renderer.height);
+                // Reflow hit testing before the first input at the new size. Leave event dispatch to update().
+                native.uiUpdate(this.surface, 0);
+            }
             this.forwardEvent(e);
         });
-        const follow = config.followRendererSize ?? (config.width === undefined && config.height === undefined);
         if (automatic && renderer) this.detachRendererFrame = renderer.attachUiFrame(() => {
             if (renderer.ui && renderer.ui !== this.layer) return;
             if (follow && (renderer.width !== this.width || renderer.height !== this.height)) {
@@ -304,7 +309,7 @@ export class UI {
     get hovering(): boolean { return native.uiHovering(this.surface); }
 
     /** Send one event to this UI only. Use texture pixels from the top left (not dp), or include clientWidth/clientHeight
-     * to map the full source client to this texture. Omit both button coordinates to keep the UI cursor.
+     * to map the full source client to this texture. To keep the cursor, omit both coordinates and client dimensions.
      * @example ui.forwardEvent({type:"mouse_move", x:u * ui.width, y:v * ui.height});
      */
     forwardEvent(e: InputEvent): void {
@@ -364,7 +369,9 @@ export class UI {
         for (const t of native.uiNewTextures(this.surface)) {
             const w = t.width!, h = t.height!;
             const bytes = new Uint8Array(w * h * 4);
-            native.uiReadTexture(this.surface, t.id!, bytes);
+            if (native.uiReadTexture(this.surface, t.id!, bytes) !== bytes.length) {
+                throw new NovaError("NV-UI-0001", `Incomplete UI image or font atlas ${t.id} (${w}x${h})`);
+            }
             const tex = createTexture({ width: w, height: h, format: "rgba8unorm", usage: TextureUsage.Sampled | TextureUsage.CopyDst, name: `ui texture ${t.id}` });
             tex.write(bytes);
             this.textures.set(t.id!, tex);
@@ -392,7 +399,7 @@ export class UI {
         if (vertexCount === 0) {
             this.premult.clear([0, 0, 0, 0]);
         } else {
-            if (this.vertexBytes.length < vertexCount * 20) this.vertexBytes = new Uint8Array(Math.max(vertexCount * 20, this.vertexBytes.length * 2));
+            if (this.vertexBytes.length < vertexCount * 24) this.vertexBytes = new Uint8Array(Math.max(vertexCount * 24, this.vertexBytes.length * 2));
             if (this.indexBytes.length < indexCount * 4) this.indexBytes = new Uint8Array(Math.max(indexCount * 4, this.indexBytes.length * 2));
             native.uiReadVertices(this.surface, this.vertexBytes);
             native.uiReadIndices(this.surface, this.indexBytes);
@@ -404,11 +411,12 @@ export class UI {
                 this.indexBuffer?.dispose();
                 this.indexBuffer = createBuffer({ size: this.indexBytes.length, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "ui indices" });
             }
-            this.vertexBuffer.write(this.vertexBytes.subarray(0, vertexCount * 20));
+            this.vertexBuffer.write(this.vertexBytes.subarray(0, vertexCount * 24));
             this.indexBuffer.write(this.indexBytes.subarray(0, indexCount * 4));
             let first = true;
             for (const b of batches) {
                 const tex = b.texture ? this.textures.get(b.texture) : undefined;
+                if (b.texture && !tex) throw new NovaError("NV-UI-0001", `Missing UI image or font atlas ${b.texture} for surface ${this.surface}`);
                 this.pipeline.draw({
                     vertices: this.vertexBuffer, indices: this.indexBuffer, tex: tex ?? this.whiteTexture, samp: this.sampler,
                     indexStart: b.indexStart ?? 0, textured: tex ? 1 : 0, hasScissor: b.scissor ? 1 : 0, linearLight,
