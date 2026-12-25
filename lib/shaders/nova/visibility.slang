@@ -1,14 +1,23 @@
 // Visibility buffer pass (vertex path): draws every triangle of one instance and stores (instance index, triangle index)
-// per pixel in an rg32uint target (x = instance + 1, so the cleared value 0 means empty). Vertices are pulled from bindless buffers; there are no vertex or index buffers
+// per pixel in an rg32uint or packed r32uint target (x = instance + 1, so the cleared value 0 means empty). Vertices are pulled from bindless buffers; there are no vertex or index buffers
 // bound. Depth is reverse Z (greater wins). Back faces are discarded in the pixel shader unless the instance is double
 // sided, so one pipeline serves every cull mode.
 import nova.common;
+#ifdef NOVA_PACKED_VISIBILITY
+import nova.coverage;
+typedef uint VisibilityID;
+#else
+typedef uint2 VisibilityID;
+#endif
 
 struct Params
 {
     DescriptorHandle<StructuredBuffer<FrameData>> frame;
     DescriptorHandle<StructuredBuffer<InstanceData>> instances;
     DescriptorHandle<StructuredBuffer<MaterialData>> materials;
+#ifdef NOVA_PACKED_VISIBILITY
+    uint instanceBits;
+#endif
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -40,7 +49,7 @@ VsOut vsMain(uint vertexId : SV_VertexID, uint instance : INSTANCE)
 }
 
 [shader("pixel")]
-uint2 psMain(VsOut i, uint primitiveId : SV_PrimitiveID, bool frontFace : SV_IsFrontFace) : SV_Target
+VisibilityID psMain(VsOut i, uint primitiveId : SV_PrimitiveID, bool frontFace : SV_IsFrontFace) : SV_Target
 {
     InstanceData inst = p.instances[i.instance];
     bool doubleSided = (inst.flags & kInstanceDoubleSided) != 0;
@@ -54,5 +63,10 @@ uint2 psMain(VsOut i, uint primitiveId : SV_PrimitiveID, bool frontFace : SV_IsF
 #else
     if (!matPassesCutout(p.materials[inst.material], i.uv)) discard;
 #endif
-    return uint2(i.instance + 1, primitiveId);
+    uint2 key = uint2(i.instance + 1, primitiveId);
+#ifdef NOVA_PACKED_VISIBILITY
+    return packCoverageID(key, p.instanceBits);
+#else
+    return key;
+#endif
 }

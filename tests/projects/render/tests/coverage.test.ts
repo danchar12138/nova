@@ -1,4 +1,4 @@
-import { Atmosphere, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
+import { Atmosphere, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, InstancedMesh, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
     type GpuTexture, type PostContext, PostEffect, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SpatialResolve, TextureUsage,
     createBuffer, createComputePipeline, createTexture } from "nova";
 import { expect, it } from "nova/test";
@@ -49,6 +49,69 @@ it("exact graphics > coverage groups use both IDs, nonadjacent samples and bit 3
     } finally { coverage.dispose(); shader.dispose(); output.dispose(); for (const t of textures) t.dispose(); }
 });
 
+it("exact graphics > mixed visibility formats preserve all 32 bits and use the same surface groups", async () => {
+    const coverage = new CoverageSamples(), shader = createComputePipeline({file:"coverage-groups.slang",entry:"main"});
+    const output = createBuffer({size:120,usage:BufferUsage.Storage|BufferUsage.CopySrc});
+    const image = (format: string) => createTexture({width:3,height:1,format,usage:TextureUsage.CopyDst|TextureUsage.Sampled});
+    const wide = image("rg32uint"), packed = image("r32uint");
+    try {
+        for (const bad of [-1, 1.5, 2**32, NaN]) {
+            expect(() => CoverageSamples.packedBits(bad,0)).toThrow("NV-RENDER-0001");
+            expect(() => CoverageSamples.packedBits(0,bad)).toThrow("NV-RENDER-0001");
+        }
+        for (const bits of [undefined,0,1.5,32,NaN])
+            expect(() => coverage.bind([packed],[[0,0]],bits)).toThrow("NV-RENDER-0001");
+        expect(CoverageSamples.packedBits(0,0)).toBe(1);
+        expect(CoverageSamples.packedBits(0xffffffff,0)).toBeNull();
+        for (const bits of [1,15,16,31]) {
+            const x = 2**bits-1, y = 2**(32-bits)-1;
+            expect(CoverageSamples.packedBits(x,y)).toBe(bits);
+            expect(CoverageSamples.packedBits(x+1,y)).toBeNull();
+            expect(CoverageSamples.packedBits(x,y+1)).toBeNull();
+            wide.write(new Uint32Array([x,y, x,0, 0,y]));
+            packed.write(new Uint32Array([0xffffffff, x, y << bits]));
+            const table = coverage.bind([wide,packed,wide,packed],SpatialResolve.rotated4(),bits);
+            shader.dispatch({table, output:output.uav},[3]);
+            const ids = new Uint32Array(await output.read());
+            expect([0,6,12].map(i => Array.from(ids.slice(i,i+3)))).toEqual([[x,y,15],[x,0,15],[0,y,15]]);
+        }
+    } finally { coverage.dispose(); shader.dispose(); output.dispose(); wide.dispose(); packed.dispose(); }
+});
+
+it("exact graphics > coverage switches losslessly across instance and triangle bit limits", async () => {
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    // The visible panel follows culled slots. Its two triangles are at the end of the index buffer.
+    const culled = new InstancedMesh(new PlaneGeometry(),new MeshBasicMaterial({color:0xff0000}),32767);
+    culled.position.set(100,0,-16);
+    const g = new PlaneGeometry(9,9), panel = new Mesh(g,new MeshBasicMaterial({color:0x00ff00}));
+    panel.position.z = -16; scene.background = new Color(0); scene.add(culled,panel);
+    const indices = new Uint32Array(3*131073);
+    const coverage = SpatialResolve.rotated4();
+    r.antialiasing = {coverage};
+    let first: number[] | undefined;
+    try {
+        for (const [count, triangles, bits] of [[32766,131072,15],[32767,131072,0],[32767,65536,16],
+            [32766,131073,0],[32766,131072,15]] as const) {
+            culled.count = count;
+            if (g.indexCount !== triangles*3) {
+                indices.fill(0); indices.set([0,2,3,0,3,1],triangles*3-6);
+                g.setIndex(indices.slice(0,triangles*3));
+            }
+            r.render(scene,camera);
+            const snap = r.graphicsSnapshot()!;
+            expect(snap.spatialVisibilityInstanceBits).toBe(bits);
+            expect(snap.spatialScratchBytes).toBe(32*32*(bits ? 12 : 24));
+            const hit = await r.inspectPixel(18,14);
+            expect([hit.objectId,hit.triangle]).toEqual([panel.id,triangles-1]);
+            const rgb = await linearSceneRgb(r);
+            expect(rgb[3*(14*32+18)+1]).toBe(1);
+            expect(rgb[3*(14*32+20)+1]).toBe(.5);
+            if (first) expect(rgb).toEqual(first);
+            else first = rgb;
+        }
+    } finally { r.dispose(); }
+});
+
 // Independent projection and blending oracle for the two triangles of the gradient panel.
 // A partially transparent edge weights the covered samples differently after centroid shading.
 function expected(x: number, y: number, perspective: boolean, lineX: number, z: number, shifts: [number,number][]) {
@@ -91,7 +154,7 @@ it("exact graphics > centroid coverage matches linear gradients and occlusion th
                 expect(snap.spatialShading).toBe(selective ? "selective" : "centroid");
                 expect(snap.spatialPerSampleBound).toEqual(selective ? [panel.material.id] : []);
                 expect(snap.spatialLayers).toBe(z ? 4 : 0);
-                expect(snap.spatialScratchBytes).toBe(32*32*(z ? 60 : 24));
+                expect(snap.spatialScratchBytes).toBe(32*32*(z ? 48 : 12));
                 let maxError = 0;
                 for (let y = 0; y < 32; y++) for (let col = 0; col < 32; col++) {
                     const k = (y*32 + col)*3, ref = expected(col,y,camera === cameras[0],x,z,shifts);
@@ -103,7 +166,7 @@ it("exact graphics > centroid coverage matches linear gradients and occlusion th
             }
         }
         fast.resize(45,37); fast.antialiasing = {coverage:[[.1,.2],[.4,-.2]]}; fast.render(scene,cameras[0]!);
-        expect(fast.graphicsSnapshot()?.spatialScratchBytes).toBe(45*37*8);
+        expect(fast.graphicsSnapshot()?.spatialScratchBytes).toBe(45*37*4);
         fast.antialiasing = "none"; fast.render(scene,cameras[0]!);
         expect(fast.graphicsSnapshot()?.spatialScratchBytes).toBe(0);
         expect(fast.graphicsSnapshot()?.spatialShading).toBeNull();
@@ -155,7 +218,7 @@ it("exact graphics > atmospheric coverage switches between direct sky and layere
             expect(snap.spatialSkySamples).toBe(!layers && n>1 ? n : null);
             expect(snap.spatialIdleBytes).toBe(step === 4 || step === 8 ? w*h*(n-1)*12 : 0);
             expect(snap.spatialLayers).toBe(layers && n>1 ? n : 0);
-            expect(snap.spatialScratchBytes).toBe(w*h*(n-1)*(layers ? 20 : 8));
+            expect(snap.spatialScratchBytes).toBe(w*h*(n-1)*(layers ? 16 : 4));
             const [a,b] = await Promise.all([linearSceneRgb(fast),linearSceneRgb(full)]);
             const max = Math.max(...a.map((v,i) => Math.abs(v-b[i]!)/Math.max(1,b[i]!)));
             if (max > .002) throw new Error(`sky step ${step}, ${n} samples, relative error ${max}`);
@@ -224,7 +287,7 @@ it("exact graphics > a moving texture edge inside one triangle distinguishes cen
                 expect(red).toBe(mode === "centroid" ? Number(x < .5) : .5);
                 const snapshot = r.graphicsSnapshot()!;
                 expect(snapshot.spatialShading).toBe(mode);
-                expect(snapshot.spatialScratchBytes).toBe(32*32*(mode === "sample" ? 16 : 24));
+                expect(snapshot.spatialScratchBytes).toBe(32*32*(mode === "sample" ? 16 : 12));
                 if (mode === "selective") expect(snapshot.packedInstances).toBe(0);
             }
         }

@@ -79,8 +79,7 @@ void integrate(uint3 id : SV_DispatchThreadID)
     uint uncovered = 0;
     for (uint i = 0; i < count; ++i)
     {
-        Texture2D<uint2> visibility = DescriptorHandle<Texture2D<uint2>>(uint2(samples[i].visibility, 0));
-        if (visibility.Load(int3(id.xy, 0)).x != 0) continue;
+        if (loadCoverageID(samples[i], id.xy).x != 0) continue;
         sky += skyRadiance(id.xy, p.inverseViewProjections[i]);
         ++uncovered;
     }

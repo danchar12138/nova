@@ -137,20 +137,38 @@ export function checkShifts(shifts: ProjectionShifts, coverage: boolean): void {
 export class CoverageSamples {
     private table?: GpuBuffer;
 
+    /** Bit width of the first ID for lossless r32uint visibility (无损可见性压缩), or null if rg32uint is needed.
+     * Both maxima are inclusive, unsigned 32-bit. For (instance+1, triangle) include hidden slots in the index range.
+     * @example const lowBits = CoverageSamples.packedBits(instanceCount, Math.max(0, maxTrianglesPerMesh - 1));
+     */
+    static packedBits(maxX: number, maxY: number): number | null {
+        if (!Number.isInteger(maxX) || !Number.isInteger(maxY) || maxX < 0 || maxY < 0 || maxX > 0xffffffff || maxY > 0xffffffff)
+            throw new NovaError("NV-RENDER-0001", "CoverageSamples.packedBits needs two inclusive unsigned 32-bit maxima");
+        const bits = Math.max(1, 32 - Math.clz32(maxX));
+        return bits <= 31 && bits <= Math.clz32(maxY) ? bits : null;
+    }
+
     /** Borrow 1..32 equal-sized sampled rg32uint textures, each texel a pair of IDs stable across projections.
+     * May mix r32uint packed by nova.coverage packCoverageID(uint2(x,y), lowBits) with the same lowBits (1..31).
+     * Check maxima before drawing with {@link CoverageSamples.packedBits}. Contents are not read back or validated.
+     * Omit lowBits or use null for all rg32uint. Use loadCoverageID(table[i], pixel) for either format.
      * Projection shifts in render pixels (+right,+down) from -0.5 to 0.5. Sample location = center minus shift.
      * Returns a borrowed GPU table (16 bytes/sample) valid until next bind or disposal. */
-    bind(visibility: readonly GpuTexture[], shifts: ProjectionShifts): GpuBuffer {
+    bind(visibility: readonly GpuTexture[], shifts: ProjectionShifts, lowBits: number | null = null): GpuBuffer {
         checkShifts(shifts, true);
+        if (lowBits !== null && (!Number.isInteger(lowBits) || lowBits < 1 || lowBits > 31))
+            throw new NovaError("NV-RENDER-0001", "coverage lowBits needs 1..31 for packed r32uint IDs");
         const count = shifts.length;
         if (!Array.isArray(visibility) || visibility.length !== count) throw new NovaError("NV-RENDER-0001", "coverage needs one visibility texture per projection shift");
         const data = new Float32Array(4 * count), words = new Uint32Array(data.buffer);
         for (let i = 0; i < count; i++) {
             const t = visibility[i];
-            if (!t || t.disposed || t.depth !== 1 || t.arrayLayers !== 1 || t.format !== "rg32uint" || !(t.usage & TextureUsage.Sampled) ||
+            const bits = t?.format === "r32uint" ? lowBits : 0;
+            if (!t || t.disposed || t.depth !== 1 || t.arrayLayers !== 1 || !(t.usage & TextureUsage.Sampled) ||
+                (t.format !== "rg32uint" && t.format !== "r32uint") || bits === null || t.srvIndex >= 2**27 ||
                 t.width !== visibility[0]!.width || t.height !== visibility[0]!.height)
-                throw new NovaError("NV-RENDER-0001", `coverage visibility[${i}] needs matching live sampled 2D rg32uint`);
-            words[4*i] = t.srvIndex;
+                throw new NovaError("NV-RENDER-0001", `coverage visibility[${i}] needs matching live sampled 2D rg32uint or r32uint with lowBits (27-bit SRV)`);
+            words[4*i] = t.srvIndex | (bits << 27);
             words[4*i+1] = count;
             data.set(shifts[i]!, 4*i+2);
         }

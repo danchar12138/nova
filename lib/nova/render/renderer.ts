@@ -281,8 +281,9 @@ export class Renderer {
      * use {samples: shifts, temporalBlend} for full shading. This is the current frame weight at rest [0,1].
      * One extra temporal pass at native size, no automatic jitter. Vary shifts yourself if needed. A single
      * motion vector can blur moving edges or leave trails. Compare with spatial alone. Use resetTemporal() on cuts.
-     * Coverage adds 8 bytes/pixel per extra projection. Forward draws require separate color and
-     * depth layers for multiple projections (four shifts total 60 vs 24 bytes/pixel). See graphicsSnapshot() for
+     * Coverage adds 4 bytes/pixel per extra projection if instance and triangle IDs fit together in 32 bits,
+     * otherwise 8. Forward draws add 12 more for color and depth. The last projection retains both full IDs.
+     * See graphicsSnapshot() for spatialVisibilityInstanceBits,
      * spatialScratchBytes and spatialIdleBytes (layers retained for one frame after leaving the view).
      * Without forward draws, the atmospheric sky uses per-projection visibility and inverse matrices directly.
      * Spatial averages enlarge bilinearly with or without temporal accumulation.
@@ -509,6 +510,8 @@ export class Renderer {
     private decalIndex = 0xffffffff;
     private readonly graph: RenderGraph;
     private visibilityPipeline!: GraphicsPipeline;
+    private packedVisibilityPipeline?: GraphicsPipeline;
+    private visibilityBits: number | null = null;
     private pixelsReady = false;
     private depthProbe?: ComputePipeline;
     private depthResult?: GpuBuffer;
@@ -1072,6 +1075,8 @@ export class Renderer {
      * spatialPerSampleRequested lists selected material IDs. spatialPerSampleBound lists matching visibility-pass
      * materials before GPU culling. Neither measures actual pixel counts. Both are null outside coverage mode.
      * spatialSkySamples counts sky projections integrated from visibility without color layers, null otherwise.
+     * spatialVisibilityInstanceBits gives the low bit count for packed r32uint extra visibility images,
+     * 0 for rg32uint, null without extra visibility. See {@link CoverageSamples.packedBits}.
      * spatialIdleBytes counts extra color and depth bytes held for one frame after forward draws disappear at the
      * same sample count. spatialLayers counts composited layers. spatialScratchBytes counts active image bytes
      * beyond one sample (extra visibility, depth, HDR layers and sum), excluding descriptors and driver padding.
@@ -1259,7 +1264,8 @@ export class Renderer {
             spatialSkySamples: this.integrateSky ? this.shifts!.length : null,
             spatialLayers: this.layers ? this.layers.color.length + 1 : 0,
             spatialIdleBytes: this.renderWidth * this.renderHeight * 12 * (this.idleLayers?.color.length ?? 0),
-            spatialScratchBytes: this.renderWidth * this.renderHeight * (8 * this.extraVisibility.length +
+            spatialVisibilityInstanceBits: this.extraVisibility.length ? this.visibilityBits ?? 0 : null,
+            spatialScratchBytes: this.renderWidth * this.renderHeight * ((this.visibilityBits ? 4 : 8) * this.extraVisibility.length +
                 12 * (this.layers?.color.length ?? 0) + (this.spatial.count ? 16 : 0)),
             spatialShading: !this.shifts ? null : !this.shareShading ? "sample" : this.sampleMaterialIds.size ? "selective" : "centroid",
             spatialPerSampleRequested: this.shareShading ? Object.freeze(Array.from(this.sampleRequests, m => m.id)) : null,
@@ -1534,7 +1540,7 @@ export class Renderer {
         this.forwardPipelines.clear();
         for (const pipeline of this.resolvePipelines.values()) pipeline.dispose();
         this.resolvePipelines.clear();
-        for (const pipeline of [this.visibilityPipeline, this.tonemapPipeline, this.dfgPipeline,
+        for (const pipeline of [this.visibilityPipeline, this.packedVisibilityPipeline, this.tonemapPipeline, this.dfgPipeline,
             this.cullPipeline, this.cullResetPipeline, this.uiPipeline]) pipeline?.dispose();
         this.haze?.dispose();
         this.lightGrid.dispose();
@@ -1559,11 +1565,17 @@ export class Renderer {
 
     // ---- setup ----------------------------------------------------------------------------------------------------
 
-    private createPipelines(): void {
-        this.visibilityPipeline = createGraphicsPipeline({
-            file: "nova/visibility.slang", vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: ["rg32uint"], depthFormat: "depth32float",
-            cull: "none", depthTest: true, depthWrite: true, depthCompare: "greater", instanceInput: true, name: "nova visibility", defines: [...BUILTIN_MATERIAL_DEFINES],
+    private createVisibilityPipeline(packed: boolean): GraphicsPipeline {
+        const defines = [...BUILTIN_MATERIAL_DEFINES];
+        if (packed) defines.push("NOVA_PACKED_VISIBILITY");
+        return createGraphicsPipeline({
+            file: "nova/visibility.slang", vertexEntry: "vsMain", pixelEntry: "psMain", colorFormats: [packed ? "r32uint" : "rg32uint"], depthFormat: "depth32float",
+            cull: "none", depthTest: true, depthWrite: true, depthCompare: "greater", instanceInput: true, name: packed ? "nova packed visibility" : "nova visibility", defines,
         });
+    }
+
+    private createPipelines(): void {
+        this.visibilityPipeline = this.createVisibilityPipeline(false);
         this.resolvePipelines.clear();
         this.tonemapPipeline = createComputePipeline({ file: "nova/tonemap.slang", entry: "main", name: "nova tonemap",
             ...(this.lookData ? { defines: ["NOVA_LOOK_DATA"] } : {}) });
@@ -1590,8 +1602,8 @@ export class Renderer {
         this.canvasHdr = this.hdrOutput ? createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova canvas hdr" }) : null;
     }
 
-    private createVisibility(): GpuTexture {
-        return createTexture({ width: this.renderWidth, height: this.renderHeight, format: "rg32uint", usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "nova visibility" });
+    private createVisibility(format = "rg32uint"): GpuTexture {
+        return createTexture({ width: this.renderWidth, height: this.renderHeight, format, usage: TextureUsage.RenderTarget | TextureUsage.Sampled, name: "nova visibility" });
     }
 
     private createDepth(): GpuTexture {
@@ -1874,7 +1886,7 @@ export class Renderer {
                 prior.set(slot.meshId, slot);
             }
             this.slots = [];
-            let n = 0;
+            let n = 0, maxInstance = 0, maxTriangle = 0;
             for (const mesh of drawables) {
                 const geo = this.resources.getGeometry(mesh.geometry, this.trackVertexMotion && !reference && continuous.has(mesh.geometry.id));
                 const old = prior.get(mesh.id);
@@ -1910,7 +1922,14 @@ export class Renderer {
                 }
                 if (main || forward) triangles += (geo.indexCount / 3) * count;
                 n += count;
+                // Visible draws use the original slot, including any holes for forward and culled objects.
+                // Both slot counts and geometry index counts participate in layout invalidation.
+                if (main) {
+                    maxInstance = n;
+                    maxTriangle = Math.max(maxTriangle, Math.floor(geo.indexCount / 3) - 1);
+                }
             }
+            this.visibilityBits = CoverageSamples.packedBits(maxInstance, maxTriangle);
             this.instanceCount = n;
             this.instanceBuffer = growBuffer(this.instanceBuffer, n * INSTANCE_FLOATS * 4, "nova instances", INSTANCE_FLOATS * 4);
             this.instanceBuffer.write(store.subarray(0, n * INSTANCE_FLOATS));
@@ -2398,9 +2417,10 @@ export class Renderer {
             this.prepareLayers(shifts.length - 1, this.forwardList.length > 0);
             this.integrateSky = !this.layers && shifts.length > 1 && !!this.atmosphereState?.enabled;
             const sky = this.integrateSky ? new Float32Array(shifts.length * 16) : null;
-            while (extra.length >= shifts.length) extra.pop()!.dispose();
+            const format = this.visibilityBits ? "r32uint" : "rg32uint";
+            while (extra.length && (extra.length >= shifts.length || extra[0]!.format !== format)) extra.pop()!.dispose();
             for (let i = 0; i < shifts.length - 1; i++) {
-                const target = extra[i] ??= this.createVisibility();
+                const target = extra[i] ??= this.createVisibility(format);
                 const depth = this.layers?.depth[i] ?? this.depth;
                 sky?.set(this.frameFloats.subarray(48,64), i*16);
                 this.runVisibility(target, depth);
@@ -2422,7 +2442,10 @@ export class Renderer {
             target.clear([0, 0, 0, 0]);
             depth.clear([0, 0, 0, 0], 0);
         } else {
-            this.visibilityPipeline.draw({ frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer }, {
+            const packed = target.format === "r32uint";
+            const pipeline = packed ? (this.packedVisibilityPipeline ??= this.createVisibilityPipeline(true)) : this.visibilityPipeline;
+            pipeline.draw({ frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer,
+                ...(packed ? { instanceBits: this.visibilityBits } : {}) }, {
                 targets: [target], depth, clearColor: [0, 0, 0, 0], clearDepth: 0,
                 instanceBuffer: this.cullVisible!, indirect: { buffer: this.cullArgs!, count: this.instanceCount },
             });
@@ -2742,7 +2765,7 @@ export class Renderer {
         const sss = this.sssOn;
         if (sss) this.subsurface.clear(this.renderWidth, this.renderHeight);
         if (this.layers) this.layers.table.writeTextureIndices([...this.layers.color, this.hdr], "storage");
-        this.visibilityTable = this.shareShading ? this.coverage.bind([...this.extraVisibility, this.visibility], this.shifts!) : undefined;
+        this.visibilityTable = this.shareShading ? this.coverage.bind([...this.extraVisibility, this.visibility], this.shifts!, this.visibilityBits) : undefined;
         this.resolvePipelineFor(this.modeName).dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             ...(this.visibilityTable ? { coverage: this.visibilityTable } : { visibility: this.visibility }),
