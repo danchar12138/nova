@@ -5,6 +5,7 @@ import struct
 import wave
 
 from .assessment import technical_assessment
+from .project_inputs import file_digest
 
 
 RATE, FPS = 48000, 60
@@ -99,7 +100,7 @@ def measure(temp, out, frames, checks, replay_results=(), selected=None):
     review.write_text(PLAYER.replace('/*levels*/', json.dumps(rows)), encoding='utf-8', newline='\n')
     return dict(pcm_signal='nonzero' if pcm_nonzero else 'silent',
                 quantized_to_silence=not pcm_nonzero and any(r['peak'] > 0 for r in rows),
-                wav=str(wav), timeline=str(path), review=str(review), frames=frames, samples_per_channel=frames * STEP,
+                wav=str(wav), wav_sha256=file_digest(wav), timeline=str(path), review=str(review), frames=frames, samples_per_channel=frames * STEP,
                 peak=max(r['peak'] for r in rows), silent_frames=sum(r['peak'] == 0 for r in rows),
                 checks=len(checks), failed=len(failures), first_failure=min(failures, key=lambda x: x['frame'], default=None))
 

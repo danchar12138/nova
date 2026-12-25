@@ -8,6 +8,7 @@ import threading
 import time
 
 from .common import progress
+from .project_inputs import file_digest
 
 
 IDLE_SECONDS = 300
@@ -93,10 +94,18 @@ def frame_stamp(path):
     return None
 
 
+def submitted_frame(path, stamp=None):
+    stamp = stamp or frame_stamp(path)
+    if stamp is None:
+        raise OSError(f'missing capture frame: {path.name}')
+    return (*stamp, file_digest(path))
+
+
 class LiveVideo:
     """Send frame availability to the native encoder. No queued image data or polling the whole directory."""
-    def __init__(self, executable, folder, fps, frames, *, auto):
+    def __init__(self, executable, folder, fps, frames, *, auto, may_mux=False):
         self.auto = auto
+        self.may_mux = may_mux
         self.folder = folder
         self.frames = frames
         self.target = folder.parent / 'silent.mp4'
@@ -137,7 +146,7 @@ class LiveVideo:
         with pipe:
             for n in range(1, self.frames + 1):
                 stamp = self._wait(n, done)
-                self.stamps.append(stamp)
+                self.stamps.append(submitted_frame(self._path(n), stamp) if self.may_mux else stamp)
                 if self.started is None:
                     self.started = time.monotonic()
                 pipe.write('F')
@@ -165,6 +174,6 @@ class LiveVideo:
         if len(self.stamps) != self.frames:
             raise OSError('live video did not consume the complete sequence')
         for i, stamp in enumerate(self.stamps, 1):
-            if stamp != frame_stamp(self._path(i)):
+            if stamp[:3] != frame_stamp(self._path(i)):
                 raise OSError(f'capture changed after video submission at frame {i}')
         return result

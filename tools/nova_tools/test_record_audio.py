@@ -1,6 +1,7 @@
 """Deterministic replay capture contracts without a device or graphics hardware."""
 from contextlib import redirect_stdout
 import math
+import os
 from io import StringIO
 import json
 import struct
@@ -23,11 +24,23 @@ def capture_dir(project, args):
     return shots
 
 
-def publish_frame(folder, index, green):
+def publish_frame(folder, index, green, *, pad=0):
     # Match writePng: a live encoder may read the final name immediately after publication.
     pending = folder / 'writing.png'
     Image.new('RGB', (64, 64), (0, green, 0)).save(pending)
+    if pad:
+        pending.write_bytes(pending.read_bytes().ljust(pad, b'\0'))
     pending.rename(folder / f'frame-{index:04d}.png')
+
+
+def replace_same_metadata(path, content):
+    before = path.stat()
+    if len(content) != before.st_size or content == path.read_bytes():
+        raise AssertionError('expected a different payload of the same size')
+    path.write_bytes(content)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    if record.file_stamp(path) != [before.st_ino, before.st_size, before.st_mtime_ns]:
+        raise AssertionError('metadata changed')
 
 
 class RecordAudio(unittest.TestCase):
@@ -269,6 +282,11 @@ for i in range(30):
                 self.assertEqual(invoke(['recover'], 0)['pending_encodes'][0]['resume_from'], 'mix')
                 self.assertEqual(invoke(retry, 130)['scope'], 'mix-and-encode')
             raw = plan.parent / 'mix.f32'
+            original = raw.read_bytes()
+            replace_same_metadata(raw, b'X' + original[1:])
+            self.assertIn('changed raw mix', invoke(['recover'], 0)['blocked'][0]['message'])
+            invoke(retry, record.EXIT_USAGE)
+            replace_same_metadata(raw, original)
             saved = raw.rename(raw.with_suffix('.saved'))
             raw.write_bytes(bytes(audio.BLOCK.size * 2))
             self.assertIn('changed raw mix', invoke(['recover'], 0)['blocked'][0]['message'])
@@ -416,7 +434,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
                                    cwd=Path(__file__).resolve().parents[1], timeout=15)
             self.assertEqual(child.returncode, 73)
             self.assertIn('retry_pending', json.loads(plan.read_bytes()))
-        (folder / 'video.mp4').write_bytes(b'changed externally')
+        replace_same_metadata(folder / 'video.mp4', b'modified')
         with patch.object(record, 'run_engine') as launch, patch.object(record, 'encode_capture') as encode:
             result = record.recovery_options(self.root)
             self.assertEqual(result['pending_encodes'], [])
@@ -429,7 +447,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
             self.assertEqual(json.loads(Path(receipt['manifest']).read_bytes())['retry']['decoded'], dict(frames=1))
             self.assertEqual(record.recovery_options(self.root)['confirmed_retries'], [])
             self.assertNotIn('retry', json.loads(plan.read_bytes()))
-            self.assertEqual((folder / 'video.mp4').read_bytes(), b'changed externally')
+            self.assertEqual((folder / 'video.mp4').read_bytes(), b'modified')
             launch.assert_not_called()
             encode.assert_not_called()
 
@@ -546,6 +564,15 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
             self.assertTrue((folder / 'frame-0061.png').exists())
             self.assertTrue((folder / 'mix.wav').exists())
             args = result['retry_args'][1:]
+            wav = folder / 'mix.wav'
+            original = wav.read_bytes()
+            for sample in (b'\0\0', b'\0\x40'):
+                replace_same_metadata(wav, original[:-2] + sample)
+                self.assertIn('mix.wav', record.recovery_options(self.root)['blocked'][0]['message'])
+                self.assertIn('mix.wav', invoke(args)[1]['message'])
+                self.assertFalse((folder / 'video.mp4').exists())
+                self.assertEqual(old.read_bytes(), b'prior')
+            replace_same_metadata(wav, original)
             for peak in (0.0, None, -1, True, float('nan'), float('inf')):
                 rc, result = invoke(args)
                 self.assertEqual(result['result'], 'encode-error')
@@ -1199,7 +1226,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         def source(project, args, **kwargs):
             folder = capture_dir(project, args)
             for i in range(1, 16):
-                publish_frame(folder, i, 0)
+                publish_frame(folder, i, 0, pad=512 if i == 3 else 0)
             (folder / 'mix.f32').write_bytes(bytes(audio.BLOCK.size * 15))
             return 0, dict(sim_frames=15, audio_usage=dict(initializations=1, offline_sample_frames=12000)), ''
 
@@ -1209,7 +1236,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
             return original(cmd, *args, **kwargs)
 
         with patch.object(record, 'run_engine', side_effect=source) as engine, patch.object(record.shutil, 'which', return_value=None):
-            for changed in ('frame', 'video', 'retry'):
+            for changed in ('frame', 'video', 'retry', 'same-frame', 'same-video'):
                 with patch.object(record.media_process, 'run_media', side_effect=fail_mux), redirect_stdout(StringIO()) as out:
                     self.assertNotEqual(record.record([str(self.root), 'frames=15', 'pipeline=overlap']), 0)
                 result = json.loads(out.getvalue())
@@ -1218,6 +1245,14 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
                 if changed == 'frame':
                     (folder / 'frame-0003.png').unlink()
                     publish_frame(folder, 3, 255)
+                elif changed == 'same-frame':
+                    path = folder / 'frame-0003.png'
+                    publish_frame(folder, 18, 255)
+                    replace_same_metadata(path, (folder / 'frame-0018.png').read_bytes().ljust(path.stat().st_size, b'\0'))
+                elif changed == 'same-video':
+                    data = retained.read_bytes()
+                    damaged = data[:-1] + bytes([data[-1] ^ 1])
+                    replace_same_metadata(retained, damaged)
                 elif changed == 'retry':
                     with patch.object(record.media_process, 'run_media', side_effect=fail_mux), redirect_stdout(StringIO()) as out:
                         self.assertNotEqual(record.record(result['retry_args'][1:]), 0)
@@ -1231,16 +1266,16 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
                 decoded = json.loads(out.getvalue())['decoded']
                 self.assertEqual(decoded['pipeline'], 'serial')
                 self.assertEqual(decoded['frames'], 15)
-                if changed == 'frame':
+                if changed in ('frame', 'same-frame'):
                     check = subprocess.run([str(record.exe_path().with_name('nova_mp4.exe')), '--verify', 'video.mp4', '--markers'],
                                            cwd=folder, capture_output=True, timeout=30, check=True)
                     self.assertEqual([i for i,v in enumerate(json.loads(check.stdout)['video_green8']) if v > 128], [2])
                     self.assertFalse(retained.exists())
-                elif changed == 'video':
-                    self.assertEqual(retained.read_bytes(), b'replacement')
+                elif changed in ('video', 'same-video'):
+                    self.assertEqual(retained.read_bytes(), b'replacement' if changed == 'video' else damaged)
                 else:
                     self.assertFalse(retained.exists())
-            self.assertEqual(engine.call_count, 3)
+            self.assertEqual(engine.call_count, 5)
 
     def test_auto_encoder_thresholds_come_from_actual_image_size_and_total_work(self):
         folder = self.root / 'media'
