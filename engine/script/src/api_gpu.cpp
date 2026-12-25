@@ -13,6 +13,16 @@ namespace {
 
 gpu::Gpu* gpuOrNull() { return bindingContext().services ? bindingContext().services->gpu : nullptr; }
 
+gpu::ReadbackAllocator scriptReadback() {
+    // Capture ownership, never an isolate or JS view. The allocator is thread-safe and can outlive the host.
+    return [allocator = bindingContext().allocator](size_t bytes) -> std::shared_ptr<uint8_t[]> {
+        auto* ptr = static_cast<uint8_t*>(allocator->AllocateUninitialized(bytes));
+        if (!ptr)
+            return {};
+        return {ptr, ScriptAllocation{allocator, bytes}};
+    };
+}
+
 Error noGpu() { return makeError(err::GPU_7, "the GPU layer is not available in this run (headless script tests have no device)"); }
 
 #define NOVA_NEED_GPU()           \
@@ -328,13 +338,35 @@ Result<double> gpuReadBuffer(uint64_t buffer, uint64_t offset, uint64_t size) {
     if (auto r = requireBufferRange(*g, buffer, offset, size, "readBuffer"); !r)
         return r.error();
     if (size == 0) return makeError(err::GPU_7, "readBuffer: size must be greater than 0 bytes");
-    return static_cast<double>(g->record(gpu::CmdReadBuffer{buffer, offset, size, 0}));
+    return static_cast<double>(g->record(gpu::CmdReadBuffer{buffer, offset, size, 0, scriptReadback()}));
+}
+
+Result<double> gpuReadBufferReusing(uint64_t buffer, uint64_t offset, BufferTransfer storage) {
+    NOVA_NEED_GPU();
+    const auto target = storage.buffer;
+    const size_t size = target->ByteLength();
+    if (!size || !target->IsDetachable() || target->IsResizableByUserJavaScript())
+        return makeError(err::GPU_7, "readReusing: expected a nonempty fixed transferable ArrayBuffer");
+    if (auto r = requireBufferRange(*g, buffer, offset, size, "readReusing"); !r)
+        return r.error();
+    auto store = target->GetBackingStore();
+    if (!target->Detach({}).FromMaybe(false))
+        return makeError(err::GPU_7, "readReusing: cannot transfer ArrayBuffer");
+    // Command copies share a single claim. Only the first completion may write into the detached store.
+    auto* ptr = static_cast<uint8_t*>(store->Data());
+    auto claim = std::make_shared<TransferredAllocation>(TransferredAllocation{std::move(store)});
+    auto allocate = [claim, ptr, size](size_t bytes) -> std::shared_ptr<uint8_t[]> {
+        if (!claim->store || bytes != size)
+            return {};
+        return {ptr, std::move(*claim)};
+    };
+    return static_cast<double>(g->record(gpu::CmdReadBuffer{buffer, offset, size, 0, std::move(allocate)}));
 }
 
 Result<double> gpuReadTexture(uint64_t texture) {
     NOVA_NEED_GPU();
     if (auto r = requireValid(*g, texture, "readTexture"); !r) return r.error();
-    return static_cast<double>(g->record(gpu::CmdReadTexture{texture, 0}));
+    return static_cast<double>(g->record(gpu::CmdReadTexture{texture, 0, scriptReadback()}));
 }
 
 std::vector<gpu::ReadbackResult> gpuPollReadbacks() {

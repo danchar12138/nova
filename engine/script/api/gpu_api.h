@@ -2,8 +2,7 @@
 
 // Native API of the L1 GPU layer as seen by scripts. Every declaration marked `// @fn` becomes a function on the
 // `native` object (see types/nova-native.d.ts) through tools/bindgen. `///` lines become JSDoc. Implementations live in
-// src/api_gpu.cpp. Only plain types are allowed: bool, integers, float, double, std::string, std::vector<T>,
-// std::array<T, N>, std::span<const uint8_t> and structs marked `// @struct`.
+// src/api_gpu.cpp. BufferTransfer lets the callee validate a whole ArrayBuffer before taking ownership.
 
 #include <cstdint>
 #include <span>
@@ -12,6 +11,10 @@
 
 #include "nova/core/result.h"
 #include "nova/gpu/gpu.h"
+
+namespace nova::script {
+struct BufferTransfer;
+}
 
 namespace nova::script::api {
 
@@ -118,6 +121,10 @@ Result<void> gpuCopyTexture(uint64_t src, uint64_t dst);
 // @fn
 /// Starts reading `size` bytes of a buffer back to the CPU. Returns a ticket; results arrive via gpuPollReadbacks.
 Result<double> gpuReadBuffer(uint64_t buffer, uint64_t offset, uint64_t size);
+
+// @fn
+/// Transfers an entire fixed ArrayBuffer into a queued read. Validation precedes detachment. Poll for the new owner.
+Result<double> gpuReadBufferReusing(uint64_t buffer, uint64_t offset, BufferTransfer storage);
 
 // @fn
 /// Starts reading a texture back to the CPU. Returns a ticket.

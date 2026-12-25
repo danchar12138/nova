@@ -33,6 +33,35 @@ it("exact graphics > concurrent readbacks preserve command order and independent
     }
 });
 
+it("exact graphics > storage transfers validate before detachment and isolate concurrent owners", async () => {
+    const buffer = createBuffer({ size:16, usage });
+    const storage = new ArrayBuffer(8), alias = new Uint8Array(storage,2,4);
+    alias.fill(17);
+    expect(() => buffer.readReusing(storage,9)).toThrow("exceed buffer capacity");
+    expect(() => buffer.readReusing(new ArrayBuffer(0))).toThrow("nonempty fixed transferable");
+    expect(() => buffer.readReusing(alias as unknown as ArrayBuffer)).toThrow("must be an ArrayBuffer");
+    expect(Array.from(alias)).toEqual([17,17,17,17]);
+    buffer.write(Uint32Array.of(1,2,3,4));
+    const old = await buffer.read(0,8);
+    const tail = buffer.readReusing(storage,8), mid = buffer.readReusing(old,4);
+    expect([storage.byteLength,alias.byteLength,old.byteLength]).toEqual([0,0,0]);
+    expect(() => buffer.readReusing(storage)).toThrow("nonempty fixed transferable");
+    let current = await mid;
+    expect(Array.from(new Uint32Array(current))).toEqual([2,3]);
+    for (let i=0; i<24; ++i) {
+        const previous = new Uint32Array(current);
+        buffer.write(Uint32Array.of(i,100+i),4);
+        const next = buffer.readReusing(current,4);
+        if (i===23) buffer.dispose();
+        current = await next;
+        expect(previous.byteLength).toBe(0);
+        expect(Array.from(new Uint32Array(current))).toEqual([i,100+i]);
+    }
+    expect(Array.from(new Uint32Array(await tail))).toEqual([3,4]);
+    expect(() => buffer.readReusing(current)).toThrow("NV-HANDLE-0001");
+    expect(current.byteLength).toBe(8);
+});
+
 it("exact graphics > staging cache bounds retained bytes and expires without more readbacks", async () => {
     const { readbackCacheLimitBytes: cap, readbackIdleFrames: lifetime } = resources();
     expect(lifetime).toBeGreaterThan(0);
@@ -78,6 +107,38 @@ it("exact graphics > invalid buffer ranges fail before recording and leave later
 });
 
 const floatUsage = TextureUsage.Sampled | TextureUsage.CopyDst | TextureUsage.CopySrc;
+
+it("exact graphics > compressed blocks and padded rows reach independent script storage with exact footprints", async () => {
+    const buffer = createBuffer({size:16,usage});
+    buffer.write(Uint32Array.of(1,2,3,4));
+    for (const [format,block,bytes] of [["bc1unorm",4,8],["bc4unorm",4,8],["bc5unorm",4,16],["bc7srgb",4,16],["rgba8unorm",1,4]] as const) {
+        const width = 12, height = 8, rows = height/block, packed = width/block*bytes;
+        const texture = createTexture({width,height,format,usage:floatUsage});
+        const src = Uint8Array.from({length:rows*packed},(_,i) => (i*31+7)%256);
+        const before = resources();
+        texture.write(src);
+        const first = texture.read(), range = buffer.read(4,8);
+        texture.write(new Uint8Array(src.length));
+        const second = texture.read();
+        texture.dispose();
+        const [a,b,c] = await Promise.all([first,range,second]);
+        const after = resources(), total = 2*a.rowPitch*rows + 8;
+        expect(after.readbackBytes-before.readbackBytes).toBe(total);
+        expect(after.directReadbackBytes-before.directReadbackBytes).toBe(total);
+        expect([a.width,a.height,a.data.byteLength,c.data.byteLength]).toEqual([width,height,a.rowPitch*rows,a.rowPitch*rows]);
+        expect(a.rowPitch>=packed).toBe(true);
+        expect(Array.from(new Uint32Array(b))).toEqual([2,3]);
+        const data = new Uint8Array(a.data);
+        for (let y=0;y<rows;++y) {
+            const row = data.subarray(y*a.rowPitch,(y+1)*a.rowPitch);
+            expect(Array.from(row.subarray(0,packed))).toEqual(Array.from(src.subarray(y*packed,(y+1)*packed)));
+            expect(row.subarray(packed).every(v => v===0)).toBe(true);
+        }
+        data.fill(255);
+        expect(new Uint8Array(c.data).every(v => v===0)).toBe(true);
+    }
+    buffer.dispose();
+});
 
 it("exact graphics > float readback and baked colors preserve every binary16 value including diagnostics", async () => {
     const texture = createTexture({ width:128,height:128,format:"rgba16float",usage:floatUsage });

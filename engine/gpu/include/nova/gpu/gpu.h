@@ -19,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <variant>
@@ -179,8 +180,20 @@ struct CmdDraw {
 struct CmdCopyBuffer { Id src; Id dst; uint64_t srcOffset; uint64_t dstOffset; uint64_t size; };
 /// Copies the whole texture, or (`region`) the `width` x `height` texels at (srcX, srcY) of mip `srcMip` to (dstX, dstY) of mip `dstMip` (block aligned for BC formats).
 struct CmdCopyTexture { Id src; Id dst; bool region = false; uint32_t srcX = 0, srcY = 0, dstX = 0, dstY = 0, width = 0, height = 0, srcMip = 0, dstMip = 0; };
-struct CmdReadBuffer { Id buffer; uint64_t offset; uint64_t size; uint64_t ticket; };
-struct CmdReadTexture { Id texture; uint64_t ticket; };
+// Called on completion with the exact footprint. Each allocation must be private until pollReadbacks.
+using ReadbackAllocator = std::function<std::shared_ptr<uint8_t[]>(size_t)>;
+struct CmdReadBuffer {
+    Id buffer;
+    uint64_t offset;
+    uint64_t size;
+    uint64_t ticket;
+    ReadbackAllocator allocate = {};
+};
+struct CmdReadTexture {
+    Id texture;
+    uint64_t ticket;
+    ReadbackAllocator allocate = {};
+};
 struct CmdBuildAccel { Id as; bool top = false; bool update = false; std::vector<float> transforms; std::vector<Id> blas; std::vector<uint32_t> ids, flags; };
 struct CmdPresent { Id texture; };
 /// Runs a native handler registered by the application (Streamline, other vendor SDKs) at this point of the frame. `textures` are
@@ -211,13 +224,19 @@ struct FrameCommands {
     uint64_t frame = 0;
 };
 
+struct ReadbackBytes {
+    std::shared_ptr<uint8_t[]> memory;
+    size_t length = 0;
+    std::span<const uint8_t> view() const { return {memory.get(), length}; }
+};
+
 // @struct
 struct ReadbackResult {
     uint64_t ticket = 0;
-    std::vector<uint8_t> data;
+    ReadbackBytes data;
     uint32_t width = 0;      // textures only, texels
     uint32_t height = 0;     // textures only, texels
-    uint32_t rowPitch = 0;   // textures only, bytes between rows
+    uint32_t rowPitch = 0;   // textures only, bytes between rows of texels or compressed blocks
     std::string format;      // textures only
     bool failed = false;
 };

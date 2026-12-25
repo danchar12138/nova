@@ -169,7 +169,7 @@ struct ReadbackCache {
         uint64_t frame;
     };
     std::deque<Entry> idle;
-    uint64_t bytes = 0, allocations = 0, reuses = 0;
+    uint64_t bytes = 0, allocations = 0, reuses = 0, deliveredBytes = 0, directBytes = 0;
 
     void discardOldest() {
         bytes -= idle.front().buffer->getDesc().byteSize;
@@ -205,8 +205,9 @@ struct PendingReadback {
     uint64_t frame = 0;
     nvrhi::BufferHandle buffer;
     nvrhi::StagingTextureHandle texture;
-    uint64_t size = 0;
-    uint32_t width = 0, height = 0;
+    ReadbackAllocator allocate;
+    size_t rowBytes = 0;
+    uint32_t rows = 1, width = 0, height = 0;
     std::string format;
 };
 
@@ -926,6 +927,7 @@ void Gpu::shutdown() {
     if (d.warmThread.joinable()) d.warmThread.join();
     std::lock_guard lock(d.mutex);
     d.pendingReadbacks.clear();
+    d.completedReadbacks.clear();
     d.readbackCache = {};
     d.probes.clear();
     for (auto& timers : d.passTimers) timers.clear();
@@ -1566,10 +1568,38 @@ void Gpu::frameCompleted(uint64_t completedFrame) {
         }
         ReadbackResult result;
         result.ticket = it->ticket;
+        auto copy = [&](const void* mapped, size_t pitch) {
+            if (!it->rowBytes || pitch < it->rowBytes || !it->rows || pitch > SIZE_MAX / it->rows) {
+                log::warn(err::GPU_7, "gpu", "invalid row pitch {} for readback {} ({} bytes per row)", pitch,
+                          it->ticket, it->rowBytes);
+                result.failed = true;
+                return;
+            }
+            const size_t bytes = pitch * it->rows;
+            auto storage = it->allocate ? it->allocate(bytes) : std::make_shared_for_overwrite<uint8_t[]>(bytes);
+            if (!storage) {
+                result.failed = true;
+                log::warn(err::GPU_7, "gpu", "cannot allocate {} CPU bytes for readback {}", bytes, it->ticket);
+                return;
+            }
+            if (pitch == it->rowBytes) {
+                std::memcpy(storage.get(), mapped, bytes);
+            } else {
+                // GPU padding (including the end of the final row) is not part of the source footprint.
+                for (size_t offset = 0; offset < bytes; offset += pitch) {
+                    std::memcpy(storage.get() + offset, static_cast<const uint8_t*>(mapped) + offset, it->rowBytes);
+                    std::memset(storage.get() + offset + it->rowBytes, 0, pitch - it->rowBytes);
+                }
+            }
+            result.data = {std::move(storage), bytes};
+            d.readbackCache.deliveredBytes += bytes;
+            if (it->allocate)
+                d.readbackCache.directBytes += bytes;
+        };
         if (it->buffer) {
             void* mapped = d.device->mapBuffer(it->buffer, nvrhi::CpuAccessMode::Read);
             if (mapped) {
-                result.data.assign(static_cast<uint8_t*>(mapped), static_cast<uint8_t*>(mapped) + it->size);
+                copy(mapped, it->rowBytes);
                 d.device->unmapBuffer(it->buffer);
                 d.readbackCache.recycle(std::move(it->buffer), completedFrame);
             } else {
@@ -1579,7 +1609,7 @@ void Gpu::frameCompleted(uint64_t completedFrame) {
             size_t rowPitch = 0;
             void* mapped = d.device->mapStagingTexture(it->texture, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Read, &rowPitch);
             if (mapped) {
-                result.data.assign(static_cast<uint8_t*>(mapped), static_cast<uint8_t*>(mapped) + rowPitch * it->height);
+                copy(mapped, rowPitch);
                 result.rowPitch = static_cast<uint32_t>(rowPitch);
                 result.width = it->width;
                 result.height = it->height;
@@ -2007,7 +2037,8 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             pr.ticket = c.ticket;
             pr.frame = frame.frame;
             pr.buffer = std::move(staging);
-            pr.size = c.size;
+            pr.rowBytes = c.size;
+            pr.allocate = c.allocate;
             std::lock_guard lock(d.mutex);
             if (allocate)
                 ++d.readbackCache.allocations;
@@ -2034,7 +2065,11 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             pr.texture = staging;
             pr.width = td.width;
             pr.height = td.height;
-            pr.format = nvrhi::getFormatInfo(td.format).name;
+            const auto& fi = nvrhi::getFormatInfo(td.format);
+            pr.format = fi.name;
+            pr.allocate = c.allocate;
+            pr.rows = (td.height + fi.blockSize - 1) / fi.blockSize;
+            pr.rowBytes = size_t((td.width + fi.blockSize - 1) / fi.blockSize) * fi.bytesPerBlock;
             std::lock_guard lock(d.mutex);
             d.pendingReadbacks.push_back(std::move(pr));
         } else if constexpr (std::is_same_v<T, CmdNative>) {
@@ -2214,10 +2249,12 @@ Result<std::string> Gpu::callService(const std::string& name, const std::string&
         const auto& cache = impl_->readbackCache;
         return std::format(
             "{{\"cachedFramebuffers\":{},\"pendingRetirements\":{},\"idleReadbackBuffers\":{},\"idleReadbackBytes\":{},"
+            "\"readbackBytes\":{},\"directReadbackBytes\":{},"
             "\"readbackReuses\":{},\"readbackAllocations\":{},\"readbackCacheLimitBytes\":{},"
             "\"readbackCacheLimitBuffers\":{},\"readbackIdleFrames\":{}}}",
             impl_->cachedFramebuffers.load(std::memory_order_relaxed), impl_->retired.size(), cache.idle.size(),
-            cache.bytes, cache.reuses, cache.allocations, cache.maxBytes, cache.maxBuffers, cache.idleFrames);
+            cache.bytes, cache.deliveredBytes, cache.directBytes, cache.reuses, cache.allocations, cache.maxBytes,
+            cache.maxBuffers, cache.idleFrames);
     }
     if (name == "gpu.timing.allocate") {
         // Process-wide, including replacement GPU objects and script contexts. The id is opaque to callers.

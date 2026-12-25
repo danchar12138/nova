@@ -184,10 +184,25 @@ export class GpuBuffer extends GpuObject {
 
     /** Copies `size` bytes at this command into an independent CPU snapshot after GPU completion.
      * The byte range must fit this buffer and be nonempty. Invalid ranges throw before submission.
-     * Only completed, unmapped staging buffers of the same size are reused. See {@link nativeService} `gpu.resources`. */
+     * Copies once from mapped GPU staging into private ArrayBuffer storage. Use {@link GpuBuffer.readReusing}
+     * to transfer a previous snapshot. Staging reuse is tracked via {@link nativeService} `gpu.resources`. */
     read(offset = 0, size = this.size - offset): Promise<ArrayBuffer> {
         this.alive("read");
-        return waitReadback(native.gpuReadBuffer(this.id, offset, size)).then((r) => toArrayBuffer(r.data));
+        return waitReadback(native.gpuReadBuffer(this.id, offset, size)).then((r) => r.data!);
+    }
+
+    /** Reuse CPU storage for repeated GPU reads (复用回读内存). Reads storage.byteLength bytes at byte offset.
+     * Transfers ownership immediately, detaching storage and ALL its views. Use the returned ArrayBuffer next time.
+     * Requires a nonempty fixed transferable ArrayBuffer. Invalid ranges throw before transfer. A GPU failure rejects
+     * after transfer and loses the storage. Use {@link GpuBuffer.read} to keep previous snapshots.
+     * @example
+     * let storage = new ArrayBuffer(4096);
+     * storage = await buffer.readReusing(storage, offset);
+     * const current = new Float32Array(storage);
+     */
+    readReusing(storage: ArrayBuffer, offset = 0): Promise<ArrayBuffer> {
+        this.alive("readReusing");
+        return waitReadback(native.gpuReadBufferReusing(this.id, offset, storage)).then(r => r.data!);
     }
 }
 
@@ -276,7 +291,7 @@ export class GpuTexture extends GpuObject {
             height: r.height!,
             rowPitch: r.rowPitch!,
             format: r.format!,
-            data: toArrayBuffer(r.data),
+            data: r.data!,
         }));
     }
 
@@ -335,7 +350,7 @@ export class GpuTexture extends GpuObject {
 export interface TextureReadback {
     width: number;
     height: number;
-    /** Bytes between rows. */
+    /** Bytes between rows, including zero padding. BC formats use ceil(height / 4) rows of 4x4 blocks. */
     rowPitch: number;
     /** Native format name, e.g. RGBA8_UNORM for rgba8unorm. */
     format: string;
@@ -387,12 +402,6 @@ const pendingReadbacks = new Map<number, { resolve: (r: ReadbackResult) => void;
 
 function waitReadback(ticket: number): Promise<ReadbackResult> {
     return new Promise((resolve, reject) => pendingReadbacks.set(ticket, { resolve, reject }));
-}
-
-function toArrayBuffer(data: ArrayBuffer | ArrayBufferView | number[] | undefined): ArrayBuffer {
-    if (data instanceof ArrayBuffer) return data;
-    if (ArrayBuffer.isView(data)) return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
-    return new ArrayBuffer(0);
 }
 
 /**
@@ -1040,6 +1049,8 @@ export function nativePass(name: string, textures: Array<GpuTexture | null>, val
  * `idleReadbackBuffers` and `idleReadbackBytes` count idle staging buffers and their logical bytes, excluding textures,
  * in-flight copies and CPU snapshots. `readbackCacheLimitBuffers` and `readbackCacheLimitBytes` cap retention. Oldest entries
  * expire after `readbackIdleFrames` completed frames. `readbackAllocations` and `readbackReuses` are device lifetime totals.
+ * `readbackBytes` counts completed CPU snapshot bytes including row padding, `directReadbackBytes` the subset
+ * written directly into caller-allocated storage (including script ArrayBuffers). Both accumulate over device lifetime.
  * Counts can lag dispose() by several frames. For process memory in MB see {@link videoMemory}.
  * `gpu.timing.allocate` returns `{ id: string }`, an opaque dimensionless identity unique for this process, including hot reloads.
  * `gpu.timing` returns `frame`, `gpuMs` and the name-aggregated `resolveMs`, in milliseconds. Unavailable durations are -1.

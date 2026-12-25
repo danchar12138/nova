@@ -4,6 +4,7 @@
 
 #include <v8.h>
 
+#include <memory>
 #include <string>
 
 #include "nova/script/host.h"
@@ -13,11 +14,28 @@ namespace nova::script {
 /// Everything a native binding needs while it registers or runs.
 struct BindingContext {
     HostServices* services = nullptr;
+    std::shared_ptr<v8::ArrayBuffer::Allocator> allocator;
     /// Throws a JS Error carrying `code` (for example "NV-GPU-0007") so the script sees `error.code`.
     void (*throwCoded)(v8::Isolate*, const char* code, const std::string& message) = nullptr;
 };
 
 BindingContext& bindingContext();
+
+// Only memory from V8's sandbox allocator may be adopted as an ArrayBuffer.
+struct BufferTransfer {
+    v8::Local<v8::ArrayBuffer> buffer;
+};
+
+struct TransferredAllocation {
+    std::shared_ptr<v8::BackingStore> store;
+    void operator()(uint8_t*) const {}  // The backing store owns the allocation.
+};
+
+struct ScriptAllocation {
+    std::shared_ptr<v8::ArrayBuffer::Allocator> allocator;
+    size_t length;
+    void operator()(uint8_t* data) const { allocator->Free(data, length); }
+};
 
 /// Packaged games keep `<project>/.nova/...` and `<project>/saves/...` in the user data directory; returns `p` unchanged otherwise.
 namespace api {

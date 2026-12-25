@@ -131,6 +131,31 @@ it("project deformation > concurrent vertex ranges keep the submitted view, tran
     } finally { a.dispose(); b.dispose(); geo.dispose(); }
 });
 
+it("project deformation > recycled packed vertices never alias returned channels or simultaneous poses", async () => {
+    const {mesh,geo,weights} = fixture(0,0.125), cache = new GpuGeometryCache();
+    try {
+        const submit = (frame: number) => {
+            weights[0] = frame;
+            mesh.updateSkin(cache,frame);
+            return geo.readPose(cache);
+        };
+        const first = await submit(1);
+        const pending = [submit(2), submit(3), submit(4)];
+        const poses = [first, ...await Promise.all(pending)];
+        const last = submit(5);
+        cache.dispose();
+        poses.push(await last);
+        for (const [i,pose] of poses.entries()) {
+            expect(pose.frame).toBe(i+1);
+            const p = pose.geometry.attributes.position!;
+            expect(p.getZ(0)).toBe((i+1)*0.125);
+            expect(pose.geometry.attributes.color!.getX(0)).toBe(0.5);
+            expect(Array.from(pose.geometry.index!.array)).toEqual([0,1,2]);
+            p.array.fill(0); pose.geometry.attributes.color!.array.fill(0); pose.geometry.index!.array.fill(0);
+        }
+    } finally { cache.dispose(); geo.dispose(); }
+});
+
 it("project deformation > successive local XYZ views feed static collision snapshots without changing the original pose", async () => {
     const {mesh,geo,weights} = fixture(0,0.125), cache = new GpuGeometryCache(), world = new Physics({autoStep:false});
     const indices = Uint32Array.of(99,0,1,2,99).subarray(1,4);

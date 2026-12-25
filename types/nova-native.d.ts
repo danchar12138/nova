@@ -148,7 +148,7 @@ export interface ReadbackResult {
   width?: number;
   /** textures only, texels */
   height?: number;
-  /** textures only, bytes between rows */
+  /** textures only, bytes between rows of texels or compressed blocks */
   rowPitch?: number;
   /** textures only */
   format?: string;
@@ -848,6 +848,11 @@ export interface Native {
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   gpuReadBuffer(buffer: number, offset: number, size: number): number;
+  /**
+   * Transfers an entire fixed ArrayBuffer into a queued read. Validation precedes detachment. Poll for the new owner.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  gpuReadBufferReusing(buffer: number, offset: number, storage: ArrayBuffer): number;
   /**
    * Starts reading a texture back to the CPU. Returns a ticket.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.

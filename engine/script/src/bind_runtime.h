@@ -240,6 +240,17 @@ inline bool checkKnownFields(Ctx& c, v8::Local<v8::Object> obj, std::span<const 
     return true;
 }
 
+inline bool fromJs(Ctx& c, v8::Local<v8::Value> v, BufferTransfer& out, const std::string& what) {
+    if (!v->IsArrayBuffer())
+        return typeError(c, what + " must be an ArrayBuffer, got " + describe(v));
+    out.buffer = v.As<v8::ArrayBuffer>();
+    return true;
+}
+
+inline bool fromJs(Ctx& c, v8::Local<v8::Value>, gpu::ReadbackBytes&, const std::string& what) {
+    return typeError(c, what + " is output only");
+}
+
 // ---- C++ -> JS ---------------------------------------------------------------------------------------------------
 
 inline v8::Local<v8::Value> toJs(Ctx& c, bool v) { return v8::Boolean::New(c.isolate, v); }
@@ -251,6 +262,22 @@ inline v8::Local<v8::Value> toJs(Ctx& c, T v) {
 }
 
 inline v8::Local<v8::Value> toJs(Ctx& c, const std::string& v) { return fromUtf8(c.isolate, v); }
+
+inline v8::Local<v8::Value> toJs(Ctx& c, const gpu::ReadbackBytes& v) {
+    if (auto* transfer = std::get_deleter<TransferredAllocation>(v.memory))
+        return v8::ArrayBuffer::New(c.isolate, transfer->store);
+    if (std::get_deleter<ScriptAllocation>(v.memory)) {
+        using Owner = std::shared_ptr<uint8_t[]>;
+        auto store = v8::ArrayBuffer::NewBackingStore(
+            v.memory.get(), v.length, [](void*, size_t, void* owner) { delete static_cast<Owner*>(owner); },
+            new Owner(v.memory));
+        return v8::ArrayBuffer::New(c.isolate, std::move(store));
+    }
+    auto buffer = v8::ArrayBuffer::New(c.isolate, v.length, v8::BackingStoreInitializationMode::kUninitialized);
+    if (v.length)
+        std::memcpy(buffer->Data(), v.memory.get(), v.length);
+    return buffer;
+}
 
 inline v8::Local<v8::Value> toJs(Ctx& c, const std::vector<uint8_t>& v) {
     v8::Local<v8::ArrayBuffer> buffer = v8::ArrayBuffer::New(c.isolate, v.size());

@@ -105,6 +105,8 @@ TEST_CASE("Native output probes distinguish GPU changes from returns without ste
     packet.commands->list = {gpu::CmdClearTexture{id, {0, 0, 0, 1}, 1}, gpu::CmdNative{"test", {id}, {0}},
                              gpu::CmdNative{"test", {id}, {1}},         gpu::CmdNative{"test", {id}, {2}},
                              gpu::CmdNative{"test", {id}, {0}},         gpu::CmdReadTexture{id, 42}};
+    packet.commands->list.push_back(gpu::CmdReadTexture{id, 43, [](size_t) { return std::shared_ptr<uint8_t[]>{}; }});
+    packet.commands->list.push_back(gpu::CmdReadTexture{id, 44});
     app::FrameStats stats;
     REQUIRE(renderer.value()->render(packet, &stats, nullptr).ok());
     REQUIRE(stats.activity.native.size() == 4);
@@ -119,10 +121,18 @@ TEST_CASE("Native output probes distinguish GPU changes from returns without ste
     CHECK(gpu->pollReadbacks().empty());
     gpu->frameCompleted(1);
     const auto tickets = gpu->pollReadbacks();
-    REQUIRE(tickets.size() == 1);
-    CHECK(tickets.front().ticket == 42);
-    REQUIRE_FALSE(tickets.front().data.empty());
-    CHECK(tickets.front().data.front() == 255);
+    REQUIRE(tickets.size() == 3);
+    CHECK(tickets[1].ticket == 43);
+    CHECK(tickets[1].failed);
+    CHECK(tickets[1].data.view().empty());
+    for (size_t i : {0, 2}) {
+        CHECK(tickets[i].ticket == 42 + i);
+        REQUIRE_FALSE(tickets[i].failed);
+        const auto data = tickets[i].data.view();
+        REQUIRE(data.size() == tickets[i].rowPitch * td.height);
+        CHECK(data.front() == 255);
+        CHECK(data.back() == 0);
+    }
     renderer.value().reset();
     gpu.reset();
     const auto audit = device->shutdown();

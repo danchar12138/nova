@@ -20,7 +20,7 @@ import {
 } from "./gpu";
 import { Box3, Matrix4, Quaternion, Sphere, Vector3 } from "./math";
 import type { GpuGeometry, GpuGeometryCache } from "./render/gpuscene";
-import { BufferAttribute, BufferGeometry, packedChannels, unpackVertexAttributes } from "./scene/geometry";
+import { BufferAttribute, BufferGeometry, packedChannels } from "./scene/geometry";
 import type { Material } from "./scene/material";
 import { Mesh } from "./scene/mesh";
 
@@ -566,6 +566,7 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
     /** Read the pose last submitted by {@link SkinnedMesh.updateSkin} on this cache. The returned frame
      * includes holds, skinFrame identifies the update. Queues GPU copies of 64 bytes per vertex and 4 bytes
      * per index before waiting. Returns editable local XYZ, normals, tangents, UV0/1 and authored color.
+     * The cache can retain one packed CPU buffer up to 32 MiB for repeated reads. Returned channels remain independent.
      * Copies source polygon groups and additional CPU channels (including vertexId and materialId) before waiting.
      * Extra channels remain in bind space, cost their byte lengths and are not transformed by the GPU.
      * Choose "positions" for collision or picking without shading channels. Keeps indices, polygon groups and vertexId.
@@ -587,11 +588,11 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
             if (channels === "positions" ? name === "vertexId" : !(packedChannels as readonly string[]).includes(name))
                 geometry.setAttribute(name, attr.clone());
         }
-        const vertices = channels === "positions" ? resources.readPositions(gpu) : gpu.vertices.read(0, gpu.vertexCount * 64);
-        const [data, indices] = await Promise.all([vertices, gpu.indices.read(0, gpu.indexCount * 4)]);
-        const values = new Float32Array(data);
-        if (channels === "positions") geometry.setAttribute("position", new BufferAttribute(values, 3));
-        else for (const [name, attr] of Object.entries(unpackVertexAttributes(values, colored))) geometry.setAttribute(name, attr);
+        const vertices = channels === "positions"
+            ? resources.readPositions(gpu).then(data => ({ position: new BufferAttribute(new Float32Array(data), 3) }))
+            : resources.readAttributes(gpu, colored);
+        const [attributes, indices] = await Promise.all([vertices, gpu.indices.read(0, gpu.indexCount * 4)]);
+        for (const [name, attr] of Object.entries(attributes)) geometry.setAttribute(name, attr);
         geometry.setIndex(new BufferAttribute(new Uint32Array(indices), 1));
         geometry.polygonTriangles = groups;
         return { frame, skinFrame, geometry };

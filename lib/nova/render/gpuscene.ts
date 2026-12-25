@@ -8,7 +8,7 @@ import { buildMipChainRgba8 } from "../assets/mips";
 import { NovaError } from "../errors";
 import { packFiniteHalf } from "../math/half";
 import { Matrix4, type Sphere } from "../math";
-import { packedChannels, attributeValue, collectEdits, geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
+import { packedChannels, unpackVertexAttributes, attributeValue, collectEdits, geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
 import {
     Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, LeafMaterial, OpenPBRMaterial, SlangMaterial, DoubleSide, BackSide,
 } from "../scene/material";
@@ -202,6 +202,7 @@ export class GpuGeometryCache {
     private touch?: ComputePipeline;
     private gathered = 0;
     private positionScratch?: GpuBuffer;
+    private vertexReadback?: ArrayBuffer;
     /** Cumulative GPU position records copied into motion history. Each record occupies 16 bytes. */
     get historyVertices(): number { return this.gathered; }
 
@@ -222,6 +223,16 @@ export class GpuGeometryCache {
         }
         this.gatherPositions(gpu.vertices, this.positionScratch, [{ start: first, end: first + count }], false, 12);
         return this.positionScratch.read(0, size);
+    }
+
+    /** @internal Unpack into independent channels before recycling the temporary packed vertex snapshot. */
+    async readAttributes(gpu: GpuGeometry, colored: boolean) {
+        const size = gpu.vertexCount * VERTEX_FLOATS * 4;
+        const spare = this.vertexReadback;
+        const data = spare?.byteLength === size ? await gpu.vertices.readReusing(spare) : await gpu.vertices.read(0, size);
+        const attributes = unpackVertexAttributes(new Float32Array(data), colored);
+        if (!gpu.vertices.disposed && size <= 32 * 1024 * 1024) this.vertexReadback = data;
+        return attributes;
     }
 
     private gatherPositions(vertices: GpuBuffer, history: GpuBuffer, ranges: Range[], cpuEdit = true, stride = 16): void {
@@ -430,6 +441,7 @@ export class GpuGeometryCache {
         for (const streams of this.streams.values()) for (const stream of streams.values()) stream.buffer.dispose();
         this.geometries.clear(); this.streams.clear(); this.pendingMotion.clear();
         this.positionScratch?.dispose(); this.positionScratch = undefined;
+        this.vertexReadback = undefined;
         this.gather?.dispose(); this.touch?.dispose();
         this.gather = this.touch = undefined;
     }

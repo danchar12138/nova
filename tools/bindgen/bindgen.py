@@ -134,7 +134,7 @@ def ts_type(cpp, structs, *, input_value=False):
     cpp = strip_cv(cpp)
     if cpp in PRIMITIVE_TS:
         return PRIMITIVE_TS[cpp]
-    if cpp == "std::vector<uint8_t>":
+    if cpp in ("std::vector<uint8_t>", "ReadbackBytes", "BufferTransfer"):
         return "ArrayBuffer"
     if cpp == "std::span<const uint8_t>":
         return "ArrayBufferView | ArrayBuffer"

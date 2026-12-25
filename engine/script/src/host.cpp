@@ -130,7 +130,6 @@ BindingContext& bindingContext() {
 struct Host::Impl {
     HostConfig cfg;
     HostServices services;
-    std::unique_ptr<v8::ArrayBuffer::Allocator> allocator;
     v8::Isolate* isolate = nullptr;
     v8::Global<v8::Context> context;
     v8::Global<v8::Object> nativeObj;
@@ -723,6 +722,7 @@ Host::~Host() {
         impl_->nativeModule.Reset();
         impl_->hotData.Reset();
         if (impl_->isolate) impl_->isolate->Dispose();
+        bindingContext() = {};
         g_impl = nullptr;
     }
 }
@@ -739,9 +739,9 @@ Result<std::unique_ptr<Host>> Host::create(const HostConfig& config, const HostS
     bindingContext().services = &impl.services;
     bindingContext().throwCoded = &throwCoded;
 
-    impl.allocator.reset(v8::ArrayBuffer::Allocator::NewDefaultAllocator());
+    bindingContext().allocator.reset(v8::ArrayBuffer::Allocator::NewDefaultAllocator());
     v8::Isolate::CreateParams params;
-    params.array_buffer_allocator = impl.allocator.get();
+    params.array_buffer_allocator_shared = bindingContext().allocator;
     impl.isolate = v8::Isolate::New(params);
     impl.isolate->SetCaptureStackTraceForUncaughtExceptions(true, 20);
     impl.isolate->SetHostInitializeImportMetaObjectCallback(importMetaCallback);

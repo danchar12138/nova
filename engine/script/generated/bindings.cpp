@@ -2373,6 +2373,26 @@ void fn_gpuReadBuffer(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_gpuReadBufferReusing(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "gpuReadBufferReusing(buffer, offset, storage) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint64_t a0{};
+    if (!fromJs(c, args[0], a0, "gpuReadBufferReusing(buffer)")) return;
+    uint64_t a1{};
+    if (!fromJs(c, args[1], a1, "gpuReadBufferReusing(offset)")) return;
+    BufferTransfer a2{};
+    if (!fromJs(c, args[2], a2, "gpuReadBufferReusing(storage)")) return;
+    auto r = api::gpuReadBufferReusing(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 void fn_gpuReadTexture(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 1) {
@@ -5351,6 +5371,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "gpuCopyBuffer"), v8::Function::New(context, fn_gpuCopyBuffer).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuCopyTexture"), v8::Function::New(context, fn_gpuCopyTexture).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuReadBuffer"), v8::Function::New(context, fn_gpuReadBuffer).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "gpuReadBufferReusing"), v8::Function::New(context, fn_gpuReadBufferReusing).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuReadTexture"), v8::Function::New(context, fn_gpuReadTexture).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuPollReadbacks"), v8::Function::New(context, fn_gpuPollReadbacks).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "gpuPresent"), v8::Function::New(context, fn_gpuPresent).ToLocalChecked()).Check();
