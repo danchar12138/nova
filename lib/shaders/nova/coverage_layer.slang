@@ -1,10 +1,11 @@
-// Restore opaque color before sky and forward draws for this projection.
+// Average independent images, in submission order. Only the final input can alias output.
 struct Params
 {
-    DescriptorHandle<Texture2DArray<float4>> layers;
-    DescriptorHandle<RWTexture2D<float4>> hdr;
+    DescriptorHandle<StructuredBuffer<uint>> sources;
+    DescriptorHandle<RWTexture2D<float4>> output;
     uint2 size;
-    uint layer;
+    uint count;
+    uint inPlace;
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -13,5 +14,17 @@ ConstantBuffer<Params> p : register(b0);
 void main(uint3 id : SV_DispatchThreadID)
 {
     if (any(id.xy >= p.size)) return;
-    p.hdr[id.xy] = p.layers.Load(int4(id.xy, p.layer, 0));
+    float4 sum = 0;
+    for (uint i = 0; i < p.count - p.inPlace; i++)
+    {
+        Texture2D<float4> src = DescriptorHandle<Texture2D<float4>>(uint2(p.sources[i], 0));
+        float4 c = src.Load(int3(id.xy, 0));
+        if (all(isfinite(c))) sum += c;
+    }
+    if (p.inPlace != 0)
+    {
+        float4 c = p.output[id.xy];
+        if (all(isfinite(c))) sum += c;
+    }
+    p.output[id.xy] = sum / float(p.count);
 }

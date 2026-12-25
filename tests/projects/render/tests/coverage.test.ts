@@ -91,7 +91,7 @@ it("exact graphics > centroid coverage matches linear gradients and occlusion th
                 expect(snap.spatialShading).toBe(selective ? "selective" : "centroid");
                 expect(snap.spatialPerSampleBound).toEqual(selective ? [panel.material.id] : []);
                 expect(snap.spatialLayers).toBe(z ? 4 : 0);
-                expect(snap.spatialScratchBytes).toBe(32*32*(z ? 84 : 24));
+                expect(snap.spatialScratchBytes).toBe(32*32*(z ? 60 : 24));
                 let maxError = 0;
                 for (let y = 0; y < 32; y++) for (let col = 0; col < 32; col++) {
                     const k = (y*32 + col)*3, ref = expected(col,y,camera === cameras[0],x,z,shifts);
@@ -122,6 +122,54 @@ it("exact graphics > coverage keeps sky behind moving fine geometry at every pro
             const [a,b] = await Promise.all([linearSceneRgb(fast),linearSceneRgb(full)]);
             expect(Math.max(...a.map((v,i) => Math.abs(v-b[i]!)/Math.max(1,b[i]!)))).toBeLessThan(.002);
         }
+    } finally { fast.dispose(); full.dispose(); }
+});
+
+it("exact graphics > atmospheric coverage switches between direct sky and layered forward with moving HDR edges", async () => {
+    const fast = view(), full = view(), scene = new Scene(), camera = new PerspectiveCamera(60, 1, .01, 1000);
+    const panel = new Mesh(new PlaneGeometry(2, 6), new MeshBasicMaterial({color: new Color(6,.5,2)}));
+    const front = new Mesh(new PlaneGeometry(6,4), new MeshBasicMaterial({color: new Color(.5,0,1), transparent:true, opacity:.5}));
+    const behind = new Mesh(new PlaneGeometry(3,6), new MeshBasicMaterial({color: new Color(0,4,0), transparent:true, opacity:.25}));
+    scene.add(panel, front, behind);
+    const sky = [new Atmosphere(),new Atmosphere()];
+    try {
+        for (const [i,r] of [fast,full].entries()) {
+            const a = sky[i]!; a.aerialPerspective = a.lightScene = false; a.sunAngularDiameter = .12;
+            r.atmosphere = a;
+        }
+        const base = SpatialResolve.rotated4();
+        for (const [step,n] of [4,2,4,32,32,3,1,4,4].entries()) {
+            const w = step < 5 ? 32 : 37, h = step < 5 ? 32 : 29;
+            fast.resize(w,h); full.resize(w,h); camera.aspect = w/h; camera.updateProjectionMatrix();
+            const shifts = Array.from({length:n},(_,i) => base[i%4]!);
+            fast.antialiasing = {coverage:shifts,perSample:[panel.material]}; full.antialiasing = shifts;
+            const layers = step%2 === 1;
+            camera.position.set(.03*step, step*.23, .11);
+            for (const a of sky) a.setSunElevation(4+step, -4+step);
+            panel.position.set(.95, camera.position.y, -12);
+            front.position.set(-.7+step*.08, camera.position.y, -10);
+            behind.position.set(-1.3, camera.position.y, -13);
+            front.visible = behind.visible = layers;
+            fast.render(scene,camera); full.render(scene,camera);
+            const snap = fast.graphicsSnapshot()!;
+            expect(snap.spatialSkySamples).toBe(!layers && n>1 ? n : null);
+            expect(snap.spatialIdleBytes).toBe(step === 4 || step === 8 ? w*h*(n-1)*12 : 0);
+            expect(snap.spatialLayers).toBe(layers && n>1 ? n : 0);
+            expect(snap.spatialScratchBytes).toBe(w*h*(n-1)*(layers ? 20 : 8));
+            const [a,b] = await Promise.all([linearSceneRgb(fast),linearSceneRgb(full)]);
+            const max = Math.max(...a.map((v,i) => Math.abs(v-b[i]!)/Math.max(1,b[i]!)));
+            if (max > .002) throw new Error(`sky step ${step}, ${n} samples, relative error ${max}`);
+            if (step === 0) expect(Math.max(...b)).toBeGreaterThan(100);
+        }
+        fast.render(scene,camera);
+        expect(fast.graphicsSnapshot()?.spatialIdleBytes).toBe(0);
+        front.visible = true; fast.render(scene,camera);
+        front.visible = false; fast.render(scene,camera);
+        expect(fast.graphicsSnapshot()?.spatialIdleBytes).toBe(37*29*3*12);
+        fast.antialiasing = "none"; fast.render(scene,camera);
+        expect(fast.graphicsSnapshot()?.spatialIdleBytes).toBe(0);
+        expect(fast.graphicsSnapshot()?.spatialScratchBytes).toBe(0);
+        expect(fast.graphicsSnapshot()?.spatialSkySamples).toBeNull();
     } finally { fast.dispose(); full.dispose(); }
 });
 

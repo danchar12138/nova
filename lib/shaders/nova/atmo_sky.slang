@@ -2,6 +2,7 @@
 // forward pass, so transparent objects blend over the sky. Writes exposed radiance, like the resolve pass.
 import nova.common;
 import nova.atmosphere;
+import nova.coverage;
 
 struct Params
 {
@@ -14,23 +15,18 @@ struct Params
     DescriptorHandle<StructuredBuffer<float4>> exposureState;
     DescriptorHandle<SamplerState> samp;
     uint2 size;
+    DescriptorHandle<StructuredBuffer<CoverageSample>> table;
+    DescriptorHandle<StructuredBuffer<float4x4>> inverseViewProjections;
 };
 ConstantBuffer<Params> p : register(b0);
 
-[shader("compute")]
-[numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID)
+float4 skyRadiance(uint2 pixel, float4x4 invViewProj)
 {
-    if (id.x >= p.size.x || id.y >= p.size.y)
-        return;
-    Texture2D<float4> depthTex = p.depth;
-    if (depthTex.Load(int3(id.xy, 0)).r > 0.0)
-        return;
     AtmosphereData a = p.atm[0];
     FrameData f = p.frame[0];
     float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
-    float2 pixelNdc = (float2(id.xy) + 0.5) * f.screen.zw * float2(2, -2) + float2(-1, 1);
-    float4 wp = mul(f.invViewProj, float4(pixelNdc, 0.001, 1.0));
+    float2 pixelNdc = (float2(pixel) + 0.5) * f.screen.zw * float2(2, -2) + float2(-1, 1);
+    float4 wp = mul(invViewProj, float4(pixelNdc, 0.001, 1.0));
     float3 V = normalize(wp.xyz / wp.w - f.cameraPosition.xyz);
 
     AtmoLuts luts;
@@ -56,5 +52,41 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     // The disc is limited after exposure so the half float image (and the temporal filter) never sees an infinite value.
     float3 discExposed = min(disc * exposure, float3(a.sunE.w, a.sunE.w, a.sunE.w));
-    p.output[id.xy] = float4((sky + extra) * exposure + discExposed, 1.0);
+    return float4((sky + extra) * exposure + discExposed, 1.0);
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= p.size.x || id.y >= p.size.y)
+        return;
+    Texture2D<float4> depthTex = p.depth;
+    if (depthTex.Load(int3(id.xy, 0)).r > 0.0)
+        return;
+    p.output[id.xy] = skyRadiance(id.xy, p.frame[0].invViewProj);
+}
+
+// No forward draws: integrate only unoccupied samples. The opaque sum already includes 1/N.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void integrate(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= p.size)) return;
+    StructuredBuffer<CoverageSample> samples = p.table;
+    uint count = samples[0].count;
+    float4 sky = 0;
+    uint uncovered = 0;
+    for (uint i = 0; i < count; ++i)
+    {
+        Texture2D<uint2> visibility = DescriptorHandle<Texture2D<uint2>>(uint2(samples[i].visibility, 0));
+        if (visibility.Load(int3(id.xy, 0)).x != 0) continue;
+        sky += skyRadiance(id.xy, p.inverseViewProjections[i]);
+        ++uncovered;
+    }
+    if (uncovered != 0)
+    {
+        float4 foreground = uncovered == count ? float4(0) : p.output[id.xy];
+        p.output[id.xy] = foreground + sky / float(count);
+    }
 }

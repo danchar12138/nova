@@ -151,6 +151,12 @@ export interface RendererOptions {
  */
 export type RenderMode = "raster" | "hybrid" | "pt" | "reference";
 
+interface CoverageLayers {
+    color: GpuTexture[];
+    depth: GpuTexture[];
+    table: GpuBuffer;
+}
+
 /** Per-frame statistics, like Three.js `renderer.info.render`. */
 export interface RendererInfo {
     frame: number;
@@ -271,8 +277,10 @@ export class Renderer {
      * use {samples: shifts, temporalBlend} for full shading. This is the current frame weight at rest [0,1].
      * One extra temporal pass at native size, no automatic jitter. Vary shifts yourself if needed. A single
      * motion vector can blur moving edges or leave trails. Compare with spatial alone. Use resetTemporal() on cuts.
-     * Coverage adds 8 bytes/pixel per extra projection. Atmosphere or forward draws require separate color and
-     * depth layers for multiple projections (four shifts total 84 vs 24 bytes/pixel). See graphicsSnapshot().spatialScratchBytes.
+     * Coverage adds 8 bytes/pixel per extra projection. Forward draws require separate color and
+     * depth layers for multiple projections (four shifts total 60 vs 24 bytes/pixel). See graphicsSnapshot() for
+     * spatialScratchBytes and spatialIdleBytes (layers retained for one frame after leaving the view).
+     * Without forward draws, the atmospheric sky uses per-projection visibility and inverse matrices directly.
      * Both paths share shadows, GI and animation. Last projection supplies depth, picking and motion (opaque
      * centroid if shared). Incompatible with vendor upscaling, frame generation, look data, virtual geometry,
      * accumulated hair/skin or haze before transparency. See {@link CoverageSamples} and {@link SpatialResolve}.
@@ -530,9 +538,11 @@ export class Renderer {
     private readonly spatial = new SpatialResolve();
     private readonly coverage = new CoverageSamples();
     private readonly extraVisibility: GpuTexture[] = [];
-    private readonly extraDepth: GpuTexture[] = [];
-    private coverageLayers?: GpuTexture;
-    private restoreLayer?: ComputePipeline;
+    private layers?: CoverageLayers;
+    private idleLayers?: CoverageLayers;
+    private skyMatrices?: GpuBuffer;
+    private visibilityTable?: GpuBuffer;
+    private integrateSky = false;
     private shareShading = false;
     private readonly sampleRequests = new Set<Material>();
     private readonly sampleMaterialIds = new Set<number>();
@@ -937,16 +947,38 @@ export class Renderer {
         this.dynSkip = 2;
     }
 
-    private releaseLayers(): void {
-        this.coverageLayers?.dispose(); this.coverageLayers = undefined;
-        for (const depth of this.extraDepth) depth.dispose();
-        this.extraDepth.length = 0;
+    // Hold the previous set through one visibility gap when the projection count is unchanged.
+    // Reuse only allocations. Visibility and shading always overwrite every active attachment.
+    private prepareLayers(count: number, forward: boolean): void {
+        const previous = this.layers ?? this.idleLayers;
+        const retain = count > 0 && !forward && this.layers?.color.length === count;
+        this.idleLayers = retain ? previous : undefined;
+        this.layers = undefined;
+        if (retain) return;
+        if (!forward || !count) {
+            if (previous) {
+                for (const t of previous.color) t.dispose();
+                for (const t of previous.depth) t.dispose();
+                previous.table.dispose();
+            }
+            return;
+        }
+        this.layers = previous ?? { color: [], depth: [], table: createBuffer({ size: 32*4, stride: 4,
+            usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova coverage outputs" }) };
+        const { color, depth } = this.layers;
+        while (color.length > count) color.pop()!.dispose();
+        while (depth.length > count) depth.pop()!.dispose();
+        while (color.length < count) color.push(this.createHdr());
+        while (depth.length < count) depth.push(this.createDepth());
     }
 
     private releaseCoverage(): void {
-        this.releaseLayers();
+        this.prepareLayers(0, false);
+        this.integrateSky = false;
         for (const texture of this.extraVisibility) texture.dispose();
         this.extraVisibility.length = 0;
+        this.skyMatrices?.dispose(); this.skyMatrices = undefined;
+        this.visibilityTable = undefined;
         this.coverage.dispose();
     }
 
@@ -1023,7 +1055,9 @@ export class Renderer {
      * spatialShading is "sample" for full passes, "centroid" for coverage, "selective" with overrides or null otherwise.
      * spatialPerSampleRequested lists selected material IDs. spatialPerSampleBound lists matching visibility-pass
      * materials before GPU culling. Neither measures actual pixel counts. Both are null outside coverage mode.
-     * spatialLayers counts separately composited coverage layers. spatialScratchBytes counts logical image bytes
+     * spatialSkySamples counts sky projections integrated from visibility without color layers, null otherwise.
+     * spatialIdleBytes counts extra color and depth bytes held for one frame after forward draws disappear at the
+     * same sample count. spatialLayers counts composited layers. spatialScratchBytes counts active image bytes
      * beyond one sample (extra visibility, depth, HDR layers and sum), excluding descriptors and driver padding.
      * Last shift supplies depth and inspection. Motion uses that shift's surface, at its centroid if shared.
      * spatialTemporalBlend gives the base weight of the integrated current frame, null without this combination.
@@ -1183,9 +1217,11 @@ export class Renderer {
             upscaler: reference || this.lookData ? "off" : vendor ? this.upscalerName : this.temporal ? "taa" : this.upscaling ? "spatial" : "off",
             downsample: this.reducing ? "area" : null,
             denoiser: this.hybridLike ? (this.rayReconstruction ? "rr" : "nrd") : null,
-            spatialLayers: this.coverageLayers?.arrayLayers ?? 0,
-            spatialScratchBytes: this.renderWidth * this.renderHeight * (8 * this.extraVisibility.length + 4 * this.extraDepth.length +
-                8 * (this.coverageLayers?.arrayLayers ?? 0) + (this.spatial.count ? 16 : 0)),
+            spatialSkySamples: this.integrateSky ? this.shifts!.length : null,
+            spatialLayers: this.layers ? this.layers.color.length + 1 : 0,
+            spatialIdleBytes: this.renderWidth * this.renderHeight * 12 * (this.idleLayers?.color.length ?? 0),
+            spatialScratchBytes: this.renderWidth * this.renderHeight * (8 * this.extraVisibility.length +
+                12 * (this.layers?.color.length ?? 0) + (this.spatial.count ? 16 : 0)),
             spatialShading: !this.shifts ? null : !this.shareShading ? "sample" : this.sampleMaterialIds.size ? "selective" : "centroid",
             spatialPerSampleRequested: this.shareShading ? Object.freeze(Array.from(this.sampleRequests, m => m.id)) : null,
             spatialPerSampleBound: this.shareShading ? Object.freeze([...this.sampleMaterialIds]) : null,
@@ -1436,7 +1472,6 @@ export class Renderer {
         this.setAnimationLoop(null);
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
         this.inspectPipeline?.dispose(); this.inspectResult?.dispose();
-        this.restoreLayer?.dispose();
         this.refTracer?.dispose();
         this.releaseCoverage();
         this.spatial.dispose();
@@ -1522,11 +1557,16 @@ export class Renderer {
         return createTexture({ width: this.renderWidth, height: this.renderHeight, format: "depth32float", usage: TextureUsage.DepthStencil | TextureUsage.Sampled, name: "nova depth" });
     }
 
+    private createHdr(): GpuTexture {
+        return createTexture({ width: this.renderWidth, height: this.renderHeight, format: "rgba16float",
+            usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova hdr" });
+    }
+
     private createRenderTargets(): void {
         const w = this.renderWidth, h = this.renderHeight;
         this.visibility = this.createVisibility();
         this.depth = this.createDepth();
-        this.hdr = createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova hdr" });
+        this.hdr = this.createHdr();
         this.motion = createTexture({ width: w, height: h, format: "rg16float", usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.RenderTarget, name: "nova motion" });
         this.taaReset = true;
     }
@@ -2310,18 +2350,21 @@ export class Renderer {
     private drawVisibilitySamples(): void {
         if (this.shareShading) {
             const shifts = this.shifts!, extra = this.extraVisibility;
-            const layered = shifts.length > 1 && (this.forwardList.length > 0 || this.atmosphereState?.enabled);
-            if (this.coverageLayers && (!layered || this.coverageLayers.arrayLayers !== shifts.length)) this.releaseLayers();
-            if (layered) {
-                this.coverageLayers ??= createTexture({ width: this.renderWidth, height: this.renderHeight, arrayLayers: shifts.length,
-                    format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova coverage layers" });
-            } else if (this.spatial.count) this.spatial.dispose();
+            this.prepareLayers(shifts.length - 1, this.forwardList.length > 0);
+            this.integrateSky = !this.layers && shifts.length > 1 && !!this.atmosphereState?.enabled;
+            const sky = this.integrateSky ? new Float32Array(shifts.length * 16) : null;
             while (extra.length >= shifts.length) extra.pop()!.dispose();
             for (let i = 0; i < shifts.length - 1; i++) {
                 const target = extra[i] ??= this.createVisibility();
-                const depth = layered ? (this.extraDepth[i] ??= this.createDepth()) : this.depth;
+                const depth = this.layers?.depth[i] ?? this.depth;
+                sky?.set(this.frameFloats.subarray(48,64), i*16);
                 this.runVisibility(target, depth);
                 this.nextSample(shifts[i+1]!);
+            }
+            if (sky) {
+                sky.set(this.frameFloats.subarray(48,64), (shifts.length-1)*16);
+                this.skyMatrices ??= createBuffer({size: 32*64, stride: 64, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova sky inverse matrices"});
+                this.skyMatrices.write(sky);
             }
         }
         this.runVisibility();
@@ -2398,11 +2441,14 @@ export class Renderer {
         return this.fogState;
     }
 
-    private runSky(depth = this.extraDepth[0] ?? this.depth): void {
+    private runSky(i = 0): void {
         if (this.lookData) return;
         const atmosphere = this.atmosphereState;
         if (!atmosphere?.enabled || this.modeName === "reference") return;
-        atmosphere.drawSky({ target: this.hdr, depth, frame: this.frameBuffer!, exposure: this.exposureState, size: [this.renderWidth, this.renderHeight] });
+        atmosphere.drawSky({ target: this.layers?.color[i] ?? this.hdr, frame: this.frameBuffer!, exposure: this.exposureState,
+            size: [this.renderWidth, this.renderHeight], reuseSkyView: i > 0,
+            ...(this.integrateSky ? { coverage: { table: this.visibilityTable!, inverseViewProjections: this.skyMatrices! } }
+                : { depth: this.layers?.depth[i] ?? this.depth }) });
     }
 
     private runAo(): void {
@@ -2627,7 +2673,7 @@ export class Renderer {
         if (!this.chainOffSeen) defines.push("NOVA_NO_CHAIN_OFF");
         if (clay) defines.push("NOVA_CLAY");
         if (this.shareShading) defines.push("NOVA_COVERAGE");
-        if (this.coverageLayers) defines.push("NOVA_COVERAGE_LAYERS");
+        if (this.layers) defines.push("NOVA_COVERAGE_LAYERS");
         if (this.lookData) defines.push("NOVA_LOOK_DATA");
         const key = JSON.stringify(defines);
         let pipeline = this.resolvePipelines.get(key);
@@ -2650,22 +2696,20 @@ export class Renderer {
         }
         const sss = this.sssOn;
         if (sss) this.subsurface.clear(this.renderWidth, this.renderHeight);
+        if (this.layers) this.layers.table.writeTextureIndices([...this.layers.color, this.hdr], "storage");
+        this.visibilityTable = this.shareShading ? this.coverage.bind([...this.extraVisibility, this.visibility], this.shifts!) : undefined;
         this.resolvePipelineFor(this.modeName).dispatchThreads({
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
-            ...(this.shareShading ? { coverage: this.coverage.bind([...this.extraVisibility, this.visibility], this.shifts!) } : { visibility: this.visibility }),
-            output: (this.coverageLayers ?? this.hdr).uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
-            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.sampleMaterialIds.size ? 8192 : 0) | (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? 256 : 0) | (this.hairTraceOn ? (this.hairTracing.enabled && this.hasHair ? 512 : 0) | (this.hairTracing.skin && (this.hasSkinModel || this.hasEye) ? 4096 : 0) | (this.hairTraceHalf ? 1024 : 0) | (this.hairTraceReset ? 2048 : 0) | (Math.max(1, Math.min(255, Math.round(this.hairTracing.frames))) << 16) | ((this.hairTracing.stride - 1) << 24) : 0), aoPower: this.ao.intensity,
+            ...(this.visibilityTable ? { coverage: this.visibilityTable } : { visibility: this.visibility }),
+            output: this.layers?.table ?? this.hdr.uav,
+            motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
+            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.integrateSky ? 16384 : 0) | (this.sampleMaterialIds.size ? 8192 : 0) | (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? 256 : 0) | (this.hairTraceOn ? (this.hairTracing.enabled && this.hasHair ? 512 : 0) | (this.hairTracing.skin && (this.hasSkinModel || this.hasEye) ? 4096 : 0) | (this.hairTraceHalf ? 1024 : 0) | (this.hairTraceReset ? 2048 : 0) | (Math.max(1, Math.min(255, Math.round(this.hairTracing.frames))) << 16) | ((this.hairTracing.stride - 1) << 24) : 0), aoPower: this.ao.intensity,
             ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
             size: [this.renderWidth, this.renderHeight],
         }, [this.renderWidth, this.renderHeight]);
-        if (this.coverageLayers) this.loadCoverageLayer(0);
-    }
-
-    private loadCoverageLayer(i: number): void {
-        this.nextSample(this.shifts![i]!);
-        this.restoreLayer ??= createComputePipeline({ file: "nova/coverage_layer.slang", entry: "main", name: "nova coverage layer" });
-        const size: [number, number] = [this.renderWidth, this.renderHeight];
-        this.restoreLayer.dispatchThreads({ layers: this.coverageLayers, hdr: this.hdr.uav, size, layer: i }, size);
+        if (this.layers) {
+            this.nextSample(this.shifts![0]!);
+        }
     }
 
     /** Whether the resolve pass path traces and accumulates the hair strands this frame (raster and hybrid modes, ray tracing, a scene with hair; the path tracing mode traces them anyway). */
@@ -2778,30 +2822,32 @@ export class Renderer {
 
     private finishSamples(): void {
         if (this.lookData) return;
-        if (this.shifts && (!this.shareShading || this.coverageLayers) && this.shifts.length > 1) {
-            this.spatial.reset();
-            this.spatial.add(this.hdr);
+        if (this.shifts && (!this.shareShading || this.layers) && this.shifts.length > 1) {
+            if (!this.shareShading) {
+                this.spatial.reset();
+                this.spatial.add(this.hdr);
+            }
             for (let i = 1; i < this.shifts.length; i++) {
-                if (this.coverageLayers) this.loadCoverageLayer(i);
-                else {
-                    this.nextSample(this.shifts[i]!);
+                this.nextSample(this.shifts[i]!);
+                if (!this.shareShading) {
                     this.runVisibility();
                     this.runAo();
                     this.runLightCull();
                     this.runResolve();
                     this.runSss();
                 }
-                const depth = this.extraDepth[i] ?? this.depth;
-                this.runSky(depth);
-                this.drawForward(depth);
-                this.spatial.add(this.hdr);
+                this.runSky(i);
+                this.drawForward(i);
+                if (!this.shareShading) this.spatial.add(this.hdr);
             }
-            this.spatial.resolve(this.hdr);
+            if (this.layers) this.spatial.combine([...this.layers.color, this.hdr], this.hdr);
+            else this.spatial.resolve(this.hdr);
         }
         if (this.ssrActive) this.ssr.capture(this.hdr, this.linearClamp);
     }
 
-    private drawForward(depth = this.extraDepth[0] ?? this.depth): void {
+    private drawForward(i = 0): void {
+        const depth = this.layers?.depth[i] ?? this.depth, target = this.layers?.color[i] ?? this.hdr;
         if (this.forwardList.length === 0 || this.modeName === "reference") return;
         // Opaque SlangMaterial objects first (any order, depth write), then transparent ones far to near.
         const blended = (m: Material): boolean => m.transparent || this.refractsInForward(m);
@@ -2829,10 +2875,10 @@ export class Renderer {
             }
             if (!captured && this.refractsInForward(m)) {
                 // Everything drawn so far (the opaque scene) is what the refractive objects see through themselves.
-                this.refraction.capture(this.hdr, this.linearClamp);
+                this.refraction.capture(target, this.linearClamp);
                 captured = true;
             }
-            this.forwardPipeline(m).draw(paramsOf(item, item.index | hazeBit), { targets: [this.hdr], depth, vertexCount: item.indexCount });
+            this.forwardPipeline(m).draw(paramsOf(item, item.index | hazeBit), { targets: [target], depth, vertexCount: item.indexCount });
         }
         // Motion vectors of the forward objects (TAA, DLSS, FSR and the denoiser reproject by them): the same draws in the same order into the
         // motion target, where a blended surface takes the vector over in proportion to how much of the pixel it covers (see nova/forward).

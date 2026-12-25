@@ -45,18 +45,28 @@ export interface TimeOfDayOptions {
 }
 
 /** What the renderer gives the atmosphere for drawing the sky. */
-export interface SkyInputs {
-    /** HDR scene color (rgba16float, Storage) the sky is written into where depth is 0. */
+export type SkyInputs = {
+    /** HDR scene color (rgba16float, Storage). */
     target: GpuTexture;
-    /** Reversed z depth of the opaque scene. */
-    depth: GpuTexture;
     /** `FrameData` buffer of the frame. */
     frame: GpuBuffer;
     /** Auto exposure state buffer. */
     exposure: GpuBuffer;
+    /** Subsequent projections of the same sky and camera altitude can reuse the preceding drawSky lookup. */
+    reuseSkyView?: boolean;
     /** Size of the target, pixels. */
     size: readonly [number, number];
-}
+} & ({
+    /** Draw into unoccupied pixels of a reversed depth image. */
+    depth: GpuTexture;
+    coverage?: never;
+} | {
+    /** Integrate uncovered projections from {@link CoverageSamples.bind} (zero first ID).
+     * Supply one column-major inverse view-projection per shift as StructuredBuffer<float4x4> (stride 64).
+     * Target must contain the opaque sum divided by total samples, including alpha, zero for sky. */
+    coverage: { table: GpuBuffer; inverseViewProjections: GpuBuffer };
+    depth?: never;
+});
 
 /**
  * Physically based atmosphere: solar scattering, sun disc, aerial perspective and sky lighting. Assign it with `renderer.atmosphere = atmosphere`.
@@ -128,6 +138,7 @@ export class Atmosphere {
     private aerialTransmittance: GpuTexture | null = null;
     private envSource: GpuTexture | null = null;
     private pipelines = new Map<string, ComputePipeline>();
+    private skyReady = false;
     private staticKey = "";
     private envKey = "";
     private readonly envSun = new Vector3(0, -1, 0);
@@ -279,6 +290,7 @@ export class Atmosphere {
         f.set([this.nightSky[0], this.nightSky[1], this.nightSky[2], 0.001 * this.aerialScale], 32);
         f[36] = 2 * Math.sin(this.sunAngularDiameter / 4) ** 2;  // 1 - cos(radius), without cancellation for a small disc
         this.data.write(f);
+        this.skyReady = false;
     }
 
     /** @internal Upload the same medium without allocating realtime sky or aerial LUTs. */
@@ -348,11 +360,18 @@ export class Atmosphere {
     /** Draws the sky into `inputs.target` where nothing was drawn (after the resolve pass, before transparent objects). */
     drawSky(inputs: SkyInputs): void {
         if (!this.enabled || !this.transmittance) return;
-        this.pipeline("nova/atmo_lut.slang", "skyview").dispatchThreads({
+        const { coverage, depth } = inputs;
+        if (!!coverage === !!depth) throw new NovaError("NV-RENDER-0001", "drawSky needs exactly one of reversed depth or coverage");
+        if (coverage && (!coverage.table || coverage.table.stride !== 16 || coverage.table.size > 32*16 ||
+            !coverage.inverseViewProjections || coverage.inverseViewProjections.stride !== 64 || coverage.inverseViewProjections.size < coverage.table.size*4))
+            throw new NovaError("NV-RENDER-0001", "drawSky needs a coverage table and one inverse view-projection per sample");
+        if (!inputs.reuseSkyView || !this.skyReady) this.pipeline("nova/atmo_lut.slang", "skyview").dispatchThreads({
             atm: this.data, frame: inputs.frame, output: this.skyView!.uav, lutT: this.transmittance, lutMs: this.multiScatter, samp: this.sampler, size: SKYVIEW_SIZE,
         }, SKYVIEW_SIZE);
-        this.pipeline("nova/atmo_sky.slang", "main").dispatchThreads({
-            atm: this.data, frame: inputs.frame, depth: inputs.depth, output: inputs.target.uav, lutT: this.transmittance, skyView: this.skyView,
+        this.skyReady = true;
+        this.pipeline("nova/atmo_sky.slang", coverage ? "integrate" : "main").dispatchThreads({
+            ...(coverage ?? { depth }),
+            atm: this.data, frame: inputs.frame, output: inputs.target.uav, lutT: this.transmittance, skyView: this.skyView,
             exposureState: inputs.exposure, samp: this.sampler, size: [inputs.size[0], inputs.size[1]],
         }, [inputs.size[0], inputs.size[1]]);
     }

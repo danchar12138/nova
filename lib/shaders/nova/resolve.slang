@@ -42,7 +42,7 @@ struct Params
     DescriptorHandle<Texture2D<uint2>> visibility;
 #endif
 #ifdef NOVA_COVERAGE_LAYERS
-    DescriptorHandle<RWTexture2DArray<float4>> output;
+    DescriptorHandle<StructuredBuffer<uint>> output; // individual storage views, also usable directly as render targets
 #else
     DescriptorHandle<RWTexture2D<float4>> output;
 #endif
@@ -360,6 +360,15 @@ void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4
 
     if (vis.x == 0)
     {
+#ifdef NOVA_COVERAGE
+        // Atmospheric sky integrates only uncovered samples after resolve. Preserve sky motion.
+        if ((p.flags & 16384u) != 0)
+        {
+            radiance = 0;
+            velocity = motionVector(f, pixelNdc, mul(f.prevViewProj, float4(viewRay, 0.0)));
+            return;
+        }
+#endif
         // Sky: the scene background color, or the environment map; black when neither is set (as in Three.js).
         EnvData skyEnv = p.env[0];
         float3 sky = f.background.a > 1.5 && skyEnv.present != 0 ? envSpecular(skyEnv, viewRay, 0.0)
@@ -811,7 +820,11 @@ void main(uint3 id : SV_DispatchThreadID)
 #ifdef NOVA_COVERAGE_LAYERS
             // Sky and forward coverage are unknown until those draws test their own projected depth.
             for (uint bits = g.mask; bits != 0; bits &= bits - 1u)
-                p.output[uint3(id.xy, firstbitlow(bits))] = color;
+            {
+                uint slot = p.output[firstbitlow(bits)];
+                RWTexture2D<float4> layer = DescriptorHandle<RWTexture2D<float4>>(uint2(NonUniformResourceIndex(slot), 0));
+                layer[id.xy] = color;
+            }
 #else
             sum += color * float(countbits(g.mask));
 #endif

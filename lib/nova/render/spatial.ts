@@ -4,6 +4,7 @@ import { NovaError } from "../errors";
 /** Same-frame supersampling (空间超采样) or accumulation across frames on a custom graph.
  * Pass linear RGBA at one exposure, premultiplied for transparency. A nonfinite texel contributes zero.
  * Caller owns all inputs and outputs. Each add and resolve records one dispatch. Scratch costs 16 bytes/pixel.
+ * If all inputs are available together, use {@link SpatialResolve.combine} for a single pass without an image sum.
  * For built-in raster set {@link Renderer.antialiasing} directly. See {@link TemporalResolve} for reprojection.
  * @example
  * const sum = new SpatialResolve();
@@ -15,6 +16,8 @@ export class SpatialResolve {
     private scratch?: GpuTexture;
     private accumulate?: ComputePipeline;
     private average?: ComputePipeline;
+    private sourceTable?: GpuBuffer;
+    private combinePass?: ComputePipeline;
     private samples = 0;
 
     /** Four projection shifts in render pixels (+right,+down), one per quarter on each axis.
@@ -62,12 +65,43 @@ export class SpatialResolve {
         this.average.dispatchThreads({ hdr: output.uav, accum: this.scratch!.uav, size, count: this.samples }, size);
     }
 
+    /** Average equal-sized linear RGBA16F/32F images (多图合成) in one dispatch, with a 4-byte index per source.
+     * Inputs need Sampled usage. The storage output may replace the last input, which then only needs Storage.
+     * Nonfinite texels contribute zero. Independent of add(), count and reset().
+     * @example sum.combine([left, right], right);
+     */
+    combine(inputs: readonly GpuTexture[], output: GpuTexture): void {
+        if (!Array.isArray(inputs) || !inputs.length)
+            throw new NovaError("NV-RENDER-0001", "SpatialResolve.combine needs at least one input");
+        const inPlace = inputs[inputs.length - 1] === output;
+        const sources = inputs.slice(0, inputs.length - Number(inPlace));
+        const check = (t: GpuTexture, write: boolean, i: number) => {
+            if (!t || t.disposed || t.depth !== 1 || t.arrayLayers !== 1 || (t.format !== "rgba16float" && t.format !== "rgba32float") ||
+                !(t.usage & (write ? TextureUsage.Storage : TextureUsage.Sampled)) || t.width !== output.width || t.height !== output.height ||
+                (!write && t === output)) throw new NovaError("NV-RENDER-0001", `SpatialResolve.combine needs matching 2D RGBA16F/32F ${write ? "storage output" : `sampled input[${i}] distinct from output`}`);
+        };
+        check(output, true, -1);
+        for (const [i, source] of sources.entries()) check(source, false, i);
+        this.combinePass ??= createComputePipeline({ file: "nova/coverage_layer.slang", entry: "main", name: "nova spatial combine" });
+        const size: [number, number] = [output.width, output.height];
+        const sizeBytes = Math.max(1, sources.length) * 4;
+        if (!this.sourceTable || this.sourceTable.size < sizeBytes) {
+            const table = createBuffer({ size: sizeBytes, stride: 4, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova spatial inputs" });
+            this.sourceTable?.dispose(); this.sourceTable = table;
+        }
+        this.sourceTable.writeTextureIndices(sources, "sampled");
+        this.combinePass.dispatchThreads({ sources: this.sourceTable, output: output.uav, size, count: inputs.length, inPlace: Number(inPlace) }, size);
+        this.sourceTable.sampledTextures = [];
+    }
+
     /** Release scratch and pipelines. A later add starts fresh. */
     dispose(): void {
         this.reset();
         this.scratch?.dispose(); this.scratch = undefined;
         this.accumulate?.dispose(); this.accumulate = undefined;
         this.average?.dispose(); this.average = undefined;
+        this.sourceTable?.dispose(); this.sourceTable = undefined;
+        this.combinePass?.dispose(); this.combinePass = undefined;
     }
 }
 

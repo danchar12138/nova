@@ -1,4 +1,4 @@
-import { Color, createTexture, Mesh, MeshBasicMaterial, OrthographicCamera, PerspectiveCamera, PlaneGeometry,
+import { BufferUsage, Color, createBuffer, createComputePipeline, createTexture, Mesh, MeshBasicMaterial, OrthographicCamera, PerspectiveCamera, PlaneGeometry,
     PostEffect, Renderer, Scene, SlangMaterial, SpatialResolve, TextureUsage, type GpuTexture, type PostContext } from "nova";
 import { expect, it } from "nova/test";
 import { linearSceneRgb } from "./linear-scene-rgb";
@@ -131,4 +131,62 @@ it("exact graphics > four regular shifts agree with 2x raster through HDR, cross
             expect([...new Uint8Array(screen.data,screen.rowPitch+4,4)]).toEqual([255,0,255,255]);
         }
     } finally { r.dispose(); grid.dispose(); ui.dispose(); }
+});
+
+it("exact graphics > batched spatial resolve handles aliases, signed HDR, nonfinite pixels and table growth", async () => {
+    const sum = new SpatialResolve();
+    const usage = TextureUsage.Storage | TextureUsage.CopySrc | TextureUsage.CopyDst;
+    const a = createTexture({width: 2, height: 1, format: "rgba32float", usage: usage | TextureUsage.Sampled});
+    const b = createTexture({width: 2, height: 1, format: "rgba32float", usage});
+    const pixels = async () => Array.from(new Float32Array((await b.read()).data, 0, 8));
+    try {
+        a.write(new Float32Array([8,-2,0,.5, 2,NaN,4,5]));
+        b.write(new Float32Array([0,0,2,1, 1,2,3,4]));
+        sum.add(b);
+        expect(() => sum.combine([],b)).toThrow("NV-RENDER-0001");
+        expect(() => sum.combine([a,b,a],b)).toThrow("NV-RENDER-0001");
+        expect(() => sum.combine([b],a)).toThrow("NV-RENDER-0001");
+        sum.combine([a,b],b);
+        expect(await pixels()).toEqual([4,-1,1,.75, .5,1,1.5,2]);
+        sum.combine(Array(41).fill(a),b);
+        const grown = await pixels();
+        // A non-power-of-two divisor may use a rounded reciprocal. Allow one float32 step.
+        expect(Math.max(...grown.slice(0,4).map((v,i) => Math.abs(v-[8,-2,0,.5][i]!)))).toBeLessThan(1e-6);
+        expect(grown.slice(4)).toEqual([0,0,0,0]);
+        sum.combine([b],b);
+        expect(await pixels()).toEqual(grown);
+        expect(sum.count).toBe(1);
+        sum.resolve(b);
+        expect(await pixels()).toEqual([0,0,2,1, 1,2,3,4]);
+        sum.dispose(); sum.combine([a,b],b);
+        expect(await pixels()).toEqual([4,-1,1,.75, .5,1,1.5,2]);
+    } finally { sum.dispose(); a.dispose(); b.dispose(); }
+});
+
+it("exact graphics > texture index uploads preserve dependencies on failure and reject indirect read/write aliases", async () => {
+    const usage = BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc;
+    const table = createBuffer({size:8,stride:4,usage}), wrong = createBuffer({size:8,stride:8,usage});
+    const a = createTexture({width:1,height:1,format:"rgba32float",usage:TextureUsage.Storage | TextureUsage.Sampled});
+    const b = createTexture({width:1,height:1,format:"rgba32float",usage:TextureUsage.Sampled});
+    const out = createTexture({width:1,height:1,format:"rgba32float",usage:TextureUsage.Storage});
+    const pass = createComputePipeline({file:"nova/coverage_layer.slang",entry:"main"});
+    try {
+        const textures = [a];
+        table.writeTextureIndices(textures,"storage"); textures[0] = b;
+        expect(table.storageTextures[0]).toBe(a);
+        expect(() => table.writeTextureIndices([a,b],"storage")).toThrow("NV-GPU-0007");
+        expect(() => table.writeTextureIndices([b,b,b],"sampled")).toThrow("NV-GPU-0007");
+        expect(() => wrong.writeTextureIndices([a],"sampled")).toThrow("NV-GPU-0007");
+        expect(new Uint32Array(await table.read())[0]).toBe(a.uavIndex);
+        expect(table.storageTextures[0]).toBe(a);
+        const bind = () => pass.dispatch({sources:table,output:a.uav,size:[1,1],count:1,inPlace:0},[1]);
+        table.sampledTextures = [a];
+        expect(() => pass.dispatch({sources:table,output:out.uav,size:[1,1],count:1,inPlace:0},[1])).toThrow("NV-GPU-0007");
+        table.writeTextureIndices([a,b],"sampled");
+        expect(table.storageTextures.length).toBe(0);
+        expect(Array.from(new Uint32Array(await table.read()))).toEqual([a.srvIndex,b.srvIndex]);
+        expect(bind).toThrow("NV-GPU-0007");
+        table.writeTextureIndices([],"sampled");
+        expect(table.sampledTextures.length).toBe(0);
+    } finally { pass.dispose(); table.dispose(); wrong.dispose(); a.dispose(); b.dispose(); out.dispose(); }
 });

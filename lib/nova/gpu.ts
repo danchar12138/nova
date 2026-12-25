@@ -155,6 +155,12 @@ export class GpuBuffer extends GpuObject {
     /** Additional textures read through indices in this buffer. Borrowed; replace the list when rewriting the table.
      * Binding this buffer as an SRV records those dependencies for barriers and frame tracing. */
     sampledTextures: readonly GpuTexture[] = [];
+    /** Borrowed textures written indirectly (间接写入) via uavIndex entries. When binding this table as an SRV,
+     * declares storage dependencies for barriers, alias checks and frame tracing. Update alongside the indices.
+     * For a plain index array use {@link GpuBuffer.writeTextureIndices}. */
+    storageTextures: readonly GpuTexture[] = [];
+    /** Structured element size in bytes, zero for a raw buffer. */
+    readonly stride: number;
     readonly size: number;
     readonly usage: number;
     /** Heap index of the read-only view. */
@@ -166,6 +172,7 @@ export class GpuBuffer extends GpuObject {
         const info = native.gpuCreateBuffer({ ...desc, name: desc.name ?? "buffer" });
         super("GpuBuffer", info.id!, desc.name ?? "buffer");
         this.size = desc.size;
+        this.stride = desc.stride ?? 0;
         this.usage = desc.usage;
         this.srvIndex = info.srvIndex!;
         this.uavIndex = info.uavIndex!;
@@ -180,6 +187,29 @@ export class GpuBuffer extends GpuObject {
     write(data: ArrayBufferView | ArrayBuffer, offset = 0): void {
         this.alive("write");
         native.gpuWriteBuffer(this.id, offset, data);
+    }
+
+    /** Write a dense array of 32-bit bindless texture indices (纹理索引表), replacing both dependency lists.
+     * Requires Storage and CopyDst. Bind as a read-only StructuredBuffer<uint> (stride 4) or raw ByteAddressBuffer.
+     * Use the submitted count in the shader,
+     * older trailing bytes are untouched. The shader must use matching texture types and access modes.
+     * @example table.writeTextureIndices([a,b], "storage"); // RWTexture2D handles, table itself is read-only
+     */
+    writeTextureIndices(textures: readonly GpuTexture[], access: "sampled" | "storage"): void {
+        this.alive("writeTextureIndices");
+        if (!(this.usage & BufferUsage.Storage) || !(this.usage & BufferUsage.CopyDst) || (this.stride !== 4 && this.stride !== 0))
+            throw new NovaError("NV-GPU-0007", "writeTextureIndices needs a Storage | CopyDst buffer with stride 4 or raw views");
+        if (!Array.isArray(textures) || textures.length * 4 > this.size || (access !== "sampled" && access !== "storage"))
+            throw new NovaError("NV-GPU-0007", `writeTextureIndices requires at most ${Math.floor(this.size / 4)} sampled or storage textures`);
+        const list = [...textures], write = access === "storage";
+        const indices = Uint32Array.from(list, (t, i) => {
+            if (!(t instanceof GpuTexture) || t.disposed || !(t.usage & (write ? TextureUsage.Storage : TextureUsage.Sampled)))
+                throw new NovaError("NV-GPU-0007", `writeTextureIndices[${i}] requires a live ${access} texture`);
+            return write ? t.uavIndex : t.srvIndex;
+        });
+        if (indices.length) this.write(indices);
+        this.sampledTextures = write ? [] : list;
+        this.storageTextures = write ? list : [];
     }
 
     /** Copies `size` bytes at this command into an independent CPU snapshot after GPU completion.
@@ -521,6 +551,11 @@ function packHandle(view: DataView, offset: number, value: unknown, path: string
             texture["alive"](`sample through ${path}`);
             if (texture.srvIndex === 0xffffffff) throw new NovaError("NV-GPU-0007", `texture '${texture.name}' in '${path}' requires Sampled usage`);
             ctx.reads.add(texture.id);
+        }
+        if (value instanceof GpuBuffer) for (const texture of value.storageTextures) {
+            texture["alive"](`write through ${path}`);
+            if (texture.uavIndex === 0xffffffff) throw new NovaError("NV-GPU-0007", `texture '${texture.name}' in '${path}' requires Storage usage`);
+            ctx.writes.add(texture.id);
         }
     }
     view.setUint32(offset, index, true);
