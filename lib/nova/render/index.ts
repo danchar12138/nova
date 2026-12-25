@@ -21,7 +21,7 @@ export {
     parseCube, parseOcio, applyColorChain, shaperEncode, shaperDecode,
 } from "./post/index";
 export type { ColorOp, CubeLut, OcioChain } from "./post/index";
-export { SpatialResolve } from "./spatial";
+export { SpatialResolve, CoverageSamples, type ProjectionShifts } from "./spatial";
 export { TemporalResolve, type TemporalInputs } from "./temporal";
 export { HistogramExposure } from "./exposure";
 export type { ExposureUpdate } from "./exposure";

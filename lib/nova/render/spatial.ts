@@ -1,4 +1,4 @@
-import { createComputePipeline, createTexture, TextureUsage, type ComputePipeline, type GpuTexture } from "../gpu";
+import { BufferUsage, createBuffer, type GpuBuffer, createComputePipeline, createTexture, TextureUsage, type ComputePipeline, type GpuTexture } from "../gpu";
 import { NovaError } from "../errors";
 
 /** Same-frame supersampling (空间超采样) or accumulation across frames on a custom graph.
@@ -69,4 +69,64 @@ export class SpatialResolve {
         this.accumulate?.dispose(); this.accumulate = undefined;
         this.average?.dispose(); this.average = undefined;
     }
+}
+
+/** Projection offsets in render pixels, +right/+down. The texel samples its center minus each offset. */
+export type ProjectionShifts = readonly (readonly [number, number])[];
+
+/** @internal Shared validation for project visibility tables and renderer sampling. */
+export function checkShifts(shifts: ProjectionShifts, coverage: boolean): void {
+    if (!Array.isArray(shifts) || !shifts.length || (coverage && shifts.length > 32))
+        throw new NovaError("NV-RENDER-0001", coverage ? "coverage needs 1..32 projection shifts" : "antialiasing needs taa, none or nonempty projection shifts");
+    for (let i = 0; i < shifts.length; i++) {
+        const shift = shifts[i];
+        if (!Array.isArray(shift) || shift.length !== 2 || !Number.isFinite(shift[0]) || !Number.isFinite(shift[1]) ||
+            Math.abs(shift[0]) > .5 || Math.abs(shift[1]) > .5)
+            throw new NovaError("NV-RENDER-0001", `projection shift [${i}] needs two finite offsets in [-0.5,0.5] render pixels`);
+    }
+}
+
+/** Group equal per-pixel visibility IDs for custom shading (几何覆盖采样). See {@link Renderer.antialiasing}.
+ * In Slang import nova.coverage, bind the table as StructuredBuffer<CoverageSample>, set remaining = coverageMask(table),
+ * then call takeCoverage(table, pixel, remaining) until remaining is zero. Each group supplies surface (uint2), mask
+ * (sample i is bit i) and mean projection shiftPx. The first group includes the last sample. Shade once per group,
+ * weight by countbits(mask) / float(table[0].count). The centroid can miss texture variation and cutout holes.
+ * Each group scans remaining samples. N distinct surfaces cost N*(N+1)/2 visibility reads per pixel.
+ * @example
+ * const coverage = new CoverageSamples();
+ * const table = coverage.bind(visibilityTextures, shifts);
+ * shade.dispatchThreads({ table, output: hdr.uav }, [hdr.width, hdr.height]);
+ * coverage.dispose();
+ */
+export class CoverageSamples {
+    private table?: GpuBuffer;
+
+    /** Borrow 1..32 equal-sized sampled rg32uint textures, each texel a pair of IDs stable across projections.
+     * Projection shifts in render pixels (+right,+down) from -0.5 to 0.5. Sample location = center minus shift.
+     * Returns a borrowed GPU table (16 bytes/sample) valid until next bind or disposal. */
+    bind(visibility: readonly GpuTexture[], shifts: ProjectionShifts): GpuBuffer {
+        checkShifts(shifts, true);
+        const count = shifts.length;
+        if (!Array.isArray(visibility) || visibility.length !== count) throw new NovaError("NV-RENDER-0001", "coverage needs one visibility texture per projection shift");
+        const data = new Float32Array(4 * count), words = new Uint32Array(data.buffer);
+        for (let i = 0; i < count; i++) {
+            const t = visibility[i];
+            if (!t || t.disposed || t.depth !== 1 || t.arrayLayers !== 1 || t.format !== "rg32uint" || !(t.usage & TextureUsage.Sampled) ||
+                t.width !== visibility[0]!.width || t.height !== visibility[0]!.height)
+                throw new NovaError("NV-RENDER-0001", `coverage visibility[${i}] needs matching live sampled 2D rg32uint`);
+            words[4*i] = t.srvIndex;
+            words[4*i+1] = count;
+            data.set(shifts[i]!, 4*i+2);
+        }
+        if (this.table?.size !== data.byteLength) {
+            this.table?.dispose();
+            this.table = createBuffer({ size: data.byteLength, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova coverage" });
+        }
+        this.table.sampledTextures = [...visibility];
+        this.table.write(data);
+        return this.table;
+    }
+
+    /** Release the sample table. The project retains all visibility textures. */
+    dispose(): void { this.table?.dispose(); this.table = undefined; }
 }

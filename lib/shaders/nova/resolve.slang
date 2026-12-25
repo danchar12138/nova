@@ -1,6 +1,9 @@
 // Visibility-buffer resolve: one thread per pixel reads (instance, triangle), rebuilds perspective-correct barycentrics
 // and their screen-space derivatives analytically, evaluates the material and lights, and writes exposed HDR radiance.
 import nova.common;
+#ifdef NOVA_COVERAGE
+import nova.coverage;
+#endif
 import nova.pbr;
 import nova.envlight;
 import nova.shadowdata;
@@ -33,8 +36,16 @@ struct Params
     DescriptorHandle<StructuredBuffer<InstanceData>> instances;
     DescriptorHandle<StructuredBuffer<MaterialData>> materials;
     DescriptorHandle<StructuredBuffer<LightData>> lights;
+#ifdef NOVA_COVERAGE
+    DescriptorHandle<StructuredBuffer<CoverageSample>> coverage;
+#else
     DescriptorHandle<Texture2D<uint2>> visibility;
+#endif
+#ifdef NOVA_COVERAGE_LAYERS
+    DescriptorHandle<RWTexture2DArray<float4>> output;
+#else
     DescriptorHandle<RWTexture2D<float4>> output;
+#endif
     DescriptorHandle<RWTexture2D<float2>> motion;
     DescriptorHandle<Texture2D<float4>> dfg;
     DescriptorHandle<SamplerState> linearClamp;
@@ -312,21 +323,15 @@ void hybridWriteEmpty(uint table, uint2 id)
     hybridUav(table, kHybridGuideNormal)[id] = float4(0, 0, 1, 1);
 }
 
-[shader("compute")]
-[numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID)
+void resolveSample(uint3 id, FrameData f, uint2 vis, float2 pixelNdc, out float4 radiance, out float2 velocity)
 {
-    if (id.x >= p.size.x || id.y >= p.size.y)
-        return;
-    FrameData f = p.frame[0];
+    velocity = 0;
     uint hy = hybridTableOf();
 #ifdef NOVA_TRACE_ACCUM
     if (hairTraceOn() || skinTraceOn())
         hairHistoryTexture()[uint2(((p.flags & 1024u) != 0 ? p.size.x : 0u) + id.x, id.y)] = float4(0, 0, 0, 0);   // pixels that are not hair leave no history
 #endif
     float exposure = f.environment.z > 0.5 ? p.exposureState[0].x * f.environment.w : f.environment.w;
-    uint2 vis = p.visibility.Load(int3(id.xy, 0));
-    float2 pixelNdc = (float2(id.xy) + 0.5) * f.screen.zw * float2(2, -2) + float2(-1, 1);
 #ifdef NOVA_LOOK_DATA
     uint3 packed = uint3(0, 0, 0);
     if (vis.x != 0)
@@ -348,7 +353,7 @@ void main(uint3 id : SV_DispatchThreadID)
             packed = uint3(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u);
         }
     }
-    p.output[id.xy] = float4(float3(packed) / 255.0, 1.0);
+    radiance = float4(float3(packed) / 255.0, 1.0);
     return;
 #endif
     float3 viewRay = normalize(mul(f.invViewProj, float4(pixelNdc, 0.001, 1.0)).xyz / mul(f.invViewProj, float4(pixelNdc, 0.001, 1.0)).w - f.cameraPosition.xyz);
@@ -359,8 +364,8 @@ void main(uint3 id : SV_DispatchThreadID)
         EnvData skyEnv = p.env[0];
         float3 sky = f.background.a > 1.5 && skyEnv.present != 0 ? envSpecular(skyEnv, viewRay, 0.0)
                    : f.background.a > 0.0 ? f.background.rgb : float3(0.0, 0.0, 0.0);
-        p.output[id.xy] = float4(sky * exposure, 1.0);
-        p.motion[id.xy] = motionVector(f, pixelNdc, mul(f.prevViewProj, float4(viewRay, 0.0)));
+        radiance = float4(sky * exposure, 1.0);
+        velocity = motionVector(f, pixelNdc, mul(f.prevViewProj, float4(viewRay, 0.0)));
         if (hy != kInvalid)
             hybridWriteEmpty(hy, id.xy);
         return;
@@ -378,7 +383,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 uv = ss.uv;
     float4 base = float4(ss.s.baseColor, ss.s.opacity);
     float2 motionUv = ss.motion;
-    p.motion[id.xy] = motionUv;
+    velocity = motionUv;
 
     // Debug views (Renderer.debugView): 1 normal, 2 base color, 3 roughness/metalness/occlusion, 4 world position, 5 uv, 6 instance, 7 triangle, 8 geometric normal, 9-11 gi / gi coverage / ao, 12 emission, 13 depth, 14 motion, 15 decals, 16 roughness, 17 metalness, 18 occlusion, 19 opacity (indices of DEBUG_VIEWS in renderer.ts).
     uint view = f.flags & 63u;
@@ -418,14 +423,14 @@ void main(uint3 id : SV_DispatchThreadID)
             float4 gi = dd.head.x != 0 ? ddgiIrradiance(dd, position, n, viewDir) : float4(0, 0, 0, 0);
             c = view == 9 ? gi.rgb * 3.14159 : gi.aaa / max(exposure, 1e-9);
         }
-        p.output[id.xy] = float4(c * exposure, 1.0);
+        radiance = float4(c * exposure, 1.0);
         if (hy != kInvalid)
             hybridWriteEmpty(hy, id.xy);
         return;
     }
     if ((ss.materialFlags & 2u) != 0)
     {
-        p.output[id.xy] = float4(emission * exposure, 1.0);
+        radiance = float4(emission * exposure, 1.0);
         if (hy != kInvalid)
             hybridWriteEmpty(hy, id.xy);
         return;
@@ -487,7 +492,7 @@ void main(uint3 id : SV_DispatchThreadID)
             hybridUav(hy, kHybridEmission)[id.xy] = float4(ksColor, 0);
             hybridUav(hy, kHybridGuideNormal)[id.xy] = float4(s.normal, s.roughness);
         }
-        p.output[id.xy] = float4(ksColor, 1.0);
+        radiance = float4(ksColor, 1.0);
         return;
     }
 #endif
@@ -515,7 +520,7 @@ void main(uint3 id : SV_DispatchThreadID)
         hybridUav(hy, kHybridSpecularFactor)[id.xy] = float4(1, 1, 1, 0);
         hybridUav(hy, kHybridEmission)[id.xy] = float4(0);
         hybridUav(hy, kHybridGuideNormal)[id.xy] = float4(s.normal, s.roughness);
-        p.output[id.xy] = float4(specular, 1);
+        radiance = float4(specular, 1);
         return;
     }
 #endif
@@ -728,7 +733,7 @@ void main(uint3 id : SV_DispatchThreadID)
         hybridUav(hy, kHybridSpecularFactor)[id.xy] = float4(specularFactor, 0);
         hybridUav(hy, kHybridEmission)[id.xy] = float4(hs.emission * exposure, 0);
         hybridUav(hy, kHybridGuideNormal)[id.xy] = float4(s.normal, guideRoughness);
-        p.output[id.xy] = float4((diffuse + specular + hs.emission * exposure), 1.0);
+        radiance = float4((diffuse + specular + hs.emission * exposure), 1.0);
         return;
     }
 #endif
@@ -743,7 +748,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 rest = hs.specular + hs.emission - hs.crispDiffuse + (1.0 - w) * diffuseAll;
         sssTarget0()[id.xy] = float4(w * diffuseAll / max(hs.diffuseAlbedo, float3(1e-3, 1e-3, 1e-3)) * exposure, -mul(f.view, float4(position, 1.0)).z);
         sssTarget1()[id.xy] = float4(hs.diffuseAlbedo, s.subsurfaceRadius);
-        p.output[id.xy] = float4(rest * exposure, 1.0);
+        radiance = float4(rest * exposure, 1.0);
         return;
     }
 #endif
@@ -764,5 +769,50 @@ void main(uint3 id : SV_DispatchThreadID)
     if (hairTraceThis)
         color = hairAccumulate(id.xy, color * exposure, -mul(f.view, float4(position, 1.0)).z, motionUv) / exposure;
 #endif
-    p.output[id.xy] = float4(color * exposure, 1.0);
+    radiance = float4(color * exposure, 1.0);
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= p.size)) return;
+    FrameData f = p.frame[0];
+    float2 ndcPerPixel = f.screen.zw * float2(2, -2);
+    float2 center = (float2(id.xy) + 0.5) * ndcPerPixel + float2(-1, 1);
+    float4 color;
+    float2 motion;
+#ifdef NOVA_COVERAGE
+    StructuredBuffer<CoverageSample> samples = p.coverage;
+    uint remaining = coverageMask(samples);
+    float4 sum = 0;
+    bool first = true;
+    [loop]
+    while (remaining != 0)
+    {
+        CoverageGroup g = takeCoverage(samples, id.xy, remaining);
+        // Frame matrices are those of the last projection. Reconstruct at this group's sample centroid.
+        float2 ndc = center + (f.jitter.xy - g.shiftPx) * ndcPerPixel;
+        resolveSample(id, f, g.surface, ndc, color, motion);
+        if (first) p.motion[id.xy] = motion;
+        first = false;
+        if (!all(isfinite(color))) color = 0;
+#ifdef NOVA_COVERAGE_LAYERS
+        // Sky and forward coverage are unknown until those draws test their own projected depth.
+        for (uint bits = g.mask; bits != 0; bits &= bits - 1u)
+            p.output[uint3(id.xy, firstbitlow(bits))] = color;
+#else
+        sum += color * float(countbits(g.mask));
+#endif
+    }
+#ifndef NOVA_COVERAGE_LAYERS
+    p.output[id.xy] = sum / float(samples[0].count);
+#endif
+#else
+    resolveSample(id, f, p.visibility.Load(int3(id.xy, 0)), center, color, motion);
+    p.output[id.xy] = color;
+#ifndef NOVA_LOOK_DATA
+    p.motion[id.xy] = motion;
+#endif
+#endif
 }

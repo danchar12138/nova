@@ -32,8 +32,9 @@ function raster() {
     return r;
 }
 
-it("exact graphics > spatial coverage follows moving subpixel lines on both axes with no missing or stale frames", async () => {
+for (const shared of [false,true]) it(`exact graphics > ${shared ? "centroid" : "full"} coverage follows moving subpixel lines on both axes with no missing or stale frames`, async () => {
     const r = raster(), scene = new Scene(); scene.background = new Color(0);
+    if (shared) r.antialiasing = {coverage:SpatialResolve.rotated4()};
     const line = new Mesh(new PlaneGeometry(.55,16), new MeshBasicMaterial({color:0xffffff}));
     line.position.z = -16; scene.add(line);
     const perspective = new PerspectiveCamera(90,1,.01,100), ortho = new OrthographicCamera(-16,16,16,-16,0,100);
