@@ -81,6 +81,18 @@ def png_size(path):
     return struct.unpack('>II', header[16:])
 
 
+def frame_stamp(path):
+    try:
+        # The native writer publishes the final name only after closing a complete PNG.
+        info = path.stat(follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(f'expected unlinked capture file: {path.name}')
+        return info.st_ino, info.st_size, info.st_mtime_ns
+    except FileNotFoundError:
+        pass
+    return None
+
+
 class LiveVideo:
     """Send frame availability to the native encoder. No queued image data or polling the whole directory."""
     def __init__(self, executable, folder, fps, frames, *, auto):
@@ -92,6 +104,7 @@ class LiveVideo:
         self.cancel = threading.Event()
         self.closed = threading.Event()
         self.stamps = []
+        self.mux_input = None
         self.started = self.capture_end = None
 
     def __enter__(self):
@@ -107,23 +120,11 @@ class LiveVideo:
     def _path(self, n):
         return self.folder / f'frame-{n:04d}.png'
 
-    @staticmethod
-    def _stamp(path):
-        try:
-            # The native writer publishes the final name only after closing a complete PNG.
-            info = path.stat(follow_symlinks=False)
-            if not stat.S_ISREG(info.st_mode):
-                raise OSError(f'expected unlinked capture file: {path.name}')
-            return info.st_ino, info.st_size, info.st_mtime_ns
-        except FileNotFoundError:
-            pass
-        return None
-
     def _wait(self, n, done):
         path = self._path(n)
         while not self.cancel.is_set():
             closed = self.closed.is_set()
-            stamp = self._stamp(path)
+            stamp = frame_stamp(path)
             if stamp:
                 return stamp
             if closed:
@@ -164,6 +165,6 @@ class LiveVideo:
         if len(self.stamps) != self.frames:
             raise OSError('live video did not consume the complete sequence')
         for i, stamp in enumerate(self.stamps, 1):
-            if stamp != self._stamp(self._path(i)):
+            if stamp != frame_stamp(self._path(i)):
                 raise OSError(f'capture changed after video submission at frame {i}')
         return result

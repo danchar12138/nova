@@ -2,6 +2,7 @@
 from array import array
 from bisect import bisect_left, bisect_right
 from contextlib import contextmanager, ExitStack
+import hashlib
 import json
 import sys
 import math
@@ -136,7 +137,49 @@ def check_audio_windows(path, media):
     return ''
 
 
-def encode_mp4(out, fps, audio_path=None, *, live=None):
+MUX_SOURCE = 'mux-source.mp4'
+
+
+def frame_signature(stamps):
+    # Same file identity, size and nanosecond timestamps used by LiveVideo.finish, in numeric frame order.
+    digest = hashlib.sha256()
+    for stamp in stamps:
+        if stamp is None:
+            raise OSError('missing capture frame')
+        digest.update(('%d,%d,%d\n' % tuple(stamp)).encode('ascii'))
+    return digest.hexdigest()
+
+
+def retain_video(live, fps):
+    # Called only after the encoder closed, accounted for every PNG and checked for edits.
+    path = live.folder / MUX_SOURCE
+    plan = live.folder.parent / 'attempt.json'
+    if plan.resolve() != plan or live.target.resolve() != live.target:
+        raise OSError('linked video or recording plan')
+    data = json.loads(plan.read_bytes())
+    receipt = dict(video=file_stamp(live.target), frames=live.frames, fps=fps, inputs=frame_signature(live.stamps))
+    live.target.rename(path)
+    data['mux_input'] = receipt
+    save_plan(plan, data)
+    live.mux_input = receipt
+
+
+def matching_video(inputs, data):
+    receipt = data.get('mux_input')
+    if (not isinstance(receipt, dict) or receipt.get('failed') or not data['audio'] or receipt.get('fps') != data['fps']
+            or receipt.get('frames') != data['frames']):
+        return None
+    video = inputs / MUX_SOURCE
+    try:
+        if video.resolve() != video or not video.is_file() or file_stamp(video) != receipt.get('video'):
+            return None
+        stamps = (media_process.frame_stamp(inputs / f'frame-{i:04d}.png') for i in range(1, data['frames'] + 1))
+        return video if frame_signature(stamps) == receipt.get('inputs') else None
+    except OSError:
+        return None
+
+
+def encode_mp4(out, fps, audio_path=None, *, live=None, mux_only=False):
     """Return path, error and optional decoded media measurements."""
     target = out / "video.mp4"
     ffmpeg = shutil.which("ffmpeg")
@@ -152,12 +195,15 @@ def encode_mp4(out, fps, audio_path=None, *, live=None):
                      capture_overlap_s=round(max(0, min(ended, live.capture_end) - live.started), 3),
                      temporary_video_bytes=live.target.stat().st_size)
         if audio_path:
-            cmd = [str(mp4), '--mux', '../silent.mp4', target.name, '--fps', str(fps), '--audio', Path(audio_path).name, '--progress']
-            mux_start = time.monotonic()
-            proc, submitted = media_process.run_media(cmd, out, 'MP4 audio mux')
-            extra['mux_s'] = round(time.monotonic() - mux_start, 3)
-        else:
-            live.target.rename(target)
+            retain_video(live, fps)
+    if mux_only or (encoded_video and audio_path):
+        cmd = [str(mp4), '--mux', MUX_SOURCE, target.name, '--fps', str(fps), '--audio', Path(audio_path).name, '--progress']
+        mux_start = time.monotonic()
+        proc, submitted = media_process.run_media(cmd, out, 'MP4 audio mux')
+        extra['mux_s'] = round(time.monotonic() - mux_start, 3)
+        extra['temporary_video_bytes'] = (out / MUX_SOURCE).stat().st_size
+    elif encoded_video:
+        live.target.rename(target)
     elif ffmpeg:
         cmd = [ffmpeg, "-y", "-loglevel", "error", "-nostats", "-progress", "pipe:2", "-framerate", str(fps), "-i", "frame-%04d.png"]
         if audio_path:
@@ -182,7 +228,7 @@ def encode_mp4(out, fps, audio_path=None, *, live=None):
         cmd.append("--progress")
     else:
         return "", "nova_mp4.exe is missing; run nova build", None
-    if not encoded_video:
+    if not encoded_video and not mux_only:
         proc, submitted = media_process.run_media(cmd, out, 'MP4 encode', ffmpeg=bool(ffmpeg))
     encoded = time.monotonic()
     if proc.returncode != 0 or not target.is_file():
@@ -198,8 +244,8 @@ def encode_mp4(out, fps, audio_path=None, *, live=None):
             media = None
         if checked.returncode or not isinstance(media, dict) or media.get("result") != "ok":
             return "", (checked.stderr.strip() or checked.stdout.strip() or "cannot verify encoded MP4")[:300], None
-        media.update(encoder='ffmpeg' if ffmpeg and not encoded_video else 'nova_mp4', encode_progress=submitted, decode_progress=decoded,
-                     pipeline='overlap' if encoded_video else 'serial', **extra,
+        media.update(encoder='ffmpeg' if ffmpeg and not (encoded_video or mux_only) else 'nova_mp4', encode_progress=submitted, decode_progress=decoded,
+                     pipeline='mux-only' if mux_only else 'overlap' if encoded_video else 'serial', **extra,
                      encode_s=round(encoded - started, 3), decode_s=round(time.monotonic() - encoded, 3))
         if not audio_path:
             if media.get('has_audio') is not False:
@@ -229,10 +275,10 @@ def encode_mp4(out, fps, audio_path=None, *, live=None):
 RESERVED = set('headless hot ctl shots shots-dir mix run-dir autoshot deterministic'.split())
 RECOVER_HELP = ('Roll back interrupted publication and finish verified retry receipts. For pending_captures use '
                 'rerun_args from frame 1 with current project code and saved replay inputs. For pending_encodes use '
-                'retry_args to finish a saved raw mix or encode with WAV without replay. Active attempts are skipped.')
+                'retry_args to finish a saved mix, mux closed video with WAV or encode from PNG without replay. Active attempts are skipped.')
 RECOVER_FIELDS = dict(recovered='rolled-back publications', confirmed_retries='completed retry receipts',
                       pending_captures='interrupted capture plans, file counts are not verified frames',
-                      pending_encodes='retry_args and resume_from (mix or encode) for closed inputs',
+                      pending_encodes='retry_args and resume_from (mix, mux or encode) for closed inputs',
                       blocked='attempts requiring inspection before recovery')
 RESULT_FIELDS = dict(manifest='attempt or published capture JSON', video='MP4 when encoded, see media for verification',
                      media='timing, verification, capture_s including sheet, prepare_frames_s, mix_review_s, sdr_png_bytes, '
@@ -240,7 +286,7 @@ RESULT_FIELDS = dict(manifest='attempt or published capture JSON', video='MP4 wh
                            'video_encode_s (first ready PNG through video completion including waits), capture_overlap_s, mux_s, temporary_video_bytes',
                      dir='capture directory', audio='offline mix when available', mix_signal='float mix before quantization: nonzero, silent, no-mixer or not-requested. See audio.pcm_signal for WAV and media.decoded_signal for MP4',
                      lastCallbackFailure='script failure if observed', rerun_args='repeat from frame 1',
-                     retry_args='retry saved frames', full_recording_args='encode from a fresh full run')
+                     retry_args='retry closed inputs', resume_from='next retry stage after an encode failure', full_recording_args='encode from a fresh full run')
 EXTRA = {'pipeline': 'auto|serial|overlap', 'audio': 'auto|1|0', 'audio-checks': 'FILE', 'probe': 'FIRST:LAST:STEP', 'retry': 'NAME', 'fps': 'uint:1..1000'}
 DEFAULT_AUDIO = 'auto'
 CAPTURE_IDLE_TIMEOUT = 300
@@ -262,7 +308,7 @@ HELP = (f'Default audio={DEFAULT_AUDIO} mixes an initialized AudioSystem, 1 requ
         'overlap forces native encoding with extra temporary video space for audio. serial waits for capture. '
         'Full recording writes PNG, SDR MP4 (BT.709, 4:2:0, odd dimensions repeat the last column or row) and capture.json, '
         'plus WAV and embedded AAC with mixing. Probe writes samples only. Use recover after interruption. '
-        'retry=NAME reuses closed frames and raw mix or WAV without replay, retaining failed checks. '
+        'retry=NAME reuses closed video when file identities, sizes and timestamps match. Changed inputs or a failed mux retry use PNG. Keeps raw mix or WAV and failed checks. '
         f'Capture stops after {CAPTURE_IDLE_TIMEOUT}s without observed frame or sheet progress. '
         f'MP4 encode and decode stop after {media_process.IDLE_SECONDS}s without advancing video frames, PCM frames or FFmpeg output time.')
 
@@ -403,14 +449,14 @@ def pcm_signal(path, frames):
         return 'nonzero' if signal else 'silent'
 
 
-def encode_capture(folder, fps, frames, audio, *, live=None):
+def encode_capture(folder, fps, frames, audio, *, live=None, mux_only=False):
     try:
         if audio:
             try:
                 source_signal = pcm_signal(folder / 'mix.wav', frames)
             except (wave.Error, EOFError, ValueError) as exc:
                 return '', f'invalid mix.wav: {exc}', None
-        video, why, media = encode_mp4(folder, fps, folder / 'mix.wav' if audio else None, live=live)
+        video, why, media = encode_mp4(folder, fps, folder / 'mix.wav' if audio else None, live=live, mux_only=mux_only)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return '', str(exc), None
     # Timelines are verifier scratch data, even when an earlier stream check failed.
@@ -521,7 +567,16 @@ def confirm_retry(manifest, config, target):
         raise ValueError(f'changed retry video, inspect {manifest}')
     config['retry'] = dict(scope=intent.get('scope', 'encode-only'), result=intent.get('result', 'ok'),
                            video=target.name, decoded=intent.get('decoded'))
+    receipt = config.pop('mux_input', None)
     save_plan(manifest, config)
+    if isinstance(receipt, dict):
+        inputs = manifest.parent / 'media' if manifest.name == 'attempt.json' else manifest.parent
+        retained = inputs / MUX_SOURCE
+        try:
+            if retained.is_file() and retained.resolve() == retained and file_stamp(retained) == receipt.get('video'):
+                retained.unlink()
+        except OSError as exc:
+            log(f'verified video saved, cannot remove temporary mux input: {exc}')
 
 
 def stopped_capture(project, manifest, inputs, data):
@@ -618,7 +673,8 @@ def recovery_options(project):
                     check_saved_mix(folder, data, frames)
                 elif audio and (wav.resolve() != wav or not wav.is_file() or not wav.stat().st_size):
                     raise ValueError('missing, linked or empty mix.wav')
-                encodes.append(dict(manifest=str(manifest), frames=frames, audio=audio, resume_from='mix' if prepare else 'encode',
+                resume = 'mix' if prepare else 'mux' if matching_video(inputs, data) else 'encode'
+                encodes.append(dict(manifest=str(manifest), frames=frames, audio=audio, resume_from=resume,
                                     retry_args=['record', str(project), 'retry=' + folder.name]))
         except (OSError, ValueError) as exc:
             blocked.append(dict(dir=str(folder), message=str(exc)))
@@ -695,15 +751,28 @@ def encode_saved(project, folder):
 
         if wav:
             link(wav)
-        for index in range(1, frames + 1):
-            link(source(f'frame-{index:04d}.png'))
-        log(f'encoding {frames} saved frames without simulation ...')
+        retained = matching_video(inputs, config)
+        if retained:
+            link(retained)
+            scope = 'mux-only'
+            log(f'muxing saved video ({frames} frames) with WAV without simulation or video encoding ...')
+        else:
+            for index in range(1, frames + 1):
+                link(source(f'frame-{index:04d}.png'))
+            log(f'encoding {frames} saved frames without simulation ...')
         try:
-            video, why, media = encode_capture(stage, fps, frames, audio)
+            video, why, media = encode_capture(stage, fps, frames, audio, mux_only=bool(retained))
+            if video and retained and not matching_video(inputs, config):
+                return summary('record', 'encode-error', EXIT_ERROR, scope=scope, message='saved video or frames changed during mux',
+                               dir=str(folder), retry_args=retry_args)
         except KeyboardInterrupt:
-            return summary('record', 'interrupted', 130, scope='encode-only', manifest=str(manifest), retry_args=retry_args)
+            return summary('record', 'interrupted', 130, scope=scope, manifest=str(manifest), retry_args=retry_args)
         if not video:
-            return summary('record', 'encode-error', EXIT_ERROR, scope='encode-only', message=why,
+            if retained:
+                # A closed stream can still fail decoding. Avoid an endless retry of the same bitstream.
+                config['mux_input']['failed'] = True
+                save_plan(manifest, config)
+            return summary('record', 'encode-error', EXIT_ERROR, scope=scope, message=why, resume_from='encode',
                            dir=str(folder), retry_args=retry_args, encoding_evidence=encoding_evidence(media))
         # Publish only the finished file, never a partial stream. Windows rename refuses an existing target.
         video_file = stage / 'video.mp4'
@@ -961,9 +1030,11 @@ def capture(rest, destination):
             log('finishing overlapped video ...' if live and live.started is not None else 'encoding video ...')
             try:
                 video, why, verified_media = encode_capture(stage, fps, frames, audio, live=live)
+                if video and live and live.mux_input:
+                    (stage / MUX_SOURCE).unlink()
                 jobs.close()  # Stop readers before moving any capture directory, including on early WAV rejection.
             except KeyboardInterrupt:
-                return summary('record', 'interrupted', 130, scope='encode-only', manifest=str(plan), retry_args=retry_args)
+                return summary('record', 'interrupted', 130, scope='mux-only' if live and live.mux_input else 'encode-only', manifest=str(plan), retry_args=retry_args)
         if not probe and not video:
             # A failed or unverifiable bitstream must not look like a finished recording.
             (stage / 'video.mp4').unlink(missing_ok=True)
@@ -1021,10 +1092,12 @@ def capture(rest, destination):
             evidence['engine_status'] = engine_status
             log(f'the mp4 was not written: {why}')
             status, code = 'encode-error', EXIT_ERROR
-            evidence.update(message=why, retry_args=['record', str(project), 'retry=' + out.name],
+            evidence.update(message=why, resume_from='mux' if live and live.mux_input else 'encode', retry_args=['record', str(project), 'retry=' + out.name],
                             encoding_evidence=encoding_evidence(verified_media))
         manifest = dict(schema=1, frames=frames, fps=fps, audio=audio, args=rest[1:], result=status,
                         assessment=technical_assessment(), evidence=evidence)
+        if not video and live and live.mux_input:
+            manifest['mux_input'] = live.mux_input
         (stage / 'capture.json').write_text(json.dumps(manifest, ensure_ascii=False, allow_nan=False) + '\n',
                                             encoding='utf-8', newline='\n')
         with capture_writer(base):
