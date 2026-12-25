@@ -422,38 +422,56 @@ export class BufferGeometry {
         return this.setAttribute("normal", new BufferAttribute(normals, 3));
     }
 
-    /** Per-vertex tangents (xyz + handedness w) from positions, normals and UVs; needed for normal maps when the file has none. */
-    computeTangents(): this {
+    /** Normal-map tangents (切线, xyz and handedness w). Optional packed double XYZ and UV streams must
+     * round to the stored attributes, in the same vertex order. Use them to differentiate before rounding
+     * narrow features. {@link EditableMesh.toGeometry} uses its editing precision for generated tangents.
+     * Accumulators use 48 temporary bytes per vertex. UVs in the render stream remain unchanged. */
+    computeTangents(source?: {positions: Float64Array; uvs: Float64Array}): this {
         const p = this.attributes.position, nrm = this.attributes.normal, uv = this.attributes.uv;
+        if (source !== undefined) {
+            for (const [raw,attr,width,name] of [[source?.positions,p,3,"positions"],[source?.uvs,uv,2,"uvs"]] as const) {
+                if (!(raw instanceof Float64Array) || !attr || attr.itemSize !== width || raw.length !== p.count*width || !nrm)
+                    throw new NovaError("NV-GEOMETRY-0001",`computeTangents needs normals and matching Float64Array ${name} (${width} components)`);
+                for (let i = 0; i < raw.length; i++) if (!Number.isFinite(raw[i]) || Math.fround(raw[i]) !== attr.array[i])
+                    throw new NovaError("NV-GEOMETRY-0001",`computeTangents ${name} mismatch at component ${i}`);
+            }
+        }
         if (!p || !nrm || !uv) return this;
-        const tan = new Float32Array(p.count * 3), bit = new Float32Array(p.count * 3), out = new Float32Array(p.count * 4);
-        const n = this.indexCount;
+        const xyz = source?.positions ?? p.array, st = source?.uvs ?? uv.array;
+        const tan = new Float64Array(p.count * 3), bit = new Float64Array(p.count * 3), out = new Float32Array(p.count * 4);
+        const n = this.indexCount, index = this.index?.array;
         for (let i = 0; i + 2 < n; i += 3) {
-            const idx = [0, 1, 2].map((k) => (this.index ? this.index.array[i + k] : i + k));
-            const [i0, i1, i2] = idx;
-            const x1 = p.getX(i1) - p.getX(i0), y1 = p.getY(i1) - p.getY(i0), z1 = p.getZ(i1) - p.getZ(i0);
-            const x2 = p.getX(i2) - p.getX(i0), y2 = p.getY(i2) - p.getY(i0), z2 = p.getZ(i2) - p.getZ(i0);
-            const s1 = uv.getX(i1) - uv.getX(i0), t1 = uv.getY(i1) - uv.getY(i0), s2 = uv.getX(i2) - uv.getX(i0), t2 = uv.getY(i2) - uv.getY(i0);
-            const det = s1 * t2 - s2 * t1;
+            const i0 = index ? index[i] : i, i1 = index ? index[i+1] : i+1, i2 = index ? index[i+2] : i+2;
+            const a = i0*p.itemSize, b = i1*p.itemSize, c = i2*p.itemSize;
+            const x1 = xyz[b]-xyz[a], y1 = xyz[b+1]-xyz[a+1], z1 = xyz[b+2]-xyz[a+2];
+            const x2 = xyz[c]-xyz[a], y2 = xyz[c+1]-xyz[a+1], z2 = xyz[c+2]-xyz[a+2];
+            const u = i0*uv.itemSize, v = i1*uv.itemSize, w = i2*uv.itemSize;
+            const s1 = st[v]-st[u], t1 = st[v+1]-st[u+1], s2 = st[w]-st[u], t2 = st[w+1]-st[u+1];
+            const det = s1*t2 - s2*t1;
             if (det === 0) continue;
-            const r = 1 / det;
-            const tx = (t2 * x1 - t1 * x2) * r, ty = (t2 * y1 - t1 * y2) * r, tz = (t2 * z1 - t1 * z2) * r;
-            const bx = (s1 * x2 - s2 * x1) * r, by = (s1 * y2 - s2 * y1) * r, bz = (s1 * z2 - s2 * z1) * r;
-            for (const k of idx) { tan[k * 3] += tx; tan[k * 3 + 1] += ty; tan[k * 3 + 2] += tz; bit[k * 3] += bx; bit[k * 3 + 1] += by; bit[k * 3 + 2] += bz; }
+            const tx = (t2*x1-t1*x2)/det, ty = (t2*y1-t1*y2)/det, tz = (t2*z1-t1*z2)/det;
+            const bx = (s1*x2-s2*x1)/det, by = (s1*y2-s2*y1)/det, bz = (s1*z2-s2*z1)/det;
+            for (let k = i; k < i+3; k++) {
+                const j = (index ? index[k] : k)*3;
+                tan[j] += tx; tan[j+1] += ty; tan[j+2] += tz;
+                bit[j] += bx; bit[j+1] += by; bit[j+2] += bz;
+            }
         }
         const n3 = new Vector3(), t3 = new Vector3(), b3 = new Vector3();
         for (let i = 0; i < p.count; i++) {
-            n3.set(nrm.getX(i), nrm.getY(i), nrm.getZ(i));
+            n3.set(nrm.getX(i), nrm.getY(i), nrm.getZ(i)).normalize();
             t3.set(tan[i * 3], tan[i * 3 + 1], tan[i * 3 + 2]);
+            const scale = t3.lengthSq();
+            if (!Number.isFinite(scale)) throw new NovaError("NV-GEOMETRY-0001",`non-finite tangent at vertex ${i}`);
             t3.addScaledVector(n3, -n3.dot(t3));
-            if (t3.lengthSq() < 1e-12) {
+            if (t3.lengthSq() <= 64 * Number.EPSILON**2 * scale) {
                 // Collapsed UV or unused pole: project an axis not parallel to the normal.
                 if (Math.abs(n3.x) < 0.9) t3.set(1, 0, 0).addScaledVector(n3, -n3.x);
                 else t3.set(0, 1, 0).addScaledVector(n3, -n3.y);
             }
             t3.normalize();
             b3.set(bit[i * 3], bit[i * 3 + 1], bit[i * 3 + 2]);
-            const w = new Vector3().crossVectors(n3, t3).dot(b3) < 0 ? -1 : 1;
+            const w = n3.cross(t3).dot(b3) < 0 ? -1 : 1;
             out[i * 4] = t3.x; out[i * 4 + 1] = t3.y; out[i * 4 + 2] = t3.z; out[i * 4 + 3] = w;
         }
         return this.setAttribute("tangent", new BufferAttribute(out, 4));

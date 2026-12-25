@@ -39,6 +39,33 @@ export type MeshAttributeRules = Record<string, (sample: {
     sourceFaceId?: number;
 }) => readonly number[] | null>;
 
+/** Per-snapshot UV0 control before conversion to float32. Also applies across material groups. */
+export interface MeshSnapshotOptions {
+    /** Map double-precision corners before rounding (UV 重映射). Positions are detached local metres.
+     * Return null to preserve the source sample. A changed UV invalidates imported tangents on its face.
+     * Rebasing by integer tiles preserves ordinary repeat sampling. Other addressing modes need a matching
+     * texture transform. Changing the snapshot never changes the editable surface. */
+    mapUv?: (sample: {u:number; v:number; position:Vector3; vertexId:number; faceId:number; materialId:number;
+        sourceMesh:number; sourceFaceId:number}) => readonly [number,number] | null;
+    /** Reject zero UV area before or after rounding, and orientation changes. Mirrored charts are valid. */
+    requireUvArea?: boolean;
+}
+
+/** A render snapshot with UV0 conversion measurements at creation, after mapUv. Subsequent buffer edits
+ * do not update these measurements. {@link auditGeometry} checks the current float32 stream. */
+export type MeshSnapshot = BufferGeometry & {
+    readonly uvPrecision: {
+        /** Largest absolute rounding error of any single U or V coordinate, in UV units. */
+        maxError:number;
+        /** Triangle counts. Already degenerate before conversion, collapsed on conversion, or reversed. */
+        degenerate:number;
+        collapsed:number;
+        flipped:number;
+        /** First affected global polygon and zero-based triangle in this snapshot. */
+        first?: {faceId:number; triangle:number; issue:"degenerate"|"collapsed"|"flipped"};
+    };
+};
+
 type Layout = Map<string,{offset:number; attr:BufferAttribute}>;
 function storage(attr: BufferAttribute, count: number) {
     const ArrayType = attr.array.constructor as new (size:number) => TypedArray;
@@ -494,6 +521,7 @@ export class EditableMesh {
      * An empty result (faceCount === 0) can participate on either side of another Boolean.
      * Positions stay double precision during solving. A triangle lost or flipped when converted to
      * float32 for rendering and collision throws NV-GEOMETRY-0001 instead of silently disappearing.
+     * For narrow features inspect {@link MeshSnapshot}.uvPrecision and rebase UVs with {@link MeshSnapshotOptions}.
      * @example const cut = solid.boolean(tool, "subtract", {interpolate:{color:({values})=>values.length ? null : [1,1,1]}});
      */
     boolean(other: EditableMesh, operation: "union" | "subtract" | "intersect", options: {interpolate?: MeshAttributeRules} = {}): EditableMesh {
@@ -816,33 +844,44 @@ export class EditableMesh {
 
     /** One independent geometry per project material slot. Use new Mesh(geometry, materials[slot]).
      * Global faceId and vertexId survive partitioning. Empty solids return an empty map. */
-    toMaterialGroups(): Map<number, BufferGeometry> {
+    toMaterialGroups(options: MeshSnapshotOptions = {}): Map<number, MeshSnapshot> {
         const groups = new Map<number, number[]>();
         for (const [i,f] of this.faces.entries()) {
             const ids = groups.get(f.materialId);
             if (ids) ids.push(i);
             else groups.set(f.materialId,[i]);
         }
-        const result = new Map<number, BufferGeometry>();
-        for (const [slot, ids] of groups) result.set(slot, this.snapshot(ids));
+        const result = new Map<number, MeshSnapshot>();
+        for (const [slot, ids] of groups) result.set(slot, this.snapshot(options,ids));
         return result;
     }
 
     /** Render snapshot. One vertex per polygon corner. Imported normals and UVs survive edits.
      * New walls have flat normals and planar UVs (one repeat/m). materialId is the project slot, default 0.
      * Uint32 faceId and vertexId map each render corner back to the editable topology. Boolean results also carry sourceMesh and sourceFaceId.
-     * Raycaster returns hit.faceId and hit.materialId. Regenerate the snapshot after editing. */
-    toGeometry(): BufferGeometry { return this.snapshot(); }
+     * Raycaster returns hit.faceId and hit.materialId. Regenerate the snapshot after editing.
+     * Check uvPrecision for losses when packing UV0. Use mapUv to rebase or project before rounding.
+     * Tangent-bearing meshes use double XYZ and UV0 for new tangents (40 extra temporary bytes per vertex).
+     * @example const g = solid.toGeometry({mapUv:({u,v})=>[u-1,v-1], requireUvArea:true}); // repeat sampling
+     */
+    toGeometry(options: MeshSnapshotOptions = {}): MeshSnapshot { return this.snapshot(options); }
 
-    private snapshot(ids?: number[]): BufferGeometry {
+    private snapshot(options: MeshSnapshotOptions, ids?: number[]): MeshSnapshot {
+        const {mapUv,requireUvArea = false} = options;
+        if (mapUv !== undefined && typeof mapUv !== "function") invalid(null,"mapUv must be a function");
+        if (typeof requireUvArea !== "boolean") invalid(null,"requireUvArea must be boolean");
         const count = ids?.length ?? this.faces.length;
-        let size = 0, elements = 0;
+        let size = 0, elements = 0, generateTangents = !!mapUv;
         for (let i = 0; i < count; i++) {
             const f = this.faces[ids ? ids[i] : i];
             size += f.uv.length;
             elements += f.triangles.length;
+            if (!f.tangents) generateTangents = true;
         }
         const g = new BufferGeometry();
+        const uvPrecision: MeshSnapshot["uvPrecision"] = {maxError:0,degenerate:0,collapsed:0,flipped:0};
+        const precise = this.withTangents && generateTangents ? {positions:new Float64Array(size*3),uvs:new Float64Array(size*2)} : null;
+        const remapped = new Set<number>();
         const channel = (key: string, components = 1) => {
             const array = components === 1 ? new Uint32Array(size) : new Float32Array(size * components);
             g.setAttribute(key, new BufferAttribute(array, components));
@@ -862,8 +901,9 @@ export class EditableMesh {
         let cursor = 0, index = 0;
         for (let i = 0; i < count; i++) {
             const id = ids ? ids[i] : i, f = this.faces[id], base = cursor;
+            const original = f.texcoords ?? f.uv, mapped = mapUv ? original.slice() : original;
             for (const ring of f.rings) for (const k of ring) {
-                const corner = cursor - base, t = (f.texcoords ?? f.uv)[corner];
+                const corner = cursor - base, t = original[corner];
                 if (f.data) for (const {dst,offset} of attributes) {
                     for (let j = 0; j < dst.itemSize; j++) dst.array[cursor*dst.itemSize+j] = f.data[corner][offset+j];
                 }
@@ -876,25 +916,54 @@ export class EditableMesh {
                 const p = this.vertices[k], n = f.cornerNormals?.[corner] ?? f.normal;
                 positions[3*cursor] = p.x; positions[3*cursor+1] = p.y; positions[3*cursor+2] = p.z;
                 normals[3*cursor] = n.x; normals[3*cursor+1] = n.y; normals[3*cursor+2] = n.z;
-                uv[2*cursor] = t[0]; uv[2*cursor+1] = t[1];
+                if (mapUv) {
+                    const value = mapUv({u:t[0],v:t[1],position:p.clone(),vertexId:k,faceId:id,materialId:f.materialId,
+                        sourceMesh:f.sourceMesh,sourceFaceId:f.sourceFace});
+                    if (value !== null) {
+                        if (value?.length !== 2 || !Number.isFinite(value[0]) || !Number.isFinite(value[1])) invalid(id,`mapUv needs a finite pair or null at corner ${corner}`);
+                        if (value[0] !== t[0] || value[1] !== t[1]) remapped.add(id);
+                        mapped[corner] = [value[0],value[1]];
+                    }
+                }
+                const [u,v] = mapped[corner];
+                uv[2*cursor] = u; uv[2*cursor+1] = v;
+                if (!Number.isFinite(uv[2*cursor]) || !Number.isFinite(uv[2*cursor+1])) invalid(id,`UV exceeds float32 at corner ${corner}`);
+                uvPrecision.maxError = Math.max(uvPrecision.maxError,Math.abs(uv[2*cursor]-u),Math.abs(uv[2*cursor+1]-v));
+                if (precise) {
+                    precise.positions[3*cursor] = p.x; precise.positions[3*cursor+1] = p.y; precise.positions[3*cursor+2] = p.z;
+                    precise.uvs[2*cursor] = u; precise.uvs[2*cursor+1] = v;
+                }
                 cursor++;
             }
             groups[i] = f.triangles.length/3;
-            for (const j of f.triangles) indices[index++] = base + j;
+            for (let j = 0; j < f.triangles.length; j+=3) {
+                const a = f.triangles[j], b = f.triangles[j+1], c = f.triangles[j+2];
+                const [x,y] = mapped[a], [u,v] = mapped[b], [s,t] = mapped[c];
+                const det = (u-x)*(t-y)-(v-y)*(s-x);
+                const i0 = (base+a)*2, i1 = (base+b)*2, i2 = (base+c)*2;
+                const stored = (uv[i1]-uv[i0])*(uv[i2+1]-uv[i0+1])-(uv[i1+1]-uv[i0+1])*(uv[i2]-uv[i0]);
+                const issue = !det ? "degenerate" : !stored ? "collapsed" : Math.sign(stored) !== Math.sign(det) ? "flipped" : null;
+                if (issue) {
+                    uvPrecision[issue]++;
+                    uvPrecision.first ??= {faceId:id,triangle:index/3,issue};
+                    if (requireUvArea) invalid(id,`UV0 ${issue} at snapshot triangle ${index/3}, use mapUv before float32 conversion`);
+                }
+                indices[index++] = base+a; indices[index++] = base+b; indices[index++] = base+c;
+            }
         }
         g.setIndex(new BufferAttribute(indices,1));
         g.polygonTriangles = groups;
         skin?.bind(g);
         if (this.withTangents) {
-            const tangents = g.computeTangents().attributes.tangent.array;
+            const tangents = precise ? g.computeTangents(precise).attributes.tangent.array : channel("tangent",4);
             let offset = 0;
             for (let i = 0; i < count; i++) {
                 const f = this.faces[ids ? ids[i] : i];
-                if (f.tangents) tangents.set(f.tangents,offset);
+                if (f.tangents && !remapped.has(ids ? ids[i] : i)) tangents.set(f.tangents,offset);
                 offset += f.uv.length*4;
             }
         }
-        return g;
+        return Object.assign(g,{uvPrecision});
     }
 
     /** Physics.addBody snapshot: shared XYZ vertices (metres), same float32 triangles and order as toGeometry.

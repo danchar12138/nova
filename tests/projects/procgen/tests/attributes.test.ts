@@ -1,4 +1,4 @@
-import { BoxGeometry, BufferAttribute, BufferGeometry, EditableMesh, extrude, mergeGeometries, Mesh, MeshBasicMaterial,
+import { BoxGeometry, BufferAttribute, BufferGeometry, DataTexture, EditableMesh, extrude, mergeGeometries, Mesh, MeshBasicMaterial,
     OrthographicCamera, Renderer, Scene, subdivideGeometry, auditGeometry } from "nova";
 import { describe, expect, it } from "nova/test";
 
@@ -58,6 +58,92 @@ describe("editable attributes",()=>{
             part.attributes.tag.array.fill(0);
             expect(solid.toGeometry().attributes.tag.getX(0)).toBe(0xffffffff);
         }
+    });
+
+    it("distinguishes UV rounding from cut degeneracy and permits a full precision retry on either snapshot path",()=>{
+        const cut = (x:number)=>EditableMesh.extrude([[x,-.25],[x+.5,-.25],[x+.5,.25],[x,.25]],2);
+        const first = EditableMesh.extrude(square,.5).setMaterial([0],7).boolean(cut(-.5),"subtract");
+        expect(first.toGeometry({requireUvArea:true}).uvPrecision.collapsed).toBe(0);
+        const plate = first.boolean(cut(2**-24),"subtract"), raw = plate.toGeometry();
+        const report = raw.uvPrecision;
+        expect(report.degenerate).toBe(0);
+        expect(report.collapsed).toBeGreaterThan(0);
+        expect(report.collapsed).toBe(auditGeometry(raw).issues.collapsedUv!.count);
+        expect(report.first!.triangle).toBe(auditGeometry(raw).issues.collapsedUv!.first);
+        expect(report.first!.faceId).toBe(raw.attributes.faceId.getX(raw.index!.array[3*report.first!.triangle]));
+        expect(()=>plate.toGeometry({requireUvArea:true})).toThrow("UV0 collapsed");
+        const mapUv = ({u,v}:{u:number;v:number})=>[u-1,v-1] as const;
+        const restored = plate.toGeometry({mapUv,requireUvArea:true});
+        expect(restored.uvPrecision.first).toBe(undefined);
+        expect(restored.attributes.position.array).toEqual(raw.attributes.position.array);
+        expect(restored.index!.array).toEqual(raw.index!.array);
+        expect(auditGeometry(restored).issues.collapsedUv).toBe(undefined);
+        expect(plate.toGeometry().attributes.uv.array).toEqual(raw.attributes.uv.array);
+        const split = plate.toMaterialGroups({mapUv,requireUvArea:true});
+        expect(split.size).toBe(2);
+        for (const part of split.values()) {
+            expect(part.uvPrecision.first).toBe(undefined);
+            for (let i = 0; i < part.vertexCount; i++) {
+                const face = part.attributes.faceId.getX(i), v = 3*face+i%3;
+                expect(part.attributes.uv.getX(i)).toBe(restored.attributes.uv.getX(v));
+                expect(part.attributes.uv.getY(i)).toBe(restored.attributes.uv.getY(v));
+            }
+        }
+    });
+
+    it("separates mirrored charts from sign changes and rejects malformed or singular project mappings",()=>{
+        const tri = EditableMesh.extrude([[0,0],[1,0],[0,1]],1);
+        const e = 2**-23;
+        const flip = ({faceId,u,v}:{faceId:number;u:number;v:number})=>faceId ? null :
+            [1+e*(1.51*u+1.49*v),1+e*(1.49*u+.51*v)] as const;
+        const snapshot = tri.toGeometry({mapUv:flip});
+        expect(snapshot.uvPrecision.flipped).toBe(1);
+        expect(snapshot.uvPrecision.degenerate).toBe(0);
+        expect(snapshot.uvPrecision.first!.issue).toBe("flipped");
+        expect(()=>tri.toMaterialGroups({mapUv:flip,requireUvArea:true})).toThrow("UV0 flipped");
+        expect(()=>tri.toGeometry({mapUv:()=>[0,0],requireUvArea:true})).toThrow("degenerate");
+        expect(()=>tri.toGeometry({mapUv:()=>[0,NaN]})).toThrow("finite pair");
+        expect(()=>tri.toGeometry({mapUv:()=>[1e60,0]})).toThrow("float32");
+        const input = editable(new BoxGeometry()), before = input.toGeometry();
+        const mirrored = input.toGeometry({mapUv:({u,v,position,faceId})=>{
+            position.set(100,100,100);
+            return faceId === 4 ? [-u,v] : null;
+        },requireUvArea:true});
+        expect(mirrored.attributes.position.array).toEqual(before.attributes.position.array);
+        expect(mirrored.uvPrecision.first).toBe(undefined);
+        for (let i = 0; i < mirrored.vertexCount; i++) {
+            const sign = mirrored.attributes.faceId.getX(i) === 4 ? -1 : 1;
+            expect(mirrored.attributes.tangent.array[4*i+3]).toBe(sign*before.attributes.tangent.array[4*i+3]);
+        }
+    });
+
+    it("derives tangent frames from exact UV and XYZ differences before narrow Boolean features round away",()=>{
+        const tool = (x:number)=>editable(new BoxGeometry(.5,.5,2).translate(x+.25,0,0));
+        const plate = editable(new BoxGeometry(2,2,.5)).boolean(tool(-.5),"subtract").boolean(tool(2**-24),"subtract");
+        const g = plate.toGeometry(), ref = plate.toGeometry({mapUv:({u,v})=>[u-.5,v-.5],requireUvArea:true});
+        expect(g.uvPrecision.collapsed).toBeGreaterThan(0);
+        expect(ref.uvPrecision.collapsed).toBe(0);
+        const a = g.attributes, b = ref.attributes;
+        let checked = 0;
+        for (let i=0; i<g.vertexCount; i++) {
+            if (Math.abs(a.normal.getZ(i)) !== 1) continue;
+            // Both caps use U along local +/-X. Rounding a narrow V before differentiating can rotate T by 45 degrees.
+            expect(a.tangent.getX(i)).toBeCloseTo(a.normal.getZ(i),5);
+            expect(a.tangent.getY(i)).toBeCloseTo(0,5);
+            expect(a.tangent.getX(i)).toBeCloseTo(b.tangent.getX(i),5);
+            checked++;
+        }
+        expect(checked).toBeGreaterThan(30);
+        const unit = new BoxGeometry();
+        for (const size of [1e-12,1e-6,1e6]) {
+            const mini = new BoxGeometry(size,size,size);
+            expect(Array.from(mini.attributes.tangent.array)).toEqual(Array.from(unit.attributes.tangent.array));
+        }
+        const positions = Float64Array.from(unit.attributes.position.array), uvs = Float64Array.from(unit.attributes.uv.array);
+        unit.computeTangents({positions,uvs});
+        uvs[1] += .001;
+        expect(()=>unit.computeTangents({positions,uvs})).toThrow("mismatch");
+        expect(()=>unit.computeTangents({positions:positions.subarray(3),uvs})).toThrow("matching");
     });
 
     it("fills continuous boundary data directly, reports seams and leaves failed operations untouched",()=>{
@@ -137,6 +223,44 @@ describe("editable attributes",()=>{
             }
             expect(samples>0).toBe(true);
         }
+    });
+
+    it("recovers the reference GPU texture after two cuts by rebasing repeat tiles before packing",async ()=>{
+        const tile = 2**24;
+        const panel = (offset:number)=>{
+            const g = EditableMesh.extrude(square,.5).setMaterial([0],42).toGeometry();
+            // Original cap corners at 0 and 2 remain exact. New samples inside the face do not.
+            for (let i=0; i<8; i++) g.attributes.uv.array[i] += offset;
+            const tool = (x:number)=>EditableMesh.extrude([[x,-.25],[x+.5,-.25],[x+.5,.25],[x,.25]],1);
+            return editable(g).boolean(tool(-.75),"subtract").boolean(tool(.25),"subtract");
+        };
+        const shifted = panel(tile), raw = shifted.toGeometry();
+        expect(raw.uvPrecision.collapsed).toBeGreaterThan(0);
+        const fixed = shifted.toGeometry({mapUv:({u,v,materialId})=>materialId===42 ? [u-tile,v-tile] : null,requireUvArea:true});
+        const data = new Uint8Array(8*8*4);
+        for (let i=0; i<64; i++) data.set((i%2 ^ (i>>3)%2) ? [35,170,255,255] : [235,55,20,255],i*4);
+        const map = new DataTexture(data,8,8);
+        map.minFilter = map.magFilter = "nearest";
+        const scene = new Scene(), camera = new OrthographicCamera(-1,1,1,-1,.05,5);
+        const mesh = new Mesh(raw,new MeshBasicMaterial({map})); scene.add(mesh); camera.position.z = 3;
+        const renderer = new Renderer({width:128,height:128,upscaler:"off",present:false});
+        renderer.mode = "raster"; renderer.autoExposure = false; renderer.antialiasing = "none";
+        const render = async (g:BufferGeometry)=>{
+            mesh.geometry = g; renderer.render(scene,camera);
+            const image = await renderer.outputTexture.read(), bytes = new Uint8Array(image.data);
+            const samples:number[] = [];
+            for (let y=4; y<128; y+=8) for (let x=4; x<128; x+=8) {
+                const i = image.rowPitch*y+4*x;
+                samples.push(Math.sign(bytes[i]-bytes[i+2]));
+            }
+            return samples;
+        };
+        try {
+            const reference = await render(panel(0).toGeometry()), lost = await render(raw);
+            expect(new Set(reference).size).toBe(3);
+            expect(reference.filter((v,i)=>v!==lost[i]).length).toBeGreaterThan(80);
+            expect(await render(fixed)).toEqual(reference);
+        } finally { renderer.dispose(); }
     });
 
     it("keeps the gradient and the open cut on the GPU after a second Boolean",async ()=>{
