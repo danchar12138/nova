@@ -2,6 +2,7 @@
 import { native } from "nova-native";
 import type { VgBenchResult } from "nova-native";
 import type { GpuBuffer } from "../gpu";
+import { InstanceOrder, checkCount } from "./instance-order";
 import { NovaError } from "../errors";
 import { Matrix4, Sphere, Vector3 } from "../math";
 import { DoubleSide, Material, MeshStandardMaterial } from "./material";
@@ -257,11 +258,41 @@ export class VirtualMesh extends Object3D {
     geometry: VirtualGeometry;
     meshIndex: number;
     material: Material;
-    /** How many instances are drawn (<= the constructor's count). */
-    count: number;
+    private activeCount = 0;
+    /** @internal Immutable until the next key publication. */
+    instanceOrder?: InstanceOrder;
+    /** Number of active matrices. Cannot exceed capacity or the last published key list. */
+    get count(): number { return this.activeCount; }
+    set count(value: number) {
+        checkCount(value, Math.min(this.instanceMatrix.length/16, this.instanceOrder?.keys.length ?? Infinity));
+        if (value < this.activeCount) { this.levelOf.fill(0,value); this.lodKey = ""; }
+        this.activeCount = value;
+    }
+    /** Publish all current matrices and stable keys for virtual pages, forward draws and ray proxies.
+     * Same contract as {@link InstancedMesh.setInstanceKeys}. Pass null to restore slot identity.
+     * @example mesh.setInstanceKeys([42,7]); */
+    setInstanceKeys(keys: ArrayLike<number> | null): this {
+        const order = keys === null ? undefined : new InstanceOrder(keys,this.instanceMatrix.length/16);
+        if (this.levelOf.length) {
+            const levels = new Uint32Array(order?.keys.length ?? this.count);
+            for (let i = 0; i < levels.length; i++) {
+                const old = InstanceOrder.previous(this.instanceOrder,this.count,order,i);
+                if (old >= 0) levels[i] = this.levelOf[old] ?? 0;
+            }
+            this.levelOf = levels;
+        }
+        this.instanceOrder = order;
+        if (order) this.count = order.keys.length;
+        this.instanceVersion++;
+        return this;
+    }
+    /** Current key at an active slot. Defaults to the slot index. Slang reads InstanceData.instanceKey. */
+    instanceKeyAt(index: number): number {
+        return InstanceOrder.at(this.instanceOrder,this.count,index);
+    }
     /** Column-major matrices, 16 floats per instance; changed through `setMatrixAt`. */
     readonly instanceMatrix: Float32Array;
-    /** Incremented by `setMatrixAt`. */
+    /** Incremented by setMatrixAt or setInstanceKeys. */
     instanceVersion = 1;
 
     constructor(geometry: VirtualGeometry, meshIndex: number, material: Material = new MeshStandardMaterial(), count = 1) {
@@ -271,13 +302,16 @@ export class VirtualMesh extends Object3D {
         this.meshIndex = meshIndex;
         this.syncSource();
         this.material = material;
-        this.count = count;
+        checkCount(count, 0xffffffff);
         this.instanceMatrix = new Float32Array(count * 16);
+        this.count = count;
         const identity = new Matrix4();
         for (let i = 0; i < count; i++) this.instanceMatrix.set(identity.elements, i * 16);
     }
 
     setMatrixAt(index: number, matrix: Matrix4): void {
+        if (!Number.isInteger(index) || index < 0 || index >= this.instanceMatrix.length/16)
+            throw new NovaError("NV-GEOMETRY-0001", `instance slot ${index} outside matrix capacity`);
         this.instanceMatrix.set(matrix.elements, index * 16);
         this.instanceVersion++;
     }
@@ -296,7 +330,7 @@ export class VirtualMesh extends Object3D {
     rayLodTriangles: number[] = [2048, 16384, 131072];
     /** Apparent size (world radius / camera distance, dimensionless). One non-negative ordered limit per adjacent pair. Default 0.02 and 0.09. */
     rayLodAngles: number[] = [0.02, 0.09];
-    private levels: Array<{ triangles: number; mesh: InstancedMesh | null; signature: string; synced: number }> = [];
+    private levels: Array<{ triangles: number; mesh: InstancedMesh | null; synced: number }> = [];
     private levelOf = new Uint32Array(0);
     private lodConfig = "";
     private levelMap: number[] = [];
@@ -388,7 +422,10 @@ export class VirtualMesh extends Object3D {
 
     private syncStandIn(proxy: InstancedMesh): void {
         proxy.material = this.material;
-        proxy.count = this.count;
+        if (proxy.instanceMatrix === this.instanceMatrix) {
+            proxy.instanceOrder = this.instanceOrder;
+            proxy.count = this.count;
+        }
         proxy.castShadow = this.castShadow;
         proxy.receiveShadow = this.receiveShadow;
         proxy.receiveLocalShadow = this.receiveLocalShadow;
@@ -423,7 +460,7 @@ export class VirtualMesh extends Object3D {
         const config = `${targets.join(",")}:${limits.slice(0, original - 1).join(",")}`;
         if (config !== this.lodConfig) {
             const sizes = [...new Set(targets)].sort((a, b) => a - b);
-            this.levels = sizes.map((triangles) => this.levels.find((l) => l.triangles === triangles) ?? { triangles, mesh: null, signature: "", synced: 0 });
+            this.levels = sizes.map((triangles) => this.levels.find((l) => l.triangles === triangles) ?? { triangles, mesh: null, synced: 0 });
             this.levelMap = targets.map((t) => sizes.indexOf(t));
             this.lodConfig = config;
             this.levelOf.fill(0);
@@ -464,21 +501,28 @@ export class VirtualMesh extends Object3D {
             if (!level.mesh) {
                 const geometry = this.standIn(level.triangles >= full ? null : level.triangles);
                 if (!geometry) return [];
-                level.mesh = new InstancedMesh(geometry, this.material, this.count);
+                level.mesh = new InstancedMesh(geometry, this.material, members.length);
                 level.mesh.rayOnly = true;
                 level.mesh.rayProxy = true;
             }
             const mesh = level.mesh;
             this.syncStandIn(mesh);
-            const signature = members.length === this.count ? `all:${this.count}` : members.join(",");
-            if (signature !== level.signature || level.synced !== this.instanceVersion) {
-                if (mesh.instanceMatrix.length < this.count * 16) mesh.instanceMatrix = new Float32Array(this.count * 16);
-                for (let k = 0; k < members.length; k++) mesh.instanceMatrix.set(inst.subarray(members[k]! * 16, members[k]! * 16 + 16), k * 16);
-                level.signature = signature;
-                level.synced = this.instanceVersion;
-                mesh.instanceMatrixNeedsUpdate = true;
+            const keys = this.instanceOrder?.keys;
+            let changed = level.synced !== this.instanceVersion || mesh.count !== members.length;
+            for (let k = 0; !changed && k < members.length; k++) {
+                const i = members[k]!;
+                changed = mesh.instanceKeyAt(k) !== (keys ? keys[i] : i);
             }
-            mesh.count = members.length;
+            if (changed) {
+                if (mesh.instanceMatrix.length < members.length * 16) mesh.instanceMatrix = new Float32Array(members.length * 16);
+                for (let k = 0; k < members.length; k++) {
+                    const i = members[k]!;
+                    for (let j = 0; j < 16; j++) mesh.instanceMatrix[k*16+j] = inst[i*16+j]!;
+                    if (keys) members[k] = keys[i]!;
+                }
+                mesh.setInstanceKeys(members);
+                level.synced = this.instanceVersion;
+            }
             out.push(mesh);
         }
         return out;

@@ -121,6 +121,30 @@ describe("fx", () => {
         expect(drawn.instanceMatrix[4]).toBe(0);
     });
 
+    it("keeps plant keys across wind sorting, tile boundaries, LOD changes and budgeted ray proxies", () => {
+        const camera = new PerspectiveCamera(), terrain = field(256);
+        const v = new Vegetation({terrain,species:[{...sample(),windDistance:9,rayBudget:12}],seed:37});
+        const known = new Map<string,number>();
+        let shared = 0, checked = 0;
+        for (const x of [0,8,17,24,0]) {
+            camera.position.x = x; v.prewarm(camera);
+            const current = new Map<number,string>();
+            for (const ray of [false,true]) for (const mesh of v.children) {
+                if (!(mesh instanceof InstancedMesh) || mesh.rayOnly !== ray) continue;
+                for (let i = 0; i < mesh.count; i++) {
+                    const key = mesh.instanceKeyAt(i), m = mesh.instanceMatrix, pos = `${m[16*i+12]},${m[16*i+14]}`;
+                    if (ray) { expect(current.get(key)).toBe(pos); checked++; }
+                    else {
+                        if (known.has(pos)) { expect(key).toBe(known.get(pos)); shared++; }
+                        expect(current.has(key)).toBe(false);
+                        known.set(pos,key); current.set(key,pos);
+                    }
+                }
+            }
+        }
+        expect(shared).toBeGreaterThan(1000); expect(checked).toBeGreaterThan(40);
+    });
+
     it("a destructible breaks the same way for the same seed (no Math.random)", () => {
         const physics = new Physics({ gravity: [0, -9.81, 0], autoStep: false });
         const spin = (seed: number): string => {

@@ -113,6 +113,16 @@ Vertex vgMaterialVertex(ByteAddressBuffer pool, VgCluster cl, uint address, uint
     return v;
 }
 
+/// Shared visibility lookup for shading and single-pixel inspection. Returns instance and cluster indices.
+uint2 vgVisibleInstance(ByteAddressBuffer table, uint visX, out InstanceData inst)
+{
+    StructuredBuffer<uint2> visible = DescriptorHandle<StructuredBuffer<uint2>>(uint2(table.Load(kVgTableVisible * 4), 0));
+    StructuredBuffer<InstanceData> instances = DescriptorHandle<StructuredBuffer<InstanceData>>(uint2(table.Load(kVgTableInstances * 4), 0));
+    uint2 entry = visible[(visX & 0x7fffffffu) - 1u];
+    inst = instances[entry.x];
+    return entry;
+}
+
 /// Reads the instance record and the three vertices of the triangle a virtual geometry visibility value (x has bit 31 set) points at.
 void vgFetchTriangle(uint tableIndex, uint visX, uint tri, out InstanceData inst, out Vertex v0, out Vertex v1, out Vertex v2)
 {
@@ -120,10 +130,7 @@ void vgFetchTriangle(uint tableIndex, uint visX, uint tri, out InstanceData inst
     StructuredBuffer<VgCluster> clusters = DescriptorHandle<StructuredBuffer<VgCluster>>(uint2(table.Load(kVgTableClusters * 4), 0));
     StructuredBuffer<uint> pageTable = DescriptorHandle<StructuredBuffer<uint>>(uint2(table.Load(kVgTablePageTable * 4), 0));
     ByteAddressBuffer pool = rawBuffer(table.Load(kVgTablePool * 4));
-    StructuredBuffer<uint2> visible = DescriptorHandle<StructuredBuffer<uint2>>(uint2(table.Load(kVgTableVisible * 4), 0));
-    StructuredBuffer<InstanceData> instances = DescriptorHandle<StructuredBuffer<InstanceData>>(uint2(table.Load(kVgTableInstances * 4), 0));
-    uint2 entry = visible[(visX & 0x7fffffffu) - 1u];
-    inst = instances[entry.x];
+    uint2 entry = vgVisibleInstance(table, visX, inst);
     VgCluster cl = clusters[entry.y];
     uint address = vgClusterAddress(cl, pageTable[cl.page]);
     uint vertexCount = vgVertexCount(cl);

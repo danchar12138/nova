@@ -65,7 +65,7 @@ function buildGeometry(strands: Strand[], segments: number, radius: number): Bak
 export class Hair {
     readonly root = new Group();
     /** The LOD meshes: all strands, a quarter of them wider, and every sixteenth. */
-    readonly meshes: SkinnedMesh[] = [];
+    readonly meshes: SkinnedMesh<BakedGeometry>[] = [];
     /** Number of strands of each LOD. */
     readonly strandCounts: number[] = [];
     /** Index of the LOD shown now. */

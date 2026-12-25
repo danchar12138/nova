@@ -17,8 +17,10 @@ export interface Intersection extends SurfacePoint {
     /** Project-defined material slot, independent of GPU packing. */
     materialId?: number;
     uv: { x: number; y: number } | null;
-    /** For InstancedMesh: which instance was hit. */
+    /** Current array slot in an InstancedMesh. */
     instanceId?: number;
+    /** Stable identity from {@link InstancedMesh.setInstanceKeys}, or instanceId for fixed slots. */
+    instanceKey?: number;
 }
 
 /** Casts a ray (射线) from `origin` and `direction`, or from a camera through a point and returns the meshes it hits, nearest first, between `near` and `far`. */
@@ -122,7 +124,10 @@ export class Raycaster {
             }
             if (faceIds && faceIds.getX(i0) === faceIds.getX(i1) && faceIds.getX(i0) === faceIds.getX(i2)) hit.faceId = faceIds.getX(i0);
             if (materials && materials.getX(i0) === materials.getX(i1) && materials.getX(i0) === materials.getX(i2)) hit.materialId = materials.getX(i0);
-            if (instanced) hit.instanceId = instanceId;
+            if (instanced) {
+                hit.instanceId = instanceId;
+                hit.instanceKey = (mesh as InstancedMesh).instanceKeyAt(instanceId);
+            }
             out.push(hit);
         }
     }

@@ -1,4 +1,5 @@
 // Mesh, InstancedMesh.
+import { InstanceOrder, checkCount } from "./instance-order";
 import { NovaError } from "../errors";
 import { Box3, Color, Matrix4, Sphere } from "../math";
 import { BufferGeometry } from "./geometry";
@@ -92,21 +93,48 @@ export class InstancedMesh extends Mesh {
     readonly isInstancedMesh = true;
     /** Column-major matrices, 16 floats per instance. */
     instanceMatrix: Float32Array;
-    /** How many instances are drawn (<= the constructor's count). */
-    count: number;
+    private activeCount = 0;
+    /** @internal Immutable until the next key publication. */
+    instanceOrder?: InstanceOrder;
+    /** Number of active matrices. Cannot exceed capacity or the last published key list. */
+    get count(): number { return this.activeCount; }
+    set count(value: number) {
+        checkCount(value, Math.min(this.instanceMatrix.length/16, this.instanceOrder?.keys.length ?? Infinity));
+        this.activeCount = value;
+    }
+    /** Publish stable instance keys (实例重排、压缩、运动矢量) and all current matrices in one call. Sets count to keys.length.
+     * Keys must be unique uint32 values in this mesh. Pass null to return to slot identity, keeping count.
+     * Reordering, compacting or replacing objects requires a new publication. Ordinary matrix edits keep the keys.
+     * A new key or mode change starts without history. Copies keys and builds a lookup in O(count) time and space.
+     * Each view retains its last order. See {@link InstancedMesh.instanceKeyAt}, {@link Renderer.inspectPixel} and {@link Raycaster}.
+     * @example mesh.instanceMatrix.set(transforms); mesh.setInstanceKeys([42, 7]); // two active instances
+     */
+    setInstanceKeys(keys: ArrayLike<number> | null): this {
+        const order = keys === null ? undefined : new InstanceOrder(keys,this.instanceMatrix.length/16);
+        this.instanceOrder = order;
+        if (order) this.count = order.keys.length;
+        this.allUpdated = true;
+        this.instanceMatrixNeedsUpdate = true;
+        return this;
+    }
+    /** Current key at an active slot. Defaults to the slot index. Slang reads InstanceData.instanceKey. */
+    instanceKeyAt(index: number): number {
+        return InstanceOrder.at(this.instanceOrder,this.count,index);
+    }
     /** Published matrix revision. Each renderer tracks its own last read. */
     instanceVersion = 1;
 
     constructor(geometry: BufferGeometry, material: Material, count: number) {
         super(geometry, material);
         this.type = "InstancedMesh";
-        this.count = count;
+        checkCount(count, 0xffffffff);
         this.instanceMatrix = new Float32Array(count * 16);
+        this.count = count;
         const identity = new Matrix4();
         for (let i = 0; i < count; i++) this.instanceMatrix.set(identity.elements, i * 16);
     }
-    /** Set and publish one matrix. No additional range or update flag is needed. Instance identity for motion
-     * follows the array index, including when the parent moves. Newly added slots start at their current pose.
+    /** Set and publish one matrix. No additional range or update flag is needed. Identity follows the slot by default.
+     * Use {@link InstancedMesh.setInstanceKeys} for moving or compacted lists.
      * Each renderer keeps the previous world matrix per instance (64 CPU bytes). For bulk array edits
      * use {@link InstancedMesh.addUpdateRange} and instanceMatrixNeedsUpdate.
      * @example mesh.setMatrixAt(i, transform);

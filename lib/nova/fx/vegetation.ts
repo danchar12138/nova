@@ -195,7 +195,9 @@ interface SpeciesState {
     nearData: Float32Array;
     nearCount: number;
     windCount: number;
-    tiles: Map<string, Float32Array>;
+    // Keys are unique for the lifetime of this species, independent of view sorting and ray budgets.
+    nextKey: number;
+    tiles: Map<string, { data: Float32Array; first: number }>;
     lastCenter: [number, number];
     seed: number;
 }
@@ -273,6 +275,7 @@ export class Vegetation extends Object3D {
             grown.set(st.pinned);
             grown.set([plant.x, y, plant.z, plant.yaw ?? hash(Math.round(plant.x * 10), Math.round(plant.z * 10), 9) * Math.PI * 2, plant.scale ?? (sp.scale[0] + sp.scale[1]) / 2, hash(Math.round(plant.x * 10), Math.round(plant.z * 10), 10) * 6.28], st.pinned.length);
             st.pinned = grown;
+            st.nextKey++;
         }
     }
 
@@ -317,7 +320,7 @@ export class Vegetation extends Object3D {
         }
         const tile = Math.max(16, sp.spacing * 8);
         this.states.push({
-            species: sp, tile, nearMeshes, farMesh, rayNear, rayFar, raySources: [], swaying: false, pinned: new Float32Array(0), nearData: new Float32Array(sp.capacity * 6), nearCount: 0, windCount: 0, tiles: new Map(), lastCenter: [1e9, 1e9], seed,
+            species: sp, tile, nearMeshes, farMesh, rayNear, rayFar, raySources: [], swaying: false, pinned: new Float32Array(0), nearData: new Float32Array(sp.capacity * 6), nearCount: 0, windCount: 0, nextKey: 0, tiles: new Map(), lastCenter: [1e9, 1e9], seed,
         });
     }
 
@@ -385,32 +388,35 @@ export class Vegetation extends Object3D {
         need.sort((a, b) => a[2] - b[2]);
         for (const [tx, tz] of need) {
             if (budget-- <= 0) { missing = true; break; }
-            st.tiles.set(`${tx},${tz}`, this.generateTile(st, tx, tz));
+            const data = this.generateTile(st,tx,tz);
+            if (st.nextKey + data.length/6 > 0x100000000) throw new NovaError("NV-GEOMETRY-0001", `instance key capacity exceeded for ${sp.name}`);
+            st.tiles.set(`${tx},${tz}`, { data, first: st.nextKey });
+            st.nextKey += data.length/6;
         }
         const nearList: number[] = [];   // x, y, z, yaw, scale, phase
         const farList: number[] = [];
         const windD = (sp.windDistance ?? 90) * this.range;
         const windList: number[] = [];
         const maxD2 = maxD * maxD, lod2 = lod * lod, wind2 = windD * windD;
-        const sources: Float32Array[] = [];
+        const windKeys: number[] = [], nearKeys: number[] = [], farKeys: number[] = [];
+        const sources: { data: Float32Array; first: number }[] = [];
         for (let dz = -r; dz <= r; dz++) {
             for (let dx = -r; dx <= r; dx++) {
                 const data = st.tiles.get(`${ctx + dx},${ctz + dz}`);
                 if (data) sources.push(data);
             }
         }
-        if (st.pinned.length > 0) sources.push(st.pinned);
-        {
-            for (const data of sources) {
-                for (let k = 0; k < data.length; k += 6) {
-                    const ddx = data[k]! - cx, ddz = data[k + 2]! - cz;
-                    const d2 = ddx * ddx + ddz * ddz;
-                    if (d2 > maxD2) continue;
-                    if (d2 <= lod2) {
-                        if (d2 <= wind2) windList.push(data[k]!, data[k + 1]!, data[k + 2]!, data[k + 3]!, data[k + 4]!, data[k + 5]!);
-                        else nearList.push(data[k]!, data[k + 1]!, data[k + 2]!, data[k + 3]!, data[k + 4]!, data[k + 5]!);
-                    } else farList.push(data[k]!, data[k + 1]!, data[k + 2]!, data[k + 3]!, data[k + 4]!, data[k + 5]!);
-                }
+        if (st.pinned.length > 0) sources.push({data:st.pinned,first:0});
+        for (const {data,first} of sources) {
+            for (let k = 0; k < data.length; k += 6) {
+                const ddx = data[k]! - cx, ddz = data[k + 2]! - cz;
+                const d2 = ddx * ddx + ddz * ddz;
+                if (d2 > maxD2) continue;
+                const list = d2 > lod2 ? farList : d2 <= wind2 ? windList : nearList;
+                const keys = d2 > lod2 ? farKeys : d2 <= wind2 ? windKeys : nearKeys;
+                if (keys.length >= sp.capacity) continue;
+                keys.push(first + k/6);
+                list.push(data[k]!, data[k + 1]!, data[k + 2]!, data[k + 3]!, data[k + 4]!, data[k + 5]!);
             }
         }
         // Instances that sway come first in the list.
@@ -422,9 +428,9 @@ export class Vegetation extends Object3D {
         const farCount = Math.min(sp.capacity, farList.length / 6);
         const dst = st.farMesh.instanceMatrix;
         for (let i = 0; i < farCount; i++) this.writeMatrix(dst, i * 16, farList[i * 6]!, farList[i * 6 + 1]!, farList[i * 6 + 2]!, farList[i * 6 + 3]!, farList[i * 6 + 4]!, 0, 0);
-        st.farMesh.count = farCount;
-        st.farMesh.allUpdated = true;
-        st.farMesh.instanceMatrixNeedsUpdate = true;
+        st.farMesh.setInstanceKeys(farKeys);
+        const keys = windKeys.concat(nearKeys).slice(0,nearCount);
+        for (const mesh of st.nearMeshes) mesh.setInstanceKeys(keys);
         // The near meshes get their matrices written in `sway` (all of them, once, here).
         this.sway(st, time, true);
         this.fillProxies(st, cx, cz, merged, nearCount, farList, farCount);
@@ -453,27 +459,17 @@ export class Vegetation extends Object3D {
             }
             return idx;
         };
-        const fill = (meshes: InstancedMesh[], list: number[], chosen: number[]): void => {
-            if (meshes.length === 0) return;
-            const dst = meshes[0]!.instanceMatrix;
-            for (let j = 0; j < chosen.length; j++) {
-                const k = chosen[j]! * 6;
-                this.writeMatrix(dst, j * 16, list[k]!, list[k + 1]!, list[k + 2]!, list[k + 3]!, list[k + 4]!, 0, 0);
-            }
-            for (let m = 0; m < meshes.length; m++) {
-                const mesh = meshes[m]!;
-                if (m > 0) mesh.instanceMatrix.set(dst.subarray(0, chosen.length * 16));
-                mesh.count = chosen.length;
-                mesh.allUpdated = true;
-                mesh.instanceMatrixNeedsUpdate = true;
-            }
-        };
         const lod = sp.lodDistance * this.range;
         const nearChosen = pick(near, nearCount, Math.min(ray2, lod * lod));
         st.raySources = nearChosen;
-        for (const proxy of st.rayNear) proxy.count = nearChosen.length;
+        const selected = nearChosen.map(i=>st.nearMeshes[0]!.instanceKeyAt(i));
+        for (const proxy of st.rayNear) proxy.setInstanceKeys(selected);
         this.syncWind(st, true);
-        if (st.rayFar) fill([st.rayFar], far, pick(far, farCount, ray2));
+        if (st.rayFar) {
+            const chosen = pick(far, farCount, ray2);
+            for (const [j,i] of chosen.entries()) st.rayFar.instanceMatrix.set(st.farMesh.instanceMatrix.subarray(i*16,i*16+16),j*16);
+            st.rayFar.setInstanceKeys(chosen.map(i=>st.farMesh.instanceKeyAt(i)));
+        }
         // The ray traced sun sees the near plants through their proxies only when every one of them has one: then the shadow maps do not draw them again.
         const covered = st.rayNear.length > 0 && rayD >= lod && nearChosen.length === nearCount;
         for (const m of st.nearMeshes) m.shadowFromProxy = covered && m.castShadow;
@@ -492,8 +488,7 @@ export class Vegetation extends Object3D {
                 if (!all) proxy.addUpdateRange(j);
                 changed = true;
             }
-            if (all) proxy.allUpdated = true;
-            if (changed || all) proxy.instanceMatrixNeedsUpdate = true;
+            if (changed && !all) proxy.instanceMatrixNeedsUpdate = true;
         }
     }
 
@@ -520,10 +515,8 @@ export class Vegetation extends Object3D {
             this.writeMatrix(dst, i * 16, d[k]!, d[k + 1]!, d[k + 2]!, d[k + 3]!, d[k + 4]!, lx, lz);
         }
         for (let m = 1; m < st.nearMeshes.length; m++) st.nearMeshes[m]!.instanceMatrix.set(dst.subarray(0, end * 16));
-        for (const m of st.nearMeshes) {
-            m.count = st.nearCount;
-            if (all) m.allUpdated = true;
-            else { m.addUpdateRange(0, end); }
+        if (!all) for (const m of st.nearMeshes) {
+            m.addUpdateRange(0, end);
             m.instanceMatrixNeedsUpdate = true;
         }
         if (!all) this.syncWind(st, false);

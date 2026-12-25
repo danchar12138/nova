@@ -17,6 +17,7 @@ import {
 import { LeafMaterial, Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, SlangMaterial } from "../scene/material";
 import { geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
 import { auditGeometry, geometrySource, type GeometryAudit } from "../scene/geometry-audit";
+import { InstanceOrder } from "../scene/instance-order";
 import { InstancedMesh, Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
 import { VirtualMesh } from "../scene/virtualmesh";
@@ -175,6 +176,26 @@ const HAZE_FLAG = 0x80000000;
 /** Second-from-top bit of the forward draw's instance index: the draw writes the object's motion vector instead of shading (nova/forward `kMotionFlag`). */
 const MOTION_FLAG = 0x40000000;
 
+/** Submitted opaque visibility result from {@link Renderer.inspectPixel}. A slot may change on a refill.
+ * Match (objectId, instanceKey) across frames. Triangle is local to the geometry or virtual cluster. */
+export interface PixelInspection {
+    frame: number;
+    kind: "empty" | "mesh" | "virtual";
+    objectId?: number;
+    materialId?: number;
+    geometryId?: number;
+    instance?: number;
+    instanceKey?: number;
+    triangle?: number;
+    start?: number;
+    count?: number;
+    /** Virtual mesh index in the container, independent of draw order. */
+    meshIndex?: number;
+    cluster?: number;
+    /** Raw virtual visibility word, specific to this frame. */
+    tag?: number;
+}
+
 /** Where a mesh's instances live in the packed instance array and what was true about it when they were packed. */
 interface MeshSlot {
     start: number;
@@ -205,7 +226,7 @@ interface MeshSlot {
     positionRevision?: number;
     /** Layout revision at the last full pack. */
     geometryLayout: number;
-    instances?: { version: number; world: Float32Array; moving: number[] };
+    instances?: { version: number; world: Float32Array; moving: number[]; order?: InstanceOrder };
     prev: number[];
     parentIdentity: boolean;
 }
@@ -450,6 +471,8 @@ export class Renderer {
     private decalIndex = 0xffffffff;
     private readonly graph: RenderGraph;
     private visibilityPipeline!: GraphicsPipeline;
+    private inspectPipeline?: ComputePipeline;
+    private inspectResult?: GpuBuffer;
     /** The resolve pass per mode (a kernel pays the registers of its largest path, so each mode compiles only what it can run): "raster", "hybrid" (no multi bounce paths) or "pt", with the hair, eye and skin models, the virtual texture sampling, the local light shadow rays, the caustic map, virtual geometry, decals, screen space reflections and glass only when the scene has them. */
     private readonly resolvePipelines = new Map<string, ComputePipeline>();
     private tonemapPipeline!: ComputePipeline;
@@ -982,11 +1005,13 @@ export class Renderer {
         return { ...snapshot, matrixWorld };
     }
 
-    /** Read one opaque visibility winner at integer render pixels (origin top left). Diagnostic full-buffer readback;
-     * excludes forward overlays, UI and post. Returns raw page IDs for virtual geometry. Call after render and keep ticking.
+    /** Read one opaque visibility winner at integer render pixels (origin top left). One compute dispatch and 20 bytes of GPU readback.
+     * Excludes forward overlays, UI and post. Mesh and virtual hits include objectId, submitted slot (instance) and
+     * instanceKey from {@link InstancedMesh.setInstanceKeys}. Virtual hits include cluster and cluster-local triangle.
+     * Call after render and keep ticking.
      * @example renderer.inspectPixel(0, 0).then(console.log);
      */
-    async inspectPixel(x: number, y: number): Promise<Record<string, unknown>> {
+    async inspectPixel(x: number, y: number): Promise<PixelInspection> {
         const frame = this.frameIndex;
         if (this.disposed || !this.lastGraphics || this.lastGraphics.reference || this.modeName !== this.lastGraphics.mode ||
             this.renderWidth !== this.lastGraphics.renderWidth || this.renderHeight !== this.lastGraphics.renderHeight) {
@@ -995,17 +1020,27 @@ export class Renderer {
         if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || x < 0 || y < 0 || x >= this.renderWidth || y >= this.renderHeight) {
             throw new RangeError("pixel outside render resolution");
         }
-        // Snapshot before awaiting: refills, disposals and new frames can all change the mapping during the copy.
-        const ranges = this.slots.map(slot => ({ start: slot.start, count: slot.count,
-            objectId: slot.meshId, materialId: slot.materialId, geometryId: slot.geometryId }));
-        const image = await this.visibility.read();
-        const view = new DataView(image.data, y * image.rowPitch + x * 8, 8);
-        const tag = view.getUint32(0, true), triangle = view.getUint32(4, true);
+        // Range layout and draw IDs stay immutable until the arrays are replaced. No per-query scene copy.
+        const ranges = this.slots, virtualRanges = this.virtualGeometry.instanceRanges;
+        this.inspectPipeline ??= createComputePipeline({file:"nova/inspect_pixel.slang",entry:"main",name:"nova inspect pixel"});
+        this.inspectResult ??= createBuffer({size:20,usage:BufferUsage.Storage | BufferUsage.CopySrc,name:"pixel identity"});
+        this.inspectPipeline.dispatch({visibility:this.visibility,instances:this.instanceBuffer!,pixel:[x,y],
+            tableIndex:this.virtualGeometry.tableIndex,result:this.inspectResult.uav},[1]);
+        const [tag,triangle,index,instanceKey,cluster] = new Uint32Array(await this.inspectResult.read());
         if (!tag) return { frame, kind: "empty" };
-        if (tag & 0x80000000) return { frame, kind: "virtual", tag, triangle };
-        const range = ranges.find(r => tag - 1 >= r.start && tag - 1 < r.start + r.count);
-        if (!range) throw new NovaError("NV-RENDER-0001", "visibility index not present in submitted instances");
-        return { frame, kind: "mesh", triangle, instance: tag - 1 - range.start, ...range };
+        const virtual = !!(tag & 0x80000000);
+        const list = virtual ? virtualRanges : ranges;
+        let lo = 0, hi = list.length;
+        while (lo < hi) {
+            const mid = (lo+hi) >>> 1;
+            if (list[mid].start <= index) lo = mid+1;
+            else hi = mid;
+        }
+        const range = list[lo-1];
+        if (!range || index >= range.start + range.count) throw new NovaError("NV-RENDER-0001", "visibility index not present in submitted instances");
+        const hit = { frame, triangle, instance: index - range.start, instanceKey, start: range.start, count: range.count, materialId: range.materialId };
+        return "meshIndex" in range ? { kind:"virtual", tag, cluster, objectId:range.objectId, meshIndex:range.meshIndex, ...hit } :
+            { kind:"mesh", objectId:range.meshId, geometryId:range.geometryId, ...hit };
     }
 
     private publishGraphics(geometryUploadBytes: number, positionHistoryVertices: number): void {
@@ -1243,6 +1278,7 @@ export class Renderer {
         if (host.__novaRenderer === this) delete host.__novaRenderer;
         this.setAnimationLoop(null);
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
+        this.inspectPipeline?.dispose(); this.inspectResult?.dispose();
         this.refTracer?.dispose();
         if (this.modeName === "pt") this.ptAccum.dispose();
         this.hybridTargets?.dispose();
@@ -1414,7 +1450,7 @@ export class Renderer {
                 throw new NovaError("NV-RENDER-0001", `${path} requires SlangMaterial.raySurface for ${material.file} (mesh ${mesh.id}); forward shaders cannot shade ray hits`);
             }
             const g = mesh.geometry, slot = this.slots[drawables.length];
-            if (!slot || slot.meshId !== mesh.id || slot.geometryId !== g.id ||
+            if (!slot || slot.meshId !== mesh.id || slot.geometryId !== g.id || slot.count !== (instanced?.count ?? 1) ||
                 (slot.geometryVersion !== g.version && (slot.geometryLayout !== geometryLayoutVersion(g) ||
                     slot.geo.vertexCount !== g.vertexCount || slot.geo.indexCount !== g.indexCount ||
                     "gpuGeometry" in g || "isBakedGeometry" in g))) sameGeometryLayout = false;
@@ -1499,7 +1535,8 @@ export class Renderer {
 
         this.packedInstances = 0;
         // Packs instance `i` of the mesh of `slot` into the record it owns.
-        const packOne = (mesh: Mesh, slot: MeshSlot, i: number, useHistory = true): void => {
+        const packOne = (mesh: Mesh, slot: MeshSlot, i: number, previousSlot = i, previousWorld = slot.instances?.world): void => {
+            const useHistory = previousSlot >= 0;
             this.packedInstances++;
             const instanced = mesh instanceof InstancedMesh ? mesh : null;
             let world = mesh.matrixWorld;
@@ -1519,14 +1556,25 @@ export class Renderer {
                 let moved = false;
                 for (let k = 0; k < 16; k++) {
                     const current = Math.fround(e[k]!);
-                    const previous = useHistory ? poses.world[start + k]! : current;
+                    const previous = useHistory ? previousWorld![previousSlot * 16 + k]! : current;
                     slot.prev[k] = previous;
                     poses.world[start + k] = current;
                     if (current !== previous) moved = true;
                 }
                 if (moved) poses.moving.push(i);
             }
-            packInstance(mesh, world, slot.prev, sphereOut, slot.geo, slot.materialIndex, slot.flags, store, storeU, slot.start + i, useHistory || !!slot.geo.deformed);
+            packInstance(mesh, world, slot.prev, sphereOut, slot.geo, slot.materialIndex, slot.flags, store, storeU, slot.start + i, useHistory || !!slot.geo.deformed, poses?.order?.keys[i] ?? i);
+        };
+        // Match against this view's last draw. A permutation cannot read and overwrite the same matrix array.
+        const packBatch = (mesh: InstancedMesh, slot: MeshSlot, old?: MeshSlot): void => {
+            const previous = old?.instances, order = mesh.instanceOrder, count = slot.count;
+            const retain = previous && previous.order === order && previous.world.length >= count*16;
+            const world = retain ? previous.world : new Float32Array(count*16);
+            slot.instances = { version: mesh.instanceVersion, world, moving: [], order };
+            for (let i = 0; i < count; i++) {
+                const prior = previous ? InstanceOrder.previous(previous.order,old!.count,order,i) : -1;
+                packOne(mesh,slot,i,prior,previous?.world);
+            }
         };
         const chunkCount = Math.ceil(total / INSTANCE_CHUNK) + 1;
         if (this.touchedChunks.length < chunkCount) this.touchedChunks = new Uint8Array(chunkCount + 16);
@@ -1573,21 +1621,15 @@ export class Renderer {
                     flags: (main ? 32 : 0) | casterFlags, sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
                     parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
                 };
-                if (instanced) {
-                    const priorPoses = seen ? old.instances : undefined;
-                    let world = priorPoses?.world;
-                    if (!world || world.length < count * 16) {
-                        world = new Float32Array(count * 16);
-                        if (priorPoses) world.set(priorPoses.world);
-                    }
-                    slot.instances = { version: instanced.instanceVersion, world, moving: [] };
-                }
                 this.slots.push(slot);
-                // A new object can share geometry with a moving object without sharing its previous pose.
-                const history = seen ? old.count : 0;
-                for (let i = 0; i < count; i++) packOne(mesh, slot, i, i < history);
-                if (instanced) instanced.clearUpdates();
-                else { const me = mesh.matrixWorld.elements; for (let k = 0; k < 16; k++) prev[k] = me[k]!; }
+                if (instanced) {
+                    packBatch(instanced,slot,seen ? old : undefined);
+                    instanced.clearUpdates();
+                } else {
+                    packOne(mesh,slot,0,seen ? 0 : -1);
+                    const me = mesh.matrixWorld.elements;
+                    for (let k = 0; k < 16; k++) prev[k] = me[k]!;
+                }
                 if (main || forward) triangles += (geo.indexCount / 3) * count;
                 n += count;
             }
@@ -1636,9 +1678,11 @@ export class Renderer {
                         slot.parentIdentity = mesh.matrixWorld.equals(identity);
                         slot.version = mesh.worldVersion;
                     }
-                    const updated = parentMoved || repack ? null : mesh.changesSince(poses.version);
+                    const reordered = mesh.instanceOrder !== poses.order;
+                    const updated = parentMoved || repack || reordered ? null : mesh.changesSince(poses.version);
                     if (!updated) {
-                        for (let i = 0; i < slot.count; i++) packOne(mesh, slot, i);
+                        if (reordered) packBatch(mesh,slot,slot);
+                        else for (let i = 0; i < slot.count; i++) packOne(mesh, slot, i);
                         packed = true;
                         touchChunks(slot.start, slot.count);
                     } else {
@@ -1649,7 +1693,7 @@ export class Renderer {
                             packed = true;
                         }
                     }
-                    poses.version = mesh.instanceVersion;
+                    slot.instances!.version = mesh.instanceVersion;
                     mesh.clearUpdates();
                 } else {
                     const changed = mesh.worldVersion !== slot.version;

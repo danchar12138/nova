@@ -761,7 +761,7 @@ export class GpuSceneResources extends GpuGeometryCache {
  */
 export function packInstance(
     mesh: Mesh, world: Matrix4, prevWorld: ArrayLike<number>, sphere: { x: number; y: number; z: number; r: number }, geo: GpuGeometry, materialIndex: number,
-    extraFlags: number, out: Float32Array, outU: Uint32Array, index: number, useHistory = true,
+    extraFlags: number, out: Float32Array, outU: Uint32Array, index: number, useHistory = true, instanceKey = 0,
 ): void {
     const f = index * INSTANCE_FLOATS;
     const e = world.elements;
@@ -792,5 +792,5 @@ export function packInstance(
     outU[f + 52] = (material.side === DoubleSide ? 1 : 0) | (det < 0 ? 2 : 0) | (material.side === BackSide ? 4 : 0) | (mesh.receiveShadow ? 8 : 0) | (mesh.receiveLocalShadow === false ? 512 : 0) | extraFlags;
     outU[f + 53] = 0;
     outU[f + 54] = useHistory && geo.prevVertices ? geo.prevVertices.srvIndex : 0xffffffff;
-    outU[f + 55] = 0;
+    outU[f + 55] = instanceKey;
 }

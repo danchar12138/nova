@@ -13,6 +13,20 @@ function rejects(fn: () => unknown): void {
 }
 
 describe("virtual ray updates", () => {
+    it("keeps hysteresis with the object after a swap and skips unchanged proxy uploads", () => fixture((mesh) => {
+        mesh.rayLodTriangles = [100, 800]; mesh.rayLodAngles = [0.1];
+        const place = (slot: number, angle: number) => mesh.setMatrixAt(slot,new Matrix4().makeTranslation(0,0,-mesh.boundingSphere.radius/angle));
+        place(0,0.05); place(1,0.2); mesh.setInstanceKeys([11,22]);
+        const [coarse,fine] = mesh.rayProxies(0,0,0);
+        expect(coarse.geometry.indexCount).toBeLessThan(fine.geometry.indexCount);
+        place(0,0.1); place(1,0.1); mesh.setInstanceKeys([22,11]);
+        const after = mesh.rayProxies(0,0,0);
+        expect(after[0].instanceKeyAt(0)).toBe(11); expect(after[1].instanceKeyAt(0)).toBe(22);
+        const revision = fine.instanceVersion;
+        expect(mesh.rayProxies(0,0,0)[1].instanceVersion).toBe(revision);
+        mesh.count = 0; mesh.count = 2;
+        expect(mesh.rayProxies(0,0,0)[0].count).toBe(2);
+    }));
     it("honors a changed single proxy target without mutating earlier results", () => fixture((mesh, geo) => {
         const coarse = mesh.rayProxy(80)!;
         expect(mesh.rayProxy(80) === coarse).toBe(true);

@@ -168,7 +168,7 @@ def check_content_boundary(root, findings):
 
 
 def check_typescript(root, skipped):
-    """Type checks the engine's own TypeScript library (lib/nova) with the portable tsc."""
+    """Type check the library and its in-tree consumers together with the portable tsc."""
     from .cmd_check import run_tsc
     if not (root / "lib" / "tsconfig.json").exists():
         skipped.append("tsc: lib/tsconfig.json does not exist")

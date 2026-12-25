@@ -5,6 +5,7 @@ import { NovaError } from "../errors";
 import { BufferUsage, ComputePipeline, GraphicsPipeline, GpuBuffer, GpuTexture, TextureUsage, createBuffer, createComputePipeline, createGraphicsPipeline, createTexture, videoMemory } from "../gpu";
 import { Matrix4 } from "../math";
 import type { Material } from "../scene/material";
+import { InstanceOrder } from "../scene/instance-order";
 import type { Mesh } from "../scene/mesh";
 import { VirtualGeometry, VirtualMesh } from "../scene/virtualmesh";
 import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
@@ -140,7 +141,9 @@ export class VirtualGeometrySystem {
     private storeU = new Uint32Array(this.store.buffer);
     private signature = "";
     /** World matrices (16 floats per instance) each mesh had when it was last packed: next pack's "previous frame" for the motion vectors. */
-    private lastWorlds = new Map<number, Float32Array>();
+    private lastWorlds = new Map<number, { world: Float32Array; order?: InstanceOrder; meshIndex: number }>();
+    /** @internal Draw ranges are replaced on repack so an asynchronous pixel query retains its submitted mapping. */
+    instanceRanges: { start: number; count: number; objectId: number; meshIndex: number; materialId: number }[] = [];
     /** The last pack had instances whose previous matrix differs from the current one. */
     private moving = false;
     private instanceCount = 0;
@@ -266,6 +269,7 @@ export class VirtualGeometrySystem {
             if (this.instanceCount) {
                 this.signature = "";
                 this.lastWorlds.clear();
+                this.instanceRanges = [];
                 this.resetOcclusion();
             }
             this.instanceCount = 0;
@@ -317,6 +321,7 @@ export class VirtualGeometrySystem {
         }
         const store = this.store, storeU = this.storeU, sphere = this.sphere, local = this.scratchLocal, world = this.scratchWorld;
         let n = 0;
+        this.instanceRanges = [];
         for (const m of meshes) {
             const info = m.geometry.meshes[m.meshIndex]!;
             const cx = info.center[0], cy = info.center[1], cz = info.center[2];
@@ -324,23 +329,29 @@ export class VirtualGeometrySystem {
             this.fakeMesh.receiveShadow = m.receiveShadow;
             this.fakeMesh.receiveLocalShadow = m.receiveLocalShadow;
             const materialIndex = materialSlot(m.material);
-            let last = this.lastWorlds.get(m.id);
-            const fresh = !last || last.length !== m.count * 16;   // first time (or a different count): no history, previous = current
-            if (!last || fresh) { last = new Float32Array(m.count * 16); this.lastWorlds.set(m.id, last); }
+            this.instanceRanges.push({ start: n, count: m.count, objectId: m.id, meshIndex: m.meshIndex, materialId: m.material.id });
+            const old = this.lastWorlds.get(m.id), order = m.instanceOrder;
+            const previous = old?.meshIndex === m.meshIndex ? old : undefined;
+            const current = previous && previous.order === order && previous.world.length === m.count*16 ? previous.world : new Float32Array(m.count*16);
+            this.lastWorlds.set(m.id,{ world: current, order, meshIndex: m.meshIndex });
+            const prev = new Float32Array(16);
             for (let i = 0; i < m.count; i++, n++) {
                 local.fromArray(m.instanceMatrix, i * 16);
                 world.multiplyMatrices(m.matrixWorld, local);
                 const e = world.elements;
-                const o = i * 16;
-                if (fresh) for (let k = 0; k < 16; k++) last[o + k] = e[k]!;
-                else for (let k = 0; k < 16; k++) if (last[o + k] !== e[k]) { this.moving = true; break; }
+                const prior = previous ? InstanceOrder.previous(previous.order,previous.world.length/16,order,i) : -1;
+                for (let k = 0; k < 16; k++) {
+                    const value = Math.fround(e[k]);
+                    prev[k] = prior < 0 ? value : previous!.world[prior*16+k];
+                    current[i*16+k] = value;
+                    if (prev[k] !== value) this.moving = true;
+                }
                 sphere.x = e[0]! * cx + e[4]! * cy + e[8]! * cz + e[12]!;
                 sphere.y = e[1]! * cx + e[5]! * cy + e[9]! * cz + e[13]!;
                 sphere.z = e[2]! * cx + e[6]! * cy + e[10]! * cz + e[14]!;
                 const scale = Math.sqrt(Math.max(e[0]! * e[0]! + e[1]! * e[1]! + e[2]! * e[2]!, e[4]! * e[4]! + e[5]! * e[5]! + e[6]! * e[6]!, e[8]! * e[8]! + e[9]! * e[9]! + e[10]! * e[10]!));
                 sphere.r = info.radius * scale;
-                packInstance(this.fakeMesh as unknown as Mesh, world, last.subarray(o, o + 16), sphere, this.fakeGeo as unknown as GpuGeometry, materialIndex, FLAG_VIRTUAL, store, storeU, n);
-                for (let k = 0; k < 16; k++) last[o + k] = e[k]!;   // after the pack: the next one sees this frame's matrix as "previous"
+                packInstance(this.fakeMesh as unknown as Mesh, world, prev, sphere, this.fakeGeo as unknown as GpuGeometry, materialIndex, FLAG_VIRTUAL, store, storeU, n, true, order?.keys[i] ?? i);
                 const f = n * INSTANCE_FLOATS;
                 storeU[f + 48] = m.meshIndex;
                 storeU[f + 49] = info.rootCluster;
@@ -646,5 +657,6 @@ export class VirtualGeometrySystem {
         this.hzbKey = ""; this.hzbValid = false;
         this.res = null;
         this.geometry = null;
+        this.instanceRanges = []; this.lastWorlds.clear();
     }
 }

@@ -1,4 +1,4 @@
 {
   "extends": "./tsconfig.base.json",
-  "include": ["nova"]
+  "include": ["nova", "../tests/projects/*/src", "../tests/projects/*/tests"]
 }

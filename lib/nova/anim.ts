@@ -691,7 +691,7 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
  * mesh.updateInterval = 2;   // a far away character deforms every other frame
  * scene.add(mesh);
  */
-export class SkinnedMesh extends Mesh {
+export class SkinnedMesh<T extends BufferGeometry = BufferGeometry> extends Mesh {
     readonly isSkinnedMesh = true;
     private correctiveRules: readonly PoseCorrective[] = [];
     private correctivePose = new Float32Array(0);
@@ -705,7 +705,7 @@ export class SkinnedMesh extends Mesh {
     /** Integer frame offset. Refresh when (frame + updatePhase) is divisible by updateInterval. */
     updatePhase = 0;
 
-    constructor(readonly deformedGeometry: DeformedGeometry, material: Material, public animator: Animator | null, readonly skin: Skin | null) {
+    constructor(readonly deformedGeometry: DeformedGeometry<T>, material: Material, public animator: Animator | null, readonly skin: Skin | null) {
         super(deformedGeometry, material);
         this.type = "SkinnedMesh";
     }

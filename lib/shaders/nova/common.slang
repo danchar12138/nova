@@ -47,7 +47,7 @@ struct InstanceData
     uint flags;             // bit 0: double sided, bit 1: mirrored (negative determinant), bit 2: back side only
     uint pad0;
     uint prevVertexBuffer;  // srv index of the previous frame's deformed positions (float4 per vertex) of a tracked CPU or GPU deformation; kInvalid: none (motion = prevWorld x current position)
-    uint pad1;
+    uint instanceKey;       // stable project key within the mesh, or the local slot when unkeyed
 };
 static const uint kInstanceDoubleSided = 1u;
 static const uint kInstanceMirrored = 2u;
