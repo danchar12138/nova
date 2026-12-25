@@ -57,3 +57,52 @@ it("local edits > raster, CPU picking and hybrid ray visibility follow local pos
         fs.writeFile(".nova/local-edits.png",encodePng({ width: width*6, height: height*2, data }));
     }
 });
+
+it("local edits > CPU vertex motion agrees with transforms, stops on idle and resets across gaps", async () => {
+    const width = 96, height = 64, dx = 0.015;
+    const r = new Renderer({ width, height, present: false, upscaler: "off" });
+    r.mode = "raster"; r.ao.enabled = r.gi.enabled = r.caustics.enabled = false;
+    r.debugView = "motion"; r.autoExposure = false; r.antialiasing = "none";
+    const scene = new Scene(), camera = new PerspectiveCamera(55, width / height, 0.1, 10);
+    camera.position.z = 3;
+    const g = new PlaneGeometry(4, 4), p = g.getAttribute("position")!;
+    const mesh = new Mesh(g, new MeshPhysicalMaterial()); scene.add(mesh);
+    const rows: { label: string; expected: number; measured: number; history: unknown }[] = [];
+    const shift = 0.5 * 60 * dx * camera.projectionMatrix.elements[0]! / camera.position.z;
+    function move(full = false) {
+        for (let i = 0; i < p.count; i++) p.array[i * 3] += dx;
+        if (full) p.needsUpdate = true;
+        else p.markUpdated(0, p.count);
+    }
+    async function sample(label: string, steps: number, records: number) {
+        r.render(scene, camera);
+        const rgb = await linearSceneRgb(r), center = (width * (height / 2) + width / 2) * 3;
+        const measured = rgb[center]! * 0.5 / rgb[center+2]!;
+        const expected = 0.5 - steps * shift, history = r.graphicsSnapshot()?.positionHistoryVertices;
+        rows.push({ label, expected, measured, history });
+        expect(history).toBe(records);
+        expect(Math.abs(measured - expected)).toBeLessThan(0.001);
+    }
+    try {
+        await sample("initial",0,0);
+        mesh.position.x += dx; await sample("transform",1,0);
+        await sample("idle",0,0);
+        move(); await sample("vertices",1,8);
+        move(); await sample("consecutive",1,4);
+        await sample("stopped",0,0);
+        move(true); mesh.position.x += dx; await sample("combined",2,4);
+        await sample("stopped after rebuild",0,0);
+        mesh.visible = false; r.render(scene, camera);
+        move(); mesh.visible = true; mesh.position.x += dx; await sample("returned",0,0);
+        const added = new Mesh(g, mesh.material);
+        added.position.z = 0.2; scene.add(added);
+        move(); await sample("new visible owner",0,8);
+        scene.remove(added); move(); await sample("original owner",1,4);
+        r.trackVertexMotion = false;
+        await sample("discard",0,0);
+        move(); await sample("disabled",0,0);
+        mesh.position.x += dx; await sample("independent transform",1,0);
+        r.trackVertexMotion = true;
+        move(); await sample("restarted",1,8);
+    } finally { r.dispose(); fs.writeFile(".nova/local-motion.json", JSON.stringify(rows)); }
+});

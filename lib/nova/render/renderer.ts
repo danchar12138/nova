@@ -197,7 +197,9 @@ interface MeshSlot {
     flags: number;
     sphereCenter: { x: number; y: number; z: number };
     sphereRadius: number;
-    /** Last frame's world matrix (motion vectors); shared with `Renderer.prevWorlds`. */
+    /** Actual draw identity and last world matrix. Mesh.geometry may have been replaced since the last draw. */
+    meshId: number;
+    geometryId: number;
     prev: number[];
     parentIdentity: boolean;
 }
@@ -418,6 +420,18 @@ export class Renderer {
     private lightsStamp = 0;
 
     private readonly resources = new GpuSceneResources();
+    private vertexMotion = true;
+    /** Track CPU position edits for motion vectors on stable topology. Allocates 16 GPU bytes per vertex
+     * on first deformation. Disable between renders to release CPU mesh histories. Object transforms and
+     * GPU skinning remain independent. See {@link Renderer.graphicsSnapshot} for records written per render. */
+    get trackVertexMotion(): boolean { return this.vertexMotion; }
+    set trackVertexMotion(value: boolean) {
+        if (typeof value !== "boolean") throw new NovaError("NV-RENDER-0001", "trackVertexMotion must be boolean");
+        if (value === this.vertexMotion) return;
+        this.vertexMotion = value;
+        if (!value) this.resources.resetMotion();
+        this.instanceSignature = "";
+    }
     private readonly decalSystem = new DecalSystem();
     private readonly refraction = new RefractionSource();
     /** Screen space reflections: the fallback when the ray traced reflections are off or unavailable (Hi-Z march, previous frame color). */
@@ -558,7 +572,6 @@ export class Renderer {
     private hybridProj = new Float32Array(16);
     private hybridProjPrev = new Float32Array(16);
     private hasPrev = false;
-    private readonly prevWorlds = new Map<number, number[]>();
     private animationLoop: ((timeMs: number) => void) | null = null;
     private stopLoop: (() => void) | null = null;
 
@@ -848,6 +861,7 @@ export class Renderer {
     /** Last submitted graph, not GPU completion. Sizes in pixels; frame budget in ms. Null before first render.
      * geometryUploadBytes counts CPU payload queued by the geometry cache during this render, excluding
      * instances, materials, GPU deformation and acceleration structures. See {@link BufferAttribute.markUpdated}.
+     * positionHistoryVertices counts GPU position records written for CPU mesh motion, including initialization.
      * aoRequested is the switch. ao identifies the submitted separate visibility path ("screen", "ray" or null).
      * aoRadiusMeters is its float32 input. A submitted pass need not affect every pixel or the final image.
      * @example console.log(renderer.graphicsSnapshot());
@@ -943,11 +957,12 @@ export class Renderer {
         return { frame, kind: "mesh", triangle, instance: tag - 1 - range.start, ...range };
     }
 
-    private publishGraphics(geometryUploadBytes: number): void {
+    private publishGraphics(geometryUploadBytes: number, positionHistoryVertices: number): void {
         const reference = this.modeName === "reference";
         const vendor = this.upscalerName === "dlss" || this.upscalerName === "fsr";
         const ao = reference ? null : this.rtaoActive ? "ray" : this.aoActive ? "screen" : null;
-        this.lastGraphics = { ...this.info, geometryUploadBytes, aoRequested: this.ao.enabled, ao, aoRadiusMeters: ao ? Math.fround(this.ao.radius) : null,
+        this.lastGraphics = { ...this.info, geometryUploadBytes, positionHistoryVertices, trackVertexMotion: this.trackVertexMotion,
+            aoRequested: this.ao.enabled, ao, aoRadiusMeters: ao ? Math.fround(this.ao.radius) : null,
             toneMapping: this.toneOp[0], requestedMode: renderConfig.mode, mode: this.modeName, packageModes: renderConfig.packageModes,
             upscaler: reference || this.lookData ? "off" : vendor ? this.upscalerName : this.temporal ? "taa" : this.upscaling ? "spatial" : "off",
             denoiser: this.hybridLike ? (this.rayReconstruction ? "rr" : "nrd") : null,
@@ -1134,7 +1149,9 @@ export class Renderer {
      * Reacquire after resize. With present:false, present both SDR and HDR when capturing SDR and displaying HDR. */
     get hdrOutputTexture(): GpuTexture | null { return this.canvasHdr; }
 
-    /** Render scene and camera. Set present:false at construction to control subsequent processing and presentation. */
+    /** Render scene and camera. Set present:false at construction to control subsequent processing and presentation.
+     * With {@link Renderer.trackVertexMotion}, CPU edits on consecutive rasterized draws with stable topology use prior positions.
+     * {@link GpuGeometryCache.commitMotion} is automatic here. Each render advances this renderer's history. */
     render(scene: Scene, camera: Camera): void {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
         this.frameAttachedUi();
@@ -1147,11 +1164,13 @@ export class Renderer {
         }
         const uploaded = this.resources.uploadedBytes;
         this.atmosphereState?.beforeRender();
+        const history = this.resources.historyVertices;
         this.prepare(scene, camera);
         this.graph.execute();
+        this.resources.commitMotion();
         this.frameIndex++;
         this.info.frame = this.frameIndex;
-        this.publishGraphics(this.resources.uploadedBytes - uploaded);
+        this.publishGraphics(this.resources.uploadedBytes - uploaded, this.resources.historyVertices - history);
     }
 
     dispose(): void {
@@ -1418,7 +1437,7 @@ export class Renderer {
         let triangles = 0;
 
         // Packs instance `i` of the mesh of `slot` into the record it owns.
-        const packOne = (mesh: Mesh, slot: MeshSlot, i: number): void => {
+        const packOne = (mesh: Mesh, slot: MeshSlot, i: number, useHistory = true): void => {
             const instanced = mesh instanceof InstancedMesh ? mesh : null;
             let world = mesh.matrixWorld;
             if (instanced) {
@@ -1431,7 +1450,7 @@ export class Renderer {
             sphereOut.y = e[1]! * bc.x + e[5]! * bc.y + e[9]! * bc.z + e[13]!;
             sphereOut.z = e[2]! * bc.x + e[6]! * bc.y + e[10]! * bc.z + e[14]!;
             sphereOut.r = slot.sphereRadius * Math.sqrt(Math.max(e[0]! * e[0]! + e[1]! * e[1]! + e[2]! * e[2]!, e[4]! * e[4]! + e[5]! * e[5]! + e[6]! * e[6]!, e[8]! * e[8]! + e[9]! * e[9]! + e[10]! * e[10]!));
-            packInstance(mesh, world, instanced ? e : slot.prev, sphereOut, slot.geo, slot.materialIndex, slot.flags, store, storeU, slot.start + i);
+            packInstance(mesh, world, instanced ? e : slot.prev, sphereOut, slot.geo, slot.materialIndex, slot.flags, store, storeU, slot.start + i, useHistory);
         };
         const chunkCount = Math.ceil(total / INSTANCE_CHUNK) + 1;
         if (this.touchedChunks.length < chunkCount) this.touchedChunks = new Uint8Array(chunkCount + 16);
@@ -1445,10 +1464,17 @@ export class Renderer {
 
         if (!incremental) {
             // The layout changed: pack everything.
+            const continuous = new Set<number>(), prior = new Map<number, MeshSlot>();
+            for (const slot of this.slots) {
+                continuous.add(slot.geometryId);
+                prior.set(slot.meshId, slot);
+            }
             this.slots = [];
             let n = 0;
             for (const mesh of drawables) {
-                const geo = this.resources.getGeometry(mesh.geometry);
+                const geo = this.resources.getGeometry(mesh.geometry, this.trackVertexMotion && !reference && continuous.has(mesh.geometry.id));
+                const old = prior.get(mesh.id);
+                const seen = old && old.geometryId === mesh.geometry.id;
                 const role = virtualRoles?.get(mesh);
                 const forward = role === "forward" || (!mesh.rayOnly && this.needsForward(mesh.material));
                 const shadowOnly = role === "shadow";
@@ -1461,15 +1487,18 @@ export class Renderer {
                 const baseSphere = mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere();
                 const instanced = mesh instanceof InstancedMesh ? mesh : null;
                 const count = instanced ? instanced.count : 1;
-                let prev = this.prevWorlds.get(mesh.id);
-                if (!prev) { prev = mesh.matrixWorld.elements.slice(); this.prevWorlds.set(mesh.id, prev); }
+                const prev = seen ? old.prev : mesh.matrixWorld.elements.slice();
+                const moving = !!seen && !instanced && mesh.worldVersion !== old.version;
                 const slot: MeshSlot = {
-                    start: n, count, version: mesh.worldVersion, moving: false, geo, forward, opaque: !forward && !mesh.material.transparent && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, traced, cullBack: mesh.rayCullBack, materialIndex: slotOfMaterial.get(mesh.material.id)!,
+                    meshId: mesh.id, geometryId: mesh.geometry.id,
+                    start: n, count, version: mesh.worldVersion, moving, geo, forward, opaque: !forward && !mesh.material.transparent && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, traced, cullBack: mesh.rayCullBack, materialIndex: slotOfMaterial.get(mesh.material.id)!,
                     flags: (main ? 32 : 0) | casterFlags, sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
                     parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
                 };
                 this.slots.push(slot);
-                for (let i = 0; i < count; i++) packOne(mesh, slot, i);
+                // A new object can share geometry with a moving object without sharing its previous pose.
+                const history = geo.prevVertices && !geo.deformed ? (seen ? old.count : 0) : count;
+                for (let i = 0; i < count; i++) packOne(mesh, slot, i, i < history);
                 if (instanced) instanced.clearUpdates();
                 else { const me = mesh.matrixWorld.elements; for (let k = 0; k < 16; k++) prev[k] = me[k]!; }
                 if (main || forward) triangles += (geo.indexCount / 3) * count;

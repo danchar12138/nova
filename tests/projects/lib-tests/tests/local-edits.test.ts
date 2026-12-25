@@ -114,3 +114,41 @@ it("local edits > exact bounds match a fresh scan after extremes move, shrink an
     compare();
     g.translate(-400,40,300); p.setXYZ(7,50,70,10).markUpdated(7); compare();
 });
+
+it("local edits > custom draws share a previous pose until commit and reset on topology change", async () => {
+    const p = new BufferAttribute(Float32Array.of(0,0,0, 1,0,0, 0,1,0), 3);
+    const g = new BufferGeometry().setAttribute("position", p).setIndex([0,1,2]);
+    const cache = new GpuGeometryCache();
+    try {
+        expect(cache.getGeometry(g, true).prevVertices).toBe(undefined);
+        p.setXYZ(0,1,2,3).markUpdated(0);
+        const a = cache.getGeometry(g, true);
+        p.setXYZ(0,4,5,6).setXYZ(1,7,8,9).markUpdated(0,2);
+        const b = cache.getGeometry(g, true);
+        expect(a.prevVertices === b.prevVertices).toBe(true);
+        async function positions() { return Array.from(new Float32Array(await b.prevVertices!.read())); }
+        expect(await positions()).toEqual([0,0,0,0, 1,0,0,0, 0,1,0,0]);
+        expect(cache.historyVertices).toBe(3);
+        cache.commitMotion(); cache.commitMotion();
+        expect(cache.historyVertices).toBe(5);
+        expect(await positions()).toEqual([4,5,6,0, 7,8,9,0, 0,1,0,0]);
+        p.setXYZ(2, 10,11,12).markUpdated(2); cache.getGeometry(g, true);
+        g.index!.array.set([1,0,2]); g.index!.markUpdated(0,2);
+        expect(cache.getGeometry(g, true).prevVertices).toBe(undefined);
+        expect(b.prevVertices!.disposed).toBe(true);
+        cache.commitMotion();
+        expect(cache.historyVertices).toBe(5);
+        p.setXYZ(1, 10,0,0); p.needsUpdate = true;
+        const c = cache.getGeometry(g, true);
+        expect(new Float32Array(await c.prevVertices!.read())[4]).toBe(7);
+        const prior = c.prevVertices!;
+        cache.resetMotion(); cache.commitMotion();
+        expect(prior.disposed).toBe(true);
+        expect(cache.getGeometry(g).prevVertices).toBe(undefined);
+        expect(c.vertices.disposed).toBe(false);
+        p.setXYZ(1, 11,0,0).markUpdated(1);
+        const next = cache.getGeometry(g, true).prevVertices!;
+        cache.release(g); cache.commitMotion();
+        expect(next.disposed).toBe(true);
+    } finally { cache.dispose(); }
+});

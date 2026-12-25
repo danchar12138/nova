@@ -1,7 +1,7 @@
 // GPU scene: turns scene-graph objects into the bindless buffers the built-in shaders read (lib/shaders/nova/common.slang).
 // Sizes of the packed structs are asserted against the shader layout; change both together.
 import {
-    BufferUsage, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createSampler, createTexture, rayTracingSupported,
+    BufferUsage, ComputePipeline, createComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createSampler, createTexture, rayTracingSupported,
 } from "../gpu";
 import { buildMipChainRgba8 } from "../assets/mips";
 import { NovaError } from "../errors";
@@ -86,7 +86,8 @@ export interface GpuGeometry {
     deformed?: boolean;
     /** `frameIndex + 1` of the last frame that rewrote the vertices (deforming meshes): the BLAS is only refitted when it equals the current frame. */
     skinStamp?: number;
-    /** Deforming meshes: last frame's deformed positions (float4 per vertex), read by the surface pass for the motion vectors. */
+    /** Previous object positions (float4 per vertex) for GPU deformation or tracked CPU edits.
+     * Absent before the first position change and after topology changes. See {@link GpuGeometryCache.commitMotion}. */
     prevVertices?: GpuBuffer;
     /** Optional shared packed joint/weight pairs for a colored bind pose (8 bytes per vertex). */
     skinInputs?: GpuBuffer;
@@ -183,6 +184,52 @@ export class GpuGeometryCache {
     private readonly geometries = new Map<number, PackedEntry>();
     private readonly streams = new Map<number, Map<string, { buffer: GpuBuffer; layout: number; version: number }>>();
 
+    private readonly pendingMotion = new Map<number, Range[]>();
+    private gather?: ComputePipeline;
+    private touch?: ComputePipeline;
+    private gathered = 0;
+    /** Cumulative GPU position records copied into motion history. Each record occupies 16 bytes. */
+    get historyVertices(): number { return this.gathered; }
+
+    private gatherPositions(vertices: GpuBuffer, history: GpuBuffer, ranges: Range[]): void {
+        this.gather ??= createComputePipeline({ file: "nova/position_history.slang", entry: "main", name: "nova position history" });
+        this.touch ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova history SRV" });
+        const limit = this.gather.threadGroup[0] * 65535;
+        for (const { start, end } of ranges) for (let first = start; first < end; first += limit) {
+            const count = Math.min(limit, end - first);
+            this.gather.dispatchThreads({ vertices, history: history.uav, first, count }, [count]);
+            this.gathered += count;
+        }
+        this.touch.dispatch({ buffer: history }, [1]);
+    }
+
+    /** Advance tracked CPU mesh positions after the last draw that reads the previous pose. Renderer does this automatically.
+     * Repeated edits before this call share one previous pose. No work for unchanged or untracked meshes.
+     * @example
+     * const gpu = cache.getGeometry(mesh.geometry, true);
+     * draw(gpu.vertices, gpu.prevVertices);
+     * cache.commitMotion();
+     */
+    commitMotion(): void {
+        for (const [id, ranges] of this.pendingMotion) {
+            const gpu = this.geometries.get(id)!.gpu;
+            this.gatherPositions(gpu.vertices, gpu.prevVertices!, merged(ranges));
+        }
+        this.pendingMotion.clear();
+    }
+
+    /** Discard tracked CPU position history and pending edits without dropping current geometry.
+     * Reacquire buffers after a reset. Borrowed GPU-deformation buffers stay with their owner.
+     * @example cache.resetMotion(); // no correspondence across a cut
+     */
+    resetMotion(): void {
+        this.pendingMotion.clear();
+        for (const { gpu } of this.geometries.values()) if (gpu.prevVertices) {
+            gpu.prevVertices.dispose();
+            delete gpu.prevVertices;
+        }
+    }
+
     private submitted = 0;
     /** Cumulative CPU payload bytes queued by this cache's geometry writes, including raw stream padding.
      * Subtract before/after values to measure {@link BufferAttribute.markUpdated}. Excludes GPU copies and acceleration structures. */
@@ -201,8 +248,10 @@ export class GpuGeometryCache {
      * Edits marked via {@link BufferAttribute.needsUpdate} re-upload the affected buffer only. Standard
      * vertex channels share one interleaved buffer. {@link BufferAttribute.markUpdated} rewrites only changed
      * records in place while history is available. Reacquire after edits. Vertex count changes revalidate indices.
-     * GPU-deformed buffers are borrowed from their owner. Update deformation before the draw. */
-    getGeometry(g: BufferGeometry): GpuGeometry {
+     * Pass trackMotion=true on edits with stable vertex identities to retain prior positions on GPU (16 bytes per
+     * vertex on first position change). Call {@link GpuGeometryCache.commitMotion} after all draws. Layout or
+     * index changes reset correspondence. GPU-deformed buffers are borrowed. Update deformation before the draw. */
+    getGeometry(g: BufferGeometry, trackMotion = false): GpuGeometry {
         // Geometries deformed on the GPU (SkinnedMesh) own their vertex buffer.
         const own = (g as unknown as { gpuGeometry?: (r: GpuGeometryCache) => GpuGeometry }).gpuGeometry;
         if (own) return own.call(g, this);
@@ -232,6 +281,9 @@ export class GpuGeometryCache {
             ({ data: packVertices(g, channels!, start, end), offset: start * VERTEX_FLOATS * 4 })) : [];
         const indexWrites = patchIndices ? merged(indexRanges).map(({ start, end }) =>
             ({ data: packIndices(g, start, end), offset: start * 4 })) : [];
+        const moved = trackMotion && keepIndices && versions[0] !== previous!.channels[0];
+        const dirty: Range[] = [];
+        if (moved && !collectEdits(channels![0]!, previous!.channels[0]!, dirty)) dirty.push({ start: 0, end: g.vertexCount });
         const accel = rayTracingSupported() ? BufferUsage.AccelInput : 0;
         const created: GpuBuffer[] = [];
         const upload = (label: string, data: Float32Array | Uint32Array, extra = 0): GpuBuffer => {
@@ -246,17 +298,34 @@ export class GpuGeometryCache {
                 indices: indices ? upload("indices", indices, accel) : previous!.gpu.indices,
                 indexCount: g.indexCount, vertexCount: g.vertexCount, version: g.version };
             if (baked.bakedSkin) entry.skinInputs = upload("skin inputs", baked.bakedSkin);
+            if (trackMotion && keepIndices) {
+                entry.prevVertices = previous!.gpu.prevVertices;
+                if (moved && !entry.prevVertices) {
+                    // Capture before any in-place patch. First edit establishes the unchanged vertices too.
+                    const history = createBuffer({ size: g.vertexCount * 16, usage: BufferUsage.Storage | BufferUsage.CopySrc,
+                        name: `position history ${g.type}#${g.id}` });
+                    created.push(history);
+                    this.gatherPositions(previous!.gpu.vertices, history, [{ start: 0, end: g.vertexCount }]);
+                    entry.prevVertices = history;
+                }
+            }
             for (const write of vertexWrites) this.writeGeometry(entry.vertices, write.data, write.offset);
             for (const write of indexWrites) this.writeGeometry(entry.indices, write.data, write.offset);
             // SceneAccel keys BLASes by GpuGeometry. Position or index changes need a new key even
             // when the same GPU allocation is reused. Pure shading edits can keep their BLAS.
-            if (patchVertices && keepIndices && versions[0] === previous!.channels[0]) {
+            if (patchVertices && keepIndices && versions[0] === previous!.channels[0] && entry.prevVertices === previous!.gpu.prevVertices) {
                 entry = previous!.gpu;
                 entry.version = g.version;
             }
         } catch (error) {
             for (const buffer of created) buffer.dispose();
             throw error;
+        }
+        if (!entry.prevVertices) this.pendingMotion.delete(g.id);
+        else if (moved) {
+            const pending = this.pendingMotion.get(g.id) ?? [];
+            pending.push(...dirty);
+            this.pendingMotion.set(g.id, pending);
         }
         if (previous) this.dropPacked(previous.gpu, entry);
         this.geometries.set(g.id, { gpu: entry, layout, channels: versions, index });
@@ -304,6 +373,7 @@ export class GpuGeometryCache {
     private dropPacked(entry: GpuGeometry, keep?: GpuGeometry): void {
         if (entry.vertices !== keep?.vertices) entry.vertices.dispose();
         if (entry.indices !== keep?.indices) entry.indices.dispose();
+        if (entry.prevVertices !== keep?.prevVertices) entry.prevVertices?.dispose();
         entry.skinInputs?.dispose();
     }
     /** Release only this geometry's cache-owned buffers. Does not dispose CPU geometry or borrowed buffers. */
@@ -311,13 +381,16 @@ export class GpuGeometryCache {
         const entry = this.geometries.get(g.id);
         if (entry) this.dropPacked(entry.gpu);
         this.geometries.delete(g.id);
+        this.pendingMotion.delete(g.id);
         this.streams.get(g.id)?.forEach(stream => stream.buffer.dispose());
         this.streams.delete(g.id);
     }
     dispose(): void {
         for (const entry of this.geometries.values()) this.dropPacked(entry.gpu);
         for (const streams of this.streams.values()) for (const stream of streams.values()) stream.buffer.dispose();
-        this.geometries.clear(); this.streams.clear();
+        this.geometries.clear(); this.streams.clear(); this.pendingMotion.clear();
+        this.gather?.dispose(); this.touch?.dispose();
+        this.gather = this.touch = undefined;
     }
 }
 
@@ -637,7 +710,7 @@ export class GpuSceneResources extends GpuGeometryCache {
 }
 
 /**
- * Packs per-instance data for one mesh into `out`/`outU` at `index`. Called for every instance of every frame: plain loops, no allocation.
+ * Packs one instance into `out`/`outU` at `index`. Set useHistory=false for a new instance sharing a moving mesh.
  *
  * @example
  * const out = new Float32Array(meshCount * INSTANCE_FLOATS), outU = new Uint32Array(out.buffer);
@@ -645,7 +718,7 @@ export class GpuSceneResources extends GpuGeometryCache {
  */
 export function packInstance(
     mesh: Mesh, world: Matrix4, prevWorld: ArrayLike<number>, sphere: { x: number; y: number; z: number; r: number }, geo: GpuGeometry, materialIndex: number,
-    extraFlags: number, out: Float32Array, outU: Uint32Array, index: number,
+    extraFlags: number, out: Float32Array, outU: Uint32Array, index: number, useHistory = true,
 ): void {
     const f = index * INSTANCE_FLOATS;
     const e = world.elements;
@@ -675,6 +748,6 @@ export function packInstance(
     const material = mesh.material;
     outU[f + 52] = (material.side === DoubleSide ? 1 : 0) | (det < 0 ? 2 : 0) | (material.side === BackSide ? 4 : 0) | (mesh.receiveShadow ? 8 : 0) | (mesh.receiveLocalShadow === false ? 512 : 0) | extraFlags;
     outU[f + 53] = 0;
-    outU[f + 54] = geo.prevVertices ? geo.prevVertices.srvIndex : 0xffffffff;
+    outU[f + 54] = useHistory && geo.prevVertices ? geo.prevVertices.srvIndex : 0xffffffff;
     outU[f + 55] = 0;
 }

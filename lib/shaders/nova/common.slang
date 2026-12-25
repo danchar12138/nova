@@ -46,7 +46,7 @@ struct InstanceData
     uint indexCount;
     uint flags;             // bit 0: double sided, bit 1: mirrored (negative determinant), bit 2: back side only
     uint pad0;
-    uint prevVertexBuffer;  // srv index of the previous frame's deformed positions (float4 per vertex) of a skinned / morphed mesh; kInvalid: none (motion = prevWorld x current position)
+    uint prevVertexBuffer;  // srv index of the previous frame's deformed positions (float4 per vertex) of a tracked CPU or GPU deformation; kInvalid: none (motion = prevWorld x current position)
     uint pad1;
 };
 static const uint kInstanceDoubleSided = 1u;

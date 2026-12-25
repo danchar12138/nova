@@ -141,8 +141,8 @@ SurfaceSample evalSurface(uint2 vis, uint2 id, FrameData f, float2 pixelNdc, Str
     Barycentrics bary = computeBarycentrics(c0, c1, c2, pixelNdc, f.screen.zw * float2(2, -2));
 
     float3 position = interp3(w0, w1, w2, bary.lambda);
-    // Where this surface point was last frame, in object space. Deformed (skinned / morphed) meshes keep last frame's deformed positions
-    // (nova/skin.slang), so the deformation itself moves the point; everything else only has the world matrix moving.
+    // Where this surface point was last frame, in object space. Tracked CPU edits and GPU deformation retain previous positions
+    // so the deformation itself moves the point; everything else only has the world matrix moving.
     float3 prevObject = interp3(v0.position, v1.position, v2.position, bary.lambda);
     if (inst.prevVertexBuffer != kInvalid)
     {

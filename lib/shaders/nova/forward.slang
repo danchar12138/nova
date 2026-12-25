@@ -163,7 +163,7 @@ VsOut forwardVertex(ForwardParams fp, uint vertexId)
 #ifdef NOVA_VERTEX_ALPHA
     o.vertexAlpha = v.color.a;
 #endif
-    // Where this point was last frame: deformed (skinned / morphed) meshes keep last frame's deformed positions, the others only have the world matrix moving.
+    // Where this point was last frame: tracked CPU edits and GPU deformation retain previous positions, the others only have the world matrix moving.
     float3 prevObject = v.position;
     if (inst.prevVertexBuffer != kInvalid)
         prevObject = asfloat(rawBuffer(inst.prevVertexBuffer).Load3(vertexIndex * 16));
