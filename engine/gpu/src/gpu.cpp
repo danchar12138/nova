@@ -564,6 +564,70 @@ struct Gpu::Impl {
         return !ec && !relative.empty() && *relative.begin() != "..";
     }
 
+    // Compare only programs with identical entry points. A nearby set of switches is evidence, never a substitute.
+    Error missingShader(const PipelineRes& request) const {
+        const auto& c = request.compute;
+        const auto& g = request.graphics;
+        const bool graphics = request.isGraphics;
+        const auto file = portableShaderId(graphics ? g.file : c.file);
+        const auto& defines = graphics ? g.defines : c.defines;
+        nlohmann::json detail = {{"kind", "missing_shader"},
+                                 {"file", file},
+                                 {"pipeline", graphics ? g.name : c.name},
+                                 {"type", graphics ? "graphics" : "compute"},
+                                 {"defines", defines}};
+        if (graphics) {
+            detail["entries"] = {{"vertex", g.vertexEntry},
+                                 {"mesh", g.meshEntry},
+                                 {"amplification", g.amplificationEntry},
+                                 {"pixel", g.pixelEntry}};
+        } else {
+            detail["entries"] = {{"compute", c.entry}};
+        }
+        size_t best = SIZE_MAX;
+        std::string difference;
+        for (const auto& line : shaderCache->manifest()) {
+            ComputePipelineDesc other;
+            GraphicsPipelineDesc draw;
+            bool isDraw = false;
+            if (!parseDescLine(line, other, draw, isDraw) || isDraw != graphics ||
+                portableShaderId(isDraw ? draw.file : other.file) != file)
+                continue;
+            if (isDraw ? (draw.vertexEntry != g.vertexEntry || draw.pixelEntry != g.pixelEntry ||
+                          draw.meshEntry != g.meshEntry || draw.amplificationEntry != g.amplificationEntry)
+                       : other.entry != c.entry)
+                continue;
+            const auto& flags = isDraw ? draw.defines : other.defines;
+            std::vector<std::string> added, removed;
+            for (const auto& flag : defines)
+                if (std::ranges::find(flags, flag) == flags.end())
+                    added.push_back(flag);
+            for (const auto& flag : flags)
+                if (std::ranges::find(defines, flag) == defines.end())
+                    removed.push_back(flag);
+            const size_t distance = added.size() + removed.size();
+            if (distance >= best && flags != defines)
+                continue;
+            best = distance;
+            detail["nearest"] = {{"added", added}, {"removed", removed}, {"same_ordered_defines", flags == defines}};
+            difference.clear();
+            for (const auto& name : added)
+                if (difference.size() < 240)
+                    difference += " +" + name.substr(0, name.find('='));
+            for (const auto& name : removed)
+                if (difference.size() < 240)
+                    difference += " -" + name.substr(0, name.find('='));
+            if (flags == defines)
+                break;
+        }
+        const std::string message = file + " is not in the packaged shader cache" +
+                                    (difference.empty() ? "" : " (vs closest recording:" + difference + ")") +
+                                    ". Record this state with nova package --frames, package.record or --verify-replay";
+        log::write(log::Level::Error, "shader", &err::GPU_7, message, err::GPU_7.hint, file,
+                   detail.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+        return makeError(err::GPU_7, message);
+    }
+
     // Compiles and creates the NVRHI objects of a pipeline description into `out`. No locks needed.
     Result<void> buildPipeline(PipelineRes& out) {
         fs::path file = resolveShader(out.isGraphics ? out.graphics.file : out.compute.file);
@@ -619,9 +683,8 @@ struct Gpu::Impl {
             }
         }
         if (!compiled) {
-            if (!compiler) {
-                return makeError(err::GPU_7, "the shader " + file.generic_string() + " (" + cacheKey + ") is not in the packaged shader cache; run the game's recording pass again with `nova package`");
-            }
+            if (!compiler)
+                return missingShader(out);
             log::info("shader", "cache miss: compiling {}", file.filename().string());
             compiled = compiler->compile(file, requests, defines);
             if (compiled && shaderCache) {
@@ -783,7 +846,7 @@ struct Gpu::Impl {
         const auto t0 = std::chrono::steady_clock::now();
         const std::vector<std::string> lines = shaderCache->manifest();
         const std::set<std::string> listed(lines.begin(), lines.end());
-        size_t built = 0;
+        size_t built = 0, failed = 0;
         for (const std::string& line : lines) {
             if (stopWarm.load()) return;
             {
@@ -793,6 +856,8 @@ struct Gpu::Impl {
             }
             PipelineRes res;
             const bool ok = parseDescLine(line, res.compute, res.graphics, res.isGraphics) && buildPipeline(res);
+            if (!ok)
+                ++failed;
             {
                 std::lock_guard lock(prebuiltMutex);
                 warmBuilding.clear();
@@ -810,6 +875,9 @@ struct Gpu::Impl {
                 return stopWarm.load() || std::none_of(gameBuilding.begin(), gameBuilding.end(), [&](const std::string& l) { return listed.contains(l); });
             });
         }
+        if (failed)
+            log::error(err::GPU_7, "shader", "shader warm-up failed for {} of {} listed pipelines", failed,
+                       lines.size());
         log::info("shader", "shader warm-up finished: {} of {} pipelines built in {:.0f} ms", built, lines.size(),
                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     }

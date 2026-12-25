@@ -154,6 +154,9 @@ def contract(command, rest, parser):
                 parser = children(parser)[key]
             branches.update({key: help_args(*path, key) for key in children(parser)})
     data['parameters'] = parameters(parser)
+    if name == 'package':
+        data['config_args'] = ['api', 'nova.json.package']
+        lines.append('nova api nova.json.package shows recording, runtime and archive options. See nova api nova.json.graphics for mode checks.')
     if module and hasattr(module, 'RESULT_FIELDS'):
         data.setdefault('outputs', module.RESULT_FIELDS)
     if name in PROJECT:

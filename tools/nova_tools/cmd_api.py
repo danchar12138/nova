@@ -11,17 +11,19 @@ BATCH_LIMIT = 32
 
 
 def config_lookup(query):
-    from .contracts import PROJECT_FIELDS, RUN, project_fields
+    from .contracts import RUN, project_fields, project_source
     sections = project_fields()
     path = query[len('nova.json'):].lstrip('.')
-    data = dict(mode='project-config', query=query, source=PROJECT_FIELDS, options_source=RUN,
-                scope='native window and render settings', next={'run': ['run', '-h', '--json']})
+    data = dict(mode='project-config', query=query, options_source=RUN,
+                scope=list(sections), next={'run': ['run', '-h', '--json'], 'package': ['package', '-h', '--json']})
     if not path:
-        data['sections'] = {k: dict(fields=[name for name, rule in fields.items() if 'removed' not in rule],
+        data['sections'] = {k: dict(source=project_source(k), fields=[name for name, rule in fields.items() if 'removed' not in rule],
                                     lookup_args=['api', f'nova.json.{k}']) for k, fields in sections.items()}
         return data
     section, _, key = path.partition('.')
     fields = sections.get(section, {})
+    if fields:
+        data['source'] = project_source(section)
     data['next']['config'] = ['api', 'nova.json']
     if not fields or (key and key not in fields):
         data.update(status='no-match', total=0)
@@ -38,7 +40,7 @@ def config_lookup(query):
 
 def discovery_rows():
     from .cli import TOOLS
-    from .contracts import PROJECT_FIELDS, help_args, project_fields
+    from .contracts import help_args, project_fields, project_source
     for key, purpose in TOOLS.items():
         yield dict(name=key, kind='command', summary=purpose, source='tools/nova_tools/cli.py', lookup_args=help_args(key))
     for section, fields in project_fields().items():
@@ -46,7 +48,7 @@ def discovery_rows():
             if 'removed' in rule:
                 continue
             name = f'nova.json.{section}.{key}'
-            yield dict(name=name, kind='setting', summary=rule.get('description', ''), source=PROJECT_FIELDS,
+            yield dict(name=name, kind='setting', summary=rule.get('description', ''), source=project_source(section),
                        signature=json.dumps(rule, ensure_ascii=False), lookup_args=['api', name])
 
 

@@ -114,6 +114,19 @@ def validate(name, value, rule):
     if (not valid or ('min' in rule and value < rule['min']) or ('max' in rule and value > rule['max'])
             or ('choices' in rule and value not in rule['choices'])):
         raise ValueError(f'{name} expects {rule}')
+    if kind == 'array' and 'items' in rule:
+        for i, item in enumerate(value):
+            validate(f'{name}[{i}]', item, rule['items'])
+        if rule.get('unique') and len(value) != len(set(value)):
+            raise ValueError(f'{name} expects unique entries')
+
+
+PACKAGE_FRAMES = 90
+PACKAGE_RUNTIME = ('streamline', 'fsr')
+
+
+def project_source(section):
+    return 'tools/nova_tools/contracts.py' if section in ('package', 'graphics') else PROJECT_FIELDS
 
 
 def project_fields(root=REPO):
@@ -123,7 +136,39 @@ def project_fields(root=REPO):
         for rule in fields.values():
             if 'run' in rule and 'type' not in rule:
                 rule.update(option_rule(options[rule['run']]))
+    # These settings are consumed by the release tool, never by the native project parser.
+    sections['graphics'] = dict(modes=dict(type='array', items=dict(type='string', choices=sections['render']['mode']['choices']),
+        unique=True, description='Record and verify each mode. Include render.mode (raster by default).'))
+    sections['package'] = {
+        'frames': dict(**option_rule(options['frames']), default=PACKAGE_FRAMES, unit='simulation frames',
+                       description='Default recording duration and minimum startup check. --frames overrides recording. Longer default runs extend the check.'),
+        'record': dict(type='array', items=dict(type='array', items=dict(type='string', format='key=value')),
+                       example=[['mode=pt', 'frames=120']], reserved=['run-dir', 'hot'],
+                       description='Extra source runs to collect shaders and models. Use run options. For a checked input path use --verify-replay.'),
+        'runtime': dict(type='array', items=dict(type='string', choices=list(PACKAGE_RUNTIME)), unique=True,
+                        default=list(PACKAGE_RUNTIME), description='Vendor runtimes to ship. [] omits both.'),
+        'include': dict(type='array', items=dict(type='string'), description='Extra project-relative globs applied after exclusions.'),
+        'exclude': dict(type='array', items=dict(type='string'), description='Patterns against project-relative archive paths.'),
+        'icon': dict(type='string', description='Project-relative executable icon (.ico).'),
+        **{key: dict(type='string', description='Executable version information.') for key in ('description', 'version', 'company', 'copyright')},
+    }
     return sections
+
+
+def validate_record(path, runs, rule):
+    options = native_options()
+    for i, args in enumerate(runs):
+        seen = set()
+        for j, arg in enumerate(args):
+            name = f'{path}[{i}][{j}]'
+            key, _, value = arg.partition('=')
+            if key in rule['reserved'] or key not in options or not value or key in seen:
+                raise ValueError(f'{name} expects a unique run key=value, got {key!r}. See nova run -h')
+            seen.add(key)
+            try:
+                validate_options(key, value, options[key])
+            except ValueError as exc:
+                raise ValueError(f'{name} {exc}') from exc
 
 
 def validate_project(doc):
@@ -145,6 +190,8 @@ def validate_project(doc):
                 continue
             try:
                 validate(path, value, rule)
+                if path == 'package.record':
+                    validate_record(path, value, rule)
             except ValueError as exc:
                 raise ValueError(f'{exc}; see nova api nova.json.{path}') from exc
     return sections

@@ -9,6 +9,7 @@ What it does:
   4. packs data/game.pak (project data, bundle, baked models, shader cache) and runs the packaged game once to produce the V8 code cache;
   5. copies the runtime DLLs (no compiler, no validation layer, no PDB), sets icon and version information, writes
      licenses/THIRD_PARTY.txt; the PDB goes next to the package (<out>.symbols/) for `nova package crash symbolize`.
+  6. checks the candidate before publishing the game, debug symbols and receipt together. Failed checks retain their own evidence.
 Options: --out DIR, --name NAME, --frames N, --no-record (reuse only an intact recording with matching game, runtime and shader inputs), --verify (run the finished package
 in a clean copy with no dev tools on PATH and compare its picture with an optional golden image), --verify-replay FILE (also execute a project-authored gameplay replay), --soak SECONDS (long run, writes the result file).
 The last stdout line is the JSON summary.
@@ -30,6 +31,7 @@ from pathlib import Path
 from . import exe_resources
 from .assessment import run_coverage, technical_assessment
 from .common import LOCAL_TOOLS, EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, summary
+from .contracts import PACKAGE_FRAMES, PACKAGE_RUNTIME
 from .engine_run import default_seed, flip_compare, last_json
 from .pak_writer import write_pak
 from .project_inputs import file_digest
@@ -52,14 +54,16 @@ def command_parser():
     p.add_argument('--config', default='shipping', choices=['shipping'])
     for name in ('--out', '--name', '--result'):
         p.add_argument(name)
-    p.add_argument('--frames', type=int, help='Record this many frames per run. Exercise new material and lighting combinations via package.record or --verify-replay. Use renderConfig.packageRecording to prepare project pipelines.')
+    p.add_argument('--frames', type=int, help='Record this many frames per run. A shorter recording does not shorten the startup check. '
+                   'Exercise new states via package.record or --verify-replay. Use renderConfig.packageRecording to prepare project pipelines.')
     p.add_argument('--soak', type=int, default=0)
     p.add_argument('--segment', type=int, default=600)
     for name in ('--also', '--merge'):
         p.add_argument(name, action='append', default=[])
     p.add_argument('--verify-replay', dest='replays', action='append', default=[], metavar='FILE')
     p.add_argument('--trial-delivery', action='store_true')
-    p.add_argument('--verify', action='store_true')
+    p.add_argument('--verify', action='store_true', help='Check a clean copy before publishing. Run through the project startup '
+                   f'span (package.frames, default {PACKAGE_FRAMES}), recorded default run and golden shot. Failed candidates leave the prior release intact.')
     p.add_argument('--no-record', action='store_false', dest='record', help='reuse only intact recordings with matching inputs')
     return p
 
@@ -148,7 +152,7 @@ def project_files(project, extra_exclude, *, exclude=()):
 
 def runtime_files(runtime=None):
     """(source, relative target) of every runtime file of the Shipping build that a player needs."""
-    runtime = set(("streamline", "fsr") if runtime is None else runtime)
+    runtime = set(PACKAGE_RUNTIME if runtime is None else runtime)
     excluded = set(RUNTIME_EXCLUDE)
     if "streamline" not in runtime:
         excluded.update(("nvngx", "sl."))
@@ -188,29 +192,27 @@ def third_party_notice(name):
     return "\n".join(lines)
 
 
+def startup_frames(spec):
+    return spec.get('package', {}).get('frames', PACKAGE_FRAMES)
+
+
 def graphics_config(spec):
     if not isinstance(spec, dict):
         raise ValueError("nova.json must contain a JSON object")
     from .contracts import validate_project
     fields = validate_project(spec)
     graphics, pkg, render = (spec.get(k, {}) for k in ("graphics", "package", "render"))
-    if not isinstance(graphics, dict) or not isinstance(pkg, dict):
-        raise ValueError("graphics and package must be objects")
-    choices = fields['render']['mode']['choices']
     modes = graphics.get("modes", [])
     default = render.get("mode", "raster")
-    if (not isinstance(modes, list) or any(m not in choices for m in modes)
-            or len(set(modes)) != len(modes) or ("modes" in graphics and default not in modes)):
-        raise ValueError(f"graphics.modes must be unique entries from {choices} including render.mode (default raster)")
-    runtime = pkg.get("runtime", ["streamline", "fsr"])
-    if (not isinstance(runtime, list) or any(r not in ("streamline", "fsr") for r in runtime) or len(set(runtime)) != len(runtime)):
-        raise ValueError("package.runtime must list unique streamline and/or fsr entries")
+    if "modes" in graphics and default not in modes:
+        raise ValueError(f"graphics.modes must include render.mode ({default}). See nova api nova.json.graphics.modes")
+    runtime = pkg.get("runtime", fields['package']['runtime']['default'])
     return {"modes": modes, "default": default, "runtime": runtime}
 
 
 def recording_sets(spec):
-    sets = [[]] + [list(s) for s in (spec.get("package", {}).get("record") or [])]
     config = graphics_config(spec)
+    sets = [[], *spec.get("package", {}).get("record", [])]
     for mode in config["modes"]:
         if mode != config["default"] and ["mode=" + mode] not in sets:
             sets.append(["mode=" + mode])
@@ -233,15 +235,20 @@ def record_runs(project, spec, stage, frames, probes=()):
     stats = []
 
     def collect(extra, n, snapshot=None):
+        n = int(next((arg[7:] for arg in reversed(extra) if arg.startswith('frames=')), n))
+        args = [arg for arg in extra if not arg.startswith('frames=')]
         started = time.time()
-        rc, result, out, err = run_exe(exe, ["run", str(project), f"frames={n}", "hot=0", *default_seed(extra), f"run-dir={rec}", *extra], env=env)
+        rc, result, out, err = run_exe(exe, ["run", str(project), f"frames={n}", "hot=0", *default_seed(extra), f"run-dir={rec}", *args], env=env)
         # A completed negative check is still a recording. Verify the actual archive independently.
         negative = snapshot is not None and rc == 2 and (result or {}).get("result") == "replay-failed"
         if rc != 0 and not negative:
             raise RuntimeError(f"recording run {' '.join(extra) or '(default)'} failed (exit {rc}): {(err or out)[-1500:]}")
-        row = {"args": extra, "frames": (result or {}).get("frames"), "seconds": round(time.time() - started, 1)}
+        row = {"args": extra, "requested_frames": n, "frames": (result or {}).get("frames"),
+               "sim_frames": (result or {}).get("sim_frames"), "seconds": round(time.time() - started, 1)}
+        if type(row['sim_frames']) is not int or row['sim_frames'] < n:
+            raise RuntimeError(f"incomplete recording {extra}: simulated {row['sim_frames']} of {n} frames")
         if snapshot is not None:
-            row.update(args=["headless=1"], verification_replay_sha256=snapshot, requested_frames=n)
+            row.update(args=["headless=1"], verification_replay_sha256=snapshot)
             if row["frames"] != n:
                 raise RuntimeError(f"verification replay {snapshot} recorded {row['frames']} of {n} frames")
         if config["modes"]:
@@ -256,7 +263,7 @@ def record_runs(project, spec, stage, frames, probes=()):
         stats.append(row)
 
     for extra in sets:
-        collect(extra, frames or int(spec.get("package", {}).get("frames", 90)))
+        collect(extra, frames or startup_frames(spec))
     # Reuse exactly the requested bytes and frame range, not a second read of the mutable project file.
     # Repeated verification still runs each time, but a repeated identical recording adds no coverage.
     if probes:
@@ -446,7 +453,7 @@ def package_inventory(root):
     return dict(sorted(result.items()))
 
 
-def package(opts, probes=()):
+def package(opts, probes=(), binding=None):
     project = opts["project"]
     spec = json.loads((project / "nova.json").read_text(encoding="utf-8"))
     config = graphics_config(spec)
@@ -497,14 +504,28 @@ def package(opts, probes=()):
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=".nova-candidate-") as temp:
         candidate = Path(temp) / "game"
-        assemble(candidate, project, name, spec, stage, files, report, expected)
+        # A verified copy runs through startup below. Otherwise use the existing code-cache launch for that check.
+        default_run = next(iter(report['recording']['runs']), {})
+        report['startup_frames'] = max(startup_frames(spec), default_run.get('requested_frames') or 0,
+                                       default_run.get('sim_frames') or 0, opts.get('frames') or 0)
+        assemble(candidate, project, name, spec, stage, files, report, expected, opts['verify'])
         symbols = out.parent / f"{name}.symbols" / f"{name}.pdb"
         symbols.parent.mkdir(exist_ok=True)
         reject_linked_path(symbols)
         pdb = Path(temp) / symbols.name
         shutil.copyfile(SHIPPING_BIN / "nova.pdb", pdb)
-        report.update(exe=str(out / f"{name}.exe"), symbols=str(symbols), verification_status="not_run",
-                      assessment=technical_assessment(), seconds=round(time.time() - started, 1))
+        report.update(verification_status="not_run", published=False, assessment=technical_assessment())
+        if opts['verify']:
+            check_candidate(report, candidate, spec, probes, binding)
+            if not report['verify']['ok']:
+                report['seconds'] = round(time.time() - started, 1)
+                folder = report['verify'].get('evidence_dir')
+                if folder:
+                    report['attempt_report'] = str(Path(folder) / 'candidate.json')
+                    write_report(Path(report['attempt_report']), report)
+                return report, spec
+        report.update(exe=str(out / f"{name}.exe"), symbols=str(symbols), published=True,
+                      seconds=round(time.time() - started, 1))
         receipt = Path(temp) / "package.json"
         write_report(receipt, report)
         if destination(opts, spec) != (out, name):
@@ -539,7 +560,7 @@ def publish_package(candidate, out, pdb, symbols, receipt, report):
         shutil.rmtree(backup)
 
 
-def assemble(out, project, name, spec, stage, files, report, expected):
+def assemble(out, project, name, spec, stage, files, report, expected, verify_requested):
     pkg = spec.get("package", {})
     runtime = report["graphics"]["runtime"]
     (out / "data").mkdir(parents=True)
@@ -561,10 +582,18 @@ def assemble(out, project, name, spec, stage, files, report, expected):
     cache_file = stage / "main.jscache"
     cache_file.unlink(missing_ok=True)
     env = dict(os.environ, NOVA_CODE_CACHE_OUT=str(cache_file))
-    rc, result, text, err = run_exe(exe, ["frames=30", "hot=0", "seed=1", f"run-dir={stage / 'run-cache'}"], env=env, cwd=out)
-    if rc != 0 or not cache_file.is_file() or (result or {}).get('result') != 'ok':
-        cause = "\n".join(filter(None, [(result or {}).get("message"), (err or text)[-1200:]])) or "no code cache produced"
-        raise RuntimeError(f"the packaged game failed its first run (exit {rc}); candidate not published: {cause}")
+    frames = 30 if verify_requested else max(30, report['startup_frames'])
+    run_dir = out.parent / 'run-cache'
+    rc, result, text, err = run_exe(exe, [f"frames={frames}", "hot=0", "seed=1", f"run-dir={run_dir}"], env=env, cwd=out)
+    result = result or {}
+    observed = result.get('sim_frames', result.get('frames'))
+    report['cache_launch'] = {'requested_frames': frames, 'sim_frames': observed}
+    logs = (run_dir / 'logs/latest.jsonl')
+    missing = missing_shader(logs.read_text(encoding='utf8', errors='replace')) if logs.is_file() else None
+    if (rc != 0 or not cache_file.is_file() or result.get('result') != 'ok' or missing or
+            type(observed) is not int or observed < frames):
+        cause = result.get('message') or (err or text)[-1200:] or 'no code cache produced'
+        raise CandidateFailure(f"First launch failed at simulation frame {observed} of {frames} (exit {rc}). {cause}", missing)
     files["main.jscache"] = cache_file
     report["pak"] = write_pak(pak_path, files, expected=expected)
 
@@ -578,6 +607,12 @@ def assemble(out, project, name, spec, stage, files, report, expected):
 
     entries = [p for p in out.rglob("*") if p.is_file()]
     report.update(size_mb=round(sum(p.stat().st_size for p in entries) / 1e6, 1), files=len(entries))
+
+
+class CandidateFailure(RuntimeError):
+    def __init__(self, message, missing):
+        super().__init__(message)
+        self.missing = missing
 
 
 def clean_env():
@@ -619,6 +654,27 @@ def verification_inputs(project, files):
     return probes
 
 
+def missing_shader(text):
+    """Surface only the first failure and the closest recorded difference. Full switches stay in the log."""
+    for line in text.splitlines():
+        if 'missing_shader' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get('cat') != 'shader' or row.get('code') != 'NV-GPU-0007':
+            continue
+        data = row.get('data')
+        if isinstance(data, dict) and data.get('kind') == 'missing_shader':
+            nearest = data.get('nearest')
+            if isinstance(nearest, dict):
+                for key in ('added', 'removed'):
+                    nearest[key] = [flag.partition('=')[0] for flag in nearest.get(key, []) if isinstance(flag, str)]
+            return {'frame': row.get('f'), **{key: data.get(key) for key in ('file', 'pipeline', 'type', 'entries', 'nearest')}}
+    return None
+
+
 def verify_run(report, args, suffix, probe=None, *, evidence, manifest):
     """One fresh copy and user directory per run, with retained local execution evidence."""
     out = Path(report["out"])
@@ -650,8 +706,9 @@ def verify_run(report, args, suffix, probe=None, *, evidence, manifest):
             shutil.copytree(run_dir / "logs", evidence / "logs")
         logs = sorted(run_dir.glob("logs/run-*.jsonl"))
         text = "".join(path.read_text(encoding="utf-8", errors="replace") for path in logs)
-        shots = [Path(s) for s in result.get("shots", []) if isinstance(s, str) and s.endswith(".png")]
-        shot = shots[-1] if shots else None
+        capture_frame = int(next(arg[9:] for arg in reversed(args) if arg.startswith('autoshot=')))
+        shot = next((Path(s) for s in result.get("shots", []) if isinstance(s, str)
+                     and Path(s).name == f"f{capture_frame:04d}.png"), None)
         captured = bool(shot and shot.resolve().is_relative_to(run_dir.resolve()) and shot.is_file() and shot.stat().st_size)
         compilers = [p.name for p in target.rglob("*") if p.is_file() and p.suffix.lower() == ".dll"
                      and p.name.lower().startswith(("slang", "dxcompiler", "dxil."))]
@@ -662,11 +719,26 @@ def verify_run(report, args, suffix, probe=None, *, evidence, manifest):
                "compiled_pipelines": text.count("(compiled)"), "warm_up": "shader warm-up finished" in text,
                "errors": text.count('"lvl":"error"') + text.count('"lvl":"fatal"'), "shot": str(shot) if captured else "",
                "gpu_command_errors": result.get("gpu_command_errors"), "replay_receipt": dispatch}
+        requested = int(next(arg[7:] for arg in reversed(args) if arg.startswith('frames=')))
+        observed = result.get('sim_frames', result.get('frames'))
+        complete = type(observed) is int and (observed == requested if probe else observed >= requested)
+        row.update(requested_frames=requested, sim_frames=observed, capture_frame=capture_frame if captured else None)
+        missing = missing_shader(text)
+        if missing:
+            row.update(missing_shader=missing, message=f"Missing shader {missing['file']} at frame {missing['frame']}. "
+                       "Record this state with --frames, package.record or --verify-replay.")
+        elif result.get('message'):
+            row['message'] = result['message']
+        elif not complete:
+            row['message'] = f"Expected {requested} simulation frames, got {observed}"
+        elif not captured:
+            row['message'] = f"Missing requested capture at simulation frame {capture_frame}"
         if captured:
             keep = evidence / "capture.png"
             shutil.copyfile(shot, keep)
             row.update(screenshot=str(keep), capture_sha256=hashlib.sha256(keep.read_bytes()).hexdigest())
-        ok = (rc == 0 and result.get("result") == "ok" and result.get("exit") == 0 and captured and not compilers
+        ok = (not missing and complete
+              and rc == 0 and result.get("result") == "ok" and result.get("exit") == 0 and captured and not compilers
               and row["warm_up"] and row["compiled_pipelines"] == row["errors"] == 0 and result.get("script", {}).get("faulted") is False
               and result.get("validation", {}).get("errors") == 0 and type(row["gpu_command_errors"]) is int and row["gpu_command_errors"] == 0
               and dispatch is not None and dispatch["failed"] == 0)
@@ -676,19 +748,22 @@ def verify_run(report, args, suffix, probe=None, *, evidence, manifest):
             row.update(replay_sha256=hashlib.sha256(raw).hexdigest(), requested_frames=frames, findings=findings,
                        independent_evaluation=False)
             ok = ok and not findings
-        if not ok and not result:
+        if not ok and not result and not missing:
             row["message"] = err[-1000:] or "missing engine summary"
         row.update(ok=ok, evidence_dir=str(evidence), engine_summary=str(evidence / "engine.json"))
         write_report(evidence / "report.json", row)
         return row
 
 
-def verify(report, spec, probes=()):
+def verify(report, spec, probes=(), *, candidate=None):
     """Clean-copy smoke test, optional project image regression, then all explicitly requested gameplay probes."""
     golden = spec.get("golden") or {}
     frame = int(golden.get("frame", 30))
-    out = Path(report["out"])
-    base = out.parent / f"{report['name']}.verify"
+    destination = Path(report["out"])
+    out = candidate or destination
+    if candidate is not None:
+        report = dict(report, out=str(candidate), exe=str(candidate / f"{report['name']}.exe"))
+    base = destination.parent / f"{report['name']}.verify"
     reject_linked_path(base)
     base.mkdir(parents=True, exist_ok=True)
     evidence = Path(tempfile.mkdtemp(prefix="run-", dir=base))
@@ -708,8 +783,14 @@ def verify(report, spec, probes=()):
             row = {"ok": False, "message": str(exc), "evidence_dir": str(folder), "assessment": technical_assessment()}
             write_report(folder / "report.json", row)
             return row
-    smoke_args = golden.get("args", [])
-    results = run([*default_seed(smoke_args), f"autoshot={frame}", *smoke_args], "smoke")
+    args = golden.get("args", [])
+    smoke_args = [arg for arg in args if not arg.startswith(('autoshot=', 'frames='))]
+    horizon = max(frame, report.get('startup_frames', startup_frames(spec)),
+                  *(int(arg[7:]) for arg in args if arg.startswith('frames=')))
+    # Keep the golden shot at its authored frame even when the rest of startup runs longer.
+    def startup(args):
+        return [*default_seed(args), *args, f"autoshot={frame}", f"frames={horizon}"]
+    results = run(startup(smoke_args), "smoke")
     reference = Path(report["project"]) / "golden" / "default.png"
     if results.get("screenshot") and reference.exists():
         try:
@@ -728,14 +809,18 @@ def verify(report, spec, probes=()):
         variants = {}
         for mode in modes:
             # The unmodified smoke run already exercises the default. Keep an independent row (no self-reference).
-            if mode == config["default"] and not golden.get("args"):
+            if mode == config["default"] and not smoke_args:
                 row = dict(results)
             else:
-                row = run(["seed=1", f"autoshot={frame}", "mode=" + mode], "mode-" + mode)
+                row = run(startup(["mode=" + mode]), "mode-" + mode)
             if (row.get("graphics") or {}).get("mode") != mode:
                 row.update(ok=False, mode_error="expected presented mode=" + mode)
             variants[mode] = row
         results.update(modes=variants, ok=results["ok"] and all(row["ok"] for row in variants.values()))
+    elif smoke_args:
+        # A golden view can skip the actual launch sequence.
+        results['default_run'] = run(startup([]), 'default')
+        results['ok'] = results['ok'] and results['default_run']['ok']
     if probes:
         results["smoke_ok"] = results["ok"]
         results["replays"] = [run([], f"replay-{i}", probe) for i, probe in enumerate(probes, 1)]
@@ -748,7 +833,7 @@ def verify(report, spec, probes=()):
     results.update(ok=results["ok"] and stable, stable_package_inputs=stable, evidence_dir=str(evidence),
                    package_manifest=str(evidence / "package-files.json"), independent_evaluation=False,
                    assessment=technical_assessment(),
-                   verification_scope={"startup_attempted": "engine_summary" in results, "project_replays": len(probes),
+                   verification_scope={"startup_frames": horizon, "capture_frame": frame, "startup_attempted": "engine_summary" in results, "project_replays": len(probes),
                                        "project_replays_with_receipt": sum(row.get("replay_receipt") is not None for row in results.get("replays", [])),
                                        "golden_compared": "flip_mean" in results,
                                        "golden_image": reference.exists(), "windowed": False, "hardware_audio": False})
@@ -799,39 +884,38 @@ def main(args):
             if not acquired:
                 raise ValueError('another package writer is active: ' + str(lock))
             return deliver(opts, probes, binding)
+    except CandidateFailure as exc:
+        log(str(exc))
+        return summary('package', 'error', EXIT_ERROR, message=str(exc), published=False, missing_shader=exc.missing)
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         log(str(exc))
         message = str(exc)
         if len(message) > 1800:
             message = message[:600] + " ... " + message[-1200:]
-        return summary("package", "error", EXIT_ERROR, message=message)
+        return summary("package", "error", EXIT_ERROR, message=message, published=False)
+
+
+def check_candidate(report, candidate, spec, probes, binding):
+    from .cmd_trial import runtime_identity
+    from .trial_playtest import delivery_inputs
+    log(f"verifying candidate in a clean copy and {len(probes)} replay(s) ...")
+    try:
+        checked = report['verify'] = verify(report, spec, probes, candidate=candidate)
+        if binding and checked['ok']:
+            if (delivery_inputs(Path(report['project'])) != binding or not any(
+                    row['replay_sha256'] == binding['replay_sha256'] for row in checked['replays'])):
+                checked.update(ok=False, message='delivery inputs changed during package verification')
+                write_report(Path(checked['evidence_dir']) / 'report.json', checked)
+            else:
+                manifest = json.loads(Path(checked['package_manifest']).read_bytes())
+                report['trial_delivery'] = {**binding, 'package_sha256': runtime_identity(manifest)}
+    except (OSError, RuntimeError, ValueError) as exc:
+        report['verify'] = {'ok': False, 'message': str(exc), 'assessment': technical_assessment()}
+    report['verification_status'] = 'passed' if report['verify']['ok'] else 'failed'
 
 
 def deliver(opts, probes, binding):
-    from .cmd_trial import runtime_identity
-    from .trial_playtest import delivery_inputs
-    report, spec = package(opts, probes)
-    code = 0
-    if opts["verify"]:
-        try:
-            log(f"verifying clean copy and {len(probes)} replay(s) ...")
-            checked = report["verify"] = verify(report, spec, probes)
-            if binding and checked["ok"]:
-                if (delivery_inputs(opts["project"]) != binding or not any(
-                        row["replay_sha256"] == binding["replay_sha256"] for row in checked["replays"])):
-                    checked.update(ok=False, message="delivery inputs changed during package verification")
-                else:
-                    manifest = json.loads(Path(checked["package_manifest"]).read_bytes())
-                    report["trial_delivery"] = {**binding, "package_sha256": runtime_identity(manifest)}
-        except (OSError, RuntimeError, ValueError) as exc:
-            report["verify"] = {"ok": False, "message": str(exc), "assessment": technical_assessment()}
-        if not report["verify"]["ok"]:
-            code = 2
-    report["assessment"] = technical_assessment()
-    if opts["verify"]:
-        report["verification_status"] = "passed" if code == 0 else "failed"
-    try:
-        write_report(Path(report["out"]).parent / f"{report['name']}.package.json", report)
-    except (OSError, ValueError) as exc:
-        return summary("package", "error", EXIT_ERROR, message="cannot retain package report: " + str(exc), **report)
-    return summary("package", "ok" if code == 0 else "verify-failed", code, **report)
+    report, _ = package(opts, probes, binding)
+    if not report['published']:
+        return summary('package', 'verify-failed', 2, **report)
+    return summary('package', 'ok', 0, **report)

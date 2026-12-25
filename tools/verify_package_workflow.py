@@ -124,9 +124,14 @@ def verify(output):
             bad = json.loads(json.dumps(plan))
             bad["checks"][0]["equals"] = False
             (project / "tests/bad.json").write_text(json.dumps(bad), encoding="utf8")
+            released = [out / "data/game.pak", out / "ReleaseProbe.exe", out.parent / "ReleaseProbe.package.json",
+                        out.parent / "ReleaseProbe.symbols/ReleaseProbe.pdb"]
+            fingerprints = [file_digest(f) for f in released]
             b = run("rebuild and retain failed interaction", ["--no-record", "--verify-replay", "tests/bad.json"], 2)
-            saved = json.loads((out.parent / "ReleaseProbe.package.json").read_bytes())
-            require(saved["verify"] == b["verify"] and saved["verification_status"] == "failed", "latest report keeps a real failed check")
+            saved = json.loads(Path(b["attempt_report"]).read_bytes())
+            require(not b["published"] and saved["verify"] == b["verify"] and saved["verification_status"] == "failed",
+                    "a real failed check survives independently of the release receipt")
+            require([file_digest(f) for f in released] == fingerprints, "failed interaction preserves release, symbols and receipt")
             require(b["verify"]["smoke_ok"] and b["verify"]["replays"][0]["findings"], "startup success does not hide interaction failure")
             require(file_digest(evidence / "report.json") == original, "earlier evidence unchanged after rebuilding")
             release = json.loads(json.dumps(plan))
@@ -152,7 +157,20 @@ def verify(output):
                     require((folder / "stdout.txt").is_file() and (folder / "stderr.txt").is_file()
                             and list((folder / "logs").glob("*.jsonl")), "complete engine outputs retained")
                     require(row["compiled_pipelines"] == 0 and row["compiler_dlls"] == [], "release runs without a compiler")
-            # Keep all three run directories and reports for inspection after the temporary project is removed.
+            # A shader requested after the capture must fail before any release file is exchanged.
+            fingerprints = [file_digest(f) for f in released]
+            spec["package"]["frames"] = 36
+            (project / "nova.json").write_text(json.dumps(spec), encoding="utf8")
+            with (project / "src/main.ts").open("a", encoding="utf8") as entry:
+                entry.write('let tick=0; onFrame(() => { if (++tick===31) createComputePipeline({ '
+                            'file: "nova/dfg.slang", entry: "main", defines: ["LATE_VARIANT"] }); });\n')
+            late = run("reject unrecorded shader after startup capture", ["--verify"], 2)
+            missing = late["verify"]["missing_shader"]
+            require(missing["frame"] == 31 and missing["file"] == "nova/dfg.slang" and late["verify"]["requested_frames"] == 36,
+                    "capture at 30 does not truncate the startup check")
+            require(not late["published"] and [file_digest(f) for f in released] == fingerprints,
+                    "a missed shader preserves the previous release, symbols and receipt")
+            # Keep the evidence after the temporary project is removed.
             import shutil
             shutil.copytree(out.parent / "ReleaseProbe.verify", output / "evidence")
             (output / "latest-package.json").write_bytes((out.parent / "ReleaseProbe.package.json").read_bytes())

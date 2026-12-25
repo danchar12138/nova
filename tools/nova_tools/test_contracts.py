@@ -170,6 +170,32 @@ print(json.dumps(list(root['commands'])))
         self.assertEqual(self.invoke(*first['matches'][0]['lookup_args'])['mode'], 'exact')
         self.assertEqual(self.invoke('api', 'batch', 'QzxGone', 'QzxAlsoGone')['result'], 'no-match')
 
+    def test_release_discovery_leads_to_the_same_rules_as_check_and_package(self):
+        from .cmd_check import check_nova_json
+        from .cmd_package import graphics_config, recording_sets, startup_frames
+        help_info = self.invoke('package', '-h', '--json')
+        release = self.invoke(*help_info['config_args'])
+        self.assertEqual(startup_frames({}), release['fields']['frames']['default'])
+        row = self.invoke('api', 'search', 'nova.json.package.record')['matches'][0]
+        rule = self.invoke(*row['lookup_args'])
+        self.assertEqual(rule['field'], 'package.record')
+        self.assertEqual(row['source'], rule['source'])
+        self.assertTrue((REPO / rule['source']).is_file())
+        self.assertIn('frames', self.invoke(*rule['next']['run'])['bindings'])
+        extra = rule['rule']['example']
+        self.assertEqual(recording_sets({'package': {'record': extra}}), [[], *extra])
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder)
+            for key, value in [('record', ['mode=pt']), ('record', [['frames=0']]), ('record', [['mode=invalid']]),
+                               ('record', [['frames=3', 'frames=4']]), ('record', [['run-dir=test']]),
+                               ('record', [['res=9x0']]), ('frmaes', 32), ('runtime', ['fsr', 'fsr']), ('include', 'glob')]:
+                doc = {'package': {key: value}}
+                (project / 'nova.json').write_text(json.dumps(doc), encoding='utf8')
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError) as error:
+                    graphics_config(doc)
+                self.assertIn(str(error.exception), check_nova_json(project)[0]['message'])
+                self.assertIn('nova api nova.json.package', str(error.exception))
+
     def test_search_routes_reach_the_declared_configuration_tool_and_api(self):
         start = self.invoke('api')['next']['config']
         self.assertEqual(self.invoke('run', '-h', '--json')['config_args'], start)

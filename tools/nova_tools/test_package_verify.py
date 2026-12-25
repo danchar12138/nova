@@ -46,12 +46,12 @@ class PackageVerificationTests(unittest.TestCase):
         def run(exe, args, **kwargs):
             if "headless=1" not in args:
                 self.assertIn("frames=2", args)
-                return 0, {"frames": 2}, "", ""
+                return 0, {"frames": 2, "sim_frames": 2}, "", ""
             self.assertIn("frames=4", args)
             self.assertFalse(any(arg.startswith("seed=") for arg in args))
             replay = Path(next(arg[6:] for arg in args if arg.startswith("input=")))
             self.assertEqual(replay.read_bytes(), raw)
-            return 0, {"frames": 4, "replay": self.receipt}, "", ""
+            return 0, {"frames": 4, "sim_frames": 4, "replay": self.receipt}, "", ""
 
         with patch.object(pkg, "run_exe", side_effect=run) as launch:
             _, _, result = pkg.record_runs(self.project, {}, self.project, 2, probes)
@@ -97,7 +97,7 @@ class PackageVerificationTests(unittest.TestCase):
                 "package": {"record": [["input=tests/press.json"]]}}
         def launch(exe, args, **kwargs):
             mode = next((arg[5:] for arg in args if arg.startswith("mode=")), "pt")
-            return 0, {"graphics": {"mode": mode}, "replay": self.receipt}, "", ""
+            return 0, {"sim_frames": 3, "graphics": {"mode": mode}, "replay": self.receipt}, "", ""
         with patch.object(pkg, "run_exe", side_effect=launch):
             _, _, report = pkg.record_runs(self.project, spec, self.project, 3)
         self.assertEqual([r["args"] for r in report["runs"]], [[], ["input=tests/press.json"], ["mode=hybrid"], ["mode=raster"]])
@@ -111,10 +111,24 @@ class PackageVerificationTests(unittest.TestCase):
         self.assertTrue(result["modes"]["pt"]["ok"])
         self.assertFalse(result["modes"]["hybrid"]["ok"])
 
+    def test_recording_uses_each_run_duration_and_rejects_incomplete_simulation(self):
+        spec = {'package': {'record': [['frames=45', 'headless=1']]}}
+        def launch(exe, args, **kwargs):
+            expected = 45 if 'headless=1' in args else 3
+            self.assertEqual([a for a in args if a.startswith('frames=')], [f'frames={expected}'])
+            return 0, dict(frames=60, sim_frames=expected), '', ''
+        with patch.object(pkg, 'run_exe', side_effect=launch):
+            _, _, report = pkg.record_runs(self.project, spec, self.project, 3)
+        self.assertEqual([row['requested_frames'] for row in report['runs']], [3, 45])
+        for observed in (2, None, True):
+            with patch.object(pkg, 'run_exe', return_value=(0, dict(frames=60, sim_frames=observed), '', '')):
+                with self.assertRaisesRegex(RuntimeError, 'incomplete recording'):
+                    pkg.record_runs(self.project, {}, self.project, 3)
+
     def test_zero_exit_partial_recording_is_not_success(self):
         for change in [dict(complete=False), dict(protocol=True), dict(checks=0), dict(events_queued=False),
                        dict(events_frame_ack=0), dict(events_frame_ack=True), dict(results=[]), dict(failed=1), dict(events_planned=2)]:
-            result = {"replay": dict(self.receipt, **change)}
+            result = {"sim_frames": 3, "replay": dict(self.receipt, **change)}
             with patch.object(pkg, "run_exe", return_value=(0, result, "", "")), self.assertRaisesRegex(RuntimeError, "incomplete"):
                 pkg.record_runs(self.project, {"package": {"record": [["input=tests/press.json"]]}}, self.project, 3)
 
@@ -123,9 +137,11 @@ class PackageVerificationTests(unittest.TestCase):
         self.assertFalse(user.exists())
         (user / "logs").mkdir(parents=True)
         (user / "logs/run-1.jsonl").write_bytes(b"shader warm-up finished")
-        shot = user / "test.png"
+        frame = int(next(a[9:] for a in args if a.startswith('autoshot=')))
+        frames = int(next(a[7:] for a in args if a.startswith('frames=')))
+        shot = user / f"f{frame:04d}.png"
         shot.write_bytes(b"capture")
-        result = dict(shots=[str(shot)], exit=0, result="ok", deterministic=True, frames=4, validation=dict(errors=0),
+        result = dict(shots=[str(shot)], exit=0, result="ok", deterministic=True, frames=frames, sim_frames=frames, validation=dict(errors=0),
                       script=dict(faulted=False), gpu_command_errors=0, replay=self.receipt)
         return 0, result, "", ""
 
@@ -197,23 +213,104 @@ class PackageVerificationTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertFalse(result["stable_package_inputs"])
 
-    def test_cli_persists_success_and_failure_in_latest_report(self):
+    def test_startup_continues_after_golden_capture_and_rejects_partial_or_missing_runs(self):
+        spec = {"golden": {"frame": 3}, "package": {"frames": 51}}
+        def launch(exe, args, **kwargs):
+            self.assertIn("autoshot=3", args)
+            self.assertIn("frames=51", args)
+            rc, result, out, err = self.launch(exe, args, **kwargs)
+            result["sim_frames"] = 31
+            return rc, result, out, err
+        with patch.object(pkg, "run_exe", side_effect=launch):
+            result = pkg.verify(self.report, spec)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["requested_frames"], 51)
+        self.assertEqual(result["sim_frames"], 31)
+        self.assertTrue(Path(result["screenshot"]).is_file())
+        for invalid in [False, -1, 0, 1.5, "20"]:
+            with self.assertRaisesRegex(ValueError, 'package.frames'):
+                pkg.graphics_config({"package": {"frames": invalid}})
+
+    def test_golden_view_checks_default_launch_separately_and_rejects_the_wrong_shot(self):
+        spec = {'golden': {'frame': 5, 'args': ['frames=110', 'view=detail']}}
+        def launch(exe, args, **kwargs):
+            self.assertEqual([a for a in args if a.startswith('frames=')], ['frames=110'])
+            rc, result, out, err = self.launch(exe, args, **kwargs)
+            if 'view=detail' not in args:
+                shot = Path(result['shots'][0])
+                result['shots'] = [str(shot.rename(shot.with_name('f0006.png')))]
+            return rc, result, out, err
+        with patch.object(pkg, 'run_exe', side_effect=launch) as run:
+            result = pkg.verify(self.report, spec)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(result['capture_frame'], 5)
+        self.assertIsNone(result['default_run']['capture_frame'])
+        self.assertFalse(result['ok'])
+
+    def test_missing_shader_is_reported_even_if_project_handles_the_exception(self):
+        def launch(exe, args, **kwargs):
+            rc, result, out, err = self.launch(exe, args, **kwargs)
+            user = Path(next(a[8:] for a in args if a.startswith('run-dir=')))
+            event = dict(cat='shader', code='NV-GPU-0007', f=31, data=dict(kind='missing_shader',
+                         file='custom.slang', type='compute', entries={'compute':'main'},
+                         defines=['VERY_LONG=source'], nearest={'added':['EXTRA=VERY_LONG'], 'removed':[]}))
+            with (user/'logs/run-1.jsonl').open('a', encoding='utf8') as stream:
+                stream.write('\n'+json.dumps(event)+'\n')
+            return rc, result, out, err
+        with patch.object(pkg, 'run_exe', side_effect=launch):
+            result = pkg.verify(self.report, {})
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['missing_shader']['frame'], 31)
+        self.assertEqual(result['missing_shader']['nearest']['added'], ['EXTRA'])
+        self.assertNotIn('VERY_LONG', json.dumps(result))
+
+    def test_cli_only_publishes_verified_candidate_and_retains_failed_attempt_separately(self):
         import contextlib
         import io
         from types import SimpleNamespace
-        (self.project / 'nova.json').write_text('{}', encoding='utf8')
-        for failed in [0, 1]:
-            self.receipt["failed"] = failed
-            report = dict(self.report)
-            with patch.object(pkg, "package", return_value=(report, {})), patch.object(pkg, "run_exe", side_effect=self.launch):
-                stdout = io.StringIO()
-                with contextlib.redirect_stdout(stdout):
-                    code = pkg.main(SimpleNamespace(rest=[str(self.project), "--verify"]))
-            saved = json.loads((Path(report["out"]).parent / "game.package.json").read_bytes())
-            self.assertEqual(code, 2 if failed else 0)
-            self.assertEqual(saved["verify"]["ok"], not failed)
-            self.assertEqual(saved["verification_status"], "failed" if failed else "passed")
-            self.assertEqual(saved["verify"], json.loads(stdout.getvalue().splitlines()[-1])["verify"])
+        from .version import source_version
+        (self.project/'nova.json').write_text('{"name":"game"}', encoding='utf8')
+        runtime = self.project / '.nova/bin'
+        runtime.mkdir(parents=True)
+        (runtime/'nova.exe').touch()
+        self.enterContext(patch.object(pkg, 'SHIPPING_BIN', runtime))
+        self.enterContext(patch.object(pkg.subprocess, 'check_output', return_value=json.dumps(
+            dict(version=source_version(), config='shipping'))))
+        self.enterContext(patch.object(pkg, 'bundle'))
+        self.enterContext(patch.object(pkg, 'recording', return_value=({},0,{'runs':[{'frames': 126, 'sim_frames':120}]},{})))
+        self.enterContext(patch.object(pkg, 'run_exe', side_effect=self.launch))
+        def assemble(candidate, *args):
+            (candidate/'data').mkdir(parents=True)
+            (candidate/'data/game.pak').write_bytes(b'NPK1'+payload)
+            (candidate/'game.exe').write_bytes(payload)
+        self.enterContext(patch.object(pkg, 'assemble', side_effect=assemble))
+        out = Path(self.report['out'])
+        receipt = out.parent/'game.package.json'
+        pdb = out.parent/'game.symbols/game.pdb'
+        for failed, payload in [(True,b'invalid'),(False,b'first'),(True,b'rejected'),(False,b'second')]:
+            self.receipt['failed'] = int(failed)
+            (runtime/'nova.pdb').write_bytes(payload)
+            files = [out/'game.exe',out/'data/game.pak',receipt,pdb]
+            def snapshot():
+                return [path.read_bytes() if path.exists() else None for path in files]
+            before = snapshot()
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = pkg.main(SimpleNamespace(rest=[str(self.project), '--out', str(out), '--verify']))
+            report = json.loads(stdout.getvalue().splitlines()[-1])
+            self.assertEqual(code, 2 if failed else 0, report)
+            self.assertEqual(report['published'], not failed)
+            self.assertEqual(report['verify']['requested_frames'], 120)
+            if failed:
+                self.assertEqual(snapshot(), before)
+                self.assertNotIn('exe', report)
+                saved = json.loads(Path(report['attempt_report']).read_bytes())
+            else:
+                self.assertEqual((out/'game.exe').read_bytes(), payload)
+                self.assertEqual(pdb.read_bytes(), payload)
+                saved = json.loads(receipt.read_bytes())
+            self.assertEqual(saved['verify'], report['verify'])
+            self.assertEqual(saved['verification_status'], 'failed' if failed else 'passed')
 
     def test_soak_does_not_turn_missing_measurements_into_a_pass(self):
         import contextlib
