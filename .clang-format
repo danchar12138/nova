@@ -1,4 +1,3 @@
-# nova C++ style (PLAN section 13.1)
 BasedOnStyle: Google
 Language: Cpp
 Standard: c++20
@@ -11,3 +10,10 @@ AllowShortFunctionsOnASingleLine: Inline
 AllowShortIfStatementsOnASingleLine: Never
 IncludeBlocks: Regroup
 SortIncludes: CaseSensitive
+# Jolt needs its platform definitions before any other Jolt header.
+IncludeCategories:
+  - { Regex: '^<Jolt/Jolt\.h>', Priority: -1 }
+  - { Regex: '^<ext/.*\.h>', Priority: 2 }
+  - { Regex: '^<.*\.h>', Priority: 1 }
+  - { Regex: '^<.*', Priority: 2 }
+  - { Regex: '.*', Priority: 3 }

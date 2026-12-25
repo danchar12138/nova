@@ -43,6 +43,11 @@ Result<std::vector<uint32_t>> physicsCreateBodies(const physics::BodyDesc& desc,
     return g_world->createBodies(desc, copy.data(), transforms.size() / 28);
 }
 
+Result<physics::MeshUpdate> physicsUpdateMesh(uint32_t id, const std::vector<float>& positions, int32_t first) {
+    NOVA_NEED_WORLD();
+    return g_world->updateMesh(id, positions, first);
+}
+
 Result<void> physicsRemoveBody(uint32_t id) {
     NOVA_NEED_WORLD();
     return g_world->removeBody(id);

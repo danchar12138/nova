@@ -76,6 +76,8 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::BodyDesc& out, const std::s
 v8::Local<v8::Value> toJs(Ctx& c, const physics::BodyDesc& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::BodyState& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const physics::BodyState& v);
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::MeshUpdate& out, const std::string& what);
+v8::Local<v8::Value> toJs(Ctx& c, const physics::MeshUpdate& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::RayHit& out, const std::string& what);
 v8::Local<v8::Value> toJs(Ctx& c, const physics::RayHit& v);
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::ContactEvent& out, const std::string& what);

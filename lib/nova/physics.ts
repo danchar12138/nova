@@ -12,6 +12,7 @@ import { native } from "nova-native";
 import type { BodyDesc, CharacterDesc, CharacterInput, CharacterState, ContactEvent, RayHit, WorldDesc, WorldStats } from "nova-native";
 import { onDispose, onFixedUpdate, onFrame, time } from "./app";
 import { Object3D } from "./scene";
+import { NovaError } from "./errors";
 import { Matrix4 } from "./math";
 
 /** A 3-vector as `[x, y, z]`. */
@@ -20,7 +21,7 @@ export type Vec3 = [number, number, number];
 export type Quat = [number, number, number, number];
 
 /** Collision shape kinds of a body. */
-export type BodyShape = "box" | "sphere" | "capsule" | "cylinder" | "hull" | "mesh";
+export type BodyShape = "box" | "sphere" | "capsule" | "cylinder" | "hull" | "mesh" | "refitMesh";
 /** How a body moves: never (static), by script (kinematic) or by the simulation (dynamic). */
 export type MotionType = "static" | "kinematic" | "dynamic";
 
@@ -48,6 +49,8 @@ export interface Contact {
 /** Result of a ray or sweep: the body that was hit (if any) and where. */
 export interface Hit {
     body: RigidBody | undefined;
+    /** Original zero-based triangle in the index buffer for refitMesh. Absent for other shapes. */
+    triangle?: number;
     /** Distance from the origin in metres. */
     distance: number;
     point: Vec3;
@@ -64,17 +67,22 @@ export class RigidBody {
 
     /** False after `remove()` or when the world was disposed. */
     get alive(): boolean {
-        return native.physicsBodyValid(this.id);
+        return this.world.active && native.physicsBodyValid(this.id);
+    }
+
+    private get handle(): number {
+        if (!this.world.active) throw new NovaError("NV-HANDLE-0001", "body belongs to a disposed or replaced physics world");
+        return this.id;
     }
 
     /** Current pose, velocities and whether the body is awake. */
     get state(): ReturnType<typeof native.physicsBodyState> {
-        return native.physicsBodyState(this.id);
+        return native.physicsBodyState(this.handle);
     }
 
     /** Teleports the body (metres, quaternion x y z w). */
     setTransform(position: Vec3, rotation: Quat = [0, 0, 0, 1]): void {
-        native.physicsSetTransform(this.id, position, rotation);
+        native.physicsSetTransform(this.handle, position, rotation);
         if (this.object) {
             this.object.position.set(position[0], position[1], position[2]);
             this.object.quaternion.set(rotation[0], rotation[1], rotation[2], rotation[3]);
@@ -83,22 +91,41 @@ export class RigidBody {
 
     /** Drives a kinematic body to a pose over `dt` seconds (default: one fixed step). */
     moveTo(position: Vec3, rotation: Quat = [0, 0, 0, 1], dt: number = time.fixedDelta): void {
-        native.physicsMoveKinematic(this.id, position, rotation, dt);
+        native.physicsMoveKinematic(this.handle, position, rotation, dt);
     }
 
     /** Sets linear (m/s) and angular (rad/s) velocity. */
     setVelocity(linear: Vec3, angular: Vec3 = [0, 0, 0]): void {
-        native.physicsSetVelocity(this.id, linear, angular);
+        native.physicsSetVelocity(this.handle, linear, angular);
     }
 
     /** Applies an impulse in N*s at the centre of mass, or at a world-space point. */
     applyImpulse(impulse: Vec3, point?: Vec3): void {
-        native.physicsApplyImpulse(this.id, impulse, point ?? []);
+        native.physicsApplyImpulse(this.handle, impulse, point ?? []);
     }
 
     /** Applies a force in N for the next step. */
     applyForce(force: Vec3): void {
-        native.physicsApplyForce(this.id, force);
+        native.physicsApplyForce(this.handle, force);
+    }
+
+    /** Update a static refitMesh (变形网格碰撞、局部更新) without replacing the body or its indices.
+     * Pass all local XYZ in metres, or a nonempty slice and its zero-based first vertex. Inputs are copied now.
+     * Detects unchanged vertices even in full poses. Updates affected tree bounds and wakes nearby bodies.
+     * Nonfinite positions and collapsed triangles (cross product length at most 1e-6 m²) fail before publication.
+     * Returns changed vertex count, triangles and nodes refitted, and retained shape bytes excluding allocator overhead.
+     * Instantaneous surface change, no swept motion or velocity. Large deformations may slow traversal.
+     * Use {@link Physics.addBody} with fresh indices for topology changes. See {@link DeformedGeometry.readPosePositions}.
+     * @example
+     * const body = physics.addBody({ shape: "refitMesh", motion: "static", vertices, indices });
+     * const pose = await geometry.readPosePositions(cache, first, count);
+     * const { refitTriangles } = body.updateMesh(pose.positions, pose.first);
+     */
+    updateMesh(positions: Float32Array | number[], firstVertex?: number) {
+        if (firstVertex !== undefined && (!Number.isSafeInteger(firstVertex) || firstVertex < 0))
+            throw new RangeError("updateMesh expects a nonnegative integer firstVertex");
+        const result = native.physicsUpdateMesh(this.handle, positions, firstVertex ?? -1);
+        return { changedVertices: result.changedVertices!, refitTriangles: result.refitTriangles!, refitNodes: result.refitNodes!, storageBytes: result.storageBytes! };
     }
 
     /** Removes the body from the world. */
@@ -193,8 +220,12 @@ export class Physics {
     private disposed = false;
     private static current: Physics | undefined;
 
+    /** True while this world owns the native simulation. Creating a new Physics disposes the previous one. */
+    get active(): boolean { return Physics.current === this; }
+
     constructor(options: PhysicsOptions = {}) {
         const { autoStep = true, substeps = 1, ...desc } = options;
+        Physics.current?.dispose();
         native.physicsCreate(desc);
         Physics.current = this;
         this.substeps = substeps;
@@ -208,7 +239,9 @@ export class Physics {
 
     /** Creates a body and returns it. Static mesh inputs copy local XYZ (Float32Array, metres) and triangle
      * indices (Uint32Array, zero-based) or ordinary arrays. Later edits do not update the body.
-     * See {@link DeformedGeometry.readPosePositions} for a pose with known matching topology. */
+     * Choose shape "refitMesh" for repeated edits with {@link RigidBody.updateMesh}. It retains float32 positions,
+     * face adjacency and a spatial index, accepts nondegenerate triangles only and preserves original triangle IDs.
+     * Use consistent counterclockwise winding for one-sided contacts. See {@link DeformedGeometry.readPosePositions}. */
     addBody(options: BodyOptions = {}): RigidBody {
         const { object, ...desc } = options;
         if (object && !options.position) desc.position = [object.position.x, object.position.y, object.position.z];
@@ -222,7 +255,7 @@ export class Physics {
     /**
      * Creates many bodies that share one shape and material. `transforms` holds 7 numbers per body (x y z qx qy qz qw).
      * Returns the handles in the same order; use `physics.bulkRead` to read poses back. Bodies created this way have no
-     * `RigidBody` object (use `body(id)` when you need one).
+     * `RigidBody` object (use `body(id)` when you need one). Mutable refitMesh requires separate addBody calls.
      */
     addBodies(options: BodyOptions, transforms: Float32Array): Uint32Array {
         const { object: _object, ...desc } = options;
@@ -243,6 +276,7 @@ export class Physics {
 
     /** Removes a body. */
     removeBody(body: RigidBody): void {
+        if (body.world !== this || !this.active) throw new NovaError("NV-HANDLE-0001", "body does not belong to this active physics world");
         native.physicsRemoveBody(body.id);
         this.bodies.delete(body.id);
     }
@@ -339,7 +373,7 @@ export class Physics {
 
     private toHit(h: RayHit): Hit | null {
         if (!h.hit) return null;
-        return { body: this.bodies.get(h.body ?? 0), distance: h.distance ?? 0, point: (h.point ?? [0, 0, 0]) as Vec3, normal: (h.normal ?? [0, 1, 0]) as Vec3 };
+        return { body: this.bodies.get(h.body ?? 0), ...(h.triangle !== undefined && h.triangle >= 0 ? { triangle:h.triangle } : {}), distance: h.distance ?? 0, point: (h.point ?? [0, 0, 0]) as Vec3, normal: (h.normal ?? [0, 1, 0]) as Vec3 };
     }
 
     /** Closest hit of a ray; `layerMask` has bit n set for layer n (default: all layers). Sensors are ignored. */
@@ -404,7 +438,8 @@ export class Physics {
         return { positions: Float32Array.from(d.positions ?? []), colors: Uint32Array.from(d.colors ?? []) };
     }
 
-    /** 16 hex digits identifying the exact simulation state (positions, rotations, velocities). */
+    /** 16 hex digits for nonstatic body transforms and velocities plus character positions and velocities.
+     * Excludes static geometry, including {@link RigidBody.updateMesh} edits. */
     stateHash(): string {
         return native.physicsStateHash();
     }

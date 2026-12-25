@@ -997,13 +997,42 @@ v8::Local<v8::Value> toJs(Ctx& c, const physics::BodyState& v) {
     return obj;
 }
 
+bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::MeshUpdate& out, const std::string& what) {
+    if (v->IsUndefined()) return true;
+    if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
+    v8::Local<v8::Object> obj = v.As<v8::Object>();
+    static const char* const known[] = {"changedVertices", "refitTriangles", "refitNodes", "storageBytes"};
+    if (!checkKnownFields(c, obj, known, what)) return false;
+    v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "changedVertices")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.changedVertices, what + ".changedVertices")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "refitTriangles")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.refitTriangles, what + ".refitTriangles")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "refitNodes")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.refitNodes, what + ".refitNodes")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "storageBytes")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.storageBytes, what + ".storageBytes")) return false;
+    return true;
+}
+
+v8::Local<v8::Value> toJs(Ctx& c, const physics::MeshUpdate& v) {
+    v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "changedVertices", toJs(c, v.changedVertices));
+    setField(c, obj, "refitTriangles", toJs(c, v.refitTriangles));
+    setField(c, obj, "refitNodes", toJs(c, v.refitNodes));
+    setField(c, obj, "storageBytes", toJs(c, v.storageBytes));
+    return obj;
+}
+
 bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::RayHit& out, const std::string& what) {
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
     v8::Local<v8::Object> obj = v.As<v8::Object>();
-    static const char* const known[] = {"hit", "body", "userData", "distance", "point", "normal"};
+    static const char* const known[] = {"triangle", "hit", "body", "userData", "distance", "point", "normal"};
     if (!checkKnownFields(c, obj, known, what)) return false;
     v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "triangle")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.triangle, what + ".triangle")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "hit")).ToLocal(&f)) return false;
     if (!f->IsUndefined() && !fromJs(c, f, out.hit, what + ".hit")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "body")).ToLocal(&f)) return false;
@@ -1021,6 +1050,7 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::RayHit& out, const std::str
 
 v8::Local<v8::Value> toJs(Ctx& c, const physics::RayHit& v) {
     v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "triangle", toJs(c, v.triangle));
     setField(c, obj, "hit", toJs(c, v.hit));
     setField(c, obj, "body", toJs(c, v.body));
     setField(c, obj, "userData", toJs(c, v.userData));
@@ -3228,6 +3258,26 @@ void fn_physicsCreateBodies(const v8::FunctionCallbackInfo<v8::Value>& args) {
     args.GetReturnValue().Set(toJs(c, r.value()));
 }
 
+void fn_physicsUpdateMesh(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "physicsUpdateMesh(id, positions, first) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    uint32_t a0{};
+    if (!fromJs(c, args[0], a0, "physicsUpdateMesh(id)")) return;
+    std::vector<float> a1{};
+    if (!fromJs(c, args[1], a1, "physicsUpdateMesh(positions)")) return;
+    int32_t a2{};
+    if (!fromJs(c, args[2], a2, "physicsUpdateMesh(first)")) return;
+    auto r = api::physicsUpdateMesh(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 void fn_physicsRemoveBody(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 1) {
@@ -5418,6 +5468,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "physicsAlive"), v8::Function::New(context, fn_physicsAlive).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "physicsCreateBody"), v8::Function::New(context, fn_physicsCreateBody).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "physicsCreateBodies"), v8::Function::New(context, fn_physicsCreateBodies).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "physicsUpdateMesh"), v8::Function::New(context, fn_physicsUpdateMesh).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "physicsRemoveBody"), v8::Function::New(context, fn_physicsRemoveBody).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "physicsBodyValid"), v8::Function::New(context, fn_physicsBodyValid).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "physicsSetTransform"), v8::Function::New(context, fn_physicsSetTransform).ToLocalChecked()).Check();

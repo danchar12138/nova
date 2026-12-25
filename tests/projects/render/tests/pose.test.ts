@@ -1,5 +1,5 @@
 import { Animator, Color, MeshBasicMaterial, Skeleton, Skin, BakedGeometry, DeformedGeometry, EditableMesh, fs, GpuGeometryCache, Mesh, MeshPhysicalMaterial,
-    MeshSurfaceSampler, PerspectiveCamera, Physics, Raycaster, Renderer, Scene, SkinnedMesh, surfaceAttribute, Vector3 } from "nova";
+    MeshSurfaceSampler, PerspectiveCamera, Physics, PlaneGeometry, Raycaster, Renderer, Scene, SkinnedMesh, surfaceAttribute, Vector3 } from "nova";
 import { expect, it } from "nova/test";
 import { linearSceneRgb } from "./linear-scene-rgb";
 
@@ -172,6 +172,121 @@ it("project deformation > successive local XYZ views feed static collision snaps
             body.remove();
         }
     } finally { world.dispose(); cache.dispose(); geo.dispose(); }
+});
+
+it("project deformation > local GPU updates preserve body identity, input order and previous data after rejection", async () => {
+    const {mesh,geo,weights} = fixture(0,0.25), cache = new GpuGeometryCache(), world = new Physics({autoStep:false});
+    try {
+        const vertices = [-4,-4,0,4,-4,0,0,4,0], indices = [0,1,2];
+        const options = {shape:"refitMesh", motion:"static", vertices, indices} as const;
+        const body = world.addBody({...options,position:[1,2,3],shapeOffset:[0,0,0.5],userData:99,layer:4});
+        vertices.fill(0); indices.fill(0);
+        const cast = () => world.raycast([1,2,8],[0,0,-1],10,{layerMask:16})!;
+        expect(cast().distance).toBeCloseTo(4.5,5);
+        for(let frame=1;frame<=6;frame++) {
+            weights[0] = frame;
+            mesh.updateSkin(cache,frame);
+            const pose = await geo.readPosePositions(cache,2,1);
+            const stats = body.updateMesh(pose.positions,pose.first);
+            expect([stats.changedVertices,stats.refitNodes,stats.refitTriangles]).toEqual([1,1,1]);
+            expect(body.updateMesh(pose.positions,2).refitNodes).toBe(0);
+            pose.positions.fill(0);
+            const hit = cast();
+            expect(hit.body===body).toBe(true); expect(hit.triangle).toBe(0);
+            expect(hit.distance).toBeCloseTo(4.5-frame*0.125,5);
+            expect(hit.normal[1]).toBeCloseTo(-frame*0.25/Math.hypot(8,frame*0.25),5);
+            expect(body.state.userData).toBe(99);
+        }
+        expect(world.raycast([1,2,8],[0,0,-1],10,{layerMask:1})).toBeNull();
+        expect(() => body.updateMesh([0,0,1])).toThrow("XYZ triples");
+        expect(() => body.updateMesh([0,0,1],-1)).toThrow("firstVertex");
+        expect(() => body.updateMesh([0,0,1],3)).toThrow("XYZ triples");
+        expect(() => body.updateMesh([0,0,NaN],2)).toThrow("finite");
+        expect(() => body.updateMesh([-4,-4,0],2)).toThrow("triangle 0");
+        expect(cast().distance).toBeCloseTo(3.75,5);
+        expect(() => world.addBody({...options,indices:[0,1,2]})).toThrow("degenerate");
+        expect(() => world.addBodies(options,new Float32Array(7))).toThrow("addBody");
+        expect(() => world.addBody({shape:"box"}).updateMesh([0,0,0],0)).toThrow("refitMesh");
+        body.remove();
+        expect(() => body.updateMesh([0,0,0],0)).toThrow("NV-HANDLE-0001");
+    } finally {world.dispose();cache.dispose();geo.dispose();}
+});
+
+it("project deformation > replacing a world invalidates old bodies before an asynchronous pose arrives", async () => {
+    const {mesh,geo} = fixture(), cache = new GpuGeometryCache(), old = new Physics({autoStep:false});
+    const options = {shape:"refitMesh",motion:"static",vertices:[-1,-1,0,1,-1,0,0,1,0],indices:[0,1,2]} as const;
+    const body = old.addBody({...options,vertices:[...options.vertices],indices:[...options.indices]});
+    mesh.updateSkin(cache,1);
+    const pending = geo.readPosePositions(cache);
+    const next = new Physics({autoStep:false});
+    try {
+        const fresh = next.addBody({...options,vertices:[...options.vertices],indices:[...options.indices]});
+        const pose = await pending;
+        expect(old.active).toBe(false);expect(body.alive).toBe(false);expect(fresh.alive).toBe(true);
+        expect(() => body.updateMesh(pose.positions)).toThrow("NV-HANDLE-0001");
+        expect(() => body.remove()).toThrow("NV-HANDLE-0001");
+        expect(() => next.removeBody(body)).toThrow("NV-HANDLE-0001");
+        expect(next.raycast([2,-2,3],[0,0,-1],6)).toBeNull();
+        expect(next.raycast([0,0,3],[0,0,-1],6)!.body===fresh).toBe(true);
+    } finally { next.dispose();old.dispose();cache.dispose();geo.dispose(); }
+});
+
+it("project deformation > shuffled faces keep source IDs across leaf boundaries, expansion and shrink", () => {
+    const world = new Physics({autoStep:false}), grid = new PlaneGeometry(4,4,32,32);
+    try {
+        const vertices = Float32Array.from(grid.attributes.position!.array), source = grid.index!.array;
+        const indices = Uint32Array.from(source,(_,i) => source[((Math.floor(i/3)*997)%2048)*3+i%3]!);
+        const body = world.addBody({shape:"refitMesh",motion:"static",vertices,indices});
+        const center=16*33+16;
+        for(const height of [2,-0.75,0.375,0]) {
+            vertices[center*3+2]=height;
+            const stats=body.updateMesh(vertices);
+            expect(stats.changedVertices).toBe(1);
+            expect(stats.refitTriangles).toBeGreaterThan(5);
+            expect(stats.refitTriangles).toBeLessThan(64);
+            expect(stats.storageBytes).toBeGreaterThan(vertices.byteLength+indices.byteLength);
+            for(let i=0;i<indices.length;i+=3) {
+                const face=indices.subarray(i,i+3);
+                if (!face.includes(center) && i%141!==0) continue;
+                const [x,y,z]=[0,1,2].map(k => face.reduce((sum,v) => sum+vertices[3*v+k]!,0)/3) as [number,number,number];
+                const hit=world.raycast([x,y,3],[0,0,-1],6)!;
+                expect(hit.triangle).toBe(i/3); expect(hit.distance).toBeCloseTo(3-z,4);
+                if (!face.includes(center) && Math.abs(x)>0.5) {
+                    const sweep=world.sweepSphere([x,y,3],[0,0,-1],6,0.01)!;
+                    expect(sweep.triangle).toBe(i/3);expect(sweep.distance).toBeCloseTo(2.99,4);
+                }
+            }
+            expect(world.overlapSphere([0,0,height+0.004],0.01).includes(body)).toBe(true);
+            expect(world.overlapSphere([0,0,2.004],0.01).includes(body)).toBe(height===2);
+        }
+        const moved=new Float32Array([9,0,0,0.75,9]);
+        body.updateMesh(moved.subarray(1,4),center);
+        expect(world.debugLines().positions.some((value,i) => i%3===2 && value===0.75)).toBe(true);
+    } finally { world.dispose(); }
+});
+
+it("project deformation > rotating a refitted floor wakes supported sleeping boxes and spheres when support drops", () => {
+    const world = new Physics({autoStep:false});
+    try {
+        const grid=new PlaneGeometry(6,6,12,12), vertices=Float32Array.from(grid.attributes.position!.array);
+        const floor=world.addBody({shape:"refitMesh",motion:"static",vertices,indices:Uint32Array.from(grid.index!.array),
+            rotation:[-Math.SQRT1_2,0,0,Math.SQRT1_2],shapeOffset:[0,0,0.25],contactEvents:true});
+        const box=world.addBody({shape:"box",position:[1,1,0],halfExtents:[0.2,0.2,0.2]}),
+            ball=world.addBody({shape:"sphere",position:[-1,1,0],radius:0.2});
+        const events=new Set<number>();
+        world.onContact(e => {if(e.kind==="begin" && e.a===floor && e.b) events.add(e.b.id);});
+        for(let i=0;i<150;++i) world.step(1/60);
+        expect(events.size).toBe(2);
+        for(const b of [box,ball]) {expect(b.state.active).toBe(false);expect(b.state.position![1]).toBeCloseTo(0.45,1);}
+        expect(floor.updateMesh(vertices).changedVertices).toBe(0);
+        expect(ball.state.active).toBe(false);
+        for(let i=2;i<vertices.length;i+=3) vertices[i]=-1;
+        floor.updateMesh(vertices);
+        expect(box.state.active).toBe(true);expect(ball.state.active).toBe(true);
+        for(let i=0;i<150;++i) world.step(1/60);
+        for(const b of [box,ball]) expect(b.state.position![1]).toBeCloseTo(-0.55,1);
+        expect(world.sweepSphere([0,3,0],[0,-1,0],6,0.1)!.distance).toBeCloseTo(3.65,4);
+    } finally {world.dispose();}
 });
 
 it("project deformation > custom GPU cache selects the pose and releases views independently", async () => {

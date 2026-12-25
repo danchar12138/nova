@@ -319,7 +319,7 @@ export interface WorldDesc {
 }
 
 export interface BodyDesc {
-  /** box | sphere | capsule | cylinder | hull | mesh (mesh is static only) */
+  /** box | sphere | capsule | cylinder | hull | mesh | refitMesh (meshes require static) */
   shape?: string;
   /** box, metres */
   halfExtents?: [number, number, number];
@@ -379,7 +379,20 @@ export interface BodyState {
   userData?: number;
 }
 
+export interface MeshUpdate {
+  /** changed XYZ triples */
+  changedVertices?: number;
+  /** triangles in affected leaves, including unchanged neighbours */
+  refitTriangles?: number;
+  /** updated leaf and internal bounding boxes */
+  refitNodes?: number;
+  /** retained CPU shape storage, excluding allocator overhead */
+  storageBytes?: number;
+}
+
 export interface RayHit {
+  /** original zero-based triangle for refitMesh, otherwise -1 */
+  triangle?: number;
   hit?: boolean;
   /** handle of the body that was hit */
   body?: number;
@@ -1084,6 +1097,11 @@ export interface Native {
    */
   physicsCreateBodies(desc: BodyDesc, transforms: ArrayBufferView | ArrayBuffer): number[];
   /**
+   * Update refitMesh local XYZ in metres. first = -1 requires all vertices, otherwise starts at that zero-based vertex.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  physicsUpdateMesh(id: number, positions: number[] | Float32Array, first: number): MeshUpdate;
+  /**
    * Removes a body.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
@@ -1193,7 +1211,8 @@ export interface Native {
    */
   physicsDebugLines(center: [number, number, number], radius: number, shapes: boolean): DebugLines;
   /**
-   * Hash of the exact simulation state, as 16 hex digits. Equal hashes mean identical state.
+   * 16 hex digits for nonstatic body transforms and velocities plus character positions and velocities. Excludes
+   * collision geometry.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   physicsStateHash(): string;

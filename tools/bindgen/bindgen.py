@@ -94,10 +94,14 @@ def parse_structs(path):
                 i += 1
                 if not raw or raw.startswith("//") or raw.startswith("///"):
                     continue
-                comment = ""
-                if "//" in raw:
-                    raw, comment = raw.split("//", 1)
-                    comment = comment.strip()
+                # clang-format may wrap the type or initializer. An annotated field ends at its semicolon.
+                while not raw.partition("//")[0].rstrip().endswith(";"):
+                    if i >= len(lines) or lines[i].strip().startswith("};"):
+                        raise SystemExit(f"bindgen: missing ';' after '{raw}' in struct {name} ({path})")
+                    raw = raw.partition("//")[0].rstrip() + " " + lines[i].strip()
+                    i += 1
+                raw, _, comment = raw.partition("//")
+                comment = comment.strip()
                 raw = raw.strip().rstrip(";").strip()
                 raw = re.sub(r"\s*=\s*.*$", "", raw) if "=" in raw else raw
                 m = re.match(r"(.+?)\s+(\w+)$", raw)

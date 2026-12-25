@@ -27,7 +27,7 @@ struct WorldDesc {
 
 // @struct
 struct BodyDesc {
-    std::string shape = "box";              // box | sphere | capsule | cylinder | hull | mesh (mesh is static only)
+    std::string shape = "box";  // box | sphere | capsule | cylinder | hull | mesh | refitMesh (meshes require static)
     std::array<float, 3> halfExtents = {0.5f, 0.5f, 0.5f};   // box, metres
     float radius = 0.5f;                    // sphere, capsule, cylinder; metres
     float halfHeight = 0.5f;                // capsule and cylinder: half the length of the straight part, metres
@@ -64,7 +64,16 @@ struct BodyState {
 };
 
 // @struct
+struct MeshUpdate {
+    uint32_t changedVertices = 0;  // changed XYZ triples
+    uint32_t refitTriangles = 0;   // triangles in affected leaves, including unchanged neighbours
+    uint32_t refitNodes = 0;       // updated leaf and internal bounding boxes
+    uint64_t storageBytes = 0;     // retained CPU shape storage, excluding allocator overhead
+};
+
+// @struct
 struct RayHit {
+    int32_t triangle = -1;  // original zero-based triangle for refitMesh, otherwise -1
     bool hit = false;
     uint32_t body = 0;                      // handle of the body that was hit
     uint32_t userData = 0;
@@ -152,6 +161,7 @@ public:
     /// Creates one body per 7 floats (x y z qx qy qz qw) of `transforms`; all share the shape and material of `desc`.
     Result<std::vector<uint32_t>> createBodies(const BodyDesc& desc, const float* transforms, size_t count);
     Result<void> removeBody(uint32_t id);
+    Result<MeshUpdate> updateMesh(uint32_t id, const std::vector<float>& positions, int32_t first);
     bool valid(uint32_t id) const;
 
     Result<void> setTransform(uint32_t id, const std::array<float, 3>& position, const std::array<float, 4>& rotation);
@@ -184,7 +194,7 @@ public:
 
     /// Lines for the bodies, shapes and constraints near `center` (within `radius` metres).
     DebugLines debugLines(const std::array<float, 3>& center, float radius, bool wireframeShapes) const;
-    /// FNV-1a hash of the exact state (positions, rotations, velocities) of every body and character, in handle order.
+    /// Hash of nonstatic body transforms and velocities plus character positions and velocities. Excludes shape data.
     std::string stateHash() const;
     WorldStats stats() const;
 

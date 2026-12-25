@@ -876,7 +876,9 @@ export class EditableMesh {
         return g;
     }
 
-    /** Physics.addBody snapshot: shared XYZ vertices (metres), same float32 triangles and order as toGeometry. */
+    /** Physics.addBody snapshot: shared XYZ vertices (metres), same float32 triangles and order as toGeometry.
+     * For fixed topology, use `{ ...mesh.toStaticMesh(), shape: "refitMesh" }` and {@link RigidBody.updateMesh}.
+     * Updates use the shared vertex order here. Render geometry may split vertices at seams. */
     toStaticMesh(): { shape: "mesh"; motion: "static"; vertices: number[]; indices: number[] } {
         const { vertices, indices } = this.triangleData("snapshot");
         return { shape: "mesh", motion: "static", vertices, indices };

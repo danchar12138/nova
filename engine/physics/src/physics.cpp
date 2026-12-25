@@ -1,8 +1,8 @@
 // Jolt-backed rigid-body world (see physics.h).
 
-#include "nova/physics/physics.h"
-
 #include <Jolt/Jolt.h>
+
+#include "nova/physics/physics.h"
 
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/JobSystemThreadPool.h>
@@ -46,6 +46,7 @@
 
 #include "nova/core/clock.h"
 #include "nova/core/log.h"
+#include "refit_mesh.h"
 
 namespace nova::physics {
 namespace {
@@ -192,6 +193,7 @@ void ensureJoltRegistered() {
         Trace = joltTrace;
         Factory::sInstance = new Factory();
         RegisterTypes();
+        registerRefitMesh();
     });
 }
 
@@ -385,10 +387,13 @@ struct World::Impl : public ContactListener {
             ConvexHullShapeSettings s(pts);
             s.mDensity = density;
             sr = s.Create();
-        } else if (d.shape == "mesh") {
-            if (!statik) return makeError(err::PHYSICS_1, "a 'mesh' shape can only be static (use 'hull' for moving bodies)");
+        } else if (d.shape == "mesh" || d.shape == "refitMesh") {
+            if (!statik)
+                return makeError(err::PHYSICS_1, d.shape + " can only be static (use 'hull' for moving bodies)");
             if (d.vertices.size() < 9 || d.vertices.size() % 3 != 0 || d.indices.size() < 3 || d.indices.size() % 3 != 0) {
-                return makeError(err::PHYSICS_1, "a 'mesh' shape needs BodyDesc.vertices (x y z per vertex) and BodyDesc.indices (3 per triangle)");
+                return makeError(
+                    err::PHYSICS_1,
+                    d.shape + " needs BodyDesc.vertices (x y z per vertex) and BodyDesc.indices (3 per triangle)");
             }
             const uint32_t vertexCount = static_cast<uint32_t>(d.vertices.size() / 3);
             for (uint32_t i : d.indices) {
@@ -400,10 +405,14 @@ struct World::Impl : public ContactListener {
             VertexList verts;
             verts.reserve(vertexCount);
             for (size_t i = 0; i + 2 < d.vertices.size(); i += 3) verts.push_back(Float3(d.vertices[i], d.vertices[i + 1], d.vertices[i + 2]));
-            MeshShapeSettings s(verts, tris);
+            if (d.shape == "refitMesh")
+                return createRefitMesh(std::move(verts), std::move(tris), toVec(d.shapeOffset));
+            MeshShapeSettings s(std::move(verts), std::move(tris));
             sr = s.Create();
         } else {
-            return makeError(err::PHYSICS_1, "BodyDesc.shape must be box, sphere, capsule, cylinder, hull or mesh, got '" + d.shape + "'");
+            return makeError(err::PHYSICS_1,
+                             "BodyDesc.shape must be box, sphere, capsule, cylinder, hull, mesh or refitMesh, got '" +
+                                 d.shape + "'");
         }
         if (sr.HasError()) return makeError(err::PHYSICS_1, std::format("shape '{}' could not be built: {}", d.shape, sr.GetError().c_str()));
         ShapeRefC shape = sr.Get();
@@ -468,10 +477,11 @@ struct World::Impl : public ContactListener {
         bodies.remove(handle);
     }
 
-    RayHit makeHit(const BodyID id, float distance, RVec3 point, Vec3 normal, Vec3 dir) const {
+    RayHit makeHit(const BodyID id, SubShapeID face, float distance, RVec3 point, Vec3 normal, Vec3 dir) const {
         RayHit h;
         h.hit = true;
         h.body = handleOf(id);
+        h.triangle = sourceTriangle(*bi().GetShape(id), face);
         if (const BodyRec* r = rec(h.body)) h.userData = r->userData;
         h.distance = distance;
         h.point = {static_cast<float>(point.GetX()), static_cast<float>(point.GetY()), static_cast<float>(point.GetZ())};
@@ -528,6 +538,9 @@ Result<uint32_t> World::createBody(const BodyDesc& desc) {
 }
 
 Result<std::vector<uint32_t>> World::createBodies(const BodyDesc& desc, const float* transforms, size_t count) {
+    if (desc.shape == "refitMesh")
+        return makeError(err::PHYSICS_1,
+                         "refitMesh cannot share mutable vertices across addBodies, use addBody per surface");
     Impl& d = *impl_;
     const bool statik = desc.motion == "static";
     auto shape = d.makeShape(desc, statik);
@@ -584,6 +597,23 @@ Result<void> World::removeBody(uint32_t id) {
 #define NOVA_BODY(id)                                                                                         \
     const BodyRec* r = impl_->rec(id);                                                                       \
     if (!r) return makeError(err::HANDLE_1, std::format("physics body {} was removed or never existed", id))
+
+Result<MeshUpdate> World::updateMesh(uint32_t id, const std::vector<float>& positions, int32_t first) {
+    NOVA_BODY(id);
+    auto& bi = impl_->bi();
+    auto shape = bi.GetShape(r->id);
+    AABox affected;
+    auto result = updateRefitMesh(*shape, positions, first, affected);
+    if (!result || !affected.IsValid())
+        return result;
+    bi.NotifyShapeChanged(r->id, shape->GetCenterOfMass(), false, EActivation::DontActivate);
+    affected = affected.Transformed(bi.GetCenterOfMassTransform(r->id));
+    affected.ExpandBy(Vec3::sReplicate(impl_->system.GetPhysicsSettings().mSpeculativeContactDistance));
+    const ObjectLayer layer = bi.GetObjectLayer(r->id);
+    bi.ActivateBodiesInAABox(affected, DefaultBroadPhaseLayerFilter(impl_->objVsBp, layer),
+                             DefaultObjectLayerFilter(impl_->pairs, layer));
+    return result;
+}
 
 Result<void> World::setTransform(uint32_t id, const std::array<float, 3>& position, const std::array<float, 4>& rotation) {
     NOVA_BODY(id);
@@ -708,7 +738,7 @@ RayHit World::raycast(const std::array<float, 3>& origin, const std::array<float
     Vec3 normal = Vec3::sAxisY();
     BodyLockRead lock(d.system.GetBodyLockInterfaceNoLock(), best.mBodyID);
     if (lock.Succeeded()) normal = lock.GetBody().GetWorldSpaceSurfaceNormal(best.mSubShapeID2, point);
-    return d.makeHit(best.mBodyID, best.mFraction * maxDistance, point, normal, dir);
+    return d.makeHit(best.mBodyID, best.mSubShapeID2, best.mFraction * maxDistance, point, normal, dir);
 }
 
 RayHit World::sweepSphere(const std::array<float, 3>& origin, const std::array<float, 3>& direction, float maxDistance, float radius, uint32_t layerMask, uint32_t ignoreBody) const {
@@ -728,7 +758,8 @@ RayHit World::sweepSphere(const std::array<float, 3>& origin, const std::array<f
     if (!collector.HadHit()) return {};
     const ShapeCastResult& hit = collector.mHit;
     const RVec3 point = start + hit.mContactPointOn2;
-    return d.makeHit(hit.mBodyID2, hit.mFraction * maxDistance, point, -hit.mPenetrationAxis.Normalized(), dir);
+    return d.makeHit(hit.mBodyID2, hit.mSubShapeID2, hit.mFraction * maxDistance, point,
+                     -hit.mPenetrationAxis.Normalized(), dir);
 }
 
 std::vector<uint32_t> World::overlapSphere(const std::array<float, 3>& center, float radius, uint32_t layerMask) const {

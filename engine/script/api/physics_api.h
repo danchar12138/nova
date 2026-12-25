@@ -36,6 +36,10 @@ Result<uint32_t> physicsCreateBody(const physics::BodyDesc& desc);
 Result<std::vector<uint32_t>> physicsCreateBodies(const physics::BodyDesc& desc, std::span<const uint8_t> transforms);
 
 // @fn
+/// Update refitMesh local XYZ in metres. first = -1 requires all vertices, otherwise starts at that zero-based vertex.
+Result<physics::MeshUpdate> physicsUpdateMesh(uint32_t id, const std::vector<float>& positions, int32_t first);
+
+// @fn
 /// Removes a body.
 Result<void> physicsRemoveBody(uint32_t id);
 
@@ -126,7 +130,8 @@ Result<physics::CharacterState> physicsTeleportCharacter(uint32_t id, const std:
 Result<physics::DebugLines> physicsDebugLines(const std::array<float, 3>& center, double radius, bool shapes);
 
 // @fn
-/// Hash of the exact simulation state, as 16 hex digits. Equal hashes mean identical state.
+/// 16 hex digits for nonstatic body transforms and velocities plus character positions and velocities. Excludes
+/// collision geometry.
 Result<std::string> physicsStateHash();
 
 // @fn

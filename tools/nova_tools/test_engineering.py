@@ -73,6 +73,20 @@ class EngineeringTests(unittest.TestCase):
                 with patch.object(accept_engineering.subprocess, 'run', side_effect=invoke):
                     self.assertEqual(accept_engineering.tool_tests()[0], count == 2 and tail == 'OK' and not code)
 
+    def test_formatting_preserves_jolt_initialization_and_wrapped_binding_fields(self):
+        from bindgen.bindgen import parse_structs
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'sample.h'
+            path.write_text('#include <Jolt/Core/Factory.h>\n#include <Jolt/Jolt.h>\n'
+                            '// @struct\nstruct Options {\n    std::string shape =\n        "box"; // shape in metres\n};\n', encoding='utf-8')
+            fields = [('std::string', 'shape', 'shape in metres')]
+            self.assertEqual(parse_structs(path)[0].fields, fields)
+            code, output = clang_checks.run([clang_checks.locate('clang-format'), '-i',
+                                             '--style=file:' + str(REPO / '.clang-format'), str(path)], cwd=REPO)
+            self.assertEqual(code, 0, output)
+            self.assertEqual(path.read_text(encoding='utf-8').splitlines()[0], '#include <Jolt/Jolt.h>')
+            self.assertEqual(parse_structs(path)[0].fields, fields)
+
     def test_real_incremental_clang_and_safe_staging(self):
         with tempfile.TemporaryDirectory(prefix='nova clang ') as directory:
             root = Path(directory).resolve()
