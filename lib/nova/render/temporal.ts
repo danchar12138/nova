@@ -50,7 +50,9 @@ export interface TemporalInputs {
  * For distant shimmer (远景闪烁) compare current to output before final scaling. See {@link AreaDownsample} for minification.
  * Foreground depth guides edge motion. For integrated inputs, four extra bilinear history reads compare the
  * local mean and first moments to the current 3x3 neighbourhood. When both the pixel and its surroundings
- * disagree, the current weight rises to limit trails. Slow detail may shimmer more. For jittered points,
+ * disagree, the current weight rises to limit trails. A first-moment shift with nearly stationary motion
+ * can indicate a missed layer. At depth breaks, partial pixel crossings also reduce history. Slow detail
+ * may shimmer more. For jittered points,
  * when history would be clipped, up to 28 additional depth reads and four
  * color reads look for isolated nearer samples on opposite sides (3–8 render pixels). They only bound history.
  * Sparse lines may still vanish. For same-frame coverage see {@link SpatialResolve}. Transparent layers and newly visible surfaces can retain history.

@@ -50,7 +50,7 @@ float3 sampleHistory(float2 uv)
 // Check both the point residual and the spatial disagreement. A bright sample alone can be noise.
 // At native resolution, four bilinear samples at +/-2/3 reproduce the 3x3 mean and first moments
 // exactly at aligned texel centers. Between centers these are estimates, not additional scene samples.
-float integratedRejection(float2 uv, float3 delta, float3 mean, float3 variance, float3 dx, float3 dy)
+float integratedRejection(float2 uv, float3 delta, float3 mean, float3 variance, float3 dx, float3 dy, float speed)
 {
     float2 d = (2.0 / 3.0) / float2(p.renderSize);
     Texture2D<float4> history = p.history;
@@ -64,7 +64,12 @@ float integratedRejection(float2 uv, float3 delta, float3 mean, float3 variance,
     float3 gy = dy / 9.0 - toYCoCg(bl + br - tl - tr) * 0.25;
     // Bound sensitivity in low-contrast regions by a quarter of the local mean amplitude.
     float power = max(dot(variance, float3(1)), max(dot(mean, mean) / 16.0, 1e-14));
-    float disagreement = sqrt((dot(dm, dm) + dot(gx, gx) + dot(gy, gy)) * dot(delta, delta)) / power;
+    float drift = (dot(gx, gx) + dot(gy, gy)) / power;
+    float disagreement = sqrt((dot(dm, dm) / power + drift) * (dot(delta, delta) / power));
+    // A thin moving layer can be absent from the representative depth. Give a stationary
+    // guide less authority when the local first moments shift despite that guide.
+    float stationary = 1.0 - smoothstep(0.0, 0.125, speed);
+    disagreement *= 1.0 + 2.0 * stationary * smoothstep(0.02, 0.12, drift);
     return smoothstep(0.6, 1.2, disagreement);
 }
 
@@ -114,7 +119,7 @@ void main(uint3 id : SV_DispatchThreadID)
     // Reversed Z. Preserve the center on ties. Thin foreground edges can fall between motion samples.
     int2 motionPixel = base;
     float centerDepth = p.depth.Load(int3(base, 0));
-    float closest = centerDepth;
+    float closest = centerDepth, farthest = centerDepth;
     // Neighbourhood statistics for clipping reprojected history.
     float3 dx = 0, dy = 0;
     float3 m1 = float3(0, 0, 0), m2 = float3(0, 0, 0);
@@ -127,7 +132,12 @@ void main(uint3 id : SV_DispatchThreadID)
             if (depth > closest) { closest = depth; motionPixel = r; }
             float3 c = cur.Load(int3(r, 0)).rgb;
             float3 s = toYCoCg(c);
-            if (p.integrated != 0) { dx += x * s; dy += y * s; }
+            if (p.integrated != 0)
+            {
+                dx += x * s;
+                dy += y * s;
+                farthest = min(farthest, depth);
+            }
             m1 += s;
             m2 += s * s;
         }
@@ -181,14 +191,20 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 inv = select(abs(dir) > extent, extent / max(abs(dir), 1e-20), 1.0);
         float t = saturate(min(inv.x, min(inv.y, inv.z)));
         float3 clipped = mean + dir * t;
-        float speed = length(mv * float2(p.size));
+        float2 motionPx = mv * float2(p.size);
+        float speed = length(motionPx);
         float alpha = saturate(p.blend + speed * 0.05);
         alpha = lerp(alpha, max(alpha, 0.5), 1.0 - t);   // history was far outside: trust the current frame
         if (p.integrated != 0)
         {
             // Compare neighbourhoods around the same render texel even when upscaling.
             float2 center = (float2(base) + 0.5) / float2(p.renderSize) + mv;
-            alpha = lerp(alpha, 1.0, integratedRejection(center, h - centerY, mean, variance, dx, dy));
+            float rejection = integratedRejection(center, h - centerY, mean, variance, dx, dy, speed);
+            // At a depth break, subpixel reprojection mixes surfaces most near half a texel.
+            // Only weaken history for this partial crossing. Larger changes use the residual above.
+            float edge = smoothstep(0.05, 0.25, (closest - farthest) / max(closest, 1e-14));
+            float crossing = smoothstep(0.25, 0.5, max(abs(motionPx.x), abs(motionPx.y))) * (1.0 - smoothstep(0.5, 1.0, speed));
+            alpha = lerp(alpha, 1.0, max(rejection, 0.5 * edge * crossing));
         }
         result = lerp(clipped, centerY, alpha);
     }

@@ -334,3 +334,55 @@ it("exact graphics > fast thin foregrounds with mixed motion retain contrast thr
         }
     } finally { r.dispose(); }
 });
+
+it("exact graphics > half-pixel motion across depth layers stays close to integrated coverage on both axes", async () => {
+    const r = new Renderer({ width: 64, height: 64, present: false, upscaler: "off" });
+    r.mode = "raster"; r.gi.enabled = r.ao.enabled = r.caustics.enabled = false;
+    const scene = new Scene(), camera = new PerspectiveCamera(90, 1, .01, 100);
+    const wall = new Mesh(new PlaneGeometry(160, 160), new MeshBasicMaterial({color: 0xffffff}));
+    wall.position.z = -64;
+    scene.background = new Color(0);
+    scene.add(wall);
+    r.antialiasing = {coverage: SpatialResolve.rotated4(), temporalBlend: .6};
+    try {
+        for (const horizontal of [false, true]) {
+            const geometry = horizontal ? new PlaneGeometry(80, .55) : new PlaneGeometry(.55, 80);
+            const lines = new InstancedMesh(geometry, new MeshBasicMaterial({color: horizontal ? 0 : 0xffffff}), 7);
+            wall.visible = horizontal;
+            scene.add(lines); r.resetTemporal();
+            const previous = new Float64Array(64);
+            let error = 0, residual = 0, energy = 0;
+            for (let frame = 0; frame <= 32; frame++) {
+                const expected = new Float64Array(64);
+                for (let k = 0; k < 7; k++) {
+                    const u = (k-3)*5.8 + (frame-16)*.54;
+                    lines.setMatrixAt(k, new Matrix4().makeTranslation(horizontal ? 0 : u, horizontal ? -u : 0, -32));
+                    for (let x = 0; x < 64; x++) {
+                        const left = x-32-u;
+                        expected[x] += Math.max(0, Math.min(left+1, .275)-Math.max(left, -.275));
+                    }
+                }
+                lines.visible = frame < 32;
+                r.render(scene, camera);
+                const rgb = await linearSceneRgb(r);
+                for (let x = 0; x < 64; x++) {
+                    const red = rgb[3*(horizontal ? x*64+32 : 32*64+x)]!;
+                    const signal = horizontal ? 1-red : red;
+                    if (frame === 32) { expect(Math.abs(signal)).toBeLessThan(.001); continue; }
+                    const delta = signal-expected[x]!;
+                    if (frame >= 8) {
+                        energy += signal;
+                        error += Math.abs(delta);
+                        residual += Math.abs(delta-previous[x]!);
+                    }
+                    previous[x] = delta;
+                }
+            }
+            const count = 24*7;
+            expect(Math.abs(energy/(count*.55)-1)).toBeLessThan(.065);
+            expect(error/count).toBeLessThan(.135);
+            expect(residual/count).toBeLessThan(.22);
+            scene.remove(lines);
+        }
+    } finally { r.dispose(); }
+});
