@@ -24,6 +24,48 @@ describe("project geometry streams", () => {
             expect(cache.getGeometry(a).vertices.id).toBe(after.vertices.id);
         } finally { cache.dispose(); }
     });
+    it("invalidates only dependent buffers across delayed consumers, failures and manual refresh", async () => {
+        const g = new BufferGeometry().setAttribute("position", new BufferAttribute(Float32Array.of(0,0,0, 1,0,0, 0,1,0), 3));
+        const mask = new BufferAttribute(Uint8Array.of(0, 1, 2), 1);
+        const positions = g.getAttribute("position")!;
+        g.setAttribute("mask", mask).setIndex([0,1,2]);
+        const cache = new GpuGeometryCache(), delayed = new GpuGeometryCache();
+        try {
+            const first = cache.getGeometry(g), late = delayed.getGeometry(g);
+            const oldMask = cache.getAttributeBuffer(g, "mask"), raw = cache.getAttributeBuffer(g, "position");
+            mask.array[0] = 123; mask.needsUpdate = true;
+            expect(cache.getGeometry(g) === first).toBe(true);
+            expect(cache.getAttributeBuffer(g, "position") === raw).toBe(true);
+            const nextMask = cache.getAttributeBuffer(g, "mask");
+            expect(oldMask.disposed).toBe(true);
+            expect(new Uint8Array(await nextMask.read())[0]).toBe(123);
+            positions.setXYZ(0, -2, 0, 0); positions.needsUpdate = true;
+            const moved = cache.getGeometry(g);
+            expect(first.vertices.disposed).toBe(true);
+            expect(moved.indices === first.indices && !moved.indices.disposed).toBe(true);
+            expect(cache.getAttributeBuffer(g, "mask") === nextMask).toBe(true);
+            expect(new Float32Array(await cache.getAttributeBuffer(g, "position").read())[0]).toBe(-2);
+            g.index!.array[1] = 9; g.index!.needsUpdate = true;
+            expect(() => cache.getGeometry(g)).toThrow("invalid vertex");
+            expect(moved.vertices.disposed || moved.indices.disposed).toBe(false);
+            g.index!.array.set([0,2,1]); g.index!.needsUpdate = true;
+            const reversed = cache.getGeometry(g);
+            expect(moved.indices.disposed).toBe(true);
+            expect(reversed.vertices === moved.vertices && !reversed.vertices.disposed).toBe(true);
+            const caughtUp = delayed.getGeometry(g);
+            expect(late.vertices.disposed && late.indices.disposed).toBe(true);
+            expect(new Float32Array(await caughtUp.vertices.read())[0]).toBe(-2);
+            expect(new Uint32Array(await caughtUp.indices.read())[1]).toBe(2);
+            positions.array[0] = 3; g.version++; mask.needsUpdate = true;
+            expect(new Float32Array(await cache.getGeometry(g).vertices.read())[0]).toBe(3);
+            expect(reversed.indices.disposed).toBe(true);
+            g.setAttribute("mask", new BufferAttribute(Uint8Array.of(17, 18, 19), 1));
+            expect(new Uint8Array(await cache.getAttributeBuffer(g, "mask").read())[0]).toBe(17);
+            positions.array = new Float32Array(6); positions.needsUpdate = true;
+            expect(() => cache.getGeometry(g)).toThrow("invalid vertex");
+        } finally { cache.dispose(); delayed.dispose(); }
+    });
+
     it("keeps only live attribute owners and preserves packed bytes, views and padding", async () => {
         const cache = new GpuGeometryCache();
         const g = new BufferGeometry().setAttribute("position", new BufferAttribute(new Float32Array(9), 3));

@@ -6,6 +6,14 @@ let nextGeometryId = 1;
 // An attribute may be shared by independently cached geometries. Do not keep owners alive via a shared array.
 const owners = new WeakMap<BufferAttribute, Set<WeakRef<BufferGeometry>>>();
 
+// Subtract only edits whose exact stream is known. Manual version bumps and structural edits
+// must still invalidate every consumer, including caches that skipped intermediate updates.
+const streamEdits = new WeakMap<BufferGeometry, number>();
+
+/** Revision for stream replacement or explicit whole-geometry changes. Combine with each consumed attribute version.
+ * @example const revisions = [geometryLayoutVersion(g), g.getAttribute("position")?.version]; */
+export function geometryLayoutVersion(g: BufferGeometry): number { return g.version - (streamEdits.get(g) ?? 0); }
+
 /** The array types a BufferAttribute can hold. */
 export type TypedArray = Float32Array | Uint32Array | Uint16Array | Uint8Array | Int32Array;
 
@@ -26,7 +34,7 @@ export class BufferAttribute {
         if (!Number.isSafeInteger(itemSize) || itemSize < 1 || array.length % itemSize !== 0) throw new Error(`BufferAttribute: array length ${array.length} is not a multiple of itemSize ${itemSize}`);
     }
     get count(): number { return this.array.length / this.itemSize; }
-    /** Mark once after a batch of in-place edits. Invalidates all attached geometry uploads, position
+    /** Mark once after a batch of in-place edits. Invalidates dependent uploads on all owners, position
      * bounds and stale index groupings. Use setAttribute/setIndex to attach streams to their owners. */
     set needsUpdate(v: boolean) {
         if (!v) return;
@@ -38,6 +46,7 @@ export class BufferAttribute {
             if (!g) { refs.delete(ref); continue; }
             if (g.attributes.position === this) g.boundingBox = g.boundingSphere = null;
             if (g.index === this) g.polygonTriangles = undefined;
+            streamEdits.set(g, (streamEdits.get(g) ?? 0) + 1);
             g.version++;
         }
     }
@@ -69,7 +78,7 @@ export class BufferGeometry {
     attributes: Record<string, BufferAttribute> = {};
     boundingBox: Box3 | null = null;
     boundingSphere: Sphere | null = null;
-    /** Incremented when attributes or the index change; the renderer re-uploads when it differs. */
+    /** Increments on any stream edit. Increment manually to invalidate all uploads, or set {@link BufferAttribute.needsUpdate} on edited streams. */
     version = 0;
 
     private owner?: WeakRef<BufferGeometry>;
