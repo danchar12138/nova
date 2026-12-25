@@ -111,7 +111,7 @@ export type ProjectionShifts = readonly (readonly [number, number])[];
 /** @internal Shared validation for project visibility tables and renderer sampling. */
 export function checkShifts(shifts: ProjectionShifts, coverage: boolean): void {
     if (!Array.isArray(shifts) || !shifts.length || (coverage && shifts.length > 32))
-        throw new NovaError("NV-RENDER-0001", coverage ? "coverage needs 1..32 projection shifts" : "antialiasing needs taa, none or nonempty projection shifts");
+        throw new NovaError("NV-RENDER-0001", coverage ? "coverage needs 1..32 projection shifts" : "antialiasing needs taa, none, {jitter}, {coverage}, {samples, temporalBlend} or nonempty projection shifts");
     for (let i = 0; i < shifts.length; i++) {
         const shift = shifts[i];
         if (!Array.isArray(shift) || shift.length !== 2 || !Number.isFinite(shift[0]) || !Number.isFinite(shift[1]) ||

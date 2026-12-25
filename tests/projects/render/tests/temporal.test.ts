@@ -39,6 +39,36 @@ it("exact graphics > temporal resolve preserves linear HDR and caller ownership"
     }
 });
 
+it("exact graphics > current-only reconstruction preserves texels, phase, HDR and image borders without guides", async () => {
+    const taa = new TemporalResolve(), width = 13, height = 7;
+    const image = (w = width, h = height) => createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Sampled | TextureUsage.Storage });
+    const current = image(), output = image(), large = image(width * 2, height * 2);
+    const stripe = new Uint16Array(width * height * 4);
+    for (let i = 0; i < width * height; ++i) {
+        if (i % width % 2 === 0) stripe[4*i] = 0x4400; // 4.0
+        if (Math.floor(i / width) % 2 === 0) stripe[4*i+1] = 0x3c00;
+    }
+    try {
+        current.write(stripe);
+        expect(() => taa.dispatch({current, output, jitter: [0,0], history: current})).toThrow("NV-RENDER-0001");
+        for (const shift of [0, -.5, .5]) {
+            taa.dispatch({ current, output, jitter: [shift,-shift] });
+            const { pixels } = await output.readFloats("rgb");
+            for (let y = 0; y < height; ++y) for (let x = 0; x < width; ++x) {
+                const k = 3*(y*width+x);
+                const edgeX = shift < 0 ? 0 : width-1, edgeY = shift > 0 ? 0 : height-1;
+                expect(pixels[k]).toBe(shift && x !== edgeX ? 2 : x % 2 ? 0 : 4);
+                expect(pixels[k+1]).toBe(shift && y !== edgeY ? .5 : y % 2 ? 0 : 1);
+            }
+        }
+        for (const jitter of ["integrated", [0,0]] as const) {
+            taa.dispatch({ current, output: large, jitter });
+            const { pixels } = await large.readFloats("rgb");
+            expect([0,1,2,3,4,25].map(x => pixels[3*x])).toEqual([4,3,1,1,3,4]);
+        }
+    } finally { taa.dispose(); current.dispose(); output.dispose(); large.dispose(); }
+});
+
 it("exact graphics > temporal reconstruction matches independent dispatch across motion, cuts and spatial upsampling", async () => {
     const r = new Renderer({ width: 64, height: 40, present: false, upscaler: "taa" });
     const pass = new TemporalResolve();
@@ -53,30 +83,49 @@ it("exact graphics > temporal reconstruction matches independent dispatch across
     class Compare extends PostEffect {
         readonly name = "compare";
         apply(ctx: PostContext, current: GpuTexture): GpuTexture {
-            const integrated = typeof r.antialiasing === "object";
-            const jitter = integrated ? "integrated" : r.antialiasing === "taa" ? TemporalResolve.jitter(frame, 64 / ctx.width) : [0, 0] as const;
-            pass.dispatch({ current, motion: ctx.motion, depth: ctx.depth, jitter, blend: integrated ? 0.6 : undefined, output: targets[frame % 2]!,
+            const aa = r.antialiasing;
+            const point = typeof aa === "object" && "jitter" in aa;
+            const jitter = aa === "taa" || (point && aa.jitter === "halton") ? TemporalResolve.jitter(frame, 64 / ctx.width)
+                : aa === "none" ? [0, 0] as const : point && aa.jitter !== "halton" ? aa.jitter : "integrated";
+            const blend = typeof aa === "object" && "temporalBlend" in aa ? aa.temporalBlend : undefined;
+            pass.dispatch({ current, motion: ctx.motion, depth: ctx.depth, jitter, blend, output: targets[frame % 2]!,
                 history: useHistory ? targets[1 - frame % 2] : undefined });
             return current;
         }
     }
     r.effects.add(new Compare());
     try {
-        const sequence = [false, true, true, false, true, false, false, false, true, true, false, true, false, true, true, false, true, false, true];
+        const sequence = [false, true, true, false, true, false, false, false, true, true, false, true, false, true, true, false, true, false, true, false, false, false, true, false, true];
         const shifts = SpatialResolve.rotated4();
+        const custom = [
+            {coverage: shifts}, shifts, {jitter: [-.375,.25], temporalBlend: .3}, {jitter: [.25,-.125], temporalBlend: .2},
+            {jitter: "halton", temporalBlend: 1}, {jitter: "halton"},
+        ] as const;
+        for (const invalid of [{jitter: [0, .51]}, {jitter: [NaN, 0]}, {jitter: "halton", temporalBlend: NaN},
+            {jitter: "halton", coverage: shifts}] as const) {
+            r.antialiasing = invalid;
+            expect(() => r.render(scene, camera)).toThrow("NV-RENDER-0001");
+        }
         for (; frame < sequence.length; ++frame) {
             if (frame === 3) { camera.position.x = 0.4; r.resetTemporal(); }
             if (frame === 5) r.renderScale = 0.5;
             if (frame === 12) r.renderScale = 1;
             if (frame === 15) r.resetTemporal();
+            if (frame === 19) r.renderScale = 0.75;
             strip.visible = frame !== 9 && frame !== 16 && frame !== 18;
             strip.position.x = frame * 0.04;
             useHistory = sequence[frame]!;
-            r.antialiasing = frame === 6 ? "none" : frame < 10 || frame >= 17 ? "taa" : frame < 14
+            r.antialiasing = frame >= 19 ? custom[frame-19]! : frame === 6 ? "none" : frame < 10 || frame >= 17 ? "taa" : frame < 14
                 ? {coverage: shifts, temporalBlend: 0.6} : {samples: shifts, temporalBlend: 0.6};
             r.render(scene, camera);
-            expect(r.graphicsSnapshot()?.taaHistoryBound).toBe(useHistory);
-            expect(r.graphicsSnapshot()?.spatialTemporalBlend).toBe(frame >= 10 && frame < 17 ? 0.6 : null);
+            const snapshot = r.graphicsSnapshot()!;
+            expect(snapshot.taaHistoryBound).toBe(useHistory);
+            if (frame >= 19) {
+                expect(snapshot.pointTemporalBlend).toBe([null,null,.3,.2,1,.1][frame-19]);
+                if (frame >= 21) expect([snapshot.jitterXPx,snapshot.jitterYPx]).toEqual(frame === 21 ? [-.375,.25] :
+                    frame === 22 ? [.25,-.125] : TemporalResolve.jitter(frame,64/48));
+            }
+            expect(snapshot.spatialTemporalBlend).toBe(frame >= 10 && frame < 17 ? 0.6 : null);
             const [a, b] = await Promise.all([r.sceneColor.read(), targets[frame % 2]!.read()]);
             const bytes = new Uint8Array(a.data), other = new Uint8Array(b.data);
             let energy = 0;

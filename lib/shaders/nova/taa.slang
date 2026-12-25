@@ -70,27 +70,31 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     Texture2D<float4> cur = p.current;
     float2 uv = (float2(id.xy) + 0.5) / float2(p.size);
-    float2 q = uv * float2(p.renderSize);          // output pixel center in render pixels
-    int2 base = clamp(int2(floor(q + p.jitter)), int2(0, 0), int2(p.renderSize) - 1);
-    // An integrated input already contains an area estimate. Do not filter it twice.
-    float3 current = 0;
-    if (p.integrated != 0)
+    float2 q = uv * float2(p.renderSize) + p.jitter;
+    int2 base = clamp(int2(floor(q)), int2(0, 0), int2(p.renderSize) - 1);
+    // Reconstruct point samples with a compact separable kernel. Keep aligned texels exact,
+    // soften the half-pixel crossing and widen to bilinear at 2x to avoid magnifying steps.
+    float2 sampleUV = uv;
+    if (p.integrated == 0)
     {
-        current = all(p.size == p.renderSize) ? cur.Load(int3(base, 0)).rgb : cur.SampleLevel(p.linearClamp, uv, 0).rgb;
-        if (p.reset != 0 || p.blend == 1.0)
-        {
-            p.output[id.xy] = float4(clamp(current, 0.0, 65504.0), 1.0);
-            return;
-        }
+        float2 origin = floor(q - 0.5) + 0.5;
+        float2 f = q - origin;
+        float2 native = saturate(2.0 * float2(p.renderSize) / float2(p.size) - 1.0);
+        sampleUV = (origin + lerp(f, smoothstep(0.25, 0.75, f), native)) / float2(p.renderSize);
+    }
+    float3 current = all(p.size == p.renderSize) && all(p.jitter == 0.0)
+        ? cur.Load(int3(id.xy, 0)).rgb : cur.SampleLevel(p.linearClamp, sampleUV, 0).rgb;
+    if (p.reset != 0 || p.blend == 1.0)
+    {
+        p.output[id.xy] = float4(clamp(current, 0.0, 65504.0), 1.0);
+        return;
     }
     // Reversed Z. Preserve the center on ties. Thin foreground edges can fall between motion samples.
     int2 motionPixel = base;
     float centerDepth = p.depth.Load(int3(base, 0));
     float closest = centerDepth;
-    // Neighbourhood statistics and the jitter-aware weighted current color.
+    // Neighbourhood statistics for clipping reprojected history.
     float3 m1 = float3(0, 0, 0), m2 = float3(0, 0, 0);
-    float3 acc = float3(0, 0, 0);
-    float wsum = 0.0;
     for (int y = -1; y <= 1; y++)
     {
         for (int x = -1; x <= 1; x++)
@@ -102,22 +106,9 @@ void main(uint3 id : SV_DispatchThreadID)
             float3 s = toYCoCg(c);
             m1 += s;
             m2 += s * s;
-            if (p.integrated == 0)
-            {
-                float2 d = (float2(r) + 0.5 - p.jitter) - q;
-                float w = exp(-2.3 * dot(d, d));
-                acc += c * w;
-                wsum += w;
-            }
         }
     }
-    if (p.integrated == 0) current = acc / max(wsum, 1e-4);
     float3 centerY = toYCoCg(current);
-    if (p.reset != 0)
-    {
-        p.output[id.xy] = float4(clamp(current, 0.0, 65504.0), 1.0);
-        return;
-    }
     float3 mean = m1 / 9.0;
     float3 variance = max(m2 / 9.0 - mean * mean, 0.0);
     if (p.integrated == 0)
@@ -147,7 +138,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 h = toYCoCg(sampleHistory(huv));
         // A jittered frame may miss an entire run of subpixel features. Opposing isolated
         // foreground samples can bound history, never supply the current color or motion.
-        if (p.integrated == 0 && p.blend < 1.0 && any(abs(h - mean) > extent))
+        if (p.integrated == 0 && any(abs(h - mean) > extent))
         {
             // Extrapolate the local reversed-depth slope from radius 2 to radius 8.
             float foreground = centerDepth + 4.0 * (closest - centerDepth);

@@ -50,7 +50,7 @@ import { ForwardHaze } from "./haze";
 import { LightGrid, MAX_CULLED_LIGHTS, type LightCullingMode } from "./lights";
 import { installDefaultPostEffects } from "./post/index";
 import { SpatialResolve, CoverageSamples, checkShifts, type ProjectionShifts } from "./spatial";
-import { TemporalResolve } from "./temporal";
+import { checkTemporalBlend, checkTemporalJitter, DEFAULT_TEMPORAL_BLEND, TemporalResolve } from "./temporal";
 import { HistogramExposure } from "./exposure";
 import { VirtualTextureSystem } from "./vtex";
 import { bindParams, type ParamBinding } from "../debug";
@@ -265,6 +265,10 @@ export class Renderer {
     toneMappingExposure = 1;
     /** Anti-aliasing (抗锯齿、远景细线、几何覆盖). "taa" uses history, "none" disables it. In raster supply shifts in render
      * pixels (+right,+down, each axis in [-0.5,0.5]) to average linear RGBA before effects and UI.
+     * For single-point TAA use {jitter: "halton"} or pass your own [x,y] each frame (自定义时域采样).
+     * Optional temporalBlend sets the current weight at rest (default 0.1). Lower weights can reduce static
+     * shimmer but delay changes and dim sparse details. See {@link TemporalResolve}. Custom TAA needs the built-in
+     * resolve, without reference mode, look data, vendor upscaling or frame generation.
      * A nonempty array shades every sample, with virtual texture feedback from the first projection.
      * {coverage: shifts} rasterizes 1..32 projections, shading each distinct opaque (instance, triangle) once
      * per pixel at its covered sample centroid. Screen AO, light culling and feedback use the last projection.
@@ -281,13 +285,16 @@ export class Renderer {
      * depth layers for multiple projections (four shifts total 60 vs 24 bytes/pixel). See graphicsSnapshot() for
      * spatialScratchBytes and spatialIdleBytes (layers retained for one frame after leaving the view).
      * Without forward draws, the atmospheric sky uses per-projection visibility and inverse matrices directly.
+     * Spatial averages enlarge bilinearly with or without temporal accumulation.
      * Both paths share shadows, GI and animation. Last projection supplies depth, picking and motion (opaque
      * centroid if shared). Incompatible with vendor upscaling, frame generation, look data, virtual geometry,
      * accumulated hair/skin or haze before transparency. See {@link CoverageSamples} and {@link SpatialResolve}.
+     * @example renderer.antialiasing = { jitter: [dx, dy], temporalBlend: weight };
      * @example renderer.mode = "raster"; renderer.antialiasing = {coverage: SpatialResolve.rotated4(), perSample: [mesh.material]};
      * @example renderer.mode = "raster"; renderer.antialiasing = {samples: SpatialResolve.rotated4(), temporalBlend: 0.6};
      */
-    antialiasing: "taa" | "none" | ProjectionShifts | { coverage: ProjectionShifts; perSample?: readonly Material[]; temporalBlend?: number }
+    antialiasing: "taa" | "none" | { jitter: "halton" | readonly [number, number]; temporalBlend?: number }
+        | ProjectionShifts | { coverage: ProjectionShifts; perSample?: readonly Material[]; temporalBlend?: number }
         | { samples: ProjectionShifts; temporalBlend: number } = "taa";
     /**
      * Adapts the exposure to the scene brightness (off by default, like Three.js). When on, `toneMappingExposure` becomes an
@@ -534,7 +541,8 @@ export class Renderer {
     private areaReduction?: AreaDownsample;
     private largeHistory?: GpuTexture[];
     private taaHistoryBound: boolean | null = null;
-    private spatialBlend?: number;
+    private temporalWeight?: number;
+    private pointShift?: [number, number];
     private historyInput: "point" | "integrated" | null = null;
     private taaIndex = 0;
     private taaReset = true;
@@ -799,7 +807,7 @@ export class Renderer {
             flag("render.radianceCache", () => this.radianceCache.enabled, (v) => { this.radianceCache.enabled = v; }, "path tracer radiance cache (paths end in a world-space cache instead of being cut off)"),
             flag("render.pt.accumulate", () => this.pt.accumulate, (v) => { this.pt.accumulate = v; }, "path tracer static accumulation"),
             flag("render.frustumCulling", () => this.frustumCulling, (v) => { this.frustumCulling = v; }, "camera frustum culling for visibility and forward draws"),
-            flag("render.taa", () => this.antialiasing === "taa", (v) => { this.antialiasing = v ? "taa" : "none"; }, "standalone TAA, setting replaces spatial sampling. See Renderer.antialiasing to combine them"),
+            flag("render.taa", () => this.antialiasing === "taa" || (typeof this.antialiasing === "object" && "jitter" in this.antialiasing), (v) => { this.antialiasing = v ? "taa" : "none"; }, "standalone TAA, setting replaces spatial sampling. See Renderer.antialiasing to combine them"),
         ];
         for (const effect of this.post.effects) {
             const name = effect.name;
@@ -988,24 +996,28 @@ export class Renderer {
     private beginSamples(): void {
         const aa = this.antialiasing;
         this.sampleRequests.clear();
-        if (aa === "taa" || aa === "none") {
+        const point = !!aa && typeof aa === "object" && "jitter" in aa;
+        const grouped = !!aa && typeof aa === "object" && "coverage" in aa;
+        const full = !!aa && typeof aa === "object" && "samples" in aa;
+        if (point || grouped || full) {
+            for (const key of Object.keys(aa)) {
+                if (key !== "temporalBlend" && (point ? key !== "jitter" : grouped ? key !== "coverage" && key !== "perSample" : key !== "samples"))
+                    throw new NovaError("NV-RENDER-0001", `unknown antialiasing.${key}, use {jitter, temporalBlend?}, {coverage, perSample?, temporalBlend?} or {samples, temporalBlend}`);
+            }
+            if (full || aa.temporalBlend !== undefined) checkTemporalBlend(aa.temporalBlend);
+        }
+        if (aa === "taa" || aa === "none" || point) {
+            if (point && (this.modeName === "reference" || this.lookData || this.upscalerName === "dlss" || this.upscalerName === "fsr" || renderConfig.frameGeneration > 1))
+                throw new NovaError("NV-RENDER-0001", "antialiasing.jitter needs built-in TAA without reference mode, look data, DLSS, FSR or frame generation");
+            const shift = point ? aa.jitter : "halton";
+            if (shift !== "halton") checkTemporalJitter(shift);
             if (this.shifts) this.spatial.dispose();
             if (this.shareShading) this.releaseCoverage();
             this.shareShading = false;
-            this.spatialBlend = undefined;
+            this.temporalWeight = aa === "none" ? undefined : (point ? aa.temporalBlend : undefined) ?? DEFAULT_TEMPORAL_BLEND;
+            this.pointShift = shift === "halton" ? undefined : [shift[0], shift[1]];
             this.shifts = null;
             return;
-        }
-        const grouped = !!aa && typeof aa === "object" && "coverage" in aa;
-        const full = !!aa && typeof aa === "object" && "samples" in aa;
-        if (grouped || full) {
-            const blend = aa.temporalBlend;
-            if ((full || blend !== undefined) && (typeof blend !== "number" || !Number.isFinite(blend) || blend < 0 || blend > 1))
-                throw new NovaError("NV-RENDER-0001", "antialiasing.temporalBlend needs the current frame weight in [0,1]");
-            for (const key of Object.keys(aa)) {
-                if (key !== "temporalBlend" && (grouped ? key !== "coverage" && key !== "perSample" : key !== "samples"))
-                    throw new NovaError("NV-RENDER-0001", `unknown antialiasing.${key}, use {coverage, perSample?, temporalBlend?} or {samples, temporalBlend}`);
-            }
         }
         if (grouped && aa.perSample !== undefined) {
             if (!Array.isArray(aa.perSample)) throw new NovaError("NV-RENDER-0001", "antialiasing.perSample needs an array of materials");
@@ -1021,7 +1033,8 @@ export class Renderer {
         }
         if (!grouped && this.shareShading) this.releaseCoverage();
         if ((shifts.length === 1 || (grouped && !this.shareShading)) && this.spatial.count) this.spatial.dispose();
-        this.spatialBlend = grouped || full ? aa.temporalBlend : undefined;
+        this.pointShift = undefined;
+        this.temporalWeight = grouped || full ? aa.temporalBlend : undefined;
         this.shareShading = grouped;
         this.shifts = shifts.map(([x,y]) => [x,y]);
     }
@@ -1063,7 +1076,8 @@ export class Renderer {
      * same sample count. spatialLayers counts composited layers. spatialScratchBytes counts active image bytes
      * beyond one sample (extra visibility, depth, HDR layers and sum), excluding descriptors and driver padding.
      * Last shift supplies depth and inspection. Motion uses that shift's surface, at its centroid if shared.
-     * spatialTemporalBlend gives the base weight of the integrated current frame, null without this combination.
+     * pointTemporalBlend and spatialTemporalBlend give the current weight at rest for single-point and
+     * integrated TAA respectively, null outside that path. Weight 1 skips history and seeds the next frame.
      * jitterXPx and jitterYPx are projection shifts
      * in render pixels (+right, +down). taaHistoryBound says whether
      * {@link TemporalResolve} received a previous frame, null for other paths. Individual pixels may reject history.
@@ -1250,7 +1264,8 @@ export class Renderer {
             spatialShading: !this.shifts ? null : !this.shareShading ? "sample" : this.sampleMaterialIds.size ? "selective" : "centroid",
             spatialPerSampleRequested: this.shareShading ? Object.freeze(Array.from(this.sampleRequests, m => m.id)) : null,
             spatialPerSampleBound: this.shareShading ? Object.freeze([...this.sampleMaterialIds]) : null,
-            spatialTemporalBlend: this.spatialBlend ?? null,
+            pointTemporalBlend: !vendor && this.temporal && !this.shifts ? this.temporalWeight : null,
+            spatialTemporalBlend: this.shifts ? this.temporalWeight ?? null : null,
             spatialSamples: this.shifts?.length ?? null, spatialShiftsPx: this.shifts && Object.freeze(this.shifts.map(pair => Object.freeze(pair))),
             jitterXPx: this.jitter[0], jitterYPx: this.jitter[1], taaHistoryBound: this.taaHistoryBound,
             debugView: this.debugView, exposureScale: this.exposureScale,
@@ -2176,7 +2191,7 @@ export class Renderer {
         }
         // The GPU projection carries the sub-pixel jitter; culling, shadows and the previous-frame matrix stay unjittered.
         this.prevJitter = this.jitter;
-        this.jitter = this.shifts?.[0] ?? (this.temporal ? TemporalResolve.jitter(this.frameIndex, Math.max(1, this.width / this.renderWidth)) : [0, 0]);
+        this.jitter = this.shifts?.[0] ?? this.pointShift ?? (this.temporal ? TemporalResolve.jitter(this.frameIndex, Math.max(1, this.width / this.renderWidth)) : [0, 0]);
         if (this.shifts) {
             this.sampleProjection.copy(camera.projectionMatrix);
             this.sampleView.copy(camera.matrixWorldInverse);
@@ -2977,14 +2992,14 @@ export class Renderer {
         }
         const out = this.taaTextures[this.taaIndex];
         let resolved = this.hdr;
-        const source = this.spatialBlend === undefined ? "point" : "integrated";
+        const source = this.shifts ? "integrated" : "point";
         if (this.temporal || this.upscaling) {
             const pair = this.reducing ? (this.largeHistory ??= this.historyPair(this.renderWidth,this.renderHeight)) : this.taaTextures;
-            const history = this.temporal && !this.taaReset && this.historyInput === source ? pair[1 - this.taaIndex] : undefined;
+            const history = this.temporal && this.temporalWeight !== 1 && !this.taaReset && this.historyInput === source ? pair[1 - this.taaIndex] : undefined;
             resolved = pair[this.taaIndex];
             (this.temporalResolve ??= new TemporalResolve()).dispatch({
                 current: this.hdr, history, depth: this.depth, motion: this.motion, output: resolved,
-                jitter: source === "integrated" ? source : this.shifts ? [0, 0] : this.jitter, blend: this.spatialBlend,
+                jitter: source === "integrated" ? source : this.jitter, blend: this.temporalWeight,
             });
             this.taaHistoryBound = !!history;
         } else this.disposeLargeHistory();
@@ -2994,7 +3009,7 @@ export class Renderer {
         this.taaIndex = 1 - this.taaIndex;
     }
 
-    private get temporal(): boolean { return !this.lookData && (this.antialiasing === "taa" || this.spatialBlend !== undefined) && this.modeName !== "reference"; }
+    private get temporal(): boolean { return !this.lookData && this.temporalWeight !== undefined && this.modeName !== "reference"; }
     private get needsResolve(): boolean { return this.modeName !== "reference" && (this.temporal || this.upscaling || this.reducing); }
 
     /** Discards the temporal history (TAA); call after a camera cut or teleport. */

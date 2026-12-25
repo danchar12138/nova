@@ -8,19 +8,36 @@ function halton(index: number, base: number): number {
     return r;
 }
 
+/** @internal Default shared by Renderer and direct dispatch. */
+export const DEFAULT_TEMPORAL_BLEND = 0.1;
+
+/** @internal Validate the projection before recording any draws or binding resources. */
+export function checkTemporalJitter(jitter: readonly [number, number]): void {
+    if (!Array.isArray(jitter) || jitter.length !== 2 || !Number.isFinite(jitter[0]) || !Number.isFinite(jitter[1]) ||
+        Math.abs(jitter[0]) > 0.5 || Math.abs(jitter[1]) > 0.5)
+        throw new NovaError("NV-RENDER-0001", "TemporalResolve jitter needs two pixel offsets in [-0.5,0.5]");
+}
+
+/** @internal Same contract for a single point and an integrated frame. */
+export function checkTemporalBlend(blend: number | undefined): void {
+    if (blend === undefined || !Number.isFinite(blend) || blend < 0 || blend > 1)
+        throw new NovaError("NV-RENDER-0001", "TemporalResolve blend needs the current frame weight in [0,1]");
+}
+
 /** Caller-owned 2D inputs for {@link TemporalResolve.dispatch}. Coordinates start at the top left. */
 export interface TemporalInputs {
     /** Sampled opaque linear RGB in rgba16float. Use one exposure for current and history. */
     current: GpuTexture;
-    /** Sampled reversed depth at current size, depth32float or r32float. Higher is nearer, zero is sky. */
-    depth: GpuTexture;
-    /** Sampled rg16float or rg32float at current size. Unjittered previous UV = current UV + motion. */
-    motion: GpuTexture;
+    /** Sampled reversed depth at current size, depth32float or r32float. Higher is nearer, zero is sky. Required with history. */
+    depth?: GpuTexture;
+    /** Sampled rg16float or rg32float at current size. Unjittered previous UV = current UV + motion. Required with history. */
+    motion?: GpuTexture;
     /** Projection shift in current pixels (+right,+down), each in [-0.5,0.5]. A texel samples its center minus this shift.
-     * Use "integrated" for a pixel average (已合成的空间采样). Preserves current texels without another Gaussian blur,
-     * bilinear when enlarging. Depth and motion still describe one surface. */
+     * Point samples use a smooth transition across the central half of each texel interval at native size,
+     * widening to bilinear by 2x enlargement. Use "integrated" for a pixel average (已合成的空间采样),
+     * bilinear at all scales. Depth and motion still describe one surface. */
     jitter: readonly [number, number] | "integrated";
-    /** Previous sampled rgba16float output. Omit on first frame, discontinuity, camera cut or output resize. */
+    /** Previous sampled rgba16float output. Requires depth and motion. Omit on first frame, discontinuity, camera cut or output resize. */
     history?: GpuTexture;
     /** Distinct storage rgba16float, same size as history, at least current size. Writes alpha 1. */
     output: GpuTexture;
@@ -54,13 +71,16 @@ export class TemporalResolve {
         return [halton(index, 2) - 0.5, halton(index, 3) - 0.5];
     }
 
-    /** Resolve into output. Without history this only reconstructs the current samples. See {@link TemporalInputs}. */
-    dispatch({ current, depth, motion, output, history, jitter, blend = 0.1 }: TemporalInputs): void {
+    /** Resolve into output. Omit history, depth and motion together for current-only reconstruction (单帧重建).
+     * See {@link TemporalInputs}. Validates all supplied textures, even on a cut.
+     * @example taa.dispatch({ current, output, jitter: [0, 0] });
+     */
+    dispatch({ current, depth, motion, output, history, jitter, blend = DEFAULT_TEMPORAL_BLEND }: TemporalInputs): void {
         const fail = (reason: string): never => { throw new NovaError("NV-RENDER-0001", `TemporalResolve: ${reason}`); };
         if (this.pipeline.disposed) fail("pass disposed");
-        if (jitter !== "integrated" && (!Array.isArray(jitter) || jitter.length !== 2 || !Number.isFinite(jitter[0]) || !Number.isFinite(jitter[1]) ||
-            Math.abs(jitter[0]) > 0.5 || Math.abs(jitter[1]) > 0.5)) fail("jitter needs integrated or two pixel offsets in [-0.5,0.5]");
-        if (!Number.isFinite(blend) || blend < 0 || blend > 1) fail("blend must be in [0,1]");
+        const offset = jitter === "integrated" ? [0, 0] as const : jitter;
+        checkTemporalJitter(offset);
+        checkTemporalBlend(blend);
         const check = (name: string, t: GpuTexture, size: GpuTexture, format: string, alternate?: string) => {
             const write = name === "output";
             if (!t || t.disposed || t.depth !== 1 || t.arrayLayers !== 1 || !(t.usage & (write ? TextureUsage.Storage : TextureUsage.Sampled)) ||
@@ -71,16 +91,22 @@ export class TemporalResolve {
         };
         check("current", current, current, "rgba16float");
         check("output", output, output, "rgba16float");
-        check("depth", depth, current, "depth32float", "r32float");
-        check("motion", motion, current, "rg16float", "rg32float");
+        if (history !== undefined && (depth === undefined || motion === undefined))
+            fail("history needs depth and motion. Omit history for current-only reconstruction");
+        if (depth !== undefined) check("depth", depth, current, "depth32float", "r32float");
+        if (motion !== undefined) check("motion", motion, current, "rg16float", "rg32float");
         if (history !== undefined) check("history", history, output, "rgba16float");
         const { width, height } = output;
         if (width < current.width || height < current.height) fail("output smaller than current. See AreaDownsample for reduction");
+        // The reset path exits before reading any history or guides. Reuse one descriptor so those
+        // resources do not become GPU dependencies when only reconstructing the current image.
+        const reuse = history !== undefined && blend < 1;
         this.pipeline.dispatchThreads({
-            current, history: history ?? current, depth, motion, output: output.uav, linearClamp: this.sampler,
+            current, history: reuse ? history : current, depth: reuse ? depth : current, motion: reuse ? motion : current,
+            output: output.uav, linearClamp: this.sampler,
             size: [width, height], renderSize: [current.width, current.height],
-            jitter: jitter === "integrated" ? [0, 0] : [jitter[0], jitter[1]], integrated: jitter === "integrated" ? 1 : 0,
-            blend, reset: history ? 0 : 1,
+            jitter: offset, integrated: jitter === "integrated" ? 1 : 0,
+            blend, reset: reuse ? 0 : 1,
         }, [width, height]);
     }
 
