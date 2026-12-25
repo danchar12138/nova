@@ -575,7 +575,7 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
      * Zero-based first vertex, positive count (defaults to the remaining vertices). Returns independent float32 triples
      * with the presented frame and skin update frame. Transfers 12 bytes per requested vertex. The cache retains
      * scratch for the largest request. Keep ticking until the copy completes. Excludes project shader displacement.
-     * Feed positions and first to {@link RigidBody.updateMesh} when collision and skin share the same vertex order.
+     * For matching vertex order feed positions and first to {@link RigidBody.moveMesh} or {@link RigidBody.updateMesh}.
      * Use {@link DeformedGeometry.readPose} for topology or {@link Renderer.readPosePositions} for the draw transform.
      * @example
      * const { positions, frame } = await mesh.deformedGeometry.readPosePositions(cache, first, count);

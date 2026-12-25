@@ -309,6 +309,10 @@ export interface VtPageLoad {
 export interface WorldDesc {
   /** m/s^2 */
   gravity?: [number, number, number];
+  /** positive collision samples per step, including interpolated mesh targets */
+  substeps?: number;
+  /** allowed overlap before position correction (metres), not a hard maximum */
+  penetrationSlop?: number;
   maxBodies?: number;
   maxBodyPairs?: number;
   maxContactConstraints?: number;
@@ -484,6 +488,18 @@ export interface DebugLines {
 }
 
 export interface WorldStats {
+  /** collision samples per step */
+  substeps?: number;
+  /** actual position correction tolerance in metres */
+  penetrationSlop?: number;
+  /** bodies with a queued mesh target */
+  pendingMeshMoves?: number;
+  /** bodies advanced by the last step */
+  lastMeshMoves?: number;
+  /** substeps executed with moving surfaces */
+  lastMeshSamples?: number;
+  /** last step ran out of pair, manifold or contact constraint capacity */
+  contactsDropped?: boolean;
   bodies?: number;
   activeBodies?: number;
   constraints?: number;
@@ -1126,9 +1142,10 @@ export interface Native {
   physicsCreateBodies(desc: BodyDesc, transforms: ArrayBufferView | ArrayBuffer): number[];
   /**
    * Update refitMesh local XYZ in metres. first = -1 requires all vertices, otherwise starts at that zero-based vertex.
+   * move queues a copied target for the next world step. false edits the current shape immediately.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  physicsUpdateMesh(id: number, positions: number[] | Float32Array, first: number): MeshUpdate;
+  physicsUpdateMesh(id: number, positions: number[] | Float32Array, first: number, move: boolean): MeshUpdate;
   /**
    * Removes a body.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
@@ -1172,10 +1189,10 @@ export interface Native {
    */
   physicsSetLayerCollision(a: number, b: number, collide: boolean): void;
   /**
-   * Advances the world by `dt` seconds (use a fixed step, at most 0.1 s) with `substeps` collision sub-steps.
+   * Advances the world by `dt` seconds (use a fixed step, at most 0.1 s) with the world's collision substeps.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  physicsStep(dt: number, substeps: number): void;
+  physicsStep(dt: number): void;
   /**
    * Writes 32-byte records (u32 handle, f32 x y z, f32 qx qy qz qw) for every awake body into `out`; returns the record count
    * (larger than out.byteLength / 32 means the buffer was too small and the rest was dropped).

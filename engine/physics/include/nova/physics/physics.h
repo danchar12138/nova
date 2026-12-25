@@ -18,6 +18,8 @@ namespace nova::physics {
 // @struct
 struct WorldDesc {
     std::array<float, 3> gravity = {0.0f, -9.81f, 0.0f};  // m/s^2
+    uint32_t substeps = 1;          // positive collision samples per step, including interpolated mesh targets
+    float penetrationSlop = 0.02f;  // allowed overlap before position correction (metres), not a hard maximum
     uint32_t maxBodies = 65536;
     uint32_t maxBodyPairs = 65536;
     uint32_t maxContactConstraints = 65536;
@@ -143,6 +145,12 @@ struct DebugLines {
 
 // @struct
 struct WorldStats {
+    uint32_t substeps = 0;          // collision samples per step
+    float penetrationSlop = 0;      // actual position correction tolerance in metres
+    uint32_t pendingMeshMoves = 0;  // bodies with a queued mesh target
+    uint32_t lastMeshMoves = 0;     // bodies advanced by the last step
+    uint32_t lastMeshSamples = 0;   // substeps executed with moving surfaces
+    bool contactsDropped = false;   // last step ran out of pair, manifold or contact constraint capacity
     uint32_t bodies = 0;
     uint32_t activeBodies = 0;
     uint32_t constraints = 0;
@@ -161,7 +169,7 @@ public:
     /// Creates one body per 7 floats (x y z qx qy qz qw) of `transforms`; all share the shape and material of `desc`.
     Result<std::vector<uint32_t>> createBodies(const BodyDesc& desc, const float* transforms, size_t count);
     Result<void> removeBody(uint32_t id);
-    Result<MeshUpdate> updateMesh(uint32_t id, const std::vector<float>& positions, int32_t first);
+    Result<MeshUpdate> updateMesh(uint32_t id, const std::vector<float>& positions, int32_t first, bool move);
     bool valid(uint32_t id) const;
 
     Result<void> setTransform(uint32_t id, const std::array<float, 3>& position, const std::array<float, 4>& rotation);
@@ -173,8 +181,8 @@ public:
     Result<BodyState> bodyState(uint32_t id) const;
     Result<void> setLayerCollision(uint32_t a, uint32_t b, bool collide);
 
-    /// Advances the simulation by `dt` seconds (use a fixed value, at most 1/30 s), with `substeps` collision steps.
-    void step(float dt, uint32_t substeps);
+    /// Advances the simulation by `dt` seconds (use a fixed value, at most 0.1 s), with `substeps` collision steps.
+    Result<void> step(float dt);
     /// Writes the pose of every awake body (and of bodies that fell asleep since the last call) as 32-byte records
     /// (u32 handle, 3 x f32 position, 4 x f32 rotation) into `out`; returns the number of records (may exceed capacity).
     size_t readActive(uint8_t* out, size_t capacityBytes) const;

@@ -31,6 +31,7 @@
 #include <Jolt/Physics/Constraints/PointConstraint.h>
 #include <Jolt/Physics/Constraints/SliderConstraint.h>
 #include <Jolt/Physics/PhysicsSettings.h>
+#include <Jolt/Physics/PhysicsStepListener.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Renderer/DebugRenderer.h>
@@ -262,7 +263,7 @@ public:
 
 // ---------------------------------------------------------------------------------------------------------------------------
 
-struct World::Impl : public ContactListener {
+struct World::Impl : public ContactListener, public PhysicsStepListener {
     WorldDesc desc;
     BpLayers bpLayers;
     ObjVsBp objVsBp;
@@ -279,6 +280,7 @@ struct World::Impl : public ContactListener {
     std::vector<BodyID> prevActive;
     mutable std::vector<uint32_t> stamp;
     mutable uint32_t epoch = 0;
+    bool contactsDropped = false;
     double lastStepMs = 0.0;
 
     std::mutex eventMutex;
@@ -309,9 +311,44 @@ struct World::Impl : public ContactListener {
         wakeNear(id, bi().GetShape(id)->GetLocalBounds().Transformed(bi().GetCenterOfMassTransform(id)));
     }
 
-    // --- ContactListener (runs on worker threads during step) ---
-    void OnContactAdded(const Body& b1, const Body& b2, const ContactManifold& manifold, ContactSettings&) override {
-        report(b1, b2, &manifold, true);
+    std::vector<BodyID> moving;
+    uint sample = 0, lastMeshMoves = 0;
+    float inverseDt = 0;
+
+    // Bounds for the entire path are already published. The step listener runs before collision jobs,
+    // concurrently with broad phase preparation: never change the body's bounds or transform here.
+    void OnStep(const PhysicsStepListenerContext&) override {
+        ++sample;
+        for (BodyID id : moving) {
+            advanceRefitMesh(*bi().GetShape(id), sample, desc.substeps, inverseDt);
+            bi().InvalidateContactCache(id);
+        }
+    }
+
+    // Each manifold shares one velocity. Use its centroid on the mesh side, in shape-local coordinates.
+    Vec3 surface(const Body& b, SubShapeID face, RVec3Arg base, const ContactPoints& contacts) const {
+        if (!b.IsStatic() || contacts.empty())
+            return Vec3::sZero();
+        Vec3 center = Vec3::sZero();
+        for (Vec3 p : contacts) center += p;
+        const auto local = b.GetInverseCenterOfMassTransform() * (base + center / float(contacts.size()));
+        return b.GetRotation() * refitMeshVelocity(*b.GetShape(), face, Vec3(local));
+    }
+
+    Vec3 relativeSurfaceVelocity(const Body& a, const Body& b, const ContactManifold& m) const {
+        if (moving.empty())
+            return Vec3::sZero();
+        return surface(b, m.mSubShapeID2, m.mBaseOffset, m.mRelativeContactPointsOn2) -
+               surface(a, m.mSubShapeID1, m.mBaseOffset, m.mRelativeContactPointsOn1);
+    }
+    void OnContactPersisted(const Body& a, const Body& b, const ContactManifold& m,
+                            ContactSettings& settings) override {
+        settings.mRelativeLinearSurfaceVelocity = relativeSurfaceVelocity(a, b, m);
+    }
+    void OnContactAdded(const Body& b1, const Body& b2, const ContactManifold& manifold,
+                        ContactSettings& settings) override {
+        settings.mRelativeLinearSurfaceVelocity = relativeSurfaceVelocity(b1, b2, manifold);
+        report(b1, b2, &manifold, settings.mRelativeLinearSurfaceVelocity);
     }
     void OnContactRemoved(const SubShapeIDPair& pair) override {
         const uint32_t i1 = pair.GetBody1ID().GetIndex(), i2 = pair.GetBody2ID().GetIndex();
@@ -328,7 +365,7 @@ struct World::Impl : public ContactListener {
         std::lock_guard lock(eventMutex);
         stepEvents.push_back(std::move(e));
     }
-    void report(const Body& b1, const Body& b2, const ContactManifold* manifold, bool) {
+    void report(const Body& b1, const Body& b2, const ContactManifold* manifold, Vec3Arg relativeSurface) {
         const uint32_t i1 = b1.GetID().GetIndex(), i2 = b2.GetID().GetIndex();
         const uint8_t f = flagsOfBodyIndex[i1] | flagsOfBodyIndex[i2];
         if (!f) return;
@@ -347,7 +384,8 @@ struct World::Impl : public ContactListener {
         const RVec3 p = manifold->GetWorldSpaceContactPointOn1(0);
         e.point = {static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ())};
         e.normal = fromVec(n);
-        e.speed = (second.GetPointVelocity(p) - first.GetPointVelocity(p)).Dot(n);
+        e.speed = (second.GetPointVelocity(p) - first.GetPointVelocity(p) + (swap ? -relativeSurface : relativeSurface))
+                      .Dot(n);
         e.speed = std::max(0.0f, -e.speed);
         std::lock_guard lock(eventMutex);
         stepEvents.push_back(std::move(e));
@@ -512,6 +550,12 @@ World::~World() = default;
 
 Result<std::unique_ptr<World>> World::create(const WorldDesc& desc) {
     ensureJoltRegistered();
+    if (!desc.substeps || desc.substeps > INT32_MAX)
+        return makeError(err::PHYSICS_1, "substeps must be a positive integer within int32");
+    if (!(desc.penetrationSlop >= 0.0f) || !std::isfinite(desc.penetrationSlop))
+        return makeError(err::PHYSICS_1, "penetrationSlop must be finite and nonnegative (metres)");
+    if (desc.maxBodyPairs < 4 || desc.maxContactConstraints < 4)
+        return makeError(err::PHYSICS_1, "maxBodyPairs and maxContactConstraints must each be at least 4");
     if (desc.maxBodies == 0 || desc.maxBodies > 0xFFFFFE) return makeError(err::PHYSICS_1, "WorldDesc.maxBodies must be 1..16777214");
     std::unique_ptr<World> w(new World());
     Impl& d = *w->impl_;
@@ -528,6 +572,9 @@ Result<std::unique_ptr<World>> World::create(const WorldDesc& desc) {
     }
     d.jobs = std::make_unique<JobSystemThreadPool>(cMaxPhysicsJobs, cMaxPhysicsBarriers, static_cast<int>(threads));
     d.system.Init(desc.maxBodies, 0, desc.maxBodyPairs, desc.maxContactConstraints, d.bpLayers, d.objVsBp, d.pairs);
+    auto settings = d.system.GetPhysicsSettings();
+    settings.mPenetrationSlop = desc.penetrationSlop;
+    d.system.SetPhysicsSettings(settings);
     d.system.SetGravity(toVec(desc.gravity));
     d.system.SetContactListener(&d);
     d.handleOfBodyIndex.assign(desc.maxBodies + 1, 0);
@@ -604,6 +651,7 @@ Result<void> World::removeBody(uint32_t id) {
     const BodyRec* r = d.rec(id);
     if (!r) return makeError(err::HANDLE_1, std::format("physics body {} was removed or never existed", id));
     d.wakeNear(r->id);
+    std::erase(d.moving, r->id);
     d.bi().RemoveBody(r->id);
     d.bi().DestroyBody(r->id);
     d.unregisterBody(id);
@@ -614,16 +662,19 @@ Result<void> World::removeBody(uint32_t id) {
     const BodyRec* r = impl_->rec(id);                                                                       \
     if (!r) return makeError(err::HANDLE_1, std::format("physics body {} was removed or never existed", id))
 
-Result<MeshUpdate> World::updateMesh(uint32_t id, const std::vector<float>& positions, int32_t first) {
+Result<MeshUpdate> World::updateMesh(uint32_t id, const std::vector<float>& positions, int32_t first, bool move) {
     NOVA_BODY(id);
     auto& bi = impl_->bi();
     auto shape = bi.GetShape(r->id);
     AABox affected;
-    auto result = updateRefitMesh(*shape, positions, first, affected);
+    auto result = updateRefitMesh(*shape, positions, first, move ? impl_->desc.substeps : 0, affected);
+    if (result && move && result.value().changedVertices)
+        impl_->moving.push_back(r->id);
     if (!result || !affected.IsValid())
         return result;
     bi.NotifyShapeChanged(r->id, shape->GetCenterOfMass(), false, EActivation::DontActivate);
-    impl_->wakeNear(r->id, affected.Transformed(bi.GetCenterOfMassTransform(r->id)));
+    if (!(impl_->flagsOfBodyIndex[r->id.GetIndex()] & 2))
+        impl_->wakeNear(r->id, affected.Transformed(bi.GetCenterOfMassTransform(r->id)));
     return result;
 }
 
@@ -699,12 +750,52 @@ Result<void> World::setLayerCollision(uint32_t a, uint32_t b, bool collide) {
     return {};
 }
 
-void World::step(float dt, uint32_t substeps) {
+Result<void> World::step(float dt) {
     Impl& d = *impl_;
+    if (!(dt > 0.0f) || dt > 0.1f || !std::isfinite(float(d.desc.substeps) / dt))
+        return makeError(err::PHYSICS_1,
+                         "physicsStep: expected dt in (0, 0.1] seconds with a representable collision frequency");
     const uint64_t t0 = nowNs();
-    d.system.Update(dt, static_cast<int>(std::max(1u, substeps)), d.temp.get(), d.jobs.get());
-    d.mergeStepEvents();
+    d.sample = 0;
+    d.lastMeshMoves = 0;
+    if (!d.moving.empty()) {
+        d.inverseDt = 1.0f / dt;
+        for (BodyID id : d.moving) d.bi().SetUseManifoldReduction(id, false);
+        d.system.AddStepListener(&d);
+    }
+    const auto errors = d.system.Update(dt, static_cast<int>(d.desc.substeps), d.temp.get(), d.jobs.get());
+    if (!d.moving.empty()) {
+        d.system.RemoveStepListener(&d);
+        for (BodyID id : d.moving) {
+            auto shape = d.bi().GetShape(id);
+            finishRefitMesh(*shape);
+            d.bi().SetUseManifoldReduction(id, true);
+            d.bi().NotifyShapeChanged(id, shape->GetCenterOfMass(), false, EActivation::DontActivate);
+        }
+        if (d.sample)
+            d.lastMeshMoves = uint(d.moving.size());
+        d.moving.clear();
+    }
+    d.contactsDropped = errors != EPhysicsUpdateError::None;
+    if (!d.contactsDropped)
+        d.mergeStepEvents();
     d.lastStepMs = static_cast<double>(nowNs() - t0) / 1.0e6;
+    if (d.contactsDropped) {
+        // Do not deliver partial begin/end events during an unrelated later step.
+        d.stepEvents.clear();
+        std::string reason;
+        if ((errors & EPhysicsUpdateError::BodyPairCacheFull) != EPhysicsUpdateError::None)
+            reason += std::format(" body pairs (maxBodyPairs={})", d.desc.maxBodyPairs);
+        if ((errors & EPhysicsUpdateError::ManifoldCacheFull) != EPhysicsUpdateError::None)
+            reason += std::format(" manifolds (maxContactConstraints={})", d.desc.maxContactConstraints);
+        if ((errors & EPhysicsUpdateError::ContactConstraintsFull) != EPhysicsUpdateError::None)
+            reason += std::format(" constraints (maxContactConstraints={})", d.desc.maxContactConstraints);
+        return makeError(
+            err::PHYSICS_1,
+            "physicsStep advanced with contacts dropped. Increase capacity and restart from the previous state:" +
+                reason);
+    }
+    return {};
 }
 
 size_t World::readActive(uint8_t* out, size_t capacityBytes) const {
@@ -1014,6 +1105,12 @@ std::string World::stateHash() const {
 WorldStats World::stats() const {
     const Impl& d = *impl_;
     WorldStats s;
+    s.substeps = d.desc.substeps;
+    s.penetrationSlop = d.system.GetPhysicsSettings().mPenetrationSlop;
+    s.pendingMeshMoves = uint(d.moving.size());
+    s.lastMeshMoves = d.lastMeshMoves;
+    s.lastMeshSamples = d.sample;
+    s.contactsDropped = d.contactsDropped;
     s.bodies = static_cast<uint32_t>(d.bodies.count());
     s.activeBodies = d.system.GetNumActiveBodies(EBodyType::RigidBody);
     s.constraints = static_cast<uint32_t>(d.constraints.count());

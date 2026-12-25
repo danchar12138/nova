@@ -848,11 +848,15 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::WorldDesc& out, const std::
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
     v8::Local<v8::Object> obj = v.As<v8::Object>();
-    static const char* const known[] = {"gravity", "maxBodies", "maxBodyPairs", "maxContactConstraints", "threads", "tempMemoryMb"};
+    static const char* const known[] = {"gravity", "substeps", "penetrationSlop", "maxBodies", "maxBodyPairs", "maxContactConstraints", "threads", "tempMemoryMb"};
     if (!checkKnownFields(c, obj, known, what)) return false;
     v8::Local<v8::Value> f;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "gravity")).ToLocal(&f)) return false;
     if (!f->IsUndefined() && !fromJs(c, f, out.gravity, what + ".gravity")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "substeps")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.substeps, what + ".substeps")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "penetrationSlop")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.penetrationSlop, what + ".penetrationSlop")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "maxBodies")).ToLocal(&f)) return false;
     if (!f->IsUndefined() && !fromJs(c, f, out.maxBodies, what + ".maxBodies")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "maxBodyPairs")).ToLocal(&f)) return false;
@@ -869,6 +873,8 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::WorldDesc& out, const std::
 v8::Local<v8::Value> toJs(Ctx& c, const physics::WorldDesc& v) {
     v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
     setField(c, obj, "gravity", toJs(c, v.gravity));
+    setField(c, obj, "substeps", toJs(c, v.substeps));
+    setField(c, obj, "penetrationSlop", toJs(c, v.penetrationSlop));
     setField(c, obj, "maxBodies", toJs(c, v.maxBodies));
     setField(c, obj, "maxBodyPairs", toJs(c, v.maxBodyPairs));
     setField(c, obj, "maxContactConstraints", toJs(c, v.maxContactConstraints));
@@ -1259,9 +1265,21 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::WorldStats& out, const std:
     if (v->IsUndefined()) return true;
     if (!v->IsObject() || v->IsArray()) return typeError(c, what + " must be an object, got " + describe(v));
     v8::Local<v8::Object> obj = v.As<v8::Object>();
-    static const char* const known[] = {"bodies", "activeBodies", "constraints", "characters", "lastStepMs"};
+    static const char* const known[] = {"substeps", "penetrationSlop", "pendingMeshMoves", "lastMeshMoves", "lastMeshSamples", "contactsDropped", "bodies", "activeBodies", "constraints", "characters", "lastStepMs"};
     if (!checkKnownFields(c, obj, known, what)) return false;
     v8::Local<v8::Value> f;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "substeps")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.substeps, what + ".substeps")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "penetrationSlop")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.penetrationSlop, what + ".penetrationSlop")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "pendingMeshMoves")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.pendingMeshMoves, what + ".pendingMeshMoves")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "lastMeshMoves")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.lastMeshMoves, what + ".lastMeshMoves")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "lastMeshSamples")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.lastMeshSamples, what + ".lastMeshSamples")) return false;
+    if (!obj->Get(c.context, fromUtf8(c.isolate, "contactsDropped")).ToLocal(&f)) return false;
+    if (!f->IsUndefined() && !fromJs(c, f, out.contactsDropped, what + ".contactsDropped")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "bodies")).ToLocal(&f)) return false;
     if (!f->IsUndefined() && !fromJs(c, f, out.bodies, what + ".bodies")) return false;
     if (!obj->Get(c.context, fromUtf8(c.isolate, "activeBodies")).ToLocal(&f)) return false;
@@ -1277,6 +1295,12 @@ bool fromJs(Ctx& c, v8::Local<v8::Value> v, physics::WorldStats& out, const std:
 
 v8::Local<v8::Value> toJs(Ctx& c, const physics::WorldStats& v) {
     v8::Local<v8::Object> obj = v8::Object::New(c.isolate);
+    setField(c, obj, "substeps", toJs(c, v.substeps));
+    setField(c, obj, "penetrationSlop", toJs(c, v.penetrationSlop));
+    setField(c, obj, "pendingMeshMoves", toJs(c, v.pendingMeshMoves));
+    setField(c, obj, "lastMeshMoves", toJs(c, v.lastMeshMoves));
+    setField(c, obj, "lastMeshSamples", toJs(c, v.lastMeshSamples));
+    setField(c, obj, "contactsDropped", toJs(c, v.contactsDropped));
     setField(c, obj, "bodies", toJs(c, v.bodies));
     setField(c, obj, "activeBodies", toJs(c, v.activeBodies));
     setField(c, obj, "constraints", toJs(c, v.constraints));
@@ -3360,8 +3384,8 @@ void fn_physicsCreateBodies(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 void fn_physicsUpdateMesh(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 3) {
-        typeError(c, "physicsUpdateMesh(id, positions, first) needs 3 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 4) {
+        typeError(c, "physicsUpdateMesh(id, positions, first, move) needs 4 argument(s), got " + std::to_string(args.Length()));
         return;
     }
     uint32_t a0{};
@@ -3370,7 +3394,9 @@ void fn_physicsUpdateMesh(const v8::FunctionCallbackInfo<v8::Value>& args) {
     if (!fromJs(c, args[1], a1, "physicsUpdateMesh(positions)")) return;
     int32_t a2{};
     if (!fromJs(c, args[2], a2, "physicsUpdateMesh(first)")) return;
-    auto r = api::physicsUpdateMesh(a0, a1, a2);
+    bool a3{};
+    if (!fromJs(c, args[3], a3, "physicsUpdateMesh(move)")) return;
+    auto r = api::physicsUpdateMesh(a0, a1, a2, a3);
     if (!r) {
         throwResultError(c, r.error());
         return;
@@ -3536,15 +3562,13 @@ void fn_physicsSetLayerCollision(const v8::FunctionCallbackInfo<v8::Value>& args
 
 void fn_physicsStep(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
-    if (args.Length() < 2) {
-        typeError(c, "physicsStep(dt, substeps) needs 2 argument(s), got " + std::to_string(args.Length()));
+    if (args.Length() < 1) {
+        typeError(c, "physicsStep(dt) needs 1 argument(s), got " + std::to_string(args.Length()));
         return;
     }
     double a0{};
     if (!fromJs(c, args[0], a0, "physicsStep(dt)")) return;
-    uint32_t a1{};
-    if (!fromJs(c, args[1], a1, "physicsStep(substeps)")) return;
-    auto r = api::physicsStep(a0, a1);
+    auto r = api::physicsStep(a0);
     if (!r) {
         throwResultError(c, r.error());
         return;

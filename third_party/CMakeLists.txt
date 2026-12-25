@@ -73,6 +73,30 @@ block(SCOPE_FOR VARIABLES)
   set(JPH_USE_MTL OFF CACHE BOOL "" FORCE)
   set(JPH_USE_CPU_COMPUTE OFF CACHE BOOL "" FORCE)
   add_subdirectory(jolt/Build EXCLUDE_FROM_ALL)
+  # Jolt projects surface velocity onto friction tangents only. Nova submits the mesh at each
+  # substep's END pose, so the previous separation is -penetration - normal_surface * dt.
+  # Keep the pinned checkout intact and fail configuration if the solver changes underneath us.
+  set(contact_file "${CMAKE_CURRENT_SOURCE_DIR}/jolt/Jolt/Physics/Constraints/ContactConstraintManager.cpp")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${contact_file}")
+  file(READ "${contact_file}" contact_src)
+  function(nova_contact_replace before after)
+    string(FIND "${contact_src}" "${before}" anchor)
+    string(FIND "${contact_src}" "${before}" last REVERSE)
+    if(anchor EQUAL -1 OR NOT anchor EQUAL last)
+      message(FATAL_ERROR "Recheck Jolt normal surface velocity integration: ${before}")
+    endif()
+    string(REPLACE "${before}" "${after}" updated "${contact_src}")
+    set(contact_src "${updated}" PARENT_SCOPE)
+  endfunction()
+  nova_contact_replace("float normal_velocity = relative_velocity.Dot(inWorldSpaceNormal);"
+    "const float surface = inSettings.mRelativeLinearSurfaceVelocity.Dot(inWorldSpaceNormal);
+    float normal_velocity = relative_velocity.Dot(inWorldSpaceNormal) + surface;")
+  nova_contact_replace("max(0.0f, -inPenetration / inDeltaTime);" "max(0.0f, -inPenetration / inDeltaTime - surface);")
+  nova_contact_replace("inWorldSpaceNormal, normal_velocity_bias);" "inWorldSpaceNormal, normal_velocity_bias + surface);")
+  file(CONFIGURE OUTPUT NovaContactConstraintManager.cpp CONTENT "${contact_src}" @ONLY)
+  get_target_property(jolt_sources Jolt SOURCES)
+  list(FILTER jolt_sources EXCLUDE REGEX "/ContactConstraintManager[.]cpp$")
+  set_property(TARGET Jolt PROPERTY SOURCES "${jolt_sources};${CMAKE_CURRENT_BINARY_DIR}/NovaContactConstraintManager.cpp")
 endblock()
 
 # --- Recast / Detour / DetourCrowd (static, built from the sources; ADR 0009) ----------------------------------------

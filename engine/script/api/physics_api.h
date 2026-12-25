@@ -37,7 +37,9 @@ Result<std::vector<uint32_t>> physicsCreateBodies(const physics::BodyDesc& desc,
 
 // @fn
 /// Update refitMesh local XYZ in metres. first = -1 requires all vertices, otherwise starts at that zero-based vertex.
-Result<physics::MeshUpdate> physicsUpdateMesh(uint32_t id, const std::vector<float>& positions, int32_t first);
+/// move queues a copied target for the next world step. false edits the current shape immediately.
+Result<physics::MeshUpdate> physicsUpdateMesh(uint32_t id, const std::vector<float>& positions, int32_t first,
+                                              bool move);
 
 // @fn
 /// Removes a body.
@@ -76,8 +78,8 @@ Result<physics::BodyState> physicsBodyState(uint32_t id);
 Result<void> physicsSetLayerCollision(uint32_t a, uint32_t b, bool collide);
 
 // @fn
-/// Advances the world by `dt` seconds (use a fixed step, at most 0.1 s) with `substeps` collision sub-steps.
-Result<void> physicsStep(double dt, uint32_t substeps);
+/// Advances the world by `dt` seconds (use a fixed step, at most 0.1 s) with the world's collision substeps.
+Result<void> physicsStep(double dt);
 
 // @fn
 /// Writes 32-byte records (u32 handle, f32 x y z, f32 qx qy qz qw) for every awake body into `out`; returns the record count

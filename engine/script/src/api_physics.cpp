@@ -43,9 +43,10 @@ Result<std::vector<uint32_t>> physicsCreateBodies(const physics::BodyDesc& desc,
     return g_world->createBodies(desc, copy.data(), transforms.size() / 28);
 }
 
-Result<physics::MeshUpdate> physicsUpdateMesh(uint32_t id, const std::vector<float>& positions, int32_t first) {
+Result<physics::MeshUpdate> physicsUpdateMesh(uint32_t id, const std::vector<float>& positions, int32_t first,
+                                              bool move) {
     NOVA_NEED_WORLD();
-    return g_world->updateMesh(id, positions, first);
+    return g_world->updateMesh(id, positions, first, move);
 }
 
 Result<void> physicsRemoveBody(uint32_t id) {
@@ -93,11 +94,11 @@ Result<void> physicsSetLayerCollision(uint32_t a, uint32_t b, bool collide) {
     return g_world->setLayerCollision(a, b, collide);
 }
 
-Result<void> physicsStep(double dt, uint32_t substeps) {
+Result<void> physicsStep(double dt) {
     NOVA_NEED_WORLD();
-    if (!(dt > 0.0) || dt > 0.1) return makeError(err::PHYSICS_1, "physicsStep: dt must be in (0, 0.1] seconds; use a fixed step of 1/60 s");
-    g_world->step(static_cast<float>(dt), substeps);
-    return {};
+    if (!(static_cast<float>(dt) > 0.0f) || dt > 0.1)
+        return makeError(err::PHYSICS_1, "physicsStep: dt must be in (0, 0.1] seconds; use a fixed step of 1/60 s");
+    return g_world->step(static_cast<float>(dt));
 }
 
 Result<uint32_t> physicsReadActive(std::span<uint8_t> out) {

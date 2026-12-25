@@ -116,7 +116,7 @@ export class RigidBody {
      * Detects unchanged vertices even in full poses. Updates affected tree bounds and wakes nearby bodies.
      * Nonfinite positions and collapsed triangles (cross product length at most 1e-6 m²) fail before publication.
      * Returns changed vertex count, triangles and nodes refitted, and retained shape bytes excluding allocator overhead.
-     * Instantaneous surface change, no swept motion or velocity. Large deformations may slow traversal.
+     * Instantaneous edit without velocity. For moving support use {@link RigidBody.moveMesh}. Large deformations may slow traversal.
      * Use {@link Physics.addBody} with fresh indices for topology changes. See {@link DeformedGeometry.readPosePositions}.
      * @example
      * const body = physics.addBody({ shape: "refitMesh", motion: "static", vertices, indices });
@@ -124,10 +124,31 @@ export class RigidBody {
      * const { refitTriangles } = body.updateMesh(pose.positions, pose.first);
      */
     updateMesh(positions: Float32Array | number[], firstVertex?: number) {
-        if (firstVertex !== undefined && (!Number.isSafeInteger(firstVertex) || firstVertex < 0))
-            throw new RangeError("updateMesh expects a nonnegative integer firstVertex");
-        const result = native.physicsUpdateMesh(this.handle, positions, firstVertex ?? -1);
+        const result = this.editMesh(positions, firstVertex, false);
         return { changedVertices: result.changedVertices!, refitTriangles: result.refitTriangles!, refitNodes: result.refitNodes!, storageBytes: result.storageBytes! };
+    }
+
+    /** Move a static refitMesh over the next physics step (变形表面速度、移动支撑). Copies local XYZ metres
+     * in vertex order, or a contiguous slice starting at firstVertex. Queue one target per body before stepping.
+     * Queries see the old shape until the step. The actual step duration sets velocity. Each collision substep
+     * samples linear vertex motion and rejects collapsed samples before queuing. Rigid contacts use barycentric
+     * velocity at each triangle manifold center, including friction. No swept triangles or character transport.
+     * Increase {@link PhysicsOptions.substeps} for fast motion. Use {@link RigidBody.updateMesh} for instant edits.
+     * Returns changed vertex count and retained shape bytes (including reusable motion storage). See {@link Physics.stats}.
+     * @example
+     * const pose = await geometry.readPosePositions(cache);
+     * body.moveMesh(pose.positions);
+     * physics.step(dt); // autoStep: false
+     */
+    moveMesh(positions: Float32Array | number[], firstVertex?: number) {
+        const result = this.editMesh(positions, firstVertex, true);
+        return { changedVertices: result.changedVertices!, storageBytes: result.storageBytes! };
+    }
+
+    private editMesh(positions: Float32Array | number[], firstVertex: number | undefined, move: boolean) {
+        if (firstVertex !== undefined && (!Number.isSafeInteger(firstVertex) || firstVertex < 0 || firstVertex > 0x7fffffff))
+            throw new RangeError(`${move ? "moveMesh" : "updateMesh"} expects a nonnegative integer firstVertex`);
+        return native.physicsUpdateMesh(this.handle, positions, firstVertex ?? -1, move);
     }
 
     /** Removes the body. Removing a solid wakes collision-enabled neighbours near its bounds. */
@@ -203,13 +224,20 @@ export class Character {
 
 /** Options of the `Physics` constructor. */
 export interface PhysicsOptions extends WorldDesc {
+    /** Body-pair cache budget (minimum 4). Exhaustion is reported by {@link Physics.step}. */
+    maxBodyPairs?: number;
+    /** Contact constraint budget (minimum 4). Moving meshes keep separate triangle contacts. */
+    maxContactConstraints?: number;
+    /** Collision samples per step (positive integer, default 1). Samples mesh motion at each substep end. */
+    substeps?: number;
+    /** Position solver tolerance in metres (default 0.02). Smaller tolerances reduce resting overlap but may disturb stacks.
+     * This is not a hard penetration limit. Check the effective value and step cost with {@link Physics.stats}. */
+    penetrationSlop?: number;
     /**
      * When true (default) the world steps itself in `onFixedUpdate` (at `time.fixedDelta`, usually 1/60 s) and copies the poses
      * into the linked objects once per frame. Set false to call `step()` and `sync()` yourself.
      */
     autoStep?: boolean;
-    /** Collision sub-steps per step (default 1). */
-    substeps?: number;
 }
 
 /** The physics world. One per game; creating a new one replaces the previous one. */
@@ -217,7 +245,6 @@ export class Physics {
     private readonly bodies = new Map<number, RigidBody>();
     private readonly contactListeners = new Set<(contact: Contact) => void>();
     private readonly unsubscribe: Array<() => void> = [];
-    private readonly substeps: number;
     private recordBuffer: Uint8Array;
     private disposed = false;
     private static current: Physics | undefined;
@@ -226,11 +253,10 @@ export class Physics {
     get active(): boolean { return Physics.current === this; }
 
     constructor(options: PhysicsOptions = {}) {
-        const { autoStep = true, substeps = 1, ...desc } = options;
+        const { autoStep = true, ...desc } = options;
         Physics.current?.dispose();
         native.physicsCreate(desc);
         Physics.current = this;
-        this.substeps = substeps;
         this.recordBuffer = new Uint8Array(32 * 1024);
         if (autoStep) {
             this.unsubscribe.push(onFixedUpdate(() => this.step()));
@@ -241,7 +267,7 @@ export class Physics {
 
     /** Creates a body and returns it. Static mesh inputs copy local XYZ (Float32Array, metres) and triangle
      * indices (Uint32Array, zero-based) or ordinary arrays. Later edits do not update the body.
-     * Choose shape "refitMesh" for repeated edits with {@link RigidBody.updateMesh}. It retains float32 positions,
+     * Choose shape "refitMesh" for {@link RigidBody.updateMesh} edits or {@link RigidBody.moveMesh} motion. It retains float32 positions,
      * face adjacency and a spatial index, accepts nondegenerate triangles only and preserves original triangle IDs.
      * Use consistent counterclockwise winding for one-sided contacts. See {@link DeformedGeometry.readPosePositions}. */
     addBody(options: BodyOptions = {}): RigidBody {
@@ -316,9 +342,11 @@ export class Physics {
         native.physicsSetLayerCollision(a, b, collide);
     }
 
-    /** Advances the world by `dt` seconds (default: one fixed step) and collects the contact events. */
+    /** Advances by `dt` seconds (default one fixed step, maximum 0.1 s), consumes mesh targets and collects contacts.
+     * If contact capacity runs out, throws after advancing and drops that step's partial events. Check
+     * {@link Physics.stats} and restart from the previous state with a larger capacity. */
     step(dt: number = time.fixedDelta): void {
-        native.physicsStep(dt, this.substeps);
+        native.physicsStep(dt);
         if (this.contactListeners.size > 0) {
             for (const e of native.physicsDrainEvents()) this.dispatch(e);
         } else {
@@ -441,12 +469,12 @@ export class Physics {
     }
 
     /** 16 hex digits for nonstatic body transforms and velocities plus character positions and velocities.
-     * Excludes static geometry, including {@link RigidBody.updateMesh} edits. */
+     * Excludes static geometry, including {@link RigidBody.updateMesh} edits and {@link RigidBody.moveMesh} targets. */
     stateHash(): string {
         return native.physicsStateHash();
     }
 
-    /** Body, constraint and character counts and the wall time of the last step in milliseconds. */
+    /** Actual collision substeps, penetration tolerance (metres), pending and executed mesh motion, body counts and last step time (ms). */
     stats(): WorldStats {
         return native.physicsStats();
     }

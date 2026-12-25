@@ -366,6 +366,130 @@ it("project deformation > rotating a refitted floor wakes supported sleeping box
     } finally {world.dispose();}
 });
 
+it("project deformation > moving mesh carries opposite local supports without driving the entire body", () => {
+    for (const substeps of [1, 4]) {
+        const world = new Physics({autoStep:false, substeps, threads:2});
+        try {
+            const plane = new PlaneGeometry(6,6,12,12), vertices = Float32Array.from(plane.attributes.position!.array);
+            const floor = world.addBody({shape:"refitMesh",motion:"static",vertices,indices:Uint32Array.from(plane.index!.array),
+                rotation:[-Math.SQRT1_2,0,0,Math.SQRT1_2],shapeOffset:[0,0,0.25]});
+            const balls = [-1,1].map(side => world.addBody({shape:"sphere",position:[side*1.23,0.45,-0.31],radius:0.2}));
+            for (let i=0;i<150;i++) world.step(1/60);
+            expect(balls.map(ball => ball.state.active)).toEqual([false,false]);
+            let worst = 0;
+            for (let i=1;i<=120;++i) {
+                const h = 0.15 * (1-Math.cos(2*Math.PI*i/60));
+                for (let j=0;j<vertices.length;j+=3) vertices[j+2] = h * Math.max(-1,Math.min(1,vertices[j]!*2));
+                floor.moveMesh(vertices);
+                world.step(1/60);
+                for (const [index,ball] of balls.entries())
+                    worst = Math.max(worst,Math.abs(ball.state.position![1]! - 0.45 - (index ? h : -h)));
+            }
+            expect(worst).toBeLessThan(0.0001);
+            expect(world.stats().lastMeshSamples).toBe(substeps);
+            expect(world.stats().lastMeshMoves).toBe(1);
+            world.step(1/60);
+            expect(world.stats().lastMeshSamples).toBe(0);
+        } finally { world.dispose(); }
+    }
+});
+
+it("project deformation > mesh motion samples a copied range, rejects intermediate collapse and clears removed targets", () => {
+    const world = new Physics({autoStep:false,substeps:2,penetrationSlop:0.002});
+    try {
+        const floor = world.addBody({shape:"refitMesh",motion:"static",vertices:[-1,-1,0,1,-1,0,0,1,0],indices:[0,1,2]});
+        const hit = () => world.raycast([0,0,3],[0,0,-1],6)!.distance;
+        expect(world.stats().penetrationSlop).toBeCloseTo(0.002,6);
+        expect(() => floor.moveMesh([0,-3,0],2)).toThrow("sample 1");
+        expect(() => floor.moveMesh([0,NaN,0],2)).toThrow("moveMesh");
+        expect(world.stats().pendingMeshMoves).toBe(0);
+        const target = Float32Array.of(0,1,2);
+        expect(floor.moveMesh(target,2).changedVertices).toBe(1);
+        target.fill(0);
+        expect(world.stats().pendingMeshMoves).toBe(1);
+        expect(() => floor.updateMesh([0,1,0],2)).toThrow("pending");
+        expect(() => floor.moveMesh([0,1,0],2)).toThrow("pending");
+        expect(hit()).toBeCloseTo(3,5);
+        world.step(1/60);
+        expect(hit()).toBeCloseTo(2,5);
+        expect(world.stats().pendingMeshMoves).toBe(0);
+        expect(floor.moveMesh([0,1,2],2).changedVertices).toBe(0);
+        floor.moveMesh([0,1,0],2);
+        floor.remove();
+        const next = world.addBody({shape:"box",motion:"static"});
+        world.step(1/60);
+        expect(world.stats().lastMeshMoves).toBe(0);
+        expect(() => next.moveMesh([0,0,1],0)).toThrow("refitMesh");
+    } finally { world.dispose(); }
+});
+
+it("project deformation > contact speed uses actual step duration and local triangle weights", () => {
+    for (const hz of [60,120]) {
+        const world = new Physics({autoStep:false,gravity:[0,0,0]});
+        try {
+            const ball = world.addBody({shape:"sphere",position:[0,0,0.2],radius:0.2,friction:0});
+            const floor = world.addBody({shape:"refitMesh",motion:"static",contactEvents:true,
+                vertices:[-2,-1,0,2,-1,0,0,3,0],indices:[0,1,2]});
+            let speed = 0;
+            world.onContact(c => { if (c.kind === "begin" && c.a === ball && c.b === floor) speed = c.speed; });
+            floor.moveMesh([0,3,0.024],2);
+            world.step(1/hz);
+            // Project the sphere center onto z = slope * (1+y) before computing the moving vertex weight.
+            const slope = 0.024/4, length = Math.hypot(1,slope);
+            const y = slope * (0.2-slope) / (length*length);
+            const expected = slope * (1+y) * hz / length;
+            expect(speed).toBeCloseTo(expected,5);
+            // The tilted normal leaves a small initial gap at that material point. Only resolve the overlap.
+            const penetration = 0.2 - (0.2-slope)/length;
+            expect(ball.state.linearVelocity![2]!).toBeCloseTo(penetration*hz/length,5);
+        } finally {world.dispose();}
+    }
+});
+
+it("project deformation > lateral mesh motion drives friction without pulling a detached body", () => {
+    const world = new Physics({autoStep:false,substeps:2});
+    try {
+        const plane = new PlaneGeometry(4,4), vertices = Float32Array.from(plane.attributes.position!.array);
+        const floor = world.addBody({shape:"refitMesh",motion:"static",vertices,indices:Uint32Array.from(plane.index!.array),
+            rotation:[-Math.SQRT1_2,0,0,Math.SQRT1_2],friction:1});
+        const ball = world.addBody({shape:"sphere",position:[0,0.2,0],radius:0.2,friction:1});
+        for (let i=1;i<=30;i++) {
+            for (let j=0;j<vertices.length;j+=3) vertices[j] = plane.attributes.position!.array[j]! + 0.003*i;
+            floor.moveMesh(vertices);
+            world.step(1/60);
+        }
+        expect(ball.state.position![0]!).toBeGreaterThan(0.02);
+        for (let j=2;j<vertices.length;j+=3) vertices[j]=-0.3;
+        floor.moveMesh(vertices);
+        world.step(1/60);
+        expect(ball.state.position![1]!).toBeGreaterThan(0.19);
+    } finally {world.dispose();}
+});
+
+it("project deformation > exhausted contact budgets fail after advancing and never leak partial events", () => {
+    expect(() => new Physics({substeps:0})).toThrow("substeps");
+    expect(() => new Physics({penetrationSlop:-0.001})).toThrow("penetrationSlop");
+    const world = new Physics({autoStep:false,maxContactConstraints:4,threads:1});
+    try {
+        const plane = new PlaneGeometry(32,4), vertices = Float32Array.from(plane.attributes.position!.array);
+        const floor = world.addBody({shape:"refitMesh",motion:"static",vertices,indices:Uint32Array.from(plane.index!.array),
+            rotation:[-Math.SQRT1_2,0,0,Math.SQRT1_2],contactEvents:true});
+        const balls = Array.from({length:24},(_,i) => world.addBody({shape:"sphere",position:[i-12,0.2,0],radius:0.2}));
+        let begins = 0;
+        world.onContact(e => { if (e.kind === "begin") ++begins; });
+        for (let j=2;j<vertices.length;j+=3) vertices[j]=0.01;
+        floor.moveMesh(vertices);
+        expect(() => world.step(1/60)).toThrow("maxContactConstraints=4");
+        expect(world.stats().contactsDropped).toBe(true);
+        expect(world.stats().pendingMeshMoves).toBe(0);
+        expect(world.stats().lastMeshMoves).toBe(1);
+        for (const ball of balls) ball.remove();
+        world.step(1/60);
+        expect(world.stats().contactsDropped).toBe(false);
+        expect(begins).toBe(0);
+    } finally {world.dispose();}
+});
+
 it("project deformation > custom GPU cache selects the pose and releases views independently", async () => {
     const {mesh,geo,weights} = fixture(0,0.25), a = new GpuGeometryCache(), b = new GpuGeometryCache();
     try {

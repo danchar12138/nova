@@ -1,5 +1,5 @@
 // Fixed topology keeps full precision vertices and stable triangle identities. Jolt builds the initial tree
-// and handles the narrow phase. Updates run synchronously on the game thread between simulation steps.
+// and handles the narrow phase. Motion targets are validated before stepping and sampled before each narrow phase.
 #include "refit_mesh.h"
 
 #include <Jolt/AABBTree/AABBTreeBuilder.h>
@@ -97,7 +97,7 @@ public:
     }
     bool MustBeStatic() const override { return true; }
     Vec3 GetCenterOfMass() const override { return origin; }
-    AABox GetLocalBounds() const override { return nodes.front().box; }
+    AABox GetLocalBounds() const override { return path.empty() ? nodes.front().box : motionBounds; }
     uint GetSubShapeIDBitsRecursive() const override { return bits; }
     float GetInnerRadius() const override { return 0; }
     float GetVolume() const override { return 0; }
@@ -107,7 +107,7 @@ public:
     Stats GetStats() const override {
         return {sizeof(*this) + vertices.capacity() * sizeof(Float3) + faces.capacity() * sizeof(Face) +
                     nodes.capacity() * sizeof(Node) + (offsets.capacity() + links.capacity()) * sizeof(uint) +
-                    dirty.capacity(),
+                    dirty.capacity() + path.capacity() * sizeof(Travel),
                 uint(faces.size())};
     }
     void GetSupportingFace(const SubShapeID& id, Vec3Arg, Vec3Arg scale, Mat44Arg transform,
@@ -131,29 +131,22 @@ public:
     }
 #endif
 
-    Result<MeshUpdate> update(const std::vector<float>& positions, int32_t first, AABox& affected) {
+    Result<MeshUpdate> update(const std::vector<float>& positions, int32_t first, uint steps, AABox& affected) {
+        if (!path.empty())
+            return makeError(err::PHYSICS_1, "moveMesh already pending on this body, step before another mesh edit");
         const size_t count = positions.size() / 3;
         if (first < -1 || !count || positions.size() % 3 || (first == -1 && count != vertices.size()) ||
             size_t(std::max(0, first)) + count > vertices.size())
-            return makeError(err::PHYSICS_1, std::format("updateMesh: expected {} XYZ triples or a nonempty range "
+            return makeError(err::PHYSICS_1, std::format("{}: expected {} XYZ triples or a nonempty range "
                                                          "within {} vertices, got {} floats at vertex {}",
-                                                         vertices.size(), vertices.size(), positions.size(), first));
+                                                         steps ? "moveMesh" : "updateMesh", vertices.size(),
+                                                         vertices.size(), positions.size(), first));
         if (!std::all_of(positions.begin(), positions.end(), [](float x) { return std::isfinite(x); }))
-            return makeError(err::PHYSICS_1, "updateMesh: expected finite local XYZ positions in metres");
+            return makeError(err::PHYSICS_1, std::format("{}: expected finite local XYZ positions in metres",
+                                                         steps ? "moveMesh" : "updateMesh"));
         const uint start = uint(std::max(0, first));
         MeshUpdate report;
         report.storageBytes = GetStats().mSizeBytes;
-        for (uint i = 0; i < count; ++i) {
-            const auto* p = positions.data() + 3 * i;
-            if (point(start + i) == Vec3(p[0], p[1], p[2]))
-                continue;
-            ++report.changedVertices;
-            for (uint k = offsets[start + i]; k < offsets[start + i + 1]; ++k)
-                for (uint n = links[k]; n != none && !dirty[n]; n = nodes[n].parent) dirty[n] = 1;
-        }
-        if (!report.changedVertices)
-            return report;
-        // Validate all affected leaves against the proposed positions before publishing any new data.
         auto proposed = [&](uint v) {
             const uint i = v - start;
             if (i >= count)
@@ -161,6 +154,38 @@ public:
             const auto* p = positions.data() + 3 * i;
             return Vec3(p[0], p[1], p[2]);
         };
+        // Fully moving poses need every leaf. Avoid tracing each triangle corner to the same ancestors.
+        for (uint i = 0; i < count; ++i) {
+            const uint v = start + i;
+            const Vec3 target = proposed(v);
+            if (point(v) == target)
+                continue;
+            ++report.changedVertices;
+            if (steps && offsets[v] != offsets[v + 1])
+                affected.Encapsulate(target);
+        }
+        if (!report.changedVertices)
+            return report;
+        if (report.changedVertices == vertices.size()) {
+            std::fill(dirty.begin(), dirty.end(), 1);
+        } else {
+            for (uint i = 0; i < count; ++i) {
+                const uint v = start + i;
+                if (point(v) == proposed(v))
+                    continue;
+                for (uint k = offsets[v]; k < offsets[v + 1]; ++k)
+                    for (uint n = links[k]; n != none && !dirty[n]; n = nodes[n].parent) dirty[n] = 1;
+            }
+        }
+        // Validate affected leaves against every sampled pose before publishing anything.
+        if (steps) {
+            path.resize(count);
+            firstMoving = start;
+            for (uint i = 0; i < count; ++i) {
+                path[i].from = vertices[start + i];
+                proposed(start + i).StoreFloat3(&path[i].to);
+            }
+        }
         for (uint i = 0; i < nodes.size();) {
             if (!dirty[i]) {
                 i = nodes[i].skip;
@@ -170,23 +195,87 @@ public:
             for (uint j = n.first; j < n.first + n.count; ++j) {
                 const auto& f = faces[j];
                 const Vec3 a = proposed(f.index[0]), b = proposed(f.index[1]), c = proposed(f.index[2]);
-                if (!validNormal((b - a).Cross(c - a))) {
-                    std::fill(dirty.begin(), dirty.end(), 0);
-                    return makeError(
-                        err::PHYSICS_1,
-                        std::format(
-                            "updateMesh: triangle {} would be degenerate or overflow float32, previous mesh kept",
-                            f.source));
+                if (!validNormal((b - a).Cross(c - a)))
+                    return reject(f, steps, std::max(1u, steps));
+                if (steps > 1) {
+                    const Vec3 p = point(f.index[0]), q = point(f.index[1]), r = point(f.index[2]);
+                    const Vec3 da = a - p, db = b - q, dc = c - r;
+                    for (uint step = 1; step < steps; ++step) {
+                        const float t = float(step) / float(steps);
+                        const Vec3 x = p + da * t;
+                        if (!validNormal((q + db * t - x).Cross(r + dc * t - x)))
+                            return reject(f, steps, step);
+                    }
                 }
             }
+            if (steps && n.count)
+                affected.Encapsulate(n.box);
             ++i;
         }
+        if (steps) {
+            motionBounds = nodes.front().box;
+            if (affected.IsValid())
+                motionBounds.Encapsulate(affected);
+            report.storageBytes = GetStats().mSizeBytes;
+            return report;
+        }
         for (uint i = 0; i < count; ++i) proposed(start + i).StoreFloat3(&vertices[start + i]);
+        refresh(affected, report, true);
+        return report;
+    }
+
+    void advance(uint sample, uint steps, float inverseDt) {
+        rate = inverseDt;
+        const float t = float(sample) / float(steps);
+        for (uint i = 0; i < path.size(); ++i) {
+            const uint v = firstMoving + i;
+            if (sample == steps)
+                vertices[v] = path[i].to;
+            else {
+                const Vec3 a(path[i].from);
+                (a + (Vec3(path[i].to) - a) * t).StoreFloat3(&vertices[v]);
+            }
+        }
+        AABox affected;
+        MeshUpdate report;
+        refresh(affected, report, sample == steps);
+    }
+
+    void finish() { path.clear(); }
+
+    Vec3 velocity(SubShapeID id, Vec3Arg p) const {
+        const uint j = faceIndex(id);
+        if (path.empty() || j >= faces.size())
+            return Vec3::sZero();
+        const auto& v = faces[j].index;
+        const Vec3 a = point(v[0]), ab = point(v[1]) - a, ac = point(v[2]) - a;
+        const Vec3 cross = ab.Cross(ac);
+        const float inv = 1.0f / cross.LengthSq();
+        const float b = std::clamp((p - a).Cross(ac).Dot(cross) * inv, 0.0f, 1.0f);
+        const float c = std::clamp(ab.Cross(p - a).Dot(cross) * inv, 0.0f, 1.0f - b);
+        auto delta = [&](uint vertex) {
+            uint i = vertex - firstMoving;
+            return i < path.size() ? Vec3(path[i].to) - Vec3(path[i].from) : Vec3::sZero();
+        };
+        return (delta(v[0]) * (1.0f - b - c) + delta(v[1]) * b + delta(v[2]) * c) * rate;
+    }
+
+    Result<MeshUpdate> reject(const Face& face, uint steps, uint sample) {
+        std::fill(dirty.begin(), dirty.end(), 0);
+        path.clear();
+        return makeError(
+            err::PHYSICS_1,
+            std::format("{}: triangle {} would be degenerate or overflow float32 at sample {}, previous mesh kept",
+                        steps ? "moveMesh" : "updateMesh", face.source, sample));
+    }
+
+    void refresh(AABox& affected, MeshUpdate& report, bool last) {
         // Every dirty node has a dirty path to the root. Visit only those paths, children first.
         auto refit = [&](auto&& self, uint i) -> void {
             if (!dirty[i])
                 return;
-            dirty[i] = 0;
+            if (last)
+                dirty[i] = 0;
             ++report.refitNodes;
             Node& n = nodes[i];
             if (!n.count) {
@@ -211,7 +300,6 @@ public:
             affected.Encapsulate(n.box);
         };
         refit(refit, 0);
-        return report;
     }
 
     template <class Test, class Visit>
@@ -373,6 +461,13 @@ public:
     }
 
 private:
+    struct Travel {
+        Float3 from, to;
+    };
+    std::vector<Travel> path;
+    uint firstMoving = 0;
+    float rate = 0;
+    AABox motionBounds;
     Vec3 origin;
     uint bits;
     VertexList vertices;
@@ -475,13 +570,23 @@ Result<ShapeRefC> createRefitMesh(VertexList vertices, IndexedTriangleList trian
 }
 
 Result<MeshUpdate> updateRefitMesh(const Shape& shape, const std::vector<float>& positions, int32_t first,
-                                   AABox& affected) {
+                                   uint32_t steps, AABox& affected) {
     if (shape.GetSubType() != subtype)
-        return makeError(err::PHYSICS_1, "updateMesh needs a static refitMesh created by Physics.addBody");
+        return makeError(err::PHYSICS_1, std::format("{} needs a static refitMesh created by Physics.addBody",
+                                                     steps ? "moveMesh" : "updateMesh"));
     // The world never shares this mutable shape between bodies. Jolt exposes a const shape handle for queries.
-    return const_cast<RefitMesh&>(static_cast<const RefitMesh&>(shape)).update(positions, first, affected);
+    return const_cast<RefitMesh&>(static_cast<const RefitMesh&>(shape)).update(positions, first, steps, affected);
 }
 
+void advanceRefitMesh(const Shape& shape, uint32_t sample, uint32_t steps, float inverseDt) {
+    const_cast<RefitMesh&>(static_cast<const RefitMesh&>(shape)).advance(sample, steps, inverseDt);
+}
+void finishRefitMesh(const Shape& shape) {
+    const_cast<RefitMesh&>(static_cast<const RefitMesh&>(shape)).finish();
+}
+Vec3 refitMeshVelocity(const Shape& shape, SubShapeID id, Vec3Arg point) {
+    return shape.GetSubType() == subtype ? static_cast<const RefitMesh&>(shape).velocity(id, point) : Vec3::sZero();
+}
 int32_t sourceTriangle(const Shape& shape, SubShapeID id) {
     return shape.GetSubType() == subtype ? static_cast<const RefitMesh&>(shape).source(id) : -1;
 }
