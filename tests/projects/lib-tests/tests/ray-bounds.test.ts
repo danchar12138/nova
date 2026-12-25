@@ -48,3 +48,105 @@ it("ray bounds > refreshed after sparse position and index edits, replacement an
     expect(ray.triangleTests).toBe(edited.tests*2);
     ray.intersectObjects([]); expect(ray.triangleTests).toBe(0);
 });
+
+function shuffledPlane() {
+    const g = new PlaneGeometry(2,2,65,63), index = g.index!, original = index.array.slice();
+    for (let i = 0; i < index.count / 3; i++) {
+        const j = 3 * ((i * 4093) % (index.count / 3));
+        index.array.set(original.subarray(j,j+3),3*i);
+    }
+    index.needsUpdate = true;
+    return g;
+}
+
+it("ray bounds > shuffled indexed and flat faces preserve equal-depth order across instances, roots and existing hits", () => {
+    const plane = shuffledPlane(), original = plane.index!.array.slice();
+    for (const g of [plane, plane.toNonIndexed()]) {
+        g.setAttribute("faceId",new BufferAttribute(new Uint32Array(g.vertexCount).fill(811),1));
+        g.setAttribute("materialId",new BufferAttribute(new Uint32Array(g.vertexCount).fill(14),1));
+        const mesh = new InstancedMesh(g,new MeshBasicMaterial({side:DoubleSide}),2);
+        mesh.setInstanceKeys([31,7]);
+        const other = new Mesh(g,mesh.material);
+        const ray = new Raycaster(new Vector3(0,0,3));
+        const run = () => ray.intersectObjects([mesh,other,mesh],true,ray.intersectObject(other))
+            .map(h=>[h.distance,h.object===mesh,h.instanceKey,h.faceIndex,h.face.a,h.face.b,h.face.c,h.barycentric,h.uv,h.faceId,h.materialId,h.geometryVersion]);
+        expect(Raycaster.prepareBounds(g)).toBeGreaterThan(0);
+        const hits = run();
+        expect(hits.length).toBe(12);
+        expect(ray.triangleTests).toBeLessThan(g.indexCount / 3);
+        expect(ray.boundsTests).toBeGreaterThan(0);
+        expect(ray.indexBuilds).toBe(0);
+        expect(ray.refitTriangles).toBe(0);
+        ray.useTriangleBounds = false;
+        expect(run()).toEqual(hits);
+        expect(ray.boundsTests).toBe(0);
+        expect(ray.triangleTests).toBe(5*g.indexCount/3);
+        Raycaster.releaseBounds(g);
+        ray.useTriangleBounds = true;
+        ray.intersectObject(mesh);
+        expect(ray.indexBuilds).toBe(1);
+        expect(ray.refitTriangles).toBe(g.indexCount/3);
+        expect(Array.from(plane.index!.array)).toEqual(Array.from(original));
+    }
+    expect(Raycaster.prepareBounds(new PlaneGeometry())).toBe(0);
+});
+
+it("ray bounds > shared cache refits edited leaves, skips unrelated streams and survives missed edits and pose swaps", () => {
+    const plane = shuffledPlane();
+    for (const g of [plane,plane.toNonIndexed()]) {
+        const mesh = new Mesh(g,new MeshBasicMaterial({side:DoubleSide})), p = g.attributes.position;
+        const ray = new Raycaster(new Vector3(0.013,-0.17,3)), total = g.indexCount/3;
+        const check = () => {
+            const hits = ray.intersectObject(mesh);
+            const reference = new Raycaster(ray.ray.origin.clone());
+            reference.useTriangleBounds = false;
+            const extract = (r: typeof hits) => r.map(h=>[h.faceIndex,h.distance,h.barycentric,h.uv]);
+            expect(extract(hits)).toEqual(extract(reference.intersectObject(mesh)));
+        };
+        Raycaster.prepareBounds(g);
+        g.attributes.uv.markUpdated(0);
+        g.setAttribute("normal",g.attributes.normal.clone());
+        check(); expect(ray.refitTriangles).toBe(0);
+        const v = g.index ? g.index.getX(0) : 0;
+        p.setXYZ(v,0.8,-0.7,1); p.markUpdated(v); p.markUpdated(v);
+        check(); expect(ray.refitTriangles).toBeGreaterThan(0); expect(ray.refitTriangles).toBeLessThan(total/2);
+        const another = new Raycaster(ray.ray.origin.clone());
+        another.intersectObject(mesh); expect(another.refitTriangles).toBe(0);
+        for (let i=0;i<33;i++) p.markUpdated(i);
+        check(); expect(ray.refitTriangles).toBe(total); expect(ray.indexBuilds).toBe(0);
+        for (let i=0;i<p.count;i++) p.setXYZ(i,-p.getX(i),p.getY(i),p.getZ(i));
+        g.setAttribute("position",p);
+        check(); expect(ray.refitTriangles).toBe(total); expect(ray.indexBuilds).toBe(0);
+        g.setAttribute("position",p.clone());
+        check(); expect(ray.refitTriangles).toBe(total); expect(ray.indexBuilds).toBe(0);
+        if (g.index) {
+            const idx = g.index;
+            idx.array.copyWithin(0,3,6); idx.markUpdated(0,3);
+            check(); expect(ray.indexBuilds).toBe(1);
+            g.setIndex(idx.clone()); check(); expect(ray.indexBuilds).toBe(1);
+        }
+        g.version++; g.attributes.uv.markUpdated(4);
+        check(); expect(ray.indexBuilds).toBe(1);
+        Raycaster.prepareBounds(g,true); check(); expect(ray.refitTriangles).toBe(0);
+        ray.intersectObjects([]);
+        expect([ray.triangleTests,ray.boundsTests,ray.refitTriangles,ray.indexBuilds]).toEqual([0,0,0,0]);
+    }
+});
+
+it("ray bounds > folded and collapsed poses retain all hit layers through refit and regrouping", () => {
+    const g = shuffledPlane(), mesh = new Mesh(g,new MeshBasicMaterial({side:DoubleSide}));
+    const p = g.attributes.position, source = p.clone();
+    Raycaster.prepareBounds(g);
+    for (const amplitude of [1,0,0.8]) {
+        for (let i=0;i<p.count;i++) {
+            const a = source.getX(i)*13;
+            p.setXYZ(i,amplitude*Math.sin(a),source.getY(i),0.3*Math.cos(a));
+        }
+        p.needsUpdate = true;
+        const before = compare(mesh,0.17,-0.18,0.02);
+        if (amplitude) expect(before.hits.length).toBeGreaterThan(4);
+        else expect(before.hits.length).toBe(0);
+        Raycaster.prepareBounds(g,true);
+        expect(compare(mesh,0.17,-0.18,0.02).hits).toEqual(before.hits);
+    }
+});

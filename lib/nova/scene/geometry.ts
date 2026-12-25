@@ -17,6 +17,23 @@ const streamEdits = new WeakMap<BufferGeometry, number>();
  * @example const revisions = [geometryLayoutVersion(g), g.getAttribute("position")?.version]; */
 export function geometryLayoutVersion(g: BufferGeometry): number { return g.version - (streamEdits.get(g) ?? 0); }
 
+// Replacing a vertex stream (including a new pose) preserves face connectivity at equal counts.
+const channelReplacements = new WeakMap<BufferGeometry, { total: number; position: number }>();
+function channelChanged(g: BufferGeometry, name: string): void {
+    let revisions = channelReplacements.get(g);
+    if (!revisions) channelReplacements.set(g, revisions = { total: 0, position: 0 });
+    revisions.total++;
+    if (name === "position") {
+        revisions.position++;
+        g.boundingBox = g.boundingSphere = null;
+    }
+    g.version++;
+}
+/** @internal Includes reinstalling the same position attribute with new contents. */
+export function positionStream(g: BufferGeometry): number { return channelReplacements.get(g)?.position ?? 0; }
+/** @internal Combine with index.version and vertex count. Manual invalidation still forces a rebuild. */
+export function topologyVersion(g: BufferGeometry): number { return geometryLayoutVersion(g) - (channelReplacements.get(g)?.total ?? 0); }
+
 /** The array types a BufferAttribute can hold. */
 export type TypedArray = Float32Array | Uint32Array | Uint16Array | Uint8Array | Int32Array;
 
@@ -267,8 +284,7 @@ export class BufferGeometry {
         const previous = this.attributes[name];
         this.attributes[name] = attribute;
         this.track(previous, attribute);
-        if (name === "position") this.boundingBox = this.boundingSphere = null;
-        this.version++;
+        channelChanged(this, name);
         return this;
     }
     getAttribute(name: string): BufferAttribute | undefined { return this.attributes[name]; }
@@ -277,8 +293,7 @@ export class BufferGeometry {
         const previous = this.attributes[name];
         delete this.attributes[name];
         this.track(previous);
-        if (name === "position") this.boundingBox = this.boundingSphere = null;
-        this.version++;
+        channelChanged(this, name);
         return this;
     }
     setIndex(index: BufferAttribute | ArrayLike<number> | null): this {
