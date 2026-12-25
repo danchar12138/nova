@@ -196,6 +196,22 @@ print(json.dumps(list(root['commands'])))
                 self.assertIn(str(error.exception), check_nova_json(project)[0]['message'])
                 self.assertIn('nova api nova.json.package', str(error.exception))
 
+    def test_shadow_diagnosis_reaches_actual_snapshot_and_light_fields(self):
+        search, method, fields, maps, light, softness, hidden = cmd_api.lookup([
+            'search 阴影闪烁', 'Renderer.graphicsSnapshot', 'GraphicsSnapshot', 'GraphicsSnapshot.shadowMaps',
+            'DirectionalLight.shadow', 'DirectionalLight.shadow.softness', 'Renderer.collectGraphics'])['results']
+        self.assertTrue({'Renderer.graphicsSnapshot', 'DirectionalLight.shadow'} <= {m['name'] for m in search['matches']})
+        self.assertIn('GraphicsSnapshot', method['matches'][0]['related'])
+        self.assertIn('GraphicsSnapshot.shadowMaps', method['matches'][0]['related'])
+        self.assertEqual(fields['matches'][0]['next']['members'], ['api', '--members', 'GraphicsSnapshot'])
+        measured = maps['matches'][0]
+        self.assertIn('texelMeters: number', measured['signature'])
+        self.assertIn('import type { GraphicsSnapshot }', measured['import'])
+        self.assertIn('DirectionalLight.shadow', measured['related'])
+        self.assertEqual(light['matches'][0]['next']['members'], ['api', '--members', 'DirectionalLight.shadow'])
+        self.assertIn('DirectionalShadowMaps', softness['matches'][0]['related'])
+        self.assertEqual(hidden['matches'], [])
+
     def test_search_routes_reach_the_declared_configuration_tool_and_api(self):
         start = self.invoke('api')['next']['config']
         self.assertEqual(self.invoke('run', '-h', '--json')['config_args'], start)

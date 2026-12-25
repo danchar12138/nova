@@ -181,6 +181,9 @@ export interface RendererInfo {
     materials: number;
 }
 
+/** Fields submitted by {@link Renderer.graphicsSnapshot}, derived from the same per-render measurements. */
+export interface GraphicsSnapshot extends ReturnType<Renderer["collectGraphics"]> {}
+
 /** A structured buffer of `stride`-byte elements that grows (with headroom) to hold `bytes`. */
 function growBuffer(current: GpuBuffer | null, bytes: number, name: string, stride: number): GpuBuffer {
     if (current && current.size >= bytes) return current;
@@ -1066,45 +1069,15 @@ export class Renderer {
     inspectMaterials(scene: Scene): SceneMaterialSupport { return inspectSceneMaterials(scene, this.modeName); }
 
 
-    private lastGraphics: Record<string, unknown> | null = null;
+    private lastGraphics: GraphicsSnapshot | null = null;
     private lastDrawables: Mesh[] = [];
 
-    /** Last submitted graph, not GPU completion. Sizes in pixels; frame budget in ms. Null before first render or after a failed render.
-     * geometryUploadBytes counts CPU payload queued by the geometry cache during this render, excluding
-     * instances, materials, GPU deformation and acceleration structures. See {@link BufferAttribute.markUpdated}.
-     * packedInstances counts current instance records packed on CPU, excluding history-only resets.
-     * See {@link Renderer.accelStats} for separate ray builds and refits.
-     * positionHistoryVertices counts GPU position records written for CPU mesh motion, including initialization.
-     * aoRequested is the switch. ao identifies the submitted separate visibility path ("screen", "ray" or null).
-     * aoRadiusMeters is its float32 input. A submitted pass need not affect every pixel or the final image.
-     * downsample is "area" for linear HDR reduction, null otherwise. See {@link Renderer.renderScale}.
-     * spatialShiftsPx lists submitted projection shifts in order, null outside spatial sampling.
-     * spatialShading is "sample" for full passes, "centroid" for coverage, "selective" with overrides or null otherwise.
-     * spatialPerSampleRequested lists selected material IDs. spatialPerSampleBound lists matching visibility-pass
-     * materials before GPU culling. Neither measures actual pixel counts. Both are null outside coverage mode.
-     * spatialSkySamples counts sky projections integrated from visibility without color layers, null otherwise.
-     * spatialVisibilityInstanceBits gives the low bit count for packed r32uint extra visibility images,
-     * 0 for rg32uint, null without extra visibility. See {@link CoverageSamples.packedBits}.
-     * spatialIdleBytes counts extra color and depth bytes held for one frame after forward draws disappear at the
-     * same sample count. spatialLayers counts composited layers. spatialScratchBytes counts active image bytes
-     * beyond one sample (extra visibility, depth, HDR layers and sum), excluding descriptors and driver padding.
-     * Last shift supplies depth and inspection. Motion uses that shift's surface, at its centroid if shared.
-     * pointTemporalBlend and spatialTemporalBlend give the current weight at rest for single-point and
-     * integrated TAA respectively, null outside that path. Weight 1 skips history and seeds the next frame.
-     * jitterXPx and jitterYPx are projection shifts
-     * in render pixels (+right, +down). taaHistoryBound says whether
-     * {@link TemporalResolve} received a previous frame, null for other paths. Individual pixels may reject history.
-     * resolveDefines lists the actual resolve pipeline switches, null in reference mode. resolveCreateMs is
-     * CPU time creating that pipeline in this render, including cache access, null on renderer reuse or no resolve.
-     * resolvePrepared reports an extra pipeline created for the package only (defines, CPU createMs), otherwise null.
-     * It matches this draw without hair, eye, skin accumulation or screen scattering. Its cost is separate from
-     * resolveCreateMs. Record new features and other combinations explicitly. See {@link renderConfig}.
-     * rayTracedTransmission reports the hybrid/pt camera transmission path, null in reference mode.
-     * tracedMaterials lists enabled camera-path accumulation for hair and skin/eyes. These switches do not count
-     * visible pixels, path tracing mode samples or secondary ray hits. See {@link HairTracing}.
-     * @example console.log(renderer.graphicsSnapshot());
+    /** Last submitted graph, not GPU completion. Null before first render or after a failed render.
+     * See {@link GraphicsSnapshot} for actual paths, sizes in pixels, timings in ms and logical storage.
+     * 阴影闪烁或缺失时，先核对 {@link GraphicsSnapshot.shadowMaps} 与 {@link GraphicsSnapshot.rayTracedShadows}。
+     * @example console.log(renderer.graphicsSnapshot()?.shadowMaps);
      */
-    graphicsSnapshot(): Record<string, unknown> | null { return this.lastGraphics && { ...this.lastGraphics }; }
+    graphicsSnapshot(): GraphicsSnapshot | null { return this.lastGraphics && { ...this.lastGraphics }; }
 
     /** Unit directions of increasing base-map U and V in output pixels (+x right, +y down) at the
      * centroid of a rigid source triangle (zero-based). Uses the last unjittered camera and current
@@ -1282,46 +1255,96 @@ export class Renderer {
             { kind:"mesh", objectId:range.meshId, geometryId:range.geometryId, ...hit };
     }
 
-    private publishGraphics(geometryUploadBytes: number, positionHistoryVertices: number): void {
+    private collectGraphics(geometryUploadBytes: number, positionHistoryVertices: number) {
         const reference = this.modeName === "reference";
         const vendor = this.upscalerName === "dlss" || this.upscalerName === "fsr";
         const ao = reference ? null : this.rtaoActive ? "ray" : this.aoActive ? "screen" : null;
-        this.pixelsReady = !reference;
-        this.lastGraphics = { ...this.info, packedInstances: this.packedInstances, geometryUploadBytes, positionHistoryVertices, trackVertexMotion: this.trackVertexMotion,
-            aoRequested: this.ao.enabled, ao, aoRadiusMeters: ao ? Math.fround(this.ao.radius) : null,
+        return {
+            ...this.info,
+            /** Current CPU instance records, excluding history-only resets. See {@link Renderer.accelStats} for ray builds. */
+            packedInstances: this.packedInstances,
+            /** Geometry cache CPU payload queued this render, excluding instances, materials, GPU deformation and acceleration structures. See {@link BufferAttribute.markUpdated}. */
+            geometryUploadBytes,
+            /** GPU positions written for CPU mesh motion, including initialization. */
+            positionHistoryVertices,
+            trackVertexMotion: this.trackVertexMotion,
+            /** Requested switch. Compare with {@link GraphicsSnapshot.ao}. */
+            aoRequested: this.ao.enabled,
+            /** Separate visibility path submitted. A submission need not affect every pixel or the final image. */
+            ao,
+            /** Actual float32 input to the separate visibility pass. */
+            aoRadiusMeters: ao ? Math.fround(this.ao.radius) : null,
             toneMapping: this.toneOp[0], requestedMode: renderConfig.mode, mode: this.modeName, packageModes: renderConfig.packageModes,
             upscaler: reference || this.lookData ? "off" : vendor ? this.upscalerName : this.temporal ? "taa" : this.upscaling ? "spatial" : "off",
+            /** Linear HDR area reduction or null. See {@link Renderer.renderScale}. */
             downsample: this.reducing ? "area" : null,
             denoiser: this.hybridLike ? (this.rayReconstruction ? "rr" : "nrd") : null,
+            /** Sky projections integrated from visibility without color layers, null otherwise. */
             spatialSkySamples: this.integrateSky ? this.shifts!.length : null,
+            /** Number of composited layers. */
             spatialLayers: this.layers ? this.layers.color.length + 1 : 0,
+            /** Extra color and depth held for one render after forward draws disappear at the same sample count. */
             spatialIdleBytes: this.renderWidth * this.renderHeight * 12 * (this.idleLayers?.color.length ?? 0),
+            /** Low bits in packed r32uint extra visibility, 0 for rg32uint, null without extra visibility. See {@link CoverageSamples.packedBits}. */
             spatialVisibilityInstanceBits: this.extraVisibility.length ? this.visibilityBits ?? 0 : null,
+            /** Extra active images beyond one sample (visibility, depth, HDR layers and sum), excluding descriptors and driver padding. */
             spatialScratchBytes: this.renderWidth * this.renderHeight * ((this.visibilityBits ? 4 : 8) * this.extraVisibility.length +
                 12 * (this.layers?.color.length ?? 0) + (this.spatial.count ? 16 : 0)),
+            /** Full passes (sample), shared coverage (centroid), coverage with overrides (selective) or null. */
             spatialShading: !this.shifts ? null : !this.shareShading ? "sample" : this.sampleMaterialIds.size ? "selective" : "centroid",
+            /** Selected material IDs in coverage mode. Compare {@link GraphicsSnapshot.spatialPerSampleBound}. */
             spatialPerSampleRequested: this.shareShading ? Object.freeze(Array.from(this.sampleRequests, m => m.id)) : null,
+            /** Matching visibility materials before GPU culling in coverage mode. Does not count visible pixels. */
             spatialPerSampleBound: this.shareShading ? Object.freeze([...this.sampleMaterialIds]) : null,
+            /** Single-point TAA current weight at rest. Weight 1 skips history and seeds the next frame. Null outside this path. */
             pointTemporalBlend: !vendor && this.temporal && !this.shifts ? this.temporalWeight : null,
+            /** Integrated TAA current weight at rest. Weight 1 skips history and seeds the next frame. Null outside this path. */
             spatialTemporalBlend: this.shifts ? this.temporalWeight ?? null : null,
-            spatialSamples: this.shifts?.length ?? null, spatialShiftsPx: this.shifts && Object.freeze(this.shifts.map(pair => Object.freeze(pair))),
-            jitterXPx: this.jitter[0], jitterYPx: this.jitter[1], taaHistoryBound: this.taaHistoryBound,
+            spatialSamples: this.shifts?.length ?? null,
+            /** Projection shifts in render pixels, in submission order. Last supplies depth and inspection. Motion uses its surface, at its centroid if shared. */
+            spatialShiftsPx: this.shifts && Object.freeze(this.shifts.map(pair => Object.freeze(pair))),
+            /** Horizontal projection shift in render pixels, positive right. */
+            jitterXPx: this.jitter[0],
+            /** Vertical projection shift in render pixels, positive down. */
+            jitterYPx: this.jitter[1],
+            /** Whether {@link TemporalResolve} received a previous frame, null for other paths. Pixels may reject history. */
+            taaHistoryBound: this.taaHistoryBound,
             debugView: this.debugView, exposureScale: this.exposureScale,
             hdr: this.canvasHdr ? { format: this.hdrFormat, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits } : null,
             quality: this.qualityName, renderScale: this.scale, requestedScale: this.scaleOverride ?? null, frameBudgetMs: this.frameBudget,
             width: this.width, height: this.height, renderWidth: this.renderWidth, renderHeight: this.renderHeight,
-            resolveDefines: this.resolveDefines, resolveCreateMs: this.resolveCreateMs, resolvePrepared: this.resolvePrepared,
+            /** Actual resolve pipeline switches, null in reference mode. */
+            resolveDefines: this.resolveDefines,
+            /** CPU pipeline creation this render including cache access. Null on renderer reuse or no resolve. */
+            resolveCreateMs: this.resolveCreateMs,
+            /** Extra package pipeline only, without hair, eye, skin accumulation or screen scattering. CPU cost is separate from resolveCreateMs. Record other combinations explicitly. See {@link renderConfig}. */
+            resolvePrepared: this.resolvePrepared,
+            /** Enabled camera-path accumulation for hair and skin/eyes. Does not count visible pixels, path tracing samples or secondary ray hits. See {@link HairTracing}. */
             tracedMaterials: Object.freeze([...(this.traceModels & TRACE_HAIR ? ["hair"] : []), ...(this.traceModels & TRACE_SKIN_EYE ? ["skin/eye"] : [])]),
-            rayTracingSupported: SceneAccel.supported, reference, rayTracedShadows: reference ? null : this.sunRayActive,
+            rayTracingSupported: SceneAccel.supported, reference,
+            /** Sun ray path, null in reference mode. Maps can supplement rays for untraced casters. See {@link GraphicsSnapshot.shadowMaps}. */
+            rayTracedShadows: reference ? null : this.sunRayActive,
+            /** Directional depth sets retained for the full scene, untraced casters or one idle render. Logical depthBytes exclude driver padding.
+             * Cascades report draws before GPU culling, size in texels, depth range and blend start through far distance in meters.
+             * 阴影精度取决于投影范围。遮挡物投影窄于 texelMeters 时可能漏失。See {@link DirectionalLight.shadow}.
+             * Does not count surviving casters or sampled pixels. */
+            shadowMaps: Object.freeze([this.shadows.snapshot(), this.fullSunMaps?.snapshot()].filter(m => m != null)),
+            /** Hybrid/pt camera transmission path, null in reference mode. */
             rayTracedTransmission: reference ? null : this.transmissionActive,
             rayTracedReflections: reference ? null : this.reflectionsActive, rayTracedGi: reference ? null : this.rtGiActive,
             restir: !reference && this.restirDI.ran, ssr: !reference && this.ssrActive,
             volumetricFog: reference || this.lookData ? null : !!this.fogState?.enabled,
             rayTracedFog: reference || this.lookData ? null : this.fogRayActive,
             fogSunRays: reference || this.lookData ? null : this.fogRayActive && this.fogSunRt && !!(this.fogState?.reference || this.fogState?.rayTracedSun),
-            fogLocalRays: reference || this.lookData ? null : this.fogRayActive && !!this.fogState?.localShadows };
+            fogLocalRays: reference || this.lookData ? null : this.fogRayActive && !!this.fogState?.localShadows,
+        } as const;
+    }
+
+    private publishGraphics(geometryUploadBytes: number, positionHistoryVertices: number): void {
+        this.lastGraphics = this.collectGraphics(geometryUploadBytes, positionHistoryVertices);
+        this.pixelsReady = !this.lastGraphics.reference;
         if (this.presenting) {
-            const host = globalThis as { __novaGraphics?: Record<string, unknown>; __novaPresented?: Renderer };
+            const host = globalThis as { __novaGraphics?: GraphicsSnapshot; __novaPresented?: Renderer };
             host.__novaGraphics = this.lastGraphics;
             host.__novaPresented = this;
         }
@@ -2218,14 +2241,14 @@ export class Renderer {
         this.fogSunRt = this.sunShadows && !!sunLight?.castShadow && this.rayTracedShadows && !reference;
         // The map multiplied into a ray result must never include traced or proxy-covered casters.
         const supplement = this.rtSun && this.untracedCasters > 0;
-        const maps = shadowsOn && !reference && (!this.rtSun || supplement);
+        const maps = shadowsOn && !reference && this.instanceCount > 0 && (!this.rtSun || supplement);
         this.shadows.update(maps ? sunLight : null, maps ? (camera as PerspectiveCamera) : null, this.cachedCasters, supplement);
         const mapFog = this.fogState?.enabled && !this.fogState.rayTracedSun && !this.fogState.reference;
-        this.needFullSunMaps = this.rtSun && (this.forwardList.length > 0 || !!mapFog);
+        this.needFullSunMaps = this.rtSun && this.instanceCount > 0 && (this.forwardList.length > 0 || !!mapFog);
         if (this.needFullSunMaps) {
             this.fullSunMaps ??= new CascadedShadows();
             this.fullSunMaps.update(sunLight, camera as PerspectiveCamera, this.cachedCasters);
-        }
+        } else this.fullSunMaps?.update(null, null, this.cachedCasters);
         // Culling views: 0 = camera, 1..4 = shadow cascades.
         const planes = this.cullPlanes;
         frustum.planes.forEach((pl, i) => { planes.set([pl.normal.x, pl.normal.y, pl.normal.z, pl.constant], i * 4); });

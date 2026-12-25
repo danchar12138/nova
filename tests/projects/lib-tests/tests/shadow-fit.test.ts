@@ -25,6 +25,33 @@ describe("directional shadow fit", () => {
             }
         }
     });
+    it("fits narrow and wide perspective slices including the full cascade overlap", () => {
+        for (const fov of [15, 45, 90]) {
+            const camera = new PerspectiveCamera(fov, 1.5, 0.2, 2000);
+            const tangent = Math.tan(fov * Math.PI / 360);
+            camera.position.set(2, 1, 7); camera.lookAt(-2, 3, -1); camera.updateMatrixWorld();
+            const maps = fitShadowCascades(camera, new Vector3(-3, 1, -2), [4, 21, 160], 512, undefined, 0.6);
+            for (const [i, fit] of maps.entries()) {
+                const near = i ? maps[i-1]!.blendStart : camera.near;
+                const radius = fit.texelWorld * 511 / 2;
+                const corner = (d: number, z: number) => Math.hypot(d-z, z*tangent, 1.5*z*tangent);
+                // Independently sample the axial center. A valid fit cannot be larger than any candidate.
+                for (let j = 0; j <= 128; j++) {
+                    const d = near + j * (fit.far - near) / 128;
+                    expect(radius).toBeLessThan(Math.max(corner(d, near), corner(d, fit.far)) + 1e-8);
+                }
+                for (const z of [near, fit.far]) for (const x of [-1.5, 1.5]) for (const y of [-1, 1]) {
+                    const v = new Vector3(x*z*tangent, y*z*tangent, -z).applyMatrix4(camera.matrixWorld);
+                    const m = fit.clipFromWorld;
+                    for (let a = 0; a < 3; ++a) {
+                        const value = v.x*m[a]! + v.y*m[a+4]! + v.z*m[a+8]! + m[a+12]!;
+                        expect(value).toBeLessThan(1.00001);
+                        expect(value).toBeGreaterThan(a === 2 ? -0.00001 : -1.00001);
+                    }
+                }
+            }
+        }
+    });
     it("snaps subpixel motion and extends only for overlapping upstream bounds", () => {
         const camera = new PerspectiveCamera(60, 1, 0.1, 100);
         const fit = (bounds: number[]) => fitShadowCascades(camera, { x: 0, y: 0, z: -1 }, [5], 512, new Float64Array(bounds))[0]!;

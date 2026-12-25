@@ -107,7 +107,7 @@ module.exports = function compile(ts, input, rootPath, references) {
     function importFor(name, parent, declaration, symbol) {
         const root = parent || name;
         const typeOnly = parent
-            ? ts.isInterfaceDeclaration(declaration.parent) || ts.isTypeAliasDeclaration(declaration.parent)
+            ? typeRoots.has(parent.split(".")[0])
             : (symbol.flags & ts.SymbolFlags.Value) === 0;
         const imported = parent ? parent.split(".")[0] : root;
         return `import ${typeOnly ? "type " : ""}{ ${imported} } from "nova"`;
@@ -151,7 +151,8 @@ module.exports = function compile(ts, input, rootPath, references) {
             if (!declaration || isHidden(declaration) || member.name === "prototype") continue;
             const memberName = member.getName();
             addRecord(memberName, member, declaration, name, role);
-            if (expandObjects && ts.isPropertyAssignment(declaration) && ts.isObjectLiteralExpression(declaration.initializer)) {
+            if (expandObjects && (ts.isPropertyAssignment(declaration) || ts.isPropertyDeclaration(declaration)) &&
+                declaration.initializer && ts.isObjectLiteralExpression(declaration.initializer)) {
                 addMembers(`${name}.${memberName}`, symbolType(member, declaration), "member", true);
             }
         }
@@ -159,18 +160,20 @@ module.exports = function compile(ts, input, rootPath, references) {
     function resolveExport(symbol) {
         return (symbol.flags & ts.SymbolFlags.Alias) !== 0 ? checker.getAliasedSymbol(symbol) : symbol;
     }
+    const typeRoots = new Set();
     for (const exported of checker.getExportsOfModule(rootSymbol)) {
         const symbol = resolveExport(exported);
         const declaration = primaryDeclaration(symbol);
         if (!declaration || declaration.getSourceFile().isDeclarationFile || isHidden(declaration)) continue;
         const name = exported.getName();
+        if (!(symbol.flags & ts.SymbolFlags.Value)) typeRoots.add(name);
         addRecord(name, symbol, declaration);
         const isClass = (symbol.flags & ts.SymbolFlags.Class) !== 0 || ts.isClassDeclaration(declaration);
         const isInterface = (symbol.flags & ts.SymbolFlags.Interface) !== 0 || ts.isInterfaceDeclaration(declaration);
         const isModule = (symbol.flags & ts.SymbolFlags.ValueModule) !== 0 || ts.isSourceFile(declaration);
         const objectValue = ts.isVariableDeclaration(declaration) && ts.isObjectLiteralExpression(declaration.initializer);
         if (isClass || isInterface) {
-            addMembers(name, checker.getDeclaredTypeOfSymbol(symbol), "member");
+            addMembers(name, checker.getDeclaredTypeOfSymbol(symbol), "member", isClass);
             if (isClass) addMembers(name, checker.getTypeOfSymbolAtLocation(symbol, declaration), "static-member");
         } else if (isModule || objectValue) {
             addMembers(name, symbolType(symbol, declaration), "member", true);

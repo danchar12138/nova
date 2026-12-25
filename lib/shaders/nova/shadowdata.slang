@@ -8,6 +8,7 @@ struct ShadowData
     uint mapIndex, count;
     float normalBias, bias; // texels
     float softness, maxPenumbra, contactLength, contactThickness;
+    uint clampSampler;
 };
 
 float interleavedGradientNoise(float2 p, uint frame)
@@ -21,6 +22,46 @@ float2 shadowTap(uint i, uint taps, float2 rotation)
     float angle = float(i) * 2.39996323;
     float2 v = float2(cos(angle), sin(angle)) * sqrt((float(i) + 0.5) / float(taps));
     return float2(v.x * rotation.x - v.y * rotation.y, dot(v, rotation.yx));
+}
+
+// Separable approximation to a uniform circular emitter. Integrate the projected
+// disk marginal at texel boundaries. The cubic matches the central slope and both
+// endpoints. At the limit of the 4x4 footprint the outer weights vanish continuously.
+float4 shadowWeights(float phase, float radius)
+{
+    float3 t = (float3(-0.5, 0.5, 1.5) - phase) / 1.5;
+    float slope = 3.0 / (3.14159265 * radius);
+    float3 cdf = saturate(0.5 + t * (slope + t*t * (0.5 - slope)));
+    return float4(cdf.x, cdf.yz - cdf.xy, 1.0 - cdf.z);
+}
+
+float compactShadow(Texture2D<float> map, SamplerState sampler, float2 texel, float size, float depth, float radius)
+{
+    float2 corner = floor(texel - 0.5);
+    float2 f = texel - 0.5 - corner;
+    float4 wx = shadowWeights(f.x, radius), wy = shadowWeights(f.y, radius);
+    float2 sum = 0;
+    [unroll] for (uint i = 0; i < 4; ++i)
+    {
+        float2 center = corner + float2((i & 1) * 2, i & 2);
+        // GatherRed returns lower left, lower right, upper right, upper left.
+        float2 x = (i & 1) ? wx.zw : wx.xy;
+        float2 y = (i & 2) ? wy.zw : wy.xy;
+        float4 weights = x.xyyx * y.yyxx;
+        float4 lit = step(depth, map.GatherRed(sampler, center / size));
+        sum += float2(dot(weights, lit), dot(weights, 1.0 - lit));
+    }
+    return sum.y == 0.0 ? 1.0 : sum.x / (sum.x + sum.y);
+}
+
+// Bilinear comparison in the depth map's lattice. Sampling filtered depths instead
+// would create fictitious blockers where two silhouettes meet.
+float shadowSample(Texture2D<float> map, SamplerState sampler, float2 texel, float size, float depth)
+{
+    float2 origin = floor(texel - 0.5);
+    float2 f = texel - 0.5 - origin;
+    float4 v = step(depth, map.GatherRed(sampler, (origin + 1.0) / size));
+    return lerp(lerp(v.w, v.z, f.x), lerp(v.x, v.y, f.x), f.y);
 }
 
 // Single-map entry point for projects with a different cascade selection or blending policy.
@@ -38,9 +79,11 @@ float shadowMapVisibility(ShadowData s, float3 position, float3 normal, float2 r
     map.GetDimensions(width, height);
     float size = float(width);
     float radius = filterRadius;
-    if (!lite && s.softness > 0.0)
+    bool variable = !lite && s.softness > 0.0;
+    float scale = variable ? tan(lightRadius) * s.softness / s.texelWorld : 0.0;
+    if (variable) radius = 1.5;
+    if (variable && s.maxPenumbra > 1.5 && scale * (depth * s.depthRange) > 1.5)
     {
-        float scale = tan(lightRadius) * s.softness / s.texelWorld;
         float searchRadius = min(s.maxPenumbra, max(3.0, scale * (depth * s.depthRange)));
         float blockerSum = 0.0, blockerCount = 0.0;
         for (uint i = 0; i < 16; i++)
@@ -54,19 +97,32 @@ float shadowMapVisibility(ShadowData s, float3 position, float3 normal, float2 r
                 blockerCount += 1.0;
             }
         }
-        if (blockerCount < 0.5) return 1.0;
-        float blockerDistance = (blockerSum / blockerCount) * s.depthRange;
+        // A sparse search can miss a one-texel blocker. Still evaluate the local footprint.
+        float blockerDistance = (blockerSum / max(1.0, blockerCount)) * s.depthRange;
         radius = clamp(blockerDistance * scale, 1.5, s.maxPenumbra);
     }
-    float lit = 0.0;
-    uint taps = lite ? 4u : 16u;
-    for (uint i = 0; i < taps; i++)
+    SamplerState sampler = samplerState(s.clampSampler);
+    float2 texel = uv * size;
+    float compact = 0.0;
+    if (radius >= 1.5 && radius < 2.25)
     {
-        float2 o = shadowTap(i, taps, rotation) * radius;
-        int2 tc = int2(clamp(uv * size + o, 0.0, size - 1.0));
-        lit += map.Load(int3(tc, 0)) >= depth ? 1.0 : 0.0;
+        compact = compactShadow(map, sampler, texel, size, depth, min(radius, 1.8));
+        if (radius <= 1.8) return compact;
     }
-    return lit / float(taps);
+    float lit = 0.0;
+    // Each opposite pair covers an eighth of the disk. Four points cover the
+    // inner quarter of the disk, twelve the outer annulus, using their mean radii.
+    uint pairs = lite ? 2u : 8u;
+    for (uint i = 0; i < pairs; i++)
+    {
+        float angle = (i < 2u ? float(i) * 3.0 + 0.5 : float(i - 2u)) * (3.14159265 / 6.0);
+        float2 v = float2(cos(angle), sin(angle)) * (i < 2u ? 1.0 / 3.0 : 7.0 / 9.0);
+        float2 o = (lite ? shadowTap(i, pairs, rotation) : float2(v.x * rotation.x - v.y * rotation.y, dot(v, rotation.yx))) * radius;
+        lit += shadowSample(map, sampler, texel + o, size, depth);
+        lit += shadowSample(map, sampler, texel - o, size, depth);
+    }
+    float wide = lit / float(2 * pairs);
+    return radius < 1.5 ? wide : lerp(compact, wide, smoothstep(1.8, 2.25, radius));
 }
 
 float shadowVisibility(StructuredBuffer<ShadowData> maps, float3 position, float3 normal, float viewDepth,

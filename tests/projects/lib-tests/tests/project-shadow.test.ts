@@ -104,7 +104,7 @@ describe("project depth passes", () => {
                         const v = pixels[i * 4 + c]!;
                         if (!(v >= 0 && v <= 1)) throw new Error(`invalid visibility at ${i}`);
                         if (Math.min(Math.abs(r - 16), Math.abs(r - 32)) > 3 && v !== expected)
-                            throw new Error(`incorrect visibility away from edge at ${x},${y} frame ${frame}`);
+                            throw new Error(`incorrect visibility ${v} in channel ${c} away from edge at ${x},${y} frame ${frame}`);
                         errors[c] = errors[c]! + Math.abs(v - expected) / count;
                         if (frame % 8 === 0) {
                             const dst = ((y + 128 * c) * 384 + x + frame * 16) * 4;
@@ -120,6 +120,52 @@ describe("project depth passes", () => {
         } finally { maps.dispose(); cache.dispose(); output.dispose(); caster.dispose(); receiver.dispose(); }
     });
 
+    it("resolves both axes of a straight shadow edge against the projected light disk", async () => {
+        const camera = new PerspectiveCamera(45, 1, 1, 20);
+        const geometry = new PlaneGeometry(3, 3).translate(-1.5, -1.5, -1);
+        geometry.setAttribute("shift", new BufferAttribute(new Float32Array(geometry.vertexCount), 1));
+        const maps = new DirectionalShadowMaps(), cache = new GpuGeometryCache();
+        const caster = createGraphicsPipeline({ file: "project-depth.slang", vertexEntry: "vsMain", pixelEntry: "psMain",
+            cull: "none", colorFormats: [], depthFormat: "depth32float", depthTest: true, depthWrite: true, depthCompare: "less" });
+        const receiver = createComputePipeline({ file: "project-visibility.slang", entry: "edges" });
+        const radii = [1.5, 1.8, 2, 4, 8];
+        const output = createBuffer({ size: 256 * 32 * radii.length * 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopySrc });
+        try {
+            const { vertices, indices, indexCount } = cache.getGeometry(geometry);
+            const displacement = cache.getAttributeBuffer(geometry, "shift");
+            const pass = maps.update(fitShadowCascades(camera, direction, [6], 256), { softness: 1 })[0]!;
+            caster.draw({ clipFromWorld: pass.clipFromWorld, vertices, indices, displacement },
+                { targets: [], depth: pass.depth, clearDepth: 1, vertexCount: indexCount });
+            receiver.dispatchThreads({ shadow: maps.dataBuffer, output: output.uav, depth: 5 }, [256, 32, radii.length]);
+            const data = new Float32Array(await output.read());
+            const rows = radii.map((radius, layer) => {
+                let peak = 0, rms = 0, jitter = 0, lite = 0, count = 0;
+                for (let x = 0; x < 256; x++) {
+                    const offset = (x - 127.5) / 16;
+                    // Visible area of a unit circle clipped by a half-plane.
+                    const t = Math.min(1, Math.max(-1, offset / radius));
+                    const expected = 0.5 + (Math.asin(t) + t * Math.sqrt(1 - t*t)) / Math.PI;
+                    if (Math.abs(offset) > radius + 1) continue;
+                    for (let phase = 0; phase < 32; ++phase) for (let axis = 0; axis < 2; ++axis) {
+                        const base = (layer * 32 * 256 + x) * 4 + axis, i = base + phase * 256 * 4;
+                        const v = data[i]!, delta = Math.abs(v - expected);
+                        peak = Math.max(peak, delta); rms += delta * delta; count++;
+                        jitter = Math.max(jitter, Math.abs(v - data[base]!));
+                        lite = Math.max(lite, Math.abs(data[i+2]! - data[base+2]!));
+                    }
+                }
+                return { radius, peak, rms: Math.sqrt(rms/count), jitter, lite };
+            });
+            fs.writeFile(".nova/edge-disk.json", JSON.stringify(rows));
+            for (const row of rows) {
+                expect(row.peak).toBeLessThan(0.11);
+                expect(row.rms).toBeLessThan(row.radius === 1.5 ? 0.005 : row.radius < 8 ? 0.02 : 0.026);
+                expect(row.lite).toBeLessThan(0.00001);
+                expect(row.jitter).toBeLessThan(row.radius <= 1.8 ? 0.00001 : row.radius === 2 ? 0.02 : 0.13);
+            }
+        } finally { maps.dispose(); cache.dispose(); output.dispose(); caster.dispose(); receiver.dispose(); }
+    });
+
     it("borrows only live distinct sampled depth targets and retires just its own resources", () => {
         const camera = new PerspectiveCamera();
         const fit = fitShadowCascades(camera, direction, [1, 4], 32);
@@ -129,12 +175,22 @@ describe("project depth passes", () => {
         const invalid = createTexture({ width: 32, height: 32, format: "depth32float", usage: TextureUsage.DepthStencil });
         try {
             const owned = table.update(fit)[0]!.depth;
+            expect(table.ownedDepthBytes).toBe(32 * 32 * 4 * 2);
+            table.update([]);
+            expect(table.dataBuffer.sampledTextures.length).toBe(0);
+            expect(table.ownedDepthBytes).toBe(32 * 32 * 4 * 2);
             expect(table.update(fit)[0]!.depth.id).toBe(owned.id);
             expect(() => table.update(fit, { maps: [a, a] })).toThrow("distinct");
             expect(() => table.update(fit, { maps: [a, invalid] })).toThrow("Sampled");
             expect(owned.disposed).toBe(false);
             expect(table.update(fit, { maps: [a, b] })[0]!.depth.id).toBe(a.id);
             expect(owned.disposed).toBe(true);
+            expect(table.ownedDepthBytes).toBe(0);
+            const created = table.update(fit);
+            table.update([]);
+            table.update([]);
+            expect(created.every(pass => pass.depth.disposed)).toBe(true);
+            expect(table.ownedDepthBytes).toBe(0);
             table.update([]);
             expect(table.dataBuffer.sampledTextures.length).toBe(0);
             table.dispose();

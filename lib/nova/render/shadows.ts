@@ -3,7 +3,7 @@ import { BUILTIN_MATERIAL_DEFINES } from "./material-defines";
 // fitted with a stable bounding sphere and snapped to whole shadow texels so edges do not shimmer when the camera moves.
 // GPU layout of ShadowData: lib/shaders/nova/shadowdata.slang.
 import {
-    BufferUsage, GpuBuffer, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createGraphicsPipeline, createTexture,
+    BufferUsage, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createGraphicsPipeline, createSampler, createTexture,
 } from "../gpu";
 import { Vector3 } from "../math";
 import type { PerspectiveCamera } from "../scene/camera";
@@ -28,13 +28,14 @@ export interface ShadowCascade {
     depthRange: number;
 }
 
-/** Fit directional shadow maps without a Renderer, scene or GPU allocation. Supply an updated rigid camera
+/** 阴影精度与覆盖范围。Fit directional shadow maps without a Renderer, scene or GPU allocation. Supply an updated rigid camera
  * transform (column-major, looking down local -Z), vertical fov in degrees, aspect and near in meters.
  * `direction` is the world direction light travels. `splits` gives increasing far depths in meters, one per map.
  * `size` is the square map resolution in texels. Optional `casters` are world bounding spheres (x,y,z,radius)
  * including off-camera geometry. Without bounds only the receiver volume is guaranteed. Cost is linear in
  * maps times spheres. `transition` reserves the last fraction [0,1] of each non-final interval for a
- * smooth blend. The next map is fitted over the overlap too. Pass results to {@link DirectionalShadowMaps}
+ * smooth blend. The smallest rotation-invariant sphere covers the slice including its overlap, plus room for
+ * texel snapping. Features narrower than texelWorld can miss the depth raster. Pass results to {@link DirectionalShadowMaps}
  * or use the matrices and planes directly. NV-RENDER-0001 reports invalid geometry or projections.
  *
  * @example
@@ -63,6 +64,7 @@ export function fitShadowCascades(camera: { matrixWorld: { elements: ArrayLike<n
     if (Math.abs(forward.lengthSq() - 1) > 1e-5) return fail("camera needs a unit forward axis");
     const position = new Vector3(e[12], e[13], e[14]);
     const tanV = Math.tan(camera.fov * Math.PI / 360), tanH = tanV * camera.aspect;
+    const diagonal2 = tanH * tanH + tanV * tanV;
     if (casters.length % 4) return fail("caster bounds need x,y,z,radius per sphere");
     const result: ShadowCascade[] = [];
     let near = camera.near;
@@ -71,9 +73,12 @@ export function fitShadowCascades(camera: { matrixWorld: { elements: ArrayLike<n
         if (!(Number.isFinite(far) && far > near)) return fail(`split ${c} must be finite and beyond ${near} m`);
         const blendStart = c + 1 < splits.length ? far - (far - near) * transition : far;
         const fitNear = c ? result[c - 1].blendStart : near;
-        const center = position.clone().addScaledVector(forward, (fitNear + far) / 2);
-        // The far corners bound a symmetric perspective slice. Reserve half a texel for rounding on each axis.
-        const radius = Math.hypot((far - fitNear) / 2, far * tanV, far * tanH) * size / (size - 1);
+        // Minimize the larger of the two squared corner distances (d-z)^2 + z^2 * diagonal2.
+        // They coincide at the axial center below unless the far face alone bounds the slice.
+        const axial = Math.min(far, (fitNear + far) * 0.5 * (1 + diagonal2));
+        const center = position.clone().addScaledVector(forward, axial);
+        // Keep the extent rotation-invariant and reserve half a shadow texel per axis for snapping.
+        const radius = Math.hypot(far - axial, far * tanV, far * tanH) * size / (size - 1);
         const texelWorld = 2 * radius / size;
         const snap = (axis: Vector3) => Math.round(center.dot(axis) / texelWorld) * texelWorld;
         const cx = snap(right), cy = snap(up), cz = center.dot(dir);
@@ -119,7 +124,7 @@ export function fitShadowCascades(camera: { matrixWorld: { elements: ArrayLike<n
  */
 export const CASCADES = 4;
 // One structured record per cascade, shared with nova.shadowdata. A disabled table has one zero record.
-const SHADOW_DATA_FLOATS = 28;
+const SHADOW_DATA_FLOATS = 29;
 
 /** Per-map draw inputs. Pass clipFromWorld as a float4x4 to the project's depth shader. */
 export interface ShadowPass extends ShadowCascade {
@@ -143,13 +148,15 @@ export interface ShadowMapOptions {
     contactThickness?: number;
 }
 
-/** GPU depth targets and sampler table for {@link fitShadowCascades}. No scene, pipeline or automatic draws.
+/** 自绘阴影。GPU depth targets and sampler table for {@link fitShadowCascades}. No scene, pipeline or automatic draws.
  * Use {@link GpuGeometryCache} or project buffers. Draw each returned pass before sampling. In Slang `import nova.shadowdata`, bind dataBuffer to
  * `DescriptorHandle<StructuredBuffer<ShadowData>> shadow` and call
  * `sunShadow(p.shadow, worldPosition, unitNormal, forwardDepthMeters, pixelXY, frame, lightRadiusRadians)`.
- * Returns visibility [0,1], with 1 beyond the last split. Use sunShadowLite without the radius for four taps.
- * Use a fixed frame for a stable pattern or vary it for temporal accumulation. Samplers read both maps in an overlap.
- * Dispose releases the table and owned maps. Reacquire passes and dataBuffer after update. NV-RENDER-0001
+ * Returns visibility [0,1], with 1 beyond the last split. sunShadowLite omits the radius and uses four gathers
+ * (16 comparisons). Fixed PCF and penumbrae up to 1.8 texels integrate a separable approximation of a disk.
+ * Wider PCSS uses 16 bilinear comparisons, blended with the compact filter through 2.25 texels. Blocker search
+ * takes up to 16 depth loads. Frame changes the search and wide pattern. Overlaps sample both cascades.
+ * Dispose releases the table, sampler and owned maps. Reacquire passes and dataBuffer after update. NV-RENDER-0001
  * reports invalid maps or splits. A project can replace the depth shader, sampling, or both.
  *
  * @example
@@ -162,6 +169,7 @@ export interface ShadowMapOptions {
  */
 export class DirectionalShadowMaps {
     private owned: GpuTexture[] = [];
+    private sampler?: GpuSampler;
     private buffer?: GpuBuffer;
     private words = new Float32Array(0);
     private dead = false;
@@ -172,7 +180,13 @@ export class DirectionalShadowMaps {
         return this.buffer;
     }
 
-    /** Reuse same-sized maps. Empty input disables shadow sampling. Order and split boundaries follow the input. */
+    /** Logical depth32float bytes owned here, including idle maps. Excludes borrowed targets and driver padding. */
+    get ownedDepthBytes(): number {
+        return this.owned.reduce((bytes, t) => t.disposed ? bytes : bytes + t.width * t.height * 4, 0);
+    }
+
+    /** Reuse same-sized maps. Empty input disables sampling immediately and releases owned maps on the
+     * second consecutive empty update. Borrowed maps stay with the caller. Split order follows the input. */
     update(fits: readonly ShadowCascade[], options: ShadowMapOptions = {}): readonly ShadowPass[] {
         const fail = (msg: string): never => { throw new NovaError("NV-RENDER-0001", "DirectionalShadowMaps: " + msg); };
         if (this.dead) return fail("already disposed");
@@ -196,16 +210,19 @@ export class DirectionalShadowMaps {
             }
         });
         const length = Math.max(1, fits.length) * SHADOW_DATA_FLOATS;
+        const wasEmpty = this.buffer?.sampledTextures.length === 0;
         const replace = this.words.length !== length;
         const words = replace ? new Float32Array(length) : this.words;
         const bits = new Uint32Array(words.buffer);
         const created: GpuTexture[] = [];
         let buffer = replace ? undefined : this.buffer;
+        let sampler = this.sampler;
         let passes: ShadowPass[];
         try {
             if (replace) buffer = createBuffer({ size: words.byteLength, stride: SHADOW_DATA_FLOATS * 4,
                 usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova shadow data" });
             if (!fits.length) words.fill(0);
+            else sampler ??= createSampler({ filter: "nearest", address: "clamp", name: "nova shadow gather" });
             passes = fits.map((fit, i) => {
                 let depth = maps ? maps[i] : this.owned[i];
                 if (!depth || depth.width !== fit.size || depth.disposed) {
@@ -218,21 +235,24 @@ export class DirectionalShadowMaps {
                 bits[o + 20] = depth.srvIndex;
                 bits[o + 21] = fits.length;
                 words.set([normalBias, bias, softness, maxPenumbra, contactLength, contactThickness], o + 22);
+                bits[o + 28] = sampler!.index;
                 return { ...fit, depth };
             });
             buffer!.write(words);
         } catch (error) {
             for (const t of created) t.dispose();
             if (replace) buffer?.dispose();
+            if (sampler !== this.sampler) sampler?.dispose();
             throw error;
         }
         if (replace) this.buffer?.dispose();
+        this.sampler = sampler;
         this.words = words;
         this.buffer = buffer!;
         const depths = passes.map(pass => pass.depth);
         this.buffer.sampledTextures = depths;
-        // Disabled frames keep allocations for reuse but expose no texture reads.
-        if (fits.length) {
+        // Bridge a single visibility gap without permanently pinning a full cascade set.
+        if (fits.length || wasEmpty) {
             for (const [i, t] of this.owned.entries()) if (t !== depths[i] && !t.disposed) t.dispose();
             this.owned = maps ? [] : depths;
         }
@@ -244,6 +264,7 @@ export class DirectionalShadowMaps {
         this.dead = true;
         for (const t of this.owned) if (!t.disposed) t.dispose();
         this.buffer?.dispose();
+        this.sampler?.dispose();
     }
 }
 
@@ -257,6 +278,7 @@ export class CascadedShadows {
     private readonly table = new DirectionalShadowMaps();
     private readonly pipeline: GraphicsPipeline;
     private fitted: readonly ShadowPass[] = [];
+    private recorded = 0;
     active = false;
     /** True when the sun of this frame asks for contact shadows. */
     contactShadows = false;
@@ -283,9 +305,10 @@ export class CascadedShadows {
      */
     update(sun: DirectionalLight | null, camera: PerspectiveCamera | null, casters: Float32Array, supplement = false): void {
         this.active = false;
+        this.recorded = 0;
         this.supplement = false;
         if (!sun || !sun.castShadow || !camera) {
-            this.fitted = this.table.update([]);
+            if (this.fitted.length || this.table.ownedDepthBytes) this.fitted = this.table.update([]);
             this.contactShadows = false;
             return;
         }
@@ -318,6 +341,19 @@ export class CascadedShadows {
             instanceBuffer: visible, instanceBufferOffset: (1 + c) * capacity * 4,
             indirect: { buffer: args, count, offset: (1 + c) * capacity * 16 },
         });
+        this.recorded |= 1 << c;
+    }
+
+    /** Map draws recorded since update(), before GPU culling. Depth bytes exclude driver padding. */
+    snapshot() {
+        const depthBytes = this.table.ownedDepthBytes;
+        if (!depthBytes) return null;
+        const cascades = this.fitted.filter((_, i) => this.recorded & (1 << i)).map(p => Object.freeze({
+            size: p.size, farMeters: Math.fround(p.far), blendStartMeters: Math.fround(p.blendStart),
+            texelMeters: Math.fround(p.texelWorld), depthRangeMeters: Math.fround(p.depthRange),
+        }));
+        return Object.freeze({ role: !this.active ? "idle" : this.supplement ? "untraced" : "full",
+            depthBytes, cascades: Object.freeze(cascades) } as const);
     }
 
     dispose(): void {
