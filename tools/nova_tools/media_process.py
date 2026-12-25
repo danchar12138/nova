@@ -73,6 +73,14 @@ def run_media(command, directory, phase, *, ffmpeg=False, feed=None, cancel=None
             return subprocess.CompletedProcess(command, proc.returncode, output.result(), '\n'.join(errors)), counters
 
 
+def png_size(path):
+    with path.open('rb') as png:
+        header = png.read(24)
+    if len(header) != 24 or header[:8] != b'\x89PNG\r\n\x1a\n' or header[12:16] != b'IHDR':
+        raise OSError('invalid first capture PNG')
+    return struct.unpack('>II', header[16:])
+
+
 class LiveVideo:
     """Send frame availability to the native encoder. No queued image data or polling the whole directory."""
     def __init__(self, executable, folder, fps, frames, *, auto):
@@ -137,11 +145,7 @@ class LiveVideo:
     def _encode(self):
         self._wait(1, self.cancel)
         if self.auto:
-            with self._path(1).open('rb') as png:
-                header = png.read(24)
-            if len(header) != 24 or header[:8] != b'\x89PNG\r\n\x1a\n' or header[12:16] != b'IHDR':
-                raise OSError('invalid first capture PNG')
-            width, height = struct.unpack('>II', header[16:])
+            width, height = png_size(self._path(1))
             if width * height < MIN_FRAME_PIXELS or width * height * self.frames < MIN_TOTAL_PIXELS:
                 return None
         proc, counters = run_media(self.command, self.folder, 'MP4 video', feed=self._feed, cancel=self.cancel)

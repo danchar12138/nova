@@ -21,7 +21,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <format>
@@ -95,6 +94,48 @@ HRESULT audioType(IMFMediaType* type, bool compressed) {
     return hr;
 }
 
+HRESULT videoColor(IMFMediaType* type) {
+    HRESULT hr = type->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
+    if (SUCCEEDED(hr))
+        hr = type->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
+    if (SUCCEEDED(hr))
+        hr = type->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
+    if (SUCCEEDED(hr))
+        hr = type->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
+    return hr;
+}
+
+// The system RGB converter may choose 601 or 709 based on dimensions, independently of H.264 signaling.
+// Convert the original nonlinear SDR values explicitly. NV12 has top-down Y and interleaved half-resolution UV.
+void writeNv12(const nova::Image& image, BYTE* dst, UINT32 width, UINT32 height) {
+    const auto luma = [](const BYTE* p) {
+        return static_cast<BYTE>(16 + ((11966 * p[0] + 40254 * p[1] + 4064 * p[2] + 32768) >> 16));
+    };
+    BYTE* uv = dst + width * height;
+    for (UINT32 y = 0; y < height; y += 2) {
+        const auto* top = image.rgba.data() + y * image.width * 4;
+        const auto* bottom = y + 1 < image.height ? top + image.width * 4 : top;
+        BYTE* row = dst + y * width;
+        for (UINT32 x = 0; x < width; x += 2) {
+            const auto* a = top + x * 4;
+            const auto* c = bottom + x * 4;
+            const auto* b = x + 1 < image.width ? a + 4 : a;
+            const auto* d = x + 1 < image.width ? c + 4 : c;
+            row[x] = luma(a);
+            row[x + 1] = luma(b);
+            row[width + x] = luma(c);
+            row[width + x + 1] = luma(d);
+            // Average a 2x2 footprint before rounding limited-range BT.709 chroma (Q16 coefficients).
+            const int r = a[0] + b[0] + c[0] + d[0];
+            const int g = a[1] + b[1] + c[1] + d[1];
+            const int blue = a[2] + b[2] + c[2] + d[2];
+            constexpr int bias = (128 << 18) + (1 << 17);
+            *uv++ = static_cast<BYTE>((bias - 6596 * r - 22188 * g + 28784 * blue) >> 18);
+            *uv++ = static_cast<BYTE>((bias + 28784 * r - 26145 * g - 2639 * blue) >> 18);
+        }
+    }
+}
+
 std::vector<fs::path> frameFiles(const fs::path& folder, const std::string& prefix) {
     std::vector<fs::path> files;
     for (const auto& e : fs::directory_iterator(folder)) {
@@ -134,6 +175,9 @@ int verify(const std::string& path, bool timeline, bool markers, MediaProgress& 
         CHECK(readerAttrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1), "enable RGB marker conversion");
     ComPtr<IMFSourceReader> reader;
     CHECK(MFCreateSourceReaderFromURL(fs::path(path).wstring().c_str(), readerAttrs.Get(), &reader), "MFCreateSourceReaderFromURL");
+    ComPtr<IMFMediaType> encoded;
+    CHECK(reader->GetNativeMediaType(videoId, 0, &encoded), "encoded video type");
+    const UINT32 matrix = MFGetAttributeUINT32(encoded.Get(), MF_MT_YUV_MATRIX, 0);
     ComPtr<IMFMediaType> want;
     CHECK(MFCreateMediaType(&want), "video type");
     want->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
@@ -272,6 +316,9 @@ int verify(const std::string& path, bool timeline, bool markers, MediaProgress& 
                 frames, w, h, static_cast<double>(lastTime) / 1e7, videoDuration, pcmFrames ? "true" : "false",
                 static_cast<unsigned long long>(pcmFrames), audioRate, channels, peak / 32768.0, audioDuration,
                 audioDuration - videoDuration, static_cast<double>(audioStart - videoStart) / 1e7);
+    std::printf(R"(,"video_matrix":"%s")", matrix == MFVideoTransferMatrix_BT709   ? "bt709"
+                                           : matrix == MFVideoTransferMatrix_BT601 ? "bt601"
+                                                                                   : "unknown");
     if (timeline) {
         std::printf(",\"video_pts_100ns\":[");
         for (size_t i = 0; i < videoTimes.size(); ++i) std::printf("%s%lld", i ? "," : "", videoTimes[i] - videoStart);
@@ -391,6 +438,7 @@ int main(int argc, char** argv) {
         out->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
         out->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
         out->SetUINT32(MF_MT_AVG_BITRATE, kbps * 1000);
+        CHECK(videoColor(out.Get()), "encoded video color");
         out->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
         out->SetUINT32(MF_MT_MPEG2_PROFILE, 100);  // High
         MFSetAttributeSize(out.Get(), MF_MT_FRAME_SIZE, width, height);
@@ -398,13 +446,13 @@ int main(int argc, char** argv) {
         MFSetAttributeRatio(out.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
         CHECK(writer->AddStream(out.Get(), &stream), "AddStream (H.264 encoder)");
 
-        // Store bottom-up RGB32. The negative stride describes the direction to the next display row.
         ComPtr<IMFMediaType> in;
         MFCreateMediaType(&in);
         in->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-        in->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+        in->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+        CHECK(videoColor(in.Get()), "input video color");
         in->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-        in->SetUINT32(MF_MT_DEFAULT_STRIDE, static_cast<UINT32>(-static_cast<int>(width * 4)));
+        in->SetUINT32(MF_MT_DEFAULT_STRIDE, width);
         MFSetAttributeSize(in.Get(), MF_MT_FRAME_SIZE, width, height);
         MFSetAttributeRatio(in.Get(), MF_MT_FRAME_RATE, fps, 1);
         MFSetAttributeRatio(in.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
@@ -461,24 +509,11 @@ int main(int argc, char** argv) {
             const LONGLONG time = frame * 10'000'000LL / fps;
             const LONGLONG next = ++frame * 10'000'000LL / fps;
             ComPtr<IMFMediaBuffer> buffer;
-            const DWORD bytes = width * height * 4;
+            const DWORD bytes = width * height * 3 / 2;
             CHECK(MFCreateMemoryBuffer(bytes, &buffer), "MFCreateMemoryBuffer");
             BYTE* dst = nullptr;
             CHECK(buffer->Lock(&dst, nullptr, nullptr), "lock video input");
-            for (UINT32 y = 0; y < height; ++y) {
-                const UINT32 sy = std::min<UINT32>(y, img.height - 1);
-                // Negative stride means the first row in memory is the bottom row of the picture.
-                BYTE* row = dst + static_cast<size_t>(height - 1 - y) * width * 4;
-                const uint8_t* source = img.rgba.data() + static_cast<size_t>(sy) * sourceWidth * 4;
-                for (UINT32 x = 0; x < sourceWidth; ++x) {
-                    row[x * 4 + 0] = source[x * 4 + 2];
-                    row[x * 4 + 1] = source[x * 4 + 1];
-                    row[x * 4 + 2] = source[x * 4 + 0];
-                    row[x * 4 + 3] = 255;
-                }
-                if (width > sourceWidth)
-                    std::memcpy(row + sourceWidth * 4, row + (sourceWidth - 1) * 4, 4);
-            }
+            writeNv12(img, dst, width, height);
             CHECK(buffer->Unlock(), "unlock video input");
             CHECK(buffer->SetCurrentLength(bytes), "video input length");
             CHECK(MFCreateSample(&sample), "create video sample");

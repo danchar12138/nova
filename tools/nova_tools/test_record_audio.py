@@ -607,6 +607,24 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         self.assertEqual(len(actual), 4)
         self.assertTrue(all(abs(x - y) < 12 for x, y in zip(actual, levels)), actual)
 
+    @unittest.skipUnless(record.exe_path().with_name('nova_mp4.exe').is_file(), 'build nova_mp4 first')
+    def test_native_color_matrix_matches_samples_at_odd_and_hd_sizes(self):
+        mp4 = record.exe_path().with_name('nova_mp4.exe')
+        colors = [(224, 8, 5), (9, 202, 5), (18, 45, 232), (125, 145, 164)]
+        for width, height in [(321, 181), (1280, 720)]:
+            for i, color in enumerate(colors, 1):
+                Image.new('RGB', (width, height), color).save(self.root / f'frame-{i:04d}.png')
+            with patch.object(record.shutil, 'which', return_value=None):
+                video, why, media = record.encode_capture(self.root, 60, len(colors), False)
+            self.assertTrue(video, why)
+            self.assertEqual(media['video_matrix'], 'bt709')
+            self.assertEqual((media['width'], media['height']), (width + width % 2, height + height % 2))
+            decoded = json.loads(subprocess.check_output([mp4, '--verify', video, '--markers'], timeout=60))
+            self.assertEqual(len(decoded['video_green8']), len(colors))
+            for actual, (_, green, _) in zip(decoded['video_green8'], colors):
+                self.assertLessEqual(abs(actual - green), 6)
+            Path(video).unlink()
+
     @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe').is_file(),
                          'build nova_mp4 first')
     def test_silent_capture_decodes_count_and_cadence_before_publication(self):
@@ -944,6 +962,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         entry.write_text('throw new Error("wrong entry")')
         active = invoke('entry=src/manual mix.ts', 'speed=max', 'input=events.json', 'pipeline=overlap')
         self.assertEqual(active['media']['pipeline'], 'overlap')
+        self.assertEqual(active['media']['video_matrix'], 'bt709')
         self.assertGreater(active['media']['temporary_video_bytes'], 0)
         self.assertGreaterEqual(active['media']['mux_s'], 0)
         self.assertEqual(active['script']['entry'], 'src/manual mix.ts')

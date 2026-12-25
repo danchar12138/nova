@@ -162,7 +162,15 @@ def encode_mp4(out, fps, audio_path=None, *, live=None):
         cmd = [ffmpeg, "-y", "-loglevel", "error", "-nostats", "-progress", "pipe:2", "-framerate", str(fps), "-i", "frame-%04d.png"]
         if audio_path:
             cmd += ["-i", Path(audio_path).name, "-map", "0:v:0", "-map", "1:a:0"]
-        cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
+        width, height = media_process.png_size(out / 'frame-0001.png')
+        filters = []
+        if width % 2 or height % 2:
+            # Pad in RGB before chroma subsampling, matching native edge replication.
+            filters.extend(['format=rgb24', f'pad={width + width % 2}:{height + height % 2}:0:0',
+                            f'fillborders=right={width % 2}:bottom={height % 2}:mode=smear'])
+        filters.extend(['scale=out_color_matrix=bt709:out_range=tv',
+                        'setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709'])
+        cmd += ["-vf", ','.join(filters), "-c:v", "libx264", "-pix_fmt", "yuv420p"]
         if audio_path:
             cmd += ["-c:a", "aac"]
         cmd.append(target.name)
@@ -252,7 +260,7 @@ HELP = (f'Default audio={DEFAULT_AUDIO} mixes an initialized AudioSystem, 1 requ
         f'pipeline=auto overlaps native H.264 encoding without FFmpeg at >= {media_process.MIN_FRAME_PIXELS} pixels/frame '
         f'and >= {media_process.MIN_TOTAL_PIXELS} total (first PNG x frames). '
         'overlap forces native encoding with extra temporary video space for audio. serial waits for capture. '
-        'Full recording writes PNG, MP4 and capture.json, '
+        'Full recording writes PNG, SDR MP4 (BT.709, 4:2:0, odd dimensions repeat the last column or row) and capture.json, '
         'plus WAV and embedded AAC with mixing. Probe writes samples only. Use recover after interruption. '
         'retry=NAME reuses saved frames and WAV without a new run. '
         f'Capture stops after {CAPTURE_IDLE_TIMEOUT}s without observed frame or sheet progress. '
@@ -437,9 +445,16 @@ def encode_capture(folder, fps, frames, audio, *, live=None):
 
 def encoding_evidence(media):
     # Never echo untrusted decoder values (for example NaN) into JSON on failure.
-    fields = ('pcm_signal', 'decoded_signal', 'audio_windows', 'encoder', 'encode_progress', 'decode_progress', 'encode_s', 'decode_s',
-              'pipeline', 'capture_overlap_s', 'video_encode_s', 'mux_s', 'temporary_video_bytes')
-    return {key: media[key] for key in fields if media and key in media}
+    fields = ('pcm_signal', 'decoded_signal', 'audio_windows', 'encoder', 'encode_progress', 'decode_progress',
+              'encode_s', 'decode_s', 'pipeline', 'capture_overlap_s', 'video_encode_s', 'mux_s', 'temporary_video_bytes')
+    evidence = {key: media[key] for key in fields if media and key in media}
+    if media:
+        for key in ('width', 'height'):
+            if type(media.get(key)) is int and media[key] > 0:
+                evidence[key] = media[key]
+        if media.get('video_matrix') in ('bt709', 'bt601', 'unknown'):
+            evidence['video_matrix'] = media['video_matrix']
+    return evidence
 
 
 def attempt_lock(folder):
