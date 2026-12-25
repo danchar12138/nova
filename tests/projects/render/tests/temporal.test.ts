@@ -1,4 +1,4 @@
-import { Color, createTexture, Mesh, MeshBasicMaterial, NovaError, PerspectiveCamera, PlaneGeometry,
+import { BufferAttribute, Color, createTexture, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, NovaError, PerspectiveCamera, PlaneGeometry,
     PostEffect, Renderer, Scene, TemporalResolve, TextureUsage, type GpuTexture, type PostContext } from "nova";
 import { expect, it } from "nova/test";
 import { linearSceneRgb } from "./linear-scene-rgb";
@@ -114,5 +114,78 @@ it("exact graphics > moving subpixel strips retain analytic coverage and limit f
         }
         expect(error / count).toBeLessThan(0.18);
         expect(residual / count).toBeLessThan(0.15);
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > a new occluder and a newly exposed gap reject unsupported history immediately", async () => {
+    const r = new Renderer({ width: 96, height: 64, present: false, upscaler: "taa" });
+    r.mode = "raster"; r.gi.enabled = r.ao.enabled = r.caustics.enabled = false;
+    const camera = new PerspectiveCamera(90, 1.5, 0.01, 100);
+    const white = new MeshBasicMaterial({color:0xffffff}), black = new MeshBasicMaterial({color:0});
+    const panel = new Mesh(new PlaneGeometry(5,32),black);
+    const back = new Mesh(new PlaneGeometry(128,128),white);
+    const left = new Mesh(new PlaneGeometry(64,32),white), right = new Mesh(left.geometry,white);
+    panel.position.z = left.position.z = right.position.z = -16;
+    back.position.z = -32;
+    try {
+        for (const gap of [false,true]) {
+            const scene = new Scene(); scene.background = new Color(0);
+            if (gap) scene.add(left,right);
+            else scene.add(back,panel);
+            r.resetTemporal();
+            for (let f = 0; f < 10; f++) {
+                const covered = f >= 4 && f < 8;
+                panel.visible = covered;
+                left.position.x = covered ? -34.5 : -32; right.position.x = -left.position.x;
+                r.render(scene,camera);
+                const rgb = await linearSceneRgb(r);
+                for (let x = 45; x <= 50; x++) {
+                    const value = rgb[3*(32*96+x)]!;
+                    expect(Math.abs(value - (covered ? 0 : 1))).toBeLessThan(0.001);
+                }
+            }
+        }
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > moving fine detail over a gradient preserves contrast and clears when hidden", async () => {
+    const r = new Renderer({ width: 96, height: 64, present: false, upscaler: "taa" });
+    r.mode = "raster"; r.gi.enabled = r.ao.enabled = r.caustics.enabled = false;
+    const scene = new Scene(), camera = new PerspectiveCamera(90, 1.5, 0.01, 100);
+    const g = new PlaneGeometry(192,128);
+    g.setAttribute("color",new BufferAttribute(new Float32Array([.05,.05,.05,.4,.4,.4,.05,.05,.05,.4,.4,.4]),3));
+    const back = new Mesh(g,new MeshBasicMaterial({vertexColors:true})); back.position.z = -64;
+    scene.add(back);
+    try {
+        r.render(scene,camera);
+        const background = await linearSceneRgb(r);
+        expect(background[3*(32*96+90)]! - background[3*(32*96+6)]!).toBeGreaterThan(0.25);
+        for (const light of [true,false]) {
+            const strips = new InstancedMesh(new PlaneGeometry(.55,20),new MeshBasicMaterial({color:light?0xffffff:0}),39);
+            scene.add(strips); r.resetTemporal();
+            let energy = 0, residual = 0;
+            const previous = new Float64Array(96);
+            for (let f = 0; f <= 32; f++) {
+                const ideal = new Float64Array(96);
+                for (let k = 0; k < 39; k++) {
+                    const center = (k-19)*1.9 + (f-16)*.167;
+                    strips.setMatrixAt(k,new Matrix4().makeTranslation(center,0,-32));
+                    for (let x = 0; x < 96; x++) ideal[x] += Math.max(0,Math.min(x+1,48+center+.275)-Math.max(x,48+center-.275));
+                }
+                strips.visible = f < 32; r.render(scene,camera);
+                const rgb = await linearSceneRgb(r);
+                for (let x = 0; x < 96; x++) {
+                    const i = 3*(32*96+x), base = background[i]!, delta = rgb[i]! - base;
+                    if (f === 32) { expect(Math.abs(delta)).toBeLessThan(.01); continue; }
+                    const signal = delta / ((light ? 1 : 0) - base), error = signal - ideal[x]!;
+                    if (f >= 8) { energy += signal; residual += Math.abs(error-previous[x]!); }
+                    previous[x] = error;
+                }
+            }
+            expect(energy/(24*39*.55)).toBeGreaterThan(.65);
+            expect(energy/(24*39*.55)).toBeLessThan(1.15);
+            expect(residual/(24*96)).toBeLessThan(.095);
+            scene.remove(strips);
+        }
     } finally { r.dispose(); }
 });

@@ -45,6 +45,22 @@ float3 sampleHistory(float2 uv)
     return max(r / (1.0 - omitted), 0.0);
 }
 
+// Keep only one-pixel depth runs. Radius 2 already belongs to the local neighbourhood,
+// radius 9 closes the last candidate. A solid silhouette or a screen edge has no closing gap.
+float3 thinContrast(int2 base, int2 step, float foreground, float3 mean, float3 direction)
+{
+    uint mask = 0;
+    for (int j = 0; j < 7; ++j)
+    {
+        int2 r = clamp(base + (j+3)*step, int2(0,0), int2(p.renderSize)-1);
+        if (p.depth.Load(int3(r,0)) > foreground) mask |= 1u << j;
+    }
+    uint isolated = mask & ~((mask << 1) | (mask >> 1)) & 63u;
+    if (isolated == 0) return 0;
+    int2 r = base + (int(firstbitlow(isolated))+3)*step;
+    return (toYCoCg(p.current.Load(int3(r,0)).rgb) - mean) * direction;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -57,7 +73,8 @@ void main(uint3 id : SV_DispatchThreadID)
     int2 base = clamp(int2(floor(q + p.jitter)), int2(0, 0), int2(p.renderSize) - 1);
     // Reversed Z. Preserve the center on ties. Thin foreground edges can fall between motion samples.
     int2 motionPixel = base;
-    float closest = p.depth.Load(int3(base, 0));
+    float centerDepth = p.depth.Load(int3(base, 0));
+    float closest = centerDepth;
     // Neighbourhood statistics and the jitter-aware weighted current color.
     float3 m1 = float3(0, 0, 0), m2 = float3(0, 0, 0);
     float3 acc = float3(0, 0, 0);
@@ -110,9 +127,24 @@ void main(uint3 id : SV_DispatchThreadID)
     if (all(huv > 0.0) && all(huv < 1.0))
     {
         float3 h = toYCoCg(sampleHistory(huv));
+        // A jittered frame may miss an entire run of subpixel features. Opposing isolated
+        // foreground samples can bound history, never supply the current color or motion.
+        if (p.blend < 1.0 && any(abs(h - mean) > extent))
+        {
+            // Extrapolate the local reversed-depth slope from radius 2 to radius 8.
+            float foreground = centerDepth + 4.0 * (closest - centerDepth);
+            float3 direction = sign(h - mean);
+            for (int i = 0; i < 2; ++i)
+            {
+                int2 axis = i == 0 ? int2(1,0) : int2(0,1);
+                float3 a = thinContrast(base, axis, foreground, mean, direction);
+                float3 b = thinContrast(base, -axis, foreground, mean, direction);
+                extent = max(extent, 0.5 * min(a,b));
+            }
+        }
         // Clip toward the neighbourhood mean (keeps hue better than a per-channel clamp).
         float3 dir = h - mean;
-        // A constant neighbourhood has exactly zero extent. Never leave an epsilon-coloured trail.
+        // Unsupported channels with zero extent clip exactly to the mean.
         float3 inv = select(abs(dir) > extent, extent / max(abs(dir), 1e-20), 1.0);
         float t = saturate(min(inv.x, min(inv.y, inv.z)));
         float3 clipped = mean + dir * t;

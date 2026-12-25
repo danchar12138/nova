@@ -140,6 +140,10 @@ it("local edits > instance keys keep reconstructed subpixel motion invariant und
         fs.writeFile(".nova/key-taa.png",encodePng({width:288,height:72,data}));
         expect(Math.max(...rows)).toBeLessThan(0.001);
         expect(Math.max(...errors)).toBeGreaterThan(0.05);
+        // An identical reference can still lose most of the signal. Also check against exact pixel coverage.
+        expect(Math.min(...coverage)).toBeGreaterThan(0.60);
+        expect(Math.max(...coverage)).toBeLessThan(1.10);
+        expect(mae.slice(8).reduce((a,b)=>a+b,0)/10).toBeLessThan(0.17);
     } finally { r.dispose(); ref.dispose(); control.dispose(); fs.writeFile(".nova/key-taa.json",JSON.stringify({rows,errors,coverage,mae})); }
 });
 

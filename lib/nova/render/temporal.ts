@@ -29,7 +29,9 @@ export interface TemporalInputs {
 /** Temporal anti-aliasing and upscaling (TAA / TAAU, 自绘时域抗锯齿与超分辨率). Same pass as {@link Renderer.antialiasing}.
  * One GPU dispatch. No hidden frame state. Alternate two output textures per view, before UI and tone mapping.
  * For distant shimmer (远景闪烁) compare current to output before final scaling. See {@link AreaDownsample} for minification.
- * Foreground depth guides edge motion. Transparent layers and newly visible surfaces can retain history.
+ * Foreground depth guides edge motion. When history would be clipped, up to 28 additional depth reads and four
+ * color reads look for isolated nearer samples on opposite sides (3–8 render pixels). They only bound history.
+ * Sparse lines may still vanish. Transparent layers and newly visible surfaces can retain history.
  * @example
  * const taa = new TemporalResolve();
  * // Use the actual projection jitter. Omit history on a cut.
