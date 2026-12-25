@@ -1,7 +1,10 @@
 #include "nova/core/image_io.h"
 
+#include <process.h>
+
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstdio>
 #include <cstring>
@@ -172,11 +175,24 @@ Result<void> writeRows(const std::filesystem::path& path, uint32_t width, uint32
     if (!png)
         return png.error();
     const auto encoded = nowNs();
-    std::ofstream out(path, std::ios::binary);
-    out.write(reinterpret_cast<const char*>(png.value().data()), static_cast<std::streamsize>(png.value().size()));
-    out.close();
-    if (!out)
-        return makeError(err::IO_1, "cannot write PNG " + path.string());
+    // Live consumers may open the final name immediately. Only expose a complete, closed PNG.
+    static std::atomic_uint64_t sequence{0};
+    auto pending = path;
+    pending += "." + std::to_string(_getpid()) + "." + std::to_string(sequence.fetch_add(1)) + ".tmp";
+    std::FILE* out = nullptr;
+    if (_wfopen_s(&out, pending.c_str(), L"wbx") != 0)
+        return makeError(err::IO_1, "cannot stage PNG " + path.string());
+    const auto& data = png.value();
+    const auto written = std::fwrite(data.data(), 1, data.size(), out);
+    const bool closed = std::fclose(out) == 0;
+    std::error_code ec;
+    if (closed && written == data.size())
+        std::filesystem::rename(pending, path, ec);
+    if (!closed || written != data.size() || ec) {
+        const auto detail = ec ? ": " + ec.message() : "";
+        std::filesystem::remove(pending, ec);
+        return makeError(err::IO_1, "cannot write PNG " + path.string() + detail);
+    }
     if (timing)
         *timing = {encoded - start, nowNs() - encoded};
     return {};

@@ -75,7 +75,7 @@ class RecordAudio(unittest.TestCase):
             (shots / 'frame-0001.png').write_bytes(b'new frame')
             return 0, dict(sim_frames=1), ''
 
-        def encode(folder, fps, audio_path=None):
+        def encode(folder, fps, audio_path=None, *, live=None):
             target = folder / 'video.mp4'
             target.write_bytes(b'partial' if fail else b'new video')
             return ('', 'encoder failed', None) if fail else (str(target), '', None)
@@ -229,7 +229,7 @@ for i in range(30):
             (capture_dir(project, args) / 'frame-0001.png').write_bytes(b'complete')
             return 0, dict(sim_frames=1), ''
 
-        def interrupt(stage, *args):
+        def interrupt(stage, *args, live=None):
             (stage / 'video.mp4').write_bytes(b'partial')
             self.assertEqual(record.recovery_options(self.root)['pending_encodes'], [])
             with redirect_stdout(StringIO()):
@@ -357,7 +357,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
                 (shots / f'frame-{index:04d}.png').write_bytes(bytes([index]))
             return 0, dict(sim_frames=2, audio_usage=dict(initializations=1, offline_sample_frames=1600), replay=dict(complete=True)), ''
 
-        def retry(folder, fps, audio_path):
+        def retry(folder, fps, audio_path, *, live=None):
             self.assertEqual(fps, 60)
             self.assertEqual((folder / 'frame-0002.png').read_bytes(), bytes([2]))
             self.assertEqual(audio_path.read_bytes(), (failed / 'mix.wav').read_bytes())
@@ -428,7 +428,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
                 (shots / f'frame-{i:04d}.png').write_bytes(b'image')
             return 0, dict(sim_frames=61, audio_usage=dict(initializations=1, offline_sample_frames=48800), replay=dict(complete=True)), ''
 
-        def encode(folder, fps, audio_path):
+        def encode(folder, fps, audio_path, *, live=None):
             target = folder / 'video.mp4'
             target.write_bytes(b'encoded')
             return str(target), '', dict(frames=61, has_audio=True, audio_peak=peak, audio_pcm_frames=48800,
@@ -817,7 +817,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
             return 0, dict(sim_frames=2, audio_usage=dict(initializations=1, offline_sample_frames=1600), replay=dict(complete=True, results=[]),
                            script=dict(entry='src/main.ts', entry_source='default', loads=1)), ''
 
-        def encode(out, fps, audio_path=None):
+        def encode(out, fps, audio_path=None, *, live=None):
             self.assertEqual(fps, 60)
             self.assertEqual(Path(audio_path), out / 'mix.wav')
             return str(out / 'video.mp4'), '', dict(frames=2, video_pts_100ns=[0, 166667], has_audio=True, audio_peak=0.0, audio_pcm_frames=1600,
@@ -863,6 +863,14 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         silent = run('--verify', 'silent.mp4')
         self.assertEqual(silent.returncode, 0, silent.stdout + silent.stderr)
         self.assertFalse(json.loads(silent.stdout)['has_audio'])
+        prior = (self.root / 'silent.mp4').read_bytes()
+        alias = run('--mux', 'silent.mp4', 'silent.mp4', '--audio', wav.name)
+        self.assertNotEqual(alias.returncode, 0)
+        self.assertEqual((self.root / 'silent.mp4').read_bytes(), prior)
+        cut = subprocess.run([str(mp4), 'frames', 'cut.mp4', '--follow', '60'], cwd=self.root,
+                             input=b'F'*7, capture_output=True, timeout=15)
+        self.assertNotEqual(cut.returncode, 0)
+        self.assertIn(b'capture stopped', cut.stdout)
 
         encoded = run('frames', 'muxed.mp4', '--fps', '60', '--audio', wav.name)
         self.assertEqual(encoded.returncode, 0, encoded.stdout + encoded.stderr)
@@ -927,7 +935,10 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         custom.write_text(entry.read_text().replace('}});', '} if(AudioSystem.current){AudioSystem.current.render(123);'
                                                    'AudioSystem.current.render(277);}});'))
         entry.write_text('throw new Error("wrong entry")')
-        active = invoke('entry=src/manual mix.ts', 'speed=max', 'input=events.json')
+        active = invoke('entry=src/manual mix.ts', 'speed=max', 'input=events.json', 'pipeline=overlap')
+        self.assertEqual(active['media']['pipeline'], 'overlap')
+        self.assertGreater(active['media']['temporary_video_bytes'], 0)
+        self.assertGreaterEqual(active['media']['mux_s'], 0)
         self.assertEqual(active['script']['entry'], 'src/manual mix.ts')
         self.assertEqual(active['script']['entry_source'], 'override')
         self.assertEqual(active['script']['configured_entry'], 'src/main.ts')
@@ -987,7 +998,12 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         self.assertIn('801', failed['message'])
         self.assertEqual(manifest.read_bytes(), saved)
         entry.write_text('export {};')
-        absent = invoke()
+        serial = invoke()
+        self.assertEqual(serial['media']['pipeline'], 'serial')
+        self.assertEqual(serial['media']['pipeline_requested'], 'auto')
+        absent = invoke('pipeline=overlap')
+        self.assertEqual(absent['media']['pipeline'], 'overlap')
+        self.assertNotIn('mux_s', absent['media'])
         self.assertFalse(Path(active['input_snapshot']).exists())
         self.assertEqual(absent['mix_signal'], 'no-mixer')
         self.assertEqual(absent['script']['entry_source'], 'nova.json')
@@ -996,8 +1012,86 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
         self.assertFalse((Path(absent['dir']) / 'mix.wav').exists())
         self.assertIsNone(absent['audio'])
 
+    @unittest.skipUnless(record.exe_path().with_name('nova_mp4.exe').is_file(), 'build nova_mp4 first')
+    def test_live_capture_waits_for_numeric_order_and_rejects_changed_inputs(self):
+        import time
+        folder = self.root / 'media'
+        folder.mkdir()
+        mp4 = record.exe_path().with_name('nova_mp4.exe')
+        with record.media_process.LiveVideo(mp4, folder, 60, 8, auto=False) as live:
+            for n in (2, 1, 4, 3, 5, 6, 8, 7):
+                tmp = folder / 'writing.png'
+                Image.new('RGB', (64, 64), (0, 255 if n % 2 else 0, 0)).save(tmp)
+                tmp.rename(folder / f'frame-{n:04d}.png')
+            live.capture_finished(time.monotonic())
+            _, counters, _ = live.finish()
+            self.assertEqual(counters['frame'], 8)
+            result = subprocess.run([str(mp4), '--verify', live.target.name, '--markers'], cwd=self.root,
+                                    capture_output=True, timeout=30, check=True)
+            self.assertEqual([n > 128 for n in json.loads(result.stdout)['video_green8']], [True, False] * 4)
+            (folder / 'frame-0001.png').write_bytes(b'changed')
+            with self.assertRaisesRegex(OSError, 'changed.*frame 1'):
+                live.finish()
+        self.assertFalse(live.target.exists())
+        (folder / 'frame-0001.png').unlink()
+        with record.media_process.LiveVideo(mp4, folder, 60, 9, auto=False) as pending:
+            pending.capture_finished(time.monotonic())
+            with self.assertRaises(OSError):
+                pending.finish()
+        self.assertFalse(pending.target.exists())
+
+    @unittest.skipUnless(record.exe_path().with_name('nova_mp4.exe').is_file(), 'build nova_mp4 first')
+    def test_failed_overlapped_mux_preserves_last_success_and_retries_with_no_simulation(self):
+        old = self.root / '.nova/record/video.mp4'
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b'previous')
+        original = record.media_process.run_media
+
+        def source(project, args, **kwargs):
+            folder = capture_dir(project, args)
+            for i in range(1, 31):
+                Image.new('RGB', (64, 64), (0, i*6, 0)).save(folder / f'frame-{i:04d}.png')
+            (folder / 'mix.f32').write_bytes(bytes(audio.BLOCK.size * 30))
+            return 0, dict(sim_frames=30, audio_usage=dict(initializations=1, offline_sample_frames=24000)), ''
+
+        def fail_mux(cmd, *args, **kwargs):
+            if '--mux' in cmd:
+                raise OSError('injected mux failure')
+            return original(cmd, *args, **kwargs)
+
+        with patch.object(record, 'run_engine', side_effect=source) as engine, patch.object(record.shutil, 'which', return_value=None):
+            with patch.object(record.media_process, 'run_media', side_effect=fail_mux), redirect_stdout(StringIO()) as out:
+                self.assertNotEqual(record.record([str(self.root), 'frames=30', 'pipeline=overlap']), 0)
+            result = json.loads(out.getvalue())
+            self.assertEqual(result['message'], 'injected mux failure')
+            self.assertFalse((Path(result['dir']) / 'video.mp4').exists())
+            self.assertTrue((Path(result['dir']) / 'mix.wav').exists())
+            self.assertEqual(old.read_bytes(), b'previous')
+            with redirect_stdout(StringIO()) as out:
+                self.assertEqual(record.record(result['retry_args'][1:]), 0, out.getvalue())
+            decoded = json.loads(out.getvalue())['decoded']
+            self.assertTrue(decoded['video_timing_checked'])
+            self.assertEqual(decoded['frames'], 30)
+            self.assertEqual(decoded['decoded_signal'], 'silent')
+            self.assertEqual(old.read_bytes(), b'previous')
+            engine.assert_called_once()
+
+    def test_auto_encoder_thresholds_come_from_actual_image_size_and_total_work(self):
+        folder = self.root / 'media'
+        folder.mkdir()
+        for w, h, n, expected in [(1920,1080,600,False), (3840,2160,119,False), (3840,2160,120,True), (2560,1440,300,True)]:
+            Image.new('RGB', (w,h)).save(folder / 'frame-0001.png')
+            with patch.object(record.media_process, 'run_media', side_effect=OSError('started')) as start:
+                with record.media_process.LiveVideo('unused', folder, 60, n, auto=True) as live:
+                    if expected:
+                        with self.assertRaisesRegex(OSError, 'started'):
+                            live.finish()
+                    else:
+                        self.assertIsNone(live.finish())
+                    self.assertEqual(start.called, expected)
+
     def test_reject_conflicting_options(self):
-        for option in ('fps=30', 'entry=manual.ts', 'speed=2', 'shots=1', 'headless=0', 'frames=9',
+        for option in ('fps=30', 'entry=manual.ts', 'speed=2', 'pipeline=wrong', 'shots=1', 'headless=0', 'frames=9',
                        'probe=1:2', 'probe=0:2:1', 'probe=1:3:1', 'probe=1:2:0', 'probe=2:1:1'):
             with redirect_stdout(StringIO()):
                 self.assertEqual(record.record([str(self.root), 'frames=2', 'audio=1', option]), 5)

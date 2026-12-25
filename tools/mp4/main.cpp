@@ -2,6 +2,8 @@
 //   nova_mp4 <frames-dir> <out.mp4> [--fps N] [--kbps N] [--prefix frame-] [--audio mix.wav]
 //   nova_mp4 --verify <video.mp4> [--timeline|--markers]   video and PCM times (100 ns); markers also read the first
 //   RGB32 green byte
+//   nova_mp4 <frames-dir> <silent.mp4> --follow N    one 'F' on stdin per complete numeric PNG
+//   nova_mp4 --mux <silent.mp4> <out.mp4> --audio mix.wav [--fps N]    copy compressed video
 // Append --progress for cumulative video and PCM frame counts on stderr.
 // The frames are the PNG files of the folder whose names start with the prefix (default "frame-"), in numeric suffix
 // order, then name order. Odd sizes are padded by one pixel (H.264 needs even sizes). The default bitrate is about 0.12
@@ -14,6 +16,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -21,6 +24,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <format>
 #include <future>
 #include <string>
 #include <string_view>
@@ -89,6 +93,34 @@ HRESULT audioType(IMFMediaType* type, bool compressed) {
     if (SUCCEEDED(hr) && compressed)
         hr = type->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0);
     return hr;
+}
+
+std::vector<fs::path> frameFiles(const fs::path& folder, const std::string& prefix) {
+    std::vector<fs::path> files;
+    for (const auto& e : fs::directory_iterator(folder)) {
+        const std::string name = e.path().filename().string();
+        if (e.is_regular_file() && e.path().extension() == ".png" && name.rfind(prefix, 0) == 0)
+            files.push_back(e.path());
+    }
+    // %04d specifies a minimum width. Lexical order moves frame-10000 ahead of frame-9999.
+    // Compare decimal suffixes without integer conversion; other names retain lexical order after numbered frames.
+    const auto number = [&prefix](std::string_view stem) {
+        const auto digits = stem.substr(prefix.size());
+        if (digits.empty() || digits.find_first_not_of("0123456789") != std::string_view::npos)
+            return std::string_view{};
+        const auto firstDigit = digits.find_first_not_of('0');
+        return digits.substr(firstDigit == std::string_view::npos ? digits.size() - 1 : firstDigit);
+    };
+    std::sort(files.begin(), files.end(), [&](const fs::path& a, const fs::path& b) {
+        const auto left = a.stem().string(), right = b.stem().string();
+        const auto x = number(left), y = number(right);
+        if (x.empty() != y.empty())
+            return !x.empty();
+        if (x.size() != y.size())
+            return x.size() < y.size();
+        return x != y ? x < y : left < right;
+    });
+    return files;
 }
 
 }  // namespace
@@ -271,7 +303,8 @@ int main(int argc, char** argv) {
         std::string(argv[1]) == "--verify")
         return verify(argv[2], argc == 4, argc == 4 && std::string(argv[3]) == "--markers", progress);
     std::vector<std::string> positional;
-    unsigned fps = 60, kbps = 0;
+    unsigned fps = 60, kbps = 0, follow = 0;
+    bool mux = false;
     std::string prefix = "frame-", audioPath;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -280,47 +313,67 @@ int main(int argc, char** argv) {
         else if (a == "--prefix" && i + 1 < argc) prefix = argv[++i];
         else if (a == "--audio" && i + 1 < argc)
             audioPath = argv[++i];
-        else positional.push_back(a);
+        else if (a == "--mux")
+            mux = true;
+        else if (a == "--follow" && i + 1 < argc) {
+            const std::string_view count(argv[++i]);
+            const auto parsed = std::from_chars(count.data(), count.data() + count.size(), follow);
+            if (parsed.ec != std::errc{} || parsed.ptr != count.data() + count.size() || !follow)
+                return fail("expected positive frame count");
+        } else
+            positional.push_back(a);
     }
     if (positional.size() != 2 || fps == 0)
-        return fail("usage: nova_mp4 <frames-dir> <out.mp4> [--fps N] [--kbps N] [--prefix frame-] [--audio mix.wav]");
-    std::vector<fs::path> files;
-    for (const auto& e : fs::directory_iterator(positional[0])) {
-        const std::string name = e.path().filename().string();
-        if (e.is_regular_file() && e.path().extension() == ".png" && name.rfind(prefix, 0) == 0) files.push_back(e.path());
-    }
-    // %04d specifies a minimum width. Lexical order moves frame-10000 ahead of frame-9999.
-    // Compare decimal suffixes without integer conversion; other names retain lexical order after numbered frames.
-    const auto number = [&prefix](std::string_view stem) {
-        const auto digits = stem.substr(prefix.size());
-        if (digits.empty() || digits.find_first_not_of("0123456789") != std::string_view::npos)
-            return std::string_view{};
-        const auto firstDigit = digits.find_first_not_of('0');
-        return digits.substr(firstDigit == std::string_view::npos ? digits.size() - 1 : firstDigit);
-    };
-    std::sort(files.begin(), files.end(), [&](const fs::path& a, const fs::path& b) {
-        const auto left = a.stem().string(), right = b.stem().string();
-        const auto x = number(left), y = number(right);
-        if (x.empty() != y.empty())
-            return !x.empty();
-        if (x.size() != y.size())
-            return x.size() < y.size();
-        return x != y ? x < y : left < right;
-    });
-    if (files.empty()) return fail("no PNG frames with the prefix '" + prefix + "' in " + positional[0]);
-    auto read = nova::readPng(files[0]);
-    if (!read)
-        return fail("cannot read " + files[0].string());
-    const UINT32 sourceWidth = read.value().width, sourceHeight = read.value().height;
-    const UINT32 width = (sourceWidth + 1) & ~1u, height = (sourceHeight + 1) & ~1u;
-    if (width * 4ull * height > MAXDWORD)
-        return fail("video frame exceeds the media buffer size limit");
-    if (kbps == 0) kbps = std::max<unsigned>(4000, static_cast<unsigned>(static_cast<double>(width) * height * fps * 0.12 / 1000.0));
-
+        return fail(
+            "usage: nova_mp4 <frames-dir> <out.mp4> [--fps N] [--kbps N] [--prefix frame-] [--audio mix.wav | --follow "
+            "N] or --mux <video.mp4> <out.mp4> --audio mix.wav [--fps N]");
+    if ((mux && (follow || audioPath.empty())) || (follow && !audioPath.empty()))
+        return fail("follow encodes video only, mux needs an audio track");
     CHECK(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "CoInitializeEx");
     CHECK(MFStartup(MF_VERSION), "MFStartup");
+    DWORD stream = 0;
+    ComPtr<IMFSourceReader> video;
+    ComPtr<IMFMediaType> compressed;
+    UINT32 width = 0, height = 0;
+    std::vector<fs::path> files;
+    nova::Image img;
+    auto filename = [&](size_t index) {
+        return follow ? fs::path(positional[0]) / std::format("{}{:04}.png", prefix, index + 1) : files[index];
+    };
+    if (mux) {
+        CHECK(MFCreateSourceReaderFromURL(fs::path(positional[0]).wstring().c_str(), nullptr, &video),
+              "open encoded video");
+        CHECK(video->GetNativeMediaType(videoId, 0, &compressed), "compressed video type");
+        GUID codec{};
+        CHECK(compressed->GetGUID(MF_MT_SUBTYPE, &codec), "video codec");
+        if (codec != MFVideoFormat_H264)
+            return fail("mux needs H.264 video");
+        CHECK(MFGetAttributeSize(compressed.Get(), MF_MT_FRAME_SIZE, &width, &height), "video size");
+        CHECK(video->SetCurrentMediaType(videoId, nullptr, compressed.Get()), "read compressed video");
+    } else {
+        if (!follow)
+            files = frameFiles(positional[0], prefix);
+        if (follow ? std::getchar() != 'F' : files.empty())
+            return fail("no complete PNG frames");
+        auto first = nova::readPng(filename(0));
+        if (!first)
+            return fail("cannot read first frame");
+        img = first.takeValue();
+        width = (img.width + 1) & ~1u;
+        height = (img.height + 1) & ~1u;
+        if (width * 4ull * height > MAXDWORD)
+            return fail("video frame exceeds the media buffer size limit");
+        if (kbps == 0)
+            kbps = std::max<unsigned>(4000,
+                                      static_cast<unsigned>(static_cast<double>(width) * height * fps * 0.12 / 1000.0));
+    }
+    const fs::path destination(positional[1]);
+    std::error_code same;
+    if ((mux && fs::equivalent(positional[0], destination, same)) ||
+        (!audioPath.empty() && fs::equivalent(audioPath, destination, same)))
+        return fail("output must differ from input tracks");
     ComPtr<IMFAttributes> attrs;
-    MFCreateAttributes(&attrs, 2);
+    CHECK(MFCreateAttributes(&attrs, 2), "writer attributes");
     attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
     attrs->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, 1);
     const auto parent = fs::path(positional[1]).parent_path();
@@ -329,30 +382,34 @@ int main(int argc, char** argv) {
     ComPtr<IMFSinkWriter> writer;
     CHECK(MFCreateSinkWriterFromURL(fs::path(positional[1]).wstring().c_str(), nullptr, attrs.Get(), &writer), "MFCreateSinkWriterFromURL");
 
-    ComPtr<IMFMediaType> out;
-    MFCreateMediaType(&out);
-    out->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    out->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
-    out->SetUINT32(MF_MT_AVG_BITRATE, kbps * 1000);
-    out->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-    out->SetUINT32(MF_MT_MPEG2_PROFILE, 100);   // High
-    MFSetAttributeSize(out.Get(), MF_MT_FRAME_SIZE, width, height);
-    MFSetAttributeRatio(out.Get(), MF_MT_FRAME_RATE, fps, 1);
-    MFSetAttributeRatio(out.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-    DWORD stream = 0;
-    CHECK(writer->AddStream(out.Get(), &stream), "AddStream (H.264 encoder)");
+    if (mux) {
+        CHECK(writer->AddStream(compressed.Get(), &stream), "add compressed video");
+        CHECK(writer->SetInputMediaType(stream, compressed.Get(), nullptr), "copy compressed video");
+    } else {
+        ComPtr<IMFMediaType> out;
+        MFCreateMediaType(&out);
+        out->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        out->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
+        out->SetUINT32(MF_MT_AVG_BITRATE, kbps * 1000);
+        out->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        out->SetUINT32(MF_MT_MPEG2_PROFILE, 100);  // High
+        MFSetAttributeSize(out.Get(), MF_MT_FRAME_SIZE, width, height);
+        MFSetAttributeRatio(out.Get(), MF_MT_FRAME_RATE, fps, 1);
+        MFSetAttributeRatio(out.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+        CHECK(writer->AddStream(out.Get(), &stream), "AddStream (H.264 encoder)");
 
-    // RGB32 is stored bottom-up unless the stride is negative: use a negative default stride-free layout by flipping rows ourselves (top-down rows, positive stride).
-    ComPtr<IMFMediaType> in;
-    MFCreateMediaType(&in);
-    in->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    in->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
-    in->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-    in->SetUINT32(MF_MT_DEFAULT_STRIDE, static_cast<UINT32>(-static_cast<int>(width * 4)));
-    MFSetAttributeSize(in.Get(), MF_MT_FRAME_SIZE, width, height);
-    MFSetAttributeRatio(in.Get(), MF_MT_FRAME_RATE, fps, 1);
-    MFSetAttributeRatio(in.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-    CHECK(writer->SetInputMediaType(stream, in.Get(), nullptr), "SetInputMediaType");
+        // Store bottom-up RGB32. The negative stride describes the direction to the next display row.
+        ComPtr<IMFMediaType> in;
+        MFCreateMediaType(&in);
+        in->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        in->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+        in->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        in->SetUINT32(MF_MT_DEFAULT_STRIDE, static_cast<UINT32>(-static_cast<int>(width * 4)));
+        MFSetAttributeSize(in.Get(), MF_MT_FRAME_SIZE, width, height);
+        MFSetAttributeRatio(in.Get(), MF_MT_FRAME_RATE, fps, 1);
+        MFSetAttributeRatio(in.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+        CHECK(writer->SetInputMediaType(stream, in.Get(), nullptr), "SetInputMediaType");
+    }
     DWORD audioStream = 0;
     ComPtr<IMFSourceReader> audio;
     if (!audioPath.empty()) {
@@ -368,55 +425,72 @@ int main(int argc, char** argv) {
     }
     CHECK(writer->BeginWriting(), "BeginWriting");
 
-    // Decode ahead in numeric order. Limit in-flight RGBA payload, independent of clip duration.
-    const size_t ahead = std::clamp<size_t>((96ull << 20) / (width * 4ull * height), 1, 4);
+    const UINT32 sourceWidth = img.width, sourceHeight = img.height;
+    const size_t total = follow ? follow : files.size();
+    // Bound decoded RGBA storage independently of clip length. A closed pipe cancels the pending sequence.
+    const size_t ahead = mux ? 0 : std::clamp<size_t>((96ull << 20) / (width * 4ull * height), 1, 4);
     std::deque<std::future<nova::Result<nova::Image>>> pending;
     size_t scheduled = 1;
     LONGLONG frame = 0, pcmFrames = 0;
-    for (const fs::path& file : files) {
-        if (frame != 0) {
-            read = pending.front().get();
-            pending.pop_front();
-        }
-        if (!read)
-            return fail("cannot read " + file.filename().string());
-        const nova::Image& img = read.value();
-        if (img.width != sourceWidth || img.height != sourceHeight)
-            return fail("frame dimensions changed at " + file.filename().string());
-        while (scheduled < files.size() && pending.size() < ahead) {
-            pending.push_back(std::async(std::launch::async, nova::readPng, files[scheduled++]));
-        }
-        const LONGLONG time = frame * 10'000'000LL / fps;
-        const LONGLONG next = ++frame * 10'000'000LL / fps;
-        ComPtr<IMFMediaBuffer> buffer;
-        const DWORD bytes = width * height * 4;
-        CHECK(MFCreateMemoryBuffer(bytes, &buffer), "MFCreateMemoryBuffer");
-        BYTE* dst = nullptr;
-        CHECK(buffer->Lock(&dst, nullptr, nullptr), "lock video input");
-        for (UINT32 y = 0; y < height; ++y) {
-            const UINT32 sy = std::min<UINT32>(y, img.height - 1);
-            // Negative stride means the first row in memory is the bottom row of the picture.
-            BYTE* row = dst + static_cast<size_t>(height - 1 - y) * width * 4;
-            const uint8_t* source = img.rgba.data() + static_cast<size_t>(sy) * sourceWidth * 4;
-            for (UINT32 x = 0; x < sourceWidth; ++x) {
-                row[x * 4 + 0] = source[x * 4 + 2];
-                row[x * 4 + 1] = source[x * 4 + 1];
-                row[x * 4 + 2] = source[x * 4 + 0];
-                row[x * 4 + 3] = 255;
-            }
-            if (width > sourceWidth)
-                std::memcpy(row + sourceWidth * 4, row + (sourceWidth - 1) * 4, 4);
-        }
-        CHECK(buffer->Unlock(), "unlock video input");
-        CHECK(buffer->SetCurrentLength(bytes), "video input length");
+    for (;;) {
         ComPtr<IMFSample> sample;
-        CHECK(MFCreateSample(&sample), "create video sample");
-        CHECK(sample->AddBuffer(buffer.Get()), "attach video input");
-        CHECK(sample->SetSampleTime(time), "video timestamp");
-        CHECK(sample->SetSampleDuration(next - time), "video duration");
-        CHECK(writer->WriteSample(stream, sample.Get()), "WriteSample");
+        bool finished = false;
+        if (mux) {
+            DWORD flags = 0;
+            CHECK(video->ReadSample(videoId, 0, nullptr, &flags, nullptr, &sample), "read H.264 sample");
+            if (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED))
+                return fail("compressed video changed or unreadable");
+            finished = (flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0;
+            if (sample)
+                ++frame;
+        } else {
+            if (frame != 0) {
+                auto read = pending.front().get();
+                pending.pop_front();
+                if (!read)
+                    return fail("cannot read " + filename(static_cast<size_t>(frame)).filename().string());
+                img = read.takeValue();
+            }
+            if (img.width != sourceWidth || img.height != sourceHeight)
+                return fail("frame dimensions changed at " + filename(static_cast<size_t>(frame)).filename().string());
+            while (scheduled < total && pending.size() < ahead) {
+                if (follow && std::getchar() != 'F')
+                    return fail("capture stopped before all frames arrived");
+                pending.push_back(std::async(std::launch::async, nova::readPng, filename(scheduled++)));
+            }
+            const LONGLONG time = frame * 10'000'000LL / fps;
+            const LONGLONG next = ++frame * 10'000'000LL / fps;
+            ComPtr<IMFMediaBuffer> buffer;
+            const DWORD bytes = width * height * 4;
+            CHECK(MFCreateMemoryBuffer(bytes, &buffer), "MFCreateMemoryBuffer");
+            BYTE* dst = nullptr;
+            CHECK(buffer->Lock(&dst, nullptr, nullptr), "lock video input");
+            for (UINT32 y = 0; y < height; ++y) {
+                const UINT32 sy = std::min<UINT32>(y, img.height - 1);
+                // Negative stride means the first row in memory is the bottom row of the picture.
+                BYTE* row = dst + static_cast<size_t>(height - 1 - y) * width * 4;
+                const uint8_t* source = img.rgba.data() + static_cast<size_t>(sy) * sourceWidth * 4;
+                for (UINT32 x = 0; x < sourceWidth; ++x) {
+                    row[x * 4 + 0] = source[x * 4 + 2];
+                    row[x * 4 + 1] = source[x * 4 + 1];
+                    row[x * 4 + 2] = source[x * 4 + 0];
+                    row[x * 4 + 3] = 255;
+                }
+                if (width > sourceWidth)
+                    std::memcpy(row + sourceWidth * 4, row + (sourceWidth - 1) * 4, 4);
+            }
+            CHECK(buffer->Unlock(), "unlock video input");
+            CHECK(buffer->SetCurrentLength(bytes), "video input length");
+            CHECK(MFCreateSample(&sample), "create video sample");
+            CHECK(sample->AddBuffer(buffer.Get()), "attach video input");
+            CHECK(sample->SetSampleTime(time), "video timestamp");
+            CHECK(sample->SetSampleDuration(next - time), "video duration");
+            finished = static_cast<size_t>(frame) == total;
+        }
+        if (sample)
+            CHECK(writer->WriteSample(stream, sample.Get()), "WriteSample");
         progress.report(static_cast<uint64_t>(frame), static_cast<uint64_t>(pcmFrames));
-        while (audio && (pcmFrames * fps < frame * 48000 || static_cast<size_t>(frame) == files.size())) {
+        while (audio && (pcmFrames * fps < frame * 48000 || finished)) {
             DWORD flags = 0;
             ComPtr<IMFSample> block;
             CHECK(audio->ReadSample(audioId, 0, nullptr, &flags, nullptr, &block), "read PCM");
@@ -437,6 +511,8 @@ int main(int argc, char** argv) {
             CHECK(writer->WriteSample(audioStream, block.Get()), "write AAC");
             progress.report(static_cast<uint64_t>(frame), static_cast<uint64_t>(pcmFrames));
         }
+        if (finished)
+            break;
     }
     if (!audioPath.empty() && pcmFrames * fps != frame * 48000)
         return fail("mix length differs from frame sequence");
@@ -444,7 +520,8 @@ int main(int argc, char** argv) {
     CHECK(writer->Finalize(), "Finalize");
     MFShutdown();
     std::error_code ec;
-    std::printf("{\"result\":\"ok\",\"frames\":%zu,\"width\":%u,\"height\":%u,\"fps\":%u,\"kbps\":%u,\"bytes\":%llu}\n", files.size(), width, height, fps, kbps,
+    std::printf("{\"result\":\"ok\",\"frames\":%zu,\"width\":%u,\"height\":%u,\"fps\":%u,\"kbps\":%u,\"bytes\":%llu}\n",
+                static_cast<size_t>(frame), width, height, fps, kbps,
                 static_cast<unsigned long long>(fs::file_size(positional[1], ec)));
     return 0;
 }

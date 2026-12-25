@@ -41,6 +41,24 @@ TEST_CASE("writePng writes a PNG file and creates directories") {
     fs::remove_all(dir, ec);
 }
 
+TEST_CASE("PNG replacement preserves a complete prior frame on failure and leaves no staging files") {
+    const auto dir = fs::temp_directory_path() / "nova-atomic-png";
+    const auto file = dir / "frame.png";
+    const uint8_t red[4] = {255, 0, 0, 255}, blue[4] = {0, 0, 255, 255};
+    REQUIRE(writePng(file, 1, 1, red, 4).ok());
+    const auto before = readAll(file);
+    CHECK_FALSE(writePng(file, 1, 1, blue, 2).ok());
+    CHECK(readAll(file) == before);
+    REQUIRE(writePng(file, 1, 1, blue, 4).ok());
+    CHECK(readAll(file) != before);
+    fs::create_directory(dir / "blocked.png");
+    CHECK_FALSE(writePng(dir / "blocked.png", 1, 1, red, 4).ok());
+    CHECK(fs::is_directory(dir / "blocked.png"));
+    for (const auto& entry : fs::directory_iterator(dir)) CHECK(entry.path().extension() == ".png");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 TEST_CASE("streamed PNG keeps incompressible padded rows, alpha and trailing bytes") {
     constexpr uint32_t width = 513, height = 113, pitch = width * 4 + 7;
     std::vector<uint8_t> src(pitch * height - 7);

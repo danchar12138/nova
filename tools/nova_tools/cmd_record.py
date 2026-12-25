@@ -1,7 +1,7 @@
 """Full recordings and sampled probes are separate evidence. Audio uses the same 60 Hz simulation."""
 from array import array
 from bisect import bisect_left, bisect_right
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import json
 import sys
 import math
@@ -136,14 +136,29 @@ def check_audio_windows(path, media):
     return ''
 
 
-def encode_mp4(out, fps, audio_path=None):
+def encode_mp4(out, fps, audio_path=None, *, live=None):
     """Return path, error and optional decoded media measurements."""
     target = out / "video.mp4"
     ffmpeg = shutil.which("ffmpeg")
     mp4 = exe_path(REPO).with_name("nova_mp4.exe")
-    if audio_path and not mp4.is_file():
-        return "", "nova_mp4.exe is required to verify the audio stream; run nova build", None
-    if ffmpeg:
+    if (audio_path or live) and not mp4.is_file():
+        return "", "nova_mp4.exe is required for audio verification or overlapped encoding; run nova build", None
+    extra = {}
+    started = time.monotonic()
+    encoded_video = live.finish() if live else None
+    if encoded_video:
+        proc, submitted, ended = encoded_video
+        extra = dict(video_encode_s=round(ended - live.started, 3),
+                     capture_overlap_s=round(max(0, min(ended, live.capture_end) - live.started), 3),
+                     temporary_video_bytes=live.target.stat().st_size)
+        if audio_path:
+            cmd = [str(mp4), '--mux', '../silent.mp4', target.name, '--fps', str(fps), '--audio', Path(audio_path).name, '--progress']
+            mux_start = time.monotonic()
+            proc, submitted = media_process.run_media(cmd, out, 'MP4 audio mux')
+            extra['mux_s'] = round(time.monotonic() - mux_start, 3)
+        else:
+            live.target.rename(target)
+    elif ffmpeg:
         cmd = [ffmpeg, "-y", "-loglevel", "error", "-nostats", "-progress", "pipe:2", "-framerate", str(fps), "-i", "frame-%04d.png"]
         if audio_path:
             cmd += ["-i", Path(audio_path).name, "-map", "0:v:0", "-map", "1:a:0"]
@@ -159,8 +174,8 @@ def encode_mp4(out, fps, audio_path=None):
         cmd.append("--progress")
     else:
         return "", "nova_mp4.exe is missing; run nova build", None
-    started = time.monotonic()
-    proc, submitted = media_process.run_media(cmd, out, 'MP4 encode', ffmpeg=bool(ffmpeg))
+    if not encoded_video:
+        proc, submitted = media_process.run_media(cmd, out, 'MP4 encode', ffmpeg=bool(ffmpeg))
     encoded = time.monotonic()
     if proc.returncode != 0 or not target.is_file():
         return "", (proc.stderr.strip() or proc.stdout.strip() or f"encoder exit {proc.returncode}; check output file")[:300], None
@@ -175,7 +190,8 @@ def encode_mp4(out, fps, audio_path=None):
             media = None
         if checked.returncode or not isinstance(media, dict) or media.get("result") != "ok":
             return "", (checked.stderr.strip() or checked.stdout.strip() or "cannot verify encoded MP4")[:300], None
-        media.update(encoder='ffmpeg' if ffmpeg else 'nova_mp4', encode_progress=submitted, decode_progress=decoded,
+        media.update(encoder='ffmpeg' if ffmpeg and not encoded_video else 'nova_mp4', encode_progress=submitted, decode_progress=decoded,
+                     pipeline='overlap' if encoded_video else 'serial', **extra,
                      encode_s=round(encoded - started, 3), decode_s=round(time.monotonic() - encoded, 3))
         if not audio_path:
             if media.get('has_audio') is not False:
@@ -212,16 +228,19 @@ RECOVER_FIELDS = dict(recovered='rolled-back publications', confirmed_retries='c
                       blocked='attempts requiring inspection before recovery')
 RESULT_FIELDS = dict(manifest='attempt or published capture JSON', video='MP4 when encoded, see media for verification',
                      media='timing, verification, capture_s including sheet, prepare_frames_s, mix_review_s, sdr_png_bytes, '
-                           'encoder, encode_progress/decode_progress and encode_s/decode_s',
+                           'encoder, pipeline_requested and actual pipeline, encode_progress/decode_progress, encode_s (remaining after capture and mix), decode_s, '
+                           'video_encode_s (first ready PNG through video completion including waits), capture_overlap_s, mux_s, temporary_video_bytes',
                      dir='capture directory', audio='offline mix when available', mix_signal='float mix before quantization: nonzero, silent, no-mixer or not-requested. See audio.pcm_signal for WAV and media.decoded_signal for MP4',
                      lastCallbackFailure='script failure if observed', rerun_args='repeat from frame 1',
                      retry_args='retry saved frames', full_recording_args='encode from a fresh full run')
-EXTRA = {'audio': 'auto|1|0', 'audio-checks': 'FILE', 'probe': 'FIRST:LAST:STEP', 'retry': 'NAME', 'fps': 'uint:1..1000'}
+EXTRA = {'pipeline': 'auto|serial|overlap', 'audio': 'auto|1|0', 'audio-checks': 'FILE', 'probe': 'FIRST:LAST:STEP', 'retry': 'NAME', 'fps': 'uint:1..1000'}
 DEFAULT_AUDIO = 'auto'
 CAPTURE_IDLE_TIMEOUT = 300
 MIX_SPEEDS = ('1', 'max')
 BINDINGS = {'frames': dict(required_unless=['retry', 'recover']),
             'fps': dict(default=record_audio.FPS),
+            'pipeline': dict(default='auto', native_overlap_min_frame_pixels=media_process.MIN_FRAME_PIXELS,
+                             native_overlap_min_total_pixels=media_process.MIN_TOTAL_PIXELS),
             'audio': dict(default=DEFAULT_AUDIO, lookup_args=['api', 'AudioSystem.render'],
                           mix=dict(fps=record_audio.FPS, speed=MIX_SPEEDS, sample_rate=record_audio.RATE,
                                    sample_frames_per_step=record_audio.STEP, channels=2, device=False)),
@@ -230,6 +249,9 @@ MIX_CONTRACT = (f"Mix requires fps={record_audio.FPS}, speed={'|'.join(MIX_SPEED
                 f"{record_audio.RATE} Hz mixer. Use audio=0 for other rates.")
 HELP = (f'Default audio={DEFAULT_AUDIO} mixes an initialized AudioSystem, 1 requires it, 0 forces silence. '
         f'{MIX_CONTRACT} Up to {record_audio.STEP} stereo sample frames per step are reused. Capture fills the remainder. '
+        f'pipeline=auto overlaps native H.264 encoding without FFmpeg at >= {media_process.MIN_FRAME_PIXELS} pixels/frame '
+        f'and >= {media_process.MIN_TOTAL_PIXELS} total (first PNG x frames). '
+        'overlap forces native encoding with extra temporary video space for audio. serial waits for capture. '
         'Full recording writes PNG, MP4 and capture.json, '
         'plus WAV and embedded AAC with mixing. Probe writes samples only. Use recover after interruption. '
         'retry=NAME reuses saved frames and WAV without a new run. '
@@ -373,14 +395,14 @@ def pcm_signal(path, frames):
         return 'nonzero' if signal else 'silent'
 
 
-def encode_capture(folder, fps, frames, audio):
+def encode_capture(folder, fps, frames, audio, *, live=None):
     try:
         if audio:
             try:
                 source_signal = pcm_signal(folder / 'mix.wav', frames)
             except (wave.Error, EOFError, ValueError) as exc:
                 return '', f'invalid mix.wav: {exc}', None
-        video, why, media = encode_mp4(folder, fps, folder / 'mix.wav' if audio else None)
+        video, why, media = encode_mp4(folder, fps, folder / 'mix.wav' if audio else None, live=live)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return '', str(exc), None
     # Timelines are verifier scratch data, even when an earlier stream check failed.
@@ -415,7 +437,8 @@ def encode_capture(folder, fps, frames, audio):
 
 def encoding_evidence(media):
     # Never echo untrusted decoder values (for example NaN) into JSON on failure.
-    fields = ('pcm_signal', 'decoded_signal', 'audio_windows', 'encoder', 'encode_progress', 'decode_progress', 'encode_s', 'decode_s')
+    fields = ('pcm_signal', 'decoded_signal', 'audio_windows', 'encoder', 'encode_progress', 'decode_progress', 'encode_s', 'decode_s',
+              'pipeline', 'capture_overlap_s', 'video_encode_s', 'mux_s', 'temporary_video_bytes')
     return {key: media[key] for key in fields if media and key in media}
 
 
@@ -640,7 +663,7 @@ def capture(rest, destination):
         if key in seen:
             raise ValueError('duplicate recording option: ' + key)
         seen.add(key)
-        if key in ('frames', 'fps', 'audio', 'audio-checks', 'probe', 'input'):
+        if key in EXTRA or key in ('frames', 'input'):
             opts[key] = value
         else:
             passthrough.append(arg)
@@ -662,6 +685,12 @@ def capture(rest, destination):
             if not path.is_relative_to(project) or not path.is_file():
                 raise ValueError('entry needs a local project file')
     probe = 'probe' in opts
+    pipeline = opts.get('pipeline', 'auto')
+    if pipeline not in EXTRA['pipeline'].split('|') or (probe and pipeline != 'auto'):
+        raise ValueError('expected pipeline=auto|serial|overlap for full recordings only')
+    mp4 = exe_path(REPO).with_name('nova_mp4.exe')
+    overlap = not probe and (pipeline == 'overlap' or (pipeline == 'auto' and mp4.is_file()
+                             and not shutil.which('ffmpeg')))
     start, end, step = 1, frames, 1
     if probe:
         parts = opts['probe'].split(':')
@@ -675,14 +704,14 @@ def capture(rest, destination):
     if not exe_path(REPO).exists():
         return summary('record', 'not-built', EXIT_ENV)
     # Audio probes only write a WAV. Full audio recordings require native verification even with ffmpeg.
-    if audio and not probe and not exe_path(REPO).with_name('nova_mp4.exe').is_file():
+    if (audio or overlap) and not probe and not mp4.is_file():
         return summary('record', 'not-built', EXIT_ENV,
-                       message='nova_mp4.exe is required to verify the audio stream; run nova build')
+                       message='nova_mp4.exe is required for audio verification or overlapped encoding; run nova build')
     out = destination or base / ('probe' if probe else 'record')
     if out.resolve() != out:
         raise ValueError('expected project and unlinked recording directories')
     base.mkdir(exist_ok=True)
-    with capture_folder(base) as temp:
+    with capture_folder(base) as temp, ExitStack() as jobs:
         if audio:
             passthrough.append('mix=1')
         # Keep caches and logs in place, but never enumerate or delete another run's screenshots.
@@ -728,12 +757,18 @@ def capture(rest, destination):
         log(f'capturing {len(selected)} images over {frames} frames' + (' with offline mix' if audio else '')
             + f'; pending: {plan.relative_to(project).as_posix()}')
         try:
+            live = None
+            if overlap:
+                live = jobs.enter_context(media_process.LiveVideo(mp4, stage, fps, frames, auto=pipeline == 'auto'))
             with progress('capture', capture_progress):
                 rc, result, err = run_engine(project, ['headless=1', 'hot=0', 'ctl=0', *default_seed(passthrough),
                                                       f'shots={start}:{end}:{step}:frame', 'shots-dir=' + stage.relative_to(project).as_posix(),
                                                       f'frames={frames}', *passthrough], timeout=CAPTURE_IDLE_TIMEOUT,
                                              capture_log=temp / 'engine.stderr.log')
-            capture_s = time.monotonic() - started
+            capture_end = time.monotonic()
+            capture_s = capture_end - started
+            if live:
+                live.capture_finished(capture_end)
         except KeyboardInterrupt:
             return failed('interrupted', 130, message='capture interrupted; rerun starts at frame 1')
         except (OSError, subprocess.SubprocessError) as exc:
@@ -811,15 +846,17 @@ def capture(rest, destination):
         video = ''
         verified_media = None
         if not probe:
+            timings['pipeline_requested'] = pipeline
             # Every input has been closed. A killed process may leave an unverified MP4 inside media/.
             # Retry reads only the exact frame sequence and WAV, then publishes to the attempt root.
             retry_args = ['record', str(project), 'retry=' + temp.name]
             checkpoint = dict(attempt, scope='encode-only', retry_args=retry_args, frames=frames, fps=fps,
                               audio=audio, timings=timings, replay=replay, mix=mix, assessment=technical_assessment())
             save_plan(plan, checkpoint)
-            log('encoding video ...')
+            log('finishing overlapped video ...' if live and live.started is not None else 'encoding video ...')
             try:
-                video, why, verified_media = encode_capture(stage, fps, frames, audio)
+                video, why, verified_media = encode_capture(stage, fps, frames, audio, live=live)
+                jobs.close()  # Stop readers before moving any capture directory, including on early WAV rejection.
             except KeyboardInterrupt:
                 return summary('record', 'interrupted', 130, scope='encode-only', manifest=str(plan), retry_args=retry_args)
         if not probe and not video:
