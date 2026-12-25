@@ -3,19 +3,44 @@
 import { Box3, Matrix3, Matrix4, Quaternion, Sphere, Vector3 } from "../math";
 
 let nextGeometryId = 1;
+// An attribute may be shared by independently cached geometries. Do not keep owners alive via a shared array.
+const owners = new WeakMap<BufferAttribute, Set<WeakRef<BufferGeometry>>>();
 
 /** The array types a BufferAttribute can hold. */
 export type TypedArray = Float32Array | Uint32Array | Uint16Array | Uint8Array | Int32Array;
+
+/** Read one scalar by flat array offset, decoding normalized integer channels as in GPU uploads.
+ * @example const u = attributeValue(uv, vertexIndex * uv.itemSize); */
+export function attributeValue(attr: BufferAttribute, index: number): number {
+    const { array, normalized } = attr;
+    if (!normalized || array instanceof Float32Array) return array[index];
+    if (array instanceof Int32Array) return Math.max(-1, array[index] / 2147483647);
+    return array[index] / (2 ** (8 * array.BYTES_PER_ELEMENT) - 1);
+}
 
 /** A typed array interpreted as items of `itemSize` numbers. */
 export class BufferAttribute {
     readonly isBufferAttribute = true;
     version = 0;
     constructor(public array: TypedArray, public itemSize: number, public normalized = false) {
-        if (array.length % itemSize !== 0) throw new Error(`BufferAttribute: array length ${array.length} is not a multiple of itemSize ${itemSize}`);
+        if (!Number.isSafeInteger(itemSize) || itemSize < 1 || array.length % itemSize !== 0) throw new Error(`BufferAttribute: array length ${array.length} is not a multiple of itemSize ${itemSize}`);
     }
     get count(): number { return this.array.length / this.itemSize; }
-    set needsUpdate(v: boolean) { if (v) this.version++; }
+    /** Mark once after a batch of in-place edits. Invalidates all attached geometry uploads, position
+     * bounds and stale index groupings. Use setAttribute/setIndex to attach streams to their owners. */
+    set needsUpdate(v: boolean) {
+        if (!v) return;
+        this.version++;
+        const refs = owners.get(this);
+        if (!refs) return;
+        for (const ref of refs) {
+            const g = ref.deref();
+            if (!g) { refs.delete(ref); continue; }
+            if (g.attributes.position === this) g.boundingBox = g.boundingSphere = null;
+            if (g.index === this) g.polygonTriangles = undefined;
+            g.version++;
+        }
+    }
     getX(i: number): number { return this.array[i * this.itemSize]; }
     getY(i: number): number { return this.array[i * this.itemSize + 1]; }
     getZ(i: number): number { return this.array[i * this.itemSize + 2]; }
@@ -27,7 +52,8 @@ export class BufferAttribute {
     clone(): BufferAttribute { return new BufferAttribute(this.array.slice() as TypedArray, this.itemSize, this.normalized); }
 }
 
-/** Vertex and index data of a mesh. */
+/** Vertex and index data of a mesh. Use {@link EditableMesh.fromGeometry} for topology editing or
+ * {@link GpuGeometryCache} for custom shader draws. Sample surfaces with {@link MeshSurfaceSampler}. Mark changed streams with BufferAttribute.needsUpdate. */
 export class BufferGeometry {
     readonly isBufferGeometry = true;
     readonly id = nextGeometryId++;
@@ -46,11 +72,35 @@ export class BufferGeometry {
     /** Incremented when attributes or the index change; the renderer re-uploads when it differs. */
     version = 0;
 
-    setAttribute(name: string, attribute: BufferAttribute): this { this.attributes[name] = attribute; this.version++; return this; }
+    private owner?: WeakRef<BufferGeometry>;
+    private track(previous?: BufferAttribute | null, next?: BufferAttribute | null): void {
+        if (previous && this.owner && previous !== this.index && !Object.values(this.attributes).includes(previous))
+            owners.get(previous)?.delete(this.owner);
+        if (!next) return;
+        let refs = owners.get(next);
+        if (!refs) owners.set(next, refs = new Set());
+        refs.add(this.owner ??= new WeakRef(this));
+    }
+    setAttribute(name: string, attribute: BufferAttribute): this {
+        const previous = this.attributes[name];
+        this.attributes[name] = attribute;
+        this.track(previous, attribute);
+        if (name === "position") this.boundingBox = this.boundingSphere = null;
+        this.version++;
+        return this;
+    }
     getAttribute(name: string): BufferAttribute | undefined { return this.attributes[name]; }
     hasAttribute(name: string): boolean { return name in this.attributes; }
-    deleteAttribute(name: string): this { delete this.attributes[name]; this.version++; return this; }
+    deleteAttribute(name: string): this {
+        const previous = this.attributes[name];
+        delete this.attributes[name];
+        this.track(previous);
+        if (name === "position") this.boundingBox = this.boundingSphere = null;
+        this.version++;
+        return this;
+    }
     setIndex(index: BufferAttribute | ArrayLike<number> | null): this {
+        const previous = this.index;
         this.polygonTriangles = undefined;
         if (index === null) this.index = null;
         else if (index instanceof BufferAttribute) this.index = index;
@@ -58,6 +108,7 @@ export class BufferGeometry {
             const wide = Array.prototype.some.call(index, (v: number) => v > 65535);
             this.index = new BufferAttribute(wide ? Uint32Array.from(index) : Uint16Array.from(index), 1);
         }
+        this.track(previous, this.index);
         this.version++;
         return this;
     }
@@ -178,7 +229,7 @@ export class BufferGeometry {
     translate(x: number, y: number, z: number): this {
         const p = this.attributes.position;
         for (let i = 0; i < p.count; i++) p.setXYZ(i, p.getX(i) + x, p.getY(i) + y, p.getZ(i) + z);
-        this.invalidateBounds();
+        p.needsUpdate = true;
         return this;
     }
     /**
@@ -191,7 +242,7 @@ export class BufferGeometry {
         if (x === y && y === z && x > 0) {
             const p = this.attributes.position;
             for (let i = 0; i < p.count; i++) p.setXYZ(i, p.getX(i) * x, p.getY(i) * y, p.getZ(i) * z);
-            this.invalidateBounds();
+            p.needsUpdate = true;
             return this;
         }
         return this.applyMatrix4(new Matrix4().makeScale(x, y, z));
@@ -228,7 +279,9 @@ export class BufferGeometry {
                 t.setXYZ(i, nx / l, ny / l, nz / l);
             }
         }
-        this.invalidateBounds();
+        if (p) p.needsUpdate = true;
+        if (n) n.needsUpdate = true;
+        if (t) t.needsUpdate = true;
         return this;
     }
     /**
@@ -259,14 +312,10 @@ export class BufferGeometry {
      * new BoxGeometry(2, 0.2, 0.2).rotateZ(Math.PI / 4);
      */
     rotateZ(angle: number): this { return this.applyMatrix4(new Matrix4().makeRotationZ(angle)); }
-    private invalidateBounds(): void {
-        this.boundingBox = this.boundingSphere = null;
-        this.version++;
-    }
     clone(): BufferGeometry {
         const g = new (this.constructor as new () => BufferGeometry)();
-        for (const [k, v] of Object.entries(this.attributes)) g.attributes[k] = v.clone();
-        g.index = this.index?.clone() ?? null;
+        for (const [k, v] of Object.entries(this.attributes)) g.setAttribute(k, v.clone());
+        g.setIndex(this.index?.clone() ?? null);
         g.polygonTriangles = this.polygonTriangles?.slice();
         g.name = this.name;
         return g;

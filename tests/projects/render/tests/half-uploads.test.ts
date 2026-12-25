@@ -26,6 +26,7 @@ it("half uploads > rounds every finite value and midpoint consistently in LUTs a
     const resources = new GpuSceneResources(), geometry = new BufferGeometry();
     geometry.setAttribute("position",new BufferAttribute(new Float32Array(data.length / 4 * 3),3));
     geometry.setAttribute("color",new BufferAttribute(data,4));
+    geometry.setIndex([0,1,2]); // Read back all packed vertices independently of the triangle list.
     try {
         const vertex = new Uint16Array(await resources.getGeometry(geometry).vertices.read());
         let lutErrors = 0, vertexErrors = 0;

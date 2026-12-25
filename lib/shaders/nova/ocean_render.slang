@@ -161,15 +161,15 @@ float3 receiverSunDelta(FrameData f, OceanParams o, float3 position, float3 view
         ShadowData sd = shadow[0];
         float viewDepth = -mul(f.view, float4(h.position, 1.0)).z;
         if (raySun)
-            visibility *= sunShadowLite(sd, h.position, h.s.geometricNormal, viewDepth, float2(pixel), f.frameIndex);
+            visibility *= sunShadowLite(shadow, h.position, h.s.geometricNormal, viewDepth, float2(pixel), f.frameIndex);
         else if (!pathTraced)
         {
-            visibility = sunShadow(sd, h.position, h.s.geometricNormal, viewDepth, float2(pixel), f.frameIndex, f.sunDirection.w);
+            visibility = sunShadow(shadow, h.position, h.s.geometricNormal, viewDepth, float2(pixel), f.frameIndex, f.sunDirection.w);
             EnvData env = p.env[0];
-            if (visibility > 0.0 && sd.extra.x > 0.0 && env.linearDepth != kInvalid)
+            if (visibility > 0.0 && sd.contactLength > 0.0 && env.linearDepth != kInvalid)
             {
                 Texture2D<float> depth = DescriptorHandle<Texture2D<float>>(uint2(env.linearDepth, 0));
-                visibility *= contactShadow(depth, f, h.position, h.s.geometricNormal, sun, sd.extra.x, sd.extra.y, float2(pixel));
+                visibility *= contactShadow(depth, f, h.position, h.s.geometricNormal, sun, sd.contactLength, sd.contactThickness, float2(pixel));
             }
         }
     }

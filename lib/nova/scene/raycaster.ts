@@ -1,24 +1,21 @@
 // Raycaster (Three.js API): picks meshes with a ray. Triangles are tested exactly (Moller-Trumbore) after a bounding sphere test.
 import { Matrix3, Matrix4, Ray, Vector2, Vector3 } from "../math";
+import { surfaceAttribute, type SurfacePoint } from "./surface";
 import type { Camera } from "./camera";
 import { PerspectiveCamera } from "./camera";
 import { BackSide, DoubleSide } from "./material";
 import { InstancedMesh, Mesh } from "./mesh";
 import type { Object3D } from "./object3d";
 
-/** One hit of {@link Raycaster.intersectObject}. */
-export interface Intersection {
+/** One world-space hit of {@link Raycaster.intersectObject}. Use {@link surfaceAttribute} for additional channels. */
+export interface Intersection extends SurfacePoint {
     /** Distance from the ray origin along the ray. */
     distance: number;
-    point: Vector3;
     object: Mesh;
-    /** Index of the triangle in the geometry's index list. */
-    faceIndex: number;
     /** Editable polygon and project material IDs when the triangle has uniform faceId/materialId attributes. */
     faceId?: number;
     /** Project-defined material slot, independent of GPU packing. */
     materialId?: number;
-    face: { a: number; b: number; c: number; normal: Vector3 };
     uv: { x: number; y: number } | null;
     /** For InstancedMesh: which instance was hit. */
     instanceId?: number;
@@ -50,6 +47,8 @@ export class Raycaster {
             this.ray.direction.set(0, 0, -1).transformDirection(camera.matrixWorld);
         }
     }
+    /** Returns nearest first. Each {@link Intersection} is a {@link SurfacePoint} for reading
+     * UVs, weights and custom channels with {@link surfaceAttribute}. */
     intersectObject(object: Object3D, recursive = true, target: Intersection[] = []): Intersection[] {
         object.updateWorldMatrix(true, false);
         if (object instanceof Mesh && object.visible) this.testMesh(object, target);
@@ -114,15 +113,12 @@ export class Raycaster {
             const distance = point.distanceTo(this.ray.origin);
             if (distance < this.near || distance > this.far) continue;
             const normal = new Vector3().crossVectors(e1, e2).applyMatrix3(normalMatrix).normalize();
-            let uvOut: { x: number; y: number } | null = null;
+            const hit: Intersection = { distance, point, object: mesh, faceIndex: f, face: { a: i0, b: i1, c: i2, normal }, uv: null,
+                geometry, geometryVersion: geometry.version, barycentric: [1 - u - v, u, v] };
             if (uv) {
-                const w = 1 - u - v;
-                uvOut = {
-                    x: uv.array[i0 * 2] * w + uv.array[i1 * 2] * u + uv.array[i2 * 2] * v,
-                    y: uv.array[i0 * 2 + 1] * w + uv.array[i1 * 2 + 1] * u + uv.array[i2 * 2 + 1] * v,
-                };
+                const [x, y] = surfaceAttribute(hit, "uv", "linear");
+                hit.uv = { x, y };
             }
-            const hit: Intersection = { distance, point, object: mesh, faceIndex: f, face: { a: i0, b: i1, c: i2, normal }, uv: uvOut };
             if (faceIds && faceIds.getX(i0) === faceIds.getX(i1) && faceIds.getX(i0) === faceIds.getX(i2)) hit.faceId = faceIds.getX(i0);
             if (materials && materials.getX(i0) === materials.getX(i1) && materials.getX(i0) === materials.getX(i2)) hit.materialId = materials.getX(i0);
             if (instanced) hit.instanceId = instanceId;

@@ -1,0 +1,147 @@
+import { BufferAttribute, BufferUsage, createBuffer, createComputePipeline, createGraphicsPipeline, createTexture,
+    DirectionalShadowMaps, EditableMesh, encodePng, subdivideGeometry, fitShadowCascades, fs, GpuGeometryCache, PerspectiveCamera, PlaneGeometry, TextureUsage } from "nova";
+import { describe, expect, it } from "nova/test";
+
+const direction = { x: 0, y: 0, z: -1 };
+const usage = TextureUsage.Sampled | TextureUsage.DepthStencil;
+
+describe("project depth passes", () => {
+    it("uses edited vertex streams and blends five maps on the GPU across camera motion", async () => {
+        const camera = new PerspectiveCamera(45, 1, 1, 20);
+        const geometry = new PlaneGeometry(4, 4).translate(0, 0, -1);
+        const displacement = new BufferAttribute(new Float32Array(geometry.vertexCount), 1);
+        geometry.setAttribute("projectShift", displacement);
+        const cache = new GpuGeometryCache();
+        const maps = new DirectionalShadowMaps();
+        const caster = createGraphicsPipeline({ file: "project-depth.slang", vertexEntry: "vsMain", pixelEntry: "psMain",
+            cull: "none", colorFormats: [], depthFormat: "depth32float", depthTest: true, depthWrite: true, depthCompare: "less" });
+        const receiver = createComputePipeline({ file: "project-visibility.slang" });
+        const output = createBuffer({ size: 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopySrc });
+        const values: number[] = [];
+        let bounds = new Float32Array([0, 0, -1, 3]);
+        const sample = async (depth: number, transition: number, drawAll: boolean) => {
+            camera.position.z = depth - 5;
+            camera.updateMatrixWorld();
+            const fits = fitShadowCascades(camera, direction, [5, 7, 9, 11, 13], 128, bounds, transition);
+            const passes = maps.update(fits, { softness: 1 });
+            const { vertices, indices, indexCount } = cache.getGeometry(geometry);
+            const shift = cache.getAttributeBuffer(geometry, "projectShift");
+            for (const [i, pass] of passes.entries()) {
+                // Intentionally provide opposing visibility in the first two maps to isolate the worst possible seam.
+                if (!drawAll && i > 0 && i < 4) { pass.depth.clear(); continue; }
+                caster.draw({ clipFromWorld: pass.clipFromWorld, vertices, indices, displacement: shift },
+                    { targets: [], depth: pass.depth, clearDepth: 1, vertexCount: indexCount });
+            }
+            receiver.dispatchThreads({ shadow: maps.dataBuffer, output: output.uav, depth }, [1]);
+            return Array.from(new Float32Array(await output.read()));
+        };
+        try {
+            for (let i = 0; i <= 32; ++i) {
+                const t = i / 32, result = await sample(4 + t, 0.25, false);
+                values.push(result[0]!);
+                expect(result[0]).toBeCloseTo(t * t * (3 - 2 * t), 5);
+                expect(result[1]).toBeCloseTo(result[0]!, 5);
+                expect(result.slice(2)).toEqual([0, 1]);
+            }
+            const jumps = values.slice(1).map((v, i) => Math.abs(v - values[i]!));
+            const hard = [await sample(5, 0, false), await sample(5.03125, 0, false)];
+            expect(hard.map(row => row[0])).toEqual([0, 1]);
+            expect(Math.max(...jumps)).toBeLessThan(0.047);
+            expect(await sample(4.5, 0.25, true)).toEqual([0, 0, 0, 1]);
+            displacement.array.fill(30); displacement.needsUpdate = true;
+            expect(await sample(4.5, 0.25, true)).toEqual([1, 1, 1, 1]);
+            // A thin near blocker must not disappear when an off-ray bound extends the light volume to 9 km.
+            displacement.array.fill(0); displacement.needsUpdate = true;
+            geometry.scale(0.03, 0.03, 1);
+            const local = await sample(4, 0, true);
+            bounds = new Float32Array([0, 0, -1, 3, 2, 0, 9000, 0.1]);
+            const extended = await sample(4, 0, true);
+            fs.writeFile(".nova/thin-blocker.json", JSON.stringify({ local, extended }));
+            expect(local[0]!).toBeLessThan(0.9);
+            expect(extended[0]).toBeCloseTo(local[0]!, 5);
+            const first = maps.dataBuffer.sampledTextures[0]!;
+            expect(() => caster.draw({ vertices: maps.dataBuffer, indices: output, displacement: output },
+                { targets: [], depth: first, vertexCount: 3 })).toThrow("depth target");
+            fs.writeFile(".nova/project-depth.json", JSON.stringify({ values, peakStep: Math.max(...jumps), hard }));
+        } finally { maps.dispose(); cache.dispose(); output.dispose(); caster.dispose(); receiver.dispose(); }
+    });
+
+    it("projects a moving cascade over a perforated solid against an analytic world grid", async () => {
+        const camera = new PerspectiveCamera(55, 1, 1, 20);
+        const blank = EditableMesh.extrude([[-1,-1],[1,-1],[1,1],[-1,1]], 1);
+        const tool = EditableMesh.extrude([[-0.5,-0.5],[0.5,-0.5],[0.5,0.5],[-0.5,0.5]], 2);
+        const geometry = subdivideGeometry(blank.boolean(tool, "subtract").toGeometry(), { levels: 2 });
+        const shift = new Float32Array(geometry.vertexCount).fill(0.25);
+        geometry.setAttribute("shift", new BufferAttribute(shift, 1));
+        const maps = new DirectionalShadowMaps(), cache = new GpuGeometryCache();
+        const caster = createGraphicsPipeline({ file: "project-depth.slang", vertexEntry: "vsMain", pixelEntry: "psMain",
+            cull: "none", colorFormats: [], depthFormat: "depth32float", depthTest: true, depthWrite: true, depthCompare: "less" });
+        const receiver = createComputePipeline({ file: "project-visibility.slang", entry: "grid" });
+        const count = 128 * 128;
+        const output = createBuffer({ size: count * 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopySrc });
+        const data = new Uint8Array(count * 4 * 6);
+        const frames: number[][] = [];
+        try {
+            const { vertices, indices, indexCount } = cache.getGeometry(geometry);
+            const displacement = cache.getAttributeBuffer(geometry, "shift");
+            for (let frame = 0; frame <= 16; frame++) {
+                const depth = 4 + frame / 16;
+                camera.position.set(frame / 64, 0, depth - 5);
+                camera.updateMatrixWorld();
+                const fits = fitShadowCascades(camera, direction, [5, 8], 512, new Float32Array([0.25, 0, 0, 2]), 0.25);
+                for (const { depth: target, clipFromWorld } of maps.update(fits, { softness: 1 })) {
+                    caster.draw({ clipFromWorld, vertices, indices, displacement },
+                        { targets: [], depth: target, clearDepth: 1, vertexCount: indexCount });
+                }
+                receiver.dispatchThreads({ shadow: maps.dataBuffer, output: output.uav, depth }, [128, 128]);
+                const pixels = new Float32Array(await output.read());
+                const errors = [0, 0];
+                for (let i = 0; i < count; i++) {
+                    const x = i % 128, y = i >>> 7;
+                    const r = Math.max(Math.abs(x + 0.5 - 72), Math.abs(y + 0.5 - 64));
+                    const expected = r > 16 && r < 32 ? 0 : 1;
+                    for (let c = 0; c < 2; c++) {
+                        const v = pixels[i * 4 + c]!;
+                        if (!(v >= 0 && v <= 1)) throw new Error(`invalid visibility at ${i}`);
+                        if (Math.min(Math.abs(r - 16), Math.abs(r - 32)) > 3 && v !== expected)
+                            throw new Error(`incorrect visibility away from edge at ${x},${y} frame ${frame}`);
+                        errors[c] = errors[c]! + Math.abs(v - expected) / count;
+                        if (frame % 8 === 0) {
+                            const dst = ((y + 128 * c) * 384 + x + frame * 16) * 4;
+                            data.fill(Math.round(v * 255), dst, dst + 3); data[dst + 3] = 255;
+                        }
+                    }
+                }
+                frames.push(errors);
+            }
+            fs.writeFile(".nova/grid.png", encodePng({ width: 384, height: 256, data, rowPitch: 384 * 4 }));
+            fs.writeFile(".nova/grid.json", JSON.stringify({ meanAbsoluteError: frames }));
+            expect(Math.max(...frames.flat())).toBeLessThan(0.02);
+        } finally { maps.dispose(); cache.dispose(); output.dispose(); caster.dispose(); receiver.dispose(); }
+    });
+
+    it("borrows only live distinct sampled depth targets and retires just its own resources", () => {
+        const camera = new PerspectiveCamera();
+        const fit = fitShadowCascades(camera, direction, [1, 4], 32);
+        const table = new DirectionalShadowMaps();
+        const a = createTexture({ width: 32, height: 32, format: "depth32float", usage });
+        const b = createTexture({ width: 32, height: 32, format: "depth32float", usage });
+        const invalid = createTexture({ width: 32, height: 32, format: "depth32float", usage: TextureUsage.DepthStencil });
+        try {
+            const owned = table.update(fit)[0]!.depth;
+            expect(table.update(fit)[0]!.depth.id).toBe(owned.id);
+            expect(() => table.update(fit, { maps: [a, a] })).toThrow("distinct");
+            expect(() => table.update(fit, { maps: [a, invalid] })).toThrow("Sampled");
+            expect(owned.disposed).toBe(false);
+            expect(table.update(fit, { maps: [a, b] })[0]!.depth.id).toBe(a.id);
+            expect(owned.disposed).toBe(true);
+            table.update([]);
+            expect(table.dataBuffer.sampledTextures.length).toBe(0);
+            table.dispose();
+            expect(a.disposed || b.disposed).toBe(false);
+            expect(() => table.update(fit)).toThrow("disposed");
+            expect(() => fitShadowCascades(camera, direction, [2], 64, undefined, 1.1)).toThrow("transition");
+            expect(() => fitShadowCascades(camera, direction, [1, 1 + 1e-9], 64)).toThrow("precision");
+        } finally { table.dispose(); a.dispose(); b.dispose(); invalid.dispose(); }
+    });
+});

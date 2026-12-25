@@ -181,6 +181,8 @@ export class Ocean extends PostEffect {
             receivers = ctx.acquire(input.width, input.height);
             this.sceneIndices.set([rays.tlas.srvIndex, rays.instances.srvIndex, rays.materials.srvIndex, rays.dfg.srvIndex, rays.linearClamp.index, rays.shadow?.srvIndex ?? 0xffffffff,
                 (rays.rayTracedSun ? 1 : 0) | (rays.pathTraced ? 2 : 0), receivers.srvIndex]);
+            // These bindless reads are nested through the receiver table, outside direct shader reflection.
+            this.causticScene.sampledTextures = [...(rays.shadow?.sampledTextures ?? []), ...rays.materials.sampledTextures, rays.dfg];
             this.causticScene.write(this.sceneIndices);
         }
         if (this.caustics > 0) {

@@ -1,14 +1,12 @@
 // Cascaded shadow map depth pass: draws the casters of one instance into one cascade of the sun's shadow maps.
 // Vertices are pulled like in nova/visibility.slang; depth is ordinary (less wins), the projection is orthographic.
 import nova.common;
-import nova.shadowdata;
 
 struct Params
 {
-    DescriptorHandle<StructuredBuffer<ShadowData>> shadow;
+    float4x4 clipFromWorld;
     DescriptorHandle<StructuredBuffer<InstanceData>> instances;
     DescriptorHandle<StructuredBuffer<MaterialData>> materials;
-    uint cascade;
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -28,9 +26,8 @@ VsOut vsMain(uint vertexId : SV_VertexID, uint instance : INSTANCE)
     InstanceData inst = p.instances[instance];
     uint vertexIndex = rawBuffer(inst.indexBuffer).Load(vertexId * 4);
     Vertex v = loadVertex(rawBuffer(inst.vertexBuffer), vertexIndex);
-    ShadowData s = p.shadow[0];
     VsOut o;
-    o.position = mul(s.viewProj[p.cascade], mul(inst.world, float4(v.position, 1.0)));
+    o.position = mul(p.clipFromWorld, mul(inst.world, float4(v.position, 1.0)));
     o.uv = float4(v.uv0, v.uv1);
     o.instance = instance;
 #ifdef NOVA_VERTEX_ALPHA

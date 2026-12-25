@@ -1,17 +1,13 @@
-// Sun shadow data shared by nova/shadow.slang (writer) and nova/resolve.slang (reader). Layout: lib/nova/render/shadows.ts.
+// One record per map in DirectionalShadowMaps.dataBuffer, packed by lib/nova/render/shadows.ts.
 import nova.common;
-
-static const uint kCascades = 4;
 
 struct ShadowData
 {
-    float4x4 viewProj[4];   // world -> cascade clip space (orthographic, depth 0..1, standard Z)
-    float4 splits;          // far view depth of each cascade
-    float4 texelWorld;      // world size of one shadow texel per cascade
-    float4 depthRange;      // world length of the 0..1 depth range per cascade
-    uint4 maps;             // srv index of each cascade's depth map
-    float4 params;          // x = normal bias (texels), y = depth bias (texels), z = map size, w = cascade count (0: no shadows)
-    float4 extra;           // x = contact shadow length (m, 0 = off), y = contact thickness (m), z = PCSS softness scale (0 = fixed filter), w = widest penumbra (texels)
+    float4x4 viewProj; // column-major, world -> clip, standard Z [0,1]
+    float farDepth, texelWorld, depthRange, blendStart;
+    uint mapIndex, count;
+    float normalBias, bias; // texels
+    float softness, maxPenumbra, contactLength, contactThickness;
 };
 
 float interleavedGradientNoise(float2 p, uint frame)
@@ -20,99 +16,91 @@ float interleavedGradientNoise(float2 p, uint frame)
     return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
 }
 
-// Fraction of the sun light that reaches `position` (1 = lit). `viewDepth` is the distance along the camera forward axis,
-// `sunAngularRadius` the sun angular radius in radians (PCSS: penumbra = blocker distance times the light angular size).
-float sunShadow(ShadowData s, float3 position, float3 normal, float viewDepth, float2 pixel, uint frame, float sunAngularRadius)
+float2 shadowTap(uint i, uint taps, float2 rotation)
 {
-    if (s.params.w < 0.5)
-        return 1.0;
-    uint c = 0;
-    while (c < 3 && viewDepth > s.splits[c])
-        c++;
-    if (viewDepth > s.splits[c])
-        return 1.0;
-    float texel = s.texelWorld[c];
-    float3 p = position + normal * (s.params.x * texel);
-    float4 clip = mul(s.viewProj[c], float4(p, 1.0));
+    float angle = float(i) * 2.39996323;
+    float2 v = float2(cos(angle), sin(angle)) * sqrt((float(i) + 0.5) / float(taps));
+    return float2(v.x * rotation.x - v.y * rotation.y, dot(v, rotation.yx));
+}
+
+// Single-map entry point for projects with a different cascade selection or blending policy.
+float shadowMapVisibility(ShadowData s, float3 position, float3 normal, float2 rotation, float lightRadius,
+                          bool lite, float filterRadius)
+{
+    float3 p = position + normal * (s.normalBias * s.texelWorld);
+    float4 clip = mul(s.viewProj, float4(p, 1.0));
     float2 uv = float2(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
-    float depth = clip.z - s.params.y * texel / s.depthRange[c];
-    if (any(uv < 0.0) || any(uv > 1.0) || depth > 1.0)
+    float depth = clip.z - s.bias * s.texelWorld / s.depthRange;
+    if (any(uv < 0.0) || any(uv > 1.0) || depth > 1.0 || depth <= 0.0)
         return 1.0;
-    Texture2D<float> map = DescriptorHandle<Texture2D<float>>(uint2(NonUniformResourceIndex(s.maps[c]), 0));
-    float size = s.params.z;
-    float angle = interleavedGradientNoise(pixel, frame) * 6.2831853;
-    float2 rot = float2(cos(angle), sin(angle));
-    float radius = 1.8;
-    if (s.extra.z > 0.0)
+    Texture2D<float> map = DescriptorHandle<Texture2D<float>>(uint2(NonUniformResourceIndex(s.mapIndex), 0));
+    uint width, height;
+    map.GetDimensions(width, height);
+    float size = float(width);
+    float radius = filterRadius;
+    if (!lite && s.softness > 0.0)
     {
-        // Percentage closer soft shadows: find the average blocker depth, then widen the filter with the distance to it.
-        float searchRadius = min(s.extra.w, max(3.0, tan(sunAngularRadius) * s.depthRange[c] / texel * s.extra.z));
-        float blockerSum = 0.0;
-        float blockerCount = 0.0;
-        for (int i = 0; i < 16; i++)
+        float scale = tan(lightRadius) * s.softness / s.texelWorld;
+        float searchRadius = min(s.maxPenumbra, max(3.0, scale * (depth * s.depthRange)));
+        float blockerSum = 0.0, blockerCount = 0.0;
+        for (uint i = 0; i < 16; i++)
         {
-            float r = sqrt((float(i) + 0.5) / 16.0) * searchRadius;
-            float a = float(i) * 2.39996323;
-            float2 o = float2(cos(a), sin(a)) * r;
-            o = float2(o.x * rot.x - o.y * rot.y, o.x * rot.y + o.y * rot.x);
+            // Keep the central ray even when a remote caster expands the search disk beyond a thin local blocker.
+            float2 o = i == 0 ? float2(0.0) : shadowTap(i - 1, 15, rotation) * searchRadius;
             float d = map.Load(int3(int2(clamp(uv * size + o, 0.0, size - 1.0)), 0));
             if (d < depth)
             {
-                blockerSum += d;
+                blockerSum += depth - d;
                 blockerCount += 1.0;
             }
         }
-        if (blockerCount < 0.5)
-            return 1.0;
-        float blockerDistance = (depth - blockerSum / blockerCount) * s.depthRange[c];
-        radius = clamp(blockerDistance * 2.0 * tan(sunAngularRadius) * s.extra.z / texel * 0.5, 1.5, s.extra.w);
+        if (blockerCount < 0.5) return 1.0;
+        float blockerDistance = (blockerSum / blockerCount) * s.depthRange;
+        radius = clamp(blockerDistance * scale, 1.5, s.maxPenumbra);
     }
     float lit = 0.0;
-    static const int kTaps = 16;
-    for (int i = 0; i < kTaps; i++)
+    uint taps = lite ? 4u : 16u;
+    for (uint i = 0; i < taps; i++)
     {
-        float r = sqrt((float(i) + 0.5) / float(kTaps)) * radius;
-        float a = float(i) * 2.39996323;
-        float2 o = float2(cos(a), sin(a)) * r;
-        o = float2(o.x * rot.x - o.y * rot.y, o.x * rot.y + o.y * rot.x);
+        float2 o = shadowTap(i, taps, rotation) * radius;
         int2 tc = int2(clamp(uv * size + o, 0.0, size - 1.0));
         lit += map.Load(int3(tc, 0)) >= depth ? 1.0 : 0.0;
     }
-    return lit / float(kTaps);
+    return lit / float(taps);
 }
 
-// Cheap version of sunShadow for the maps that only hold the casters outside the ray tracing structure (vegetation), which the ray traced
-// sun shadow is multiplied with: a fixed 1.5 texel filter of 4 rotated taps (the TAA / denoiser averages the dither), no PCSS search.
-float sunShadowLite(ShadowData s, float3 position, float3 normal, float viewDepth, float2 pixel, uint frame)
+float shadowVisibility(StructuredBuffer<ShadowData> maps, float3 position, float3 normal, float viewDepth,
+                       float2 pixel, uint frame, float lightRadius, bool lite, float filterRadius)
 {
-    if (s.params.w < 0.5)
-        return 1.0;
+    uint count = maps[0].count;
     uint c = 0;
-    while (c < 3 && viewDepth > s.splits[c])
-        c++;
-    if (viewDepth > s.splits[c])
-        return 1.0;
-    float texel = s.texelWorld[c];
-    float3 p = position + normal * (s.params.x * texel);
-    float4 clip = mul(s.viewProj[c], float4(p, 1.0));
-    float2 uv = float2(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
-    float depth = clip.z - s.params.y * texel / s.depthRange[c];
-    if (any(uv < 0.0) || any(uv > 1.0) || depth > 1.0)
-        return 1.0;
-    Texture2D<float> map = DescriptorHandle<Texture2D<float>>(uint2(NonUniformResourceIndex(s.maps[c]), 0));
-    float size = s.params.z;
-    float angle = interleavedGradientNoise(pixel, frame) * 6.2831853;
-    float2 rot = float2(cos(angle), sin(angle));
-    float lit = 0.0;
-    for (int i = 0; i < 4; i++)
+    while (c < count)
     {
-        float r = sqrt((float(i) + 0.5) / 4.0) * 1.5;
-        float a = float(i) * 2.39996323;
-        float2 o = float2(cos(a), sin(a)) * r;
-        o = float2(o.x * rot.x - o.y * rot.y, o.x * rot.y + o.y * rot.x);
-        lit += map.Load(int3(int2(clamp(uv * size + o, 0.0, size - 1.0)), 0)) >= depth ? 1.0 : 0.0;
+        if (viewDepth <= maps[c].farDepth) break;
+        c++;
     }
-    return lit * 0.25;
+    if (c == count) return 1.0;
+    ShadowData s = maps[c];
+    float angle = interleavedGradientNoise(pixel, frame) * 6.2831853;
+    float2 rotation = float2(cos(angle), sin(angle));
+    float vis = shadowMapVisibility(s, position, normal, rotation, lightRadius, lite, filterRadius);
+    if (c + 1 < count && viewDepth > s.blendStart)
+    {
+        float other = shadowMapVisibility(maps[c + 1], position, normal, rotation, lightRadius, lite, filterRadius);
+        vis = lerp(vis, other, smoothstep(s.blendStart, s.farDepth, viewDepth));
+    }
+    return vis;
+}
+
+// World position, unit offset normal, positive camera depth in meters, pixel location, pattern phase and light radius in radians.
+float sunShadow(StructuredBuffer<ShadowData> maps, float3 position, float3 normal, float viewDepth, float2 pixel, uint frame, float sunAngularRadius)
+{
+    return shadowVisibility(maps, position, normal, viewDepth, pixel, frame, sunAngularRadius, false, 1.8);
+}
+
+float sunShadowLite(StructuredBuffer<ShadowData> maps, float3 position, float3 normal, float viewDepth, float2 pixel, uint frame)
+{
+    return shadowVisibility(maps, position, normal, viewDepth, pixel, frame, 0.0, true, 1.5);
 }
 
 // Screen space contact shadow: marches from `position` toward the light through the linear depth buffer (meters along the view axis).

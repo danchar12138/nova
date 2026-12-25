@@ -7,7 +7,7 @@ import { buildMipChainRgba8 } from "../assets/mips";
 import { NovaError } from "../errors";
 import { packFiniteHalf } from "../math/half";
 import { Matrix4 } from "../math";
-import type { BufferGeometry } from "../scene/geometry";
+import { attributeValue, type BufferGeometry } from "../scene/geometry";
 import {
     Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, LeafMaterial, OpenPBRMaterial, SlangMaterial, DoubleSide, BackSide,
 } from "../scene/material";
@@ -95,37 +95,147 @@ export interface GpuGeometry {
 /** Builds the 64-byte-per-vertex layout of common.slang and a uint32 index list. */
 function packGeometry(g: BufferGeometry): { vertices: Float32Array; indices: Uint32Array } {
     const pos = g.getAttribute("position");
-    if (!pos) throw new Error(`geometry '${g.name || g.type}' has no position attribute`);
+    const fail = (why: string): never => { throw new NovaError("NV-GEOMETRY-0001", `${g.name || g.type}: ${why}`); };
+    if (!pos || pos.itemSize !== 3 || pos.normalized || !pos.count) return fail("expected non-normalized XYZ position data");
     const n = pos.count;
     const nrm = g.getAttribute("normal"), uv0 = g.getAttribute("uv"), uv1 = g.getAttribute("uv1"), tan = g.getAttribute("tangent");
     const col = g.getAttribute("color");
+    for (const [name, channel, size, max] of [["normal", nrm, 3, 3], ["uv", uv0, 2, 2], ["uv1", uv1, 2, 2],
+        ["tangent", tan, 3, 4], ["color", col, 3, 4]] as const) {
+        if (channel && (channel.count !== n || channel.itemSize < size || channel.itemSize > max))
+            fail(`expected '${name}' with ${size === max ? size : `${size} or ${max}`} components for ${n} vertices`);
+    }
+    const idx = g.index;
+    if (idx && (idx.itemSize !== 1 || idx.normalized)) fail("expected scalar non-normalized indices");
+    if (!g.indexCount || g.indexCount % 3) fail("expected complete triangles");
+    if (idx) for (let i = 0; i < idx.count; i++) {
+        const v = idx.array[i];
+        if (!Number.isInteger(v) || v < 0 || v >= n) fail(`index ${i} references invalid vertex ${v} of ${n}`);
+    }
     const out = new Float32Array(n * VERTEX_FLOATS);
     const outBits = new Uint32Array(out.buffer);
-    const colScale = col && col.array instanceof Uint8Array ? 1 / 255 : col && col.array instanceof Uint16Array ? 1 / 65535 : 1;
+    const colScale = col && !col.normalized ? (col.array instanceof Uint8Array ? 1 / 255 : col.array instanceof Uint16Array ? 1 / 65535 : 1) : 1;
     for (let i = 0; i < n; i++) {
         const o = i * VERTEX_FLOATS;
         out[o] = pos.getX(i); out[o + 1] = pos.getY(i); out[o + 2] = pos.getZ(i);
-        if (nrm) { out[o + 3] = nrm.getX(i); out[o + 4] = nrm.getY(i); out[o + 5] = nrm.getZ(i); }
-        if (uv0) { out[o + 6] = uv0.array[i * 2]; out[o + 7] = uv0.array[i * 2 + 1]; }
+        if (nrm) { out[o + 3] = attributeValue(nrm, i * 3); out[o + 4] = attributeValue(nrm, i * 3 + 1); out[o + 5] = attributeValue(nrm, i * 3 + 2); }
+        if (uv0) { out[o + 6] = attributeValue(uv0, i * 2); out[o + 7] = attributeValue(uv0, i * 2 + 1); }
         if (tan) {
             const t = tan.itemSize;
-            out[o + 8] = tan.array[i * t]; out[o + 9] = tan.array[i * t + 1]; out[o + 10] = tan.array[i * t + 2];
-            out[o + 11] = t === 4 ? tan.array[i * t + 3] : 1;
+            out[o + 8] = attributeValue(tan, i * t); out[o + 9] = attributeValue(tan, i * t + 1); out[o + 10] = attributeValue(tan, i * t + 2);
+            out[o + 11] = t === 4 ? attributeValue(tan, i * t + 3) : 1;
         }
-        if (uv1) { out[o + 12] = uv1.array[i * 2]; out[o + 13] = uv1.array[i * 2 + 1]; }
+        if (uv1) { out[o + 12] = attributeValue(uv1, i * 2); out[o + 13] = attributeValue(uv1, i * 2 + 1); }
         if (col) {
             // Packed RG and BA half pairs. Preserve the legacy all-bits-zero sentinel for a missing attribute.
             const c = col.itemSize;
-            outBits[o + 14] = packFiniteHalf(col.array[i * c]! * colScale) | (packFiniteHalf(col.array[i * c + 1]! * colScale) << 16);
-            outBits[o + 15] = packFiniteHalf(col.array[i * c + 2]! * colScale) | (packFiniteHalf(c === 4 ? col.array[i * c + 3]! * colScale : 1) << 16);
+            outBits[o + 14] = packFiniteHalf(attributeValue(col, i * c) * colScale) | (packFiniteHalf(attributeValue(col, i * c + 1) * colScale) << 16);
+            outBits[o + 15] = packFiniteHalf(attributeValue(col, i * c + 2) * colScale) | (packFiniteHalf(c === 4 ? attributeValue(col, i * c + 3) * colScale : 1) << 16);
             // Explicit transparent black: half -0 for alpha is numerically zero but distinct from that sentinel.
             if ((outBits[o + 14]! | outBits[o + 15]!) === 0) outBits[o + 15] = 0x80000000;
         }
     }
     let indices: Uint32Array;
     if (g.index) indices = g.index.array instanceof Uint32Array ? g.index.array : Uint32Array.from(g.index.array);
-    else indices = Uint32Array.from({ length: n - (n % 3) }, (_, i) => i);
+    else indices = Uint32Array.from({ length: n }, (_, i) => i);
     return { vertices: out, indices };
+}
+
+/** Reuse {@link BufferGeometry} in custom GPU passes, with the same packed vertex format as Renderer.
+ * `import nova.common` in Slang. Bind vertices and indices as ByteAddressBuffer handles and call
+ * `loadVertex(vertices, indices.Load(vertexId * 4))`. The cache owns uploaded buffers. Reacquire them
+ * after edits. Release individual meshes or dispose the cache when finished.
+ *
+ * @example
+ * const cache = new GpuGeometryCache();
+ * const { vertices, indices, indexCount } = cache.getGeometry(edited.toGeometry());
+ * caster.draw({ vertices, indices, clipFromWorld }, { targets: [], depth, clearDepth: 1, vertexCount: indexCount });
+ * cache.dispose();
+ */
+export class GpuGeometryCache {
+    private readonly geometries = new Map<number, GpuGeometry>();
+    private readonly streams = new Map<number, Map<string, { buffer: GpuBuffer; version: number }>>();
+
+    /** Triangle data: uint32 indices and 64-byte vertices (float32 XYZ, normal, UV0, tangent, UV1, half RGBA).
+     * Supply complete triangles, non-normalized XYZ and one value per vertex for each included channel.
+     * Normalized integer channels decode before packing. Uint8/16 colors always use [0,1].
+     * NV-GEOMETRY-0001 reports invalid layouts and out-of-bounds indices on CPU meshes.
+     * Other attributes stay on the CPU until requested via {@link GpuGeometryCache.getAttributeBuffer}.
+     * GPU-deformed buffers are borrowed from their owner. Update deformation before the draw. */
+    getGeometry(g: BufferGeometry): GpuGeometry {
+        // Geometries deformed on the GPU (SkinnedMesh) own their vertex buffer.
+        const own = (g as unknown as { gpuGeometry?: (r: GpuGeometryCache) => GpuGeometry }).gpuGeometry;
+        if (own) return own.call(g, this);
+        const previous = this.geometries.get(g.id);
+        if (previous && previous.version === g.version) return previous;
+        const baked = g as unknown as { isBakedGeometry?: boolean; bakedVertices: Float32Array; bakedIndices: Uint32Array; bakedSkin?: Uint32Array };
+        const packed = baked.isBakedGeometry ? { vertices: baked.bakedVertices, indices: baked.bakedIndices } : packGeometry(g);
+        const accel = rayTracingSupported() ? BufferUsage.AccelInput : 0;
+        const created: GpuBuffer[] = [];
+        const upload = (label: string, data: Float32Array | Uint32Array, extra = 0): GpuBuffer => {
+            const buffer = createBuffer({ size: Math.max(data.byteLength, 16), usage: BufferUsage.Storage | BufferUsage.CopyDst | extra, name: `${label} ${g.type}#${g.id}` });
+            created.push(buffer);
+            buffer.write(data);
+            return buffer;
+        };
+        let entry: GpuGeometry;
+        try {
+            entry = { vertices: upload("vertices", packed.vertices, accel), indices: upload("indices", packed.indices, accel),
+                indexCount: packed.indices.length, vertexCount: packed.vertices.length / VERTEX_FLOATS, version: g.version };
+            if (baked.bakedSkin) entry.skinInputs = upload("skin inputs", baked.bakedSkin);
+        } catch (error) {
+            for (const buffer of created) buffer.dispose();
+            throw error;
+        }
+        if (previous) this.dropPacked(previous);
+        this.geometries.set(g.id, entry);
+        return entry;
+    }
+
+    /** Bind an attribute as a raw ByteAddressBuffer without layout conversion or packing the rest of the mesh.
+     * Exact typed-array bytes in vertex order, with zero padding to a multiple of four. Read itemSize,
+     * array.BYTES_PER_ELEMENT and normalized from the attribute. Custom shaders decide how to interpret it.
+     * @example const weights = cache.getAttributeBuffer(geometry, "weights"); */
+    getAttributeBuffer(g: BufferGeometry, name: string): GpuBuffer {
+        const channel = g.getAttribute(name);
+        if (!channel || channel.count !== g.vertexCount || !channel.array.byteLength)
+            throw new NovaError("NV-GEOMETRY-0001", `expected '${name}' data for ${g.vertexCount} vertices`);
+        let streams = this.streams.get(g.id);
+        const previous = streams?.get(name);
+        if (previous && previous.version === g.version) return previous.buffer;
+        const array = channel.array;
+        const size = Math.ceil(array.byteLength / 4) * 4;
+        const buffer = createBuffer({ size, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `${name} ${g.type}#${g.id}` });
+        try {
+            if (size === array.byteLength) buffer.write(array);
+            else {
+                const padded = new Uint8Array(size);
+                padded.set(new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
+                buffer.write(padded);
+            }
+        } catch (error) { buffer.dispose(); throw error; }
+        previous?.buffer.dispose();
+        if (!streams) this.streams.set(g.id, streams = new Map());
+        streams.set(name, { buffer, version: g.version });
+        return buffer;
+    }
+
+    private dropPacked(entry: GpuGeometry): void {
+        entry.vertices.dispose(); entry.indices.dispose(); entry.skinInputs?.dispose();
+    }
+    /** Release only this geometry's cache-owned buffers. Does not dispose CPU geometry or borrowed buffers. */
+    release(g: BufferGeometry): void {
+        const entry = this.geometries.get(g.id);
+        if (entry) this.dropPacked(entry);
+        this.geometries.delete(g.id);
+        this.streams.get(g.id)?.forEach(stream => stream.buffer.dispose());
+        this.streams.delete(g.id);
+    }
+    dispose(): void {
+        for (const entry of this.geometries.values()) this.dropPacked(entry);
+        for (const streams of this.streams.values()) for (const stream of streams.values()) stream.buffer.dispose();
+        this.geometries.clear(); this.streams.clear();
+    }
 }
 
 /**
@@ -136,41 +246,15 @@ function packGeometry(g: BufferGeometry): { vertices: Float32Array; indices: Uin
  * const geometry = resources.getGeometry(mesh.geometry);   // uploaded on first use, cached afterwards
  * resources.dispose();
  */
-export class GpuSceneResources {
+export class GpuSceneResources extends GpuGeometryCache {
     /** A material has been packed with a virtual texture slot: the resolve pass then needs the virtual texture sampling code (it is compiled out otherwise). Sticky. */
     hasVirtualSlots = false;
     /** Current material buffer contains a repeated albedo eligible for stochastic resampling. */
     hasAntiTile = false;
-    private readonly geometries = new Map<number, GpuGeometry>();
     private readonly textures = new Map<number, { gpu: GpuTexture; version: number }>();
     private readonly samplers = new Map<string, GpuSampler>();
     private readonly materialIndex = new Map<number, number>();
     private readonly textureViews = new Map<number, { gpu: GpuBuffer; words: Uint32Array }>();
-
-    getGeometry(g: BufferGeometry): GpuGeometry {
-        // Geometries deformed on the GPU (SkinnedMesh) own their vertex buffer.
-        const own = (g as unknown as { gpuGeometry?: (r: GpuSceneResources) => GpuGeometry }).gpuGeometry;
-        if (own) return own.call(g, this);
-        let entry = this.geometries.get(g.id);
-        if (entry && entry.version === g.version) return entry;
-        const baked = g as unknown as { isBakedGeometry?: boolean; bakedVertices: Float32Array; bakedIndices: Uint32Array; bakedSkin?: Uint32Array };
-        const packed = baked.isBakedGeometry ? { vertices: baked.bakedVertices, indices: baked.bakedIndices } : packGeometry(g);
-        entry?.skinInputs?.dispose();
-        entry?.vertices.dispose();
-        entry?.indices.dispose();
-        const accel = rayTracingSupported() ? BufferUsage.AccelInput : 0;
-        const vertices = createBuffer({ size: Math.max(packed.vertices.byteLength, 16), usage: BufferUsage.Storage | BufferUsage.CopyDst | accel, name: `vertices ${g.type}#${g.id}` });
-        const indices = createBuffer({ size: Math.max(packed.indices.byteLength, 16), usage: BufferUsage.Storage | BufferUsage.CopyDst | accel, name: `indices ${g.type}#${g.id}` });
-        vertices.write(packed.vertices);
-        indices.write(packed.indices);
-        entry = { vertices, indices, indexCount: packed.indices.length, vertexCount: packed.vertices.length / VERTEX_FLOATS, version: g.version };
-        if (baked.bakedSkin) {
-            entry.skinInputs = createBuffer({ size: Math.max(16, baked.bakedSkin.byteLength), usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `skin inputs #${g.id}` });
-            entry.skinInputs.write(baked.bakedSkin);
-        }
-        this.geometries.set(g.id, entry);
-        return entry;
-    }
 
     getSampler(t: Texture): GpuSampler {
         const key = `${t.wrapS}/${t.wrapT}/${t.minFilter}/${t.magFilter}/${t.mipFilter}/${t.anisotropy}`;
@@ -458,14 +542,14 @@ export class GpuSceneResources {
     setMaterialSlot(material: Material, index: number): void { this.materialIndex.set(material.id, index); }
     clearMaterialSlots(): void { this.materialIndex.clear(); }
 
-    dispose(): void {
-        for (const g of this.geometries.values()) { g.vertices.dispose(); g.indices.dispose(); g.skinInputs?.dispose(); }
+    override dispose(): void {
+        super.dispose();
         for (const t of this.textures.values()) t.gpu.dispose();
         for (const s of this.samplers.values()) s.dispose();
         for (const entry of this.textureViews.values()) entry.gpu.dispose();
         this.textureViews.clear();
         this.materialImages.clear();
-        this.geometries.clear(); this.textures.clear(); this.samplers.clear(); this.materialIndex.clear();
+        this.textures.clear(); this.samplers.clear(); this.materialIndex.clear();
     }
 }
 

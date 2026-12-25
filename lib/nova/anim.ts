@@ -19,7 +19,7 @@ import {
     BufferUsage, ComputePipeline, GpuBuffer, createBuffer, createComputePipeline, rayTracingSupported,
 } from "./gpu";
 import { Box3, Matrix4, Quaternion, Sphere, Vector3 } from "./math";
-import type { GpuGeometry, GpuSceneResources } from "./render/gpuscene";
+import type { GpuGeometry, GpuGeometryCache, GpuSceneResources } from "./render/gpuscene";
 import { BufferGeometry } from "./scene/geometry";
 import type { Material } from "./scene/material";
 import { Mesh } from "./scene/mesh";
@@ -488,7 +488,7 @@ export class DeformedGeometry extends BufferGeometry {
     clone(): BufferGeometry { return new DeformedGeometry(this.source, this.morph, 0); }
 
     /** Called by the GPU scene: the deformed vertices and the shared indices. */
-    gpuGeometry(resources: GpuSceneResources): GpuGeometry {
+    gpuGeometry(resources: GpuGeometryCache): GpuGeometry {
         const shared = resources.getGeometry(this.source);
         this.bindPose = shared.vertices;
         this.skinInputs = shared.skinInputs ?? null;

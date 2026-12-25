@@ -217,6 +217,8 @@ export class GpuTexture extends GpuObject {
     readonly height: number;
     readonly format: string;
     readonly mipLevels: number;
+    /** Requested TextureUsage flags. */
+    readonly usage: number;
     /** Additional sRGB-decoding sampled view, null unless requested via srgbView. */
     readonly srgbIndex: number | null;
     /** Heap index of the sampled view. */
@@ -233,6 +235,7 @@ export class GpuTexture extends GpuObject {
         this.arrayLayers = desc.arrayLayers ?? 1;
         this.format = desc.format ?? "rgba8unorm";
         this.mipLevels = desc.mipLevels ?? 1;
+        this.usage = desc.usage ?? TextureUsage.Sampled;
         this.srgbIndex = desc.srgbView ? info.srgbIndex! : null;
         this.srvIndex = info.srvIndex!;
         this.uavIndex = info.uavIndex!;
@@ -864,7 +867,11 @@ export class GraphicsPipeline extends GpuObject {
             target["alive"]("draw target");
             if (packed.reads.includes(target.id)) throw new NovaError("NV-GPU-0007", `Cannot sample draw target '${target.name}' in the same pass`);
         }
-        options.depth?.["alive"]("draw depth target");
+        if (options.depth) {
+            options.depth["alive"]("draw depth target");
+            if (packed.reads.includes(options.depth.id) || packed.writes.includes(options.depth.id))
+                throw new NovaError("NV-GPU-0007", `Cannot bind depth target '${options.depth.name}' as a shader resource in the same draw`);
+        }
         const groups = options.groups ?? [1, 1, 1];
         native.gpuDraw(
             {

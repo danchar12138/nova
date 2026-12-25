@@ -80,11 +80,11 @@ float3 shadeSurface(Surface s, float3 viewDir, float3 position, bool receiveShad
         else if (receiveShadow)
         {
             ShadowData sd = r.shadow[0];
-            visibility = sunShadow(sd, position, sunOffsetNormal(s, f.sunDirection.xyz), -mul(f.view, float4(position, 1.0)).z, float2(pixel), f.frameIndex, f.sunDirection.w);
-            if (visibility > 0.0 && sd.extra.x > 0.0 && env.linearDepth != kInvalid)
+            visibility = sunShadow(r.shadow, position, sunOffsetNormal(s, f.sunDirection.xyz), -mul(f.view, float4(position, 1.0)).z, float2(pixel), f.frameIndex, f.sunDirection.w);
+            if (visibility > 0.0 && sd.contactLength > 0.0 && env.linearDepth != kInvalid)
             {
                 Texture2D<float> linearDepth = DescriptorHandle<Texture2D<float>>(uint2(env.linearDepth, 0));
-                visibility *= contactShadow(linearDepth, f, position, sunOffsetNormal(s, f.sunDirection.xyz), f.sunDirection.xyz, sd.extra.x, sd.extra.y, float2(pixel));
+                visibility *= contactShadow(linearDepth, f, position, sunOffsetNormal(s, f.sunDirection.xyz), f.sunDirection.xyz, sd.contactLength, sd.contactThickness, float2(pixel));
             }
         }
 #ifdef NOVA_REFERENCE_LEAVES
@@ -222,8 +222,7 @@ HybridShading shadeSurfaceHybrid(Surface s, float3 viewDir, float3 position, boo
             visibility = sunRay;
         else if (receiveShadow)
         {
-            ShadowData sd = r.shadow[0];
-            visibility = sunShadow(sd, position, sunOffsetNormal(s, f.sunDirection.xyz), -mul(f.view, float4(position, 1.0)).z, float2(pixel), f.frameIndex, f.sunDirection.w);
+            visibility = sunShadow(r.shadow, position, sunOffsetNormal(s, f.sunDirection.xyz), -mul(f.view, float4(position, 1.0)).z, float2(pixel), f.frameIndex, f.sunDirection.w);
         }
         float3 d, sp;
         evalDirectSplit(b, f.sunDirection.xyz, f.sunRadiance.rgb, d, sp);
