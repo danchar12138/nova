@@ -1,4 +1,4 @@
-import { Atmosphere, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, Mesh, MeshBasicMaterial,
+import { Atmosphere, BufferAttribute, BufferUsage, Color, CoverageSamples, DataTexture, Mesh, MeshBasicMaterial, MeshStandardMaterial, PointLight,
     type GpuTexture, type PostContext, PostEffect, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Renderer, Scene, SpatialResolve, TextureUsage,
     createBuffer, createComputePipeline, createTexture } from "nova";
 import { expect, it } from "nova/test";
@@ -13,7 +13,7 @@ function view() {
 it("exact graphics > coverage groups use both IDs, nonadjacent samples and bit 31 in a project shader", async () => {
     const coverage = new CoverageSamples(), shifts = SpatialResolve.rotated4();
     const textures = shifts.map(() => createTexture({width:3,height:1,format:"rg32uint",usage:TextureUsage.CopyDst|TextureUsage.Sampled}));
-    const output = createBuffer({size:72,usage:BufferUsage.Storage|BufferUsage.CopySrc});
+    const output = createBuffer({size:120,usage:BufferUsage.Storage|BufferUsage.CopySrc});
     const shader = createComputePipeline({file:"coverage-groups.slang",entry:"main"});
     try {
         for (let i = 0; i < 4; i++) textures[i]!.write(new Uint32Array([5,7, 5,i%2, i,7]));
@@ -37,8 +37,14 @@ it("exact graphics > coverage groups use both IDs, nonadjacent samples and bit 3
         expect(Array.from(ids.slice(6,9))).toEqual([5,1,10]);
         expect(Array.from(offsets.slice(9,11))).toEqual([.25,.125]);
         expect([ids[5],ids[11],ids[17]]).toEqual([1,2,4]);
+        expect(Array.from(ids.slice(18,20))).toEqual([8,15]);
+        expect(Array.from(offsets.slice(20,22))).toEqual(shifts[3]!);
+        expect(Array.from(ids.slice(22,24))).toEqual([8,10]);
+        expect(Array.from(ids.slice(26,28))).toEqual([8,8]);
         const all = new Uint32Array(await many);
         expect([all[2],all[8],all[14],all[17]]).toEqual([0xffffffff,0xaaaaaaaa,0x88888888,4]);
+        expect(Array.from(all.slice(18,20))).toEqual([0x80000000,0xffffffff]);
+        expect(Array.from(all.slice(22,24))).toEqual([0x80000000,0xaaaaaaaa]);
         expect(new Uint32Array(await single)[14]).toBe(1);
     } finally { coverage.dispose(); shader.dispose(); output.dispose(); for (const t of textures) t.dispose(); }
 });
@@ -74,21 +80,22 @@ it("exact graphics > centroid coverage matches linear gradients and occlusion th
     scene.add(panel,line,veil);
     const cameras = [new PerspectiveCamera(90,1,.01,100),new OrthographicCamera(-16,16,16,-16,.01,100)];
     try {
-        for (const camera of cameras) for (const z of [0,-17,-15,0]) {
+        for (const selective of [false,true]) for (const camera of cameras) for (const z of [0,-17,-15,0]) {
             const shifts = SpatialResolve.rotated4();
-            fast.antialiasing = {coverage:shifts}; full.antialiasing = shifts;
+            fast.antialiasing = {coverage:shifts,perSample:selective ? [panel.material,veil.material] : []}; full.antialiasing = shifts;
             veil.visible = z !== 0; veil.position.z = z;
             for (const x of [-.2,.25,.66]) {
                 line.position.x = x; fast.render(scene,camera); full.render(scene,camera);
                 const [a,b] = await Promise.all([linearSceneRgb(fast),linearSceneRgb(full)]);
                 const snap = fast.graphicsSnapshot()!;
-                expect(snap.spatialShading).toBe("centroid");
+                expect(snap.spatialShading).toBe(selective ? "selective" : "centroid");
+                expect(snap.spatialPerSampleBound).toEqual(selective ? [panel.material.id] : []);
                 expect(snap.spatialLayers).toBe(z ? 4 : 0);
                 expect(snap.spatialScratchBytes).toBe(32*32*(z ? 84 : 24));
                 let maxError = 0;
                 for (let y = 0; y < 32; y++) for (let col = 0; col < 32; col++) {
                     const k = (y*32 + col)*3, ref = expected(col,y,camera === cameras[0],x,z,shifts);
-                    maxError = Math.max(maxError, Math.abs(a[k]!-ref.centroid), Math.abs(b[k]!-ref.full),
+                    maxError = Math.max(maxError, Math.abs(a[k]!-(selective ? ref.full : ref.centroid)), Math.abs(b[k]!-ref.full),
                         Math.abs(a[k+1]!-b[k+1]!), Math.abs(a[k+2]!-b[k+2]!));
                 }
                 expect(maxError).toBeLessThan(.002);
@@ -135,13 +142,12 @@ it("exact graphics > mixed coverage keeps last surface motion, picking and recov
             r.antialiasing = {coverage:shifts};
             line.position.set(0,0,-16); r.render(scene,camera);
             line.position.x = .25; r.render(scene,camera);
-            const [image,pixel,rgb] = await Promise.all([tap.motion.read(),r.inspectPixel(16,16),linearSceneRgb(r)]);
+            const [image,pixel,rgb] = await Promise.all([tap.motion.readFloats(),r.inspectPixel(16,16),linearSceneRgb(r)]);
             const k = (16*32+16)*3;
             expect(rgb.slice(k,k+3)).toEqual([.5,0,.5]);
             expect(pixel.objectId).toBe(hit ? line.id : undefined);
-            const bits = new DataView(image.data).getUint16(image.rowPitch*16 + 16*4,true);
-            // -0.25 pixels / 32 as binary16 for the moving line. Background has zero velocity.
-            expect(hit ? Math.abs(bits-0xa000) : (bits & 0x7fff)).toBeLessThan(2);
+            const px = image.pixels[2*(16*32+16)]! * 32;
+            expect(Math.abs(px - (hit ? -.25 : 0))).toBeLessThan(.00025);
             shifts.reverse();
         }
         expect(r.info.frame).toBe(4);
@@ -156,15 +162,104 @@ it("exact graphics > a moving texture edge inside one triangle distinguishes cen
     scene.add(panel);
     const shifts = SpatialResolve.rotated4();
     try {
+        for (const invalid of [null, 1, [null], [{id:panel.material.id}]]) {
+            r.antialiasing = {coverage:shifts,perSample:invalid as never};
+            expect(() => r.render(scene,camera)).toThrow("NV-RENDER-0001");
+        }
         // The vertical texture boundary crosses the centroid but none of the four sample locations.
         for (const x of [.44,.56]) {
             panel.position.set(x,0,-16);
-            for (const shared of [true,false]) {
-                r.antialiasing = shared ? {coverage:shifts} : shifts; r.render(scene,camera);
+            for (const mode of ["centroid","selective","centroid","sample","selective"]) {
+                const perSample = mode === "selective" ? [panel.material] : [];
+                r.antialiasing = mode === "sample" ? shifts : {coverage:shifts,perSample}; r.render(scene,camera);
                 const red = (await linearSceneRgb(r))[3*(12*32+16)];
-                expect(red).toBe(shared ? Number(x < .5) : .5);
-                expect(r.graphicsSnapshot()?.spatialScratchBytes).toBe(32*32*(shared ? 24 : 16));
+                expect(red).toBe(mode === "centroid" ? Number(x < .5) : .5);
+                const snapshot = r.graphicsSnapshot()!;
+                expect(snapshot.spatialShading).toBe(mode);
+                expect(snapshot.spatialScratchBytes).toBe(32*32*(mode === "sample" ? 16 : 24));
+                if (mode === "selective") expect(snapshot.packedInstances).toBe(0);
             }
         }
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > selective texture sampling follows material identity across views, slot swaps and edits", async () => {
+    const a = view(), b = view(), scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    const texture = new DataTexture(new Uint8Array([0,0,0,255, 255,255,255,255]),2,1);
+    texture.minFilter = texture.magFilter = "nearest"; texture.generateMipmaps = false;
+    const m = new MeshBasicMaterial({map:texture}), n = new MeshBasicMaterial({map:texture}), absent = new MeshBasicMaterial();
+    const left = new Mesh(new PlaneGeometry(12,16),m), right = new Mesh(left.geometry,n);
+    left.position.set(-7.56,0,-16); right.position.set(8.56,0,-16); scene.add(left,right);
+    const coverage = SpatialResolve.rotated4(), list = [m,m,absent];
+    a.antialiasing = {coverage,perSample:list}; b.antialiasing = {coverage,perSample:[n]};
+    const versions = [m.version,n.version];
+    const read = async (r: Renderer) => {
+        const rgb = await linearSceneRgb(r);
+        return [8,24].map(x => rgb[3*(12*32+x)]);
+    };
+    try {
+        a.render(scene,camera); b.render(scene,camera);
+        const first = a.graphicsSnapshot()!;
+        expect(await read(a)).toEqual([.5,0]); expect(await read(b)).toEqual([1,.5]);
+        list.splice(0,list.length,n); a.render(scene,camera);
+        expect(await read(a)).toEqual([1,.5]);
+        expect(first.spatialPerSampleRequested).toEqual([m.id,absent.id]);
+        expect(first.spatialPerSampleBound).toEqual([m.id]);
+        expect(a.graphicsSnapshot()?.packedInstances).toBe(0);
+        left.material = n; right.material = m; a.render(scene,camera);
+        expect(await read(a)).toEqual([.5,0]);
+        left.visible = false; a.render(scene,camera);
+        expect(a.graphicsSnapshot()?.spatialPerSampleBound).toEqual([]);
+        expect(a.graphicsSnapshot()?.spatialShading).toBe("centroid");
+        left.visible = true; list.length = 0; a.render(scene,camera);
+        expect(await read(a)).toEqual([1,0]);
+        expect([m.version,n.version]).toEqual(versions);
+    } finally { a.dispose(); b.dispose(); }
+});
+
+it("exact graphics > selective shading samples disjoint cutout islands instead of a hole at the centroid", async () => {
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    scene.background = new Color(0,0,1);
+    const tex = new DataTexture(new Uint8Array([255,0,0,255, 0,255,0,0, 0,255,0,0, 255,0,0,255]),4,1);
+    tex.minFilter = tex.magFilter = "nearest"; tex.generateMipmaps = false; tex.repeat = [16,1];
+    const panel = new Mesh(new PlaneGeometry(16,16),new MeshBasicMaterial({map:tex,alphaTest:.5}));
+    panel.position.z = -16; scene.add(panel);
+    const coverage = SpatialResolve.rotated4(), k = 3*(12*32+16);
+    try {
+        for (const offset of [0,.05,-.05]) {
+            panel.position.x = offset;
+            for (const mode of ["centroid","selective","sample"]) {
+                r.antialiasing = mode === "sample" ? coverage : {coverage,perSample:mode === "selective" ? [panel.material] : []};
+                r.render(scene,camera);
+                expect((await linearSceneRgb(r)).slice(k,k+3)).toEqual(mode === "centroid" ? [0,.5,.5] : [.5,0,.5]);
+            }
+        }
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > selective specular radiance tracks full shading under a moving point light", async () => {
+    const r = view(), scene = new Scene(), camera = new PerspectiveCamera(90,1,.01,100);
+    const panel = new Mesh(new PlaneGeometry(20,20),new MeshStandardMaterial({roughness:.14,metalness:.85}));
+    const light = new PointLight(0xffffff,40,0); light.castShadow = false;
+    panel.position.z = -16; scene.add(panel,light);
+    const coverage = SpatialResolve.rotated4();
+    const capture = async (mode: "sample" | "centroid" | "selective") => {
+        r.antialiasing = mode === "sample" ? coverage : {coverage,perSample:mode === "selective" ? [panel.material] : []};
+        r.render(scene,camera); return linearSceneRgb(r);
+    };
+    try {
+        let peak = 0, sharedError = 0, selectiveError = 0;
+        for (const x of [-1.21,-.67,.14,.56,1.83]) {
+            light.position.set(x,1.75,-12);
+            const full = await capture("sample"), shared = await capture("centroid"), selective = await capture("selective");
+            for (let i=0;i<full.length;i+=3) {
+                peak = Math.max(peak,full[i]!);
+                sharedError = Math.max(sharedError,Math.abs(shared[i]!-full[i]!));
+                selectiveError = Math.max(selectiveError,Math.abs(selective[i]!-full[i]!));
+            }
+        }
+        expect(peak).toBeGreaterThan(1);
+        expect(sharedError/peak).toBeGreaterThan(.1);
+        expect(selectiveError/peak).toBeLessThan(.002);
     } finally { r.dispose(); }
 });

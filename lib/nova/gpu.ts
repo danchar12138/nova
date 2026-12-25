@@ -9,7 +9,7 @@ import { native } from "nova-native";
 import { display } from "./display";
 import type { ReadbackResult } from "nova-native";
 import { NovaError, callerLocation } from "./errors";
-import { packFiniteHalf } from "./math/half";
+import { packFiniteHalf, halfTable } from "./math/half";
 
 // ---- usage flags --------------------------------------------------------------------------------------------------
 
@@ -267,7 +267,8 @@ export class GpuTexture extends GpuObject {
         native.gpuClearTexture(this.id, color[0], color[1], color[2], color[3], depth);
     }
 
-    /** Reads the texture back (about two frames later). Pass RGBA8 results to {@link encodePng} for lossless export or cropping. */
+    /** Read raw bytes at mip 0, first layer and slice (about two frames later). For packed floating-point
+     * pixels use {@link GpuTexture.readFloats}. Pass RGBA8 results to {@link encodePng} for export or cropping. */
     read(): Promise<TextureReadback> {
         this.alive("read");
         return waitReadback(native.gpuReadTexture(this.id)).then((r) => ({
@@ -277,6 +278,56 @@ export class GpuTexture extends GpuObject {
             format: r.format!,
             data: toArrayBuffer(r.data),
         }));
+    }
+
+    /** Read HDR pixels, motion or depth (浮点纹理回读、运动向量) as tightly packed float32, row-major from top left.
+     * Accepts 2D R/RG/RGBA 16float or 32float and depth32float at mip 0. Keeps all channels and original
+     * units, including signed zero and nonfinite values. "rgb" explicitly drops alpha from RGBA for {@link encodeExrFloat}.
+     * No tone mapping or depth linearization. One asynchronous {@link GpuTexture.read} plus up to four CPU bytes
+     * per returned component. Half conversion shares a lazy 256 KiB lookup table with mesh colors. Keep ticking.
+     * Returns the texture's source format, dimensions, channel count and independent pixels.
+     * @example
+     * const rgb = await renderer.sceneColor.readFloats("rgb");
+     * const exr = encodeExrFloat(rgb);
+     */
+    async readFloats(selection: "all" | "rgb" = "all"): Promise<{ width: number; height: number; format: string; channels: number; pixels: Float32Array }> {
+        this.alive("readFloats");
+        const match = /^(r|rg|rgba)(16|32)float$/.exec(this.format);
+        if ((!match && this.format !== "depth32float") || this.depth !== 1 || this.arrayLayers !== 1)
+            throw new NovaError("NV-GPU-0007", `readFloats needs 2D r/rg/rgba 16float or 32float, or depth32float. Got ${this.format}. See GpuTexture.read for raw bytes`);
+        const source = match?.[1]?.length ?? 1, half = match?.[2] === "16";
+        if (selection !== "all" && !(selection === "rgb" && source === 4))
+            throw new NovaError("NV-GPU-0007", "readFloats expects all, or rgb for an RGBA texture");
+        const { data, width, height, rowPitch } = await this.read();
+        const channels = selection === "rgb" ? 3 : source, stride = rowPitch / (half ? 2 : 4);
+        const format = this.format;
+        if (!half && channels === source && stride === width * source)
+            return { width, height, format, channels, pixels: new Float32Array(data) };
+        const pixels = new Float32Array(width * height * channels);
+        if (half) {
+            const table = halfTable(), words = new Uint16Array(data);
+            let out = 0;
+            for (let y = 0; y < height; y++) {
+                const end = y * stride + width * source;
+                if (source === channels) {
+                    for (let i = y * stride; i < end; i++) pixels[out++] = table[words[i]!]!;
+                } else {
+                    for (let i = y * stride; i < end; i += 4) {
+                        pixels[out++] = table[words[i]!]!; pixels[out++] = table[words[i+1]!]!; pixels[out++] = table[words[i+2]!]!;
+                    }
+                }
+            }
+        } else {
+            const values = new Float32Array(data);
+            for (let y = 0; y < height; y++) {
+                if (source === channels) pixels.set(values.subarray(y*stride, y*stride + width*source), y*width*channels);
+                else for (let x = 0; x < width; x++) {
+                    const i = y*stride + 4*x, j = (y*width + x)*3;
+                    pixels[j] = values[i]!; pixels[j+1] = values[i+1]!; pixels[j+2] = values[i+2]!;
+                }
+            }
+        }
+        return { width, height, format, channels, pixels };
     }
 }
 

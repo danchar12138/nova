@@ -20,6 +20,10 @@ void main(uint3 id : SV_DispatchThreadID)
         {
             p.output.Store3(24 * id.x, uint3(g.surface, g.mask));
             p.output.Store2(24 * id.x + 12, asuint(g.shiftPx));
+            CoverageGroup first = takeCoverageSample(samples, g);
+            uint seen = first.mask;
+            while (g.mask != 0) seen |= takeCoverageSample(samples, g).mask;
+            p.output.Store4(72 + 16 * id.x, uint4(first.mask, seen, asuint(first.shiftPx)));
         }
         n++;
     }

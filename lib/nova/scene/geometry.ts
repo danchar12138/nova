@@ -1,3 +1,4 @@
+import { halfTable } from "../math/half";
 import { SkinBuilder } from "./skin-weights";
 // BufferGeometry and BufferAttribute (Three.js names). Attributes: "position" (3), "normal" (3), "uv" (2), "uv1" (2),
 // "tangent" (4), "color" (4 or 3). The index is a Uint16Array or Uint32Array.
@@ -100,12 +101,6 @@ export class BufferAttribute {
     clone(): BufferAttribute { return new BufferAttribute(this.array.slice() as TypedArray, this.itemSize, this.normalized); }
 }
 
-// Packed project colors may also contain signed and HDR components.
-function colorHalf(word: number): number {
-    const exponent = (word >>> 10) & 31;
-    return (word & 0x8000 ? -1 : 1) * ((word & 1023) + (exponent ? 1024 : 0)) * 2 ** (Math.max(1, exponent) - 25);
-}
-
 /** @internal Vertex channels in the packed GPU layout, in packVertices argument order. */
 export const packedChannels = ["position", "normal", "uv", "uv1", "tangent", "color"] as const;
 
@@ -131,8 +126,8 @@ export function unpackVertexAttributes(v: Float32Array, colored: boolean): Recor
     if (hasTangent) attributes.tangent = new BufferAttribute(tan, 4);
     attributes.uv1 = new BufferAttribute(uv1, 2);
     if (colored) {
-        const words = new Uint16Array(v.buffer, v.byteOffset, v.length * 2), colors = new Float32Array(n * 4);
-        for (let i = 0; i < n; i++) for (let c = 0; c < 4; c++) colors[i * 4 + c] = colorHalf(words[i * 32 + 28 + c]!);
+        const table = halfTable(), words = new Uint16Array(v.buffer, v.byteOffset, v.length * 2), colors = new Float32Array(n * 4);
+        for (let i = 0; i < n; i++) for (let c = 0; c < 4; c++) colors[i * 4 + c] = table[words[i * 32 + 28 + c]!]!;
         attributes.color = new BufferAttribute(colors, 4);
     }
     return attributes;

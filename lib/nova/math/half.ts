@@ -16,3 +16,22 @@ export function packFiniteHalf(value: number): number {
     // Addition carries into the exponent at the subnormal boundary and powers of two.
     return sign | Math.min(0x7bff, (Math.max(0, exp) << 10) + rounded);
 }
+
+let halfValues: Float32Array | undefined;
+
+/** @internal Lazily expand all binary16 words once per runtime (256 KiB). Treat as read-only. */
+export function halfTable(): Readonly<Float32Array> {
+    if (halfValues) return halfValues;
+    const values = new Float32Array(65536);
+    for (let exp = 0; exp < 32; exp++) {
+        const scale = 2 ** (Math.max(1, exp) - 25);
+        for (let m = 0; m < 1024; m++) {
+            const word = (exp << 10) | m;
+            const magnitude = exp === 31 ? (m ? NaN : Infinity) : (m + (exp ? 1024 : 0)) * scale;
+            values[word] = magnitude;
+            values[word | 0x8000] = -magnitude;
+        }
+    }
+    halfValues = values;
+    return values;
+}

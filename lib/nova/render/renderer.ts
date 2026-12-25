@@ -56,7 +56,7 @@ import { VirtualTextureSystem } from "./vtex";
 import { bindParams, type ParamBinding } from "../debug";
 import { PerspectiveCamera } from "../scene/camera";
 import {
-    FRAME_DATA_FLOATS, type GpuGeometry, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLOATS, isRefractive, packInstance,
+    FRAME_DATA_FLOATS, type GpuGeometry, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLAGS, MATERIAL_FLOATS, MATERIAL_PER_SAMPLE, isRefractive, packInstance,
 } from "./gpuscene";
 
 /** Pass through exposed scene colour (SDR clamps to [0,1]). */
@@ -262,16 +262,20 @@ export class Renderer {
      * A nonempty array shades every sample, with virtual texture feedback from the first projection.
      * {coverage: shifts} rasterizes 1..32 projections, shading each distinct opaque (instance, triangle) once
      * per pixel at its covered sample centroid. Screen AO, light culling and feedback use the last projection.
-     * Use full shading for screen subsurface scattering, fine textures, cutout holes or variation under transparent edges.
+     * Add perSample: [material, ...] for fine textures, cutouts or highlights (逐样本着色、纹理闪烁).
+     * These opaque surfaces shade once per covered projection, including under transparent edges. Selection
+     * belongs to this view, can change every frame and does not modify materials. Forward draws already run
+     * per projection. Reprojection roundoff can select an adjacent texel at nearest-filter boundaries.
+     * Use the shifts array for per-sample AO, light culling or screen subsurface scattering.
      * Coverage adds 8 bytes/pixel per extra projection. Atmosphere or forward draws require separate color and
      * depth layers for multiple projections (four shifts total 84 vs 24 bytes/pixel). See graphicsSnapshot().spatialScratchBytes.
      * Both paths share shadows, GI and animation. Last projection supplies depth, picking and motion (opaque
      * centroid if shared). Incompatible with vendor upscaling, frame generation, look data, virtual geometry,
      * accumulated hair/skin or haze before transparency. See {@link CoverageSamples} and {@link SpatialResolve}.
-     * @example renderer.mode = "raster"; renderer.antialiasing = {coverage: SpatialResolve.rotated4()};
+     * @example renderer.mode = "raster"; renderer.antialiasing = {coverage: SpatialResolve.rotated4(), perSample: [mesh.material]};
      * @example renderer.mode = "raster"; renderer.antialiasing = SpatialResolve.rotated4();
      */
-    antialiasing: "taa" | "none" | ProjectionShifts | { coverage: ProjectionShifts } = "taa";
+    antialiasing: "taa" | "none" | ProjectionShifts | { coverage: ProjectionShifts; perSample?: readonly Material[] } = "taa";
     /**
      * Adapts the exposure to the scene brightness (off by default, like Three.js). When on, `toneMappingExposure` becomes an
      * exposure compensation and the scene's average luminance is moved toward mid grey over about 1 / `autoExposureSpeed` seconds.
@@ -524,6 +528,9 @@ export class Renderer {
     private coverageLayers?: GpuTexture;
     private restoreLayer?: ComputePipeline;
     private shareShading = false;
+    private readonly sampleRequests = new Set<Material>();
+    private readonly sampleMaterialIds = new Set<number>();
+    private materialFlags = new Uint32Array(0);
     private shifts: [number, number][] | null = null;
     private readonly sampleProjection = new Matrix4();
     private readonly sampleView = new Matrix4();
@@ -939,6 +946,7 @@ export class Renderer {
 
     private beginSamples(): void {
         const aa = this.antialiasing;
+        this.sampleRequests.clear();
         if (aa === "taa" || aa === "none") {
             if (this.shifts) this.spatial.dispose();
             if (this.shareShading) this.releaseCoverage();
@@ -947,8 +955,18 @@ export class Renderer {
             return;
         }
         const grouped = !!aa && typeof aa === "object" && "coverage" in aa;
-        if (grouped) for (const key of Object.keys(aa)) {
-            if (key !== "coverage") throw new NovaError("NV-RENDER-0001", `unknown antialiasing.${key}, expected {coverage: shifts}`);
+        if (grouped) {
+            for (const key of Object.keys(aa)) {
+                if (key !== "coverage" && key !== "perSample")
+                    throw new NovaError("NV-RENDER-0001", `unknown antialiasing.${key}, expected {coverage: shifts, perSample?: materials}`);
+            }
+            if (aa.perSample !== undefined) {
+                if (!Array.isArray(aa.perSample)) throw new NovaError("NV-RENDER-0001", "antialiasing.perSample needs an array of materials");
+                for (const [i, m] of aa.perSample.entries()) {
+                    if (!(m instanceof Material)) throw new NovaError("NV-RENDER-0001", `antialiasing.perSample[${i}] needs a Material`);
+                    this.sampleRequests.add(m);
+                }
+            }
         }
         const shifts = grouped ? aa.coverage : aa as ProjectionShifts;
         checkShifts(shifts, grouped);
@@ -990,7 +1008,9 @@ export class Renderer {
      * aoRadiusMeters is its float32 input. A submitted pass need not affect every pixel or the final image.
      * downsample is "area" for linear HDR reduction, null otherwise. See {@link Renderer.renderScale}.
      * spatialShiftsPx lists submitted projection shifts in order, null outside spatial sampling.
-     * spatialShading is "sample" for full shading, "centroid" for shared coverage and null otherwise.
+     * spatialShading is "sample" for full passes, "centroid" for coverage, "selective" with overrides or null otherwise.
+     * spatialPerSampleRequested lists selected material IDs. spatialPerSampleBound lists matching visibility-pass
+     * materials before GPU culling. Neither measures actual pixel counts. Both are null outside coverage mode.
      * spatialLayers counts separately composited coverage layers. spatialScratchBytes counts logical image bytes
      * beyond one sample (extra visibility, depth, HDR layers and sum), excluding descriptors and driver padding.
      * Last shift supplies depth and inspection. Motion uses that shift's surface, at its centroid if shared.
@@ -1153,7 +1173,9 @@ export class Renderer {
             spatialLayers: this.coverageLayers?.arrayLayers ?? 0,
             spatialScratchBytes: this.renderWidth * this.renderHeight * (8 * this.extraVisibility.length + 4 * this.extraDepth.length +
                 8 * (this.coverageLayers?.arrayLayers ?? 0) + (this.spatial.count ? 16 : 0)),
-            spatialShading: this.shifts ? (this.shareShading ? "centroid" : "sample") : null,
+            spatialShading: !this.shifts ? null : !this.shareShading ? "sample" : this.sampleMaterialIds.size ? "selective" : "centroid",
+            spatialPerSampleRequested: this.shareShading ? Object.freeze(Array.from(this.sampleRequests, m => m.id)) : null,
+            spatialPerSampleBound: this.shareShading ? Object.freeze([...this.sampleMaterialIds]) : null,
             spatialSamples: this.shifts?.length ?? null, spatialShiftsPx: this.shifts && Object.freeze(this.shifts.map(pair => Object.freeze(pair))),
             jitterXPx: this.jitter[0], jitterYPx: this.jitter[1], taaHistoryBound: this.taaHistoryBound,
             debugView: this.debugView, exposureScale: this.exposureScale,
@@ -1613,9 +1635,12 @@ export class Renderer {
         // Materials.
         const materials: Material[] = [];
         const slotOfMaterial = new Map<number, number>();
+        const hadOverrides = this.sampleMaterialIds.size > 0;
+        this.sampleMaterialIds.clear();
         let signature = "materials:";
         for (const mesh of drawables) {
             const m = mesh.material;
+            if (this.sampleRequests.size && !mesh.rayOnly && this.sampleRequests.has(m) && !this.needsForward(m)) this.sampleMaterialIds.add(m.id);
             if (!slotOfMaterial.has(m.id)) { slotOfMaterial.set(m.id, materials.length); materials.push(m); signature += `${m.id}.${m.version},`; }
         }
         for (const vm of virtualMeshes) {
@@ -1632,9 +1657,9 @@ export class Renderer {
             else if (model === "eye") this.hasEye = true;
             else if (model === "skin") this.hasSkinModel = true;
         }
-        const materialFloats = new Float32Array(Math.max(1, materials.length) * MATERIAL_FLOATS);
-        const materialUints = new Uint32Array(materialFloats.buffer);
         if (signature !== this.materialSignature || !this.materialBuffer) {
+            const materialFloats = new Float32Array(Math.max(1, materials.length) * MATERIAL_FLOATS);
+            const materialUints = new Uint32Array(materialFloats.buffer);
             this.materialSignature = "";
             this.resources.materialImages.clear();
             this.resources.hasAntiTile = false;
@@ -1650,7 +1675,24 @@ export class Renderer {
             this.layoutChanges++;
             this.materialBuffer = growBuffer(this.materialBuffer, materialFloats.byteLength, "nova materials", MATERIAL_FLOATS * 4);
             this.materialBuffer.sampledTextures = [...this.resources.materialImages];
+            this.materialFlags = new Uint32Array(materials.length);
+            for (let i = 0; i < materials.length; i++) {
+                const word = i * MATERIAL_FLOATS + MATERIAL_FLAGS;
+                if (this.sampleMaterialIds.has(materials[i]!.id)) materialUints[word] = materialUints[word]! | MATERIAL_PER_SAMPLE;
+                this.materialFlags[i] = materialUints[word]!;
+            }
             this.materialBuffer.write(materialFloats);
+            this.materialSignature = signature;
+        } else if (hadOverrides || this.sampleMaterialIds.size) {
+            // View-local changes need only a flags word. No material repack, instance edits or acceleration rebuild.
+            this.materialSignature = "";
+            for (let i = 0; i < materials.length; i++) {
+                const flags = this.materialFlags[i]!;
+                const selected = this.sampleMaterialIds.has(materials[i]!.id);
+                if (selected === !!(flags & MATERIAL_PER_SAMPLE)) continue;
+                this.materialFlags[i] = flags ^ MATERIAL_PER_SAMPLE;
+                this.materialBuffer.write(this.materialFlags.subarray(i, i+1), (i * MATERIAL_FLOATS + MATERIAL_FLAGS) * 4);
+            }
             this.materialSignature = signature;
         }
 
@@ -2598,7 +2640,7 @@ export class Renderer {
             frame: this.frameBuffer, instances: this.instanceBuffer, materials: this.materialBuffer, lights: this.lightBuffer,
             ...(this.shareShading ? { coverage: this.coverage.bind([...this.extraVisibility, this.visibility], this.shifts!) } : { visibility: this.visibility }),
             output: (this.coverageLayers ?? this.hdr).uav, motion: this.motion.uav, dfg: this.dfg, linearClamp: this.linearClamp, env: this.envBuffer, exposureState: this.exposureState, shadow: this.shadows.dataBuffer,
-            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? 256 : 0) | (this.hairTraceOn ? (this.hairTracing.enabled && this.hasHair ? 512 : 0) | (this.hairTracing.skin && (this.hasSkinModel || this.hasEye) ? 4096 : 0) | (this.hairTraceHalf ? 1024 : 0) | (this.hairTraceReset ? 2048 : 0) | (Math.max(1, Math.min(255, Math.round(this.hairTracing.frames))) << 16) | ((this.hairTracing.stride - 1) << 24) : 0), aoPower: this.ao.intensity,
+            ao: this.aoActive ? this.ao.texture : this.dfg, flags: (this.sampleMaterialIds.size ? 8192 : 0) | (this.aoActive ? 1 : 0) | (this.reflectionsActive ? 2 : 0) | (this.traceActive && this.localShadowCasters ? 4 : 0) | (this.sunRayActive ? 8 : 0) | (this.ssrActive ? 16 : 0) | (this.rtaoActive ? 32 : 0) | (this.rtGiActive ? 64 : 0) | (this.modeName === "pt" ? 128 : 0) | (sss ? 256 : 0) | (this.hairTraceOn ? (this.hairTracing.enabled && this.hasHair ? 512 : 0) | (this.hairTracing.skin && (this.hasSkinModel || this.hasEye) ? 4096 : 0) | (this.hairTraceHalf ? 1024 : 0) | (this.hairTraceReset ? 2048 : 0) | (Math.max(1, Math.min(255, Math.round(this.hairTracing.frames))) << 16) | ((this.hairTracing.stride - 1) << 24) : 0), aoPower: this.ao.intensity,
             ...(this.traceActive ? { tlas: this.accel.tlas } : {}),
             size: [this.renderWidth, this.renderHeight],
         }, [this.renderWidth, this.renderHeight]);
@@ -2867,7 +2909,8 @@ export class Renderer {
     /** Discards the temporal history (TAA); call after a camera cut or teleport. */
     resetTemporal(): void { this.taaReset = true; }
 
-    /** Scene radiance after resolve, forward and anti-aliasing, before tone mapping: linear Rec.709, rgba16float (unit: 1.0 = diffuse white under exposure 1). */
+    /** Scene radiance after resolve, forward and anti-aliasing, before tone mapping. Linear Rec.709, rgba16float
+     * (1.0 = diffuse white under exposure 1). See {@link GpuTexture.readFloats} and {@link encodeExrFloat}. */
     get sceneColor(): GpuTexture {
         return this.needsResolve ? this.taaTextures[1 - this.taaIndex] : this.hdr;
     }

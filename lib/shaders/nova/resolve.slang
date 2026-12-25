@@ -790,20 +790,32 @@ void main(uint3 id : SV_DispatchThreadID)
     [loop]
     while (remaining != 0)
     {
-        CoverageGroup g = takeCoverage(samples, id.xy, remaining);
-        // Frame matrices are those of the last projection. Reconstruct at this group's sample centroid.
-        float2 ndc = center + (f.jitter.xy - g.shiftPx) * ndcPerPixel;
-        resolveSample(id, f, g.surface, ndc, color, motion);
-        if (first) p.motion[id.xy] = motion;
-        first = false;
-        if (!all(isfinite(color))) color = 0;
+        CoverageGroup group = takeCoverage(samples, id.xy, remaining);
+        bool split = false;
+        if ((p.flags & 8192u) != 0 && group.surface.x != 0 && countbits(group.mask) > 1)
+        {
+            uint material = p.instances[group.surface.x - 1].material;
+            split = (p.materials[material].flags & (1u << 11)) != 0; // MATERIAL_PER_SAMPLE
+        }
+        [loop]
+        do
+        {
+            CoverageGroup g = group;
+            if (split) g = takeCoverageSample(samples, group);
+            // Frame matrices belong to the last projection. The first iteration always includes it.
+            float2 ndc = center + (f.jitter.xy - g.shiftPx) * ndcPerPixel;
+            resolveSample(id, f, g.surface, ndc, color, motion);
+            if (first) p.motion[id.xy] = motion;
+            first = false;
+            if (!all(isfinite(color))) color = 0;
 #ifdef NOVA_COVERAGE_LAYERS
-        // Sky and forward coverage are unknown until those draws test their own projected depth.
-        for (uint bits = g.mask; bits != 0; bits &= bits - 1u)
-            p.output[uint3(id.xy, firstbitlow(bits))] = color;
+            // Sky and forward coverage are unknown until those draws test their own projected depth.
+            for (uint bits = g.mask; bits != 0; bits &= bits - 1u)
+                p.output[uint3(id.xy, firstbitlow(bits))] = color;
 #else
-        sum += color * float(countbits(g.mask));
+            sum += color * float(countbits(g.mask));
 #endif
+        } while (split && group.mask != 0);
     }
 #ifndef NOVA_COVERAGE_LAYERS
     p.output[id.xy] = sum / float(samples[0].count);

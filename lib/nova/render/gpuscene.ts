@@ -49,6 +49,10 @@ export function isRefractive(material: Material): boolean {
  * const materials = new Float32Array(materialCount * MATERIAL_FLOATS);
  */
 export const MATERIAL_FLOATS = 136;
+/** @internal Word offset of MaterialData.flags, shared with sparse renderer updates. */
+export const MATERIAL_FLAGS = 16;
+/** @internal Bit read only during coverage resolve. */
+export const MATERIAL_PER_SAMPLE = 1 << 11;
 /**
  * Size in floats of one packed light (LightData in nova/common.slang).
  *
@@ -696,7 +700,7 @@ export class GpuSceneResources extends GpuGeometryCache {
         out.set([...emission, rayProgram], f + 4);
         out[f + 8] = roughness; out[f + 9] = metalness; out[f + 10] = normalScale; out[f + 11] = occlusion;
         out[f + 12] = material.alphaTest; out[f + 13] = coatWeight; out[f + 14] = coatRoughness; out[f + 15] = ior;
-        outU[f + 16] = flags; outU[f + 17] = model; out[f + 18] = normalScaleY; outU[f + 19] = metalnessView;
+        outU[f + MATERIAL_FLAGS] = flags; outU[f + 17] = model; out[f + 18] = normalScaleY; outU[f + 19] = metalnessView;
         for (let slot = 0; slot < TEX_SLOTS; slot++) {
             const tex = slots[slot];
             // A virtual texture puts its slot word (0xC0000000 | id) where the srv index goes and the heap index of the virtual texture table where the sampler goes.

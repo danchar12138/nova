@@ -91,6 +91,8 @@ export function checkShifts(shifts: ProjectionShifts, coverage: boolean): void {
  * then call takeCoverage(table, pixel, remaining) until remaining is zero. Each group supplies surface (uint2), mask
  * (sample i is bit i) and mean projection shiftPx. The first group includes the last sample. Shade once per group,
  * weight by countbits(mask) / float(table[0].count). The centroid can miss texture variation and cutout holes.
+ * To shade a group at full rate, call takeCoverageSample(table, group) while group.mask != 0. Each call
+ * removes its highest bit and returns a single-sample group with the original shift, without new visibility reads.
  * Each group scans remaining samples. N distinct surfaces cost N*(N+1)/2 visibility reads per pixel.
  * @example
  * const coverage = new CoverageSamples();

@@ -44,3 +44,15 @@ CoverageGroup takeCoverage(StructuredBuffer<CoverageSample> samples, uint2 pixel
     remaining ^= group.mask;
     return group;
 }
+
+// Extract individual samples from a chosen group without rescanning visibility. Call while group.mask != 0.
+CoverageGroup takeCoverageSample(StructuredBuffer<CoverageSample> samples, inout CoverageGroup group)
+{
+    uint i = firstbithigh(group.mask);
+    CoverageGroup one;
+    one.surface = group.surface;
+    one.mask = 1u << i;
+    one.shiftPx = samples[i].shiftPx;
+    group.mask ^= one.mask;
+    return one;
+}
