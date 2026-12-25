@@ -114,6 +114,7 @@ export class RigidBody {
     /** Update a static refitMesh (变形网格碰撞、局部更新) without replacing the body or its indices.
      * Pass all local XYZ in metres, or a nonempty slice and its zero-based first vertex. Inputs are copied now.
      * Detects unchanged vertices even in full poses. Updates affected tree bounds and wakes nearby bodies.
+     * Full input still crosses the native boundary. Use a slice for a known local edit.
      * Nonfinite positions and collapsed triangles (cross product length at most 1e-6 m²) fail before publication.
      * Returns changed vertex count, triangles and nodes refitted, and retained shape bytes excluding allocator overhead.
      * Instantaneous edit without velocity. For moving support use {@link RigidBody.moveMesh}. Large deformations may slow traversal.
@@ -134,7 +135,8 @@ export class RigidBody {
      * samples linear vertex motion and rejects collapsed samples before queuing. Rigid contacts use barycentric
      * velocity at each triangle manifold center, including friction. No swept triangles or character transport.
      * Increase {@link PhysicsOptions.substeps} for fast motion. Use {@link RigidBody.updateMesh} for instant edits.
-     * Returns changed vertex count and retained shape bytes (including reusable motion storage). See {@link Physics.stats}.
+     * A full input is scanned once for changed regions. Motion storage spans up to 32 runs including nearby
+     * gaps, and retains peak capacity. Returns changed vertex count and retained shape bytes. See {@link Physics.stats}.
      * @example
      * const pose = await geometry.readPosePositions(cache);
      * body.moveMesh(pose.positions);

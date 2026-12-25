@@ -576,6 +576,7 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
      * with the presented frame and skin update frame. Transfers 12 bytes per requested vertex. The cache retains
      * scratch for the largest request. Keep ticking until the copy completes. Excludes project shader displacement.
      * For matching vertex order feed positions and first to {@link RigidBody.moveMesh} or {@link RigidBody.updateMesh}.
+     * For fixed topology, publish incoming XYZ with {@link BufferAttribute.copyChanged} to refit picking and update draws.
      * Use {@link DeformedGeometry.readPose} for topology or {@link Renderer.readPosePositions} for the draw transform.
      * @example
      * const { positions, frame } = await mesh.deformedGeometry.readPosePositions(cache, first, count);
@@ -590,7 +591,9 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
      * includes holds, skinFrame identifies the update. Queues GPU copies of 64 bytes per vertex and 4 bytes
      * per index before waiting. Returns editable local XYZ, normals, tangents, UV0/1 and authored color.
      * By default each result is independent. For streaming (连续姿态回读) pass a dedicated new BufferGeometry() as target.
-     * Replaces its contents, reusing matching float channels and uint32 indices. Unchanged topology keeps picking trees.
+     * Reuses matching channels and uint32 indices. Publishes changed attribute ranges via {@link BufferAttribute.copyChanged}
+     * for local uploads and picking. Complete reads reuse up to 576 KiB of shared CPU scratch for unpacking.
+     * Changes to a matching channel can span many ranges. GPU readback still transfers all requested data.
      * Do not share target buffers, edit during the read or use the same target concurrently. Clone to keep an old pose.
      * The cache can retain one CPU vertex buffer up to 32 MiB and, with a target, up to 8 MiB XYZ and 16 MiB index scratch.
      * For repeated multi-view reads, see {@link setReadbackCacheLimit} for device staging costs.
@@ -627,13 +630,18 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
             else if (!target) extra.position = new BufferAttribute(v,3);
             else {
                 extra.position = floatChannel(target,"position",gpu.vertexCount,3);
-                extra.position.array.set(v);
+                if (extra.position === target.attributes.position) extra.position.copyChanged(v);
+                else extra.position.array.set(v);
             }
             geometry.name = name;
             for (const key of Object.keys(geometry.attributes)) if (!Object.hasOwn(extra,key)) geometry.deleteAttribute(key);
             for (const [key, attr] of Object.entries(extra)) {
-                if (geometry.attributes[key] === attr) attr.needsUpdate = true;
-                else geometry.setAttribute(key,attr);
+                const old = geometry.attributes[key];
+                if (old === attr) continue;
+                if (old && old.itemSize === attr.itemSize && old.normalized === attr.normalized &&
+                    old.array.constructor === attr.array.constructor && old.count === attr.count) {
+                    old.copyChanged(attr.array);
+                } else geometry.setAttribute(key,attr);
             }
             const index = geometry.index;
             const reuseIndex = index && index.array instanceof Uint32Array && index.itemSize === 1 && !index.normalized && index.count === gpu.indexCount;

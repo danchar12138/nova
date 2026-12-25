@@ -27,6 +27,8 @@
 #include <format>
 #include <numeric>
 
+#include "nova/core/changed_ranges.h"
+
 namespace nova::physics {
 namespace {
 using namespace JPH;
@@ -141,12 +143,13 @@ public:
                                                          "within {} vertices, got {} floats at vertex {}",
                                                          steps ? "moveMesh" : "updateMesh", vertices.size(),
                                                          vertices.size(), positions.size(), first));
-        if (!std::all_of(positions.begin(), positions.end(), [](float x) { return std::isfinite(x); }))
-            return makeError(err::PHYSICS_1, std::format("{}: expected finite local XYZ positions in metres",
-                                                         steps ? "moveMesh" : "updateMesh"));
         const uint start = uint(std::max(0, first));
         MeshUpdate report;
         report.storageBytes = GetStats().mSizeBytes;
+        // Committed vertices are already finite. Compare the packed triples before scanning scalar
+        // values or reserving substep paths. A changed block can still contain stationary vertices.
+        static_assert(sizeof(Float3) == 3 * sizeof(float));
+        const auto edits = changedRanges(vertices.data() + start, positions.data(), uint(count), sizeof(Float3));
         auto proposed = [&](uint v) {
             const uint i = v - start;
             if (i >= count)
@@ -154,38 +157,55 @@ public:
             const auto* p = positions.data() + 3 * i;
             return Vec3(p[0], p[1], p[2]);
         };
-        // Fully moving poses need every leaf. Avoid tracing each triangle corner to the same ancestors.
-        for (uint i = 0; i < count; ++i) {
-            const uint v = start + i;
-            const Vec3 target = proposed(v);
-            if (point(v) == target)
-                continue;
-            ++report.changedVertices;
-            if (steps && offsets[v] != offsets[v + 1])
-                affected.Encapsulate(target);
+        uint travelCount = 0;
+        for (auto [begin, end] : edits.items()) {
+            travelCount += end - begin;
+            for (uint i = begin; i < end; ++i) {
+                const uint v = start + i;
+                const Vec3 target = proposed(v);
+                if (!std::isfinite(target.GetX()) || !std::isfinite(target.GetY()) || !std::isfinite(target.GetZ()))
+                    return makeError(err::PHYSICS_1, std::format("{}: expected finite local XYZ positions in metres",
+                                                                 steps ? "moveMesh" : "updateMesh"));
+                if (point(v) == target)
+                    continue;
+                ++report.changedVertices;
+                if (steps && offsets[v] != offsets[v + 1])
+                    affected.Encapsulate(target);
+            }
         }
         if (!report.changedVertices)
             return report;
+        // Fully moving poses need every leaf. Avoid tracing each triangle corner to the same ancestors.
         if (report.changedVertices == vertices.size()) {
             std::fill(dirty.begin(), dirty.end(), 1);
         } else {
-            for (uint i = 0; i < count; ++i) {
-                const uint v = start + i;
-                if (point(v) == proposed(v))
-                    continue;
-                for (uint k = offsets[v]; k < offsets[v + 1]; ++k)
-                    for (uint n = links[k]; n != none && !dirty[n]; n = nodes[n].parent) dirty[n] = 1;
+            for (auto [begin, end] : edits.items()) {
+                for (uint i = begin; i < end; ++i) {
+                    const uint v = start + i;
+                    if (point(v) == proposed(v))
+                        continue;
+                    for (uint k = offsets[v]; k < offsets[v + 1]; ++k)
+                        for (uint n = links[k]; n != none && !dirty[n]; n = nodes[n].parent) dirty[n] = 1;
+                }
+            }
+        }
+        // Pack distant moving runs together. Keep original vertex numbers for contact velocities.
+        if (steps) {
+            path.resize(travelCount);
+            moving = edits;
+            uint j = 0;
+            for (size_t k = 0; k < moving.size; ++k) {
+                auto& run = moving.runs[k];
+                run.first += start;
+                run.end += start;
+                pathOffsets[k] = j;
+                for (uint v = run.first; v < run.end; ++v) {
+                    path[j].from = vertices[v];
+                    proposed(v).StoreFloat3(&path[j++].to);
+                }
             }
         }
         // Validate affected leaves against every sampled pose before publishing anything.
-        if (steps) {
-            path.resize(count);
-            firstMoving = start;
-            for (uint i = 0; i < count; ++i) {
-                path[i].from = vertices[start + i];
-                proposed(start + i).StoreFloat3(&path[i].to);
-            }
-        }
         for (uint i = 0; i < nodes.size();) {
             if (!dirty[i]) {
                 i = nodes[i].skip;
@@ -219,7 +239,8 @@ public:
             report.storageBytes = GetStats().mSizeBytes;
             return report;
         }
-        for (uint i = 0; i < count; ++i) proposed(start + i).StoreFloat3(&vertices[start + i]);
+        for (auto [begin, end] : edits.items())
+            for (uint i = begin; i < end; ++i) proposed(start + i).StoreFloat3(&vertices[start + i]);
         refresh(affected, report, true);
         return report;
     }
@@ -227,13 +248,15 @@ public:
     void advance(uint sample, uint steps, float inverseDt) {
         rate = inverseDt;
         const float t = float(sample) / float(steps);
-        for (uint i = 0; i < path.size(); ++i) {
-            const uint v = firstMoving + i;
-            if (sample == steps)
-                vertices[v] = path[i].to;
-            else {
-                const Vec3 a(path[i].from);
-                (a + (Vec3(path[i].to) - a) * t).StoreFloat3(&vertices[v]);
+        uint i = 0;
+        for (auto [first, end] : moving.items()) {
+            for (uint v = first; v < end; ++v, ++i) {
+                if (sample == steps)
+                    vertices[v] = path[i].to;
+                else {
+                    const Vec3 a(path[i].from);
+                    (a + (Vec3(path[i].to) - a) * t).StoreFloat3(&vertices[v]);
+                }
             }
         }
         AABox affected;
@@ -254,8 +277,13 @@ public:
         const float b = std::clamp((p - a).Cross(ac).Dot(cross) * inv, 0.0f, 1.0f);
         const float c = std::clamp(ab.Cross(p - a).Dot(cross) * inv, 0.0f, 1.0f - b);
         auto delta = [&](uint vertex) {
-            uint i = vertex - firstMoving;
-            return i < path.size() ? Vec3(path[i].to) - Vec3(path[i].from) : Vec3::sZero();
+            const auto runs = moving.items();
+            auto it = std::lower_bound(runs.begin(), runs.end(), vertex,
+                                       [](const auto& run, uint v) { return run.end <= v; });
+            if (it == runs.end() || vertex < it->first)
+                return Vec3::sZero();
+            const uint i = pathOffsets[it - runs.begin()] + (vertex - it->first);
+            return Vec3(path[i].to) - Vec3(path[i].from);
         };
         return (delta(v[0]) * (1.0f - b - c) + delta(v[1]) * b + delta(v[2]) * c) * rate;
     }
@@ -465,7 +493,8 @@ private:
         Float3 from, to;
     };
     std::vector<Travel> path;
-    uint firstMoving = 0;
+    ChangedRanges moving;
+    std::array<uint, std::tuple_size_v<decltype(moving.runs)>> pathOffsets{};
     float rate = 0;
     AABox motionBounds;
     Vec3 origin;

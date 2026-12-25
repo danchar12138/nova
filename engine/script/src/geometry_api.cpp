@@ -13,6 +13,7 @@
 #include <emmintrin.h>
 #endif
 
+#include "nova/core/changed_ranges.h"
 #include "nova/core/error_codes.h"
 #include "nova/core/image_io.h"
 
@@ -60,6 +61,23 @@ uint32_t spread(double v) {
 }
 
 }  // namespace
+
+Result<std::vector<uint32_t>> geometryCopyChanged(std::span<const uint8_t> source, std::span<uint8_t> target,
+                                                  uint32_t stride) {
+    if (!stride || source.size() != target.size() || source.size() % stride != 0 ||
+        source.size() / stride > UINT32_MAX || overlaps(source, target))
+        return makeError(err::GEOMETRY_1, "geometryCopyChanged needs equal non-overlapping streams of whole items");
+    const auto changes = changedRanges(target.data(), source.data(), uint32_t(source.size() / stride), stride);
+    std::vector<uint32_t> bounds;
+    bounds.reserve(2 * changes.size);
+    for (const auto& [first, end] : changes.items()) {
+        const size_t offset = size_t(first) * stride;
+        std::memcpy(target.data() + offset, source.data() + offset, size_t(end - first) * stride);
+        bounds.push_back(first);
+        bounds.push_back(end);
+    }
+    return bounds;
+}
 
 Result<bool> geometryUpdateIndices(std::span<const uint8_t> submitted, std::span<uint8_t> previous) {
     if (submitted.size() != previous.size() || submitted.size() % sizeof(uint32_t) != 0 ||

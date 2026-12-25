@@ -660,3 +660,112 @@ it("project deformation > a streamed pose refits picking until submitted indices
         expect(conflict).toBe(true);
     } finally { cache.dispose(); geo.dispose(); }
 });
+
+it("project deformation > streamed disjoint pose edits refit picking and draw buffers without topology hints", async () => {
+    const source = new PlaneGeometry(2,2,128,128), weights = [0];
+    const deltas = new Float32Array(source.vertexCount*8), ids = new Uint32Array(source.vertexCount);
+    source.setAttribute("vertexId", new BufferAttribute(ids,1));
+    const colors = new Float32Array(source.vertexCount*4).fill(.5);
+    source.setAttribute("color",new BufferAttribute(colors,4));
+    for (const row of [16,112]) deltas[(row*129+64)*8+2] = .25;
+    const geo = new DeformedGeometry(source,{weights,deltas,count:1,node:-1},1);
+    const cache = new GpuGeometryCache(), mesh = new SkinnedMesh(geo,new MeshBasicMaterial(),null,null);
+    const target = new BufferGeometry(), surface = new Mesh(target), ray = new Raycaster(new Vector3(0,.75,3));
+    try {
+        for (const channels of ["positions","all"] as const) for (const f of [0,1,2,3]) {
+            weights[0] = Math.min(f,1) - (f===3 ? 1 : 0);
+            mesh.updateSkin(cache,f+(channels==="all" ? 5 : 1));
+            const before = cache.uploadedBytes;
+            await geo.readPose(cache,channels,target);
+            if (channels==="all") expect(target.attributes.color!.getX(source.vertexCount-1)).toBe(.5);
+            cache.getGeometry(target);
+            const hit = ray.intersectObject(surface)[0]!;
+            expect(hit.distance).toBeCloseTo(3-weights[0]!*.25,5);
+            if (f) {
+                expect(ray.indexBuilds).toBe(0);
+                expect(ray.refitTriangles).toBeLessThan(1024);
+                expect(cache.uploadedBytes - before).toBe(f===2 ? 0 : 128);
+                if (f===2) expect(ray.refitTriangles).toBe(0);
+            }
+        }
+        const color = target.attributes.color!, uv = target.attributes.uv!, normal = target.attributes.normal!;
+        color.array[8192*4] = 0; uv.array[8191*2] = -5; normal.array[2] = -1;
+        color.markUpdated(8192); uv.markUpdated(8191); normal.markUpdated(0);
+        const fresh = (await geo.readPose(cache)).geometry;
+        await geo.readPose(cache,"all",target);
+        for (const [name,attr] of Object.entries(fresh.attributes)) {
+            const bytes = target.attributes[name]!.array;
+            expect(bytes.length === attr.array.length && bytes.every((x,i)=>Object.is(x,attr.array[i]))).toBe(true);
+        }
+    } finally {cache.dispose();geo.dispose();}
+});
+
+it("project deformation > drawing streamed poses matches fresh snapshots through color edits and holds", async () => {
+    const source = new PlaneGeometry(2,2,96,96), weights = [0];
+    const colors = new Float32Array(source.vertexCount*4).fill(1), deltas = new Float32Array(source.vertexCount*8);
+    source.setAttribute("color",new BufferAttribute(colors,4));
+    for (let i=0;i<source.vertexCount;i++) if (i%97 === 96) deltas[i*8] = .5;
+    const geo = new DeformedGeometry(source,{weights,deltas,count:1,node:-1},1);
+    const material = new MeshBasicMaterial({vertexColors:true});
+    const cache = new GpuGeometryCache(), mesh = new SkinnedMesh(geo,material,null,null);
+    const target = new BufferGeometry(), reusable = new Mesh(target,material), scene = new Scene();
+    const camera = new PerspectiveCamera(55,1.5,.1,10), r = view();
+    camera.position.z = 3; scene.background = new Color(0); r.debugView = "";
+    const image = async (object: Mesh) => {
+        scene.add(object); r.render(scene,camera); scene.remove(object);
+        return linearSceneRgb(r);
+    };
+    try {
+        const width:number[] = [], center:number[] = [];
+        for (let f=0;f<4;f++) {
+            weights[0] = f===1 || f===2 ? 1 : 0;
+            if (f===1) {
+                for (let i=40*97;i<56*97;i++) colors[4*i] = .25;
+                source.attributes.color!.markUpdated(40*97,16*97);
+            }
+            mesh.updateSkin(cache,f+1);
+            const previous = target.version;
+            await geo.readPose(cache,"all",target);
+            if (f===2) expect(target.version).toBe(previous);
+            const fresh = (await geo.readPose(cache)).geometry;
+            const actual = await image(reusable), reference = await image(new Mesh(fresh,material));
+            expect(actual.every((v,i)=>v===reference[i])).toBe(true);
+            center.push(actual[3*(32*96+48)]!);
+            width.push(actual.filter((v,i)=>i%3===1 && v>.5).length);
+        }
+        expect(center).toEqual([1,.25,.25,.25]);
+        expect(width[1]!).toBeGreaterThan(width[0]!);
+        expect(width[2]).toBe(width[1]); expect(width[3]).toBe(width[0]);
+    } finally {r.dispose();cache.dispose();geo.dispose();}
+});
+
+it("project deformation > distant moving runs retain per-contact velocity, reject invalid tails and leave gaps static", () => {
+    const world = new Physics({autoStep:false,substeps:4});
+    try {
+        const v = new Float32Array(3*8192), indices:number[] = [], starts = [7,4096,8189];
+        for (const [i,k] of starts.entries()) {
+            const x = (i-1)*5;
+            v.set([x-2,-2,0,x+2,-2,0,x,2,0],3*k);
+            indices.push(k,k+1,k+2);
+        }
+        const floor = world.addBody({shape:"refitMesh",motion:"static",vertices:v,indices,
+            rotation:[-Math.SQRT1_2,0,0,Math.SQRT1_2]});
+        const balls = [-5,0,5].map(x=>world.addBody({shape:"sphere",radius:.2,position:[x,.2,0]}));
+        for (let f=0; f<120; ++f) world.step(1/60);
+        const initial = floor.updateMesh(v).storageBytes;
+        const bad = v.slice(); bad[3*7+2] = .125; bad[bad.length-1] = NaN;
+        expect(()=>floor.moveMesh(bad)).toThrow("finite");
+        bad.set([3,-2,0],bad.length-3);
+        expect(()=>floor.moveMesh(bad)).toThrow("triangle 2");
+        expect(floor.updateMesh(v).changedVertices).toBe(0);
+        for (let f=1; f<=60; ++f) {
+            const h = .15*(1-Math.cos(2*Math.PI*f/60));
+            for (const [i,k] of starts.entries()) for (let j=0;j<3;j++) v[3*(k+j)+2]=(i-1)*h;
+            const stats = floor.moveMesh(v.subarray(12),4);
+            expect(stats.changedVertices).toBe(6);
+            expect(stats.storageBytes - initial).toBeLessThan(1024);
+            world.step(1/60);
+            for (const [i,ball] of balls.entries()) expect(ball.state.position![1]!).toBeCloseTo(.2+(i-1)*h,4);
+        }
+    } finally {world.dispose();}
+});

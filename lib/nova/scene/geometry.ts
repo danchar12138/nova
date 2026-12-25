@@ -60,7 +60,7 @@ export function collectEdits(attribute: BufferAttribute, version: number, out: {
     return true;
 }
 
-/** A typed array interpreted as items of `itemSize` numbers. See {@link BufferAttribute.markUpdated} for local edits. */
+/** A typed array interpreted as items of `itemSize` numbers. See {@link BufferAttribute.markUpdated} for known ranges and {@link BufferAttribute.copyChanged} for new data. */
 export class BufferAttribute {
     readonly isBufferAttribute = true;
     version = 0;
@@ -94,6 +94,32 @@ export class BufferAttribute {
         history.push({ start, end: start + count });
         this.invalidate();
     }
+    /** Compare and copy incoming items into this attribute (差异更新、局部上传). Use for a new array
+     * whose changed regions are unknown, including GPU readback. For edits already made in place use
+     * {@link BufferAttribute.markUpdated}. Requires the same typed array kind, whole items, no overlap.
+     * start is the destination item, default 0. Comparison uses raw bits, including signed zero. No conversion.
+     * Returns the published ranges in destination items, sorted and disjoint. Empty means no version change.
+     * Scans the input in 64-item blocks. Nearby changes can include gaps, with at most 32 ranges per call.
+     * Consumers that miss too many ranges refresh the channel in full. See {@link GpuGeometryCache.uploadedBytes}.
+     * @example
+     * const { positions, first } = await renderer.readPosePositions(mesh);
+     * const edits = geometry.getAttribute("position")!.copyChanged(positions, first);
+     */
+    copyChanged(source: TypedArray, start = 0): { start: number; count: number }[] {
+        const { array, itemSize } = this;
+        if (!ArrayBuffer.isView(source) || source.constructor !== array.constructor || !Number.isSafeInteger(start) ||
+            start < 0 || source.length % itemSize || start + source.length / itemSize > this.count)
+            throw new NovaError("NV-GEOMETRY-0001", `copyChanged needs matching ${array.constructor.name} items of width ${itemSize} inside [0, ${this.count})`);
+        const offset = start * itemSize;
+        const bounds = native.geometryCopyChanged(source, array.subarray(offset, offset + source.length), itemSize * array.BYTES_PER_ELEMENT);
+        const result: { start: number; count: number }[] = [];
+        for (let i = 0; i < bounds.length; i += 2) {
+            const first = bounds[i]!, count = bounds[i+1]! - first;
+            this.markUpdated(start + first, count);
+            result.push({ start: start + first, count });
+        }
+        return result;
+    }
     private invalidate(): void {
         this.version++;
         const refs = owners.get(this);
@@ -121,12 +147,15 @@ export class BufferAttribute {
 /** @internal Vertex channels in the packed GPU layout, in packVertices argument order. */
 export const packedChannels = ["position", "normal", "uv", "uv1", "tangent", "color"] as const;
 
-/** @internal Reuse only exact float32 streams. The caller owns the target and publishes edits after unpacking. */
+/** @internal Reuse only exact float32 streams. The caller owns the target. */
 export function floatChannel(target: BufferGeometry | undefined, name: string, count: number, width: number): BufferAttribute {
     const old = target?.attributes[name];
     return old && !old.normalized && old.itemSize === width && old.array instanceof Float32Array && old.count === count
         ? old : new BufferAttribute(new Float32Array(count * width), width);
 }
+
+const unpackBlock = 8192;
+let unpackScratch: Float32Array[] | undefined;
 
 /** @internal Split the shared 64-byte baked and GPU skin output layout. */
 export function unpackVertexAttributes(v: Float32Array, colored: boolean, target?: BufferGeometry): Record<string, BufferAttribute> {
@@ -135,8 +164,22 @@ export function unpackVertexAttributes(v: Float32Array, colored: boolean, target
     const position = floatChannel(target,"position",n,3), normal = floatChannel(target,"normal",n,3);
     const uv = floatChannel(target,"uv",n,2), uv1 = floatChannel(target,"uv1",n,2);
     const tangent = floatChannel(target,"tangent",n,4), color = colored ? floatChannel(target,"color",n,4) : undefined;
-    const hasTangent = native.geometryUnpackVertices(v, position.array, normal.array, uv.array, uv1.array, tangent.array,
-        color?.array ?? new Uint8Array(0));
+    let hasTangent = false;
+    const channels = [position, normal, uv, uv1, tangent, color];
+    if (target && channels.some((attr,i) => attr && target.attributes[packedChannels[i]!] === attr)) {
+        // Reuse a synchronous tile so a changed vertex need not invalidate every shading channel.
+        const scratch = unpackScratch ??= channels.map(attr => new Float32Array((attr?.itemSize ?? 4) * unpackBlock));
+        for (let first = 0; first < n; first += unpackBlock) {
+            const count = Math.min(n - first, unpackBlock);
+            const pieces = scratch.map((a,i) => a.subarray(0, (channels[i]?.itemSize ?? 0) * count));
+            if (native.geometryUnpackVertices(v.subarray(first*16, (first+count)*16),
+                pieces[0]!, pieces[1]!, pieces[2]!, pieces[3]!, pieces[4]!, pieces[5]!)) hasTangent = true;
+            for (let i = 0; i < channels.length; i++) channels[i]?.copyChanged(pieces[i]!, first);
+        }
+    } else {
+        hasTangent = native.geometryUnpackVertices(v, position.array, normal.array, uv.array, uv1.array, tangent.array,
+            color?.array ?? new Uint8Array(0));
+    }
     const attributes: Record<string, BufferAttribute> = { position, normal, uv };
     // Unauthored tangent slots in the baked layout are all zero. Keep mixed or malformed data observable.
     if (hasTangent) attributes.tangent = tangent;

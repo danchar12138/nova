@@ -3042,6 +3042,26 @@ void fn_vgClose(const v8::FunctionCallbackInfo<v8::Value>& args) {
     }
 }
 
+void fn_geometryCopyChanged(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "geometryCopyChanged(source, target, stride) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::span<const uint8_t> a0{};
+    if (!fromJs(c, args[0], a0, "geometryCopyChanged(source)")) return;
+    std::span<uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "geometryCopyChanged(target)")) return;
+    uint32_t a2{};
+    if (!fromJs(c, args[2], a2, "geometryCopyChanged(stride)")) return;
+    auto r = api::geometryCopyChanged(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+    args.GetReturnValue().Set(toJs(c, r.value()));
+}
+
 void fn_geometryUpdateIndices(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 2) {
@@ -5599,6 +5619,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "vgPoll"), v8::Function::New(context, fn_vgPoll).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgPending"), v8::Function::New(context, fn_vgPending).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgClose"), v8::Function::New(context, fn_vgClose).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "geometryCopyChanged"), v8::Function::New(context, fn_geometryCopyChanged).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "geometryUpdateIndices"), v8::Function::New(context, fn_geometryUpdateIndices).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "geometryUnpackVertices"), v8::Function::New(context, fn_geometryUnpackVertices).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "geometryBlockBounds"), v8::Function::New(context, fn_geometryBlockBounds).ToLocalChecked()).Check();

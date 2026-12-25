@@ -251,3 +251,49 @@ it("local edits > unaligned vertex streams preserve float bits and reject overla
         expect([bytes[0],bytes[bytes.length-1]]).toEqual([0xa5,0xa5]);
     }
 });
+
+it("local edits > automatic range copies publish exact bits, skip holds and bound fragmented uploads", () => {
+    const data = new Float32Array(3 * 16383), attr = new BufferAttribute(data, 3);
+    const g = new BufferGeometry().setAttribute("position", attr);
+    const cache = new GpuGeometryCache(), late = new GpuGeometryCache();
+    try {
+        cache.getGeometry(g); late.getGeometry(g);
+        const before = cache.uploadedBytes, incoming = data.slice(0,-6);
+        incoming[0] = 1; incoming[3*400+1] = 2; incoming[incoming.length-1] = -0;
+        expect(attr.copyChanged(incoming, 1)).toEqual([{start:1,count:1},{start:401,count:1},{start:16381,count:1}]);
+        expect(Object.is(attr.getZ(16381), -0)).toBe(true);
+        const version = g.version;
+        expect(attr.copyChanged(incoming, 1)).toEqual([]);
+        expect(attr.copyChanged(new Float32Array(), attr.count)).toEqual([]);
+        expect(g.version).toBe(version);
+        expect(() => attr.copyChanged(data.subarray(0, 6), 1)).toThrow("overlap");
+        expect(() => attr.copyChanged(new Float32Array(1))).toThrow("NV-GEOMETRY-0001");
+        expect(() => attr.copyChanged(new Uint32Array(3))).toThrow("NV-GEOMETRY-0001");
+        expect(() => attr.copyChanged(incoming, 3)).toThrow("NV-GEOMETRY-0001");
+        expect(g.version).toBe(version);
+        cache.getGeometry(g);
+        expect(cache.uploadedBytes - before).toBe(3*64);
+        expect(g.computeBoundingBox().max.y).toBe(2);
+        for (let i = 0; i < 80; i++) incoming[i*3*173] = -i-2;
+        const ranges = attr.copyChanged(incoming, 1);
+        expect(ranges.length).toBe(32);
+        let end = 0;
+        for (const range of ranges) {
+            expect(range.start >= end && range.count > 0).toBe(true);
+            end = range.start + range.count;
+        }
+        expect(data.subarray(3, -3).every((x,i) => Object.is(x,incoming[i]))).toBe(true);
+        expect(g.computeBoundingBox().min.x).toBe(-81);
+        late.getGeometry(g);
+        expect(late.uploadedBytes - before).toBe(64*attr.count);
+        const shared = new Uint8Array(12);
+        shared.set([1,2,3,4]);
+        const color = new BufferAttribute(shared.subarray(4), 4, true);
+        expect(color.copyChanged(shared.subarray(0,4), 1)).toEqual([{start:1,count:1}]);
+        expect(Array.from(shared.subarray(8))).toEqual([1,2,3,4]);
+        const bits = Uint32Array.of(0x7fc00011,0x7fc00022);
+        const nan = new BufferAttribute(new Float32Array(2),1);
+        nan.copyChanged(new Float32Array(bits.buffer));
+        expect(Array.from(new Uint32Array(nan.array.buffer))).toEqual(Array.from(bits));
+    } finally { cache.dispose(); late.dispose(); }
+});
