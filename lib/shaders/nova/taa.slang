@@ -12,6 +12,7 @@ struct Params
     uint2 renderSize;
     float2 jitter;   // this frame's projection jitter in render pixels: render pixel r sampled the scene at r + 0.5 - jitter
     float blend;     // weight of the current frame at rest, about 0.1
+    uint integrated; // current pixels already integrate spatial samples
     uint reset;      // 1: no valid history
 };
 ConstantBuffer<Params> p : register(b0);
@@ -71,6 +72,17 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 uv = (float2(id.xy) + 0.5) / float2(p.size);
     float2 q = uv * float2(p.renderSize);          // output pixel center in render pixels
     int2 base = clamp(int2(floor(q + p.jitter)), int2(0, 0), int2(p.renderSize) - 1);
+    // An integrated input already contains an area estimate. Do not filter it twice.
+    float3 current = 0;
+    if (p.integrated != 0)
+    {
+        current = all(p.size == p.renderSize) ? cur.Load(int3(base, 0)).rgb : cur.SampleLevel(p.linearClamp, uv, 0).rgb;
+        if (p.reset != 0 || p.blend == 1.0)
+        {
+            p.output[id.xy] = float4(clamp(current, 0.0, 65504.0), 1.0);
+            return;
+        }
+    }
     // Reversed Z. Preserve the center on ties. Thin foreground edges can fall between motion samples.
     int2 motionPixel = base;
     float centerDepth = p.depth.Load(int3(base, 0));
@@ -90,13 +102,16 @@ void main(uint3 id : SV_DispatchThreadID)
             float3 s = toYCoCg(c);
             m1 += s;
             m2 += s * s;
-            float2 d = (float2(r) + 0.5 - p.jitter) - q;
-            float w = exp(-2.3 * dot(d, d));
-            acc += c * w;
-            wsum += w;
+            if (p.integrated == 0)
+            {
+                float2 d = (float2(r) + 0.5 - p.jitter) - q;
+                float w = exp(-2.3 * dot(d, d));
+                acc += c * w;
+                wsum += w;
+            }
         }
     }
-    float3 current = acc / max(wsum, 1e-4);
+    if (p.integrated == 0) current = acc / max(wsum, 1e-4);
     float3 centerY = toYCoCg(current);
     if (p.reset != 0)
     {
@@ -105,21 +120,24 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     float3 mean = m1 / 9.0;
     float3 variance = max(m2 / 9.0 - mean * mean, 0.0);
-    // A jittered 3x3 neighbourhood can miss a whole subpixel line. Widen the clipping range
-    // with four axial samples, but never feed those samples into the current color or its mean.
-    const int2 axial[4] = { int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2) };
-    for (int i = 0; i < 4; ++i)
+    if (p.integrated == 0)
     {
-        int2 r = clamp(base + axial[i], int2(0, 0), int2(p.renderSize) - 1);
-        float depth = p.depth.Load(int3(r, 0));
-        if (depth > closest) { closest = depth; motionPixel = r; }
-        float3 s = toYCoCg(cur.Load(int3(r, 0)).rgb);
-        m1 += s;
-        m2 += s * s;
+        // A jittered 3x3 neighbourhood can miss a whole subpixel line. Widen the clipping range
+        // with four axial samples, but never feed those samples into the current color or its mean.
+        const int2 axial[4] = { int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2) };
+        for (int i = 0; i < 4; ++i)
+        {
+            int2 r = clamp(base + axial[i], int2(0, 0), int2(p.renderSize) - 1);
+            float depth = p.depth.Load(int3(r, 0));
+            if (depth > closest) { closest = depth; motionPixel = r; }
+            float3 s = toYCoCg(cur.Load(int3(r, 0)).rgb);
+            m1 += s;
+            m2 += s * s;
+        }
+        float3 outer = m1 / 13.0;
+        variance = max(variance, m2 / 13.0 - outer * outer);
     }
-    float3 outer = m1 / 13.0;
-    float3 sigma = sqrt(max(variance, m2 / 13.0 - outer * outer));
-    float3 extent = 1.5 * sigma;
+    float3 extent = 1.5 * sqrt(variance);
 
     float2 mv = p.motion.Load(int3(motionPixel, 0));
     float2 huv = uv + mv;
@@ -129,7 +147,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 h = toYCoCg(sampleHistory(huv));
         // A jittered frame may miss an entire run of subpixel features. Opposing isolated
         // foreground samples can bound history, never supply the current color or motion.
-        if (p.blend < 1.0 && any(abs(h - mean) > extent))
+        if (p.integrated == 0 && p.blend < 1.0 && any(abs(h - mean) > extent))
         {
             // Extrapolate the local reversed-depth slope from radius 2 to radius 8.
             float foreground = centerDepth + 4.0 * (closest - centerDepth);

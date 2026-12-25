@@ -1,5 +1,5 @@
 import { BufferAttribute, Color, createTexture, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, NovaError, PerspectiveCamera, PlaneGeometry,
-    PostEffect, Renderer, Scene, TemporalResolve, TextureUsage, type GpuTexture, type PostContext } from "nova";
+    PostEffect, Renderer, Scene, SpatialResolve, TemporalResolve, TextureUsage, type GpuTexture, type PostContext } from "nova";
 import { expect, it } from "nova/test";
 import { linearSceneRgb } from "./linear-scene-rgb";
 
@@ -48,28 +48,35 @@ it("exact graphics > temporal reconstruction matches independent dispatch across
     strip.position.z = -2;
     scene.add(strip); scene.background = new Color(0);
     r.gi.enabled = r.ao.enabled = r.caustics.enabled = false;
+    r.mode = "raster";
     let frame = 0, useHistory = false;
     class Compare extends PostEffect {
         readonly name = "compare";
         apply(ctx: PostContext, current: GpuTexture): GpuTexture {
-            const jitter = r.antialiasing === "taa" ? TemporalResolve.jitter(frame, 64 / ctx.width) : [0, 0] as const;
-            pass.dispatch({ current, motion: ctx.motion, depth: ctx.depth, jitter, output: targets[frame % 2]!,
+            const integrated = typeof r.antialiasing === "object";
+            const jitter = integrated ? "integrated" : r.antialiasing === "taa" ? TemporalResolve.jitter(frame, 64 / ctx.width) : [0, 0] as const;
+            pass.dispatch({ current, motion: ctx.motion, depth: ctx.depth, jitter, blend: integrated ? 0.6 : undefined, output: targets[frame % 2]!,
                 history: useHistory ? targets[1 - frame % 2] : undefined });
             return current;
         }
     }
     r.effects.add(new Compare());
     try {
-        const sequence = [false, true, true, false, true, false, false, false, true, true];
+        const sequence = [false, true, true, false, true, false, false, false, true, true, false, true, false, true, true, false, true, false, true];
+        const shifts = SpatialResolve.rotated4();
         for (; frame < sequence.length; ++frame) {
             if (frame === 3) { camera.position.x = 0.4; r.resetTemporal(); }
             if (frame === 5) r.renderScale = 0.5;
-            if (frame === 9) strip.visible = false;
+            if (frame === 12) r.renderScale = 1;
+            if (frame === 15) r.resetTemporal();
+            strip.visible = frame !== 9 && frame !== 16 && frame !== 18;
             strip.position.x = frame * 0.04;
             useHistory = sequence[frame]!;
-            r.antialiasing = frame === 6 ? "none" : "taa";
+            r.antialiasing = frame === 6 ? "none" : frame < 10 || frame >= 17 ? "taa" : frame < 14
+                ? {coverage: shifts, temporalBlend: 0.6} : {samples: shifts, temporalBlend: 0.6};
             r.render(scene, camera);
             expect(r.graphicsSnapshot()?.taaHistoryBound).toBe(useHistory);
+            expect(r.graphicsSnapshot()?.spatialTemporalBlend).toBe(frame >= 10 && frame < 17 ? 0.6 : null);
             const [a, b] = await Promise.all([r.sceneColor.read(), targets[frame % 2]!.read()]);
             const bytes = new Uint8Array(a.data), other = new Uint8Array(b.data);
             let energy = 0;
@@ -78,7 +85,7 @@ it("exact graphics > temporal reconstruction matches independent dispatch across
                 if (v !== other[y * b.rowPitch + x]) throw new Error(`temporal mismatch frame ${frame}, row ${y}, byte ${x}`);
                 if (x % 8 < 6) energy += v;
             }
-            expect(energy > 0).toBe(frame !== 9);
+            expect(energy > 0).toBe(strip.visible);
         }
     } finally { pass.dispose(); r.dispose(); targets.forEach(t => t.dispose()); }
 });
@@ -186,6 +193,53 @@ it("exact graphics > moving fine detail over a gradient preserves contrast and c
             expect(energy/(24*39*.55)).toBeLessThan(1.15);
             expect(residual/(24*96)).toBeLessThan(.095);
             scene.remove(strips);
+        }
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > integrated coverage preserves the first frame and reduces diagonal motion residual", async () => {
+    const r = new Renderer({width: 48, height: 32, present: false, upscaler: "off"});
+    r.mode = "raster"; r.gi.enabled = r.ao.enabled = r.caustics.enabled = false;
+    const scene = new Scene(), camera = new PerspectiveCamera(90, 1.5, .01, 100);
+    scene.background = new Color(0);
+    const strip = new Mesh(new PlaneGeometry(.55, 100), new MeshBasicMaterial({color: 0xffffff}));
+    scene.add(strip);
+    strip.rotation.z = Math.PI / 3;
+    const coverage = SpatialResolve.rotated4(), c = Math.cos(strip.rotation.z), s = Math.sin(strip.rotation.z);
+    // Exact area below an oblique cut through a unit square, by inclusion-exclusion.
+    const sq = (x: number) => Math.max(0, x) ** 2;
+    const cdf = (x: number) => (sq(x) - sq(x-c) - sq(x-s) + sq(x-c-s)) / (2*c*s);
+    let first: number[] = [], spatialResidual = 0;
+    try {
+        for (const temporalBlend of [NaN, -1, 1.001]) {
+            r.antialiasing = {coverage, temporalBlend};
+            expect(() => r.render(scene, camera)).toThrow("NV-RENDER-0001");
+        }
+        for (const temporalBlend of [undefined, .6]) {
+            r.antialiasing = {coverage, temporalBlend};
+            const previous = new Float64Array(48 * 32);
+            let residual = 0, energy = 0, expected = 0;
+            for (let frame = 0; frame <= 24; ++frame) {
+                const offset = (frame-12)*.23;
+                strip.position.set(offset*c, offset*s, -16); strip.visible = frame < 24;
+                r.render(scene, camera);
+                const rgb = await linearSceneRgb(r);
+                if (!frame) {
+                    if (temporalBlend === undefined) first = rgb;
+                    else expect(rgb).toEqual(first);
+                }
+                if (!strip.visible) { expect(Math.max(...rgb)).toBe(0); continue; }
+                for (let y = 2; y < 30; ++y) for (let x = 2; x < 46; ++x) {
+                    const i = y*48+x, v = rgb[3*i]!;
+                    const t = offset - (x-24)*c + (y+1-16)*s;
+                    const area = cdf(t+.275) - cdf(t-.275), delta = v - area;
+                    if (frame >= 4) { residual += Math.abs(delta - previous[i]!); energy += v; expected += area; }
+                    previous[i] = delta;
+                }
+            }
+            expect(Math.abs(energy/expected - 1)).toBeLessThan(.1);
+            if (temporalBlend === undefined) spatialResidual = residual;
+            else expect(residual / spatialResidual).toBeLessThan(.82);
         }
     } finally { r.dispose(); }
 });

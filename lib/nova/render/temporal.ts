@@ -16,8 +16,10 @@ export interface TemporalInputs {
     depth: GpuTexture;
     /** Sampled rg16float or rg32float at current size. Unjittered previous UV = current UV + motion. */
     motion: GpuTexture;
-    /** Projection shift in current pixels (+right,+down), each in [-0.5,0.5]. A texel samples its center minus this shift. */
-    jitter: readonly [number, number];
+    /** Projection shift in current pixels (+right,+down), each in [-0.5,0.5]. A texel samples its center minus this shift.
+     * Use "integrated" for a pixel average (已合成的空间采样). Preserves current texels without another Gaussian blur,
+     * bilinear when enlarging. Depth and motion still describe one surface. */
+    jitter: readonly [number, number] | "integrated";
     /** Previous sampled rgba16float output. Omit on first frame, discontinuity, camera cut or output resize. */
     history?: GpuTexture;
     /** Distinct storage rgba16float, same size as history, at least current size. Writes alpha 1. */
@@ -29,7 +31,8 @@ export interface TemporalInputs {
 /** Temporal anti-aliasing and upscaling (TAA / TAAU, 自绘时域抗锯齿与超分辨率). Same pass as {@link Renderer.antialiasing}.
  * One GPU dispatch. No hidden frame state. Alternate two output textures per view, before UI and tone mapping.
  * For distant shimmer (远景闪烁) compare current to output before final scaling. See {@link AreaDownsample} for minification.
- * Foreground depth guides edge motion. When history would be clipped, up to 28 additional depth reads and four
+ * Foreground depth guides edge motion. Integrated inputs use local 3x3 bounds. For jittered points,
+ * when history would be clipped, up to 28 additional depth reads and four
  * color reads look for isolated nearer samples on opposite sides (3–8 render pixels). They only bound history.
  * Sparse lines may still vanish. For same-frame coverage see {@link SpatialResolve}. Transparent layers and newly visible surfaces can retain history.
  * @example
@@ -55,8 +58,8 @@ export class TemporalResolve {
     dispatch({ current, depth, motion, output, history, jitter, blend = 0.1 }: TemporalInputs): void {
         const fail = (reason: string): never => { throw new NovaError("NV-RENDER-0001", `TemporalResolve: ${reason}`); };
         if (this.pipeline.disposed) fail("pass disposed");
-        if (!Array.isArray(jitter) || jitter.length !== 2 || !Number.isFinite(jitter[0]) || !Number.isFinite(jitter[1]) ||
-            Math.abs(jitter[0]) > 0.5 || Math.abs(jitter[1]) > 0.5) fail("jitter needs two pixel offsets in [-0.5,0.5]");
+        if (jitter !== "integrated" && (!Array.isArray(jitter) || jitter.length !== 2 || !Number.isFinite(jitter[0]) || !Number.isFinite(jitter[1]) ||
+            Math.abs(jitter[0]) > 0.5 || Math.abs(jitter[1]) > 0.5)) fail("jitter needs integrated or two pixel offsets in [-0.5,0.5]");
         if (!Number.isFinite(blend) || blend < 0 || blend > 1) fail("blend must be in [0,1]");
         const check = (name: string, t: GpuTexture, size: GpuTexture, format: string, alternate?: string) => {
             const write = name === "output";
@@ -75,7 +78,9 @@ export class TemporalResolve {
         if (width < current.width || height < current.height) fail("output smaller than current. See AreaDownsample for reduction");
         this.pipeline.dispatchThreads({
             current, history: history ?? current, depth, motion, output: output.uav, linearClamp: this.sampler,
-            size: [width, height], renderSize: [current.width, current.height], jitter: [jitter[0], jitter[1]], blend, reset: history ? 0 : 1,
+            size: [width, height], renderSize: [current.width, current.height],
+            jitter: jitter === "integrated" ? [0, 0] : [jitter[0], jitter[1]], integrated: jitter === "integrated" ? 1 : 0,
+            blend, reset: history ? 0 : 1,
         }, [width, height]);
     }
 
