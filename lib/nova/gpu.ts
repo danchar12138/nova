@@ -803,13 +803,31 @@ export class GpuAccelStruct extends GpuObject {
 
 /** Creation parameters of a {@link ComputePipeline}. */
 export interface ComputePipelineDesc {
-    /** Slang file, relative to the project's `shaders/` directory. */
+    /** Slang entry and module imports search project `shaders/` before engine `lib/shaders/`.
+     * 替换着色器模块时，只需在项目放置同路径文件。For `import nova.shadowdata` use `shaders/nova/shadowdata.slang`.
+     * This affects every importing pipeline, including built-in passes. Preserve their bindings and data layout.
+     * Adding, editing or removing overrides triggers hot reload. Check {@link shaderSources} and re-record packages. */
     file: string;
     /** Entry point name; defaults to "main". */
     entry?: string;
     name?: string;
     /** Preprocessor macros of the shader, "NAME" or "NAME=value" (variants of one shader file). */
     defines?: string[];
+}
+
+/** 着色器来源、模块覆盖与热重载。Inspect installed GPU pipelines, optionally by exact request file.
+ * `sources` starts with the actual entry, followed by compiler dependencies. `shaders/` belongs to the
+ * project, `lib/shaders/` to the engine. Packaged bytecode omits source paths and reports null.
+ * A failed reload leaves the previous version and files active. This reports installed code, not draws.
+ * Queries all live pipelines on demand. See {@link ComputePipelineDesc.file} for import precedence.
+ * @example console.log(shaderSources("nova/resolve.slang").map(p => p.sources));
+ */
+export function shaderSources(file?: string): {
+    id: number; name: string; file: string; defines: string[]; version: number;
+    origin: "compiled" | "cache" | "engine-cache" | "prebuilt" | "package"; sources: string[] | null;
+}[] {
+    const rows = nativeService("gpu.shaders", {}).pipelines as ReturnType<typeof shaderSources>;
+    return file === undefined ? rows : rows.filter(row => row.file === file);
 }
 
 /** Tracks a pipeline's parameter layout, which a shader hot reload may change. */
@@ -895,6 +913,7 @@ export class ComputePipeline extends GpuObject {
 
 /** Creation parameters of a {@link GraphicsPipeline}. */
 export interface GraphicsPipelineDesc {
+    /** Same Slang entry and import precedence as {@link ComputePipelineDesc.file}. */
     file: string;
     /** Vertex path: `draw({ vertexCount })`. Exclusive with meshEntry. */
     vertexEntry?: string;

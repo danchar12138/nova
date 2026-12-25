@@ -159,11 +159,64 @@ describe("project depth passes", () => {
             fs.writeFile(".nova/edge-disk.json", JSON.stringify(rows));
             for (const row of rows) {
                 expect(row.peak).toBeLessThan(0.11);
-                expect(row.rms).toBeLessThan(row.radius === 1.5 ? 0.005 : row.radius < 8 ? 0.02 : 0.026);
+                expect(row.rms).toBeLessThan(row.radius === 1.5 ? 0.005 : row.radius >= 4 ? 0.006 : 0.02);
                 expect(row.lite).toBeLessThan(0.00001);
-                expect(row.jitter).toBeLessThan(row.radius <= 1.8 ? 0.00001 : row.radius === 2 ? 0.02 : 0.13);
+                expect(row.jitter).toBeLessThan(0.00001);
             }
         } finally { maps.dispose(); cache.dispose(); output.dispose(); caster.dispose(); receiver.dispose(); }
+    });
+
+    it("separates inclined receivers from real blockers and follows oblique disk edges", async () => {
+        const camera = new PerspectiveCamera(45, 1, 1, 20);
+        const maps = new DirectionalShadowMaps(), cache = new GpuGeometryCache();
+        const caster = createGraphicsPipeline({ file: "project-depth.slang", vertexEntry: "vsMain", pixelEntry: "psMain",
+            cull: "none", colorFormats: [], depthFormat: "depth32float", depthTest: true, depthWrite: true, depthCompare: "less" });
+        const inclined = createComputePipeline({ file: "project-visibility.slang", entry: "inclined" });
+        const oblique = createComputePipeline({ file: "project-visibility.slang", entry: "oblique" });
+        const output = createBuffer({ size: 4096 * 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopySrc });
+        const fits = fitShadowCascades(camera, direction, [6], 256);
+        const sample = async (geometry: PlaneGeometry, angle: number, slope: boolean) => {
+            geometry.setAttribute("shift", new BufferAttribute(new Float32Array(geometry.vertexCount), 1));
+            const { vertices, indices, indexCount } = cache.getGeometry(geometry);
+            const displacement = cache.getAttributeBuffer(geometry, "shift");
+            const pass = maps.update(fits, { softness: 1, bias: slope ? 0.05 : 0 })[0]!;
+            caster.draw({ clipFromWorld: pass.clipFromWorld, vertices, indices, displacement },
+                { targets: [], depth: pass.depth, clearDepth: 1, vertexCount: indexCount });
+            (slope ? inclined : oblique).dispatchThreads({ shadow: maps.dataBuffer, output: output.uav, depth: angle }, slope ? [64, 64] : [128, 32]);
+            return new Float32Array(await output.read());
+        };
+        try {
+            const rows = [];
+            for (let step = 0; step < 16; step++) {
+                const angle = step * Math.PI / 16;
+                const surface = (z: number) => new PlaneGeometry(4, 4).rotateY(Math.atan(3)).rotateZ(angle).translate(0, 0, z);
+                const lit = await sample(surface(-5), angle, true);
+                const blocked = await sample(surface(-4.93), angle, true);
+                const pixels = await sample(new PlaneGeometry(3, 4).translate(-1.5, 0, -1).rotateZ(angle), angle, false);
+                let error = 0, peak = 0, jitter = 0, dark = 0, leak = 0, residual = 0;
+                for (let i = 0; i < pixels.length; ++i) {
+                    const t = Math.max(-1, Math.min(1, ((i >> 2) % 128 - 63.5) / 48));
+                    const expected = 0.5 + (Math.asin(t) + t * Math.sqrt(1 - t*t)) / Math.PI;
+                    const delta = pixels[i]! - expected;
+                    error += delta * delta;
+                    peak = Math.max(peak, Math.abs(delta));
+                    jitter = Math.max(jitter, Math.abs(pixels[i]! - pixels[i & ~3]!));
+                    if ((i >> 2) % 128) residual += (pixels[i]! - pixels[i-4]!) ** 2;
+                    dark += 1 - lit[i]!; leak += blocked[i]!;
+                }
+                const count = pixels.length;
+                rows.push({ step, dark: dark/count, leak: leak/count, rms: Math.sqrt(error/count), peak, jitter, motion: Math.sqrt(residual/count) });
+            }
+            fs.writeFile(".nova/inclined.json", JSON.stringify(rows));
+            for (const row of rows) {
+                expect(row.dark).toBeLessThan(0.0001);
+                expect(row.leak).toBeLessThan(0.0001);
+                expect(row.rms).toBeLessThan(0.03);
+                expect(row.peak).toBeLessThan(0.1);
+                expect(row.jitter).toBeLessThan(0.00001);
+                expect(row.motion).toBeLessThan(0.014);
+            }
+        } finally { maps.dispose(); cache.dispose(); output.dispose(); caster.dispose(); inclined.dispose(); oblique.dispose(); }
     });
 
     it("borrows only live distinct sampled depth targets and retires just its own resources", () => {
@@ -174,11 +227,16 @@ describe("project depth passes", () => {
         const b = createTexture({ width: 32, height: 32, format: "depth32float", usage });
         const invalid = createTexture({ width: 32, height: 32, format: "depth32float", usage: TextureUsage.DepthStencil });
         try {
-            const owned = table.update(fit)[0]!.depth;
+            expect(table.receiverSettings).toBeNull();
+            const owned = table.update(fit, { bias: 0.13 })[0]!.depth;
+            const settings = table.receiverSettings;
+            expect(settings?.bias).toBe(Math.fround(0.13));
             expect(table.ownedDepthBytes).toBe(32 * 32 * 4 * 2);
             table.update([]);
             expect(table.dataBuffer.sampledTextures.length).toBe(0);
             expect(table.ownedDepthBytes).toBe(32 * 32 * 4 * 2);
+            expect(table.receiverSettings).toBeNull();
+            expect(settings?.bias).toBe(Math.fround(0.13));
             expect(table.update(fit)[0]!.depth.id).toBe(owned.id);
             expect(() => table.update(fit, { maps: [a, a] })).toThrow("distinct");
             expect(() => table.update(fit, { maps: [a, invalid] })).toThrow("Sampled");

@@ -154,8 +154,10 @@ export interface ShadowMapOptions {
  * `sunShadow(p.shadow, worldPosition, unitNormal, forwardDepthMeters, pixelXY, frame, lightRadiusRadians)`.
  * Returns visibility [0,1], with 1 beyond the last split. sunShadowLite omits the radius and uses four gathers
  * (16 comparisons). Fixed PCF and penumbrae up to 1.8 texels integrate a separable approximation of a disk.
- * Wider PCSS uses 16 bilinear comparisons, blended with the compact filter through 2.25 texels. Blocker search
- * takes up to 16 depth loads. Frame changes the search and wide pattern. Overlaps sample both cascades.
+ * Wider PCSS uses 20 bilinear comparisons, blended with the compact filter through 2.25 texels. Blocker search
+ * takes up to 16 depth loads. Overlaps sample both cascades. The pattern stays fixed in light space. Use
+ * `shadowMapVisibility` with a unit rotation vector to choose a different orientation per map.
+ * Supply the geometric normal for per-texel receiver plane depth. A zero normal disables slope correction.
  * Dispose releases the table, sampler and owned maps. Reacquire passes and dataBuffer after update. NV-RENDER-0001
  * reports invalid maps or splits. A project can replace the depth shader, sampling, or both.
  *
@@ -178,6 +180,15 @@ export class DirectionalShadowMaps {
     get dataBuffer(): GpuBuffer {
         if (this.dead || !this.buffer) throw new NovaError("NV-RENDER-0001", "DirectionalShadowMaps needs update() before sampling and cannot be reused after dispose()");
         return this.buffer;
+    }
+
+    /** Last successfully uploaded float32 receiver settings, null without active maps. Offsets and
+     * maxPenumbra are in texels, contact distances in meters. A project shader may ignore these inputs. */
+    get receiverSettings() {
+        if (this.dead || !this.buffer?.sampledTextures.length) return null;
+        const w = this.words;
+        return Object.freeze({ normalBias: w[22]!, bias: w[23]!, softness: w[24]!, maxPenumbra: w[25]!,
+            contactLength: w[26]!, contactThickness: w[27]! });
     }
 
     /** Logical depth32float bytes owned here, including idle maps. Excludes borrowed targets and driver padding. */
@@ -353,7 +364,7 @@ export class CascadedShadows {
             texelMeters: Math.fround(p.texelWorld), depthRangeMeters: Math.fround(p.depthRange),
         }));
         return Object.freeze({ role: !this.active ? "idle" : this.supplement ? "untraced" : "full",
-            depthBytes, cascades: Object.freeze(cascades) } as const);
+            depthBytes, receiverSettings: this.table.receiverSettings, cascades: Object.freeze(cascades) } as const);
     }
 
     dispose(): void {

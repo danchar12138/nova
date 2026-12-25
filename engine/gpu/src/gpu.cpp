@@ -92,7 +92,7 @@ struct PipelineRes {
     std::string layoutJson;
     uint32_t threadGroup[3] = {1, 1, 1};
     uint32_t version = 1;  // bumped by every successful shader hot reload
-    const char* origin = "compiled";  // "compiled", "cache", "engine-cache" or "prebuilt" (log only)
+    const char* origin = "compiled";  // "compiled", "cache", "engine-cache" or "prebuilt"
 };
 
 struct Slot {
@@ -564,6 +564,31 @@ struct Gpu::Impl {
         return !ec && !relative.empty() && *relative.begin() != "..";
     }
 
+    // An imported engine module can acquire a higher-priority project source after compilation.
+    // The compiler only records files it actually opened, so normal dependency hashes miss additions.
+    fs::path projectImport(const fs::path& dependency) const {
+        if (desc.shaderDir.empty() || desc.engineShaderDir.empty())
+            return {};
+        const auto relative = dependency.lexically_relative(desc.engineShaderDir);
+        if (relative.empty() || *relative.begin() == "..")
+            return {};
+        return desc.shaderDir / relative;
+    }
+
+    bool importsCurrent(const CompiledProgram& program) const {
+        for (const auto& dep : program.dependencies) {
+            if (dep == program.dependencies.front())
+                continue;  // Entry path checked by ShaderCache::load.
+            const auto candidate = projectImport(dep);
+            if (candidate.empty())
+                continue;
+            std::error_code ec;
+            if (fs::exists(candidate, ec) || ec)
+                return false;
+        }
+        return true;
+    }
+
     // Compare only programs with identical entry points. A nearby set of switches is evidence, never a substitute.
     Error missingShader(const PipelineRes& request) const {
         const auto& c = request.compute;
@@ -656,7 +681,7 @@ struct Gpu::Impl {
         Result<CompiledProgram> compiled = makeError(err::GPU_7, "no shader compiler");
         out.origin = "compiled";
         if (shaderCache) {
-            if (auto hit = shaderCache->load(cacheKey, file)) {
+            if (auto hit = shaderCache->load(cacheKey, file); hit && importsCurrent(*hit)) {
                 compiled = std::move(*hit);
                 out.origin = "cache";
             }
@@ -676,7 +701,7 @@ struct Gpu::Impl {
         };
         const auto started = fs::file_time_type::clock::now();
         if (share) {
-            if (auto hit = engineCache->load(cacheKey, file); hit && engineOnly(*hit)) {
+            if (auto hit = engineCache->load(cacheKey, file); hit && importsCurrent(*hit) && engineOnly(*hit)) {
                 shaderCache->store(cacheKey, *hit, started);
                 compiled = std::move(*hit);
                 out.origin = "engine-cache";
@@ -908,8 +933,9 @@ Result<std::unique_ptr<Gpu>> Gpu::create(const GpuDesc& desc) {
     d.desc = desc;
     d.device = desc.device->nvrhi();
 
-    std::vector<fs::path> search = {desc.engineShaderDir};
+    std::vector<fs::path> search;
     if (!desc.shaderDir.empty()) search.push_back(desc.shaderDir);
+    search.push_back(desc.engineShaderDir);
     if (desc.packagedShaders || !desc.shaderCacheDir.empty()) {
         d.shaderCache = std::make_unique<ShaderCache>(desc.packagedShaders ? std::filesystem::path() : desc.shaderCacheDir, desc.packagedShaders ? pak::mounted() : nullptr);
     }
@@ -1485,7 +1511,10 @@ Gpu::ReloadStats Gpu::shadersChanged(const std::vector<fs::path>& files) {
                 continue;
             }
             for (const fs::path& dep : p->deps) {
-                if (std::find(changed.begin(), changed.end(), normalizeKey(dep)) != changed.end()) {
+                const auto candidate = dep == p->deps.front() ? fs::path{} : d.projectImport(dep);
+                if (std::find(changed.begin(), changed.end(), normalizeKey(dep)) != changed.end() ||
+                    (!candidate.empty() &&
+                     std::find(changed.begin(), changed.end(), normalizeKey(candidate)) != changed.end())) {
                     affected.push_back(makeId(static_cast<uint32_t>(i), s.generation));
                     break;
                 }
@@ -2322,6 +2351,43 @@ void Gpu::registerService(const std::string& name, ServiceHandler handler) {
 }
 
 Result<std::string> Gpu::callService(const std::string& name, const std::string& requestJson) {
+    if (name == "gpu.shaders") {
+        // Report the files used by the installed program. The tree on disk may already
+        // contain a newer override which failed to compile, or no longer contain one.
+        const auto source = [&](const fs::path& path) {
+            for (const auto& root : {impl_->desc.shaderDir, impl_->desc.engineShaderDir}) {
+                if (root.empty())
+                    continue;
+                const auto relative = path.lexically_relative(root);
+                if (!relative.empty() && *relative.begin() != "..")
+                    return (root == impl_->desc.shaderDir ? "shaders/" : "lib/shaders/") + relative.generic_string();
+            }
+            return path.generic_string();
+        };
+        nlohmann::json result = {{"pipelines", nlohmann::json::array()}};
+        auto& rows = result["pipelines"];
+        std::lock_guard lock(impl_->mutex);
+        for (size_t i = 0; i < impl_->slots.size(); ++i) {
+            const auto& slot = impl_->slots[i];
+            const auto* p = slot.alive ? std::get_if<PipelineRes>(&slot.value) : nullptr;
+            if (!p)
+                continue;
+            nlohmann::json files;
+            for (const auto& dep : p->deps) {
+                const auto file = source(dep);
+                if (std::find(files.begin(), files.end(), file) == files.end())
+                    files.push_back(file);
+            }
+            rows.push_back({{"id", makeId(static_cast<uint32_t>(i), slot.generation)},
+                            {"name", p->isGraphics ? p->graphics.name : p->compute.name},
+                            {"file", p->isGraphics ? p->graphics.file : p->compute.file},
+                            {"defines", p->isGraphics ? p->graphics.defines : p->compute.defines},
+                            {"version", p->version},
+                            {"origin", impl_->desc.packagedShaders ? "package" : p->origin},
+                            {"sources", std::move(files)}});
+        }
+        return result.dump();
+    }
     if (name == "gpu.resources") {
         std::lock_guard lock(impl_->mutex);
         const auto& cache = impl_->readbackCache;

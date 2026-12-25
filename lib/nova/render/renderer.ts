@@ -1324,9 +1324,12 @@ export class Renderer {
             rayTracingSupported: SceneAccel.supported, reference,
             /** Sun ray path, null in reference mode. Maps can supplement rays for untraced casters. See {@link GraphicsSnapshot.shadowMaps}. */
             rayTracedShadows: reference ? null : this.sunRayActive,
+            /** Uploaded half-angle of the directional light, in radians. Null without a sun. See {@link DirectionalLight.angularSize}. */
+            sunAngularRadius: this.frameFloats[99] ? this.frameFloats[95]! : null,
             /** Directional depth sets retained for the full scene, untraced casters or one idle render. Logical depthBytes exclude driver padding.
              * Cascades report draws before GPU culling, size in texels, depth range and blend start through far distance in meters.
              * 阴影精度取决于投影范围。遮挡物投影窄于 texelMeters 时可能漏失。See {@link DirectionalLight.shadow}.
+             * receiverSettings gives {@link DirectionalShadowMaps.receiverSettings} as uploaded, not which taps actually ran.
              * Does not count surviving casters or sampled pixels. */
             shadowMaps: Object.freeze([this.shadows.snapshot(), this.fullSunMaps?.snapshot()].filter(m => m != null)),
             /** Hybrid/pt camera transmission path, null in reference mode. */

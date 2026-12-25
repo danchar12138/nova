@@ -144,10 +144,99 @@ it("exact graphics > shadow routing > fixed map edges and a thin blocker stay at
         const active = cached();
         sun.castShadow = false;
         renderer.render(scene, camera);
-        expect(renderer.graphicsSnapshot()?.shadowMaps).toEqual([{ role: "idle", depthBytes: 4 * 256 * 256 * 4, cascades: [] }]);
+        expect(renderer.graphicsSnapshot()?.shadowMaps).toEqual([{ role: "idle", depthBytes: 4 * 256 * 256 * 4, receiverSettings: null, cascades: [] }]);
         renderer.render(scene, camera);
         expect(renderer.graphicsSnapshot()?.shadowMaps).toEqual([]);
         await waitFrames(10);
         expect(cached()).toBe(active - 4);
+    } finally { renderer.dispose(); }
+});
+
+it("exact graphics > shadow routing > sloped receivers retain near shadows while the caster moves", async () => {
+    const width = 192, height = 128;
+    const renderer = new Renderer({ width, height, present: false, upscaler: "off" });
+    renderer.mode = "raster"; renderer.antialiasing = "none"; renderer.autoExposure = false;
+    renderer.rayTracedShadows = renderer.rayTracedReflections = renderer.gi.enabled = renderer.ao.enabled = renderer.caustics.enabled = false;
+    const scene = new Scene(), camera = new PerspectiveCamera(36, width / height, 0.05, 20);
+    camera.position.z = 3;
+    const pitch = 6 * Math.tan(Math.PI / 10) / height;
+    const sun = new DirectionalLight(0xffffff, 4 * Math.PI);
+    sun.position.set(2, 0, 1); sun.castShadow = true; sun.shadow.distance = 8; sun.shadow.mapSize.set(256, 256);
+    sun.shadow.contactLength = 0;
+    const material = new MeshPhysicalMaterial({ color: 0xffffff, roughness: 1, specularIntensity: 0, side: DoubleSide });
+    const plane = new Mesh(new PlaneGeometry(6, 5), material); plane.receiveShadow = true; plane.castShadow = true;
+    const plate = new Mesh(new PlaneGeometry(0.36, 1.2), material);
+    plate.castShadow = true;
+    scene.add(plane, plate, sun);
+    const rows = [], sheet = new Uint8Array(3 * 2 * width * height * 4);
+    // Uniform disk on the plane perpendicular to the light axis (slope, 0, 1).
+    // A horizontal displacement d on that disk gives the ray slope (slope+d)/(1-slope*d).
+    const area = (edge: number, slope: number, gap: number) => {
+        const d = edge / (gap * (1 + slope*slope) + slope * edge);
+        const t = Math.min(1, Math.max(-1, d / Math.tan(sun.angularSize / 2)));
+        return 0.5 + (Math.asin(t) + t * Math.sqrt(1 - t*t)) / Math.PI;
+    };
+    try {
+        // Compare to the same receiving plane with shadows disabled. Keep the moving
+        // plate outside the measured region, even at the smallest tested clearance.
+        for (const slope of [2, 4, 6]) {
+            sun.position.set(slope, 0, 1);
+            sun.castShadow = false;
+            plate.position.set(2, 0, 0.5);
+            renderer.render(scene, camera);
+            const reference = await linearSceneRgb(renderer);
+            sun.castShadow = true;
+            for (const gap of [0.36, 0.75]) {
+                const broad = gap > 0.5;
+                sun.angularSize = broad ? 0.036 : 0.0093;
+                const span = broad ? 64 : 32;
+                let dark = 0, centroid = 0, peak = 0, error = 0, widthError = 0;
+                for (let i = 0; i < 12; ++i) {
+                    const offset = (i - 5.5) * 0.013;
+                    plate.position.set(slope * gap + offset, 0, gap);
+                    renderer.render(scene, camera);
+                    const rgb = await linearSceneRgb(renderer);
+                    if (i === 6) {
+                        for (let j = 0; j < width * height; ++j) {
+                            const x = j % width + (slope/2 - 1) * width, y = Math.floor(j/width) + (broad ? height : 0);
+                            const o = (y * width * 3 + x) * 4;
+                            sheet.fill(255 * Math.min(1, rgb[j*3]! / reference[j*3]!), o, o+3); sheet[o+3] = 255;
+                        }
+                    }
+                    let energy = 0, moment = 0, target = 0, center = 0;
+                    for (let x = width/2 - span; x < width/2 + span; ++x) {
+                        const world = (x + 0.5 - width/2) * pitch;
+                        const pixel = (64*width + x)*3;
+                        const blocked = 1 - rgb[pixel]! / reference[pixel]!;
+                        if (!(blocked >= -0.01 && blocked <= 1.01)) throw new Error(`invalid shadow ${blocked}`);
+                        if (world < (broad ? -0.92 : -0.45)) dark = Math.max(dark, blocked);
+                        energy += blocked * pitch;
+                        moment += blocked * pitch * world;
+                        const expected = area(offset + 0.18 - world, slope, gap) - area(offset - 0.18 - world, slope, gap);
+                        error += Math.abs(blocked - expected);
+                        target += expected * pitch;
+                        center += expected * pitch * world;
+                    }
+                    const delta = (energy ? moment / energy : 1) - center/target;
+                    centroid += delta;
+                    peak = Math.max(peak, Math.abs(delta));
+                    widthError += Math.abs(energy - target);
+                }
+                rows.push({ slope, gap, dark, centroid: centroid/12, peak, error: error/(12*span*2), widthError: widthError/12 });
+            }
+        }
+        writeFile(".nova/near-shadow.png", encodePng({ width: width*3, height: height*2, data: sheet, rowPitch: width*12 }));
+        writeFile(".nova/near-shadow.json", JSON.stringify(rows));
+        const report = renderer.graphicsSnapshot()!;
+        expect(report.sunAngularRadius).toBe(Math.fround(sun.angularSize / 2));
+        expect(report.shadowMaps[0]!.receiverSettings?.normalBias).toBe(0);
+        expect(report.shadowMaps[0]!.receiverSettings?.bias).toBe(0.25);
+        for (const row of rows) {
+            expect(row.dark).toBeLessThan(0.005);
+            expect(Math.abs(row.centroid)).toBeLessThan(0.02);
+            expect(row.peak).toBeLessThan(0.05);
+            expect(row.widthError).toBeLessThan(0.06);
+            expect(row.error).toBeLessThan(row.gap > 0.5 ? 0.035 : 0.1);
+        }
     } finally { renderer.dispose(); }
 });

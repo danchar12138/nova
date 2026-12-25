@@ -82,6 +82,76 @@ bindParams(Object.keys(values).map(name => ({name, get:()=>values[name], set:(v:
             self.assertEqual(code, 0)
             self.assertEqual(result['script']['reload']['last'], fixed)
 
+    def test_import_override_reaches_builtin_pixels_across_cache_and_reload(self):
+        with TemporaryDirectory(prefix='nova-import-') as directory:
+            def make_project(name):
+                project = Path(directory) / name
+                (project / 'shaders/nova').mkdir(parents=True)
+                (project / 'nova.json').write_text('{"name":"probe","entry":"main.ts"}', encoding='utf8')
+                (project / 'main.ts').write_text('''import {createComputePipeline,createTexture,TextureUsage,onFrame,shaderSources} from "nova";
+const pipeline=createComputePipeline({file:"nova/hybrid_composite.slang",name:"import-probe"});
+const desc={width:1,height:1,format:"rgba32float"};
+const src=createTexture({...desc,usage:TextureUsage.Sampled|TextureUsage.CopyDst});
+const dst=createTexture({...desc,usage:TextureUsage.Storage|TextureUsage.CopySrc});
+src.write(new Float32Array([1,1,1,1]));
+let pending=false;
+globalThis.active=()=>shaderSources("nova/hybrid_composite.slang").find(p=>p.id===pipeline.id);
+globalThis.red=-1;
+onFrame(()=>{
+    if(pending)return;
+    pipeline.dispatchThreads({diffuse:src,specular:src,diffuseFactor:src,specularFactor:src,emission:src,viewZ:src,output:dst.uav,size:[1,1]},[1,1]);
+    pending=true;
+    dst.read().then(r=>{globalThis.red=new Float32Array(r.data)[0];pending=false;});
+});''', encoding='utf8')
+                return project
+
+            def check(project, expected, *, reload=False):
+                options = ['engine-cache=0'] if reload else []
+                engine = RunningEngine(project, ['headless=1', 'hot=1', 'res=64x64', 'fps=60', *options])
+                try:
+                    def check_red(value):
+                        def read():
+                            return engine.ctl.call('eval', {'code': 'globalThis.red'})
+                        self.assertTrue(wait_for(lambda: read() == value, timeout=5), read())
+                        installed = engine.ctl.call('eval', {'code': 'active()'})
+                        self.assertEqual(installed['sources'][0], 'lib/shaders/nova/hybrid_composite.slang')
+                        prefix = 'lib/' if value == 3 else ''
+                        self.assertIn(prefix + 'shaders/nova/hybrid.slang', installed['sources'])
+                        self.assertNotIn(('' if prefix else 'lib/') + 'shaders/nova/hybrid.slang', installed['sources'])
+                        return installed
+
+                    first = check_red(expected)
+                    if reload:
+                        path = override(project, 5)
+                        changed = check_red(11)
+                        self.assertGreater(changed['version'], first['version'])
+                        path.unlink()
+                        restored = check_red(3)
+                        self.assertGreater(restored['version'], changed['version'])
+                        path.write_text('invalid_module_text', encoding='utf8')
+                        self.assertTrue(wait_for(lambda: 'previous version keeps running' in engine.stderr_text(), timeout=5))
+                        self.assertEqual(check_red(3), restored)
+                        override(project, 6)
+                        self.assertGreater(check_red(13)['version'], restored['version'])
+                finally:
+                    engine.finish()
+
+            def override(project, value):
+                path = project / 'shaders/nova/hybrid.slang'
+                path.write_text(f'float3 nrdYCoCgToLinear(float3 c) {{ return float3({value}); }}', encoding='utf8')
+                return path
+
+            # The unmodified engine entry multiplies two signals by unit factors and adds one.
+            project = make_project('local')
+            check(project, 3)
+            override(project, 3)
+            check(project, 7)
+            check(project, 7, reload=True)
+            shared = make_project('shared')
+            override(shared, 4)
+            check(shared, 9)
+            check(make_project('clean'), 3)
+
     def test_engine_cache_respects_project_overrides_and_macro_boundaries(self):
         with TemporaryDirectory(prefix='nova-shader-cache-') as directory:
             def make_project(name):

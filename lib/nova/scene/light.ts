@@ -72,10 +72,10 @@ export class DirectionalLight extends Light {
     shadow = {
         /** Square resolution of each cascade in texels, x = y >= 2. */
         mapSize: new Vector2(2048, 2048),
-        /** Receiver offset along the normal, in shadow texels. */
-        normalBias: 1.5,
-        /** Depth offset, in shadow texels. */
-        bias: 1,
+        /** Extra normal offset in texels. 阴影偏移随斜射角放大。Per-texel slope correction already follows the receiving plane. */
+        normalBias: 0,
+        /** Offset toward the light, in texels. Excess separates near shadows. See {@link GraphicsSnapshot.shadowMaps}. */
+        bias: 0.25,
         /** Far receiver depth in meters, capped by camera.far and required to exceed camera.near. */
         distance: 150,
         /** Fraction [0,1] of each non-final cascade used to blend into the next. Zero uses one map per receiver. */
