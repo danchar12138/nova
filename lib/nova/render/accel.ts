@@ -5,6 +5,8 @@ import { BufferUsage, GpuAccelStruct, rayTracingSupported } from "../gpu";
 import type { GpuGeometry } from "./gpuscene";
 import { INSTANCE_FLOATS } from "./gpuscene";
 
+type BlasEntry = { geo: GpuGeometry; blas: GpuAccelStruct; positionRevision?: number };
+
 /** What the ray tracers need to know about the packed instances of the raster renderer (one entry per mesh; instanced meshes span `count` records). */
 export interface ReferenceMesh {
     start: number;
@@ -47,7 +49,7 @@ export class SceneAccel {
     lastBlasBuilds = 0;
     lastBlasRefits = 0;
     private tlasHandle: GpuAccelStruct | null = null;
-    private readonly blas = new Map<GpuGeometry, GpuAccelStruct>();
+    private readonly blas = new Map<GpuGeometry, BlasEntry>();
     private builtVersion = -1;
     private builtDynamic = -1;
     /** Layout of the last TLAS build: the BLAS of every instance in order; a refit is only possible while it stays the same. */
@@ -56,9 +58,18 @@ export class SceneAccel {
     private transformsBuf = new Float32Array(0);
     private kOfRecord: Int32Array | null = null;
     private fastTotal = -1;
-    private deformedBlas: Array<{ geo: GpuGeometry; blas: GpuAccelStruct }> = [];
+    private updatable: BlasEntry[] = [];
     private lastFrame = -1;
     private lastLayout = -1;
+
+    private refit(entry: BlasEntry, dynamic: number): void {
+        const { geo } = entry;
+        const skinned = geo.deformed && dynamic !== 0 && (geo.skinStamp === undefined || geo.skinStamp === dynamic);
+        if (!skinned && entry.positionRevision === geo.positionRevision) return;
+        entry.blas.build([], true);
+        entry.positionRevision = geo.positionRevision;
+        this.lastBlasRefits++;
+    }
 
     /** Column-major 4x4 of an instance record to the row-major 3x4 of the TLAS instance `k`. */
     private packTransform(store: Float32Array, record: number, out: Float32Array, k: number): void {
@@ -98,11 +109,7 @@ export class SceneAccel {
             this.builtVersion = version;
             this.builtDynamic = dynamic;
             this.lastFrame = hints.frame;
-            if (dynamic !== 0) {
-                for (const { geo, blas } of this.deformedBlas) {
-                    if (geo.skinStamp === undefined || geo.skinStamp === dynamic) { blas.build([], true); this.lastBlasRefits++; }
-                }
-            }
+            for (const entry of this.updatable) this.refit(entry, dynamic);
             const transforms = this.transformsBuf, kOf = this.kOfRecord;
             const { touched, chunk, records } = hints;
             for (let c = 0, chunks = Math.ceil(records / chunk); c < chunks; c++) {
@@ -116,7 +123,6 @@ export class SceneAccel {
             this.lastTlas = "update";
             return;
         }
-        const sceneChanged = version !== this.builtVersion;
         this.builtVersion = version;
         this.builtDynamic = dynamic;
         const used = new Set<GpuGeometry>();
@@ -130,24 +136,23 @@ export class SceneAccel {
                 this.skipped += mesh.count;
                 continue;
             }
-            let blas = this.blas.get(geo);
-            if (!blas) {
-                blas = GpuAccelStruct.blas({
+            let entry = this.blas.get(geo);
+            if (!entry) {
+                const allowUpdate = !!geo.deformed || geo.positionRevision !== undefined;
+                const blas = GpuAccelStruct.blas({
                     vertexBuffer: geo.vertices, vertexCount: geo.vertexCount, vertexStride: 64, indexBuffer: geo.indices, indexCount: geo.indexCount,
-                    allowUpdate: !!geo.deformed, name: geo.deformed ? "nova blas (deforming)" : "nova blas",
+                    allowUpdate, name: allowUpdate ? "nova blas (deforming)" : "nova blas",
                 });
                 blas.build();
-                this.blas.set(geo, blas);
+                entry = { geo, blas, positionRevision: geo.positionRevision };
+                this.blas.set(geo, entry);
                 this.lastBlasBuilds++;
-            } else if (geo.deformed && dynamic !== 0 && (geo.skinStamp === undefined || geo.skinStamp === dynamic)) {
-                blas.build([], true);   // the skinning pass moved the vertices: refit
-                this.lastBlasRefits++;
-            }
+            } else if (!used.has(geo)) this.refit(entry, dynamic);
             used.add(geo);
-            entries.push({ mesh, blas, flags: (mesh.cullBack ? 0 : 1) | (mesh.opaque ? 2 : 4) | (mesh.caster === false ? 8 : 0) });
+            entries.push({ mesh, blas: entry.blas, flags: (mesh.cullBack ? 0 : 1) | (mesh.opaque ? 2 : 4) | (mesh.caster === false ? 8 : 0) });
             total += mesh.count;
         }
-        for (const [geo, blas] of this.blas) {
+        for (const [geo, { blas }] of this.blas) {
             if (!used.has(geo)) { blas.dispose(); this.blas.delete(geo); }
         }
         // The instance records are packed into arrays for the TLAS. While the layout of the records is unchanged only the transforms of the
@@ -174,13 +179,12 @@ export class SceneAccel {
         }
         this.kOfRecord = hints ? kOfRecord : null;
         this.fastTotal = hints ? total : -1;
-        this.deformedBlas = entries.filter((e) => e.mesh.geo.deformed).map((e) => ({ geo: e.mesh.geo, blas: e.blas }));
+        this.updatable = [...this.blas.values()].filter(e => e.geo.deformed || e.positionRevision !== undefined);
         const packed = { transforms, blas: blasIds, ids, flags };
         this.packed = packed;
         if (this.tlasHandle && sameLayout && this.lastBlasBuilds === 0 && total > 0) {
             this.tlasHandle.buildPacked(packed, true);
             this.lastTlas = "update";
-            void sceneChanged;
             return;
         }
         if (!this.tlasHandle || this.tlasHandle.maxInstances < total) {
@@ -194,7 +198,7 @@ export class SceneAccel {
 
     dispose(): void {
         this.tlasHandle?.dispose();
-        for (const b of this.blas.values()) b.dispose();
+        for (const { blas } of this.blas.values()) blas.dispose();
         this.blas.clear();
         this.tlasHandle = null;
         this.builtVersion = -1;
@@ -203,7 +207,7 @@ export class SceneAccel {
         this.packed = null;
         this.kOfRecord = null;
         this.fastTotal = -1;
-        this.deformedBlas = [];
+        this.updatable = [];
         this.lastFrame = -1;
         this.lastLayout = -1;
     }

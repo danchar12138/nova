@@ -82,6 +82,9 @@ export interface GpuGeometry {
     indexCount: number;
     vertexCount: number;
     version: number;
+    /** Revision of in-place CPU position patches on stable buffers and indices. The first patch
+     * enables ray structure updates. A new index stream or new GPU allocation starts a new key. */
+    positionRevision?: number;
     /** True when a compute pass rewrites the vertices every frame (skinned / morphed meshes): the BLAS is refitted instead of built once. */
     deformed?: boolean;
     /** `frameIndex + 1` of the last frame that rewrote the vertices (deforming meshes): the BLAS is only refitted when it equals the current frame. */
@@ -311,11 +314,15 @@ export class GpuGeometryCache {
             }
             for (const write of vertexWrites) this.writeGeometry(entry.vertices, write.data, write.offset);
             for (const write of indexWrites) this.writeGeometry(entry.indices, write.data, write.offset);
-            // SceneAccel keys BLASes by GpuGeometry. Position or index changes need a new key even
-            // when the same GPU allocation is reused. Pure shading edits can keep their BLAS.
-            if (patchVertices && keepIndices && versions[0] === previous!.channels[0] && entry.prevVertices === previous!.gpu.prevVertices) {
-                entry = previous!.gpu;
-                entry.version = g.version;
+            // Keep static BLASes compact. The first in-place position edit promotes the mesh
+            // to an updatable BLAS. Further edits reuse its key until topology or buffers change.
+            if (patchVertices && keepIndices) {
+                const old = previous!.gpu, changed = versions[0] !== previous!.channels[0];
+                if ((!changed || old.positionRevision !== undefined) && entry.prevVertices === old.prevVertices) {
+                    entry = old;
+                    entry.version = g.version;
+                }
+                if (changed) entry.positionRevision = (old.positionRevision ?? 0) + 1;
             }
         } catch (error) {
             for (const buffer of created) buffer.dispose();

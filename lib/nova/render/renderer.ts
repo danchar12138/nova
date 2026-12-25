@@ -14,6 +14,7 @@ import {
     AmbientLight, RectAreaLight, DirectionalLight, HemisphereLight, Light, PointLight, SpotLight,
 } from "../scene/light";
 import { LeafMaterial, Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, SlangMaterial } from "../scene/material";
+import { geometryLayoutVersion } from "../scene/geometry";
 import { auditGeometry, geometrySource, type GeometryAudit } from "../scene/geometry-audit";
 import { InstancedMesh, Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
@@ -200,6 +201,11 @@ interface MeshSlot {
     /** Actual draw identity and last world matrix. Mesh.geometry may have been replaced since the last draw. */
     meshId: number;
     geometryId: number;
+    /** Source geometry stream revision observed by this slot. Stream edits keep the layout revision stable. */
+    geometryVersion: number;
+    positionRevision?: number;
+    /** Layout revision at the last full pack. */
+    geometryLayout: number;
     instances?: { version: number; world: Float32Array; moving: number[] };
     prev: number[];
     parentIdentity: boolean;
@@ -332,8 +338,9 @@ export class Renderer {
     private rcStill = 0;
     private rcKey = Number.NaN;
     private refTracer: ReferenceTracer | null = null;
-    /** Counts every change of the instance records or materials (the reference renderer rebuilds its acceleration structures when it moves). */
+    /** Includes shading-only edits, which reset accumulation without changing ray acceleration. */
     private sceneChanges = 0;
+    private accelChanges = 0;
     /** Counts the frames that packed the instance records, and the changes of the layout of the records (what the TLAS packing needs to know). */
     private prepareCount = 0;
     private accelPreparedFrame = -1;
@@ -864,6 +871,7 @@ export class Renderer {
      * geometryUploadBytes counts CPU payload queued by the geometry cache during this render, excluding
      * instances, materials, GPU deformation and acceleration structures. See {@link BufferAttribute.markUpdated}.
      * packedInstances counts current instance records packed on CPU, excluding history-only resets.
+     * See {@link Renderer.accelStats} for separate ray builds and refits.
      * positionHistoryVertices counts GPU position records written for CPU mesh motion, including initialization.
      * aoRequested is the switch. ao identifies the submitted separate visibility path ("screen", "ray" or null).
      * aoRadiusMeters is its float32 input. A submitted pass need not affect every pixel or the final image.
@@ -1346,9 +1354,9 @@ export class Renderer {
         this.groundContactSeen = false;
         let contactSignature = "";
         let total = 0;
-        // The packed per-instance records live in one persistent array. While the list of drawn meshes and everything static about
-        // them is unchanged, only the instances whose transform changed are packed again and only the changed parts are uploaded:
-        // a scene that does not move costs almost nothing, and when a few thousand of 60,000 instances move the cost follows them.
+        // Stable mesh order and layout let stream edits share the incremental transform path.
+        // Verify draw identities directly, even when the layout hash happens to match.
+        let sameGeometryLayout = true;
         let layoutHash = (shadowsOn ? 17 : 13) + (reference ? 1000 : 0);
         for (const mesh of meshes) {
             const material = mesh.material;
@@ -1360,11 +1368,15 @@ export class Renderer {
                 const path = reference ? "reference" : rayOnly ? "rayOnly" : "traced=true";
                 throw new NovaError("NV-RENDER-0001", `${path} requires SlangMaterial.raySurface for ${material.file} (mesh ${mesh.id}); forward shaders cannot shade ray hits`);
             }
+            const g = mesh.geometry, slot = this.slots[drawables.length];
+            if (!slot || slot.meshId !== mesh.id || slot.geometryId !== g.id ||
+                (slot.geometryVersion !== g.version && (slot.geometryLayout !== geometryLayoutVersion(g) ||
+                    slot.geo.vertexCount !== g.vertexCount || slot.geo.indexCount !== g.indexCount ||
+                    "gpuGeometry" in g || "isBakedGeometry" in g))) sameGeometryLayout = false;
             drawables.push(mesh);
             total += instanced ? instanced.count : 1;
             layoutHash = (Math.imul(layoutHash, 31) + mesh.id) | 0;
             layoutHash = (Math.imul(layoutHash, 31) + material.id * 7 + material.version) | 0;
-            layoutHash = (Math.imul(layoutHash, 33) ^ (mesh.geometry.version * 131 + mesh.geometry.id)) | 0;
             const role = virtualRoles?.get(mesh);
             layoutHash = (Math.imul(layoutHash, 33) ^ ((mesh.castShadow ? 1 : 0) | (mesh.receiveShadow ? 2 : 0) | (mesh.rayOnly ? 4 : 0) | (mesh.traced ? 0 : 8) | (mesh.shadowFromProxy ? 16 : 0) | (mesh.rayCullBack ? 32 : 0) | (mesh.receiveLocalShadow ? 0 : 64) | (role === "forward" ? 128 : role === "shadow" ? 256 : 0))) | 0;
             const contact = mesh.groundContact;
@@ -1376,7 +1388,7 @@ export class Renderer {
             if (instanced) layoutHash = (Math.imul(layoutHash, 33) ^ instanced.count) | 0;
         }
         const layoutSignature = `${layoutHash}:${total}:${drawables.length}:${contactSignature}`;
-        let incremental = layoutSignature === this.instanceSignature && !!this.instanceBuffer;
+        let incremental = sameGeometryLayout && layoutSignature === this.instanceSignature && !!this.instanceBuffer;
 
         // Materials.
         const materials: Material[] = [];
@@ -1414,6 +1426,7 @@ export class Renderer {
             materials.forEach((m, i) => this.resources.packMaterial(m, materialFloats, materialUints, i,
                 m instanceof SlangMaterial && m.raySurface ? programs.tags.get(m.raySurface.entry) : 0));
             this.sceneChanges++;
+            this.accelChanges++;
             this.layoutChanges++;
             this.materialBuffer = growBuffer(this.materialBuffer, materialFloats.byteLength, "nova materials", MATERIAL_FLOATS * 4);
             this.materialBuffer.sampledTextures = [...this.resources.materialImages];
@@ -1480,6 +1493,8 @@ export class Renderer {
         };
         let casterChange = false, forwardChange = false;
 
+        // A failed upload may have already changed part of the CPU store. Retry from a full pack.
+        this.instanceSignature = "";
         if (!incremental) {
             // The layout changed: pack everything.
             const continuous = new Set<number>(), prior = new Map<number, MeshSlot>();
@@ -1508,7 +1523,7 @@ export class Renderer {
                 const prev = seen ? old.prev : mesh.matrixWorld.elements.slice();
                 const moving = !!seen && !instanced && mesh.worldVersion !== old.version;
                 const slot: MeshSlot = {
-                    meshId: mesh.id, geometryId: mesh.geometry.id,
+                    meshId: mesh.id, geometryId: mesh.geometry.id, geometryVersion: mesh.geometry.version, positionRevision: geo.positionRevision, geometryLayout: geometryLayoutVersion(mesh.geometry),
                     start: n, count, version: mesh.worldVersion, moving, geo, forward, opaque: !forward && !mesh.material.transparent && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, traced, cullBack: mesh.rayCullBack, materialIndex: slotOfMaterial.get(mesh.material.id)!,
                     flags: (main ? 32 : 0) | casterFlags, sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
                     parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
@@ -1535,15 +1550,32 @@ export class Renderer {
             this.instanceBuffer = growBuffer(this.instanceBuffer, n * INSTANCE_FLOATS * 4, "nova instances", INSTANCE_FLOATS * 4);
             this.instanceBuffer.write(store.subarray(0, n * INSTANCE_FLOATS));
             this.ensureCullBuffers(n);
-            this.instanceSignature = layoutSignature;
             this.cachedTriangles = triangles;
             this.sceneChanges++;
+            this.accelChanges++;
             this.layoutChanges++;
             casterChange = forwardChange = true;
         } else {
             for (let d = 0; d < drawables.length; d++) {
                 const mesh = drawables[d]!, slot = this.slots[d]!;
                 let packed = false;
+                // A shared GPU entry may already carry the new revision from another slot. Check
+                // the source against this slot and merge repacking with any pending transform edit.
+                const edited = slot.geometryVersion !== mesh.geometry.version;
+                let repack = false;
+                if (edited) {
+                    const geo = this.resources.getGeometry(mesh.geometry, this.trackVertexMotion && !reference);
+                    if (geo !== slot.geo || geo.positionRevision !== slot.positionRevision) {
+                        if (geo !== slot.geo) this.layoutChanges++;
+                        slot.positionRevision = geo.positionRevision;
+                        const sphere = mesh.geometry.boundingSphere ?? mesh.geometry.computeBoundingSphere();
+                        slot.sphereCenter = sphere.center;
+                        slot.sphereRadius = sphere.radius;
+                        slot.geo = geo;
+                        repack = true;
+                    }
+                    slot.geometryVersion = mesh.geometry.version;
+                }
                 if (mesh instanceof InstancedMesh) {
                     const poses = slot.instances!;
                     // Retire previous motion even when no new edit arrives. This does not change ray transforms.
@@ -1558,7 +1590,7 @@ export class Renderer {
                         slot.parentIdentity = mesh.matrixWorld.equals(identity);
                         slot.version = mesh.worldVersion;
                     }
-                    const updated = parentMoved ? null : mesh.changesSince(poses.version);
+                    const updated = parentMoved || repack ? null : mesh.changesSince(poses.version);
                     if (!updated) {
                         for (let i = 0; i < slot.count; i++) packOne(mesh, slot, i);
                         packed = true;
@@ -1575,7 +1607,7 @@ export class Renderer {
                     mesh.clearUpdates();
                 } else {
                     const changed = mesh.worldVersion !== slot.version;
-                    if (changed || slot.moving) {
+                    if (repack || changed || slot.moving) {
                         packOne(mesh, slot, 0);
                         const me = mesh.matrixWorld.elements, prev = slot.prev;
                         for (let k = 0; k < 16; k++) prev[k] = me[k]!;
@@ -1585,8 +1617,9 @@ export class Renderer {
                         packed = true;
                     }
                 }
+                if (packed || edited) this.sceneChanges++;
                 if (packed) {
-                    this.sceneChanges++;
+                    this.accelChanges++;
                     if (slot.forward) forwardChange = true;
                 }
             }
@@ -1643,6 +1676,7 @@ export class Renderer {
                 }
             }
         }
+        this.instanceSignature = layoutSignature;
         triangles = this.cachedTriangles;
         this.forwardList = [];
         for (const e of this.forwardCache) {
@@ -2001,20 +2035,21 @@ export class Renderer {
         this.dfgBuilt = true;
     }
 
-    /** Brings the ray tracing acceleration structures up to date with the packed instances. */
-    /** What the acceleration structures did in the last frame that updated them (diagnostics, `nova bench`, tests). */
+    /** What the last ray update executed. The first local position patch builds an updatable BLAS.
+     * Further position patches refit it while GPU buffers and indices stay stable. Shading-only
+     * patches keep both structures. See {@link BufferAttribute.markUpdated} and {@link Renderer.graphicsSnapshot}. */
     get accelStats(): { tlas: "none" | "update" | "build"; blasBuilds: number; blasRefits: number; skipped: number } {
         return { tlas: this.accel.lastTlas, blasBuilds: this.accel.lastBlasBuilds, blasRefits: this.accel.lastBlasRefits, skipped: this.accel.skipped };
     }
 
     private updateAccel(): void {
         const reference = this.modeName === "reference";   // the reference traces everything (untraced foliage included)
-        if (this.refMeshesStamp !== this.sceneChanges) {
+        if (this.refMeshesStamp !== this.accelChanges) {
             this.refMeshes = this.slots.map((slot) => ({ start: slot.start, count: slot.count, geo: slot.geo, opaque: slot.opaque, caster: slot.caster, traced: reference || slot.traced, cullBack: slot.cullBack }));
-            this.refMeshesStamp = this.sceneChanges;
+            this.refMeshesStamp = this.accelChanges;
         }
         // Deforming meshes (skinned, morphed) rewrite their vertices every frame: the BLASes of those are refitted.
-        this.accel.update(this.refMeshes, this.instStore, this.sceneChanges, this.hasDeformed ? this.frameIndex + 1 : 0,
+        this.accel.update(this.refMeshes, this.instStore, this.accelChanges, this.hasDeformed ? this.frameIndex + 1 : 0,
             { layout: this.layoutChanges, frame: this.prepareCount, touched: this.touchedChunks, chunk: INSTANCE_CHUNK, records: this.instanceCount });
         this.accelPreparedFrame = this.prepareCount;
     }
