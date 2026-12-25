@@ -200,6 +200,7 @@ interface MeshSlot {
     /** Actual draw identity and last world matrix. Mesh.geometry may have been replaced since the last draw. */
     meshId: number;
     geometryId: number;
+    instances?: { version: number; world: Float32Array; moving: number[] };
     prev: number[];
     parentIdentity: boolean;
 }
@@ -1450,7 +1451,20 @@ export class Renderer {
             sphereOut.y = e[1]! * bc.x + e[5]! * bc.y + e[9]! * bc.z + e[13]!;
             sphereOut.z = e[2]! * bc.x + e[6]! * bc.y + e[10]! * bc.z + e[14]!;
             sphereOut.r = slot.sphereRadius * Math.sqrt(Math.max(e[0]! * e[0]! + e[1]! * e[1]! + e[2]! * e[2]!, e[4]! * e[4]! + e[5]! * e[5]! + e[6]! * e[6]!, e[8]! * e[8]! + e[9]! * e[9]! + e[10]! * e[10]!));
-            packInstance(mesh, world, instanced ? e : slot.prev, sphereOut, slot.geo, slot.materialIndex, slot.flags, store, storeU, slot.start + i, useHistory);
+            const poses = slot.instances;
+            if (poses) {
+                const start = i * 16;
+                let moved = false;
+                for (let k = 0; k < 16; k++) {
+                    const current = Math.fround(e[k]!);
+                    const previous = useHistory ? poses.world[start + k]! : current;
+                    slot.prev[k] = previous;
+                    poses.world[start + k] = current;
+                    if (current !== previous) moved = true;
+                }
+                if (moved) poses.moving.push(i);
+            }
+            packInstance(mesh, world, slot.prev, sphereOut, slot.geo, slot.materialIndex, slot.flags, store, storeU, slot.start + i, useHistory || !!slot.geo.deformed);
         };
         const chunkCount = Math.ceil(total / INSTANCE_CHUNK) + 1;
         if (this.touchedChunks.length < chunkCount) this.touchedChunks = new Uint8Array(chunkCount + 16);
@@ -1495,9 +1509,18 @@ export class Renderer {
                     flags: (main ? 32 : 0) | casterFlags, sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
                     parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
                 };
+                if (instanced) {
+                    const priorPoses = seen ? old.instances : undefined;
+                    let world = priorPoses?.world;
+                    if (!world || world.length < count * 16) {
+                        world = new Float32Array(count * 16);
+                        if (priorPoses) world.set(priorPoses.world);
+                    }
+                    slot.instances = { version: instanced.instanceVersion, world, moving: [] };
+                }
                 this.slots.push(slot);
                 // A new object can share geometry with a moving object without sharing its previous pose.
-                const history = geo.prevVertices && !geo.deformed ? (seen ? old.count : 0) : count;
+                const history = seen ? old.count : 0;
                 for (let i = 0; i < count; i++) packOne(mesh, slot, i, i < history);
                 if (instanced) instanced.clearUpdates();
                 else { const me = mesh.matrixWorld.elements; for (let k = 0; k < 16; k++) prev[k] = me[k]!; }
@@ -1518,13 +1541,23 @@ export class Renderer {
                 const mesh = drawables[d]!, slot = this.slots[d]!;
                 let packed = false;
                 if (mesh instanceof InstancedMesh) {
-                    if (mesh.worldVersion !== slot.version) {
+                    const poses = slot.instances!;
+                    // Retire previous motion even when no new edit arrives. This does not change ray transforms.
+                    for (const i of poses.moving) {
+                        const record = slot.start + i, base = record * INSTANCE_FLOATS;
+                        store.copyWithin(base + 16, base, base + 16);
+                        touchedChunks[(record / INSTANCE_CHUNK) | 0] = 1;
+                    }
+                    poses.moving.length = 0;
+                    const parentMoved = mesh.worldVersion !== slot.version;
+                    if (parentMoved) {
                         slot.parentIdentity = mesh.matrixWorld.equals(identity);
                         slot.version = mesh.worldVersion;
-                        for (let i = 0; i < slot.count; i++) packOne(mesh, slot, i);
-                        packed = true;
-                        touchChunks(slot.start, slot.count);
-                    } else if (mesh.allUpdated) {
+                    }
+                    // A different renderer may already have consumed the sparse flags. A skipped revision
+                    // can include indices outside the current flags, so reacquire all matrices in that case.
+                    if (parentMoved || mesh.allUpdated || poses.version < mesh.sparseBase ||
+                        (poses.version !== mesh.instanceVersion && !mesh.updatedCount)) {
                         for (let i = 0; i < slot.count; i++) packOne(mesh, slot, i);
                         packed = true;
                         touchChunks(slot.start, slot.count);
@@ -1537,6 +1570,7 @@ export class Renderer {
                             packed = true;
                         }
                     }
+                    poses.version = mesh.instanceVersion;
                     mesh.clearUpdates();
                 } else {
                     const changed = mesh.worldVersion !== slot.version;

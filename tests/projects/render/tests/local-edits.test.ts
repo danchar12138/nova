@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, Color, DoubleSide, encodePng, fs, Mesh, MeshPhysicalMaterial,
+import { BufferAttribute, BufferGeometry, Color, DoubleSide, encodePng, fs, InstancedMesh, Matrix4, Mesh, MeshPhysicalMaterial,
     PerspectiveCamera, PlaneGeometry, Raycaster, Renderer, Scene, Vector3 } from "nova";
 import { expect, it } from "nova/test";
 import { linearSceneRgb } from "./linear-scene-rgb";
@@ -105,4 +105,51 @@ it("local edits > CPU vertex motion agrees with transforms, stops on idle and re
         r.trackVertexMotion = true;
         move(); await sample("restarted",1,8);
     } finally { r.dispose(); fs.writeFile(".nova/local-motion.json", JSON.stringify(rows)); }
+});
+
+it("local edits > two renderers preserve instance positions and motion across sparse, delayed and reordered draws", async () => {
+    const width = 96, height = 64, dx = 0.015;
+    const create = () => {
+        const r = new Renderer({ width, height, present: false, upscaler: "off" });
+        r.mode = "raster"; r.ao.enabled = r.gi.enabled = r.caustics.enabled = false;
+        r.debugView = "motion"; r.autoExposure = false; r.antialiasing = "none";
+        return r;
+    };
+    const a = create(), b = create(), scene = new Scene(), camera = new PerspectiveCamera(55, width/height, 0.1, 10);
+    camera.position.z = 3;
+    const mesh = new InstancedMesh(new PlaneGeometry(0.6,0.6),new MeshPhysicalMaterial(),2);
+    const other = new Mesh(mesh.geometry, mesh.material); other.position.x = -1;
+    mesh.setMatrixAt(1, new Matrix4().makeTranslation(1,0,0)); scene.add(other,mesh);
+    const rows: { view: string; label: string; value: number; kind: unknown }[] = [];
+    const shift = 0.5 * 60 * dx * camera.projectionMatrix.elements[0]! / camera.position.z;
+    async function sample(label: string, r: Renderer, steps: number | null) {
+        r.render(scene, camera);
+        const hit = await r.inspectPixel(width/2,height/2);
+        const rgb = await linearSceneRgb(r), center = (width * (height/2) + width/2) * 3;
+        const value = rgb[center]!;
+        rows.push({ view: r === a ? "a" : "b", label, value, kind: hit.kind });
+        expect(hit.kind).toBe(steps === null ? "empty" : "mesh");
+        if (steps !== null) expect(Math.abs(value - (0.5 - shift*steps))).toBeLessThan(0.001);
+    }
+    try {
+        expect(() => mesh.setMatrixAt(-1,new Matrix4())).toThrow("range");
+        expect(() => mesh.addUpdateRange(1,2)).toThrow("range");
+        await sample("initial",a,0); await sample("initial",b,0);
+        mesh.setMatrixAt(0,new Matrix4().makeTranslation(dx,0,0));
+        await sample("local",a,1); await sample("local",b,1);
+        await sample("idle",b,0); await sample("idle",a,0);
+        mesh.instanceMatrix[12] = 2*dx; mesh.addUpdateRange(0); mesh.instanceMatrixNeedsUpdate = true;
+        await sample("skip b",a,1);
+        mesh.setMatrixAt(1,new Matrix4().makeTranslation(1.1,0,0));
+        await sample("other index pending",b,1); await sample("caught up",a,0);
+        mesh.position.x += dx; scene.remove(other); scene.add(other);
+        await sample("parent and reorder",b,1); await sample("parent and reorder",a,1);
+        mesh.setMatrixAt(0,new Matrix4().makeTranslation(1,0,0));
+        await sample("outside",a,null); await sample("outside",b,null);
+        await sample("still outside",b,null);
+        mesh.count = 1; mesh.setMatrixAt(0,new Matrix4().makeTranslation(1.1,0,0));
+        await sample("shrink",a,null);
+        mesh.count = 2; mesh.setMatrixAt(1,new Matrix4());
+        await sample("new index",a,0);
+    } finally { a.dispose(); b.dispose(); fs.writeFile(".nova/instance-motion.json", JSON.stringify(rows)); }
 });

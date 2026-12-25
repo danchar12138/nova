@@ -1,4 +1,5 @@
 // Mesh, InstancedMesh.
+import { NovaError } from "../errors";
 import { Box3, Color, Matrix4, Sphere } from "../math";
 import { BufferGeometry } from "./geometry";
 import { Material, MeshStandardMaterial, SlangMaterial } from "./material";
@@ -93,7 +94,7 @@ export class InstancedMesh extends Mesh {
     instanceMatrix: Float32Array;
     /** How many instances are drawn (<= the constructor's count). */
     count: number;
-    /** Incremented by setting `instanceMatrixNeedsUpdate = true`. */
+    /** Published matrix revision. Each renderer tracks its own last read. */
     instanceVersion = 1;
 
     constructor(geometry: BufferGeometry, material: Material, count: number) {
@@ -102,11 +103,24 @@ export class InstancedMesh extends Mesh {
         this.count = count;
         this.instanceMatrix = new Float32Array(count * 16);
         const identity = new Matrix4();
-        for (let i = 0; i < count; i++) this.setMatrixAt(i, identity);
+        for (let i = 0; i < count; i++) this.instanceMatrix.set(identity.elements, i * 16);
     }
-    setMatrixAt(index: number, matrix: Matrix4): void { this.instanceMatrix.set(matrix.elements, index * 16); }
+    /** Set and publish one matrix. No additional range or update flag is needed. Instance identity for motion
+     * follows the array index, including when the parent moves. Newly added slots start at their current pose.
+     * Each renderer keeps the previous world matrix per instance (64 CPU bytes). For bulk array edits
+     * use {@link InstancedMesh.addUpdateRange} and instanceMatrixNeedsUpdate.
+     * @example mesh.setMatrixAt(i, transform);
+     */
+    setMatrixAt(index: number, matrix: Matrix4): void {
+        this.addUpdateRange(index);
+        this.instanceMatrix.set(matrix.elements, index * 16);
+        this.instanceMatrixNeedsUpdate = true;
+    }
     getMatrixAt(index: number, target = new Matrix4()): Matrix4 { return target.fromArray(this.instanceMatrix, index * 16); }
 
+    /** @internal Revision immediately before the currently available sparse changes. */
+    sparseBase = 1;
+    private rangeAdded = false;
     /** @internal Per-instance "changed" flags (see `addUpdateRange`); null until the first range is added. */
     updated: Uint8Array | null = null;
     /** @internal Number of flagged instances; 0 together with `allUpdated` means every instance counts as changed. */
@@ -114,15 +128,17 @@ export class InstancedMesh extends Mesh {
     /** @internal True when the whole matrix array has to be read again. */
     allUpdated = true;
 
-    /**
-     * Tells the renderer that only instances `start .. start + count - 1` changed since the last frame (as in Three.js). Call it
-     * for every instance you wrote, then set `instanceMatrixNeedsUpdate = true`. Without any range the renderer reads all the
-     * matrices again, which for 50,000 instances costs several milliseconds per frame; with ranges it reads only the changed ones.
+    /** For direct instanceMatrix edits, mark zero-based ranges before setting instanceMatrixNeedsUpdate=true once.
+     * No ranges means full update. {@link InstancedMesh.setMatrixAt} publishes its own changes.
+     * NV-GEOMETRY-0001 rejects noninteger and out-of-capacity ranges. Empty ranges are allowed.
      */
     addUpdateRange(start: number, count = 1): void {
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) || count < 0 || start < 0 || start + count > this.instanceMatrix.length / 16)
+            throw new NovaError("NV-GEOMETRY-0001", `instance range ${start}+${count} exceeds capacity ${this.instanceMatrix.length / 16}`);
         if (!this.updated || this.updated.length < this.instanceMatrix.length / 16) this.updated = new Uint8Array(this.instanceMatrix.length / 16);
-        const end = Math.min(start + count, this.updated.length);
-        for (let i = Math.max(0, start); i < end; i++) {
+        this.rangeAdded ||= count > 0;
+        const end = start + count;
+        for (let i = start; i < end; i++) {
             if (!this.updated[i]) { this.updated[i] = 1; this.updatedCount++; }
         }
     }
@@ -131,11 +147,13 @@ export class InstancedMesh extends Mesh {
     clearUpdates(): void {
         if (this.updatedCount > 0) this.updated!.fill(0);
         this.updatedCount = 0;
-        this.allUpdated = false;
+        this.sparseBase = this.instanceVersion;
+        this.rangeAdded = this.allUpdated = false;
     }
     set instanceMatrixNeedsUpdate(v: boolean) {
         if (!v) return;
         this.instanceVersion++;
-        if (this.updatedCount === 0) this.allUpdated = true;
+        if (!this.rangeAdded) this.allUpdated = true;
+        this.rangeAdded = false;
     }
 }
