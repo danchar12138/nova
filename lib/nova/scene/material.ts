@@ -452,6 +452,8 @@ export interface SlangMaterialOptions {
     params?: ParamValues | (() => ParamValues);
     /** Unitless NAME or NAME=value macros for the project forward variants. No engine material macros are injected. */
     defines?: readonly string[];
+    /** Maximum forward vertex displacement in world metres. Default 0 uses geometry bounds, null bypasses camera culling. */
+    maxDisplacement?: number | null;
     depthWrite?: boolean;
     transparent?: boolean;
     side?: Side;
@@ -465,6 +467,17 @@ export interface SlangMaterialOptions {
  */
 export class SlangMaterial extends Material {
     readonly isSlangMaterial = true;
+    #maxDisplacement: number | null = 0;
+    /** Extra camera culling radius in world metres across all instances, read each frame. Use null when
+     * the vertex shader has no known bound. Does not deform CPU triangles, shadow casters or ray geometry.
+     * Read the visible depth-writing surface with {@link Renderer.inspectDepth}.
+     * @example material.maxDisplacement = amplitude * largestWorldScale; */
+    get maxDisplacement(): number | null { return this.#maxDisplacement; }
+    set maxDisplacement(value: number | null) {
+        if (value !== null && (!Number.isFinite(value) || value < 0))
+            throw new NovaError("NV-RENDER-0001", "SlangMaterial.maxDisplacement needs nonnegative finite world metres or null to bypass camera culling");
+        this.#maxDisplacement = value;
+    }
     /** Write depth in the opaque forward color pass. Transparent and motion passes never write depth. */
     depthWrite = true;
     file: string;
@@ -493,6 +506,7 @@ export class SlangMaterial extends Material {
     constructor(options: SlangMaterialOptions) {
         super();
         this.type = "SlangMaterial";
+        if (options.maxDisplacement !== undefined) this.maxDisplacement = options.maxDisplacement;
         if (options.raySurface !== undefined) this.#rayBinding = bindRaySurface(options.raySurface);
         this.file = options.file;
         this.params = options.params ?? {};

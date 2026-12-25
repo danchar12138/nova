@@ -79,6 +79,7 @@ export class Raycaster {
     }
     /** Returns nearest first. Each {@link Intersection} is a {@link SurfacePoint} for reading
      * UVs, weights and custom channels with {@link surfaceAttribute}. GPU-only meshes have no CPU triangles.
+     * Project vertex shaders do not move CPU triangles. See {@link Renderer.inspectDepth} for screen-space picks.
      * Large meshes cache local bounds per triangle group. Publish position or index edits with
      * {@link BufferAttribute.markUpdated} or needsUpdate. Replacing attributes refreshes bounds automatically.
      * For repeated GPU poses keep one mesh and replace just its position stream from

@@ -321,7 +321,7 @@ export class Renderer {
      */
     debugView = (renderConfig.extra.debugView as string | undefined) ?? "";
     private readonly lookData = LOOK_DATA_VIEWS.indexOf(String(renderConfig.extra.debugView)) + 1;
-    /** Cull instances outside the camera frustum on the GPU (turn off to measure the cost of drawing everything). */
+    /** Camera frustum test for GPU visibility instances and CPU forward draws. Does not control shadow views or virtual cluster traversal. */
     frustumCulling = true;
     readonly info: RendererInfo = { frame: 0, drawCalls: 0, triangles: 0, instances: 0, culled: 0, lights: 0, materials: 0 };
 
@@ -502,6 +502,9 @@ export class Renderer {
     private decalIndex = 0xffffffff;
     private readonly graph: RenderGraph;
     private visibilityPipeline!: GraphicsPipeline;
+    private pixelsReady = false;
+    private depthProbe?: ComputePipeline;
+    private depthResult?: GpuBuffer;
     private inspectPipeline?: ComputePipeline;
     private inspectResult?: GpuBuffer;
     /** The resolve pass per mode (a kernel pays the registers of its largest path, so each mode compiles only what it can run): "raster", "hybrid" (no multi bounce paths) or "pt", with the hair, eye and skin models, the virtual texture sampling, the local light shadow rays, the caustic map, virtual geometry, decals, screen space reflections and glass only when the scene has them. */
@@ -795,7 +798,7 @@ export class Renderer {
             flag("render.caustics", () => this.caustics.enabled, (v) => { this.caustics.enabled = v; }, "caustic photon map (mirrors, metal, glass and water focusing light onto diffuse surfaces)"),
             flag("render.radianceCache", () => this.radianceCache.enabled, (v) => { this.radianceCache.enabled = v; }, "path tracer radiance cache (paths end in a world-space cache instead of being cut off)"),
             flag("render.pt.accumulate", () => this.pt.accumulate, (v) => { this.pt.accumulate = v; }, "path tracer static accumulation"),
-            flag("render.frustumCulling", () => this.frustumCulling, (v) => { this.frustumCulling = v; }, "GPU frustum culling"),
+            flag("render.frustumCulling", () => this.frustumCulling, (v) => { this.frustumCulling = v; }, "camera frustum culling for visibility and forward draws"),
             flag("render.taa", () => this.antialiasing === "taa", (v) => { this.antialiasing = v ? "taa" : "none"; }, "standalone TAA, setting replaces spatial sampling. See Renderer.antialiasing to combine them"),
         ];
         for (const effect of this.post.effects) {
@@ -1169,21 +1172,42 @@ export class Renderer {
         return this.readSubmittedPose(mesh, () => mesh.deformedGeometry.readPose(this.resources, channels));
     }
 
+    private requireRenderPixel(query: string, x: number, y: number): void {
+        if (this.disposed || !this.pixelsReady || !this.lastGraphics || this.lastGraphics.reference || this.modeName !== this.lastGraphics.mode ||
+            this.renderWidth !== this.lastGraphics.renderWidth || this.renderHeight !== this.lastGraphics.renderHeight) {
+            throw new NovaError("NV-RENDER-0001", `${query} needs a current raster, hybrid or pt frame`);
+        }
+        if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || x < 0 || y < 0 || x >= this.renderWidth || y >= this.renderHeight) {
+            throw new RangeError("pixel outside render resolution");
+        }
+    }
+
+    /** Read final raster depth at a top-left integer render pixel, including depth-writing forward shaders.
+     * Returns reverse-Z (0 = clear) and world metres at the last spatial sample, using its jittered projection.
+     * Transparent layers, UI and post do not write this depth. The point can belong to a different surface
+     * than {@link Renderer.inspectPixel}. Call after render and keep ticking. One dispatch and 4 bytes read back.
+     * @example const { frame, point } = await renderer.inspectDepth(x, y); */
+    async inspectDepth(x: number, y: number): Promise<{ frame: number; depth: number; point: Vector3 | null }> {
+        this.requireRenderPixel("inspectDepth", x, y);
+        const frame = this.frameIndex, width = this.renderWidth, height = this.renderHeight;
+        const inverse = new Matrix4().fromArray(this.frameFloats, 48);
+        this.depthProbe ??= createComputePipeline({file:"nova/inspect_depth.slang",entry:"main",name:"nova inspect depth"});
+        this.depthResult ??= createBuffer({size:4,usage:BufferUsage.Storage | BufferUsage.CopySrc,name:"pixel depth"});
+        this.depthProbe.dispatch({depth:this.depth,pixel:[x,y],result:this.depthResult.uav},[1]);
+        const depth = new Float32Array(await this.depthResult.read())[0]!;
+        const point = depth === 0 ? null : new Vector3((2*x+1)/width-1, 1-(2*y+1)/height, depth).applyMatrix4(inverse);
+        return { frame, depth, point };
+    }
+
     /** Read one opaque visibility winner at integer render pixels (origin top left). One compute dispatch and 20 bytes of GPU readback.
-     * Excludes forward overlays, UI and post. Mesh and virtual hits include objectId, submitted slot (instance) and
+     * Excludes forward overlays, UI and post. Use {@link Renderer.inspectDepth} for final raster depth. Mesh and virtual hits include objectId, submitted slot (instance) and
      * instanceKey from {@link InstancedMesh.setInstanceKeys}. Virtual hits include cluster and cluster-local triangle.
      * Call after render and keep ticking.
      * @example renderer.inspectPixel(0, 0).then(console.log);
      */
     async inspectPixel(x: number, y: number): Promise<PixelInspection> {
         const frame = this.frameIndex;
-        if (this.disposed || !this.lastGraphics || this.lastGraphics.reference || this.modeName !== this.lastGraphics.mode ||
-            this.renderWidth !== this.lastGraphics.renderWidth || this.renderHeight !== this.lastGraphics.renderHeight) {
-            throw new NovaError("NV-RENDER-0001", "inspectPixel needs a current raster, hybrid or pt visibility buffer");
-        }
-        if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || x < 0 || y < 0 || x >= this.renderWidth || y >= this.renderHeight) {
-            throw new RangeError("pixel outside render resolution");
-        }
+        this.requireRenderPixel("inspectPixel", x, y);
         // Range layout and draw IDs stay immutable until the arrays are replaced. No per-query scene copy.
         const ranges = this.slots, virtualRanges = this.virtualGeometry.instanceRanges;
         this.inspectPipeline ??= createComputePipeline({file:"nova/inspect_pixel.slang",entry:"main",name:"nova inspect pixel"});
@@ -1211,6 +1235,7 @@ export class Renderer {
         const reference = this.modeName === "reference";
         const vendor = this.upscalerName === "dlss" || this.upscalerName === "fsr";
         const ao = reference ? null : this.rtaoActive ? "ray" : this.aoActive ? "screen" : null;
+        this.pixelsReady = !reference;
         this.lastGraphics = { ...this.info, packedInstances: this.packedInstances, geometryUploadBytes, positionHistoryVertices, trackVertexMotion: this.trackVertexMotion,
             aoRequested: this.ao.enabled, ao, aoRadiusMeters: ao ? Math.fround(this.ao.radius) : null,
             toneMapping: this.toneOp[0], requestedMode: renderConfig.mode, mode: this.modeName, packageModes: renderConfig.packageModes,
@@ -1471,6 +1496,7 @@ export class Renderer {
         if (host.__novaRenderer === this) delete host.__novaRenderer;
         this.setAnimationLoop(null);
         for (const b of [this.frameBuffer, this.instanceBuffer, this.materialBuffer, this.lightBuffer, this.envBuffer, this.exposureState, this.cullArgs, this.cullVisible, this.cullCounters, this.cullPlaneBuffer]) b?.dispose();
+        this.depthProbe?.dispose(); this.depthResult?.dispose();
         this.inspectPipeline?.dispose(); this.inspectResult?.dispose();
         this.refTracer?.dispose();
         this.releaseCoverage();
@@ -1563,6 +1589,8 @@ export class Renderer {
     }
 
     private createRenderTargets(): void {
+        // Resizing away and back restores dimensions, but the new attachments have never been drawn.
+        this.pixelsReady = false;
         const w = this.renderWidth, h = this.renderHeight;
         this.visibility = this.createVisibility();
         this.depth = this.createDepth();
@@ -2011,7 +2039,9 @@ export class Renderer {
         triangles = this.cachedTriangles;
         this.forwardList = [];
         for (const e of this.forwardCache) {
-            if (e.material.visible && frustum.intersectsSphere({ center: e.center, radius: e.radius } as never)) {
+            if (!e.material.visible) continue;
+            const extra = e.material instanceof SlangMaterial ? e.material.maxDisplacement : 0;
+            if (!this.frustumCulling || extra === null || frustum.intersectsSphere({ center: e.center, radius: e.radius + extra } as never)) {
                 this.forwardList.push({ index: e.index, indexCount: e.indexCount, material: e.material, distance: e.center.distanceToSquared(camPosition) });
             }
         }

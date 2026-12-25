@@ -12,6 +12,10 @@ ConstantBuffer<Params> p : register(b0);
 VsOut vsMain(uint id : SV_VertexID)
 {
     VsOut v = forwardVertex(p.engine, id);
+#ifdef SHIFT_X
+    v.world.x += SHIFT_X;
+    v.position = mul(p.engine.frame[0].viewProj, float4(v.world, 1.0));
+#endif
     v.color.x = float(LEVEL);
     return v;
 }
