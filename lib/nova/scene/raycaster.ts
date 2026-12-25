@@ -7,7 +7,7 @@ import { PerspectiveCamera } from "./camera";
 import { BackSide, DoubleSide } from "./material";
 import { InstancedMesh, Mesh } from "./mesh";
 import type { Object3D } from "./object3d";
-import { faceTree, groupSize, releaseBounds } from "./ray-bounds";
+import { faceTree, releaseBounds } from "./ray-bounds";
 
 /** One world-space hit of {@link Raycaster.intersectObject}. Use {@link surfaceAttribute} for additional channels. */
 export interface Intersection extends SurfacePoint {
@@ -27,9 +27,12 @@ export interface Intersection extends SurfacePoint {
 
 /** Casts a ray (射线) from `origin` and `direction`, or from a camera through a point and returns the meshes it hits, nearest first, between `near` and `far`. */
 export class Raycaster {
-    /** Spatially group 512+ CPU triangles on first use. Shared per geometry across rays and instances.
-     * Index edits rebuild, positions refit without regrouping. Disable for a one-off scan or frequent topology edits.
-     * Source order and equal-distance ties are preserved. See {@link Raycaster.prepareBounds}. */
+    /** Group 512+ CPU triangles on first use. Compact adjacent groups for spatially coherent flat XYZ,
+     * Morton order otherwise. Shared per geometry across rays and instances.
+     * Positions refit without regrouping. Sparse index edits allocate 4 bytes per face on first use and refit
+     * reconnected groups on subsequent position edits. Rebuilds when more than 1/16 of groups (rounded up)
+     * have changed, on full index replacement or expired edit history. Disable for one-off scans or constant rebuilds.
+     * Source order and equal-distance ties are preserved. See {@link Raycaster.prepareScene}. */
     useTriangleBounds = true;
     /** Local tree boxes visited by the last intersectObject(s), including misses. */
     boundsTests = 0;
@@ -37,17 +40,39 @@ export class Raycaster {
     refitTriangles = 0;
     /** Spatial indices built during the last intersectObject(s). */
     indexBuilds = 0;
-    /** Precompute the local picking tree outside an interactive frame. Returns retained typed array bytes
-     * (excludes JS objects, temporary arrays and the geometry). Zero for fewer than 512 CPU triangles.
+    /** Prepare the mesh sphere and local picking tree outside an interactive frame. Returns retained tree bytes
+     * (typed arrays only, excluding the geometry, its sphere cache and temporary storage). Zero below 512 CPU triangles.
      * With rebuild=true regroup the current pose. Compare triangleTests before and after, especially for folds.
-     * Building takes synchronous O(faces + vertices) work. This does not precompute the mesh bounding sphere.
+     * Synchronous O(faces + vertices) build. Use {@link Raycaster.prepareScene} for incremental preparation.
      * @example const bytes = Raycaster.prepareBounds(mesh.geometry); */
     static prepareBounds(geometry: BufferGeometry, rebuild = false): number {
         if (rebuild) releaseBounds(geometry);
         const p = geometry.getAttribute("position");
-        if (!p) return 0;
+        if (!p) { releaseBounds(geometry); return 0; }
+        if (!geometry.boundingSphere) geometry.computeBoundingSphere();
         const tree = faceTree(geometry, p, Math.floor(geometry.indexCount / 3), { indexBuilds: 0, refitTriangles: 0 });
         return tree?.bytes ?? 0;
+    }
+    /** Incrementally prepare CPU picking for a subtree, including hidden meshes. Each next() prepares at most
+     * one distinct geometry using {@link Raycaster.prepareBounds}. A single large mesh can exceed a frame budget.
+     * Children are queued as each node is visited. Stop at any time. Unvisited or edited meshes still update on demand.
+     * Calling return() leaves prepared trees cached. Use {@link Raycaster.releaseBounds} to discard them.
+     * @example
+     * const work = Raycaster.prepareScene(scene);
+     * // Advance during project-selected loading frames until work.next().done is true.
+     * const step = work.next();
+     * if (!step.done) console.log(step.value.geometry.id, step.value.bytes);
+     */
+    static *prepareScene(root: Object3D): Generator<{ geometry: BufferGeometry; bytes: number }, void> {
+        const seen = new WeakSet<BufferGeometry>(), pending = [root];
+        while (pending.length) {
+            const object = pending.pop()!;
+            for (let i = object.children.length - 1; i >= 0; i--) pending.push(object.children[i]);
+            if (!(object instanceof Mesh) || seen.has(object.geometry)) continue;
+            const geometry = object.geometry;
+            seen.add(geometry);
+            yield { geometry, bytes: Raycaster.prepareBounds(geometry) };
+        }
     }
     /** Drop the shared picking tree. A later query with useTriangleBounds enabled builds on demand. */
     static releaseBounds(geometry: BufferGeometry): void { releaseBounds(geometry); }
@@ -136,10 +161,10 @@ export class Raycaster {
         if (tree) this.boundsTests += tree.query(localRay, groups);
         else groups.push(0);
         for (const start of groups) {
-            const end = tree ? Math.min(start + groupSize, triCount) : triCount;
+            const end = tree ? Math.min(start + tree.groupSize, triCount) : triCount;
             this.triangleTests += end - start;
             for (let slot = start; slot < end; slot++) {
-                const f = tree ? tree.order[slot] : slot;
+                const f = tree?.order ? tree.order[slot] : slot;
                 const i0 = index ? index.array[f * 3] : f * 3, i1 = index ? index.array[f * 3 + 1] : f * 3 + 1, i2 = index ? index.array[f * 3 + 2] : f * 3 + 2;
                 // Moller-Trumbore in local space. Keep edge and barycentric arithmetic scalar until a hit.
                 const a = i0 * stride, b = i1 * stride, c = i2 * stride;
@@ -179,7 +204,7 @@ export class Raycaster {
             }
         }
         // Restore only this instance's source order before the stable distance sort across all roots.
-        if (tree && out.length > firstHit + 1) {
+        if (tree?.order && out.length > firstHit + 1) {
             const hits = out.splice(firstHit).sort((a, b) => a.faceIndex - b.faceIndex);
             for (const hit of hits) out.push(hit);
         }

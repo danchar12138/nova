@@ -3002,6 +3002,44 @@ void fn_vgClose(const v8::FunctionCallbackInfo<v8::Value>& args) {
     }
 }
 
+void fn_geometryBlockBounds(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "geometryBlockBounds(positions, blockSize, out) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::span<const uint8_t> a0{};
+    if (!fromJs(c, args[0], a0, "geometryBlockBounds(positions)")) return;
+    uint32_t a1{};
+    if (!fromJs(c, args[1], a1, "geometryBlockBounds(blockSize)")) return;
+    std::span<uint8_t> a2{};
+    if (!fromJs(c, args[2], a2, "geometryBlockBounds(out)")) return;
+    auto r = api::geometryBlockBounds(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
+void fn_geometryTriangleOrder(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 3) {
+        typeError(c, "geometryTriangleOrder(positions, indices, out) needs 3 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::span<const uint8_t> a0{};
+    if (!fromJs(c, args[0], a0, "geometryTriangleOrder(positions)")) return;
+    std::span<const uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "geometryTriangleOrder(indices)")) return;
+    std::span<uint8_t> a2{};
+    if (!fromJs(c, args[2], a2, "geometryTriangleOrder(out)")) return;
+    auto r = api::geometryTriangleOrder(a0, a1, a2);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
 void fn_geometryBoolean(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 7) {
@@ -5453,6 +5491,8 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "vgPoll"), v8::Function::New(context, fn_vgPoll).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgPending"), v8::Function::New(context, fn_vgPending).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vgClose"), v8::Function::New(context, fn_vgClose).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "geometryBlockBounds"), v8::Function::New(context, fn_geometryBlockBounds).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "geometryTriangleOrder"), v8::Function::New(context, fn_geometryTriangleOrder).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "geometryBoolean"), v8::Function::New(context, fn_geometryBoolean).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vtBake"), v8::Function::New(context, fn_vtBake).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vtOpen"), v8::Function::New(context, fn_vtOpen).ToLocalChecked()).Check();

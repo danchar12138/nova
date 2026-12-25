@@ -1025,6 +1025,18 @@ export interface Native {
    */
   vgClose(id: number): void;
   /**
+   * Reduce consecutive float32 XYZ triples to float64 [minX,minY,minZ,maxX,maxY,maxZ] per block.
+   * The final block may be short. Output must contain exactly six doubles per block and not alias input.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  geometryBlockBounds(positions: ArrayBufferView | ArrayBuffer, blockSize: number, out: ArrayBufferView | ArrayBuffer): void;
+  /**
+   * Stable Morton permutation of float32 XYZ triangle centroids. Use packed float32 XYZ and uint32
+   * indices (empty for triangle soup). Writes one uint32 source ID per triangle without changing the inputs.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  geometryTriangleOrder(positions: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, out: ArrayBufferView | ArrayBuffer): void;
+  /**
    * Combines two closed triangle meshes using a manifold Boolean. `positions` contains XYZ triples in metres,
    * `indices` contains triangles, and `faceIds` has one source face ID per triangle. `operation` is `union`,
    * `subtract` or `intersect`. Use three empty arrays for an empty solid on either side. Positions stay

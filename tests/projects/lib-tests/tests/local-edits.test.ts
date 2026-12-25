@@ -1,3 +1,4 @@
+import { native } from "nova-native";
 import { BufferAttribute, BufferGeometry, GpuGeometryCache, Mesh, MeshSurfaceSampler, Raycaster, Vector3 } from "nova";
 import { expect, it } from "nova/test";
 
@@ -151,4 +152,55 @@ it("local edits > custom draws share a previous pose until commit and reset on t
         cache.release(g); cache.commitMotion();
         expect(next.disposed).toBe(true);
     } finally { cache.dispose(); }
+});
+
+it("local edits > packed bounds agree with independent XYZ scans including offset views and incomplete blocks", () => {
+    const count = 8195, raw = new Float32Array(count*3+5).fill(1e30);
+    const values = raw.subarray(2,2+3*count);
+    for (let i=0;i<values.length;i++) values[i] = Math.cos(i*3.03)*(i%19);
+    for (const size of [1,3,4,5,48,512,count+1]) {
+        const length = 6*Math.ceil(count/size), result = new Float64Array(length+2).fill(77);
+        native.geometryBlockBounds(values,size,result.subarray(1,1+length));
+        const reference = [77];
+        for (let base=0;base<count;base+=size) {
+            const points = values.subarray(base*3,(base+size)*3);
+            const axes = [0,1,2].map(k=>points.filter((_,i)=>i%3===k));
+            reference.push(...axes.map(v=>Math.min(...v)),...axes.map(v=>Math.max(...v)));
+        }
+        reference.push(77);
+        expect(Array.from(result)).toEqual(reference);
+    }
+    const g = new BufferGeometry().setAttribute("position",new BufferAttribute(values,3));
+    const p = g.attributes.position;
+    const check = () => {
+        const sphere = g.computeBoundingSphere(), box = g.computeBoundingBox();
+        const axes = [0,1,2].map(k=>values.filter((_,i)=>i%3===k));
+        expect(box.min.toArray()).toEqual(axes.map(v=>Math.min(...v)));
+        expect(box.max.toArray()).toEqual(axes.map(v=>Math.max(...v)));
+        let farthest=0;
+        for (let i=0;i<count;i++) {
+            const x = p.getX(i)-sphere.center.x, y = p.getY(i)-sphere.center.y, z = p.getZ(i)-sphere.center.z;
+            farthest = Math.max(farthest,x*x+y*y+z*z);
+        }
+        expect(sphere.radius).toBe(Math.sqrt(farthest));
+    };
+    check(); p.setXYZ(513,400,-7,22).markUpdated(513); check();
+    p.setXYZ(count-1,0,NaN,0).markUpdated(count-1);
+    expect(()=>g.computeBoundingSphere()).toThrow("non-finite");
+    p.setXYZ(count-1,4,-100,3).markUpdated(count-1); check();
+});
+
+it("local edits > native grouping rejects malformed buffers and preserves the input on overlap", () => {
+    const p = Float32Array.of(10,0,0, 11,0,0, 10,1,0, -2,0,0, -1,0,0, -2,1,0), indices = Uint32Array.of(0,1,2,3,4,5,0,1,2);
+    const source = Array.from(p), order = new Uint32Array(3);
+    native.geometryTriangleOrder(p,indices,order); expect(Array.from(order)).toEqual([1,0,2]);
+    expect(()=>native.geometryTriangleOrder(p,Uint32Array.of(0,1,6),order.subarray(0,1))).toThrow("index");
+    expect(()=>native.geometryTriangleOrder(p,indices,p.subarray(0,3))).toThrow("overlap");
+    expect(()=>native.geometryBlockBounds(p,6,p.subarray(1,13))).toThrow("overlap");
+    expect(()=>native.geometryBlockBounds(p,0,new Float64Array(6))).toThrow("positive");
+    expect(()=>native.geometryBlockBounds(p,5,new Float64Array(6))).toThrow("six");
+    expect(Array.from(p)).toEqual(source);
+    p[7] = Infinity;
+    expect(()=>native.geometryBlockBounds(p,6,new Float64Array(6))).toThrow("non-finite");
+    expect(()=>native.geometryTriangleOrder(p,indices,order)).toThrow("non-finite");
 });

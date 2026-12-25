@@ -1,3 +1,4 @@
+import { native } from "nova-native";
 import { halfTable } from "../math/half";
 import { SkinBuilder } from "./skin-weights";
 // BufferGeometry and BufferAttribute (Three.js names). Attributes: "position" (3), "normal" (3), "uv" (2), "uv1" (2),
@@ -150,23 +151,24 @@ export function unpackVertexAttributes(v: Float32Array, colored: boolean): Recor
     return attributes;
 }
 
-// Only allocate block bounds for large, locally edited position streams. A removed extreme
-// must shrink the box again. Recompute changed blocks, then union their current extrema.
+// Large packed position streams share the same block reduction as triangle picking. A removed
+// extreme must shrink the box again. Do a fresh scan on explicit recomputation without published edits.
 const blockSize = 512;
-const localBounds = new WeakMap<BufferGeometry, { version: number; layout: number; boxes: Box3[] }>();
+const localBounds = new WeakMap<BufferGeometry, { version: number; layout: number; boxes: Float64Array }>();
 
-function updateBlocks(g: BufferGeometry, p: BufferAttribute): Box3[] {
+function updateBlocks(g: BufferGeometry, p: BufferAttribute): Float64Array {
     const layout = geometryLayoutVersion(g), count = Math.ceil(p.count / blockSize);
     const old = localBounds.get(g), ranges: { start: number; end: number }[] = [];
-    const partial = old && old.layout === layout && old.boxes.length === count && old.version !== p.version &&
+    const boxes = old?.boxes.length === count * 6 ? old.boxes : new Float64Array(count * 6);
+    const partial = old && old.layout === layout && old.boxes === boxes && old.version !== p.version &&
         collectEdits(p, old.version, ranges);
-    const boxes = partial ? old!.boxes : [];
-    if (!partial) ranges.push({ start: 0, end: p.count });
-    for (const { start, end } of ranges) {
-        for (let block = Math.floor(start / blockSize); block * blockSize < end; block++) {
-            const first = block * blockSize * 3;
-            (boxes[block] ??= new Box3()).setFromArray(p.array.subarray(first, first + blockSize * 3));
-        }
+    // Do not publish a partially updated cache if malformed input interrupts a reduction.
+    localBounds.delete(g);
+    if (!partial) native.geometryBlockBounds(p.array, blockSize, boxes);
+    else for (const { start, end } of ranges) {
+        const first = Math.floor(start / blockSize), last = Math.ceil(end / blockSize);
+        native.geometryBlockBounds(p.array.subarray(first * blockSize * 3, last * blockSize * 3), blockSize,
+            boxes.subarray(first * 6, last * 6));
     }
     localBounds.set(g, { layout, boxes, version: p.version });
     return boxes;
@@ -315,33 +317,44 @@ export class BufferGeometry {
     get indexCount(): number { return this.index ? this.index.count : this.vertexCount; }
 
     computeBoundingBox(): Box3 {
-        const box = (this.boundingBox ??= new Box3());
         const p = this.attributes.position;
-        if (p) box.setFromArray(p.array as Float32Array);
-        return box;
+        const box = this.boundingBox ?? new Box3();
+        if (p && p.itemSize === 3 && p.count >= 4096 && p.array instanceof Float32Array) {
+            const out = new Float64Array(6);
+            native.geometryBlockBounds(p.array, p.count, out);
+            box.min.fromArray(out); box.max.fromArray(out, 3);
+        } else if (p) box.setFromArray(p.array);
+        return this.boundingBox = box;
     }
+    /** Bounding-box centre and exact farthest vertex radius in local units. Large float32 XYZ streams
+     * cache 48 bytes per 512 vertices. Publish a range with {@link BufferAttribute.markUpdated} to refit it. */
     computeBoundingSphere(): Sphere {
         const p = this.attributes.position;
-        const blocks = p && p.itemSize === 3 && p.count >= 4096 && changes.has(p) ? updateBlocks(this, p) : null;
+        const blocks = p && p.itemSize === 3 && p.count >= 4096 && p.array instanceof Float32Array ? updateBlocks(this, p) : null;
         const box = blocks ? (this.boundingBox ??= new Box3()).makeEmpty() : this.computeBoundingBox();
-        if (blocks) for (const bounds of blocks) box.union(bounds);
-        else localBounds.delete(this);
+        if (blocks) {
+            const corner = new Vector3();
+            for (let j = 0; j < blocks.length; j += 6) {
+                box.min.min(corner.fromArray(blocks, j));
+                box.max.max(corner.fromArray(blocks, j+3));
+            }
+        } else localBounds.delete(this);
         const center = box.getCenter();
         let r2 = 0;
         if (p) {
-            // Only skip a block when even its farthest box corner cannot increase the exact radius.
-            const v = new Vector3();
-            for (let block = 0; block < (blocks?.length ?? 1); block++) {
-                const bounds = blocks?.[block];
-                if (bounds) {
-                    const { min, max } = bounds;
-                    const dx = Math.max(center.x - min.x, max.x - center.x);
-                    const dy = Math.max(center.y - min.y, max.y - center.y);
-                    const dz = Math.max(center.z - min.z, max.z - center.z);
+            // A block can be skipped only if its farthest box corner cannot increase the radius.
+            for (let j = 0; j < (blocks?.length ?? 6); j += 6) {
+                if (blocks) {
+                    const dx = Math.max(center.x - blocks[j], blocks[j+3] - center.x);
+                    const dy = Math.max(center.y - blocks[j+1], blocks[j+4] - center.y);
+                    const dz = Math.max(center.z - blocks[j+2], blocks[j+5] - center.z);
                     if (dx * dx + dy * dy + dz * dz <= r2) continue;
                 }
-                const start = block * blockSize, end = blocks ? Math.min(start + blockSize, p.count) : p.count;
-                for (let i = start; i < end; i++) r2 = Math.max(r2, v.set(p.getX(i), p.getY(i), p.getZ(i)).distanceToSquared(center));
+                const start = (j / 6) * blockSize, end = blocks ? Math.min(start + blockSize, p.count) : p.count;
+                for (let i = start; i < end; i++) {
+                    const x = p.getX(i) - center.x, y = p.getY(i) - center.y, z = p.getZ(i) - center.z;
+                    r2 = Math.max(r2, x*x + y*y + z*z);
+                }
             }
         }
         return (this.boundingSphere ??= new Sphere()).set(center, Math.sqrt(r2));

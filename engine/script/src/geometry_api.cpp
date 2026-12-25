@@ -3,8 +3,15 @@
 #include <manifold/manifold.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
 #include <limits>
 #include <string>
+
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 #include "nova/core/error_codes.h"
 
@@ -37,7 +44,156 @@ Result<manifold::Manifold> inputMesh(const std::vector<double>& positions, const
     return result;
 }
 
+bool overlaps(std::span<const uint8_t> a, std::span<const uint8_t> b) {
+    const auto x = reinterpret_cast<uintptr_t>(a.data());
+    const auto y = reinterpret_cast<uintptr_t>(b.data());
+    return !a.empty() && !b.empty() && x < y + b.size() && y < x + a.size();
+}
+
+uint32_t spread(double v) {
+    uint32_t n = static_cast<uint32_t>(std::clamp(v, 0.0, 1023.0));
+    n = (n | (n << 16)) & 0x030000ff;
+    n = (n | (n << 8)) & 0x0300f00f;
+    n = (n | (n << 4)) & 0x030c30c3;
+    return (n | (n << 2)) & 0x09249249;
+}
+
 }  // namespace
+
+Result<void> geometryBlockBounds(std::span<const uint8_t> positions, uint32_t blockSize, std::span<uint8_t> out) {
+    constexpr size_t stride = 3 * sizeof(float);
+    constexpr size_t record = 6 * sizeof(double);
+    if (blockSize == 0 || positions.size() % stride != 0)
+        return makeError(err::GEOMETRY_1, "geometryBlockBounds requires float32 XYZ triples and a positive block size");
+    const size_t count = positions.size() / stride;
+    if (out.size() != ((count + blockSize - 1) / blockSize) * record)
+        return makeError(err::GEOMETRY_1, "geometryBlockBounds needs exactly six float64 values per block");
+    if (overlaps(positions, out))
+        return makeError(err::GEOMETRY_1, "geometryBlockBounds input and output overlap");
+    for (size_t begin = 0; begin < count; begin += blockSize) {
+        const size_t end = std::min(begin + blockSize, count);
+        constexpr float inf = std::numeric_limits<float>::infinity();
+        float lo[3]{inf, inf, inf}, hi[3]{-inf, -inf, -inf};
+        size_t i = begin;
+#if defined(_M_X64) || defined(__SSE2__)
+        // Four consecutive XYZ triples fill three registers exactly. Fold lanes only once per block.
+        if (end - begin >= 4) {
+            __m128 low[3], high[3];
+            for (size_t k = 0; k < 3; ++k) {
+                low[k] = _mm_set1_ps(inf);
+                high[k] = _mm_set1_ps(-inf);
+            }
+            __m128 invalid = _mm_setzero_ps();
+            for (; i + 4 <= end; i += 4) {
+                for (size_t k = 0; k < 3; ++k) {
+                    __m128 v;
+                    std::memcpy(&v, positions.data() + i * stride + k * sizeof(v), sizeof(v));
+                    invalid = _mm_or_ps(invalid, _mm_cmpnlt_ps(_mm_andnot_ps(_mm_set1_ps(-0.0f), v), _mm_set1_ps(inf)));
+                    low[k] = _mm_min_ps(low[k], v);
+                    high[k] = _mm_max_ps(high[k], v);
+                }
+            }
+            if (_mm_movemask_ps(invalid))
+                return makeError(err::GEOMETRY_1,
+                                 "non-finite XYZ in block starting at vertex " + std::to_string(begin));
+            float a[12], b[12];
+            std::memcpy(a, low, sizeof(a));
+            std::memcpy(b, high, sizeof(b));
+            for (size_t k = 0; k < 12; ++k) {
+                lo[k % 3] = std::min(lo[k % 3], a[k]);
+                hi[k % 3] = std::max(hi[k % 3], b[k]);
+            }
+        }
+#endif
+        for (; i < end; ++i) {
+            float v[3];
+            std::memcpy(v, positions.data() + i * stride, stride);
+            for (size_t axis = 0; axis < 3; ++axis) {
+                if (!std::isfinite(v[axis]))
+                    return makeError(err::GEOMETRY_1, "non-finite XYZ at vertex " + std::to_string(i));
+                lo[axis] = std::min(lo[axis], v[axis]);
+                hi[axis] = std::max(hi[axis], v[axis]);
+            }
+        }
+        const double box[]{lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]};
+        std::memcpy(out.data(), box, record);
+        out = out.subspan(record);
+    }
+    return {};
+}
+
+Result<void> geometryTriangleOrder(std::span<const uint8_t> positions, std::span<const uint8_t> indices,
+                                   std::span<uint8_t> out) {
+    constexpr size_t stride = 3 * sizeof(float);
+    const size_t vertices = positions.size() / stride;
+    const size_t corners = indices.empty() ? vertices : indices.size() / sizeof(uint32_t);
+    if ((!vertices && corners) || vertices > UINT32_MAX || positions.size() % stride ||
+        indices.size() % sizeof(uint32_t) || corners % 3 || corners / 3 > UINT32_MAX ||
+        out.size() != corners / 3 * sizeof(uint32_t))
+        return makeError(
+            err::GEOMETRY_1,
+            "geometryTriangleOrder needs XYZ triples, complete triangles and one uint32 output per triangle");
+    if (!corners)
+        return {};
+    if (overlaps(out, positions) || overlaps(out, indices))
+        return makeError(err::GEOMETRY_1, "geometryTriangleOrder input and output overlap");
+    const auto count = static_cast<uint32_t>(corners / 3);
+    using Point = std::array<float, 3>;
+    const auto vertex = [&](size_t i) {
+        Point v;
+        std::memcpy(v.data(), positions.data() + i * stride, stride);
+        return v;
+    };
+    Point lo = vertex(0), hi = lo;
+    for (size_t i = 0; i < vertices; ++i) {
+        const auto p = vertex(i);
+        for (size_t k = 0; k < 3; ++k) {
+            if (!std::isfinite(p[k]))
+                return makeError(err::GEOMETRY_1, "non-finite XYZ at vertex " + std::to_string(i));
+            lo[k] = std::min(lo[k], p[k]);
+            hi[k] = std::max(hi[k], p[k]);
+        }
+    }
+    double scale[3];
+    for (size_t k = 0; k < 3; ++k) scale[k] = hi[k] > lo[k] ? 1024.0 / (3 * (static_cast<double>(hi[k]) - lo[k])) : 0;
+    struct Entry {
+        uint32_t key, face;
+    };
+    std::vector<Entry> entries(count), tmp(count);
+    std::array<std::array<uint32_t, 1024>, 3> offsets{};
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto start = static_cast<size_t>(i) * 3;
+        double sum[3]{};
+        for (size_t j = start; j < start + 3; ++j) {
+            auto index = static_cast<uint32_t>(j);
+            if (!indices.empty())
+                std::memcpy(&index, indices.data() + j * sizeof(index), sizeof(index));
+            if (index >= vertices)
+                return makeError(err::GEOMETRY_1,
+                                 "triangle index outside vertex stream at corner " + std::to_string(j));
+            const auto v = vertex(index);
+            for (size_t k = 0; k < 3; ++k) sum[k] += v[k];
+        }
+        uint32_t key = 0;
+        for (size_t k = 0; k < 3; ++k) key |= spread((sum[k] - 3.0 * lo[k]) * scale[k]) << k;
+        entries[i] = {key, i};
+        for (size_t pass = 0; pass < 3; ++pass) ++offsets[pass][(key >> (pass * 10)) & 1023];
+    }
+    for (size_t pass = 0; pass < 3; ++pass) {
+        auto& histogram = offsets[pass];
+        uint32_t start = 0;
+        for (auto& offset : histogram) {
+            const uint32_t n = offset;
+            offset = start;
+            start += n;
+        }
+        for (auto e : entries) tmp[histogram[(e.key >> (pass * 10)) & 1023]++] = e;
+        entries.swap(tmp);
+    }
+    for (size_t i = 0; i < count; ++i)
+        std::memcpy(out.data() + i * sizeof(uint32_t), &entries[i].face, sizeof(uint32_t));
+    return {};
+}
 
 Result<GeometryBooleanData> geometryBoolean(const std::vector<double>& firstPositions,
                                             const std::vector<uint32_t>& firstIndices,
