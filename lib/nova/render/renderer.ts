@@ -253,7 +253,8 @@ export class Renderer {
     }
     /**
      * Debug view: "" (final image), "normal", "albedo", "material" (roughness, metalness, occlusion), "position",
-     * "uv", "instance", "triangle", "geometric-normal", "gi" (probe light), "gi-coverage", "ao", "emission", "depth", "motion", "decals", "clay" (18% linear opaque albedo),
+     * "uv", "instance", "triangle", "geometric-normal", "gi" (probe light), "gi-coverage", "ao" (raw screen or ray visibility before intensity, white if absent),
+     * "emission", "depth", "motion", "decals", "clay" (18% linear opaque albedo),
      * "roughness", "metalness", "occlusion" (material occlusion), "opacity" (base color alpha). The first renderer also exposes it as the
      * parameter `render.debug` (`nova ctl set render.debug=normal`; `off` clears it).
      */
@@ -844,6 +845,8 @@ export class Renderer {
     private lastDrawables: Mesh[] = [];
 
     /** Last submitted graph, not GPU completion. Sizes in pixels; frame budget in ms. Null before first render.
+     * aoRequested is the switch. ao identifies the submitted separate visibility path ("screen", "ray" or null).
+     * aoRadiusMeters is its float32 input. A submitted pass need not affect every pixel or the final image.
      * @example console.log(renderer.graphicsSnapshot());
      */
     graphicsSnapshot(): Record<string, unknown> | null { return this.lastGraphics && { ...this.lastGraphics }; }
@@ -940,7 +943,9 @@ export class Renderer {
     private publishGraphics(): void {
         const reference = this.modeName === "reference";
         const vendor = this.upscalerName === "dlss" || this.upscalerName === "fsr";
-        this.lastGraphics = { ...this.info, toneMapping: this.toneOp[0], requestedMode: renderConfig.mode, mode: this.modeName, packageModes: renderConfig.packageModes,
+        const ao = reference ? null : this.rtaoActive ? "ray" : this.aoActive ? "screen" : null;
+        this.lastGraphics = { ...this.info, aoRequested: this.ao.enabled, ao, aoRadiusMeters: ao ? Math.fround(this.ao.radius) : null,
+            toneMapping: this.toneOp[0], requestedMode: renderConfig.mode, mode: this.modeName, packageModes: renderConfig.packageModes,
             upscaler: reference || this.lookData ? "off" : vendor ? this.upscalerName : this.temporal ? "taa" : this.upscaling ? "spatial" : "off",
             denoiser: this.hybridLike ? (this.rayReconstruction ? "rr" : "nrd") : null,
             debugView: this.debugView, exposureScale: this.exposureScale,
@@ -1750,7 +1755,7 @@ export class Renderer {
         new Uint32Array(this.envData.buffer)[16] = this.decalIndex;
         new Uint32Array(this.envData.buffer)[18] = this.ssr.tableIndex;
         new Uint32Array(this.envData.buffer)[19] = this.virtualGeometry.tableIndex;
-        new Uint32Array(this.envData.buffer)[21] = this.ao.radius;
+        this.envData[21] = this.ao.radius;  // EnvData.aoRadius is float, unlike the adjacent descriptor indices.
         new Uint32Array(this.envData.buffer)[22] = Math.max(1, Math.floor(this.pt.bounces));
         new Uint32Array(this.envData.buffer)[26] = this.hybridLike ? this.radianceCache.tableIndex : 0xffffffff;
         new Uint32Array(this.envData.buffer)[30] = this.causticWanted ? this.caustics.tableIndex : 0xffffffff;
@@ -1946,7 +1951,7 @@ export class Renderer {
         this.accelPreparedFrame = this.prepareCount;
     }
 
-    /** Ambient occlusion with bent normals (GTAO) of the opaque surfaces; applied in the lighting pass. */
+    /** Ambient visibility of opaque surfaces. Use {@link AmbientOcclusion.fromLinearDepth} for custom passes. */
     get ao(): AmbientOcclusion {
         return this.aoState ??= new AmbientOcclusion();
     }
@@ -1989,10 +1994,11 @@ export class Renderer {
         if (this.ssrActive && this.modeName !== "reference") this.ssr.build(this.depth, [this.renderWidth, this.renderHeight]);
         if (this.modeName === "reference" || !this.hasGeometry || !this.perspective) return;
         const contact = this.receiverMaps.active && this.receiverMaps.contactShadows;
-        if (!this.ao.enabled && !contact) return;
+        const screenAo = this.ao.enabled && !this.rtaoActive;
+        if (!screenAo && !contact) return;
         // Hybrid mode traces its occlusion (the resolve pass); the screen space version then only serves the contact shadows.
-        this.ao.run(this.depth, this.frameBuffer!, [this.renderWidth, this.renderHeight], this.projFocal, this.frameIndex, this.ao.enabled && !this.rtaoActive);
-        this.aoActive = this.ao.enabled && !this.rtaoActive;
+        this.ao.run(this.depth, this.frameBuffer!, [this.renderWidth, this.renderHeight], this.projFocal, this.frameIndex, screenAo);
+        this.aoActive = screenAo;
     }
 
     /** Probe update of the global illumination (before the lighting pass). */

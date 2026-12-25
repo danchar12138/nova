@@ -151,6 +151,38 @@ bool rtAoOn()
 #endif
 }
 
+// Shared by the lighting and its diagnostic view. Values above 1 mean there is no separate AO term.
+float ambientVisibility(uint2 pixel, uint frameIndex, float3 position, float3 normal, float3 geometricNormal)
+{
+    float aoValue = 2.0;   // above 1: no occlusion term yet
+    if ((p.flags & 1u) != 0)
+    {
+        Texture2D<float4> aoTex = p.ao;
+        aoValue = aoTex.Load(int3(pixel, 0)).x;
+    }
+#ifdef NOVA_RT
+    if (rtAoOn())
+    {
+        // Ray traced ambient occlusion: one cosine weighted ray per pixel (the denoiser resolves the noise).
+        RtScene aoScene;
+        aoScene.instances = p.instances; aoScene.materials = p.materials; aoScene.lights = p.lights; aoScene.env = p.env; aoScene.tlas = p.tlas; aoScene.linearClamp = p.linearClamp;
+        Rng aoRng = makeRng(pixel, frameIndex * 11u + 5u);
+        float3 at, ab;
+        orthonormalBasis(normal, at, ab);
+        float3 ch = cosineHemisphere(float2(nextFloat(aoRng), nextFloat(aoRng)));
+        float3 adir = at * ch.x + ab * ch.y + normal * ch.z;
+        bool blocked = dot(adir, geometricNormal) > 0.0 && occludedMask(aoScene, offsetOrigin(position, geometricNormal), adir, p.env[0].aoRadius, 2u, aoRng);
+        aoValue = blocked ? 0.0 : 1.0;
+    }
+#endif
+#ifdef NOVA_RT
+    // With the radiance cache the indirect light of the ray traced GI already carries its own occlusion; screen space AO on top would count it twice.
+    if (rtGiOn() && !pathTracingOn() && makeRcView().capacity != 0u)
+        aoValue = 2.0;
+#endif
+    return aoValue;
+}
+
 /// The targets of the screen space subsurface scattering (nova/sss), reached through EnvData (this block is at the size limit of a parameter block).
 RWTexture2D<float4> sssTarget0() { return DescriptorHandle<RWTexture2D<float4>>(uint2(p.env[0].sss0, 0)); }
 RWTexture2D<float4> sssTarget1() { return DescriptorHandle<RWTexture2D<float4>>(uint2(p.env[0].sss1, 0)); }
@@ -373,15 +405,18 @@ void main(uint3 id : SV_DispatchThreadID)
         else if (view == 17) c = metalness.xxx;
         else if (view == 18) c = occlusion.xxx;
         else if (view == 19) c = base.a.xxx;
-        else if (view >= 9 && view <= 11)
+        else if (view == 11)
         {
-            // 9: diffuse indirect light from the probes (white surface), 10: probe coverage, 11: ambient occlusion.
+            float visibility = ambientVisibility(id.xy, f.frameIndex, position, n, geometricNormal);
+            c = saturate(visibility).xxx / max(exposure, 1e-9);
+        }
+        else if (view == 9 || view == 10)
+        {
+            // 9: diffuse indirect light from the probes (white surface), 10: probe coverage.
             StructuredBuffer<DdgiData> ddgiBuffer = DescriptorHandle<StructuredBuffer<DdgiData>>(uint2(p.env[0].ddgi, 0));
             DdgiData dd = ddgiBuffer[0];
             float4 gi = dd.head.x != 0 ? ddgiIrradiance(dd, position, n, viewDir) : float4(0, 0, 0, 0);
-            Texture2D<float4> aoTex = p.ao;
-            float3 flat = (p.flags & 1u) != 0 ? aoTex.Load(int3(id.xy, 0)).xxx : float3(1, 1, 1);
-            c = view == 9 ? gi.rgb * 3.14159 : (view == 10 ? float3(gi.a, gi.a, gi.a) : flat) / max(exposure, 1e-9);
+            c = view == 9 ? gi.rgb * 3.14159 : gi.aaa / max(exposure, 1e-9);
         }
         p.output[id.xy] = float4(c * exposure, 1.0);
         if (hy != kInvalid)
@@ -485,32 +520,7 @@ void main(uint3 id : SV_DispatchThreadID)
     }
 #endif
 
-    float aoValue = 2.0;   // above 1: no occlusion term yet
-    if ((p.flags & 1u) != 0)
-    {
-        Texture2D<float4> aoTex = p.ao;
-        aoValue = aoTex.Load(int3(id.xy, 0)).x;
-    }
-#ifdef NOVA_RT
-    if (rtAoOn())
-    {
-        // Ray traced ambient occlusion: one cosine weighted ray per pixel (the denoiser resolves the noise).
-        RtScene aoScene;
-        aoScene.instances = p.instances; aoScene.materials = p.materials; aoScene.lights = p.lights; aoScene.env = p.env; aoScene.tlas = p.tlas; aoScene.linearClamp = p.linearClamp;
-        Rng aoRng = makeRng(id.xy, f.frameIndex * 11u + 5u);
-        float3 at, ab;
-        orthonormalBasis(s.normal, at, ab);
-        float3 ch = cosineHemisphere(float2(nextFloat(aoRng), nextFloat(aoRng)));
-        float3 adir = at * ch.x + ab * ch.y + s.normal * ch.z;
-        bool blocked = dot(adir, geometricNormal) > 0.0 && occludedMask(aoScene, offsetOrigin(position, geometricNormal), adir, max(p.env[0].aoRadius, 0.1), 2u, aoRng);
-        aoValue = blocked ? 0.0 : 1.0;
-    }
-#endif
-#ifdef NOVA_RT
-    // With the radiance cache the indirect light of the ray traced GI already carries its own occlusion; screen space AO on top would count it twice.
-    if (rtGiOn() && !pathTracingOn() && makeRcView().capacity != 0u)
-        aoValue = 2.0;
-#endif
+    float aoValue = ambientVisibility(id.xy, f.frameIndex, position, s.normal, geometricNormal);
     if (aoValue <= 1.0)
     {
         float ao = pow(max(aoValue, 1e-3), p.aoPower);

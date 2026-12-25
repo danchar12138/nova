@@ -20,6 +20,7 @@ static const float kAoPi = 3.14159265358979;
 
 float3 viewPosition(Texture2D<float> depthTex, int2 px, float2 invSize, float2 focal, out bool valid)
 {
+    if (any(px < 0) || any(px >= int2(p.size))) { valid = false; return float3(0); }
     float d = depthTex.Load(int3(px, 0));
     valid = d > 0.0;
     float2 ndc = (float2(px) + 0.5) * invSize * float2(2, -2) + float2(-1, 1);
@@ -58,27 +59,35 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 Pd = viewPosition(depthTex, px + int2(0, 1), invSize, p.focal, vd);
     float3 dx = ((abs(Pl.z - P.z) < abs(Pr.z - P.z) && vl) || !vr) ? P - Pl : Pr - P;
     float3 dy = ((abs(Pu.z - P.z) < abs(Pd.z - P.z) && vu) || !vd) ? P - Pu : Pd - P;
-    float3 N = normalize(cross(dx, dy));
+    // A missing axis carries no slope information. A vector to the origin would produce a
+    // grazing normal on a one-pixel line and a zero cross product for an isolated sample.
+    if (!vl && !vr) dx = float3(1, 0, 0);
+    if (!vu && !vd) dy = float3(0, -1, 0);
+    float3 geometric = cross(dx, dy);
+    float3 N = dot(geometric, geometric) > 0.0 ? normalize(geometric) : float3(0, 0, 1);
     if (dot(N, -P) < 0.0)
         N = -N;
     float3 V = normalize(-P);
 
-    float screenRadius = min(p.radius * p.focal.y * 0.5 * float(p.size.y) / -P.z, 256.0);
-    if (screenRadius < 1.5)
+    float2 pixelsPerMeter = p.focal * 0.5 * float2(p.size) / -P.z;
+    if (p.radius * max(pixelsPerMeter.x, pixelsPerMeter.y) < 1.5)
     {
         output[id.xy] = float4(1, N);
         return;
     }
     float noiseSlice = hash12(id.xy, p.frameNumber & 63u);
     float noiseStep = hash12(id.xy + 17, (p.frameNumber & 63u) + 91u);
-    float visibility = 0.0;
-    float3 bent = float3(0, 0, 0);
+    float visibility = 0.0, openWeight = 0.0;
+    float3 bent = N * float(p.slices);
     float falloffRange = max(p.falloff * p.radius, 1e-3);
     for (uint s = 0; s < p.slices; s++)
     {
         float phi = (float(s) + noiseSlice) / float(p.slices) * kAoPi;
         float2 dir = float2(cos(phi), sin(phi));
         float3 dir3 = float3(dir.x, -dir.y, 0.0);   // screen y points down, view y up
+        float2 projected = dir * pixelsPerMeter;
+        float screenRadius = min(p.radius * length(projected), 256.0);
+        float2 screenDir = normalize(projected);
         float3 orthoDir = dir3 - dot(dir3, V) * V;
         float3 axis = normalize(cross(dir3, V));
         float3 projN = N - axis * dot(N, axis);
@@ -92,7 +101,7 @@ void main(uint3 id : SV_DispatchThreadID)
         for (uint k = 0; k < p.steps; k++)
         {
             float t = (float(k) + noiseStep) / float(p.steps);
-            float2 off = dir * (t * t * screenRadius + 1.0);
+            float2 off = screenDir * (t * t * screenRadius + 1.0);
             for (int side = 0; side < 2; side++)
             {
                 int2 sp = px + int2(round(side == 0 ? off : -off));
@@ -103,6 +112,11 @@ void main(uint3 id : SV_DispatchThreadID)
                 if (!sv)
                     continue;
                 float3 delta = S - P;
+                // Pixel rounding moves the sample off the slice. Points in or behind the
+                // tangent plane cannot obstruct its upper hemisphere, even at grazing angles.
+                // A one-pixel depth derivative extrapolates float rounding error over the offset.
+                float slopeError = 4.0e-7 * length(float2(sp - px));
+                if (dot(delta, N) <= (1e-6 + slopeError) * -P.z) continue;
                 float dist = length(delta);
                 float w = saturate((p.radius - dist) / falloffRange);
                 float shc = dot(delta / max(dist, 1e-5), V);
@@ -119,12 +133,16 @@ void main(uint3 id : SV_DispatchThreadID)
         float sinN = sin(n);
         float arcMinus = (cosN + 2.0 * aMinus * sinN - cos(2.0 * aMinus - n)) * 0.25;
         float arcPlus = (cosN + 2.0 * aPlus * sinN - cos(2.0 * aPlus - n)) * 0.25;
+        // Evaluate the unoccluded arc over these same slices. A finite set of projected
+        // directions does not integrate to exactly one away from the optical axis.
+        openWeight += projLen * (cosN + n * sinN);
         visibility += projLen * (arcMinus + arcPlus);
         float mid = (aMinus + aPlus) * 0.5;
         float3 sliceDir = normalize(orthoDir);
-        bent += (V * cos(mid) + sliceDir * sin(mid)) * projLen;
+        // Only rotate the normal by the change relative to each unblocked slice.
+        bent += (V * (cos(mid) - cosN) + sliceDir * (sin(mid) - sinN)) * projLen;
     }
-    visibility /= float(p.slices);
-    bent = normalize(bent + N * 1e-3);
+    visibility = openWeight > 1e-6 ? visibility / openWeight : 1.0;
+    bent = dot(bent, bent) > 1e-10 ? normalize(bent) : N;
     output[id.xy] = float4(saturate(visibility), bent);
 }

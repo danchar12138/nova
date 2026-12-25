@@ -43,6 +43,6 @@ void main(uint3 id : SV_DispatchThreadID)
         }
     }
     float4 r = sum / wsum;
-    r.yzw = normalize(r.yzw + 1e-5);
+    r.yzw = dot(r.yzw, r.yzw) > 1e-10 ? normalize(r.yzw) : center.yzw;
     output[id.xy] = r;
 }

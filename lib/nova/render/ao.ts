@@ -1,12 +1,14 @@
 // Screen space ambient occlusion with bent normals (GTAO). Runs between the visibility pass and the lighting pass; the
 // lighting multiplies the diffuse and specular ambient terms with it. Shaders: gtao_depth, gtao, gtao_blur.
 import { renderConfig } from "../app";
+import { NovaError } from "../errors";
 import {
     ComputePipeline, GpuBuffer, GpuTexture, TextureUsage, createComputePipeline, createTexture,
 } from "../gpu";
 
 /**
- * Settings of the ambient occlusion (`renderer.ao`).
+ * Ambient occlusion for {@link Renderer.ao} or a project-owned depth texture via {@link AmbientOcclusion.fromLinearDepth}.
+ * The renderer selects screen-space or traced visibility. A custom dispatch is explicit, independent of enabled and intensity.
  *
  * @example
  * renderer.ao.radius = 2;       // metres
@@ -14,22 +16,48 @@ import {
  * renderer.ao.enabled = true;
  */
 export class AmbientOcclusion {
-    /** Whether the occlusion is computed and applied. */
-    enabled = true;
-    /** Search radius in world space, meters. */
-    radius = 1.5;
+    private active = true;
+    /** Enables renderer scheduling. Explicit dispatches are independent. */
+    get enabled(): boolean { return this.active; }
+    set enabled(value: boolean) {
+        if (typeof value !== "boolean") throw new NovaError("NV-RENDER-0001", "AO enabled must be boolean");
+        this.active = value;
+    }
+    private radiusMeters = 1.5;
+    /** Positive search radius in meters. Hybrid ray queries stop at this distance. */
+    get radius(): number { return this.radiusMeters; }
+    set radius(value: number) {
+        if (!Number.isFinite(value) || !(Math.fround(value) > 0) || !Number.isFinite(Math.fround(value)))
+            throw new NovaError("NV-RENDER-0001", "AO radius must be a positive float32 distance in meters");
+        this.radiusMeters = value;
+    }
     /** Fraction of the radius over which occluders fade out (0.6: the outer 60 percent). */
     falloff = 0.6;
-    /** Strength: the visibility is raised to this power (1 = physically based). */
-    intensity = 1;
+    private power = 1;
+    /** Nonnegative power applied to visibility during lighting, 1 leaves it unchanged. */
+    get intensity(): number { return this.power; }
+    set intensity(value: number) {
+        if (!Number.isFinite(value) || value < 0 || !Number.isFinite(Math.fround(value)))
+            throw new NovaError("NV-RENDER-0001", "AO intensity must be a finite nonnegative float32");
+        this.power = value;
+    }
     /** Slice directions per pixel per frame (1 to 4). */
     slices = 2;
-    /** Samples per direction side (4 to 16). */
+    /** Samples per direction side (integer 2 to 16). */
     steps = 8;
 
     constructor() {
         // nova.json: "render": { "ao": { "radius": 2, "enabled": false, ... } } sets any of the settings above.
-        Object.assign(this, renderConfig.extra.ao ?? {});
+        const options = renderConfig.extra.ao;
+        if (options === undefined) return;
+        if (!options || typeof options !== "object" || Array.isArray(options))
+            throw new NovaError("NV-RENDER-0001", "render.ao must be an object");
+        for (const key of Object.keys(options)) {
+            if (!["enabled", "radius", "intensity", "falloff", "slices", "steps"].includes(key))
+                throw new NovaError("NV-RENDER-0001", `unknown render.ao setting: ${key}`);
+        }
+        Object.assign(this, options);
+        this.validateSampling();
     }
 
     private depthPipeline: ComputePipeline | null = null;
@@ -38,18 +66,63 @@ export class AmbientOcclusion {
     private linear: GpuTexture | null = null;
     private raw: GpuTexture | null = null;
     private blurred: GpuTexture | null = null;
+    private result: GpuTexture | null = null;
     private sizeKey = "";
     private touch: ComputePipeline | null = null;
 
     /** Creates the textures for `size` and returns the heap index of the linear depth texture (meters along the view axis; written by {@link run}), for passes that read it bindlessly. */
     prepare(size: readonly [number, number]): number {
-        this.ensure(size);
-        return this.linear!.srvIndex;
+        this.resize(size);
+        this.result = null;
+        this.linear ??= this.target(size, "r32float", "depth");
+        return this.linear.srvIndex;
     }
 
-    /** The blurred result: x = visibility, yzw = view space bent normal. Null until the first run. */
-    get texture(): GpuTexture | null {
+    /** Latest dispatched result, null after prepare, depth-only runs or disposal. Owned by this instance. */
+    get texture(): GpuTexture | null { return this.result; }
+
+    /** Trace a project-owned perspective depth texture without constructing Renderer or a frame buffer.
+     * Sampled 2D r32float or r16float. Positive forward meters, zero for sky. Focal = positive projection
+     * scales [P00,P11] for a centered frustum. Frame selects a 64-phase pattern. Pass false to skip the 5x5 filter.
+     * Returns borrowed RGBA16F (visibility, view-space bent normal XYZ) until resize/dispose, overwritten on reuse.
+     * Up to 2*slices*steps samples per pixel. Search limited to 256 pixels, skipped below 1.5 pixels.
+     * No offscreen or hidden surfaces. Missing depth derivatives assume zero slope on that axis.
+     * NV-RENDER-0001 rejects invalid texture, camera or sampling settings.
+     * @example
+     * const ao = new AmbientOcclusion();
+     * const visibility = ao.fromLinearDepth(meters, [projection.elements[0], projection.elements[5]], frame);
+     * shade.dispatchThreads({ visibility }, [meters.width, meters.height]);
+     * ao.dispose();
+     */
+    fromLinearDepth(depth: GpuTexture, focal: readonly [number, number], frameIndex = 0, blur = true): GpuTexture {
+        if (depth.disposed || depth.depth !== 1 || depth.arrayLayers !== 1 || !(depth.usage & TextureUsage.Sampled) ||
+            (depth.format !== "r32float" && depth.format !== "r16float"))
+            throw new NovaError("NV-RENDER-0001", "AO requires live Sampled 2D r32float or r16float forward depth in meters");
+        if (focal.length !== 2 || !focal.every(v => Number.isFinite(v) && Math.fround(v) > 0 && Number.isFinite(Math.fround(v))) ||
+            !Number.isSafeInteger(frameIndex) || frameIndex < 0 || typeof blur !== "boolean")
+            throw new NovaError("NV-RENDER-0001", "AO requires positive perspective scales, a nonnegative frame integer and boolean blur");
+        this.validateSampling();
+        const size: [number, number] = [depth.width, depth.height];
+        this.resize(size);
+        this.result = null;
+        this.raw ??= this.target(size, "rgba16float", "raw");
+        this.tracePipeline ??= createComputePipeline({ file: "nova/gtao.slang", entry: "main", name: "nova gtao" });
+        this.tracePipeline.dispatchThreads({ viewDepth: depth, output: this.raw.uav, size, focal: [focal[0], focal[1]],
+            radius: this.radius, falloff: this.falloff, slices: this.slices, steps: this.steps, frameNumber: frameIndex % 64 }, size);
+        if (!blur) { this.result = this.raw; return this.raw; }
+        this.blurred ??= this.target(size, "rgba16float", "filtered");
+        this.blurPipeline ??= createComputePipeline({ file: "nova/gtao_blur.slang", entry: "main", name: "nova gtao blur" });
+        this.blurPipeline.dispatchThreads({ input: this.raw, viewDepth: depth, output: this.blurred.uav, size }, size);
+        this.result = this.blurred;
         return this.blurred;
+    }
+
+    private validateSampling(): void {
+        if (!Number.isInteger(this.slices) || this.slices < 1 || this.slices > 4 ||
+            !Number.isInteger(this.steps) || this.steps < 2 || this.steps > 16)
+            throw new NovaError("NV-RENDER-0001", "AO requires integer slices in [1,4] and steps in [2,16]");
+        if (!Number.isFinite(this.falloff) || this.falloff < 0 || this.falloff > 1)
+            throw new NovaError("NV-RENDER-0001", "AO falloff must be in [0,1]");
     }
 
     /**
@@ -57,10 +130,10 @@ export class AmbientOcclusion {
      * projection matrix elements [0] and [5]); only perspective cameras are supported.
      */
     run(depth: GpuTexture, frame: GpuBuffer, size: readonly [number, number], focal: readonly [number, number], frameIndex: number, occlusion = true): void {
-        this.ensure(size);
+        if (size[0] !== depth.width || size[1] !== depth.height)
+            throw new NovaError("NV-RENDER-0001", "AO size must match the depth texture");
+        this.prepare(size);
         this.depthPipeline ??= createComputePipeline({ file: "nova/gtao_depth.slang", entry: "main", name: "nova gtao depth" });
-        this.tracePipeline ??= createComputePipeline({ file: "nova/gtao.slang", entry: "main", name: "nova gtao" });
-        this.blurPipeline ??= createComputePipeline({ file: "nova/gtao_blur.slang", entry: "main", name: "nova gtao blur" });
         const dims: [number, number] = [size[0], size[1]];
         this.depthPipeline.dispatchThreads({ frame, depth, output: this.linear!.uav, size: dims }, dims);
         if (!occlusion) {
@@ -69,20 +142,18 @@ export class AmbientOcclusion {
             this.touch.dispatch({ buffer: this.linear }, [1]);
             return;
         }
-        this.tracePipeline.dispatchThreads({
-            viewDepth: this.linear, output: this.raw!.uav, size: dims, focal: [focal[0], focal[1]], radius: this.radius, falloff: this.falloff,
-            slices: Math.max(1, Math.min(4, Math.round(this.slices))), steps: Math.max(2, Math.min(16, Math.round(this.steps))), frameNumber: frameIndex,
-        }, dims);
-        this.blurPipeline.dispatchThreads({ input: this.raw, viewDepth: this.linear, output: this.blurred!.uav, size: dims }, dims);
+        this.fromLinearDepth(this.linear!, focal, frameIndex);
     }
 
-    private ensure(size: readonly [number, number]): void {
+    private target(size: readonly [number, number], format: string, role: string): GpuTexture {
+        return createTexture({ width: size[0], height: size[1], format,
+            usage: TextureUsage.Storage | TextureUsage.Sampled | TextureUsage.CopySrc, name: `nova ao ${role}` });
+    }
+
+    private resize(size: readonly [number, number]): void {
         const key = `${size[0]}x${size[1]}`;
         if (key !== this.sizeKey) {
             this.releaseTargets();
-            this.linear = createTexture({ width: size[0], height: size[1], format: "r32float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova ao depth" });
-            this.raw = createTexture({ width: size[0], height: size[1], format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova ao raw" });
-            this.blurred = createTexture({ width: size[0], height: size[1], format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova ao" });
             this.sizeKey = key;
         }
     }
@@ -97,7 +168,7 @@ export class AmbientOcclusion {
         this.linear?.dispose();
         this.raw?.dispose();
         this.blurred?.dispose();
-        this.linear = this.raw = this.blurred = null;
+        this.result = this.linear = this.raw = this.blurred = null;
         this.sizeKey = "";
     }
 }
