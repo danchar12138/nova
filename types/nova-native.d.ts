@@ -1069,6 +1069,14 @@ export interface Native {
    */
   geometryTriangleOrder(positions: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, out: ArrayBufferView | ArrayBuffer): void;
   /**
+   * Morton keys for one triangle batch in a shared float32 [minX,minY,minZ,maxX,maxY,maxZ] domain.
+   * Same input layout as geometryTriangleOrder. Validates referenced vertices, clamps outside the domain.
+   * One uint32 per triangle. Stable ascending order across all batches reproduces the full permutation
+   * when the domain is the full vertex bounds.
+   * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
+   */
+  geometryTriangleKeys(positions: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, domain: ArrayBufferView | ArrayBuffer, out: ArrayBufferView | ArrayBuffer): void;
+  /**
    * Combines two closed triangle meshes using a manifold Boolean. `positions` contains XYZ triples in metres,
    * `indices` contains triangles, and `faceIds` has one source face ID per triangle. `operation` is `union`,
    * `subtract` or `intersect`. Use three empty arrays for an empty solid on either side. Positions stay

@@ -193,6 +193,14 @@ it("local edits > packed bounds agree with independent XYZ scans including offse
 it("local edits > native grouping rejects malformed buffers and preserves the input on overlap", () => {
     const p = Float32Array.of(10,0,0, 11,0,0, 10,1,0, -2,0,0, -1,0,0, -2,1,0), indices = Uint32Array.of(0,1,2,3,4,5,0,1,2);
     const source = Array.from(p), order = new Uint32Array(3);
+    const domain = Float32Array.of(-2,0,0,11,1,0), keys = new Uint32Array(3);
+    native.geometryTriangleKeys(p,indices.subarray(0,3),domain,keys.subarray(0,1));
+    native.geometryTriangleKeys(p,indices.subarray(3),domain,keys.subarray(1));
+    expect(keys[0]).toBe(keys[2]); expect(keys[0]).toBeGreaterThan(keys[1]!);
+    expect(()=>native.geometryTriangleKeys(p,indices,domain.subarray(0,5),keys)).toThrow("six");
+    expect(()=>native.geometryTriangleKeys(p,indices,domain,domain.subarray(0,3))).toThrow("overlap");
+    domain[3] = -3; expect(()=>native.geometryTriangleKeys(p,indices,domain,keys)).toThrow("ordered");
+    domain[3] = 11;
     native.geometryTriangleOrder(p,indices,order); expect(Array.from(order)).toEqual([1,0,2]);
     expect(()=>native.geometryTriangleOrder(p,Uint32Array.of(0,1,6),order.subarray(0,1))).toThrow("index");
     expect(()=>native.geometryTriangleOrder(p,indices,p.subarray(0,3))).toThrow("overlap");
@@ -201,6 +209,7 @@ it("local edits > native grouping rejects malformed buffers and preserves the in
     expect(()=>native.geometryBlockBounds(p,5,new Float64Array(6))).toThrow("six");
     expect(Array.from(p)).toEqual(source);
     p[7] = Infinity;
+    expect(()=>native.geometryTriangleKeys(p,indices,domain,keys)).toThrow("non-finite");
     expect(()=>native.geometryBlockBounds(p,6,new Float64Array(6))).toThrow("non-finite");
     expect(()=>native.geometryTriangleOrder(p,indices,order)).toThrow("non-finite");
 });

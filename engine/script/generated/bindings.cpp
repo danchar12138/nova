@@ -3126,6 +3126,27 @@ void fn_geometryTriangleOrder(const v8::FunctionCallbackInfo<v8::Value>& args) {
     }
 }
 
+void fn_geometryTriangleKeys(const v8::FunctionCallbackInfo<v8::Value>& args) {
+    Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
+    if (args.Length() < 4) {
+        typeError(c, "geometryTriangleKeys(positions, indices, domain, out) needs 4 argument(s), got " + std::to_string(args.Length()));
+        return;
+    }
+    std::span<const uint8_t> a0{};
+    if (!fromJs(c, args[0], a0, "geometryTriangleKeys(positions)")) return;
+    std::span<const uint8_t> a1{};
+    if (!fromJs(c, args[1], a1, "geometryTriangleKeys(indices)")) return;
+    std::span<const uint8_t> a2{};
+    if (!fromJs(c, args[2], a2, "geometryTriangleKeys(domain)")) return;
+    std::span<uint8_t> a3{};
+    if (!fromJs(c, args[3], a3, "geometryTriangleKeys(out)")) return;
+    auto r = api::geometryTriangleKeys(a0, a1, a2, a3);
+    if (!r) {
+        throwResultError(c, r.error());
+        return;
+    }
+}
+
 void fn_geometryBoolean(const v8::FunctionCallbackInfo<v8::Value>& args) {
     Ctx c{args.GetIsolate(), args.GetIsolate()->GetCurrentContext()};
     if (args.Length() < 7) {
@@ -5582,6 +5603,7 @@ void installGeneratedBindings(v8::Isolate* isolate, v8::Local<v8::Context> conte
     native->Set(context, fromUtf8(isolate, "geometryUnpackVertices"), v8::Function::New(context, fn_geometryUnpackVertices).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "geometryBlockBounds"), v8::Function::New(context, fn_geometryBlockBounds).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "geometryTriangleOrder"), v8::Function::New(context, fn_geometryTriangleOrder).ToLocalChecked()).Check();
+    native->Set(context, fromUtf8(isolate, "geometryTriangleKeys"), v8::Function::New(context, fn_geometryTriangleKeys).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "geometryBoolean"), v8::Function::New(context, fn_geometryBoolean).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vtBake"), v8::Function::New(context, fn_vtBake).ToLocalChecked()).Check();
     native->Set(context, fromUtf8(isolate, "vtOpen"), v8::Function::New(context, fn_vtOpen).ToLocalChecked()).Check();

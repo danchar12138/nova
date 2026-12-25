@@ -168,6 +168,66 @@ function updateBlocks(g: BufferGeometry, p: BufferAttribute): Float64Array {
     return boxes;
 }
 
+function includeBlocks(box: Box3, blocks: Float64Array): void {
+    const corner = new Vector3();
+    for (let j = 0; j < blocks.length; j += 6) {
+        box.min.min(corner.fromArray(blocks, j));
+        box.max.max(corner.fromArray(blocks, j+3));
+    }
+}
+
+// Skip a block only if its farthest corner cannot increase the exact radius.
+function extendRadius(p: BufferAttribute, center: Vector3, blocks: Float64Array | null, first: number, end: number, r2: number): number {
+    for (let start = first; start < end; start += blockSize) {
+        if (blocks) {
+            const j = start / blockSize * 6;
+            const dx = Math.max(center.x - blocks[j], blocks[j+3] - center.x);
+            const dy = Math.max(center.y - blocks[j+1], blocks[j+4] - center.y);
+            const dz = Math.max(center.z - blocks[j+2], blocks[j+5] - center.z);
+            if (dx * dx + dy * dy + dz * dz <= r2) continue;
+        }
+        const stop = Math.min(start + blockSize, end);
+        for (let i = start; i < stop; i++) {
+            const x = p.getX(i) - center.x, y = p.getY(i) - center.y, z = p.getZ(i) - center.z;
+            r2 = Math.max(r2, x*x + y*y + z*z);
+        }
+    }
+    return r2;
+}
+
+/** @internal Caller verifies stream identity before every resume. No shared writes before completion. */
+export function* prepareSphere(g: BufferGeometry, p: BufferAttribute, vertices: number): Generator<"sphere", void> {
+    if (p.count <= vertices || p.count < 4096) {
+        g.computeBoundingSphere();
+        return;
+    }
+    const batch = Math.ceil(vertices / blockSize) * blockSize;
+    const blocks = p.itemSize === 3 && p.array instanceof Float32Array ? new Float64Array(Math.ceil(p.count / blockSize)*6) : null;
+    const box = new Box3(), point = new Vector3();
+    for (let start = 0; start < p.count; start += batch) {
+        const end = Math.min(p.count, start+batch);
+        if (blocks) {
+            const part = blocks.subarray(start / blockSize * 6, Math.ceil(end / blockSize)*6);
+            native.geometryBlockBounds(p.array.subarray(start*3,end*3), blockSize, part);
+            includeBlocks(box, part);
+        } else {
+            for (let i = start; i < end; i++) box.expandByPoint(point.set(p.getX(i),p.getY(i),p.getZ(i)));
+        }
+        yield "sphere";
+    }
+    const center = box.getCenter();
+    let r2 = 0;
+    for (let start = 0; start < p.count; start += batch) {
+        r2 = extendRadius(p, center, blocks, start, Math.min(p.count, start+batch), r2);
+        yield "sphere";
+    }
+    if (g.boundingSphere) return;
+    if (blocks) localBounds.set(g, { layout: geometryLayoutVersion(g), boxes: blocks, version: p.version });
+    else localBounds.delete(g);
+    (g.boundingBox ??= new Box3()).copy(box);
+    g.boundingSphere = new Sphere().set(center, Math.sqrt(r2));
+}
+
 /** Vertex and index data of a mesh. Use {@link EditableMesh.fromGeometry} for topology editing or
  * {@link GpuGeometryCache} for custom shader draws. Sample surfaces with {@link MeshSurfaceSampler}. Publish edits with {@link BufferAttribute.markUpdated} or {@link BufferAttribute.needsUpdate}. */
 export class BufferGeometry {
@@ -317,7 +377,12 @@ export class BufferGeometry {
             const out = new Float64Array(6);
             native.geometryBlockBounds(p.array, p.count, out);
             box.min.fromArray(out); box.max.fromArray(out, 3);
-        } else if (p) box.setFromArray(p.array);
+        } else if (p && p.itemSize === 3) box.setFromArray(p.array);
+        else if (p) {
+            const point = new Vector3();
+            box.makeEmpty();
+            for (let i = 0; i < p.count; i++) box.expandByPoint(point.set(p.getX(i),p.getY(i),p.getZ(i)));
+        }
         return this.boundingBox = box;
     }
     /** Bounding-box centre and exact farthest vertex radius in local units. Large float32 XYZ streams
@@ -326,31 +391,10 @@ export class BufferGeometry {
         const p = this.attributes.position;
         const blocks = p && p.itemSize === 3 && p.count >= 4096 && p.array instanceof Float32Array ? updateBlocks(this, p) : null;
         const box = blocks ? (this.boundingBox ??= new Box3()).makeEmpty() : this.computeBoundingBox();
-        if (blocks) {
-            const corner = new Vector3();
-            for (let j = 0; j < blocks.length; j += 6) {
-                box.min.min(corner.fromArray(blocks, j));
-                box.max.max(corner.fromArray(blocks, j+3));
-            }
-        } else localBounds.delete(this);
+        if (blocks) includeBlocks(box, blocks);
+        else localBounds.delete(this);
         const center = box.getCenter();
-        let r2 = 0;
-        if (p) {
-            // A block can be skipped only if its farthest box corner cannot increase the radius.
-            for (let j = 0; j < (blocks?.length ?? 6); j += 6) {
-                if (blocks) {
-                    const dx = Math.max(center.x - blocks[j], blocks[j+3] - center.x);
-                    const dy = Math.max(center.y - blocks[j+1], blocks[j+4] - center.y);
-                    const dz = Math.max(center.z - blocks[j+2], blocks[j+5] - center.z);
-                    if (dx * dx + dy * dy + dz * dz <= r2) continue;
-                }
-                const start = (j / 6) * blockSize, end = blocks ? Math.min(start + blockSize, p.count) : p.count;
-                for (let i = start; i < end; i++) {
-                    const x = p.getX(i) - center.x, y = p.getY(i) - center.y, z = p.getZ(i) - center.z;
-                    r2 = Math.max(r2, x*x + y*y + z*z);
-                }
-            }
-        }
+        const r2 = p ? extendRadius(p, center, blocks, 0, p.count, 0) : 0;
         return (this.boundingSphere ??= new Sphere()).set(center, Math.sqrt(r2));
     }
 

@@ -230,3 +230,88 @@ it("ray bounds > rewired leaves follow new vertex dependencies and recover from 
     check(); expect(ray.indexBuilds).toBe(1);
     idx.markUpdated(0,idx.count); check(); expect(ray.indexBuilds).toBe(1);
 });
+
+it("ray bounds > batches preserve global grouping, exact spheres, tie order and sparse refits", () => {
+    const wide = shuffledPlane(), source = wide.attributes.position;
+    const xyzw = new Float32Array(4*source.count);
+    for (let i = 0; i < source.count; i++) xyzw.set([source.getX(i),source.getY(i),source.getZ(i),1000],4*i);
+    wide.setAttribute("position",new BufferAttribute(xyzw,4));
+    const grid = shuffledPlane();
+    for (const g of [wide,grid,grid.toNonIndexed(),new PlaneGeometry(2,2,65,63).toNonIndexed()]) {
+        const mesh = new Mesh(g), ray = new Raycaster(new Vector3(0,0,3));
+        const bytes = Raycaster.prepareBounds(g), sphere = g.boundingSphere!.clone();
+        expect(sphere.radius).toBeLessThan(1.5);
+        const reference = [compare(mesh,0,0),compare(mesh,-.56,.79,.04)];
+        g.boundingBox = g.boundingSphere = null; Raycaster.releaseBounds(g);
+        const steps = Array.from(Raycaster.prepareScene(new Group().add(mesh,new Mesh(g)),513));
+        expect(steps.length).toBeGreaterThan(5);
+        expect(steps.slice(0,-1).every(step=>step.bytes===0 && step.phase!=="ready")).toBe(true);
+        expect(steps[steps.length-1]!.phase).toBe("ready");
+        expect(steps[steps.length-1]!.bytes).toBe(bytes);
+        expect(g.boundingSphere).toEqual(sphere);
+        ray.intersectObject(mesh); expect(ray.indexBuilds).toBe(0); expect(ray.refitTriangles).toBe(0);
+        expect([compare(mesh,0,0),compare(mesh,-.56,.79,.04)]).toEqual(reference);
+        expect(Array.from(Raycaster.prepareScene(mesh,64)).length).toBe(1);
+        const v = g.index?.array[0] ?? 0;
+        g.attributes.position.setXYZ(v,.34,.64,1).markUpdated(v);
+        ray.intersectObject(mesh); expect(ray.indexBuilds).toBe(0);
+        expect(ray.refitTriangles).toBeGreaterThan(0); expect(ray.refitTriangles).toBeLessThan(1024);
+        compare(mesh,.32,.63);
+        if (g.index) {
+            g.index.array.set([0,1,2]); g.index.markUpdated(0,3);
+            ray.intersectObject(mesh); expect(ray.indexBuilds).toBe(0); expect(ray.refitTriangles).toBe(64);
+            compare(mesh,.32,.63);
+        }
+    }
+});
+
+it("ray bounds > cancel, release, concurrent queries and revisions cannot publish a stale candidate", () => {
+    const g = shuffledPlane().toNonIndexed(), mesh = new Mesh(g), ray = new Raycaster(new Vector3(.22,.13,3));
+    const work = Raycaster.prepareScene(mesh,512);
+    expect(work.next().value?.phase).toBe("sphere");
+    work.return(); expect(g.boundingSphere).toBeNull(); expect(g.boundingBox).toBeNull();
+    for (const action of ["move","replace","release","pick","compete","cancel"]) {
+        Raycaster.releaseBounds(g);
+        const task = Raycaster.prepareScene(mesh,512);
+        for (const step of task) {
+            if (step.phase !== "links") continue;
+            if (action === "move") g.attributes.position.setXYZ(0,.4,.4,.5).markUpdated(0);
+            if (action === "replace") g.setAttribute("position",g.attributes.position.clone());
+            if (action === "release") Raycaster.releaseBounds(g);
+            if (action === "pick") { ray.intersectObject(mesh); expect(ray.indexBuilds).toBe(1); }
+            if (action === "compete") Array.from(Raycaster.prepareScene(mesh,1024));
+            if (action === "cancel") task.return();
+            else expect(task.next().value?.phase).toBe("invalidated");
+            break;
+        }
+        expect(task.next().done).toBe(true);
+        ray.intersectObject(mesh);
+        expect(ray.indexBuilds).toBe(action === "pick" || action === "compete" ? 0 : 1);
+        compare(mesh,.22,.13);
+    }
+});
+
+it("ray bounds > invalid budgets, bad corners, topology replacement and retries are observable", () => {
+    const g = shuffledPlane(), mesh = new Mesh(g);
+    for (const n of [0,-1,.5,Infinity,NaN]) expect(()=>Raycaster.prepareScene(mesh,n).next()).toThrow("positive");
+    const index = g.index!, bad = Float32Array.from(index.array);
+    bad[bad.length-1] = 0.75;
+    g.setIndex(new BufferAttribute(bad,1));
+    expect(()=>Array.from(Raycaster.prepareScene(mesh,500))).toThrow("index");
+    g.setIndex(index);
+    for (const change of [()=>index.markUpdated(1),()=>g.setIndex(index.clone())]) {
+        const work = Raycaster.prepareScene(mesh,256);
+        for (const step of work) {
+            if (step.phase !== "sort") continue;
+            change(); expect(work.next().value?.phase).toBe("invalidated"); break;
+        }
+        expect(work.next().done).toBe(true);
+    }
+    const retry = Array.from(Raycaster.prepareScene(mesh,256));
+    expect(retry[retry.length-1]!.bytes).toBeGreaterThan(0);
+    g.setIndex(g.index!.clone());
+    const replacement = Array.from(Raycaster.prepareScene(mesh,256));
+    expect(replacement.length).toBeGreaterThan(5);
+    expect(replacement[replacement.length-1]!.bytes).toBe(retry[retry.length-1]!.bytes);
+    compare(mesh,0,0);
+});

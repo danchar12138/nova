@@ -179,36 +179,49 @@ Result<void> geometryBlockBounds(std::span<const uint8_t> positions, uint32_t bl
     return {};
 }
 
-Result<void> geometryTriangleOrder(std::span<const uint8_t> positions, std::span<const uint8_t> indices,
-                                   std::span<uint8_t> out) {
+namespace {
+template <bool keysOnly>
+Result<void> triangleMorton(std::span<const uint8_t> positions, std::span<const uint8_t> indices,
+                            std::span<const uint8_t> domain, std::span<uint8_t> out) {
     constexpr size_t stride = 3 * sizeof(float);
     const size_t vertices = positions.size() / stride;
     const size_t corners = indices.empty() ? vertices : indices.size() / sizeof(uint32_t);
     if ((!vertices && corners) || vertices > UINT32_MAX || positions.size() % stride ||
         indices.size() % sizeof(uint32_t) || corners % 3 || corners / 3 > UINT32_MAX ||
         out.size() != corners / 3 * sizeof(uint32_t))
-        return makeError(
-            err::GEOMETRY_1,
-            "geometryTriangleOrder needs XYZ triples, complete triangles and one uint32 output per triangle");
+        return makeError(err::GEOMETRY_1,
+                         "triangle grouping needs XYZ triples, complete triangles and one uint32 output per triangle");
+    using Point = std::array<float, 3>;
+    Point lo{}, hi{};
+    if constexpr (keysOnly) {
+        if (domain.size() != 2 * stride)
+            return makeError(err::GEOMETRY_1, "triangle domain needs six float32 values");
+        std::memcpy(lo.data(), domain.data(), stride);
+        std::memcpy(hi.data(), domain.data() + stride, stride);
+        for (size_t k = 0; k < 3; ++k)
+            if (!std::isfinite(lo[k]) || !std::isfinite(hi[k]) || lo[k] > hi[k])
+                return makeError(err::GEOMETRY_1, "triangle domain needs finite ordered bounds");
+    }
     if (!corners)
         return {};
-    if (overlaps(out, positions) || overlaps(out, indices))
-        return makeError(err::GEOMETRY_1, "geometryTriangleOrder input and output overlap");
+    if (overlaps(out, positions) || overlaps(out, indices) || overlaps(out, domain))
+        return makeError(err::GEOMETRY_1, "triangle grouping input and output overlap");
     const auto count = static_cast<uint32_t>(corners / 3);
-    using Point = std::array<float, 3>;
     const auto vertex = [&](size_t i) {
         Point v;
         std::memcpy(v.data(), positions.data() + i * stride, stride);
         return v;
     };
-    Point lo = vertex(0), hi = lo;
-    for (size_t i = 0; i < vertices; ++i) {
-        const auto p = vertex(i);
-        for (size_t k = 0; k < 3; ++k) {
-            if (!std::isfinite(p[k]))
-                return makeError(err::GEOMETRY_1, "non-finite XYZ at vertex " + std::to_string(i));
-            lo[k] = std::min(lo[k], p[k]);
-            hi[k] = std::max(hi[k], p[k]);
+    if constexpr (!keysOnly) {
+        lo = hi = vertex(0);
+        for (size_t i = 0; i < vertices; ++i) {
+            const auto p = vertex(i);
+            for (size_t k = 0; k < 3; ++k) {
+                if (!std::isfinite(p[k]))
+                    return makeError(err::GEOMETRY_1, "non-finite XYZ at vertex " + std::to_string(i));
+                lo[k] = std::min(lo[k], p[k]);
+                hi[k] = std::max(hi[k], p[k]);
+            }
         }
     }
     double scale[3];
@@ -216,7 +229,7 @@ Result<void> geometryTriangleOrder(std::span<const uint8_t> positions, std::span
     struct Entry {
         uint32_t key, face;
     };
-    std::vector<Entry> entries(count), tmp(count);
+    std::vector<Entry> entries(keysOnly ? 0 : count), tmp(keysOnly ? 0 : count);
     std::array<std::array<uint32_t, 1024>, 3> offsets{};
     for (uint32_t i = 0; i < count; ++i) {
         const auto start = static_cast<size_t>(i) * 3;
@@ -229,13 +242,25 @@ Result<void> geometryTriangleOrder(std::span<const uint8_t> positions, std::span
                 return makeError(err::GEOMETRY_1,
                                  "triangle index outside vertex stream at corner " + std::to_string(j));
             const auto v = vertex(index);
-            for (size_t k = 0; k < 3; ++k) sum[k] += v[k];
+            for (size_t k = 0; k < 3; ++k) {
+                if constexpr (keysOnly) {
+                    if (!std::isfinite(v[k]))
+                        return makeError(err::GEOMETRY_1, "non-finite XYZ at vertex " + std::to_string(index));
+                }
+                sum[k] += v[k];
+            }
         }
         uint32_t key = 0;
         for (size_t k = 0; k < 3; ++k) key |= spread((sum[k] - 3.0 * lo[k]) * scale[k]) << k;
+        if constexpr (keysOnly) {
+            std::memcpy(out.data() + i * sizeof(key), &key, sizeof(key));
+            continue;
+        }
         entries[i] = {key, i};
         for (size_t pass = 0; pass < 3; ++pass) ++offsets[pass][(key >> (pass * 10)) & 1023];
     }
+    if constexpr (keysOnly)
+        return {};
     for (size_t pass = 0; pass < 3; ++pass) {
         auto& histogram = offsets[pass];
         uint32_t start = 0;
@@ -250,6 +275,18 @@ Result<void> geometryTriangleOrder(std::span<const uint8_t> positions, std::span
     for (size_t i = 0; i < count; ++i)
         std::memcpy(out.data() + i * sizeof(uint32_t), &entries[i].face, sizeof(uint32_t));
     return {};
+}
+
+}  // namespace
+
+Result<void> geometryTriangleOrder(std::span<const uint8_t> positions, std::span<const uint8_t> indices,
+                                   std::span<uint8_t> out) {
+    return triangleMorton<false>(positions, indices, {}, out);
+}
+
+Result<void> geometryTriangleKeys(std::span<const uint8_t> positions, std::span<const uint8_t> indices,
+                                  std::span<const uint8_t> domain, std::span<uint8_t> out) {
+    return triangleMorton<true>(positions, indices, domain, out);
 }
 
 Result<GeometryBooleanData> geometryBoolean(const std::vector<double>& firstPositions,

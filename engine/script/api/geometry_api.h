@@ -31,6 +31,14 @@ Result<void> geometryBlockBounds(std::span<const uint8_t> positions, uint32_t bl
 Result<void> geometryTriangleOrder(std::span<const uint8_t> positions, std::span<const uint8_t> indices,
                                    std::span<uint8_t> out);
 
+// @fn
+/// Morton keys for one triangle batch in a shared float32 [minX,minY,minZ,maxX,maxY,maxZ] domain.
+/// Same input layout as geometryTriangleOrder. Validates referenced vertices, clamps outside the domain.
+/// One uint32 per triangle. Stable ascending order across all batches reproduces the full permutation
+/// when the domain is the full vertex bounds.
+Result<void> geometryTriangleKeys(std::span<const uint8_t> positions, std::span<const uint8_t> indices,
+                                  std::span<const uint8_t> domain, std::span<uint8_t> out);
+
 // @struct
 struct GeometryBooleanData {
     std::vector<double> positions;       // XYZ triples in metres

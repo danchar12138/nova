@@ -7,7 +7,7 @@ import { PerspectiveCamera } from "./camera";
 import { BackSide, DoubleSide } from "./material";
 import { InstancedMesh, Mesh } from "./mesh";
 import type { Object3D } from "./object3d";
-import { faceTree, releaseBounds } from "./ray-bounds";
+import { faceTree, prepareBounds, prepareTree, releaseBounds } from "./ray-bounds";
 
 /** One world-space hit of {@link Raycaster.intersectObject}. Use {@link surfaceAttribute} for additional channels. */
 export interface Intersection extends SurfacePoint {
@@ -47,23 +47,34 @@ export class Raycaster {
      * @example const bytes = Raycaster.prepareBounds(mesh.geometry); */
     static prepareBounds(geometry: BufferGeometry, rebuild = false): number {
         if (rebuild) releaseBounds(geometry);
-        const p = geometry.getAttribute("position");
-        if (!p) { releaseBounds(geometry); return 0; }
-        if (!geometry.boundingSphere) geometry.computeBoundingSphere();
-        const tree = faceTree(geometry, p, Math.floor(geometry.indexCount / 3), { indexBuilds: 0, refitTriangles: 0 });
-        return tree?.bytes ?? 0;
+        return prepareBounds(geometry);
     }
-    /** Incrementally prepare CPU picking for a subtree, including hidden meshes. Each next() prepares at most
-     * one distinct geometry using {@link Raycaster.prepareBounds}. A single large mesh can exceed a frame budget.
-     * Children are queued as each node is visited. Stop at any time. Unvisited or edited meshes still update on demand.
-     * Calling return() leaves prepared trees cached. Use {@link Raycaster.releaseBounds} to discard them.
+    /** Prepare CPU picking including hidden meshes. By default each next() prepares one distinct geometry.
+     * Set trianglesPerBatch to split large builds across calls (positive integer rounded up to 64 faces).
+     * Each pass processes batches, keeping a global order. Dirty large trees rebuild instead of refitting.
+     * Batch size limits work per pass. Allocation, garbage collection and scene traversal can still exceed a time budget.
+     * Only phase="ready" reports retained tree bytes. Edits, competing builds or release during a build
+     * yield "invalidated" and skip that geometry. Retry or pick on demand (synchronous). Calling return()
+     * drops unfinished work, keeping completed trees until {@link Raycaster.releaseBounds}.
      * @example
-     * const work = Raycaster.prepareScene(scene);
-     * // Advance during project-selected loading frames until work.next().done is true.
-     * const step = work.next();
-     * if (!step.done) console.log(step.value.geometry.id, step.value.bytes);
+     * const work = Raycaster.prepareScene(scene, 65536);
+     * // Call during loading until it returns true. A single step can overrun the deadline.
+     * function advance(milliseconds: number) {
+     *     const end = performance.now() + milliseconds;
+     *     do {
+     *         const step = work.next();
+     *         if (step.done) return true;
+     *         if (step.value.phase === "invalidated") console.log(step.value.geometry.id);
+     *     } while (performance.now() < end);
+     *     return false;
+     * }
      */
-    static *prepareScene(root: Object3D): Generator<{ geometry: BufferGeometry; bytes: number }, void> {
+    static *prepareScene(root: Object3D, trianglesPerBatch?: number): Generator<{
+        geometry: BufferGeometry; bytes: number;
+        phase: "sphere" | "blocks" | "pack" | "keys" | "sort" | "links" | "bounds" | "ready" | "invalidated";
+    }, void> {
+        if (trianglesPerBatch !== undefined && (!Number.isSafeInteger(trianglesPerBatch) || trianglesPerBatch < 1))
+            throw new RangeError("Raycaster.prepareScene needs a positive integer trianglesPerBatch");
         const seen = new WeakSet<BufferGeometry>(), pending = [root];
         while (pending.length) {
             const object = pending.pop()!;
@@ -71,7 +82,7 @@ export class Raycaster {
             if (!(object instanceof Mesh) || seen.has(object.geometry)) continue;
             const geometry = object.geometry;
             seen.add(geometry);
-            yield { geometry, bytes: Raycaster.prepareBounds(geometry) };
+            yield* prepareTree(geometry, trianglesPerBatch ?? Infinity);
         }
     }
     /** Drop the shared picking tree. A later query with useTriangleBounds enabled builds on demand. */
