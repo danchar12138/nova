@@ -3,6 +3,7 @@
 import {
     BufferUsage, ComputePipeline, createComputePipeline, GpuBuffer, GpuSampler, GpuTexture, TextureUsage, createBuffer, createSampler, createTexture, rayTracingSupported,
 } from "../gpu";
+import { renderConfig } from "../app";
 import type { BakedGeometry } from "../assets/gltf";
 import { buildMipChainRgba8 } from "../assets/mips";
 import { NovaError } from "../errors";
@@ -213,6 +214,15 @@ export interface VertexReadback {
 
 type PackedEntry = { gpu: GpuGeometry; layout: number; channels: number[]; index: number | undefined };
 
+// Fixed operations on a geometry cache. A different edit pattern must not require a new recording.
+const geometryPipelines = {
+    scatter: { file: "nova/scatter.slang", name: "nova geometry patches" },
+    gather: { file: "nova/position_history.slang", name: "nova position history" },
+    extract: { file: "nova/vertex_channels.slang", name: "nova vertex channels" },
+    touch: { file: "nova/touch.slang", name: "nova geometry SRV" },
+};
+type GeometryPass = keyof typeof geometryPipelines;
+
 /** Reuse {@link BufferGeometry} in custom GPU passes, with the same packed vertex format as Renderer.
  * `import nova.common` in Slang. Bind vertices and indices as ByteAddressBuffer handles and call
  * `loadVertex(vertices, indices.Load(vertexId * 4))`. The cache owns uploaded buffers. Reacquire them
@@ -231,18 +241,36 @@ export class GpuGeometryCache {
     /** @internal Release the pose owned by this view when either owner is disposed. */
     readonly releasePose = new Map<number, () => void>();
     private readonly pendingMotion = new Map<number, Range[]>();
-    private scatter?: ComputePipeline;
+    private readonly geometryPasses = new Map<GeometryPass, ComputePipeline>();
+
+    constructor() {
+        if (renderConfig.packageRecording) {
+            try {
+                for (const key of Object.keys(geometryPipelines) as GeometryPass[]) this.geometryPipeline(key);
+            } catch (error) {
+                for (const pipeline of this.geometryPasses.values()) pipeline.dispose();
+                throw error;
+            }
+        }
+    }
+
+    private geometryPipeline(key: GeometryPass): ComputePipeline {
+        let pipeline = this.geometryPasses.get(key);
+        if (!pipeline) {
+            pipeline = createComputePipeline({ ...geometryPipelines[key], entry: "main" });
+            this.geometryPasses.set(key, pipeline);
+        }
+        return pipeline;
+    }
+
     private patchScratch?: GpuBuffer;
     private tableBytes = 0;
     /** Cumulative CPU bytes uploaded for interval tables across patches, motion and readbacks. Excluded from {@link GpuGeometryCache.uploadedBytes}. */
     get rangeUploadBytes(): number { return this.tableBytes; }
-    private gather?: ComputePipeline;
-    private touch?: ComputePipeline;
     private gathered = 0;
     private channelScratch?: GpuBuffer;
     private channelRanges?: GpuBuffer;
     private lastTable?: Uint32Array;
-    private extract?: ComputePipeline;
     private vertexReadback?: ArrayBuffer;
     private xyzReadback?: ArrayBuffer;
     private indexReadback?: ArrayBuffer;
@@ -326,16 +354,16 @@ export class GpuGeometryCache {
 
     private extractChannels(vertices: GpuBuffer, spans: Range[], count: number, size: number,
                             offsets: Record<VertexChannel,number>, spare?: ArrayBuffer): Promise<ArrayBuffer> {
-        this.extract ??= createComputePipeline({ file: "nova/vertex_channels.slang", entry: "main", name: "nova vertex channels" });
+        const extract = this.geometryPipeline("extract");
         if (!this.channelScratch || this.channelScratch.size < size) {
             const next = createBuffer({ size, usage: BufferUsage.Storage | BufferUsage.CopySrc, name: "vertex channel readback" });
             this.channelScratch?.dispose(); this.channelScratch = next;
         }
         const table = this.rangeTable(vertices, spans);
-        const limit = this.extract.threadGroup[0] * 65535, output = this.channelScratch.uav;
+        const limit = extract.threadGroup[0] * 65535, output = this.channelScratch.uav;
         for (let base = 0; base < count; base += limit) {
             const length = Math.min(limit, count - base);
-            this.extract.dispatchThreads({ vertices, table, output, base, length, first: spans[0]!.start, spanCount: spans.length, ...offsets }, [length]);
+            extract.dispatchThreads({ vertices, table, output, base, length, first: spans[0]!.start, spanCount: spans.length, ...offsets }, [length]);
         }
         return spare?.byteLength === size ? this.channelScratch.readReusing(spare) : this.channelScratch.read(0, size);
     }
@@ -369,16 +397,16 @@ export class GpuGeometryCache {
     }
 
     private gatherPositions(vertices: GpuBuffer, history: GpuBuffer, ranges: Range[], cpuEdit = true): void {
-        this.gather ??= createComputePipeline({ file: "nova/position_history.slang", entry: "main", name: "nova position history" });
-        this.touch ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova history SRV" });
-        const limit = this.gather.threadGroup[0] * 65535, count = itemCount(ranges);
+        const gather = this.geometryPipeline("gather");
+        const touch = this.geometryPipeline("touch");
+        const limit = gather.threadGroup[0] * 65535, count = itemCount(ranges);
         const table = this.rangeTable(vertices, ranges);
         for (let base = 0; base < count; base += limit) {
             const length = Math.min(limit, count - base);
-            this.gather.dispatchThreads({ vertices, history: history.uav, table, base, length, first: ranges[0]!.start, spanCount: ranges.length }, [length]);
+            gather.dispatchThreads({ vertices, history: history.uav, table, base, length, first: ranges[0]!.start, spanCount: ranges.length }, [length]);
             if (cpuEdit) this.gathered += length;
         }
-        this.touch.dispatch({ buffer: history }, [1]);
+        touch.dispatch({ buffer: history }, [1]);
     }
 
     /** Advance tracked CPU mesh positions after the last draw that reads the previous pose. Renderer does this automatically.
@@ -429,20 +457,20 @@ export class GpuGeometryCache {
             }
             return;
         }
-        this.scatter ??= createComputePipeline({ file: "nova/scatter.slang", entry: "main", name: "nova geometry patches" });
-        this.touch ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova geometry SRV" });
+        const scatter = this.geometryPipeline("scatter");
+        const touch = this.geometryPipeline("touch");
         if (!this.patchScratch || this.patchScratch.size < data.byteLength) {
             const next = createBuffer({ size: data.byteLength, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "geometry patches" });
             this.patchScratch?.dispose(); this.patchScratch = next;
         }
         const table = this.rangeTable(buffer, ranges);
         this.writeGeometry(this.patchScratch, data);
-        const count = data.byteLength / stride, limit = this.scatter.threadGroup[0] * 65535;
+        const count = data.byteLength / stride, limit = scatter.threadGroup[0] * 65535;
         for (let base = 0; base < count; base += limit) {
             const length = Math.min(limit, count - base);
-            this.scatter.dispatchThreads({ data: this.patchScratch, table, output: buffer.uav, base, length, spanCount: ranges.length, stride }, [length]);
+            scatter.dispatchThreads({ data: this.patchScratch, table, output: buffer.uav, base, length, spanCount: ranges.length, stride }, [length]);
         }
-        this.touch.dispatch({ buffer }, [1]);
+        touch.dispatch({ buffer }, [1]);
     }
 
     /** Triangle data: uint32 indices and 64-byte vertices (float32 XYZ, normal, UV0, tangent, UV1, half RGBA).
@@ -617,14 +645,12 @@ export class GpuGeometryCache {
         for (const entry of this.geometries.values()) this.dropPacked(entry.gpu);
         for (const streams of this.streams.values()) for (const stream of streams.values()) stream.buffer.dispose();
         this.geometries.clear(); this.streams.clear(); this.pendingMotion.clear();
-        this.channelScratch?.dispose(); this.channelRanges?.dispose(); this.extract?.dispose();
-        this.channelScratch = this.channelRanges = this.extract = undefined;
+        this.channelScratch?.dispose(); this.channelRanges?.dispose(); this.patchScratch?.dispose();
+        this.channelScratch = this.channelRanges = this.patchScratch = undefined;
         this.lastTable = undefined;
         this.vertexReadback = this.xyzReadback = this.indexReadback = undefined;
-        this.patchScratch?.dispose(); this.scatter?.dispose();
-        this.patchScratch = this.scatter = undefined;
-        this.gather?.dispose(); this.touch?.dispose();
-        this.gather = this.touch = undefined;
+        for (const pipeline of this.geometryPasses.values()) pipeline.dispose();
+        this.geometryPasses.clear();
     }
 }
 

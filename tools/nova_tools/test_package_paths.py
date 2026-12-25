@@ -117,6 +117,10 @@ class PackageDestinationTests(unittest.TestCase):
             self.assertNotIn('NOVA_NO_HAIR', submitted)
             self.assertNotIn('NOVA_NO_SKIN', submitted)
             manifest = (folder/'shadercache/pipelines.txt').read_text(encoding='utf8')
+            # No edits or readbacks in the observed frame. Archive all fixed cache operations
+            # without activating these pipelines during ordinary development runs.
+            for shader in ('scatter', 'position_history', 'vertex_channels'):
+                self.assertEqual(f'\tnova/{shader}.slang\t' in manifest, recording, shader)
             variants = [line.split('\t')[-1].split('\x1f') for line in manifest.splitlines() if '\tnova/resolve.slang\t' in line]
             self.assertIn(submitted, variants)
             self.assertEqual(len(variants), 2 if recording else 1)

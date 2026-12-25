@@ -112,8 +112,9 @@ it("ray bounds > shared cache refits edited leaves, skips unrelated streams and 
         check(); expect(ray.refitTriangles).toBeGreaterThan(0); expect(ray.refitTriangles).toBeLessThan(total/2);
         const another = new Raycaster(ray.ray.origin.clone());
         another.intersectObject(mesh); expect(another.refitTriangles).toBe(0);
-        for (let i=0;i<33;i++) p.markUpdated(i);
-        check(); expect(ray.refitTriangles).toBe(total); expect(ray.indexBuilds).toBe(0);
+        for (let i=0;i<33;i++) p.setXYZ(i,p.getX(i),p.getY(i),.3).markUpdated(i);
+        check(); expect(ray.refitTriangles).toBeGreaterThan(0); expect(ray.refitTriangles).toBeLessThan(total/2);
+        expect(ray.indexBuilds).toBe(0);
         for (let i=0;i<p.count;i++) p.setXYZ(i,-p.getX(i),p.getY(i),p.getZ(i));
         g.setAttribute("position",p);
         check(); expect(ray.refitTriangles).toBe(total); expect(ray.indexBuilds).toBe(0);
@@ -227,7 +228,9 @@ it("ray bounds > rewired leaves follow new vertex dependencies and recover from 
     idx.array[1] = vertices[1]; idx.markUpdated(1);
     expect(check()[0]![0]).toBe(0);
     for (let i=0;i<33;i++) idx.markUpdated(i);
-    check(); expect(ray.indexBuilds).toBe(1);
+    expect(check()[0]![0]).toBe(0);
+    expect(ray.indexBuilds).toBe(0); expect(ray.refitTriangles).toBeGreaterThan(0);
+    expect(ray.refitTriangles).toBeLessThan(g.indexCount/6);
     idx.markUpdated(0,idx.count); check(); expect(ray.indexBuilds).toBe(1);
 });
 
