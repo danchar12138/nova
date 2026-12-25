@@ -567,6 +567,17 @@ onFrame(()=>{
             self.assertEqual(path['trace'][0]['inputs'], [1])
             self.assertFalse(path['trace_truncated'])
 
+    def test_supersampled_scene_reduces_before_tone_mapping_at_display_size(self):
+        for mode in ('taa', 'off'):
+            display, _ = self.capture(
+                'const r=new Renderer({width:64,height:64,upscaler:' + json.dumps(mode) + '});'
+                'r.renderScale=2; const s=new Scene(),c=new PerspectiveCamera();onFrame(()=>r.render(s,c));', 2)
+            path = display['present']['sdr']
+            self.assertFalse(path['scaled'])
+            shaders = [Path(step.get('shader', '')).name for step in path['trace']]
+            self.assertEqual(shaders[:2], ['tonemap.slang', 'area_downsample.slang'])
+            self.assertEqual('taa.slang' in shaders, mode == 'taa', path)
+
     def test_last_submission_tracks_dependencies_not_merely_configured_upscaler(self):
         for mode in ('taa', 'off'):
             display, _ = self.capture(

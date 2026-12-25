@@ -364,7 +364,10 @@ struct Gpu::Impl {
     uint32_t blitSamplerIndex = kInvalidIndex;
     nvrhi::FramebufferHandle blitFramebuffer;
     nvrhi::ITexture* blitFramebufferTarget = nullptr;
-    std::map<std::string, nvrhi::FramebufferHandle> framebuffers;
+    // Command IDs include the slot generation. The render thread evicts attachment sets at fence completion.
+    using Attachments = std::pair<std::vector<Id>, Id>;
+    std::map<Attachments, nvrhi::FramebufferHandle> framebuffers;
+    std::atomic<size_t> cachedFramebuffers{0};
 
     // ---- slot helpers (mutex held) -------------------------------------------------------------------------
     Result<uint32_t> allocResourceSlot() {
@@ -768,17 +771,17 @@ struct Gpu::Impl {
                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     }
 
-    nvrhi::IFramebuffer* framebufferFor(const std::vector<nvrhi::ITexture*>& colors, nvrhi::ITexture* depth) {
-        std::string key;
-        for (nvrhi::ITexture* t : colors) key += std::format("{:p},", static_cast<void*>(t));
-        key += std::format("d{:p}", static_cast<void*>(depth));
+    nvrhi::IFramebuffer* framebufferFor(const CmdDraw& draw, const std::vector<nvrhi::ITexture*>& colors,
+                                        nvrhi::ITexture* depth) {
+        Attachments key{draw.colorTargets, draw.depthTarget};
         auto it = framebuffers.find(key);
         if (it != framebuffers.end()) return it->second.Get();
         nvrhi::FramebufferDesc fd;
         for (nvrhi::ITexture* t : colors) fd.addColorAttachment(t);
         if (depth) fd.setDepthAttachment(depth);
         nvrhi::FramebufferHandle fb = device->createFramebuffer(fd);
-        framebuffers[key] = fb;
+        framebuffers.emplace(std::move(key), fb);
+        cachedFramebuffers.store(framebuffers.size(), std::memory_order_relaxed);
         return fb.Get();
     }
 };
@@ -1492,11 +1495,24 @@ void Gpu::frameCompleted(uint64_t completedFrame) {
             }
         }
     }
+    std::set<Id> releasedTargets;
     while (!d.retired.empty() && d.retired.front().frame <= completedFrame) {
         Retired& r = d.retired.front();
+        if (const auto* texture = std::get_if<std::unique_ptr<TextureRes>>(&r.keep);
+            texture && ((*texture)->desc.usage & (TextureUsage::RenderTarget | TextureUsage::DepthStencil)))
+            releasedTargets.insert(r.id);
         d.freeResourceSlots.insert(d.freeResourceSlots.end(), r.resourceSlots.begin(), r.resourceSlots.end());
         d.freeSamplerSlots.insert(d.freeSamplerSlots.end(), r.samplerSlots.begin(), r.samplerSlots.end());
         d.retired.pop_front();
+    }
+    if (!releasedTargets.empty()) {
+        // A cached framebuffer owns its textures. Evict after replay, including draws recorded before dispose().
+        std::erase_if(d.framebuffers, [&](const auto& entry) {
+            const auto& [colors, depth] = entry.first;
+            return releasedTargets.contains(depth) ||
+                   std::any_of(colors.begin(), colors.end(), [&](Id id) { return releasedTargets.contains(id); });
+        });
+        d.cachedFramebuffers.store(d.framebuffers.size(), std::memory_order_relaxed);
     }
     d.completeProbes(completedFrame);
     auto it = d.pendingReadbacks.begin();
@@ -1801,7 +1817,7 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             if (c.instanceBuffer && !instanceBuf) return missing("draw instances", c.instanceBuffer);
             if (c.indirectBuffer && !indirectBuf) return missing("draw indirect", c.indirectBuffer);
             transition(c.reads, c.writes);
-            nvrhi::IFramebuffer* fb = d.framebufferFor(colors, depth);
+            nvrhi::IFramebuffer* fb = d.framebufferFor(c, colors, depth);
             if (c.clearColor) {
                 for (nvrhi::ITexture* t : colors) {
                     // Integer targets take the first component as an unsigned value (all channels get it).
@@ -2133,6 +2149,11 @@ void Gpu::registerService(const std::string& name, ServiceHandler handler) {
 }
 
 Result<std::string> Gpu::callService(const std::string& name, const std::string& requestJson) {
+    if (name == "gpu.resources") {
+        std::lock_guard lock(impl_->mutex);
+        return std::format("{{\"cachedFramebuffers\":{},\"pendingRetirements\":{}}}",
+                           impl_->cachedFramebuffers.load(std::memory_order_relaxed), impl_->retired.size());
+    }
     if (name == "gpu.timing.allocate") {
         // Process-wide, including replacement GPU objects and script contexts. The id is opaque to callers.
         static std::mutex allocatorMutex;

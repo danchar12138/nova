@@ -982,6 +982,9 @@ export function nativePass(name: string, textures: Array<GpuTexture | null>, val
  * `upscaler` accepts `op: "info"`, or `op: "set"` with quality, frameGeneration (1..4 frames per rendered frame),
  * and/or reflex (boolean). Invalid requests return `{error, message}` without applying any field. Use renderer setters
  * to synchronize renderer state. `op: "optimal"` queries DLSS dimensions in pixels; it never substitutes native size.
+ * `gpu.resources` reports counts for the device (显存增长、帧缓冲缓存、资源释放). `cachedFramebuffers` counts render-target sets, excluding
+ * display blits. `pendingRetirements` counts resources held until their last recorded GPU work completes.
+ * Counts can lag dispose() by several frames. For process memory in MB see {@link videoMemory}.
  * `gpu.timing.allocate` returns `{ id: string }`, an opaque dimensionless identity unique for this process, including hot reloads.
  * `gpu.timing` returns `frame`, `gpuMs` and the name-aggregated `resolveMs`, in milliseconds. Unavailable durations are -1.
  * Use `ctl graph.get` for per-graph attribution and marker invocation counts.

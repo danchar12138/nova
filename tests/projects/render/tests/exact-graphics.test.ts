@@ -1,5 +1,6 @@
-import { ACESFilmicToneMapping, NoToneMapping, LinearToneMapping, AgXToneMapping, NeutralToneMapping, ACES2ToneMapping, Atmosphere, WindField, Color, ReinhardToneMapping, CineonToneMapping, Scene, PerspectiveCamera, Mesh, PlaneGeometry, NovaError, Renderer, nativeService, param, renderConfig } from "nova";
-import { expect, it, nextFrame } from "nova/test";
+import { linearSceneRgb } from "./linear-scene-rgb";
+import { AreaDownsample, createTexture, TextureUsage, ACESFilmicToneMapping, NoToneMapping, LinearToneMapping, AgXToneMapping, NeutralToneMapping, ACES2ToneMapping, Atmosphere, WindField, Color, ReinhardToneMapping, CineonToneMapping, Scene, PerspectiveCamera, Mesh, InstancedMesh, Matrix4, MeshBasicMaterial, PlaneGeometry, NovaError, Renderer, nativeService, param, renderConfig } from "nova";
+import { expect, it, nextFrame, waitFrames } from "nova/test";
 
 it("exact graphics > reports submitted frames and retains pixel identity across scene edits", async () => {
     const renderer = new Renderer({ width: 16, height: 16, present: false, upscaler: "off" });
@@ -245,4 +246,120 @@ it("exact graphics > HDR settings reject invalid changes and do not create subst
         expect(r.hdrHudlessTexture).toBeNull();
         expect(!!r.hdrOutputTexture).toBe(r.hdrOutput);
     } finally { r.dispose(); }
+});
+
+it("exact graphics > explicit supersampling uses real scene samples and reduces linear HDR before tone mapping", async () => {
+    const r = new Renderer({ width: 96, height: 64, present: false, upscaler: "off" });
+    r.mode = "raster"; r.gi.enabled = r.ao.enabled = r.caustics.enabled = false;
+    r.renderScale = 2;
+    expect([r.renderScale, r.renderWidth, r.renderHeight]).toEqual([2,192,128]);
+    const scene = new Scene(), camera = new PerspectiveCamera(90, 1.5, 0.01, 100);
+    scene.background = new Color(0);
+    const mesh = new InstancedMesh(new PlaneGeometry(.55,20),new MeshBasicMaterial({color:0xffffff}),39);
+    scene.add(mesh);
+    try {
+        for (let frame = 0; frame < 5; frame++) {
+            for (let k = 0; k < 39; k++) mesh.setMatrixAt(k,new Matrix4().makeTranslation((k-19)*1.9 + frame*.167,0,-32));
+            r.render(scene,camera);
+            const rgb = await linearSceneRgb(r);
+            let energy = 0;
+            for (let x = 0; x < 96; x++) energy += rgb[3*(32*96+x)]!;
+            expect(energy).toBeGreaterThan(39*.55*.75);
+            expect(energy).toBeLessThan(39*.55*1.15);
+            expect(r.graphicsSnapshot()?.renderScale).toBe(2);
+            expect(r.graphicsSnapshot()?.taaHistoryBound).toBeNull();
+            expect(r.graphicsSnapshot()?.downsample).toBe("area");
+        }
+        expect(() => { r.renderScale = 2.01; }).toThrow("NV-UPSCALE-0003");
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > oversized supersampling preserves the last valid dimensions and resources", () => {
+    const r = new Renderer({ width: 32, height: 32, present: false, upscaler: "off" });
+    try {
+        r.renderScale = 2;
+        const old = r.outputTexture;
+        expect(() => r.resize(8193,32)).toThrow("NV-RENDER-0001");
+        expect(old.disposed).toBe(false);
+        expect([r.width,r.renderWidth,r.renderScale]).toEqual([32,64,2]);
+        expect(() => { r.renderScale = 2.1; }).toThrow("NV-UPSCALE-0003");
+    } finally { r.dispose(); }
+});
+
+it("exact graphics > supersampled HDR matches an independent render and reduction through scene edits and UI", async () => {
+    const r = new Renderer({ width: 47, height: 31, present: false, upscaler: "taa" });
+    const ref = new Renderer({ width: 47, height: 31, present: false, upscaler: "taa", controls: false });
+    const filter = new AreaDownsample();
+    const expected = createTexture({width:47,height:31,format:"rgba16float",usage:TextureUsage.Storage | TextureUsage.CopySrc});
+    const ui = createTexture({width:47,height:31,format:"rgba8unorm",usage:TextureUsage.Sampled | TextureUsage.CopyDst});
+    const mark = new Uint8Array(47*31*4); mark.set([255,0,255,255],4*(47+1)); ui.write(mark);
+    const camera = new PerspectiveCamera(90,47/31,.01,100), scene = new Scene();
+    scene.background = new Color(0);
+    const front = new Mesh(new PlaneGeometry(5.7,8.2),new MeshBasicMaterial({color:new Color(4,1,.5),opacity:.65,transparent:true}));
+    const back = new Mesh(new PlaneGeometry(11.2,12.5),new MeshBasicMaterial({color:new Color(.25,2,0)}));
+    front.position.z = -15.5; back.position.z = -20; scene.add(front,back);
+    try {
+        for (const renderer of [r,ref]) {
+            renderer.mode = "raster"; renderer.gi.enabled = renderer.ao.enabled = renderer.caustics.enabled = false;
+        }
+        r.ui = ui;
+        for (const [scale,aa,history] of [[1.5,false,null],[1.5,true,false],[1.5,true,true],[2,true,false],[2,true,true],[2,false,null],[2,true,false]] as const) {
+            r.renderScale = scale;
+            ref.resize(Math.round(47*scale), Math.round(31*scale));
+            r.antialiasing = ref.antialiasing = aa ? "taa" : "none";
+            front.position.x += .17;
+            r.render(scene,camera); ref.render(scene,camera);
+            expect(r.upscaling).toBe(false);
+            expect(r.graphicsSnapshot()?.taaHistoryBound).toBe(history);
+            expect(r.graphicsSnapshot()?.downsample).toBe("area");
+            expect([r.sceneColor.width,r.sceneColor.height]).toEqual([47,31]);
+            expect((await r.inspectPixel(Math.floor(r.renderWidth/2),Math.floor(r.renderHeight/2))).objectId).toBe(back.id);
+            filter.dispatch(ref.sceneColor,expected);
+            const [a,b,screen] = await Promise.all([r.sceneColor.read(),expected.read(),r.outputTexture.read()]);
+            const actual = new Uint8Array(a.data), manual = new Uint8Array(b.data);
+            for (let y=0;y<31;y++) for (let x=0;x<47*8;x++) {
+                if (actual[a.rowPitch*y+x] !== manual[b.rowPitch*y+x]) throw new Error(`HDR mismatch at ${x},${y} scale=${scale} taa=${aa}`);
+            }
+            const pixel = new Uint8Array(screen.data,screen.rowPitch+4,4);
+            expect([...pixel]).toEqual([255,0,255,255]);
+        }
+        r.ui = null; r.resize(7,5); expect([r.renderWidth,r.renderHeight]).toEqual([14,10]);
+        r.renderScale = 1; r.render(scene,camera);
+        expect([r.renderWidth,r.renderHeight]).toEqual([7,5]);
+        expect(r.graphicsSnapshot()?.taaHistoryBound).toBe(false);
+        expect(r.graphicsSnapshot()?.downsample).toBeNull();
+        r.dispose(); expect(ui.disposed).toBe(false);
+    } finally { r.dispose(); ref.dispose(); filter.dispose(); expected.dispose(); ui.dispose(); }
+});
+
+it("exact graphics > completed frames release cached attachments through repeated scale changes", async () => {
+    const cached = () => nativeService("gpu.resources", {}).cachedFramebuffers as number;
+    await waitFrames(10);
+    const baseline = cached();
+    const r = new Renderer({width:64,height:48,present:false,upscaler:"taa"});
+    const s = new Scene(), c = new PerspectiveCamera(60,4/3,.1,10);
+    const plane = new Mesh(new PlaneGeometry(1,1),new MeshBasicMaterial({color:0xffffff}));
+    plane.position.z = -2; s.add(plane); r.mode = "raster"; r.gi.enabled = r.ao.enabled = r.caustics.enabled = false;
+    try {
+        r.render(s,c); await waitFrames(10);
+        const live = cached();
+        expect(live).toBeGreaterThan(baseline);
+        for (let i = 0; i < 12; i++) {
+            r.renderScale = i%2 ? 1 : 2;
+            r.render(s,c);
+            // The first target is disposed before this frame is submitted. Both draws must survive.
+            if (i%2) await nextFrame();
+        }
+        await waitFrames(10);
+        expect(cached()).toBe(live);
+        expect((await linearSceneRgb(r))[3*(24*64+32)]!).toBeGreaterThan(.95);
+        r.renderScale = 2; r.render(s,c); r.frameBudget = 0.0001;
+        for (let i = 0; i < 32 && r.renderScale > 1; i++) { r.render(s,c); await nextFrame(); }
+        expect(r.renderScale).toBeLessThan(1.01);
+        r.frameBudget = 0; r.render(s,c);
+        expect(r.renderScale).toBe(2);
+        expect(r.graphicsSnapshot()?.taaHistoryBound).toBe(false);
+    } finally { r.dispose(); }
+    await waitFrames(10);
+    expect(cached()).toBe(baseline);
 });

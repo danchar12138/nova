@@ -28,7 +28,7 @@ struct FrameData
     uint frameIndex;
     uint flags;
     uint pad0;
-    float4 ambientGround;   // rgb = ambient illuminance arriving from below (the ambient term blends ground -> sky by normal.y); w = texture LOD scale (render / display width)
+    float4 ambientGround;   // rgb = ambient illuminance arriving from below (the ambient term blends ground -> sky by normal.y); w = texture LOD scale (min(1, render / display width))
 };
 
 // ---- scene instances (StructuredBuffer<InstanceData>) ----------------------------------------------------------------

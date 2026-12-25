@@ -2,7 +2,7 @@ import { BUILTIN_MATERIAL_DEFINES, rayPrograms } from "./material-defines";
 // The built-in raster renderer: visibility buffer -> material resolve -> HDR -> tone mapping -> present.
 // Everything here is public API of nova: the passes are ordinary RenderGraph passes and the shaders live in lib/shaders/nova.
 import {
-    BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createComputePipeline,
+    AreaDownsample, BufferUsage, ComputePipeline, GpuBuffer, GpuSampler, GpuTexture, GraphicsPipeline, TextureUsage, createBuffer, createComputePipeline,
     createGraphicsPipeline, createSampler, createTexture, nativePass, nativeService, videoMemory,
     UiComposite,
 } from "../gpu";
@@ -497,6 +497,8 @@ export class Renderer {
     private motion!: GpuTexture;
     private taaTextures: GpuTexture[] = [];
     private temporalResolve?: TemporalResolve;
+    private areaReduction?: AreaDownsample;
+    private largeHistory?: GpuTexture[];
     private taaHistoryBound: boolean | null = null;
     private hasTaaOutput = false;
     private taaIndex = 0;
@@ -719,7 +721,7 @@ export class Renderer {
                 if (v !== "auto" && v !== "rr" && v !== "nrd") throw new NovaError("NV-CTL-0001", `render.denoiser: expected auto, rr or nrd, got '${v}'`);
                 this.denoiser = v;
             }, options: { description: "hybrid/pt denoiser: auto | rr | nrd" } },
-            { name: "render.scale", get: () => this.renderScale, set: (v: number) => { this.renderScale = v; }, options: { min: 0.25, max: 1, step: 0.05, description: "fraction of the output resolution the scene renders at" } },
+            { name: "render.scale", get: () => this.renderScale, set: (v: number) => { this.renderScale = v; }, options: { min: 0.25, max: this.maxSceneScale, step: 0.05, description: "scene scale per axis. Above 1 uses linear HDR area reduction before post and UI" } },
             { name: "render.toneMapping", get: () => this.toneOp[0], set: (v: string) => { this.toneOp = tone(v); },
                 options: { description: `tone mapping: ${TONES.map(t => t[0]).join(" | ")}` } },
             { name: "render.paperWhiteNits", get: () => this.paperWhiteNits, set: (v: number) => { this.paperWhiteNits = v; }, options: { min: 20, max: 1000, step: 1, description: "HDR output: luminance of diffuse white and the UI in nits (203 = BT.2408)" } },
@@ -765,14 +767,15 @@ export class Renderer {
     /** Resizes the output in pixels (integers in 1..16384), retaining an explicit renderScale. Takes over display sizing even at the current size. */
     resize(width: number, height: number): void {
         checkOutputSize(width, height);
+        this.resizeTargets(width, height);
         this.stopResize?.();
         this.stopResize = null;
-        this.resizeTargets(width, height);
     }
 
     private resizeTargets(width: number, height: number): void {
         if (width === this.width && height === this.height) return;
         const scale = this.modeName === "reference" ? 1 : this.scaleOverride ?? this.computeScale(this.qualityName, width, height);
+        this.checkSceneSize(width, height, scale);
         this.outputWidth = width;
         this.outputHeight = height;
         this.disposeRenderTargets();
@@ -782,22 +785,29 @@ export class Renderer {
         this.createTargets();
     }
 
+    private get maxSceneScale(): number { return this.upscalerName === "taa" || this.upscalerName === "off" ? 2 : 1; }
+
     /**
-     * Fraction of the output resolution the scene is rendered at (0.25 to 1, exactly 1 in reference mode). Below 1 the temporal pass upsamples to the output size
-     * (TAAU) and textures are sampled with a matching mip bias. Output resizing preserves this choice. Assigning quality
-     * returns to the backend scale; dynamic resolution can adjust the active scale while a GPU budget is enabled.
+     * Scene scale per axis, 0.25..2. Reference requires 1. Below 1 reconstructs at output size.
+     * Above 1 uses spatial supersampling (SSAA, 超采样、首帧抗锯齿、远景细线) with upscaler off or taa.
+     * Scene pixels and main buffer costs scale quadratically (2 means 4x). Each dimension is limited to 16384.
+     * Optional TAA runs at scene size first, with two extra rgba16float histories. Linear HDR area reduction
+     * precedes output-size post, tone mapping and UI. See {@link AreaDownsample} for custom graphs.
+     * Resize retains the request. Quality clears it. Dynamic resolution targets at most 1 while active.
+     * @example renderer.antialiasing = "none"; renderer.renderScale = 2; // spatial only, no temporal history
      */
     get renderScale(): number { return this.scale; }
     set renderScale(value: number) {
-        if (!Number.isFinite(value) || value < 0.25 || value > 1 || (this.modeName === "reference" && value !== 1)) {
-            throw new NovaError("NV-UPSCALE-0003", "renderScale must be 0.25..1 and exactly 1 in reference mode");
+        if (!Number.isFinite(value) || value < 0.25 || value > this.maxSceneScale || (this.modeName === "reference" && value !== 1)) {
+            throw new NovaError("NV-UPSCALE-0003", "renderScale must be 0.25..2, exactly 1 in reference mode, and values above 1 need upscaler=off or taa");
         }
-        this.scaleOverride = value;
         this.applyScale(value);
+        this.scaleOverride = value;
     }
 
     private applyScale(value: number): void {
         if (value === this.scale) return;
+        this.checkSceneSize(this.width,this.height,value);
         this.scale = value;
         this.disposeRenderTargets();
         this.updateRenderSize();
@@ -916,6 +926,7 @@ export class Renderer {
      * positionHistoryVertices counts GPU position records written for CPU mesh motion, including initialization.
      * aoRequested is the switch. ao identifies the submitted separate visibility path ("screen", "ray" or null).
      * aoRadiusMeters is its float32 input. A submitted pass need not affect every pixel or the final image.
+     * downsample is "area" for linear HDR reduction, null otherwise. See {@link Renderer.renderScale}.
      * jitterXPx and jitterYPx are projection shifts in render pixels (+right, +down). taaHistoryBound says whether
      * {@link TemporalResolve} received a previous frame, null for other paths. Individual pixels may reject history.
      * @example console.log(renderer.graphicsSnapshot());
@@ -1051,6 +1062,7 @@ export class Renderer {
             aoRequested: this.ao.enabled, ao, aoRadiusMeters: ao ? Math.fround(this.ao.radius) : null,
             toneMapping: this.toneOp[0], requestedMode: renderConfig.mode, mode: this.modeName, packageModes: renderConfig.packageModes,
             upscaler: reference || this.lookData ? "off" : vendor ? this.upscalerName : this.temporal ? "taa" : this.upscaling ? "spatial" : "off",
+            downsample: this.reducing ? "area" : null,
             denoiser: this.hybridLike ? (this.rayReconstruction ? "rr" : "nrd") : null,
             jitterXPx: this.jitter[0], jitterYPx: this.jitter[1], taaHistoryBound: this.taaHistoryBound,
             debugView: this.debugView, exposureScale: this.exposureScale,
@@ -1095,6 +1107,7 @@ export class Renderer {
             throw new NovaError("NV-RENDER-0001", `unknown renderer mode: ${value}`);
         }
         const scale = value === "reference" ? 1 : this.scaleOverride ?? this.computeScale(this.qualityName, this.width, this.height, value);
+        this.checkSceneSize(this.width,this.height,scale);
         if (this.modeName === "reference") this.refTracer?.dispose();
         this.modeName = value;
         if (value !== "hybrid" && value !== "pt") { this.hybridTargets?.dispose(); this.hybridTargets = null; }
@@ -1207,14 +1220,29 @@ export class Renderer {
     }
 
     /** True when the temporal pass produces an image larger than the one that was rendered. */
-    get upscaling(): boolean { return this.renderWidth !== this.width || this.renderHeight !== this.height; }
+    get upscaling(): boolean { return this.renderWidth < this.width || this.renderHeight < this.height; }
+    private get reducing(): boolean { return this.renderWidth > this.width || this.renderHeight > this.height; }
+
+    private checkSceneSize(width: number, height: number, scale: number): void {
+        if (Math.round(Math.max(width,height)*scale) > 16384) {
+            throw new NovaError("NV-RENDER-0001", `renderScale ${scale} at ${width}x${height} exceeds the 16384 pixel scene limit`);
+        }
+    }
 
     private updateRenderSize(): void {
-        this.internalWidth = Math.min(this.width, Math.max(16, Math.round(this.width * this.scale)));
-        this.internalHeight = Math.min(this.height, Math.max(16, Math.round(this.height * this.scale)));
+        this.internalWidth = Math.max(Math.min(16,this.width), Math.round(this.width*this.scale));
+        this.internalHeight = Math.max(Math.min(16,this.height), Math.round(this.height*this.scale));
+    }
+
+    private disposeLargeHistory(): void {
+        if (!this.largeHistory) return;
+        for (const t of this.largeHistory) t.dispose();
+        this.largeHistory = undefined;
+        this.hasTaaOutput = false;
     }
 
     private disposeRenderTargets(): void {
+        this.disposeLargeHistory();
         this.visibility.dispose(); this.depth.dispose(); this.hdr.dispose(); this.motion.dispose();
     }
 
@@ -1230,7 +1258,7 @@ export class Renderer {
     }
 
     /** Borrowed SDR output including UI (sRGB rgba8). Reacquire after resize. For supersampled output
-     * set present:false and use {@link AreaDownsample.presentSrgb} to filter before the final blit. */
+     * see {@link Renderer.renderScale} or use {@link AreaDownsample.presentSrgb} for a custom final blit. */
     get outputTexture(): GpuTexture { return this.canvas; }
 
     /** Borrowed HDR output including UI, or null if disabled. rgba16float encoded as hdrFormat (scRGB or PQ).
@@ -1247,7 +1275,7 @@ export class Renderer {
             throw new NovaError("NV-UPSCALE-0003", "DLSS quality is shared; synchronize renderers before rendering");
         }
         this.updateDynamicResolution();   // before anything of this frame is recorded: reallocated targets must not be used by commands already recorded
-        if (this.lookData && (this.modeName !== "raster" || this.upscaling || this.hdrOutput)) {
+        if (this.lookData && (this.modeName !== "raster" || this.upscaling || this.reducing || this.hdrOutput)) {
             throw new NovaError("NV-RENDER-0001", "look data needs SDR raster at output resolution");
         }
         const uploaded = this.resources.uploadedBytes;
@@ -1307,6 +1335,8 @@ export class Renderer {
         this.shadowReset?.dispose();
         for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.canvasHdr, this.hudless, this.hudlessHdr, this.dfg, this.motion, ...this.taaTextures]) t?.dispose();
         this.temporalResolve?.dispose();
+        this.areaReduction?.dispose();
+        this.disposeLargeHistory();
         this.linearClamp.dispose();
         this.decalSystem.dispose();
         this.refraction.dispose();
@@ -1339,10 +1369,14 @@ export class Renderer {
         this.dfg = createTexture({ width: 64, height: 64, format: "rgba16float", usage: TextureUsage.Sampled | TextureUsage.Storage, name: "nova dfg" });
     }
 
+    private historyPair(width: number, height: number): GpuTexture[] {
+        return [0, 1].map(i => createTexture({ width, height, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: `nova taa ${i}` }));
+    }
+
     private createTargets(): void {
         this.createRenderTargets();
         const w = this.width, h = this.height;
-        this.taaTextures = [0, 1].map((i) => createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: `nova taa ${i}` }));
+        this.taaTextures = this.historyPair(w,h);
         this.taaReset = true;
         this.canvas = createTexture({ width: w, height: h, format: "rgba8unorm", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova canvas" });
         this.canvasHdr = this.hdrOutput ? createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Storage | TextureUsage.Sampled, name: "nova canvas hdr" }) : null;
@@ -1911,7 +1945,7 @@ export class Renderer {
         }
         // The GPU projection carries the sub-pixel jitter; culling, shadows and the previous-frame matrix stay unjittered.
         this.prevJitter = this.jitter;
-        this.jitter = this.temporal ? TemporalResolve.jitter(this.frameIndex, this.width / this.renderWidth) : [0, 0];
+        this.jitter = this.temporal ? TemporalResolve.jitter(this.frameIndex, Math.max(1, this.width / this.renderWidth)) : [0, 0];
         const proj = this.depthProjection.copy(camera.projectionMatrix);
         this.projFocal = [proj.elements[0]!, proj.elements[5]!];
         this.perspective = proj.elements[11] === -1;
@@ -1938,7 +1972,7 @@ export class Renderer {
             f.set([0, 0, 0, 0], 96);
         }
         f.set([ambient.x, ambient.y, ambient.z, 0], 100);
-        f.set([ambientGround.x, ambientGround.y, ambientGround.z, this.renderWidth / this.width], 116);
+        f.set([ambientGround.x, ambientGround.y, ambientGround.z, Math.min(1, this.renderWidth / this.width)], 116);
         f.set([scene.environmentIntensity, 0, this.autoExposure ? 1 : 0, this.exposureScale], 104);
         const env = this.referenceAtmosphere ? null
             : (this.modeName !== "reference" && atmo ? atmo.update(this.environments, cam.y) : null)
@@ -2626,17 +2660,23 @@ export class Renderer {
             this.upscalerValues[0] = uiFlag;
             nativePass("streamline.frame", [this.hdr, this.depth, this.motion, null, hudless, ui], this.upscalerValues);
         }
-        if (!this.temporalPass) {
+        if (!this.needsResolve) {
             this.hasTaaOutput = false;
             this.taaReset = true;
             return;
         }
         const out = this.taaTextures[this.taaIndex];
-        const history = this.temporal && !this.taaReset && this.hasTaaOutput ? this.taaTextures[1 - this.taaIndex] : undefined;
-        (this.temporalResolve ??= new TemporalResolve()).dispatch({
-            current: this.hdr, history, depth: this.depth, motion: this.motion, output: out, jitter: this.jitter,
-        });
-        this.taaHistoryBound = !!history;
+        let resolved = this.hdr;
+        if (this.temporal || this.upscaling) {
+            const pair = this.reducing ? (this.largeHistory ??= this.historyPair(this.renderWidth,this.renderHeight)) : this.taaTextures;
+            const history = this.temporal && !this.taaReset && this.hasTaaOutput ? pair[1 - this.taaIndex] : undefined;
+            resolved = pair[this.taaIndex];
+            (this.temporalResolve ??= new TemporalResolve()).dispatch({
+                current: this.hdr, history, depth: this.depth, motion: this.motion, output: resolved, jitter: this.jitter,
+            });
+            this.taaHistoryBound = !!history;
+        } else this.disposeLargeHistory();
+        if (this.reducing) (this.areaReduction ??= new AreaDownsample()).dispatch(resolved,out);
         this.hasTaaOutput = this.temporal;
         this.taaReset = false;
         this.taaIndex = 1 - this.taaIndex;
@@ -2644,14 +2684,14 @@ export class Renderer {
 
     /** True when the scene is rendered with a sub-pixel jitter and accumulated over frames. */
     private get temporal(): boolean { return !this.lookData && this.antialiasing === "taa" && this.modeName !== "reference"; }
-    private get temporalPass(): boolean { return this.modeName !== "reference" && (this.temporal || this.upscaling); }
+    private get needsResolve(): boolean { return this.modeName !== "reference" && (this.temporal || this.upscaling || this.reducing); }
 
     /** Discards the temporal history (TAA); call after a camera cut or teleport. */
     resetTemporal(): void { this.taaReset = true; }
 
     /** Scene radiance after resolve, forward and anti-aliasing, before tone mapping: linear Rec.709, rgba16float (unit: 1.0 = diffuse white under exposure 1). */
     get sceneColor(): GpuTexture {
-        return this.temporalPass ? this.taaTextures[1 - this.taaIndex] : this.hdr;
+        return this.needsResolve ? this.taaTextures[1 - this.taaIndex] : this.hdr;
     }
 
     private runExposure(): void {
