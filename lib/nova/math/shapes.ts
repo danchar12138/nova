@@ -62,17 +62,21 @@ export class Box3 {
         for (const c of corners) this.expandByPoint(c);
         return this;
     }
-    /** Ray hit distance, or null. */
+    /** Nearest forward boundary distance, or null for an empty box, zero direction or miss. */
     intersectRay(ray: Ray): number | null {
+        if (this.isEmpty() || (ray.direction.x === 0 && ray.direction.y === 0 && ray.direction.z === 0)) return null;
         let tmin = -Infinity, tmax = Infinity;
         for (const axis of ["x", "y", "z"] as const) {
-            const inv = 1 / ray.direction[axis];
-            let t0 = (this.min[axis] - ray.origin[axis]) * inv, t1 = (this.max[axis] - ray.origin[axis]) * inv;
-            if (t0 > t1) [t0, t1] = [t1, t0];
-            tmin = Math.max(tmin, t0);
-            tmax = Math.min(tmax, t1);
+            const d = ray.direction[axis], o = ray.origin[axis];
+            if (d === 0) {
+                if (o < this.min[axis] || o > this.max[axis]) return null;
+                continue;
+            }
+            const lo = (this.min[axis] - o) / d, hi = (this.max[axis] - o) / d;
+            tmin = Math.max(tmin, d > 0 ? lo : hi);
+            tmax = Math.min(tmax, d > 0 ? hi : lo);
+            if (tmax < Math.max(tmin, 0)) return null;
         }
-        if (tmax < Math.max(tmin, 0)) return null;
         return tmin >= 0 ? tmin : tmax;
     }
 }

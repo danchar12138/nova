@@ -70,6 +70,18 @@ describe("shapes", () => {
         near(box.intersectRay(new Ray(new Vector3(0, 0, 5), new Vector3(0, 0, -1)))!, 4);
         expect(box.intersectRay(new Ray(new Vector3(5, 5, 5), new Vector3(0, 0, -1)))).toBe(null);
     });
+    it("parallel rays include box boundaries without turning a miss into NaN", () => {
+        const box = new Box3(new Vector3(-1,-1,-1), new Vector3(1,1,1));
+        const ray = new Ray(new Vector3(1,1,5), new Vector3(-0,0,-1));
+        expect(ray.intersectBox(box)).toBe(4);
+        ray.origin.set(1,2,5);
+        expect(ray.intersectBox(box)).toBe(null);
+        ray.origin.set(1,0,0);
+        expect(ray.intersectBox(box)).toBe(1);
+        expect(ray.intersectBox(new Box3())).toBe(null);
+        ray.direction.set(0,0,0);
+        expect(ray.intersectBox(box)).toBe(null);
+    });
     it("Frustum culls with the reverse-Z projection", () => {
         const view = new Matrix4(), proj = new Matrix4().makePerspectiveInfiniteReverseZ(Math.PI / 2, 1, 0.1);
         const f = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(proj, view));
