@@ -1,4 +1,4 @@
-import { BoxGeometry, PlaneGeometry, EditableMesh, extrude, lathe, loft, sweep, tube, SphereGeometry, BufferAttribute,
+import { BoxGeometry, PlaneGeometry, EditableMesh, extrude, triangulate, lathe, loft, sweep, tube, SphereGeometry, BufferAttribute,
     BufferGeometry, subdivideGeometry, mergeGeometries, auditGeometry, Mesh, Physics, Raycaster, Vector3 } from "nova";
 import { describe, expect, it } from "nova/test";
 
@@ -101,6 +101,122 @@ describe("control faces",()=>{
         const mesh = new Mesh(out);
         expect(new Raycaster(new Vector3(0,0,4)).intersectObject(mesh).length).toBe(0);
         expect(new Raycaster(new Vector3(0.7,0.27,4)).intersectObject(mesh)[0].materialId).toBe(9);
+    });
+
+    it("keeps generated annular diagonals local across scales, winding and opposing caps",()=>{
+        for (const scale of [1e-5,1,1e5]) {
+            const circle = (r:number)=>Array.from({length:64},(_,i)=>{
+                const t = i*Math.PI/32;
+                return [scale*r*Math.cos(t),scale*r*Math.sin(t)] as const;
+            });
+            const outer = circle(2), hole = circle(1).reverse(), points = outer.concat(hole);
+            const triangles = triangulate(outer,[hole]);
+            expect(triangles.length).toBe(128*3);
+            let area = 0, smallest = Infinity;
+            for (let i = 0; i < triangles.length; i+=3) for (let j = 0; j < 3; j++) {
+                const [x,y] = points[triangles[i+j]], [a,b] = points[triangles[i+(j+1)%3]], [c,d] = points[triangles[i+(j+2)%3]];
+                const cross = (a-x)*(d-y)-(b-y)*(c-x);
+                if (!j) area += cross/2;
+                smallest = Math.min(smallest,Math.atan2(cross,(a-x)*(c-x)+(b-y)*(d-y)));
+            }
+            expect(area/(scale*scale)).toBeCloseTo(96*Math.sin(Math.PI/32),8);
+            expect(smallest).toBeGreaterThan(5*Math.PI/180);
+            const edit = EditableMesh.extrude(outer,scale,{holes:[hole]});
+            const parts = edit.partitionFaces([0,1]);
+            expect(parts.length).toBe(128);
+            expect(parts.every(f=>edit.face(f).rings[0].length===4)).toBe(true);
+            expect(edit.isClosed).toBe(true);
+        }
+    });
+
+    it("partitions holes without resampling or changing any draw triangles, including split seams",()=>{
+        const g = EditableMesh.extrude(square,1,{holes:[opening]}).setMaterial([0],7).toGeometry().computeTangents();
+        g.setAttribute("stamp",new BufferAttribute(Uint32Array.from({length:g.vertexCount},(_,k)=>0xffffffff-k),1));
+        const edit = EditableMesh.fromGeometry(g,{polygons:true});
+        function signature(mesh: BufferGeometry) {
+            const values = Array.from(mesh.index!.array,i=>["position","normal","uv","stamp","tangent","materialId","sourceFaceId","sourceMesh"].flatMap(name=>{
+                const a = mesh.attributes[name];
+                return Array.from(a.array.subarray(i*a.itemSize,(i+1)*a.itemSize));
+            }));
+            return Array.from({length:values.length/3},(_,i)=>JSON.stringify(values.slice(3*i,3*i+3))).sort();
+        }
+        expect(()=>edit.partitionFaces([0,99])).toThrow("unknown face");
+        expect(edit.faceCount).toBe(10);
+        const top = edit.partitionFaces([0,0]);
+        expect(top).toEqual([0,10,11,12]);
+        expect(edit.face(1).rings.length).toBe(2);
+        for (const id of top) {
+            expect(edit.face(id).rings[0].length).toBe(4);
+            expect(edit.face(id).sourceFaceId).toBe(0);
+        }
+        expect(edit.partitionFaces(top)).toEqual(top);
+        expect(edit.partitionFaces([1]).length).toBe(4);
+        expect(signature(edit.toGeometry())).toEqual(signature(g));
+        expect(edit.extrudeRegion(top,0.3).length).toBe(8);
+        expect(edit.isClosed).toBe(true);
+    });
+
+    it("keeps convex partitions editable, respects budgets and gives the same surface via either route",()=>{
+        const opt = {...cc,partition:"convex",minAreaRatio:.1,levels:2,creaseAngle:1} as const;
+        for (const [ring,holes] of [[square,[opening]],[[[-2,-2],[2,-2],[2,2],[1,2],[1,-1],[-1,-1],[-1,2],[-2,2]],[]]] as const) {
+            const edit = EditableMesh.extrude(ring,0.5,{holes});
+            const source = edit.toGeometry(), original = corners(source);
+            const partial = subdivideGeometry(source,{...opt,maxTriangles:64});
+            expect(partial.subdivisionStats.passes).toBe(0);
+            expect(partial.subdivisionStats.smoothing).toEqual([]);
+            expect(corners(partial)).toEqual(original);
+            const surface = subdivideGeometry(source,opt);
+            expect(surface.subdivisionStats.triangles).toBe(4*partial.subdivisionStats.nextTriangles!);
+            expect(surface.subdivisionStats.smoothing![1]!.reducedVertices).toBeGreaterThan(0);
+            expect(corners(source)).toEqual(original);
+            const mid = subdivideGeometry(source,{...opt,levels:1});
+            const resumed = subdivideGeometry(mid,{...cc,levels:1,minAreaRatio:.1,creases:mid.subdivisionStats.creases});
+            expect(corners(resumed)).toEqual(corners(surface));
+            edit.partitionFaces([0,1]);
+            const explicit = subdivideGeometry(edit.toGeometry(),{...opt,partition:undefined});
+            const signature = (g:BufferGeometry)=>corners(g).map(v=>JSON.stringify(v)).sort();
+            expect(signature(explicit)).toEqual(signature(surface));
+            expect(EditableMesh.fromGeometry(surface).isClosed).toBe(true);
+            expect(new Raycaster(new Vector3(0,0,3)).intersectObject(new Mesh(surface)).length).toBe(0);
+        }
+        for (const minAreaRatio of [0,-1,1.1,NaN,Infinity]) expect(()=>subdivideGeometry(new PlaneGeometry(),{...opt,minAreaRatio})).toThrow("minAreaRatio");
+        expect(()=>subdivideGeometry(new PlaneGeometry(),{partition:"convex"})).toThrow("partition");
+        expect(()=>subdivideGeometry(new PlaneGeometry(),{minAreaRatio:.1})).toThrow("minAreaRatio");
+    });
+
+    it("bounds signed areas of both quad diagonals against linear subdivision, preserving all openings",()=>{
+        const rect = (x:number,y:number,d:number)=>[[x,y],[x+d,y],[x+d,y+d],[x,y+d]] as const;
+        const holes = Array.from({length:16},(_,i)=>rect(.5+i%4,.5+Math.floor(i/4),.5));
+        const g = EditableMesh.extrude(rect(0,0,5),.5,{holes}).toGeometry().computeTangents();
+        const opt = {...cc,partition:"convex",creaseAngle:1} as const;
+        const linear = subdivideGeometry(g,{...opt,strength:0}), limited = subdivideGeometry(g,{...opt,minAreaRatio:.2});
+        const at = (m: BufferGeometry,i:number)=>new Vector3().fromBufferAttribute(m.attributes.position,m.index!.array[i]);
+        function area(m:BufferGeometry,i:number,j:number,k:number) {
+            const o = at(m,i);
+            return at(m,j).sub(o).cross(at(m,k).sub(o));
+        }
+        let smallest = Infinity;
+        for (let i = 0; i < limited.indexCount; i+=6) for (const [a,b,c] of [[0,1,2],[0,2,5],[1,2,5],[1,5,0]]) {
+            const ref = area(linear,i+a,i+b,i+c);
+            smallest = Math.min(smallest,area(limited,i+a,i+b,i+c).dot(ref)/ref.lengthSq());
+        }
+        expect(smallest >= .2-1e-8).toBe(true);
+        const out = subdivideGeometry(g,{...opt,minAreaRatio:.1,levels:2}), mesh = new Mesh(out);
+        expect(JSON.stringify(auditGeometry(out).issues)).toBe("{}");
+        expect(EditableMesh.fromGeometry(out).isClosed).toBe(true);
+        for (const [[x,y]] of holes) {
+            expect(new Raycaster(new Vector3(x+.25,y+.25,3)).intersectObject(mesh).length).toBe(0);
+            const hits = new Raycaster(new Vector3(x+.75,y+.23,3)).intersectObject(mesh);
+            expect(hits.length === 1 || hits.length === 2).toBe(true);
+            for (const hit of hits) expect(hit.distance).toBeCloseTo(2.5,7);
+            if (hits.length === 2) {
+                const edge = hits.map(hit=>{
+                    expect(Math.min(...hit.barycentric)).toBeCloseTo(0,8);
+                    return hit.barycentric.flatMap((w,k)=>w > 1e-8 ? [out.index!.array[hit.faceIndex*3+k]] : []).sort();
+                });
+                expect(edge[0]).toEqual(edge[1]);
+            }
+        }
     });
 
     it("matches analytic face, edge and corner points and removes draw-diagonal bias",()=>{

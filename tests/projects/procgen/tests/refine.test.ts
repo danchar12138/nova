@@ -86,6 +86,10 @@ describe("refinement", () => {
         const ring = mergeGeometries(parts,{sharedIds:true});
         const controls = {scheme:"loop",levels:2,creaseAngle:1} as const;
         expect(() => subdivideGeometry(ring,controls)).toThrow("collapses");
+        const guarded = subdivideGeometry(ring,{...controls,minAreaRatio:0.1});
+        expect(guarded.subdivisionStats.smoothing!.some(s=>s.minimumStrength<1)).toBe(true);
+        expect(EditableMesh.fromGeometry(guarded).isClosed).toBe(true);
+        expect(JSON.stringify(auditGeometry(guarded).issues)).toBe("{}");
         const refined = subdivideGeometry(ring,{...controls,strength:0.5});
         expect(ray(0.7,0.27).intersectObject(new Mesh(refined,new MeshBasicMaterial()))[0].materialId).toBe(5);
         for (const g of [rounded,hard,refined,subdivideGeometry(new SphereGeometry(),{scheme:"loop"})]) {

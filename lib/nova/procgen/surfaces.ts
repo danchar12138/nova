@@ -96,7 +96,8 @@ function section(outline: Outline, holes: readonly Outline[]) {
 
 /** Triangulate a simple 2D outline with disjoint interior holes (多孔轮廓三角剖分).
  * Omit repeated endpoints. Either winding works. CCW indices reference the original outline
- * then holes in input order. Invalid boundaries throw NV-GEOMETRY-0001.
+ * then holes in input order. Concave and perforated caps improve interior diagonals after ear clipping.
+ * Boundary edges and original points are preserved. Invalid boundaries throw NV-GEOMETRY-0001.
  * @example const ids = triangulate([[0,0],[2,0],[2,1],[0,1]]);
  */
 export function triangulate(outline: Outline, holes: readonly Outline[] = []): number[] {

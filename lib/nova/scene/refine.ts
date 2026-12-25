@@ -1,6 +1,6 @@
 import { JointWeights, SkinBuilder } from "./skin-weights";
 import { BufferAttribute, BufferGeometry, type TypedArray } from "./geometry";
-import { controlFaces } from "./control-faces";
+import { controlFaces, convexParts } from "./control-faces";
 import { Vector3 } from "../math/vector";
 import { NovaError } from "../errors";
 
@@ -114,8 +114,17 @@ export function mergeGeometries(geometries: readonly BufferGeometry[], options: 
 export interface SubdivisionOptions {
     /** Default linear preserves planes. Loop uses triangles. Catmull-Clark uses polygonTriangles, or triangles if absent. */
     scheme?: "linear" | "loop" | "catmull-clark";
+    /** Catmull-Clark only. Split holes and concavities into convex groups on existing diagonals before the
+     * first pass. Uses the original face plane for turn tests. No change to the input or later quad groups. */
+    partition?: "convex";
     /** Smooth schemes only. Per-level position blend from linear (0) to full smoothing (1, default). Reduce for narrow faces near pinned corners. */
     strength?: number;
+    /** Optional local fold prevention (防翻面) for Loop and Catmull-Clark. Fraction in (0,1] of each
+     * linear child's signed area projected onto the parent plane. Tests both diagonals of each quad.
+     * Halves smoothing locally across linked vertex IDs, including skin. Requires positive linear areas.
+     * Uses linear placement after 24 reductions, errors if still unresolved after 32 rounds.
+     * Extra position storage and validation passes. Omit for exact requested smoothing or an error. */
+    minAreaRatio?: number;
     /** Smooth schemes only. Sharp edge endpoints use vertexId, or vertex indices if absent. Boundaries are always sharp.
      * Two sharp edges smooth along a crease, three or more pin the corner. An isolated end smooths normally. */
     creases?: readonly (readonly [number, number])[];
@@ -139,6 +148,9 @@ export interface SubdivisionStats {
     scheme: "linear" | "loop" | "catmull-clark";
     /** Explicit and angle-selected interior creases after completed levels, reusable with the returned mesh. */
     creases: readonly (readonly [number, number])[];
+    /** With minAreaRatio, one record per completed level. Counts distinct topology vertices whose movement
+     * was reduced. minimumStrength is the smallest applied fraction of full smoothing on that level. */
+    smoothing?: readonly {reducedVertices:number; minimumStrength:number}[];
     /** Input triangle count. */
     sourceTriangles: number;
     triangles: number;
@@ -398,17 +410,28 @@ interface Cage {
     normals: Vector3[];
 }
 
-function polygonCage(mesh: BufferGeometry): Cage {
-    // A triangulated disk with T triangles has T+2 corners. Reject holes before using a face point.
-    const count = mesh.indexCount/3 + 2*(mesh.polygonTriangles?.length ?? mesh.indexCount/3);
-    const cage: Cage = {corners:new Uint32Array(count),owner:new Uint32Array(count),next:new Uint32Array(count),rings:[],normals:[]};
+function polygonCage(mesh: BufferGeometry, partition: boolean): Cage {
+    const rings: number[][] = [], normals: Vector3[] = [];
+    const idx = mesh.index?.array, ids = mesh.attributes.vertexId, pos = mesh.attributes.position;
+    let count = 0, face = 0;
+    for (const control of controlFaces(mesh)) {
+        const {normal,start,end} = control;
+        let pieces = control.rings;
+        if (ids) {
+            const all = pieces.length === 1 ? pieces[0] : pieces.flat();
+            if (new Set(all.map(i=>ids.getX(i))).size !== all.length) invalid(`repeated vertexId in polygon ${face}`);
+        }
+        if (partition && end-start > 3) {
+            const triangles = Array.from({length:end-start},(_,i)=>idx ? idx[start+i] : start+i);
+            const parts = convexParts(triangles,normal,(i,out)=>out.fromBufferAttribute(pos,i));
+            if (parts.length > 1) pieces = parts.map(part=>part.ring);
+        } else if (pieces.length !== 1) invalid(`Catmull-Clark polygon ${face} contains holes. Use partition:"convex" or EditableMesh.partitionFaces`);
+        for (const ring of pieces) { rings.push(ring); normals.push(normal); count += ring.length; }
+        face++;
+    }
+    const cage: Cage = {corners:new Uint32Array(count),owner:new Uint32Array(count),next:new Uint32Array(count),rings,normals};
     let offset = 0;
-    for (const {rings,normal} of controlFaces(mesh)) {
-        const f = cage.rings.length, ring = rings[0];
-        if (rings.length !== 1) invalid(`Catmull-Clark polygon ${f} contains holes. Partition into simple faces first, e.g. EditableMesh.triangulateFaces`);
-        const ids = mesh.attributes.vertexId;
-        if (ids && new Set(ring.map(i=>ids.getX(i))).size !== ring.length) invalid(`repeated vertexId in polygon ${f}`);
-        cage.rings.push(ring); cage.normals.push(normal);
+    for (const [f,ring] of rings.entries()) {
         cage.corners.set(ring,offset);
         for (let j = 0; j < ring.length; j++) {
             cage.owner[offset+j] = f;
@@ -417,6 +440,76 @@ function polygonCage(mesh: BufferGeometry): Cage {
         offset += ring.length;
     }
     return cage;
+}
+
+// Compare to the linear child on this pass. Testing the other diagonal also keeps a reflex quad from
+// becoming the next pass's control face. Collect an entire round before changing any shared positions.
+function limitSmoothing(source: BufferGeometry, out: BufferGeometry, edges: number[], cage: Cage | undefined,
+                        linear: Float32Array, ratio: number, strength: number, level: number) {
+    const idx = out.index!.array, pos = out.attributes.position.array, ids = out.attributes.vertexId.array;
+    const origin = new Vector3(), u = new Vector3(), v = new Vector3(), cross = new Vector3(), normal = new Vector3();
+    const area = (p: TypedArray, i: number, j: number, k: number) => {
+        origin.fromArray(p,i*3);
+        return cross.crossVectors(u.fromArray(p,j*3).sub(origin),v.fromArray(p,k*3).sub(origin));
+    };
+    const src = source.index?.array, read = (i: number) => src ? src[i] : i;
+    const reduced = new Map<number,number>(), dirty = new Set<number>();
+    let goal: TypedArray | undefined, minimum = 1;
+    function check(i: number, j: number, k: number, parent: number) {
+        const a = idx[i], b = idx[j], c = idx[k];
+        const reference = area(linear,a,b,c).dot(normal);
+        if (!(reference > 0)) invalid(`level ${level}, parent ${parent} has a nonpositive linear child area. Check precision, partition concave faces or repair the input`);
+        if (area(pos,a,b,c).dot(normal) >= ratio*reference) return;
+        for (const r of [a,b,c]) {
+            const t = r*3;
+            if (pos[t] !== linear[t] || pos[t+1] !== linear[t+1] || pos[t+2] !== linear[t+2]) dirty.add(ids[r]);
+        }
+    }
+    for (let round = 0; ; round++) {
+        dirty.clear();
+        if (cage) {
+            for (let j = 0; j < idx.length; j += 6) {
+                const f = cage.owner[j/6]; normal.copy(cage.normals[f]);
+                check(j,j+1,j+2,f); check(j,j+2,j+5,f);
+                check(j+1,j+2,j+5,f); check(j+1,j+5,j,f);
+            }
+        } else {
+            for (let j = 0; j < idx.length; j += 12) {
+                const t = j/4;
+                normal.copy(area(source.attributes.position.array,read(t),read(t+1),read(t+2)));
+                for (let i = j; i < j+12; i+=3) check(i,i+1,i+2,j/12);
+            }
+        }
+        if (!dirty.size) break;
+        if (round >= 32) invalid(`level ${level} cannot meet minAreaRatio within 32 rounds. Reduce strength or repair narrow faces`);
+        goal ??= pos.slice();
+        for (const id of dirty) {
+            const previous = reduced.get(id) ?? 1;
+            const factor = previous <= 2**-23 ? 0 : previous * 0.5;
+            reduced.set(id,factor); minimum = Math.min(minimum,factor);
+        }
+        for (let i = 0; i < ids.length; i++) if (dirty.has(ids[i])) {
+            const factor = reduced.get(ids[i])!;
+            for (let k = 3*i; k < 3*i+3; k++) pos[k] = linear[k] + (goal[k]-linear[k])*factor;
+        }
+    }
+    const skin = source.bakedSkin, smoothed = out.bakedSkin;
+    if (skin && smoothed && reduced.size) {
+        const rows = new SkinBuilder();
+        for (let i = 0; i < ids.length; i++) {
+            const factor = reduced.get(ids[i]);
+            if (factor === undefined) { rows.copy(smoothed,i); continue; }
+            const row = new JointWeights().add(smoothed,i,factor);
+            if (i < source.vertexCount) row.add(skin,i,1-factor);
+            else {
+                const e = (i-source.vertexCount)*2;
+                row.add(skin,edges[e],(1-factor)/2).add(skin,edges[e+1],(1-factor)/2);
+            }
+            rows.append(row);
+        }
+        rows.bind(out);
+    }
+    return {reducedVertices:reduced.size,minimumStrength:strength*minimum};
 }
 
 // Join normals across UV and label seams. Only split a render vertex if it actually spans different shading fans.
@@ -498,7 +591,8 @@ function shadeSurface(g: BufferGeometry, creases: Creases): void {
 /** Triangle subdivision (网格细分, 自适应细分, 平滑细分, 折痕). Linear by default. Choose scheme:"loop" for
  * triangle cages or scheme:"catmull-clark" for polygon subdivision (多边形细分). The latter follows
  * {@link BufferGeometry.polygonTriangles}, keeps quad groups across levels and requires simple faces without holes.
- * Use {@link EditableMesh.triangulateFaces} to split only selected caps. Their diagonals become control edges.
+ * Set partition:"convex" for holes and concave caps (凸分区), or use {@link EditableMesh.partitionFaces}
+ * to choose specific faces. Retained diagonals become control edges and affect smoothing.
  * Smooth schemes use uniform levels, angle-weighted normals and rebuilt tangents (if present, requires UV).
  * Link UV or material seams by vertexId. UVs and custom data stay face-local. Use creases or creaseAngle for hard edges.
  * Skin weights (蒙皮细分) follow the position stencil by palette ID, including face points and creases.
@@ -508,6 +602,7 @@ function shadeSurface(g: BufferGeometry, creases: Creases): void {
  * Inspect subdivisionStats.limited and nextTriangles before using a budget-limited result. Inputs are unchanged.
  * See {@link displaceGeometry} for relief or {@link EditableMesh.fromGeometry} for local edits.
  * @example const rounded = subdivideGeometry(new BoxGeometry(), {scheme:"catmull-clark", levels:3});
+ * @example const cut = subdivideGeometry(panel, {scheme:"catmull-clark", partition:"convex", minAreaRatio:0.1});
  * @example const smooth = subdivideGeometry(g, {scheme:"loop", levels:2, creaseAngle:Math.PI/3});
  * @example const finer = subdivideGeometry(mesh.geometry, {maxEdge:0.05, maxTriangles:200000});
  */
@@ -516,6 +611,7 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
     const {maxEdge, levels, maxTriangles = 8000000, interpolate} = options;
     const {scheme = "linear", creaseAngle, strength = 1} = options;
     const polygons = scheme === "catmull-clark", smooth = scheme === "loop" || polygons;
+    if (options.partition !== undefined && (!polygons || options.partition !== "convex")) invalid('partition requires scheme:"catmull-clark" and value "convex"');
     if (!smooth && scheme !== "linear") invalid("unknown subdivision scheme");
     if (!smooth && (options.creases !== undefined || creaseAngle !== undefined || options.strength !== undefined))
         invalid("creases, creaseAngle and strength require loop or catmull-clark");
@@ -523,6 +619,10 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
     if (smooth && maxEdge !== undefined) invalid(`${scheme} needs uniform levels, remove maxEdge`);
     if (creaseAngle !== undefined && !(creaseAngle > 0 && creaseAngle <= Math.PI && Number.isFinite(creaseAngle)))
         invalid("creaseAngle must be in (0, pi] radians");
+    const ratio = options.minAreaRatio;
+    if (ratio !== undefined && (!smooth || !Number.isFinite(ratio) || ratio <= 0 || ratio > 1))
+        invalid("minAreaRatio needs loop or catmull-clark and a fraction in (0,1]");
+    const smoothing: {reducedVertices:number;minimumStrength:number}[] = [];
     let creases = options.creases ?? [];
     if (levels !== undefined && maxEdge !== undefined) invalid("choose levels or maxEdge, not both");
     if (levels !== undefined && (!Number.isSafeInteger(levels) || levels < 0)) invalid("levels must be a nonnegative integer");
@@ -551,7 +651,7 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
         const tri = (i: number) => idx ? idx[i] : i;
         const split = new Map<number | string, number>();
         const edges: number[] = [];
-        const cage = polygons && (!passes || passes < (levels ?? 1)) ? polygonCage(mesh) : undefined;
+        const cage = polygons && (!passes || passes < (levels ?? 1)) ? polygonCage(mesh,!passes && options.partition === "convex") : undefined;
         let total = size/3;
         longest = 0;
         const limit = maxEdge !== undefined ? maxEdge*maxEdge : passes < (levels ?? 1) ? 0 : Infinity;
@@ -585,12 +685,13 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
         if (total*3 > 0xffffffff) invalid("subdivision exceeds index capacity");
         const indices = mesh.vertexCount+edges.length/2+(cage?.rings.length ?? 0) > 65536 ? new Uint32Array(total*3) : new Uint16Array(total*3);
         const next = refined(mesh,edges,indices,interpolate,smooth,cage?.rings,options.faceInterpolate), pos = next.attributes.position.array;
+        const linear = ratio === undefined ? undefined : (pos as Float32Array).slice();
         if (smooth) creases = smoothStep(mesh,creases,passes ? undefined : creaseAngle,strength,next,edges,cage);
         const mid = (a: number,b: number) => split.get(key(a,b)) ?? -1;
         let cursor = 0, parentFace = 0;
         const emit = (a: number,b: number,c: number) => {
-            if (!(orientedArea(pos,a,b,c,child).dot(parent) > 0)) {
-                if (smooth) invalid(`${scheme} level ${passes+1}, parent ${parentFace}, child ${cursor/3} collapses or flips. Check creases or reduce strength`);
+            if (!linear && !(orientedArea(pos,a,b,c,child).dot(parent) > 0)) {
+                if (smooth) invalid(`${scheme} level ${passes+1}, parent ${parentFace}, child ${cursor/3} collapses or flips. Check creases, partition concave faces or use minAreaRatio to limit smoothing`);
                 invalid(`triangle ${cursor/3} collapses or flips at float32 precision`);
             }
             indices[cursor++] = a; indices[cursor++] = b; indices[cursor++] = c;
@@ -624,6 +725,7 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
             else if (ca >= 0) { emit(c,ca,b); emit(ca,a,b); }
             else emit(a,b,c);
         }
+        if (linear) smoothing.push(limitSmoothing(mesh,next,edges,cage,linear,ratio!,strength,passes+1));
         mesh = next;
         passes++;
     }
@@ -640,5 +742,6 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
     }
     mesh.name = source.name;
     const stats: SubdivisionStats = {scheme, creases, sourceTriangles, triangles:mesh.indexCount/3, vertices:mesh.vertexCount, passes, longestEdge:Math.sqrt(longest), limited:nextTriangles !== undefined, nextTriangles};
+    if (ratio !== undefined) stats.smoothing = smoothing;
     return Object.assign(mesh,{subdivisionStats:stats});
 }

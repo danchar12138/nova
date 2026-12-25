@@ -2,7 +2,7 @@
 // define adjacency. Triangles only index the flattened rings of a single face.
 import { native } from "nova-native";
 import { JointWeights, SkinBuilder } from "../scene/skin-weights";
-import { controlFaces } from "../scene/control-faces";
+import { controlFaces, convexParts } from "../scene/control-faces";
 import { Vector3 } from "../math/vector";
 import { BufferAttribute, BufferGeometry, type TypedArray } from "../scene/geometry";
 import { invalid, offsetLoop, outlineLoops, triangulateFace } from "./polygon";
@@ -619,13 +619,34 @@ export class EditableMesh {
      * before {@link subdivideGeometry}. The diagonals become editable edges. Preserves corner data, material
      * and provenance. Returns all selected triangle IDs in input order. First triangle keeps its face ID. */
     triangulateFaces(ids: readonly number[]): number[] {
+        return this.splitFaces(ids,false);
+    }
+
+    /** Split selected caps with holes or concave outlines into convex control faces (凸分区, 局部重拓扑).
+     * Uses existing draw diagonals, greedily removing internal control edges. No new vertices or resampling.
+     * Preserves the original render triangles, corner attributes, skin, material and provenance. Triangle order
+     * can change. Returns resulting face IDs in selection order. First piece keeps the original ID.
+     * Use {@link subdivideGeometry} with partition:"convex" to perform this only in the first subdivision cage.
+     * @example const parts = solid.partitionFaces([0,1]); */
+    partitionFaces(ids: readonly number[]): number[] {
+        return this.splitFaces(ids,true);
+    }
+
+    private splitFaces(ids: readonly number[], convex: boolean): number[] {
         const faces = this.faces.slice(), result: number[] = [];
         for (const id of new Set(ids)) {
             const parent = this.getFace(id), corners = parent.rings.flat();
             if (corners.length === 3) { result.push(id); continue; }
-            for (let i = 0; i < parent.triangles.length; i+=3) {
-                const indices = parent.triangles.slice(i,i+3), target = i ? faces.length : id;
-                const face = makeFace(this.vertices, [indices.map(k=>corners[k])], parent.normal, target);
+            const parts = convex ? convexParts(parent.triangles,parent.normal,(i,out)=>out.copy(this.vertices[corners[i]])) :
+                Array.from({length:parent.triangles.length/3},(_,i)=>{
+                    const ring = parent.triangles.slice(i*3,i*3+3);
+                    return {ring,triangles:ring};
+                });
+            if (parts.length === 1) { result.push(id); continue; }
+            for (const [i,{ring:indices,triangles}] of parts.entries()) {
+                const target = i ? faces.length : id;
+                const local = new Map(indices.map((k,j)=>[k,j]));
+                const face = makeFace(this.vertices, [indices.map(k=>corners[k])], parent.normal, target, triangles.map(k=>local.get(k)!));
                 inherit(face,parent);
                 face.imported = parent.imported;
                 face.texcoords = indices.map(k=>(parent.texcoords ?? parent.uv)[k]);

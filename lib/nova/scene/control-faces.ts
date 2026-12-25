@@ -75,3 +75,61 @@ export function* controlFaces(g: BufferGeometry, grouped = true) {
     }
     if (offset !== g.indexCount) throw new NovaError("NV-GEOMETRY-0001","polygonTriangles must cover the entire index");
 }
+
+/** @internal Partition a single oriented draw group without crossing its triangle edges or changing any samples.
+ * A diagonal between two convex pieces can disappear if the two joined corners stay convex. Splice the
+ * half-edge cycles in constant time, then gather the original triangles once per connected piece. */
+export function convexParts(triangles: number[], normal: Vector3, read: (i: number, out: Vector3) => Vector3) {
+    const count = triangles.length, next = new Uint32Array(count), prev = new Uint32Array(count);
+    const owners = new Uint32Array(count/3), sides = new Map<string,number>();
+    const candidates: {i:number; j:number; score:number}[] = [];
+    const root = (i: number) => {
+        while (owners[i] !== i) { owners[i] = owners[owners[i]]; i = owners[i]; }
+        return i;
+    };
+    const a = new Vector3(), b = new Vector3(), c = new Vector3(), cross = new Vector3();
+    // Prefer balanced joins. A negative score rejects a reflex or flat corner in the face projection.
+    function quality(i: number, j: number) {
+        read(triangles[i],b);
+        read(triangles[prev[i]],a).sub(b);
+        read(triangles[next[next[j]]],c).sub(b);
+        const area = cross.crossVectors(c,a).dot(normal);
+        return area > 0 ? area / Math.sqrt(a.lengthSq()*c.lengthSq()) : -1;
+    }
+    for (let i = 0; i < count; i++) {
+        next[i] = i%3 === 2 ? i-2 : i+1;
+        prev[i] = i%3 === 0 ? i+2 : i-1;
+        if (i%3 === 0) owners[i/3] = i/3;
+    }
+    for (let i = 0; i < count; i++) {
+        const x = triangles[i], y = triangles[next[i]], j = sides.get(`${y}:${x}`);
+        if (j === undefined) sides.set(`${x}:${y}`,i);
+        else {
+            const score = Math.min(quality(i,j),quality(j,i));
+            if (score > 0) candidates.push({i,j,score});
+        }
+    }
+    candidates.sort((a,b)=>b.score-a.score);
+    for (const {i,j} of candidates) {
+        const x = root(Math.floor(i/3)), y = root(Math.floor(j/3));
+        if (x === y || quality(i,j) <= 0 || quality(j,i) <= 0) continue;
+        owners[x] = y;
+        next[prev[i]] = next[j]; prev[next[j]] = prev[i];
+        next[prev[j]] = next[i]; prev[next[i]] = prev[j];
+        next[i] = i; next[j] = j;
+    }
+    const parts = new Map<number,{ring:number[]; triangles:number[]}>();
+    for (let i = 0; i < count; i++) {
+        const id = root(Math.floor(i/3));
+        if (!parts.has(id)) parts.set(id,{ring:[],triangles:[]});
+        const part = parts.get(id)!;
+        part.triangles.push(triangles[i]);
+        if (!part.ring.length && next[i] !== i) {
+            let j = i;
+            do { part.ring.push(triangles[j]); j = next[j]; } while (j !== i);
+        }
+    }
+    for (const part of parts.values()) if (part.ring.length !== part.triangles.length/3 + 2 || new Set(part.ring).size !== part.ring.length)
+        throw new NovaError("NV-GEOMETRY-0001","convex partition requires simple control faces");
+    return Array.from(parts.values());
+}

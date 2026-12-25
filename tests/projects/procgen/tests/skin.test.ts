@@ -52,6 +52,22 @@ it("skin field > follows adaptive, Loop and Catmull-Clark stencils through seams
     expect(()=>surfaceSkin(sample)).toThrow("surface changed");
 });
 
+it("skin field > local fold limits apply the same stencil to split skin palettes",()=>{
+    const panel = EditableMesh.extrude([[-1,-1],[1,-1],[1,1],[-1,1]],1,{
+        holes:[[[-.5,-.5],[.5,-.5],[.5,.5],[-.5,.5]]]
+    });
+    const input = bind(panel.toGeometry());
+    for (const scheme of ["loop","catmull-clark"] as const) {
+        const options = {scheme,partition:scheme==="loop" ? undefined : "convex" as const,minAreaRatio:.25,creaseAngle:1,levels:3};
+        const out = subdivideGeometry(input,options);
+        expect(out.subdivisionStats.smoothing!.some(x=>x.reducedVertices>0)).toBe(true);
+        check(out);
+        expect(EditableMesh.fromGeometry(out).isClosed).toBe(true);
+    }
+    const edit = EditableMesh.fromGeometry(input,{polygons:true});
+    edit.partitionFaces([0,1]); check(edit.toGeometry());
+});
+
 it("skin field > preserves weights on extruded walls, Boolean cut interiors, material partitions and repeated cuts", () => {
     const solid = (g: BufferGeometry)=>EditableMesh.fromGeometry(g,{polygons:true});
     const a = solid(bind(new BoxGeometry(2,2,2)));

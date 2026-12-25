@@ -63,6 +63,41 @@ function contains(p: XY, ring: number[], points: XY[]): boolean {
     return inside;
 }
 
+// Ear clipping can create long fans across narrow gaps. Improve only generated interior diagonals.
+// The sum of cotangents opposite the shared edge is negative when the alternate diagonal improves
+// the smaller angles. Keep the existing diagonal on near-ties and never move a boundary sample.
+function improveDiagonals(points: XY[], triangles: number[], areaEps: number): void {
+    const next = (i: number) => i%3 === 2 ? i-2 : i+1;
+    const prev = (i: number) => i%3 === 0 ? i+2 : i-1;
+    const mate = new Int32Array(triangles.length).fill(-1), pending: number[] = [];
+    const open = new Map<string,number>();
+    const pair = (i: number,j: number) => {
+        mate[i] = j;
+        if (j >= 0) { mate[j] = i; pending.push(i); }
+    };
+    for (let i = 0; i < triangles.length; i++) {
+        const x = triangles[i], y = triangles[next(i)], j = open.get(`${y}:${x}`);
+        if (j === undefined) open.set(`${x}:${y}`,i);
+        else pair(i,j);
+    }
+    const dot = (a: XY,b: XY,c: XY) => (a[0]-c[0])*(b[0]-c[0]) + (a[1]-c[1])*(b[1]-c[1]);
+    while (pending.length) {
+        const i = pending.pop()!, j = mate[i];
+        if (j < 0) continue;
+        const k = next(i), l = prev(i), m = next(j), n = prev(j);
+        const x = triangles[i], y = triangles[j], z = triangles[l], w = triangles[n];
+        const a = points[x], b = points[y], c = points[z], d = points[w];
+        if (turn(c,d,b) <= areaEps || turn(d,c,a) <= areaEps) continue;
+        const acb = dot(a,b,c)/turn(a,b,c), adb = dot(a,b,d)/turn(b,a,d);
+        if (acb+adb >= -1e-12*(1+Math.abs(acb)+Math.abs(adb))) continue;
+        // (a,b,c) (b,a,d) -> (c,d,b) (d,c,a). Only the four exterior sides need revisiting.
+        triangles[i] = z; triangles[k] = w; triangles[l] = y;
+        triangles[j] = w; triangles[m] = z; triangles[n] = x;
+        const p = mate[k], q = mate[l], r = mate[m], s = mate[n];
+        pair(k,s); pair(l,p); pair(m,q); pair(n,r);
+    }
+}
+
 /** Triangulate a CCW outer loop and disjoint CW holes. No coordinate welding or synthetic vertices. */
 function triangulateFace(points: XY[], loops: number[][], face: number): number[] {
     let scale = 0;
@@ -172,6 +207,7 @@ function triangulateFace(points: XY[], loops: number[][], face: number): number[
         if (walk.length === n) invalid(face, "cannot triangulate without a degenerate triangle");
     }
     if (Math.abs(area - sum) > areaEps * triangles.length) invalid(face, "triangulation area mismatch");
+    if (triangles.length > 6) improveDiagonals(points,triangles,areaEps);
     return triangles;
 }
 
