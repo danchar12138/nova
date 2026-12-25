@@ -51,7 +51,7 @@ export interface Intersection extends SurfacePoint {
     instanceKey?: number;
 }
 
-/** Casts a ray (灏勭嚎) from `origin` and `direction`, or from a camera through a point and returns the meshes it hits, nearest first, between `near` and `far`. */
+/** Casts a ray (射线) from `origin` and `direction`, or from a camera through a point and returns the meshes it hits, nearest first, between `near` and `far`. */
 export class Raycaster {
     /** Skip groups of adjacent faces missed by the local ray. Disable to scan all faces after the sphere test,
      * e.g. for widely scattered triangle order. No vertex or face reordering. */

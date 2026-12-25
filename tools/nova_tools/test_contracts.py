@@ -159,7 +159,9 @@ print(json.dumps(list(root['commands'])))
         nav = light['matches'][0]['next']
         self.assertEqual(nav['constructor'], ['api', 'PointLight.constructor'])
         self.assertIn('radians', angle['matches'][0]['owner_summary'])
-        self.assertTrue(all(row['total'] for row in rest[:-1]))
+        for row, expected in zip(rest[:-1], ('input', 'Raycaster', 'PointLight', 'SpotLight'), strict=True):
+            with self.subTest(query=row['query']):
+                self.assertIn(['api', expected], [match['lookup_args'] for match in row['matches']])
         self.assertEqual(rest[-2]['matches'][0]['lookup_args'], ['api', 'SpotLight'])
         self.assertEqual(rest[-1]['next']['members'], nav['members'])
         first = self.invoke(*nav['members'], '--limit', '2')
