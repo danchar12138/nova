@@ -421,6 +421,7 @@ export class Renderer {
     private lightsStamp = 0;
 
     private readonly resources = new GpuSceneResources();
+    private packedInstances = 0;
     private vertexMotion = true;
     /** Track CPU position edits for motion vectors on stable topology. Allocates 16 GPU bytes per vertex
      * on first deformation. Disable between renders to release CPU mesh histories. Object transforms and
@@ -862,6 +863,7 @@ export class Renderer {
     /** Last submitted graph, not GPU completion. Sizes in pixels; frame budget in ms. Null before first render.
      * geometryUploadBytes counts CPU payload queued by the geometry cache during this render, excluding
      * instances, materials, GPU deformation and acceleration structures. See {@link BufferAttribute.markUpdated}.
+     * packedInstances counts current instance records packed on CPU, excluding history-only resets.
      * positionHistoryVertices counts GPU position records written for CPU mesh motion, including initialization.
      * aoRequested is the switch. ao identifies the submitted separate visibility path ("screen", "ray" or null).
      * aoRadiusMeters is its float32 input. A submitted pass need not affect every pixel or the final image.
@@ -962,7 +964,7 @@ export class Renderer {
         const reference = this.modeName === "reference";
         const vendor = this.upscalerName === "dlss" || this.upscalerName === "fsr";
         const ao = reference ? null : this.rtaoActive ? "ray" : this.aoActive ? "screen" : null;
-        this.lastGraphics = { ...this.info, geometryUploadBytes, positionHistoryVertices, trackVertexMotion: this.trackVertexMotion,
+        this.lastGraphics = { ...this.info, packedInstances: this.packedInstances, geometryUploadBytes, positionHistoryVertices, trackVertexMotion: this.trackVertexMotion,
             aoRequested: this.ao.enabled, ao, aoRadiusMeters: ao ? Math.fround(this.ao.radius) : null,
             toneMapping: this.toneOp[0], requestedMode: renderConfig.mode, mode: this.modeName, packageModes: renderConfig.packageModes,
             upscaler: reference || this.lookData ? "off" : vendor ? this.upscalerName : this.temporal ? "taa" : this.upscaling ? "spatial" : "off",
@@ -1437,8 +1439,10 @@ export class Renderer {
         const scratchLocal = new Matrix4(), scratchWorld = new Matrix4(), identity = new Matrix4();
         let triangles = 0;
 
+        this.packedInstances = 0;
         // Packs instance `i` of the mesh of `slot` into the record it owns.
         const packOne = (mesh: Mesh, slot: MeshSlot, i: number, useHistory = true): void => {
+            this.packedInstances++;
             const instanced = mesh instanceof InstancedMesh ? mesh : null;
             let world = mesh.matrixWorld;
             if (instanced) {
@@ -1554,17 +1558,14 @@ export class Renderer {
                         slot.parentIdentity = mesh.matrixWorld.equals(identity);
                         slot.version = mesh.worldVersion;
                     }
-                    // A different renderer may already have consumed the sparse flags. A skipped revision
-                    // can include indices outside the current flags, so reacquire all matrices in that case.
-                    if (parentMoved || mesh.allUpdated || poses.version < mesh.sparseBase ||
-                        (poses.version !== mesh.instanceVersion && !mesh.updatedCount)) {
+                    const updated = parentMoved ? null : mesh.changesSince(poses.version);
+                    if (!updated) {
                         for (let i = 0; i < slot.count; i++) packOne(mesh, slot, i);
                         packed = true;
                         touchChunks(slot.start, slot.count);
-                    } else if (mesh.updatedCount > 0) {
-                        const flagged = mesh.updated!;
-                        for (let i = 0; i < slot.count; i++) {
-                            if (!flagged[i]) continue;
+                    } else {
+                        for (const i of updated) {
+                            if (i >= slot.count) continue;
                             packOne(mesh, slot, i);
                             touchedChunks[((slot.start + i) / INSTANCE_CHUNK) | 0] = 1;
                             packed = true;

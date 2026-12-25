@@ -118,36 +118,56 @@ export class InstancedMesh extends Mesh {
     }
     getMatrixAt(index: number, target = new Matrix4()): Matrix4 { return target.fromArray(this.instanceMatrix, index * 16); }
 
-    /** @internal Revision immediately before the currently available sparse changes. */
-    sparseBase = 1;
+    // Keep the last consumed sparse batch for other renderers. A view that misses an entire batch
+    // falls back to a full read. Storage is bounded by the instance capacity, independent of view count.
+    private base = 1;
+    private lastBase = 1;
+    private last: number[] = [];
+    private pending: number[] = [];
     private rangeAdded = false;
-    /** @internal Per-instance "changed" flags (see `addUpdateRange`); null until the first range is added. */
-    updated: Uint8Array | null = null;
-    /** @internal Number of flagged instances; 0 together with `allUpdated` means every instance counts as changed. */
-    updatedCount = 0;
-    /** @internal True when the whole matrix array has to be read again. */
+    private updated?: Uint8Array;
+    /** @internal Full refresh requested by the producer. */
     allUpdated = true;
 
+    /** @internal Indices changed since this view's revision. Null requests a full refresh. */
+    changesSince(version: number): readonly number[] | null {
+        if (this.allUpdated || version < this.lastBase) return null;
+        if (version === this.base) return this.pending;
+        if (this.pending.length === 0) return this.last;
+        // A delayed view can span two sparse batches. Avoid packing the same index twice, which
+        // would incorrectly replace its previous world transform with the current one.
+        return this.last.filter(i => !this.updated![i]).concat(this.pending);
+    }
+
     /** For direct instanceMatrix edits, mark zero-based ranges before setting instanceMatrixNeedsUpdate=true once.
-     * No ranges means full update. {@link InstancedMesh.setMatrixAt} publishes its own changes.
+     * Views can share the last sparse batch. Older views refresh in full. No ranges means full update. {@link InstancedMesh.setMatrixAt} publishes its own changes.
      * NV-GEOMETRY-0001 rejects noninteger and out-of-capacity ranges. Empty ranges are allowed.
      */
     addUpdateRange(start: number, count = 1): void {
         if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) || count < 0 || start < 0 || start + count > this.instanceMatrix.length / 16)
             throw new NovaError("NV-GEOMETRY-0001", `instance range ${start}+${count} exceeds capacity ${this.instanceMatrix.length / 16}`);
-        if (!this.updated || this.updated.length < this.instanceMatrix.length / 16) this.updated = new Uint8Array(this.instanceMatrix.length / 16);
+        if (!this.updated || this.updated.length < this.instanceMatrix.length / 16) {
+            const flags = new Uint8Array(this.instanceMatrix.length / 16);
+            if (this.updated) flags.set(this.updated);
+            this.updated = flags;
+        }
         this.rangeAdded ||= count > 0;
         const end = start + count;
         for (let i = start; i < end; i++) {
-            if (!this.updated[i]) { this.updated[i] = 1; this.updatedCount++; }
+            if (!this.updated[i]) { this.updated[i] = 1; this.pending.push(i); }
         }
     }
 
     /** @internal Called by the renderer after it has read the changes. */
     clearUpdates(): void {
-        if (this.updatedCount > 0) this.updated!.fill(0);
-        this.updatedCount = 0;
-        this.sparseBase = this.instanceVersion;
+        if (!this.allUpdated && this.pending.length === 0) return;
+        for (const i of this.pending) this.updated![i] = 0;
+        const spare = this.last;
+        this.last = this.pending;
+        this.pending = spare;
+        spare.length = 0;
+        this.lastBase = this.allUpdated ? this.instanceVersion : this.base;
+        this.base = this.instanceVersion;
         this.rangeAdded = this.allUpdated = false;
     }
     set instanceMatrixNeedsUpdate(v: boolean) {

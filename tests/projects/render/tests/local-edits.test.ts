@@ -125,6 +125,8 @@ it("local edits > two renderers preserve instance positions and motion across sp
     async function sample(label: string, r: Renderer, steps: number | null) {
         r.render(scene, camera);
         const hit = await r.inspectPixel(width/2,height/2);
+        if (label === "local" || label === "outside") expect(r.graphicsSnapshot()?.packedInstances).toBe(1);
+        if (label === "idle" || label === "still outside") expect(r.graphicsSnapshot()?.packedInstances).toBe(0);
         const rgb = await linearSceneRgb(r), center = (width * (height/2) + width/2) * 3;
         const value = rgb[center]!;
         rows.push({ view: r === a ? "a" : "b", label, value, kind: hit.kind });
@@ -142,6 +144,12 @@ it("local edits > two renderers preserve instance positions and motion across sp
         await sample("skip b",a,1);
         mesh.setMatrixAt(1,new Matrix4().makeTranslation(1.1,0,0));
         await sample("other index pending",b,1); await sample("caught up",a,0);
+        mesh.setMatrixAt(0,new Matrix4().makeTranslation(3*dx,0,0));
+        await sample("first of two",a,1);
+        mesh.setMatrixAt(0,new Matrix4().makeTranslation(4*dx,0,0));
+        await sample("same index twice",b,2);
+        expect(b.graphicsSnapshot()?.packedInstances).toBe(1);
+        await sample("second of two",a,1);
         mesh.position.x += dx; scene.remove(other); scene.add(other);
         await sample("parent and reorder",b,1); await sample("parent and reorder",a,1);
         mesh.setMatrixAt(0,new Matrix4().makeTranslation(1,0,0));
