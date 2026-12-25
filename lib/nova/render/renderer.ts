@@ -1194,7 +1194,8 @@ export class Renderer {
         if (callback) this.stopLoop = onFrame(() => this.animationLoop?.(time.elapsed * 1000));
     }
 
-    /** Borrowed SDR output including UI (sRGB rgba8). Reacquire after resize. */
+    /** Borrowed SDR output including UI (sRGB rgba8). Reacquire after resize. For supersampled output
+     * set present:false and use {@link AreaDownsample.presentSrgb} to filter before the final blit. */
     get outputTexture(): GpuTexture { return this.canvas; }
 
     /** Borrowed HDR output including UI, or null if disabled. rgba16float encoded as hdrFormat (scRGB or PQ).

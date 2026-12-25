@@ -9,12 +9,13 @@
 
 import { native } from "nova-native";
 import { time } from "./clock";
+import { display } from "./display";
 import "./debug";
 import { beginInputFrame } from "./input";
 import { deterministic } from "./random";
 import { pollReadbacks } from "./gpu";
 
-export { time };
+export { time, display };
 
 /** Upper bound of fixed steps per frame; beyond it the simulation slows down instead of spiralling. */
 const maxFixedStepsPerFrame = 8;
@@ -157,8 +158,6 @@ Object.assign(hooks, {
  */
 export const isDeterministic: boolean = deterministic;
 
-const hostConfig = (native as unknown as { config?: { width?: number; height?: number; hdr?: boolean } }).config ?? {};
-
 type ResizeCallback = (width: number, height: number) => void;
 const resizeCallbacks = new Set<ResizeCallback>();
 
@@ -171,13 +170,6 @@ export function onDisplayResize(callback: ResizeCallback): () => void {
     resizeCallbacks.add(callback);
     return () => void resizeCallbacks.delete(callback);
 }
-
-/** Current frame output size in pixels (fixed headless), and the startup HDR render path. Read inside callbacks or use onDisplayResize. */
-export const display: { readonly width: number; readonly height: number; readonly hdr: boolean } = {
-    width: hostConfig.width ?? 1280,
-    height: hostConfig.height ?? 720,
-    hdr: !!hostConfig.hdr,
-};
 
 /** Current client and desktop sizes in pixels. Unknown desktop dimensions are zero. See `windowState()`. */
 export interface WindowState {

@@ -480,6 +480,67 @@ onFrame(() => {
             self.assertIn('src/alternate.ts', failed['message'])
             self.assertEqual(failed['script']['loads'], 0)
 
+    def test_perspective_minification_matches_linear_light_area_at_each_camera_position(self):
+        from PIL import Image
+        from .cmd_api import lookup
+        source = """
+import {Renderer, PerspectiveCamera, Scene, Color, Mesh, PlaneGeometry, MeshBasicMaterial,
+        NoToneMapping, onFrame, AreaDownsample, present} from 'nova';
+const scene=new Scene(), camera=new PerspectiveCamera(52, 1.5, 0.05, 600);
+scene.background=new Color(0);
+const mat=new MeshBasicMaterial({color:0xffffff}), strip=new PlaneGeometry(0.4, 8);
+for (let i=-60;i<=60;i++) {
+    const mesh=new Mesh(strip,mat);
+    mesh.position.set(i*1.25, 0, -28-Math.abs(i)*0.8);
+    scene.add(mesh);
+}
+const r=new Renderer({width:288,height:192,present:false,upscaler:'off'});
+r.toneMapping=NoToneMapping; r.gi.enabled=r.ao.enabled=r.caustics.enabled=false;
+const filter=new AreaDownsample(); let frame=0;
+onFrame(()=>{
+    camera.position.x=frame++*0.21;
+    r.render(scene,camera);
+    if (direct) present(r.outputTexture); else filter.presentSrgb(r.outputTexture);
+});
+"""
+        with TemporaryDirectory(prefix='nova-perspective-') as folder:
+            project = Path(folder)
+            (project / 'nova.json').write_text('{"entry":"main.ts"}', encoding='utf8')
+
+            def capture(direct, resolution):
+                (project / 'main.ts').write_text('const direct=' + json.dumps(direct) + ';' + source, encoding='utf8')
+                rc, result, err = run_engine(project, ['headless=1', 'hot=0', 'ctl=0', 'hdr=off', 'validation=1',
+                    'speed=max', 'seed=1', 'frames=3', 'shots=1:3:1', 'res=' + resolution])
+                self.assertEqual(rc, 0, err[-1000:])
+                self.assertEqual(result['validation']['errors'], 0)
+                frames = []
+                for n in range(1, 4):
+                    with Image.open(project / f'.nova/shots/contact-{n:04}.png') as im:
+                        frames.append(im.getchannel('R').tobytes())
+                return result['display']['present']['sdr'], frames
+
+            same, high = capture(False, '288x192')
+            self.assertFalse(same['scaled'])
+            self.assertFalse(any('area_downsample' in row.get('shader', '') for row in same['trace']))
+            blit, direct = capture(True, '96x64')
+            self.assertEqual(blit['minification'], 'linear-sampler')
+            command, symbol = blit['if_opaque_srgb_rgba8_args']
+            self.assertEqual((command, lookup(symbol)['mode']), ('api', 'exact'))
+            reduced, filtered = capture(False, '96x64')
+            self.assertNotIn('minification', reduced)
+            self.assertTrue(reduced['trace'][0]['shader'].endswith('area_downsample.slang'))
+            self.assertEqual(len(set(high)), 3)
+            linear = [v/12.92 if v <= 0.04045 else ((v+0.055)/1.055)**2.4 for v in (i/255 for i in range(256))]
+            for original, point, area in zip(high, direct, filtered):
+                errors = []
+                for i in range(96*64):
+                    y, x = divmod(i, 96)
+                    offset = 3*(y*288+x)
+                    expected = sum(linear[original[offset+dy*288+dx]] for dy in range(3) for dx in range(3))/9
+                    errors.append(abs(linear[area[i]] - expected))
+                self.assertLess(max(errors), 0.005)
+                self.assertGreater(sum(abs(a-b) for a,b in zip(area,point)), 1000)
+
     def test_custom_gpu_area_reduction_across_three_stripe_phases(self):
         source = (
             'import { AreaDownsample } from "nova"; const pass=new AreaDownsample(); '

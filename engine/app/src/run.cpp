@@ -996,7 +996,7 @@ int runProject(const std::vector<std::string>& args) {
         }
         if (gpuLayer) {
             const auto stats = gpuLayer->presentation();
-            auto describe = [](const gpu::Gpu::Presentation::Blit& b) -> nlohmann::json {
+            auto describe = [](const gpu::Gpu::Presentation::Blit& b, bool hdr) -> nlohmann::json {
                 if (!b.count)
                     return nullptr;
                 auto steps = nlohmann::json::array();
@@ -1010,21 +1010,29 @@ int runProject(const std::vector<std::string>& args) {
                         item["inputs"] = step.inputs;
                     steps.push_back(std::move(item));
                 }
-                return {{"source_id", std::to_string(b.source)},
-                        {"source_name", b.sourceName},
-                        {"trace_scope", "same-packet-last-writer-direct-texture-bindings"},
-                        {"trace_truncated", b.truncated},
-                        {"trace", std::move(steps)},
-                        {"blits", b.count},
-                        {"last_frame", b.frame},
-                        {"source_px", {b.width, b.height}},
-                        {"target_px", {b.targetWidth, b.targetHeight}},
-                        {"scaled", b.width != b.targetWidth || b.height != b.targetHeight},
-                        {"aspect_changed", uint64_t(b.width) * b.targetHeight != uint64_t(b.height) * b.targetWidth}};
+                nlohmann::json report = {
+                    {"source_id", std::to_string(b.source)},
+                    {"source_name", b.sourceName},
+                    {"trace_scope", "same-packet-last-writer-direct-texture-bindings"},
+                    {"trace_truncated", b.truncated},
+                    {"trace", std::move(steps)},
+                    {"blits", b.count},
+                    {"last_frame", b.frame},
+                    {"source_px", {b.width, b.height}},
+                    {"target_px", {b.targetWidth, b.targetHeight}},
+                    {"scaled", b.width != b.targetWidth || b.height != b.targetHeight},
+                    {"aspect_changed", uint64_t(b.width) * b.targetHeight != uint64_t(b.height) * b.targetWidth}};
+                if (b.width > b.targetWidth || b.height > b.targetHeight) {
+                    report["minification"] = "linear-sampler";
+                    if (!hdr && b.width >= b.targetWidth && b.height >= b.targetHeight &&
+                        b.width <= b.targetWidth * 16 && b.height <= b.targetHeight * 16)
+                        report["if_opaque_srgb_rgba8_args"] = {"api", "AreaDownsample.presentSrgb"};
+                }
+                return report;
             };
             j["present"] = {{"stage", "linear-blit"},
-                            {"sdr", describe(stats.sdr)},
-                            {"hdr", describe(stats.hdr)},
+                            {"sdr", describe(stats.sdr, false)},
+                            {"hdr", describe(stats.hdr, true)},
                             {"skipped_no_target", stats.skippedNoTarget}};
         }
         {

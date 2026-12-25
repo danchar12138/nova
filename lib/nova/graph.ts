@@ -101,7 +101,8 @@ export class RenderGraph {
     }
 
     /** Record a blit to the matching SDR/HDR target. A function resolves the current texture once per execution,
-     * e.g. graph.present(() => renderer.outputTexture) survives resize. describe() never calls the function. */
+     * e.g. graph.present(() => renderer.outputTexture) survives resize. describe() never calls the function.
+     * For supersampled SDR use a custom pass calling {@link AreaDownsample.presentSrgb} instead of this blit. */
     present(texture: GpuTexture | (() => GpuTexture), name = "present"): this {
         this.passes.push({ kind: "present", name, texture });
         return this;

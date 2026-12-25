@@ -6,6 +6,7 @@
 // dropping one without dispose() is reported as NV-LEAK-0001 when it is garbage collected.
 
 import { native } from "nova-native";
+import { display } from "./display";
 import type { ReadbackResult } from "nova-native";
 import { NovaError, callerLocation } from "./errors";
 import { packFiniteHalf } from "./math/half";
@@ -928,6 +929,7 @@ export function copyTexture(src: GpuTexture, dst: GpuTexture): void {
 
 /**
  * Draws a sampled texture over the whole target with linear filtering. Different aspect ratios stretch.
+ * For linear-light area reduction of supersampled sRGB frames see {@link AreaDownsample.presentSrgb}.
  * This blit adds no temporal AA or vendor upscaling. Apply any reconstruction before present(). Last blit per
  * target wins; rgba16float requires the HDR target. Check display.present for actual source and target sizes.
  */
@@ -998,7 +1000,7 @@ export function videoMemory(): { usageMB: number; budgetMB: number; totalMB: num
 }
 
 /**
- * Standalone area downsampling of 2D RGBA data (mip zero). One compute pass, no history, no implicit present.
+ * Area downsampling of 2D RGBA data (mip zero). dispatch() writes your target. presentSrgb() targets the SDR display.
  * Call before presenting a smaller target. Weights are exact texel overlap; arithmetic is float32 in the supplied
  * numeric space by default. For sRGB-encoded RGBA8 images, colorSpace: "srgb" decodes RGB before averaging
  * and encodes the result. For straight alpha, alpha: "straight" weights RGB by coverage and returns straight RGB
@@ -1015,6 +1017,40 @@ export function videoMemory(): { usageMB: number; budgetMB: number; totalMB: num
  */
 export class AreaDownsample {
     private readonly pipeline = createComputePipeline({ file: "nova/area_downsample.slang", entry: "main", name: "nova area downsample" });
+
+    private target?: GpuTexture;
+
+    /** Present opaque sRGB RGBA8 to the current SDR frame (超采样缩小, 远景抗锯齿). Averages in linear light.
+     * One compute pass and one reusable display-sized RGBA8 target for reduction, only a blit at 1:1.
+     * Both axes must shrink by 1..16x. Different aspect ratios stretch. HDR presentation remains separate.
+     * Use dispatch() for explicit targets, different color spaces or alpha handling. Dispose this pass when done.
+     * @example
+     * const filter = new AreaDownsample(); // renderer created with present:false
+     * onFrame(() => { renderer.render(scene, camera); filter.presentSrgb(renderer.outputTexture); });
+     */
+    presentSrgb(source: GpuTexture): void {
+        const { width, height } = display;
+        if (this.pipeline.disposed || source.disposed || source.format !== "rgba8unorm" ||
+            source.depth !== 1 || source.arrayLayers !== 1 || !(source.usage & TextureUsage.Sampled)) {
+            throw new NovaError("NV-GPU-0007", "AreaDownsample.presentSrgb requires a live pass and sampled 2D rgba8unorm source");
+        }
+        this.checkSize(source, width, height);
+        if (this.target && (this.target.width !== width || this.target.height !== height)) {
+            this.target.dispose();
+            this.target = undefined;
+        }
+        if (width === source.width && height === source.height) return present(source);
+        this.target ??= createTexture({ width, height, format: "rgba8unorm", name: "nova area sRGB",
+            usage: TextureUsage.Storage | TextureUsage.Sampled });
+        this.dispatch(source, this.target, { colorSpace: "srgb" });
+        present(this.target);
+    }
+
+    private checkSize(source: GpuTexture, width: number, height: number): void {
+        if (width > source.width || height > source.height || source.width > width * 16 || source.height > height * 16) {
+            throw new NovaError("NV-GPU-0007", `AreaDownsample: ${source.width}x${source.height} to ${width}x${height} needs 1..16x reduction per axis`);
+        }
+    }
 
     /** Average the full source into a different, caller-owned texture. Both axes must be equal or smaller. */
     dispatch(source: GpuTexture, output: GpuTexture, options: {
@@ -1037,9 +1073,7 @@ export class AreaDownsample {
             throw new NovaError("NV-GPU-0007", "AreaDownsample requires a live pass and two distinct live textures");
         }
         const { width, height } = output;
-        if (width > source.width || height > source.height || source.width > width * 16 || source.height > height * 16) {
-            throw new NovaError("NV-GPU-0007", `AreaDownsample: ${source.width}x${source.height} to ${width}x${height} needs 1..16x reduction per axis`);
-        }
+        this.checkSize(source, width, height);
         for (const texture of [source, output]) {
             if (texture.depth !== 1 || texture.arrayLayers !== 1) {
                 throw new NovaError("NV-GPU-0007", "AreaDownsample requires non-array 2D textures");
@@ -1055,8 +1089,12 @@ export class AreaDownsample {
         }, [width, height]);
     }
 
-    /** Release the compute pipeline without touching the source or destination. */
-    dispose(): void { if (!this.pipeline.disposed) this.pipeline.dispose(); }
+    /** Release the pipeline and internal presentation target. Caller textures remain yours. */
+    dispose(): void {
+        this.target?.dispose();
+        this.target = undefined;
+        if (!this.pipeline.disposed) this.pipeline.dispose();
+    }
 }
 
 /**
