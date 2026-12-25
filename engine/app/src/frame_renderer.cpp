@@ -179,9 +179,15 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
     nv->runGarbageCollection();
 
     if (packet.screenshot) {
+        const auto waitStart = nowNs();
         device_->waitForFence(frameFence_[slot]);
+        const auto copyStart = nowNs();
         if (auto r = readback(false, packet.screenshotBase, shots, deferredPng); !r)
             return r;
+        if (stats && deferredPng) {
+            stats->captureFenceNs = copyStart - waitStart;
+            stats->captureCopyNs = nowNs() - copyStart;
+        }
         if (desc_.hdr) {
             if (auto r = readback(true, packet.screenshotBase, shots); !r) return r;
         }

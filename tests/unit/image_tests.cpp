@@ -41,6 +41,46 @@ TEST_CASE("writePng writes a PNG file and creates directories") {
     fs::remove_all(dir, ec);
 }
 
+TEST_CASE("streamed PNG keeps incompressible padded rows, alpha and trailing bytes") {
+    constexpr uint32_t width = 513, height = 113, pitch = width * 4 + 7;
+    std::vector<uint8_t> src(pitch * height - 7);
+    uint32_t value = 37;
+    for (auto& c : src) {
+        value = value * 1664525u + 1013904223u;
+        c = static_cast<uint8_t>(value >> 24);
+    }
+    const auto file = fs::temp_directory_path() / "nova-noise.png";
+    PngTiming timing;
+    REQUIRE(writePng(file, width, height, src.data(), pitch, &timing).ok());
+    auto decoded = readPng(file);
+    REQUIRE(decoded.ok());
+    REQUIRE(decoded.value().rgba.size() == width * height * 4);
+    for (size_t y = 0; y < height; ++y)
+        CHECK(std::equal(src.data() + y * pitch, src.data() + y * pitch + width * 4,
+                         decoded.value().rgba.data() + y * width * 4));
+    CHECK(timing.encodeNs > 0);
+    CHECK(timing.writeNs > 0);
+    std::error_code ec;
+    fs::remove(file, ec);
+}
+
+TEST_CASE("HDR PNG keeps PQ metadata and expands 10-bit channels in RGB order") {
+    const uint32_t src[] = {0x3ffu, 0x200u << 10, 0, 0x3ffu << 20, 0x3fffffffu};
+    const auto file = fs::temp_directory_path() / "nova-pq-check.png";
+    REQUIRE(writePngHdr10(file, 2, 2, src, 12).ok());
+    const auto bytes = readAll(file);
+    REQUIRE(bytes.size() > 45);
+    CHECK(bytes[24] == 16);
+    const std::vector<uint8_t> cicp = {'c', 'I', 'C', 'P', 9, 16, 0, 1};
+    CHECK(std::equal(cicp.begin(), cicp.end(), bytes.begin() + 37));
+    auto decoded = readPng(file);
+    REQUIRE(decoded.ok());
+    const std::vector<uint8_t> expected = {255, 0, 0, 255, 0, 128, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
+    CHECK(decoded.value().rgba == expected);
+    std::error_code ec;
+    fs::remove(file, ec);
+}
+
 TEST_CASE("writeExrHalf writes the EXR magic number and at least the pixel payload") {
     fs::path dir = fs::temp_directory_path() / "nova-test-img-exr";
     fs::path file = dir / "a.exr";

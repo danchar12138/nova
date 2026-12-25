@@ -2,7 +2,7 @@
   {
     "name": "SDL3",
     "version": "release-3.4.22",
-    "license": "zlib",
+    "license": "zlib (SDL3), Unlicense (bundled miniz 1.15 by Rich Geldreich)",
     "pin": "4efb4a0d95e8187a77f2574d197e6843e483c5bf",
     "source": "submodule `third_party/sdl`"
   },

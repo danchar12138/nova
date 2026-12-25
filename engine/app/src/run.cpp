@@ -579,6 +579,8 @@ int runProject(const std::vector<std::string>& args) {
         uint64_t firstSdr = 0, firstWithoutSdr = 0, firstShifted = 0, shiftedTo = 0;
         size_t peakPending = 0;
         uint64_t workerNs = 0, waitNs = 0;
+        uint64_t deferred = 0, fenceNs = 0, copyNs = 0;
+        PngTiming png;
     } captured;
     struct NativeSummary {
         uint64_t requested = 0, missing = 0, invalid = 0, unknown = 0, ok = 0, failed = 0;
@@ -603,21 +605,27 @@ int runProject(const std::vector<std::string>& args) {
     auto frameLabel = [](uint64_t frame) { return std::format("F{}", frame); };
     std::thread renderThread([&] {
         // Only offline SDR batches defer encoding. Keep GPU mappings, callbacks and statistics on their owner threads.
+        struct WorkerTime {
+            PngTiming png;
+            uint64_t totalNs;
+        };
         struct ShotWrite {
             ShotResult result;
             uint64_t requested, simulated;
             bool sdr, hdr, rejected;
-            std::future<Result<uint64_t>> write;
+            std::future<Result<WorkerTime>> write;
+            uint64_t fenceNs = 0, copyNs = 0;
         };
         std::deque<ShotWrite> pending;
         auto publish = [&](ShotWrite& shot) {
             const auto start = nowNs();
-            uint64_t workerNs = 0, waitNs = 0;
+            WorkerTime worker{};
+            uint64_t waitNs = 0;
             if (shot.write.valid()) {
                 auto written = shot.write.get();
                 waitNs = nowNs() - start;
                 if (written) {
-                    workerNs = written.value();
+                    worker = written.value();
                     log::info("gpu", "screenshot written: {}", shot.result.files.front().string());
                 } else {
                     shot.result.error = written.error().message;
@@ -626,7 +634,14 @@ int runProject(const std::vector<std::string>& args) {
                 }
             }
             std::lock_guard lock(statsMutex);
-            captured.workerNs += workerNs;
+            if (shot.requested && !shot.result.files.empty() && batch) {
+                ++captured.deferred;
+                captured.fenceNs += shot.fenceNs;
+                captured.copyNs += shot.copyNs;
+                captured.png.encodeNs += worker.png.encodeNs;
+                captured.png.writeNs += worker.png.writeNs;
+            }
+            captured.workerNs += worker.totalNs;
             captured.waitNs += waitNs;
             captured.peakPending = std::max(captured.peakPending, pending.size());
             if (shot.requested && !shot.result.files.empty()) {
@@ -712,14 +727,17 @@ int runProject(const std::vector<std::string>& args) {
                     path += ".png";
                     std::error_code ec;
                     shot.result.files.push_back(std::filesystem::absolute(path, ec));
+                    shot.fenceNs = stats.captureFenceNs;
+                    shot.copyNs = stats.captureCopyNs;
                     shot.write =
-                        std::async(std::launch::async, [path, pixels = std::move(image)]() -> Result<uint64_t> {
+                        std::async(std::launch::async, [path, pixels = std::move(image)]() -> Result<WorkerTime> {
+                            PngTiming timing;
                             const auto start = nowNs();
-                            auto written =
-                                writePng(path, pixels.width, pixels.height, pixels.rgba.data(), pixels.width * 4);
+                            auto written = writePng(path, pixels.width, pixels.height, pixels.rgba.data(),
+                                                    pixels.width * 4, &timing);
                             if (!written)
                                 return written.error();
-                            return nowNs() - start;
+                            return WorkerTime{timing, nowNs() - start};
                         });
                     pending.push_back(std::move(shot));
                 } else {
@@ -896,6 +914,15 @@ int runProject(const std::vector<std::string>& args) {
                                           {"first_without_sdr_blit", frameOrNull(captured.firstWithoutSdr)},
                                           {"first_shifted_request", frameOrNull(captured.firstShifted)},
                                           {"shifted_to", frameOrNull(captured.shiftedTo)}};
+                if (captured.deferred) {
+                    j["output"]["capture"]["deferred_png"] = {
+                        {"scope", "successful-offline-sdr-frames-worker-times-overlap"},
+                        {"frames", captured.deferred},
+                        {"gpu_fence_wait_ms", static_cast<double>(captured.fenceNs) / 1e6},
+                        {"map_copy_unmap_ms", static_cast<double>(captured.copyNs) / 1e6},
+                        {"encode_sum_ms", static_cast<double>(captured.png.encodeNs) / 1e6},
+                        {"file_open_write_close_sum_ms", static_cast<double>(captured.png.writeNs) / 1e6}};
+                }
             }
             if (!nativeSummary.empty()) {
                 auto& native = j["output"]["native"];

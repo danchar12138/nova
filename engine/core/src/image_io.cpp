@@ -6,15 +6,19 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "nova/core/clock.h"
 #include "nova/core/log.h"
 #include "stb_image.h"
-#include "stb_image_write.h"
 
-// Defined in the stb implementation unit (third_party/glue/stb_impl.cpp) but not declared by the header.
-extern "C" unsigned char* stbi_zlib_compress(unsigned char* data, int data_len, int* out_len, int quality);
+// Use only the streaming compressor from the pinned SDL source. All storage belongs to the caller.
+#define MINIZ_NO_MALLOC
+#define MINIZ_SDL_NOUNUSED
+#define MINIZ_LITTLE_ENDIAN 1
+#include <miniz.h>
 
 namespace nova {
 namespace {
@@ -72,37 +76,6 @@ float halfToFloat(uint16_t h) {
     return std::bit_cast<float>(bits);
 }
 
-Result<std::vector<uint8_t>> encodePng(uint32_t width, uint32_t height, const uint8_t* rgba, uint32_t rowPitchBytes) {
-    // stb uses signed int for row offsets and compressed buffer growth.
-    if (!rgba || !width || !height || width * 4ull > rowPitchBytes || rowPitchBytes > INT32_MAX ||
-        (height - 1ull) * rowPitchBytes > INT32_MAX || (width * 4ull + 1) * height > INT32_MAX / 2)
-        return makeError(err::IO_1, "invalid PNG dimensions or RGBA8 row pitch, or filtered image exceeds 1 GiB - 1");
-    std::vector<uint8_t> bytes;
-    const auto append = [](void* context, void* data, int size) {
-        auto& dst = *static_cast<std::vector<uint8_t>*>(context);
-        const auto* src = static_cast<const uint8_t*>(data);
-        dst.insert(dst.end(), src, src + size);
-    };
-    if (!stbi_write_png_to_func(append, &bytes, static_cast<int>(width), static_cast<int>(height), 4, rgba,
-                                static_cast<int>(rowPitchBytes)))
-        return makeError(err::IO_1, "cannot encode PNG");
-    return bytes;
-}
-
-Result<void> writePng(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint8_t* rgba,
-                      uint32_t rowPitchBytes) {
-    if (auto r = ensureParent(path); !r) return r;
-    auto png = encodePng(width, height, rgba, rowPitchBytes);
-    if (!png)
-        return png.error();
-    std::ofstream out(path, std::ios::binary);
-    out.write(reinterpret_cast<const char*>(png.value().data()), static_cast<std::streamsize>(png.value().size()));
-    out.close();
-    if (!out)
-        return makeError(err::IO_1, "cannot write PNG " + path.string());
-    return {};
-}
-
 namespace {
 uint32_t crc32Of(const uint8_t* data, size_t size) {
     static const auto table = [] {
@@ -125,50 +98,103 @@ void putBe32(std::vector<uint8_t>& out, uint32_t v) {
 
 void pngChunk(std::vector<uint8_t>& out, const char* type, const std::vector<uint8_t>& body) {
     putBe32(out, static_cast<uint32_t>(body.size()));
-    std::vector<uint8_t> crcData(type, type + 4);
-    crcData.insert(crcData.end(), body.begin(), body.end());
-    out.insert(out.end(), crcData.begin(), crcData.end());
-    putBe32(out, crc32Of(crcData.data(), crcData.size()));
+    const size_t begin = out.size();
+    out.insert(out.end(), type, type + 4);
+    out.insert(out.end(), body.begin(), body.end());
+    putBe32(out, crc32Of(out.data() + begin, 4 + body.size()));
 }
-}  // namespace
 
-Result<void> writePngHdr10(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint32_t* rgb10a2,
-                           uint32_t rowPitchBytes) {
-    if (auto r = ensureParent(path); !r) return r;
-    std::vector<uint8_t> raw;
-    raw.reserve(static_cast<size_t>(height) * (1 + width * 6));
-    auto expand = [](uint32_t v10) { return static_cast<uint16_t>((v10 << 6) | (v10 >> 4)); };   // 0 -> 0, 1023 -> 65535
-    for (uint32_t y = 0; y < height; ++y) {
-        const uint32_t* row = reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(rgb10a2) + static_cast<size_t>(y) * rowPitchBytes);
-        raw.push_back(0);   // filter type: none
-        for (uint32_t x = 0; x < width; ++x) {
-            const uint32_t p = row[x];
-            for (uint32_t c : {p & 1023u, (p >> 10) & 1023u, (p >> 20) & 1023u}) {
-                const uint16_t v = expand(c);
-                raw.push_back(static_cast<uint8_t>(v >> 8));
-                raw.push_back(static_cast<uint8_t>(v & 0xffu));
-            }
-        }
-    }
-    int zlen = 0;
-    unsigned char* z = stbi_zlib_compress(raw.data(), static_cast<int>(raw.size()), &zlen, 8);
-    if (!z) return makeError(err::IO_1, "cannot compress PNG " + path.string());
+// One scanline of scratch per encoder. Keep IDAT in the final buffer even for incompressible frames.
+Result<std::vector<uint8_t>> encodeRows(uint32_t width, uint32_t height, const uint8_t* src, uint32_t pitch, bool pq) {
+    const size_t row = width * (pq ? 6ull : 4ull);
+    if (!src || !width || !height || width * 4ull > pitch || pitch > INT32_MAX || (height - 1ull) * pitch > INT32_MAX ||
+        row + 1 > (INT32_MAX / 2) / height)
+        return makeError(err::IO_1, "invalid PNG dimensions or row pitch, or filtered image exceeds 1 GiB - 1");
     std::vector<uint8_t> out = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
     std::vector<uint8_t> ihdr;
     putBe32(ihdr, width);
     putBe32(ihdr, height);
-    ihdr.insert(ihdr.end(), {16, 2, 0, 0, 0});   // 16 bit, truecolour, deflate, adaptive filtering, no interlace
+    if (pq)
+        ihdr.insert(ihdr.end(), {16, 2, 0, 0, 0});
+    else
+        ihdr.insert(ihdr.end(), {8, 6, 0, 0, 0});
     pngChunk(out, "IHDR", ihdr);
-    pngChunk(out, "cICP", {9, 16, 0, 1});         // BT.2020 primaries, PQ transfer, identity matrix, full range
-    pngChunk(out, "IDAT", std::vector<uint8_t>(z, z + zlen));
-    free(z);
+    if (pq)
+        pngChunk(out, "cICP", {9, 16, 0, 1});
+    const size_t length = out.size();
+    out.insert(out.end(), {0, 0, 0, 0, 'I', 'D', 'A', 'T'});
+    const auto append = [](const void* data, int size, void* context) {
+        auto& dst = *static_cast<std::vector<uint8_t>*>(context);
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        dst.insert(dst.end(), bytes, bytes + size);
+        return 1;
+    };
+    auto compressor = std::make_unique_for_overwrite<tdefl_compressor>();
+    if (tdefl_init(compressor.get(), append, &out, TDEFL_WRITE_ZLIB_HEADER | TDEFL_GREEDY_PARSING_FLAG | 1) !=
+        TDEFL_STATUS_OKAY)
+        return makeError(err::IO_1, "cannot initialize PNG compression");
+    std::vector<uint8_t> line(row + 1);
+    for (size_t y = 0; y < height; ++y) {
+        const auto* pixels = src + y * pitch;
+        if (pq) {
+            for (size_t x = 0; x < width; ++x) {
+                uint32_t packed;
+                std::memcpy(&packed, pixels + 4 * x, 4);
+                for (size_t c = 0; c < 3; ++c) {
+                    const auto v = (packed >> (10 * c)) & 1023u;
+                    line[1 + x * 6 + c * 2] = static_cast<uint8_t>(v >> 2);
+                    line[2 + x * 6 + c * 2] = static_cast<uint8_t>((v << 6) | (v >> 4));
+                }
+            }
+        } else {
+            line[0] = 1;  // PNG Sub, bytewise difference from the previous RGBA pixel.
+            std::memcpy(line.data() + 1, pixels, 4);
+            for (size_t x = 4; x < row; ++x) line[x + 1] = static_cast<uint8_t>(pixels[x] - pixels[x - 4]);
+        }
+        const bool last = y + 1 == height;
+        if (tdefl_compress_buffer(compressor.get(), line.data(), line.size(), last ? TDEFL_FINISH : TDEFL_NO_FLUSH) !=
+            (last ? TDEFL_STATUS_DONE : TDEFL_STATUS_OKAY))
+            return makeError(err::IO_1, "cannot compress PNG scanline");
+    }
+    const size_t size = out.size() - length - 8;
+    for (size_t i = 0; i < 4; ++i) out[length + i] = static_cast<uint8_t>(size >> (24 - 8 * i));
+    putBe32(out, crc32Of(out.data() + length + 4, size + 4));
     pngChunk(out, "IEND", {});
-    FILE* f = nullptr;
-    if (fopen_s(&f, path.string().c_str(), "wb") != 0 || !f) return makeError(err::IO_1, "cannot write PNG " + path.string());
-    const size_t written = fwrite(out.data(), 1, out.size(), f);
-    fclose(f);
-    if (written != out.size()) return makeError(err::IO_1, "cannot write PNG " + path.string());
+    return out;
+}
+
+Result<void> writeRows(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint8_t* src,
+                       uint32_t pitch, bool pq, PngTiming* timing) {
+    if (auto r = ensureParent(path); !r)
+        return r;
+    const auto start = nowNs();
+    auto png = encodeRows(width, height, src, pitch, pq);
+    if (!png)
+        return png.error();
+    const auto encoded = nowNs();
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(png.value().data()), static_cast<std::streamsize>(png.value().size()));
+    out.close();
+    if (!out)
+        return makeError(err::IO_1, "cannot write PNG " + path.string());
+    if (timing)
+        *timing = {encoded - start, nowNs() - encoded};
     return {};
+}
+}  // namespace
+
+Result<std::vector<uint8_t>> encodePng(uint32_t width, uint32_t height, const uint8_t* rgba, uint32_t rowPitchBytes) {
+    return encodeRows(width, height, rgba, rowPitchBytes, false);
+}
+
+Result<void> writePng(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint8_t* rgba,
+                      uint32_t rowPitchBytes, PngTiming* timing) {
+    return writeRows(path, width, height, rgba, rowPitchBytes, false, timing);
+}
+
+Result<void> writePngHdr10(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint32_t* rgb10a2,
+                           uint32_t rowPitchBytes) {
+    return writeRows(path, width, height, reinterpret_cast<const uint8_t*>(rgb10a2), rowPitchBytes, true, nullptr);
 }
 
 Result<void> writeExrHalf(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint16_t* rgba,
