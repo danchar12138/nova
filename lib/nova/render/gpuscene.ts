@@ -8,7 +8,7 @@ import { buildMipChainRgba8 } from "../assets/mips";
 import { NovaError } from "../errors";
 import { packFiniteHalf } from "../math/half";
 import { Matrix4, type Sphere } from "../math";
-import { packedChannels, attributeValue, collectEdits, geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
+import { packedChannels, packedWidths, attributeValue, collectEdits, geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
 import {
     Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, LeafMaterial, OpenPBRMaterial, SlangMaterial, DoubleSide, BackSide,
 } from "../scene/material";
@@ -178,6 +178,34 @@ function merged(ranges: Range[], stride = 1, alignment = 1): Range[] {
     return result;
 }
 
+/** Select packed GPU fields and zero-based vertex intervals. Omit ranges for all vertices.
+ * @example const selection: VertexSelection = { channels: ["position", "normal"], ranges: [{ start: 4, count: 3 }] };
+ */
+export interface VertexSelection {
+    /** Distinct position, normal, uv, uv1, tangent or color fields. Default position only. */
+    channels?: readonly (typeof packedChannels[number])[];
+    /** Nonempty intervals in vertex units, e.g. from {@link BufferAttribute.copyChanged}. */
+    ranges?: readonly { start: number; count: number }[];
+}
+
+type VertexChannel = typeof packedChannels[number];
+const unusedFields = { position: -1, normal: -1, uv: -1, uv1: -1, tangent: -1, color: -1 };
+
+/** Compact planar float32 data from {@link GpuGeometryCache.readVertexChannels}. Each requested attribute
+ * concatenates the merged ranges in ascending vertex order. All views share one independent snapshot.
+ * @example const xyz = snapshot.attributes.position;
+ */
+export interface VertexReadback {
+    attributes: Partial<Record<VertexChannel, Float32Array>>;
+    ranges: { start: number; count: number }[];
+    /** Number of unique selected vertices. */
+    vertexCount: number;
+    /** GPU to CPU payload, excluding staging alignment. */
+    readbackBytes: number;
+    /** CPU to GPU range table payload, zero for a contiguous selection. */
+    rangeUploadBytes: number;
+}
+
 type PackedEntry = { gpu: GpuGeometry; layout: number; channels: number[]; index: number | undefined };
 
 /** Reuse {@link BufferGeometry} in custom GPU passes, with the same packed vertex format as Renderer.
@@ -201,7 +229,9 @@ export class GpuGeometryCache {
     private gather?: ComputePipeline;
     private touch?: ComputePipeline;
     private gathered = 0;
-    private positionScratch?: GpuBuffer;
+    private channelScratch?: GpuBuffer;
+    private channelRanges?: GpuBuffer;
+    private extract?: ComputePipeline;
     private vertexReadback?: ArrayBuffer;
     private xyzReadback?: ArrayBuffer;
     private indexReadback?: ArrayBuffer;
@@ -213,18 +243,76 @@ export class GpuGeometryCache {
         this.gatherPositions(gpu.vertices, gpu.prevVertices!, [{ start: 0, end: gpu.vertexCount }], false);
     }
 
-    /** @internal Extract current XYZ without touching previous-frame positions. Copies are queued before scratch reuse. */
+    /** Read selected GPU vertex attributes (分散顶点、按通道局部回读) without indices or CPU metadata.
+     * Accepts a cached geometry or project raw Storage buffer in the 64-byte nova.common layout. Reads actual
+     * slots, including zeroes for absent fields, with RGBA16F expanded to float32 without a white fallback.
+     * One queued snapshot, 4 bytes per selected component. The cache keeps the largest output scratch and
+     * 8 bytes per merged interval for multi-range requests. Keep ticking until completion. See
+     * {@link DeformedGeometry.readPoseChannels} for fixed-topology updates with frame stamps.
+     * @example
+     * const { attributes, ranges, readbackBytes } = await cache.readVertexChannels({ vertices, vertexCount },
+     *     { channels: ["normal", "uv"], ranges: edits });
+     */
+    async readVertexChannels(gpu: Pick<GpuGeometry, "vertices" | "vertexCount">, selection: VertexSelection = {}): Promise<VertexReadback> {
+        const { vertices, vertexCount } = gpu ?? {};
+        if (!(vertices instanceof GpuBuffer) || vertices.disposed || vertices.stride || !(vertices.usage & BufferUsage.Storage) ||
+            !Number.isSafeInteger(vertexCount) || vertexCount <= 0 || vertexCount * 64 > Math.min(vertices.size, 0x100000000))
+            throw new NovaError("NV-GEOMETRY-0001", "readVertexChannels needs a live raw Storage buffer with 64 bytes per vertex and 32-bit offsets");
+        if (!selection || typeof selection !== "object" || Array.isArray(selection) || Object.keys(selection).some(k => k !== "channels" && k !== "ranges"))
+            throw new NovaError("NV-GEOMETRY-0001", "readVertexChannels accepts only channels and ranges");
+        const { channels = ["position"], ranges = [{ start: 0, count: vertexCount }] } = selection;
+        if (!Array.isArray(channels) || !channels.length || new Set(channels).size !== channels.length ||
+            !Array.from(channels).every(k => packedChannels.includes(k)))
+            throw new NovaError("NV-GEOMETRY-0001", `choose distinct vertex channels from ${packedChannels.join(", ")}`);
+        if (!Array.isArray(ranges) || !ranges.length) throw new NovaError("NV-GEOMETRY-0001", "expected nonempty vertex ranges");
+        const spans = merged(Array.from(ranges, r => {
+            if (!r || !Number.isSafeInteger(r.start) || !Number.isSafeInteger(r.count) || r.start < 0 || r.count <= 0 || r.count > vertexCount - r.start)
+                throw new NovaError("NV-GEOMETRY-0001", `expected nonempty { start, count } within ${vertexCount} vertices`);
+            return { start: r.start, end: r.start + r.count };
+        })).map(({ start, end }) => ({ start, count: end - start }));
+        const count = spans.reduce((n,r) => n + r.count, 0), fields: VertexChannel[] = [...channels];
+        const offsets = { ...unusedFields };
+        let size = 0;
+        for (const k of fields) { offsets[k] = size; size += count * packedWidths[k] * 4; }
+        if (size > 0xffffffff) throw new NovaError("NV-GEOMETRY-0001", "vertex readback exceeds 32-bit addressing. Select fewer vertices or fields");
+        const snapshot = await this.extractChannels(vertices, spans, count, size, offsets);
+        const attributes: VertexReadback["attributes"] = {};
+        for (const k of fields) attributes[k] = new Float32Array(snapshot, offsets[k], count * packedWidths[k]);
+        return { ranges: spans, attributes, vertexCount: count, readbackBytes: size, rangeUploadBytes: spans.length > 1 ? spans.length * 8 : 0 };
+    }
+
+    private extractChannels(vertices: GpuBuffer, spans: {start: number; count: number}[], count: number, size: number,
+                            offsets: Record<VertexChannel,number>, spare?: ArrayBuffer): Promise<ArrayBuffer> {
+        this.extract ??= createComputePipeline({ file: "nova/vertex_channels.slang", entry: "main", name: "nova vertex channels" });
+        if (!this.channelScratch || this.channelScratch.size < size) {
+            const next = createBuffer({ size, usage: BufferUsage.Storage | BufferUsage.CopySrc, name: "vertex channel readback" });
+            this.channelScratch?.dispose(); this.channelScratch = next;
+        }
+        let table = vertices;
+        if (spans.length > 1) {
+            const pairs = new Uint32Array(spans.length * 2);
+            let offset = 0;
+            for (const [i,r] of spans.entries()) { pairs[i*2] = offset; pairs[i*2+1] = r.start; offset += r.count; }
+            if (!this.channelRanges || this.channelRanges.size < pairs.byteLength) {
+                const next = createBuffer({ size: pairs.byteLength, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "vertex channel ranges" });
+                this.channelRanges?.dispose(); this.channelRanges = next;
+            }
+            table = this.channelRanges; table.write(pairs);
+        }
+        const limit = this.extract.threadGroup[0] * 65535, output = this.channelScratch.uav;
+        for (let base = 0; base < count; base += limit) {
+            const length = Math.min(limit, count - base);
+            this.extract.dispatchThreads({ vertices, table, output, base, length, first: spans[0]!.start, spanCount: spans.length, ...offsets }, [length]);
+        }
+        return spare?.byteLength === size ? this.channelScratch.readReusing(spare) : this.channelScratch.read(0, size);
+    }
+
+    /** @internal Extract current XYZ without touching previous-frame positions. */
     readPositions(gpu: GpuGeometry, first = 0, count = gpu.vertexCount - first, spare?: ArrayBuffer): Promise<ArrayBuffer> {
         if (!Number.isSafeInteger(first) || !Number.isSafeInteger(count) || first < 0 || count <= 0 || count > gpu.vertexCount - first)
             throw new NovaError("NV-GEOMETRY-0001", `expected a nonempty vertex range within ${gpu.vertexCount} vertices, got first=${first}, count=${count}`);
-        const size = count * 12;
-        if (!this.positionScratch || this.positionScratch.size < size) {
-            const buffer = createBuffer({ size, usage: BufferUsage.Storage | BufferUsage.CopySrc, name: "pose readback XYZ" });
-            this.positionScratch?.dispose();
-            this.positionScratch = buffer;
-        }
-        this.gatherPositions(gpu.vertices, this.positionScratch, [{ start: first, end: first + count }], false, 12);
-        return spare?.byteLength === size ? this.positionScratch.readReusing(spare) : this.positionScratch.read(0, size);
+        return this.extractChannels(gpu.vertices, [{start:first,count}], count, count * 12,
+            { ...unusedFields, position: 0 }, spare);
     }
 
     /** @internal Queue both GPU copies before waiting. Only private scratch may be transferred on the next read. */
@@ -247,13 +335,13 @@ export class GpuGeometryCache {
         if (indices && indices.byteLength <= 16 * 1024 * 1024) this.indexReadback = indices;
     }
 
-    private gatherPositions(vertices: GpuBuffer, history: GpuBuffer, ranges: Range[], cpuEdit = true, stride = 16): void {
+    private gatherPositions(vertices: GpuBuffer, history: GpuBuffer, ranges: Range[], cpuEdit = true): void {
         this.gather ??= createComputePipeline({ file: "nova/position_history.slang", entry: "main", name: "nova position history" });
         this.touch ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova history SRV" });
         const limit = this.gather.threadGroup[0] * 65535;
         for (const { start, end } of ranges) for (let first = start; first < end; first += limit) {
             const count = Math.min(limit, end - first);
-            this.gather.dispatchThreads({ vertices, history: history.uav, first, count, stride, outputFirst: stride === 12 ? first - start : first }, [count]);
+            this.gather.dispatchThreads({ vertices, history: history.uav, first, count }, [count]);
             if (cpuEdit) this.gathered += count;
         }
         this.touch.dispatch({ buffer: history }, [1]);
@@ -452,7 +540,8 @@ export class GpuGeometryCache {
         for (const entry of this.geometries.values()) this.dropPacked(entry.gpu);
         for (const streams of this.streams.values()) for (const stream of streams.values()) stream.buffer.dispose();
         this.geometries.clear(); this.streams.clear(); this.pendingMotion.clear();
-        this.positionScratch?.dispose(); this.positionScratch = undefined;
+        this.channelScratch?.dispose(); this.channelRanges?.dispose(); this.extract?.dispose();
+        this.channelScratch = this.channelRanges = this.extract = undefined;
         this.vertexReadback = this.xyzReadback = this.indexReadback = undefined;
         this.gather?.dispose(); this.touch?.dispose();
         this.gather = this.touch = undefined;

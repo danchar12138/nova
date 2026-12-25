@@ -1,5 +1,5 @@
 import { native } from "nova-native";
-import { BufferAttribute, BufferGeometry, GpuGeometryCache, Mesh, MeshSurfaceSampler, Raycaster, Vector3 } from "nova";
+import { BufferUsage, createBuffer, BufferAttribute, BufferGeometry, GpuGeometryCache, Mesh, MeshSurfaceSampler, Raycaster, Vector3 } from "nova";
 import { expect, it } from "nova/test";
 
 it("local edits > disjoint updates survive shared owners, lagging caches and full refresh", async () => {
@@ -285,7 +285,9 @@ it("local edits > automatic range copies publish exact bits, skip holds and boun
         expect(data.subarray(3, -3).every((x,i) => Object.is(x,incoming[i]))).toBe(true);
         expect(g.computeBoundingBox().min.x).toBe(-81);
         late.getGeometry(g);
-        expect(late.uploadedBytes - before).toBe(64*attr.count);
+        const selected = new Set([1,401,16381]);
+        for (const r of ranges) for (let i=0;i<r.count;i++) selected.add(r.start+i);
+        expect(late.uploadedBytes - before).toBe(64*selected.size);
         const shared = new Uint8Array(12);
         shared.set([1,2,3,4]);
         const color = new BufferAttribute(shared.subarray(4), 4, true);
@@ -295,5 +297,63 @@ it("local edits > automatic range copies publish exact bits, skip holds and boun
         const nan = new BufferAttribute(new Float32Array(2),1);
         nan.copyChanged(new Float32Array(bits.buffer));
         expect(Array.from(new Uint32Array(nan.array.buffer))).toEqual(Array.from(bits));
+    } finally { cache.dispose(); late.dispose(); }
+});
+
+it("local edits > raw GPU fields compact overlapping intervals once and snapshot project writes in order", async () => {
+    const cache = new GpuGeometryCache(), vertexCount = 9;
+    const vertices = createBuffer({size:vertexCount*64, usage:BufferUsage.Storage|BufferUsage.CopyDst});
+    const src = {vertices,vertexCount}, data = new Float32Array(16*vertexCount);
+    for (let i=0;i<vertexCount;i++) {
+        data.set([i,-i,2, 3,4,i, 6,i, 8,9,10,i, 12,i],i*16);
+        if (i>0) new Uint16Array(data.buffer).set([0xc000,0x0001,0x7bff,0x8000],32*i+28);
+    }
+    try {
+        vertices.write(data);
+        const ranges = [{start:7,count:2},{start:1,count:2},{start:0,count:1},{start:6,count:2}];
+        const channels = ["uv1","color","normal","position","uv","tangent"] as const;
+        const pending = cache.readVertexChannels(src,{ranges,channels});
+        ranges[0]!.start = 0;
+        vertices.write(Float32Array.of(-12), 6*64);
+        const another = cache.readVertexChannels(src,{ranges:[{start:1,count:1},{start:6,count:1}]});
+        const [a,b] = await Promise.all([pending,another]);
+        expect(a.ranges).toEqual([{start:0,count:3},{start:6,count:3}]);
+        expect(a.vertexCount).toBe(6); expect(a.readbackBytes).toBe(6*72); expect(a.rangeUploadBytes).toBe(16);
+        const ids = [0,1,2,6,7,8];
+        for (const [key,first,width] of [["position",0,3],["normal",3,3],["uv",6,2],["tangent",8,4],["uv1",12,2]] as const)
+            expect(Array.from(a.attributes[key]!)).toEqual(ids.flatMap(i=>Array.from(data.slice(i*16+first,i*16+first+width))));
+        expect(Array.from(a.attributes.color!.slice(0,4))).toEqual([0,0,0,0]);
+        expect(Array.from(a.attributes.color!.slice(4,7))).toEqual([-2,2**-24,65504]);
+        expect(Object.is(a.attributes.color![7],-0)).toBe(true);
+        expect(b.readbackBytes).toBe(24); expect(Array.from(b.attributes.position!)).toEqual([1,-1,2,-12,-6,2]);
+        const bad = (p:Promise<unknown>)=>p.then(()=>false,e=>String(e).includes("NV-GEOMETRY-0001"));
+        for (const selection of [{channels:[]},{channels:["uv","uv"]},{channels:["x"]},{ranges:[]},{range:[]},
+            {ranges:[{start:0,count:1},{start:8,count:2}]},{ranges:[{start:1.5,count:1}]},{ranges:[{start:1,count:0}]}])
+            expect(await bad(cache.readVertexChannels(src,selection as never))).toBe(true);
+        expect(await bad(cache.readVertexChannels({vertices,vertexCount:10}))).toBe(true);
+        expect((await cache.readVertexChannels(src)).attributes.position![18]).toBe(-12);
+        vertices.dispose(); expect(await bad(cache.readVertexChannels(src))).toBe(true);
+    } finally {cache.dispose();if (!vertices.disposed) vertices.dispose();}
+});
+
+it("local edits > compact vertex copies validate the entire batch and keep sparse uploads across revisions", async () => {
+    const count = 3072, p = new BufferAttribute(new Float32Array(count*3),3), cache = new GpuGeometryCache(), late = new GpuGeometryCache();
+    const g = new BufferGeometry().setAttribute("position",p);
+    const runs = Array.from({length:256},(_,i)=>({start:i*12,count:1})), values = new Float32Array(3*runs.length);
+    try {
+        cache.getGeometry(g); late.getGeometry(g);
+        for (const k of [1,2,3]) {
+            values.fill(k);
+            const version = p.version, before = cache.uploadedBytes;
+            for (const tail of [{start:count,count:1},{start:0,count:1},{start:count-2,count:2}])
+                expect(()=>p.copyChanged(values,[...runs.slice(0,-1),tail])).toThrow("NV-GEOMETRY-0001");
+            expect(p.version).toBe(version); expect(p.getX(0)).toBe(k-1);
+            expect(p.copyChanged(values,runs)).toEqual(runs);
+            expect(p.copyChanged(values,runs)).toEqual([]); expect(p.version).toBe(version+1);
+            cache.getGeometry(g); expect(cache.uploadedBytes-before).toBe(256*64);
+        }
+        const before = late.uploadedBytes, snapshot = await late.readVertexChannels(late.getGeometry(g));
+        expect(late.uploadedBytes-before).toBe(count*64);
+        expect(Array.from(snapshot.attributes.position!)).toEqual(Array.from(p.array));
     } finally { cache.dispose(); late.dispose(); }
 });

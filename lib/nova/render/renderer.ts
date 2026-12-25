@@ -56,7 +56,7 @@ import { VirtualTextureSystem } from "./vtex";
 import { bindParams, type ParamBinding } from "../debug";
 import { PerspectiveCamera } from "../scene/camera";
 import {
-    FRAME_DATA_FLOATS, type GpuGeometry, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLAGS, MATERIAL_FLOATS, MATERIAL_PER_SAMPLE, isRefractive, packInstance,
+    FRAME_DATA_FLOATS, type GpuGeometry, type VertexSelection, GpuSceneResources, INSTANCE_FLOATS, LIGHT_FLOATS, MATERIAL_FLAGS, MATERIAL_FLOATS, MATERIAL_PER_SAMPLE, isRefractive, packInstance,
 } from "./gpuscene";
 
 /** Pass through exposed scene colour (SDR clamps to [0,1]). */
@@ -1167,7 +1167,7 @@ export class Renderer {
 
     /** Read only local XYZ for a contiguous range of the last submitted skinned draw. Zero-based first vertex,
      * positive count, defaults to the remaining vertices. Returns float32 triples in GPU vertex order plus the
-     * draw's matrixWorld, frame and skinFrame. Costs 12 bytes per vertex, no index copy. Keep ticking.
+     * draw's matrixWorld, frame and skinFrame. readbackBytes reports 12 bytes per vertex, no index copy. Keep ticking.
      * Excludes project shader displacement. See {@link Renderer.readPose} for topology and
      * {@link DeformedGeometry.readPosePositions} for custom views.
      * @example
@@ -1178,12 +1178,25 @@ export class Renderer {
         return this.readSubmittedPose(mesh, () => mesh.deformedGeometry.readPosePositions(this.resources, first, count));
     }
 
+    /** Read selected local vertex fields from this view's last skinned draw (局部姿态回读), including held frames.
+     * Returns compact float32 attributes, merged ranges, readbackBytes, rangeUploadBytes, matrixWorld, frame and skinFrame.
+     * Pass a previous snapshot as target to patch only those fields. Keep vertex order fixed. No index copy or
+     * project shader displacement. See {@link DeformedGeometry.readPoseChannels} and {@link VertexSelection}.
+     * @example
+     * const { geometry } = await renderer.readPose(mesh);
+     * // After a later render with known edits:
+     * const { matrixWorld } = await renderer.readPoseChannels(mesh, { channels: ["position", "normal"], ranges: edits }, geometry);
+     */
+    async readPoseChannels(mesh: SkinnedMesh, selection: VertexSelection = {}, target?: BufferGeometry) {
+        return this.readSubmittedPose(mesh, () => mesh.deformedGeometry.readPoseChannels(this.resources, selection, target));
+    }
+
     /** Read the last submitted {@link SkinnedMesh} pose for this view, including a held frame. The world
      * matrix comes from that draw. By default returns an independent editable local-space snapshot, suitable for
      * {@link Raycaster}, {@link MeshSurfaceSampler} or {@link EditableMesh.toStaticMesh}. Pass "positions" for
-     * collision without shading data. Use {@link Renderer.readPosePositions} for a vertex range without topology.
+     * collision without shading data. Use {@link Renderer.readPoseChannels} for sparse updates without topology.
      * For streaming pass a dedicated new BufferGeometry() as target. Overwrites its contents on completion.
-     * Await before reuse. See {@link DeformedGeometry.readPose} for costs, retained channels and custom views.
+     * Await before reuse. readbackBytes reports vertex and index transfers. See {@link DeformedGeometry.readPose} for costs, retained channels and custom views.
      * No implicit readback or displacement by project shaders. NV-RENDER-0001 rejects absent or stale draws.
      * @example
      * const { geometry, matrixWorld } = await renderer.readPose(mesh);
@@ -1191,7 +1204,7 @@ export class Renderer {
      * // On a later frame, reuse geometry when the previous pose is no longer needed.
      * await renderer.readPose(mesh, "all", geometry);
      */
-    async readPose(mesh: SkinnedMesh, channels: PoseChannels = "all", target?: BufferGeometry): Promise<{ frame: number; skinFrame: number; geometry: BufferGeometry; matrixWorld: Matrix4 }> {
+    async readPose(mesh: SkinnedMesh, channels: PoseChannels = "all", target?: BufferGeometry): Promise<{ frame: number; skinFrame: number; geometry: BufferGeometry; matrixWorld: Matrix4; readbackBytes: number }> {
         return this.readSubmittedPose(mesh, () => mesh.deformedGeometry.readPose(this.resources, channels, target));
     }
 

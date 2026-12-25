@@ -19,8 +19,8 @@ import {
     BufferUsage, ComputePipeline, GpuBuffer, createBuffer, createComputePipeline, rayTracingSupported,
 } from "./gpu";
 import { Box3, Matrix4, Quaternion, Sphere, Vector3 } from "./math";
-import type { GpuGeometry, GpuGeometryCache } from "./render/gpuscene";
-import { BufferAttribute, BufferGeometry, floatChannel, packedChannels, unpackVertexAttributes } from "./scene/geometry";
+import type { GpuGeometry, GpuGeometryCache, VertexReadback, VertexSelection } from "./render/gpuscene";
+import { BufferAttribute, BufferGeometry, floatChannel, packedChannels, packedWidths, unpackVertexAttributes } from "./scene/geometry";
 import type { Material } from "./scene/material";
 import { Mesh } from "./scene/mesh";
 
@@ -448,6 +448,10 @@ export interface MorphData {
 export type PoseChannels = "all" | "positions";
 
 const readingPose = new WeakSet<BufferGeometry>();
+function reservePoseTarget(target: BufferGeometry): void {
+    if (readingPose.has(target)) throw new NovaError("NV-GEOMETRY-0001", "readPose target is already in use. Await it or supply another target");
+    readingPose.add(target);
+}
 
 // A reusable target may have been edited between reads. Reject shared storage before writing any stream.
 function checkPoseTarget(target: BufferGeometry, source: BufferGeometry, morph: MorphData | null): void {
@@ -573,7 +577,7 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
 
     /** Read local XYZ from the submitted GPU pose in vertex order, without indices, attributes or motion history.
      * Zero-based first vertex, positive count (defaults to the remaining vertices). Returns independent float32 triples
-     * with the presented frame and skin update frame. Transfers 12 bytes per requested vertex. The cache retains
+     * with the presented frame and skin update frame. readbackBytes reports 12 bytes per requested vertex. The cache retains
      * scratch for the largest request. Keep ticking until the copy completes. Excludes project shader displacement.
      * For matching vertex order feed positions and first to {@link RigidBody.moveMesh} or {@link RigidBody.updateMesh}.
      * For fixed topology, publish incoming XYZ with {@link BufferAttribute.copyChanged} to refit picking and update draws.
@@ -584,12 +588,52 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
     async readPosePositions(resources: GpuGeometryCache, first = 0, count = this.vertices - first) {
         const { gpu, frame, skinFrame } = this.submittedPose(resources);
         const positions = new Float32Array(await resources.readPositions(gpu, first, count));
-        return { frame, skinFrame, first, positions };
+        return { frame, skinFrame, first, positions, readbackBytes: positions.byteLength };
+    }
+
+    /** Read selected local GPU channels (固定拓扑、局部姿态回读) in one compact snapshot. Default position only.
+     * Optional target must have the same vertex order and separate float32 channels of matching width, e.g.
+     * a previous {@link DeformedGeometry.readPose}. Only selected items are updated via {@link BufferAttribute.copyChanged}.
+     * Project owns the selection. Skips indices, groups, CPU data and shader displacement. Use readPose after topology
+     * changes. Do not modify target until completion. See {@link GpuGeometryCache.readVertexChannels} for raw slots,
+     * ranges and costs, {@link Renderer.readPoseChannels} for the submitted transform.
+     * @example
+     * const { frame, attributes, readbackBytes } = await geo.readPoseChannels(cache,
+     *     { channels: ["position", "normal"], ranges: edits }, target);
+     */
+    async readPoseChannels(resources: GpuGeometryCache, selection: VertexSelection = {}, target?: BufferGeometry): Promise<VertexReadback & { frame: number; skinFrame: number }> {
+        const { gpu, frame, skinFrame } = this.submittedPose(resources);
+        const check = (geometry: BufferGeometry, fields: readonly typeof packedChannels[number][]) => {
+            checkPoseTarget(geometry, this.source, this.morph);
+            if (geometry.vertexCount !== gpu.vertexCount) throw new NovaError("NV-GEOMETRY-0001", `readPoseChannels target needs ${gpu.vertexCount} vertices in GPU order`);
+            for (const k of fields) {
+                const attr = geometry.attributes[k];
+                if (!attr || !(attr.array instanceof Float32Array) || attr.normalized || attr.count !== gpu.vertexCount || attr.itemSize !== packedWidths[k])
+                    throw new NovaError("NV-GEOMETRY-0001", `readPoseChannels target needs float32 ${k} with ${packedWidths[k]} components per vertex`);
+            }
+        };
+        if (target !== undefined) {
+            check(target, Array.isArray(selection?.channels) ? selection.channels : ["position"]);
+            reservePoseTarget(target);
+        }
+        try {
+            const version = target?.version;
+            const snapshot = await resources.readVertexChannels(gpu, selection);
+            if (target) {
+                if (target.version !== version) throw new NovaError("NV-GEOMETRY-0001", "readPoseChannels target changed during readback");
+                const fields = packedChannels.filter(k => snapshot.attributes[k]);
+                check(target, fields);
+                for (const k of fields) target.attributes[k]!.copyChanged(snapshot.attributes[k]!, snapshot.ranges);
+            }
+            return { frame, skinFrame, ...snapshot };
+        } finally {
+            if (target) readingPose.delete(target);
+        }
     }
 
     /** Read the pose last submitted by {@link SkinnedMesh.updateSkin} on this cache. The returned frame
      * includes holds, skinFrame identifies the update. Queues GPU copies of 64 bytes per vertex and 4 bytes
-     * per index before waiting. Returns editable local XYZ, normals, tangents, UV0/1 and authored color.
+     * per index before waiting. readbackBytes reports their sum. Returns editable local XYZ, normals, tangents, UV0/1 and authored color.
      * By default each result is independent. For streaming (连续姿态回读) pass a dedicated new BufferGeometry() as target.
      * Reuses matching channels and uint32 indices. Publishes changed attribute ranges via {@link BufferAttribute.copyChanged}
      * for local uploads and picking. Complete reads reuse up to 576 KiB of shared CPU scratch for unpacking.
@@ -601,22 +645,21 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
      * Extra channels remain in bind space, cost their byte lengths and are not transformed by the GPU.
      * Choose "positions" for collision or picking without shading channels. Keeps indices, polygon groups and vertexId.
      * Transfers 12 bytes per vertex plus 4 per index. Cache retains a scratch buffer of 12 bytes per peak requested vertex.
-     * Use {@link DeformedGeometry.readPosePositions} for a range without topology.
+     * Use {@link DeformedGeometry.readPoseChannels} for sparse fields without topology.
      * No joints, project shader displacement or live physics binding. Use {@link Renderer.readPose} with Renderer.
      * @example
      * const { geometry, frame } = await mesh.deformedGeometry.readPose(cache);
      * const surface = new MeshSurfaceSampler(geometry);
      */
-    async readPose(resources: GpuGeometryCache, channels: PoseChannels = "all", target?: BufferGeometry): Promise<{ frame: number; skinFrame: number; geometry: BufferGeometry }> {
+    async readPose(resources: GpuGeometryCache, channels: PoseChannels = "all", target?: BufferGeometry): Promise<{ frame: number; skinFrame: number; geometry: BufferGeometry; readbackBytes: number }> {
         if (channels !== "all" && channels !== "positions") throw new NovaError("NV-GEOMETRY-0001", "readPose channels must be all or positions");
         const { gpu, frame, skinFrame } = this.submittedPose(resources);
         if (target !== undefined) {
             checkPoseTarget(target, this.source, this.morph);
-            if (readingPose.has(target)) throw new NovaError("NV-GEOMETRY-0001", "readPose target is already in use. Await it or supply another target");
-            readingPose.add(target);
+            reservePoseTarget(target);
         }
         try {
-            const positions = channels === "positions", name = this.name;
+            const version = target?.version, positions = channels === "positions", name = this.name;
             const colored = "bakedColors" in this.source ? !!this.source.bakedColors : this.source.hasAttribute("color");
             const groups = this.source.polygonTriangles?.slice();
             const extra: Record<string, BufferAttribute> = Object.create(null);
@@ -624,7 +667,10 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
                 if (positions ? key === "vertexId" : !(packedChannels as readonly string[]).includes(key)) extra[key] = attr.clone();
             }
             const { data, topology } = await resources.readPoseData(gpu,positions,!!target);
-            if (target) checkPoseTarget(target, this.source, this.morph);
+            if (target) {
+                if (target.version !== version) throw new NovaError("NV-GEOMETRY-0001", "readPose target changed during readback");
+                checkPoseTarget(target, this.source, this.morph);
+            }
             const geometry = target ?? new BufferGeometry(), v = new Float32Array(data);
             if (!positions) Object.assign(extra,unpackVertexAttributes(v,colored,target));
             else if (!target) extra.position = new BufferAttribute(v,3);
@@ -650,7 +696,7 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
             } else geometry.setIndex(new BufferAttribute(new Uint32Array(topology),1));
             geometry.polygonTriangles = groups;
             if (!positions || target) resources.recyclePoseData(gpu, positions, data, reuseIndex ? topology : undefined);
-            return { frame, skinFrame, geometry };
+            return { frame, skinFrame, geometry, readbackBytes: data.byteLength + topology.byteLength };
         } finally {
             if (target) readingPose.delete(target);
         }

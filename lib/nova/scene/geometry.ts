@@ -47,16 +47,17 @@ export function attributeValue(attr: BufferAttribute, index: number): number {
 }
 
 // Each consumer reads from its own revision. No consumer clears another's pending edits.
-const changes = new WeakMap<BufferAttribute, { start: number; end: number }[]>();
-const historyLength = 32;
+type Edit = { start: number; end: number };
+const changes = new WeakMap<BufferAttribute, { revisions: Edit[][]; size: number }>();
+const historyLength = 32, historyRanges = 512;
 
 /** @internal Append complete item ranges since a cache revision, or return false for full refresh. */
 export function collectEdits(attribute: BufferAttribute, version: number, out: { start: number; end: number }[]): boolean {
     const count = attribute.version - version;
     if (!count) return true;
     const history = changes.get(attribute);
-    if (!history || count < 0 || count > history.length) return false;
-    for (let i = history.length - count; i < history.length; i++) out.push(history[i]!);
+    if (!history || count < 0 || count > history.revisions.length) return false;
+    for (let i = history.revisions.length - count; i < history.revisions.length; i++) out.push(...history.revisions[i]!);
     return true;
 }
 
@@ -79,7 +80,7 @@ export class BufferAttribute {
      * Start and count use zero-based vertex or index items. No needsUpdate or reset required.
      * See {@link GpuGeometryCache.uploadedBytes} or {@link Renderer.graphicsSnapshot} for upload costs.
      * Bounds and index groupings invalidate as for a full edit. Each cache merges overlapping ranges.
-     * After more than 32 missed edits, a full change or a layout change the affected buffer refreshes in full.
+     * After more than 32 missed revisions or 512 intervals, a full change or a layout change, consumers refresh in full.
      * NV-GEOMETRY-0001 rejects empty, fractional or out-of-bounds ranges before invalidation.
      * @example
      * positions.array.set(updatedXYZ, firstVertex * 3);
@@ -88,36 +89,67 @@ export class BufferAttribute {
     markUpdated(start: number, count = 1): void {
         if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) || start < 0 || count < 1 || start + count > this.count)
             throw new NovaError("NV-GEOMETRY-0001", `markUpdated expects an item range inside [0, ${this.count}), got start=${start} count=${count}`);
+        this.publish([{ start, end: start + count }]);
+    }
+    private publish(edits: Edit[]): void {
+        if (!edits.length) return;
+        if (edits.length > historyRanges) { this.needsUpdate = true; return; }
         let history = changes.get(this);
-        if (!history) changes.set(this, history = []);
-        if (history.length === historyLength) history.shift();
-        history.push({ start, end: start + count });
+        if (!history) changes.set(this, history = { revisions: [], size: 0 });
+        while (history.revisions.length >= historyLength || history.size + edits.length > historyRanges)
+            history.size -= history.revisions.shift()!.length;
+        history.revisions.push(edits);
+        history.size += edits.length;
         this.invalidate();
     }
     /** Compare and copy incoming items into this attribute (差异更新、局部上传). Use for a new array
      * whose changed regions are unknown, including GPU readback. For edits already made in place use
      * {@link BufferAttribute.markUpdated}. Requires the same typed array kind, whole items, no overlap.
-     * start is the destination item, default 0. Comparison uses raw bits, including signed zero. No conversion.
+     * start is the destination item (default 0) or sorted, disjoint destination ranges for compact input
+     * from {@link GpuGeometryCache.readVertexChannels}. Sparse input requires independent storage.
+     * Comparison uses raw bits, including signed zero. No conversion.
      * Returns the published ranges in destination items, sorted and disjoint. Empty means no version change.
-     * Scans the input in 64-item blocks. Nearby changes can include gaps, with at most 32 ranges per call.
-     * Consumers that miss too many ranges refresh the channel in full. See {@link GpuGeometryCache.uploadedBytes}.
+     * Scans the input in 64-item blocks. Nearby changes can include gaps, with at most 32 changes per input interval.
+     * One call publishes one revision. See {@link BufferAttribute.markUpdated} for history limits. See {@link GpuGeometryCache.uploadedBytes}.
      * @example
      * const { positions, first } = await renderer.readPosePositions(mesh);
      * const edits = geometry.getAttribute("position")!.copyChanged(positions, first);
      */
-    copyChanged(source: TypedArray, start = 0): { start: number; count: number }[] {
+    copyChanged(source: TypedArray, start: number | readonly { start: number; count: number }[] = 0): { start: number; count: number }[] {
         const { array, itemSize } = this;
-        if (!ArrayBuffer.isView(source) || source.constructor !== array.constructor || !Number.isSafeInteger(start) ||
-            start < 0 || source.length % itemSize || start + source.length / itemSize > this.count)
-            throw new NovaError("NV-GEOMETRY-0001", `copyChanged needs matching ${array.constructor.name} items of width ${itemSize} inside [0, ${this.count})`);
-        const offset = start * itemSize;
-        const bounds = native.geometryCopyChanged(source, array.subarray(offset, offset + source.length), itemSize * array.BYTES_PER_ELEMENT);
-        const result: { start: number; count: number }[] = [];
-        for (let i = 0; i < bounds.length; i += 2) {
-            const first = bounds[i]!, count = bounds[i+1]! - first;
-            this.markUpdated(start + first, count);
-            result.push({ start: start + first, count });
+        if (!ArrayBuffer.isView(source) || source.constructor !== array.constructor || source.length % itemSize)
+            throw new NovaError("NV-GEOMETRY-0001", `copyChanged needs matching ${array.constructor.name} items of width ${itemSize}`);
+        const items = source.length / itemSize;
+        const edits: Edit[] = [], result: { start: number; count: number }[] = [];
+        const copy = (data: TypedArray, first: number) => {
+            const offset = first * itemSize;
+            const bounds = native.geometryCopyChanged(data, array.subarray(offset, offset + data.length), itemSize * array.BYTES_PER_ELEMENT);
+            for (let i = 0; i < bounds.length; i += 2) {
+                const start = first + bounds[i]!, end = first + bounds[i+1]!;
+                edits.push({start, end}); result.push({ start, count: end - start });
+            }
+        };
+        if (typeof start === "number") {
+            if (!Number.isSafeInteger(start) || start < 0 || start + items > this.count)
+                throw new NovaError("NV-GEOMETRY-0001", `copyChanged expects a destination inside [0, ${this.count})`);
+            copy(source, start);
+        } else {
+            if (!Array.isArray(start) || array.buffer === source.buffer)
+                throw new NovaError("NV-GEOMETRY-0001", "sparse copyChanged needs destination ranges and separate storage");
+            let end = 0, total = 0;
+            for (const r of start) {
+                if (!r || !Number.isSafeInteger(r.start) || !Number.isSafeInteger(r.count) || r.start < end || r.count < 1 || r.start + r.count > this.count)
+                    throw new NovaError("NV-GEOMETRY-0001", `copyChanged needs sorted disjoint ranges inside [0, ${this.count})`);
+                end = r.start + r.count; total += r.count;
+            }
+            if (items !== total) throw new NovaError("NV-GEOMETRY-0001", `copyChanged ranges need ${total} items, got ${items}`);
+            let offset = 0;
+            for (const r of start) {
+                const next = offset + r.count * itemSize;
+                copy(source.subarray(offset, next), r.start); offset = next;
+            }
         }
+        this.publish(edits);
         return result;
     }
     private invalidate(): void {
@@ -146,6 +178,8 @@ export class BufferAttribute {
 
 /** @internal Vertex channels in the packed GPU layout, in packVertices argument order. */
 export const packedChannels = ["position", "normal", "uv", "uv1", "tangent", "color"] as const;
+/** @internal Component counts after expansion to float32. */
+export const packedWidths = { position: 3, normal: 3, uv: 2, uv1: 2, tangent: 4, color: 4 } satisfies Record<typeof packedChannels[number], number>;
 
 /** @internal Reuse only exact float32 streams. The caller owns the target. */
 export function floatChannel(target: BufferGeometry | undefined, name: string, count: number, width: number): BufferAttribute {

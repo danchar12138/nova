@@ -11,7 +11,7 @@ export { SceneAccel } from "./accel";
 export type { ReferenceMesh } from "./accel";
 export { GlobalIllumination } from "./ddgi";
 export type { DdgiInputs } from "./ddgi";
-export { GpuGeometryCache, type GpuGeometry } from "./gpuscene";
+export { GpuGeometryCache, type GpuGeometry, type VertexSelection, type VertexReadback } from "./gpuscene";
 export { fitShadowCascades, DirectionalShadowMaps, type ShadowCascade, type ShadowMapOptions, type ShadowPass } from "./shadows";
 export { AmbientOcclusion } from "./ao";
 export { PostEffect, PostStack } from "./post";

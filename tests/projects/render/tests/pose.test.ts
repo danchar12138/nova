@@ -700,6 +700,56 @@ it("project deformation > streamed disjoint pose edits refit picking and draw bu
     } finally {cache.dispose();geo.dispose();}
 });
 
+it("project deformation > sparse view reads retain draw stamps, unselected data and fixed indices", async () => {
+    const {scene,camera,mesh,geo,weights} = fixture(0,.25), a = view(), b = view();
+    const rejected = (p:Promise<unknown>)=>p.then(()=>false,e=>String(e).includes("NV-GEOMETRY-0001"));
+    try {
+        a.render(scene,camera);
+        const {geometry:target} = await a.readPose(mesh);
+        mesh.updateInterval=2; weights[0]=1; mesh.position.z=.5; a.render(scene,camera);
+        weights[0]=2; a.render(scene,camera);
+        const ranges=[{start:2,count:1},{start:0,count:1}];
+        const pending=a.readPoseChannels(mesh,{channels:["position","normal","color"],ranges},target);
+        mesh.position.z=-1; b.render(scene,camera);
+        const conflict=rejected(b.readPose(mesh,"all",target));
+        a.render(scene,camera);
+        const next=a.readPoseChannels(mesh);
+        const [old,fresh]=await Promise.all([pending,next]);
+        expect(await conflict).toBe(true);
+        expect(old.skinFrame).toBe(2); expect(old.frame).toBe(3); expect(old.matrixWorld.elements[14]).toBe(.5);
+        expect(old.readbackBytes).toBe(80); expect(fresh.readbackBytes).toBe(36);
+        expect(old.rangeUploadBytes).toBe(16); expect(fresh.rangeUploadBytes).toBe(0);
+        expect((await a.readPosePositions(mesh,1,1)).readbackBytes).toBe(12);
+        expect((await a.readPose(mesh,"positions")).readbackBytes).toBe(48);
+        expect((await a.readPose(mesh)).readbackBytes).toBe(204);
+        expect(fresh.frame).toBe(4); expect(fresh.matrixWorld.elements[14]).toBe(-1);
+        expect(fresh.attributes.position![2]).toBe(.5);
+        expect(Array.from(target.attributes.position!.array)).toEqual([-4,-4,.25,4,-4,0,0,4,.25]);
+        const interrupted=rejected(a.readPoseChannels(mesh,{},target));
+        target.attributes.color!.markUpdated(0);
+        expect(await interrupted).toBe(true); expect(target.attributes.position!.getZ(0)).toBe(.25);
+        target.setAttribute("color",new BufferAttribute(new Uint8Array(12),4,true));
+        expect(await rejected(a.readPoseChannels(mesh,{channels:["position","color"]},target))).toBe(true);
+        expect(target.attributes.position!.getZ(0)).toBe(.25);
+        await a.readPoseChannels(mesh,{},target); expect(target.attributes.position!.getZ(0)).toBe(.5);
+        expect(target.attributes.color!.array instanceof Uint8Array).toBe(true);
+    } finally {a.dispose();b.dispose();geo.dispose();}
+});
+
+it("project deformation > fixed topology ignores direct index edits until a full GPU snapshot", async () => {
+    const {mesh,geo}=fixture(), cache=new GpuGeometryCache();
+    try {
+        mesh.updateSkin(cache,1);
+        const {geometry:target}=await geo.readPose(cache), gpu=geo.gpuGeometry(cache);
+        gpu.indices.write(Uint32Array.of(2,0,1)); gpu.vertices.write(Float32Array.of(.125,.625),24);
+        const update=await geo.readPoseChannels(cache,{channels:["uv"],ranges:[{start:0,count:1}]},target);
+        expect(update.readbackBytes).toBe(8); expect(Array.from(target.index!.array)).toEqual([0,1,2]);
+        expect(target.attributes.uv!.getY(0)).toBe(.625);
+        await geo.readPose(cache,"all",target); expect(Array.from(target.index!.array)).toEqual([2,0,1]);
+        expect(target.attributes.uv!.getX(0)).toBe(.125);
+    } finally {cache.dispose();geo.dispose();}
+});
+
 it("project deformation > drawing streamed poses matches fresh snapshots through color edits and holds", async () => {
     const source = new PlaneGeometry(2,2,96,96), weights = [0];
     const colors = new Float32Array(source.vertexCount*4).fill(1), deltas = new Float32Array(source.vertexCount*8);
@@ -725,7 +775,13 @@ it("project deformation > drawing streamed poses matches fresh snapshots through
             }
             mesh.updateSkin(cache,f+1);
             const previous = target.version;
-            await geo.readPose(cache,"all",target);
+            if (f===0) await geo.readPose(cache,"all",target);
+            else {
+                const ranges = Array.from({length:97},(_,row)=>({start:row*97+96,count:1}));
+                if (f===1) ranges.push({start:40*97,count:16*97});
+                const selected = await geo.readPoseChannels(cache,{channels:["position","color"],ranges},target);
+                expect(selected.readbackBytes).toBe(28*(f===1 ? 16*97+81 : 97));
+            }
             if (f===2) expect(target.version).toBe(previous);
             const fresh = (await geo.readPose(cache)).geometry;
             const actual = await image(reusable), reference = await image(new Mesh(fresh,material));
