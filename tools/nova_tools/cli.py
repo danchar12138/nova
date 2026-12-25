@@ -112,7 +112,8 @@ def contract(command, rest, parser):
                 lines += [data['note'], json.dumps(data['example']), json.dumps(data['schema'])]
             branches = {}
         elif name == 'record' and words[-1:] == ['recover']:
-            parser = Parser(prog='nova record', description='Roll back interrupted publication in the selected project.')
+            parser = Parser(prog='nova record', description=module.RECOVER_HELP)
+            data['outputs'] = module.RECOVER_FIELDS
             parser.add_argument('project', nargs='?')
             parser.add_argument('action', choices=['recover'])
             branches = {}

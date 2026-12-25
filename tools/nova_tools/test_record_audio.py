@@ -19,7 +19,7 @@ from . import cmd_record as record, record_audio as audio
 
 def capture_dir(project, args):
     shots = project / next(a.partition('=')[2] for a in args if a.startswith('shots-dir='))
-    shots.mkdir(parents=True)
+    shots.mkdir(parents=True, exist_ok=True)
     return shots
 
 
@@ -41,7 +41,7 @@ class RecordAudio(unittest.TestCase):
         for usage in ({}, dict(initializations=1, offline_sample_frames=0), dict(initializations=0, offline_sample_frames=800)):
             def run(project, args, *, capture_log, timeout):
                 shots = capture_dir(project, args)
-                (shots / 'contact-0001.png').write_bytes(b'frame')
+                (shots / 'frame-0001.png').write_bytes(b'frame')
                 return 0, dict(sim_frames=1, audio_usage=usage), ''
             with patch.object(record, 'exe_path', return_value=exe), patch.object(record, 'run_engine', side_effect=run) as engine,                     patch.object(record, 'encode_mp4') as encoder, redirect_stdout(StringIO()) as out:
                 self.assertNotEqual(record.record([str(self.root), 'frames=1', 'audio=auto']), 0)
@@ -72,7 +72,7 @@ class RecordAudio(unittest.TestCase):
 
         def run(project, args, *, capture_log, timeout):
             shots = capture_dir(project, args)
-            (shots / 'contact-0001.png').write_bytes(b'new frame')
+            (shots / 'frame-0001.png').write_bytes(b'new frame')
             return 0, dict(sim_frames=1), ''
 
         def encode(folder, fps, audio_path=None):
@@ -197,6 +197,110 @@ with record.capture_writer(base):
         self.assertEqual((stage / 'capture-input.json').read_bytes(), b'{"seed":73}')
         self.assertFalse(journal.exists())
 
+    def test_media_timeout_only_extends_on_advancing_work_and_drains_both_pipes(self):
+        program = """
+import sys,time
+print('a' * 200000, flush=True)
+for i in range(10):
+    print('frame=1', file=sys.stderr)
+    print('pcm_frames=' + str(800 * i), file=sys.stderr, flush=True)
+    time.sleep(.14)
+"""
+        with patch.object(record.media_process, 'IDLE_SECONDS', 1):
+            proc, counters = record.media_process.run_media([sys.executable, '-c', program], self.root, 'MP4 decode')
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(len(proc.stdout.strip()), 200000)
+            self.assertEqual(counters, dict(frame=1, pcm_frames=7200))
+            # Repeated and regressing counters, unrelated log output and heartbeats must not keep a stuck job alive.
+            stalled = """
+import sys,time
+for i in range(30):
+    print('progress=continue', file=sys.stderr)
+    print('frame=' + str(5 - i%2), file=sys.stderr)
+    print('out_time_us=9000', file=sys.stderr)
+    print('fps=' + str(i), file=sys.stderr, flush=True)
+    time.sleep(.1)
+"""
+            with self.assertRaisesRegex(OSError, r'MP4 encode stalled.*frame=5, out_time_us=9000'):
+                record.media_process.run_media([sys.executable, '-c', stalled], self.root, 'MP4 encode', ffmpeg=True)
+
+    def test_interrupted_encode_skips_live_owner_and_reuses_closed_inputs_only(self):
+        def source(project, args, *, capture_log, timeout):
+            (capture_dir(project, args) / 'frame-0001.png').write_bytes(b'complete')
+            return 0, dict(sim_frames=1), ''
+
+        def interrupt(stage, *args):
+            (stage / 'video.mp4').write_bytes(b'partial')
+            self.assertEqual(list(record.encoding_candidates(self.root)), [])
+            with redirect_stdout(StringIO()):
+                self.assertNotEqual(record.record([str(self.root), 'retry=' + stage.parent.name]), 0)
+            raise KeyboardInterrupt
+
+        def retry(stage, *args):
+            self.assertEqual((stage / 'frame-0001.png').read_bytes(), b'complete')
+            self.assertFalse((stage / 'video.mp4').exists())
+            (stage / 'video.mp4').write_bytes(b'verified')
+            return str(stage / 'video.mp4'), '', None
+
+        with patch.object(record, 'run_engine', side_effect=source) as engine, patch.object(record, 'exe_path', return_value=self.root):
+            with patch.object(record, 'encode_capture', side_effect=interrupt), redirect_stdout(StringIO()) as out:
+                self.assertEqual(record.record([str(self.root), 'frames=1', 'audio=0']), 130)
+            info = json.loads(out.getvalue())
+            self.assertEqual(info['scope'], 'encode-only')
+            self.assertEqual(list(record.encoding_candidates(self.root))[0]['retry_args'], info['retry_args'])
+            with patch.object(record, 'encode_capture', side_effect=retry), redirect_stdout(StringIO()) as out:
+                self.assertEqual(record.record(info['retry_args'][1:]), 0)
+            self.assertEqual(Path(json.loads(out.getvalue())['video']).read_bytes(), b'verified')
+            self.assertEqual(list(record.encoding_candidates(self.root)), [])
+            engine.assert_called_once()
+
+    @unittest.skipUnless(record.exe_path().with_name('nova_mp4.exe').is_file(), 'build nova_mp4 first')
+    def test_process_death_during_decode_recovers_mux_without_replaying_or_publishing_over_success(self):
+        old = self.root / '.nova/record/video.mp4'
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b'previous')
+        script = """
+from nova_tools import cmd_record as record
+from PIL import Image
+import os, sys
+
+def capture(project, args, **kwargs):
+    shots = project / next(a.partition('=')[2] for a in args if a.startswith('shots-dir='))
+    shots.mkdir(exist_ok=True)
+    for i in range(1, 61):
+        Image.new('RGB', (64, 64), (0, i*3, 0)).save(shots / f'frame-{i:04d}.png')
+    (shots / 'mix.f32').write_bytes(bytes(record.record_audio.BLOCK.size * 60))
+    return 0, dict(sim_frames=60, audio_usage=dict(initializations=1, offline_sample_frames=48000)), ''
+
+original = record.media_process.run_media
+def interrupt(cmd, *args, **kwargs):
+    if '--verify' in cmd:
+        os._exit(73)
+    return original(cmd, *args, **kwargs)
+record.run_engine = capture
+record.media_process.run_media = interrupt
+record.record([sys.argv[1], 'frames=60', 'audio=1'])
+"""
+        child = subprocess.run([sys.executable, '-c', script, str(self.root)], cwd=Path(__file__).resolve().parents[1],
+                               capture_output=True, timeout=30)
+        self.assertEqual(child.returncode, 73, child.stdout + child.stderr)
+        with patch.object(record, 'run_engine') as engine:
+            with redirect_stdout(StringIO()) as out:
+                self.assertEqual(record.record([str(self.root), 'recover']), 0)
+            pending = json.loads(out.getvalue())['pending_encodes']
+            self.assertEqual(len(pending), 1)
+            attempt = Path(pending[0]['manifest']).parent
+            (attempt / 'media/video.mp4').write_bytes(b'ignore this unverified output')
+            with redirect_stdout(StringIO()) as out:
+                self.assertEqual(record.record(pending[0]['retry_args'][1:]), 0, out.getvalue())
+            info = json.loads(out.getvalue())
+            self.assertEqual(info['decoded']['frames'], 60)
+            self.assertTrue(info['decoded']['has_audio'])
+            self.assertEqual(info['decoded']['decoded_signal'], 'silent')
+            self.assertEqual(Path(info['video']), attempt / 'video.mp4')
+            self.assertEqual(old.read_bytes(), b'previous')
+            engine.assert_not_called()
+
     def test_retry_uses_saved_frames_without_launch_or_overwriting_success(self):
         (self.root / 'src').mkdir()
         (self.root / 'src/main.ts').touch()
@@ -210,7 +314,7 @@ with record.capture_writer(base):
             shots = capture_dir(project, args)
             (shots / 'mix.f32').write_bytes(bytes(audio.BLOCK.size * 2))
             for index in (1, 2):
-                (shots / f'contact-{index:04d}.png').write_bytes(bytes([index]))
+                (shots / f'frame-{index:04d}.png').write_bytes(bytes([index]))
             return 0, dict(sim_frames=2, audio_usage=dict(initializations=1, offline_sample_frames=1600), replay=dict(complete=True)), ''
 
         def retry(folder, fps, audio_path):
@@ -278,7 +382,7 @@ with record.capture_writer(base):
             shots = capture_dir(project, args)
             (shots / 'mix.f32').write_bytes(bytes(audio.BLOCK.size * 60) + audio.BLOCK.pack(*([0.0] * 1599 + [-0.5])))
             for i in range(1, 62):
-                (shots / f'contact-{i:04d}.png').write_bytes(b'image')
+                (shots / f'frame-{i:04d}.png').write_bytes(b'image')
             return 0, dict(sim_frames=61, audio_usage=dict(initializations=1, offline_sample_frames=48800), replay=dict(complete=True)), ''
 
         def encode(folder, fps, audio_path):
@@ -355,15 +459,15 @@ with record.capture_writer(base):
 
         track('mix.wav', events)
         # Fault injection changes the mux input only. The verifier still compares with the original WAV.
-        original = subprocess.run
+        original = record.media_process.run_media
 
-        def mux(args, **kwargs):
+        def mux(args, *rest, **kwargs):
             if '--audio' in args:
                 args = [x if x != 'mix.wav' else 'mux.wav' for x in args]
-            return original(args, **kwargs)
+            return original(args, *rest, **kwargs)
 
         with (patch.object(record.shutil, 'which', return_value=None),
-              patch.object(record, 'exe_path', return_value=mp4), patch.object(record.subprocess, 'run', side_effect=mux)):
+              patch.object(record, 'exe_path', return_value=mp4), patch.object(record.media_process, 'run_media', side_effect=mux)):
             for markers in (events, (16, 166), (16, 104, 166), (16, 91, 179)):
                 track('mux.wav', markers)
                 (self.root / 'video.mp4').unlink(missing_ok=True)
@@ -528,7 +632,7 @@ with record.capture_writer(base):
     def test_failed_and_incomplete_replays_keep_images(self):
         def run(project, args, *, capture_log, timeout):
             shots = capture_dir(project, args)
-            (shots / 'contact-0001.png').write_bytes(b'frame')
+            (shots / 'frame-0001.png').write_bytes(b'frame')
             return rc, dict(result=result, sim_frames=1, replay=dict(complete=complete)), ''
         for rc, result, complete, expected in ((2, 'replay-failed', True, 'replay-failed'),
                                                (2, 'replay-incomplete', False, 'replay-incomplete'),
@@ -549,13 +653,13 @@ with record.capture_writer(base):
 
         def run(project, args, *, capture_log, timeout):
             self.assertIn('frames=6', args)
-            self.assertIn('shots=2:5:2', args)
+            self.assertIn('shots=2:5:2:frame', args)
             self.assertIn('mix=1', args)
             self.assertFalse(any(a.startswith('entry=') for a in args))
             shots = capture_dir(project, args)
             (shots / 'mix.f32').write_bytes(bytes(audio.BLOCK.size * 6))
-            (shots / 'contact-0001.png').write_bytes(b'F2')
-            (shots / 'contact-0002.png').write_bytes(b'F4')
+            (shots / 'frame-0002.png').write_bytes(b'F2')
+            (shots / 'frame-0004.png').write_bytes(b'F4')
             return 0, dict(sim_frames=6, audio_usage=dict(initializations=1, offline_sample_frames=4800), replay=dict(complete=True)), ''
         with patch.object(record, 'exe_path', return_value=self.root), patch.object(record, 'run_engine', run), \
                 patch.object(record, 'encode_mp4') as encode, redirect_stdout(StringIO()) as out:
@@ -565,8 +669,10 @@ with record.capture_writer(base):
         self.assertEqual(result['first_failure'], dict(frame=3, captured=False, retry='probe=1:6:1'))
         self.assertEqual(result['audio']['samples_per_channel'], 4800)
         self.assertEqual(result['probe']['last'], 4)
-        self.assertGreaterEqual(result['media']['capture_s'], 0)
+        for key in ('capture_s', 'prepare_frames_s', 'mix_review_s'):
+            self.assertGreaterEqual(result['media'][key], 0)
         self.assertEqual(result['media'], dict(capture='sampled-frames', video_fps=None, video_has_audio=None,
+                                               prepare_frames_s=result['media']['prepare_frames_s'], mix_review_s=result['media']['mix_review_s'],
                                                capture_s=result['media']['capture_s'], sdr_png_bytes=4, audio='separate-offline-mix'))
         target = Path(result['dir'])
         self.assertEqual(target, self.root / '.nova/probe')
@@ -593,11 +699,11 @@ with record.capture_writer(base):
             self.assertEqual(pending['images'], dict(first=1, step=2, expected=2))
             replay = project / next(a[6:] for a in args if a.startswith('input='))
             self.assertEqual(json.loads(replay.read_bytes()), dict(seed=73))
-            (shots / 'contact-0001.png').write_bytes(b'first')
-            (shots / 'contact-0001.pq.png').touch()
+            (shots / 'frame-0001.png').write_bytes(b'first')
+            (shots / 'frame-0001.pq.png').touch()
             if events.exists():
                 raise KeyboardInterrupt
-            (shots / 'contact-0002.png').write_bytes(b'last')
+            (shots / 'frame-0003.png').write_bytes(b'last')
             (shots / 'mix.f32').write_bytes(bytes(audio.BLOCK.size * 3))
             return 0, dict(sim_frames=3, audio_usage=dict(initializations=1, offline_sample_frames=2400)), ''
 
@@ -620,13 +726,13 @@ with record.capture_writer(base):
         self.assertEqual(list(old.parent.parent.glob('capture-*/attempt.json')), [plan])
         self.assertEqual(old.read_bytes(), b'previous')
 
-    def test_probe_rejects_short_run_or_missing_ordinal_even_if_count_matches(self):
+    def test_probe_rejects_short_run_or_missing_frame_even_if_count_matches(self):
         def run(project, args, *, capture_log, timeout):
             shots = capture_dir(project, args)
-            (shots / 'contact-0001.png').touch()
-            (shots / f'contact-{last:04d}.png').touch()
+            (shots / 'frame-0002.png').touch()
+            (shots / f'frame-{last:04d}.png').touch()
             return 0, dict(sim_frames=steps), ''
-        for steps, last in ((4, 2), (5, 3)):
+        for steps, last in ((4, 4), (5, 3)):
             with patch.object(record, 'exe_path', return_value=self.root), patch.object(record, 'run_engine', run), \
                     redirect_stdout(StringIO()) as out:
                 self.assertEqual(record.record([str(self.root), 'frames=5', 'probe=2:4:2']), 1)
@@ -643,8 +749,8 @@ with record.capture_writer(base):
             self.assertFalse(any(a.startswith('entry=') for a in args))
             shots = capture_dir(project, args)
             (shots / 'mix.f32').write_bytes(bytes(audio.BLOCK.size * 2))
-            (shots / 'contact-0001.png').write_bytes(b'frame')
-            (shots / 'contact-0002.png').write_bytes(b'frame')
+            (shots / 'frame-0001.png').write_bytes(b'frame')
+            (shots / 'frame-0002.png').write_bytes(b'frame')
             return 0, dict(sim_frames=2, audio_usage=dict(initializations=1, offline_sample_frames=1600), replay=dict(complete=True, results=[]),
                            script=dict(entry='src/main.ts', entry_source='default', loads=1)), ''
 
@@ -777,7 +883,9 @@ with record.capture_writer(base):
         self.assertGreater(capture['peak_pending_png'], 0)
         self.assertEqual(capture['frames'], 60)
         self.assertEqual(active['media']['sdr_png_bytes'], sum(p.stat().st_size for p in Path(active['dir']).glob('frame-*.png')))
-        for key in ('capture_s', 'encode_s', 'decode_s'):
+        self.assertEqual(active['media']['encode_progress']['frame'], 60)
+        self.assertEqual(active['media']['decode_progress'], dict(frame=60, pcm_frames=active['media']['audio_pcm_frames']))
+        for key in ('capture_s', 'prepare_frames_s', 'mix_review_s', 'encode_s', 'decode_s'):
             self.assertGreaterEqual(active['media'][key], 0)
         self.assertGreater(active['media']['audio_peak'], 0.1)
         self.assertEqual(active['media']['pcm_signal'], 'nonzero')

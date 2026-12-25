@@ -2,6 +2,7 @@
 //   nova_mp4 <frames-dir> <out.mp4> [--fps N] [--kbps N] [--prefix frame-] [--audio mix.wav]
 //   nova_mp4 --verify <video.mp4> [--timeline|--markers]   video and PCM times (100 ns); markers also read the first
 //   RGB32 green byte
+// Append --progress for cumulative video and PCM frame counts on stderr.
 // The frames are the PNG files of the folder whose names start with the prefix (default "frame-"), in numeric suffix
 // order, then name order. Odd sizes are padded by one pixel (H.264 needs even sizes). The default bitrate is about 0.12
 // bits per pixel and frame, at least 4 Mbit/s. Prints one JSON line; exit code 0 on success.
@@ -13,6 +14,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +29,27 @@ using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
 
 namespace {
+
+// Optional stderr telemetry. Counters describe accepted samples, never attempted work or wall time.
+class MediaProgress {
+public:
+    explicit MediaProgress(bool enabled) : enabled_(enabled) {}
+    void report(uint64_t frames, uint64_t pcmFrames, bool final = false) {
+        if (!enabled_)
+            return;
+        const auto now = std::chrono::steady_clock::now();
+        if (!final && now < next_)
+            return;
+        next_ = now + std::chrono::milliseconds(250);
+        std::fprintf(stderr, "frame=%llu\npcm_frames=%llu\n", static_cast<unsigned long long>(frames),
+                     static_cast<unsigned long long>(pcmFrames));
+        std::fflush(stderr);
+    }
+
+private:
+    bool enabled_;
+    std::chrono::steady_clock::time_point next_{};
+};
 
 int fail(const std::string& message) {
     std::printf("{\"result\":\"error\",\"message\":\"%s\"}\n", message.c_str());
@@ -67,7 +90,7 @@ HRESULT audioType(IMFMediaType* type, bool compressed) {
 
 }  // namespace
 
-int verify(const std::string& path, bool timeline, bool markers) {
+int verify(const std::string& path, bool timeline, bool markers, MediaProgress& progress) {
     CHECK(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "CoInitializeEx");
     CHECK(MFStartup(MF_VERSION), "MFStartup");
     ComPtr<IMFAttributes> readerAttrs;
@@ -194,7 +217,9 @@ int verify(const std::string& path, bool timeline, bool markers) {
             lastTime = stamp;
             videoEnd = stamp + duration;
         }
+        progress.report(frames, pcmFrames);
     }
+    progress.report(frames, pcmFrames, true);
     MFShutdown();
     const double videoDuration = static_cast<double>(videoEnd - videoStart) / 1e7;
     const double audioDuration = static_cast<double>(audioEnd - audioStart) / 1e7;
@@ -227,9 +252,13 @@ int verify(const std::string& path, bool timeline, bool markers) {
 }
 
 int main(int argc, char** argv) {
+    const bool telemetry = argc > 1 && std::string_view(argv[argc - 1]) == "--progress";
+    if (telemetry)
+        --argc;
+    MediaProgress progress(telemetry);
     if ((argc == 3 || (argc == 4 && (std::string(argv[3]) == "--timeline" || std::string(argv[3]) == "--markers"))) &&
         std::string(argv[1]) == "--verify")
-        return verify(argv[2], argc == 4, argc == 4 && std::string(argv[3]) == "--markers");
+        return verify(argv[2], argc == 4, argc == 4 && std::string(argv[3]) == "--markers", progress);
     std::vector<std::string> positional;
     unsigned fps = 60, kbps = 0;
     std::string prefix = "frame-", audioPath;
@@ -357,6 +386,7 @@ int main(int argc, char** argv) {
         sample->SetSampleTime(time);
         sample->SetSampleDuration(next - time);
         CHECK(writer->WriteSample(stream, sample.Get()), "WriteSample");
+        progress.report(static_cast<uint64_t>(frame), static_cast<uint64_t>(pcmFrames));
         while (audio && (pcmFrames * fps < frame * 48000 || static_cast<size_t>(frame) == files.size())) {
             DWORD flags = 0;
             ComPtr<IMFSample> block;
@@ -376,10 +406,12 @@ int main(int argc, char** argv) {
             CHECK(block->SetSampleTime(start), "PCM timestamp");
             CHECK(block->SetSampleDuration(pcmFrames * 10'000'000LL / 48000 - start), "PCM duration");
             CHECK(writer->WriteSample(audioStream, block.Get()), "write AAC");
+            progress.report(static_cast<uint64_t>(frame), static_cast<uint64_t>(pcmFrames));
         }
     }
     if (!audioPath.empty() && pcmFrames * fps != frame * 48000)
         return fail("mix length differs from frame sequence");
+    progress.report(static_cast<uint64_t>(frame), static_cast<uint64_t>(pcmFrames), true);
     CHECK(writer->Finalize(), "Finalize");
     MFShutdown();
     std::error_code ec;

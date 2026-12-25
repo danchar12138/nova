@@ -14,7 +14,7 @@ import time
 import wave
 from pathlib import Path
 
-from . import record_audio
+from . import media_process, record_audio
 from .assessment import run_coverage, technical_assessment
 
 from .common import EXIT_ENV, EXIT_ERROR, EXIT_USAGE, REPO, log, progress, summary
@@ -26,7 +26,10 @@ def capture_folder(base):
     """A pending attempt survives cancellation. Only clean a private, finished staging folder."""
     temp = Path(tempfile.mkdtemp(dir=base, prefix='capture-'))
     try:
-        yield temp
+        with attempt_lock(temp) as acquired:
+            if not acquired:
+                raise OSError(f'capture already active: {temp}')
+            yield temp
     finally:
         if (temp.resolve() == temp and temp.parent == base and not (temp / 'attempt.json').exists()
                 and not (temp / 'publish.json').exists()):
@@ -63,10 +66,17 @@ def check_audio_windows(path, media):
     if shape is not None:
         report.update(lag_samples=40, rms_floor_pcm16=512, minimum_run=4, signal_compared=0,
                       signal_inconclusive=0, opposite_threshold=600)
+    zero_pcm = bytes(record_audio.PCM.size)
     with wave.open(str(path), 'rb') as wav:
         for frame, pts in enumerate(stamps, 1):
-            samples = array('h', wav.readframes(800))
-            if len(samples) != 1600:
+            block = wav.readframes(record_audio.STEP)
+            if block == zero_pcm:
+                if shape is not None:
+                    report['signal_inconclusive'] += 2
+                    streak = [0, 0]
+                continue
+            samples = array('h', block)
+            if len(samples) != record_audio.SAMPLES:
                 return f'mix.wav shorter than decoded video at frame {frame}'
             if sys.byteorder != 'little':
                 samples.byteswap()
@@ -134,7 +144,7 @@ def encode_mp4(out, fps, audio_path=None):
     if audio_path and not mp4.is_file():
         return "", "nova_mp4.exe is required to verify the audio stream; run nova build", None
     if ffmpeg:
-        cmd = [ffmpeg, "-y", "-loglevel", "error", "-framerate", str(fps), "-i", "frame-%04d.png"]
+        cmd = [ffmpeg, "-y", "-loglevel", "error", "-nostats", "-progress", "pipe:2", "-framerate", str(fps), "-i", "frame-%04d.png"]
         if audio_path:
             cmd += ["-i", Path(audio_path).name, "-map", "0:v:0", "-map", "1:a:0"]
         cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
@@ -146,27 +156,27 @@ def encode_mp4(out, fps, audio_path=None):
         cmd = [str(mp4), ".", "./" + target.name, "--fps", str(fps)]
         if audio_path:
             cmd += ["--audio", Path(audio_path).name]
+        cmd.append("--progress")
     else:
         return "", "nova_mp4.exe is missing; run nova build", None
     started = time.monotonic()
-    with progress('MP4 encode'):
-        proc = subprocess.run(cmd, cwd=out, timeout=MEDIA_TIMEOUT, capture_output=True, encoding="utf-8", errors="replace")
+    proc, submitted = media_process.run_media(cmd, out, 'MP4 encode', ffmpeg=bool(ffmpeg))
     encoded = time.monotonic()
     if proc.returncode != 0 or not target.is_file():
         return "", (proc.stderr.strip() or proc.stdout.strip() or f"encoder exit {proc.returncode}; check output file")[:300], None
     media = None
     if mp4.is_file():
         log('decoding MP4 to verify audio and video ...' if audio_path else 'decoding MP4 to verify video ...')
-        with progress('MP4 decode'):
-            checked = subprocess.run([str(mp4), "--verify", target.name, "--timeline"], cwd=out, timeout=MEDIA_TIMEOUT,
-                                     capture_output=True, encoding="utf-8", errors="replace")
+        checked, decoded = media_process.run_media(
+            [str(mp4), "--verify", target.name, "--timeline", "--progress"], out, 'MP4 decode')
         try:
             media = json.loads(checked.stdout)
         except json.JSONDecodeError:
             media = None
         if checked.returncode or not isinstance(media, dict) or media.get("result") != "ok":
             return "", (checked.stderr.strip() or checked.stdout.strip() or "cannot verify encoded MP4")[:300], None
-        media.update(encode_s=round(encoded - started, 3), decode_s=round(time.monotonic() - encoded, 3))
+        media.update(encoder='ffmpeg' if ffmpeg else 'nova_mp4', encode_progress=submitted, decode_progress=decoded,
+                     encode_s=round(encoded - started, 3), decode_s=round(time.monotonic() - encoded, 3))
         if not audio_path:
             if media.get('has_audio') is not False:
                 return '', 'unexpected or unknown audio stream in silent MP4', None
@@ -193,14 +203,18 @@ def encode_mp4(out, fps, audio_path=None):
 
 
 RESERVED = set('headless hot ctl shots shots-dir mix run-dir autoshot deterministic'.split())
+RECOVER_HELP = ('Roll back interrupted publication and list pending_encodes. Use their retry_args to encode saved '
+                'frames and WAV without replaying. Active attempts and existing videos are left alone.')
+RECOVER_FIELDS = dict(recovered='rolled-back publications', pending_encodes='interrupted encoding attempts with retry_args')
 RESULT_FIELDS = dict(manifest='attempt or published capture JSON', video='MP4 when encoded, see media for verification',
-                     media='timing, verification, capture_s including sheet, sdr_png_bytes and verified encode_s/decode_s',
-                     dir='capture directory', audio='offline mix when available', mix_signal='nonzero, silent, no-mixer or not-requested', lastCallbackFailure='script failure if observed',
-                     rerun_args='repeat from frame 1', retry_args='retry saved frames', full_recording_args='encode from a fresh full run')
+                     media='timing, verification, capture_s including sheet, prepare_frames_s, mix_review_s, sdr_png_bytes, '
+                           'encoder, encode_progress/decode_progress and encode_s/decode_s',
+                     dir='capture directory', audio='offline mix when available', mix_signal='nonzero, silent, no-mixer or not-requested',
+                     lastCallbackFailure='script failure if observed', rerun_args='repeat from frame 1',
+                     retry_args='retry saved frames', full_recording_args='encode from a fresh full run')
 EXTRA = {'audio': 'auto|1|0', 'audio-checks': 'FILE', 'probe': 'FIRST:LAST:STEP', 'retry': 'NAME', 'fps': 'uint:1..1000'}
 DEFAULT_AUDIO = 'auto'
 CAPTURE_IDLE_TIMEOUT = 300
-MEDIA_TIMEOUT = 300
 MIX_SPEEDS = ('1', 'max')
 BINDINGS = {'frames': dict(required_unless=['retry', 'recover']),
             'fps': dict(default=record_audio.FPS),
@@ -213,10 +227,10 @@ MIX_CONTRACT = (f"Mix requires fps={record_audio.FPS}, speed={'|'.join(MIX_SPEED
 HELP = (f'Default audio={DEFAULT_AUDIO} mixes an initialized AudioSystem, 1 requires it, 0 forces silence. '
         f'{MIX_CONTRACT} Up to {record_audio.STEP} stereo sample frames per step are reused. Capture fills the remainder. '
         'Full recording writes PNG, MP4 and capture.json, '
-        'plus WAV and embedded AAC with mixing. Probe writes samples only. Recover rolls back interrupted '
-        'publication. retry=NAME reuses saved frames after encoding failure. '
+        'plus WAV and embedded AAC with mixing. Probe writes samples only. Use recover after interruption. '
+        'retry=NAME reuses saved frames and WAV without a new run. '
         f'Capture stops after {CAPTURE_IDLE_TIMEOUT}s without observed frame or sheet progress. '
-        f'MP4 encode and decode each have a {MEDIA_TIMEOUT}s limit.')
+        f'MP4 encode and decode stop after {media_process.IDLE_SECONDS}s without advancing video frames, PCM frames or FFmpeg output time.')
 
 
 def main(args):
@@ -391,19 +405,62 @@ def encode_capture(folder, fps, frames, audio):
 
 def encoding_evidence(media):
     # Never echo untrusted decoder values (for example NaN) into JSON on failure.
-    return {key: media[key] for key in ('pcm_signal', 'decoded_signal', 'audio_windows', 'encode_s', 'decode_s') if media and key in media}
+    fields = ('pcm_signal', 'decoded_signal', 'audio_windows', 'encoder', 'encode_progress', 'decode_progress', 'encode_s', 'decode_s')
+    return {key: media[key] for key in fields if media and key in media}
+
+
+def attempt_lock(folder):
+    from .cmd_job import lease
+    path = folder / 'record.lock'
+    if path.resolve() != path:
+        raise ValueError(f'linked attempt lock: {path}')
+    return lease(path)
+
+
+def encoding_candidates(project):
+    """Only list completed inputs from stopped attempts. Never take over a running recorder."""
+    base = project / '.nova'
+    for folder in sorted(base.glob('capture-*')):
+        plan = folder / 'attempt.json'
+        if (not re.fullmatch(r'capture-[a-z0-9_]+', folder.name) or plan.resolve() != plan or not plan.is_file()
+                or not (folder / 'record.lock').is_file()):
+            continue
+        try:
+            with attempt_lock(folder) as acquired:
+                if not acquired or (folder / 'video.mp4').exists():
+                    continue
+                data = json.loads(plan.read_bytes())
+                if (isinstance(data, dict) and data.get('scope') == 'encode-only' and data.get('result') == 'unconfirmed'
+                        and (folder / 'media/frame-0001.png').is_file()):
+                    yield dict(manifest=str(plan), frames=data.get('frames'), audio=data.get('audio'),
+                               retry_args=['record', str(project), 'retry=' + folder.name])
+        except (OSError, ValueError):
+            continue
 
 
 def retry_encoding(project, name):
     """Re-encode a failed capture without launching the game or replacing a later recording."""
-    if not re.fullmatch(r'record-failed-[a-z0-9_]+', name):
-        raise ValueError('retry requires the record-failed-... directory name from encode-error')
+    if not re.fullmatch(r'(?:record-failed|capture)-[a-z0-9_]+', name):
+        raise ValueError('use retry_args from encode-error or record PROJECT recover')
     folder = project / '.nova' / name
     if folder.resolve() != folder or not folder.is_dir():
         raise ValueError('expected an unlinked failed recording directory')
 
+    with attempt_lock(folder) as acquired:
+        if not acquired:
+            raise OSError(f'recording or retry still active: {folder}')
+        return encode_saved(project, folder)
+
+
+def encode_saved(project, folder):
+    pending = folder.name.startswith('capture-')
+    manifest = folder / ('attempt.json' if pending else 'capture.json')
+    if manifest.resolve() != manifest or not manifest.is_file():
+        raise ValueError(f'missing or linked recording metadata: {manifest}')
+    inputs = folder / 'media' if pending else folder
+
     def source(filename):
-        path = folder / filename
+        path = inputs / filename
         if path.resolve() != path or not path.is_file():
             raise ValueError(f'missing or linked recording input: {path}')
         return path
@@ -411,8 +468,9 @@ def retry_encoding(project, name):
     target = folder / 'video.mp4'
     if target.exists() or target.is_symlink():
         raise ValueError(f'refusing to replace existing video: {target}')
-    config = json.loads(source('capture.json').read_text(encoding='utf-8'))
-    if not isinstance(config, dict):
+    config = json.loads(manifest.read_text(encoding='utf-8'))
+    if (not isinstance(config, dict) or (pending and (config.get('scope') != 'encode-only'
+            or config.get('result') != 'unconfirmed' or (folder / 'publish.json').exists()))):
         raise ValueError('invalid recording metadata')
     frames, fps, audio = (config.get(key) for key in ('frames', 'fps', 'audio'))
     if (type(frames) is not int or frames < 1 or type(fps) is not int or fps < 1
@@ -422,7 +480,7 @@ def retry_encoding(project, name):
         return summary('record', 'not-built', EXIT_ENV, message='nova_mp4.exe is required; run nova build')
     # Only supply the exact sequence to the encoder; never include stray frames from a later run.
     wav = source('mix.wav') if audio else None
-    retry_args = ['record', str(project), 'retry=' + name]
+    retry_args = ['record', str(project), 'retry=' + folder.name]
     with tempfile.TemporaryDirectory(dir=folder, prefix='encode-') as work:
         stage = Path(work)
 
@@ -437,7 +495,10 @@ def retry_encoding(project, name):
         for index in range(1, frames + 1):
             link(source(f'frame-{index:04d}.png'))
         log(f'encoding {frames} saved frames without simulation ...')
-        video, why, media = encode_capture(stage, fps, frames, audio)
+        try:
+            video, why, media = encode_capture(stage, fps, frames, audio)
+        except KeyboardInterrupt:
+            return summary('record', 'interrupted', 130, scope='encode-only', manifest=str(manifest), retry_args=retry_args)
         if not video:
             return summary('record', 'encode-error', EXIT_ERROR, scope='encode-only', message=why,
                            dir=str(folder), retry_args=retry_args, encoding_evidence=encoding_evidence(media))
@@ -447,12 +508,12 @@ def retry_encoding(project, name):
         updated.write_text(json.dumps(config, ensure_ascii=False, allow_nan=False) + '\n', encoding='utf-8', newline='\n')
         (stage / 'video.mp4').rename(target)
         try:
-            updated.replace(folder / 'capture.json')
+            updated.replace(manifest)
         except OSError:
             target.rename(stage / 'video.mp4')
             raise
     return summary('record', 'ok', 0, scope='encode-only', dir=str(folder), video=str(target),
-                   frames=frames, fps=fps, audio_requested=audio, decoded=media, manifest=str(folder / 'capture.json'))
+                   frames=frames, fps=fps, audio_requested=audio, decoded=media, manifest=str(manifest))
 
 
 def capture(rest, destination):
@@ -467,7 +528,8 @@ def capture(rest, destination):
         base.mkdir(exist_ok=True)
         with capture_writer(base) as restored:
             if recover:
-                return summary('record', 'ok', 0, scope='recover-publication', recovered=restored)
+                return summary('record', 'ok', 0, scope='recover-publication', recovered=restored,
+                               pending_encodes=list(encoding_candidates(project)))
     if any(a.startswith('retry=') for a in rest[1:]):
         if destination is not None or len(rest) != 2:
             raise ValueError('retry uses the saved recording settings; pass only PROJECT retry=NAME')
@@ -527,7 +589,6 @@ def capture(rest, destination):
         if audio:
             passthrough.append('mix=1')
         # Keep caches and logs in place, but never enumerate or delete another run's screenshots.
-        shots = temp / 'images'
         stage = temp / 'media'
         stage.mkdir()
         if 'input' in opts:
@@ -551,25 +612,40 @@ def capture(rest, destination):
             rerun_args.append(key + '=' + frozen[key].relative_to(project).as_posix() if key in frozen else arg)
         attempt = dict(scope='rerun-from-start', result='unconfirmed', rerun_args=rerun_args,
                        images=dict(first=start, step=step, expected=len(selected)))
-        plan.write_text(json.dumps(attempt, ensure_ascii=False), encoding='utf-8')
+
+        def save_attempt(data):
+            update = temp / 'attempt.tmp'
+            update.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False), encoding='utf-8')
+            update.replace(plan)
+
+        save_attempt(attempt)
         started = time.monotonic()
 
         def images():
-            return [p for p in shots.glob('contact-*.png') if re.fullmatch(r'contact-[0-9]{4,}\.png', p.name)]
+            # One directory snapshot supplies file sizes on Windows and locates optional HDR sidecars.
+            files, sidecars = {}, set()
+            if stage.is_dir():
+                with os.scandir(stage) as entries:
+                    for entry in entries:
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        if re.fullmatch(r'frame-[0-9]{4,}\.png', entry.name):
+                            files[entry.name] = entry.stat(follow_symlinks=False).st_size
+                        elif entry.name.startswith('frame-') and entry.name.endswith(('.pq.png', '.exr')):
+                            sidecars.add(entry.name)
+            return files, sidecars
 
         def capture_progress():
-            files = images()
+            files, _ = images()
             elapsed = max(0.001, time.monotonic() - started)
-            size = sum(p.stat().st_size for p in files if p.is_file())
+            size = sum(files.values())
             return (f'{len(files)}/{len(selected)} SDR files present, {len(files) / elapsed:.2f} files/s, '
                     f'{size / 1048576:.1f} MiB')
 
         def failed(status, code=EXIT_ERROR, **details):
             evidence = dict(attempt, result=status, elapsed_s=round(time.monotonic() - started, 3),
-                            image_files=len(images()) + sum(1 for _ in stage.glob('frame-*.png')), **details)
-            update = temp / 'attempt.tmp'
-            update.write_text(json.dumps(evidence, ensure_ascii=False, allow_nan=False), encoding='utf-8')
-            update.replace(plan)
+                            image_files=len(images()[0]), **details)
+            save_attempt(evidence)
             links = {'audio': ['api', 'AudioSystem']} if status == 'mix-error' or 'AudioSystem' in details.get('message', '') else {}
             return summary('record', status, code, manifest=str(plan), rerun_args=rerun_args, next=links,
                            image_files=evidence['image_files'], elapsed_s=evidence['elapsed_s'], **details)
@@ -579,7 +655,7 @@ def capture(rest, destination):
         try:
             with progress('capture', capture_progress):
                 rc, result, err = run_engine(project, ['headless=1', 'hot=0', 'ctl=0', *default_seed(passthrough),
-                                                      f'shots={start}:{end}:{step}', 'shots-dir=' + shots.relative_to(project).as_posix(),
+                                                      f'shots={start}:{end}:{step}:frame', 'shots-dir=' + stage.relative_to(project).as_posix(),
                                                       f'frames={frames}', *passthrough], timeout=CAPTURE_IDLE_TIMEOUT,
                                              capture_log=temp / 'engine.stderr.log')
             capture_s = time.monotonic() - started
@@ -603,9 +679,8 @@ def capture(rest, destination):
                            gpu_command_errors=(result or {}).get('gpu_command_errors'),
                            audio_mode=mode, audio_required=required, audio_usage=(result or {}).get('audio_usage'),
                            message=(result or {}).get('message') or reason)
-        # The runtime names shots by ordinal, not simulation frame. Never shift a missing shot onto a later event.
-        # HDR10 sidecars (contact-NNNN.pq.png) are not additional SDR video frames.
-        frames_written = sorted(images(), key=lambda p: int(p.stem.split('-')[1]))
+        # The native capture writes simulation frame numbers directly, including sparse probe selections.
+        frames_written, sidecars = images()
         output = (result.get('display') or {}).get('output') or {}
         capture_stats = output.get('capture')
         if capture_stats and capture_stats.get('scope') == 'shots-sdr-png-readbacks':
@@ -616,10 +691,10 @@ def capture(rest, destination):
             if capture_stats.get('sdr_blit_frames') == 0:
                 log('no project SDR blit in captured frames; check present() and display.output.capture')
         if (result.get('sim_frames') != frames or len(frames_written) != len(selected)
-                or any(p.name != f'contact-{i:04d}.png' for i, p in enumerate(frames_written, 1))):
+                or any(f'frame-{i:04d}.png' not in frames_written for i in selected)):
             return failed('incomplete', expected=frames, frames=result.get('sim_frames'),
                            expected_images=len(selected), captured_frames=len(frames_written))
-        png_bytes = sum(p.stat().st_size for p in frames_written)
+        png_bytes = sum(frames_written.values())
         usage = result.get('audio_usage') or {}
         if audio:
             initializations = usage.get('initializations')
@@ -627,7 +702,7 @@ def capture(rest, destination):
             failure = None
             if type(initializations) is not int or type(rendered) is not int:
                 failure = 'missing native AudioSystem usage for capture'
-            elif initializations == rendered == 0 and not (shots / 'mix.f32').exists():
+            elif initializations == rendered == 0 and not (stage / 'mix.f32').exists():
                 if required:
                     failure = 'audio=1 or audio-checks requires an AudioSystem'
                 else:
@@ -638,27 +713,38 @@ def capture(rest, destination):
                 return failed('mix-error', audio_mode=mode, audio_required=required, audio_usage=usage,
                               script=result.get('script'), message=failure)
         hdr = {}
-        for i, p in zip(selected, frames_written):
-            p.replace(stage / f'frame-{i:04d}.png')
-            for extension in ('.pq.png', '.exr'):
-                sidecar = p.with_suffix(extension)
-                if sidecar.is_file():
-                    # Never let the native frame-*.png encoder ingest PQ sidecars as extra video frames.
-                    sidecar.replace(stage / f'hdr-{i:04d}{extension}')
-                    hdr[extension] = hdr.get(extension, 0) + 1
+        for name in sidecars:
+            # Keep HDR sidecars out of the native encoder's frame-*.png sequence.
+            match = re.fullmatch(r'frame-([0-9]{4,})(\.pq\.png|\.exr)', name)
+            if not match or f'frame-{match[1]}.png' not in frames_written:
+                return failed('incomplete', message=f'unmatched HDR sidecar: {name}')
+            (stage / name).replace(stage / ('hdr-' + name[6:]))
+            hdr[match[2]] = hdr.get(match[2], 0) + 1
         contact = stage / 'contact.png'
-        if (shots / 'contact.png').exists():
-            (shots / 'contact.png').replace(contact)
+        if audio and (stage / 'mix.f32').is_file():
+            (stage / 'mix.f32').replace(temp / 'mix.f32')
+        prepared = time.monotonic()
         try:
-            mix = record_audio.measure(shots, stage, frames, checks, replay.get('results', []), selected) if audio else None
+            mix = record_audio.measure(temp, stage, frames, checks, replay.get('results', []), selected) if audio else None
         except OSError as exc:
             return failed('mix-error', audio_mode=mode, audio_required=required,
                            audio_usage=usage, message=str(exc))
+        timings = dict(capture_s=round(capture_s, 3), prepare_frames_s=round(prepared - started - capture_s, 3),
+                       mix_review_s=round(time.monotonic() - prepared, 3), sdr_png_bytes=png_bytes)
         video = ''
         verified_media = None
         if not probe:
+            # Every input has been closed. A killed process may leave an unverified MP4 inside media/.
+            # Retry reads only the exact frame sequence and WAV, then publishes to the attempt root.
+            retry_args = ['record', str(project), 'retry=' + temp.name]
+            checkpoint = dict(attempt, scope='encode-only', retry_args=retry_args, frames=frames, fps=fps,
+                              audio=audio, timings=timings, replay=replay, mix=mix, assessment=technical_assessment())
+            save_attempt(checkpoint)
             log('encoding video ...')
-            video, why, verified_media = encode_capture(stage, fps, frames, audio)
+            try:
+                video, why, verified_media = encode_capture(stage, fps, frames, audio)
+            except KeyboardInterrupt:
+                return summary('record', 'interrupted', 130, scope='encode-only', manifest=str(plan), retry_args=retry_args)
         if not probe and not video:
             # A failed or unverifiable bitstream must not look like a finished recording.
             (stage / 'video.mp4').unlink(missing_ok=True)
@@ -668,8 +754,7 @@ def capture(rest, destination):
         if mix:
             for key in ('wav', 'timeline', 'review'):
                 mix[key] = str(out / Path(mix[key]).name)
-        media = dict(capture_s=round(capture_s, 3), sdr_png_bytes=png_bytes,
-                     capture='sampled-frames' if probe else 'frame-sequence', video_fps=fps if video else None,
+        media = dict(**timings, capture='sampled-frames' if probe else 'frame-sequence', video_fps=fps if video else None,
                      video_has_audio=bool(audio) if video else None,
                      audio=('aac-and-offline-mix' if video else 'separate-offline-mix') if mix else None)
         if video and verified_media:

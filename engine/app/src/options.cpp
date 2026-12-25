@@ -507,14 +507,16 @@ Result<RunOptions> parseRunOptions(const std::vector<std::string>& args) {
                 break;
             }
             case Option::Shots: {
-                // start:end:every, all simulation frames
+                options.shotsByFrame = value.ends_with(":frame");
+                const auto range =
+                    options.shotsByFrame ? value.substr(0, value.size() - std::string_view(":frame").size()) : value;
                 uint64_t a = 0, b = 0, c = 0;
-                size_t p1 = value.find(':'), p2 = p1 == std::string::npos ? p1 : value.find(':', p1 + 1);
-                if (p2 == std::string::npos || !parseUint(value.substr(0, p1), a) ||
-                    !parseUint(value.substr(p1 + 1, p2 - p1 - 1), b) || !parseUint(value.substr(p2 + 1), c) || a == 0 ||
+                size_t p1 = range.find(':'), p2 = p1 == std::string::npos ? p1 : range.find(':', p1 + 1);
+                if (p2 == std::string::npos || !parseUint(range.substr(0, p1), a) ||
+                    !parseUint(range.substr(p1 + 1, p2 - p1 - 1), b) || !parseUint(range.substr(p2 + 1), c) || a == 0 ||
                     c == 0 || b < a) {
-                    return usage("shots must look like start:end:every (start and every >= 1, end >= start), got '" +
-                                 value + "'");
+                    return usage("shots must look like " + std::string(domain) +
+                                 " (start and every >= 1, end >= start), got '" + value + "'");
                 }
                 options.hasShots = true;
                 options.shotsStart = a;

@@ -1488,7 +1488,10 @@ int runProject(const std::vector<std::string>& args) {
                 }
                 ++job->outstanding;
                 CaptureJob* jp = job.get();
-                std::filesystem::path base = job->sheet.parent_path() / (job->sheet.stem().string() + std::format("-{:04d}", job->next));
+                const auto stem = !job->req && options.shotsByFrame
+                                      ? std::format("frame-{:04d}", frameNo)
+                                      : job->sheet.stem().string() + std::format("-{:04d}", job->next);
+                const auto base = job->sheet.parent_path() / stem;
                 requestShot(packet, base,
                             {[jp, label](const std::string& error, const std::vector<std::filesystem::path>& files) {
                                 --jp->outstanding;

@@ -43,6 +43,7 @@ def measure(temp, out, frames, checks, replay_results=(), selected=None):
     raw = temp / 'mix.f32'
     if raw.stat().st_size != frames * BLOCK.size:
         raise OSError('unexpected length of captured 48 kHz stereo mix')
+    zero_block, zero_pcm = bytes(BLOCK.size), bytes(PCM.size)
     with raw.open('rb') as stream, wave.open(str(wav), 'wb') as sink:
         sink.setparams((2, 2, RATE, 0, 'NONE', 'not compressed'))
         for start in range(0, frames, FPS):
@@ -50,7 +51,14 @@ def measure(temp, out, frames, checks, replay_results=(), selected=None):
             data = stream.read((end - start) * BLOCK.size)
             if len(data) != (end - start) * BLOCK.size:
                 raise OSError('missing or truncated audio at frame ' + str(end))
-            for frame, samples in enumerate(BLOCK.iter_unpack(data), start + 1):
+            for frame in range(start + 1, end + 1):
+                offset = (frame - start - 1) * BLOCK.size
+                # Only exact digital zero. Quiet signals, NaNs and negative zero use the normal conversion.
+                if data.startswith(zero_block, offset):
+                    rows.append(dict(frame=frame, peak=0.0, rms=0.0))
+                    sink.writeframesraw(zero_pcm)
+                    continue
+                samples = BLOCK.unpack_from(data, offset)
                 rms = math.sqrt(sum(x*x for x in samples) / SAMPLES)
                 if not math.isfinite(rms):
                     raise OSError('non-finite audio at frame ' + str(frame))
