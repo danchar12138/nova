@@ -1,3 +1,4 @@
+import { SkinBuilder } from "./skin-weights";
 // BufferGeometry and BufferAttribute (Three.js names). Attributes: "position" (3), "normal" (3), "uv" (2), "uv1" (2),
 // "tangent" (4), "color" (4 or 3). The index is a Uint16Array or Uint32Array.
 import { NovaError } from "../errors";
@@ -99,30 +100,35 @@ export class BufferAttribute {
     clone(): BufferAttribute { return new BufferAttribute(this.array.slice() as TypedArray, this.itemSize, this.normalized); }
 }
 
-// The cooker validates COLOR_0 as finite linear components in [0, 1].
+// Packed project colors may also contain signed and HDR components.
 function colorHalf(word: number): number {
     const exponent = (word >>> 10) & 31;
-    return ((word & 1023) + (exponent ? 1024 : 0)) * 2 ** (Math.max(1, exponent) - 25);
+    return (word & 0x8000 ? -1 : 1) * ((word & 1023) + (exponent ? 1024 : 0)) * 2 ** (Math.max(1, exponent) - 25);
 }
+
+/** @internal Vertex channels in the packed GPU layout, in packVertices argument order. */
+export const packedChannels = ["position", "normal", "uv", "uv1", "tangent", "color"] as const;
 
 /** @internal Split the shared 64-byte baked and GPU skin output layout. */
 export function unpackVertexAttributes(v: Float32Array, colored: boolean): Record<string, BufferAttribute> {
     const n = v.length / 16;
     const attributes: Record<string, BufferAttribute> = {};
     const pos = new Float32Array(n * 3), nrm = new Float32Array(n * 3), uv = new Float32Array(n * 2), tan = new Float32Array(n * 4), uv1 = new Float32Array(n * 2);
+    let hasTangent = false;
     for (let i = 0; i < n; i++) {
-        const o = i * 16;
-        pos.set(v.subarray(o, o + 3), i * 3);
-        nrm.set(v.subarray(o + 3, o + 6), i * 3);
-        uv.set(v.subarray(o + 6, o + 8), i * 2);
-        tan.set(v.subarray(o + 8, o + 12), i * 4);
-        uv1.set(v.subarray(o + 12, o + 14), i * 2);
+        const o = i * 16, p = i * 3, t = i * 4, u = i * 2;
+        pos[p] = v[o]; pos[p+1] = v[o+1]; pos[p+2] = v[o+2];
+        nrm[p] = v[o+3]; nrm[p+1] = v[o+4]; nrm[p+2] = v[o+5];
+        uv[u] = v[o+6]; uv[u+1] = v[o+7];
+        tan[t] = v[o+8]; tan[t+1] = v[o+9]; tan[t+2] = v[o+10]; tan[t+3] = v[o+11];
+        hasTangent ||= v[o+8] !== 0 || v[o+9] !== 0 || v[o+10] !== 0 || v[o+11] !== 0;
+        uv1[u] = v[o+12]; uv1[u+1] = v[o+13];
     }
     attributes.position = new BufferAttribute(pos, 3);
     attributes.normal = new BufferAttribute(nrm, 3);
     attributes.uv = new BufferAttribute(uv, 2);
     // Unauthored tangent slots in the baked layout are all zero. Keep mixed or malformed data observable.
-    if (tan.some(value => value !== 0)) attributes.tangent = new BufferAttribute(tan, 4);
+    if (hasTangent) attributes.tangent = new BufferAttribute(tan, 4);
     attributes.uv1 = new BufferAttribute(uv1, 2);
     if (colored) {
         const words = new Uint16Array(v.buffer, v.byteOffset, v.length * 2), colors = new Float32Array(n * 4);
@@ -173,6 +179,85 @@ export class BufferGeometry {
     boundingSphere: Sphere | null = null;
     /** Increments on any stream edit. Increment manually to invalidate all uploads, or set {@link BufferAttribute.needsUpdate} on edited streams. */
     version = 0;
+
+    protected influences?: { offsets: Uint32Array; joints: Uint32Array; weights: Float32Array; words: Uint32Array; requiredJoints: number };
+    /** Read-only by convention. Vertex i uses [offsets[i], offsets[i+1]) in joints and weights.
+     * glTF imports all paired JOINTS_n/WEIGHTS_n in order, omitting zeros and normalizing across sets.
+     * Use {@link BufferGeometry.setSkin} to replace the data and invalidate cached poses. */
+    get bakedSkin() {
+        if (this.influences && this.influences.offsets.length !== this.vertexCount + 1)
+            throw new NovaError("NV-GEOMETRY-0001", "vertex count changed, replace the influences with setSkin or explicitly clearSkin before using this geometry");
+        return this.influences;
+    }
+
+    /** Remove the joint binding (解除蒙皮) before editing as a static mesh. Invalidates cached poses.
+     * @example const plain = source.clone().clearSkin(); // rebind the edited mesh with {@link BufferGeometry.setSkin} */
+    clearSkin(): this {
+        if (this.influences) { this.influences = undefined; this.version++; }
+        return this;
+    }
+
+    /** Bind skeletal weights (骨骼蒙皮权重), one or more influences per vertex. No fixed joint limit per vertex.
+     * Pass this geometry to {@link DeformedGeometry}. {@link subdivideGeometry} blends by joint ID across seams.
+     * Inspect {@link BufferGeometry.bakedSkin} or sample a surface with {@link surfaceSkin}. Joint indices address the Skin palette.
+     * Copies finite nonnegative float32 weights and normalizes each vertex. Rejects underflow to zero.
+     * Remove with {@link BufferGeometry.clearSkin}. Shared CPU and GPU buffers
+     * each cost 4 bytes per offset (vertex count + 1) plus 8 per influence within 32-bit GPU byte addressing.
+     * @example
+     * triangle.setSkin([0, 1, 3, 4], [0, 0, 300, 300], [1, 0.25, 0.75, 1]);
+     */
+    setSkin(offsets: ArrayLike<number>, joints: ArrayLike<number>, weights: ArrayLike<number>): this {
+        const count = joints.length;
+        if (!Number.isSafeInteger(count) || count < 0 || offsets.length !== this.vertexCount + 1 || weights.length !== count || offsets.length + 2*count > 0x3fffffff)
+            throw new NovaError("NV-GEOMETRY-0001", "setSkin needs vertexCount + 1 offsets, matching joints and weights, and at most 32-bit GPU byte addresses");
+        const words = new Uint32Array(offsets.length + 2*count);
+        for (let i = 0; i < offsets.length; i++) {
+            const offset = offsets[i]!;
+            if (!Number.isInteger(offset) || offset < 0 || offset > count) throw new NovaError("NV-GEOMETRY-0001", `invalid skin offset ${i}`);
+            words[i] = offset;
+        }
+        const packed = new Float32Array(words.buffer, (offsets.length + count)*4, count);
+        for (let i = 0; i < count; i++) {
+            const joint = joints[i]!;
+            if (!Number.isInteger(joint) || joint < 0 || joint >= 0xffffffff) throw new NovaError("NV-GEOMETRY-0001", `invalid skin joint ${i}`);
+            words[offsets.length + i] = joint;
+            const w = weights[i];
+            packed[i] = w;
+            if (w !== 0 && packed[i] === 0) throw new NovaError("NV-GEOMETRY-0001", `skin weight ${i} underflows float32`);
+        }
+        return this.bindInfluences(words, true);
+    }
+
+    /** @internal Baked blobs and project input share one validated GPU layout. */
+    bindInfluences(words: Uint32Array, normalize: boolean): this {
+        const start = this.vertexCount + 1, count = (words.length - start)/2;
+        if (words[0] !== 0 || words[start-1] !== count || words.byteLength > 0xffffffff)
+            throw new NovaError("NV-GEOMETRY-0001", "skin offsets must start at zero and end at the influence count");
+        const offsets = words.subarray(0,start), joints = words.subarray(start,start+count);
+        const weights = new Float32Array(words.buffer, words.byteOffset + (start+count)*4, count);
+        let requiredJoints = 0;
+        for (let i = 0; i < this.vertexCount; i++) {
+            const begin = offsets[i]!, end = offsets[i+1]!;
+            if (end <= begin || end > count) throw new NovaError("NV-GEOMETRY-0001", `invalid skin range at vertex ${i}`);
+            let sum = 0;
+            for (let k = begin; k < end; k++) {
+                const w = weights[k]!;
+                if (joints[k] === 0xffffffff) throw new NovaError("NV-GEOMETRY-0001", `invalid skin joint ${k}`);
+                if (!(w >= 0 && Number.isFinite(w))) throw new NovaError("NV-GEOMETRY-0001", `invalid skin weight at vertex ${i}`);
+                if (w) requiredJoints = Math.max(requiredJoints, joints[k]! + 1);
+                sum += w;
+            }
+            if (!(sum > 0) || (!normalize && Math.abs(sum-1) > 1e-5)) throw new NovaError("NV-GEOMETRY-0001", `invalid total skin weight at vertex ${i}`);
+            if (normalize) for (let k = begin; k < end; k++) {
+                const w = weights[k];
+                weights[k] = w / sum;
+                if (w && !weights[k]) throw new NovaError("NV-GEOMETRY-0001", `normalized skin weight ${k} underflows float32`);
+            }
+        }
+        this.influences = { offsets, joints, weights, words, requiredJoints };
+        this.version++;
+        return this;
+    }
 
     private owner?: WeakRef<BufferGeometry>;
     private track(previous?: BufferAttribute | null, next?: BufferAttribute | null): void {
@@ -333,6 +418,11 @@ export class BufferGeometry {
             for (let i = 0; i < index.length; i++) for (let k = 0; k < a.itemSize; k++) out[i * a.itemSize + k] = a.array[index[i]! * a.itemSize + k]!;
             g.setAttribute(name, new BufferAttribute(out, a.itemSize, a.normalized));
         }
+        if (this.bakedSkin) {
+            const skin = new SkinBuilder();
+            for (const i of index) skin.copy(this.bakedSkin,i);
+            skin.bind(g);
+        }
         g.name = this.name;
         return g;
     }
@@ -433,6 +523,7 @@ export class BufferGeometry {
         for (const [k, v] of Object.entries(this.attributes)) g.setAttribute(k, v.clone());
         g.setIndex(this.index?.clone() ?? null);
         g.polygonTriangles = this.polygonTriangles?.slice();
+        if (this.bakedSkin) g.bindInfluences(this.bakedSkin.words.slice(), false);
         g.name = this.name;
         return g;
     }

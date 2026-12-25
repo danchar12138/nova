@@ -12,7 +12,6 @@
 // The pose is computed natively (engine/anim); the skin matrices go to a compute shader (nova/skin.slang) that writes the deformed
 // vertices into a per-mesh buffer, so skinned meshes cull, shadow and shade like any other mesh.
 
-import type { BakedGeometry } from "./assets/gltf";
 import { native } from "nova-native";
 import { NovaError } from "./errors";
 import type { AnimLayer, ClipChannel, TwoBoneIk } from "nova-native";
@@ -21,7 +20,7 @@ import {
 } from "./gpu";
 import { Box3, Matrix4, Quaternion, Sphere, Vector3 } from "./math";
 import type { GpuGeometry, GpuGeometryCache } from "./render/gpuscene";
-import { BufferAttribute, BufferGeometry, unpackVertexAttributes } from "./scene/geometry";
+import { BufferAttribute, BufferGeometry, packedChannels, unpackVertexAttributes } from "./scene/geometry";
 import type { Material } from "./scene/material";
 import { Mesh } from "./scene/mesh";
 
@@ -445,6 +444,9 @@ export interface MorphData {
     names?: string[];
 }
 
+/** Channels read from a submitted GPU pose. See {@link DeformedGeometry.readPose} for costs and CPU metadata. */
+export type PoseChannels = "all" | "positions";
+
 type Pose = {
     gpu: GpuGeometry;
     presented: number;
@@ -481,14 +483,16 @@ function skinBounds(box: Box3, matrices: Float32Array): void {
 /**
  * The geometry of a SkinnedMesh: the bind pose lives in `source`, the deformed result in a GPU buffer of its own that the renderer
  * draws. Use {@link Renderer.readPose} or {@link DeformedGeometry.readPose} for a CPU snapshot.
+ * Use {@link BufferGeometry.setSkin} for procedural bind meshes. Keep the vertex count fixed after construction.
+ * Source edits refresh each view on its next update. Morph deltas must match the refined vertex order.
  * CPU geometry bounds describe the inflated bind pose. Renderer uses per-view {@link GpuGeometry.poseBounds}.
  * The first use of each morph scans its position deltas once. Subsequent bounds use the weight and joint counts.
  *
  * @example
- * const geometry = new DeformedGeometry(baked, null, 0);   // `baked`: a BakedGeometry from the loader; no morph targets, no inflate
+ * const geometry = new DeformedGeometry(subdivideGeometry(bindPose));   // glTF or BufferGeometry.setSkin
  * const mesh = new SkinnedMesh(geometry, material, animator, skin);
  */
-export class DeformedGeometry extends BufferGeometry {
+export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends BufferGeometry {
     readonly isDeformedGeometry = true;
     private readonly poses = new Map<GpuGeometryCache, Pose>();
     private current?: Pose;
@@ -511,11 +515,12 @@ export class DeformedGeometry extends BufferGeometry {
     private readonly vertices: number;
     private readonly deltaBoxes: Box3[] = [];
 
-    constructor(readonly source: BakedGeometry, readonly morph: MorphData | null, private readonly inflate: number) {
+    constructor(readonly source: T, readonly morph: MorphData | null = null, private readonly inflate = 0) {
         super();
         this.type = "DeformedGeometry";
         this.name = source.name;
-        this.vertices = source.bakedVertices.length / 16;
+        if ("isDeformedGeometry" in source) throw new NovaError("NV-GEOMETRY-0001", "use a bind geometry or a readPose snapshot as deformation source");
+        this.vertices = source.vertexCount;
         if (morph && (!Number.isSafeInteger(morph.count) || morph.count < 0 || morph.deltas.length !== morph.count * this.vertices * 8))
             throw new NovaError("NV-GEOMETRY-0001", "expected 8 float32 deltas per morph target and vertex");
         const box = (source.boundingBox ?? source.computeBoundingBox()).clone();
@@ -526,7 +531,7 @@ export class DeformedGeometry extends BufferGeometry {
         this.boundingBox = new Box3().setFromCenterAndSize(sphere.center, new Vector3(sphere.radius * 2, sphere.radius * 2, sphere.radius * 2));
     }
     get vertexCount(): number { return this.vertices; }
-    get indexCount(): number { return this.source.bakedIndices.length; }
+    get indexCount(): number { return this.source.indexCount; }
     computeBoundingBox(): Box3 { return this.boundingBox!; }
     computeBoundingSphere(): Sphere { return this.boundingSphere!; }
     clone(): BufferGeometry { return new DeformedGeometry(this.source, this.morph, this.inflate); }
@@ -540,22 +545,35 @@ export class DeformedGeometry extends BufferGeometry {
     /** Read the pose last submitted by {@link SkinnedMesh.updateSkin} on this cache. The returned frame
      * includes holds, skinFrame identifies the update. Queues GPU copies of 64 bytes per vertex and 4 bytes
      * per index before waiting. Returns editable local XYZ, normals, tangents, UV0/1 and authored color.
+     * Copies source polygon groups and additional CPU channels (including vertexId and materialId) before waiting.
+     * Extra channels remain in bind space, cost their byte lengths and are not transformed by the GPU.
+     * Choose "positions" for collision or picking without shading channels. Keeps indices, polygon groups and vertexId.
+     * Transfers 12 bytes per vertex plus 4 per index. Cache retains a scratch buffer of 12 bytes per peak requested vertex.
      * No joints, project shader displacement or live physics binding. Use {@link Renderer.readPose} with Renderer.
      * @example
      * const { geometry, frame } = await mesh.deformedGeometry.readPose(cache);
      * const surface = new MeshSurfaceSampler(geometry);
      */
-    async readPose(resources: GpuGeometryCache): Promise<{ frame: number; skinFrame: number; geometry: BufferGeometry }> {
+    async readPose(resources: GpuGeometryCache, channels: PoseChannels = "all"): Promise<{ frame: number; skinFrame: number; geometry: BufferGeometry }> {
+        if (channels !== "all" && channels !== "positions") throw new NovaError("NV-GEOMETRY-0001", "readPose channels must be all or positions");
         const pose = this.poses.get(resources), skinFrame = pose?.gpu.skinStamp;
         if (!pose || skinFrame === undefined || pose.gpu.indices.disposed || pose.gpu.vertices.disposed || pose.sourceVersion !== this.source.version)
             throw new NovaError("NV-GEOMETRY-0001", "readPose needs a current deformation from SkinnedMesh.updateSkin on this cache");
-        const frame = pose.presented, colored = !!this.source.bakedColors;
+        const frame = pose.presented, colored = "bakedColors" in this.source ? !!this.source.bakedColors : this.source.hasAttribute("color");
         const geometry = new BufferGeometry();
         geometry.name = this.name;
-        const [data, indices] = await Promise.all([pose.gpu.vertices.read(0, pose.gpu.vertexCount * 64),
-            pose.gpu.indices.read(0, pose.gpu.indexCount * 4)]);
-        for (const [name, attr] of Object.entries(unpackVertexAttributes(new Float32Array(data), colored))) geometry.setAttribute(name, attr);
+        const groups = this.source.polygonTriangles?.slice();
+        for (const [name, attr] of Object.entries(this.source.attributes)) {
+            if (channels === "positions" ? name === "vertexId" : !(packedChannels as readonly string[]).includes(name))
+                geometry.setAttribute(name, attr.clone());
+        }
+        const vertices = channels === "positions" ? resources.readPositions(pose.gpu) : pose.gpu.vertices.read(0, pose.gpu.vertexCount * 64);
+        const [data, indices] = await Promise.all([vertices, pose.gpu.indices.read(0, pose.gpu.indexCount * 4)]);
+        const values = new Float32Array(data);
+        if (channels === "positions") geometry.setAttribute("position", new BufferAttribute(values, 3));
+        else for (const [name, attr] of Object.entries(unpackVertexAttributes(values, colored))) geometry.setAttribute(name, attr);
         geometry.setIndex(new BufferAttribute(new Uint32Array(indices), 1));
+        geometry.polygonTriangles = groups;
         return { frame, skinFrame, geometry };
     }
 
@@ -624,7 +642,7 @@ export class DeformedGeometry extends BufferGeometry {
             throw new NovaError("NV-GEOMETRY-0001", "changed vertex count requires new DeformedGeometry and matching deformation data");
         const shared = resources.getGeometry(this.source);
         let pose = this.poses.get(resources);
-        if (pose && pose.gpu.indices !== shared.indices) {
+        if (pose && (pose.gpu.indices !== shared.indices || pose.sourceVersion !== this.source.version)) {
             resources.release(this);
             this.version++;
             pose = undefined;
@@ -734,7 +752,7 @@ export class SkinnedMesh extends Mesh {
      * numbers, including held frames. Zero forces a fresh pose without history. Repeated calls in one frame
      * preserve the previous pose. See {@link SkinnedMesh.morphWeights} and {@link DeformedGeometry.readPose}.
      * Each view owns 80 GPU bytes per vertex for current and previous data. Skin weights come from
-     * {@link BakedGeometry.setSkin} or glTF. Normals use the inverse transpose of the blended linear map.
+     * {@link BufferGeometry.setSkin} or glTF. Normals use the inverse transpose of the blended linear map.
      * Singular blends use the remaining oriented area, or zero when that area collapses.
      * @example
      * mesh.updateSkin(cache, frame);
@@ -758,7 +776,7 @@ export class SkinnedMesh extends Mesh {
         const skinned = !!(this.skin && this.animator);
         const inputs = g.source.bakedSkin;
         if (skinned && (!inputs || !g.skinInputs || inputs.requiredJoints > this.skin!.jointCount))
-            throw new NovaError("NV-GEOMETRY-0001", `skin has ${this.skin!.jointCount} joints, expected ${inputs?.requiredJoints ?? "influences"} from BakedGeometry.setSkin`);
+            throw new NovaError("NV-GEOMETRY-0001", `skin has ${this.skin!.jointCount} joints, expected ${inputs?.requiredJoints ?? "influences"} from BufferGeometry.setSkin`);
         const weights = this.morphWeights;
         const morphs = g.activeMorphs(weights);
         const matrices = skinned ? this.animator!.skinMatrices(this.skin!) : undefined;

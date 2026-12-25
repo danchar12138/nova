@@ -73,8 +73,15 @@ it("project deformation > one held GPU pose survives a new submission and matche
         expect(pixel.objectId).toBe(mesh.id); expect(pixel.triangle).toBe(0);
         // An unpublished CPU change must not substitute new topology for the submitted draw.
         geo.source.bakedIndices[0] = 2;
-        const pending = r.readPose(mesh);
+        const pending = r.readPose(mesh), held = r.readPose(mesh,"positions");
         r.render(scene,camera);
+        const moved = r.readPose(mesh,"positions");
+        const [first,second] = await Promise.all([held,moved]);
+        expect(first.frame).toBe(3); expect(first.skinFrame).toBe(2);
+        expect(first.geometry.attributes.position.getZ(0)).toBe(0.25);
+        expect(first.matrixWorld.elements[14]).toBe(0.5);
+        expect(second.geometry.attributes.position.getZ(0)).toBe(0.5);
+        expect(Array.from(first.geometry.index!.array)).toEqual([0,1,2]);
         const {frame,skinFrame,geometry,matrixWorld} = await pending;
         expect(Array.from(geometry.index!.array)).toEqual([0,1,2]);
         expect(frame).toBe(3); expect(skinFrame).toBe(2); expect(matrixWorld.elements[14]).toBe(0.5);

@@ -9,7 +9,7 @@ import {
 import { RenderGraph } from "../graph";
 import { Frustum, Matrix4, Vector2, Vector3, Vector4 } from "../math";
 import { NovaError } from "../errors";
-import type { SkinnedMesh } from "../anim";
+import type { PoseChannels, SkinnedMesh } from "../anim";
 import type { Camera } from "../scene/camera";
 import {
     AmbientLight, RectAreaLight, DirectionalLight, HemisphereLight, Light, PointLight, SpotLight,
@@ -964,20 +964,20 @@ export class Renderer {
 
     /** Read the last submitted {@link SkinnedMesh} pose for this view, including a held frame. The world
      * matrix comes from that draw. Geometry is an independent editable local-space snapshot, suitable for
-     * {@link Raycaster}, {@link MeshSurfaceSampler} or {@link EditableMesh.toStaticMesh}. GPU readback costs
-     * 64 bytes per vertex plus 4 per index. No implicit readback or displacement by project shaders.
-     * For custom views see {@link DeformedGeometry.readPose}. NV-RENDER-0001 rejects absent or stale draws.
+     * {@link Raycaster}, {@link MeshSurfaceSampler} or {@link EditableMesh.toStaticMesh}. Pass "positions" for
+     * collision without shading data. See {@link DeformedGeometry.readPose} for costs, retained channels and custom views.
+     * No implicit readback or displacement by project shaders. NV-RENDER-0001 rejects absent or stale draws.
      * @example
      * const { geometry, matrixWorld } = await renderer.readPose(mesh);
      * const surface = new MeshSurfaceSampler(geometry, { transform: matrixWorld });
      */
-    async readPose(mesh: SkinnedMesh): Promise<{ frame: number; skinFrame: number; geometry: BufferGeometry; matrixWorld: Matrix4 }> {
+    async readPose(mesh: SkinnedMesh, channels: PoseChannels = "all"): Promise<{ frame: number; skinFrame: number; geometry: BufferGeometry; matrixWorld: Matrix4 }> {
         const slot = this.slots[this.lastDrawables.indexOf(mesh)];
         if (this.disposed || !this.lastGraphics || !slot || slot.meshId !== mesh.id || !slot.geo.deformed ||
             slot.geometryId !== mesh.deformedGeometry.id || slot.geometryVersion !== mesh.deformedGeometry.version)
             throw new NovaError("NV-RENDER-0001", "readPose needs the skinned mesh submitted by the last successful render");
         const frame = this.frameIndex, matrixWorld = new Matrix4().fromArray(this.instStore, slot.start * INSTANCE_FLOATS);
-        const snapshot = await mesh.deformedGeometry.readPose(this.resources);
+        const snapshot = await mesh.deformedGeometry.readPose(this.resources, channels);
         if (snapshot.frame !== frame) throw new NovaError("NV-RENDER-0001", "readPose frame does not match the submitted draw");
         return { ...snapshot, matrixWorld };
     }

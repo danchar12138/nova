@@ -1,6 +1,7 @@
 // A face owns its oriented rings and face-corner data. Vertex IDs, not positions or UVs,
 // define adjacency. Triangles only index the flattened rings of a single face.
 import { native } from "nova-native";
+import { JointWeights, SkinBuilder } from "../scene/skin-weights";
 import { controlFaces } from "../scene/control-faces";
 import { Vector3 } from "../math/vector";
 import { BufferAttribute, BufferGeometry, type TypedArray } from "../scene/geometry";
@@ -201,14 +202,15 @@ function adjacency(faces: Face[], vertexCount: number) {
 // Imported attributes live on triangle corners. Interpolate in the source plane, never
 // across a UV seam. Procedural polygon faces have an affine metric projection instead.
 function transfer(face: Face, corners: Vector3[], source: Face, origin: Vector3, triangle: number,
-                  output: Layout, input: Layout, rules?: MeshAttributeRules): void {
+                  output: Layout, input: Layout, rules?: MeshAttributeRules, sourceSkin?: JointWeights[], resultSkin?: JointWeights[]): void {
     face.materialId = source.materialId;
     const sign = face.normal.dot(source.normal) < 0 ? -1 : 1;
     if (source.cornerNormals) face.cornerNormals = [];
     if (output.size) face.data = [];
-    face.texcoords = corners.map(point => {
+    const sourceIds = sourceSkin && source.rings.flat();
+    face.texcoords = corners.map((point,corner) => {
         const delta = point.clone().sub(origin), x = delta.dot(source.u), y = delta.dot(source.v);
-        if (!source.texcoords && !source.cornerNormals && !source.data) {
+        if (!source.texcoords && !source.cornerNormals && !source.data && !sourceSkin) {
             if (face.data) face.data.push(sampleData(output,input,rules,point,[],[],face.sourceFace,face.sourceMesh));
             return [x,y];
         }
@@ -218,6 +220,15 @@ function transfer(face: Face, corners: Vector3[], source: Face, origin: Vector3,
         const v = ((x-ax)*(cy-ay) - (y-ay)*(cx-ax))/d, w = ((bx-ax)*(y-ay) - (by-ay)*(x-ax))/d;
         const u = 1-v-w;
         if (!Number.isFinite(u)) invalid(face.sourceFace,"undefined source triangle");
+        if (sourceSkin && resultSkin) {
+            const k = face.rings[0][corner];
+            // The solver can place a point just outside its source triangle at roundoff scale.
+            if (Math.min(u,v,w) < -1e-6) invalid(face.sourceFace,"skin sample outside source triangle");
+            const row = new JointWeights().mix(sourceSkin[sourceIds![ia]],Math.max(0,u))
+                .mix(sourceSkin[sourceIds![ib]],Math.max(0,v)).mix(sourceSkin[sourceIds![ic]],Math.max(0,w));
+            if (resultSkin[k] && !resultSkin[k].agrees(row)) invalid(face.sourceFace,`conflicting skin weights at cut vertex ${k}, match both operands or bind after cutting`);
+            resultSkin[k] ??= row;
+        }
         if (face.data) face.data.push(sampleData(output,input,rules,point,
             source.data ? [source.data[ia],source.data[ib],source.data[ic]] : [], [u,v,w], face.sourceFace,face.sourceMesh));
         if (source.cornerNormals) {
@@ -332,7 +343,8 @@ function checkClearance(vertices: Vector3[], faces: Face[], id: number, height: 
  * world.dispose();
  */
 export class EditableMesh {
-    private constructor(private vertices: Vector3[], private faces: Face[], private withTangents = false, private channels: Layout = new Map()) {}
+    private constructor(private vertices: Vector3[], private faces: Face[], private withTangents = false, private channels: Layout = new Map(),
+                        private skin?: JointWeights[]) {}
     private neighbours?: ReturnType<typeof adjacency>;
 
     private topology() {
@@ -348,6 +360,8 @@ export class EditableMesh {
      * Imported tangents are copied. New or reshaped faces and Boolean cuts rebuild tangents from UVs.
      * Set allowBoundary for open sheets (开放曲面). Inspect {@link EditableMesh.boundaryLoops} or close a planar
      * opening with {@link EditableMesh.fillBoundary}. Rejects non-manifold connectivity.
+     * Reads packed glTF bind meshes directly. Joint weights belong to topology vertices. Linked seams must agree.
+     * Extrusions and insets copy weights. Use {@link BufferGeometry.setSkin} on the result to rebind.
      * Copies vertex colors (顶点颜色), uv1 and custom attributes per corner, including normalized integers. Extrusion and inset
      * copy the selected edge samples to both sides of each new wall. See {@link MeshAttributeRules} for cuts and caps.
      * Supply consistent outward winding and check self-intersection. See {@link subdivideGeometry} for linear refinement.
@@ -355,6 +369,8 @@ export class EditableMesh {
      * @example const solid = EditableMesh.fromGeometry(tube([[0,0,0],[0,0,1]], 0.2));
      */
     static fromGeometry(geometry: BufferGeometry, options: {allowBoundary?: boolean; polygons?: boolean} = {}): EditableMesh {
+        geometry.getAttribute("position"); // Expand lazy glTF streams before inspecting the layout.
+        const skin = geometry.bakedSkin, weights: JointWeights[] | undefined = skin && [];
         const widths = new Map(Object.entries({position:3, normal:3, tangent:4, uv:2, vertexId:1, faceId:1, materialId:1, sourceMesh:1, sourceFaceId:1}));
         const extra: Layout = new Map();
         for (const [key, attribute] of Object.entries(geometry.attributes)) {
@@ -387,10 +403,12 @@ export class EditableMesh {
             const point = new Vector3().fromBufferAttribute(position, i), id = ids.get(key);
             if (!Number.isFinite(rounded(point).lengthSq())) invalid(null, `invalid position at vertex ${i}`);
             if (id === undefined) {
+                if (skin) weights!.push(new JointWeights().add(skin,i));
                 ids.set(key, vertices.length);
                 return vertices.push(point) - 1;
             }
             if (vertices[id].distanceToSquared(point) !== 0) invalid(null, `conflicting positions for vertexId ${key}`);
+            if (skin && !weights![id].agrees(new JointWeights().add(skin,i))) invalid(null, `conflicting skin weights for vertexId ${key}`);
             return id;
         };
         if (index && !index.array.every(i => Number.isInteger(i) && i >= 0 && i < position.count)) invalid(null,"invalid render index");
@@ -443,7 +461,7 @@ export class EditableMesh {
             });
             faces.push(face);
         }
-        const solid = new EditableMesh(vertices, faces, !!tangent, channels);
+        const solid = new EditableMesh(vertices, faces, !!tangent, channels, weights);
         const [loop] = solid.topology().loops;
         if (loop && !options.allowBoundary) invalid(null, `open edge ${loop[0]}-${loop[1]}, supply vertexId for split seams or set allowBoundary for a sheet`);
         return solid;
@@ -465,6 +483,9 @@ export class EditableMesh {
     /** Combine this closed solid with another using a robust manifold Boolean. Returns a new mesh and leaves both inputs unchanged.
      * Supported operations are `union`, `subtract` (this minus other) and `intersect`. Every resulting face records its
      * source mesh and source face in `toGeometry()` attributes, with the material slot and corner UVs inherited from that operand.
+     * Skinned operands need a shared palette. Barycentric weights are accumulated by joint ID.
+     * Both sides must agree at cut vertices (1e-6 relative tolerance, 1e-14 absolute floor).
+     * To bind after cutting, use {@link BufferGeometry.clearSkin} before import.
      * Triangle normals interpolate within the source face and reverse on cut surfaces.
      * Retains source triangle boundaries for per-corner attributes, which may add triangles. Extra float and
      * normalized channels interpolate barycentrically. Normalized integers round to storage on each cut.
@@ -477,6 +498,9 @@ export class EditableMesh {
      */
     boolean(other: EditableMesh, operation: "union" | "subtract" | "intersect", options: {interpolate?: MeshAttributeRules} = {}): EditableMesh {
         if (!this.isClosed || !other.isClosed) invalid(null, "Boolean operands must be closed, inspect boundaryLoops() before cutting");
+        if (this.faceCount && other.faceCount && !!this.skin !== !!other.skin)
+            invalid(null,"Boolean operands need a shared skin palette, use BufferGeometry.setSkin on both or clearSkin before import and bind after cutting");
+        const skin: JointWeights[] | undefined = (this.faceCount ? this.skin : other.skin) && [];
         const channels = layout([this.channels,other.channels],options.interpolate);
         const first = this.triangleData("solver"), second = other.triangleData("solver");
         const result = native.geometryBoolean(first.vertices, first.indices, first.faceIds,
@@ -493,10 +517,11 @@ export class EditableMesh {
             const input = face.sourceMesh ? second : first, key = result.sourceFaces![id];
             face.sourceFace = input.parents[key];
             const operand = face.sourceMesh ? other : this, source = operand.getFace(face.sourceFace);
-            transfer(face,[a,b,c],source,operand.vertices[source.rings[0][0]],input.starts[key],channels,operand.channels,options.interpolate);
+            transfer(face,[a,b,c],source,operand.vertices[source.rings[0][0]],input.starts[key],
+                channels,operand.channels,options.interpolate,operand.skin,skin);
             faces.push(face);
         }
-        return new EditableMesh(vertices, faces, this.withTangents || other.withTangents,channels);
+        return new EditableMesh(vertices, faces, this.withTangents || other.withTangents,channels,skin);
     }
 
     /** True when all directed edges have reverse partners. Does not test global intersections. */
@@ -710,6 +735,7 @@ export class EditableMesh {
             sides.push(faces.length);
             faces.push(wall(vertices, a,b,moved.get(b)!,moved.get(a)!,faces.length,parent,i,j));
         }
+        if (this.skin) for (const [a,k] of moved) this.skin[k] = this.skin[a];
         this.neighbours = undefined;
         this.vertices = vertices;
         this.faces = faces;
@@ -759,6 +785,7 @@ export class EditableMesh {
         cap.cornerNormals = f.cornerNormals;
         if (!width) cap.tangents = f.tangents;
         const first = this.faces.length, sides = walls(vertices, f.rings, top, first, f);
+        if (this.skin) for (const [l,ring] of f.rings.entries()) for (const [i,k] of ring.entries()) this.skin[top[l][i]] = this.skin[k];
         this.neighbours = undefined;
         this.vertices = vertices;
         this.faces[id] = cap;
@@ -810,6 +837,7 @@ export class EditableMesh {
         });
         const indices = size > 65536 ? new Uint32Array(elements) : new Uint16Array(elements);
         const groups = new Uint32Array(count);
+        const skin = this.skin && new SkinBuilder();
         let cursor = 0, index = 0;
         for (let i = 0; i < count; i++) {
             const id = ids ? ids[i] : i, f = this.faces[id], base = cursor;
@@ -818,6 +846,7 @@ export class EditableMesh {
                 if (f.data) for (const {dst,offset} of attributes) {
                     for (let j = 0; j < dst.itemSize; j++) dst.array[cursor*dst.itemSize+j] = f.data[corner][offset+j];
                 }
+                if (this.skin) skin!.append(this.skin[k]);
                 materials[cursor] = f.materialId;
                 faceIds[cursor] = id;
                 vertexIds[cursor] = k;
@@ -834,6 +863,7 @@ export class EditableMesh {
         }
         g.setIndex(new BufferAttribute(indices,1));
         g.polygonTriangles = groups;
+        skin?.bind(g);
         if (this.withTangents) {
             const tangents = g.computeTangents().attributes.tangent.array;
             let offset = 0;
@@ -863,7 +893,7 @@ export class EditableMesh {
             // A shared solver face permits retriangulation across its diagonals. Preserve piecewise attribute
             // domains while mapping every solver triangle back to the same public polygon ID.
             for (let i = 0; i < f.triangles.length; i += 3) {
-                if (!i || f.texcoords || f.cornerNormals || f.data) {
+                if (!i || f.texcoords || f.cornerNormals || f.data || this.skin) {
                     parents.push(id);
                     starts.push(i);
                 }

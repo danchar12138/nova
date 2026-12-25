@@ -1,3 +1,4 @@
+import { JointWeights } from "./skin-weights";
 import { NovaError } from "../errors";
 import { Matrix4, Vector3 } from "../math";
 import { attributeValue, type BufferGeometry } from "./geometry";
@@ -19,9 +20,20 @@ export interface SurfacePoint {
 
 function invalid(reason: string): never { throw new NovaError("NV-GEOMETRY-0001", reason); }
 
+/** Joint weights (蒙皮权重采样) at a bind-mesh hit, keyed by Skin palette index. Combines repeated joints
+ * across all three corners, with no influence limit. Sample the bind mesh before GPU deformation.
+ * @example const weights = surfaceSkin(new MeshSurfaceSampler(geometry).sample(0.3,0.5,0.7)); */
+export function surfaceSkin(sample: SurfacePoint): Map<number,number> {
+    const { geometry, geometryVersion, face: { a,b,c }, barycentric: [u,v,w] } = sample;
+    if (geometry.version !== geometryVersion) invalid("surface changed, pick or sample the geometry again");
+    const skin = geometry.bakedSkin;
+    if (!skin) invalid("expected bind geometry with BufferGeometry.setSkin");
+    return new JointWeights().add(skin,a,u).add(skin,b,v).add(skin,c,w);
+}
+
 /** Read an original vertex channel at a {@link Raycaster} hit or {@link MeshSurfaceSampler} sample. Float and normalized channels interpolate linearly.
  * Normalized integers decode to [0,1] or [-1,1]. Raw integer identifiers must agree at all three corners
- * unless you choose nearest (largest weight) or linear. No normal or skin weight renormalization is inferred.
+ * unless you choose nearest (largest weight) or linear. For joint weights use {@link surfaceSkin}.
  * NV-GEOMETRY-0001 reports stale addresses, absent channels and ambiguous integer seams.
  * @example
  * const hit = raycaster.intersectObject(mesh)[0]!;

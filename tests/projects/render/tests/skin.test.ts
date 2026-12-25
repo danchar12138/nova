@@ -1,5 +1,5 @@
-import { Animator, BakedGeometry, DeformedGeometry, EditableMesh, fs, GLTFLoader, GpuGeometryCache, Mesh, MeshBasicMaterial,
-    MeshSurfaceSampler, PerspectiveCamera, Physics, Raycaster, Renderer, Scene, Skeleton, Skin, SkinnedMesh, Vector3 } from "nova";
+import { Animator, BakedGeometry, BoxGeometry, BufferAttribute, DeformedGeometry, EditableMesh, fs, GLTFLoader, GpuGeometryCache, Mesh, MeshBasicMaterial,
+    MeshSurfaceSampler, PerspectiveCamera, Physics, Raycaster, Renderer, Scene, Skeleton, Skin, SkinnedMesh, Vector3, subdivideGeometry, auditGeometry, surfaceSkin } from "nova";
 import { expect, it } from "nova/test";
 
 function fixture() {
@@ -64,6 +64,100 @@ it("project deformation > three glTF sets survive remap with palette 300, tiny w
         expect(distance).toBeCloseTo(3-z,5);
         fs.writeFile(".nova/skin-result.json",JSON.stringify({z,actual:position.getZ(0),sample:hit.point.z,pick:picked.distance,distance,joints:Array.from(skin.joints)}));
     } finally { world.dispose(); r.dispose(); geo.dispose(); result.animator!.dispose(); result.skeleton!.dispose(); }
+});
+
+it("project deformation > edited glTF bind mesh retains tiny and disjoint influences on GPU after refinement", async () => {
+    const input = fixture(), result = await input.load(), meshes: SkinnedMesh[] = [];
+    result.scene.traverse(o => { if (o instanceof SkinnedMesh) meshes.push(o); });
+    const original = meshes[0]!, cache = new GpuGeometryCache();
+    const g = subdivideGeometry(original.deformedGeometry.source,{levels:3});
+    const geo = new DeformedGeometry(g), mesh = new SkinnedMesh(geo,original.material,result.animator,original.skin);
+    const z = (32768+16381)/65535;
+    try {
+        const sample = new MeshSurfaceSampler(g).sample(0.45,0.32,0.41);
+        const weights = surfaceSkin(sample);
+        expect(weights.size).toBe(11);
+        expect(weights.get(300)!).toBeCloseTo(1/65535,9);
+        expect(auditGeometry(geo).source).toBe("bindPose");
+        expect(auditGeometry(geo).vertices).toBe(45);
+        result.animator!.update(0);
+        mesh.updateSkin(cache,1);
+        const gpu = geo.skinInputs!;
+        for (const frame of [1,2,3]) {
+            if (frame > 1) {
+                const p = g.attributes.position;
+                p.setXYZ(0,p.getX(0),p.getY(0),frame); p.markUpdated(0);
+                mesh.updateInterval = 10;
+                expect(mesh.updateSkin(cache,frame)).toBe(true);
+                expect(geo.skinInputs === gpu && !gpu.disposed).toBe(true);
+            }
+            const {geometry} = await geo.readPose(cache);
+            const p = geometry.attributes.position;
+            for (let i = 0; i < g.vertexCount; i++) {
+                expect(p.getZ(i)).toBeCloseTo(z + g.attributes.position.getZ(i),5);
+                expect(p.getX(i)).toBeCloseTo(g.attributes.position.getX(i),5);
+                expect(geometry.attributes.color.getY(i)).toBeCloseTo(g.attributes.color.getY(i),5);
+            }
+        }
+    } finally { cache.dispose(); geo.dispose(); original.deformedGeometry.dispose(); result.animator!.dispose(); result.skeleton!.dispose(); }
+});
+
+it("project deformation > cut and refined skin stays closed through motion, picking and collision", async () => {
+    function solid(g: BoxGeometry) {
+        const offsets = [0], joints: number[] = [], weights: number[] = [];
+        for (let i = 0; i < g.vertexCount; i++) {
+            const t = (g.attributes.position.getX(i)+1)/2;
+            joints.push(...(i%2 ? [0,1] : [1,0])); weights.push(...(i%2 ? [1-t,t] : [t,1-t]));
+            offsets.push(joints.length);
+        }
+        return EditableMesh.fromGeometry(g.setSkin(offsets,joints,weights),{polygons:true});
+    }
+    const cut = solid(new BoxGeometry(2,2,2)).boolean(solid(new BoxGeometry(0.5,0.75,4)),"subtract");
+    const g = subdivideGeometry(cut.toGeometry(),{levels:2}), geo = new DeformedGeometry(g);
+    const color = new Float32Array(g.vertexCount*3); color.set([-0.25,1.5,0.5]);
+    g.setAttribute("color",new BufferAttribute(color,3));
+    const rig = new Skeleton(["a","b"],[-1,-1],[0,0,0,0,0,0,1,1,1,1, 0,0,0,0,0,0,1,1,1,1]);
+    const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1], animator = new Animator(rig);
+    const mesh = new SkinnedMesh(geo,new MeshBasicMaterial(),animator,new Skin(rig,[0,1],new Float32Array([...identity,...identity])));
+    const cache = new GpuGeometryCache();
+    animator.update(0);
+    try {
+        for (const [frame,dz] of [1,-2,0.125].entries()) {
+            const local = animator.readLocal(); local[12] = dz; animator.writeLocal(local);
+            mesh.updateSkin(cache,frame+1);
+            const {geometry} = await geo.readPose(cache), p = geometry.attributes.position, base = g.attributes.position;
+            for (let i = 0; i < g.vertexCount; i++) {
+                expect(p.getZ(i)).toBeCloseTo(base.getZ(i) + dz*(base.getX(i)+1)/2,5);
+            }
+            expect(geometry.attributes.color.getX(0)).toBe(-0.25);
+            expect(geometry.attributes.color.getY(0)).toBe(1.5);
+            expect(geometry.attributes.sourceMesh.array === g.attributes.sourceMesh.array).toBe(false);
+            expect(Array.from(geometry.attributes.sourceMesh.array)).toEqual(Array.from(g.attributes.sourceMesh.array));
+            const partial = await geo.readPose(cache,"positions");
+            expect(partial.frame).toBe(frame+1);
+            expect(Object.keys(partial.geometry.attributes).sort()).toEqual(["position","vertexId"]);
+            expect(Array.from(partial.geometry.attributes.position.array)).toEqual(Array.from(p.array));
+            expect(EditableMesh.fromGeometry(geometry).isClosed).toBe(true);
+            const posed = EditableMesh.fromGeometry(partial.geometry);
+            expect(posed.isClosed).toBe(true);
+            const world = new Physics({autoStep:false});
+            try {
+                world.addBody(posed.toStaticMesh());
+                const target = new Mesh(partial.geometry);
+                for (const x of [-0.6,0,0.6]) {
+                    const hit = new Raycaster(new Vector3(x,0.1,4)).intersectObject(target)[0];
+                    const contact = world.raycast([x,0.1,4],[0,0,-1],8);
+                    if (!x) { expect(!hit && !contact).toBe(true); continue; }
+                    expect(hit!.distance).toBeCloseTo(3-dz*(x+1)/2,5);
+                    expect(contact!.distance).toBeCloseTo(hit!.distance,5);
+                }
+            } finally { world.dispose(); }
+        }
+        const previous = geo.skinInputs!;
+        g.clearSkin();
+        expect(()=>mesh.updateSkin(cache,4)).toThrow("setSkin");
+        expect(previous.disposed).toBe(true);
+    } finally { cache.dispose(); geo.dispose(); animator.dispose(); rig.dispose(); }
 });
 
 it("project deformation > rejects missing sets, malformed sparse weights, zero sum and short palettes at import", async () => {

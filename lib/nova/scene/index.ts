@@ -19,7 +19,7 @@ export { VirtualTexture, VirtualTextureSet, isVirtualTexture, type VirtualTextur
 export { mergeGeometries, subdivideGeometry, type SubdivisionOptions, type SubdivisionStats } from "./refine";
 export { displaceGeometry, type DisplaceOptions, type DisplaceStats, type HeightImage, type HeightFunction } from "./displace";
 export { Clock } from "./clock";
-export { MeshSurfaceSampler, surfaceAttribute, type SurfacePoint } from "./surface";
+export { MeshSurfaceSampler, surfaceAttribute, surfaceSkin, type SurfacePoint } from "./surface";
 export { Raycaster, type Intersection } from "./raycaster";
 export { Decal } from "./decal";
 export { mixMaterials, layerMaterials, type MixOptions } from "./layered";

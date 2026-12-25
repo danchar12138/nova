@@ -8,7 +8,7 @@ import { buildMipChainRgba8 } from "../assets/mips";
 import { NovaError } from "../errors";
 import { packFiniteHalf } from "../math/half";
 import { Matrix4, type Sphere } from "../math";
-import { attributeValue, collectEdits, geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
+import { packedChannels, attributeValue, collectEdits, geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
 import {
     Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, LeafMaterial, OpenPBRMaterial, SlangMaterial, DoubleSide, BackSide,
 } from "../scene/material";
@@ -97,13 +97,12 @@ export interface GpuGeometry {
     /** Previous object positions (float4 per vertex) for GPU deformation or tracked CPU edits.
      * Absent before the first position change and after topology changes. See {@link GpuGeometryCache.commitMotion}. */
     prevVertices?: GpuBuffer;
-    /** Shared offsets, joint indices and float32 weights. See {@link BakedGeometry.setSkin}. */
+    /** Shared offsets, joint indices and float32 weights. See {@link BufferGeometry.setSkin}. */
     skinInputs?: GpuBuffer;
 }
 
 function vertexChannels(g: BufferGeometry) {
-    return [g.getAttribute("position"), g.getAttribute("normal"), g.getAttribute("uv"),
-        g.getAttribute("uv1"), g.getAttribute("tangent"), g.getAttribute("color")] as const;
+    return packedChannels.map(name => g.getAttribute(name));
 }
 
 function packIndices(g: BufferGeometry, start = 0, end = g.indexCount): Uint32Array {
@@ -198,6 +197,7 @@ export class GpuGeometryCache {
     private gather?: ComputePipeline;
     private touch?: ComputePipeline;
     private gathered = 0;
+    private positionScratch?: GpuBuffer;
     /** Cumulative GPU position records copied into motion history. Each record occupies 16 bytes. */
     get historyVertices(): number { return this.gathered; }
 
@@ -206,13 +206,25 @@ export class GpuGeometryCache {
         this.gatherPositions(gpu.vertices, gpu.prevVertices!, [{ start: 0, end: gpu.vertexCount }], false);
     }
 
-    private gatherPositions(vertices: GpuBuffer, history: GpuBuffer, ranges: Range[], cpuEdit = true): void {
+    /** @internal Extract current XYZ without touching previous-frame positions. Copies are queued before scratch reuse. */
+    readPositions(gpu: GpuGeometry): Promise<ArrayBuffer> {
+        const size = gpu.vertexCount * 12;
+        if (!this.positionScratch || this.positionScratch.size < size) {
+            const buffer = createBuffer({ size, usage: BufferUsage.Storage | BufferUsage.CopySrc, name: "pose readback XYZ" });
+            this.positionScratch?.dispose();
+            this.positionScratch = buffer;
+        }
+        this.gatherPositions(gpu.vertices, this.positionScratch, [{ start: 0, end: gpu.vertexCount }], false, 12);
+        return this.positionScratch.read(0, size);
+    }
+
+    private gatherPositions(vertices: GpuBuffer, history: GpuBuffer, ranges: Range[], cpuEdit = true, stride = 16): void {
         this.gather ??= createComputePipeline({ file: "nova/position_history.slang", entry: "main", name: "nova position history" });
         this.touch ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova history SRV" });
         const limit = this.gather.threadGroup[0] * 65535;
         for (const { start, end } of ranges) for (let first = start; first < end; first += limit) {
             const count = Math.min(limit, end - first);
-            this.gather.dispatchThreads({ vertices, history: history.uav, first, count }, [count]);
+            this.gather.dispatchThreads({ vertices, history: history.uav, first, count, stride }, [count]);
             if (cpuEdit) this.gathered += count;
         }
         this.touch.dispatch({ buffer: history }, [1]);
@@ -313,7 +325,7 @@ export class GpuGeometryCache {
             entry = { vertices: vertices ? upload("vertices", vertices, accel) : previous!.gpu.vertices,
                 indices: indices ? upload("indices", indices, accel) : previous!.gpu.indices,
                 indexCount: g.indexCount, vertexCount: g.vertexCount, version: g.version };
-            if (baked.bakedSkin) entry.skinInputs = upload("skin inputs", baked.bakedSkin.words);
+            if (g.bakedSkin) entry.skinInputs = reusable ? previous.gpu.skinInputs : upload("skin inputs", g.bakedSkin.words);
             if (trackMotion && keepIndices) {
                 entry.prevVertices = previous!.gpu.prevVertices;
                 if (moved && !entry.prevVertices) {
@@ -394,7 +406,7 @@ export class GpuGeometryCache {
         if (entry.vertices !== keep?.vertices) entry.vertices.dispose();
         if (entry.indices !== keep?.indices) entry.indices.dispose();
         if (entry.prevVertices !== keep?.prevVertices) entry.prevVertices?.dispose();
-        entry.skinInputs?.dispose();
+        if (entry.skinInputs !== keep?.skinInputs) entry.skinInputs?.dispose();
     }
     /** Release this cache's buffers and pose for one geometry. CPU geometry and other views stay valid. */
     release(g: BufferGeometry): void {
@@ -411,6 +423,7 @@ export class GpuGeometryCache {
         for (const entry of this.geometries.values()) this.dropPacked(entry.gpu);
         for (const streams of this.streams.values()) for (const stream of streams.values()) stream.buffer.dispose();
         this.geometries.clear(); this.streams.clear(); this.pendingMotion.clear();
+        this.positionScratch?.dispose(); this.positionScratch = undefined;
         this.gather?.dispose(); this.touch?.dispose();
         this.gather = this.touch = undefined;
     }

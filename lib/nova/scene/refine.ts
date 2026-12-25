@@ -1,3 +1,4 @@
+import { JointWeights, SkinBuilder } from "./skin-weights";
 import { BufferAttribute, BufferGeometry, type TypedArray } from "./geometry";
 import { controlFaces } from "./control-faces";
 import { Vector3 } from "../math/vector";
@@ -14,6 +15,7 @@ function allocate(attr: BufferAttribute, count: number): BufferAttribute {
 
 const identifiers = new Set(["vertexId", "faceId", "materialId", "sourceMesh", "sourceFaceId"]);
 function validate(g: BufferGeometry): void {
+    g.getAttribute("position"); // Materialize packed glTF streams only on CPU editing paths.
     const {position, vertexId} = g.attributes, index = g.index;
     if (!position || position.itemSize !== 3 || position.normalized || g.indexCount % 3) invalid("expected XYZ triangle geometry");
     if (index && (index.itemSize !== 1 || index.normalized || !index.array.every(i => Number.isInteger(i) && i >= 0 && i < position.count)))
@@ -31,6 +33,8 @@ function validate(g: BufferGeometry): void {
             if (j === undefined) first.set(id,i);
             else if (position.getX(i) !== position.getX(j) || position.getY(i) !== position.getY(j) || position.getZ(i) !== position.getZ(j))
                 invalid(`conflicting positions for vertexId ${id}`);
+            else if (g.bakedSkin && !new JointWeights().add(g.bakedSkin,i).agrees(new JointWeights().add(g.bakedSkin,j)))
+                invalid(`conflicting skin weights for vertexId ${id}`);
         }
     }
 }
@@ -38,16 +42,19 @@ function validate(g: BufferGeometry): void {
 /** Concatenate triangle geometries (网格合并) without welding positions. Every input must have matching
  * channel names, widths, typed arrays and normalization. Independent vertexId and faceId spaces are compacted
  * per input by default. Set sharedIds only to reconnect partitions of the same mesh, e.g. {@link EditableMesh.toMaterialGroups}.
+ * All skinned inputs must use the same joint palette. Mixing skinned and unskinned inputs fails.
  * Material, source IDs and custom channels retain their raw values. See {@link subdivideGeometry} for refinement.
  * @example const joined = mergeGeometries([...solid.toMaterialGroups().values()], {sharedIds:true});
  */
 export function mergeGeometries(geometries: readonly BufferGeometry[], options: {sharedIds?: boolean} = {}): BufferGeometry {
     const out = new BufferGeometry(), parts = geometries.filter(g => g.vertexCount || g.indexCount || Object.keys(g.attributes).length);
     if (!parts.length) return out;
+    for (const g of parts) validate(g);
+    const skin = parts[0].bakedSkin && new SkinBuilder();
     const layout = Object.entries(parts[0].attributes);
     let count = 0, elements = 0;
     for (const [i,g] of parts.entries()) {
-        validate(g);
+        if (!!g.bakedSkin !== !!skin) invalid(`merge input ${i} has incompatible skin, use BufferGeometry.setSkin with a shared palette`);
         for (const [name,a] of layout) {
             const b = g.getAttribute(name);
             if (!b || a.itemSize !== b.itemSize || a.normalized !== b.normalized || a.array.constructor !== b.array.constructor)
@@ -81,6 +88,7 @@ export function mergeGeometries(geometries: readonly BufferGeometry[], options: 
     let base = 0, at = 0;
     for (const g of parts) {
         for (let j = 0; j < g.indexCount; j++) indices[at++] = base + (g.index ? g.index.array[j] : j);
+        if (skin) for (let i = 0; i < g.vertexCount; i++) skin.copy(g.bakedSkin!,i);
         base += g.vertexCount;
     }
     out.setIndex(new BufferAttribute(indices,1));
@@ -97,6 +105,7 @@ export function mergeGeometries(geometries: readonly BufferGeometry[], options: 
         }
         out.polygonTriangles = counts;
     }
+    skin?.bind(out);
     if (options.sharedIds) validate(out);
     return out;
 }
@@ -219,6 +228,13 @@ function refined(source: BufferGeometry, edges: number[], indices: Uint16Array |
         }
         out.setAttribute(name,dest);
     }
+    if (!smooth && source.bakedSkin) {
+        const skin = source.bakedSkin, rows = new SkinBuilder();
+        for (let i = 0; i < count; i++) rows.copy(skin,i);
+        for (let k = 0; k < edges.length; k+=2)
+            rows.append(new JointWeights().add(skin,edges[k],0.5).add(skin,edges[k+1],0.5));
+        rows.bind(out);
+    }
     if (smooth && !topology) {
         const ids = new Uint32Array(count + edges.length/2 + faces.length);
         for (let i = 0; i < ids.length; i++) ids[i] = i;
@@ -281,11 +297,18 @@ function smoothStep(g: BufferGeometry, creases: Creases, angle: number | undefin
         sharp.add(k);
     }
     const hard = new Uint32Array(size);
+    // Skin and XYZ share the same stencil, including crease pins, smooth edge opposites and face points.
+    const skin = g.bakedSkin;
+    const jointSum = skin && out ? new Map<number,JointWeights>() : undefined;
     function add(a: number,b: number, crease: boolean) {
         const i = first.get(a)!;
         if (!crease && hard[i] >= 2) return;
         const j = 3*vertex(first.get(b)!);
         for (let d = 0; d < 3; d++) sum[3*i+d] += p[j+d];
+        if (jointSum && skin) {
+            if (!jointSum.has(i)) jointSum.set(i,new JointWeights());
+            jointSum.get(i)!.add(skin,j/3);
+        }
         count[i]++;
     }
     const u = new Vector3(), v = new Vector3(), w = new Vector3(), n = new Vector3(), m = new Vector3();
@@ -313,26 +336,38 @@ function smoothStep(g: BufferGeometry, creases: Creases, angle: number | undefin
     }
     const dest = out.attributes.position.array, newIds = out.attributes.vertexId.array;
     const centers = g.vertexCount + edges.length/2;
+    const rows = skin && new SkinBuilder();
+    const faceWeights = skin && cage?.rings.map(ring => {
+        const row = new JointWeights();
+        for (const r of ring) row.add(skin,r,1/ring.length);
+        return row;
+    });
     // Catmull-Clark: (F + 2R + (n-3)P)/n = (sum(face points) + sum(neighbours))/n² + (1-2/n)P.
     if (cage) for (let j = 0; j < size; j++) {
         const i = first.get(at(j))!;
         if (hard[i] >= 2) continue;
         const center = centers + cage.owner[j];
+        if (faceWeights) jointSum!.get(i)!.mix(faceWeights[cage.owner[j]],1);
         for (let d = 0; d < 3; d++) sum[3*i+d] += dest[3*center+d];
     }
     for (let r = 0; r < g.vertexCount; r++) {
         const i = first.get(id(r));
-        if (i === undefined || hard[i] >= 3) continue;
+        if (i === undefined || hard[i] >= 3) {
+            if (skin) rows!.copy(skin,r);
+            continue;
+        }
         const degree = count[i];
         const polygon = cage && hard[i] < 2;
         const beta = strength * (hard[i] === 2 ? 1/8 : polygon ? 1/(degree*degree) :
             (5/8 - (3/8 + Math.cos(2*Math.PI/degree)/4)**2)/degree);
         const own = 1 - (polygon ? 2 : 1)*degree*beta;
+        if (skin) rows!.append(new JointWeights().add(skin,r,own).mix(jointSum!.get(i)!,beta));
         for (let d = 0; d < 3; d++) dest[3*r+d] = own*p[3*r+d] + beta*sum[3*i+d];
     }
     const seen = new Set<number>();
     for (let e = 0; e < edges.length; e+=2) {
         const a = edges[e], b = edges[e+1], k = key(id(a),id(b)), i = sides.get(k)!, j = mate[i];
+        if (skin && (j < 0 || sharp.has(k))) rows!.append(new JointWeights().add(skin,a,0.5).add(skin,b,0.5));
         if (j < 0) continue;
         const r = g.vertexCount + e/2;
         if (sharp.has(k)) {
@@ -340,12 +375,18 @@ function smoothStep(g: BufferGeometry, creases: Creases, angle: number | undefin
             if (!seen.has(mid)) { result.push([id(a),mid],[mid,id(b)]); seen.add(mid); }
         } else if (cage) {
             const c = centers + cage.owner[i], d = centers + cage.owner[j];
+            if (skin) rows!.append(new JointWeights().add(skin,a,(2-strength)/4).add(skin,b,(2-strength)/4)
+                .mix(faceWeights![c-centers],strength/4).mix(faceWeights![d-centers],strength/4));
             for (let t = 0; t < 3; t++) dest[3*r+t] = ((2-strength)*(p[3*a+t]+p[3*b+t]) + strength*(dest[3*c+t]+dest[3*d+t]))/4;
         } else {
             const c = vertex(before(i)), d = vertex(before(j));
+            if (skin) rows!.append(new JointWeights().add(skin,a,(4-strength)/8).add(skin,b,(4-strength)/8)
+                .add(skin,c,strength/8).add(skin,d,strength/8));
             for (let t = 0; t < 3; t++) dest[3*r+t] = ((4-strength)*(p[3*a+t]+p[3*b+t]) + strength*(p[3*c+t]+p[3*d+t]))/8;
         }
     }
+    if (faceWeights) for (const row of faceWeights) rows!.append(row);
+    rows?.bind(out);
     return result;
 }
 
@@ -423,11 +464,18 @@ function shadeSurface(g: BufferGeometry, creases: Creases): void {
         remap[i] = extra.get(k)!;
     }
     if (copies.length) {
+        const skin = g.bakedSkin;
         for (const [name,attr] of Object.entries(g.attributes)) {
             const dst = allocate(attr,count+copies.length), n = attr.itemSize;
             dst.array.set(attr.array);
             for (let i = 0; i < copies.length; i++) dst.array.set(attr.array.subarray(copies[i]*n,(copies[i]+1)*n),(count+i)*n);
             g.setAttribute(name,dst);
+        }
+        if (skin) {
+            const rows = new SkinBuilder();
+            for (let i = 0; i < count; i++) rows.copy(skin,i);
+            for (const i of copies) rows.copy(skin,i);
+            rows.bind(g);
         }
         const groups = g.polygonTriangles;
         g.setIndex(new BufferAttribute(remap,1));
@@ -453,6 +501,8 @@ function shadeSurface(g: BufferGeometry, creases: Creases): void {
  * Use {@link EditableMesh.triangulateFaces} to split only selected caps. Their diagonals become control edges.
  * Smooth schemes use uniform levels, angle-weighted normals and rebuilt tangents (if present, requires UV).
  * Link UV or material seams by vertexId. UVs and custom data stay face-local. Use creases or creaseAngle for hard edges.
+ * Skin weights (蒙皮细分) follow the position stencil by palette ID, including face points and creases.
+ * No influence pruning. Linked vertexIds need consistent weights. Morph targets are separate from the bind mesh.
  * Loop depends on triangle diagonals and may shrink or skew the shape. Each level rejects flipped or collapsed
  * children. Global intersections and the limit surface are not evaluated.
  * Inspect subdivisionStats.limited and nextTriangles before using a budget-limited result. Inputs are unchanged.
@@ -582,6 +632,7 @@ export function subdivideGeometry(source: BufferGeometry, options: SubdivisionOp
         for (const [name,attr] of Object.entries(source.attributes)) mesh.setAttribute(name,attr.clone());
         if (source.index) mesh.setIndex(source.index.clone());
         mesh.polygonTriangles = source.polygonTriangles?.slice();
+        if (source.bakedSkin) mesh.bindInfluences(source.bakedSkin.words.slice(),false);
     }
     if (smooth && passes) {
         shadeSurface(mesh,creases);

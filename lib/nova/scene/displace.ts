@@ -110,7 +110,7 @@ export function displaceGeometry(source: BufferGeometry, options: DisplaceOption
     const {scale,bias = 0.5,seams = "reject",height} = options;
     if (!Number.isFinite(scale) || !Number.isFinite(bias)) fail("expected finite scale and bias");
     if (typeof seams !== "function" && seams !== "reject" && seams !== "average") fail("unknown seams rule");
-    const uv = source.attributes.uv;
+    const uv = source.getAttribute("uv");
     if (uv && (uv.itemSize !== 2 || uv.normalized)) fail("expected raw two-component UVs");
     if (typeof height !== "function" && !uv) fail("an image height needs a uv attribute");
     if (source.attributes.tangent && !uv) fail("updating tangents needs a uv attribute");

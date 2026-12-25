@@ -23,12 +23,13 @@ interface Channel { array: TypedArray; offset: number; stride: number; size: num
 /** @internal */
 export function geometrySource(g: BufferGeometry) {
     const bind = "isDeformedGeometry" in g ? (g as DeformedGeometry).source : null;
-    const packed = bind ?? ("isBakedGeometry" in g ? g as BakedGeometry : null);
-    const vertices = packed ? packed.bakedVertices.length / 16 : g.vertexCount;
-    const indices = packed ? packed.bakedIndices : g.index?.array;
+    const source = bind ?? g;
+    const packed = "isBakedGeometry" in source ? source as BakedGeometry : null;
+    const vertices = packed ? packed.bakedVertices.length / 16 : source.vertexCount;
+    const indices = packed ? packed.bakedIndices : source.index?.array;
     function channel(name: string, offset: number, size: number): Channel | undefined {
         if (packed) return { array: packed.bakedVertices, offset, stride: 16, size };
-        const attr = g.attributes[name];
+        const attr = source.attributes[name];
         if (attr) return { array: attr.array, offset: 0, stride: attr.itemSize, size: attr.itemSize };
     }
     return { source: (bind ? "bindPose" : packed ? "baked" : "attributes") as GeometryAudit["source"], vertices, indices,
