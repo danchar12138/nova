@@ -26,6 +26,19 @@ Result<void> requireValid(gpu::Gpu& g, uint64_t id, const char* what) {
     return {};
 }
 
+Result<void> requireBufferRange(gpu::Gpu& g, uint64_t id, uint64_t offset, uint64_t size, const char* what) {
+    const uint64_t capacity = g.bufferBytes(id);
+    if (!capacity) {
+        if (auto r = requireValid(g, id, what); !r)
+            return r;
+        return makeError(err::GPU_7, std::format("{}: expected a buffer (id {})", what, id));
+    }
+    if (offset > capacity || size > capacity - offset)
+        return makeError(err::GPU_7, std::format("{}: offset {} and size {} exceed buffer capacity {} bytes (id {})",
+                                                 what, offset, size, capacity, id));
+    return {};
+}
+
 std::vector<uint8_t> padParams(std::span<const uint8_t> params) {
     std::vector<uint8_t> out(params.begin(), params.end());
     out.resize((out.size() + 3) & ~size_t(3), 0);  // root constants are 32-bit words
@@ -165,7 +178,10 @@ void gpuReleaseBefore(uint32_t generation) {
 
 Result<void> gpuWriteBuffer(uint64_t buffer, uint64_t offset, std::span<const uint8_t> data) {
     NOVA_NEED_GPU();
-    if (auto r = requireValid(*g, buffer, "writeBuffer"); !r) return r;
+    if (auto r = requireBufferRange(*g, buffer, offset, data.size(), "writeBuffer"); !r)
+        return r;
+    if (data.empty())
+        return {};
     g->record(gpu::CmdWriteBuffer{buffer, offset, std::vector<uint8_t>(data.begin(), data.end())});
     return {};
 }
@@ -289,8 +305,12 @@ Result<void> gpuDraw(const gpu::DrawArgs& args, std::span<const uint8_t> params)
 
 Result<void> gpuCopyBuffer(uint64_t src, uint64_t dst, uint64_t srcOffset, uint64_t dstOffset, uint64_t size) {
     NOVA_NEED_GPU();
-    if (auto r = requireValid(*g, src, "copyBuffer src"); !r) return r;
-    if (auto r = requireValid(*g, dst, "copyBuffer dst"); !r) return r;
+    if (auto r = requireBufferRange(*g, src, srcOffset, size, "copyBuffer src"); !r)
+        return r;
+    if (auto r = requireBufferRange(*g, dst, dstOffset, size, "copyBuffer dst"); !r)
+        return r;
+    if (!size)
+        return {};
     g->record(gpu::CmdCopyBuffer{src, dst, srcOffset, dstOffset, size});
     return {};
 }
@@ -305,7 +325,8 @@ Result<void> gpuCopyTexture(uint64_t src, uint64_t dst) {
 
 Result<double> gpuReadBuffer(uint64_t buffer, uint64_t offset, uint64_t size) {
     NOVA_NEED_GPU();
-    if (auto r = requireValid(*g, buffer, "readBuffer"); !r) return r.error();
+    if (auto r = requireBufferRange(*g, buffer, offset, size, "readBuffer"); !r)
+        return r.error();
     if (size == 0) return makeError(err::GPU_7, "readBuffer: size must be greater than 0 bytes");
     return static_cast<double>(g->record(gpu::CmdReadBuffer{buffer, offset, size, 0}));
 }

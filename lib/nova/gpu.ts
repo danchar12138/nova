@@ -176,13 +176,15 @@ export class GpuBuffer extends GpuObject {
         return new UavRef(this);
     }
 
-    /** Queues an upload, executed at the start of the next frame. `offset` and sizes are in bytes. */
+    /** Queues an upload in recording order. `offset` and the data byte length must fit this buffer. Empty uploads do nothing. */
     write(data: ArrayBufferView | ArrayBuffer, offset = 0): void {
         this.alive("write");
         native.gpuWriteBuffer(this.id, offset, data);
     }
 
-    /** Reads `size` bytes back to the CPU. The promise resolves about two frames later. */
+    /** Copies `size` bytes at this command into an independent CPU snapshot after GPU completion.
+     * The byte range must fit this buffer and be nonempty. Invalid ranges throw before submission.
+     * Only completed, unmapped staging buffers of the same size are reused. See {@link nativeService} `gpu.resources`. */
     read(offset = 0, size = this.size - offset): Promise<ArrayBuffer> {
         this.alive("read");
         return waitReadback(native.gpuReadBuffer(this.id, offset, size)).then((r) => toArrayBuffer(r.data));
@@ -904,7 +906,7 @@ export class GraphicsPipeline extends GpuObject {
 // ---- commands -----------------------------------------------------------------------------------------------------
 
 /**
- * Copies bytes between buffers (executed in recording order at the start of the next frame).
+ * Copies bytes between buffers in recording order. Both byte ranges must fit. Zero bytes is a no-op.
  *
  * @example
  * copyBuffer(staging, storage, 256);   // the first 256 bytes of `staging` to the start of `storage`
@@ -984,6 +986,9 @@ export function nativePass(name: string, textures: Array<GpuTexture | null>, val
  * to synchronize renderer state. `op: "optimal"` queries DLSS dimensions in pixels; it never substitutes native size.
  * `gpu.resources` reports counts for the device (显存增长、帧缓冲缓存、资源释放). `cachedFramebuffers` counts render-target sets, excluding
  * display blits. `pendingRetirements` counts resources held until their last recorded GPU work completes.
+ * `idleReadbackBuffers` and `idleReadbackBytes` count idle staging buffers and their logical bytes, excluding textures,
+ * in-flight copies and CPU snapshots. `readbackCacheLimitBuffers` and `readbackCacheLimitBytes` cap retention. Oldest entries
+ * expire after `readbackIdleFrames` completed frames. `readbackAllocations` and `readbackReuses` are device lifetime totals.
  * Counts can lag dispose() by several frames. For process memory in MB see {@link videoMemory}.
  * `gpu.timing.allocate` returns `{ id: string }`, an opaque dimensionless identity unique for this process, including hot reloads.
  * `gpu.timing` returns `frame`, `gpuMs` and the name-aggregated `resolveMs`, in milliseconds. Unavailable durations are -1.

@@ -160,6 +160,46 @@ struct NativeProbe {
     }
 };
 
+// Access under Impl::mutex. Only unmapped buffers past their submission fence can enter this cache.
+struct ReadbackCache {
+    static constexpr uint64_t maxBytes = 32ull << 20, idleFrames = 60;
+    static constexpr size_t maxBuffers = 16;
+    struct Entry {
+        nvrhi::BufferHandle buffer;
+        uint64_t frame;
+    };
+    std::deque<Entry> idle;
+    uint64_t bytes = 0, allocations = 0, reuses = 0;
+
+    void discardOldest() {
+        bytes -= idle.front().buffer->getDesc().byteSize;
+        idle.pop_front();
+    }
+    void expire(uint64_t frame) {
+        while (!idle.empty() && frame >= idle.front().frame + idleFrames) discardOldest();
+    }
+    void recycle(nvrhi::BufferHandle buffer, uint64_t frame) {
+        const auto size = buffer->getDesc().byteSize;
+        if (size > maxBytes)
+            return;
+        while (bytes + size > maxBytes || idle.size() >= maxBuffers) discardOldest();
+        idle.push_back({std::move(buffer), frame});
+        bytes += size;
+    }
+    nvrhi::BufferHandle take(uint64_t size) {
+        for (auto it = idle.begin(); it != idle.end(); ++it) {
+            if (it->buffer->getDesc().byteSize != size)
+                continue;
+            auto buffer = std::move(it->buffer);
+            idle.erase(it);
+            bytes -= size;
+            ++reuses;
+            return buffer;
+        }
+        return {};
+    }
+};
+
 struct PendingReadback {
     uint64_t ticket = 0;
     uint64_t frame = 0;
@@ -327,6 +367,7 @@ struct Gpu::Impl {
     Presentation presentation;
     uint64_t nextTicket = 1;
     std::vector<PendingReadback> pendingReadbacks;
+    ReadbackCache readbackCache;
     std::vector<NativeProbe> probes;
     size_t completedProbes = 0;
     uint64_t probeBytes = 0;
@@ -885,6 +926,7 @@ void Gpu::shutdown() {
     if (d.warmThread.joinable()) d.warmThread.join();
     std::lock_guard lock(d.mutex);
     d.pendingReadbacks.clear();
+    d.readbackCache = {};
     d.probes.clear();
     for (auto& timers : d.passTimers) timers.clear();
     d.recording.clear();
@@ -1515,6 +1557,7 @@ void Gpu::frameCompleted(uint64_t completedFrame) {
         d.cachedFramebuffers.store(d.framebuffers.size(), std::memory_order_relaxed);
     }
     d.completeProbes(completedFrame);
+    d.readbackCache.expire(completedFrame);
     auto it = d.pendingReadbacks.begin();
     while (it != d.pendingReadbacks.end()) {
         if (it->frame > completedFrame) {
@@ -1528,6 +1571,7 @@ void Gpu::frameCompleted(uint64_t completedFrame) {
             if (mapped) {
                 result.data.assign(static_cast<uint8_t*>(mapped), static_cast<uint8_t*>(mapped) + it->size);
                 d.device->unmapBuffer(it->buffer);
+                d.readbackCache.recycle(std::move(it->buffer), completedFrame);
             } else {
                 result.failed = true;
             }
@@ -1698,6 +1742,18 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
     auto missing = [&](const char* what, Id id) {
         d.commandErrors.fetch_add(1, std::memory_order_relaxed);
         log::warn(err::HANDLE_1, "gpu", "frame {}: {} references a disposed or unknown GPU object (id {}), command skipped", frame.frame, what, id);
+    };
+    auto failReadback = [&](uint64_t ticket, const char* allocation = nullptr) {
+        if (allocation) {
+            d.commandErrors.fetch_add(1, std::memory_order_relaxed);
+            log::warn(err::GPU_7, "gpu", "frame {}: cannot allocate readback {} for ticket {}", frame.frame, allocation,
+                      ticket);
+        }
+        ReadbackResult failed;
+        failed.ticket = ticket;
+        failed.failed = true;
+        std::lock_guard lock(d.mutex);
+        d.completedReadbacks.push_back(std::move(failed));
     };
     auto transition = [&](const std::vector<Id>& reads, const std::vector<Id>& writes) {
         for (Id id : reads) {
@@ -1927,38 +1983,40 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             nvrhi::IBuffer* src = bufferOf(c.buffer);
             if (!src) {
                 missing("readBuffer", c.buffer);
-                std::lock_guard lock(d.mutex);
-                ReadbackResult failed;
-                failed.ticket = c.ticket;
-                failed.failed = true;
-                d.completedReadbacks.push_back(std::move(failed));
-                return;
+                return failReadback(c.ticket);
             }
-            nvrhi::BufferDesc bd;
-            bd.byteSize = c.size;
-            bd.cpuAccess = nvrhi::CpuAccessMode::Read;
-            bd.initialState = nvrhi::ResourceStates::CopyDest;
-            bd.keepInitialState = true;
-            bd.debugName = "readback";
-            nvrhi::BufferHandle staging = dev->createBuffer(bd);
+            nvrhi::BufferHandle staging;
+            {
+                std::lock_guard lock(d.mutex);
+                staging = d.readbackCache.take(c.size);
+            }
+            const bool allocate = !staging;
+            if (allocate) {
+                nvrhi::BufferDesc bd;
+                bd.byteSize = c.size;
+                bd.cpuAccess = nvrhi::CpuAccessMode::Read;
+                bd.initialState = nvrhi::ResourceStates::CopyDest;
+                bd.keepInitialState = true;
+                bd.debugName = "readback";
+                staging = dev->createBuffer(bd);
+                if (!staging)
+                    return failReadback(c.ticket, "buffer");
+            }
             cmd->copyBuffer(staging, 0, src, c.offset, c.size);
             PendingReadback pr;
             pr.ticket = c.ticket;
             pr.frame = frame.frame;
-            pr.buffer = staging;
+            pr.buffer = std::move(staging);
             pr.size = c.size;
             std::lock_guard lock(d.mutex);
+            if (allocate)
+                ++d.readbackCache.allocations;
             d.pendingReadbacks.push_back(std::move(pr));
         } else if constexpr (std::is_same_v<T, CmdReadTexture>) {
             nvrhi::ITexture* src = textureOf(c.texture);
             if (!src) {
                 missing("readTexture", c.texture);
-                std::lock_guard lock(d.mutex);
-                ReadbackResult failed;
-                failed.ticket = c.ticket;
-                failed.failed = true;
-                d.completedReadbacks.push_back(std::move(failed));
-                return;
+                return failReadback(c.ticket);
             }
             const nvrhi::TextureDesc& td = src->getDesc();
             nvrhi::TextureDesc sd = td;
@@ -1967,6 +2025,8 @@ void Gpu::execute(const FrameCommands& frame, nvrhi::ICommandList* cmd, nvrhi::I
             sd.initialState = nvrhi::ResourceStates::CopyDest;
             sd.keepInitialState = true;
             nvrhi::StagingTextureHandle staging = dev->createStagingTexture(sd, nvrhi::CpuAccessMode::Read);
+            if (!staging)
+                return failReadback(c.ticket, "texture");
             cmd->copyTexture(staging, nvrhi::TextureSlice(), src, nvrhi::TextureSlice());
             PendingReadback pr;
             pr.ticket = c.ticket;
@@ -2151,8 +2211,13 @@ void Gpu::registerService(const std::string& name, ServiceHandler handler) {
 Result<std::string> Gpu::callService(const std::string& name, const std::string& requestJson) {
     if (name == "gpu.resources") {
         std::lock_guard lock(impl_->mutex);
-        return std::format("{{\"cachedFramebuffers\":{},\"pendingRetirements\":{}}}",
-                           impl_->cachedFramebuffers.load(std::memory_order_relaxed), impl_->retired.size());
+        const auto& cache = impl_->readbackCache;
+        return std::format(
+            "{{\"cachedFramebuffers\":{},\"pendingRetirements\":{},\"idleReadbackBuffers\":{},\"idleReadbackBytes\":{},"
+            "\"readbackReuses\":{},\"readbackAllocations\":{},\"readbackCacheLimitBytes\":{},"
+            "\"readbackCacheLimitBuffers\":{},\"readbackIdleFrames\":{}}}",
+            impl_->cachedFramebuffers.load(std::memory_order_relaxed), impl_->retired.size(), cache.idle.size(),
+            cache.bytes, cache.reuses, cache.allocations, cache.maxBytes, cache.maxBuffers, cache.idleFrames);
     }
     if (name == "gpu.timing.allocate") {
         // Process-wide, including replacement GPU objects and script contexts. The id is opaque to callers.
