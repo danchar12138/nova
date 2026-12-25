@@ -48,7 +48,8 @@ export class Raycaster {
         }
     }
     /** Returns nearest first. Each {@link Intersection} is a {@link SurfacePoint} for reading
-     * UVs, weights and custom channels with {@link surfaceAttribute}. */
+     * UVs, weights and custom channels with {@link surfaceAttribute}. GPU-only meshes have no CPU triangles.
+     * Use the geometry from {@link Renderer.readPose} or {@link DeformedGeometry.readPose} in a Mesh. */
     intersectObject(object: Object3D, recursive = true, target: Intersection[] = []): Intersection[] {
         object.updateWorldMatrix(true, false);
         if (object instanceof Mesh && object.visible) this.testMesh(object, target);

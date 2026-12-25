@@ -87,7 +87,7 @@ export interface GpuGeometry {
     positionRevision?: number;
     /** True when a compute pass rewrites the vertices every frame (skinned / morphed meshes): the BLAS is refitted instead of built once. */
     deformed?: boolean;
-    /** `frameIndex + 1` of the last frame that rewrote the vertices (deforming meshes): the BLAS is only refitted when it equals the current frame. */
+    /** Last skin update in this view. A ray pass that skipped a pose compares against its own consumed stamp. */
     skinStamp?: number;
     /** Previous object positions (float4 per vertex) for GPU deformation or tracked CPU edits.
      * Absent before the first position change and after topology changes. See {@link GpuGeometryCache.commitMotion}. */
@@ -187,6 +187,8 @@ export class GpuGeometryCache {
     private readonly geometries = new Map<number, PackedEntry>();
     private readonly streams = new Map<number, Map<string, { buffer: GpuBuffer; layout: number; version: number }>>();
 
+    /** @internal Release the pose owned by this view when either owner is disposed. */
+    readonly releasePose = new Map<number, () => void>();
     private readonly pendingMotion = new Map<number, Range[]>();
     private gather?: ComputePipeline;
     private touch?: ComputePipeline;
@@ -194,14 +196,19 @@ export class GpuGeometryCache {
     /** Cumulative GPU position records copied into motion history. Each record occupies 16 bytes. */
     get historyVertices(): number { return this.gathered; }
 
-    private gatherPositions(vertices: GpuBuffer, history: GpuBuffer, ranges: Range[]): void {
+    /** @internal Retire pose motion once when a frame holds the last GPU deformation. */
+    holdPose(gpu: GpuGeometry): void {
+        this.gatherPositions(gpu.vertices, gpu.prevVertices!, [{ start: 0, end: gpu.vertexCount }], false);
+    }
+
+    private gatherPositions(vertices: GpuBuffer, history: GpuBuffer, ranges: Range[], cpuEdit = true): void {
         this.gather ??= createComputePipeline({ file: "nova/position_history.slang", entry: "main", name: "nova position history" });
         this.touch ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova history SRV" });
         const limit = this.gather.threadGroup[0] * 65535;
         for (const { start, end } of ranges) for (let first = start; first < end; first += limit) {
             const count = Math.min(limit, end - first);
             this.gather.dispatchThreads({ vertices, history: history.uav, first, count }, [count]);
-            this.gathered += count;
+            if (cpuEdit) this.gathered += count;
         }
         this.touch.dispatch({ buffer: history }, [1]);
     }
@@ -253,7 +260,8 @@ export class GpuGeometryCache {
      * records in place while history is available. Reacquire after edits. Vertex count changes revalidate indices.
      * Pass trackMotion=true on edits with stable vertex identities to retain prior positions on GPU (16 bytes per
      * vertex on first position change). Call {@link GpuGeometryCache.commitMotion} after all draws. Layout or
-     * index changes reset correspondence. GPU-deformed buffers are borrowed. Update deformation before the draw. */
+     * index changes reset correspondence. For GPU deformation call {@link SkinnedMesh.updateSkin} on this cache
+     * before drawing. Pose buffers are per cache and released with the cache or the deformed geometry. */
     getGeometry(g: BufferGeometry, trackMotion = false): GpuGeometry {
         // Geometries deformed on the GPU (SkinnedMesh) own their vertex buffer.
         const own = (g as unknown as { gpuGeometry?: (r: GpuGeometryCache) => GpuGeometry }).gpuGeometry;
@@ -383,8 +391,9 @@ export class GpuGeometryCache {
         if (entry.prevVertices !== keep?.prevVertices) entry.prevVertices?.dispose();
         entry.skinInputs?.dispose();
     }
-    /** Release only this geometry's cache-owned buffers. Does not dispose CPU geometry or borrowed buffers. */
+    /** Release this cache's buffers and pose for one geometry. CPU geometry and other views stay valid. */
     release(g: BufferGeometry): void {
+        this.releasePose.get(g.id)?.();
         const entry = this.geometries.get(g.id);
         if (entry) this.dropPacked(entry.gpu);
         this.geometries.delete(g.id);
@@ -393,6 +402,7 @@ export class GpuGeometryCache {
         this.streams.delete(g.id);
     }
     dispose(): void {
+        for (const release of this.releasePose.values()) release();
         for (const entry of this.geometries.values()) this.dropPacked(entry.gpu);
         for (const streams of this.streams.values()) for (const stream of streams.values()) stream.buffer.dispose();
         this.geometries.clear(); this.streams.clear(); this.pendingMotion.clear();

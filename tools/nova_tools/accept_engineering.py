@@ -107,6 +107,7 @@ def main():
         ('uiOutput', lambda: ts('tests/projects/render', 'UI >')),
         ('materials', lambda: ts('tests/projects/render', 'material support >')),
         ('textureMips', lambda: ts('tests/projects/render', 'texture mip energy')),
+        ('localEdits', lambda: ts('tests/projects/render', 'local edits >')),
         ('deformation', lambda: ts('tests/projects/render', 'project deformation')),
         ('authoredAlbedo', lambda: ts('tests/projects/render', 'repeated authored albedo')),
         ('fx', lambda: ts('tests/projects/fx')),

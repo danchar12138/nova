@@ -5,7 +5,7 @@ import { BufferUsage, GpuAccelStruct, rayTracingSupported } from "../gpu";
 import type { GpuGeometry } from "./gpuscene";
 import { INSTANCE_FLOATS } from "./gpuscene";
 
-type BlasEntry = { geo: GpuGeometry; blas: GpuAccelStruct; positionRevision?: number };
+type BlasEntry = { geo: GpuGeometry; blas: GpuAccelStruct; positionRevision?: number; skinStamp?: number };
 
 /** What the ray tracers need to know about the packed instances of the raster renderer (one entry per mesh; instanced meshes span `count` records). */
 export interface ReferenceMesh {
@@ -64,10 +64,11 @@ export class SceneAccel {
 
     private refit(entry: BlasEntry, dynamic: number): void {
         const { geo } = entry;
-        const skinned = geo.deformed && dynamic !== 0 && (geo.skinStamp === undefined || geo.skinStamp === dynamic);
+        const skinned = geo.deformed && (geo.skinStamp === undefined ? dynamic !== 0 : geo.skinStamp !== entry.skinStamp);
         if (!skinned && entry.positionRevision === geo.positionRevision) return;
         entry.blas.build([], true);
         entry.positionRevision = geo.positionRevision;
+        entry.skinStamp = geo.skinStamp;
         this.lastBlasRefits++;
     }
 
@@ -144,7 +145,7 @@ export class SceneAccel {
                     allowUpdate, name: allowUpdate ? "nova blas (deforming)" : "nova blas",
                 });
                 blas.build();
-                entry = { geo, blas, positionRevision: geo.positionRevision };
+                entry = { geo, blas, positionRevision: geo.positionRevision, skinStamp: geo.skinStamp };
                 this.blas.set(geo, entry);
                 this.lastBlasBuilds++;
             } else if (!used.has(geo)) this.refit(entry, dynamic);

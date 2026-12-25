@@ -9,12 +9,13 @@ import {
 import { RenderGraph } from "../graph";
 import { Frustum, Matrix4, Vector2, Vector3, Vector4 } from "../math";
 import { NovaError } from "../errors";
+import type { SkinnedMesh } from "../anim";
 import type { Camera } from "../scene/camera";
 import {
     AmbientLight, RectAreaLight, DirectionalLight, HemisphereLight, Light, PointLight, SpotLight,
 } from "../scene/light";
 import { LeafMaterial, Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, SlangMaterial } from "../scene/material";
-import { geometryLayoutVersion } from "../scene/geometry";
+import { geometryLayoutVersion, type BufferGeometry } from "../scene/geometry";
 import { auditGeometry, geometrySource, type GeometryAudit } from "../scene/geometry-audit";
 import { InstancedMesh, Mesh } from "../scene/mesh";
 import { Scene } from "../scene/object3d";
@@ -201,6 +202,7 @@ interface MeshSlot {
     /** Actual draw identity and last world matrix. Mesh.geometry may have been replaced since the last draw. */
     meshId: number;
     geometryId: number;
+    materialId: number;
     /** Source geometry stream revision observed by this slot. Stream edits keep the layout revision stable. */
     geometryVersion: number;
     positionRevision?: number;
@@ -574,7 +576,7 @@ export class Renderer {
     private rtGiActive = false;
     /** Hybrid mode: one ray traced diffuse bounce per pixel and frame (denoised) instead of the probe grid alone. Default on. */
     rayTracedGi = (renderConfig.extra.rtGi as boolean | undefined) ?? true;
-    private hasDeformed = false;
+    private deformationFrame = 0;
     private readonly restirDI = new RestirDI();
     private hybridView = new Float32Array(16);
     private hybridViewPrev = new Float32Array(16);
@@ -942,6 +944,26 @@ export class Renderer {
         }) };
     }
 
+    /** Read the last submitted {@link SkinnedMesh} pose for this view, including a held frame. The world
+     * matrix comes from that draw. Geometry is an independent editable local-space snapshot, suitable for
+     * {@link Raycaster}, {@link MeshSurfaceSampler} or {@link EditableMesh.toStaticMesh}. GPU readback costs
+     * 64 bytes per vertex plus 4 per index. No implicit readback or displacement by project shaders.
+     * For custom views see {@link DeformedGeometry.readPose}. NV-RENDER-0001 rejects absent or stale draws.
+     * @example
+     * const { geometry, matrixWorld } = await renderer.readPose(mesh);
+     * const surface = new MeshSurfaceSampler(geometry, { transform: matrixWorld });
+     */
+    async readPose(mesh: SkinnedMesh): Promise<{ frame: number; skinFrame: number; geometry: BufferGeometry; matrixWorld: Matrix4 }> {
+        const slot = this.slots[this.lastDrawables.indexOf(mesh)];
+        if (this.disposed || !this.lastGraphics || !slot || slot.meshId !== mesh.id || !slot.geo.deformed ||
+            slot.geometryId !== mesh.deformedGeometry.id || slot.geometryVersion !== mesh.deformedGeometry.version)
+            throw new NovaError("NV-RENDER-0001", "readPose needs the skinned mesh submitted by the last successful render");
+        const frame = this.frameIndex, matrixWorld = new Matrix4().fromArray(this.instStore, slot.start * INSTANCE_FLOATS);
+        const snapshot = await mesh.deformedGeometry.readPose(this.resources);
+        if (snapshot.frame !== frame) throw new NovaError("NV-RENDER-0001", "readPose frame does not match the submitted draw");
+        return { ...snapshot, matrixWorld };
+    }
+
     /** Read one opaque visibility winner at integer render pixels (origin top left). Diagnostic full-buffer readback;
      * excludes forward overlays, UI and post. Returns raw page IDs for virtual geometry. Call after render and keep ticking.
      * @example renderer.inspectPixel(0, 0).then(console.log);
@@ -956,8 +978,8 @@ export class Renderer {
             throw new RangeError("pixel outside render resolution");
         }
         // Snapshot before awaiting: refills, disposals and new frames can all change the mapping during the copy.
-        const ranges = this.lastDrawables.map((mesh, i) => ({ start: this.slots[i]!.start, count: this.slots[i]!.count,
-            objectId: mesh.id, materialId: mesh.material.id, geometryId: mesh.geometry.id }));
+        const ranges = this.slots.map(slot => ({ start: slot.start, count: slot.count,
+            objectId: slot.meshId, materialId: slot.materialId, geometryId: slot.geometryId }));
         const image = await this.visibility.read();
         const view = new DataView(image.data, y * image.rowPitch + x * 8, 8);
         const tag = view.getUint32(0, true), triangle = view.getUint32(4, true);
@@ -1176,6 +1198,7 @@ export class Renderer {
         const uploaded = this.resources.uploadedBytes;
         this.atmosphereState?.beforeRender();
         const history = this.resources.historyVertices;
+        this.lastGraphics = null;
         this.prepare(scene, camera);
         this.graph.execute();
         this.resources.commitMotion();
@@ -1348,7 +1371,7 @@ export class Renderer {
             if (skinned.isSkinnedMesh && mesh.material.visible && skinned.updateSkin!(this.resources, this.frameIndex + 1)) deformedNow = true;
         }
 
-        this.hasDeformed = deformedNow;
+        if (deformedNow) this.deformationFrame = this.frameIndex + 1;
         // Every visible mesh becomes one or more instances in the GPU scene; culling happens on the GPU (nova/cull.slang).
         const drawables: Mesh[] = [];
         this.groundContactSeen = false;
@@ -1523,7 +1546,7 @@ export class Renderer {
                 const prev = seen ? old.prev : mesh.matrixWorld.elements.slice();
                 const moving = !!seen && !instanced && mesh.worldVersion !== old.version;
                 const slot: MeshSlot = {
-                    meshId: mesh.id, geometryId: mesh.geometry.id, geometryVersion: mesh.geometry.version, positionRevision: geo.positionRevision, geometryLayout: geometryLayoutVersion(mesh.geometry),
+                    meshId: mesh.id, materialId: mesh.material.id, geometryId: mesh.geometry.id, geometryVersion: mesh.geometry.version, positionRevision: geo.positionRevision, geometryLayout: geometryLayoutVersion(mesh.geometry),
                     start: n, count, version: mesh.worldVersion, moving, geo, forward, opaque: !forward && !mesh.material.transparent && !(mesh.material.alphaTest > 0), caster: mesh.castShadow, traced, cullBack: mesh.rayCullBack, materialIndex: slotOfMaterial.get(mesh.material.id)!,
                     flags: (main ? 32 : 0) | casterFlags, sphereCenter: baseSphere.center, sphereRadius: baseSphere.radius, prev,
                     parentIdentity: !!instanced && mesh.matrixWorld.equals(identity),
@@ -2049,7 +2072,7 @@ export class Renderer {
             this.refMeshesStamp = this.accelChanges;
         }
         // Deforming meshes (skinned, morphed) rewrite their vertices every frame: the BLASes of those are refitted.
-        this.accel.update(this.refMeshes, this.instStore, this.accelChanges, this.hasDeformed ? this.frameIndex + 1 : 0,
+        this.accel.update(this.refMeshes, this.instStore, this.accelChanges, this.deformationFrame,
             { layout: this.layoutChanges, frame: this.prepareCount, touched: this.touchedChunks, chunk: INSTANCE_CHUNK, records: this.instanceCount });
         this.accelPreparedFrame = this.prepareCount;
     }

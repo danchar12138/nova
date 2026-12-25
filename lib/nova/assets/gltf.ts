@@ -2,7 +2,7 @@
 // content hash), then builds Three.js-style objects whose vertex and texture data point straight into the baked file.
 import { native } from "nova-native";
 import { Box3, Matrix4, Quaternion, Sphere, Vector3 } from "../math";
-import { BufferAttribute, BufferGeometry } from "../scene/geometry";
+import { BufferAttribute, BufferGeometry, unpackVertexAttributes } from "../scene/geometry";
 import {
     DoubleSide, Material, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial,
 } from "../scene/material";
@@ -61,12 +61,6 @@ interface BakedHeader {
     report: { vertices: number; triangles: number; findings: Array<{ severity: string; code: string; where: string; message: string }>; min: number[]; max: number[] };
 }
 
-// The cooker validates COLOR_0 as finite linear components in [0, 1].
-function colorHalf(word: number): number {
-    const exponent = (word >>> 10) & 31;
-    return ((word & 1023) + (exponent ? 1024 : 0)) * 2 ** (Math.max(1, exponent) - 25);
-}
-
 /**
  * A geometry whose interleaved vertex data (64 bytes per vertex) and indices come straight from a baked file.
  *
@@ -95,26 +89,7 @@ export class BakedGeometry extends BufferGeometry {
     materialize(): void {
         if (this.materialized) return;
         this.materialized = true;
-        const n = this.vertexCount, v = this.bakedVertices;
-        const pos = new Float32Array(n * 3), nrm = new Float32Array(n * 3), uv = new Float32Array(n * 2), tan = new Float32Array(n * 4), uv1 = new Float32Array(n * 2);
-        for (let i = 0; i < n; i++) {
-            const o = i * 16;
-            pos.set(v.subarray(o, o + 3), i * 3);
-            nrm.set(v.subarray(o + 3, o + 6), i * 3);
-            uv.set(v.subarray(o + 6, o + 8), i * 2);
-            tan.set(v.subarray(o + 8, o + 12), i * 4);
-            uv1.set(v.subarray(o + 12, o + 14), i * 2);
-        }
-        this.attributes.position = new BufferAttribute(pos, 3);
-        this.attributes.normal = new BufferAttribute(nrm, 3);
-        this.attributes.uv = new BufferAttribute(uv, 2);
-        this.attributes.tangent = new BufferAttribute(tan, 4);
-        this.attributes.uv1 = new BufferAttribute(uv1, 2);
-        if (this.bakedColors) {
-            const words = new Uint16Array(v.buffer, v.byteOffset, v.length * 2), colors = new Float32Array(n * 4);
-            for (let i = 0; i < n; i++) for (let c = 0; c < 4; c++) colors[i * 4 + c] = colorHalf(words[i * 32 + 28 + c]!);
-            this.attributes.color = new BufferAttribute(colors, 4);
-        }
+        Object.assign(this.attributes, unpackVertexAttributes(this.bakedVertices, this.bakedColors));
         this.index = new BufferAttribute(this.bakedIndices, 1);
     }
     /** Takes the vertex data and bounds of `other` (asset hot reload): this geometry object stays valid for every mesh that uses it, and the renderer uploads the new data. */

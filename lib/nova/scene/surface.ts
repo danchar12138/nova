@@ -54,6 +54,7 @@ export function surfaceAttribute(sample: SurfacePoint, name: string, mode?: "nea
  * zero-weight triangles have no probability. Construction takes O(triangles) and 8 bytes per triangle
  * for the cumulative table. Each query takes O(log triangles). Rebuild after geometry or density changes.
  * Read channels with {@link surfaceAttribute} on the returned {@link SurfacePoint}.
+ * For GPU deformation pass a snapshot from {@link Renderer.readPose} or {@link DeformedGeometry.readPose}.
  * NV-GEOMETRY-0001 rejects invalid input, empty distributions and GPU-only deformation.
  * @example
  * const surface = new MeshSurfaceSampler(geometry, { transform: mesh.matrixWorld });
@@ -73,7 +74,7 @@ export class MeshSurfaceSampler {
         this.version = geometry.version;
         this.source = geometrySource(geometry);
         const { position, indices, vertices, source } = this.source;
-        if (source === "bindPose") invalid("sample a static source or an explicit deformed snapshot");
+        if (source === "bindPose") invalid("sample a static source or an explicit deformed snapshot from Renderer.readPose or DeformedGeometry.readPose");
         const n = indices?.length ?? vertices;
         if (!position || position.size !== 3 || !Number.isInteger(vertices) || !vertices || !n || n % 3 ||
             (geometry.index && (geometry.index.itemSize !== 1 || geometry.index.normalized)) || geometry.attributes.position?.normalized)

@@ -19,8 +19,8 @@ import {
     BufferUsage, ComputePipeline, GpuBuffer, createBuffer, createComputePipeline, rayTracingSupported,
 } from "./gpu";
 import { Box3, Matrix4, Quaternion, Sphere, Vector3 } from "./math";
-import type { GpuGeometry, GpuGeometryCache, GpuSceneResources } from "./render/gpuscene";
-import { BufferGeometry } from "./scene/geometry";
+import type { GpuGeometry, GpuGeometryCache } from "./render/gpuscene";
+import { BufferAttribute, BufferGeometry, unpackVertexAttributes } from "./scene/geometry";
 import type { Material } from "./scene/material";
 import { Mesh } from "./scene/mesh";
 
@@ -437,16 +437,23 @@ export interface MorphData {
     /** Float4 position delta and float4 normal delta per target and vertex (8 floats), `morphCount * vertexCount` entries. */
     deltas: Float32Array;
     count: number;
-    /** Default weights from the mesh. */
+    /** Default weights from the mesh, empty for zero or one float per target. See {@link SkinnedMesh.morphWeights}. */
     weights: number[];
     /** Skeleton node of the mesh, whose animated weights drive the targets. */
     node: number;
     names?: string[];
 }
 
+type Pose = {
+    gpu: GpuGeometry;
+    presented: number;
+    sourceVersion: number;
+    moving: boolean;
+};
+
 /**
  * The geometry of a SkinnedMesh: the bind pose lives in `source`, the deformed result in a GPU buffer of its own that the renderer
- * draws. It has no CPU vertex data of its own.
+ * draws. Use {@link Renderer.readPose} or {@link DeformedGeometry.readPose} for a CPU snapshot.
  *
  * @example
  * const geometry = new DeformedGeometry(baked, null, 0);   // `baked`: a BakedGeometry from the loader; no morph targets, no inflate
@@ -454,11 +461,14 @@ export interface MorphData {
  */
 export class DeformedGeometry extends BufferGeometry {
     readonly isDeformedGeometry = true;
-    deformed: GpuBuffer | null = null;
-    /** Last frame's deformed positions (float4 per vertex, a quarter of `deformed`): the skin pass keeps them for the motion vectors. */
-    prevPositions: GpuBuffer | null = null;
-    /** Frame (`frameIndex + 1`) of the last skin pass; 0 before the first. */
-    lastSkinFrame = 0;
+    private readonly poses = new Map<GpuGeometryCache, Pose>();
+    private current?: Pose;
+    /** Current GPU vertices of the last selected view. Use {@link DeformedGeometry.gpuGeometry} for a specific cache. */
+    get deformed(): GpuBuffer | null { return this.current?.gpu.vertices ?? null; }
+    /** Previous displayed positions in the last selected view, float4 per vertex. Held poses have zero local motion. */
+    get prevPositions(): GpuBuffer | null { return this.current?.gpu.prevVertices ?? null; }
+    /** Last skin dispatch in the selected view, excluding held frames. Zero before the first or for unnumbered calls. */
+    get lastSkinFrame(): number { return this.current?.gpu.skinStamp ?? 0; }
     /** Borrowed from the current renderer, as are the optional separate skin inputs. */
     bindPose: GpuBuffer | null = null;
     /** @internal */
@@ -466,7 +476,9 @@ export class DeformedGeometry extends BufferGeometry {
     /** @internal Joint matrices live as long as the deformation buffers. */
     jointBuffer: GpuBuffer | null = null;
     morphBuffer: GpuBuffer | null = null;
-    private gpu: GpuGeometry | null = null;
+    private activeBuffer?: GpuBuffer;
+    private activeWeights = new Float32Array(0);
+    private activeIndices = new Uint32Array(0);
     private readonly vertices: number;
 
     constructor(readonly source: BufferGeometry & { bakedVertices: Float32Array; bakedIndices: Uint32Array; bakedColors?: boolean }, readonly morph: MorphData | null, inflate: number) {
@@ -474,6 +486,8 @@ export class DeformedGeometry extends BufferGeometry {
         this.type = "DeformedGeometry";
         this.name = source.name;
         this.vertices = source.bakedVertices.length / 16;
+        if (morph && (!Number.isSafeInteger(morph.count) || morph.count < 0 || morph.deltas.length !== morph.count * this.vertices * 8))
+            throw new NovaError("NV-GEOMETRY-0001", "expected 8 float32 deltas per morph target and vertex");
         const box = (source.boundingBox ?? source.computeBoundingBox()).clone();
         // Animation moves vertices away from the bind pose; culling uses a generously inflated bound of it.
         const sphere = new Sphere().setFromBox(box);
@@ -487,34 +501,106 @@ export class DeformedGeometry extends BufferGeometry {
     computeBoundingSphere(): Sphere { return this.boundingSphere!; }
     clone(): BufferGeometry { return new DeformedGeometry(this.source, this.morph, 0); }
 
-    /** Called by the GPU scene: the deformed vertices and the shared indices. */
+    /** View-local 64-byte vertices and 16-byte position history, shared source indices. Call
+     * {@link SkinnedMesh.updateSkin} first. The buffers live until cache release or geometry disposal. */
     gpuGeometry(resources: GpuGeometryCache): GpuGeometry {
+        return this.pose(resources).gpu;
+    }
+
+    /** Read the pose last submitted by {@link SkinnedMesh.updateSkin} on this cache. The returned frame
+     * includes holds, skinFrame identifies the update. Queues GPU copies of 64 bytes per vertex and 4 bytes
+     * per index before waiting. Returns editable local XYZ, normals, tangents, UV0/1 and authored color.
+     * No joints, project shader displacement or live physics binding. Use {@link Renderer.readPose} with Renderer.
+     * @example
+     * const { geometry, frame } = await mesh.deformedGeometry.readPose(cache);
+     * const surface = new MeshSurfaceSampler(geometry);
+     */
+    async readPose(resources: GpuGeometryCache): Promise<{ frame: number; skinFrame: number; geometry: BufferGeometry }> {
+        const pose = this.poses.get(resources), skinFrame = pose?.gpu.skinStamp;
+        if (!pose || skinFrame === undefined || pose.gpu.indices.disposed || pose.gpu.vertices.disposed || pose.sourceVersion !== this.source.version)
+            throw new NovaError("NV-GEOMETRY-0001", "readPose needs a current deformation from SkinnedMesh.updateSkin on this cache");
+        const frame = pose.presented, colored = !!this.source.bakedColors;
+        const geometry = new BufferGeometry();
+        geometry.name = this.name;
+        const [data, indices] = await Promise.all([pose.gpu.vertices.read(0, pose.gpu.vertexCount * 64),
+            pose.gpu.indices.read(0, pose.gpu.indexCount * 4)]);
+        for (const [name, attr] of Object.entries(unpackVertexAttributes(new Float32Array(data), colored))) geometry.setAttribute(name, attr);
+        geometry.setIndex(new BufferAttribute(new Uint32Array(indices), 1));
+        return { frame, skinFrame, geometry };
+    }
+
+    /** @internal Compact nonzero float32 targets in source order. One shared upload per dispatch. */
+    activeMorphs(weights: number[]): { activeMorphs: GpuBuffer; morphCount: number } {
+        if (weights.length !== (this.morph?.count ?? 0))
+            throw new NovaError("NV-GEOMETRY-0001", `expected ${this.morph?.count ?? 0} morph weights, got ${weights.length}`);
+        if (this.activeWeights.length < 2 * weights.length) {
+            this.activeWeights = new Float32Array(2 * weights.length);
+            this.activeIndices = new Uint32Array(this.activeWeights.buffer);
+        }
+        let morphCount = 0;
+        for (let i = 0; i < weights.length; i++) {
+            const weight = Math.fround(weights[i]!);
+            if (!Number.isFinite(weight)) throw new NovaError("NV-GEOMETRY-0001", `morph weight ${i} must be finite in float32`);
+            if (weight === 0) continue;
+            this.activeIndices[morphCount * 2] = i;
+            this.activeWeights[morphCount * 2 + 1] = weight;
+            morphCount++;
+        }
+        if (!morphCount) return { activeMorphs: this.bindPose!, morphCount };
+        this.activeBuffer ??= createBuffer({ size: Math.max(16, this.activeWeights.byteLength), usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `active morphs #${this.id}` });
+        this.activeBuffer.write(this.activeWeights.subarray(0, 2 * morphCount));
+        return { activeMorphs: this.activeBuffer, morphCount };
+    }
+
+    /** Records the frame of a custom GPU deformation for the selected view. */
+    gpuGeometryStamp(frame: number): void {
+        if (this.current) this.current.gpu.skinStamp = this.current.presented = frame;
+    }
+
+    /** @internal Mutable output and cadence belong to the view, never to the shared animation clock. */
+    pose(resources: GpuGeometryCache): Pose {
+        if (this.source.vertexCount !== this.vertices)
+            throw new NovaError("NV-GEOMETRY-0001", "changed vertex count requires new DeformedGeometry and matching deformation data");
         const shared = resources.getGeometry(this.source);
+        let pose = this.poses.get(resources);
+        if (pose && pose.gpu.indices !== shared.indices) {
+            resources.release(this);
+            this.version++;
+            pose = undefined;
+        }
         this.bindPose = shared.vertices;
         this.skinInputs = shared.skinInputs ?? null;
-        if (this.gpu) { this.gpu.indices = shared.indices; return this.gpu; }
-        this.deformed = createBuffer({
-            size: Math.max(16, this.vertices * 64), usage: BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc | (rayTracingSupported() ? BufferUsage.AccelInput : 0), name: `deformed ${this.name || "mesh"}#${this.id}`,
-        });
-        this.prevPositions = createBuffer({ size: Math.max(16, this.vertices * 16), usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `prev positions ${this.name || "mesh"}#${this.id}` });
-        if (this.morph && this.morph.count > 0) {
-            this.morphBuffer = createBuffer({ size: Math.max(16, this.morph.deltas.byteLength), stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `morph ${this.name || "mesh"}#${this.id}` });
-            this.morphBuffer.write(this.morph.deltas);
+        if (!pose) {
+            if (this.morph && this.morph.count > 0 && !this.morphBuffer) {
+                this.morphBuffer = createBuffer({ size: Math.max(16, this.morph.deltas.byteLength), stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `morph ${this.name || "mesh"}#${this.id}` });
+                this.morphBuffer.write(this.morph.deltas);
+            }
+            const vertices = createBuffer({
+                size: Math.max(16, this.vertices * 64), usage: BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc | (rayTracingSupported() ? BufferUsage.AccelInput : 0), name: `deformed ${this.name || "mesh"}#${this.id}`,
+            });
+            let prevVertices: GpuBuffer;
+            try {
+                prevVertices = createBuffer({ size: Math.max(16, this.vertices * 16), usage: BufferUsage.Storage | BufferUsage.CopySrc, name: `prev positions ${this.name || "mesh"}#${this.id}` });
+            } catch (error) { vertices.dispose(); throw error; }
+            const gpu = { vertices, indices: shared.indices, indexCount: shared.indexCount, vertexCount: this.vertices, version: this.version, deformed: true, prevVertices };
+            pose = { gpu, presented: 0, moving: false, sourceVersion: this.source.version };
+            this.poses.set(resources, pose);
+            resources.releasePose.set(this.id, () => {
+                vertices.dispose(); prevVertices.dispose();
+                if (this.current === pose) { this.current = undefined; this.bindPose = this.skinInputs = null; }
+                this.poses.delete(resources);
+                resources.releasePose.delete(this.id);
+            });
         }
-        this.gpu = { vertices: this.deformed, indices: shared.indices, indexCount: shared.indexCount, vertexCount: this.vertices, version: this.version, deformed: true, prevVertices: this.prevPositions };
-        return this.gpu;
+        return this.current = pose;
     }
-    /** Records the frame (`frameIndex + 1`) that rewrote the vertices (see GpuGeometry.skinStamp). */
-    gpuGeometryStamp(frame: number): void { if (this.gpu) this.gpu.skinStamp = frame; }
     dispose(): void {
-        this.deformed?.dispose();
-        this.prevPositions?.dispose();
+        for (const cache of this.poses.keys()) cache.release(this);
+        this.activeBuffer?.dispose(); this.activeBuffer = undefined;
         this.morphBuffer?.dispose();
         this.jointBuffer?.dispose();
-        this.jointBuffer = this.bindPose = this.skinInputs = null;
-        this.deformed = this.prevPositions = this.morphBuffer = null;
-        this.lastSkinFrame = 0;
-        this.gpu = null;
+        this.jointBuffer = this.bindPose = this.skinInputs = this.morphBuffer = null;
+        this.version++;
     }
 }
 
@@ -532,10 +618,12 @@ export class SkinnedMesh extends Mesh {
     private correctivePose = new Float32Array(0);
     private readonly correctiveRotation = new Quaternion();
     /**
-     * Deform only every `updateInterval`-th frame (default 1: every frame). A crowd character far away can animate at half rate: the skinning pass and
-     * the ray tracing BLAS refit of the frames in between are saved. `updatePhase` spreads the meshes over the frames.
+     * Positive integer frame interval, default 1. First draw and return after a gap always refresh the pose.
+     * Held frames skip skinning and ray refits. The first hold after motion copies positions on GPU once.
+     * {@link SkinnedMesh.updatePhase} offsets the cadence. See {@link SkinnedMesh.updateSkin}.
      */
     updateInterval = 1;
+    /** Integer frame offset. Refresh when (frame + updatePhase) is divisible by updateInterval. */
     updatePhase = 0;
 
     constructor(readonly deformedGeometry: DeformedGeometry, material: Material, public animator: Animator | null, readonly skin: Skin | null) {
@@ -557,12 +645,15 @@ export class SkinnedMesh extends Mesh {
         this.correctiveRules = rules.map((rule) => ({ ...rule, rotation: rule.rotation.clone().normalize() }));
     }
 
-    /** Morph target weights currently applied (animated weights win over the mesh defaults). */
+    /** Requested weights, including pose correctives. Animation overrides mesh defaults. Each skin update
+     * applies all nonzero float32 weights in target order, including negative weights. Costs 8 uploaded bytes
+     * per active target and one delta pair per vertex per active target. See {@link SkinnedMesh.updateSkin}
+     * and {@link Renderer.readPose} for held frames and actual output. */
     get morphWeights(): number[] {
         const m = this.deformedGeometry.morph;
         if (!m || m.count === 0) return [];
         const animated = this.animator && m.node >= 0 ? this.animator.morphWeights(m.node) : [];
-        const weights = animated.length === m.count ? animated : m.weights.length === m.count ? m.weights : new Array<number>(m.count).fill(0);
+        const weights = animated.length ? animated : m.weights.length ? m.weights : new Array<number>(m.count).fill(0);
         const animator = this.animator;
         if (!animator || this.correctiveRules.length === 0) return weights;
         const size = animator.skeleton.names.length * 10;
@@ -577,27 +668,35 @@ export class SkinnedMesh extends Mesh {
         return corrected;
     }
 
-    /** Runs the skinning compute shader for this frame (called by the renderer before it collects draws). */
-    updateSkin(resources: GpuSceneResources, frame = 0): boolean {
-        const g = this.deformedGeometry;
-        const first = !g.deformed;
-        g.gpuGeometry(resources);
-        if (!first && this.updateInterval > 1 && (frame + this.updatePhase) % this.updateInterval !== 0) return false;
-        g.gpuGeometryStamp(frame);
+    /** Deform on GPU for this view, automatically called by Renderer. Returns true on dispatch.
+     * Custom passes use one {@link GpuGeometryCache} per independent view and consecutive positive frame
+     * numbers, including held frames. Zero forces a fresh pose without history. Repeated calls in one frame
+     * preserve the previous pose. See {@link SkinnedMesh.morphWeights} and {@link DeformedGeometry.readPose}.
+     * Each view owns 80 GPU bytes per vertex for current and previous data.
+     * @example
+     * mesh.updateSkin(cache, frame);
+     * const pose = cache.getGeometry(mesh.geometry);
+     * draw(pose.vertices, pose.prevVertices);
+     */
+    updateSkin(resources: GpuGeometryCache, frame = 0): boolean {
+        if (!Number.isSafeInteger(frame) || frame < 0 || !Number.isSafeInteger(this.updateInterval) || this.updateInterval < 1 || !Number.isSafeInteger(this.updatePhase))
+            throw new NovaError("NV-GEOMETRY-0001", "updateSkin expects a nonnegative frame, positive updateInterval and integer updatePhase");
+        const g = this.deformedGeometry, pose = g.pose(resources);
+        const sameFrame = frame > 0 && pose.presented === frame;
+        const consecutive = pose.presented > 0 && pose.presented === frame - 1;
+        if ((consecutive || sameFrame) && (frame + this.updatePhase) % this.updateInterval !== 0 && pose.gpu.skinStamp !== frame) {
+            if (pose.moving) resources.holdPose(pose.gpu);
+            pose.moving = false;
+            pose.presented = frame;
+            return false;
+        }
         const colored = g.source.bakedColors === true;
         const pipeline = colored ? (colorSkinPipeline ??= createComputePipeline({ file: "nova/skin.slang", entry: "main", name: "nova colored skin", defines: ["NOVA_SKIN_COLORS"] }))
             : (skinPipeline ??= createComputePipeline({ file: "nova/skin.slang", entry: "main", name: "nova skin" }));
         touchPipeline ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova touch" });
         const skinned = !!(this.skin && this.animator);
         if (colored && skinned && !g.skinInputs) throw new NovaError("NV-ASSET-0001", "a colored skin requires separate joint indices and weights");
-        const morph = g.morph;
-        const weights = this.morphWeights;
-        // Pick the (at most 8) strongest targets.
-        const active: Array<[number, number]> = [];
-        weights.forEach((w, i) => { if (Math.abs(w) > 1e-4) active.push([i, w]); });
-        active.sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
-        active.length = Math.min(active.length, 8);
-
+        const morphs = g.activeMorphs(this.morphWeights);
         let joints: GpuBuffer;
         if (skinned) {
             const matrices = this.animator!.skinMatrices(this.skin!);
@@ -611,22 +710,17 @@ export class SkinnedMesh extends Mesh {
             g.jointBuffer ??= createBuffer({ size: 64, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: `joints ${this.name}` });
             joints = g.jointBuffer;
         }
-        const idx = [0, 0, 0, 0, 0, 0, 0, 0], wt = [0, 0, 0, 0, 0, 0, 0, 0];
-        active.forEach(([i, w], k) => { idx[k] = i; wt[k] = w; });
-        // Previous positions for the motion vectors: the pose of the frame before is what `deformed` still holds. Without one (first pass, a gap of
-        // frames, or a mesh deformed every n-th frame: its buffers hold the same pose between passes) the previous position is this one.
-        const consecutive = frame !== 0 && g.lastSkinFrame === frame - 1 && this.updateInterval <= 1;
-        const sameFrame = frame !== 0 && g.lastSkinFrame === frame;
+        // The current vertex buffer still holds the last displayed pose, even after a hold.
         const prevMode = sameFrame ? 2 : consecutive ? 1 : 0;
-        g.lastSkinFrame = frame;
         pipeline.dispatchThreads({
             ...(colored ? { skinInputs: g.skinInputs ?? g.bindPose! } : {}),
             src: g.bindPose!, dst: g.deformed!.uav, prev: g.prevPositions!.uav, joints, morph: g.morphBuffer ?? g.bindPose!,
-            vertexCount: g.vertexCount, skinned: skinned ? 1 : 0, morphCount: morph ? active.length : 0, prevMode,
-            morphIndex0: idx.slice(0, 4), morphIndex1: idx.slice(4), morphWeight0: wt.slice(0, 4), morphWeight1: wt.slice(4),
+            vertexCount: g.vertexCount, skinned: skinned ? 1 : 0, ...morphs, prevMode,
         }, [g.vertexCount]);
         touchPipeline.dispatch({ buffer: g.deformed! }, [1]);
         touchPipeline.dispatch({ buffer: g.prevPositions! }, [1]);
+        g.gpuGeometryStamp(frame);
+        pose.moving = prevMode !== 0;
         return true;
     }
 }

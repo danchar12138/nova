@@ -1,5 +1,5 @@
 // GPU skinning and morph targets (lib/nova/anim.ts): one thread per vertex reads the bind-pose vertex (16 floats: position 3, normal 3,
-// uv0 2, tangent 4, uv1 2, packed joint indices, packed weights), adds up to 8 weighted morph target deltas, blends up to 4 joint
+// uv0 2, tangent 4, uv1 2, packed joint indices, packed weights), adds weighted morph target deltas, blends up to 4 joint
 // matrices and writes the deformed vertex. NOVA_SKIN_COLORS uses separate joint data and preserves the two color words.
 struct Params
 {
@@ -13,12 +13,9 @@ struct Params
 #endif
     uint vertexCount;
     uint skinned;                                         // 0: only morph targets
-    uint morphCount;                                      // number of active targets in morphIndex / morphWeight (at most 8)
+    uint morphCount;                                      // number of nonzero target weights
     uint prevMode;                                        // previous positions (motion vectors): 0 = write this frame's position, 1 = write what `dst` held (last frame's), 2 = leave
-    uint4 morphIndex0;
-    uint4 morphIndex1;
-    float4 morphWeight0;
-    float4 morphWeight1;
+    DescriptorHandle<ByteAddressBuffer> activeMorphs;     // uint target index, float weight
 };
 ConstantBuffer<Params> p : register(b0);
 
@@ -48,8 +45,9 @@ void main(uint3 id : SV_DispatchThreadID)
 
     for (uint i = 0; i < p.morphCount; i++)
     {
-        uint target = i < 4 ? p.morphIndex0[i] : p.morphIndex1[i - 4];
-        float w = i < 4 ? p.morphWeight0[i] : p.morphWeight1[i - 4];
+        uint2 active = p.activeMorphs.Load2(i * 8);
+        uint target = active.x;
+        float w = asfloat(active.y);
         uint o = (target * p.vertexCount + v) * 2;
         pos += w * p.morph[o].xyz;
         nrm += w * p.morph[o + 1].xyz;

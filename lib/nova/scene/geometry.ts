@@ -99,6 +99,38 @@ export class BufferAttribute {
     clone(): BufferAttribute { return new BufferAttribute(this.array.slice() as TypedArray, this.itemSize, this.normalized); }
 }
 
+// The cooker validates COLOR_0 as finite linear components in [0, 1].
+function colorHalf(word: number): number {
+    const exponent = (word >>> 10) & 31;
+    return ((word & 1023) + (exponent ? 1024 : 0)) * 2 ** (Math.max(1, exponent) - 25);
+}
+
+/** @internal Split the shared 64-byte baked and GPU skin output layout. */
+export function unpackVertexAttributes(v: Float32Array, colored: boolean): Record<string, BufferAttribute> {
+    const n = v.length / 16;
+    const attributes: Record<string, BufferAttribute> = {};
+    const pos = new Float32Array(n * 3), nrm = new Float32Array(n * 3), uv = new Float32Array(n * 2), tan = new Float32Array(n * 4), uv1 = new Float32Array(n * 2);
+    for (let i = 0; i < n; i++) {
+        const o = i * 16;
+        pos.set(v.subarray(o, o + 3), i * 3);
+        nrm.set(v.subarray(o + 3, o + 6), i * 3);
+        uv.set(v.subarray(o + 6, o + 8), i * 2);
+        tan.set(v.subarray(o + 8, o + 12), i * 4);
+        uv1.set(v.subarray(o + 12, o + 14), i * 2);
+    }
+    attributes.position = new BufferAttribute(pos, 3);
+    attributes.normal = new BufferAttribute(nrm, 3);
+    attributes.uv = new BufferAttribute(uv, 2);
+    attributes.tangent = new BufferAttribute(tan, 4);
+    attributes.uv1 = new BufferAttribute(uv1, 2);
+    if (colored) {
+        const words = new Uint16Array(v.buffer, v.byteOffset, v.length * 2), colors = new Float32Array(n * 4);
+        for (let i = 0; i < n; i++) for (let c = 0; c < 4; c++) colors[i * 4 + c] = colorHalf(words[i * 32 + 28 + c]!);
+        attributes.color = new BufferAttribute(colors, 4);
+    }
+    return attributes;
+}
+
 // Only allocate block bounds for large, locally edited position streams. A removed extreme
 // must shrink the box again. Recompute changed blocks, then union their current extrema.
 const blockSize = 512;
