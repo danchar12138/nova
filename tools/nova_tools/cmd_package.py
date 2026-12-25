@@ -52,7 +52,7 @@ def command_parser():
     p.add_argument('--config', default='shipping', choices=['shipping'])
     for name in ('--out', '--name', '--result'):
         p.add_argument(name)
-    p.add_argument('--frames', type=int)
+    p.add_argument('--frames', type=int, help='Record this many frames per run. Exercise new material and lighting combinations via package.record or --verify-replay. Use renderConfig.packageRecording to prepare project pipelines.')
     p.add_argument('--soak', type=int, default=0)
     p.add_argument('--segment', type=int, default=600)
     for name in ('--also', '--merge'):

@@ -526,6 +526,7 @@ export class Renderer {
     private readonly resolvePipelines = new Map<string, ComputePipeline>();
     private resolveDefines: readonly string[] | null = null;
     private resolveCreateMs: number | null = null;
+    private resolvePrepared: Readonly<{defines: readonly string[]; createMs: number}> | null = null;
     private tonemapPipeline!: ComputePipeline;
     private dfgPipeline!: ComputePipeline;
     private readonly exposureHistogram = new HistogramExposure();
@@ -1095,6 +1096,9 @@ export class Renderer {
      * {@link TemporalResolve} received a previous frame, null for other paths. Individual pixels may reject history.
      * resolveDefines lists the actual resolve pipeline switches, null in reference mode. resolveCreateMs is
      * CPU time creating that pipeline in this render, including cache access, null on renderer reuse or no resolve.
+     * resolvePrepared reports an extra pipeline created for the package only (defines, CPU createMs), otherwise null.
+     * It matches this draw without hair, eye, skin accumulation or screen scattering. Its cost is separate from
+     * resolveCreateMs. Record new features and other combinations explicitly. See {@link renderConfig}.
      * rayTracedTransmission reports the hybrid/pt camera transmission path, null in reference mode.
      * tracedMaterials lists enabled camera-path accumulation for hair and skin/eyes. These switches do not count
      * visible pixels, path tracing mode samples or secondary ray hits. See {@link HairTracing}.
@@ -1306,7 +1310,7 @@ export class Renderer {
             hdr: this.canvasHdr ? { format: this.hdrFormat, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits } : null,
             quality: this.qualityName, renderScale: this.scale, requestedScale: this.scaleOverride ?? null, frameBudgetMs: this.frameBudget,
             width: this.width, height: this.height, renderWidth: this.renderWidth, renderHeight: this.renderHeight,
-            resolveDefines: this.resolveDefines, resolveCreateMs: this.resolveCreateMs,
+            resolveDefines: this.resolveDefines, resolveCreateMs: this.resolveCreateMs, resolvePrepared: this.resolvePrepared,
             tracedMaterials: Object.freeze([...(this.traceModels & TRACE_HAIR ? ["hair"] : []), ...(this.traceModels & TRACE_SKIN_EYE ? ["skin/eye"] : [])]),
             rayTracingSupported: SceneAccel.supported, reference, rayTracedShadows: reference ? null : this.sunRayActive,
             rayTracedTransmission: reference ? null : this.transmissionActive,
@@ -1512,7 +1516,7 @@ export class Renderer {
     render(scene: Scene, camera: Camera): void {
         if (this.disposed) return;   // a requestAnimationFrame loop may outlive the renderer; like Three.js after dispose, nothing happens
         this.lastGraphics = null;
-        this.resolveDefines = this.resolveCreateMs = null;
+        this.resolveDefines = this.resolveCreateMs = this.resolvePrepared = null;
         this.beginSamples();
         this.frameAttachedUi();
         if (this.modeName !== "reference" && this.upscalerName === "dlss" && this.qualityName !== renderConfig.quality) {
@@ -2752,24 +2756,25 @@ export class Renderer {
         return features;
     }
 
-    private resolvePipelineFor(mode: string): ComputePipeline {
+    private resolvePipelineFor(mode: string, plain = false): ComputePipeline {
         // Compile only paths reachable by this dispatch. Hardware support alone does not schedule rays.
         const rays = this.traceActive;
         const clay = this.debugView === "clay";
         const defines = rays ? ["NOVA_RT"] : [];
         if (mode === "raster") defines.push("NOVA_RASTER");
         else if (mode === "hybrid") defines.push("NOVA_NO_PT");
-        if (!this.hasHair) defines.push("NOVA_NO_HAIR");
-        if (!this.hasEye) defines.push("NOVA_NO_EYE");
+        if (plain || !this.hasHair) defines.push("NOVA_NO_HAIR");
+        if (plain || !this.hasEye) defines.push("NOVA_NO_EYE");
         if (!this.resources.hasVirtualSlots) defines.push("NOVA_NO_VT");
         if (!this.causticWanted) defines.push("NOVA_NO_CAUSTIC");
         if (!this.hasLocalLights) defines.push("NOVA_NO_LOCAL_LIGHTS");
         defines.push(...this.detailDefines());
-        if (this.traceModels & TRACE_HAIR) defines.push("NOVA_HAIR_TRACE");
-        if (this.traceModels & TRACE_SKIN_EYE) defines.push("NOVA_SKIN_TRACE");
-        if (this.traceModels) defines.push("NOVA_TRACE_ACCUM");
-        if (this.traceModels && this.hairTracing.budgeted) defines.push("NOVA_TRACE_BUDGET");
-        if (!this.sssOn) defines.push("NOVA_NO_SKIN");
+        const trace = plain ? 0 : this.traceModels;
+        if (trace & TRACE_HAIR) defines.push("NOVA_HAIR_TRACE");
+        if (trace & TRACE_SKIN_EYE) defines.push("NOVA_SKIN_TRACE");
+        if (trace) defines.push("NOVA_TRACE_ACCUM");
+        if (trace && this.hairTracing.budgeted) defines.push("NOVA_TRACE_BUDGET");
+        if (plain || !this.sssOn) defines.push("NOVA_NO_SKIN");
         if (!this.localShadowCasters) defines.push("NOVA_NO_LOCAL_SHADOW");
         if (!this.virtualGeometry.active) defines.push("NOVA_NO_VG");
         if (this.decalIndex === 0xffffffff) defines.push("NOVA_NO_DECAL");
@@ -2783,13 +2788,19 @@ export class Renderer {
         if (this.shareShading) defines.push("NOVA_COVERAGE");
         if (this.layers) defines.push("NOVA_COVERAGE_LAYERS");
         if (this.lookData) defines.push("NOVA_LOOK_DATA");
-        this.resolveDefines = Object.freeze(defines);
+        if (!plain) this.resolveDefines = Object.freeze(defines);
         const key = JSON.stringify(defines);
         let pipeline = this.resolvePipelines.get(key);
         if (!pipeline) {
+            // Record one exact variant for removing surface models. Never spend GPU time running the larger
+            // program on plain surfaces, or manufacture combinations of unrelated lights, modes or layouts.
+            if (!plain && renderConfig.packageRecording && (this.hasHair || this.hasEye || this.sssOn || trace))
+                this.resolvePipelineFor(mode, true);
             const begin = performance.now();
             pipeline = createComputePipeline({ file: "nova/resolve.slang", entry: "main", name: `nova resolve (${mode}${rays ? "+rt" : ""})`, defines });
-            this.resolveCreateMs = performance.now() - begin;
+            const createMs = performance.now() - begin;
+            if (plain) this.resolvePrepared = Object.freeze({ defines: Object.freeze(defines), createMs });
+            else this.resolveCreateMs = createMs;
             this.resolvePipelines.set(key, pipeline);
         }
         return pipeline;

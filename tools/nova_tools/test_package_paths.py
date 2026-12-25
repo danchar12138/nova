@@ -1,5 +1,6 @@
 """Package destinations must not destroy source or unrelated files."""
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -88,6 +89,44 @@ class PackageDestinationTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b'old')
         for path in [candidate / 'game.exe', pdb, receipt]:
             self.assertEqual(path.read_bytes(), b'new')
+
+    @unittest.skipUnless((pkg.REPO / 'build/dev/bin/nova.exe').is_file() and
+                         (pkg.REPO / 'third_party/_downloads/esbuild/package/esbuild.exe').is_file(),
+                         'build Nova and fetch esbuild first')
+    def test_recording_prepares_plain_material_without_changing_submitted_shader(self):
+        source = self.project / 'src/main.ts'
+        source.write_text("""import {Scene,Renderer,Mesh,PlaneGeometry,HairMaterial,SkinMaterial,Color,
+            PerspectiveCamera,renderConfig,onFrame} from 'nova';
+            const r=new Renderer({width:32,height:32,present:false,upscaler:'off'});
+            r.mode='raster'; r.antialiasing='none'; r.gi.enabled=r.ao.enabled=r.caustics.enabled=r.rayTracedReflections=false;
+            const scene=new Scene(),camera=new PerspectiveCamera(60,1,.01,20),baseColor=new Color(.2,.4,.6);
+            camera.position.z=3; scene.add(new Mesh(new PlaneGeometry(),new HairMaterial({baseColor})),
+                new Mesh(new PlaneGeometry(),new SkinMaterial({baseColor,subsurfaceColor:baseColor})));
+            onFrame(()=>{ r.render(scene,camera); const snapshot=r.graphicsSnapshot();
+                console.info('recording-check '+JSON.stringify([renderConfig.packageRecording,snapshot.resolveDefines,snapshot.resolvePrepared])); });
+        """, encoding='utf8')
+        for recording in (False, True):
+            folder = self.root / str(recording)
+            env = dict(os.environ, NOVA_RECORD_BAKES=str(folder/'bakes.txt') if recording else '')
+            rc, _, stdout, err = pkg.run_exe(pkg.REPO/'build/dev/bin/nova.exe', ['run', str(self.project),
+                'headless=1','ctl=0','hot=0','frames=1','res=32x32',f'run-dir={folder}'], env=env)
+            self.assertEqual(rc, 0, err[-1500:])
+            result = next(line.split('recording-check ',1)[1] for line in (stdout+err).splitlines() if 'recording-check ' in line)
+            active, submitted, prepared = json.loads(result)
+            self.assertEqual(active, recording)
+            self.assertNotIn('NOVA_NO_HAIR', submitted)
+            self.assertNotIn('NOVA_NO_SKIN', submitted)
+            manifest = (folder/'shadercache/pipelines.txt').read_text(encoding='utf8')
+            variants = [line.split('\t')[-1].split('\x1f') for line in manifest.splitlines() if '\tnova/resolve.slang\t' in line]
+            self.assertIn(submitted, variants)
+            self.assertEqual(len(variants), 2 if recording else 1)
+            if recording:
+                plain = next(flags for flags in variants if 'NOVA_NO_HAIR' in flags)
+                self.assertEqual(set(plain), set(submitted) | {'NOVA_NO_HAIR','NOVA_NO_SKIN'})
+                self.assertEqual(prepared['defines'], plain)
+                self.assertGreaterEqual(prepared['createMs'], 0)
+            else:
+                self.assertIsNone(prepared)
 
     def test_recording_generation_is_complete_or_unchanged(self):
         opts = pkg.parse([str(self.project)])

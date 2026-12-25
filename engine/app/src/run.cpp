@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <format>
 #include <fstream>
@@ -420,6 +421,8 @@ int runProject(const std::vector<std::string>& args) {
             if (!cfg.is_object()) cfg = nlohmann::json::object();
             cfg["mode"] = options.renderMode;
             cfg["packageModes"] = options.packageModes;
+            const char* recording = std::getenv("NOVA_RECORD_BAKES");
+            cfg["packageRecording"] = !options.packaged && recording && *recording;
             cfg["hdrFormat"] = hdrPq ? "pq" : "scrgb";
             cfg["displayPeakNits"] = displayPeakNits;
             cfg["spp"] = options.spp;

@@ -216,8 +216,13 @@ export const renderConfig: {
     readonly upscaler: UpscalerName; readonly quality: UpscalerQuality; readonly frameGeneration: number; readonly reflex: boolean;
     /** True when DLSS ray reconstruction can run (an RTX GPU with DLSS running): request denoiser="rr" to use it. */
     readonly rayReconstruction: boolean;
-    /** `mode=` (raster, reference, pt, hybrid), `spp=` and `spf=` of the run, and nova.json's "render" section as written (`extra`). */
+    /** Render modes declared by graphics.modes. An empty list imposes no mode restriction. */
     readonly packageModes: readonly string[];
+    /** True in source runs collecting shaders and assets for `nova package`. False in the game archive.
+     * Prepare optional pipelines here or exercise dynamic states via package.record and verification replays.
+     * @example if (renderConfig.packageRecording) prepareProjectPipelines(); */
+    readonly packageRecording: boolean;
+    /** `mode=` (raster, reference, pt, hybrid), `spp=` and `spf=` of the run, and nova.json's "render" section as written (`extra`). */
     readonly mode: string; readonly spp: number; readonly spf: number;
     /** `view=` of the run: the name of a camera position the project defines (benchmark scenes: "a", "b", "c"); empty when not given. */
     readonly view: string; readonly extra: Readonly<Record<string, unknown>>;
@@ -233,6 +238,7 @@ export const renderConfig: {
     frameGeneration: (renderHost.frameGeneration as number | undefined) ?? 1,
     reflex: !!renderHost.reflex,
     rayReconstruction: !!renderHost.rr,
+    packageRecording: renderHost.packageRecording === true,
     packageModes: Object.freeze((renderHost.packageModes as string[] | undefined) ?? []),
     mode: (renderHost.mode as string | undefined) ?? "raster",
     spp: (renderHost.spp as number | undefined) ?? 0,
