@@ -48,6 +48,8 @@ export interface TemporalInputs {
 /** Temporal anti-aliasing and upscaling (TAA / TAAU, 自绘时域抗锯齿与超分辨率). Same pass as {@link Renderer.antialiasing}.
  * One GPU dispatch. No hidden frame state. Alternate two output textures per view, before UI and tone mapping.
  * For distant shimmer (远景闪烁) compare current to output before final scaling. See {@link AreaDownsample} for minification.
+ * Whole-pixel motion fetches the exact history texel. Matching colors pass through unchanged. History is clipped
+ * along the segment from the measured color in YCoCg and mixed in linear RGB to preserve isolated HDR detail.
  * Foreground depth guides edge motion. For integrated inputs, four extra bilinear history reads compare the
  * local mean and first moments to the current 3x3 neighbourhood. When both the pixel and its surroundings
  * disagree, the current weight rises to limit trails. A first-moment shift with nearly stationary motion

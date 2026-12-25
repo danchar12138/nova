@@ -18,7 +18,6 @@ struct Params
 ConstantBuffer<Params> p : register(b0);
 
 float3 toYCoCg(float3 c) { return float3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b); }
-float3 fromYCoCg(float3 c) { return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
 
 // Catmull-Rom filtered history (5 bilinear taps, Jimenez 2016).
 float3 sampleHistory(float2 uv)
@@ -166,10 +165,22 @@ void main(uint3 id : SV_DispatchThreadID)
 
     float2 mv = p.motion.Load(int3(motionPixel, 0));
     float2 huv = uv + mv;
-    float3 result = centerY;
+    float3 result = current;
     if (all(huv > 0.0) && all(huv < 1.0))
     {
-        float3 h = toYCoCg(sampleHistory(huv));
+        // Do not perturb an exact texel correspondence with a round trip through normalized UVs.
+        float2 motionPx = mv * float2(p.size);
+        float3 prior;
+        if (all(motionPx == round(motionPx)))
+            prior = p.history.Load(int3(int2(id.xy) + int2(motionPx), 0)).rgb;
+        else
+            prior = sampleHistory(huv);
+        if (all(prior == current))
+        {
+            p.output[id.xy] = float4(clamp(current, 0.0, 65504.0), 1.0);
+            return;
+        }
+        float3 h = toYCoCg(prior);
         // A jittered frame may miss an entire run of subpixel features. Opposing isolated
         // foreground samples can bound history, never supply the current color or motion.
         if (p.integrated == 0 && any(abs(h - mean) > extent))
@@ -185,13 +196,12 @@ void main(uint3 id : SV_DispatchThreadID)
                 extent = max(extent, 0.5 * min(a,b));
             }
         }
-        // Clip toward the neighbourhood mean (keeps hue better than a per-channel clamp).
-        float3 dir = h - mean;
-        // Unsupported channels with zero extent clip exactly to the mean.
-        float3 inv = select(abs(dir) > extent, extent / max(abs(dir), 1e-20), 1.0);
-        float t = saturate(min(inv.x, min(inv.y, inv.z)));
-        float3 clipped = mean + dir * t;
-        float2 motionPx = mv * float2(p.size);
+        // Intersect the segment from the measured color to history with the variance box,
+        // extended only as far as the measurement. A sparse extremum can be outside all 1.5-sigma bounds.
+        float3 dir = h - centerY;
+        float3 room = max(0.0, extent - sign(dir) * (centerY - mean));
+        float3 inv = select(abs(dir) > room, room / max(abs(dir), 1e-20), 1.0);
+        float t = min(inv.x, min(inv.y, inv.z));
         float speed = length(motionPx);
         float alpha = saturate(p.blend + speed * 0.05);
         alpha = lerp(alpha, max(alpha, 0.5), 1.0 - t);   // history was far outside: trust the current frame
@@ -206,7 +216,9 @@ void main(uint3 id : SV_DispatchThreadID)
             float crossing = smoothstep(0.25, 0.5, max(abs(motionPx.x), abs(motionPx.y))) * (1.0 - smoothstep(0.5, 1.0, speed));
             alpha = lerp(alpha, 1.0, max(rejection, 0.5 * edge * crossing));
         }
-        result = lerp(clipped, centerY, alpha);
+        // A single fraction in linear RGB avoids losing dim HDR channels to YCoCg cancellation.
+        float weight = (1.0 - alpha) * t;
+        result = current * (1.0 - weight) + prior * weight;
     }
-    p.output[id.xy] = float4(clamp(fromYCoCg(result), 0.0, 65504.0), 1.0);
+    p.output[id.xy] = float4(clamp(result, 0.0, 65504.0), 1.0);
 }

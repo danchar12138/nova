@@ -39,6 +39,58 @@ it("exact graphics > temporal resolve preserves linear HDR and caller ownership"
     }
 });
 
+it("exact graphics > stationary and translated HDR extrema survive repeated temporal reconstruction exactly", async () => {
+    const taa = new TemporalResolve(), width = 93, height = 61;
+    const image = (format = "rgba16float") => createTexture({width,height,format,usage:TextureUsage.Sampled | TextureUsage.Storage});
+    const current = image(), a = image(), b = image(), motion = image("rg32float"), depth = image("r32float");
+    const pattern = (shift: number) => {
+        const raw = new Uint16Array(width*height*4);
+        for (let y=0; y<height; y++) for (let x=0; x<width; x++) {
+            const i = (y*width+x)*4;
+            const bright = y >= 30;
+            raw.set(bright ? [0x3c00,0x3c00,0x3c00,0x3c00] : [0,0,0,0x3c00],i);
+            if (x < 4 || x >= width-4 || x%7 !== 2+shift) continue;
+            if (y%7 === 3) raw.set(bright ? [0,0,0] : [0x3c00,0x3c00,0x3c00], i);
+            if (y%7 === 6) raw.set([0x7bff,0x0400,0x3800],i);
+        }
+        return raw;
+    };
+    try {
+        const still = pattern(0), shifted = pattern(1), vectors = new Float32Array(width*height*2);
+        depth.write(new Float32Array(width*height).fill(.4));
+        for (const jitter of [[0,0],"integrated"] as const) for (const blend of [0,.1,.6]) {
+            motion.write(vectors.fill(0)); current.write(still);
+            let history: GpuTexture | undefined;
+            for (let f=0; f<=10; f++) {
+                const output = f%2 ? b : a;
+                if (f===10) {
+                    for (let i=0;i<vectors.length;i+=2) vectors[i]=-1/width;
+                    motion.write(vectors); current.write(shifted);
+                }
+                taa.dispatch({current,history,output,depth,motion,jitter,blend}); history=output;
+                if (f!==1 && f<9) continue;
+                const {data,rowPitch} = await output.read(), pixels = new Uint16Array(data), expected = f===10 ? shifted : still;
+                for (let y=0;y<height;y++) for (let x=0;x<width*4;x++) {
+                    const value = pixels[y*rowPitch/2+x];
+                    if (value !== expected[y*width*4+x]) throw new Error(`HDR drift at ${x},${y} frame ${f}, blend ${blend}, jitter ${jitter}: ${value}`);
+                }
+            }
+        }
+        // A new measurement above the prior must not first darken, even outside the local variance box.
+        motion.write(vectors.fill(0));
+        const x=9, y=3, i=4*(y*width+x), previous=still.slice();
+        previous.fill(0x3a00,i,i+3); // 0.75 in all three channels
+        a.write(previous); current.write(still);
+        taa.dispatch({current,history:a,output:b,depth,motion,jitter:[0,0],blend:.25});
+        const {pixels}=await b.readFloats("rgb");
+        expect(pixels[3*(y*width+x)]).toBe(.8125);
+        // A completely unsupported color must still clear in one frame.
+        still.fill(0,i,i+3); current.write(still);
+        taa.dispatch({current,history:b,output:a,depth,motion,jitter:[0,0],blend:.25});
+        expect((await a.readFloats("rgb")).pixels[3*(y*width+x)]).toBe(0);
+    } finally {taa.dispose();for (const t of [current,a,b,motion,depth]) t.dispose();}
+});
+
 it("exact graphics > current-only reconstruction preserves texels, phase, HDR and image borders without guides", async () => {
     const taa = new TemporalResolve(), width = 13, height = 7;
     const image = (w = width, h = height) => createTexture({ width: w, height: h, format: "rgba16float", usage: TextureUsage.Sampled | TextureUsage.Storage });
