@@ -22,6 +22,10 @@ def checks_for(project, name, frames):
     if not path.is_relative_to(project) or not path.is_file():
         raise ValueError('audio-checks needs a JSON file in the project')
     checks = json.loads(path.read_text(encoding='utf-8-sig'))
+    return validate_checks(checks, frames)
+
+
+def validate_checks(checks, frames):
     if not isinstance(checks, list) or not checks:
         raise ValueError('audio-checks must be a non-empty array')
     for check in checks:

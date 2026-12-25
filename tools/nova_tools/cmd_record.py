@@ -229,10 +229,10 @@ def encode_mp4(out, fps, audio_path=None, *, live=None):
 RESERVED = set('headless hot ctl shots shots-dir mix run-dir autoshot deterministic'.split())
 RECOVER_HELP = ('Roll back interrupted publication and finish verified retry receipts. For pending_captures use '
                 'rerun_args from frame 1 with current project code and saved replay inputs. For pending_encodes use '
-                'retry_args to encode saved frames and WAV without replay. Active attempts are skipped.')
+                'retry_args to finish a saved raw mix or encode with WAV without replay. Active attempts are skipped.')
 RECOVER_FIELDS = dict(recovered='rolled-back publications', confirmed_retries='completed retry receipts',
                       pending_captures='interrupted capture plans, file counts are not verified frames',
-                      pending_encodes='interrupted or failed encodes with retry_args',
+                      pending_encodes='retry_args and resume_from (mix or encode) for closed inputs',
                       blocked='attempts requiring inspection before recovery')
 RESULT_FIELDS = dict(manifest='attempt or published capture JSON', video='MP4 when encoded, see media for verification',
                      media='timing, verification, capture_s including sheet, prepare_frames_s, mix_review_s, sdr_png_bytes, '
@@ -262,7 +262,7 @@ HELP = (f'Default audio={DEFAULT_AUDIO} mixes an initialized AudioSystem, 1 requ
         'overlap forces native encoding with extra temporary video space for audio. serial waits for capture. '
         'Full recording writes PNG, SDR MP4 (BT.709, 4:2:0, odd dimensions repeat the last column or row) and capture.json, '
         'plus WAV and embedded AAC with mixing. Probe writes samples only. Use recover after interruption. '
-        'retry=NAME reuses saved frames and WAV without a new run. '
+        'retry=NAME reuses closed frames and raw mix or WAV without replay, retaining failed checks. '
         f'Capture stops after {CAPTURE_IDLE_TIMEOUT}s without observed frame or sheet progress. '
         f'MP4 encode and decode stop after {media_process.IDLE_SECONDS}s without advancing video frames, PCM frames or FFmpeg output time.')
 
@@ -497,7 +497,7 @@ def saved_plan(folder):
 
 
 def encoding_settings(config, pending):
-    if pending and (config.get('scope') != 'encode-only' or config.get('result') != 'unconfirmed'):
+    if pending and (config.get('scope') not in ('encode-only', 'mix-and-encode') or config.get('result') != 'unconfirmed'):
         raise ValueError('capture not ready for encoding')
     frames, fps, audio = (config.get(key) for key in ('frames', 'fps', 'audio'))
     if (type(frames) is not int or frames < 1 or type(fps) is not int or fps < 1
@@ -519,7 +519,8 @@ def confirm_retry(manifest, config, target):
     if (not isinstance(intent, dict) or target.resolve() != target or not target.is_file()
             or intent.get('stamp') != file_stamp(target)):
         raise ValueError(f'changed retry video, inspect {manifest}')
-    config['retry'] = dict(scope='encode-only', video=target.name, decoded=intent.get('decoded'))
+    config['retry'] = dict(scope=intent.get('scope', 'encode-only'), result=intent.get('result', 'ok'),
+                           video=target.name, decoded=intent.get('decoded'))
     save_plan(manifest, config)
 
 
@@ -547,6 +548,43 @@ def frozen_inputs(stage):
     return {'input': stage / 'capture-input.json', 'audio-checks': stage.parent / 'checks.json'}
 
 
+def check_saved_mix(folder, data, frames):
+    raw = folder / 'mix.f32'
+    if (data.get('audio') is not True or raw.resolve() != raw or not raw.is_file()
+            or raw.stat().st_size != frames * record_audio.BLOCK.size or file_stamp(raw) != data.get('mix_stamp')):
+        raise ValueError('missing, linked or changed raw mix')
+    if not isinstance(data.get('timings'), dict):
+        raise ValueError('invalid saved mix timings')
+    checks = data.get('checks')
+    if checks != []:
+        record_audio.validate_checks(checks, frames)
+    replay = data.get('replay')
+    rows = replay.get('results', []) if isinstance(replay, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(row, dict) and 'ok' in row and 'frame' in row for row in rows):
+        raise ValueError('invalid saved replay results')
+
+
+def prepare_saved_mix(folder, plan, data):
+    # Restart conversion from the closed float stream, never append to a partially written WAV.
+    inputs = folder / 'media'
+    check_saved_mix(folder, data, data['frames'])
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(dir=folder, prefix='mix-') as work:
+        mix = record_audio.measure(folder, Path(work), data['frames'], data['checks'], data['replay'].get('results', []))
+        for key in ('wav', 'timeline', 'review'):
+            src = Path(mix[key])
+            target = inputs / src.name
+            if target.resolve() != target:
+                raise ValueError(f'linked mix output: {target}')
+            src.replace(target)
+            mix[key] = str(target)
+    data.update(scope='encode-only', mix=mix)
+    data['timings']['mix_review_s'] = round(time.monotonic() - started, 3)
+    del data['checks'], data['mix_stamp']
+    save_plan(plan, data)
+    return mix
+
+
 def recovery_options(project):
     captures, encodes, confirmed, blocked = [], [], [], []
     for folder in sorted((project / '.nova').iterdir()):
@@ -565,7 +603,7 @@ def recovery_options(project):
                     if 'retry_pending' in data:
                         encoding_settings(data, pending)
                         confirm_retry(manifest, data, target)
-                        confirmed.append(dict(manifest=str(manifest), video=str(target)))
+                        confirmed.append(dict(manifest=str(manifest), video=str(target), result=data['retry']['result']))
                     continue
                 if pending and data.get('scope') == 'rerun-from-start':
                     captures.append(stopped_capture(project, manifest, inputs, data))
@@ -575,9 +613,12 @@ def recovery_options(project):
                 wav = inputs / 'mix.wav'
                 if len(files) < frames or not all(files.get(f'frame-{i:04d}.png') for i in range(1, frames + 1)):
                     raise ValueError('missing, linked or empty PNG frames')
-                if audio and (wav.resolve() != wav or not wav.is_file() or not wav.stat().st_size):
+                prepare = pending and data['scope'] == 'mix-and-encode'
+                if prepare:
+                    check_saved_mix(folder, data, frames)
+                elif audio and (wav.resolve() != wav or not wav.is_file() or not wav.stat().st_size):
                     raise ValueError('missing, linked or empty mix.wav')
-                encodes.append(dict(manifest=str(manifest), frames=frames, audio=audio,
+                encodes.append(dict(manifest=str(manifest), frames=frames, audio=audio, resume_from='mix' if prepare else 'encode',
                                     retry_args=['record', str(project), 'retry=' + folder.name]))
         except (OSError, ValueError) as exc:
             blocked.append(dict(dir=str(folder), message=str(exc)))
@@ -598,14 +639,26 @@ def retry_encoding(project, name):
         return encode_saved(project, folder)
 
 
+def recording_status(replay, mix, engine_status=None):
+    if not isinstance(replay, dict) or (mix is not None and not isinstance(mix, dict)):
+        raise ValueError('invalid saved assertion results')
+    if replay.get('complete') is False or engine_status == 'replay-incomplete':
+        return 'replay-incomplete', 2
+    if replay.get('failed') or engine_status == 'replay-failed':
+        return 'replay-failed', 2
+    if mix and mix.get('failed'):
+        return 'audio-check-failed', 2
+    return 'ok', 0
+
+
 def encode_saved(project, folder):
     manifest, inputs, config = saved_plan(folder)
     frames, fps, audio = encoding_settings(config, inputs != folder)
 
     def source(filename):
         path = inputs / filename
-        if path.resolve() != path or not path.is_file():
-            raise ValueError(f'missing or linked recording input: {path}')
+        if path.resolve() != path or not path.is_file() or not path.stat().st_size:
+            raise ValueError(f'missing, linked or empty recording input: {path}')
         return path
 
     target = folder / 'video.mp4'
@@ -614,8 +667,23 @@ def encode_saved(project, folder):
     if audio and not exe_path(REPO).with_name('nova_mp4.exe').is_file():
         return summary('record', 'not-built', EXIT_ENV, message='nova_mp4.exe is required; run nova build')
     # Only supply the exact sequence to the encoder; never include stray frames from a later run.
-    wav = source('mix.wav') if audio else None
     retry_args = ['record', str(project), 'retry=' + folder.name]
+    scope = config['scope'] if inputs != folder else 'encode-only'
+    if scope == 'mix-and-encode':
+        try:
+            prepare_saved_mix(folder, manifest, config)
+        except OSError as exc:
+            return summary('record', 'mix-error', EXIT_ERROR, message=str(exc), scope=scope,
+                           manifest=str(manifest), retry_args=retry_args)
+        except KeyboardInterrupt:
+            return summary('record', 'interrupted', 130, scope=scope, manifest=str(manifest), retry_args=retry_args)
+    saved = config if inputs != folder else config.get('evidence', {})
+    if not isinstance(saved, dict):
+        raise ValueError('invalid recording evidence')
+    replay = saved.get('replay') or {}
+    mix = saved.get('mix' if inputs != folder else 'audio')
+    status, code = recording_status(replay, mix, saved.get('engine_status'))
+    wav = source('mix.wav') if audio else None
     with tempfile.TemporaryDirectory(dir=folder, prefix='encode-') as work:
         stage = Path(work)
 
@@ -639,7 +707,7 @@ def encode_saved(project, folder):
                            dir=str(folder), retry_args=retry_args, encoding_evidence=encoding_evidence(media))
         # Publish only the finished file, never a partial stream. Windows rename refuses an existing target.
         video_file = stage / 'video.mp4'
-        config['retry_pending'] = dict(stamp=file_stamp(video_file), decoded=media)
+        config['retry_pending'] = dict(stamp=file_stamp(video_file), decoded=media, scope=scope, result=status)
         save_plan(manifest, config)
         video_file.rename(target)
         try:
@@ -647,7 +715,7 @@ def encode_saved(project, folder):
         except (OSError, ValueError) as exc:
             return summary('record', 'unconfirmed', EXIT_ERROR, manifest=str(manifest), message=str(exc),
                            next={'recover': ['record', str(project), 'recover']})
-    return summary('record', 'ok', 0, scope='encode-only', dir=str(folder), video=str(target),
+    return summary('record', status, code, scope=scope, dir=str(folder), video=str(target), audio=mix, replay=replay,
                    frames=frames, fps=fps, audio_requested=audio, decoded=media, manifest=str(manifest))
 
 
@@ -816,7 +884,7 @@ def capture(rest, destination):
             if capture_stats.get('sdr_blit_frames') == 0:
                 log('no project SDR blit in captured frames; check present() and display.output.capture')
         if (result.get('sim_frames') != frames or len(frames_written) != len(selected)
-                or any(f'frame-{i:04d}.png' not in frames_written for i in selected)):
+                or any(not frames_written.get(f'frame-{i:04d}.png') for i in selected)):
             return failed('incomplete', expected=frames, frames=result.get('sim_frames'),
                            expected_images=len(selected), captured_frames=len(frames_written))
         png_bytes = sum(frames_written.values())
@@ -849,25 +917,47 @@ def capture(rest, destination):
         if audio and (stage / 'mix.f32').is_file():
             (stage / 'mix.f32').replace(temp / 'mix.f32')
         prepared = time.monotonic()
+        timings = dict(capture_s=round(capture_s, 3), prepare_frames_s=round(prepared - started - capture_s, 3),
+                       sdr_png_bytes=png_bytes)
+        engine_status = result.get('result')
+        if not probe:
+            timings['pipeline_requested'] = pipeline
+            retry_args = ['record', str(project), 'retry=' + temp.name]
+            checkpoint = dict(attempt, scope='encode-only', retry_args=retry_args, frames=frames, fps=fps,
+                              audio=audio, timings=timings, replay=replay, engine_status=engine_status,
+                              assessment=technical_assessment())
+        mix = None
+        closed = False
         try:
-            mix = record_audio.measure(temp, stage, frames, checks, replay.get('results', []), selected) if audio else None
+            if not probe:
+                if audio:
+                    raw = temp / 'mix.f32'
+                    if raw.stat().st_size != frames * record_audio.BLOCK.size:
+                        raise OSError('unexpected length of captured 48 kHz stereo mix')
+                    checkpoint.update(scope='mix-and-encode', mix_stamp=file_stamp(raw), checks=checks)
+                save_plan(plan, checkpoint)
+                closed = True
+                if audio:
+                    mix = prepare_saved_mix(temp, plan, checkpoint)
+            elif audio:
+                mix = record_audio.measure(temp, stage, frames, checks, replay.get('results', []), selected)
+        except KeyboardInterrupt:
+            if not closed:
+                return failed('interrupted', 130, message='capture interrupted; rerun starts at frame 1')
+            return summary('record', 'interrupted', 130, scope=checkpoint['scope'], manifest=str(plan), retry_args=retry_args)
         except OSError as exc:
+            # File-system failures can be retried from the raw stream. Invalid sample data needs a new run.
+            if closed and exc.errno is not None:
+                return summary('record', 'mix-error', EXIT_ERROR, message=str(exc), scope='mix-and-encode',
+                               manifest=str(plan), retry_args=retry_args)
             return failed('mix-error', audio_mode=mode, audio_required=required,
-                           audio_usage=usage, message=str(exc))
+                          audio_usage=usage, message=str(exc))
         if mix and mix['quantized_to_silence']:
             log('float mix is nonzero but PCM16 mix.wav is silent after quantization. Check project gain.')
-        timings = dict(capture_s=round(capture_s, 3), prepare_frames_s=round(prepared - started - capture_s, 3),
-                       mix_review_s=round(time.monotonic() - prepared, 3), sdr_png_bytes=png_bytes)
+        timings.setdefault('mix_review_s', round(time.monotonic() - prepared, 3))
         video = ''
         verified_media = None
         if not probe:
-            timings['pipeline_requested'] = pipeline
-            # Every input has been closed. A killed process may leave an unverified MP4 inside media/.
-            # Retry reads only the exact frame sequence and WAV, then publishes to the attempt root.
-            retry_args = ['record', str(project), 'retry=' + temp.name]
-            checkpoint = dict(attempt, scope='encode-only', retry_args=retry_args, frames=frames, fps=fps,
-                              audio=audio, timings=timings, replay=replay, mix=mix, assessment=technical_assessment())
-            save_plan(plan, checkpoint)
             log('finishing overlapped video ...' if live and live.started is not None else 'encoding video ...')
             try:
                 video, why, verified_media = encode_capture(stage, fps, frames, audio, live=live)
@@ -926,18 +1016,13 @@ def capture(rest, destination):
                         input_snapshot=str(out / 'capture-input.json') if 'input' in opts else None)
         if hdr:
             media['hdr_sidecars'] = hdr
-        status, code = 'ok', 0
+        status, code = recording_status(replay, mix, engine_status)
         if not probe and not video:
+            evidence['engine_status'] = engine_status
             log(f'the mp4 was not written: {why}')
             status, code = 'encode-error', EXIT_ERROR
             evidence.update(message=why, retry_args=['record', str(project), 'retry=' + out.name],
                             encoding_evidence=encoding_evidence(verified_media))
-        elif replay.get('complete') is False or result.get('result') == 'replay-incomplete':
-            status, code = 'replay-incomplete', 2
-        elif rc or replay.get('failed'):
-            status, code = 'replay-failed', 2
-        elif mix and mix['failed']:
-            status, code = 'audio-check-failed', 2
         manifest = dict(schema=1, frames=frames, fps=fps, audio=audio, args=rest[1:], result=status,
                         assessment=technical_assessment(), evidence=evidence)
         (stage / 'capture.json').write_text(json.dumps(manifest, ensure_ascii=False, allow_nan=False) + '\n',

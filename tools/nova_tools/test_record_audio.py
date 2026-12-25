@@ -231,6 +231,79 @@ for i in range(30):
             with self.assertRaisesRegex(OSError, r'MP4 encode stalled.*frame=5, out_time_us=9000'):
                 record.media_process.run_media([sys.executable, '-c', stalled], self.root, 'MP4 encode', ffmpeg=True)
 
+    def test_closed_mix_restarts_without_replay_and_preserves_failed_checks(self):
+        exe = self.root / 'nova_mp4.exe'
+        exe.touch()
+        checks = self.root / 'checks.json'
+        checks.write_text('[{"start":1,"end":2,"minRms":0.1}]')
+        old = self.root / '.nova/record/video.mp4'
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b'previous')
+
+        def capture(project, args, **kwargs):
+            stage = capture_dir(project, args)
+            for i in (1, 2):
+                publish_frame(stage, i, 40)
+            (stage / 'mix.f32').write_bytes(bytes(audio.BLOCK.size * 2))
+            return 0, dict(sim_frames=2, audio_usage=dict(initializations=1, offline_sample_frames=1600)), ''
+
+        def encode(stage, fps, wav, *, live=None):
+            self.assertEqual(record.pcm_signal(wav, 2), 'silent')
+            target = stage / 'video.mp4'
+            target.write_bytes(b'encoded')
+            return str(target), '', dict(frames=2, video_pts_100ns=[0, 166667], audio_peak=0, audio_pcm_frames=1600)
+
+        def invoke(args, code):
+            with redirect_stdout(StringIO()) as out:
+                self.assertEqual(record.record([str(self.root), *args]), code, out.getvalue())
+            return json.loads(out.getvalue())
+
+        with (patch.object(record, 'exe_path', return_value=exe), patch.object(record, 'run_engine', side_effect=capture) as engine,
+              patch.object(record, 'encode_mp4', side_effect=encode) as encoder):
+            with patch.object(audio, 'measure', side_effect=KeyboardInterrupt):
+                info = invoke(['frames=2', 'audio-checks=checks.json', 'pipeline=serial'], 130)
+                checks.unlink()
+                plan = Path(info['manifest'])
+                retry = info['retry_args'][2:]
+                self.assertEqual(info['scope'], 'mix-and-encode')
+                self.assertEqual(invoke(['recover'], 0)['pending_encodes'][0]['resume_from'], 'mix')
+                self.assertEqual(invoke(retry, 130)['scope'], 'mix-and-encode')
+            raw = plan.parent / 'mix.f32'
+            saved = raw.rename(raw.with_suffix('.saved'))
+            raw.write_bytes(bytes(audio.BLOCK.size * 2))
+            self.assertIn('changed raw mix', invoke(['recover'], 0)['blocked'][0]['message'])
+            invoke(retry, record.EXIT_USAGE)
+            saved.replace(raw)
+            with patch.object(audio, 'measure', side_effect=OSError(28, 'disk full')):
+                self.assertEqual(invoke(retry, 1)['retry_args'], info['retry_args'])
+            encoder.assert_not_called()
+            result = invoke(retry, 2)
+            self.assertEqual(result['result'], 'audio-check-failed')
+            self.assertEqual(result['audio']['first_failure']['frame'], 1)
+            self.assertEqual(json.loads(plan.read_bytes())['retry']['result'], result['result'])
+            self.assertEqual(old.read_bytes(), b'previous')
+            self.assertEqual(invoke(['recover'], 0)['pending_encodes'], [])
+            engine.assert_called_once()
+
+    def test_successful_reencoding_does_not_erase_failed_replay(self):
+        def capture(project, args, **kwargs):
+            publish_frame(capture_dir(project, args), 1, 80)
+            return 2, dict(result='replay-failed', sim_frames=1, replay=dict(complete=True)), ''
+
+        def encode(stage, *args):
+            target = stage / 'video.mp4'
+            target.write_bytes(b'encoded')
+            return str(target), '', None
+
+        with (patch.object(record, 'exe_path', return_value=self.root), patch.object(record, 'run_engine', side_effect=capture) as engine):
+            with patch.object(record, 'encode_capture', return_value=('', 'failed', None)), redirect_stdout(StringIO()) as out:
+                self.assertEqual(record.record([str(self.root), 'frames=1', 'audio=0']), 1)
+            retry = json.loads(out.getvalue())['retry_args']
+            with patch.object(record, 'encode_capture', side_effect=encode), redirect_stdout(StringIO()) as out:
+                self.assertEqual(record.record(retry[1:]), 2)
+            self.assertEqual(json.loads(out.getvalue())['result'], 'replay-failed')
+            engine.assert_called_once()
+
     def test_interrupted_encode_skips_live_owner_and_reuses_closed_inputs_only(self):
         def source(project, args, *, capture_log, timeout):
             (capture_dir(project, args) / 'frame-0001.png').write_bytes(b'complete')
@@ -327,7 +400,8 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
             (folder / 'media').mkdir(parents=True)
             (folder / 'media/frame-0001.png').write_bytes(b'frame')
             plan = folder / 'attempt.json'
-            record.save_plan(plan, dict(scope='encode-only', result='unconfirmed', frames=1, fps=60, audio=False))
+            record.save_plan(plan, dict(scope='encode-only', result='unconfirmed', frames=1, fps=60, audio=False,
+                                        replay=dict(complete=False)))
             child = subprocess.run([sys.executable, '-c', script, str(self.root), name],
                                    cwd=Path(__file__).resolve().parents[1], timeout=15)
             self.assertEqual(child.returncode, 73)
@@ -340,6 +414,7 @@ record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
             self.assertEqual([item['dir'] for item in result['blocked']], [str(folder)])
             self.assertIn('changed retry video', result['blocked'][0]['message'])
             receipt = result['confirmed_retries'][0]
+            self.assertEqual(receipt['result'], 'replay-incomplete')
             self.assertEqual(Path(receipt['video']).read_bytes(), b'complete')
             self.assertEqual(json.loads(Path(receipt['manifest']).read_bytes())['retry']['decoded'], dict(frames=1))
             self.assertEqual(record.recovery_options(self.root)['confirmed_retries'], [])
