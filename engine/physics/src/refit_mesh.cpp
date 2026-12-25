@@ -109,7 +109,7 @@ public:
     Stats GetStats() const override {
         return {sizeof(*this) + vertices.capacity() * sizeof(Float3) + faces.capacity() * sizeof(Face) +
                     nodes.capacity() * sizeof(Node) + (offsets.capacity() + links.capacity()) * sizeof(uint) +
-                    dirty.capacity() + path.capacity() * sizeof(Travel),
+                    dirty.capacity() + path.capacity() * sizeof(Travel) + moving.capacity() * sizeof(MotionRun),
                 uint(faces.size())};
     }
     void GetSupportingFace(const SubShapeID& id, Vec3Arg, Vec3Arg scale, Mat44Arg transform,
@@ -157,9 +157,7 @@ public:
             const auto* p = positions.data() + 3 * i;
             return Vec3(p[0], p[1], p[2]);
         };
-        uint travelCount = 0;
-        for (auto [begin, end] : edits.items()) {
-            travelCount += end - begin;
+        for (auto [begin, end] : edits) {
             for (uint i = begin; i < end; ++i) {
                 const uint v = start + i;
                 const Vec3 target = proposed(v);
@@ -179,29 +177,13 @@ public:
         if (report.changedVertices == vertices.size()) {
             std::fill(dirty.begin(), dirty.end(), 1);
         } else {
-            for (auto [begin, end] : edits.items()) {
+            for (auto [begin, end] : edits) {
                 for (uint i = begin; i < end; ++i) {
                     const uint v = start + i;
                     if (point(v) == proposed(v))
                         continue;
                     for (uint k = offsets[v]; k < offsets[v + 1]; ++k)
                         for (uint n = links[k]; n != none && !dirty[n]; n = nodes[n].parent) dirty[n] = 1;
-                }
-            }
-        }
-        // Pack distant moving runs together. Keep original vertex numbers for contact velocities.
-        if (steps) {
-            path.resize(travelCount);
-            moving = edits;
-            uint j = 0;
-            for (size_t k = 0; k < moving.size; ++k) {
-                auto& run = moving.runs[k];
-                run.first += start;
-                run.end += start;
-                pathOffsets[k] = j;
-                for (uint v = run.first; v < run.end; ++v) {
-                    path[j].from = vertices[v];
-                    proposed(v).StoreFloat3(&path[j++].to);
                 }
             }
         }
@@ -233,13 +215,30 @@ public:
             ++i;
         }
         if (steps) {
+            // Allocate after validation. Only moving vertices occupy a path, even within one block.
+            path.resize(report.changedVertices);
+            moving.clear();
+            uint j = 0;
+            for (auto [begin, end] : edits) {
+                for (uint v = start + begin; v < start + end; ++v) {
+                    const Vec3 target = proposed(v);
+                    if (point(v) == target)
+                        continue;
+                    if (moving.empty() || moving.back().end != v)
+                        moving.push_back({v, v + 1, j});
+                    else
+                        ++moving.back().end;
+                    path[j].from = vertices[v];
+                    target.StoreFloat3(&path[j++].to);
+                }
+            }
             motionBounds = nodes.front().box;
             if (affected.IsValid())
                 motionBounds.Encapsulate(affected);
             report.storageBytes = GetStats().mSizeBytes;
             return report;
         }
-        for (auto [begin, end] : edits.items())
+        for (auto [begin, end] : edits)
             for (uint i = begin; i < end; ++i) proposed(start + i).StoreFloat3(&vertices[start + i]);
         refresh(affected, report, true);
         return report;
@@ -248,8 +247,7 @@ public:
     void advance(uint sample, uint steps, float inverseDt) {
         rate = inverseDt;
         const float t = float(sample) / float(steps);
-        uint i = 0;
-        for (auto [first, end] : moving.items()) {
+        for (auto [first, end, i] : moving) {
             for (uint v = first; v < end; ++v, ++i) {
                 if (sample == steps)
                     vertices[v] = path[i].to;
@@ -277,12 +275,11 @@ public:
         const float b = std::clamp((p - a).Cross(ac).Dot(cross) * inv, 0.0f, 1.0f);
         const float c = std::clamp(ab.Cross(p - a).Dot(cross) * inv, 0.0f, 1.0f - b);
         auto delta = [&](uint vertex) {
-            const auto runs = moving.items();
-            auto it = std::lower_bound(runs.begin(), runs.end(), vertex,
+            auto it = std::lower_bound(moving.begin(), moving.end(), vertex,
                                        [](const auto& run, uint v) { return run.end <= v; });
-            if (it == runs.end() || vertex < it->first)
+            if (it == moving.end() || vertex < it->first)
                 return Vec3::sZero();
-            const uint i = pathOffsets[it - runs.begin()] + (vertex - it->first);
+            const uint i = it->offset + (vertex - it->first);
             return Vec3(path[i].to) - Vec3(path[i].from);
         };
         return (delta(v[0]) * (1.0f - b - c) + delta(v[1]) * b + delta(v[2]) * c) * rate;
@@ -493,8 +490,10 @@ private:
         Float3 from, to;
     };
     std::vector<Travel> path;
-    ChangedRanges moving;
-    std::array<uint, std::tuple_size_v<decltype(moving.runs)>> pathOffsets{};
+    struct MotionRun {
+        uint first, end, offset;
+    };
+    std::vector<MotionRun> moving;
     float rate = 0;
     AABox motionBounds;
     Vec3 origin;

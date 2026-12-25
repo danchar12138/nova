@@ -109,25 +109,26 @@ function vertexChannels(g: BufferGeometry) {
     return packedChannels.map(name => g.getAttribute(name));
 }
 
-function packIndices(g: BufferGeometry, start = 0, end = g.indexCount): Uint32Array {
+function packIndices(g: BufferGeometry, ranges: Range[] = [{ start: 0, end: g.indexCount }]): Uint32Array {
     const fail = (why: string): never => { throw new NovaError("NV-GEOMETRY-0001", `${g.name || g.type}: ${why}`); };
     const n = g.vertexCount;
     const idx = g.index;
     if (idx && (idx.itemSize !== 1 || idx.normalized)) fail("expected scalar non-normalized indices");
     if (!g.indexCount || g.indexCount % 3) fail("expected complete triangles");
-    if (idx) for (let i = start; i < end; i++) {
+    if (!idx) return Uint32Array.from({ length: n }, (_, i) => i);
+    const direct = ranges.length === 1 && idx.array instanceof Uint32Array;
+    const out = direct ? (idx.array as Uint32Array).subarray(ranges[0]!.start, ranges[0]!.end) : new Uint32Array(itemCount(ranges));
+    let cursor = 0;
+    for (const { start, end } of ranges) for (let i = start; i < end; i++) {
         const v = idx.array[i];
         if (!Number.isInteger(v) || v < 0 || v >= n) fail(`index ${i} references invalid vertex ${v} of ${n}`);
+        if (!direct) out[cursor++] = v;
     }
-    if (idx) {
-        const slice = idx.array.subarray(start, end);
-        return slice instanceof Uint32Array ? slice : Uint32Array.from(slice);
-    }
-    return Uint32Array.from({ length: n }, (_, i) => i);
+    return out;
 }
 
 /** Builds the 64-byte-per-vertex layout of common.slang. */
-function packVertices(g: BufferGeometry, channels: ReturnType<typeof vertexChannels>, start = 0, end = g.vertexCount): Float32Array {
+function packVertices(g: BufferGeometry, channels: ReturnType<typeof vertexChannels>, ranges: Range[] = [{ start: 0, end: g.vertexCount }]): Float32Array {
     const [pos, nrm, uv0, uv1, tan, col] = channels;
     const fail = (why: string): never => { throw new NovaError("NV-GEOMETRY-0001", `${g.name || g.type}: ${why}`); };
     if (!pos || pos.itemSize !== 3 || pos.normalized || !pos.count) return fail("expected non-normalized XYZ position data");
@@ -137,11 +138,12 @@ function packVertices(g: BufferGeometry, channels: ReturnType<typeof vertexChann
         if (channel && (channel.count !== n || channel.itemSize < size || channel.itemSize > max))
             fail(`expected '${name}' with ${size === max ? size : `${size} or ${max}`} components for ${n} vertices`);
     }
-    const out = new Float32Array((end - start) * VERTEX_FLOATS);
+    const out = new Float32Array(itemCount(ranges) * VERTEX_FLOATS);
     const outBits = new Uint32Array(out.buffer);
     const colScale = col && !col.normalized ? (col.array instanceof Uint8Array ? 1 / 255 : col.array instanceof Uint16Array ? 1 / 65535 : 1) : 1;
-    for (let i = start; i < end; i++) {
-        const o = (i - start) * VERTEX_FLOATS;
+    let cursor = 0;
+    for (const { start, end } of ranges) for (let i = start; i < end; i++) {
+        const o = cursor++ * VERTEX_FLOATS;
         out[o] = pos.getX(i); out[o + 1] = pos.getY(i); out[o + 2] = pos.getZ(i);
         if (nrm) { out[o + 3] = attributeValue(nrm, i * 3); out[o + 4] = attributeValue(nrm, i * 3 + 1); out[o + 5] = attributeValue(nrm, i * 3 + 2); }
         if (uv0) { out[o + 6] = attributeValue(uv0, i * 2); out[o + 7] = attributeValue(uv0, i * 2 + 1); }
@@ -163,9 +165,12 @@ function packVertices(g: BufferGeometry, channels: ReturnType<typeof vertexChann
     return out;
 }
 
+const directWriteLimit = 16;
 type Range = { start: number; end: number };
 
-// Copy ranges before coalescing: the input records belong to a shared revision history.
+function itemCount(ranges: Range[]): number { return ranges.reduce((n, r) => n + r.end - r.start, 0); }
+
+// Copy before coalescing so positions can also feed motion history independently.
 function merged(ranges: Range[], stride = 1, alignment = 1): Range[] {
     const result: Range[] = [];
     for (const range of ranges.sort((a, b) => a.start - b.start)) {
@@ -202,7 +207,7 @@ export interface VertexReadback {
     vertexCount: number;
     /** GPU to CPU payload, excluding staging alignment. */
     readbackBytes: number;
-    /** CPU to GPU range table payload, zero for a contiguous selection. */
+    /** CPU to GPU range table payload, zero for a contiguous selection or reuse of the last table. */
     rangeUploadBytes: number;
 }
 
@@ -226,11 +231,17 @@ export class GpuGeometryCache {
     /** @internal Release the pose owned by this view when either owner is disposed. */
     readonly releasePose = new Map<number, () => void>();
     private readonly pendingMotion = new Map<number, Range[]>();
+    private scatter?: ComputePipeline;
+    private patchScratch?: GpuBuffer;
+    private tableBytes = 0;
+    /** Cumulative CPU bytes uploaded for interval tables across patches, motion and readbacks. Excluded from {@link GpuGeometryCache.uploadedBytes}. */
+    get rangeUploadBytes(): number { return this.tableBytes; }
     private gather?: ComputePipeline;
     private touch?: ComputePipeline;
     private gathered = 0;
     private channelScratch?: GpuBuffer;
     private channelRanges?: GpuBuffer;
+    private lastTable?: Uint32Array;
     private extract?: ComputePipeline;
     private vertexReadback?: ArrayBuffer;
     private xyzReadback?: ArrayBuffer;
@@ -247,7 +258,7 @@ export class GpuGeometryCache {
      * Accepts a cached geometry or project raw Storage buffer in the 64-byte nova.common layout. Reads actual
      * slots, including zeroes for absent fields, with RGBA16F expanded to float32 without a white fallback.
      * One queued snapshot, 4 bytes per selected component. The cache keeps the largest output scratch and
-     * 8 bytes per merged interval for multi-range requests. Keep ticking until completion. See
+     * the last interval table (8 bytes per merged interval on CPU and GPU). Keep ticking until completion. See
      * {@link DeformedGeometry.readPoseChannels} for fixed-topology updates with frame stamps.
      * @example
      * const { attributes, ranges, readbackBytes } = await cache.readVertexChannels({ vertices, vertexCount },
@@ -269,36 +280,58 @@ export class GpuGeometryCache {
             if (!r || !Number.isSafeInteger(r.start) || !Number.isSafeInteger(r.count) || r.start < 0 || r.count <= 0 || r.count > vertexCount - r.start)
                 throw new NovaError("NV-GEOMETRY-0001", `expected nonempty { start, count } within ${vertexCount} vertices`);
             return { start: r.start, end: r.start + r.count };
-        })).map(({ start, end }) => ({ start, count: end - start }));
-        const count = spans.reduce((n,r) => n + r.count, 0), fields: VertexChannel[] = [...channels];
+        }));
+        const count = itemCount(spans), fields: VertexChannel[] = [...channels];
         const offsets = { ...unusedFields };
         let size = 0;
         for (const k of fields) { offsets[k] = size; size += count * packedWidths[k] * 4; }
         if (size > 0xffffffff) throw new NovaError("NV-GEOMETRY-0001", "vertex readback exceeds 32-bit addressing. Select fewer vertices or fields");
-        const snapshot = await this.extractChannels(vertices, spans, count, size, offsets);
+        const before = this.tableBytes;
+        const queued = this.extractChannels(vertices, spans, count, size, offsets);
+        const rangeUploadBytes = this.tableBytes - before;
+        const snapshot = await queued;
         const attributes: VertexReadback["attributes"] = {};
         for (const k of fields) attributes[k] = new Float32Array(snapshot, offsets[k], count * packedWidths[k]);
-        return { ranges: spans, attributes, vertexCount: count, readbackBytes: size, rangeUploadBytes: spans.length > 1 ? spans.length * 8 : 0 };
+        return { ranges: spans.map(({start,end}) => ({start, count: end-start})), attributes, vertexCount: count,
+            readbackBytes: size, rangeUploadBytes };
     }
 
-    private extractChannels(vertices: GpuBuffer, spans: {start: number; count: number}[], count: number, size: number,
+    private rangeTable(vertices: GpuBuffer, spans: Range[]): GpuBuffer {
+        if (spans.length <= 1) return vertices;
+        // The same table often serves the patch, motion history and subsequent frames.
+        const last = this.lastTable;
+        let offset = 0;
+        if (last && last.length === spans.length * 2 && spans.every((r,i) => {
+            const same = last[i*2] === offset && last[i*2+1] === r.start;
+            offset += r.end - r.start;
+            return same;
+        })) return this.channelRanges!;
+        const pairs = new Uint32Array(spans.length * 2);
+        offset = 0;
+        for (let i = 0; i < spans.length; i++) {
+            const r = spans[i]!;
+            pairs[i*2] = offset; pairs[i*2+1] = r.start;
+            offset += r.end - r.start;
+        }
+        if (!this.channelRanges || this.channelRanges.size < pairs.byteLength) {
+            const next = createBuffer({ size: pairs.byteLength, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "geometry ranges" });
+            this.channelRanges?.dispose(); this.channelRanges = next;
+            this.lastTable = undefined;
+        }
+        this.channelRanges.write(pairs);
+        this.lastTable = pairs;
+        this.tableBytes += pairs.byteLength;
+        return this.channelRanges;
+    }
+
+    private extractChannels(vertices: GpuBuffer, spans: Range[], count: number, size: number,
                             offsets: Record<VertexChannel,number>, spare?: ArrayBuffer): Promise<ArrayBuffer> {
         this.extract ??= createComputePipeline({ file: "nova/vertex_channels.slang", entry: "main", name: "nova vertex channels" });
         if (!this.channelScratch || this.channelScratch.size < size) {
             const next = createBuffer({ size, usage: BufferUsage.Storage | BufferUsage.CopySrc, name: "vertex channel readback" });
             this.channelScratch?.dispose(); this.channelScratch = next;
         }
-        let table = vertices;
-        if (spans.length > 1) {
-            const pairs = new Uint32Array(spans.length * 2);
-            let offset = 0;
-            for (const [i,r] of spans.entries()) { pairs[i*2] = offset; pairs[i*2+1] = r.start; offset += r.count; }
-            if (!this.channelRanges || this.channelRanges.size < pairs.byteLength) {
-                const next = createBuffer({ size: pairs.byteLength, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "vertex channel ranges" });
-                this.channelRanges?.dispose(); this.channelRanges = next;
-            }
-            table = this.channelRanges; table.write(pairs);
-        }
+        const table = this.rangeTable(vertices, spans);
         const limit = this.extract.threadGroup[0] * 65535, output = this.channelScratch.uav;
         for (let base = 0; base < count; base += limit) {
             const length = Math.min(limit, count - base);
@@ -311,7 +344,7 @@ export class GpuGeometryCache {
     readPositions(gpu: GpuGeometry, first = 0, count = gpu.vertexCount - first, spare?: ArrayBuffer): Promise<ArrayBuffer> {
         if (!Number.isSafeInteger(first) || !Number.isSafeInteger(count) || first < 0 || count <= 0 || count > gpu.vertexCount - first)
             throw new NovaError("NV-GEOMETRY-0001", `expected a nonempty vertex range within ${gpu.vertexCount} vertices, got first=${first}, count=${count}`);
-        return this.extractChannels(gpu.vertices, [{start:first,count}], count, count * 12,
+        return this.extractChannels(gpu.vertices, [{start:first,end:first+count}], count, count * 12,
             { ...unusedFields, position: 0 }, spare);
     }
 
@@ -338,11 +371,12 @@ export class GpuGeometryCache {
     private gatherPositions(vertices: GpuBuffer, history: GpuBuffer, ranges: Range[], cpuEdit = true): void {
         this.gather ??= createComputePipeline({ file: "nova/position_history.slang", entry: "main", name: "nova position history" });
         this.touch ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova history SRV" });
-        const limit = this.gather.threadGroup[0] * 65535;
-        for (const { start, end } of ranges) for (let first = start; first < end; first += limit) {
-            const count = Math.min(limit, end - first);
-            this.gather.dispatchThreads({ vertices, history: history.uav, first, count }, [count]);
-            if (cpuEdit) this.gathered += count;
+        const limit = this.gather.threadGroup[0] * 65535, count = itemCount(ranges);
+        const table = this.rangeTable(vertices, ranges);
+        for (let base = 0; base < count; base += limit) {
+            const length = Math.min(limit, count - base);
+            this.gather.dispatchThreads({ vertices, history: history.uav, table, base, length, first: ranges[0]!.start, spanCount: ranges.length }, [length]);
+            if (cpuEdit) this.gathered += length;
         }
         this.touch.dispatch({ buffer: history }, [1]);
     }
@@ -384,6 +418,33 @@ export class GpuGeometryCache {
         this.submitted += data.byteLength;
     }
 
+    // Keep short lists on the direct copy path. Dispatch once per batch for fragmented edits.
+    private writePatches(buffer: GpuBuffer, data: Float32Array | Uint32Array | Uint8Array, ranges: Range[], stride: 4 | 64): void {
+        if (ranges.length <= directWriteLimit) {
+            let offset = 0;
+            for (const {start, end} of ranges) {
+                const bytes = (end - start) * stride;
+                this.writeGeometry(buffer, new Uint8Array(data.buffer, data.byteOffset + offset, bytes), start * stride);
+                offset += bytes;
+            }
+            return;
+        }
+        this.scatter ??= createComputePipeline({ file: "nova/scatter.slang", entry: "main", name: "nova geometry patches" });
+        this.touch ??= createComputePipeline({ file: "nova/touch.slang", entry: "main", name: "nova geometry SRV" });
+        if (!this.patchScratch || this.patchScratch.size < data.byteLength) {
+            const next = createBuffer({ size: data.byteLength, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "geometry patches" });
+            this.patchScratch?.dispose(); this.patchScratch = next;
+        }
+        const table = this.rangeTable(buffer, ranges);
+        this.writeGeometry(this.patchScratch, data);
+        const count = data.byteLength / stride, limit = this.scatter.threadGroup[0] * 65535;
+        for (let base = 0; base < count; base += limit) {
+            const length = Math.min(limit, count - base);
+            this.scatter.dispatchThreads({ data: this.patchScratch, table, output: buffer.uav, base, length, spanCount: ranges.length, stride }, [length]);
+        }
+        this.touch.dispatch({ buffer }, [1]);
+    }
+
     /** Triangle data: uint32 indices and 64-byte vertices (float32 XYZ, normal, UV0, tangent, UV1, half RGBA).
      * Supply complete triangles, non-normalized XYZ and one value per vertex for each included channel.
      * Normalized integer channels decode before packing. Uint8/16 colors always use [0,1].
@@ -391,7 +452,8 @@ export class GpuGeometryCache {
      * Other attributes stay on the CPU until requested via {@link GpuGeometryCache.getAttributeBuffer}.
      * Edits marked via {@link BufferAttribute.needsUpdate} re-upload the affected buffer only. Standard
      * vertex channels share one interleaved buffer. {@link BufferAttribute.markUpdated} rewrites only changed
-     * records in place while history is available. Reacquire after edits. Vertex count changes revalidate indices.
+     * records in place. Fragmented writes reuse GPU scratch up to the largest batch plus interval metadata
+     * (see {@link GpuGeometryCache.rangeUploadBytes}). Reacquire after edits. Vertex count changes revalidate indices.
      * Pass trackMotion=true on edits with stable vertex identities to retain prior positions on GPU (16 bytes per
      * vertex on first position change). Call {@link GpuGeometryCache.commitMotion} after all draws. Layout or
      * index changes reset correspondence. For GPU deformation call {@link SkinnedMesh.updateSkin} on this cache
@@ -416,19 +478,24 @@ export class GpuGeometryCache {
         }
         // Stage and validate every changed range before modifying any GPU buffer, including mixed index/vertex edits.
         const vertexRanges: Range[] = [], indexRanges: Range[] = [];
-        const patchVertices = reusable && !keepVertices && channels.every((channel, i) =>
-            !channel || collectEdits(channel, previous.channels[i]!, vertexRanges));
+        const moved = trackMotion && keepIndices && versions[0] !== previous!.channels[0];
+        const dirty: Range[] = [];
+        const patchVertices = reusable && !keepVertices && channels.every((channel, i) => {
+            if (!channel) return true;
+            const partial = collectEdits(channel, previous.channels[i]!, vertexRanges);
+            if (i === 0 && moved) {
+                if (partial) for (const range of vertexRanges) dirty.push(range);
+                else dirty.push({ start: 0, end: g.vertexCount });
+            }
+            return partial;
+        });
         const patchIndices = reusable && !keepIndices && g.index && previous.index !== undefined &&
             previous.gpu.indexCount === g.indexCount && collectEdits(g.index, previous.index, indexRanges);
         const vertices = keepVertices || patchVertices ? null : channels ? packVertices(g, channels) : baked.bakedVertices;
         const indices = keepIndices || patchIndices ? null : channels ? packIndices(g) : baked.bakedIndices;
-        const vertexWrites = patchVertices ? merged(vertexRanges).map(({ start, end }) =>
-            ({ data: packVertices(g, channels!, start, end), offset: start * VERTEX_FLOATS * 4 })) : [];
-        const indexWrites = patchIndices ? merged(indexRanges).map(({ start, end }) =>
-            ({ data: packIndices(g, start, end), offset: start * 4 })) : [];
-        const moved = trackMotion && keepIndices && versions[0] !== previous!.channels[0];
-        const dirty: Range[] = [];
-        if (moved && !collectEdits(channels![0]!, previous!.channels[0]!, dirty)) dirty.push({ start: 0, end: g.vertexCount });
+        const vertexRuns = patchVertices ? merged(vertexRanges) : [], indexRuns = patchIndices ? merged(indexRanges) : [];
+        const vertexWrites = patchVertices ? packVertices(g, channels!, vertexRuns) : null;
+        const indexWrites = patchIndices ? packIndices(g, indexRuns) : null;
         const accel = rayTracingSupported() ? BufferUsage.AccelInput : 0;
         const created: GpuBuffer[] = [];
         const upload = (label: string, data: Float32Array | Uint32Array, extra = 0): GpuBuffer => {
@@ -454,8 +521,8 @@ export class GpuGeometryCache {
                     entry.prevVertices = history;
                 }
             }
-            for (const write of vertexWrites) this.writeGeometry(entry.vertices, write.data, write.offset);
-            for (const write of indexWrites) this.writeGeometry(entry.indices, write.data, write.offset);
+            if (vertexWrites) this.writePatches(entry.vertices, vertexWrites, vertexRuns, 64);
+            if (indexWrites) this.writePatches(entry.indices, indexWrites, indexRuns, 4);
             // Keep static BLASes compact. The first in-place position edit promotes the mesh
             // to an updatable BLAS. Further edits reuse its key until topology or buffers change.
             if (patchVertices && keepIndices) {
@@ -473,7 +540,7 @@ export class GpuGeometryCache {
         if (!entry.prevVertices) this.pendingMotion.delete(g.id);
         else if (moved) {
             const pending = this.pendingMotion.get(g.id) ?? [];
-            pending.push(...dirty);
+            for (const range of dirty) pending.push(range);
             this.pendingMotion.set(g.id, pending);
         }
         if (previous) this.dropPacked(previous.gpu, entry);
@@ -484,7 +551,7 @@ export class GpuGeometryCache {
     /** Bind an attribute as a raw ByteAddressBuffer without layout conversion or packing the rest of the mesh.
      * Exact typed-array bytes in vertex order, with zero padding to a multiple of four. Read itemSize,
      * array.BYTES_PER_ELEMENT and normalized from the attribute. Custom shaders decide how to interpret it.
-     * {@link BufferAttribute.markUpdated} patches only the covering four-byte words while history is available.
+     * {@link BufferAttribute.markUpdated} patches only the covering four-byte words.
      * @example const weights = cache.getAttributeBuffer(geometry, "weights"); */
     getAttributeBuffer(g: BufferGeometry, name: string): GpuBuffer {
         const channel = g.getAttribute(name);
@@ -505,8 +572,18 @@ export class GpuGeometryCache {
             return padded;
         };
         if (previous && previous.layout === layout && previous.buffer.size === size && collectEdits(channel, previous.version, ranges)) {
-            for (const { start, end } of merged(ranges, channel.itemSize * array.BYTES_PER_ELEMENT, 4))
-                this.writeGeometry(previous.buffer, bytes(start, end), start);
+            const runs = merged(ranges, channel.itemSize * array.BYTES_PER_ELEMENT, 4);
+            if (runs.length <= directWriteLimit) {
+                for (const { start, end } of runs) this.writeGeometry(previous.buffer, bytes(start, end), start);
+            } else {
+                const packed = new Uint8Array(itemCount(runs));
+                let offset = 0;
+                for (const { start, end } of runs) {
+                    packed.set(bytes(start, end), offset);
+                    offset += end - start;
+                }
+                this.writePatches(previous.buffer, packed, runs.map(r => ({ start: r.start / 4, end: r.end / 4 })), 4);
+            }
             previous.version = channel.version;
             return previous.buffer;
         }
@@ -542,7 +619,10 @@ export class GpuGeometryCache {
         this.geometries.clear(); this.streams.clear(); this.pendingMotion.clear();
         this.channelScratch?.dispose(); this.channelRanges?.dispose(); this.extract?.dispose();
         this.channelScratch = this.channelRanges = this.extract = undefined;
+        this.lastTable = undefined;
         this.vertexReadback = this.xyzReadback = this.indexReadback = undefined;
+        this.patchScratch?.dispose(); this.scatter?.dispose();
+        this.patchScratch = this.scatter = undefined;
         this.gather?.dispose(); this.touch?.dispose();
         this.gather = this.touch = undefined;
     }

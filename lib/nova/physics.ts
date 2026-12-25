@@ -135,8 +135,8 @@ export class RigidBody {
      * samples linear vertex motion and rejects collapsed samples before queuing. Rigid contacts use barycentric
      * velocity at each triangle manifold center, including friction. No swept triangles or character transport.
      * Increase {@link PhysicsOptions.substeps} for fast motion. Use {@link RigidBody.updateMesh} for instant edits.
-     * A full input is scanned once for changed regions. Motion storage spans up to 32 runs including nearby
-     * gaps, and retains peak capacity. Returns changed vertex count and retained shape bytes. See {@link Physics.stats}.
+     * A full input is scanned for changed regions. Motion storage tracks only moving vertices and their
+     * contiguous runs, retaining peak capacity. Returns changed vertex count and retained shape bytes. See {@link Physics.stats}.
      * @example
      * const pose = await geometry.readPosePositions(cache);
      * body.moveMesh(pose.positions);

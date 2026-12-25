@@ -1046,8 +1046,8 @@ export interface Native {
    */
   vgClose(id: number): void;
   /**
-   * Compare distinct, equal-sized byte streams in whole items. Copy changed runs and return up to 32
-   * pairs of first and exclusive end item. Unchanged items may be included inside a run.
+   * Compare distinct, equal-sized byte streams in whole items. Copy changed runs and return sorted
+   * pairs of first and exclusive end item. Gaps shorter than 16 items can be included.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
   geometryCopyChanged(source: ArrayBufferView | ArrayBuffer, target: ArrayBufferView | ArrayBuffer, stride: number): number[];

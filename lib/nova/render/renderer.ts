@@ -1255,7 +1255,7 @@ export class Renderer {
             { kind:"mesh", objectId:range.meshId, geometryId:range.geometryId, ...hit };
     }
 
-    private collectGraphics(geometryUploadBytes: number, positionHistoryVertices: number) {
+    private collectGraphics(geometryUploadBytes: number, positionHistoryVertices: number, geometryRangeUploadBytes: number) {
         const reference = this.modeName === "reference";
         const vendor = this.upscalerName === "dlss" || this.upscalerName === "fsr";
         const ao = reference ? null : this.rtaoActive ? "ray" : this.aoActive ? "screen" : null;
@@ -1265,6 +1265,8 @@ export class Renderer {
             packedInstances: this.packedInstances,
             /** Geometry cache CPU payload queued this render, excluding instances, materials, GPU deformation and acceleration structures. See {@link BufferAttribute.markUpdated}. */
             geometryUploadBytes,
+            /** Interval metadata for geometry and motion, additional to geometryUploadBytes. */
+            geometryRangeUploadBytes,
             /** GPU positions written for CPU mesh motion, including initialization. */
             positionHistoryVertices,
             trackVertexMotion: this.trackVertexMotion,
@@ -1343,8 +1345,8 @@ export class Renderer {
         } as const;
     }
 
-    private publishGraphics(geometryUploadBytes: number, positionHistoryVertices: number): void {
-        this.lastGraphics = this.collectGraphics(geometryUploadBytes, positionHistoryVertices);
+    private publishGraphics(geometryUploadBytes: number, positionHistoryVertices: number, geometryRangeUploadBytes: number): void {
+        this.lastGraphics = this.collectGraphics(geometryUploadBytes, positionHistoryVertices, geometryRangeUploadBytes);
         this.pixelsReady = !this.lastGraphics.reference;
         if (this.presenting) {
             const host = globalThis as { __novaGraphics?: GraphicsSnapshot; __novaPresented?: Renderer };
@@ -1552,7 +1554,7 @@ export class Renderer {
         if (this.lookData && (this.modeName !== "raster" || this.upscaling || this.reducing || this.hdrOutput)) {
             throw new NovaError("NV-RENDER-0001", "look data needs SDR raster at output resolution");
         }
-        const uploaded = this.resources.uploadedBytes;
+        const uploaded = this.resources.uploadedBytes, tables = this.resources.rangeUploadBytes;
         this.atmosphereState?.beforeRender();
         const history = this.resources.historyVertices;
         this.prepare(scene, camera);
@@ -1561,7 +1563,8 @@ export class Renderer {
         this.resources.commitMotion();
         this.frameIndex++;
         this.info.frame = this.frameIndex;
-        this.publishGraphics(this.resources.uploadedBytes - uploaded, this.resources.historyVertices - history);
+        this.publishGraphics(this.resources.uploadedBytes - uploaded, this.resources.historyVertices - history,
+            this.resources.rangeUploadBytes - tables);
     }
 
     dispose(): void {

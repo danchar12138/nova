@@ -825,3 +825,29 @@ it("project deformation > distant moving runs retain per-contact velocity, rejec
         }
     } finally {world.dispose();}
 });
+
+it("project deformation > many separated single vertices have the same motion budget at different spacings", () => {
+    for (const stride of [3,127]) {
+        const world = new Physics({autoStep:false,substeps:4});
+        try {
+            const n = 512, v = new Float32Array(3*65536), indices:number[] = [];
+            for (let i=0;i<n;i++) {
+                const k = 7+i*stride, x = i*4;
+                v.set([x,0,0,x+2,0,0,x,2,0],3*k);
+                indices.push(k,k+1,k+2);
+            }
+            const floor = world.addBody({shape:"refitMesh",motion:"static",vertices:v,indices});
+            const initial = floor.updateMesh(v).storageBytes;
+            for (let i=0;i<n;i++) v[3*(7+i*stride)+2] = i%2 ? 1 : -1;
+            const stats = floor.moveMesh(v.subarray(12),4);
+            expect(stats.changedVertices).toBe(n);
+            expect(stats.storageBytes-initial).toBeLessThan(n*48);
+            world.step(1/60);
+            expect(floor.updateMesh(v).changedVertices).toBe(0);
+            for (const i of [0,31,32,257,n-1]) {
+                const hit = world.raycast([i*4+.5,.5,3],[0,0,-1],6)!;
+                expect(hit.distance).toBeCloseTo(i%2 ? 2.5 : 3.5,5);
+            }
+        } finally {world.dispose();}
+    }
+});

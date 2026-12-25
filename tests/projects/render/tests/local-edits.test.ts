@@ -10,8 +10,9 @@ it("local edits > raster, CPU picking and hybrid ray visibility follow local pos
     r.rayTracedGi = r.rayTracedReflections = r.gi.enabled = r.caustics.enabled = false;
     const scene = new Scene(), camera = new PerspectiveCamera(36, 1, 0.01, 20);
     camera.position.z = 3; scene.background = new Color(0, 0, 0);
-    const p = new BufferAttribute(Float32Array.of(-8,-8,0, 8,-8,0, 0,8,0, 0,-6,0), 3);
-    const uv = new BufferAttribute(new Float32Array(8), 2);
+    const p = new BufferAttribute(new Float32Array(3*131), 3);
+    p.array.set([-8,-8,0, 8,-8,0, 0,8,0, 0,-6,0]);
+    const uv = new BufferAttribute(new Float32Array(2*p.count), 2);
     const g = new BufferGeometry().setAttribute("position",p).setAttribute("uv",uv).setIndex([0,1,2]);
     g.computeVertexNormals();
     const material = new MeshPhysicalMaterial({ color: 0xffffff, roughness: 1, side: DoubleSide });
@@ -48,7 +49,9 @@ it("local edits > raster, CPU picking and hybrid ray visibility follow local pos
             }
             await sample(true);
             p.setXYZ(2,0,-6,0).markUpdated(2); await sample(false,64,1);
-            p.setXYZ(2,0,8,0).markUpdated(2); await sample(true,64,0,1);
+            for (let i=130; i>=2; i-=2) p.setXYZ(i,0,8,0).markUpdated(i);
+            await sample(true,65*64,0,1);
+            expect(r.graphicsSnapshot()?.geometryRangeUploadBytes).toBe(hybrid ? 0 : 65*8);
             g.index!.array[2]=3; g.index!.markUpdated(2); await sample(false,4,1);
             g.index!.array[2]=2; g.index!.markUpdated(2); await sample(true,4,1);
             uv.array[2]=1; uv.markUpdated(1); await sample(true,64,0);

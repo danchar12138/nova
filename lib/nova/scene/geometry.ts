@@ -48,16 +48,42 @@ export function attributeValue(attr: BufferAttribute, index: number): number {
 
 // Each consumer reads from its own revision. No consumer clears another's pending edits.
 type Edit = { start: number; end: number };
-const changes = new WeakMap<BufferAttribute, { revisions: Edit[][]; size: number }>();
-const historyLength = 32, historyRanges = 512;
+// A number means every item in this subtree was written at that revision. Split only at
+// edit boundaries. Space depends on the stream, never on how many frames a view skipped.
+type Revisions = number | { left: Revisions; right: Revisions; oldest: number; newest: number };
+const changes = new WeakMap<BufferAttribute, { base: number; version: number; root: Revisions }>();
+
+function stamp(node: Revisions, first: number, last: number, edit: Edit, version: number): Revisions {
+    if (edit.start <= first && last <= edit.end) return version;
+    const mid = Math.floor((first + last) / 2);
+    if (typeof node === "number") node = { left: node, right: node, oldest: node, newest: node };
+    if (edit.start < mid) node.left = stamp(node.left, first, mid, edit, version);
+    if (edit.end > mid) node.right = stamp(node.right, mid, last, edit, version);
+    if (node.left === node.right) return node.left;
+    node.oldest = Math.min(typeof node.left === "number" ? node.left : node.left.oldest,
+        typeof node.right === "number" ? node.right : node.right.oldest);
+    node.newest = version;
+    return node;
+}
 
 /** @internal Append complete item ranges since a cache revision, or return false for full refresh. */
-export function collectEdits(attribute: BufferAttribute, version: number, out: { start: number; end: number }[]): boolean {
-    const count = attribute.version - version;
-    if (!count) return true;
+export function collectEdits(attribute: BufferAttribute, version: number, out: Edit[]): boolean {
+    if (attribute.version === version) return true;
     const history = changes.get(attribute);
-    if (!history || count < 0 || count > history.revisions.length) return false;
-    for (let i = history.revisions.length - count; i < history.revisions.length; i++) out.push(...history.revisions[i]!);
+    if (!history || history.version !== attribute.version || version < history.base || version > history.version) return false;
+    const initial = out.length;
+    function visit(node: Revisions, start: number, end: number): void {
+        if ((typeof node === "number" ? node : node.newest) <= version) return;
+        if (typeof node === "number" || node.oldest > version) {
+            if (out.length > initial && out[out.length-1]!.end === start) out[out.length-1]!.end = end;
+            else out.push({ start, end });
+            return;
+        }
+        const mid = Math.floor((start + end) / 2);
+        visit(node.left, start, mid);
+        visit(node.right, mid, end);
+    }
+    visit(history.root, 0, attribute.count);
     return true;
 }
 
@@ -80,7 +106,8 @@ export class BufferAttribute {
      * Start and count use zero-based vertex or index items. No needsUpdate or reset required.
      * See {@link GpuGeometryCache.uploadedBytes} or {@link Renderer.graphicsSnapshot} for upload costs.
      * Bounds and index groupings invalidate as for a full edit. Each cache merges overlapping ranges.
-     * After more than 32 missed revisions or 512 intervals, a full change or a layout change, consumers refresh in full.
+     * For dense edits one covering range costs fewer CPU calls and can upload unchanged items within it.
+     * Each view tracks its own revision. Full changes or layout changes require a full refresh.
      * NV-GEOMETRY-0001 rejects empty, fractional or out-of-bounds ranges before invalidation.
      * @example
      * positions.array.set(updatedXYZ, firstVertex * 3);
@@ -93,13 +120,11 @@ export class BufferAttribute {
     }
     private publish(edits: Edit[]): void {
         if (!edits.length) return;
-        if (edits.length > historyRanges) { this.needsUpdate = true; return; }
         let history = changes.get(this);
-        if (!history) changes.set(this, history = { revisions: [], size: 0 });
-        while (history.revisions.length >= historyLength || history.size + edits.length > historyRanges)
-            history.size -= history.revisions.shift()!.length;
-        history.revisions.push(edits);
-        history.size += edits.length;
+        if (!history || history.version !== this.version)
+            changes.set(this, history = { base: this.version, version: this.version, root: this.version });
+        history.version++;
+        for (const edit of edits) history.root = stamp(history.root, 0, this.count, edit, history.version);
         this.invalidate();
     }
     /** Compare and copy incoming items into this attribute (差异更新、局部上传). Use for a new array
@@ -109,8 +134,8 @@ export class BufferAttribute {
      * from {@link GpuGeometryCache.readVertexChannels}. Sparse input requires independent storage.
      * Comparison uses raw bits, including signed zero. No conversion.
      * Returns the published ranges in destination items, sorted and disjoint. Empty means no version change.
-     * Scans the input in 64-item blocks. Nearby changes can include gaps, with at most 32 changes per input interval.
-     * One call publishes one revision. See {@link BufferAttribute.markUpdated} for history limits. See {@link GpuGeometryCache.uploadedBytes}.
+     * Runs may bridge gaps shorter than 16 items. Longer unchanged intervals are never copied.
+     * One call publishes one revision. See {@link BufferAttribute.markUpdated} for cache behavior. See {@link GpuGeometryCache.uploadedBytes}.
      * @example
      * const { positions, first } = await renderer.readPosePositions(mesh);
      * const edits = geometry.getAttribute("position")!.copyChanged(positions, first);
@@ -236,8 +261,11 @@ function updateBlocks(g: BufferGeometry, p: BufferAttribute): Float64Array {
     // Do not publish a partially updated cache if malformed input interrupts a reduction.
     localBounds.delete(g);
     if (!partial) native.geometryBlockBounds(p.array, blockSize, boxes);
-    else for (const { start, end } of ranges) {
-        const first = Math.floor(start / blockSize), last = Math.ceil(end / blockSize);
+    else for (let i = 0; i < ranges.length; i++) {
+        const first = Math.floor(ranges[i]!.start / blockSize);
+        let last = Math.ceil(ranges[i]!.end / blockSize);
+        while (i + 1 < ranges.length && ranges[i+1]!.start < (last + 1) * blockSize)
+            last = Math.ceil(ranges[++i]!.end / blockSize);
         native.geometryBlockBounds(p.array.subarray(first * blockSize * 3, last * blockSize * 3), blockSize,
             boxes.subarray(first * 6, last * 6));
     }

@@ -69,8 +69,8 @@ Result<std::vector<uint32_t>> geometryCopyChanged(std::span<const uint8_t> sourc
         return makeError(err::GEOMETRY_1, "geometryCopyChanged needs equal non-overlapping streams of whole items");
     const auto changes = changedRanges(target.data(), source.data(), uint32_t(source.size() / stride), stride);
     std::vector<uint32_t> bounds;
-    bounds.reserve(2 * changes.size);
-    for (const auto& [first, end] : changes.items()) {
+    bounds.reserve(2 * changes.size());
+    for (const auto& [first, end] : changes) {
         const size_t offset = size_t(first) * stride;
         std::memcpy(target.data() + offset, source.data() + offset, size_t(end - first) * stride);
         bounds.push_back(first);

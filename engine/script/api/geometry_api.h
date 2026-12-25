@@ -10,8 +10,8 @@
 namespace nova::script::api {
 
 // @fn
-/// Compare distinct, equal-sized byte streams in whole items. Copy changed runs and return up to 32
-/// pairs of first and exclusive end item. Unchanged items may be included inside a run.
+/// Compare distinct, equal-sized byte streams in whole items. Copy changed runs and return sorted
+/// pairs of first and exclusive end item. Gaps shorter than 16 items can be included.
 Result<std::vector<uint32_t>> geometryCopyChanged(std::span<const uint8_t> source, std::span<uint8_t> target,
                                                   uint32_t stride);
 
