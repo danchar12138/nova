@@ -255,8 +255,14 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     sheenRoughnessMap: Texture | null = null;
     /** Linear red channel multiplies transmission. */
     transmissionMap: Texture | null = null;
+    /** Linear green channel multiplies the volume thickness factor. */
+    thicknessMap: Texture | null = null;
     /** Resident texture. Linear red channel multiplies iridescence. */
     iridescenceMap: Texture | null = null;
+    /** Resident texture. Linear green channel maps iridescenceThicknessRange. */
+    iridescenceThicknessMap: Texture | null = null;
+    /** Resident sRGB texture. RGB multiplies the dielectric specular color. */
+    specularColorMap: Texture | null = null;
     /** Resident texture. Alpha multiplies specularIntensity. */
     specularIntensityMap: Texture | null = null;
     constructor(parameters?: MaterialParameters<MeshPhysicalMaterial>) {

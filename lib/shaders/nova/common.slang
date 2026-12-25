@@ -119,6 +119,7 @@ struct MaterialData
     float4 modelParams;      // shading model specific (hair: x shift, y azimuthal roughness; eye: x iris depth, y iris radius, z cornea ior)
     float4 uvRot[3];         // last zw: coat view + 1 (uint bits), scale; KHR_texture_transform rotation (radians) of slot s in uvRot[s / 4][s % 4]; 0 = none
     uint4 layerViews;        // one-based texture views: coat roughness, iridescence, specular weight, sheen roughness
+    uint4 extensionViews;    // one-based texture views: volume thickness, specular color, iridescence thickness, reserved
 };
 // Compile-time selection preserves declared scalar behavior in existing playable variants.
 float2 matNormalScale(MaterialData m)

@@ -48,7 +48,7 @@ export function isRefractive(material: Material): boolean {
  * @example
  * const materials = new Float32Array(materialCount * MATERIAL_FLOATS);
  */
-export const MATERIAL_FLOATS = 132;
+export const MATERIAL_FLOATS = 136;
 /**
  * Size in floats of one packed light (LightData in nova/common.slang).
  *
@@ -560,6 +560,7 @@ export class GpuSceneResources extends GpuGeometryCache {
         let roughMap: Texture | null = null, metalMap: Texture | null = null;
         let metalnessView = INVALID;
         let transmission = 0, thickness = 0, attenuationDistance = 0, attenuationColor: [number, number, number] = [1, 1, 1];
+        let thicknessMap: Texture | null = null, specularColorMap: Texture | null = null, iridescenceThicknessMap: Texture | null = null;
         if (material instanceof MeshBasicMaterial) {
             base = [0, 0, 0, material.opacity];
             emission = [material.color.r, material.color.g, material.color.b];
@@ -599,6 +600,9 @@ export class GpuSceneResources extends GpuGeometryCache {
                 specularColor = [material.specularColor.r, material.specularColor.g, material.specularColor.b];
                 slots[TEX_COAT] = material.clearcoatMap;
                 slots[TEX_TRANSMISSION] = material.transmissionMap;
+                thicknessMap = material.thicknessMap;
+                specularColorMap = material.specularColorMap;
+                iridescenceThicknessMap = material.iridescenceThicknessMap;
                 slots[TEX_SHEEN_COLOR] = material.sheenColorMap;
                 const layers = ["clearcoatRoughnessMap", "iridescenceMap", "specularIntensityMap", "sheenRoughnessMap"] as const;
                 for (const [i, key] of layers.entries()) {
@@ -662,7 +666,7 @@ export class GpuSceneResources extends GpuGeometryCache {
             transmission === 0 && (material instanceof MeshStandardMaterial || material instanceof OpenPBRMaterial)) {
             const albedo = slots[TEX_BASE_COLOR];
             if (albedo && !isVirtualTexture(albedo) && albedo.wrapS === "repeat" && albedo.wrapT === "repeat" &&
-                slots.slice(1).every((t) => t === null) && !outU.subarray(f + 128, f + 132).some(Boolean)) {
+                slots.slice(1).every((t) => t === null) && !outU.subarray(f + 128, f + 136).some(Boolean)) {
                 flags |= 32;   // kMatAntiTile
                 this.hasAntiTile = true;
             }
@@ -699,6 +703,10 @@ export class GpuSceneResources extends GpuGeometryCache {
             outU[f + 126] = this.textureView(material.clearcoatNormalMap) + 1;
             out[f + 127] = material.clearcoatNormalScale;
         }
+        // Independent extension views retain their own sampler, transform, UV channel and color space.
+        if (thicknessMap) outU[f + 132] = this.textureView(thicknessMap) + 1;
+        if (specularColorMap) outU[f + 133] = this.textureView(specularColorMap) + 1;
+        if (iridescenceThicknessMap) outU[f + 134] = this.textureView(iridescenceThicknessMap) + 1;
         out[f + 80] = transmission; out[f + 81] = thickness; out[f + 82] = attenuationDistance;
         out[f + 83] = material instanceof MeshPhysicalMaterial ? material.dispersion : 0;
         out.set([...attenuationColor, 0], f + 84);

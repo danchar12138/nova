@@ -307,7 +307,7 @@ float3 refractedLight(ForwardParams fp, EnvData env, FrameData f, MaterialData m
     float3 refracted = refract(-viewDir, s.normal, eta);
     if (all(refracted == 0.0))
         refracted = reflect(-viewDir, s.normal);   // total internal reflection cannot happen entering from air; guards NaNs
-    float thickness = md.transmission.y;
+    float thickness = s.transmissionThickness;
     // Thin surfaces (thickness 0) do not bend the ray; thick ones move the exit point along the refracted direction.
     float3 exitPoint = position + refracted * thickness;
     float4 clip = mul(f.viewProj, float4(exitPoint, 1.0));

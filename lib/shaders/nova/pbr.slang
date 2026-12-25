@@ -70,6 +70,7 @@ struct Surface
     float transmission;   // weight of the transmission (path tracers; the forward pass refracts through its own path)
     float3 transmissionColor;  // color the light takes on after `transmissionDepth`
     float transmissionDepth;   // metres, 0 = no absorption
+    float transmissionThickness; // raster refraction thickness after the optional glTF map
     uint model;           // kModel*
     float4 modelParams;   // hair: x tilt of the cuticle (radians), y azimuthal width, w fibre radius (m); skin: z = 1 when the screen space scattering takes the diffuse light; eye: x iris depth, y iris radius, z cornea ior
     float4 eyeInfo;       // eye: xy planar uv offset from the iris center (before the iris parallax), z handedness of the tangent frame
@@ -107,6 +108,7 @@ Surface surfaceDefaults()
     s.transmission = 0.0;
     s.transmissionColor = float3(1, 1, 1);
     s.transmissionDepth = 0.0;
+    s.transmissionThickness = 0.0;
     s.model = 0;
     s.modelParams = float4(0.05, 0.3, 0, 0);
     s.eyeInfo = float4(0, 0, 1, 0);
@@ -795,7 +797,9 @@ void applyMaterialExt(MaterialData m, float3 tangent, float3 bitangent, inout Su
     s.tangent = m.layerA.y > 0.0 && angle != 0.0 ? normalize(tangent * cos(angle) + bitangent * sin(angle)) : tangent;
     s.thinFilm = m.layerA.w;
     s.thinFilmIor = m.layerB.x;
-    s.thinFilmThickness = 0.5 * (m.layerB.y + m.layerB.z);
+    // glTF uses the maximum when no thickness texture is present. A texture below remaps min..max.
+    s.thinFilmThickness = m.layerB.z;
+    s.transmissionThickness = m.transmission.y;
     s.subsurface = m.specColorSss.w;
     s.subsurfaceColor = m.sssColor.rgb;
     s.subsurfaceRadius = m.sssColor.w;
@@ -846,6 +850,12 @@ float applyMaterialLayerTextures(MaterialData m, float4 uv, float4 dx, float4 dy
         s.sheenColor *= layerSample(m, kTexSheenColor, uv, dx, dy).rgb;
     if (m.layerViews.w != 0u)
         s.sheenRoughness *= layerViewSample(m, m.layerViews.w, uv, dx, dy).a;
+    if (m.extensionViews.x != 0u)
+        s.transmissionThickness *= layerViewSample(m, m.extensionViews.x, uv, dx, dy).g;
+    if (m.extensionViews.y != 0u)
+        s.specularColor *= layerViewSample(m, m.extensionViews.y, uv, dx, dy).rgb;
+    if (m.extensionViews.z != 0u)
+        s.thinFilmThickness = lerp(m.layerB.y, m.layerB.z, layerViewSample(m, m.extensionViews.z, uv, dx, dy).g);
     float transmission = m.transmission.x;
     if (m.tex[kTexTransmission] != kInvalid)
         transmission *= layerSample(m, kTexTransmission, uv, dx, dy).r;

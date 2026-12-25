@@ -44,8 +44,13 @@ describe("GLTFLoader material extensions", () => {
         expect(Array.from((m.sheenColorMap!.data as Uint8Array).slice(0, 3))).toEqual([255, 128, 0]);
         expect((m.sheenRoughnessMap!.data as Uint8Array)[3]).toBe(204);
         expect((m.transmissionMap!.data as Uint8Array)[0]).toBe(200);
+        expect((m.thicknessMap!.data as Uint8Array)[1]).toBe(102);
         expect((m.specularIntensityMap!.data as Uint8Array)[3]).toBe(100);
+        expect(m.specularColorMap).not.toBeNull();
+        expect(m.specularColorMap!.colorSpace).toBe("srgb");
         expect(m.iridescenceMap).toBe(null);
+        expect(m.iridescenceThicknessMap).not.toBeNull();
+        expect(m.iridescenceThicknessMap!.colorSpace).toBe("linear");
         near(m.anisotropy, 0.75); near(m.anisotropyRotation, 0.25);
         expect(m.anisotropyMap).not.toBeNull();
         expect(Array.from((m.anisotropyMap!.data as Uint8Array).slice(0, 3))).toEqual([255, 128, 0]);

@@ -361,8 +361,11 @@ constexpr LayerTexture layerTextures[] = {
     {"KHR_materials_clearcoat", "clearcoatRoughnessTexture", "coatRoughness", TextureUse::Data},
     {"KHR_materials_clearcoat", "clearcoatNormalTexture", "coatNormal", TextureUse::Normal},
     {"KHR_materials_transmission", "transmissionTexture", "transmission", TextureUse::Data},
+    {"KHR_materials_volume", "thicknessTexture", "thickness", TextureUse::Data},
     {"KHR_materials_iridescence", "iridescenceTexture", "iridescence", TextureUse::Data},
+    {"KHR_materials_iridescence", "iridescenceThicknessTexture", "iridescenceThickness", TextureUse::Data},
     {"KHR_materials_specular", "specularTexture", "specular", TextureUse::Data},
+    {"KHR_materials_specular", "specularColorTexture", "specularColor", TextureUse::Color},
     {"KHR_materials_sheen", "sheenColorTexture", "sheenColor", TextureUse::Color},
     {"KHR_materials_sheen", "sheenRoughnessTexture", "sheenRoughness", TextureUse::Data},
     {"KHR_materials_anisotropy", "anisotropyTexture", "anisotropy", TextureUse::Data},
@@ -591,11 +594,6 @@ void warnUnsupportedExtension(Document& doc, const std::string& extension, const
     doc.warn("unsupported-extension", where, "unsupported extension " + extension + ": it is ignored");
 }
 
-// A texture of a material extension: only the factor of the extension is imported, so tell the author about the texture.
-void warnTexture(Document& doc, const std::string& material, const char* extension, const json& e, const char* key) {
-    if (e.contains(key)) doc.warn("unsupported-extension", material, std::string("unsupported extension texture ") + extension + "." + key + ": only the factor is imported");
-}
-
 json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t index, double scale) {
     const std::string name = m.value("name", "material " + std::to_string(index));
     json out = {{"name", name}};
@@ -623,8 +621,8 @@ json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t inde
             out["coatWeight"] = ext["KHR_materials_clearcoat"].value("clearcoatFactor", 0.0);
             out["coatRoughness"] = ext["KHR_materials_clearcoat"].value("clearcoatRoughnessFactor", 0.0);
         }
-        // Layer extensions: each becomes an optional object that lib/nova/assets/gltf.ts maps onto MeshPhysicalMaterial (and from there onto OpenPBR).
-        // Factors are imported; the textures of clear coat, sheen, transmission, specular and iridescence are channel packed below (the others are reported).
+        // Layer extensions become optional MeshPhysicalMaterial properties in the TypeScript loader.
+        // Preserve every declared texture with its authored channel, color space and transform.
         auto arrayOr = [](const json& e, const char* key, json fallback) { return e.contains(key) && e[key].is_array() ? e[key] : fallback; };
         if (ext.contains("KHR_materials_transmission")) {
             const json& e = ext["KHR_materials_transmission"];
@@ -636,7 +634,6 @@ json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t inde
             out["volume"] = {{"thickness", e.value("thicknessFactor", 0.0) * scale},
                              {"attenuationDistance", e.contains("attenuationDistance") ? e["attenuationDistance"].get<double>() * scale : 0.0},
                              {"attenuationColor", arrayOr(e, "attenuationColor", json::array({1.0, 1.0, 1.0}))}};
-            warnTexture(doc, name, "KHR_materials_volume", e, "thicknessTexture");
         }
         if (ext.contains("KHR_materials_sheen")) {
             const json& e = ext["KHR_materials_sheen"];
@@ -645,7 +642,6 @@ json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t inde
         if (ext.contains("KHR_materials_specular")) {
             const json& e = ext["KHR_materials_specular"];
             out["specular"] = {{"factor", e.value("specularFactor", 1.0)}, {"color", arrayOr(e, "specularColorFactor", json::array({1.0, 1.0, 1.0}))}};
-            warnTexture(doc, name, "KHR_materials_specular", e, "specularColorTexture");
         }
         if (ext.contains("KHR_materials_anisotropy")) {
             const json& e = ext["KHR_materials_anisotropy"];
@@ -655,7 +651,6 @@ json bakeMaterial(Document& doc, TextureBaker& baker, const json& m, size_t inde
             const json& e = ext["KHR_materials_iridescence"];
             out["iridescence"] = {{"factor", e.value("iridescenceFactor", 0.0)}, {"ior", e.value("iridescenceIor", 1.3)},
                                   {"thicknessMin", e.value("iridescenceThicknessMinimum", 100.0)}, {"thicknessMax", e.value("iridescenceThicknessMaximum", 400.0)}};
-            warnTexture(doc, name, "KHR_materials_iridescence", e, "iridescenceThicknessTexture");
         }
         if (ext.contains("KHR_materials_dispersion")) out["dispersion"] = ext["KHR_materials_dispersion"].value("dispersion", 0.0);
         // Everything else under "extensions" of a material has no mapping: say so instead of dropping it silently.

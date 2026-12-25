@@ -27,4 +27,5 @@ void layers(uint3 id : SV_DispatchThreadID) {
     p.output[0] = float4(s.coatWeight, s.coatRoughness, s.thinFilm, s.specularWeight);
     p.output[1] = float4(s.sheenColor, s.sheenRoughness);
     p.output[2] = float4(t, 0, 0, 0);
+    p.output[3] = float4(s.transmissionThickness, s.specularColor.r, s.thinFilmThickness, s.thinFilm);
 }

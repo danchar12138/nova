@@ -187,7 +187,7 @@ it("texture UV > repeated authored albedo is unchanged unless stochastic samplin
 it("texture UV > samples independent layer channels in one GPU material without repacking", async () => {
     const resources = new GpuSceneResources(), packed = new Float32Array(MATERIAL_FLOATS);
     const materials = createBuffer({size: packed.byteLength, stride: packed.byteLength, usage: BufferUsage.Storage | BufferUsage.CopyDst});
-    const output = createBuffer({size: 48, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopySrc});
+    const output = createBuffer({size: 64, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopySrc});
     const pipeline = createComputePipeline({file: "texture-uv-probe.slang", entry: "layers", defines: [...BUILTIN_MATERIAL_DEFINES]});
     try {
         const a = texture(0), b = texture(1);
@@ -195,11 +195,12 @@ it("texture UV > samples independent layer channels in one GPU material without 
         const material = new MeshPhysicalMaterial({ clearcoat: 1, clearcoatRoughness: 1, iridescence: 1,
             specularIntensity: 1, sheen: 1, sheenColor: 0xffffff, sheenRoughness: 1, transmission: 0.5,
             clearcoatMap: a, clearcoatRoughnessMap: b, iridescenceMap: b, specularIntensityMap: a,
-            sheenColorMap: a, sheenRoughnessMap: b, transmissionMap: a });
+            sheenColorMap: a, sheenRoughnessMap: b, transmissionMap: a, thickness: 2, thicknessMap: a,
+            specularColorMap: b, iridescenceThicknessMap: a, iridescenceThicknessRange: [100, 400] });
         resources.packMaterial(material, packed, new Uint32Array(packed.buffer), 0);
         materials.write(packed); pipeline.dispatchThreads({materials, output: output.uav}, [1]);
         const result = new Float32Array(await output.read());
-        const expected = [0.1,0.7,0.8,0.4, 0.1,0.2,0.3,0.5, 0.05,0,0,0];
+        const expected = [0.1,0.7,0.8,0.4, 0.1,0.2,0.3,0.5, 0.05,0,0,0, 0.4,0.8,160,0.8];
         expect(Array.from(result)).toEqual(Array.from(new Float32Array(expected)));
     } finally { resources.dispose(); materials.dispose(); output.dispose(); pipeline.dispose(); }
 });

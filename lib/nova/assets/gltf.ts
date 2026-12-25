@@ -43,7 +43,8 @@ interface BakedMaterial {
     dispersion?: number;
     coatNormalScale?: number;
     textures: Partial<Record<"baseColor" | "metalRough" | "normal" | "occlusion" | "emissive" | "anisotropy" |
-        "coat" | "coatNormal" | "coatRoughness" | "transmission" | "iridescence" | "specular" | "sheenColor" | "sheenRoughness", BakedSlot>>;
+        "coat" | "coatNormal" | "coatRoughness" | "transmission" | "thickness" | "iridescence" | "iridescenceThickness" |
+        "specular" | "specularColor" | "sheenColor" | "sheenRoughness", BakedSlot>>;
 }
 interface BakedTexture {
     name: string; width: number; height: number; mips: number; srgb: boolean; offset: number; size: number; format?: "rgba8" | "bc7" | "bc5" | "bc4";
@@ -251,7 +252,8 @@ export class GLTFLoader {
                 mat = new MeshBasicMaterial({ map: withTransform(m.textures.baseColor) });
                 (mat as MeshBasicMaterial).color.setRGB(m.baseColor[0], m.baseColor[1], m.baseColor[2]);
             } else {
-                const layered = m.coatWeight > 0 || !!(m.transmission || m.volume || m.sheen || m.specular || m.anisotropy || m.iridescence || m.dispersion !== undefined || m.textures.coat || m.textures.coatRoughness || m.textures.coatNormal);
+                const layered = m.coatWeight > 0 || !!(m.transmission || m.volume || m.sheen || m.specular || m.anisotropy || m.iridescence || m.dispersion !== undefined ||
+                    m.textures.coat || m.textures.coatRoughness || m.textures.coatNormal || m.textures.thickness || m.textures.iridescenceThickness || m.textures.specularColor);
                 const std = layered ? new MeshPhysicalMaterial() : new MeshStandardMaterial();
                 std.color.setRGB(m.baseColor[0], m.baseColor[1], m.baseColor[2]);
                 std.roughness = m.roughness;
@@ -275,8 +277,11 @@ export class GLTFLoader {
                     std.clearcoatNormalScale = m.coatNormalScale ?? 1;
                     std.clearcoatRoughnessMap = withTransform(m.textures.coatRoughness);
                     std.transmissionMap = withTransform(m.textures.transmission);
+                    std.thicknessMap = withTransform(m.textures.thickness);
                     std.iridescenceMap = withTransform(m.textures.iridescence);
+                    std.iridescenceThicknessMap = withTransform(m.textures.iridescenceThickness);
                     std.specularIntensityMap = withTransform(m.textures.specular);
+                    std.specularColorMap = withTransform(m.textures.specularColor);
                     std.sheenColorMap = withTransform(m.textures.sheenColor);
                     std.sheenRoughnessMap = withTransform(m.textures.sheenRoughness);
                     std.anisotropyMap = withTransform(m.textures.anisotropy);
