@@ -1,6 +1,8 @@
 """Engineering checks on a committed checkout. Never restore image data or score a game."""
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import json
+import os
 import re
 import subprocess
 import sys
@@ -58,26 +60,64 @@ def count_result(code, out, pattern):
     return ok, details
 
 
-def tool_tests():
-    # A separate process owns discovery and all test patches. Do not run tests in the lint process.
+def tool_patterns():
+    # Split the expensive API, frame-output and recording suites without listing test modules.
+    serial = ('test_*.py',)
+    if (os.cpu_count() or 1) < 6:
+        return serial
+    root = REPO / 'tools/nova_tools'
+    patterns = ('test_[a-e]*.py', 'test_[f-q]*.py', 'test_[!a-q]*.py')
+    groups = [list(root.glob(pattern)) for pattern in patterns]
+    # Keep package discovery intact and include unusual names like test_.py exactly once.
+    if not all(groups) or any(p.is_dir() and (p / '__init__.py').is_file() for p in root.iterdir()):
+        return serial
+    files = sorted(p for group in groups for p in group)
+    return patterns if files == sorted(root.glob(serial[0])) else serial
+
+
+def tool_group(pattern, path):
+    started = time.perf_counter()
     command = [sys.executable, '-u', '-m', 'unittest', 'discover', '-v', '-s', 'tools/nova_tools',
-               '-t', 'tools', '-p', 'test_*.py']
-    path = REPO / 'build/accept/tools.log'
-    path.parent.mkdir(parents=True, exist_ok=True)
+               '-t', 'tools', '-p', pattern]
 
     def latest():
         text = path.read_text(encoding='utf-8', errors='replace')
         starts = re.findall(r'^test_\w+ \(([^)]+)\)', text, re.M)
         return f'{len(starts)} started, last: {starts[-1]}' if starts else 'waiting for first test'
 
-    with path.open('wb') as sink, progress('engineering: tools', latest):
+    with path.open('wb') as sink, progress(f'engineering: tools {pattern}', latest):
         try:
             code = subprocess.run(command, cwd=REPO, timeout=600, stdout=sink, stderr=subprocess.STDOUT).returncode
-        except subprocess.TimeoutExpired:
-            return False, {'error': 'tool tests timed out after 600s', 'log': str(path)}
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, {'count': 0, 'exit': 1, 'error': str(exc), 'log': str(path)}
     out = path.read_text(encoding='utf-8', errors='replace')
     ok, details = count_result(code, out, r'Ran (\d+) tests? in .*\s+OK\s*$')
-    return ok, dict(details, log=str(path))
+    return ok, dict(details, log=str(path), elapsedSeconds=round(time.perf_counter() - started, 3))
+
+
+def tool_tests():
+    # Only subprocesses import tests and install their patches. Each owns its log until exit.
+    path = REPO / 'build/accept/tools.log'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    patterns = tool_patterns()
+    if len(patterns) == 1:
+        return tool_group(patterns[0], path)
+    with ThreadPoolExecutor(max_workers=len(patterns)) as pool:
+        jobs = {pattern: pool.submit(tool_group, pattern, path.with_name(f'tools-{i}.log'))
+                for i, pattern in enumerate(patterns)}
+    groups = {}
+    with path.open('wb') as combined:
+        for pattern, job in jobs.items():
+            ok, details = job.result()
+            groups[pattern] = dict(details, status='passed' if ok else 'failed')
+            combined.write(f'\n=== {pattern} ===\n'.encode())
+            combined.write(Path(details['log']).read_bytes())
+    failed = [key for key, group in groups.items() if group['status'] != 'passed']
+    report = dict(groups=groups, log=str(path), count=sum(g['count'] for g in groups.values()),
+                  exit=next((g['exit'] for g in groups.values() if g.get('exit')), 0))
+    if failed:
+        report['error'] = 'failed tool tests: ' + ', '.join(failed)
+    return not failed, report
 
 
 def ts(project, text_filter=''):
@@ -143,10 +183,13 @@ def main():
         actions = dict(steps)
         checks['dev'] = measure('dev', actions.pop('dev'))
         if checks['dev']['status'] == 'passed':
-            with ThreadPoolExecutor(max_workers=1) as pool:
+            with ThreadPoolExecutor(max_workers=2) as pool:
                 tools = pool.submit(measure, 'tools', actions.pop('tools'))
+                # Lint only reads tracked sources. No shared project cache or runtime.
+                lint_job = pool.submit(measure, 'lint', actions.pop('lint'))
                 for name, action in actions.items():
                     checks[name] = measure(name, action)
+                checks['lint'] = lint_job.result()
                 checks['tools'] = tools.result()
         if snapshot() != head:
             raise ValueError('HEAD changed during acceptance')

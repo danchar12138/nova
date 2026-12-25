@@ -73,6 +73,46 @@ class EngineeringTests(unittest.TestCase):
                 with patch.object(accept_engineering.subprocess, 'run', side_effect=invoke):
                     self.assertEqual(accept_engineering.tool_tests()[0], count == 2 and tail == 'OK' and not code)
 
+    def test_parallel_discovery_covers_each_module_once_and_rejects_partial_success(self):
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(accept_engineering, 'REPO', Path(directory)),
+              patch.object(accept_engineering.os, 'cpu_count', return_value=8) as cores):
+            root = Path(directory) / 'tools/nova_tools'
+            root.mkdir(parents=True)
+            (root / '__init__.py').touch()
+            sample = 'import unittest\nclass T(unittest.TestCase):\n    def test_run(self): pass\n'
+            names = ['api', 'frame', 'record', '9_new', '_extra']
+            for name in names:
+                (root / f'test_{name}.py').write_text(sample, encoding='utf-8')
+            ok, report = accept_engineering.tool_tests()
+            self.assertTrue(ok, report)
+            self.assertEqual(len(report['groups']), 3)
+            self.assertEqual(report['count'], 5)
+            output = Path(report['log']).read_text(encoding='utf-8')
+            for name in names:
+                self.assertEqual(output.count(f'(nova_tools.test_{name}.T.test_run)'), 1)
+            (root / 'test_frame.py').write_text(sample.replace('pass', 'self.skipTest("missing")'), encoding='utf-8')
+            ok, report = accept_engineering.tool_tests()
+            self.assertFalse(ok)
+            self.assertEqual(sum(g['status'] == 'failed' for g in report['groups'].values()), 1)
+            self.assertIn('skipped=1', Path(report['log']).read_text(encoding='utf-8'))
+            with patch.object(accept_engineering.subprocess, 'run',
+                              side_effect=accept_engineering.subprocess.TimeoutExpired('unittest', 600)):
+                ok, report = accept_engineering.tool_tests()
+            self.assertFalse(ok)
+            self.assertTrue(report['exit'])
+            self.assertEqual(report['count'], 0)
+            self.assertTrue(all('timed out' in g['error'] for g in report['groups'].values()))
+            cores.return_value = 2
+            self.assertEqual(accept_engineering.tool_patterns(), ('test_*.py',))
+            cores.return_value = 8
+            (root / 'test_.py').touch()
+            self.assertEqual(accept_engineering.tool_patterns(), ('test_*.py',))
+            (root / 'test_.py').unlink()
+            (root / 'nested').mkdir()
+            (root / 'nested/__init__.py').touch()
+            self.assertEqual(accept_engineering.tool_patterns(), ('test_*.py',))
+
     def test_formatting_preserves_jolt_initialization_and_wrapped_binding_fields(self):
         from bindgen.bindgen import parse_structs
         with tempfile.TemporaryDirectory() as directory:
