@@ -203,9 +203,13 @@ def encode_mp4(out, fps, audio_path=None):
 
 
 RESERVED = set('headless hot ctl shots shots-dir mix run-dir autoshot deterministic'.split())
-RECOVER_HELP = ('Roll back interrupted publication and list pending_encodes. Use their retry_args to encode saved '
-                'frames and WAV without replaying. Active attempts and existing videos are left alone.')
-RECOVER_FIELDS = dict(recovered='rolled-back publications', pending_encodes='interrupted encoding attempts with retry_args')
+RECOVER_HELP = ('Roll back interrupted publication and finish verified retry receipts. For pending_captures use '
+                'rerun_args from frame 1 with current project code and saved replay inputs. For pending_encodes use '
+                'retry_args to encode saved frames and WAV without replay. Active attempts are skipped.')
+RECOVER_FIELDS = dict(recovered='rolled-back publications', confirmed_retries='completed retry receipts',
+                      pending_captures='interrupted capture plans, file counts are not verified frames',
+                      pending_encodes='interrupted or failed encodes with retry_args',
+                      blocked='attempts requiring inspection before recovery')
 RESULT_FIELDS = dict(manifest='attempt or published capture JSON', video='MP4 when encoded, see media for verification',
                      media='timing, verification, capture_s including sheet, prepare_frames_s, mix_review_s, sdr_png_bytes, '
                            'encoder, encode_progress/decode_progress and encode_s/decode_s',
@@ -246,6 +250,11 @@ def record(rest, destination=None):
         return summary('record', 'error', EXIT_ERROR, message=str(exc))
 
 
+def file_stamp(path):
+    info = path.stat()
+    return [info.st_ino, info.st_size, info.st_mtime_ns]
+
+
 def capture_files(folder):
     owned = {'contact.png', 'video.mp4', 'mix.wav', 'mix.json', 'review.html', 'capture.json', 'capture-input.json'}
     files = {}
@@ -254,8 +263,7 @@ def capture_files(folder):
             continue
         if not path.is_file() or path.is_symlink():
             raise ValueError(f'not a regular recording file: {path}')
-        info = path.stat()
-        files[path.name] = [info.st_ino, info.st_size, info.st_mtime_ns]
+        files[path.name] = file_stamp(path)
     return files
 
 
@@ -419,30 +427,128 @@ def attempt_lock(folder):
     return lease(path)
 
 
-def encoding_candidates(project):
-    """Only list completed inputs from stopped attempts. Never take over a running recorder."""
-    base = project / '.nova'
-    for folder in sorted(base.glob('capture-*')):
-        plan = folder / 'attempt.json'
-        if (not re.fullmatch(r'capture-[a-z0-9_]+', folder.name) or plan.resolve() != plan or not plan.is_file()
-                or not (folder / 'record.lock').is_file()):
+def images(stage):
+    # One directory snapshot supplies file sizes on Windows and locates optional HDR sidecars.
+    files, sidecars = {}, set()
+    if stage.is_dir():
+        with os.scandir(stage) as entries:
+            for entry in entries:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                if re.fullmatch(r'frame-[0-9]{4,}\.png', entry.name):
+                    files[entry.name] = entry.stat(follow_symlinks=False).st_size
+                elif entry.name.startswith('frame-') and entry.name.endswith(('.pq.png', '.exr')):
+                    sidecars.add(entry.name)
+    return files, sidecars
+
+
+ATTEMPT_NAME = re.compile(r'(?:record-failed|capture)-[a-z0-9_]+')
+
+
+def saved_plan(folder):
+    pending = folder.name.startswith('capture-')
+    manifest = folder / ('attempt.json' if pending else 'capture.json')
+    inputs = folder / 'media' if pending else folder
+    if (manifest.resolve() != manifest or not manifest.is_file() or inputs.resolve() != inputs
+            or not inputs.is_dir() or (folder / 'publish.json').exists()):
+        raise ValueError(f'missing, linked or publishing recording: {folder}')
+    config = json.loads(manifest.read_bytes())
+    if not isinstance(config, dict) or (not pending and (config.get('schema') != 1 or config.get('result') != 'encode-error')):
+        raise ValueError('invalid recording metadata')
+    return manifest, inputs, config
+
+
+def encoding_settings(config, pending):
+    if pending and (config.get('scope') != 'encode-only' or config.get('result') != 'unconfirmed'):
+        raise ValueError('capture not ready for encoding')
+    frames, fps, audio = (config.get(key) for key in ('frames', 'fps', 'audio'))
+    if (type(frames) is not int or frames < 1 or type(fps) is not int or fps < 1
+            or type(audio) is not bool or (audio and fps != 60)):
+        raise ValueError('invalid recording frame count, fps or audio mode')
+    return frames, fps, audio
+
+
+def save_plan(plan, data):
+    update = plan.with_suffix('.tmp')
+    if update.is_symlink():
+        raise ValueError(f'linked recording metadata: {update}')
+    update.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False) + '\n', encoding='utf-8', newline='\n')
+    update.replace(plan)
+
+
+def confirm_retry(manifest, config, target):
+    intent = config.pop('retry_pending')
+    if (not isinstance(intent, dict) or target.resolve() != target or not target.is_file()
+            or intent.get('stamp') != file_stamp(target)):
+        raise ValueError(f'changed retry video, inspect {manifest}')
+    config['retry'] = dict(scope='encode-only', video=target.name, decoded=intent.get('decoded'))
+    save_plan(manifest, config)
+
+
+def stopped_capture(project, manifest, inputs, data):
+    from .cli import normalize
+    args, layout = data.get('rerun_args'), data.get('images')
+    if (data.get('result') not in ('unconfirmed', 'interrupted', 'error', 'incomplete', 'mix-error')
+            or not isinstance(args, list) or args[:2] != ['record', str(project)]
+            or not isinstance(layout, dict) or type(layout.get('expected')) is not int
+            or not all(isinstance(a, str) and '=' in a for a in args[2:])
+            or normalize('record', args[1:]) != args[1:]):
+        raise ValueError('invalid saved capture options')
+    options = dict(arg.split('=', 1) for arg in args[2:])
+    if 'frames' not in options or 'retry' in options:
+        raise ValueError('missing recording length or conflicting retry')
+    for key, path in frozen_inputs(inputs).items():
+        if key in options and (options[key] != path.relative_to(project).as_posix()
+                               or path.resolve() != path or not path.is_file()):
+            raise ValueError('missing or invalid replay snapshot')
+    return dict(manifest=str(manifest), result=data['result'], rerun_args=args,
+                image_files=len(images(inputs)[0]), expected_images=layout['expected'])
+
+
+def frozen_inputs(stage):
+    return {'input': stage / 'capture-input.json', 'audio-checks': stage.parent / 'checks.json'}
+
+
+def recovery_options(project):
+    captures, encodes, confirmed, blocked = [], [], [], []
+    for folder in sorted((project / '.nova').iterdir()):
+        pending = folder.name.startswith('capture-')
+        if (not ATTEMPT_NAME.fullmatch(folder.name) or folder.resolve() != folder or not folder.is_dir()
+                or (pending and not (folder / 'record.lock').is_file())
+                or (not pending and not (folder / 'capture.json').is_file())):
             continue
         try:
             with attempt_lock(folder) as acquired:
-                if not acquired or (folder / 'video.mp4').exists():
+                if not acquired:
                     continue
-                data = json.loads(plan.read_bytes())
-                if (isinstance(data, dict) and data.get('scope') == 'encode-only' and data.get('result') == 'unconfirmed'
-                        and (folder / 'media/frame-0001.png').is_file()):
-                    yield dict(manifest=str(plan), frames=data.get('frames'), audio=data.get('audio'),
-                               retry_args=['record', str(project), 'retry=' + folder.name])
-        except (OSError, ValueError):
-            continue
+                manifest, inputs, data = saved_plan(folder)
+                target = folder / 'video.mp4'
+                if target.exists() or target.is_symlink():
+                    if 'retry_pending' in data:
+                        encoding_settings(data, pending)
+                        confirm_retry(manifest, data, target)
+                        confirmed.append(dict(manifest=str(manifest), video=str(target)))
+                    continue
+                if pending and data.get('scope') == 'rerun-from-start':
+                    captures.append(stopped_capture(project, manifest, inputs, data))
+                    continue
+                frames, _, audio = encoding_settings(data, pending)
+                files, _ = images(inputs)
+                wav = inputs / 'mix.wav'
+                if len(files) < frames or not all(files.get(f'frame-{i:04d}.png') for i in range(1, frames + 1)):
+                    raise ValueError('missing, linked or empty PNG frames')
+                if audio and (wav.resolve() != wav or not wav.is_file() or not wav.stat().st_size):
+                    raise ValueError('missing, linked or empty mix.wav')
+                encodes.append(dict(manifest=str(manifest), frames=frames, audio=audio,
+                                    retry_args=['record', str(project), 'retry=' + folder.name]))
+        except (OSError, ValueError) as exc:
+            blocked.append(dict(dir=str(folder), message=str(exc)))
+    return dict(pending_captures=captures, pending_encodes=encodes, confirmed_retries=confirmed, blocked=blocked)
 
 
 def retry_encoding(project, name):
     """Re-encode a failed capture without launching the game or replacing a later recording."""
-    if not re.fullmatch(r'(?:record-failed|capture)-[a-z0-9_]+', name):
+    if not ATTEMPT_NAME.fullmatch(name):
         raise ValueError('use retry_args from encode-error or record PROJECT recover')
     folder = project / '.nova' / name
     if folder.resolve() != folder or not folder.is_dir():
@@ -455,11 +561,8 @@ def retry_encoding(project, name):
 
 
 def encode_saved(project, folder):
-    pending = folder.name.startswith('capture-')
-    manifest = folder / ('attempt.json' if pending else 'capture.json')
-    if manifest.resolve() != manifest or not manifest.is_file():
-        raise ValueError(f'missing or linked recording metadata: {manifest}')
-    inputs = folder / 'media' if pending else folder
+    manifest, inputs, config = saved_plan(folder)
+    frames, fps, audio = encoding_settings(config, inputs != folder)
 
     def source(filename):
         path = inputs / filename
@@ -470,14 +573,6 @@ def encode_saved(project, folder):
     target = folder / 'video.mp4'
     if target.exists() or target.is_symlink():
         raise ValueError(f'refusing to replace existing video: {target}')
-    config = json.loads(manifest.read_text(encoding='utf-8'))
-    if (not isinstance(config, dict) or (pending and (config.get('scope') != 'encode-only'
-            or config.get('result') != 'unconfirmed' or (folder / 'publish.json').exists()))):
-        raise ValueError('invalid recording metadata')
-    frames, fps, audio = (config.get(key) for key in ('frames', 'fps', 'audio'))
-    if (type(frames) is not int or frames < 1 or type(fps) is not int or fps < 1
-            or type(audio) is not bool or (audio and fps != 60)):
-        raise ValueError('invalid recording frame count, fps or audio mode')
     if audio and not exe_path(REPO).with_name('nova_mp4.exe').is_file():
         return summary('record', 'not-built', EXIT_ENV, message='nova_mp4.exe is required; run nova build')
     # Only supply the exact sequence to the encoder; never include stray frames from a later run.
@@ -505,15 +600,15 @@ def encode_saved(project, folder):
             return summary('record', 'encode-error', EXIT_ERROR, scope='encode-only', message=why,
                            dir=str(folder), retry_args=retry_args, encoding_evidence=encoding_evidence(media))
         # Publish only the finished file, never a partial stream. Windows rename refuses an existing target.
-        updated = stage / 'capture.json'
-        config['retry'] = dict(scope='encode-only', video=target.name, decoded=media)
-        updated.write_text(json.dumps(config, ensure_ascii=False, allow_nan=False) + '\n', encoding='utf-8', newline='\n')
-        (stage / 'video.mp4').rename(target)
+        video_file = stage / 'video.mp4'
+        config['retry_pending'] = dict(stamp=file_stamp(video_file), decoded=media)
+        save_plan(manifest, config)
+        video_file.rename(target)
         try:
-            updated.replace(manifest)
-        except OSError:
-            target.rename(stage / 'video.mp4')
-            raise
+            confirm_retry(manifest, config, target)
+        except (OSError, ValueError) as exc:
+            return summary('record', 'unconfirmed', EXIT_ERROR, manifest=str(manifest), message=str(exc),
+                           next={'recover': ['record', str(project), 'recover']})
     return summary('record', 'ok', 0, scope='encode-only', dir=str(folder), video=str(target),
                    frames=frames, fps=fps, audio_requested=audio, decoded=media, manifest=str(manifest))
 
@@ -531,7 +626,7 @@ def capture(rest, destination):
         with capture_writer(base) as restored:
             if recover:
                 return summary('record', 'ok', 0, scope='recover-publication', recovered=restored,
-                               pending_encodes=list(encoding_candidates(project)))
+                               **recovery_options(project))
     if any(a.startswith('retry=') for a in rest[1:]):
         if destination is not None or len(rest) != 2:
             raise ValueError('retry uses the saved recording settings; pass only PROJECT retry=NAME')
@@ -593,20 +688,17 @@ def capture(rest, destination):
         # Keep caches and logs in place, but never enumerate or delete another run's screenshots.
         stage = temp / 'media'
         stage.mkdir()
+        frozen = frozen_inputs(stage)
         if 'input' in opts:
             original = project / opts['input']
             if not original.is_file():
                 raise ValueError(f'expected replay file: {original}')
-            snapshot = stage / 'capture-input.json'
+            snapshot = frozen['input']
             shutil.copyfile(original, snapshot)
             passthrough.append('input=' + snapshot.relative_to(project).as_posix())
         # Save the plan BEFORE starting the child. A hard kill can leave partial files but no receipt.
         plan = temp / 'attempt.json'
-        frozen = {}
-        if 'input' in opts:
-            frozen['input'] = snapshot
-        if checks:
-            frozen['audio-checks'] = temp / 'checks.json'
+        if 'audio-checks' in opts:
             frozen['audio-checks'].write_text(json.dumps(checks), encoding='utf-8')
         rerun_args = ['record', str(project)]
         for arg in rest[1:]:
@@ -615,30 +707,11 @@ def capture(rest, destination):
         attempt = dict(scope='rerun-from-start', result='unconfirmed', rerun_args=rerun_args,
                        images=dict(first=start, step=step, expected=len(selected)))
 
-        def save_attempt(data):
-            update = temp / 'attempt.tmp'
-            update.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False), encoding='utf-8')
-            update.replace(plan)
-
-        save_attempt(attempt)
+        save_plan(plan, attempt)
         started = time.monotonic()
 
-        def images():
-            # One directory snapshot supplies file sizes on Windows and locates optional HDR sidecars.
-            files, sidecars = {}, set()
-            if stage.is_dir():
-                with os.scandir(stage) as entries:
-                    for entry in entries:
-                        if not entry.is_file(follow_symlinks=False):
-                            continue
-                        if re.fullmatch(r'frame-[0-9]{4,}\.png', entry.name):
-                            files[entry.name] = entry.stat(follow_symlinks=False).st_size
-                        elif entry.name.startswith('frame-') and entry.name.endswith(('.pq.png', '.exr')):
-                            sidecars.add(entry.name)
-            return files, sidecars
-
         def capture_progress():
-            files, _ = images()
+            files, _ = images(stage)
             elapsed = max(0.001, time.monotonic() - started)
             size = sum(files.values())
             return (f'{len(files)}/{len(selected)} SDR files present, {len(files) / elapsed:.2f} files/s, '
@@ -646,8 +719,8 @@ def capture(rest, destination):
 
         def failed(status, code=EXIT_ERROR, **details):
             evidence = dict(attempt, result=status, elapsed_s=round(time.monotonic() - started, 3),
-                            image_files=len(images()[0]), **details)
-            save_attempt(evidence)
+                            image_files=len(images(stage)[0]), **details)
+            save_plan(plan, evidence)
             links = {'audio': ['api', 'AudioSystem']} if status == 'mix-error' or 'AudioSystem' in details.get('message', '') else {}
             return summary('record', status, code, manifest=str(plan), rerun_args=rerun_args, next=links,
                            image_files=evidence['image_files'], elapsed_s=evidence['elapsed_s'], **details)
@@ -682,7 +755,7 @@ def capture(rest, destination):
                            audio_mode=mode, audio_required=required, audio_usage=(result or {}).get('audio_usage'),
                            message=(result or {}).get('message') or reason)
         # The native capture writes simulation frame numbers directly, including sparse probe selections.
-        frames_written, sidecars = images()
+        frames_written, sidecars = images(stage)
         output = (result.get('display') or {}).get('output') or {}
         capture_stats = output.get('capture')
         if capture_stats and capture_stats.get('scope') == 'shots-sdr-png-readbacks':
@@ -743,7 +816,7 @@ def capture(rest, destination):
             retry_args = ['record', str(project), 'retry=' + temp.name]
             checkpoint = dict(attempt, scope='encode-only', retry_args=retry_args, frames=frames, fps=fps,
                               audio=audio, timings=timings, replay=replay, mix=mix, assessment=technical_assessment())
-            save_attempt(checkpoint)
+            save_plan(plan, checkpoint)
             log('encoding video ...')
             try:
                 video, why, verified_media = encode_capture(stage, fps, frames, audio)

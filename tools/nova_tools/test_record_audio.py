@@ -231,7 +231,7 @@ for i in range(30):
 
         def interrupt(stage, *args):
             (stage / 'video.mp4').write_bytes(b'partial')
-            self.assertEqual(list(record.encoding_candidates(self.root)), [])
+            self.assertEqual(record.recovery_options(self.root)['pending_encodes'], [])
             with redirect_stdout(StringIO()):
                 self.assertNotEqual(record.record([str(self.root), 'retry=' + stage.parent.name]), 0)
             raise KeyboardInterrupt
@@ -247,11 +247,11 @@ for i in range(30):
                 self.assertEqual(record.record([str(self.root), 'frames=1', 'audio=0']), 130)
             info = json.loads(out.getvalue())
             self.assertEqual(info['scope'], 'encode-only')
-            self.assertEqual(list(record.encoding_candidates(self.root))[0]['retry_args'], info['retry_args'])
+            self.assertEqual(record.recovery_options(self.root)['pending_encodes'][0]['retry_args'], info['retry_args'])
             with patch.object(record, 'encode_capture', side_effect=retry), redirect_stdout(StringIO()) as out:
                 self.assertEqual(record.record(info['retry_args'][1:]), 0)
             self.assertEqual(Path(json.loads(out.getvalue())['video']).read_bytes(), b'verified')
-            self.assertEqual(list(record.encoding_candidates(self.root)), [])
+            self.assertEqual(record.recovery_options(self.root)['pending_encodes'], [])
             engine.assert_called_once()
 
     @unittest.skipUnless(record.exe_path().with_name('nova_mp4.exe').is_file(), 'build nova_mp4 first')
@@ -301,6 +301,46 @@ record.record([sys.argv[1], 'frames=60', 'audio=1'])
             self.assertEqual(old.read_bytes(), b'previous')
             engine.assert_not_called()
 
+    def test_retry_death_after_video_rename_only_confirms_unchanged_video_once(self):
+        script = """
+from nova_tools import cmd_record as record
+from pathlib import Path
+import os, sys
+
+def encode(stage, *args):
+    output = stage / 'video.mp4'
+    output.write_bytes(b'complete')
+    return str(output), '', dict(frames=1)
+record.encode_capture = encode
+record.confirm_retry = lambda *args: os._exit(73)
+record.retry_encoding(Path(sys.argv[1]), sys.argv[2])
+"""
+        for name in ('capture-unchanged', 'capture-changed'):
+            folder = self.root / '.nova' / name
+            (folder / 'media').mkdir(parents=True)
+            (folder / 'media/frame-0001.png').write_bytes(b'frame')
+            plan = folder / 'attempt.json'
+            record.save_plan(plan, dict(scope='encode-only', result='unconfirmed', frames=1, fps=60, audio=False))
+            child = subprocess.run([sys.executable, '-c', script, str(self.root), name],
+                                   cwd=Path(__file__).resolve().parents[1], timeout=15)
+            self.assertEqual(child.returncode, 73)
+            self.assertIn('retry_pending', json.loads(plan.read_bytes()))
+        (folder / 'video.mp4').write_bytes(b'changed externally')
+        with patch.object(record, 'run_engine') as launch, patch.object(record, 'encode_capture') as encode:
+            result = record.recovery_options(self.root)
+            self.assertEqual(result['pending_encodes'], [])
+            self.assertEqual(len(result['confirmed_retries']), 1)
+            self.assertEqual([item['dir'] for item in result['blocked']], [str(folder)])
+            self.assertIn('changed retry video', result['blocked'][0]['message'])
+            receipt = result['confirmed_retries'][0]
+            self.assertEqual(Path(receipt['video']).read_bytes(), b'complete')
+            self.assertEqual(json.loads(Path(receipt['manifest']).read_bytes())['retry']['decoded'], dict(frames=1))
+            self.assertEqual(record.recovery_options(self.root)['confirmed_retries'], [])
+            self.assertNotIn('retry', json.loads(plan.read_bytes()))
+            self.assertEqual((folder / 'video.mp4').read_bytes(), b'changed externally')
+            launch.assert_not_called()
+            encode.assert_not_called()
+
     def test_retry_uses_saved_frames_without_launch_or_overwriting_success(self):
         (self.root / 'src').mkdir()
         (self.root / 'src/main.ts').touch()
@@ -338,6 +378,7 @@ record.record([sys.argv[1], 'frames=60', 'audio=1'])
             self.assertNotEqual(rc, 0)
             failed = Path(result['dir'])
             args = result['retry_args'][1:]
+            self.assertEqual(invoke([str(self.root), 'recover'])[1]['pending_encodes'][0]['retry_args'], result['retry_args'])
             self.assertEqual(args, [str(self.root), 'retry=' + failed.name])
             with patch.object(record, 'encode_mp4', side_effect=retry) as encoder:
                 for bad in ('../record', 'record', failed.name + '/..', ''):
@@ -346,10 +387,12 @@ record.record([sys.argv[1], 'frames=60', 'audio=1'])
                 wav = failed / 'mix.wav'
                 data = wav.read_bytes()
                 wav.unlink()
+                self.assertEqual(invoke([str(self.root), 'recover'])[1]['pending_encodes'], [])
                 self.assertNotEqual(invoke(args)[0], 0)
                 wav.write_bytes(data)
                 frame = failed / 'frame-0001.png'
                 frame.unlink()
+                self.assertEqual(invoke([str(self.root), 'recover'])[1]['pending_encodes'], [])
                 self.assertNotEqual(invoke(args)[0], 0)
                 frame.write_bytes(bytes([1]))
                 encoder.assert_not_called()
@@ -728,7 +771,19 @@ record.record([sys.argv[1], 'frames=60', 'audio=1'])
         self.assertFalse((self.root / '.nova/probe').exists())
         checks.unlink()
         events.unlink()
-        completed = invoke(failed['rerun_args'][1:], 0)
+        recover = [str(self.root), 'recover']
+        with record.attempt_lock(plan.parent) as acquired:
+            self.assertTrue(acquired)
+            self.assertEqual(invoke(recover, 0)['pending_captures'], [])
+        data = json.loads(plan.read_bytes())
+        record.save_plan(plan, dict(data, rerun_args=[*data['rerun_args'], 'retry=record-failed-x']))
+        self.assertEqual(invoke(recover, 0)['pending_captures'], [])
+        record.save_plan(plan, data)
+        stopped = invoke(recover, 0)
+        self.assertEqual(stopped['pending_encodes'], [])
+        self.assertEqual(stopped['pending_captures'], [dict(manifest=str(plan), result='interrupted',
+                         rerun_args=failed['rerun_args'], image_files=1, expected_images=2)])
+        completed = invoke(stopped['pending_captures'][0]['rerun_args'][1:], 0)
         self.assertEqual(completed['audio']['checks'], 1)
         self.assertEqual((Path(completed['dir']) / 'frame-0003.png').read_bytes(), b'last')
         self.assertEqual(list(old.parent.parent.glob('capture-*/attempt.json')), [plan])
@@ -824,6 +879,10 @@ record.record([sys.argv[1], 'frames=60', 'audio=1'])
         bad = run('frames', 'short.mp4', '--fps', '30', '--audio', wav.name)
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn('mix length', bad.stdout)
+        Image.new('RGB', (63, 64)).save(frames / 'frame-0003.png')
+        changed = run('frames', 'changed.mp4')
+        self.assertNotEqual(changed.returncode, 0)
+        self.assertIn('frame dimensions changed at frame-0003.png', changed.stdout)
 
     @unittest.skipUnless((Path(__file__).resolve().parents[2] / 'build/dev/bin/nova_mp4.exe').is_file()
                          and (Path(__file__).resolve().parents[2] / 'build/dev/bin/nova.exe').is_file(), 'build Nova first')
@@ -845,7 +904,13 @@ record.record([sys.argv[1], 'frames=60', 'audio=1'])
             self.assertEqual(rc, 0, result)
             return result
 
+        for selection, later in [('60:60:1', 0), ('3:5:1', 3)]:
+            batch = invoke('probe=' + selection, 'audio=0')
+            deferred = batch['display']['output']['capture']['deferred_png']
+            self.assertEqual(deferred['read_after_later_submit'], later)
+            self.assertEqual(deferred['frames'], batch['captured_frames'])
         probe = invoke('probe=1:60:30')
+        self.assertNotIn('deferred_png', probe['display']['output']['capture'])
         self.assertEqual(probe['mix_signal'], 'nonzero')
         self.assertEqual(probe['audio']['pcm_signal'], 'nonzero')
         self.assertFalse(probe['audio']['quantized_to_silence'])
@@ -892,6 +957,8 @@ record.record([sys.argv[1], 'frames=60', 'audio=1'])
         self.assertLessEqual(capture['peak_pending_png'], 8)
         self.assertGreater(capture['peak_pending_png'], 0)
         self.assertEqual(capture['frames'], 60)
+        self.assertEqual(capture['deferred_png']['frames'], 60)
+        self.assertEqual(capture['deferred_png']['read_after_later_submit'], 59)
         self.assertEqual(active['media']['sdr_png_bytes'], sum(p.stat().st_size for p in Path(active['dir']).glob('frame-*.png')))
         self.assertEqual(active['media']['encode_progress']['frame'], 60)
         self.assertEqual(active['media']['decode_progress'], dict(frame=60, pcm_frames=active['media']['audio_pcm_frames']))

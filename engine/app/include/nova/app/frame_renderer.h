@@ -1,7 +1,6 @@
 #pragma once
 
-// P1 frame renderer: clears the scene color target, copies it to the swap chain, and reads it back for screenshots.
-// It runs on the render thread..
+// Render-thread submission and screenshot readback.
 
 #include <nvrhi/nvrhi.h>
 
@@ -29,7 +28,7 @@ struct FramePacket {
     bool screenshot = false;
     // CLI shots= only. Simulation time can diverge from the render loop while held.
     uint64_t requestedCaptureFrame = 0, capturedSimFrame = 0;
-    uint64_t shotTag = 0;                     // identifies the screenshot request; reported back in FrameStats::shotTag
+    uint64_t shotTag = 0;                     // identifies the screenshot callback
     std::filesystem::path screenshotBase;     // path without extension; .png (and .exr when hdr, .pq.png for hdr=pq) are appended
     std::shared_ptr<gpu::FrameCommands> commands;  // GPU commands the scripts recorded for this frame (may be null)
 };
@@ -38,8 +37,6 @@ struct FrameStats {
     uint32_t targetWidth = 0, targetHeight = 0;
     gpu::Gpu::FrameActivity activity{};
     double cpuMs = 0.0;                       // render-thread time to record and submit the frame
-    uint64_t captureFenceNs = 0, captureCopyNs = 0;  // deferred PNG only, CPU wait and map/copy/unmap
-    uint64_t shotTag = 0;                     // set when this frame wrote screenshot files (then `shots` lists them)
     double gpuMs = -1.0;                      // GPU time of an earlier frame (timer queries lag), -1 if not ready
     uint32_t presentCount = 0;                // DXGI present statistics after this frame (0 = unavailable)
     uint32_t framesShown = 1;                 // frames the display shows for this rendered frame (frame generation: 2..4)
@@ -61,9 +58,14 @@ public:
                                                           uint32_t height, const Desc& desc);
     ~FrameRenderer();
 
-    // With deferredPng, the caller owns encoding and reporting the SDR readback.
+    // Offline SDR only. Finish the previous ticket after the next submit and flush the tail at shutdown.
+    struct Readback {
+        nvrhi::StagingTextureHandle staging;
+        uint64_t fence = 0;
+    };
+    Result<void> finish(Readback& ticket, Image& image, uint64_t& fenceNs, uint64_t& copyNs);
     Result<void> render(const FramePacket& packet, FrameStats* stats, std::vector<std::filesystem::path>* shots,
-                        Image* deferredPng = nullptr);
+                        Readback* deferred = nullptr);
 
     /// Releases GPU resources before the device is audited.
     void release();
@@ -72,7 +74,7 @@ private:
     FrameRenderer() = default;
     Result<void> createTargets(uint32_t width, uint32_t height);
     Result<void> readback(bool half, const std::filesystem::path& base, std::vector<std::filesystem::path>* shots,
-                          Image* deferredPng = nullptr);
+                          nvrhi::IStagingTexture* staging, Image* deferredPng = nullptr);
 
     rhi::Device* device_ = nullptr;
     rhi::SwapChain* swapChain_ = nullptr;

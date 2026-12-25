@@ -595,7 +595,7 @@ int runProject(const std::vector<std::string>& args) {
         uint64_t firstSdr = 0, firstWithoutSdr = 0, firstShifted = 0, shiftedTo = 0;
         size_t peakPending = 0;
         uint64_t workerNs = 0, waitNs = 0;
-        uint64_t deferred = 0, fenceNs = 0, copyNs = 0;
+        uint64_t deferred = 0, overlapped = 0, fenceNs = 0, copyNs = 0;
         PngTiming png;
     } captured;
     struct NativeSummary {
@@ -615,34 +615,38 @@ int runProject(const std::vector<std::string>& args) {
     uint32_t presentFirst = 0, presentLast = 0;   // DXGI present statistics at the start and end of the measured interval
 
     // The CLI batch owns one sheet. Its last ordered callback hands the complete grid to the game thread.
-    const bool batch = options.hasShots && options.headless && !options.ctlEnabled && !hdr && !options.autoshot &&
+    const bool batch = options.hasShots && options.headless && !ctlServer && !hdr && !options.autoshot &&
                        options.shotsEvery == 1 && !options.shotsDir.empty();
     ContactSheet batchSheet(batch ? captures.front()->count : 0);
     Result<void> sheetStatus;
     auto frameLabel = [](uint64_t frame) { return std::format("F{}", frame); };
     std::thread renderThread([&] {
         // Only offline SDR batches defer encoding. Keep GPU mappings, callbacks and statistics on their owner threads.
-        struct WorkerTime {
+        struct PngResult {
             PngTiming png;
             uint64_t totalNs;
+            Image pixels;
         };
         struct ShotWrite {
             ShotResult result;
             uint64_t requested, simulated;
             bool sdr, hdr, rejected;
-            std::future<Result<WorkerTime>> write;
+            std::future<Result<PngResult>> write;
             uint64_t fenceNs = 0, copyNs = 0;
+            bool laterSubmission = false;
         };
         std::deque<ShotWrite> pending;
+        Image image;  // Reuse the last completed worker buffer within the same queue budget.
         auto publish = [&](ShotWrite& shot) {
             const auto start = nowNs();
-            WorkerTime worker{};
+            PngResult worker{};
             uint64_t waitNs = 0;
             if (shot.write.valid()) {
                 auto written = shot.write.get();
                 waitNs = nowNs() - start;
                 if (written) {
-                    worker = written.value();
+                    worker = written.takeValue();
+                    image = std::move(worker.pixels);
                     log::info("gpu", "screenshot written: {}", shot.result.files.front().string());
                 } else {
                     shot.result.error = written.error().message;
@@ -653,6 +657,8 @@ int runProject(const std::vector<std::string>& args) {
             std::lock_guard lock(statsMutex);
             if (shot.requested && !shot.result.files.empty() && batch) {
                 ++captured.deferred;
+                if (shot.laterSubmission)
+                    ++captured.overlapped;
                 captured.fenceNs += shot.fenceNs;
                 captured.copyNs += shot.copyNs;
                 captured.png.encodeNs += worker.png.encodeNs;
@@ -690,6 +696,38 @@ int runProject(const std::vector<std::string>& args) {
             }
         };
         const size_t workers = std::clamp<size_t>(std::thread::hardware_concurrency(), 1, 8);
+        struct PendingReadback {
+            FrameRenderer::Readback ticket;
+            ShotWrite shot;
+            std::filesystem::path path;
+            size_t limit;
+        };
+        std::optional<PendingReadback> previous;
+        auto finishReadback = [&](bool laterSubmission) {
+            if (!previous)
+                return;
+            auto& [ticket, shot, path, limit] = *previous;
+            drainTo(limit - 1);
+            if (auto r = renderer->finish(ticket, image, shot.fenceNs, shot.copyNs); !r)
+                fatal(*r.error().code, "gpu", r.error().message);
+            if (sheetStatus)
+                sheetStatus = batchSheet.append(image, frameLabel(shot.requested));
+            std::error_code ec;
+            shot.result.files.push_back(std::filesystem::absolute(path, ec));
+            shot.laterSubmission = laterSubmission;
+            shot.write =
+                std::async(std::launch::async, [file = path, pixels = std::move(image)]() mutable -> Result<PngResult> {
+                    PngTiming timing;
+                    const auto start = nowNs();
+                    auto written =
+                        writePng(file, pixels.width, pixels.height, pixels.rgba.data(), pixels.width * 4, &timing);
+                    if (!written)
+                        return written.error();
+                    return PngResult{timing, nowNs() - start, std::move(pixels)};
+                });
+            pending.push_back(std::move(shot));
+            previous.reset();
+        };
         FramePacket packet;
         while (queue.pop(packet)) {
             FrameStats stats;
@@ -708,13 +746,12 @@ int runProject(const std::vector<std::string>& args) {
                 }
             }
             const bool defer = batch && packet.requestedCaptureFrame;
-            if (packet.screenshot) {
-                const size_t bytes = std::max<size_t>(1, packet.width * 4ull * packet.height);
-                const size_t limit = std::clamp<size_t>((64ull << 20) / bytes, 1, workers);
-                drainTo(defer ? limit - 1 : 0);
+            if (packet.screenshot && !defer) {
+                finishReadback(false);
+                drainTo(0);
             }
-            Image image;
-            auto r = renderer->render(packet, &stats, &frameShots, defer ? &image : nullptr);
+            FrameRenderer::Readback ticket;
+            auto r = renderer->render(packet, &stats, &frameShots, defer ? &ticket : nullptr);
             upscaling->checkPresentedFrame();
             std::string shotError;
             if (!r) {
@@ -729,6 +766,7 @@ int runProject(const std::vector<std::string>& args) {
                 shotError = r.error().message;
                 log::error(err::IO_1, "app", "{}", shotError);
             }
+            finishReadback(r.ok());
             if (packet.screenshot) {
                 ShotWrite shot{{packet.shotTag, std::move(frameShots), std::move(shotError)},
                                packet.requestedCaptureFrame,
@@ -738,25 +776,11 @@ int runProject(const std::vector<std::string>& args) {
                                stats.activity.rejectedBlits != 0,
                                {}};
                 if (defer && r) {
-                    if (sheetStatus)
-                        sheetStatus = batchSheet.append(image, frameLabel(packet.requestedCaptureFrame));
+                    const size_t bytes = std::max<size_t>(1, stats.targetWidth * 4ull * stats.targetHeight);
+                    const size_t limit = std::clamp<size_t>((64ull << 20) / bytes, 1, workers);
                     auto path = packet.screenshotBase;
                     path += ".png";
-                    std::error_code ec;
-                    shot.result.files.push_back(std::filesystem::absolute(path, ec));
-                    shot.fenceNs = stats.captureFenceNs;
-                    shot.copyNs = stats.captureCopyNs;
-                    shot.write =
-                        std::async(std::launch::async, [path, pixels = std::move(image)]() -> Result<WorkerTime> {
-                            PngTiming timing;
-                            const auto start = nowNs();
-                            auto written = writePng(path, pixels.width, pixels.height, pixels.rgba.data(),
-                                                    pixels.width * 4, &timing);
-                            if (!written)
-                                return written.error();
-                            return WorkerTime{timing, nowNs() - start};
-                        });
-                    pending.push_back(std::move(shot));
+                    previous.emplace(PendingReadback{std::move(ticket), std::move(shot), std::move(path), limit});
                 } else {
                     drainTo(0);
                     publish(shot);
@@ -854,6 +878,7 @@ int runProject(const std::vector<std::string>& args) {
                 lastGpuMs = stats.gpuMs;
             }
         }
+        finishReadback(false);
         drainTo(0);
     });
 
@@ -937,6 +962,7 @@ int runProject(const std::vector<std::string>& args) {
                     j["output"]["capture"]["deferred_png"] = {
                         {"scope", "successful-offline-sdr-frames-worker-times-overlap"},
                         {"frames", captured.deferred},
+                        {"read_after_later_submit", captured.overlapped},
                         {"gpu_fence_wait_ms", static_cast<double>(captured.fenceNs) / 1e6},
                         {"map_copy_unmap_ms", static_cast<double>(captured.copyNs) / 1e6},
                         {"encode_sum_ms", static_cast<double>(captured.png.encodeNs) / 1e6},

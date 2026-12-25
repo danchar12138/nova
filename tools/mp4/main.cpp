@@ -18,7 +18,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <deque>
 #include <filesystem>
+#include <future>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -94,19 +97,23 @@ int verify(const std::string& path, bool timeline, bool markers, MediaProgress& 
     CHECK(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "CoInitializeEx");
     CHECK(MFStartup(MF_VERSION), "MFStartup");
     ComPtr<IMFAttributes> readerAttrs;
-    MFCreateAttributes(&readerAttrs, 1);
-    readerAttrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
+    CHECK(MFCreateAttributes(&readerAttrs, 1), "reader attributes");
+    if (markers)
+        CHECK(readerAttrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1), "enable RGB marker conversion");
     ComPtr<IMFSourceReader> reader;
     CHECK(MFCreateSourceReaderFromURL(fs::path(path).wstring().c_str(), readerAttrs.Get(), &reader), "MFCreateSourceReaderFromURL");
     ComPtr<IMFMediaType> want;
-    MFCreateMediaType(&want);
+    CHECK(MFCreateMediaType(&want), "video type");
     want->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    want->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+    // Decoding to NV12 still visits every frame. Only marker inspection needs RGB conversion.
+    want->SetGUID(MF_MT_SUBTYPE, markers ? MFVideoFormat_RGB32 : MFVideoFormat_NV12);
     CHECK(reader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, want.Get()), "decoder selection");
     ComPtr<IMFMediaType> got;
-    reader->GetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), &got);
+    CHECK(reader->GetCurrentMediaType(videoId, &got), "decoded video type");
     UINT32 w = 0, h = 0;
-    MFGetAttributeSize(got.Get(), MF_MT_FRAME_SIZE, &w, &h);
+    CHECK(MFGetAttributeSize(got.Get(), MF_MT_FRAME_SIZE, &w, &h), "decoded video dimensions");
+    if (!w || !h || w * 4ull * h > MAXDWORD)
+        return fail("invalid decoded video dimensions");
     ComPtr<IMFMediaType> nativeAudio;
     const HRESULT audioStatus = reader->GetNativeMediaType(audioId, 0, &nativeAudio);
     if (audioStatus != MF_E_INVALIDSTREAMNUMBER)
@@ -196,6 +203,10 @@ int verify(const std::string& path, bool timeline, bool markers, MediaProgress& 
             CHECK(buffer->Unlock(), "audio unlock");
             pcmFrames += size / sizeof(int16_t) / channels;
         } else {
+            DWORD length = 0;
+            CHECK(sample->GetTotalLength(&length), "decoded video length");
+            if (length < (markers ? w * 4ull * h : w * 3ull * h / 2))
+                return fail("short decoded video sample");
             if (!frames)
                 videoStart = stamp;
             if (timeline)
@@ -297,9 +308,13 @@ int main(int argc, char** argv) {
         return x != y ? x < y : left < right;
     });
     if (files.empty()) return fail("no PNG frames with the prefix '" + prefix + "' in " + positional[0]);
-    auto first = nova::readPng(files[0]);
-    if (!first) return fail("cannot read " + files[0].string());
-    const UINT32 width = (first.value().width + 1) & ~1u, height = (first.value().height + 1) & ~1u;
+    auto read = nova::readPng(files[0]);
+    if (!read)
+        return fail("cannot read " + files[0].string());
+    const UINT32 sourceWidth = read.value().width, sourceHeight = read.value().height;
+    const UINT32 width = (sourceWidth + 1) & ~1u, height = (sourceHeight + 1) & ~1u;
+    if (width * 4ull * height > MAXDWORD)
+        return fail("video frame exceeds the media buffer size limit");
     if (kbps == 0) kbps = std::max<unsigned>(4000, static_cast<unsigned>(static_cast<double>(width) * height * fps * 0.12 / 1000.0));
 
     CHECK(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "CoInitializeEx");
@@ -353,38 +368,52 @@ int main(int argc, char** argv) {
     }
     CHECK(writer->BeginWriting(), "BeginWriting");
 
+    // Decode ahead in numeric order. Limit in-flight RGBA payload, independent of clip duration.
+    const size_t ahead = std::clamp<size_t>((96ull << 20) / (width * 4ull * height), 1, 4);
+    std::deque<std::future<nova::Result<nova::Image>>> pending;
+    size_t scheduled = 1;
     LONGLONG frame = 0, pcmFrames = 0;
     for (const fs::path& file : files) {
+        if (frame != 0) {
+            read = pending.front().get();
+            pending.pop_front();
+        }
+        if (!read)
+            return fail("cannot read " + file.filename().string());
+        const nova::Image& img = read.value();
+        if (img.width != sourceWidth || img.height != sourceHeight)
+            return fail("frame dimensions changed at " + file.filename().string());
+        while (scheduled < files.size() && pending.size() < ahead) {
+            pending.push_back(std::async(std::launch::async, nova::readPng, files[scheduled++]));
+        }
         const LONGLONG time = frame * 10'000'000LL / fps;
         const LONGLONG next = ++frame * 10'000'000LL / fps;
-        auto read = nova::readPng(file);
-        if (!read) return fail("cannot read " + file.string());
-        const nova::Image& img = read.value();
         ComPtr<IMFMediaBuffer> buffer;
         const DWORD bytes = width * height * 4;
         CHECK(MFCreateMemoryBuffer(bytes, &buffer), "MFCreateMemoryBuffer");
         BYTE* dst = nullptr;
-        buffer->Lock(&dst, nullptr, nullptr);
+        CHECK(buffer->Lock(&dst, nullptr, nullptr), "lock video input");
         for (UINT32 y = 0; y < height; ++y) {
             const UINT32 sy = std::min<UINT32>(y, img.height - 1);
             // Negative stride means the first row in memory is the bottom row of the picture.
             BYTE* row = dst + static_cast<size_t>(height - 1 - y) * width * 4;
-            for (UINT32 x = 0; x < width; ++x) {
-                const UINT32 sx = std::min<UINT32>(x, img.width - 1);
-                const uint8_t* p = &img.rgba[(static_cast<size_t>(sy) * img.width + sx) * 4];
-                row[x * 4 + 0] = p[2];
-                row[x * 4 + 1] = p[1];
-                row[x * 4 + 2] = p[0];
+            const uint8_t* source = img.rgba.data() + static_cast<size_t>(sy) * sourceWidth * 4;
+            for (UINT32 x = 0; x < sourceWidth; ++x) {
+                row[x * 4 + 0] = source[x * 4 + 2];
+                row[x * 4 + 1] = source[x * 4 + 1];
+                row[x * 4 + 2] = source[x * 4 + 0];
                 row[x * 4 + 3] = 255;
             }
+            if (width > sourceWidth)
+                std::memcpy(row + sourceWidth * 4, row + (sourceWidth - 1) * 4, 4);
         }
-        buffer->Unlock();
-        buffer->SetCurrentLength(bytes);
+        CHECK(buffer->Unlock(), "unlock video input");
+        CHECK(buffer->SetCurrentLength(bytes), "video input length");
         ComPtr<IMFSample> sample;
-        MFCreateSample(&sample);
-        sample->AddBuffer(buffer.Get());
-        sample->SetSampleTime(time);
-        sample->SetSampleDuration(next - time);
+        CHECK(MFCreateSample(&sample), "create video sample");
+        CHECK(sample->AddBuffer(buffer.Get()), "attach video input");
+        CHECK(sample->SetSampleTime(time), "video timestamp");
+        CHECK(sample->SetSampleDuration(next - time), "video duration");
         CHECK(writer->WriteSample(stream, sample.Get()), "WriteSample");
         progress.report(static_cast<uint64_t>(frame), static_cast<uint64_t>(pcmFrames));
         while (audio && (pcmFrames * fps < frame * 48000 || static_cast<size_t>(frame) == files.size())) {

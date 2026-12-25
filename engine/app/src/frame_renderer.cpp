@@ -69,26 +69,24 @@ Result<void> FrameRenderer::createTargets(uint32_t width, uint32_t height) {
     width_ = width;
     height_ = height;
     color_ = nv->createTexture(colorDesc(width, height, nvrhi::Format::RGBA8_UNORM, "scene color"));
-    staging_ = nv->createStagingTexture(colorDesc(width, height, nvrhi::Format::RGBA8_UNORM, "screenshot staging"),
-                                        nvrhi::CpuAccessMode::Read);
     if (desc_.hdr) {
         const nvrhi::Format hdrFormat = desc_.hdrPq ? nvrhi::Format::R10G10B10A2_UNORM : nvrhi::Format::RGBA16_FLOAT;
         hdrColor_ = nv->createTexture(colorDesc(width, height, hdrFormat, "scene color hdr"));
-        stagingHdr_ = nv->createStagingTexture(colorDesc(width, height, hdrFormat, "hdr staging"),
-                                               nvrhi::CpuAccessMode::Read);
     }
-    if (!color_ || !staging_ || (desc_.hdr && (!hdrColor_ || !stagingHdr_))) {
+    if (!color_ || (desc_.hdr && !hdrColor_)) {
         return makeError(err::GPU_5, std::format("cannot create {}x{} render targets", width, height));
     }
     return {};
 }
 
 Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
-                                   std::vector<std::filesystem::path>* shots, Image* deferredPng) {
+                                   std::vector<std::filesystem::path>* shots, Readback* deferred) {
     NOVA_ZONE("FrameRenderer::render");
     uint64_t cpuStart = nowNs();
     nvrhi::IDevice* nv = device_->nvrhi();
 
+    if (deferred && (!packet.screenshot || desc_.hdr || swapChain_ || deferred->staging))
+        return makeError(err::GPU_5, "deferred readback requires a fresh ticket and a headless SDR shot");
     // Never record frame N until frame N - kFramesInFlight has finished on the GPU.
     int slot = static_cast<int>(packet.frame % kFramesInFlight);
     device_->waitForFence(frameFence_[slot]);
@@ -104,6 +102,15 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
         stagingHdr_ = nullptr;
         nv->runGarbageCollection();
         if (auto r = createTargets(swapChain_->width(), swapChain_->height()); !r) return r;
+    }
+
+    if (packet.screenshot) {
+        if (!staging_)
+            staging_ = nv->createStagingTexture(color_->getDesc(), nvrhi::CpuAccessMode::Read);
+        if (desc_.hdr && !stagingHdr_)
+            stagingHdr_ = nv->createStagingTexture(hdrColor_->getDesc(), nvrhi::CpuAccessMode::Read);
+        if (!staging_ || (desc_.hdr && !stagingHdr_))
+            return makeError(err::GPU_5, "cannot allocate screenshot staging");
     }
 
     if (stats) {
@@ -184,19 +191,18 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
     nv->runGarbageCollection();
 
     if (packet.screenshot) {
-        const auto waitStart = nowNs();
-        device_->waitForFence(frameFence_[slot]);
-        const auto copyStart = nowNs();
-        if (auto r = readback(false, packet.screenshotBase, shots, deferredPng); !r)
-            return r;
-        if (stats && deferredPng) {
-            stats->captureFenceNs = copyStart - waitStart;
-            stats->captureCopyNs = nowNs() - copyStart;
+        if (deferred) {
+            deferred->fence = frameFence_[slot];
+            deferred->staging = std::move(staging_);
+        } else {
+            device_->waitForFence(frameFence_[slot]);
+            if (auto r = readback(false, packet.screenshotBase, shots, staging_); !r)
+                return r;
+            if (desc_.hdr) {
+                if (auto r = readback(true, packet.screenshotBase, shots, stagingHdr_); !r)
+                    return r;
+            }
         }
-        if (desc_.hdr) {
-            if (auto r = readback(true, packet.screenshotBase, shots); !r) return r;
-        }
-        if (stats) stats->shotTag = packet.shotTag;
     }
     if (stats) {
         stats->cpuMs = static_cast<double>(nowNs() - cpuStart) / 1.0e6;
@@ -204,9 +210,25 @@ Result<void> FrameRenderer::render(const FramePacket& packet, FrameStats* stats,
     return {};
 }
 
+Result<void> FrameRenderer::finish(Readback& ticket, Image& image, uint64_t& fenceNs, uint64_t& copyNs) {
+    if (!ticket.staging)
+        return makeError(err::GPU_5, "missing deferred screenshot");
+    const auto start = nowNs();
+    device_->waitForFence(ticket.fence);
+    const auto ready = nowNs();
+    auto result = readback(false, {}, nullptr, ticket.staging, &image);
+    fenceNs = ready - start;
+    copyNs = nowNs() - ready;
+    if (!staging_)
+        staging_ = std::move(ticket.staging);
+    else
+        ticket.staging = nullptr;
+    return result;
+}
+
 Result<void> FrameRenderer::readback(bool half, const std::filesystem::path& base,
-                                     std::vector<std::filesystem::path>* shots, Image* deferredPng) {
-    nvrhi::IStagingTexture* staging = half ? stagingHdr_.Get() : staging_.Get();
+                                     std::vector<std::filesystem::path>* shots, nvrhi::IStagingTexture* staging,
+                                     Image* deferredPng) {
     size_t pitch = 0;
     void* mapped = device_->nvrhi()->mapStagingTexture(staging, nvrhi::TextureSlice().resolve(staging->getDesc()),
                                                         nvrhi::CpuAccessMode::Read, &pitch);
