@@ -19,6 +19,15 @@ function crossingZ(points: Vec3[]): number {
 }
 
 describe("NavMesh obstacles", () => {
+    it("accepts typed triangle views for both the first build and a tile rebuild", () => {
+        const data = floor();
+        const geometry = { vertices:Float32Array.from(data.vertices), indices:Uint32Array.from(data.indices) };
+        const nav = NavMesh.build(geometry);
+        try {
+            expect(nav.rebuild(geometry,[-10,-1,-10],[10,1,10])).toBeGreaterThan(0);
+            expect(nav.findPath([-5,0,0],[5,0,0]).found).toBe(true);
+        } finally { nav.dispose(); }
+    });
     it("carves the mesh, routes paths around the obstacle and opens again when it is removed", () => {
         const nav = NavMesh.build(floor(), { agentRadius: 0.4, agentHeight: 1.8 });
         const straight = nav.findPath([-5, 0, 0], [5, 0, 0]);

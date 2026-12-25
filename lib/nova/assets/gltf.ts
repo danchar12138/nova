@@ -315,13 +315,13 @@ export class GLTFLoader {
             for (const a of header.animations ?? []) {
                 const channels = a.channels.map((c) => ({
                     node: c.node, path: c.path, step: c.interpolation === "step",
-                    times: Array.from(new Float32Array(blob, blobOffset + c.timesOffset, c.keys)),
-                    values: Array.from(new Float32Array(blob, blobOffset + c.valuesOffset, c.keys * c.components)),
+                    times: new Float32Array(blob, blobOffset + c.timesOffset, c.keys),
+                    values: new Float32Array(blob, blobOffset + c.valuesOffset, c.keys * c.components),
                 }));
                 clips.push(new AnimationClip(skeleton, a.name, a.duration, channels));
             }
             for (const sk of header.skins ?? []) {
-                skins.push(new Skin(skeleton, sk.joints, new Float32Array(blob.slice(blobOffset + sk.inverseBindOffset, blobOffset + sk.inverseBindOffset + sk.joints.length * 64))));
+                skins.push(new Skin(skeleton, sk.joints, new Float32Array(blob, blobOffset + sk.inverseBindOffset, sk.joints.length * 16)));
             }
         }
         const morphOf = (meshIndex: number, p: BakedPrimitive, nodeIndex: number): MorphData | null => {

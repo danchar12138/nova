@@ -332,7 +332,7 @@ export class AudioSystem {
     createTone(frequency: number, seconds: number, name = `tone ${frequency} Hz`): Sound {
         const n = Math.max(1, Math.round(seconds * this.sampleRate));
         const fade = Math.min(n >> 1, Math.round(0.005 * this.sampleRate));
-        const samples = new Array<number>(n);
+        const samples = new Float32Array(n);
         for (let i = 0; i < n; i++) {
             const env = Math.min(1, i / Math.max(1, fade), (n - 1 - i) / Math.max(1, fade));
             samples[i] = 0.5 * env * Math.sin((2 * Math.PI * frequency * i) / this.sampleRate);
@@ -340,9 +340,10 @@ export class AudioSystem {
         return this.createSound(samples, this.sampleRate, 1, name);
     }
 
-    /** Creates a sound from interleaved samples (-1..1). */
+    /** Creates a sound from interleaved samples (-1..1). Float32Array views copy directly into native storage. */
     createSound(samples: ArrayLike<number>, sampleRate: number, channels: number, name = "sound"): Sound {
-        const id = native.audioCreateSound(Array.from(samples), sampleRate, channels, name);
+        const pcm = samples instanceof Float32Array || Array.isArray(samples) ? samples : Array.from(samples);
+        const id = native.audioCreateSound(pcm, sampleRate, channels, name);
         return new Sound(id, name, samples.length / channels / sampleRate);
     }
 

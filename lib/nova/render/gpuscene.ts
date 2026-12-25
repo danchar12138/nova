@@ -207,14 +207,16 @@ export class GpuGeometryCache {
     }
 
     /** @internal Extract current XYZ without touching previous-frame positions. Copies are queued before scratch reuse. */
-    readPositions(gpu: GpuGeometry): Promise<ArrayBuffer> {
-        const size = gpu.vertexCount * 12;
+    readPositions(gpu: GpuGeometry, first = 0, count = gpu.vertexCount - first): Promise<ArrayBuffer> {
+        if (!Number.isSafeInteger(first) || !Number.isSafeInteger(count) || first < 0 || count <= 0 || count > gpu.vertexCount - first)
+            throw new NovaError("NV-GEOMETRY-0001", `expected a nonempty vertex range within ${gpu.vertexCount} vertices, got first=${first}, count=${count}`);
+        const size = count * 12;
         if (!this.positionScratch || this.positionScratch.size < size) {
             const buffer = createBuffer({ size, usage: BufferUsage.Storage | BufferUsage.CopySrc, name: "pose readback XYZ" });
             this.positionScratch?.dispose();
             this.positionScratch = buffer;
         }
-        this.gatherPositions(gpu.vertices, this.positionScratch, [{ start: 0, end: gpu.vertexCount }], false, 12);
+        this.gatherPositions(gpu.vertices, this.positionScratch, [{ start: first, end: first + count }], false, 12);
         return this.positionScratch.read(0, size);
     }
 
@@ -224,7 +226,7 @@ export class GpuGeometryCache {
         const limit = this.gather.threadGroup[0] * 65535;
         for (const { start, end } of ranges) for (let first = start; first < end; first += limit) {
             const count = Math.min(limit, end - first);
-            this.gather.dispatchThreads({ vertices, history: history.uav, first, count, stride }, [count]);
+            this.gather.dispatchThreads({ vertices, history: history.uav, first, count, stride, outputFirst: stride === 12 ? first - start : first }, [count]);
             if (cpuEdit) this.gathered += count;
         }
         this.touch.dispatch({ buffer: history }, [1]);

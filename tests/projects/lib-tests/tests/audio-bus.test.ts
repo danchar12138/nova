@@ -11,6 +11,19 @@ const rms = (x: Float32Array, from = 0, to = x.length / 2): number => {
 const settle = (audio: AudioSystem): void => { audio.update(); audio.render(RATE / 2); };   // let 20 ms ramps finish
 
 describe("audio buses", () => {
+    it("copies the selected interleaved float view and preserves its exact offline mix", () => {
+        const audio = new AudioSystem({device:false});
+        const samples = Float32Array.from({length:4098},(_,i)=>i%2 ? 0.25 : -0.125);
+        const view = samples.subarray(1,-1), reference = Array.from(view);
+        const sound = audio.createSound(view,RATE,2);
+        samples.fill(0);
+        audio.play(sound);
+        const first = audio.render(2048);
+        const other = new AudioSystem({device:false});
+        other.play(other.createSound(reference,RATE,2));
+        expect(rms(first)).toBeGreaterThan(0.01);
+        expect(Array.from(first)).toEqual(Array.from(other.render(2048)));
+    });
     it("tracks offline advances of the current mixer in stereo frames", () => {
         const a = new AudioSystem({ device: false });
         expect(AudioSystem.current === a).toBe(true);

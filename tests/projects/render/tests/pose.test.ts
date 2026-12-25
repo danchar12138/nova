@@ -100,6 +100,55 @@ it("project deformation > one held GPU pose survives a new submission and matche
     } finally { world.dispose(); r.dispose(); geo.dispose(); }
 });
 
+it("project deformation > concurrent vertex ranges keep the submitted view, transform and held pose across scratch growth", async () => {
+    const {scene,camera,mesh,geo,weights} = fixture(0,0.25), a = view(), b = view();
+    try {
+        weights[0] = 1; mesh.position.z = 0.5; a.render(scene,camera);
+        weights[0] = 2; mesh.updateInterval = 3; a.render(scene,camera);
+        const tail = a.readPosePositions(mesh,2), two = a.readPosePositions(mesh,0,2);
+        mesh.position.z = -1; weights[0] = 3; b.render(scene,camera);
+        const other = b.readPosePositions(mesh,1,1);
+        weights[0] = 4; a.render(scene,camera);
+        const [last, pair, single, all] = await Promise.all([tail,two,other,a.readPosePositions(mesh)]);
+        expect([last.frame,last.skinFrame,last.first,last.positions.byteLength]).toEqual([2,1,2,12]);
+        expect(Array.from(last.positions)).toEqual([0,4,0.25]);
+        expect(Array.from(pair.positions)).toEqual([-4,-4,0.25,4,-4,0.25]);
+        expect(Array.from(single.positions)).toEqual([4,-4,0.75]);
+        expect(last.matrixWorld.elements[14]).toBe(0.5); expect(single.matrixWorld.elements[14]).toBe(-1);
+        expect(Array.from(all.positions)).toEqual([-4,-4,1,4,-4,1,0,4,1]);
+        expect(all.frame).toBe(3); expect(all.skinFrame).toBe(3);
+        all.positions.fill(0);
+        expect(Array.from((await a.readPosePositions(mesh,1)).positions)).toEqual([4,-4,1,0,4,1]);
+        for (const [first,count] of [[-1,1],[0,0],[1,3],[3,1],[0.5,1],[0,NaN],[Infinity,1]] as const) {
+            let rejected = false;
+            try { await a.readPosePositions(mesh,first,count); } catch (e) { rejected = String(e).includes("NV-GEOMETRY-0001"); }
+            expect(rejected).toBe(true);
+        }
+        mesh.visible = false; a.render(scene,camera);
+        let stale = false;
+        try { await a.readPosePositions(mesh); } catch (e) { stale = String(e).includes("NV-RENDER-0001"); }
+        expect(stale).toBe(true);
+    } finally { a.dispose(); b.dispose(); geo.dispose(); }
+});
+
+it("project deformation > successive local XYZ views feed static collision snapshots without changing the original pose", async () => {
+    const {mesh,geo,weights} = fixture(0,0.125), cache = new GpuGeometryCache(), world = new Physics({autoStep:false});
+    const indices = Uint32Array.of(99,0,1,2,99).subarray(1,4);
+    try {
+        for (let frame = 1; frame <= 12; frame++) {
+            weights[0] = frame % 5 - 2;
+            mesh.updateSkin(cache,frame);
+            const {positions} = await geo.readPosePositions(cache);
+            const storage = new Float32Array(positions.length+2);
+            storage.set(positions,1);
+            const body = world.addBody({shape:"mesh",motion:"static",vertices:storage.subarray(1,-1),indices});
+            storage.fill(0);
+            expect(world.raycast([0,0,3],[0,0,-1],6)!.distance).toBeCloseTo(3-weights[0]!*0.125,5);
+            body.remove();
+        }
+    } finally { world.dispose(); cache.dispose(); geo.dispose(); }
+});
+
 it("project deformation > custom GPU cache selects the pose and releases views independently", async () => {
     const {mesh,geo,weights} = fixture(0,0.25), a = new GpuGeometryCache(), b = new GpuGeometryCache();
     try {

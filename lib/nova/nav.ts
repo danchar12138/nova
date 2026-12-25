@@ -15,10 +15,10 @@ import type { CrowdAgentDesc, CrowdAgentState, NavBuildDesc, NavBuildResult } fr
 import type { Vec3 } from "./physics";
 import { Mesh, Object3D } from "./scene";
 
-/** Triangles in world space: `vertices` has x y z per vertex, `indices` three per triangle. */
+/** World-space XYZ in metres and three indices per triangle. Accepts float32 vertex and uint32 index views or number arrays. */
 export interface TriangleSoup {
-    vertices: number[];
-    indices: number[];
+    vertices: NonNullable<NavBuildDesc["vertices"]>;
+    indices: NonNullable<NavBuildDesc["indices"]>;
 }
 
 /** Options of `NavMesh.build` (besides the geometry). */
@@ -31,7 +31,7 @@ export type NavOptions = Omit<NavBuildDesc, "vertices" | "indices">;
  * const soup = collectTriangles([ground, walls]);   // world space vertices and indices of every mesh below
  * const nav = NavMesh.build(soup);
  */
-export function collectTriangles(objects: Object3D[]): TriangleSoup {
+export function collectTriangles(objects: Object3D[]): { vertices: number[]; indices: number[] } {
     const vertices: number[] = [];
     const indices: number[] = [];
     const visit = (o: Object3D): void => {

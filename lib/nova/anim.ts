@@ -125,8 +125,8 @@ export class AnimationClip {
  */
 export class Skin {
     readonly handle: number;
-    constructor(readonly skeleton: Skeleton, readonly jointNodes: number[], inverseBind: Float32Array) {
-        this.handle = native.animCreateSkin(skeleton.handle, jointNodes, Array.from(inverseBind));
+    constructor(readonly skeleton: Skeleton, readonly jointNodes: number[] | Uint32Array, inverseBind: Float32Array) {
+        this.handle = native.animCreateSkin(skeleton.handle, jointNodes, inverseBind);
     }
     get jointCount(): number { return this.jointNodes.length; }
 }
@@ -542,6 +542,27 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
         return this.pose(resources).gpu;
     }
 
+    private submittedPose(resources: GpuGeometryCache) {
+        const pose = this.poses.get(resources), skinFrame = pose?.gpu.skinStamp;
+        if (!pose || skinFrame === undefined || pose.gpu.indices.disposed || pose.gpu.vertices.disposed || pose.sourceVersion !== this.source.version)
+            throw new NovaError("NV-GEOMETRY-0001", "pose readback needs a current deformation from SkinnedMesh.updateSkin on this cache");
+        return { gpu: pose.gpu, frame: pose.presented, skinFrame };
+    }
+
+    /** Read local XYZ from the submitted GPU pose in vertex order, without indices, attributes or motion history.
+     * Zero-based first vertex, positive count (defaults to the remaining vertices). Returns independent float32 triples
+     * with the presented frame and skin update frame. Transfers 12 bytes per requested vertex. The cache retains
+     * scratch for the largest request. Keep ticking until the copy completes. Excludes project shader displacement.
+     * Use {@link DeformedGeometry.readPose} for topology or {@link Renderer.readPosePositions} for the draw transform.
+     * @example
+     * const { positions, frame } = await mesh.deformedGeometry.readPosePositions(cache, first, count);
+     */
+    async readPosePositions(resources: GpuGeometryCache, first = 0, count = this.vertices - first) {
+        const { gpu, frame, skinFrame } = this.submittedPose(resources);
+        const positions = new Float32Array(await resources.readPositions(gpu, first, count));
+        return { frame, skinFrame, first, positions };
+    }
+
     /** Read the pose last submitted by {@link SkinnedMesh.updateSkin} on this cache. The returned frame
      * includes holds, skinFrame identifies the update. Queues GPU copies of 64 bytes per vertex and 4 bytes
      * per index before waiting. Returns editable local XYZ, normals, tangents, UV0/1 and authored color.
@@ -549,6 +570,7 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
      * Extra channels remain in bind space, cost their byte lengths and are not transformed by the GPU.
      * Choose "positions" for collision or picking without shading channels. Keeps indices, polygon groups and vertexId.
      * Transfers 12 bytes per vertex plus 4 per index. Cache retains a scratch buffer of 12 bytes per peak requested vertex.
+     * Use {@link DeformedGeometry.readPosePositions} for a range without topology.
      * No joints, project shader displacement or live physics binding. Use {@link Renderer.readPose} with Renderer.
      * @example
      * const { geometry, frame } = await mesh.deformedGeometry.readPose(cache);
@@ -556,10 +578,8 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
      */
     async readPose(resources: GpuGeometryCache, channels: PoseChannels = "all"): Promise<{ frame: number; skinFrame: number; geometry: BufferGeometry }> {
         if (channels !== "all" && channels !== "positions") throw new NovaError("NV-GEOMETRY-0001", "readPose channels must be all or positions");
-        const pose = this.poses.get(resources), skinFrame = pose?.gpu.skinStamp;
-        if (!pose || skinFrame === undefined || pose.gpu.indices.disposed || pose.gpu.vertices.disposed || pose.sourceVersion !== this.source.version)
-            throw new NovaError("NV-GEOMETRY-0001", "readPose needs a current deformation from SkinnedMesh.updateSkin on this cache");
-        const frame = pose.presented, colored = "bakedColors" in this.source ? !!this.source.bakedColors : this.source.hasAttribute("color");
+        const { gpu, frame, skinFrame } = this.submittedPose(resources);
+        const colored = "bakedColors" in this.source ? !!this.source.bakedColors : this.source.hasAttribute("color");
         const geometry = new BufferGeometry();
         geometry.name = this.name;
         const groups = this.source.polygonTriangles?.slice();
@@ -567,8 +587,8 @@ export class DeformedGeometry<T extends BufferGeometry = BufferGeometry> extends
             if (channels === "positions" ? name === "vertexId" : !(packedChannels as readonly string[]).includes(name))
                 geometry.setAttribute(name, attr.clone());
         }
-        const vertices = channels === "positions" ? resources.readPositions(pose.gpu) : pose.gpu.vertices.read(0, pose.gpu.vertexCount * 64);
-        const [data, indices] = await Promise.all([vertices, pose.gpu.indices.read(0, pose.gpu.indexCount * 4)]);
+        const vertices = channels === "positions" ? resources.readPositions(gpu) : gpu.vertices.read(0, gpu.vertexCount * 64);
+        const [data, indices] = await Promise.all([vertices, gpu.indices.read(0, gpu.indexCount * 4)]);
         const values = new Float32Array(data);
         if (channels === "positions") geometry.setAttribute("position", new BufferAttribute(values, 3));
         else for (const [name, attr] of Object.entries(unpackVertexAttributes(values, colored))) geometry.setAttribute(name, attr);

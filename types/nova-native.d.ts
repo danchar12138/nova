@@ -114,10 +114,10 @@ export interface AccelStructDesc {
  */
 export interface TlasBuildArgs {
   tlas?: number;
-  transforms?: number[];
+  transforms?: number[] | Float32Array;
   blas?: number[];
-  ids?: number[];
-  flags?: number[];
+  ids?: number[] | Uint32Array;
+  flags?: number[] | Uint32Array;
   /** refit the structure built before instead of building it from scratch (needs allowUpdate; a TLAS keeps its instance count) */
   update?: boolean;
 }
@@ -173,7 +173,7 @@ export interface DrawArgs {
   indirectOffset?: number;
   indirectCount?: number;
   clearColor?: boolean;
-  clearValue?: number[];
+  clearValue?: number[] | Float32Array;
   clearDepth?: boolean;
   depthValue?: number;
   reads?: number[];
@@ -183,7 +183,7 @@ export interface DrawArgs {
 export interface NativeArgs {
   name?: string;
   textures?: number[];
-  values?: number[];
+  values?: number[] | Float64Array;
 }
 
 export interface VideoMemory {
@@ -328,11 +328,11 @@ export interface BodyDesc {
   /** capsule and cylinder: half the length of the straight part, metres */
   halfHeight?: number;
   /** hull: x y z per point, metres */
-  points?: number[];
+  points?: number[] | Float32Array;
   /** mesh: x y z per vertex, metres */
-  vertices?: number[];
+  vertices?: number[] | Float32Array;
   /** mesh: three vertex indices per triangle */
-  indices?: number[];
+  indices?: number[] | Uint32Array;
   /** centre of the shape relative to the body origin, metres */
   shapeOffset?: [number, number, number];
   /** metres */
@@ -481,9 +481,9 @@ export interface WorldStats {
 
 export interface NavBuildDesc {
   /** x y z per vertex, metres, world space */
-  vertices?: number[];
+  vertices?: number[] | Float32Array;
   /** three vertex indices per triangle */
-  indices?: number[];
+  indices?: number[] | Uint32Array;
   /** metres */
   agentRadius?: number;
   /** metres */
@@ -499,7 +499,7 @@ export interface NavBuildDesc {
   /** tile edge in voxels (re-baking works per tile) */
   tileSize?: number;
   /** 7 floats per link: start xyz, end xyz, radius (jumps, ladders); links work both ways */
-  offMeshLinks?: number[];
+  offMeshLinks?: number[] | Float32Array;
 }
 
 export interface NavBuildResult {
@@ -570,9 +570,9 @@ export interface SkeletonDesc {
   /** one per node */
   names?: string[];
   /** parent node index, -1 for roots; any order */
-  parents?: number[];
+  parents?: number[] | Int32Array;
   /** 10 floats per node: translation xyz, rotation xyzw, scale xyz (local rest pose) */
-  rest?: number[];
+  rest?: number[] | Float32Array;
 }
 
 export interface ClipChannel {
@@ -582,9 +582,9 @@ export interface ClipChannel {
   /** hold the value until the next key instead of interpolating */
   step?: boolean;
   /** seconds, ascending */
-  times?: number[];
+  times?: number[] | Float32Array;
   /** 3 (translation, scale), 4 (rotation) or the target count (weights) floats per key */
-  values?: number[];
+  values?: number[] | Float32Array;
 }
 
 export interface ClipDesc {
@@ -949,13 +949,13 @@ export interface Native {
    * `threads` 0 = all cores, bounded by mesh count.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  vgBakeMeshes(path: string, positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, uvs: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, vertexCounts: number[], indexCounts: number[], compress: boolean, threads: number): VgBakeResult;
+  vgBakeMeshes(path: string, positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, uvs: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, vertexCounts: number[] | Uint32Array, indexCounts: number[] | Uint32Array, compress: boolean, threads: number): VgBakeResult;
   /**
    * As vgBakeMeshes, with one mask per mesh: 1 = UV1 float2, 2 = linear RGBA float4, 4 = tangent xyzw float4.
    * Interleave only the enabled fields per vertex in that order, then concatenate meshes. Attribute values are dimensionless.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  vgBakeMeshStreams(path: string, positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, uvs: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, vertexCounts: number[], indexCounts: number[], compress: boolean, threads: number, masks: number[], attributes: ArrayBufferView | ArrayBuffer): VgBakeResult;
+  vgBakeMeshStreams(path: string, positions: ArrayBufferView | ArrayBuffer, normals: ArrayBufferView | ArrayBuffer, uvs: ArrayBufferView | ArrayBuffer, indices: ArrayBufferView | ArrayBuffer, vertexCounts: number[] | Uint32Array, indexCounts: number[] | Uint32Array, compress: boolean, threads: number, masks: number[] | Uint32Array, attributes: ArrayBufferView | ArrayBuffer): VgBakeResult;
   /**
    * Simplifies one authored mesh once, returning the matching compacted vertex mapping and triangle indices.
    * Positions are float3 in metres. Indices are uint32 triples. Use the map to preserve any project vertex attributes.
@@ -982,12 +982,12 @@ export interface Native {
    * Starts loading pages (asynchronously) into the slots of the page pool buffer (slot * pageBytes). Use vgPollResults or vgPoll. Page and slot bounds are checked before submission.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  vgLoadPages(id: number, poolBuffer: number, pages: number[], slots: number[]): void;
+  vgLoadPages(id: number, poolBuffer: number, pages: number[] | Uint32Array, slots: number[] | Uint32Array): void;
   /**
    * Like vgLoadPages but reads on CPU and records the copy in graphics command order, for slots just used by an earlier draw.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  vgLoadOrdered(id: number, poolBuffer: number, pages: number[], slots: number[]): void;
+  vgLoadOrdered(id: number, poolBuffer: number, pages: number[] | Uint32Array, slots: number[] | Uint32Array): void;
   /**
    * Reports up to `maxPages` completions, including failures. Only records without an errorCode may become resident.
    * Shares the completion queue with vgPoll; choose one consumer per container. Keep the pool live until pending reaches zero.
@@ -1013,12 +1013,12 @@ export interface Native {
    * double precision. Returns triangle provenance for source-face material assignment.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  geometryBoolean(firstPositions: number[], firstIndices: number[], firstFaceIds: number[], secondPositions: number[], secondIndices: number[], secondFaceIds: number[], operation: string): GeometryBooleanData;
+  geometryBoolean(firstPositions: number[] | Float64Array, firstIndices: number[] | Uint32Array, firstFaceIds: number[] | Uint32Array, secondPositions: number[] | Float64Array, secondIndices: number[] | Uint32Array, secondFaceIds: number[] | Uint32Array, operation: string): GeometryBooleanData;
   /**
    * Bakes project image files in order. One usage (color, data or normal) and wrap flag per file; quality 0..2.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  vtBake(path: string, files: string[], usages: string[], wraps: number[], quality: number): VtBakeResult;
+  vtBake(path: string, files: string[], usages: string[], wraps: number[] | Uint32Array, quality: number): VtBakeResult;
   /**
    * Opens a container; the directory is read into memory.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
@@ -1045,7 +1045,7 @@ export interface Native {
    * Tile t sits at texel ((t % tilesPerRow) * 144, (t / tilesPerRow) * 144). Completed pages are reported by vtPoll.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  vtLoadPages(id: number, poolTexture: number, tilesPerRow: number, requests: number[]): void;
+  vtLoadPages(id: number, poolTexture: number, tilesPerRow: number, requests: number[] | Uint32Array): void;
   /**
    * Pages whose data reached the pool since the last call (at most `maxPages`); the uploads (through the staging texture) are recorded into the frame.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
@@ -1104,7 +1104,7 @@ export interface Native {
    * Applies an impulse (N*s) at the centre of mass, or at `point` (world space, metres) when given 3 numbers.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  physicsApplyImpulse(id: number, impulse: [number, number, number], point: number[]): void;
+  physicsApplyImpulse(id: number, impulse: [number, number, number], point: number[] | Float32Array): void;
   /**
    * Applies a force (N) for the next step.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
@@ -1211,7 +1211,7 @@ export interface Native {
    * Replaces the geometry and re-bakes the tiles that overlap the box (min and max corner, metres); returns the number of tiles baked.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  navRebuild(id: number, vertices: number[], indices: number[], boundsMin: [number, number, number], boundsMax: [number, number, number]): number;
+  navRebuild(id: number, vertices: number[] | Float32Array, indices: number[] | Uint32Array, boundsMin: [number, number, number], boundsMax: [number, number, number]): number;
   /**
    * Carves a dynamic obstacle (shape 0 = box: `size` is the half extents, `yaw` radians; 1 = cylinder: `size` is radius, half height) out of the mesh and re-bakes the tiles it touches; returns the obstacle id.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
@@ -1316,7 +1316,7 @@ export interface Native {
    * Defines a skin: the node index of each joint and the inverse bind matrices (16 floats per joint, column-major).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  animCreateSkin(skeleton: number, jointNodes: number[], inverseBind: number[]): number;
+  animCreateSkin(skeleton: number, jointNodes: number[] | Uint32Array, inverseBind: number[] | Float32Array): number;
   /**
    * Creates an animation instance (the current pose of one character) of a skeleton.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
@@ -1536,7 +1536,7 @@ export interface Native {
    * Creates a sound from interleaved float samples (-1..1).
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.
    */
-  audioCreateSound(samples: number[], sampleRate: number, channels: number, name: string): number;
+  audioCreateSound(samples: number[] | Float32Array, sampleRate: number, channels: number, name: string): number;
   /**
    * Decodes a wav, mp3 or flac file given as bytes into a sound.
    * @throws an Error with a `code` property such as `NV-GPU-0007` when the call fails.

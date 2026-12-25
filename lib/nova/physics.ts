@@ -206,7 +206,9 @@ export class Physics {
         onDispose(() => this.dispose());
     }
 
-    /** Creates a body and returns it. */
+    /** Creates a body and returns it. Static mesh inputs copy local XYZ (Float32Array, metres) and triangle
+     * indices (Uint32Array, zero-based) or ordinary arrays. Later edits do not update the body.
+     * See {@link DeformedGeometry.readPosePositions} for a pose with known matching topology. */
     addBody(options: BodyOptions = {}): RigidBody {
         const { object, ...desc } = options;
         if (object && !options.position) desc.position = [object.position.x, object.position.y, object.position.z];
