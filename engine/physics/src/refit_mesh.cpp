@@ -26,7 +26,6 @@
 #include <cmath>
 #include <format>
 #include <numeric>
-#include <unordered_map>
 
 namespace nova::physics {
 namespace {
@@ -162,46 +161,56 @@ public:
             const auto* p = positions.data() + 3 * i;
             return Vec3(p[0], p[1], p[2]);
         };
-        for (uint i = 0; i < nodes.size(); ++i)
-            if (dirty[i]) {
-                const auto& n = nodes[i];
-                for (uint j = n.first; j < n.first + n.count; ++j) {
-                    const auto& f = faces[j];
-                    const Vec3 a = proposed(f.index[0]), b = proposed(f.index[1]), c = proposed(f.index[2]);
-                    if (!validNormal((b - a).Cross(c - a))) {
-                        std::fill(dirty.begin(), dirty.end(), 0);
-                        return makeError(
-                            err::PHYSICS_1,
-                            std::format(
-                                "updateMesh: triangle {} would be degenerate or overflow float32, previous mesh kept",
-                                f.source));
-                    }
+        for (uint i = 0; i < nodes.size();) {
+            if (!dirty[i]) {
+                i = nodes[i].skip;
+                continue;
+            }
+            const auto& n = nodes[i];
+            for (uint j = n.first; j < n.first + n.count; ++j) {
+                const auto& f = faces[j];
+                const Vec3 a = proposed(f.index[0]), b = proposed(f.index[1]), c = proposed(f.index[2]);
+                if (!validNormal((b - a).Cross(c - a))) {
+                    std::fill(dirty.begin(), dirty.end(), 0);
+                    return makeError(
+                        err::PHYSICS_1,
+                        std::format(
+                            "updateMesh: triangle {} would be degenerate or overflow float32, previous mesh kept",
+                            f.source));
                 }
             }
+            ++i;
+        }
         for (uint i = 0; i < count; ++i) proposed(start + i).StoreFloat3(&vertices[start + i]);
-        for (size_t i = nodes.size(); i-- > 0;)
-            if (dirty[i]) {
-                dirty[i] = 0;
-                ++report.refitNodes;
-                Node& n = nodes[i];
-                if (!n.count) {
-                    n.box = nodes[i + 1].box;
-                    n.box.Encapsulate(nodes[nodes[i + 1].skip].box);
-                    continue;
-                }
-                affected.Encapsulate(n.box);
-                n.box = AABox();
-                report.refitTriangles += n.count;
-                for (uint j = n.first; j < n.first + n.count; ++j) {
-                    Face& f = faces[j];
-                    const Vec3 a = point(f.index[0]), b = point(f.index[1]), c = point(f.index[2]);
-                    f.normal = (b - a).Cross(c - a).Normalized();
-                    n.box.Encapsulate(a);
-                    n.box.Encapsulate(b);
-                    n.box.Encapsulate(c);
-                }
-                affected.Encapsulate(n.box);
+        // Every dirty node has a dirty path to the root. Visit only those paths, children first.
+        auto refit = [&](auto&& self, uint i) -> void {
+            if (!dirty[i])
+                return;
+            dirty[i] = 0;
+            ++report.refitNodes;
+            Node& n = nodes[i];
+            if (!n.count) {
+                const uint left = i + 1, right = nodes[left].skip;
+                self(self, left);
+                self(self, right);
+                n.box = nodes[left].box;
+                n.box.Encapsulate(nodes[right].box);
+                return;
             }
+            affected.Encapsulate(n.box);
+            n.box = AABox();
+            report.refitTriangles += n.count;
+            for (uint j = n.first; j < n.first + n.count; ++j) {
+                Face& f = faces[j];
+                const Vec3 a = point(f.index[0]), b = point(f.index[1]), c = point(f.index[2]);
+                f.normal = (b - a).Cross(c - a).Normalized();
+                n.box.Encapsulate(a);
+                n.box.Encapsulate(b);
+                n.box.Encapsulate(c);
+            }
+            affected.Encapsulate(n.box);
+        };
+        refit(refit, 0);
         return report;
     }
 
@@ -373,45 +382,64 @@ private:
     std::vector<uint8> dirty;
 
     void buildLinks() {
+        // Group incident faces by vertex in leaf order. Reuse the same rows for compact vertex-to-leaf links.
         offsets.resize(vertices.size() + 1);
-        struct Edge {
-            uint face, side, otherSide;
-        };
-        std::unordered_map<uint64_t, Edge> edges;
-        edges.reserve(2 * faces.size());
-        for (uint j = 0; j < faces.size(); ++j) {
-            auto& f = faces[j];
-            for (uint k = 0; k < 3; ++k) {
-                const uint a = f.index[k], b = f.index[(k + 1) % 3];
-                ++offsets[a + 1];
-                const uint64_t key = (uint64_t(std::min(a, b)) << 32) | std::max(a, b);
-                auto [it, inserted] = edges.try_emplace(key, Edge{j, k, none});
-                if (inserted)
-                    continue;
-                auto& previous = it->second;
-                if (previous.face == none)
-                    continue;
-                auto& neighbour = faces[previous.face].neighbour[previous.side];
-                if (previous.otherSide == none) {
-                    neighbour = j;
-                    previous.otherSide = k;
-                    f.neighbour[k] = previous.face;
-                } else {
-                    // Three or more faces: treat all sides as exposed, as for static Jolt meshes.
-                    faces[neighbour].neighbour[previous.otherSide] = none;
-                    neighbour = none;
-                    previous.face = none;
-                }
-            }
-        }
+        for (const auto& f : faces)
+            for (uint v : f.index) ++offsets[v + 1];
         std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
         links.resize(offsets.back());
         auto next = offsets;
+        std::vector<uint> leaf(faces.size());
         for (uint i = 0; i < nodes.size(); ++i) {
             const Node& n = nodes[i];
-            for (uint j = n.first; j < n.first + n.count; ++j)
-                for (uint v : faces[j].index) links[next[v]++] = i;
+            for (uint j = n.first; j < n.first + n.count; ++j) {
+                leaf[j] = i;
+                for (uint v : faces[j].index) links[next[v]++] = j;
+            }
         }
+
+        struct Side {
+            uint end, face, side;
+        };
+        std::vector<Side> sides;
+        uint write = 0;
+        for (uint v = 0; v < vertices.size(); ++v) {
+            const uint begin = offsets[v];
+            offsets[v] = write;
+            uint last = none;
+            sides.clear();
+            for (uint i = begin; i < offsets[v + 1]; ++i) {
+                const uint j = links[i];
+                if (last != leaf[j]) {
+                    last = leaf[j];
+                    links[write++] = last;
+                }
+                // Process each undirected edge only at its lower endpoint, independent of winding.
+                const auto& t = faces[j].index;
+                const uint k = t[0] == v ? 0 : t[1] == v ? 1 : 2;
+                const uint a = (k + 1) % 3, b = (k + 2) % 3;
+                if (t[a] > v)
+                    sides.push_back({t[a], j, k});
+                if (t[b] > v)
+                    sides.push_back({t[b], j, b});
+            }
+            std::sort(sides.begin(), sides.end(), [](const Side& a, const Side& b) { return a.end < b.end; });
+            for (size_t i = 0; i < sides.size();) {
+                const auto& a = sides[i];
+                size_t end = i + 1;
+                while (end < sides.size() && sides[end].end == a.end) ++end;
+                // Boundary and non-manifold edges remain exposed on every face.
+                if (end - i == 2) {
+                    const auto& b = sides[i + 1];
+                    faces[a.face].neighbour[a.side] = b.face;
+                    faces[b.face].neighbour[b.side] = a.face;
+                }
+                i = end;
+            }
+        }
+        offsets.back() = write;
+        links.resize(write);
+        links.shrink_to_fit();
     }
 };
 }  // namespace

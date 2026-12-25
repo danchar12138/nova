@@ -265,6 +265,55 @@ it("project deformation > shuffled faces keep source IDs across leaf boundaries,
     } finally { world.dispose(); }
 });
 
+it("project deformation > high-valence refits skip unused vertices and recover after a rejected collapse", () => {
+    const world = new Physics({autoStep:false}), n = 256;
+    // A shared hub, holes in the vertex numbering and a third face on the first radial edge.
+    const xyz = new Float32Array((2*n+4)*3), indices:number[] = [];
+    const ring = (i:number) => 2*(i%n)+2;
+    for (let i=0;i<n;i++) {
+        const a = 2*Math.PI*i/n;
+        xyz.set([Math.cos(a),Math.sin(a),0],3*ring(i));
+        const face = [0,ring(i),ring(i+1)];
+        const k = i%3;
+        indices.push(...face.slice(k),...face.slice(0,k));
+    }
+    xyz.set([0,0,-1],3*(2*n+2));
+    indices.push(ring(0),0,2*n+2);
+    try {
+        const body = world.addBody({shape:"refitMesh",motion:"static",vertices:xyz,indices});
+        for (const unused of [1,2*n-1,2*n+3]) {
+            xyz[unused*3+2] = 3;
+            const stats = body.updateMesh([0,0,3],unused);
+            expect([stats.changedVertices,stats.refitNodes,stats.refitTriangles]).toEqual([1,0,0]);
+        }
+        function check(z:number) {
+            xyz[2] = z;
+            const fresh = world.addBody({shape:"refitMesh",motion:"static",vertices:xyz,indices,layer:4});
+            for (let i=0;i<n;i++) {
+                const a=ring(i)*3, b=ring(i+1)*3;
+                const x=(xyz[a]!+xyz[b]!)/4, y=(xyz[a+1]!+xyz[b+1]!)/4;
+                const hit=world.raycast([x,y,2],[0,0,-1],4,{layerMask:1})!;
+                const rebuilt=world.raycast([x,y,2],[0,0,-1],4,{layerMask:16})!;
+                expect(hit.triangle).toBe(i);
+                expect(hit.distance).toBe(rebuilt.distance);
+                // Float32 ray intersections on the narrow fan lose precision even on a fresh build.
+                expect(Math.abs(hit.distance-(2-z/2))).toBeLessThan(1e-5);
+            }
+            fresh.remove();
+        }
+        for (const z of [0.5,-0.25,0.125]) {
+            expect(body.updateMesh([0,0,z],0).refitTriangles).toBe(n+1);
+            expect(()=>body.updateMesh([1,0,0],0)).toThrow("degenerate");
+            check(z);
+            expect(body.updateMesh([0,0,z],0).refitNodes).toBe(0);
+            xyz[3*(2*n+2)+2] = z-2;
+            const edge = body.updateMesh([0,0,z-2],2*n+2);
+            expect(edge.refitTriangles).toBeGreaterThan(0);
+            expect(edge.refitTriangles).toBeLessThan(n);
+        }
+    } finally { world.dispose(); }
+});
+
 it("project deformation > rotating a refitted floor wakes supported sleeping boxes and spheres when support drops", () => {
     const world = new Physics({autoStep:false});
     try {
