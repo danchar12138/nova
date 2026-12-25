@@ -8,22 +8,24 @@
 #include <format>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <set>
 #include <sstream>
+#include <string_view>
 #include <system_error>
 #include <unordered_map>
 
-#include "host_internal.h"
-#include "../api/physics_api.h"
-#include "../api/ui_api.h"
-#include "../api/audio_api.h"
-#include "../api/sim_api.h"
 #include "../api/app_api.h"
+#include "../api/audio_api.h"
+#include "../api/physics_api.h"
+#include "../api/sim_api.h"
+#include "../api/ui_api.h"
+#include "host_internal.h"
+#include "inspector.h"
 #include "nova/core/log.h"
 #include "nova/core/pak.h"
 #include "nova/platform/file_watch.h"
 #include "nova/platform/process.h"
-#include "inspector.h"
 #include "nova/script/sourcemap.h"
 
 namespace nova::script {
@@ -66,6 +68,37 @@ bool hasExtension(const fs::path& path, std::initializer_list<const char*> exten
         if (ext == e) return true;
     }
     return false;
+}
+
+bool isScript(const fs::path& path) {
+    return hasExtension(path, {".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"});
+}
+
+// The bundler replaces malformed text. Report the first broken sequence in the original input instead.
+std::optional<size_t> invalidUtf8(std::string_view text) {
+    for (size_t i = 0; i < text.size();) {
+        const auto lead = static_cast<unsigned char>(text[i]);
+        if (lead < 0x80) {
+            ++i;
+            continue;
+        }
+        if (lead < 0xc2 || lead > 0xf4)
+            return i;
+        const size_t length = lead < 0xe0 ? 2 : (lead < 0xf0 ? 3 : 4);
+        if (text.size() - i < length)
+            return i;
+        const auto second = static_cast<unsigned char>(text[i + 1]);
+        // Exclude overlong encodings, surrogate code points and values beyond U+10FFFF.
+        if ((lead == 0xe0 && second < 0xa0) || (lead == 0xed && second > 0x9f) || (lead == 0xf0 && second < 0x90) ||
+            (lead == 0xf4 && second > 0x8f))
+            return i;
+        for (size_t j = 1; j < length; ++j) {
+            if ((text[i + j] & 0xc0) != 0x80)
+                return i;
+        }
+        i += length;
+    }
+    return std::nullopt;
 }
 
 }  // namespace
@@ -410,25 +443,40 @@ Result<void> bundleProject(Host::Impl& impl) {
         "--alias:nova=" + (cfg.libDir / "nova").string(),
         "--log-level=error", "--color=false", "--log-limit=0",
         "--tsconfig-raw={\"compilerOptions\":{\"useDefineForClassFields\":true}}"};
-    if (cfg.watch)
-        args.push_back("--metafile=" + metafilePath.string());
+    args.push_back("--metafile=" + metafilePath.string());
     platform::ProcessResult result = platform::runProcess(cfg.esbuildExe, args, cfg.projectDir, 30000);
     if (result.exitCode != 0) {
         return makeError(err::SCRIPT_1, result.output.empty() ? "esbuild exited with code " + std::to_string(result.exitCode) : result.output);
     }
-    if (cfg.watch) {
-        const auto metadata = nlohmann::json::parse(readFile(metafilePath), nullptr, false);
-        if (!metadata.contains("inputs") || !metadata.at("inputs").is_object()) {
-            return makeError(err::SCRIPT_1, "missing or invalid hot-reload dependencies: " + metafilePath.string());
-        }
-        impl.scriptJsonInputs.clear();
-        for (const auto& [name, _] : metadata.at("inputs").items()) {
-            const fs::path input(std::u8string(name.begin(), name.end()));
-            if (hasExtension(input, {".json"})) {
-                impl.scriptJsonInputs.insert((cfg.projectDir / input).lexically_normal());
-            }
+    const auto metadata = nlohmann::json::parse(readFile(metafilePath), nullptr, false);
+    if (!metadata.contains("inputs") || !metadata.at("inputs").is_object())
+        return makeError(err::SCRIPT_1, "missing or invalid script inputs: " + metafilePath.string());
+    std::set<fs::path> jsonInputs;
+    for (const auto& [name, info] : metadata.at("inputs").items()) {
+        if (name.starts_with("data:") || name.starts_with("<"))
+            continue;
+        const fs::path input(std::u8string(name.begin(), name.end()));
+        const bool json = hasExtension(input, {".json"});
+        if (!json && !isScript(input))
+            continue;
+        const auto source = (cfg.projectDir / input).lexically_normal();
+        if (cfg.watch && json)
+            jsonInputs.insert(source);
+        bool read = false;
+        const auto bytes = readFile(source, &read);
+        if (!read || info.value("bytes", bytes.size()) != bytes.size())
+            return makeError(err::SCRIPT_1, "script input unreadable or changed during build: " + name + "; retry");
+        if (const auto offset = invalidUtf8(bytes)) {
+            // Allow repairing a newly imported JSON file while the previous context stays active.
+            if (cfg.watch && json)
+                impl.scriptJsonInputs.insert(source);
+            return makeError(err::SCRIPT_1,
+                             std::format("invalid UTF-8 sequence in '{}' at byte offset {} (zero-based). "
+                                         "Save the file as UTF-8 and retry.",
+                                         name, *offset));
         }
     }
+    impl.scriptJsonInputs = std::move(jsonInputs);
     bool ok = false;
     std::string mapText = readFile(impl.bundlePath.string() + ".map", &ok);
     SourceMap map;
@@ -616,6 +664,7 @@ void reloadScripts(Host::Impl& impl) {
         log::write(log::Level::Error, "script", &err::SCRIPT_1, "bundling failed:\n" + bundled.error().message, err::SCRIPT_1.hint,
                    impl.pendingFile);
         finish(impl.loads && !impl.faulted ? "previous-active" : "inactive", &err::SCRIPT_1);
+        impl.lastReload["message"] = bundled.error().message;
         return;
     }
     v8::Isolate* isolate = impl.isolate;
@@ -753,7 +802,7 @@ bool Host::tick(double dtSeconds, uint64_t frame, const std::string& inputJson, 
                 continue;
             }
             const fs::path changedPath = change.path.lexically_normal();
-            const bool codeChanged = hasExtension(changedPath, {".ts", ".tsx", ".js", ".mjs"});
+            const bool codeChanged = isScript(changedPath);
             // JSON written at runtime is data, not source. Failed initial builds still need a recovery path.
             const bool importedJsonChanged =
                 hasExtension(changedPath, {".json"}) &&

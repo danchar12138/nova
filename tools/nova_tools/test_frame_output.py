@@ -12,6 +12,33 @@ from .engine_run import run_engine
                      and (REPO / 'third_party/_downloads/esbuild/package/esbuild.exe').is_file(),
                      'build Nova and fetch esbuild first')
 class FrameOutputTests(unittest.TestCase):
+    def test_script_bundle_rejects_non_utf8_imported_source_before_runtime(self):
+        with TemporaryDirectory(prefix='nova-script-encoding-') as directory:
+            project = Path(directory).resolve()
+            (project / 'nova.json').write_text('{"name":"encoding","entry":"main.ts"}', encoding='utf-8')
+            (project / 'main.ts').write_text('import {label} from "./labels"; globalThis.label = label;', encoding='utf-8')
+            (project / 'labels.ts').write_bytes(b'export const label = "' + bytes([0xd6, 0xd0, 0xce, 0xc4]) + b'";')
+            rc, result, err = run_engine(project, ['headless=1', 'hot=0', 'ctl=0', 'frames=1', 'res=64x64'])
+            self.assertEqual(rc, 1, err)
+            self.assertEqual(result['result'], 'script-error')
+            self.assertEqual(result['error'], 'NV-SCRIPT-0001')
+            self.assertIn('labels.ts', result['message'])
+            self.assertIn('byte offset 22', result['message'])
+            self.assertIn('Save the file as UTF-8', result['message'])
+            self.assertEqual((result['script']['loads'], result['frames'], result['shots']), (0, 0, []))
+            from .cmd_package import bundle
+            packed = project / 'output.js'
+            packed.write_bytes(b'previous')
+            with self.assertRaisesRegex(RuntimeError, r'NV-SCRIPT-0001 .*labels.ts.*byte offset 22'):
+                bundle(project, 'main.ts', packed)
+            self.assertEqual(packed.read_bytes(), b'previous')
+            (project / 'unused.ts').write_bytes(b'\xff')
+            (project / 'labels.ts').write_text('export const label = "中文🌐";', encoding='utf-8')
+            bundle(project, 'main.ts', packed)
+            self.assertNotEqual(packed.read_bytes(), b'previous')
+            rc, result, err = run_engine(project, ['headless=1', 'hot=1', 'ctl=0', 'frames=1', 'res=64x64'])
+            self.assertEqual((rc, result['script']['loads']), (0, 1), err)
+
     def test_parallel_capture_does_not_publish_or_count_failed_writes(self):
         with TemporaryDirectory() as folder:
             project = Path(folder).resolve()

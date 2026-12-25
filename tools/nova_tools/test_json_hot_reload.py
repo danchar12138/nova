@@ -63,7 +63,14 @@ bindParams(Object.keys(values).map(name => ({name, get:()=>values[name], set:(v:
                 self.assertTrue(call('eval', dict(code=f'live({original})')))
                 self.assertEqual((failed['status'], failed['loads'], failed['error']), ('previous-active', 1, 'NV-SCRIPT-0001'))
                 self.assertEqual(call('param.get', dict(key='exposure')), 2)
-                fixed = reload(source.replace('? 10 :', '? 4 :'), 2)
+                for attempt, bad in enumerate([b'\x80', b'\xc0\x80', b'\xe0\x80\x80', b'\xed\xa0\x80',
+                                               b'\xf4\x90\x80\x80', b'\xe3\x80x', b'\xc2'], 2):
+                    (project / 'mod.js').write_bytes(b'// ' + bad)
+                    failed = reload('import "./mod.js";', attempt)
+                    self.assertEqual((failed['status'], failed['loads']), ('previous-active', 1))
+                    self.assertIn("'mod.js' at byte offset 3", failed['message'])
+                    self.assertEqual(call('param.get', dict(key='exposure')), 2)
+                fixed = reload(source.replace('? 10 :', '? 4 :'), attempt + 1)
                 self.assertEqual((fixed['status'], fixed['loads']), ('loaded', 2))
                 self.assertFalse(call('eval', dict(code=f'live({original})')))
                 self.assertTrue(call('eval', dict(code='live(surface)')))

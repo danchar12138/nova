@@ -89,11 +89,29 @@ def bundle(project, entry, out_file):
         raise RuntimeError("esbuild is missing: run nova fetch")
     nova_lib = str(REPO / "lib/nova")
     args = [str(esbuild), str(project / entry), "--bundle", "--format=esm", "--target=es2023", "--platform=neutral", "--main-fields=module,main",
-            "--minify", f"--outfile={out_file}", "--external:nova-native", f"--alias:nova={nova_lib}",
+            "--minify", "--external:nova-native", f"--alias:nova={nova_lib}",
             "--log-level=error", "--color=false", "--log-limit=0", '--tsconfig-raw={"compilerOptions":{"useDefineForClassFields":true}}']
-    proc = subprocess.run(args, cwd=project, capture_output=True, encoding="utf-8", errors="replace", timeout=120)
-    if proc.returncode != 0:
-        raise RuntimeError("esbuild failed:\n" + (proc.stdout + proc.stderr)[-3000:])
+    # Only publish after checking the files actually included by this minified build.
+    with tempfile.TemporaryDirectory(dir=out_file.parent) as folder:
+        metadata = Path(folder) / 'inputs.json'
+        output = Path(folder) / out_file.name
+        args.extend([f"--outfile={output}", f"--metafile={metadata}"])
+        proc = subprocess.run(args, cwd=project, capture_output=True, encoding="utf-8", errors="replace", timeout=120)
+        if proc.returncode != 0:
+            raise RuntimeError("esbuild failed:\n" + (proc.stdout + proc.stderr)[-3000:])
+        for name, info in json.loads(metadata.read_bytes())['inputs'].items():
+            if name.startswith(('data:', '<')) or Path(name).suffix.lower() not in (
+                    '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json'):
+                continue
+            data = (project / name).read_bytes()
+            if len(data) != info['bytes']:
+                raise RuntimeError(f"script input changed during build: {name}; retry")
+            try:
+                data.decode('utf-8')
+            except UnicodeDecodeError as exc:
+                raise RuntimeError(f"NV-SCRIPT-0001 invalid UTF-8 sequence in '{name}' at byte offset {exc.start} "
+                                   "(zero-based). Save the file as UTF-8 and retry.") from exc
+        output.replace(out_file)
 
 
 def run_exe(exe, args, env=None, timeout=600, cwd=None):
