@@ -1,12 +1,10 @@
-// Temporal anti-aliasing and upsampling (TAAU): the current frame has renderSize pixels, the history and the output displaySize
-// (equal when no upscaling). Each output pixel gathers the 3x3 render pixels around it weighted by their distance to the output
-// pixel center (taking the projection jitter into account), then reprojects the previous output with the motion vectors, clips it to the color range of the current
-// frame's 3x3 neighbourhood (variance clipping in YCoCg) and blends. Operates on exposed linear HDR; colors are compressed
-// by 1 / (1 + luma) while blending so bright pixels do not cause fireflies.
+// Temporal anti-aliasing and upsampling in exposed linear HDR. Gather current samples at their actual
+// projection offsets. Reproject the previous display image and clip it against local YCoCg statistics.
 struct Params
 {
     DescriptorHandle<Texture2D<float4>> current;
     DescriptorHandle<Texture2D<float4>> history;
+    DescriptorHandle<Texture2D<float>> depth;
     DescriptorHandle<Texture2D<float2>> motion;    // uv-space motion: where this pixel was in the previous frame = uv + motion
     DescriptorHandle<RWTexture2D<float4>> output;
     DescriptorHandle<SamplerState> linearClamp;
@@ -18,9 +16,6 @@ struct Params
 };
 ConstantBuffer<Params> p : register(b0);
 
-float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
-float3 compress(float3 c) { return c / (1.0 + luma(c)); }
-float3 decompress(float3 c) { return c / max(1.0 - luma(c), 1e-3); }
 float3 toYCoCg(float3 c) { return float3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b); }
 float3 fromYCoCg(float3 c) { return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
 
@@ -45,7 +40,9 @@ float3 sampleHistory(float2 uv)
              + h.SampleLevel(s, float2(tc12.x, tc12.y), 0).rgb * (w12.x * w12.y)
              + h.SampleLevel(s, float2(tc3.x, tc12.y), 0).rgb * (w3.x * w12.y)
              + h.SampleLevel(s, float2(tc12.x, tc3.y), 0).rgb * (w12.x * w3.y);
-    return max(r, 0.0);
+    // The five-tap approximation omits four corners. Preserve unit gain during fractional motion.
+    float omitted = (w0.x + w3.x) * (w0.y + w3.y);
+    return max(r / (1.0 - omitted), 0.0);
 }
 
 [shader("compute")]
@@ -57,7 +54,10 @@ void main(uint3 id : SV_DispatchThreadID)
     Texture2D<float4> cur = p.current;
     float2 uv = (float2(id.xy) + 0.5) / float2(p.size);
     float2 q = uv * float2(p.renderSize);          // output pixel center in render pixels
-    int2 base = int2(floor(q));
+    int2 base = clamp(int2(floor(q + p.jitter)), int2(0, 0), int2(p.renderSize) - 1);
+    // Reversed Z. Preserve the center on ties. Thin foreground edges can fall between motion samples.
+    int2 motionPixel = base;
+    float closest = p.depth.Load(int3(base, 0));
     // Neighbourhood statistics and the jitter-aware weighted current color.
     float3 m1 = float3(0, 0, 0), m2 = float3(0, 0, 0);
     float3 acc = float3(0, 0, 0);
@@ -67,7 +67,9 @@ void main(uint3 id : SV_DispatchThreadID)
         for (int x = -1; x <= 1; x++)
         {
             int2 r = clamp(base + int2(x, y), int2(0, 0), int2(p.renderSize) - 1);
-            float3 c = compress(cur.Load(int3(r, 0)).rgb);
+            float depth = p.depth.Load(int3(r, 0));
+            if (depth > closest) { closest = depth; motionPixel = r; }
+            float3 c = cur.Load(int3(r, 0)).rgb;
             float3 s = toYCoCg(c);
             m1 += s;
             m2 += s * s;
@@ -81,23 +83,37 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 centerY = toYCoCg(current);
     if (p.reset != 0)
     {
-        p.output[id.xy] = float4(decompress(current), 1.0);
+        p.output[id.xy] = float4(clamp(current, 0.0, 65504.0), 1.0);
         return;
     }
     float3 mean = m1 / 9.0;
-    float3 sigma = sqrt(max(m2 / 9.0 - mean * mean, 0.0));
-    float3 hi = mean + 1.25 * sigma;
+    float3 variance = max(m2 / 9.0 - mean * mean, 0.0);
+    // A jittered 3x3 neighbourhood can miss a whole subpixel line. Widen the clipping range
+    // with four axial samples, but never feed those samples into the current color or its mean.
+    const int2 axial[4] = { int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2) };
+    for (int i = 0; i < 4; ++i)
+    {
+        int2 r = clamp(base + axial[i], int2(0, 0), int2(p.renderSize) - 1);
+        float depth = p.depth.Load(int3(r, 0));
+        if (depth > closest) { closest = depth; motionPixel = r; }
+        float3 s = toYCoCg(cur.Load(int3(r, 0)).rgb);
+        m1 += s;
+        m2 += s * s;
+    }
+    float3 outer = m1 / 13.0;
+    float3 sigma = sqrt(max(variance, m2 / 13.0 - outer * outer));
+    float3 extent = 1.5 * sigma;
 
-    int2 mp = clamp(base, int2(0, 0), int2(p.renderSize) - 1);
-    float2 mv = p.motion.Load(int3(mp, 0));
+    float2 mv = p.motion.Load(int3(motionPixel, 0));
     float2 huv = uv + mv;
     float3 result = centerY;
     if (all(huv > 0.0) && all(huv < 1.0))
     {
-        float3 h = toYCoCg(compress(sampleHistory(huv)));
+        float3 h = toYCoCg(sampleHistory(huv));
         // Clip toward the neighbourhood mean (keeps hue better than a per-channel clamp).
         float3 dir = h - mean;
-        float3 inv = 1.0 / max(abs(dir) / max(hi - mean, 1e-5), 1e-5);
+        // A constant neighbourhood has exactly zero extent. Never leave an epsilon-coloured trail.
+        float3 inv = select(abs(dir) > extent, extent / max(abs(dir), 1e-20), 1.0);
         float t = saturate(min(inv.x, min(inv.y, inv.z)));
         float3 clipped = mean + dir * t;
         float speed = length(mv * float2(p.size));
@@ -105,5 +121,5 @@ void main(uint3 id : SV_DispatchThreadID)
         alpha = lerp(alpha, max(alpha, 0.5), 1.0 - t);   // history was far outside: trust the current frame
         result = lerp(clipped, centerY, alpha);
     }
-    p.output[id.xy] = float4(decompress(fromYCoCg(result)), 1.0);
+    p.output[id.xy] = float4(clamp(fromYCoCg(result), 0.0, 65504.0), 1.0);
 }

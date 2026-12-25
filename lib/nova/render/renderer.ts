@@ -48,6 +48,7 @@ import { PostResources, PostStack, type PhysicalCameraSettings, type PostContext
 import { ForwardHaze } from "./haze";
 import { LightGrid, MAX_CULLED_LIGHTS, type LightCullingMode } from "./lights";
 import { installDefaultPostEffects } from "./post/index";
+import { TemporalResolve } from "./temporal";
 import { HistogramExposure } from "./exposure";
 import { VirtualTextureSystem } from "./vtex";
 import { bindParams, type ParamBinding } from "../debug";
@@ -97,13 +98,6 @@ function tone(value: unknown) {
 const INSTANCE_UNTRACED_CASTER = 128;
 /** Instance flag (render-side only): casts a shadow, is not traced, but a ray proxy stands in for it in the ray traced sun (`Mesh.shadowFromProxy`): the supplement leaves it out. */
 const INSTANCE_PROXIED_CASTER = 256;
-
-/** Halton low-discrepancy sequence value of `index` in `base`. */
-function halton(index: number, base: number): number {
-    let f = 1, r = 0;
-    while (index > 0) { f /= base; r += f * (index % base); index = Math.floor(index / base); }
-    return r;
-}
 
 const DEBUG_VIEWS = ["", "normal", "albedo", "material", "position", "uv", "instance", "triangle", "geometric-normal", "gi", "gi-coverage", "ao", "emission", "depth", "motion", "decals", "roughness", "metalness", "occlusion", "opacity"];
 const LOOK_DATA_VIEWS = ["look-depth-ao", "look-instance", "look-material"];
@@ -244,7 +238,8 @@ export class Renderer {
      * Adapts the exposure to the scene brightness (off by default, like Three.js). When on, `toneMappingExposure` becomes an
      * exposure compensation and the scene's average luminance is moved toward mid grey over about 1 / `autoExposureSpeed` seconds.
      */
-    /** Anti-aliasing: "taa" (temporal, with a sub-pixel jitter of the projection) or "none". */
+    /** Anti-aliasing: "taa" (jittered temporal reconstruction) or "none". For custom render graphs see {@link TemporalResolve}.
+     * Call {@link Renderer.resetTemporal} on a camera cut. Check submitted history via {@link Renderer.graphicsSnapshot}. */
     antialiasing: "taa" | "none" = "taa";
     autoExposure = false;
     private groundContactSeen = false;
@@ -478,7 +473,9 @@ export class Renderer {
     uiBlendSpace: "encoded" | "linear" = "encoded";
     private motion!: GpuTexture;
     private taaTextures: GpuTexture[] = [];
-    private taaPipeline!: ComputePipeline;
+    private temporalResolve?: TemporalResolve;
+    private taaHistoryBound: boolean | null = null;
+    private hasTaaOutput = false;
     private taaIndex = 0;
     private taaReset = true;
     private jitter: [number, number] = [0, 0];
@@ -896,6 +893,8 @@ export class Renderer {
      * positionHistoryVertices counts GPU position records written for CPU mesh motion, including initialization.
      * aoRequested is the switch. ao identifies the submitted separate visibility path ("screen", "ray" or null).
      * aoRadiusMeters is its float32 input. A submitted pass need not affect every pixel or the final image.
+     * jitterXPx and jitterYPx are projection shifts in render pixels (+right, +down). taaHistoryBound says whether
+     * {@link TemporalResolve} received a previous frame, null for other paths. Individual pixels may reject history.
      * @example console.log(renderer.graphicsSnapshot());
      */
     graphicsSnapshot(): Record<string, unknown> | null { return this.lastGraphics && { ...this.lastGraphics }; }
@@ -1018,6 +1017,7 @@ export class Renderer {
             toneMapping: this.toneOp[0], requestedMode: renderConfig.mode, mode: this.modeName, packageModes: renderConfig.packageModes,
             upscaler: reference || this.lookData ? "off" : vendor ? this.upscalerName : this.temporal ? "taa" : this.upscaling ? "spatial" : "off",
             denoiser: this.hybridLike ? (this.rayReconstruction ? "rr" : "nrd") : null,
+            jitterXPx: this.jitter[0], jitterYPx: this.jitter[1], taaHistoryBound: this.taaHistoryBound,
             debugView: this.debugView, exposureScale: this.exposureScale,
             hdr: this.canvasHdr ? { format: this.hdrFormat, paperWhiteNits: this.paperWhiteNits, peakNits: this.peakNits } : null,
             quality: this.qualityName, renderScale: this.scale, requestedScale: this.scaleOverride ?? null, frameBudgetMs: this.frameBudget,
@@ -1262,7 +1262,7 @@ export class Renderer {
         this.forwardPipelines.clear();
         for (const pipeline of this.resolvePipelines.values()) pipeline.dispose();
         this.resolvePipelines.clear();
-        for (const pipeline of [this.visibilityPipeline, this.tonemapPipeline, this.dfgPipeline, this.taaPipeline,
+        for (const pipeline of [this.visibilityPipeline, this.tonemapPipeline, this.dfgPipeline,
             this.cullPipeline, this.cullResetPipeline, this.uiPipeline]) pipeline?.dispose();
         this.haze?.dispose();
         this.lightGrid.dispose();
@@ -1270,6 +1270,7 @@ export class Renderer {
         this.fullSunMaps?.dispose();
         this.shadowReset?.dispose();
         for (const t of [this.visibility, this.depth, this.hdr, this.canvas, this.canvasHdr, this.hudless, this.hudlessHdr, this.dfg, this.motion, ...this.taaTextures]) t?.dispose();
+        this.temporalResolve?.dispose();
         this.linearClamp.dispose();
         this.decalSystem.dispose();
         this.refraction.dispose();
@@ -1296,7 +1297,6 @@ export class Renderer {
         this.cullPipeline = createComputePipeline({ file: "nova/cull.slang", entry: "cull", name: "nova cull" });
         this.cullResetPipeline = createComputePipeline({ file: "nova/cull.slang", entry: "reset", name: "nova cull reset" });
         this.cullPlaneBuffer = createBuffer({ size: this.cullPlanes.byteLength, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova cull planes" });
-        this.taaPipeline = createComputePipeline({ file: "nova/taa.slang", entry: "main", name: "nova taa" });
         this.exposureState = createBuffer({ size: 16, stride: 16, usage: BufferUsage.Storage | BufferUsage.CopyDst, name: "nova exposure state" });
         this.exposureState.write(new Float32Array([1, 1, 1, 0]));
         this.linearClamp = createSampler({ filter: "linear", address: "clamp", name: "nova linear clamp" });
@@ -1867,8 +1867,7 @@ export class Renderer {
         }
         // The GPU projection carries the sub-pixel jitter; culling, shadows and the previous-frame matrix stay unjittered.
         this.prevJitter = this.jitter;
-        const phases = this.jitterPhases;
-        this.jitter = this.temporal ? [halton(this.frameIndex % phases + 1, 2) - 0.5, halton(this.frameIndex % phases + 1, 3) - 0.5] : [0, 0];
+        this.jitter = this.temporal ? TemporalResolve.jitter(this.frameIndex, this.width / this.renderWidth) : [0, 0];
         const proj = this.depthProjection.copy(camera.projectionMatrix);
         this.projFocal = [proj.elements[0]!, proj.elements[5]!];
         this.perspective = proj.elements[11] === -1;
@@ -2571,6 +2570,7 @@ export class Renderer {
     }
 
     private runTaa(): void {
+        this.taaHistoryBound = null;
         if (this.lookData || this.modeName === "reference") return;
         if (this.upscalerName === "dlss" || this.upscalerName === "fsr") {
             this.runUpscale();
@@ -2583,16 +2583,17 @@ export class Renderer {
             nativePass("streamline.frame", [this.hdr, this.depth, this.motion, null, hudless, ui], this.upscalerValues);
         }
         if (!this.temporalPass) {
+            this.hasTaaOutput = false;
             this.taaReset = true;
             return;
         }
-        const out = this.taaTextures[this.taaIndex], history = this.taaTextures[1 - this.taaIndex];
-        // Without temporal anti-aliasing the pass is a plain spatial upsample (no history).
-        this.taaPipeline.dispatchThreads({
-            current: this.hdr, history, motion: this.motion, output: out.uav, linearClamp: this.linearClamp, size: [this.width, this.height],
-            renderSize: [this.renderWidth, this.renderHeight], jitter: this.jitter,
-            blend: 0.1, reset: this.taaReset || !this.hasPrev || !this.temporal ? 1 : 0,
-        }, [this.width, this.height]);
+        const out = this.taaTextures[this.taaIndex];
+        const history = this.temporal && !this.taaReset && this.hasTaaOutput ? this.taaTextures[1 - this.taaIndex] : undefined;
+        (this.temporalResolve ??= new TemporalResolve()).dispatch({
+            current: this.hdr, history, depth: this.depth, motion: this.motion, output: out, jitter: this.jitter,
+        });
+        this.taaHistoryBound = !!history;
+        this.hasTaaOutput = this.temporal;
         this.taaReset = false;
         this.taaIndex = 1 - this.taaIndex;
     }
@@ -2600,8 +2601,6 @@ export class Renderer {
     /** True when the scene is rendered with a sub-pixel jitter and accumulated over frames. */
     private get temporal(): boolean { return !this.lookData && this.antialiasing === "taa" && this.modeName !== "reference"; }
     private get temporalPass(): boolean { return this.modeName !== "reference" && (this.temporal || this.upscaling); }
-    /** Number of distinct jitter offsets: enough samples per output pixel for the upscale ratio (8 x ratio^2, at least 16). */
-    private get jitterPhases(): number { const r = this.width / this.renderWidth; return Math.max(16, Math.ceil(8 * r * r)); }
 
     /** Discards the temporal history (TAA); call after a camera cut or teleport. */
     resetTemporal(): void { this.taaReset = true; }
